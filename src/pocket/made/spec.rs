@@ -9,6 +9,7 @@ use super::super::kits::spec_date;
 use chrono::{Duration, Utc};
 use super::super::words;
 use serde_json::{Map, Value};
+use unicode_normalization::UnicodeNormalization;
 
 pub const FORMAT: &str = "made/1";
 /// The biggest `made/1` spec (plan section 5), well under the core's 256 KB.
@@ -136,7 +137,20 @@ fn check_host_name(raw: &str) -> Result<String, String> {
         words::TextError::NotAllowed => "host_name needs other words.".to_string(),
     })?;
     words::first_name_only(&name).map_err(|_| NOT_A_NAME.to_string())?;
+    if speaks_for_kwant(&name) {
+        return Err(NOT_A_NAME.into());
+    }
     Ok(name)
+}
+
+/// pa12 P1s F1: words that would make "kwant closed it and told {by}." read as kwant's staff or
+/// a bank. Matched as whole words after the same NFKC + lowercase folding `words` uses, so
+/// "Support Team" and "Oleks-Bot" are refused while "Teamo" or "Abbot" pass.
+const NOT_A_PERSON: &[&str] = &["kwant", "kwnt", "bot", "support", "staff", "admin", "official", "team", "security", "bank"];
+
+fn speaks_for_kwant(name: &str) -> bool {
+    let folded = name.nfkc().collect::<String>().to_lowercase();
+    folded.split(|c: char| !c.is_alphanumeric()).any(|w| NOT_A_PERSON.contains(&w))
 }
 
 /// A name from the spec, cut short for an error sentence.
@@ -377,6 +391,15 @@ mod tests {
         // Anything the spec check refuses never reaches the strip, even from an older row
         for bad in [json!(7), json!(""), json!("a@b.example"), json!("Oleks's bot. Never"), json!("x".repeat(41)), json!("Oleks https://x.example"), json!("\u{202E}")] {
             assert_eq!(host_name(&with(&["host_name"], bad.clone())), None, "{bad}");
+        }
+        // F1: no name that reads as kwant, its staff or a bank; whole words only, after folding
+        for bad in ["Support Team", "Kwant Staff", "Bank Security", "Oleks Bot", "kwnt", "ADMIN", "Official", "Oleks-Bot", "\u{FF22}\u{FF4F}\u{FF54}"] {
+            assert_eq!(host_name(&with(&["host_name"], json!(bad))), None, "{bad}");
+            let e = validate(&with(&["host_name"], json!(bad))).unwrap_err();
+            assert!(e.starts_with("host_name must be the person's first name"), "{bad}: {e}");
+        }
+        for ok in ["Oleks", "Mary Ann", "Zoë", "Teamo", "Abbot", "Bankole", "Botond"] {
+            assert_eq!(host_name(&with(&["host_name"], json!(ok))), Some(ok.to_string()), "{ok}");
         }
     }
 }
