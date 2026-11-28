@@ -28,11 +28,16 @@ use super::{actions, blocks, collections};
 use crate::server::AppState;
 use chrono::{Duration, Utc};
 use serde_json::{json, Map, Value};
+use unicode_normalization::UnicodeNormalization;
 
 /// The pretend guests' names (a draw's `apart` pairs are names, so these are unlikely to match).
 const GUESTS: [&str; 3] = ["Checker A", "Checker B", "Checker C"];
 /// A secret this short could match by chance (an "a" in any title), so the leak test skips it.
+/// Counted in letters and digits, after spelling is evened out (see [`squash`]).
 const SECRET_MIN_CHARS: usize = 4;
+/// What the dry run itself writes into rows and answers (sample texts are cut to a field's max,
+/// so a start of one of these is the run's own too).
+const OWN_TEXTS: [&str; 4] = ["Check 1", "Check 2", "Check 3", "check guess"];
 
 /// Runs the dry run on a throwaway pocket made from `spec`, then deletes it.
 pub async fn run(state: &AppState, spec: &Value) -> Result<Vec<String>, String> {
@@ -44,11 +49,36 @@ pub async fn run(state: &AppState, spec: &Value) -> Result<Vec<String>, String> 
         Ok((snap, _host_key)) => snap.row.code.clone(),
         Err(e) => return Err(format!("The check couldn't make its test pocket: {}", e.message)),
     };
+    let mut guard = Cleanup { state: state.clone(), code: Some(code.clone()) };
     let out = steps(state, &code, &spec).await;
+    guard.code = None;
     if let Err(e) = delete(state, &code).await {
         tracing::warn!("pocket_make check: deleting the check pocket failed: {}", e.message);
     }
     out
+}
+
+/// Deletes the check pocket if the run never reached its own delete: a panic in an action, or
+/// the chat call being dropped (cancelled) while it awaited.
+struct Cleanup {
+    state: AppState,
+    code: Option<String>,
+}
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        let Some(code) = self.code.take() else { return };
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            tracing::warn!("pocket_make check: the run stopped early and its check pocket {code} is left for the sweeper");
+            return;
+        };
+        let state = self.state.clone();
+        rt.spawn(async move {
+            if let Err(e) = delete(&state, &code).await {
+                tracing::warn!("pocket_make check: deleting the check pocket after an early stop failed: {}", e.message);
+            }
+        });
+    }
 }
 
 struct Run<'a> {
@@ -270,13 +300,19 @@ async fn take_back_one(run: &mut Run<'_>) -> Result<(), String> {
     Ok(())
 }
 
-/// Each secret item's texts (the text and the other spellings), lower case, long enough to test.
+/// A text with its spelling evened out for the leak test: NFKC, lower case, letters and digits
+/// only, so "Moby-Dick", "moby  dick", "MOBY_DICK" and "Ｍoby Dick" are all "mobydick".
+fn squash(s: &str) -> String {
+    s.nfkc().flat_map(char::to_lowercase).filter(|c| c.is_alphanumeric()).collect()
+}
+
+/// Each secret item's texts (the text and the other spellings), squashed, long enough to test.
 fn secret_texts(spec: &Value) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for g in spec["secrets"].as_object().map(|o| o.keys().cloned().collect::<Vec<_>>()).unwrap_or_default() {
         for item in actions::group(spec, &g) {
             for t in std::iter::once(item.text).chain(item.accept) {
-                let t = t.trim().to_lowercase();
+                let t = squash(&t);
                 if t.chars().count() >= SECRET_MIN_CHARS {
                     out.push((g.clone(), t));
                 }
@@ -313,8 +349,8 @@ async fn leak_check(run: &Run<'_>) -> Result<(), String> {
         return Ok(());
     }
     for (place, text) in shown_texts(run.spec) {
-        let lower = text.to_lowercase();
-        if let Some((g, _)) = secrets.iter().find(|(_, s)| lower.contains(s.as_str())) {
+        let flat = squash(&text);
+        if let Some((g, _)) = secrets.iter().find(|(_, s)| flat.contains(s.as_str())) {
             return Err(format!("A secret from \"{g}\" is written in {place}, so guests would see it before the reveal. Keep secrets only under secrets."));
         }
     }
@@ -322,12 +358,30 @@ async fn leak_check(run: &Run<'_>) -> Result<(), String> {
     let now = Utc::now();
     let viewers = run.guests.iter().map(|g| ("a guest's phone", Viewer::Guest(g.clone()))).chain([("the host's remote", Viewer::Host), ("the big screen", Viewer::BigScreen)]);
     for (who, v) in viewers {
-        let seen = view_json(&s, &v, now).to_string().to_lowercase();
-        if let Some((g, _)) = secrets.iter().find(|(_, t)| seen.contains(t.as_str())) {
+        if let Some(g) = leaked_in(&view_json(&s, &v, now), &secrets) {
             return Err(format!("Dry run: a secret from \"{g}\" shows on {who} before the reveal."));
         }
     }
     Ok(())
+}
+
+/// The group of the first secret found in a view's texts. Only values are read (a key such as
+/// "name" or "vote" is the page's, not something a guest reads), and the texts the dry run wrote
+/// itself (its guests' names and sample rows) are skipped.
+fn leaked_in<'a>(view: &Value, secrets: &'a [(String, String)]) -> Option<&'a str> {
+    match view {
+        Value::String(t) => {
+            let own = !t.is_empty() && GUESTS.iter().chain(OWN_TEXTS.iter()).any(|o| o.starts_with(t.as_str()));
+            if own {
+                return None;
+            }
+            let flat = squash(t);
+            secrets.iter().find(|(_, s)| flat.contains(s.as_str())).map(|(g, _)| g.as_str())
+        }
+        Value::Array(a) => a.iter().find_map(|v| leaked_in(v, secrets)),
+        Value::Object(o) => o.values().find_map(|v| leaked_in(v, secrets)),
+        _ => None,
+    }
 }
 
 async fn host_actions(run: &mut Run<'_>) -> Result<(), String> {
@@ -366,4 +420,41 @@ async fn host_actions(run: &mut Run<'_>) -> Result<(), String> {
         run.host("step", json!({})).await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn secrets(texts: &[&str]) -> Vec<(String, String)> {
+        texts.iter().map(|t| ("answers".to_string(), squash(t))).collect()
+    }
+
+    #[test]
+    fn other_spellings_of_a_secret_are_the_same_secret() {
+        for t in ["Moby-Dick", "moby  dick", "MOBY_DICK", "Ｍoby Dick", "moby.dick!"] {
+            assert_eq!(squash(t), "mobydick", "{t:?}");
+        }
+        let view = json!({"rows": [{"values": {"title": "I think Moby-Dick"}}]});
+        assert_eq!(leaked_in(&view, &secrets(&["Moby Dick"])), Some("answers"));
+    }
+
+    #[test]
+    fn keys_and_the_runs_own_texts_are_not_leaks() {
+        // QA F2: a secret that is also a key, a guest's name or a sample text
+        let view = json!({
+            "name": "Checker A", "vote": {"open": true}, "viewer": "guest",
+            "rows": [{"values": {"title": "Check 1", "text": "check guess", "short": "Chec"}}]
+        });
+        for secret in ["name", "vote", "open", "rows", "check", "Checker", "guess", "check guess"] {
+            assert_eq!(leaked_in(&view, &secrets(&[secret])), None, "{secret:?}");
+        }
+    }
+
+    #[test]
+    fn a_secret_in_any_value_is_found_at_any_depth() {
+        let view = json!({"a": [{"b": {"c": ["x", "the answer is EMMA"]}}], "n": 4});
+        assert_eq!(leaked_in(&view, &secrets(&["Emma"])), Some("answers"));
+        assert_eq!(leaked_in(&view, &secrets(&["Persuasion"])), None);
+    }
 }

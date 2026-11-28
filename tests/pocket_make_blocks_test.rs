@@ -226,3 +226,44 @@ async fn another_bots_app_is_not_yours() {
     }
     assert_eq!(states(&e, &code).await, (vec![versions::DRAFT.to_string()], None));
 }
+
+#[tokio::test]
+async fn a_link_hidden_by_invisible_characters_is_refused_and_makes_nothing() {
+    // QA F1: the page shows block text as written, so these read as links to a guest
+    let e = setup(false).await;
+    switches(&e, "on", "on").await;
+    let token = turn(&e, &e.bot, "t-hidden").await;
+    for t in ["see evil\u{200b}.com now", "ev\u{00ad}il.com", "see\u{0001}evil.com", "evil.\u{2060}com/login", "ev\u{202e}il.com"] {
+        let mut spec = shelf();
+        spec["screens"]["phone"]["blocks"][0]["text"] = json!(t);
+        let (text, err) = tool(&e, &token, MAKE, json!({"action": "draft", "spec": spec})).await;
+        assert!(err && text.contains("block 1 (say): text has a link; a block can't carry links."), "{t:?}: {text}");
+    }
+    assert!(made_pockets(&e).await.is_empty(), "nothing was made");
+}
+
+#[tokio::test]
+async fn a_bot_keeps_at_most_five_apps_it_never_published() {
+    // QA F4: every first draft is a real pocket
+    let e = setup(false).await;
+    switches(&e, "on", "on").await;
+    let token = turn(&e, &e.bot, "t-cap").await;
+    let mut codes = Vec::new();
+    for _ in 0..pocket_make_tool::MAX_UNPUBLISHED {
+        codes.push(draft(&e, &token, shelf()).await.0);
+    }
+    let (text, err) = tool(&e, &token, MAKE, json!({"action": "draft", "spec": shelf()})).await;
+    assert!(err && text.starts_with("Nothing was made: you have 5 custom apps that were never published ("), "{text}");
+    assert!(codes.iter().all(|c| text.contains(c.as_str())), "names every code: {text}");
+    assert_eq!(made_pockets(&e).await.len(), 5);
+    // A later draft of one of them still works
+    let (text, err) = tool(&e, &token, MAKE, json!({"action": "draft", "code": codes[0], "spec": shelf()})).await;
+    assert!(!err, "{text}");
+    // Publishing one frees a place
+    let (text, err) = tool(&e, &token, MAKE, args("check", &codes[0], 2)).await;
+    assert!(!err, "{text}");
+    let (text, err) = tool(&e, &token, MAKE, args("publish", &codes[0], 2)).await;
+    assert!(!err, "{text}");
+    let (_, v) = draft(&e, &token, shelf()).await;
+    assert_eq!(v, 1);
+}

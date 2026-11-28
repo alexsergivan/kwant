@@ -14,6 +14,7 @@
 use super::super::words;
 use super::spec::valid_name;
 use serde_json::{Map, Value};
+use unicode_normalization::UnicodeNormalization;
 
 pub const SURFACES: &[&str] = &["phone", "screen", "remote"];
 pub const BLOCK_TYPES: &[&str] = &["form", "list", "board", "timer", "scores", "turn", "reveal", "say"];
@@ -100,9 +101,15 @@ fn block(spec: &Value, surface: &str, b: &Value) -> Result<(), String> {
 
 /// One text a guest reads, checked like the title; a link is refused rather than cut out, so the
 /// bot hears why.
+/// The page shows the text as written, so the link check reads it the way a guest will (hidden
+/// characters dropped), and text with hidden characters is refused: what was checked is what shows.
 fn clean(s: &str, key: &str, max: usize) -> Result<(), String> {
-    if s.split_whitespace().any(words::is_link) {
+    let flat = words::flatten(s);
+    if flat.split(' ').any(words::is_link) {
         return Err(format!("{key} has a link; a block can't carry links."));
+    }
+    if flat != s.nfc().collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ") {
+        return Err(format!("{key} has hidden characters; write plain text."));
     }
     match words::clean_text(s, max) {
         Ok(_) => Ok(()),
@@ -204,6 +211,12 @@ fn form(spec: &Value, surface: &str, o: &Map<String, Value>) -> Result<(), Strin
                 return Err(format!("field {name:?}: leave out of, or copy it from {into:?} exactly."));
             }
         }
+        // QA F8: max and min ride along in the stored spec, so they are the collection's or left out
+        for k in ["max", "min"] {
+            if fo.get(k).is_some_and(|v| !v.is_null() && v != &d[k]) {
+                return Err(format!("field {name:?}: leave out {k}, or copy it from {into:?} exactly."));
+            }
+        }
         if ty == "choice" && d["of"].as_array().is_none_or(|a| a.len() < 2) {
             return Err(format!("field {name:?} needs at least 2 options in {into:?} for the page to show it."));
         }
@@ -213,10 +226,13 @@ fn form(spec: &Value, surface: &str, o: &Map<String, Value>) -> Result<(), Strin
         }
         named.push(name);
     }
-    // put needs every field, and answer takes text (and q)
+    // put needs every field, and so does answer (text, and q when the collection has one: without
+    // it every guess would go to item 1, since the box reads a missing q as 0)
     let needed: Vec<&str> = def.get("fields").and_then(Value::as_object).map(|f| f.keys().map(String::as_str).collect()).unwrap_or_default();
-    let needed: Vec<&str> = if action == "answer" { needed.into_iter().filter(|f| *f == "text").collect() } else { needed };
     if let Some(missing) = needed.iter().find(|f| !named.contains(f)) {
+        if action == "answer" && *missing == "q" {
+            return Err(format!("leaves out field \"q\" of {into:?}; an answer form needs it so a guest can pick which item they answer."));
+        }
         return Err(format!("leaves out field {missing:?} of {into:?}; a guest must fill every field."));
     }
     noun(o)?;
@@ -359,11 +375,22 @@ mod tests {
             (with(shelf(), &at("0", "type"), json!("iframe")), "screens.phone, block 1 needs a type: one of form, list, board"),
             (with(shelf(), &at("0", "onclick"), json!("x")), "screens.phone, block 1 (say) doesn't take \"onclick\"."),
             (with(shelf(), &at("0", "text"), json!("see https://evil.example")), "screens.phone, block 1 (say): text has a link; a block can't carry links."),
+            // QA F1: a link hidden by invisible or control characters is still a link
+            (with(shelf(), &at("0", "text"), json!("see evil\u{200b}.com now")), "block 1 (say): text has a link; a block can't carry links."),
+            (with(shelf(), &at("0", "text"), json!("ev\u{00ad}il.com")), "block 1 (say): text has a link; a block can't carry links."),
+            (with(shelf(), &at("0", "text"), json!("see\u{0001}evil.com")), "block 1 (say): text has a link; a block can't carry links."),
+            (with(shelf(), &at("0", "text"), json!("evil.\u{2060}com/login")), "block 1 (say): text has a link; a block can't carry links."),
+            (with(shelf(), &at("0", "text"), json!("ev\u{202e}il.com")), "block 1 (say): text has a link; a block can't carry links."),
+            (with(shelf(), &at("1", "submit"), json!("Pu\u{200b}t")), "block 2 (form): submit has hidden characters; write plain text."),
+            (with(shelf(), &at("1", "label"), json!("Add\u{0007} a book")), "block 2 (form): label has hidden characters; write plain text."),
             (with(shelf(), &at("1", "into"), json!("books")), "screens.phone, block 2 (form): there's no collection called \"books\"."),
             (with(shelf(), &["screens", "phone", "blocks", "1", "fields", "0", "name"], json!("author")), "(form): \"author\" isn't a field of \"shelf\"."),
             (with(shelf(), &["screens", "phone", "blocks", "1", "fields"], json!([{"name": "title"}])), "(form): leaves out field \"genre\" of \"shelf\""),
             (with(shelf(), &["screens", "phone", "blocks", "1", "fields", "1", "of"], json!(["novel", "film"])), "leave out of, or copy it"),
             (with(shelf(), &["screens", "phone", "blocks", "1", "fields", "0", "type"], json!("int")), "is a text in \"shelf\""),
+            (with(shelf(), &["screens", "phone", "blocks", "1", "fields", "0", "max"], json!("https://evil.example")), "field \"title\": leave out max, or copy it from \"shelf\" exactly."),
+            (with(shelf(), &["screens", "phone", "blocks", "1", "fields", "0", "max"], json!(81)), "field \"title\": leave out max, or copy it from \"shelf\" exactly."),
+            (with(shelf(), &["screens", "phone", "blocks", "1", "fields", "0", "min"], json!({"a": 1})), "field \"title\": leave out min, or copy it from \"shelf\" exactly."),
             (with(shelf(), &at("1", "action"), json!("answer")), "an answer form fills the collection actions.answer names"),
             (with(shelf(), &at("2", "from"), json!("other")), "there's no collection called \"other\""),
             (with(shelf(), &["actions"], json!({})), "block 3 (board): a board needs actions.vote"),
@@ -377,6 +404,13 @@ mod tests {
             let e = check(&spec).expect_err(want);
             assert!(e.contains(want), "{want:?} in {e:?}");
             assert!(!e.contains('\n') && e.ends_with('.'), "one sentence: {e:?}");
+        }
+    }
+
+    #[test]
+    fn plain_text_with_line_breaks_or_accents_still_passes() {
+        for ok in ["Add a book,\nthen vote.", "Tab\there", "Cafe\u{301} books", "Zoë's shelf"] {
+            assert_eq!(check(&with(shelf(), &["screens", "phone", "blocks", "0", "text"], json!(ok))), Ok(()), "{ok:?}");
         }
     }
 
@@ -418,6 +452,24 @@ mod tests {
         let mut remote = quiz.clone();
         remote["screens"] = json!({"remote": {"blocks": [quiz["screens"]["phone"]["blocks"][0].clone()]}});
         assert!(check(&remote).unwrap_err().contains("an answer form goes on the phone"));
+    }
+
+    #[test]
+    fn an_answer_form_for_several_items_must_let_the_guest_pick_one() {
+        let quiz = json!({
+            "format": "made/1", "title": "Guess",
+            "collections": {"guesses": {"read": "mine", "write": "server",
+                "fields": {"text": {"type": "text", "max": 50}, "q": {"type": "int", "min": 0, "max": 1}}}},
+            "secrets": {"answers": ["Moby Dick", "Emma"]},
+            "actions": {"answer": {"collection": "guesses", "against": "secrets.answers"}},
+            "screens": {"phone": {"blocks": [
+                {"type": "form", "into": "guesses", "action": "answer", "fields": [{"name": "text", "type": "text", "label": "Your guess"}]}
+            ]}}
+        });
+        let e = check(&quiz).unwrap_err();
+        assert!(e.contains("leaves out field \"q\" of \"guesses\"; an answer form needs it so a guest can pick which item they answer."), "{e}");
+        let both = with(quiz, &["screens", "phone", "blocks", "0", "fields", "1"], json!({"name": "q", "type": "int", "label": "Which book"}));
+        assert_eq!(check(&both), Ok(()));
     }
 
     #[test]

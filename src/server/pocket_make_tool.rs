@@ -56,6 +56,8 @@ pub const CUSTOM_APP: &str = "None of kwant's ready-made apps fits this, so I'll
 /// What the bot says when even the blocks can't do the ask, word for word.
 pub const BLOCKS_CANT: &str = "kwant's building blocks can't do that part yet.";
 /// What every refusal for a code that isn't a made pocket this bot owns says (nothing about whether it exists).
+/// QA F4: a first draft makes a real pocket, so a bot keeps at most this many it never published.
+pub const MAX_UNPUBLISHED: usize = 5;
 const NOT_YOURS: &str = "There's no custom app of yours with that code. Nothing was changed.";
 /// The longest `why` (one line) a call may carry.
 const WHY_MAX_CHARS: usize = 300;
@@ -141,7 +143,8 @@ options]}, {\"type\": \"bool\"}, {\"type\": \"time\"}, {\"type\": \"row\", \"of\
 and a text field \"text\" (plus an int field \"q\", min 0, max items-1, when the group has more than one item).
   reveal {\"secrets\": [groups], \"collections\": [after_reveal collections]}. timer {\"seconds\": 5-3600}. turns {\"order\": \"join\" \
 or \"shuffled\"}. draw {} (each guest draws another guest; needs 3 guests).
-- secrets: {\"<group>\": [\"<text>\", ...]}. Nobody sees a secret until the reveal, so never write one anywhere else in the spec.
+- secrets: {\"<group>\": [\"<text>\", ...]}. Nobody sees a secret until the reveal, so never write one anywhere else in the spec. \
+The check can't spot a secret shorter than 4 letters or digits, so take extra care with those.
 - steps: a list the host goes through with Next, each {\"say\": \"<line>\", \"open\": c, \"timer\": seconds, \"lock\": c, \"reveal\": \
 true}.
 - screens: {\"phone\": {\"blocks\": [...]}, \"screen\": {...}, \"remote\": {...}}: phone is what each guest sees, screen the big \
@@ -151,8 +154,8 @@ in the chat, the person has no button for the remote or the big screen, so never
   say {\"type\": \"say\", \"text\": \"<up to 280>\"} or {\"type\": \"say\", \"from\": \"step\", \"size\": \"big\"}
   form {\"type\": \"form\", \"into\": c, \"fields\": [{\"name\": f, \"label\": \"<shown>\"}], \"submit\": \"<button>\", \
 \"done\": \"<line after>\", \"noun\": [\"book\", \"books\"]}: one entry for every field of c, so c may only have text, int, choice \
-or bool fields. An answer form has \"action\": \"answer\", goes on the phone, fills the answer collection and needs only its field \
-\"text\".
+or bool fields. An answer form has \"action\": \"answer\", goes on the phone, fills the answer collection and needs its field \
+\"text\", plus \"q\" when that collection has one, so a guest can pick which item they answer.
   list {\"type\": \"list\", \"from\": c, \"show\": [1 to 3 fields], \"label\": \"<heading>\", \"empty\": \"<line>\", \"take_back\": true}
   board {\"type\": \"board\", \"from\": <the vote's collection>, \"show\": f, \"vote\": <the vote's collection again>, \"label\": \"<heading>\"}: \
 the options and the votes.
@@ -373,6 +376,18 @@ fn refused_spec(msg: &str, retry: Retry) -> ToolResult {
     fail(format!("Nothing was made: {msg} Fix that one thing and {again}."))
 }
 
+/// The codes of this owner's custom apps that are still open and have never had a live version.
+async fn unpublished(state: &AppState, owner: &str) -> Vec<String> {
+    let Ok(all) = state.db.pocket_list().await else { return Vec::new() };
+    let mut out = Vec::new();
+    for p in all.into_iter().filter(|p| p.kit == kits::MADE_ID && p.owner_kwant_id.as_deref() == Some(owner) && p.ended_at.is_none()) {
+        if matches!(versions::list(state, &p.code).await, Ok((_, None))) {
+            out.push(p.code);
+        }
+    }
+    out
+}
+
 async fn draft(state: &AppState, scope: &SelfScope, args: &Value) -> ToolResult {
     let spec = match spec_arg(args) {
         Ok(s) => s,
@@ -395,6 +410,14 @@ async fn draft(state: &AppState, scope: &SelfScope, args: &Value) -> ToolResult 
         None => {
             if state.db.get_kwant(&scope.kwant_id).await.ok().flatten().is_none() {
                 return fail("Could not find your space. Nothing was made.");
+            }
+            let waiting = unpublished(state, &scope.kwant_id).await;
+            if waiting.len() >= MAX_UNPUBLISHED {
+                return fail(format!(
+                    "Nothing was made: you have {} custom apps that were never published ({}). Carry on with one of them: call pocket_make draft with its code.",
+                    waiting.len(),
+                    waiting.join(", ")
+                ));
             }
             let o = PocketOrigin::of(scope);
             let req = CreateRequest {
