@@ -97,6 +97,14 @@ pub struct AppVersionInfo {
     pub created_at: DateTime<Utc>,
 }
 
+/// pa12 P1s: the live version of a made pocket and the surfaces it has a document for.
+#[derive(Debug, Clone, Copy, FromRow, PartialEq, Eq)]
+pub struct LiveAppRow {
+    pub version: i64,
+    pub phone: bool,
+    pub screen: bool,
+}
+
 const APP_VERSION_COLS: &str = "pocket_code, version, spec, phone_doc, screen_doc, hashes, state, report, made_by, created_at";
 
 /// A new draft version as `crate::pocket::made::versions::draft` makes it.
@@ -992,6 +1000,17 @@ impl Database {
             .fetch_optional(&self.pool)
             .await?;
         Ok(row.map(|r| r.0))
+    }
+
+    /// pa12 P1s: the live version and whether it has a phone and a screen document, without
+    /// reading the documents. `None` when no version is live.
+    pub async fn pocket_app_live_surfaces(&self, code: &str) -> Result<Option<LiveAppRow>, DbError> {
+        Ok(sqlx::query_as(
+            "SELECT version, phone_doc IS NOT NULL AS phone, screen_doc IS NOT NULL AS screen FROM pocket_app_versions WHERE pocket_code = ? AND state = 'live'",
+        )
+        .bind(code)
+        .fetch_optional(&self.pool)
+        .await?)
     }
 
     /// Moves a version that is still `draft` or `checking` to `to` (`checking`, `passed` or
