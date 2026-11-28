@@ -110,27 +110,29 @@ Secret Santa, and \"a pub quiz about poetry\" is a quiz. Pick the kit and call p
 \"<kit>\", \"why\": \"<one line>\"}. Its answer names the tool that makes it and gives that kit's own rules. Make it with that tool, so \
 the person gets the kit's normal card and checks.
 (b) Only if no kit fits, because the app needs its own lists, fields or steps that no kit has, make a custom app from kwant's \
-ready-made blocks. Tell the person \"None of kwant's ready-made apps fits this, so I'll make you a custom one from kwant's building \
-blocks.\" Then:
+ready-made blocks. First check that the blocks can do the whole ask. They can't do sound, drawing, maps, photos, payments or sign-ins: \
+if the ask needs one, name that part in the person's words, say \"kwant's building blocks can't do that part yet.\", offer the closest \
+app the blocks can make, and go on only if the person wants it. When the blocks can do it all, tell the person \"None of kwant's \
+ready-made apps fits this, so I'll make you a custom one from kwant's building blocks.\" Then:
 1. Draft: {\"action\": \"draft\", \"spec\": {...}}, with the made/1 spec below. The answer gives the app's code and version 1. If the \
 spec is refused, the answer is one sentence: fix that one thing and draft again. Give the code on every later draft, so it stays one app.
 2. Check: {\"action\": \"check\", \"code\": \"<code>\", \"version\": <n>}. Pretend guests try every action on a copy. If it fails, fix \
 what the report says, draft again with the code, and check the new version.
 3. Publish: {\"action\": \"publish\", \"code\": \"<code>\", \"version\": <n>}, only after its check passed. The answer has the guest link.
-Stop after 3 refused drafts or failed checks in a row, and tell the person plainly what didn't work.
-If the blocks can't do part of the ask (sound, drawing, maps, photos, payments, sign-ins), say \"kwant's building blocks can't do that \
-part yet.\", offer the closest app the blocks can make, and make it only if the person wants it.
+Stop after 3 refused drafts or failed checks in a row. Tell the person in one plain line what you couldn't make, in their words, with \
+no spec words (block, collection, version, code). If they ask you to try again, keep the same code, so it stays one app.
 
 The made/1 spec:
 {\"format\": \"made/1\", \"title\": \"<at most 80 characters>\", \"collections\": {...}, \"actions\": {...}, \"screens\": {...}}, and if \
-needed \"secrets\", \"steps\", \"words\" (short texts by name), \"max_players\" (1 to 60) and \"reveal_at\" (a date).
-Names are lower-case letters, digits and _, starting with a letter.
+needed \"secrets\", \"steps\", \"words\" (short texts by name), \"max_players\" (1 to 60) and \"reveal_at\" (a date like \
+2026-12-18 or a time like 2026-12-18T19:00:00Z, at most a year away).
+Names are lower-case letters, digits and _, starting with a letter, at most 24 characters.
 - collections: 1 to 12, each {\"read\": R, \"write\": W, \"fields\": {\"<name>\": F}} with 1 to 12 fields.
   read: everyone (every guest sees every row), mine (each guest sees only their own), host (only the host), after_reveal (everyone, \
 after the reveal).
   write: guest_one (one row per guest, replaced), guest_many (add \"max_per_guest\": 1 to 50), host, server (only the app writes it: \
 the guesses of answer).
-  F: {\"type\": \"text\", \"max\": 1-500}, {\"type\": \"int\", \"min\": a, \"max\": b}, {\"type\": \"choice\", \"of\": [up to 20 \
+  F: {\"type\": \"text\", \"max\": 1-500}, {\"type\": \"int\", \"min\": a, \"max\": b}, {\"type\": \"choice\", \"of\": [2 to 20 \
 options]}, {\"type\": \"bool\"}, {\"type\": \"time\"}, {\"type\": \"row\", \"of\": \"<collection>\"}.
 - actions, only the ones the app needs:
   vote {\"collection\": c}: guests vote for a row of c (read everyone). Add \"count\": \"ranked\" for ranked votes, \"tally\": \
@@ -143,13 +145,16 @@ or \"shuffled\"}. draw {} (each guest draws another guest; needs 3 guests).
 - steps: a list the host goes through with Next, each {\"say\": \"<line>\", \"open\": c, \"timer\": seconds, \"lock\": c, \"reveal\": \
 true}.
 - screens: {\"phone\": {\"blocks\": [...]}, \"screen\": {...}, \"remote\": {...}}: phone is what each guest sees, screen the big \
-screen (it shows, never writes), remote the host's controls. 1 to 12 blocks each:
+screen (it shows, never writes), remote the host's controls. Always give phone, and put everything guests do there. Until kwant shows this app's card \
+in the chat, the person has no button for the remote or the big screen, so never promise them host buttons, a remote or a big screen. \
+1 to 12 blocks each:
   say {\"type\": \"say\", \"text\": \"<up to 280>\"} or {\"type\": \"say\", \"from\": \"step\", \"size\": \"big\"}
-  form {\"type\": \"form\", \"into\": c, \"fields\": [{\"name\": f, \"type\": t, \"label\": \"<shown>\"}], \"submit\": \"<button>\", \
-\"done\": \"<line after>\", \"noun\": [\"book\", \"books\"]}: every field of c, each text, int, choice or bool. \"action\": \"answer\" \
-for guesses into the answer collection.
+  form {\"type\": \"form\", \"into\": c, \"fields\": [{\"name\": f, \"label\": \"<shown>\"}], \"submit\": \"<button>\", \
+\"done\": \"<line after>\", \"noun\": [\"book\", \"books\"]}: one entry for every field of c, so c may only have text, int, choice \
+or bool fields. An answer form has \"action\": \"answer\", goes on the phone, fills the answer collection and needs only its field \
+\"text\".
   list {\"type\": \"list\", \"from\": c, \"show\": [1 to 3 fields], \"label\": \"<heading>\", \"empty\": \"<line>\", \"take_back\": true}
-  board {\"type\": \"board\", \"from\": <the vote's collection>, \"show\": f, \"vote\": <the same name>, \"label\": \"<heading>\"}: \
+  board {\"type\": \"board\", \"from\": <the vote's collection>, \"show\": f, \"vote\": <the vote's collection again>, \"label\": \"<heading>\"}: \
 the options and the votes.
   timer {\"type\": \"timer\"}, scores {\"type\": \"scores\", \"top\": 10}, turn {\"type\": \"turn\"}, reveal {\"type\": \"reveal\", \
 \"secret\": <group>, \"show\": \"text\", \"hidden\": \"<line until then>\"}
@@ -158,7 +163,7 @@ Example, \"a shelf where everyone adds a book and votes for the next read\":
 {\"format\": \"made/1\", \"title\": \"Book swap shelf\", \"collections\": {\"shelf\": {\"read\": \"everyone\", \"write\": \
 \"guest_many\", \"max_per_guest\": 3, \"fields\": {\"title\": {\"type\": \"text\", \"max\": 80}}}}, \"actions\": {\"vote\": \
 {\"collection\": \"shelf\"}}, \"screens\": {\"phone\": {\"blocks\": [{\"type\": \"form\", \"into\": \"shelf\", \"fields\": [{\"name\": \
-\"title\", \"type\": \"text\", \"label\": \"Book title\"}], \"submit\": \"Add to the shelf\"}, {\"type\": \"board\", \"from\": \"shelf\", \
+\"title\", \"label\": \"Book title\"}], \"submit\": \"Add to the shelf\"}, {\"type\": \"board\", \"from\": \"shelf\", \
 \"show\": \"title\", \"vote\": \"shelf\", \"label\": \"Vote for the next read\"}]}}}
 
 Don't write code, HTML or scripts for a pocket app yourself, and never make two pockets for one ask.
@@ -266,10 +271,11 @@ async fn remix(state: &AppState, args: &Value) -> ToolResult {
     if kit == NONE {
         return (
             format!(
-                "No kit fits, so nothing was made yet. Tell the person, in one line: \"{CUSTOM_APP}\" Then make it with path (b) of the \
-                 rules: call pocket_make with {{\"action\": \"draft\", \"spec\": {{...}}}} and a made/1 spec built only from the ready-made \
-                 blocks, then check it and publish it. If the blocks can't do part of it, say \"{BLOCKS_CANT}\" and offer the closest app \
-                 they can make. Don't write code, and don't make it with another kit's tool unless the person picks that kit."
+                "No kit fits, so nothing was made yet. First check that kwant's building blocks can do the whole ask (path (b) of the \
+                 rules). If they can, tell the person, in one line: \"{CUSTOM_APP}\" Then call pocket_make with {{\"action\": \"draft\", \
+                 \"spec\": {{...}}}} and a made/1 spec built only from the ready-made blocks, then check it and publish it. If they can't do \
+                 part of it, name that part in the person's words, say \"{BLOCKS_CANT}\", offer the closest app they can make, and draft it \
+                 only if the person says yes. Don't write code, and don't make it with another kit's tool unless the person picks that kit."
             ),
             false,
         );
@@ -347,11 +353,22 @@ async fn target(state: &AppState, scope: &SelfScope, args: &Value, action: &str)
     Ok((owned(state, scope, code).await?, version))
 }
 
+/// How a refused draft says to try again.
+enum Retry<'a> {
+    /// No code was given (or the new pocket was removed again).
+    New,
+    /// A code was given but isn't proven to be this bot's yet, so it isn't echoed (Mira F6).
+    SameCode,
+    /// The bot's own code, proven by [`owned`].
+    Code(&'a str),
+}
+
 /// "Nothing was made: <the validator's sentence> Fix it and call pocket_make draft again."
-fn refused_spec(msg: &str, code: Option<&str>) -> ToolResult {
-    let again = match code {
-        Some(c) => format!("call pocket_make draft again with code \"{c}\""),
-        None => "call pocket_make draft again".into(),
+fn refused_spec(msg: &str, retry: Retry) -> ToolResult {
+    let again = match retry {
+        Retry::New => "call pocket_make draft again".into(),
+        Retry::SameCode => "call pocket_make draft again with the same code".into(),
+        Retry::Code(c) => format!("call pocket_make draft again with code \"{c}\""),
     };
     fail(format!("Nothing was made: {msg} Fix that one thing and {again}."))
 }
@@ -367,7 +384,7 @@ async fn draft(state: &AppState, scope: &SelfScope, args: &Value) -> ToolResult 
     };
     // Checked before anything is made, so a refused spec leaves nothing behind
     if let Err(m) = made_spec::validate(&spec) {
-        return refused_spec(&m, code);
+        return refused_spec(&m, if code.is_some() { Retry::SameCode } else { Retry::New });
     }
     let made_by = Some(scope.kwant_id.clone());
     let (code, new) = match code {
@@ -390,7 +407,7 @@ async fn draft(state: &AppState, scope: &SelfScope, args: &Value) -> ToolResult 
             };
             match crate::pocket::create(state, req).await {
                 Ok((snap, _host_key)) => (snap.row.code.clone(), true),
-                Err(e) => return refused_spec(&e.message, None),
+                Err(e) => return refused_spec(&e.message, Retry::New),
             }
         }
     };
@@ -401,9 +418,9 @@ async fn draft(state: &AppState, scope: &SelfScope, args: &Value) -> ToolResult 
             // A first draft that can't be stored takes its new pocket with it
             if new {
                 let _ = crate::pocket::delete(state, &code).await;
-                return refused_spec(&e.message, None);
+                return refused_spec(&e.message, Retry::New);
             }
-            return refused_spec(&e.message, Some(&code));
+            return refused_spec(&e.message, Retry::Code(&code));
         }
     };
     (
@@ -433,8 +450,8 @@ async fn check(state: &AppState, scope: &SelfScope, args: &Value) -> ToolResult 
         versions::LIVE => return (format!("Version {version} is live already. Nothing was changed."), false),
         _ => {
             return fail(format!(
-                "Version {version}'s check is over ({}). Fix the spec, call pocket_make draft with code \"{code}\", and check the new version.",
-                row.state
+                "Version {version} can't be checked again: it failed its check, was replaced or didn't finish. Fix the spec, call \
+                 pocket_make draft with code \"{code}\", and check the new version."
             ))
         }
     }
@@ -499,17 +516,19 @@ async fn publish(state: &AppState, scope: &SelfScope, args: &Value) -> ToolResul
 /// The answer to a publish: the link the way the kit tools give it (desk_tool's `made_text`).
 fn published_text(code: &str, title: &str, version: i64, join: Option<&Value>) -> String {
     let link = join.and_then(|j| j["anywhere_url"].as_str().or(j["wifi_url"].as_str()));
-    let link_line = match (link, join.map(|j| j["mode"].as_str() == Some("wifi"))) {
+    const TELL: &str = "Tell the person in two or three lines what guests can do in it, in their words, and give them the link.";
+    let link_lines = match (link, join.map(|j| j["mode"].as_str() == Some("wifi"))) {
         (Some(u), Some(true)) => format!(
-            "Guest link: {u}\nIt works only on the same Wi-Fi as this computer; for guests elsewhere, the person can turn on Join from anywhere."
+            "Guest link: {u}\nIt works only for phones on the same Wi-Fi as this computer. For guests elsewhere, kwant needs an address \
+             that stays the same: the person's own https address or Tailscale Funnel.\n{TELL}"
         ),
-        (Some(u), _) => format!("Guest link: {u}"),
-        (None, _) => "No guest link works yet: the person can turn on Same Wi-Fi or Join from anywhere. Don't write a link yourself.".into(),
+        (Some(u), _) => format!("Guest link: {u}\n{TELL}"),
+        (None, _) => "No guest link works on this kwant yet, so guests can't open the app. Tell the person in one line that it's made but \
+                      can't be shared until kwant can be reached on the same Wi-Fi or has an address that stays the same (their own https \
+                      address or Tailscale Funnel). Don't write a link yourself, and don't call it ready."
+            .into(),
     };
-    format!(
-        "Published: \"{title}\" (custom app {code}, version {version}) is live.\n{link_line}\nTell the person in two or three lines what \
-         guests can do in it, in their words, and give them the link."
-    )
+    format!("Published: \"{title}\" (custom app {code}, version {version}) is live.\n{link_lines}")
 }
 
 #[cfg(test)]
@@ -551,6 +570,9 @@ mod tests {
             assert!(RULES.contains(r), "{r} in {RULES}");
         }
         assert!(!RULES.contains("can't make a custom app"), "{RULES}");
+        // Decide what the blocks can't do before promising the custom app (Mira F1)
+        assert!(RULES.find(BLOCKS_CANT).unwrap() < RULES.find(CUSTOM_APP).unwrap(), "{RULES}");
+        assert!(RULES.contains("never promise them host buttons, a remote or a big screen"), "{RULES}");
     }
 
     #[test]
@@ -580,12 +602,13 @@ mod tests {
     fn the_published_answer_gives_the_link_like_the_kit_tools() {
         let any = json!({"mode": "anywhere", "anywhere_url": "https://a.example/p/ABC"});
         let t = published_text("ABC", "Shelf", 1, Some(&any));
-        assert!(t.contains("Guest link: https://a.example/p/ABC\n"), "{t}");
+        assert!(t.ends_with("Guest link: https://a.example/p/ABC\nTell the person in two or three lines what guests can do in it, in their words, and give them the link."), "{t}");
         let wifi = json!({"mode": "wifi", "wifi_url": "http://192.168.1.2:8790/p/ABC"});
         let t = published_text("ABC", "Shelf", 2, Some(&wifi));
-        assert!(t.contains("Guest link: http://192.168.1.2:8790/p/ABC\nIt works only on the same Wi-Fi"), "{t}");
+        assert!(t.contains("Guest link: http://192.168.1.2:8790/p/ABC\nIt works only for phones on the same Wi-Fi") && t.contains("Tailscale Funnel"), "{t}");
         let t = published_text("ABC", "Shelf", 1, None);
-        assert!(t.contains("No guest link works yet") && t.contains("Don't write a link yourself."), "{t}");
+        assert!(t.contains("No guest link works on this kwant yet") && t.ends_with("Don't write a link yourself, and don't call it ready."), "{t}");
+        assert!(!t.contains("give them the link"), "no link to give (Mira F3): {t}");
         assert!(t.starts_with("Published: \"Shelf\" (custom app ABC, version 1) is live."), "{t}");
     }
 }

@@ -147,7 +147,8 @@ async fn one_mistake_is_one_sentence_and_nothing_goes_live() {
     let (code, _) = draft(&e, &token, shelf()).await;
     let (text, err) = tool(&e, &token, MAKE, json!({"action": "draft", "code": code, "spec": bad})).await;
     assert!(err, "{text}");
-    assert_eq!(text, format!("Nothing was made: {sentence} Fix that one thing and call pocket_make draft again with code \"{code}\"."));
+    // The code isn't echoed before it's proven the bot's own (Mira F6)
+    assert_eq!(text, format!("Nothing was made: {sentence} Fix that one thing and call pocket_make draft again with the same code."));
     assert_eq!(states(&e, &code).await, (vec![versions::DRAFT.to_string()], None));
 
     // A block that carries a link is refused, not cleaned
@@ -185,7 +186,7 @@ async fn publish_before_a_passed_check_is_refused() {
     let (text, err) = tool(&e, &token, MAKE, args("publish", &code, v2)).await;
     assert!(err && text.contains("hasn't passed its check"), "{text}");
     let (text, err) = tool(&e, &token, MAKE, args("check", &code, v2)).await;
-    assert!(err && text.contains("check is over (failed)"), "{text}");
+    assert!(err && text.starts_with(&format!("Version {v2} can't be checked again:")), "{text}");
     assert_eq!(states(&e, &code).await.1, None, "nothing live");
     assert_eq!(made_pockets(&e).await, [code], "the dry runs left nothing behind");
 }
