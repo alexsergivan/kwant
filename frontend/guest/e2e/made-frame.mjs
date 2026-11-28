@@ -3,7 +3,7 @@
 // hash-only policy, from the fake made box (fake/made.mjs, fake/made-app.mjs: kwant's real prelude + Mira's sample app).
 // Fails on: frame attributes other than exactly sandbox="allow-scripts" allow="" referrerpolicy="no-referrer"; the strip
 // not outside and above the frame; a message that should be dropped getting through (5 KB, the 11th in a second, from
-// another window, `act` from the big screen); a violation or a navigation not tearing the frame down; a new version not
+// another window, `act` from the big screen, an ArrayBuffer inside an act); a sparse huge array stalling the page; a violation or a navigation not tearing the frame down; a new version not
 // reloading it; a frame on the host remote; a CSP violation or page error on the page.
 // Usage: PW_CORE=<playwright-core/index.mjs> CHROMIUM=<chrome> node guest/e2e/made-frame.mjs <out dir>
 // Needs the built page in frontend/dist/pocket (npm run build:guest).
@@ -116,6 +116,23 @@ try {
     await sleep(1200);
     const burst = actions(o.code).length - base;
     ok('bridge: 20 messages in a second, at most 10 through', burst > 0 && burst <= 10, String(burst));
+    // Cheap to send, costly to stringify (P1/qa.md F1): a sparse 2^26 array must not stall the page. The page is
+    // pinged while the message lands; the worst answer must come in under 250 ms (unguarded it was 5.5 s).
+    await sleep(1100);
+    base = actions(o.code).length;
+    await f.evaluate(() => parent.postMessage({ type: 'act', name: 'vote', body: { a: new Array(2 ** 26) } }, '*'));
+    let worst = 0;
+    for (let i = 0; i < 10; i++) {
+      const t = Date.now();
+      await Promise.race([p.evaluate(() => 1), sleep(3000)]);
+      worst = Math.max(worst, Date.now() - t);
+      await sleep(30);
+    }
+    ok('bridge: a sparse 2^26 array leaves the page responsive and is dropped', worst < 250 && actions(o.code).length === base, `${worst} ms, ${actions(o.code).length - base} through`);
+    // Anything that stringifies to {} (an ArrayBuffer, Map, Date) would slip under a length cap: dropped.
+    await f.evaluate(() => parent.postMessage({ type: 'act', name: 'vote', body: { collection: 'picks', blob: new ArrayBuffer(1 << 20) } }, '*'));
+    await sleep(300);
+    ok('bridge: an act carrying an ArrayBuffer never reaches the box', actions(o.code).length === base, String(actions(o.code).length - base));
     await clean('phone', o);
 
     // 3. A real CSP violation inside the frame (connect-src 'none'): the prelude reports it, the frame goes.

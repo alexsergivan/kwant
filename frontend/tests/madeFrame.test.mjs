@@ -18,7 +18,7 @@ for (const k of ['window', 'document', 'navigator', 'HTMLElement', 'Element', 'N
 }
 const m = await loadBundled(`
   export { madeFrom } from './guest/src/made/view';
-  export { stateFor, FRAME_ATTRS, AppFrame, MAX_MESSAGE, MAX_PER_SECOND, phoneStrip, screenStrip, stoppedPanel, updatedLine } from './guest/src/made/frame';
+  export { stateFor, messageSize, FRAME_ATTRS, AppFrame, MAX_MESSAGE, MAX_PER_SECOND, phoneStrip, screenStrip, stoppedPanel, updatedLine } from './guest/src/made/frame';
 `);
 const rs = (p) => readFileSync(new URL(`../../${p}`, import.meta.url), 'utf8');
 
@@ -52,6 +52,28 @@ test('bridge: the frame gets only type/api/version/viewer/pocket/me/view', () =>
   assert.deepEqual(m.FRAME_ATTRS, { sandbox: 'allow-scripts', allow: '', referrerpolicy: 'no-referrer' });
   assert.equal(m.MAX_MESSAGE, 4096);
   assert.equal(m.MAX_PER_SECOND, 10);
+});
+
+test('bridge: message size is bounded before any stringify (P1/qa.md F1)', () => {
+  const ok = { type: 'act', name: 'vote', body: { collection: 'picks', values: { pick: 's2' } } };
+  assert.equal(m.messageSize(ok), JSON.stringify(ok).length);
+  const t0 = Date.now();
+  assert.equal(m.messageSize({ type: 'act', body: { a: new Array(2 ** 26) } }), Infinity, 'sparse huge array');
+  assert.ok(Date.now() - t0 < 100, 'refused without walking it');
+  assert.equal(m.messageSize({ a: [1, , 3] }), Infinity, 'holes');
+  assert.equal(m.messageSize({ a: new ArrayBuffer(8) }), Infinity, 'ArrayBuffer');
+  assert.equal(m.messageSize({ a: new Map() }), Infinity, 'Map');
+  assert.equal(m.messageSize({ a: new Date(0) }), Infinity, 'Date');
+  assert.equal(m.messageSize({ a: NaN }), Infinity, 'NaN');
+  assert.equal(m.messageSize({ a: 'x'.repeat(5000) }), Infinity, 'long string');
+  let deep = {};
+  for (let i = 0; i < 10; i++) deep = { d: deep };
+  assert.equal(m.messageSize(deep), Infinity, 'deeper than 8');
+  assert.equal(m.messageSize({ a: Array.from({ length: 1001 }, () => 0) }), Infinity, 'over 1000 items');
+  const cyc = {};
+  cyc.self = cyc;
+  assert.equal(m.messageSize(cyc), Infinity, 'cycle');
+  assert.equal(m.messageSize({ a: 1n }), Infinity, 'BigInt');
 });
 
 test('frame: built with exactly the three attributes, src set last; destroy removes it', () => {

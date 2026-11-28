@@ -43,8 +43,35 @@ export function stateFor(json: unknown): Record<string, unknown> | null {
   return out;
 }
 
-/** The JSON length of a message, or Infinity for anything that isn't plain JSON (cycles, functions, huge numbers). */
-function size(d: unknown): number {
+/**
+ * The JSON length of a message, or Infinity for anything that isn't small plain JSON. The walk comes before any
+ * JSON.stringify and is bounded (nodes, depth, array length, string bytes), so a frame can't make the page do
+ * unbounded work with a cheap-to-send value (a sparse `new Array(2**27)` is cheap to clone and costs seconds to
+ * stringify; an ArrayBuffer/Map/Date stringifies to "{}" and slips under a length cap).
+ */
+export function messageSize(d: unknown): number {
+  let nodes = 0;
+  let bytes = 0;
+  const walk = (v: unknown, depth: number): boolean => {
+    if (++nodes > 1000 || depth > 8) return false;
+    if (v === null || typeof v === 'boolean') return true;
+    if (typeof v === 'number') return Number.isFinite(v);
+    if (typeof v === 'string') return (bytes += v.length) <= MAX_MESSAGE;
+    if (typeof v !== 'object') return false;
+    if (Array.isArray(v)) {
+      if (v.length > 1000) return false;
+      for (let i = 0; i < v.length; i++) if (!(i in v) || !walk(v[i], depth + 1)) return false;
+      return true;
+    }
+    const proto = Object.getPrototypeOf(v);
+    if (proto !== Object.prototype && proto !== null) return false;
+    for (const k of Object.keys(v)) {
+      bytes += k.length;
+      if (bytes > MAX_MESSAGE || !walk((v as Record<string, unknown>)[k], depth + 1)) return false;
+    }
+    return true;
+  };
+  if (!walk(d, 0)) return Infinity;
   try {
     const j = JSON.stringify(d);
     return typeof j === 'string' ? j.length : Infinity;
@@ -103,7 +130,7 @@ export class AppFrame {
   private onMessage = (e: MessageEvent): void => {
     if (this.dead || e.source !== this.el.contentWindow || e.origin !== 'null') return;
     const d = e.data as Record<string, unknown> | null;
-    if (!d || typeof d !== 'object' || Array.isArray(d) || size(d) > MAX_MESSAGE) return;
+    if (!d || typeof d !== 'object' || Array.isArray(d) || messageSize(d) > MAX_MESSAGE) return;
     // A violation is never rate-limited: dropping it would only keep a misbehaving frame alive.
     if (d.type === 'violation') return this.stop(typeof d.what === 'string' ? d.what.slice(0, 60) : 'violation');
     const t = this.now();
