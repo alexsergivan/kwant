@@ -21,7 +21,7 @@ use kwnt::{
     pocket::{
         self, guest,
         kits::{Kit, KitCtx, KitError, Player, Viewer},
-        limits::{Limits, POCKET_ACTIONS_BURST, POCKET_ACTIONS_PER_SEC},
+        limits::{Limits, POCKET_ACTIONS_BURST, POCKET_ACTIONS_PER_SEC, POCKET_BUSY},
         listener,
         made::{
             spec::{MAX_POCKET_ROWS, MAX_STATE_BYTES, MAX_VIEW_BYTES, MAX_VIEW_ROWS, ROWS_FULL, STATE_FULL},
@@ -235,7 +235,7 @@ fn the_pocket_bucket_holds_60_guests_at_10_a_second_to_60_a_second() {
 }
 
 /// The server uses the pocket bucket for every made action, guests' and the host's, with the
-/// per-guest limit's 429 `slow_down`; nothing is saved. Another made pocket, and any other kit's
+/// per-guest limit's 429 `slow_down` but its own sentence (the room is busy); nothing is saved. Another made pocket, and any other kit's
 /// pocket, is not held back by it.
 #[tokio::test]
 async fn a_made_pocket_out_of_actions_says_slow_down_to_guests_and_the_host_and_keeps_nothing() {
@@ -250,10 +250,11 @@ async fn a_made_pocket_out_of_actions_says_slow_down_to_guests_and_the_host_and_
 
     empty_bucket(&t, &code);
     let r = act(&t, &code, &ana, "put", json!({ "collection": "shelf", "values": { "title": "Ulysses" } })).await;
-    assert_eq!((r.status, r.body["error"].as_str(), r.body["message"].as_str()), (StatusCode::TOO_MANY_REQUESTS, Some("slow_down"), Some("Slow down a little.")), "{}", r.body);
+    assert_eq!((r.status, r.body["error"].as_str(), r.body["message"].as_str()), (StatusCode::TOO_MANY_REQUESTS, Some("slow_down"), Some(POCKET_BUSY)), "{}", r.body);
+    assert_eq!(POCKET_BUSY, "Lots of taps at once. Try again in a moment.");
     empty_bucket(&t, &code);
     let r = host_act(&t, &code, &host, "put", json!({ "collection": "shelf", "values": { "title": "Beloved" } })).await;
-    assert_eq!((r.status, r.body["error"].as_str()), (StatusCode::TOO_MANY_REQUESTS, Some("slow_down")), "the host too: {}", r.body);
+    assert_eq!((r.status, r.body["error"].as_str(), r.body["message"].as_str()), (StatusCode::TOO_MANY_REQUESTS, Some("slow_down"), Some(POCKET_BUSY)), "the host too: {}", r.body);
     empty_bucket(&t, &code);
     let r = send(&t.main, "POST", &format!("/api/pockets/{code}/action"), Some(json!({ "name": "lock", "body": { "collection": "shelf" } })), &local()).await;
     assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "the person's card too: {}", r.body);

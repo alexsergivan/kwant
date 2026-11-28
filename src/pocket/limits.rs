@@ -14,6 +14,9 @@ pub const ACTIONS_PER_SEC: f64 = 10.0;
 /// writes a second into one state. Only the made kit uses this bucket in v1.
 pub const POCKET_ACTIONS_BURST: f64 = 120.0;
 pub const POCKET_ACTIONS_PER_SEC: f64 = 60.0;
+/// The 429 `slow_down` sentence when the pocket bucket is out: the room is busy, not this guest
+/// (the per-guest limit keeps "Slow down a little.").
+pub const POCKET_BUSY: &str = "Lots of taps at once. Try again in a moment.";
 /// Join, rejoin and reset-code tries from one address: a burst of 30, then 2 a second. A pub's
 /// Wi-Fi puts everyone behind one address, so this is loose; PIN guessing is stopped per name.
 pub const SIGNIN_BURST: f64 = 30.0;
