@@ -23,7 +23,7 @@ use super::super::kits::{spec_date, KitCtx, KitError, Player, Viewer};
 use super::super::toolkit::{self, Block, Outcome, Rng, TextMatch};
 use super::super::words;
 use super::collections;
-use super::spec::valid_name;
+use super::spec::{valid_name, MAX_POCKET_ROWS, ROWS_FULL};
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use serde_json::{json, Map, Value};
 
@@ -352,11 +352,15 @@ pub fn answer(ctx: &mut KitCtx, state: &mut Value, actor: &Viewer, body: &Value)
     if !state["rows"][cfg.collection].is_array() {
         state["rows"][cfg.collection] = json!([]);
     }
+    let full = collections::total_rows(state) >= MAX_POCKET_ROWS;
     let list = state["rows"][cfg.collection].as_array_mut().expect("just made a list");
     let same = |r: &Value| r["owner"].as_str() == Some(who.as_str()) && r["values"]["q"].as_u64().unwrap_or(0) == q;
     if let Some(row) = list.iter_mut().find(|r| same(r)) {
         row["values"] = values;
         row["at"] = json!(at);
+    } else if full {
+        // L6: a new row past the pocket's 3,000, as in `put`
+        return Err(not_now(ROWS_FULL));
     } else {
         list.push(json!({ "id": collections::new_row_id(), "owner": who, "values": values, "at": at }));
     }
