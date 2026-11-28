@@ -252,6 +252,45 @@ test('a team job opens in the pane: led-by meta, the lead’s answer, the team�
   root.unmount();
 });
 
+test('done-rows-fold-handoffs: the team job’s pane lists its folded hand-offs, one line each, and Open opens that thread', async () => {
+  const opened = [];
+  const { q, qa, root } = await mountInbox({ onOpen: (i) => opened.push(i) });
+  // Collapsed row: unchanged, no hand-off lines in it
+  assert.equal(q('[data-row="tj-spring"] [data-folded-row]'), null);
+  await click(q('[data-option="tj-spring"]'));
+  assert.equal(q('[data-done-folded] h3').textContent, 'Hand-offs');
+  const rows = qa('[data-folded-row]');
+  assert.deepEqual(rows.map((r) => r.getAttribute('data-folded-row')), ['dl-1', 'dl-2']);
+  assert.match(rows[0].textContent, /^Ben · Compare house blend prices · Nov 11, 10:34\u00a0PM\s*Open/);
+  assert.equal(rows[0].querySelector('time').getAttribute('dateTime'), fx.AWAY_TEAM_JOB.folded[0].timestamp);
+  const open = rows[1].querySelector('[data-open-folded="dl-2"]');
+  assert.equal(open.getAttribute('aria-label'), 'Open Cody’s hand-off: Draft the spring sale email');
+  // It sits after the trail and before Why
+  assert.ok(q('[data-done-trail]').compareDocumentPosition(q('[data-done-folded]')) & Node.DOCUMENT_POSITION_FOLLOWING);
+  assert.ok(q('[data-done-folded]').compareDocumentPosition(q('[data-done-why]')) & Node.DOCUMENT_POSITION_FOLLOWING);
+  await click(open);
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].kind, 'delegation');
+  assert.equal(opened[0].id, 'dl-2');
+  assert.equal(opened[0].kwant_id, 'k-cody');
+  assert.deepEqual(opened[0].link, { thread_id: 'th-cody', channel_id: null, direct_kwant_id: null });
+  root.unmount();
+});
+
+test('done-rows-fold-handoffs: teamFolded keeps valid entries of team jobs only; none, none drawn', async () => {
+  assert.equal(a.teamFolded(fx.AWAY_TEAM_JOB).length, 2);
+  assert.deepEqual(a.teamFolded({ ...fx.AWAY_TEAM_JOB, folded: undefined }), []);
+  assert.deepEqual(a.teamFolded({ ...fx.AWAY_TEAM_JOB, kind: 'delegation' }), [], 'only team jobs');
+  const bad = [null, { delegation_id: 'x', kwant_name: 'B', title: '', link: { thread_id: 't' } }, { delegation_id: 'y', kwant_name: 'B', title: 'T', link: { thread_id: null, channel_id: null, direct_kwant_id: null } }, { delegation_id: 'z', kwant_name: 'B', title: 'T' }];
+  assert.deepEqual(a.teamFolded({ ...fx.AWAY_TEAM_JOB, folded: [...bad, fx.AWAY_TEAM_JOB.folded[0]] }).map((f) => f.delegation_id), ['dl-1']);
+  const data = clone(fx.AWAY_INBOX);
+  delete data.items.find((i) => i.id === 'tj-spring').folded;
+  const { q, root } = await mountInbox({}, data);
+  await click(q('[data-option="tj-spring"]'));
+  assert.equal(q('[data-done-folded]'), null, 'an older server sends no folded: no section');
+  root.unmount();
+});
+
 test('F7: a finished hand-off with no review and no part B fields: summary answer, Ask Cody to redo in chat opens its chat', async () => {
   const data = clone(fx.AWAY_INBOX);
   data.items.push(clone(fx.AWAY_HANDOFF));

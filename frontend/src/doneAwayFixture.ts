@@ -141,6 +141,11 @@ export const AWAY_TEAM_JOB: InboxItem = {
   why: 'Plan a spring sale for the house blend and draft the email.',
   why_kind: 'request',
   source: { kind: 'team_job', delegation_id: 'dl-1' },
+  // done-rows-fold-handoffs: Ben's and Cody's finished hand-offs, folded into this row
+  folded: [
+    { delegation_id: 'dl-1', kwant_id: 'k-ben', kwant_name: 'Ben', title: 'Compare house blend prices', timestamp: at('22:34:10'), link: { thread_id: 'th-ben', channel_id: null, direct_kwant_id: null } },
+    { delegation_id: 'dl-2', kwant_id: 'k-cody', kwant_name: 'Cody', title: 'Draft the spring sale email', timestamp: at('22:39:02'), link: { thread_id: 'th-cody', channel_id: null, direct_kwant_id: null } },
+  ],
 };
 
 export const AWAY_INBOX: InboxResponse = {
