@@ -8,6 +8,209 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.9.60] - 2026-11-29
+
+kwant 0.9.60: a chat that says it waits for your answer once, not twice, a hand-off card that says it waits for the usage limit, and a retry time on your own clock, a "for <job> · <lead>" line under a teammate's question in the Inbox, and Done times that match when the result came and notifications that say who got a task a lead handed on by @mention.
+
+### Fixed
+- While a bot waits for your answer, the chat says so once: the Needs-you strip carries the question with Go to the question, a Stop ("Stop team" in a team chat) and, in a team chat, where the team is; the separate waiting banner above it is no longer drawn. A thread keeps only its header Stop (#1367)
+- When a hand-off hits a usage limit, its card in the lead's chat says "<bot> waits for the usage limit · back 16:42" with a clock instead of "working on it", and the retry notice gives the time on your clock ("at 16:42", "tomorrow at 09:10") instead of UTC (#1370)
+- A teammate's question in the Inbox now names the job and lead it belongs to ("for Compare three caterers · Planner"), and a result that came after the person answered shows the time it arrived instead of the time the question was asked (#1372)
+- When a team lead hands work on by @mentioning a teammate in its reply, the notification now says who got the task ("Lead handed “Find three caterers” to Researcher") instead of "Lead replied"; a reply whose @mention hands nothing on still says "replied" (#1380)
+
+## [Mac 0.9.59] - 2026-11-28
+
+kwant 0.9.59: teammate cards that say when they still need your answer, a bot status that says how the last turn ended, one lead reply and one notification per teammate result, a signed-in account on a usage limit still counts as signed in and notifications that say what a bot asked or did.
+
+### Added
+- The bot status (GET /api/bots/status and the bot_status push) says how each bot's last turn ended, completed, failed or cancelled, as last_outcome beside last_finished_at; like that time it is kept in memory and clears on restart (#1353)
+
+### Changed
+- Notifications now say what happened: a bot's question shows the question and its choices, a lead that only handed work on says who got the task instead of "replied", and a teammate that is blocked says so with its reason (#1365)
+
+### Fixed
+- A teammate's card in your chat no longer says it finished while the teammate still waits for your answer: it reads "<name> needs your answer to finish" in amber with a Go to it button, and turns green again once you answer (#1357)
+- In a team job, the lead now posts one reply and sends one notification for each teammate result, instead of repeating the same reply two or three times in the same second; its review check stays a short line with no notification, and a reminder to review comes at most once, after 2 minutes (#1358)
+- When a signed-in account hits a usage limit, kwant no longer acts as if you have no account: the footer keeps the account as signed in, the header doesn't say "no account yet", no Getting started banner appears and bots don't show "Can't run"; the waiting turn still retries when the limit resets (#1360)
+
+## [Mac 0.9.58] - 2026-11-27
+
+kwant 0.9.58: plain bot replies, no blank page after deleting a bot, a one-click Railway card on kwant.si, member bots' requests show in team chats, clearer small avatars and the perk-up on send is back.
+
+### Added
+- kwant.si has a Deploy on Railway card: run kwant in the cloud in one click, no server needed (#1343)
+
+### Changed
+- Bot replies are plain text on the page again, with a thin line in the bot's avatar colour beside them to show who is talking. Coloured boxes now only mean something needs you: an error, a warning, a stopped reply or a question. Your own messages and guests' keep their bubbles (#1330)
+
+### Fixed
+- Deleting a bot that belongs to a team no longer turns the whole page blank until you refresh. If that bot's own chat was open, you move to #general (or the next chat left), and if a page ever hits an error it now shows a short note and a Reload button instead of going white (#1337)
+- In a team chat, an approval request from a bot that is a member (not the lead) now shows in that chat, because kwant reads the chat's member list as a list of bots (#1349)
+- On small avatars (the sidebar, chat headers and phone replies), the mood, status and model marks now sit on the avatar's corner instead of covering its face, and only each bot's newest reply shows its mood (#1351)
+- When you send a bot a message in a direct chat, its avatar perks up again (wide eyes and a small hop) before it starts thinking; the thinking blink used to cut it off (#1354)
+
+## [Mac 0.9.57] - 2026-11-27
+
+kwant 0.9.57: living bot avatars.
+
+### Added
+- **Your bots come alive.** A bot's avatar now has a face for each mood, so you can see at a glance whether it is working, finished or needs you; only the newest reply shows the mood. In the sidebar, the chat header and a bot's home, avatars blink and glance around now and then, and look your way when you point at their row. A bot perks up when you message it, hops to say hello when it joins a space and hops once as its reply lands. Saving a new icon or colour in Space settings plays a short shine on that space's tile in the rail. With reduced motion on, nothing moves and only the faces change (#1287)
+
+## [Mac 0.9.56] - 2026-11-27
+
+kwant 0.9.56: a time on every chat row.
+
+### Changed
+- Your own messages and the reply that is still being written now show their time too, in the same place and format as a finished reply's (#1281)
+
+## [Mac 0.9.55] - 2026-11-26
+
+kwant 0.9.55: bots use their tools at a sign-in page, Open Tools on a step that needs a fix, less memory at idle, the full tool directory, no browser start stall, the chat holds your place while you read and reply bubbles in each bot's colour.
+
+### Changed
+- A step that needs a fix in Tools says "needs you in Tools" on its card, the strip, the Inbox and the sidebar, and its Open Tools button opens that server's row in Tools (#1264)
+- Each bot's reply bubble now has a dark tint of its avatar's colour, so in a team chat you can tell at a glance which bot is talking (#1273)
+
+### Fixed
+- When a bot hits a sign-in page for a site its tools already cover, it uses those tools instead of asking you to sign in in the browser; if the secret saved for those tools is rejected, kwant asks you to fix it in Tools (#1262)
+- kwant no longer loads the Find a tool directory at startup; it syncs on your first search, so the app idles on less memory (#1265)
+- Find a tool keeps its copy of the MCP directory on disk instead of in memory, so it is no longer cut off at 60,000 servers (#1268)
+- The bot browser no longer stalls about 8 seconds on some starts; a reply from a page that already closed is dropped instead of waited for (#1266)
+- While you scroll up to read, the chat no longer jumps: only your own scrolling or a jump you press moves it, and it follows new replies again once you reach the bottom, send, or press jump to latest (#1270)
+
+## [Mac 0.9.54] - 2026-11-26
+
+kwant 0.9.54: your first bot opens #general, Get started names your real starter bots, one hello for a hello, the README names the real starter bots, 24 space icons with a holo pick and no dead "From this reply" label.
+
+### Added
+- The space icon picker in New space and Space settings has 24 pixel icons instead of 8 (shop, code, mail, music, coffee, pets and more), the icon you pick gets a holographic edge, and arrow keys move between icons (#1225)
+
+### Changed
+- A space's first bot opens #general, as the Get started checklist says, instead of the bot's own chat; later bots still open their own chat, and on a phone a fresh main space opens #general while Get started is there (#1217)
+
+### Fixed
+- Get started in your main space names the starter bots you actually have (Assistant, Researcher and Writer on a fresh install) instead of Architect, TechLead and DevOps (#1223)
+- Saying hi to a team ("hi team!", "hey folks", "bye y'all") counts as small talk, so you get one short hello instead of a reply from every bot (#1222)
+- The README says a fresh install starts with the @helpers team in #general (Assistant, Researcher and Writer), not Architect, TechLead and DevOps; a test keeps it in line with the real starter bots (#1218)
+- Charts and tables made from a bot's reply no longer show a "From this reply" label that looked like a button but did nothing; when the numbers come from task checks or an attachment, a quiet line still says so (#1261)
+
+## [Mac 0.9.53] - 2026-11-26
+
+kwant 0.9.53: restarts keep programs your bots left running, no double messages in Telegram, a shorter sidebar, Dev mode's grid out from behind your messages, /api/health shows whether routines are still being checked, /api/health and the log name a scheduler step that runs too long, plain words in the chat, pushes and the Mac menu, easier-to-read routine labels, one reply to a hello and steps that say what each command did.
+
+### Added
+- /api/health has a new "scheduler" field with the time of the last finished pass of the loop that runs routines, follow-ups and parked work, and "stale": true when it hasn't finished one in 90 s; the server logs a warning then too, and "status" and HTTP 200 are unchanged (#1210)
+- /api/health's "scheduler" field now also shows which step of the routines loop is running and since when ("step", "step_started_at"), and the server log names a step that runs longer than 60 s, then logs once more when it ends (#1212)
+
+### Changed
+- The systemd unit in the README, the install docs and install.sh now sets KillMode=process, so restarting or updating kwant on Linux no longer stops programs a bot left running in the background; `systemctl status kwnt` lists them and `kill <pid>` stops one (#1206)
+- The sidebar's top block shows Search, Inbox and Routines; Mission board, Idea jar and Parallel Universe sit under a closed More and move up once you open them in that space, or while the Idea jar has ideas ready (#1207)
+- Dev mode's blueprint grid now stays at the edges of the chat pane and fades out before your messages, so no lines run behind text; phones don't show it (#1209)
+- The chat no longer shows a "Running on … tier" line (it goes to the server log; Details still shows the model), and pushes, the Mac menu and the terminal say "kwant" instead of "kwant bots" (#1195)
+- The routine form's labels and hints are a little larger and easier to read, and the Done button in the Needs you strip now says "Needs you" to screen readers, as the screen does (#1213)
+- Steps say what each command did ("Checking git status", "Reading shop.toml", "Fetching shop.example.com") instead of "Running a command"; built-in tools such as ToolSearch read in words, and the working line under the composer no longer shows a raw command (#1224)
+
+### Fixed
+- A Telegram message whose answer got lost after sending (a timeout, a dropped connection or a Telegram server error) is no longer sent a second time, so replies and question cards don't show up twice; a message that never left still retries (#1208)
+- Saying hi, thanks or goodbye to a team gets one reply back instead of hand-offs to every bot that reply names; a go-ahead such as "ok, go ahead" still hands work on (#1215)
+
+## [Mac 0.9.52] - 2026-11-25
+
+kwant 0.9.52: one working scene instead of a strip and a steps card, plain words for AIs and AI use, plain words on the sign-in, team and update screens, a shorter New routine form, plain words in the folder picker and the thinking note, silent stops show up in Needs you, four short Settings pages and "AI" instead of "engine" on the New bot form.
+
+### Changed
+- While a bot works, the chat shows one thing: the bot at its laptop saying what it's doing, with the time, a step count and its steps one tap away, instead of a separate working strip and steps card (#1192)
+- Settings, the AI picker, the New bot form and the usage panel now say "AI", "kwant picks" and "AI use" instead of Laya, engine and fresh tokens (#1196)
+- The sign-in, team, update and phone-app screens now say "kwant", "Team folder" and "your team of AI bots" instead of "kwant bots", "Team Workspace" and Laya (#1197)
+- A new routine asks for a name, what to do and when; the bot and where it posts sit on one line under it, with Change to pick others (#1200)
+- The folder picker on Mac and Linux asks for "a folder on this computer for your team" instead of "Select Team Workspace Folder", and the thinking note says "This AI" instead of "This engine" (#1201)
+- Settings › All spaces is split into four short pages, General, Bots on their own, Usage and Notifications, with one Save, and Find a setting looks across all four (#1204)
+- The New bot form, the steps list and Apps & accounts now say "AI" instead of "engine" (#1205)
+
+### Fixed
+- When kwant stops a reply because the bot went silent too long, it now also shows up once in Needs you, so you see it was stopped (#1202)
+
+## [Mac 0.9.51] - 2026-11-25
+
+kwant 0.9.51: a grey Retried on steps the bot recovered from, a Stopped line in the chat when you press Stop, one line that says which bot answers, Telegram that still gets every question and approval when kwant is busy, push and webhook notices that still say a bot waits for you when kwant is busy, a New bot form that asks for a name and a job, space icons drawn in kwant's pixel style, a chat that stops saying "getting started" once the reply has ended, a Connect sheet that ticks every bot in the space for you, a Skip to conversation link and cleaner keyboard paths and Mistral as an AI you connect with your own key.
+
+### Added
+- Mistral is now one of the AIs you can connect: paste your own Mistral API key in Get started or Settings, and bots can run on Mistral Small, Medium or Large, paid per use on your Mistral account (#1132)
+
+### Changed
+- A step the bot recovered from says Retried in grey instead of Failed in red; command steps say what they did in plain words, and the exact command is one tap away under Show command (#1175)
+- When you ask a team, the big router card is now one line that says which bot got your message and why; Who else shows the other bots that could answer (#1180)
+- The New bot form now asks only for a name and what the bot should do; the avatar follows the job, and persona, model, personality and the rest are under More options (#1188)
+- Space icons are now drawn in kwant's pixel style, in each space's own colour, in the sidebar, the space switcher and both icon pickers; stored icons stay as they are (#1189)
+- Connecting an app for the first time now ticks every bot in the space, turned on; Choose bots lets you pick fewer (#1191)
+
+### Fixed
+- Pressing Stop now leaves a short "Stopped" line in the chat, with the steps the bot had taken, so a stopped question no longer looks answered (#1178)
+- Telegram no longer misses a bot's question or approval, or leaves live buttons on a closed card, when kwant gets busy (#1185)
+- When the server was busy, a push or webhook notice that a bot waits for your approval could be lost; it is now sent once kwant catches up (#1187)
+- A chat no longer stays on "getting started" after the app missed the end of a reply; the app catches up when it reconnects, and a bot stuck for minutes is stopped with a short line saying so (#1181)
+- Keyboard and screen-reader users can skip past the sidebar to the conversation; sidebar rows are one button each, long code blocks can be reached with the keyboard, and the app behind New bot can't be clicked while it is open (#1186)
+
+## [Mac 0.9.50] - 2026-11-25
+
+kwant 0.9.50: your sent message showing right away on your other open screens and a smaller message box, with one chip that shows who answers.
+
+### Changed
+- The message box takes less room: one Answers chip shows who answers and opens the member list, the tip line goes after your first message, and suggestions stay hidden while a bot replies (#1173)
+
+### Fixed
+- A message you send now shows at once on your other open screens, not when the bot's turn ends (#1172)
+
+## [Mac 0.9.49] - 2026-11-24
+
+kwant 0.9.49: two chat fixes: no blank strip above the message box after you accept a request, and a long new message landing in view.
+
+### Fixed
+- After you accept a request in a chat, the message box moves back under the last message instead of leaving a blank strip, and a long message that arrives while you're at the bottom now lands in view (#1166)
+
+## [Mac 0.9.48] - 2026-11-24
+
+kwant 0.9.48: a History button on a routine's row in a chat that opens its History in Routines, "Answered later" on a routine run you answered after it stopped to ask and a Run again button on a failed routine's Needs-you card and Inbox row, and Open routine on its notice.
+
+### Added
+- A routine's row in a chat now has a History button next to Show, which opens Routines on that routine with its History open; on a phone it shows as an icon (#1128)
+- A routine run that stopped to ask you something now reads "Answered later" in Routines once you answer, on the card, in the chat or in Telegram; a dismissed question leaves it as it was (#1125)
+- A failed routine run now has "Run again" on its Needs-you card and its Inbox row, which starts the routine right there, and the "Routine failed" notice has "Open routine", which opens Routines on it (#1121)
+
+## [Mac 0.9.47] - 2026-11-24
+
+kwant 0.9.47: a "Sign in again" that opens the connection that needs it, suggested-connection cards that show their real state, a Connect sheet that names the app, not its code name, a failed routine that tells you once and labels its automatic retries, a routine whose question nobody answered that says it needs you instead of OK, routine runs in the Inbox that carry their routine's id, a failed routine's Inbox row that shows the bot's own words instead of the raw tool error, a routine's chat card that shows the routine as it is now, not as it was made, Routines with a plain Paused pill for a paused routine and full-size tap targets on a phone and Inbox routine rows without stray ** marks, which open the thread the routine posts in.
+
+### Added
+- Routine runs in the Inbox and the away summary (GET /api/inbox and GET /api/away) now carry routine_id, so an app can run that routine again (#1114)
+
+### Changed
+- "Sign in again" on a connection's line in a chat or in the Inbox now opens Settings › Apps & accounts › Advanced on that connection's row, lit and focused, with its own "Sign in again" button; the action has one name everywhere ("Sign in again", or "Connect again" for app accounts). (#1092)
+
+### Fixed
+- The card for a connection a bot suggested now shows the server's real state after a reload, on another device or once Settings closes: ready, needs sign-in, or "Removed in Settings". (#1096)
+- Connecting an app a bot suggested opens a sheet that uses the app's name, such as "Google Search Console", instead of its internal code name (#1105)
+- When a routine fails and kwant retries it on its own, History labels those runs "Retried automatically" instead of "Run now", and you get one notice instead of one per try (#1111)
+- A routine whose bot asked you something that nobody answered in time no longer counts as OK: History reads "Needed your answer, didn’t finish" and the question waits in Needs you (#1112)
+- A failed routine run's row in the Inbox and the away summary now shows the bot's reply about the failure instead of the raw tool error; the raw error still shows when the bot said nothing (#1118)
+- The chat card that made a routine now shows the routine as it is now: its current time and next run, "Paused" with Resume once it's paused, and a plain note once it's deleted (#1116)
+- In Routines, a paused routine's pill now reads "Paused" instead of a green OK, with its last result in the "last ran" line, and on a phone the on/off switch and "Open result" are 44 px tap targets (#1120)
+- Routine rows in the Inbox no longer show stray ** bold marks in their summary, and a routine that posts in a thread now opens that thread from its Inbox row and its failure notice (#1123)
+
+## [Mac 0.9.46] - 2026-11-23
+
+kwant 0.9.46: chats that carry on once you sign in again.
+
+### Changed
+- Signing in again to a connection now closes its open "needs you" lines for every bot ("It works again.") and each chat it stopped carries on once by itself; the first connect of a server a bot suggested carries that chat on, and deleting a connection closes its open lines as "Removed." (#1089)
+
+## [Mac 0.9.45] - 2026-11-23
+
+kwant 0.9.45: goal notices that say who fixed them.
+
+### Fixed
+- When a bot's fix brings a broken goal back, the recovered notice now says so ("{bot}'s fix worked; its checks pass again.") instead of "Its checks pass again. Nothing else to do.", and a broken goal's notice gives the time it first failed, the same time its row shows (#1082)
+
 ## [Mac 0.9.44] - 2026-11-23
 
 kwant 0.9.44: goal drafts that say why they failed.

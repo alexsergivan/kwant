@@ -18,6 +18,10 @@ pub const ENDED: &str = "ended";
 
 /// Guest keys one player may hold at once (phones, a laptop); the oldest goes first.
 pub const MAX_KEYS_PER_PLAYER: i64 = 5;
+/// Host-link sessions (pa1b) one pocket keeps per role (`host`, `screen`); the oldest goes first.
+pub const MAX_LINK_SESSIONS_PER_ROLE: i64 = 5;
+/// Unspent host-link tokens one pocket keeps per role; the oldest goes first.
+pub const MAX_LINK_TOKENS_PER_ROLE: i64 = 10;
 
 #[derive(Debug, Clone, FromRow, PartialEq)]
 pub struct PocketRow {
@@ -72,7 +76,7 @@ pub struct PocketCounts {
     pub removed: i64,
 }
 
-const POCKET_COLS: &str = "code, kit, title, spec, kit_state, state, version, owner_kwant_id, opens_at, closes_at, \
+pub(crate) const POCKET_COLS: &str = "code, kit, title, spec, kit_state, state, version, owner_kwant_id, opens_at, closes_at, \
     ended_at, expires_at, host_key_hash, created_at";
 const PLAYER_COLS: &str = "pocket_code, id, name, name_key, avatar, team, pin_hash, pin_salt, wrong_tries, \
     total_wrong, locked_until, pin_locked, last_wrong_at, reset_code_hash, reset_expires_at, pin_reset_at, \
@@ -176,6 +180,36 @@ impl Database {
                 at TEXT NOT NULL
             )",
             "CREATE INDEX IF NOT EXISTS pocket_events_pocket ON pocket_events(pocket_code, id)",
+            // pa1b host and screen links: a one-time `token` (10 minutes) becomes a `session`
+            // with that role. Only the sha256 of either is kept
+            "CREATE TABLE IF NOT EXISTS pocket_host_links (
+                key_hash TEXT PRIMARY KEY,
+                pocket_code TEXT NOT NULL,
+                kind TEXT NOT NULL CHECK (kind IN ('token', 'session')),
+                role TEXT NOT NULL CHECK (role IN ('host', 'screen')),
+                created_at TEXT NOT NULL,
+                expires_at TEXT
+            )",
+            "CREATE INDEX IF NOT EXISTS pocket_host_links_pocket ON pocket_host_links(pocket_code, kind, role)",
+            // pa7 For Friday: a pocket's start time, the chat it came from, and the once-only
+            // reminder and results post. One row per pocket, deleted with it.
+            "CREATE TABLE IF NOT EXISTS pocket_schedule (
+                pocket_code TEXT PRIMARY KEY,
+                origin TEXT,
+                starts_at TEXT,
+                zone TEXT NOT NULL DEFAULT 'UTC',
+                opens_from_when INTEGER NOT NULL DEFAULT 0,
+                closes_from_when INTEGER NOT NULL DEFAULT 0,
+                remind_at TEXT,
+                reminded_at TEXT,
+                results_posted_at TEXT
+            )",
+            // pa7: the chat messages that carry a pocket's results with guest names. Kept after
+            // the pocket is deleted, so its expiry can blank those names in the chat too.
+            "CREATE TABLE IF NOT EXISTS pocket_result_posts (
+                message_id TEXT PRIMARY KEY,
+                pocket_code TEXT NOT NULL
+            )",
         ] {
             sqlx::query(stmt).execute(&self.pool).await?;
         }
@@ -218,6 +252,46 @@ impl Database {
     pub async fn pocket_codes_open(&self) -> Result<Vec<String>, DbError> {
         let rows: Vec<(String,)> = sqlx::query_as("SELECT code FROM pocket_apps WHERE state = 'open'").fetch_all(&self.pool).await?;
         Ok(rows.into_iter().map(|r| r.0).collect())
+    }
+
+    /// pa13a: codes of open pockets of one kit (the front desk's Needs-you items and restarts).
+    pub async fn pocket_codes_open_of_kit(&self, kit: &str) -> Result<Vec<String>, DbError> {
+        let rows: Vec<(String,)> = sqlx::query_as("SELECT code FROM pocket_apps WHERE state = 'open' AND kit = ?").bind(kit).fetch_all(&self.pool).await?;
+        Ok(rows.into_iter().map(|r| r.0).collect())
+    }
+
+    /// Codes of every pocket of one kit, open or ended, oldest first. pa13a: a front desk guest's
+    /// data expires 7 days after their last message, also after the end. pa14b: walls whose
+    /// best-30 pick may be due.
+    pub async fn pocket_codes_of_kit(&self, kit: &str) -> Result<Vec<String>, DbError> {
+        let rows: Vec<(String,)> = sqlx::query_as("SELECT code FROM pocket_apps WHERE kit = ? ORDER BY created_at").bind(kit).fetch_all(&self.pool).await?;
+        Ok(rows.into_iter().map(|r| r.0).collect())
+    }
+
+    /// pa13a: forgets one player for good (their data expired): their row, keys and events.
+    /// Unlike [`Self::pocket_player_remove`] nothing of them stays, not even the name.
+    pub async fn pocket_player_forget(&self, code: &str, id: &str) -> Result<bool, DbError> {
+        let mut tx = self.pool.begin().await?;
+        for table in ["pocket_events", "pocket_guest_keys"] {
+            sqlx::query(&format!("DELETE FROM {table} WHERE pocket_code = ? AND player_id = ?")).bind(code).bind(id).execute(&mut *tx).await?;
+        }
+        let done = sqlx::query("DELETE FROM pocket_players WHERE pocket_code = ? AND id = ?").bind(code).bind(id).execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    /// pa10c: forgets every player of a pocket for good (the host deleted the answers): rows
+    /// (removed ones too), guest keys and every event about a player, in one transaction.
+    /// Returns the ids that went; the pocket and its own events stay.
+    pub async fn pocket_forget_all_players(&self, code: &str) -> Result<Vec<String>, DbError> {
+        let mut tx = self.pool.begin().await?;
+        let ids: Vec<(String,)> = sqlx::query_as("SELECT id FROM pocket_players WHERE pocket_code = ?").bind(code).fetch_all(&mut *tx).await?;
+        sqlx::query("DELETE FROM pocket_events WHERE pocket_code = ? AND player_id IS NOT NULL").bind(code).execute(&mut *tx).await?;
+        for table in ["pocket_guest_keys", "pocket_players"] {
+            sqlx::query(&format!("DELETE FROM {table} WHERE pocket_code = ?")).bind(code).execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+        Ok(ids.into_iter().map(|r| r.0).collect())
     }
 
     pub async fn pocket_counts(&self, code: &str) -> Result<PocketCounts, DbError> {
@@ -283,7 +357,7 @@ impl Database {
     /// Deletes the pocket, its players, keys and events. Final: there is no undo.
     pub async fn pocket_delete(&self, code: &str) -> Result<bool, DbError> {
         let mut tx = self.pool.begin().await?;
-        for table in ["pocket_events", "pocket_guest_keys", "pocket_players"] {
+        for table in ["pocket_events", "pocket_guest_keys", "pocket_host_links", "pocket_players", "pocket_schedule"] {
             sqlx::query(&format!("DELETE FROM {table} WHERE pocket_code = ?")).bind(code).execute(&mut *tx).await?;
         }
         let done = sqlx::query("DELETE FROM pocket_apps WHERE code = ?").bind(code).execute(&mut *tx).await?;
@@ -498,16 +572,304 @@ impl Database {
         .await?)
     }
 
-    /// Rows a pocket still has in each table, for tests and the sweeper's checks.
+    /// A pocket's event log, oldest first: `(player_id, kind, payload JSON)`. What an export of
+    /// the pocket would read; the privacy tests read it too.
+    pub async fn pocket_events(&self, code: &str) -> Result<Vec<(Option<String>, String, String)>, DbError> {
+        Ok(sqlx::query_as("SELECT player_id, kind, payload FROM pocket_events WHERE pocket_code = ? ORDER BY id").bind(code).fetch_all(&self.pool).await?)
+    }
+
+    /// Rows a pocket still has: `[pocket, players, keys, events]`, where keys are guest keys
+    /// plus host-link tokens and sessions. For tests and the sweeper's checks.
     pub async fn pocket_row_counts(&self, code: &str) -> Result<[i64; 4], DbError> {
         let mut out = [0i64; 4];
-        for (i, (table, col)) in [("pocket_apps", "code"), ("pocket_players", "pocket_code"), ("pocket_guest_keys", "pocket_code"), ("pocket_events", "pocket_code")]
-            .iter()
-            .enumerate()
+        for (i, (table, col)) in [
+            ("pocket_apps", "code"),
+            ("pocket_players", "pocket_code"),
+            ("pocket_guest_keys", "pocket_code"),
+            ("pocket_events", "pocket_code"),
+            ("pocket_host_links", "pocket_code"),
+        ]
+        .iter()
+        .enumerate()
         {
             let (n,): (i64,) = sqlx::query_as(&format!("SELECT COUNT(*) FROM {table} WHERE {col} = ?")).bind(code).fetch_one(&self.pool).await?;
-            out[i] = n;
+            // Host links count with the keys
+            out[if i == 4 { 2 } else { i }] += n;
         }
         Ok(out)
+    }
+
+    // Host and screen links (pa1b)
+
+    /// Saves a one-time link token for `role`, drops this pocket's expired tokens, and keeps only
+    /// the newest [`MAX_LINK_TOKENS_PER_ROLE`] unspent ones of that role.
+    pub async fn pocket_link_token_insert(&self, code: &str, role: &str, token_hash: &str, now: DateTime<Utc>, expires_at: DateTime<Utc>) -> Result<(), DbError> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("DELETE FROM pocket_host_links WHERE pocket_code = ? AND kind = 'token' AND expires_at <= ?")
+            .bind(code)
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO pocket_host_links (key_hash, pocket_code, kind, role, created_at, expires_at) VALUES (?, ?, 'token', ?, ?, ?)")
+            .bind(token_hash)
+            .bind(code)
+            .bind(role)
+            .bind(now)
+            .bind(expires_at)
+            .execute(&mut *tx)
+            .await?;
+        Self::keep_newest_links(&mut tx, code, "token", role, MAX_LINK_TOKENS_PER_ROLE).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Spends a token of `code` that is still good at `now` and saves `session_hash` as a session
+    /// with the token's role, keeping the newest [`MAX_LINK_SESSIONS_PER_ROLE`] of that role.
+    /// `None` for a spent, expired, unknown or other pocket's token. The `bool` is true when an
+    /// older session was dropped to make room.
+    pub async fn pocket_link_spend(&self, code: &str, token_hash: &str, session_hash: &str, now: DateTime<Utc>) -> Result<Option<(String, bool)>, DbError> {
+        let mut tx = self.pool.begin().await?;
+        let spent: Option<(String,)> =
+            sqlx::query_as("DELETE FROM pocket_host_links WHERE key_hash = ? AND pocket_code = ? AND kind = 'token' AND expires_at > ? RETURNING role")
+                .bind(token_hash)
+                .bind(code)
+                .bind(now)
+                .fetch_optional(&mut *tx)
+                .await?;
+        let Some((role,)) = spent else {
+            tx.commit().await?;
+            return Ok(None);
+        };
+        sqlx::query("INSERT INTO pocket_host_links (key_hash, pocket_code, kind, role, created_at, expires_at) VALUES (?, ?, 'session', ?, ?, NULL)")
+            .bind(session_hash)
+            .bind(code)
+            .bind(&role)
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+        let dropped = Self::keep_newest_links(&mut tx, code, "session", &role, MAX_LINK_SESSIONS_PER_ROLE).await?;
+        tx.commit().await?;
+        Ok(Some((role, dropped > 0)))
+    }
+
+    async fn keep_newest_links(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, code: &str, kind: &str, role: &str, keep: i64) -> Result<u64, DbError> {
+        let done = sqlx::query(
+            "DELETE FROM pocket_host_links WHERE pocket_code = ? AND kind = ? AND role = ? AND key_hash NOT IN \
+             (SELECT key_hash FROM pocket_host_links WHERE pocket_code = ? AND kind = ? AND role = ? ORDER BY created_at DESC, rowid DESC LIMIT ?)",
+        )
+        .bind(code)
+        .bind(kind)
+        .bind(role)
+        .bind(code)
+        .bind(kind)
+        .bind(role)
+        .bind(keep)
+        .execute(&mut **tx)
+        .await?;
+        Ok(done.rows_affected())
+    }
+
+    /// The role of a link session of `code` (`host` or `screen`), if `session_hash` is one.
+    pub async fn pocket_link_session_role(&self, code: &str, session_hash: &str) -> Result<Option<String>, DbError> {
+        let row: Option<(String,)> = sqlx::query_as("SELECT role FROM pocket_host_links WHERE key_hash = ? AND pocket_code = ? AND kind = 'session'")
+            .bind(session_hash)
+            .bind(code)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row.map(|r| r.0))
+    }
+
+    /// Drops every host-role link of `code`, spent or not (a rotated host key). Screen links stay.
+    pub async fn pocket_link_drop_host(&self, code: &str) -> Result<u64, DbError> {
+        let done = sqlx::query("DELETE FROM pocket_host_links WHERE pocket_code = ? AND role = 'host'").bind(code).execute(&self.pool).await?;
+        Ok(done.rows_affected())
+    }
+}
+
+/// pa7: a pocket's schedule row (see `crate::pocket::schedule`).
+#[derive(Debug, Clone, FromRow, PartialEq)]
+pub struct ScheduleRow {
+    pub pocket_code: String,
+    /// The chat the pocket came from, as JSON (`crate::pocket::Origin`); `None`: notifications only.
+    pub origin: Option<String>,
+    /// The spec's `when` (the event's start), when it was in the future at planning.
+    pub starts_at: Option<DateTime<Utc>>,
+    /// The zone the 19:00 reminder and the times in its words use: an IANA name or `+HH:MM`.
+    pub zone: String,
+    /// `opens_at` / `closes_at` came from `when` (so a new `when` moves them); explicit ones stay.
+    pub opens_from_when: bool,
+    pub closes_from_when: bool,
+    pub remind_at: Option<DateTime<Utc>>,
+    pub reminded_at: Option<DateTime<Utc>>,
+    pub results_posted_at: Option<DateTime<Utc>>,
+}
+
+const SCHEDULE_COLS: &str =
+    "pocket_code, origin, starts_at, zone, opens_from_when, closes_from_when, remind_at, reminded_at, results_posted_at";
+
+impl Database {
+    pub async fn pocket_schedule_insert(&self, r: &ScheduleRow) -> Result<(), DbError> {
+        sqlx::query(&format!("INSERT OR REPLACE INTO pocket_schedule ({SCHEDULE_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"))
+            .bind(&r.pocket_code)
+            .bind(&r.origin)
+            .bind(r.starts_at)
+            .bind(&r.zone)
+            .bind(r.opens_from_when)
+            .bind(r.closes_from_when)
+            .bind(r.remind_at)
+            .bind(r.reminded_at)
+            .bind(r.results_posted_at)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn pocket_schedule(&self, code: &str) -> Result<Option<ScheduleRow>, DbError> {
+        Ok(sqlx::query_as(&format!("SELECT {SCHEDULE_COLS} FROM pocket_schedule WHERE pocket_code = ?"))
+            .bind(code)
+            .fetch_optional(&self.pool)
+            .await?)
+    }
+
+    /// A new `when`: the pocket's spec and times, and its schedule row (including which times
+    /// come from `when`), in one transaction. A reminder whose time moved fires again at the new
+    /// time; one already claimed at the same time stays claimed. `false`: the pocket isn't open.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn pocket_reschedule(
+        &self,
+        code: &str,
+        spec: &str,
+        opens_at: Option<DateTime<Utc>>,
+        closes_at: Option<DateTime<Utc>>,
+        starts_at: Option<DateTime<Utc>>,
+        zone: &str,
+        remind_at: Option<DateTime<Utc>>,
+        from_when: (bool, bool),
+    ) -> Result<bool, DbError> {
+        let mut tx = self.pool.begin().await?;
+        let done = sqlx::query(
+            "UPDATE pocket_apps SET spec = ?, opens_at = ?, closes_at = ?, version = version + 1 WHERE code = ? AND state = 'open'",
+        )
+        .bind(spec)
+        .bind(opens_at)
+        .bind(closes_at)
+        .bind(code)
+        .execute(&mut *tx)
+        .await?;
+        if done.rows_affected() == 0 {
+            return Ok(false);
+        }
+        sqlx::query(
+            "UPDATE pocket_schedule SET starts_at = ?, zone = ?, opens_from_when = ?, closes_from_when = ?, \
+             reminded_at = CASE WHEN remind_at IS ? THEN reminded_at ELSE NULL END, remind_at = ? WHERE pocket_code = ?",
+        )
+        .bind(starts_at)
+        .bind(zone)
+        .bind(from_when.0)
+        .bind(from_when.1)
+        .bind(remind_at)
+        .bind(remind_at)
+        .bind(code)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    /// Open pockets whose reminder is due by `now` and hasn't fired: `(code, remind_at)`.
+    pub async fn pocket_due_reminders(&self, now: DateTime<Utc>) -> Result<Vec<(String, DateTime<Utc>)>, DbError> {
+        Ok(sqlx::query_as(
+            "SELECT s.pocket_code, s.remind_at FROM pocket_schedule s JOIN pocket_apps p ON p.code = s.pocket_code \
+             WHERE p.state = 'open' AND s.remind_at IS NOT NULL AND s.remind_at <= ? AND s.reminded_at IS NULL ORDER BY s.remind_at",
+        )
+        .bind(now)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Marks the reminder fired; `true` only for the one caller that did it (it is then sent once).
+    pub async fn pocket_claim_reminder(&self, code: &str, remind_at: DateTime<Utc>, now: DateTime<Utc>) -> Result<bool, DbError> {
+        let done = sqlx::query("UPDATE pocket_schedule SET reminded_at = ? WHERE pocket_code = ? AND remind_at = ? AND reminded_at IS NULL")
+            .bind(now)
+            .bind(code)
+            .bind(remind_at)
+            .execute(&self.pool)
+            .await?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    /// Ended pockets whose results haven't been posted.
+    pub async fn pocket_results_due(&self) -> Result<Vec<String>, DbError> {
+        let rows: Vec<(String,)> = sqlx::query_as(
+            "SELECT s.pocket_code FROM pocket_schedule s JOIN pocket_apps p ON p.code = s.pocket_code \
+             WHERE p.state = 'ended' AND s.results_posted_at IS NULL ORDER BY p.ended_at",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(|r| r.0).collect())
+    }
+
+    /// pa4c: ended pockets whose results were posted, with when (Inbox › Done). Their window and
+    /// expiry are read by the caller; this lists every one still kept.
+    pub async fn pocket_results_posted(&self) -> Result<Vec<(String, DateTime<Utc>)>, DbError> {
+        Ok(sqlx::query_as(
+            "SELECT s.pocket_code, s.results_posted_at FROM pocket_schedule s JOIN pocket_apps p ON p.code = s.pocket_code \
+             WHERE p.state = 'ended' AND s.results_posted_at IS NOT NULL ORDER BY s.results_posted_at DESC",
+        )
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// pa4c: the results post a pocket left in its chat, while it is kept. The table also notes
+    /// the bot's replies that carry the pocket's card (their names expire with it), so only the
+    /// message pa7 posted as the results (`meta.kind` "pocket", `meta.reason` "results") counts,
+    /// never a reply card that happens to sort first (party-card-and-results, Rigel's QA F5).
+    pub async fn pocket_result_post_of(&self, code: &str) -> Result<Option<String>, DbError> {
+        let row: Option<(String,)> = sqlx::query_as(
+            "SELECT r.message_id FROM pocket_result_posts r JOIN messages m ON m.id = r.message_id \
+             WHERE r.pocket_code = ? AND json_valid(m.meta) AND json_extract(m.meta, '$.kind') = 'pocket' \
+             AND json_extract(m.meta, '$.reason') = 'results' ORDER BY m.created_at DESC, r.message_id LIMIT 1",
+        )
+        .bind(code)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|r| r.0))
+    }
+
+    /// Remembers a results message that still names guests.
+    pub async fn pocket_result_post_insert(&self, message_id: &str, code: &str) -> Result<(), DbError> {
+        sqlx::query("INSERT OR IGNORE INTO pocket_result_posts (message_id, pocket_code) VALUES (?, ?)")
+            .bind(message_id)
+            .bind(code)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Results messages whose pocket's data is gone or expires by `now`: their names go.
+    pub async fn pocket_result_posts_expired(&self, now: DateTime<Utc>) -> Result<Vec<String>, DbError> {
+        let rows: Vec<(String,)> = sqlx::query_as(
+            "SELECT r.message_id FROM pocket_result_posts r LEFT JOIN pocket_apps p ON p.code = r.pocket_code \
+             WHERE p.code IS NULL OR (p.expires_at IS NOT NULL AND p.expires_at <= ?)",
+        )
+        .bind(now)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(|r| r.0).collect())
+    }
+
+    pub async fn pocket_result_post_delete(&self, message_id: &str) -> Result<(), DbError> {
+        sqlx::query("DELETE FROM pocket_result_posts WHERE message_id = ?").bind(message_id).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// Marks the results posted; `true` only for the one caller that did it.
+    pub async fn pocket_claim_results(&self, code: &str, now: DateTime<Utc>) -> Result<bool, DbError> {
+        let done = sqlx::query("UPDATE pocket_schedule SET results_posted_at = ? WHERE pocket_code = ? AND results_posted_at IS NULL")
+            .bind(now)
+            .bind(code)
+            .execute(&self.pool)
+            .await?;
+        Ok(done.rows_affected() > 0)
     }
 }

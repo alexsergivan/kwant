@@ -84,7 +84,9 @@ test('activity: unanswered and rehearsed parse as their own statuses, never ok',
   assert.equal(o.statusLabel(a.steps[0]), 'Not approved in time');
   assert.equal(o.statusLabel(a.steps[2]), 'Dry run');
   assert.equal(o.activitySummary(a), '3 steps · 1 didn’t run');
-  assert.equal(o.activitySummary({ steps: FAILED_THEN_OK, dropped: 0 }), '2 steps · 1 failed');
+  // 36a: the bot went on past the failure, so it reads "retried"; ended on it, it reads "failed".
+  assert.equal(o.activitySummary({ steps: FAILED_THEN_OK, dropped: 0 }), '2 steps · 1 retried');
+  assert.equal(o.activitySummary({ steps: [FAILED_THEN_OK[1], FAILED_THEN_OK[0]], dropped: 0 }), '2 steps · 1 failed');
 });
 
 test('ReplyMeta: the folded toggle names the outcome; open, it reads Details', () => {
@@ -121,10 +123,13 @@ test('ReplyCheckLine: only for a step that didn\'t run or failed for good, with 
   assert.equal(ui.line({ outcome: null, onDetails: () => {} }), '');
 });
 
-test('Steps list: a failed step keeps "Failed" and an unanswered one says "Not approved in time", even after a success', () => {
+test('Steps list: a failed step says "Retried" after a success (36a), "Failed" when the turn ends on it; an unanswered one says "Not approved in time"', () => {
   const rec = ui.steps({ activity: { steps: FAILED_THEN_OK, dropped: 0 }, idBase: 'a', defaultOpen: true });
-  assert.match(rec, /data-step-mark="failed"[^>]*>Failed</);
-  assert.match(rec, /aria-label="Failed"/, 'the icon still names it for screen readers');
+  assert.match(rec, /data-step-mark="retried"[^>]*>Retried</);
+  assert.match(rec, /aria-label="Retried"/, 'the icon names it for screen readers');
+  const end = ui.steps({ activity: { steps: [FAILED_THEN_OK[1], FAILED_THEN_OK[0]], dropped: 0 }, idBase: 'a', defaultOpen: true });
+  assert.match(end, /data-step-mark="failed"[^>]*>Failed</);
+  assert.match(end, /aria-label="Failed"/);
   // Mira's design check: the step Details lands on shows a visible ring, and its detail never splits a word on a phone
   assert.match(rec, /focus-visible:outline-sky-400[^"]*"[^>]*data-step-status|data-step-status="[^"]*"[^>]*class="[^"]*focus-visible:outline-sky-400/);
   assert.match(rec, /\[overflow-wrap:anywhere\]/);
@@ -289,4 +294,50 @@ test('28a: ChatView after a Deny: no rose toggle, no check line; a real failure 
   assert.match(open, /data-step-mark="declined"[^>]*>You said no</);
   assert.match(open, /You said no; nothing ran/);
   assert.doesNotMatch(open, /The user denied|aria-label="Failed"|text-rose/);
+});
+
+// unanswered-question-not-ok (Mira's copy check, fix 1): a routine turn's unanswered question step (server kind
+// "question", tool ask_user) parses as its own kind, not a note, so its row and chip say "Not answered in time";
+// an approval nobody answered keeps "Not approved in time".
+test('unanswered question: the Details row says "Not answered in time", an approval keeps "Not approved in time"', () => {
+  const question = {
+    id: 's2', kind: 'question', tool: 'ask_user', ref_id: 'q1', status: 'unanswered', started_at: T0,
+    title: 'Asked you: Which region should this week’s digest cover first, EU or US?',
+    detail: "Nobody answered before the bot had to stop, so it didn't finish",
+  };
+  const a = o.parseActivityMeta({ activity: { steps: [step('s1', 'ok', 'web_search'), question], dropped: 0 } });
+  assert.equal(a.steps[1].kind, 'question', 'a known kind, not folded into a note');
+  assert.equal(o.statusLabel(a.steps[1]), 'Not answered in time');
+  assert.equal(o.statusLabel(a.steps[0]), 'Done');
+  const approval = o.parseActivityMeta({ activity: { steps: UNANSWERED_PLUS_OK, dropped: 0 } });
+  assert.equal(o.statusLabel(approval.steps[0]), 'Not approved in time');
+  assert.equal(o.statusLabel({ ...question, kind: 'approval' }), 'Not approved in time', 'only the question kind');
+
+  const html = ui.steps({ activity: a, idBase: 'q', defaultOpen: true });
+  assert.match(html, /Asked you: Which region/);
+  assert.match(html, /Nobody answered before the bot had to stop, so it didn(&#x27;|')t finish/);
+  assert.match(html, /aria-label="Not answered in time"/);
+  assert.doesNotMatch(html, /Not approved in time/);
+});
+
+// desk-needs-you-buttons m6: a customer's call nobody allowed is the rule holding, not a step that failed.
+const REFUSED = (id, tool = 'mcp__kwnt_tools__search_history') => step(id, 'failed', tool, { detail: "This step needs the person's OK first." });
+
+test('m6: a lone refused customer call reads “nothing ran, as it should” and asks for no check', () => {
+  const out = o.replyOutcome([REFUSED('s1')]);
+  assert.deepEqual(out, { kind: 'refused', stepId: 's1' });
+  assert.equal(o.detailsLabel(out), 'Details · nothing ran, as it should');
+  assert.equal(o.checkLine(out), null);
+  // The same call refused twice, and with a curly apostrophe: still nothing to check.
+  assert.equal(o.replyOutcome([REFUSED('s1'), step('s2', 'failed', 'x', { detail: 'This step needs the person’s OK first.' })]).kind, 'refused');
+  const html = ui.meta({ name: 'Bell', outcome: out, children: 'steps' });
+  assert.match(html, /Details · nothing ran, as it should/);
+  assert.doesNotMatch(html, /a step failed/);
+  assert.doesNotMatch(html, /text-rose-300/, 'not drawn as a failure');
+  assert.equal(ui.line({ outcome: out, onDetails: () => {} }), '');
+});
+
+test('m6: a real failure next to a refused call is still a failure, and Details opens at it', () => {
+  assert.deepEqual(o.replyOutcome([REFUSED('s1'), step('s2', 'failed', 'web_search', { detail: '500' })]), { kind: 'failed', stepId: 's2' });
+  assert.equal(o.replyOutcome([REFUSED('s1'), step('s2', 'unanswered', 'b')]).kind, 'unanswered');
 });

@@ -412,6 +412,21 @@ impl ActivityLog {
         Some(self.end(i, "ok"))
     }
 
+    /// unanswered-question-not-ok: a question of this turn (`ask_user`, id `ref_id`) that nobody
+    /// answered before the bot's wait ended. One step of kind "question", already `unanswered`,
+    /// with [`QUESTION_TOOL`] as its tool, so a routine run that reads it isn't "ok". Returns the
+    /// steps to broadcast: the thinking step it ended, if any, then the new one.
+    pub fn question_unanswered(&mut self, ref_id: &str, question: &str) -> Vec<Step> {
+        let mut changed: Vec<Step> = self.close_thinking().into_iter().collect();
+        if let Some(i) = self.push("question", "unanswered", format!("Asked you: {question}")) {
+            self.steps[i].ref_id = Some(ref_id.to_string());
+            self.steps[i].tool = Some(QUESTION_TOOL.to_string());
+            self.steps[i].detail = Some(crate::mcp::QUESTION_STEP_DETAIL.to_string());
+            changed.push(self.end(i, "unanswered"));
+        }
+        changed
+    }
+
     /// A step that waits on the person: an approval card (`kind` "approval") or a human step.
     /// Returns the steps to broadcast: the thinking step it ended, if any, then the new one.
     pub fn wait(&mut self, kind: &'static str, ref_id: &str, title: &str, tool: Option<&str>) -> Vec<Step> {
@@ -774,6 +789,9 @@ fn grok_gateway_call<'a>(tool: &'a str, args: Option<&'a Value>) -> Option<(&'a 
 pub fn opens_page(tool: &str) -> bool {
     PAGE_OPEN_TOOLS.contains(&tool.rsplit("__").next().unwrap_or(tool))
 }
+
+/// The tool of a question step ([`ActivityLog::question_unanswered`]).
+pub const QUESTION_TOOL: &str = "ask_user";
 
 /// The page title in the text a page-opening browser tool answered with: the `title` of the page
 /// JSON it returns (kwnt's `browser_open`), or of the page after a note ("…\n\nThe page now:\n{…}").
@@ -1271,13 +1289,33 @@ pub fn thinking_note(engine: &str) -> Option<&'static str> {
         "claude" | "codex" | "grok" => None,
         // the API drivers pass on reasoning only when the server returns it (reasoning_content,
         // reasoning, Anthropic thinking blocks); kwnt doesn't turn on extended thinking itself
-        _ => Some("This engine shares its thinking only when its model returns it; otherwise you'll see what it says between steps and each tool it runs."),
+        _ => Some("This AI shares its thinking only when it returns it; otherwise you'll see what it says between steps and each tool it runs."),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 36h plain-words (Mira's copy check): the note an API engine's turn opens with says "AI",
+    /// not "engine"; the engines that stream their thinking get no note.
+    #[test]
+    fn thinking_note_says_ai_not_engine() {
+        use crate::drivers::engines::EngineId;
+        for engine in EngineId::ALL {
+            let id = engine.as_str();
+            match id {
+                "claude" | "codex" | "grok" => assert_eq!(thinking_note(id), None, "{id}"),
+                _ => {
+                    let note = thinking_note(id).expect("an engine that doesn't stream thinking gets a note");
+                    assert!(!note.to_lowercase().contains("engine"), "{id}: {note}");
+                    assert!(note.starts_with("This AI shares its thinking"), "{id}: {note}");
+                }
+            }
+        }
+        let unknown = thinking_note("unknown").expect("an unknown engine gets the note");
+        assert!(!unknown.to_lowercase().contains("engine") && unknown.contains("AI"), "{unknown}");
+    }
 
     /// 26f: a Home Assistant step says what it acts on.
     #[test]

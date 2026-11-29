@@ -54,7 +54,8 @@ export interface Question {
 }
 
 export interface Reveal {
-  outcome: 'right' | 'near' | 'wrong' | 'none' | 'overturned';
+  /** `judging`: a near miss the Quizmaster or the host is still settling (the engine's waiting_for_judge). */
+  outcome: 'right' | 'near' | 'wrong' | 'none' | 'overturned' | 'judging';
   points: number;
   /** Right answers: base + speed bonus, as the kit scored them. */
   base?: number;
@@ -108,6 +109,10 @@ export interface GuestView {
   team_count?: number;
   players?: { name: string; avatar: string }[];
   retention?: Retention;
+  /** pa11: the server's own line for the join screen (a class quiz). Shown as is, before the name box. */
+  notice?: string;
+  /** pa11: the name box asks for a first name or nickname. */
+  first_names_only?: boolean;
   question?: Question;
   reveal?: Reveal & { question: Question };
   between?: Between;

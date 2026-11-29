@@ -350,12 +350,30 @@ impl Database {
                     a.parameters AS body, a.created_at AS at,
                     json_extract(a.resume, '$.thread_id') AS thread_id,
                     json_extract(a.resume, '$.channel_id') AS channel_id,
-                    json_extract(a.resume, '$.direct_kwant_id') AS direct_kwant_id, NULL AS choices
+                    json_extract(a.resume, '$.direct_kwant_id') AS direct_kwant_id, NULL AS choices,
+                    NULL AS routine_id
              FROM approvals a LEFT JOIN kwants k ON k.id = a.kwant_id
              WHERE a.status = 'waiting' AND a.created_at > datetime('now', ?)
              ORDER BY a.created_at DESC, a.rowid DESC",
         )
         .bind(window)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Cards still `pending` created at or after `since`, oldest first, at most `limit`: what the
+    /// push/webhook notifier catches up on after it fell behind the event bus.
+    pub async fn pending_approvals_since(
+        &self,
+        since: chrono::DateTime<Utc>,
+        limit: i64,
+    ) -> Result<Vec<super::models::Approval>, DbError> {
+        Ok(sqlx::query_as::<_, super::models::Approval>(
+            "SELECT * FROM approvals WHERE status = 'pending' AND datetime(created_at) >= datetime(?1)
+             ORDER BY created_at, rowid LIMIT ?2",
+        )
+        .bind(since.format("%Y-%m-%d %H:%M:%S").to_string())
+        .bind(limit)
         .fetch_all(&self.pool)
         .await?)
     }

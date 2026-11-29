@@ -34,7 +34,7 @@ const AGENT_SEARCH_LIMIT: i64 = 20;
 /// Longest notification body.
 pub const NOTIFY_BODY_CHARS: usize = 200;
 const WEBHOOK_TIMEOUT: Duration = Duration::from_secs(5);
-pub const NOTIFY_KINDS: [&str; 19] = [
+pub const NOTIFY_KINDS: [&str; 21] = [
     "turn_finished",
     "approval_needed",
     "routine_failed",
@@ -49,11 +49,15 @@ pub const NOTIFY_KINDS: [&str; 19] = [
     "automation_suggested",
     "tier_proposed",
     "fact_disputed",
+    // A bot proposed a team or space fact; other bots don't read it until the person confirms it
+    "fact_proposed",
     "goal_alert",
     "idea_ready",
     "spend_stopped",
     "turn_quiet",
     "turn_stopped",
+    // pa7: a pocket app's reminder the evening before, and its results
+    "pocket_app",
 ];
 const MASK: &str = "••••••••";
 
@@ -496,6 +500,8 @@ pub(crate) const READ_ONLY_SELF_TOOLS: &[&str] = &[
     BROWSER_CITE,
     "task_list",
     "tier_status",
+    // pa14b: small previews of a wall's approved photos, only while its bot picks the best 30
+    crate::pocket::wall_pick::TOOL_PHOTOS,
 ];
 
 #[async_trait]
@@ -533,6 +539,8 @@ impl ToolApprover for SelfToolsApprover {
             || req.tool == super::tool_notes::TOOL
             // A goal proposal only writes a draft; the person approves it on the board (30x)
             || req.tool == super::goals::tool::TOOL
+            // pa14b: the best-30 proposal only waits for the host, who shows it or not
+            || req.tool == crate::pocket::wall_pick::TOOL_PROPOSE
             || super::missions::auditor::take_retry(&req.kwant_id, &req.tool, &req.arguments);
         if req.server == SELF_SERVER_NAME && free {
             // Flight School: a tier below act cards kwant's own tools that change things
@@ -619,6 +627,45 @@ async fn offered_tools(state: &AppState, scope: &SelfScope) -> Value {
             list.extend(super::missions::truth_ledger::tools(board));
         }
     }
+    if super::quizmaster_tools::enabled(state).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.extend(super::quizmaster_tools::tools());
+        }
+    }
+    if super::santa_tool::enabled(state).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.push(super::santa_tool::tool());
+        }
+    }
+    // desk-create-from-chat: the front desk's one tool, behind the same switch (on, or naming `desk`)
+    if super::desk_tool::enabled(state).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.push(super::desk_tool::tool());
+        }
+    }
+    // pa12-V1: "Make your own", path (a) remix, only while L1's switch lets `made` through
+    if super::pocket_make_tool::enabled(state).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.push(super::pocket_make_tool::tool());
+        }
+    }
+    // party-create-from-chat: RSVP / sign-up / vote and the photo wall, each behind the switch (on, or naming `gather` / `wall`)
+    if super::gather_tool::enabled(state).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.push(super::gather_tool::tool());
+        }
+    }
+    if super::wall_tool::enabled(state).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.push(super::wall_tool::tool());
+        }
+    }
+    // pa14b: a wall's two pick tools, only while this bot picks a wall's best 30
+    if crate::pocket::wall_pick::picking_bot(state, &scope.kwant_id) {
+        if let Some(list) = tools.as_array_mut() {
+            list.extend(crate::pocket::wall_pick::tools());
+        }
+    }
     if super::missions::foundry::enabled(state).await && matches!(state.db.drafting_run_of(&scope.kwant_id).await, Ok(Some(_))) {
         if let Some(list) = tools.as_array_mut() {
             list.push(super::missions::foundry::tool());
@@ -637,6 +684,44 @@ pub(crate) async fn self_tool_names(state: &AppState, scope: &SelfScope) -> Vec<
     if super::missions::truth_ledger::on(state).await {
         if let Some(list) = tools.as_array_mut() {
             list.extend(super::missions::truth_ledger::tools(board));
+        }
+    }
+    if super::quizmaster_tools::enabled(state).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.extend(super::quizmaster_tools::tools());
+        }
+    }
+    if super::santa_tool::enabled(state).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.push(super::santa_tool::tool());
+        }
+    }
+    // desk-create-from-chat: the front desk's one tool, behind the same switch (on, or naming `desk`)
+    if super::desk_tool::enabled(state).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.push(super::desk_tool::tool());
+        }
+    }
+    // pa12-V1: "Make your own", path (a) remix, only while L1's switch lets `made` through
+    if super::pocket_make_tool::enabled(state).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.push(super::pocket_make_tool::tool());
+        }
+    }
+    // party-create-from-chat: RSVP / sign-up / vote and the photo wall, each behind the switch (on, or naming `gather` / `wall`)
+    if super::gather_tool::enabled(state).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.push(super::gather_tool::tool());
+        }
+    }
+    if super::wall_tool::enabled(state).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.push(super::wall_tool::tool());
+        }
+    }
+    if crate::pocket::wall_pick::picking_bot(state, &scope.kwant_id) {
+        if let Some(list) = tools.as_array_mut() {
+            list.extend(crate::pocket::wall_pick::tools());
         }
     }
     tools.as_array().map(|a| a.iter().filter_map(|t| t["name"].as_str().map(String::from)).collect()).unwrap_or_default()
@@ -919,6 +1004,13 @@ async fn call_browser_tool(state: &AppState, scope: &SelfScope, target: &str, na
             }
             let (after, _) = run_browser_tool(state, target, &reader, BROWSER_PAGE, &json!({"full": true})).await;
             return (format!("{note}\n\nThe page now:\n{after}"), false);
+        }
+    }
+    // sign-in-wall-uses-tools C: the page is on a site the bot has tools for (github.com and a
+    // `github` server): say so once per turn and site, before it tries to sign in there
+    if !is_error {
+        if let Some(hint) = Box::pin(super::wall_tools::browser_hint(state, scope, page.as_ref())).await {
+            return (format!("{text}\n\n{hint}"), false);
         }
     }
     (text, is_error)
@@ -1339,6 +1431,9 @@ pub async fn self_endpoint(
                 super::attachments::tool_read(&state, &scope, args).await
             } else if name == BROWSER_SCREENSHOT {
                 browser_screenshot_tool(&state, &scope, args).await
+            } else if crate::pocket::wall_pick::handles(name) {
+                // pa14b: previews come back as image blocks
+                crate::pocket::wall_pick::call(&state, &scope.kwant_id, name, args).await
             } else {
                 let (text, is_error) = call_tool(&state, &scope, name, args).await;
                 (json!([{"type": "text", "text": text}]), is_error)
@@ -1524,6 +1619,12 @@ async fn call_tool(
         n if super::missions::truth_ledger::handles(n) => super::missions::truth_ledger::call(state, scope, n, args).await,
         super::connection_suggest::TOOL if scope.origin.is_some() => super::connection_suggest::tool_call(state, scope, args).await,
         n if super::bot_actions::handles(n) => super::bot_actions::call(state, scope, n, args).await,
+        n if super::quizmaster_tools::handles(n) => super::quizmaster_tools::call(state, scope, n, args).await,
+        n if super::santa_tool::handles(n) => super::santa_tool::call(state, scope, args).await,
+        n if super::desk_tool::handles(n) => super::desk_tool::call(state, scope, args).await,
+        n if super::pocket_make_tool::handles(n) => super::pocket_make_tool::call(state, scope, args).await,
+        n if super::gather_tool::handles(n) => super::gather_tool::call(state, scope, args).await,
+        n if super::wall_tool::handles(n) => super::wall_tool::call(state, scope, args).await,
         n if super::smart_results::present_result_handles(n) => super::smart_results::present_result_call(state, scope, n, args).await,
         n if super::hires::handles(n) => super::hires::call(state, scope, n, args).await,
         n if super::missions::tools::handles(n) => super::missions::tools::call(state, scope, n, args).await,
@@ -1870,8 +1971,11 @@ pub async fn notify_settings_view(state: &AppState) -> (String, Vec<String>) {
 pub const NOTIFY_KNOWN_SETTING: &str = "notify_known";
 /// Kinds added after `notify_on` lists were first saved but before `notify_known` existed: a list
 /// saved without `notify_known` was chosen from every kind but these.
-const KINDS_SINCE_FIRST_LIST: [&str; 8] =
-    ["app_update", "work_ahead", "automation_suggested", "tier_proposed", "fact_disputed", "goal_alert", "idea_ready", "spend_stopped"];
+/// Every kind added since then belongs here too, or such a list reads it as unticked.
+const KINDS_SINCE_FIRST_LIST: [&str; 10] = [
+    "app_update", "work_ahead", "automation_suggested", "tier_proposed", "fact_disputed", "fact_proposed", "goal_alert",
+    "idea_ready", "spend_stopped", "pocket_app",
+];
 
 /// Kinds the user wants to hear about; all of them unless set. A kind added after the list was
 /// saved is on, so a new event isn't silently off for everyone who ever saved the settings.
@@ -1908,11 +2012,12 @@ pub fn effective_kinds(saved: &[String], known: &[String]) -> Vec<String> {
 
 /// Kinds this server can't raise, so its settings page doesn't offer them: the web app leaves
 /// them out of a save, which must not read as the person turning them off.
+/// `pocket_app` (pa7) too, until the web app's settings offer it.
 fn unavailable_kinds(state: &AppState) -> Vec<&'static str> {
     if state.app_update.status().can_install {
-        Vec::new()
+        vec!["pocket_app"]
     } else {
-        vec!["app_update"]
+        vec!["app_update", "pocket_app"]
     }
 }
 
@@ -2023,7 +2128,8 @@ pub struct Notification {
 
 /// Sends `n` to the UI, the webhook and push subscriptions, if the user wants this kind. The body never holds chat
 /// text, tool arguments or settings, so nothing secret reaches the phone service. The one exception (33e) is a
-/// reply's own closing `Blocked:` / `Done:` line, written for the person, masked for keys and clipped.
+/// reply's own closing `Blocked:` / `Done:` line, written for the person, masked for keys and clipped, and
+/// (pushes-say-what) a question's own text and choices, and a hand-off's task title, masked and clipped likewise.
 pub async fn notify(state: &AppState, n: Notification) {
     notify_in(state, n, None).await
 }
@@ -2162,21 +2268,120 @@ pub async fn post_webhook(url: String, title: String, body: String) {
     }
 }
 
-/// Turns turn and approval events into notifications, until the bus closes.
+/// How many approval ids the notifier remembers having handled, so a catch-up and the card's
+/// own event never notify twice.
+const NOTIFIED_CARDS: usize = 512;
+/// A catch-up also reads cards this much older than the moment the notifier last had nothing
+/// left to read: a card is stored, then its event sent after an await, and `created_at` keeps
+/// whole seconds.
+const CATCH_UP_SLACK_SECS: i64 = 5;
+/// At most this many cards per catch-up.
+const CATCH_UP_MAX: i64 = 100;
+
+/// The approval ids the notifier already handled (oldest dropped first past [`NOTIFIED_CARDS`]).
+#[derive(Default)]
+struct NotifiedCards {
+    order: std::collections::VecDeque<String>,
+    ids: std::collections::HashSet<String>,
+}
+
+impl NotifiedCards {
+    /// True the first time `id` comes, false after.
+    fn first(&mut self, id: &str) -> bool {
+        if self.ids.contains(id) {
+            return false;
+        }
+        if self.order.len() >= NOTIFIED_CARDS {
+            if let Some(old) = self.order.pop_front() {
+                self.ids.remove(&old);
+            }
+        }
+        self.order.push_back(id.to_string());
+        self.ids.insert(id.to_string());
+        true
+    }
+}
+
+/// Turns turn and approval events into notifications, until the bus closes. When the bus
+/// outruns it (`Lagged`), the approval events it missed are read back from the approvals still
+/// pending, so a person who is away still hears a bot waits for them. A missed `TurnEnded` stays
+/// missed: no record of an ended turn keeps its reply and `quiet` flag.
 pub fn spawn_notifier(state: AppState) -> tokio::task::JoinHandle<()> {
     let mut rx = state.event_sender.subscribe();
     tokio::spawn(async move {
+        let mut notified = NotifiedCards::default();
+        // Every event sent before this moment was read
+        let mut caught_up = chrono::Utc::now();
         loop {
+            if rx.is_empty() {
+                caught_up = chrono::Utc::now();
+            }
             let event = match rx.recv().await {
                 Ok(e) => e,
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(missed)) => {
+                    tracing::warn!(missed, "the notifier fell behind the event bus; catching up on pending approvals");
+                    catch_up_approvals(&state, caught_up, &mut notified).await;
+                    continue;
+                }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
             };
+            if let RuntimeEvent::ApprovalRequired { id, .. } = event.unscoped() {
+                if !notified.first(id) {
+                    continue;
+                }
+            }
+            // mention-pushes-say-what: a team lead's turn that @mentioned someone pushes once its
+            // mention hand-offs exist (made after the turn ended), without holding other pushes
+            if let RuntimeEvent::TurnEnded { turn_id: Some(turn_id), .. } = event.unscoped() {
+                if super::mention_push::waits(turn_id) {
+                    let (state, turn_id) = (state.clone(), turn_id.clone());
+                    tokio::spawn(async move {
+                        super::mention_push::settled(&turn_id).await;
+                        if let Some(n) = notification_for(&state, &event).await {
+                            notify(&state, n).await;
+                        }
+                        super::mention_push::take(&turn_id);
+                    });
+                    continue;
+                }
+            }
             if let Some(n) = notification_for(&state, &event).await {
                 notify(&state, n).await;
             }
         }
     })
+}
+
+/// Notifies each approval still pending, created since `caught_up` (less the slack), that the
+/// notifier hasn't handled: the ones whose `ApprovalRequired` a lag dropped. A card answered in
+/// the meantime is no longer pending and stays quiet.
+async fn catch_up_approvals(state: &AppState, caught_up: chrono::DateTime<chrono::Utc>, notified: &mut NotifiedCards) {
+    let since = caught_up - chrono::Duration::seconds(CATCH_UP_SLACK_SECS);
+    let cards = match state.db.pending_approvals_since(since, CATCH_UP_MAX).await {
+        Ok(cards) => cards,
+        Err(e) => return tracing::warn!(error = %e, "the notifier could not read pending approvals to catch up"),
+    };
+    for card in cards {
+        if !notified.first(&card.id) {
+            continue;
+        }
+        // The card's details are what its event carried (`parameters` is stored from them)
+        let mut details: Value = serde_json::from_str(&card.parameters).unwrap_or_else(|_| json!({}));
+        if !details.is_object() {
+            details = json!({});
+        }
+        if details["kwant_id"].as_str().is_none_or(str::is_empty) {
+            details["kwant_id"] = json!(card.kwant_id);
+        }
+        let event = RuntimeEvent::ApprovalRequired {
+            id: card.id,
+            tool_name: card.tool_name,
+            details,
+        };
+        if let Some(n) = notification_for(state, &event).await {
+            notify(state, n).await;
+        }
+    }
 }
 
 async fn kwant_name(state: &AppState, id: &str) -> String {
@@ -2303,13 +2508,23 @@ async fn saved_blocked(state: &AppState, kwant_id: &str, context: &str, reply: &
 
 /// What a turn of `kwant_id` in `context_id` that ended with `outcome` tells the person (33e):
 /// a failed turn "<bot> stopped"; a completed one "<bot> is blocked" when its reply ends Blocked,
-/// else "<bot> replied" (with its `Done:` line as the body when it has one). `None` for a
+/// else "<bot> replied" (with its `Done:` line as the body when it has one). A completed turn
+/// `turn_id` whose plain reply only handed work on (with the `delegate` tool, or a team lead's
+/// @mentions) says so: "<bot> handed “<task>” to <teammate>" (pushes-say-what,
+/// mention-pushes-say-what), not "replied", which read as "done already?". `None` for a
 /// cancelled turn: the person stopped it.
-pub async fn turn_ended(state: &AppState, kwant_id: &str, context_id: Option<&str>, outcome: &str, reply: Option<&str>) -> Option<Notification> {
+pub async fn turn_ended(
+    state: &AppState,
+    kwant_id: &str,
+    context_id: Option<&str>,
+    outcome: &str,
+    reply: Option<&str>,
+    turn_id: Option<&str>,
+) -> Option<Notification> {
     if outcome == "failed" {
         return Some(
             turn_note(state, "turn_stopped", kwant_id, context_id, |name, where_| {
-                (format!("{name} stopped"), format!("{name} couldn't finish in {where_}. Open kwant bots to retry."))
+                (format!("{name} stopped"), format!("{name} couldn't finish in {where_}. Open kwant to retry."))
             })
             .await,
         );
@@ -2322,8 +2537,55 @@ pub async fn turn_ended(state: &AppState, kwant_id: &str, context_id: Option<&st
             turn_note(state, "turn_stopped", kwant_id, context_id, |name, _| (format!("{name} is blocked"), format!("Blocked: {text}"))).await
         }
         ReplyEnd::Done(text) => Notification { body: format!("Done: {text}"), ..turn_finished(state, kwant_id, context_id).await },
-        ReplyEnd::Plain => turn_finished(state, kwant_id, context_id).await,
+        ReplyEnd::Plain => match handed_on(state, turn_id).await {
+            Some(what) => {
+                turn_note(state, "turn_finished", kwant_id, context_id, |name, where_| {
+                    (format!("{name} handed {what}"), format!("Results come back to {where_}."))
+                })
+                .await
+            }
+            None => turn_finished(state, kwant_id, context_id).await,
+        },
     })
+}
+
+/// What the lead's turn `turn_id` handed on with the `delegate` tool (its hand-offs'
+/// `lead_turn_id`) or, as a team lead, with @mentions in its reply (see [`super::mention_push`]),
+/// for its notification: "“<task>” to Researcher", "“<task>” to Researcher and Writer", "2 tasks
+/// to 3 teammates". `None` when it handed nothing on (a cancelled hand-off doesn't count).
+async fn handed_on(state: &AppState, turn_id: Option<&str>) -> Option<String> {
+    let turn_id = turn_id?;
+    let mut handed = state.db.list_delegations_for_turn(turn_id).await.ok()?;
+    for id in super::mention_push::take(turn_id) {
+        if let Ok(Some(d)) = state.db.get_delegation(&id).await {
+            if !handed.iter().any(|h| h.id == d.id) {
+                handed.push(d);
+            }
+        }
+    }
+    let handed: Vec<_> = handed.iter().filter(|d| d.status != "cancelled").collect();
+    let mut titles: Vec<&str> = Vec::new();
+    let mut names: Vec<String> = Vec::new();
+    for d in &handed {
+        if !titles.contains(&d.title.as_str()) {
+            titles.push(&d.title);
+        }
+        let name = kwant_name(state, &d.specialist_kwant_id).await;
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    let what = match titles.as_slice() {
+        [] => return None,
+        [title] => format!("“{}”", clip(&super::missions::autofix::redact(title), 60)),
+        more => format!("{} tasks", more.len()),
+    };
+    let to = match names.as_slice() {
+        [one] => one.clone(),
+        [a, b] => format!("{a} and {b}"),
+        more => format!("{} teammates", more.len()),
+    };
+    Some(format!("{what} to {to}"))
 }
 
 async fn notification_for(state: &AppState, event: &RuntimeEvent) -> Option<Notification> {
@@ -2335,6 +2597,7 @@ async fn notification_for(state: &AppState, event: &RuntimeEvent) -> Option<Noti
             thread_id,
             quiet,
             reply,
+            turn_id,
             ..
         } if (outcome == "completed" || outcome == "failed") && !quiet => {
             // A delegated task reports with delegation_finished instead
@@ -2343,7 +2606,7 @@ async fn notification_for(state: &AppState, event: &RuntimeEvent) -> Option<Noti
                     return None;
                 }
             }
-            turn_ended(state, kwant_id, context_id.as_deref(), outcome, reply.as_deref()).await
+            turn_ended(state, kwant_id, context_id.as_deref(), outcome, reply.as_deref(), turn_id.as_deref()).await
         }
         RuntimeEvent::ApprovalRequired {
             id, tool_name, details,
@@ -2383,7 +2646,7 @@ fn approval_body(name: &str, tool_name: &str, details: &serde_json::Value) -> St
     };
     match bot_description(details) {
         Some(said) => format!("{name} wants to {action}: {said}"),
-        None => format!("{name} wants to {action}. Open kwant bots to allow or deny it."),
+        None => format!("{name} wants to {action}. Open kwant to allow or deny it."),
     }
 }
 
@@ -2418,6 +2681,20 @@ fn place_of_chat(chat: Option<&serde_json::Value>) -> (Option<String>, Option<St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_notifier_remembers_a_bounded_set_of_cards() {
+        let mut seen = NotifiedCards::default();
+        assert!(seen.first("a"));
+        assert!(!seen.first("a"), "a card is handled once");
+        for i in 0..NOTIFIED_CARDS {
+            seen.first(&format!("c{i}"));
+        }
+        assert_eq!(seen.order.len(), NOTIFIED_CARDS);
+        assert_eq!(seen.ids.len(), NOTIFIED_CARDS);
+        assert!(seen.first("a"), "the oldest id is dropped first");
+        assert!(!seen.first(&format!("c{}", NOTIFIED_CARDS - 1)), "the newest ids are kept");
+    }
 
     #[test]
     fn a_refused_call_names_its_turns_chat_thread_first() {

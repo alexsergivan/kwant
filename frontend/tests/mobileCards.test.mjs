@@ -152,7 +152,9 @@ const live = (steps) => ({ turnId: 't1', thinking: {}, steps });
 const step = (over = {}) => ({ id: 's1', kind: 'tool', status: 'running', title: 'Using `web_search`', started_at: '2026-11-05T10:00:00Z', ...over });
 
 test('on a phone the strip is one quiet line: no card, 28 px, 12 px text, 16 px avatar, 8 px above the box', () => {
-  const html = m.strip({ active: true, name: 'Architect', title: 'Architect', live: live([step()]), phone: true });
+  // 36d: only while the bot waits on the person; while it works the scene in the stream says so.
+  assert.equal(m.strip({ active: true, name: 'Architect', title: 'Architect', live: live([step()]), phone: true }), '');
+  const html = m.strip({ active: true, name: 'Architect', title: 'Architect', live: live([step({ kind: 'approval', status: 'waiting', title: 'Waiting for your approval: Using `web_search`' })]), phone: true, onAnswer: noop });
   const wrap = /<div class="(kws-strip[^"]*)"/.exec(html)[1];
   // 0.8.1 F4: inside the composer section like desktop, so the same column and edges as the box below:
   // 21 px in (the avatar starts where the placeholder does), 9 px on the right, 8 px to the box.
@@ -166,9 +168,8 @@ test('on a phone the strip is one quiet line: no card, 28 px, 12 px text, 16 px 
   assert.match(html, /style="width:16px;height:16px"/);
   assert.match(html, /class="min-w-0 flex-1 truncate text-xs leading-4 text-zinc-400" role="status" aria-live="polite"/);
   assert.match(html, /<span class="font-medium text-zinc-300">Architect<\/span>/);
-  assert.match(html, /tabular-nums text-xs leading-4 text-zinc-500/);
-  assert.match(html, /class="shrink-0 inline-flex kw-avatar-working"/, 'the working pulse stays');
-  assert.match(text(html), /Architect is searching the web/);
+  assert.match(html, /class="shrink-0 inline-flex "/, 'waiting: no working pulse');
+  assert.match(text(html), /Architect is waiting for your OK/);
   assert.doesNotMatch(text(html), /_/);
 });
 
@@ -213,8 +214,10 @@ test('waiting on a question, the strip says so and offers Answer, which goes to 
 });
 
 test('desktop strip is the composer status line: no card, 28 px, 20 px avatar, edges on the box below (0.8.0)', () => {
-  const html = m.strip({ active: true, name: 'Architect', title: 'Architect', live: live([step()]), onWatch: noop, phone: false });
-  const wrap = /<div class="(kws-strip[^"]*)" data-working-strip="">/.exec(html)[1].split(' ');
+  // 36d: only while the bot waits on the person (desktop: a question); never while it works.
+  assert.equal(m.strip({ active: true, name: 'Architect', title: 'Architect', live: live([step()]), onWatch: noop, phone: false }), '');
+  const html = m.strip({ active: true, name: 'Architect', title: 'Architect', awaitingAnswer: true, onAnswer: noop, onWatch: noop, phone: false });
+  const wrap = /<div class="(kws-strip[^"]*)" data-working-strip=""/.exec(html)[1].split(' ');
   // Same column as the composer box; 21 px = its 1 px border + 8 px padding + the field's 12 px inset,
   // 9 px = border + padding up to the Stop square; 8 px to the box below.
   for (const c of ['kws-strip-line', 'mx-auto', 'max-w-4xl', 'h-7', 'gap-2', 'pl-[21px]', 'pr-[9px]', 'mb-2']) assert.ok(wrap.includes(c), c);
@@ -222,11 +225,10 @@ test('desktop strip is the composer status line: no card, 28 px, 20 px avatar, e
   assert.match(html, /style="width:20px;height:20px"/);
   assert.match(html, /role="status" aria-live="polite"/);
   assert.match(html, /<span class="font-medium text-zinc-200">Architect<\/span> is/);
-  assert.match(html, /class="shrink-0 tabular-nums text-xs leading-4 text-zinc-500"[^>]*data-working-elapsed=""/);
-  // Watch is the right-most item: 28 px, and its word ends where the Stop square does.
-  const watch = /<button[^>]*data-watch-button=""[^>]*>/.exec(html)[0];
-  for (const c of ['h-7', ' -mr-2 ', 'text-xs', 'text-[#b8adff]']) assert.ok(watch.includes(c), c);
-  assert.doesNotMatch(watch, /min-h-8/);
+  // Answer is the one thing on the right: no clock, no Watch behind it (Watch is in the scene, 36d).
+  assert.doesNotMatch(html, /data-working-elapsed|data-watch-button/);
+  const answer = /<button[^>]*data-strip-answer=""[^>]*>/.exec(html)[0];
+  for (const c of ['h-7', '-mr-2 ', 'text-xs', 'text-amber-200']) assert.ok(answer.includes(c), c);
 });
 
 test('ChatView puts the strip inside the composer section, right above the box, on a phone and on desktop (0.8.1 F4)', () => {
@@ -239,7 +241,8 @@ test('ChatView puts the strip inside the composer section, right above the box, 
   // 22i (design.md §2): the Needs-you strip sits between the working line and the box, nothing else
   const between = src.slice(at + '{workingStrip}'.length, formAt).replace(/\{\/\*[\s\S]*?\*\/\}/g, '').trim();
   // 29w: inside its slot, which only hides it while it repeats the approval card on screen.
-  assert.match(between, /^<div ref=\{stripSlotRef\}[^\n]*data-needs-you-slot[^\n]*>\s*\{needsYouStrip\}\s*<\/div>$/, 'directly above the box, under the Needs-you strip');
+  // desk-host-reply-composer: in a front desk guest's thread "Reply to Tom" takes the box's place, so the swap opens here.
+  assert.match(between, /^<div ref=\{stripSlotRef\}[^\n]*data-needs-you-slot[^\n]*>\s*\{stripNode\}\s*<\/div>\s*(\{deskGuest \? \(\s*<DeskReplyComposer\b[^<]*?\/>\s*\) : \(\s*<>)?$/, 'directly above the box, under the Needs-you strip');
   assert.doesNotMatch(src, /\{!?phone && workingStrip\}/, 'no layout-specific place (Rigel: 390 sat outside the section)');
   assert.equal(src.split('{workingStrip}').length - 1, 1, 'rendered once');
   assert.equal(src.match(/<WorkingStrip\b/g).length, 1, 'one element');
@@ -255,7 +258,7 @@ test('on a phone the steps panel is one 44 px row, the engine note behind an inf
   assert.match(b[0].label, /^Steps · 1/);
   assert.match(b[0].attrs, /min-h-\[44px\]|h-11/);
   assert.match(b[0].attrs, /aria-expanded="false"/);
-  const info = b.find((x) => /aria-label="About this engine/.test(x.attrs));
+  const info = b.find((x) => /aria-label="About this AI/.test(x.attrs));
   assert.ok(info, 'info button');
   assert.match(info.attrs, /w-11 h-11|h-11 w-11/);
 });
@@ -294,7 +297,7 @@ test('engine chip: the model alone on a phone, the full label from sm up and on 
 test('reply header on a phone: one row, the time never shrinks, no engine chip (reply-chrome part 4)', () => {
   const html = m.meta({ name: 'Architect', at: '2026-11-02T11:42:00Z', now: Date.parse('2026-11-02T12:00:00Z'), ranOn: 'Custom API · claude-opus-5-5', account: 'Anthropic API' });
   assert.match(html, /<div class="[^"]*flex-nowrap sm:flex-wrap[^"]*">/);
-  assert.match(html, /<span class="[^"]*shrink-0 whitespace-nowrap[^"]*" data-reply-time="">/);
+  assert.match(html, /<time class="[^"]*shrink-0 whitespace-nowrap[^"]*" data-reply-time="" dateTime="2026-11-02T11:42:00.000Z">/);
   assert.doesNotMatch(html, /data-engine-chip/);
   assert.doesNotMatch(html, /claude-opus-5-5/);
 });
@@ -346,27 +349,10 @@ test('ChatView keeps one phone flag after the rebase on #307: useMedia(PHONE_QUE
   assert.doesNotMatch(chat, /usePhoneLayout/);
 });
 
-test('Ask chips on a phone: 28 px to look at, 44 px to tap; desktop chips unchanged', () => {
+test('composer-diet a: the Ask row is gone on a phone too; the Answers chip draws 32 px and taps 44+ (kws-hit)', () => {
   const src = readFileSync(new URL('../src/components/ChatView.tsx', import.meta.url), 'utf8');
-  const start = src.indexOf('aria-label="Ask a member"');
-  const block = src.slice(src.lastIndexOf('<ScrollRow', start), src.indexOf('</ScrollRow>', start));
-  // The exact desktop classes from before 0.7.5, row and both chip kinds (18e: the team chip gains a 14rem cap).
-  for (const desk of [
-    "'kw-scroll-row max-w-4xl mx-auto mb-2.5 flex items-center gap-1.5 overflow-x-auto text-xs select-none'",
-    "'shrink-0 whitespace-nowrap flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-zinc-800/90 hover:bg-zinc-700 text-zinc-300 hover:text-zinc-100 border border-zinc-700/60 transition-all text-xs cursor-pointer shadow-sm active:scale-95'",
-    "'shrink-0 max-w-[14rem] whitespace-nowrap flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-sky-950/60 hover:bg-sky-900/60 text-sky-300 hover:text-sky-200 border border-sky-800/60 transition-all text-xs cursor-pointer shadow-sm active:scale-95'",
-  ])
-    assert.ok(block.includes(desk), desk);
-  const phoneChips = [...block.matchAll(/\? '(kws-hit[^']*)'/g)].map((x) => x[1]);
-  assert.equal(phoneChips.length, 2, 'member chip and team chip');
-  for (const c of phoneChips) {
-    assert.match(c, /\bh-7\b/);
-    assert.match(c, /\btext-xs\b/);
-    assert.doesNotMatch(c, /\bpy-1\b/);
-  }
-  assert.equal((block.match(/data-compact=\{phone \? '' : undefined\}/g) || []).length, 2, 'out of the touch rule on a phone only');
-  // The row scrolls sideways and so clips; 8 px padding keeps the -8 px hit areas inside it, and the
-  // margins give the space back (-6 px top, 2 px bottom: still 10 px to the composer).
-  assert.match(block, /'kw-scroll-row max-w-4xl mx-auto -mt-1\.5 mb-0\.5 py-2 /);
-  assert.match(block, /size=\{14\}/, '14 px avatar');
+  assert.doesNotMatch(src, /aria-label="Ask a member"/);
+  const at = src.indexOf('data-answers-chip=""');
+  assert.match(src.slice(src.lastIndexOf('<button', at), at), /\$\{phone \? 'kws-hit h-8' : ''\}/);
+  assert.match(src.slice(at, at + 120), /data-compact=\{phone \? '' : undefined\}/, 'out of the 44 px min-height rule; kws-hit carries the touch area');
 });

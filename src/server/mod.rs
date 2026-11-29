@@ -16,6 +16,7 @@ pub mod engine_login;
 pub mod auth;
 pub mod signin;
 pub mod continuity;
+pub mod mention_push;
 pub mod tool_words;
 pub mod memory_recall;
 pub mod fresh_eyes;
@@ -25,7 +26,9 @@ pub mod budget;
 pub mod spend_stop;
 pub mod bot_budget;
 pub mod scheduler;
+pub mod scheduler_heartbeat;
 pub mod turns;
+pub mod lost_turns;
 pub mod delegation;
 pub mod continue_chat;
 pub mod keep_going;
@@ -40,6 +43,7 @@ pub mod questions;
 pub mod activity;
 pub mod bot_status;
 pub mod human_steps;
+pub mod wall_tools;
 pub mod browser_pages;
 pub mod skills;
 pub mod spaces;
@@ -57,12 +61,23 @@ pub mod openai_key;
 pub mod transcribe;
 pub mod connection_suggest;
 pub mod bot_actions;
+pub mod quiz_draft_api;
+pub mod quizmaster_tools;
+pub mod santa_tool;
+pub mod desk_tool;
+pub mod pocket_make_tool;
+pub mod gather_tool;
+pub mod wall_tool;
+pub mod quizmaster_live;
+pub mod desk_turns;
+pub mod outsider_turns;
 pub mod hires;
 pub mod concierge;
 pub mod rerouting;
 pub mod import_routes;
 pub mod inbox;
 pub mod inbox_done;
+pub mod inbox_pockets;
 pub mod isolated_folders_routes;
 pub mod always_allowed;
 pub mod approval_modes;
@@ -111,6 +126,11 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::{broadcast, Mutex};
 
+/// Events the live channel keeps for its slowest reader. One busy reply streams hundreds of text
+/// deltas, so 128 let an app that paused for a moment fall behind (stuck-getting-started, 0.9.51).
+/// A reader that falls further behind than this gets its stream closed (see [`sse::sse_handler`]).
+pub const EVENT_BUFFER: usize = 1024;
+
 #[derive(Clone)]
 pub struct AppState {
     pub config: Config,
@@ -142,6 +162,8 @@ pub struct AppState {
     pub approval_wait_ms: Arc<std::sync::atomic::AtomicU64>,
     /// Wakes the scheduler early when routines change.
     pub scheduler_wake: Arc<tokio::sync::Notify>,
+    /// When the scheduler's loop last started and finished a pass (`/api/health` → `scheduler`).
+    pub scheduler_heartbeat: Arc<scheduler_heartbeat::Heartbeat>,
     /// `ask_user` calls waiting for the user's answer.
     pub questions: Arc<questions::QuestionHub>,
     /// `request_human_step` calls waiting for the person to sign in or solve a CAPTCHA.
@@ -194,7 +216,7 @@ impl AppState {
         broker: PermissionBroker,
         router: LayaRouter,
     ) -> Self {
-        let (event_sender, _) = broadcast::channel(128);
+        let (event_sender, _) = broadcast::channel(EVENT_BUFFER);
         let config_data_dir = config.data_dir.clone();
         let sandbox_manager = Arc::new(SandboxManager::new());
         let browser_controllers = Arc::new(Mutex::new(HashMap::new()));
@@ -226,6 +248,7 @@ impl AppState {
                 crate::mcp::APPROVAL_TIMEOUT_SECS * 1000,
             )),
             scheduler_wake: Default::default(),
+            scheduler_heartbeat: Default::default(),
             questions: Default::default(),
             human_steps: Default::default(),
             job_pages: Default::default(),
@@ -233,7 +256,8 @@ impl AppState {
             codex_login: Arc::new(engine_login::EngineLogin::system(crate::profiles::Engine::Codex)),
             grok_login: Arc::new(engine_login::EngineLogin::system(crate::profiles::Engine::Grok)),
             mcp_registry: Arc::new(crate::mcp::registry::McpRegistry::from_env()),
-            mcp_directory: Arc::default(),
+            // Find a tool's rows wait on disk, in the data folder, until they are a hit (perf-idle-memory A2)
+            mcp_directory: Arc::new(crate::mcp::directory::Directory::new(config_data_dir.join("cache"))),
             composio_api: Arc::new(crate::mcp::composio::ComposioApi::from_env()),
             credentials: Arc::new(crate::sandbox::vault::PasswordVault::open(&config_data_dir)),
             zombie: Default::default(),
@@ -655,6 +679,8 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/events", get(sse::sse_handler))
         .merge(show_once::routes::router())
         .merge(crate::pocket::host_api::router())
+        // pa4c: the person's edits to a quiz draft's questions (person only, behind pocket_apps)
+        .merge(quiz_draft_api::router())
         .fallback(crate::embedded::static_handler)
         .layer(axum::middleware::from_fn_with_state(state.clone(), spaces::row_guard))
         .layer(axum::middleware::from_fn_with_state(state.clone(), auth::guard))

@@ -60,20 +60,46 @@ fn looks_secret(word: &str) -> bool {
 
 /// One line for a card: the first non-empty line without markdown markers, at most
 /// [`SUMMARY_CHARS`], with free-text credentials (`password=…`) and any word that has a key-like
-/// part (`"sk-…"`) masked.
+/// part (`"sk-…"`) masked. Bold markers go anywhere in the line, not only at its start
+/// (routine-inbox-tidy): "8:00:** 14 orders" read with half its markup.
 pub fn summarize(text: &str) -> String {
     let line = text
         .lines()
-        .map(|l| l.trim().trim_start_matches(['#', '>', '*', '-', ' ']).trim())
-        .find(|l| !l.is_empty())
+        .map(|l| strip_bold(l.trim().trim_start_matches(['#', '>', '*', '-', ' '])))
+        .find(|l| !l.trim().is_empty())
         .unwrap_or_default();
-    let joined = mask_words(line);
+    let joined = mask_words(&line);
     if joined.chars().count() > SUMMARY_CHARS {
         let cut: String = joined.chars().take(SUMMARY_CHARS - 1).collect();
         format!("{}…", cut.trim_end())
     } else {
         joined
     }
+}
+
+/// `line` without markdown bold markers: every run of two or three `*` or `_` goes, paired or left
+/// alone by the start trim (`**Done:** sent`, `__x__`, `***x***`), unless it sits between two
+/// letters or digits (`2**10`, `snake__case`). Single ones (`file_name`, `2*3`, `*x*`) and longer
+/// runs (a `____` blank) stay.
+fn strip_bold(line: &str) -> String {
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c != '*' && c != '_' {
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        let end = chars[i..].iter().position(|&x| x != c).map_or(chars.len(), |n| i + n);
+        let inside_word = i > 0 && chars[i - 1].is_alphanumeric() && chars.get(end).is_some_and(|n| n.is_alphanumeric());
+        if !(2..=3).contains(&(end - i)) || inside_word {
+            out.extend(&chars[i..end]);
+        }
+        i = end;
+    }
+    out
 }
 
 /// `text` with free-text credentials and any word that has a key-like part masked.
@@ -211,12 +237,13 @@ pub(super) fn item(row: AwayRow) -> Value {
         }
         _ => {
             // A usage-limit line is not a summary of anything (also when an older run saved one)
-            let summary = row
-                .body
-                .as_deref()
-                .filter(|b| !crate::profiles::classify::is_limit_line(b))
-                .map(summarize)
-                .filter(|s| !s.is_empty());
+            let usable = |text: Option<&str>| {
+                text.filter(|b| !crate::profiles::classify::is_limit_line(b))
+                    .map(summarize)
+                    .filter(|s| !s.is_empty())
+            };
+            // A failed run's reply that is no summary falls back to its raw error
+            let summary = usable(row.body.as_deref()).or_else(|| usable(row.fallback.as_deref()));
             (clip_title(&row.title), summary.unwrap_or_else(|| fallback_summary(&row).into()))
         }
     };
@@ -234,6 +261,8 @@ pub(super) fn item(row: AwayRow) -> Value {
             "channel_id": row.channel_id,
             "direct_kwant_id": row.direct_kwant_id,
         },
+        // routine-run-again-id: a routine run's routine (Run again posts to it), else null
+        "routine_id": row.routine_id,
     });
     if row.kind == "approval" {
         // The live `approval_required` event's fields, so an approval opened from here renders
@@ -243,6 +272,10 @@ pub(super) fn item(row: AwayRow) -> Value {
         v["details"] = masked_details(details);
     }
     if row.kind == "question" {
+        // inbox-question-job-and-time (m8): the hand-off it was asked in and its lead, null for a
+        // question in a direct chat, a channel or a plain thread ("for <job> · <lead>" under it)
+        v["job_title"] = json!(row.job_title);
+        v["job_lead"] = json!(row.job_lead);
         v["choices"] = row
             .choices
             .as_deref()
@@ -277,7 +310,9 @@ pub async fn unread_total(state: &AppState, space: &SpaceId) -> Result<i64, crat
     let watch = crate::server::missions::watch::waiting_items(state, space).await.len() as i64;
     let waiting = state.db.away_count_open_questions(space).await? + waiting_approvals(state, space).await?.len() as i64 + watch;
     let (finished, failed) = state.db.away_counts(space, since, now - Duration::minutes(STUCK_AFTER_MINUTES)).await?;
-    Ok(waiting + finished + failed)
+    // pa4c: posted pocket results count as finished work
+    let pockets = super::inbox_pockets::unread(state, space, since).await?;
+    Ok(waiting + finished + failed + pockets)
 }
 
 /// The space's approvals the broker still waits on, each linked to the chat its turn runs in.
@@ -383,7 +418,7 @@ pub(super) async fn stopped_items(state: &AppState, space: &SpaceId, by_request:
     // #9), so it is in Needs you too, not only a card in its chat
     for s in state.db.list_human_steps(Some("open"), None, Some(space)).await.unwrap_or_default() {
         let name = state.db.get_kwant(&s.kwant_id).await.ok().flatten().map(|k| k.name);
-        out.push(json!({
+        let mut item = json!({
             "kind": "stopped",
             "id": s.id,
             "human_step_id": s.id,
@@ -400,7 +435,10 @@ pub(super) async fn stopped_items(state: &AppState, space: &SpaceId, by_request:
                 "channel_id": s.channel_id,
                 "direct_kwant_id": s.direct_kwant_id,
             },
-        }));
+        });
+        // sign-in-wall-uses-tools: a "fix it in Tools" step says so here too
+        super::human_steps::add_tools_fix(&mut item, &s);
+        out.push(item);
     }
     out
 }
@@ -564,10 +602,11 @@ pub async fn get(State(state): State<AppState>, Scope(space): Scope, Query(q): Q
         let failed = state.db.away_failed(&space, since, stuck_before, MAX_ITEMS).await?;
         // The badge counts from the marker, whatever this page asked for
         let (unseen_finished, unseen_failed) = state.db.away_counts(&space, default_since, stuck_before).await?;
-        Ok::<_, crate::db::DbError>((waiting, finished, failed, waiting_count, unseen_finished, unseen_failed))
+        let unseen_pockets = super::inbox_pockets::unread(&state, &space, default_since).await?;
+        Ok::<_, crate::db::DbError>((waiting, finished, failed, waiting_count, unseen_finished, unseen_failed, unseen_pockets))
     }
     .await;
-    let Ok((waiting, finished, failed, waiting_count, unseen_finished, unseen_failed)) = result else {
+    let Ok((waiting, finished, failed, waiting_count, unseen_finished, unseen_failed, unseen_pockets)) = result else {
         return internal();
     };
     let mut finished: Vec<Value> = finished.into_iter().map(item).collect();
@@ -586,7 +625,9 @@ pub async fn get(State(state): State<AppState>, Scope(space): Scope, Query(q): Q
             "waiting": waiting_count,
             "finished": unseen_finished,
             "failed": unseen_failed,
-            "total": waiting_count + unseen_finished + unseen_failed,
+            // pa4c: posted pocket results (listed in the Inbox's Done, not in `finished` here)
+            "pockets": unseen_pockets,
+            "total": waiting_count + unseen_finished + unseen_failed + unseen_pockets,
         },
     }))
     .into_response()
@@ -723,6 +764,10 @@ mod tests {
             channel_id: None,
             direct_kwant_id: None,
             choices: None,
+            routine_id: None,
+            fallback: None,
+            job_title: None,
+            job_lead: None,
         };
         let limit = item(row("You've hit your session limit · resets 3am (Europe/Berlin)"));
         assert_eq!(limit["summary"], "Finished");
@@ -734,5 +779,36 @@ mod tests {
     fn summaries_mask_url_passwords_and_bearer_tokens() {
         let s = summarize("failed: postgres://bob:hunter2@db:5432/x with Authorization: Bearer abc123");
         assert_eq!(s, "failed: postgres://bob:[redacted]@db:5432/x with Authorization: Bearer [redacted]");
+    }
+
+
+    /// inbox-question-job-and-time (m8): a question item carries its hand-off's title and lead,
+    /// null when it has none; other kinds don't carry them.
+    #[test]
+    fn a_question_item_carries_its_job() {
+        let row = |kind: &str, job: Option<&str>, lead: Option<&str>| AwayRow {
+            kind: kind.into(),
+            id: "q1".into(),
+            kwant_id: "k1".into(),
+            kwant_name: Some("Researcher".into()),
+            title: "Which caterer budget?".into(),
+            status: "open".into(),
+            body: None,
+            at: chrono::Utc::now(),
+            thread_id: Some("t1".into()),
+            channel_id: None,
+            direct_kwant_id: None,
+            choices: Some("[]".into()),
+            routine_id: None,
+            fallback: None,
+            job_title: job.map(Into::into),
+            job_lead: lead.map(Into::into),
+        };
+        let v = item(row("question", Some("Compare three caterers"), Some("Planner")));
+        assert_eq!((v["job_title"].clone(), v["job_lead"].clone()), (json!("Compare three caterers"), json!("Planner")));
+        let v = item(row("question", None, None));
+        assert_eq!((v["job_title"].clone(), v["job_lead"].clone()), (Value::Null, Value::Null));
+        let v = item(row("delegation", Some("Compare three caterers"), Some("Planner")));
+        assert!(v.get("job_title").is_none() && v.get("job_lead").is_none(), "{v}");
     }
 }

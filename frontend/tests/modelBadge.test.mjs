@@ -87,11 +87,11 @@ test('auto, resting: last reply\'s mark at 60% with the ✦ corner; never ran: L
   assert.equal(rest.mark, 'claude');
   assert.equal(rest.resting, true);
   assert.equal(rest.auto, true);
-  assert.equal(rest.label, 'Laya picks the model. Last reply: Claude · Sonnet');
+  assert.equal(rest.label, 'kwant picks the AI. Last reply: Claude · Sonnet');
   const never = m.modelBadgeFor({ preferred_model: 'auto', last_ran_on: null }, null, ENGINES);
   assert.equal(never.mark, 'laya');
   assert.equal(never.resting, false);
-  assert.equal(never.label, 'Laya picks the model');
+  assert.equal(never.label, 'kwant picks the AI');
   // An older server without last_ran_on reads as never ran.
   assert.equal(m.modelBadgeFor({ preferred_model: '' }, null, ENGINES).mark, 'laya');
 });
@@ -100,7 +100,7 @@ test('auto, working: Laya\'s pick for this reply at full opacity', () => {
   const b = m.modelBadgeFor({ preferred_model: 'auto', last_ran_on: run('claude', 'sonnet', 'Sonnet', 'laya') }, run('claude', 'haiku', 'Haiku', 'laya'), ENGINES);
   assert.equal(b.mark, 'claude');
   assert.equal(b.resting, false);
-  assert.equal(b.label, 'Laya picked Claude · Haiku for this reply');
+  assert.equal(b.label, 'kwant picked Claude · Haiku for this reply');
   assert.notEqual(b.key, m.modelBadgeFor({ preferred_model: 'auto', last_ran_on: run('claude', 'sonnet', 'Sonnet', 'laya') }, null, ENGINES).key);
 });
 
@@ -133,11 +133,12 @@ test('every engine has its mark: Ollama, Custom API; the API engines read as the
   assert.equal(m.modelBadgeFor(null, null, null), null);
 });
 
-test('size: hidden under 24 px, 14 px at 28–34 px, larger on big avatars', () => {
+test('size: hidden under 24 px, 12 px at 24–35 px (small-avatar-badges), larger from 36 px', () => {
   assert.equal(m.modelBadgeSize(20), null);
   assert.equal(m.modelBadgeSize(23), null);
   assert.equal(m.modelBadgeSize(24), 12);
-  for (const s of [28, 30, 32, 34]) assert.equal(m.modelBadgeSize(s), 14);
+  for (const s of [28, 30, 32, 34, 35]) assert.equal(m.modelBadgeSize(s), 12);
+  assert.equal(m.modelBadgeSize(36), 14);
   assert.ok(m.modelBadgeSize(72) > 14 && m.modelBadgeSize(96) >= m.modelBadgeSize(72));
 });
 
@@ -174,7 +175,7 @@ test('a live change: Claude, then Laya picks Grok, then failover to Codex; resti
   assert.equal(badge().getAttribute('data-model-badge'), 'claude');
   assert.ok(badge().hasAttribute('data-badge-resting'));
   assert.ok(host.querySelector('[data-badge-spark]'), 'the ✦ corner while resting');
-  assert.equal(badge().getAttribute('aria-label'), 'Laya picks the model. Last reply: Claude · Sonnet');
+  assert.equal(badge().getAttribute('aria-label'), 'kwant picks the AI. Last reply: Claude · Sonnet');
   assert.equal(badge().getAttribute('aria-live'), null, 'not announced on its own');
 
   flushSync(() => {
@@ -185,7 +186,7 @@ test('a live change: Claude, then Laya picks Grok, then failover to Codex; resti
   assert.equal(badge().getAttribute('data-model-badge'), 'grok');
   assert.equal(badge().hasAttribute('data-badge-resting'), false);
   assert.equal(host.querySelector('[data-badge-spark]'), null);
-  assert.equal(badge().getAttribute('title'), 'Laya picked Grok · grok-4.6 for this reply');
+  assert.equal(badge().getAttribute('title'), 'kwant picked Grok · grok-4.6 for this reply');
   // Mid-switch: both marks, the old fading out and the new fading in.
   assert.deepEqual(marks(), ['claude', 'grok']);
   assert.ok(host.querySelector('.kw-mb-out [data-mark="claude"]'));
@@ -204,7 +205,7 @@ test('a live change: Claude, then Laya picks Grok, then failover to Codex; resti
   await drain();
   assert.equal(badge().getAttribute('data-model-badge'), 'codex', 'rests on the engine it ended on');
   assert.ok(badge().hasAttribute('data-badge-resting'));
-  assert.equal(badge().getAttribute('title'), 'Laya picks the model. Last reply: Codex · GPT-6.1 Sol');
+  assert.equal(badge().getAttribute('title'), 'kwant picks the AI. Last reply: Codex · GPT-6.1 Sol');
 
   // The bot list is read again: its last_ran_on takes over.
   flushSync(() => {
@@ -327,7 +328,10 @@ test('0.9.8 #7: a bot pinned to a signed-out engine with failover off gets no gr
   // The sidebar row passes it to the dot: can't run (grey) with the badge's tip instead of the green Available
   const side = readFileSync(new URL('../src/components/Sidebar.tsx', import.meta.url), 'utf8');
   assert.match(side, /const pinnedTip = pinnedCantRun\(k, engines\.engines\);\n\s+const status = asked \? 'needs_you' : statusOf\(k\.id, botStatus, pinnedTip \? false : canRun\);/);
-  assert.match(side, /title=\{status === 'cant_run' \? pinnedTip \?\? "Can't run yet: no account works here"/);
+  // Pixel's FIX on #1186: the same ternary now also feeds the row button's hover title (avatarStatusTitle),
+  // so it is hoisted into a const the avatar span reads instead of repeating the expression inline.
+  assert.match(side, /const avatarStatusTitle = status === 'cant_run' \? pinnedTip \?\? "Can't run yet: no account works here" : statusText\(k\.name, status\);/);
+  assert.match(side, /title=\{avatarStatusTitle\}/);
 });
 
 // ---- account-usage: the hover's usage line for the account the next turn would use ----

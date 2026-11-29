@@ -48,8 +48,13 @@ export interface SpacePatch {
 
 export const DEFAULT_SPACE_ID = 'spc_default';
 
-/** The icons offered when creating a space. */
-export const SPACE_ICONS = ['💼', '🌿', '📚', '🎮', '🏠', '🚀', '🎨', '🧪'];
+/** The icons offered when creating a space: 3 rows of 8 (work and money, make and learn, life). A new space
+ * takes the first one no other space uses. */
+export const SPACE_ICONS = [
+  '💼', '💻', '📈', '💰', '🛒', '✉️', '💬', '📦',
+  '🚀', '🧪', '🎨', '✏️', '📷', '🎵', '📚', '🎓',
+  '🏠', '🌿', '🎮', '❤️', '✈️', '☕', '🐾', '⭐',
+];
 
 /** Space colours, in the order a new space takes the first unused one. */
 export const SPACE_COLORS = ['#f59e0b', '#10b981', '#0ea5e9', '#8b5cf6', '#f43f5e', '#14b8a6', '#eab308', '#ec4899'];
@@ -115,7 +120,7 @@ export function spaceSummary(c: SpaceCounts | undefined): string {
 /** The long form, for the subtitle's tooltip. */
 export function spaceSummaryTitle(c: SpaceCounts | undefined): string {
   if (!c) return '';
-  const bots = `${c.bots} kwant ${c.bots === 1 ? 'bot' : 'bots'}`;
+  const bots = `${c.bots} ${c.bots === 1 ? 'bot' : 'bots'}`;
   const accounts = c.ready_accounts === 0 ? 'no account signed in yet' : `${c.ready_accounts} ${c.ready_accounts === 1 ? 'account' : 'accounts'} ready to use`;
   return `${bots} · ${accounts}`;
 }
