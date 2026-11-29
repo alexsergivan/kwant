@@ -167,7 +167,7 @@ async fn a_queue_ends_with_served_and_average_in_the_chat_the_notification_and_t
 }
 
 #[tokio::test]
-async fn a_quiz_like_pocket_keeps_players_and_its_check_line() {
+async fn a_quiz_like_pocket_keeps_players_and_no_check_line() {
     let t = setup().await;
     let k = bot(&t).await;
     let origin = Some(Origin { kwant_id: k.id.clone(), channel_id: None, thread_id: None });
@@ -186,5 +186,6 @@ async fn a_quiz_like_pocket_keeps_players_and_its_check_line() {
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0]["meta"]["players"], 2);
     assert!(rows[0]["meta"].get("summary").is_none());
-    assert_eq!(rows[0]["checked"]["state"], "not_checked", "other pockets keep today's check line");
+    // m15 (#1333): the server counted every pocket's results itself, so no pocket shows "Not checked"
+    assert!(rows[0]["checked"].is_null(), "no Not checked strip on a pocket: {}", rows[0]["checked"]);
 }
