@@ -34,7 +34,7 @@ const AGENT_SEARCH_LIMIT: i64 = 20;
 /// Longest notification body.
 pub const NOTIFY_BODY_CHARS: usize = 200;
 const WEBHOOK_TIMEOUT: Duration = Duration::from_secs(5);
-pub const NOTIFY_KINDS: [&str; 20] = [
+pub const NOTIFY_KINDS: [&str; 21] = [
     "turn_finished",
     "approval_needed",
     "routine_failed",
@@ -49,6 +49,8 @@ pub const NOTIFY_KINDS: [&str; 20] = [
     "automation_suggested",
     "tier_proposed",
     "fact_disputed",
+    // A bot proposed a team or space fact; other bots don't read it until the person confirms it
+    "fact_proposed",
     "goal_alert",
     "idea_ready",
     "spend_stopped",
@@ -642,6 +644,12 @@ async fn offered_tools(state: &AppState, scope: &SelfScope) -> Value {
             list.push(super::desk_tool::tool());
         }
     }
+    // queue-create-tool: the take-a-number queue's one tool, behind the same switch (on, or naming `queue`)
+    if super::queue_tool::enabled(state).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.push(super::queue_tool::tool());
+        }
+    }
     // pa12-V1: "Make your own", path (a) remix, only while L1's switch lets `made` through
     if super::pocket_make_tool::enabled(state).await {
         if let Some(list) = tools.as_array_mut() {
@@ -699,6 +707,12 @@ pub(crate) async fn self_tool_names(state: &AppState, scope: &SelfScope) -> Vec<
     if super::desk_tool::enabled(state).await {
         if let Some(list) = tools.as_array_mut() {
             list.push(super::desk_tool::tool());
+        }
+    }
+    // queue-create-tool: the take-a-number queue's one tool, behind the same switch (on, or naming `queue`)
+    if super::queue_tool::enabled(state).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.push(super::queue_tool::tool());
         }
     }
     // pa12-V1: "Make your own", path (a) remix, only while L1's switch lets `made` through
@@ -1622,6 +1636,7 @@ async fn call_tool(
         n if super::quizmaster_tools::handles(n) => super::quizmaster_tools::call(state, scope, n, args).await,
         n if super::santa_tool::handles(n) => super::santa_tool::call(state, scope, args).await,
         n if super::desk_tool::handles(n) => super::desk_tool::call(state, scope, args).await,
+        n if super::queue_tool::handles(n) => super::queue_tool::call(state, scope, args).await,
         n if super::pocket_make_tool::handles(n) => super::pocket_make_tool::call(state, scope, args).await,
         n if super::gather_tool::handles(n) => super::gather_tool::call(state, scope, args).await,
         n if super::wall_tool::handles(n) => super::wall_tool::call(state, scope, args).await,
@@ -1972,8 +1987,11 @@ pub async fn notify_settings_view(state: &AppState) -> (String, Vec<String>) {
 pub const NOTIFY_KNOWN_SETTING: &str = "notify_known";
 /// Kinds added after `notify_on` lists were first saved but before `notify_known` existed: a list
 /// saved without `notify_known` was chosen from every kind but these.
-const KINDS_SINCE_FIRST_LIST: [&str; 9] =
-    ["app_update", "work_ahead", "automation_suggested", "tier_proposed", "fact_disputed", "goal_alert", "idea_ready", "spend_stopped", "pocket_app"];
+/// Every kind added since then belongs here too, or such a list reads it as unticked.
+const KINDS_SINCE_FIRST_LIST: [&str; 10] = [
+    "app_update", "work_ahead", "automation_suggested", "tier_proposed", "fact_disputed", "fact_proposed", "goal_alert",
+    "idea_ready", "spend_stopped", "pocket_app",
+];
 
 /// Kinds the user wants to hear about; all of them unless set. A kind added after the list was
 /// saved is on, so a new event isn't silently off for everyone who ever saved the settings.
