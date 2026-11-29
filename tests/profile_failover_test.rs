@@ -301,7 +301,10 @@ async fn out_of_usage_profile_fails_over_once_and_pinned_turns_give_up() {
         "{text}"
     );
     if text.contains("kwnt will retry this once") {
-        assert!(text.contains(&format!("retry this once at {local} (in")), "{text}");
+        // The retry line names the day when it isn't today ("tomorrow at 09:10"), and its time is
+        // on the same clock as "out of usage until 09:10 CET"
+        let hhmm = &local[..5];
+        assert!(text.contains(&format!("at {hhmm} (in")), "{text}");
     }
     assert!(!text.contains("UTC"), "{text}");
     assert!(!text.contains("sk-ant"), "{text}");
