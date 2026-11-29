@@ -90,7 +90,7 @@ import { ToolNoteLine } from './ToolNoteLine';
 import { ranOnLabel } from '../engines';
 import { replyCostWords, replyTokens } from '../modelUsage';
 import { parseRoutingMeta, ranOnAccount } from '../spaces';
-import { SetupNeededCard, parseSetupMeta } from './SetupNeededCard';
+import { SetupNeededCard, newestSetupId, parseSetupMeta } from './SetupNeededCard';
 import { ConnectionSuggestionMeta, parseConnectionMeta } from '../connectionSuggestions';
 import { routeLineWhy, routeRole, routeWhyText } from '../routeReason';
 import { useInbox } from '../inboxStore';
@@ -1837,7 +1837,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         continue;
       }
       const key = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-      added.push({ key, name: file.name || 'pasted file', size: file.size, mime: file.type || undefined, progress: 0, state: 'uploading' });
+      added.push({ key, name: file.name || 'pasted file', size: file.size, mime: file.type || undefined, file, progress: 0, state: 'uploading' });
       startUpload(key, file);
     }
     setUploadNote(notes.length ? notes.join(' ') : null);
@@ -2160,6 +2160,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const trialCards = useMemo(() => trialCardsAfter(messages, endedTrials), [messages, endedTrials]);
   // Living avatars: only each bot's newest reply row shows its mood face; older rows keep the plain face (reading stays calm).
   const newestReplies = useMemo(() => newestReplyIds(messages), [messages]);
+  // Each failed turn adds a setup card; only the newest shows, older ones don't render.
+  const newestSetup = useMemo(() => newestSetupId(messages), [messages]);
 
   // The landed set is spent once the live row is gone and the rows have drawn: a later re-render, scroll-back or
   // remount never hops again (ModernAvatar's own effects run before this one).
@@ -2261,6 +2263,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       return <React.Fragment key={msg.id}>{renderRouteChoice(msg, routeChoice, flashId === msg.id, asked?.text)}</React.Fragment>;
     }
     const setup = msg.meta && onOpenAccounts ? parseSetupMeta(msg.meta) : null;
+    if (setup && onOpenAccounts && msg.id !== newestSetup) return null;
     if (setup && onOpenAccounts)
       return (
         <div key={msg.id} data-message-id={msg.id} className="kw-row-lazy w-full max-w-5xl">
@@ -2758,7 +2761,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     listed, askOnly, trialCards, openThoughts, retries, flashId, flashKind, repeatStarts, knownBots, chatBudget,
     approveId, doneItems, questionId, answered, activeKwants, arranged, liveShareIds, detailsAsk, switchNoteFor,
     questionOf, approving, phone, replyTo, copiedId, continueError, continuing, newestId, vmOpen,
-    deskGuest, deskBot, desk.lines,
+    deskGuest, deskBot, desk.lines, newestSetup,
   ];
   const drawRows = () => (
     <>
