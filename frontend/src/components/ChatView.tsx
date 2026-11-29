@@ -43,7 +43,7 @@ import { PinnedInstructions, PinnedItem } from './Instructions';
 import { DelegationMeta, parseDelegationMeta } from '../threads';
 import { QuestionMeta, foldedAnswerIds, parseMetaObject, parseQuestionMeta } from '../questions';
 import { fromTelegram, sentToTelegram } from '../telegram';
-import { AllowedFromTelegram, AllowedInApp, ViaTelegram } from './TelegramMarks';
+import { AllowedFromTelegram, AllowedInApp, DeniedInApp, ViaTelegram } from './TelegramMarks';
 import { RefusedCustomerCall } from './RefusedCustomerCall';
 import { HumanStep, HumanStepMeta, parseHumanStepMeta } from '../humanSteps';
 import { LiveActivity, foldLiveSteps, hasThinkingText, parseActivityMeta } from '../activity';
@@ -282,7 +282,7 @@ export interface ChatViewProps {
   /** 0.8.0 B3: this bot's pre-push cards (Dev mode), shown above its approvals. */
   prepush?: React.ReactNode;
   /** Approvals answered in Telegram (G4), kept as a resolved row; `refused` marks a customer's call nobody allowed (22d). */
-  settledApprovals?: (PendingApproval & { refused?: true; via?: 'app' })[];
+  settledApprovals?: (PendingApproval & { refused?: true; via?: 'app'; denied?: { reason: string | null } })[];
   isStreaming: boolean;
   streamingSpeakerName?: string;
   /** `attachments` are files already uploaded from the composer. */
@@ -2670,6 +2670,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const renderSettled = (approval: (typeof settledApprovals)[number]) =>
     approval.refused ? (
       <RefusedCustomerCall key={approval.id} approval={approval} />
+    ) : approval.denied ? (
+      <DeniedInApp key={approval.id} lead={approvalLead(approval)} reason={approval.denied.reason} />
     ) : approval.via === 'app' ? (
       <AllowedInApp key={approval.id} lead={approvalLead(approval)} />
     ) : (
