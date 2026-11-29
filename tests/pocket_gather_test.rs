@@ -847,7 +847,7 @@ async fn an_open_vote_keys_each_ballot_by_the_phones_token_only() {
         assert!(st["ballots"].get(ballot_key("", id)).is_none(), "no key from a player id");
     }
     // The server never shows an order back while open, to the voter either
-    assert_eq!(view_of(&t, &code, &ana_k).await["me"], json!({ "voted": true, "ballot": null }));
+    assert_eq!(view_of(&t, &code, &ana_k).await["me"], json!({ "voted": true, "ballot": null, "can_vote": true }));
 
     // The same phone changes its own ballot: still one ballot, the new order
     ok(&t, &code, &ana_k, "vote", json!({ "ranking": [1, 0] })).await;
@@ -905,9 +905,9 @@ async fn an_old_salted_vote_keeps_working_next_to_a_token_vote() {
     // The old vote: salted keys, the voter sees and changes their order (token or not)
     ok(&t, &old_code, &old_k, "vote", json!({ "ranking": [2, 0] })).await;
     ok(&t, &old_code, &old_ben_k, "vote", json!({ "ranking": [1], "token": null })).await;
-    assert_eq!(view_of(&t, &old_code, &old_k).await["me"], json!({ "voted": true, "ballot": [2, 0] }));
+    assert_eq!(view_of(&t, &old_code, &old_k).await["me"], json!({ "voted": true, "ballot": [2, 0], "can_vote": true }));
     ok(&t, &old_code, &old_k, "vote", json!({ "ranking": [0, 2], "token": phone_token("another phone") })).await;
-    assert_eq!(view_of(&t, &old_code, &old_k).await["me"], json!({ "voted": true, "ballot": [0, 2] }));
+    assert_eq!(view_of(&t, &old_code, &old_k).await["me"], json!({ "voted": true, "ballot": [0, 2], "can_vote": true }));
     let st = kit_state(&t, &old_code).await;
     assert_eq!((st["ballot_salt"].as_str(), st["ballots"].as_object().unwrap().len()), (Some(salt.as_str()), 2));
     assert_eq!(st["ballots"][ballot_key(&salt, &old_id)], json!([0, 2]));
@@ -916,7 +916,7 @@ async fn an_old_salted_vote_keeps_working_next_to_a_token_vote() {
     // The new vote, at the same time: token keys, no order back
     ok(&t, &new_code, &new_k, "vote", json!({ "ranking": [1, 2] })).await;
     ok(&t, &new_code, &new_ben_k, "vote", json!({ "ranking": [3] })).await;
-    assert_eq!(view_of(&t, &new_code, &new_k).await["me"], json!({ "voted": true, "ballot": null }));
+    assert_eq!(view_of(&t, &new_code, &new_k).await["me"], json!({ "voted": true, "ballot": null, "can_vote": true }));
     let tokens = [token_key(&phone_token(&new_k)), token_key(&phone_token(&new_ben_k))];
     let new_open = kit_state(&t, &new_code).await;
     assert!(tokens.iter().all(|k| new_open["ballots"].get(k).is_some()), "{new_open}");
