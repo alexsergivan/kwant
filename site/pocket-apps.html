@@ -69,7 +69,7 @@
         <p class="step-n">1</p>
         <h3>Say what you want</h3>
         <p class="step-say">Make a pub quiz for Friday, 8 pm, 4 rounds, one on 90s music, about 25 friends.</p>
-        <p>Quizmaster writes the questions and checks each answer against the page it quotes.</p>
+        <p>The bot writes the questions and checks each answer against the page it quotes.</p>
       </li>
       <li class="step">
         <p class="step-n">2</p>
@@ -97,7 +97,7 @@
     <div class="grid two">
       <div class="card"><div class="card-body">
         <h3>Quiz night</h3>
-        <p>Quizmaster writes the questions, checks every answer against a source and reads the rounds out. It settles near misses like "Messi" and "Lionel Messi" and keeps the leaderboard live.</p>
+        <p>Your bot writes the questions and each round's intro, and checks every answer against a source. It settles near misses like "Messi" and "Lionel Messi" and keeps the leaderboard live.</p>
       </div></div>
       <div class="card"><div class="card-body">
         <h3>Secret Santa</h3>
@@ -132,19 +132,19 @@
     <div class="grid two">
       <div class="card"><div class="card-body">
         <h3>A bot runs the night</h3>
-        <p>Quizmaster reads the round intros, judges near-miss text answers and keeps the leaderboard live. Timers and scores are plain code, so the game never waits on a model. Other quiz services use AI before the game instead: Kahoot's AI drafts questions from a prompt, PDF or URL, and Kahoot asks hosts to check what it writes (<a href="https://trust.kahoot.com/ai-powered-features-in-kahoot/" rel="noopener">Kahoot trust page</a>, checked 29 Nov 2026).</p>
+        <p>Your bot writes every line of the show before the night, then judges near-miss text answers and keeps the leaderboard live. Timers and scores are plain code, so the game never waits on a model. Kahoot's AI drafts questions from your input or a PDF before a game, and Kahoot asks hosts to check what it writes (<a href="https://trust.kahoot.com/ai-powered-features-in-kahoot/" rel="noopener">Kahoot trust page</a>, checked 29 Nov 2026).</p>
       </div></div>
       <div class="card"><div class="card-body">
-        <h3>Free, 60 players a pocket</h3>
-        <p>Pocket apps are part of kwant, which is free and open source. A pocket takes up to 60 players by default, with no monthly pool and no subscription. You pay only for the AI model you connect. For comparison, Mentimeter's free plan counts 50 participants a month across all sessions (<a href="https://help.mentimeter.com/en/articles/1258367-what-is-included-in-the-free-account" rel="noopener">Mentimeter help</a>, checked 23 Nov 2026), and Slido's free Basic plan allows 100 participants a session (<a href="https://community.slido.com/community-q-a-7/how-many-participants-for-a-free-plan-user-7842" rel="noopener">Slido community, staff answer</a>, checked 29 Nov 2026).</p>
+        <h3>Free, with no monthly pool</h3>
+        <p>Pocket apps are part of kwant, which is free and open source. A quiz, Secret Santa or sign-up takes up to 60 people by default, with no monthly pool and no subscription. You pay only for the AI model you connect. For comparison, Slido's free Basic plan allows 100 participants a session (<a href="https://community.slido.com/community-q-a-7/how-many-participants-for-a-free-plan-user-7842" rel="noopener">Slido community, staff answer</a>, checked 29 Nov 2026).</p>
       </div></div>
       <div class="card"><div class="card-body">
         <h3>Your box, your guests' data</h3>
-        <p>Pocket pages are served from your kwant, and guests' names, answers and photos are stored there. In a quiz, joining, scoring and the leaderboard never call a model. If your bot uses a cloud model such as Claude or OpenAI, a near-miss text answer goes to that model to be judged.</p>
+        <p>Pocket pages are served from your kwant, and guests' names, answers and photos are stored there. In a quiz, joining, scoring and the leaderboard never call a model. If your bot uses a cloud model such as Claude or OpenAI, a near-miss text answer goes to that model to be judged. A Guest guide's chats are answered by your bot's model, so they go to it too.</p>
       </div></div>
       <div class="card"><div class="card-body">
         <h3>A date on the data</h3>
-        <p>Each pocket tells guests how long it keeps their data before they type a name. A quiz deletes names and answers 7 days after it ends, and a Secret Santa 7 days after the reveal or gift date. A photo wall keeps photos for 30 days.</p>
+        <p>Each pocket tells guests how long it keeps their data before they type a name. A quiz deletes names and answers 7 days after it ends, and a Secret Santa 7 days after the reveal or gift date. A photo wall deletes photos 30 days after it ends.</p>
       </div></div>
     </div>
   </div>
@@ -160,7 +160,7 @@
         <p>Or from a script, signed in as you:</p>
         <pre><code>POST /api/settings
 {"pocket_apps": "off"}</code></pre>
-        <p>Either way, the guest port only listens while you have a pocket. A kwant with no pockets has no extra port open.</p>
+        <p>The guest port only listens while you have a pocket, so a kwant with no pockets has no extra port open.</p>
       </div>
       <div class="frame"><a class="zoom" href="assets/media/pocket-apps-switch-1328.webp?v=afaec0a6da" data-caption="kwant Settings, All spaces, Bots: the Pocket apps switch is on, under Bots can use their own tools. Its hint reads: Guests join your quizzes, Secret Santas and other pocket apps from their phones, with no account. Off, guests can't join and bots can't make pocket apps."><picture><source media="(max-width: 640px)" srcset="assets/media/pocket-apps-switch-phone-764.webp?v=d523ae474b" width="764" height="446"><img src="assets/media/pocket-apps-switch-1328.webp?v=afaec0a6da" width="1328" height="380" loading="lazy" decoding="async" alt="kwant Settings, All spaces, Bots: the Pocket apps switch is on, under Bots can use their own tools. Its hint reads: Guests join your quizzes, Secret Santas and other pocket apps from their phones, with no account. Off, guests can't join and bots can't make pocket apps."></picture></a></div>
     </div>
@@ -186,11 +186,11 @@
 <h3>Do guests need an account or an app?</h3>
 <p>No. Guests scan the QR code, open the page in their phone's browser and type a name. A Secret Santa or a photo wall also asks for a 4-digit PIN, so only they can rejoin as themselves.</p>
 <h3>Is it free?</h3>
-<p>Yes. Pocket apps are part of kwant, which is free and open source under the AGPL-3.0. A pocket takes up to 60 players by default. You pay only for the AI model your bot uses.</p>
+<p>Yes. Pocket apps are part of kwant, which is free and open source under the AGPL-3.0. A quiz, Secret Santa or sign-up takes up to 60 people by default. You pay only for the AI model your bot uses.</p>
 <h3>How do friends reach my box?</h3>
 <p>On the same Wi-Fi, at your computer's address. From anywhere, through your own https address, a Tailscale Funnel you already run, or a quick tunnel you turn on for one pocket. A Secret Santa runs for weeks, so it never gets a quick tunnel, whose address changes each time it starts.</p>
 <h3>Where is guest data kept, and for how long?</h3>
-<p>On your kwant box. Each pocket says how long before anyone types a name: a quiz deletes names and answers 7 days after it ends. In a quiz, only a near-miss text answer goes to your bot's model to be judged, and that is a cloud service if your bot uses one.</p>
+<p>On your kwant box. Each pocket says how long before anyone types a name: a quiz deletes names and answers 7 days after it ends. In a quiz, only a near-miss text answer goes to your bot's model to be judged, and that is a cloud service if your bot uses one. A Guest guide sends each guest's message to your bot's model to answer it.</p>
 <h3>Why not self-host an open-source quiz app?</h3>
 <p>You can. You would still write every question yourself and run the quiz server yourself. With kwant, the bot writes and checks the questions, and the quiz runs on the kwant you already have.</p>
 <h3>How do I turn Pocket apps off?</h3>
@@ -251,7 +251,7 @@
 </footer>
 <script src="assets/js/site.js?v=02a491b838" defer></script>
 <script src="assets/js/pixel.js?v=0a1a3bf1e2" defer></script>
-<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebPage","@id":"https://kwant.si/pocket-apps","name":"Pocket apps: quizzes and sign-ups your bot runs live","description":"Ask a kwant bot for a pub quiz, a Secret Santa or a sign-up sheet. Guests scan a QR code and join from their phone with no account, and the bot runs it live.","url":"https://kwant.si/pocket-apps","image":"https://kwant.si/assets/og/pocket-apps.png?v=88387561a3","inLanguage":"en","dateModified":"2026-11-29","about":{"@id":"https://kwant.si/#app"},"isPartOf":{"@id":"https://kwant.si/#website"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"kwant","item":"https://kwant.si/"},{"@type":"ListItem","position":2,"name":"Pocket apps","item":"https://kwant.si/pocket-apps"}]},{"@type":"FAQPage","@id":"https://kwant.si/pocket-apps#faq","url":"https://kwant.si/pocket-apps","mainEntity":[{"@type":"Question","name":"Do guests need an account or an app?","acceptedAnswer":{"@type":"Answer","text":"No. Guests scan the QR code, open the page in their phone's browser and type a name. A Secret Santa or a photo wall also asks for a 4-digit PIN, so only they can rejoin as themselves."}},{"@type":"Question","name":"Is it free?","acceptedAnswer":{"@type":"Answer","text":"Yes. Pocket apps are part of kwant, which is free and open source under the AGPL-3.0. A pocket takes up to 60 players by default. You pay only for the AI model your bot uses."}},{"@type":"Question","name":"How do friends reach my box?","acceptedAnswer":{"@type":"Answer","text":"On the same Wi-Fi, at your computer's address. From anywhere, through your own https address, a Tailscale Funnel you already run, or a quick tunnel you turn on for one pocket. A Secret Santa runs for weeks, so it never gets a quick tunnel, whose address changes each time it starts."}},{"@type":"Question","name":"Where is guest data kept, and for how long?","acceptedAnswer":{"@type":"Answer","text":"On your kwant box. Each pocket says how long before anyone types a name: a quiz deletes names and answers 7 days after it ends. In a quiz, only a near-miss text answer goes to your bot's model to be judged, and that is a cloud service if your bot uses one."}},{"@type":"Question","name":"Why not self-host an open-source quiz app?","acceptedAnswer":{"@type":"Answer","text":"You can. You would still write every question yourself and run the quiz server yourself. With kwant, the bot writes and checks the questions, and the quiz runs on the kwant you already have."}},{"@type":"Question","name":"How do I turn Pocket apps off?","acceptedAnswer":{"@type":"Answer","text":"Open Settings › All spaces › Bots and switch Pocket apps off, or send POST /api/settings with {\"pocket_apps\": \"off\"}. Guests can't join and bots can't make pocket apps until you turn it back on."}}]}]}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebPage","@id":"https://kwant.si/pocket-apps","name":"Pocket apps: quizzes and sign-ups your bot runs live","description":"Ask a kwant bot for a pub quiz, a Secret Santa or a sign-up sheet. Guests scan a QR code and join from their phone with no account, and the bot runs it live.","url":"https://kwant.si/pocket-apps","image":"https://kwant.si/assets/og/pocket-apps.png?v=88387561a3","inLanguage":"en","dateModified":"2026-11-29","about":{"@id":"https://kwant.si/#app"},"isPartOf":{"@id":"https://kwant.si/#website"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"kwant","item":"https://kwant.si/"},{"@type":"ListItem","position":2,"name":"Pocket apps","item":"https://kwant.si/pocket-apps"}]},{"@type":"FAQPage","@id":"https://kwant.si/pocket-apps#faq","url":"https://kwant.si/pocket-apps","mainEntity":[{"@type":"Question","name":"Do guests need an account or an app?","acceptedAnswer":{"@type":"Answer","text":"No. Guests scan the QR code, open the page in their phone's browser and type a name. A Secret Santa or a photo wall also asks for a 4-digit PIN, so only they can rejoin as themselves."}},{"@type":"Question","name":"Is it free?","acceptedAnswer":{"@type":"Answer","text":"Yes. Pocket apps are part of kwant, which is free and open source under the AGPL-3.0. A quiz, Secret Santa or sign-up takes up to 60 people by default. You pay only for the AI model your bot uses."}},{"@type":"Question","name":"How do friends reach my box?","acceptedAnswer":{"@type":"Answer","text":"On the same Wi-Fi, at your computer's address. From anywhere, through your own https address, a Tailscale Funnel you already run, or a quick tunnel you turn on for one pocket. A Secret Santa runs for weeks, so it never gets a quick tunnel, whose address changes each time it starts."}},{"@type":"Question","name":"Where is guest data kept, and for how long?","acceptedAnswer":{"@type":"Answer","text":"On your kwant box. Each pocket says how long before anyone types a name: a quiz deletes names and answers 7 days after it ends. In a quiz, only a near-miss text answer goes to your bot's model to be judged, and that is a cloud service if your bot uses one. A Guest guide sends each guest's message to your bot's model to answer it."}},{"@type":"Question","name":"Why not self-host an open-source quiz app?","acceptedAnswer":{"@type":"Answer","text":"You can. You would still write every question yourself and run the quiz server yourself. With kwant, the bot writes and checks the questions, and the quiz runs on the kwant you already have."}},{"@type":"Question","name":"How do I turn Pocket apps off?","acceptedAnswer":{"@type":"Answer","text":"Open Settings › All spaces › Bots and switch Pocket apps off, or send POST /api/settings with {\"pocket_apps\": \"off\"}. Guests can't join and bots can't make pocket apps until you turn it back on."}}]}]}</script>
 <script type="application/json" id="cf-beacon">{"token": "7f6ed395033a43eea3885ad0943890c2"}</script>
 </body>
 </html>
