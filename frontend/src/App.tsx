@@ -174,7 +174,7 @@ import {
   turnsAwaitingAnswer,
 } from './questions';
 import { AwayError, AwayItem, affectsAway, awayApi, clearAnswered, resolveBody } from './away';
-import { asksHere, closedId, onlyLiveApproval, stripHasLiveApproval, isHandOff, dismissKind, dropClosed, loadAskWindow, openTarget as askOpenTarget, resendTarget, retryRoute, switchFor, type AskAction, type Here } from './askHere';
+import { askAction, asksHere, closedId, onlyLiveApproval, stripHasLiveApproval, isHandOff, dismissKind, dropClosed, loadAskWindow, openTarget as askOpenTarget, resendTarget, retryRoute, switchFor, type AskAction, type Here } from './askHere';
 import { NeedsYouStrip } from './components/NeedsYouStrip';
 import { chainBudgetApi } from './chainBudget';
 import { needsYouRows, attentionRows } from './chatsTab';
@@ -4873,6 +4873,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           }
           onContinueFrom={canContinueHere ? handleContinueFrom : undefined}
           threadKind={shownThread?.kind ?? null}
+          threadCreatedBy={shownThread?.created_by ?? null}
+          threadTitle={shownThread?.title ?? null}
           continuedFrom={continuedFrom}
           focusComposerKey={focusComposerKey}
           highlightMessageId={highlightMessageId}
@@ -4883,6 +4885,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           }}
           needsYouStrip={needsYouStrip}
           needsYouOpen={asks.length > 0}
+          stripQuestionBots={asks.filter((a) => askAction(a) === 'answer').map((a) => a.kwant_id)}
           stripOnlyApproval={onlyLiveApproval(asks)}
           stripHasApproval={stripHasLiveApproval(asks)}
           subHeader={subHeader}
