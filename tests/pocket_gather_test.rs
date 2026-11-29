@@ -1251,7 +1251,10 @@ async fn the_48_hour_refusal_says_the_time_in_the_hosts_zone() {
     let now = Utc::now();
     for hours in [-8, 1] {
         let zone = FixedOffset::east_opt(hours * 3600).unwrap();
-        let (code, _) = make(&t, spec(now, "rsvp", json!({ "members": ["Cleo"], "event_at": (now + Duration::days(7)).with_timezone(&zone).to_rfc3339() }))).await;
+        // `when` names the event's weekday in its own zone: at -8 it can be the day before UTC's (when-weekday-checked).
+        let event = (now + Duration::days(7)).with_timezone(&zone);
+        let when = format!("{}, 7:30 PM", event.format("%a"));
+        let (code, _) = make(&t, spec(now, "rsvp", json!({ "members": ["Cleo"], "when": when, "event_at": event.to_rfc3339() }))).await;
         assert_eq!(host_act(&t, &code, "copied", json!({ "to": "Cleo" })).await.status, StatusCode::OK);
         let r = host_act(&t, &code, "copied", json!({ "to": "Cleo" })).await;
         assert_eq!(r.status, StatusCode::CONFLICT);
