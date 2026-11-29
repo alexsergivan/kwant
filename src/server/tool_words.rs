@@ -183,26 +183,42 @@ pub fn action(tool: &str, server: Option<&str>, source: Option<&str>) -> Option<
 /// "running a command", `mcp__slack__send_message` → "sending a message on Slack", an unknown
 /// `mcp__srv__foo_bar` → "using foo bar (srv)". Never empty, never a backtick.
 pub fn doing(tool: &str, server: Option<&str>) -> String {
+    words(tool, server, false)
+}
+
+/// What a bot asks to do with any tool, after "<bot> wants to" (toolLabel.ts form 1,
+/// `toolAction`, the in-app card's words): `mcp__kwnt_tools__browser_act` → "use the browser",
+/// `mcp__slack__send_message` → "send a message on Slack", an unknown `mcp__srv__foo_bar` → "use
+/// foo bar (srv)". Unlike [`action`] it names MCP tools in words too (the approval push,
+/// approval-push-says-the-click). Never empty, never a backtick, never the `mcp__` name.
+pub fn wants_to(tool: &str, server: Option<&str>) -> String {
+    words(tool, server, true)
+}
+
+/// [`doing`] (`base` false) or [`wants_to`] (`base` true): toolLabel.ts `verb`.
+fn words(tool: &str, server: Option<&str>, base: bool) -> String {
     let (name, server) = split(tool, server);
-    if let Some(&(_, ing, _, on_server)) = verb(name, server.is_none()) {
+    if let Some(&(_, ing, plain_form, on_server)) = verb(name, server.is_none()) {
+        let said = if base { plain_form } else { ing };
         return match server {
-            Some(s) if on_server => format!("{ing} on {}", server_name(s)),
-            _ => ing.to_string(),
+            Some(s) if on_server => format!("{said} on {}", server_name(s)),
+            _ => said.to_string(),
         };
     }
+    let head = if base { "use" } else { "using" };
     let name = match plain(name, true) {
         n if n.is_empty() => "a tool".to_string(),
         n => n,
     };
     match server.map(|s| plain(s, false)).filter(|s| !s.is_empty()) {
-        Some(s) => format!("using {name} ({s})"),
-        None => format!("using {name}"),
+        Some(s) => format!("{head} {name} ({s})"),
+        None => format!("{head} {name}"),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{action, doing, BUILT_INS};
+    use super::{action, doing, wants_to, BUILT_INS};
     use serde_json::Value;
 
     #[test]
@@ -339,6 +355,8 @@ mod tests {
             let server = c["server"].as_str();
             let (ing, base) = (c["ing"].as_str().unwrap(), c["base"].as_str().unwrap());
             assert_eq!(doing(tool, server), ing, "{tool} {server:?}");
+            // approval-push-says-the-click: the push's words for any tool are toolAction's
+            assert_eq!(wants_to(tool, server), base, "{tool} {server:?}");
             let push = c["push"].as_bool().unwrap();
             assert_eq!(action(tool, server, c["source"].as_str()), push.then_some(base), "{tool} {server:?} {:?}", c["source"]);
         }
