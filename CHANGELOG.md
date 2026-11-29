@@ -8,6 +8,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.10.0] - 2026-11-29
+
+kwant 0.10.0: Pocket apps on by default, so guests can join your quizzes and Secret Santas from their phones, a Pocket apps switch in Settings › All spaces › Bots and a sixth ready-made team, Local services, with ready-made teams now built from packs.
+
+### Added
+- Settings › All spaces › Bots has a **Pocket apps** switch under “Bots can use their own tools”. Off, guests can't join and bots can't make pocket apps; turning it off while pocket apps are open says how many guests can't play, and a kit list set through the API shows which kits are on, with **Turn all on** (#1453)
+- A sixth ready-made team, **Local services**: FrontDesk takes enquiries and booking requests from your inbox, Bookings keeps the booking list with a reminder the day before, and Reviews drafts replies to reviews. It asks for your business name, what you sell and your area; its three routines start paused, and it never changes prices, offers refunds or discounts, or sends anything to a customer without your OK. Ready-made teams are now packs (`packs/<id>/`), and `kwnt pack check <dir>` checks one (#1093)
+
+### Changed
+- Pocket apps are on by default: guests join your quizzes, Secret Santas and other pocket apps from their phones, with no account, and bots can make them. **Upgrading:** an install that never set Pocket apps gets them on at 0.10.0; a stored off or kit list is kept. Turn them off in Settings › All spaces › Bots, or with `PUT /api/settings {"pocket_apps":"off"}`. The guest port opens only while a pocket app exists and closes after the last one is deleted (#1451)
+
 ## [Mac 0.9.61] - 2026-11-29
 
 kwant 0.9.61: a bot line that says when the AI has gone quiet, a retry notice that says "in about 3 days" instead of "in about 65 h", phone fixes: notices above the message box, photo previews, a thread row that steps aside for the keyboard, one setup card per chat, question notifications that show the question in the title and the choices first, a “Find a note” box in a bot's Memory tab, with a note you just edited listed right under the pinned ones and shared facts that other bots use only once you confirm them.
