@@ -108,6 +108,12 @@ async fn make(e: &Env, tool_name: &str, args: Value) -> (String, String) {
     (code_after(&text, head).to_string(), text)
 }
 
+/// secret-ballot-open-phase: the guest page sends its phone's ballot token (32 lowercase hex)
+/// with every vote; a vote without one is an old cached page's and is refused.
+fn phone_token(player_id: &str) -> String {
+    ring::digest::digest(&ring::digest::SHA256, format!("phone:{player_id}").as_bytes()).as_ref()[..16].iter().map(|b| format!("{b:02x}")).collect()
+}
+
 fn rand_id() -> String {
     format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos())
 }
@@ -325,7 +331,8 @@ async fn an_ended_vote_names_its_winner_in_the_chat_line_the_card_and_the_inbox(
     let code = create(&t, "gather", spec, &k).await;
     for (name, ranking) in [("Ana", json!([0])), ("Ben", json!([0, 1])), ("Cleo", json!([1]))] {
         let id = join(&t, &code, name).await;
-        pocket::act(&t.state, &code, &Viewer::Guest(id), "vote", &json!({ "ranking": ranking })).await.unwrap();
+        let token = phone_token(&id);
+        pocket::act(&t.state, &code, &Viewer::Guest(id), "vote", &json!({ "ranking": ranking, "token": token })).await.unwrap();
     }
     let mut rx = t.state.event_sender.subscribe();
     pocket::sweep(&t.state, closes + Duration::minutes(1)).await;
@@ -439,7 +446,7 @@ async fn a_reply_card_loses_its_guests_names_and_notes_when_the_pocket_expires()
             let (action, body) = match face {
                 "rsvp" => ("answer", json!({ "answer": "yes", "food_other": words })),
                 "signup" => ("take", json!({ "slot": 0, "note": words })),
-                _ => ("vote", json!({ "ranking": [0] })),
+                _ => ("vote", json!({ "ranking": [0], "token": phone_token(&g.id) })),
             };
             pocket::act(&e.state, &code, &Viewer::Guest(g.id), action, &body).await.unwrap_or_else(|err| panic!("{face} {action}: {err:?}"));
         }
@@ -499,7 +506,8 @@ async fn the_done_row_is_the_results_post_even_with_a_reply_card_noted_first() {
     let (code, text) = make(&e, "gather_create", args.clone()).await;
     for (name, ranking) in [("Ana", json!([0])), ("Ben", json!([0, 1])), ("Cleo", json!([1]))] {
         let (g, _) = pocket::join(&e.state, &code, JoinRequest { name: name.into(), avatar: None, team: None, pin: Some(PIN.into()) }).await.unwrap();
-        pocket::act(&e.state, &code, &Viewer::Guest(g.id), "vote", &json!({ "ranking": ranking })).await.unwrap();
+        let token = phone_token(&g.id);
+        pocket::act(&e.state, &code, &Viewer::Guest(g.id), "vote", &json!({ "ranking": ranking, "token": token })).await.unwrap();
     }
     let call = json!({"id": "call-gather_create", "name": format!("{SELF_SERVER_NAME}__gather_create"), "server": SELF_SERVER_NAME,
                       "tool": "gather_create", "arguments": args, "status": "ok", "result": text});
