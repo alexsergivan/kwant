@@ -259,6 +259,12 @@ pub trait Kit: Send + Sync + 'static {
     fn taking_part(&self) -> (&'static str, &'static str) {
         ("player", "players")
     }
+    /// queue-end-summary: the kit's own line for how it went, said instead of "N players took
+    /// part." in the ended post, its notification and the Inbox Done row ("1 day · 3 served ·
+    /// average 1 min" for a queue). `None` (the default): the generic words, byte for byte.
+    fn end_summary(&self, _state: &Value) -> Option<String> {
+        None
+    }
     /// party-card-and-results (Mira's office-party pass m1): the ended line's outcome in the
     /// kit's own words, said instead of "N players took part." (a decided vote: "Winter
     /// wonderland wins with 6 of 8."; a photo wall: "12 photos on the wall."). Counts and
