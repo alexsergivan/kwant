@@ -3,7 +3,7 @@
 // here computes a number; it reads what the server stamped (`meta.chain_done`, the `Done:` line, the Inbox item).
 
 import { type CheckState, claimedNothing, knownChecked, type Checked } from './doneCheck';
-import { noteTool } from './toolLabel';
+import { NOTE_FAILED, noteTool } from './toolLabel';
 
 export interface ReplyDone {
   /** The done text ("Compared both shops' 1 kg price and shipping"), for the marker's tooltip; null when none. */
@@ -81,14 +81,15 @@ export function doneOf(msg: DoneMsg, doneItems: DoneItems | null | undefined, op
  * question step must be a note tool); otherwise its recorded tool calls. No work at all is false.
  */
 export function onlyNoteSteps(
-  steps: ReadonlyArray<{ kind: string; tool?: string }> | null | undefined,
-  calls?: ReadonlyArray<{ name?: string; tool?: string; server?: string }> | null,
+  steps: ReadonlyArray<{ kind: string; tool?: string; status?: string }> | null | undefined,
+  calls?: ReadonlyArray<{ name?: string; tool?: string; server?: string; status?: string }> | null,
 ): boolean {
+  // A note that failed, was denied or stopped isn't done work: that reply keeps today's "Not checked" (design check C2).
   if (steps && steps.length) {
     const work = steps.filter((s) => s.kind !== 'thinking' && s.kind !== 'note');
-    return work.length > 0 && work.every((s) => s.kind === 'tool' && !!noteTool(s.tool));
+    return work.length > 0 && work.every((s) => s.kind === 'tool' && !!noteTool(s.tool) && !NOTE_FAILED.has(s.status ?? ''));
   }
-  if (calls && calls.length) return calls.every((c) => !!noteTool(c.tool ?? c.name, c.server));
+  if (calls && calls.length) return calls.every((c) => !!noteTool(c.tool ?? c.name, c.server) && !NOTE_FAILED.has(c.status ?? ''));
   return false;
 }
 

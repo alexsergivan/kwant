@@ -173,16 +173,20 @@ function noteText(args: unknown): string | null {
   return typeof t === 'string' && t.trim() ? t : null;
 }
 
+const NOTE_DONE = new Set(['ok', 'done', 'allowed']);
+/** A call or step that didn't go through (Mira's design check C1): "Tried to save a note", never "Saving…". */
+export const NOTE_FAILED: ReadonlySet<string> = new Set(['error', 'failed', 'denied', 'declined', 'stopped']);
+
 /**
  * A note tool call's row title, or null for any other tool: "Saved a note: “Never post on Sundays”" once it ran,
- * "Saving a note: “…”" otherwise; "Saved a note" alone when the call carries no text (an update that only pins).
+ * "Tried to save a note: “…”" when it failed or was denied, "Saving a note: “…”" while running; "Saved a note" alone when the call carries no text (an update that only pins).
  * The text is the bot's own argument, drawn as text; nothing is computed from it.
  */
 export function noteCallTitle(name: string | null | undefined, server: string | null | undefined, args: unknown, status?: string): string | null {
   const note = noteTool(name, server);
   if (!note) return null;
   const words = NOTE_VERBS[note];
-  const head = status === 'ok' || status === 'done' || status === 'allowed' ? words[2] : cap(words[0]);
+  const head = NOTE_DONE.has(status ?? '') ? words[2] : NOTE_FAILED.has(status ?? '') ? `Tried to ${words[1]}` : cap(words[0]);
   const text = note === 'memory_add' || note === 'memory_update' ? noteText(args) : null;
   return text ? `${head}: “${clipAtWord(text)}”` : head;
 }

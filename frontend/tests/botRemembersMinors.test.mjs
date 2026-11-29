@@ -36,7 +36,10 @@ test('a memory_add call reads "Saved a note: “<text>”", a long note clipped 
   // Updates say so; one that only pins has no text; a running or failed call isn't "Saved".
   assert.equal(m.noteCallTitle('memory_update', 'kwnt_tools', { id: 'n1', text: 'Flour supplier: Mill & Co' }, 'ok'), 'Updated a note: “Flour supplier: Mill & Co”');
   assert.equal(m.noteCallTitle('memory_update', 'kwnt_tools', { id: 'n1', pinned: false }, 'ok'), 'Updated a note');
-  assert.equal(m.noteCallTitle('memory_add', 'kwnt_tools', { text: 'x' }, 'error'), 'Saving a note: “x”');
+  // Design check C1: a failed or denied call says it tried; "Saving…" is only for one still running.
+  assert.equal(m.noteCallTitle('memory_add', 'kwnt_tools', { text: 'x' }, 'error'), 'Tried to save a note: “x”');
+  assert.equal(m.noteCallTitle('memory_update', 'kwnt_tools', { text: 'x' }, 'denied'), 'Tried to update a note: “x”');
+  assert.equal(m.noteCallTitle('memory_add', 'kwnt_tools', { text: 'x' }, 'running'), 'Saving a note: “x”');
   assert.equal(m.noteCallTitle('memory_add', 'kwnt_tools', undefined, 'ok'), 'Saved a note');
   assert.equal(m.noteCallTitle('memory_delete', 'kwnt_tools', { id: 'n1' }, 'ok'), 'Deleted a note');
   // Not kwant's: another server's memory_add, or any other tool.
@@ -49,6 +52,10 @@ test('the steps list and working strip say it in words, never "Using memory add"
   assert.equal(m.readableStepTitle('Using memory_add (kwnt_tools)', 'running'), 'Saving a note');
   assert.equal(m.readableStepTitle('Using memory_update (kwnt_tools)', 'done'), 'Updated a note');
   assert.equal(m.readableStepTitle('Using memory_search'), 'Looking through its notes');
+  for (const st of ['failed', 'declined', 'stopped']) assert.equal(m.readableStepTitle('Using memory_add (kwnt_tools)', st), 'Tried to save a note');
+  assert.equal(m.readableStepTitle('Using memory_delete (kwnt_tools)', 'failed'), 'Tried to delete a note');
+  assert.equal(m.readableStepTitle('Using memory_search', 'declined'), 'Tried to look through its notes');
+  assert.equal(m.readableStepTitle('Using memory_add (kwnt_tools)', 'waiting'), 'Saving a note');
   assert.equal(m.toolLabel('mcp__kwnt_tools__memory_add'), 'saving a note');
   assert.equal(m.toolAction('memory_add'), 'save a note');
   // Guard: another server's tool of that name keeps today's words.
@@ -110,5 +117,20 @@ test('memory + another tool, or a run check, keeps today\'s line', () => {
   // Memory-only and Not checked, but with a check that didn't run: it stays.
   const unrun = { ...none, items: [{ what: 'note saved', how: 'read it back', result: 'not_checked', evidence: null }] };
   const d = m.doneOf(reply(), itemsWith(unrun), { notesOnly: true });
+  assert.match(ui.html(ui.DoneCheckLine, { done: d }), /data-done-check-line="not_checked"/);
+});
+
+test('a reply whose note failed, was denied or stopped is not note-only: it keeps "Not checked" (design check C2)', () => {
+  for (const status of ['failed', 'declined', 'stopped']) {
+    assert.equal(m.onlyNoteSteps([{ ...step('tool', 'mcp__kwnt_tools__memory_add'), status }]), false, status);
+  }
+  for (const status of ['error', 'denied']) {
+    assert.equal(m.onlyNoteSteps(null, [{ name: 'memory_add', server: 'kwnt_tools', status }]), false, status);
+  }
+  assert.equal(m.onlyNoteSteps(null, [{ name: 'memory_add', server: 'kwnt_tools', status: 'ok' }]), true);
+  const failed = [{ ...step('tool', 'mcp__kwnt_tools__memory_add'), status: 'failed' }];
+  const d = m.doneOf(reply(), itemsWith(none), { notesOnly: m.onlyNoteSteps(failed) });
+  assert.equal(d.checked.state, 'not_checked');
+  assert.match(ui.html(ui.DoneMarker, { done: d }), /data-done-marker="not_checked"/);
   assert.match(ui.html(ui.DoneCheckLine, { done: d }), /data-done-check-line="not_checked"/);
 });
