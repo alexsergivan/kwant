@@ -6,7 +6,7 @@ import { FACT_OUTCOME_TEXT, PROPOSED_FACT_SUB, factActionError, proposedFactLead
 import { ModernAvatar } from './ModernAvatar';
 
 const btn =
-  'shrink-0 inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-medium border disabled:opacity-60 disabled:cursor-default focus-visible:outline focus-visible:outline-2';
+  'shrink-0 inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-medium border aria-disabled:opacity-60 aria-disabled:cursor-default focus-visible:outline focus-visible:outline-2';
 const btnConfirm = `${btn} border-teal-400/50 bg-teal-400/15 text-teal-100 hover:bg-teal-400/25 focus-visible:outline-teal-300`;
 const btnQuiet = `${btn} border-zinc-700 text-zinc-300 hover:bg-zinc-800 focus-visible:outline-sky-500`;
 
@@ -111,11 +111,11 @@ export const ProposedFactsNeedYou: React.FC<{
                 </div>
                 {!done && (
                   <div className="flex shrink-0 flex-wrap items-center gap-2 pl-[38px] sm:pl-0">
-                    <button type="button" disabled={!!doing} onClick={() => void decide(f, 'accepted')} className={btnConfirm} aria-describedby={id} data-fact-confirm>
+                    <button type="button" aria-disabled={doing ? true : undefined} onClick={() => { if (doing) return; void decide(f, 'accepted'); }} className={btnConfirm} aria-describedby={id} data-fact-confirm>
                       {fail?.action === 'accepted' && !doing ? <RotateCcw size={13} aria-hidden="true" /> : <Check size={13} aria-hidden="true" />}
                       {doing === 'accepted' ? 'Confirming…' : fail?.action === 'accepted' ? 'Try again' : 'Confirm'}
                     </button>
-                    <button type="button" disabled={!!doing} onClick={() => void decide(f, 'rejected')} className={btnQuiet} aria-describedby={id} data-fact-reject>
+                    <button type="button" aria-disabled={doing ? true : undefined} onClick={() => { if (doing) return; void decide(f, 'rejected'); }} className={btnQuiet} aria-describedby={id} data-fact-reject>
                       {fail?.action === 'rejected' && !doing && <RotateCcw size={13} aria-hidden="true" />}
                       {doing === 'rejected' ? 'Saving…' : fail?.action === 'rejected' ? 'Try again' : 'Not true'}
                     </button>

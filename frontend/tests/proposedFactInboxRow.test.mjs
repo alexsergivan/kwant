@@ -98,6 +98,28 @@ test('Confirm calls accept with an idempotency key, settles to “Confirmed”, 
   m.done();
 });
 
+test('while saving, the button keeps keyboard focus (aria-disabled, not disabled) and a second press does nothing', async () => {
+  let release;
+  const calls = [];
+  const api = { accept: (id) => (calls.push(id), new Promise((r) => (release = () => r(fact({ id, status: 'accepted' }))))), reject: async () => assert.fail('no reject') };
+  const m = await mount({ facts: [fact()], names, api });
+  const confirm = m.host.querySelector('[data-fact-confirm]');
+  confirm.focus();
+  await click(confirm);
+  const saving = m.host.querySelector('[data-fact-confirm]');
+  assert.equal(saving.textContent, 'Confirming…');
+  assert.equal(saving.disabled, false, 'never disabled, so focus is not dropped');
+  assert.equal(saving.getAttribute('aria-disabled'), 'true');
+  assert.equal(m.host.querySelector('[data-fact-reject]').getAttribute('aria-disabled'), 'true');
+  assert.equal(document.activeElement, saving, 'focus stays on the button');
+  await click(saving);
+  await click(m.host.querySelector('[data-fact-reject]'));
+  assert.deepEqual(calls, ['f1'], 'a press while saving is ignored');
+  release();
+  await settle();
+  m.done();
+});
+
 test('Not true calls reject and settles to “Marked not true”', async () => {
   const calls = [];
   const api = { accept: async () => assert.fail('no accept'), reject: async (id) => (calls.push(id), fact({ id })) };
@@ -163,11 +185,13 @@ test('the count: tab title, Inbox badge and Needs you add the waiting facts', ()
   assert.doesNotMatch(src('components/MissionBoardView.tsx'), /proposedFacts|factsWaiting/);
 });
 
-test('fact_proposed: settings label, toast with Review, tap like fact_disputed', () => {
+test('fact_proposed: settings label, toast with Review, tap opens the Inbox', () => {
   assert.deepEqual(b.NOTIFY_KINDS.find((k) => k.id === 'fact_proposed'), { id: 'fact_proposed', label: 'A bot proposes a shared fact' });
   assert.ok(b.TOAST_KINDS.includes('fact_proposed'));
   const app = src('App.tsx');
-  assert.match(app, /n\.kind === 'fact_proposed'\s*\?\s*\{ label: 'Review', onClick: openBoardForTier \}/);
-  assert.match(app, /n\.kind === 'fact_proposed'\) openBoardForTier\(\)/);
+  assert.match(app, /n\.kind === 'fact_proposed'\s*\?\s*\{ label: 'Review', onClick: \(\) => showPage\('inbox'\) \}/);
+  assert.match(app, /n\.kind === 'fact_proposed'\) showPage\('inbox'\)/);
+  // A dispute is still settled on the board
+  assert.match(app, /n\.kind === 'fact_disputed'\) openBoardForTier\(\)/);
   assert.match(app, /n\.kind === 'fact_proposed'\) setFactProposedSeq/);
 });

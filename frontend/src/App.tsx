@@ -842,7 +842,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
               : n.kind === 'fact_disputed'
               ? { label: 'Settle', onClick: openBoardForTier }
               : n.kind === 'fact_proposed'
-              ? { label: 'Review', onClick: openBoardForTier }
+              ? { label: 'Review', onClick: () => showPage('inbox') }
               : n.kind === 'question_asked'
               ? { label: 'Answer', onClick: () => openQuestionRef.current(n.kwant_id) || openPlaceRef.current(n) }
               : n.kind === 'human_step'
@@ -872,7 +872,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     else if (n.kind === 'automation_suggested') openSpaceSettings('routines');
     else if (n.kind === 'tier_proposed') openBoardForTier();
     else if (n.kind === 'fact_disputed') openBoardForTier();
-    else if (n.kind === 'fact_proposed') openBoardForTier();
+    // Confirm is on the Inbox row, so a proposed fact opens the Inbox (a dispute is still settled on the board)
+    else if (n.kind === 'fact_proposed') showPage('inbox');
     else if (n.kind === 'human_step' && openHumanStepRef.current(n.kwant_id)) {
       setIsVmPaneOpen(true);
       const step = latestOpenStep(humanStepsRef.current, n.kwant_id);
