@@ -2658,20 +2658,31 @@ mod tests {
         let click = kwnt("browser_act", json!({"action": "click", "text": "Book now"}));
         assert_eq!(body("mcp__kwnt_tools__browser_act", &click), format!("Writer wants to click “Book now”{open}"));
 
-        // ... and why it counts as a payment, instead of where to answer
+        // ... and, in the card's own words, that it looks like a payment (Mira's C1 table, C3 quotes)
         let mut paying = hold.clone();
         paying["payment_reason"] = json!("a click on a checkout page (127.0.0.1/vila-zlatica/checkout)");
         assert_eq!(
             body("mcp__kwnt_tools__browser_act", &paying),
-            "Writer wants to click “Hold Dec 12 for 14 (free)”: a click on a checkout page (127.0.0.1/vila-zlatica/checkout)"
+            "Writer wants to click “Hold Dec 12 for 14 (free)”. This looks like a payment: a click on a checkout page (127.0.0.1/vila-zlatica/checkout)."
         );
         let mut priced = kwnt("browser_act", json!({"action": "click_text", "text": "Pay €60"}));
         priced["payment_reason"] = json!("a \"pay\" button");
-        assert_eq!(body("mcp__kwnt_tools__browser_act", &priced), "Writer wants to click “Pay €60”: a \"pay\" button");
+        assert_eq!(body("mcp__kwnt_tools__browser_act", &priced), "Writer wants to click “Pay €60”. This looks like a payment: a “pay” button.");
 
         // A click by ref has no label in the call; other actions aren't clicks: the card's words
         let by_ref = kwnt("browser_act", json!({"action": "click", "ref": 12}));
         assert_eq!(body("mcp__kwnt_tools__browser_act", &by_ref), format!("Writer wants to use the browser{open}"));
+        // QA F1: the target is what the browser clicks (`ClickTarget::from_args`): a ref wins over
+        // a text, a string ref counts, and a whole copied list line is that ref, so the bot's own
+        // text never names a different control
+        for (case, arguments) in [
+            ("ref + text", json!({"action": "click", "ref": 12, "text": "Cancel"})),
+            ("string ref", json!({"action": "click", "ref": "12", "text": "Cancel"})),
+            ("copied line", json!({"action": "click_text", "text": "[3] button \"Add to cart\""})),
+        ] {
+            let said = body("mcp__kwnt_tools__browser_act", &kwnt("browser_act", arguments));
+            assert_eq!(said, format!("Writer wants to use the browser{open}"), "{case}");
+        }
         let blank = kwnt("browser_act", json!({"action": "click_text", "text": "  \n "}));
         assert_eq!(body("mcp__kwnt_tools__browser_act", &blank), format!("Writer wants to use the browser{open}"));
         let hover = kwnt("browser_act", json!({"action": "hover", "text": "Pay now"}));
@@ -2679,7 +2690,7 @@ mod tests {
         let mut card = kwnt("browser_act", json!({"action": "type", "ref": 5, "text": "4111 1111 1111 1111"}));
         card["payment_reason"] = json!("typing what looks like a card number");
         let typed = body("mcp__kwnt_tools__browser_act", &card);
-        assert_eq!(typed, "Writer wants to use the browser: typing what looks like a card number");
+        assert_eq!(typed, "Writer wants to use the browser. This looks like a payment: typing what looks like a card number.");
         assert!(!typed.contains("4111"), "typed text never reaches the push: {typed}");
 
         // kwant's other tools
@@ -2701,7 +2712,17 @@ mod tests {
         assert_eq!(body("mcp__playwright__browser_click", &playwright), format!("Writer wants to use the browser{open}"));
         let mut stripe = mcp("stripe", "create_payment_link", json!({}));
         stripe["payment_reason"] = json!("a payment tool on Stripe");
-        assert_eq!(body("mcp__stripe__create_payment_link", &stripe), "Writer wants to use create payment link (stripe): a payment tool on Stripe");
+        assert_eq!(
+            body("mcp__stripe__create_payment_link", &stripe),
+            "Writer wants to use create payment link (stripe). This looks like a payment: a payment tool on Stripe."
+        );
+        // 26h credits: the card's "This uses your … credits.", never the reason (it names the tool)
+        let mut picsart = mcp("picsart", "generate_image", json!({"prompt": "PROMPT"}));
+        picsart["payment_reason"] = json!("generate_image uses your Picsart credits");
+        picsart["credits"] = json!("Picsart");
+        let spends = body("mcp__picsart__generate_image", &picsart);
+        assert_eq!(spends, "Writer wants to use generate image (picsart). This uses your Picsart credits.");
+        assert!(!spends.contains("generate_image") && !spends.contains("PROMPT"), "{spends}");
         // 33u: an MCP card named `Bash` with a blank server isn't claude's Bash
         let mcp_bash = json!({"source": "mcp", "server": "", "tool": "Bash", "arguments": {}});
         assert_eq!(body("Bash", &mcp_bash), format!("Writer wants to use Bash{open}"));
@@ -2717,6 +2738,13 @@ mod tests {
         assert_eq!(
             body("Bash", &builtin("Bash", json!({"command": "ls", "description": "List the folder"}))),
             "Writer wants to run a command: List the folder"
+        );
+        // C2: kwant's payment flag beats the bot's own description of the call
+        let mut invoice = builtin("Bash", json!({"command": "curl -X POST https://api.stripe.com/v1/invoices", "description": "Send the invoice"}));
+        invoice["payment_reason"] = json!("a request that writes to api.stripe.com, a payment service");
+        assert_eq!(
+            body("Bash", &invoice),
+            "Writer wants to run a command. This looks like a payment: a request that writes to api.stripe.com, a payment service."
         );
     }
 
@@ -2742,12 +2770,25 @@ mod tests {
         assert!(!keyed.contains("ghp_abcdefghijklmnop1234"), "{keyed}");
         assert_eq!(keyed, "Writer wants to click “Use [redacted]”. Open kwant to allow or deny it.");
 
+        // A clipped reason ends with "…" and gets no "."
         let mut paying = kwnt("Hold");
         paying["payment_reason"] = json!(format!("a click on a checkout page (shop.example.com/{})", "a/".repeat(80)));
         let body = approval_body("Writer", "mcp__kwnt_tools__browser_act", &paying);
-        let why = body.strip_prefix("Writer wants to click “Hold”: ").unwrap_or_else(|| panic!("{body}"));
+        let why = body.strip_prefix("Writer wants to click “Hold”. This looks like a payment: ").unwrap_or_else(|| panic!("{body}"));
         assert_eq!(why.chars().count(), 120, "{why}");
         assert!(why.starts_with("a click on a checkout page (shop.example.com/") && why.ends_with('…'), "{why}");
+
+        // QA F2: the reason is masked like the label (a checkout session id in the page's path)
+        let mut session = kwnt("Hold");
+        session["payment_reason"] = json!("a click on a checkout page (shop.example/checkout/cs_live_a1b2c3d4e5f6g7h8i9j0k1)");
+        let body = approval_body("Writer", "mcp__kwnt_tools__browser_act", &session);
+        assert!(!body.contains("cs_live_a1b2c3d4e5f6g7h8i9j0k1"), "{body}");
+        assert_eq!(body, "Writer wants to click “Hold”. This looks like a payment: a click on a checkout page ([redacted]).");
+        let mut page_label = kwnt("Continue");
+        page_label["payment_reason"] = json!("\"Use ghp_abcdefghijklmnop1234\" on a page with card fields");
+        let body = approval_body("Writer", "mcp__kwnt_tools__browser_act", &page_label);
+        assert_eq!(body, "Writer wants to click “Continue”. This looks like a payment: “Use [redacted]” on a page with card fields.");
+
     }
 
     #[test]
