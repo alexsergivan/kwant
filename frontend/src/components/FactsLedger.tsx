@@ -539,7 +539,7 @@ export const FactsLedger: React.FC<{
             </ul>
           )}
           {listed.length > 100 && <p className="text-[11px] text-zinc-500">Showing the first 100 of {listed.length}.</p>}
-          <p className="text-[10px] text-zinc-600">Bots read the facts in force; unconfirmed and disputed ones come with that label.</p>
+          <p className="text-[10px] text-zinc-600">Bots use a fact once you confirm it. Disputed ones come with that label.</p>
         </div>
       )}
     </section>

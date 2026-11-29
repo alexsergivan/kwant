@@ -34,7 +34,7 @@ const AGENT_SEARCH_LIMIT: i64 = 20;
 /// Longest notification body.
 pub const NOTIFY_BODY_CHARS: usize = 200;
 const WEBHOOK_TIMEOUT: Duration = Duration::from_secs(5);
-pub const NOTIFY_KINDS: [&str; 20] = [
+pub const NOTIFY_KINDS: [&str; 21] = [
     "turn_finished",
     "approval_needed",
     "routine_failed",
@@ -49,6 +49,8 @@ pub const NOTIFY_KINDS: [&str; 20] = [
     "automation_suggested",
     "tier_proposed",
     "fact_disputed",
+    // A bot proposed a team or space fact; other bots don't read it until the person confirms it
+    "fact_proposed",
     "goal_alert",
     "idea_ready",
     "spend_stopped",
