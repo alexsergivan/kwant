@@ -526,6 +526,9 @@ mod tests {
         assert!(find_tools(Some(Path::new("kwant.app/Contents/MacOS")), None, &[]).is_none());
     }
 
+    // Unix paths: on Windows "/Applications/…" has no drive letter, so it isn't absolute and is
+    // rightly not a bundle; the Windows-shaped case is below.
+    #[cfg(unix)]
     #[test]
     fn only_a_mac_apps_own_folder_counts_as_bundled() {
         let macos = Path::new("/Applications/kwant.app/Contents/MacOS");
@@ -541,6 +544,16 @@ mod tests {
             "kwant.app/Contents/MacOS/kwant",
             "kwnt",
         ] {
+            assert_eq!(app_bundle_dir(Path::new(exe)), None, "{exe}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_path_shaped_like_an_app_folder_counts_only_when_absolute() {
+        let macos = Path::new(r"C:\Applications\kwant.app\Contents\MacOS");
+        assert_eq!(app_bundle_dir(&macos.join("kwant.exe")).as_deref(), Some(macos));
+        for exe in [r"\Applications\kwant.app\Contents\MacOS\kwant", r"kwant.app\Contents\MacOS\kwant", r"C:\Program Files\kwant\kwnt.exe"] {
             assert_eq!(app_bundle_dir(Path::new(exe)), None, "{exe}");
         }
     }
