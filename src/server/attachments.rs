@@ -817,7 +817,7 @@ pub fn tools() -> Vec<Value> {
         json!({
             "name": "read_attachment",
             "description": "Read a file attached in this chat, by id. Text comes back as text, images as images; \
-                a PDF comes back as its text, page by page; a video as watch_video gives it (a storyboard and what is said).",
+                a PDF comes back as its text, page by page; a video as a storyboard of its frames and what is said (the same as watch_video).",
             "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]},
         }),
         json!({

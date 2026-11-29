@@ -492,7 +492,7 @@ async fn send_one_as(
                 return Upstream::Timeout;
             }
             // The error without its address; the key is a header and is never in it.
-            tracing::warn!(error = %e.without_url(), "dictation: OpenAI couldn't be reached");
+            tracing::warn!(error = %e.without_url(), "OpenAI transcription couldn't be reached");
             Upstream::Unreachable
         })?;
     let status = resp.status().as_u16();

@@ -34,10 +34,10 @@ const MAX_SAID_CHARS: usize = 100_000;
 pub fn tool() -> Value {
     json!({
         "name": TOOL,
-        "description": "Watch a video: one in this chat (its id) or one in your own folder (its path, like downloads/clip.mp4 \
-            for a file your browser downloaded). You get its length and size, a storyboard of up to 12 frames on at most 2 images \
-            with each frame's time, and what is said, with times. Give from and to (seconds) to see up to 6 full frames of that \
-            part and hear only it.",
+        "description": "Watch a video: one in this chat (by its id) or one in your own folder (by its path, like \
+            downloads/clip.mp4 for a file your browser downloaded). Your own file tools can't open videos; this can. You get \
+            its length and size, a storyboard of up to 12 frames on at most 2 images with each frame's time, and what is said, \
+            with times. To look closer, give from and to (seconds): up to 6 full frames of just that part, and what is said in it.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -151,7 +151,7 @@ pub fn open_in(folders: &[PathBuf], raw: &str) -> Result<(PathBuf, &'static str,
         return Err(format!("{shown} isn't a video, so I can't watch it."));
     }
     if meta.len() > MAX_FILE_BYTES {
-        return Err(format!("{shown} is larger than 1 GB, too big to watch here."));
+        return Err(format!("{shown} is over 1 GB, which is too big to watch. Download a smaller version if the site has one (a lower resolution)."));
     }
     let mut head = [0u8; 64];
     let n = {
@@ -201,9 +201,9 @@ pub async fn watch_file(
     (Value::Array(blocks), watched.is_error)
 }
 
-const WHY_NO_KEY: &str = "there's no OpenAI API key in Apps & accounts. Add one there to get what is said.";
-const WHY_ENGINE_OFF: &str = "the OpenAI API is turned off in Apps & accounts.";
-const WHY_HOST_OFF: &str = "this machine is turned off for OpenAI in this space, so its key isn't used. Add an OpenAI API key to this space in Apps & accounts.";
+const WHY_NO_KEY: &str = "this space has no OpenAI API key. Ask the person to add one in Apps & accounts, then watch it again.";
+const WHY_ENGINE_OFF: &str = "the OpenAI API is turned off in Apps & accounts. Ask the person to turn it on, then watch it again.";
+const WHY_HOST_OFF: &str = "this machine's OpenAI key is turned off for this space. Ask the person to add an OpenAI API key to this space in Apps & accounts, then watch it again.";
 const WHY_NO_SPACE: &str = "I couldn't find your space.";
 
 /// The space's OpenAI account (the order dictation uses), or why there is none, in words for a
@@ -270,8 +270,8 @@ fn reason(why: &str) -> String {
 pub async fn said(sound: Sound, source: Result<TranscribeSource, &'static str>, budget: &Budget, space: &str, day: u64) -> Option<String> {
     let (m4a, offset, secs) = match sound {
         Sound::NotRead => return None,
-        Sound::NoTrack => return Some("What is said: no sound (the video has no audio track).".into()),
-        Sound::Silent => return Some("What is said: no sound.".into()),
+        Sound::NoTrack => return Some("What is said: nothing. The video has no sound track.".into()),
+        Sound::Silent => return Some("What is said: nothing. Its sound track is silent.".into()),
         Sound::TooLong(len) => {
             return Some(format!(
                 "{NOT_TRANSCRIBED}its sound is {} long, and at most 10 minutes are transcribed at a time. Ask for a part of up to 10 minutes with from and to.",
@@ -289,11 +289,11 @@ pub async fn said(sound: Sound, source: Result<TranscribeSource, &'static str>, 
     if let Err(left) = budget.reserve(space, day, billed) {
         let per_day = (budget.per_day / 60.0).round();
         return Some(if left < 1.0 {
-            format!("{NOT_TRANSCRIBED}this space has used today's {per_day} minutes of video transcripts. They start again at midnight UTC.")
+            format!("{NOT_TRANSCRIBED}this space has used all {per_day} of today's minutes of video transcripts. The count starts over at midnight UTC.")
         } else {
+            let left = time_left(left);
             format!(
-                "{NOT_TRANSCRIBED}this space has {} of today's {per_day} minutes of video transcripts left. Ask for a shorter part with from and to.",
-                clock(left)
+                "{NOT_TRANSCRIBED}only {left} of this space's {per_day} minutes of video transcripts for today are left. Ask for a part of {left} or less with from and to."
             )
         });
     }
@@ -306,10 +306,20 @@ pub async fn said(sound: Sound, source: Result<TranscribeSource, &'static str>, 
     }
 }
 
+/// What is left of the day's transcripts, rounded down: whole minutes from a minute up, else seconds.
+fn time_left(secs: f64) -> String {
+    let (n, unit) = if secs >= 60.0 { ((secs / 60.0).floor() as u64, "minute") } else { (secs.floor() as u64, "second") };
+    if n == 1 {
+        format!("1 {unit}")
+    } else {
+        format!("{n} {unit}s")
+    }
+}
+
 /// "What is said" with each stretch's time in the video, cut at [`MAX_SAID_CHARS`].
 fn said_text(segments: &[Segment], offset: f64) -> String {
     if segments.is_empty() {
-        return "What is said: no words (the sound has no speech).".into();
+        return "What is said: no words. It has sound (music or noise, say), but no speech.".into();
     }
     let mut out = String::from("What is said:");
     for (i, s) in segments.iter().enumerate() {
@@ -385,11 +395,34 @@ mod tests {
     async fn no_openai_account_says_why_in_one_line() {
         let b = Budget::new(DAY_AUDIO_SECS);
         let line = said(audio(8.0), Err(WHY_NO_KEY), &b, "s1", 1).await.unwrap();
-        assert_eq!(line, "This video has sound, but it wasn't transcribed: there's no OpenAI API key in Apps & accounts. Add one there to get what is said.");
+        assert_eq!(line, "This video has sound, but it wasn't transcribed: this space has no OpenAI API key. Ask the person to add one in Apps & accounts, then watch it again.");
         assert_eq!(b.reserve("s1", 1, DAY_AUDIO_SECS), Ok(()), "nothing was counted");
-        assert_eq!(said(Sound::Silent, Err(WHY_NO_KEY), &b, "s1", 1).await.unwrap(), "What is said: no sound.");
-        assert_eq!(said(Sound::NoTrack, Err(""), &b, "s1", 1).await.unwrap(), "What is said: no sound (the video has no audio track).");
+        assert_eq!(said(Sound::Silent, Err(WHY_NO_KEY), &b, "s1", 1).await.unwrap(), "What is said: nothing. Its sound track is silent.");
+        assert_eq!(said(Sound::NoTrack, Err(""), &b, "s1", 1).await.unwrap(), "What is said: nothing. The video has no sound track.");
         assert_eq!(said(Sound::NotRead, Err(""), &b, "s1", 1).await, None);
+    }
+
+    #[tokio::test]
+    async fn the_other_reasons_ask_the_person() {
+        let b = Budget::new(DAY_AUDIO_SECS);
+        assert_eq!(
+            said(audio(8.0), Err(WHY_ENGINE_OFF), &b, "s1", 1).await.unwrap(),
+            "This video has sound, but it wasn't transcribed: the OpenAI API is turned off in Apps & accounts. Ask the person to turn it on, then watch it again."
+        );
+        assert_eq!(
+            said(audio(8.0), Err(WHY_HOST_OFF), &b, "s1", 1).await.unwrap(),
+            "This video has sound, but it wasn't transcribed: this machine's OpenAI key is turned off for this space. Ask the person to add an OpenAI API key to this space in Apps & accounts, then watch it again."
+        );
+    }
+
+    #[test]
+    fn time_left_is_whole_minutes_or_seconds_rounded_down() {
+        assert_eq!(time_left(10.0), "10 seconds");
+        assert_eq!(time_left(1.9), "1 second");
+        assert_eq!(time_left(59.9), "59 seconds");
+        assert_eq!(time_left(60.0), "1 minute");
+        assert_eq!(time_left(119.0), "1 minute");
+        assert_eq!(time_left(1530.0), "25 minutes");
     }
 
     fn fake() -> TranscribeSource {
@@ -409,10 +442,10 @@ mod tests {
         // 60 minutes a day per space
         assert_eq!(b.reserve("s1", 1, 3590.0), Ok(()));
         let line = said(audio(30.0), Ok(fake()), &b, "s1", 1).await.unwrap();
-        assert_eq!(line, "This video has sound, but it wasn't transcribed: this space has 0:10.0 of today's 60 minutes of video transcripts left. Ask for a shorter part with from and to.");
+        assert_eq!(line, "This video has sound, but it wasn't transcribed: only 10 seconds of this space's 60 minutes of video transcripts for today are left. Ask for a part of 10 seconds or less with from and to.");
         assert_eq!(b.reserve("s1", 1, 10.0), Ok(()));
         let line = said(audio(1.0), Ok(fake()), &b, "s1", 1).await.unwrap();
-        assert_eq!(line, "This video has sound, but it wasn't transcribed: this space has used today's 60 minutes of video transcripts. They start again at midnight UTC.");
+        assert_eq!(line, "This video has sound, but it wasn't transcribed: this space has used all 60 of today's minutes of video transcripts. The count starts over at midnight UTC.");
         // Another space and the next day have their own
         assert_eq!(b.reserve("s2", 1, 3600.0), Ok(()));
         assert_eq!(b.reserve("s1", 2, 3600.0), Ok(()));
@@ -490,6 +523,6 @@ mod tests {
         let t = said_text(&segs, 0.0);
         assert!(t.len() <= MAX_SAID_CHARS + 100, "{}", t.len());
         assert!(t.ends_with("more lines. Ask for a part with from and to.]"), "{}", &t[t.len() - 80..]);
-        assert_eq!(said_text(&[], 0.0), "What is said: no words (the sound has no speech).");
+        assert_eq!(said_text(&[], 0.0), "What is said: no words. It has sound (music or noise, say), but no speech.");
     }
 }

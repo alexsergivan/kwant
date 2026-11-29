@@ -222,7 +222,7 @@ async fn agents_share_videos_and_see_them_as_frames() {
     assert!(head.starts_with("--- demo.mp4 (video/mp4, 23 KB) ---\nDuration 0:03.0 · 320×240 · h264 · 15 fps · audio aac"), "{head}");
     // watch-videos A1: read_attachment gives what watch_video gives, a storyboard and the sound
     assert!(
-        head.ends_with("\nStoryboard: 3 frames on 1 sheet, numbered left to right, top to bottom.\nSheet 1: 1: 0:00.5 · 2: 0:01.5 · 3: 0:02.5"),
+        head.ends_with("\nStoryboard: 3 frames on 1 sheet. Read each sheet left to right, top to bottom.\nSheet 1, frames 1–3: 0:00.5 · 0:01.5 · 0:02.5"),
         "{head}"
     );
     let images: Vec<&Value> = blocks.iter().filter(|b| b["type"] == "image").collect();
@@ -361,12 +361,12 @@ async fn agents_share_audio_and_read_it_as_a_file() {
     assert!(text.ends_with("open it with your own file tools."), "{text}");
 }
 
-/// Seconds-and-tenths times listed in a storyboard line ("1: 0:00.5").
+/// Seconds-and-tenths times listed in a storyboard line ("Sheet 1, frames 1–4: 0:00.5 · 0:01.5 · …").
 fn listed_times(text: &str) -> usize {
     text.lines()
         .filter(|l| l.starts_with("Sheet "))
         .flat_map(|l| l.split_once(": ").map(|(_, rest)| rest).unwrap_or("").split(" · "))
-        .filter(|t| t.split_once(": ").is_some_and(|(n, c)| n.parse::<usize>().is_ok() && c.contains(':') && c.contains('.')))
+        .filter(|t| t.contains(':') && t.contains('.') && t.chars().all(|c| c.is_ascii_digit() || c == ':' || c == '.'))
         .count()
 }
 
@@ -399,7 +399,7 @@ async fn a_bot_watches_a_downloaded_clip_by_its_path() {
     let head = blocks[0]["text"].as_str().unwrap();
     assert!(head.starts_with("--- flow clip.mp4 (video/mp4, "), "{head}");
     assert!(head.contains("Duration 0:08.0 · 640×360 · mpeg4 · 25 fps · audio aac"), "{head}");
-    assert!(head.contains("\nStoryboard: 8 frames on 2 sheets, numbered left to right, top to bottom.\n"), "{head}");
+    assert!(head.contains("\nStoryboard: 8 frames on 2 sheets. Read each sheet left to right, top to bottom.\n"), "{head}");
     assert_eq!(listed_times(head), 8, "{head}");
     let images: Vec<&Value> = blocks.iter().filter(|b| b["type"] == "image").collect();
     assert!((1..=2).contains(&images.len()), "{}", images.len());

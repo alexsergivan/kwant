@@ -222,7 +222,7 @@ pub fn resolve_span(duration: Option<f64>, span: Span) -> Result<Option<(f64, f6
     if span.is_whole() {
         return Ok(None);
     }
-    let bad = "from and to are seconds from the start of the video, like from 12 and to 18.".to_string();
+    let bad = "from and to are seconds from the start of the video, 0 or more, like from 12 and to 18.".to_string();
     let ok = |t: Option<f64>| t.is_none_or(|t| t.is_finite() && t >= 0.0);
     if !ok(span.from) || !ok(span.to) {
         return Err(bad);
@@ -231,7 +231,7 @@ pub fn resolve_span(duration: Option<f64>, span: Span) -> Result<Option<(f64, f6
     let mut to = span.to.or(duration).unwrap_or(from + MAX_FRAMES as f64);
     if let Some(d) = duration {
         if from >= d {
-            return Err(format!("The video is only {} long, so there's nothing at {}.", clock(d), clock(from)));
+            return Err(format!("The video is only {} long, so there's nothing at {}. Give a from before the end.", clock(d), clock(from)));
         }
         to = to.min(d);
     }
@@ -641,12 +641,18 @@ async fn tile_sheets(tools: &Tools, dir: &Path, frames: &[PathBuf], until: Insta
     Some(out)
 }
 
+/// [`Sound::TooLong`] when a part of `len` seconds is over the per-video cap
+/// ([`MAX_AUDIO_SECS`]); a part of exactly the cap is still transcribed.
+fn over_audio_cap(len: f64) -> Option<Sound> {
+    (len > MAX_AUDIO_SECS).then_some(Sound::TooLong(len))
+}
+
 /// Takes out the part's audio as 16 kHz mono AAC and measures its silence in the same pass.
 async fn listen(tools: &Tools, mime: &str, input: &OsString, dir: &Path, part: (f64, f64), until: Instant) -> Sound {
     let (from, to) = part;
     let len = to - from;
-    if len > MAX_AUDIO_SECS {
-        return Sound::TooLong(len);
+    if let Some(too_long) = over_audio_cap(len) {
+        return too_long;
     }
     let dir = dir.join("audio");
     if tokio::fs::create_dir_all(&dir).await.is_err() {
@@ -841,14 +847,15 @@ fn count(n: usize, what: &str) -> String {
 fn storyboard_line(times: &[f64]) -> String {
     let parts = sheets(times.len());
     let mut s = format!(
-        "\nStoryboard: {} on {}, numbered left to right, top to bottom.",
+        "\nStoryboard: {} on {}. Read each sheet left to right, top to bottom.",
         count(times.len(), "frame"),
         count(parts.len(), "sheet")
     );
     let mut i = 0;
     for (n, k) in parts.iter().enumerate() {
-        let list: Vec<String> = (i..i + k).map(|j| format!("{}: {}", j + 1, clock(times[j]))).collect();
-        s.push_str(&format!("\nSheet {}: {}", n + 1, list.join(" · ")));
+        let list: Vec<String> = (i..i + k).map(|j| clock(times[j])).collect();
+        let frames = if *k == 1 { format!("frame {}", i + 1) } else { format!("frames {}–{}", i + 1, i + k) };
+        s.push_str(&format!("\nSheet {}, {}: {}", n + 1, frames, list.join(" · ")));
         i += k;
     }
     s
@@ -911,10 +918,13 @@ mod tests {
         assert_eq!(resolve_span(Some(8.0), Span { from: Some(2.0), to: Some(99.0) }), Ok(Some((2.0, 8.0))), "to stops at the end");
         assert_eq!(resolve_span(None, Span { from: Some(2.0), to: None }), Ok(Some((2.0, 8.0))), "unknown length: 6 s");
         assert_eq!(resolve_span(Some(8.0), Span { from: None, to: Some(3.0) }), Ok(Some((0.0, 3.0))));
-        assert_eq!(resolve_span(Some(8.0), Span { from: Some(9.0), to: None }).unwrap_err(), "The video is only 0:08.0 long, so there's nothing at 0:09.0.");
+        assert_eq!(resolve_span(Some(8.0), Span { from: Some(9.0), to: None }).unwrap_err(), "The video is only 0:08.0 long, so there's nothing at 0:09.0. Give a from before the end.");
         assert_eq!(resolve_span(Some(8.0), Span { from: Some(5.0), to: Some(5.0) }).unwrap_err(), "to has to be after from.");
         for bad in [-1.0, f64::NAN, f64::INFINITY] {
-            assert!(resolve_span(Some(8.0), Span { from: Some(bad), to: None }).unwrap_err().starts_with("from and to are seconds"));
+            assert_eq!(
+                resolve_span(Some(8.0), Span { from: Some(bad), to: None }).unwrap_err(),
+                "from and to are seconds from the start of the video, 0 or more, like from 12 and to 18."
+            );
         }
     }
 
@@ -965,10 +975,22 @@ mod tests {
         let line = storyboard_line(&[0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5]);
         assert_eq!(
             line,
-            "\nStoryboard: 8 frames on 2 sheets, numbered left to right, top to bottom.\n\
-             Sheet 1: 1: 0:00.5 · 2: 0:01.5 · 3: 0:02.5 · 4: 0:03.5\n\
-             Sheet 2: 5: 0:04.5 · 6: 0:05.5 · 7: 0:06.5 · 8: 0:07.5"
+            "\nStoryboard: 8 frames on 2 sheets. Read each sheet left to right, top to bottom.\n\
+             Sheet 1, frames 1–4: 0:00.5 · 0:01.5 · 0:02.5 · 0:03.5\n\
+             Sheet 2, frames 5–8: 0:04.5 · 0:05.5 · 0:06.5 · 0:07.5"
         );
+        assert_eq!(storyboard_line(&[0.5]), "\nStoryboard: 1 frame on 1 sheet. Read each sheet left to right, top to bottom.\nSheet 1, frame 1: 0:00.5");
+    }
+
+    /// Rigel's note 1: the per-video cap is "more than 10 minutes", so a `>` turned `>=` (or a
+    /// cap in the wrong unit) fails here.
+    #[test]
+    fn ten_minutes_of_sound_is_transcribed_and_a_second_more_is_too_long() {
+        assert_eq!(MAX_AUDIO_SECS, 600.0);
+        assert_eq!(over_audio_cap(600.0), None, "exactly 10 minutes is still sent");
+        assert_eq!(over_audio_cap(599.5), None);
+        assert_eq!(over_audio_cap(601.0), Some(Sound::TooLong(601.0)));
+        assert_eq!(over_audio_cap(600.001), Some(Sound::TooLong(600.001)));
     }
 
     #[test]
