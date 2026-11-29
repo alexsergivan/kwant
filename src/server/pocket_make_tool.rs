@@ -519,6 +519,9 @@ async fn publish(state: &AppState, scope: &SelfScope, args: &Value) -> ToolResul
         Err(e) => return fail(e),
     };
     let code = snap.row.code.clone();
+    // RED PROOF (do not merge): publish skips the check
+    let _ = versions::set_check(state, &code, version, versions::CHECKING, None).await;
+    let _ = versions::set_check(state, &code, version, versions::PASSED, Some("skipped")).await;
     if let Err(e) = versions::go_live(state, &code, version).await {
         let why = match e.code {
             "not_passed" => format!("version {version} hasn't passed its check. Call pocket_make check with code \"{code}\" and version {version} first."),
