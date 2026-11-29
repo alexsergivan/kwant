@@ -66,6 +66,14 @@ pub fn fold(s: &str) -> String {
     normalise(s).chars().filter(|c| c.is_alphanumeric()).collect()
 }
 
+/// [`fold`] for the text being searched: the same, but a leading "the", "a" or "an" is kept, so
+/// "An other" still holds "another" (only the secret's own fold drops it, which only shortens it).
+fn fold_text(s: &str) -> String {
+    // "x" is never an article, so `normalise` keeps every word after it
+    let f = fold(&format!("x {s}"));
+    f.strip_prefix('x').unwrap_or(&f).to_string()
+}
+
 /// One secret text or spelling, with the name it is reported under.
 struct Spelling {
     name: String,
@@ -223,7 +231,7 @@ impl Scanner {
         if self.is_empty() {
             return vec![];
         }
-        self.folded.find(&fold(text), &mut found);
+        self.folded.find(&fold_text(text), &mut found);
         self.raw.find(text, &mut found);
         self.hex.find(&text.to_ascii_lowercase(), &mut found);
         found.into_iter().map(|(who, form)| Leak { item: self.names[who].clone(), form }).collect()
@@ -289,6 +297,11 @@ const LIST_VALUES: &[&str] = &[
     "int", "choice", "bool", "time", "row", "one_pick", "ranked", "live", "join", "shuffled", "form", "list", "board", "timer", "scores",
     "turn", "reveal", "say",
 ];
+/// Maps whose keys the bot chooses (word, collection and field names): those keys are always
+/// scanned as names and their values never count as fixed-list values, whatever they are called.
+const NAMED_MAPS: &[&str] = &["words", "collections", "fields"];
+/// Field names the format requires (`answer` needs `text` and `q`).
+const FIELD_NAMES: &[&str] = &["text", "q"];
 /// Keys `made/1` itself names (spec.rs, actions.rs, plan section 1's screens): not the bot's words
 /// either (`ten` in `retention`). The `text` and `q` fields are the names `answer` requires.
 const SPEC_KEYS: &[&str] = &[
@@ -314,32 +327,38 @@ fn name_leak(place: &str, item: &str) -> String {
     format!("A name in {place} gives away {item}, and names can end up on screen. Pick one without that secret, in any form.")
 }
 
-/// The first leak in `v` (at `path`, held under `key`), as the refusal sentence. A key that leaks
-/// is reported by where it sits, never by the key itself.
-fn walk(s: &Scanner, v: &Value, path: &str, key: &str) -> Option<String> {
+/// The first leak in `v` (at `path`, held under `key`), as the refusal sentence. `named` is true
+/// when the bot chose `key` (a word, collection or field name), so it isn't one of the format's.
+/// A key that leaks is reported by where it sits, never by the key itself.
+fn walk(s: &Scanner, v: &Value, path: &str, key: &str, named: bool) -> Option<String> {
     match v {
         Value::String(t) => {
-            if (LIST_KEYS.contains(&key) && LIST_VALUES.contains(&t.as_str())) || path == "reveal_at" {
+            if (!named && LIST_KEYS.contains(&key) && LIST_VALUES.contains(&t.as_str())) || path == "reveal_at" {
                 return None;
             }
             // `against` names a group as "secrets.<group>"; the prefix is the format's
-            let t = if key == "against" { t.strip_prefix("secrets.").unwrap_or(t) } else { t };
+            let t = if !named && key == "against" { t.strip_prefix("secrets.").unwrap_or(t) } else { t };
             found(s, t).map(|item| format!("{path} gives away {item}, and guests can see it. Leave that secret out, in any form, even inside another word."))
         }
-        Value::Array(a) => a.iter().enumerate().find_map(|(i, x)| walk(s, x, &format!("{path}[{i}]"), key)),
-        Value::Object(o) => o.iter().find_map(|(k, x)| {
-            let in_secrets = path.is_empty() && k == "secrets";
-            if !SPEC_KEYS.contains(&k.as_str()) {
-                if let Some(item) = found(s, k) {
-                    return Some(name_leak(if path.is_empty() { "the spec" } else { path }, &item));
+        Value::Array(a) => a.iter().enumerate().find_map(|(i, x)| walk(s, x, &format!("{path}[{i}]"), key, named)),
+        Value::Object(o) => {
+            // The keys of this object are the bot's own when it is a word, collection or field map
+            let names = !named && NAMED_MAPS.contains(&key);
+            o.iter().find_map(|(k, x)| {
+                let in_secrets = path.is_empty() && k == "secrets";
+                let format_key = if names { key == "fields" && FIELD_NAMES.contains(&k.as_str()) } else { SPEC_KEYS.contains(&k.as_str()) };
+                if !format_key {
+                    if let Some(item) = found(s, k) {
+                        return Some(name_leak(if path.is_empty() { "the spec" } else { path }, &item));
+                    }
                 }
-            }
-            if in_secrets {
-                // Only the group names: the builder sees them, and views name the revealed groups
-                return x.as_object().and_then(|g| g.keys().find_map(|name| found(s, name).map(|item| name_leak("secrets", &item))));
-            }
-            walk(s, x, &join(path, k), k)
-        }),
+                if in_secrets {
+                    // Only the group names: the builder sees them, and views name the revealed groups
+                    return x.as_object().and_then(|g| g.keys().find_map(|name| found(s, name).map(|item| name_leak("secrets", &item))));
+                }
+                walk(s, x, &join(path, k), k, names)
+            })
+        }
         _ => None,
     }
 }
@@ -352,7 +371,7 @@ pub fn spec_leaks(spec: &Value) -> Result<(), String> {
     if s.is_empty() {
         return Ok(());
     }
-    walk(&s, spec, "", "").map_or(Ok(()), Err)
+    walk(&s, spec, "", "", false).map_or(Ok(()), Err)
 }
 
 #[cfg(test)]
@@ -565,6 +584,43 @@ mod tests {
             spec_leaks(&n),
             Err("A name in secrets gives away secrets.word, and names can end up on screen. Pick one without that secret, in any form.".into())
         );
+    }
+
+    #[test]
+    fn a_leading_article_in_the_text_does_not_hide_a_secret() {
+        let s = json!({ "secrets": { "a": "Another", "b": "Anna", "c": "Theory", "d": "The Pequod" } });
+        for (text, item) in [("An other", "secrets.a"), ("A nna", "secrets.b"), ("The ory", "secrets.c"), ("x The ory", "secrets.c"), ("the pequod", "secrets.d"), ("Pequod", "secrets.d")] {
+            assert!(secrets_in(text, &s).iter().any(|l| l.item == item && l.form == Form::Plain), "{text:?} should give away {item}");
+        }
+        assert_eq!(fold_text("The ory"), "theory");
+        assert_eq!(fold_text(""), "");
+        assert_eq!(fold_text("x-ray"), "xray");
+    }
+
+    #[test]
+    fn a_name_the_bot_chose_is_scanned_even_when_it_is_a_format_word() {
+        let base = |extra: Value, secret: &str| {
+            let mut s = json!({ "format": "made/1", "title": "Quiz", "secrets": { "g": secret } });
+            for (k, v) in extra.as_object().unwrap() {
+                s[k] = v.clone();
+            }
+            s
+        };
+        // A word, collection or field named like a format key, and a fixed-list value under a word
+        let cases = [
+            (json!({ "words": { "type": "host" } }), "host", "words.type gives away secrets.g,"),
+            (json!({ "words": { "draw": "Pick a card" } }), "Draw", "A name in words gives away secrets.g,"),
+            (json!({ "collections": { "timer": { "read": "everyone", "write": "guest_one", "fields": { "n": { "type": "int", "min": 0, "max": 1 } } } } }), "Timer", "A name in collections gives away secrets.g,"),
+            (json!({ "collections": { "c": { "read": "everyone", "write": "guest_one", "fields": { "board": { "type": "int", "min": 0, "max": 1 } } } } }), "board", "A name in collections.c.fields gives away secrets.g,"),
+        ];
+        for (extra, secret, want) in cases {
+            let got = spec_leaks(&base(extra, secret)).expect_err(want);
+            assert!(got.starts_with(want), "want {want:?}, got {got:?}");
+            assert!(!got.to_lowercase().contains(&secret.to_lowercase()), "the sentence never holds the secret: {got}");
+        }
+        // The format's own keys and values inside a bot-named collection stay unscanned
+        let ok = base(json!({ "collections": { "words": { "read": "everyone", "write": "guest_one", "fields": { "text": { "type": "text", "max": 9 }, "q": { "type": "int", "min": 0, "max": 2 } } } } }), "one");
+        assert_eq!(spec_leaks(&ok), Ok(()));
     }
 
     #[test]
