@@ -7,6 +7,8 @@
 //! Everything is behind the `pocket_apps` setting: `on` for every kit, or a list of kits such as
 //! `santa` ([`Switch`]). While no kit is on no listener runs, the sweeper does nothing and the main
 //! port's list is empty; a kit that is off makes no pocket and runs no kit-only path.
+//! "Make your own" (the `made` kit: screens a bot wrote) is off twice (pa12 L1): it also needs
+//! `pocket_make` on, so `pocket_apps=on` alone never turns it on ([`MAKE_SETTING`]).
 //!
 //! Every change to a pocket runs under that pocket's lock: read, let the kit act, save the kit's
 //! state with a new version, refresh the in-memory snapshot, and signal the pocket's viewers,
@@ -21,11 +23,13 @@ pub mod keys;
 pub mod kits;
 pub mod limits;
 pub mod listener;
+pub mod made;
 pub mod photo;
 pub mod queue;
 pub mod quiz_kit;
 pub mod santa;
 pub mod schedule;
+pub mod toolkit;
 pub mod tunnel;
 pub mod wall;
 pub mod wall_pick;
@@ -42,13 +46,17 @@ use chrono::{DateTime, Duration, Utc};
 use kits::{Kit, KitCtx, KitError, KitRules, Player, Viewer};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tokio::sync::broadcast;
 
 /// The switch: pocket apps run only while this setting is `on` or names a kit ([`Switch`]).
 pub const SETTING: &str = "pocket_apps";
+/// pa12 L1 (security-review G10): the second switch for "Make your own" (the `made` kit). `made`
+/// runs only while this is `on` and [`SETTING`] is `on` or names `made`. Off by default, and any
+/// value but `on` (missing, unreadable, a typo) is off.
+pub const MAKE_SETTING: &str = "pocket_make";
 /// The version every guest response names (`"api": "pocket/1"`).
 pub const API_VERSION: &str = "pocket/1";
 /// Wrong PIN tries before a 10-minute wait.
@@ -66,20 +74,42 @@ const ACTIVE_SECS: u64 = 10;
 /// kit), or a comma list of kit ids such as `santa` or `santa,quiz` (case and spaces don't
 /// matter). `off`, empty, and every name this build has no kit for count as nothing: a list with
 /// no known kit is off (fail closed).
+///
+/// pa12 L1: `made` (bot-written screens) also needs `pocket_make` on. `on` means every kit but
+/// `made` while `make` is off, and a list naming `made` drops it while `make` is off.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Switch {
     Off,
-    All,
+    /// `on`: every kit, and `made` too only when `make` (`pocket_make` is on).
+    All {
+        make: bool,
+    },
     Kits(Vec<&'static str>),
 }
 
+/// The names a `pocket_apps` list may hold: this build's kits, plus `made` only when `make`.
+/// `made` counts as a name before its kit is registered (pa12 L2), so the gate exists first.
+fn known_ids(make: bool) -> Vec<&'static str> {
+    let mut ids = kits::plain_kit_ids();
+    if make {
+        ids.push(kits::MADE_ID);
+    }
+    ids
+}
+
 impl Switch {
+    /// The switch with `pocket_make` off: `made` is never on (fail closed).
     pub fn parse(value: &str) -> Switch {
+        Self::parse_with(value, false)
+    }
+
+    /// `value` is the `pocket_apps` setting, `make` whether `pocket_make` is on.
+    pub fn parse_with(value: &str, make: bool) -> Switch {
         let v = value.trim();
         if v == "on" {
-            return Switch::All;
+            return Switch::All { make };
         }
-        let ids = kits::kit_ids();
+        let ids = known_ids(make);
         let mut on: Vec<&'static str> = Vec::new();
         for name in v.split(',').map(|n| n.trim().to_ascii_lowercase()) {
             if let Some(id) = ids.iter().copied().find(|id| *id == name) {
@@ -100,7 +130,7 @@ impl Switch {
     pub fn allows(&self, kit: &str) -> bool {
         match self {
             Switch::Off => false,
-            Switch::All => true,
+            Switch::All { make } => *make || kit != kits::MADE_ID,
             Switch::Kits(k) => k.contains(&kit),
         }
     }
@@ -110,12 +140,13 @@ impl Switch {
         !matches!(self, Switch::Off)
     }
 
-    /// The kits that are on, as `GET /api/pockets` lists them.
+    /// The kits that are on, as `GET /api/pockets` lists them: only kits this build can make
+    /// (so `made` shows once pa12 L2 registers it, and only while it is on).
     pub fn kits(&self) -> Vec<&'static str> {
         match self {
             Switch::Off => Vec::new(),
-            Switch::All => kits::kit_ids(),
-            Switch::Kits(k) => k.clone(),
+            Switch::All { .. } => kits::kit_ids().into_iter().filter(|id| self.allows(id)).collect(),
+            Switch::Kits(k) => k.iter().copied().filter(|id| kits::kit(id).is_some()).collect(),
         }
     }
 
@@ -123,7 +154,7 @@ impl Switch {
     pub fn stored(&self) -> String {
         match self {
             Switch::Off => "off".into(),
-            Switch::All => "on".into(),
+            Switch::All { .. } => "on".into(),
             Switch::Kits(k) => k.join(","),
         }
     }
@@ -138,7 +169,8 @@ pub fn setting_value(raw: &str) -> Result<String, String> {
     if v.is_empty() || v == "off" {
         return Ok("off".into());
     }
-    match Switch::parse(&v) {
+    // `pocket_apps` is stored on its own: a list naming `made` keeps it whatever `pocket_make` says
+    match Switch::parse_with(&v, true) {
         Switch::Off => {
             let shown: String = raw.trim().chars().take(60).collect();
             Err(format!("Unknown Pocket app: {shown}. Known: {}", kits::kit_ids().join(", ")))
@@ -147,12 +179,58 @@ pub fn setting_value(raw: &str) -> Result<String, String> {
     }
 }
 
-/// The switch as stored now (a missing or unreadable setting is off).
+/// What `POST /api/settings` stores for `pocket_make` (pa12 L1): `on` or `off` (empty is off,
+/// any case); anything else is an error, so a typo never quietly changes it.
+pub fn make_setting_value(raw: &str) -> Result<&'static str, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" | "off" => Ok("off"),
+        "on" => Ok("on"),
+        _ => {
+            let shown: String = raw.trim().chars().take(60).collect();
+            Err(format!("pocket_make must be on or off, not {shown}"))
+        }
+    }
+}
+
+/// `pocket_make` is on. Missing, unreadable or anything but `on` is off (fail closed).
+pub async fn make_on(db: &Database) -> bool {
+    matches!(db.get_setting(MAKE_SETTING).await, Ok(Some(v)) if v.trim() == "on")
+}
+
+/// The switch as stored now (a missing or unreadable setting is off; `made` also needs
+/// `pocket_make`, see [`make_on`]).
 pub async fn switch(db: &Database) -> Switch {
     match db.get_setting(SETTING).await {
-        Ok(Some(v)) => Switch::parse(&v),
+        Ok(Some(v)) => Switch::parse_with(&v, make_on(db).await),
         _ => Switch::Off,
     }
+}
+
+/// `pocket_apps` as `GET /api/settings` shows it: the normal form of what is stored, `made` kept
+/// in a list whatever `pocket_make` says (that is its own setting).
+pub async fn stored_setting(db: &Database) -> String {
+    match db.get_setting(SETTING).await {
+        Ok(Some(v)) => Switch::parse_with(&v, true).stored(),
+        _ => "off".into(),
+    }
+}
+
+/// pa12 L1: a `made` pocket while `made` is off (`pocket_make` off, or `pocket_apps` not naming
+/// it): the guest port answers it like a code that doesn't exist. Other kits are never hidden.
+pub async fn hidden(state: &AppState, code: &str) -> bool {
+    if !keys::valid_code(code) {
+        return false;
+    }
+    match snapshot(state, code).await {
+        Ok(Some(s)) => made_off(state, &s).await,
+        _ => false,
+    }
+}
+
+/// [`hidden`] for a snapshot already in hand (the guest port's `pocket()`): the settings are read
+/// only for a `made` pocket.
+pub async fn made_off(state: &AppState, s: &Snapshot) -> bool {
+    s.row.kit == kits::MADE_ID && !switch(&state.db).await.allows(kits::MADE_ID)
 }
 
 /// At least one kit is on: the guest port listens, the sweeper runs, the person's list shows.
@@ -229,9 +307,62 @@ pub struct Hub {
     /// pa14b: the walls whose best-30 pick runs in this process now, with the bot running it.
     /// A pick the state says runs but that isn't here was cut off by a restart.
     picks: Mutex<HashMap<String, String>>,
+    /// secret-ballot-unlinkable F2: a save dropped a secret and the database's old copies of
+    /// the row still need wiping ([`Self::wipe_soon`]).
+    wipe_due: Arc<AtomicBool>,
+    /// A wipe runs now.
+    wiping: Arc<AtomicBool>,
+    /// F3: this process already looked whether the file rewrite is due ([`rewrite_once`]).
+    rewrite_checked: AtomicBool,
 }
 
 impl Hub {
+    /// Wipes the database's old row versions ([`Database::wipe_old_rows`]) in the background
+    /// when a save asked for it, at most one at a time. A wipe a reader held up stays due, and
+    /// the next save or the sweep (once a minute) tries again.
+    pub(crate) fn wipe_soon(&self, db: &Database) {
+        if !self.wipe_due.load(Ordering::SeqCst) || self.wiping.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let (db, due, wiping) = (db.clone(), self.wipe_due.clone(), self.wiping.clone());
+        tokio::spawn(async move {
+            while due.swap(false, Ordering::SeqCst) {
+                match db.wipe_old_rows().await {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        tracing::debug!("pocket apps: a reader held up the wipe of old rows; trying again later");
+                        due.store(true, Ordering::SeqCst);
+                        break;
+                    }
+                    Err(e) => {
+                        tracing::warn!("pocket apps: couldn't wipe old rows: {e}");
+                        due.store(true, Ordering::SeqCst);
+                        break;
+                    }
+                }
+            }
+            wiping.store(false, Ordering::SeqCst);
+        });
+    }
+
+    /// Waits for the wipe [`Self::wipe_soon`] started, and runs one more when it is still due.
+    /// For the sweep and tests: true when nothing is left to wipe.
+    pub async fn wipe_now(&self, db: &Database) -> bool {
+        // A wipe waits for readers at most the busy timeout; never hold the sweep for longer
+        let until = Instant::now() + std::time::Duration::from_secs(30);
+        while self.wiping.load(Ordering::SeqCst) {
+            if Instant::now() > until {
+                return false;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        if self.wipe_due.swap(false, Ordering::SeqCst) && !matches!(db.wipe_old_rows().await, Ok(true)) {
+            self.wipe_due.store(true, Ordering::SeqCst);
+            return false;
+        }
+        true
+    }
+
     fn lock_for(&self, code: &str) -> Arc<tokio::sync::Mutex<()>> {
         self.locks.lock().unwrap_or_else(|e| e.into_inner()).entry(code.to_string()).or_default().clone()
     }
@@ -894,10 +1025,15 @@ pub async fn join(state: &AppState, code: &str, req: JoinRequest) -> PResult<(Pl
 }
 
 async fn save(state: &AppState, code: &str, kit_state: &Value, ctx: KitCtx<'_>, now: DateTime<Utc>) -> PResult<()> {
+    let forgot = ctx.forgot;
     let events: Vec<(Option<String>, String, String)> =
         ctx.events.into_iter().map(|e| (e.player_id, e.kind, serde_json::to_string(&e.payload).unwrap_or_else(|_| "{}".into()))).collect();
     let text = serde_json::to_string(kit_state).map_err(|_| PocketError::internal())?;
     state.db.pocket_save_state(code, &text, &events, now).await?;
+    if forgot {
+        state.pocket.wipe_due.store(true, Ordering::SeqCst);
+        state.pocket.wipe_soon(&state.db);
+    }
     changed(state, code).await?;
     // pa14: a photo the save hid loses its file now
     if let Some(s) = snapshot(state, code).await?.filter(|s| s.row.kit == wall::ID) {
@@ -1250,6 +1386,86 @@ async fn tick_one(state: &AppState, code: &str, now: DateTime<Utc>, only_unwatch
     }
 }
 
+/// Kits whose stored states [`Kit::scrub`] may bring up to date.
+pub const SCRUBS: &[&str] = &[gather::ID];
+
+/// secret-ballot-unlinkable: every pocket of a kit in [`SCRUBS`], open or ended (a decided vote
+/// ends at once and keeps its data until the deletion date), gets the kit's scrub; a change is
+/// saved like any other (no event). So an upgrade fixes data an older version stored.
+pub(crate) async fn scrub_stored(state: &AppState) {
+    let mut unlinked = 0;
+    for kit_id in SCRUBS {
+        for code in state.db.pocket_codes_of_kit(kit_id).await.unwrap_or_default() {
+            let lock = state.pocket.lock_for(&code);
+            let _g = lock.lock().await;
+            let Ok(Some(s)) = snapshot(state, &code).await else { continue };
+            let Some(kit) = s.kit() else { continue };
+            let mut kit_state = s.kit_state.clone();
+            if kit.scrub(&mut kit_state) {
+                let mut ctx = KitCtx::new(&s.spec, &s.players, Utc::now());
+                ctx.forgot = true;
+                match save(state, &code, &kit_state, ctx, Utc::now()).await {
+                    Ok(()) => {
+                        unlinked += 1;
+                        tracing::info!(code = %code, "pocket apps: unlinked a closed vote's ballots");
+                    }
+                    Err(e) => tracing::warn!(code = %code, "pocket apps: couldn't unlink a closed vote's ballots: {}", e.code),
+                }
+            }
+        }
+    }
+    // F3: an older version stored those votes before freed space was zeroed, so its old copies
+    // can sit anywhere in the file's free space. Kept in the database, so a rewrite that
+    // didn't happen (disk full, a crash) is tried again on the next start
+    if unlinked > 0 {
+        if let Err(e) = state.db.set_setting(REWRITE_DUE, "1").await {
+            tracing::warn!("pocket apps: couldn't note the database file rewrite: {e}");
+        }
+    }
+    // F2: the old row versions those saves, or a vote's close, left in the database files go
+    // too (a no-op when nothing forgot a secret)
+    state.pocket.wipe_now(&state.db).await;
+    rewrite_once(state).await;
+}
+
+/// Set (`"1"`) while the database file still needs the one rewrite F3 asks for.
+pub const REWRITE_DUE: &str = "pocket_rewrite_due";
+/// A larger file isn't rewritten: writers would wait past the busy timeout (about 0.7 s per
+/// 60 MB on the test server). Its pre-upgrade leftovers stay until SQLite reuses the space,
+/// as the release note says.
+const REWRITE_MAX_BYTES: i64 = 256 * 1024 * 1024;
+
+/// secret-ballot-unlinkable F3: the first sweep after a start rewrites the database file
+/// ([`Database::rewrite_file`]) when a sweep unlinked a vote an older version stored, once; a
+/// clean database never rewrites.
+async fn rewrite_once(state: &AppState) {
+    if state.pocket.rewrite_checked.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    if state.db.get_setting(REWRITE_DUE).await.ok().flatten().as_deref() != Some("1") {
+        return;
+    }
+    let done = match state.db.rewrite_file(REWRITE_MAX_BYTES).await {
+        Ok(true) => {
+            tracing::info!("pocket apps: rewrote the database file; no old vote's ballots are left in its free space");
+            true
+        }
+        Ok(false) => {
+            tracing::warn!("pocket apps: the database file is over 256 MB, so it isn't rewritten; old votes' leftover bytes stay until reused");
+            true
+        }
+        Err(e) => {
+            tracing::warn!("pocket apps: couldn't rewrite the database file (trying again on the next start): {e}");
+            false
+        }
+    };
+    if done {
+        if let Err(e) = state.db.set_setting(REWRITE_DUE, "").await {
+            tracing::warn!("pocket apps: couldn't clear the database file rewrite: {e}");
+        }
+    }
+}
+
 /// What one sweep did.
 #[derive(Debug, Default, PartialEq)]
 pub struct Swept {
@@ -1258,9 +1474,12 @@ pub struct Swept {
 }
 
 /// Runs unwatched kit timers, ends pockets past their closing time and deletes pockets whose
-/// data has expired. Does nothing while the switch is off.
+/// data has expired. Only the scrub of stored states ([`Kit::scrub`]) runs while the switch is
+/// off.
 pub async fn sweep(state: &AppState, now: DateTime<Utc>) -> Swept {
     let mut out = Swept::default();
+    // A privacy fix to stored data doesn't wait for the switch
+    scrub_stored(state).await;
     if !enabled(&state.db).await {
         return out;
     }
@@ -1355,8 +1574,9 @@ mod tests {
     #[test]
     fn the_switch_parses_on_off_and_kit_lists() {
         let kits = |v: &str| Switch::parse(v).kits();
-        assert_eq!(Switch::parse("on"), Switch::All);
-        assert_eq!(kits("on"), kits::kit_ids());
+        assert_eq!(Switch::parse("on"), Switch::All { make: false });
+        assert_eq!(kits("on"), kits::plain_kit_ids());
+        assert!(kits::kit_ids().contains(&kits::MADE_ID) && Switch::parse_with("on", true).kits() == kits::kit_ids());
         for off in ["off", "", "  ", "bogus", ",", "On", "on,", "yes", "true"] {
             assert_eq!(Switch::parse(off), Switch::Off, "{off:?}");
         }
@@ -1368,8 +1588,12 @@ mod tests {
         assert_eq!(kits("santa, santa ,SANTA"), ["santa"]);
         let santa = Switch::parse("santa");
         assert!(santa.any() && santa.allows("santa") && !santa.allows("quiz") && !santa.allows("desk"));
-        assert!(Switch::All.allows("quiz") && Switch::All.allows("santa"));
+        assert!(Switch::All { make: false }.allows("quiz") && Switch::All { make: false }.allows("santa"));
         assert!(!Switch::Off.any() && !Switch::Off.allows("santa"));
+        // pa12 L1: `made` needs pocket_make as well
+        assert!(!Switch::parse("on").allows(kits::MADE_ID) && Switch::parse_with("on", true).allows(kits::MADE_ID));
+        assert!(!Switch::parse("made").any() && Switch::parse_with("santa,made", true).allows(kits::MADE_ID));
+        assert_eq!(Switch::parse("santa,made"), Switch::Kits(vec!["santa"]));
     }
 
     #[test]
@@ -1395,7 +1619,8 @@ mod tests {
         }
         assert!(setting_value(&"x".repeat(500)).unwrap_err().len() < 200, "a long value isn't echoed whole");
         assert_eq!(Switch::Off.stored(), "off");
-        assert_eq!(Switch::All.stored(), "on");
+        assert_eq!(Switch::All { make: false }.stored(), "on");
+        assert_eq!(Switch::All { make: true }.stored(), "on");
         assert_eq!(Switch::parse("santa,quiz").stored(), "quiz,santa");
     }
 }

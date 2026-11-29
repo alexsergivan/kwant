@@ -641,6 +641,23 @@ async fn offered_tools(state: &AppState, scope: &SelfScope) -> Value {
             list.push(super::desk_tool::tool());
         }
     }
+    // pa12-V1: "Make your own", path (a) remix, only while L1's switch lets `made` through
+    if super::pocket_make_tool::enabled(state).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.push(super::pocket_make_tool::tool());
+        }
+    }
+    // party-create-from-chat: RSVP / sign-up / vote and the photo wall, each behind the switch (on, or naming `gather` / `wall`)
+    if super::gather_tool::enabled(state).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.push(super::gather_tool::tool());
+        }
+    }
+    if super::wall_tool::enabled(state).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.push(super::wall_tool::tool());
+        }
+    }
     // pa14b: a wall's two pick tools, only while this bot picks a wall's best 30
     if crate::pocket::wall_pick::picking_bot(state, &scope.kwant_id) {
         if let Some(list) = tools.as_array_mut() {
@@ -681,6 +698,23 @@ pub(crate) async fn self_tool_names(state: &AppState, scope: &SelfScope) -> Vec<
     if super::desk_tool::enabled(state).await {
         if let Some(list) = tools.as_array_mut() {
             list.push(super::desk_tool::tool());
+        }
+    }
+    // pa12-V1: "Make your own", path (a) remix, only while L1's switch lets `made` through
+    if super::pocket_make_tool::enabled(state).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.push(super::pocket_make_tool::tool());
+        }
+    }
+    // party-create-from-chat: RSVP / sign-up / vote and the photo wall, each behind the switch (on, or naming `gather` / `wall`)
+    if super::gather_tool::enabled(state).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.push(super::gather_tool::tool());
+        }
+    }
+    if super::wall_tool::enabled(state).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.push(super::wall_tool::tool());
         }
     }
     if crate::pocket::wall_pick::picking_bot(state, &scope.kwant_id) {
@@ -1586,6 +1620,9 @@ async fn call_tool(
         n if super::quizmaster_tools::handles(n) => super::quizmaster_tools::call(state, scope, n, args).await,
         n if super::santa_tool::handles(n) => super::santa_tool::call(state, scope, args).await,
         n if super::desk_tool::handles(n) => super::desk_tool::call(state, scope, args).await,
+        n if super::pocket_make_tool::handles(n) => super::pocket_make_tool::call(state, scope, args).await,
+        n if super::gather_tool::handles(n) => super::gather_tool::call(state, scope, args).await,
+        n if super::wall_tool::handles(n) => super::wall_tool::call(state, scope, args).await,
         n if super::smart_results::present_result_handles(n) => super::smart_results::present_result_call(state, scope, n, args).await,
         n if super::hires::handles(n) => super::hires::call(state, scope, n, args).await,
         n if super::missions::tools::handles(n) => super::missions::tools::call(state, scope, n, args).await,
@@ -2288,6 +2325,21 @@ pub fn spawn_notifier(state: AppState) -> tokio::task::JoinHandle<()> {
                     continue;
                 }
             }
+            // mention-pushes-say-what: a team lead's turn that @mentioned someone pushes once its
+            // mention hand-offs exist (made after the turn ended), without holding other pushes
+            if let RuntimeEvent::TurnEnded { turn_id: Some(turn_id), .. } = event.unscoped() {
+                if super::mention_push::waits(turn_id) {
+                    let (state, turn_id) = (state.clone(), turn_id.clone());
+                    tokio::spawn(async move {
+                        super::mention_push::settled(&turn_id).await;
+                        if let Some(n) = notification_for(&state, &event).await {
+                            notify(&state, n).await;
+                        }
+                        super::mention_push::take(&turn_id);
+                    });
+                    continue;
+                }
+            }
             if let Some(n) = notification_for(&state, &event).await {
                 notify(&state, n).await;
             }
@@ -2452,8 +2504,9 @@ async fn saved_blocked(state: &AppState, kwant_id: &str, context: &str, reply: &
 /// What a turn of `kwant_id` in `context_id` that ended with `outcome` tells the person (33e):
 /// a failed turn "<bot> stopped"; a completed one "<bot> is blocked" when its reply ends Blocked,
 /// else "<bot> replied" (with its `Done:` line as the body when it has one). A completed turn
-/// `turn_id` whose plain reply only handed work on says so: "<bot> handed “<task>” to
-/// <teammate>" (pushes-say-what), not "replied", which read as "done already?". `None` for a
+/// `turn_id` whose plain reply only handed work on (with the `delegate` tool, or a team lead's
+/// @mentions) says so: "<bot> handed “<task>” to <teammate>" (pushes-say-what,
+/// mention-pushes-say-what), not "replied", which read as "done already?". `None` for a
 /// cancelled turn: the person stopped it.
 pub async fn turn_ended(
     state: &AppState,
@@ -2492,11 +2545,19 @@ pub async fn turn_ended(
 }
 
 /// What the lead's turn `turn_id` handed on with the `delegate` tool (its hand-offs'
-/// `lead_turn_id`), for its notification: "“<task>” to Researcher", "“<task>” to Researcher and
-/// Writer", "2 tasks to 3 teammates". `None` when it handed nothing on (a cancelled hand-off
-/// doesn't count).
+/// `lead_turn_id`) or, as a team lead, with @mentions in its reply (see [`super::mention_push`]),
+/// for its notification: "“<task>” to Researcher", "“<task>” to Researcher and Writer", "2 tasks
+/// to 3 teammates". `None` when it handed nothing on (a cancelled hand-off doesn't count).
 async fn handed_on(state: &AppState, turn_id: Option<&str>) -> Option<String> {
-    let handed = state.db.list_delegations_for_turn(turn_id?).await.ok()?;
+    let turn_id = turn_id?;
+    let mut handed = state.db.list_delegations_for_turn(turn_id).await.ok()?;
+    for id in super::mention_push::take(turn_id) {
+        if let Ok(Some(d)) = state.db.get_delegation(&id).await {
+            if !handed.iter().any(|h| h.id == d.id) {
+                handed.push(d);
+            }
+        }
+    }
     let handed: Vec<_> = handed.iter().filter(|d| d.status != "cancelled").collect();
     let mut titles: Vec<&str> = Vec::new();
     let mut names: Vec<String> = Vec::new();
