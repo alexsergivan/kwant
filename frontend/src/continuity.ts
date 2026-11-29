@@ -37,10 +37,33 @@ export interface Memory {
 /** Most pinned notes per bot (the server's MAX_PINNED_PER_KWANT). */
 export const MAX_PINNED = 10;
 
-/** The Memory tab's order: pinned first, then newest first. Takes the API's oldest-first list. */
+const when = (iso: string | undefined) => {
+  const t = iso ? Date.parse(iso) : NaN;
+  return Number.isNaN(t) ? 0 : t;
+};
+
+/**
+ * The Memory tab's order: pinned first, then last changed first (`updated_at`, ties by `created_at`), so a note
+ * that was just edited comes to the top. Takes the API's oldest-first list; full ties keep the newest-made first.
+ */
 export const memoriesForDisplay = (list: Memory[]): Memory[] => {
   const newest = [...list].reverse();
-  return [...newest.filter((m) => m.pinned), ...newest.filter((m) => !m.pinned)];
+  const byChange = (a: Memory, b: Memory) =>
+    when(b.updated_at) - when(a.updated_at) || when(b.created_at) - when(a.created_at);
+  return [...newest.filter((m) => m.pinned).sort(byChange), ...newest.filter((m) => !m.pinned).sort(byChange)];
+};
+
+/** The Memory tab shows "Find a note" once a bot has more notes than this. */
+export const MEMORY_FIND_FROM = 8;
+
+/** Lower case, accents dropped, spaces collapsed: "Café  MILL" and "cafe mill" compare equal. */
+export const foldForFind = (s: string): string =>
+  s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+
+/** The notes whose text contains `query` (case- and accent-insensitive). An empty query keeps them all. */
+export const findMemories = (list: Memory[], query: string): Memory[] => {
+  const q = foldForFind(query);
+  return q ? list.filter((m) => foldForFind(m.text).includes(q)) : list;
 };
 
 export type Weekday = 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat' | 'sun';
