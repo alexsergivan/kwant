@@ -6,7 +6,7 @@
 
 import { parseActivityMeta, plainTitle } from './activity';
 import { readableStepTitle } from './toolLabel';
-import type { DoneTrailStep, InboxGroup, InboxItem, InboxResponse, ReviewItem, TeamMember } from './api/inbox';
+import type { DoneTrailStep, InboxGroup, InboxItem, InboxResponse, FoldedHandoff, ReviewItem, TeamMember } from './api/inbox';
 import { inboxBadge, isReview } from './api/inbox';
 import { type Routine, type RoutineRun, type Schedule, WEEKDAYS, monthDaysText } from './continuity';
 import { parseMetaObject } from './questions';
@@ -131,6 +131,25 @@ export const isTeamJob = (i: InboxItem | null | undefined): boolean => !!i && i.
 
 /** The bot that led a team job: `lead`, else the item's own bot (the server sends the lead there too). */
 export const teamLead = (i: InboxItem): TeamMember => i.lead ?? { kwant_id: i.kwant_id, kwant_name: i.kwant_name };
+
+/**
+ * done-rows-fold-handoffs: a team job's finished hand-offs, the valid ones only (a delegation id, a bot, a title
+ * and somewhere to open). Empty for any other item.
+ */
+export const teamFolded = (i: InboxItem): FoldedHandoff[] => {
+  if (!isTeamJob(i) || !Array.isArray(i.folded)) return [];
+  const str = (v: unknown) => typeof v === 'string' && v.trim() !== '';
+  return i.folded.filter(
+    (f) =>
+      !!f &&
+      str(f.delegation_id) &&
+      str(f.kwant_name) &&
+      str(f.title) &&
+      !!f.link &&
+      typeof f.link === 'object' &&
+      (str(f.link.thread_id) || str(f.link.channel_id) || str(f.link.direct_kwant_id)),
+  );
+};
 
 /** The bots it handed work to, without the lead. */
 export const teamMembers = (i: InboxItem): TeamMember[] => {
