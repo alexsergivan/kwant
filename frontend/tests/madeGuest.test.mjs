@@ -26,8 +26,11 @@ const env = (pre, scene) => new MadeBox(`${pre}made-${scene}`).env(true);
 const viewOf = (pre, scene) => m.madeFrom(env(pre, scene)).view;
 
 /** Draws one surface of a scene into a fresh section; `sent` collects what the blocks send. */
-function draw(pre, scene, { now = Date.now(), reply = null } = {}) {
+function draw(pre, scene, { now, reply = null } = {}) {
   const v = viewOf(pre, scene);
+  // Read the clock after the fake box set its timers (ends_at = Date.now() + n s), never before: secondsLeft rounds up,
+  // so a millisecond between the two reads would show one second more than the timer has.
+  now ??= Date.now();
   const sent = [];
   const ui = m.newUi(() => {});
   const c = { v, surface: SURFACE[pre], send: async (name, body) => (sent.push({ name, body }), reply), ui, now, skew: 0 };
