@@ -355,7 +355,7 @@ pub fn engine_label(e: crate::drivers::engines::EngineId) -> &'static str {
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct WaitsOn {
-    /// "model", "tool", "person", "bot", "queue" or "budget".
+    /// "model", "tool", "person", "bot", "queue", "budget" or "usage_limit".
     pub kind: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
@@ -471,6 +471,9 @@ pub struct Status {
     /// a client draws it as waiting, not as a failed last turn (limit-stop-says-so).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parked_until: Option<DateTime<Utc>>,
+    /// queued/usage_limit: when the engine's usage limit resets and the parked turn runs again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub back_at: Option<DateTime<Utc>>,
 }
 
 impl Status {
@@ -495,6 +498,7 @@ impl Status {
             last_finished_at: None,
             last_outcome: None,
             parked_until: None,
+            back_at: None,
         }
     }
 
@@ -542,6 +546,8 @@ pub struct BotInput {
     /// clock ("Usage limit · retries at 02:09 CET", [`limit_status_text`]), built in `inputs` so
     /// `compute` stays pure.
     pub parked: Option<(DateTime<Utc>, String)>,
+    /// The bot's turns parked until its engine's usage limit resets (pending), see `parked`.
+    pub limit_waits: Vec<LimitWait>,
 }
 
 /// The status words of a bot with nothing else going on while a usage limit holds its turn:
@@ -557,6 +563,13 @@ pub fn limit_status_text(tz: &str, at: DateTime<Utc>, now: DateTime<Utc>) -> Str
     } else {
         format!("Usage limit · retries {} {clock}", day.format("%a"))
     }
+}
+
+/// A turn of the bot parked on a usage limit: parked at `since`, runs again at `retry_at`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LimitWait {
+    pub retry_at: DateTime<Utc>,
+    pub since: DateTime<Utc>,
 }
 
 fn is_handoff_tool(name: &str) -> bool {
@@ -722,6 +735,16 @@ pub fn compute(b: &BotInput, now: DateTime<Utc>) -> Status {
             parts.push(s);
         }
     }
+    // limit-wait-status (m3): with nothing else going on, a turn parked on a usage limit means the bot
+    // waits for the limit to reset, not "available": the earliest retry says when it's back
+    if parts.is_empty() {
+        if let Some(w) = b.limit_waits.iter().min_by_key(|w| (w.retry_at, w.since)) {
+            let mut s = Status::new(&b.kwant_id, "queued", "usage_limit", Some(w.since));
+            s.waits_on = Some(WaitsOn { kind: "usage_limit", label: None });
+            s.back_at = Some(w.retry_at);
+            parts.push(s);
+        }
+    }
     let started = |s: &Status| s.turn.as_ref().map(|t| t.started_at).or(s.since);
     parts.sort_by(|a, b| rank(a.status).cmp(&rank(b.status)).then_with(|| started(b).cmp(&started(a))));
     let mut parts = parts.into_iter();
@@ -742,9 +765,9 @@ pub fn compute(b: &BotInput, now: DateTime<Utc>) -> Status {
     out.last_outcome = b.marks.last_outcome;
     if let Some((at, words)) = &b.parked {
         out.parked_until = Some(*at);
-        // Nothing else going on: it is waiting for its limit, not idle after a failed turn
-        if out.status == "available" {
-            out.reason_code = "waiting_for_limit";
+        // Nothing else going on: limit-wait-status (#1374) already reads queued/usage_limit; it
+        // also says when, on the person's clock
+        if out.reason_code == "usage_limit" {
             out.reason_text = Some(words.clone());
         }
     }
@@ -821,6 +844,7 @@ pub async fn inputs(state: &AppState, space: &SpaceId, kwant_ids: &[String]) -> 
         *at = (*at).min(p.retry_at);
     }
     let tz = if parked.is_empty() { String::new() } else { crate::zombie::settings::local_tz(&state.db).await };
+    let limit_parked = state.db.pending_usage_limit_parked().await.unwrap_or_default();
     let (signals, marks, held) = state.turns.board(|b| {
         let wanted: HashSet<&str> = kwant_ids.iter().map(String::as_str).collect();
         let signals: HashMap<String, TurnSignals> = turns
@@ -871,6 +895,11 @@ pub async fn inputs(state: &AppState, space: &SpaceId, kwant_ids: &[String]) -> 
                 marks: marks.get(k).cloned().unwrap_or_default(),
                 held: held.iter().filter(|h| &h.kwant_id == k).cloned().collect(),
                 parked: parked.get(k).map(|at| (*at, limit_status_text(&tz, *at, Utc::now()))),
+                limit_waits: limit_parked
+                    .iter()
+                    .filter(|p| &p.kwant_id == k)
+                    .map(|p| LimitWait { retry_at: p.retry_at, since: p.created_at })
+                    .collect(),
             }
         })
         .collect()
@@ -1202,7 +1231,7 @@ mod tests {
     }
 
     fn bot(turns: Vec<TurnInput>) -> BotInput {
-        BotInput { kwant_id: "k1".into(), turns, questions: Vec::new(), marks: BotMarks::default(), held: Vec::new(), parked: None }
+        BotInput { kwant_id: "k1".into(), turns, questions: Vec::new(), marks: BotMarks::default(), held: Vec::new(), limit_waits: Vec::new(), parked: None }
     }
 
     fn question(id: &str, ctx: &str, asked: DateTime<Utc>, turn: Option<&str>) -> QuestionRef {
@@ -1371,17 +1400,18 @@ mod tests {
         b.marks.last_finished_at = Some(at(0));
         b.marks.last_outcome = Some("failed");
         b.parked = Some((at(30), "Usage limit · retries at 02:09 CET".into()));
+        b.limit_waits = vec![LimitWait { retry_at: at(30), since: at(0) }];
         let s = compute(&b, at(1));
-        assert_eq!((s.status, s.reason_code), ("available", "waiting_for_limit"));
+        assert_eq!((s.status, s.reason_code), ("queued", "usage_limit"));
         assert_eq!(s.reason_text.as_deref(), Some("Usage limit · retries at 02:09 CET"));
         assert_eq!(s.parked_until, Some(at(30)));
         let wire = json!(s);
         assert_eq!(wire["parked_until"], json!(at(30)));
-        assert_eq!(wire["reason_code"], "waiting_for_limit");
+        assert_eq!(wire["reason_code"], "usage_limit");
         // Busy with something else meanwhile: it says what it does, and still when it retries
         let busy = compute(&BotInput { turns: vec![running("t1", at(1))], ..b.clone() }, at(2));
         assert_eq!((busy.status, busy.parked_until), ("working", Some(at(30))));
-        assert_ne!(busy.reason_code, "waiting_for_limit");
+        assert_ne!(busy.reason_code, "usage_limit");
         // Nothing parked: as before, and no key on the wire
         let idle = compute(&bot(Vec::new()), at(1));
         assert_eq!((idle.status, idle.reason_code, idle.parked_until), ("available", "idle", None));
@@ -1567,6 +1597,49 @@ mod tests {
         let s = compute(&bot(vec![t]), at(2));
         assert_eq!((s.status, s.reason_code, s.since), ("queued", "in_line", Some(at(1))));
         assert_eq!(s.queue, Some(Queue { position: 2, reason: "server_busy".into() }));
+    }
+
+    fn limit_wait(retry_at: DateTime<Utc>, since: DateTime<Utc>) -> LimitWait {
+        LimitWait { retry_at, since }
+    }
+
+    #[test]
+    fn a_turn_parked_on_the_usage_limit_waits_for_it_with_the_retry_time() {
+        let mut b = bot(Vec::new());
+        b.marks.last_finished_at = Some(at(0));
+        b.limit_waits = vec![limit_wait(at(62), at(1)), limit_wait(at(60), at(2))];
+        let s = compute(&b, at(3));
+        assert_eq!((s.status, s.reason_code, s.since), ("queued", "usage_limit", Some(at(2))), "the earliest retry");
+        assert_eq!(s.back_at, Some(at(60)));
+        assert_eq!(s.waits_on, Some(WaitsOn { kind: "usage_limit", label: None }));
+        assert!(s.turn.is_none() && s.queue.is_none() && s.also.is_empty());
+        assert_eq!(s.last_finished_at, Some(at(0)));
+        let wire = json!(s);
+        assert_eq!(wire["back_at"], json!(at(60)), "{wire}");
+        assert_eq!(wire["waits_on"], json!({ "kind": "usage_limit" }), "{wire}");
+        // The retry ran (or the chat moved on): no pending row, so it's available again
+        b.limit_waits.clear();
+        let s = compute(&b, at(61));
+        assert_eq!((s.status, s.reason_code, s.since, s.back_at), ("available", "idle", Some(at(0)), None));
+        assert!(json!(s).get("back_at").is_none());
+    }
+
+    #[test]
+    fn a_running_turn_or_an_open_question_wins_over_a_usage_limit_wait() {
+        let mut b = bot(vec![running("t1", at(5))]);
+        b.limit_waits = vec![limit_wait(at(60), at(1))];
+        let s = compute(&b, at(6));
+        assert_eq!((s.status, s.reason_code, s.back_at), ("working", "thinking", None));
+        assert!(s.also.is_empty(), "the wait isn't listed beside a running turn");
+        let mut asked = bot(Vec::new());
+        asked.limit_waits = vec![limit_wait(at(60), at(1))];
+        asked.questions = vec![question("q1", "c9", at(2), None)];
+        let s = compute(&asked, at(3));
+        assert_eq!((s.status, s.reason_code, s.back_at), ("needs_you", "asked_question", None));
+        let mut gave_up = bot(Vec::new());
+        gave_up.limit_waits = vec![limit_wait(at(60), at(1))];
+        gave_up.marks.gave_up = Some(GaveUp { at: at(2), tries: 2, secs: 120, turn_id: "t0".into(), context_id: "c1".into(), thread_id: None });
+        assert_eq!(compute(&gave_up, at(3)).reason_code, "stalled_gave_up");
     }
 
     #[test]
