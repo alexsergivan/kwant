@@ -690,7 +690,7 @@ export class GuestApp {
   // 2f Ended
   private ended(v: GuestView): HTMLElement {
     const e = v.ended;
-    const won = e?.winner ? `${e.winner} won${e.points != null ? ` with ${fmt(e.points)} points` : ''}. ` : '';
+    const won = e?.winner ? `${e.winner} won${e.points != null ? ` with ${fmt(e.points)} ${e.points === 1 ? 'point' : 'points'}` : ''}. ` : '';
     const del = v.deletes_on ? `Your name and answers are deleted on ${day(v.deletes_on)}.` : v.retention?.kind === 'at_end' ? 'Your name and answers are deleted now that it has ended.' : privacyLine(v);
     return this.message(quizmaster(96, 'finished'), `This ${noun(v)} has ended`, `${won}Thanks for playing!`, del);
   }

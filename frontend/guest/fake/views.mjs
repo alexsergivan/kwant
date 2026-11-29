@@ -84,6 +84,7 @@ export const scenarios = {
   away: { state: 503, info: pub },
   full: { state: 401, info: { ...base, phase: 'lobby', player_count: 60 } },
   ended: { state: 401, info: { ...base, phase: 'ended', ended: { winner: 'Quizzly Bears', points: 3420 }, deletes_on: '2026-12-04' } },
+  'ended-one': { state: 401, info: { ...base, phase: 'ended', ended: { winner: 'Sam', points: 1 }, deletes_on: '2026-12-04' } },
   choice: { state: { ...base, phase: 'question', me, question: qChoice }, action: { ...base, phase: 'question', me, question: { ...qChoice, answer: { choice: 'B' }, waiting: 5, secs_left: 9 } } },
   text: { state: { ...base, phase: 'question', me, question: qText }, action: { ...base, phase: 'question', me, question: { ...qText, answer: { text: 'Canbera' }, waiting: 5 } } },
   number: { state: { ...base, phase: 'question', me, question: qNumber } },
@@ -224,7 +225,7 @@ export class FakeBox {
 }
 
 /** Scenario names in the order the shots and the browser run walk them. */
-export const order = ['join', 'join-solo', 'lobby', 'rejoin', 'away', 'full', 'ended', 'choice', 'text', 'number', 'picture', 'locked', 'right', 'near', 'overturned', 'wrong', 'between', 'paused', 'removed', 'missing'];
+export const order = ['join', 'join-solo', 'lobby', 'rejoin', 'away', 'full', 'ended', 'ended-one', 'choice', 'text', 'number', 'picture', 'locked', 'right', 'near', 'overturned', 'wrong', 'between', 'paused', 'removed', 'missing'];
 
 /** The policy pa1 sends with GET /p/<code>, exactly as in pa1/brief.md. */
 export const CSP = "default-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'";

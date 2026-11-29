@@ -122,6 +122,7 @@ const expect = {
   rejoin: ['question', ['1,240 pts', 'Round 2 · 90s music', 'Question 8 of 10', 'Tap one. Your first tap counts.']],
   full: ['full', ['This quiz is full', '60 players have joined, the most this quiz takes. Ask the host if a team has room for one more.']],
   ended: ['ended', ['This quiz has ended', 'Quizzly Bears won with 3,420 points. Thanks for playing!', 'Your name and answers are deleted on Fri, Dec 4.']],
+  'ended-one': ['ended', ['Sam won with 1 point. Thanks for playing!']],
   choice: ['question', ['1994', '1996', '1998', '2000', 'Tap one. Your first tap counts.']],
   text: ['question', ['What is the capital city of Australia?', "Spelling doesn't have to be perfect. Quizmaster settles close ones.", 'Send answer']],
   number: ['question', ['How many bones', 'Send the number. Your first answer counts.', 'Send 212']],
