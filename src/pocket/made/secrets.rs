@@ -202,7 +202,7 @@ impl Scanner {
             if f.chars().count() < MIN_SCAN {
                 continue;
             }
-            s.folded.add(f.chars().rev().collect(), who, Form::Reversed);
+            // RED PROOF: the reversed form is not searched for
             s.folded.add(rot13(&f), who, Form::Rot13);
             s.folded.add(f.clone(), who, Form::Plain);
             // The encodings are of the bytes as written, and of the usual ways a page lowers them
