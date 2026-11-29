@@ -76,6 +76,13 @@ test('doneOf: chain_done stamp, a Done: last line, or an Inbox done item; first 
   assert.equal(fromInbox.checked.state, 'checked');
   assert.equal(m.doneOf(reply({ id: 'm2' }), items), null, 'a waiting item is not done');
   assert.equal(m.doneOf(reply({ id: 'm3' }), items), null, 'a plain reply has no marker');
+  // phone-day-minors: an Inbox item that is Not checked with nothing claimed marks nothing; with a Done: line it does.
+  const none = { state: 'not_checked', items: [], items_dropped: 0, line: 'Not checked: nothing verified this result.' };
+  const plain = m.doneItemsOf([{ group: 'finished', result_message_id: 'm1', checked: none }]);
+  assert.equal(m.doneOf(reply(), plain), null, 'a plain answer with nothing checked gets no Not checked marker');
+  assert.deepEqual(m.doneOf(reply({ text: 'Added it.\nDone: on the shortlist' }), plain), { text: 'on the shortlist', checked: none });
+  const withCheck = m.doneItemsOf([{ group: 'finished', result_message_id: 'm1', checked: { ...none, items: [{ what: 'npm test', how: 'ran the command', result: 'not_checked', evidence: null }] } }]);
+  assert.equal(m.doneOf(reply(), withCheck).checked.state, 'not_checked', 'a check that did not run still shows');
 });
 
 test('doneOf: never on a reply that asks, a blocked or interrupted one, a temp, or a user message', () => {
