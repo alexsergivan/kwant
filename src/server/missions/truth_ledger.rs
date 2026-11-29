@@ -682,7 +682,7 @@ fn all_tools() -> Vec<Value> {
         json!({
             "name": "fact_propose",
             "description": "Save a fact with more structure than a note. scope `bot` saves it as one of your notes (like memory_add); \
-                `team` or `space` proposes it to your team or the whole space, and the person accepts it before anyone sees it. \
+                `team` or `space` proposes it to your team or the whole space: the person is told, and other bots use it once the person confirms. \
                 Give a short `subject` (\"server RAM\") so a later fact on the same subject is caught as a conflict. \
                 `based_on` is a fact id this one follows from; `check_id` is a passing check on one of your tasks that proves it.",
             "inputSchema": {
@@ -859,7 +859,9 @@ pub async fn call(state: &AppState, scope: &SelfScope, name: &str, args: &Value)
 
 /// What a bot is told after proposing a team or space fact: the person is shown it (the
 /// `fact_proposed` notice) and other bots don't read it until the person confirms it.
-const PROPOSED_REPLY: &str = "The person will see it in the Inbox; other bots use it once the person confirms.";
+// Once the Inbox row for proposed facts ships, "has been told" becomes "will see it in the Inbox".
+const PROPOSED_REPLY: &str =
+    "The person has been told; other bots use it once the person confirms. Until then only you see it.";
 
 /// Tells the person a bot proposed a team or space fact (`fact_proposed`, shaped like
 /// `fact_disputed`): the statement is the body, masked for keys and clipped at a word.
@@ -874,7 +876,11 @@ fn proposed_notice(kwant: &Kwant, fact: &Fact) -> crate::server::continuity::Not
         kwant_id: kwant.id.clone(),
         kwant_name: kwant.name.clone(),
         channel_id: None,
-        title: format!("{}: wants everyone to know", kwant.name),
+        title: if fact.scope == "team" {
+            format!("{}: wants your team to know", kwant.name)
+        } else {
+            format!("{}: wants everyone to know", kwant.name)
+        },
         body: crate::server::questions::clip_at_word(&body, crate::server::push::PUSH_BODY_CHARS),
         thread_id: None,
         card_id: None,

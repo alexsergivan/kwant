@@ -539,7 +539,7 @@ async fn a_proposed_space_fact_stays_with_its_author_until_the_person_confirms_i
     let statement = "Shop open Tue–Sat 7:00–15:00";
     let reply = tool(&e, &shop_token, "fact_propose", json!({"statement": statement, "scope": "space"})).await;
     let fid = fact_id_of(&e, statement).await;
-    assert_eq!(reply, format!("Proposed {fid} for your space. The person will see it in the Inbox; other bots use it once the person confirms."));
+    assert_eq!(reply, format!("Proposed {fid} for your space. The person has been told; other bots use it once the person confirms. Until then only you see it."));
     assert!(!reply.contains("nobody sees it"), "{reply}");
     // The person is told, in the bot's name, with the statement
     assert_eq!(proposed_notices(&mut rx), vec![(shop.id.clone(), "ShopHelper: wants everyone to know".to_string(), statement.to_string())]);
@@ -594,11 +594,11 @@ async fn a_proposed_team_fact_stays_with_its_author_until_the_person_confirms_it
     let statement = format!("The supplier portal login is api_key=sk-live-4f9a8b7c6d5e4f3a2b1c0d9e and {}", "the rye order goes in on Mondays ".repeat(8).trim());
     let reply = tool(&e, &lead_token, "fact_propose", json!({"statement": statement, "scope": "team", "team_id": team})).await;
     let fid = fact_id_of(&e, &statement).await;
-    assert_eq!(reply, format!("Proposed {fid} for your team. The person will see it in the Inbox; other bots use it once the person confirms."));
+    assert_eq!(reply, format!("Proposed {fid} for your team. The person has been told; other bots use it once the person confirms. Until then only you see it."));
     let notices = proposed_notices(&mut rx);
     assert_eq!(notices.len(), 1, "{notices:?}");
     let (kwant_id, title, body) = &notices[0];
-    assert_eq!((kwant_id.as_str(), title.as_str()), (lead.id.as_str(), "Lead: wants everyone to know"));
+    assert_eq!((kwant_id.as_str(), title.as_str()), (lead.id.as_str(), "Lead: wants your team to know"));
     assert!(!body.contains("sk-live-4f9a8b7c6d5e4f3a2b1c0d9e"), "{body}");
     assert!(body.starts_with("The supplier portal login is") && body.ends_with('…'), "{body}");
     assert!(body.chars().count() <= kwnt::server::push::PUSH_BODY_CHARS, "{body}");
