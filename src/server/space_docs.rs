@@ -810,7 +810,7 @@ async fn refusal_text(r: Response) -> String {
 /// [`TOOL`]: list, read or cite in the turn's own space (never one named in the arguments).
 pub async fn tool_call(state: &AppState, scope: &super::continuity::SelfScope, args: &serde_json::Value) -> (String, bool) {
     let Some(space) = state.db.space_of_kwant(&scope.kwant_id).await.ok().flatten() else {
-        return ("I couldn't find your space.".into(), true);
+        return ("You aren't in a space, so there are no space documents to read.".into(), true);
     };
     if let Err(r) = super::spaces::ensure_active(state, &space).await {
         return (refusal_text(r).await, true);
@@ -897,7 +897,7 @@ fn cut_chars(text: String, max: usize) -> String {
         return text;
     }
     let mut out: String = text.chars().take(max).collect();
-    out.push_str(&format!("\n[… cut: {} more characters; read a PDF one page at a time]", total - max));
+    out.push_str(&format!("\n[… cut: {} more characters; for a PDF, read one page at a time with page]", total - max));
     out
 }
 
@@ -1142,7 +1142,7 @@ mod tests {
     fn a_long_read_is_cut_and_says_so() {
         let text = "é".repeat(READ_CHARS + 5);
         let cut = cut_chars(text, READ_CHARS);
-        assert!(cut.ends_with("[… cut: 5 more characters; read a PDF one page at a time]"), "{}", &cut[cut.len() - 80..]);
+        assert!(cut.ends_with("[… cut: 5 more characters; for a PDF, read one page at a time with page]"), "{}", &cut[cut.len() - 80..]);
         assert_eq!(cut_chars("short".into(), READ_CHARS), "short");
     }
 

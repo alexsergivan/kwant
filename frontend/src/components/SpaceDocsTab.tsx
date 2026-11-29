@@ -36,7 +36,7 @@ export function problemText(kind: string, file: { name: string; size: number }):
     case 'bad_name':
       return 'Names can’t start with a dot or contain “..”. Rename it, then add it.';
     case 'wrong_kind':
-      return 'Bots read .md, .txt, .csv and .pdf. Save it as a PDF, then add it.';
+      return 'Bots read .md, .txt, .csv and .pdf. Save a spreadsheet as a CSV and anything else as a PDF, then add it.';
     case 'too_large':
       return tooBig(file.size);
     case 'no_text':
