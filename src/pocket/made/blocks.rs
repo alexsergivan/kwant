@@ -468,7 +468,10 @@ mod tests {
         });
         let e = check(&quiz).unwrap_err();
         assert!(e.contains("leaves out field \"q\" of \"guesses\"; an answer form needs it so a guest can pick which item they answer."), "{e}");
-        let both = with(quiz, &["screens", "phone", "blocks", "0", "fields", "1"], json!({"name": "q", "type": "int", "label": "Which book"}));
+        let both = with(quiz, &["screens", "phone", "blocks", "0", "fields"], json!([
+            {"name": "text", "type": "text", "label": "Your guess"},
+            {"name": "q", "type": "int", "label": "Which book"}
+        ]));
         assert_eq!(check(&both), Ok(()));
     }
 

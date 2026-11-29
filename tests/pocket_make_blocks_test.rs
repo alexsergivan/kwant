@@ -106,7 +106,8 @@ async fn shelf_draft_check_publish_then_a_guest_puts_and_votes() {
     let (text, err) = tool(&e, &token, MAKE, args("publish", &code, 2)).await;
     assert!(!err, "{text}");
     assert!(text.starts_with(&format!("Published: \"Book swap shelf\" (custom app {code}, version 2) is live.")), "{text}");
-    assert!(text.contains("Guest link: ") || text.contains("No guest link works yet"), "{text}");
+    // The test kwant has no guest address, so this is the no-link answer (Mira F3); guests join below through the normal path
+    assert!(text.contains("Guest link: ") || text.contains("No guest link works on this kwant yet"), "{text}");
     assert_eq!(states(&e, &code).await.1, Some(2));
 
     // A guest puts a book and votes, through the normal path
@@ -174,8 +175,9 @@ async fn publish_before_a_passed_check_is_refused() {
 
     // A failed check can't be published either: a secret written in the words shows before the reveal
     let mut leaky = shelf();
-    leaky["secrets"] = json!({"pick": ["Moby Dick"]});
-    leaky["words"] = json!({"hint": "The host's pick is Moby Dick"});
+    // (Not "Moby Dick": the word filter refuses one of its words, which is right for guest-facing words)
+    leaky["secrets"] = json!({"pick": ["Jane Eyre"]});
+    leaky["words"] = json!({"hint": "The host's pick is Jane Eyre"});
     let (text, err) = tool(&e, &token, MAKE, json!({"action": "draft", "code": code, "spec": leaky})).await;
     assert!(!err, "{text}");
     let (_, v2) = drafted(&text);
