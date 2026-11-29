@@ -224,6 +224,21 @@ pub async fn driver_for(
     ))
 }
 
+/// Whether the driver [`driver_for`] gives for these has no shell or file tools of its own (an API
+/// engine, #715): what the turn's attempt loop asks the driver, known before the prompt is written.
+/// `false` when no driver can run it.
+pub async fn needs_folder_tools(
+    state: &AppState,
+    profile: Option<&LlmProfile>,
+    target_model: &str,
+    configured_key: Option<String>,
+    endpoint: Option<String>,
+) -> bool {
+    driver_for(state, profile, target_model, configured_key, endpoint)
+        .await
+        .is_ok_and(|(d, _)| d.needs_folder_tools())
+}
+
 /// Set when a Claude sign-in turn runs in the bot's agent container: "Run Claude inside the VM"
 /// is on, the computer is in vm mode and this OS has isolation (D1: outside vm mode the switch
 /// does nothing). API-key and Custom accounts never get here.
