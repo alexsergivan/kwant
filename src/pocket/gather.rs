@@ -15,7 +15,9 @@
 //!
 //! Host-only: paid ticks, each person's food needs and plus-ones. Guests get names and
 //! Yes / Maybe / No only when `show_names` is on, their own record, and their own paid tick once
-//! it's ticked. The Chaser drafts nudges from templates the bot wrote when the pocket was made
+//! it's ticked. The host can turn names on or off later (RSVP and sign-up): turned on, anyone who
+//! answered while they were hidden stays counted but unnamed until they answer again or tap
+//! "Show my name". The Chaser drafts nudges from templates the bot wrote when the pocket was made
 //! (no model runs afterwards); nothing here ever sends anything: the host copies a draft and
 //! sends it from their own chat, at most once per person every 48 hours.
 //!
@@ -212,6 +214,19 @@ struct St {
     /// pa10c: the host's "Delete answers now" (or "Delete ballots now"): when, and the counts
     /// kept in place of everyone's answers. The vote's `tally` stays as it is (option counts).
     deleted: Option<Kept>,
+    // rsvp-names-switch (RSVP and sign-up only). Each is left out of the stored state while
+    // unset, so a pocket that never used the switch stores exactly what older builds stored.
+    /// The host's "Show names" switch, over the spec's `show_names` (None: the spec decides).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    names: Option<bool>,
+    /// When the host last turned names on (cleared when they turn them off).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    names_on_at: Option<DateTime<Utc>>,
+    /// Player ids who had answered (or held or queued for a slot) while names were hidden, taken
+    /// when the host turned names on. They stay counted but unnamed until they answer again or
+    /// tap "Show my name" (Ada's privacy rule); everyone else is named as usual.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    unnamed: BTreeSet<String>,
 }
 
 /// What stays after "Delete answers now": counts and the summary line, never a name, a note,
@@ -249,6 +264,12 @@ struct Slot {
     taken: Vec<Taken>,
     /// Player ids, first in line first.
     waiting: Vec<String>,
+    /// signup-waiting-note: the note someone in line typed (player id → note). It moves into
+    /// their `Taken` when they move up and is never shown while they wait. A separate map, so a
+    /// state from an older build (plain ids, no notes) reads unchanged and an older build reads
+    /// this one.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    notes: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -308,6 +329,11 @@ fn flag(spec: &Value, field: &str) -> bool {
     spec.get(field).and_then(Value::as_bool).unwrap_or(true)
 }
 
+/// Whether guests see names now: the host's switch, else the spec's `show_names`.
+fn names_on(spec: &Value, s: &St) -> bool {
+    s.names.unwrap_or_else(|| flag(spec, "show_names"))
+}
+
 /// The fields the host chose beyond the face's own (plus_ones, food_needs, slot_note).
 fn has_field(spec: &Value, field: &str) -> bool {
     spec.get("fields").and_then(Value::as_array).is_some_and(|a| a.iter().any(|f| f.as_str() == Some(field)))
@@ -356,7 +382,7 @@ fn template<'a>(spec: &'a Value, kind: &str) -> Option<&'a str> {
 fn default_template(face: &str, kind: &str) -> &'static str {
     match (face, kind) {
         (_, "maybe") => "Hi {name}! Still a maybe for {title}? Tap to change your answer: {link}",
-        (_, "not_paid") => "Hi {name}, a quick one: your share for {title} is still open. Pay {host} whenever suits you before the day. Thanks!",
+        (_, "not_paid") => "Hi {name}, a quick one: your share for {title} ({price}) is still open. Pay {host} whenever suits you before the day. Thanks!",
         (_, "moved_up") => "Hi {name}, good news: a spot opened in {slot} for {title}, so you're in now. If you can't make it, let it go here: {link}",
         (VOTE, _) => "Hi {name}! There's a vote: {title}. It takes a few seconds: {link}",
         (SIGNUP, _) => "Hi {name}! There's a sign-up: {title}. Pick what you'd like to bring: {link}",
@@ -391,12 +417,14 @@ impl St {
         for slot in self.slots.iter_mut() {
             slot.taken.clear();
             slot.waiting.clear();
+            slot.notes.clear();
         }
         self.moved.clear();
         self.voted.clear();
         self.ballots.clear();
         self.ballot_salt.clear();
         self.copied.clear();
+        self.unnamed.clear();
     }
 
     /// People who joined (kept after a delete: the players are gone then).
@@ -494,6 +522,7 @@ impl St {
         self.moved.remove(id);
         if let Some((i, p)) = self.waiting_of(id) {
             self.slots[i].waiting.remove(p);
+            self.slots[i].notes.remove(id);
             return true;
         }
         let Some(i) = self.slot_of(id) else { return false };
@@ -501,7 +530,9 @@ impl St {
         let cap = caps.get(i).map_or(0, |c| c.1);
         while self.slots[i].taken.len() < cap && !self.slots[i].waiting.is_empty() {
             let next = self.slots[i].waiting.remove(0);
-            self.slots[i].taken.push(Taken { id: next.clone(), note: None, at: Some(ctx.now) });
+            // The note they typed while waiting comes with them
+            let note = self.slots[i].notes.remove(&next);
+            self.slots[i].taken.push(Taken { id: next.clone(), note, at: Some(ctx.now) });
             self.moved.insert(next, Moved { slot: i, at: Some(ctx.now), seen: false });
             // A count, never who
             ctx.event(None, "moved_up", json!({ "slot": i }));
@@ -552,6 +583,41 @@ impl St {
             SIGNUP => self.slot_of(id).is_some() || self.waiting_of(id).is_some(),
             _ => self.voted.contains_key(id),
         }
+    }
+
+    /// Everyone with an answer (RSVP) or a held or queued slot (sign-up) now.
+    fn answered_ids(&self, spec: &Value) -> BTreeSet<String> {
+        match face(spec) {
+            RSVP => self.answers.keys().cloned().collect(),
+            SIGNUP => self.slots.iter().flat_map(|x| x.taken.iter().map(|t| t.id.clone()).chain(x.waiting.iter().cloned())).collect(),
+            _ => BTreeSet::new(),
+        }
+    }
+
+    /// Guests may see this player's name: names are on and they aren't waiting to opt in.
+    fn named(&self, spec: &Value, id: &str) -> bool {
+        names_on(spec, self) && !self.unnamed.contains(id)
+    }
+
+    /// An answer or slot change from this guest (Lin's review S1). Once the host has turned names
+    /// on, it names them only when the page they answered from showed names on (`"names": true` in
+    /// the body). A page painted while names were hidden, or an older guest page that doesn't send
+    /// the key, keeps them unnamed with the notice, so nobody is listed under a page that promised
+    /// they wouldn't be. Before any switch nothing changes.
+    fn answered_from(&mut self, id: &str, body: &Value) {
+        if self.names_on_at.is_some() && body.get("names").and_then(Value::as_bool) != Some(true) {
+            self.unnamed.insert(id.to_string());
+        } else {
+            self.unnamed.remove(id);
+        }
+    }
+
+    /// Answered while names were hidden and not shown yet (the host's `names_hidden`).
+    fn names_hidden(&self, spec: &Value) -> usize {
+        if !names_on(spec, self) {
+            return 0;
+        }
+        self.unnamed.iter().filter(|id| self.has_answered(spec, id)).count()
     }
 
     /// Listed members who haven't answered (or voted) yet, as the host typed them.
@@ -629,17 +695,33 @@ struct Nudge<'a> {
 }
 
 /// A draft from the spec's template (else a plain default): `{name}`, `{title}`, `{when}`,
-/// `{place}`, `{host}`, `{slot}` are filled here; `{link}` stays for the card, which knows the
-/// join link it shows.
+/// `{place}`, `{host}`, `{slot}`, `{price}` are filled here; `{link}` stays for the card, which
+/// knows the join link it shows. With no price, a bracketed " ({price})" goes with its brackets.
 fn fill(spec: &Value, kind: &str, name: &str, slot: Option<usize>) -> String {
     let t = template(spec, kind).unwrap_or_else(|| default_template(face(spec), kind));
     let slot_name = slot.and_then(|i| slot_specs(spec).get(i).map(|s| s.0.clone())).unwrap_or_default();
+    let t = match spec_str(spec, "price") {
+        Some(price) => t.replace("{price}", price),
+        None => t.replace(" ({price})", "").replace("({price})", "").replace("{price}", ""),
+    };
     t.replace("{name}", name)
         .replace("{title}", spec_str(spec, "title").unwrap_or(""))
         .replace("{when}", spec_str(spec, "when").unwrap_or(""))
         .replace("{place}", spec_str(spec, "place").unwrap_or(""))
         .replace("{host}", spec_str(spec, "host_name").unwrap_or("the host"))
         .replace("{slot}", &slot_name)
+}
+
+/// signup-waiting-note m4: a time for the host to read, "Sun 1:37 AM", in the host's own zone:
+/// the UTC offset the host's bot wrote on `event_at` (else `closes_at`), else the box's zone.
+/// Never RFC 3339, never "UTC". Within the week a nudge waits, the weekday is enough.
+fn host_time(spec: &Value, t: DateTime<Utc>) -> String {
+    const SHOWN: &str = "%a %-I:%M %p";
+    let offset = DATE_FIELDS.iter().find_map(|f| spec_str(spec, f).and_then(|v| DateTime::parse_from_rfc3339(v).ok()).map(|d| *d.offset()));
+    match offset {
+        Some(o) => t.with_timezone(&o).format(SHOWN).to_string(),
+        None => t.with_timezone(&chrono::Local).format(SHOWN).to_string(),
+    }
 }
 
 fn tally_json(spec: &Value, s: &St) -> Value {
@@ -709,7 +791,7 @@ impl Gather {
             "closes_at": s.closes(spec),
             "event_at": spec.get("event_at").and_then(spec_date),
             "fields": fields,
-            "show_names": flag(spec, "show_names"),
+            "show_names": names_on(spec, s),
             "joined": s.joined(ctx),
             "members": members(spec).len(),
         });
@@ -756,7 +838,7 @@ impl Gather {
     fn guest_view(ctx: &KitCtx, s: &St, me: &str) -> Value {
         let spec = ctx.spec;
         let mut v = Self::facts(ctx, s);
-        let names = flag(spec, "show_names");
+        let names = names_on(spec, s);
         match face(spec) {
             RSVP => {
                 let c = Self::rsvp_counts(s);
@@ -766,6 +848,7 @@ impl Gather {
                     json!(ctx
                         .players
                         .iter()
+                        .filter(|p| s.named(spec, &p.id))
                         .filter_map(|p| s.answers.get(&p.id).map(|a| {
                             let mut row = Self::person(p);
                             row["answer"] = json!(a.answer);
@@ -796,6 +879,7 @@ impl Gather {
                         let people: Vec<Value> = slot
                             .taken
                             .iter()
+                            .filter(|t| s.named(spec, &t.id))
                             .filter_map(|t| {
                                 let p = ctx.player(&t.id)?;
                                 let mut row = Self::person(p);
@@ -803,7 +887,7 @@ impl Gather {
                                 Some(row)
                             })
                             .collect();
-                        let waiting: Vec<Value> = slot.waiting.iter().filter_map(|w| ctx.player(w).map(Self::person)).collect();
+                        let waiting: Vec<Value> = slot.waiting.iter().filter(|w| s.named(spec, w)).filter_map(|w| ctx.player(w).map(Self::person)).collect();
                         let (filled, queued) = s.slot_counts(i);
                         json!({
                             "slot": i, "name": name, "cap": cap, "filled": filled, "full": filled >= *cap,
@@ -832,6 +916,11 @@ impl Gather {
                 v["live"] = Value::Null;
                 v["result"] = tally_json(spec, s);
             }
+        }
+        if face(spec) != VOTE {
+            // Answered while names were hidden: the host has since turned them on, and this
+            // guest's name stays off everyone's list until they answer again or show it.
+            v["names_notice"] = json!(names && s.unnamed.contains(me) && s.has_answered(spec, me));
         }
         v
     }
@@ -936,6 +1025,10 @@ impl Gather {
         v["needs_you"] = json!(s.phase == TIE);
         v["summary"] = json!(Self::summary_line(ctx, s));
         v["answers_deleted_at"] = json!(s.deleted.as_ref().and_then(|k| k.at));
+        if face(spec) != VOTE {
+            v["names_on_at"] = json!(s.names_on_at);
+            v["names_hidden"] = json!(s.names_hidden(spec));
+        }
         v
     }
 
@@ -977,7 +1070,12 @@ impl Gather {
                         let last = s.tally.as_ref().and_then(|x| x.rounds.last());
                         match last.map(|r| r.counts.as_slice()) {
                             Some([(_, a), (_, b), ..]) if rounds > 1 => format!("{w} wins, {a} to {b} in the last round"),
-                            Some([(_, a), ..]) => format!("{w} wins with {a} of {}", s.ballots.len()),
+                            // After "Delete ballots now" (or the sweep) the ballots are gone but the
+                            // count stays: the round's own total, never "of 0"
+                            Some(c @ [(_, a), ..]) => {
+                                let of = if s.ballots.is_empty() { c.iter().map(|(_, n)| *n as usize).sum() } else { s.ballots.len() };
+                                format!("{w} wins with {a} of {of}")
+                            }
                             _ => format!("{w} wins"),
                         }
                     }
@@ -1155,8 +1253,8 @@ impl Kit for Gather {
             retention: Retention::AfterDate { fields: DATE_FIELDS, days: RETENTION_DAYS },
             needs_pin: true,
             max_players: DEFAULT_MAX_PLAYERS,
-            guest_actions: &["answer", "take", "leave", "let_go", "seen", "vote"],
-            host_actions: &["set_paid", "copied", "pick", "revote_24h", "close_now", "delete_answers"],
+            guest_actions: &["answer", "take", "leave", "let_go", "seen", "vote", "show_my_name"],
+            host_actions: &["set_paid", "copied", "pick", "revote_24h", "close_now", "delete_answers", "set_show_names"],
         }
     }
 
@@ -1187,6 +1285,7 @@ impl Kit for Gather {
         let mut s = load(state);
         s.answers.remove(player_id);
         s.paid.remove(player_id);
+        s.unnamed.remove(player_id);
         let caps = slot_specs(ctx.spec);
         if s.phase == OPEN {
             s.leave(ctx, player_id, &caps);
@@ -1194,6 +1293,7 @@ impl Kit for Gather {
             for slot in s.slots.iter_mut() {
                 slot.taken.retain(|t| t.id != player_id);
                 slot.waiting.retain(|w| w != player_id);
+                slot.notes.remove(player_id);
             }
             s.moved.remove(player_id);
         }
@@ -1211,7 +1311,8 @@ impl Kit for Gather {
         let f = face(spec);
         let wrong_face = |want: &str| bad(format!("This pocket is a {f}; {name} is for a {want}."));
         if let Viewer::Guest(_) = actor {
-            if name != "seen" && !s.taking_answers(spec, now) {
+            // Neither changes an answer, so both still work once answers close
+            if !["seen", "show_my_name"].contains(&name) && !s.taking_answers(spec, now) {
                 return Err(not_now(match s.phase.as_str() {
                     TIE => "Voting has closed: it's a tie, and the host picks.",
                     _ => "Answers are closed.",
@@ -1266,6 +1367,7 @@ impl Kit for Gather {
                 if !coming {
                     s.paid.remove(me);
                 }
+                s.answered_from(me, body);
             }
             (Viewer::Guest(me), "take") => {
                 if f != SIGNUP {
@@ -1283,7 +1385,11 @@ impl Kit for Gather {
                         t.note = note;
                     }
                 } else if s.waiting_of(me).map(|w| w.0) == Some(i) {
-                    // Already in line for it
+                    // Already in line for it: a new note replaces the old one, none clears it
+                    match note {
+                        Some(n) => s.slots[i].notes.insert(me.clone(), n),
+                        None => s.slots[i].notes.remove(me),
+                    };
                 } else {
                     let full = s.slots[i].taken.len() >= caps[i].1;
                     if full && !flag(spec, "waiting_list") {
@@ -1292,10 +1398,14 @@ impl Kit for Gather {
                     s.leave(ctx, me, &caps);
                     if full {
                         s.slots[i].waiting.push(me.clone());
+                        if let Some(n) = note {
+                            s.slots[i].notes.insert(me.clone(), n);
+                        }
                     } else {
                         s.slots[i].taken.push(Taken { id: me.clone(), note, at: Some(now) });
                     }
                 }
+                s.answered_from(me, body);
             }
             (Viewer::Guest(me), "leave" | "let_go") => {
                 if f != SIGNUP {
@@ -1305,11 +1415,22 @@ impl Kit for Gather {
                 if !s.leave(ctx, me, &caps) {
                     return Err(not_now("You're not in a slot or on a waiting list."));
                 }
+                // Nothing of theirs is listed now; a later take is an answer after the switch
+                s.unnamed.remove(me);
             }
             (Viewer::Guest(me), "seen") => {
                 if let Some(m) = s.moved.get_mut(me) {
                     m.seen = true;
                 }
+            }
+            (Viewer::Guest(me), "show_my_name") => {
+                if f == VOTE {
+                    return Err(bad("A vote never shows who picked what."));
+                }
+                if !names_on(spec, &s) {
+                    return Err(not_now("Names are hidden now, so only the host sees who answered."));
+                }
+                s.unnamed.remove(me);
             }
             (Viewer::Guest(me), "vote") => {
                 if f != VOTE {
@@ -1360,6 +1481,21 @@ impl Kit for Gather {
                     s.paid.remove(id);
                 }
             }
+            (Viewer::Host, "set_show_names") => {
+                if f == VOTE {
+                    return Err(bad("A vote never shows who picked what."));
+                }
+                let on = body.get("on").and_then(Value::as_bool).ok_or_else(|| bad("on is true or false"))?;
+                if on && !names_on(spec, &s) {
+                    // Whoever answered while names were hidden stays unnamed until they've seen this
+                    s.unnamed = s.answered_ids(spec);
+                    s.names_on_at = Some(now);
+                } else if !on {
+                    s.unnamed.clear();
+                    s.names_on_at = None;
+                }
+                s.names = Some(on);
+            }
             (Viewer::Host, "copied") => {
                 let to = body.get("to").and_then(Value::as_str).ok_or_else(|| bad("to is the name on the draft"))?;
                 let k = key(to);
@@ -1367,7 +1503,7 @@ impl Kit for Gather {
                 let d = drafts.iter().find(|d| d["to"].as_str().map(key).as_deref() == Some(k.as_str())).ok_or_else(|| not_now(format!("There's no note for {to} right now.")))?;
                 if let Some(until) = d["next_copy_at"].as_str().and_then(|t| DateTime::parse_from_rfc3339(t).ok()) {
                     // The view carries the same time as next_copy_at
-                    return Err(not_now(format!("One nudge per person every {NUDGE_HOURS} hours. The next one for {to} is from {}.", until.with_timezone(&Utc).to_rfc3339())));
+                    return Err(not_now(format!("One nudge per person every {NUDGE_HOURS} hours. The next one for {to} is from {}.", host_time(spec, until.with_timezone(&Utc)))));
                 }
                 s.copied.insert(k, now);
             }
@@ -1480,6 +1616,26 @@ impl Kit for Gather {
 
     fn kept_players(&self, state: &Value) -> Option<usize> {
         load(state).deleted.map(|k| k.joined)
+    }
+
+    /// party-card-and-results (m1): an RSVP or sign-up counts people, not players.
+    fn taking_part(&self) -> (&'static str, &'static str) {
+        ("person", "people")
+    }
+
+    /// party-card-and-results (m1): a closed vote's ended line names the winner, the card's own
+    /// summary ("Winter wonderland wins with 6 of 8."); an RSVP or sign-up keeps the count.
+    fn ended_line(&self, ctx: &KitCtx, state: &Value) -> Option<String> {
+        let s = load(state);
+        if face(ctx.spec) != VOTE || s.phase != CLOSED {
+            return None;
+        }
+        let line = Self::summary_line(ctx, &s);
+        let line = line.trim();
+        if line.is_empty() {
+            return None;
+        }
+        Some(if line.ends_with(['.', '!', '?']) { line.to_string() } else { format!("{line}.") })
     }
 
     fn view(&self, ctx: &KitCtx, state: &Value, viewer: &Viewer) -> Value {
@@ -1768,5 +1924,15 @@ mod tests {
         let spec = json!({ "face": "rsvp", "title": "the club dinner", "when": "Sat", "place": "The Old Mill", "host_name": "Oleks", "templates": { "maybe": "Hi {name}! Still a maybe for {title} on {when} at {place}? Tap to change it: {link}" } });
         assert_eq!(fill(&spec, "maybe", "Leo", None), "Hi Leo! Still a maybe for the club dinner on Sat at The Old Mill? Tap to change it: {link}");
         assert!(fill(&spec, "not_paid", "Ana", None).contains("Pay Oleks"), "the default when there's no template");
+    }
+
+    /// signup-waiting-note m3: the default not-paid nudge names the price, and with no price
+    /// leaves no "()" behind.
+    #[test]
+    fn the_not_paid_default_names_the_price_or_drops_its_brackets() {
+        let spec = json!({ "face": "rsvp", "title": "Office party", "host_name": "Nina", "price": "EUR 15 each" });
+        assert_eq!(fill(&spec, "not_paid", "Cleo", None), "Hi Cleo, a quick one: your share for Office party (EUR 15 each) is still open. Pay Nina whenever suits you before the day. Thanks!");
+        let spec = json!({ "face": "rsvp", "title": "Office party", "host_name": "Nina" });
+        assert_eq!(fill(&spec, "not_paid", "Cleo", None), "Hi Cleo, a quick one: your share for Office party is still open. Pay Nina whenever suits you before the day. Thanks!");
     }
 }
