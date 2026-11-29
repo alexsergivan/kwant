@@ -65,6 +65,7 @@ pub mod quizmaster_tools;
 pub mod santa_tool;
 pub mod desk_tool;
 pub mod queue_tool;
+pub mod pocket_make_tool;
 pub mod gather_tool;
 pub mod wall_tool;
 pub mod quizmaster_live;
