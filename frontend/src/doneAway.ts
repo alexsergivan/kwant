@@ -27,10 +27,15 @@ export const isUnread = (i: Pick<InboxItem, 'unread'>): boolean => i.unread === 
 /**
  * The header's subtitle (Mira's Needs B 1). Once the list holds 7 days, "Since you last looked" no longer
  * describes it, so it counts what is new: "3 new since you last looked, 2 h ago", or "Nothing new since …".
+ * Opening the Inbox marks everything seen, so open questions turn read while they still wait: with nothing
+ * unread and Needs-you rows open, it names them first ("2 waiting on you · nothing new since you looked")
+ * instead of saying "Nothing new" above them (inbox-new-count-line, 0.9.61). The waiting number is
+ * the Needs you heading's own: its rows (`sectionItems`) plus `extraNeeds` (front desk guests, drawn there
+ * as rows of their own).
  * Null when the server is older than part B (no item carries `unread` and the window starts at the last
  * visit); the caller keeps today's window line then.
  */
-export function unreadLine(r: Pick<InboxResponse, 'items' | 'since' | 'last_seen'>, now: number = Date.now()): string | null {
+export function unreadLine(r: Pick<InboxResponse, 'items' | 'since' | 'last_seen'>, now: number = Date.now(), extraNeeds = 0): string | null {
   const flagged = r.items.some((i) => typeof i.unread === 'boolean');
   const since = Date.parse(r.since);
   const seen = Date.parse(r.last_seen ?? '');
@@ -40,8 +45,11 @@ export function unreadLine(r: Pick<InboxResponse, 'items' | 'since' | 'last_seen
   const { needs, done } = sectionItems(r);
   const n = [...needs, ...done].filter(isUnread).length;
   const ago = r.last_seen ? relativeTime(r.last_seen, now) : '';
-  const head = n ? `${n} new` : 'Nothing new';
-  return ago ? `${head} since you last looked, ${ago}` : head;
+  if (n) return ago ? `${n} new since you last looked, ${ago}` : `${n} new`;
+  const waiting = needs.length + Math.max(0, extraNeeds);
+  // No "<ago>" here: the full line would be cut off in the 392 px queue column (and at 390 px).
+  if (waiting) return `${waiting} waiting on you · nothing new since you looked`;
+  return ago ? `Nothing new since you last looked, ${ago}` : 'Nothing new';
 }
 
 export const isDoneGroup = (g: InboxGroup | undefined): boolean => !!g && DONE_GROUPS.includes(g);

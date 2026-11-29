@@ -296,6 +296,7 @@ test('header: n new, nothing new, and today’s window line on a server older th
   assert.equal(a.unreadLine(fx.AWAY_INBOX, now), '2 new since you last looked, 2 h ago');
   const none = clone(fx.AWAY_INBOX);
   none.items.forEach((i) => (i.unread = false));
+  none.items = none.items.filter((i) => i.group !== 'waiting_on_you');
   assert.equal(a.unreadLine(none, now), 'Nothing new since you last looked, 2 h ago');
   const old = clone(fx.AWAY_INBOX);
   old.items.forEach((i) => delete i.unread);
@@ -310,6 +311,35 @@ test('header: n new, nothing new, and today’s window line on a server older th
   assert.equal(q('[data-done-footer]'), null, 'Re-check 5: no footer under an empty Done');
   assert.match(q('[data-section="done"] h3').textContent, /· 0/);
   root.unmount();
+});
+
+test('inbox-new-count-line: open Needs-you rows are named, never "Nothing new" above them (0.9.61)', () => {
+  const now = Date.parse(fx.AWAY_INBOX.now);
+  const ask = fx.AWAY_INBOX.items.find((i) => i.group === 'waiting_on_you');
+  const done = fx.AWAY_INBOX.items.filter((i) => i.group !== 'waiting_on_you');
+  const q = (id, unread) => ({ ...clone(ask), id, unread });
+  // 1. Two open questions, both read (the Inbox was opened, so the seen marker moved past them).
+  const read2 = { ...clone(fx.AWAY_INBOX), items: [q('ap-1', false), q('ap-2', false), ...clone(done).map((i) => ({ ...i, unread: false }))] };
+  assert.equal(a.unreadLine(read2, now), '2 waiting on you · nothing new since you looked');
+  assert.equal(a.unreadLine(read2, now), `${a.sectionItems(read2).needs.length} waiting on you · nothing new since you looked`, 'the Needs you heading’s own number');
+  assert.equal(a.unreadLine(read2, now, 1), '3 waiting on you · nothing new since you looked', 'a front desk guest is a Needs you row too');
+  const justNow = { ...clone(read2), last_seen: fx.AWAY_INBOX.now };
+  assert.equal(a.unreadLine(justNow, now), '2 waiting on you · nothing new since you looked', 'the 0.9.60 shoot’s case, no "since just now"');
+  // 2. One unread and one read question: the new one is what the line counts, as before.
+  const mixed = { ...clone(read2), items: [q('ap-1', true), q('ap-2', false)] };
+  assert.equal(a.unreadLine(mixed, now), '1 new since you last looked, 2 h ago');
+  // 3. Nothing open and nothing unread: today’s line. A read failed row is open too; a folded run counts once.
+  const quiet = { ...clone(read2), items: clone(done).map((i) => ({ ...i, unread: false })) };
+  assert.equal(a.unreadLine(quiet, now), 'Nothing new since you last looked, 2 h ago');
+  assert.equal(a.unreadLine({ ...quiet, items: [] }, now), 'Nothing new since you last looked, 2 h ago');
+  const stuck = { ...clone(quiet), items: [...clone(quiet).items, { ...q('f-1', false), group: 'failed_or_stuck' }] };
+  assert.equal(a.unreadLine(stuck, now), '1 waiting on you · nothing new since you looked');
+  // 4. A server older than part B: null, so the caller keeps the window line.
+  const old = clone(read2);
+  old.items.forEach((i) => delete i.unread);
+  old.since = old.last_seen;
+  assert.equal(a.unreadLine(old, now), null);
+  assert.equal(a.unreadLine(old, now, 2), null, 'desk guests do not make an old server look new');
 });
 
 test('F3: after Looks good the notice uses the button’s words and the routine’s name; a failure says nothing was saved', async () => {
