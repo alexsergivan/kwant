@@ -28,6 +28,7 @@ on:
       - "docker/kwnt.Dockerfile"
       - "docker/kwnt-entrypoint.sh"
       - "packaging/ffmpeg/**"
+      - "scripts/ffmpeg_watch_smoke.sh"
       - "tests/fixtures/testsrc.*"
       - "docker-compose.yml"
       - ".dockerignore"
@@ -210,7 +211,8 @@ jobs:
       # watch-videos part B: the image carries its own ffmpeg and ffprobe (packaging/ffmpeg/build.sh), so bots
       # can look inside videos with nothing installed on the host. Each test clip is read the way
       # src/server/video.rs reads one (forced demuxer, file protocol only, no network): the probe, a JPEG
-      # frame, a tiled storyboard, 16 kHz mono audio as WAV, and silencedetect.
+      # frame, Part A's frames-then-sheet passes and its audio.m4a (scripts/ffmpeg_watch_smoke.sh),
+      # 16 kHz mono audio as WAV, and silencedetect.
       - name: The image's ffmpeg reads the test clips (H.264/AAC mp4, H.264 mov, VP8 webm)
         run: |
           set -euo pipefail
@@ -235,11 +237,14 @@ jobs:
               -vf "scale=w='min(1280,iw)':h='min(1280,ih)':force_original_aspect_ratio=decrease" -q:v 5 \
               -f image2pipe -c:v mjpeg - > "frame-$clip.jpg"
             test "$(magic "frame-$clip.jpg" 3)" = ffd8ff
-            ff ffmpeg -nostdin -v error "${inopts[@]}" -i "file:/clips/$clip" -map 0:v:0 \
-              -vf "fps=2,scale=320:-2,tile=3x2" -frames:v 1 -q:v 5 -f image2pipe -c:v mjpeg - > "sheet-$clip.jpg"
-            test "$(magic "sheet-$clip.jpg" 3)" = ffd8ff
-            ls -l "frame-$clip.jpg" "sheet-$clip.jpg"
+            ls -l "frame-$clip.jpg"
           done
+          # Part A's own passes, as video.rs runs them: frames to f01.jpg…, then the contact sheet read back
+          # from those JPEGs (the image2 demuxer). Fails if a pass writes no sheet.
+          work=$(mktemp -d); chmod 777 "$work"
+          docker run --rm --network none -v "$PWD/tests/fixtures:/clips:ro" \
+            -v "$PWD/scripts/ffmpeg_watch_smoke.sh:/smoke.sh:ro" -v "$work:/work" \
+            --entrypoint sh kwnt-ci:test /smoke.sh /usr/local/bin/ffmpeg /usr/local/bin/ffprobe /clips /work
           ff ffmpeg -nostdin -v error -protocol_whitelist file -f mov -enable_drefs 0 -i file:/clips/testsrc.mp4 \
             -map 0:a:0 -ac 1 -ar 16000 -c:a pcm_s16le -f wav - > audio.wav
           test "$(magic audio.wav 4)" = 52494646

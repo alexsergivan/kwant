@@ -76,13 +76,15 @@ esac
 
 mkdir -p "$work/build"
 cd "$work/build"
+# image2 is muxer and demuxer: video.rs writes the frames as f01.jpg… and reads them back
+# (`-f image2 -i c%02d.jpg`) to tile the contact sheet; scripts/ffmpeg_watch_smoke.sh runs both passes.
 "$src/configure" "$@" \
   --prefix=/nonexistent \
   --enable-static --disable-shared \
   --disable-everything --disable-autodetect --disable-network --disable-doc --disable-debug \
   --disable-ffplay --disable-avdevice \
   --enable-protocol=file,pipe \
-  --enable-demuxer=mov,matroska,wav \
+  --enable-demuxer=mov,matroska,wav,image2 \
   --enable-decoder=h264,hevc,vp8,vp9,mpeg4,prores,mjpeg \
   --enable-decoder=aac,aac_latm,mp3,mp3float,opus,vorbis,flac,alac,ac3,eac3 \
   --enable-decoder=pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_f32le,pcm_f32be \
