@@ -165,7 +165,7 @@ pub(crate) fn build_spec(w: &Value, now: DateTime<Utc>) -> Result<Value, String>
 
 pub async fn call(state: &AppState, scope: &SelfScope, args: &Value) -> ToolResult {
     if !enabled(state).await {
-        return fail("Pocket apps are off on this kwant.");
+        return fail("Pocket apps are off on this kwant. The person can turn them on in Settings › All spaces › Bots.");
     }
     let w = match wall_arg(args) {
         Ok(Some(w)) => w,

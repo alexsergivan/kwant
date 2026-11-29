@@ -5,8 +5,11 @@
 //! main port has only the person-only list/read/end/delete API ([`host_api`]).
 //!
 //! Everything is behind the `pocket_apps` setting: `on` for every kit, or a list of kits such as
-//! `santa` ([`Switch`]). While no kit is on no listener runs, the sweeper does nothing and the main
-//! port's list is empty; a kit that is off makes no pocket and runs no kit-only path.
+//! `santa` ([`Switch`]). Since 0.10.0 an install that never stored it counts as `on` ([`DEFAULT`],
+//! pocket-default-on); a stored `off` or kit list is kept as it is. While no kit is on no listener
+//! runs, the sweeper does nothing and the main port's list is empty; a kit that is off makes no
+//! pocket and runs no kit-only path. The guest port listens only while a pocket of a kit that is
+//! on exists ([`listener::reconcile`]), so a default install with no pockets has no open port.
 //! "Make your own" (the `made` kit: screens a bot wrote) is off twice (pa12 L1): it also needs
 //! `pocket_make` on, so `pocket_apps=on` alone never turns it on ([`MAKE_SETTING`]).
 //!
@@ -53,6 +56,9 @@ use tokio::sync::broadcast;
 
 /// The switch: pocket apps run only while this setting is `on` or names a kit ([`Switch`]).
 pub const SETTING: &str = "pocket_apps";
+/// pocket-default-on (0.10.0): what a missing `pocket_apps` means. Only a missing row: a stored
+/// value (`off`, a list, even an empty one) is read as stored, and a failed read is off.
+pub const DEFAULT: &str = "on";
 /// pa12 L1 (security-review G10): the second switch for "Make your own" (the `made` kit). `made`
 /// runs only while this is `on` and [`SETTING`] is `on` or names `made`. Off by default, and any
 /// value but `on` (missing, unreadable, a typo) is off.
@@ -197,22 +203,36 @@ pub async fn make_on(db: &Database) -> bool {
     matches!(db.get_setting(MAKE_SETTING).await, Ok(Some(v)) if v.trim() == "on")
 }
 
-/// The switch as stored now (a missing or unreadable setting is off; `made` also needs
-/// `pocket_make`, see [`make_on`]).
+/// The switch as stored now: a missing setting is [`DEFAULT`] (`on`), an unreadable one is off;
+/// `made` also needs `pocket_make`, see [`make_on`].
 pub async fn switch(db: &Database) -> Switch {
     match db.get_setting(SETTING).await {
         Ok(Some(v)) => Switch::parse_with(&v, make_on(db).await),
-        _ => Switch::Off,
+        Ok(None) => Switch::parse_with(DEFAULT, make_on(db).await),
+        Err(_) => Switch::Off,
     }
 }
 
-/// `pocket_apps` as `GET /api/settings` shows it: the normal form of what is stored, `made` kept
-/// in a list whatever `pocket_make` says (that is its own setting).
+/// `pocket_apps` as `GET /api/settings` shows it: the normal form of what is stored (`on` when
+/// nothing is, [`DEFAULT`]), `made` kept in a list whatever `pocket_make` says (that is its own
+/// setting). Reading it writes nothing.
 pub async fn stored_setting(db: &Database) -> String {
     match db.get_setting(SETTING).await {
         Ok(Some(v)) => Switch::parse_with(&v, true).stored(),
-        _ => "off".into(),
+        Ok(None) => DEFAULT.into(),
+        Err(_) => "off".into(),
     }
+}
+
+/// pocket-default-on: a pocket of a kit `switch` lets through is stored (open, or ended and not
+/// yet swept or deleted, so its results page still loads). The guest port listens only while
+/// this holds. `None` when the database can't be read.
+pub async fn any_live(db: &Database, switch: &Switch) -> Option<bool> {
+    if !switch.any() {
+        return Some(false);
+    }
+    let kits = db.pocket_kits_stored().await.ok()?;
+    Some(kits.iter().any(|k| switch.allows(k)))
 }
 
 /// pa12 L1: a `made` pocket while `made` is off (`pocket_make` off, or `pocket_apps` not naming
@@ -692,6 +712,12 @@ pub async fn create(state: &AppState, mut req: CreateRequest) -> PResult<(Arc<Sn
                 sched.pocket_code = code.clone();
                 state.db.pocket_schedule_insert(&sched).await?;
                 let snap = refresh(state, &code).await?.ok_or_else(PocketError::internal)?;
+                // pocket-default-on: the guest port opens now, not at the next 5 s check, so the
+                // join link works the moment the card shows it (only once the supervisor has seen
+                // the switch on: a process that never ran it binds nothing here)
+                if state.pocket.on.load(Ordering::SeqCst) {
+                    listener::reconcile(state).await;
+                }
                 return Ok((snap, host_key));
             }
             Err(crate::db::DbError::Sqlx(sqlx::Error::Database(e))) if e.is_unique_violation() => continue,
