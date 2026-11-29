@@ -136,13 +136,38 @@ async fn post_to_origin(
         tool_calls: None,
         tokens_used: 0,
     };
+    let kind = meta.get("kind").and_then(Value::as_str).unwrap_or("").to_string();
     let extra = MessageExtra { thread_id: d.origin_thread_id.clone(), meta: Some(meta) };
-    let saved = state.db.insert_message_with(&msg, &extra).await.ok()?;
+    let id = uuid::Uuid::new_v4().to_string();
+    let post = PostAttempt { delegation_id: &d.id, kind: &kind, role, pause: POST_RETRY_PAUSE };
+    let saved = post.save(&state.db, &id, || state.db.insert_message_as(Some(&id), &msg, &extra)).await?;
     if let Some(t) = &d.origin_thread_id {
         let _ = state.db.touch_thread(t).await;
     }
     let _ = state.event_sender.send(RuntimeEvent::MessageAdded { message: serde_json::to_value(&saved).unwrap_or(Value::Null) });
     Some(saved.id)
+}
+
+/// How long [`post_to_origin`] waits before its one retry.
+const POST_RETRY_PAUSE: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// Red proof: the seam with main's behaviour, one try and the error swallowed.
+#[allow(dead_code)]
+struct PostAttempt<'a> {
+    delegation_id: &'a str,
+    kind: &'a str,
+    role: &'a str,
+    pause: std::time::Duration,
+}
+
+impl PostAttempt<'_> {
+    async fn save<F, Fut>(&self, _db: &crate::db::Database, _id: &str, mut insert: F) -> Option<Message>
+    where
+        F: FnMut() -> Fut,
+        Fut: std::future::Future<Output = Result<Message, crate::db::DbError>>,
+    {
+        insert().await.ok()
+    }
 }
 
 fn meta(kind: &str, d: &Delegation, specialist: &str) -> Value {
@@ -2317,5 +2342,58 @@ mod push_tests {
         assert_eq!(finished_push("Researcher", "Assistant", "Find hotels", "failed", &failed).1, "“Find hotels”: failed.");
         let keyed = Ok("Blocked: GitHub refused ghp_abcdefghijklmnop1234 so paste a new token.".to_string());
         assert!(!finished_push("Researcher", "Assistant", "PR", "completed", &keyed).1.contains("ghp_"));
+    }
+}
+
+#[cfg(test)]
+mod post_retry_tests {
+    use super::*;
+    use crate::db::{Database, DbError};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn card() -> NewMessage {
+        NewMessage {
+            channel_id: None,
+            direct_kwant_id: Some("lead".into()),
+            sender_role: "kwant".into(),
+            sender_id: "kwnt".into(),
+            text: "Researcher finished: Find hotels".into(),
+            reasoning_content: None,
+            tool_calls: None,
+            tokens_used: 0,
+        }
+    }
+
+    fn post() -> PostAttempt<'static> {
+        PostAttempt { delegation_id: "d1", kind: "delegation_result", role: "kwant", pause: std::time::Duration::ZERO }
+    }
+
+    fn busy() -> DbError {
+        DbError::Sqlx(sqlx::Error::Protocol("database is locked".into()))
+    }
+
+    async fn cards(db: &Database) -> usize {
+        db.list_messages("lead", 50).await.unwrap().len()
+    }
+
+    /// delegation-result-post-retries: a failed first insert (SQLite busy) is retried, and the
+    /// result card lands once, under the reserved id.
+    #[tokio::test]
+    async fn a_failed_post_is_retried_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        let (msg, extra, id) = (card(), MessageExtra::default(), uuid::Uuid::new_v4().to_string());
+        let tries = AtomicUsize::new(0);
+        let saved = post()
+            .save(&db, &id, || async {
+                if tries.fetch_add(1, Ordering::SeqCst) == 0 {
+                    return Err(busy());
+                }
+                db.insert_message_as(Some(&id), &msg, &extra).await
+            })
+            .await;
+        assert_eq!(saved.map(|m| m.id), Some(id.clone()));
+        assert_eq!(tries.load(Ordering::SeqCst), 2);
+        assert_eq!(cards(&db).await, 1);
     }
 }
