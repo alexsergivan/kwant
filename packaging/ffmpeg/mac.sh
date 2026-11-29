@@ -32,8 +32,9 @@ for tool in ffmpeg ffprobe; do
   chmod 755 "$out/$tool-"*-apple-darwin
   archs=$(lipo -archs "$out/$tool-universal-apple-darwin")
   case "$archs" in *arm64*x86_64*|*x86_64*arm64*) ;; *) echo "mac.sh: $tool is $archs, not universal" >&2; exit 1 ;; esac
-  # Nothing but the system's own libraries, so it runs on any Mac without Homebrew
-  libs=$(otool -L "$out/$tool-universal-apple-darwin" | tail -n +2 | awk '{print $1}' | grep -v '^/usr/lib/' | grep -v '^/System/' || true)
+  # Nothing but the system's own libraries, so it runs on any Mac without Homebrew. On a universal
+  # binary otool prints a "<file> (architecture …):" header per slice; only the indented lines are libraries.
+  libs=$(otool -L "$out/$tool-universal-apple-darwin" | awk '/^[[:space:]]/ {print $1}' | grep -v '^/usr/lib/' | grep -v '^/System/' || true)
   if [ -n "$libs" ]; then echo "mac.sh: $tool links $libs" >&2; exit 1; fi
 done
 cp "$work/arm64/LICENSE-ffmpeg.txt" "$out/LICENSE-ffmpeg.txt"
