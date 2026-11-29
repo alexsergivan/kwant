@@ -58,7 +58,7 @@ use tokio::sync::broadcast;
 pub const SETTING: &str = "pocket_apps";
 /// pocket-default-on (0.10.0): what a missing `pocket_apps` means. Only a missing row: a stored
 /// value (`off`, a list, even an empty one) is read as stored, and a failed read is off.
-pub const DEFAULT: &str = "on";
+pub const DEFAULT: &str = "off"; // RED PROOF: default reverted
 /// pa12 L1 (security-review G10): the second switch for "Make your own" (the `made` kit). `made`
 /// runs only while this is `on` and [`SETTING`] is `on` or names `made`. Off by default, and any
 /// value but `on` (missing, unreadable, a typo) is off.
