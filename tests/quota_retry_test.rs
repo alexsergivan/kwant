@@ -94,9 +94,9 @@ async fn a_later_turn_that_got_through_drops_the_parked_one() {
 #[test]
 fn the_retry_line_says_when() {
     let now = chrono::Utc::now();
-    let line = parked::retry_line(now + chrono::Duration::minutes(200), now);
+    let line = parked::retry_line("UTC", now + chrono::Duration::minutes(200), now);
     assert!(line.contains("about 3 h"), "{line}");
-    assert!(parked::retry_line(now + chrono::Duration::minutes(20), now).contains("about 20 min"));
+    assert!(parked::retry_line("UTC", now + chrono::Duration::minutes(20), now).contains("about 20 min"));
 }
 
 #[tokio::test]

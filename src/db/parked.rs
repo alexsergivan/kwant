@@ -211,6 +211,13 @@ impl Database {
             .await?)
     }
 
+    /// Usage-limit retries still waiting (not budget holds), for the bots' status.
+    pub async fn pending_limit_retries(&self) -> Result<Vec<ParkedTurn>, DbError> {
+        Ok(sqlx::query_as::<_, ParkedTurn>("SELECT * FROM parked_turns WHERE status = 'pending' AND reason = 'usage_limit' ORDER BY retry_at")
+            .fetch_all(&self.pool)
+            .await?)
+    }
+
     pub async fn list_parked(&self) -> Result<Vec<ParkedTurn>, DbError> {
         Ok(sqlx::query_as::<_, ParkedTurn>("SELECT * FROM parked_turns ORDER BY created_at").fetch_all(&self.pool).await?)
     }

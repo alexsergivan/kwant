@@ -464,6 +464,10 @@ pub struct Status {
     /// bot whose last turn failed as failed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_outcome: Option<&'static str>,
+    /// When kwant retries a turn of this bot a usage limit stopped (the earliest pending one), so
+    /// a client draws it as waiting, not as a failed last turn (limit-stop-says-so).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parked_until: Option<DateTime<Utc>>,
 }
 
 impl Status {
@@ -487,6 +491,7 @@ impl Status {
             held: Vec::new(),
             last_finished_at: None,
             last_outcome: None,
+            parked_until: None,
         }
     }
 
@@ -530,6 +535,14 @@ pub struct BotInput {
     pub questions: Vec<QuestionRef>,
     pub marks: BotMarks,
     pub held: Vec<HeldItem>,
+    /// The earliest pending usage-limit retry of the bot, and that time as the person's clock
+    /// ("02:09 CET", `profile_turn::clock_text`).
+    pub parked: Option<(DateTime<Utc>, String)>,
+}
+
+/// The status words of a bot with nothing else going on while a usage limit holds its turn.
+pub fn waiting_for_limit_text(clock: &str) -> String {
+    format!("Waiting for its limit · retries {clock}")
 }
 
 fn is_handoff_tool(name: &str) -> bool {
@@ -707,6 +720,14 @@ pub fn compute(b: &BotInput, now: DateTime<Utc>) -> Status {
     out.held = b.held.clone();
     out.last_finished_at = b.marks.last_finished_at;
     out.last_outcome = b.marks.last_outcome;
+    if let Some((at, clock)) = &b.parked {
+        out.parked_until = Some(*at);
+        // Nothing else going on: it is waiting for its limit, not idle after a failed turn
+        if out.status == "available" {
+            out.reason_code = "waiting_for_limit";
+            out.reason_text = Some(waiting_for_limit_text(clock));
+        }
+    }
     out
 }
 
@@ -773,6 +794,13 @@ fn parse_time(s: &str) -> Option<DateTime<Utc>> {
 pub async fn inputs(state: &AppState, space: &SpaceId, kwant_ids: &[String]) -> Vec<BotInput> {
     let turns = state.turns.active_turns();
     let questions = state.db.list_questions(Some("open"), None, Some(space)).await.unwrap_or_default();
+    // Turns a usage limit stopped, waiting for their retry: the earliest per bot
+    let mut parked: HashMap<String, DateTime<Utc>> = HashMap::new();
+    for p in state.db.pending_limit_retries().await.unwrap_or_default() {
+        let at = parked.entry(p.kwant_id).or_insert(p.retry_at);
+        *at = (*at).min(p.retry_at);
+    }
+    let tz = if parked.is_empty() { String::new() } else { crate::zombie::settings::local_tz(&state.db).await };
     let (signals, marks, held) = state.turns.board(|b| {
         let wanted: HashSet<&str> = kwant_ids.iter().map(String::as_str).collect();
         let signals: HashMap<String, TurnSignals> = turns
@@ -822,6 +850,7 @@ pub async fn inputs(state: &AppState, space: &SpaceId, kwant_ids: &[String]) -> 
                 questions: qs,
                 marks: marks.get(k).cloned().unwrap_or_default(),
                 held: held.iter().filter(|h| &h.kwant_id == k).cloned().collect(),
+                parked: parked.get(k).map(|at| (*at, super::profile_turn::clock_text_in(&tz, *at))),
             }
         })
         .collect()
@@ -1052,7 +1081,7 @@ async fn push(state: &AppState, kwant_id: &str, last: &mut HashMap<String, Value
     if last.get(kwant_id) == Some(&fp) {
         return;
     }
-    if status.status == "available" {
+    if status.status == "available" && status.parked_until.is_none() {
         // Nothing pushed yet means the client already shows it as available
         if last.remove(kwant_id).is_none() {
             return;
@@ -1153,7 +1182,7 @@ mod tests {
     }
 
     fn bot(turns: Vec<TurnInput>) -> BotInput {
-        BotInput { kwant_id: "k1".into(), turns, questions: Vec::new(), marks: BotMarks::default(), held: Vec::new() }
+        BotInput { kwant_id: "k1".into(), turns, questions: Vec::new(), marks: BotMarks::default(), held: Vec::new(), parked: None }
     }
 
     fn question(id: &str, ctx: &str, asked: DateTime<Utc>, turn: Option<&str>) -> QuestionRef {
@@ -1252,6 +1281,30 @@ mod tests {
         let s = compute(&bot(vec![t]), at(90));
         assert_eq!(s.status, "working");
         assert!(s.quiet.unwrap().muted);
+    }
+
+    #[test]
+    fn a_bot_a_usage_limit_parked_reads_waiting_with_its_retry_time() {
+        // limit-stop-says-so: not "available" after a failed turn, but waiting for its limit
+        let mut b = bot(Vec::new());
+        b.marks.last_finished_at = Some(at(0));
+        b.marks.last_outcome = Some("failed");
+        b.parked = Some((at(30), "02:09 CET".into()));
+        let s = compute(&b, at(1));
+        assert_eq!((s.status, s.reason_code), ("available", "waiting_for_limit"));
+        assert_eq!(s.reason_text.as_deref(), Some("Waiting for its limit · retries 02:09 CET"));
+        assert_eq!(s.parked_until, Some(at(30)));
+        let wire = json!(s);
+        assert_eq!(wire["parked_until"], json!(at(30)));
+        assert_eq!(wire["reason_code"], "waiting_for_limit");
+        // Busy with something else meanwhile: it says what it does, and still when it retries
+        let busy = compute(&BotInput { turns: vec![running("t1", at(1))], ..b.clone() }, at(2));
+        assert_eq!((busy.status, busy.parked_until), ("working", Some(at(30))));
+        assert_ne!(busy.reason_code, "waiting_for_limit");
+        // Nothing parked: as before, and no key on the wire
+        let idle = compute(&bot(Vec::new()), at(1));
+        assert_eq!((idle.status, idle.reason_code, idle.parked_until), ("available", "idle", None));
+        assert!(json!(idle).get("parked_until").is_none());
     }
 
     #[test]

@@ -8,11 +8,13 @@ use crate::db::models::Kwant;
 use crate::db::parked::{NewParkedTurn, ParkedTurn};
 use chrono::{DateTime, Utc};
 
-/// The line added to the give-up notice when the turn was parked.
-pub fn retry_line(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
+/// The line added to the give-up notice when the turn was parked. The time is a clock time in
+/// `tz`, the zone `profile_turn::clock_text` gives "Every model is out until …", so one screen
+/// shows one zone.
+pub fn retry_line(tz: &str, at: DateTime<Utc>, now: DateTime<Utc>) -> String {
     let mins = (at - now).num_minutes().max(1);
     let wait = if mins >= 90 { format!("about {} h", (mins + 30) / 60) } else { format!("about {mins} min") };
-    format!("⏳ kwnt will retry this once at {} UTC (in {wait}), when the limit resets.", at.format("%H:%M"))
+    format!("⏳ kwnt will retry this once at {} (in {wait}), when the limit resets.", super::profile_turn::clock_text_in(tz, at))
 }
 
 /// Parks the turn that just hit a usage limit, if it can be retried: not already a retry, a
@@ -80,7 +82,8 @@ pub(super) async fn park_for(
     }
     tracing::info!(kwant = %kwant.id, parked = %row.id, retry_at = %at, "turn parked until the usage limit resets");
     scope.state.scheduler_wake.notify_one();
-    Some(retry_line(at, Utc::now()))
+    let tz = crate::zombie::settings::local_tz(&scope.state.db).await;
+    Some(retry_line(&tz, at, Utc::now()))
 }
 
 /// The reason a reply a restart cut off waits to run again (see [`super::restart_resume`]); its
@@ -171,4 +174,24 @@ async fn retry(state: &AppState, p: &ParkedTurn) -> bool {
         let _ = try_kwant_turn(&scope, &kwant, prompt, opts).await;
     });
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    #[test]
+    fn the_retry_line_is_on_the_persons_clock() {
+        // limit-stop-says-so: "retry this once at 01:09 UTC" next to "out until 02:09 CET" was one
+        // screen in two zones
+        let now = Utc.with_ymd_and_hms(2026, 11, 3, 7, 0, 0).unwrap();
+        let at = Utc.with_ymd_and_hms(2026, 11, 3, 8, 0, 0).unwrap();
+        assert_eq!(retry_line("Europe/Ljubljana", at, now), "⏳ kwnt will retry this once at 09:00 CET (in about 60 min), when the limit resets.");
+        assert_eq!(retry_line("UTC", at, now), "⏳ kwnt will retry this once at 08:00 UTC (in about 60 min), when the limit resets.");
+        let summer = Utc.with_ymd_and_hms(2026, 7, 3, 8, 0, 0).unwrap();
+        assert_eq!(retry_line("Europe/Ljubljana", summer, summer - chrono::Duration::hours(3)), "⏳ kwnt will retry this once at 10:00 CEST (in about 3 h), when the limit resets.");
+        // A zone that can't be read stays honest: UTC, labelled UTC
+        assert_eq!(retry_line("Not/AZone", at, now), "⏳ kwnt will retry this once at 08:00 UTC (in about 60 min), when the limit resets.");
+    }
 }
