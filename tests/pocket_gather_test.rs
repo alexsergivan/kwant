@@ -11,7 +11,7 @@ use axum::{
     http::{HeaderMap, Request, StatusCode},
     Router,
 };
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, FixedOffset, Utc};
 use kwnt::{
     broker::PermissionBroker,
     config::Config,
@@ -995,6 +995,200 @@ async fn paid_ticks_food_and_plus_ones_are_the_hosts_and_show_names_off_leaves_c
     assert!(!v.to_string().contains("Ana"), "{v}");
 }
 
+// ---- rsvp-names-switch: the host turns names on or off after people answered ----
+
+/// The names a guest's RSVP view lists (None: names are off).
+fn rsvp_names(v: &Value) -> Option<Vec<String>> {
+    v["people"].as_array().map(|a| a.iter().map(|p| p["name"].as_str().unwrap().to_string()).collect())
+}
+
+/// The names a guest's sign-up view lists in slot `i`: (holding it, waiting for it).
+fn slot_names(v: &Value, i: usize) -> (Vec<String>, Vec<String>) {
+    let names = |k: &str| v["slots"][i][k].as_array().map(|a| a.iter().map(|p| p["name"].as_str().unwrap().to_string()).collect()).unwrap_or_default();
+    (names("people"), names("waiting_people"))
+}
+
+#[tokio::test]
+async fn names_turned_on_later_keep_earlier_rsvps_counted_but_unnamed_until_they_show_them() {
+    let t = setup().await;
+    let now = Utc::now();
+    let (code, host_key) = make(&t, spec(now, "rsvp", json!({ "show_names": false }))).await;
+    let (_, ana) = joined(&t, &code, "Ana").await;
+    let (_, ben) = joined(&t, &code, "Ben").await;
+    let (_, cleo) = joined(&t, &code, "Cleo").await;
+    let (_, dev) = joined(&t, &code, "Dev").await;
+    ok(&t, &code, &ana, "answer", json!({ "answer": "yes" })).await;
+    ok(&t, &code, &ben, "answer", json!({ "answer": "no" })).await;
+    ok(&t, &code, &cleo, "answer", json!({ "answer": "maybe" })).await;
+    let v = view_of(&t, &code, &ben).await;
+    assert_eq!((v["show_names"].as_bool(), rsvp_names(&v), v["names_notice"].as_bool()), (Some(false), None, Some(false)));
+    let h = host_view(&t, &code).await;
+    assert_eq!((h["show_names"].as_bool(), h["names_hidden"].as_u64(), h["names_on_at"].clone()), (Some(false), Some(0), Value::Null));
+
+    // Only the host can switch, and the body says which way
+    assert_eq!(act(&t, &code, &ana, "set_show_names", json!({ "on": true })).await.status, StatusCode::BAD_REQUEST, "a host action from a guest");
+    let r = host_act(&t, &code, "set_show_names", json!({}));
+    assert_eq!(r.await.status, StatusCode::BAD_REQUEST);
+
+    // Names on: the three who answered while names were hidden stay counted but unnamed
+    assert_eq!(host_act(&t, &code, "set_show_names", json!({ "on": true })).await.status, StatusCode::OK);
+    let h = host_view(&t, &code).await;
+    assert_eq!((h["show_names"].as_bool(), h["names_hidden"].as_u64(), h["names_on_at"].is_string()), (Some(true), Some(3), true));
+    assert_eq!(h["people"].as_array().unwrap().iter().filter(|p| p["answer"].is_string()).count(), 3, "the host still sees everyone");
+    let v = view_of(&t, &code, &ben).await;
+    assert_eq!((v["show_names"].as_bool(), rsvp_names(&v), v["names_notice"].as_bool()), (Some(true), Some(vec![]), Some(true)));
+    assert_eq!(v["counts"], json!({ "yes": 1, "maybe": 1, "no": 1, "coming": 1 }), "counts are unchanged");
+    let text = v.to_string();
+    assert!(!text.contains("Ana") && !text.contains("Cleo"), "{text}");
+    // The host remote says the same
+    let r = send(&t.guest, "GET", &format!("/api/pocket/{code}/host/state"), None, &host_req(&host_key)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(r.body.to_string().contains("\"names_hidden\":3"), "{}", r.body);
+
+    // Lin S1: a page painted while names were hidden (no "names": true) keeps even a first answer unnamed
+    ok(&t, &code, &dev, "answer", json!({ "answer": "yes" })).await;
+    let v = view_of(&t, &code, &dev).await;
+    assert_eq!((rsvp_names(&v), v["names_notice"].as_bool()), (Some(vec![]), Some(true)));
+    assert_eq!(host_view(&t, &code).await["names_hidden"], 4);
+    // Answering from a page that shows names on lists them as usual, with no notice
+    ok(&t, &code, &dev, "answer", json!({ "answer": "yes", "names": true })).await;
+    let v = view_of(&t, &code, &dev).await;
+    assert_eq!((rsvp_names(&v), v["names_notice"].as_bool()), (Some(vec!["Dev".to_string()]), Some(false)));
+
+    // "Show my name" opts Ben in; Ana answering again does too
+    ok(&t, &code, &ben, "show_my_name", json!({})).await;
+    ok(&t, &code, &ben, "show_my_name", json!({})).await;
+    let v = view_of(&t, &code, &ben).await;
+    assert_eq!((rsvp_names(&v), v["names_notice"].as_bool()), (Some(vec!["Ben".into(), "Dev".into()]), Some(false)));
+    ok(&t, &code, &ana, "answer", json!({ "answer": "maybe", "names": true })).await;
+    // Cleo changes her answer from a page still showing names off: she stays unnamed
+    ok(&t, &code, &cleo, "answer", json!({ "answer": "maybe", "names": false })).await;
+    let v = view_of(&t, &code, &cleo).await;
+    assert_eq!((rsvp_names(&v), v["names_notice"].as_bool()), (Some(vec!["Ana".into(), "Ben".into(), "Dev".into()]), Some(true)));
+    assert!(!v["people"].to_string().contains("Cleo"), "Cleo hasn't seen the change yet");
+    assert_eq!(host_view(&t, &code).await["names_hidden"], 1);
+
+    // Names off: everyone's name goes at once, and nobody is waiting to be shown
+    assert_eq!(host_act(&t, &code, "set_show_names", json!({ "on": false })).await.status, StatusCode::OK);
+    for k in [&ana, &ben, &cleo, &dev] {
+        let v = view_of(&t, &code, k).await;
+        assert_eq!((v["show_names"].as_bool(), rsvp_names(&v), v["names_notice"].as_bool()), (Some(false), None, Some(false)));
+        assert!(!v.to_string().contains("Ana\""), "{v}");
+    }
+    let h = host_view(&t, &code).await;
+    assert_eq!((h["show_names"].as_bool(), h["names_hidden"].as_u64(), h["names_on_at"].clone()), (Some(false), Some(0), Value::Null));
+    let st = kit_state(&t, &code).await;
+    assert_eq!((st["names"].clone(), st.get("names_on_at"), st.get("unnamed")), (json!(false), None, None), "{st}");
+    let r = act(&t, &code, &cleo, "show_my_name", json!({})).await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+    assert_eq!(r.body["message"], "Names are hidden now, so only the host sees who answered.");
+
+    // On again: everyone answered while names were hidden, so nobody is named until they've seen it
+    assert_eq!(host_act(&t, &code, "set_show_names", json!({ "on": true })).await.status, StatusCode::OK);
+    assert_eq!(host_view(&t, &code).await["names_hidden"], 4);
+    assert_eq!(rsvp_names(&view_of(&t, &code, &dev).await), Some(vec![]));
+    // On while already on changes nobody
+    assert_eq!(host_act(&t, &code, "set_show_names", json!({ "on": true })).await.status, StatusCode::OK);
+    ok(&t, &code, &dev, "show_my_name", json!({})).await;
+    assert_eq!(host_act(&t, &code, "set_show_names", json!({ "on": true })).await.status, StatusCode::OK);
+    assert_eq!(rsvp_names(&view_of(&t, &code, &ana).await), Some(vec!["Dev".to_string()]));
+
+    // "Show my name" still works once answers close; the switch does too
+    assert_eq!(host_act(&t, &code, "close_now", json!({})).await.status, StatusCode::OK);
+    ok(&t, &code, &cleo, "show_my_name", json!({})).await;
+    assert_eq!(rsvp_names(&view_of(&t, &code, &ana).await), Some(vec!["Cleo".to_string(), "Dev".to_string()]));
+    assert_eq!(host_act(&t, &code, "set_show_names", json!({ "on": false })).await.status, StatusCode::OK);
+    assert_eq!(rsvp_names(&view_of(&t, &code, &ana).await), None);
+}
+
+#[tokio::test]
+async fn a_sign_up_switched_to_names_lists_only_people_who_saw_it() {
+    let t = setup().await;
+    let now = Utc::now();
+    let (code, _) = make(&t, spec(now, "signup", json!({ "show_names": false, "fields": ["slot_note"] }))).await;
+    let (_, ana) = joined(&t, &code, "Ana").await;
+    let (_, ben) = joined(&t, &code, "Ben").await;
+    let (_, cleo) = joined(&t, &code, "Cleo").await;
+    let (_, dev) = joined(&t, &code, "Dev").await;
+    ok(&t, &code, &ana, "take", json!({ "slot": 0 })).await;
+    ok(&t, &code, &ben, "take", json!({ "slot": 0 })).await; // full: Ben waits
+    ok(&t, &code, &cleo, "take", json!({ "slot": 1, "note": "Lemonade" })).await;
+    assert_eq!(host_act(&t, &code, "set_show_names", json!({ "on": true })).await.status, StatusCode::OK);
+    assert_eq!(host_view(&t, &code).await["names_hidden"], 3);
+    ok(&t, &code, &dev, "take", json!({ "slot": 1, "names": true })).await;
+
+    let v = view_of(&t, &code, &cleo).await;
+    assert_eq!(v["names_notice"], true);
+    assert_eq!(slot_names(&v, 0), (vec![], vec![]));
+    assert_eq!(slot_names(&v, 1), (vec!["Dev".to_string()], vec![]));
+    let counts: Vec<(u64, u64)> = (0..2).map(|i| (v["slots"][i]["filled"].as_u64().unwrap(), v["slots"][i]["waiting"].as_u64().unwrap())).collect();
+    assert_eq!(counts, [(1, 1), (2, 0)], "counts are unchanged");
+    assert!(!v["slots"].to_string().contains("Lemonade"), "an unnamed person's note isn't listed either");
+    assert_eq!(view_of(&t, &code, &dev).await["names_notice"], false);
+
+    // Ana lets go: Ben moves up and stays unnamed; Ana has nothing listed, so no notice
+    ok(&t, &code, &ana, "let_go", json!({})).await;
+    assert_eq!(view_of(&t, &code, &ana).await["names_notice"], false);
+    let v = view_of(&t, &code, &dev).await;
+    assert_eq!((v["slots"][0]["filled"].as_u64(), slot_names(&v, 0)), (Some(1), (vec![], vec![])));
+    assert_eq!(view_of(&t, &code, &ben).await["names_notice"], true);
+    assert_eq!(host_view(&t, &code).await["names_hidden"], 2);
+
+    // Cleo shows her name; Ben sending his slot again from a page showing names is answering again
+    ok(&t, &code, &cleo, "show_my_name", json!({})).await;
+    ok(&t, &code, &ben, "take", json!({ "slot": 0, "note": "Pie" })).await;
+    assert_eq!(view_of(&t, &code, &ben).await["names_notice"], true, "a page without names on doesn't opt in");
+    ok(&t, &code, &ben, "take", json!({ "slot": 0, "note": "Pie", "names": true })).await;
+    let v = view_of(&t, &code, &ana).await;
+    assert_eq!(slot_names(&v, 0), (vec!["Ben".to_string()], vec![]));
+    assert_eq!(slot_names(&v, 1), (vec!["Cleo".to_string(), "Dev".to_string()], vec![]));
+    assert_eq!(host_view(&t, &code).await["names_hidden"], 0);
+
+    // Off hides every slot's names at once
+    assert_eq!(host_act(&t, &code, "set_show_names", json!({ "on": false })).await.status, StatusCode::OK);
+    let v = view_of(&t, &code, &ana).await;
+    assert_eq!((v["slots"][0]["people"].clone(), v["slots"][1]["people"].clone(), v["slots"][1]["waiting_people"].clone()), (Value::Null, Value::Null, Value::Null));
+}
+
+#[tokio::test]
+async fn a_vote_refuses_the_names_switch() {
+    let t = setup().await;
+    let now = Utc::now();
+    let (code, _) = make(&t, spec(now, "vote", json!({}))).await;
+    let (_, a) = joined(&t, &code, "Ana").await;
+    ok(&t, &code, &a, "vote", json!({ "ranking": [0] })).await;
+    let r = host_act(&t, &code, "set_show_names", json!({ "on": true })).await;
+    assert_eq!((r.status, r.body["message"].as_str()), (StatusCode::BAD_REQUEST, Some("A vote never shows who picked what.")));
+    let r = act(&t, &code, &a, "show_my_name", json!({})).await;
+    assert_eq!((r.status, r.body["message"].as_str()), (StatusCode::BAD_REQUEST, Some("A vote never shows who picked what.")));
+    let st = kit_state(&t, &code).await;
+    assert!(st.get("names").is_none() && st.get("unnamed").is_none(), "{st}");
+    let (h, v) = (host_view(&t, &code).await, view_of(&t, &code, &a).await);
+    assert!(h.get("names_hidden").is_none() && v.get("names_notice").is_none(), "{h} {v}");
+}
+
+#[tokio::test]
+async fn a_pocket_from_an_older_build_shows_names_as_its_spec_says() {
+    let t = setup().await;
+    let now = Utc::now();
+    for (show, listed) in [(json!(false), None), (json!(true), Some(vec!["Ana".to_string(), "Ben".to_string()]))] {
+        let (code, _) = make(&t, spec(now, "rsvp", json!({ "show_names": show }))).await;
+        let (ana_id, ana) = joined(&t, &code, "Ana").await;
+        let (_, ben) = joined(&t, &code, "Ben").await;
+        ok(&t, &code, &ana, "answer", json!({ "answer": "yes" })).await;
+        ok(&t, &code, &ben, "answer", json!({ "answer": "no" })).await;
+        // Stored exactly as before the switch existed, and read back from that shape
+        let st = kit_state(&t, &code).await;
+        assert!(["names", "names_on_at", "unnamed"].iter().all(|k| st.get(k).is_none()), "{st}");
+        save_kit_state(&t, &code, &st, &ana_id).await;
+        let v = view_of(&t, &code, &ben).await;
+        assert_eq!((v["show_names"].clone(), rsvp_names(&v)), (show.clone(), listed.clone()));
+        assert_ne!(v["names_notice"], true);
+        ok(&t, &code, &ben, "answer", json!({ "answer": "yes" })).await;
+        assert_eq!(rsvp_names(&view_of(&t, &code, &ana).await), listed);
+    }
+}
+
 // ---- Sign-up ----
 
 #[tokio::test]
@@ -1041,6 +1235,117 @@ async fn a_full_slot_keeps_a_waiting_list_and_the_first_moves_in_at_once() {
     assert_eq!(act(&t, &code, &b, "take", json!({ "slot": 0, "note": "x" })).await.status, StatusCode::BAD_REQUEST, "no notes on this sign-up");
 }
 
+/// signup-waiting-note (Mira's office-party pass, fix #4): Leo types "cookies" while joining the
+/// full Desserts line; when Hal lets go, Leo moves up with his note, so the food plan is right.
+#[tokio::test]
+async fn a_waiting_guests_note_moves_up_with_them() {
+    let t = setup().await;
+    let now = Utc::now();
+    let (code, _) = make(&t, spec(now, "signup", json!({ "fields": ["slot_note"] }))).await;
+    let (_, hal) = joined(&t, &code, "Hal").await;
+    let (leo_id, leo) = joined(&t, &code, "Leo").await;
+    let (_, nina) = joined(&t, &code, "Nina").await;
+    ok(&t, &code, &hal, "take", json!({ "slot": 0, "note": "Brownies" })).await;
+    ok(&t, &code, &leo, "take", json!({ "slot": 0, "note": "cookies" })).await;
+    assert_eq!(view_of(&t, &code, &leo).await["me"]["waiting"], json!({ "slot": 0, "position": 1 }));
+    // Kept, but shown to nobody while he waits
+    assert_eq!(kit_state(&t, &code).await["slots"][0]["notes"][&leo_id], "cookies");
+    let h = host_view(&t, &code).await;
+    assert_eq!(h["slots"][0]["waiting_people"][0]["id"], json!(leo_id));
+    assert!(h["slots"][0]["waiting_people"][0].get("note").is_none(), "{h}");
+    assert!(!h.to_string().contains("cookies"), "{h}");
+    assert!(!view_of(&t, &code, &nina).await.to_string().contains("cookies"));
+    // Hal lets go: Leo moves in with his note
+    ok(&t, &code, &hal, "let_go", json!({})).await;
+    let h = host_view(&t, &code).await;
+    assert_eq!((h["slots"][0]["people"][0]["id"].clone(), h["slots"][0]["people"][0]["note"].clone()), (json!(leo_id), json!("cookies")), "{h}");
+    assert_eq!(view_of(&t, &code, &nina).await["slots"][0]["people"][0]["note"], "cookies");
+    let me = view_of(&t, &code, &leo).await["me"].clone();
+    assert_eq!((me["slot"].as_u64(), me["note"].as_str(), me["moved_up"]["slot"].as_u64()), (Some(0), Some("cookies"), Some(0)), "{me}");
+    let st = kit_state(&t, &code).await;
+    assert!(st["slots"][0].get("notes").is_none(), "the line's note moved, none left behind: {st}");
+    // The moved-up nudge and event still fill, the event without who or the note
+    let d = &h["drafts"][0];
+    assert_eq!((d["to"].as_str(), d["kind"].as_str()), (Some("Leo"), Some("moved_up")));
+    assert!(d["text"].as_str().unwrap().contains("Desserts"), "{d}");
+    let events = t.state.db.pocket_events(&code).await.unwrap();
+    let moved: Vec<_> = events.iter().filter(|(_, k, _)| k == "moved_up").collect();
+    assert_eq!(moved.len(), 1, "{events:?}");
+    assert!(moved.iter().all(|(p, _, payload)| p.is_none() && !payload.contains("pl_") && !payload.contains("cookies")), "{events:?}");
+}
+
+#[tokio::test]
+async fn a_note_in_line_can_change_or_go_and_goes_with_the_person() {
+    let t = setup().await;
+    let now = Utc::now();
+    let (code, _) = make(&t, spec(now, "signup", json!({ "fields": ["slot_note"] }))).await;
+    let (_, hal) = joined(&t, &code, "Hal").await;
+    let (leo_id, leo) = joined(&t, &code, "Leo").await;
+    let (max_id, max) = joined(&t, &code, "Max").await;
+    let (ivy_id, ivy) = joined(&t, &code, "Ivy").await;
+    let (zoe_id, zoe) = joined(&t, &code, "Zoe").await;
+    let notes = |st: &Value| st["slots"][0].get("notes").cloned().unwrap_or(json!({}));
+    ok(&t, &code, &hal, "take", json!({ "slot": 0, "note": "Brownies" })).await;
+    ok(&t, &code, &leo, "take", json!({ "slot": 0, "note": "cookies" })).await;
+    // A new note replaces it, the same slot with no note clears it
+    ok(&t, &code, &leo, "take", json!({ "slot": 0, "note": "carrot cake" })).await;
+    assert_eq!(notes(&kit_state(&t, &code).await), json!({ leo_id.clone(): "carrot cake" }));
+    ok(&t, &code, &leo, "take", json!({ "slot": 0 })).await;
+    let st = kit_state(&t, &code).await;
+    assert_eq!((st["slots"][0]["waiting"].clone(), st["slots"][0].get("notes")), (json!([leo_id]), None), "still in line, no note: {st}");
+    // Leaving the line takes the note with it
+    ok(&t, &code, &leo, "take", json!({ "slot": 0, "note": "carrot cake" })).await;
+    ok(&t, &code, &leo, "let_go", json!({})).await;
+    let st = kit_state(&t, &code).await;
+    assert_eq!((st["slots"][0]["waiting"].clone(), notes(&st)), (json!([]), json!({})), "{st}");
+    // So does moving from the line to a free slot (that slot gets the note sent with it)
+    ok(&t, &code, &leo, "take", json!({ "slot": 0, "note": "carrot cake" })).await;
+    ok(&t, &code, &leo, "take", json!({ "slot": 1, "note": "Lemonade" })).await;
+    let st = kit_state(&t, &code).await;
+    assert_eq!((st["slots"][0]["waiting"].clone(), notes(&st)), (json!([]), json!({})), "{st}");
+    assert_eq!(st["slots"][1]["taken"][0]["note"], "Lemonade");
+    // A player removed while answers are open: their note goes with them
+    ok(&t, &code, &max, "take", json!({ "slot": 0, "note": "apple pie" })).await;
+    ok(&t, &code, &ivy, "take", json!({ "slot": 0, "note": "caramel flan" })).await;
+    ok(&t, &code, &zoe, "take", json!({ "slot": 0, "note": "lemon tart" })).await;
+    assert_eq!(send(&t.main, "POST", &format!("/api/pockets/{code}/remove"), Some(json!({ "player_id": max_id })), &person()).await.status, StatusCode::OK);
+    assert_eq!(notes(&kit_state(&t, &code).await), json!({ ivy_id.clone(): "caramel flan", zoe_id.clone(): "lemon tart" }));
+    // And after the close
+    assert_eq!(host_act(&t, &code, "close_now", json!({})).await.status, StatusCode::OK);
+    assert_eq!(send(&t.main, "POST", &format!("/api/pockets/{code}/remove"), Some(json!({ "player_id": ivy_id })), &person()).await.status, StatusCode::OK);
+    let st = kit_state(&t, &code).await;
+    assert_eq!((st["slots"][0]["waiting"].clone(), notes(&st)), (json!([zoe_id]), json!({ zoe_id.clone(): "lemon tart" })), "{st}");
+    // Deleting the answers forgets the line's notes too
+    let r = host_act(&t, &code, "delete_answers", json!({})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(kit_state(&t, &code).await["slots"].as_array().unwrap().iter().all(|s| s.get("notes").is_none()));
+    let all = t.state.db.pocket_get(&code).await.unwrap().unwrap().kit_state;
+    for w in ["cookies", "carrot cake", "apple pie", "caramel flan", "lemon tart"] {
+        assert!(!all.contains(w), "{w:?} is still kept: {all}");
+    }
+}
+
+/// A waiting list stored by an older build (plain ids, no `notes`) reads unchanged and moves up
+/// with no note; a line with no notes stores exactly what an older build stored.
+#[tokio::test]
+async fn a_waiting_list_from_an_older_build_still_moves_up() {
+    let t = setup().await;
+    let now = Utc::now();
+    let (code, _) = make(&t, spec(now, "signup", json!({ "fields": ["slot_note"] }))).await;
+    let (_, hal) = joined(&t, &code, "Hal").await;
+    let (leo_id, leo) = joined(&t, &code, "Leo").await;
+    ok(&t, &code, &hal, "take", json!({ "slot": 0 })).await;
+    ok(&t, &code, &leo, "take", json!({ "slot": 0, "note": "cookies" })).await;
+    let mut st = kit_state(&t, &code).await;
+    st["slots"][0].as_object_mut().unwrap().remove("notes");
+    assert_eq!(st["slots"][0], json!({ "taken": st["slots"][0]["taken"].clone(), "waiting": [leo_id.clone()] }), "the older shape");
+    save_kit_state(&t, &code, &st, &leo_id).await;
+    ok(&t, &code, &hal, "let_go", json!({})).await;
+    let st = kit_state(&t, &code).await;
+    assert_eq!((st["slots"][0]["taken"][0]["id"].clone(), st["slots"][0]["taken"][0]["note"].clone()), (json!(leo_id), Value::Null), "{st}");
+    assert_eq!(st["slots"][0].as_object().unwrap().keys().collect::<Vec<_>>(), vec!["taken", "waiting"], "{st}");
+}
+
 // ---- The Chaser ----
 
 #[tokio::test]
@@ -1074,6 +1379,44 @@ async fn one_nudge_per_person_every_48_hours_and_nothing_is_sent() {
     // Nothing went out: no outbox, only counts in the event log
     for (p, kind, payload) in t.state.db.pocket_events(&code).await.unwrap() {
         assert!(p.is_none() && !payload.contains("Ben") && !payload.contains("Hey"), "{kind} {payload}");
+    }
+}
+
+/// signup-waiting-note m3: the not-paid nudge names the price; a template's "({price})" goes
+/// cleanly when there's no price.
+#[tokio::test]
+async fn the_not_paid_nudge_names_the_price() {
+    let t = setup().await;
+    let now = Utc::now();
+    let (code, _) = make(&t, spec(now, "rsvp", json!({ "price": "EUR 15" }))).await;
+    let (_, ana) = joined(&t, &code, "Ana").await;
+    ok(&t, &code, &ana, "answer", json!({ "answer": "yes" })).await;
+    let d = host_view(&t, &code).await["drafts"][0].clone();
+    assert_eq!((d["kind"].as_str(), d["text"].as_str()), (Some("not_paid"), Some("Hi Ana, a quick one: your share for Club dinner (EUR 15) is still open. Pay Oleks whenever suits you before the day. Thanks!")));
+    let (code, _) = make(&t, spec(now, "rsvp", json!({ "templates": { "maybe": "Hi {name}, still a maybe for {title} ({price})? {link}" } }))).await;
+    let (_, ana) = joined(&t, &code, "Ana").await;
+    ok(&t, &code, &ana, "answer", json!({ "answer": "maybe" })).await;
+    assert_eq!(host_view(&t, &code).await["drafts"][0]["text"], "Hi Ana, still a maybe for Club dinner? {link}");
+}
+
+/// signup-waiting-note m4: a second copy within 48 hours is refused with "Sun 1:37 AM" in the
+/// host's own zone (the offset on `event_at`), never RFC 3339 or "UTC".
+#[tokio::test]
+async fn the_48_hour_refusal_says_the_time_in_the_hosts_zone() {
+    let t = setup().await;
+    let now = Utc::now();
+    for hours in [-8, 1] {
+        let zone = FixedOffset::east_opt(hours * 3600).unwrap();
+        let (code, _) = make(&t, spec(now, "rsvp", json!({ "members": ["Cleo"], "event_at": (now + Duration::days(7)).with_timezone(&zone).to_rfc3339() }))).await;
+        assert_eq!(host_act(&t, &code, "copied", json!({ "to": "Cleo" })).await.status, StatusCode::OK);
+        let r = host_act(&t, &code, "copied", json!({ "to": "Cleo" })).await;
+        assert_eq!(r.status, StatusCode::CONFLICT);
+        let d = host_view(&t, &code).await["drafts"].as_array().unwrap().iter().find(|d| d["to"] == "Cleo").unwrap().clone();
+        let next = DateTime::parse_from_rfc3339(d["next_copy_at"].as_str().unwrap()).unwrap();
+        let shown = next.with_timezone(&zone).format("%a %-I:%M %p").to_string();
+        let msg = r.body["message"].as_str().unwrap();
+        assert_eq!(msg, format!("One nudge per person every 48 hours. The next one for Cleo is from {shown}."), "at {hours:+}");
+        assert!(!msg.contains("UTC") && !msg.contains(&next.format("%Y").to_string()) && !msg.contains('+'), "{msg}");
     }
 }
 
@@ -1361,6 +1704,6 @@ async fn delete_answers_now_keeps_slot_counts_and_drops_names_and_waiting_lists(
             _ => {}
         }
     }
-    assert_eq!(ends, vec![("Club dinner has ended".to_string(), "4 players took part.".to_string())]);
+    assert_eq!(ends, vec![("Club dinner has ended".to_string(), "4 people took part.".to_string())]);
     assert_eq!(send(&t.main, "GET", &format!("/api/pockets/{code}"), None, &person()).await.body["pocket"]["players"], 4);
 }
