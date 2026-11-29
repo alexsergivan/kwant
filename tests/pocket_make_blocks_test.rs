@@ -121,12 +121,12 @@ async fn shelf_draft_check_publish_then_a_guest_puts_and_votes() {
         kwnt::pocket::act(&e.state, &code, &guests[g], "put", &json!({"collection": "shelf", "values": {"title": title}})).await.unwrap();
     }
     let s = kwnt::pocket::snapshot(&e.state, &code).await.unwrap().unwrap();
-    let rows = kwnt::pocket::view_json(&s, &guests[0], Utc::now())["collections"]["shelf"]["rows"].clone();
+    let rows = kwnt::pocket::view_json(&s, &guests[0], Utc::now())["view"]["collections"]["shelf"]["rows"].clone();
     let ids: Vec<String> = rows.as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap().to_string()).collect();
     assert_eq!(ids.len(), 2, "{rows}");
     kwnt::pocket::act(&e.state, &code, &guests[0], "vote", &json!({"pick": ids[1]})).await.unwrap();
     let s = kwnt::pocket::snapshot(&e.state, &code).await.unwrap().unwrap();
-    let vote = kwnt::pocket::view_json(&s, &guests[0], Utc::now())["vote"].clone();
+    let vote = kwnt::pocket::view_json(&s, &guests[0], Utc::now())["view"]["vote"].clone();
     assert_eq!(vote["mine"], json!([ids[1]]), "{vote}");
 }
 
