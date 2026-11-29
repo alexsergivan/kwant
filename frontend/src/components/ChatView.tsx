@@ -363,6 +363,12 @@ export interface ChatViewProps {
   onContinueFrom?: (msg: ChatMessage) => Promise<string | void>;
   /** The open thread's kind ('chat' or 'delegation'); absent in the bot's main chat. */
   threadKind?: string | null;
+  /**
+   * failed-handoff-retry: in a hand-off's thread, the failed hand-off's board task; Retry reruns it, so the result goes
+   * back to the chat that asked. Null when this thread has no failed hand-off with a task: its notices then offer no
+   * Retry, since sending the message again here would rerun the helper without ever reaching the lead.
+   */
+  handOffTaskId?: string | null;
   /** A continued chat's quiet first line, linking back to the message it came from. */
   continuedFrom?: { text: string; onOpen: () => void } | null;
   /** Goes up when the composer should take focus (a new continued chat just opened). */
@@ -694,6 +700,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   stripHasApproval = false,
   onContinueFrom,
   threadKind,
+  handOffTaskId = null,
   continuedFrom,
   focusComposerKey,
   onHighlightDone,
@@ -2042,6 +2049,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
     stickRef.current = true;
     if ((await onSendMessage(target.text, target.attachments)) === false) throw new Error('not sent');
   };
+  // failed-handoff-retry: a hand-off's thread retries the hand-off itself (or offers no Retry), never a resend.
+  const handOffThread = threadKind === 'delegation';
+  const retryFor = (id: string) => (handOffThread && !handOffTaskId ? null : retries.get(id));
+  const retryHere = handOffThread && handOffTaskId ? () => awayApi.retryTask(handOffTaskId) : retrySend;
 
   const switchNoteFor = useMemo(
     () => assignSwitchNotes(switchNotes ?? [], messages, (m) => botDisplayName(m.sender_id, knownBots)),
@@ -2152,8 +2163,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
           key={msg.id}
           messageId={msg.id}
           interruption={interruption}
-          retry={retries.get(msg.id)}
-          onRetry={retrySend}
+          retry={retryFor(msg.id)}
+          onRetry={retryHere}
+          handOff={handOffThread}
           flash={flashId === msg.id}
         />
       );
@@ -2165,8 +2177,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
           messageId={msg.id}
           meta={isolation}
           text={msg.text}
-          retry={canRun === false ? null : retries.get(msg.id)}
-          onRetry={retrySend}
+          retry={canRun === false ? null : retryFor(msg.id)}
+          onRetry={retryHere}
           onOpenComputerSettings={onOpenComputerSettings}
           onOpenAccounts={onOpenAccounts}
           onChangeTeamFolder={onChangeTeamFolder}
@@ -2713,7 +2725,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     renderConnectionSuggestion, renderWatchReport, renderBotAction, renderHire, renderRouteChoice, onSendMessage,
     onOpenComputerSettings, onOpenAccounts, onChangeTeamFolder, onEditBot, onOpenConnections, onOpenToolNote,
     onRecheckEngines, onRaiseBudget, onOpenUsage, onSendToOtherBot, onChangeDecision, onReact, onOpenSkills,
-    onContinueFrom, onVmOpenByPerson, onToggleVmPane,
+    onContinueFrom, onVmOpenByPerson, onToggleVmPane, handOffTaskId,
     // ChatView's own
     listed, askOnly, trialCards, openThoughts, retries, flashId, flashKind, repeatStarts, knownBots, chatBudget,
     approveId, doneItems, questionId, answered, activeKwants, arranged, liveShareIds, detailsAsk, switchNoteFor,
