@@ -12,6 +12,10 @@
 //!   ballot. The host sees who voted (to nudge) and, once voting closes, the totals; never
 //!   anyone's order. Nobody sees a count while voting is open (two reads around one vote would
 //!   give that vote away), and at the close the ballots lose their link to a person for good.
+//!   While open, a ballot sits under `sha256(token)`, where the token is made and kept by the
+//!   voter's own phone and never stored here: nothing beside the ballots leads to a person
+//!   (secret-ballot-open-phase). A vote opened by an older version keeps its salted keys until
+//!   it closes.
 //!
 //! Host-only: paid ticks, each person's food needs and plus-ones. Guests get names and
 //! Yes / Maybe / No only when `show_names` is on, their own record, and their own paid tick once
@@ -27,7 +31,7 @@
 
 use super::kits::{spec_date, Kit, KitCtx, KitError, KitRules, Player, Retention, Viewer, DEFAULT_MAX_PLAYERS};
 use super::words;
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc, Weekday};
 use ring::rand::SecureRandom;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -64,6 +68,11 @@ pub const NUDGES: &[&str] = &["maybe", "not_paid", "moved_up", "not_answered"];
 /// Where the card puts the join link it already shows (the kit doesn't know the address).
 pub const LINK: &str = "{link}";
 
+/// secret-ballot-open-phase: a vote from a page that doesn't send a ballot token (an old cached copy).
+pub const UPDATE_THE_PAGE: &str = "Reload this page to vote.";
+/// secret-ballot-open-phase: someone who voted asks to change it from a phone without that ballot's token.
+pub const VOTED_ON_ANOTHER_PHONE: &str = "You already voted on another phone. Your vote is secret, so only that phone can change it.";
+
 const DATE_FIELDS: &[&str] = &["event_at", "closes_at"];
 const RETENTION_DAYS: i64 = 7;
 const SPEC_KEYS: &[&str] = &[
@@ -99,12 +108,18 @@ struct St {
     /// in now" and the card drafts a note.
     moved: BTreeMap<String, Moved>,
     // Vote. Who voted and the ballots are kept apart: `voted` has people and times, `ballots`
-    // has orders under a key that is not a player id (salted hash), in key order, not time order.
-    // While open the salt lets a voter see and change their own ballot; at the close every
-    // ballot gets a random key and the salt is cleared, so no stored value pairs the two.
+    // has orders under a key that is not a player id, in key order, not time order.
+    // secret-ballot-open-phase: the key is `sha256(token)[..12]` (hex), the token made and kept
+    // by the voter's phone, so nothing stored here leads from a person to their ballot; the
+    // phone shows and changes its own. A vote an older version opened still has a salt
+    // (`sha256(salt:player_id)` keys) until it closes. At the close every ballot gets a random
+    // key and any salt is cleared.
     ballot_salt: String,
     voted: BTreeMap<String, DateTime<Utc>>,
     ballots: BTreeMap<String, Vec<usize>>,
+    /// How many times the host chose "vote again": a phone keeps its copy of its ballot per
+    /// round, so it doesn't show an order from an earlier round.
+    revotes: u32,
     /// Options still in after a tie's "vote again" (empty: all).
     only: Vec<usize>,
     tally: Option<Tally>,
@@ -208,6 +223,17 @@ fn random_hex(n: usize) -> String {
     let mut b = vec![0u8; n];
     let _ = ring::rand::SystemRandom::new().fill(&mut b);
     b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// secret-ballot-open-phase: a phone's ballot token is 32 lowercase hex characters (16 random bytes).
+fn ballot_token(v: &Value) -> Option<&str> {
+    v.as_str().filter(|t| t.len() == 32 && t.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')))
+}
+
+/// Where a token's ballot is stored: `sha256(token)`, 12 bytes in hex (the length of every
+/// other ballot key).
+fn token_key(token: &str) -> String {
+    ring::digest::digest(&ring::digest::SHA256, token.as_bytes()).as_ref()[..12].iter().map(|x| format!("{x:02x}")).collect()
 }
 
 fn not_now(m: impl Into<String>) -> KitError {
@@ -356,6 +382,11 @@ impl St {
         self.phase == OPEN && self.closes(spec).is_none_or(|c| now < c)
     }
 
+    /// A vote an older version opened: ballots under `sha256(salt:player_id)` until it closes.
+    fn salted(&self) -> bool {
+        !self.ballot_salt.is_empty()
+    }
+
     fn ballot_key(&self, player_id: &str) -> String {
         let d = ring::digest::digest(&ring::digest::SHA256, format!("{}:{player_id}", self.ballot_salt).as_bytes());
         d.as_ref()[..12].iter().map(|x| format!("{x:02x}")).collect()
@@ -389,6 +420,13 @@ impl St {
         if self.ballot_salt.is_empty() {
             return false;
         }
+        self.rekey();
+        self.ballot_salt.clear();
+        true
+    }
+
+    /// Every ballot gets a new random key; the orders stay.
+    fn rekey(&mut self) {
         let orders: Vec<Vec<usize>> = std::mem::take(&mut self.ballots).into_values().collect();
         for (i, order) in orders.into_iter().enumerate() {
             // 12 random bytes don't collide; if the system's randomness failed (all zeros),
@@ -399,8 +437,6 @@ impl St {
             }
             self.ballots.insert(k, order);
         }
-        self.ballot_salt.clear();
-        true
     }
 
     /// A vote closed before secret-ballot-unlinkable still has its salt beside the ballots:
@@ -451,9 +487,17 @@ impl St {
             self.done = !tie;
             ctx.event(None, if tie { "tie" } else { "closed" }, json!({ "ballots_counted": self.ballots.len() }));
             self.tally = Some(tally);
-            // A tie too: "vote again" starts over with no ballots and a new salt, and "pick"
-            // reads the tally
-            ctx.forgot |= self.unlink_ballots();
+            // A tie too: "vote again" starts over with no ballots, and "pick" reads the tally.
+            // secret-ballot-open-phase: token keys get random ones as well, so a phone's token
+            // no longer finds its ballot. Whenever there were ballots the old row versions go
+            // (`forgot`): each saved version while open had `voted` and `ballots` change
+            // together, so the database history pairs a person with a key until then.
+            let cast = !self.ballots.is_empty() || !self.voted.is_empty();
+            if !self.salted() {
+                self.rekey();
+            }
+            let unlinked = self.unlink_ballots();
+            ctx.forgot |= unlinked || cast;
         } else {
             self.phase = CLOSED.into();
             ctx.event(None, "closed", json!({ "answers": self.answered_count(ctx) }));
@@ -720,6 +764,7 @@ impl Gather {
                     "kind": ballot_kind(spec),
                     "options": options(spec).iter().enumerate().map(|(i, n)| json!({ "option": i, "name": n })).collect::<Vec<_>>(),
                     "in_play": s.in_play(spec),
+                    "revotes": s.revotes,
                 });
                 v["voted"] = json!(s.ballots_counted());
             }
@@ -807,8 +852,9 @@ impl Gather {
                 });
             }
             _ => {
-                // Their own order while open (to change it); after the close there's no link left
-                let mine = (s.phase == OPEN && s.voted.contains_key(me)).then(|| s.ballots.get(&s.ballot_key(me)).cloned()).flatten();
+                // An older version's open vote: their own order (to change it). A token vote's
+                // order is only on the phone that cast it; after the close there's no link left
+                let mine = (s.phase == OPEN && s.salted() && s.voted.contains_key(me)).then(|| s.ballots.get(&s.ballot_key(me)).cloned()).flatten();
                 // m10: the page can say it before they rank; the vote action refuses it either way
                 let can_vote = may_vote(spec, ctx.player(me).map_or("", |p| p.name.as_str()));
                 v["me"] = json!({ "voted": s.voted.contains_key(me), "ballot": mine, "can_vote": can_vote });
@@ -1002,6 +1048,91 @@ fn check_bool(spec: &Value, f: &str) -> Result<(), String> {
     }
 }
 
+/// The one weekday a `when` line names (Fri, Friday, fri.), or `None` when it names none or more
+/// than one ("Fri night to Sat"). Whole words only: "Saturnalia" names none.
+pub(crate) fn weekday_in(line: &str) -> Option<Weekday> {
+    const DAYS: [(Weekday, &str, &[&str]); 7] = [
+        (Weekday::Mon, "monday", &["mon"]),
+        (Weekday::Tue, "tuesday", &["tue", "tues"]),
+        (Weekday::Wed, "wednesday", &["wed"]),
+        (Weekday::Thu, "thursday", &["thu", "thur", "thurs"]),
+        (Weekday::Fri, "friday", &["fri"]),
+        (Weekday::Sat, "saturday", &["sat"]),
+        (Weekday::Sun, "sunday", &["sun"]),
+    ];
+    let mut found: Option<Weekday> = None;
+    for w in line.split(|c: char| !c.is_alphabetic()).filter(|w| !w.is_empty()) {
+        let w = w.to_lowercase();
+        if let Some((d, _, _)) = DAYS.iter().find(|(_, full, short)| w == *full || short.contains(&w.as_str())) {
+            match found {
+                Some(f) if f != *d => return None,
+                _ => found = Some(*d),
+            }
+        }
+    }
+    found
+}
+
+/// `event_at`'s own calendar day (in its own offset; a YYYY-MM-DD is that date), or `None` when
+/// it isn't a date.
+fn event_day(v: &Value) -> Option<NaiveDate> {
+    let s = v.as_str()?.trim();
+    DateTime::parse_from_rfc3339(s).map(|t| t.date_naive()).ok().or_else(|| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
+}
+
+pub(crate) fn day_name(d: Weekday) -> &'static str {
+    match d {
+        Weekday::Mon => "Monday",
+        Weekday::Tue => "Tuesday",
+        Weekday::Wed => "Wednesday",
+        Weekday::Thu => "Thursday",
+        Weekday::Fri => "Friday",
+        Weekday::Sat => "Saturday",
+        Weekday::Sun => "Sunday",
+    }
+}
+
+/// A `when` line naming one weekday that isn't `event_at`'s own day ("Fri, Dec 12" for a Saturday).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct WrongWeekday {
+    /// The weekday the line names.
+    pub said: Weekday,
+    /// `event_at`'s day.
+    pub day: NaiveDate,
+    /// The nearest day with the weekday the line names (within 3 days either way), so both dates
+    /// can be offered without anyone counting days.
+    pub other: NaiveDate,
+}
+
+impl WrongWeekday {
+    /// The kit's refusal: "when says Friday, but event_at is Saturday, Dec 12, 2026. Do you mean
+    /// Saturday, Dec 12, or Friday, Dec 11?"
+    pub(crate) fn sentence(&self) -> String {
+        let actual = day_name(self.day.weekday());
+        format!(
+            "when says {said}, but event_at is {actual}, {date}. Do you mean {actual}, {short}, or {other}?",
+            said = day_name(self.said),
+            date = self.day.format("%b %-d, %Y"),
+            short = self.day.format("%b %-d"),
+            other = self.other.format("%A, %b %-d"),
+        )
+    }
+}
+
+/// The one rule for `when` against `event_at` (the kit's validate and the gather_create tool both
+/// use it): `Some` when the line names exactly one weekday and it isn't event_at's day. No
+/// weekday, two weekdays, or no event_at: not checked.
+pub(crate) fn wrong_weekday(spec: &Value) -> Option<WrongWeekday> {
+    let said = weekday_in(spec.get("when")?.as_str()?)?;
+    let day = event_day(spec.get("event_at")?)?;
+    if said == day.weekday() {
+        return None;
+    }
+    let d = (said.num_days_from_monday() as i64 - day.weekday().num_days_from_monday() as i64).rem_euclid(7);
+    let other = day + Duration::days(if d > 3 { d - 7 } else { d });
+    Some(WrongWeekday { said, day, other })
+}
+
 fn validate(spec: &Value, now: DateTime<Utc>) -> Result<(), String> {
     let obj: &Map<String, Value> = spec.as_object().ok_or("The spec must be a JSON object.")?;
     if let Some(k) = obj.keys().find(|k| !SPEC_KEYS.contains(&k.as_str())) {
@@ -1039,6 +1170,9 @@ fn validate(spec: &Value, now: DateTime<Utc>) -> Result<(), String> {
     if let Some(e) = date("event_at")? {
         if e < closes {
             return Err("event_at is before closes_at. Answers close on or before the event.".into());
+        }
+        if let Some(w) = wrong_weekday(spec) {
+            return Err(w.sentence());
         }
     }
     for b in ["show_names", "show_live_count", "waiting_list"] {
@@ -1168,7 +1302,7 @@ impl Kit for Gather {
             v: 1,
             phase: OPEN.into(),
             slots: vec![Slot::default(); slot_specs(spec).len()],
-            ballot_salt: random_hex(16),
+            // secret-ballot-open-phase: no salt; a ballot's key comes from its phone's token
             ..St::default()
         };
         serde_json::to_value(&s).unwrap_or(Value::Null)
@@ -1198,7 +1332,9 @@ impl Kit for Gather {
             }
             s.moved.remove(player_id);
         }
-        if s.voted.remove(player_id).is_some() && s.phase == OPEN {
+        // A token ballot stays in the box: without that phone's token nothing here says which
+        // ballot was theirs. An older version's open vote still finds and drops it.
+        if s.voted.remove(player_id).is_some() && s.phase == OPEN && s.salted() {
             let k = s.ballot_key(player_id);
             s.ballots.remove(&k);
         }
@@ -1359,7 +1495,21 @@ impl Kit for Gather {
                 if ballot_kind(spec) == ONE_PICK && ranking.len() != 1 {
                     return Err(bad("This vote takes one pick."));
                 }
-                let k = s.ballot_key(me);
+                let k = if s.salted() {
+                    // An older version's open vote: its salted keys until it closes
+                    s.ballot_key(me)
+                } else {
+                    // secret-ballot-open-phase: the key is the phone's token's hash; the token
+                    // itself is never stored, logged or sent back
+                    let k = body.get("token").and_then(ballot_token).map(token_key).ok_or_else(|| bad(UPDATE_THE_PAGE))?;
+                    match (s.voted.contains_key(me), s.ballots.contains_key(&k)) {
+                        // A 2nd phone (or a cleared one) would add a 2nd ballot
+                        (true, false) => return Err(bad(VOTED_ON_ANOTHER_PHONE)),
+                        // Someone else's ballot: never replaced
+                        (false, true) => return Err(bad(UPDATE_THE_PAGE)),
+                        _ => k,
+                    }
+                };
                 s.ballots.insert(k, ranking);
                 s.voted.insert(me.clone(), now);
                 // No event: an event row next to a ballot change would pair the two
@@ -1439,7 +1589,9 @@ impl Kit for Gather {
                 s.only = tied;
                 s.ballots.clear();
                 s.voted.clear();
-                s.ballot_salt = random_hex(16);
+                // A new round under phone tokens, also for a vote an older version opened
+                s.ballot_salt.clear();
+                s.revotes += 1;
                 s.tally = None;
                 s.phase = OPEN.into();
                 s.closed_at = None;
@@ -1656,6 +1808,22 @@ mod tests {
         assert!(!s.scrub(), "once");
     }
 
+    /// secret-ballot-open-phase: only a phone's 32 lowercase hex characters count as a token,
+    /// and its key is `sha256(token)` in 24 hex characters, never the token itself.
+    #[test]
+    fn a_ballot_token_is_32_lowercase_hex_and_keyed_by_its_hash() {
+        let t = "0123456789abcdef0123456789abcdef";
+        assert_eq!(ballot_token(&json!(t)), Some(t));
+        for bad in [json!(""), json!(t.to_uppercase()), json!(&t[..31]), json!(format!("{t}0")), json!("0123456789abcdeg0123456789abcdef"), json!(7), Value::Null] {
+            assert_eq!(ballot_token(&bad), None, "{bad}");
+        }
+        let k = token_key(t);
+        assert_eq!(k.len(), 24);
+        assert!(k.bytes().all(|c| c.is_ascii_hexdigit()) && !t.contains(&k) && !k.contains(&t[..12]));
+        assert_eq!(k, token_key(t), "the same token finds the same ballot");
+        assert_ne!(k, token_key("0123456789abcdef0123456789abcdee"));
+    }
+
     #[test]
     fn exhausted_ballots_leave_the_majority_count() {
         // A 4, B 3, C 2 (C voters ranked only C): C drops, its ballots are exhausted, A wins 4 of 7
@@ -1809,6 +1977,40 @@ mod tests {
         let signup = json!({ "face": "signup", "title": "Potluck", "closes_at": close, "slots": [{ "name": "Mains", "cap": 3 }, { "name": "mains", "cap": 1 }] });
         assert!(validate(&signup, now).unwrap_err().contains("Two slots"));
         assert!(validate(&json!({ "face": "signup", "title": "P", "closes_at": close, "slots": [{ "name": "Mains", "cap": 0 }] }), now).unwrap_err().contains("cap"));
+    }
+
+    /// when-weekday-checked (office party m6): the kit refuses a `when` naming another weekday
+    /// than event_at's own day, whichever way the pocket is made.
+    #[test]
+    fn when_must_name_event_ats_own_weekday() {
+        let now: DateTime<Utc> = "2026-11-20T09:00:00Z".parse().unwrap();
+        let s = |when: Option<&str>, event_at: Option<&str>| {
+            let mut v = json!({ "face": "rsvp", "title": "Office party", "closes_at": "2026-12-10T18:00:00+01:00" });
+            if let Some(w) = when {
+                v["when"] = json!(w);
+            }
+            if let Some(e) = event_at {
+                v["event_at"] = json!(e);
+            }
+            validate(&v, now)
+        };
+        let sat = "2026-12-12T18:00:00+01:00";
+        assert_eq!(
+            s(Some("Fri, Dec 12, 6 PM"), Some(sat)).unwrap_err(),
+            "when says Friday, but event_at is Saturday, Dec 12, 2026. Do you mean Saturday, Dec 12, or Friday, Dec 11?"
+        );
+        assert_eq!(s(Some("Sat, Dec 12, 6 PM"), Some(sat)), Ok(()));
+        assert_eq!(s(Some("Dec 12, 6 PM"), Some(sat)), Ok(()), "no weekday: not checked");
+        assert_eq!(s(Some("Fri to Sat"), Some(sat)), Ok(()), "two weekdays: not checked");
+        assert_eq!(s(Some("Saturnalia at Monaco"), Some(sat)), Ok(()), "whole words only");
+        // 23:30 in Los Angeles is Saturday there (Sunday in UTC): event_at's own offset decides.
+        assert_eq!(s(Some("Sat late"), Some("2026-12-12T23:30:00-08:00")), Ok(()));
+        assert!(s(Some("Sun"), Some("2026-12-12T23:30:00-08:00")).unwrap_err().starts_with("when says Sunday, but event_at is Saturday"));
+        // A YYYY-MM-DD event_at is that date.
+        assert_eq!(s(Some("Sat"), Some("2026-12-12")), Ok(()));
+        assert!(s(Some("Wed"), Some("2026-12-12")).unwrap_err().ends_with("or Wednesday, Dec 9?"), "the nearest Wednesday is 3 days before");
+        // No event_at: not checked.
+        assert_eq!(s(Some("Fri, Dec 12"), None), Ok(()));
     }
 
     #[test]
