@@ -2296,9 +2296,10 @@ mod tests {
         assert_eq!(gc_ids(&state, &a).await, vec![a1b.clone(), a2b.clone(), a2a.clone()], "A keeps its first before_run and its newest usable run, both halves");
         assert!(!gc_ids(&state, &a).await.contains(&a3a), "a failed after_run is not the one spared");
         assert!(!gc_ids(&state, &a).await.contains(&a1a) && !gc_ids(&state, &a).await.contains(&a3b));
-        // B: its first before_run is spared, then its oldest go until the store fits
+        // B: its first before_run is spared, then its oldest go until the store fits: a1 after_run,
+        // a3 before_run and B's bs[1..=5] free 700 bytes, leaving exactly 1000, so bs[6] stays
         let mut b_left = vec![bs[0].clone()];
-        b_left.extend(bs[7..].iter().cloned());
+        b_left.extend(bs[6..].iter().cloned());
         assert_eq!(gc_ids(&state, &b).await, b_left, "B's oldest unspared checkpoints are pruned, and no more than needed");
 
         // A's owner still sees a run and gets its clean copy, built on run 2's before_run
