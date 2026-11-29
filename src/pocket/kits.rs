@@ -253,6 +253,13 @@ pub trait Kit: Send + Sync + 'static {
     fn taking_part(&self) -> (&'static str, &'static str) {
         ("player", "players")
     }
+    /// party-card-and-results (Mira's office-party pass m1): the ended line's outcome in the
+    /// kit's own words, said instead of "N players took part." (a decided vote: "Winter
+    /// wonderland wins with 6 of 8."; a photo wall: "12 photos on the wall."). Counts and
+    /// option names only, never a guest's name. `None` (the default): the [`Self::taking_part`] count.
+    fn ended_line(&self, _ctx: &KitCtx, _state: &Value) -> Option<String> {
+        None
+    }
     /// pa7: the results the person's chat gets once the pocket has ended, in the `results` shape
     /// of the chat's pocket card (Pixel's pa4/impl.md "PocketBlock"): `{teams: [{name, players,
     /// points, palette, members}] (1-12, best first), margin, missed, near_misses,
@@ -313,6 +320,11 @@ pub trait Kit: Send + Sync + 'static {
         None
     }
 }
+
+/// pa12 "Make your own": the kit for pockets whose screens a bot wrote (spec `made/1`). It needs
+/// `pocket_make` on as well as `pocket_apps` (see `super::Switch`). Not in [`kit`] or [`kit_ids`]
+/// until pa12 L2 adds the kit; the switch already knows the id, so the gate is there first.
+pub const MADE_ID: &str = "made";
 
 /// The kit registered under `id`. `test` exists only in debug builds or with
 /// `KWNT_POCKET_TEST_KIT=1` (QA on a release image).

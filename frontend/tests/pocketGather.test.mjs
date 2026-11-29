@@ -518,6 +518,8 @@ test('closed vote: Share the result copies one line; Delete ballots now says why
   assert.equal(button(v, 'Delete ballots now').getAttribute('title'), m.GATHER_LATER.deleteBallots);
   assert.match(v.host.textContent, /Ballots are deleted on Wed, Dec 9\. The result stays in Done\./);
   assert.equal(v.host.querySelector('[data-mood]').dataset.mood, 'finished');
+  // party-card-and-results, Mira's fix 1: a party theme vote ends on this card too, so no "dinner"
+  assert.equal(v.host.querySelector('[data-action="make-rsvp"]').textContent.trim(), 'Make the RSVP');
 });
 
 test('Done rows: Tally on each, one sticker at most, holo only on the vote', async () => {
@@ -556,4 +558,125 @@ test('kept line and the quiz and santa cards are untouched', async () => {
   assert.equal(m.keptLine({ deletes_on: 'Wed, Dec 9', event_at: null }), 'Kept until Wed, Dec 9 (7 days after it closes), then deleted.');
   ok(structuredClone(m.POCKET_FIXTURES.ready.results.blocks[0]));
   ok(structuredClone(m.SANTA_FIXTURES.collecting.results.blocks[0]));
+});
+
+test('an ended sign-up card with its names deleted keeps the count from filled (render check, #1333)', async () => {
+  const b = raw('signupResult');
+  b.gather.slots = b.gather.slots.map((sl, i) => ({ ...sl, people: [], waiting_people: [], filled: i === 0 ? 2 : 0 }));
+  const gg = m.validPocket(b).gather;
+  assert.deepEqual(gg.slots.map((sl) => [sl.who.length, sl.filled]).slice(0, 2), [[0, 2], [0, 0]]);
+  const v = await card('signupResult', b);
+  const rows = [...v.host.querySelectorAll('[data-result="signup"] tbody tr')].map((r) => r.textContent.replace(/\s+/g, ' ').trim());
+  assert.match(rows[0], /2 people\s*2 of /, 'names gone, count kept');
+  assert.doesNotMatch(rows[0], /nobody|0 of/);
+  assert.match(m.whoBringsWhat(gg), /\(2 of \d+\): 2 people/);
+  bad(withG('signupOpen', { slots: [{ slot: 0, name: 'Mains', cap: 2, people: [], filled: 3 }] }), 'filled over the cap');
+});
+
+// ---------------------------------------------------------------------------------------------------
+// rsvp-names-card-switch: the host's "Show names to guests" switch (copy-check.md 5 and 5b, #1324's set_show_names)
+
+const sw = (v) => v.host.querySelector('[role="switch"]');
+const help = (v) => v.host.querySelector('[data-names-help]')?.textContent.trim();
+
+test('names switch: on RSVP and sign-up while open or closed, never on a vote or once the pocket ended', async () => {
+  for (const name of ['rsvpOpen', 'rsvpNamesOff', 'rsvpNamesHidden', 'signupOpen', 'signupMoved', 'rsvpResult', 'signupResult']) {
+    const v = await card(name);
+    const s = sw(v);
+    assert.ok(s, `${name} has the switch`);
+    assert.equal(s.tagName, 'BUTTON', 'a real button, so Space and Enter flip it');
+    assert.equal(v.host.querySelector(`#${s.getAttribute('aria-labelledby')}`).textContent.trim(), 'Show names to guests');
+    assert.equal(v.host.querySelector(`#${s.getAttribute('aria-describedby')}`).textContent.trim(), help(v));
+    v.done();
+  }
+  for (const name of ['voteOpen', 'voteClosed', 'voteTie']) {
+    const v = await card(name);
+    assert.equal(sw(v), null, `${name}: no switch`);
+    v.done();
+  }
+  for (const name of ['rsvpResult', 'signupResult']) {
+    const b = raw(name);
+    b.state = 'ended';
+    b.ended = { at: '9:00 PM', winner: null, stats: null, deletes_on: null };
+    const v = await card(name, b);
+    assert.ok(v.host.querySelector('[data-gather]'), `${name} ended still renders`);
+    assert.equal(sw(v), null, `${name}: the pocket ended, no switch`);
+    v.done();
+  }
+  g.fetch = respond([]);
+  const v = await card('rsvpOpen');
+  await click(button(v, 'Stop'));
+  await click(v.host.querySelector('[data-action="confirm-stop"]'));
+  assert.equal(sw(v), null, 'Stop here: no switch');
+});
+
+test('names switch: label and helper per face and state, and the names_hidden 1 vs n wording', async () => {
+  const cases = [
+    ['rsvpNamesOff', {}, 'false', 'Guests see the totals, not who answered.'],
+    ['rsvpOpen', {}, 'true', "Guests see who's coming and who isn't."],
+    ['rsvpOpen', { names_hidden: 1 }, 'true', "1 person answered before you turned names on. Guests won't see their name until they choose to."],
+    ['rsvpNamesHidden', {}, 'true', "2 people answered before you turned names on. Guests won't see their names until they choose to."],
+    ['signupOpen', { show_names: false }, 'false', 'Guests see how full each slot is, not who signed up.'],
+    ['signupOpen', {}, 'true', "Guests see who's in each slot."],
+    ['signupOpen', { names_hidden: 1 }, 'true', "1 person signed up before you turned names on. Guests won't see their name until they choose to."],
+    ['signupOpen', { names_hidden: 3 }, 'true', "3 people signed up before you turned names on. Guests won't see their names until they choose to."],
+  ];
+  for (const [name, over, checked, text] of cases) {
+    const v = await card(name, withG(name, over));
+    assert.equal(sw(v).getAttribute('aria-checked'), checked, `${name} ${JSON.stringify(over)}`);
+    assert.equal(help(v), text);
+    v.done();
+  }
+});
+
+test('names switch: sends set_show_names with on, takes the returned view, no confirm', async () => {
+  const calls = [];
+  g.fetch = respond(calls, { host_view: { face: 'rsvp', show_names: true, names_hidden: 4 } });
+  const v = await card('rsvpNamesOff');
+  await click(sw(v));
+  assert.deepEqual(calls[0], ['POST', '/api/pockets/runclub/action', { name: 'set_show_names', body: { on: true } }]);
+  assert.equal(v.host.querySelector('[role="dialog"], [data-confirm]'), null, 'no confirm dialog');
+  assert.equal(sw(v).getAttribute('aria-checked'), 'true');
+  assert.equal(help(v), "4 people answered before you turned names on. Guests won't see their names until they choose to.");
+  g.fetch = respond(calls, { host_view: { face: 'rsvp', show_names: false, names_hidden: 0 } });
+  await click(sw(v));
+  assert.deepEqual(calls[1][2], { name: 'set_show_names', body: { on: false } });
+  assert.equal(sw(v).getAttribute('aria-checked'), 'false');
+  assert.equal(help(v), 'Guests see the totals, not who answered.');
+});
+
+test('names switch: flips at once and is busy while the request runs', async () => {
+  let release;
+  g.fetch = () => new Promise((r) => (release = () => r(new Response('{}', { status: 200 }))));
+  const v = await card('signupOpen');
+  await click(sw(v));
+  assert.equal(sw(v).getAttribute('aria-checked'), 'false', 'optimistic');
+  assert.equal(sw(v).getAttribute('aria-busy'), 'true');
+  assert.equal(help(v), 'Guests see how full each slot is, not who signed up.');
+  release();
+  await settle();
+  assert.equal(sw(v).getAttribute('aria-busy'), null);
+  assert.equal(sw(v).getAttribute('aria-checked'), 'false', 'a reply without a view keeps the flip');
+});
+
+test('names switch: a refusal rolls back and shows the card error line; the switch stays', async () => {
+  const calls = [];
+  g.fetch = respond(calls, { error: 'conflict', message: 'Answers were deleted.' }, 409);
+  const v = await card('rsvpNamesHidden');
+  await click(sw(v));
+  assert.equal(calls[0][2].body.on, false);
+  assert.equal(sw(v).getAttribute('aria-checked'), 'true', 'rolled back');
+  assert.match(help(v), /^2 people answered before/);
+  const err = v.host.querySelector('[data-done="error"]');
+  assert.match(err.textContent, /Couldn't do that: Answers were deleted\. Try again\./);
+  assert.ok(sw(v), 'still there');
+});
+
+test('names_hidden: missing (an older server) parses as 0; junk rejects the block', () => {
+  const b = raw('rsvpOpen');
+  delete b.gather.names_hidden;
+  assert.equal(m.validPocket(b).gather.names_hidden, 0);
+  assert.equal(m.validPocket(withG('rsvpNamesHidden', {})).gather.names_hidden, 2);
+  bad(withG('rsvpOpen', { names_hidden: -1 }), 'negative names_hidden');
+  bad(withG('rsvpOpen', { names_hidden: '2' }), 'names_hidden as text');
 });
