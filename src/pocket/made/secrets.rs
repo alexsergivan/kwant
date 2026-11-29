@@ -311,7 +311,7 @@ fn found(s: &Scanner, text: &str) -> Option<String> {
 }
 
 fn name_leak(place: &str, item: &str) -> String {
-    format!("A name in {place} gives away {item}. Guests can read it there, so name it another way.")
+    format!("A name in {place} gives away {item}, and names can end up on screen. Pick one without that secret, in any form.")
 }
 
 /// The first leak in `v` (at `path`, held under `key`), as the refusal sentence. A key that leaks
@@ -324,7 +324,7 @@ fn walk(s: &Scanner, v: &Value, path: &str, key: &str) -> Option<String> {
             }
             // `against` names a group as "secrets.<group>"; the prefix is the format's
             let t = if key == "against" { t.strip_prefix("secrets.").unwrap_or(t) } else { t };
-            found(s, t).map(|item| format!("{path} gives away {item}. Guests can read it there, so word it another way."))
+            found(s, t).map(|item| format!("{path} gives away {item}, and guests can see it. Leave that secret out, in any form, even inside another word."))
         }
         Value::Array(a) => a.iter().enumerate().find_map(|(i, x)| walk(s, x, &format!("{path}[{i}]"), key)),
         Value::Object(o) => o.iter().find_map(|(k, x)| {
@@ -529,17 +529,17 @@ mod tests {
         let base = spec();
         assert_eq!(spec_leaks(&base), Ok(()));
         let cases: Vec<(Value, &str)> = vec![
-            (json!({ "title": "Call me Ishmael night" }), "title gives away secrets.answers[0]."),
-            (json!({ "words": { "intro": "Hint: ishmael-only" } }), "words.intro gives away secrets.answers[0].accept[0]."),
-            (json!({ "steps": [ { "say": "Round 1" }, { "say": "It's the Pequod!" } ] }), "steps[1].say gives away secrets.word."),
+            (json!({ "title": "Call me Ishmael night" }), "title gives away secrets.answers[0],"),
+            (json!({ "words": { "intro": "Hint: ishmael-only" } }), "words.intro gives away secrets.answers[0].accept[0],"),
+            (json!({ "steps": [ { "say": "Round 1" }, { "say": "It's the Pequod!" } ] }), "steps[1].say gives away secrets.word,"),
             (
                 json!({ "collections": { "pick": { "read": "everyone", "write": "guest_one", "fields": { "c": { "type": "choice", "of": ["Nemo", "Moby"] } } } } }),
-                "collections.pick.fields.c.of[1] gives away secrets.answers[1].",
+                "collections.pick.fields.c.of[1] gives away secrets.answers[1],",
             ),
-            (json!({ "screens": { "phone": { "blocks": [ { "type": "say", "label": "yboM" } ] } } }), "screens.phone.blocks[0].label gives away secrets.answers[1]."),
-            (json!({ "collections": { "moby_votes": { "read": "everyone", "write": "guest_one", "fields": { "n": { "type": "int", "min": 0, "max": 1 } } } } }), "A name in collections gives away secrets.answers[1]."),
-            (json!({ "actions": { "draw": { "apart": [["Pequod", "Ben"]] } } }), "actions.draw.apart[0][0] gives away secrets.word."),
-            (json!({ "secrets": { "pequod_hint": ["Nemo"] } }), "A name in secrets gives away secrets.word."),
+            (json!({ "screens": { "phone": { "blocks": [ { "type": "say", "label": "yboM" } ] } } }), "screens.phone.blocks[0].label gives away secrets.answers[1],"),
+            (json!({ "collections": { "moby_votes": { "read": "everyone", "write": "guest_one", "fields": { "n": { "type": "int", "min": 0, "max": 1 } } } } }), "A name in collections gives away secrets.answers[1],"),
+            (json!({ "actions": { "draw": { "apart": [["Pequod", "Ben"]] } } }), "actions.draw.apart[0][0] gives away secrets.word,"),
+            (json!({ "secrets": { "pequod_hint": ["Nemo"] } }), "A name in secrets gives away secrets.word,"),
         ];
         for (patch, want) in cases {
             let mut s = base.clone();
@@ -553,6 +553,18 @@ mod tests {
             assert!(got.starts_with(want), "want {want:?}, got {got:?}");
             assert!(got.ends_with('.') && !got.contains('\n'));
         }
+        let mut t = base.clone();
+        t["title"] = json!("Call me Ishmael night");
+        assert_eq!(
+            spec_leaks(&t),
+            Err("title gives away secrets.answers[0], and guests can see it. Leave that secret out, in any form, even inside another word.".into())
+        );
+        let mut n = base.clone();
+        n["secrets"]["pequod_hint"] = json!(["Nemo"]);
+        assert_eq!(
+            spec_leaks(&n),
+            Err("A name in secrets gives away secrets.word, and names can end up on screen. Pick one without that secret, in any form.".into())
+        );
     }
 
     #[test]

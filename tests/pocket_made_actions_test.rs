@@ -758,9 +758,9 @@ fn the_spec_checks_actions_secrets_and_steps_in_plain_sentences() {
         (with(&["steps"], json!([{ "reveal": ["nope"] }])), "Step 1: there's no secret group called"),
         (with(&["actions", "reveal", "secrets"], json!(["hidden"])), "actions.reveal: secrets must include \"answers\", the group answer is played against."),
         // L7 (rigel-cases SE2): a public string of the spec that gives a secret away
-        (with(&["title"], json!("Call me Ishmael: a quiz")), "title gives away secrets.answers[0]."),
-        (with(&["words", "intro"], json!("Think of a whale road sorrow")), "words.intro gives away secrets.answers[1]."),
-        (with(&["steps"], json!([{ "say": "Never shown: ghost name" }])), "steps[0].say gives away secrets.hidden[0]."),
+        (with(&["title"], json!("Call me Ishmael: a quiz")), "title gives away secrets.answers[0],"),
+        (with(&["words", "intro"], json!("Think of a whale road sorrow")), "words.intro gives away secrets.answers[1],"),
+        (with(&["steps"], json!([{ "say": "Never shown: ghost name" }])), "steps[0].say gives away secrets.hidden[0],"),
         // L7 (SE3): a secret or spelling with no letter or digit would fold to nothing
         (with(&["secrets", "answers"], json!([{ "text": ANSWER_0, "accept": ["..."] }, ANSWER_1])), "secrets.answers[0].accept[0] needs a letter or a digit."),
         (with(&["secrets", "answers"], json!([ANSWER_0, "\u{200B}"])), "secrets.answers[1] needs a letter or a digit."),
