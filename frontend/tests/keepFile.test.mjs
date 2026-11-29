@@ -117,6 +117,13 @@ test('the tile’s outcomes: Kept with a Space docs link, already there with Rep
   assert.equal(ui.action(f, shop, { state: 'hide' }), '');
   assert.match(ui.action(f, shop, { state: 'keeping' }), /Keeping…/);
   for (const html of [kept, exists, prob]) assert.match(html, /aria-live="polite"/);
+  // Round 2 (Mira's design check): the row never widens the tile, and every control uses the shared focus ring.
+  for (const html of [kept, exists, prob, ui.action(f, shop, { state: 'idle' })]) assert.match(html, /class="mt-1\.5 px-0\.5 w-0 min-w-full" aria-live="polite"/);
+  assert.doesNotMatch(ui.action(f, shop, { state: 'idle' }) + kept + exists + ui.action(f, shop, { state: 'problem', text: 'x', retry: true }), /outline-sky-500/);
+  for (const html of [kept, exists, ui.action(f, shop, { state: 'problem', text: 'x', retry: true })]) assert.match(html, /<button[^>]*class="[^"]*kw-focus/);
+  const idle = ui.action(f, shop, { state: 'idle' });
+  assert.match(idle, /class="flex flex-col items-start gap-1"/);
+  assert.match(idle, /<button[^>]*class="[^"]*kw-focus[^"]*max-w-full"[^>]*>.*?<\/svg><span class="truncate">Keep for ShopHelper<\/span>/);
 });
 
 test('keepFile: fetches the chat file and posts it raw to the space’s docs under its name', async () => {

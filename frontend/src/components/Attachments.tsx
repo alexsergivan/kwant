@@ -176,9 +176,9 @@ export const KeepAction: React.FC<{ file: AttachmentRef; keep: KeepTarget; initi
   };
   if (st.state === 'hide') return null;
   const quiet =
-    'inline-flex items-center justify-center gap-1.5 shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-medium text-zinc-200 border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 max-sm:min-h-11 disabled:opacity-60 motion-reduce:transition-none';
+    'inline-flex items-center justify-center gap-1.5 shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-medium text-zinc-200 border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 kw-focus max-sm:min-h-11 disabled:opacity-60 motion-reduce:transition-none';
   const link =
-    'rounded font-medium text-info underline underline-offset-2 hover:text-sky-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 max-sm:inline-flex max-sm:items-center max-sm:min-h-11';
+    'rounded font-medium text-info underline underline-offset-2 hover:text-sky-200 kw-focus max-sm:inline-flex max-sm:items-center max-sm:min-h-11';
   let body: React.ReactNode;
   if (st.state === 'kept')
     body = (
@@ -215,22 +215,22 @@ export const KeepAction: React.FC<{ file: AttachmentRef; keep: KeepTarget; initi
     );
   else
     body = (
-      <div className="flex items-start gap-2" data-keep-state={st.state}>
-        <button type="button" className={quiet} onClick={() => run()} disabled={st.state === 'keeping'} aria-describedby={`keep-sub-${file.id}`} data-keep-file="">
+      <div className="flex flex-col items-start gap-1" data-keep-state={st.state}>
+        <button type="button" className={`${quiet} max-w-full`} onClick={() => run()} disabled={st.state === 'keeping'} aria-describedby={`keep-sub-${file.id}`} data-keep-file="">
           {st.state === 'keeping' ? (
             <Loader2 size={12} aria-hidden="true" className="animate-spin motion-reduce:animate-none" />
           ) : (
             <BookmarkPlus size={12} aria-hidden="true" />
           )}
-          {st.state === 'keeping' ? 'Keeping…' : keepLabel(keep.bot)}
+          <span className="truncate">{st.state === 'keeping' ? 'Keeping…' : keepLabel(keep.bot)}</span>
         </button>
-        <p id={`keep-sub-${file.id}`} className="min-w-0 flex-1 pt-[5px] text-[10px] leading-[14px] text-zinc-500 max-sm:pt-[9px]">
+        <p id={`keep-sub-${file.id}`} className="min-w-0 text-[10px] leading-[14px] text-zinc-500">
           {keepSubline(keep.bot)}
         </p>
       </div>
     );
   return (
-    <div className="mt-1.5 px-0.5" aria-live="polite">
+    <div className="mt-1.5 px-0.5 w-0 min-w-full" aria-live="polite">
       {body}
     </div>
   );
