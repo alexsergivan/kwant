@@ -8,13 +8,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.9.60] - 2026-11-29
+
+kwant 0.9.60: a chat that says it waits for your answer once, not twice, a hand-off card that says it waits for the usage limit, and a retry time on your own clock, a "for <job> · <lead>" line under a teammate's question in the Inbox, and Done times that match when the result came and notifications that say who got a task a lead handed on by @mention.
+
 ### Fixed
-- The pocket app screen lint now checks label/legend/button text (not the whole page) for banned words, caps how much it repeats back in a refusal, and closes several cheap wording bypasses (#1407)
-- The pocket app screen lint's CSS check no longer lets a pseudo-class, a media query or a CSS comment/escape hide a banned declaration (`position: fixed`, an off-kwant colour, an off-kwant url) from it (#1407)
-- The pocket app screen lint's CSS check now scans an outer rule's own declarations even when it nests another rule inside it, and still checks a `{` left unclosed at end of input (#1407)
-- The pocket app screen lint's CSS check reads declarations in one linear pass instead of re-scanning a nested rule's text once per level it's nested at, so a deeply nested or unbalanced stylesheet no longer costs seconds of CPU per check (#1407)
-- The pocket app screen lint's CSS check now ends a quoted string at a bare newline, the same as a browser, so a declaration after a dropped closing quote is no longer hidden from it (#1407)
-- The pocket app screen lint's CSS check now treats a backslash followed by a CRLF line ending as one escaped newline, the same as a browser, instead of letting it end the string early and hide what follows (#1407)
+- While a bot waits for your answer, the chat says so once: the Needs-you strip carries the question with Go to the question, a Stop ("Stop team" in a team chat) and, in a team chat, where the team is; the separate waiting banner above it is no longer drawn. A thread keeps only its header Stop (#1367)
+- When a hand-off hits a usage limit, its card in the lead's chat says "<bot> waits for the usage limit · back 16:42" with a clock instead of "working on it", and the retry notice gives the time on your clock ("at 16:42", "tomorrow at 09:10") instead of UTC (#1370)
+- A teammate's question in the Inbox now names the job and lead it belongs to ("for Compare three caterers · Planner"), and a result that came after the person answered shows the time it arrived instead of the time the question was asked (#1372)
+- When a team lead hands work on by @mentioning a teammate in its reply, the notification now says who got the task ("Lead handed “Find three caterers” to Researcher") instead of "Lead replied"; a reply whose @mention hands nothing on still says "replied" (#1380)
 
 ## [Mac 0.9.59] - 2026-11-28
 
