@@ -1347,12 +1347,16 @@ mod tests {
         }
 
         async fn call(e: &Env, method: &str, uri: &str, bearer: &str, body: Vec<u8>) -> (StatusCode, Value) {
-            let req = Request::builder()
-                .method(method)
-                .uri(uri)
-                .header("authorization", format!("Bearer {bearer}"))
-                .body(Body::from(body))
-                .unwrap();
+            send(e, Request::builder().method(method).uri(uri), bearer, body).await
+        }
+
+        /// A JSON body (cite): uploads send raw bytes through `call`, without a content-type.
+        async fn call_json(e: &Env, method: &str, uri: &str, bearer: &str, body: Vec<u8>) -> (StatusCode, Value) {
+            send(e, Request::builder().method(method).uri(uri).header("content-type", "application/json"), bearer, body).await
+        }
+
+        async fn send(e: &Env, req: axum::http::request::Builder, bearer: &str, body: Vec<u8>) -> (StatusCode, Value) {
+            let req = req.header("authorization", format!("Bearer {bearer}")).body(Body::from(body)).unwrap();
             let resp = e.app.clone().oneshot(req).await.unwrap();
             let status = resp.status();
             let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
@@ -1560,7 +1564,7 @@ mod tests {
             let c: Value = serde_json::from_str(&cited).unwrap();
             assert_eq!(c["url"], "kwant-doc://spc_default/prices.csv");
             // The same cite through the API answers the same
-            let (s, api) = call(&e, "POST", &format!("{BASE}/cite"), &bot, br#"{"file":"prices.csv","quote":"bun,2.40"}"#.to_vec()).await;
+            let (s, api) = call_json(&e, "POST", &format!("{BASE}/cite"), &bot, br#"{"file":"prices.csv","quote":"bun,2.40"}"#.to_vec()).await;
             assert_eq!((s, &api), (StatusCode::OK, &c));
             // Only the turn's own space: an argument naming another space or a path changes nothing
             let (why, err) = self_tool(&e, &bot, TOOL, json!({"action": "read", "file": "../../secret.md", "space": "spc_other"})).await;
