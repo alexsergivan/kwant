@@ -8,8 +8,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.9.60] - 2026-11-29
+
+kwant 0.9.60: a chat that says it waits for your answer once, not twice, a hand-off card that says it waits for the usage limit, and a retry time on your own clock, a "for <job> · <lead>" line under a teammate's question in the Inbox, and Done times that match when the result came and notifications that say who got a task a lead handed on by @mention.
+
+### Fixed
+- While a bot waits for your answer, the chat says so once: the Needs-you strip carries the question with Go to the question, a Stop ("Stop team" in a team chat) and, in a team chat, where the team is; the separate waiting banner above it is no longer drawn. A thread keeps only its header Stop (#1367)
+- When a hand-off hits a usage limit, its card in the lead's chat says "<bot> waits for the usage limit · back 16:42" with a clock instead of "working on it", and the retry notice gives the time on your clock ("at 16:42", "tomorrow at 09:10") instead of UTC (#1370)
+- A teammate's question in the Inbox now names the job and lead it belongs to ("for Compare three caterers · Planner"), and a result that came after the person answered shows the time it arrived instead of the time the question was asked (#1372)
+- When a team lead hands work on by @mentioning a teammate in its reply, the notification now says who got the task ("Lead handed “Find three caterers” to Researcher") instead of "Lead replied"; a reply whose @mention hands nothing on still says "replied" (#1380)
+
+## [Mac 0.9.59] - 2026-11-28
+
+kwant 0.9.59: teammate cards that say when they still need your answer, a bot status that says how the last turn ended, one lead reply and one notification per teammate result, a signed-in account on a usage limit still counts as signed in and notifications that say what a bot asked or did.
+
 ### Added
-- A fixture and e2e script (`frontend/guest/e2e/frame-policy/`) prove the pa12 custom-app frame policy (opaque origin, sandbox, CSP, Trusted Types, WebRTC removal) holds in real Chromium and WebKit, not just on paper (autonomy/pocket-apps/pa12/frame-policy.md)
+- The bot status (GET /api/bots/status and the bot_status push) says how each bot's last turn ended, completed, failed or cancelled, as last_outcome beside last_finished_at; like that time it is kept in memory and clears on restart (#1353)
+
+### Changed
+- Notifications now say what happened: a bot's question shows the question and its choices, a lead that only handed work on says who got the task instead of "replied", and a teammate that is blocked says so with its reason (#1365)
+
+### Fixed
+- A teammate's card in your chat no longer says it finished while the teammate still waits for your answer: it reads "<name> needs your answer to finish" in amber with a Go to it button, and turns green again once you answer (#1357)
+- In a team job, the lead now posts one reply and sends one notification for each teammate result, instead of repeating the same reply two or three times in the same second; its review check stays a short line with no notification, and a reminder to review comes at most once, after 2 minutes (#1358)
+- When a signed-in account hits a usage limit, kwant no longer acts as if you have no account: the footer keeps the account as signed in, the header doesn't say "no account yet", no Getting started banner appears and bots don't show "Can't run"; the waiting turn still retries when the limit resets (#1360)
 
 ## [Mac 0.9.58] - 2026-11-27
 

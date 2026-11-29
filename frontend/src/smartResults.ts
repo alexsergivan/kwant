@@ -396,6 +396,8 @@ export interface GatherSlot {
   cap: number;
   /** Who's in, with their note ("lentil stew"), in join order. */
   who: Array<{ name: string; avatar: string | null; note: string | null }>;
+  /** How many are in. Can be more than `who` once the names are deleted (an ended card keeps the count). */
+  filled: number;
   /** First names on this slot's FIFO waiting list, first in line first. */
   waiting: string[];
   waiting_count: number;
@@ -457,6 +459,8 @@ export interface GatherInfo {
   host_name: string | null;
   /** Members see names and Yes / Maybe / No (RSVP). A vote shows no count until it closes (secret-ballot-unlinkable). */
   show_names: boolean;
+  /** RSVP / sign-up host view: people who answered before the host turned names on and are still unnamed to guests (#1324). 0 when missing. */
+  names_hidden: number;
   /** Members on the host's list; null without a list. */
   members: number | null;
   /** Listed members who haven't answered or voted. */

@@ -15,7 +15,9 @@
 //!
 //! Host-only: paid ticks, each person's food needs and plus-ones. Guests get names and
 //! Yes / Maybe / No only when `show_names` is on, their own record, and their own paid tick once
-//! it's ticked. The Chaser drafts nudges from templates the bot wrote when the pocket was made
+//! it's ticked. The host can turn names on or off later (RSVP and sign-up): turned on, anyone who
+//! answered while they were hidden stays counted but unnamed until they answer again or tap
+//! "Show my name". The Chaser drafts nudges from templates the bot wrote when the pocket was made
 //! (no model runs afterwards); nothing here ever sends anything: the host copies a draft and
 //! sends it from their own chat, at most once per person every 48 hours.
 //!
@@ -71,106 +73,7 @@ const SPEC_KEYS: &[&str] = &[
 
 // ---- Counting (pure) ----
 
-/// How a count ended.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum Outcome {
-    Winner { option: usize },
-    /// A final tie between these options: the host picks, or everyone votes again for 24 h.
-    Tie { options: Vec<usize> },
-    NoVotes,
-}
-
-/// One round of the count, for "How it was counted".
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Round {
-    /// `(option, votes)` for every option still in, most votes first (then option order).
-    pub counts: Vec<(usize, u32)>,
-    /// Ballots with no option left in this round.
-    pub exhausted: u32,
-    /// Options dropped after this round.
-    pub dropped: Vec<usize>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Tally {
-    pub outcome: Outcome,
-    pub rounds: Vec<Round>,
-}
-
-fn round_counts(ballots: &[Vec<usize>], inn: &BTreeSet<usize>) -> (BTreeMap<usize, u32>, u32) {
-    let mut counts: BTreeMap<usize, u32> = inn.iter().map(|o| (*o, 0)).collect();
-    let mut exhausted = 0;
-    for b in ballots {
-        match b.iter().find(|o| inn.contains(o)) {
-            Some(o) => *counts.entry(*o).or_default() += 1,
-            None => exhausted += 1,
-        }
-    }
-    (counts, exhausted)
-}
-
-fn sorted(counts: &BTreeMap<usize, u32>) -> Vec<(usize, u32)> {
-    let mut v: Vec<(usize, u32)> = counts.iter().map(|(o, c)| (*o, *c)).collect();
-    v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-    v
-}
-
-/// Instant runoff (design "For Juno" #3). Count 1st choices; if no option has more than half
-/// of the ballots still active, drop the lowest and move those ballots to their next ranked
-/// option still in; repeat. Ballots with no ranked option left are exhausted. Ties for last
-/// place: drop the one with fewer 1st choices (round 1); if still tied, drop them all, unless
-/// that would drop every option still in: that's a final tie between them.
-///
-/// Dropping them all can leave one option; it then holds every active ballot and wins the next
-/// round. (The design's "if that leaves ≥ 2 options" covers the two-way final; with one leader
-/// above two tied trailers, the leader wins rather than a tie between the trailers.)
-///
-/// `options` are the options in play; a ranking's other entries are skipped.
-pub fn count_ranked(ballots: &[Vec<usize>], options: &[usize]) -> Tally {
-    let mut inn: BTreeSet<usize> = options.iter().copied().collect();
-    let ballots: Vec<Vec<usize>> = ballots.iter().map(|b| b.iter().copied().filter(|o| inn.contains(o)).collect::<Vec<_>>()).filter(|b| !b.is_empty()).collect();
-    let mut rounds = Vec::new();
-    if ballots.is_empty() || inn.is_empty() {
-        return Tally { outcome: Outcome::NoVotes, rounds };
-    }
-    let (first, _) = round_counts(&ballots, &inn);
-    loop {
-        let (counts, exhausted) = round_counts(&ballots, &inn);
-        let active: u32 = counts.values().sum();
-        if let Some((o, _)) = counts.iter().find(|(_, c)| 2 * **c > active) {
-            rounds.push(Round { counts: sorted(&counts), exhausted, dropped: vec![] });
-            return Tally { outcome: Outcome::Winner { option: *o }, rounds };
-        }
-        let low = counts.values().copied().min().unwrap_or(0);
-        let tied: Vec<usize> = counts.iter().filter(|(_, c)| **c == low).map(|(o, _)| *o).collect();
-        let fewest_first = tied.iter().map(|o| first.get(o).copied().unwrap_or(0)).min().unwrap_or(0);
-        let drop: Vec<usize> = tied.into_iter().filter(|o| first.get(o).copied().unwrap_or(0) == fewest_first).collect();
-        if drop.len() >= inn.len() {
-            rounds.push(Round { counts: sorted(&counts), exhausted, dropped: vec![] });
-            return Tally { outcome: Outcome::Tie { options: inn.into_iter().collect() }, rounds };
-        }
-        for o in &drop {
-            inn.remove(o);
-        }
-        rounds.push(Round { counts: sorted(&counts), exhausted, dropped: drop });
-    }
-}
-
-/// One pick: most votes wins; equal leaders are a final tie (the same rule: their 1st choices
-/// are their votes, so nothing breaks it).
-pub fn count_one_pick(ballots: &[Vec<usize>], options: &[usize]) -> Tally {
-    let inn: BTreeSet<usize> = options.iter().copied().collect();
-    let picks: Vec<Vec<usize>> = ballots.iter().filter_map(|b| b.iter().copied().find(|o| inn.contains(o))).map(|o| vec![o]).collect();
-    if picks.is_empty() || inn.is_empty() {
-        return Tally { outcome: Outcome::NoVotes, rounds: vec![] };
-    }
-    let (counts, exhausted) = round_counts(&picks, &inn);
-    let top = counts.values().copied().max().unwrap_or(0);
-    let leaders: Vec<usize> = counts.iter().filter(|(_, c)| **c == top).map(|(o, _)| *o).collect();
-    let outcome = if leaders.len() == 1 { Outcome::Winner { option: leaders[0] } } else { Outcome::Tie { options: leaders } };
-    Tally { outcome, rounds: vec![Round { counts: sorted(&counts), exhausted, dropped: vec![] }] }
-}
+pub use super::toolkit::{count_one_pick, count_ranked, Outcome, Round, Tally};
 
 // ---- Kit state ----
 
@@ -212,6 +115,19 @@ struct St {
     /// pa10c: the host's "Delete answers now" (or "Delete ballots now"): when, and the counts
     /// kept in place of everyone's answers. The vote's `tally` stays as it is (option counts).
     deleted: Option<Kept>,
+    // rsvp-names-switch (RSVP and sign-up only). Each is left out of the stored state while
+    // unset, so a pocket that never used the switch stores exactly what older builds stored.
+    /// The host's "Show names" switch, over the spec's `show_names` (None: the spec decides).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    names: Option<bool>,
+    /// When the host last turned names on (cleared when they turn them off).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    names_on_at: Option<DateTime<Utc>>,
+    /// Player ids who had answered (or held or queued for a slot) while names were hidden, taken
+    /// when the host turned names on. They stay counted but unnamed until they answer again or
+    /// tap "Show my name" (Ada's privacy rule); everyone else is named as usual.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    unnamed: BTreeSet<String>,
 }
 
 /// What stays after "Delete answers now": counts and the summary line, never a name, a note,
@@ -314,6 +230,11 @@ fn flag(spec: &Value, field: &str) -> bool {
     spec.get(field).and_then(Value::as_bool).unwrap_or(true)
 }
 
+/// Whether guests see names now: the host's switch, else the spec's `show_names`.
+fn names_on(spec: &Value, s: &St) -> bool {
+    s.names.unwrap_or_else(|| flag(spec, "show_names"))
+}
+
 /// The fields the host chose beyond the face's own (plus_ones, food_needs, slot_note).
 fn has_field(spec: &Value, field: &str) -> bool {
     spec.get("fields").and_then(Value::as_array).is_some_and(|a| a.iter().any(|f| f.as_str() == Some(field)))
@@ -345,6 +266,14 @@ fn members(spec: &Value) -> Vec<String> {
         .and_then(Value::as_array)
         .map(|a| a.iter().filter_map(Value::as_str).filter_map(|n| words::clean_name(n).ok()).filter(|(_, k)| seen.insert(k.clone())).map(|(shown, _)| shown).collect())
         .unwrap_or_default()
+}
+
+/// vote-ties-and-members (m10): a vote with a members list takes ballots only from the people on
+/// it (the same name match as "never answered"); without one, anyone with the link votes.
+fn may_vote(spec: &Value, name: &str) -> bool {
+    let listed = members(spec);
+    let k = key(name);
+    listed.is_empty() || listed.iter().any(|m| key(m) == k)
 }
 
 fn template<'a>(spec: &'a Value, kind: &str) -> Option<&'a str> {
@@ -396,6 +325,7 @@ impl St {
         self.ballots.clear();
         self.ballot_salt.clear();
         self.copied.clear();
+        self.unnamed.clear();
     }
 
     /// People who joined (kept after a delete: the players are gone then).
@@ -554,6 +484,41 @@ impl St {
             SIGNUP => self.slot_of(id).is_some() || self.waiting_of(id).is_some(),
             _ => self.voted.contains_key(id),
         }
+    }
+
+    /// Everyone with an answer (RSVP) or a held or queued slot (sign-up) now.
+    fn answered_ids(&self, spec: &Value) -> BTreeSet<String> {
+        match face(spec) {
+            RSVP => self.answers.keys().cloned().collect(),
+            SIGNUP => self.slots.iter().flat_map(|x| x.taken.iter().map(|t| t.id.clone()).chain(x.waiting.iter().cloned())).collect(),
+            _ => BTreeSet::new(),
+        }
+    }
+
+    /// Guests may see this player's name: names are on and they aren't waiting to opt in.
+    fn named(&self, spec: &Value, id: &str) -> bool {
+        names_on(spec, self) && !self.unnamed.contains(id)
+    }
+
+    /// An answer or slot change from this guest (Lin's review S1). Once the host has turned names
+    /// on, it names them only when the page they answered from showed names on (`"names": true` in
+    /// the body). A page painted while names were hidden, or an older guest page that doesn't send
+    /// the key, keeps them unnamed with the notice, so nobody is listed under a page that promised
+    /// they wouldn't be. Before any switch nothing changes.
+    fn answered_from(&mut self, id: &str, body: &Value) {
+        if self.names_on_at.is_some() && body.get("names").and_then(Value::as_bool) != Some(true) {
+            self.unnamed.insert(id.to_string());
+        } else {
+            self.unnamed.remove(id);
+        }
+    }
+
+    /// Answered while names were hidden and not shown yet (the host's `names_hidden`).
+    fn names_hidden(&self, spec: &Value) -> usize {
+        if !names_on(spec, self) {
+            return 0;
+        }
+        self.unnamed.iter().filter(|id| self.has_answered(spec, id)).count()
     }
 
     /// Listed members who haven't answered (or voted) yet, as the host typed them.
@@ -727,7 +692,7 @@ impl Gather {
             "closes_at": s.closes(spec),
             "event_at": spec.get("event_at").and_then(spec_date),
             "fields": fields,
-            "show_names": flag(spec, "show_names"),
+            "show_names": names_on(spec, s),
             "joined": s.joined(ctx),
             "members": members(spec).len(),
         });
@@ -774,7 +739,7 @@ impl Gather {
     fn guest_view(ctx: &KitCtx, s: &St, me: &str) -> Value {
         let spec = ctx.spec;
         let mut v = Self::facts(ctx, s);
-        let names = flag(spec, "show_names");
+        let names = names_on(spec, s);
         match face(spec) {
             RSVP => {
                 let c = Self::rsvp_counts(s);
@@ -784,6 +749,7 @@ impl Gather {
                     json!(ctx
                         .players
                         .iter()
+                        .filter(|p| s.named(spec, &p.id))
                         .filter_map(|p| s.answers.get(&p.id).map(|a| {
                             let mut row = Self::person(p);
                             row["answer"] = json!(a.answer);
@@ -814,6 +780,7 @@ impl Gather {
                         let people: Vec<Value> = slot
                             .taken
                             .iter()
+                            .filter(|t| s.named(spec, &t.id))
                             .filter_map(|t| {
                                 let p = ctx.player(&t.id)?;
                                 let mut row = Self::person(p);
@@ -821,7 +788,7 @@ impl Gather {
                                 Some(row)
                             })
                             .collect();
-                        let waiting: Vec<Value> = slot.waiting.iter().filter_map(|w| ctx.player(w).map(Self::person)).collect();
+                        let waiting: Vec<Value> = slot.waiting.iter().filter(|w| s.named(spec, w)).filter_map(|w| ctx.player(w).map(Self::person)).collect();
                         let (filled, queued) = s.slot_counts(i);
                         json!({
                             "slot": i, "name": name, "cap": cap, "filled": filled, "full": filled >= *cap,
@@ -842,12 +809,19 @@ impl Gather {
             _ => {
                 // Their own order while open (to change it); after the close there's no link left
                 let mine = (s.phase == OPEN && s.voted.contains_key(me)).then(|| s.ballots.get(&s.ballot_key(me)).cloned()).flatten();
-                v["me"] = json!({ "voted": s.voted.contains_key(me), "ballot": mine });
+                // m10: the page can say it before they rank; the vote action refuses it either way
+                let can_vote = may_vote(spec, ctx.player(me).map_or("", |p| p.name.as_str()));
+                v["me"] = json!({ "voted": s.voted.contains_key(me), "ballot": mine, "can_vote": can_vote });
                 // secret-ballot-unlinkable: no count while open, whatever `show_live_count` says
                 // (the 2nd voter would learn the 1st's pick); the totals are `result` at the close
                 v["live"] = Value::Null;
                 v["result"] = tally_json(spec, s);
             }
+        }
+        if face(spec) != VOTE {
+            // Answered while names were hidden: the host has since turned them on, and this
+            // guest's name stays off everyone's list until they answer again or show it.
+            v["names_notice"] = json!(names && s.unnamed.contains(me) && s.has_answered(spec, me));
         }
         v
     }
@@ -952,6 +926,10 @@ impl Gather {
         v["needs_you"] = json!(s.phase == TIE);
         v["summary"] = json!(Self::summary_line(ctx, s));
         v["answers_deleted_at"] = json!(s.deleted.as_ref().and_then(|k| k.at));
+        if face(spec) != VOTE {
+            v["names_on_at"] = json!(s.names_on_at);
+            v["names_hidden"] = json!(s.names_hidden(spec));
+        }
         v
     }
 
@@ -993,7 +971,12 @@ impl Gather {
                         let last = s.tally.as_ref().and_then(|x| x.rounds.last());
                         match last.map(|r| r.counts.as_slice()) {
                             Some([(_, a), (_, b), ..]) if rounds > 1 => format!("{w} wins, {a} to {b} in the last round"),
-                            Some([(_, a), ..]) => format!("{w} wins with {a} of {}", s.ballots.len()),
+                            // After "Delete ballots now" (or the sweep) the ballots are gone but the
+                            // count stays: the round's own total, never "of 0"
+                            Some(c @ [(_, a), ..]) => {
+                                let of = if s.ballots.is_empty() { c.iter().map(|(_, n)| *n as usize).sum() } else { s.ballots.len() };
+                                format!("{w} wins with {a} of {of}")
+                            }
                             _ => format!("{w} wins"),
                         }
                     }
@@ -1171,8 +1154,8 @@ impl Kit for Gather {
             retention: Retention::AfterDate { fields: DATE_FIELDS, days: RETENTION_DAYS },
             needs_pin: true,
             max_players: DEFAULT_MAX_PLAYERS,
-            guest_actions: &["answer", "take", "leave", "let_go", "seen", "vote"],
-            host_actions: &["set_paid", "copied", "pick", "revote_24h", "close_now", "delete_answers"],
+            guest_actions: &["answer", "take", "leave", "let_go", "seen", "vote", "show_my_name"],
+            host_actions: &["set_paid", "copied", "pick", "revote_24h", "close_now", "delete_answers", "set_show_names"],
         }
     }
 
@@ -1203,6 +1186,7 @@ impl Kit for Gather {
         let mut s = load(state);
         s.answers.remove(player_id);
         s.paid.remove(player_id);
+        s.unnamed.remove(player_id);
         let caps = slot_specs(ctx.spec);
         if s.phase == OPEN {
             s.leave(ctx, player_id, &caps);
@@ -1228,7 +1212,8 @@ impl Kit for Gather {
         let f = face(spec);
         let wrong_face = |want: &str| bad(format!("This pocket is a {f}; {name} is for a {want}."));
         if let Viewer::Guest(_) = actor {
-            if name != "seen" && !s.taking_answers(spec, now) {
+            // Neither changes an answer, so both still work once answers close
+            if !["seen", "show_my_name"].contains(&name) && !s.taking_answers(spec, now) {
                 return Err(not_now(match s.phase.as_str() {
                     TIE => "Voting has closed: it's a tie, and the host picks.",
                     _ => "Answers are closed.",
@@ -1283,6 +1268,7 @@ impl Kit for Gather {
                 if !coming {
                     s.paid.remove(me);
                 }
+                s.answered_from(me, body);
             }
             (Viewer::Guest(me), "take") => {
                 if f != SIGNUP {
@@ -1320,6 +1306,7 @@ impl Kit for Gather {
                         s.slots[i].taken.push(Taken { id: me.clone(), note, at: Some(now) });
                     }
                 }
+                s.answered_from(me, body);
             }
             (Viewer::Guest(me), "leave" | "let_go") => {
                 if f != SIGNUP {
@@ -1329,15 +1316,31 @@ impl Kit for Gather {
                 if !s.leave(ctx, me, &caps) {
                     return Err(not_now("You're not in a slot or on a waiting list."));
                 }
+                // Nothing of theirs is listed now; a later take is an answer after the switch
+                s.unnamed.remove(me);
             }
             (Viewer::Guest(me), "seen") => {
                 if let Some(m) = s.moved.get_mut(me) {
                     m.seen = true;
                 }
             }
+            (Viewer::Guest(me), "show_my_name") => {
+                if f == VOTE {
+                    return Err(bad("A vote never shows who picked what."));
+                }
+                if !names_on(spec, &s) {
+                    return Err(not_now("Names are hidden now, so only the host sees who answered."));
+                }
+                s.unnamed.remove(me);
+            }
             (Viewer::Guest(me), "vote") => {
                 if f != VOTE {
                     return Err(wrong_face(VOTE));
+                }
+                // m10: refused before anything is read or stored, so no ballot and no `voted` row
+                if !may_vote(spec, ctx.player(me).map_or("", |p| p.name.as_str())) {
+                    let host = spec_str(spec, "host_name").unwrap_or("the host");
+                    return Err(bad(format!("Only the people {host} listed can vote. Ask {host} to add you.")));
                 }
                 let in_play = s.in_play(spec);
                 let ranking: Vec<usize> = body
@@ -1378,6 +1381,21 @@ impl Kit for Gather {
                 } else {
                     s.paid.remove(id);
                 }
+            }
+            (Viewer::Host, "set_show_names") => {
+                if f == VOTE {
+                    return Err(bad("A vote never shows who picked what."));
+                }
+                let on = body.get("on").and_then(Value::as_bool).ok_or_else(|| bad("on is true or false"))?;
+                if on && !names_on(spec, &s) {
+                    // Whoever answered while names were hidden stays unnamed until they've seen this
+                    s.unnamed = s.answered_ids(spec);
+                    s.names_on_at = Some(now);
+                } else if !on {
+                    s.unnamed.clear();
+                    s.names_on_at = None;
+                }
+                s.names = Some(on);
             }
             (Viewer::Host, "copied") => {
                 let to = body.get("to").and_then(Value::as_str).ok_or_else(|| bad("to is the name on the draft"))?;
@@ -1499,6 +1517,26 @@ impl Kit for Gather {
 
     fn kept_players(&self, state: &Value) -> Option<usize> {
         load(state).deleted.map(|k| k.joined)
+    }
+
+    /// party-card-and-results (m1): an RSVP or sign-up counts people, not players.
+    fn taking_part(&self) -> (&'static str, &'static str) {
+        ("person", "people")
+    }
+
+    /// party-card-and-results (m1): a closed vote's ended line names the winner, the card's own
+    /// summary ("Winter wonderland wins with 6 of 8."); an RSVP or sign-up keeps the count.
+    fn ended_line(&self, ctx: &KitCtx, state: &Value) -> Option<String> {
+        let s = load(state);
+        if face(ctx.spec) != VOTE || s.phase != CLOSED {
+            return None;
+        }
+        let line = Self::summary_line(ctx, &s);
+        let line = line.trim();
+        if line.is_empty() {
+            return None;
+        }
+        Some(if line.ends_with(['.', '!', '?']) { line.to_string() } else { format!("{line}.") })
     }
 
     fn view(&self, ctx: &KitCtx, state: &Value, viewer: &Viewer) -> Value {
