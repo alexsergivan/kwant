@@ -60,12 +60,14 @@ test('keepDenied keeps a Deny (with or without words) once; Allow once and Alway
   assert.deepEqual(a.approvalsForChat(both, { kind: 'kwant', kwantId: 'k_writer', threadId: null }), []);
 });
 
-test('the chat draws "✕ You said no · “reason”" as plain text on one clipped line, the full words in title', () => {
+test('the chat draws "✕ You said no" then “reason” as plain text on its own clipped line, the full words in title', () => {
   assert.equal(ui.DENIED_IN_APP, '✕ You said no');
   const evil = '<img src=x onerror=alert(1)> and "quotes"';
   const html = ui.chat(chatProps(a.keepDenied([], card(), 'deny', REASON)));
   assert.equal((html.match(/data-answer="denied"/g) ?? []).length, 1);
-  assert.match(html, /Writer wanted to use the browser · <b[^>]*>✕ You said no<\/b> · <span[^>]*class="[^"]*\btruncate\b[^"]*"[^>]*>“Don&#x27;t pay anything yet\./);
+  // Line 1 is the verdict (no "·" left hanging), line 2 her words, clipped on one line.
+  assert.match(html, /Writer wanted to use the browser · <b[^>]*>✕ You said no<\/b><\/p><p[^>]*class="[^"]*\btruncate\b[^"]*"[^>]*data-deny-reason=""[^>]*>“Don&#x27;t pay anything yet\./);
+  assert.doesNotMatch(html, /You said no<\/b> ·/);
   assert.match(html, /title="Don&#x27;t pay anything yet\. The free hold is enough until I check the budget with finance\."/);
   assert.doesNotMatch(html, /You allowed once/);
   assert.doesNotMatch(html.slice(html.indexOf('data-answer="denied"')), /^[^]*?<button[^>]*>[^<]*(Allow|Deny)/, 'nothing to answer');

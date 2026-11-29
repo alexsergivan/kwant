@@ -58,24 +58,23 @@ export const DENIED_IN_APP = '✕ You said no';
 
 /**
  * deny-row-stays: an approval the person said no to in the app, kept like "✓ You allowed once": "Writer
- * wanted to use the browser · ✕ You said no · “Don't pay anything yet…”". The Say-why words are the
+ * wanted to use the browser · ✕ You said no", then “Don't pay anything yet…” on its own line. The Say-why words are the
  * person's own, shown as text on one line with an ellipsis (all of them in `title`); without any, the line
  * ends at "You said no". A plain row: the person's no is not an error.
  */
 export const DeniedInApp: React.FC<{ lead: string; reason?: string | null }> = ({ lead, reason }) => (
   <div className="tg-done flex items-start gap-2 ml-0 sm:ml-[50px] max-w-3xl px-3 py-2 rounded-xl border border-zinc-800 bg-zinc-900/50 text-xs text-zinc-400" data-resolved-via="app" data-answer="denied">
     <ShieldX size={14} className="mt-0.5 shrink-0 text-zinc-400" aria-hidden="true" />
-    <p className="min-w-0 break-words leading-5">
-      {lead} · <b className="font-semibold text-zinc-100">{DENIED_IN_APP}</b>
+    <div className="min-w-0 flex-1 leading-5">
+      <p className="break-words">
+        {lead} · <b className="font-semibold text-zinc-100">{DENIED_IN_APP}</b>
+      </p>
       {reason && (
-        <>
-          {' · '}
-          <span className="inline-block max-w-full truncate align-bottom text-zinc-300" title={reason} data-deny-reason="">
-            “{reason}”
-          </span>
-        </>
+        <p className="truncate text-zinc-300" title={reason} data-deny-reason="">
+          “{reason}”
+        </p>
       )}
-    </p>
+    </div>
   </div>
 );
 
