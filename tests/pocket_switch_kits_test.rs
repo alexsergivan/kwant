@@ -247,7 +247,9 @@ async fn a_pocket_made_before_the_switch_narrowed_stays_readable() {
     assert_eq!(person(&e, "GET", &format!("/api/pockets/{code}"), None).await.0, StatusCode::OK);
 }
 
-/// The guest port listens while any kit is on (its own port 0, never the main port + 1).
+/// The guest port listens while a kit is on and a pocket of a kit that is on exists (its own port
+/// 0, never the main port + 1). pocket-default-on: with no pocket it is closed whatever the switch
+/// says; with only a Santa stored, `quiz` alone keeps it closed.
 #[tokio::test]
 async fn santa_alone_keeps_the_guest_port_listening() {
     use kwnt::{broker::PermissionBroker, config::Config, db::Database, pocket::listener, router::LayaRouter, server::AppState, tools::ToolRunner};
@@ -256,9 +258,31 @@ async fn santa_alone_keeps_the_guest_port_listening() {
     let db = Database::init(&data).await.unwrap();
     let config = Config { data_dir: data.clone(), pocket_port: Some(0), browser_cdp_url: Some("http://127.0.0.1:9".into()), ..Config::default() };
     let state = AppState::new(config.clone(), db, ToolRunner::new(data.join("workspace")), PermissionBroker::new(), LayaRouter::new(config.laya_url.clone()));
-    for (value, on) in [("santa", true), ("bogus", false), ("quiz", true), ("off", false), ("on", true), ("", false)] {
+    for value in ["santa", "quiz", "on"] {
+        state.db.set_setting(kwnt::pocket::SETTING, value).await.unwrap();
+        assert!(listener::reconcile(&state).await, "{value:?}");
+        assert!(state.pocket.listener.addr().is_none(), "{value:?}: no pocket, no open port");
+    }
+    state
+        .db
+        .pocket_insert(kwnt::db::pocket::NewPocket {
+            code: &kwnt::pocket::keys::new_code(),
+            kit: "santa",
+            title: "Office Secret Santa",
+            spec: "{}",
+            kit_state: "{}",
+            owner_kwant_id: None,
+            opens_at: None,
+            closes_at: None,
+            expires_at: None,
+            host_key_hash: "not-a-real-hash",
+            now: chrono::Utc::now(),
+        })
+        .await
+        .unwrap();
+    for (value, on, listens) in [("santa", true, true), ("bogus", false, false), ("quiz", true, false), ("off", false, false), ("on", true, true), ("", false, false)] {
         state.db.set_setting(kwnt::pocket::SETTING, value).await.unwrap();
         assert_eq!(listener::reconcile(&state).await, on, "{value:?}");
-        assert_eq!(state.pocket.listener.addr().is_some(), on, "{value:?}");
+        assert_eq!(state.pocket.listener.addr().is_some(), listens, "{value:?}");
     }
 }

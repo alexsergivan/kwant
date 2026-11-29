@@ -1,5 +1,5 @@
 //! pa3 Quizmaster: the bot's Pocket tools (create, update, dry run, open, close) and the judge
-//! hook's model call. Offered only while the `pocket_apps` setting is `on` (off by default), and
+//! hook's model call. Offered only while the `pocket_apps` setting is `on` (the default since 0.10.0), and
 //! refused when it is off.
 //!
 //! The tools work on a quiz draft (`quiz_drafts`) owned by the bot that wrote it. Each call that
