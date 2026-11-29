@@ -47,7 +47,9 @@ RUN set -eu; mkdir -p /opt/clis/bin; \
 # ffmpeg and ffprobe, so bots can look inside videos (src/server/video.rs): FFmpeg from the pinned
 # release tarball, checked by sha256, LGPL, with only the formats kwant reads (packaging/ffmpeg/build.sh).
 # Runs on the build platform and cross-compiles for the target, so the arm64 image never compiles under
-# QEMU. Debian's own `ffmpeg --no-install-recommends` would add 186 packages, 387 MB (Nov 29 2026).
+# QEMU; a cross build still installs the native gcc, which configure uses as host_cc for its build-time
+# tools ("Host compiler lacks C11 support" without it). Debian's own `ffmpeg --no-install-recommends`
+# would add 186 packages, 387 MB (Nov 29 2026).
 FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS ffmpeg
 ARG TARGETARCH
 ARG BUILDARCH
@@ -57,7 +59,7 @@ RUN set -eu; \
       arm64) triple=aarch64-linux-gnu ;; \
       *) echo "no ffmpeg build for $TARGETARCH (amd64, arm64)" >&2; exit 1 ;; \
     esac; \
-    if [ "$TARGETARCH" = "$BUILDARCH" ]; then cc="gcc libc6-dev"; else cc="gcc-$triple libc6-dev-$TARGETARCH-cross"; fi; \
+    if [ "$TARGETARCH" = "$BUILDARCH" ]; then cc="gcc libc6-dev"; else cc="gcc libc6-dev gcc-$triple libc6-dev-$TARGETARCH-cross"; fi; \
     apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl xz-utils make $cc \
       $(if [ "$TARGETARCH" = amd64 ]; then echo nasm; fi) \
