@@ -91,7 +91,7 @@ async fn wall_zip(State(state): State<AppState>, Path(code): Path<String>, Query
 }
 
 fn off() -> PocketError {
-    PocketError::new(StatusCode::NOT_FOUND, "pocket_apps_off", "Pocket apps are off. Turn them on in Settings › All spaces › Bots.")
+    PocketError::new(StatusCode::NOT_FOUND, "pocket_apps_off", format!("Pocket apps are off. Turn them on in {}.", super::SWITCH_PAGE))
 }
 
 async fn on(state: &AppState) -> PResult<()> {
