@@ -219,7 +219,13 @@ jobs:
           ff() { docker run --rm --network none -v "$PWD/tests/fixtures:/clips:ro" --entrypoint "$1" kwnt-ci:test "${@:2}"; }
           # captured first: grep -q or head closing the pipe early would fail the step under pipefail
           version=$(ff ffprobe -version); echo "${version%%$'\n'*}"
-          license=$(ff ffmpeg -hide_banner -L); grep -q "GNU Lesser General Public License" <<< "$license"
+          # -L prints the LGPL 2.1 notice wrapped ("...the GNU Lesser General Public\nLicense as published..."),
+          # so each grep matches within one line
+          license=$(ff ffmpeg -hide_banner -L)
+          if ! grep -q "terms of the GNU Lesser General Public" <<< "$license" \
+            || ! grep -q "version 2.1 of the License, or (at your option) any later version" <<< "$license"; then
+            echo "::error::the image's ffmpeg -L isn't the LGPL 2.1+ notice"; echo "$license"; exit 1
+          fi
           conf=$(ff ffmpeg -hide_banner -buildconf); grep -q -- "--disable-network" <<< "$conf"
           if grep -q -- "--enable-gpl" <<< "$conf"; then echo "::error::the image's ffmpeg is a GPL build"; exit 1; fi
           docker run --rm --entrypoint cat kwnt-ci:test /usr/share/doc/kwant/LICENSE-ffmpeg.txt > LICENSE-ffmpeg.txt
