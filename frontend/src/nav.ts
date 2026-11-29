@@ -27,6 +27,7 @@ const ROW_PAGES: Record<string, AppSettingsPage> = {
   'flight-school': 'bots',
   auditor: 'bots',
   'automation-discovery': 'bots',
+  'pocket-apps': 'bots',
   'spend-stop': 'usage',
   'claude-isolation': 'general',
 };
