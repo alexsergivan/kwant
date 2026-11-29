@@ -278,7 +278,7 @@ fn pick_list(tool: &str, rows: &[QuizDraftRow], n: usize, now: i64) -> String {
 
 pub async fn call(state: &AppState, scope: &SelfScope, name: &str, args: &Value) -> ToolResult {
     if !enabled(state).await {
-        return fail("Pocket apps are off on this kwant.");
+        return fail("Pocket apps are off on this kwant. The person can turn them on in Settings › All spaces › Bots.");
     }
     let space = match state.db.space_of_kwant(&scope.kwant_id).await {
         Ok(Some(s)) => s.as_str().to_string(),

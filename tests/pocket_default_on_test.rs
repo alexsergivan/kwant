@@ -44,6 +44,9 @@ async fn offered(e: &Env, turn_id: &str) -> Vec<String> {
     tool_names(e, &turn(e, &e.bot, turn_id).await).await
 }
 
+/// Mira's copy check (b) B1: the off refusal says where the switch is.
+const ALL_OFF: &str = "Pocket apps are off. Turn them on in Settings › All spaces › Bots.";
+
 /// The red proof: with the old default (a missing setting is off) this is the test that fails.
 #[tokio::test]
 async fn a_kwant_that_never_set_pocket_apps_has_them_on() {
@@ -83,6 +86,9 @@ async fn a_stored_off_or_kit_list_is_kept() {
     assert_eq!(b["pocket_apps"], json!("off"), "{b}");
     let (s, b) = person(&e.app, "POST", "/api/pockets", Some(json!({ "kit": "santa", "spec": {} }))).await;
     assert_eq!((s, b["error"].as_str()), (StatusCode::NOT_FOUND, Some("pocket_apps_off")), "{b}");
+    assert_eq!(b["message"], json!(ALL_OFF), "says where the switch is: {b}");
+    let (s, b) = person(&e.app, "GET", "/api/quiz-drafts/qd_none", None).await;
+    assert_eq!((s, &b["error"], &b["message"]), (StatusCode::NOT_FOUND, &json!("pocket_apps_off"), &json!(ALL_OFF)), "{b}");
     let names = offered(&e, "t-stored-off").await;
     assert!(!names.iter().any(|n| n == "santa_create" || n == "pocket_create"), "{names:?}");
     assert_eq!(stored(&e).await.as_deref(), Some("off"), "still off after reads");
@@ -97,6 +103,13 @@ async fn a_stored_off_or_kit_list_is_kept() {
     assert!(!pocket::enabled_for(&e.state.db, "quiz").await);
     let (_, b) = person(&e.app, "GET", "/api/settings", None).await;
     assert_eq!(b["pocket_apps"], json!("santa"), "{b}");
+    // Copy check B2: a kit the list leaves out keeps the code; quiz drafts name the quiz, the
+    // host route (no kit names on the server) keeps the all-off sentence
+    let (s, b) = person(&e.app, "GET", "/api/quiz-drafts/qd_none", None).await;
+    assert_eq!((s, &b["error"]), (StatusCode::NOT_FOUND, &json!("pocket_apps_off")), "{b}");
+    assert_eq!(b["message"], json!("Quiz is off. Turn on all pocket apps in Settings › All spaces › Bots."), "{b}");
+    let (s, b) = person(&e.app, "POST", "/api/pockets", Some(json!({ "kit": "quiz", "spec": {} }))).await;
+    assert_eq!((s, &b["error"], &b["message"]), (StatusCode::NOT_FOUND, &json!("pocket_apps_off"), &json!(ALL_OFF)), "{b}");
 }
 
 /// No pocket, no port: the default install (switch on) binds nothing. Making a pocket opens the
