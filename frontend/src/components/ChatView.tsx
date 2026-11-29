@@ -94,7 +94,8 @@ import { SetupNeededCard, parseSetupMeta } from './SetupNeededCard';
 import { ConnectionSuggestionMeta, parseConnectionMeta } from '../connectionSuggestions';
 import { routeLineWhy, routeRole, routeWhyText } from '../routeReason';
 import { useInbox } from '../inboxStore';
-import { doneItemsOf, doneOf } from '../replyDone';
+import { doneItemsOf, doneOf, onlyNoteSteps } from '../replyDone';
+import { parseToolCalls } from '../mcp';
 import { APPROVE_TEXT, approveRowId, changePlaceholder, refocusAfterApprove } from '../approvalAsk';
 import { DoneCheckLine } from './DoneMarker';
 import { ApproveRow } from './ApproveRow';
@@ -2370,7 +2371,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const cost = isUser ? null : replyCostWords(msg.meta);
     const asksOk = msg.id === approveId;
     // A reply that asks (the Approve row, or the thumbs as yes/no) is never marked done.
-    const done = isUser ? null : doneOf(msg, doneItems, { asks: asksOk || (msg.id === questionId && !answered.has(msg.id)) });
+    const done = isUser
+      ? null
+      : doneOf(msg, doneItems, {
+          asks: asksOk || (msg.id === questionId && !answered.has(msg.id)),
+          notesOnly: onlyNoteSteps(savedActivity?.steps, savedActivity ? null : msg.tool_calls ? parseToolCalls(msg.tool_calls) : null),
+        });
     // Any auto-routed channel, not only #general: the server attaches `routing` wherever it picked the bot.
     const routed = isUser ? null : parseRoutingMeta(msg.meta);
     // A stream's saved copy, once the live row is gone: its avatar hops (after a routed reply's 200 ms hand-off).

@@ -3,6 +3,7 @@
 // here computes a number; it reads what the server stamped (`meta.chain_done`, the `Done:` line, the Inbox item).
 
 import { type CheckState, claimedNothing, knownChecked, type Checked } from './doneCheck';
+import { noteTool } from './toolLabel';
 
 export interface ReplyDone {
   /** The done text ("Compared both shops' 1 kg price and shipping"), for the marker's tooltip; null when none. */
@@ -51,12 +52,16 @@ export interface DoneMsg {
  * item whose result is this message (not when that item's check is Not checked with nothing claimed). Never on a user message, a temp or streaming one, a blocked reply, or one
  * that asks (`asks`: the Approve row or an open question card is on it).
  */
-export function doneOf(msg: DoneMsg, doneItems: DoneItems | null | undefined, opts: { asks?: boolean; streaming?: boolean; failed?: boolean } = {}): ReplyDone | null {
+export function doneOf(msg: DoneMsg, doneItems: DoneItems | null | undefined, opts: { asks?: boolean; streaming?: boolean; failed?: boolean; notesOnly?: boolean } = {}): ReplyDone | null {
   if (msg.sender_role !== 'kwant' || msg.id.startsWith('temp-') || opts.asks || opts.streaming || opts.failed) return null;
   const meta = metaOf(msg.meta);
   if (meta?.blocked || meta?.interrupted === true || meta?.error) return null;
   const item = doneItems?.get(msg.id);
-  const checked = item ? knownChecked(item.checked) : null;
+  const known = item ? knownChecked(item.checked) : null;
+  // bot-remembers-minors: saving or changing a note isn't a result a check tests, so a Not checked state on a reply
+  // whose only work was note tools draws no "Not checked" (marker or line); the reply reads plain "Done". A run
+  // check (passed, partly, failed) or any other step keeps today's words. The Inbox box reads the item, not this.
+  const checked = opts.notesOnly && known?.state === 'not_checked' && known.items.length === 0 ? null : known;
   const stamp = meta?.chain_done;
   if (stamp && typeof stamp === 'object') {
     const t = (stamp as { text?: unknown }).text;
@@ -66,8 +71,25 @@ export function doneOf(msg: DoneMsg, doneItems: DoneItems | null | undefined, op
   if (line) return { text: line, checked };
   // phone-day-minors: an Inbox item alone, on a reply that claimed nothing and that nothing checked, is no Done claim:
   // no "Not checked" marker and no check line on an ordinary answer.
-  if (item) return checked && claimedNothing(checked, null) ? null : { text: null, checked };
+  if (item) return known && claimedNothing(known, null) ? null : { text: null, checked };
   return null;
+}
+
+/**
+ * bot-remembers-minors: whether a reply's only work was kwant's note tools (memory_add, memory_update, memory_delete,
+ * memory_search). Its saved steps decide when it has them (thinking and notes aside, every tool, approval, human and
+ * question step must be a note tool); otherwise its recorded tool calls. No work at all is false.
+ */
+export function onlyNoteSteps(
+  steps: ReadonlyArray<{ kind: string; tool?: string }> | null | undefined,
+  calls?: ReadonlyArray<{ name?: string; tool?: string; server?: string }> | null,
+): boolean {
+  if (steps && steps.length) {
+    const work = steps.filter((s) => s.kind !== 'thinking' && s.kind !== 'note');
+    return work.length > 0 && work.every((s) => s.kind === 'tool' && !!noteTool(s.tool));
+  }
+  if (calls && calls.length) return calls.every((c) => !!noteTool(c.tool ?? c.name, c.server));
+  return false;
 }
 
 /** The Inbox items whose result is a reply, keyed by that reply's id: finished and to-review only. */
