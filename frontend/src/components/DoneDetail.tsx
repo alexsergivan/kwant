@@ -223,12 +223,12 @@ export const DoneFolded: React.FC<{
                 {' · '}
                 {f.title}
                 {at && (
-                  <>
-                    {' · '}
-                    <time dateTime={f.timestamp} className="tabular-nums whitespace-nowrap text-meta text-zinc-400">
+                  <span className="block sm:inline whitespace-nowrap">
+                    <span className="hidden sm:inline" aria-hidden="true">{' · '}</span>
+                    <time dateTime={f.timestamp} className="tabular-nums text-meta text-zinc-400">
                       {at}
                     </time>
-                  </>
+                  </span>
                 )}
               </span>
               {onOpen && (

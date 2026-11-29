@@ -291,6 +291,25 @@ test('done-rows-fold-handoffs: teamFolded keeps valid entries of team jobs only;
   root.unmount();
 });
 
+test('done-rows-fold-handoffs round 2: on phone the time goes under the line with no hanging dot; m1+m2 is 3 rows, one Not checked', async () => {
+  let r = await mountInbox();
+  await click(r.q('[data-option="tj-spring"]'));
+  const t = r.q('[data-folded-row="dl-1"] time');
+  assert.match(t.parentElement.className, /\bblock\b/);
+  assert.match(t.parentElement.className, /\bsm:inline\b/);
+  const dot = t.previousElementSibling;
+  assert.equal(dot.textContent, ' · ');
+  assert.equal(dot.getAttribute('aria-hidden'), 'true');
+  assert.match(dot.className, /\bhidden sm:inline\b/);
+  r.root.unmount();
+  r = await mountInbox({}, clone(fx.AWAY_M1M2_INBOX));
+  assert.deepEqual(r.qa('[data-row]').map((x) => x.getAttribute('data-row')).sort(), ['r-ben', 'r-cody', 'tj-spring']);
+  await click(r.q('[data-option="tj-spring"]'));
+  assert.equal(r.qa('[data-done-check="not_checked"]').length, 1, 'one Not checked box, on the job');
+  assert.equal(r.qa('[data-folded-row]').length, 2);
+  r.root.unmount();
+});
+
 test('F7: a finished hand-off with no review and no part B fields: summary answer, Ask Cody to redo in chat opens its chat', async () => {
   const data = clone(fx.AWAY_INBOX);
   data.items.push(clone(fx.AWAY_HANDOFF));
