@@ -1154,6 +1154,7 @@ async fn self_tools_are_scoped_to_the_turn_and_kwant() {
             "pocket_close",
             "santa_create",
             "desk_create",
+            "queue_create",
             "gather_create",
             "wall_create",
         ]
