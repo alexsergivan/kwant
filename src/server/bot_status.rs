@@ -535,14 +535,25 @@ pub struct BotInput {
     pub questions: Vec<QuestionRef>,
     pub marks: BotMarks,
     pub held: Vec<HeldItem>,
-    /// The earliest pending usage-limit retry of the bot, and that time as the person's clock
-    /// ("02:09 CET", `profile_turn::clock_text`).
+    /// The earliest pending usage-limit retry of the bot, and its status words on the person's
+    /// clock ("Usage limit · retries at 02:09 CET", [`limit_status_text`]), built in `inputs` so
+    /// `compute` stays pure.
     pub parked: Option<(DateTime<Utc>, String)>,
 }
 
-/// The status words of a bot with nothing else going on while a usage limit holds its turn.
-pub fn waiting_for_limit_text(clock: &str) -> String {
-    format!("Waiting for its limit · retries {clock}")
+/// The status words of a bot with nothing else going on while a usage limit holds its turn:
+/// "Usage limit · retries at 09:00 CET", or with the weekday when the retry falls on another day
+/// in `tz` ("Usage limit · retries Mon 09:00 CET"). A zone that can't be read compares UTC dates,
+/// the same fallback as the clock.
+pub fn limit_status_text(tz: &str, at: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    let clock = super::profile_turn::clock_text_in(tz, at);
+    let local = |t: DateTime<Utc>| crate::routines::local_datetime(tz, t).ok().flatten().unwrap_or_else(|| t.naive_utc());
+    let day = local(at);
+    if day.date() == local(now).date() {
+        format!("Usage limit · retries at {clock}")
+    } else {
+        format!("Usage limit · retries {} {clock}", day.format("%a"))
+    }
 }
 
 fn is_handoff_tool(name: &str) -> bool {
@@ -720,12 +731,12 @@ pub fn compute(b: &BotInput, now: DateTime<Utc>) -> Status {
     out.held = b.held.clone();
     out.last_finished_at = b.marks.last_finished_at;
     out.last_outcome = b.marks.last_outcome;
-    if let Some((at, clock)) = &b.parked {
+    if let Some((at, words)) = &b.parked {
         out.parked_until = Some(*at);
         // Nothing else going on: it is waiting for its limit, not idle after a failed turn
         if out.status == "available" {
             out.reason_code = "waiting_for_limit";
-            out.reason_text = Some(waiting_for_limit_text(clock));
+            out.reason_text = Some(words.clone());
         }
     }
     out
@@ -850,7 +861,7 @@ pub async fn inputs(state: &AppState, space: &SpaceId, kwant_ids: &[String]) -> 
                 questions: qs,
                 marks: marks.get(k).cloned().unwrap_or_default(),
                 held: held.iter().filter(|h| &h.kwant_id == k).cloned().collect(),
-                parked: parked.get(k).map(|at| (*at, super::profile_turn::clock_text_in(&tz, *at))),
+                parked: parked.get(k).map(|at| (*at, limit_status_text(&tz, *at, Utc::now()))),
             }
         })
         .collect()
@@ -1289,10 +1300,10 @@ mod tests {
         let mut b = bot(Vec::new());
         b.marks.last_finished_at = Some(at(0));
         b.marks.last_outcome = Some("failed");
-        b.parked = Some((at(30), "02:09 CET".into()));
+        b.parked = Some((at(30), "Usage limit · retries at 02:09 CET".into()));
         let s = compute(&b, at(1));
         assert_eq!((s.status, s.reason_code), ("available", "waiting_for_limit"));
-        assert_eq!(s.reason_text.as_deref(), Some("Waiting for its limit · retries 02:09 CET"));
+        assert_eq!(s.reason_text.as_deref(), Some("Usage limit · retries at 02:09 CET"));
         assert_eq!(s.parked_until, Some(at(30)));
         let wire = json!(s);
         assert_eq!(wire["parked_until"], json!(at(30)));
@@ -1305,6 +1316,24 @@ mod tests {
         let idle = compute(&bot(Vec::new()), at(1));
         assert_eq!((idle.status, idle.reason_code, idle.parked_until), ("available", "idle", None));
         assert!(json!(idle).get("parked_until").is_none());
+    }
+
+    #[test]
+    fn the_limit_words_say_the_day_when_the_retry_is_not_today() {
+        use chrono::TimeZone;
+        // Mira's copy check C1/C2: "retries at" today, the weekday when it resets on another day
+        let fri = Utc.with_ymd_and_hms(2026, 11, 27, 20, 0, 0).unwrap();
+        let mon = Utc.with_ymd_and_hms(2026, 11, 30, 8, 0, 0).unwrap();
+        assert_eq!(limit_status_text("Europe/Ljubljana", mon, fri), "Usage limit · retries Mon 09:00 CET");
+        let morning = Utc.with_ymd_and_hms(2026, 11, 30, 6, 0, 0).unwrap();
+        assert_eq!(limit_status_text("Europe/Ljubljana", mon, morning), "Usage limit · retries at 09:00 CET");
+        // The day is the person's day: 23:30 UTC Sunday is already Monday in Ljubljana
+        let late = Utc.with_ymd_and_hms(2026, 11, 29, 23, 30, 0).unwrap();
+        assert_eq!(limit_status_text("Europe/Ljubljana", mon, late), "Usage limit · retries at 09:00 CET");
+        assert_eq!(limit_status_text("UTC", mon, late), "Usage limit · retries Mon 08:00 UTC");
+        // A zone that can't be read: UTC dates, labelled UTC
+        assert_eq!(limit_status_text("Not/AZone", mon, fri), "Usage limit · retries Mon 08:00 UTC");
+        assert_eq!(limit_status_text("Not/AZone", mon, morning), "Usage limit · retries at 08:00 UTC");
     }
 
     #[test]
