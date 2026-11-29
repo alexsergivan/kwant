@@ -38,9 +38,9 @@ export interface DocPage {
 
 export const DOC_MAX_BYTES = 2 * 1024 * 1024;
 export const DOC_MAX_COUNT = 200;
-export const DOC_ACCEPT = '.md,.markdown,.txt,.pdf,text/markdown,text/plain,application/pdf';
+export const DOC_ACCEPT = '.md,.markdown,.txt,.csv,.pdf,text/markdown,text/plain,text/csv,application/pdf';
 
-export type DocKind = 'pdf' | 'md' | 'txt';
+export type DocKind = 'pdf' | 'md' | 'txt' | 'csv';
 
 /** The file's lower-case extension, without the dot ('' when it has none). */
 export function extOf(name: string): string {
@@ -53,10 +53,11 @@ export function docKind(name: string): DocKind | null {
   if (e === 'pdf') return 'pdf';
   if (e === 'md' || e === 'markdown') return 'md';
   if (e === 'txt') return 'txt';
+  if (e === 'csv') return 'csv';
   return null;
 }
 
-/** The type mark's letters: PDF, MD, TXT, or the odd extension upper-cased ("DOCX"). */
+/** The type mark's letters: PDF, MD, TXT, CSV, or the odd extension upper-cased ("DOCX"). */
 export function markOf(name: string): string {
   const k = docKind(name);
   if (k) return k.toUpperCase();

@@ -36,7 +36,7 @@ export function problemText(kind: string, file: { name: string; size: number }):
     case 'bad_name':
       return 'Names can’t start with a dot or contain “..”. Rename it, then add it.';
     case 'wrong_kind':
-      return 'Bots read .md, .txt and .pdf. Save it as a PDF, then add it.';
+      return 'Bots read .md, .txt, .csv and .pdf. Save it as a PDF, then add it.';
     case 'too_large':
       return tooBig(file.size);
     case 'no_text':
@@ -194,7 +194,7 @@ export const SpaceDocsTab: React.FC<{ spaceId: string; spaceName: string; isPhon
     ) : isPhone ? (
       <div className="space-y-2 p-4 rounded-xl border border-zinc-800 bg-zinc-900/50" data-docs-drop>
         <p className="text-[13px] font-medium text-zinc-100">Add your files</p>
-        <p className="text-xs text-zinc-400">.md, .txt or a PDF with text in it · up to 2 MB each</p>
+        <p className="text-xs text-zinc-400">.md, .txt, .csv or a PDF with text in it · up to 2 MB each</p>
         {choose}
       </div>
     ) : (
@@ -208,7 +208,7 @@ export const SpaceDocsTab: React.FC<{ spaceId: string; spaceName: string; isPhon
         </span>
         <div className="min-w-0 flex-1">
           <p className="text-[13px] font-medium text-zinc-100">Drop files here, or choose them</p>
-          <p className="text-xs text-zinc-400">.md, .txt or a PDF with text in it · up to 2 MB each</p>
+          <p className="text-xs text-zinc-400">.md, .txt, .csv or a PDF with text in it · up to 2 MB each</p>
         </div>
         {choose}
       </div>
@@ -230,7 +230,7 @@ export const SpaceDocsTab: React.FC<{ spaceId: string; spaceName: string; isPhon
       </p>
       {canEdit && <div className={isPhone ? 'w-full mt-1' : 'mt-1'}>{choose}</div>}
       <p className="text-xs text-zinc-400">
-        {canEdit && !isPhone ? 'or drop them here · ' : ''}.md, .txt or a PDF with text in it · up to 2 MB each
+        {canEdit && !isPhone ? 'or drop them here · ' : ''}.md, .txt, .csv or a PDF with text in it · up to 2 MB each
       </p>
     </div>
   );
@@ -383,7 +383,7 @@ export const SpaceDocsTab: React.FC<{ spaceId: string; spaceName: string; isPhon
           </span>
           <div className="min-w-0 flex-1">
             <p className="text-[13px] font-medium text-zinc-100">Drop files here, or choose them</p>
-            <p className="text-xs text-zinc-400">.md, .txt or a PDF with text in it · up to 2 MB each</p>
+            <p className="text-xs text-zinc-400">.md, .txt, .csv or a PDF with text in it · up to 2 MB each</p>
           </div>
           {choose}
         </div>

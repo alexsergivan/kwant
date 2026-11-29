@@ -490,6 +490,7 @@ pub(crate) const READ_ONLY_SELF_TOOLS: &[&str] = &[
     "hire_status",
     "list_attachments",
     "read_attachment",
+    super::space_docs::TOOL,
     super::bot_files::READ_FILE,
     super::bot_files::LIST_DIR,
     "mcp_search",
@@ -756,6 +757,7 @@ fn tool_list(scope: &SelfScope, board: bool, notes: bool) -> Value {
         if scope.origin.is_some() {
             list.extend(delegation_tools());
             list.extend(super::attachments::tools());
+            list.push(super::space_docs::tool());
             list.extend(super::connection_suggest::tools());
             if scope.cancel.is_some() {
                 list.extend(super::questions::tools());
@@ -1630,6 +1632,7 @@ async fn call_tool(
         "tier_status" => super::missions::flight_school::call_tool(state, &scope.kwant_id, args).await,
         "tier_propose" => super::missions::flight_school::call_propose(state, scope, args).await,
         "list_attachments" if scope.origin.is_some() => super::attachments::tool_list(state, scope).await,
+        super::space_docs::TOOL if scope.origin.is_some() => super::space_docs::tool_call(state, scope, args).await,
         "share_file" if scope.origin.is_some() => super::attachments::tool_share(state, scope, args).await,
         "delegate" => super::delegation::tool_delegate(state, scope, args).await,
         "delegation_status" => super::delegation::tool_status(state, scope, args).await,
