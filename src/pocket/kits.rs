@@ -118,11 +118,14 @@ pub struct KitCtx<'a> {
     pub players: &'a [Player],
     pub now: DateTime<Utc>,
     pub events: Vec<KitEvent>,
+    /// secret-ballot-unlinkable F2: this change dropped a secret (a vote's ballot salt). After
+    /// saving it the core wipes the database's old copies of the row ([`super::Hub::wipe_soon`]).
+    pub forgot: bool,
 }
 
 impl<'a> KitCtx<'a> {
     pub fn new(spec: &'a Value, players: &'a [Player], now: DateTime<Utc>) -> Self {
-        Self { spec, players, now, events: Vec::new() }
+        Self { spec, players, now, events: Vec::new(), forgot: false }
     }
 
     pub fn player(&self, id: &str) -> Option<&Player> {
@@ -191,6 +194,13 @@ pub trait Kit: Send + Sync + 'static {
     fn ticks_unwatched(&self) -> bool {
         false
     }
+    /// Brings a stored state up to a privacy rule that came after it was saved (secret-ballot-
+    /// unlinkable: a vote closed by an older version still keeps its ballots' salt). The sweeper
+    /// calls it once a minute for each pocket of a kit in [`super::SCRUBS`], open or ended, and
+    /// saves the state when it returns `true`. Nothing by default.
+    fn scrub(&self, _state: &mut Value) -> bool {
+        false
+    }
     /// `true` when guests come back over days or weeks, so the link must keep working: such a
     /// pocket is never offered a quick tunnel (a new address per start), only own https, Funnel
     /// or Same Wi-Fi (pa6).
@@ -242,6 +252,13 @@ pub trait Kit: Send + Sync + 'static {
     /// default; Secret Santa says "person"/"people" (Mira's UX pass Minor e).
     fn taking_part(&self) -> (&'static str, &'static str) {
         ("player", "players")
+    }
+    /// party-card-and-results (Mira's office-party pass m1): the ended line's outcome in the
+    /// kit's own words, said instead of "N players took part." (a decided vote: "Winter
+    /// wonderland wins with 6 of 8."; a photo wall: "12 photos on the wall."). Counts and
+    /// option names only, never a guest's name. `None` (the default): the [`Self::taking_part`] count.
+    fn ended_line(&self, _ctx: &KitCtx, _state: &Value) -> Option<String> {
+        None
     }
     /// pa7: the results the person's chat gets once the pocket has ended, in the `results` shape
     /// of the chat's pocket card (Pixel's pa4/impl.md "PocketBlock"): `{teams: [{name, players,
@@ -303,6 +320,11 @@ pub trait Kit: Send + Sync + 'static {
         None
     }
 }
+
+/// pa12 "Make your own": the kit for pockets whose screens a bot wrote (spec `made/1`). It needs
+/// `pocket_make` on as well as `pocket_apps` (see `super::Switch`). Not in [`kit`] or [`kit_ids`]
+/// until pa12 L2 adds the kit; the switch already knows the id, so the gate is there first.
+pub const MADE_ID: &str = "made";
 
 /// The kit registered under `id`. `test` exists only in debug builds or with
 /// `KWNT_POCKET_TEST_KIT=1` (QA on a release image).
