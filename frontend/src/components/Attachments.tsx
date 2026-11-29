@@ -335,7 +335,12 @@ function useChipThumb(item: PendingUpload | null): { src: string; onError: () =>
   const [broken, setBroken] = useState(false);
   useEffect(() => {
     if (!file || typeof URL === 'undefined' || !URL.createObjectURL) return undefined;
-    const url = URL.createObjectURL(file);
+    let url: string;
+    try {
+      url = URL.createObjectURL(file);
+    } catch {
+      return undefined; // no preview is better than a broken chip
+    }
     setLocal(url);
     return () => {
       URL.revokeObjectURL(url);
