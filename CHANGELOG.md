@@ -8,6 +8,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.9.61] - 2026-11-29
+
+kwant 0.9.61: a bot line that says when the AI has gone quiet, a retry notice that says "in about 3 days" instead of "in about 65 h", phone fixes: notices above the message box, photo previews, a thread row that steps aside for the keyboard, one setup card per chat, question notifications that show the question in the title and the choices first, a “Find a note” box in a bot's Memory tab, with a note you just edited listed right under the pinned ones and shared facts that other bots use only once you confirm them.
+
+### Added
+- A bot's Memory tab has a “Find a note” box once it holds more than 8 notes; Escape or × shows every note again. A note you just edited now sits right under your pinned notes instead of at the bottom (#1446)
+
+### Changed
+- A usage-limit retry notice for a wait of 48 hours or more gives it in days ("in about 3 days") instead of hours ("in about 65 h"); shorter waits read as before (#1379)
+- A question notification now puts the question in its title ("Researcher asks: How much a night for the hotel?") and the choices first in its body ("€20 / €30 / No limit"), so you can answer from a collapsed notification; the "still waiting on you" reminder leads with the choices too (#1436)
+
+### Fixed
+- When the AI behind a busy bot sends nothing for 3 minutes, the bot's line in the sidebar says "No word from Claude · <time>" (the engine's name, or "the AI") instead of still saying it is working; a running tool or a hand-off still gets 5 minutes, and the 15-minute Inbox note is unchanged (#1368)
+- On a phone, notices sit just above the message box instead of covering it, an attached photo shows a small preview, and the thread's Stop and Archive row steps aside while the keyboard is up. A chat shows only the newest setup card instead of one per failed message, and the phone guide says to open "kwant" from the Home Screen (#1435)
+- A fact a bot proposes for its team or space now stays with that bot until you confirm it, and you get a notification (“ShopHelper: wants everyone to know”); before, other bots could already quote it (#1445)
+
 ## [Mac 0.9.60] - 2026-11-29
 
 kwant 0.9.60: a chat that says it waits for your answer once, not twice, a hand-off card that says it waits for the usage limit, and a retry time on your own clock, a "for <job> · <lead>" line under a teammate's question in the Inbox, and Done times that match when the result came and notifications that say who got a task a lead handed on by @mention.
