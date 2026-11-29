@@ -70,6 +70,9 @@ test('saysCantSeeFile: the bot saying it can’t see a file in this chat', () =>
     'I cannot see that file in this chat',
     'Sorry, I don’t see any file in this conversation. Could you attach it?',
     'I’m unable to see the CSV in this chat.',
+    "I can't see price-list.csv in this chat.",
+    "I couldn't see price-list.csv in this thread",
+    'I can’t see Q3.report.v2.xlsx in this conversation.',
   ])
     assert.equal(k.saysCantSeeFile(t), true, t);
   for (const t of [
@@ -79,9 +82,18 @@ test('saysCantSeeFile: the bot saying it can’t see a file in this chat', () =>
     'You can’t see it in this chat yet',
     'I can’t see your price list. In this chat we can start over.',
     'I cannot see why not',
+    "I can't see price-list.csv. In this chat we can start over.",
     '',
   ])
     assert.equal(k.saysCantSeeFile(t), false, t);
+});
+
+test('one file shown twice: each Keep row has its own subline id', () => {
+  const html = ui.tiles([file('price-list.csv', 4096, 'text/csv'), file('price-list.csv', 4096, 'text/csv')], shop);
+  const ids = [...html.matchAll(/<p id="(keep-sub-[^"]+)"/g)].map((m) => m[1]);
+  assert.equal(ids.length, 2);
+  assert.notEqual(ids[0], ids[1]);
+  for (const id of ids) assert.ok(html.includes(`aria-describedby="${id}"`), id);
 });
 
 test('a .csv tile in the person’s chat gets "Keep for <bot>" with its subline', () => {

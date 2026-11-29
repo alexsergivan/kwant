@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertCircle, BookmarkPlus, Check, Download, ExternalLink, FileText, Film, Image as ImageIcon, Loader2, RotateCw, X } from 'lucide-react';
 import { POINT_COPY, chipLine, pickName, pickTitle, removeText, rowLine } from '../point';
@@ -163,12 +163,13 @@ type KeepState = { state: 'idle' } | { state: 'keeping' } | KeepOutcome;
 export const KeepAction: React.FC<{ file: AttachmentRef; keep: KeepTarget; initial?: KeepState }> = ({ file, keep, initial = { state: 'idle' } }) => {
   const [st, setSt] = useState<KeepState>(initial);
   const live = useRef(true);
-  useEffect(
-    () => () => {
+  const subId = `keep-sub-${useId()}`;
+  useEffect(() => {
+    live.current = true;
+    return () => {
       live.current = false;
-    },
-    [],
-  );
+    };
+  }, []);
   const run = async (replace = false) => {
     setSt({ state: 'keeping' });
     const out = await keepFile(keep.space, file, replace);
@@ -216,7 +217,7 @@ export const KeepAction: React.FC<{ file: AttachmentRef; keep: KeepTarget; initi
   else
     body = (
       <div className="flex flex-col items-start gap-1" data-keep-state={st.state}>
-        <button type="button" className={`${quiet} max-w-full`} onClick={() => run()} disabled={st.state === 'keeping'} aria-describedby={`keep-sub-${file.id}`} data-keep-file="">
+        <button type="button" className={`${quiet} max-w-full`} onClick={() => run()} disabled={st.state === 'keeping'} aria-describedby={subId} data-keep-file="">
           {st.state === 'keeping' ? (
             <Loader2 size={12} aria-hidden="true" className="animate-spin motion-reduce:animate-none" />
           ) : (
@@ -224,7 +225,7 @@ export const KeepAction: React.FC<{ file: AttachmentRef; keep: KeepTarget; initi
           )}
           <span className="truncate">{st.state === 'keeping' ? 'Keeping…' : keepLabel(keep.bot)}</span>
         </button>
-        <p id={`keep-sub-${file.id}`} className="min-w-0 text-[10px] leading-[14px] text-zinc-500">
+        <p id={subId} className="min-w-0 text-[10px] leading-[14px] text-zinc-500">
           {keepSubline(keep.bot)}
         </p>
       </div>

@@ -58,7 +58,7 @@ export async function keepFile(space: string, file: { id: string; name: string; 
  * conversation) later in the same sentence.
  */
 const CANT_SEE =
-  /\bI(?:\s+(?:can['’]?t|cannot|can not|couldn['’]?t|could not|am unable to|am not able to|don['’]?t|do not)|['’]m (?:unable|not able) to)\s+see\b[^.!?\n]{0,120}?\bin this (?:chat|conversation|thread)\b/i;
+  /\bI(?:\s+(?:can['’]?t|cannot|can not|couldn['’]?t|could not|am unable to|am not able to|don['’]?t|do not)|['’]m (?:unable|not able) to)\s+see\b(?:[^.!?\n]|\.(?=\w)){0,120}?\bin this (?:chat|conversation|thread)\b/i;
 export function saysCantSeeFile(text: string): boolean {
   return CANT_SEE.test(text);
 }
