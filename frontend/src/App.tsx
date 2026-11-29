@@ -105,7 +105,7 @@ import { recentWork, teamMembersLeadFirst, type ChatHome } from './botHome';
 import { approvalsDiffers } from './components/Sidebar';
 import { botStatuses, busyLines } from './botStatus';
 import { auditShortLine, auditTurnLine } from './auditor';
-import { type H4Status, type HeldSend, afterRelease, applyBotStatusEvent, h4Api, heldFromReply, heldLine, heldMessages, stillHeld } from './h4Status';
+import { type H4Status, type HeldSend, afterRelease, applyBotStatusEvent, h4Api, heldFromReply, heldLine, heldMessages, stillHeld, withQuietLines } from './h4Status';
 import { HeldLine } from './components/HeldLine';
 import { type BrowsingMap, expireBrowsing, globeRows, noteBrowser, ownerStillRunning, pruneBrowsing, seedBrowsing, switchEntries } from './watchLive';
 import { LiveMissPage } from './components/WatchLive';
@@ -174,7 +174,7 @@ import {
   turnsAwaitingAnswer,
 } from './questions';
 import { AwayError, AwayItem, affectsAway, awayApi, clearAnswered, resolveBody } from './away';
-import { asksHere, closedId, onlyLiveApproval, stripHasLiveApproval, isHandOff, dismissKind, dropClosed, loadAskWindow, openTarget as askOpenTarget, resendTarget, retryRoute, switchFor, type AskAction, type Here } from './askHere';
+import { askAction, asksHere, closedId, onlyLiveApproval, stripHasLiveApproval, isHandOff, dismissKind, dropClosed, loadAskWindow, openTarget as askOpenTarget, resendTarget, retryRoute, switchFor, type AskAction, type Here } from './askHere';
 import { NeedsYouStrip } from './components/NeedsYouStrip';
 import { chainBudgetApi } from './chainBudget';
 import { needsYouRows, attentionRows } from './chatsTab';
@@ -3131,16 +3131,18 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const renderDelegation = (msg: ChatMessage, meta: DelegationMeta, flash: boolean) => {
     const queued = turnsIn(turns, meta.thread_id).find((t) => t.state === 'queued');
     // 32j: a teammate blocked on the person's OK or answer says so here, not "working on it",
-    // naming the approval's action in the approval card's own words.
+    // naming the approval's action in the approval card's own words; one a usage limit holds
+    // says when it's back (limit-wait-says-so).
     const ask = delegationWaitingApproval(meta, pendingApprovals);
+    const live = delegations[meta.delegation_id];
     return (
       <DelegationCard
         meta={meta}
         text={msg.text}
         messageId={msg.id}
-        live={delegations[meta.delegation_id]}
+        live={live}
         queuePos={queued ? queuePosition(turns, queued.turn_id) : null}
-        waiting={delegationWaiting(meta, pendingApprovals, questions)}
+        waiting={delegationWaiting(meta, pendingApprovals, questions, live)}
         waitingAction={ask ? approvalAction(ask) : null}
         onOpenThread={(m) => openThread(m.specialist_id, m.thread_id)}
         onCancel={handleCancelDelegation}
@@ -4114,7 +4116,12 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
 
   // Sidebar: what busy bots are doing, "here" for the open chat.
   const busyTitles: Record<string, string> = {};
-  const busyKwants = busyLines({ turns: Object.values(turns), openCtx, awaiting: awaitingTurns, browser: browserTurns, tools: toolsTurns, describe: describeContext, names: kwantNames, titles: busyTitles });
+  // m7: a bot whose model has been silent 3 min says so instead of "Working …" (server `quiet`/`model_silent`).
+  const busyKwants = withQuietLines(
+    busyLines({ turns: Object.values(turns), openCtx, awaiting: awaitingTurns, browser: browserTurns, tools: toolsTurns, describe: describeContext, names: kwantNames, titles: busyTitles }),
+    h4Status,
+    busyTitles,
+  );
   // A team turn waiting on one bot's question: its teammates that already replied read "Done" (UX audit #2).
   const doneKwants = doneLines(messages, awaitingBotHere, isChannel, (id) => botOf(id, kwants));
   const botStatus = botStatuses({ turns: Object.values(turns), awaiting: awaitingTurns, needsYou: needsYouByKwant });
@@ -4871,6 +4878,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           }
           onContinueFrom={canContinueHere ? handleContinueFrom : undefined}
           threadKind={shownThread?.kind ?? null}
+          threadCreatedBy={shownThread?.created_by ?? null}
+          threadTitle={shownThread?.title ?? null}
           continuedFrom={continuedFrom}
           focusComposerKey={focusComposerKey}
           highlightMessageId={highlightMessageId}
@@ -4881,6 +4890,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           }}
           needsYouStrip={needsYouStrip}
           needsYouOpen={asks.length > 0}
+          stripQuestionBots={asks.filter((a) => askAction(a) === 'answer').map((a) => a.kwant_id)}
           stripOnlyApproval={onlyLiveApproval(asks)}
           stripHasApproval={stripHasLiveApproval(asks)}
           subHeader={subHeader}

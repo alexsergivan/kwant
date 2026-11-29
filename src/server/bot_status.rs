@@ -22,8 +22,11 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use tokio_util::sync::CancellationToken;
 
-/// A live-engine turn with no step for this long is Quiet.
+/// A live-engine turn with no step for this long is Quiet (while a tool runs or a hand-off waits).
 pub const QUIET_AFTER_MIN: i64 = 5;
+/// A live-engine turn that waits only on the model (no tool running) is Quiet sooner: `model_silent`.
+/// The API driver has no silence watchdog and retries only at its 300 s request timeout (m7).
+pub const MODEL_QUIET_AFTER_MIN: i64 = 3;
 /// From here Quiet is "long" (amber) and the Inbox FYI goes out, once per turn.
 pub const QUIET_LONG_MIN: i64 = 15;
 /// An engine that reports only at the end is Quiet after this long running.
@@ -179,6 +182,9 @@ const MAX_SIGN_IN_MARKS: usize = 8;
 pub struct BotMarks {
     pub gave_up: Option<GaveUp>,
     pub last_finished_at: Option<DateTime<Utc>>,
+    /// How the turn that set `last_finished_at` ended: "completed", "failed" or "cancelled" (as its
+    /// `turn_ended`), or `None` when that end didn't say. In memory only, like `last_finished_at`.
+    pub last_outcome: Option<&'static str>,
     /// Connections waiting for the person to sign in again, oldest first.
     pub sign_in: Vec<SignInMark>,
 }
@@ -378,7 +384,7 @@ pub struct Queue {
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Quiet {
-    /// "short" (5–14 min) or "long" (15 min and more).
+    /// "short" (3 or 5 to 14 min) or "long" (15 min and more).
     pub level: &'static str,
     pub snoozed_until: Option<DateTime<Utc>>,
     pub muted: bool,
@@ -457,6 +463,10 @@ pub struct Status {
     pub held: Vec<HeldItem>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_finished_at: Option<DateTime<Utc>>,
+    /// How the bot's last turn ended (see [`BotMarks::last_outcome`]), so a reload can still show a
+    /// bot whose last turn failed as failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_outcome: Option<&'static str>,
 }
 
 impl Status {
@@ -479,6 +489,7 @@ impl Status {
             also: Vec::new(),
             held: Vec::new(),
             last_finished_at: None,
+            last_outcome: None,
         }
     }
 
@@ -540,12 +551,14 @@ fn rank(status: &str) -> u8 {
 }
 
 /// Whether a turn is past its quiet threshold, ignoring snoozes: `Some(level)` if so.
+/// A live turn waiting only on the model goes quiet at 3 min, one with a running tool or hand-off at 5.
 fn quiet_level(t: &TurnInput, now: DateTime<Utc>) -> Option<&'static str> {
     let live = t.signals.live_steps.unwrap_or(true);
     let last = t.signals.last_step_at.unwrap_or(t.turn.since);
     if live {
         let idle = now - last;
-        (idle >= Span::minutes(QUIET_AFTER_MIN)).then_some(if idle >= Span::minutes(QUIET_LONG_MIN) { "long" } else { "short" })
+        let after = if t.running_tool.is_none() { MODEL_QUIET_AFTER_MIN } else { QUIET_AFTER_MIN };
+        (idle >= Span::minutes(after)).then_some(if idle >= Span::minutes(QUIET_LONG_MIN) { "long" } else { "short" })
     } else {
         (now - t.turn.since >= Span::minutes(NO_LIVE_QUIET_AFTER_MIN)).then_some("long")
     }
@@ -612,7 +625,11 @@ fn turn_status(kwant_id: &str, t: &TurnInput, now: DateTime<Utc>) -> Status {
                     Some(_) if quiet_allowed(sig, now) => Status::new(
                         kwant_id,
                         "quiet",
-                        if live { "no_step" } else { "no_live_steps" },
+                        match (live, &t.running_tool) {
+                            (false, _) => "no_live_steps",
+                            (true, None) => "model_silent",
+                            (true, Some(_)) => "no_step",
+                        },
                         Some(sig.last_step_at.unwrap_or(t.turn.since)),
                     ),
                     _ => Status::new(kwant_id, "working", code, Some(t.turn.since)),
@@ -698,6 +715,7 @@ pub fn compute(b: &BotInput, now: DateTime<Utc>) -> Status {
         .collect();
     out.held = b.held.clone();
     out.last_finished_at = b.marks.last_finished_at;
+    out.last_outcome = b.marks.last_outcome;
     out
 }
 
@@ -1181,6 +1199,7 @@ mod tests {
     fn quiet_starts_at_5_minutes_without_a_step_and_is_long_from_15() {
         let mut t = running("t1", at(0));
         t.signals.last_step_at = Some(at(10));
+        t.running_tool = Some("Bash".into());
         let b = bot(vec![t]);
         let at_min = |m: i64, secs: i64| compute(&b, at(m) + Span::seconds(secs));
         assert_eq!(at_min(14, 59).status, "working", "4 min 59 s is not quiet yet");
@@ -1190,6 +1209,66 @@ mod tests {
         assert_eq!(s.quiet.as_ref().unwrap().level, "short");
         assert_eq!(at_min(24, 59).quiet.unwrap().level, "short");
         assert_eq!(at_min(25, 0).quiet.unwrap().level, "long");
+    }
+
+    /// m7: a turn that waits only on the model (one streamed line, then nothing) says so at 3 min.
+    #[test]
+    fn a_silent_model_is_quiet_at_3_minutes_as_model_silent() {
+        let mut t = running("t1", at(0));
+        t.signals.last_step_at = Some(at(10));
+        let b = bot(vec![t]);
+        let at_min = |m: i64, secs: i64| compute(&b, at(m) + Span::seconds(secs));
+        let s = at_min(12, 59);
+        assert_eq!((s.status, s.reason_code), ("working", "thinking"), "2 min 59 s is not quiet yet");
+        assert!(s.quiet.is_none());
+        let s = at_min(13, 0);
+        assert_eq!((s.status, s.reason_code), ("quiet", "model_silent"));
+        assert_eq!(s.since, Some(at(10)), "Quiet counts from the last step");
+        assert_eq!(s.waits_on, Some(WaitsOn { kind: "model", label: Some("Claude".into()) }));
+        assert_eq!(s.quiet.as_ref().unwrap().level, "short");
+        assert_eq!(at_min(24, 59).quiet.unwrap().level, "short");
+        assert_eq!(at_min(25, 0).quiet.unwrap().level, "long", "long stays at 15 min");
+    }
+
+    #[test]
+    fn a_handoff_wait_keeps_the_5_minutes() {
+        let mut t = running("t1", at(0));
+        t.signals.last_step_at = Some(at(10));
+        t.running_tool = Some("mcp__kwnt__delegate".into());
+        let b = bot(vec![t]);
+        let s = compute(&b, at(14) + Span::seconds(59));
+        assert_eq!((s.status, s.reason_code), ("working", "waiting_for_bot"), "4 min 59 s is not quiet yet");
+        let s = compute(&b, at(15));
+        assert_eq!((s.status, s.reason_code), ("quiet", "no_step"));
+    }
+
+    #[test]
+    fn snooze_and_mute_hide_a_silent_model_too() {
+        let mut t = running("t1", at(0));
+        t.signals.last_step_at = Some(at(0));
+        t.signals.snooze_until = Some(at(10));
+        let s = compute(&bot(vec![t.clone()]), at(4));
+        assert_eq!((s.status, s.reason_code), ("working", "thinking"));
+        assert_eq!(s.quiet.as_ref().unwrap().snoozed_until, Some(at(10)));
+        assert_eq!(compute(&bot(vec![t.clone()]), at(10)).reason_code, "model_silent", "the snooze ran out");
+        t.signals.snooze_until = None;
+        t.signals.muted = true;
+        let s = compute(&bot(vec![t]), at(4));
+        assert_eq!((s.status, s.reason_code), ("working", "thinking"));
+        assert!(s.quiet.unwrap().muted);
+    }
+
+    #[test]
+    fn a_silent_model_gets_no_fyi_before_15_minutes() {
+        let mut t = running("t1", at(0));
+        t.signals.last_step_at = Some(at(0));
+        for m in [3, 5, 10, 14] {
+            assert_eq!(compute(&bot(vec![t.clone()]), at(m)).status, "quiet");
+            assert!(!fyi_due(&t, at(m) + Span::seconds(59)), "no FYI at {m} min");
+        }
+        assert!(fyi_due(&t, at(15)));
+        t.running_tool = Some("Bash".into());
+        assert!(fyi_due(&t, at(15)), "a running tool gets it at 15 min too");
     }
 
     #[test]
@@ -1280,6 +1359,29 @@ mod tests {
         let s = compute(&b, at(30));
         assert_eq!((s.status, s.reason_code, s.since), ("available", "idle", Some(at(0))));
         assert_eq!(s.last_finished_at, Some(at(0)));
+    }
+
+    #[test]
+    fn the_last_turns_outcome_rides_beside_when_it_finished() {
+        let mut b = bot(Vec::new());
+        let s = compute(&b, at(1));
+        assert_eq!((s.last_finished_at, s.last_outcome), (None, None));
+        assert!(json!(s).get("last_outcome").is_none(), "no outcome, no key");
+        b.marks.last_finished_at = Some(at(0));
+        b.marks.last_outcome = Some("failed");
+        let s = compute(&b, at(1));
+        assert_eq!((s.status, s.reason_code), ("available", "idle"));
+        assert_eq!((s.last_finished_at, s.last_outcome), (Some(at(0)), Some("failed")));
+        let wire = json!(s);
+        assert_eq!(wire["last_outcome"], "failed");
+        assert_eq!(wire["last_finished_at"], json!(at(0)));
+        // A running turn's status still carries the last one's outcome, and a push sees it change
+        let s = compute(&bot(vec![running("t2", at(2))]), at(3));
+        let mut b2 = bot(vec![running("t2", at(2))]);
+        b2.marks = b.marks.clone();
+        let s2 = compute(&b2, at(3));
+        assert_eq!((s2.status, s2.last_outcome), ("working", Some("failed")));
+        assert_ne!(s.fingerprint(), s2.fingerprint());
     }
 
     #[test]
