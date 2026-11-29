@@ -2640,6 +2640,116 @@ fn place_of_chat(chat: Option<&serde_json::Value>) -> (Option<String>, Option<St
 mod tests {
     use super::*;
 
+    /// approval-push-says-the-click (Mira's phone-day pass, fix #1): the lock screen says what a
+    /// kwant browser click presses and why it counts as a payment, and an MCP tool reads as the
+    /// in-app card says it, never as its `mcp__` name. Built-ins read as before (33g).
+    #[test]
+    fn an_approval_push_says_the_click_and_never_the_mcp_name() {
+        use serde_json::json;
+        let open = ". Open kwant to allow or deny it.";
+        let kwnt = |tool: &str, arguments: serde_json::Value| {
+            json!({"source": "mcp", "server": "kwnt_tools", "tool": tool, "arguments": arguments, "kwant_id": "k1", "kwant_name": "Writer"})
+        };
+        let body = |tool: &str, details: &serde_json::Value| approval_body("Writer", tool, details);
+
+        // kwant's own click by label: the button's words
+        let hold = kwnt("browser_act", json!({"action": "click_text", "text": "Hold Dec 12 for 14 (free)"}));
+        assert_eq!(body("mcp__kwnt_tools__browser_act", &hold), format!("Writer wants to click “Hold Dec 12 for 14 (free)”{open}"));
+        let click = kwnt("browser_act", json!({"action": "click", "text": "Book now"}));
+        assert_eq!(body("mcp__kwnt_tools__browser_act", &click), format!("Writer wants to click “Book now”{open}"));
+
+        // ... and why it counts as a payment, instead of where to answer
+        let mut paying = hold.clone();
+        paying["payment_reason"] = json!("a click on a checkout page (127.0.0.1/vila-zlatica/checkout)");
+        assert_eq!(
+            body("mcp__kwnt_tools__browser_act", &paying),
+            "Writer wants to click “Hold Dec 12 for 14 (free)”: a click on a checkout page (127.0.0.1/vila-zlatica/checkout)"
+        );
+        let mut priced = kwnt("browser_act", json!({"action": "click_text", "text": "Pay €60"}));
+        priced["payment_reason"] = json!("a \"pay\" button");
+        assert_eq!(body("mcp__kwnt_tools__browser_act", &priced), "Writer wants to click “Pay €60”: a \"pay\" button");
+
+        // A click by ref has no label in the call; other actions aren't clicks: the card's words
+        let by_ref = kwnt("browser_act", json!({"action": "click", "ref": 12}));
+        assert_eq!(body("mcp__kwnt_tools__browser_act", &by_ref), format!("Writer wants to use the browser{open}"));
+        let blank = kwnt("browser_act", json!({"action": "click_text", "text": "  \n "}));
+        assert_eq!(body("mcp__kwnt_tools__browser_act", &blank), format!("Writer wants to use the browser{open}"));
+        let hover = kwnt("browser_act", json!({"action": "hover", "text": "Pay now"}));
+        assert_eq!(body("mcp__kwnt_tools__browser_act", &hover), format!("Writer wants to use the browser{open}"));
+        let mut card = kwnt("browser_act", json!({"action": "type", "ref": 5, "text": "4111 1111 1111 1111"}));
+        card["payment_reason"] = json!("typing what looks like a card number");
+        let typed = body("mcp__kwnt_tools__browser_act", &card);
+        assert_eq!(typed, "Writer wants to use the browser: typing what looks like a card number");
+        assert!(!typed.contains("4111"), "typed text never reaches the push: {typed}");
+
+        // kwant's other tools
+        assert_eq!(body("mcp__kwnt_tools__browser_open", &kwnt("browser_open", json!({"url": "https://x"}))), format!("Writer wants to open a page{open}"));
+        assert_eq!(body("mcp__kwnt_tools__ask_user", &kwnt("ask_user", json!({}))), format!("Writer wants to ask you a question{open}"));
+        let other = body("mcp__kwnt_tools__memory_add", &kwnt("memory_add", json!({"text": "x"})));
+        assert_eq!(other, format!("Writer wants to use memory add (kwnt_tools){open}"));
+
+        // Another server's tools: the card's words, the arguments never
+        let mcp = |server: &str, tool: &str, arguments: serde_json::Value| {
+            json!({"source": "mcp", "server": server, "tool": tool, "arguments": arguments, "kwant_id": "k1", "kwant_name": "Writer"})
+        };
+        let slack = mcp("slack", "send_message", json!({"text": "SLACK-TEXT", "description": "SLACK-DESC"}));
+        assert_eq!(body("mcp__slack__send_message", &slack), format!("Writer wants to send a message on Slack{open}"));
+        let foo = mcp("srv", "foo_bar", json!({}));
+        assert_eq!(body("mcp__srv__foo_bar", &foo), format!("Writer wants to use foo bar (srv){open}"));
+        // A third-party server's own click tool is that server's: its `text` isn't kwant's label
+        let playwright = mcp("playwright", "browser_click", json!({"action": "click", "text": "PW-LABEL"}));
+        assert_eq!(body("mcp__playwright__browser_click", &playwright), format!("Writer wants to use the browser{open}"));
+        let mut stripe = mcp("stripe", "create_payment_link", json!({}));
+        stripe["payment_reason"] = json!("a payment tool on Stripe");
+        assert_eq!(body("mcp__stripe__create_payment_link", &stripe), "Writer wants to use create payment link (stripe): a payment tool on Stripe");
+        // 33u: an MCP card named `Bash` with a blank server isn't claude's Bash
+        let mcp_bash = json!({"source": "mcp", "server": "", "tool": "Bash", "arguments": {}});
+        assert_eq!(body("Bash", &mcp_bash), format!("Writer wants to use Bash{open}"));
+        for (tool, details) in [("mcp__kwnt_tools__browser_act", &by_ref), ("mcp__slack__send_message", &slack), ("mcp__srv__foo_bar", &foo)] {
+            assert!(!body(tool, details).contains("mcp__"), "{tool}");
+        }
+
+        // Built-ins read as before (33g): the bot's line about the call first
+        let builtin = |tool: &str, arguments: serde_json::Value| {
+            json!({"source": "claude_builtin", "tool": tool, "arguments": arguments, "kwant_id": "k1", "kwant_name": "Writer"})
+        };
+        assert_eq!(body("Bash", &builtin("Bash", json!({"command": "ls"}))), format!("Writer wants to run a command{open}"));
+        assert_eq!(
+            body("Bash", &builtin("Bash", json!({"command": "ls", "description": "List the folder"}))),
+            "Writer wants to run a command: List the folder"
+        );
+    }
+
+    /// approval-push-says-the-click: a long or odd label is one masked line of 60 characters, and
+    /// the payment reason one line of 120, so the push (clipped to 160 on the device) keeps the
+    /// button and the start of the reason.
+    #[test]
+    fn an_approval_push_clips_and_masks_the_button() {
+        use serde_json::json;
+        let kwnt = |text: &str| {
+            json!({"source": "mcp", "server": "kwnt_tools", "tool": "browser_act", "arguments": {"action": "click_text", "text": text}})
+        };
+        let long = "Résumé ü ".repeat(20);
+        let body = approval_body("Writer", "mcp__kwnt_tools__browser_act", &kwnt(&long));
+        let label = body.strip_prefix("Writer wants to click “").and_then(|b| b.split_once('”')).map(|(l, _)| l).unwrap_or_else(|| panic!("{body}"));
+        assert_eq!(label.chars().count(), 60, "{label}");
+        assert!(label.starts_with("Résumé ü Résumé") && label.ends_with('…'), "{label}");
+
+        let lines = approval_body("Writer", "mcp__kwnt_tools__browser_act", &kwnt("  Confirm\n   and\tpay  "));
+        assert_eq!(lines, "Writer wants to click “Confirm and pay”. Open kwant to allow or deny it.");
+
+        let keyed = approval_body("Writer", "mcp__kwnt_tools__browser_act", &kwnt("Use ghp_abcdefghijklmnop1234"));
+        assert!(!keyed.contains("ghp_abcdefghijklmnop1234"), "{keyed}");
+        assert_eq!(keyed, "Writer wants to click “Use [redacted]”. Open kwant to allow or deny it.");
+
+        let mut paying = kwnt("Hold");
+        paying["payment_reason"] = json!(format!("a click on a checkout page (shop.example.com/{})", "a/".repeat(80)));
+        let body = approval_body("Writer", "mcp__kwnt_tools__browser_act", &paying);
+        let why = body.strip_prefix("Writer wants to click “Hold”: ").unwrap_or_else(|| panic!("{body}"));
+        assert_eq!(why.chars().count(), 120, "{why}");
+        assert!(why.starts_with("a click on a checkout page (shop.example.com/") && why.ends_with('…'), "{why}");
+    }
+
     #[test]
     fn the_notifier_remembers_a_bounded_set_of_cards() {
         let mut seen = NotifiedCards::default();
