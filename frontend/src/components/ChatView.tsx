@@ -81,7 +81,8 @@ import type { Attachment } from '../attachments';
 import type { PointSink } from './PointLayer';
 import { DropRecipient, FOLDER_NOTE, dragHasFiles, dropAnnouncement, dropCard, leaveMs, modalOpen, previewDrag, splitDrop, windowDragWatch } from '../dragPreview';
 import { DropBot, DropLayer, DropPhase } from './DropLayer';
-import { EarlierCopies, FileTiles, PointChip, UploadChip } from './Attachments';
+import { EarlierCopies, FileTiles, KeepFilesChip, PointChip, UploadChip } from './Attachments';
+import { KeepTarget, saysCantSeeFile } from '../keepFile';
 import { arrangeSharedFiles, botDisplayName, botOf, madeWithCaption, shareInfo } from '../sharedFiles';
 import { parseToolNoteMeta } from '../toolNotes';
 import { ToolFailureLine } from './ToolFailureLine';
@@ -933,6 +934,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const deskGuest = useMemo(() => deskGuestOf(threadCreatedBy, messages, threadTitle), [threadCreatedBy, messages, threadTitle]);
   const desk = useDeskThread(deskGuest, messages.length);
   const deskBot = (home?.kind === 'bot' ? home.bot?.name : undefined) ?? title;
+  // keep-file-for-bot: a chat file the person keeps goes to this space's documents; the label names this
+  // chat's bot (a bot chat or its thread), or "your bots" in a channel or team chat.
+  const keepBot = home?.kind === 'bot' ? home.bot?.name ?? null : null;
+  const keepTarget = useMemo<KeepTarget | undefined>(() => (spaceId ? { space: spaceId, bot: keepBot } : undefined), [spaceId, keepBot]);
   const knownBots = useMemo(() => {
     const all: Array<{ id: string; name: string }> = [...activeKwants, ...(teamMembers ?? [])];
     if (home?.kind === 'bot' && home.bot) all.push({ id: home.bot.id, name: home.bot.name });
@@ -2585,7 +2590,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </div>
           )}
           {!isUser && !underReply && <ReplyCheckLine outcome={outcome} onDetails={() => askDetails(msg.id)} />}
-          {files.length > 0 && <FileTiles files={files} align={onYourSide ? 'end' : 'start'} sharedBy={filesOnly && !isUser ? displayName : undefined} at={msg.created_at ?? null} />}
+          {!isUser && !underReply && keepTarget && saysCantSeeFile(text) && (
+            // keep-file-for-bot: the reply says it can't see a file in this chat; Space docs is where every chat can.
+            <KeepFilesChip bot={displayName || keepTarget.bot} />
+          )}
+          {files.length > 0 && <FileTiles files={files} align={onYourSide ? 'end' : 'start'} sharedBy={filesOnly && !isUser ? displayName : undefined} at={msg.created_at ?? null} keep={keepTarget} />}
           {isUser && heldNotes?.[msg.id]}
           {filesOnly && !isUser && files.length > 0 && shareInfo(msg.meta).auto && (
             // P4: kwnt posted the turn's last screenshot because the reply claimed a picture and none was shared.
