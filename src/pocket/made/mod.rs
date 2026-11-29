@@ -13,6 +13,7 @@
 
 pub mod actions;
 pub mod collections;
+pub mod lint;
 pub mod spec;
 pub mod versions;
 
