@@ -26,10 +26,10 @@ const env = (pre, scene) => new MadeBox(`${pre}made-${scene}`).env(true);
 const viewOf = (pre, scene) => m.madeFrom(env(pre, scene)).view;
 
 /** Draws one surface of a scene into a fresh section; `sent` collects what the blocks send. */
+// The clock is read after the box is built: the box stamps its timer's ends_at, so a clock read first could run a
+// millisecond behind it and round 0:22 up to 0:23 on a slow runner.
 function draw(pre, scene, { now, reply = null } = {}) {
   const v = viewOf(pre, scene);
-  // Read the clock after the fake box set its timers (ends_at = Date.now() + n s), never before: secondsLeft rounds up,
-  // so a millisecond between the two reads would show one second more than the timer has.
   now ??= Date.now();
   const sent = [];
   const ui = m.newUi(() => {});
