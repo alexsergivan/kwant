@@ -83,8 +83,8 @@ async fn ask_pauses_the_turn_and_a_choice_resumes_it() {
                 _ => {}
             },
             RuntimeEvent::Notify { kind, body, .. } if kind == "question_asked" => {
-                // question-push-choices-first: the push leads with the choices (questions::choices_first_body)
-                assert_eq!(body, "main / batch2 · Which branch should I ship?");
+                // question-push-choices-first: the title shows the whole question, so the body is the choices (questions::question_push)
+                assert_eq!(body, "main / batch2");
                 notified = true;
             }
             _ => {}

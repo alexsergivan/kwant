@@ -301,6 +301,7 @@ pub async fn tool_ask(state: &AppState, scope: &SelfScope, args: &Value) -> (Str
         let _ = state.event_sender.send(RuntimeEvent::MessageAdded { message: serde_json::to_value(&card).unwrap_or(Value::Null) });
     }
     changed(state, &q).await;
+    let (title, body) = question_push(&scope.kwant_name, &q.question, &q.choice_list());
     notify(
         state,
         Notification {
@@ -308,8 +309,8 @@ pub async fn tool_ask(state: &AppState, scope: &SelfScope, args: &Value) -> (Str
             kwant_id: scope.kwant_id.clone(),
             kwant_name: scope.kwant_name.clone(),
             channel_id: origin.channel_id.clone(),
-            title: push_title(&scope.kwant_name, &q.question),
-            body: choices_first_body(&q.question, &q.choice_list()),
+            title,
+            body,
             thread_id: q.thread_id.clone(),
             card_id: None,
         },
@@ -638,6 +639,7 @@ pub async fn ask_without_waiter(state: &AppState, place: &QuestionPlace, kwant_n
         let _ = state.event_sender.send(RuntimeEvent::MessageAdded { message: serde_json::to_value(&card).unwrap_or(Value::Null) });
     }
     changed(state, &q).await;
+    let (title, body) = question_push(kwant_name, &q.question, &q.choice_list());
     notify(
         state,
         Notification {
@@ -645,8 +647,8 @@ pub async fn ask_without_waiter(state: &AppState, place: &QuestionPlace, kwant_n
             kwant_id: place.kwant_id.clone(),
             kwant_name: kwant_name.to_string(),
             channel_id: q.channel_id.clone(),
-            title: push_title(kwant_name, &q.question),
-            body: choices_first_body(&q.question, &q.choice_list()),
+            title,
+            body,
             thread_id: q.thread_id.clone(),
             card_id: None,
         },
@@ -767,6 +769,7 @@ pub async fn record_native(state: &AppState, place: &QuestionPlace, kwant_name: 
             let _ = state.event_sender.send(RuntimeEvent::MessageAdded { message: serde_json::to_value(&card).unwrap_or(Value::Null) });
         }
         changed(state, &q).await;
+        let (title, body) = question_push(kwant_name, &q.question, &q.choice_list());
         notify(
             state,
             Notification {
@@ -774,8 +777,8 @@ pub async fn record_native(state: &AppState, place: &QuestionPlace, kwant_name: 
                 kwant_id: place.kwant_id.clone(),
                 kwant_name: kwant_name.to_string(),
                 channel_id: q.channel_id.clone(),
-                title: push_title(kwant_name, &q.question),
-                body: choices_first_body(&q.question, &q.choice_list()),
+                title,
+                body,
                 thread_id: q.thread_id.clone(),
                 card_id: None,
             },
@@ -814,6 +817,28 @@ pub fn push_body(question: &str, choices: &[String]) -> String {
 
 /// How long the question may run in a question push's title before it is clipped.
 const PUSH_TITLE_QUESTION_CHARS: usize = 40;
+
+/// A question push's body when there is nothing else to say: the title already has the question
+/// and there are no choices. The waiting-on-you reminder uses the same words.
+pub const OPEN_TO_ANSWER: &str = "Open the chat to answer.";
+
+/// The title and body of a question's first push (question-push-choices-first): [`push_title`]
+/// and [`choices_first_body`], except that a question the title already shows whole is not said
+/// again (Mira's C1): the body is then the choices alone, or [`OPEN_TO_ANSWER`] when there are
+/// none. When the title clips the question, the body carries all of it.
+pub fn question_push(kwant_name: &str, question: &str, choices: &[String]) -> (String, String) {
+    let title = push_title(kwant_name, question);
+    let flat = clip_at_word(&super::missions::autofix::redact(question), usize::MAX);
+    let whole_in_title = !flat.is_empty() && clip_at_word(&flat, PUSH_TITLE_QUESTION_CHARS) == flat;
+    let body = match whole_in_title {
+        true => choices_first_body("", choices),
+        false => choices_first_body(question, choices),
+    };
+    match body.is_empty() {
+        true => (title, OPEN_TO_ANSWER.into()),
+        false => (title, body),
+    }
+}
 
 /// The title of a question's push (question-push-choices-first): "{name} asks: {question}", the
 /// question masked, on one line and clipped at a word to [`PUSH_TITLE_QUESTION_CHARS`], so a
@@ -941,6 +966,31 @@ mod tests {
         assert!(!push_title("Researcher", keyed).contains("ghp_"), "{}", push_title("Researcher", keyed));
         let body = choices_first_body(keyed, &ch(&["Yes", "ghp_abcdefghijklmnop5678"]));
         assert!(!body.contains("ghp_"), "{body}");
+    }
+
+    #[test]
+    fn a_question_the_title_shows_whole_is_not_said_again() {
+        let ch = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // Short question, with choices: the body is the choices alone
+        assert_eq!(
+            question_push("Researcher", "How much a night for the hotel?", &ch(&["€20", "€30", "No limit"])),
+            ("Researcher asks: How much a night for the hotel?".to_string(), "€20 / €30 / No limit".to_string())
+        );
+        // Short question, no choices: nothing left to say but where to answer
+        assert_eq!(
+            question_push("Researcher", "Which city\n should I start with?", &[]),
+            ("Researcher asks: Which city should I start with?".to_string(), OPEN_TO_ANSWER.to_string())
+        );
+        // The title clips a long question: the body carries all of it, choices first
+        let long = "What's the venue budget per person, lunch included?";
+        let (title, body) = question_push("Researcher", long, &ch(&["€40", "€60", "€80"]));
+        assert_eq!(title, "Researcher asks: What's the venue budget per person…");
+        assert_eq!(body, "€40 / €60 / €80 · What's the venue budget per person, lunch included?");
+        let (_, body) = question_push("Researcher", long, &[]);
+        assert_eq!(body, long);
+        // A blank question: the old title, and the choices (or where to answer)
+        assert_eq!(question_push("Researcher", " ", &ch(&["Yes", "No"])), ("Researcher has a question".to_string(), "Yes / No".to_string()));
+        assert_eq!(question_push("Researcher", "", &[]).1, OPEN_TO_ANSWER);
     }
 
     #[test]
