@@ -296,11 +296,17 @@ export const MemoryPanel: React.FC<{ kwantId: string; kwantName: string; onOpenT
     }
   };
 
-  // Phone: while "Find a note" has focus, keep it at the top of the panel, again each time the keyboard
-  // changes the visible height, so the keyboard never covers the first result.
+  // Phone: while "Find a note" has focus, scroll the dialog so the field sits at its top, again each time the
+  // keyboard changes the visible height and each time the results change, so the keyboard never covers them.
   useEffect(() => {
     if (!findFocused || !isPhoneLayout()) return;
-    const lift = () => findRef.current?.scrollIntoView?.({ block: 'start' });
+    const lift = () => {
+      const field = findRef.current;
+      const box = field?.closest<HTMLElement>('.kw-dialog-panel');
+      if (!field || !box) return field?.scrollIntoView?.({ block: 'start' });
+      box.scrollTop += field.getBoundingClientRect().top - box.getBoundingClientRect().top - 8;
+    };
+    lift();
     const first = setTimeout(lift, 50);
     const vv = window.visualViewport;
     vv?.addEventListener('resize', lift);
@@ -310,7 +316,7 @@ export const MemoryPanel: React.FC<{ kwantId: string; kwantName: string; onOpenT
       vv?.removeEventListener('resize', lift);
       window.removeEventListener('resize', lift);
     };
-  }, [findFocused]);
+  }, [findFocused, query]);
 
   const full = (memories?.length ?? 0) >= MAX_MEMORIES;
   const canFind = (memories?.length ?? 0) > MEMORY_FIND_FROM;
@@ -383,7 +389,7 @@ export const MemoryPanel: React.FC<{ kwantId: string; kwantName: string; onOpenT
           {canFind && (
             <div
               ref={findRef}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 bg-zinc-950 border border-zinc-800 rounded-lg focus-within:border-sky-500 transition-colors scroll-mt-2"
+              className="flex items-center gap-1.5 px-2.5 py-0 sm:py-1.5 bg-zinc-950 border border-zinc-800 rounded-lg focus-within:border-sky-500 transition-colors scroll-mt-2"
               data-memory-find
             >
               <Search size={13} className="text-zinc-500 flex-shrink-0" aria-hidden="true" />
@@ -413,7 +419,7 @@ export const MemoryPanel: React.FC<{ kwantId: string; kwantName: string; onOpenT
                 <button
                   type="button"
                   onClick={() => setQuery('')}
-                  className="-my-1 -mr-1 p-1.5 rounded-md text-zinc-400 hover:text-zinc-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
+                  className="sm:-my-1 sm:-mr-1 p-1.5 rounded-md text-zinc-400 hover:text-zinc-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
                   aria-label="Clear the search"
                 >
                   <X size={13} />
@@ -424,7 +430,7 @@ export const MemoryPanel: React.FC<{ kwantId: string; kwantName: string; onOpenT
           <p className="text-[10px] text-zinc-500" data-memory-count role={finding ? 'status' : undefined} aria-live={finding ? 'polite' : undefined}>
             {finding ? (
               <>
-                {shown.length} of {memories.length} {memories.length === 1 ? 'note matches' : 'notes match'}
+                {shown.length} of {memories.length} {shown.length === 1 ? 'notes matches' : 'notes match'}
               </>
             ) : (
               <>

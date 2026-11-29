@@ -77,8 +77,11 @@ test('typing filters (case and accents ignored), the count says so, no match has
   type(f, 'cafe');
   await settle();
   assert.deepEqual(rows(host), ['Café hours: 7 to 15']);
-  assert.equal(countLine(host).textContent, '1 of 72 notes match');
+  assert.equal(countLine(host).textContent, '1 of 72 notes matches');
   assert.equal(countLine(host).getAttribute('role'), 'status');
+  type(f, 'number 7');
+  await settle();
+  assert.equal(countLine(host).textContent, '4 of 72 notes match');
   type(f, 'MILL');
   await settle();
   assert.deepEqual(rows(host), ['Flour supplier: Mill & Co']);
@@ -86,6 +89,7 @@ test('typing filters (case and accents ignored), the count says so, no match has
   await settle();
   assert.equal(rows(host).length, 0);
   assert.match(host.textContent, /No note matches “sourdough”\./);
+  assert.equal(countLine(host).textContent, '0 of 72 notes match');
   assert.equal(countLine(host).previousElementSibling, f.closest('[data-memory-find]'));
   const esc = new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
   f.dispatchEvent(esc);
