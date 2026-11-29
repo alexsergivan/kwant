@@ -369,10 +369,18 @@ export function handOffRetryTask(item: Pick<AwayItem, 'kind' | 'status' | 'task_
  */
 export function handOffRetryError(err: unknown): string {
   const status = err instanceof AwayError ? err.status : 0;
-  if (status === 409) return 'It isn’t failed anymore, so it may already be running again.';
+  if (status === 409) return 'Already running again or finished, so there’s nothing to retry.';
   if (status === 404) return 'Its task is gone, so there’s nothing to run again.';
   const why = err instanceof Error && err.message ? err.message : 'something went wrong';
   return `Couldn’t retry: ${why}`;
+}
+/**
+ * A 409 (the task is running, done or cancelled) or a 404 (the task is gone) can only answer the same way again, so
+ * the row drops its Retry and keeps the line. Network and server errors may pass on a second tap: Retry stays.
+ */
+export function handOffRetryFinal(err: unknown): boolean {
+  const status = err instanceof AwayError ? err.status : 0;
+  return status === 409 || status === 404;
 }
 /** What a hand-off Retry promises. The row names the helper, not the lead, so it says where instead of who. */
 export const HAND_OFF_RETRY_HINT = 'The result goes back to the chat that asked.';

@@ -113,9 +113,35 @@ test('Retry calls retryTask with the row task_id, then the row says Sent again',
   root.unmount();
 });
 
-test('a failed Retry shows the error on the row and the button comes back', async () => {
+test('a 409 keeps the line on the row and drops Retry, because tapping again can only 409 again', async () => {
   calls = [];
   reply = () => ({ ok: false, status: 409, json: async () => ({ error: 'That task is already running.' }) });
+  const { q, root } = await mountInbox();
+  await click(q('[data-handoff-retry="d-venues"]'));
+  assert.equal(q('[data-handoff-retry]'), null, 'no dead-end Retry after a 409');
+  const hint = q('[data-handoff-retry-wrap="d-venues"] [data-handoff-retry-hint]');
+  assert.ok(hint, 'the line still shows');
+  assert.equal(hint.getAttribute('role'), 'alert');
+  assert.match(hint.className, /text-rose-300/);
+  assert.match(q('[data-handoff-retry-wrap="d-venues"]').className, /pl-\[54px\]/, 'at the row text inset');
+  assert.equal(hint.textContent, 'Already running again or finished, so there’s nothing to retry.', 'not the approval wording “expired”');
+  assert.ok(q('[data-inbox-notice], [role="status"]')?.textContent.includes('Already running again or finished, so there’s nothing to retry. (“Compare three venues”)'), 'the notice reuses the line');
+  root.unmount();
+});
+
+test('a 404 also drops Retry and says the task is gone', async () => {
+  calls = [];
+  reply = () => ({ ok: false, status: 404, json: async () => ({ error: 'not found' }) });
+  const { q, root } = await mountInbox();
+  await click(q('[data-handoff-retry="d-venues"]'));
+  assert.equal(q('[data-handoff-retry]'), null);
+  assert.equal(q('[data-handoff-retry-wrap="d-venues"] [data-handoff-retry-hint]').textContent, 'Its task is gone, so there’s nothing to run again.');
+  root.unmount();
+});
+
+test('any other failed Retry shows the error on the row and the button comes back', async () => {
+  calls = [];
+  reply = () => ({ ok: false, status: 502, json: async () => ({ error: 'The server is restarting.' }) });
   const { q, root } = await mountInbox();
   await click(q('[data-handoff-retry="d-venues"]'));
   const b = q('[data-handoff-retry="d-venues"]');
@@ -124,7 +150,7 @@ test('a failed Retry shows the error on the row and the button comes back', asyn
   const hint = q('[data-handoff-retry-wrap="d-venues"] [data-handoff-retry-hint]');
   assert.equal(hint.getAttribute('role'), 'alert');
   assert.match(hint.className, /text-rose-300/);
-  assert.equal(hint.textContent, 'It isn’t failed anymore, so it may already be running again.', 'not the approval wording “expired”');
+  assert.match(hint.textContent, /^Couldn’t retry: /);
   root.unmount();
 });
 

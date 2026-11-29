@@ -35,7 +35,7 @@ import { CheckMarker, DoneCheck } from './DoneCheck';
 import { usePhoneLayout } from '../usePhoneLayout';
 import { approvalFromAway, awayTitle, lateAnswerText } from '../approvals';
 import { type HumanStep, toolsFixOf } from '../humanSteps';
-import { ApprovalDecision, AwayItem, awayApi, failureNotice, resolveFromList, awaySummary, itemLabel, stoppedAction, windowLabel, handOffRetryTask, handOffRetryError, HAND_OFF_RETRY_HINT } from '../away';
+import { ApprovalDecision, AwayItem, awayApi, failureNotice, resolveFromList, awaySummary, itemLabel, stoppedAction, windowLabel, handOffRetryTask, handOffRetryError, handOffRetryFinal, HAND_OFF_RETRY_HINT } from '../away';
 import { InboxGroup, InboxItem, ReviewItem, isBeingChecked, isReview, pendingHeld, reviewWord, wallNext } from '../api/inbox';
 import { pocketApi, wallPhotoUrl } from '../pocketApi';
 import {
@@ -246,7 +246,7 @@ interface RowProps {
   /** failed-handoff-retry: Retry on a failed hand-off that names its board task (the result goes back to the lead). */
   onRetryTask?: (i: InboxItem, taskId: string) => void;
   /** That Retry's outcome on this row: sent (until the row leaves the list) or the error line. */
-  retried?: { sent: true } | { error: string } | null;
+  retried?: { sent: true } | { error: string; final?: boolean } | null;
 }
 
 /** pa4c: a finished quiz's Done meta, "24 players". The end time sits on the row's top line, like every Done row. */
@@ -335,6 +335,8 @@ const AnyRow: React.FC<RowProps> = ({ item: raw, selected, focusable, wide, busy
   const handOffTask = isReview(item) || !onRetryTask ? null : handOffRetryTask(item as AwayItem);
   const sentAgain = !!retried && 'sent' in retried;
   const retryError = retried && 'error' in retried ? retried.error : null;
+  // A 409 or 404 can only repeat itself, so the row keeps the line and drops the button.
+  const retryFinal = !!retried && 'error' in retried && !!retried.final;
   const review = isReview(item) ? item : null;
   const title = rowTitle(item);
   // The server decides one_tap; an item with no verdict (Not checked yet, Being checked) never gets inline Approve.
@@ -468,21 +470,23 @@ const AnyRow: React.FC<RowProps> = ({ item: raw, selected, focusable, wide, busy
 
       {handOffTask && onRetryTask && (
         <div className="px-3 pb-3 pl-[54px]" data-handoff-retry-wrap={item.id}>
-          <button
-            type="button"
-            disabled={disabled || sentAgain}
-            aria-describedby={`handoff-retry-${item.id}`}
-            onClick={() => onRetryTask(item, handOffTask)}
-            className={`${plainBtn} px-3 text-xs ${wide ? 'h-7' : 'h-11'}`}
-            data-handoff-retry={item.id}
-          >
-            {sentAgain ? <Check size={12} aria-hidden="true" /> : <RotateCcw size={12} aria-hidden="true" />}
-            {sentAgain ? 'Sent again' : 'Retry'}
-          </button>
+          {!retryFinal && (
+            <button
+              type="button"
+              disabled={disabled || sentAgain}
+              aria-describedby={`handoff-retry-${item.id}`}
+              onClick={() => onRetryTask(item, handOffTask)}
+              className={`${plainBtn} px-3 text-xs ${wide ? 'h-7' : 'h-11'}`}
+              data-handoff-retry={item.id}
+            >
+              {sentAgain ? <Check size={12} aria-hidden="true" /> : <RotateCcw size={12} aria-hidden="true" />}
+              {sentAgain ? 'Sent again' : 'Retry'}
+            </button>
+          )}
           <p
             id={`handoff-retry-${item.id}`}
             role={retryError ? 'alert' : undefined}
-            className={`mt-1.5 text-[11px] ${retryError ? 'text-rose-300' : 'text-zinc-400'}`}
+            className={`${retryFinal ? '' : 'mt-1.5 '}text-[11px] ${retryError ? 'text-rose-300' : 'text-zinc-400'}`}
             data-handoff-retry-hint
           >
             {retryError ?? HAND_OFF_RETRY_HINT}
@@ -1061,7 +1065,7 @@ export const InboxNew: React.FC<InboxNewProps> = ({
   const onRetry = (item: InboxItem, approvalId: string) => act(item, () => awayApi.retryApproval(approvalId));
   // failed-handoff-retry: reruns the hand-off's board task, which sends the result back to the chat that asked.
   // The row says "Sent again" until it leaves the list; an error stays on the row, as well as in the notice.
-  const [retried, setRetried] = useState<Record<string, { sent: true } | { error: string }>>({});
+  const [retried, setRetried] = useState<Record<string, { sent: true } | { error: string; final?: boolean }>>({});
   useEffect(() => {
     setRetried((was) => {
       const ids = Object.keys(was);
@@ -1080,7 +1084,7 @@ export const InboxNew: React.FC<InboxNewProps> = ({
       inboxStore.patch({ busy: null, notice: { text: `Sent again: “${title}”. ${HAND_OFF_RETRY_HINT}`, tone: 'ok' } });
     } catch (err) {
       const line = handOffRetryError(err);
-      setRetried((was) => ({ ...was, [item.id]: { error: line } }));
+      setRetried((was) => ({ ...was, [item.id]: { error: line, final: handOffRetryFinal(err) } }));
       inboxStore.patch({ busy: null, notice: { text: `${line} (“${title}”)`, tone: 'error' } });
     }
     const next = await loadInbox();
