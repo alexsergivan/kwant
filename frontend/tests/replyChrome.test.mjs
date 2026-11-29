@@ -120,8 +120,29 @@ test('DoneCheckLine: only with a check; the server line, or done-check’s defau
   const h = ui.html(ui.DoneCheckLine, { done: { text: null, checked: { state: 'partly', items: [], items_dropped: 0, line: 'Partly checked: 1 of 2 prices matched the shop page.' } } });
   assert.match(h, /data-done-check-line="partly"/);
   assert.match(h, /<b class="[^"]*text-warn[^"]*">Partly checked:<\/b> 1 of 2 prices matched the shop page\./);
-  const d = ui.html(ui.DoneCheckLine, { done: { text: null, checked: { state: 'not_checked', items: [], items_dropped: 0, line: '' } } });
+  const d = ui.html(ui.DoneCheckLine, { done: { text: 'Sent the brief', checked: { state: 'not_checked', items: [], items_dropped: 0, line: '' } } });
   assert.match(d, /Not checked:<\/b> nothing verified this result\./);
+});
+
+test('phone-day-minors: a reply that claimed nothing draws no check line; a Done: claim with no check keeps it', () => {
+  const none = { state: 'not_checked', items: [], items_dropped: 0, line: 'Not checked: nothing verified this result.' };
+  // Claimed nothing: no Done: line, no checks, no parts.
+  assert.equal(ui.html(ui.DoneCheckLine, { done: { text: null, checked: none } }), '');
+  assert.equal(ui.html(ui.DoneCheckLine, { done: { text: '   ', checked: { ...none, line: '' } } }), '');
+  assert.equal(ui.html(ui.DoneCheckLine, { done: { text: null, checked: { ...none, parts: [], parts_total: 0 } } }), '');
+  // A Done: claim with no check: the honest warning stays.
+  const claim = ui.html(ui.DoneCheckLine, { done: { text: 'the room in your photo fits 14', checked: none } });
+  assert.match(claim, /data-done-check-line="not_checked"/);
+  assert.match(claim, /Not checked:<\/b> nothing verified this result\./);
+  // Checks or parts with nothing verified: still drawn.
+  const item = { what: 'npm test', how: 'ran the command', result: 'not_checked', evidence: null };
+  assert.match(ui.html(ui.DoneCheckLine, { done: { text: null, checked: { ...none, items: [item] } } }), /data-done-check-line="not_checked"/);
+  assert.match(ui.html(ui.DoneCheckLine, { done: { text: null, checked: { ...none, parts: [{ text: 'send it to Ana', result: 'not_checked', criteria: [] }] } } }), /data-done-check-line="not_checked"/);
+  assert.match(ui.html(ui.DoneCheckLine, { done: { text: null, checked: { ...none, parts_total: 2 } } }), /data-done-check-line="not_checked"/);
+  // Every other state is drawn with no claim too.
+  for (const state of ['checked', 'partly', 'failed']) {
+    assert.match(ui.html(ui.DoneCheckLine, { done: { text: null, checked: { state, items: [], items_dropped: 0, line: '' } } }), new RegExp(`data-done-check-line="${state}"`));
+  }
 });
 
 // ---- 2. Approve / Change… ----
