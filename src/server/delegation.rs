@@ -774,6 +774,9 @@ async fn run(state: AppState, job: super::turns::JobGuard, d: Delegation, lead: 
         opts.delegation_id = Some(d.id.clone());
         opts.source = Some(super::bot_status::TurnSource::bot(&lead.name));
         opts.busy_slot = Some(slot.clone());
+        // #1480: an engine result flagged as an error (a provider's 400) ends the hand-off failed,
+        // never `completed` with the error as its result
+        opts.error_result_fails = true;
         let (scope, specialist) = (&scope, &specialist);
         // boxed, so the retry loop around the turn adds no stack to it
         async move {
@@ -2119,7 +2122,7 @@ pub async fn tool_delegate(state: &AppState, scope: &super::continuity::SelfScop
     } else {
         kwants.iter().filter(|k| k.id != lead.id && origin.member_ids.contains(&k.id)).collect()
     };
-    let Some(specialist) = kwants.iter().find(|k| k.id == to || k.name.eq_ignore_ascii_case(to)).cloned() else {
+    let Some(specialist) = kwants.iter().find(|k| k.id == to || crate::router::tags::answers_to(&k.name, to)).cloned() else {
         let names: Vec<&str> = pool.iter().map(|k| k.name.as_str()).collect();
         return (format!("No bot named '{to}'. You can delegate to: {}.", names.join(", ")), true);
     };
