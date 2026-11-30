@@ -435,7 +435,33 @@ export const FileTiles: React.FC<{ files: AttachmentRef[]; align?: 'start' | 'en
   </ul>
 );
 
-/** A file in the composer: uploading (with progress), ready, or failed (with the reason and Retry). */
+/** A photo chip's thumbnail: the picked file's own object URL while it uploads (revoked when the chip goes),
+ *  the uploaded copy once it's done. Null for anything that isn't a photo, or a picture that won't load. */
+function useChipThumb(item: PendingUpload | null): { src: string; onError: () => void } | null {
+  const file = item?.file;
+  const [local, setLocal] = useState<string | null>(null);
+  const [broken, setBroken] = useState(false);
+  useEffect(() => {
+    if (!file || typeof URL === 'undefined' || !URL.createObjectURL) return undefined;
+    let url: string;
+    try {
+      url = URL.createObjectURL(file);
+    } catch {
+      return undefined; // no preview is better than a broken chip
+    }
+    setLocal(url);
+    return () => {
+      URL.revokeObjectURL(url);
+      setLocal(null);
+    };
+  }, [file]);
+  if (!item || broken) return null;
+  const src = item.state === 'done' && item.attachment ? attachmentUrl(item.attachment.id) : local;
+  return src ? { src, onError: () => setBroken(true) } : null;
+}
+
+/** A file in the composer: uploading (with progress), ready, or failed (with the reason and Retry).
+ *  A photo shows a 40 px thumbnail in place of the file icon. */
 /**
  * `fresh` is the chip's place in a drop that just landed (0, 1, 2…): it drops into the tray with a
  * short stagger and a tint that fades (0.8.0 drag and drop). Everything else about the chip is as before.
@@ -444,6 +470,8 @@ export const UploadChip: React.FC<{ item: PendingUpload; onRemove: () => void; o
   const pct = Math.round(item.progress * 100);
   const failed = item.state === 'error';
   const video = isVideo(item.mime || item.attachment?.mime) || attachKind({ name: item.name, type: item.mime }) === 'video';
+  const photo = !failed && isInlineImage(item.mime || item.attachment?.mime || '');
+  const thumb = useChipThumb(photo ? item : null);
   return (
     <li
       className={`relative flex items-center gap-2 max-w-full sm:max-w-[16rem] pl-2 pr-1 py-1 rounded-lg border text-[11px] overflow-hidden ${
@@ -452,7 +480,16 @@ export const UploadChip: React.FC<{ item: PendingUpload; onRemove: () => void; o
       data-fresh={fresh !== undefined ? 'true' : undefined}
       style={fresh !== undefined ? ({ '--kw-chip-delay': `${40 + (fresh === 0 ? 0 : fresh === 1 ? 30 : 60)}ms` } as React.CSSProperties) : undefined}
     >
-      {item.state === 'uploading' ? (
+      {thumb ? (
+        <span className="relative shrink-0 w-10 h-10 rounded-md overflow-hidden bg-zinc-900 border border-zinc-700/70" data-chip-thumb>
+          <img src={thumb.src} alt="" onError={thumb.onError} className="w-full h-full object-cover" />
+          {item.state === 'uploading' && (
+            <span className="absolute inset-0 flex items-center justify-center bg-zinc-950/40">
+              <Loader2 size={12} className="text-sky-300 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+            </span>
+          )}
+        </span>
+      ) : item.state === 'uploading' ? (
         <Loader2 size={12} className="shrink-0 text-sky-300 animate-spin motion-reduce:animate-none" aria-hidden="true" />
       ) : failed ? (
         <AlertCircle size={12} className="shrink-0 text-rose-300" aria-hidden="true" />

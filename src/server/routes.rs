@@ -3760,7 +3760,10 @@ async fn run_kwant_turn_inner(
                 // Same engine: today's line, only when it failed just now. Another engine: one
                 // quiet line per chat per outage, also when the account was skipped up front.
                 let notice = match (profile.as_ref(), &from.failure) {
-                    (Some(to), Some(failure)) if same_engine => Some(super::profile_turn::switch_notice(&from.profile, to, failure)),
+                    (Some(to), Some(failure)) if same_engine => {
+                        let tz = crate::zombie::settings::local_tz(&state.db).await;
+                        Some(super::profile_turn::switch_notice(&from.profile, to, failure, &tz))
+                    }
                     (Some(to), _) if !same_engine => {
                         let until = match from.until {
                             Some(t) => Some(super::profile_turn::clock_text(state, t).await),
@@ -4065,7 +4068,8 @@ async fn run_kwant_turn_inner(
                 }
                 let text = match profile {
                     Some(p) => {
-                        super::profile_turn::give_up_notice(&target_kwant.name, p, &failure, i + 1)
+                        let tz = crate::zombie::settings::local_tz(&state.db).await;
+                        super::profile_turn::give_up_notice(&target_kwant.name, p, &failure, i + 1, &tz)
                     }
                     None => format!(
                         "⚠️ [{}] The model provider refused the turn ({}). {}",
