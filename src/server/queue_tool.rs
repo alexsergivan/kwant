@@ -161,7 +161,7 @@ pub(crate) fn build_spec(q: &Value) -> Result<Value, String> {
 
 pub async fn call(state: &AppState, scope: &SelfScope, args: &Value) -> ToolResult {
     if !enabled(state).await {
-        return fail("Pocket apps are off on this kwant.");
+        return fail("Pocket apps are off on this kwant. The person can turn them on in Settings › All spaces › Bots.");
     }
     let q = match queue_arg(args) {
         Ok(Some(q)) => q,
