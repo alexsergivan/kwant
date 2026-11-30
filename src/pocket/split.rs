@@ -67,6 +67,11 @@ pub const HOST_ACTIONS: &[&str] =
     &["add_cost", "edit_cost", "delete_cost", "mark_paid", "undo_paid", "lock", "unlock", "add_person", "remove_person"];
 
 // ---- Money (pure: the settle.py rules) ----
+//
+// `parse_amount`, `shares`, `balances` and `settle` are plain functions over member indexes and
+// integer minor units: no kit state, ctx, Pocket, Rng or serde views (the toolkit.rs pattern of
+// `count_ranked`/`draw_loop`). The kit below only wraps them, so roadmap pa12-money can
+// `pub use crate::pocket::split::{parse_amount, shares, settle}` from toolkit.rs unchanged.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Currency {
@@ -1293,6 +1298,27 @@ mod tests {
                 assert_eq!(shares(c.cents, c.paid_by, &c.split).iter().map(|x| x.1).sum::<i64>(), c.cents);
             }
         }
+    }
+
+    #[test]
+    fn the_pure_maths_is_deterministic_and_adds_up() {
+        // The same inputs always give the same answer, and nothing is lost to rounding
+        let mut r = Xs(0xc0ff_ee11);
+        for _ in 0..200 {
+            let n = 2 + r.below(29) as usize;
+            let cents = 1 + r.below(MAX_MINOR as u64) as i64;
+            let split: Vec<usize> = (0..n).filter(|_| r.below(2) == 0).collect();
+            let split = if split.is_empty() { vec![0] } else { split };
+            let payer = r.below(n as u64) as usize;
+            let a = shares(cents, payer, &split);
+            assert_eq!(a, shares(cents, payer, &split));
+            assert_eq!(a.iter().map(|x| x.1).sum::<i64>(), cents, "sum of shares is the total");
+            let costs = vec![MathCost { cents, paid_by: payer, split: split.clone() }, MathCost { cents: cents / 3 + 1, paid_by: (payer + 1) % n, split }];
+            let ns = nets(&balances(n, &costs, &[]));
+            assert_eq!(ns.iter().sum::<i64>(), 0, "balances sum to 0");
+            assert_eq!(settle(&ns), settle(&ns.clone()), "settle is deterministic");
+        }
+        assert_eq!(parse_amount("12,5", EUR), parse_amount("12,5", EUR));
     }
 
     #[test]
