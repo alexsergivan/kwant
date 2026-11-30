@@ -1109,6 +1109,7 @@ async fn self_tools_are_scoped_to_the_turn_and_kwant() {
             "memory_update",
             "memory_remove",
             "memory_search",
+            "idea_drop",
             "skill_propose",
             "skill_get",
             "present_result",
