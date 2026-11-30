@@ -284,7 +284,7 @@ pub(crate) fn expand_fill(rule: &Value, now: NaiveDateTime) -> Result<Vec<Value>
 
 pub async fn call(state: &AppState, scope: &SelfScope, args: &Value) -> ToolResult {
     if !enabled(state).await {
-        return fail("Pocket apps are off on this kwant. The person can turn them on in Settings › All spaces › Bots.");
+        return fail(format!("Pocket apps are off on this kwant. The person can turn them on in {}.", crate::pocket::SWITCH_PAGE));
     }
     let desk_in = match desk_arg(args) {
         Ok(Some(d)) => d,

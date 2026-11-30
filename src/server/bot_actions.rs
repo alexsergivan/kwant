@@ -494,7 +494,7 @@ impl Ctx<'_> {
         let r = r.trim_start_matches('@');
         let all = self.db().list_kwants(&self.space).await.unwrap_or_default();
         all.into_iter()
-            .find(|k| k.name.eq_ignore_ascii_case(r))
+            .find(|k| crate::router::tags::answers_to(&k.name, r))
             .ok_or_else(|| fail(format!("There is no bot \"{r}\" in your space; bot_list shows them.")))
     }
 
