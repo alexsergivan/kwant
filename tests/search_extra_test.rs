@@ -391,7 +391,7 @@ async fn a_bot_finds_a_file_it_shared_itself_even_in_a_chat_it_cant_search() {
 
     let (s, v) = get(&env, "/api/search/extra?q=invoice", Some(&tok)).await;
     assert_eq!(s, StatusCode::OK, "{v}");
-    assert_eq!(file_ids(&v), [by_k1.clone()], "k1's own share only; back-office isn't a chat k1 may search: {v}");
+    assert_eq!(file_ids(&v), std::slice::from_ref(&by_k1), "k1's own share only; back-office isn't a chat k1 may search: {v}");
     assert_eq!(v["files"][0]["channel_id"], back_office.as_str(), "{v}");
 
     // k2 leads back-office, so it finds both; the person sees both
@@ -419,7 +419,7 @@ async fn a_thread_file_is_found_in_the_bots_own_thread_and_not_in_another_bots()
 
     let (s, v) = get(&env, "/api/search/extra?q=receipt", Some(&tok)).await;
     assert_eq!(s, StatusCode::OK, "{v}");
-    assert_eq!(file_ids(&v), [in_t1.clone()], "k1's own thread only, never k2's: {v}");
+    assert_eq!(file_ids(&v), std::slice::from_ref(&in_t1), "k1's own thread only, never k2's: {v}");
     let hit = &v["files"][0];
     assert_eq!(hit["thread_id"], t1.id.as_str(), "{hit}");
     assert_eq!(hit["kwant_id"], env.k1.id.as_str(), "a thread file names the thread's bot: {hit}");
