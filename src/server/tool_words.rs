@@ -196,6 +196,21 @@ pub fn wants_to(tool: &str, server: Option<&str>) -> String {
     words(tool, server, true)
 }
 
+/// [`wants_to`], but only for a tool kwant's verb table knows (a `VERBS` row, a built-in alias or a
+/// Claude Code browser tool); `None` for any other tool, so the caller keeps naming it. The words
+/// a Telegram approval uses (telegram-approval-words): `mcp__kwnt_tools__browser_act` → "use the
+/// browser", `send_message` on `slack` → "send a message on Slack". `source` is the card's
+/// `details.source`: an MCP card with no server is that server's own tool, so an MCP `Bash` with a
+/// blank server is never claude's Bash and stays `None` (33u).
+pub fn known_wants_to(tool: &str, server: Option<&str>, source: Option<&str>) -> Option<String> {
+    let (name, place) = split(tool, server);
+    if place.is_none() && source == Some("mcp") {
+        return None;
+    }
+    verb(name, place.is_none())?;
+    Some(wants_to(tool, server))
+}
+
 /// [`doing`] (`base` false) or [`wants_to`] (`base` true): toolLabel.ts `verb`.
 fn words(tool: &str, server: Option<&str>, base: bool) -> String {
     let (name, server) = split(tool, server);
@@ -219,7 +234,7 @@ fn words(tool: &str, server: Option<&str>, base: bool) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{action, doing, wants_to, BUILT_INS};
+    use super::{action, doing, known_wants_to, wants_to, BUILT_INS};
     use serde_json::Value;
 
     #[test]
@@ -360,6 +375,43 @@ mod tests {
             assert_eq!(wants_to(tool, server), base, "{tool} {server:?}");
             let push = c["push"].as_bool().unwrap();
             assert_eq!(action(tool, server, c["source"].as_str()), push.then_some(base), "{tool} {server:?} {:?}", c["source"]);
+        }
+    }
+
+    /// telegram-approval-words: a tool the verb table knows reads as the card and the push say it;
+    /// any other tool is `None`, so Telegram keeps naming it and its server.
+    #[test]
+    fn known_tools_read_in_words_and_others_keep_their_names() {
+        for (tool, server, source, words) in [
+            ("browser_act", Some("kwnt_tools"), Some("mcp"), "use the browser"),
+            ("mcp__kwnt_tools__browser_act", None, None, "use the browser"),
+            ("mcp__kwnt_tools__browser_open", Some(""), Some("mcp"), "open a page"),
+            ("send_message", Some("slack"), Some("mcp"), "send a message on Slack"),
+            ("create_issue", Some("github"), Some("mcp"), "open an issue on GitHub"),
+            ("mcp__browser__agent_browser_tab_new", None, Some("mcp"), "use the browser"),
+            ("Glob", None, Some("claude_builtin"), "look for files"),
+        ] {
+            assert_eq!(known_wants_to(tool, server, source).as_deref(), Some(words), "{tool} {server:?}");
+            assert_eq!(known_wants_to(tool, server, source).unwrap(), wants_to(tool, server), "{tool}: the push's words");
+        }
+        for (tool, server, source) in [
+            ("lookup", Some("files"), Some("mcp")),
+            ("GITHUB_CREATE_ISSUE", Some("composio"), Some("mcp")),
+            ("mcp__srv__foo_bar", None, None),
+            ("memory_add", Some("kwnt_tools"), Some("mcp")),
+            ("Foo", None, Some("claude_builtin")),
+            ("shell", None, Some("local_shell")),
+            ("", None, None),
+            // An MCP server's own `read` or `task` isn't claude's
+            ("read", Some("fs"), Some("mcp")),
+            ("mcp__linear__task", None, None),
+            // 33u: an MCP card named `Bash` with a blank or no server keeps its name
+            ("Bash", Some(""), Some("mcp")),
+            ("Bash", Some("  "), Some("mcp")),
+            ("Bash", None, Some("mcp")),
+            ("browser_act", None, Some("mcp")),
+        ] {
+            assert_eq!(known_wants_to(tool, server, source), None, "{tool} {server:?}");
         }
     }
 }

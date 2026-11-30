@@ -94,7 +94,8 @@ import { SetupNeededCard, newestSetupId, parseSetupMeta } from './SetupNeededCar
 import { ConnectionSuggestionMeta, parseConnectionMeta } from '../connectionSuggestions';
 import { routeLineWhy, routeRole, routeWhyText } from '../routeReason';
 import { useInbox } from '../inboxStore';
-import { doneItemsOf, doneOf } from '../replyDone';
+import { doneItemsOf, doneOf, onlyNoteSteps } from '../replyDone';
+import { parseToolCalls } from '../mcp';
 import { APPROVE_TEXT, approveRowId, changePlaceholder, refocusAfterApprove } from '../approvalAsk';
 import { DoneCheckLine } from './DoneMarker';
 import { ApproveRow } from './ApproveRow';
@@ -366,6 +367,12 @@ export interface ChatViewProps {
   onContinueFrom?: (msg: ChatMessage) => Promise<string | void>;
   /** The open thread's kind ('chat' or 'delegation'); absent in the bot's main chat. */
   threadKind?: string | null;
+  /**
+   * failed-handoff-retry: in a hand-off's thread, the failed hand-off's board task; Retry reruns it, so the result goes
+   * back to the chat that asked. Null when this thread has no failed hand-off with a task: its notices then offer no
+   * Retry, since sending the message again here would rerun the helper without ever reaching the lead.
+   */
+  handOffTaskId?: string | null;
   /** The open thread's `created_by` and title: "pocket-guest" is a front desk guest's thread (its composer replies to the guest). */
   threadCreatedBy?: string | null;
   threadTitle?: string | null;
@@ -703,6 +710,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   stripHasApproval = false,
   onContinueFrom,
   threadKind,
+  handOffTaskId = null,
   threadCreatedBy,
   threadTitle,
   continuedFrom,
@@ -2066,6 +2074,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
     stickRef.current = true;
     if ((await onSendMessage(target.text, target.attachments)) === false) throw new Error('not sent');
   };
+  // failed-handoff-retry: a hand-off's thread retries the hand-off itself (or offers no Retry), never a resend.
+  const handOffThread = threadKind === 'delegation';
+  const retryFor = (id: string) => (handOffThread && !handOffTaskId ? null : retries.get(id));
+  const retryHere = handOffThread && handOffTaskId ? () => awayApi.retryTask(handOffTaskId) : retrySend;
 
   const switchNoteFor = useMemo(
     () => assignSwitchNotes(switchNotes ?? [], messages, (m) => botDisplayName(m.sender_id, knownBots)),
@@ -2178,8 +2190,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
           key={msg.id}
           messageId={msg.id}
           interruption={interruption}
-          retry={retries.get(msg.id)}
-          onRetry={retrySend}
+          retry={retryFor(msg.id)}
+          onRetry={retryHere}
+          handOff={handOffThread}
           flash={flashId === msg.id}
         />
       );
@@ -2191,8 +2204,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
           messageId={msg.id}
           meta={isolation}
           text={msg.text}
-          retry={canRun === false ? null : retries.get(msg.id)}
-          onRetry={retrySend}
+          retry={canRun === false ? null : retryFor(msg.id)}
+          onRetry={retryHere}
           onOpenComputerSettings={onOpenComputerSettings}
           onOpenAccounts={onOpenAccounts}
           onChangeTeamFolder={onChangeTeamFolder}
@@ -2373,7 +2386,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const cost = isUser ? null : replyCostWords(msg.meta);
     const asksOk = msg.id === approveId;
     // A reply that asks (the Approve row, or the thumbs as yes/no) is never marked done.
-    const done = isUser ? null : doneOf(msg, doneItems, { asks: asksOk || (msg.id === questionId && !answered.has(msg.id)) });
+    const done = isUser
+      ? null
+      : doneOf(msg, doneItems, {
+          asks: asksOk || (msg.id === questionId && !answered.has(msg.id)),
+          notesOnly: onlyNoteSteps(savedActivity?.steps, savedActivity ? null : msg.tool_calls ? parseToolCalls(msg.tool_calls) : null),
+        });
     // Any auto-routed channel, not only #general: the server attaches `routing` wherever it picked the bot.
     const routed = isUser ? null : parseRoutingMeta(msg.meta);
     // A stream's saved copy, once the live row is gone: its avatar hops (after a routed reply's 200 ms hand-off).
@@ -2756,7 +2774,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     renderConnectionSuggestion, renderWatchReport, renderBotAction, renderHire, renderRouteChoice, onSendMessage,
     onOpenComputerSettings, onOpenAccounts, onChangeTeamFolder, onEditBot, onOpenConnections, onOpenToolNote,
     onRecheckEngines, onRaiseBudget, onOpenUsage, onSendToOtherBot, onChangeDecision, onReact, onOpenSkills,
-    onContinueFrom, onVmOpenByPerson, onToggleVmPane,
+    onContinueFrom, onVmOpenByPerson, onToggleVmPane, handOffTaskId,
     // ChatView's own
     listed, askOnly, trialCards, openThoughts, retries, flashId, flashKind, repeatStarts, knownBots, chatBudget,
     approveId, doneItems, questionId, answered, activeKwants, arranged, liveShareIds, detailsAsk, switchNoteFor,
