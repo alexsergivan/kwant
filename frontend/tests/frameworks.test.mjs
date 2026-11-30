@@ -116,6 +116,7 @@ test('card: one row per coding team with its Framework and stop line, the select
   const rows = host.querySelectorAll('[data-framework-team]');
   assert.equal(rows.length, 1, 'only the coding team');
   assert.match(rows[0].textContent, /web.*kwant default · Stops before building/);
+  assert.equal(rows[0].querySelector('b')?.textContent, 'kwant default', 'Mira fix 4: the Framework name is bold');
   assert.equal(host.querySelector('#fw-default').value, 'kwant');
   assert.ok(host.querySelector('[data-new-tag="frameworks"]'), 'New sticker until the first sheet open');
   await click(rows[0].querySelector('button'));
@@ -153,6 +154,14 @@ test('sheet: Framework cards, Coming later line, 3 stop cards with Before buildi
   assert.equal(sheet.querySelector('input[name="fw-stop"]:checked').value, 'before_build');
   assert.match(sheet.querySelector('[data-framework-card="kwant"]').textContent, /Otto \(lead\): Lead.*Pip and Bea: Developer/);
   assert.match(sheet.querySelector('[data-framework-card="bmad"]').textContent, /Cost: Not measured yet/);
+  // Mira fix 6: the other cards name the roles and say the lead covers the gaps.
+  assert.match(sheet.querySelector('[data-framework-card="bmad"]').textContent, /Roles: .+\. The lead covers any role nobody on web has\./);
+  // Mira fix 3: a hat line shows every named bot's avatar (up to 3).
+  const pipBea = [...sheet.querySelectorAll('[data-framework-card="kwant"] li')].find((li) => /Pip and Bea/.test(li.textContent));
+  assert.equal(pipBea.querySelector('span.shrink-0').children.length, 2, 'Pip and Bea each get an avatar');
+  // Mira fix 1: "· Default" is one no-wrap piece beside the title.
+  const def = [...sheet.querySelectorAll('[data-stop-card="before_build"] span')].find((el) => el.textContent === '· Default');
+  assert.ok(def && def.className.includes('whitespace-nowrap'), '· Default never splits');
   assert.equal(sheet.querySelector('[data-framework-save]').textContent, 'Use kwant default');
 });
 

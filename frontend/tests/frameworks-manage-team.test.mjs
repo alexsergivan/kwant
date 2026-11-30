@@ -27,9 +27,27 @@ const m = await loadBundled(`
   export { createRoot } from 'react-dom/client';
   export { ManageTeamModal } from './src/components/ManageTeamModal';
   export { frameworksApi } from './src/frameworks';
+  export { devStore } from './src/devMode';
 `);
 const settle = async (n = 15) => { for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, 0)); };
+const TEAM = { id:'t1', name:'web', lead_kwant_id:'k1', member_kwants:['k1'], created_from_template:'coding', framework_id:'kwant', stop_mode:'before_build' };
+const renderModal = (updates = [], onClose = () => {}) => {
+  const host = document.createElement('div'); document.body.appendChild(host);
+  const root = m.createRoot(host);
+  root.render(m.React.createElement(m.ManageTeamModal, { isOpen:true, team: TEAM, kwants:[{id:'k1',name:'Ada',avatar_sprite:'tech_lead'}], onClose, onUpdateTeam: async (id, b)=>{updates.push([id,b])}, onDeleteTeam: async()=>{} }));
+  return () => { root.unmount(); host.remove(); };
+};
+// Mira fix 2: Frameworks are a Dev mode feature, so Manage team hides the row while Dev mode is off.
+test('Manage team has no Framework row while Dev mode is off', async () => {
+  m.devStore._reset(); m.devStore.setCurrent('spc_demo');
+  const done = renderModal(); await settle();
+  assert.equal(document.querySelector('[data-team-framework-row]'), null, 'no row with Dev mode off');
+  m.devStore.setOn('spc_demo', true); await settle();
+  assert.ok(document.querySelector('[data-team-framework-row]'), 'the row appears when Dev mode turns on');
+  done();
+});
 test('saving the Framework sheet inside Manage team must not also save the team', async () => {
+  m.devStore._reset(); m.devStore.setCurrent('spc_demo'); m.devStore.setOn('spc_demo', true);
   const updates = []; let closed = 0;
   const host = document.createElement('div'); document.body.appendChild(host);
   const team = { id:'t1', name:'web', lead_kwant_id:'k1', member_kwants:['k1'], created_from_template:'coding', framework_id:'kwant', stop_mode:'before_build' };

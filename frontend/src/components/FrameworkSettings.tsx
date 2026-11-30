@@ -121,7 +121,8 @@ const FrameworkCard: React.FC<{
   missing: MissingRole[];
   leadId: string | null;
   bots: Map<string, FrameworkBot>;
-}> = ({ f, name, checked, onPick, current, hats, missing, leadId, bots }) => {
+  teamName: string;
+}> = ({ f, name, checked, onPick, current, hats, missing, leadId, bots, teamName }) => {
   const lines = current ? hatLines(f, hats, leadId) : [];
   const leadName = leadId ? bots.get(leadId)?.name ?? 'The lead' : 'The lead';
   return (
@@ -159,7 +160,11 @@ const FrameworkCard: React.FC<{
             <ul className="space-y-1" aria-label="Who does what">
               {lines.map((l) => (
                 <li key={`${l.lead}-${l.roles}`} className="flex items-center gap-2 text-xs leading-5 text-zinc-300">
-                  <ModernAvatar role={bots.get(l.bot_ids[0])?.avatar_sprite} name={bots.get(l.bot_ids[0])?.name} size={20} modelBadge={false} />
+                  <span className="flex gap-0.5 shrink-0">
+                    {l.bot_ids.slice(0, 3).map((id) => (
+                      <ModernAvatar key={id} role={bots.get(id)?.avatar_sprite} name={bots.get(id)?.name} size={20} modelBadge={false} />
+                    ))}
+                  </span>
                   <span>
                     <Names ids={l.bot_ids} bots={bots} />
                     {l.lead && ' (lead)'}: {l.roles}
@@ -178,7 +183,7 @@ const FrameworkCard: React.FC<{
           )}
           {!current && f.roles.length > 0 && (
             <p className="text-xs leading-5 text-zinc-400">
-              Roles: {f.roles.map((r) => r.label).join(', ')}. Your bots get them when you pick it.
+              Roles: {f.roles.map((r) => r.label).join(', ')}. The lead covers any role nobody on {teamName} has.
             </p>
           )}
           <div className="space-y-0.5 text-[11px] leading-4 text-zinc-400">
@@ -249,7 +254,8 @@ export const FrameworkSheet: React.FC<{
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className="kw-dialog-panel kw-sheet md:animate-none outline-none w-full max-w-[680px] max-h-[90vh] overflow-y-auto rounded-2xl border border-zinc-800 bg-zinc-900 text-zinc-100 shadow-2xl"
+        data-fw-sheet
+        className="kw-dialog-panel kw-sheet outline-none w-full max-w-[680px] max-h-[90vh] overflow-y-auto rounded-2xl border border-zinc-800 bg-zinc-900 text-zinc-100 shadow-2xl"
       >
         <form onSubmit={submit}>
           <div className="px-6 pt-5 max-md:px-4 max-md:pt-2">
@@ -281,6 +287,7 @@ export const FrameworkSheet: React.FC<{
                   missing={f.id === current.framework_id ? team.missing_roles ?? [] : []}
                   leadId={team.lead_kwant_id ?? null}
                   bots={byId}
+                  teamName={team.name}
                 />
               ))}
             </div>
@@ -306,8 +313,10 @@ export const FrameworkSheet: React.FC<{
                       <span aria-hidden="true" className={`w-4 h-4 shrink-0 rounded-full border-2 grid place-items-center ${on ? 'border-sky-400' : 'border-zinc-600'}`}>
                         {on && <span className="w-2 h-2 rounded-full bg-sky-400" />}
                       </span>
-                      <span className="text-[13px] font-semibold text-zinc-100">{c.title}</span>
-                      {c.id === 'before_build' && <span className="text-xs text-zinc-400">· Default</span>}
+                      <span className="flex flex-wrap items-baseline gap-x-1.5 min-w-0">
+                        <span className="text-[13px] font-semibold text-zinc-100">{c.title}</span>
+                        {c.id === 'before_build' && <span className="whitespace-nowrap text-[11px] text-zinc-400">· Default</span>}
+                      </span>
                     </span>
                     <span className="mt-1.5 block text-xs leading-5 text-zinc-300">{c.body}</span>
                   </label>
@@ -369,7 +378,7 @@ const TeamRow: React.FC<{ team: FrameworkTeam; frameworks: Framework[]; bots: Ma
       <div className="flex-1 min-w-0">
         <p className="text-[13px] font-semibold text-zinc-100 truncate">{team.name}</p>
         <p className="text-xs text-zinc-400">
-          {frameworkName(frameworks, teamFrameworkId(team))} · {STOP_LINE[teamStop(team)]}
+          <b className="font-semibold text-zinc-200">{frameworkName(frameworks, teamFrameworkId(team))}</b> · {STOP_LINE[teamStop(team)]}
         </p>
       </div>
       <button type="button" className={ghostBtn} onClick={onChange} aria-label={`Change the Framework for ${team.name}`}>
