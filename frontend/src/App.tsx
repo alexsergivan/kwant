@@ -7,6 +7,7 @@ import { DecidingMap, applyDecideEvent, decisionsApi, hydrateDeciding } from './
 import { Sidebar, Kwant, Channel, Team, memberIdsOf, realAskCount } from './components/Sidebar';
 import { chatAfterBotDelete, dropBotFromTeams, normalizeChannels, normalizeTeams } from './botDelete';
 import { SpaceSettings, SpaceSettingsTab } from './components/SpaceSettings';
+import { OPEN_SPACE_DOCS_EVENT } from './keepFile';
 import { InboxPage } from './components/InboxPage';
 import type { MessageTarget } from './components/DoneDetail';
 import { AppSettingsPage, AppsSection, InboxTab, SettingsScope, SpaceView, appSettingsPageForRow, viewSegment } from './nav';
@@ -427,6 +428,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const [settingsClosedCount, setSettingsClosedCount] = useState(0);
   // Set when Accounts opens from a "Sign in with Claude" hint, to focus that button.
   const [claudeSignInFocus, setClaudeSignInFocus] = useState(0);
+  // keep-file-for-bot: bumped when a chat's "Keep files for <bot>" opens Documents, so its Add button takes focus.
+  const [docsFocusAdd, setDocsFocusAdd] = useState(0);
   // Set by a routine card's Edit or Pause, so Routines opens at that routine.
   const [routineFocus, setRoutineFocus] = useState<RoutineFocus | null>(null);
   // Apps & accounts opens at a section (AI accounts, Advanced); seq re-scrolls on a second ask.
@@ -444,6 +447,17 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     setSpaceSettingsTab(tab);
     playSfx('click');
   };
+  // keep-file-for-bot: a chat file's "Space docs" link and the "Keep files for <bot>" chip open Documents.
+  const openSpaceSettingsRef = useRef(openSpaceSettings);
+  openSpaceSettingsRef.current = openSpaceSettings;
+  useEffect(() => {
+    const onOpen = (e: Event) => {
+      openSpaceSettingsRef.current('docs');
+      if ((e as CustomEvent<{ focusAdd?: boolean }>).detail?.focusAdd) setDocsFocusAdd(Date.now());
+    };
+    window.addEventListener(OPEN_SPACE_DOCS_EVENT, onOpen);
+    return () => window.removeEventListener(OPEN_SPACE_DOCS_EVENT, onOpen);
+  }, []);
   // The suggestion's Turn on: Settings › This space › General, the Dev mode card (first there) in view and
   // focused. It doesn't switch Dev mode on: the person presses the button on the card.
   const openDevSuggest = () => {
@@ -5303,6 +5317,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           channels={channels}
           teams={teams}
           focusClaudeSignIn={claudeSignInFocus}
+          docsFocusAdd={docsFocusAdd}
           onProfilesChanged={setProfiles}
           pendingSkills={pendingSkillCounts}
           onSpaceSaved={() => onSpacesChanged()}
