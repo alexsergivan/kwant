@@ -313,3 +313,214 @@ async fn a_query_with_no_words_is_400_and_the_limit_holds() {
     assert_eq!(s, StatusCode::OK);
     assert!(v.is_array(), "{v}");
 }
+
+// Rigel's QA finding 3 (Ada's review, Nov 30): the branches the first four tests didn't reach.
+
+/// A turn token for `k`, as a live turn of that bot has.
+async fn bot_token(env: &Env, k: &Kwant) -> String {
+    let token = format!("tok-{}", k.id);
+    let scope = SelfScope { kwant_id: k.id.clone(), kwant_name: k.name.clone(), ..Default::default() };
+    env.state.self_tools.lock().await.insert(token.clone(), scope);
+    token
+}
+
+/// An attachment row, not yet linked to any message: an upload never sent, or one about to be.
+async fn upload(env: &Env, name: &str, source: &str, by: Option<&str>) -> String {
+    env.state
+        .db
+        .insert_attachment(&NewAttachment {
+            sha256: "2".repeat(64),
+            name: name.into(),
+            mime: "text/csv".into(),
+            size: 7,
+            source: source.into(),
+            kwant_id: by.map(Into::into),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .id
+}
+
+/// A file shared by bot `by` (`source = 'agent'`) with a message in `channel`.
+async fn share(env: &Env, name: &str, by: &Kwant, channel: &str) -> String {
+    let id = upload(env, name, "agent", Some(by.id.as_str())).await;
+    let m = env.state.db.insert_message(&msg(Some(channel), None, &format!("{} shared {name}", by.name))).await.unwrap();
+    env.state.db.link_attachments(std::slice::from_ref(&id), &m.id, channel, Some(channel), None, None).await.unwrap();
+    id
+}
+
+/// A file the person sent in thread `thread`: thread files keep channel and direct chat empty.
+async fn attach_in_thread(env: &Env, name: &str, thread: &str) -> String {
+    let id = upload(env, name, "user", None).await;
+    let message = format!("msg-in-{thread}-{name}");
+    env.state.db.link_attachments(std::slice::from_ref(&id), &message, thread, None, None, Some(thread)).await.unwrap();
+    id
+}
+
+fn file_ids(v: &Value) -> Vec<String> {
+    v["files"].as_array().unwrap().iter().filter_map(|f| f["id"].as_str().map(str::to_string)).collect()
+}
+
+/// A channel only `lead` is in: other bots may not search it (not #general, not theirs).
+async fn private_channel(env: &Env, name: &str, lead: &Kwant) -> String {
+    env.state
+        .db
+        .create_channel(
+            &SpaceId::default_space(),
+            &NewChannel {
+                name: name.into(),
+                description: None,
+                lead_kwant_id: lead.id.clone(),
+                member_kwants: vec![lead.id.clone()],
+                routing_mode: "auto".into(),
+            },
+        )
+        .await
+        .unwrap()
+        .id
+}
+
+#[tokio::test]
+async fn a_bot_finds_a_file_it_shared_itself_even_in_a_chat_it_cant_search() {
+    let env = setup().await;
+    let back_office = private_channel(&env, "back-office", &env.k2).await;
+    let by_k1 = share(&env, "invoice-k1.csv", &env.k1, &back_office).await;
+    let by_k2 = share(&env, "invoice-k2.csv", &env.k2, &back_office).await;
+    let tok = bot_token(&env, &env.k1).await;
+
+    let (s, v) = get(&env, "/api/search/extra?q=invoice", Some(&tok)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(file_ids(&v), [by_k1.clone()], "k1's own share only; back-office isn't a chat k1 may search: {v}");
+    assert_eq!(v["files"][0]["channel_id"], back_office.as_str(), "{v}");
+
+    // k2 leads back-office, so it finds both; the person sees both
+    let tok2 = bot_token(&env, &env.k2).await;
+    let (_, v) = get(&env, "/api/search/extra?q=invoice", Some(&tok2)).await;
+    let mut ids = file_ids(&v);
+    ids.sort();
+    let mut both = vec![by_k1.clone(), by_k2.clone()];
+    both.sort();
+    assert_eq!(ids, both, "{v}");
+    let (_, v) = get(&env, "/api/search/extra?q=invoice", None).await;
+    let mut ids = file_ids(&v);
+    ids.sort();
+    assert_eq!(ids, both, "{v}");
+}
+
+#[tokio::test]
+async fn a_thread_file_is_found_in_the_bots_own_thread_and_not_in_another_bots() {
+    let env = setup().await;
+    let t1 = env.state.db.create_thread(&env.k1.id, "Side quest", "chat", None, "user").await.unwrap();
+    let t2 = env.state.db.create_thread(&env.k2.id, "Other quest", "chat", None, "user").await.unwrap();
+    let in_t1 = attach_in_thread(&env, "receipt-t1.csv", &t1.id).await;
+    let in_t2 = attach_in_thread(&env, "receipt-t2.csv", &t2.id).await;
+    let tok = bot_token(&env, &env.k1).await;
+
+    let (s, v) = get(&env, "/api/search/extra?q=receipt", Some(&tok)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(file_ids(&v), [in_t1.clone()], "k1's own thread only, never k2's: {v}");
+    let hit = &v["files"][0];
+    assert_eq!(hit["thread_id"], t1.id.as_str(), "{hit}");
+    assert_eq!(hit["kwant_id"], env.k1.id.as_str(), "a thread file names the thread's bot: {hit}");
+    assert!(hit.get("channel_id").is_none(), "{hit}");
+
+    // The person sees both threads' files
+    let (_, v) = get(&env, "/api/search/extra?q=receipt", None).await;
+    let mut ids = file_ids(&v);
+    ids.sort();
+    let mut both = vec![in_t1, in_t2.clone()];
+    both.sort();
+    assert_eq!(ids, both, "{v}");
+    let t2_hit = v["files"].as_array().unwrap().iter().find(|f| f["id"] == in_t2.as_str()).unwrap();
+    assert_eq!(t2_hit["kwant_id"], env.k2.id.as_str(), "{t2_hit}");
+}
+
+#[tokio::test]
+async fn a_bot_never_finds_an_unsent_upload_even_its_own() {
+    let env = setup().await;
+    seed(&env).await; // has the person's unsent "price-list-draft.csv"
+    // Unsent: the person's upload into k1's direct chat, and k1's own agent upload
+    env.state
+        .db
+        .insert_attachment(&NewAttachment {
+            sha256: "3".repeat(64),
+            name: "quote-draft.csv".into(),
+            mime: "text/csv".into(),
+            size: 7,
+            source: "user".into(),
+            context_id: Some(env.k1.id.clone()),
+            direct_kwant_id: Some(env.k1.id.clone()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    upload(&env, "quote-draft-by-k1.csv", "agent", Some(env.k1.id.as_str())).await;
+    let tok = bot_token(&env, &env.k1).await;
+
+    for q in ["quote%20draft", "price%20list%20draft"] {
+        let (s, v) = get(&env, &format!("/api/search/extra?q={q}"), Some(&tok)).await;
+        assert_eq!(s, StatusCode::OK, "{q}: {v}");
+        assert_eq!(v["files"], serde_json::json!([]), "{q}: no message, so never listed: {v}");
+        let (_, v) = get(&env, &format!("/api/search/extra?q={q}"), None).await;
+        assert_eq!(v["files"], serde_json::json!([]), "{q}: not for the person either: {v}");
+    }
+}
+
+#[tokio::test]
+async fn a_non_ascii_name_is_found_in_any_case() {
+    let env = setup().await;
+    let oil = attach(&env, "Ölpreise.csv", Some(&env.general), None).await;
+    attach(&env, "Brotpreise.csv", Some(&env.general), None).await;
+    let docs = env.tmp.path().join("docs");
+    std::fs::create_dir_all(&docs).unwrap();
+    std::fs::write(docs.join("Öl-Liste.md"), "# Öl").unwrap();
+
+    // "öl", "ÖL" and "Öl": SQL can't fold Ö, so these are matched after the read
+    for q in ["%C3%B6l", "%C3%96L", "%C3%96l"] {
+        let (s, v) = get(&env, &format!("/api/search/extra?q={q}"), None).await;
+        assert_eq!(s, StatusCode::OK, "{q}: {v}");
+        let mut got = names(&v, "files");
+        got.sort();
+        assert_eq!(got, ["Öl-Liste.md", "Ölpreise.csv"], "{q}: never Brotpreise.csv: {v}");
+        assert!(file_ids(&v).contains(&oil), "{q}: {v}");
+    }
+    // A non-ASCII word with an ASCII one: both must be in the name
+    let (_, v) = get(&env, "/api/search/extra?q=%C3%96L%20csv", None).await;
+    assert_eq!(names(&v, "files"), ["Ölpreise.csv"], "{v}");
+    let (_, v) = get(&env, "/api/search/extra?q=%C3%B6l%20pdf", None).await;
+    assert_eq!(v["files"], serde_json::json!([]), "{v}");
+
+    // A bot that may search #general finds it the same way
+    let tok = bot_token(&env, &env.k1).await;
+    let (_, v) = get(&env, "/api/search/extra?q=%C3%B6l%20csv", Some(&tok)).await;
+    assert_eq!(file_ids(&v), [oil], "{v}");
+}
+
+#[tokio::test]
+async fn a_query_of_more_than_16_words_answers_and_matches_on_the_first_16() {
+    let env = setup().await;
+    const FIRST_16: [&str; 16] = [
+        "alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliett", "kilo", "lima",
+        "mike", "november", "oscar", "papa",
+    ];
+    let all_16 = attach(&env, &format!("{}.csv", FIRST_16.join("-")), Some(&env.general), None).await;
+    // Missing the 16th word: must not match
+    attach(&env, &format!("{}.csv", FIRST_16[..15].join("-")), Some(&env.general), None).await;
+    env.state.db.add_memory(&env.k1.id, &FIRST_16.join(" "), "user").await.unwrap();
+
+    // Words 17 and on ("quebec" … "zulu") are in neither name nor note, so they must be ignored
+    let tail = ["quebec", "romeo", "sierra", "tango", "uniform", "victor", "whiskey", "xray", "yankee", "zulu"];
+    let q = FIRST_16.iter().chain(tail.iter()).copied().collect::<Vec<_>>().join("%20");
+    let (s, v) = get(&env, &format!("/api/search/extra?q={q}"), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(file_ids(&v), [all_16], "the first 16 words decide: {v}");
+    assert_eq!(names(&v, "notes"), [FIRST_16.join(" ")], "notes also read the first 16 words: {v}");
+
+    // One word in front pushes "papa" past the cut, and "quebec" is in no name: nothing matches
+    let reordered = tail.iter().take(1).chain(FIRST_16.iter()).copied().collect::<Vec<_>>().join("%20");
+    let (s, v) = get(&env, &format!("/api/search/extra?q={reordered}"), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(v["files"].as_array().unwrap().is_empty(), "{v}");
+    assert!(v["notes"].as_array().unwrap().is_empty(), "{v}");
+}
