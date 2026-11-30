@@ -1032,7 +1032,7 @@ fn validate_waiting(spec: &Value) -> Result<(), String> {
 pub async fn bot_in_space(state: &AppState, space: &SpaceId, who: &str) -> Option<crate::db::models::Kwant> {
     let who = who.trim().trim_start_matches('@');
     let bots = state.db.list_kwants(space).await.ok()?;
-    bots.iter().find(|k| k.id == who).or_else(|| bots.iter().find(|k| k.name.eq_ignore_ascii_case(who))).cloned()
+    bots.iter().find(|k| k.id == who).or_else(|| bots.iter().find(|k| crate::router::tags::answers_to(&k.name, who))).cloned()
 }
 
 /// Creates a mission and its tasks (backlog, or ready when active and free of dependencies).

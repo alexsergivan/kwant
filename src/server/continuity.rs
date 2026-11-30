@@ -492,6 +492,8 @@ pub(crate) const READ_ONLY_SELF_TOOLS: &[&str] = &[
     "hire_status",
     "list_attachments",
     "read_attachment",
+    // Paid only through the space's own OpenAI key, capped per video and per day
+    super::watch_video::TOOL,
     super::space_docs::TOOL,
     super::bot_files::READ_FILE,
     super::bot_files::LIST_DIR,
@@ -771,6 +773,7 @@ fn tool_list(scope: &SelfScope, board: bool, notes: bool) -> Value {
         if scope.origin.is_some() {
             list.extend(delegation_tools());
             list.extend(super::attachments::tools());
+            list.push(super::watch_video::tool());
             list.push(super::space_docs::tool());
             list.extend(super::connection_suggest::tools());
             if scope.cancel.is_some() {
@@ -1443,6 +1446,8 @@ pub async fn self_endpoint(
             }
             let (content, is_error) = if name == "read_attachment" && scope.origin.is_some() {
                 super::attachments::tool_read(&state, &scope, args).await
+            } else if name == super::watch_video::TOOL && scope.origin.is_some() {
+                super::watch_video::tool_call(&state, &scope, args).await
             } else if name == BROWSER_SCREENSHOT {
                 browser_screenshot_tool(&state, &scope, args).await
             } else if crate::pocket::wall_pick::handles(name) {
