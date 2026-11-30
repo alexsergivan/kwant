@@ -21,6 +21,18 @@ pub const MAX_PLAYERS: u64 = 60;
 pub const MAX_COLLECTIONS: usize = 12;
 pub const MAX_FIELDS: usize = 12;
 pub const MAX_PER_GUEST: u64 = 50;
+/// pa12 L6 (plan section 5): rows in one pocket, all collections together. `put` and `answer`
+/// refuse a new row past it with [`ROWS_FULL`]; an overwrite still works.
+pub const MAX_POCKET_ROWS: usize = 3_000;
+pub const ROWS_FULL: &str = "This pocket app is full: it already holds 3,000 entries.";
+/// The kit state, serialized: an action that would leave it bigger is a 409 `full` with
+/// [`STATE_FULL`], and nothing is saved.
+pub const MAX_STATE_BYTES: usize = 512 * 1024;
+pub const STATE_FULL: &str = "This pocket app is out of room, so that wasn't saved.";
+/// One viewer's view, serialized. A list of rows longer than [`MAX_VIEW_ROWS`] sends the newest
+/// ones; a view still over this drops rows oldest first. `count` stays the true number.
+pub const MAX_VIEW_BYTES: usize = 64 * 1024;
+pub const MAX_VIEW_ROWS: usize = 200;
 pub const TEXT_MAX: u64 = 500;
 pub const MAX_CHOICES: usize = 20;
 pub const CHOICE_MAX: usize = 80;
