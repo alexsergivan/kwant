@@ -57,7 +57,7 @@ async function mount(el) {
   const root = createRoot(host);
   root.render(el);
   await settle();
-  const v = { host, done: () => (root.unmount(), host.remove()) };
+  const v = { host, root, done: () => (root.unmount(), host.remove()) };
   mounted.add(v);
   return v;
 }
@@ -74,6 +74,7 @@ const withG = (name, over) => {
 };
 const card = (name, block = raw(name)) => mount(h(m.MarkdownRenderer, { content: F[name].reply, results: { version: 1, blocks: [block] }, messageId: `m-${name}` }));
 const button = (v, text) => [...v.host.querySelectorAll('button, a')].find((b) => b.textContent.trim() === text);
+const c4 = (...votes) => votes.map((v, option) => ({ option, votes: v }));
 const holos = (v) => v.host.querySelectorAll('.kw-sticker-holo, [data-tone="holo"]').length;
 const ok = (b) => assert.ok(m.validPocket(b), 'should validate');
 const bad = (b, why) => assert.equal(m.validPocket(b), null, why);
@@ -221,6 +222,33 @@ test('Picked only when the vote is closed with a winner; a tie stays a plain war
   assert.equal(m.earnedPicked(m.validPocket(noWinner).gather), false);
   assert.equal(m.earnedPicked(m.validPocket(raw('voteTie')).gather), false);
   assert.equal(m.earnedPicked(m.validPocket(raw('voteClosed')).gather), true);
+});
+
+test('a tie for last: the round says both (or all) drop out, the rest of the line as before (vote-ties-and-members, m9)', async () => {
+  const r = raw('voteClosed').gather.result;
+  const two = withG('voteClosed', { result: { ...r, rounds: [{ round: 1, counts: c4(6, 7, 1, 1), exhausted: 0, dropped: [{ option: 2 }, { option: 3 }] }, { round: 2, counts: c4(8, 7), exhausted: 0, dropped: [] }] } });
+  ok(two);
+  const tie = await card('voteClosed', two);
+  assert.match(tie.host.textContent, /Round 1: .*Golden Lotus 1 · Pizza at the clubhouse 1\. Golden Lotus and Pizza at the clubhouse tied for last, so both drop out; their votes move to each voter's next choice\./);
+  assert.doesNotMatch(tie.host.textContent, /Pizza at the clubhouse drop out/);
+  tie.done();
+  const three = withG('voteClosed', { result: { ...r, rounds: [{ round: 1, counts: c4(6, 3, 3, 3), exhausted: 0, dropped: [{ option: 1 }, { option: 2 }, { option: 3 }] }, { round: 2, counts: [{ option: 0, votes: 8 }], exhausted: 7, dropped: [] }] } });
+  ok(three);
+  const v = await card('voteClosed', three);
+  assert.match(v.host.textContent, /Casa Lupa, Golden Lotus and Pizza at the clubhouse tied for last, so all drop out; their votes move to each voter's next choice\./);
+  v.done();
+});
+
+test('a vote without a members list says anyone with the link can vote; with one it does not (m10)', async () => {
+  const open = await card('voteOpen');
+  assert.doesNotMatch(open.host.textContent, /Anyone with the link can vote/);
+  open.done();
+  const anyone = withG('voteOpen', { members: null, not_answered: [] });
+  ok(anyone);
+  const v = await card('voteOpen', anyone);
+  assert.match(v.host.textContent, /15 voted so far/);
+  assert.match(v.host.textContent, /Anyone with the link can vote\./);
+  v.done();
 });
 
 test('moving up is ink New, with a note to copy', async () => {
@@ -659,7 +687,8 @@ test('names switch: flips at once and is busy while the request runs', async () 
   assert.equal(sw(v).getAttribute('aria-checked'), 'false', 'a reply without a view keeps the flip');
 });
 
-test('names switch: a refusal rolls back and shows the card error line; the switch stays', async () => {
+// Rigel finding 1 on #1341: the reason shows inside the switch box, not in the card's done slot under the join box.
+test('names switch: a refusal rolls back and says why inside the switch box; the switch stays', async () => {
   const calls = [];
   g.fetch = respond(calls, { error: 'conflict', message: 'Answers were deleted.' }, 409);
   const v = await card('rsvpNamesHidden');
@@ -667,9 +696,33 @@ test('names switch: a refusal rolls back and shows the card error line; the swit
   assert.equal(calls[0][2].body.on, false);
   assert.equal(sw(v).getAttribute('aria-checked'), 'true', 'rolled back');
   assert.match(help(v), /^2 people answered before/);
-  const err = v.host.querySelector('[data-done="error"]');
-  assert.match(err.textContent, /Couldn't do that: Answers were deleted\. Try again\./);
+  const box = v.host.querySelector('[data-names-switch]');
+  const err = box.querySelector('[data-names-error]');
+  assert.ok(err, 'the error is inside the switch box');
+  assert.equal(err.getAttribute('role'), 'status');
+  assert.ok(err.classList.contains('text-bad'));
+  assert.equal(err.querySelectorAll('svg').length, 1, 'the warning icon');
+  assert.equal(err.textContent, "Couldn't do that: Answers were deleted. Try again.");
+  assert.equal(v.host.querySelector('[data-done]'), null, "not in the card's done slot");
   assert.ok(sw(v), 'still there');
+  // The next flip clears it; a good answer leaves it gone.
+  g.fetch = respond(calls, { host_view: { face: 'rsvp', show_names: false, names_hidden: 0 } });
+  await click(sw(v));
+  assert.equal(v.host.querySelector('[data-names-error]'), null, 'cleared on the next flip');
+  assert.equal(sw(v).getAttribute('aria-checked'), 'false');
+  assert.equal(v.host.querySelector('[data-done]'), null);
+});
+
+// Mira and Rigel on #1411: a fresh view clears a stale reason, so it never sits under a switch that now works.
+test('names switch: a fresh view clears the error', async () => {
+  g.fetch = respond([], { error: 'conflict', message: 'Answers were deleted.' }, 409);
+  const v = await card('rsvpNamesHidden');
+  await click(sw(v));
+  assert.ok(v.host.querySelector('[data-names-error]'), 'shown after the refusal');
+  v.root.render(h(m.MarkdownRenderer, { content: F.rsvpNamesHidden.reply, results: { version: 1, blocks: [raw('rsvpNamesHidden')] }, messageId: 'm-rsvpNamesHidden' }));
+  await settle();
+  assert.equal(v.host.querySelector('[data-names-error]'), null, 'cleared by the new view');
+  assert.ok(sw(v), 'the switch is still there');
 });
 
 test('names_hidden: missing (an older server) parses as 0; junk rejects the block', () => {

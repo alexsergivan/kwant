@@ -15,6 +15,9 @@
 //! - at most two video reads at once.
 //!
 //! Without ffmpeg/ffprobe the bot gets the size and [`NO_FFMPEG`].
+//!
+//! The Mac app and the Docker image ship their own (packaging/ffmpeg: pinned, LGPL, only the formats
+//! read here); [`tools`] takes the Mac app's before anything on PATH or from Homebrew.
 
 use serde_json::{json, Value};
 use std::ffi::{OsStr, OsString};
@@ -69,21 +72,44 @@ fn is_executable(p: &Path) -> bool {
     }
 }
 
-/// Both tools from the absolute directories of `path_var`, then `extra` (a Mac app's PATH lacks
-/// Homebrew). `None` unless both are found.
-pub fn find_tools(path_var: Option<&OsStr>, extra: &[&Path]) -> Option<Tools> {
+/// The folder of the Mac app's own executable (`….app/Contents/MacOS`), where the app ships its
+/// ffmpeg and ffprobe (`externalBin` in apps/mac/tauri.macos.conf.json). `None` for any other
+/// executable: a `kwnt` on PATH, the Linux packages, the Docker image (which has them on PATH).
+pub fn app_bundle_dir(exe: &Path) -> Option<PathBuf> {
+    let macos = exe.parent()?;
+    let contents = macos.parent()?;
+    let app = contents.parent()?;
+    let is_app = macos.file_name()? == "MacOS"
+        && contents.file_name()? == "Contents"
+        && app.extension().is_some_and(|e| e.eq_ignore_ascii_case("app"));
+    (is_app && macos.is_absolute()).then(|| macos.to_path_buf())
+}
+
+/// Both tools from `bundled` (the app's own pair, see [`app_bundle_dir`]) when both are there, else
+/// from the absolute directories of `path_var`, then `extra` (a Mac app's PATH lacks Homebrew).
+/// `None` unless both are found.
+pub fn find_tools(bundled: Option<&Path>, path_var: Option<&OsStr>, extra: &[&Path]) -> Option<Tools> {
+    let exe = if cfg!(windows) { ".exe" } else { "" };
+    if let Some(dir) = bundled.filter(|d| d.is_absolute()) {
+        let (ffprobe, ffmpeg) = (dir.join(format!("ffprobe{exe}")), dir.join(format!("ffmpeg{exe}")));
+        // Only as a pair: never the app's ffprobe with some other ffmpeg
+        if is_executable(&ffprobe) && is_executable(&ffmpeg) {
+            return Some(Tools { ffprobe, ffmpeg });
+        }
+    }
     let mut dirs: Vec<PathBuf> = path_var.map(|p| std::env::split_paths(p).collect()).unwrap_or_default();
     dirs.extend(extra.iter().map(|p| p.to_path_buf()));
     // A relative entry ("." or "") would pick up a program from wherever the server runs
     dirs.retain(|d| d.is_absolute());
-    let exe = if cfg!(windows) { ".exe" } else { "" };
     let find = |name: &str| dirs.iter().map(|d| d.join(format!("{name}{exe}"))).find(|p| is_executable(p));
     Some(Tools { ffprobe: find("ffprobe")?, ffmpeg: find("ffmpeg")? })
 }
 
-/// The server's ffmpeg, if it has one.
+/// The server's ffmpeg, if it has one: the Mac app's own first.
 pub fn tools() -> Option<Tools> {
+    let bundled = std::env::current_exe().ok().as_deref().and_then(app_bundle_dir);
     find_tools(
+        bundled.as_deref(),
         std::env::var_os("PATH").as_deref(),
         &[Path::new("/opt/homebrew/bin"), Path::new("/usr/local/bin"), Path::new("/opt/local/bin"), Path::new("/usr/bin")],
     )
@@ -444,8 +470,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let empty = tmp.path().join("empty");
         std::fs::create_dir_all(&empty).unwrap();
-        assert!(find_tools(Some(empty.as_os_str()), &[]).is_none(), "PATH without ffmpeg");
-        assert!(find_tools(None, &[]).is_none());
+        assert!(find_tools(None, Some(empty.as_os_str()), &[]).is_none(), "PATH without ffmpeg");
+        assert!(find_tools(None, None, &[]).is_none());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -456,12 +482,79 @@ mod tests {
                 std::fs::set_permissions(bin.join(n), std::fs::Permissions::from_mode(0o755)).unwrap();
             }
             let path = std::env::join_paths([empty.clone(), bin.clone()]).unwrap();
-            assert_eq!(find_tools(Some(&path), &[]).unwrap().ffmpeg, bin.join("ffmpeg"));
+            assert_eq!(find_tools(None, Some(&path), &[]).unwrap().ffmpeg, bin.join("ffmpeg"));
             // Relative entries are skipped even when they hold the tools
             let rel = std::env::join_paths([PathBuf::from("."), PathBuf::from("bin")]).unwrap();
-            assert!(find_tools(Some(&rel), &[]).is_none());
+            assert!(find_tools(None, Some(&rel), &[]).is_none());
             std::fs::set_permissions(bin.join("ffmpeg"), std::fs::Permissions::from_mode(0o644)).unwrap();
-            assert!(find_tools(Some(&path), &[]).is_none(), "not executable");
+            assert!(find_tools(None, Some(&path), &[]).is_none(), "not executable");
+        }
+    }
+
+    /// The Mac app's own ffmpeg (watch-videos part B) wins over PATH and Homebrew, but only as a
+    /// pair: with one of the two missing from the app, both come from PATH.
+    #[cfg(unix)]
+    #[test]
+    fn the_apps_own_ffmpeg_comes_before_path_and_homebrew() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let tool = |dir: &Path, name: &str| {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join(name), "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let app = tmp.path().join("kwant.app/Contents/MacOS");
+        let path_bin = tmp.path().join("usr/bin");
+        let homebrew = tmp.path().join("opt/homebrew/bin");
+        for dir in [&app, &path_bin, &homebrew] {
+            tool(dir, "ffprobe");
+            tool(dir, "ffmpeg");
+        }
+        let bundled = app_bundle_dir(&app.join("kwant")).unwrap();
+        assert_eq!(bundled, app);
+        let found = find_tools(Some(&bundled), Some(path_bin.as_os_str()), &[&homebrew]).unwrap();
+        assert_eq!((found.ffprobe, found.ffmpeg), (app.join("ffprobe"), app.join("ffmpeg")));
+
+        std::fs::remove_file(app.join("ffmpeg")).unwrap();
+        let found = find_tools(Some(&bundled), Some(path_bin.as_os_str()), &[&homebrew]).unwrap();
+        assert_eq!((found.ffprobe, found.ffmpeg), (path_bin.join("ffprobe"), path_bin.join("ffmpeg")), "never half the app's pair");
+        let found = find_tools(Some(&bundled), None, &[&homebrew]).unwrap();
+        assert_eq!(found.ffmpeg, homebrew.join("ffmpeg"));
+
+        // A relative folder is never trusted as the app's
+        tool(&app, "ffmpeg");
+        assert!(find_tools(Some(Path::new("kwant.app/Contents/MacOS")), None, &[]).is_none());
+    }
+
+    // Unix paths: on Windows "/Applications/…" has no drive letter, so it isn't absolute and is
+    // rightly not a bundle; the Windows-shaped case is below.
+    #[cfg(unix)]
+    #[test]
+    fn only_a_mac_apps_own_folder_counts_as_bundled() {
+        let macos = Path::new("/Applications/kwant.app/Contents/MacOS");
+        assert_eq!(app_bundle_dir(&macos.join("kwant")).as_deref(), Some(macos));
+        let dmg = Path::new("/Volumes/kwant/kwant.APP/Contents/MacOS/kwant");
+        assert_eq!(app_bundle_dir(dmg).as_deref(), Some(Path::new("/Volumes/kwant/kwant.APP/Contents/MacOS")));
+        for exe in [
+            "/usr/local/bin/kwnt",
+            "/usr/bin/kwant",
+            "/tmp/.mount_kwantXYZ/usr/bin/kwant",
+            "/Users/me/Contents/MacOS/kwant",
+            "/Users/me/kwant.app/MacOS/kwant",
+            "kwant.app/Contents/MacOS/kwant",
+            "kwnt",
+        ] {
+            assert_eq!(app_bundle_dir(Path::new(exe)), None, "{exe}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_path_shaped_like_an_app_folder_counts_only_when_absolute() {
+        let macos = Path::new(r"C:\Applications\kwant.app\Contents\MacOS");
+        assert_eq!(app_bundle_dir(&macos.join("kwant.exe")).as_deref(), Some(macos));
+        for exe in [r"\Applications\kwant.app\Contents\MacOS\kwant", r"kwant.app\Contents\MacOS\kwant", r"C:\Program Files\kwant\kwnt.exe"] {
+            assert_eq!(app_bundle_dir(Path::new(exe)), None, "{exe}");
         }
     }
 

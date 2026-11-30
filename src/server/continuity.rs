@@ -34,7 +34,7 @@ const AGENT_SEARCH_LIMIT: i64 = 20;
 /// Longest notification body.
 pub const NOTIFY_BODY_CHARS: usize = 200;
 const WEBHOOK_TIMEOUT: Duration = Duration::from_secs(5);
-pub const NOTIFY_KINDS: [&str; 20] = [
+pub const NOTIFY_KINDS: [&str; 21] = [
     "turn_finished",
     "approval_needed",
     "routine_failed",
@@ -49,6 +49,8 @@ pub const NOTIFY_KINDS: [&str; 20] = [
     "automation_suggested",
     "tier_proposed",
     "fact_disputed",
+    // A bot proposed a team or space fact; other bots don't read it until the person confirms it
+    "fact_proposed",
     "goal_alert",
     "idea_ready",
     "spend_stopped",
@@ -490,6 +492,7 @@ pub(crate) const READ_ONLY_SELF_TOOLS: &[&str] = &[
     "hire_status",
     "list_attachments",
     "read_attachment",
+    super::space_docs::TOOL,
     super::bot_files::READ_FILE,
     super::bot_files::LIST_DIR,
     "mcp_search",
@@ -641,6 +644,18 @@ async fn offered_tools(state: &AppState, scope: &SelfScope) -> Value {
             list.push(super::desk_tool::tool());
         }
     }
+    // queue-create-tool: the take-a-number queue's one tool, behind the same switch (on, or naming `queue`)
+    if super::queue_tool::enabled(state).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.push(super::queue_tool::tool());
+        }
+    }
+    // pa12-V1: "Make your own", path (a) remix, only while L1's switch lets `made` through
+    if super::pocket_make_tool::enabled(state).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.push(super::pocket_make_tool::tool());
+        }
+    }
     // party-create-from-chat: RSVP / sign-up / vote and the photo wall, each behind the switch (on, or naming `gather` / `wall`)
     if super::gather_tool::enabled(state).await {
         if let Some(list) = tools.as_array_mut() {
@@ -694,6 +709,18 @@ pub(crate) async fn self_tool_names(state: &AppState, scope: &SelfScope) -> Vec<
             list.push(super::desk_tool::tool());
         }
     }
+    // queue-create-tool: the take-a-number queue's one tool, behind the same switch (on, or naming `queue`)
+    if super::queue_tool::enabled(state).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.push(super::queue_tool::tool());
+        }
+    }
+    // pa12-V1: "Make your own", path (a) remix, only while L1's switch lets `made` through
+    if super::pocket_make_tool::enabled(state).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.push(super::pocket_make_tool::tool());
+        }
+    }
     // party-create-from-chat: RSVP / sign-up / vote and the photo wall, each behind the switch (on, or naming `gather` / `wall`)
     if super::gather_tool::enabled(state).await {
         if let Some(list) = tools.as_array_mut() {
@@ -744,6 +771,7 @@ fn tool_list(scope: &SelfScope, board: bool, notes: bool) -> Value {
         if scope.origin.is_some() {
             list.extend(delegation_tools());
             list.extend(super::attachments::tools());
+            list.push(super::space_docs::tool());
             list.extend(super::connection_suggest::tools());
             if scope.cancel.is_some() {
                 list.extend(super::questions::tools());
@@ -1608,6 +1636,8 @@ async fn call_tool(
         n if super::quizmaster_tools::handles(n) => super::quizmaster_tools::call(state, scope, n, args).await,
         n if super::santa_tool::handles(n) => super::santa_tool::call(state, scope, args).await,
         n if super::desk_tool::handles(n) => super::desk_tool::call(state, scope, args).await,
+        n if super::queue_tool::handles(n) => super::queue_tool::call(state, scope, args).await,
+        n if super::pocket_make_tool::handles(n) => super::pocket_make_tool::call(state, scope, args).await,
         n if super::gather_tool::handles(n) => super::gather_tool::call(state, scope, args).await,
         n if super::wall_tool::handles(n) => super::wall_tool::call(state, scope, args).await,
         n if super::smart_results::present_result_handles(n) => super::smart_results::present_result_call(state, scope, n, args).await,
@@ -1617,6 +1647,7 @@ async fn call_tool(
         "tier_status" => super::missions::flight_school::call_tool(state, &scope.kwant_id, args).await,
         "tier_propose" => super::missions::flight_school::call_propose(state, scope, args).await,
         "list_attachments" if scope.origin.is_some() => super::attachments::tool_list(state, scope).await,
+        super::space_docs::TOOL if scope.origin.is_some() => super::space_docs::tool_call(state, scope, args).await,
         "share_file" if scope.origin.is_some() => super::attachments::tool_share(state, scope, args).await,
         "delegate" => super::delegation::tool_delegate(state, scope, args).await,
         "delegation_status" => super::delegation::tool_status(state, scope, args).await,
@@ -1956,8 +1987,11 @@ pub async fn notify_settings_view(state: &AppState) -> (String, Vec<String>) {
 pub const NOTIFY_KNOWN_SETTING: &str = "notify_known";
 /// Kinds added after `notify_on` lists were first saved but before `notify_known` existed: a list
 /// saved without `notify_known` was chosen from every kind but these.
-const KINDS_SINCE_FIRST_LIST: [&str; 9] =
-    ["app_update", "work_ahead", "automation_suggested", "tier_proposed", "fact_disputed", "goal_alert", "idea_ready", "spend_stopped", "pocket_app"];
+/// Every kind added since then belongs here too, or such a list reads it as unticked.
+const KINDS_SINCE_FIRST_LIST: [&str; 10] = [
+    "app_update", "work_ahead", "automation_suggested", "tier_proposed", "fact_disputed", "fact_proposed", "goal_alert",
+    "idea_ready", "spend_stopped", "pocket_app",
+];
 
 /// Kinds the user wants to hear about; all of them unless set. A kind added after the list was
 /// saved is on, so a new event isn't silently off for everyone who ever saved the settings.
@@ -2312,6 +2346,21 @@ pub fn spawn_notifier(state: AppState) -> tokio::task::JoinHandle<()> {
                     continue;
                 }
             }
+            // mention-pushes-say-what: a team lead's turn that @mentioned someone pushes once its
+            // mention hand-offs exist (made after the turn ended), without holding other pushes
+            if let RuntimeEvent::TurnEnded { turn_id: Some(turn_id), .. } = event.unscoped() {
+                if super::mention_push::waits(turn_id) {
+                    let (state, turn_id) = (state.clone(), turn_id.clone());
+                    tokio::spawn(async move {
+                        super::mention_push::settled(&turn_id).await;
+                        if let Some(n) = notification_for(&state, &event).await {
+                            notify(&state, n).await;
+                        }
+                        super::mention_push::take(&turn_id);
+                    });
+                    continue;
+                }
+            }
             if let Some(n) = notification_for(&state, &event).await {
                 notify(&state, n).await;
             }
@@ -2476,8 +2525,9 @@ async fn saved_blocked(state: &AppState, kwant_id: &str, context: &str, reply: &
 /// What a turn of `kwant_id` in `context_id` that ended with `outcome` tells the person (33e):
 /// a failed turn "<bot> stopped"; a completed one "<bot> is blocked" when its reply ends Blocked,
 /// else "<bot> replied" (with its `Done:` line as the body when it has one). A completed turn
-/// `turn_id` whose plain reply only handed work on says so: "<bot> handed “<task>” to
-/// <teammate>" (pushes-say-what), not "replied", which read as "done already?". `None` for a
+/// `turn_id` whose plain reply only handed work on (with the `delegate` tool, or a team lead's
+/// @mentions) says so: "<bot> handed “<task>” to <teammate>" (pushes-say-what,
+/// mention-pushes-say-what), not "replied", which read as "done already?". `None` for a
 /// cancelled turn: the person stopped it.
 pub async fn turn_ended(
     state: &AppState,
@@ -2516,11 +2566,19 @@ pub async fn turn_ended(
 }
 
 /// What the lead's turn `turn_id` handed on with the `delegate` tool (its hand-offs'
-/// `lead_turn_id`), for its notification: "“<task>” to Researcher", "“<task>” to Researcher and
-/// Writer", "2 tasks to 3 teammates". `None` when it handed nothing on (a cancelled hand-off
-/// doesn't count).
+/// `lead_turn_id`) or, as a team lead, with @mentions in its reply (see [`super::mention_push`]),
+/// for its notification: "“<task>” to Researcher", "“<task>” to Researcher and Writer", "2 tasks
+/// to 3 teammates". `None` when it handed nothing on (a cancelled hand-off doesn't count).
 async fn handed_on(state: &AppState, turn_id: Option<&str>) -> Option<String> {
-    let handed = state.db.list_delegations_for_turn(turn_id?).await.ok()?;
+    let turn_id = turn_id?;
+    let mut handed = state.db.list_delegations_for_turn(turn_id).await.ok()?;
+    for id in super::mention_push::take(turn_id) {
+        if let Ok(Some(d)) = state.db.get_delegation(&id).await {
+            if !handed.iter().any(|h| h.id == d.id) {
+                handed.push(d);
+            }
+        }
+    }
     let handed: Vec<_> = handed.iter().filter(|d| d.status != "cancelled").collect();
     let mut titles: Vec<&str> = Vec::new();
     let mut names: Vec<String> = Vec::new();

@@ -6,6 +6,7 @@ import { Api, Env, Fail, Live } from '../api';
 import { AVATARS, creature, fmt, h, icon, Kid } from '../dom';
 import { clock, day } from '../app';
 import { cap, PinInput, pinCopy, Problem } from '../santa/pin';
+import { Ballots, Store } from './ballot';
 import { gaIcon, tally } from './look';
 import { Answer, FOOD_LABELS, gatherFrom, GatherView, move, nth, Screen, screenOf, Slot, Votes, whoSees } from './view';
 
@@ -22,6 +23,10 @@ export type GatherEnv = Env & {
   now: () => number;
   setInterval: (f: () => void, ms: number) => number;
   clearInterval: (id: number) => void;
+  /** localStorage when the browser allows it: this phone's ballot token and the order it sent (secret-ballot-open-phase). */
+  store?: Store | null;
+  /** crypto.getRandomValues, for the ballot token. */
+  random?: (b: Uint8Array) => Uint8Array;
 };
 
 /** "Dec 4" (en-US), "4 Dec" (en-GB): a calendar day in UTC, in the phone's locale, like ../app.ts `day`. */
@@ -141,9 +146,11 @@ export class GatherApp {
   private freshMove = false;
   private seenSent = false;
   private noticesSeen = false;
+  private ballots: Ballots;
 
   constructor(root: HTMLElement, private env: GatherEnv, readonly code: string) {
     this.root = root;
+    this.ballots = new Ballots(env.store, code, env.random ?? ((b) => globalThis.crypto.getRandomValues(b)));
     this.api = new Api<GatherView>(env, code, gatherFrom);
     this.live = new Live<GatherView>(env, this.api, {
       view: (v) => this.show(v),
@@ -218,10 +225,20 @@ export class GatherApp {
     const s = m.slot ?? m.waiting?.slot;
     if (s !== undefined) d.slot = s;
     d.note = m.note ?? '';
-    if (m.ballot) {
-      d.order = m.ballot.slice();
-      d.pick = m.ballot[0];
+    const order = this.myOrder(v);
+    if (order) {
+      d.order = order.slice();
+      d.pick = order[0];
     }
+  }
+
+  /** The order this guest sent: an older vote's box still shows it back; a new one is on the phone that sent it only. */
+  private myOrder(v: GatherView): number[] | undefined {
+    const b = v.facts.ballot;
+    if (v.mine?.ballot) return v.mine.ballot;
+    if (!v.seat || !b || !v.mine?.voted) return undefined;
+    const order = this.ballots.mine(v.seat.id, b.revotes)?.filter((o) => b.options.some((x) => x.option === o));
+    return order?.length ? order : undefined;
   }
 
   private afterShow(v: GatherView): void {
@@ -906,7 +923,8 @@ export class GatherApp {
       if (f.fields.includes('slot_note') && d.note.trim()) body.note = d.note.trim();
       return ['take', body];
     }
-    return ['vote', { ranking: f.ballot?.kind === 'ranked' ? d.order : [d.pick] }];
+    // The token keys the ballot on the box; only this phone has it (secret-ballot-open-phase).
+    return ['vote', { ranking: f.ballot?.kind === 'ranked' ? d.order.slice() : [d.pick], token: this.ballots.token(v.seat?.id ?? '') }];
   }
 
   async submit(): Promise<void> {
@@ -942,6 +960,8 @@ export class GatherApp {
     const a = await this.api.act(name, body);
     this.busy = '';
     if (a.ok) {
+      const seat = this.view?.seat?.id;
+      if (name === 'vote' && seat) this.ballots.sent(seat, this.view!.facts.ballot?.revotes ?? 0, body.ranking as number[]);
       this.edit = false;
       this.gave = null;
       this.filled = '';
@@ -1108,6 +1128,8 @@ export class GatherApp {
           : `${cap(host)} knows you can't make it.${until}`;
     const yes = (v.people ?? []).filter((p) => p.answer === 'yes');
     const maybe = (v.people ?? []).filter((p) => p.answer === 'maybe');
+    // The server's own yes count minus the names it sent: the people whose names are still hidden.
+    const hidden = v.counts ? Math.max(0, v.counts.yes - yes.length) : 0;
     let who: Kid = null;
     if (v.people) {
       who = h(
@@ -1115,8 +1137,18 @@ export class GatherApp {
         null,
         h('div', { class: 'lbl', id: 'lbl-who' }, "Who's coming ", v.counts ? h('small', null, comingLine(v.counts, { verb: false })) : null),
         yes.length
-          ? h('ul', { class: 'who-grid', 'aria-labelledby': 'lbl-who' }, yes.map((p) => h('li', null, creature(p.avatar, 'sm'), h('div', { class: 'nm' }, p.name))))
-          : h('p', { class: 'soft fine' }, 'Nobody has said yes yet.'),
+          ? h(
+              'ul',
+              { class: 'who-grid', 'aria-labelledby': 'lbl-who' },
+              yes.map((p) => h('li', null, creature(p.avatar, 'sm'), h('div', { class: 'nm' }, p.name))),
+              // Rigel F1 (#1326): people who said yes but keep their name hidden are counted, never left out.
+              hidden > 0
+                ? h('li', { 'data-who-more': '' }, h('div', { class: 'empty', 'aria-hidden': 'true' }, `+${fmt(hidden)}`), h('div', { class: 'nm muted' }, h('span', { class: 'vh' }, hidden === 1 ? '1 more person said yes. Their name is hidden.' : `${fmt(hidden)} more people said yes. Their names are hidden.`), h('span', { 'aria-hidden': 'true' }, 'hidden')))
+                : null,
+            )
+          : hidden > 0
+            ? h('p', { class: 'soft fine', 'data-who-hidden': '' }, hidden === 1 ? '1 person said yes. Their name is hidden.' : `${fmt(hidden)} people said yes. Their names are hidden.`)
+            : h('p', { class: 'soft fine' }, 'Nobody has said yes yet.'),
         maybe.length ? h('p', { class: 'soft fine' }, `Maybe: ${and(maybe.map((p) => p.name))}`) : null,
       );
     } else if (v.counts) {
@@ -1318,11 +1350,10 @@ export class GatherApp {
   }
 
   private voted(v: GatherView): HTMLElement {
-    const m = v.mine!;
     const f = v.facts;
     const ranked = f.ballot?.kind === 'ranked';
     const name = (o: number) => f.ballot?.options.find((x) => x.option === o)?.name ?? '';
-    const mine = m.ballot ?? [];
+    const mine = this.myOrder(v) ?? [];
     const live = v.live && v.live.length ? v.live : null;
     return h(
       'div',
@@ -1331,7 +1362,10 @@ export class GatherApp {
         'div',
         { class: 'panel' },
         h('h2', null, `Your vote is in, ${v.seat!.name}`),
-        mine.length ? h('div', { class: 'soft sum', 'data-ballot': '' }, ranked ? mine.map((o, i) => `${i + 1} ${name(o)}`).join(' · ') : name(mine[0])) : null,
+        mine.length
+          ? h('div', { class: 'soft sum', 'data-ballot': '' }, ranked ? mine.map((o, i) => `${i + 1} ${name(o)}`).join(' · ') : name(mine[0]))
+          : // Voted on another phone (or this one forgot): the box can't show it, so nobody else can either.
+            h('div', { class: 'soft sum', 'data-secret': '' }, "It's secret, so only the phone you voted on can show or change it."),
       ),
       live
         ? h(
@@ -1348,7 +1382,7 @@ export class GatherApp {
           : 'The count is final when voting closes.',
       ),
       f.closes_at ? h('div', { class: 'closes' }, h('div', { class: 'lbl' }, 'Closes ', h('small', null, at(f.closes_at)))) : null,
-      this.ghost('Change my vote', () => this.goEdit(), 'change'),
+      mine.length ? this.ghost('Change my vote', () => this.goEdit(), 'change') : null,
       this.keep(v),
     );
   }
@@ -1405,7 +1439,8 @@ export class GatherApp {
                   'li',
                   null,
                   `Round ${x.round}: ${x.counts.map((c) => `${c.name} ${fmt(c.votes)}`).join(' · ')}.`,
-                  drop.length ? ` ${and(drop)} ${drop.length === 1 ? 'drops' : 'drop'} out.` : '',
+                  // vote-ties-and-members (m9): 2+ out in one round only happens on a tie for last
+                  drop.length ? ` ${and(drop)} ${drop.length === 1 ? 'drops out' : `tied for last, so ${drop.length === 2 ? 'both' : 'all'} drop out`}.` : '',
                   x.exhausted ? ` ${fmt(x.exhausted)} ${x.exhausted === 1 ? 'ballot had' : 'ballots had'} no choice left.` : '',
                 );
               }),

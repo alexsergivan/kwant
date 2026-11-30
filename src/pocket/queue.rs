@@ -486,6 +486,8 @@ impl St {
             "title": spec_str(spec, "title").unwrap_or_default(),
             "line": spec_str(spec, "line"),
             "hours_until": self.hours_until,
+            // When `hours_until` next comes round: tomorrow after a reopen past it, so the page can say so
+            "closes_at": self.closes_at,
             "now_serving": self.now_serving,
             "waiting": self.waiting_count(),
             "avg_minutes": self.avg_minutes(),
@@ -931,6 +933,17 @@ impl Kit for Queue {
         load(state).state == ENDED
     }
 
+    /// queue-end-summary (Mira's UX pass #4): customers aren't players.
+    fn taking_part(&self) -> (&'static str, &'static str) {
+        ("person", "people")
+    }
+
+    /// queue-end-summary: the ended post, its notification and the Done row say the card's
+    /// Done line ("1 day · 3 served · average 1 min"), not how many join rows are left.
+    fn end_summary(&self, state: &Value) -> Option<String> {
+        Some(load(state).host_summary_line())
+    }
+
     fn on_remove(&self, _ctx: &mut KitCtx, state: &mut Value, player_id: &str) {
         let mut s = load(state);
         let before = s.tickets.len();
@@ -1112,6 +1125,28 @@ mod tests {
     }
 
     #[test]
+    fn reopen_after_the_hours_end_closes_tomorrow_and_guests_see_it() {
+        // Mira m2: the hours end, the host opens again; the close is tomorrow and the guest view says when
+        let hm = (at(30)).with_timezone(&Local).format("%H:%M").to_string();
+        let sp = json!({ "title": "A", "hours": { "until": hm } });
+        let mut st = fresh(&sp, at(0));
+        assert_eq!(load(&st).closes_at, Some(at(30)));
+        let ps = players(&["a"], at(0));
+        let mut ctx = KitCtx::new(&sp, &ps, at(31));
+        assert!(Queue.tick(&mut ctx, &mut st));
+        assert_eq!(load(&st).state, CLOSED);
+        act(&sp, &mut st, at(32), &Viewer::Host, "reopen", json!({})).unwrap();
+        let closes = load(&st).closes_at.expect("reopened with hours set: a close time");
+        assert!(closes > at(32) && local_day(closes) > local_day(at(32)), "{closes}");
+        let ctx = KitCtx::new(&sp, &ps, at(33));
+        for v in [Queue.view(&ctx, &st, &guest("a")), Queue.lobby(&ctx, &st), Queue.view(&ctx, &st, &Viewer::Host)] {
+            assert_eq!(v["closes_at"], json!(closes), "{v}");
+        }
+        act(&sp, &mut st, at(34), &Viewer::Host, "set_hours", json!({ "until": null })).unwrap();
+        assert!(Queue.lobby(&KitCtx::new(&sp, &ps, at(34)), &st)["closes_at"].is_null());
+    }
+
+    #[test]
     fn paused_full_and_names_off() {
         let sp = json!({ "title": "A", "max_waiting": 10 });
         let mut st = fresh(&sp, at(0));
@@ -1217,5 +1252,13 @@ mod tests {
         s.gaps_total = 4;
         s.gap_secs_total = 4 * 190;
         assert_eq!(s.host_summary_line(), "3 days · 5 served · average 3 min");
+    }
+
+    #[test]
+    fn the_end_line_is_the_done_row_line_and_customers_are_people() {
+        let s = St { days: 1, served_total: 3, gaps_total: 2, gap_secs_total: 2 * 60, ..St::default() };
+        let state = serde_json::to_value(&s).unwrap();
+        assert_eq!(Queue.end_summary(&state).as_deref(), Some("1 day · 3 served · average 1 min"));
+        assert_eq!(Queue.taking_part(), ("person", "people"));
     }
 }
