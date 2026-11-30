@@ -45,7 +45,7 @@ async fn offered(e: &Env, turn_id: &str) -> Vec<String> {
 }
 
 /// Mira's copy check (b) B1: the off refusal says where the switch is.
-const ALL_OFF: &str = "Pocket apps are off. Turn them on in Settings › All spaces › Bots.";
+const ALL_OFF: &str = "Pocket apps are off. Turn them on in Settings › All spaces › Bots on their own.";
 
 /// The red proof: with the old default (a missing setting is off) this is the test that fails.
 #[tokio::test]
@@ -107,7 +107,7 @@ async fn a_stored_off_or_kit_list_is_kept() {
     // host route (no kit names on the server) keeps the all-off sentence
     let (s, b) = person(&e.app, "GET", "/api/quiz-drafts/qd_none", None).await;
     assert_eq!((s, &b["error"]), (StatusCode::NOT_FOUND, &json!("pocket_apps_off")), "{b}");
-    assert_eq!(b["message"], json!("Quiz is off. Turn on all pocket apps in Settings › All spaces › Bots."), "{b}");
+    assert_eq!(b["message"], json!("Quiz is off. Turn on all pocket apps in Settings › All spaces › Bots on their own."), "{b}");
     let (s, b) = person(&e.app, "POST", "/api/pockets", Some(json!({ "kit": "quiz", "spec": {} }))).await;
     assert_eq!((s, &b["error"], &b["message"]), (StatusCode::NOT_FOUND, &json!("pocket_apps_off"), &json!(ALL_OFF)), "{b}");
 }
@@ -150,4 +150,16 @@ async fn the_guest_port_is_closed_with_no_pocket_and_opens_on_create() {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     assert!(refused, "the port closes");
+}
+
+/// pocket-off-page-name (Rigel's 0.10.0 F2): the page the off refusals send the person to is a
+/// real page under Settings › All spaces, not the "Bots" tab under This space.
+#[test]
+fn the_off_refusals_name_a_page_that_exists() {
+    let page = pocket::SWITCH_PAGE.strip_prefix("Settings › All spaces › ").expect("an All spaces page");
+    let tsx = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/frontend/src/components/SpaceSettings.tsx")).unwrap();
+    let start = tsx.find("export const APP_PAGES").expect("APP_PAGES");
+    let pages = &tsx[start..start + tsx[start..].find("];").expect("end of APP_PAGES")];
+    assert!(pages.contains(&format!("label: '{page}'")), "{page:?} is not an All spaces page:\n{pages}");
+    assert_eq!(ALL_OFF, format!("Pocket apps are off. Turn them on in {}.", pocket::SWITCH_PAGE));
 }
