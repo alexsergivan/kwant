@@ -83,7 +83,8 @@ async fn ask_pauses_the_turn_and_a_choice_resumes_it() {
                 _ => {}
             },
             RuntimeEvent::Notify { kind, body, .. } if kind == "question_asked" => {
-                assert!(!body.contains("branch"), "notifications don't carry the question text");
+                // question-push-choices-first: the title shows the whole question, so the body is the choices (questions::question_push)
+                assert_eq!(body, "main / batch2");
                 notified = true;
             }
             _ => {}
