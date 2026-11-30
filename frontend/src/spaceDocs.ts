@@ -3,6 +3,7 @@
 // second server step, and the tab works read-only until they exist.
 
 import { personFetch } from './auth';
+import { isLoopbackHost } from './pwa';
 
 export interface SpaceDoc {
   name: string;
@@ -120,6 +121,15 @@ export function shortFolder(folder: string): string {
   return folder
     .replace(/^(\/home\/[^/]+|\/Users\/[^/]+|[A-Za-z]:\\Users\\[^\\]+)(?=[/\\]|$)/, '~')
     .replace(/([/\\]spaces[/\\])([^/\\]{10,})(?=[/\\]|$)/, (_m, pre: string, id: string) => `${pre}${id.slice(0, 8)}…`);
+}
+
+/**
+ * Whether to show the docs folder's path ("Files you put in … show here too"): only to the person
+ * at this computer (the page opened on a loopback address, as the Mac app and a local install do).
+ * Anyone else (a phone, a guest, a hosted server) gets no line: a server path means nothing to them.
+ */
+export function showsDocsFolder(hostname: string = typeof window === 'undefined' ? '' : window.location.hostname): boolean {
+  return isLoopbackHost(hostname);
 }
 
 // ── kwant-doc:// addresses ──
