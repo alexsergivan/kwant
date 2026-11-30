@@ -158,6 +158,7 @@ export type NotifyKind =
   | 'automation_suggested'
   | 'tier_proposed'
   | 'fact_disputed'
+  | 'fact_proposed'
   | 'spend_stopped'
   | 'turn_stopped';
 export const NOTIFY_KINDS: Array<{ id: NotifyKind; label: string }> = [
@@ -171,6 +172,7 @@ export const NOTIFY_KINDS: Array<{ id: NotifyKind; label: string }> = [
   { id: 'question_asked', label: 'A bot has a question for you' },
   { id: 'human_step', label: 'A bot needs you in the browser or in Tools' },
   { id: 'fact_disputed', label: 'Two saved facts disagree' },
+  { id: 'fact_proposed', label: 'A bot proposes a shared fact' },
 ];
 
 /** Only the Mac app sends it (and only its server accepts it), so it is listed there alone. */
@@ -226,6 +228,7 @@ export const TOAST_KINDS: NotifyKind[] = [
   'automation_suggested',
   'tier_proposed',
   'fact_disputed',
+  'fact_proposed',
 ];
 
 export interface NotifyEvent {
