@@ -196,6 +196,8 @@ import { requestSpendStopFocus } from './spendStop';
 import { SpendStopNeedsYou } from './components/SpendStop';
 import { BudgetNeedsYou } from './components/BotBudget';
 import { GoalsNeedYou } from './components/GoalsNeedYou';
+import { ProposedFactsNeedYou } from './components/ProposedFactsNeedYou';
+import { useProposedFacts } from './proposedFacts';
 import { dropGoalIfNoBoard, openGoalNotice, openGoalOnBoard, parseGoalDraftFailed } from './goals';
 import { budgetStore, isBudgetMessage, requestBudgetFocus, sendWaitsForBudget } from './botBudget';
 import { EMPTY_PILL, NUDGES_SETTING_EVENT, browserIconDoc, createArrivals, createNudgeIcon, nudgesEnabled, pillAdd, pillPrune, setAppBadgeCount, shouldPill, type Nudge, type PillState } from './attention';
@@ -718,13 +720,17 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const prepush = usePrepushCards(space.id, devOn);
   const prepushWaiting = prepushNeedsYou(prepush.cards, prepush.acted).length;
   const kwantNames = useMemo(() => Object.fromEntries(kwants.map((k) => [k.id, k.name])), [kwants]);
+  // proposed-fact-inbox-row: team and space facts a bot proposed wait on the person (Inbox row, badge, tab title).
+  const [factProposedSeq, setFactProposedSeq] = useState(0);
+  const proposedFacts = useProposedFacts(space.id, factProposedSeq);
+  const factsWaiting = proposedFacts.facts.length;
   // A task to open on the board once it shows (from a lesson on a bot's Memory tab).
   const [pendingTaskId, setPendingTaskId] = useState<string | null>(null);
   const [awayCount, setAwayCount] = useState(0);
   // 0.9.0 V1: the Inbox store (GET /api/inbox, or /api/away before the server has it).
   const inboxState = useInbox();
   // 30z: a routine run folded into its review item counts once (doneAway.inboxCount).
-  const inboxCount = useMemo(() => foldedInboxCount(inboxState.data, { unseen: { total: awayCount } }, prepushWaiting), [inboxState.data, awayCount, prepushWaiting]);
+  const inboxCount = useMemo(() => foldedInboxCount(inboxState.data, { unseen: { total: awayCount } }, prepushWaiting + factsWaiting), [inboxState.data, awayCount, prepushWaiting, factsWaiting]);
   const reviewItems: InboxItem[] = inboxState.data ? [...inboxState.data.items, ...batchItems(inboxState.data)].filter(isReview) : [];
   // "Needs you" nudges (attention.ts): what waits on the person, the pill, and the "Show nudges" setting.
   const [awayWaiting, setAwayWaiting] = useState(0);
@@ -831,6 +837,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     // Another space's news is the shell's to show, with a way to switch there.
     if (n.space_id && n.space_id !== space.id) return;
     if (n.kind === 'automation_suggested') emitContinuity({ type: 'automation_suggested', data: n });
+    if (n.kind === 'fact_proposed') setFactProposedSeq((x) => x + 1);
     // Failed routines and finished or slow delegations show in the app; the OS notification is for a hidden tab.
     // A question or browser step gets the "needs you" pill instead of a toast (approvals get it from the away list too).
     if (!document.hidden && nudgesOnRef.current && (n.kind === 'question_asked' || n.kind === 'human_step')) {
@@ -843,7 +850,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       return;
     }
     if (!document.hidden && (TOAST_KINDS as string[]).includes(n.kind)) {
-      if (n.kind !== 'routine_failed' && n.kind !== 'skill_proposed' && n.kind !== 'automation_suggested' && n.kind !== 'tier_proposed' && n.kind !== 'fact_disputed' && openCtxRef.current === (n.channel_id ?? (n.thread_id || n.kwant_id))) return;
+      if (n.kind !== 'routine_failed' && n.kind !== 'skill_proposed' && n.kind !== 'automation_suggested' && n.kind !== 'tier_proposed' && n.kind !== 'fact_disputed' && n.kind !== 'fact_proposed' && openCtxRef.current === (n.channel_id ?? (n.thread_id || n.kwant_id))) return;
       const id = ++toastIdRef.current;
       const action =
         n.kind === 'routine_failed'
@@ -856,6 +863,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
               ? { label: 'Review', onClick: openBoardForTier }
               : n.kind === 'fact_disputed'
               ? { label: 'Settle', onClick: openBoardForTier }
+              : n.kind === 'fact_proposed'
+              ? { label: 'Review', onClick: () => showPage('inbox') }
               : n.kind === 'question_asked'
               ? { label: 'Answer', onClick: () => openQuestionRef.current(n.kwant_id) || openPlaceRef.current(n) }
               : n.kind === 'human_step'
@@ -885,6 +894,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     else if (n.kind === 'automation_suggested') openSpaceSettings('routines');
     else if (n.kind === 'tier_proposed') openBoardForTier();
     else if (n.kind === 'fact_disputed') openBoardForTier();
+    // Confirm is on the Inbox row, so a proposed fact opens the Inbox (a dispute is still settled on the board)
+    else if (n.kind === 'fact_proposed') showPage('inbox');
     else if (n.kind === 'human_step' && openHumanStepRef.current(n.kwant_id)) {
       setIsVmPaneOpen(true);
       const step = latestOpenStep(humanStepsRef.current, n.kwant_id);
@@ -4186,7 +4197,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const tabSignal = useMemo(() => createTabSignal(browserTabDoc()), []);
   // The title counts what /api/away says waits (questions + approvals) or Pixel's bot count, whichever is
   // higher (browser steps are only in the latter); "Show nudges" off keeps the plain title.
-  const tabNeedsYou = nudgesOn ? Math.max(needsYouCount(botStatus, pendingApprovals.length), awayWaiting) : 0;
+  const tabNeedsYou = nudgesOn ? Math.max(needsYouCount(botStatus, pendingApprovals.length, factsWaiting), awayWaiting + factsWaiting) : 0;
   const anyRunning = Object.values(turns).some((t) => t.state === 'running');
   useEffect(() => {
     tabSignal.setNeedsYou(tabNeedsYou);
@@ -4706,6 +4717,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     <InboxNew
       onOpen={openAwayItem}
       onCounts={setAwayCount}
+      extraNeeds={factsWaiting}
       onApprovalResolved={dropApproval}
       onOpenConnections={openConnections}
       onOpenTools={openToolsAt}
@@ -4730,6 +4742,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
               }}
             />
           )}
+          <ProposedFactsNeedYou key={space.id} facts={proposedFacts.facts} names={kwantNames} onChanged={proposedFacts.reload} />
           <BudgetNeedsYou onRaise={raiseBudget} />
         </>
       }
