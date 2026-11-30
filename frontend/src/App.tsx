@@ -2,11 +2,13 @@ import React, { Suspense, lazy, useState, useEffect, useRef, useCallback, useMem
 import { flushSync } from 'react-dom';
 import { recordRunWait } from './routineRow';
 import { askOrder } from './askOrder';
+import { mentionHandle } from './mentionHandle';
 import { refreshDictation } from './dictation';
 import { DecidingMap, applyDecideEvent, decisionsApi, hydrateDeciding } from './decideFirst';
 import { Sidebar, Kwant, Channel, Team, memberIdsOf, realAskCount } from './components/Sidebar';
 import { chatAfterBotDelete, dropBotFromTeams, normalizeChannels, normalizeTeams } from './botDelete';
 import { SpaceSettings, SpaceSettingsTab } from './components/SpaceSettings';
+import { OPEN_SPACE_DOCS_EVENT } from './keepFile';
 import { InboxPage } from './components/InboxPage';
 import type { MessageTarget } from './components/DoneDetail';
 import { AppSettingsPage, AppsSection, InboxTab, SettingsScope, SpaceView, appSettingsPageForRow, viewSegment } from './nav';
@@ -194,6 +196,8 @@ import { requestSpendStopFocus } from './spendStop';
 import { SpendStopNeedsYou } from './components/SpendStop';
 import { BudgetNeedsYou } from './components/BotBudget';
 import { GoalsNeedYou } from './components/GoalsNeedYou';
+import { ProposedFactsNeedYou } from './components/ProposedFactsNeedYou';
+import { useProposedFacts } from './proposedFacts';
 import { dropGoalIfNoBoard, openGoalNotice, openGoalOnBoard, parseGoalDraftFailed } from './goals';
 import { budgetStore, isBudgetMessage, requestBudgetFocus, sendWaitsForBudget } from './botBudget';
 import { EMPTY_PILL, NUDGES_SETTING_EVENT, browserIconDoc, createArrivals, createNudgeIcon, nudgesEnabled, pillAdd, pillPrune, setAppBadgeCount, shouldPill, type Nudge, type PillState } from './attention';
@@ -419,6 +423,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const [settingsClosedCount, setSettingsClosedCount] = useState(0);
   // Set when Accounts opens from a "Sign in with Claude" hint, to focus that button.
   const [claudeSignInFocus, setClaudeSignInFocus] = useState(0);
+  // keep-file-for-bot: bumped when a chat's "Keep files for <bot>" opens Documents, so its Add button takes focus.
+  const [docsFocusAdd, setDocsFocusAdd] = useState(0);
   // Set by a routine card's Edit or Pause, so Routines opens at that routine.
   const [routineFocus, setRoutineFocus] = useState<RoutineFocus | null>(null);
   // Apps & accounts opens at a section (AI accounts, Advanced); seq re-scrolls on a second ask.
@@ -436,6 +442,17 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     setSpaceSettingsTab(tab);
     playSfx('click');
   };
+  // keep-file-for-bot: a chat file's "Space docs" link and the "Keep files for <bot>" chip open Documents.
+  const openSpaceSettingsRef = useRef(openSpaceSettings);
+  openSpaceSettingsRef.current = openSpaceSettings;
+  useEffect(() => {
+    const onOpen = (e: Event) => {
+      openSpaceSettingsRef.current('docs');
+      if ((e as CustomEvent<{ focusAdd?: boolean }>).detail?.focusAdd) setDocsFocusAdd(Date.now());
+    };
+    window.addEventListener(OPEN_SPACE_DOCS_EVENT, onOpen);
+    return () => window.removeEventListener(OPEN_SPACE_DOCS_EVENT, onOpen);
+  }, []);
   // The suggestion's Turn on: Settings › This space › General, the Dev mode card (first there) in view and
   // focused. It doesn't switch Dev mode on: the person presses the button on the card.
   const openDevSuggest = () => {
@@ -696,13 +713,17 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const prepush = usePrepushCards(space.id, devOn);
   const prepushWaiting = prepushNeedsYou(prepush.cards, prepush.acted).length;
   const kwantNames = useMemo(() => Object.fromEntries(kwants.map((k) => [k.id, k.name])), [kwants]);
+  // proposed-fact-inbox-row: team and space facts a bot proposed wait on the person (Inbox row, badge, tab title).
+  const [factProposedSeq, setFactProposedSeq] = useState(0);
+  const proposedFacts = useProposedFacts(space.id, factProposedSeq);
+  const factsWaiting = proposedFacts.facts.length;
   // A task to open on the board once it shows (from a lesson on a bot's Memory tab).
   const [pendingTaskId, setPendingTaskId] = useState<string | null>(null);
   const [awayCount, setAwayCount] = useState(0);
   // 0.9.0 V1: the Inbox store (GET /api/inbox, or /api/away before the server has it).
   const inboxState = useInbox();
   // 30z: a routine run folded into its review item counts once (doneAway.inboxCount).
-  const inboxCount = useMemo(() => foldedInboxCount(inboxState.data, { unseen: { total: awayCount } }, prepushWaiting), [inboxState.data, awayCount, prepushWaiting]);
+  const inboxCount = useMemo(() => foldedInboxCount(inboxState.data, { unseen: { total: awayCount } }, prepushWaiting + factsWaiting), [inboxState.data, awayCount, prepushWaiting, factsWaiting]);
   const reviewItems: InboxItem[] = inboxState.data ? [...inboxState.data.items, ...batchItems(inboxState.data)].filter(isReview) : [];
   // "Needs you" nudges (attention.ts): what waits on the person, the pill, and the "Show nudges" setting.
   const [awayWaiting, setAwayWaiting] = useState(0);
@@ -809,6 +830,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     // Another space's news is the shell's to show, with a way to switch there.
     if (n.space_id && n.space_id !== space.id) return;
     if (n.kind === 'automation_suggested') emitContinuity({ type: 'automation_suggested', data: n });
+    if (n.kind === 'fact_proposed') setFactProposedSeq((x) => x + 1);
     // Failed routines and finished or slow delegations show in the app; the OS notification is for a hidden tab.
     // A question or browser step gets the "needs you" pill instead of a toast (approvals get it from the away list too).
     if (!document.hidden && nudgesOnRef.current && (n.kind === 'question_asked' || n.kind === 'human_step')) {
@@ -821,7 +843,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       return;
     }
     if (!document.hidden && (TOAST_KINDS as string[]).includes(n.kind)) {
-      if (n.kind !== 'routine_failed' && n.kind !== 'skill_proposed' && n.kind !== 'automation_suggested' && n.kind !== 'tier_proposed' && n.kind !== 'fact_disputed' && openCtxRef.current === (n.channel_id ?? (n.thread_id || n.kwant_id))) return;
+      if (n.kind !== 'routine_failed' && n.kind !== 'skill_proposed' && n.kind !== 'automation_suggested' && n.kind !== 'tier_proposed' && n.kind !== 'fact_disputed' && n.kind !== 'fact_proposed' && openCtxRef.current === (n.channel_id ?? (n.thread_id || n.kwant_id))) return;
       const id = ++toastIdRef.current;
       const action =
         n.kind === 'routine_failed'
@@ -834,6 +856,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
               ? { label: 'Review', onClick: openBoardForTier }
               : n.kind === 'fact_disputed'
               ? { label: 'Settle', onClick: openBoardForTier }
+              : n.kind === 'fact_proposed'
+              ? { label: 'Review', onClick: () => showPage('inbox') }
               : n.kind === 'question_asked'
               ? { label: 'Answer', onClick: () => openQuestionRef.current(n.kwant_id) || openPlaceRef.current(n) }
               : n.kind === 'human_step'
@@ -863,6 +887,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     else if (n.kind === 'automation_suggested') openSpaceSettings('routines');
     else if (n.kind === 'tier_proposed') openBoardForTier();
     else if (n.kind === 'fact_disputed') openBoardForTier();
+    // Confirm is on the Inbox row, so a proposed fact opens the Inbox (a dispute is still settled on the board)
+    else if (n.kind === 'fact_proposed') showPage('inbox');
     else if (n.kind === 'human_step' && openHumanStepRef.current(n.kwant_id)) {
       setIsVmPaneOpen(true);
       const step = latestOpenStep(humanStepsRef.current, n.kwant_id);
@@ -3126,7 +3152,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     }
     const name = kwants.find((k) => k.id === kwantId)?.name;
     if (!name) return 'That bot is gone.';
-    if (!(await handleSendMessage(`@${name} ${question.text}`))) return `Saved: ${name} answers these from now on. It wasn’t asked this time, so send it again with @${name}.`;
+    const handle = mentionHandle(name);
+    if (!(await handleSendMessage(`@${handle} ${question.text}`))) return `Saved: ${name} answers these from now on. It wasn’t asked this time, so send it again with @${handle}.`;
   };
 
   const renderDelegation = (msg: ChatMessage, meta: DelegationMeta, flash: boolean) => {
@@ -3258,7 +3285,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         body: JSON.stringify(kwantData),
       });
       if (res.status === 409) return (await serverError(res)) ?? `Another bot in ${space.name} is already named "${agentData.name}".`;
-      if (res.status === 400) return (await serverError(res)) ?? 'Check the name (no spaces or @) and that the account belongs to the chosen AI.';
+      if (res.status === 400) return (await serverError(res)) ?? 'Check the name (no @) and that the account belongs to the chosen AI.';
       if (!res.ok) return (await serverError(res)) ?? `Couldn't save the bot (HTTP ${res.status}).`;
 
       const updated: Kwant = await res.json();
@@ -3347,7 +3374,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         return;
       }
       if (res.status === 409) return (await serverError(res)) ?? `Another bot in ${space.name} is already named "${agentData.name}".`;
-      if (res.status === 400) return (await serverError(res)) ?? 'Check the name (no spaces or @) and that the account belongs to the chosen AI.';
+      if (res.status === 400) return (await serverError(res)) ?? 'Check the name (no @) and that the account belongs to the chosen AI.';
       return (await serverError(res)) ?? `Couldn't create the bot (HTTP ${res.status}).`;
     } catch (err) {
       console.error('Failed creating bot:', err);
@@ -4147,7 +4174,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const tabSignal = useMemo(() => createTabSignal(browserTabDoc()), []);
   // The title counts what /api/away says waits (questions + approvals) or Pixel's bot count, whichever is
   // higher (browser steps are only in the latter); "Show nudges" off keeps the plain title.
-  const tabNeedsYou = nudgesOn ? Math.max(needsYouCount(botStatus, pendingApprovals.length), awayWaiting) : 0;
+  const tabNeedsYou = nudgesOn ? Math.max(needsYouCount(botStatus, pendingApprovals.length, factsWaiting), awayWaiting + factsWaiting) : 0;
   const anyRunning = Object.values(turns).some((t) => t.state === 'running');
   useEffect(() => {
     tabSignal.setNeedsYou(tabNeedsYou);
@@ -4667,6 +4694,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     <InboxNew
       onOpen={openAwayItem}
       onCounts={setAwayCount}
+      extraNeeds={factsWaiting}
       onApprovalResolved={dropApproval}
       onOpenConnections={openConnections}
       onOpenTools={openToolsAt}
@@ -4691,6 +4719,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
               }}
             />
           )}
+          <ProposedFactsNeedYou key={space.id} facts={proposedFacts.facts} names={kwantNames} onChanged={proposedFacts.reload} />
           <BudgetNeedsYou onRaise={raiseBudget} />
         </>
       }
@@ -5039,7 +5068,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     </main>
   ) : liveGate === 'miss' ? (
     <LiveMissPage
-      chatLabel={isChannel ? (currentTeam?.name ? `@${currentTeam.name}` : currentChannel?.name ? `#${currentChannel.name}` : '') : currentKwant?.name ? `@${currentKwant.name}` : ''}
+      chatLabel={isChannel ? (currentTeam?.name ? `@${currentTeam.name}` : currentChannel?.name ? `#${currentChannel.name}` : '') : currentKwant?.name ? `@${mentionHandle(currentKwant.name)}` : ''}
       kind={isChannel ? 'place' : 'bot'}
       onOpenChat={() => setLiveGate(null)}
       onBack={isPhone ? () => { setLiveGate(null); setPhoneView('list'); } : undefined}
@@ -5278,6 +5307,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           channels={channels}
           teams={teams}
           focusClaudeSignIn={claudeSignInFocus}
+          docsFocusAdd={docsFocusAdd}
           onProfilesChanged={setProfiles}
           pendingSkills={pendingSkillCounts}
           onSpaceSaved={() => onSpacesChanged()}
