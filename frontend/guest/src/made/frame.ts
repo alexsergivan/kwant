@@ -197,10 +197,10 @@ export const opening = (by: string | null): HTMLElement =>
   h('div', { class: 'mopening', role: 'status' }, h('span', { class: 'mspin', 'aria-hidden': 'true' }), `Opening ${host(by)} app…`);
 
 /** In the frame's place once it broke a rule: calm, plain, no retry (style-guide.md section 5, "Stopped"). */
-export const stoppedPanel = (by: string | null): HTMLElement =>
+export const stoppedPanel = (_by: string | null): HTMLElement =>
   h('div', { class: 'mstopped', role: 'alert', 'data-stopped': '' },
     h('span', { class: 'mstopicon' }, svg('0 0 6 6', PAUSE, 'pi')),
     h('h2', null, "This app stopped: it tried something it isn't allowed to."),
-    h('p', { class: 'lead' }, `kwant closed it and told ${by ?? 'the host'}. Nothing else on this page changed.`));
+    h('p', { class: 'lead' }, 'kwant closed it. Nothing else on this page changed.'));
 
 export const updatedLine = (by: string | null): string => `${by ? `${by}'s` : "The host's"} bot updated this app.`;

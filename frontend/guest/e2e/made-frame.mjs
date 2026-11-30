@@ -139,7 +139,7 @@ try {
     await f.evaluate(() => fetch('/api/pocket/x/state').catch(() => {}));
     await p.waitForSelector('main[data-screen=stopped] [data-stopped]', { timeout: 5000 }).catch(() => {});
     const stopped = await p.evaluate(() => ({ frames: document.querySelectorAll('iframe.mapp').length, text: document.querySelector('[data-stopped]')?.textContent, strip: !!document.querySelector('.mstrip'), role: document.querySelector('[data-stopped]')?.getAttribute('role') }));
-    ok('stop: a violation removes the frame and shows the stopped panel', stopped.frames === 0 && /This app stopped: it tried something it isn't allowed to\.kwant closed it and told Oleks\. Nothing else on this page changed\./.test(stopped.text ?? '') && stopped.strip && stopped.role === 'alert', JSON.stringify(stopped));
+    ok('stop: a violation removes the frame and shows the stopped panel', stopped.frames === 0 && /This app stopped: it tried something it isn't allowed to\.kwant closed it\. Nothing else on this page changed\./.test(stopped.text ?? '') && stopped.strip && stopped.role === 'alert', JSON.stringify(stopped));
     await p.screenshot({ path: path.join(out, 'made-frame-stopped-390.png') });
     // A push for the same version keeps it stopped; a new version brings a fresh frame and the toast.
     fake.push(o.code, (b) => b.rows.picks.push({ id: 'p9', owner: 'g4', values: { pick: 's2' } }));

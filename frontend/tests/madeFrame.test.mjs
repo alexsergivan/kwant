@@ -95,7 +95,8 @@ test('words: the strip, the stopped panel and the update line', () => {
   assert.equal(m.phoneStrip('<b>x</b>', 'bot').querySelectorAll('b b').length, 0, 'a name is text');
   const s = m.stoppedPanel('Oleks');
   assert.equal(s.getAttribute('role'), 'alert');
-  assert.equal(s.textContent, "This app stopped: it tried something it isn't allowed to.kwant closed it and told Oleks. Nothing else on this page changed.");
+  assert.equal(s.textContent, "This app stopped: it tried something it isn't allowed to.kwant closed it. Nothing else on this page changed.");
+  assert.equal(m.stoppedPanel(null).textContent, s.textContent, 'the same sentence with or without a host name');
   assert.equal(m.updatedLine(null), "The host's bot updated this app.");
 });
 
