@@ -222,6 +222,8 @@ export const FrameworkSheet: React.FC<{
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
+    // The sheet is portalled, but React still bubbles its submit to Manage team's <form>: stop it there.
+    e.stopPropagation();
     if (busy) return;
     if (!body) return onClose();
     setBusy(true);
