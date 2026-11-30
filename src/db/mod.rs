@@ -69,6 +69,7 @@ pub mod receipts;
 pub mod mission_watch;
 pub mod verifier;
 pub mod last_ran_on;
+pub mod frameworks;
 
 /// What a space's #general says about itself. New channels only: stored descriptions keep their text.
 pub const GENERAL_DESCRIPTION: &str = "Everyone in this space. The best fit answers.";
@@ -326,6 +327,10 @@ impl Database {
         db.migrate_mcp_server_facts().await?;
         // pa1 Pocket apps (add-only; nothing reads them while the `pocket_apps` switch is off)
         db.migrate_pocket().await?;
+        // df2 Frameworks: each team's Framework and stop choice, each space's default (add-only;
+        // nothing runs a stage yet). After every step that can rebuild `teams`, which would drop
+        // its new-team trigger
+        db.migrate_frameworks().await?;
         db.pool.close().await;
 
         // Said out loud rather than left to sqlx's default: every writer, a goal proposal

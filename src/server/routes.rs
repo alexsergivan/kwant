@@ -572,13 +572,13 @@ pub(crate) async fn messages_page(
     }
 }
 
-pub async fn list_teams(State(state): State<AppState>, Scope(space): Scope) -> Result<Json<Vec<Team>>, StatusCode> {
-    state
-        .db
-        .list_teams(&space)
-        .await
-        .map(Json)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+/// Each team carries its Framework, stop choice and hats (df2, [`super::frameworks::TeamView`]).
+#[allow(clippy::result_large_err)]
+pub async fn list_teams(State(state): State<AppState>, Scope(space): Scope) -> Result<Json<Vec<super::frameworks::TeamView>>, axum::response::Response> {
+    let internal = || StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    let teams = state.db.list_teams(&space).await.map_err(|_| internal())?;
+    let settings = state.db.team_frameworks(&space).await.map_err(|_| internal())?;
+    super::frameworks::views(&state, teams, &settings).await.map(Json)
 }
 
 #[allow(clippy::result_large_err)]
@@ -586,7 +586,7 @@ pub async fn create_team(
     State(state): State<AppState>,
     Scope(space): Scope,
     Json(mut payload): Json<NewTeam>,
-) -> Result<Json<Team>, axum::response::Response> {
+) -> Result<Json<super::frameworks::TeamView>, axum::response::Response> {
     check_team_name(&state, &space, &mut payload.name, None).await?;
     check_workspace(&state, &space, None, &payload).await?;
     let team = state
@@ -596,17 +596,18 @@ pub async fn create_team(
         .map_err(|e| db_error(&e, &team_clash(&payload.name)))?;
     // Dev mode watches each team's repo (team-repos.md T3)
     super::dev::repo::reconcile_soon(&state, &space);
-    Ok(Json(team))
+    super::frameworks::view(&state, team).await.map(Json)
 }
 
+#[allow(clippy::result_large_err)]
 pub async fn get_team(
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<Team>, StatusCode> {
+) -> Result<Json<super::frameworks::TeamView>, axum::response::Response> {
     match state.db.get_team(&id).await {
-        Ok(Some(team)) => Ok(Json(team)),
-        Ok(None) => Err(StatusCode::NOT_FOUND),
-        Err(_) => Err(StatusCode::INTERNAL_SERVER_ERROR),
+        Ok(Some(team)) => super::frameworks::view(&state, team).await.map(Json),
+        Ok(None) => Err(StatusCode::NOT_FOUND.into_response()),
+        Err(_) => Err(StatusCode::INTERNAL_SERVER_ERROR.into_response()),
     }
 }
 
@@ -623,7 +624,7 @@ pub async fn update_team(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(mut payload): Json<UpdateTeamPayload>,
-) -> Result<Json<Team>, axum::response::Response> {
+) -> Result<Json<super::frameworks::TeamView>, axum::response::Response> {
     let status = |s: StatusCode| s.into_response();
     if let Some(text) = &payload.instructions {
         if super::continuity::check_instructions(text).is_err() {
@@ -648,7 +649,7 @@ pub async fn update_team(
                 team.instructions = Some(text.trim().to_string()).filter(|t| !t.is_empty());
             }
             super::dev::repo::reconcile_soon(&state, &space);
-            Ok(Json(team))
+            super::frameworks::view(&state, team).await.map(Json)
         }
         Ok(None) => Err(status(StatusCode::NOT_FOUND)),
         Err(e) => Err(db_error(&e, &team_clash(&payload.team.name))),
