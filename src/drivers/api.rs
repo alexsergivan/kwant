@@ -3254,6 +3254,29 @@ mod tests {
         assert!(out.failure.is_none());
         assert_eq!(out.text, "⚠️ The model request failed: API returned 400: invalid_request_error: prompt is too long");
     }
+
+    /// #1480: a status error that doesn't fail over (a 400) is the turn's result flagged as an
+    /// error, so a hand-off ends failed on it; a plain reply is never flagged.
+    #[tokio::test]
+    async fn a_provider_error_that_does_not_fail_over_is_flagged_as_an_error() {
+        let body = json!({"type": "error", "error": {"type": "invalid_request_error", "message": "messages.1: tool_use ids must be unique"}});
+        let (url, _) = mock(400, body).await;
+        let driver = ApiDriver::new(Some("sk-ant-test-key".into()), Some(url));
+        let (tx, mut rx) = mpsc::channel(64);
+        tokio::spawn(async move { while rx.recv().await.is_some() {} });
+        let out = driver.stream_turn(turn("hi", vec![]), tx).await.unwrap();
+        assert!(out.failure.is_none(), "a 400 doesn't fail over");
+        assert!(out.is_error, "a 400 is an error, not a reply: {}", out.text);
+        assert!(out.text.starts_with("⚠️ The model request failed: API returned 400"), "{}", out.text);
+
+        let reply = json!({"content": [{"type": "text", "text": "The card."}], "usage": {"input_tokens": 5, "output_tokens": 2}});
+        let (url, _) = mock(200, reply).await;
+        let driver = ApiDriver::new(Some("sk-ant-test-key".into()), Some(url));
+        let (tx, mut rx) = mpsc::channel(64);
+        tokio::spawn(async move { while rx.recv().await.is_some() {} });
+        let out = driver.stream_turn(turn("hi", vec![]), tx).await.unwrap();
+        assert_eq!((out.text.as_str(), out.is_error), ("The card.", false));
+    }
 }
 
 #[cfg(test)]
