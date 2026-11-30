@@ -867,7 +867,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
       newTagRoomRef.current = v;
       setNewTagRoom(v);
     };
-    if (!wrap || isStreaming || budgetPaused || !mentionNew) return set(0);
+    // Round 2 (Mira): on a phone with the tools stacked under the text, "New" hides and its room goes with it.
+    if (!wrap || isStreaming || budgetPaused || !mentionNew || (phone && stacked)) return set(0);
     const measure = () => {
       const tag = wrap.querySelector<HTMLElement>('[data-new-tag="mention"]');
       if (!tag) return set(0);
@@ -3786,7 +3787,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 on the border or over the glyph; --kw-at-lift is how far this button's top is below the field's
                 top (measured; 9 px when on one row). Same hide rules as desktop's tag below. */}
             {phone && !isStreaming && (
-              <NewTag id="mention" className={`absolute left-1/2 -translate-x-1/2 bottom-[calc(100%+var(--kw-at-lift,9px)+4px)] ${isMentionOpen ? 'hidden' : ''} ${dict.popOpen ? 'hidden' : ''} ${layerPhase || budgetBanner ? 'hidden' : ''}`} />
+              <NewTag id="mention" className={`absolute left-1/2 -translate-x-1/2 bottom-[calc(100%+var(--kw-at-lift,9px)+4px)] ${stacked ? 'hidden' : ''} ${isMentionOpen ? 'hidden' : ''} ${dict.popOpen ? 'hidden' : ''} ${layerPhase || budgetBanner ? 'hidden' : ''}`} />
             )}
           </button>
           {stacked && <span className="flex-1" aria-hidden="true" />}

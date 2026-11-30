@@ -41,7 +41,8 @@ const m = await loadBundled(`
   export * from './src/undoDelete';
   export { showsDocsFolder } from './src/spaceDocs';
   export { SpaceDocsTab } from './src/components/SpaceDocsTab';
-  export { askAction, askKind, askHint, actionName, isBlockedOnPerson, replyPlaceholder } from './src/askHere';
+  export { askAction, askKind, askHint, actionName, isBlockedOnPerson, replyPlaceholder, replyButtonLabel } from './src/askHere';
+  export { continuityApi } from './src/continuity';
   export { NeedsYouStrip } from './src/components/NeedsYouStrip';
   export { ChatView } from './src/components/ChatView';
   export const DeleteProbe = ({ run, api }) => {
@@ -353,5 +354,82 @@ test('(c) phone: "New" sits on the "@" column above the field (lift measured), a
   } finally {
     window.matchMedia = globalThis.matchMedia = real;
     dom.window.HTMLButtonElement.prototype.getBoundingClientRect = realBtn;
+  }
+});
+
+// ---- Round 2 ----
+
+test('(a) Rigel round 2: removeMemory/removeRoutine(…, true) ask the browser to keep the request alive; without it, no keepalive', async () => {
+  const real = globalThis.fetch;
+  const inits = [];
+  globalThis.fetch = async (url, init = {}) => {
+    inits.push({ url: String(url), method: init.method, keepalive: init.keepalive });
+    return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+  try {
+    await m.continuityApi.removeMemory('shop', 'mem-1', true);
+    await m.continuityApi.removeRoutine('rt-1', true);
+    await m.continuityApi.removeMemory('shop', 'mem-2');
+    await m.continuityApi.removeRoutine('rt-2', false);
+  } finally {
+    globalThis.fetch = real;
+  }
+  assert.equal(inits.length, 4);
+  assert.deepEqual(inits.map((i) => i.method), ['DELETE', 'DELETE', 'DELETE', 'DELETE']);
+  assert.deepEqual(inits.map((i) => i.keepalive), [true, true, undefined, undefined]);
+});
+
+const asPhone = (fn) => {
+  const real = window.matchMedia;
+  window.matchMedia = globalThis.matchMedia = (q) => ({ matches: /max-width/.test(q), media: q, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
+  try {
+    return fn();
+  } finally {
+    window.matchMedia = globalThis.matchMedia = real;
+  }
+};
+
+test('(c) Mira round 2: phone with the tools stacked under the text hides "New" and drops its room; back at rest, both return', () =>
+  asPhone(() => {
+    const v = mount(h(m.ChatView, chat(stripEl([blocked]))));
+    try {
+      const tag = () => v.host.querySelector('[data-new-tag="mention"]');
+      const form = () => v.host.querySelector('form[data-composer-form]');
+      assert.equal(form().dataset.stacked, 'false');
+      assert.equal(room(), 25, 'at rest: room for the tag');
+      assert.ok(!tag().classList.contains('hidden'));
+      const ta = v.host.querySelector('textarea[data-composer]');
+      m.flushSync(() => ta.focus());
+      assert.equal(form().dataset.stacked, 'true', 'focused: the tools drop under the text');
+      assert.ok(tag().classList.contains('hidden'), 'the tag hides');
+      assert.equal(room(), 0, 'and its room goes');
+      assert.equal(v.host.querySelector('[data-new-tag-room]'), null);
+      m.flushSync(() => ta.blur());
+      assert.equal(form().dataset.stacked, 'false');
+      assert.ok(!tag().classList.contains('hidden'), 'back at rest: the tag returns');
+      assert.equal(room(), 25, 'with its room');
+    } finally {
+      v.unmount();
+    }
+  }));
+
+test('(d) Mira round 2: on a phone a long bot name reads just "Answer" (aria-label keeps the name); short names and desktop keep "Answer <bot>"', () => {
+  const NAME = 'Booktun.ing Marketer'; // 20 characters, a real bot on the team
+  assert.equal(NAME.length, 20);
+  assert.equal(m.replyButtonLabel(NAME, true), 'Answer');
+  assert.equal(m.replyButtonLabel(NAME, false), `Answer ${NAME}`);
+  assert.equal(m.replyButtonLabel('ShopHelper', true), 'Answer ShopHelper');
+  assert.equal(m.replyButtonLabel('Twelve Chars', true), 'Answer Twelve Chars', '12 still fits');
+  const long = { ...blocked, kwant_name: NAME };
+  for (const phone of [true, false]) {
+    const v = mount(h(m.NeedsYouStrip, { asks: [long], onAction: () => {}, onDismiss: async () => {}, phone }));
+    try {
+      const go = v.host.querySelector('[data-strip-action="reply"]');
+      assert.equal(go.textContent.trim(), phone ? 'Answer' : `Answer ${NAME}`);
+      assert.equal(go.getAttribute('aria-label'), `Answer ${NAME}`);
+      assert.match(v.host.querySelector('h2').textContent, /Booktun\.ing Marketer needs you/);
+    } finally {
+      v.unmount();
+    }
   }
 });

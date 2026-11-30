@@ -9,6 +9,7 @@ import {
   RESOLVES,
   RUN_AGAIN_SKIPPED,
   actionName,
+  replyButtonLabel,
   askAction,
   askHint,
   askKind,
@@ -321,7 +322,7 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
   const btnH = phone ? 'h-11 text-[14px]' : 'h-8';
   const Icon = gone ? Inbox : started ? Check : action ? ICON[action] : null;
   const busyAct = acting && resolving;
-  const label = gone ? 'Open in Inbox' : action === 'reply' ? actionName('reply', bot) : action ? (busyAct ? BUSY_LABEL[action] ?? ACTION_LABEL[action] : started ? 'Started' : ACTION_LABEL[action]) : '';
+  const label = gone ? 'Open in Inbox' : action === 'reply' ? replyButtonLabel(bot, phone) : action ? (busyAct ? BUSY_LABEL[action] ?? ACTION_LABEL[action] : started ? 'Started' : ACTION_LABEL[action]) : '';
   // After a 409 switch: why Done went away (Mira's fix 5).
   const switchedHint =
     switched === 'answer'

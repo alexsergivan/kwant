@@ -26,6 +26,12 @@ export function isBlockedOnPerson(item: { kind: string; retry?: unknown; human_s
 }
 
 /** The composer's placeholder while a bot waits on the person's answer (bot-remembers-minors d). */
+/** Round 2 (Mira): on a phone the strip's primary button has about 192 px at 390, so a bot name over 12 characters
+ *  reads just "Answer" there (the card's header already names the bot). The aria-label keeps "Answer <bot>". */
+export const REPLY_NAME_MAX_PHONE = 12;
+export const replyButtonLabel = (bot: string, phone = false): string =>
+  phone && bot.trim().length > REPLY_NAME_MAX_PHONE ? ACTION_LABEL.reply : actionName('reply', bot);
+
 export const replyPlaceholder = (bot: string): string => `Answer ${bot.trim() || 'the bot'}…`;
 
 const ACTIONS: ReadonlySet<string> = new Set(['retry', 'continue', 'ask_again', 'answer', 'decide', 'browser']);
