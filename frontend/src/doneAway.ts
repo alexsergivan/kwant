@@ -82,12 +82,13 @@ export interface Sections {
   handoffFor: Record<string, InboxItem>;
 }
 
-/** The server's review line when the review has required checks ("2 of 3 required checks passed."): it stays. */
-const REQUIRED_CHECKS_LINE = /^\d+ of \d+ required checks? passed/;
+/** The server's review line when nothing has checked the work yet (src/server/inbox.rs): the only line a hand-off replaces. */
+const NO_CHECKS_LINE = 'No required checks yet.';
 
 /**
  * The line under a review row whose run or hand-off is folded into it: the routine run's summary, or the
- * hand-off's own result instead of "No required checks yet." A review with required checks keeps its own line.
+ * hand-off's own result, but only instead of "No required checks yet." Any other review line stays on the row
+ * (a checker's own summary, "2 of 3 required checks passed."), so the line is null there.
  * Null when nothing is folded (the row draws as before).
  */
 export function foldedLine(s: Pick<Sections, 'runFor' | 'handoffFor'>, i: InboxItem): string | null {
@@ -95,7 +96,7 @@ export function foldedLine(s: Pick<Sections, 'runFor' | 'handoffFor'>, i: InboxI
   if (run) return run.summary || null;
   const h = s.handoffFor[i.id];
   if (!h || !h.summary) return null;
-  if (isReview(i) && REQUIRED_CHECKS_LINE.test((i.summary || i.verdict?.line || '').trim())) return null;
+  if (isReview(i) && (i.summary || i.verdict?.line || '').trim() !== NO_CHECKS_LINE) return null;
   return h.summary;
 }
 
