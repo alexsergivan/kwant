@@ -2220,13 +2220,21 @@ async fn approval_push_says_what_the_tool_does_with_the_bots_description() {
     let body = approval_push_body(&state, "g7", "Foo", foo).await;
     assert!(body.starts_with("Concierge wants to use Foo"), "{body}");
 
-    // An MCP tool names the tool and its server, and its arguments never reach the push (a
-    // `description` there is the tool's own input, not the bot's line about the call)
+    // An MCP tool reads as the in-app card says it, never as its `mcp__` name
+    // (approval-push-says-the-click), and its arguments never reach the push (a `description`
+    // there is the tool's own input, not the bot's line about the call)
     let mcp = json!({"source": "mcp", "server": "github", "tool": "create_issue", "arguments": {"description": "ISSUE-BODY-33G"}, "kwant_id": k.id, "kwant_name": "Concierge"});
     let body = approval_push_body(&state, "g8", "mcp__github__create_issue", mcp).await;
-    assert!(body.contains("create_issue") && body.contains("github"), "{body}");
-    assert!(!body.contains("ISSUE-BODY-33G"), "{body}");
-    assert!(body.ends_with("Open kwant to allow or deny it."), "{body}");
+    assert_eq!(body, "Concierge wants to open an issue on GitHub. Open kwant to allow or deny it.");
+
+    // Mira's phone-day case: kwant's own browser click names its button and, in the card's
+    // words, that it looks like a payment
+    let click = json!({"source": "mcp", "server": "kwnt_tools", "tool": "browser_act", "arguments": {"action": "click_text", "text": "Hold Dec 12 for 14 (free)"}, "payment_reason": "a click on a checkout page (127.0.0.1/vila-zlatica/checkout)", "kwant_id": k.id, "kwant_name": "Concierge"});
+    let body = approval_push_body(&state, "g10", "mcp__kwnt_tools__browser_act", click).await;
+    assert_eq!(
+        body,
+        "Concierge wants to click “Hold Dec 12 for 14 (free)”. This looks like a payment: a click on a checkout page (127.0.0.1/vila-zlatica/checkout)."
+    );
 
     // 33u (33g QA Finding 3): an MCP card named `Bash` with an empty server isn't claude's Bash
     let mcp_bash = json!({"source": "mcp", "server": "", "tool": "Bash", "arguments": {"description": "MCP-BASH-33U"}, "kwant_id": k.id, "kwant_name": "Concierge"});

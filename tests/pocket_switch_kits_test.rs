@@ -16,7 +16,7 @@ use chrono::{Datelike, NaiveDate, Utc};
 use kwnt::db::models::{Kwant, Message, MessageExtra, NewMessage};
 use kwnt::mcp::SELF_SERVER_NAME;
 use kwnt::server::continuity::TurnOrigin;
-use quizmaster_support::{setup, tool, tool_names, turn, turn_in, Env};
+use quizmaster_support::{setup, setup_default, tool, tool_names, turn, turn_in, Env};
 use serde_json::{json, Value};
 use std::net::SocketAddr;
 use tower::ServiceExt;
@@ -183,6 +183,27 @@ async fn santa_alone_offers_santa_create_only_and_attaches_its_card() {
     let m = reply_as(&e, &bot, vec![call("santa_create", json!({"spec": santa_spec()}), "ok", &text)]).await;
     let b = pocket_block(&m).unwrap_or_else(|| panic!("no Santa card: {:?}", m.results));
     assert_eq!(b["kit"], "santa", "{b}");
+}
+
+/// pocket-default-on: a kwant that never stored `pocket_apps` has Pocket apps on, so a bot's
+/// reply that made one gets its card (and QR) too, not only its tools. The red proof: with the
+/// card reading a missing setting as off, this reply had no `pocket` block.
+#[tokio::test]
+async fn a_kwant_that_never_set_pocket_apps_gets_the_card() {
+    let e = setup_default().await;
+    assert_eq!(e.state.db.get_setting(kwnt::pocket::SETTING).await.unwrap(), None, "nothing stored");
+    let (err, text) = santa_by_tool(&e).await;
+    assert!(!err, "{text}");
+    let bot = e.bot.clone();
+    let m = reply_as(&e, &bot, vec![call("santa_create", json!({"spec": santa_spec()}), "ok", &text)]).await;
+    let b = pocket_block(&m).unwrap_or_else(|| panic!("no card on a default install: {:?}", m.results));
+    assert_eq!(b["kit"], "santa", "{b}");
+    assert_eq!(e.state.db.get_setting(kwnt::pocket::SETTING).await.unwrap(), None, "the card writes nothing");
+
+    // A stored empty value is a stored off, not "missing": no card
+    switch(&e, "").await;
+    let m = reply_as(&e, &bot, vec![call("santa_create", json!({"spec": santa_spec()}), "ok", &text)]).await;
+    assert_eq!(pocket_block(&m), None, "{:?}", m.results);
 }
 
 #[tokio::test]
