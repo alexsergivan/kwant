@@ -53,6 +53,7 @@ pub mod glance;
 pub mod computer;
 pub mod mcp_directory;
 pub mod mcp_suggest;
+pub mod idea_drop;
 pub mod page_source;
 pub mod bot_files;
 pub mod tool_failures;

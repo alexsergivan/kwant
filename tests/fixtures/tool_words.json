@@ -349,5 +349,11 @@
   "ing": "using task (linear)",
   "base": "use task (linear)",
   "push": false
+ },
+ {
+  "tool": "mcp__kwnt_tools__idea_drop",
+  "ing": "leaving a note in the Idea jar",
+  "base": "leave a note in the Idea jar",
+  "push": false
  }
 ]

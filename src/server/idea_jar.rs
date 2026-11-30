@@ -315,7 +315,7 @@ async fn free_bot(state: &AppState, idea: &Idea, now: DateTime<Utc>, taken: &[St
 
 // -- running a take ---------------------------------------------------------------------------
 
-fn emit(state: &AppState, idea_id: &str, status: &str, space_id: &str) {
+pub(crate) fn emit(state: &AppState, idea_id: &str, status: &str, space_id: &str) {
     let _ = state.event_sender.send(RuntimeEvent::IdeaUpdated { id: idea_id.into(), status: status.into(), space_id: space_id.into() });
 }
 
@@ -556,6 +556,8 @@ pub fn idea_json(i: &Idea) -> Value {
         "created_at": i.created_at,
         "updated_at": i.updated_at,
         "peeked_at": i.peeked_at,
+        // bot-drops-idea: the bot that left it with `idea_drop`, null when the person wrote it
+        "from_kwant_id": i.from_kwant_id,
     })
 }
 

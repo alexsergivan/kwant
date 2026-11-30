@@ -538,6 +538,8 @@ impl ToolApprover for SelfToolsApprover {
             || READ_ONLY_SELF_TOOLS.contains(&req.tool.as_str())
             // P5: a note changes nothing outside kwant and the person checks every one
             || req.tool == super::tool_notes::TOOL
+            // bot-drops-idea: a note in the Idea jar only waits there; the person decides with Do it / Not now
+            || req.tool == super::idea_drop::TOOL
             // A goal proposal only writes a draft; the person approves it on the board (30x)
             || req.tool == super::goals::tool::TOOL
             // pa14b: the best-30 proposal only waits for the host, who shows it or not
@@ -744,6 +746,8 @@ pub(crate) async fn self_tool_names(state: &AppState, scope: &SelfScope) -> Vec<
 fn tool_list(scope: &SelfScope, board: bool, notes: bool) -> Value {
     let mut tools = memory_tools();
     if let Some(list) = tools.as_array_mut() {
+        // bot-drops-idea: a note in the person's Idea jar, then carry on
+        list.push(super::idea_drop::tool());
         if board {
             list.extend(super::missions::tools::tools());
             list.push(super::missions::flight_school::tool());
@@ -1629,6 +1633,7 @@ async fn call_tool(
         "mcp_search" => super::mcp_suggest::tool_search(state, scope, args).await,
         "mcp_suggest" => super::mcp_suggest::tool_suggest(state, scope, args).await,
         super::page_source::TOOL => super::page_source::tool_call(state, scope, args).await,
+        super::idea_drop::TOOL => super::idea_drop::call(state, scope, args).await,
         super::tool_notes::TOOL => super::tool_notes::call(state, scope, args).await,
         n if super::missions::truth_ledger::handles(n) => super::missions::truth_ledger::call(state, scope, n, args).await,
         super::connection_suggest::TOOL if scope.origin.is_some() => super::connection_suggest::tool_call(state, scope, args).await,
