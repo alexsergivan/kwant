@@ -508,7 +508,7 @@ const DEFER_TOOLS_ABOVE_CHARS: usize = 12_000;
 const UPFRONT_TOOLS_CHARS: usize = 8_000;
 /// kwnt's own tools a turn always gets in full: talking to the person, memory, teammates, the
 /// browser and files. The rest (routines, bots, spaces, settings, …) are a lookup away.
-const CORE_SELF_TOOLS: [&str; 16] = [
+const CORE_SELF_TOOLS: [&str; 17] = [
     "ask_user",
     "search_history",
     "memory_add",
@@ -526,6 +526,8 @@ const CORE_SELF_TOOLS: [&str; 16] = [
     "list_dir",
     // space-docs-for-every-bot: the prompt names it, so it is never a lookup away
     "space_docs",
+    // df4: the Framework step block names it when it cuts a step's text
+    "method_doc",
 ];
 const FIND_TOOLS: &str = "kwnt_find_tools";
 const CALL_TOOL: &str = "kwnt_call_tool";

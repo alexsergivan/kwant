@@ -104,6 +104,7 @@ pub mod goals;
 pub mod app_update_routes;
 pub mod smart_results;
 pub mod space_docs;
+pub mod method_doc;
 pub mod dev;
 pub(crate) mod gitfile;
 pub mod show_once;

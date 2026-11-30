@@ -493,6 +493,7 @@ pub(crate) const READ_ONLY_SELF_TOOLS: &[&str] = &[
     "list_attachments",
     "read_attachment",
     super::space_docs::TOOL,
+    super::method_doc::TOOL,
     super::bot_files::READ_FILE,
     super::bot_files::LIST_DIR,
     "mcp_search",
@@ -673,6 +674,12 @@ async fn offered_tools(state: &AppState, scope: &SelfScope) -> Value {
             list.extend(crate::pocket::wall_pick::tools());
         }
     }
+    // df4: a team running a Framework other than kwant default reads its files
+    if super::method_doc::offered(state, scope).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.push(super::method_doc::tool());
+        }
+    }
     if super::missions::foundry::enabled(state).await && matches!(state.db.drafting_run_of(&scope.kwant_id).await, Ok(Some(_))) {
         if let Some(list) = tools.as_array_mut() {
             list.push(super::missions::foundry::tool());
@@ -735,6 +742,12 @@ pub(crate) async fn self_tool_names(state: &AppState, scope: &SelfScope) -> Vec<
     if crate::pocket::wall_pick::picking_bot(state, &scope.kwant_id) {
         if let Some(list) = tools.as_array_mut() {
             list.extend(crate::pocket::wall_pick::tools());
+        }
+    }
+    // df4: a team running a Framework other than kwant default reads its files
+    if super::method_doc::offered(state, scope).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.push(super::method_doc::tool());
         }
     }
     tools.as_array().map(|a| a.iter().filter_map(|t| t["name"].as_str().map(String::from)).collect()).unwrap_or_default()
@@ -1648,6 +1661,7 @@ async fn call_tool(
         "tier_propose" => super::missions::flight_school::call_propose(state, scope, args).await,
         "list_attachments" if scope.origin.is_some() => super::attachments::tool_list(state, scope).await,
         super::space_docs::TOOL if scope.origin.is_some() => super::space_docs::tool_call(state, scope, args).await,
+        super::method_doc::TOOL => super::method_doc::tool_call(state, scope, args).await,
         "share_file" if scope.origin.is_some() => super::attachments::tool_share(state, scope, args).await,
         "delegate" => super::delegation::tool_delegate(state, scope, args).await,
         "delegation_status" => super::delegation::tool_status(state, scope, args).await,
