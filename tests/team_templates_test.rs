@@ -911,7 +911,7 @@ async fn recruiting_pack_creates_with_answers_paused_routines_and_one_undo() {
     let texts = team_texts(&e, &v).await;
     let instructions = text(&texts, "team instructions");
     assert!(instructions.contains("\n- Name: Northgate Recruitment\n"), "{instructions}");
-    assert!(instructions.contains("\n- Hiring for: Clients\n"), "{instructions}");
+    assert!(instructions.contains("\n- Who we hire for: Clients\n"), "{instructions}");
     // An empty answer leaves its line out
     assert!(!instructions.contains("Roles we're hiring for"), "{instructions}");
     let lead = text(&texts, "Candidates persona");
@@ -938,7 +938,7 @@ async fn recruiting_pack_creates_with_answers_paused_routines_and_one_undo() {
     assert_eq!(s, StatusCode::CREATED, "{v}");
     let texts = team_texts(&e, &v).await;
     let instructions = text(&texts, "team instructions");
-    for gone in ["- Name:", "- Roles we're hiring for:", "- Hiring for:"] {
+    for gone in ["- Name:", "- Roles we're hiring for:", "- Who we hire for:"] {
         assert!(!instructions.contains(gone), "{gone}: {instructions}");
     }
     assert!(instructions.contains("we ask you once"), "{instructions}");

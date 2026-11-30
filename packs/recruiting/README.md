@@ -6,7 +6,7 @@ A ready-made hiring desk for a company hiring for its own team, or a recruitment
 
 ## The team
 
-- **Candidates** (Candidates Lead, lead): keeps your pipeline and writes a match note for each application, for you to decide. The note says which of the role's must-haves the CV shows, which it doesn't, and what to ask. No scores and no ranking.
+- **Candidates** (Hiring Lead, lead): keeps your pipeline and writes a match note for each application, for you to decide. The note says which of the role's must-haves the CV shows, which it doesn't, and what to ask. No scores and no ranking.
 - **Interviews** (Interview Scheduler): keeps the interview list, offers only free times, and drafts an invitation, a reminder the day before and a feedback form for the interviewer after each interview.
 - **Postings** (Job Post Writer): drafts job posts and reference questions from your own notes, in plain, inclusive wording. Anything missing becomes a question, never a guess.
 
@@ -14,7 +14,7 @@ A ready-made hiring desk for a company hiring for its own team, or a recruitment
 
 - What is your company or agency called? (for example, Northgate Recruitment)
 - Which roles are you hiring for right now? (for example, two warehouse supervisors and a bookkeeper)
-- Do you hire for your own team or for clients? (for example, for clients)
+- Do you hire for your own team or for clients? (for example, clients)
 
 You can skip these. The team then asks you once in its chat.
 
@@ -32,8 +32,8 @@ You can skip these. The team then asks you once in its chat.
 
 ## Never does
 
-- Rejects, shortlists or ranks out a candidate on its own. It writes a match note; you decide.
-- Judges a candidate by age, gender, race, religion, health, disability, family or background, and never guesses any of these from a name, photo or CV.
+- Rejects, shortlists or ranks candidates on its own. It writes a match note; you decide.
+- Judges a candidate by age, gender, sexual orientation, race, ethnicity, religion, health, disability, pregnancy or family, and never guesses any of these from a name, photo or CV.
 - Makes or changes a job offer, pay or terms.
 - States a fact about a candidate or a role that isn't in the CV, the reply or your notes.
 - Shares one candidate's details with another candidate or with a client without your OK.

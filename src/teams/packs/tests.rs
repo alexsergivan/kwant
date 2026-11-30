@@ -239,7 +239,7 @@ fn recruiting_answers_fill_their_lines_and_never_rules_are_everywhere() {
         ("hiring_for".to_string(), "Clients".to_string()),
     ]);
     let filled = t.filled(&answers);
-    for want in ["\n- Name: Northgate Recruitment\n", "\n- Roles we're hiring for: Two warehouse supervisors\n", "\n- Hiring for: Clients\n"] {
+    for want in ["\n- Name: Northgate Recruitment\n", "\n- Roles we're hiring for: Two warehouse supervisors\n", "\n- Who we hire for: Clients\n"] {
         assert!(filled.instructions.contains(want), "{want}: {}", filled.instructions);
     }
     assert!(filled.lead().persona.contains("You work for Northgate Recruitment."), "{}", filled.lead().persona);
@@ -254,7 +254,7 @@ fn recruiting_answers_fill_their_lines_and_never_rules_are_everywhere() {
     let plain = t.filled(&HashMap::new());
     let text = everything(&plain);
     assert!(!text.contains("{{") && !text.contains("Northgate"), "{text}");
-    for gone in ["- Name:", "- Roles we're hiring for:", "- Hiring for:"] {
+    for gone in ["- Name:", "- Roles we're hiring for:", "- Who we hire for:"] {
         assert!(!plain.instructions.contains(gone), "{gone}: {}", plain.instructions);
     }
     assert!(plain.instructions.contains("we ask you once"), "{}", plain.instructions);
@@ -263,9 +263,9 @@ fn recruiting_answers_fill_their_lines_and_never_rules_are_everywhere() {
     assert_eq!(t.never.len(), 6);
     let words = t.never.join("\n").to_lowercase();
     for w in [
-        "rejects, shortlists or ranks out",
+        "rejects, shortlists or ranks candidates",
         "you decide",
-        "age, gender, race, religion, health, disability, family or background",
+        "age, gender, sexual orientation, race, ethnicity, religion, health, disability, pregnancy or family",
         "name, photo or cv",
         "job offer, pay or terms",
         "isn't in the cv, the reply or your notes",
