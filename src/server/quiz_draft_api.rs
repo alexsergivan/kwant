@@ -81,9 +81,9 @@ async fn load(state: &AppState, space: &str, id: &str) -> R<QuizDraftRow> {
     if !crate::pocket::enabled_for(&state.db, crate::kits::quiz::KIT_ID).await {
         // pocket-default-on B1/B2: all of them off, or a kit list that leaves out the quiz (same code)
         let message = if crate::pocket::enabled(&state.db).await {
-            "Quiz is off. Turn on all pocket apps in Settings › All spaces › Bots."
+            format!("Quiz is off. Turn on all pocket apps in {}.", crate::pocket::SWITCH_PAGE)
         } else {
-            "Pocket apps are off. Turn them on in Settings › All spaces › Bots."
+            format!("Pocket apps are off. Turn them on in {}.", crate::pocket::SWITCH_PAGE)
         };
         return Err(ApiError::new(StatusCode::NOT_FOUND, "pocket_apps_off", message));
     }
