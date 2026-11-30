@@ -799,3 +799,84 @@ async fn the_main_port_routes_are_person_only_and_made_only() {
     let r = send(&t.guest, "GET", &format!("/api/pockets/{code}/app/versions"), None, &host_req(&host)).await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
 }
+
+/// pa12 P1s: a version with only the surfaces asked for.
+async fn live_with(t: &T, code: &str, spec: Value, tag: &str, phone: bool, screen_too: bool) -> i64 {
+    let d = Draft { spec, phone: phone.then(|| screen(tag, "phone")), screen: screen_too.then(|| screen(tag, "screen")), made_by: Some("k_maker".into()) };
+    let v = versions::draft(&t.state, code, d).await.unwrap();
+    pass(t, code, v).await;
+    versions::go_live(&t.state, code, v).await.unwrap();
+    v
+}
+
+/// `view.app` as the guest, the host's remote and the big screen get it (`None`: no `app` key).
+async fn app_for_all(t: &T, code: &str, guest_key: &str, host_key: &str) -> [Option<Value>; 3] {
+    let g = guest_state(t, code, guest_key).await;
+    let h = send(&t.guest, "GET", &format!("/api/pocket/{code}/host/state"), None, &host_req(host_key)).await;
+    let s = send(&t.guest, "GET", &format!("/api/pocket/{code}/host/state?view=screen"), None, &host_req(host_key)).await;
+    for r in [&g, &h, &s] {
+        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    }
+    [g.body["view"].get("app").cloned(), h.body["view"].get("app").cloned(), s.body["view"].get("app").cloned()]
+}
+
+#[tokio::test]
+async fn view_app_custom_lists_the_live_versions_surfaces_and_by_is_the_host_first_name() {
+    let t = setup(true).await;
+    let (code, host) = made(&t, vspec()).await;
+    let (_, key) = joined(&t, &code, "Ann").await;
+    assert_eq!(app_for_all(&t, &code, &key, &host).await, [None, None, None], "no live version: no app key at all");
+
+    // A phone document only, and no host_name: custom ["phone"], no `by`, no `from`
+    let v1 = live_with(&t, &code, vspec(), "one", true, false).await;
+    let want = json!({ "version": v1, "custom": ["phone"] });
+    assert_eq!(app_for_all(&t, &code, &key, &host).await, [Some(want.clone()), Some(want.clone()), Some(want)], "the same for every viewer");
+
+    // Both documents and the host's first name: phone then screen, and `by`
+    let mut named = vspec();
+    named["host_name"] = json!(" Oleks ");
+    let v2 = live_with(&t, &code, named.clone(), "two", true, true).await;
+    let want = json!({ "version": v2, "custom": ["phone", "screen"], "by": "Oleks" });
+    assert_eq!(app_for_all(&t, &code, &key, &host).await, [Some(want.clone()), Some(want.clone()), Some(want)]);
+
+    // A screen document only
+    let v3 = live_with(&t, &code, named, "three", false, true).await;
+    let want = json!({ "version": v3, "custom": ["screen"], "by": "Oleks" });
+    assert_eq!(app_for_all(&t, &code, &key, &host).await[0], Some(want));
+    assert_eq!(doc(&t, &code, v3, "phone").await.0, StatusCode::NOT_FOUND, "custom never lists a surface the route won't serve");
+    assert_eq!(doc(&t, &code, v3, "screen").await.0, StatusCode::OK);
+
+    // A rollback to a version with other surfaces changes custom (and by) on the next view
+    assert_eq!(versions::rollback(&t.state, &code, None).await.unwrap(), v2);
+    let want = json!({ "version": v2, "custom": ["phone", "screen"], "by": "Oleks" });
+    assert_eq!(app_for_all(&t, &code, &key, &host).await[0], Some(want));
+    assert_eq!(versions::rollback(&t.state, &code, None).await.unwrap(), v1);
+    let want = json!({ "version": v1, "custom": ["phone"] });
+    assert_eq!(app_for_all(&t, &code, &key, &host).await, [Some(want.clone()), Some(want.clone()), Some(want)]);
+}
+
+#[tokio::test]
+async fn view_app_by_is_never_an_email_a_bot_id_or_a_link() {
+    let t = setup(true).await;
+    // The spec check refuses anything that isn't a first name, at make and at draft
+    for bad in [json!("oleks@booktun.example"), json!("Oleks https://evil.example"), json!("Oleks's bot. Never type"), json!(7)] {
+        let mut spec = vspec();
+        spec["host_name"] = bad.clone();
+        let r = make(&t, spec).await;
+        assert_eq!((r.status, r.body["error"].as_str()), (StatusCode::BAD_REQUEST, Some("bad_spec")), "{bad}: {}", r.body);
+    }
+    let (code, _) = made(&t, vspec()).await;
+    let mut spec = vspec();
+    spec["host_name"] = json!("a@b.example");
+    let e = draft(&t, &code, spec, "bad").await.unwrap_err();
+    assert_eq!((e.status, e.code), (StatusCode::BAD_REQUEST, "bad_spec"));
+    // The owner's bot id is never the name: a pocket made by a bot with no host_name has no `by`
+    let r = send(&t.main, "POST", "/api/pockets", Some(json!({ "kit": "made", "spec": vspec(), "owner_kwant_id": "k_maker" })), &local()).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
+    let owned = r.body["pocket"]["code"].as_str().unwrap().to_string();
+    let owned_host = r.body["host_key"].as_str().unwrap().to_string();
+    let (_, owned_key) = joined(&t, &owned, "Bo").await;
+    let v = live(&t, &owned, vspec(), "one").await;
+    assert_eq!(app_for_all(&t, &owned, &owned_key, &owned_host).await[0], Some(json!({ "version": v, "custom": ["phone", "screen"] })));
+    // (A stored name the check refuses is left out too: spec::tests::host_name_is_the_cleaned_first_name_or_none)
+}
