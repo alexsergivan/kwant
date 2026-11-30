@@ -2,7 +2,7 @@
 // its name line gets a quiet "Done" marker, and the done-check state when the Inbox item carries one. Nothing
 // here computes a number; it reads what the server stamped (`meta.chain_done`, the `Done:` line, the Inbox item).
 
-import { type CheckState, knownChecked, type Checked } from './doneCheck';
+import { type CheckState, claimedNothing, knownChecked, type Checked } from './doneCheck';
 
 export interface ReplyDone {
   /** The done text ("Compared both shops' 1 kg price and shipping"), for the marker's tooltip; null when none. */
@@ -48,7 +48,7 @@ export interface DoneMsg {
 
 /**
  * The reply's done state, first match wins: the server's `chain_done` stamp, a `Done:` last line, or an Inbox done
- * item whose result is this message. Never on a user message, a temp or streaming one, a blocked reply, or one
+ * item whose result is this message (not when that item's check is Not checked with nothing claimed). Never on a user message, a temp or streaming one, a blocked reply, or one
  * that asks (`asks`: the Approve row or an open question card is on it).
  */
 export function doneOf(msg: DoneMsg, doneItems: DoneItems | null | undefined, opts: { asks?: boolean; streaming?: boolean; failed?: boolean } = {}): ReplyDone | null {
@@ -64,7 +64,9 @@ export function doneOf(msg: DoneMsg, doneItems: DoneItems | null | undefined, op
   }
   const line = doneLineOf(msg.text);
   if (line) return { text: line, checked };
-  if (item) return { text: null, checked };
+  // phone-day-minors: an Inbox item alone, on a reply that claimed nothing and that nothing checked, is no Done claim:
+  // no "Not checked" marker and no check line on an ordinary answer.
+  if (item) return checked && claimedNothing(checked, null) ? null : { text: null, checked };
   return null;
 }
 
