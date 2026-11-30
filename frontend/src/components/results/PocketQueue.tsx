@@ -38,8 +38,8 @@ import { isIndex, isObj, isText, optText } from '../../smartResults';
 import type { Mood } from '../../kwantMood';
 import { linkUrl, pocketApi, PocketApiError } from '../../pocketApi';
 import { QrImage } from '../DeviceSignIn';
-import { Bar, Callout, CopyLink, GHOST, HALF, ICON, LaterButton, LinkField, PRIMARY, Qr, Row, STOP } from './pocketParts';
-import { GuestCreature, validSantaJoin } from './PocketSanta';
+import { Bar, Callout, CopyLink, GHOST, HALF, ICON, LaterButton, LinkField, NoLinkYet, PRIMARY, QUEUE_HOW_TO_LAST, QUEUE_STAYS_LINE, Qr, Row, STOP, THIS_COMPUTER_ONLY, THIS_COMPUTER_WIFI_LINE } from './pocketParts';
+import { GuestCreature, HowTo, useGuestPort, validSantaJoin } from './PocketSanta';
 
 // ---------------------------------------------------------------------------------------------------
 // Wire shape
@@ -53,7 +53,7 @@ export const QUEUE_TITLE_MAX = 40;
 const CALL_MIN = 1;
 const CALL_MAX = 10;
 const MAX_TICKETS = 260;
-/** Remove waits this long for Undo before it reaches the Mac. */
+/** Remove waits this long for Undo before it reaches the box. */
 export const QUEUE_UNDO_MS = 5000;
 /** While open or paused, the card reads the queue again this often (only while the page is visible). */
 export const QUEUE_POLL_MS = 10_000;
@@ -105,7 +105,7 @@ export function validQueue(v: unknown, fallbackTitle?: string, blockState?: stri
   const state: QueueInfo['state'] = blockState === 'writing' ? 'setup' : blockState === 'ended' ? 'ended' : raw;
   const hours = optHour(v.hours_until);
   const text = { pause_text: optPlain(v.pause_text, QUEUE_PAUSE_MAX), close_text: optPlain(v.close_text, QUEUE_CLOSE_MAX) };
-  const times = { paused_at: optTime(v.paused_at), closed_at: optTime(v.closed_at), now: optTime(v.now), ended_at: optTime(v.ended_at) };
+  const times = { paused_at: optTime(v.paused_at), closed_at: optTime(v.closed_at), closes_at: optTime(v.closes_at), now: optTime(v.now), ended_at: optTime(v.ended_at) };
   const autoClosed = v.auto_closed === undefined || v.auto_closed === null ? false : typeof v.auto_closed === 'boolean' ? v.auto_closed : undefined;
   const closedWaiting = count(v.closed_waiting);
   const nowServing = optCount(v.now_serving);
@@ -141,6 +141,7 @@ export function validQueue(v: unknown, fallbackTitle?: string, blockState?: stri
     auto_closed: autoClosed!,
     closed_waiting: closedWaiting!,
     hours_until: hours === null ? specUntil! : hours!,
+    closes_at: times.closes_at!,
     now_serving: nowServing!,
     next_number: next!,
     tickets: (tickets as QueueTicket[]).slice().sort((a, b) => a.number - b.number),
@@ -202,6 +203,9 @@ export const hourLabel = (hm: string | null) => {
   const [h, m] = hm.split(':').map(Number);
   return `${h % 12 || 12}${m ? `:${String(m).padStart(2, '0')}` : ''} ${h < 12 ? 'AM' : 'PM'}`;
 };
+/** "open until 1 PM", or "open until tomorrow 5:46 AM" once the close has moved to the next day (Mira m2). */
+export const openUntil = (hm: string, closesAt: string | null, now = Date.now()) =>
+  `open until ${closesAt && new Date(closesAt).toDateString() !== new Date(now).toDateString() ? 'tomorrow ' : ''}${hourLabel(hm)}`;
 const dayLabel = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : '');
 const mmss = (ms: number) => {
   const s = Math.max(0, Math.ceil(ms / 1000));
@@ -285,14 +289,14 @@ const Tiles: React.FC<{ q: QueueInfo }> = ({ q }) => {
       <div className="grid grid-cols-3 gap-2" role="group" aria-label="The queue in all">
         <Tile k="days" label="Days open" value={num(s.days)} sub={s.days === 1 ? 'day' : 'days'} />
         <Tile k="served" label="Served" value={num(s.served_total)} sub="in all" />
-        <Tile k="avg" label="Average wait" value={avg(s.avg_total_minutes)} sub={s.avg_total_minutes === null ? 'too few calls' : 'per turn'} />
+        <Tile k="avg" label="Each turn" value={avg(s.avg_total_minutes)} sub={s.avg_total_minutes === null ? 'too few calls' : 'all days'} />
       </div>
     );
   if (q.state === 'closed')
     return (
       <div className="grid grid-cols-3 gap-2" role="group" aria-label="Today at the counter">
         <Tile k="served" label="Served" value={num(s.served_today)} sub="today" />
-        <Tile k="avg" label="Average wait" value={avg(s.avg_minutes)} sub={s.avg_minutes === null ? 'too few calls' : 'per turn'} />
+        <Tile k="avg" label="Each turn" value={avg(s.avg_minutes)} sub={s.avg_minutes === null ? 'too few calls' : 'today'} />
         <Tile k="skipped-left" label="Skipped · left" value={`${num(s.skipped_today)} · ${num(s.left_today)}`} sub="no-shows, gave up" />
       </div>
     );
@@ -301,9 +305,9 @@ const Tiles: React.FC<{ q: QueueInfo }> = ({ q }) => {
       <Tile k="served" label="Served" value={num(s.served_today)} sub="today" />
       <Tile
         k="avg"
-        label={<><span className="sm:hidden">Each turn</span><span className="hidden sm:inline">Average wait</span></>}
+        label="Each turn"
         value={avg(s.avg_minutes)}
-        sub={s.avg_minutes === null ? 'after 3 calls' : <><span className="sm:hidden">measured</span><span className="hidden sm:inline">per turn, measured today</span></>}
+        sub={s.avg_minutes === null ? 'after 3 calls' : <><span className="sm:hidden">measured</span><span className="hidden sm:inline">measured today</span></>}
       />
       <Tile k="waiting" label="Waiting" value={num(s.waiting)} sub={s.waiting && s.longest_wait_minutes !== null ? `longest ${num(s.longest_wait_minutes)} min` : 'nobody now'} />
     </div>
@@ -376,7 +380,7 @@ const HoursPick: React.FC<{ until: string | null; set: (u: string | null) => voi
 
 const KeepRows: React.FC = () => (
   <>
-    <Row icon={<Lock size={15} aria-hidden="true" />}>Tickets stay on this Mac. A ticket is deleted when it's served, skipped or left, or when you close for the day.</Row>
+    <Row icon={<Lock size={15} aria-hidden="true" />}>Tickets stay on this computer. A ticket is deleted when it's served, skipped or left, or when you close for the day.</Row>
     <Row icon={<ShieldCheck size={15} aria-hidden="true" />}>No phone numbers, no accounts. Customers see only their own ticket and how many are ahead.</Row>
   </>
 );
@@ -615,6 +619,9 @@ export const QueueCard: React.FC<{ block: PocketBlock; ask: (t: string) => void 
   };
 
   const url = joinUrlOf(q);
+  // A box bound to 127.0.0.1 (the default): no phone reaches it, and a queue never takes a quick link.
+  const onlyHere = !url && q.join?.wifi_note === THIS_COMPUTER_ONLY;
+  const port = useGuestPort(q.join?.wifi_url ?? null, onlyHere);
   const bigScreen = async () => {
     if (!url) return;
     setScreenErr(null);
@@ -641,7 +648,7 @@ export const QueueCard: React.FC<{ block: PocketBlock; ask: (t: string) => void 
             : q.state === 'paused'
               ? 'paused'
               : q.hours_until
-                ? `open until ${hourLabel(q.hours_until)}`
+                ? openUntil(q.hours_until, q.closes_at)
                 : 'open until you close it',
         ]
           .filter(Boolean)
@@ -655,7 +662,7 @@ export const QueueCard: React.FC<{ block: PocketBlock; ask: (t: string) => void 
         Big screen
       </button>
     ) : (
-      <LaterButton icon={<Monitor size={14} aria-hidden="true" />} why="The big screen works once the queue has its link." half>
+      <LaterButton icon={<Monitor size={14} aria-hidden="true" />} why="Needs the customers' link first: see above." half>
         Big screen
       </LaterButton>
     );
@@ -666,7 +673,7 @@ export const QueueCard: React.FC<{ block: PocketBlock; ask: (t: string) => void 
         {label}
       </button>
     ) : (
-      <LaterButton icon={<Printer size={14} aria-hidden="true" />} why="The sign prints once the queue has its link." half>
+      <LaterButton icon={<Printer size={14} aria-hidden="true" />} why="Needs the customers' link first: see above." half>
         {label}
       </LaterButton>
     );
@@ -875,7 +882,22 @@ export const QueueCard: React.FC<{ block: PocketBlock; ask: (t: string) => void 
         <CopyLink url={url} />
       </div>
     )
-  ) : null;
+  ) : (
+    // No link yet: say why in the join box's place, on a phone too (ux-pass-queue-ticket #3). Nothing failed, so no warn chip.
+    <div className="flex flex-col gap-2.5 rounded-xl border border-hairline bg-surface-rail/40 p-3" data-join="none" data-no-link={onlyHere ? 'this-computer-only' : 'not-yet'}>
+      <div className="flex items-start gap-2 text-[15px] leading-[22px] text-zinc-400 sm:text-[13px] sm:leading-5">
+        <Wifi size={15} className={`${ICON} text-zinc-500`} aria-hidden="true" />
+        {onlyHere ? (
+          <span data-stays-line>
+            {THIS_COMPUTER_WIFI_LINE} {QUEUE_STAYS_LINE}
+          </span>
+        ) : (
+          <NoLinkYet mode="wifi" />
+        )}
+      </div>
+      {onlyHere && <HowTo port={port} last={QUEUE_HOW_TO_LAST} />}
+    </div>
+  );
 
   // ---- set-up form
   const [name, setName] = useState(title);
@@ -1060,6 +1082,7 @@ export const QueueCard: React.FC<{ block: PocketBlock; ask: (t: string) => void 
         {undoBar}
         {nextList}
         <Tiles q={q} />
+        {url ? null : join}
       </>
     );
     actions = (
@@ -1221,10 +1244,10 @@ export const QueueCard: React.FC<{ block: PocketBlock; ask: (t: string) => void 
 
   const foot =
     q.state === 'setup'
-      ? 'No model calls after set-up. Calling, tickets and the big screen run on this Mac, past your daily limit.'
+      ? 'No model calls after set-up. Calling, tickets and the big screen run on this computer, past your daily limit.'
       : q.state === 'ended'
         ? 'No model calls were used to run it.'
-        : 'No model calls: calling, tickets and the big screen run on this Mac, past your daily limit.';
+        : 'No model calls: calling, tickets and the big screen run on this computer, past your daily limit.';
 
   return (
     <section
