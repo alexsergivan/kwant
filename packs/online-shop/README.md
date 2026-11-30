@@ -21,13 +21,13 @@ You can skip these. The team then asks you once in its chat.
 
 ## Starts with
 
-- Connect email: so Orders can read customer questions, order and shipping emails, and review alerts. Read-only (IMAP). Done when an IMAP source in Loose ends checks OK.
+- Connect email: so Orders and Reviews can read customer questions, order and shipping emails, and review alerts. Read-only (IMAP). Done when an IMAP source in Loose ends checks OK.
 - Connect Gmail or Outlook (optional): drafts are saved in your mail app, still unsent. Done when a Gmail or Outlook app connection is active.
 
 ## Routines (off until you turn them on)
 
 - Morning orders: weekdays at 8:00, Orders drafts a reply to each customer question since the last check and lists complaints, refunds and returns for you.
-- Review requests: every day at 11:00, Reviews drafts a request for each order delivered 3 days ago that hasn't had one, and a reply to each new good review.
+- Review requests: every day at 11:00, Reviews drafts a request for each order delivered 3 to 14 days ago that hasn't had one, and a reply to each new good review.
 - Weekly waiting: Mondays at 9:00, Orders lists the customer questions that have waited more than 2 days for an answer and drafts a reply to each one it can.
 
 ## Never does

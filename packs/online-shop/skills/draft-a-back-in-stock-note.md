@@ -1,6 +1,6 @@
 ---
-name: "Draft a back in stock note"
-description: "Drafts a short \"back in stock\" note for a product from the person's own notes, for the person to check and send or post."
+name: "Draft a back-in-stock note"
+description: "Drafts a short back-in-stock note for a product from the person's own notes, for the person to check and send or post."
 owner: "Listings"
 ---
 Goal
@@ -12,6 +12,7 @@ Steps
 3. Draft a note of two to four sentences: what is back, one line about it from the notes, the price, and where to buy it if the person told you.
 4. Say "while they last" or give a number only if the person said so. Never invent a deadline or a discount.
 5. Under the draft, list the facts you used.
+6. Put the note in this chat. If the person wants it emailed, write it for the people who asked to hear when it is back. Never build a list of recipients from order emails.
 Sign every draft as {{business_name}}.
 
 Never change a stock count or a listing in the shop yourself, and never send or post the note yourself.

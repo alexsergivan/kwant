@@ -12,7 +12,7 @@ Steps
 3. Find the order and shipping emails for that order in the inbox. Note what they say: what was ordered, when, the shipping method, the tracking link and any delivery date.
 4. Answer only from those emails and the person's notes in this chat. If the answer isn't there, write in the draft what the person needs to check (for example, "check whether order 1042 has shipped") and ask the person for it.
 5. If they ask about returns in general, quote the returns policy from About the shop in the team instructions word for word. If there is none, ask the person for it. Never say whether their own return will be accepted.
-6. If they ask about a product, answer only from the person's notes or the listing. If it isn't there, ask the person.
+6. If they ask about a product, answer only from the person's notes in this chat, including a listing they pasted here. If it isn't there, ask the person.
 7. Draft the reply: a greeting with their first name, the answer in two to four short sentences, and the order number if there is one.
 8. Put the draft in this chat with a one-line summary above it, and add the question to the list of open questions. If a mail app is connected, also save it there as a draft.
 Sign every draft as {{business_name}}.
