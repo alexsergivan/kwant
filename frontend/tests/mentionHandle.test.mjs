@@ -32,4 +32,8 @@ test('the picker inserts the handle and the new-bot form shows it', async () => 
   const modal = await readFile(new URL('../src/components/NewAgentModal.tsx', import.meta.url), 'utf8');
   assert.match(modal, /Teammates @mention it as @\{mentionHandle\(name\)\}\./);
   assert.doesNotMatch(modal, /cannot contain spaces/);
+  // "Wrong bot?" asks the other bot by its handle, and the bot chat's label shows the handle
+  const app = await readFile(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  assert.match(app, /handleSendMessage\(`@\$\{handle\} \$\{question\.text\}`\)/);
+  assert.match(app, /`@\$\{mentionHandle\(currentKwant\.name\)\}`/);
 });

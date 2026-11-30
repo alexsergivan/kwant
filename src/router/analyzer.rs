@@ -519,14 +519,15 @@ pub fn expects_block(plan: &DeliveryPlan, bot: &str, name_of: &dyn Fn(&str) -> S
             }
         }
         Role::Helper { part, replier } => {
-            let r = name_of(replier);
+            // Handing back is an @mention, so the helper sees the replier's handle ("Shop helper (@ShopHelper)").
+            let r = crate::router::tags::name_with_handle(&name_of(replier));
             out.push_str(&format!(
                 "\nYour part: {part}. {r} answers the person: hand your result to {r} in a short reply. Don't answer the \
                  person's whole message, and don't decide differently from {r}."
             ));
         }
         Role::Bystander { replier } => {
-            let r = name_of(replier);
+            let r = crate::router::tags::name_with_handle(&name_of(replier));
             out.push_str(&format!("\n{r} answers this message. Add something only if you're asked, and never contradict {r}."));
         }
     }
@@ -865,6 +866,11 @@ mod tests {
         assert!(!helper.contains("You answer the person"));
         let other = expects_block(&p, "b-other", &name_of);
         assert!(other.contains("Frontend answers this message"));
+        // A replier whose name has spaces is named with its @handle, so a helper hands back to @ShopHelper, not "@Shop"
+        let spaced = |id: &str| if id == "b-front" { "Shop helper".to_string() } else { name_of(id) };
+        let helper = expects_block(&p, "b-growth", &spaced);
+        assert!(helper.contains("Shop helper (@ShopHelper) answers the person: hand your result to Shop helper (@ShopHelper)"));
+        assert!(expects_block(&p, "b-other", &spaced).contains("Shop helper (@ShopHelper) answers this message"));
 
         // A bot the analyzer didn't name but the chat routed to still replies, first
         let mut q = p.clone();

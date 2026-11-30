@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useState, useEffect, useRef, useCallback, useMem
 import { flushSync } from 'react-dom';
 import { recordRunWait } from './routineRow';
 import { askOrder } from './askOrder';
+import { mentionHandle } from './mentionHandle';
 import { refreshDictation } from './dictation';
 import { DecidingMap, applyDecideEvent, decisionsApi, hydrateDeciding } from './decideFirst';
 import { Sidebar, Kwant, Channel, Team, memberIdsOf, realAskCount } from './components/Sidebar';
@@ -3125,7 +3126,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     }
     const name = kwants.find((k) => k.id === kwantId)?.name;
     if (!name) return 'That bot is gone.';
-    if (!(await handleSendMessage(`@${name} ${question.text}`))) return `Saved: ${name} answers these from now on. It wasn’t asked this time, so send it again with @${name}.`;
+    const handle = mentionHandle(name);
+    if (!(await handleSendMessage(`@${handle} ${question.text}`))) return `Saved: ${name} answers these from now on. It wasn’t asked this time, so send it again with @${handle}.`;
   };
 
   const renderDelegation = (msg: ChatMessage, meta: DelegationMeta, flash: boolean) => {
@@ -5035,7 +5037,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     </main>
   ) : liveGate === 'miss' ? (
     <LiveMissPage
-      chatLabel={isChannel ? (currentTeam?.name ? `@${currentTeam.name}` : currentChannel?.name ? `#${currentChannel.name}` : '') : currentKwant?.name ? `@${currentKwant.name}` : ''}
+      chatLabel={isChannel ? (currentTeam?.name ? `@${currentTeam.name}` : currentChannel?.name ? `#${currentChannel.name}` : '') : currentKwant?.name ? `@${mentionHandle(currentKwant.name)}` : ''}
       kind={isChannel ? 'place' : 'bot'}
       onOpenChat={() => setLiveGate(null)}
       onBack={isPhone ? () => { setLiveGate(null); setPhoneView('list'); } : undefined}
