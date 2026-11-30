@@ -1499,10 +1499,9 @@ mod tests {
         let with = |f: &str, v: Value| {
             let mut b = ok.clone();
             b[f] = v;
-            b["client_id"] = json!(format!("x-{f}-{}", b[f]));
             b
         };
-        for (body, want) in [
+        for (i, (body, want)) in [
             (with("what", json!("   ")), (400, "what_empty")),
             (with("what", json!("x".repeat(61))), (400, "what_long")),
             (with("amount", json!("")), (400, "amount_empty")),
@@ -1513,7 +1512,15 @@ mod tests {
             (with("split", json!([])), (400, "split_empty")),
             (with("split", json!(["m2", "m99"])), (400, "bad_member")),
             (with("client_id", json!("x".repeat(41))), (400, "bad_action")),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            // A short client_id of its own per row, so only the client_id row trips the 1-40 limit
+            let mut body = body;
+            if body["client_id"] == "a1" {
+                body["client_id"] = json!(format!("x{i}"));
+            }
             assert_eq!(code(act(&spec, &ps, &mut state, &ana, "add_cost", body.clone())), want, "{body}");
         }
         assert_eq!(load(&state).costs.len(), 2);
