@@ -15,6 +15,7 @@ pub mod actions;
 pub mod blocks;
 pub mod collections;
 pub mod dry_run;
+pub mod lint;
 pub mod spec;
 pub mod versions;
 
