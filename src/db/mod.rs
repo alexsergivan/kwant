@@ -125,12 +125,12 @@ pub struct Database {
 
 /// The template a fresh install's default space is seeded from: @helpers (Assistant, Researcher
 /// and Writer). The bots, their lead, the team's description and instructions all come from its
-/// entry in `src/teams/templates.json`, so the seed and the Get started tile can't drift apart.
+/// entry in `packs/` (the built-in packs), so the seed and the Get started tile can't drift apart.
 pub const STARTER_TEMPLATE: &str = "helpers";
 
 /// The template a fresh install is seeded from.
 pub fn starter_template() -> &'static crate::teams::templates::Template {
-    crate::teams::templates::get(STARTER_TEMPLATE).expect("src/teams/templates.json has the starter template")
+    crate::teams::templates::get(STARTER_TEMPLATE).expect("packs/ has the starter template")
 }
 
 /// The starters seeded before 0.9.8: (name, title, persona, soul, avatar). Nothing new is made from
@@ -330,7 +330,10 @@ impl Database {
 
         // Said out loud rather than left to sqlx's default: every writer, a goal proposal
         // included, waits this long for the lock before "database is locked"
-        let options = SqliteConnectOptions::from_str(&conn_str)?.busy_timeout(busy_timeout);
+        // secret-ballot-unlinkable F2: a row's old version is zeroed when it is replaced or
+        // deleted, so freed space in the file never keeps data the app forgot (a closed vote's
+        // ballot salt). Copies still in the write-ahead log go with [`Self::wipe_old_rows`]
+        let options = SqliteConnectOptions::from_str(&conn_str)?.busy_timeout(busy_timeout).pragma("secure_delete", "ON");
         let pool = SqlitePoolOptions::new()
             .max_connections(10)
             .connect_with(options)
@@ -339,6 +342,32 @@ impl Database {
         let db = Self { pool, data_dir: data_dir.to_path_buf(), dev_on: Default::default() };
         db.refresh_dev_on().await;
         Ok(db)
+    }
+
+    /// Copies the write-ahead log into the database file and truncates it to zero bytes, so the
+    /// old row versions it still holds (a closed vote's ballot salt, which the row no longer
+    /// has) leave the disk. The file's freed space is already zeroed (`secure_delete`). False
+    /// when a reader kept part of the log; try again later.
+    pub async fn wipe_old_rows(&self) -> Result<bool, DbError> {
+        let (busy, _, _): (i64, i64, i64) = sqlx::query_as("PRAGMA wal_checkpoint(TRUNCATE)").fetch_one(&self.pool).await?;
+        Ok(busy == 0)
+    }
+
+    /// secret-ballot-unlinkable F3: rewrites the whole database file (`VACUUM`), so bytes an
+    /// older version freed before `secure_delete` was on (a vote it closed still had its ballot
+    /// salt and voter ids) leave it, then empties the log ([`Self::wipe_old_rows`]). Writers wait
+    /// for the rewrite (at most the busy timeout) and it needs about the file's size in free
+    /// disk, so a file over `max_bytes` is left as it is: false.
+    pub async fn rewrite_file(&self, max_bytes: i64) -> Result<bool, DbError> {
+        let (pages,): (i64,) = sqlx::query_as("PRAGMA page_count").fetch_one(&self.pool).await?;
+        let (page_size,): (i64,) = sqlx::query_as("PRAGMA page_size").fetch_one(&self.pool).await?;
+        if pages.saturating_mul(page_size) > max_bytes {
+            return Ok(false);
+        }
+        sqlx::query("VACUUM").execute(&self.pool).await?;
+        // The log now holds the new pages only; a reader that keeps it leaves no old bytes
+        self.wipe_old_rows().await?;
+        Ok(true)
     }
 
     /// A transaction that holds SQLite's write lock from the start, for one that reads before it

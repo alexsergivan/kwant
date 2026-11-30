@@ -15,8 +15,10 @@
 
 pub mod actions;
 pub mod collections;
+pub mod lint;
 pub mod secrets;
 pub mod spec;
+pub mod versions;
 
 use super::kits::{Kit, KitCtx, KitError, KitRules, Player, Retention, Viewer, DEFAULT_MAX_PLAYERS, MADE_ID};
 use super::words;

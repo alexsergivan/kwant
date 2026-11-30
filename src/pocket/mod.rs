@@ -5,8 +5,11 @@
 //! main port has only the person-only list/read/end/delete API ([`host_api`]).
 //!
 //! Everything is behind the `pocket_apps` setting: `on` for every kit, or a list of kits such as
-//! `santa` ([`Switch`]). While no kit is on no listener runs, the sweeper does nothing and the main
-//! port's list is empty; a kit that is off makes no pocket and runs no kit-only path.
+//! `santa` ([`Switch`]). Since 0.10.0 an install that never stored it counts as `on` ([`DEFAULT`],
+//! pocket-default-on); a stored `off` or kit list is kept as it is. While no kit is on no listener
+//! runs, the sweeper does nothing and the main port's list is empty; a kit that is off makes no
+//! pocket and runs no kit-only path. The guest port listens only while a pocket of a kit that is
+//! on exists ([`listener::reconcile`]), so a default install with no pockets has no open port.
 //! "Make your own" (the `made` kit: screens a bot wrote) is off twice (pa12 L1): it also needs
 //! `pocket_make` on, so `pocket_apps=on` alone never turns it on ([`MAKE_SETTING`]).
 //!
@@ -46,13 +49,16 @@ use chrono::{DateTime, Duration, Utc};
 use kits::{Kit, KitCtx, KitError, KitRules, Player, Viewer};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tokio::sync::broadcast;
 
 /// The switch: pocket apps run only while this setting is `on` or names a kit ([`Switch`]).
 pub const SETTING: &str = "pocket_apps";
+/// pocket-default-on (0.10.0): what a missing `pocket_apps` means. Only a missing row: a stored
+/// value (`off`, a list, even an empty one) is read as stored, and a failed read is off.
+pub const DEFAULT: &str = "on";
 /// pa12 L1 (security-review G10): the second switch for "Make your own" (the `made` kit). `made`
 /// runs only while this is `on` and [`SETTING`] is `on` or names `made`. Off by default, and any
 /// value but `on` (missing, unreadable, a typo) is off.
@@ -197,22 +203,36 @@ pub async fn make_on(db: &Database) -> bool {
     matches!(db.get_setting(MAKE_SETTING).await, Ok(Some(v)) if v.trim() == "on")
 }
 
-/// The switch as stored now (a missing or unreadable setting is off; `made` also needs
-/// `pocket_make`, see [`make_on`]).
+/// The switch as stored now: a missing setting is [`DEFAULT`] (`on`), an unreadable one is off;
+/// `made` also needs `pocket_make`, see [`make_on`].
 pub async fn switch(db: &Database) -> Switch {
     match db.get_setting(SETTING).await {
         Ok(Some(v)) => Switch::parse_with(&v, make_on(db).await),
-        _ => Switch::Off,
+        Ok(None) => Switch::parse_with(DEFAULT, make_on(db).await),
+        Err(_) => Switch::Off,
     }
 }
 
-/// `pocket_apps` as `GET /api/settings` shows it: the normal form of what is stored, `made` kept
-/// in a list whatever `pocket_make` says (that is its own setting).
+/// `pocket_apps` as `GET /api/settings` shows it: the normal form of what is stored (`on` when
+/// nothing is, [`DEFAULT`]), `made` kept in a list whatever `pocket_make` says (that is its own
+/// setting). Reading it writes nothing.
 pub async fn stored_setting(db: &Database) -> String {
     match db.get_setting(SETTING).await {
         Ok(Some(v)) => Switch::parse_with(&v, true).stored(),
-        _ => "off".into(),
+        Ok(None) => DEFAULT.into(),
+        Err(_) => "off".into(),
     }
+}
+
+/// pocket-default-on: a pocket of a kit `switch` lets through is stored (open, or ended and not
+/// yet swept or deleted, so its results page still loads). The guest port listens only while
+/// this holds. `None` when the database can't be read.
+pub async fn any_live(db: &Database, switch: &Switch) -> Option<bool> {
+    if !switch.any() {
+        return Some(false);
+    }
+    let kits = db.pocket_kits_stored().await.ok()?;
+    Some(kits.iter().any(|k| switch.allows(k)))
 }
 
 /// pa12 L1: a `made` pocket while `made` is off (`pocket_make` off, or `pocket_apps` not naming
@@ -269,6 +289,8 @@ pub struct Snapshot {
     /// wall-dates-agree: a wall's schedule zone (the person's clock for its dates and zip names);
     /// `None` for other kits and a wall with no schedule row.
     pub zone: Option<schedule::Zone>,
+    /// pa12 L5: a `made` pocket's live app version (`view.app.version`); `None` for other kits.
+    pub app_version: Option<i64>,
 }
 
 impl Snapshot {
@@ -307,9 +329,62 @@ pub struct Hub {
     /// pa14b: the walls whose best-30 pick runs in this process now, with the bot running it.
     /// A pick the state says runs but that isn't here was cut off by a restart.
     picks: Mutex<HashMap<String, String>>,
+    /// secret-ballot-unlinkable F2: a save dropped a secret and the database's old copies of
+    /// the row still need wiping ([`Self::wipe_soon`]).
+    wipe_due: Arc<AtomicBool>,
+    /// A wipe runs now.
+    wiping: Arc<AtomicBool>,
+    /// F3: this process already looked whether the file rewrite is due ([`rewrite_once`]).
+    rewrite_checked: AtomicBool,
 }
 
 impl Hub {
+    /// Wipes the database's old row versions ([`Database::wipe_old_rows`]) in the background
+    /// when a save asked for it, at most one at a time. A wipe a reader held up stays due, and
+    /// the next save or the sweep (once a minute) tries again.
+    pub(crate) fn wipe_soon(&self, db: &Database) {
+        if !self.wipe_due.load(Ordering::SeqCst) || self.wiping.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let (db, due, wiping) = (db.clone(), self.wipe_due.clone(), self.wiping.clone());
+        tokio::spawn(async move {
+            while due.swap(false, Ordering::SeqCst) {
+                match db.wipe_old_rows().await {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        tracing::debug!("pocket apps: a reader held up the wipe of old rows; trying again later");
+                        due.store(true, Ordering::SeqCst);
+                        break;
+                    }
+                    Err(e) => {
+                        tracing::warn!("pocket apps: couldn't wipe old rows: {e}");
+                        due.store(true, Ordering::SeqCst);
+                        break;
+                    }
+                }
+            }
+            wiping.store(false, Ordering::SeqCst);
+        });
+    }
+
+    /// Waits for the wipe [`Self::wipe_soon`] started, and runs one more when it is still due.
+    /// For the sweep and tests: true when nothing is left to wipe.
+    pub async fn wipe_now(&self, db: &Database) -> bool {
+        // A wipe waits for readers at most the busy timeout; never hold the sweep for longer
+        let until = Instant::now() + std::time::Duration::from_secs(30);
+        while self.wiping.load(Ordering::SeqCst) {
+            if Instant::now() > until {
+                return false;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        if self.wipe_due.swap(false, Ordering::SeqCst) && !matches!(db.wipe_old_rows().await, Ok(true)) {
+            self.wipe_due.store(true, Ordering::SeqCst);
+            return false;
+        }
+        true
+    }
+
     fn lock_for(&self, code: &str) -> Arc<tokio::sync::Mutex<()>> {
         self.locks.lock().unwrap_or_else(|e| e.into_inner()).entry(code.to_string()).or_default().clone()
     }
@@ -438,8 +513,10 @@ async fn refresh(state: &AppState, code: &str) -> PResult<Option<Arc<Snapshot>>>
     };
     let rows = state.db.pocket_players(code).await?;
     let zone = if row.kit == wall::ID { state.db.pocket_schedule(code).await?.map(|r| schedule::Zone::parse(&r.zone)) } else { None };
+    let app_version = if row.kit == kits::MADE_ID { state.db.pocket_app_live_version(code).await? } else { None };
     let snap = Arc::new(Snapshot {
         zone,
+        app_version,
         spec: serde_json::from_str(&row.spec).unwrap_or(Value::Null),
         kit_state: serde_json::from_str(&row.kit_state).unwrap_or(Value::Null),
         players: rows.iter().map(to_player).collect(),
@@ -509,6 +586,10 @@ pub fn view_json(s: &Snapshot, viewer: &Viewer, now: DateTime<Utc>) -> Value {
         _ => kit.view(&ctx, &s.kit_state, viewer),
     };
     wall_pick::fill_delete_on(s, &mut view);
+    // pa12 L5: which app document the page frames (only a made pocket with a live version has one)
+    if let (Some(v), Some(o)) = (s.app_version, view.as_object_mut()) {
+        o.insert("app".into(), json!({ "version": v }));
+    }
     json!({
         "api": API_VERSION,
         "version": s.row.version,
@@ -639,6 +720,12 @@ pub async fn create(state: &AppState, mut req: CreateRequest) -> PResult<(Arc<Sn
                 sched.pocket_code = code.clone();
                 state.db.pocket_schedule_insert(&sched).await?;
                 let snap = refresh(state, &code).await?.ok_or_else(PocketError::internal)?;
+                // pocket-default-on: the guest port opens now, not at the next 5 s check, so the
+                // join link works the moment the card shows it (only once the supervisor has seen
+                // the switch on: a process that never ran it binds nothing here)
+                if state.pocket.on.load(Ordering::SeqCst) {
+                    listener::reconcile(state).await;
+                }
                 return Ok((snap, host_key));
             }
             Err(crate::db::DbError::Sqlx(sqlx::Error::Database(e))) if e.is_unique_violation() => continue,
@@ -972,10 +1059,15 @@ pub async fn join(state: &AppState, code: &str, req: JoinRequest) -> PResult<(Pl
 }
 
 async fn save(state: &AppState, code: &str, kit_state: &Value, ctx: KitCtx<'_>, now: DateTime<Utc>) -> PResult<()> {
+    let forgot = ctx.forgot;
     let events: Vec<(Option<String>, String, String)> =
         ctx.events.into_iter().map(|e| (e.player_id, e.kind, serde_json::to_string(&e.payload).unwrap_or_else(|_| "{}".into()))).collect();
     let text = serde_json::to_string(kit_state).map_err(|_| PocketError::internal())?;
     state.db.pocket_save_state(code, &text, &events, now).await?;
+    if forgot {
+        state.pocket.wipe_due.store(true, Ordering::SeqCst);
+        state.pocket.wipe_soon(&state.db);
+    }
     changed(state, code).await?;
     // pa14: a photo the save hid loses its file now
     if let Some(s) = snapshot(state, code).await?.filter(|s| s.row.kit == wall::ID) {
@@ -1328,6 +1420,86 @@ async fn tick_one(state: &AppState, code: &str, now: DateTime<Utc>, only_unwatch
     }
 }
 
+/// Kits whose stored states [`Kit::scrub`] may bring up to date.
+pub const SCRUBS: &[&str] = &[gather::ID];
+
+/// secret-ballot-unlinkable: every pocket of a kit in [`SCRUBS`], open or ended (a decided vote
+/// ends at once and keeps its data until the deletion date), gets the kit's scrub; a change is
+/// saved like any other (no event). So an upgrade fixes data an older version stored.
+pub(crate) async fn scrub_stored(state: &AppState) {
+    let mut unlinked = 0;
+    for kit_id in SCRUBS {
+        for code in state.db.pocket_codes_of_kit(kit_id).await.unwrap_or_default() {
+            let lock = state.pocket.lock_for(&code);
+            let _g = lock.lock().await;
+            let Ok(Some(s)) = snapshot(state, &code).await else { continue };
+            let Some(kit) = s.kit() else { continue };
+            let mut kit_state = s.kit_state.clone();
+            if kit.scrub(&mut kit_state) {
+                let mut ctx = KitCtx::new(&s.spec, &s.players, Utc::now());
+                ctx.forgot = true;
+                match save(state, &code, &kit_state, ctx, Utc::now()).await {
+                    Ok(()) => {
+                        unlinked += 1;
+                        tracing::info!(code = %code, "pocket apps: unlinked a closed vote's ballots");
+                    }
+                    Err(e) => tracing::warn!(code = %code, "pocket apps: couldn't unlink a closed vote's ballots: {}", e.code),
+                }
+            }
+        }
+    }
+    // F3: an older version stored those votes before freed space was zeroed, so its old copies
+    // can sit anywhere in the file's free space. Kept in the database, so a rewrite that
+    // didn't happen (disk full, a crash) is tried again on the next start
+    if unlinked > 0 {
+        if let Err(e) = state.db.set_setting(REWRITE_DUE, "1").await {
+            tracing::warn!("pocket apps: couldn't note the database file rewrite: {e}");
+        }
+    }
+    // F2: the old row versions those saves, or a vote's close, left in the database files go
+    // too (a no-op when nothing forgot a secret)
+    state.pocket.wipe_now(&state.db).await;
+    rewrite_once(state).await;
+}
+
+/// Set (`"1"`) while the database file still needs the one rewrite F3 asks for.
+pub const REWRITE_DUE: &str = "pocket_rewrite_due";
+/// A larger file isn't rewritten: writers would wait past the busy timeout (about 0.7 s per
+/// 60 MB on the test server). Its pre-upgrade leftovers stay until SQLite reuses the space,
+/// as the release note says.
+const REWRITE_MAX_BYTES: i64 = 256 * 1024 * 1024;
+
+/// secret-ballot-unlinkable F3: the first sweep after a start rewrites the database file
+/// ([`Database::rewrite_file`]) when a sweep unlinked a vote an older version stored, once; a
+/// clean database never rewrites.
+async fn rewrite_once(state: &AppState) {
+    if state.pocket.rewrite_checked.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    if state.db.get_setting(REWRITE_DUE).await.ok().flatten().as_deref() != Some("1") {
+        return;
+    }
+    let done = match state.db.rewrite_file(REWRITE_MAX_BYTES).await {
+        Ok(true) => {
+            tracing::info!("pocket apps: rewrote the database file; no old vote's ballots are left in its free space");
+            true
+        }
+        Ok(false) => {
+            tracing::warn!("pocket apps: the database file is over 256 MB, so it isn't rewritten; old votes' leftover bytes stay until reused");
+            true
+        }
+        Err(e) => {
+            tracing::warn!("pocket apps: couldn't rewrite the database file (trying again on the next start): {e}");
+            false
+        }
+    };
+    if done {
+        if let Err(e) = state.db.set_setting(REWRITE_DUE, "").await {
+            tracing::warn!("pocket apps: couldn't clear the database file rewrite: {e}");
+        }
+    }
+}
+
 /// What one sweep did.
 #[derive(Debug, Default, PartialEq)]
 pub struct Swept {
@@ -1336,9 +1508,12 @@ pub struct Swept {
 }
 
 /// Runs unwatched kit timers, ends pockets past their closing time and deletes pockets whose
-/// data has expired. Does nothing while the switch is off.
+/// data has expired. Only the scrub of stored states ([`Kit::scrub`]) runs while the switch is
+/// off.
 pub async fn sweep(state: &AppState, now: DateTime<Utc>) -> Swept {
     let mut out = Swept::default();
+    // A privacy fix to stored data doesn't wait for the switch
+    scrub_stored(state).await;
     if !enabled(&state.db).await {
         return out;
     }
