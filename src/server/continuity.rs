@@ -230,6 +230,10 @@ pub async fn prompt_block_memories(
             one line for the option you picked, at most one per reply, in a block the person sees as a chip with Change: [DECISIONS] then `question: … | options: A; B; C | picked: B | why: …` then [/DECISIONS]."
         ));
         out.push_str(&super::hires::prompt_block(state, &crate::db::spaces::SpaceId::new(&kwant.space_id)).await);
+        // pocket-apps-known: which pocket apps exist and which are off, while any kit is on
+        if let Some(note) = crate::pocket::bots_note_now(&state.db).await {
+            out.push_str(&note);
+        }
     }
     out.push_str(&super::decide::prompt_block(state, &crate::db::spaces::SpaceId::new(&kwant.space_id)).await);
     out

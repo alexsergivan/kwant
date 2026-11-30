@@ -59,7 +59,7 @@ pub async fn enabled(state: &AppState) -> bool {
 pub fn tool() -> Value {
     json!({
         "name": TOOL,
-        "description": "Use this first when the person asks for an app, game or page that their guests or group open on their phones \
+        "description": "Pocket app: use this first when the person asks for an app, game or page that their guests or group open on their phones \
             (\"make me an app for our book swap\", \"a game for the party\"). It finds which of kwant's ready-made pocket apps fits (a \
             quiz, a Secret Santa or a front desk) and tells you which tool makes it with the person's own words. It makes nothing \
             itself. Call it first with no arguments to get the rules, then with action \"remix\" and the kit. If no kit fits, use kit \
