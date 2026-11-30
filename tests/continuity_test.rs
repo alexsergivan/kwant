@@ -1146,6 +1146,17 @@ async fn self_tools_are_scoped_to_the_turn_and_kwant() {
             "fact_get",
             "fact_search",
             "fact_dispute",
+            // Pocket apps are on by default (pocket-default-on), so the pocket tools are offered
+            "pocket_create",
+            "pocket_update",
+            "pocket_dry_run",
+            "pocket_open",
+            "pocket_close",
+            "santa_create",
+            "desk_create",
+            "queue_create",
+            "gather_create",
+            "wall_create",
         ]
     );
 
