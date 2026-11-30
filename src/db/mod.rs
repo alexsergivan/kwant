@@ -329,8 +329,12 @@ impl Database {
         db.migrate_pocket().await?;
         // df2 Frameworks: each team's Framework and stop choice, each space's default (add-only;
         // nothing runs a stage yet). After every step that can rebuild `teams`, which would drop
-        // its new-team trigger
-        db.migrate_frameworks().await?;
+        // its new-team trigger. Only with spaces: the trigger reads `teams.space_id`, and the spaces
+        // rebuild of `teams` refuses columns it doesn't know, so a pre-spaces database gets these on
+        // its first start with spaces, after `migrate_spaces`
+        if spaces {
+            db.migrate_frameworks().await?;
+        }
         db.pool.close().await;
 
         // Said out loud rather than left to sqlx's default: every writer, a goal proposal
