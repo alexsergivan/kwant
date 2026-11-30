@@ -103,6 +103,8 @@ interface Props {
   teams: Team[];
   /** Changes to focus "Sign in with Claude" in Apps & accounts. */
   focusClaudeSignIn?: number;
+  /** keep-file-for-bot: bumped to put focus on Documents' Add button (from a chat's "Keep files for <bot>"). */
+  docsFocusAdd?: number;
   onProfilesChanged?: (profiles: Profile[]) => void;
   pendingSkills?: Record<string, number>;
   onSpaceSaved: (space: Space) => void;
@@ -375,7 +377,7 @@ export const SpaceSettings: React.FC<Props> = (p) => {
               )}
               {tab === 'bots' && <BotsTab {...tp} />}
               {tab === 'teams' && <TeamsTab {...p} />}
-              {tab === 'docs' && <SpaceDocsTab key={space.id} spaceId={space.id} spaceName={space.name} isPhone={p.isPhone} />}
+              {tab === 'docs' && <SpaceDocsTab key={space.id} spaceId={space.id} spaceName={space.name} isPhone={p.isPhone} focusAdd={p.docsFocusAdd} />}
               {tab === 'skills' && <SkillsTab {...p} />}
               {tab === 'routines' && <RoutinesPanel kwants={p.kwants} channels={p.channels} focus={p.routineFocus} onOpenSettings={toApp} onOpenRunResult={p.onOpenRunResult} onOpenRunCard={p.onOpenRunCard} />}
               {tab === 'import' && <ImportTab {...tp} />}

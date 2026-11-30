@@ -55,7 +55,7 @@ export function problemText(kind: string, file: { name: string; size: number }):
 }
 
 /** Settings › Documents (design §1): see, add and remove this space's files. */
-export const SpaceDocsTab: React.FC<{ spaceId: string; spaceName: string; isPhone?: boolean }> = ({ spaceId, isPhone = false }) => {
+export const SpaceDocsTab: React.FC<{ spaceId: string; spaceName: string; isPhone?: boolean; focusAdd?: number }> = ({ spaceId, isPhone = false, focusAdd = 0 }) => {
   const [list, setList] = useState<SpaceDocList | null>(null);
   const [failed, setFailed] = useState(false);
   // Add, remove and the page text come in the second server step: hidden until the server has them.
@@ -92,6 +92,14 @@ export const SpaceDocsTab: React.FC<{ spaceId: string; spaceName: string; isPhon
       live = false;
     };
   }, [spaceId, load]);
+
+  // keep-file-for-bot: opened from a chat's "Keep files for <bot>", Add (Choose files) takes focus once it shows.
+  const focusedAdd = useRef(0);
+  useEffect(() => {
+    if (!focusAdd || focusedAdd.current === focusAdd || !canEdit || !list || !chooseRef.current) return;
+    focusedAdd.current = focusAdd;
+    chooseRef.current.focus();
+  }, [focusAdd, canEdit, list]);
 
   const docs = list ? sortDocs(list.docs) : [];
   const atLimit = docs.length >= DOC_MAX_COUNT;

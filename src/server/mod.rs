@@ -17,6 +17,7 @@ pub mod engine_login;
 pub mod auth;
 pub mod signin;
 pub mod continuity;
+pub mod search_extra;
 pub mod mention_push;
 pub mod tool_words;
 pub mod memory_recall;
@@ -40,6 +41,7 @@ pub mod picture_claims;
 pub mod point;
 pub mod delivery_check;
 pub mod video;
+pub mod watch_video;
 pub mod questions;
 pub mod activity;
 pub mod bot_status;
@@ -532,6 +534,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/spaces/:id/transcribe", get(transcribe::status).post(transcribe::transcribe))
         .route("/api/channels/:id", get(continuity::get_channel).patch(continuity::patch_channel))
         .route("/api/search", get(continuity::search))
+        .route("/api/search/extra", get(search_extra::search_extra))
         .route("/api/kwants/:id/memories", get(continuity::list_memories).post(continuity::add_memory))
         .route("/api/kwants/:id/lessons", get(missions::lessons::get_lessons))
         .route("/api/kwants/:id/model-usage", get(model_usage::get_usage))

@@ -8,6 +8,41 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.10.1] - 2026-11-30
+
+kwant 0.10.1: **Keep for** on a chat file, so your bots can read it in any chat, a bot's proposed shared fact in the Inbox, with Confirm and Not true, bot names with spaces, mentioned without them, an API search for Memory notes and files, a bot that reads your file no longer posts a copy of it, "Pocket apps are off" names the right page, the quiz guest page says "1 point", a hand-off that ends in a model provider error shows as failed, with Retry and a watch_video tool, so a bot sees a storyboard of a video's frames and reads what is said in it.
+
+### Added
+- A text, Markdown, PDF or CSV file in a chat has **Keep for** and the bot's name next to Download (in a channel: **Keep for your bots**). It puts the file in Space docs, so that bot and your other bots can read it in any chat, not only this one. A file that is already there offers **Replace**. When a bot says it can't see a file in this chat, **Keep files for** and its name shows under the reply (#1461)
+- When a bot proposes a fact for everyone or for your team, the Inbox shows it under Needs you ("ShopHelper wants everyone to know: …") with **Confirm** and **Not true**. Your other bots use it only after you confirm. It counts in the Inbox and tab badges, a toast with **Review** shows in any chat, and **A bot proposes a shared fact** is in the notification settings (#1463)
+- `GET /api/search/extra?q=` finds the Memory notes of a space's bots and its files (Space docs, and files sent in its chats, matched by name), newest first. It takes the same space as `/api/search`, `limit` 5 by default and 20 at most, and answers 400 when the search has no words (#1462)
+- Bots can now watch a video, one attached in the chat or one they downloaded themselves, with a new read-only watch_video tool: they get a storyboard of its frames and, with an OpenAI API key in Apps & accounts, what is said and when (up to 10 minutes per video and 60 minutes per space a day) (#1450)
+
+### Changed
+- A bot's name may have spaces, such as "Shop helper". Its @handle drops them (@ShopHelper); the name as typed finds the bot too, and the New bot form shows the handle under the name. Names without spaces and their handles stay exactly as they were. Two bots in one space can't answer to the same handle (#1469)
+
+### Fixed
+- A bot that reads a file you sent no longer posts it back into the chat as a new "Made with kwnt_tools" file. When memory search finds notes by their words, a note it finds only by meaning now needs a much closer match, so fewer unrelated notes come back (#1464)
+- When Pocket apps are off, the message a bot or a guest page gets names the page that has the switch: Settings › All spaces › Bots on their own (#1468)
+- A quiz's guest page says "Sam won with 1 point" for a 1-point winner, not "1 points", and its join page no longer says "Hosted with Quizmaster" when no host name is set (#1466)
+- A hand-off whose model request fails with a provider error that doesn't fail over (such as a 400) now ends as failed, with the error in the chat and a Retry button, instead of finishing as a normal reply that passed review and showed "Checked" and "Verified" (#1481, fixes #1480)
+
+## [Mac 0.10.0] - 2026-11-30
+
+kwant 0.10.0: Pocket apps on by default, so guests can join your quizzes and Secret Santas from their phones, a Pocket apps switch in Settings › All spaces › Bots on their own, a sixth ready-made team, Local services, with ready-made teams now built from packs, a Retry button on a failed hand-off in the Inbox, so the result still reaches the chat that asked, Telegram approval requests that say what the bot wants to do in plain words and tool rows that say “Saved a note: …” with the note's words instead of “memory add · kwnt_tools”.
+
+### Added
+- Settings › All spaces › Bots on their own has a **Pocket apps** switch, right after “Bots can use their own tools”. Off, guests can't join and bots can't make pocket apps; turning it off while pocket apps are open says how many guests can't play, and a kit list set through the API shows which kits are on, with **Turn all on** (#1453)
+- A sixth ready-made team, **Local services**: FrontDesk takes enquiries and booking requests from your inbox, Bookings keeps the booking list with a reminder the day before, and Reviews drafts replies to reviews. It asks for your business name, what you sell and your area; its three routines start paused, and it never changes prices, offers refunds or discounts, or sends anything to a customer without your OK. Ready-made teams are now packs (`packs/<id>/`), and `kwnt pack check <dir>` checks one (#1093)
+- A hand-off that failed or was interrupted now has a Retry button in the Inbox: it runs the hand-off again and the result goes back to the chat that asked. In the hand-off's own thread, Retry does the same instead of only sending the message again (#1426)
+
+### Changed
+- Pocket apps are on by default: guests join your quizzes, Secret Santas and other pocket apps from their phones, with no account, and bots can make them. **Upgrading:** an install that never set Pocket apps gets them on at 0.10.0; a stored off or kit list is kept. Turn them off in Settings › All spaces › Bots on their own, or with `POST /api/settings {"pocket_apps":"off"}`. The guest port opens only while a pocket app exists and closes after the last one is deleted (#1451)
+- When a bot saves or updates a note, its tool row now says “Saved a note: “Never post on Sundays”” (or “Updated a note”, “Tried to save a note” when it failed) instead of “memory add · kwnt_tools”, and a reply whose only work was saving notes reads Done without a “Not checked” warning (#1447)
+
+### Fixed
+- A Telegram approval request now names a known tool in plain words ("Concierge wants to send a message on Slack.", "Browser wants to use the browser."), the same words as the phone notification, instead of its internal tool and server names (#1434)
+
 ## [Mac 0.9.62] - 2026-11-30
 
 kwant 0.9.62: a Say why box that grows with your words, and plain answers without a “Not checked” warning, checkpoint clean-up that keeps every task's newest good run when the 2 GB store is full, hand-off results that are saved on a second try instead of going missing from the lead's chat, a sidebar line that says "Back 16:42 · usage limit" instead of looking free, an Inbox that shows a finished team job as one Done row, with its hand-offs listed inside it, approval notifications that say what the bot wants to do, a “✕ You said no” line that stays in the chat after you deny a request, with the words you gave, and a reply that no longer calls your own no a failed step, a hand-off card that says a usage limit stopped it and where Retry sends the result, with reset times on your clock, an Inbox subtitle that names the questions still waiting on you instead of saying “Nothing new” above them, space documents that every bot can read and quote, and price lists added as a CSV and ffmpeg built into the Docker image and the Mac app, so bots can read videos with nothing extra to install.
