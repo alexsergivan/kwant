@@ -71,6 +71,7 @@ const VERBS: Record<string, Verb> = {
   killshell: ['stopping a running command', 'stop a running command'],
   killbash: ['stopping a running command', 'stop a running command'],
   use_skill: ['using a skill', 'use a skill'],
+  watch_video: ['watching a video', 'watch a video'],
 };
 
 /**

@@ -355,5 +355,18 @@
   "ing": "leaving a note in the Idea jar",
   "base": "leave a note in the Idea jar",
   "push": false
+ },
+ {
+  "tool": "mcp__kwnt_tools__watch_video",
+  "ing": "watching a video",
+  "base": "watch a video",
+  "push": false
+ },
+ {
+  "tool": "watch_video",
+  "server": "kwnt_tools",
+  "ing": "watching a video",
+  "base": "watch a video",
+  "push": false
  }
 ]
