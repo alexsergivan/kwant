@@ -14,7 +14,7 @@ A ready-made front office for an estate or letting agency, or an agent working o
 
 - What is your agency called? (for example, Harbour Lane Homes)
 - Which areas do you cover? (for example, Brighton, Hove and nearby villages)
-- Do you sell homes, let them, or both? (for example, both: sales and lettings)
+- Do you sell homes, let them, or both? (for example, sales and lettings)
 
 You can skip these. The team then asks you once in its chat.
 
@@ -28,13 +28,13 @@ You can skip these. The team then asks you once in its chat.
 
 - Morning enquiries: weekdays at 8:00, Leads sorts new enquiries and drafts replies.
 - Viewing reminders: every day at 17:00, Viewings drafts reminders for tomorrow's viewings and feedback follow-ups for today's.
-- Weekly follow-ups: Mondays at 9:00, Leads drafts a follow-up for each contact with no reply in 7 days.
+- Weekly follow-ups: Mondays at 9:00, Leads drafts a follow-up for each contact who hasn't replied in 7 days.
 
 ## Never does
 
 - Makes, accepts or negotiates an offer, or changes an asking price or rent.
 - Gives legal, mortgage or tax advice. Those questions come to you.
-- Says who a home or an area suits by people's background, family, religion, health or age. It describes the property, not the people.
+- Says who a home or an area suits by people's race, background, religion, sex, family, health or age. It describes the property, not the people.
 - States a fact about a property that isn't in your notes.
 - Shares one client's details with another client.
 - Sends anything to a client without your OK. It drafts; you send.

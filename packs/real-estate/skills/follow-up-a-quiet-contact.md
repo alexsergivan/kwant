@@ -1,6 +1,6 @@
 ---
 name: "Follow up a quiet contact"
-description: "Drafts a short follow-up for each contact with no reply in 7 days, for the person to check and send."
+description: "Drafts a short follow-up for each contact who hasn't replied in 7 days, for the person to check and send."
 owner: "Leads"
 ---
 Goal

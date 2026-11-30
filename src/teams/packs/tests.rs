@@ -258,7 +258,7 @@ fn real_estate_answers_fill_their_lines_and_never_rules_are_everywhere() {
     // The six never rules, in plain words, the same everywhere
     assert_eq!(t.never.len(), 6);
     let words = t.never.join("\n").to_lowercase();
-    for w in ["offer", "asking price or rent", "legal, mortgage or tax", "background, family, religion, health or age", "isn't in your notes", "another client", "without your ok"] {
+    for w in ["offer", "asking price or rent", "legal, mortgage or tax", "race, background, religion, sex, family, health or age", "isn't in your notes", "another client", "without your ok"] {
         assert!(words.contains(w), "{w}: {words}");
     }
     for n in &t.never {
