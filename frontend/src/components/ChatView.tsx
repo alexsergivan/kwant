@@ -35,6 +35,7 @@ import { placeSettled } from '../settledPlace';
 import { deskGuestOf, deskHandoff, deskSentTo } from '../deskThread';
 import { DeskHandoffChip, DeskReplyComposer, DeskSentRow, useDeskThread } from './DeskReplyComposer';
 import { MentionPopover, MentionItem } from './MentionPopover';
+import { mentionHandle } from '../mentionHandle';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { StreamMarkdown } from './StreamMarkdown';
 import { ToolCallsList } from './ToolCallsList';
@@ -1005,6 +1006,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       type: 'kwant' as const,
       id: k.id,
       name: k.name,
+      handle: mentionHandle(k.name),
       title: k.title,
       goodAt: goodAt(k),
       avatar_sprite: k.avatar_sprite,
@@ -1049,6 +1051,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         const q = mentionQuery.toLowerCase();
         return (
           item.name.toLowerCase().includes(q) ||
+          (item.handle?.toLowerCase().includes(q) ?? false) ||
           (item.title && item.title.toLowerCase().includes(q)) ||
           (item.goodAt?.some((g) => g.toLowerCase().includes(q)) ?? false)
         );
@@ -1077,7 +1080,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const textAfter = inputVal.slice(cursorPos);
     markNewSeen('mention');
     chipClose.current = 'pick';
-    const mentionText = `@${item.name} `;
+    const mentionText = `@${item.handle ?? item.name} `;
     const newVal = `${textBefore}${mentionText}${textAfter}`;
     setInputVal(newVal);
     setMentionQuery(null);
@@ -2805,13 +2808,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
     text: inputVal,
     botName: home?.bot?.name ?? title,
     teamName,
-    names: activeKwants.map((k) => k.name).concat(activeTeams.map((t) => t.name)),
+    names: activeKwants.map((k) => mentionHandle(k.name)).concat(activeTeams.map((t) => t.name)),
   });
 
   // ---------- 0.8.0 drop files into the chat (design.md §2–§6) ----------
   // Who gets the files: the same answer as the "Answers:" hint, so the two never disagree.
   const mentioned = target.kind === 'mention' ? target.label.replace(/^@/, '') : '';
-  const mentionedBot = mentioned ? activeKwants.find((k) => k.name.toLowerCase() === mentioned.toLowerCase()) : undefined;
+  const mentionedBot = mentioned ? activeKwants.find((k) => mentionHandle(k.name).toLowerCase() === mentioned.toLowerCase()) : undefined;
   const asDropBot = (k: { id: string; name: string; avatar_sprite?: string }): DropBot => ({ id: k.id, name: k.name, avatar: k.avatar_sprite });
   const roomBots: DropBot[] = (teamMembers?.length ? teamMembers : activeKwants).map(asDropBot);
   // A team @mention shows that team's bots, like a room (#478 M4); never a made-up face for the team.
@@ -3034,7 +3037,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     // Closed by typing: keep a typed name ("@Quant "), else drop only the chip's "@" and keep every word.
     const rest = inputVal.slice(undo.after.length);
     const word = rest.match(/^[a-zA-Z0-9_-]*/)?.[0].toLowerCase() ?? '';
-    if (word && mentionItems.some((i) => i.name.toLowerCase() === word)) return;
+    if (word && mentionItems.some((i) => (i.handle ?? i.name).toLowerCase() === word)) return;
     const next = undo.after.slice(0, -1) + rest;
     setInputVal(next);
     afterRender(() => textareaRef.current?.setSelectionRange(next.length, next.length));

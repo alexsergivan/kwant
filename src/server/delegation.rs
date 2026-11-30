@@ -2072,7 +2072,7 @@ pub async fn tool_delegate(state: &AppState, scope: &super::continuity::SelfScop
     } else {
         kwants.iter().filter(|k| k.id != lead.id && origin.member_ids.contains(&k.id)).collect()
     };
-    let Some(specialist) = kwants.iter().find(|k| k.id == to || k.name.eq_ignore_ascii_case(to)).cloned() else {
+    let Some(specialist) = kwants.iter().find(|k| k.id == to || crate::router::tags::answers_to(&k.name, to)).cloned() else {
         let names: Vec<&str> = pool.iter().map(|k| k.name.as_str()).collect();
         return (format!("No bot named '{to}'. You can delegate to: {}.", names.join(", ")), true);
     };

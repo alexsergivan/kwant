@@ -801,7 +801,10 @@ impl TurnInput {
             let list = self
                 .teammates
                 .iter()
-                .map(|t| format!("- @{} ({})", t.name, t.title))
+                .map(|t| match crate::router::tags::mention_handle(&t.name) {
+                    h if h == t.name => format!("- @{h} ({})", t.title),
+                    h => format!("- @{h} ({}, {})", t.name, t.title),
+                })
                 .collect::<Vec<_>>()
                 .join("\n");
             format!(
@@ -815,7 +818,7 @@ impl TurnInput {
                 and give a teammate you hand work to the concrete task in the same sentence. kwnt limits how often one message may hand \
                 work on; a mention past a limit isn't sent and a \"Not sent to …\" notice in the chat says so: then don't say it was.",
                 list = list,
-                first = self.teammates[0].name,
+                first = crate::router::tags::mention_handle(&self.teammates[0].name),
             )
         };
 
