@@ -56,6 +56,7 @@ import { connectSheetFor, type ConnectionSuggestionMeta } from './connectionSugg
 import { Suggestion, SuggestionMeta, applySuggestion, suggestionsApi } from './mcpSuggestions';
 import { type ServerStates, chatHasInstalledServer, fetchServerStates, suggestionServerState } from './suggestionServerState';
 import { ApiError, BotActionMeta, HireMeta, applyBotAction, applyHire, botActionsApi, changesBots, decisionError, hiresApi, parseBotActionMeta } from './botActions';
+import { Reloader, debouncedReload, reloadListsFor } from './liveLists';
 import { BotActionCard, type BotActionDecision } from './components/BotActionCard';
 import { HireCard, type HireDecision } from './components/HireCard';
 import { RouteChoiceCard } from './components/RouteChoiceCard';
@@ -270,6 +271,13 @@ function useIsPhone(): boolean {
   }, []);
   return phone;
 }
+
+/** The current space's channels from the server; rejects when they can't be read, so the list on screen stays. */
+const fetchChannelList = async (): Promise<Channel[]> => {
+  const cRes = await fetch('/api/channels');
+  if (!cRes.ok) throw new Error(`HTTP ${cRes.status}`);
+  return normalizeChannels<Channel>(await cRes.json());
+};
 
 type PhoneTab = 'chats' | 'bots' | 'jar' | 'inbox' | 'space';
 type MainPage = 'inbox' | 'board' | 'parallel' | 'dev' | 'jar';
@@ -964,6 +972,19 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   useEffect(() => () => {
     if (rosterTimerRef.current) clearTimeout(rosterTimerRef.current);
   }, []);
+  // #1473: a channel or space a bot made, changed or undid shows in the sidebar and switcher without a reload.
+  const applyFreshChannelsRef = useRef<(fresh: Channel[]) => void>(() => undefined);
+  const liveListsRef = useRef<{ channels: Reloader; spaces: Reloader } | null>(null);
+  if (!liveListsRef.current) {
+    liveListsRef.current = {
+      channels: debouncedReload(fetchChannelList, (fresh) => applyFreshChannelsRef.current(fresh)),
+      spaces: debouncedReload(async () => undefined, () => onSpacesChangedRef.current()),
+    };
+  }
+  useEffect(() => () => {
+    liveListsRef.current?.channels.cancel();
+    liveListsRef.current?.spaces.cancel();
+  }, []);
   // "Turn approvals back on" from a password screen: the markers and space header catch up.
   useEffect(() => {
     window.addEventListener(APPROVALS_CHANGED_EVENT, refreshRoster);
@@ -1477,6 +1498,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           setRosterFresh(false);
           refreshRoster();
         }
+        if (liveListsRef.current) reloadListsFor(event.type, event.data, liveListsRef.current);
         if (event.type === 'bot_status') setH4Status((prev) => applyBotStatusEvent(prev ?? {}, event.data));
         switch (event.type) {
           case 'turn_queued':
@@ -3492,17 +3514,20 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       setMessages([]);
     }
   };
+  // The channel list from the server replaces the sidebar's; a channel that is gone drops out and its open chat is left.
+  // A new one just appears: the open chat stays where it is.
+  const applyFreshChannels = (fresh: Channel[]) => {
+    const ids = new Set(fresh.map((c) => c.id));
+    const gone = new Set(channelsRef.current.filter((c) => !ids.has(c.id)).map((c) => c.id));
+    setChannels(fresh);
+    channelsRef.current = fresh;
+    for (const id of gone) delete messagesCacheRef.current[id];
+    if (gone.size) leaveRemovedChat(gone);
+  };
+  applyFreshChannelsRef.current = applyFreshChannels;
   const syncChannelsAfterUndo = async () => {
     try {
-      const cRes = await fetch('/api/channels');
-      if (!cRes.ok) return;
-      const fresh: Channel[] = normalizeChannels<Channel>(await cRes.json());
-      const ids = new Set(fresh.map((c) => c.id));
-      const gone = new Set(channelsRef.current.filter((c) => !ids.has(c.id)).map((c) => c.id));
-      setChannels(fresh);
-      channelsRef.current = fresh;
-      for (const id of gone) delete messagesCacheRef.current[id];
-      leaveRemovedChat(gone);
+      applyFreshChannels(await fetchChannelList());
     } catch {
       /* the next load brings it */
     }
