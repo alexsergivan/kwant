@@ -36,7 +36,7 @@ import { usePhoneLayout } from '../usePhoneLayout';
 import { approvalFromAway, awayTitle, lateAnswerText } from '../approvals';
 import { type HumanStep, toolsFixOf } from '../humanSteps';
 import { ApprovalDecision, AwayItem, awayApi, failureNotice, resolveFromList, awaySummary, itemLabel, questionJob, stoppedAction, windowLabel } from '../away';
-import { InboxGroup, InboxItem, ReviewItem, isBeingChecked, isReview, pendingHeld, reviewWord, wallNext } from '../api/inbox';
+import { type FoldedHandoff, InboxGroup, InboxItem, ReviewItem, isBeingChecked, isReview, pendingHeld, reviewWord, wallNext } from '../api/inbox';
 import { pocketApi, wallPhotoUrl } from '../pocketApi';
 import {
   BatchRow,
@@ -814,7 +814,23 @@ const ItemPane: React.FC<{
   const place = placeId ? (placeName?.(placeId) ?? null) : null;
   const routineId = d.routine?.id;
   const edit = onEditRoutine && routineId ? () => onEditRoutine(routineId) : undefined;
-  if (!isReview(item)) return <DoneItemView item={item} d={d} place={place} phone={phone} now={now} onOpenChat={openChat} onEditRoutine={onEditRoutine} />;
+  // done-rows-fold-handoffs: a folded hand-off opens its thread, as its own Done row did
+  const openFolded = (f: FoldedHandoff) =>
+    onOpenItemChat({
+      kind: 'delegation',
+      id: f.delegation_id,
+      kwant_id: f.kwant_id,
+      kwant_name: f.kwant_name,
+      title: f.title,
+      summary: '',
+      status: 'completed',
+      timestamp: f.timestamp,
+      link: f.link,
+      group: 'finished',
+      sort_key: item.sort_key,
+      unread: false,
+    } as InboxItem);
+  if (!isReview(item)) return <DoneItemView item={item} d={d} place={place} phone={phone} now={now} onOpenChat={openChat} onEditRoutine={onEditRoutine} onOpenFolded={openFolded} />;
   return (
     <ReviewItemView
       item={item}
@@ -1106,7 +1122,7 @@ export const InboxNew: React.FC<InboxNewProps> = ({
       )}
       <div className="min-w-0 flex-1">
         <h2 className="text-sm font-semibold text-zinc-100 truncate">Inbox</h2>
-        <p className="text-[11px] text-zinc-400 truncate mt-0.5">{data ? (unreadLine(data, now) ?? windowLabel(data.since, now)) : 'What your bots need, finished and failed'}</p>
+        <p className="text-[11px] text-zinc-400 truncate mt-0.5">{data ? (unreadLine(data, now, desk.length) ?? windowLabel(data.since, now)) : 'What your bots need, finished and failed'}</p>
       </div>
       <button
         type="button"
