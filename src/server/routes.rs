@@ -3419,6 +3419,8 @@ async fn run_kwant_turn_inner(
         // The agents' own continuity tools, for engines that can call MCP tools
         let self_scope = (engine.is_some() && !opts.no_tools && super::continuity::agent_tools_enabled(state).await).then(|| turn_scope.clone());
         let browser_sign_in = self_scope.as_ref().is_some_and(super::continuity::offers_browser_sign_in);
+        // space-docs-for-every-bot: the space_docs tool exists only where the own tools do
+        let own_tools = self_scope.is_some();
         let card_opts = super::mcp_runtime::TurnApprovalOpts {
             routed: Some((target_model.clone(), effort_level.clone())),
             always_ask: opts.always_ask,
@@ -3481,9 +3483,22 @@ async fn run_kwant_turn_inner(
         // 10c: a space with its own documents tells the bot how to quote them with the word-for-word
         // check (the web cite call lives in the browser block, which doesn't know the space)
         // (QA F1: chat, routine and hand-off turns only, the allow-list tool notes use)
+        // space-docs-for-every-bot: a turn whose first engine has no shell (an API engine, the same
+        // `needs_folder_tools` the attempt loop sets below) is told to use the space_docs tool, not curl
         if !no_tools && !opts.fresh_eyes && super::tool_notes::wants(opts.purpose.as_deref()) {
             let space = crate::db::spaces::SpaceId::new(&target_kwant.space_id);
-            lessons.push_str(&super::space_docs::prompt_block(state, &space).await);
+            if super::space_docs::has_docs(state, &space) {
+                let no_shell = own_tools
+                    && super::profile_turn::needs_folder_tools(
+                        state,
+                        attempts.first().and_then(Option::as_ref),
+                        &target_model,
+                        configured_key.clone(),
+                        endpoint.clone(),
+                    )
+                    .await;
+                lessons.push_str(&super::space_docs::prompt_block(state, &space, !no_shell));
+            }
         }
         let continuity = super::continuity::prompt_block_memories(
             state,
@@ -3745,7 +3760,10 @@ async fn run_kwant_turn_inner(
                 // Same engine: today's line, only when it failed just now. Another engine: one
                 // quiet line per chat per outage, also when the account was skipped up front.
                 let notice = match (profile.as_ref(), &from.failure) {
-                    (Some(to), Some(failure)) if same_engine => Some(super::profile_turn::switch_notice(&from.profile, to, failure)),
+                    (Some(to), Some(failure)) if same_engine => {
+                        let tz = crate::zombie::settings::local_tz(&state.db).await;
+                        Some(super::profile_turn::switch_notice(&from.profile, to, failure, &tz))
+                    }
                     (Some(to), _) if !same_engine => {
                         let until = match from.until {
                             Some(t) => Some(super::profile_turn::clock_text(state, t).await),
@@ -4050,7 +4068,8 @@ async fn run_kwant_turn_inner(
                 }
                 let text = match profile {
                     Some(p) => {
-                        super::profile_turn::give_up_notice(&target_kwant.name, p, &failure, i + 1)
+                        let tz = crate::zombie::settings::local_tz(&state.db).await;
+                        super::profile_turn::give_up_notice(&target_kwant.name, p, &failure, i + 1, &tz)
                     }
                     None => format!(
                         "⚠️ [{}] The model provider refused the turn ({}). {}",
