@@ -8,9 +8,83 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.10.0] - 2026-11-30
+
+kwant 0.10.0: Pocket apps on by default, so guests can join your quizzes and Secret Santas from their phones, a Pocket apps switch in Settings › All spaces › Bots on their own, a sixth ready-made team, Local services, with ready-made teams now built from packs, a Retry button on a failed hand-off in the Inbox, so the result still reaches the chat that asked, Telegram approval requests that say what the bot wants to do in plain words and tool rows that say “Saved a note: …” with the note's words instead of “memory add · kwnt_tools”.
+
 ### Added
-- A fixture and e2e script (`frontend/guest/e2e/frame-policy/`) prove the pa12 custom-app frame policy (opaque origin, sandbox, CSP, Trusted Types, WebRTC removal) holds in real Chromium and WebKit, not just on paper (autonomy/pocket-apps/pa12/frame-policy.md)
-- The same fixture now also proves the pa12 custom-app's `kwant.onState`/`kwant.act` bridge actually carries a state down and an act up through that frame policy, in real Chromium and WebKit (autonomy/pocket-apps/pa12/frame-policy.md)
+- Settings › All spaces › Bots on their own has a **Pocket apps** switch, right after “Bots can use their own tools”. Off, guests can't join and bots can't make pocket apps; turning it off while pocket apps are open says how many guests can't play, and a kit list set through the API shows which kits are on, with **Turn all on** (#1453)
+- A sixth ready-made team, **Local services**: FrontDesk takes enquiries and booking requests from your inbox, Bookings keeps the booking list with a reminder the day before, and Reviews drafts replies to reviews. It asks for your business name, what you sell and your area; its three routines start paused, and it never changes prices, offers refunds or discounts, or sends anything to a customer without your OK. Ready-made teams are now packs (`packs/<id>/`), and `kwnt pack check <dir>` checks one (#1093)
+- A hand-off that failed or was interrupted now has a Retry button in the Inbox: it runs the hand-off again and the result goes back to the chat that asked. In the hand-off's own thread, Retry does the same instead of only sending the message again (#1426)
+
+### Changed
+- Pocket apps are on by default: guests join your quizzes, Secret Santas and other pocket apps from their phones, with no account, and bots can make them. **Upgrading:** an install that never set Pocket apps gets them on at 0.10.0; a stored off or kit list is kept. Turn them off in Settings › All spaces › Bots on their own, or with `POST /api/settings {"pocket_apps":"off"}`. The guest port opens only while a pocket app exists and closes after the last one is deleted (#1451)
+- When a bot saves or updates a note, its tool row now says “Saved a note: “Never post on Sundays”” (or “Updated a note”, “Tried to save a note” when it failed) instead of “memory add · kwnt_tools”, and a reply whose only work was saving notes reads Done without a “Not checked” warning (#1447)
+
+### Fixed
+- A Telegram approval request now names a known tool in plain words ("Concierge wants to send a message on Slack.", "Browser wants to use the browser."), the same words as the phone notification, instead of its internal tool and server names (#1434)
+
+## [Mac 0.9.62] - 2026-11-30
+
+kwant 0.9.62: a Say why box that grows with your words, and plain answers without a “Not checked” warning, checkpoint clean-up that keeps every task's newest good run when the 2 GB store is full, hand-off results that are saved on a second try instead of going missing from the lead's chat, a sidebar line that says "Back 16:42 · usage limit" instead of looking free, an Inbox that shows a finished team job as one Done row, with its hand-offs listed inside it, approval notifications that say what the bot wants to do, a “✕ You said no” line that stays in the chat after you deny a request, with the words you gave, and a reply that no longer calls your own no a failed step, a hand-off card that says a usage limit stopped it and where Retry sends the result, with reset times on your clock, an Inbox subtitle that names the questions still waiting on you instead of saying “Nothing new” above them, space documents that every bot can read and quote, and price lists added as a CSV and ffmpeg built into the Docker image and the Mac app, so bots can read videos with nothing extra to install.
+
+### Added
+- Every bot can now read and quote its space's documents, including bots on an API engine that have no shell, through a new read-only space_docs tool (list, read and cite), and a space's Documents now take .csv files such as a price list (#1448)
+- The Docker image and the Mac app now include FFmpeg 9.0.3 (LGPL 2.1 or later, licence shipped with them), so bots can read videos without you installing ffmpeg; the Mac app uses its own copy first (it doesn't decode AV1), and the .deb now recommends ffmpeg (#1449)
+
+### Changed
+- In the Inbox, a finished team job is now one Done row: its teammates' finished hand-offs are listed under "Hand-offs" in the job's details, each with Open to go to that thread, instead of each getting a Done row of its own, so the job's "Not checked" note shows once (#1422)
+- When you deny a bot's request, the chat now keeps a line “✕ You said no”, with the words you gave if any, the way an Allow leaves “✓ You allowed once”. A reply whose only stopped step is your own no now says “you said no to 1 step” instead of “a step failed” (#1431)
+
+### Fixed
+- The Say why box on an approval now grows with your words (up to 4 lines on a phone, 2 in the desktop row) instead of hiding them in one line, and a plain answer that claimed nothing no longer shows “Not checked: nothing verified this result.”; a reply with a Done: line and no check keeps the warning (#1437)
+- When the checkpoint store goes over its 2 GB total, the clean-up no longer deletes a quiet task's newest good run (and the checkpoint it started from) to make room for a busy one, so that task keeps its clean copy and its “has a run” state (#1441)
+- When saving a hand-off's result card fails (for example while the database is busy), kwant now tries once more without ever posting it twice, and logs the error, so the result no longer goes missing from the lead's chat without a word (#1439)
+- A bot whose only work is waiting for a usage limit no longer looks free in the sidebar: its line says "Back 16:42 · usage limit" (a day or date when the reset is later, "Waits for the usage limit" when the time isn't known) and its dot shows Queued (#1374)
+- An approval notification now says what the bot wants to do in plain words ("Writer wants to click “Pay €60”. This looks like a payment: a “pay” button.") instead of the tool's internal mcp__ name (#1428)
+- A hand-off that a usage limit stopped now says so on its card ("Stopped: Researcher hit a usage limit. Retry sends it again and the result goes back to Assistant.") instead of "didn't pass its checks", and out-of-usage notices give the reset time on your clock (#1430)
+- With questions still waiting on you, the Inbox subtitle no longer says “Nothing new since you last looked”; it now reads “2 waiting on you · nothing new since you looked”, the same number as the Needs you heading under it (#1443)
+
+## [Mac 0.9.61] - 2026-11-29
+
+kwant 0.9.61: a bot line that says when the AI has gone quiet, a retry notice that says "in about 3 days" instead of "in about 65 h", phone fixes: notices above the message box, photo previews, a thread row that steps aside for the keyboard, one setup card per chat, question notifications that show the question in the title and the choices first, a “Find a note” box in a bot's Memory tab, with a note you just edited listed right under the pinned ones and shared facts that other bots use only once you confirm them.
+
+### Added
+- A bot's Memory tab has a “Find a note” box once it holds more than 8 notes; Escape or × shows every note again. A note you just edited now sits right under your pinned notes instead of at the bottom (#1446)
+
+### Changed
+- A usage-limit retry notice for a wait of 48 hours or more gives it in days ("in about 3 days") instead of hours ("in about 65 h"); shorter waits read as before (#1379)
+- A question notification now puts the question in its title ("Researcher asks: How much a night for the hotel?") and the choices first in its body ("€20 / €30 / No limit"), so you can answer from a collapsed notification; the "still waiting on you" reminder leads with the choices too (#1436)
+
+### Fixed
+- When the AI behind a busy bot sends nothing for 3 minutes, the bot's line in the sidebar says "No word from Claude · <time>" (the engine's name, or "the AI") instead of still saying it is working; a running tool or a hand-off still gets 5 minutes, and the 15-minute Inbox note is unchanged (#1368)
+- On a phone, notices sit just above the message box instead of covering it, an attached photo shows a small preview, and the thread's Stop and Archive row steps aside while the keyboard is up. A chat shows only the newest setup card instead of one per failed message, and the phone guide says to open "kwant" from the Home Screen (#1435)
+- A fact a bot proposes for its team or space now stays with that bot until you confirm it, and you get a notification (“ShopHelper: wants everyone to know”); before, other bots could already quote it (#1445)
+
+## [Mac 0.9.60] - 2026-11-29
+
+kwant 0.9.60: a chat that says it waits for your answer once, not twice, a hand-off card that says it waits for the usage limit, and a retry time on your own clock, a "for <job> · <lead>" line under a teammate's question in the Inbox, and Done times that match when the result came and notifications that say who got a task a lead handed on by @mention.
+
+### Fixed
+- While a bot waits for your answer, the chat says so once: the Needs-you strip carries the question with Go to the question, a Stop ("Stop team" in a team chat) and, in a team chat, where the team is; the separate waiting banner above it is no longer drawn. A thread keeps only its header Stop (#1367)
+- When a hand-off hits a usage limit, its card in the lead's chat says "<bot> waits for the usage limit · back 16:42" with a clock instead of "working on it", and the retry notice gives the time on your clock ("at 16:42", "tomorrow at 09:10") instead of UTC (#1370)
+- A teammate's question in the Inbox now names the job and lead it belongs to ("for Compare three caterers · Planner"), and a result that came after the person answered shows the time it arrived instead of the time the question was asked (#1372)
+- When a team lead hands work on by @mentioning a teammate in its reply, the notification now says who got the task ("Lead handed “Find three caterers” to Researcher") instead of "Lead replied"; a reply whose @mention hands nothing on still says "replied" (#1380)
+
+## [Mac 0.9.59] - 2026-11-28
+
+kwant 0.9.59: teammate cards that say when they still need your answer, a bot status that says how the last turn ended, one lead reply and one notification per teammate result, a signed-in account on a usage limit still counts as signed in and notifications that say what a bot asked or did.
+
+### Added
+- The bot status (GET /api/bots/status and the bot_status push) says how each bot's last turn ended, completed, failed or cancelled, as last_outcome beside last_finished_at; like that time it is kept in memory and clears on restart (#1353)
+
+### Changed
+- Notifications now say what happened: a bot's question shows the question and its choices, a lead that only handed work on says who got the task instead of "replied", and a teammate that is blocked says so with its reason (#1365)
+
+### Fixed
+- A teammate's card in your chat no longer says it finished while the teammate still waits for your answer: it reads "<name> needs your answer to finish" in amber with a Go to it button, and turns green again once you answer (#1357)
+- In a team job, the lead now posts one reply and sends one notification for each teammate result, instead of repeating the same reply two or three times in the same second; its review check stays a short line with no notification, and a reminder to review comes at most once, after 2 minutes (#1358)
+- When a signed-in account hits a usage limit, kwant no longer acts as if you have no account: the footer keeps the account as signed in, the header doesn't say "no account yet", no Getting started banner appears and bots don't show "Can't run"; the waiting turn still retries when the limit resets (#1360)
 
 ## [Mac 0.9.58] - 2026-11-27
 

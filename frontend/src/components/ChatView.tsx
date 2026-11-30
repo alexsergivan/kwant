@@ -6,7 +6,8 @@ import { queuedText } from '../claudeVm';
 import { stepsWho } from '../toolLabel';
 import { QueuedBeside } from './QueuedBeside';
 import { WaitingBanner } from './WaitingBanner';
-import { answerPlaceholder, isTeamTurn, onlyAskOpen, turnRail, waitingStopLabel } from '../waitingState';
+import type { NeedsYouStripProps } from './NeedsYouStrip';
+import { answerPlaceholder, bannerYieldsToStrip, isTeamTurn, onlyAskOpen, turnRail, waitingStopLabel } from '../waitingState';
 import type { SwitchEntry } from '../watchLive';
 import { emptyTrialReplyLine, trialCardsAfter, trialOf } from '../showOnce';
 import { parsePick } from '../engines';
@@ -31,6 +32,8 @@ import { answersChip, composerStacked, fitPlaceholder, hintLearned, hintLineShow
 import { isNewThing, markNewSeen, subscribeNew } from '../whatsNew';
 import { ModernApprovalCard, PendingApproval, approvalAction } from './ModernApprovalCard';
 import { placeSettled } from '../settledPlace';
+import { deskGuestOf, deskHandoff, deskSentTo } from '../deskThread';
+import { DeskHandoffChip, DeskReplyComposer, DeskSentRow, useDeskThread } from './DeskReplyComposer';
 import { MentionPopover, MentionItem } from './MentionPopover';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { StreamMarkdown } from './StreamMarkdown';
@@ -42,7 +45,7 @@ import { PinnedInstructions, PinnedItem } from './Instructions';
 import { DelegationMeta, parseDelegationMeta } from '../threads';
 import { QuestionMeta, foldedAnswerIds, parseMetaObject, parseQuestionMeta } from '../questions';
 import { fromTelegram, sentToTelegram } from '../telegram';
-import { AllowedFromTelegram, AllowedInApp, ViaTelegram } from './TelegramMarks';
+import { AllowedFromTelegram, AllowedInApp, DeniedInApp, ViaTelegram } from './TelegramMarks';
 import { RefusedCustomerCall } from './RefusedCustomerCall';
 import { HumanStep, HumanStepMeta, parseHumanStepMeta } from '../humanSteps';
 import { LiveActivity, foldLiveSteps, hasThinkingText, parseActivityMeta } from '../activity';
@@ -87,11 +90,12 @@ import { ToolNoteLine } from './ToolNoteLine';
 import { ranOnLabel } from '../engines';
 import { replyCostWords, replyTokens } from '../modelUsage';
 import { parseRoutingMeta, ranOnAccount } from '../spaces';
-import { SetupNeededCard, parseSetupMeta } from './SetupNeededCard';
+import { SetupNeededCard, newestSetupId, parseSetupMeta } from './SetupNeededCard';
 import { ConnectionSuggestionMeta, parseConnectionMeta } from '../connectionSuggestions';
 import { routeLineWhy, routeRole, routeWhyText } from '../routeReason';
 import { useInbox } from '../inboxStore';
-import { doneItemsOf, doneOf } from '../replyDone';
+import { doneItemsOf, doneOf, onlyNoteSteps } from '../replyDone';
+import { parseToolCalls } from '../mcp';
 import { APPROVE_TEXT, approveRowId, changePlaceholder, refocusAfterApprove } from '../approvalAsk';
 import { DoneCheckLine } from './DoneMarker';
 import { ApproveRow } from './ApproveRow';
@@ -281,7 +285,7 @@ export interface ChatViewProps {
   /** 0.8.0 B3: this bot's pre-push cards (Dev mode), shown above its approvals. */
   prepush?: React.ReactNode;
   /** Approvals answered in Telegram (G4), kept as a resolved row; `refused` marks a customer's call nobody allowed (22d). */
-  settledApprovals?: (PendingApproval & { refused?: true; via?: 'app' })[];
+  settledApprovals?: (PendingApproval & { refused?: true; via?: 'app'; denied?: { reason: string | null } })[];
   isStreaming: boolean;
   streamingSpeakerName?: string;
   /** `attachments` are files already uploaded from the composer. */
@@ -363,6 +367,15 @@ export interface ChatViewProps {
   onContinueFrom?: (msg: ChatMessage) => Promise<string | void>;
   /** The open thread's kind ('chat' or 'delegation'); absent in the bot's main chat. */
   threadKind?: string | null;
+  /**
+   * failed-handoff-retry: in a hand-off's thread, the failed hand-off's board task; Retry reruns it, so the result goes
+   * back to the chat that asked. Null when this thread has no failed hand-off with a task: its notices then offer no
+   * Retry, since sending the message again here would rerun the helper without ever reaching the lead.
+   */
+  handOffTaskId?: string | null;
+  /** The open thread's `created_by` and title: "pocket-guest" is a front desk guest's thread (its composer replies to the guest). */
+  threadCreatedBy?: string | null;
+  threadTitle?: string | null;
   /** A continued chat's quiet first line, linking back to the message it came from. */
   continuedFrom?: { text: string; onOpen: () => void } | null;
   /** Goes up when the composer should take focus (a new continued chat just opened). */
@@ -375,6 +388,8 @@ export interface ChatViewProps {
   needsYouStrip?: React.ReactNode;
   /** 22i: the strip shows an ask here, so the working line drops its own "Answer ↑". */
   needsYouOpen?: boolean;
+  /** thread-waiting-once: the bots with an open question on the Needs-you strip here (their ids). */
+  stripQuestionBots?: string[];
   /** 29w: the strip's only ask is this chat's live approval, so it steps aside while that card's buttons are on screen. */
   stripOnlyApproval?: boolean;
   /** 30a: the strip offers "Go to the approval" for a live approval here, so the "Approval waiting" pill steps aside. */
@@ -690,10 +705,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
   highlightRing,
   needsYouStrip,
   needsYouOpen,
+  stripQuestionBots,
   stripOnlyApproval = false,
   stripHasApproval = false,
   onContinueFrom,
   threadKind,
+  handOffTaskId = null,
+  threadCreatedBy,
+  threadTitle,
   continuedFrom,
   focusComposerKey,
   onHighlightDone,
@@ -918,6 +937,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   const activeKwants = kwantsProp || internalKwants;
   // Every bot a message here can come from: names and ids resolve against these, never the chat title (P4).
+  // desk-host-reply-composer: a front desk guest's thread replies to the guest, never to the bot.
+  const deskGuest = useMemo(() => deskGuestOf(threadCreatedBy, messages, threadTitle), [threadCreatedBy, messages, threadTitle]);
+  const desk = useDeskThread(deskGuest, messages.length);
+  const deskBot = (home?.kind === 'bot' ? home.bot?.name : undefined) ?? title;
   const knownBots = useMemo(() => {
     const all: Array<{ id: string; name: string }> = [...activeKwants, ...(teamMembers ?? [])];
     if (home?.kind === 'bot' && home.bot) all.push({ id: home.bot.id, name: home.bot.name });
@@ -1291,6 +1314,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
   // 29w: the Needs-you strip steps aside while its one ask is the live approval whose buttons are on screen.
   const stripAside = stripStepsAside({ strip: !!needsYouStrip, onlyApproval: stripOnlyApproval, cardInView: approvalCardInView, followingCard });
+  // thread-waiting-once (Mira's m6): the strip shows the same question, so the banner isn't drawn; the strip takes
+  // its Stop (not in a thread: the thread header has Stop) and the team rail. Without the strip the banner stays.
+  const bannerYields = bannerYieldsToStrip({ askOnly, askerId: awaitingBot?.id, stripQuestionBots, stripAside });
+  const stripNode =
+    bannerYields && React.isValidElement<NeedsYouStripProps>(needsYouStrip)
+      ? React.cloneElement(needsYouStrip, {
+          waitTurn: { bot: awaitingBot!.id, rail: askRail, stopLabel: waitingStopLabel(teamChat), onStop: threadKind ? undefined : onCancelDiscussion },
+        })
+      : needsYouStrip;
   const stripSlotRef = useRef<HTMLDivElement | null>(null);
   const stripHadFocusRef = useRef(false);
   // Its "Go to the approval" brings the card into view and the strip goes: focus that was in it goes to the
@@ -1545,7 +1577,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   useEffect(() => {
     if (scrollRef.current && stickRef.current) pinToBottom(scrollRef.current);
     checkApprovalVisible();
-  }, [messages, writing, thinking, approvalKey, routingState, queued, contextKey]);
+  }, [messages, writing, thinking, approvalKey, routingState, queued, contextKey, desk.lines]);
   // Each streamed update (at most one a frame) keeps the bottom pinned while the person follows the chat.
   const onStreamGrowRef = useRef(() => {});
   onStreamGrowRef.current = () => {
@@ -1813,7 +1845,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         continue;
       }
       const key = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-      added.push({ key, name: file.name || 'pasted file', size: file.size, mime: file.type || undefined, progress: 0, state: 'uploading' });
+      added.push({ key, name: file.name || 'pasted file', size: file.size, mime: file.type || undefined, file, progress: 0, state: 'uploading' });
       startUpload(key, file);
     }
     setUploadNote(notes.length ? notes.join(' ') : null);
@@ -2042,6 +2074,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
     stickRef.current = true;
     if ((await onSendMessage(target.text, target.attachments)) === false) throw new Error('not sent');
   };
+  // failed-handoff-retry: a hand-off's thread retries the hand-off itself (or offers no Retry), never a resend.
+  const handOffThread = threadKind === 'delegation';
+  const retryFor = (id: string) => (handOffThread && !handOffTaskId ? null : retries.get(id));
+  const retryHere = handOffThread && handOffTaskId ? () => awayApi.retryTask(handOffTaskId) : retrySend;
 
   const switchNoteFor = useMemo(
     () => assignSwitchNotes(switchNotes ?? [], messages, (m) => botDisplayName(m.sender_id, knownBots)),
@@ -2136,6 +2172,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const trialCards = useMemo(() => trialCardsAfter(messages, endedTrials), [messages, endedTrials]);
   // Living avatars: only each bot's newest reply row shows its mood face; older rows keep the plain face (reading stays calm).
   const newestReplies = useMemo(() => newestReplyIds(messages), [messages]);
+  // Each failed turn adds a setup card; only the newest shows, older ones don't render.
+  const newestSetup = useMemo(() => newestSetupId(messages), [messages]);
 
   // The landed set is spent once the live row is gone and the rows have drawn: a later re-render, scroll-back or
   // remount never hops again (ModernAvatar's own effects run before this one).
@@ -2152,8 +2190,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
           key={msg.id}
           messageId={msg.id}
           interruption={interruption}
-          retry={retries.get(msg.id)}
-          onRetry={retrySend}
+          retry={retryFor(msg.id)}
+          onRetry={retryHere}
+          handOff={handOffThread}
           flash={flashId === msg.id}
         />
       );
@@ -2165,8 +2204,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
           messageId={msg.id}
           meta={isolation}
           text={msg.text}
-          retry={canRun === false ? null : retries.get(msg.id)}
-          onRetry={retrySend}
+          retry={canRun === false ? null : retryFor(msg.id)}
+          onRetry={retryHere}
           onOpenComputerSettings={onOpenComputerSettings}
           onOpenAccounts={onOpenAccounts}
           onChangeTeamFolder={onChangeTeamFolder}
@@ -2237,6 +2276,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       return <React.Fragment key={msg.id}>{renderRouteChoice(msg, routeChoice, flashId === msg.id, asked?.text)}</React.Fragment>;
     }
     const setup = msg.meta && onOpenAccounts ? parseSetupMeta(msg.meta) : null;
+    if (setup && onOpenAccounts && msg.id !== newestSetup) return null;
     if (setup && onOpenAccounts)
       return (
         <div key={msg.id} data-message-id={msg.id} className="kw-row-lazy w-full max-w-5xl">
@@ -2331,6 +2371,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
         />
       );
     const isUser = msg.sender_role === 'user';
+    // desk-host-reply-composer: the host's reply the server saved here (meta `to_guest`) is the "You → Tom" line.
+    if (deskGuest && isUser && deskSentTo(msg))
+      return <DeskSentRow key={msg.id} line={{ id: msg.id, text: msg.text, at: msg.created_at ?? '', asked_at: msg.created_at ?? '' }} guestName={deskGuest.guestName} />;
     const files = msg.meta ? parseAttachments(msg.meta) : [];
     // A bot's share_file note: the file tiles say it all.
     const filesOnly = files.length > 0 && isSharedFileMessage(msg.meta);
@@ -2343,7 +2386,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const cost = isUser ? null : replyCostWords(msg.meta);
     const asksOk = msg.id === approveId;
     // A reply that asks (the Approve row, or the thumbs as yes/no) is never marked done.
-    const done = isUser ? null : doneOf(msg, doneItems, { asks: asksOk || (msg.id === questionId && !answered.has(msg.id)) });
+    const done = isUser
+      ? null
+      : doneOf(msg, doneItems, {
+          asks: asksOk || (msg.id === questionId && !answered.has(msg.id)),
+          notesOnly: onlyNoteSteps(savedActivity?.steps, savedActivity ? null : msg.tool_calls ? parseToolCalls(msg.tool_calls) : null),
+        });
     // Any auto-routed channel, not only #general: the server attaches `routing` wherever it picked the bot.
     const routed = isUser ? null : parseRoutingMeta(msg.meta);
     // A stream's saved copy, once the live row is gone: its avatar hops (after a routed reply's 200 ms hand-off).
@@ -2351,7 +2399,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
     // Older channel replies still hold a raw [DECISIONS] block: hidden here, its lines shown as chips
     const shownDecisions = isUser ? null : messageDecisions(msg.text, msg.meta);
     const decisions = shownDecisions?.decisions ?? [];
-    const text = shownDecisions ? shownDecisions.text : msg.text;
+    // desk-host-reply-composer: the bot's raw `[[person]] …` line shows as the hand-off chip.
+    const handoff = deskGuest && !isUser ? deskHandoff(shownDecisions ? shownDecisions.text : msg.text, deskBot) : null;
+    const text = handoff ? handoff.text : shownDecisions ? shownDecisions.text : msg.text;
     // S-F7: a trial turn that came back empty says so, in muted text, instead of a blank bubble.
     const emptyTrial =
       !isUser && msg.sender_role === 'kwant' && !(text ?? '').trim() && !files.length && msg.results == null && trialOf(msg)
@@ -2544,6 +2594,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 <CircleSlash size={14} aria-hidden="true" className="mt-[3px] shrink-0" />
                 <span>{emptyTrial}</span>
               </p>
+            ) : handoff ? (
+              <>
+                {(text.trim() || msg.results != null) && <MarkdownRenderer content={text} results={msg.results} messageId={msg.id} />}
+                <DeskHandoffChip reason={handoff.reason} />
+              </>
             ) : (
               <MarkdownRenderer content={text} results={msg.results} messageId={msg.id} />
             )}
@@ -2622,7 +2677,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
               )}
               {msg.sender_role === 'kwant' && !workAhead && !msg.id.startsWith('temp-') && (
                 <>
-                  <ReplyButton botName={displayName} active={replyTo?.id === msg.id} onReply={() => startReply(msg)} />
+                  {/* desk-host-reply-composer F1: a guest thread has no bot composer, so Reply would be a dead control */}
+                  {!deskGuest && <ReplyButton botName={displayName} active={replyTo?.id === msg.id} onReply={() => startReply(msg)} />}
                   {onReact && (
                     <ReactionButtons
                       messageId={msg.id}
@@ -2654,9 +2710,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const chatItems = groupDiscussionThreads(listed, { foldOpen: askOnly });
   const itemTime = (item: (typeof chatItems)[number]) => (item.kind === 'message' ? item.message.created_at : item.turns[item.turns.length - 1]?.created_at);
   const settledPlaced = placeSettled(chatItems.map(itemTime), settledApprovals);
+  // desk-host-reply-composer: a reply on its way (its echo), in time order among the messages until the saved copy lands.
+  const deskPlaced = placeSettled(chatItems.map(itemTime), deskGuest ? desk.lines : []);
+  const renderDeskSent = (line: (typeof desk.lines)[number]) => <DeskSentRow key={line.id} line={line} guestName={deskGuest?.guestName ?? ''} />;
   const renderSettled = (approval: (typeof settledApprovals)[number]) =>
     approval.refused ? (
       <RefusedCustomerCall key={approval.id} approval={approval} />
+    ) : approval.denied ? (
+      <DeniedInApp key={approval.id} lead={approvalLead(approval)} reason={approval.denied.reason} />
     ) : approval.via === 'app' ? (
       <AllowedInApp key={approval.id} lead={approvalLead(approval)} />
     ) : (
@@ -2713,21 +2774,32 @@ export const ChatView: React.FC<ChatViewProps> = ({
     renderConnectionSuggestion, renderWatchReport, renderBotAction, renderHire, renderRouteChoice, onSendMessage,
     onOpenComputerSettings, onOpenAccounts, onChangeTeamFolder, onEditBot, onOpenConnections, onOpenToolNote,
     onRecheckEngines, onRaiseBudget, onOpenUsage, onSendToOtherBot, onChangeDecision, onReact, onOpenSkills,
-    onContinueFrom, onVmOpenByPerson, onToggleVmPane,
+    onContinueFrom, onVmOpenByPerson, onToggleVmPane, handOffTaskId,
     // ChatView's own
     listed, askOnly, trialCards, openThoughts, retries, flashId, flashKind, repeatStarts, knownBots, chatBudget,
     approveId, doneItems, questionId, answered, activeKwants, arranged, liveShareIds, detailsAsk, switchNoteFor,
     questionOf, approving, phone, replyTo, copiedId, continueError, continuing, newestId, vmOpen,
+    deskGuest, deskBot, desk.lines, newestSetup,
   ];
   const drawRows = () => (
     <>
       {settledPlaced.after.get(-1)?.map(renderSettled)}
+      {deskPlaced.after.get(-1)?.map(renderDeskSent)}
       {chatItems.map((item, n, items) => {
         // 33a: kept approval lines sit after the item that came before their card.
         const linesAfter = settledPlaced.after.get(n);
-        if (linesAfter) return <Fragment key={`settled-after:${item.kind === 'message' ? item.message.id : item.id}`}>{renderItem(item, n, items)}{linesAfter.map(renderSettled)}</Fragment>;
+        const sentAfter = deskPlaced.after.get(n);
+        if (linesAfter || sentAfter)
+          return (
+            <Fragment key={`settled-after:${item.kind === 'message' ? item.message.id : item.id}`}>
+              {renderItem(item, n, items)}
+              {linesAfter?.map(renderSettled)}
+              {sentAfter?.map(renderDeskSent)}
+            </Fragment>
+          );
         return renderItem(item, n, items);
       })}
+      {deskPlaced.end.map(renderDeskSent)}
     </>
   );
   const drawRowsRef = useRef(drawRows);
@@ -3166,7 +3238,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       </div>
 
       {/* Waiting for the person: replaces the discussion banner while the only open thing is a question */}
-      {askOnly && (
+      {askOnly && !bannerYields && (
         <WaitingBanner
           lines={[{ kind: 'answer', bot: awaitingBot?.name || streamingSpeakerName || title }]}
           rail={askRail}
@@ -3495,9 +3567,22 @@ export const ChatView: React.FC<ChatViewProps> = ({
         {/* 22i: below the working line, right above the box (design.md §2 order). */}
         {/* 29w: it steps aside (instantly, kept mounted) while it only repeats the approval card on screen. */}
         <div ref={stripSlotRef} className={stripAside ? 'hidden' : 'contents'} data-needs-you-slot={stripAside ? 'aside' : 'shown'} onFocus={(e) => (stripHadFocusRef.current = (e.target as HTMLElement).matches(':focus-visible'))} onBlur={() => (stripHadFocusRef.current = false)}>
-          {needsYouStrip}
+          {stripNode}
         </div>
 
+        {/* desk-host-reply-composer: a front desk guest's thread gets "Reply to Tom", never the bot's composer. */}
+        {deskGuest ? (
+          <DeskReplyComposer
+            guest={deskGuest}
+            bot={deskBot}
+            desk={desk}
+            phone={phone}
+            onSend={() => {
+              stickRef.current = true;
+            }}
+          />
+        ) : (
+        <>
         <form
           onSubmit={handleSubmit}
           aria-label={`Message ${title}`}
@@ -3808,6 +3893,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </span>
           )}
         </div>
+        </>
+        )}
       </div>
     </div>
 

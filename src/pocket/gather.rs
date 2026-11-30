@@ -9,11 +9,19 @@
 //!   someone leaves, the first person waiting moves in at once and on their own.
 //! - `vote`: one pick (plurality) or ranked (instant runoff), as a **secret ballot**: who voted
 //!   is kept apart from the ballots, and no view, event row or log line pairs a person with a
-//!   ballot. The host sees who voted (to nudge) and the totals, never anyone's order.
+//!   ballot. The host sees who voted (to nudge) and, once voting closes, the totals; never
+//!   anyone's order. Nobody sees a count while voting is open (two reads around one vote would
+//!   give that vote away), and at the close the ballots lose their link to a person for good.
+//!   While open, a ballot sits under `sha256(token)`, where the token is made and kept by the
+//!   voter's own phone and never stored here: nothing beside the ballots leads to a person
+//!   (secret-ballot-open-phase). A vote opened by an older version keeps its salted keys until
+//!   it closes.
 //!
 //! Host-only: paid ticks, each person's food needs and plus-ones. Guests get names and
 //! Yes / Maybe / No only when `show_names` is on, their own record, and their own paid tick once
-//! it's ticked. The Chaser drafts nudges from templates the bot wrote when the pocket was made
+//! it's ticked. The host can turn names on or off later (RSVP and sign-up): turned on, anyone who
+//! answered while they were hidden stays counted but unnamed until they answer again or tap
+//! "Show my name". The Chaser drafts nudges from templates the bot wrote when the pocket was made
 //! (no model runs afterwards); nothing here ever sends anything: the host copies a draft and
 //! sends it from their own chat, at most once per person every 48 hours.
 //!
@@ -23,7 +31,7 @@
 
 use super::kits::{spec_date, Kit, KitCtx, KitError, KitRules, Player, Retention, Viewer, DEFAULT_MAX_PLAYERS};
 use super::words;
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc, Weekday};
 use ring::rand::SecureRandom;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -60,6 +68,11 @@ pub const NUDGES: &[&str] = &["maybe", "not_paid", "moved_up", "not_answered"];
 /// Where the card puts the join link it already shows (the kit doesn't know the address).
 pub const LINK: &str = "{link}";
 
+/// secret-ballot-open-phase: a vote from a page that doesn't send a ballot token (an old cached copy).
+pub const UPDATE_THE_PAGE: &str = "Reload this page to vote.";
+/// secret-ballot-open-phase: someone who voted asks to change it from a phone without that ballot's token.
+pub const VOTED_ON_ANOTHER_PHONE: &str = "You already voted on another phone. Your vote is secret, so only that phone can change it.";
+
 const DATE_FIELDS: &[&str] = &["event_at", "closes_at"];
 const RETENTION_DAYS: i64 = 7;
 const SPEC_KEYS: &[&str] = &[
@@ -69,106 +82,7 @@ const SPEC_KEYS: &[&str] = &[
 
 // ---- Counting (pure) ----
 
-/// How a count ended.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum Outcome {
-    Winner { option: usize },
-    /// A final tie between these options: the host picks, or everyone votes again for 24 h.
-    Tie { options: Vec<usize> },
-    NoVotes,
-}
-
-/// One round of the count, for "How it was counted".
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Round {
-    /// `(option, votes)` for every option still in, most votes first (then option order).
-    pub counts: Vec<(usize, u32)>,
-    /// Ballots with no option left in this round.
-    pub exhausted: u32,
-    /// Options dropped after this round.
-    pub dropped: Vec<usize>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Tally {
-    pub outcome: Outcome,
-    pub rounds: Vec<Round>,
-}
-
-fn round_counts(ballots: &[Vec<usize>], inn: &BTreeSet<usize>) -> (BTreeMap<usize, u32>, u32) {
-    let mut counts: BTreeMap<usize, u32> = inn.iter().map(|o| (*o, 0)).collect();
-    let mut exhausted = 0;
-    for b in ballots {
-        match b.iter().find(|o| inn.contains(o)) {
-            Some(o) => *counts.entry(*o).or_default() += 1,
-            None => exhausted += 1,
-        }
-    }
-    (counts, exhausted)
-}
-
-fn sorted(counts: &BTreeMap<usize, u32>) -> Vec<(usize, u32)> {
-    let mut v: Vec<(usize, u32)> = counts.iter().map(|(o, c)| (*o, *c)).collect();
-    v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-    v
-}
-
-/// Instant runoff (design "For Juno" #3). Count 1st choices; if no option has more than half
-/// of the ballots still active, drop the lowest and move those ballots to their next ranked
-/// option still in; repeat. Ballots with no ranked option left are exhausted. Ties for last
-/// place: drop the one with fewer 1st choices (round 1); if still tied, drop them all, unless
-/// that would drop every option still in: that's a final tie between them.
-///
-/// Dropping them all can leave one option; it then holds every active ballot and wins the next
-/// round. (The design's "if that leaves ≥ 2 options" covers the two-way final; with one leader
-/// above two tied trailers, the leader wins rather than a tie between the trailers.)
-///
-/// `options` are the options in play; a ranking's other entries are skipped.
-pub fn count_ranked(ballots: &[Vec<usize>], options: &[usize]) -> Tally {
-    let mut inn: BTreeSet<usize> = options.iter().copied().collect();
-    let ballots: Vec<Vec<usize>> = ballots.iter().map(|b| b.iter().copied().filter(|o| inn.contains(o)).collect::<Vec<_>>()).filter(|b| !b.is_empty()).collect();
-    let mut rounds = Vec::new();
-    if ballots.is_empty() || inn.is_empty() {
-        return Tally { outcome: Outcome::NoVotes, rounds };
-    }
-    let (first, _) = round_counts(&ballots, &inn);
-    loop {
-        let (counts, exhausted) = round_counts(&ballots, &inn);
-        let active: u32 = counts.values().sum();
-        if let Some((o, _)) = counts.iter().find(|(_, c)| 2 * **c > active) {
-            rounds.push(Round { counts: sorted(&counts), exhausted, dropped: vec![] });
-            return Tally { outcome: Outcome::Winner { option: *o }, rounds };
-        }
-        let low = counts.values().copied().min().unwrap_or(0);
-        let tied: Vec<usize> = counts.iter().filter(|(_, c)| **c == low).map(|(o, _)| *o).collect();
-        let fewest_first = tied.iter().map(|o| first.get(o).copied().unwrap_or(0)).min().unwrap_or(0);
-        let drop: Vec<usize> = tied.into_iter().filter(|o| first.get(o).copied().unwrap_or(0) == fewest_first).collect();
-        if drop.len() >= inn.len() {
-            rounds.push(Round { counts: sorted(&counts), exhausted, dropped: vec![] });
-            return Tally { outcome: Outcome::Tie { options: inn.into_iter().collect() }, rounds };
-        }
-        for o in &drop {
-            inn.remove(o);
-        }
-        rounds.push(Round { counts: sorted(&counts), exhausted, dropped: drop });
-    }
-}
-
-/// One pick: most votes wins; equal leaders are a final tie (the same rule: their 1st choices
-/// are their votes, so nothing breaks it).
-pub fn count_one_pick(ballots: &[Vec<usize>], options: &[usize]) -> Tally {
-    let inn: BTreeSet<usize> = options.iter().copied().collect();
-    let picks: Vec<Vec<usize>> = ballots.iter().filter_map(|b| b.iter().copied().find(|o| inn.contains(o))).map(|o| vec![o]).collect();
-    if picks.is_empty() || inn.is_empty() {
-        return Tally { outcome: Outcome::NoVotes, rounds: vec![] };
-    }
-    let (counts, exhausted) = round_counts(&picks, &inn);
-    let top = counts.values().copied().max().unwrap_or(0);
-    let leaders: Vec<usize> = counts.iter().filter(|(_, c)| **c == top).map(|(o, _)| *o).collect();
-    let outcome = if leaders.len() == 1 { Outcome::Winner { option: leaders[0] } } else { Outcome::Tie { options: leaders } };
-    Tally { outcome, rounds: vec![Round { counts: sorted(&counts), exhausted, dropped: vec![] }] }
-}
+pub use super::toolkit::{count_one_pick, count_ranked, Outcome, Round, Tally};
 
 // ---- Kit state ----
 
@@ -194,10 +108,18 @@ struct St {
     /// in now" and the card drafts a note.
     moved: BTreeMap<String, Moved>,
     // Vote. Who voted and the ballots are kept apart: `voted` has people and times, `ballots`
-    // has orders under a key that is not a player id (salted hash), in key order, not time order.
+    // has orders under a key that is not a player id, in key order, not time order.
+    // secret-ballot-open-phase: the key is `sha256(token)[..12]` (hex), the token made and kept
+    // by the voter's phone, so nothing stored here leads from a person to their ballot; the
+    // phone shows and changes its own. A vote an older version opened still has a salt
+    // (`sha256(salt:player_id)` keys) until it closes. At the close every ballot gets a random
+    // key and any salt is cleared.
     ballot_salt: String,
     voted: BTreeMap<String, DateTime<Utc>>,
     ballots: BTreeMap<String, Vec<usize>>,
+    /// How many times the host chose "vote again": a phone keeps its copy of its ballot per
+    /// round, so it doesn't show an order from an earlier round.
+    revotes: u32,
     /// Options still in after a tie's "vote again" (empty: all).
     only: Vec<usize>,
     tally: Option<Tally>,
@@ -208,6 +130,19 @@ struct St {
     /// pa10c: the host's "Delete answers now" (or "Delete ballots now"): when, and the counts
     /// kept in place of everyone's answers. The vote's `tally` stays as it is (option counts).
     deleted: Option<Kept>,
+    // rsvp-names-switch (RSVP and sign-up only). Each is left out of the stored state while
+    // unset, so a pocket that never used the switch stores exactly what older builds stored.
+    /// The host's "Show names" switch, over the spec's `show_names` (None: the spec decides).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    names: Option<bool>,
+    /// When the host last turned names on (cleared when they turn them off).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    names_on_at: Option<DateTime<Utc>>,
+    /// Player ids who had answered (or held or queued for a slot) while names were hidden, taken
+    /// when the host turned names on. They stay counted but unnamed until they answer again or
+    /// tap "Show my name" (Ada's privacy rule); everyone else is named as usual.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    unnamed: BTreeSet<String>,
 }
 
 /// What stays after "Delete answers now": counts and the summary line, never a name, a note,
@@ -290,6 +225,17 @@ fn random_hex(n: usize) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
+/// secret-ballot-open-phase: a phone's ballot token is 32 lowercase hex characters (16 random bytes).
+fn ballot_token(v: &Value) -> Option<&str> {
+    v.as_str().filter(|t| t.len() == 32 && t.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')))
+}
+
+/// Where a token's ballot is stored: `sha256(token)`, 12 bytes in hex (the length of every
+/// other ballot key).
+fn token_key(token: &str) -> String {
+    ring::digest::digest(&ring::digest::SHA256, token.as_bytes()).as_ref()[..12].iter().map(|x| format!("{x:02x}")).collect()
+}
+
 fn not_now(m: impl Into<String>) -> KitError {
     KitError::NotNow(m.into())
 }
@@ -308,6 +254,11 @@ fn face(spec: &Value) -> &str {
 
 fn flag(spec: &Value, field: &str) -> bool {
     spec.get(field).and_then(Value::as_bool).unwrap_or(true)
+}
+
+/// Whether guests see names now: the host's switch, else the spec's `show_names`.
+fn names_on(spec: &Value, s: &St) -> bool {
+    s.names.unwrap_or_else(|| flag(spec, "show_names"))
 }
 
 /// The fields the host chose beyond the face's own (plus_ones, food_needs, slot_note).
@@ -341,6 +292,14 @@ fn members(spec: &Value) -> Vec<String> {
         .and_then(Value::as_array)
         .map(|a| a.iter().filter_map(Value::as_str).filter_map(|n| words::clean_name(n).ok()).filter(|(_, k)| seen.insert(k.clone())).map(|(shown, _)| shown).collect())
         .unwrap_or_default()
+}
+
+/// vote-ties-and-members (m10): a vote with a members list takes ballots only from the people on
+/// it (the same name match as "never answered"); without one, anyone with the link votes.
+fn may_vote(spec: &Value, name: &str) -> bool {
+    let listed = members(spec);
+    let k = key(name);
+    listed.is_empty() || listed.iter().any(|m| key(m) == k)
 }
 
 fn template<'a>(spec: &'a Value, kind: &str) -> Option<&'a str> {
@@ -392,6 +351,7 @@ impl St {
         self.ballots.clear();
         self.ballot_salt.clear();
         self.copied.clear();
+        self.unnamed.clear();
     }
 
     /// People who joined (kept after a delete: the players are gone then).
@@ -422,6 +382,11 @@ impl St {
         self.phase == OPEN && self.closes(spec).is_none_or(|c| now < c)
     }
 
+    /// A vote an older version opened: ballots under `sha256(salt:player_id)` until it closes.
+    fn salted(&self) -> bool {
+        !self.ballot_salt.is_empty()
+    }
+
     fn ballot_key(&self, player_id: &str) -> String {
         let d = ring::digest::digest(&ring::digest::SHA256, format!("{}:{player_id}", self.ballot_salt).as_bytes());
         d.as_ref()[..12].iter().map(|x| format!("{x:02x}")).collect()
@@ -446,13 +411,38 @@ impl St {
         }
     }
 
-    /// 1st-choice totals per option in play (live bars).
-    fn first_choices(&self, spec: &Value) -> Vec<Value> {
-        let opts = self.in_play(spec);
-        let inn: BTreeSet<usize> = opts.iter().copied().collect();
-        let ballots: Vec<Vec<usize>> = self.ballots.values().cloned().collect();
-        let (counts, _) = round_counts(&ballots, &inn);
-        opts.iter().map(|o| json!({ "option": o, "votes": counts.get(o).copied().unwrap_or(0) })).collect()
+    /// secret-ballot-unlinkable: the ballots lose any link to a person. Each gets a new random
+    /// key (the map stays in key order, so neither the salted keys nor the voting order survive)
+    /// and the salt is cleared, so `sha256(salt:player_id)` can't be recomputed from what is
+    /// stored. The count is unchanged: it reads only the orders. False when there is no salt
+    /// (already unlinked, or deleted).
+    fn unlink_ballots(&mut self) -> bool {
+        if self.ballot_salt.is_empty() {
+            return false;
+        }
+        self.rekey();
+        self.ballot_salt.clear();
+        true
+    }
+
+    /// Every ballot gets a new random key; the orders stay.
+    fn rekey(&mut self) {
+        let orders: Vec<Vec<usize>> = std::mem::take(&mut self.ballots).into_values().collect();
+        for (i, order) in orders.into_iter().enumerate() {
+            // 12 random bytes don't collide; if the system's randomness failed (all zeros),
+            // a numbered key keeps every ballot without a link to anyone
+            let mut k = random_hex(12);
+            if self.ballots.contains_key(&k) {
+                k = format!("{k}{i:04}");
+            }
+            self.ballots.insert(k, order);
+        }
+    }
+
+    /// A vote closed before secret-ballot-unlinkable still has its salt beside the ballots:
+    /// unlink it now (also any other face's unused salt). True when the state changed.
+    fn scrub(&mut self) -> bool {
+        self.phase != OPEN && self.unlink_ballots()
     }
 
     fn slot_of(&self, id: &str) -> Option<usize> {
@@ -497,6 +487,17 @@ impl St {
             self.done = !tie;
             ctx.event(None, if tie { "tie" } else { "closed" }, json!({ "ballots_counted": self.ballots.len() }));
             self.tally = Some(tally);
+            // A tie too: "vote again" starts over with no ballots, and "pick" reads the tally.
+            // secret-ballot-open-phase: token keys get random ones as well, so a phone's token
+            // no longer finds its ballot. Whenever there were ballots the old row versions go
+            // (`forgot`): each saved version while open had `voted` and `ballots` change
+            // together, so the database history pairs a person with a key until then.
+            let cast = !self.ballots.is_empty() || !self.voted.is_empty();
+            if !self.salted() {
+                self.rekey();
+            }
+            let unlinked = self.unlink_ballots();
+            ctx.forgot |= unlinked || cast;
         } else {
             self.phase = CLOSED.into();
             ctx.event(None, "closed", json!({ "answers": self.answered_count(ctx) }));
@@ -527,6 +528,41 @@ impl St {
             SIGNUP => self.slot_of(id).is_some() || self.waiting_of(id).is_some(),
             _ => self.voted.contains_key(id),
         }
+    }
+
+    /// Everyone with an answer (RSVP) or a held or queued slot (sign-up) now.
+    fn answered_ids(&self, spec: &Value) -> BTreeSet<String> {
+        match face(spec) {
+            RSVP => self.answers.keys().cloned().collect(),
+            SIGNUP => self.slots.iter().flat_map(|x| x.taken.iter().map(|t| t.id.clone()).chain(x.waiting.iter().cloned())).collect(),
+            _ => BTreeSet::new(),
+        }
+    }
+
+    /// Guests may see this player's name: names are on and they aren't waiting to opt in.
+    fn named(&self, spec: &Value, id: &str) -> bool {
+        names_on(spec, self) && !self.unnamed.contains(id)
+    }
+
+    /// An answer or slot change from this guest (Lin's review S1). Once the host has turned names
+    /// on, it names them only when the page they answered from showed names on (`"names": true` in
+    /// the body). A page painted while names were hidden, or an older guest page that doesn't send
+    /// the key, keeps them unnamed with the notice, so nobody is listed under a page that promised
+    /// they wouldn't be. Before any switch nothing changes.
+    fn answered_from(&mut self, id: &str, body: &Value) {
+        if self.names_on_at.is_some() && body.get("names").and_then(Value::as_bool) != Some(true) {
+            self.unnamed.insert(id.to_string());
+        } else {
+            self.unnamed.remove(id);
+        }
+    }
+
+    /// Answered while names were hidden and not shown yet (the host's `names_hidden`).
+    fn names_hidden(&self, spec: &Value) -> usize {
+        if !names_on(spec, self) {
+            return 0;
+        }
+        self.unnamed.iter().filter(|id| self.has_answered(spec, id)).count()
     }
 
     /// Listed members who haven't answered (or voted) yet, as the host typed them.
@@ -700,7 +736,7 @@ impl Gather {
             "closes_at": s.closes(spec),
             "event_at": spec.get("event_at").and_then(spec_date),
             "fields": fields,
-            "show_names": flag(spec, "show_names"),
+            "show_names": names_on(spec, s),
             "joined": s.joined(ctx),
             "members": members(spec).len(),
         });
@@ -728,6 +764,7 @@ impl Gather {
                     "kind": ballot_kind(spec),
                     "options": options(spec).iter().enumerate().map(|(i, n)| json!({ "option": i, "name": n })).collect::<Vec<_>>(),
                     "in_play": s.in_play(spec),
+                    "revotes": s.revotes,
                 });
                 v["voted"] = json!(s.ballots_counted());
             }
@@ -747,7 +784,7 @@ impl Gather {
     fn guest_view(ctx: &KitCtx, s: &St, me: &str) -> Value {
         let spec = ctx.spec;
         let mut v = Self::facts(ctx, s);
-        let names = flag(spec, "show_names");
+        let names = names_on(spec, s);
         match face(spec) {
             RSVP => {
                 let c = Self::rsvp_counts(s);
@@ -757,6 +794,7 @@ impl Gather {
                     json!(ctx
                         .players
                         .iter()
+                        .filter(|p| s.named(spec, &p.id))
                         .filter_map(|p| s.answers.get(&p.id).map(|a| {
                             let mut row = Self::person(p);
                             row["answer"] = json!(a.answer);
@@ -787,6 +825,7 @@ impl Gather {
                         let people: Vec<Value> = slot
                             .taken
                             .iter()
+                            .filter(|t| s.named(spec, &t.id))
                             .filter_map(|t| {
                                 let p = ctx.player(&t.id)?;
                                 let mut row = Self::person(p);
@@ -794,7 +833,7 @@ impl Gather {
                                 Some(row)
                             })
                             .collect();
-                        let waiting: Vec<Value> = slot.waiting.iter().filter_map(|w| ctx.player(w).map(Self::person)).collect();
+                        let waiting: Vec<Value> = slot.waiting.iter().filter(|w| s.named(spec, w)).filter_map(|w| ctx.player(w).map(Self::person)).collect();
                         let (filled, queued) = s.slot_counts(i);
                         json!({
                             "slot": i, "name": name, "cap": cap, "filled": filled, "full": filled >= *cap,
@@ -813,12 +852,22 @@ impl Gather {
                 });
             }
             _ => {
-                let mine = s.voted.contains_key(me).then(|| s.ballots.get(&s.ballot_key(me)).cloned()).flatten();
-                v["me"] = json!({ "voted": s.voted.contains_key(me), "ballot": mine });
-                let live = flag(spec, "show_live_count") && s.voted.contains_key(me) && s.phase == OPEN;
-                v["live"] = if live { json!(s.first_choices(spec)) } else { Value::Null };
+                // An older version's open vote: their own order (to change it). A token vote's
+                // order is only on the phone that cast it; after the close there's no link left
+                let mine = (s.phase == OPEN && s.salted() && s.voted.contains_key(me)).then(|| s.ballots.get(&s.ballot_key(me)).cloned()).flatten();
+                // m10: the page can say it before they rank; the vote action refuses it either way
+                let can_vote = may_vote(spec, ctx.player(me).map_or("", |p| p.name.as_str()));
+                v["me"] = json!({ "voted": s.voted.contains_key(me), "ballot": mine, "can_vote": can_vote });
+                // secret-ballot-unlinkable: no count while open, whatever `show_live_count` says
+                // (the 2nd voter would learn the 1st's pick); the totals are `result` at the close
+                v["live"] = Value::Null;
                 v["result"] = tally_json(spec, s);
             }
+        }
+        if face(spec) != VOTE {
+            // Answered while names were hidden: the host has since turned them on, and this
+            // guest's name stays off everyone's list until they answer again or show it.
+            v["names_notice"] = json!(names && s.unnamed.contains(me) && s.has_answered(spec, me));
         }
         v
     }
@@ -911,7 +960,8 @@ impl Gather {
                         row
                     }))
                     .collect::<Vec<_>>());
-                v["live"] = if s.phase == OPEN { json!(s.first_choices(spec)) } else { Value::Null };
+                // No count while open: two reads around one vote would pair the voter with it
+                v["live"] = Value::Null;
                 v["result"] = tally_json(spec, s);
             }
         }
@@ -922,6 +972,10 @@ impl Gather {
         v["needs_you"] = json!(s.phase == TIE);
         v["summary"] = json!(Self::summary_line(ctx, s));
         v["answers_deleted_at"] = json!(s.deleted.as_ref().and_then(|k| k.at));
+        if face(spec) != VOTE {
+            v["names_on_at"] = json!(s.names_on_at);
+            v["names_hidden"] = json!(s.names_hidden(spec));
+        }
         v
     }
 
@@ -963,7 +1017,12 @@ impl Gather {
                         let last = s.tally.as_ref().and_then(|x| x.rounds.last());
                         match last.map(|r| r.counts.as_slice()) {
                             Some([(_, a), (_, b), ..]) if rounds > 1 => format!("{w} wins, {a} to {b} in the last round"),
-                            Some([(_, a), ..]) => format!("{w} wins with {a} of {}", s.ballots.len()),
+                            // After "Delete ballots now" (or the sweep) the ballots are gone but the
+                            // count stays: the round's own total, never "of 0"
+                            Some(c @ [(_, a), ..]) => {
+                                let of = if s.ballots.is_empty() { c.iter().map(|(_, n)| *n as usize).sum() } else { s.ballots.len() };
+                                format!("{w} wins with {a} of {of}")
+                            }
                             _ => format!("{w} wins"),
                         }
                     }
@@ -987,6 +1046,91 @@ fn check_bool(spec: &Value, f: &str) -> Result<(), String> {
         None | Some(Value::Null) | Some(Value::Bool(_)) => Ok(()),
         Some(_) => Err(format!("{f} must be true or false.")),
     }
+}
+
+/// The one weekday a `when` line names (Fri, Friday, fri.), or `None` when it names none or more
+/// than one ("Fri night to Sat"). Whole words only: "Saturnalia" names none.
+pub(crate) fn weekday_in(line: &str) -> Option<Weekday> {
+    const DAYS: [(Weekday, &str, &[&str]); 7] = [
+        (Weekday::Mon, "monday", &["mon"]),
+        (Weekday::Tue, "tuesday", &["tue", "tues"]),
+        (Weekday::Wed, "wednesday", &["wed"]),
+        (Weekday::Thu, "thursday", &["thu", "thur", "thurs"]),
+        (Weekday::Fri, "friday", &["fri"]),
+        (Weekday::Sat, "saturday", &["sat"]),
+        (Weekday::Sun, "sunday", &["sun"]),
+    ];
+    let mut found: Option<Weekday> = None;
+    for w in line.split(|c: char| !c.is_alphabetic()).filter(|w| !w.is_empty()) {
+        let w = w.to_lowercase();
+        if let Some((d, _, _)) = DAYS.iter().find(|(_, full, short)| w == *full || short.contains(&w.as_str())) {
+            match found {
+                Some(f) if f != *d => return None,
+                _ => found = Some(*d),
+            }
+        }
+    }
+    found
+}
+
+/// `event_at`'s own calendar day (in its own offset; a YYYY-MM-DD is that date), or `None` when
+/// it isn't a date.
+fn event_day(v: &Value) -> Option<NaiveDate> {
+    let s = v.as_str()?.trim();
+    DateTime::parse_from_rfc3339(s).map(|t| t.date_naive()).ok().or_else(|| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
+}
+
+pub(crate) fn day_name(d: Weekday) -> &'static str {
+    match d {
+        Weekday::Mon => "Monday",
+        Weekday::Tue => "Tuesday",
+        Weekday::Wed => "Wednesday",
+        Weekday::Thu => "Thursday",
+        Weekday::Fri => "Friday",
+        Weekday::Sat => "Saturday",
+        Weekday::Sun => "Sunday",
+    }
+}
+
+/// A `when` line naming one weekday that isn't `event_at`'s own day ("Fri, Dec 12" for a Saturday).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct WrongWeekday {
+    /// The weekday the line names.
+    pub said: Weekday,
+    /// `event_at`'s day.
+    pub day: NaiveDate,
+    /// The nearest day with the weekday the line names (within 3 days either way), so both dates
+    /// can be offered without anyone counting days.
+    pub other: NaiveDate,
+}
+
+impl WrongWeekday {
+    /// The kit's refusal: "when says Friday, but event_at is Saturday, Dec 12, 2026. Do you mean
+    /// Saturday, Dec 12, or Friday, Dec 11?"
+    pub(crate) fn sentence(&self) -> String {
+        let actual = day_name(self.day.weekday());
+        format!(
+            "when says {said}, but event_at is {actual}, {date}. Do you mean {actual}, {short}, or {other}?",
+            said = day_name(self.said),
+            date = self.day.format("%b %-d, %Y"),
+            short = self.day.format("%b %-d"),
+            other = self.other.format("%A, %b %-d"),
+        )
+    }
+}
+
+/// The one rule for `when` against `event_at` (the kit's validate and the gather_create tool both
+/// use it): `Some` when the line names exactly one weekday and it isn't event_at's day. No
+/// weekday, two weekdays, or no event_at: not checked.
+pub(crate) fn wrong_weekday(spec: &Value) -> Option<WrongWeekday> {
+    let said = weekday_in(spec.get("when")?.as_str()?)?;
+    let day = event_day(spec.get("event_at")?)?;
+    if said == day.weekday() {
+        return None;
+    }
+    let d = (said.num_days_from_monday() as i64 - day.weekday().num_days_from_monday() as i64).rem_euclid(7);
+    let other = day + Duration::days(if d > 3 { d - 7 } else { d });
+    Some(WrongWeekday { said, day, other })
 }
 
 fn validate(spec: &Value, now: DateTime<Utc>) -> Result<(), String> {
@@ -1026,6 +1170,9 @@ fn validate(spec: &Value, now: DateTime<Utc>) -> Result<(), String> {
     if let Some(e) = date("event_at")? {
         if e < closes {
             return Err("event_at is before closes_at. Answers close on or before the event.".into());
+        }
+        if let Some(w) = wrong_weekday(spec) {
+            return Err(w.sentence());
         }
     }
     for b in ["show_names", "show_live_count", "waiting_list"] {
@@ -1141,8 +1288,8 @@ impl Kit for Gather {
             retention: Retention::AfterDate { fields: DATE_FIELDS, days: RETENTION_DAYS },
             needs_pin: true,
             max_players: DEFAULT_MAX_PLAYERS,
-            guest_actions: &["answer", "take", "leave", "let_go", "seen", "vote"],
-            host_actions: &["set_paid", "copied", "pick", "revote_24h", "close_now", "delete_answers"],
+            guest_actions: &["answer", "take", "leave", "let_go", "seen", "vote", "show_my_name"],
+            host_actions: &["set_paid", "copied", "pick", "revote_24h", "close_now", "delete_answers", "set_show_names"],
         }
     }
 
@@ -1155,7 +1302,7 @@ impl Kit for Gather {
             v: 1,
             phase: OPEN.into(),
             slots: vec![Slot::default(); slot_specs(spec).len()],
-            ballot_salt: random_hex(16),
+            // secret-ballot-open-phase: no salt; a ballot's key comes from its phone's token
             ..St::default()
         };
         serde_json::to_value(&s).unwrap_or(Value::Null)
@@ -1173,6 +1320,7 @@ impl Kit for Gather {
         let mut s = load(state);
         s.answers.remove(player_id);
         s.paid.remove(player_id);
+        s.unnamed.remove(player_id);
         let caps = slot_specs(ctx.spec);
         if s.phase == OPEN {
             s.leave(ctx, player_id, &caps);
@@ -1184,7 +1332,9 @@ impl Kit for Gather {
             }
             s.moved.remove(player_id);
         }
-        if s.voted.remove(player_id).is_some() && s.phase == OPEN {
+        // A token ballot stays in the box: without that phone's token nothing here says which
+        // ballot was theirs. An older version's open vote still finds and drops it.
+        if s.voted.remove(player_id).is_some() && s.phase == OPEN && s.salted() {
             let k = s.ballot_key(player_id);
             s.ballots.remove(&k);
         }
@@ -1198,7 +1348,8 @@ impl Kit for Gather {
         let f = face(spec);
         let wrong_face = |want: &str| bad(format!("This pocket is a {f}; {name} is for a {want}."));
         if let Viewer::Guest(_) = actor {
-            if name != "seen" && !s.taking_answers(spec, now) {
+            // Neither changes an answer, so both still work once answers close
+            if !["seen", "show_my_name"].contains(&name) && !s.taking_answers(spec, now) {
                 return Err(not_now(match s.phase.as_str() {
                     TIE => "Voting has closed: it's a tie, and the host picks.",
                     _ => "Answers are closed.",
@@ -1253,6 +1404,7 @@ impl Kit for Gather {
                 if !coming {
                     s.paid.remove(me);
                 }
+                s.answered_from(me, body);
             }
             (Viewer::Guest(me), "take") => {
                 if f != SIGNUP {
@@ -1290,6 +1442,7 @@ impl Kit for Gather {
                         s.slots[i].taken.push(Taken { id: me.clone(), note, at: Some(now) });
                     }
                 }
+                s.answered_from(me, body);
             }
             (Viewer::Guest(me), "leave" | "let_go") => {
                 if f != SIGNUP {
@@ -1299,15 +1452,31 @@ impl Kit for Gather {
                 if !s.leave(ctx, me, &caps) {
                     return Err(not_now("You're not in a slot or on a waiting list."));
                 }
+                // Nothing of theirs is listed now; a later take is an answer after the switch
+                s.unnamed.remove(me);
             }
             (Viewer::Guest(me), "seen") => {
                 if let Some(m) = s.moved.get_mut(me) {
                     m.seen = true;
                 }
             }
+            (Viewer::Guest(me), "show_my_name") => {
+                if f == VOTE {
+                    return Err(bad("A vote never shows who picked what."));
+                }
+                if !names_on(spec, &s) {
+                    return Err(not_now("Names are hidden now, so only the host sees who answered."));
+                }
+                s.unnamed.remove(me);
+            }
             (Viewer::Guest(me), "vote") => {
                 if f != VOTE {
                     return Err(wrong_face(VOTE));
+                }
+                // m10: refused before anything is read or stored, so no ballot and no `voted` row
+                if !may_vote(spec, ctx.player(me).map_or("", |p| p.name.as_str())) {
+                    let host = spec_str(spec, "host_name").unwrap_or("the host");
+                    return Err(bad(format!("Only the people {host} listed can vote. Ask {host} to add you.")));
                 }
                 let in_play = s.in_play(spec);
                 let ranking: Vec<usize> = body
@@ -1326,7 +1495,21 @@ impl Kit for Gather {
                 if ballot_kind(spec) == ONE_PICK && ranking.len() != 1 {
                     return Err(bad("This vote takes one pick."));
                 }
-                let k = s.ballot_key(me);
+                let k = if s.salted() {
+                    // An older version's open vote: its salted keys until it closes
+                    s.ballot_key(me)
+                } else {
+                    // secret-ballot-open-phase: the key is the phone's token's hash; the token
+                    // itself is never stored, logged or sent back
+                    let k = body.get("token").and_then(ballot_token).map(token_key).ok_or_else(|| bad(UPDATE_THE_PAGE))?;
+                    match (s.voted.contains_key(me), s.ballots.contains_key(&k)) {
+                        // A 2nd phone (or a cleared one) would add a 2nd ballot
+                        (true, false) => return Err(bad(VOTED_ON_ANOTHER_PHONE)),
+                        // Someone else's ballot: never replaced
+                        (false, true) => return Err(bad(UPDATE_THE_PAGE)),
+                        _ => k,
+                    }
+                };
                 s.ballots.insert(k, ranking);
                 s.voted.insert(me.clone(), now);
                 // No event: an event row next to a ballot change would pair the two
@@ -1348,6 +1531,21 @@ impl Kit for Gather {
                 } else {
                     s.paid.remove(id);
                 }
+            }
+            (Viewer::Host, "set_show_names") => {
+                if f == VOTE {
+                    return Err(bad("A vote never shows who picked what."));
+                }
+                let on = body.get("on").and_then(Value::as_bool).ok_or_else(|| bad("on is true or false"))?;
+                if on && !names_on(spec, &s) {
+                    // Whoever answered while names were hidden stays unnamed until they've seen this
+                    s.unnamed = s.answered_ids(spec);
+                    s.names_on_at = Some(now);
+                } else if !on {
+                    s.unnamed.clear();
+                    s.names_on_at = None;
+                }
+                s.names = Some(on);
             }
             (Viewer::Host, "copied") => {
                 let to = body.get("to").and_then(Value::as_str).ok_or_else(|| bad("to is the name on the draft"))?;
@@ -1391,7 +1589,9 @@ impl Kit for Gather {
                 s.only = tied;
                 s.ballots.clear();
                 s.voted.clear();
-                s.ballot_salt = random_hex(16);
+                // A new round under phone tokens, also for a vote an older version opened
+                s.ballot_salt.clear();
+                s.revotes += 1;
                 s.tally = None;
                 s.phase = OPEN.into();
                 s.closed_at = None;
@@ -1444,6 +1644,15 @@ impl Kit for Gather {
         true
     }
 
+    fn scrub(&self, state: &mut Value) -> bool {
+        let mut s = load(state);
+        let changed = s.scrub();
+        if changed {
+            store(state, &s);
+        }
+        changed
+    }
+
     fn stable_address_only(&self) -> bool {
         true
     }
@@ -1460,6 +1669,26 @@ impl Kit for Gather {
 
     fn kept_players(&self, state: &Value) -> Option<usize> {
         load(state).deleted.map(|k| k.joined)
+    }
+
+    /// party-card-and-results (m1): an RSVP or sign-up counts people, not players.
+    fn taking_part(&self) -> (&'static str, &'static str) {
+        ("person", "people")
+    }
+
+    /// party-card-and-results (m1): a closed vote's ended line names the winner, the card's own
+    /// summary ("Winter wonderland wins with 6 of 8."); an RSVP or sign-up keeps the count.
+    fn ended_line(&self, ctx: &KitCtx, state: &Value) -> Option<String> {
+        let s = load(state);
+        if face(ctx.spec) != VOTE || s.phase != CLOSED {
+            return None;
+        }
+        let line = Self::summary_line(ctx, &s);
+        let line = line.trim();
+        if line.is_empty() {
+            return None;
+        }
+        Some(if line.ends_with(['.', '!', '?']) { line.to_string() } else { format!("{line}.") })
     }
 
     fn view(&self, ctx: &KitCtx, state: &Value, viewer: &Viewer) -> Value {
@@ -1548,6 +1777,51 @@ mod tests {
         assert_eq!(t.rounds[0].dropped, vec![3]);
         assert_eq!(t.rounds[1].dropped, vec![2]);
         assert!(t.rounds[2].dropped.is_empty());
+    }
+
+    /// secret-ballot-unlinkable: the re-key keeps every order, leaves no salted key and no
+    /// salt, and does nothing to an open vote or a second time.
+    #[test]
+    fn unlinking_keeps_the_orders_and_drops_every_salted_key() {
+        let mut s = St { phase: OPEN.into(), ballot_salt: random_hex(16), ..St::default() };
+        let ids = ["pl_a", "pl_b", "pl_c", "pl_d"];
+        for (i, id) in ids.iter().enumerate() {
+            let k = s.ballot_key(id);
+            s.ballots.insert(k, vec![i % 2, 2]);
+        }
+        let before = s.clone();
+        assert!(!s.scrub(), "open: a voter still finds their own ballot");
+        assert_eq!(s, before);
+        s.phase = CLOSED.into();
+        assert!(s.scrub());
+        assert!(s.ballot_salt.is_empty());
+        let mut a: Vec<_> = s.ballots.values().cloned().collect();
+        let mut b: Vec<_> = before.ballots.values().cloned().collect();
+        a.sort();
+        b.sort();
+        assert_eq!(a, b);
+        for id in ids {
+            assert!(!s.ballots.contains_key(&before.ballot_key(id)));
+            assert!(!s.ballots.contains_key(&s.ballot_key(id)));
+        }
+        assert!(s.ballots.keys().all(|k| k.len() == 24 && k.bytes().all(|c| c.is_ascii_hexdigit())));
+        assert!(!s.scrub(), "once");
+    }
+
+    /// secret-ballot-open-phase: only a phone's 32 lowercase hex characters count as a token,
+    /// and its key is `sha256(token)` in 24 hex characters, never the token itself.
+    #[test]
+    fn a_ballot_token_is_32_lowercase_hex_and_keyed_by_its_hash() {
+        let t = "0123456789abcdef0123456789abcdef";
+        assert_eq!(ballot_token(&json!(t)), Some(t));
+        for bad in [json!(""), json!(t.to_uppercase()), json!(&t[..31]), json!(format!("{t}0")), json!("0123456789abcdeg0123456789abcdef"), json!(7), Value::Null] {
+            assert_eq!(ballot_token(&bad), None, "{bad}");
+        }
+        let k = token_key(t);
+        assert_eq!(k.len(), 24);
+        assert!(k.bytes().all(|c| c.is_ascii_hexdigit()) && !t.contains(&k) && !k.contains(&t[..12]));
+        assert_eq!(k, token_key(t), "the same token finds the same ballot");
+        assert_ne!(k, token_key("0123456789abcdef0123456789abcdee"));
     }
 
     #[test]
@@ -1703,6 +1977,40 @@ mod tests {
         let signup = json!({ "face": "signup", "title": "Potluck", "closes_at": close, "slots": [{ "name": "Mains", "cap": 3 }, { "name": "mains", "cap": 1 }] });
         assert!(validate(&signup, now).unwrap_err().contains("Two slots"));
         assert!(validate(&json!({ "face": "signup", "title": "P", "closes_at": close, "slots": [{ "name": "Mains", "cap": 0 }] }), now).unwrap_err().contains("cap"));
+    }
+
+    /// when-weekday-checked (office party m6): the kit refuses a `when` naming another weekday
+    /// than event_at's own day, whichever way the pocket is made.
+    #[test]
+    fn when_must_name_event_ats_own_weekday() {
+        let now: DateTime<Utc> = "2026-11-20T09:00:00Z".parse().unwrap();
+        let s = |when: Option<&str>, event_at: Option<&str>| {
+            let mut v = json!({ "face": "rsvp", "title": "Office party", "closes_at": "2026-12-10T18:00:00+01:00" });
+            if let Some(w) = when {
+                v["when"] = json!(w);
+            }
+            if let Some(e) = event_at {
+                v["event_at"] = json!(e);
+            }
+            validate(&v, now)
+        };
+        let sat = "2026-12-12T18:00:00+01:00";
+        assert_eq!(
+            s(Some("Fri, Dec 12, 6 PM"), Some(sat)).unwrap_err(),
+            "when says Friday, but event_at is Saturday, Dec 12, 2026. Do you mean Saturday, Dec 12, or Friday, Dec 11?"
+        );
+        assert_eq!(s(Some("Sat, Dec 12, 6 PM"), Some(sat)), Ok(()));
+        assert_eq!(s(Some("Dec 12, 6 PM"), Some(sat)), Ok(()), "no weekday: not checked");
+        assert_eq!(s(Some("Fri to Sat"), Some(sat)), Ok(()), "two weekdays: not checked");
+        assert_eq!(s(Some("Saturnalia at Monaco"), Some(sat)), Ok(()), "whole words only");
+        // 23:30 in Los Angeles is Saturday there (Sunday in UTC): event_at's own offset decides.
+        assert_eq!(s(Some("Sat late"), Some("2026-12-12T23:30:00-08:00")), Ok(()));
+        assert!(s(Some("Sun"), Some("2026-12-12T23:30:00-08:00")).unwrap_err().starts_with("when says Sunday, but event_at is Saturday"));
+        // A YYYY-MM-DD event_at is that date.
+        assert_eq!(s(Some("Sat"), Some("2026-12-12")), Ok(()));
+        assert!(s(Some("Wed"), Some("2026-12-12")).unwrap_err().ends_with("or Wednesday, Dec 9?"), "the nearest Wednesday is 3 days before");
+        // No event_at: not checked.
+        assert_eq!(s(Some("Fri, Dec 12"), None), Ok(()));
     }
 
     #[test]

@@ -296,6 +296,13 @@ impl Database {
         Ok(())
     }
 
+    /// pocket-default-on: the kits that have a pocket stored now (open or ended, until the sweep
+    /// or a delete removes it), for whether the guest port should listen.
+    pub async fn pocket_kits_stored(&self) -> Result<Vec<String>, DbError> {
+        let rows: Vec<(String,)> = sqlx::query_as("SELECT DISTINCT kit FROM pocket_apps").fetch_all(&self.pool).await?;
+        Ok(rows.into_iter().map(|(k,)| k).collect())
+    }
+
     pub async fn pocket_get(&self, code: &str) -> Result<Option<PocketRow>, DbError> {
         Ok(sqlx::query_as(&format!("SELECT {POCKET_COLS} FROM pocket_apps WHERE code = ?"))
             .bind(code)
@@ -879,9 +886,19 @@ impl Database {
         .await?)
     }
 
-    /// pa4c: the results post a pocket left in its chat, while it is kept.
+    /// pa4c: the results post a pocket left in its chat, while it is kept. The table also notes
+    /// the bot's replies that carry the pocket's card (their names expire with it), so only the
+    /// message pa7 posted as the results (`meta.kind` "pocket", `meta.reason` "results") counts,
+    /// never a reply card that happens to sort first (party-card-and-results, Rigel's QA F5).
     pub async fn pocket_result_post_of(&self, code: &str) -> Result<Option<String>, DbError> {
-        let row: Option<(String,)> = sqlx::query_as("SELECT message_id FROM pocket_result_posts WHERE pocket_code = ? ORDER BY message_id LIMIT 1").bind(code).fetch_optional(&self.pool).await?;
+        let row: Option<(String,)> = sqlx::query_as(
+            "SELECT r.message_id FROM pocket_result_posts r JOIN messages m ON m.id = r.message_id \
+             WHERE r.pocket_code = ? AND json_valid(m.meta) AND json_extract(m.meta, '$.kind') = 'pocket' \
+             AND json_extract(m.meta, '$.reason') = 'results' ORDER BY m.created_at DESC, r.message_id LIMIT 1",
+        )
+        .bind(code)
+        .fetch_optional(&self.pool)
+        .await?;
         Ok(row.map(|r| r.0))
     }
 
