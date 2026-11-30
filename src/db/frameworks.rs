@@ -193,14 +193,20 @@ mod tests {
     async fn a_new_team_takes_the_space_default_and_old_teams_keep_theirs() {
         let (_tmp, db) = db().await;
         let space = SpaceId::default_space();
+        // A fresh database already has the starter team (@helpers) in the default space.
+        let seeded = db.team_frameworks(&space).await.unwrap();
         let old = team(&db, "Old").await;
         db.set_space_default_framework(&space, "bmad").await.unwrap();
         let new = team(&db, "New").await;
         assert_eq!(db.team_framework(&new.id).await.unwrap().unwrap().framework_id, "bmad");
         assert_eq!(db.team_framework(&old.id).await.unwrap().unwrap().framework_id, "kwant", "an existing team is not rewritten");
         let all = db.team_frameworks(&space).await.unwrap();
-        assert_eq!(all.len(), 2);
+        assert_eq!(all.len(), seeded.len() + 2, "one row per team, the new-team rule adds none");
         assert_eq!(all[&old.id].framework_id, "kwant");
+        assert_eq!(all[&new.id].framework_id, "bmad");
+        for id in seeded.keys() {
+            assert_eq!(all[id].framework_id, "kwant", "a seeded team is not rewritten either");
+        }
     }
 
     #[tokio::test]
