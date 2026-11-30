@@ -292,8 +292,9 @@ pub struct Snapshot {
     /// wall-dates-agree: a wall's schedule zone (the person's clock for its dates and zip names);
     /// `None` for other kits and a wall with no schedule row.
     pub zone: Option<schedule::Zone>,
-    /// pa12 L5: a `made` pocket's live app version (`view.app.version`); `None` for other kits.
-    pub app_version: Option<i64>,
+    /// pa12 L5: a `made` pocket's live app version (`view.app.version`) and, since P1s, which
+    /// surfaces it has a document for (`view.app.custom`); `None` for other kits and no live version.
+    pub app: Option<crate::db::pocket::LiveAppRow>,
 }
 
 impl Snapshot {
@@ -516,10 +517,10 @@ async fn refresh(state: &AppState, code: &str) -> PResult<Option<Arc<Snapshot>>>
     };
     let rows = state.db.pocket_players(code).await?;
     let zone = if row.kit == wall::ID { state.db.pocket_schedule(code).await?.map(|r| schedule::Zone::parse(&r.zone)) } else { None };
-    let app_version = if row.kit == kits::MADE_ID { state.db.pocket_app_live_version(code).await? } else { None };
+    let app = if row.kit == kits::MADE_ID { state.db.pocket_app_live_surfaces(code).await? } else { None };
     let snap = Arc::new(Snapshot {
         zone,
-        app_version,
+        app,
         spec: serde_json::from_str(&row.spec).unwrap_or(Value::Null),
         kit_state: serde_json::from_str(&row.kit_state).unwrap_or(Value::Null),
         players: rows.iter().map(to_player).collect(),
@@ -590,8 +591,8 @@ pub fn view_json(s: &Snapshot, viewer: &Viewer, now: DateTime<Utc>) -> Value {
     };
     wall_pick::fill_delete_on(s, &mut view);
     // pa12 L5: which app document the page frames (only a made pocket with a live version has one)
-    if let (Some(v), Some(o)) = (s.app_version, view.as_object_mut()) {
-        o.insert("app".into(), json!({ "version": v }));
+    if let (Some(app), Some(o)) = (s.app, view.as_object_mut()) {
+        o.insert("app".into(), app_json(app, &s.spec));
     }
     json!({
         "api": API_VERSION,
@@ -601,6 +602,19 @@ pub fn view_json(s: &Snapshot, viewer: &Viewer, now: DateTime<Utc>) -> Value {
         "me": me,
         "view": view,
     })
+}
+
+/// pa12 P1s (P1/impl.md "What the page reads"): `{version, custom, by?}`, the same for every
+/// viewer. `custom` lists the surfaces the live version has a document for, phone then screen (the
+/// rule `made::versions::live_document` serves by); `by` is the host's first name from the live
+/// spec, left out when there is none. `from` is left out until imports exist (the page says "bot").
+pub fn app_json(app: crate::db::pocket::LiveAppRow, spec: &Value) -> Value {
+    let custom: Vec<&str> = [(app.phone, "phone"), (app.screen, "screen")].into_iter().filter(|(has, _)| *has).map(|(_, s)| s).collect();
+    let mut out = json!({ "version": app.version, "custom": custom });
+    if let Some(by) = made::spec::host_name(spec) {
+        out["by"] = json!(by);
+    }
+    out
 }
 
 /// santa-pin-locked-live: the host's view of a pocket with PINs says, per person, whether their

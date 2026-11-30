@@ -904,6 +904,8 @@ export interface InboxNewProps {
   onOpen: (item: AwayItem) => void;
   /** Unseen counts for the badge fallback (older servers). */
   onCounts?: (waiting: number) => void;
+  /** Needs-you rows the `top` slot draws (shared facts a bot proposed): counted in Needs you, and its empty line hides. */
+  extraNeeds?: number;
   onApprovalResolved?: (id: string) => void;
   /** Phone: back to the chat list. */
   onBack?: () => void;
@@ -951,6 +953,7 @@ function writeItemParam(id: string | null) {
 export const InboxNew: React.FC<InboxNewProps> = ({
   onOpen,
   onCounts,
+  extraNeeds = 0,
   onApprovalResolved,
   onBack,
   onOpenConnections,
@@ -1241,7 +1244,8 @@ export const InboxNew: React.FC<InboxNewProps> = ({
               const reviewsEnd = key === 'done' ? rows.filter((i) => i.group === 'to_review').length : 0;
               const withBatch = key === 'done' && showBatch;
               const deskRows = key === 'needs' ? desk : [];
-              const count = rows.length + deskRows.length;
+              const extra = key === 'needs' ? extraNeeds : 0;
+              const count = rows.length + deskRows.length + extra;
               const sec = SECTION[key];
               const row = (i: InboxItem) => (
                 <QueueRow
@@ -1275,7 +1279,7 @@ export const InboxNew: React.FC<InboxNewProps> = ({
                     </span>{' '}
                     <span className="normal-case tracking-normal font-normal text-zinc-400">· {count}</span>
                   </h3>
-                  {count > 0 || withBatch ? (
+                  {count - extra > 0 || withBatch ? (
                     <ul role="presentation" className="space-y-2">
                       {deskRows.map((it) => (
                         <DeskNeedsRow key={it.id} item={it} onOpenChat={openDeskChat} />
@@ -1292,6 +1296,8 @@ export const InboxNew: React.FC<InboxNewProps> = ({
                       )}
                       {key === 'done' && rows.slice(reviewsEnd).map(row)}
                     </ul>
+                  ) : extra > 0 ? (
+                    <p className="px-1 text-xs text-zinc-400" data-needs-above>Nothing else needs you right now.</p>
                   ) : (
                     <p className="px-1 text-xs text-zinc-400">{sec.empty}</p>
                   )}
