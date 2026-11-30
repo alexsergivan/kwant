@@ -164,6 +164,24 @@ for (const name of order) {
   });
 }
 
+test('ended: a 1-point winner reads "1 point"; 0 and many stay plural', async () => {
+  for (const [points, line] of [[1, 'Sam won with 1 point. Thanks'], [0, 'Sam won with 0 points.'], [2, 'Sam won with 2 points.']]) {
+    const t = await open('ended', { overrides: { info: { ...scenarios.ended.info, ended: { winner: 'Sam', points } } } });
+    assert.equal(t.screen(), 'ended');
+    assert.ok(t.text().includes(line), t.text());
+    t.app.stop();
+  }
+});
+
+test('join: with no host name the subtitle names no preset', async () => {
+  const { host, ...info } = scenarios.join.info;
+  assert.ok(host, 'the join fixture has a host');
+  const t = await open('join', { overrides: { info } });
+  assert.equal(t.root.querySelector('.hero .sub').textContent, '4 rounds · teams of up to 4');
+  assert.doesNotMatch(t.text(), /Hosted with/);
+  t.app.stop();
+});
+
 test('join: name, creature and team go to join; errors are plain words', async () => {
   const t = await open('join');
   const form = t.root.querySelector('form');
