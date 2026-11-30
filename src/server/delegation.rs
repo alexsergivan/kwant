@@ -774,6 +774,9 @@ async fn run(state: AppState, job: super::turns::JobGuard, d: Delegation, lead: 
         opts.delegation_id = Some(d.id.clone());
         opts.source = Some(super::bot_status::TurnSource::bot(&lead.name));
         opts.busy_slot = Some(slot.clone());
+        // #1480: an engine result flagged as an error (a provider's 400) ends the hand-off failed,
+        // never `completed` with the error as its result
+        opts.error_result_fails = true;
         let (scope, specialist) = (&scope, &specialist);
         // boxed, so the retry loop around the turn adds no stack to it
         async move {
