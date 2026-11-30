@@ -586,6 +586,44 @@ fn check_pocket(p: &super::Pocket) -> Result<(), String> {
     if let Some(w) = &p.wall {
         check_wall(p, w)?;
     }
+    // trip-split-kit: kit `split` carries `split` and nothing else does
+    if (p.kit == crate::pocket::split::ID) != p.split.is_some() {
+        return Err("a pocket's split part".into());
+    }
+    if let Some(t) = &p.split {
+        check_split(p, t)?;
+    }
+    Ok(())
+}
+
+/// Keys a Split costs card never has, at any depth: a guest's id, a key, a token or a PIN.
+const SPLIT_SECRET_KEYS: [&str; 7] = ["guest_id", "player_id", "key", "host_key", "guest_key", "token", "pin"];
+
+/// A Split costs trip's card (frontend `validSplit`, Pixel): live, or ended with `ended: true`; its
+/// join rides inside it (never at the top); members and costs within the kit's caps; no guest id,
+/// key, token or PIN; no other kit's part and no quiz results.
+fn check_split(p: &super::Pocket, t: &serde_json::Value) -> Result<(), String> {
+    use serde_json::Value;
+    let Some(o) = t.as_object() else { return Err("a split part that isn't an object".into()) };
+    if let Some(k) = find_key(t, &SPLIT_SECRET_KEYS, 0) {
+        return Err(format!("a split part carrying {k}"));
+    }
+    let ended = o.get("ended").and_then(Value::as_bool).ok_or("split ended")?;
+    if p.state != if ended { "ended" } else { "live" } {
+        return Err(format!("a {} pocket's split", p.state));
+    }
+    if p.join.is_some() || p.santa.is_some() || p.desk.is_some() || p.queue.is_some() || p.gather.is_some() || p.wall.is_some() || p.results.is_some() {
+        return Err("a split pocket with another kit's part".into());
+    }
+    let members = o.get("members").and_then(Value::as_array).ok_or("split members")?;
+    if members.len() > crate::pocket::split::MAX_PEOPLE || members.iter().any(|m| m.get("name").and_then(Value::as_str).is_none_or(|n| utf16_len(n) > 40)) {
+        return Err("split members".into());
+    }
+    let costs = o.get("costs").and_then(Value::as_array).ok_or("split costs")?;
+    if costs.len() > crate::pocket::split::MAX_COSTS {
+        return Err("split costs".into());
+    }
+    o.get("currency").and_then(|c| c.get("code")).and_then(Value::as_str).and_then(crate::pocket::split::Currency::of).ok_or("split currency")?;
     Ok(())
 }
 

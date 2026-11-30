@@ -1157,6 +1157,7 @@ async fn self_tools_are_scoped_to_the_turn_and_kwant() {
             "queue_create",
             "gather_create",
             "wall_create",
+            "split_create",
         ]
     );
 

@@ -32,6 +32,7 @@ pub mod queue;
 pub mod quiz_kit;
 pub mod santa;
 pub mod schedule;
+pub mod split;
 pub mod toolkit;
 pub mod tunnel;
 pub mod wall;
