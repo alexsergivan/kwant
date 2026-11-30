@@ -301,7 +301,7 @@ async fn reading_the_persons_own_picture_posts_no_new_file() {
         .body(axum::body::Body::from(png))
         .unwrap();
     let resp = tower::ServiceExt::oneshot(env.app.clone(), req).await.unwrap();
-    assert_eq!(resp.status(), axum::http::StatusCode::OK);
+    assert_eq!(resp.status(), axum::http::StatusCode::CREATED, "the upload answers 201 Created");
     let up: Value = serde_json::from_slice(&axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap()).unwrap();
     let id = up["id"].as_str().unwrap().to_string();
     send_direct(&env, &env.a, "here is my logo REPLYTAG:logo", json!({"attachment_ids": [id]})).await;
