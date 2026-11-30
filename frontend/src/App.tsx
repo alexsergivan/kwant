@@ -174,7 +174,7 @@ import {
   questionsApi,
   turnsAwaitingAnswer,
 } from './questions';
-import { AwayError, AwayItem, affectsAway, awayApi, clearAnswered, resolveBody } from './away';
+import { AwayError, AwayItem, affectsAway, awayApi, clearAnswered, handOffRetryTask, resolveBody } from './away';
 import { askAction, asksHere, closedId, onlyLiveApproval, stripHasLiveApproval, isHandOff, dismissKind, dropClosed, loadAskWindow, openTarget as askOpenTarget, resendTarget, retryRoute, switchFor, type AskAction, type Here } from './askHere';
 import { NeedsYouStrip } from './components/NeedsYouStrip';
 import { chainBudgetApi } from './chainBudget';
@@ -4604,6 +4604,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     page !== 'chat' || !selectedId ? null : openThreadId ? { thread: openThreadId, kwant: selectedId } : isChannel ? { channel: selectedId } : { direct: selectedId };
   // A failed hand-off or run also shows on its thread's strip (#700: Retry with a board task, else Done only).
   const asks = asksHere([...awayItems, ...awayFailed.filter(isHandOff)], askHere);
+  // failed-handoff-retry: the thread's failed hand-off with a board task; its chat notice's Retry reruns that task.
+  const handOffTaskId = asks.map(handOffRetryTask).find((id): id is string => !!id) ?? null;
   const askHereKey = !askHere ? '' : 'thread' in askHere ? `t:${askHere.thread}` : 'channel' in askHere ? `c:${askHere.channel}` : `d:${askHere.direct}`;
   const runAsk = async (item: AwayItem, action: AskAction) => {
     playSfx('click');
@@ -4908,6 +4910,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           }
           onContinueFrom={canContinueHere ? handleContinueFrom : undefined}
           threadKind={shownThread?.kind ?? null}
+          handOffTaskId={handOffTaskId}
           threadCreatedBy={shownThread?.created_by ?? null}
           threadTitle={shownThread?.title ?? null}
           continuedFrom={continuedFrom}

@@ -296,6 +296,13 @@ impl Database {
         Ok(())
     }
 
+    /// pocket-default-on: the kits that have a pocket stored now (open or ended, until the sweep
+    /// or a delete removes it), for whether the guest port should listen.
+    pub async fn pocket_kits_stored(&self) -> Result<Vec<String>, DbError> {
+        let rows: Vec<(String,)> = sqlx::query_as("SELECT DISTINCT kit FROM pocket_apps").fetch_all(&self.pool).await?;
+        Ok(rows.into_iter().map(|(k,)| k).collect())
+    }
+
     pub async fn pocket_get(&self, code: &str) -> Result<Option<PocketRow>, DbError> {
         Ok(sqlx::query_as(&format!("SELECT {POCKET_COLS} FROM pocket_apps WHERE code = ?"))
             .bind(code)
