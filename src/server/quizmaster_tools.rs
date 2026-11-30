@@ -1,5 +1,5 @@
 //! pa3 Quizmaster: the bot's Pocket tools (create, update, dry run, open, close) and the judge
-//! hook's model call. Offered only while the `pocket_apps` setting is `on` (off by default), and
+//! hook's model call. Offered only while the `pocket_apps` setting is `on` (the default since 0.10.0), and
 //! refused when it is off.
 //!
 //! The tools work on a quiz draft (`quiz_drafts`) owned by the bot that wrote it. Each call that
@@ -278,7 +278,7 @@ fn pick_list(tool: &str, rows: &[QuizDraftRow], n: usize, now: i64) -> String {
 
 pub async fn call(state: &AppState, scope: &SelfScope, name: &str, args: &Value) -> ToolResult {
     if !enabled(state).await {
-        return fail("Pocket apps are off on this kwant.");
+        return fail("Pocket apps are off on this kwant. The person can turn them on in Settings › All spaces › Bots.");
     }
     let space = match state.db.space_of_kwant(&scope.kwant_id).await {
         Ok(Some(s)) => s.as_str().to_string(),
