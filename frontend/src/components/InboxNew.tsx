@@ -36,7 +36,7 @@ import { usePhoneLayout } from '../usePhoneLayout';
 import { approvalFromAway, awayTitle, lateAnswerText } from '../approvals';
 import { type HumanStep, toolsFixOf } from '../humanSteps';
 import { ApprovalDecision, AwayItem, awayApi, failureNotice, resolveFromList, awaySummary, itemLabel, questionJob, stoppedAction, windowLabel } from '../away';
-import { InboxGroup, InboxItem, ReviewItem, isBeingChecked, isReview, pendingHeld, reviewWord, wallNext } from '../api/inbox';
+import { type FoldedHandoff, InboxGroup, InboxItem, ReviewItem, isBeingChecked, isReview, pendingHeld, reviewWord, wallNext } from '../api/inbox';
 import { pocketApi, wallPhotoUrl } from '../pocketApi';
 import {
   BatchRow,
@@ -245,8 +245,11 @@ interface RowProps {
   steps?: Record<string, HumanStep>;
 }
 
-/** pa4c: a finished quiz's Done meta, "24 players". The end time sits on the row's top line, like every Done row. */
+/** pa4c: a finished quiz's Done meta, "24 players". The end time sits on the row's top line, like every Done row.
+ * queue-end-summary: a kit's own line wins when the server sends one ("1 day · 3 served · average 1 min"). */
 export function pocketMeta(i: Pick<InboxItem, 'meta'>): string {
+  const line = i.meta?.summary;
+  if (typeof line === 'string' && line.trim()) return line.trim();
   const n = i.meta?.players;
   return typeof n === 'number' ? `${n} ${n === 1 ? 'player' : 'players'}` : '';
 }
@@ -811,7 +814,23 @@ const ItemPane: React.FC<{
   const place = placeId ? (placeName?.(placeId) ?? null) : null;
   const routineId = d.routine?.id;
   const edit = onEditRoutine && routineId ? () => onEditRoutine(routineId) : undefined;
-  if (!isReview(item)) return <DoneItemView item={item} d={d} place={place} phone={phone} now={now} onOpenChat={openChat} onEditRoutine={onEditRoutine} />;
+  // done-rows-fold-handoffs: a folded hand-off opens its thread, as its own Done row did
+  const openFolded = (f: FoldedHandoff) =>
+    onOpenItemChat({
+      kind: 'delegation',
+      id: f.delegation_id,
+      kwant_id: f.kwant_id,
+      kwant_name: f.kwant_name,
+      title: f.title,
+      summary: '',
+      status: 'completed',
+      timestamp: f.timestamp,
+      link: f.link,
+      group: 'finished',
+      sort_key: item.sort_key,
+      unread: false,
+    } as InboxItem);
+  if (!isReview(item)) return <DoneItemView item={item} d={d} place={place} phone={phone} now={now} onOpenChat={openChat} onEditRoutine={onEditRoutine} onOpenFolded={openFolded} />;
   return (
     <ReviewItemView
       item={item}

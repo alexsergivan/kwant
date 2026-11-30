@@ -494,6 +494,7 @@ pub(crate) const READ_ONLY_SELF_TOOLS: &[&str] = &[
     "read_attachment",
     // Paid only through the space's own OpenAI key, capped per video and per day
     super::watch_video::TOOL,
+    super::space_docs::TOOL,
     super::bot_files::READ_FILE,
     super::bot_files::LIST_DIR,
     "mcp_search",
@@ -645,6 +646,12 @@ async fn offered_tools(state: &AppState, scope: &SelfScope) -> Value {
             list.push(super::desk_tool::tool());
         }
     }
+    // queue-create-tool: the take-a-number queue's one tool, behind the same switch (on, or naming `queue`)
+    if super::queue_tool::enabled(state).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.push(super::queue_tool::tool());
+        }
+    }
     // pa12-V1: "Make your own", path (a) remix, only while L1's switch lets `made` through
     if super::pocket_make_tool::enabled(state).await {
         if let Some(list) = tools.as_array_mut() {
@@ -704,6 +711,12 @@ pub(crate) async fn self_tool_names(state: &AppState, scope: &SelfScope) -> Vec<
             list.push(super::desk_tool::tool());
         }
     }
+    // queue-create-tool: the take-a-number queue's one tool, behind the same switch (on, or naming `queue`)
+    if super::queue_tool::enabled(state).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.push(super::queue_tool::tool());
+        }
+    }
     // pa12-V1: "Make your own", path (a) remix, only while L1's switch lets `made` through
     if super::pocket_make_tool::enabled(state).await {
         if let Some(list) = tools.as_array_mut() {
@@ -761,6 +774,7 @@ fn tool_list(scope: &SelfScope, board: bool, notes: bool) -> Value {
             list.extend(delegation_tools());
             list.extend(super::attachments::tools());
             list.push(super::watch_video::tool());
+            list.push(super::space_docs::tool());
             list.extend(super::connection_suggest::tools());
             if scope.cancel.is_some() {
                 list.extend(super::questions::tools());
@@ -1627,6 +1641,7 @@ async fn call_tool(
         n if super::quizmaster_tools::handles(n) => super::quizmaster_tools::call(state, scope, n, args).await,
         n if super::santa_tool::handles(n) => super::santa_tool::call(state, scope, args).await,
         n if super::desk_tool::handles(n) => super::desk_tool::call(state, scope, args).await,
+        n if super::queue_tool::handles(n) => super::queue_tool::call(state, scope, args).await,
         n if super::pocket_make_tool::handles(n) => super::pocket_make_tool::call(state, scope, args).await,
         n if super::gather_tool::handles(n) => super::gather_tool::call(state, scope, args).await,
         n if super::wall_tool::handles(n) => super::wall_tool::call(state, scope, args).await,
@@ -1637,6 +1652,7 @@ async fn call_tool(
         "tier_status" => super::missions::flight_school::call_tool(state, &scope.kwant_id, args).await,
         "tier_propose" => super::missions::flight_school::call_propose(state, scope, args).await,
         "list_attachments" if scope.origin.is_some() => super::attachments::tool_list(state, scope).await,
+        super::space_docs::TOOL if scope.origin.is_some() => super::space_docs::tool_call(state, scope, args).await,
         "share_file" if scope.origin.is_some() => super::attachments::tool_share(state, scope, args).await,
         "delegate" => super::delegation::tool_delegate(state, scope, args).await,
         "delegation_status" => super::delegation::tool_status(state, scope, args).await,
