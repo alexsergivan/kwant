@@ -84,7 +84,7 @@ async fn a_bots_note_lands_in_the_jar_as_new_and_names_the_bot() {
     let e = setup().await;
     // Offered in a plain turn
     let token = turn(&e, &e.bot, "drop-lands-1").await;
-    let (_, v) = call(&e.app, "POST", "/api/mcp/self", Some(&token), Some(rpc("tools/list", json!({})))).await;
+    let (_, v) = call(&e.app, "POST", "/api/mcp/self", Some(token.as_str()), Some(rpc("tools/list", json!({})))).await;
     assert!(v["result"]["tools"].as_array().unwrap().iter().any(|t| t["name"] == "idea_drop"), "idea_drop is offered");
 
     let note = "The settings page links to /docs/setup, which returns 404; noticed while fixing the login form.";
@@ -207,7 +207,7 @@ async fn every_idea_route_still_refuses_a_real_turn_token() {
         ("POST", format!("/api/ideas/{id}/restore"), None),
         ("DELETE", format!("/api/ideas/{id}"), None),
     ] {
-        let (s, _) = call(&e.app, method, &uri, Some(&token), body).await;
+        let (s, _) = call(&e.app, method, &uri, Some(token.as_str()), body).await;
         assert_eq!(s, StatusCode::FORBIDDEN, "{method} {uri}");
     }
     let jar = ideas(&e).await;

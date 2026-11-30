@@ -13,7 +13,7 @@ use super::AppState;
 use crate::db::ideas::BotDrop;
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{hash_map::Entry, HashMap};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -61,11 +61,13 @@ fn turn_key(scope: &SelfScope) -> String {
 fn claim_turn(key: &str) -> bool {
     let mut seen = DROPPED.lock().unwrap_or_else(|e| e.into_inner());
     seen.retain(|_, at| at.elapsed() < FORGET_AFTER);
-    if seen.contains_key(key) {
-        return false;
+    match seen.entry(key.to_string()) {
+        Entry::Occupied(_) => false,
+        Entry::Vacant(v) => {
+            v.insert(Instant::now());
+            true
+        }
     }
-    seen.insert(key.to_string(), Instant::now());
-    true
 }
 
 fn release_turn(key: &str) {
