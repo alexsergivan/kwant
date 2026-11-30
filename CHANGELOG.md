@@ -8,6 +8,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.10.1] - 2026-11-30
+
+kwant 0.10.1: **Keep for** on a chat file, so your bots can read it in any chat, a bot's proposed shared fact in the Inbox, with Confirm and Not true, bot names with spaces, mentioned without them, an API search for Memory notes and files, a bot that reads your file no longer posts a copy of it, "Pocket apps are off" names the right page, the quiz guest page says "1 point", a hand-off that ends in a model provider error shows as failed, with Retry and a watch_video tool, so a bot sees a storyboard of a video's frames and reads what is said in it.
+
+### Added
+- A text, Markdown, PDF or CSV file in a chat has **Keep for** and the bot's name next to Download (in a channel: **Keep for your bots**). It puts the file in Space docs, so that bot and your other bots can read it in any chat, not only this one. A file that is already there offers **Replace**. When a bot says it can't see a file in this chat, **Keep files for** and its name shows under the reply (#1461)
+- When a bot proposes a fact for everyone or for your team, the Inbox shows it under Needs you ("ShopHelper wants everyone to know: …") with **Confirm** and **Not true**. Your other bots use it only after you confirm. It counts in the Inbox and tab badges, a toast with **Review** shows in any chat, and **A bot proposes a shared fact** is in the notification settings (#1463)
+- `GET /api/search/extra?q=` finds the Memory notes of a space's bots and its files (Space docs, and files sent in its chats, matched by name), newest first. It takes the same space as `/api/search`, `limit` 5 by default and 20 at most, and answers 400 when the search has no words (#1462)
+- Bots can now watch a video, one attached in the chat or one they downloaded themselves, with a new read-only watch_video tool: they get a storyboard of its frames and, with an OpenAI API key in Apps & accounts, what is said and when (up to 10 minutes per video and 60 minutes per space a day) (#1450)
+
+### Changed
+- A bot's name may have spaces, such as "Shop helper". Its @handle drops them (@ShopHelper); the name as typed finds the bot too, and the New bot form shows the handle under the name. Names without spaces and their handles stay exactly as they were. Two bots in one space can't answer to the same handle (#1469)
+
+### Fixed
+- A bot that reads a file you sent no longer posts it back into the chat as a new "Made with kwnt_tools" file. When memory search finds notes by their words, a note it finds only by meaning now needs a much closer match, so fewer unrelated notes come back (#1464)
+- When Pocket apps are off, the message a bot or a guest page gets names the page that has the switch: Settings › All spaces › Bots on their own (#1468)
+- A quiz's guest page says "Sam won with 1 point" for a 1-point winner, not "1 points", and its join page no longer says "Hosted with Quizmaster" when no host name is set (#1466)
+- A hand-off whose model request fails with a provider error that doesn't fail over (such as a 400) now ends as failed, with the error in the chat and a Retry button, instead of finishing as a normal reply that passed review and showed "Checked" and "Verified" (#1481, fixes #1480)
+
 ## [Mac 0.10.0] - 2026-11-30
 
 kwant 0.10.0: Pocket apps on by default, so guests can join your quizzes and Secret Santas from their phones, a Pocket apps switch in Settings › All spaces › Bots on their own, a sixth ready-made team, Local services, with ready-made teams now built from packs, a Retry button on a failed hand-off in the Inbox, so the result still reaches the chat that asked, Telegram approval requests that say what the bot wants to do in plain words and tool rows that say “Saved a note: …” with the note's words instead of “memory add · kwnt_tools”.
