@@ -742,9 +742,11 @@ export function onContinuity<T extends ContinuityEvent['type']>(
 // ---------------------------------------------------------------------------
 // API
 
-async function request<T>(method: string, url: string, body?: unknown): Promise<T> {
+async function request<T>(method: string, url: string, body?: unknown, keepalive = false): Promise<T> {
   const res = await fetch(url, {
     method,
+    // keepalive lets a delete sent while the page closes still reach the server
+    ...(keepalive ? { keepalive: true } : {}),
     headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
@@ -790,12 +792,14 @@ export const continuityApi = {
     request<Memory>('PATCH', `/api/kwants/${enc(kwantId)}/memories/${enc(id)}`, { text }),
   pinMemory: (kwantId: string, id: string, pinned: boolean) =>
     request<Memory>('PATCH', `/api/kwants/${enc(kwantId)}/memories/${enc(id)}`, { pinned }),
-  removeMemory: (kwantId: string, id: string) => request<void>('DELETE', `/api/kwants/${enc(kwantId)}/memories/${enc(id)}`),
+  removeMemory: (kwantId: string, id: string, keepalive = false) =>
+    request<void>('DELETE', `/api/kwants/${enc(kwantId)}/memories/${enc(id)}`, undefined, keepalive),
 
   routines: () => request<Routine[]>('GET', '/api/routines'),
   createRoutine: (body: RoutineInput) => changed(null, request<Routine>('POST', '/api/routines', body)),
   updateRoutine: (id: string, body: Partial<RoutineInput>) => changed(id, request<Routine>('PATCH', `/api/routines/${enc(id)}`, body)),
-  removeRoutine: (id: string) => changed(id, request<void>('DELETE', `/api/routines/${enc(id)}`)),
+  removeRoutine: (id: string, keepalive = false) =>
+    changed(id, request<void>('DELETE', `/api/routines/${enc(id)}`, undefined, keepalive)),
   runRoutine: (id: string) => request<RoutineRun>('POST', `/api/routines/${enc(id)}/run`),
   routineRuns: (id: string, limit = 20) => request<RoutineRun[]>('GET', `/api/routines/${enc(id)}/runs?limit=${limit}`),
 };
