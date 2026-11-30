@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useState, useEffect, useRef, useCallback, useMem
 import { flushSync } from 'react-dom';
 import { recordRunWait } from './routineRow';
 import { askOrder } from './askOrder';
+import { mentionHandle } from './mentionHandle';
 import { refreshDictation } from './dictation';
 import { DecidingMap, applyDecideEvent, decisionsApi, hydrateDeciding } from './decideFirst';
 import { Sidebar, Kwant, Channel, Team, memberIdsOf, realAskCount } from './components/Sidebar';
@@ -3151,7 +3152,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     }
     const name = kwants.find((k) => k.id === kwantId)?.name;
     if (!name) return 'That bot is gone.';
-    if (!(await handleSendMessage(`@${name} ${question.text}`))) return `Saved: ${name} answers these from now on. It wasn’t asked this time, so send it again with @${name}.`;
+    const handle = mentionHandle(name);
+    if (!(await handleSendMessage(`@${handle} ${question.text}`))) return `Saved: ${name} answers these from now on. It wasn’t asked this time, so send it again with @${handle}.`;
   };
 
   const renderDelegation = (msg: ChatMessage, meta: DelegationMeta, flash: boolean) => {
@@ -3283,7 +3285,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         body: JSON.stringify(kwantData),
       });
       if (res.status === 409) return (await serverError(res)) ?? `Another bot in ${space.name} is already named "${agentData.name}".`;
-      if (res.status === 400) return (await serverError(res)) ?? 'Check the name (no spaces or @) and that the account belongs to the chosen AI.';
+      if (res.status === 400) return (await serverError(res)) ?? 'Check the name (no @) and that the account belongs to the chosen AI.';
       if (!res.ok) return (await serverError(res)) ?? `Couldn't save the bot (HTTP ${res.status}).`;
 
       const updated: Kwant = await res.json();
@@ -3372,7 +3374,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         return;
       }
       if (res.status === 409) return (await serverError(res)) ?? `Another bot in ${space.name} is already named "${agentData.name}".`;
-      if (res.status === 400) return (await serverError(res)) ?? 'Check the name (no spaces or @) and that the account belongs to the chosen AI.';
+      if (res.status === 400) return (await serverError(res)) ?? 'Check the name (no @) and that the account belongs to the chosen AI.';
       return (await serverError(res)) ?? `Couldn't create the bot (HTTP ${res.status}).`;
     } catch (err) {
       console.error('Failed creating bot:', err);
@@ -5066,7 +5068,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     </main>
   ) : liveGate === 'miss' ? (
     <LiveMissPage
-      chatLabel={isChannel ? (currentTeam?.name ? `@${currentTeam.name}` : currentChannel?.name ? `#${currentChannel.name}` : '') : currentKwant?.name ? `@${currentKwant.name}` : ''}
+      chatLabel={isChannel ? (currentTeam?.name ? `@${currentTeam.name}` : currentChannel?.name ? `#${currentChannel.name}` : '') : currentKwant?.name ? `@${mentionHandle(currentKwant.name)}` : ''}
       kind={isChannel ? 'place' : 'bot'}
       onOpenChat={() => setLiveGate(null)}
       onBack={isPhone ? () => { setLiveGate(null); setPhoneView('list'); } : undefined}

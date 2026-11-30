@@ -814,6 +814,8 @@ pub fn forget(state: &mut Value, player_id: &str) {
 /// plain sentence.
 pub fn check_spec(spec: &Value) -> Result<(), String> {
     check_secrets(&spec["secrets"])?;
+    // L7 (rigel-cases SE2): no public string of the spec gives a secret away
+    super::secrets::spec_leaks(spec)?;
     if let Some(a) = spec["actions"].as_object() {
         if let Some(k) = a.keys().find(|k| !CONFIGS.contains(&k.as_str())) {
             return Err(format!("actions has {:?}, which isn't an action. Known: {}.", short(k), CONFIGS.join(", ")));
@@ -838,24 +840,30 @@ fn keys_only(v: &Value, keys: &[&str], what: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn check_text(v: &Value, what: &str) -> Result<(), String> {
+/// `at` is the item's own place (`secrets.answers[2]`, `secrets.answers[2].accept[0]`), for L7's
+/// sentence; `what` is the shorter name the older sentences use.
+fn check_text(v: &Value, what: &str, at: &str) -> Result<(), String> {
     let s = v.as_str().ok_or_else(|| format!("{what} must be a text."))?;
     if s.trim().is_empty() || s.chars().count() > SECRET_MAX {
         return Err(format!("{what} must be 1 to {SECRET_MAX} characters."));
     }
+    // L7 (rigel-cases SE3): "...", or a zero-width space, folds to nothing
+    if super::secrets::fold(s).is_empty() {
+        return Err(format!("{at} needs a letter or a digit."));
+    }
     Ok(())
 }
 
-fn check_item(v: &Value, what: &str) -> Result<(), String> {
+fn check_item(v: &Value, what: &str, at: &str) -> Result<(), String> {
     match v {
-        Value::String(_) => check_text(v, what),
+        Value::String(_) => check_text(v, what, at),
         Value::Object(o) => {
             keys_only(v, &["text", "accept"], what)?;
-            check_text(o.get("text").unwrap_or(&Value::Null), &format!("{what}.text"))?;
+            check_text(o.get("text").unwrap_or(&Value::Null), &format!("{what}.text"), at)?;
             if let Some(a) = o.get("accept") {
                 let a = a.as_array().filter(|a| a.len() <= MAX_ACCEPT).ok_or_else(|| format!("{what}.accept must be a list of at most {MAX_ACCEPT} texts."))?;
-                for x in a {
-                    check_text(x, &format!("{what}.accept"))?;
+                for (j, x) in a.iter().enumerate() {
+                    check_text(x, &format!("{what}.accept"), &format!("{at}.accept[{j}]"))?;
                 }
             }
             Ok(())
@@ -879,11 +887,11 @@ fn check_secrets(s: &Value) -> Result<(), String> {
                 if a.len() > MAX_ITEMS {
                     return Err(format!("{what} has at most {MAX_ITEMS} items."));
                 }
-                for x in a {
-                    check_item(x, &what)?;
+                for (i, x) in a.iter().enumerate() {
+                    check_item(x, &what, &format!("{what}[{i}]"))?;
                 }
             }
-            v => check_item(v, &what)?,
+            v => check_item(v, &what, &what)?,
         }
     }
     Ok(())
