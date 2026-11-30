@@ -2508,6 +2508,8 @@ struct Carried {
     delivery_seen: Option<DeliverySeen>,
     /// Who started the turn: the delivery check's continuation answers the same message.
     source: Option<super::bot_status::TurnSource>,
+    /// A hand-off's continuation fails on an engine error too (#1480).
+    error_result_fails: bool,
     /// A team lead's continuation may @mention too: its push waits for those hand-offs as well.
     mention_push: Option<super::mention_push::Slot>,
 }
@@ -2529,12 +2531,13 @@ impl Carried {
             delivery_seen: o.delivery_seen.clone(),
             source: o.source.clone(),
             mention_push: o.mention_push.clone(),
+            error_result_fails: o.error_result_fails,
         }
     }
 
     fn into_opts(self) -> TurnOpts {
-        let Carried { always_ask, every_call, strict_ask, started_by, delegation_id, routed, routing, tier, purpose, task, beside_running, delivery_seen: _, source, mention_push } = self;
-        TurnOpts { always_ask, every_call, strict_ask, started_by, delegation_id, routed, routing, tier, purpose, task, beside_running, source, mention_push, ..Default::default() }
+        let Carried { always_ask, every_call, strict_ask, started_by, delegation_id, routed, routing, tier, purpose, task, beside_running, delivery_seen: _, source, mention_push, error_result_fails } = self;
+        TurnOpts { always_ask, every_call, strict_ask, started_by, delegation_id, routed, routing, tier, purpose, task, beside_running, source, mention_push, error_result_fails, ..Default::default() }
     }
 
     /// The delivery check's continuation of the turn: checked against the first turn's `plan`
@@ -4223,7 +4226,17 @@ async fn run_kwant_turn_inner(
             // (its spend is booked above either way)
             if opts.error_result_fails && output.is_error {
                 let first = output.text.lines().map(str::trim).find(|l| !l.is_empty());
-                return Err(first.map_or_else(|| format!("the {target_model} turn ended with an error"), String::from));
+                let why = first.map_or_else(|| format!("the {target_model} turn ended with an error"), String::from);
+                // #1480: saved as a failed turn, as a driver error is (a hand-off's thread shows it)
+                if !opts.quiet_failure && !opts.unsaved {
+                    let msg = NewMessage {
+                        reasoning_content: with_notices(opts.label.clone()),
+                        ..scope.message("kwant", &target_kwant.name, turn_failed_text(&target_kwant.name, &why, &event_broadcast.activity))
+                    };
+                    let meta = with_failure_meta(Some(json!({"kind": "turn_failed"})), &opts.failure_meta);
+                    scope.save(&msg, super::activity::with_activity(meta, activity)).await;
+                }
+                return Err(why);
             }
 
             let mut reply_text = output.text.clone();
