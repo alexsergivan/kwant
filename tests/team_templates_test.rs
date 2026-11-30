@@ -110,12 +110,12 @@ async fn undo(e: &Env, action_id: &str) -> (StatusCode, Value) {
 }
 
 #[tokio::test]
-async fn catalogue_lists_the_seven_templates_and_preview_names_free_slots() {
+async fn catalogue_lists_the_eight_templates_and_preview_names_free_slots() {
     let e = setup().await;
     let (s, v) = call(&e.app, "GET", "/api/team-templates", &[], None).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     let ids: Vec<&str> = v["templates"].as_array().unwrap().iter().map(|t| t["id"].as_str().unwrap()).collect();
-    assert_eq!(ids, ["helpers", "inbox", "sales", "coding", "home", "local-services", "real-estate"]);
+    assert_eq!(ids, ["helpers", "inbox", "sales", "coding", "home", "local-services", "real-estate", "recruiting"]);
 
     let (s, p) = call(&e.app, "GET", "/api/team-templates/inbox/preview", &[], None).await;
     assert_eq!(s, StatusCode::OK, "{p}");
@@ -844,7 +844,7 @@ async fn local_services_pack_creates_with_answers_paused_routines_and_one_undo()
     assert_eq!(Counts { actions: undone.actions, ..before }, undone);
 }
 
-/// real-estate-pack: the Real estate pack is the seventh ready-made team. Its answers fill the
+/// real-estate-pack: the Real estate pack is the seventh ready-made team (Recruiting is the eighth). Its answers fill the
 /// team's texts, empty answers fall back to asking once, all three routines start paused, every
 /// never rule is in the lead's instructions, and one Undo removes it all.
 #[tokio::test]
@@ -853,7 +853,10 @@ async fn real_estate_pack_creates_with_answers_paused_routines_and_one_undo() {
     let (s, cat) = call(&e.app, "GET", "/api/team-templates", &[], None).await;
     assert_eq!(s, StatusCode::OK);
     let entries = cat["templates"].as_array().unwrap();
-    assert_eq!(entries.len(), 7, "{cat}");
+    // The catalogue lists every pack in packs/index.json, in its order
+    let index: Vec<String> = serde_json::from_str(include_str!("../packs/index.json")).unwrap();
+    let ids: Vec<&str> = entries.iter().map(|t| t["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, index, "{cat}");
     let re = entries.iter().find(|t| t["id"] == "real-estate").unwrap();
     assert_eq!(re["label"], "Real estate");
     let asks: Vec<&str> = re["asks"].as_array().unwrap().iter().map(|a| a["id"].as_str().unwrap()).collect();
@@ -940,6 +943,109 @@ async fn real_estate_pack_creates_with_answers_paused_routines_and_one_undo() {
     }
     assert!(instructions.contains("we ask you once"), "{instructions}");
     assert!(!text(&texts, "Leads persona").contains("You work for"));
+    assert!(texts.iter().all(|(_, t)| !t.contains("{{")), "{texts:?}");
+    assert!(v["routines"].as_array().unwrap().iter().all(|r| r["enabled"] == false), "{v}");
+}
+
+/// recruiting-pack: the Recruiting pack is the eighth ready-made team. Its answers fill the
+/// team's texts, empty answers fall back to asking once, all three routines start paused, every
+/// never rule is in the lead's instructions, and one Undo removes it all.
+#[tokio::test]
+async fn recruiting_pack_creates_with_answers_paused_routines_and_one_undo() {
+    let e = setup().await;
+    let (s, cat) = call(&e.app, "GET", "/api/team-templates", &[], None).await;
+    assert_eq!(s, StatusCode::OK);
+    let entries = cat["templates"].as_array().unwrap();
+    // The catalogue lists every pack in packs/index.json, in its order
+    let index: Vec<String> = serde_json::from_str(include_str!("../packs/index.json")).unwrap();
+    let ids: Vec<&str> = entries.iter().map(|t| t["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, index, "{cat}");
+    let rc = entries.iter().find(|t| t["id"] == "recruiting").unwrap();
+    assert_eq!(rc["label"], "Recruiting");
+    let asks: Vec<&str> = rc["asks"].as_array().unwrap().iter().map(|a| a["id"].as_str().unwrap()).collect();
+    assert_eq!(asks, ["business_name", "roles", "hiring_for"]);
+    assert_eq!(rc["routines"].as_array().unwrap().len(), 3, "{rc}");
+    assert!(rc["routines"].as_array().unwrap().iter().all(|r| r["enabled"] == false), "{rc}");
+    assert_eq!(rc["never"].as_array().unwrap().len(), 6, "{rc}");
+    assert!(rc.get("instructions").is_none() && rc["bots"][0].get("persona").is_none(), "{rc}");
+    let never: Vec<String> = rc["never"].as_array().unwrap().iter().map(|n| n.as_str().unwrap().to_string()).collect();
+
+    let before = counts(&e).await;
+    for (body, status, code, field) in [
+        (json!({"template_id": "recruiting", "answers": {"salary": "40k"}}), StatusCode::BAD_REQUEST, "unknown_field", "answers.salary"),
+        (json!({"template_id": "recruiting", "answers": {"roles": 5}}), StatusCode::BAD_REQUEST, "bad_answer", "answers.roles"),
+        (json!({"template_id": "recruiting", "answers": {"roles": "x".repeat(1001)}}), StatusCode::BAD_REQUEST, "bad_answer", "answers.roles"),
+    ] {
+        let (s, v) = create(&e, body.clone()).await;
+        assert_eq!((s, v["code"].as_str(), v["field"].as_str()), (status, Some(code), Some(field)), "{body} → {v}");
+    }
+    assert_eq!(counts(&e).await, before);
+
+    let body = json!({"template_id": "recruiting", "answers": {
+        "business_name": "  Northgate Recruitment\u{200B} ",
+        "roles": "",
+        "hiring_for": "Clients",
+    }});
+    let (s, v) = create(&e, body).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    assert_eq!(v["team"]["name"], "hiring", "{v}");
+    assert_eq!(v["bots"].as_array().unwrap().len(), 3);
+    assert_eq!(v["skills"].as_array().unwrap().len(), 7);
+    let routines = v["routines"].as_array().unwrap();
+    assert_eq!(routines.len(), 3, "{v}");
+    assert!(routines.iter().all(|r| r["enabled"] == false), "{v}");
+    let after = counts(&e).await;
+    assert_eq!(
+        after,
+        Counts {
+            bots: before.bots + 3,
+            teams: before.teams + 1,
+            chats: before.chats + 1,
+            skills: before.skills + 7,
+            routines: before.routines + 3,
+            actions: before.actions + 1,
+        }
+    );
+    let ids: Vec<&str> = v["bots"].as_array().unwrap().iter().map(|b| b["id"].as_str().unwrap()).collect();
+    let saved: Vec<_> = e.state.db.list_routines(&e.space).await.unwrap().into_iter().filter(|r| ids.contains(&r.kwant_id.as_str())).collect();
+    assert_eq!(saved.len(), 3);
+    assert!(saved.iter().all(|r| !r.enabled), "routines ship paused");
+
+    let texts = team_texts(&e, &v).await;
+    let instructions = text(&texts, "team instructions");
+    assert!(instructions.contains("\n- Name: Northgate Recruitment\n"), "{instructions}");
+    assert!(instructions.contains("\n- Who we hire for: Clients\n"), "{instructions}");
+    // An empty answer leaves its line out
+    assert!(!instructions.contains("Roles we're hiring for"), "{instructions}");
+    let lead = text(&texts, "Candidates persona");
+    assert!(lead.contains("You work for Northgate Recruitment."), "{lead}");
+    assert!(text(&texts, "skill Review an application").contains("Sign every draft as Northgate Recruitment."));
+    assert!(texts.iter().all(|(_, t)| !t.contains("{{") && !t.contains('\u{200B}')), "{texts:?}");
+    // Every never rule the catalogue shows is in the lead's instructions: the team's "Never
+    // without you" block and the lead's own persona
+    for n in &never {
+        let line = format!("- Never {}{}", n[..1].to_lowercase(), &n[1..]);
+        assert!(instructions.contains(&line), "{line}: {instructions}");
+        assert!(lead.contains(&format!("- {n}")), "{n}: {lead}");
+    }
+
+    // One Undo removes the bots, the chat, the seven skills and all three routines
+    let (s, u) = undo(&e, v["action_id"].as_str().unwrap()).await;
+    assert!(s.is_success(), "{s} {u}");
+    let undone = counts(&e).await;
+    assert_eq!(Counts { actions: undone.actions, ..before }, undone);
+
+    // With no answers at all, the about lines are left out and the team asks once instead
+    let e = setup().await;
+    let (s, v) = create(&e, json!({"template_id": "recruiting"})).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let texts = team_texts(&e, &v).await;
+    let instructions = text(&texts, "team instructions");
+    for gone in ["- Name:", "- Roles we're hiring for:", "- Who we hire for:"] {
+        assert!(!instructions.contains(gone), "{gone}: {instructions}");
+    }
+    assert!(instructions.contains("we ask you once"), "{instructions}");
+    assert!(!text(&texts, "Candidates persona").contains("You work for"));
     assert!(texts.iter().all(|(_, t)| !t.contains("{{")), "{texts:?}");
     assert!(v["routines"].as_array().unwrap().iter().all(|r| r["enabled"] == false), "{v}");
 }

@@ -48,6 +48,28 @@ fn clean_words(spec: &Value) -> Value {
     Value::Object(out)
 }
 
+/// The action by name, unchecked for size ([`Made::act`] checks that).
+fn act(ctx: &mut KitCtx, state: &mut Value, actor: &Viewer, name: &str, body: &Value) -> Result<(), KitError> {
+    match name {
+        "put" => collections::put(ctx, state, actor, body),
+        "take_back" => collections::take_back(ctx, state, actor, body),
+        "answer" => actions::answer(ctx, state, actor, body),
+        "vote" => actions::vote(ctx, state, actor, body),
+        // The core lets only the host send these (HOST_ACTIONS)
+        "draw" => actions::draw(ctx, state, body),
+        "timer_start" => actions::timer_start(ctx, state, body),
+        "timer_stop" => actions::timer_stop(ctx, state, body),
+        "lock" => actions::lock(ctx, state, body, true),
+        "unlock" => actions::lock(ctx, state, body, false),
+        "turn_next" => actions::turn(ctx, state, body, false),
+        "turn_skip" => actions::turn(ctx, state, body, true),
+        "reveal" => actions::reveal(ctx, state, body),
+        "step" => actions::step(ctx, state, body),
+        "adjust" => actions::adjust(ctx, state, body),
+        _ => Err(KitError::BadInput(format!("unknown action {name}"))),
+    }
+}
+
 impl Kit for Made {
     fn id(&self) -> &'static str {
         MADE_ID
@@ -89,25 +111,14 @@ impl Kit for Made {
         actions::forget(state, player_id);
     }
 
+    /// The action, then L6's state cap: a state over [`spec::MAX_STATE_BYTES`] is a 409 `full`.
+    /// The core saves a kit's state only on `Ok`, so nothing of that action is kept.
     fn act(&self, ctx: &mut KitCtx, state: &mut Value, actor: &Viewer, name: &str, body: &Value) -> Result<(), KitError> {
-        match name {
-            "put" => collections::put(ctx, state, actor, body),
-            "take_back" => collections::take_back(ctx, state, actor, body),
-            "answer" => actions::answer(ctx, state, actor, body),
-            "vote" => actions::vote(ctx, state, actor, body),
-            // The core lets only the host send these (HOST_ACTIONS)
-            "draw" => actions::draw(ctx, state, body),
-            "timer_start" => actions::timer_start(ctx, state, body),
-            "timer_stop" => actions::timer_stop(ctx, state, body),
-            "lock" => actions::lock(ctx, state, body, true),
-            "unlock" => actions::lock(ctx, state, body, false),
-            "turn_next" => actions::turn(ctx, state, body, false),
-            "turn_skip" => actions::turn(ctx, state, body, true),
-            "reveal" => actions::reveal(ctx, state, body),
-            "step" => actions::step(ctx, state, body),
-            "adjust" => actions::adjust(ctx, state, body),
-            _ => Err(KitError::BadInput(format!("unknown action {name}"))),
+        act(ctx, state, actor, name, body)?;
+        if collections::json_len(state) > spec::MAX_STATE_BYTES {
+            return Err(KitError::Coded { status: 409, code: "full", message: spec::STATE_FULL.into(), extra: json!({ "max_bytes": spec::MAX_STATE_BYTES }) });
         }
+        Ok(())
     }
 
     /// A timer that ran out locks its collection, and `reveal_at` passing is the full reveal
@@ -128,6 +139,8 @@ impl Kit for Made {
         if let Some(o) = out.as_object_mut() {
             o.extend(actions::view_parts(ctx.spec, state, ctx.players, viewer, ctx.now));
         }
+        // L6: at most the newest 200 rows a list and 64 KB in all, with true counts
+        collections::bound(&mut out, state);
         out
     }
 
