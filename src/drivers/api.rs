@@ -161,12 +161,12 @@ pub(crate) fn provider_name(url: &str) -> String {
     known.into()
 }
 
-/// The reply for a model call that failed and doesn't fail over: one that never reached its
-/// provider names it and says what to check; any other keeps the provider's own words.
 /// How a turn's reply starts when a model call failed after the turn had run tools; the turn
 /// keeps what the tools did, but its result is that error (see [`TurnOutput::is_error`]).
 const FAILED_AFTER_TOOLS: &str = "⚠️ The model request failed after running tools: ";
 
+/// The reply for a model call that failed and doesn't fail over: one that never reached its
+/// provider names it and says what to check; any other keeps the provider's own words.
 fn failed_reply(e: &ApiError) -> String {
     match &e.unreachable {
         Some(provider) => format!(
