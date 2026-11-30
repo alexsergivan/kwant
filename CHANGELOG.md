@@ -8,6 +8,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.10.0] - 2026-11-30
+
+kwant 0.10.0: Pocket apps on by default, so guests can join your quizzes and Secret Santas from their phones, a Pocket apps switch in Settings › All spaces › Bots on their own, a sixth ready-made team, Local services, with ready-made teams now built from packs, a Retry button on a failed hand-off in the Inbox, so the result still reaches the chat that asked, Telegram approval requests that say what the bot wants to do in plain words and tool rows that say “Saved a note: …” with the note's words instead of “memory add · kwnt_tools”.
+
+### Added
+- Settings › All spaces › Bots on their own has a **Pocket apps** switch, right after “Bots can use their own tools”. Off, guests can't join and bots can't make pocket apps; turning it off while pocket apps are open says how many guests can't play, and a kit list set through the API shows which kits are on, with **Turn all on** (#1453)
+- A sixth ready-made team, **Local services**: FrontDesk takes enquiries and booking requests from your inbox, Bookings keeps the booking list with a reminder the day before, and Reviews drafts replies to reviews. It asks for your business name, what you sell and your area; its three routines start paused, and it never changes prices, offers refunds or discounts, or sends anything to a customer without your OK. Ready-made teams are now packs (`packs/<id>/`), and `kwnt pack check <dir>` checks one (#1093)
+- A hand-off that failed or was interrupted now has a Retry button in the Inbox: it runs the hand-off again and the result goes back to the chat that asked. In the hand-off's own thread, Retry does the same instead of only sending the message again (#1426)
+
+### Changed
+- Pocket apps are on by default: guests join your quizzes, Secret Santas and other pocket apps from their phones, with no account, and bots can make them. **Upgrading:** an install that never set Pocket apps gets them on at 0.10.0; a stored off or kit list is kept. Turn them off in Settings › All spaces › Bots on their own, or with `POST /api/settings {"pocket_apps":"off"}`. The guest port opens only while a pocket app exists and closes after the last one is deleted (#1451)
+- When a bot saves or updates a note, its tool row now says “Saved a note: “Never post on Sundays”” (or “Updated a note”, “Tried to save a note” when it failed) instead of “memory add · kwnt_tools”, and a reply whose only work was saving notes reads Done without a “Not checked” warning (#1447)
+
+### Fixed
+- A Telegram approval request now names a known tool in plain words ("Concierge wants to send a message on Slack.", "Browser wants to use the browser."), the same words as the phone notification, instead of its internal tool and server names (#1434)
+
 ## [Mac 0.9.62] - 2026-11-30
 
 kwant 0.9.62: a Say why box that grows with your words, and plain answers without a “Not checked” warning, checkpoint clean-up that keeps every task's newest good run when the 2 GB store is full, hand-off results that are saved on a second try instead of going missing from the lead's chat, a sidebar line that says "Back 16:42 · usage limit" instead of looking free, an Inbox that shows a finished team job as one Done row, with its hand-offs listed inside it, approval notifications that say what the bot wants to do, a “✕ You said no” line that stays in the chat after you deny a request, with the words you gave, and a reply that no longer calls your own no a failed step, a hand-off card that says a usage limit stopped it and where Retry sends the result, with reset times on your clock, an Inbox subtitle that names the questions still waiting on you instead of saying “Nothing new” above them, space documents that every bot can read and quote, and price lists added as a CSV and ffmpeg built into the Docker image and the Mac app, so bots can read videos with nothing extra to install.
