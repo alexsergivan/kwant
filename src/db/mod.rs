@@ -3,6 +3,7 @@ pub mod pocket;
 pub mod profiles;
 pub mod browser_sites;
 pub mod continuity;
+pub mod search_extra;
 pub mod threads;
 pub mod tool_failures;
 pub mod zombie;

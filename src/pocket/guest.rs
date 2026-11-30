@@ -30,9 +30,10 @@ use std::time::Duration;
 use tokio::sync::broadcast::error::RecvError;
 
 /// The page's Content-Security-Policy (pa5's page must fit it: no inline script or style, no
-/// third-party anything).
+/// third-party anything). pa12 P1 (G2): frames, objects and workers are named, so a later change
+/// to `default-src` can't widen what the page may frame (only its own app documents).
 pub const CSP: &str =
-    "default-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'";
+    "default-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self'; frame-src 'self'; object-src 'none'; worker-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'";
 /// Request bodies on the guest port: names, PINs and small actions only.
 pub const BODY_LIMIT: usize = 16 * 1024;
 /// Guest keys outlive any pocket's retention; the key dies with the pocket anyway.
@@ -1012,6 +1013,24 @@ async fn serve_ws(mut socket: WebSocket, state: AppState, code: String, who: WsW
 mod tests {
     use super::*;
     use axum::body::to_bytes;
+
+    #[test]
+    fn the_page_csp_names_frames_objects_and_workers() {
+        // pa12 P1 (security-review.md G2): the page may frame only its own origin (the app
+        // documents), never an object, and is still never framed itself.
+        let parts: Vec<&str> = CSP.split("; ").collect();
+        for d in [
+            "default-src 'self'",
+            "frame-src 'self'",
+            "object-src 'none'",
+            "worker-src 'self'",
+            "frame-ancestors 'none'",
+            "base-uri 'none'",
+        ] {
+            assert!(parts.contains(&d), "{d} missing from {CSP}");
+        }
+        assert!(!CSP.contains("unsafe") && !CSP.contains('*') && !CSP.contains("http"), "{CSP}");
+    }
 
     fn files(name: &str) -> Option<Cow<'static, [u8]>> {
         match name {
