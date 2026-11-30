@@ -40,6 +40,7 @@ pub mod picture_claims;
 pub mod point;
 pub mod delivery_check;
 pub mod video;
+pub mod watch_video;
 pub mod questions;
 pub mod activity;
 pub mod bot_status;
