@@ -173,17 +173,31 @@ async fn publish_before_a_passed_check_is_refused() {
     let (text, err) = tool(&e, &token, MAKE, args("publish", &code, 7)).await;
     assert!(err && text.contains("has no version 7"), "{text}");
 
-    // A failed check can't be published either: a secret written in the words shows before the reveal
+    // A secret written in the words is refused at draft time now (pa12 L7), so no version is made
     let mut leaky = shelf();
     // (Not "Moby Dick": the word filter refuses one of its words, which is right for guest-facing words)
     leaky["secrets"] = json!({"pick": ["Jane Eyre"]});
     leaky["words"] = json!({"hint": "The host's pick is Jane Eyre"});
     let (text, err) = tool(&e, &token, MAKE, json!({"action": "draft", "code": code, "spec": leaky})).await;
+    assert!(err && text.starts_with("Nothing was made: words.hint gives away secrets.pick[0]"), "{text}");
+    assert_eq!(states(&e, &code).await, (vec![versions::DRAFT.to_string()], None), "no new version");
+
+    // A failed check can't be published either: guests pick a row of "pool", but only the host
+    // puts into it and each guest sees only their own rows, so the dry run's guest finds none.
+    // The draft-time checks pass it; only the dry run finds it.
+    let mut blind = shelf();
+    blind["collections"]["pool"] = json!({"read": "mine", "write": "host", "fields": {"name": {"type": "text", "max": 40}}});
+    blind["collections"]["picks"] = json!({"read": "mine", "write": "guest_one", "fields": {"pick": {"type": "row", "of": "pool"}}});
+    let (text, err) = tool(&e, &token, MAKE, json!({"action": "draft", "code": code, "spec": blind})).await;
     assert!(!err, "{text}");
     let (_, v2) = drafted(&text);
     let (text, err) = tool(&e, &token, MAKE, args("check", &code, v2)).await;
     assert!(err, "{text}");
-    assert!(text.starts_with(&format!("Check failed for version {v2}: A secret from \"pick\"")) && text.contains("Nothing is live."), "{text}");
+    assert!(
+        text.starts_with(&format!("Check failed for version {v2}: Dry run: field \"pick\" of \"picks\" points at \"pool\""))
+            && text.contains("Nothing is live."),
+        "{text}"
+    );
     assert_eq!(e.state.db.pocket_app_version(&code, v2).await.unwrap().unwrap().state, versions::FAILED);
     let (text, err) = tool(&e, &token, MAKE, args("publish", &code, v2)).await;
     assert!(err && text.contains("hasn't passed its check"), "{text}");
