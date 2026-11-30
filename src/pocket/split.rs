@@ -160,7 +160,7 @@ pub fn fmt(cents: i64, cur: Currency) -> String {
     let whole = (c / scale).to_string();
     let mut grouped = String::new();
     for (i, ch) in whole.chars().enumerate() {
-        if i > 0 && (whole.len() - i) % 3 == 0 {
+        if i > 0 && (whole.len() - i).is_multiple_of(3) {
             grouped.push(',');
         }
         grouped.push(ch);
@@ -262,14 +262,14 @@ pub fn settle(nets: &[i64]) -> Vec<(usize, usize, i64)> {
     let mut owe: Vec<i64> = nets.iter().map(|&x| if x < 0 { -x } else { 0 }).collect();
     let mut get: Vec<i64> = nets.iter().map(|&x| if x > 0 { x } else { 0 }).collect();
     let mut out = Vec::new();
-    for d in 0..nets.len() {
-        if owe[d] == 0 {
+    for (d, o) in owe.iter_mut().enumerate() {
+        if *o == 0 {
             continue;
         }
-        if let Some(c) = (0..nets.len()).find(|&c| get[c] > 0 && get[c] == owe[d]) {
-            out.push((d, c, owe[d]));
+        if let Some(c) = get.iter().position(|&g| g > 0 && g == *o) {
+            out.push((d, c, *o));
             get[c] = 0;
-            owe[d] = 0;
+            *o = 0;
         }
     }
     // The biggest amount, the earliest member on a tie
