@@ -255,7 +255,7 @@ export const FrameworkSheet: React.FC<{
         aria-modal="true"
         aria-labelledby={titleId}
         data-fw-sheet
-        className="kw-dialog-panel kw-sheet outline-none w-full max-w-[680px] max-h-[90vh] overflow-y-auto rounded-2xl border border-zinc-800 bg-zinc-900 text-zinc-100 shadow-2xl"
+        className="kw-dialog-panel kw-sheet !pb-0 outline-none w-full max-w-[680px] max-h-[90vh] overflow-y-auto rounded-2xl border border-zinc-800 bg-zinc-900 text-zinc-100 shadow-2xl"
       >
         <form onSubmit={submit}>
           <div className="px-6 pt-5 max-md:px-4 max-md:pt-2">
@@ -325,7 +325,7 @@ export const FrameworkSheet: React.FC<{
             </div>
           </fieldset>
 
-          <div className="sticky bottom-0 border-t border-zinc-800 bg-zinc-900 px-6 max-md:px-4 py-3 space-y-2">
+          <div className="sticky bottom-0 border-t border-zinc-800 bg-zinc-900 px-6 max-md:px-4 pt-3 pb-[max(0.75rem,calc(env(safe-area-inset-bottom)+0.75rem))] space-y-2">
             {error !== null && (
               <p role="alert" className="text-xs text-bad" data-framework-error>
                 Couldn’t save. Try again.{error ? ` ${error}` : ''}
