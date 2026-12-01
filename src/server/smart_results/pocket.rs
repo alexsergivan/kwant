@@ -20,7 +20,7 @@ use sqlx::SqliteConnection;
 use crate::db::models::{MessageExtra, NewMessage};
 use crate::db::pocket::PocketRow;
 use crate::pocket::kits::Player;
-use crate::server::{desk_tool, gather_tool, queue_tool, santa_tool, wall_tool};
+use crate::server::{desk_tool, gather_tool, queue_tool, santa_tool, split_tool, wall_tool};
 use crate::db::quiz_drafts::QuizDraftRow;
 use crate::mcp::SELF_SERVER_NAME;
 use crate::quizmaster::card::{Card, State};
@@ -53,6 +53,7 @@ pub async fn candidate(conn: &mut SqliteConnection, input: &NewMessage, extra: &
         Called::Queue(_) => crate::pocket::queue::ID,
         Called::Gather(_) => crate::pocket::gather::ID,
         Called::Wall(_) => crate::pocket::wall::ID,
+        Called::Split(_) => crate::pocket::split::ID,
     };
     if !switch.allows(kit) {
         return None;
@@ -80,7 +81,7 @@ pub async fn candidate(conn: &mut SqliteConnection, input: &NewMessage, extra: &
             let code = kit_made_this_turn(&mut *conn, crate::pocket::queue::ID, input, extra).await?;
             return queue_candidate(&mut *conn, &code, input, extra).await;
         }
-        Called::Gather(named) | Called::Wall(named) => {
+        Called::Gather(named) | Called::Wall(named) | Called::Split(named) => {
             let code = match named {
                 Named::Id(code) => code,
                 Named::MadeThisTurn => kit_made_this_turn(&mut *conn, kit, input, extra).await?,
@@ -114,6 +115,8 @@ enum Called {
     Gather(Named),
     /// The photo wall `wall_create` made (party-card-and-results), the same two ways.
     Wall(Named),
+    /// The Split costs trip `split_create` made (trip-split-kit), the same two ways.
+    Split(Named),
 }
 
 /// The turn's last call that names a card, of any kind.
@@ -124,8 +127,9 @@ fn last_named(input: &NewMessage) -> Option<Called> {
     let queue = made_named_at(input, queue_tool::TOOL, queue_tool::CARD_TEXT_HEAD, queue_tool::holds_queue).map(|(i, n)| (i, Called::Queue(n)));
     let gather = made_named_at(input, gather_tool::TOOL, gather_tool::CARD_TEXT_HEAD, gather_tool::holds_gather).map(|(i, n)| (i, Called::Gather(n)));
     let wall = made_named_at(input, wall_tool::TOOL, wall_tool::CARD_TEXT_HEAD, wall_tool::holds_wall).map(|(i, n)| (i, Called::Wall(n)));
+    let split = made_named_at(input, split_tool::TOOL, split_tool::CARD_TEXT_HEAD, split_tool::holds_split).map(|(i, n)| (i, Called::Split(n)));
     // No two calls share a place in the turn
-    [quiz, santa, desk, queue, gather, wall].into_iter().flatten().max_by_key(|(i, _)| *i).map(|(_, c)| c)
+    [quiz, santa, desk, queue, gather, wall, split].into_iter().flatten().max_by_key(|(i, _)| *i).map(|(_, c)| c)
 }
 
 /// The Secret Santa the turn's last `santa_create` call that made one names, and that call's place
@@ -247,6 +251,7 @@ fn santa_block(code: &str, c: santa_tool::Card) -> Pocket {
         queue: None,
         gather: None,
         wall: None,
+        split: None,
     }
 }
 
@@ -353,6 +358,7 @@ fn desk_block(code: &str, title: &str, ended: bool, d: Value) -> Pocket {
         queue: None,
         gather: None,
         wall: None,
+        split: None,
     }
 }
 
@@ -460,6 +466,7 @@ fn queue_block(code: &str, title: &str, ended: bool, q: Value) -> Pocket {
         queue: Some(q),
         gather: None,
         wall: None,
+        split: None,
     }
 }
 
@@ -537,13 +544,32 @@ pub fn party_part(kit: &str, spec: &Value, kit_state: &Value, players: &[Player]
         let live = w["state"] == "open";
         return Some((if live { "live" } else { "ended" }, w));
     }
+    // trip-split-kit: the kit's host view (the host seat's balances, the costs, the settle-up list)
+    // plus `host_summary` and its own `join` while open. Live until the pocket ends.
+    if kit == crate::pocket::split::ID {
+        let mut v = k.view(&ctx, kit_state, &Viewer::Host);
+        if !v.is_object() {
+            return None;
+        }
+        v["summary"] = k.host_summary(&ctx, kit_state);
+        if ended {
+            v["ended"] = Value::Bool(true);
+        } else if let Some(j) = join {
+            v["join"] = j;
+        }
+        return Some((if ended { "ended" } else { "live" }, v));
+    }
     None
 }
 
 /// The `pocket` block for a `gather` or `wall` card: the kit's own part (see [`party_part`]) and
 /// none of the quiz's parts.
 pub fn party_block(code: &str, kit: &str, title: &str, state: &str, part: Value) -> Pocket {
-    let (gather, wall) = if kit == crate::pocket::gather::ID { (Some(part), None) } else { (None, Some(part)) };
+    let (gather, wall, split) = match kit {
+        crate::pocket::gather::ID => (Some(part), None, None),
+        crate::pocket::split::ID => (None, None, Some(part)),
+        _ => (None, Some(part), None),
+    };
     Pocket {
         id: "b0".into(),
         title: None,
@@ -574,6 +600,7 @@ pub fn party_block(code: &str, kit: &str, title: &str, state: &str, part: Value)
         queue: None,
         gather,
         wall,
+        split,
     }
 }
 
@@ -744,7 +771,9 @@ pub fn from_meta(extra: &MessageExtra) -> Option<Block> {
     let reference = format!("pocket:{code}");
     // party-card-and-results: an ended RSVP, sign-up, vote or wall carries its own part instead of
     // `results` (`schedule::ended_block`)
-    let party = (p.kit == crate::pocket::gather::ID && p.gather.is_some()) || (p.kit == crate::pocket::wall::ID && p.wall.is_some());
+    let party = (p.kit == crate::pocket::gather::ID && p.gather.is_some())
+        || (p.kit == crate::pocket::wall::ID && p.wall.is_some())
+        || (p.kit == crate::pocket::split::ID && p.split.is_some());
     if p.state != "ended" || p.code != code || p.provenance.reference.as_deref() != Some(reference.as_str()) || !(RESULT_KITS.contains(&p.kit.as_str()) || party) {
         return None;
     }
@@ -863,6 +892,7 @@ fn block(row: &QuizDraftRow, card: &Card, tz: Option<&str>) -> Pocket {
         queue: None,
         gather: None,
         wall: None,
+        split: None,
     }
 }
 
@@ -945,6 +975,7 @@ mod tests {
             queue: None,
             gather: None,
             wall: None,
+            split: None,
         }
     }
 
