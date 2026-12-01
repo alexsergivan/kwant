@@ -775,6 +775,9 @@ impl Kit for Queue {
     fn id(&self) -> &'static str {
         ID
     }
+    fn name(&self) -> &'static str {
+        "Queue ticket"
+    }
 
     fn rules(&self, spec: &Value) -> KitRules {
         KitRules {

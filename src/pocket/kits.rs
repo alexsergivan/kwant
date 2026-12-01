@@ -161,6 +161,12 @@ pub enum KitError {
 
 pub trait Kit: Send + Sync + 'static {
     fn id(&self) -> &'static str;
+    /// pocket-apps-known: the name people know the kit by, as the bots' "Pocket apps" note lists
+    /// it (`Secret Santa`, not `santa`). A new kit shows in the note by being registered in
+    /// [`kit`]; until it names itself, the note shows its id.
+    fn name(&self) -> &'static str {
+        self.id()
+    }
     fn rules(&self, spec: &Value) -> KitRules;
     /// `Err` is a plain sentence for the bot or the person (shown as is).
     fn validate_spec(&self, spec: &Value) -> Result<(), String>;
@@ -364,6 +370,12 @@ pub fn kit_ids() -> Vec<&'static str> {
 /// Settings lists, since `made` has its own switch, `pocket_make`.
 pub fn plain_kit_ids() -> Vec<&'static str> {
     kit_ids().into_iter().filter(|id| *id != MADE_ID).collect()
+}
+
+/// pocket-apps-known: the ready-made kits a person can be offered, in registry order: every
+/// [`plain_kit_ids`] kit but the core's `test` kit. A kit registered in [`kit`] joins by itself.
+pub fn ready_made_kits() -> Vec<&'static dyn Kit> {
+    plain_kit_ids().into_iter().filter(|id| *id != "test").filter_map(kit).collect()
 }
 
 fn test_kit_allowed() -> bool {
