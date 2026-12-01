@@ -6,8 +6,8 @@ use super::chrome_download::{self, ChromeSetup};
 use super::browser_proxy::{BrowserProxy, ENV_BYPASS, ENV_PROXY};
 use super::computer::{self, ComputerMode};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
-use std::{collections::HashMap, path::{Path, PathBuf}, time::Duration};
+use serde_json::{json, Value};
+use std::{collections::{HashMap, HashSet}, path::{Path, PathBuf}, time::Duration};
 use tokio::{process::Command, sync::Mutex, time::{sleep, timeout}};
 
 /// The `--pids-limit` of kwant's own browser container ([`managed_run_args`]): processes and
@@ -833,15 +833,19 @@ impl BrowserService {
         self.pages_seen.forget(key);
         let mut lock = self.state.lock().await;
         if let Some(state) = lock.as_mut() {
+            // Close any popups this page opened and left open (a sign-in tab nobody finished, a
+            // `target=_blank` link) before the page itself goes, over the browser-level
+            // connection rather than this page's cached controller: `close_idle_connections`
+            // drops that controller 20 minutes before `sweep_idle` gets here, so by the normal
+            // idle path the controller is already gone and nothing would otherwise track the
+            // popup, leaking it as before (#753 follow-up).
+            if let Some(target) = state.sessions.get(key).map(|s| s.target.clone()) {
+                Self::close_popups(&state.browser, &target).await;
+            }
             // Drop this page's own cached controller too (#753): otherwise its downloads/site
             // guard/popups connections to the browser outlive the page they were opened for,
-            // even though `Target.closeTarget` below ends the page itself. First close any
-            // popups it opened and left open (a sign-in tab nobody finished, a `target=_blank`
-            // link): once the controller is gone nothing still tracks them, so they'd otherwise
-            // sit in the browser as leaked renderers until the container is rebuilt.
-            if let Some(ctrl) = state.controllers.remove(key) {
-                Self::close_popups(&state.browser, &ctrl).await;
-            }
+            // even though `Target.closeTarget` below ends the page itself.
+            state.controllers.remove(key);
             if let Some(session) = state.sessions.remove(key) {
                 let _ = state.browser.send_cdp_command("Target.closeTarget", json!({"targetId": session.target})).await;
                 self.save_sessions(&state.sessions).await?;
@@ -850,11 +854,28 @@ impl BrowserService {
         Ok(())
     }
 
-    /// Closes the popups `ctrl`'s page opened and left open, through the browser-level `browser`
-    /// connection (the page's own connection is going away with `ctrl`).
-    async fn close_popups(browser: &BrowserController, ctrl: &BrowserController) {
-        for target in ctrl.open_popup_targets() {
-            let _ = browser.send_cdp_command("Target.closeTarget", json!({"targetId": target})).await;
+    /// Closes every page the browser still has open whose opener is `target`, transitively (a
+    /// popup that itself opened another): reads `Target.getTargets` over the browser-level
+    /// `browser` connection, since the page's own cached controller — the only other place that
+    /// tracks its popups — may already be gone (dropped on idle, or never reconnected).
+    async fn close_popups(browser: &BrowserController, target: &str) {
+        let Ok(targets) = browser.send_cdp_command("Target.getTargets", json!({})).await else { return };
+        let infos: Vec<&Value> = targets["targetInfos"].as_array().into_iter().flatten().collect();
+        let mut chain = vec![target.to_string()];
+        let mut seen: HashSet<String> = chain.iter().cloned().collect();
+        let mut i = 0;
+        while i < chain.len() {
+            let opener = chain[i].clone();
+            i += 1;
+            for info in &infos {
+                if info["type"] != "page" || info["openerId"].as_str() != Some(opener.as_str()) { continue; }
+                if let Some(id) = info["targetId"].as_str() {
+                    if seen.insert(id.to_string()) { chain.push(id.to_string()); }
+                }
+            }
+        }
+        for id in chain.into_iter().skip(1) {
+            let _ = browser.send_cdp_command("Target.closeTarget", json!({"targetId": id})).await;
         }
     }
 
@@ -891,16 +912,14 @@ impl BrowserService {
         if let Some(state) = lock.as_mut() {
             // Its own and its job pages' cached controllers go with the context (#753): their
             // downloads/site-guard/popups tasks would otherwise outlive the disposed context.
-            let team_ctrl = state.controllers.remove(id);
+            state.controllers.remove(id);
             state.controllers.retain(|k, _| !k.starts_with(&prefix));
             if let Some(session) = state.sessions.remove(id) {
                 if session.context.is_empty() {
                     // A local tab in the shared profile, with no context of its own to dispose:
                     // close the tab, and any popup it left open (the dispose below covers a VM
                     // context's popups along with everything else in it).
-                    if let Some(ctrl) = &team_ctrl {
-                        Self::close_popups(&state.browser, ctrl).await;
-                    }
+                    Self::close_popups(&state.browser, &session.target).await;
                     let _ = state.browser.send_cdp_command("Target.closeTarget", json!({"targetId": session.target})).await;
                 } else {
                     state.browser.send_cdp_command("Target.disposeBrowserContext", json!({"browserContextId": session.context})).await?;

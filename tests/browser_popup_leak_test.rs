@@ -143,3 +143,36 @@ async fn closing_a_page_closes_the_popup_it_left_open() {
     let after = page_targets_settle_at(&endpoint, before).await;
     assert_eq!(after, before, "the popup the page left open closed with it, not leaked");
 }
+
+#[tokio::test]
+async fn closing_a_page_closes_its_popup_after_the_connection_was_dropped_first() {
+    let tmp = tempdir().unwrap();
+    let Some((endpoint, _chrome)) = start_chrome(&tmp.path().join("chrome")).await else { return };
+    let state = container_state(&tmp, endpoint.clone()).await;
+    let team = state.db.list_kwants(&SpaceId::default_space()).await.unwrap()[0].id.clone();
+    let key = job_page_key(&team, "k", "c1").unwrap();
+    let base = serve().await;
+
+    get_or_create_browser_controller(&state, &team).await.expect("the team page opens");
+    let before = page_target_count(&endpoint).await;
+
+    let ctrl = get_or_create_browser_controller(&state, &key).await.expect("a job page opens");
+    ctrl.navigate(&format!("{base}/opener")).await.unwrap();
+    assert_eq!(title_becomes(&ctrl, "opener").await, "opener");
+    click(&ctrl).await;
+    assert_eq!(title_becomes(&ctrl, "popup").await, "popup", "the popup opened and loaded");
+
+    let with_popup = page_target_count(&endpoint).await;
+    assert_eq!(with_popup, before + 2, "the job page and the popup it opened: {with_popup} vs {before}");
+
+    // What `close_idle_connections` does to a page idle past `CONN_IDLE_CLOSE`, well before
+    // `sweep_idle` gets to it 20 minutes later: drops its cached controller, the only other
+    // place that tracked the popup. The popup must still close with the page on this path, not
+    // just when `close_page` runs straight after opening it (the previous test).
+    assert!(state.browser_service.drop_connection(&key).await, "the job page had a cached controller to drop");
+
+    browser_pages::close_page(&state, &key).await;
+
+    let after = page_targets_settle_at(&endpoint, before).await;
+    assert_eq!(after, before, "the popup closed with its page even though the page's connection was dropped first");
+}
