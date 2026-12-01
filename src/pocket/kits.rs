@@ -349,6 +349,7 @@ pub fn kit(id: &str) -> Option<&'static dyn Kit> {
         super::wall::ID => Some(&super::wall::Wall),
         super::desk::ID => Some(&super::desk::Desk),
         super::queue::ID => Some(&super::queue::Queue),
+        super::split::ID => Some(&super::split::Split),
         MADE_ID => Some(&super::made::Made),
         _ => None,
     }
@@ -356,7 +357,7 @@ pub fn kit(id: &str) -> Option<&'static dyn Kit> {
 
 /// Every kit id this build can make a pocket with.
 pub fn kit_ids() -> Vec<&'static str> {
-    ["test", crate::kits::quiz::KIT_ID, super::santa::ID, super::gather::ID, super::wall::ID, super::desk::ID, super::queue::ID, MADE_ID].into_iter().filter(|id| kit(id).is_some()).collect()
+    ["test", crate::kits::quiz::KIT_ID, super::santa::ID, super::gather::ID, super::wall::ID, super::desk::ID, super::queue::ID, super::split::ID, MADE_ID].into_iter().filter(|id| kit(id).is_some()).collect()
 }
 
 /// Every kit id but [`MADE_ID`] (pa12 L2): what `pocket_apps=on` turns on by itself and what
