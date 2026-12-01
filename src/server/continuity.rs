@@ -684,6 +684,12 @@ async fn offered_tools(state: &AppState, scope: &SelfScope) -> Value {
             list.push(super::method_doc::tool());
         }
     }
+    // kg3a: plans, only for the space's guide bot (kg4 names it); no other bot sees the tool
+    if super::bot_actions::plans_offered(state, &scope.kwant_id).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.push(super::bot_actions::plan_tool());
+        }
+    }
     if super::missions::foundry::enabled(state).await && matches!(state.db.drafting_run_of(&scope.kwant_id).await, Ok(Some(_))) {
         if let Some(list) = tools.as_array_mut() {
             list.push(super::missions::foundry::tool());
@@ -752,6 +758,12 @@ pub(crate) async fn self_tool_names(state: &AppState, scope: &SelfScope) -> Vec<
     if super::method_doc::offered(state, scope).await {
         if let Some(list) = tools.as_array_mut() {
             list.push(super::method_doc::tool());
+        }
+    }
+    // kg3a: plans, only for the space's guide bot (kg4 names it); no other bot sees the tool
+    if super::bot_actions::plans_offered(state, &scope.kwant_id).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.push(super::bot_actions::plan_tool());
         }
     }
     tools.as_array().map(|a| a.iter().filter_map(|t| t["name"].as_str().map(String::from)).collect()).unwrap_or_default()

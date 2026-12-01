@@ -26,6 +26,7 @@ import { moodNoticed } from '../kwantMood';
 import { perkBot } from '../avatarLife';
 import { newestReplyIds } from '../avatarFaces';
 import { NewTag } from './NewTag';
+import { ComposerPlusMenu } from './ComposerPlusMenu';
 import { PHONE_QUERY, SM_QUERY, TOUCH_QUERY } from '../layout';
 import { useMedia } from '../useMedia';
 import { answersChip, composerStacked, fitPlaceholder, hintLearned, hintLineShows, keyboardMode, markHintLearned, measureText16, phonePlaceholder, suggestedShows } from '../composer';
@@ -260,6 +261,10 @@ const REPLY_PLAIN = 'kw-reply-plain text-sm leading-relaxed text-zinc-200 w-full
 const OTHER_BUBBLE = 'bg-transparent text-zinc-200 rounded-tl-sm border border-zinc-700';
 
 export interface ChatViewProps {
+  /** kg1: given, the paperclip becomes "+" (Attach files, New pocket app) and this opens the gallery sheet. */
+  onNewPocketApp?: () => void;
+  /** Pocket kits this kwant can make, for the menu's teaser line. */
+  pocketTeaser?: string;
   /** H3: a line under the person's held message ("Waiting for Juno: …", Try again), by message id. */
   heldNotes?: Record<string, React.ReactNode>;
   /**
@@ -641,6 +646,8 @@ const MessageRows = React.memo(
 );
 
 export const ChatView: React.FC<ChatViewProps> = ({
+  onNewPocketApp,
+  pocketTeaser,
   heldNotes,
   dropOff = false,
   title,
@@ -3004,6 +3011,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
   const layerPhase: DropPhase | null = livePhase ?? exiting;
   const composerLit = livePhase === 'over';
+  const toolDesk = 'w-11 h-11 sm:w-9 sm:h-9 text-zinc-300 hover:text-zinc-50 hover:bg-white/[0.08] focus-visible:outline-sky-400';
   const toolPhone = 'w-11 h-11 text-[#a39dcc] hover:text-zinc-100 hover:bg-white/[0.06] active:bg-white/[0.06] focus-visible:outline-[#b8adff]';
   // Phone hint row (spec A2): no "@ mention · attach files" on touch, and "Answers:" only where it isn't
   // obvious (channels and team chats, or a direct chat with an @mention typed).
@@ -3773,16 +3781,28 @@ export const ChatView: React.FC<ChatViewProps> = ({
           {/* Phone, in use: the tools get their own 44 px row under the text. Elsewhere this wrapper is
               display: contents, so the buttons sit beside the field as before. */}
           <div data-composer-tools className={stacked ? 'basis-full flex items-center h-11' : 'contents'}>
+          {onNewPocketApp ? (
+            <ComposerPlusMenu
+              phone={phone}
+              toolClass={phone ? toolPhone : toolDesk}
+              attachDisabled={uploadSlotsLeft(uploads) === 0}
+              attachTitle={uploadSlotsLeft(uploads) === 0 ? `Up to ${MAX_ATTACHMENTS} files per message` : ATTACH_TITLE}
+              onAttach={() => fileInputRef.current?.click()}
+              onNewPocketApp={onNewPocketApp}
+              teaser={pocketTeaser ?? 'Quiz, Secret Santa and more'}
+            />
+          ) : (
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
             disabled={uploadSlotsLeft(uploads) === 0}
             title={uploadSlotsLeft(uploads) === 0 ? `Up to ${MAX_ATTACHMENTS} files per message` : ATTACH_TITLE}
             aria-label="Attach files"
-            className={`${phone ? toolPhone : 'w-11 h-11 sm:w-9 sm:h-9 text-zinc-300 hover:text-zinc-50 hover:bg-white/[0.08] focus-visible:outline-sky-400'} rounded-xl flex items-center justify-center flex-shrink-0 disabled:opacity-40 disabled:cursor-not-allowed transition-colors focus-visible:outline focus-visible:outline-2`}
+            className={`${phone ? toolPhone : toolDesk} rounded-xl flex items-center justify-center flex-shrink-0 disabled:opacity-40 disabled:cursor-not-allowed transition-colors focus-visible:outline focus-visible:outline-2`}
           >
             <Paperclip size={phone ? 18 : 17} aria-hidden="true" />
           </button>
+          )}
           <button
             type="button"
             onClick={() => {
