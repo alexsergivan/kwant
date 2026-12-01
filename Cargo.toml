@@ -92,6 +92,10 @@ test-seams = []
 # looks for a new kwant release, exactly as with KWNT_UPDATE_CHECK=off. The package manager updates it.
 no-update-check = []
 
+[build-dependencies]
+# build.rs reads the kwant manual's features registry and What's new files (kwant_help)
+serde_json = "1.0"
+
 [dev-dependencies]
 tempfile = "3"
 # Tests (unit and integration) build kwnt with its test seams on
