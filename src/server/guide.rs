@@ -288,7 +288,7 @@ const WORK_NOUNS: &[&str] = &[
 /// count when it names part of something being built ("Add a settings page to the dashboard"),
 /// and "bot" counts only in a real question about the space's bots ("how can I delete a bot").
 pub fn is_kwant_question(prompt: &str) -> bool {
-    let text = normalise(prompt);
+    let text = normalise_prompt(prompt);
     let words: Vec<&str> = text.split(' ').filter(|w| !w.is_empty()).collect();
     let at = |phrase: &str| -> Vec<(usize, usize)> {
         let p: Vec<&str> = phrase.split(' ').collect();
@@ -337,7 +337,7 @@ pub fn is_kwant_question(prompt: &str) -> bool {
 }
 
 /// Lowercase, curly apostrophes straightened, punctuation other than `#`, `@` and `'` dropped.
-fn normalise(prompt: &str) -> String {
+fn normalise_prompt(prompt: &str) -> String {
     prompt
         .to_lowercase()
         .replace(['\u{2019}', '\u{2018}'], "'")

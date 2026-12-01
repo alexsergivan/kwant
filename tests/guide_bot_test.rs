@@ -242,7 +242,7 @@ async fn a_removed_pip_is_never_made_again() {
 #[tokio::test]
 async fn an_upgraded_space_gets_pip_quietly() {
     let (app, state, _tmp) = setup().await;
-    let writer = ok(&app, "POST", "/api/kwants", Some(specialist("Writer", "Copywriter", "You write product copy."))).await;
+    let writer = ok(&app, "POST", "/api/kwants", Some(specialist("Copysmith", "Copywriter", "You write product copy."))).await;
     let writer = writer["id"].as_str().unwrap().to_string();
     sent_to_bot(&app, &state, &writer, "hello").await;
     let unread = kwnt::server::away::unread_total(&state, &space()).await.unwrap();
