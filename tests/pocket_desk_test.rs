@@ -1077,7 +1077,7 @@ async fn a_make_desk_frees_a_guests_seat_a_day_after_their_last_message() {
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
 }
 
-/// Nobody reads a public desk: what would wait for a host is Santa's own line instead.
+/// Nobody answers on a public desk: what would wait for a host is Santa's own line instead.
 #[tokio::test]
 async fn a_make_desk_never_hands_a_guest_to_a_host() {
     let d = setup().await;
