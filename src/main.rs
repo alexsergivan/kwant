@@ -148,10 +148,11 @@ pub enum Commands {
 pub enum PackCommand {
     /// Check a pack folder before you share or import it: no secrets, tools, MCP servers,
     /// approvals or Dev mode, routines off, known presets, skills with owners and within the
-    /// size limit, every {{placeholder}} declared. Prints one line per problem and exits 1 if
-    /// there is any
+    /// size limit, every {{placeholder}} declared. A folder holding method.json is a Framework
+    /// (packs/methods/<id>) and gets the Framework check. Prints one line per problem and exits 1
+    /// if there is any
     Check {
-        /// The pack folder (the one holding pack.json)
+        /// The pack folder (the one holding pack.json or method.json)
         dir: std::path::PathBuf,
     },
 }
