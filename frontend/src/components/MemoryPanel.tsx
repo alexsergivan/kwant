@@ -232,7 +232,7 @@ export const MemoryRow: React.FC<{
             </button>
           </span>
           <p className="basis-full text-[10px] text-zinc-400 leading-relaxed">
-            {kwantName ?? 'The bot'} saved this as a rule. Pinned notes always load first.
+            {kwantName ?? 'The bot'} reads pinned notes every turn, even in a long list.
           </p>
         </div>
       )}

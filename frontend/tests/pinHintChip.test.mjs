@@ -59,7 +59,7 @@ test('a note with suggest_pin true shows the chip as a labelled group with Keep 
   const label = document.getElementById(chip.getAttribute('aria-labelledby'));
   assert.equal(label.textContent.trim(), 'Keep this always?');
   assert.ok(r.btn('Keep') && r.btn('Not now'));
-  assert.match(chip.textContent, /Mia saved this as a rule\. Pinned notes always load first\./);
+  assert.match(chip.textContent, /Mia reads pinned notes every turn, even in a long list\./);
   // Both are real buttons (Tab reaches them) with 44 px tap targets on phone.
   for (const b of [r.btn('Keep'), r.btn('Not now')]) {
     assert.equal(b.getAttribute('type'), 'button');
