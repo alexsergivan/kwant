@@ -301,16 +301,20 @@ pub fn bots_note(switch: &Switch) -> Option<String> {
         out.push_str(&format!("- On now: {}.\n", on.join("; ")));
         out.push_str(&format!("- Off: {}. {turn_on}\n", off.join("; ")));
     }
+    // With Make your own on, pocket_make (V2) answers a request no kit fits with a custom app, so
+    // the note doesn't also script "no ready-made pocket app" for that moment (Mira, ee415906).
     if switch.allows(kits::MADE_ID) {
         out.push_str(&format!(
-            "- Make your own is on: `{}` finds which ready-made app fits a request; call it first.\n",
+            "- Make your own is on: `{}` finds which ready-made app fits a request, and when none fits it makes a custom one from \
+            kwant's building blocks. Call it first and follow its answer.\n",
             crate::server::pocket_make_tool::TOOL
         ));
+    } else {
+        out.push_str(&format!(
+            "- When a request fits none of them, say plainly \"{NO_READY_MADE}\", then name the closest one or offer to do it in chat. "
+        ));
     }
-    out.push_str(&format!(
-        "- When a request fits none of them, say plainly \"{NO_READY_MADE}\", then name the closest one or offer to do it in chat. \
-        Never say pocket apps are only quizzes, and never make a standalone HTML file and call it a pocket app."
-    ));
+    out.push_str("- Never say pocket apps are only quizzes, and never make a standalone HTML file and call it a pocket app.");
     Some(out)
 }
 

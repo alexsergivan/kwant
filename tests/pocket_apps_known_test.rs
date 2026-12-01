@@ -105,16 +105,20 @@ async fn the_note_lists_every_kit_and_where_the_off_ones_are_turned_on() {
     assert_eq!(n.matches(&names.join("; ")).count(), 1, "the list once: {n}");
     assert!(!n.contains("Make your own"), "pocket_make is off: {n}");
 
-    // `on` with pocket_make on: Make your own is named
+    // `on` with pocket_make on: Make your own is named, and it (not the note) answers a request no
+    // kit fits, with a custom app, so the note drops the "no ready-made pocket app" line
     switches(&e, "on", "on").await;
     let n = note(&tools_section(&e).await).unwrap().to_string();
     assert!(n.contains(&format!("- Make your own is on: `{}`", pocket_make_tool::TOOL)), "{n}");
+    assert!(n.contains("when none fits it makes a custom one from kwant's building blocks. Call it first and follow its answer."), "{n}");
+    assert!(!n.contains(NO_READY_MADE) && n.contains("Never say pocket apps are only quizzes"), "{n}");
 
     // only `made`: none of the ready-made kits is on, one line with the way to turn them on
     switches(&e, kits::MADE_ID, "on").await;
     let n = note(&tools_section(&e).await).unwrap_or_else(|| panic!("a note while made is on")).to_string();
     assert!(n.contains(&format!("- None of them is on now. {turn_on}")), "{n}");
     assert!(!n.contains("- On now:") && !n.contains("- Off:") && n.contains("- Make your own is on:"), "{n}");
+    assert!(!n.contains(NO_READY_MADE) && n.contains("Never say pocket apps are only quizzes"), "{n}");
 
     // `off`: no note, and none of the pocket tools
     switches(&e, "off", "on").await;
