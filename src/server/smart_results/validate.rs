@@ -1339,3 +1339,66 @@ pub(super) fn has_html(s: &str) -> bool {
         c == '<' && s[i + 1..].chars().next().is_some_and(|n| n.is_ascii_alphabetic() || matches!(n, '/' | '!' | '?'))
     })
 }
+
+/// Rigel's QA of #1493 at 92b24f24, finding 2: `check_split` is the Split costs card's only privacy
+/// gate, so it gets its own test.
+#[cfg(test)]
+mod split_card_tests {
+    use super::check_split;
+    use crate::server::smart_results::pocket::party_block;
+    use serde_json::{json, Value};
+
+    /// A live card shaped like the kit's host view: two members, one cost, the settle-up list.
+    fn card() -> Value {
+        json!({
+            "currency": {"code": "EUR", "symbol": "€", "minor": 2, "after": false},
+            "open_list": false,
+            "locked_at": null,
+            "ended": false,
+            "me": "m1",
+            "is_host": true,
+            "can": {"add": true, "lock": true, "edit_any": true},
+            "members": [
+                {"id": "m1", "name": "Oleks", "avatar": null, "joined": true, "paid": 2400, "share": 1200, "balance": 1200},
+                {"id": "m2", "name": "Ana", "avatar": "fox", "joined": true, "paid": 0, "share": 1200, "balance": -1200}
+            ],
+            "costs": [{"id": "c1", "what": "Dinner", "cents": 2400, "paid_by": "m1", "shares": {"m1": 1200, "m2": 1200}}],
+            "settle": [{"from": "m2", "to": "m1", "cents": 1200}],
+            "payments": [],
+            "total": {"cents": 2400, "count": 1},
+            "notices": [],
+            "summary": {"joined": 2, "people": 2, "costs": 1, "payments": 0},
+            "join": {"mode": "anywhere", "anywhere_url": "https://kwant.si/p/ABCD"}
+        })
+    }
+
+    fn check(part: Value) -> Result<(), String> {
+        let p = party_block("ABCD", crate::pocket::split::ID, "Lisbon trip", "live", part);
+        check_split(&p, p.split.as_ref().unwrap())
+    }
+
+    #[test]
+    fn a_split_card_passes_and_one_carrying_a_secret_or_31_members_fails() {
+        assert_eq!(check(card()), Ok(()));
+
+        // A PIN, a token or a guest's player id at depth: refused, whatever the nesting
+        for (k, put) in [
+            ("pin", "/members/1"),
+            ("token", "/join"),
+            ("player_id", "/costs/0/shares"),
+        ] {
+            let mut c = card();
+            c.pointer_mut(put).unwrap().as_object_mut().unwrap().insert(k.into(), json!("x"));
+            assert_eq!(check(c), Err(format!("a split part carrying {k}")), "{k} at {put}");
+        }
+
+        // 31 members, one over the kit's cap
+        let mut c = card();
+        c["members"] = Value::Array((1..=31).map(|i| json!({"id": format!("m{i}"), "name": format!("P{i}")})).collect());
+        assert_eq!(check(c), Err("split members".into()));
+        // 30 is fine
+        let mut c = card();
+        c["members"] = Value::Array((1..=30).map(|i| json!({"id": format!("m{i}"), "name": format!("P{i}")})).collect());
+        assert_eq!(check(c), Ok(()));
+    }
+}
