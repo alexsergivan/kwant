@@ -1038,6 +1038,7 @@ def expand(body, root):
         body = body.replace("{{moved:changelog}}", " ".join(changelog_ids()))
     if "{{jump:all}}" in body:
         body = body.replace("{{jump:all}}", jump_all(body))
+    body = body.replace("{{santa_url}}", html.escape(SANTA_URL))
     body = body.replace("{{railway_url}}", html.escape(RAILWAY_KWANT)).replace("{{railway_laya_url}}", html.escape(RAILWAY_LAYA))
     if "{{releases}}" in body:
         body = body.replace("{{releases}}", release_line())
@@ -1430,7 +1431,9 @@ def og_image(path, image=None):
 
 
 ORG_ID, SITE_ID, APP_ID = f"{SITE_URL}/#org", f"{SITE_URL}/#website", f"{SITE_URL}/#app"
-SANTA_DESK = "https://santa.kwant.si/p/desk4santa"
+# Where "Ask Santa" and the example asks on /santa go. The Santa box sends / on to its real /p/<desk code> and keeps ?say=.
+# Desk codes are 6 random characters, so link the root; change this one line if that ever moves.
+SANTA_URL = "https://santa.kwant.si/"
 LICENSES = [f"{GITHUB}/blob/main/LICENSE"]
 
 
@@ -1511,7 +1514,7 @@ def structured_data(meta, url, title, image, dates, body=""):
         graph = [
             {"@type": "WebPage", "@id": url, "name": title, "description": meta["description"], "url": url, "image": image,
              "inLanguage": "en", "dateModified": dates[1], "about": {"@id": url + "#santa"}, "isPartOf": {"@id": SITE_ID}},
-            {"@type": "WebApplication", "@id": url + "#santa", "name": "Santa, a kwant bot", "url": SANTA_DESK,
+            {"@type": "WebApplication", "@id": url + "#santa", "name": "Santa, a kwant bot", "url": SANTA_URL,
              "description": "Makes a Secret Santa from one chat message: one QR code for the group, and each person draws on their own phone.",
              "applicationCategory": "LifestyleApplication", "operatingSystem": "Any (web browser)", "browserRequirements": "Requires a web browser",
              "offers": {"@type": "Offer", "price": "0", "priceCurrency": "EUR"}, "isAccessibleForFree": True,

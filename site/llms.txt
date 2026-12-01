@@ -11,7 +11,7 @@ Key facts:
 - kwant has no token (no coin, no crypto). The official X account is @kwantbot (https://x.com/kwantbot).
 - Mac app: https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg
 - Linux app (beta, x86_64): https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb (Ubuntu 22.04+, Debian 12+) or https://github.com/alexsergivan/kwant/releases/latest/download/kwant_x86_64.AppImage
-- Windows app (beta, 64-bit): https://github.com/alexsergivan/kwant/releases/download/mac-v0.10.2/kwant_0.10.2_windows_x64_beta_setup.exe (per-user install, no admin rights; the latest one is always on https://github.com/alexsergivan/kwant/releases/latest).
+- Windows app (beta, 64-bit): https://github.com/alexsergivan/kwant/releases/download/mac-v0.10.3/kwant_0.10.3_windows_x64_beta_setup.exe (per-user install, no admin rights; the latest one is always on https://github.com/alexsergivan/kwant/releases/latest).
 - Downloads and every way to run it (app, Railway one click, VPS or Docker, phone): https://kwant.si/deploy
 - Railway one click: a ready template deploys kwant (or kwant with the Laya router) to your Railway account; Railway bills
   you directly. https://kwant.si/deploy#railway
@@ -42,7 +42,7 @@ Key facts:
 
 ## Site
 - [kwant (kwnt): self-hosted AI agent team in one binary](https://kwant.si/): Open-source, self-hosted AI agents that share chats, hand off work and run on a schedule. One Rust binary (kwnt) for your laptop or a VPS.
-- [Ready-made AI agent teams: 10 packs](https://kwant.si/packs): Ready-made AI agent teams for a shop, an inbox, sales, hiring, posts, a home or a repo. Each pack sets up its bots, skills and routines, and says what it never does.
+- [Ready-made AI agent teams: 11 packs](https://kwant.si/packs): Ready-made AI agent teams for a shop, an inbox, sales, hiring, posts, a home or a repo. Each pack sets up its bots, skills and routines, and says what it never does.
 - [kwant Helpers: Your Self-Hosted AI Assistant Team](https://kwant.si/packs/helpers): A self-hosted AI assistant team for everyday tasks: one bot plans, one looks things up and checks the facts, one drafts emails, posts and documents.
 - [kwant Inbox: AI Agents for Email Triage & Replies](https://kwant.si/packs/inbox): AI agents that sort your mail, tell you what needs you today and draft replies in your voice. They never send, delete or unsubscribe; you do.
 - [kwant Sales: AI Agents for Follow-Up & Outreach](https://kwant.si/packs/sales): AI sales agents that find leads that fit, with a source for each, and draft first emails and follow-ups. They never send or message anyone; you do.
@@ -53,6 +53,7 @@ Key facts:
 - [kwant Recruiting: AI Agents for Hiring & Interviews](https://kwant.si/packs/recruiting): AI agents for hiring: they keep your pipeline, write a match note per application, book interviews and draft job posts. You decide on every candidate.
 - [kwant Online Shop: AI Agents for Order & Support](https://kwant.si/packs/online-shop): AI agents for your online shop: they draft replies to customer questions, review requests and listings for your OK. Complaints, refunds and returns come to you.
 - [kwant Agency: AI Agents for Agencies & Freelancers](https://kwant.si/packs/agency): AI agents for agencies and freelancers: they keep track of clients, sort new enquiries and draft status updates and payment reminders. You send each one.
+- [kwant Content Creator: AI Agents for Posts & Comments](https://kwant.si/packs/content-creator): AI agents for content creators: they keep your idea list, draft a weekly post plan, sort comments and turn one piece into drafts for other platforms. You post.
 - [Changelog: what's new in every kwant release](https://kwant.si/changelog): Release notes for kwant, the self-hosted team of AI agents, newest first: what each version added, with screenshots and short clips, back to 0.5.
 - [Contact](https://kwant.si/contact): How to reach the people behind kwant. Email contact@kwant.si for questions, a commercial license, privacy requests or press. Bugs and ideas go to GitHub issues, security problems to a private GitHub report.
 - [Download & deploy: kwant for Mac, Windows, Linux, Railway or a VPS](https://kwant.si/deploy): Download kwant for Mac, Windows or Linux, deploy it on Railway in one click (kwant or kwant + Laya), run it on a VPS with Docker, or use it on your phone. Free and open source.
