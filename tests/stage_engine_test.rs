@@ -304,6 +304,9 @@ async fn kwant_default_walks_plan_then_build() {
     assert_eq!(tl.len(), 1, "the lead gets the Plan block once");
     assert!(tl[0].contains("step \"Plan\"") && tl[0].contains("Lead hat"), "{}", tl[0]);
     assert!(!tl[0].contains("change's last step"), "plan isn't the last step");
+    // QA F1: no new stop for an existing coding lead
+    assert!(!tl[0].contains("wait for the person's OK"), "{}", tl[0]);
+    assert!(tl[0].contains(stage_engine::HAND_ON), "{}", tl[0]);
     let be = step_prompts("Be1");
     assert_eq!(be.len(), 1, "the developer gets the Build block once");
     assert!(be[0].contains("step \"Build\"") && be[0].contains("Developer hat"), "{}", be[0]);
@@ -415,4 +418,25 @@ async fn a_handoff_on_a_framework_team_is_offered_method_doc() {
     assert_eq!(thread.team_id.as_deref(), Some(team_id.as_str()));
     assert!(kwnt::server::method_doc::offered_for(&env.state.db, thread.team_id.as_deref()).await);
     assert!(changes(&env, &team_id).await.is_empty(), "a question starts no change");
+}
+
+/// QA F4: a team that isn't a coding team (no template, plain instructions) asks for a change:
+/// no bot gets a Framework step and the team has no change record.
+#[tokio::test]
+async fn a_non_coding_team_gets_no_steps_and_no_record() {
+    let env = setup().await;
+    let (team_id, channel, _) = team(&env, "se-plain", &[("TL5", "Support Lead"), ("Be5", "Backend Engineer")]).await;
+    env.state.db.set_team_instructions(&team_id, "Answer customers politely and keep replies short.").await.unwrap();
+    behave("TL5", "@Be5 please fix the signup form.");
+    behave("TL5.resume", "Be5 fixed it.\nDone: the signup form works.");
+    behave("Be5", "Fixed.\ntest result: ok. 3 passed; 0 failed\nDone: the signup form works.");
+    say_in(&env, &channel, "@TL5 fix the signup form").await;
+    wait_for("Be5's turn", || async { !prompts_of("Be5").is_empty() }).await;
+    wait_for("the lead's resume", || async { lead_resumed("TL5") }).await;
+    settle(&env, &channel).await;
+
+    assert!(!prompts_of("TL5").is_empty(), "the lead ran");
+    assert!(step_prompts("TL5").is_empty(), "no Framework step for the lead: {:?}", step_prompts("TL5"));
+    assert!(step_prompts("Be5").is_empty(), "no Framework step for the teammate: {:?}", step_prompts("Be5"));
+    assert!(changes(&env, &team_id).await.is_empty(), "no change record");
 }

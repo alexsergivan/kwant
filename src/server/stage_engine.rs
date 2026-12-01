@@ -75,10 +75,15 @@ fn missing_rules(instructions: Option<&str>) -> Vec<&'static str> {
     pack_rules().iter().filter(|r| !have.contains(r.as_str())).map(String::as_str).collect()
 }
 
+/// kwant default's plan step 5 ends with this approval line (packs/methods/kwant/stages/plan.md).
+pub const WAIT_FOR_OK: &str = "For anything bigger, wait for the person's OK.";
+/// What a step prompt says instead while no gate exists (df3a): no new stop for a coding lead.
+pub const HAND_ON: &str = "For anything bigger, post the plan, then hand each step on.";
+
 /// Whether a team's requests walk Framework steps: a team made from the Coding pack, a team whose
 /// pinned instructions carry the pack's rules (one discovered from a repo), or a team the person
 /// set to a Framework other than kwant default. Any other team (inbox, sales, …) is untouched:
-/// kwant default's "wait for the person's OK" would be news there.
+/// kwant default's plan steps would be news there.
 pub fn takes_part(framework_id: &str, template_id: Option<&str>, instructions: Option<&str>) -> bool {
     framework_id != DEFAULT_ID || template_id == Some(CODING_TEMPLATE) || (!pack_rules().is_empty() && missing_rules(instructions).is_empty())
 }
@@ -138,7 +143,9 @@ fn role_label<'a>(method: &'a Method, role_id: &str) -> &'a str {
 /// ([`super::frameworks::stage_block`]), the pack's rules the team's pinned `instructions` lack,
 /// and on the last step the request for proof. Pure, so the pack-rules test can read every step.
 pub fn step_block(method: &Method, step_id: &str, hat_label: &str, instructions: Option<&str>, last: bool, fallback: Option<&str>) -> Option<String> {
-    let mut block = super::frameworks::stage_block(&method.id, step_id, hat_label)?;
+    // No surprise stops: df3a never waits on the person, so the plan's approval line becomes a
+    // hand-on line here. The Framework's own text keeps it; df3b brings the gate back with stop_mode.
+    let mut block = super::frameworks::stage_block(&method.id, step_id, hat_label)?.replace(WAIT_FOR_OK, HAND_ON);
     if let Some(why) = fallback {
         block.push_str(&format!("\n\n({why})"));
     }
@@ -167,14 +174,23 @@ pub struct Proof {
     pub tests_passed: Option<bool>,
 }
 
-/// Reads a reply for proof: test output (`test result: ok`, `12 passed`, `3 failed`, `FAILED`), a
-/// screenshot (an image link or file), or a file path in backticks that exists in `folder`.
+/// Reads a reply for proof: test output (`test result: ok`, `12 passed`, `3 failed`,
+/// `test result: FAILED`, `2 FAILED`), or, only in a reply that ends with `Done:`, a screenshot (an
+/// image link or file) or a file path in backticks that exists in `folder`. A progress message or a
+/// question that names a file isn't proof (QA F2); "no tests failed" isn't a failure (QA F3).
 pub fn proof(reply: &str, folder: Option<&FsPath>) -> Proof {
     let low = reply.to_lowercase();
     let words: Vec<&str> = low.split(|c: char| !(c.is_ascii_alphanumeric() || c == ':')).filter(|w| !w.is_empty()).collect();
-    let counted = |head: &[&str]| words.windows(2).any(|w| w[0].parse::<u64>().is_ok_and(|n| n > 0) && head.iter().any(|h| w[1].starts_with(h)));
-    let failed = low.contains("test result: failed") || reply.contains("FAILED") || counted(&["failed", "failing"]) || low.contains("tests failed");
-    let passed = low.contains("test result: ok") || counted(&["passed", "passing"]) || low.contains("all tests pass") || low.contains("tests passed");
+    let count = |w: &str| w.parse::<u64>().is_ok_and(|n| n > 0);
+    // "12 passed", "3 failed", and "12 tests pass" / "3 tests failed"
+    let counted = |says: &dyn Fn(&str) -> bool| {
+        words.windows(2).any(|w| count(w[0]) && says(w[1])) || words.windows(3).any(|w| count(w[0]) && w[1].starts_with("test") && says(w[2]))
+    };
+    let failed = low.contains("test result: failed") || counted(&|w| w.starts_with("failed") || w.starts_with("failing"));
+    let passed = low.contains("test result: ok")
+        || counted(&|w| w == "pass" || ["passed", "passing", "passes"].iter().any(|h| w.starts_with(h)))
+        || low.contains("all tests pass")
+        || low.contains("tests passed");
     let tests_passed = if failed {
         Some(false)
     } else if passed {
@@ -182,12 +198,14 @@ pub fn proof(reply: &str, folder: Option<&FsPath>) -> Proof {
     } else {
         None
     };
-    let image = [".png", ".jpg", ".jpeg", ".webp", ".gif"].iter().any(|ext| low.contains(ext)) && (low.contains("screenshot") || reply.contains("!["));
-    let file = folder.is_some_and(|dir| {
-        reply.split('`').skip(1).step_by(2).map(str::trim).filter(|p| !p.is_empty() && !p.contains(char::is_whitespace)).any(|p| {
-            super::missions::checks::inside(dir, p).is_ok_and(|real| real.is_file())
-        })
-    });
+    let done = super::keep_going::done_line(reply).is_some();
+    let image = done && [".png", ".jpg", ".jpeg", ".webp", ".gif"].iter().any(|ext| low.contains(ext)) && (low.contains("screenshot") || reply.contains("!["));
+    let file = done
+        && folder.is_some_and(|dir| {
+            reply.split('`').skip(1).step_by(2).map(str::trim).filter(|p| !p.is_empty() && !p.contains(char::is_whitespace)).any(|p| {
+                super::missions::checks::inside(dir, p).is_ok_and(|real| real.is_file())
+            })
+        });
     Proof { found: tests_passed.is_some() || image || file, tests_passed }
 }
 
@@ -671,11 +689,55 @@ mod tests {
         assert_eq!(proof("npm test: 30 passing", d), Proof { found: true, tests_passed: Some(true) });
         assert_eq!(proof("3 failed, 9 passed", d), Proof { found: true, tests_passed: Some(false) });
         assert_eq!(proof("test result: FAILED. 1 passed; 2 failed", d), Proof { found: true, tests_passed: Some(false) });
-        assert_eq!(proof("Here's the screenshot: ![after](shots/after.png)", d), Proof { found: true, tests_passed: None });
-        assert_eq!(proof("The write-up is in `report.md`.", d), Proof { found: true, tests_passed: None });
-        assert_eq!(proof("The write-up is in `missing.md`.", d), Proof::default());
+        assert_eq!(proof("Here's the screenshot: ![after](shots/after.png)\nDone: the page shows it.", d), Proof { found: true, tests_passed: None });
+        assert_eq!(proof("The write-up is in `report.md`.\nDone: written.", d), Proof { found: true, tests_passed: None });
+        assert_eq!(proof("The write-up is in `missing.md`.\nDone: written.", d), Proof::default());
         assert_eq!(proof("It should work now.", d), Proof::default());
-        assert_eq!(proof("The write-up is in `../etc/passwd`.", d), Proof::default());
+        assert_eq!(proof("The write-up is in `../etc/passwd`.\nDone: written.", d), Proof::default());
+        // Test output counts without `Done:`
+        assert_eq!(proof("test result: ok. 3 passed; 0 failed", d), Proof { found: true, tests_passed: Some(true) });
+    }
+
+    /// QA F2: a file or a screenshot is proof only in a reply that ends with `Done:`.
+    #[test]
+    fn a_file_or_screenshot_is_proof_only_with_done() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("src/lib.rs"), "x").unwrap();
+        let d = Some(dir.path());
+        assert!(!proof("I'll start by reading `src/lib.rs` and then change it.", d).found, "a progress message");
+        assert!(!proof("Which approach do you prefer? See `src/lib.rs`.", d).found, "a question");
+        assert!(!proof("I could not take a screenshot (no .png made).", d).found, "a screenshot that wasn't made");
+        assert!(!proof("I could not take a screenshot (no .png made).\nDone: nothing to show.", d).found, "no image link, no image");
+        assert!(proof("Changed `src/lib.rs`.\nDone: the handler is fixed.", d).found, "the same file at Done");
+        assert!(proof("Screenshot: ![after](shots/after.png)\nDone: it shows.", d).found);
+    }
+
+    /// QA F3: "no tests failed" isn't a failure; only a counted failure or `test result: FAILED` is.
+    #[test]
+    fn only_a_counted_failure_fails() {
+        assert_eq!(proof("All 12 tests pass, no tests failed.", None).tests_passed, Some(true));
+        assert_eq!(proof("0 tests failed, 5 passed", None).tests_passed, Some(true));
+        // Not test output: no result either way, and not a failure
+        assert_eq!(proof("It previously FAILED on CI, now fixed.", None).tests_passed, None);
+        assert_eq!(proof("It previously FAILED on CI, now fixed: test result: ok. 5 passed; 0 failed", None).tests_passed, Some(true));
+        assert_eq!(proof("2 FAILED, 10 passed", None).tests_passed, Some(false));
+        assert_eq!(proof("3 tests failed", None).tests_passed, Some(false));
+        assert_eq!(proof("test result: FAILED. 1 passed; 0 failed", None).tests_passed, Some(false));
+        assert_eq!(proof("I reset 3 passwords.", None).tests_passed, None);
+    }
+
+    /// QA F1: a coding lead's Plan prompt on kwant default adds no stop; df2's text keeps its line.
+    #[test]
+    fn the_plan_prompt_never_waits_for_the_persons_ok() {
+        let coding = crate::teams::templates::get("coding").expect("the coding template");
+        for instructions in [None, Some(coding.instructions.as_str())] {
+            let block = step_block(kwant(), "plan", "Lead", instructions, false, None).unwrap();
+            assert!(!block.contains("wait for the person's OK"), "{block}");
+            assert!(block.contains(HAND_ON), "{block}");
+        }
+        let plan = stage(kwant(), "plan").unwrap();
+        assert!(plan.text.contains(WAIT_FOR_OK), "plan.md still has the line the engine swaps; if it changed, update WAIT_FOR_OK");
     }
 
     fn change(statuses: &[&str]) -> Change {
