@@ -959,6 +959,10 @@ impl Kit for Split {
         ID
     }
 
+    fn name(&self) -> &'static str {
+        "Split costs"
+    }
+
     fn rules(&self, _spec: &Value) -> KitRules {
         KitRules {
             retention: Retention::AfterEnd { days: RETENTION_DAYS },
