@@ -338,7 +338,7 @@ pub fn fill_boot(index: &str, boot: &Value) -> String {
 /// in the entry. The TV screen and the host remote are picked by the link's `#fragment`, which
 /// never reaches the server, so their pages get the same links as the kit's phones.
 const KIT_CHUNKS: [(&str, &str); 6] = [
-    ("santa", "src/santa/app.ts"),
+    ("santa", "src/santa/santa.ts"),
     ("wall", "src/wall/wall.ts"),
     ("gather", "src/gather/app.ts"),
     ("desk", "src/desk/desk.ts"),
