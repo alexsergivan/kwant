@@ -172,7 +172,7 @@ class Site:
         items = [("How do I add this pack?",
                   f"In kwant, {IN_APP.format(label=label)[0].lower()}{IN_APP.format(label=label)[1:]} "
                   f"A new space also shows it under Or start with a team.")]
-        sends = [r for r in p.get("never", []) if re.search(r"you (send|post|merge)\b|ask you", r)]
+        sends = [r for r in p.get("never", []) if re.search(r"you (send|post|merge)\b|ask you", r, re.I)]
         if sends:
             q = {"coding": "Does it merge or push on its own?", "home": "Does it unlock doors on its own?",
                  "content-creator": "Does it post anything on its own?"}.get(
