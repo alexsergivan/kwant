@@ -674,6 +674,12 @@ async fn offered_tools(state: &AppState, scope: &SelfScope) -> Value {
             list.push(super::wall_tool::tool());
         }
     }
+    // trip-split-kit: Split costs, behind the switch (on, or naming `split`)
+    if super::split_tool::enabled(state).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.push(super::split_tool::tool());
+        }
+    }
     // pa14b: a wall's two pick tools, only while this bot picks a wall's best 30
     if crate::pocket::wall_pick::picking_bot(state, &scope.kwant_id) {
         if let Some(list) = tools.as_array_mut() {
@@ -744,6 +750,12 @@ pub(crate) async fn self_tool_names(state: &AppState, scope: &SelfScope) -> Vec<
     if super::wall_tool::enabled(state).await {
         if let Some(list) = tools.as_array_mut() {
             list.push(super::wall_tool::tool());
+        }
+    }
+    // trip-split-kit: Split costs, behind the switch (on, or naming `split`)
+    if super::split_tool::enabled(state).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.push(super::split_tool::tool());
         }
     }
     if crate::pocket::wall_pick::picking_bot(state, &scope.kwant_id) {
@@ -1670,6 +1682,7 @@ async fn call_tool(
         n if super::pocket_make_tool::handles(n) => super::pocket_make_tool::call(state, scope, args).await,
         n if super::gather_tool::handles(n) => super::gather_tool::call(state, scope, args).await,
         n if super::wall_tool::handles(n) => super::wall_tool::call(state, scope, args).await,
+        n if super::split_tool::handles(n) => super::split_tool::call(state, scope, args).await,
         n if super::smart_results::present_result_handles(n) => super::smart_results::present_result_call(state, scope, n, args).await,
         n if super::hires::handles(n) => super::hires::call(state, scope, n, args).await,
         n if super::missions::tools::handles(n) => super::missions::tools::call(state, scope, n, args).await,
