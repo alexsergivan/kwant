@@ -49,6 +49,11 @@ Key facts:
 - [Pocket apps: quizzes and sign-ups your bot runs live](https://kwant.si/pocket-apps): Ask a kwant bot for a pub quiz, a Secret Santa or a sign-up sheet. Guests scan a QR code and join from their phone with no account, and the bot runs it live.
 - [Self-Hosted AI Agent Team: Run One Yourself](https://kwant.si/self-hosted-ai-agents): What a self-hosted AI agent team is, what it takes to run one, and what stays on your machine. How kwant does it: one binary, your own logins.
 
+## Who it's for
+- [Self-Hosted AI Coding Agents & MCP | kwant](https://kwant.si/for/developers): Run Claude Code, Codex & Grok CLI agents on your own VPS. Sandboxed VM, MCP servers, local Ollama, git review, Home Assistant. No telemetry.
+- [AI Agent Team for Business Tasks | kwant](https://kwant.si/for/business): Agents for sales follow-up, inboxes, recruiting, real estate & shops. They ask before risky actions, run on schedule, self-hosted per client.
+- [Your Personal AI Assistant Team | kwant](https://kwant.si/for/everyone): A private team of AI helpers for your phone, no app store needed. Morning digests, home routines, pocket apps, approve actions on the go.
+
 ## Docs
 - [Quickstart: run a team of AI agents locally](https://kwant.si/docs/quickstart): Download the kwant app for Mac or Linux, add a Claude, Codex or Grok login or an API key, and ask your first team of AI bots a question.
 - [Install kwnt: self-host AI agents on a VPS or Docker](https://kwant.si/docs/install): Build the kwnt binary and run your AI bots on your laptop, on a VPS with systemd, or with Docker Compose behind an HTTPS reverse proxy.

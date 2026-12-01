@@ -9,9 +9,9 @@ faq: yes
 <section class="hero" aria-labelledby="hero-title">
   <canvas data-nebula aria-hidden="true"></canvas>
   <div class="wrap hero-copy">
-    <p class="eyebrow mono-label">Open source<i>·</i>Self-hosted<i>·</i>One Rust binary</p>
+    <p class="eyebrow mono-label">Open source<i>·</i>Free<i>·</i>Mac, PC or your server</p>
     <h1 id="hero-title">Your own<br> team of bots.</h1>
-    <p class="lede">kwant is a self-hosted team of AI agents. They share chats, hand work to each other and keep going on a schedule, on your laptop or a VPS.</p>
+    <p class="lede">kwant gives you a team of AI bots that share chats, hand work to each other and keep going on a schedule. They ask before anything risky, and you stay in charge.</p>
     <div class="dl" data-dl data-os="mac">
       <div class="dl-row">
         <a class="btn px os-mac" href="https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg" rel="noopener" data-os-link="mac">{{icon:down}}<span><span class="dl-long">Download for </span>Mac</span></a>
@@ -73,7 +73,15 @@ faq: yes
   <div class="hero-cut" aria-hidden="true"></div>
 </section>
 
-<p class="news-line"><span class="wrap"><a href="changelog.html#new-0102"><b>New in 0.10.2:</b> Ready-made teams for estate agents, hiring and online shops, and Frameworks for coding teams.</a> <span aria-hidden="true">·</span> <a href="changelog.html">All releases <span aria-hidden="true">→</span></a></span></p>
+{{home:trust}}
+
+{{home:who}}
+
+{{home:team}}
+
+{{home:packs}}
+
+{{home:pocket}}
 
 <section class="day" aria-labelledby="day-title">
   <div class="wrap day-grid">
@@ -89,111 +97,26 @@ faq: yes
       </ol>
     </div>
     <figure class="shot-frame">
-      <div class="frame">{{shot:v2-away|The Inbox since you last looked. Waiting on you: Ann's high-risk task Speed up the search box, marked Needs you with medium confidence, and her question about the pack size guide with cm, inches and Both buttons. Nothing failed or finished, and one task waits in To review. On the right, the search task's verdict says it couldn't time the full catalogue, with Approve, Send back and Roll back.|(max-width: 860px) calc(100vw - 54px), 640px}}</div>
-      <figcaption>The Inbox at 18:05. The amber row is the one that waits for you.</figcaption>
+      <div class="frame">{{shot:desktop-approval|The approval card in a chat: QA wants to run a command, shown in full, with Allow once, Always allow and Deny.|(max-width: 860px) calc(100vw - 54px), 640px}}</div>
+      <figcaption>The one thing that waits for you: an approval with the exact command.</figcaption>
     </figure>
   </div>
-  <div class="wrap day-more">
-    <div id="needs-you">
-    <div class="row">
-      <div class="row-copy">
-        <h3>A pill, wherever you are</h3>
-        <p>An approval, a question or a sign-in slides in at the top for a few seconds. Click it to go there. On a phone too, and under the Mac app's menu-bar icon.</p>
-        <a class="more-link" href="docs/approvals.html#cards">How approvals reach you →</a>
-      </div>
-      <div class="frame">{{video:clip-v69-pill|Demo: you're reading #design-review when TechLead, in another chat, needs your OK. A Needs you pill slides in at the top; clicking it opens TechLead's chat at the approval card.}}</div>
-    </div>
-    </div>
-    <div id="react-reply">
-    <div class="row flip">
-      <div class="row-copy">
-        <h3>Yes, go ahead</h3>
-        <p>When the bot's newest message asks you something, 👍 means Yes, go ahead and 👎 means No; hover a thumb to see which. Pick one and the bot carries on without you typing. Anywhere else, a 👍 or 👎 is feedback the bot reads next time.</p>
-        <a class="more-link" href="docs/approvals.html">Approvals docs →</a>
-      </div>
-      <div class="frame">{{video:clip-v611-react|Demo: release notes for Trailhead 2.4 end with Shall I publish them now? Clicking the thumbs-up, which means Yes, go ahead, answers it: the working line appears and TechLead replies that the notes are published, with nothing typed.}}</div>
-    </div>
-    </div>
-  </div>
 </section>
 
-<section class="tour" id="spaces" aria-labelledby="spaces-title">
+<section class="tour compare-home sec" id="compare" aria-labelledby="compare-title">
   <div class="wrap">
-    <div class="sec-head">
-      <p class="kicker">Spaces &amp; accounts</p>
-      <h2 id="spaces-title">Keep work, side projects and home apart</h2>
-      <p>Each space has its own bots, chats, routines and accounts. Nothing leaks between them.</p>
-    </div>
-    <div class="row">
-      <div class="row-copy">
-        <h3>A space for each part of your life</h3>
-        <p>Give it a name, an icon and a colour. Switch with <kbd>⌘</kbd>/<kbd>Ctrl</kbd> + <kbd>1</kbd>–<kbd>9</kbd>, and each space opens where you left it.</p>
-        <a class="more-link" href="docs/spaces.html">How spaces work →</a>
-      </div>
-      <div class="frame">{{shot:v2-spaces-rail|The space rail with three spaces, Trailhead, Pixel Quest and Home, each with its own icon and colour. Trailhead is open on #general with a weekly digest posted by a routine.}}</div>
-    </div>
-    <div class="row flip">
-      <div class="row-copy">
-        <h3>Every account, side by side</h3>
-        <p>Claude, Codex or Grok logins, API keys and your own server. When one runs out of usage, the turn moves to the next and the chat says so.</p>
-        <a class="more-link" href="docs/accounts.html">Accounts &amp; profiles →</a>
-      </div>
-      <div class="frame">{{shot:v2-accounts|Settings, This space, Apps and accounts, AI accounts: Claude is used first, ready and used by Ann and Ben. If it runs out: Codex, ready, which Cody uses first, a Personal Max Claude login out until 06:34, and Ollama on the Mac, which can't connect, each with Use first. Grok isn't used and isn't installed. Below: Sign-ins and settings, and Advanced.}}</div>
-    </div>
-  </div>
-</section>
-
-<section class="tour band" id="team" aria-labelledby="team-title">
-  <div class="wrap">
-    <div class="sec-head">
-      <p class="kicker">Your team</p>
-      <h2 id="team-title">A real team, not another chat tab</h2>
-      <p>Each bot has its own role, voice and model, and knows who else is in the room.</p>
-    </div>
-    <div class="tiles">
-      <figure class="tile">
-        <div class="frame">{{video:clip-handoff|Demo: a question in the design-review channel. Designer answers, then hands it to QA with an @mention, and QA replies with a checklist.}}</div>
-        <figcaption><h3>Handoffs</h3><p>Designer answers, then passes the check to QA with an @mention.</p></figcaption>
-      </figure>
-      <figure class="tile">
-        <div class="frame">{{shot:desktop-team-discussion|The Product team chat. A question about adding a trip waitlist, a collapsed "Team discussed, 4 turns" fold, and TechLead's summary covering flow, backend, hold length, UI and the release gate.}}</div>
-        <figcaption><h3>Team discussions</h3><p>The lead runs a short discussion and posts one summary. Open the fold to read every turn.</p></figcaption>
-      </figure>
-      <figure class="tile">
-        <div class="frame">{{video:clip-approval|Demo: TechLead asks to create a GitHub pull request. An approval card shows the full arguments, the user clicks Allow Once, and the reply confirms pull request 482 is open.}}</div>
-        <figcaption><h3>Approvals</h3><p>Allow once, always allow or deny, with the full arguments in front of you.</p></figcaption>
-      </figure>
-      <figure class="tile">
-        <div class="frame">{{video:clip-new-bot|Demo: + Bot opens New bot. The name SecurityAuditor and what it should do are typed in, Create bot is clicked, and the new SecurityAuditor bot opens ready to chat.}}</div>
-        <figcaption><h3>New teammates</h3><p>Give it a name and say what it should do. A persona, avatar and AI wait under More options.</p></figcaption>
-      </figure>
-    </div>
-  </div>
-</section>
-
-<section class="tour compare-home" id="compare" aria-labelledby="compare-title">
-  <div class="wrap">
-    <div class="sec-head">
-      <p class="kicker">How it compares</p>
-      <h2 id="compare-title">Other AI tools say "done". kwant shows it.</h2>
-      <p>Chat apps and agent frameworks can do the work. kwant is built to prove it: checked results, quoted sources, and nothing paid without you.</p>
-    </div>
+    <div class="sec-top"><div><p class="kicker mono-label">How it compares</p><h2 id="compare-title">Other AI tools say “done”. kwant shows it.</h2></div>
+    <a class="more-link" href="self-hosted-ai-agents.html">Full comparison <span aria-hidden="true">→</span></a></div>
 <figure class="compare">
 <table>
-<caption>Kinds of tool, not named products. Each one varies; check its own docs. Flight School and the Truth Ledger are opt-in.</caption>
+<caption>Kinds of tool, not named products. Each one varies; check its own docs.</caption>
 <thead><tr><th scope="col"></th><th scope="col">kwant</th><th scope="col">Chat assistant apps</th><th scope="col">Agent frameworks</th></tr></thead>
 <tbody>
 <tr><th scope="row">"Done" means it was checked</th><td data-label="kwant"><span><span class="mark mark-yes" aria-hidden="true">✓</span> Yes <span class="cmp-note">(a card turns Verified only when kwant runs the check itself)</span></span></td><td data-label="Chat assistant apps"><span><span class="mark mark-no" aria-hidden="true">✗</span> No <span class="cmp-note">(you take the model's word for it)</span></span></td><td data-label="Agent frameworks"><span><span class="mark mark-partial" aria-hidden="true">~</span> You build it <span class="cmp-note">(write your own evals)</span></span></td></tr>
 <tr><th scope="row">Facts open at the exact quote</th><td data-label="kwant"><span><span class="mark mark-yes" aria-hidden="true">✓</span> Yes <span class="cmp-note">(no quote on the page, no claim)</span></span></td><td data-label="Chat assistant apps"><span><span class="mark mark-partial" aria-hidden="true">~</span> Partly <span class="cmp-note">(a link to the page, rarely the words)</span></span></td><td data-label="Agent frameworks"><span><span class="mark mark-partial" aria-hidden="true">~</span> You build it</span></td></tr>
-<tr><th scope="row">Conflicting facts wait for you</th><td data-label="kwant"><span><span class="mark mark-yes" aria-hidden="true">✓</span> Yes <span class="cmp-note">(Truth Ledger shows both; you keep one)</span></span></td><td data-label="Chat assistant apps"><span><span class="mark mark-no" aria-hidden="true">✗</span> No <span class="cmp-note">(one answer, picked for you)</span></span></td><td data-label="Agent frameworks"><span><span class="mark mark-partial" aria-hidden="true">~</span> You build it</span></td></tr>
 <tr><th scope="row">Payments always ask</th><td data-label="kwant"><span><span class="mark mark-yes" aria-hidden="true">✓</span> Yes <span class="cmp-note">(even behind a plain "Continue")</span></span></td><td data-label="Chat assistant apps"><span><span class="mark mark-partial" aria-hidden="true">~</span> Varies <span class="cmp-note">(depends on the app and mode)</span></span></td><td data-label="Agent frameworks"><span><span class="mark mark-partial" aria-hidden="true">~</span> You build it</span></td></tr>
 <tr><th scope="row">Keeps working while you're away</th><td data-label="kwant"><span><span class="mark mark-yes" aria-hidden="true">✓</span> Yes <span class="cmp-note">(routines, follow-ups and an Inbox of what happened)</span></span></td><td data-label="Chat assistant apps"><span><span class="mark mark-partial" aria-hidden="true">~</span> Partly <span class="cmp-note">(some have scheduled tasks)</span></span></td><td data-label="Agent frameworks"><span><span class="mark mark-partial" aria-hidden="true">~</span> Partly <span class="cmp-note">(you host and schedule it)</span></span></td></tr>
-<tr><th scope="row">Autonomy you can dial up</th><td data-label="kwant"><span><span class="mark mark-yes" aria-hidden="true">✓</span> Yes <span class="cmp-note">(Flight School: bots earn tiers per kind of work, only you grant them)</span></span></td><td data-label="Chat assistant apps"><span><span class="mark mark-no" aria-hidden="true">✗</span> No <span class="cmp-note">(one setting for everything)</span></span></td><td data-label="Agent frameworks"><span><span class="mark mark-partial" aria-hidden="true">~</span> You build it</span></td></tr>
-<tr><th scope="row">The right bot answers, and says why</th><td data-label="kwant"><span><span class="mark mark-yes" aria-hidden="true">✓</span> Yes <span class="cmp-note">(picks the bot, model and effort)</span></span></td><td data-label="Chat assistant apps"><span><span class="mark mark-no" aria-hidden="true">✗</span> No <span class="cmp-note">(one assistant per chat)</span></span></td><td data-label="Agent frameworks"><span><span class="mark mark-partial" aria-hidden="true">~</span> You build it <span class="cmp-note">(you write the routing)</span></span></td></tr>
 <tr><th scope="row">Any model, with failover</th><td data-label="kwant"><span><span class="mark mark-yes" aria-hidden="true">✓</span> Yes <span class="cmp-note">(Claude, Codex or Grok logins you already pay for, API keys, Ollama or any OpenAI-compatible server)</span></span></td><td data-label="Chat assistant apps"><span><span class="mark mark-no" aria-hidden="true">✗</span> No <span class="cmp-note">(their own models)</span></span></td><td data-label="Agent frameworks"><span><span class="mark mark-yes" aria-hidden="true">✓</span> Yes <span class="cmp-note">(you wire up each provider)</span></span></td></tr>
-<tr><th scope="row">Separate spaces for work and home</th><td data-label="kwant"><span><span class="mark mark-yes" aria-hidden="true">✓</span> Yes <span class="cmp-note">(each with its own bots, accounts, routines and approval rules)</span></span></td><td data-label="Chat assistant apps"><span><span class="mark mark-partial" aria-hidden="true">~</span> Partly <span class="cmp-note">(projects, under one account)</span></span></td><td data-label="Agent frameworks"><span><span class="mark mark-partial" aria-hidden="true">~</span> You build it</span></td></tr>
-<tr><th scope="row">Light to run on your Mac, Linux or server</th><td data-label="kwant"><span><span class="mark mark-yes" aria-hidden="true">✓</span> Yes <span class="cmp-note">(one binary with the app and database built in)</span></span></td><td data-label="Chat assistant apps"><span><span class="mark mark-no" aria-hidden="true">✗</span> No <span class="cmp-note">(the provider's cloud)</span></span></td><td data-label="Agent frameworks"><span><span class="mark mark-partial" aria-hidden="true">~</span> Varies <span class="cmp-note">(you assemble the runtime, queue and database)</span></span></td></tr>
-<tr><th scope="row">No code needed</th><td data-label="kwant"><span><span class="mark mark-yes" aria-hidden="true">✓</span> Yes</span></td><td data-label="Chat assistant apps"><span><span class="mark mark-yes" aria-hidden="true">✓</span> Yes</span></td><td data-label="Agent frameworks"><span><span class="mark mark-no" aria-hidden="true">✗</span> No <span class="cmp-note">(it's a library you code against)</span></span></td></tr>
 <tr><th scope="row">Price</th><td data-label="kwant"><span>Free and open source; you bring the model accounts</span></td><td data-label="Chat assistant apps"><span>Free tier or a monthly plan</span></td><td data-label="Agent frameworks"><span>Free library, plus your hosting and models</span></td></tr>
 </tbody>
 </table>
@@ -202,108 +125,19 @@ faq: yes
   </div>
 </section>
 
-<section class="tour band" id="away" aria-labelledby="away-title">
-  <div class="wrap">
-    <div class="sec-head">
-      <p class="kicker">While you're away</p>
-      <h2 id="away-title">It keeps going when you close the tab</h2>
-      <p>Routines run on a schedule, bots check back on their own, and kwant keeps track of what's still open.</p>
-    </div>
-    <div class="row">
-      <div class="row-copy">
-        <h3>Say "every morning", get a routine</h3>
-        <p>The bot sets it up itself, with Undo, Edit and Pause on the card. Or make one: daily, weekly, every few minutes, or a cron rule.</p>
-        <a class="more-link" href="docs/routines.html">Routines &amp; bot actions →</a>
-      </div>
-      <div class="frame">{{video:clip-spaces-routine|Demo: asking QA to check overnight checkout errors every morning. QA sets up a weekday routine and a follow-up, each with Undo, Edit and Pause.}}</div>
-    </div>
-    <div class="tiles three">
-      <figure class="tile">
-        <div class="frame">{{shot:v2-away|The Inbox since you last looked. Waiting on you: Ann's high-risk task Speed up the search box, marked Needs you with medium confidence, and her question about the pack size guide with cm, inches and Both buttons. Nothing failed or finished, and one task waits in To review. On the right, the search task's verdict says it couldn't time the full catalogue, with Approve, Send back and Roll back.|(max-width: 860px) calc(100vw - 34px), 380px}}</div>
-        <figcaption><h3>Inbox</h3><p>What happened while you were away: what's waiting on you, what finished and what got stuck, on one page.</p></figcaption>
-      </figure>
-      <figure class="tile">
-        <div class="frame">{{shot:v2-loose-ends-stalled|Loose ends. Designer has waited four days for your pick of a hero image, and you promised Mara a press kit by email. Each case quotes the message it is based on and has a draft reply.|(max-width: 860px) calc(100vw - 34px), 380px}}</div>
-        <figcaption><h3>Loose ends</h3><p>Finds the reply you owe in chats, email and GitHub, and drafts it. It never sends.</p></figcaption>
-      </figure>
-      <figure class="tile">
-        <div class="frame">{{shot:v2-letter|A scanned letter from a fictional water company next to what kwant read from it: who it's from, what they want and the deadline of November 5, each with the quote it came from and editable.|(max-width: 860px) calc(100vw - 34px), 380px}}</div>
-        <figcaption><h3>Letters</h3><p>Photograph a bill or notice. kwant pulls out the deadline and amounts and reminds you.</p></figcaption>
-      </figure>
-    </div>
-    <p class="section-foot"><a class="more-link" href="docs/loose-ends.html">Loose ends &amp; letters →</a></p>
-  </div>
-</section>
-
-<section class="new-strip more-strip" aria-labelledby="more-title">
-  <div class="wrap">
-    <h2 id="more-title" class="new-title">More in kwant</h2>
-    <ul class="new-list">
-      <li id="parallel"><a href="docs/parallel-universe.html"><b>Parallel Universe</b><span>Load-test up to three ways to deploy on your own server before you pick one.</span></a></li>
-      <li id="more"><a href="features.html#team"><b>Bots that grow with you</b><span>Changes with an Undo, search across every chat, imports and @mention handoffs.</span></a></li>
-      <li id="phone"><a href="docs/phone.html"><b>On your phone, no app store</b><span>Open your kwant in the phone's browser and add it to the Home Screen. Approvals and notifications come with it.</span></a></li>
-      <li id="works-with"><a href="features.html#models"><b>Works with what you have</b><span>Claude Code, Codex, Grok, API keys and any MCP server. Mac, Windows, Linux, Docker.</span></a></li>
-    </ul>
-    <p class="section-foot"><a class="more-link" href="features.html">See every feature →</a></p>
-  </div>
-</section>
-
 {{run-your-way}}
 
-<section class="faq" id="faq" aria-labelledby="faq-title">
+<section class="faq faq-v2" id="faq" aria-labelledby="faq-title">
   <div class="wrap">
-    <div class="sec-head">
-      <h2 id="faq-title">Questions people ask first</h2>
-    </div>
-    <div class="faq-list">
-      <div class="faq-item px">
-        <h3>Is kwant free?</h3>
-        <p>Yes. kwant is open source under AGPL-3.0 and costs nothing. You bring your own AI accounts, and if you run it on a server or Railway, that host bills you for the server.</p>
-      </div>
-      <div class="faq-item px">
-        <h3>Which AI accounts does it work with?</h3>
-        <p>The Claude Code, Codex or Grok CLI logins you already have, Anthropic, OpenAI or xAI API keys, local Ollama, or any OpenAI-compatible server. When one account runs out of usage, bots move to the next one in your order.</p>
-      </div>
-      <div class="faq-item px">
-        <h3>Where does my data live?</h3>
-        <p>On the machine that runs kwant, in one folder (~/.kwnt by default). There is no telemetry: kwant sends nothing to its developers, and messages only go to the AI provider each bot uses.</p>
-      </div>
-      <div class="faq-item px">
-        <h3>Do I need a server?</h3>
-        <p>No. The app runs on your Mac, Windows or Linux computer. A VPS, Docker or Railway keeps your bots working while your computer sleeps.</p>
-      </div>
-      <div class="faq-item px">
-        <h3>Which systems does it run on?</h3>
-        <p>macOS, Windows (beta, 64-bit) and Linux (beta, a .deb or an AppImage), Docker on any server, and your phone through its browser, with no app store.</p>
-      </div>
+    <div class="sec-top"><div><p class="kicker mono-label">Questions</p><h2 id="faq-title">Questions people ask first</h2></div></div>
+    <div class="faq-acc">
+      <details open><summary><h3>Is kwant free?</h3></summary><p>Yes. kwant is open source under AGPL-3.0. You bring the AI: a Claude, Codex or Grok login you already pay for, an API key, or your own compatible server.</p></details>
+      <details><summary><h3>Do I need to know how to code?</h3></summary><p>No. Packs set up a team for you, and you talk to bots in plain words. Developers get Dev mode and the coding pack on top.</p></details>
+      <details><summary><h3>Where does my data live?</h3></summary><p>On your computer or your server, in kwant’s own data folder (~/.kwnt by default). kwant has no telemetry and sends nothing to us.</p></details>
+      <details><summary><h3>What does a bot do without asking?</h3></summary><p>Ordinary work. Risky steps, like a git push or an unknown command, show you the exact command first, and payments always ask.</p></details>
+      <details><summary><h3>Should I download it or deploy it?</h3></summary><p>Download it to try it today. Deploy on Railway or your server when you want routines to run while your computer is off.</p></details>
     </div>
   </div>
 </section>
 
-
-<section class="outro" aria-labelledby="outro-title">
-  <div class="wrap outro-grid">
-    <div class="outro-copy">
-      <h2 id="outro-title">Give it a try tonight.</h2>
-      <p class="sub">One command to start. Your bots, your accounts, your machine.</p>
-      {{install:end}}
-      <div class="dl-row left">
-        <a class="btn btn-violet px" href="docs/quickstart.html">Read the quickstart</a>
-        <a class="btn btn-line px" href="docs/install.html">Run it on a server</a>
-      </div>
-        <div class="dl" data-dl data-os="mac">
-          <div class="cta">
-            <a class="btn btn-line px on-mac" href="https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg" rel="noopener" data-os-link="mac">Download for Mac</a>
-            <a class="btn btn-line px on-windows" href="{{windows_exe}}" rel="noopener" data-os-link="windows">Download for Windows <span class="beta">beta</span></a>
-            <a class="btn btn-line px on-linux" href="https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb" rel="noopener" data-os-link="linux">Download for Linux <span class="beta">beta</span></a>
-          </div>
-          <p class="mac-dl on-mac">The Mac app isn't notarized by Apple yet, so macOS stops it the first time: <a href="docs/install.html#mac">how to open it</a>. Also for <a href="{{windows_exe}}" rel="noopener" data-os-link="windows">Windows</a> and <a href="https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb" rel="noopener" data-os-link="linux">Linux</a>, in beta.</p>
-          <p class="mac-dl on-windows">The installer isn't signed yet, so Windows warns the first time: click <b>More info</b>, then <b>Run anyway</b>. Also for <a href="https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg" rel="noopener" data-os-link="mac">Mac</a> and <a href="https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb" rel="noopener" data-os-link="linux">Linux</a>.</p>
-          <p class="mac-dl on-linux">A <code>.deb</code> for Ubuntu and Debian, or the AppImage for other distros (<a href="docs/install.html#linux">how to install</a>). Also for <a href="https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg" rel="noopener" data-os-link="mac">Mac</a> and <a href="{{windows_exe}}" rel="noopener" data-os-link="windows">Windows</a>.</p>
-        </div>
-    </div>
-    <div class="town px">
-      <div class="scene street" data-scene="street"><canvas aria-hidden="true"></canvas></div>
-    </div>
-  </div>
-</section>
+<p class="newline"><span class="wrap"><b>New</b>0.10.2, Dec 1: <a href="changelog.html#new-0102">Ready-made teams for estate agents, hiring and online shops, and Frameworks for coding teams.</a> <span aria-hidden="true">·</span> <a href="changelog.html">What’s new <span aria-hidden="true">→</span></a></span></p>
