@@ -48,8 +48,35 @@ const subscribeUi = (l: () => void) => {
   return () => void uiListeners.delete(l);
 };
 export const useGuideUi = () => useSyncExternalStore(subscribeUi, () => ui, () => ui);
-export const openGuidePanel = (from: PanelFrom) => setUi({ panel: from, menu: null });
-export const closeGuidePanel = () => setUi({ panel: null, menu: null });
+
+// Where focus goes back to when the panel, menu or Remove dialog closes: what opened it, or else the menu button,
+// the nook or the "?" still on screen. Only when focus fell to <body> (the closed layer took it with it).
+let panelOpener: HTMLElement | null = null;
+let confirmOpener: HTMLElement | null = null;
+const active = () => (typeof document === 'undefined' ? null : (document.activeElement as HTMLElement | null));
+export function returnFocus(...first: Array<HTMLElement | null>): void {
+  if (typeof window === 'undefined') return;
+  window.setTimeout(() => {
+    const now = active();
+    if (now && now !== document.body && now.isConnected) return;
+    const fallbacks = ['[data-pip-menu-button]', '[data-pip-open]', '[data-guide-help]'].map((q) => document.querySelector<HTMLElement>(q));
+    // The first one still on screen takes it (a hidden one refuses focus, so the next is tried).
+    for (const el of [...first, ...fallbacks]) {
+      if (!el || !el.isConnected) continue;
+      el.focus();
+      if (document.activeElement === el) return;
+    }
+  }, 0);
+}
+export const openGuidePanel = (from: PanelFrom) => {
+  panelOpener = active();
+  setUi({ panel: from, menu: null });
+};
+export const closeGuidePanel = () => {
+  const was = ui.panel !== null;
+  setUi({ panel: null, menu: null });
+  if (was) returnFocus(panelOpener);
+};
 export const guidePanelOpen = () => ui.panel !== null || ui.confirm;
 
 export const usePipPrefs = () => {
@@ -109,6 +136,9 @@ function PipFace({ guide, state, size }: { guide: GuideInfo; state: PipState; si
 
 // ---------- the peek ----------
 
+/** A What's new highlight as the end of a sentence: a full stop unless it already ends in one. */
+export const asSentence = (line: string) => (/[.!?…]["”’)]?$/.test(line.trim()) ? line.trim() : `${line.trim()}.`);
+
 export interface PeekProps {
   guide: GuideInfo;
   phone: boolean;
@@ -141,15 +171,15 @@ function PipPeek({ guide, phone, latest, latestLine, busy, emptyScreen, onWhatsN
   };
   const line =
     peek.kind === 'update'
-      ? `kwant ${latest} is here.${latestLine ? ` ${latestLine}` : ''}`
+      ? `kwant ${latest} is here.${latestLine ? ` ${asSentence(latestLine)}` : ''}`
       : 'Nothing here yet. Want me to show you how to start?';
   const btn = `inline-flex items-center rounded-lg px-3 text-[13px] font-medium ${phone ? 'min-h-[44px]' : 'h-8'}`;
   return (
     <div
       role="status"
       data-pip-peek={peek.kind}
-      className={`absolute z-30 w-[260px] rounded-[14px] border border-sky-800 bg-surface-overlay p-3 shadow-raised ${
-        phone ? 'bottom-[60px] right-0' : 'bottom-[calc(100%+8px)] left-0'
+      className={`absolute z-30 rounded-[14px] border border-sky-800 bg-surface-overlay p-3 shadow-raised ${
+        phone ? 'bottom-[60px] right-0 w-[260px]' : 'bottom-[calc(100%+8px)] left-3 right-3'
       }`}
     >
       <div className="flex items-start gap-2">
@@ -176,12 +206,19 @@ function PipPeek({ guide, phone, latest, latestLine, busy, emptyScreen, onWhatsN
 
 // ---------- Pip's menu ----------
 
+const MENU_ITEMS = '[role^="menuitem"]';
+
 function PipMenu({ phone, onOpenChat, onClose, className = '' }: { phone: boolean; onOpenChat: () => void; onClose: () => void; className?: string }) {
   const ref = useRef<HTMLDivElement>(null);
-  const { noPeek } = usePipPrefs();
+  const { noPeek, hidden } = usePipPrefs();
   useEscapeLayer(ref, true, onClose);
+  // Back to the "…" that opened it when the menu closes with focus inside it.
   useEffect(() => {
-    ref.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
+    const opener = active();
+    return () => returnFocus(opener);
+  }, []);
+  useEffect(() => {
+    ref.current?.querySelector<HTMLElement>(MENU_ITEMS)?.focus();
     const away = (e: PointerEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node) && !(e.target as Element).closest?.('[data-pip-menu-button]')) onClose();
     };
@@ -191,11 +228,11 @@ function PipMenu({ phone, onOpenChat, onClose, className = '' }: { phone: boolea
   const onKey = (e: React.KeyboardEvent) => {
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
     e.preventDefault();
-    const items = [...(ref.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])];
+    const items = [...(ref.current?.querySelectorAll<HTMLElement>(MENU_ITEMS) ?? [])];
     const i = items.indexOf(document.activeElement as HTMLElement);
     items[(i + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length]?.focus();
   };
-  const item = `flex w-full flex-col items-start justify-center rounded-lg px-3 text-left hover:bg-white/5 focus-visible:bg-white/5 focus-visible:outline-none ${phone ? 'min-h-[44px] py-1.5' : 'min-h-[36px] py-1'}`;
+  const item = `flex w-full flex-col items-start justify-center rounded-lg px-3 text-left hover:bg-white/5 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-sky-300 ${phone ? 'min-h-[44px] py-1.5' : 'min-h-[36px] py-1'}`;
   const sub = 'text-[12px] leading-4 text-zinc-400';
   return (
     <div ref={ref} role="menu" aria-label="Pip" onKeyDown={onKey} data-pip-menu className={`z-40 w-[292px] max-w-[calc(100vw-24px)] rounded-[14px] border border-hairline-strong bg-surface-overlay p-1.5 shadow-raised ${className}`}>
@@ -206,12 +243,29 @@ function PipMenu({ phone, onOpenChat, onClose, className = '' }: { phone: boolea
         <span className="text-[13px] text-zinc-100">{noPeek ? 'Peek after updates again' : 'Stop peeking after updates'}</span>
         <span className={sub}>{phone ? 'What’s new still shows in Space' : 'What’s new still shows in Settings'}</span>
       </button>
-      <button type="button" role="menuitem" className={item} onClick={() => { setPipHidden(true); closeGuidePanel(); onClose(); }}>
-        <span className="text-[13px] font-semibold text-zinc-100">{phone ? 'Hide Pip from here' : 'Hide Pip from the sidebar'}</span>
-        <span className={sub}>Still in Bots and behind every “?”</span>
-      </button>
+      {hidden ? (
+        <button type="button" role="menuitem" className={item} onClick={() => { setPipHidden(false); onClose(); }}>
+          <span className="text-[13px] text-zinc-100">{phone ? 'Show Pip here' : 'Show Pip in the sidebar'}</span>
+          <span className={sub}>{phone ? 'Back on the tab bar' : 'Back at the bottom of the sidebar'}</span>
+        </button>
+      ) : (
+        <button type="button" role="menuitem" className={item} onClick={() => { setPipHidden(true); closeGuidePanel(); onClose(); }}>
+          <span className="text-[13px] text-zinc-100">{phone ? 'Hide Pip from here' : 'Hide Pip from the sidebar'}</span>
+          <span className={sub}>Still behind every “?”</span>
+        </button>
+      )}
       <div className="my-1 h-px bg-hairline" aria-hidden="true" />
-      <button type="button" role="menuitem" className={item} onClick={() => { onClose(); setUi({ confirm: true, panel: null }); }}>
+      <button
+        type="button"
+        role="menuitem"
+        className={item}
+        onClick={() => {
+          // The panel closes under the dialog: focus comes back to the nook's "…", or what opened the panel.
+          confirmOpener = ui.menu === 'nook' ? (ref.current?.parentElement?.querySelector<HTMLElement>('[data-pip-menu-button]') ?? null) : panelOpener;
+          onClose();
+          setUi({ confirm: true, panel: null });
+        }}
+      >
         <span className="text-[13px] text-bad">Remove Pip…</span>
         <span className={sub}>Asks first. Pip won't come back.</span>
       </button>
@@ -234,12 +288,6 @@ export function PipNook(props: PipHomeProps) {
   const { panel, menu } = useGuideUi();
   const state = usePipState(guide, { applying, planDone });
   const nookRef = useRef<HTMLButtonElement>(null);
-  // Focus goes back to the nook when the panel it opened closes.
-  const wasOpen = useRef(false);
-  useEffect(() => {
-    if (wasOpen.current && panel === null && document.activeElement === document.body) nookRef.current?.focus();
-    wasOpen.current = panel === 'nook';
-  }, [panel]);
   if (!guide.id || hidden) return null;
   const name = guide.name ?? 'Pip';
   const on = panel === 'nook';
@@ -541,11 +589,16 @@ function GuidePanel({ guide, phone, screen, version, onOpenChat, from }: GuideLa
   );
 }
 
+const DIALOG_BTN = 'min-h-[40px] rounded-lg px-4 text-[14px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-300';
+
 function RemovePipDialog({ name, onRemove }: { name: string; onRemove: () => Promise<string | null> }) {
   const ref = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const close = () => setUi({ confirm: false });
+  const close = () => {
+    setUi({ confirm: false });
+    returnFocus(confirmOpener);
+  };
   useEscapeLayer(ref, true, close, { modal: true });
   useEffect(() => {
     ref.current?.querySelector<HTMLElement>('[data-cancel]')?.focus();
@@ -562,11 +615,11 @@ function RemovePipDialog({ name, onRemove }: { name: string; onRemove: () => Pro
     <div className="fixed inset-0 z-[60] grid place-items-center bg-black/60 p-4">
       <div ref={ref} role="alertdialog" aria-modal="true" aria-labelledby="pip-remove-title" aria-describedby="pip-remove-text" tabIndex={-1} className="w-full max-w-[400px] rounded-2xl border border-hairline-strong bg-surface-overlay p-5 shadow-raised">
         <h2 id="pip-remove-title" className="text-[16px] font-semibold text-zinc-100">Remove {name}?</h2>
-        <p id="pip-remove-text" className="mt-1.5 text-[14px] leading-5 text-zinc-300">It won't come back. Your chats with {name} are kept.</p>
+        <p id="pip-remove-text" className="mt-1.5 text-[14px] leading-5 text-zinc-300">It won't come back, and your chats with {name} are deleted too.</p>
         {error && <p role="alert" className="mt-2 text-[13px] text-bad">{error}</p>}
         <div className="mt-4 flex justify-end gap-2">
-          <button type="button" data-cancel onClick={close} className="min-h-[40px] rounded-lg px-4 text-[14px] text-zinc-200 hover:bg-white/5">Keep {name}</button>
-          <button type="button" disabled={busy} onClick={() => void go()} className="min-h-[40px] rounded-lg bg-bad px-4 text-[14px] font-medium text-zinc-50 hover:opacity-90 disabled:opacity-60">
+          <button type="button" data-cancel onClick={close} className={`${DIALOG_BTN} border border-hairline-strong text-zinc-100 hover:bg-white/5`}>Keep {name}</button>
+          <button type="button" disabled={busy} onClick={() => void go()} className={`${DIALOG_BTN} bg-rose-600 font-medium text-white hover:bg-rose-700 disabled:opacity-60`} data-pip-remove>
             {busy ? 'Removing…' : `Remove ${name}`}
           </button>
         </div>
