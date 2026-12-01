@@ -116,6 +116,23 @@
     ]
   },
   {
+    "id": "kit-split",
+    "kind": "kit",
+    "kit": "split",
+    "title": "Pocket app: Split costs",
+    "summary": "Ask a bot in any chat to split costs for a trip. Everyone opens one link on their phone, with no account, adds what they paid, and kwant works out who pays whom. It only does the maths: nobody pays through kwant.",
+    "path": [],
+    "url": "https://kwant.si/pocket-apps#kits",
+    "keywords": [
+      "split costs",
+      "split the bill",
+      "trip costs",
+      "shared costs",
+      "who pays whom",
+      "settle up"
+    ]
+  },
+  {
     "id": "kit-made",
     "kind": "kit",
     "kit": "made",

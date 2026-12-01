@@ -170,6 +170,12 @@ pub enum Hit {
 
 /// The best entry for `question`. "What's new" with no version means this build's version.
 pub fn search(question: &str) -> Hit {
+    search_where(question, |_| true)
+}
+
+/// [`search`] over only the entries `keep` allows: a skipped entry is neither the answer nor the
+/// closest one (kwant_help skips a pocket kit this build doesn't register).
+pub fn search_where(question: &str, keep: impl Fn(&Entry) -> bool) -> Hit {
     let mut q = content_words(question);
     let lower = question.to_lowercase().replace('’', "'");
     if (lower.contains("what's new") || lower.contains("whats new")) && !q.iter().any(|w| is_version(w)) {
@@ -178,6 +184,9 @@ pub fn search(question: &str) -> Hit {
     }
     let mut best: Option<(f32, usize, usize)> = None;
     for (i, e) in MANUAL.iter().enumerate() {
+        if !keep(e) {
+            continue;
+        }
         let (s, strong) = score(i, &q);
         if s <= 0.0 {
             continue;

@@ -40,10 +40,21 @@ fn source(e: &Entry) -> Value {
     json!({"title": title, "url": e.url, "version": e.version.unwrap_or(manual::VERSION)})
 }
 
-/// The answer for `question`, with `live` as given. Pure, for tests.
+/// Whether this build registers pocket kit `kit` (a kit can be in the manual before its PR lands).
+fn kit_registered(kit: &str) -> bool {
+    crate::pocket::kits::kit(kit).is_some()
+}
+
+/// The answer for `question`, with `live` as given. Never an entry, found or closest, for a pocket
+/// kit this build doesn't register.
 pub fn answer(question: &str, live: Value) -> Value {
+    answer_with(question, live, kit_registered)
+}
+
+/// [`answer`] with `registered` deciding which kits exist. Pure, for tests.
+pub fn answer_with(question: &str, live: Value, registered: impl Fn(&str) -> bool) -> Value {
     let question: String = question.chars().take(MAX_QUESTION_CHARS).collect();
-    match manual::search(&question) {
+    match manual::search_where(&question, |e| e.kit.map_or(true, |k| registered(k))) {
         Hit::Found(e) => {
             let mut out = json!({
                 "found": true,
@@ -140,6 +151,40 @@ mod tests {
         assert_eq!(n["found"], false);
         assert!(n["say"].as_str().unwrap().starts_with("I couldn't find “pay with Stripe” in the kwant "), "{n}");
         assert!(n.get("answer_md").is_none());
+    }
+
+    fn kit_of(a: &Value) -> Option<String> {
+        let title = if a["found"] == true { a["source"]["title"].as_str() } else { a["closest"]["title"].as_str() };
+        title.map(str::to_string)
+    }
+
+    #[test]
+    fn split_question_answers_with_split_only_when_split_is_registered() {
+        let live = json!({"pocket_apps_on": true, "kits_on": [], "accounts": []});
+        let q = "how do I split trip costs?";
+        let on = answer_with(q, live.clone(), |_| true);
+        assert_eq!(on["found"], true, "{on}");
+        assert_eq!(on["source"]["title"], "Pocket app: Split costs", "{on}");
+        assert!(on["answer_md"].as_str().unwrap().contains("who pays whom"), "{on}");
+        let off = answer_with(q, live.clone(), |k| k != "split");
+        assert_ne!(kit_of(&off).as_deref(), Some("Pocket app: Split costs"), "{off}");
+        // Other kits are untouched by the filter.
+        assert_eq!(answer_with("make a pub quiz", live.clone(), |k| k != "split")["source"]["title"], "Pocket app: Quiz night");
+        // And the real registry: the split entry shows exactly when this build has the Split kit.
+        let real = answer(q, live);
+        let shows = kit_of(&real).as_deref() == Some("Pocket app: Split costs");
+        assert_eq!(shows, crate::pocket::kits::kit("split").is_some(), "{real}");
+    }
+
+    #[test]
+    fn no_answer_names_a_kit_this_build_lacks() {
+        let live = json!({});
+        for e in manual::MANUAL.iter().filter(|e| e.kit.is_some_and(|k| !kit_registered(k))) {
+            for k in e.keywords {
+                let a = answer(k, live.clone());
+                assert_ne!(kit_of(&a).as_deref(), Some(e.title), "{k:?} -> {a}");
+            }
+        }
     }
 
     #[test]
