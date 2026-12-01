@@ -196,6 +196,8 @@ export const failedSteps = (m: BotPlanMeta) => safeSteps(m).filter((s) => s.stat
 /** Safe steps that went through (applied, or since undone on their own). */
 export const madeSteps = (m: BotPlanMeta) => safeSteps(m).filter((s) => s.status === 'applied' || s.status === 'undone' || s.status === 'confirmed');
 /** How many Undo all would put back. */
+/** Apply finished but every step it ran was declined: the card must not read as success. */
+export const nothingMade = (m: BotPlanMeta) => madeSteps(m).length === 0 && failedSteps(m).length > 0;
 export const undoableSteps = (m: BotPlanMeta) => safeSteps(m).filter((s) => s.can_undo);
 
 export const things = (n: number) => `${n} ${n === 1 ? 'thing' : 'things'}`;
@@ -311,6 +313,7 @@ export function planHeader(m: BotPlanMeta, bot: string, busy: PlanBusy = null): 
     case 'declined':
       return `${bot} wanted to set up ${things(n)}`;
     default:
+      if (nothingMade(m)) return `${bot} couldn’t set up ${n === 1 ? 'the one thing' : `any of the ${n} things`}`;
       return `${bot} set up ${things(madeSteps(m).length)}`;
   }
 }
@@ -344,8 +347,10 @@ export function planStatus(m: BotPlanMeta, busy: PlanBusy = null, results: PlanS
       const made = madeSteps(m).length;
       const failed = failedSteps(m);
       const lead = `Done. ${made} of ${m.total}.`;
-      if (failed.length === 1) return { label: `${lead} One didn’t go through: ${stop(failed[0].reason!)}.`, tone: 'ok' };
-      if (failed.length > 1) return { label: `${lead} ${failed.length} didn’t go through; each one says why.`, tone: 'ok' };
+      // Only a clean "Done. N of N." reads as success; anything that didn't go through is info.
+      if (!made && failed.length) return { label: 'Nothing went through. Each row says why.', tone: 'info' };
+      if (failed.length === 1) return { label: `${lead} One didn’t go through: ${stop(failed[0].reason!)}.`, tone: 'info' };
+      if (failed.length > 1) return { label: `${lead} ${failed.length} didn’t go through; each one says why.`, tone: 'info' };
       return { label: lead, tone: 'ok' };
     }
   }

@@ -94,6 +94,15 @@ export const planFixtures = {
         (i) => (i === 2 ? { can_undo: false, target_id: null, reason: "a bot named 'Suppliers' already exists" } : {}),
       ),
     ),
+  /** Apply declined every step (the plan still becomes applied): nothing went through. */
+  appliedAllFailed: () =>
+    planMeta(
+      'applied',
+      six(
+        () => 'declined',
+        (i) => ({ can_undo: false, target_id: null, reason: i < 3 ? 'this space is at its bot limit' : 'it needs the bots above' }),
+      ),
+    ),
   undone: () => planMeta('undone', six(() => 'undone', () => ({ can_undo: false }))),
   /** The routine run stays: it can never go back. */
   undoneStays: () =>

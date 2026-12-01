@@ -37,6 +37,7 @@ import {
   ROW_ALT,
   RowState,
   botPlanView,
+  nothingMade,
   planHeader,
   planRows,
   planStatus,
@@ -180,7 +181,8 @@ export const PlanCard: React.FC<PlanCardProps> = ({ meta, messageId, kwantName, 
   // Undo all that left steps as they were: name each with what the server said.
   const notBack = status === 'applied' ? results.filter((r) => r.reason && r.status === 'applied' && !/^it stays/i.test(r.reason)) : [];
   const Icon = running ? Loader2 : status === 'applied' ? Wrench : status === 'undone' ? Undo2 : ListTree;
-  const border = running ? 'border-sky-800' : status === 'applied' ? 'border-teal-400/25' : 'border-zinc-800';
+  // Teal only when something was set up; a plan where every step failed keeps the plain zinc border.
+  const border = running ? 'border-sky-800' : status === 'applied' && !nothingMade(view) ? 'border-teal-400/25' : 'border-zinc-800';
 
   return (
     <>

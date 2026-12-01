@@ -32,6 +32,7 @@ const props = (raw, over = {}) => ({ meta: p.parseBotPlanMeta(raw), messageId: '
 const render = (raw, over) => m.renderToStaticMarkup(h(m.PlanCard, props(raw, over)));
 // The plan's own section (not the yours cards after it).
 const planPart = (html) => html.split('</section>')[0];
+const statusTag = (html) => (planPart(html).match(/role="status"[^>]*>\s*<span[^>]*>/) ?? [''])[0];
 const status = (html) => text((planPart(html).match(/role="status"[^>]*>([\s\S]*?)<\/p>/) ?? [])[1] ?? '');
 
 test('the plan meta parses, and anything it cannot read falls back to the message text', () => {
@@ -81,6 +82,7 @@ test('applied: Done. 6 of 6. and Undo all 6', () => {
   assert.match(text(html), /Pip set up 6 things/);
   assert.equal(status(html), 'Done. 6 of 6.');
   assert.deepEqual(buttons(html), ['Undo all 6']);
+  assert.match(statusTag(html), /text-ok/);
   assert.match(html, /border-teal-400\/25/);
 });
 
@@ -92,6 +94,29 @@ test('applied with a failed step: Done. 5 of 6., the row gets a plain err chip, 
   assert.match(html, /data-plan-row="failed"/);
   assert.match(html, /kw-chip kw-chip-bad[^"]*"><span>Not done: a bot named &#x27;Suppliers&#x27; already exists/);
   assert.deepEqual(buttons(html), ['Undo all 5']);
+  // Something didn't go through, so the line is info, not success; the card keeps its teal border.
+  assert.equal(p.planStatus(p.parseBotPlanMeta(fx.appliedFailed())).tone, 'info');
+  assert.doesNotMatch(statusTag(html), /text-ok/);
+  assert.match(html, /border-teal-400\/25/);
+});
+
+test('applied with every step failed: couldn\'t set up any, Nothing went through, info tone, zinc border, no buttons', () => {
+  const raw = fx.appliedAllFailed();
+  const html = render(raw);
+  assert.match(text(html), /Pip couldn't set up any of the 6 things/);
+  assert.doesNotMatch(text(html), /Pip set up 0 things/);
+  assert.equal(status(html), 'Nothing went through. Each row says why.');
+  assert.equal(p.planStatus(p.parseBotPlanMeta(raw)).tone, 'info');
+  assert.doesNotMatch(statusTag(html), /text-ok/);
+  assert.doesNotMatch(planPart(html), /border-teal-400/);
+  assert.match(planPart(html), /border-zinc-800 bg-zinc-900\/60|bg-zinc-900\/60 shadow-sm border-zinc-800/);
+  assert.equal([...html.matchAll(/data-plan-row="failed"/g)].length, 6);
+  assert.deepEqual(buttons(html), []);
+  // One thing that failed reads in the singular.
+  const one = p.parseBotPlanMeta(raw);
+  one.steps = one.steps.slice(0, 1);
+  one.total = 1;
+  assert.equal(p.planHeader(one, 'Pip'), 'Pip couldn’t set up the one thing');
 });
 
 test('undone: struck through, Undone. All 6 are back, no buttons; a step that stays is named', () => {
