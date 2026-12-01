@@ -256,7 +256,7 @@ echo KWNT_ALLOWED_ORIGINS=https://kwant.example.com >> .env && docker compose up
 
 *We earn commissions when you shop through the links below.*
 
-[Create a DigitalOcean account](https://www.awin1.com/cread.php?awinmid=123996&awinaffid=3169369&ued=https%3A%2F%2Fwww.digitalocean.com%2F) and run kwant on a 2 GB Droplet (4 GB with Laya). A DigitalOcean 1-Click App is coming soon.
+[Run kwant on a DigitalOcean droplet](https://www.awin1.com/cread.php?awinmid=123996&awinaffid=3169369&clickref=readme) (affiliate link, it helps fund kwant). A 2 GB droplet runs kwant, 4 GB with Laya. [kwant on a DigitalOcean droplet in 5 minutes](https://kwant.si/blog/kwant-on-a-digitalocean-droplet) walks through it with the one-line installer. A DigitalOcean 1-Click App is coming soon.
 
 The button reads [`render.yaml`](render.yaml): one web service from the released image with a 1 GB disk on `/data`. **Render keeps files only on a disk, and disks need a paid instance** (Starter or up), so the free plan won't work. Render makes the sign-in token: copy `KWNT_API_TOKEN` from the service's **Environment** page and paste it on the sign-in screen.
 
