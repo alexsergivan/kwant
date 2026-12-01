@@ -589,9 +589,19 @@ fn agency_answers_fill_their_lines_and_never_rules_are_everywhere() {
         "Never write bank or card details",
         "Never change an amount, offer a discount, a payment plan",
         "never draft a second reminder unless the person asks",
+        "If you've already paid, thank you, and please ignore this.",
+        "If you find no sent invoices at all, say so once and ask the person to paste their open invoices here",
     ] {
         assert!(reminder.body.contains(w), "{w}: {}", reminder.body);
     }
+    // A status update never tells a client that work is done unless the person said so
+    let update = t.skills.iter().find(|s| s.name == "Draft a client status update").unwrap();
+    assert!(update.body.contains("Put something under done only if the person's notes or this chat say it is done"), "{}", update.body);
+    let (clients, billing) = (&t.bots[0], &t.bots[2]);
+    assert!(clients.persona.contains("Something goes under done only if the person's notes or this chat say so"), "{}", clients.persona);
+    // Billing asks for the open invoices instead of staying silent, and never says it sent them itself
+    assert!(billing.persona.contains("If there are none yet, ask the person once to paste their open invoices here."), "{}", billing.persona);
+    assert!(!billing.persona.contains("invoices you have sent"), "{}", billing.persona);
     // Summaries never invent hours or work
     let summary = t.skills.iter().find(|s| s.name == "Draft a weekly client summary").unwrap();
     assert!(summary.body.contains("Never guess hours, dates or work"), "{}", summary.body);
