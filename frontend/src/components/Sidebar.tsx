@@ -493,7 +493,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const inboxAsk = realAskCount(attention) > 0;
   const pinned = !phone && attention ? attention.filter((a) => a.rank <= PINNED_RANK) : [];
   // 33l: who is working, under Needs you on desktop (copies too; never joins Needs you, PINNED_RANK unchanged)
-  const workingNow = !phone && attention ? attention.filter((a) => a.rank === 5) : [];
+  // kg5: Pip's own thinking shows in its nook, not here.
+  const workingNow = !phone && attention ? attention.filter((a) => a.rank === 5 && a.kwant.id !== guideId) : [];
   const rankOf = new Map((attention ?? []).map((a) => [a.kwant.id, a.rank]));
 
   const toggleTeam = (id: string) =>

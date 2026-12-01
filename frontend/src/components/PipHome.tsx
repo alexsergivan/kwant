@@ -398,6 +398,7 @@ function GuideConversation({ guide, screen, phone, version }: { guide: GuideInfo
   const recent = (msgs ?? []).filter((m) => m.sender_role !== 'system' && m.text?.trim()).slice(-12);
   const thinking = mood === 'thinking' || mood === 'working';
   const chips = questionsFor(screen);
+  const fieldRef = useRef<HTMLInputElement>(null);
   return (
     <>
       <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto px-4 py-3" aria-live="polite" data-guide-messages>
@@ -430,7 +431,11 @@ function GuideConversation({ guide, screen, phone, version }: { guide: GuideInfo
               key={q}
               type="button"
               disabled={sending}
-              onClick={() => void send(q)}
+              onClick={() => {
+                // The chip may go disabled while it sends: keep focus in the panel, on the field.
+                fieldRef.current?.focus({ preventScroll: true });
+                void send(q);
+              }}
               className={`w-fit max-w-full rounded-full border border-sky-800 bg-sky-500/10 px-3.5 text-left text-[13px] text-sky-200 hover:bg-sky-500/20 disabled:opacity-50 ${phone ? 'min-h-[44px]' : 'min-h-[34px]'}`}
             >
               {q}
@@ -448,6 +453,7 @@ function GuideConversation({ guide, screen, phone, version }: { guide: GuideInfo
         {error && <p role="alert" className="mb-1.5 text-[12px] text-bad">{error}</p>}
         <div className="flex items-center gap-2 rounded-[12px] border border-hairline-strong bg-surface-main pl-3 pr-1.5 focus-within:border-sky-700">
           <input
+            ref={fieldRef}
             value={text}
             onChange={(e) => setText(e.target.value)}
             placeholder="Ask anything about kwant…"

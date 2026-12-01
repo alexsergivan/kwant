@@ -4580,7 +4580,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         latest={whatsNewLatest?.version ?? null}
         latestLine={whatsNewLatest?.highlights?.[0]?.title ?? null}
         busy={busy}
-        emptyScreen={kwants.some((k) => k.id !== guide.id) ? null : 'space-empty'}
+        // Only once the bots have loaded: before that the list is empty in every space.
+        emptyScreen={kwants.length > 0 && kwants.every((k) => k.id === guide.id) ? 'space-empty' : null}
         onWhatsNew={() => whatsNewLatest && openWhatsNew(whatsNewLatest.version)}
         onOpenChat={openPipChat}
       />
