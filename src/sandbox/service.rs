@@ -18,7 +18,7 @@ pub const BROWSER_PIDS_LIMIT: u64 = 512;
 /// The VM browser's image. Bump it whenever `docker/browser.Dockerfile` or
 /// `docker/browser-entrypoint.sh` change: kwant builds an image only when its tag is missing, and
 /// replaces a browser container made from another tag, so the bump is what ships the change.
-pub const BROWSER_IMAGE: &str = "kwnt-browser:v5";
+pub const BROWSER_IMAGE: &str = "kwnt-browser:v6";
 const BROWSER_DOCKERFILE: &str = include_str!("../../docker/browser.Dockerfile");
 const BROWSER_ENTRYPOINT: &str = include_str!("../../docker/browser-entrypoint.sh");
 
@@ -36,7 +36,7 @@ pub const BROWSER_RECONNECTING: &str = "The browser isn't responding. Reconnecti
 /// How long the status check waits for the browser's answer before calling it busy.
 const PING_WAIT: Duration = Duration::from_secs(5);
 /// What the live view shows when nothing answers at the browser's address.
-pub const BROWSER_UNREACHABLE_VIEW: &str = "Browser service unavailable. Check Docker or KWNT_BROWSER_CDP_URL.";
+pub const BROWSER_UNREACHABLE_VIEW: &str = "Browser service unavailable. Try Restart browser. If it keeps failing, the computer running kwant needs a look.";
 
 /// How a page was put to rest by the idle sweep (see `browser_pages::rest_idle`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -835,14 +835,27 @@ impl BrowserService {
         if let Some(state) = lock.as_mut() {
             // Drop this page's own cached controller too (#753): otherwise its downloads/site
             // guard/popups connections to the browser outlive the page they were opened for,
-            // even though `Target.closeTarget` below ends the page itself.
-            state.controllers.remove(key);
+            // even though `Target.closeTarget` below ends the page itself. First close any
+            // popups it opened and left open (a sign-in tab nobody finished, a `target=_blank`
+            // link): once the controller is gone nothing still tracks them, so they'd otherwise
+            // sit in the browser as leaked renderers until the container is rebuilt.
+            if let Some(ctrl) = state.controllers.remove(key) {
+                Self::close_popups(&state.browser, &ctrl).await;
+            }
             if let Some(session) = state.sessions.remove(key) {
                 let _ = state.browser.send_cdp_command("Target.closeTarget", json!({"targetId": session.target})).await;
                 self.save_sessions(&state.sessions).await?;
             }
         }
         Ok(())
+    }
+
+    /// Closes the popups `ctrl`'s page opened and left open, through the browser-level `browser`
+    /// connection (the page's own connection is going away with `ctrl`).
+    async fn close_popups(browser: &BrowserController, ctrl: &BrowserController) {
+        for target in ctrl.open_popup_targets() {
+            let _ = browser.send_cdp_command("Target.closeTarget", json!({"targetId": target})).await;
+        }
     }
 
     /// Drops a page's cached controller without closing its page or context (#753): the next use
@@ -878,11 +891,16 @@ impl BrowserService {
         if let Some(state) = lock.as_mut() {
             // Its own and its job pages' cached controllers go with the context (#753): their
             // downloads/site-guard/popups tasks would otherwise outlive the disposed context.
-            state.controllers.remove(id);
+            let team_ctrl = state.controllers.remove(id);
             state.controllers.retain(|k, _| !k.starts_with(&prefix));
             if let Some(session) = state.sessions.remove(id) {
                 if session.context.is_empty() {
-                    // a local tab in the shared profile: close just that tab
+                    // A local tab in the shared profile, with no context of its own to dispose:
+                    // close the tab, and any popup it left open (the dispose below covers a VM
+                    // context's popups along with everything else in it).
+                    if let Some(ctrl) = &team_ctrl {
+                        Self::close_popups(&state.browser, ctrl).await;
+                    }
                     let _ = state.browser.send_cdp_command("Target.closeTarget", json!({"targetId": session.target})).await;
                 } else {
                     state.browser.send_cdp_command("Target.disposeBrowserContext", json!({"browserContextId": session.context})).await?;
@@ -1078,7 +1096,7 @@ mod image_tests {
     use super::{BROWSER_DOCKERFILE, BROWSER_ENTRYPOINT, BROWSER_IMAGE};
     use sha2::{Digest, Sha256};
 
-    /// The browser files `kwnt-browser:v5` was built from. A change to them without a new
+    /// The browser files `kwnt-browser:v6` was built from. A change to them without a new
     /// [`BROWSER_IMAGE`] would never reach a computer that already has the old tag.
     #[test]
     fn the_browser_image_tag_moves_with_its_files() {
@@ -1088,7 +1106,7 @@ mod image_tests {
         let hash: String = files.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect();
         assert_eq!(
             (BROWSER_IMAGE, hash.as_str()),
-            ("kwnt-browser:v5", "67a48c2dc2d62735"),
+            ("kwnt-browser:v6", "56df9918286c7c98"),
             "docker/browser files changed: bump BROWSER_IMAGE, then record the new hash here"
         );
     }

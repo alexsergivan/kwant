@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Fixed
+- The bot browser now restarts itself when its 9222 bridge dies instead of sitting unreachable, and a popup a page opened and left behind (an abandoned sign-in, a `target=_blank` link) closes with the page instead of piling up (#753)
+
 ## [Mac 0.10.2] - 2026-12-01
 
 kwant 0.10.2: a Real estate ready-made team for enquiries, viewings and listings, a Recruiting ready-made team for applications, interviews and job posts, Answer instead of Retry when a bot is waiting on you, bots that leave what they notice in your Idea jar, a finished hand-off showing once in your Inbox, a Frameworks card for coding teams in Dev mode, an Online shop ready-made team for customer questions, reviews and listings and a channel or space a bot makes shows up without restarting the app.

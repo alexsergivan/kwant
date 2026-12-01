@@ -1823,6 +1823,11 @@ impl BrowserController {
     /// Bumped each time the page in front changes: a popup the bot's page opened, or its close.
     pub fn page_changes(&self) -> tokio::sync::watch::Receiver<u64> { self.popups.changes() }
 
+    /// Target ids of popups this page opened (sign-in windows, `target=_blank` links) that are
+    /// still tracked as open. The caller closes them when this page itself closes: Chrome never
+    /// does, and once this controller is dropped nothing else can find them again.
+    pub(crate) fn open_popup_targets(&self) -> Vec<String> { self.popups.open_targets() }
+
     /// The DevTools address of the page commands go to: the bot's page, or the newest popup it
     /// opened that is still open (see [`super::popups`]).
     pub async fn get_ws_url(&self) -> Result<String, BrowserError> {
