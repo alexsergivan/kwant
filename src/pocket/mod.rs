@@ -270,29 +270,35 @@ pub const NO_READY_MADE: &str = "kwant has no ready-made pocket app for that yet
 
 /// pocket-apps-known: the "Pocket apps" note in a turn's tools section while any kit is on
 /// (`None` while `switch` is off): every ready-made kit by its plain name ([`kits::ready_made_kits`],
-/// so a newly registered kit shows by itself), which are on, where the person turns on the ones
-/// that are off, "Make your own" only while `made` is on, and what to say when nothing fits.
+/// so a newly registered kit shows by itself), which are on ("All of them are on." in the default
+/// case, not the list again), the off ones on one line with the one way to turn them on (the page
+/// has a single switch and "Turn all on", no switch per app), "Make your own" only while `made` is
+/// on, and what to say when nothing fits.
 pub fn bots_note(switch: &Switch) -> Option<String> {
     if !switch.any() {
         return None;
     }
     let all = kits::ready_made_kits();
     let on: Vec<&str> = all.iter().filter(|k| switch.allows(k.id())).map(|k| k.name()).collect();
+    let off: Vec<&str> = all.iter().filter(|k| !switch.allows(k.id())).map(|k| k.name()).collect();
+    let turn_on = format!(
+        "The person turns them on with \"Turn all on\" under Pocket apps in {SWITCH_PAGE}; there is no switch for one app."
+    );
     let mut out = format!(
         "\n\n[Pocket apps]\n\
-        Pocket apps are kwant's ready-made apps that guests open on their phones from one link, with no app or account. \
+        Pocket apps are kwant's ready-made apps that guests open on their phones from one link, with nothing to install and no account. \
         kwant has {}: {}. Each one's tool description starts with \"{}\".\n",
         all.len(),
         all.iter().map(|k| k.name()).collect::<Vec<_>>().join("; "),
         TOOL_PREFIX.trim_end()
     );
     if on.is_empty() {
-        out.push_str("- None of them is on right now.\n");
+        out.push_str(&format!("- None of them is on now. {turn_on}\n"));
+    } else if off.is_empty() {
+        out.push_str("- All of them are on.\n");
     } else {
         out.push_str(&format!("- On now: {}.\n", on.join("; ")));
-    }
-    for k in all.iter().filter(|k| !switch.allows(k.id())) {
-        out.push_str(&format!("- {} is off in {SWITCH_PAGE}.\n", k.name()));
+        out.push_str(&format!("- Off: {}. {turn_on}\n", off.join("; ")));
     }
     if switch.allows(kits::MADE_ID) {
         out.push_str(&format!(

@@ -73,34 +73,46 @@ async fn the_note_lists_every_kit_and_where_the_off_ones_are_turned_on() {
     }
     assert!(!kits::ready_made_kits().iter().any(|k| k.id() == "test" || k.id() == kits::MADE_ID), "{names:?}");
 
-    // `quiz` only: the other kits are listed as off, each with the Settings page that turns it on
+    // the page has one switch and "Turn all on", no switch per app: that is the way the note gives
+    let turn_on = format!(
+        "The person turns them on with \"Turn all on\" under Pocket apps in {SWITCH_PAGE}; there is no switch for one app.\n"
+    );
+
+    // `quiz` only: the other kits on one Off line, with the Settings page that turns them on, once
     switches(&e, "quiz", "off").await;
     let block = tools_section(&e).await;
     let n = note(&block).unwrap_or_else(|| panic!("a note while the quiz is on: {block}"));
     assert!(n.contains("- On now: Quiz.\n"), "{n}");
-    for name in names.iter().filter(|n| **n != "Quiz") {
-        assert!(n.contains(&format!("- {name} is off in {SWITCH_PAGE}.\n")), "{name} off: {n}");
-    }
-    assert!(!n.contains("Quiz is off"), "{n}");
-    assert_eq!(n.matches(" is off in ").count(), names.len() - 1, "{n}");
+    let others: Vec<&str> = names.iter().copied().filter(|n| *n != "Quiz").collect();
+    assert_eq!(others.len(), 5, "{names:?}");
+    assert!(n.contains(&format!("- Off: {}. {turn_on}", others.join("; "))), "{n}");
+    assert_eq!(n.matches(SWITCH_PAGE).count(), 1, "{n}");
+    assert!(!n.contains(" is off in ") && !n.contains("All of them are on"), "{n}");
     assert!(!n.contains("Make your own") && !n.contains(pocket_make_tool::TOOL), "{n}");
     assert!(n.contains(NO_READY_MADE) && n.contains("Never say pocket apps are only quizzes"), "{n}");
     assert!(n.contains("standalone HTML file"), "{n}");
     assert!(n.contains("starts with \"Pocket app:\""), "{n}");
     assert_eq!(block.matches("[Pocket apps]").count(), 1, "one note: {block}");
 
-    // `on`: all of them listed as on, none off
+    // `on` (the default): "All of them are on.", not the list a second time, and nothing off
     switches(&e, "on", "off").await;
     let block = tools_section(&e).await;
     let n = note(&block).unwrap_or_else(|| panic!("a note while every kit is on: {block}"));
-    assert!(n.contains(&format!("- On now: {}.\n", names.join("; "))), "{n}");
-    assert!(!n.contains(" is off in "), "{n}");
+    assert!(n.contains("- All of them are on.\n"), "{n}");
+    assert!(!n.contains("- On now:") && !n.contains("- Off:") && !n.contains(SWITCH_PAGE), "{n}");
+    assert_eq!(n.matches(&names.join("; ")).count(), 1, "the list once: {n}");
     assert!(!n.contains("Make your own"), "pocket_make is off: {n}");
 
     // `on` with pocket_make on: Make your own is named
     switches(&e, "on", "on").await;
     let n = note(&tools_section(&e).await).unwrap().to_string();
     assert!(n.contains(&format!("- Make your own is on: `{}`", pocket_make_tool::TOOL)), "{n}");
+
+    // only `made`: none of the ready-made kits is on, one line with the way to turn them on
+    switches(&e, kits::MADE_ID, "on").await;
+    let n = note(&tools_section(&e).await).unwrap_or_else(|| panic!("a note while made is on")).to_string();
+    assert!(n.contains(&format!("- None of them is on now. {turn_on}")), "{n}");
+    assert!(!n.contains("- On now:") && !n.contains("- Off:") && n.contains("- Make your own is on:"), "{n}");
 
     // `off`: no note, and none of the pocket tools
     switches(&e, "off", "on").await;
