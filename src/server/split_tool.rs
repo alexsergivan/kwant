@@ -106,7 +106,7 @@ fn fail(msg: impl Into<String>) -> ToolResult {
 pub(crate) fn split_arg(args: &Value) -> Result<Option<Value>, String> {
     let v = match args.get("spec") {
         None | Some(Value::Null) => args.clone(),
-        Some(Value::String(s)) => serde_json::from_str::<Value>(s).map_err(|e| format!("`spec` isn't valid JSON: {e}"))?,
+        Some(Value::String(s)) => serde_json::from_str::<Value>(s).map_err(|e| format!("`spec` isn't valid JSON ({e})."))?,
         Some(v) => v.clone(),
     };
     if !v.is_object() {
