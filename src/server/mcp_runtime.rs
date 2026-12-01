@@ -1247,6 +1247,10 @@ pub async fn prepare_turn_with_opts(
     } else if opts.purpose.as_deref() == Some(super::dev::tickets::BRIEF_PURPOSE) {
         // A Dev mode brief only reads, whatever the ticket says (J7)
         Arc::new(super::dev::tickets::tools::BriefApprover { inner: broker_approver })
+    } else if super::santa_desk::is_maker(opts.purpose.as_deref()) {
+        // santa-public: a Santa desk's guest turn makes a Secret Santa and nothing else; the
+        // owner is never asked (a stranger's words can't raise a card)
+        Arc::new(super::santa_desk::MakerApprover { inner: broker_approver })
     } else if self_tools {
         Arc::new(super::continuity::SelfToolsApprover { inner: broker_approver, always_ask: opts.always_ask, browser })
     } else {

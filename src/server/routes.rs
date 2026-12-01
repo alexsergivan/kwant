@@ -3300,7 +3300,10 @@ async fn run_kwant_turn_inner(
 
         let mut final_prompt = prompt.clone();
         // A replay opens no page: the bot's browser isn't its scratch folder
-        let target_url_opt = if opts.rehearse.is_some() || opts.no_tools { None } else { opts.nav_target() };
+        // santa-public: a Santa desk's guest turn gets no browser at all: no page opened for it,
+        // no page state in its prompt, no browser API
+        let santa_maker = super::santa_desk::is_maker(opts.purpose.as_deref());
+        let target_url_opt = if opts.rehearse.is_some() || opts.no_tools || santa_maker { None } else { opts.nav_target() };
         // 13a: the request's link couldn't be opened before the turn (it didn't load, or a site rule
         // refused it). 28g: the open is saved as the turn's first step, but follow-through reads the
         // turn's activity without it, so this stays the only signal for it
@@ -3389,7 +3392,7 @@ async fn run_kwant_turn_inner(
                 Err(_) => {}
                 }
             }
-        } else if let Some(ref curr_url) = active_browser_url.as_ref().filter(|_| !opts.no_tools) {
+        } else if let Some(ref curr_url) = active_browser_url.as_ref().filter(|_| !opts.no_tools && !santa_maker) {
             if !curr_url.is_empty() && !curr_url.contains("about:blank") && !curr_url.contains("example.com") {
                 let (title, page_text, clickable) = match active_ctrl {
                     Some(ref ctrl) => (
@@ -3559,7 +3562,7 @@ async fn run_kwant_turn_inner(
             // The bot's own copy of the browser API, naming this chat (thread, channel or DM): a
             // CAPTCHA it meets is asked in the thread whose call met it. The same for every turn
             // of the thread, so the cached prompt tail doesn't change.
-            browser_api_url: (!no_tools).then(|| bot_browser_api(state.config.port, &sandbox_target, &turn_scope)),
+            browser_api_url: (!no_tools && !santa_maker).then(|| bot_browser_api(state.config.port, &sandbox_target, &turn_scope)),
             thread_id: context_id,
             kwant: target_kwant.clone(),
             prompt: final_prompt,
@@ -5763,6 +5766,8 @@ pub struct SettingsResponse {
     pub pocket_apps: String,
     /// pa12 L1: "Make your own" (`made`), `on` or `off` (the default); it also needs `pocket_apps`.
     pub pocket_make: String,
+    /// santa-public: "Made with kwant" on every guest page's `/info`, `on` or `off` (the default).
+    pub pocket_made_with: String,
     /// Every kit this build has, for the Settings control.
     pub pocket_kits: Vec<&'static str>,
 }
@@ -5832,6 +5837,8 @@ pub struct SaveSettingsPayload {
     pub pocket_apps: Option<String>,
     /// pa12 L1: `on` or `off` (`crate::pocket::make_setting_value`); anything else is refused.
     pub pocket_make: Option<String>,
+    /// santa-public: `on` or `off` (`crate::pocket::made_with_setting_value`); anything else is refused.
+    pub pocket_made_with: Option<String>,
 }
 
 pub async fn get_settings(State(state): State<AppState>) -> Result<Json<SettingsResponse>, StatusCode> {
@@ -5906,6 +5913,7 @@ pub async fn get_settings(State(state): State<AppState>) -> Result<Json<Settings
         fact_dispute_scan: super::missions::truth_ledger::scan_enabled(&state).await,
         pocket_apps: crate::pocket::stored_setting(&state.db).await,
         pocket_make: if crate::pocket::make_on(&state.db).await { "on" } else { "off" }.into(),
+        pocket_made_with: if crate::pocket::made_with_on(&state.db).await { "on" } else { "off" }.into(),
         // pa12 L2: `made` has its own switch (`pocket_make`), so Settings' kit list leaves it out
         pocket_kits: crate::pocket::kits::plain_kit_ids(),
     }))
@@ -5999,6 +6007,11 @@ pub async fn save_settings(
         None => None,
     };
     let pocket_make = match payload.pocket_make.as_deref().map(crate::pocket::make_setting_value) {
+        Some(Err(e)) => return bad(e),
+        Some(Ok(v)) => Some(v),
+        None => None,
+    };
+    let pocket_made_with = match payload.pocket_made_with.as_deref().map(crate::pocket::made_with_setting_value) {
         Some(Err(e)) => return bad(e),
         Some(Ok(v)) => Some(v),
         None => None,
@@ -6214,6 +6227,12 @@ pub async fn save_settings(
     }
     if let Some(city) = location {
         let _ = state.db.set_setting(super::bot_actions::LOCATION_SETTING, &city).await;
+    }
+    if let Some(v) = pocket_made_with {
+        if let Err(e) = state.db.set_setting(crate::pocket::MADE_WITH_SETTING, v).await {
+            tracing::warn!("pocket apps: saving pocket_made_with failed: {e}");
+            return Err((StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "Could not save pocket_made_with" }))));
+        }
     }
     if let Some(v) = pocket_make {
         if let Err(e) = state.db.set_setting(crate::pocket::MAKE_SETTING, v).await {

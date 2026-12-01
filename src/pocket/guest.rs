@@ -602,7 +602,12 @@ pub fn public_json(s: &Snapshot) -> Value {
 /// What anyone with the link sees before joining: no names, no guest text.
 async fn info(State(state): State<AppState>, Path(code): Path<String>) -> PResult<Json<Value>> {
     let s = pocket(&state, &code).await?;
-    Ok(Json(public_json(&s)))
+    let mut v = public_json(&s);
+    // santa-public: the box's "Made with kwant" line, on every guest page while it's on
+    if let Some(m) = super::made_with(&state.db).await {
+        v["made_with"] = m;
+    }
+    Ok(Json(v))
 }
 
 fn signed_in(state_json: Value, cookie: HeaderValue, status: StatusCode) -> Response {

@@ -26,6 +26,7 @@ use std::sync::{LazyLock, Mutex};
 use serde_json::{json, Value};
 
 use super::outsider_turns::{self as outsider, NoteWords};
+use super::santa_desk;
 use super::routes::TurnOpts;
 use super::AppState;
 use crate::db::models::Kwant;
@@ -178,6 +179,9 @@ async fn run_one(state: &AppState, code: &str, guest: &str, texts: Vec<String>, 
         },
     };
     let never = outsider::never_rules(state, &kwant.space_id, &kwant.id).await;
+    // santa-public: on a make desk the turn makes this guest's Secret Santa and nothing else
+    let maker = desk::makes_santa(&s.spec);
+    let _registered = maker.then(|| santa_desk::register(&thread_id, code, guest));
     let turn = outsider::OutsiderTurn {
         kwant: &kwant,
         thread_id: &thread_id,
@@ -185,10 +189,11 @@ async fn run_one(state: &AppState, code: &str, guest: &str, texts: Vec<String>, 
         meta: json!({ "source": SOURCE, "from_customer": player.name, "pocket_code": code, "guest_id": guest }),
         texts: &texts,
         note: match desk::booking_facts(&s.spec, &s.kit_state, guest, chrono::Utc::now()) {
+            _ if maker => santa_desk::maker_note(&player.name, &never, desk::guide(&s.spec), chrono::Utc::now().date_naive()),
             Some(booking) => booking_note(&player.name, &never, desk::guide(&s.spec), &booking),
             None => desk_note(&player.name, &never, desk::guide(&s.spec)),
         },
-        opts: guest_opts,
+        opts: if maker { santa_desk::maker_opts } else { guest_opts },
         extra_meta: json!({ "pocket_code": code, "guest_reply": true }),
     };
     let mark = state.db.thread_mark(&thread_id).await.ok();

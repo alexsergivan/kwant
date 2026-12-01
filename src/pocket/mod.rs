@@ -67,6 +67,11 @@ pub const DEFAULT: &str = "on";
 /// runs only while this is `on` and [`SETTING`] is `on` or names `made`. Off by default, and any
 /// value but `on` (missing, unreadable, a typo) is off.
 pub const MAKE_SETTING: &str = "pocket_make";
+/// santa-public: "Made with kwant" on every guest page (`made_with` in `/info`). `on` or `off`
+/// (the default); anything else is off.
+pub const MADE_WITH_SETTING: &str = "pocket_made_with";
+pub const MADE_WITH_TEXT: &str = "Made with kwant";
+pub const MADE_WITH_URL: &str = "https://kwant.si";
 /// The version every guest response names (`"api": "pocket/1"`).
 pub const API_VERSION: &str = "pocket/1";
 /// Wrong PIN tries before a 10-minute wait.
@@ -205,6 +210,29 @@ pub fn make_setting_value(raw: &str) -> Result<&'static str, String> {
 /// `pocket_make` is on. Missing, unreadable or anything but `on` is off (fail closed).
 pub async fn make_on(db: &Database) -> bool {
     matches!(db.get_setting(MAKE_SETTING).await, Ok(Some(v)) if v.trim() == "on")
+}
+
+/// santa-public: what `pocket_made_with` may be set to: `on` or `off`.
+pub fn made_with_setting_value(raw: &str) -> Result<&'static str, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" | "off" => Ok("off"),
+        "on" => Ok("on"),
+        _ => {
+            let shown: String = raw.trim().chars().take(60).collect();
+            Err(format!("pocket_made_with must be on or off, not {shown}"))
+        }
+    }
+}
+
+/// santa-public: `pocket_made_with` is on. Missing, unreadable or anything but `on` is off.
+pub async fn made_with_on(db: &Database) -> bool {
+    matches!(db.get_setting(MADE_WITH_SETTING).await, Ok(Some(v)) if v.trim() == "on")
+}
+
+/// santa-public: the line every guest page shows under its content while `pocket_made_with` is
+/// on: `{text, url}`; `None` while it's off.
+pub async fn made_with(db: &Database) -> Option<Value> {
+    made_with_on(db).await.then(|| json!({ "text": MADE_WITH_TEXT, "url": MADE_WITH_URL }))
 }
 
 /// The switch as stored now: a missing setting is [`DEFAULT`] (`on`), an unreadable one is off;
