@@ -316,14 +316,14 @@ impl Created {
     }
 }
 
-/// [`start`] without starting the turn: a round of hand-offs creates every delegation before any
-/// runs, so one that finishes at once can't report to the lead while a sibling doesn't exist yet
-/// (see `finished_batch`).
 /// Whether `bot` leads `team` or is one of its members.
 fn in_team(team: &crate::db::models::Team, bot: &str) -> bool {
     team.lead_kwant_id == bot || serde_json::from_str::<Vec<String>>(&team.member_kwants).unwrap_or_default().iter().any(|m| m == bot)
 }
 
+/// [`start`] without starting the turn: a round of hand-offs creates every delegation before any
+/// runs, so one that finishes at once can't report to the lead while a sibling doesn't exist yet
+/// (see `finished_batch`).
 pub(super) async fn create(state: &AppState, req: StartRequest) -> Result<Created, (StatusCode, String)> {
     let bad = |m: &str| Err((StatusCode::BAD_REQUEST, m.to_string()));
     if req.lead.id == req.specialist.id {
