@@ -1116,6 +1116,7 @@ async fn self_tools_are_scoped_to_the_turn_and_kwant() {
             "mcp_search",
             "mcp_suggest",
             "page_source",
+            "kwant_help",
             "note_tool",
             "routine_list",
             "routine_create",
@@ -1158,6 +1159,7 @@ async fn self_tools_are_scoped_to_the_turn_and_kwant() {
             "queue_create",
             "gather_create",
             "wall_create",
+            "split_create",
         ]
     );
 

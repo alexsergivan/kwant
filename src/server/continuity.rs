@@ -176,6 +176,8 @@ pub async fn prompt_block_memories(
             - `page_source` reads a public page's HTML source: the <head> (title, meta description, canonical, robots, \
             hreflang, Open Graph), headings, image alt text, links and structured data, none of which WebFetch or the browser \
             shows. It never needs the user's approval.\n\
+            - For any \"how do I…\", \"can kwant…\" or \"what's new\" question about kwant itself, ask `kwant_help` first and answer only \
+            from what it returns, with its path and link; when it finds nothing, say its `say` line instead of guessing.\n\
             - When a tool fails in a way the next bot would hit too, or you find the trick that makes it work, or you needed \
             a tool you don't have, `note_tool` writes it down once (kind broke, tip or missing). Notes are hints for other bots, \
             checked by the person; never note secrets, and don't note one-off typos.\n\
@@ -230,6 +232,10 @@ pub async fn prompt_block_memories(
             one line for the option you picked, at most one per reply, in a block the person sees as a chip with Change: [DECISIONS] then `question: … | options: A; B; C | picked: B | why: …` then [/DECISIONS]."
         ));
         out.push_str(&super::hires::prompt_block(state, &crate::db::spaces::SpaceId::new(&kwant.space_id)).await);
+        // pocket-apps-known: which pocket apps exist and which are off, while any kit is on
+        if let Some(note) = crate::pocket::bots_note_now(&state.db).await {
+            out.push_str(&note);
+        }
     }
     out.push_str(&super::decide::prompt_block(state, &crate::db::spaces::SpaceId::new(&kwant.space_id)).await);
     out
@@ -495,6 +501,7 @@ pub(crate) const READ_ONLY_SELF_TOOLS: &[&str] = &[
     // Paid only through the space's own OpenAI key, capped per video and per day
     super::watch_video::TOOL,
     super::space_docs::TOOL,
+    super::kwant_help::TOOL,
     super::bot_files::READ_FILE,
     super::bot_files::LIST_DIR,
     "mcp_search",
@@ -671,10 +678,22 @@ async fn offered_tools(state: &AppState, scope: &SelfScope) -> Value {
             list.push(super::wall_tool::tool());
         }
     }
+    // trip-split-kit: Split costs, behind the switch (on, or naming `split`)
+    if super::split_tool::enabled(state).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.push(super::split_tool::tool());
+        }
+    }
     // pa14b: a wall's two pick tools, only while this bot picks a wall's best 30
     if crate::pocket::wall_pick::picking_bot(state, &scope.kwant_id) {
         if let Some(list) = tools.as_array_mut() {
             list.extend(crate::pocket::wall_pick::tools());
+        }
+    }
+    // kg3a: plans, only for the space's guide bot (kg4 names it); no other bot sees the tool
+    if super::bot_actions::plans_offered(state, &scope.kwant_id).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.push(super::bot_actions::plan_tool());
         }
     }
     if super::missions::foundry::enabled(state).await && matches!(state.db.drafting_run_of(&scope.kwant_id).await, Ok(Some(_))) {
@@ -736,9 +755,21 @@ pub(crate) async fn self_tool_names(state: &AppState, scope: &SelfScope) -> Vec<
             list.push(super::wall_tool::tool());
         }
     }
+    // trip-split-kit: Split costs, behind the switch (on, or naming `split`)
+    if super::split_tool::enabled(state).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.push(super::split_tool::tool());
+        }
+    }
     if crate::pocket::wall_pick::picking_bot(state, &scope.kwant_id) {
         if let Some(list) = tools.as_array_mut() {
             list.extend(crate::pocket::wall_pick::tools());
+        }
+    }
+    // kg3a: plans, only for the space's guide bot (kg4 names it); no other bot sees the tool
+    if super::bot_actions::plans_offered(state, &scope.kwant_id).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.push(super::bot_actions::plan_tool());
         }
     }
     tools.as_array().map(|a| a.iter().filter_map(|t| t["name"].as_str().map(String::from)).collect()).unwrap_or_default()
@@ -760,6 +791,8 @@ fn tool_list(scope: &SelfScope, board: bool, notes: bool) -> Value {
         list.extend(super::smart_results::present_result_tools());
         list.extend(super::mcp_suggest::tools());
         list.extend(super::page_source::tools());
+        // kwant-help (kg2): every bot can ask the built-in kwant manual
+        list.push(super::kwant_help::tool());
         if scope.offers_folder_tools() {
             list.extend(super::bot_files::tools());
         }
@@ -1638,6 +1671,7 @@ async fn call_tool(
         "mcp_search" => super::mcp_suggest::tool_search(state, scope, args).await,
         "mcp_suggest" => super::mcp_suggest::tool_suggest(state, scope, args).await,
         super::page_source::TOOL => super::page_source::tool_call(state, scope, args).await,
+        super::kwant_help::TOOL => super::kwant_help::tool_call(state, scope, args).await,
         super::idea_drop::TOOL => super::idea_drop::call(state, scope, args).await,
         super::tool_notes::TOOL => super::tool_notes::call(state, scope, args).await,
         n if super::missions::truth_ledger::handles(n) => super::missions::truth_ledger::call(state, scope, n, args).await,
@@ -1650,6 +1684,7 @@ async fn call_tool(
         n if super::pocket_make_tool::handles(n) => super::pocket_make_tool::call(state, scope, args).await,
         n if super::gather_tool::handles(n) => super::gather_tool::call(state, scope, args).await,
         n if super::wall_tool::handles(n) => super::wall_tool::call(state, scope, args).await,
+        n if super::split_tool::handles(n) => super::split_tool::call(state, scope, args).await,
         n if super::smart_results::present_result_handles(n) => super::smart_results::present_result_call(state, scope, n, args).await,
         n if super::hires::handles(n) => super::hires::call(state, scope, n, args).await,
         n if super::missions::tools::handles(n) => super::missions::tools::call(state, scope, n, args).await,
