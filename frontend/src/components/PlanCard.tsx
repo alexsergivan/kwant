@@ -72,7 +72,7 @@ export interface PlanCardProps {
 
 const btn =
   'inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[32px] px-3 rounded-xl text-sm sm:text-xs font-semibold transition-colors active:translate-y-px motion-reduce:active:translate-y-0 disabled:opacity-55 disabled:cursor-default focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-300';
-const go = `${btn} bg-sky-600 border border-sky-500 text-white hover:bg-sky-500`;
+const go = `${btn} bg-sky-600 border border-sky-500 text-white hover:bg-sky-700`;
 const plain = `${btn} border border-zinc-700 text-zinc-200 hover:bg-zinc-800`;
 const quiet = `${btn} text-sky-300 hover:text-sky-200`;
 const spin = 'animate-spin motion-reduce:animate-none';
