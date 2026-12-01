@@ -1,6 +1,9 @@
 // What the empty-chat "bot home" and the composer's answer pill say, worked out from data the client
 // already has: no new requests. Pure, so tests can check the words.
 
+import { DESK_GUEST_SOURCE } from './deskThread';
+import { mentionHandle } from './mentionHandle';
+
 export interface HomeBot {
   id: string;
   name: string;
@@ -106,14 +109,17 @@ export function goodAt(bot: Pick<HomeBot, 'title' | 'covers'>): string[] {
   return out;
 }
 
-/** The two newest chats that aren't archived, from a bot's thread list. */
+/**
+ * The two newest chats that aren't archived, from a bot's thread list. A front desk guest's thread
+ * (`created_by: "pocket-guest"`) is the guest's conversation, not the person's work, so it's left out.
+ */
 export function recentWork(
-  threads: Array<{ id: string; title: string; updated_at: string; archived?: boolean; kind?: string }> | undefined,
+  threads: Array<{ id: string; title: string; updated_at: string; archived?: boolean; kind?: string; created_by?: string }> | undefined,
   limit = 2,
 ): RecentItem[] | undefined {
   if (!threads) return undefined;
   return threads
-    .filter((t) => !t.archived && t.title && t.kind !== 'delegation')
+    .filter((t) => !t.archived && t.title && t.kind !== 'delegation' && t.created_by !== DESK_GUEST_SOURCE)
     .sort((a, b) => (a.updated_at < b.updated_at ? 1 : a.updated_at > b.updated_at ? -1 : 0))
     .slice(0, limit)
     .map(({ id, title, updated_at }) => ({ id, title, updated_at }));
@@ -150,7 +156,7 @@ export function answerTarget(opts: {
     if (hit) return { kind: 'mention', label: `@${hit}`, detail: `@${hit} will answer, because you mentioned them.` };
   }
   if (opts.kind === 'bot') {
-    return { kind: 'bot', label: `@${opts.botName ?? 'bot'}`, detail: `${opts.botName ?? 'This bot'} answers in this chat.` };
+    return { kind: 'bot', label: `@${opts.botName ? mentionHandle(opts.botName) : 'bot'}`, detail: `${opts.botName ?? 'This bot'} answers in this chat.` };
   }
   if (opts.kind === 'general') {
     return { kind: 'laya', label: 'Best fit', detail: 'The best bot for each message answers. Type @ and a name to choose one yourself.' };

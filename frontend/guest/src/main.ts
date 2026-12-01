@@ -1,5 +1,5 @@
 // Entry for /p/<code>. Reads the optional v1 state the server put in the page, picks the screens by the pocket's kit
-// (Secret Santa, gather, the Wall and the front desk load their own chunks; everything else is the quiz, exactly as before), then joins the live pocket.
+// (Secret Santa, gather, the Wall, the front desk, the queue and Split costs load their own chunks; everything else is the quiz, exactly as before), then joins the live pocket.
 import './guest.css';
 import { codeFrom, Env } from './api';
 import { GuestApp } from './app';
@@ -99,7 +99,7 @@ async function main(): Promise<void> {
       app = new WallApp(root, { ...env, XHR: w.XMLHttpRequest, blobs }, code);
     } else if (k === 'gather') {
       const { GatherApp } = await import('./gather/app');
-      app = new GatherApp(root, env, code);
+      app = new GatherApp(root, { ...env, store: store(), random: (b: Uint8Array) => w.crypto.getRandomValues(b) }, code);
     } else if (k === 'desk') {
       const { DeskApp } = await import('./desk/desk');
       app = new DeskApp(root, { ...env, store: store() }, code);
@@ -108,6 +108,10 @@ async function main(): Promise<void> {
       const { QueueApp } = await import('./queue/queue');
       const still = w.matchMedia?.('(prefers-reduced-motion: reduce)');
       app = new QueueApp(root, { ...env, still: () => !!still?.matches, buzz: w as never }, code);
+    } else if (k === 'split') {
+      // Split costs: the trip's own chunk; the kept cost and the seen notices live in this phone's storage.
+      const { SplitApp } = await import('./split/split');
+      app = new SplitApp(root, { ...env, store: store() }, code);
     } else if (k === 'made') {
       // pa12 P2: "Make your own" apps drawn from ready-made blocks; only a box with pocket_make on serves this kit.
       app = new (await import('./made/made')).MadeApp(root, env, code, 'phone');

@@ -247,6 +247,12 @@ async fn a_potluck_of_3_mains_4_desserts_2_drinks_is_3_slots_with_those_caps() {
     assert_eq!(slots, [3, 4, 2], "{host}");
 }
 
+/// secret-ballot-open-phase: the guest page sends its phone's ballot token (32 lowercase hex)
+/// with every vote; a vote without one is an old cached page's and is refused.
+fn phone_token(player_id: &str) -> String {
+    ring::digest::digest(&ring::digest::SHA256, format!("phone:{player_id}").as_bytes()).as_ref()[..16].iter().map(|b| format!("{b:02x}")).collect()
+}
+
 #[tokio::test]
 async fn a_ranked_vote_of_5_options_is_made_and_the_host_view_never_shows_a_ballots_order() {
     let e = setup(true).await;
@@ -259,7 +265,7 @@ async fn a_ranked_vote_of_5_options_is_made_and_the_host_view_never_shows_a_ball
     for (i, name) in ["Ana", "Ben"].iter().enumerate() {
         let req = serde_json::from_value(json!({"name": name, "pin": format!("{:04}", 2468 + i)})).unwrap();
         let (p, _key) = kwnt::pocket::join(&e.state, &code, req).await.unwrap_or_else(|err| panic!("{name} joins: {}", err.message));
-        kwnt::pocket::act(&e.state, &code, &Viewer::Guest(p.id.clone()), "vote", &json!({"ranking": orders[i]}))
+        kwnt::pocket::act(&e.state, &code, &Viewer::Guest(p.id.clone()), "vote", &json!({"ranking": orders[i], "token": phone_token(&p.id)}))
             .await
             .unwrap_or_else(|err| panic!("{name} votes: {}", err.message));
     }
