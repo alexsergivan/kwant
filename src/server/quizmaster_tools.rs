@@ -139,31 +139,31 @@ pub fn tools() -> Vec<Value> {
     vec![
         json!({
             "name": "pocket_create",
-            "description": "Make a quiz pocket app (a pub quiz, class quiz or party quiz guests play on their phones). Call it first with no spec to get \
+            "description": "Pocket app: make a quiz (a pub quiz, class quiz or party quiz guests play on their phones). Call it first with no spec to get \
                 the template and the writing rules. Then call it with the whole spec: it validates it, checks every answer against its source page, \
                 runs a dry run with 30 pretend players and returns the Pocket card. Show the person the card only when it says Ready.",
             "inputSchema": {"type": "object", "properties": {"spec": spec}},
         }),
         json!({
             "name": "pocket_update",
-            "description": "Hand in a fixed or changed quiz: the whole spec again. It is checked like pocket_create (unchanged sources aren't fetched again) \
+            "description": "Pocket app: hand in a fixed or changed quiz: the whole spec again. It is checked like pocket_create (unchanged sources aren't fetched again) \
                 and returns the card. To move the event only (also once it's open), send `when` instead of `spec`.",
             "inputSchema": {"type": "object", "properties": {"id": id, "spec": spec,
                 "when": {"type": ["string", "null"], "description": "The new start time, RFC 3339 with its offset (2026-11-27T21:00:00+00:00), or null for no time"}}},
         }),
         json!({
             "name": "pocket_dry_run",
-            "description": "Run the quiz again with pretend players (default 30, at most 60) and return the card.",
+            "description": "Pocket app: run the quiz again with pretend players (default 30, at most 60) and return the card.",
             "inputSchema": {"type": "object", "properties": {"id": id, "players": {"type": "integer", "minimum": 2, "maximum": 60}}},
         }),
         json!({
             "name": "pocket_open",
-            "description": "Open a Ready quiz so guests can join (only when the person wants it shared). Without `id` it opens your only quiz.",
+            "description": "Pocket app: open a Ready quiz so guests can join (only when the person wants it shared). Without `id` it opens your only quiz.",
             "inputSchema": {"type": "object", "properties": {"id": id}},
         }),
         json!({
             "name": "pocket_close",
-            "description": "Close an open quiz. Without `id` it closes your only open quiz.",
+            "description": "Pocket app: close an open quiz. Without `id` it closes your only open quiz.",
             "inputSchema": {"type": "object", "properties": {"id": id}},
         }),
     ]
