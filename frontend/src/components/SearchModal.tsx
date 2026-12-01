@@ -13,6 +13,7 @@ import {
   snippetParts,
 } from '../continuity';
 import { formatSize, parseDocUrl } from '../spaceDocs';
+import { formatBytes } from '../attachments';
 import { sheetShown } from '../pwa';
 import { SPACE_PIXEL_ICONS } from '../spaceIcons';
 import { DocMark } from './DocMark';
@@ -83,10 +84,12 @@ export const SearchModal: React.FC<{
   const [loading, setLoading] = useState(false);
   const [extraLoading, setExtraLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [active, setActive] = useState(0);
+  // The highlighted row, by key: Notes and Files land above the chat lines a moment later, and an index would
+  // then point at another row (Enter would open the wrong thing). null = the first row.
+  const [activeKey, setActiveKey] = useState<string | null>(null);
   const [doc, setDoc] = useState<DocViewerOpen | null>(null);
   // A file row that wouldn't open: its key and the calm line shown under it.
-  const [refused, setRefused] = useState<{ key: string; text: string } | null>(null);
+  const [refused, setRefused] = useState<{ key: string; text: string; gone?: boolean } | null>(null);
   const [opening, setOpening] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -95,7 +98,7 @@ export const SearchModal: React.FC<{
 
   useEffect(() => {
     if (isOpen) {
-      setActive(0);
+      setActiveKey(null);
       requestAnimationFrame(() => inputRef.current?.select());
     }
   }, [isOpen]);
@@ -125,7 +128,7 @@ export const SearchModal: React.FC<{
           setHits(r);
           setHitsTerm(term);
           setError(null);
-          setActive(0);
+          setActiveKey(null);
           setLoading(false);
         },
         (e) => {
@@ -163,6 +166,7 @@ export const SearchModal: React.FC<{
     ],
     [notes, files, groups],
   );
+  const active = Math.max(0, activeKey ? flat.findIndex((r) => r.key === activeKey) : 0);
 
   useEffect(() => {
     listRef.current?.querySelector(`[data-index="${active}"]`)?.scrollIntoView({ block: 'nearest' });
@@ -195,6 +199,7 @@ export const SearchModal: React.FC<{
     if (!(status >= 200 && status < 300) && status !== 405) {
       setRefused({
         key,
+        gone: status === 404 || status === 410,
         text:
           status === 404 || status === 410
             ? `“${f.name}” is no longer there.`
@@ -239,10 +244,10 @@ export const SearchModal: React.FC<{
       onClose();
     } else if (e.key === 'ArrowDown' && flat.length) {
       e.preventDefault();
-      setActive((a) => (a + 1) % flat.length);
+      setActiveKey(flat[(active + 1) % flat.length].key);
     } else if (e.key === 'ArrowUp' && flat.length) {
       e.preventDefault();
-      setActive((a) => (a - 1 + flat.length) % flat.length);
+      setActiveKey(flat[(active - 1 + flat.length) % flat.length].key);
     } else if (e.key === 'Enter' && flat[active]) {
       e.preventDefault();
       pick(flat[active]);
@@ -265,7 +270,7 @@ export const SearchModal: React.FC<{
         'data-index': i,
         role: 'option' as const,
         'aria-selected': isActive,
-        onMouseMove: () => setActive(i),
+        onMouseMove: () => setActiveKey(key),
         className: `px-2.5 py-2 min-h-[44px] sm:min-h-0 rounded-lg cursor-pointer ${isActive ? 'bg-sky-500/10 ring-1 ring-sky-500/30' : 'hover:bg-zinc-800/60'}`,
       },
     };
@@ -322,7 +327,7 @@ export const SearchModal: React.FC<{
               </p>
             )}
             {!hits && !error && !loading && (
-              <p className="m-3 text-xs text-zinc-500">Type a word to search every chat, your bots’ notes and your files. ↑↓ to move, Enter to open.</p>
+              <p className="m-3 text-xs text-zinc-500">Type a word to search every chat, your bots’ notes and your files.<span className="max-sm:hidden"> ↑↓ to move, Enter to open.</span></p>
             )}
             {nothing && (
               <div className="m-3 flex flex-col items-center gap-2 py-4 text-center" role="status">
@@ -367,7 +372,7 @@ export const SearchModal: React.FC<{
                   const key = fileKey(f);
                   const { props } = rowProps(key);
                   const place = filePlace(f, kwantName, channels);
-                  const err = refused?.key === key ? refused.text : null;
+                  const err = refused?.key === key ? refused : null;
                   return (
                     <div key={key} {...props} aria-busy={opening === key || undefined} onClick={() => pick({ kind: 'file', key, file: f })}>
                       <div className="flex items-center gap-2.5">
@@ -375,15 +380,15 @@ export const SearchModal: React.FC<{
                         <div className="min-w-0 flex-1">
                           <p className="text-xs font-medium text-zinc-200 truncate">{f.name}</p>
                           <p className="text-[11px] text-zinc-500 truncate">
-                            {place} · {formatSize(f.size)}
+                            {place} · {f.kind === 'doc' ? formatSize(f.size) : formatBytes(f.size)}
                             {f.created_at ? ` · ${formatWhen(f.created_at)}` : ''}
                           </p>
                         </div>
                         {opening === key && <Loader2 size={14} className="text-zinc-500 animate-spin motion-reduce:animate-none shrink-0" aria-label="Opening" />}
                       </div>
                       {err && (
-                        <p className="mt-1.5 ml-[38px] text-[11px] text-rose-300" role="alert" data-search-refused>
-                          {err}
+                        <p className={`mt-1.5 ml-[38px] text-[11px] ${err.gone ? 'text-zinc-400' : 'text-rose-300'}`} role="alert" data-search-refused>
+                          {err.text}
                         </p>
                       )}
                     </div>
@@ -392,6 +397,11 @@ export const SearchModal: React.FC<{
               </div>
             )}
 
+            {hits && extraLoading && !nothing && (
+              <p className="mx-3 my-1 text-[11px] text-zinc-500" role="status">
+                Looking in notes and files…
+              </p>
+            )}
             {groups.map((g) => (
               <div key={g.key} role="group" aria-label={g.label} className="mb-2">
                 {groupTitle(g.channel_id ? <Hash size={11} aria-hidden="true" /> : <MessageSquare size={11} aria-hidden="true" />, g.label)}
@@ -412,11 +422,6 @@ export const SearchModal: React.FC<{
                 })}
               </div>
             ))}
-            {hits && extraLoading && !nothing && (
-              <p className="mx-3 my-1 text-[11px] text-zinc-500" role="status">
-                Looking in notes and files…
-              </p>
-            )}
           </div>
         </div>
       </div>

@@ -48,6 +48,15 @@ export const MemoryRow: React.FC<{
   focused?: boolean;
 }> = ({ memory, onSave, onDelete, onPin, initialPending = false, focused = false }) => {
   const [editing, setEditing] = useState(false);
+  // The glow from search lasts its 2.4 s, then the class goes: under reduced motion it is a still outline,
+  // and amber here also means pinned.
+  const [flashing, setFlashing] = useState(focused);
+  useEffect(() => {
+    if (!focused) return;
+    setFlashing(true);
+    const t = setTimeout(() => setFlashing(false), 2400);
+    return () => clearTimeout(t);
+  }, [focused]);
   const [text, setText] = useState(memory.text);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -92,7 +101,7 @@ export const MemoryRow: React.FC<{
     <li
       data-memory-id={memory.id}
       className={`p-2.5 rounded-lg border space-y-1.5 scroll-mt-3 ${memory.pinned ? 'border-amber-500/30 bg-amber-500/5' : 'border-zinc-800 bg-zinc-950/60'}${
-        focused ? ' kw-flash' : ''
+        flashing ? ' kw-flash' : ''
       }`}
     >
       <div className="flex items-center gap-2 text-[10px] text-zinc-500">

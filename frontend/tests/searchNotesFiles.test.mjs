@@ -157,3 +157,32 @@ test('a failed extra call leaves chat results; nothing anywhere says so plainly'
   assert.match(document.querySelector('#search-results [role="status"]').textContent, /Nothing matches “zebra”\./);
   root.unmount();
 });
+
+test('the highlight stays on its row when Notes and Files land after the chats; attachments show exact bytes', async () => {
+  let release;
+  const late = new Promise((r) => (release = r));
+  const HIT2 = { ...HIT, message_id: 'msg2', snippet: 'second <mark>supplier</mark> line' };
+  routes = {
+    '/api/search': () => json([HIT, HIT2]),
+    '/api/search/extra': async () => {
+      await late;
+      return json({ notes: [NOTE], files: [{ ...ATT, size: 63 }] });
+    },
+  };
+  const jumps = [];
+  const { root } = await mount({ onJump: (x) => jumps.push(x) });
+  await type('supplier');
+  const input = document.querySelector('input[role="combobox"]');
+  input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+  await settle();
+  assert.equal(input.getAttribute('aria-activedescendant'), 'search-hit-msg2');
+  release();
+  await settle(20);
+  assert.equal(document.querySelectorAll('[role="option"]').length, 4, 'note and file arrived above');
+  assert.equal(input.getAttribute('aria-activedescendant'), 'search-hit-msg2', 'still the same chat line');
+  assert.match(document.querySelector('[data-search-group="files"]').textContent, /#general · 63 B/);
+  input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  await settle();
+  assert.equal(jumps[0].message_id, 'msg2');
+  root.unmount();
+});
