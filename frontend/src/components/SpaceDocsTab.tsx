@@ -12,6 +12,7 @@ import {
   formatSize,
   markOf,
   shortFolder,
+  showsDocsFolder,
   sortDocs,
   spaceDocsApi,
 } from '../spaceDocs';
@@ -441,7 +442,7 @@ export const SpaceDocsTab: React.FC<{ spaceId: string; spaceName: string; isPhon
         </div>
       )}
 
-      {list && (
+      {list && showsDocsFolder() && (
         <p className="mt-4 text-xs text-zinc-400 leading-relaxed [overflow-wrap:anywhere]" data-docs-folder>
           Files you put in{' '}
           <code className="rounded-md border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 text-[11.5px] text-zinc-300" title={list.folder}>
@@ -458,7 +459,7 @@ export const SpaceDocsTab: React.FC<{ spaceId: string; spaceName: string; isPhon
           )}
         </p>
       )}
-      {list && isPhone && (
+      {list && isPhone && showsDocsFolder() && (
         <div className="mt-1">
           <button type="button" onClick={copyFolder} className={`inline-flex items-center gap-1 h-11 -my-1.5 rounded text-xs text-info hover:text-sky-200 hover:underline ${focusRing}`}>
             <Copy size={12} aria-hidden="true" /> {copied ? 'Copied' : 'Copy folder'}

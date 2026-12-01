@@ -119,7 +119,7 @@ pub fn check_dir(dir: &Path) -> Result<Template, Vec<String>> {
     check_files(&files)
 }
 
-fn read_dir_into(root: &Path, dir: &Path, files: &mut BTreeMap<String, Vec<u8>>, problems: &mut Vec<String>) {
+pub(super) fn read_dir_into(root: &Path, dir: &Path, files: &mut BTreeMap<String, Vec<u8>>, problems: &mut Vec<String>) {
     let entries = match std::fs::read_dir(dir) {
         Ok(e) => e,
         Err(e) => return problems.push(format!("can't read {}: {e}", dir.display())),
@@ -159,8 +159,12 @@ fn read_dir_into(root: &Path, dir: &Path, files: &mut BTreeMap<String, Vec<u8>>,
     }
 }
 
-/// What `kwnt pack check <dir>` prints, one line each, and whether the pack passed.
+/// What `kwnt pack check <dir>` prints, one line each, and whether the pack passed. A folder
+/// with a `method.json` is a Framework (df2) and gets [`super::methods::check_report`].
 pub fn check_report(dir: &Path) -> (Vec<String>, bool) {
+    if dir.join(super::methods::METHOD_FILE).is_file() {
+        return super::methods::check_report(dir);
+    }
     match check_dir(dir) {
         Ok(t) => {
             let routines = t.routines.len();
@@ -512,7 +516,7 @@ pub fn check_files(files: &BTreeMap<String, Vec<u8>>) -> Result<Template, Vec<St
 }
 
 /// Removes forbidden keys at any depth, with one line for each.
-fn strip_forbidden(v: &mut Value, at: &str, p: &mut Vec<String>) {
+pub(super) fn strip_forbidden(v: &mut Value, at: &str, p: &mut Vec<String>) {
     match v {
         Value::Object(m) => {
             let keys: Vec<String> = m.keys().cloned().collect();
@@ -536,7 +540,7 @@ fn strip_forbidden(v: &mut Value, at: &str, p: &mut Vec<String>) {
 }
 
 /// One line for each string in pack.json that holds what looks like a secret.
-fn secrets_in(v: &Value, at: &str, p: &mut Vec<String>) {
+pub(super) fn secrets_in(v: &Value, at: &str, p: &mut Vec<String>) {
     match v {
         Value::String(s) => {
             if crate::import::scrub::scrub_text(s).1 > 0 {
@@ -570,7 +574,7 @@ fn strings_with_braces(v: &Value, at: &str, out: &mut Vec<String>) {
     }
 }
 
-fn valid_id(id: &str) -> bool {
+pub(super) fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 40 && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') && !id.starts_with('-')
 }
 

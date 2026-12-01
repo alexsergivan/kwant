@@ -123,7 +123,7 @@ import { ideaBlockedLine, ideaLength } from '../ideaShell';
 import { JarIcon } from './JarIcon';
 import { consultedNames, hideStreamingDecisions, messageDecisions, parseWorkAhead } from '../decideFirst';
 import { approvalScrollAction, fullyVisible, holdPlaceBy, inputStopsFollowing, isAtBottom, isNearBottom, lazyRowsHold, nextFollowing, scrollIntent } from '../approvalVisibility';
-import { approvalPillShows, stripStepsAside } from '../askHere';
+import { approvalPillShows, isBlockedOnPerson, replyPlaceholder, stripStepsAside } from '../askHere';
 import { DecidingLine, DecisionChips, WorkAheadBody } from './Proactive';
 import { RouteChoiceMeta, parseRouteChoiceMeta, questionsOfReplies } from '../routeChoice';
 import { SmartActionsSlot } from './results/SmartActions';
@@ -856,7 +856,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // 31x: a paused budget is a lasting state (its banner replaces the tag until it clears), not a passing overlay,
   // so like streaming it makes no room; the room comes back when the budget clears and "mention" is still new.
   const budgetPaused = chatBudget?.state === 'paused';
-  // 31q: desktop's "New" on "@" sits 6 px above the field (#478). With nothing else above the field it poked
+  // 31q: "New" on "@" sits above the field (desktop 6 px, #478; phone 4 px, bot-remembers-minors c). With nothing else above the field it poked
   // past the composer's top edge into the chat and covered whatever scrolled under it. While it shows, the
   // composer grows by exactly that overhang (+4 px clear of the hairline), so the tag never sits on a message;
   // when it goes, so does the room. The chat's own follow-the-bottom pin handles the list getting shorter.
@@ -869,14 +869,31 @@ export const ChatView: React.FC<ChatViewProps> = ({
       newTagRoomRef.current = v;
       setNewTagRoom(v);
     };
-    if (!wrap || phone || isStreaming || budgetPaused || !mentionNew) return set(0);
+    // Round 2 (Mira): on a phone with the tools stacked under the text, "New" hides and its room goes with it.
+    if (!wrap || isStreaming || budgetPaused || !mentionNew || (phone && stacked)) return set(0);
     const measure = () => {
       const tag = wrap.querySelector<HTMLElement>('[data-new-tag="mention"]');
       if (!tag) return set(0);
+      const form = wrap.querySelector<HTMLElement>('[data-composer-form]');
+      // bot-remembers-minors c (phone): "New" stays on the "@" button's column but sits above the field, 4 px
+      // clear of its edge, as on desktop (31q). How far "@" is below the field's top changes with the layout
+      // (one row, or stacked under the text while typing), so it is measured, never assumed.
+      if (phone && form) {
+        const at = tag.closest('button');
+        if (at) form.style.setProperty('--kw-at-lift', `${Math.round(at.getBoundingClientRect().top - form.getBoundingClientRect().top)}px`);
+      }
       const r = tag.getBoundingClientRect();
       // Hidden for a moment (picker, dictation, drop layer): keep the room, so the chat doesn't jump.
       if (r.height === 0) return;
-      const edge = wrap.getBoundingClientRect().top + wrap.clientTop + NEW_TAG_CLEAR;
+      // bot-remembers-minors c: clear of the composer's top hairline, and of any box above the field inside the
+      // composer (the Needs-you card, the working line): the room sits right above the field, so it parts them.
+      let top = wrap.getBoundingClientRect().top + wrap.clientTop;
+      for (const el of wrap.querySelectorAll<HTMLElement>(':scope > *, :scope > [data-needs-you-slot] > *')) {
+        if (el === form || !form || el.hasAttribute('data-new-tag-room') || !(el.compareDocumentPosition(form) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
+        const b = el.getBoundingClientRect();
+        if (b.height > 0) top = Math.max(top, b.bottom);
+      }
+      const edge = top + NEW_TAG_CLEAR;
       const over = edge - r.top;
       const next = Math.max(0, Math.ceil(newTagRoomRef.current + over));
       if (Math.abs(next - newTagRoomRef.current) >= 1) set(next);
@@ -885,8 +902,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(measure);
     ro.observe(wrap);
+    const form = wrap.querySelector('[data-composer-form]');
+    if (form) ro.observe(form);
     return () => ro.disconnect();
-  }, [phone, isStreaming, budgetPaused, mentionNew]);
+  }, [phone, isStreaming, budgetPaused, mentionNew, stacked]);
   const rootRef = useRef<HTMLDivElement>(null);
   // Chips that came with the drop that just landed, by key, with their place in it (for the stagger).
   const [freshChips, setFreshChips] = useState<Record<string, number>>({});
@@ -2994,6 +3013,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const lead = target.kind === 'team' && teamLeadId ? teamMembers?.find((m) => m.id === teamLeadId) ?? null : null;
   const chip = answersChip({ who: target.kind === 'laya' ? target.label : target.label.replace(/^@/, ''), lead: lead?.name });
   const measure16 = (t: string) => measureText16(t, textareaRef.current ? getComputedStyle(textareaRef.current).fontFamily : '');
+  // bot-remembers-minors d: a bot here blocked on the person's answer ("Blocked: your opening hours") asks for it.
+  const blockedOn = React.isValidElement<NeedsYouStripProps>(needsYouStrip) ? needsYouStrip.props.asks?.find(isBlockedOnPerson)?.kwant_name ?? null : null;
   const placeholder = dict.phase === 'recording' && !inputVal
     ? 'Speak now…'
     : changeFor && replyTo
@@ -3002,6 +3023,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
     ? phone
       ? fitPlaceholder(answerPlaceholder(awaitingBot?.name || streamingSpeakerName || title), 'Your answer…', fieldWidth, measure16)
       : answerPlaceholder(awaitingBot?.name || streamingSpeakerName || title)
+    : blockedOn
+    ? phone
+      ? fitPlaceholder(replyPlaceholder(blockedOn), 'Your answer…', fieldWidth, measure16)
+      : replyPlaceholder(blockedOn)
     : // composer-diet d: "Message {title}" when it fits the field, else "Message", on desktop as on the phone. No
       // " in {space}": the sidebar and the header already say where you are.
       phonePlaceholder(title, fieldWidth, measure16);
@@ -3536,7 +3561,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
         ref={composerWrapRef}
         className={`px-3 ${phone ? 'pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]' : 'pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]'} sm:p-4 border-t border-hairline bg-surface-side/60`}
       >
-        {newTagRoom > 0 && <div aria-hidden="true" data-new-tag-room={newTagRoom} style={{ height: newTagRoom }} />}
         {/* composer-diet a: the Ask row is gone; the Answers chip under the field opens the member list. */}
 
         {/* On a phone the strip's "Answer ↑" stands in for this pill while the bot waits on the card. */}
@@ -3595,6 +3619,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           />
         ) : (
         <>
+        {newTagRoom > 0 && <div aria-hidden="true" data-new-tag-room={newTagRoom} style={{ height: newTagRoom }} />}
         <form
           onSubmit={handleSubmit}
           aria-label={`Message ${title}`}
@@ -3769,11 +3794,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
             className={`relative ${phone ? toolPhone : 'w-11 h-11 sm:w-9 sm:h-9 text-zinc-300 hover:text-zinc-50 hover:bg-white/[0.08] focus-visible:outline-sky-400'} rounded-xl flex items-center justify-center flex-shrink-0 transition-colors focus-visible:outline focus-visible:outline-2`}
           >
             <AtSign size={phone ? 18 : 17} aria-hidden="true" />
-            {/* Phone (spec A5): "New" anchors to the @ button's own box, never on the field's border or an Ask chip.
-                15e: it sits centred above the 18 px glyph with 2 px clear (its bottom edge 9 + 2 px above the
-                button's middle), so it never covers the "@". Same hide rules as desktop's tag below. */}
+            {/* Phone (spec A5): "New" anchors to the @ button's column, centred over the "@", never on an Ask chip.
+                bot-remembers-minors c: it sits above the field, 4 px clear of its edge (31q, as on desktop), never
+                on the border or over the glyph; --kw-at-lift is how far this button's top is below the field's
+                top (measured; 9 px when on one row). Same hide rules as desktop's tag below. */}
             {phone && !isStreaming && (
-              <NewTag id="mention" className={`absolute left-1/2 -translate-x-1/2 bottom-[calc(50%+11px)] ${isMentionOpen ? 'hidden' : ''} ${dict.popOpen ? 'hidden' : ''} ${layerPhase || budgetBanner ? 'hidden' : ''}`} />
+              <NewTag id="mention" className={`absolute left-1/2 -translate-x-1/2 bottom-[calc(100%+var(--kw-at-lift,9px)+4px)] ${stacked ? 'hidden' : ''} ${isMentionOpen ? 'hidden' : ''} ${dict.popOpen ? 'hidden' : ''} ${layerPhase || budgetBanner ? 'hidden' : ''}`} />
             )}
           </button>
           {stacked && <span className="flex-1" aria-hidden="true" />}
