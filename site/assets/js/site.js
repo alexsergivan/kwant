@@ -244,3 +244,46 @@
     a.addEventListener("click", function () { d.open = true; });
   });
 })();
+
+// The nav menus (Product, For, and the phone-width Menu) are <details>, so they open with Enter or Space and without
+// JS. Here: one open at a time, Escape closes and puts focus back on its button, a click or focus outside closes it.
+(function () {
+  var menus = document.querySelectorAll("details[data-nav-dd]");
+  if (!menus.length) return;
+  function closeAll(except) {
+    menus.forEach(function (d) { if (d !== except) d.open = false; });
+  }
+  menus.forEach(function (d) {
+    var sum = d.querySelector("summary");
+    sum.setAttribute("aria-expanded", d.open ? "true" : "false");
+    d.addEventListener("toggle", function () {
+      sum.setAttribute("aria-expanded", d.open ? "true" : "false");
+      if (d.open) closeAll(d);
+    });
+    d.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && d.open) { d.open = false; sum.focus(); e.stopPropagation(); }
+    });
+    d.addEventListener("focusout", function (e) {
+      if (d.open && e.relatedTarget && !d.contains(e.relatedTarget)) d.open = false;
+    });
+  });
+  document.addEventListener("click", function (e) {
+    menus.forEach(function (d) { if (d.open && !d.contains(e.target)) d.open = false; });
+  });
+})();
+
+// /features was the release log before site-v2. Its old links (/features#new-0102, /features#runaway-command) go on
+// to the same place on /changelog: the page lists every moved id in data-moved, and a hash it doesn't have that is on
+// that list is sent there.
+(function () {
+  var box = document.querySelector("[data-moved-to]");
+  if (!box) return;
+  var moved = " " + box.getAttribute("data-moved") + " ";
+  function go() {
+    var id = decodeURIComponent(location.hash.slice(1));
+    if (!id || document.getElementById(id) || moved.indexOf(" " + id + " ") < 0) return;
+    location.replace(box.getAttribute("data-moved-to") + "#" + encodeURIComponent(id));
+  }
+  go();
+  window.addEventListener("hashchange", go);
+})();

@@ -3,10 +3,11 @@
 
 Reads the newest `## [Mac X.Y.Z]` heading in CHANGELOG.md and checks site-src/, README.md and frontend/src/whatsnew/:
 
-1. features.html has a "New in" section for it: `id="new-<id>"`, where <id> is the version without dots or a
-   trailing .0 (0.7.0 -> new-07, 0.7.1 -> new-071, 0.6.11 -> new-0611), or any section whose `data-covers` lists
-   the version (a small fix release folded into a bigger section).
-2. index.html's "Added in" strip links to that section.
+1. changelog.html (kwant.si/changelog) has a "New in" section for it: `id="new-<id>"`, where <id> is the version
+   without dots or a trailing .0 (0.7.0 -> new-07, 0.7.1 -> new-071, 0.6.11 -> new-0611), or any section whose
+   `data-covers` lists the version (a small fix release folded into a bigger section). Release notes live only
+   there since site-v2: a "New in" section in features.html is a gap too (features.html is the evergreen overview).
+2. index.html's "New in" line links to that section: `changelog.html#new-<id>`.
 3. Every guide the CHANGELOG entry names (`docs/NAME.md`) has a page, site-src/docs-NAME.html, or an entry in
    GUIDE_PAGES saying where the site covers it.
 4. Every screenshot, video and media file that site-src names exists in site/assets/media.
@@ -206,9 +207,9 @@ def gaps(root=ROOT):
     src, media = root / "site-src", root / "site" / "assets" / "media"
     version, entry = newest((root / "CHANGELOG.md").read_text())
     out = []
-    features = (src / "features.html").read_text()
+    changelog = (src / "changelog.html").read_text() if (src / "changelog.html").exists() else ""
     sid = None
-    for m in re.finditer(r"<section\b([^>]*)>", features):
+    for m in re.finditer(r"<section\b([^>]*)>", changelog):
         attrs = m[1]
         sec = re.search(r'\bid="(new-[0-9]+)"', attrs)
         covers = re.search(r'\bdata-covers="([^"]*)"', attrs)
@@ -216,10 +217,15 @@ def gaps(root=ROOT):
             sid = sec[1]
             break
     if not sid:
-        out.append(f"features.html: no 'New in {version}' section (id=\"new-{section_id(version)}\", "
+        out.append(f"changelog.html: no 'New in {version}' section (id=\"new-{section_id(version)}\", "
                    f"or data-covers=\"{version}\" on another New in section)")
-    elif f'features.html#{sid}"' not in (src / "index.html").read_text():
-        out.append(f"index.html: the Added in strip doesn't link to features.html#{sid}")
+    elif f'changelog.html#{sid}"' not in (src / "index.html").read_text():
+        out.append(f"index.html: the New in line doesn't link to changelog.html#{sid} (\"New in {version}: <one "
+                   f"sentence> · All releases\")")
+    features = src / "features.html"
+    if features.exists() and re.search(r'<section\b[^>]*\bid="new-[0-9]+"', features.read_text()):
+        out.append("features.html: has a 'New in' section; release notes go in changelog.html (features.html is "
+                   "the evergreen overview)")
     for guide in sorted(set(re.findall(r"docs/([a-z0-9-]+)\.md", entry))):
         if not (src / f"docs-{guide}.html").exists() and guide not in GUIDE_PAGES:
             out.append(f"docs/{guide}.md is named in the {version} entry but kwant.si has no docs-{guide}.html "
