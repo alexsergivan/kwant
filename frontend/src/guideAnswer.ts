@@ -121,6 +121,16 @@ export function guideAnswerOf(toolCalls: unknown): GuideAnswer | null {
 /** "Settings › All spaces › Bots": the path as one string, for a screen reader's label. */
 export const pathWords = (path: readonly string[]): string => path.join(' › ');
 
+/**
+ * Show me's one-sentence tip when the spotlight finds the control (Mira, design.md A.5 round 2): the last label is
+ * the control, the rest is where it lives. Only the path's own labels, never new words about the control.
+ */
+export function showMeTip(path: readonly string[]): string {
+  if (path.length >= 2) return `Here's ${path[path.length - 1]}, in ${pathWords(path.slice(0, -1))}.`;
+  if (path.length === 1) return `Here's ${path[0]}.`;
+  return 'Here it is.';
+}
+
 /** Words only, lower case, one kind of quote: to tell whether a reply already says a line. */
 const plainWords = (s: string): string =>
   s

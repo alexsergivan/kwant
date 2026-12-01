@@ -137,13 +137,17 @@ test("Show me calls Pixel's spotlight with the screen, the control and the path 
       {
         screen_id: 'settings/app/bots',
         control_id: 'pocket-apps',
-        tip: 'Settings › All spaces › Bots on their own › Pocket apps',
+        tip: "Here's Pocket apps, in Settings › All spaces › Bots on their own.",
         path: ['Settings', 'All spaces', 'Bots on their own', 'Pocket apps'],
       },
     ]);
   } finally {
     done();
   }
+  // The tip is one sentence (A.5), never a bare breadcrumb.
+  assert.equal(ga.showMeTip(['Settings', 'Pocket apps']), "Here's Pocket apps, in Settings.");
+  assert.equal(ga.showMeTip(['Inbox']), "Here's Inbox.");
+  assert.equal(ga.showMeTip([]), 'Here it is.');
   // No target (a manual entry with a screen but no control id): no button, never a ring on the wrong thing.
   assert.doesNotMatch(m.pieces({ ...a, showMe: null }), /Show me/);
 });

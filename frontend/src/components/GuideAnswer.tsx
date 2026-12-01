@@ -4,7 +4,7 @@
 // Plain text only, never HTML from data; no number is made up here.
 import React from 'react';
 import { BookOpen, CircleHelp, ExternalLink, MousePointerClick } from 'lucide-react';
-import { pathWords, saysLine, type GuideAnswer, type ShowMeTarget } from '../guideAnswer';
+import { pathWords, saysLine, showMeTip, type GuideAnswer, type ShowMeTarget } from '../guideAnswer';
 import { showMe } from '../guide';
 
 /** "kwant guide" next to Pip's name on each of its messages. */
@@ -73,13 +73,13 @@ const SourceLine: React.FC<{ title: string; url: string | null; version: string 
 
 /**
  * Show me: Pixel's spotlight (kg5, ../guide) goes to the screen, rings the control and, when it can't find it, says
- * where it is in the path's own words. The tip is the answer's path (real UI labels), never new words of ours.
+ * where it is in the path's own words. The tip is one sentence made of the answer's path (real UI labels).
  */
 export const ShowMeButton: React.FC<{ target: ShowMeTarget; path: readonly string[] }> = ({ target, path }) => {
   return (
     <button
       type="button"
-      onClick={() => showMe([{ ...target, tip: pathWords(path), path: [...path] }])}
+      onClick={() => showMe([{ ...target, tip: showMeTip(path), path: [...path] }])}
       className="inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-8 rounded-xl border border-sky-500/60 bg-sky-950/60 px-3.5 text-[13px] font-semibold text-zinc-50 hover:bg-sky-900/60 hover:border-sky-400/70 active:translate-y-px motion-reduce:active:translate-y-0 transition-colors motion-reduce:transition-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-300"
       data-guide-show-me=""
     >
