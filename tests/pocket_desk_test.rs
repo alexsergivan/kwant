@@ -1104,3 +1104,51 @@ async fn a_make_desk_never_hands_a_guest_to_a_host() {
     assert!(invocations_with("GONE14").is_empty());
     assert!(desk_items(&d).await.is_empty());
 }
+
+// santa-public round 5: past a make desk's daily cap Santa says RESTING; nobody waits for a host
+#[tokio::test]
+async fn a_make_desk_past_its_cap_says_resting_and_tells_no_host() {
+    let d = setup().await;
+    let (code, _host) = desk(&d, json!({ "make": "santa", "needs_pin": false, "daily_cap": 10 })).await;
+    let mut rx = d.env.state.event_sender.subscribe();
+    let (_, key) = joined(&d, &code, "Ann").await;
+    let resting = kwnt::server::santa_desk::RESTING;
+    assert_eq!(resting, "I've made all the Secret Santas I can for today. Please come back tomorrow.");
+    for i in 0..10 {
+        let r = say(&d, &code, &key, &format!("Question {i} REPLYTAG:rest14n{i}")).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+        wait_msg(&d, &code, &key, "bot", &format!("answer rest14n{i}")).await;
+        wait_idle(&d, &code, &key).await;
+    }
+
+    // Over the cap: Santa's line at once, on every message, and no model call
+    let r = say(&d, &code, &key, "One more Santa? RESTOVER14 REPLYTAG:restover14").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["view"]["waiting_for_host"], false, "{}", r.body);
+    assert_eq!(r.body["view"]["bot_typing"], false, "{}", r.body);
+    assert_eq!(msgs(&r.body).last().unwrap()["text"], resting, "{}", r.body);
+    let r = say(&d, &code, &key, "Hello? RESTOVER14 REPLYTAG:restover14").await;
+    assert_eq!(r.status, StatusCode::OK);
+    let all = msgs(&r.body);
+    assert_eq!(all.iter().filter(|m| m["from"] == "bot" && m["text"] == resting).count(), 2, "{}", r.body);
+    assert!(!all.iter().any(|m| m["from"] == "note"), "no daily_cap note: {}", r.body);
+    tokio::time::sleep(StdDuration::from_millis(1500)).await;
+    assert!(invocations_with("RESTOVER14").is_empty(), "over the cap made a model call");
+    assert!(desk_items(&d).await.is_empty(), "no Needs-you item");
+    while let Ok(e) = rx.try_recv() {
+        if let RuntimeEvent::Notify { kind, title, .. } = e.unscoped() {
+            assert!(kind != "question_asked", "the host was told: {title}");
+        }
+    }
+    let (_, read) = call(&d.env.app, "GET", &format!("/api/pockets/{code}"), None).await;
+    assert_eq!(read["summary"]["counts"]["replies_today"], 10, "RESTING isn't counted: {read}");
+    assert_eq!(read["summary"]["counts"]["waiting"], 0, "{read}");
+
+    // The host's set_cap goes to 1500 on a make desk; Ann's next message reaches the bot again
+    let (s, v) = call(&d.env.app, "POST", &format!("/api/pockets/{code}/action"), Some(json!({ "name": "set_cap", "body": { "cap": 1500 } }))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["summary"]["counts"]["daily_cap"], 1500, "{v}");
+    let r = say(&d, &code, &key, "Now? REPLYTAG:rest14back").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    wait_msg(&d, &code, &key, "bot", "answer rest14back").await;
+}

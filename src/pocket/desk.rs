@@ -9,7 +9,8 @@
 //!
 //! Limits: 20 messages an hour per guest (the 21st is a 429 `slow_down`), 1,000 characters a
 //! message (413 `too_long`), `max_guests` guests (409 `guest_max`), and `daily_cap` bot replies
-//! a day for the whole pocket: past it a message is saved and waits for the host (no model call).
+//! a day for the whole pocket: past it a message is saved and waits for the host (no model call);
+//! on a make desk Santa's [`RESTING`] line answers it instead and no host is told.
 //! The host's `set_cap` changes that limit on a running desk (it wins over the spec's).
 //!
 //! Retention: a guest's data goes 7 days after their last message (their row, keys, events,
@@ -119,8 +120,12 @@ pub const MAKING_NOW: &str = "This guest's Secret Santa is being made right now.
 /// How long a made Santa's links and title may be on the guest's card.
 pub const MADE_URL_MAX: usize = 2048;
 /// A make desk's most bot replies a day: a public desk answers many strangers (a Santa takes
-/// about 6 replies), so its `daily_cap` and the host's `set_cap` go up to this.
-pub const MAKE_DAILY_CAP_MAX: u64 = 1000;
+/// about 6 replies), so its `daily_cap` and the host's `set_cap` go up to this: 1500 is ~250
+/// Santas, so `make_daily` (at most 200) binds first (santa-public round 5).
+pub const MAKE_DAILY_CAP_MAX: u64 = 1500;
+/// santa-public round 5: what a make desk's Santa says, in the bot's place, to every message past
+/// the daily cap. Nobody waits for a host there; no model call, not counted against the cap.
+pub const RESTING: &str = "I've made all the Secret Santas I can for today. Please come back tomorrow.";
 pub const MADE_TITLE_MAX: usize = 80;
 /// The made card's short facts (budget, dates, a name in a pair) and its most pairs.
 const MADE_FACT_MAX: usize = 40;
@@ -160,7 +165,8 @@ struct St {
     next: u64,
     #[serde(default)]
     guests: BTreeMap<String, G>,
-    /// The host's `set_cap` (10 to 200); it wins over the spec's `daily_cap`.
+    /// The host's `set_cap` (10 to [`cap_max`]: 200, or 1500 on a make desk); it wins over the
+    /// spec's `daily_cap`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cap: Option<u64>,
     /// What the bot's turns cost, summed over the turns whose engine said (`priced_turns`).
@@ -708,8 +714,17 @@ impl St {
         !slot.past(now) && self.open_seats(slot) > 0
     }
 
-    /// Past the daily cap: the guest waits for the host, with one `daily_cap` note a day.
-    fn cap(&mut self, pid: &str, now: DateTime<Utc>) {
+    /// Past the daily cap: the guest waits for the host, with one `daily_cap` note a day. On a make
+    /// desk (`make`) nobody is behind it: Santa's [`RESTING`] line instead, on every capped
+    /// message, with no wait, no note and nothing for a host (santa-public round 5).
+    fn cap(&mut self, pid: &str, now: DateTime<Utc>, make: bool) {
+        if make {
+            let g = self.guests.entry(pid.to_string()).or_default();
+            g.pending.clear();
+            g.busy = false;
+            self.push(pid, BOT, RESTING.to_string(), now, None, None);
+            return;
+        }
         let today = local_day(now).to_string();
         let note = {
             let g = self.guests.entry(pid.to_string()).or_default();
@@ -1198,7 +1213,7 @@ impl Desk {
         s.messages_today += 1;
         s.push(pid, GUEST, text.clone(), now, client_id, None);
         if s.replies_today >= cap_now(ctx.spec, s) {
-            s.cap(pid, now);
+            s.cap(pid, now, makes_santa(ctx.spec));
         } else {
             let g = s.guests.entry(pid.to_string()).or_default();
             g.pending.push(text);
@@ -1369,7 +1384,7 @@ impl Kit for Desk {
                 g.waiting = None;
                 g.read_at = Some(ctx.now);
             }
-            // The card's cap stepper: clamped to 10..200. Guests already waiting past the old
+            // The card's cap stepper: clamped to 10..cap_max (200, 1500 on a make desk). Guests already waiting past the old
             // limit stay with the host; their next message goes to the bot while under it.
             (Viewer::Host, "set_cap") => {
                 let cap = body.get("cap").and_then(|c| c.as_i64().or_else(|| c.as_f64().filter(|f| f.is_finite() && f.fract() == 0.0).map(|f| f as i64)));
@@ -1481,8 +1496,12 @@ impl Kit for Desk {
                 if g.pending.is_empty() {
                     g.busy = false;
                     json!({ "texts": [] })
+                } else if s.replies_today >= cap && makes_santa(ctx.spec) {
+                    // santa-public round 5: Santa's RESTING line is in the chat; no host is told
+                    s.cap(&pid, ctx.now, true);
+                    json!({ "texts": [], "resting": true })
                 } else if s.replies_today >= cap {
-                    s.cap(&pid, ctx.now);
+                    s.cap(&pid, ctx.now, false);
                     json!({ "texts": [], "capped": true })
                 } else {
                     let texts = std::mem::take(&mut g.pending);
@@ -2341,6 +2360,80 @@ mod tests {
         let t = Desk.server_event(&mut ctx, &mut st, "thread", &json!({ "guest": "pl_ann", "thread_id": "th2" })).unwrap();
         assert_eq!(t["thread_id"], json!("th1"), "the second opener drops its own");
         assert_eq!(thread_of(&st, "pl_ann").as_deref(), Some("th1"));
+    }
+
+    #[test]
+    fn a_make_desk_past_its_cap_answers_resting_opens_no_wait_and_tells_no_host() {
+        let now = Utc::now();
+        let ps = players(now);
+        let spec = json!({ "title": "Santa desk", "make": "santa", "needs_pin": false, "daily_cap": DAILY_CAP_MIN, "bot": { "name": "Santa" } });
+        let mut st = Desk.init(&spec);
+        let mut ctx = KitCtx::new(&spec, &ps, now);
+        fn take(st: &mut Value, ctx: &mut KitCtx, who: &str) -> Value {
+            Desk.server_event(ctx, st, "take", &json!({ "guest": who })).unwrap()
+        }
+        for i in 0..DAILY_CAP_MIN - 1 {
+            say(&mut st, &mut ctx, "pl_ann", &format!("q{i}")).unwrap();
+            take(&mut st, &mut ctx, "pl_ann");
+        }
+        // Ben writes under the cap; Ann's turn uses its last reply before Ben's turn is taken
+        say(&mut st, &mut ctx, "pl_ben", "Hi Santa").unwrap();
+        say(&mut st, &mut ctx, "pl_ann", "last").unwrap();
+        assert_eq!(take(&mut st, &mut ctx, "pl_ann")["texts"], json!(["last"]));
+        let t = take(&mut st, &mut ctx, "pl_ben");
+        assert_eq!(t, json!({ "texts": [], "resting": true }), "never `capped`: the worker tells no host");
+        // Past the cap Ann's every message gets Santa's line, from the server
+        say(&mut st, &mut ctx, "pl_ann", "one more?").unwrap();
+        say(&mut st, &mut ctx, "pl_ann", "please?").unwrap();
+        assert!(!capped_at(&st, "pl_ann", now), "after_act tells no host either");
+        assert_eq!(take(&mut st, &mut ctx, "pl_ann"), json!({ "texts": [] }), "nothing queued for the bot");
+        assert!(busy_guests(&st).is_empty());
+        for (who, n) in [("pl_ann", 2), ("pl_ben", 1)] {
+            let v = Desk.view(&ctx, &st, &Viewer::Guest(who.into()));
+            assert_eq!(v["waiting_for_host"], json!(false), "{who}");
+            assert_eq!(v["bot_typing"], json!(false), "{who}");
+            let msgs = v["messages"].as_array().unwrap();
+            assert!(msgs.iter().all(|m| m["from"] != json!(NOTE)), "no daily_cap (or any) note: {msgs:?}");
+            let resting: Vec<&Value> = msgs.iter().filter(|m| m["from"] == json!(BOT)).collect();
+            assert_eq!(resting.len(), n, "{who}: one RESTING per capped message");
+            assert!(resting.iter().all(|m| m["text"] == json!(RESTING)));
+            assert_eq!(msgs.last().unwrap()["text"], json!(RESTING), "{who} never sees silence");
+        }
+        // No inbox row, no wait, and RESTING never counted against the cap
+        assert!(waiting_guests(&spec, &st).is_empty());
+        let sum = Desk.host_summary(&ctx, &st);
+        assert_eq!(sum["counts"]["waiting"], json!(0));
+        assert_eq!(sum["counts"]["replies_today"], json!(DAILY_CAP_MIN));
+        // A new day: Ann's next message goes to the bot again
+        let mut ctx = KitCtx::new(&spec, &ps, now + Duration::days(1));
+        say(&mut st, &mut ctx, "pl_ann", "Make our Santa").unwrap();
+        assert_eq!(take(&mut st, &mut ctx, "pl_ann")["texts"], json!(["Make our Santa"]));
+    }
+
+    #[test]
+    fn set_cap_takes_1500_on_a_make_desk_and_stays_at_most_200_elsewhere() {
+        let now = Utc::now();
+        let ps = players(now);
+        assert_eq!(MAKE_DAILY_CAP_MAX, 1500);
+        let make = json!({ "title": "Santa desk", "make": "santa", "needs_pin": false, "daily_cap": 1000, "bot": { "name": "Santa" } });
+        assert_eq!(cap_max(&make), 1500);
+        assert!(Desk.validate_spec(&json!({ "title": "x", "make": "santa", "daily_cap": 1500 })).is_ok());
+        assert!(Desk.validate_spec(&json!({ "title": "x", "make": "santa", "daily_cap": 1501 })).is_err());
+        assert!(Desk.validate_spec(&json!({ "title": "x", "guide": "g", "daily_cap": 1500 })).is_err());
+        let mut st = Desk.init(&make);
+        let mut ctx = KitCtx::new(&make, &ps, now);
+        assert!(Desk.rules(&make).host_actions.contains(&"set_cap"));
+        assert_eq!(Desk.host_summary(&ctx, &st)["counts"]["daily_cap"], json!(1000), "the spec's, as on 52xn5s");
+        for (cap, want) in [(1500, 1500), (1200, 1200), (5000, 1500), (3, 10)] {
+            Desk.act(&mut ctx, &mut st, &Viewer::Host, "set_cap", &json!({ "cap": cap })).unwrap();
+            assert_eq!(Desk.host_summary(&ctx, &st)["counts"]["daily_cap"], json!(want), "make desk, {cap}");
+        }
+        // An ordinary desk: 1500 is clamped to 200, as before
+        let plain = spec();
+        let mut st = Desk.init(&plain);
+        let mut ctx = KitCtx::new(&plain, &ps, now);
+        Desk.act(&mut ctx, &mut st, &Viewer::Host, "set_cap", &json!({ "cap": 1500 })).unwrap();
+        assert_eq!(Desk.host_summary(&ctx, &st)["counts"]["daily_cap"], json!(DAILY_CAP_MAX));
     }
 
     #[test]

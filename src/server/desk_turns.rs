@@ -143,6 +143,8 @@ async fn worker(state: &AppState, code: &str, guest: &str) -> bool {
     }
     loop {
         let Ok(taken) = pocket::server_event(state, code, "take", &json!({ "guest": guest })).await else { return false };
+        // A make desk past its cap answers RESTING in the kit and says `resting`, never `capped`:
+        // no host is told (santa-public round 5)
         if taken["capped"] == json!(true) {
             capped_tell(state, code, guest).await;
         }
