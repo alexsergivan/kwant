@@ -1,11 +1,13 @@
 """The release gate's README and What's new checks: README.md's "New in X.Y" section must name the newest release,
-and frontend/src/whatsnew/<version>.json must exist and keep the sheet's limits."""
+and frontend/src/whatsnew/<version>.json must exist and keep the sheet's limits. The deploy pins (check 8) have
+their own tests in test_deploy_pins.py; here they only have to be wired in."""
 import json
 import tempfile
 import unittest
 from pathlib import Path
 
 import site_release_gate as gate
+from test_deploy_pins import pin_files
 
 CHANGELOG = "# Changelog\n\n## Unreleased\n\n## [Mac 0.7.2] - 2026-11-06\n\n### Added\n- Things.\n\n" \
             "## [Mac 0.7.1] - 2026-11-06\n"
@@ -58,8 +60,9 @@ class ReadmeGap(unittest.TestCase):
 
 
 class Gaps(unittest.TestCase):
-    def tree(self, readme_text, wn=None):
+    def tree(self, readme_text, wn=None, pinned="0.7.2"):
         root = Path(self.tmp.name)
+        pin_files(root, pinned)
         (root / "frontend" / "src" / "whatsnew").mkdir(parents=True)
         (root / "frontend" / "src" / "nav.ts").write_text(NAV)
         if wn is not False:
@@ -122,6 +125,13 @@ class Gaps(unittest.TestCase):
         found = gate.gaps(root)
         self.assertEqual(len(found), 1)
         self.assertTrue(found[0].startswith("features.html: has a 'New in' section"))
+
+    def test_stale_deploy_pins_fail_unless_the_image_isnt_out_yet(self):
+        root = self.tree(readme("## New in 0.7\n\n- **A** (0.7.2).\n"), pinned="0.7.1")
+        found = gate.gaps(root)
+        self.assertEqual(len(found), 5, found)
+        self.assertTrue(all("deploy_pins.py bump 0.7.2" in g for g in found), found)
+        self.assertEqual(gate.gaps(root, pins=False), [])
 
 
 class WhatsNew(unittest.TestCase):
@@ -244,6 +254,14 @@ class MediaFreshness(unittest.TestCase):
     def test_reel_is_never_checked(self):
         self.write({"reel": "0.1.0"})
         self.assertEqual(gate.media_freshness_gaps("0.9.11", self.root), [])
+
+    def test_cut_of_the_reel_is_never_checked(self):
+        self.write({"reel": "0.1.0", "reel-team": "0.1.0"})
+        self.assertEqual(gate.media_freshness_gaps("0.9.11", self.root), [])
+
+    def test_clip_named_like_the_reel_without_a_dash_is_checked(self):
+        self.write({"reelish": "0.1.0"})
+        self.assertEqual(len(gate.media_freshness_gaps("0.9.11", self.root)), 1)
 
     def test_missing_file_is_a_gap(self):
         (self.root / "site-src" / "media-versions.json").unlink()
