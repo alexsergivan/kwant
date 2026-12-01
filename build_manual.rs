@@ -170,7 +170,8 @@ fn docs(src: &Path) -> Vec<Out> {
     pages.sort();
     let mut out = Vec::new();
     for file in pages {
-        let raw = fs::read_to_string(&file).unwrap();
+        // a Windows checkout has CRLF line ends (core.autocrlf): read every page as LF
+        let raw = fs::read_to_string(&file).unwrap().replace("\r\n", "\n");
         let (front, body) = raw.split_once("\n---\n").unwrap_or_else(|| panic!("{} has no front matter", file.display()));
         let field = |k: &str| front.lines().find_map(|l| l.strip_prefix(&format!("{k}:")).map(|v| v.trim().to_string()));
         let page_path = field("path").unwrap_or_else(|| panic!("{} has no path:", file.display()));

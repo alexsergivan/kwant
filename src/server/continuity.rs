@@ -176,8 +176,8 @@ pub async fn prompt_block_memories(
             - `page_source` reads a public page's HTML source: the <head> (title, meta description, canonical, robots, \
             hreflang, Open Graph), headings, image alt text, links and structured data, none of which WebFetch or the browser \
             shows. It never needs the user's approval.\n\
-            - For any \"how do I…\" or \"can kwant…\" question about kwant itself, ask `kwant_help` and answer from what it returns, \
-            with its path and link; when it finds nothing, say it isn't in the kwant manual instead of guessing.\n\
+            - For any \"how do I…\", \"can kwant…\" or \"what's new\" question about kwant itself, ask `kwant_help` first and answer only \
+            from what it returns, with its path and link; when it finds nothing, say its `say` line instead of guessing.\n\
             - When a tool fails in a way the next bot would hit too, or you find the trick that makes it work, or you needed \
             a tool you don't have, `note_tool` writes it down once (kind broke, tip or missing). Notes are hints for other bots, \
             checked by the person; never note secrets, and don't note one-off typos.\n\

@@ -211,19 +211,33 @@ pub fn answer_md(e: &Entry) -> String {
     format!("{}…", words[..ANSWER_WORDS].join(" "))
 }
 
-/// What the person asked about, for "I couldn't find <thing> in the kwant manual": the question
-/// without "how do I" and its question mark, at most 80 characters.
+/// `s` starts with the ASCII `prefix`, ignoring case (byte-safe for any input).
+fn starts_with_ascii(s: &str, prefix: &str) -> bool {
+    s.len() >= prefix.len() && s.is_char_boundary(prefix.len()) && s[..prefix.len()].eq_ignore_ascii_case(prefix)
+}
+
+/// What the person asked about, for "I couldn't find “<thing>” in the kwant manual": the question
+/// without a lead such as "how do I", a trailing "in kwant", quotes and its question mark, at most
+/// 80 characters. Leads are tried in order and the first wins ("what's new in 9.9.9" stays whole).
 pub fn thing(question: &str) -> String {
     let mut t = question.trim().trim_end_matches(['?', '.', '!']).trim().to_string();
-    let lower = t.to_lowercase();
     for lead in [
-        "how do i ", "how can i ", "how to ", "can i ", "can kwant ", "does kwant ", "is there a way to ", "where do i ", "where is ", "where can i ", "is it possible to ",
+        "how do i ", "how can i ", "how do you ", "how do we ", "how to ", "can i ", "can you ", "can kwant ", "does kwant have ", "does kwant support ", "does kwant ",
+        "is there a way to ", "is there an ", "is there a ", "where do i ", "where is ", "where can i ", "is it possible to ",
     ] {
-        if lower.starts_with(lead) {
+        if starts_with_ascii(&t, lead) {
             t = t[lead.len()..].to_string();
             break;
         }
     }
+    for tail in [" in kwant", " on kwant", " with kwant", " from kwant"] {
+        let cut = t.len().wrapping_sub(tail.len());
+        if t.len() > tail.len() && t.is_char_boundary(cut) && t[cut..].eq_ignore_ascii_case(tail) {
+            t.truncate(cut);
+            break;
+        }
+    }
+    let mut t = t.trim_matches(['"', '“', '”', ' ']).to_string();
     if t.chars().count() > 80 {
         t = t.chars().take(79).collect::<String>() + "…";
     }
@@ -232,7 +246,7 @@ pub fn thing(question: &str) -> String {
 
 /// The line a bot says when the manual has no answer (design.md A.7).
 pub fn not_found_line(question: &str) -> String {
-    format!("I couldn't find {} in the kwant {VERSION} manual, so I won't guess.", thing(question))
+    format!("I couldn't find “{}” in the kwant {VERSION} manual, so I won't guess.", thing(question))
 }
 
 #[cfg(test)]
@@ -260,6 +274,8 @@ mod tests {
         for e in MANUAL {
             assert!(e.summary.split_whitespace().count() <= ANSWER_WORDS, "{}: summary over {ANSWER_WORDS} words", e.id);
             assert!(!e.title.is_empty() && e.url.starts_with("https://"), "{}", e.id);
+            // a Windows (CRLF) checkout builds the same manual
+            assert!(![e.title, e.page, e.summary, e.text, e.url].iter().any(|s| s.contains('\r')), "{}: carriage return", e.id);
             // no HTML tags or shot markers left (placeholders like `<server>` or `<pid>` in code samples are text)
             let tag = ["<p>", "<p class", "</", "<a href", "<code>", "<span", "<br>", "<br/", "<li>", "<em>", "<strong>", "{{"];
             assert!(!tag.iter().any(|t| e.summary.contains(t) || e.text.contains(t)), "{}: markup left in {:?}", e.id, e.summary);
@@ -307,7 +323,15 @@ mod tests {
         for q in ["How do I export to PDF?", "dark mode for the TV page", "Can I pay with Stripe?", "what's new in 9.9.9", "", "how do I"] {
             assert!(matches!(search(q), Hit::NotFound { .. }), "{q:?} found {:?}", search(q));
         }
-        assert_eq!(not_found_line("How do I export to PDF?"), format!("I couldn't find export to PDF in the kwant {VERSION} manual, so I won't guess."));
+        assert_eq!(not_found_line("How do I export to PDF?"), format!("I couldn't find “export to PDF” in the kwant {VERSION} manual, so I won't guess."));
+        // copy-check fix 2: the person's words in quotes, leads and a trailing "kwant" dropped
+        assert_eq!(thing("Does kwant have dark mode?"), "dark mode");
+        assert_eq!(thing("Can you send SMS from kwant?"), "send SMS");
+        assert_eq!(thing("Is there an \"undo\" button?"), "undo\" button");
+        assert_eq!(thing("what's new in 9.9.9"), "what's new in 9.9.9");
+        // untrusted input never panics: a Kelvin sign lowercases to an ASCII k of another length
+        assert_eq!(thing("Can \u{212A}want export?"), "Can \u{212A}want export");
+        assert_eq!(thing("x in \u{212A}want"), "x in \u{212A}want");
     }
 
     #[test]

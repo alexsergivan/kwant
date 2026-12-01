@@ -15,13 +15,16 @@ const MAX_QUESTION_CHARS: usize = 300;
 pub fn tool() -> Value {
     json!({
         "name": TOOL,
-        "description": format!("kwant's own manual (kwant {}): ask any \"how do I…\" or \"can kwant…\" question about kwant itself \
-            (settings, pocket apps, accounts, bots, teams, routines, what's new) before you answer one. \
-            Returns {{found, answer_md, path, source{{title,url,version}}, show_me?, live}}: answer from answer_md, \
-            name the path as the person sees it (Settings › All spaces › …), link source.url, \
-            and use live (pocket apps and kits on now, the space's AI account names) for what is true on this kwant. \
-            found: false means it isn't in the manual: say the given `say` line (\"I couldn't find … in the kwant manual, so I won't guess.\") \
-            and offer closest if it fits; never answer from memory. Read-only.", manual::VERSION),
+        "description": format!("kwant's own manual (kwant {v}). Ask it before you answer any \"how do I…\", \"can kwant…\" or \"what's new\" \
+            question about kwant itself (settings, pocket apps, accounts, bots, teams, routines). \
+            Returns {{found, answer_md, path, source{{title,url,version}}, show_me?, live}}. \
+            Answer only from answer_md and add no steps it doesn't have. \
+            Name the path as the person sees it, joined with › (Settings › All spaces › …), and link source.url. \
+            Use live (pocket apps and kits on now, the space's AI account names) for what is true on this kwant. \
+            show_me is for the app's Show me button: never read its ids out. \
+            found: false means it isn't in the manual: say the `say` line word for word \
+            (\"I couldn't find “…” in the kwant {v} manual, so I won't guess.\"), then offer closest (its title and url) if it's related; \
+            never answer from memory. Read-only.", v = manual::VERSION),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -135,7 +138,7 @@ mod tests {
         assert!(a["answer_md"].as_str().unwrap().split_whitespace().count() <= 50);
         let n = answer("Can I pay with Stripe?", live);
         assert_eq!(n["found"], false);
-        assert!(n["say"].as_str().unwrap().starts_with("I couldn't find pay with Stripe in the kwant "), "{n}");
+        assert!(n["say"].as_str().unwrap().starts_with("I couldn't find “pay with Stripe” in the kwant "), "{n}");
         assert!(n.get("answer_md").is_none());
     }
 
