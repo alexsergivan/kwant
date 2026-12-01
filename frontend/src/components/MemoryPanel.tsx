@@ -39,7 +39,7 @@ const SourceBadge: React.FC<{ source: Memory['source'] }> = ({ source }) =>
 export const MemoryRow: React.FC<{
   memory: Memory;
   onSave: (text: string) => Promise<string | void>;
-  onDelete: () => Promise<string | void>;
+  onDelete: (leaving?: boolean) => Promise<string | void>;
   onPin?: (pinned: boolean) => Promise<string | void>;
   /** Tests: start in the Undo window. */
   initialPending?: boolean;
@@ -77,8 +77,8 @@ export const MemoryRow: React.FC<{
 
   const remove = () => {
     setError(null);
-    removal.start(async () => {
-      const err = await onDelete();
+    removal.start(async (leaving) => {
+      const err = await onDelete(leaving);
       if (err) throw new Error(err);
     });
   };
@@ -287,9 +287,9 @@ export const MemoryPanel: React.FC<{ kwantId: string; kwantName: string; onOpenT
     }
   };
 
-  const wrap = (fn: () => Promise<unknown>) => async () => {
+  const wrap = <A extends unknown[]>(fn: (...a: A) => Promise<unknown>) => async (...a: A) => {
     try {
-      await fn();
+      await fn(...a);
       await reload();
     } catch (err) {
       return err instanceof Error ? err.message : 'That failed.';
@@ -451,7 +451,7 @@ export const MemoryPanel: React.FC<{ kwantId: string; kwantName: string; onOpenT
                 memory={m}
                 onSave={(t) => wrap(() => continuityApi.updateMemory(kwantId, m.id, t))()}
                 onPin={(pinned) => wrap(() => continuityApi.pinMemory(kwantId, m.id, pinned))()}
-                onDelete={wrap(() => continuityApi.removeMemory(kwantId, m.id))}
+                onDelete={wrap((leaving?: boolean) => continuityApi.removeMemory(kwantId, m.id, leaving))}
               />
             ))}
           </ul>
