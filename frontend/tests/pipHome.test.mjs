@@ -370,3 +370,22 @@ test('Take me there: when the opener went with the panel, Esc puts focus on "?" 
   assert.equal(document.activeElement, r.host.querySelector('[data-guide-help]'));
   r.done();
 });
+
+test('Take me there on a phone page with no perch, "?" or composer (Inbox, Mission board): Esc lands on the main pane, never <body> (Rigel F6 round 4)', async () => {
+  localStorage.clear();
+  const r = mount();
+  const opener = document.createElement('button');
+  opener.textContent = 'chip in the sheet';
+  document.body.append(opener);
+  opener.focus();
+  const pane = () => h('main', { id: 'main-pane', tabIndex: -1, 'data-main-pane': '' }, h('h2', null, 'Inbox'));
+  m.flushSync(() => r.root.render(h('div', null, pane(), h(m.ShowMeLayer, { phone: true, navigate: () => opener.remove() }))));
+  m.flushSync(() => m.showMe([{ screen_id: 'inbox', control_id: '', tip: '' }]));
+  await settle(30);
+  assert.ok(r.host.querySelector('[role="dialog"]')?.contains(document.activeElement), 'focus starts in the card');
+  document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  await settle(20);
+  assert.equal(m.currentShowMe(), null);
+  assert.equal(document.activeElement, r.host.querySelector('#main-pane'));
+  r.done();
+});

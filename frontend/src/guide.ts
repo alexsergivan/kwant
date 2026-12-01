@@ -313,7 +313,7 @@ export const useShowMeReady = () => useSyncExternalStore(subscribeShowMeReady, s
  */
 export function focusGuideFallback(...first: Array<HTMLElement | null | undefined>): HTMLElement | null {
   if (typeof document === 'undefined') return null;
-  const rest = ['[data-pip-menu-button]', '[data-pip-open]', '[data-guide-help]', '#space-settings-title', '[data-composer-form] textarea'].map((q) =>
+  const rest = ['[data-pip-menu-button]', '[data-pip-open]', '[data-guide-help]', '#space-settings-title', '[data-composer-form] textarea', '#main-pane'].map((q) =>
     document.querySelector<HTMLElement>(q),
   );
   for (const el of [...first, ...rest]) {
