@@ -785,6 +785,129 @@ async fn memory_add_points_at_a_near_duplicate() {
     assert!(!text.contains("similar"), "{text}");
 }
 
+/// The memory list as the app reads it: (text, suggest_pin) per note, oldest first.
+async fn suggested(app: &Router, kwant_id: &str) -> Vec<(String, bool)> {
+    let (status, v) = req(app, "GET", &format!("/api/kwants/{kwant_id}/memories"), None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    v.as_array()
+        .unwrap()
+        .iter()
+        .map(|m| (m["text"].as_str().unwrap().to_string(), m["suggest_pin"].as_bool().expect("suggest_pin is listed")))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_bots_rule_or_hours_offers_keep_this_always_until_not_now() {
+    let (app, state, _tmp) = setup().await;
+    let db = &state.db;
+    let kwants = db.list_kwants(&kwnt::db::spaces::SpaceId::default_space()).await.unwrap();
+    let (k, other) = (&kwants[0], &kwants[1]);
+    let tool = self_tools(&app, &state, k).await;
+
+    // A bot's rule is offered; a plain fact and the person's own rule are not
+    let (text, err) = tool("memory_add", json!({"text": "Never post on Sundays"})).await;
+    assert!(!err && !text.to_lowercase().contains("pin"), "the reply to the bot stays as it was: {text}");
+    tool("memory_add", json!({"text": "Harvest Flour costs 4.20 a bag"})).await;
+    req(&app, "POST", &format!("/api/kwants/{}/memories", k.id), Some(json!({"text": "Closed on Mondays"}))).await;
+    assert_eq!(
+        suggested(&app, &k.id).await,
+        [
+            ("Never post on Sundays".to_string(), true),
+            ("Harvest Flour costs 4.20 a bag".to_string(), false),
+            ("Closed on Mondays".to_string(), false),
+        ]
+    );
+    let rule = db.list_memories(&k.id).await.unwrap()[0].id.clone();
+    let uri = format!("/api/kwants/{}/memories/{rule}", k.id);
+
+    // "Keep this always" is the existing pin; unpinning brings the offer back
+    let (status, m) = req(&app, "PATCH", &uri, Some(json!({"pinned": true}))).await;
+    assert_eq!(status, StatusCode::OK, "{m}");
+    assert_eq!((m["pinned_by"].clone(), m["suggest_pin"].clone()), (json!("user"), json!(false)));
+    assert!(!suggested(&app, &k.id).await[0].1);
+    let (_, m) = req(&app, "PATCH", &uri, Some(json!({"pinned": false}))).await;
+    assert_eq!(m["suggest_pin"], true, "{m}");
+
+    // "Not now" is remembered on the note, idempotently
+    let (status, m) = req(&app, "PATCH", &uri, Some(json!({"pin_hint": "off"}))).await;
+    assert_eq!(status, StatusCode::OK, "{m}");
+    assert_eq!((m["pinned"].clone(), m["suggest_pin"].clone()), (json!(false), json!(false)));
+    let (status, _) = req(&app, "PATCH", &uri, Some(json!({"pin_hint": "off"}))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!suggested(&app, &k.id).await[0].1, "Not now holds for every device");
+
+    // Bad values and other kwants are refused
+    let (status, v) = req(&app, "PATCH", &uri, Some(json!({"pin_hint": "on"}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(v["error"].as_str().unwrap().contains("pin_hint"), "{v}");
+    let (status, _) = req(&app, "PATCH", &format!("/api/kwants/{}/memories/{rule}", other.id), Some(json!({"pin_hint": "off"}))).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = req(&app, "PATCH", &format!("/api/kwants/{}/memories/nope", k.id), Some(json!({"pin_hint": "off"}))).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // The bot rewording its note asks again; the person rewording it makes it theirs: no offer
+    let (text, err) = tool("memory_update", json!({"id": rule, "text": "Never post on Sundays or Saturdays"})).await;
+    assert!(!err, "{text}");
+    assert!(suggested(&app, &k.id).await[0].1, "a rewritten note may deserve the question again");
+    let (_, m) = req(&app, "PATCH", &uri, Some(json!({"text": "Never post on weekends"}))).await;
+    assert_eq!((m["source"].clone(), m["suggest_pin"].clone()), (json!("user"), json!(false)));
+
+    // With ten notes pinned nothing is offered, so the chip never leads to "already pinned"
+    tool("memory_add", json!({"text": "Shop open Tue–Sat 8:00–16:00"})).await;
+    assert!(suggested(&app, &k.id).await.iter().any(|(t, s)| t.starts_with("Shop open") && *s));
+    for i in 0..10 {
+        db.add_memory_pinned(&k.id, &format!("pin {i}"), "agent", true).await.unwrap();
+    }
+    assert!(suggested(&app, &k.id).await.iter().all(|(_, s)| !s));
+}
+
+#[tokio::test]
+async fn memory_pin_hint_migration_is_additive_and_reversible() {
+    let tmp = tempdir().unwrap();
+    let db = Database::init(tmp.path()).await.unwrap();
+    let k = db.list_kwants(&kwnt::db::spaces::SpaceId::default_space()).await.unwrap()[0].clone();
+    let rule = db.add_memory(&k.id, "Never post on Sundays", "agent").await.unwrap();
+    db.add_memory_pinned(&k.id, "Closed on Mondays", "user", true).await.unwrap();
+    db.set_memory_pin_hint_off(&k.id, &rule.id).await.unwrap();
+    drop(db);
+    let columns = |path: std::path::PathBuf| async move {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect(&format!("sqlite://{}?mode=rwc", path.join("kwnt.db").display()))
+            .await
+            .unwrap();
+        let rows: Vec<(String,)> = sqlx::query_as("SELECT name FROM pragma_table_info('kwant_memories')").fetch_all(&pool).await.unwrap();
+        pool.close().await;
+        rows.into_iter().map(|(n,)| n).collect::<Vec<_>>()
+    };
+
+    // Down drops only the new column; every note and its pin stay, and the old binary's writes work
+    let before = columns(tmp.path().to_path_buf()).await;
+    run_sql(tmp.path(), kwnt::db::continuity::MEMORY_PIN_HINT_DOWN).await;
+    let after = columns(tmp.path().to_path_buf()).await;
+    assert_eq!(before.into_iter().filter(|c| c != "pin_hint_off_at").collect::<Vec<_>>(), after);
+    run_sql(
+        tmp.path(),
+        &format!(
+            "INSERT INTO kwant_memories (id, kwant_id, text, source, created_at, updated_at) \
+             VALUES ('old', '{}', 'Always reply in Ukrainian', 'agent', '2026-01-01 00:00:00', '2026-01-01 00:00:00')",
+            k.id
+        ),
+    )
+    .await;
+
+    // Up again on that old db: every note kept, no "Not now" carried over, init twice is fine
+    Database::init(tmp.path()).await.unwrap();
+    let db = Database::init(tmp.path()).await.unwrap();
+    assert!(columns(tmp.path().to_path_buf()).await.contains(&"pin_hint_off_at".to_string()));
+    let list = db.list_memories(&k.id).await.unwrap();
+    assert_eq!(list.len(), 3);
+    assert_eq!(list.iter().filter(|m| m.pinned()).count(), 1, "the pin survives");
+    assert!(db.memory_pin_hints_off(&k.id).await.unwrap().is_empty());
+    db.set_memory_pin_hint_off(&k.id, "old").await.unwrap();
+    assert_eq!(db.memory_pin_hints_off(&k.id).await.unwrap().into_iter().collect::<Vec<_>>(), ["old"]);
+}
+
 #[tokio::test]
 async fn memory_pins_migration_is_reversible() {
     let tmp = tempdir().unwrap();
