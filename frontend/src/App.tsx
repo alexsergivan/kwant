@@ -219,7 +219,7 @@ import { PREPUSH_EVENT, messageNotSent as prepushMessageNotSent, needsYou as pre
 import { StepReview } from './components/ShowOnce';
 import { GuideHelpButton, GuideLayer, PipNook, PipPerch, closeGuidePanel, guidePanelOpen, usePipPad } from './components/PipHome';
 import { ShowMeLayer } from './components/ShowMe';
-import { type GuideInfo, type GuideScreen, NO_GUIDE, fetchGuide, screenTarget, setPipHidden } from './guide';
+import { type GuideInfo, type GuideScreen, NO_GUIDE, fetchGuide, screenTarget, setPipHidden, withoutGuide } from './guide';
 import { latestWhatsNew } from './whatsNewContent';
 import { openWhatsNew, otherDialogOpen } from './whatsNewSheet';
 import type { FloorResolveOpts } from './dev/types';
@@ -3804,10 +3804,12 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     : `#${currentChannel?.name || 'general'}`;
 
   const isGeneral = isChannel && !currentTeam && currentChannel?.name === 'general';
+  // Pip is the space's guide, not one of "your bots".
+  const ownBotCount = withoutGuide(kwants, guide.id).length;
   const chatSubtitle = !isChannel
     ? currentKwant?.title || 'Kwant bot'
     : isGeneral
-      ? `The best fit of your ${kwants.length} ${kwants.length === 1 ? 'bot' : 'bots'} answers`
+      ? `The best fit of your ${ownBotCount} ${ownBotCount === 1 ? 'bot' : 'bots'} answers`
       : currentTeam?.description || currentChannel?.description || `A team in ${space.name}`;
 
   // "Suggested:" prompts from who is in this chat, so a kitchen team isn't offered developer prompts

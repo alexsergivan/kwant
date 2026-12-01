@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { withoutGuide } from '../guide';
+import { countsWithoutGuide, withoutGuide } from '../guide';
 import { Hash, Plus, CheckCircle2, ShieldCheck, KeyRound, Loader2, Users, ChevronDown, Settings, Settings2, X, Crown, UserPlus, Pencil, Inbox, Search, Split, Hand, MoreHorizontal, UserMinus, MessageSquare, KanbanSquare, CalendarClock } from 'lucide-react';
 import { ModernAvatar, modelBadgeSnapshot, useModelBadge } from './ModernAvatar';
 import { playSfx } from '../audio/chiptune';
@@ -1139,7 +1139,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <SpaceTile space={space} size={32} dev={false} />
             <span className="flex-1 min-w-0">
               <span className="block text-body font-semibold text-zinc-50 truncate">{space.name}</span>
-              <SpaceSubline counts={space.counts} devOn={devOn} approvals={space.approvals} />
+              <SpaceSubline counts={countsWithoutGuide(space.counts, guideId, kwants.map((k) => k.id))} devOn={devOn} approvals={space.approvals} />
             </span>
             <ChevronDown size={14} className={`shrink-0 text-zinc-500 transition-transform motion-reduce:transition-none ${switcherOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
           </button>
@@ -1149,7 +1149,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <SpaceTile space={space} size={32} dev={false} />
             <span className="flex-1 min-w-0">
               <h1 className="text-body font-semibold text-zinc-50 truncate">{space.name}</h1>
-              <SpaceSubline counts={space.counts} devOn={devOn} approvals={space.approvals} />
+              <SpaceSubline counts={countsWithoutGuide(space.counts, guideId, kwants.map((k) => k.id))} devOn={devOn} approvals={space.approvals} />
             </span>
             <button
               type="button"

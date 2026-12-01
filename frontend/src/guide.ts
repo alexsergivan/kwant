@@ -3,6 +3,7 @@
 // the nook shows, the per-device choices from Pip's menu, when the peek may show, and the Show me spotlight store
 // that Pip's answers (Iris's kg6b) call with showMe(screen_id, control_id).
 
+import { useSyncExternalStore } from 'react';
 import type { Mood } from './kwantMood';
 import { compareVersions } from './whatsNewSheet';
 
@@ -40,6 +41,12 @@ export async function fetchGuide(spaceId: string, f: typeof fetch = fetch): Prom
 /** The bots list without Pip: BOTS counts only the person's own bots. A person's own bot called Pip stays (ids differ). */
 export function withoutGuide<T extends { id: string }>(bots: T[], guideId: string | null | undefined): T[] {
   return guideId ? bots.filter((b) => b.id !== guideId) : bots;
+}
+
+/** A bot count without Pip, for the space sub-line and #general ("4 bots" when BOTS shows 3 would contradict it). */
+export function countsWithoutGuide<T extends { bots: number }>(counts: T | undefined, guideId: string | null | undefined, spaceBotIds: string[]): T | undefined {
+  if (!counts || !guideId || !spaceBotIds.includes(guideId)) return counts;
+  return { ...counts, bots: Math.max(0, counts.bots - 1) };
 }
 
 // ---------- the 5 states (A.10) ----------
@@ -227,7 +234,10 @@ export interface ShowMeStep {
   control_id: string;
   /** One sentence. */
   tip: string;
-  /** The control's place in real UI labels, for the not-found line. */
+  /**
+   * The control's place as real UI labels, e.g. ['Settings', 'All spaces', 'Bots on their own', 'Pocket apps'] (kwant_help's
+   * array as it comes; joined with " › "). Without it the not-found line is just "I couldn't find it on this screen."
+   */
   path?: string[];
 }
 
@@ -259,6 +269,8 @@ export const markTourSeen = (screen: string, s: Store = defaultStore()) => write
 export function showMe(screenId: string | ShowMeStep[], controlId?: string, tip?: string, opts: { once?: boolean } = {}): boolean {
   const steps = (Array.isArray(screenId) ? screenId : [{ screen_id: screenId, control_id: controlId ?? '', tip: tip ?? '' }])
     .filter((s) => s && typeof s.screen_id === 'string' && s.screen_id)
+    // A path sent as one joined string still reads right in the not-found line.
+    .map((s) => (typeof (s.path as unknown) === 'string' ? { ...s, path: [s.path as unknown as string] } : s))
     .slice(0, SHOW_ME_MAX_STEPS);
   // `once`: a tour offered by the app (not a tap on Show me) plays only the first time for its screen.
   if (!steps.length || (opts.once && steps.every((s) => tourSeen(s.screen_id)))) return false;
@@ -266,6 +278,33 @@ export function showMe(screenId: string | ShowMeStep[], controlId?: string, tip?
   showMeListeners.forEach((l) => l());
   return true;
 }
+
+/**
+ * Whether a Show me layer is mounted to play a request (kg6b hides its Show me button until it is). The app mounts
+ * one for the whole session wherever chat and the plan card render, so in the app this is true from the first paint.
+ */
+let showMeLayers = 0;
+const readyListeners = new Set<() => void>();
+export const showMeReady = () => showMeLayers > 0;
+export const subscribeShowMeReady = (l: () => void) => {
+  readyListeners.add(l);
+  return () => void readyListeners.delete(l);
+};
+/** Called by the Show me layer on mount; the returned function unregisters it. */
+export function registerShowMeLayer(): () => void {
+  showMeLayers++;
+  readyListeners.forEach((l) => l());
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
+    showMeLayers--;
+    readyListeners.forEach((l) => l());
+  };
+}
+
+/** React form of showMeReady(). */
+export const useShowMeReady = () => useSyncExternalStore(subscribeShowMeReady, showMeReady, showMeReady);
 
 export function endShowMe(): void {
   if (!showMeRequest) return;

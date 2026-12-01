@@ -4,7 +4,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ModernAvatar } from './ModernAvatar';
 import { useEscapeLayer } from '../escape';
-import { type ShowMeStep, controlSelector, currentShowMe, endShowMe, notFoundTip, subscribeShowMe } from '../guide';
+import { type ShowMeStep, controlSelector, currentShowMe, endShowMe, notFoundTip, registerShowMeLayer, subscribeShowMe } from '../guide';
 
 /** How long a step waits for its control after navigating (Settings opens, a lazy page loads). */
 const FIND_MS = 1500;
@@ -61,6 +61,7 @@ const PAD = 6;
 
 export function ShowMeLayer({ phone, navigate, guideName, guideId }: ShowMeLayerProps) {
   const req = useSyncExternalStore(subscribeShowMe, currentShowMe, currentShowMe);
+  useEffect(() => registerShowMeLayer(), []);
   const [i, setI] = useState(0);
   useEffect(() => setI(0), [req?.seq]);
   const step = req ? req.steps[Math.min(i, req.steps.length - 1)] : null;

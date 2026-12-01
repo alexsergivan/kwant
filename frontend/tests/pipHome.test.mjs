@@ -191,3 +191,125 @@ test('Show me: a missing control gets the not-found tip and no ring; it navigate
   assert.equal(m.currentShowMe(), null);
   r.done();
 });
+
+test('Pip is not counted among your bots: the space sub-line drops 1 only when Pip is in this space', () => {
+  const c = { bots: 4, ready_accounts: 1, unread: 0 };
+  assert.equal(m.countsWithoutGuide(c, 'pip', ['a', 'b', 'c', 'pip']).bots, 3);
+  assert.equal(m.countsWithoutGuide(c, 'pip', ['a', 'b', 'c', 'd']).bots, 4, 'Pip lives in another space');
+  assert.equal(m.countsWithoutGuide(c, null, ['a']).bots, 4);
+  assert.equal(m.countsWithoutGuide(undefined, 'pip', ['pip']), undefined);
+  assert.equal(m.countsWithoutGuide({ ...c, bots: 0 }, 'pip', ['pip']).bots, 0);
+});
+
+test('the peek line always ends as a sentence', async () => {
+  const pm = await loadBundled(`export { asSentence } from './src/components/PipHome';`);
+  assert.equal(pm.asSentence('Keep a chat file for your bots'), 'Keep a chat file for your bots.');
+  assert.equal(pm.asSentence('Pocket apps are here!'), 'Pocket apps are here!');
+  assert.equal(pm.asSentence('Wait for it…'), 'Wait for it…');
+});
+
+test('Show me ready: false until a layer mounts, false again after it unmounts', () => {
+  assert.equal(m.showMeReady(), false);
+  let seen = 0;
+  const off = m.subscribeShowMeReady(() => seen++);
+  const r = mount();
+  m.flushSync(() => r.root.render(h(m.ShowMeLayer, { phone: false, navigate() {} })));
+  assert.equal(m.showMeReady(), true);
+  r.done();
+  assert.equal(m.showMeReady(), false);
+  assert.ok(seen >= 2);
+  off();
+});
+
+test('Show me: no path means just "I couldn\'t find it on this screen."; a joined string path still reads', async () => {
+  const r = mount();
+  m.flushSync(() => r.root.render(h(m.ShowMeLayer, { phone: false, navigate() {} })));
+  m.flushSync(() => m.showMe('settings/app/bots', 'nope'));
+  await settle(1800);
+  assert.match(r.host.textContent, /I couldn't find it on this screen\.(?! It's in)/);
+  assert.doesNotMatch(r.host.textContent, /It's in/);
+  m.flushSync(() => m.endShowMe());
+  m.flushSync(() => m.showMe([{ screen_id: 'settings/app/bots', control_id: 'nope', tip: '', path: 'Settings › Bots' }]));
+  await settle(1800);
+  assert.match(r.host.textContent, /It's in Settings › Bots\./);
+  m.flushSync(() => m.endShowMe());
+  r.done();
+});
+
+const layer = (phone = false) => h(m.GuideLayer, { guide, phone, screen: { id: 'chat/bot', path: ['Ada'] }, version: '0.10.3', onOpenChat() {}, onRemove: async () => null });
+
+test('menu: arrows reach every item, Stop peeking included; focus is visible', async () => {
+  localStorage.clear();
+  const r = mount();
+  m.flushSync(() => r.root.render(h('div', null, h(m.PipNook, nookProps), layer())));
+  m.flushSync(() => r.host.querySelector('[aria-label="Pip menu"]').click());
+  await settle();
+  const menu = r.host.querySelector('[data-pip-menu]');
+  const items = [...menu.querySelectorAll('[role^="menuitem"]')];
+  assert.equal(document.activeElement, items[0]);
+  const down = () => m.flushSync(() => menu.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })));
+  down();
+  assert.equal(document.activeElement.getAttribute('role'), 'menuitemcheckbox', 'Stop peeking is not skipped');
+  down();
+  assert.match(document.activeElement.textContent, /Hide Pip/);
+  for (const b of items) assert.match(b.className, /focus-visible:outline-sky-300/);
+  assert.doesNotMatch(items[2].innerHTML, /font-semibold/);
+  assert.match(items[2].textContent, /Still behind every “\?”/);
+  m.flushSync(() => m.closeGuidePanel());
+  r.done();
+});
+
+test('Hide can be undone from the "?" panel\'s menu', async () => {
+  localStorage.clear();
+  const r = mount();
+  m.flushSync(() => r.root.render(h('div', null, h(m.PipNook, nookProps), h(m.GuideHelpButton, { guide, phone: false }), layer())));
+  m.flushSync(() => r.host.querySelector('[data-pip-nook] [aria-label="Pip menu"]').click());
+  m.flushSync(() => [...r.host.querySelectorAll('[data-pip-menu] [role="menuitem"]')].find((b) => /Hide Pip/.test(b.textContent)).click());
+  assert.equal(r.host.querySelector('[data-pip-nook]'), null);
+  m.flushSync(() => r.host.querySelector('[data-guide-help]').click());
+  await settle(5);
+  m.flushSync(() => r.host.querySelector('[data-guide-panel] [aria-label="Pip menu"]').click());
+  const show = [...r.host.querySelectorAll('[data-pip-menu] [role="menuitem"]')].find((b) => /Show Pip in the sidebar/.test(b.textContent));
+  assert.ok(show, 'Show Pip in the sidebar is offered while hidden');
+  assert.match(show.textContent, /Back at the bottom of the sidebar/);
+  m.flushSync(() => show.click());
+  assert.equal(localStorage.getItem(m.HIDDEN_KEY), null);
+  assert.ok(r.host.querySelector('[data-pip-nook]'), 'the nook is back');
+  m.flushSync(() => m.closeGuidePanel());
+  r.done();
+});
+
+test('Remove: says chats are deleted, a real danger button, and Keep Pip returns focus to the menu button', async () => {
+  localStorage.clear();
+  const r = mount();
+  m.flushSync(() => r.root.render(h('div', null, h(m.PipNook, nookProps), layer())));
+  const menuBtn = r.host.querySelector('[data-pip-nook] [aria-label="Pip menu"]');
+  menuBtn.focus();
+  m.flushSync(() => menuBtn.click());
+  m.flushSync(() => [...r.host.querySelectorAll('[data-pip-menu] [role="menuitem"]')].find((b) => /Remove Pip/.test(b.textContent)).click());
+  await settle(5);
+  const dlg = r.host.querySelector('[role="alertdialog"]');
+  assert.match(dlg.textContent, /It won't come back, and your chats with Pip are deleted too\./);
+  assert.doesNotMatch(dlg.textContent, /kept/);
+  assert.match(dlg.querySelector('[data-pip-remove]').className, /bg-rose-600/);
+  assert.equal(document.activeElement, dlg.querySelector('[data-cancel]'));
+  m.flushSync(() => dlg.querySelector('[data-cancel]').click());
+  await settle(5);
+  assert.equal(document.activeElement, r.host.querySelector('[data-pip-nook] [aria-label="Pip menu"]'));
+  r.done();
+});
+
+test('closing a panel opened from "?" puts focus back on "?"', async () => {
+  localStorage.clear();
+  const r = mount();
+  m.flushSync(() => r.root.render(h('div', null, h(m.GuideHelpButton, { guide, phone: false }), layer())));
+  const q = r.host.querySelector('[data-guide-help]');
+  q.focus();
+  m.flushSync(() => q.click());
+  await settle(5);
+  assert.notEqual(document.activeElement, q, 'focus moved into the panel');
+  m.flushSync(() => r.host.querySelector('[data-guide-panel] [aria-label="Close"]').click());
+  await settle(5);
+  assert.equal(document.activeElement, r.host.querySelector('[data-guide-help]'));
+  r.done();
+});
