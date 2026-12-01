@@ -30,6 +30,16 @@ that added the hint ignore it; their token box is under **Other setups**.
 
 ## A new release
 
-`registry_bump.sh <version>` (in the release tools) bumps every listing here: the image tag and
-index digest, CasaOS `version`/`update_at`, and Umbrel `version`. The upstream store copies (CasaOS
-and Umbrel PRs from the alexsergivan forks) get the same edit as a new PR to each store.
+Every release moves every listing here, and `docker/render.Dockerfile` (Render and both Railway
+templates), to its image. Once `kwnt-linux.yml` has pushed `ghcr.io/alexsergivan/kwnt:X.Y.Z`:
+
+```bash
+python3 scripts/deploy_pins.py bump X.Y.Z
+```
+
+That writes the image tag and multi-arch index digest, CasaOS `version`/`update_at`/release notes,
+and Umbrel `version`. It refuses an image without both amd64 and arm64, and never moves a listing to
+an older version. `scripts/site_release_gate.py` fails while any of them is behind the newest
+CHANGELOG release, so a release isn't done until they move (`python3 scripts/deploy_pins.py check`
+runs the same check alone). The upstream store copies (CasaOS and Umbrel PRs from the alexsergivan
+forks) get the same edit.
