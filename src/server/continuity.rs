@@ -385,6 +385,104 @@ pub fn similar_note<'a>(text: &str, memories: &'a [Memory], skip_id: &str) -> Op
 /// Share of words two notes must have in common to count as near-duplicates.
 const SIMILAR_NOTE: f64 = 0.6;
 
+/// Whether a note reads like a standing rule ("Never post on Sundays") or opening hours ("Open
+/// Tue–Sat 8:00–16:00"): the kind that must not fall out of the prompt, so the person is offered
+/// "Keep this always?" on it. A plain word check, no model call; – and - both count.
+///
+/// - Rule: the word always, never, every, don't (dont, don’t), the words "do not", "only on" or
+///   "only after", or no … on <day> ("No deliveries on Saturdays").
+/// - Hours: a day (Monday, Mondays, Mon, weekdays, weekends; Sun, Sat and Wed only capitalised or
+///   in a range like sat-sun) with a time (9:00, 9am, 9 am, 17h, 8:00–16:00, 9–5, 24/7); or open,
+///   opens, closed, closes or opening hours with a day or a time.
+pub fn pin_hint(text: &str) -> bool {
+    let text = text.replace(['–', '—', '‒'], "-").replace(['’', '‘'], "'");
+    let lower = text.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| !(c.is_alphanumeric() || c == '\''))
+        .map(|w| w.trim_matches('\''))
+        .filter(|w| !w.is_empty())
+        .collect();
+    let has = |w: &str| words.contains(&w);
+    let pair = |a: &str, b: &str| words.windows(2).any(|p| p[0] == a && p[1] == b);
+
+    // Days and times, read from whitespace tokens so 8:00-16:00 and Tue-Sat stay whole
+    let mut day = false;
+    let mut time = false;
+    let tokens: Vec<&str> = text.split_whitespace().collect();
+    for (i, raw) in tokens.iter().enumerate() {
+        let token = raw.trim_matches(|c: char| !(c.is_alphanumeric() || c == ':' || c == '/'));
+        let parts: Vec<&str> = token.split('-').filter(|p| !p.is_empty()).collect();
+        let range = parts.len() >= 2;
+        for part in &parts {
+            if is_day(part, range) {
+                day = true;
+            }
+            if is_clock(part) {
+                time = true;
+            }
+        }
+        if range && parts.iter().all(|p| p.parse::<u8>().is_ok_and(|h| h <= 24)) {
+            time = true; // 9-5
+        }
+        if token.parse::<u8>().is_ok_and(|h| (1..=12).contains(&h))
+            && tokens.get(i + 1).is_some_and(|next| {
+                let next = next.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+                matches!(next.as_str(), "am" | "pm" | "a.m" | "p.m")
+            })
+        {
+            time = true; // 9 am
+        }
+    }
+    if words.iter().any(|w| matches!(*w, "weekdays" | "weekday" | "weekends" | "weekend")) {
+        day = true;
+    }
+
+    let rule = ["always", "never", "every", "don't", "dont"].iter().any(|w| has(w))
+        || pair("do", "not")
+        || pair("only", "on")
+        || pair("only", "after")
+        || words.iter().position(|w| *w == "no").is_some_and(|at| {
+            words[at..].windows(2).any(|p| p[0] == "on" && is_day(p[1], true))
+        });
+    let open_words = ["open", "opens", "closed", "closes"].iter().any(|w| has(w)) || pair("opening", "hours");
+    rule || (day && time) || (open_words && (day || time))
+}
+
+/// A weekday name, plural or short form. Sun, Sat and Wed are also everyday words, so they count
+/// only capitalised or inside a range (`loose`).
+fn is_day(word: &str, loose: bool) -> bool {
+    let word = word.trim_matches(|c: char| !c.is_alphabetic());
+    let lower = word.to_lowercase();
+    let full = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
+    if full.iter().any(|d| lower == *d || lower.strip_suffix('s') == Some(d)) {
+        return true;
+    }
+    if matches!(lower.as_str(), "mon" | "tue" | "tues" | "thu" | "thur" | "thurs" | "fri") {
+        return true;
+    }
+    matches!(lower.as_str(), "sun" | "sat" | "wed") && (loose || word.starts_with(char::is_uppercase))
+}
+
+/// A clock time: 9:00, 16:30, 9am, 9.30pm, 17h, 24/7.
+fn is_clock(part: &str) -> bool {
+    let lower = part.to_lowercase();
+    if lower == "24/7" {
+        return true;
+    }
+    let digits = |s: &str| !s.is_empty() && s.len() <= 2 && s.chars().all(|c| c.is_ascii_digit());
+    let (body, suffixed) = match lower.strip_suffix("am").or_else(|| lower.strip_suffix("pm")) {
+        Some(b) => (b, true),
+        None => match lower.strip_suffix('h') {
+            Some(b) if digits(b) => return b.parse::<u8>().is_ok_and(|h| h <= 24),
+            _ => (lower.as_str(), false),
+        },
+    };
+    if let Some((h, m)) = body.split_once([':', '.']) {
+        return digits(h) && m.len() == 2 && digits(m) && (suffixed || h.parse::<u8>().is_ok_and(|h| h <= 24) && body.contains(':'));
+    }
+    suffixed && digits(body) && body.parse::<u8>().is_ok_and(|h| (1..=12).contains(&h))
+}
+
 /// Memory search hits as plain text for an agent, marked as saved notes.
 pub fn memory_hits_as_text(hits: &[Memory]) -> String {
     if hits.is_empty() {
@@ -1905,6 +2003,9 @@ pub struct MemoryView {
     pub imported: bool,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub updated_at: chrono::DateTime<chrono::Utc>,
+    /// Offer the person "Keep this always?": the bot saved a rule or opening hours ([`pin_hint`])
+    /// that isn't pinned, the person hasn't said "Not now" to it, and there is room for one more pin.
+    pub suggest_pin: bool,
 }
 
 impl From<Memory> for MemoryView {
@@ -1918,8 +2019,35 @@ impl From<Memory> for MemoryView {
             imported: m.imported,
             created_at: m.created_at,
             updated_at: m.updated_at,
+            suggest_pin: false,
         }
     }
+}
+
+/// Whether "Keep this always?" fits this one note, leaving out the pin room (see [`memory_views`]).
+fn suggests_pin(m: &Memory, hints_off: &std::collections::HashSet<String>) -> bool {
+    !m.pinned() && m.source == "agent" && !hints_off.contains(&m.id) && pin_hint(&m.text)
+}
+
+/// A kwant's notes as the app sees them, `suggest_pin` worked out over the whole list: never while
+/// [`store::MAX_PINNED_PER_KWANT`] notes are pinned, so the offer can't end in "already pinned".
+fn memory_views(list: Vec<Memory>, hints_off: &std::collections::HashSet<String>) -> Vec<MemoryView> {
+    let room = (list.iter().filter(|m| m.pinned()).count() as i64) < store::MAX_PINNED_PER_KWANT;
+    list.into_iter()
+        .map(|m| {
+            let suggest_pin = room && suggests_pin(&m, hints_off);
+            MemoryView { suggest_pin, ..MemoryView::from(m) }
+        })
+        .collect()
+}
+
+/// One note as [`memory_views`] would list it; without the offer if the list can't be read.
+async fn memory_view(state: &AppState, kwant_id: &str, m: Memory) -> MemoryView {
+    let (Ok(list), Ok(off)) = (state.db.list_memories(kwant_id).await, state.db.memory_pin_hints_off(kwant_id).await) else {
+        return MemoryView::from(m);
+    };
+    let id = m.id.clone();
+    memory_views(list, &off).into_iter().find(|v| v.id == id).unwrap_or_else(|| MemoryView::from(m))
 }
 
 #[derive(Deserialize)]
@@ -1929,11 +2057,13 @@ pub struct MemoryPayload {
     pub pinned: bool,
 }
 
-/// `PATCH` body: new text, a pin change, or both.
+/// `PATCH` body: new text, a pin change, `"pin_hint": "off"` (the person's "Not now" to "Keep this
+/// always?"), or any mix; applied in that order.
 #[derive(Deserialize)]
 pub struct MemoryPatch {
     pub text: Option<String>,
     pub pinned: Option<bool>,
+    pub pin_hint: Option<String>,
 }
 
 fn memory_error(e: MemoryError) -> Response {
@@ -1962,11 +2092,9 @@ pub async fn list_memories(
     if let Err(r) = kwant_exists(&state, &kwant_id).await {
         return r;
     }
-    match state.db.list_memories(&kwant_id).await {
-        Ok(list) => {
-            Json(list.into_iter().map(MemoryView::from).collect::<Vec<_>>()).into_response()
-        }
-        Err(_) => internal(),
+    match (state.db.list_memories(&kwant_id).await, state.db.memory_pin_hints_off(&kwant_id).await) {
+        (Ok(list), Ok(off)) => Json(memory_views(list, &off)).into_response(),
+        _ => internal(),
     }
 }
 
@@ -1994,8 +2122,11 @@ pub async fn update_memory(
     Path((kwant_id, id)): Path<(String, String)>,
     Json(p): Json<MemoryPatch>,
 ) -> Response {
-    if p.text.is_none() && p.pinned.is_none() {
-        return error(StatusCode::BAD_REQUEST, "text or pinned is required");
+    if p.text.is_none() && p.pinned.is_none() && p.pin_hint.is_none() {
+        return error(StatusCode::BAD_REQUEST, "text, pinned or pin_hint is required");
+    }
+    if p.pin_hint.as_deref().is_some_and(|h| h != "off") {
+        return error(StatusCode::BAD_REQUEST, "pin_hint can only be \"off\"");
     }
     let mut result = None;
     if let Some(text) = &p.text {
@@ -2005,12 +2136,15 @@ pub async fn update_memory(
         let change = store::PinChange { pinned, by_person: true };
         result = Some(state.db.set_memory_pinned(&kwant_id, &id, change).await);
     }
-    match result.expect("text or pinned was applied") {
+    if let (Some(_), None | Some(Ok(_))) = (&p.pin_hint, &result) {
+        result = Some(state.db.set_memory_pin_hint_off(&kwant_id, &id).await);
+    }
+    match result.expect("text, pinned or pin_hint was applied") {
         Ok(m) => {
             let _ = state
                 .event_sender
-                .send(RuntimeEvent::MemoryChanged { kwant_id });
-            Json(MemoryView::from(m)).into_response()
+                .send(RuntimeEvent::MemoryChanged { kwant_id: kwant_id.clone() });
+            Json(memory_view(&state, &kwant_id, m).await).into_response()
         }
         Err(e) => memory_error(e),
     }
@@ -3079,6 +3213,70 @@ mod tests {
         assert_eq!(similar_note("prefers tea never coffee in the morning", &list, "new").map(|m| m.id.as_str()), Some("a"));
         assert!(similar_note("Works at a bakery", &list, "new").is_none());
         assert!(similar_note("Prefers tea, never coffee", &list, "a").is_none(), "a note isn't its own duplicate");
+    }
+
+    #[test]
+    fn pin_hint_spots_rules_and_hours() {
+        for yes in [
+            "Never post on Sundays",
+            "Shop open Tue–Sat 8:00–16:00",
+            "Closed on Mondays",
+            "Always reply in Ukrainian",
+            "Opening hours: weekdays 9–5",
+            "Don’t tag Sam in posts",
+            "Do not send invoices before the 5th",
+            "Every Friday the newsletter goes out",
+            "Post only on weekdays",
+            "Reply only after Sam has checked",
+            "No deliveries on Saturdays",
+            "Bakery hours Mon-Fri 7am-3pm",
+            "Market stall Sat 9 am to 1 pm",
+            "Kitchen closes at 21:30",
+            "Open 24/7",
+            "Café: Wed 10.30am-2pm",
+        ] {
+            assert!(pin_hint(yes), "should offer a pin: {yes}");
+        }
+        for no in [
+            "Harvest Flour costs 4.20 a bag",
+            "Sam's daughter is called Mia",
+            "The logo is in the shared folder",
+            "",
+            "   ",
+            "Sam sat with Mia at the meeting",
+            "The project is open source",
+            "Invoice 2026-12-01 was paid",
+            "Mondays are busy",
+            "Meeting notes are at 3:15 in the recording",
+        ] {
+            assert!(!pin_hint(no), "should not offer a pin: {no:?}");
+        }
+    }
+
+    #[test]
+    fn suggest_pin_needs_a_bot_rule_unpinned_unanswered_and_room() {
+        let bot = |id: &str, text: &str| Memory { source: "agent".into(), ..memory(id, text) };
+        let mut pinned = bot("p", "Never post on Sundays");
+        pinned.pinned_by = Some("agent".into());
+        let list = vec![
+            bot("r", "Always reply in Ukrainian"),
+            bot("f", "Harvest Flour costs 4.20 a bag"),
+            memory("u", "Closed on Mondays"),
+            pinned,
+            bot("n", "Shop open Tue–Sat 8:00–16:00"),
+        ];
+        let off: std::collections::HashSet<String> = ["n".to_string()].into();
+        let suggested = |views: Vec<MemoryView>| views.into_iter().filter(|v| v.suggest_pin).map(|v| v.id).collect::<Vec<_>>();
+        assert_eq!(suggested(memory_views(list.clone(), &off)), ["r"]);
+
+        // Ten pins: nothing is offered, so the chip can't end in "already pinned"
+        let mut full = list;
+        for i in 0..store::MAX_PINNED_PER_KWANT - 1 {
+            let mut m = bot(&format!("pin{i}"), "x");
+            m.pinned_by = Some("user".into());
+            full.push(m);
+        }
+        assert!(suggested(memory_views(full, &off)).is_empty());
     }
 
     #[test]
