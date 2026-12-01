@@ -227,9 +227,10 @@
   if (!/Android|iPhone|iPad|iPod|CrOS/i.test(ua)) {
     if (/Win/i.test(plat) || /Windows NT/i.test(ua)) os = "windows";
     else if (/Linux/i.test(plat) || /X11|Linux/i.test(ua)) os = "linux";
+    else if (/Mac/i.test(plat) || /Macintosh/i.test(ua)) os = navigator.maxTouchPoints > 1 ? null : "mac";
   }
   boxes.forEach(function (box) {
-    if (os) box.setAttribute("data-os", os);
+    if (os) { box.setAttribute("data-os", os); box.setAttribute("data-os-found", ""); }
     box.querySelectorAll("a[data-os-link]").forEach(function (a) {
       a.addEventListener("click", function () { box.setAttribute("data-os", a.getAttribute("data-os-link")); });
     });

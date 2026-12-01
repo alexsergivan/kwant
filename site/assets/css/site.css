@@ -1207,6 +1207,6 @@ html.sheet-open { overflow: hidden; }
 .os-you { display: none; align-items: center; gap: 6px; padding: 2px 10px; border-radius: 999px; background: var(--ok); color: var(--v1); font: 600 12px/1.6 var(--mono); letter-spacing: .02em; }
 .os-you .pi { width: 12px; height: 12px; }
 .os-grid[data-os="mac"] > .os-mac, .os-grid[data-os="windows"] > .os-windows, .os-grid[data-os="linux"] > .os-linux { --px-edge: var(--v6); }
-.os-grid[data-os="mac"] > .os-mac .os-you, .os-grid[data-os="windows"] > .os-windows .os-you, .os-grid[data-os="linux"] > .os-linux .os-you { display: inline-flex; }
+.os-grid[data-os-found][data-os="mac"] > .os-mac .os-you, .os-grid[data-os-found][data-os="windows"] > .os-windows .os-you, .os-grid[data-os-found][data-os="linux"] > .os-linux .os-you { display: inline-flex; }
 .os-grid[data-os="mac"] > .os-mac .btn, .os-grid[data-os="windows"] > .os-windows .btn, .os-grid[data-os="linux"] > .os-linux .btn { --px-edge: var(--v5); --px-fill: var(--v5); color: #fff; }
 .os-grid[data-os="mac"] > .os-mac .btn:hover, .os-grid[data-os="windows"] > .os-windows .btn:hover, .os-grid[data-os="linux"] > .os-linux .btn:hover { --px-edge: var(--v6); --px-fill: var(--v6); }
