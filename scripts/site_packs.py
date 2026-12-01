@@ -17,7 +17,7 @@ E = lambda s: html.escape(str(s), quote=True)
 
 GROUPS = [
     ("business", "For business", "Business", "Customers, enquiries, bookings and leads. Every pack drafts; you send.",
-     ["online-shop", "local-services", "agency", "sales", "real-estate", "recruiting"]),
+     ["online-shop", "local-services", "agency", "sales", "real-estate", "recruiting", "content-creator"]),
     ("personal", "For you", "Personal", "Everyday help, your mail and your home.", ["helpers", "inbox", "home"]),
     ("developers", "For developers", "Developers", "A team that works in your repo.", ["coding"]),
 ]
@@ -63,13 +63,17 @@ COPY = {
                "A self-hosted AI coding agent team",
                "A self-hosted AI coding team for your repo: a tech lead plans, frontend and backend engineers build, "
                "QA tests every change. It never merges; you merge."),
+    "content-creator": ("kwant Content Creator: AI Agents for Posts & Comments",
+                        "AI agents for content creators",
+                        "AI agents for content creators: they keep your idea list, draft a weekly post plan, sort "
+                        "comments and turn one piece into drafts for other platforms. You post."),
     "home": ("kwant Home: a Self-Hosted AI Agent for Home Assistant",
              "An AI home helper for Home Assistant",
              "A self-hosted AI agent for Home Assistant: it checks your home and switches things when you ask. "
              "Unlocking a door or turning off the alarm always asks you."),
 }
-PACKS_META = ("Ready-made AI agent teams: 10 packs", "Ready-made AI agent teams",
-              "Ready-made AI agent teams for a shop, an inbox, sales, hiring, a home or a repo. Each pack sets up its "
+PACKS_META = ("Ready-made AI agent teams: {n} packs", "Ready-made AI agent teams",
+              "Ready-made AI agent teams for a shop, an inbox, sales, hiring, posts, a home or a repo. Each pack sets up its "
               "bots, skills and routines, and says what it never does.")
 # The "Already use kwant?" path, as in the app on main (frontend/src/components/TeamTemplatePicks.tsx, Sidebar.tsx).
 IN_APP = "Press + Team in the sidebar and pick {label} under From a template."
@@ -79,6 +83,15 @@ WORDS = {1: "one", 2: "two", 3: "three", 4: "four", 5: "five", 6: "six"}
 DEMO = "k-packs-tour"
 LEAD = ' <span class="lead">Lead</span>'
 TICK = ["........", "......##", ".....##.", "....##..", "##.##...", ".###....", "..#.....", "........"]
+
+
+def drafts_rule(p):
+    """The pack's own "It drafts; you send." (or "you post.") sentence, if it has one."""
+    for r in p.get("never", []):
+        m = re.search(r"It drafts; you (send|post)\.", r)
+        if m:
+            return m[0]
+    return None
 
 
 def plural(n, word):
@@ -113,9 +126,9 @@ class Site:
         self.packs = {pid: json.loads((self.dir / pid / "pack.json").read_text()) for pid in self.ids}
         for pid, p in self.packs.items():
             p["skills"] = [parse_skill(f.read_text()) for f in sorted((self.dir / pid / "skills").glob("*.md"))]
-        missing = set(self.ids) - set(COPY)
+        missing = (set(self.ids) - set(COPY)) | (set(self.ids) - set(GROUP_OF))
         if missing:
-            raise SystemExit(f"site_packs: no title, h1 and description for {', '.join(sorted(missing))}")
+            raise SystemExit(f"site_packs: no title, h1, description or group for {', '.join(sorted(missing))}")
 
     # ---- small parts ----
     def av(self, sprite, cls="av"):
@@ -159,9 +172,10 @@ class Site:
         items = [("How do I add this pack?",
                   f"In kwant, {IN_APP.format(label=label)[0].lower()}{IN_APP.format(label=label)[1:]} "
                   f"A new space also shows it under Or start with a team.")]
-        sends = [r for r in p.get("never", []) if "you send" in r.lower() or "you merge" in r.lower() or "ask you" in r.lower()]
+        sends = [r for r in p.get("never", []) if re.search(r"you (send|post|merge)\b|ask you", r)]
         if sends:
-            q = {"coding": "Does it merge or push on its own?", "home": "Does it unlock doors on its own?"}.get(
+            q = {"coding": "Does it merge or push on its own?", "home": "Does it unlock doors on its own?",
+                 "content-creator": "Does it post anything on its own?"}.get(
                 p["id"], "Does it send anything on its own?")
             items.append((q, "No. It n" + never_line(sends[0])[1:]))
         if p.get("needs"):
@@ -180,7 +194,7 @@ class Site:
 
     # ---- pages ----
     def packs_body(self, root):
-        chips = [("all", "All", len(self.ids))] + [(g[0], g[2], len(g[4])) for g in GROUPS]
+        chips = [("all", "All", len(self.ids))] + [(g[0], g[2], len([k for k in g[4] if k in self.packs])) for g in GROUPS]
         nav = "".join(f'<a class="px" href="#{k}">{t} <i>{n}</i></a>' for k, t, n in chips)
         groups = "".join(
             f'<section class="pgroup" id="{g}" aria-labelledby="g-{g}"><h2 id="g-{g}">{t}</h2><p class="gsub">{E(s)}</p>'
@@ -217,8 +231,8 @@ class Site:
         bots = p["bots"]
         lead = next((x for x in bots if x.get("lead")), bots[0])
         hero_avs = "".join(self.av(x["avatar_sprite"], "av av-lead" if x is lead else "av") for x in [lead] + [x for x in bots if x is not lead])
-        drafts = any("you send" in r.lower() for r in p.get("never", []))
-        lede = E(p["card_line"]) + (" It drafts; you send." if drafts and "for you to send" not in p["card_line"] else "")
+        drafts = drafts_rule(p)
+        lede = E(p["card_line"]) + (f" {drafts}" if drafts and "for you to send" not in p["card_line"] else "")
         demo = self.demo()
         hero = (
             f'<section class="ph"><div class="wrap ph-grid{"" if demo else " solo"}"><div>'
@@ -268,7 +282,7 @@ class Site:
         if p.get("never"):
             rules = p["never"]
             if drafts:
-                h = "It drafts. You send."
+                h = drafts.replace(";", ".").replace(" you", " You")
             elif any("you merge" in r.lower() for r in rules):
                 h = "It builds. You merge."
             else:
@@ -357,7 +371,7 @@ def build(b, written, lastmod, metas):
         if stale.name.removesuffix(".html") not in s.ids:
             stale.unlink()
     all_dates = s.dates(*s.ids, "index.json")
-    pages = [("packs.html", {"path": "packs.html", "title": PACKS_META[0], "description": PACKS_META[2],
+    pages = [("packs.html", {"path": "packs.html", "title": PACKS_META[0].format(n=len(s.ids)), "description": PACKS_META[2],
                              "card_title": "Packs", "active": "packs"}, s.packs_body, all_dates)]
     for pid in s.ids:
         title, _, desc = COPY[pid]

@@ -42,7 +42,7 @@ Key facts:
 
 ## Site
 - [kwant (kwnt): self-hosted AI agent team in one binary](https://kwant.si/): Open-source, self-hosted AI agents that share chats, hand off work and run on a schedule. One Rust binary (kwnt) for your laptop or a VPS.
-- [Ready-made AI agent teams: 10 packs](https://kwant.si/packs): Ready-made AI agent teams for a shop, an inbox, sales, hiring, a home or a repo. Each pack sets up its bots, skills and routines, and says what it never does.
+- [Ready-made AI agent teams: 10 packs](https://kwant.si/packs): Ready-made AI agent teams for a shop, an inbox, sales, hiring, posts, a home or a repo. Each pack sets up its bots, skills and routines, and says what it never does.
 - [kwant Helpers: Your Self-Hosted AI Assistant Team](https://kwant.si/packs/helpers): A self-hosted AI assistant team for everyday tasks: one bot plans, one looks things up and checks the facts, one drafts emails, posts and documents.
 - [kwant Inbox: AI Agents for Email Triage & Replies](https://kwant.si/packs/inbox): AI agents that sort your mail, tell you what needs you today and draft replies in your voice. They never send, delete or unsubscribe; you do.
 - [kwant Sales: AI Agents for Follow-Up & Outreach](https://kwant.si/packs/sales): AI sales agents that find leads that fit, with a source for each, and draft first emails and follow-ups. They never send or message anyone; you do.
