@@ -321,5 +321,17 @@ async fn kwant_questions_in_general_go_to_pip_and_the_rest_routes_as_before() {
     assert_eq!(basis.as_deref(), Some("concierge"), "nothing fits: the Concierge, as before");
     assert_ne!(to, pip.id);
 
+    // "Wrong bot?" never names Pip: it isn't a routing candidate, so a correction to it is refused
+    // and routing learns nothing (a correction to a specialist on the same message still works)
+    let msg = state.db.list_messages(&general, 50).await.unwrap().iter().rev().find(|m| m.sender_role == "user").expect("a message").id.clone();
+    let (s, v) = call(&app, "POST", "/api/route-corrections", Some(json!({"message_id": msg, "kwant_id": pip.id}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    let v = ok(&app, "POST", "/api/route-corrections", Some(json!({"message_id": msg, "kwant_id": atlas}))).await;
+    assert_eq!(v["kwant"], "Atlas");
+
+    // Work on kwant itself stays with the specialists (kg4 F1)
+    let (to, basis, _) = routed_to(&app, &state, &general, "Fix the kwant build in CI").await;
+    assert_ne!((to.as_str(), basis.as_deref()), (pip.id.as_str(), Some("guide")));
+
     assert_eq!(sent_to(&app, &state, &general, "@Pip where are the routines?").await, "Pip");
 }

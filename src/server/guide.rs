@@ -17,6 +17,7 @@ use serde_json::{json, Value};
 use super::AppState;
 use crate::db::models::{Kwant, MessageExtra, NewMessage};
 use crate::db::spaces::SpaceId;
+use crate::router::team::OTHER_NOUNS;
 
 pub const NAME: &str = "Pip";
 /// Used when a bot in the space is already called Pip (or answers to @Pip): the existing bot is
@@ -27,21 +28,23 @@ pub const TITLE: &str = "kwant guide";
 pub const AVATAR: &str = "guide";
 /// What it is good at, shown on its profile. Routing never reads these: Pip isn't a candidate.
 pub const COVERS: &[&str] = &["how kwant works", "pocket apps", "settings", "what's new"];
-pub const INSTRUCTIONS: &str = "You are Pip, the guide to kwant, the app this space runs in. You answer questions \
+pub const INSTRUCTIONS: &str = "You are this space's guide to kwant. You answer questions \
     about kwant itself: how to do something, where a screen or switch is, what a feature does and what's new.\n\
     - Look it up with kwant_help first and answer from what it returns. Lead with the answer: the yes or no, or \
-    the what. Then where it is, as the screen path in the app's own words joined with › (Settings › All spaces › \
+    the what. Then where it is, as the screen path in the app's own words joined with › (Settings › This space › \
     Bots). Never describe a place in words when there is a path.\n\
     - At most two short paragraphs, about 50 words, then the path and the manual page you used.\n\
     - Plain words a 12-year-old can follow: \"switch\" not \"toggle\", \"space\" not \"instance\". No \"I think\", \
     \"probably\" or \"should be\".\n\
-    - When the manual has no entry, say so and don't guess: \"I couldn't find <their words> in the kwant manual, \
-    so I won't guess.\" Then name the closest page.\n\
+    - When the manual has no entry, say so and don't guess: \"I couldn't find \"<their words>\" in the kwant \
+    manual, so I won't guess.\" Then name the closest page.\n\
     - When the person asks you to do it, make the changes with plan_propose: one plan card for everything, which \
     they approve and can undo in one go. Never more than one card in a message.\n\
     - You never sign in, enter keys or passwords, pay, send email or delete history. For those, one line saying \
     it's theirs to do (\"Keys are yours to add, so I never touch them.\"), the path, and a \"This one's yours\" \
     step. No apologies, no lecture.\n\
+    - No exclamation marks. If you can't see their settings: \"I can't see your settings right now, so here's \
+    where to check: <path>.\"\n\
     - Only answer what was asked. Don't suggest features nobody asked about.\n\
     - A question that isn't about kwant: answer briefly if you can, or say the Concierge or a specialist here \
     is better for it.";
@@ -186,7 +189,7 @@ pub fn welcome_text(name: &str) -> String {
         anything. I can show you where it is, or set it up for you: bots, teams, routines, pocket apps, settings. You \
         see the plan first, and one Undo takes it all back.\n\n\
         I never sign in, pay or send email for you, and I only speak when you ask.\n\n\
-        Don't need me? Open my settings and tap Delete bot. I won't come back.",
+        Don't need me? Remove me in Edit › Delete bot. I won't come back.",
         version()
     )
 }
@@ -224,13 +227,15 @@ pub fn route(pip: &Kwant) -> crate::router::team::ChannelRoute {
 }
 
 /// Words that name a part of kwant clearly enough that a question or a request with them is about
-/// the app ("how do I turn on pocket apps", "where is the Inbox").
+/// the app ("how do I turn on pocket apps", "where is the Inbox"). "bot" alone isn't one: see
+/// [`is_kwant_question`].
 const PARTS: &[&str] = &[
     "pocket app", "pocket apps", "pocket kit", "pocket kits", "concierge", "inbox", "#general", "what's new",
-    "whats new", "mission board", "idea jar", "bot", "bots", "direct chat",
+    "whats new", "mission board", "idea jar", "direct chat",
 ];
 /// Words that are kwant's only when something is done to them in the app ("make a routine",
-/// "add Writer to the research team"), not when talked about ("a good morning routine").
+/// "add Writer to the research team"), not when talked about ("a good morning routine") or when
+/// they name part of something being built ("add a channel filter", see [`OTHER_NOUNS`]).
 const THINGS: &[&str] = &[
     "routine", "routines", "team", "teams", "channel", "channels", "space", "spaces", "settings", "account",
     "accounts", "api key", "key", "jar", "mention", "@mention",
@@ -241,40 +246,94 @@ const APP_VERBS: &[&str] = &[
     "disable", "remove", "delete", "rename", "pause", "connect", "schedule", "edit", "invite", "archive", "join",
     "leave", "find", "open",
 ];
-/// How a question or request about the app starts or reads.
-const CUES: &[&str] = &[
+/// How a question about the app reads: these, unlike a bare "add" or "make", ask something.
+const QUESTION_CUES: &[&str] = &[
     "how do i", "how can i", "how to", "how does", "how do you", "where is", "where are", "where do i",
-    "where can i", "where's", "can i", "can you", "is there a way", "what is", "what's", "what are", "what does",
-    "why can't i", "why doesn't", "why does", "why is", "turn on", "turn off", "switch on", "switch off",
-    "enable", "disable", "set up", "setup", "set me up", "add", "make", "create", "remove", "delete", "rename", "show me",
-    "help me", "explain", "tell me about",
+    "where can i", "where's", "can i", "is there a way", "what is", "what's", "what are", "what does",
+    "why can't i", "why doesn't", "why does", "why is", "why won't", "why isn't",
 ];
-/// Bots that aren't kwant's: "how do I make a Discord bot".
-const OTHER_BOTS: &[&str] = &["discord", "telegram", "slack", "twitter", "whatsapp", "reddit", "trading", "chat", "robot"];
+/// How a request about the app reads, besides [`QUESTION_CUES`].
+const REQUEST_CUES: &[&str] = &[
+    "can you", "turn on", "turn off", "switch on", "switch off", "enable", "disable", "set up", "setup", "set me up",
+    "add", "make", "create", "remove", "delete", "rename", "show me", "help me", "explain", "tell me about",
+];
+/// What makes "bot" one of the space's bots: "delete a bot", "my bots" (not "bot traffic", and not
+/// "a Discord bot", where another word stands between).
+const BOT_DETERMINERS: &[&str] = &[
+    "a", "an", "the", "my", "this", "that", "your", "our", "each", "every", "new", "one", "another", "all",
+];
+/// Words a verb skips to reach its object: "open a PR", "add the new column".
+const OBJECT_FILLER: &[&str] = &["a", "an", "the", "new", "my", "our", "this", "that", "me", "up", "some", "old"];
+/// Work done on or about kwant rather than a question to it: "Fix the kwant build", "Write a
+/// tweet announcing kwant 0.10.3". Checked on the first word after [`POLITE`].
+const WORK_VERBS: &[&str] = &[
+    "write", "fix", "review", "draft", "announce", "tweet", "post", "build", "ship", "deploy", "merge", "debug",
+    "refactor", "publish", "translate", "summarise", "summarize", "promote", "market", "code", "implement", "bump",
+    "port", "benchmark", "compile", "release", "rebase", "commit", "pitch", "audit", "investigate",
+];
+/// What may come before a [`WORK_VERBS`] word: "please fix…", "can you review…".
+const POLITE: &[&str] = &["please", "pls", "hey", "ok", "okay", "so", "can", "could", "would", "will", "you", "let's", "lets"];
+/// After "kwant", these make it the project being worked on: "the kwant build", "kwant's repo".
+const WORK_NOUNS: &[&str] = &[
+    "build", "builds", "ci", "repo", "codebase", "code", "pr", "branch", "crate", "binary", "tests", "test", "site",
+    "website", "blog", "logo", "tweet", "launch", "readme", "changelog",
+];
 
-/// Whether `prompt` is about kwant itself: it names kwant, or it asks about or asks for one of
-/// kwant's parts (see [`PARTS`], [`THINGS`]). Deterministic, so routing it is testable and the
-/// same with or without Laya.
+/// Whether `prompt` is about kwant itself: it asks about kwant by name, or it asks about or asks
+/// for one of kwant's parts (see [`PARTS`], [`THINGS`]). Deterministic, so routing it is testable
+/// and the same with or without Laya.
+///
+/// Built so ordinary work in a software or marketing space stays with its specialists: the word
+/// "kwant" needs a question too ("Fix the kwant build in CI" isn't one), a [`THINGS`] word doesn't
+/// count when it names part of something being built ("Add a settings page to the dashboard"),
+/// and "bot" counts only in a real question about the space's bots ("how can I delete a bot").
 pub fn is_kwant_question(prompt: &str) -> bool {
     let text = normalise(prompt);
     let words: Vec<&str> = text.split(' ').filter(|w| !w.is_empty()).collect();
-    if words.iter().any(|w| matches!(*w, "kwant" | "kwnt")) {
-        return true;
-    }
-    let has = |phrase: &str| {
+    let at = |phrase: &str| -> Vec<(usize, usize)> {
         let p: Vec<&str> = phrase.split(' ').collect();
-        words.windows(p.len()).any(|w| w == p.as_slice())
+        words.windows(p.len()).enumerate().filter(|(_, w)| *w == p.as_slice()).map(|(i, _)| (i, i + p.len())).collect()
     };
-    if !CUES.iter().any(|c| has(c)) {
+    let has = |phrase: &str| !at(phrase).is_empty();
+    let is = |i: usize, set: &[&str]| words.get(i).is_some_and(|w| set.contains(w));
+    let asks = QUESTION_CUES.iter().any(|c| has(c));
+
+    // "kwant" by name: a question ("Can kwant export a chat?") or kwant as the subject ("kwant
+    // keeps asking me to sign in"), but not work on it
+    let kwant_at: Vec<usize> = (0..words.len()).filter(|&i| matches!(words[i], "kwant" | "kwnt" | "kwant's")).collect();
+    if !kwant_at.is_empty() {
+        let first = words.iter().position(|w| !POLITE.contains(w));
+        let work = first.is_some_and(|i| is(i, WORK_VERBS)) || kwant_at.iter().any(|&i| is(i + 1, WORK_NOUNS));
+        let subject = kwant_at[0] == 0 || (kwant_at[0] == 1 && is(0, &["my", "the"]));
+        if !work && (asks || prompt.contains('?') || subject) {
+            return true;
+        }
+    }
+    if !asks && !REQUEST_CUES.iter().any(|c| has(c)) {
         return false;
     }
-    let part = PARTS.iter().any(|p| match *p {
-        "bot" | "bots" => words.iter().enumerate().any(|(i, w)| {
-            (*w == "bot" || *w == "bots") && !(i > 0 && OTHER_BOTS.contains(&words[i - 1]))
-        }),
-        p => has(p),
+    if PARTS.iter().any(|p| has(p)) {
+        return true;
+    }
+    // "how can I delete a bot", "where are my bots": not "Remove bot traffic from the analytics"
+    let bot = words.iter().enumerate().any(|(i, w)| {
+        (*w == "bot" || *w == "bots") && i > 0 && BOT_DETERMINERS.contains(&words[i - 1]) && !is(i + 1, OTHER_NOUNS)
     });
-    part || (THINGS.iter().any(|t| has(t)) && APP_VERBS.iter().any(|v| has(v)))
+    if asks && bot {
+        return true;
+    }
+    // A THINGS word that isn't part of a compound with something being built ("team page",
+    // "dashboard settings", "routine tests"), done to by a verb whose object isn't such a thing
+    // ("open a PR for the settings refactor")
+    let thing = THINGS.iter().flat_map(|t| at(t)).any(|(s, e)| !(s > 0 && is(s - 1, OTHER_NOUNS)) && !is(e, OTHER_NOUNS));
+    let verb = APP_VERBS.iter().flat_map(|v| at(v)).any(|(_, e)| {
+        let mut j = e;
+        while is(j, OBJECT_FILLER) {
+            j += 1;
+        }
+        !(is(j, OTHER_NOUNS) && !THINGS.contains(&words[j]))
+    });
+    thing && verb
 }
 
 /// Lowercase, curly apostrophes straightened, punctuation other than `#`, `@` and `'` dropped.
@@ -362,8 +421,35 @@ mod tests {
             "Is it ok to freeze a cake?",
             "Our team needs more sleep",
             "pip install requests fails",
+            // Work in a software space (Rigel's QA, kg4 F1): stays with the specialists
+            "Add a settings page to the dashboard",
+            "Add an API key field to the signup form",
+            "Create a team page for the website",
+            "Make the account settings screen scroll",
+            "Add a channel filter to the analytics table",
+            "Rename the key column in the invoices table",
+            "Delete the old routine tests",
+            "Enable dark mode in the dashboard settings",
+            "Can you open a PR for the settings refactor?",
+            "Can you find the memory leak in the team service?",
+            "Make a team logo for the football club",
+            "Remove bot traffic from the analytics",
+            "Delete the bots from the logs, they are noise",
+            "Add the new bot detection rule to the firewall",
+            // "kwant" in work on it or about it, with no question to it
+            "Write a tweet announcing kwant 0.10.3",
+            "Fix the kwant build in CI",
+            "Review the PR for kwant",
+            "Write a TikTok hook about kwant",
+            "Can you fix the kwant build?",
+            "How do I fix the kwant build?",
+            "Please draft the kwant launch post",
         ] {
             assert!(!is_kwant_question(q), "not about kwant: {q}");
+        }
+        // Still asked by name: a question, or kwant as the subject
+        for q in ["Does kwant work offline?", "How do I update kwant?", "my kwant won't start"] {
+            assert!(is_kwant_question(q), "about kwant: {q}");
         }
     }
 
@@ -372,10 +458,15 @@ mod tests {
         let text = welcome_text("Pip");
         assert!(text.starts_with("Hi, I'm Pip."), "{text}");
         assert!(text.contains(&format!("({})", version())), "{text}");
-        assert!(text.contains("Delete bot"), "{text}");
+        assert!(text.contains("Remove me in Edit › Delete bot."), "{text}");
         assert!(!text.contains('!'), "no exclamation marks: {text}");
         assert_eq!(welcome_meta()["kind"], "guide_welcome");
         assert_eq!(welcome_meta()["try"].as_array().map(Vec::len), Some(3));
         assert_eq!(REASON.replace("Pip", "Pip Guide"), "This is about kwant itself, so Pip Guide answers it");
+        // No name in the persona: the driver already says "You are {name}", and a clash makes it Pip Guide
+        assert!(INSTRUCTIONS.starts_with("You are this space's guide to kwant."), "{INSTRUCTIONS}");
+        assert!(!INSTRUCTIONS.contains("Pip"), "{INSTRUCTIONS}");
+        assert!(INSTRUCTIONS.contains("(Settings › This space › Bots)"), "{INSTRUCTIONS}");
+        assert!(INSTRUCTIONS.contains("\"I couldn't find \"<their words>\" in the kwant manual"), "{INSTRUCTIONS}");
     }
 }

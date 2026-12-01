@@ -100,10 +100,18 @@ Pip is kwant's own guide bot: it answers questions about kwant from the built-in
   and the existing bot is left as it is. Both taken: no guide.
 - **Removed is for good**, by the Concierge's rule: the setting is set but its bot is gone. Pip is
   then never made again (restart, another account, upgrade) and no bot is offered plans.
-- **Routing in #general**: a message about kwant itself (it says "kwant", or asks about or for one
-  of kwant's parts: pocket apps, the Inbox, bots, settings, making a routine or team, adding a key)
-  goes to Pip with basis `guide` and the reason "This is about kwant itself, so Pip answers it".
-  The test is a fixed word list, so it works the same without Laya. Pip is never a scoring
-  candidate (like the Concierge), so every other message routes exactly as before. `@Pip` reaches
-  it anywhere. Other channels route as before.
+- **Routing in #general**: a message about kwant itself (it asks about kwant by name, or asks about
+  or for one of kwant's parts: pocket apps, the Inbox, settings, making a routine or team, adding a
+  key) goes to Pip with basis `guide` and the reason "This is about kwant itself, so Pip answers it".
+  The test is a fixed word list, so it works the same without Laya. It is kept narrow so ordinary
+  work stays with the specialists: the word "kwant" needs a question or kwant as the subject ("Fix
+  the kwant build in CI" and "Write a tweet announcing kwant 0.10.3" route as before); a thing
+  that names part of something being built doesn't count ("Add a settings page to the dashboard",
+  "Rename the key column"); and "bot" counts only in a question about the space's bots ("how can I
+  delete a bot", not "Remove bot traffic from the analytics"). Pip is never a scoring candidate
+  (like the Concierge), so every other message routes exactly as before. `@Pip` (`@PipGuide` when
+  it is called Pip Guide) reaches it anywhere. Other channels route as before.
+- **Follow-ups**: Pip keeps a #general conversation only when the person replies to its message,
+  @mentions it, or answers a question Pip asked. A follow-up like "and how do I turn it off?" is
+  not a kwant question on its own, so it routes as any other message (usually the Concierge).
 - `GET /api/guide?space=` returns `{id, name, removed}` (`id` and `name` null while there is none).
