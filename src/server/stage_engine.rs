@@ -309,6 +309,16 @@ fn end(c: &mut Change, ok_now: bool) {
     c.gate = None;
 }
 
+/// [`end`], and the change's open card is dismissed with it (df3b): a card left open could only
+/// be answered into nothing. The card shows it dismissed and a late answer is refused.
+async fn end_change(state: &AppState, c: &mut Change, ok_now: bool) {
+    let card = c.gate.as_ref().and_then(|g| g.question_id.clone());
+    end(c, ok_now);
+    if let Some(qid) = card {
+        super::questions::cancel_without_waiter(state, &qid).await;
+    }
+}
+
 // ── The person's gates (df3b) ───────────────────────────────────────────────────────────────
 
 /// Where the build starts: the step called "build", else the first a developer wears, else the last.
@@ -435,7 +445,7 @@ async fn bot_name(state: &AppState, id: &str) -> String {
 pub struct CardText {
     /// "✋ {Lead} needs you"
     pub heading: String,
-    /// "Approve · {Step} · {HH:MM}"
+    /// "Approve · {Step} · {HH:MM}", the time in UTC ([`card_time`])
     pub kind_line: String,
     /// "Approve the {Step} for “{title}”"
     pub line: String,
@@ -462,6 +472,12 @@ pub fn card_text(mode: &str, step_id: &str, step: &str, next: &str, title: &str,
     }
 }
 
+/// The card's HH:MM, in UTC like `asked_at` in the API: the server's own zone is nobody's, and
+/// the app's card shows `asked_at` in the person's zone.
+fn card_time(at: chrono::DateTime<chrono::Utc>) -> String {
+    at.format("%H:%M").to_string()
+}
+
 /// The first bot of the team wearing step `step_id`, the lead when it wears it too or nobody does.
 fn wearer(method: &Method, hats: &[Hat], lead: &str, step_id: &str) -> String {
     let Some(s) = stage(method, step_id) else {
@@ -485,7 +501,7 @@ async fn gate_card(state: &AppState, c: &Change, method: &Method, hats: &[Hat]) 
         Some(b) => bot_name(state, &wearer(method, hats, &c.lead_bot_id, &b.id)).await,
         None => lead.clone(),
     };
-    let at = g.asked_at.with_timezone(&chrono::Local).format("%H:%M").to_string();
+    let at = card_time(g.asked_at);
     Some(card_text(&c.stop_mode, step_id, &label(idx).unwrap_or_default(), &next, &c.title, &lead, &doer, &builder, &at))
 }
 
@@ -691,7 +707,7 @@ pub(super) async fn before_turn(scope: &TurnScope, kwant: &Kwant, person: Option
     let person = person.filter(|_| scope.channel_id.is_some() && scope.delegation_depth == 0);
     if let Some(msg) = person {
         if let Some(mut old) = open.take_if(|c| stale(c) && asks_change) {
-            end(&mut old, false);
+            end_change(state, &mut old, false).await;
             save(state, &mut old).await;
         }
         if open.is_none() && asks_change {
@@ -844,7 +860,7 @@ pub(super) async fn after_turn(scope: &TurnScope, kwant: &Kwant, reply: &str) {
         if shown.tests_passed.is_some() {
             c.tests_passed = shown.tests_passed;
         }
-        end(&mut c, ok_now);
+        end_change(state, &mut c, ok_now).await;
         moved = true;
     }
     moved |= ask_gate(state, &mut c, method, &hats).await;
@@ -1116,7 +1132,8 @@ pub struct GatePayload {
 /// the person answers the step that waits. The person's only (403 for a bot). Under the same lock
 /// as the turns: `approve` makes the step done and the next one now; `ask_changes` makes the step
 /// now again with the note for its bot. Then the card closes with the answer and the lead's turn
-/// carries on from it (the card's own answer path, [`super::questions::answer_with`]). Returns the
+/// carries on from it (the card's own answer path, [`super::questions::answer_with`]; for a card
+/// the person dismissed, [`super::questions::resume_dismissed`]). Returns the
 /// updated change; 404 for an unknown team or change, 400 for a bad action or note, 409 when no
 /// step waits (already answered, or the change ended).
 pub async fn gate(State(state): State<AppState>, headers: HeaderMap, Path((id, change_id)): Path<(String, String)>, Json(p): Json<GatePayload>) -> Response {
@@ -1158,9 +1175,13 @@ pub async fn gate(State(state): State<AppState>, headers: HeaderMap, Path((id, c
         save(&state, &mut c).await;
         qid
     };
-    // Outside the lock: the lead's turn this starts takes it
+    // Outside the lock: the lead's turn this starts takes it. A card the person dismissed can't
+    // be answered, but the lead carries on from the answer all the same: a change never stalls
+    // because its card was closed
     if let Some(qid) = question_id {
-        super::questions::answer_with(&state, &qid, &answer).await;
+        if super::questions::answer_with(&state, &qid, &answer).await.is_none() {
+            super::questions::resume_dismissed(&state, &qid, &answer).await;
+        }
     }
     match state.db.framework_change(&change_id).await {
         Ok(Some(c)) => Json(view(&state, c, &team).await).into_response(),
@@ -1529,6 +1550,16 @@ mod tests {
                 assert!(!low.contains("kwant") && !low.contains("agent"), "{text}");
             }
         }
+    }
+
+    /// Ada's decision 4: the card's HH:MM is UTC, as `asked_at` is in the API, whatever zone the
+    /// server runs in; the app formats `asked_at` in the person's zone.
+    #[test]
+    fn the_card_time_is_utc() {
+        let at = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&chrono::Utc);
+        assert_eq!(card_time(at("2026-12-01T09:12:41Z")), "09:12");
+        assert_eq!(card_time(at("2026-12-01T23:59:00-05:00")), "04:59");
+        assert_eq!(card_time(at("2026-12-01T00:30:00+02:00")), "22:30");
     }
 
     #[test]

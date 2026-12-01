@@ -331,7 +331,10 @@ async fn before_build_stops_at_the_plan_and_approve_moves_on() {
     assert_eq!(g["next_step_label"], "Build");
     assert_eq!(g["actions"], json!(["approve", "ask_changes"]));
     assert_eq!(g["heading"], "✋ TLa needs you");
-    assert!(g["kind_line"].as_str().unwrap().starts_with("Approve · Plan · "), "{g}");
+    // The card's time is asked_at's own HH:MM, in UTC (RFC 3339 "…T09:12:41.…Z")
+    let asked_at = g["asked_at"].as_str().expect("asked_at");
+    assert!(asked_at.ends_with('Z'), "{asked_at}");
+    assert_eq!(g["kind_line"], format!("Approve · Plan · {}", &asked_at[11..16]), "{g}");
     assert_eq!(g["line"], "Approve the plan for “fix the login button”");
     assert_eq!(g["hint"], "Approve and Bea starts building. Ask for changes and TLa rewrites it.");
     for field in ["heading", "kind_line", "line", "hint"] {
@@ -542,4 +545,123 @@ async fn an_old_change_without_a_stop_choice_stops_before_the_build() {
     assert_eq!(statuses(&c), [pair("plan", "waiting"), pair("build", "upcoming")]);
     assert_eq!(c["gate"]["hint"], "Approve and Beh starts building. Ask for changes and TLh rewrites it.");
     assert_eq!(refusals(&env, &channel).await, ["Not sent to Beh: the Plan waits for approval first"]);
+}
+
+/// Dismisses the card `gate_id` as the person does in the chat.
+async fn dismiss(env: &Env, gate_id: &str) {
+    let (s, v) = call(&env.app, "POST", &format!("/api/questions/{gate_id}/cancel"), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+}
+
+/// Ada's decision 1: the person dismissed the chat card, then approves in the app. Dismissing isn't
+/// an answer (the Plan still waits); the approve moves it on and the lead carries on from it all
+/// the same, so the change doesn't stall. The card stays dismissed.
+#[tokio::test]
+async fn approve_after_the_card_was_dismissed_still_resumes_the_lead() {
+    let env = setup().await;
+    let (team_id, channel, _) = coding_team(&env, "sg-dis", "TLi", "Bei", "").await;
+    let c = plan_and_hold(&env, &team_id, &channel, "TLi", "Bei", "fix the signup form").await;
+    let change_id = c["change_id"].as_str().unwrap().to_string();
+    let gate_id = c["gate"]["gate_id"].as_str().unwrap().to_string();
+
+    dismiss(&env, &gate_id).await;
+    settle(&env, &channel).await;
+    let c = the_change(&env, &team_id).await;
+    assert_eq!(statuses(&c), [pair("plan", "waiting"), pair("build", "upcoming")], "dismissing the card isn't an answer");
+    assert_eq!(c["gate"]["gate_id"], gate_id.as_str(), "{c}");
+    assert!(prompts_of("Bei").is_empty());
+
+    behave("TLi.answer", "Approved, so: @Bei please build it.");
+    behave("Bei", "Built it.\ntest result: ok. 2 passed; 0 failed\nDone: the form works.");
+    behave("TLi.resume", "Done: Bei built it and the tests pass.");
+    let (s, v) = gate(&env, &team_id, &change_id, json!({"action": "approve"})).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(statuses(&v), [pair("plan", "done"), pair("build", "now")]);
+    assert!(v["gate"].is_null(), "{v}");
+    assert_eq!(env.state.db.get_question(&gate_id).await.unwrap().unwrap().status, "cancelled", "the card stays dismissed");
+
+    wait_for("Bei's Build block", || async { !step_prompts("Bei").is_empty() }).await;
+    wait_for("the lead's resume", || async { lead_resumed("TLi") }).await;
+    settle(&env, &channel).await;
+    let answered = prompts_of("TLi").iter().filter(|p| p.contains("[The user answered the question you asked earlier]") && p.contains("Answer: Approve")).count();
+    assert_eq!(answered, 1, "the lead carried on from the approve once");
+    let c = the_change(&env, &team_id).await;
+    assert_eq!(statuses(&c), [pair("plan", "done"), pair("build", "done")]);
+    assert!(!c["closed_at"].is_null(), "{c}");
+}
+
+/// Ada's decision 1, ask for changes: after a dismissed card the note still reaches the lead,
+/// which rewrites its Plan, and the builder still waits.
+#[tokio::test]
+async fn ask_changes_after_the_card_was_dismissed_still_reaches_the_lead() {
+    let env = setup().await;
+    let (team_id, channel, _) = coding_team(&env, "sg-dis2", "TLk", "Bek", "").await;
+    let c = plan_and_hold(&env, &team_id, &channel, "TLk", "Bek", "trim the old logs").await;
+    let change_id = c["change_id"].as_str().unwrap().to_string();
+    let gate_id = c["gate"]["gate_id"].as_str().unwrap().to_string();
+    dismiss(&env, &gate_id).await;
+    settle(&env, &channel).await;
+
+    behave("TLk.answer", "Rewriting the plan.");
+    let before = prompts_of("TLk").len();
+    let (s, v) = gate(&env, &team_id, &change_id, json!({"action": "ask_changes", "note": "Keep a week of logs"})).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(statuses(&v), [pair("plan", "now"), pair("build", "upcoming")]);
+    assert_eq!(v["gate_note"], "Keep a week of logs");
+
+    wait_for("the lead's next turn", || async { prompts_of("TLk").len() > before }).await;
+    settle(&env, &channel).await;
+    let last = prompts_of("TLk").pop().unwrap();
+    assert!(last.contains("Answer: Keep a week of logs"), "the lead carried on from the note: {last}");
+    assert!(last.contains("The person asked for changes to this step: “Keep a week of logs”"), "{last}");
+    assert!(prompts_of("Bek").is_empty(), "the builder still waits");
+    assert_eq!(env.state.db.get_question(&gate_id).await.unwrap().unwrap().status, "cancelled");
+}
+
+/// Ada's decision 2: a change left waiting for a day is ended by the person's next request, and
+/// its card goes with it: dismissed, nothing waits on it, and it can't be answered into nothing.
+/// The new request starts its own change on the Plan.
+#[tokio::test]
+async fn a_new_request_ending_a_stale_change_dismisses_its_card() {
+    let env = setup().await;
+    let (team_id, channel, _) = coding_team(&env, "sg-stale", "TLl", "Bel", "").await;
+    let c = plan_and_hold(&env, &team_id, &channel, "TLl", "Bel", "fix the invoice total").await;
+    let change_id = c["change_id"].as_str().unwrap().to_string();
+    let gate_id = c["gate"]["gate_id"].as_str().unwrap().to_string();
+    let open_on_card = |w: &Vec<kwnt::db::waiting::WaitingItem>| w.iter().any(|w| w.question_id.as_deref() == Some(gate_id.as_str()));
+    assert!(open_on_card(&env.state.db.list_waiting(None).await.unwrap()), "the card waits on the person");
+
+    let mut old = env.state.db.framework_change(&change_id).await.unwrap().unwrap();
+    old.updated_at = chrono::Utc::now() - chrono::Duration::hours(25);
+    env.state.db.update_framework_change(&old).await.unwrap();
+    behave("TLl", "Looking at the chart first.");
+    let before = prompts_of("TLl").len();
+    say_in(&env, &channel, "@TLl fix the dashboard chart").await;
+    wait_for("TLl's next turn", || async { prompts_of("TLl").len() > before }).await;
+    settle(&env, &channel).await;
+
+    let list = changes(&env, &team_id).await;
+    assert_eq!(list.len(), 2, "{list:?}");
+    let old = list.iter().find(|c| c["change_id"] == change_id.as_str()).unwrap();
+    assert!(!old["closed_at"].is_null(), "{old}");
+    assert!(old["gate"].is_null(), "{old}");
+    assert_eq!(statuses(old), [pair("plan", "waiting"), pair("build", "skipped")]);
+    let q = env.state.db.get_question(&gate_id).await.unwrap().unwrap();
+    assert_eq!(q.status, "cancelled", "the card closed with its change");
+    assert!(q.answer.is_none());
+    let waiting = env.state.db.list_waiting(None).await.unwrap();
+    assert!(!open_on_card(&waiting), "nothing waits on the card: {waiting:?}");
+
+    // The card can't be answered, and the old change can't be approved
+    let (s, v) = call(&env.app, "POST", &format!("/api/questions/{gate_id}/answer"), Some(json!({"choice": 0}))).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    let (s, v) = gate(&env, &team_id, &change_id, json!({"action": "approve"})).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["error"], "this change has ended");
+    assert!(prompts_of("Bel").is_empty());
+
+    let new = list.iter().find(|c| c["change_id"] != change_id.as_str()).unwrap();
+    assert_eq!(new["title"], "fix the dashboard chart");
+    assert!(new["closed_at"].is_null() && new["gate"].is_null(), "{new}");
+    assert_eq!(statuses(new), [pair("plan", "now"), pair("build", "upcoming")]);
 }
