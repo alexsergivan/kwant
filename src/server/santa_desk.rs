@@ -432,7 +432,7 @@ mod tests {
             server: server.into(),
             tool: tool.into(),
             arguments: json!({}),
-            builtin: builtin.then(|| crate::mcp::BuiltinCall { cwd: None, outside_folder: false }),
+            builtin: builtin.then_some(crate::mcp::BuiltinCall { cwd: None, outside_folder: false }),
             smart: None,
             payment: None,
         }
