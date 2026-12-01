@@ -628,6 +628,10 @@ pub async fn browser_act_payment(state: &AppState, target: &str, args: &Value) -
 /// The tools a turn's kwant server lists: `skill_draft` only while the bot has a Skill Foundry
 /// draft run open.
 async fn offered_tools(state: &AppState, scope: &SelfScope) -> Value {
+    // santa-public: a Santa desk's guest turn gets santa_create and nothing else
+    if let Some(tools) = super::santa_desk::offered(&super::santa_desk::turn(state, scope)) {
+        return Value::Array(tools);
+    }
     // A Dev mode brief turn gets its four reading tools and nothing else (J6, J7)
     if super::dev::tickets::tools::brief_thread(state, scope).is_some() {
         return Value::Array(super::dev::tickets::tools::tools());
@@ -706,6 +710,9 @@ async fn offered_tools(state: &AppState, scope: &SelfScope) -> Value {
 
 /// The names of the kwant tools `scope`'s turns are offered (without `skill_draft`).
 pub(crate) async fn self_tool_names(state: &AppState, scope: &SelfScope) -> Vec<String> {
+    if let Some(tools) = super::santa_desk::offered(&super::santa_desk::turn(state, scope)) {
+        return tools.iter().filter_map(|t| t["name"].as_str().map(str::to_string)).collect();
+    }
     if super::dev::tickets::tools::brief_thread(state, scope).is_some() {
         return super::dev::tickets::tools::TOOLS.iter().map(|t| t.to_string()).collect();
     }
@@ -1452,6 +1459,22 @@ pub async fn self_endpoint(
             // B1: a fresh-eyes review reads nothing besides its prompt
             if super::fresh_eyes::refuses(scope.turn_id.as_deref(), name) {
                 return tool_text(id, super::fresh_eyes::REFUSED_TEXT, true);
+            }
+            // santa-public: a Santa desk's guest turn runs santa_create for that guest and nothing
+            // else, whatever the guest talked the bot into (its approver allows that one call with
+            // no card, so it carries no every-call pass)
+            match super::santa_desk::turn(&state, &scope) {
+                super::santa_desk::Turn::Other => {}
+                t => {
+                    if let Some(text) = super::santa_desk::refused(&t, name) {
+                        tracing::info!(kwant = %scope.kwant_id, tool = %name, "santa desk: refused a maker turn's call");
+                        return tool_text(id, text, true);
+                    }
+                    if let super::santa_desk::Turn::Maker(m) = t {
+                        let (text, is_error) = super::santa_desk::call(&state, &scope, &m, args).await;
+                        return tool_text(id, text, is_error);
+                    }
+                }
             }
             // A customer's turn: only a call the approver allowed runs, whatever the CLI's own rules say
             if let Some(turn) = scope.turn_id.as_deref() {

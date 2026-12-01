@@ -29,6 +29,12 @@ pub const PHOTOS_PER_SEC: f64 = 1.0 / 3.0;
 /// bounds that). Only a take that gave a ticket counts.
 pub const TAKES_PER_KEY_HOUR: f64 = 3.0;
 pub const TAKES_PER_IP_HOUR: f64 = 30.0;
+/// santa-public round 3: new guests one address may add to a desk whose guests are strangers
+/// (a make desk) in an hour. Only organizers join that desk (their friends join each Santa), so
+/// an office's Wi-Fi stays well under it, and one script can't fill the desk's seats.
+pub const STRANGER_JOINS_PER_IP_HOUR: f64 = 3.0;
+/// The 429 sentence when it's reached.
+pub const STRANGER_JOINS_FULL: &str = "Lots of people have joined from this network in the last hour. Please try again later.";
 /// Past this many tracked keys, full buckets are dropped.
 const PRUNE_AT: usize = 10_000;
 
@@ -40,6 +46,7 @@ pub struct Limits {
     photos: Buckets<(String, String)>,
     takes: Buckets<(String, String)>,
     take_ips: Buckets<(String, IpAddr)>,
+    stranger_joins: Buckets<(String, IpAddr)>,
 }
 
 impl Limits {
@@ -87,6 +94,23 @@ impl Limits {
         let now = Instant::now();
         self.takes.take((code.to_string(), player.to_string()), TAKES_PER_KEY_HOUR, TAKES_PER_KEY_HOUR / 3600.0, now);
         self.take_ips.take((code.to_string(), ip), TAKES_PER_IP_HOUR, TAKES_PER_IP_HOUR / 3600.0, now);
+    }
+
+    /// One new guest of strangers' desk `code` from `ip`; `false` past 3 an hour. Spent before
+    /// the join (so parallel joins can't all pass), and given back with
+    /// [`Self::stranger_join_failed`] when no guest was added.
+    pub fn stranger_join(&self, code: &str, ip: IpAddr) -> bool {
+        self.stranger_join_at(code, ip, Instant::now())
+    }
+
+    /// [`Self::stranger_join`] at a given instant (tests drive the clock).
+    pub fn stranger_join_at(&self, code: &str, ip: IpAddr, now: Instant) -> bool {
+        self.stranger_joins.take((code.to_string(), ip), STRANGER_JOINS_PER_IP_HOUR, STRANGER_JOINS_PER_IP_HOUR / 3600.0, now)
+    }
+
+    /// A join [`Self::stranger_join`] let through added nobody: its place comes back.
+    pub fn stranger_join_failed(&self, code: &str, ip: IpAddr) {
+        self.stranger_joins.give_back((code.to_string(), ip), STRANGER_JOINS_PER_IP_HOUR);
     }
 
     /// One join, rejoin or reset-code try from `ip`.
@@ -142,6 +166,14 @@ impl<K: Eq + Hash> Buckets<K> {
         map.get(&key).is_none_or(|b| (b.tokens + now.duration_since(b.at).as_secs_f64() * per_sec).min(capacity) >= 1.0)
     }
 
+    /// One token back to `key` (never past `capacity`).
+    fn give_back(&self, key: K, capacity: f64) {
+        let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(b) = map.get_mut(&key) {
+            b.tokens = (b.tokens + 1.0).min(capacity);
+        }
+    }
+
     fn take(&self, key: K, capacity: f64, per_sec: f64, now: Instant) -> bool {
         let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
         if map.len() > PRUNE_AT {
@@ -163,6 +195,30 @@ impl<K: Eq + Hash> Buckets<K> {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn a_strangers_desk_takes_3_new_guests_an_hour_from_one_address() {
+        let l = Limits::default();
+        let t = Instant::now();
+        let a: IpAddr = "203.0.113.7".parse().unwrap();
+        let b: IpAddr = "203.0.113.8".parse().unwrap();
+        for _ in 0..3 {
+            assert!(l.stranger_join_at("D", a, t));
+        }
+        assert!(!l.stranger_join_at("D", a, t), "the 4th in the hour is refused");
+        assert!(l.stranger_join_at("D", b, t), "another address has its own 3");
+        assert!(l.stranger_join_at("E", a, t), "another desk too");
+        assert!(!l.stranger_join_at("D", a, t + Duration::from_secs(1100)), "not yet 20 minutes on");
+        assert!(l.stranger_join_at("D", a, t + Duration::from_secs(1201)), "one more 20 minutes on");
+        // A join that added nobody gives its place back
+        let c: IpAddr = "203.0.113.9".parse().unwrap();
+        for _ in 0..3 {
+            assert!(l.stranger_join_at("D", c, t));
+        }
+        l.stranger_join_failed("D", c);
+        assert!(l.stranger_join_at("D", c, t));
+        assert!(!l.stranger_join_at("D", c, t));
+    }
 
     #[test]
     fn buckets_refill() {
