@@ -10,7 +10,7 @@ use crate::db::continuity::{
     self as store, Memory, MemoryError, SearchFilter, SearchHit, MAX_INSTRUCTIONS_CHARS,
     MAX_SEARCH_LIMIT,
 };
-use crate::db::models::{Channel, Kwant, McpServer, Team};
+use crate::db::models::{Channel, Kwant, McpServer};
 use crate::drivers::events::RuntimeEvent;
 use crate::mcp::{ToolApprovalRequest, ToolApprover};
 use async_trait::async_trait;
@@ -1712,7 +1712,10 @@ pub async fn patch_team(
         }
     }
     match state.db.get_team(&id).await {
-        Ok(Some(team)) => Json::<Team>(team).into_response(),
+        Ok(Some(team)) => match super::frameworks::view(&state, team).await {
+            Ok(v) => Json(v).into_response(),
+            Err(r) => r,
+        },
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(_) => internal(),
     }

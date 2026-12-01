@@ -14,7 +14,9 @@
 //! spec only: no view, lobby or summary reads it, and the kit state never copies it.
 
 pub mod actions;
+pub mod blocks;
 pub mod collections;
+pub mod dry_run;
 pub mod lint;
 pub mod secrets;
 pub mod spec;
