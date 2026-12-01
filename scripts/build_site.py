@@ -1574,6 +1574,7 @@ def main(argv=None):
     written, lastmod, metas = [], {}, {}
     posts = blog_posts(drafts="--drafts" in argv)
     BLOG_LIVE = bool(posts)
+    __import__("site_packs").build(sys.modules[__name__], written, lastmod, metas)  # /packs and /packs/<id> (site_packs.py)
     # Every blog file is rebuilt from site-src/blog, so a post that was deleted or turned back into a draft goes away too.
     shutil.rmtree(OUT / "blog", ignore_errors=True)
     for src in sorted(SRC.glob("*.html")):
