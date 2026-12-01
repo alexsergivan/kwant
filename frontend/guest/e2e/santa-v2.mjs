@@ -55,7 +55,7 @@ async function shot(p, file, wait) {
   const layout = await p.page.evaluate(() => {
     const small = [];
     for (const el of document.querySelectorAll('button, input:not(.vh), select, a')) {
-      const r = el.getBoundingClientRect();
+      const r = (el.tagName === 'INPUT' && el.closest('label')) ? el.closest('label').getBoundingClientRect() : el.getBoundingClientRect(); // a box inside its label: the label is the target
       if (!r.width || !r.height || getComputedStyle(el).visibility === 'hidden') continue;
       if (el.closest('p, li, footer') && el.tagName === 'A' && !el.classList.contains('gbtn')) continue; // inline text links
       if (r.height < 44 || r.width < 44) small.push(`${el.tagName.toLowerCase()}.${el.className} "${(el.textContent || '').trim().slice(0, 24)}" ${Math.round(r.width)}x${Math.round(r.height)}`);
@@ -79,6 +79,13 @@ for (const [w, h, sfx] of [[390, 844, '390'], [1440, 900, '1440']]) {
     let p = await open('desk-santa', { width: w, height: h, dark, seated: true });
     const t = await shot(p, `desk-ready-card-${tag}`, '[data-santa-card] .sc-qr svg');
     if (!/Save your organizer link/.test(t)) problems.push(`desk-ready-card-${tag}: no organizer link`);
+    if (!/#host=•{12}/.test(t)) problems.push(`desk-ready-card-${tag}: organizer link not masked`);
+    if ((await p.page.content()).includes('fake-host-key')) problems.push(`desk-ready-card-${tag}: the host key is in the page`);
+    await p.ctx.close();
+    // "I've saved it" on this phone: the step folds to one line.
+    p = await open('desk-santa', { width: w, height: h, dark, seated: true, store: { 'kw-santa-saved:santahost-office': '1' } });
+    const f = await shot(p, `desk-ready-card-saved-${tag}`, '[data-santa-card] .sc-fold');
+    if (/Save your organizer link/.test(f)) problems.push(`desk-ready-card-saved-${tag}: not folded`);
     await p.ctx.close();
     p = await open('santa-v2-match', { width: w, height: h, dark, seated: true, store: santaStore('santa-v2-match') });
     const mt = await shot(p, `santa-match-asks-off-${tag}`, '[data-made-with]');
@@ -103,6 +110,22 @@ for (const [w, h, sfx] of [[390, 844, '390'], [1440, 900, '1440']]) {
   await p.ctx.close();
   p = await open('desk-santa-join');
   await shot(p, 'desk-join-strip-390', '[data-made-with]');
+  await p.ctx.close();
+  // D2: Santa's greeting; a starter fills the composer (nothing is sent).
+  p = await open('desk-santa-greet', { seated: true });
+  await shot(p, 'desk-greet-390', '.gstart, [data-made-with]');
+  const chip = p.page.locator('button', { hasText: 'Office party' }).first();
+  await chip.click();
+  await p.page.waitForTimeout(300);
+  if ((await p.page.inputValue('#d-say')) !== 'Office party, 8 people, €25, gifts on Dec 18') problems.push('desk-greet-390: starter did not fill the composer');
+  if ((await p.page.locator('.gm.me, [data-from="guest"]').count()) > 0) problems.push('desk-greet-390: starter was sent');
+  await shot(p, 'desk-greet-filled-390', '#d-say');
+  await p.ctx.close();
+  // kwant.si/santa's Start: ?say= waits in the composer, wiped from the address bar, never sent.
+  p = await open('desk-santa-greet', { seated: true, hash: `?say=${encodeURIComponent('Family Santa, 6 people, €30, gifts on Dec 24. Keep Mia and Sam apart.')}` });
+  await shot(p, 'desk-say-prefill-390', '#d-say');
+  if (!/Family Santa/.test(await p.page.inputValue('#d-say'))) problems.push('desk-say-prefill-390: not prefilled');
+  if (p.page.url().includes('say=')) problems.push('desk-say-prefill-390: ?say= stayed in the address bar');
   await p.ctx.close();
   p = await open('santa-v2-join');
   await shot(p, 'santa-join-strip-390', '[data-made-with]');

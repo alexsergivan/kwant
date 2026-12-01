@@ -100,7 +100,7 @@ async function main(): Promise<void> {
       const { SantaHost } = await import('./santa-remote/remote');
       app = new SantaHost(root, env, code, host || undefined);
     } else if (k === 'santa') {
-      const { SantaApp } = await import('./santa/app');
+      const { SantaApp } = await import('./santa/santa');
       app = new SantaApp(root, { ...env, store: store() }, code);
     } else if (k === 'wall') {
       const { WallApp } = await import('./wall/wall');

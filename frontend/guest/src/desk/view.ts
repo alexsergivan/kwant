@@ -26,9 +26,9 @@ export interface Msg {
 }
 
 /**
- * santa-public v2 (Lin, server-impl.md): `card: {kind: "santa_ready", code, title, join_url, organizer_url, gift_on,
- * budget?, reveal}` on Santa's message. `organizer_url` carries the host key in its fragment and only the guest who made
- * the Santa gets it; the box owner's copy has none. Links must be https.
+ * santa-public v2 (Lin, #1528 f478a1bc): `card: {kind: "santa_ready", code, title, join_url, qr, organizer_url, gift_on?,
+ * budget?, reveal, reveal_at|null, keep_apart, delete_on?}` on Santa's message, in the maker's own view only.
+ * `organizer_url` is the lasting `<page>#host=<key>`. Links are https, or a `/p/` path on this page's own host.
  */
 export interface SantaCard {
   kind: 'santa_ready';
@@ -39,28 +39,46 @@ export interface SantaCard {
   gift_on?: string;
   budget?: string;
   reveal: boolean;
+  reveal_at?: string;
+  keep_apart: [string, string][];
+  delete_on?: string;
 }
 
 const https = (x: unknown): string | undefined => {
   if (typeof x !== 'string') return undefined;
   try {
-    const u = new URL(x);
-    return u.protocol === 'https:' && !u.username && !u.password ? u.href : undefined;
+    const rel = x.startsWith('/p/') && !x.startsWith('/p//');
+    const u = new URL(x, rel ? globalThis.location?.origin : undefined);
+    return (u.protocol === 'https:' || (rel && u.protocol === 'http:')) && !u.username && !u.password ? u.href : undefined;
   } catch {
     return undefined;
   }
 };
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 export function cardFrom(x: unknown): SantaCard | undefined {
   const c = obj(x);
   const code = str(c?.code);
   const join = https(c?.join_url);
   if (!c || c.kind !== 'santa_ready' || !code || !join) return undefined;
-  const out: SantaCard = { kind: 'santa_ready', code, title: (str(c.title) ?? '').trim(), join_url: join, reveal: c.reveal !== false };
+  const out: SantaCard = {
+    kind: 'santa_ready',
+    code,
+    title: (str(c.title) ?? '').trim(),
+    join_url: join,
+    reveal: c.reveal !== false,
+    keep_apart: (Array.isArray(c.keep_apart) ? c.keep_apart : []).filter(
+      (p): p is [string, string] => Array.isArray(p) && p.length === 2 && p.every((n) => typeof n === 'string' && !!n.trim()),
+    ),
+  };
   const org = https(c.organizer_url);
   if (org) out.organizer_url = org;
   const g = str(c.gift_on);
-  if (g && /^\d{4}-\d{2}-\d{2}$/.test(g)) out.gift_on = g;
+  if (g && DAY.test(g)) out.gift_on = g;
+  const d = str(c.delete_on);
+  if (d && DAY.test(d)) out.delete_on = d;
+  const r = str(c.reveal_at);
+  if (out.reveal && r && !isNaN(Date.parse(r))) out.reveal_at = r;
   const b = str(c.budget)?.trim();
   if (b) out.budget = b;
   return out;
@@ -126,6 +144,8 @@ export interface DeskView {
   what?: string;
   slots: Slot[];
   my_booking: Booking | null;
+  /** santa-public: this desk's bot makes Secret Santas (`make: "santa"`): Santa's face, starters fill the composer. */
+  make: boolean;
 }
 
 export type Screen = 'join' | 'rejoin' | 'chat' | 'ended';
@@ -252,6 +272,7 @@ export function deskFrom(json: unknown): { view: DeskView; version?: number } | 
     what: what || undefined,
     slots,
     my_booking: bookingFrom(kv.my_booking),
+    make: str(kv.make) === 'santa',
   };
   // A seat needs pa1's `me` (the cookie's player); the kit's own `me` only adds the delete date.
   if (pme && id) view.me = { id, name, delete_on: del && /^\d{4}-\d{2}-\d{2}/.test(del) ? del.slice(0, 10) : undefined };

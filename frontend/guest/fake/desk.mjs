@@ -62,17 +62,21 @@ const seat = (view = {}) => ({
 
 // santa-public v2: a `make: "santa"` desk on santa.kwant.si. Santa's message carries Lin's ready card; the box has
 // made_with on. Sample group and links (server-impl.md shapes); the key in organizer_url is a fake.
-const MADE_WITH = { text: 'Made with kwant. Make your own Secret Santa in a chat.', url: 'https://kwant.si/santa' };
-const sface = { kit: 'desk', title: 'Secret Santa', place: 'santa.kwant.si', host_name: 'kwant', bot: { name: 'Santa', sprite: 'desk' }, keep_days: 7 };
+const MADE_WITH = { text: 'Set up by a kwant bot from one message', url: 'https://kwant.si' };
+const sface = { kit: 'desk', make: 'santa', title: 'Secret Santa', place: 'santa.kwant.si', host_name: 'kwant', bot: { name: 'Santa', sprite: 'desk' }, keep_days: 7 };
 const card = (organizer = true) => ({
   kind: 'santa_ready',
   code: 'santahost-office',
   title: 'Office Secret Santa',
   join_url: 'https://santa.kwant.si/p/santahost-office',
   ...(organizer ? { organizer_url: 'https://santa.kwant.si/p/santahost-office#host=fake-host-key-0123456789abcdef' } : {}),
+  qr: 'https://santa.kwant.si/p/santahost-office',
+  reveal: true,
+  reveal_at: '2026-12-18T18:00:00Z',
+  keep_apart: [['Mia', 'Sam']],
   gift_on: '2026-12-18',
   budget: '€25',
-  reveal: true,
+  delete_on: '2026-12-25',
 });
 const santaChat = (organizer = true) => [
   G('s1', 'Make a Secret Santa for my office, 8 people, €25, gifts on Dec 18.', 3),
@@ -93,6 +97,8 @@ export const deskScenarios = {
   'desk-santa-noorg': { state: sseat({ messages: santaChat(false) }), face: sface },
   // The desk's first screen with made_with on (the strip under the join form).
   'desk-santa-join': { state: 401, join: sseat(), face: sface, madeWith: MADE_WITH },
+  // D2: Santa's greeting (the page's own hello) with starters; in a make desk a starter fills the composer instead of sending.
+  'desk-santa-greet': { state: sseat({ starters: ['Office party, 8 people, €25, gifts on Dec 18', 'Family, 6 people, keep Mia and Sam apart'], messages: [] }), face: sface, madeWith: MADE_WITH },
 
   // G1 join (and G11 from "I've joined before"); join gives G2, rejoin gives G5.
   'desk-join': { state: 401, join: seat(), rejoin: seat({ messages: [...late, H('m6', 'Hi Ana, 2 pm is fine. Leave the key in the box.', 1)] }) },
@@ -153,7 +159,7 @@ export const deskScenarios = {
 /** pa1's v1 envelope around a desk view. `me` absent: the face only (info, boot). */
 export function deskEnvelope({ code, version, me, view, ended = false, madeWith }) {
   return {
-    ...(madeWith ? { made_with: madeWith } : {}),
+    ...(madeWith && !me ? { made_with: madeWith } : {}), // Lin: only the public info carries it
     api: 'pocket/1',
     version,
     viewer: me ? 'guest' : 'anyone',

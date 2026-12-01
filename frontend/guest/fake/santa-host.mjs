@@ -4,7 +4,7 @@
 import { people } from './santa.mjs';
 
 export const HOST_KEY = 'fake-host-key-0123456789abcdef';
-const MADE_WITH = { text: 'Made with kwant. Make your own Secret Santa in a chat.', url: 'https://kwant.si/santa' };
+const MADE_WITH = { text: 'Set up by a kwant bot from one message', url: 'https://kwant.si' };
 const row = (p, o = {}) => ({ ...p, looked: false, gift_ready: false, ...o });
 const facts = { phase: 'collecting', gift_on: '2026-12-18', budget: '€25', host_name: 'Ana', draw_at: null, reveal: 'scheduled', reveal_at: '2026-12-18T18:00:00Z', expected: 8 };
 const counts = (ppl) => ({ joined: ppl.length, looked: ppl.filter((p) => p.looked).length, gifts_ready: ppl.filter((p) => p.gift_ready).length, questions_asked: 0, questions_answered: 0 });
@@ -47,7 +47,7 @@ export class SantaHostBox {
     const pocket = { code: this.code, kit: 'santa', title: 'Office Secret Santa', state: 'open', opens_at: null, closes_at: null, ended_at: null, expires_at: '2026-12-25T18:00:00Z', players: this.v.people.length, max_players: 60, needs_pin: true, retention: { kind: 'after_date', days: 7 } };
     const { phase, gift_on, budget, host_name, reveal, reveal_at, joined, expected } = this.v;
     return {
-      ...(this.s.madeWith ? { made_with: this.s.madeWith } : {}),
+      ...(this.s.madeWith && !host ? { made_with: this.s.madeWith } : {}), // Lin: only info carries it
       api: 'pocket/1',
       version: this.version,
       viewer: host ? 'host' : 'anyone',

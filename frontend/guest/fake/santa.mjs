@@ -39,7 +39,7 @@ const matchAsks = {
 
 // santa-public v2: a Santa made by the kwant.si desk. Santa asks are off (the box sends none, `open: false`, and
 // ask/answer/seen_asks answer 400 asks_off); made_with is on.
-const MADE_WITH = { text: 'Made with kwant. Make your own Secret Santa in a chat.', url: 'https://kwant.si/santa' };
+const MADE_WITH = { text: 'Set up by a kwant bot from one message', url: 'https://kwant.si' };
 const off = { sent: [], received: [], left_today: 0, max_chars: 200, open: false };
 
 export const santaScenarios = {
@@ -96,7 +96,7 @@ export const santaScenarios = {
 /** pa1's v1 envelope around a santa view. `me` absent: the public facts only (info, boot). */
 export function santaEnvelope(s, { code, version, me, view, ended = false }) {
   return {
-    ...(s?.madeWith ? { made_with: s.madeWith } : {}),
+    ...(s?.madeWith && !me ? { made_with: s.madeWith } : {}), // Lin: only the public info carries it
     api: 'pocket/1',
     version,
     viewer: me ? 'guest' : 'anyone',

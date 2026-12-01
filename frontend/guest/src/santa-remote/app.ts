@@ -62,6 +62,8 @@ export class SantaHost {
 
   /** Signs in with the link's key once (retrying while the box is away), then goes live on the cookie. */
   async start(_boot?: unknown): Promise<void> {
+    // santa-public v2: `made_with` is only on `info` (Lin, server-impl.md §4): read it once, then draw the strip.
+    void this.api.info().then(() => this.paint());
     this.paint();
     let tries = 0;
     for (;;) {

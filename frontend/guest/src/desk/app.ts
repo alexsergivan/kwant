@@ -8,7 +8,7 @@ import { madeStrip } from '../madewith';
 import { clock, day } from '../app';
 import { PinInput, Problem } from '../santa/pin';
 import { book, joinCopy, Line, longCopy, names, Names, noteCopy, offCopy, sayCopy, slowCopy } from './copy';
-import { bell, dIcon, Mood } from './look';
+import { bell, dIcon, face, Mood } from './look';
 import { clientId, Out, Outbox, Store } from './outbox';
 import { closedPick, Pick, picker } from './picker';
 import { chipLabel, notPast, openSlots, timeLabel, whenLabel } from './slots';
@@ -104,10 +104,32 @@ export class DeskApp {
       gone: (status, error) => void this.onGone(status, error),
     });
     this.live.pollMs = POLL_DESK_MS;
+    // santa-public: kwant.si/santa's "Start" links here with `?say=<text>`. It waits in the composer (at most 1,000
+    // characters), is read once and taken out of the address, and is never sent until the guest sends it.
+    const u = globalThis.location && new URL(location.href);
+    const say = u?.searchParams.get('say');
+    if (say != null) {
+      this.draft = [...say.trim()].slice(0, 1000).join('');
+      u!.searchParams.delete('say');
+      history.replaceState(history.state, '', u!.href);
+    }
+  }
+
+  /** A make desk's starter: into the composer, cursor at the end, nothing sent. */
+  private fill(text: string): void {
+    this.draft = text;
+    const i = this.root.querySelector<HTMLTextAreaElement>('#d-say');
+    if (!i) return;
+    i.value = text;
+    i.dispatchEvent(new Event('input'));
+    i.focus();
+    i.setSelectionRange(text.length, text.length);
   }
 
   /** The page's public facts first, then `state` finds out whether this phone has a seat. */
   async start(boot?: unknown): Promise<void> {
+    // santa-public v2: `made_with` is only on `info` (Lin, server-impl.md §4): read it once, then draw the strip.
+    void this.api.info().then(() => this.paint());
     const b = boot ? this.api.take(boot) : undefined;
     if (b) this.show(b);
     else this.paint();
@@ -153,6 +175,7 @@ export class DeskApp {
     if (this.gone) return;
     const lost = this.lostPick(v);
     this.view = v;
+    face.santa = v.make;
     if (v.me) {
       this.hadSeat = true;
       this.rejoin = false;
@@ -459,7 +482,8 @@ export class DeskApp {
 
   /** santa-public v2: the box's made-with strip, else the plain footer. */
   private madeWith(): HTMLElement {
-    return madeStrip(this.api.madeWith);
+    // Mira D6: on Santa's own desk the strip's first line names the bot.
+    return madeStrip(this.api.madeWith, this.view?.make ? `${this.view.bot || 'Santa'} is a kwant bot` : undefined);
   }
 
   private message(art: HTMLElement, title: string, lead: string, ...more: Kid[]): HTMLElement {
@@ -748,7 +772,7 @@ export class DeskApp {
     // Bell's hello is the page's own (the box keeps no greeting): first in the thread, under today's divider when empty.
     const first = v.messages[0]?.at;
     items.push(divider(first ?? new Date(now).toISOString()));
-    items.push(this.botBubble(bk ? book.hello(me.name, n) : `Hi ${me.name}! I'm ${n.bot}, ${n.hosts} bot. Ask me about the stay. If I don't know, I'll ask ${n.host}.`, 'hello'));
+    items.push(this.botBubble(bk ? book.hello(me.name, n) : `Hi ${me.name}! I'm ${n.bot}, ${n.hosts} bot. ${v.make ? 'Tell me about your group in one message: how many people, the budget and the gift day.' : `Ask me about the stay. If I don't know, I'll ask ${n.host}.`}`, 'hello'));
     for (const m of v.messages) {
       items.push(divider(m.at));
       items.push(this.msg(m, n));
@@ -789,7 +813,8 @@ export class DeskApp {
     if (quick.length || pickChip) {
       const chips = quick.map((s) => {
         const b = h('button', { type: 'button', 'data-starter': '' }, s);
-        b.addEventListener('click', () => void this.send(s));
+        // santa-public: on a make desk a starter is an example to change, so it fills the composer and never sends.
+        b.addEventListener('click', () => (v.make ? this.fill(s) : void this.send(s)));
         return b;
       });
       if (pickChip) {
@@ -838,7 +863,7 @@ export class DeskApp {
     // santa-public v2: Santa's "ready" card sits under its message, the width of the thread.
     if (!m.card) return bot;
     const nav = typeof navigator === 'undefined' ? undefined : (navigator as never);
-    return h('div', { class: 'gmc' }, bot, santaCard(m.card, { nav }));
+    return h('div', { class: 'gmc' }, bot, santaCard(m.card, { nav, store: this.env.store, open: (u) => void globalThis.open?.(u, '_blank', 'noopener') }));
   }
 
   /** A booking note's time: its own start, else its slot's. Without either the note says it without a time. */

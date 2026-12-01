@@ -8,7 +8,8 @@ import { CREATURE_NAMES } from '../art';
 import { clock, day } from '../app';
 import { giftbox, saIcon, santa } from './look';
 import { cap, PinInput, pinCopy, Problem } from './pin';
-import { madeCard, madeStrip } from '../madewith';
+import { madeStrip } from '../madewith';
+import { madeCard } from './endcard';
 import { Ask, santaFrom, SantaView, Screen, screenOf } from './view';
 
 const TOAST_MS = 4000;
@@ -126,6 +127,8 @@ export class SantaApp {
 
   /** Same boot as the quiz: the page's public facts first, then `state` finds out whether this phone has a seat. */
   async start(boot?: unknown): Promise<void> {
+    // santa-public v2: `made_with` is only on `info` (Lin, server-impl.md §4): read it once, then draw the strip.
+    void this.api.info().then(() => this.paint());
     // A device that held a seat for this code before (a PIN reset, a sign-out) opens "Welcome back", not "late".
     if (this.heldSeat()) this.rejoin = true;
     const b = boot ? this.api.take(boot) : undefined;
