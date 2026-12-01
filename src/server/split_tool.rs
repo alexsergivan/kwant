@@ -67,8 +67,8 @@ kwant runs the trip's costs: everyone on the list opens its link on their phone,
 4-digit PIN, and adds what they paid and who it was for. kwant splits each cost equally (to the cent) and keeps a short \
 settle-up list of who pays whom. kwant only does the maths: nobody pays through kwant, and it never asks for bank details or \
 payment links. People pay each other their usual way, then tap Mark as paid. The person locks the trip when it's over; once \
-every payment is marked paid, it ends by itself and the summary is posted in this chat. Names and costs are kept while the trip \
-is on, then 30 days.
+every payment is marked paid, it ends by itself and the summary is posted in this chat. The trip's costs are kept while it is \
+on and for 30 days after it ends; the summary card posted in this chat stays with the chat.
 
 Fields (all at the top level of the call):
 - title (required, up to 80 characters): what everyone sees, like \"Lisbon trip\".
