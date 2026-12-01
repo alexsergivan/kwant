@@ -597,6 +597,25 @@ impl Database {
     /// (with their skills, routines and history), the team, and its chat (deleted when empty,
     /// else archived as a team delete does). Reused bots only leave the team. The bot action's
     /// own status is the caller's (`server::bot_actions::resolve`).
+    /// kg3b: a ready-made team the guide bot installed (`pack_install`) is logged once, as the
+    /// bot's own change `to_action`: its creation moves to that row and the create's own
+    /// `team_template` row goes, in one transaction. `false` when `from_action` isn't a creation.
+    pub async fn adopt_team_creation(&self, from_action: &str, to_action: &str) -> Result<bool, DbError> {
+        let mut tx = self.pool.begin().await?;
+        let moved = sqlx::query("UPDATE team_creations SET action_id = ? WHERE action_id = ?")
+            .bind(to_action)
+            .bind(from_action)
+            .execute(&mut *tx)
+            .await?;
+        if moved.rows_affected() != 1 {
+            tx.rollback().await?;
+            return Ok(false);
+        }
+        sqlx::query("DELETE FROM bot_actions WHERE id = ? AND action = ?").bind(from_action).bind(ACTION).execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
     pub async fn undo_team_creation(&self, action_id: &str) -> Result<Created, UndoError> {
         let c = self.team_creation_by_action(action_id).await?.ok_or(UndoError::NotFound)?;
         if c.status != "applied" {
