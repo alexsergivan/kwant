@@ -278,7 +278,7 @@ async fn artifact_ok(folder: Option<&FsPath>, branch: Option<&str>, path: &str) 
             return false;
         }
         let spec = format!("{b}:{}", path.trim_start_matches("./"));
-        return tokio::process::Command::new("git")
+        return crate::server::dev::git::host_git_command("git")
             .arg("-C")
             .arg(dir)
             .args(["cat-file", "-e", "--", &spec])
@@ -296,7 +296,7 @@ async fn work_branch(folder: &FsPath) -> Option<String> {
     if !crate::router::delivery::in_git_repo(folder) {
         return None;
     }
-    let out = tokio::process::Command::new("git").arg("-C").arg(folder).args(["rev-parse", "--abbrev-ref", "HEAD"]).output().await.ok()?;
+    let out = crate::server::dev::git::host_git_command("git").arg("-C").arg(folder).args(["rev-parse", "--abbrev-ref", "HEAD"]).output().await.ok()?;
     let b = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (out.status.success() && !b.is_empty() && !["HEAD", "main", "master"].contains(&b.as_str())).then_some(b)
 }
