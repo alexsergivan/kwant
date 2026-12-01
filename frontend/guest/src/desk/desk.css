@@ -49,7 +49,7 @@
 .gstart button { display: inline-flex; align-items: center; min-height: 44px; padding: 0 16px; border-radius: 999px; border: 1px solid var(--sky-700); background: color-mix(in srgb, var(--sky-500) 12%, var(--kw-surface-main)); font-size: 15px; font-weight: 600; color: var(--sky-200); cursor: pointer; }
 .gcomp { border-top: 1px solid var(--kw-hairline); padding: 10px 12px calc(12px + env(safe-area-inset-bottom)); display: grid; gap: 8px; background: var(--kw-surface-rail); }
 .gcomp .row { display: grid; grid-template-columns: minmax(0, 1fr) 48px; gap: 8px; align-items: end; }
-.gcomp .in { display: block; width: 100%; min-height: 48px; max-height: 140px; field-sizing: content; resize: none; border-radius: 16px; background: var(--kw-surface-main); border: 2px solid var(--zinc-700); padding: 11px 14px; font: inherit; font-size: 16px; line-height: 22px; color: var(--zinc-50); outline: none; }
+.gcomp .in { display: block; width: 100%; min-height: 48px; max-height: 140px; field-sizing: content; resize: none; border-radius: 16px; background: var(--kw-surface-main); border: 2px solid var(--zinc-700); padding: 11px 14px; font-size: 16px; line-height: 22px; color: var(--zinc-50); outline: none; }
 .gcomp .in::placeholder { color: var(--zinc-500); }
 .gcomp .in:focus { border-color: var(--sky-400); }
 .gcomp .in.over { border-color: color-mix(in srgb, var(--kw-warn) 70%, transparent); }
@@ -103,12 +103,14 @@
 .bks .gchip.ok { color: var(--kw-ok); border-color: color-mix(in srgb, var(--kw-ok) 40%, transparent); background: color-mix(in srgb, var(--kw-ok) 10%, transparent); }
 .bksay { margin: 0; padding: 8px 14px; font-size: 13px; line-height: 18px; color: var(--zinc-100); background: color-mix(in srgb, var(--kw-warn) 10%, var(--kw-surface-rail)); border-bottom: 1px solid color-mix(in srgb, var(--kw-warn) 30%, transparent); }
 .dk[data-screen="ended"] .bks { width: 100%; text-align: left; border: 1px solid color-mix(in srgb, var(--kw-ok) 30%, transparent); border-radius: 14px; }
-.gsmall { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; min-width: 44px; padding: 0 14px; border-radius: 12px; border: 1px solid var(--kw-hairline-strong); background: var(--kw-surface-raised); font: inherit; font-size: 14px; font-weight: 600; color: var(--zinc-50); white-space: nowrap; cursor: pointer; }
+.gsmall { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; min-width: 44px; padding: 0 14px; border-radius: 12px; border: 1px solid var(--kw-hairline-strong); background: var(--kw-surface-raised); font-size: 14px; font-weight: 600; color: var(--zinc-50); white-space: nowrap; cursor: pointer; }
 .gsmall svg.pi { width: 16px; height: 16px; }
 .gsmall.pri { background: var(--sky-600); border-color: var(--sky-400); color: white; }
 .gsmall.bad { color: var(--kw-bad); border-color: color-mix(in srgb, var(--kw-bad) 40%, transparent); background: transparent; }
 .gsmall:disabled { opacity: .6; cursor: default; }
 .gm + .again, .gnote + .again { align-self: flex-start; }
+/* Mira D2: a make desk's example sentences, left-aligned, wrapping. */
+.gstart.ex button { padding: 8px 14px; border-radius: 14px; font-size: 14.5px; line-height: 19px; text-align: left; }
 .gstart button.pick { background: var(--sky-600); border-color: var(--sky-400); color: white; gap: 8px; }
 .gstart button.pick svg.pi { width: 16px; height: 16px; }
 .gnote.ok { border-color: color-mix(in srgb, var(--kw-ok) 40%, transparent); }
@@ -128,7 +130,7 @@
 .sheet .close svg.pi { width: 14px; height: 14px; }
 .gdays { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; }
 .gdays button { display: grid; justify-items: center; min-height: 60px; min-width: 0; padding: 7px 0 6px; border-radius: 14px; border: 1px solid var(--kw-hairline-strong); background: var(--kw-surface-main);
-                font: inherit; font-size: 13px; font-weight: 600; color: var(--zinc-300); cursor: pointer; }
+                font-size: 13px; font-weight: 600; color: var(--zinc-300); cursor: pointer; }
 .gdays button b { font-size: 19px; line-height: 24px; color: var(--zinc-50); font-variant-numeric: tabular-nums; }
 .gdays button em { font-style: normal; font-size: 11.5px; color: var(--zinc-400); font-weight: 500; }
 .gdays button.on { background: var(--sky-700); border: 2px solid var(--sky-300); color: var(--sky-100); }
@@ -139,12 +141,12 @@
 .sheet .dayline { margin: -4px 0 0; font-size: 13px; line-height: 18px; color: var(--zinc-300); }
 .gtimes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .gtimes button { display: grid; place-items: center; height: 52px; min-width: 0; border-radius: 14px; border: 1px solid var(--sky-700); background: color-mix(in srgb, var(--sky-500) 10%, var(--kw-surface-main));
-                 font: inherit; font-size: 15px; font-weight: 600; color: var(--zinc-50); font-variant-numeric: tabular-nums; cursor: pointer; }
+                 font-size: 15px; font-weight: 600; color: var(--zinc-50); font-variant-numeric: tabular-nums; cursor: pointer; }
 .gtimes button.on { background: var(--sky-600); border: 2px solid var(--sky-200); color: white; }
 .gtimes .dayfull { grid-column: 1 / -1; margin: 0; font-size: 14px; }
 .sheet .gnote { margin: 0; }
 .gnotefield { display: grid; gap: 6px; }
-.gnotefield .in { display: block; width: 100%; min-height: 48px; max-height: 120px; field-sizing: content; resize: none; border-radius: 14px; background: var(--kw-surface-main); border: 2px solid var(--zinc-700); padding: 11px 14px; font: inherit; font-size: 16px; line-height: 22px; color: var(--zinc-50); outline: none; }
+.gnotefield .in { display: block; width: 100%; min-height: 48px; max-height: 120px; field-sizing: content; resize: none; border-radius: 14px; background: var(--kw-surface-main); border: 2px solid var(--zinc-700); padding: 11px 14px; font-size: 16px; line-height: 22px; color: var(--zinc-50); outline: none; }
 .gnotefield .in:focus { border-color: var(--sky-400); }
 .gnotefield .in.over { border-color: color-mix(in srgb, var(--kw-warn) 70%, transparent); }
 .gnotefield .hint { margin: 0; font-size: 13px; color: var(--kw-warn); font-weight: 600; }
@@ -158,7 +160,7 @@
 .gempty svg.pi.big { width: 40px; height: 40px; color: var(--sky-300); }
 .offer { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; white-space: normal; }
 .offer button { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; min-width: 44px; padding: 0 14px; border-radius: 12px; border: 1px solid var(--sky-600); background: color-mix(in srgb, var(--sky-500) 14%, var(--kw-surface-main));
-                font: inherit; font-size: 15px; font-weight: 700; color: var(--sky-50); font-variant-numeric: tabular-nums; cursor: pointer; }
+                font-size: 15px; font-weight: 700; color: var(--sky-50); font-variant-numeric: tabular-nums; cursor: pointer; }
 
 /* Motion: the sheet slides up 16 px and fades in (180 ms), the scrim fades (160 ms); a picked time settles from .97
    (120 ms); the strip crossfades (160 ms). All static under reduced motion. */
@@ -173,3 +175,6 @@
 @media (prefers-reduced-motion: reduce) {
   .sheet.new, .scrim.new, .gtimes button.on, .bks.new { animation: none; }
 }
+
+/* ===================== santa-public v2: "Your Secret Santa is ready" (desk/santa-card.ts). Tokens only. */
+.gmc { display: flex; flex-direction: column; gap: 8px; }

@@ -1,0 +1,12 @@
+/* santa-public v2: the end card (Mira D7, `.mwk-card`). */
+.mkcard { margin: 8px 12px 16px; padding: 16px; border-radius: 18px; border: 1px solid var(--sky-700); background: linear-gradient(160deg, color-mix(in srgb, var(--sky-700) 34%, var(--kw-surface-raised)) 0%, var(--kw-surface-raised) 70%); display: grid; gap: 10px; text-align: left; }
+.mkcard p { margin: 0; font-size: 14.5px; line-height: 21px; color: var(--zinc-200); }
+.mkcard .mk-h { display: flex; gap: 12px; align-items: center; }
+.mkcard .mk-logo { width: 48px; height: 48px; border-radius: 12px; }
+.mkcard .mk-logo svg { width: 32px; height: 34px; }
+.mkcard .mk-k { font-size: 12px; line-height: 16px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--sky-200); }
+.mkcard h3 { margin: 2px 0 0; font-size: 19px; line-height: 24px; font-weight: 800; color: var(--zinc-50); }
+.mkcard .mk-crew { display: flex; gap: 6px; align-items: flex-end; }
+.mkcard .mk-crew svg { width: 26px; height: 32px; }
+.mkcard .gbtn { margin: 0; min-height: 48px; justify-content: center; text-decoration: none; }
+.mkcard .mk-s { font-size: 12.5px; line-height: 18px; color: var(--zinc-400); text-align: center; }
