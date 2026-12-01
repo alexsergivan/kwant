@@ -1235,6 +1235,11 @@ pub async fn act(state: &AppState, code: &str, actor: &Viewer, name: &str, body:
     let _g = lock.lock().await;
     let s = snapshot(state, code).await?.ok_or_else(PocketError::not_found)?;
     let kit = s.kit().ok_or_else(PocketError::not_found)?;
+    // pa12 L6: a made pocket also takes from one bucket for everyone (guests and the host), after
+    // the guest's own; same answer as the per-guest limit. Other kits keep only the per-guest one.
+    if kit.id() == kits::MADE_ID && !state.pocket.limits.pocket_action(code) {
+        return Err(PocketError::new(StatusCode::TOO_MANY_REQUESTS, "slow_down", limits::POCKET_BUSY));
+    }
     let rules = effective_rules(kit, &s.spec);
     let allowed = match actor {
         Viewer::Guest(_) => rules.guest_actions,

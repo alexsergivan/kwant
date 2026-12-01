@@ -3,7 +3,7 @@
 //!
 //! This checks the title, retention, the reveal date, players, words and the collections; the
 //! secret groups, `actions` and `steps` are checked by [`super::actions::check_spec`] (L4).
-//! `screens` is only type-checked here: its contents belong to V2.
+//! `screens` holds the ready-made blocks each surface shows, checked by [`super::blocks::check`] (V2).
 
 use super::super::kits::spec_date;
 use chrono::{Duration, Utc};
@@ -21,6 +21,18 @@ pub const MAX_PLAYERS: u64 = 60;
 pub const MAX_COLLECTIONS: usize = 12;
 pub const MAX_FIELDS: usize = 12;
 pub const MAX_PER_GUEST: u64 = 50;
+/// pa12 L6 (plan section 5): rows in one pocket, all collections together. `put` and `answer`
+/// refuse a new row past it with [`ROWS_FULL`]; an overwrite still works.
+pub const MAX_POCKET_ROWS: usize = 3_000;
+pub const ROWS_FULL: &str = "This pocket app is full: it already holds 3,000 entries.";
+/// The kit state, serialized: an action that would leave it bigger is a 409 `full` with
+/// [`STATE_FULL`], and nothing is saved.
+pub const MAX_STATE_BYTES: usize = 512 * 1024;
+pub const STATE_FULL: &str = "This pocket app is out of room, so that wasn't saved.";
+/// One viewer's view, serialized. A list of rows longer than [`MAX_VIEW_ROWS`] sends the newest
+/// ones; a view still over this drops rows oldest first. `count` stays the true number.
+pub const MAX_VIEW_BYTES: usize = 64 * 1024;
+pub const MAX_VIEW_ROWS: usize = 200;
 pub const TEXT_MAX: u64 = 500;
 pub const MAX_CHOICES: usize = 20;
 pub const CHOICE_MAX: usize = 80;
@@ -114,7 +126,9 @@ pub fn validate(spec: &Value) -> Result<(), String> {
     }
     check_collections(o.get("collections"))?;
     // L4: the secret groups, the action configs and the steps, which name collections
-    super::actions::check_spec(spec)
+    super::actions::check_spec(spec)?;
+    // V2: the screens' blocks, which name collections, fields, the vote and secret groups
+    super::blocks::check(spec)
 }
 
 /// pa12 P1s: the host's first name as kwant's strip shows it ("Made by Oleks's bot."), from the
