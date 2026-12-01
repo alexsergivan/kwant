@@ -11,6 +11,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 - The Custom API docs now say MCP tools are offered on Anthropic-Messages servers too, not only OpenAI-chat ones (#1219)
 
+### Fixed
+- A flaky Telegram test is steady again: its "nothing listens" port is now held for the whole test, so a parallel test's server can't be given it and turn a refused connection into a real answer (#1508)
+
 ## [Mac 0.10.3] - 2026-12-01
 
 kwant 0.10.3: a Split costs pocket app that works out who pays whom, a + menu and a Pocket apps page for making pocket apps, bots that answer "how do I…" from a built-in kwant manual, an Agency / freelancer ready-made team for client work, a Content creator ready-made team for posts and comments, a checked hand-off keeping its checker's line in your Inbox and bots that know every ready-made pocket app by name.
