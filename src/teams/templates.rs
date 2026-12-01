@@ -1,5 +1,5 @@
 //! The ready-made teams (spec T1/T2): the built-in business packs in `packs/` (Helpers, Inbox,
-//! Sales, Coding, Home, Local services, Real estate and Recruiting), embedded at build time by `build.rs` and read through
+//! Sales, Coding, Home, Local services, Real estate, Recruiting, Online shop and Agency / freelancer), embedded at build time by `build.rs` and read through
 //! the same check as `kwnt pack check` (`teams::packs`). Nothing is read from disk for them at run
 //! time. Helpers (0.9.8, first-screen design B) is also what a fresh install's default space is
 //! seeded with (`db::starter_template`). The first five reproduce 0.9's `templates.json` byte for
@@ -230,9 +230,9 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn eight_templates_in_order() {
+    fn ten_templates_in_order() {
         let ids: Vec<_> = all().iter().map(|t| t.id.as_str()).collect();
-        assert_eq!(ids, ["helpers", "inbox", "sales", "coding", "home", "local-services", "real-estate", "recruiting"]);
+        assert_eq!(ids, ["helpers", "inbox", "sales", "coding", "home", "local-services", "real-estate", "recruiting", "online-shop", "agency"]);
         assert!(get("coding").unwrap().routine.is_none());
         // Lights out ships off: House turns lights off only once the person turns the routine on
         assert!(get("home").unwrap().routine.as_ref().is_some_and(|r| !r.enabled));
@@ -261,12 +261,16 @@ mod tests {
             // Helpers needs nothing and has nothing to promise it won't do (design.md B); Local
             // services names the four moments a small business keeps for itself (34l); Real estate
             // the six an agency keeps (real-estate-pack), Recruiting the six a hiring desk keeps
-            // (recruiting-pack); every other template names exactly three
+            // (recruiting-pack), Online shop the six a shop's customer desk keeps (online-shop-pack),
+            // Agency / freelancer the six an agency's back office keeps (agency-pack); every other
+            // template names exactly three
             let nevers = match t.id.as_str() {
                 "helpers" => 0,
                 "local-services" => 4,
                 "real-estate" => 6,
                 "recruiting" => 6,
+                "online-shop" => 6,
+                "agency" => 6,
                 _ => 3,
             };
             assert_eq!(t.never.len(), nevers, "{}", t.id);
