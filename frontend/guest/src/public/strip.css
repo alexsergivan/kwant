@@ -1,0 +1,12 @@
+/* santa-public: "Made with kwant" strip and the bigger card after the reveal (plan.md decision 8). Tokens only.
+   Shared by the guest page (/p/<code>) and the organizer mount (#santa-app), so every rule is under .mk-strip. */
+.mk-strip { text-align: center; font-size: 13px; line-height: 20px; color: var(--zinc-400); padding: 12px 16px 16px; overflow-wrap: anywhere; }
+.mk-strip .mk-link { color: var(--zinc-100); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; display: inline-block; padding: 12px 4px; margin: -12px -4px; }
+.mk-strip .mk-link:focus-visible, .mk-strip .mk-go:focus-visible { outline: 2px solid var(--sky-300); outline-offset: 2px; border-radius: 6px; }
+.mk-strip.mk-card { margin: 8px 16px 16px; padding: 16px; border-radius: 18px; background: var(--kw-surface-raised); border: 1px solid var(--kw-hairline-strong); display: grid; gap: 8px; justify-items: center; }
+.mk-strip.mk-card b { font-size: 15px; }
+.mk-strip.mk-card p { margin: 0; color: var(--zinc-300); font-size: 14px; line-height: 20px; max-width: 34ch; }
+.mk-strip .mk-go {
+  display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 18px; border-radius: 12px;
+  background: var(--sky-300); color: var(--kw-surface-rail); font-weight: 700; text-decoration: none;
+}

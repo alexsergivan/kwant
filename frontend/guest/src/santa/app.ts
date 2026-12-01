@@ -9,6 +9,8 @@ import { clock, day } from '../app';
 import { giftbox, saIcon, santa } from './look';
 import { cap, PinInput, pinCopy, Problem } from './pin';
 import { Ask, santaFrom, SantaView, Screen, screenOf } from './view';
+import { PublicLive } from '../public/live';
+import { madeStrip } from '../public/strip';
 
 const TOAST_MS = 4000;
 const INFO_MS = 10_000;
@@ -26,7 +28,21 @@ export type SantaEnv = Env & {
   clearInterval: (id: number) => void;
   /** localStorage when the browser allows it: remembers that this device held a seat and unwrapped the gift. */
   store?: Store | null;
+  /**
+   * santa-public: the kwant.si build. No socket and no 2 s polling (public/live.ts), no Santa asks, "can't reach
+   * kwant.si" instead of "the host's computer is asleep", and the "Made with kwant" strip.
+   */
+  pub?: boolean;
+  /** Whether the page is on screen (document.visibilityState), for the public 60 s look. */
+  visible?: () => boolean;
 };
+
+/** The public page never shows Santa asks (no word filter on the Worker): closed and empty, whatever comes in. */
+export function publicFrom(json: unknown): ReturnType<typeof santaFrom> {
+  const s = santaFrom(json);
+  if (s) s.view.asks = { sent: [], received: [], max_chars: s.view.asks.max_chars, open: false };
+  return s;
+}
 
 /** "Dec 18" or "18 Dec" in the phone's own locale (a calendar day, read in UTC like ../app.ts `day`). */
 export function shortDay(iso: string): string {
@@ -79,7 +95,8 @@ type BackDraft = { name: string; pin: string; code: string; newPin: string; rese
 export class SantaApp {
   view: SantaView | null = null;
   readonly api: Api<SantaView>;
-  private live: Live<SantaView>;
+  private live: Live<SantaView> | PublicLive<SantaView>;
+  private readonly pub: boolean;
   private root: HTMLElement;
   private sig = '';
   private away: { secs: number; tries: number; left: number } | null = null;
@@ -114,13 +131,15 @@ export class SantaApp {
 
   constructor(root: HTMLElement, private env: SantaEnv, readonly code: string) {
     this.root = root;
-    this.api = new Api<SantaView>(env, code, santaFrom);
-    this.live = new Live<SantaView>(env, this.api, {
-      view: (v) => this.show(v),
-      away: (secs, tries) => this.goAway(secs, tries),
+    this.pub = env.pub === true;
+    this.api = new Api<SantaView>(env, code, this.pub ? publicFrom : santaFrom);
+    const on = {
+      view: (v: SantaView) => this.show(v),
+      away: (secs: number, tries: number) => this.goAway(secs, tries),
       back: () => this.comeBack(),
-      gone: (status, error) => void this.onGone(status, error),
-    });
+      gone: (status: number, error?: string) => void this.onGone(status, error),
+    };
+    this.live = this.pub ? new PublicLive<SantaView>(env, this.api, on, () => this.waitingForOthers()) : new Live<SantaView>(env, this.api, on);
   }
 
   /** Same boot as the quiz: the page's public facts first, then `state` finds out whether this phone has a seat. */
@@ -131,12 +150,24 @@ export class SantaApp {
     if (b) this.show(b);
     else this.paint();
     if (b?.me) return this.live.start();
+    // santa-public: a phone that never held a seat here has no cookie to show, so the public facts come first (one
+    // request instead of state's 401 and then info).
+    if (this.pub && !this.heldSeat()) {
+      const i = await this.api.info();
+      if (i.ok && i.view) this.show(i.view);
+      else if (!i.ok && i.status > 0 && i.status < 500 && i.status !== 429) return this.onGone(i.status, i.error);
+      else if (!i.ok) this.goAway(60, 1);
+      return;
+    }
     const r = await this.api.state();
     if (r.ok && r.view) {
       this.show(r.view);
       if (r.view.me) this.live.start();
-    } else if (!r.ok && (r.status === 0 || r.status >= 500)) this.live.start();
-    else if (!r.ok && r.status === 401) {
+    } else if (!r.ok && (r.status === 0 || r.status >= 500 || (this.pub && r.status === 429))) {
+      this.live.start();
+      // santa-public: no socket to come back on its own; say so, and Try now / focus asks again.
+      if (this.pub) this.goAway(60, 1);
+    } else if (!r.ok && r.status === 401) {
       if (!b) {
         const i = await this.api.info();
         if (i.ok && i.view) this.show(i.view);
@@ -154,11 +185,32 @@ export class SantaApp {
   }
 
   wake(): void {
-    if (this.gone || !this.view?.me) return;
+    if (this.gone) return;
+    if (this.pub && !this.view?.me) return void this.refreshInfo();
+    if (!this.view?.me) return;
     this.live.now();
   }
 
-  tryNow = (): void => this.live.now();
+  tryNow = (): void => (this.pub && !this.view?.me ? void this.refreshInfo() : this.live.now());
+
+  /** santa-public: before a seat (or while the first look failed) the public facts are read again on focus or Try now. */
+  private async refreshInfo(): Promise<void> {
+    if (this.busy) return;
+    const i = await this.api.info();
+    if (this.view?.me || this.gone) return;
+    if (i.ok && i.view) {
+      if (this.away) this.comeBack();
+      this.show(i.view);
+    } else if (!i.ok && i.status > 0 && i.status < 500 && i.status !== 429) await this.onGone(i.status, i.error);
+    else if (!i.ok) this.goAway(60, (this.away?.tries ?? 0) + 1);
+  }
+
+  /** santa-public: a timed look is worth it only while the names aren't drawn yet (people join, the organizer draws). */
+  private waitingForOthers(): boolean {
+    const v = this.view;
+    if (!v?.me || v.ended) return false;
+    return v.facts.phase === 'collecting' || (v.facts.phase === 'drawn' && !v.in_draw);
+  }
 
   // ---------- incoming ----------
 
@@ -171,6 +223,11 @@ export class SantaApp {
 
   show(v: SantaView): void {
     if (this.gone) return;
+    // santa-public: any fresh view means kwant.si answered.
+    if (this.pub && this.away) {
+      this.away = null;
+      this.env.clearInterval(this.awayTick);
+    }
     this.take(v);
     if (v.me) {
       this.hadSeat = true;
@@ -180,6 +237,7 @@ export class SantaApp {
     }
     this.paint();
     this.afterShow(v);
+    if (this.live instanceof PublicLive) this.live.reschedule();
   }
 
   /** Things a screen does once it is drawn: open a box this device unwrapped before, mark questions seen, clear notices. */
@@ -216,8 +274,10 @@ export class SantaApp {
       if (i.ok && i.view) {
         this.show(i.view);
         this.watchInfo();
-      } else if (!i.ok && (i.status === 0 || i.status >= 500)) this.live.start();
-      else if (!i.ok && i.status !== 401) await this.onGone(i.status, i.error);
+      } else if (!i.ok && (i.status === 0 || i.status >= 500 || (this.pub && i.status === 429))) {
+        if (this.pub) this.goAway(60, 1);
+        else this.live.start();
+      } else if (!i.ok && i.status !== 401) await this.onGone(i.status, i.error);
       return;
     }
     if (status === 410 || error === 'ended') {
@@ -243,6 +303,8 @@ export class SantaApp {
   /** Before a seat there is no socket: the facts (joined count, phase) are read again every 10 s. */
   private watchInfo(): void {
     this.env.clearTimeout(this.infoTimer);
+    // santa-public: no timed look before a seat; focus and Try now read the facts again.
+    if (this.pub) return;
     this.infoTimer = this.env.setTimeout(async () => {
       if (this.view?.me || this.gone) return;
       const i = await this.api.info();
@@ -256,6 +318,7 @@ export class SantaApp {
   private goAway(secs: number, tries: number): void {
     this.away = { secs, tries, left: secs };
     this.env.clearInterval(this.awayTick);
+    if (this.pub) return this.paint();
     this.awayTick = this.env.setInterval(() => {
       if (!this.away) return;
       this.away.left = Math.max(0, this.away.left - 1);
@@ -330,7 +393,7 @@ export class SantaApp {
   // ---------- drawing ----------
 
   private host(): string {
-    return this.view?.facts.host_name ?? 'the host';
+    return this.view?.facts.host_name ?? (this.pub ? 'the organizer' : 'the host');
   }
 
   screenNow(): Screen | 'away' | 'removed' | 'missing' | 'loading' {
@@ -351,7 +414,7 @@ export class SantaApp {
     const k = active?.getAttribute?.('data-k');
     const sel = k && typeof active?.selectionStart === 'number' ? [active.selectionStart, active.selectionEnd ?? active.selectionStart] : null;
     const scrollY = typeof window !== 'undefined' ? window.scrollY : 0;
-    const page = h('main', { class: `g sa s-${scr}`, 'data-screen': scr }, this.bar(scr), this.body(scr), this.madeWith());
+    const page = h('main', { class: `g sa s-${scr}`, 'data-screen': scr }, this.bar(scr), this.body(scr), this.madeWith(scr));
     this.root.replaceChildren(page);
     if (k) {
       const el = this.root.querySelector<HTMLInputElement>(`[data-k="${k}"]`);
@@ -375,7 +438,9 @@ export class SantaApp {
       case 'removed':
         return this.message(santa(96), "You've been removed from this Secret Santa", `${cap(this.host())} took you out of it. If that's a mistake, have a word with ${this.host()}.`);
       case 'missing':
-        return this.message(santa(96), 'Nothing here', "This link doesn't open a pocket app any more. Check the link with the host.");
+        return this.pub
+          ? this.message(santa(96), 'Nothing here', "This link doesn't open a Secret Santa any more. It may have ended and been deleted, or the link is cut short. Check it with the organizer.")
+          : this.message(santa(96), 'Nothing here', "This link doesn't open a pocket app any more. Check the link with the host.");
       case 'away':
         return this.awayScreen();
       case 'join':
@@ -408,7 +473,8 @@ export class SantaApp {
     return h('header', { class: 'bar' }, santa(28), h('b', null, v?.title ?? ''), h('span', { class: 'sp' }), h('span', { class: 'muted tab', 'data-bar': '' }, right));
   }
 
-  private madeWith(): HTMLElement {
+  private madeWith(scr: string): HTMLElement {
+    if (this.pub) return madeStrip(scr === 'reveal' || scr === 'ended');
     return h('footer', { class: 'madewith' }, 'made with ', h('a', { href: 'https://kwant.si', rel: 'noopener noreferrer', target: '_blank' }, 'kwant'));
   }
 
@@ -431,7 +497,7 @@ export class SantaApp {
     const host = this.host();
     const after = v.facts.reveal === 'scheduled' || v.facts.reveal === 'shown' ? 'the reveal' : 'the gift day';
     const why = v.keep_days !== undefined ? ` (${v.keep_days} day${v.keep_days === 1 ? '' : 's'} after ${after})` : '';
-    const text = full ? `Kept on ${poss(host)} computer until ${day(at)}${why}, then deleted.` : `Everything here is deleted on ${day(at)}.`;
+    const text = full ? `Kept ${this.pub ? 'on kwant.si' : `on ${poss(host)} computer`} until ${day(at)}${why}, then deleted.` : `Everything here is deleted on ${day(at)}.`;
     return h('div', { class: 'keep', 'data-keep': '' }, icon('lock', 'pi'), h('span', null, text));
   }
 
@@ -857,7 +923,8 @@ export class SantaApp {
 
   private formMessage(r: Fail): string {
     if (r.message) return r.message;
-    if (r.status === 0 || r.status >= 500) return `Not sent: ${poss(this.host())} computer is away. Your words are kept here; try again in a moment.`;
+    if (r.status === 0 || r.status >= 500)
+      return this.pub ? "Not sent: can't reach kwant.si right now. Your words are kept here; try again in a moment." : `Not sent: ${poss(this.host())} computer is away. Your words are kept here; try again in a moment.`;
     return "That didn't work. Try again.";
   }
 
@@ -1203,6 +1270,17 @@ export class SantaApp {
     const host = this.host();
     const btn = h('button', { type: 'button', class: 'gbtn ghost', 'data-try': '' }, 'Try now');
     btn.addEventListener('click', this.tryNow);
+    if (this.pub) {
+      const what = this.view?.me ? 'Your match and wish list are safe. ' : '';
+      return h(
+        'div',
+        { class: 'body mid', role: 'status' },
+        h('div', { class: 'qmwrap' }, santa(96, 'thinking')),
+        h('h2', null, "Can't reach kwant.si right now"),
+        h('p', { class: 'lead' }, `${what}Check your connection, then try again.`),
+        btn,
+      );
+    }
     const what = this.view?.me ? 'Your match and answers are safe. ' : '';
     return h(
       'div',
