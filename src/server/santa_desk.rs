@@ -272,10 +272,15 @@ pub const NOT_MADE: &str = "Something went wrong and nothing was made. Please tr
 /// The guest's spec, made to fit this desk: 3 to 30 people, the gift day within 60 days, Santa
 /// questions off, the organizer's name from the guest's, and `keep_until` 7 days after the gift
 /// day, at most 60 days from now (but never before the day after the gift day and the reveal: a
-/// gift day 54 to 60 days out keeps its data a little over 60 days, see the PR). The kit checks
-/// everything else when it makes it. Fields only kwnt sets (`asks`, `keep_until`, `max_people`,
-/// `draw_at` past the gift day…) are overwritten, never trusted.
+/// gift day 54 to 60 days out keeps its data a little over 60 days, see the PR), and never past
+/// the kit's own usual retention ([`santa::usual_keep_until`]: 7 days after `reveal_at`, which
+/// for a 7 PM reveal is a few hours before 7 days after the gift day ends), since the kit
+/// refuses a `keep_until` that would lengthen it. The kit checks everything else when it makes
+/// it. Fields only kwnt sets (`asks`, `keep_until`, `max_people`, `draw_at` past the gift day…)
+/// are overwritten, never trusted.
 pub fn maker_spec(spec: Value, organizer: &str, now: DateTime<Utc>) -> Result<Value, String> {
+    // Read before keep_until is set: the usual retention doesn't look at it
+    let usual = santa::usual_keep_until(&spec);
     let Value::Object(mut m) = spec else { return Err("The spec must be a JSON object.".into()) };
     if let Some(v) = m.get("expected").filter(|v| !v.is_null()) {
         if !v.as_u64().is_some_and(|n| (santa::MIN_PEOPLE as u64..=MAX_PEOPLE).contains(&n)) {
@@ -296,6 +301,9 @@ pub fn maker_spec(spec: Value, organizer: &str, now: DateTime<Utc>) -> Result<Va
     }
     let last_needed = reveal.map_or(gift_end, |r| r.max(gift_end)) + Duration::days(1);
     let keep = (gift_end + Duration::days(KEEP_AFTER_GIFT_DAYS)).min(now + Duration::days(KEEP_MAX_DAYS)).max(last_needed);
+    // Last, so the kit's cap always holds. It is past last_needed for every reveal the kit
+    // accepts (no earlier than the day before the gift day), so this never cuts the Santa short.
+    let keep = usual.map_or(keep, |u| keep.min(u));
     m.insert("asks".into(), json!(false));
     m.insert("max_people".into(), json!(MAX_PEOPLE));
     m.insert("keep_until".into(), json!(keep.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)));
@@ -524,13 +532,14 @@ mod tests {
         assert_eq!(s["asks"], false, "Santa questions are off whatever the spec says");
         assert_eq!(s["max_people"], MAX_PEOPLE);
         assert_eq!(s["host_name"], "Mia", "the guest is the organizer");
-        // 7 days after the gift day (Dec 19, end of day UTC)
-        assert_eq!(s["keep_until"], "2026-12-26T23:59:59Z");
-        assert!(santa::Santa.validate_spec(&s).is_ok(), "{:?}", santa::Santa.validate_spec(&s));
+        // 7 days after the reveal (Dec 19, 19:00 in UTC+1): the kit's own cap, a few hours
+        // before 7 days after the gift day ends
+        assert_eq!(s["keep_until"], "2026-12-26T18:00:00Z");
+        assert_eq!(santa::Santa.validate_spec_at(&s, now()), Ok(()));
         let rules = santa::Santa.rules(&s);
         assert_eq!(rules.max_players, MAX_PEOPLE as usize);
         assert!(!rules.guest_actions.contains(&"ask") && !rules.guest_actions.contains(&"answer"));
-        assert_eq!(rules.retention.expires_at(&s, None).unwrap().to_rfc3339(), "2026-12-26T23:59:59+00:00");
+        assert_eq!(rules.retention.expires_at(&s, None).unwrap().to_rfc3339(), "2026-12-26T18:00:00+00:00");
         // An organizer name the guest gave stays
         assert_eq!(maker_spec(spec(json!({ "host_name": "Sam" })), "Mia", now()).unwrap()["host_name"], "Sam");
     }
@@ -561,21 +570,85 @@ mod tests {
 
     #[test]
     fn the_data_goes_7_days_after_the_gift_day_at_most_60_days() {
-        // Gift day 50 days out: 7 days after it would be day 57+
+        // Gift day 50 days out: 7 days after its 7 PM reveal is day 57
         let s = maker_spec(spec(json!({ "gift_on": "2027-01-20", "reveal_at": "2027-01-20T19:00:00Z" })), "Mia", now()).unwrap();
-        assert_eq!(s["keep_until"], "2027-01-27T23:59:59Z");
+        assert_eq!(s["keep_until"], "2027-01-27T19:00:00Z");
+        assert_eq!(santa::Santa.validate_spec_at(&s, now()), Ok(()));
         // Gift day 57 days out: capped at 60 days from now
         let s = maker_spec(spec(json!({ "gift_on": "2027-01-27", "reveal_at": "2027-01-27T19:00:00Z" })), "Mia", now()).unwrap();
         assert_eq!(s["keep_until"], "2027-01-30T12:00:00Z");
-        assert!(santa::Santa.validate_spec(&s).is_ok());
+        assert_eq!(santa::Santa.validate_spec_at(&s, now()), Ok(()));
         // Never before the day after the reveal
         let s = maker_spec(spec(json!({ "gift_on": "2027-01-30", "reveal_at": "2027-01-30T19:00:00Z" })), "Mia", now()).unwrap();
         assert_eq!(s["keep_until"], "2027-01-31T23:59:59Z");
-        assert!(santa::Santa.validate_spec(&s).is_ok());
+        assert_eq!(santa::Santa.validate_spec_at(&s, now()), Ok(()));
         // A spec's own keep_until can't make it longer
         let mut long = spec(json!({}));
         long["keep_until"] = json!("2027-12-31");
-        assert!(santa::Santa.validate_spec(&long).is_err());
+        assert!(santa::Santa.validate_spec_at(&long, now()).is_err());
+    }
+
+    /// The live box (Dec 1): every santa_create was refused with "keep_until can't be later than
+    /// 7 days after the reveal or gift day", because maker_spec kept the data until 7 days after
+    /// the gift day's end while the kit caps it at 7 days after the reveal. Each case goes through
+    /// the kit's whole validate_spec, not just a keep_until value.
+    #[test]
+    fn maker_specs_keep_until_always_passes_the_kits_check() {
+        let check = |extra: Value, keep: &str| {
+            let s = maker_spec(spec(extra.clone()), "Mia", now()).unwrap();
+            assert_eq!(s["keep_until"], keep, "{extra}");
+            assert_eq!(santa::Santa.validate_spec_at(&s, now()), Ok(()), "{extra}");
+            assert_eq!(santa::Santa.rules(&s).retention.expires_at(&s, None).unwrap().to_rfc3339_opts(chrono::SecondsFormat::Secs, true), keep, "the data goes then");
+            s
+        };
+        // 1. Reveal at 19:00 on the gift day (the box's own call, with +00:00 and with Z): 7 days
+        // after the reveal, the kit's cap
+        let s = check(json!({ "gift_on": "2026-12-19", "reveal_at": "2026-12-19T19:00:00+00:00", "keep_until": "2026-12-26" }), "2026-12-26T19:00:00Z");
+        check(json!({ "gift_on": "2026-12-19", "reveal_at": "2026-12-19T19:00:00Z", "keep_until": null }), "2026-12-26T19:00:00Z");
+        // What the box made before the fix is what the kit refused
+        let mut before = s.clone();
+        before["keep_until"] = json!("2026-12-26T23:59:59Z");
+        assert!(santa::Santa.validate_spec_at(&before, now()).unwrap_err().contains("keep_until can't be later"));
+        // 2. Reveal off: the kit reads the plain gift day as its end (23:59:59 UTC), as maker_spec does
+        let mut off = spec(json!({ "reveal": false }));
+        off.as_object_mut().unwrap().remove("reveal_at");
+        let s = maker_spec(off, "Mia", now()).unwrap();
+        assert_eq!(s["keep_until"], "2026-12-26T23:59:59Z");
+        assert_eq!(santa::Santa.validate_spec_at(&s, now()), Ok(()));
+        assert_eq!(santa::usual_keep_until(&s).unwrap().to_rfc3339(), "2026-12-26T23:59:59+00:00");
+        // 3. Reveal at 00:30 the next day: the kit's cap is later, so 7 days after the gift day holds
+        check(json!({ "gift_on": "2026-12-19", "reveal_at": "2026-12-20T00:30:00Z" }), "2026-12-26T23:59:59Z");
+        // 4. Gift day 58 days out: 60 days from now comes first
+        check(json!({ "gift_on": "2027-01-28", "reveal_at": "2027-01-28T19:00:00Z" }), "2027-01-30T12:00:00Z");
+
+        // And every gift day the desk allows, with every kind of reveal on it
+        for days in 1..=GIFT_WITHIN_DAYS {
+            let day = (now() + Duration::days(days)).date_naive();
+            let before = day.pred_opt().unwrap();
+            let next = day.succ_opt().unwrap();
+            for reveal in [
+                None,
+                Some(format!("{day}T19:00:00Z")),
+                Some(format!("{day}T19:00:00+01:00")),
+                Some(format!("{day}T19:00:00-08:00")),
+                Some(format!("{day}T00:00:00Z")),
+                Some(format!("{day}T23:59:59Z")),
+                Some(format!("{before}T23:00:00Z")),
+                Some(format!("{next}T00:30:00Z")),
+                Some(format!("{next}T09:00:00+14:00")),
+            ] {
+                let mut s = spec(json!({ "gift_on": day.to_string(), "reveal": reveal.is_some(), "reveal_at": reveal.clone() }));
+                if s["reveal_at"].is_null() {
+                    s.as_object_mut().unwrap().remove("reveal_at");
+                }
+                let made = maker_spec(s, "Mia", now()).unwrap();
+                assert_eq!(santa::Santa.validate_spec_at(&made, now()), Ok(()), "gift {day}, reveal {reveal:?}: {made}");
+                let keep = spec_date(&made["keep_until"]).unwrap();
+                let gift_end = spec_date(&made["gift_on"]).unwrap();
+                let reveal_at = made.get("reveal_at").and_then(spec_date);
+                assert!(keep >= reveal_at.map_or(gift_end, |r| r.max(gift_end)) + Duration::days(1), "gift {day}, reveal {reveal:?}: kept past the day after it's over");
+            }
+        }
     }
 
     #[test]
