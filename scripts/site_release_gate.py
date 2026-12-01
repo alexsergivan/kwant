@@ -19,14 +19,20 @@ Reads the newest `## [Mac X.Y.Z]` heading in CHANGELOG.md and checks site-src/, 
    characters or fewer. frontend/src/whatsNewSheet.ts checks the same limits in the app.
 7. site-src/media-versions.json names, for every home page clip and the reel, the CHANGELOG version it was last
    recorded on. A clip fails once it's on an older minor version than the newest release, or more than 3 patch
-   releases behind it on the same minor (the reel is exempt: it's a standing "Watch it work" piece, not tied to
-   a feature).
+   releases behind it on the same minor (the reel and cuts of it, named "reel-…", are exempt: they're a standing
+   "Watch it work" piece, not tied to a feature).
+8. Every one-click deploy and app-store listing runs the release's image: docker/render.Dockerfile (Render and both
+   Railway templates), and the CasaOS, Umbrel and Coolify listings in deploy/ (scripts/deploy_pins.py; fix with
+   `python3 scripts/deploy_pins.py bump X.Y.Z` once kwnt-linux.yml has pushed ghcr.io/alexsergivan/kwnt:X.Y.Z).
 
-Usage: python3 scripts/site_release_gate.py [--warn]
+Usage: python3 scripts/site_release_gate.py [--warn] [--before-image]
 Exit 0 when kwant.si and the README are current, else 1 with one line per gap. --warn prints the gaps and exits 0:
 check_site.py uses it, because the release PR bumps CHANGELOG.md before the site PR lands. The release script uses
-the strict form, so a release isn't done until the site and the README are.
+the strict form, so a release isn't done until the site and the README are. --before-image skips check 8: the cut
+runs the gate on the release commit, before the release (and so the image) exists. The site PR, which comes after
+the image, bumps the pins and runs the full gate.
 """
+import importlib.util
 import json
 import re
 import sys
@@ -35,6 +41,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "site-src"
 MEDIA = ROOT / "site" / "assets" / "media"
+
+# Loaded by path: the release scripts run this gate with python3 -I, which leaves scripts/ off sys.path.
+_spec = importlib.util.spec_from_file_location("deploy_pins", Path(__file__).resolve().parent / "deploy_pins.py")
+deploy_pins = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(deploy_pins)
 
 # Guides that have no page of their own on kwant.si: name -> the page that covers them.
 GUIDE_PAGES = {
@@ -173,7 +184,8 @@ def whatsnew_gaps(version, root=ROOT):
 def media_freshness_gaps(version, root=ROOT):
     """Every home page clip in site-src/media-versions.json that's gone stale against the newest release
     `version`: on an older minor, or more than 3 patch releases behind on the same minor. The "reel" entry
-    (the "Watch it work" clip) is never checked: it isn't tied to a release."""
+    (the "Watch it work" clip) and its cuts ("reel-…", such as the hero's reel-team) are never checked: they aren't
+    tied to a release."""
     rel = "site-src/media-versions.json"
     path = root / rel
     if not path.exists():
@@ -188,7 +200,7 @@ def media_freshness_gaps(version, root=ROOT):
     newest = tuple(int(x) for x in version.split("."))
     out = []
     for name, v in sorted(versions.items()):
-        if name == "reel":
+        if name == "reel" or name.startswith("reel-"):
             continue
         if not isinstance(v, str) or not re.fullmatch(r"\d+\.\d+\.\d+", v):
             out.append(f"{rel}: {name} is {v!r}, should be a \"X.Y.Z\" version")
@@ -202,7 +214,7 @@ def media_freshness_gaps(version, root=ROOT):
     return out
 
 
-def gaps(root=ROOT):
+def gaps(root=ROOT, pins=True):
     src, media = root / "site-src", root / "site" / "assets" / "media"
     version, entry = newest((root / "CHANGELOG.md").read_text())
     out = []
@@ -244,17 +256,20 @@ def gaps(root=ROOT):
         out.append(gap)
     out += whatsnew_gaps(version, root)
     out += media_freshness_gaps(version, root)
+    if pins:
+        out += deploy_pins.gaps(version, root)
     return out
 
 
 def main():
     warn = "--warn" in sys.argv[1:]
+    pins = "--before-image" not in sys.argv[1:]
     version, _ = newest((ROOT / "CHANGELOG.md").read_text())
-    found = gaps()
+    found = gaps(pins=pins)
     for g in found:
         print(("WARN " if warn else "GAP ") + g)
     if not found:
-        print(f"kwant.si, README.md and What's new cover {version}")
+        print(f"kwant.si, README.md, What's new{' and the deploy buttons' if pins else ''} cover {version}")
     sys.exit(0 if warn or not found else 1)
 
 
