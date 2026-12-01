@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>kwant on a DigitalOcean droplet in 5 minutes</title>
+<meta name="description" content="Create a DigitalOcean droplet, install kwant with one line, and open your bot team in your laptop&#x27;s browser through an SSH tunnel.">
+<meta name="theme-color" content="#0d0a1f">
+<meta name="color-scheme" content="dark">
+<link rel="canonical" href="https://kwant.si/blog/kwant-on-a-digitalocean-droplet">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="kwant">
+<meta property="og:locale" content="en_US">
+<meta property="og:title" content="kwant on a DigitalOcean droplet in 5 minutes">
+<meta property="og:description" content="Create a DigitalOcean droplet, install kwant with one line, and open your bot team in your laptop&#x27;s browser through an SSH tunnel.">
+<meta property="og:url" content="https://kwant.si/blog/kwant-on-a-digitalocean-droplet">
+<meta property="og:image" content="https://kwant.si/assets/og/blog-kwant-on-a-digitalocean-droplet.png?v=083f4ec972">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="kwant on a DigitalOcean droplet: Create the droplet, run one line, open kwant in your browser.">
+<meta property="article:published_time" content="2026-12-01">
+<meta property="article:modified_time" content="2026-12-01">
+<meta property="article:tag" content="self-hosted">
+<meta property="article:tag" content="how-to">
+<meta property="article:tag" content="vps">
+<meta property="article:tag" content="digitalocean">
+<meta property="article:tag" content="ai-agents">
+<link rel="alternate" type="application/rss+xml" title="kwant blog" href="https://kwant.si/blog/feed.xml">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:site" content="@kwantbot">
+<meta name="twitter:title" content="kwant on a DigitalOcean droplet in 5 minutes">
+<meta name="twitter:description" content="Create a DigitalOcean droplet, install kwant with one line, and open your bot team in your laptop&#x27;s browser through an SSH tunnel.">
+<meta name="twitter:image" content="https://kwant.si/assets/og/blog-kwant-on-a-digitalocean-droplet.png?v=083f4ec972">
+<meta name="twitter:image:alt" content="kwant on a DigitalOcean droplet: Create the droplet, run one line, open kwant in your browser.">
+<link rel="icon" href="../favicon.svg?v=0abbeedab4" type="image/svg+xml">
+<link rel="icon" href="../favicon-32.png?v=ac1a1e97c4" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../apple-touch-icon.png?v=1bc2442f39">
+<link rel="preload" href="../assets/fonts/pixelify-sans.woff2?v=4840ba0cdf" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="../assets/fonts/inter-var.woff2?v=977e43492e" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="../assets/fonts/jetbrains-mono.woff2?v=8247becaf0" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../assets/css/site.css?v=dc930b3d06">
+</head>
+<body class="page-blog">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topbar">
+  <nav class="pill px" aria-label="Main">
+    <a class="brand" href="../" aria-label="kwant home"><svg viewBox="0 0 16 17" width="38" height="38" shape-rendering="crispEdges" aria-hidden="true"><rect x="10" y="4" width="1" height="1" fill="#1d1147"/><rect x="10" y="1" width="2" height="2" fill="#ddd5ff"/><rect x="4" y="5" width="8" height="1" fill="#fff"/><rect x="3" y="6" width="10" height="1" fill="#fff"/><rect x="2" y="7" width="12" height="7" fill="#fff"/><rect x="3" y="14" width="10" height="1" fill="#fff"/><rect x="4" y="15" width="8" height="1" fill="#ddd5ff"/><rect x="13" y="7" width="1" height="7" fill="#ddd5ff"/><rect x="5" y="8" width="2" height="3" fill="#1d1147"/><rect x="9" y="8" width="2" height="3" fill="#1d1147"/><rect x="3" y="11" width="2" height="1" fill="#b8a9fb"/><rect x="11" y="11" width="2" height="1" fill="#b8a9fb"/><rect x="6" y="12" width="1" height="1" fill="#1d1147"/><rect x="9" y="12" width="1" height="1" fill="#1d1147"/><rect x="7" y="13" width="2" height="1" fill="#1d1147"/><rect x="4" y="16" width="2" height="1" fill="#ddd5ff"/><rect x="10" y="16" width="2" height="1" fill="#ddd5ff"/></svg><span>kwant</span></a>
+    <a class="nl" href="/features">Features</a>
+    <a class="nl" href="/docs/quickstart">Docs</a>
+    <a class="nl" href="/blog/" aria-current="page">Blog</a>
+    <a class="nl stars" href="https://github.com/alexsergivan/kwant" rel="noopener" aria-label="kwant on GitHub, 700 stars"><svg viewBox="0 0 16 16" width="17" height="17" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg><b>★ 700</b></a>
+    <a class="btn btn-solid btn-get px" href="/docs/quickstart">Get started</a>
+  </nav>
+</header>
+<main id="main">
+<section class="page-head post-head">
+  <div class="wrap">
+    <nav class="crumbs" aria-label="Breadcrumb"><a href="/">kwant</a> <span aria-hidden="true">/</span> <a href="/blog/">Blog</a></nav>
+    <p class="kicker">self-hosted, how-to, vps, digitalocean, ai-agents</p>
+    <h1>kwant on a DigitalOcean droplet in 5 minutes</h1>
+    <p class="lede">Create a DigitalOcean droplet, install kwant with one line, and open your bot team in your laptop&#x27;s browser through an SSH tunnel.</p>
+    <p class="post-meta">The kwant team · <time datetime="2026-12-01">December 1, 2026</time> · 4 min read</p>
+  </div>
+</section>
+
+<div class="wrap">
+  <article class="prose solo post">
+<p>This guide puts kwant, the open-source team of AI bots, on a DigitalOcean droplet: a Linux server that keeps your bots running while your laptop is closed. You create the droplet, run kwant's one-line installer, and open kwant in your browser. Nothing is built on the server: the installer downloads the ready-made kwant for Linux.</p>
+<p>You need a terminal with SSH (macOS and Linux have one built in; on Windows, use OpenSSH in PowerShell) and an AI account to connect later: a Claude, ChatGPT or Grok plan, or an API key.</p>
+<h2 id="step-1-create-the-droplet">Step 1: Create the droplet</h2>
+<p><a href="https://www.awin1.com/cread.php?awinmid=123996&amp;awinaffid=3169369&amp;clickref=vps-guide" rel="sponsored noopener">Create a DigitalOcean account</a> (affiliate link, it helps fund kwant), or sign in to the one you have. Then create a droplet with these choices:</p>
+<ul><li><strong>Image:</strong> Ubuntu 24.04 (LTS) x64. The installer works on Ubuntu 22.04 or newer and Debian 12 or newer.</li><li><strong>Size:</strong> at least 4 GB of memory. kwant alone runs in 2 GB, but the installer also sets up Laya, the router that picks which bot answers, and a browser for the bots.</li><li><strong>Region:</strong> the one closest to you.</li><li><strong>Authentication:</strong> SSH key. The steps below log in with it.</li></ul>
+<p>Check the current price of the size you pick on DigitalOcean's own page before you create the droplet. When the droplet is ready, copy its IP address. The commands below call it <code>&lt;droplet-ip&gt;</code>.</p>
+<h2 id="step-2-give-kwant-its-own-user">Step 2: Give kwant its own user</h2>
+<p>kwant's bots can run commands on the server, so run kwant as its own user rather than as root. Log in as root once and run:</p>
+<pre><code>ssh root@&lt;droplet-ip&gt;
+useradd --create-home --shell /bin/bash kwant
+loginctl enable-linger kwant
+install -d -m 700 -o kwant -g kwant /home/kwant/.ssh
+install -m 600 -o kwant -g kwant ~/.ssh/authorized_keys /home/kwant/.ssh/
+exit</code></pre>
+<p><code>loginctl enable-linger</code> keeps kwant running after you log out and starts it again after a reboot. The last two lines let your SSH key log in as the new user.</p>
+<h2 id="step-3-install-kwant">Step 3: Install kwant</h2>
+<p>Log in as the new user and run the installer:</p>
+<pre><code>ssh kwant@&lt;droplet-ip&gt;
+curl -fsSL https://kwant.si/install.sh | sh</code></pre>
+<p>It downloads kwant for Linux, checks it against its SHA-256 checksum (a mismatch installs nothing) and starts it as a service for this user. It never uses sudo. Laya and the bots' browser keep installing in the background after it finishes. It ends by printing two things:</p>
+<ul><li>a one-time sign-in link that starts with <code>http://127.0.0.1:8799/</code>. It works once, for 15 minutes.</li><li>an SSH command for your laptop, <code>ssh -N -L 8799:127.0.0.1:8799 kwant@&lt;this-server&gt;</code>.</li></ul>
+<h2 id="step-4-open-kwant">Step 4: Open kwant</h2>
+<p>kwant listens only on the droplet itself, so the SSH tunnel brings it to your laptop. On your laptop, in a new terminal, run the command the installer printed, with your droplet's IP address:</p>
+<pre><code>ssh -N -L 8799:127.0.0.1:8799 kwant@&lt;droplet-ip&gt;</code></pre>
+<p>It prints nothing and keeps running; leave it open. Now open the sign-in link from step 3 in your laptop's browser. There you choose your AI and sign in, and your bot team is ready.</p>
+<p>Next time, start the same tunnel and open <code>http://127.0.0.1:8799</code>. Your browser stays signed in.</p>
+<h2 id="if-something-goes-wrong">If something goes wrong</h2>
+<ul><li><strong>The link expired or was already used.</strong> On the droplet, as the <code>kwant</code> user, run <code>~/.local/bin/kwnt signin-link</code> for a new one.</li><li><strong>The page doesn't load.</strong> Check that the tunnel is still running on your laptop. On the droplet, <code>systemctl --user status kwnt</code> shows whether kwant is running, and <code>journalctl --user -u kwnt</code> shows what it said.</li><li><strong>Update kwant.</strong> Run the same install line again as the <code>kwant</code> user. It upgrades kwant in place and keeps your data in <code>~/.kwnt</code>.</li></ul>
+<p>To open kwant on your phone, or from anywhere without a tunnel, put HTTPS in front of it: the <a href="https://kwant.si/docs/install">install guide</a> shows how, along with the Docker and systemd setups.</p>
+    <aside class="post-cta" aria-label="Try kwant">
+      <p><strong>Try kwant.</strong> A self-hosted team of AI agents in one binary, free and open source.</p>
+      <p class="cta"><a class="btn btn-violet" href="/docs/install">Install kwant</a> <a class="btn btn-soft" href="https://github.com/alexsergivan/kwant" rel="noopener">See it on GitHub</a></p>
+    </aside>
+  </article>
+  <aside class="related" aria-labelledby="related-title"><h2 id="related-title">Related posts</h2><div class="post-grid"><article class="post-card"><h3><a href="/blog/self-host-grok-bot-alternative-free-oracle-cloud">Self-host a Grok Bot alternative for free on Oracle Cloud</a></h3><p>Run kwant free on Oracle Cloud&#x27;s Always Free Arm server with Docker, connect Claude, ChatGPT, Grok or another model, and bring your Grok bots across.</p><p class="post-meta">The kwant team · <time datetime="2026-11-05">November 5, 2026</time> · Updated <time datetime="2026-11-06">November 6, 2026</time> · 18 min read</p><ul class="tags" aria-label="Tags"><li>grok</li><li>claude</li><li>chatgpt</li><li>self-hosted</li><li>how-to</li><li>vps</li><li>oracle-cloud</li><li>ai-agents</li></ul></article><article class="post-card"><h3><a href="/blog/claude-code-on-a-vps">Run Claude Code on a VPS and reach it from your phone</a></h3><p>Three ways to run Claude Code on a VPS and reach it from your phone: SSH and tmux, Anthropic&#x27;s Remote Control, or a self-hosted AI agent team with kwant.</p><p class="post-meta">The kwant team · <time datetime="2026-10-31">October 31, 2026</time> · 7 min read</p><ul class="tags" aria-label="Tags"><li>claude-code</li><li>vps</li><li>self-hosted</li><li>how-to</li><li>ai-agents</li></ul></article><article class="post-card"><h3><a href="/blog/control-home-assistant-with-a-self-hosted-bot">Control Home Assistant from a self-hosted AI bot</a></h3><p>Connect Home Assistant to kwant 0.9.21: official MCP server, two-field Connect sheet, the Home team and House, plus what a 7B local model got right and wrong.</p><p class="post-meta">The kwant team · <time datetime="2026-11-17">November 17, 2026</time> · 16 min read</p><ul class="tags" aria-label="Tags"><li>home-assistant</li><li>mcp</li><li>self-hosted</li><li>how-to</li><li>ai-agents</li><li>kwant</li></ul></article></div></aside>
+</div>
+
+</main>
+<footer class="site-footer">
+  <div class="ground" aria-hidden="true"><div class="crew"><svg class="char-svg" viewBox="5 1 16 20" shape-rendering="crispEdges" aria-hidden="true"><rect x="7" y="20" width="12" height="1" fill="#261d4a"/><rect x="12" y="2" width="2" height="1" fill="#ffe066"/><rect x="11" y="3" width="4" height="2" fill="#ffe066"/><rect x="12" y="3" width="1" height="1" fill="#ffffff"/><rect x="12" y="5" width="2" height="1" fill="#8a8aa8"/><rect x="12" y="6" width="2" height="1" fill="#1b1033"/><rect x="9" y="7" width="8" height="1" fill="#9be564"/><rect x="8" y="8" width="10" height="1" fill="#9be564"/><rect x="7" y="9" width="12" height="7" fill="#9be564"/><rect x="8" y="16" width="10" height="1" fill="#9be564"/><rect x="9" y="17" width="8" height="1" fill="#5e9e33"/><rect x="18" y="9" width="1" height="7" fill="#5e9e33"/><rect x="17" y="16" width="1" height="1" fill="#5e9e33"/><rect x="7" y="15" width="1" height="1" fill="#5e9e33"/><rect x="8" y="16" width="1" height="1" fill="#5e9e33"/><rect x="10" y="8" width="2" height="1" fill="#e2ffc7"/><rect x="9" y="9" width="1" height="1" fill="#e2ffc7"/><rect x="10" y="10" width="2" height="3" fill="#1b1033"/><rect x="14" y="10" width="2" height="3" fill="#1b1033"/><rect x="10" y="10" width="1" height="1" fill="#f5f2ff"/><rect x="14" y="10" width="1" height="1" fill="#f5f2ff"/><rect x="8" y="13" width="2" height="1" fill="#ff6b81"/><rect x="16" y="13" width="2" height="1" fill="#ff6b81"/><rect x="11" y="14" width="1" height="1" fill="#1b1033"/><rect x="14" y="14" width="1" height="1" fill="#1b1033"/><rect x="12" y="15" width="2" height="1" fill="#1b1033"/><rect x="9" y="18" width="2" height="1" fill="#1b1033"/><rect x="15" y="18" width="2" height="1" fill="#1b1033"/></svg><svg class="char-svg" viewBox="5 1 16 20" shape-rendering="crispEdges" aria-hidden="true"><rect x="7" y="20" width="12" height="1" fill="#261d4a"/><rect x="9" y="5" width="8" height="2" fill="#6d4fd6"/><rect x="8" y="6" width="1" height="1" fill="#6d4fd6"/><rect x="13" y="4" width="1" height="1" fill="#6d4fd6"/><rect x="10" y="5" width="2" height="1" fill="#9a7cff"/><rect x="9" y="7" width="8" height="1" fill="#ff8a7a"/><rect x="8" y="8" width="10" height="1" fill="#ff8a7a"/><rect x="7" y="9" width="12" height="7" fill="#ff8a7a"/><rect x="8" y="16" width="10" height="1" fill="#ff8a7a"/><rect x="9" y="17" width="8" height="1" fill="#cf5446"/><rect x="18" y="9" width="1" height="7" fill="#cf5446"/><rect x="17" y="16" width="1" height="1" fill="#cf5446"/><rect x="7" y="15" width="1" height="1" fill="#cf5446"/><rect x="8" y="16" width="1" height="1" fill="#cf5446"/><rect x="10" y="8" width="2" height="1" fill="#ffd6cf"/><rect x="9" y="9" width="1" height="1" fill="#ffd6cf"/><rect x="10" y="10" width="2" height="3" fill="#1b1033"/><rect x="14" y="10" width="2" height="3" fill="#1b1033"/><rect x="10" y="10" width="1" height="1" fill="#f5f2ff"/><rect x="14" y="10" width="1" height="1" fill="#f5f2ff"/><rect x="8" y="13" width="2" height="1" fill="#ff6b81"/><rect x="16" y="13" width="2" height="1" fill="#ff6b81"/><rect x="11" y="14" width="1" height="1" fill="#1b1033"/><rect x="14" y="14" width="1" height="1" fill="#1b1033"/><rect x="12" y="15" width="2" height="1" fill="#1b1033"/><rect x="9" y="18" width="2" height="1" fill="#1b1033"/><rect x="15" y="18" width="2" height="1" fill="#1b1033"/></svg><svg class="char-svg" viewBox="5 1 16 20" shape-rendering="crispEdges" aria-hidden="true"><rect x="7" y="20" width="12" height="1" fill="#261d4a"/><rect x="15" y="6" width="1" height="1" fill="#1b1033"/><rect x="15" y="3" width="2" height="2" fill="#5ce1ff"/><rect x="15" y="3" width="1" height="1" fill="#ffffff"/><rect x="9" y="7" width="8" height="1" fill="#fdc934"/><rect x="8" y="8" width="10" height="1" fill="#fdc934"/><rect x="7" y="9" width="12" height="7" fill="#fdc934"/><rect x="8" y="16" width="10" height="1" fill="#fdc934"/><rect x="9" y="17" width="8" height="1" fill="#d98a1f"/><rect x="18" y="9" width="1" height="7" fill="#d98a1f"/><rect x="17" y="16" width="1" height="1" fill="#d98a1f"/><rect x="7" y="15" width="1" height="1" fill="#d98a1f"/><rect x="8" y="16" width="1" height="1" fill="#d98a1f"/><rect x="10" y="8" width="2" height="1" fill="#fff0a0"/><rect x="9" y="9" width="1" height="1" fill="#fff0a0"/><rect x="10" y="10" width="2" height="3" fill="#1b1033"/><rect x="14" y="10" width="2" height="3" fill="#1b1033"/><rect x="10" y="10" width="1" height="1" fill="#f5f2ff"/><rect x="14" y="10" width="1" height="1" fill="#f5f2ff"/><rect x="8" y="13" width="2" height="1" fill="#ff6b81"/><rect x="16" y="13" width="2" height="1" fill="#ff6b81"/><rect x="11" y="14" width="1" height="1" fill="#1b1033"/><rect x="14" y="14" width="1" height="1" fill="#1b1033"/><rect x="12" y="15" width="2" height="1" fill="#1b1033"/><rect x="9" y="18" width="2" height="1" fill="#1b1033"/><rect x="15" y="18" width="2" height="1" fill="#1b1033"/></svg><svg class="char-svg" viewBox="5 1 16 20" shape-rendering="crispEdges" aria-hidden="true"><rect x="7" y="20" width="12" height="1" fill="#261d4a"/><rect x="9" y="5" width="8" height="1" fill="#ff6b81"/><rect x="8" y="6" width="1" height="3" fill="#ff6b81"/><rect x="17" y="6" width="1" height="3" fill="#ff6b81"/><rect x="6" y="10" width="2" height="3" fill="#ff6b81"/><rect x="18" y="10" width="2" height="3" fill="#ff6b81"/><rect x="9" y="7" width="8" height="1" fill="#5ce1ff"/><rect x="8" y="8" width="10" height="1" fill="#5ce1ff"/><rect x="7" y="9" width="12" height="7" fill="#5ce1ff"/><rect x="8" y="16" width="10" height="1" fill="#5ce1ff"/><rect x="9" y="17" width="8" height="1" fill="#2a92c9"/><rect x="18" y="9" width="1" height="7" fill="#2a92c9"/><rect x="17" y="16" width="1" height="1" fill="#2a92c9"/><rect x="7" y="15" width="1" height="1" fill="#2a92c9"/><rect x="8" y="16" width="1" height="1" fill="#2a92c9"/><rect x="10" y="8" width="2" height="1" fill="#d2f7ff"/><rect x="9" y="9" width="1" height="1" fill="#d2f7ff"/><rect x="10" y="10" width="2" height="3" fill="#1b1033"/><rect x="14" y="10" width="2" height="3" fill="#1b1033"/><rect x="10" y="10" width="1" height="1" fill="#f5f2ff"/><rect x="14" y="10" width="1" height="1" fill="#f5f2ff"/><rect x="8" y="13" width="2" height="1" fill="#ff6b81"/><rect x="16" y="13" width="2" height="1" fill="#ff6b81"/><rect x="11" y="14" width="1" height="1" fill="#1b1033"/><rect x="14" y="14" width="1" height="1" fill="#1b1033"/><rect x="12" y="15" width="2" height="1" fill="#1b1033"/><rect x="9" y="18" width="2" height="1" fill="#1b1033"/><rect x="15" y="18" width="2" height="1" fill="#1b1033"/></svg><svg class="char-svg" viewBox="5 1 16 20" shape-rendering="crispEdges" aria-hidden="true"><rect x="7" y="20" width="12" height="1" fill="#261d4a"/><rect x="9" y="7" width="8" height="1" fill="#ff6b6b"/><rect x="8" y="8" width="10" height="1" fill="#ff6b6b"/><rect x="7" y="9" width="12" height="7" fill="#ff6b6b"/><rect x="8" y="16" width="10" height="1" fill="#ff6b6b"/><rect x="9" y="17" width="8" height="1" fill="#c43c4c"/><rect x="18" y="9" width="1" height="7" fill="#c43c4c"/><rect x="17" y="16" width="1" height="1" fill="#c43c4c"/><rect x="7" y="15" width="1" height="1" fill="#c43c4c"/><rect x="8" y="16" width="1" height="1" fill="#c43c4c"/><rect x="10" y="8" width="2" height="1" fill="#ffc9c9"/><rect x="9" y="9" width="1" height="1" fill="#ffc9c9"/><rect x="10" y="10" width="2" height="3" fill="#1b1033"/><rect x="14" y="10" width="2" height="3" fill="#1b1033"/><rect x="10" y="10" width="1" height="1" fill="#f5f2ff"/><rect x="14" y="10" width="1" height="1" fill="#f5f2ff"/><rect x="8" y="13" width="2" height="1" fill="#ff6b81"/><rect x="16" y="13" width="2" height="1" fill="#ff6b81"/><rect x="11" y="14" width="1" height="1" fill="#1b1033"/><rect x="14" y="14" width="1" height="1" fill="#1b1033"/><rect x="12" y="15" width="2" height="1" fill="#1b1033"/><rect x="9" y="18" width="2" height="1" fill="#1b1033"/><rect x="15" y="18" width="2" height="1" fill="#1b1033"/><rect x="7" y="8" width="12" height="1" fill="#1b1033"/><rect x="9" y="7" width="3" height="2" fill="#5ce1ff"/><rect x="14" y="7" width="3" height="2" fill="#5ce1ff"/><rect x="9" y="7" width="1" height="1" fill="#ffffff"/><rect x="14" y="7" width="1" height="1" fill="#ffffff"/></svg></div></div>
+  <div class="wrap">
+    <div class="foot-grid">
+    <div class="foot-brand">
+      <a class="brand" href="../" aria-label="kwant home"><svg viewBox="0 0 16 17" width="38" height="38" shape-rendering="crispEdges" aria-hidden="true"><rect x="10" y="4" width="1" height="1" fill="#1d1147"/><rect x="10" y="1" width="2" height="2" fill="#ddd5ff"/><rect x="4" y="5" width="8" height="1" fill="#fff"/><rect x="3" y="6" width="10" height="1" fill="#fff"/><rect x="2" y="7" width="12" height="7" fill="#fff"/><rect x="3" y="14" width="10" height="1" fill="#fff"/><rect x="4" y="15" width="8" height="1" fill="#ddd5ff"/><rect x="13" y="7" width="1" height="7" fill="#ddd5ff"/><rect x="5" y="8" width="2" height="3" fill="#1d1147"/><rect x="9" y="8" width="2" height="3" fill="#1d1147"/><rect x="3" y="11" width="2" height="1" fill="#b8a9fb"/><rect x="11" y="11" width="2" height="1" fill="#b8a9fb"/><rect x="6" y="12" width="1" height="1" fill="#1d1147"/><rect x="9" y="12" width="1" height="1" fill="#1d1147"/><rect x="7" y="13" width="2" height="1" fill="#1d1147"/><rect x="4" y="16" width="2" height="1" fill="#ddd5ff"/><rect x="10" y="16" width="2" height="1" fill="#ddd5ff"/></svg><span>kwant</span></a>
+      <p>A self-hosted team of AI bots in one binary. Free and open source under AGPL-3.0.</p>
+      <p class="foot-star">kwant runs on coffee and GitHub stars. <a href="https://github.com/alexsergivan/kwant" rel="noopener">Toss one our way <svg class="pi" viewBox="0 0 9 8" shape-rendering="crispEdges" fill="currentColor" aria-hidden="true"><rect x="4" y="0" width="1" height="1"/><rect x="3" y="1" width="3" height="1"/><rect x="0" y="2" width="9" height="1"/><rect x="1" y="3" width="7" height="1"/><rect x="2" y="4" width="5" height="1"/><rect x="2" y="5" width="2" height="1"/><rect x="5" y="5" width="2" height="1"/><rect x="1" y="6" width="2" height="1"/><rect x="6" y="6" width="2" height="1"/></svg></a></p>
+    </div>
+    <nav aria-label="Product">
+      <h2>Product</h2>
+      <a href="/features">Features</a>
+      <a href="/pocket-apps">Pocket apps</a>
+      <a href="/docs/quickstart">Quickstart</a>
+      <a href="/docs/install">Install &amp; run</a>
+      <a href="/docs/phone">On your phone</a>
+      <a href="/self-hosted-ai-agents">Self-hosted AI agents</a>
+      <a href="/blog/">Blog</a>
+      <a href="/docs/mcp">MCP tools</a>
+    </nav>
+    <nav aria-label="Using kwant">
+      <h2>Using kwant</h2>
+      <a href="/docs/spaces">Spaces</a>
+      <a href="/docs/accounts">Accounts</a>
+      <a href="/docs/approvals">Approvals</a>
+      <a href="/docs/routines">Routines</a>
+    </nav>
+    <nav aria-label="Project">
+      <h2>Project</h2>
+      <a href="https://github.com/alexsergivan/kwant" rel="noopener">GitHub</a>
+      <a href="https://github.com/alexsergivan/kwant/issues" rel="noopener">Issues</a>
+      <a href="https://github.com/alexsergivan/kwant/blob/main/SECURITY.md" rel="noopener">Security</a>
+      <a href="/contact">Contact</a>
+      <a href="https://x.com/kwantbot" rel="noopener">X (@kwantbot)</a>
+    </nav>
+    <nav aria-label="Legal">
+      <h2>Legal</h2>
+      <a href="/privacy">Privacy</a>
+      <a href="/terms">Terms of use</a>
+      <a href="/terms#license">License</a>
+    </nav>
+    </div>
+    <div class="foot-base">
+      <p class="foot-legal">kwant is not affiliated with or endorsed by Anthropic, OpenAI, xAI, Google or Apple. Their names and products are trademarks of their owners.</p>
+      <p class="foot-notice"><strong>kwant has no token.</strong> Official X account is <a href="https://x.com/kwantbot" rel="noopener">@kwantbot</a>.</p>
+      <p class="foot-made">Made in Germany with <svg class="pi" viewBox="0 0 7 6" shape-rendering="crispEdges" fill="currentColor" role="img" aria-label="love"><rect x="1" y="0" width="2" height="1"/><rect x="4" y="0" width="2" height="1"/><rect x="0" y="1" width="7" height="1"/><rect x="0" y="2" width="7" height="1"/><rect x="1" y="3" width="5" height="1"/><rect x="2" y="4" width="3" height="1"/><rect x="3" y="5" width="1" height="1"/></svg></p>
+    </div>
+  </div>
+</footer>
+<script src="../assets/js/site.js?v=02a491b838" defer></script>
+<script src="../assets/js/pixel.js?v=0a1a3bf1e2" defer></script>
+<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"BlogPosting","@id":"https://kwant.si/blog/kwant-on-a-digitalocean-droplet#post","headline":"kwant on a DigitalOcean droplet in 5 minutes","description":"Create a DigitalOcean droplet, install kwant with one line, and open your bot team in your laptop's browser through an SSH tunnel.","url":"https://kwant.si/blog/kwant-on-a-digitalocean-droplet","mainEntityOfPage":"https://kwant.si/blog/kwant-on-a-digitalocean-droplet","image":"https://kwant.si/assets/og/blog-kwant-on-a-digitalocean-droplet.png?v=083f4ec972","inLanguage":"en","datePublished":"2026-12-01","dateModified":"2026-12-01","author":{"@id":"https://kwant.si/#org"},"publisher":{"@id":"https://kwant.si/#org"},"wordCount":698,"isPartOf":{"@id":"https://kwant.si/blog/#blog"},"about":{"@id":"https://kwant.si/#app"},"keywords":["self-hosted","how-to","vps","digitalocean","ai-agents"]},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"kwant","item":"https://kwant.si/"},{"@type":"ListItem","position":2,"name":"Blog","item":"https://kwant.si/blog/"},{"@type":"ListItem","position":3,"name":"kwant on a DigitalOcean droplet in 5 minutes","item":"https://kwant.si/blog/kwant-on-a-digitalocean-droplet"}]},{"@type":"Organization","@id":"https://kwant.si/#org","name":"kwant","alternateName":"kwnt","url":"https://kwant.si/","logo":"https://kwant.si/apple-touch-icon.png","sameAs":["https://github.com/alexsergivan/kwant"]}]}</script>
+<script type="application/json" id="cf-beacon">{"token": "7f6ed395033a43eea3885ad0943890c2"}</script>
+</body>
+</html>
