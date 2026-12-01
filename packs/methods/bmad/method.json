@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "id": "bmad",
+  "name": "BMad Method",
+  "best_for": "Big or new projects: a brief, requirements, a design and a technical plan first, then stories built one at a time.",
+  "roles": [
+    { "role_id": "analyst", "label": "Analyst (Mary)", "preset_hint": "research" },
+    { "role_id": "pm", "label": "Product manager (John)", "preset_hint": "product" },
+    { "role_id": "ux", "label": "UX designer (Sally)", "preset_hint": "designer" },
+    { "role_id": "architect", "label": "Architect (Winston)", "preset_hint": "lead" },
+    { "role_id": "po", "label": "Product owner (Sofia)", "preset_hint": "product" },
+    { "role_id": "dev", "label": "Builder (Amelia)", "preset_hint": ["frontend", "backend"] },
+    { "role_id": "reviewer", "label": "Code reviewer", "preset_hint": "qa" }
+  ],
+  "stages": [
+    { "id": "brief", "label": "Brief", "role_id": "analyst", "artifact_path": null, "text_file": "stages/brief.md", "reads": [], "gate": "person" },
+    { "id": "prd", "label": "Requirements", "role_id": "pm", "artifact_path": null, "text_file": "stages/prd.md", "reads": [], "gate": "person" },
+    { "id": "ux", "label": "UX design", "role_id": "ux", "artifact_path": null, "text_file": "stages/ux.md", "reads": [], "gate": "person" },
+    { "id": "architecture", "label": "Technical design", "role_id": "architect", "artifact_path": null, "text_file": "stages/architecture.md", "reads": [], "gate": "person" },
+    { "id": "stories", "label": "Stories", "role_id": "po", "artifact_path": null, "text_file": "stages/stories.md", "reads": [], "gate": "person" },
+    { "id": "story-plan", "label": "Story plan", "role_id": "dev", "artifact_path": null, "text_file": "stages/story-plan.md", "reads": [], "gate": "person" },
+    { "id": "build", "label": "Build", "role_id": "dev", "artifact_path": null, "text_file": "stages/build.md", "reads": [], "gate": "auto" },
+    { "id": "review", "label": "Code review", "role_id": "reviewer", "artifact_path": null, "text_file": "stages/review.md", "reads": [], "gate": "person" }
+  ],
+  "tracks": {
+    "all": ["brief", "prd", "ux", "architecture", "stories", "story-plan", "build", "review"],
+    "fewer": ["story-plan", "build", "review"]
+  },
+  "detect": ["_bmad/"],
+  "files_line": "Writes its files in _bmad-output/ in your repo.",
+  "source": {
+    "repo": "https://github.com/bmad-code-org/BMAD-METHOD",
+    "version": "v7.1.0",
+    "commit": "d3861524fe06d70d3acfe28e993b6671f50ee022",
+    "license": "MIT",
+    "attribution": "BMad Code, LLC",
+    "trademark_note": "BMad, BMad Method and BMad Core are trademarks of BMad Code, LLC. kwant only says it is compatible; it is not endorsed by or affiliated with BMad Code, LLC.",
+    "telemetry_off_env": { "DO_NOT_TRACK": "1" }
+  },
+  "cost_line": null,
+  "available": true
+}

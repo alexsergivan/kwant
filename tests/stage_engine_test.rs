@@ -378,6 +378,45 @@ async fn a_file_step_waits_for_its_file() {
     assert_eq!(changes(&env, &team_id).await.len(), 1, "the follow-up joined the open change");
 }
 
+/// df5: a BMad Method team's first request starts at BMad's first step, Brief, with the analyst's
+/// hat (no analyst on the team, so the lead wears it) and the pinned stage text.
+#[tokio::test]
+async fn a_bmad_teams_first_request_starts_at_the_brief_in_the_analysts_hat() {
+    let env = setup().await;
+    let (team_id, channel, _) = team(&env, "se-bmad", &[("TL6", "Tech Lead"), ("Be6", "Backend Engineer")]).await;
+    env.state.db.set_team_framework(&team_id, Some("bmad"), None).await.unwrap();
+    behave("TL6", "Brief drafted for your read.");
+    say_in(&env, &channel, "@TL6 add a search page").await;
+    wait_for("TL6's turn", || async { !prompts_of("TL6").is_empty() }).await;
+    settle(&env, &channel).await;
+
+    let tl = step_prompts("TL6");
+    assert_eq!(tl.len(), 1, "the lead gets the Brief block once: {tl:?}");
+    assert!(tl[0].contains("BMad Method · step \"Brief\". You are wearing the Analyst (Mary) hat for this step."), "{}", tl[0]);
+    assert!(tl[0].contains("You are Mary, the Business Analyst."), "{}", tl[0]);
+    assert!(tl[0].contains("`_bmad-output/brief-<slug>/brief-<slug>.md`"), "{}", tl[0]);
+    assert!(tl[0].contains("skills/method/bmad-agent-analyst/SKILL.md"), "the text credits its source: {}", tl[0]);
+    assert!(!tl[0].contains("change's last step"), "brief isn't the last step");
+    assert!(step_prompts("Be6").is_empty(), "the builder has no step yet");
+
+    let c = &changes(&env, &team_id).await[0];
+    assert_eq!(c["framework_id"], "bmad");
+    assert!(c["fallback_reason"].is_null(), "bmad is available: {c}");
+    assert_eq!(
+        statuses(c),
+        [
+            pair("brief", "now"),
+            pair("prd", "upcoming"),
+            pair("ux", "upcoming"),
+            pair("architecture", "upcoming"),
+            pair("stories", "upcoming"),
+            pair("story-plan", "upcoming"),
+            pair("build", "upcoming"),
+            pair("review", "upcoming"),
+        ]
+    );
+}
+
 /// A Framework this build can't run yet: the change runs kwant default and says why.
 #[tokio::test]
 async fn an_unavailable_framework_falls_back_to_kwant_default() {

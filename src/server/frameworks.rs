@@ -272,7 +272,8 @@ mod stage_block_tests {
 
     #[test]
     fn unknown_framework_or_stage_gives_none() {
-        assert_eq!(stage_block("bmad", "plan", "Lead"), None);
+        assert_eq!(stage_block("taskmaster", "plan", "Lead"), None);
+        assert_eq!(stage_block("bmad", "plan", "Lead"), None, "bmad has no plan stage");
         assert_eq!(stage_block("kwant", "deploy", "Lead"), None);
         // A stub Framework has no stages yet
         assert_eq!(stage_block("openspec", "plan", "Lead"), None);
