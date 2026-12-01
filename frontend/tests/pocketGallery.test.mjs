@@ -220,10 +220,16 @@ test('quiz: Use opens 3 questions, 2 of 3, Already set, and the dock shows the e
 test('Back returns to the gallery and Use again keeps the answers; the kit never swaps mid-sheet', async () => {
   fakeSettings(ON);
   const v = await mount(sheet());
-  await click(v.host.querySelector('[data-use="quiz"]'));
+  const use = v.host.querySelector('[data-use="quiz"]');
+  use.focus();
+  await click(use);
   await click(v.host.querySelector('[aria-label="1 round"]'));
-  await click(v.host.querySelector('[aria-label="Back to the gallery"]'));
+  assert.equal(document.activeElement, v.host.querySelector('[role="dialog"]'), 'focus stays in the sheet after Use');
+  const backBtn = v.host.querySelector('[aria-label="Back to the gallery"]');
+  backBtn.focus();
+  await click(backBtn);
   assert.equal(v.host.querySelector('[role="dialog"]').dataset.pocketSheet, 'gallery');
+  assert.equal(document.activeElement, v.host.querySelector('[role="dialog"]'), 'focus stays in the sheet after Back');
   await click(v.host.querySelector('[data-use="quiz"]'));
   assert.match(v.host.querySelector('[data-sends]').textContent, /1 round,/);
   assert.equal(v.host.querySelector('[data-kit]'), null);
@@ -321,6 +327,23 @@ test('Esc closes the gallery', async () => {
   const v = await mount(sheet({ onClose: () => closed++ }));
   await key(v.host.querySelector('[role="dialog"]'), 'Escape');
   assert.equal(closed, 1);
+});
+
+test('closing the sheet returns focus to the composer "+" when the opener is gone', async () => {
+  fakeSettings(ON);
+  const plus = document.createElement('button');
+  plus.setAttribute('data-composer-plus', '');
+  document.body.appendChild(plus);
+  const opener = document.createElement('button');
+  document.body.appendChild(opener);
+  opener.focus();
+  const v = await mount(sheet());
+  opener.remove();
+  v.done();
+  mounted.delete(v);
+  await settle();
+  assert.equal(document.activeElement, plus);
+  plus.remove();
 });
 
 // --- the page ----------------------------------------------------------------------------------------------------

@@ -636,14 +636,22 @@ export const PocketGallerySheet: React.FC<PocketGallerySheetProps> = ({ botName,
   const root = useRef<HTMLDivElement>(null);
   const titleId = useId();
   const sending = phase.s === 'sending';
-  useEscapeLayer(root, true, () => !sending && onClose(), { modal: true });
+  // The menu item that opened the sheet unmounts, so focus falls back to the composer's "+".
+  useEscapeLayer(root, true, () => !sending && onClose(), {
+    modal: true,
+    fallback: () => document.querySelector<HTMLElement>('[data-composer-plus]'),
+  });
 
   useEffect(() => {
     void loadPocketSettings();
   }, []);
   // Each step starts at its top, with focus on the sheet so the screen reader reads the new step.
+  const firstStep = useRef(true);
   useEffect(() => {
     root.current?.scrollTo?.({ top: 0 });
+    // The button that changed the step (Use, Back) unmounts; keep focus inside the sheet.
+    if (firstStep.current) firstStep.current = false;
+    else root.current?.focus({ preventScroll: true });
   }, [step.at]);
 
   const useKit = (kit: string) => {
