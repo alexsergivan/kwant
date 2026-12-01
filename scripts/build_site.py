@@ -425,8 +425,9 @@ def demo_video(root, d, label):
 
 
 SPRITE = {"product": "architect", "writer": "designer", "data": "research", "home": "brand"}
-PACK_ORDER = ["online-shop", "local-services", "agency", "sales", "real-estate", "recruiting", "helpers", "inbox", "home", "coding"]
-BUSINESS_PACKS = PACK_ORDER[:6]
+PACK_ORDER = ["online-shop", "local-services", "agency", "sales", "real-estate", "recruiting", "content-creator",
+              "helpers", "inbox", "home", "coding"]
+_BUSINESS = PACK_ORDER[:7]
 _PACKS = None
 
 
@@ -435,7 +436,24 @@ def packs():
     global _PACKS
     if _PACKS is None:
         _PACKS = {p.parent.name: json.loads(p.read_text()) for p in sorted((ROOT / "packs").glob("*/pack.json"))}
+        missing = sorted(set(_PACKS) - set(PACK_ORDER))
+        if missing:
+            sys.exit(f"build_site: packs/ has packs that PACK_ORDER doesn't list: {', '.join(missing)}. "
+                     "Add them to PACK_ORDER in scripts/build_site.py.")
     return _PACKS
+
+
+def pack_ids():
+    """PACK_ORDER, keeping only the packs this checkout has (content-creator is on main but not on every branch)."""
+    return [k for k in PACK_ORDER if k in packs()]
+
+
+def business_packs():
+    return [k for k in _BUSINESS if k in packs()]
+
+
+def all_packs_label():
+    return f"All {len(packs())} packs"
 
 
 def pack_href(root, pid):
@@ -468,11 +486,17 @@ def lower1(s):
     return s[0].lower() + s[1:]
 
 
+def never_text(n):
+    """A pack's "never" line for the website. The site says a draft waits for you to send it, not for "your OK"
+    (Mira 1521-4), so the Agency line loses its " without your OK"; the pack itself is unchanged."""
+    return n.replace(" without your OK.", ".")
+
+
 def pack_card(root, pid, h="h3"):
     p = packs()[pid]
     ticks = "".join(f'<li>{px_icon(IC["check"])}<span><b>{html.escape(b["name"])}</b>: {html.escape(b["line"])}</span></li>'
                     for b in p["bots"][:3])
-    never = f'<p class="never"><b>Never</b> {html.escape(lower1(p["never"][0]))}</p>' if p.get("never") else ""
+    never = f'<p class="never"><b>Never</b> {html.escape(lower1(never_text(p["never"][0])))}</p>' if p.get("never") else ""
     return (f'<li class="vcard px pcard"><div class="top">{team_avs(p)}<span class="meta">{pack_counts(p)}</span></div>'
             f'<{h}>{html.escape(p["label"])}</{h}><p class="line">{html.escape(p["card_line"])}</p>'
             f'<ul class="ticks">{ticks}</ul>{never}'
@@ -502,8 +526,8 @@ HOME_PERSONAS = [
      "TechLead plans, Frontend and Backend build, and QA tests every change. Dev mode watches one repo; you merge.",
      "thumb-v074-coding-agents-640.webp", "d", "kwant for developers"),
     ("business", "architect", "For business", "Bots for your shop, inbox and bookings",
-     "They draft answers to customer questions, sort enquiries and keep track of bookings. Nothing goes to a customer "
-     "without your OK.", "thumb-v0102-online-shop-640.webp", "b", "kwant for business"),
+     "They draft answers to customer questions, sort enquiries and keep track of bookings. You send every reply "
+     "yourself.", "thumb-v0102-online-shop-640.webp", "b", "kwant for business"),
     ("everyone", "user", "For everyone", "Everyday help, no code",
      "It plans, looks things up and writes. Routines check things while you sleep, and payments always ask you.",
      "thumb-v0960-inbox-job-640.webp", "e", "kwant for everyone"),
@@ -549,12 +573,15 @@ def home_team(root):
 
 
 def home_packs(root):
-    more = (f"{root}packs.html", "See all 10 packs") if "packs.html" in built_paths() else (nav_href(root, *NAV_PACKS), "Ready-made teams")
+    n = len(packs())
+    more = (f"{root}packs.html", f"See all {n} packs") if "packs.html" in built_paths() else (nav_href(root, *NAV_PACKS), "Ready-made teams")
+    tiles = "".join(pack_tile(root, k) for k in pack_ids())
+    tiles += (f'<li><a class="vcard px pack-tile more" href="{more[0]}">All {n} packs <span aria-hidden="true">→</span></a></li>')
     return (f'<section class="sec" id="packs" aria-labelledby="packs-title"><div class="wrap">'
             + sec_top("Packs", "Start with a ready-made team.", "packs-title",
                       "Pick a pack and answer a few questions. Its bots, skills and routines are set up, and routines stay "
                       "off until you turn them on.", more)
-            + f'<ul class="grid5 packs-home plain">{"".join(pack_tile(root, k) for k in PACK_ORDER)}</ul></div></section>')
+            + f'<ul class="grid4 packs-home plain">{tiles}</ul></div></section>')
 
 
 POCKET_KITS = ["Quiz night", "Secret Santa", "Sign-ups, RSVPs, votes", "Photo wall", "Guest guide", "Queue ticket"]
@@ -602,7 +629,9 @@ PERSONAS = {
         "small": "Free and open source · Works with the Claude Code, Codex or Grok logins you have",
         "also": ("self-hosted-ai-agents.html", "Self-hosted AI agents, compared"),
         "still": ("thumb-v074-coding-agents-640.webp", "The coding team at work: a request split into tasks for TechLead, Frontend, Backend and QA."),
-        "caption": "A request becomes a plan, a branch, a tested change and a Verified card.",
+        # The still is the Coding agents screen, so the caption says what it shows. The demo-video caption
+        # ("A request becomes a plan, a branch, a tested change and a Verified card.") comes back in PR 3.
+        "caption": "Your Claude Code and Codex logins, connected as coding agents.",
         "steps_h": "From request to merge in three steps.",
         "steps": [("thumb-v0102-frameworks-640.webp", "Pick a repo and a method",
                    "Dev mode watches one repo. Use kwant’s own method, OpenSpec, Spec Kit or Superpowers."),
@@ -629,19 +658,21 @@ PERSONAS = {
         "crumb": "For business", "kicker": "kwant for business", "role": "architect", "demo": "b",
         "h1": "AI agents for your business. They draft; you send.",
         "lede": "A team for your shop, your clients or your bookings. Bots read new mail, draft the answers and route each "
-                "enquiry to the right place. Nothing goes to a customer without your OK.",
+                "enquiry to the right place. Every reply waits for you, unsent.",
         "small": "Free and open source · One space per client or shop · Runs on your computer, Railway or your server",
         "also": None,
         "still": ("thumb-v0102-online-shop-640.webp", "The Online shop pack: Orders, Reviews and Listings bots with their routines."),
-        "caption": "A customer question comes in, a bot drafts the answer, and you OK it.",
+        # Describes the Online shop still. The demo-video caption ("A customer question comes in, a bot drafts
+        # the answer, and you OK it.") comes back in PR 3.
+        "caption": "The Online shop team: three bots, one job each.",
         "steps_h": "A message in, a draft out, your OK.",
         "steps": [("thumb-v0960-inbox-job-640.webp", "A message comes in",
                    "A customer question, a new enquiry or a booking request lands in your mail. A routine checks it on a schedule."),
                   ("thumb-v0100-local-services-640.webp", "A bot drafts the answer",
                    "The right bot drafts a reply from your notes and the order or booking email, and routes anything unusual to you."),
-                  ("clip-approval-poster-640.webp", "You OK it, even on your phone",
-                   "The draft waits in your mail app, unsent. Refunds, complaints and prices always come to you.")],
-        "packs": BUSINESS_PACKS, "packs_h": "Six ready-made teams for business.", "methods": False,
+                  ("clip-approval-poster-640.webp", "You send it, even from your phone",
+                   "The draft waits, unsent, in kwant or in your mail app. Refunds, complaints and prices always come to you.")],
+        "packs": "business", "packs_h": "Ready-made teams for your business.", "methods": False,
         "works_h": "It works with the tools you already use.",
         "works": [("Gmail or Outlook drafts", "Replies are saved in your mail app, still unsent."),
                   ("Any mailbox, read-only", "Bots read new mail over IMAP. They can’t send from it."),
@@ -754,9 +785,10 @@ def persona(key, root):
                 f'<div><h3 class="mono-label method-h">Pick a method</h3><ul class="plain">{mhtml}</ul></div></div>')
         sub = html.escape(c["card_line"])
     else:
-        body = f'<ul class="grid3 plain pcards">{"".join(pack_card(root, k) for k in p["packs"])}</ul>'
+        ids = business_packs() if p["packs"] == "business" else [k for k in p["packs"] if k in packs()]
+        body = f'<ul class="grid3 plain pcards">{"".join(pack_card(root, k) for k in ids)}</ul>'
         sub = "Pick one and answer a few questions. Routines stay off until you turn them on."
-    more = (f"{root}packs.html", "All 10 packs") if "packs.html" in built_paths() else (nav_href(root, *NAV_PACKS), "Ready-made teams")
+    more = (f"{root}packs.html", all_packs_label()) if "packs.html" in built_paths() else (nav_href(root, *NAV_PACKS), "Ready-made teams")
     packs_sec = (f'<section class="sec" aria-labelledby="pk-title"><div class="wrap">'
                  + sec_top("Your pack", p["packs_h"], "pk-title", sub, more) + body + '</div></section>')
     pocket = pocket_block(root, "pocket", "h2") if p.get("pocket") else ""
@@ -767,7 +799,7 @@ def persona(key, root):
     for pid in p["safe_packs"]:
         for n in pk[pid].get("never", [])[:2 if len(p["safe_packs"]) > 1 else 6]:
             nevers.append(f'<li>{px_icon(IC["shield"])}<span><b>{html.escape(pk[pid]["label"])}</b> never '
-                          f'{html.escape(lower1(n))}</span></li>')
+                          f'{html.escape(lower1(never_text(n)))}</span></li>')
     nevers.append(f'<li>{px_icon(IC["shield"])}<span>{p["safe_extra"]}</span></li>')
     safe = (f'<section class="sec" aria-labelledby="safe-title"><div class="wrap"><div class="safe px">'
             f'<div><p class="kicker mono-label">Safe by default</p><h2 id="safe-title">Risky steps ask first.</h2>'
@@ -1152,7 +1184,7 @@ def header(root, active, home_page=False):
         popular = "".join(f'<a class="q" href="{h}">{label}<span aria-hidden="true">→</span></a>' for h, label in pack_links if h)
     else:
         popular = f'<p class="q-names">{", ".join(label for _, label in POPULAR_PACKS)} and more.</p>'
-    all_packs = ("All 10 packs" if "packs.html" in built_paths() else "Ready-made teams")
+    all_packs = (all_packs_label() if "packs.html" in built_paths() else "Ready-made teams")
     who_menu = (f'<div class="mega two px"><ul>{"".join(row(*i) for i in who)}</ul>'
                 f'<div class="side"><span class="mono-label">Popular packs</span>{popular}'
                 f'<a class="all" href="{packs}">{all_packs} <span aria-hidden="true">→</span></a></div></div>')

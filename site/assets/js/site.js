@@ -330,10 +330,18 @@
     links.forEach(function (a, j) { if (i === j) a.setAttribute("aria-current", "true"); else a.removeAttribute("aria-current"); });
   }
   var seen = secs.map(function () { return false; });
+  // The last section is too short to reach the observer band, so the bottom of the page marks it (1521-7).
+  function atBottom() { return innerHeight + scrollY >= document.documentElement.scrollHeight - 2; }
+  function markFirst() { var first = seen.indexOf(true); if (first > -1) mark(first); }
   var io = new IntersectionObserver(function (entries) {
     entries.forEach(function (e) { var i = secs.indexOf(e.target); if (i > -1) seen[i] = e.isIntersecting; });
-    var first = seen.indexOf(true);
-    if (first > -1) mark(first);
+    if (!atBottom()) markFirst();
   }, { rootMargin: "-140px 0px -55% 0px" });
   secs.forEach(function (s) { if (s) io.observe(s); });
+  var wasBottom = false;
+  window.addEventListener("scroll", function () {
+    var b = atBottom();
+    if (b) mark(links.length - 1); else if (wasBottom) markFirst();
+    wasBottom = b;
+  }, { passive: true });
 })();
