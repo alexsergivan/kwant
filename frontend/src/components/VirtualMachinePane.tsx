@@ -1090,7 +1090,7 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
                 <div className="text-center p-6 text-zinc-500 text-xs">
                   <Globe size={32} className="mx-auto mb-2 opacity-40 text-zinc-500" />
                   <p>{browserReady ? 'Browser idle' : 'Browser unavailable'}</p>
-                  <p className="text-[10px] text-zinc-500 mt-1">{browserReady ? readyHint : isLocal ? 'Check that Chrome is installed, then use Restart browser below' : 'Use Restart browser below. If it keeps failing, the computer running kwant needs a look.'}</p>
+                  <p className="text-[10px] text-zinc-500 mt-1">{browserReady ? readyHint : isLocal ? 'Check that Chrome is installed, then use Restart browser below' : 'Use Restart browser below. If it keeps failing, the computer this runs on needs a look.'}</p>
                 </div>
               )}
             </div>
