@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { AlertTriangle, ChevronLeft, ChevronRight, CircleCheck, Copy, RotateCw, X } from 'lucide-react';
 import { CiteState, DocPage, copyQuote, docKind, formatSize, spaceDocsApi, updatedWhen } from '../spaceDocs';
 import { DocMark } from './DocMark';
+import { sheetShown } from '../pwa';
 
 const focusRing = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400';
 const secondaryBtn = `inline-flex items-center justify-center gap-1.5 px-3 rounded-lg text-xs font-medium text-zinc-200 border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 disabled:opacity-40 disabled:pointer-events-none ${focusRing}`;
@@ -43,6 +44,9 @@ export const DocViewerSheet: React.FC<{ open: DocViewerOpen; onClose: () => void
   const subId = useId();
   const gone = open.check === 'gone' || data === 'gone';
   const missing = open.check === 'missing';
+
+  // The phone's install banner would sit over the sheet's buttons.
+  useEffect(() => sheetShown(), []);
 
   useEffect(() => {
     const back = document.activeElement as HTMLElement | null;

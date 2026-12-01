@@ -1254,6 +1254,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const [editingKwant, setEditingKwant] = useState<Kwant | null>(null);
   const [deletingKwant, setDeletingKwant] = useState<Kwant | null>(null);
   const [editingTab, setEditingTab] = useState<EditTab>('profile');
+  // search-notes-and-files: the Memory note a search row opened (cleared when the bot's settings close).
+  const [focusNoteId, setFocusNoteId] = useState<string | null>(null);
   // Skills waiting for review, for the counts on the bot's header and Skills tab.
   const [pendingSkills, setPendingSkills] = useState<Skill[]>([]);
   // Bots' questions by id: open ones from the server, plus every question_updated since.
@@ -2483,7 +2485,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     return true;
   };
   openTargetRef.current = openTarget;
-  const openAgentSettings = (kwant: Kwant, tab: EditTab = 'profile') => {
+  const openAgentSettings = (kwant: Kwant, tab: EditTab = 'profile', noteId: string | null = null) => {
+    setFocusNoteId(noteId);
     setEditingTab(tab);
     setEditingKwant(kwant);
     playSfx('click');
@@ -5256,8 +5259,12 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           onSignInClaude={openClaudeSignIn}
           enginesRefreshKey={settingsClosedCount}
           initialTab={editingTab}
+          focusNoteId={focusNoteId}
           pendingSkills={editingKwant ? pendingSkillCounts[editingKwant.id] ?? 0 : 0}
-          onClose={() => setEditingKwant(null)}
+          onClose={() => {
+            setEditingKwant(null);
+            setFocusNoteId(null);
+          }}
           onOpenTask={
             missionBoard
               ? (id) => {
@@ -5404,7 +5411,20 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
             openConnections();
           }}
         />
-        {isSearchOpen && <SearchModal isOpen onClose={() => setIsSearchOpen(false)} kwants={kwants} onJump={handleJump} />}
+        {isSearchOpen && (
+          <SearchModal
+            isOpen
+            onClose={() => setIsSearchOpen(false)}
+            kwants={kwants}
+            channels={channels}
+            onJump={handleJump}
+            onOpenNote={(kwantId, noteId) => {
+              const k = kwants.find((x) => x.id === kwantId);
+              if (k) openAgentSettings(k, 'memory', noteId);
+              else pushToast('That bot no longer exists.');
+            }}
+          />
+        )}
       </Suspense>
 
       {editingChannelInstructions && (
