@@ -93,6 +93,8 @@ export function findSplitSecret(v: unknown, depth = 0): string | null {
  */
 const plain = (v: unknown, max: number): v is string => typeof v === 'string' && v.trim() !== '' && v.length <= max && !/[\u0000-\u0008\u000b-\u001f\u007f]/.test(v);
 const firstName = (v: unknown): v is string => plain(v, 40);
+// A cost's `what` is capped like the server does it: 60 characters (code points), so 60 emoji (120 UTF-16 units) still pass.
+const costName = (v: unknown): v is string => plain(v, 240) && [...v].length <= 60;
 const isId = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(v);
 const isCents = (v: unknown): v is number => isIndex(v) && v <= MAX_CENTS;
 const isSigned = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && Math.abs(v) <= MAX_CENTS;
@@ -133,7 +135,7 @@ function validMember(v: unknown): SplitMember | undefined {
 }
 
 function validCost(v: unknown, ids: Set<string>): SplitCost | undefined {
-  if (!isObj(v) || !isId(v.id) || !plain(v.what, 80) || !isCents(v.cents) || !isId(v.paid_by) || !ids.has(v.paid_by)) return undefined;
+  if (!isObj(v) || !isId(v.id) || !costName(v.what) || !isCents(v.cents) || !isId(v.paid_by) || !ids.has(v.paid_by)) return undefined;
   const at = optTime(v.added_at);
   if (at === undefined) return undefined;
   const by = v.added_by === undefined || v.added_by === null ? 'host' : v.added_by;
@@ -170,7 +172,7 @@ function validSummary(v: unknown, members: SplitMember[], costs: SplitCost[], to
   let l = fallback.last;
   if (v.last !== undefined) {
     if (v.last === null) l = null;
-    else if (isObj(v.last) && plain(v.last.what, 80) && firstName(v.last.by)) {
+    else if (isObj(v.last) && costName(v.last.what) && firstName(v.last.by)) {
       const at = optTime(v.last.at);
       if (at === undefined) return undefined;
       l = { what: v.last.what, by: v.last.by, at };

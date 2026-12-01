@@ -170,6 +170,14 @@ test('it refuses an unknown currency, more than 30 members and lines naming stra
   const lt = blk('on');
   lt.split.costs[0].what = '<b>Tapas</b> <3';
   ok(lt);
+  // A cost name is counted in characters like the server: 60 emoji (120 UTF-16 units) pass, 61 don't.
+  const emoji = blk('on');
+  emoji.split.costs[0].what = '🍷'.repeat(60);
+  emoji.split.summary.last.what = '🍷'.repeat(60);
+  ok(emoji);
+  const tooMany = blk('on');
+  tooMany.split.costs[0].what = '🍷'.repeat(61);
+  bad(tooMany, 'a cost name over 60 characters');
   // The currency table wins over a symbol that disagrees.
   const sym = blk('on');
   sym.split.currency.symbol = '$';
