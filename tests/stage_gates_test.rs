@@ -292,12 +292,16 @@ async fn refusals(env: &Env, channel: &str) -> Vec<String> {
 
 /// The person asks `lead` for a change; its reply posts the plan, says `Done:` and hands the build
 /// on, which the Plan's gate stops. Returns the change once the chat is quiet.
+/// `ask` must read as a change to the router's keywords (router/delivery.rs `keyword_plan`: a
+/// leading change verb such as "fix", "add" or "clean"): "speed up …" or "trim …" opens no change.
 async fn plan_and_hold(env: &Env, team_id: &str, channel: &str, lead: &str, dev: &str, ask: &str) -> Value {
     behave(lead, &format!("Plan: change the handler, then test it.\n@{dev} please build it.\nDone: the plan is above."));
     say_in(env, channel, &format!("@{lead} {ask}")).await;
     wait_for("the lead's turn", || async { !prompts_of(lead).is_empty() }).await;
     settle(env, channel).await;
-    the_change(env, team_id).await
+    let list = changes(env, team_id).await;
+    assert_eq!(list.len(), 1, "“{ask}” opened no change: does it lead with a change verb? {list:?}");
+    list[0].clone()
 }
 
 // --- tests ---
@@ -433,7 +437,7 @@ async fn the_stop_choice_is_read_from_the_change_not_the_team() {
 async fn ask_changes_keeps_the_step_and_the_note_reaches_its_bot() {
     let env = setup().await;
     let (team_id, channel, _) = coding_team(&env, "sg-ask", "TLe", "Bee", "").await;
-    let c = plan_and_hold(&env, &team_id, &channel, "TLe", "Bee", "speed up the export").await;
+    let c = plan_and_hold(&env, &team_id, &channel, "TLe", "Bee", "fix the slow export").await;
     let change_id = c["change_id"].as_str().unwrap().to_string();
     let gate_id = c["gate"]["gate_id"].as_str().unwrap().to_string();
 
@@ -596,7 +600,7 @@ async fn approve_after_the_card_was_dismissed_still_resumes_the_lead() {
 async fn ask_changes_after_the_card_was_dismissed_still_reaches_the_lead() {
     let env = setup().await;
     let (team_id, channel, _) = coding_team(&env, "sg-dis2", "TLk", "Bek", "").await;
-    let c = plan_and_hold(&env, &team_id, &channel, "TLk", "Bek", "trim the old logs").await;
+    let c = plan_and_hold(&env, &team_id, &channel, "TLk", "Bek", "clean up the old logs").await;
     let change_id = c["change_id"].as_str().unwrap().to_string();
     let gate_id = c["gate"]["gate_id"].as_str().unwrap().to_string();
     dismiss(&env, &gate_id).await;
