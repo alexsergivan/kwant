@@ -117,14 +117,26 @@ fn first_steps(method: &Method) -> Vec<StepState> {
         .collect()
 }
 
+/// The first line with words, without the bots it's addressed to: "@TL1 fix the login button" is
+/// titled "fix the login button" (also "@TL1, @Be1: …").
 fn title_of(text: &str) -> String {
-    let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("A change");
+    let line = text.lines().map(without_mentions).find(|l| !l.is_empty()).unwrap_or("A change");
     let t: String = line.chars().take(TITLE_CHARS).collect();
     if line.chars().count() > TITLE_CHARS {
         format!("{}…", t.trim_end())
     } else {
         t
     }
+}
+
+/// `line` trimmed, without its leading `@name` words and the `,`/`:` after them.
+fn without_mentions(line: &str) -> &str {
+    let mut rest = line.trim();
+    while let Some(after) = rest.strip_prefix('@') {
+        let end = after.find(|c: char| c.is_whitespace() || c == ',' || c == ':').unwrap_or(after.len());
+        rest = after[end..].trim_start_matches(|c: char| c.is_whitespace() || c == ',' || c == ':');
+    }
+    rest
 }
 
 /// Whether `bot` wears the role of step `step_id`.
@@ -823,6 +835,16 @@ mod tests {
         assert_eq!(title_of("\n  Fix the login button\nmore"), "Fix the login button");
         let long = "a".repeat(200);
         assert_eq!(title_of(&long).chars().count(), TITLE_CHARS + 1);
+    }
+
+    #[test]
+    fn a_title_drops_the_leading_mentions() {
+        assert_eq!(title_of("@TL1 fix the login button"), "fix the login button");
+        assert_eq!(title_of("@TL1, @Be1: fix the login button"), "fix the login button");
+        assert_eq!(title_of("@TL1\nfix the login button"), "fix the login button");
+        assert_eq!(title_of("fix it for @Be1 today"), "fix it for @Be1 today", "only leading mentions go");
+        assert_eq!(title_of("me@example.com is locked out"), "me@example.com is locked out");
+        assert_eq!(title_of("@TL1"), "A change");
     }
 
     #[tokio::test]
