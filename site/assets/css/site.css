@@ -1239,7 +1239,8 @@ a.vcard:focus-visible { outline: 2px solid var(--v6); outline-offset: 3px; }
 .pack-tile h3 { font-size: 17px; }
 .pack-tile p { margin: 0; color: var(--dim); font-size: 14px; }
 .pack-tile .meta { margin-top: auto; padding-top: 6px; color: var(--dim); font: 500 12px var(--mono); }
-.pack-tile.more { justify-content: center; align-items: center; color: var(--link); font-weight: 600; font-size: 16px; text-align: center; }
+.packs-home > li > .vcard { flex: 1; }
+.pack-tile.more { flex-direction: row; justify-content: center; align-items: center; gap: 6px; color: var(--link); font-weight: 600; font-size: 16px; text-align: center; }
 .pocket-split { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: 56px; align-items: center; }
 .pocket-split .kits { margin-top: 24px; }
 .pocket-go { margin: 28px 0 0; }
