@@ -110,12 +110,12 @@ async fn undo(e: &Env, action_id: &str) -> (StatusCode, Value) {
 }
 
 #[tokio::test]
-async fn catalogue_lists_the_nine_templates_and_preview_names_free_slots() {
+async fn catalogue_lists_the_ten_templates_and_preview_names_free_slots() {
     let e = setup().await;
     let (s, v) = call(&e.app, "GET", "/api/team-templates", &[], None).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     let ids: Vec<&str> = v["templates"].as_array().unwrap().iter().map(|t| t["id"].as_str().unwrap()).collect();
-    assert_eq!(ids, ["helpers", "inbox", "sales", "coding", "home", "local-services", "real-estate", "recruiting", "online-shop"]);
+    assert_eq!(ids, ["helpers", "inbox", "sales", "coding", "home", "local-services", "real-estate", "recruiting", "online-shop", "agency"]);
 
     let (s, p) = call(&e.app, "GET", "/api/team-templates/inbox/preview", &[], None).await;
     assert_eq!(s, StatusCode::OK, "{p}");
@@ -1157,6 +1157,118 @@ async fn online_shop_pack_creates_with_answers_paused_routines_and_one_undo() {
     }
     assert!(instructions.contains("we ask you once"), "{instructions}");
     assert!(!text(&texts, "Orders persona").contains("You work for"));
+    assert!(texts.iter().all(|(_, t)| !t.contains("{{")), "{texts:?}");
+    assert!(v["routines"].as_array().unwrap().iter().all(|r| r["enabled"] == false), "{v}");
+}
+
+/// agency-pack: the Agency / freelancer pack is listed with every other pack. Its answers fill
+/// the team's texts (the payment terms word for word), empty answers fall back to asking once, all
+/// three routines start paused, every never rule is in the team's instructions and every persona,
+/// and one Undo removes it all.
+#[tokio::test]
+async fn agency_pack_creates_with_answers_paused_routines_and_one_undo() {
+    let e = setup().await;
+    let (s, cat) = call(&e.app, "GET", "/api/team-templates", &[], None).await;
+    assert_eq!(s, StatusCode::OK);
+    let entries = cat["templates"].as_array().unwrap();
+    // The catalogue lists every pack in packs/index.json, in its order: ten, Agency / freelancer last
+    let index: Vec<String> = serde_json::from_str(include_str!("../packs/index.json")).unwrap();
+    let ids: Vec<&str> = entries.iter().map(|t| t["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, index, "{cat}");
+    assert_eq!((ids.len(), ids.last().copied()), (10, Some("agency")), "{cat}");
+    let ag = entries.iter().find(|t| t["id"] == "agency").unwrap();
+    assert_eq!(ag["label"], "Agency / freelancer");
+    let asks: Vec<&str> = ag["asks"].as_array().unwrap().iter().map(|a| a["id"].as_str().unwrap()).collect();
+    assert_eq!(asks, ["business_name", "services", "ideal_client", "payment_terms"]);
+    assert_eq!(ag["routines"].as_array().unwrap().len(), 3, "{ag}");
+    assert!(ag["routines"].as_array().unwrap().iter().all(|r| r["enabled"] == false), "{ag}");
+    assert_eq!(ag["never"].as_array().unwrap().len(), 6, "{ag}");
+    assert!(ag.get("instructions").is_none() && ag["bots"][0].get("persona").is_none(), "{ag}");
+    let never: Vec<String> = ag["never"].as_array().unwrap().iter().map(|n| n.as_str().unwrap().to_string()).collect();
+
+    let before = counts(&e).await;
+    for (body, status, code, field) in [
+        (json!({"template_id": "agency", "answers": {"hourly_rate": "£80"}}), StatusCode::BAD_REQUEST, "unknown_field", "answers.hourly_rate"),
+        (json!({"template_id": "agency", "answers": {"services": 5}}), StatusCode::BAD_REQUEST, "bad_answer", "answers.services"),
+        (json!({"template_id": "agency", "answers": {"payment_terms": "x".repeat(1001)}}), StatusCode::BAD_REQUEST, "bad_answer", "answers.payment_terms"),
+    ] {
+        let (s, v) = create(&e, body.clone()).await;
+        assert_eq!((s, v["code"].as_str(), v["field"].as_str()), (status, Some(code), Some(field)), "{body} → {v}");
+    }
+    assert_eq!(counts(&e).await, before);
+
+    let terms = "Invoices are due within 14 days. New projects pay half up front.";
+    let body = json!({"template_id": "agency", "answers": {
+        "business_name": "  Northlight Studio\u{200B} ",
+        "services": "Brand design and websites",
+        "ideal_client": "",
+        "payment_terms": terms,
+    }});
+    let (s, v) = create(&e, body).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    assert_eq!(v["team"]["name"], "studio", "{v}");
+    assert_eq!(v["bots"].as_array().unwrap().len(), 3);
+    assert_eq!(v["skills"].as_array().unwrap().len(), 6);
+    let routines = v["routines"].as_array().unwrap();
+    assert_eq!(routines.len(), 3, "{v}");
+    assert!(routines.iter().all(|r| r["enabled"] == false), "{v}");
+    let after = counts(&e).await;
+    assert_eq!(
+        after,
+        Counts {
+            bots: before.bots + 3,
+            teams: before.teams + 1,
+            chats: before.chats + 1,
+            skills: before.skills + 6,
+            routines: before.routines + 3,
+            actions: before.actions + 1,
+        }
+    );
+    let ids: Vec<&str> = v["bots"].as_array().unwrap().iter().map(|b| b["id"].as_str().unwrap()).collect();
+    let saved: Vec<_> = e.state.db.list_routines(&e.space).await.unwrap().into_iter().filter(|r| ids.contains(&r.kwant_id.as_str())).collect();
+    assert_eq!(saved.len(), 3);
+    assert!(saved.iter().all(|r| !r.enabled), "routines ship paused");
+
+    let texts = team_texts(&e, &v).await;
+    let instructions = text(&texts, "team instructions");
+    assert!(instructions.contains("\n- Name: Northlight Studio\n"), "{instructions}");
+    assert!(instructions.contains("\n- What we do for clients: Brand design and websites\n"), "{instructions}");
+    assert!(instructions.contains(&format!("\n- Payment terms, quoted word for word in reminders: {terms}\n")), "{instructions}");
+    // An empty answer leaves its line out
+    assert!(!instructions.contains("A good fit for us"), "{instructions}");
+    let lead = text(&texts, "Clients persona");
+    assert!(lead.contains("You work for Northlight Studio."), "{lead}");
+    assert!(text(&texts, "skill Sort a new enquiry").contains("Sign every draft as Northlight Studio."));
+    assert!(text(&texts, "skill Draft a payment reminder").contains("Sign every draft as Northlight Studio."));
+    assert!(texts.iter().all(|(_, t)| !t.contains("{{") && !t.contains('\u{200B}')), "{texts:?}");
+    // Every never rule the catalogue shows is in the team's "Never without you" block and in
+    // every bot's persona
+    for n in &never {
+        let line = format!("- Never {}{}", n[..1].to_lowercase(), &n[1..]);
+        assert!(instructions.contains(&line), "{line}: {instructions}");
+        for bot in ["Clients", "Leads", "Billing"] {
+            let persona = text(&texts, &format!("{bot} persona"));
+            assert!(persona.contains(&format!("- {n}")), "{bot}: {n}: {persona}");
+        }
+    }
+
+    // One Undo removes the bots, the chat, the six skills and all three routines
+    let (s, u) = undo(&e, v["action_id"].as_str().unwrap()).await;
+    assert!(s.is_success(), "{s} {u}");
+    let undone = counts(&e).await;
+    assert_eq!(Counts { actions: undone.actions, ..before }, undone);
+
+    // With no answers at all, the about lines are left out and the team asks once instead
+    let e = setup().await;
+    let (s, v) = create(&e, json!({"template_id": "agency"})).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let texts = team_texts(&e, &v).await;
+    let instructions = text(&texts, "team instructions");
+    for gone in ["- Name:", "- What we do for clients:", "- A good fit for us:", "- Payment terms"] {
+        assert!(!instructions.contains(gone), "{gone}: {instructions}");
+    }
+    assert!(instructions.contains("we ask you once"), "{instructions}");
+    assert!(!text(&texts, "Clients persona").contains("You work for"));
     assert!(texts.iter().all(|(_, t)| !t.contains("{{")), "{texts:?}");
     assert!(v["routines"].as_array().unwrap().iter().all(|r| r["enabled"] == false), "{v}");
 }
