@@ -436,7 +436,9 @@ export class SantaApp {
     const host = this.host();
     const after = v.facts.reveal === 'scheduled' || v.facts.reveal === 'shown' ? 'the reveal' : 'the gift day';
     const why = v.keep_days !== undefined ? ` (${v.keep_days} day${v.keep_days === 1 ? '' : 's'} after ${after})` : '';
-    const text = full ? `Kept on ${poss(host)} computer until ${day(at)}${why}, then deleted.` : `Everything here is deleted on ${day(at)}.`;
+    // Mira M2: on a public box (made_with set) the data is on that server, not on the organizer's computer.
+    const where = this.api.madeWith ? this.env.location.host : `${poss(host)} computer`;
+    const text = full ? `Kept on ${where} until ${day(at)}${why}, then deleted.` : `Everything here is deleted on ${day(at)}.`;
     return h('div', { class: 'keep', 'data-keep': '' }, icon('lock', 'pi'), h('span', null, text));
   }
 

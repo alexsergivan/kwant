@@ -14,7 +14,7 @@ import { closedPick, Pick, picker } from './picker';
 import { chipLabel, notPast, openSlots, timeLabel, whenLabel } from './slots';
 import { bookingFrom, deskFrom, DeskView, Msg, Screen, screenOf, slotsFrom } from './view';
 import { bookingWhen, strip } from './strip';
-import { santaCard } from './santa-card';
+import type { santaCard } from './santa-card';
 
 /** design.md "For Iris" 4: without a socket the page asks `state` every 15 s. */
 export const POLL_DESK_MS = 15_000;
@@ -28,7 +28,11 @@ export type DeskEnv = Env & {
   clearInterval: (id: number) => void;
   /** localStorage when the browser allows it: the outbox. */
   store?: Store | null;
+  /** santa-public v2: the Santa ready card's own chunk (desk/card.ts), passed in by main so it is never in a first load. */
+  card?: () => Promise<{ santaCard: typeof santaCard }>;
 };
+/** The make desk's ask in its hello (Mira D2). */
+const MAKE_ASK = 'Tell me about your group in one message: how many people, the budget and the gift day.';
 
 type JoinDraft = { name: string; pin: string };
 type BackDraft = { name: string; pin: string; code: string; newPin: string; reset: boolean };
@@ -79,6 +83,7 @@ export class DeskApp {
   /** Messages already drawn: only new ones get the entrance motion. */
   private drawn = new Set<string>();
   private painted = false;
+  private sc?: typeof santaCard | 0;
   private stick = true;
   private sending = false;
   /** pa13b: the Pick a time sheet. */
@@ -503,7 +508,7 @@ export class DeskApp {
 
   private hero(v: DeskView): HTMLElement {
     const n = this.n();
-    const sub = [v.place, n.anon ? '' : `hosted by ${n.host}`].filter(Boolean).join(' · ');
+    const sub = v.make ? 'A kwant bot that makes your Secret Santa' : [v.place, n.anon ? '' : `hosted by ${n.host}`].filter(Boolean).join(' · ');
     return h('div', { class: 'hero' }, bell(64), h('div', null, h('h1', { id: 'title' }, v.title), sub ? h('div', { class: 'soft sub' }, sub) : null));
   }
 
@@ -566,20 +571,20 @@ export class DeskApp {
     const form = h(
       'form',
       { class: 'body', novalidate: true, 'aria-labelledby': 'title' },
-      this.keep(bk ? book.keep_booking(n, v.keep_days) : `${n.Host} and ${n.hosts} bot, ${n.bot}, read this chat. ${n.bot} answers first. ${this.keepTail(v)}`),
+      this.keep(bk ? book.keep_booking(n, v.keep_days) : v.make ? `${n.bot} and ${n.host} can read this chat. ${this.keepTail(v)}` : `${n.Host} and ${n.hosts} bot, ${n.bot}, read this chat. ${n.bot} answers first. ${this.keepTail(v)}`),
       this.hero(v),
-      h('div', { class: 'say' }, h('div', { class: 'b' }, bk ? book.join_say(n, v.what) : `Ask me anything about your stay: Wi-Fi, check-out, parking. I answer from ${n.hosts} house guide and ask ${n.host} when I can't.`)),
-      h('div', null, h('label', { class: 'lbl', for: 'd-name' }, 'Your first name ', h('small', { id: 'name-why' }, `${n.host} sees it`)), name),
+      h('div', { class: 'say' }, h('div', { class: 'b' }, bk ? book.join_say(n, v.what) : v.make ? "Tell me about your group in one message. I'll make it and give you one QR code for everyone." : `Ask me anything about your stay: Wi-Fi, check-out, parking. I answer from ${n.hosts} house guide and ask ${n.host} when I can't.`)),
+      h('div', null, h('label', { class: 'lbl', for: 'd-name' }, 'Your first name ', h('small', { id: 'name-why' }, v.make ? 'your group sees it' : `${n.host} sees it`)), name),
       pin ? h('div', null, h('label', { class: 'lbl', for: 'd-pin' }, 'Pick a 4-digit PIN ', h('small', { id: 'pin-why' }, 'to come back on another phone')), pin.el) : null,
       this.problemBox(),
       btn,
       h(
         'div',
         { class: 'ginfos' },
-        h('p', { class: 'ginfo' }, dIcon('bot'), h('span', null, `${n.bot} is a bot. To write a reply it sends your message to ${n.hosts} AI service. Nothing else about you leaves ${n.hosts} computer.`)),
-        h('p', { class: 'ginfo' }, dIcon('person'), h('span', null, bk ? book.join_nobook(n) : `${n.bot} can't say yes to anything: a late check-out or an extra night is ${n.hosts} call.`)),
+        h('p', { class: 'ginfo' }, dIcon('bot'), h('span', null, v.make ? `${n.bot} is a bot. To reply it sends your messages to an AI model. No email, no account.` : `${n.bot} is a bot. To write a reply it sends your message to ${n.hosts} AI service. Nothing else about you leaves ${n.hosts} computer.`)),
+        h('p', { class: 'ginfo' }, dIcon('person'), h('span', null, bk ? book.join_nobook(n) : v.make ? `${n.bot} only makes Secret Santas. It can't see or share anyone's match, not even yours.` : `${n.bot} can't say yes to anything: a late check-out or an extra night is ${n.hosts} call.`)),
       ),
-      h('p', { class: 'center' }, this.linkButton("I've joined before", () => this.goRejoin(), 'to-rejoin')),
+      v.make ? null : h('p', { class: 'center' }, this.linkButton("I've joined before", () => this.goRejoin(), 'to-rejoin')),
     );
     form.addEventListener('submit', (e) => {
       e.preventDefault();
@@ -772,7 +777,7 @@ export class DeskApp {
     // Bell's hello is the page's own (the box keeps no greeting): first in the thread, under today's divider when empty.
     const first = v.messages[0]?.at;
     items.push(divider(first ?? new Date(now).toISOString()));
-    items.push(this.botBubble(bk ? book.hello(me.name, n) : `Hi ${me.name}! I'm ${n.bot}, ${n.hosts} bot. ${v.make ? 'Tell me about your group in one message: how many people, the budget and the gift day.' : `Ask me about the stay. If I don't know, I'll ask ${n.host}.`}`, 'hello'));
+    items.push(this.botBubble(bk ? book.hello(me.name, n) : `Hi ${me.name}! I'm ${n.bot}, ${v.make ? `a kwant bot. ${MAKE_ASK} I'll do the rest.` : `${n.hosts} bot. Ask me about the stay. If I don't know, I'll ask ${n.host}.`}`, 'hello'));
     for (const m of v.messages) {
       items.push(divider(m.at));
       items.push(this.msg(m, n));
@@ -822,7 +827,7 @@ export class DeskApp {
         b.addEventListener('click', () => this.openPick('', 'pk-open-start'));
         chips.unshift(b);
       }
-      starters = h('div', { class: 'gstart', role: 'group', 'aria-label': 'Quick questions' }, chips);
+      starters = h('div', { class: v.make ? 'gstart ex' : 'gstart', role: 'group', 'aria-label': 'Quick questions' }, chips);
     }
     return h('div', { class: 'chat' }, this.bookingStrip(v, n), this.offbar(), h('div', { class: 'tw' }, thread, pill), starters, this.composer(v, n, slow));
   }
@@ -862,8 +867,20 @@ export class DeskApp {
     const bot = this.botBubble(m.offers ? [m.text, this.offers(m)] : m.text, m.id, m.at);
     // santa-public v2: Santa's "ready" card sits under its message, the width of the thread.
     if (!m.card) return bot;
+    // The card's code is its own chunk: fetched the first time a card shows, then the thread is drawn again.
+    if (!this.sc) {
+      if (this.sc !== 0 && this.env.card) {
+        this.sc = 0;
+        void this.env.card().then((c) => {
+          this.sc = c.santaCard;
+          this.paint(true);
+        });
+      }
+      return bot;
+    }
+    const santaCard = this.sc;
     const nav = typeof navigator === 'undefined' ? undefined : (navigator as never);
-    return h('div', { class: 'gmc' }, bot, santaCard(m.card, { nav, store: this.env.store, open: (u) => void globalThis.open?.(u, '_blank', 'noopener') }));
+    return h('div', { class: 'gmc' }, bot, santaCard(m.card, { nav, store: this.env.store, open: (u) => void globalThis.open?.(u, '_blank', 'noopener'), icon: dIcon, face: () => bell(28) }));
   }
 
   /** A booking note's time: its own start, else its slot's. Without either the note says it without a time. */

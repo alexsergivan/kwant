@@ -111,7 +111,7 @@ async function main(): Promise<void> {
       app = new GatherApp(root, { ...env, store: store(), random: (b: Uint8Array) => w.crypto.getRandomValues(b) }, code);
     } else if (k === 'desk') {
       const { DeskApp } = await import('./desk/desk');
-      app = new DeskApp(root, { ...env, store: store() }, code);
+      app = new DeskApp(root, { ...env, store: store(), card: () => import('./desk/card') }, code);
     } else if (k === 'queue') {
       // pa11b: the Queue ticket's own chunk; the buzz panel reads this window (vibrate, sound, wake lock).
       const { QueueApp } = await import('./queue/queue');

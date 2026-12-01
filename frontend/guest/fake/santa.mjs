@@ -44,6 +44,8 @@ const off = { sent: [], received: [], left_today: 0, max_chars: 200, open: false
 
 export const santaScenarios = {
   'santa-v2-join': { state: 401, info: facts, join: seat({ ...facts, my_wish: null }), madeWith: MADE_WITH, asksOff: true },
+  // M2: the same join without made_with (a private box): the keep line names the organizer's computer.
+  'santa-v2-join-plain': { state: 401, info: facts, join: seat({ ...facts, my_wish: null }), asksOff: true },
   'santa-v2-waiting': { state: seat({ ...facts, my_wish: 'Warm socks' }), madeWith: MADE_WITH, asksOff: true },
   'santa-v2-unwrap': { state: seat({ ...drawn, can_open: true }), open: { match: secretMatch, asks: off }, madeWith: MADE_WITH, asksOff: true },
   'santa-v2-match': { state: seat({ ...drawn, opened: true, match: { ...jonas, wish: null }, asks: off }), madeWith: MADE_WITH, asksOff: true },

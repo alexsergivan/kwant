@@ -5,7 +5,7 @@
 // Copy invite, Share, Join yourself. Every value is shown as given: the page counts nothing and parses no HTML.
 import { h } from '../dom';
 import { clock, day } from '../app';
-import { bell, dIcon } from './look';
+import type { DeskIcon } from './look';
 import type { SantaCard } from './view';
 import type { Store } from './outbox';
 
@@ -15,10 +15,14 @@ export interface CardEnv {
   store?: Store | null;
   /** Opens a link in a new tab without leaving it in the page (window.open). */
   open?: (url: string) => void;
+  /** The desk's icons and Santa's 28 px face, handed in so this chunk shares no module with the desk (look.ts). */
+  icon: (name: DeskIcon) => SVGSVGElement;
+  face: () => HTMLElement;
 }
 
 const NS = 'http://www.w3.org/2000/svg';
 const SAVED = 'kw-santa-saved:';
+let dIcon: CardEnv['icon'];
 
 /** The join QR as one SVG path; filled in once the small `qr` chunk is here. */
 function qrBox(url: string, title: string): HTMLElement {
@@ -106,6 +110,7 @@ function orgStep(c: SantaCard, org: string, env: CardEnv, said: HTMLElement): HT
 const keepLine = (c: SantaCard): HTMLElement | null => (c.delete_on ? h('p', { class: 'keep' }, dIcon('clock'), `Deleted on ${day(c.delete_on)}.`) : null);
 
 export function santaCard(c: SantaCard, env: CardEnv): HTMLElement {
+  dIcon = env.icon;
   const title = c.title || 'Secret Santa';
   const said = h('p', { class: 'vh', role: 'status', 'aria-live': 'polite' });
   const pill = (...k: (Node | string)[]) => h('li', null, ...k);
@@ -113,7 +118,7 @@ export function santaCard(c: SantaCard, env: CardEnv): HTMLElement {
   return h(
     'section',
     { class: 'scard', 'data-santa-card': c.code, 'aria-label': `Your Secret Santa is ready: ${title}` },
-    h('div', { class: 'sc-h' }, bell(28), h('div', null, h('p', { class: 'sc-k' }, 'Secret Santa · ready'), h('h3', { class: 'sc-t' }, title))),
+    h('div', { class: 'sc-h' }, env.face(), h('div', null, h('p', { class: 'sc-k' }, 'Secret Santa · ready'), h('h3', { class: 'sc-t' }, title))),
     h(
       'ul',
       { class: 'sc-f' },

@@ -97,6 +97,10 @@ export const deskScenarios = {
   'desk-santa-noorg': { state: sseat({ messages: santaChat(false) }), face: sface },
   // The desk's first screen with made_with on (the strip under the join form).
   'desk-santa-join': { state: 401, join: sseat(), face: sface, madeWith: MADE_WITH },
+  // B1 (Lin): a make desk numbers a taken name ("Ana 2"), refuses name-only rejoin (403 no_rejoin) and rate-limits (429).
+  'desk-santa-join-taken': { state: 401, join: sseat(), face: sface, madeWith: MADE_WITH, joinAs: 'Ana 2' },
+  'desk-santa-join-norejoin': { state: 401, join: sseat(), face: sface, joinError: { status: 403, error: 'no_rejoin' } },
+  'desk-santa-join-slow': { state: 401, join: sseat(), face: sface, joinError: { status: 429, error: 'slow_down' } },
   // D2: Santa's greeting (the page's own hello) with starters; in a make desk a starter fills the composer instead of sending.
   'desk-santa-greet': { state: sseat({ starters: ['Office party, 8 people, €25, gifts on Dec 18', 'Family, 6 people, keep Mia and Sam apart'], messages: [] }), face: sface, madeWith: MADE_WITH },
 
@@ -166,7 +170,8 @@ export function deskEnvelope({ code, version, me, view, ended = false, madeWith 
     pocket: {
       code, kit: 'desk', title: view?.title ?? face.title, state: ended ? 'ended' : 'open', opens_at: null, closes_at: null,
       ended_at: ended ? ago(60) : null, expires_at: ended ? new Date(Date.now() + 7 * 86400000).toISOString() : null,
-      players: null, max_players: null, needs_pin: true, retention: { kind: 'after_last_message', days: 7 },
+      players: null, max_players: null, needs_pin: !view?.make, // Lin: a make desk has no PIN
+      retention: { kind: 'after_last_message', days: 7 },
     },
     ...(me ? { me: { id: me.id, name: me.name, avatar: me.avatar, team: null, notices: [] } } : {}),
     view,
@@ -208,10 +213,10 @@ export class DeskBox {
     if (what === 'info') return { status: 200, body: this.env(false) };
     if (what === 'join') {
       if (this.s.joinError) return err(this.s.joinError.status, this.s.joinError.error, this.s.joinError);
-      if (!/^\d{4}$/.test(body.pin ?? '')) return err(400, 'pin_required', { message: 'Pick a 4-digit PIN.' });
+      if (!this.s.face?.make && !/^\d{4}$/.test(body.pin ?? '')) return err(400, 'pin_required', { message: 'Pick a 4-digit PIN.' });
       if (!this.s.join) return err(409, 'name_taken');
       this.seat = copy(this.s.join);
-      const name = body.name ?? this.seat.me.name;
+      const name = this.s.joinAs ?? body.name ?? this.seat.me.name; // Lin (B1): a make desk numbers a taken name
       this.seat.me = { ...this.seat.me, name, avatar: body.avatar ?? this.seat.me.avatar };
       this.seat.view.me = { ...this.seat.view.me, name };
       this.version++;

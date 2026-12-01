@@ -25,12 +25,15 @@ const m = await loadBundled(`
   export { madeCard } from './guest/src/santa/endcard';
   export { cardFrom, deskFrom } from './guest/src/desk/view';
   export { santaCard } from './guest/src/desk/santa-card';
+  export { bell, dIcon } from './guest/src/desk/look';
   export { DeskApp } from './guest/src/desk/app';
   export { SantaApp } from './guest/src/santa/app';
   export { SantaHost } from './guest/src/santa-remote/app';
   export { santaHostFrom } from './guest/src/santa-remote/view';
   export { hostKey, remoteToken } from './guest/src/remote/link';
 `);
+/** The card as the desk draws it: the desk's icons and Santa's face handed in. */
+const santaCard = (c, e = {}) => m.santaCard(c, { icon: m.dIcon, face: () => m.bell(28), ...e });
 const flush = async () => {
   for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 0));
 };
@@ -59,6 +62,7 @@ function harness(Box, name, App, opts = {}) {
     now: () => Date.parse('2026-12-05T10:00:00Z'),
     location: { pathname: '/p/t', protocol: 'https:', host: 'santa.kwant.si' },
     store: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) },
+    card: async () => ({ santaCard: m.santaCard }),
   };
   const root = document.getElementById('app');
   root.replaceChildren();
@@ -168,7 +172,7 @@ test('card: organizer link first and masked; the key is never in the page; copy 
   const opened = [];
   const store = memStore();
   const nav = { clipboard: { writeText: async (t) => copied.push(t) } };
-  const el = m.santaCard(goodCard, { nav, store, open: (u) => opened.push(u) });
+  const el = santaCard(goodCard, { nav, store, open: (u) => opened.push(u) });
   document.body.append(el);
   await flush();
   const key = 'abcdefabcdefabcdef';
@@ -196,16 +200,16 @@ test('card: organizer link first and masked; the key is never in the page; copy 
   await click(document.activeElement);
   assert.equal(opened.length, 2);
   el.remove();
-  const again = m.santaCard(goodCard, { nav, store });
+  const again = santaCard(goodCard, { nav, store });
   assert.ok(again.querySelector('.sc-fold'), 'folded next time for this code');
-  assert.ok(m.santaCard({ ...goodCard, code: 'other1' }, { nav, store }).querySelector('.sc-key'), 'another Santa is not folded');
+  assert.ok(santaCard({ ...goodCard, code: 'other1' }, { nav, store }).querySelector('.sc-key'), 'another Santa is not folded');
 });
 
 test('card: facts as pills, QR drawn here, Copy invite, Share, Join yourself, the delete-on note; no organizer step for others', async () => {
   const copied = [];
   const shared = [];
   const nav = { clipboard: { writeText: async (t) => copied.push(t) }, share: async (d) => shared.push(d) };
-  const el = m.santaCard(goodCard, { nav, store: memStore() });
+  const el = santaCard(goodCard, { nav, store: memStore() });
   document.body.append(el);
   await flush();
   assert.match(el.getAttribute('aria-label'), /Your Secret Santa is ready: Office Santa/);
@@ -228,12 +232,12 @@ test('card: facts as pills, QR drawn here, Copy invite, Share, Join yourself, th
   assert.equal(join.getAttribute('href'), goodCard.join_url);
   assert.equal(join.getAttribute('rel'), 'noopener noreferrer');
   assert.match(el.querySelector('.keep').textContent, /^Deleted on .*Dec 25.*\.$/);
-  assert.equal(m.santaCard({ ...goodCard, delete_on: undefined }, { nav }).querySelector('.keep'), null);
-  assert.deepEqual([...m.santaCard({ ...goodCard, reveal: false, reveal_at: undefined, keep_apart: [] }, { nav }).querySelectorAll('.sc-f li')].map((x) => x.textContent).slice(2), ['No reveal']);
+  assert.equal(santaCard({ ...goodCard, delete_on: undefined }, { nav }).querySelector('.keep'), null);
+  assert.deepEqual([...santaCard({ ...goodCard, reveal: false, reveal_at: undefined, keep_apart: [] }, { nav }).querySelectorAll('.sc-f li')].map((x) => x.textContent).slice(2), ['No reveal']);
   el.remove();
 
   const { organizer_url, ...theirs } = goodCard;
-  const other = m.santaCard({ ...theirs, title: '<img src=x onerror=alert(1)>' }, { nav: {} });
+  const other = santaCard({ ...theirs, title: '<img src=x onerror=alert(1)>' }, { nav: {} });
   assert.equal(other.querySelector('.sc-org'), null, 'no organizer link in anyone else\'s copy');
   assert.equal(other.querySelector('img'), null, 'the title is text');
   await click([...other.querySelectorAll('button')].find((b) => b.textContent === 'Copy invite'));
@@ -267,7 +271,7 @@ test('desk: in a make desk a starter fills the composer and sends nothing', asyn
   assert.equal(t.$('#d-say').value, 'Office party, 8 people, €25, gifts on Dec 18');
   assert.equal(t.calls.slice(before).filter((c) => c.body?.name === 'say' || /say/.test(c.path)).length, 0, 'not sent');
   assert.equal(document.activeElement, t.$('#d-say'));
-  assert.match(t.text(), /I'm Santa, kwant's bot\. Tell me about your group in one message/, 'the page\'s own hello is Santa\'s');
+  assert.match(t.text(), /I'm Santa, a kwant bot\. Tell me about your group in one message: how many people, the budget and the gift day\. I'll do the rest\./, 'the page\'s own hello is Santa\'s');
   assert.doesNotMatch(t.text(), /the stay/);
 });
 
@@ -297,6 +301,73 @@ test('desk: ?say= waits in the composer once, at most 1,000 characters, is wiped
   }
 });
 
+const HOTEL = /stay|check-out|check-in|Wi-Fi|parking|extra night|house guide|late/i;
+const typeIn = async (el, v) => {
+  assert.ok(el, 'element to type in');
+  el.value = v;
+  el.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  await flush();
+};
+const joinAs = async (t, name) => {
+  await typeIn(t.$('#d-name'), name);
+  t.$('form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+  await flush();
+};
+
+test('M1: a make desk\'s join screen has no hotel copy: Mira\'s D1 lines, no PIN, no "I\'ve joined before"', async () => {
+  const t = harness(DeskBox, 'desk-santa-join', m.DeskApp);
+  await t.app.start(null);
+  await flush();
+  const txt = t.text();
+  assert.doesNotMatch(txt, HOTEL, 'no hotel words on the Santa desk');
+  assert.match(txt, /Santa and kwant can read this chat\./);
+  assert.match(txt, /A kwant bot that makes your Secret Santa/);
+  assert.equal(t.$('.say').textContent, "Tell me about your group in one message. I'll make it and give you one QR code for everyone.");
+  assert.equal(t.$('#name-why').textContent, 'your group sees it');
+  assert.deepEqual(t.$$('.ginfo').map((p) => p.textContent), [
+    'Santa is a bot. To reply it sends your messages to an AI model. No email, no account.',
+    "Santa only makes Secret Santas. It can't see or share anyone's match, not even yours.",
+  ]);
+  assert.equal(t.$('#d-pin'), null, 'no PIN on a make desk');
+  assert.equal(t.$('[data-to-rejoin]'), null, 'no name-only rejoin on a make desk');
+  assert.ok(t.$('[data-made-with]'), 'the strip');
+});
+
+test('M1: an ordinary desk keeps its own join copy and rejoin link', async () => {
+  const t = harness(DeskBox, 'desk-join', m.DeskApp);
+  await t.app.start(null);
+  await flush();
+  assert.match(t.$('.say').textContent, /Ask me anything about your stay/);
+  assert.equal(t.$$('.ginfo').length, 2);
+  assert.ok(t.$('[data-to-rejoin]'));
+});
+
+test('B1: the desk shows the name the join returns ("Ana 2"), not the one typed', async () => {
+  const t = harness(DeskBox, 'desk-santa-join-taken', m.DeskApp);
+  await t.app.start(null);
+  await flush();
+  await joinAs(t, 'Ana');
+  const join = t.calls.find((c) => /join/.test(c.path));
+  assert.equal(join.body.pin, undefined, 'no PIN sent');
+  assert.match(t.text(), /Hi Ana 2! I'm Santa, a kwant bot\./);
+  assert.doesNotMatch(t.text(), HOTEL);
+});
+
+test('B1: a 403 no_rejoin and a 429 each show their sentence, never the code', async () => {
+  const a = harness(DeskBox, 'desk-santa-join-norejoin', m.DeskApp);
+  await a.app.start(null);
+  await flush();
+  await joinAs(a, 'Ana');
+  assert.equal(a.$('[data-problem]').textContent, 'This chat opens only on the phone that started it.Join with a new name to start another.');
+  assert.doesNotMatch(a.text(), /no_rejoin|403/);
+  const b = harness(DeskBox, 'desk-santa-join-slow', m.DeskApp);
+  await b.app.start(null);
+  await flush();
+  await joinAs(b, 'Ana');
+  assert.equal(b.$('[data-problem]').textContent, 'Too many tries just now.Wait a minute, then try again.');
+  assert.doesNotMatch(b.text(), /slow_down|429/);
+});
+
 // ---------- Santa pages with made_with and asks off ----------
 
 test('santa: asks off draws no asks section, no ask form and never calls seen_asks; the strip shows', async () => {
@@ -310,6 +381,18 @@ test('santa: asks off draws no asks section, no ask form and never calls seen_as
   assert.match(t.text(), /No wish list\./);
   assert.doesNotMatch(t.text(), /ask Jonas/i);
   assert.ok(t.$('[data-made-with]'));
+});
+
+test('M2: with made_with the friends\' keep line names the page\'s host, never the organizer\'s computer', async () => {
+  const t = harness(SantaBox, 'santa-v2-join', m.SantaApp);
+  await t.app.start(null);
+  await flush();
+  assert.match(t.$('[data-keep]').textContent, /^Kept on santa\.kwant\.si until .+, then deleted\.$/);
+  assert.doesNotMatch(t.text(), /computer/);
+  const u = harness(SantaBox, 'santa-v2-join-plain', m.SantaApp);
+  await u.app.start(null);
+  await flush();
+  assert.match(u.$('[data-keep]').textContent, /^Kept on \S+ computer until /, 'a private box still says whose computer');
 });
 
 test('santa: the end card follows the reveal when made_with is on; the plain footer when it is off', async () => {

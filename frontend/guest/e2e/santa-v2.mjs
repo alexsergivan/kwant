@@ -108,9 +108,15 @@ for (const [w, h, sfx] of [[390, 844, '390'], [1440, 900, '1440']]) {
   await shot(p, 'desk-ready-card-noorg-390', '[data-santa-card]');
   if (await p.page.$('[data-santa-card] .sc-org')) problems.push('desk-ready-card-noorg-390: organizer link shown');
   await p.ctx.close();
-  p = await open('desk-santa-join');
-  await shot(p, 'desk-join-strip-390', '[data-made-with]');
-  await p.ctx.close();
+  // M1: the make desk's join screen speaks Santa (Mira D1), never the hotel desk.
+  for (const [w, h, tag] of [[390, 844, '390'], [1440, 900, '1440']]) {
+    p = await open('desk-santa-join', { width: w, height: h });
+    await shot(p, `desk-join-strip-${tag}`, '[data-made-with]');
+    const txt = await p.page.locator('main').innerText();
+    if (/stay|check-out|Wi-Fi|parking|extra night|house guide/i.test(txt)) problems.push(`desk-join-strip-${tag}: hotel copy on the Santa desk`);
+    if (!/one QR code for everyone/.test(txt)) problems.push(`desk-join-strip-${tag}: Mira's D1 say bubble missing`);
+    await p.ctx.close();
+  }
   // D2: Santa's greeting; a starter fills the composer (nothing is sent).
   p = await open('desk-santa-greet', { seated: true });
   await shot(p, 'desk-greet-390', '.gstart, [data-made-with]');
@@ -129,6 +135,9 @@ for (const [w, h, sfx] of [[390, 844, '390'], [1440, 900, '1440']]) {
   await p.ctx.close();
   p = await open('santa-v2-join');
   await shot(p, 'santa-join-strip-390', '[data-made-with]');
+  // M2: the friends' keep line names the public box, not the organizer's computer.
+  const keep = await p.page.locator('[data-keep]').innerText();
+  if (!/^Kept on [\w.:-]+ until /.test(keep) || /computer/.test(keep)) problems.push(`santa-join-strip-390: keep line "${keep}"`);
   await p.ctx.close();
   p = await open('santahost-blocked', { hash: `#host=${HOST_KEY}` });
   await shot(p, 'host-blocked-390', '#sh-why');
