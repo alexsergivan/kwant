@@ -48,9 +48,8 @@ async fn setup(on: bool) -> T {
     let config = Config { data_dir: data.clone(), pocket_port: Some(0), browser_cdp_url: Some("http://127.0.0.1:9".into()), ..Config::default() };
     let mut state = AppState::new(config.clone(), db, ToolRunner::new(data.join("workspace")), PermissionBroker::new(), LayaRouter::new(config.laya_url.clone()));
     state.api_token = Arc::new(ApiToken::for_tests(TOKEN, Require::Auto, config.port));
-    if on {
-        state.db.set_setting(pocket::SETTING, "on").await.unwrap();
-    }
+    // pocket-default-on: a missing switch is on, so "off" is stored, not left out
+    state.db.set_setting(pocket::SETTING, if on { "on" } else { "off" }).await.unwrap();
     listener::reconcile(&state).await;
     T { main: create_router(state.clone()), guest: guest::router(state.clone()), state, _tmp: tmp }
 }
@@ -500,7 +499,10 @@ async fn pin_lock_after_five_hard_lock_after_ten_and_the_reset_code() {
     let id = r.body["me"]["id"].as_str().unwrap().to_string();
     let first_key = r.cookie(&guest::guest_cookie(&code)).unwrap();
     let row = t.state.db.pocket_player(&code, &id).await.unwrap().unwrap();
-    assert!(row.pin_hash.as_deref().is_some_and(|h| h.len() == 64 && !h.contains("4821")), "only an argon2 hash is kept");
+    // The stored value is the argon2 hash of the PIN with this player's salt, not the PIN. (Not
+    // `!h.contains("4821")`: four hex digits turn up in a random 64-character hash about 1 run in 1,075.)
+    let (hash, salt) = (row.pin_hash.as_deref().unwrap_or_default(), row.pin_salt.as_deref().unwrap_or_default());
+    assert!(hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()) && hash == keys::hash_secret("4821", salt), "only an argon2 hash is kept: {hash}");
     // 4 wrong tries: the page is told how many are left
     for left in [4, 3, 2, 1] {
         let r = rejoin(&t, &code, json!({ "name": "Mia", "pin": "0000" })).await;
@@ -643,8 +645,8 @@ async fn next_frame(ws: &mut Ws) -> Value {
 #[tokio::test]
 async fn polling_and_websocket_deliver_the_same_state() {
     let t = setup(true).await;
-    let addr = t.state.pocket.listener.addr().expect("the guest listener runs");
     let (code, host) = make(&t, json!({ "title": "Live" })).await;
+    let addr = t.state.pocket.listener.addr().expect("the guest listener runs");
     let (_, key) = joined(&t, &code, "Mia").await;
     let mut ws = ws_connect(addr, &code, Some((guest::guest_cookie(&code), key.clone())), None, None).await;
     let first = next_state(&mut ws).await;
@@ -710,8 +712,8 @@ async fn polling_and_websocket_deliver_the_same_state() {
 #[tokio::test]
 async fn no_private_field_reaches_another_guest_the_host_or_the_screen() {
     let t = setup(true).await;
-    let addr = t.state.pocket.listener.addr().unwrap();
     let (code, host) = make(&t, json!({ "title": "Secrets" })).await;
+    let addr = t.state.pocket.listener.addr().unwrap();
     let (_, key_a) = joined(&t, &code, "Alice").await;
     let (_, key_b) = joined(&t, &code, "Bob").await;
     let mut ws_b = ws_connect(addr, &code, Some((guest::guest_cookie(&code), key_b.clone())), None, None).await;
@@ -741,7 +743,8 @@ async fn no_private_field_reaches_another_guest_the_host_or_the_screen() {
     // The page's PIN hash, salt and keys never go out
     for v in [&b_poll, &host_poll] {
         let s = v.to_string();
-        assert!(!s.contains("pin_hash") && !s.contains("salt") && !s.contains("key"), "{s}");
+        // "key" is checked on field names only: a random code or player id can spell "key" by chance.
+        assert!(!s.contains("pin_hash") && !s.contains("salt") && !field_names(v).iter().any(|n| n.contains("key")), "{s}");
     }
 }
 
@@ -810,7 +813,7 @@ async fn switched_off_nothing_starts_and_nothing_answers() {
     // The list is empty; everything else on the main port is 404
     let r = send(&t.main, "GET", "/api/pockets", None, &local).await;
     assert_eq!(r.status, StatusCode::OK);
-    assert_eq!(r.body, json!({ "enabled": false, "pocket_port": null, "kits": [], "pockets": [] }));
+    assert_eq!(r.body, json!({ "enabled": false, "pocket_port": null, "kits": [], "make": false, "pockets": [] }));
     let r = send(&t.main, "POST", "/api/pockets", Some(json!({ "kit": "test", "spec": { "title": "x" } })), &local).await;
     assert_eq!((r.status, r.body["error"].as_str()), (StatusCode::NOT_FOUND, Some("pocket_apps_off")));
     // A pocket left from before: the sweeper leaves it alone and the guest router answers nothing
@@ -892,5 +895,79 @@ async fn the_page_is_no_cache_and_its_boot_is_public() {
     assert!(!listener::reconcile(&t.state).await);
     for path in [format!("/p/{code}"), "/p/_a/g-nosuchfile.js".to_string()] {
         assert_eq!(send(&t.guest, "GET", &path, None, &Req::default()).await.status, StatusCode::NOT_FOUND, "{path}");
+    }
+}
+
+/// santa-gone-page: a link whose pocket was deleted (Delete now, the expiry) or never existed gets the
+/// guest page with a boot of exactly `{"gone":true}` and status 404, under the same headers as a
+/// live page; nothing about the pocket is in it. A build without the page keeps the placeholder.
+#[tokio::test]
+async fn a_deleted_or_unknown_link_gets_the_gone_page() {
+    let t = setup(true).await;
+    let (code, _) = make(&t, json!({ "title": "Office Santa Kriss" })).await;
+    let (_, key) = joined(&t, &code, "Mia").await;
+    pocket::delete(&t.state, &code).await.unwrap();
+    for (path, req) in [
+        (format!("/p/{code}"), Req::default()),
+        (format!("/p/{code}"), guest_req(&code, &key)),
+        ("/p/zzzzzz".to_string(), Req::default()),
+        ("/p/NOTACODE".to_string(), Req::default()),
+        (format!("/p/{}", "a".repeat(300)), Req::default()),
+    ] {
+        let r = send(&t.guest, "GET", &path, None, &req).await;
+        assert_eq!(r.status, StatusCode::NOT_FOUND, "{path}");
+        assert_eq!(r.headers["content-type"], "text/html; charset=utf-8", "{path}");
+        assert_eq!(r.headers["cache-control"], "no-cache", "{path}");
+        assert_eq!(r.headers["content-security-policy"], guest::CSP, "{path}");
+        assert_eq!(r.headers["x-frame-options"], "DENY", "{path}");
+        let html = r.body.as_str().unwrap();
+        assert!(!html.contains("Kriss") && !html.contains("Mia"), "{path}: {html}");
+        if guest::has_page() {
+            let open = r#"<script type="application/json" id="pocket-boot">"#;
+            let start = html.find(open).expect("the guest page") + open.len();
+            let boot: Value = serde_json::from_str(&html[start..start + html[start..].find("</script>").unwrap()]).unwrap();
+            assert_eq!(boot, json!({ "gone": true }), "{path}");
+        } else {
+            assert!(html.contains("There&#39;s no pocket app here.") || html.contains("There's no pocket app here."), "{path}: {html}");
+            assert!(!html.contains("<script"), "{path}: {html}");
+        }
+    }
+    // The switch off still answers nothing: no page, gone or not
+    t.state.db.set_setting(pocket::SETTING, "off").await.unwrap();
+    assert!(!listener::reconcile(&t.state).await);
+    let r = send(&t.guest, "GET", &format!("/p/{code}"), None, &Req::default()).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    assert!(!r.body.to_string().contains("pocket-boot"), "{}", r.body);
+}
+
+/// santa-gone-page F1: when the box can't read its own database, a link answers that error's status
+/// with the "Try again" placeholder, never the gone page: the pocket may well still be there.
+#[tokio::test]
+async fn a_link_the_box_cant_read_says_try_again_never_gone() {
+    let t = setup(true).await;
+    let path = "/p/zzzzzz";
+    assert!(keys::valid_code("zzzzzz"));
+    // Control: a readable database with no such pocket is the gone page
+    assert_eq!(send(&t.guest, "GET", path, None, &Req::default()).await.status, StatusCode::NOT_FOUND);
+    // Another connection takes the pockets table away, so the next read fails (not "no such pocket")
+    let opts = sqlx::sqlite::SqliteConnectOptions::new().filename(t._tmp.path().join("data").join("kwnt.db"));
+    let raw = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect_with(opts).await.unwrap();
+    sqlx::query("ALTER TABLE pocket_apps RENAME TO pocket_apps_away").execute(&raw).await.unwrap();
+    raw.close().await;
+    let r = send(&t.guest, "GET", path, None, &Req::default()).await;
+    assert_eq!(r.status, StatusCode::INTERNAL_SERVER_ERROR, "{}", r.body);
+    assert_eq!(r.headers["content-type"], "text/html; charset=utf-8");
+    assert_eq!(r.headers["content-security-policy"], guest::CSP);
+    let html = r.body.as_str().unwrap();
+    assert!(html.contains("<title>Try again</title>") && html.contains("Reload in a moment."), "{html}");
+    assert!(!html.contains("pocket-boot") && !html.contains("gone") && !html.contains("<script"), "never the gone boot: {html}");
+}
+
+/// Every object field name in `v`, at any depth.
+fn field_names(v: &Value) -> Vec<String> {
+    match v {
+        Value::Object(m) => m.iter().flat_map(|(k, v)| std::iter::once(k.clone()).chain(field_names(v))).collect(),
+        Value::Array(a) => a.iter().flat_map(field_names).collect(),
+        _ => vec![],
     }
 }

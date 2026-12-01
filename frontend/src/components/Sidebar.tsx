@@ -1,6 +1,8 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Hash, Plus, CheckCircle2, ShieldCheck, KeyRound, Loader2, Users, ChevronDown, Settings, Settings2, X, Crown, UserPlus, Pencil, Inbox, Search, Split, Hand, MoreHorizontal, UserMinus, MessageSquare, KanbanSquare, CalendarClock } from 'lucide-react';
-import { ModernAvatar, useModelBadge } from './ModernAvatar';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Hash, Plus, CheckCircle2, ShieldCheck, KeyRound, Loader2, Users, ChevronDown, Settings, Settings2, X, Crown, UserPlus, Pencil, Inbox, Search, Split, Hand, MoreHorizontal, UserMinus, MessageSquare, KanbanSquare, CalendarClock, Boxes } from 'lucide-react';
+import { NewTag } from './NewTag';
+import { markNewSeen } from '../whatsNew';
+import { ModernAvatar, modelBadgeSnapshot, useModelBadge } from './ModernAvatar';
 import { playSfx } from '../audio/chiptune';
 import { badgeText } from '../away';
 import { canRunNow, engineTip, isUsable, pinnedCantRun, type RunsOn } from '../engines';
@@ -23,11 +25,12 @@ import { approvalLine } from '../approvals';
 import { localClock } from '../clock';
 import type { InboxItem } from '../api/inbox';
 import { useDevMode } from './DevModeSwitch';
-import { MovedPointer, SpaceSubline } from './FirstScreenBits';
+import { SpaceSubline } from './FirstScreenBits';
 import { DevDeskRow } from './DevDesk';
 import { GlobeSlot, WatchGlobe, useFadeOut, useLingeringIds } from './WatchLive';
 import type { Browsing } from '../watchLive';
 import { IdeaJarRow } from './IdeaJarRow';
+import { placeRows, readUsedRows, markRowUsed, type MoreRowKey } from '../sidebarRows';
 import { ReadyTeamsSidebarBox } from './ReadyTeamsEntry';
 import { BudgetMeter, useBudgets } from './BotBudget';
 import { PAUSED_ROW_LINE } from '../botBudget';
@@ -130,6 +133,8 @@ export interface SidebarProps {
   botStatus?: Record<string, BotStatus>;
   /** Open browser steps per bot ("Needs you" pill). */
   needsYou?: Record<string, number>;
+  /** 0.9.55 (#1262): of those, the steps fixed in Tools › MCP servers; a bot with only these says "in Tools". */
+  needsYouTools?: Record<string, number>;
   /** Phone Chats tab: bots waiting on you, one row each, first in the list. */
   needsYouRows?: NeedsYouRow[];
   /** W1: chats whose browser is active, by owner (team, channel, or bot for its direct chat). */
@@ -166,12 +171,15 @@ export interface SidebarProps {
   /** 31c: App's page is the chat. On Inbox, Mission board and the other pages no channel, team or bot row is "here". */
   onChat?: boolean;
   onOpenInbox?: () => void;
-  /** Parallel Universe, a plain row (14c: the one-item "More" menu is gone). */
+  /** Parallel Universe. 36i: waits under "More" until it has been opened in this space. */
   parallelActive?: boolean;
   onOpenParallel?: () => void;
   /** Shows the Mission board row; the server's mission_board setting decides. */
   missionBoard?: boolean;
   missionsActive?: boolean;
+  /** kg1: the Pocket apps page. Without the opener the row isn't drawn. */
+  pocketAppsActive?: boolean;
+  onOpenPocketApps?: () => void;
   onOpenMissions?: () => void;
   /** Routines setup A (0.9.9): opens Space settings › Routines. Without it the row isn't drawn. */
   onOpenRoutines?: () => void;
@@ -180,10 +188,6 @@ export interface SidebarProps {
   onOpenDevDesk?: () => void;
   /** Dev mode Connect (flow F5): opens Loose ends on the GitHub form; after connecting the app returns to the Dev desk. */
   onConnectDevGitHub?: () => void;
-  /** First-screen A (0.9.8 and 0.9.9): "Dev mode and Approvals moved to this space's settings." for past users. */
-  movedPointer?: boolean;
-  onOpenMoved?: () => void;
-  onHideMoved?: () => void;
   /** Idea jar (0.7): ready takes for the violet badge, whether its page is open, how to open it, and the quick-add. Hidden on phone, which has the Jar tab. */
   ideaJarCount?: number;
   ideaJarActive?: boolean;
@@ -323,9 +327,11 @@ const WorkingNow: React.FC<{ rows: AttentionRow<Kwant>[]; row: (a: AttentionRow<
   const showFirst = () => {
     // Only the bots the block doesn't show (Mira's design check 1)
     const ids = new Set(rows.slice(WORKING_MAX).map((a) => a.kwant.id));
-    const first = [...(box.current?.closest('aside') ?? document).querySelectorAll<HTMLElement>('[data-bot-row]')].find((el) => ids.has(el.dataset.botRow ?? ''));
-    if (!first) return;
-    first.scrollIntoView?.({ block: 'center', behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+    const row = [...(box.current?.closest('aside') ?? document).querySelectorAll<HTMLElement>('[data-bot-row]')].find((el) => ids.has(el.dataset.botRow ?? ''));
+    // The row itself just holds the data hooks; its one real button is what gets focused (Finding 1).
+    const first = row?.querySelector<HTMLElement>('button');
+    if (!row || !first) return;
+    row.scrollIntoView?.({ block: 'center', behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
     // Focus from code shows no focus-visible ring after a mouse click: a ring that stays until the row loses focus
     first.dataset.arrived = '';
     first.addEventListener('blur', () => delete first.dataset.arrived, { once: true });
@@ -377,6 +383,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   doneKwants = {},
   botStatus = {},
   needsYou = {},
+  needsYouTools = {},
   browsingOwners = {},
   browsingBots = {},
   onWatchBrowser,
@@ -402,11 +409,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenParallel,
   missionBoard = false,
   missionsActive = false,
+  pocketAppsActive = false,
+  onOpenPocketApps,
   devDeskActive = false,
   onOpenDevDesk,
-  movedPointer = false,
-  onOpenMoved,
-  onHideMoved,
   onOpenMissions,
   onOpenRoutines,
   ideaJarCount = 0,
@@ -448,7 +454,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     if (memberMenu || !r) return;
     memberReturn.current = null;
     const box = asideRef.current;
-    (box?.querySelector<HTMLElement>(`[data-member-opener="${r.team}:${r.kwant}"]`) ?? box?.querySelector<HTMLElement>(`[data-bot-row="${r.kwant}"]`))?.focus();
+    (box?.querySelector<HTMLElement>(`[data-member-opener="${r.team}:${r.kwant}"]`) ?? box?.querySelector<HTMLElement>(`[data-bot-row="${r.kwant}"] button`))?.focus();
   }, [memberMenu]);
   const closeSwitcher = useCallback(() => setSwitcherOpen(false), []);
   const showChats = section !== 'bots';
@@ -522,6 +528,58 @@ export const Sidebar: React.FC<SidebarProps> = ({
   // Dev mode and Approvals live in Space settings › General (first-screen A); the header names them.
   const dev = useDevMode(space.id);
   const devOn = !!dev?.on;
+  // 36i: Mission board, Idea jar and Parallel Universe wait under a closed "More" until opened in this
+  // space (remembered per device) or live (jar takes ready, page open now). Opening a page counts as use.
+  const [usedRows, setUsedRows] = useState<MoreRowKey[]>(() => readUsedRows(space.id));
+  const [moreOpen, setMoreOpen] = useState(false);
+  // A space switch reseeds during render, so the new space never shows the old one's rows for a frame.
+  const [usedFor, setUsedFor] = useState(space.id);
+  if (usedFor !== space.id) {
+    setUsedFor(space.id);
+    setUsedRows(readUsedRows(space.id));
+    setMoreOpen(false);
+  }
+  const openedRow: MoreRowKey | null = missionsActive ? 'missions' : ideaJarActive ? 'jar' : parallelActive ? 'parallel' : null;
+  useEffect(() => {
+    if (openedRow) setUsedRows(markRowUsed(space.id, openedRow));
+  }, [space.id, openedRow]);
+  const rowPlace = placeRows({
+    present: { missions: !!(missionBoard && onOpenMissions), jar: !!(onOpenIdeaJar && onDropIdea && !phone), parallel: !!onOpenParallel },
+    used: usedRows,
+    active: { missions: missionsActive, jar: ideaJarActive, parallel: parallelActive },
+    jarCount: ideaJarCount,
+  });
+  // A row opened from inside More moves to the top list, a new parent, so React remounts it: put keyboard
+  // focus back on it once it is there (WCAG 2.4.3).
+  const utilityRows = useRef<HTMLDivElement>(null);
+  const focusAfterMove = useRef<MoreRowKey | null>(null);
+  const ROW_SELECTOR: Record<MoreRowKey, string> = { missions: '[data-missions-row]', jar: '[data-nav="jar"]', parallel: '[data-parallel-row]' };
+  const topKeys = rowPlace.top.join(',');
+  useLayoutEffect(() => {
+    const k = focusAfterMove.current;
+    if (!k || !rowPlace.top.includes(k)) return;
+    focusAfterMove.current = null;
+    utilityRows.current?.querySelector<HTMLElement>(ROW_SELECTOR[k])?.focus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [topKeys]);
+  const fromMore = (k: MoreRowKey, open?: () => void) => () => {
+    if (rowPlace.more.includes(k)) focusAfterMove.current = k;
+    open?.();
+  };
+  const moreRow = (k: MoreRowKey) =>
+    k === 'missions' ? (
+      <button key={k} type="button" onClick={fromMore('missions', onOpenMissions)} aria-current={missionsActive ? 'page' : undefined} className={navRow(missionsActive)} data-missions-row>
+        <KanbanSquare size={15} className={missionsActive ? 'text-sky-400' : 'text-zinc-500'} aria-hidden="true" />
+        <span className="truncate flex-1">Mission board</span>
+      </button>
+    ) : k === 'jar' ? (
+      <IdeaJarRow key={k} active={ideaJarActive} count={ideaJarCount} onOpen={fromMore('jar', onOpenIdeaJar)} onDrop={onDropIdea!} className={navRow(ideaJarActive)} />
+    ) : (
+      <button key={k} type="button" onClick={fromMore('parallel', onOpenParallel)} aria-current={parallelActive ? 'page' : undefined} className={navRow(parallelActive)} data-parallel-row>
+        <Split size={15} className={parallelActive ? 'text-sky-400' : 'text-zinc-500'} aria-hidden="true" />
+        <span className="truncate flex-1">Parallel Universe</span>
+      </button>
+    );
   // Phones: section titles stay pinned while their list scrolls, so they are never cut off
   const sectionHead = `px-2 py-1 min-w-0 flex items-center justify-between gap-2 text-2xs font-semibold text-zinc-400 uppercase tracking-wider${
     phone ? ' kw-sticky-head sticky top-0 z-10' : ''
@@ -588,7 +646,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
     const actionRoom = !phone && hasRowActions ? ' group-hover/fleet:pr-9 group-focus-within/fleet:pr-9' : '';
     // An open browser step: the status line says so in words while it is open (the name line only has the hand)
     const needs = needsYou[k.id] ?? 0;
-    const needsTip = `${k.name} needs you in the browser`;
+    // 0.9.55: every open step is a Tools fix (its tools can't connect): the words say Tools, not the browser
+    const inTools = needs > 0 && (needsYouTools[k.id] ?? 0) >= needs;
+    const needsWhere = inTools ? 'Needs you in Tools' : 'Needs you in the browser';
+    const needsTip = `${k.name} ${inTools ? 'needs you in Tools' : 'needs you in the browser'}`;
     // 0.9.5: a bot paused at its monthly budget says so where its status goes; at 80% a small amber meter
     const budget = budgetsByBot[k.id];
     const budgetPaused = budget?.state === 'paused';
@@ -597,8 +658,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
       ? asked.line
       : attLine
         ? attLine
-      : needs > 0 && !busyKwants[k.id]?.startsWith('Needs you in the browser')
-        ? 'Needs you in the browser'
+      : needs > 0 && !busyKwants[k.id]?.startsWith(needsWhere)
+        ? needsWhere
         : budgetPaused && !busyKwants[k.id]
           ? PAUSED_ROW_LINE
           : busyKwants[k.id];
@@ -621,7 +682,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
             : att.rank === 2
               ? 'Failed'
               : needs > 0
-                ? 'Browser step'
+                ? inTools
+                  ? 'Tools step'
+                  : 'Browser step'
                 : undefined;
     const tipHead = fullLine ? [k.name, tipKind, rowItem ? localClock(rowItem.timestamp) : null].filter(Boolean).join(' · ') : undefined;
     const tipId = fullLine ? `pin-tip-${k.id}` : undefined;
@@ -639,35 +702,58 @@ export const Sidebar: React.FC<SidebarProps> = ({
     // while the browser it shows holds an open step: one browser per chat, so every row on it hides (Mira 3)
     const botWatch = browsingBots[k.id] ?? browsingOwners[k.id];
     const botBrowsing = onWatchBrowser && !warn && !asked && botWatch && !browserNeedsYou?.has(botWatch.owner) ? botWatch : undefined;
+    // One real button opens the row; Edit, Remove, the globe and the phone's "more" are its siblings, not
+    // its descendants (Finding 1: a button can't nest another interactive element). The row div keeps the
+    // query hooks ("here", rank, the pinned/bot id) and its name and status as ordinary content; the
+    // button carries the accessible name and the focus ring, since those belong on what's actually focused.
+    // Pixel's FIX on #1186 (1 & 2): the overlay button hides every title the row used to show on hover
+    // (name·engine, avatar status, the full busy/done line, the needs-you pill), and its accessible name
+    // dropped what those conveyed too (needs-you count, lead, the approvals mark). Both are rebuilt here
+    // from the same pieces, via modelBadgeSnapshot (a plain read, not useModelBadge: botRow runs a variable
+    // number of times per render across several .map()s, so a real hook can't be called in it).
+    const avatarStatusTitle = status === 'cant_run' ? pinnedTip ?? "Can't run yet: no account works here" : statusText(k.name, status);
+    const busyTitle = busyLine ? (fullLine ? undefined : busyLine === busyKwants[k.id] ? busyTitles?.[k.id] ?? busyLine : busyLine) : doneLine;
+    const needsLabel = needs > 0 && !asked ? `Needs you (${needs})` : undefined;
+    const leadLabel = isLead ? `Leads @${team!.name}` : undefined;
+    const approvalsLabel = approvalsDiffers(k, space.approvals) ? (approvalsOff(k) ? 'Approvals off' : 'Asks before acting') : undefined;
+    const rowLabel = [k.name, leadLabel, needsLabel, approvalsLabel, busyLine ?? doneLine ?? k.title].filter(Boolean).join(', ');
+    const rowTitle = tipId
+      ? undefined
+      : [`${k.name} · ${modelBadgeSnapshot(k.id)?.label ?? engineTip(k.preferred_model)}`, avatarStatusTitle, busyTitle, needsLabel ? needsTip : undefined]
+          .filter(Boolean)
+          .join('\n');
+    const rowDescribedBy = [tipId, pin?.alsoIn ? `pin-also-${k.id}` : null].filter(Boolean).join(' ') || undefined;
     return (
       <div
         key={`${pin ? 'pin' : chat ? 'chat' : team?.id ?? 'none'}:${k.id}`}
-        role="button"
-        tabIndex={0}
-        onClick={open}
-        // Only the row's own Enter: Enter on its ✕ or Edit is for that button, not for opening the chat.
-        onKeyDown={(e) => {
-          if (tipId && e.key === 'Escape') hideRowTip();
-          if (e.key === 'Enter' && e.target === e.currentTarget) open?.();
-        }}
+        onKeyDown={tipId ? (e) => e.key === 'Escape' && hideRowTip() : undefined}
         onMouseEnter={tipId ? (e) => showRowTip(k.id, e.currentTarget, 300) : undefined}
         onMouseLeave={tipId ? hideRowTip : undefined}
-        onFocus={tipId ? (e) => e.target === e.currentTarget && e.currentTarget.matches?.(':focus-visible') && showRowTip(k.id, e.currentTarget, 0) : undefined}
-        onBlur={tipId ? hideRowTip : undefined}
         // The pinned copy is not the bot's row: focus returns to the one in its team
         data-bot-row={pin ? undefined : k.id}
         data-pin-row={pin ? k.id : undefined}
-        // The pinned copy lights with it but isn't "here"; the bot's own row is
-        aria-current={active && !pin ? 'page' : undefined}
         data-rank={att?.rank}
-        aria-describedby={[tipId, pin?.alsoIn ? `pin-also-${k.id}` : null].filter(Boolean).join(' ') || undefined}
         data-chat-row={chat ? (asked ? 'needs' : 'bot') : undefined}
-        className={`group/fleet relative w-full flex items-center gap-2.5 px-2 ${chat ? 'min-h-14 py-2' : 'py-1.5'} rounded-xl text-left cursor-pointer transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 data-[arrived]:outline data-[arrived]:outline-2 data-[arrived]:outline-sky-400 ${
+        // Living avatars: blinks only in the list; hovering the row makes its avatar glance
+        data-life-row=""
+        className={`group/fleet relative w-full flex items-center gap-2.5 px-2 ${chat ? 'min-h-14 py-2' : 'py-1.5'} rounded-xl text-left transition-colors ${
           active ? 'bg-accent-soft text-zinc-50 shadow-card border border-sky-300/25' : 'text-zinc-300 hover:text-zinc-50 hover:bg-white/[0.05] border border-transparent'
         }`}
       >
-        <span className="shrink-0" title={status === 'cant_run' ? pinnedTip ?? "Can't run yet: no account works here" : statusText(k.name, status)}>
-          <ModernAvatar role={k.avatar_sprite} name={k.name} size={chat ? 32 : 28} status={status} kwantId={k.id} />
+        <button
+          type="button"
+          onClick={open}
+          onFocus={tipId ? (e) => e.currentTarget.matches?.(':focus-visible') && showRowTip(k.id, e.currentTarget, 0) : undefined}
+          onBlur={tipId ? hideRowTip : undefined}
+          // The pinned copy lights with it but isn't "here"; the bot's own row is
+          aria-current={active && !pin ? 'page' : undefined}
+          aria-label={rowLabel}
+          aria-describedby={rowDescribedBy}
+          title={rowTitle}
+          className="absolute inset-0 rounded-xl cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 data-[arrived]:outline data-[arrived]:outline-2 data-[arrived]:outline-sky-400"
+        />
+        <span className="shrink-0" title={avatarStatusTitle}>
+          <ModernAvatar role={k.avatar_sprite} name={k.name} size={chat ? 32 : 28} status={status} kwantId={k.id} life="list" />
         </span>
         <div className="flex-1 min-w-0">
           {/* The name line never changes on hover: padding it here made the name wrap and the row jump */}
@@ -722,7 +808,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       e.stopPropagation();
                       onEditKwant(k);
                     }}
-                    className="opacity-0 group-hover/fleet:opacity-100 group-focus-within/fleet:opacity-100 focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 p-0.5 rounded text-zinc-500 hover:text-sky-300 hover:bg-sky-500/10 transition-all"
+                    className="opacity-0 group-hover/fleet:opacity-100 group-focus-within/fleet:opacity-100 focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 p-0.5 rounded text-zinc-500 hover:text-sky-300 hover:bg-sky-500/10 transition-all motion-reduce:transition-none"
                     title={`Edit or delete ${k.name}`}
                     aria-label={`Edit or delete ${k.name}`}
                   >
@@ -739,7 +825,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       // Asks first, like the phone sheet: a stray click can't take a bot out of its team.
                       setMemberMenu({ team: team!, kwant: k, confirmRemove: true });
                     }}
-                    className="opacity-0 group-hover/fleet:opacity-100 group-focus-within/fleet:opacity-100 focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 p-0.5 rounded text-zinc-500 hover:text-rose-300 hover:bg-rose-500/10 transition-all"
+                    className="opacity-0 group-hover/fleet:opacity-100 group-focus-within/fleet:opacity-100 focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 p-0.5 rounded text-zinc-500 hover:text-rose-300 hover:bg-rose-500/10 transition-all motion-reduce:transition-none"
                     title={`Remove ${k.name} from @${team!.name}`}
                     aria-label={`Remove ${k.name} from @${team!.name}`}
                   >
@@ -772,7 +858,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               className={`flex items-center gap-1.5 text-meta truncate${actionRoom} ${
                 warn || asked ? 'text-warn' : attLine ? attTone : status === 'queued' ? 'text-zinc-300' : 'text-[#b8adff]'
               }`}
-              title={fullLine ? undefined : busyLine === busyKwants[k.id] ? busyTitles?.[k.id] ?? busyLine : busyLine}
+              title={busyTitle}
               data-bot-busy
             >
               <span
@@ -808,7 +894,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             aria-haspopup="dialog"
             aria-label={`More for ${k.name}`}
             title={`More for ${k.name}`}
-            className="-mr-1.5 -my-1 w-11 h-11 shrink-0 inline-flex items-center justify-center rounded-lg text-[#a39dcc] hover:text-zinc-100 hover:bg-white/[0.06] active:bg-white/[0.08] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
+            className="relative -mr-1.5 -my-1 w-11 h-11 shrink-0 inline-flex items-center justify-center rounded-lg text-[#a39dcc] hover:text-zinc-100 hover:bg-white/[0.06] active:bg-white/[0.08] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
           >
             <MoreHorizontal size={16} aria-hidden="true" />
           </button>
@@ -817,9 +903,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
     );
   };
 
-  // H5: a team header's rollup, one mini dot + count for each of ranks 1–4; else the working count.
-  const teamRollup = (t: Team) => {
-    if (!attention) return null;
+  // The same per-rank counts feed the visual rollup (teamRollup) and the team row's accessible name;
+  // kept in one place so they can't drift apart.
+  const teamCounts = (t: Team) => {
     const c = { needs: 0, stuck: 0, review: 0, finished: 0, working: 0 };
     for (const id of new Set(memberIdsOf(t))) {
       const r = rankOf.get(id);
@@ -829,6 +915,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
       else if (r === 4) c.finished++;
       else if (r === 5) c.working++;
     }
+    return c;
+  };
+
+  // H5: a team header's rollup, one mini dot + count for each of ranks 1–4; else the working count.
+  const teamRollup = (t: Team) => {
+    if (!attention) return null;
+    const c = teamCounts(t);
     const dots: Array<[number, string]> = c.needs || c.stuck || c.review || c.finished
       ? ([[c.needs, 'bg-amber-400'], [c.stuck, 'bg-rose-400'], [c.review, 'border-[1.5px] border-sky-300 bg-transparent'], [c.finished, 'kw-status-ok']] as Array<[number, string]>).filter(([n]) => n > 0)
       : c.working
@@ -852,19 +945,29 @@ export const Sidebar: React.FC<SidebarProps> = ({
     const active = isTeamActive(t);
     const count = memberIdsOf(t).length;
     const expanded = withMembers && !collapsedTeams.has(t.id);
+    // Pixel's FIX (2): the button's name should carry what the row shows when withMembers (the rollup
+    // dots' counts, or the plain member count), not just "open the chat".
+    const memberWord = `${count} ${count === 1 ? 'member' : 'members'}`;
+    const rowLabel = withMembers
+      ? [`Open the @${teamNamed(t.name)} chat`, attention ? rollupLabel(teamCounts(t)) : undefined, memberWord].filter(Boolean).join(', ')
+      : `Open the @${teamNamed(t.name)} chat`;
     return (
       <div
-        role="button"
-        tabIndex={0}
-        onClick={() => onSelectTeam(t)}
-        onKeyDown={(e) => e.key === 'Enter' && e.target === e.currentTarget && onSelectTeam(t)}
         data-team-row={t.id}
-        aria-current={active ? 'page' : undefined}
         title={`Open the @${teamNamed(t.name)} chat`}
-        className={`w-full flex items-center justify-between px-1.5 py-1.5 rounded-lg text-body font-medium transition-colors text-left group cursor-pointer ${
+        className={`relative w-full flex items-center justify-between px-1.5 py-1.5 rounded-lg text-body font-medium transition-colors text-left group ${
           active ? 'bg-accent-soft text-zinc-50 shadow-card border border-sky-300/25' : 'text-zinc-300 hover:text-zinc-50 hover:bg-white/[0.05] border border-transparent'
         }`}
       >
+        {/* One real button opens the row; the expand toggle, Team settings and the globe are its
+            siblings, not its descendants (Finding 1: a button can't nest another interactive element). */}
+        <button
+          type="button"
+          onClick={() => onSelectTeam(t)}
+          aria-current={active ? 'page' : undefined}
+          aria-label={rowLabel}
+          className="absolute inset-0 rounded-lg cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
+        />
         <div className="flex items-center gap-1.5 min-w-0">
           {withMembers && (
             <button
@@ -875,9 +978,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
               }}
               aria-expanded={expanded}
               aria-label={expanded ? `Hide @${t.name} members` : `Show @${t.name} members`}
-              className="p-0.5 rounded text-zinc-500 hover:text-zinc-200 hover:bg-zinc-700/60"
+              // WCAG 2.2 target-size (axe, a11y-guard-blocks): the button's own box is 24x24 (p-1 around a 16px
+              // chip), because axe measures the element, not a ::before halo. -m-1 hands the extra 4px per side
+              // back, so it still takes 16x16 in the row and nothing moves. It looks as before: the hover fill
+              // is the inner 16px chip, and the browser's own focus ring is pulled in 4px (rounded-lg minus 4px
+              // keeps the old 4px corners) so it hugs the chip. Touch phones: the global 44px icon-button rule
+              // (modern.css) only matches a direct svg child, so its 44px box, centring and zero margin are
+              // restated here, with the fill and ring on the 44px button exactly as before.
+              className="group/toggle relative -m-1 p-1 rounded-lg outline-offset-[-4px] text-zinc-500 hover:text-zinc-200 [@media(max-width:767px)_and_(pointer:coarse)]:m-0 [@media(max-width:767px)_and_(pointer:coarse)]:min-w-11 [@media(max-width:767px)_and_(pointer:coarse)]:inline-flex [@media(max-width:767px)_and_(pointer:coarse)]:items-center [@media(max-width:767px)_and_(pointer:coarse)]:justify-center [@media(max-width:767px)_and_(pointer:coarse)]:rounded [@media(max-width:767px)_and_(pointer:coarse)]:outline-offset-0 [@media(max-width:767px)_and_(pointer:coarse)]:hover:bg-zinc-700/60"
             >
-              <ChevronDown size={12} className={`transition-transform duration-150 ${expanded ? '' : '-rotate-90'}`} />
+              <span className="block p-0.5 rounded group-hover/toggle:bg-zinc-700/60 [@media(max-width:767px)_and_(pointer:coarse)]:group-hover/toggle:bg-transparent">
+                <ChevronDown size={12} className={`block transition-transform duration-150 motion-reduce:transition-none ${expanded ? '' : '-rotate-90'}`} />
+              </span>
             </button>
           )}
           <Users size={14} className={active ? 'text-sky-400' : 'text-zinc-500 group-hover:text-zinc-400'} aria-hidden="true" />
@@ -898,7 +1010,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 playSfx('click');
                 onManageTeam(t);
               }}
-              className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 max-md:opacity-100 p-1 hover:text-zinc-100 hover:bg-zinc-700/60 rounded transition-all text-zinc-400"
+              className="relative opacity-0 group-hover:opacity-100 focus-visible:opacity-100 max-md:opacity-100 p-1 hover:text-zinc-100 hover:bg-zinc-700/60 rounded transition-all motion-reduce:transition-none text-zinc-400"
               title={`Team settings for @${t.name}`}
               aria-label={`Team settings for @${t.name}`}
             >
@@ -985,7 +1097,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         type="button"
         onClick={onClick}
         aria-label={label}
-        className="shrink-0 whitespace-nowrap flex items-center gap-1 text-2xs font-medium text-sky-300 hover:text-sky-200 hover:bg-sky-500/10 px-2 py-0.5 rounded-full border border-sky-400/25 transition-all normal-case tracking-normal focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
+        className="shrink-0 whitespace-nowrap flex items-center gap-1 text-2xs font-medium text-sky-300 hover:text-sky-200 hover:bg-sky-500/10 px-2 py-0.5 rounded-full border border-sky-400/25 transition-all motion-reduce:transition-none normal-case tracking-normal focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
         title={title}
       >
         <Plus size={11} aria-hidden="true" />
@@ -1023,7 +1135,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <span className="block text-body font-semibold text-zinc-50 truncate">{space.name}</span>
               <SpaceSubline counts={space.counts} devOn={devOn} approvals={space.approvals} />
             </span>
-            <ChevronDown size={14} className={`shrink-0 text-zinc-500 transition-transform ${switcherOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
+            <ChevronDown size={14} className={`shrink-0 text-zinc-500 transition-transform motion-reduce:transition-none ${switcherOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
           </button>
           </div>
         ) : (
@@ -1048,7 +1160,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </button>
           </div>
         )}
-        {movedPointer && onOpenMoved && onHideMoved && <MovedPointer phone={phone} onOpen={onOpenMoved} onHide={onHideMoved} />}
         {phone && switcherOpen && (
           <SpaceSwitcher
             spaces={spaces}
@@ -1065,7 +1176,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       <div className="flex-1 overflow-y-auto p-2 space-y-4">
         {showChats && (
-        <div className="space-y-0.5" data-utility-rows>
+        <div ref={utilityRows} className="space-y-0.5" data-utility-rows>
           <button type="button" onClick={onOpenSearch} className={navRow(false)}>
             <Search size={15} className="text-zinc-500" aria-hidden="true" />
             <span className="truncate flex-1">Search {space.name}</span>
@@ -1089,12 +1200,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             )}
           </button>
           )}
-          {missionBoard && onOpenMissions && (
-          <button type="button" onClick={onOpenMissions} aria-current={missionsActive ? 'page' : undefined} className={navRow(missionsActive)}>
-            <KanbanSquare size={15} className={missionsActive ? 'text-sky-400' : 'text-zinc-500'} aria-hidden="true" />
-            <span className="truncate flex-1">Mission board</span>
-          </button>
-          )}
+          {rowPlace.top.includes('missions') && moreRow('missions')}
           {/* Routines setup A: no count or badge; Settings covers the sidebar while open, so never aria-current. */}
           {onOpenRoutines && (
           <button type="button" onClick={onOpenRoutines} className={navRow(false)} data-routines-row>
@@ -1102,15 +1208,42 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <span className="truncate flex-1">Routines</span>
           </button>
           )}
-          {onOpenIdeaJar && onDropIdea && !phone && (
-            <IdeaJarRow active={ideaJarActive} count={ideaJarCount} onOpen={onOpenIdeaJar} onDrop={onDropIdea} className={navRow(ideaJarActive)} />
+          {onOpenPocketApps && (
+          <button
+            type="button"
+            onClick={() => {
+              markNewSeen('pocket-apps');
+              onOpenPocketApps();
+            }}
+            aria-current={pocketAppsActive ? 'page' : undefined}
+            className={navRow(pocketAppsActive)}
+            data-pocket-apps-row
+          >
+            <Boxes size={15} className={pocketAppsActive ? 'text-sky-400' : 'text-zinc-500'} aria-hidden="true" />
+            <span className="truncate flex-1">Pocket apps</span>
+            <NewTag id="pocket-apps" />
+          </button>
           )}
-          {onOpenParallel && (
-            // 14c: "More" held only this one place, so it is a plain row, like Routines.
-            <button type="button" onClick={onOpenParallel} aria-current={parallelActive ? 'page' : undefined} className={navRow(parallelActive)} data-parallel-row>
-              <Split size={15} className={parallelActive ? 'text-sky-400' : 'text-zinc-500'} aria-hidden="true" />
-              <span className="truncate flex-1">Parallel Universe</span>
-            </button>
+          {rowPlace.top.filter((k) => k !== 'missions').map(moreRow)}
+          {/* 36i: the rows not opened yet in this space wait here; with nothing to hold, no More row */}
+          {rowPlace.more.length > 0 && (
+            <div data-more-rows>
+              <button
+                type="button"
+                onClick={() => setMoreOpen((o) => !o)}
+                aria-expanded={moreOpen}
+                aria-controls="kw-sidebar-more"
+                className={navRow(false)}
+                data-more-toggle
+              >
+                <MoreHorizontal size={15} className="text-zinc-500" aria-hidden="true" />
+                <span className="truncate flex-1">More</span>
+                <ChevronDown size={14} className={`shrink-0 text-zinc-500 transition-transform motion-reduce:transition-none ${moreOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
+              </button>
+              <div id="kw-sidebar-more" hidden={!moreOpen} className="mt-0.5 space-y-0.5">
+                {moreOpen && rowPlace.more.map(moreRow)}
+              </div>
+            </div>
           )}
         </div>
         )}

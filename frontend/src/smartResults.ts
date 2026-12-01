@@ -259,6 +259,20 @@ export interface RecipeBlock extends BlockCommon<'recipe'> {
 /** Pocket apps (pa4): where a pocket is in its life. `paused` is a flag on `live`, not a state. */
 export type PocketState = 'writing' | 'checking' | 'dry_run_stopped' | 'ready' | 'live' | 'ended';
 export type PocketJoinMode = 'wifi' | 'anywhere';
+/** The quick tunnel's state as the box reports it on `GET /api/pockets/:code` (never in the chat block). */
+export type PocketTunnelState = 'off' | 'starting' | 'on' | 'failed';
+/**
+ * How friends join. The chat block carries mode and the two URLs (null today: the server leaves them out of the card);
+ * the quiz card's live read adds `wifi_note` ("this_computer_only" on a box bound to 127.0.0.1) and the tunnel.
+ */
+export interface PocketJoinInfo {
+  mode: PocketJoinMode;
+  wifi_url: string | null;
+  anywhere_url: string | null;
+  quick_tunnel?: boolean;
+  wifi_note?: string | null;
+  tunnel?: { state: PocketTunnelState; note: string | null };
+}
 export interface PocketRound {
   /** "Round 1" */
   label: string;
@@ -348,7 +362,14 @@ export interface SantaInfo {
   /** Why the rules leave someone with no one (Santa needs_you); plain text from the box. */
   blocked: string | null;
   /** How people join: own https, else Tailscale Funnel, else Same Wi-Fi. Never a quick tunnel. */
-  join: { mode: 'anywhere' | 'wifi' | 'none'; anywhere_kind: 'https' | 'funnel' | null; anywhere_url: string | null; wifi_url: string | null } | null;
+  join: {
+    mode: 'anywhere' | 'wifi' | 'none';
+    anywhere_kind: 'https' | 'funnel' | null;
+    anywhere_url: string | null;
+    wifi_url: string | null;
+    /** The box's Wi-Fi note: `this_computer_only` when it is bound to 127.0.0.1 (src/pocket/address.rs). */
+    wifi_note?: string | null;
+  } | null;
 }
 
 /** pa10b: the gather kit's three faces on one engine. */
@@ -375,6 +396,8 @@ export interface GatherSlot {
   cap: number;
   /** Who's in, with their note ("lentil stew"), in join order. */
   who: Array<{ name: string; avatar: string | null; note: string | null }>;
+  /** How many are in. Can be more than `who` once the names are deleted (an ended card keeps the count). */
+  filled: number;
   /** First names on this slot's FIFO waiting list, first in line first. */
   waiting: string[];
   waiting_count: number;
@@ -434,8 +457,10 @@ export interface GatherInfo {
   deletes_on: string;
   /** The host's first name ("Oleks"), for "Tie: Oleks picks". */
   host_name: string | null;
-  /** Members see names and Yes / Maybe / No (RSVP) or the live count after voting (vote). */
+  /** Members see names and Yes / Maybe / No (RSVP). A vote shows no count until it closes (secret-ballot-unlinkable). */
   show_names: boolean;
+  /** RSVP / sign-up host view: people who answered before the host turned names on and are still unnamed to guests (#1324). 0 when missing. */
+  names_hidden: number;
   /** Members on the host's list; null without a list. */
   members: number | null;
   /** Listed members who haven't answered or voted. */
@@ -482,6 +507,255 @@ export interface GatherInfo {
   join: SantaInfo['join'];
 }
 
+/** pa13 front desk: one guest on the host's list (Lin's `host/state` guests, newest activity first). */
+export interface DeskGuest {
+  id: string;
+  /** First name or nickname the guest typed. */
+  name: string;
+  creature: string | null;
+  waiting: boolean;
+  /** "Late check-out: 2 PM, Sun Dec 8" or a short label ("Bell couldn't answer this message"); null when not waiting. */
+  handoff_reason: string | null;
+  /** The newest message, cut to 90 characters by the server; null before the guest writes. */
+  last: { from: DeskFrom; text: string; at: string } | null;
+  unread: number;
+  msgs: number;
+  /** "2026-12-14": when this guest's chat is deleted; null before they write. */
+  delete_on: string | null;
+  /** pa13b, a booking desk's hand-off that names a time the host hasn't listed ("2026-12-01T18:00"); else null. */
+  ask_slot_start?: string | null;
+  /** desk-needs-you-buttons: "request" (a yes/no ask: Yes fits) or "daily_cap"; absent on a plain hand-off. */
+  ask?: 'request' | 'daily_cap';
+}
+export type DeskFrom = 'guest' | 'bot' | 'host' | 'note';
+/** One message in a guest's conversation (`?view=guest:<id>` → `conversation.messages`). */
+export interface DeskMessage {
+  id: string;
+  from: DeskFrom;
+  text: string;
+  at: string;
+  note: 'handoff' | 'host_away' | 'daily_cap' | 'booking_requested' | 'booking_confirmed' | 'booked_by_host' | 'booking_declined' | 'booking_cancelled' | null;
+  /** pa13b booking notes: the slot's wall-clock start ("2026-12-02T10:00"). */
+  start?: string | null;
+}
+
+/** pa13b: one person on a slot (host view). `name` is null once that guest's chat is deleted. */
+export interface DeskSlotPerson {
+  guest: string;
+  name: string | null;
+  note: string | null;
+  at: string | null;
+  by: 'guest' | 'host' | null;
+}
+/** pa13b: one time on a booking desk. `start` is the studio's wall-clock time, never converted. */
+export interface DeskSlot {
+  /** The server's id; null for a time the host just added and hasn't saved. */
+  id: string | null;
+  start: string;
+  minutes: number;
+  label: string | null;
+  seats: number;
+  requested: DeskSlotPerson[];
+  confirmed: DeskSlotPerson[];
+}
+/** pa13b: the booking part of a desk (`spec.mode: "booking"`). */
+export interface DeskBooking {
+  slots: DeskSlot[];
+  open_left: number;
+  requests: number;
+  booked_upcoming: number;
+  booked_total: number;
+}
+
+/**
+ * The front desk card's view (pa13). On the wire, block.desk is Lin's host summary (`GET /api/pockets/:code` →
+ * `summary`) plus the face (`title`, `place`, `host_name`) and the desk's own `join`; validDesk turns it into this.
+ * The answering bot's id is never kept: only its name and model.
+ */
+export interface DeskInfo {
+  title: string;
+  place: string | null;
+  host_name: string | null;
+  bot: { name: string; model: string | null };
+  counts: { guests: number; waiting: number; replies_today: number; daily_cap: number; messages_today: number };
+  /** RFC 3339 or display text; null: "midnight". */
+  cap_resets_at: string | null;
+  cost_per_reply_usd: number | null;
+  guide_chars: number | null;
+  guide_facts: number | null;
+  /** Set-up only: the start of the house guide as the host pasted it. */
+  guide_preview: string | null;
+  guests: DeskGuest[];
+  join: SantaInfo['join'];
+  /** Set-up: the start was refused for want of an address that stays the same (409 no_quick_tunnel / needs_stable_address). */
+  needs_address: boolean;
+  /** Stopped: the day it stopped, and when the last chat goes. Totals fall back to counts. */
+  ended: { at: string | null; deletes_on: string | null; days: number | null; bot_replies: number | null; host_replies: number | null; messages: number | null } | null;
+  /** pa13b: "guide" (pa13a, the default) or "booking". */
+  mode?: 'guide' | 'booking';
+  /** pa13b: the times, when mode is "booking"; else null. */
+  booking?: DeskBooking | null;
+  /** desk-needs-you-buttons: the host actions the server lists (`book` turns on "Book a time for…"); absent: none assumed. */
+  actions?: string[];
+}
+
+/** pa11b queue: one ticket on the host's list (Vega's host view `tickets`: waiting, called, and skipped ones still inside
+ * their 10-minute recall window). Times are RFC 3339 from the box's clock. `name` is a first name only when `ask_name`. */
+export interface QueueTicket {
+  number: number;
+  name: string | null;
+  state: 'waiting' | 'called' | 'skipped';
+  taken_at: string | null;
+  called_at: string | null;
+  /** Set only while called. */
+  call_ends_at: string | null;
+  /** Set only while skipped and still recallable. */
+  recall_until: string | null;
+}
+
+/**
+ * The queue card's view (pa11b). On the wire, block.queue is Vega's host view (`GET /api/pockets/:code` → `host_view`)
+ * plus the pocket's `join` (and `ended_at` once ended); in set-up it may be the spec alone. validQueue turns it into this.
+ */
+export interface QueueInfo {
+  /** "setup" while the bot is still setting it up (block state "writing"). */
+  state: 'setup' | 'open' | 'paused' | 'closed' | 'ended';
+  spec: { title: string; line: string | null; hours_until: string | null; call_minutes: number; ask_name: boolean; max_waiting: number; host_name: string | null };
+  pause_text: string | null;
+  close_text: string | null;
+  paused_at: string | null;
+  closed_at: string | null;
+  auto_closed: boolean;
+  closed_waiting: number;
+  /** "13:00" on the box's clock, or null: until the host closes it. */
+  hours_until: string | null;
+  /** When the hours next close it (RFC 3339): tomorrow after a reopen past them. null without hours, or closed. */
+  closes_at: string | null;
+  now_serving: number | null;
+  next_number: number;
+  tickets: QueueTicket[];
+  summary: {
+    served_today: number;
+    skipped_today: number;
+    left_today: number;
+    waiting: number;
+    /** null until 3 calls today. */
+    avg_minutes: number | null;
+    longest_wait_minutes: number | null;
+    days: number;
+    served_total: number;
+    avg_total_minutes: number | null;
+  };
+  /** The box's clock when the view was made (RFC 3339): countdowns run against it, never the browser alone. */
+  now: string | null;
+  join: SantaInfo['join'];
+  ended_at: string | null;
+}
+
+/**
+ * The wall kit's host facts on a Pocket card (pa14/card-impl.md "Shape I read"): Juno's host summary (#1139,
+ * server-impl.md "Host view" without `limits`, `queue` and `wall`) plus display text the bot writes. Counts,
+ * sizes in MB and photo ids only: the photo lists come from the box when the card opens, never in the block.
+ */
+export interface WallInfo {
+  state: 'open' | 'closed';
+  /** "Sun 12 PM": when uploads close (display text). */
+  closes_at: string | null;
+  /** "Tue, Jan 5": when the photos leave the box (display text). */
+  delete_on: string | null;
+  /** The host's first name for guest-facing lines ('Oleks can make room'); null when unset. */
+  host_name: string | null;
+  captions: boolean;
+  best_set: boolean;
+  /** pa14b: "snap" when Snap's check picked the best set; anything else (or null) is the host's own pick. */
+  best_by: string | null;
+  counts: { total: number; waiting: number; approved: number; hidden: number; guests: number; senders: number };
+  used_mb: number;
+  pocket_cap_mb: number;
+  /** Photo ids in the best set (≤ best_max), or proposed while `best_set` is false. */
+  best: string[];
+  best_max: number;
+  keep_days: number;
+  /** Spec limits for the meter line; null when the bot didn't send them. */
+  photo_cap_mb: number | null;
+  per_guest_max: number | null;
+  /** pa14b: Snap is picking the best 30 now (closed, nothing proposed yet). */
+  picking: boolean;
+}
+
+/** trip-split-kit: a money amount's currency, as the box sends it (`symbol` carries its own spaces, `after` puts it last). */
+export interface SplitCurrency {
+  code: string;
+  symbol: string;
+  minor: number;
+  after: boolean;
+}
+/** One name on the trip, with the host seat's view of their balance (cents; `net` > 0 gets money back). */
+export interface SplitMember {
+  id: string;
+  name: string;
+  /** "brand" for the host seat's kwant face, a guest creature, or null before joining. */
+  avatar: string | null;
+  joined: boolean;
+  host: boolean;
+  paid: number;
+  share: number;
+  sent: number;
+  received: number;
+  net: number;
+  in_costs: number;
+}
+export interface SplitCost {
+  id: string;
+  what: string;
+  cents: number;
+  paid_by: string;
+  added_by: string;
+  added_at: string | null;
+}
+/** A settle-up line still to pay, or a payment someone marked paid. */
+export interface SplitSettle {
+  from: string;
+  to: string;
+  cents: number;
+}
+export interface SplitPayment extends SplitSettle {
+  id: string;
+  at: string | null;
+}
+/** host_summary: counts and the host seat's own balance (null with no seat). */
+export interface SplitSummary {
+  people: number;
+  joined: number;
+  costs: number;
+  total_cents: number;
+  payments: number;
+  to_settle: number;
+  my_net: number | null;
+  last: { what: string; by: string; at: string | null } | null;
+  square: boolean;
+}
+/**
+ * kit "split" (trip-split-kit): the `split` part of a Pocket block, the kit's host view plus `summary` and, while
+ * live, its own `join`. validSplit turns it into this; secrets (player ids, keys, PINs) never ride in it.
+ */
+export interface SplitInfo {
+  currency: SplitCurrency;
+  open_list: boolean;
+  locked_at: string | null;
+  ended: boolean;
+  /** The host seat's member id, or null when the host has no place on the trip. */
+  me: string | null;
+  members: SplitMember[];
+  /** Newest first. */
+  costs: SplitCost[];
+  settle: SplitSettle[];
+  payments: SplitPayment[];
+  total: { cents: number; count: number };
+  summary: SplitSummary;
+  join: SantaInfo['join'];
+}
+
 /**
  * A pocket app's card in chat (pa4, pa0a/design.md §1 and §6); source is always slot. Every time and
  * date is display text the server wrote for the person's time zone ("Fri, Nov 27 · 8:00 PM").
@@ -514,7 +788,9 @@ export interface PocketBlock extends BlockCommon<'pocket'> {
   /** Live: the game so far. */
   live: { players: number; teams: number; leader: { name: string; points: number } | null; now: string | null; palettes: string[] } | null;
   /** Ready and live: how friends join. A URL that isn't known yet is null. */
-  join: { mode: PocketJoinMode; wifi_url: string | null; anywhere_url: string | null } | null;
+  join: PocketJoinInfo | null;
+  /** pa11: the class quiz's own line (`pocket.notice`), shown as is. Absent on a normal quiz. */
+  notice?: string;
   /** Ended: "10:12 PM", the winner, the stats line, the deletion date ("Fri, Dec 4"). */
   ended: { at: string; winner: { name: string; points: number } | null; stats: string | null; deletes_on: string | null } | null;
   /** Bot calls and spend so far on the person's account. */
@@ -523,8 +799,16 @@ export interface PocketBlock extends BlockCommon<'pocket'> {
   results: PocketResults | null;
   /** kit "santa" only: the Secret Santa card (pa10a). `state` is "live" until the phase is "ended". */
   santa: SantaInfo | null;
+  /** kit "wall" only: the photo wall card (pa14). `state` is "live" while open, "ended" once closed. */
+  wall?: WallInfo | null;
   /** kit "gather" only (pa10b): Sign-up, RSVP or Vote. `state` is "live" until the phase is "closed". */
   gather?: GatherInfo | null;
+  /** kit "desk" only (pa13): the front desk (Guest Guide). `state` is "writing" in set-up, "live", then "ended". */
+  desk?: DeskInfo | null;
+  /** kit "queue" only (pa11b): the queue ticket host card. `state` is "writing" in set-up, "live", then "ended". */
+  queue?: QueueInfo | null;
+  /** kit "split" only (trip-split-kit): the Split costs card. `state` is "live" until the trip ends. */
+  split?: SplitInfo | null;
   /** pa4c: the quiz_drafts id (the bot card's `id`) that Edit questions opens. Null or absent: no editor. */
   draft?: string | null;
   /** pa4c: questions the person wrote or changed themselves (not source-checked). */

@@ -6,8 +6,9 @@
 //! `pocket::judge` (server side, the live judge in `server::quizmaster_live`): no guest or host
 //! route reaches it, and the kit itself refuses a judge verdict on anything but a near miss.
 
-use super::kits::{Kit, KitCtx, KitError, KitRules, Player, Retention, Viewer, DEFAULT_MAX_PLAYERS};
+use super::kits::{Kit, KitCtx, KitError, KitRules, Player, Retention, Viewer};
 use crate::kits::quiz::engine::QuizGame;
+use crate::kits::quiz::validate::{CLASS_MAX_PLAYERS, MAX_PLAYERS};
 use crate::kits::quiz::{validate, QuizKit, ACTIONS, KIT_ID};
 use crate::kits::{self as qk, ActionError, Actor, Kit as _, Role};
 use chrono::Utc;
@@ -20,6 +21,14 @@ const GUEST_ACTIONS: &[&str] = &["answer", "team"];
 const HOST_ACTIONS: &[&str] = &["start", "next", "pause", "resume", "end", "judge", "adjust", "remove"];
 /// The chat's results card takes at most this many lines.
 const MAX_RESULT_LINES: usize = 12;
+/// What a class quiz says before anyone types (plan rules 9 and 11; Mira checks the copy).
+pub const CLASS_NOTICE: &str = "First names or nicknames only. Everything about players is deleted when the quiz ends. Nothing is shared.";
+
+/// pa11: `settings.class: true` makes a class quiz. Read straight from the JSON so a spec that
+/// doesn't validate (never saved) can't make it one by accident.
+pub fn is_class(spec: &Value) -> bool {
+    spec["settings"]["class"].as_bool() == Some(true)
+}
 
 fn kit_error(e: ActionError) -> KitError {
     match e {
@@ -68,20 +77,43 @@ impl Kit for QuizPocket {
     fn id(&self) -> &'static str {
         KIT_ID
     }
+    fn name(&self) -> &'static str {
+        "Quiz"
+    }
 
+    /// The normal quiz keeps guest data 7 days after the end; a class quiz (pa11) keeps nothing
+    /// once it ends.
     fn rules(&self, spec: &Value) -> KitRules {
         let days = match QuizKit::INFO.retention {
             qk::Retention::AfterEnd { days } => i64::from(days),
             _ => 7,
         };
+        let retention = if is_class(spec) { Retention::AtEnd } else { Retention::AfterEnd { days } };
         let max = spec["settings"]["max_players"].as_u64().map_or(QuizKit::INFO.max_players as usize, |n| n as usize);
         KitRules {
-            retention: Retention::AfterEnd { days },
+            retention,
             needs_pin: QuizKit::INFO.needs_pin,
-            max_players: max.clamp(1, DEFAULT_MAX_PLAYERS),
+            max_players: max.clamp(1, self.player_ceiling(spec)),
             guest_actions: GUEST_ACTIONS,
             host_actions: HOST_ACTIONS,
         }
+    }
+
+    /// 60, or 120 for a class quiz (which then gets no quick link: the core checks).
+    fn player_ceiling(&self, spec: &Value) -> usize {
+        if is_class(spec) {
+            CLASS_MAX_PLAYERS as usize
+        } else {
+            MAX_PLAYERS as usize
+        }
+    }
+
+    fn first_names_only(&self, spec: &Value) -> bool {
+        is_class(spec)
+    }
+
+    fn notice(&self, spec: &Value) -> Option<&'static str> {
+        is_class(spec).then_some(CLASS_NOTICE)
     }
 
     fn validate_spec(&self, spec: &Value) -> Result<(), String> {
@@ -98,6 +130,7 @@ impl Kit for QuizPocket {
         if g.join(&player.id, &player.name, ctx.now).is_err() {
             return;
         }
+        g.set_avatar(&player.id, &player.avatar);
         if let Some(team) = &player.team {
             // A team the kit refuses (full, or teams are off) leaves the player without one
             let _ = g.act(&Actor::Guest(player.id.clone()), "team", &json!({ "name": team }), ctx.now);
@@ -132,7 +165,14 @@ impl Kit for QuizPocket {
     }
 
     fn view(&self, ctx: &KitCtx, state: &Value, viewer: &Viewer) -> Value {
-        restore(ctx.spec, state).map_or(Value::Null, |g| qk::KitGame::view(&g, &quiz_viewer(viewer), ctx.now))
+        let Some(mut g) = restore(ctx.spec, state) else { return Value::Null };
+        // A game saved before players kept their creature: take it from the pocket's player rows
+        for p in ctx.players {
+            if g.player(&p.id).is_some_and(|q| q.avatar.is_none()) {
+                g.set_avatar(&p.id, &p.avatar);
+            }
+        }
+        qk::KitGame::view(&g, &quiz_viewer(viewer), ctx.now)
     }
 
     fn lobby(&self, ctx: &KitCtx, state: &Value) -> Value {
@@ -209,6 +249,42 @@ mod tests {
     }
 
     #[test]
+    fn a_class_quiz_keeps_nothing_and_takes_up_to_120_the_normal_one_is_unchanged() {
+        let normal = spec();
+        let r = QuizPocket.rules(&normal);
+        assert_eq!((r.retention, r.max_players), (Retention::AfterEnd { days: 7 }, 60));
+        assert!(!QuizPocket.first_names_only(&normal) && QuizPocket.notice(&normal).is_none());
+        let mut class = spec();
+        class["settings"]["class"] = json!(true);
+        assert_eq!(QuizPocket.validate_spec(&class), Ok(()));
+        let r = QuizPocket.rules(&class);
+        assert_eq!((r.retention, r.max_players), (Retention::AtEnd, 60), "no max_players asked: still 60");
+        assert!(QuizPocket.first_names_only(&class));
+        assert_eq!(QuizPocket.notice(&class), Some(CLASS_NOTICE));
+        class["settings"]["max_players"] = json!(120);
+        assert_eq!(QuizPocket.validate_spec(&class), Ok(()));
+        assert_eq!(QuizPocket.rules(&class).max_players, 120);
+        class["settings"]["max_players"] = json!(121);
+        assert!(QuizPocket.validate_spec(&class).unwrap_err().contains("use 1 to 120"));
+        let mut big = spec();
+        big["settings"]["max_players"] = json!(61);
+        assert!(QuizPocket.validate_spec(&big).unwrap_err().contains("class: true"), "says how to get more");
+        // Unvalidated JSON (never saved) still can't go past the ceiling
+        assert_eq!(QuizPocket.rules(&big).max_players, 60);
+        // The engine takes the 61st player of a big class quiz
+        let mut class = spec();
+        class["settings"]["class"] = json!(true);
+        class["settings"]["max_players"] = json!(70);
+        let mut state = QuizPocket.init(&class);
+        let players: Vec<Player> = (0..71).map(|i| player(&i.to_string(), &format!("Kid{i}"))).collect();
+        let mut ctx = KitCtx::new(&class, &players, Utc::now());
+        for p in &players {
+            QuizPocket.on_join(&mut ctx, &mut state, p);
+        }
+        assert_eq!(QuizPocket.host_summary(&ctx, &state)["players"], json!(70));
+    }
+
+    #[test]
     fn action_lists_match_the_quiz_kit() {
         assert_eq!(GUEST_ACTIONS, actions_for(Role::Guest).as_slice());
         assert_eq!(HOST_ACTIONS, actions_for(Role::Host).as_slice());
@@ -245,5 +321,65 @@ mod tests {
         assert_eq!(r["teams"][0]["name"], json!("Player 1"), "a label, not the guest's name");
         let names: Vec<&str> = r["teams"].as_array().unwrap().iter().map(|t| t["members"][0].as_str().unwrap()).collect();
         assert!(names.contains(&"Ann") && names.contains(&"Bob"), "{r}");
+    }
+
+    /// What the big screen draws each guest as: (name, creature) from its `lobby` rows.
+    fn screen_creatures(ctx: &KitCtx, state: &Value) -> Vec<(String, Value)> {
+        let v = QuizPocket.view(ctx, state, &Viewer::BigScreen);
+        v["lobby"].as_array().expect("the big screen gets the roster").iter().map(|r| (r["name"].as_str().unwrap().to_string(), r["avatar"].clone())).collect()
+    }
+
+    #[test]
+    fn the_big_screen_shows_each_guest_as_the_creature_they_picked() {
+        // Mira's pub quiz (ux-pass-0952 #4): the TV drew guests in join order, not as their pick.
+        // Creatures 7, 0, 4 and 2 of frontend/guest/src/dom.ts AVATARS, joined in that order.
+        let spec = spec();
+        let mut state = QuizPocket.init(&spec);
+        let picks = [("1", "Ana", "horns"), ("2", "Ben", "antenna"), ("3", "Cleo", "beret"), ("4", "Dan", "visor")];
+        let players: Vec<Player> =
+            picks.iter().map(|(id, name, a)| Player { avatar: (*a).to_string(), ..player(id, name) }).collect();
+        let mut ctx = KitCtx::new(&spec, &players, Utc::now());
+        for p in &players {
+            QuizPocket.on_join(&mut ctx, &mut state, p);
+        }
+        let want: Vec<(String, Value)> = picks.iter().map(|(_, n, a)| (n.to_string(), json!(a))).collect();
+        assert_eq!(screen_creatures(&ctx, &state), want, "the TV lobby");
+        // Kept in the saved game at the join, not only looked up when drawn
+        let saved: Vec<&Value> = state["players"].as_array().unwrap().iter().map(|p| &p["avatar"]).collect();
+        assert_eq!(saved, [&json!("horns"), &json!("antenna"), &json!("beret"), &json!("visor")]);
+        // After the start the big screen still gets the roster (answered row, podium crews), so a TV
+        // that opens late or reloads draws the same creatures; guests get no roster outside the lobby
+        QuizPocket.act(&mut ctx, &mut state, &Viewer::Host, "start", &json!({})).unwrap();
+        assert_eq!(QuizPocket.view(&ctx, &state, &Viewer::BigScreen)["phase"], json!("question"));
+        assert_eq!(screen_creatures(&ctx, &state), want, "the TV after the start");
+        assert!(QuizPocket.view(&ctx, &state, &Viewer::Guest("1".into()))["lobby"].is_null());
+        QuizPocket.act(&mut ctx, &mut state, &Viewer::Host, "end", &json!({})).unwrap();
+        assert_eq!(screen_creatures(&ctx, &state), want, "the TV podium");
+        // A guest with no creature (pocket's blank) has none, so the TV picks one as before
+        let mut state = QuizPocket.init(&spec);
+        let blank = [player("9", "Eve")];
+        let mut ctx = KitCtx::new(&spec, &blank, Utc::now());
+        QuizPocket.on_join(&mut ctx, &mut state, &blank[0]);
+        assert!(state["players"][0].get("avatar").is_none(), "{state}");
+        assert_eq!(screen_creatures(&ctx, &state), [("Eve".to_string(), Value::Null)]);
+    }
+
+    #[test]
+    fn a_quiz_saved_before_creatures_were_kept_draws_them_from_the_players() {
+        let spec = spec();
+        let mut state = QuizPocket.init(&spec);
+        let players = [Player { avatar: "beret".into(), ..player("1", "Cleo") }, Player { avatar: "visor".into(), ..player("2", "Dan") }];
+        let mut ctx = KitCtx::new(&spec, &players, Utc::now());
+        for p in &players {
+            QuizPocket.on_join(&mut ctx, &mut state, p);
+        }
+        // As main cf87adfc saved it: players without the key
+        for p in state["players"].as_array_mut().unwrap() {
+            p.as_object_mut().unwrap().remove("avatar");
+        }
+        assert!(!state.to_string().contains("avatar"));
+        assert_eq!(screen_creatures(&ctx, &state), [("Cleo".to_string(), json!("beret")), ("Dan".to_string(), json!("visor"))]);
+        QuizPocket.act(&mut ctx, &mut state, &Viewer::Host, "start", &json!({})).unwrap();
+        assert_eq!(QuizPocket.view(&ctx, &state, &Viewer::Host)["phase"], json!("question"), "it still plays");
     }
 }

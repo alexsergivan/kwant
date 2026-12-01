@@ -84,7 +84,9 @@ test('activity: unanswered and rehearsed parse as their own statuses, never ok',
   assert.equal(o.statusLabel(a.steps[0]), 'Not approved in time');
   assert.equal(o.statusLabel(a.steps[2]), 'Dry run');
   assert.equal(o.activitySummary(a), '3 steps · 1 didn’t run');
-  assert.equal(o.activitySummary({ steps: FAILED_THEN_OK, dropped: 0 }), '2 steps · 1 failed');
+  // 36a: the bot went on past the failure, so it reads "retried"; ended on it, it reads "failed".
+  assert.equal(o.activitySummary({ steps: FAILED_THEN_OK, dropped: 0 }), '2 steps · 1 retried');
+  assert.equal(o.activitySummary({ steps: [FAILED_THEN_OK[1], FAILED_THEN_OK[0]], dropped: 0 }), '2 steps · 1 failed');
 });
 
 test('ReplyMeta: the folded toggle names the outcome; open, it reads Details', () => {
@@ -121,10 +123,13 @@ test('ReplyCheckLine: only for a step that didn\'t run or failed for good, with 
   assert.equal(ui.line({ outcome: null, onDetails: () => {} }), '');
 });
 
-test('Steps list: a failed step keeps "Failed" and an unanswered one says "Not approved in time", even after a success', () => {
+test('Steps list: a failed step says "Retried" after a success (36a), "Failed" when the turn ends on it; an unanswered one says "Not approved in time"', () => {
   const rec = ui.steps({ activity: { steps: FAILED_THEN_OK, dropped: 0 }, idBase: 'a', defaultOpen: true });
-  assert.match(rec, /data-step-mark="failed"[^>]*>Failed</);
-  assert.match(rec, /aria-label="Failed"/, 'the icon still names it for screen readers');
+  assert.match(rec, /data-step-mark="retried"[^>]*>Retried</);
+  assert.match(rec, /aria-label="Retried"/, 'the icon names it for screen readers');
+  const end = ui.steps({ activity: { steps: [FAILED_THEN_OK[1], FAILED_THEN_OK[0]], dropped: 0 }, idBase: 'a', defaultOpen: true });
+  assert.match(end, /data-step-mark="failed"[^>]*>Failed</);
+  assert.match(end, /aria-label="Failed"/);
   // Mira's design check: the step Details lands on shows a visible ring, and its detail never splits a word on a phone
   assert.match(rec, /focus-visible:outline-sky-400[^"]*"[^>]*data-step-status|data-step-status="[^"]*"[^>]*class="[^"]*focus-visible:outline-sky-400/);
   assert.match(rec, /\[overflow-wrap:anywhere\]/);
@@ -250,20 +255,24 @@ const DENY_THEN_FAIL = [...DENY, step('t2', 'failed', 'web_fetch', { detail: 'ex
 const KWNT_REFUSED = [step('t1', 'failed', 'Bash', { detail: CLI_DENIED })];
 const read = (steps) => o.parseActivityMeta({ activity: { steps, dropped: 0 } }).steps;
 
-test('28a: a plain Deny is not a failure: no outcome, no check line, plain Details', () => {
+// deny-row-stays: the Details toggle names the person's no ("you said no to 1 step"), still no check line.
+test('28a: a plain Deny is not a failure: no check line, Details says you said no', () => {
   for (const shape of [DENY, DENY_28B, [...DENY].reverse()]) {
     const steps = read(shape);
     assert.equal(steps.find((s) => s.id === 't1').status, 'declined');
     assert.equal(steps.find((s) => s.id === 't1').detail, SAID_NO);
-    assert.equal(o.replyOutcome(steps), null);
+    assert.deepEqual(o.replyOutcome(steps), { kind: 'denied', count: 1, stepId: 't1' });
     assert.equal(o.checkLine(o.replyOutcome(steps)), null);
-    assert.equal(o.detailsLabel(o.replyOutcome(steps)), 'Details');
+    assert.equal(o.detailsLabel(o.replyOutcome(steps)), 'Details · you said no to 1 step');
     const sum = o.activitySummary({ steps, dropped: 0 });
     assert.match(sum, /you said no to 1/);
     assert.doesNotMatch(sum, /failed/);
   }
-  // kwnt refused the call itself (no card): still a failure
-  assert.equal(o.replyOutcome(read(KWNT_REFUSED)).kind, 'failed');
+  // deny-row-stays (brief, fix 2): the denial's own words with no card in the reply count as the person's no too.
+  // Today's server never saves them on a failed step (no card -> "kwant blocked this; nothing ran", which stays
+  // failed); only older replies carry them, and there the person's Deny is by far the likelier cause.
+  assert.equal(o.replyOutcome(read(KWNT_REFUSED)).kind, 'denied');
+  assert.equal(o.replyOutcome([step('t1', 'failed', 'Bash', { detail: 'kwant blocked this; nothing ran' })]).kind, 'failed');
   // A real failure after the Deny still says so
   assert.deepEqual(o.replyOutcome(read(DENY_THEN_FAIL)), { kind: 'failed', stepId: 't2' });
 });
@@ -282,7 +291,8 @@ test('28a: ChatView after a Deny: no rose toggle, no check line; a real failure 
   }
   assert.match(part('m3'), /Details · a step failed/);
   assert.match(part('m3'), /data-reply-check="failed"/);
-  assert.match(part('m4'), /Details · a step failed/);
+  assert.match(part('m4'), /Details · you said no to 1 step/);
+  assert.doesNotMatch(part('m4'), /data-reply-check/);
   // Open, the tool row is a grey "You said no" in the person's words, not a rose "Failed"
   const open = ui.steps({ activity: { steps: read(DENY), dropped: 0 }, idBase: 'm1', defaultOpen: true });
   assert.match(open, /aria-label="You said no"/);
@@ -313,4 +323,26 @@ test('unanswered question: the Details row says "Not answered in time", an appro
   assert.match(html, /Nobody answered before the bot had to stop, so it didn(&#x27;|')t finish/);
   assert.match(html, /aria-label="Not answered in time"/);
   assert.doesNotMatch(html, /Not approved in time/);
+});
+
+// desk-needs-you-buttons m6: a customer's call nobody allowed is the rule holding, not a step that failed.
+const REFUSED = (id, tool = 'mcp__kwnt_tools__search_history') => step(id, 'failed', tool, { detail: "This step needs the person's OK first." });
+
+test('m6: a lone refused customer call reads “nothing ran, as it should” and asks for no check', () => {
+  const out = o.replyOutcome([REFUSED('s1')]);
+  assert.deepEqual(out, { kind: 'refused', stepId: 's1' });
+  assert.equal(o.detailsLabel(out), 'Details · nothing ran, as it should');
+  assert.equal(o.checkLine(out), null);
+  // The same call refused twice, and with a curly apostrophe: still nothing to check.
+  assert.equal(o.replyOutcome([REFUSED('s1'), step('s2', 'failed', 'x', { detail: 'This step needs the person’s OK first.' })]).kind, 'refused');
+  const html = ui.meta({ name: 'Bell', outcome: out, children: 'steps' });
+  assert.match(html, /Details · nothing ran, as it should/);
+  assert.doesNotMatch(html, /a step failed/);
+  assert.doesNotMatch(html, /text-rose-300/, 'not drawn as a failure');
+  assert.equal(ui.line({ outcome: out, onDetails: () => {} }), '');
+});
+
+test('m6: a real failure next to a refused call is still a failure, and Details opens at it', () => {
+  assert.deepEqual(o.replyOutcome([REFUSED('s1'), step('s2', 'failed', 'web_search', { detail: '500' })]), { kind: 'failed', stepId: 's2' });
+  assert.equal(o.replyOutcome([REFUSED('s1'), step('s2', 'unanswered', 'b')]).kind, 'unanswered');
 });

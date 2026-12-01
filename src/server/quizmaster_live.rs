@@ -108,12 +108,17 @@ pub fn after_answer(state: &AppState, code: &str, kit: &str) {
 /// Judges the pocket's near misses now; what [`after_answer`] runs. Nothing happens while the
 /// switch is off, when nothing is pending, or for a pocket no quiz draft opened.
 pub async fn judge_now(state: &AppState, code: &str) -> Vec<Outcome> {
-    if !pocket::enabled(&state.db).await {
+    if !pocket::enabled_for(&state.db, KIT_ID).await {
         return Vec::new();
     }
     let target = PocketTarget { state, code };
     if !is_open(state, code).await {
         forget(code);
+        return Vec::new();
+    }
+    // pa11 qa F4: a class quiz says "Nothing is shared", so a guest's guess never goes to a model
+    // (the host's may be a hosted one). Its near misses count 0 until the host settles them.
+    if matches!(pocket::snapshot(state, code).await, Ok(Some(s)) if crate::pocket::quiz_kit::is_class(&s.spec)) {
         return Vec::new();
     }
     if target.pending().await.is_empty() {

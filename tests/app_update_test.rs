@@ -312,8 +312,8 @@ async fn notifies_once_per_version() {
     let sent = notifications(&mut events, wait).await;
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert_eq!(sent[0].0, "app_update");
-    assert_eq!(sent[0].1, "kwant bots 0.1.2 is ready");
-    assert_eq!(sent[0].2, "Open kwant bots to update and restart.");
+    assert_eq!(sent[0].1, "kwant 0.1.2 is ready");
+    assert_eq!(sent[0].2, "Open kwant to update and restart.");
 
     // The 6-hourly check finds the same version again: no second notification
     hub.check().unwrap();
@@ -352,7 +352,7 @@ async fn app_update_and_work_ahead_are_on_for_lists_saved_before_they_existed() 
     // What a person who saved their notification settings before #78 has stored
     e.state.db.set_setting("notify_on", r#"["turn_finished","approval_needed"]"#).await.unwrap();
     let on = continuity::notify_on(&e.state).await;
-    assert_eq!(on, kinds(&["turn_finished", "approval_needed", "app_update", "work_ahead", "automation_suggested", "tier_proposed", "fact_disputed", "goal_alert", "idea_ready", "spend_stopped", "pocket_app"]));
+    assert_eq!(on, kinds(&["turn_finished", "approval_needed", "app_update", "work_ahead", "automation_suggested", "tier_proposed", "fact_disputed", "fact_proposed", "goal_alert", "idea_ready", "spend_stopped", "pocket_app"]));
     assert!(update_notification_delivered(&e, "0.1.2").await);
     let (_, s) = call(&e.app, "GET", "/api/settings", None).await;
     assert!(s["notify_on"].as_array().unwrap().contains(&json!("app_update")), "the switch shows on: {s}");

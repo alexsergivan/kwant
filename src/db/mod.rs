@@ -3,6 +3,7 @@ pub mod pocket;
 pub mod profiles;
 pub mod browser_sites;
 pub mod continuity;
+pub mod search_extra;
 pub mod threads;
 pub mod tool_failures;
 pub mod zombie;
@@ -69,6 +70,7 @@ pub mod receipts;
 pub mod mission_watch;
 pub mod verifier;
 pub mod last_ran_on;
+pub mod frameworks;
 
 /// What a space's #general says about itself. New channels only: stored descriptions keep their text.
 pub const GENERAL_DESCRIPTION: &str = "Everyone in this space. The best fit answers.";
@@ -125,12 +127,12 @@ pub struct Database {
 
 /// The template a fresh install's default space is seeded from: @helpers (Assistant, Researcher
 /// and Writer). The bots, their lead, the team's description and instructions all come from its
-/// entry in `src/teams/templates.json`, so the seed and the Get started tile can't drift apart.
+/// entry in `packs/` (the built-in packs), so the seed and the Get started tile can't drift apart.
 pub const STARTER_TEMPLATE: &str = "helpers";
 
 /// The template a fresh install is seeded from.
 pub fn starter_template() -> &'static crate::teams::templates::Template {
-    crate::teams::templates::get(STARTER_TEMPLATE).expect("src/teams/templates.json has the starter template")
+    crate::teams::templates::get(STARTER_TEMPLATE).expect("packs/ has the starter template")
 }
 
 /// The starters seeded before 0.9.8: (name, title, persona, soul, avatar). Nothing new is made from
@@ -267,6 +269,8 @@ impl Database {
             db.seed_defaults().await?;
             db.migrate_space_archive().await?;
             db.migrate_custom_api().await?;
+            // 35a: Mistral API accounts (rebuilds `llm_profiles` once more)
+            db.migrate_mistral_engine().await?;
             db.migrate_mcp_suggestions().await?;
             db.migrate_bot_actions().await?;
             db.migrate_hires().await?;
@@ -324,11 +328,22 @@ impl Database {
         db.migrate_mcp_server_facts().await?;
         // pa1 Pocket apps (add-only; nothing reads them while the `pocket_apps` switch is off)
         db.migrate_pocket().await?;
+        // df2 Frameworks: each team's Framework and stop choice, each space's default (add-only;
+        // nothing runs a stage yet). After every step that can rebuild `teams`, which would drop
+        // its new-team trigger. Only with spaces: the trigger reads `teams.space_id`, and the spaces
+        // rebuild of `teams` refuses columns it doesn't know, so a pre-spaces database gets these on
+        // its first start with spaces, after `migrate_spaces`
+        if spaces {
+            db.migrate_frameworks().await?;
+        }
         db.pool.close().await;
 
         // Said out loud rather than left to sqlx's default: every writer, a goal proposal
         // included, waits this long for the lock before "database is locked"
-        let options = SqliteConnectOptions::from_str(&conn_str)?.busy_timeout(busy_timeout);
+        // secret-ballot-unlinkable F2: a row's old version is zeroed when it is replaced or
+        // deleted, so freed space in the file never keeps data the app forgot (a closed vote's
+        // ballot salt). Copies still in the write-ahead log go with [`Self::wipe_old_rows`]
+        let options = SqliteConnectOptions::from_str(&conn_str)?.busy_timeout(busy_timeout).pragma("secure_delete", "ON");
         let pool = SqlitePoolOptions::new()
             .max_connections(10)
             .connect_with(options)
@@ -337,6 +352,32 @@ impl Database {
         let db = Self { pool, data_dir: data_dir.to_path_buf(), dev_on: Default::default() };
         db.refresh_dev_on().await;
         Ok(db)
+    }
+
+    /// Copies the write-ahead log into the database file and truncates it to zero bytes, so the
+    /// old row versions it still holds (a closed vote's ballot salt, which the row no longer
+    /// has) leave the disk. The file's freed space is already zeroed (`secure_delete`). False
+    /// when a reader kept part of the log; try again later.
+    pub async fn wipe_old_rows(&self) -> Result<bool, DbError> {
+        let (busy, _, _): (i64, i64, i64) = sqlx::query_as("PRAGMA wal_checkpoint(TRUNCATE)").fetch_one(&self.pool).await?;
+        Ok(busy == 0)
+    }
+
+    /// secret-ballot-unlinkable F3: rewrites the whole database file (`VACUUM`), so bytes an
+    /// older version freed before `secure_delete` was on (a vote it closed still had its ballot
+    /// salt and voter ids) leave it, then empties the log ([`Self::wipe_old_rows`]). Writers wait
+    /// for the rewrite (at most the busy timeout) and it needs about the file's size in free
+    /// disk, so a file over `max_bytes` is left as it is: false.
+    pub async fn rewrite_file(&self, max_bytes: i64) -> Result<bool, DbError> {
+        let (pages,): (i64,) = sqlx::query_as("PRAGMA page_count").fetch_one(&self.pool).await?;
+        let (page_size,): (i64,) = sqlx::query_as("PRAGMA page_size").fetch_one(&self.pool).await?;
+        if pages.saturating_mul(page_size) > max_bytes {
+            return Ok(false);
+        }
+        sqlx::query("VACUUM").execute(&self.pool).await?;
+        // The log now holds the new pages only; a reader that keeps it leaves no old bytes
+        self.wipe_old_rows().await?;
+        Ok(true)
     }
 
     /// A transaction that holds SQLite's write lock from the start, for one that reads before it
@@ -1410,4 +1451,90 @@ pub(crate) async fn team_channel_id<'e, E: sqlx::SqliteExecutor<'e>>(
         [(id, _)] => Some(id.clone()),
         _ => None,
     })
+}
+
+/// README.md tells a new reader which bots a fresh install starts with. These tests read it and check
+/// that sentence against the real seed, so the README can't drift back to the pre-0.9.8 starters.
+#[cfg(test)]
+mod readme_starter_facts {
+    use super::{starter_template, LEGACY_STARTERS};
+
+    /// README.md without its "## New in" section: those are release notes about past versions,
+    /// which the release writes, so a later change of starter team must not rewrite them.
+    fn readme_outside_new_in() -> String {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("README.md");
+        let readme = std::fs::read_to_string(&path).expect("README.md is readable");
+        let mut kept = String::new();
+        let mut in_new_in = false;
+        for line in readme.lines() {
+            if line.starts_with("## ") {
+                in_new_in = line.starts_with("## New in");
+            }
+            if !in_new_in {
+                kept.push_str(line);
+                kept.push('\n');
+            }
+        }
+        kept
+    }
+
+    /// The sentences that say what a fresh install starts with.
+    fn fresh_install_sentences(text: &str) -> Vec<String> {
+        text.split(". ")
+            .filter(|s| s.to_lowercase().contains("fresh install starts with"))
+            .map(|s| s.trim().to_string())
+            .collect()
+    }
+
+    /// `name` appears in `text` as a whole word ("Writer" doesn't count inside "Writers").
+    fn names(text: &str, name: &str) -> bool {
+        let is_word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+        text.match_indices(name).any(|(i, _)| {
+            !is_word(text[..i].chars().next_back()) && !is_word(text[i + name.len()..].chars().next())
+        })
+    }
+
+    fn check(text: &str) -> Result<(), String> {
+        let sentences = fresh_install_sentences(text);
+        if sentences.is_empty() {
+            return Err("README.md has no sentence saying what a fresh install starts with".into());
+        }
+        let starter = starter_template();
+        for sentence in &sentences {
+            let handle = format!("@{}", starter.handle);
+            if !names(sentence, &handle) {
+                return Err(format!("{sentence:?} doesn't name the starter team {handle}"));
+            }
+            for bot in &starter.bots {
+                if !names(sentence, &bot.name) {
+                    return Err(format!("{sentence:?} doesn't name the starter bot {}", bot.name));
+                }
+            }
+            for (legacy, ..) in LEGACY_STARTERS {
+                if names(sentence, legacy) {
+                    return Err(format!("{sentence:?} names {legacy}, a pre-0.9.8 starter a fresh install no longer gets"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn readme_names_the_real_starter_team() {
+        if let Err(e) = check(&readme_outside_new_in()) {
+            panic!("{e}");
+        }
+    }
+
+    #[test]
+    fn check_catches_the_old_sentence_and_a_missing_bot() {
+        let old = "Open it. A fresh install starts with three bots in `#general`: Architect, TechLead and DevOps. Make more.";
+        assert!(check(old).is_err());
+        let partial = "A fresh install starts with the **@helpers** team: Assistant and Writers. Make more.";
+        assert!(check(partial).unwrap_err().contains("Researcher"));
+        assert!(check("No such sentence here.").is_err());
+        let bots: Vec<&str> = starter_template().bots.iter().map(|b| b.name.as_str()).collect();
+        let good = format!("A fresh install starts with @{}: {}. Make more.", starter_template().handle, bots.join(", "));
+        assert_eq!(check(&good), Ok(()));
+    }
 }

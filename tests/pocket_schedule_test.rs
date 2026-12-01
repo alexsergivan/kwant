@@ -304,6 +304,68 @@ async fn results_are_posted_once_across_end_sweep_and_restart() {
     assert!(!text.contains("Zyxqv"), "the chat line holds counts only");
 }
 
+/// The pocket's posted messages as the chat reads them (with their stored results card).
+async fn served(state: &AppState, k: &Kwant) -> Vec<kwnt::db::models::Message> {
+    let mut list = state.db.list_messages(&k.id, 100).await.unwrap();
+    state.db.attach_results(&mut list).await;
+    list.into_iter().filter(|m| m.meta.as_deref().is_some_and(|t| t.contains("\"pocket\""))).collect()
+}
+
+/// quiz-card-and-results (Mira's ux-pass-0952 #2): the results message gets the chat's results
+/// card, from the block it carries, with every team and its points; the names leave it with
+/// the pocket's data.
+#[tokio::test]
+async fn the_results_message_carries_the_results_card() {
+    let t = setup().await;
+    let k = bot(&t, "Quizmaster").await;
+    let code = make(&t, json!({ "title": "Pub quiz" }), origin(&k), None).await;
+    join(&t, &code, CANARY).await;
+    join(&t, &code, "Mia").await;
+    let mut rx = t.state.event_sender.subscribe();
+    pocket::end(&t.state, &code).await.unwrap();
+    let now = Utc::now() + Duration::seconds(1);
+    assert_eq!(schedule::run_once(&t.state, now).await.results, vec![code.clone()]);
+
+    // The message as it is posted, and as the chat reads it back
+    let mut posted = None;
+    while let Ok(ev) = rx.try_recv() {
+        if let RuntimeEvent::MessageAdded { message } = ev {
+            posted = Some(message);
+        }
+    }
+    let posted = posted.expect("the results message reached the chat");
+    let list = served(&t.state, &k).await;
+    assert_eq!(list.len(), 1);
+    let card = list[0].results.clone().unwrap_or_else(|| panic!("a results card on the message: {posted}"));
+    assert_eq!(posted["results"], card, "posted and served agree");
+    let b = &card["blocks"][0];
+    assert_eq!((b["type"].as_str(), b["id"].as_str(), b["state"].as_str(), b["code"].as_str()), (Some("pocket"), Some("b0"), Some("ended"), Some(code.as_str())));
+    assert_eq!(b["provenance"], json!({ "kind": "kwant_data", "ref": format!("pocket:{code}") }));
+    assert_eq!(b["source"], json!({ "kind": "slot" }));
+    let teams = b["results"]["teams"].as_array().expect("teams");
+    assert_eq!(teams.len(), 2, "{b}");
+    assert!(teams.iter().all(|t| t["name"].is_string() && t["points"].is_number()), "{b}");
+    assert!(b["ended"]["winner"]["name"].is_string(), "{b}");
+    assert!(card.to_string().contains("Zyxqv"), "names show while the data is kept");
+
+    // The host deletes the pocket: the names leave the card too, and the open chat hears it
+    assert!(pocket::delete(&t.state, &code).await.unwrap());
+    let mut rx = t.state.event_sender.subscribe();
+    assert_eq!(schedule::run_once(&t.state, now + Duration::minutes(1)).await.names_deleted, 1);
+    let mut heard = None;
+    while let Ok(ev) = rx.try_recv() {
+        if let RuntimeEvent::MessageAdded { message } = ev {
+            heard = Some(message);
+        }
+    }
+    let heard = heard.expect("the open chat hears about the change");
+    let card = served(&t.state, &k).await[0].results.clone().expect("the card stays, without names");
+    assert_eq!(heard["results"], card);
+    assert!(!card.to_string().contains("Zyxqv") && !card.to_string().contains("Mia"), "{card}");
+    assert_eq!(card["blocks"][0]["results"]["teams"].as_array().map(Vec::len), Some(2), "the teams and points stay");
+    assert!(card["blocks"][0]["results"]["names_deleted_at"].is_string());
+}
+
 #[tokio::test]
 async fn a_pocket_kept_only_until_it_ends_still_gets_its_results() {
     let t = setup().await;
@@ -432,4 +494,47 @@ async fn without_an_origin_only_the_notification_goes() {
         ]
     );
     assert!(cards(&t.state, &k).await.is_empty());
+}
+
+/// pa11 qa F3: a pocket that keeps nothing after it ends and finishes by itself is ended by the
+/// run's own tick, a moment after the run's `now`; its results still reach the chat without names.
+#[tokio::test]
+async fn a_keep_nothing_pocket_that_finishes_by_itself_never_shows_names() {
+    let t = setup().await;
+    let k = bot(&t, "Quizmaster").await;
+    let code = make(&t, json!({ "title": "Two rounds", "final_round": 2, "retention": "at_end" }), origin(&k), None).await;
+    join(&t, &code, CANARY).await;
+    pocket::act(&t.state, &code, &Viewer::Host, "advance", &json!({})).await.unwrap();
+    pocket::act(&t.state, &code, &Viewer::Host, "advance", &json!({})).await.unwrap();
+    // The tick's `now` is taken before the run ends the pocket
+    let now = Utc::now();
+    let ran = schedule::run_once(&t.state, now).await;
+    assert_eq!((ran.ended, ran.results.clone()), (1, vec![code.clone()]));
+    let c = cards(&t.state, &k).await;
+    assert_eq!(c.len(), 1);
+    assert!(!c[0].2.to_string().contains("Zyxqv"), "a guest's name reached the chat for a tick: {}", c[0].2);
+    assert!(c[0].2["block"]["results"]["names_deleted_at"].is_string());
+    assert_eq!(pocket::sweep(&t.state, now + Duration::minutes(1)).await.deleted, 1);
+}
+
+/// pa11 qa F1: an open pocket that keeps nothing after it ends, with no closing time, is ended
+/// 12 hours after it opened (results posted without names, then swept). One that keeps its data
+/// after it ends, or has its own closing time, is left to that.
+#[tokio::test]
+async fn a_keep_nothing_pocket_nobody_ends_is_ended_after_12_hours() {
+    let t = setup().await;
+    let k = bot(&t, "Quizmaster").await;
+    let lost = make(&t, json!({ "title": "Lost quiz", "retention": "at_end" }), origin(&k), None).await;
+    let kept = make(&t, json!({ "title": "Kept quiz" }), origin(&k), None).await;
+    join(&t, &lost, CANARY).await;
+    join(&t, &kept, "Mia").await;
+    let start = Utc::now();
+    assert_eq!(schedule::run_once(&t.state, start + Duration::hours(11) + Duration::minutes(59)).await.ended, 0);
+    let now = start + pocket::AT_END_MAX_OPEN + Duration::minutes(1);
+    let ran = schedule::run_once(&t.state, now).await;
+    assert_eq!((ran.ended, ran.results.clone()), (1, vec![lost.clone()]), "only the keep-nothing pocket");
+    assert!(!cards(&t.state, &k).await.iter().any(|c| c.2.to_string().contains("Zyxqv")));
+    assert_eq!(pocket::sweep(&t.state, now).await.deleted, 1);
+    assert_eq!(t.state.db.pocket_row_counts(&lost).await.unwrap(), [0, 0, 0, 0]);
+    assert_eq!(t.state.db.pocket_get(&kept).await.unwrap().unwrap().state, "open");
 }

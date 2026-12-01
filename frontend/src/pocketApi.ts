@@ -35,9 +35,16 @@ export interface PocketList {
 
 /** How guests reach the pocket (pa10a): each url ends in /p/<code> on the guest port. */
 export interface PocketJoin {
-  mode: 'wifi' | 'anywhere';
+  /** "none": neither address yet (a box bound to 127.0.0.1 with no tunnel, src/pocket/address.rs `choose`). */
+  mode: 'wifi' | 'anywhere' | 'none';
   anywhere_url: string | null;
   wifi_url: string | null;
+  /** Why there's no Wi-Fi address: "this_computer_only" (bound to 127.0.0.1), "no_network", "listener_off". */
+  wifi_note?: string | null;
+  /** False: the box won't offer a quick link for this pocket. */
+  quick_tunnel?: boolean;
+  /** The quick tunnel as this pocket sees it; `note` is the box's own line. */
+  tunnel?: { state: 'off' | 'starting' | 'on' | 'failed'; url: string | null; note: string | null };
 }
 
 export interface PocketRead {
@@ -46,8 +53,10 @@ export interface PocketRead {
   summary: unknown;
   removed: number;
   join?: PocketJoin | null;
-  /** pa10b gather: the host's view (names, drafts with `next_copy_at`). */
+  /** The kit's host view, validated before use: pa10b gather (names, drafts with `next_copy_at`); pa14 wall (counts plus `queue` and `wall` photo lists). */
   host_view?: unknown;
+  /** pa13 desk, `?view=guest:<id>` only: one guest's conversation (host only). */
+  conversation?: unknown;
 }
 
 export type PocketLinkRole = 'host' | 'screen';
@@ -66,6 +75,8 @@ export class PocketApiError extends Error {
     readonly code: string | null,
     /** 422 `invalid`: the server's numbered problems ("1. round 1, question 1: …"). */
     readonly problems: string[] = [],
+    /** The error body as sent (pa13b: 409 slot_in_use carries {slot, start, name}). */
+    readonly data: Record<string, unknown> | null = null,
   ) {
     super(message);
     this.name = 'PocketApiError';
@@ -143,7 +154,7 @@ export interface QuestionFields {
 export const validPocketCode = (code: string) => /^[A-Za-z0-9_-]{3,32}$/.test(code);
 
 const FALLBACK: Record<string, string> = {
-  pocket_apps_off: 'Pocket apps are off. Turn them on in Settings first.',
+  pocket_apps_off: 'Pocket apps are off. Turn them on in Settings › All spaces › Bots.',
   not_found: 'This pocket app no longer exists.',
 };
 
@@ -172,7 +183,7 @@ async function call<T>(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string
       (code && FALLBACK[code]) ||
       (res.status === 404 ? FALLBACK.not_found : `That didn’t work (HTTP ${res.status}).`);
     const problems = Array.isArray(data?.problems) ? data.problems.filter((p): p is string => typeof p === 'string') : [];
-    throw new PocketApiError(message, res.status, code, problems);
+    throw new PocketApiError(message, res.status, code, problems, data);
   }
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
@@ -199,6 +210,8 @@ export const pocketApi = {
   read: async (code: string) => call<PocketRead>('GET', one(code)),
   /** Stop (before the game) and End quiz (during it) both end the pocket: the link closes. */
   end: async (code: string) => call<{ pocket: PocketCard }>('POST', `${one(code)}/end`),
+  /** Join from anywhere through a quick tunnel, on or off (pa6). Starts in the background: re-read `join.tunnel.state`. */
+  tunnel: async (code: string, on: boolean) => call<PocketRead>('POST', `${one(code)}/tunnel`, { on }),
   /** Final: players, answers and the pocket go now. */
   remove: async (code: string) => call<void>('DELETE', one(code)),
   // pa10a: the host's own calls, person-only on the main port (Lin's src/pocket/host_api.rs, #1074). No /host
@@ -208,6 +221,8 @@ export const pocketApi = {
   // pa10b gather: host actions through the same route, named as Lin's src/pocket/gather.rs (pa10b/server-shape.md).
   /** The host's own paid tick on a Yes row. Never shown to members. */
   setPaid: async (code: string, playerId: string, paid: boolean) => pocketApi.hostAction(code, 'set_paid', { player_id: playerId, paid }),
+  /** RSVP / sign-up: show or hide who answered to guests (#1324). Returns the host view. */
+  setShowNames: async (code: string, on: boolean) => pocketApi.hostAction(code, 'set_show_names', { on }),
   /** The host copied or shared the draft to `to` (a name). Inside the 48 h window it's a 409 `not_now`: re-read `next_copy_at`. */
   copied: async (code: string, to: string) => pocketApi.hostAction(code, 'copied', { to }),
   /** Break a tie: the host picks a ballot option by its index. */
@@ -236,12 +251,43 @@ export const pocketApi = {
   /** pa4c: only the fields sent change; `accepted: []` clears the also-accept list. */
   editQuestion: async (id: string, n: number, body: QuestionFields & { base: number }) => call<DraftReply>('PATCH', qPath(id, n), body),
   deleteQuestion: async (id: string, n: number, base: number) => call<DraftReply>('DELETE', `${qPath(id, n)}?base=${encodeURIComponent(String(base))}`),
+  // pa13 front desk (Lin's src/pocket/desk.rs, #1150): the host's two actions; both answer with the same read as GET.
+  /** The host's own answer to one guest, marked "host". Clears `waiting`. */
+  deskReply: async (code: string, guest: string, text: string) => call<PocketRead>('POST', `${one(code)}/action`, { name: 'reply', body: { guest, text } }),
+  /** The host's daily reply limit (10..200, whole numbers; #1150 round 4). Answers with the read; the new cap is summary.counts.daily_cap. */
+  deskSetCap: async (code: string, cap: number) => call<PocketRead>('POST', `${one(code)}/action`, { name: 'set_cap', body: { cap } }),
+  /** "No reply needed": clears `waiting`, sends nothing to the guest. */
+  deskResolve: async (code: string, guest: string) => call<PocketRead>('POST', `${one(code)}/action`, { name: 'resolve', body: { guest } }),
+  /** One guest's conversation, host only: the read plus `conversation`. */
+  // pa13b booking desk (design "For Vega"; Vega's pa13b-impl.md wins once it exists).
+  deskConfirm: async (code: string, guest: string, slot: string) => call<PocketRead>('POST', `${one(code)}/action`, { name: 'confirm', body: { guest, slot } }),
+  deskDecline: async (code: string, guest: string, slot: string, text: string | null) =>
+    call<PocketRead>('POST', `${one(code)}/action`, { name: 'decline', body: text ? { guest, slot, text } : { guest, slot } }),
+  deskBook: async (code: string, guest: string, to: { slot: string } | { new_slot: { start: string; minutes: number } }) =>
+    call<PocketRead>('POST', `${one(code)}/action`, { name: 'book', body: { guest, ...to } }),
+  deskSetSlots: async (code: string, slots: { id?: string; start: string; minutes: number; seats: number; label?: string }[]) =>
+    call<PocketRead>('POST', `${one(code)}/action`, { name: 'set_slots', body: { slots } }),
+  deskGuest: async (code: string, guest: string) => call<PocketRead>('GET', `${one(code)}?view=${encodeURIComponent(`guest:${guest}`)}`),
+  /** The Needs-you list (`GET /api/waiting`); the desk keeps only its own `pocket_desk` items (validDeskItems). */
+  /** pa11b queue host actions (call_next, serve, skip, recall, remove, pause, resume, close, reopen, set_hours): the read back. */
+  queueAction: async (code: string, name: string, body?: Record<string, unknown>) =>
+    call<PocketRead>('POST', `${one(code)}/action`, body === undefined ? { name } : { name, body }),
+  waiting: async () => call<unknown>('GET', '/api/waiting'),
 };
 
 /**
  * The page a minted link opens: the join address (`…/p/<code>`) with the token in the fragment, which browsers never
  * send to a server or put in a Referer. `#remote=` opens the host remote, `#screen=` the big screen.
  */
+/**
+ * pa14: one Wall photo for the person, on the main port like `wall.zip`. Juno's #1139 serves photos on the guest
+ * port only (host cookie or bearer); card-impl.md asks for this main-port twin.
+ */
+export const wallPhotoUrl = (code: string, id: string) => `${one(code)}/photo/${encodeURIComponent(id)}`;
+/** pa14: the Wall's zip, `wall-<code>.zip`: approved photos, `all` adds the waiting ones, `best` the best set only. */
+export const wallZipUrl = (code: string, pick: 'approved' | 'all' | 'best' = 'approved') =>
+  `${one(code)}/wall.zip${pick === 'all' ? '?all=1' : pick === 'best' ? '?best=1' : ''}`;
+
 export function linkUrl(joinUrl: string, role: PocketLinkRole, token: string): string {
   const base = joinUrl.split('#')[0].split('?')[0];
   return `${base}#${role === 'host' ? 'remote' : 'screen'}=${encodeURIComponent(token)}`;

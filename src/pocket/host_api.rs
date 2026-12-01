@@ -21,13 +21,21 @@
 //!   through a quick tunnel (pa6, Pocket API v1.2). 409 `no_quick_tunnel` for a long-lived kit,
 //!   `pocket_ended`, `guest_port_closed`. It starts in the background: `join.tunnel.state`
 //!   goes `starting` → `on` or `failed`
+//! - `GET    /api/pockets/:code/wall.zip`  the Wall's approved photos as one zip (pa14; `?all=1`
+//!   adds the ones still waiting). 404 `not_a_wall` for any other kit
+//! - `GET    /api/pockets/:code/photo/:id` one Wall photo for the person's card, waiting ones too
+//!   (hidden ones 404 `no_such_photo`), as the guest port's host sees it. 404 for any other kit
+//! - `GET    /api/pockets/:code/app/versions`  `{live, versions: [{version, state, report, made_by, created_at}]}`
+//!   newest first: a bot-made app's versions (pa12 L5). 404 for any other kit
+//! - `POST   /api/pockets/:code/app/rollback`  (optional `{from}`) the same, after the newest earlier version that passed
+//!   its check went live again. 409 `nothing_to_roll_back`, 410 `ended`
 //! - `DELETE /api/pockets/:code`           204, final
 
 use super::kits::Viewer;
 use super::{keys, PResult, PocketError, Snapshot};
 use crate::server::AppState;
-use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::extract::{Path, Query, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -45,10 +53,80 @@ pub fn router() -> Router<AppState> {
         .route("/api/pockets/:code/action", post(action))
         .route("/api/pockets/:code/remove", post(remove))
         .route("/api/pockets/:code/reset-pin", post(reset_pin))
+        .route("/api/pockets/:code/wall.zip", get(wall_zip))
+        .route("/api/pockets/:code/photo/:id", get(photo))
+        .route("/api/pockets/:code/app/versions", get(app_versions))
+        .route("/api/pockets/:code/app/rollback", post(app_rollback))
+}
+
+/// pa12 L5: a bot-made app's versions for the person's card (person-only like every
+/// `/api/pockets` path).
+async fn app_versions(State(state): State<AppState>, Path(code): Path<String>) -> PResult<Json<Value>> {
+    found(&state, &code).await?;
+    let (versions, live) = super::made::versions::list(&state, &code).await?;
+    Ok(Json(json!({ "live": live, "versions": versions })))
+}
+
+/// pa12 L5: the card's one-tap rollback. An optional `{"from": N}` (the live version the card
+/// showed) makes a double tap or a retried request roll back once: 409 `live_changed` when the
+/// live version isn't N any more. An empty body rolls back from whatever is live.
+async fn app_rollback(State(state): State<AppState>, Path(code): Path<String>, body: axum::body::Bytes) -> PResult<Json<Value>> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Body {
+        from: Option<i64>,
+    }
+    let from = if body.iter().all(u8::is_ascii_whitespace) {
+        None
+    } else {
+        serde_json::from_slice::<Body>(&body)
+            .map_err(|_| PocketError::new(StatusCode::BAD_REQUEST, "bad_rollback", "A rollback takes nothing, or {\"from\": the live version's number}."))?
+            .from
+    };
+    found(&state, &code).await?;
+    super::made::versions::rollback(&state, &code, from).await?;
+    app_versions(State(state), Path(code)).await
+}
+
+/// pa14: one Wall photo for the person's card (person-only like every `/api/pockets` path). The
+/// same answer the host gets on the guest port, plus the headers an attachment gets here: guest
+/// bytes on the main origin never run as a page or get sniffed into one.
+async fn photo(State(state): State<AppState>, Path((code, id)): Path<(String, String)>, headers: HeaderMap) -> PResult<Response> {
+    let s = found(&state, &code).await?;
+    let mut res = super::wall::photo_response(&state, &s, &id, &Viewer::Host, &headers).await?;
+    let h = res.headers_mut();
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'none'; sandbox"));
+    h.insert("cross-origin-resource-policy", HeaderValue::from_static("same-origin"));
+    Ok(res)
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct ZipQuery {
+    #[serde(default)]
+    pub all: Option<String>,
+    #[serde(default)]
+    pub best: Option<String>,
+}
+
+/// pa14: the Wall's photos for the person (person-only like every `/api/pockets` path): approved,
+/// `?all=1` with the waiting ones, `?best=1` the best ones only.
+async fn wall_zip(State(state): State<AppState>, Path(code): Path<String>, Query(q): Query<ZipQuery>) -> PResult<Response> {
+    use super::wall::ZipPick;
+    found(&state, &code).await?;
+    let yes = |v: &Option<String>| matches!(v.as_deref(), Some("1" | "true"));
+    let pick = if yes(&q.best) {
+        ZipPick::Best
+    } else if yes(&q.all) {
+        ZipPick::All
+    } else {
+        ZipPick::Approved
+    };
+    super::wall::zip_response(&state, &code, pick).await
 }
 
 fn off() -> PocketError {
-    PocketError::new(StatusCode::NOT_FOUND, "pocket_apps_off", "Pocket apps are off. Turn them on in Settings first.")
+    PocketError::new(StatusCode::NOT_FOUND, "pocket_apps_off", format!("Pocket apps are off. Turn them on in {}.", super::SWITCH_PAGE))
 }
 
 async fn on(state: &AppState) -> PResult<()> {
@@ -65,11 +143,14 @@ pub fn card(s: &Snapshot) -> Value {
     c["created_at"] = json!(s.row.created_at);
     c["owner_kwant_id"] = json!(s.row.owner_kwant_id);
     c["path"] = json!(format!("/p/{}", s.row.code));
+    // pa13a: the person's own card counts a front desk's guests (guests never see it)
+    c["players"] = json!(s.player_count());
     c
 }
 
 async fn list(State(state): State<AppState>) -> PResult<Json<Value>> {
-    let enabled = super::enabled(&state.db).await;
+    let switch = super::switch(&state.db).await;
+    let enabled = switch.any();
     let mut pockets = Vec::new();
     if enabled {
         for row in state.db.pocket_list().await? {
@@ -81,13 +162,20 @@ async fn list(State(state): State<AppState>) -> PResult<Json<Value>> {
     Ok(Json(json!({
         "enabled": enabled,
         "pocket_port": if enabled { super::pocket_port(&state.config) } else { None },
-        "kits": if enabled { super::kits::kit_ids() } else { Vec::new() },
+        "kits": switch.kits(),
+        // pa12 L1: "Make your own" is on (`pocket_make` on and `pocket_apps` letting `made` through)
+        "make": switch.allows(super::kits::MADE_ID),
         "pockets": pockets,
     })))
 }
 
 async fn create(State(state): State<AppState>, Json(req): Json<super::CreateRequest>) -> PResult<Response> {
     on(&state).await?;
+    // pocket-switch-santa-alone: a kit the switch doesn't name makes nothing (an unknown kit
+    // still answers `unknown_kit` from the core)
+    if super::kits::kit(&req.kit).is_some() && !super::enabled_for(&state.db, &req.kit).await {
+        return Err(off());
+    }
     let (s, host_key) = super::create(&state, req).await?;
     Ok((StatusCode::CREATED, Json(json!({ "pocket": card(&s), "host_key": host_key }))).into_response())
 }
@@ -100,9 +188,20 @@ async fn found(state: &AppState, code: &str) -> PResult<std::sync::Arc<Snapshot>
     super::snapshot(state, code).await?.ok_or_else(PocketError::not_found)
 }
 
-async fn read(State(state): State<AppState>, Path(code): Path<String>) -> PResult<Json<Value>> {
+#[derive(Debug, Default, serde::Deserialize)]
+struct ReadQuery {
+    /// pa13a: `guest:<id>`: adds that front desk guest's conversation as `conversation`.
+    #[serde(default)]
+    view: Option<String>,
+}
+
+async fn read(State(state): State<AppState>, Path(code): Path<String>, Query(q): Query<ReadQuery>) -> PResult<Json<Value>> {
     let s = found(&state, &code).await?;
-    read_json(&state, &s).await.map(Json)
+    let mut out = read_json(&state, &s).await?;
+    if let Some(key) = q.view.as_deref().filter(|v| v.starts_with("guest:")) {
+        out["conversation"] = super::host_detail_json(&s, key, chrono::Utc::now())?;
+    }
+    Ok(Json(out))
 }
 
 async fn read_json(state: &AppState, s: &Snapshot) -> PResult<Value> {
@@ -110,8 +209,25 @@ async fn read_json(state: &AppState, s: &Snapshot) -> PResult<Value> {
     let counts = state.db.pocket_counts(code).await?;
     let now = chrono::Utc::now();
     let ctx = super::kits::KitCtx::new(&s.spec, &s.players, now);
-    let summary = s.kit().map(|k| k.host_summary(&ctx, &s.kit_state));
-    let host_view = s.kit().map(|k| k.view(&ctx, &s.kit_state, &Viewer::Host));
+    let mut summary = s.kit().map(|k| k.host_summary(&ctx, &s.kit_state));
+    if let Some(sum) = summary.as_mut() {
+        super::wall_pick::fill_delete_on(s, sum);
+    }
+    // pa13a: the front desk card names the answering bot and its model (for the cost line)
+    if s.kit().is_some_and(|k| k.answer_bot()) {
+        if let Some(sum) = summary.as_mut() {
+            let id = s.spec["answer_bot"].as_str().unwrap_or("");
+            if let Ok(Some(k)) = state.db.get_kwant(id).await {
+                sum["answer_bot"]["name"] = json!(k.name);
+                sum["answer_bot"]["model"] = if k.preferred_model.is_empty() { Value::Null } else { json!(k.preferred_model) };
+            }
+        }
+    }
+    let host_view = s.kit().map(|k| {
+        let mut v = super::host_view_with_locks(s, k.view(&ctx, &s.kit_state, &Viewer::Host));
+        super::wall_pick::fill_delete_on(s, &mut v);
+        v
+    });
     let join = super::address::join(state, s).await;
     Ok(json!({ "pocket": card(s), "summary": summary, "removed": counts.removed, "host_view": host_view, "join": join }))
 }
