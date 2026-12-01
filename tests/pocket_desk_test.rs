@@ -894,10 +894,11 @@ async fn a_stranger_who_types_a_taken_name_on_a_make_desk_is_someone_else() {
     assert!(!failed, "{text}");
     let host_key = host_key_of(&card_of(&state_of(&d, &code, &ann_key).await).expect("Anna's card"));
 
-    // B1: a second visitor who types "Anna" joins as "Anna 2", a different guest with no card
+    // B1: a second visitor who types "anna" (the same name, any case) joins as "anna 2", a
+    // different guest with no card; the number goes on the name as they typed it
     let r = gsend(&d, "POST", &format!("/api/pocket/{code}/join"), Some(json!({ "name": "anna" })), None, None).await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
-    assert_eq!(r.body["me"]["name"], "Anna 2");
+    assert_eq!(r.body["me"]["name"], "anna 2");
     assert_ne!(r.body["me"]["id"], json!(ann));
     assert!(!has_organizer_bits(&r.body, &host_key), "{}", r.body);
     let other_id = r.body["me"]["id"].as_str().unwrap().to_string();
