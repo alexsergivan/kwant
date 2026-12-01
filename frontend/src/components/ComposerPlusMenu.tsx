@@ -18,7 +18,8 @@ export const ComposerPlusMenu: React.FC<{
   teaser: string;
 }> = ({ phone, toolClass, attachDisabled, attachTitle, onAttach, onNewPocketApp, teaser }) => {
   const [open, setOpen] = useState(false);
-  // Keeps the menu on screen: it opens above "+" but shifts left when "+" sits near the right edge (phone).
+  // The menu opens upward with its right edge on "+"'s right edge, and moves right only if that would put its
+  // left edge closer than 8 px to the window (Mira's design check, b1).
   const [shift, setShift] = useState(0);
   const btn = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
@@ -31,7 +32,7 @@ export const ComposerPlusMenu: React.FC<{
     if (!open) return;
     const r = btn.current?.getBoundingClientRect();
     const w = menu.current?.offsetWidth ?? 0;
-    if (r && w) setShift(Math.min(0, window.innerWidth - 12 - (r.left + w)));
+    if (r && w) setShift(Math.max(0, 8 - (r.right - w)));
     items()[0]?.focus();
     const away = (e: PointerEvent) => {
       const t = e.target as Node;
@@ -86,8 +87,8 @@ export const ComposerPlusMenu: React.FC<{
           role="menu"
           aria-label="Add"
           onKeyDown={onKey}
-          style={shift ? { left: shift } : undefined}
-          className="absolute bottom-[calc(100%+8px)] left-0 z-50 w-[min(300px,calc(100vw-24px))] rounded-2xl border border-hairline-strong bg-surface-raised p-1.5 shadow-raised animate-[t-rise_140ms_ease-out] motion-reduce:animate-none"
+          style={shift ? { right: -shift } : undefined}
+          className="absolute bottom-[calc(100%+8px)] right-0 z-50 w-[min(300px,calc(100vw-24px))] rounded-2xl border border-hairline-strong bg-surface-raised p-1.5 shadow-raised animate-[t-rise_140ms_ease-out] motion-reduce:animate-none"
         >
           <button
             type="button"

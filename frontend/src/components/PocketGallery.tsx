@@ -221,7 +221,7 @@ export const OffBar: React.FC<{ s: PocketSettings; justOn: { prev: string; kit: 
   };
   if (justOn && !off)
     return (
-      <div role="status" data-off-bar="on" className="flex min-h-[60px] items-center gap-3 rounded-2xl border border-hairline-strong bg-surface-raised px-4 py-3">
+      <div role="status" data-off-bar="on" className="flex min-h-[60px] items-center gap-3 rounded-2xl border border-[color-mix(in_srgb,var(--kw-ok)_40%,transparent)] bg-[color-mix(in_srgb,var(--kw-ok)_8%,transparent)] px-4 py-3">
         <Check size={18} className="shrink-0 text-ok" aria-hidden="true" />
         <p className="min-w-0 flex-1 text-[15px] text-zinc-100 sm:text-[14px]">{onTitleFor(justOn.kit ? galleryKit(justOn.kit).name : null)}</p>
         <button type="button" onClick={() => void undo()} disabled={busy} className={`${btnQuiet} min-h-11 px-4 text-[15px] sm:min-h-9 sm:text-[13px]`}>
@@ -328,7 +328,7 @@ export const Gallery: React.FC<{
             <li
               key={k.id}
               data-kit={k.id}
-              className={`rounded-2xl border border-hairline-strong bg-surface-raised ${grid ? 'flex flex-col gap-2 p-3.5' : 'flex min-h-[60px] items-center gap-3 px-3 py-2.5'} ${allOff ? 'opacity-80' : ''}`}
+              className={`rounded-2xl border border-hairline-strong bg-surface-raised ${grid ? 'flex flex-col gap-2 p-3.5' : 'flex min-h-[60px] items-center gap-3 px-3 py-2.5'} ${allOff ? 'opacity-60' : ''}`}
             >
               {grid ? (
                 <>
@@ -392,13 +392,13 @@ const NamesQ: React.FC<{ people: string[]; onChange: (p: string[]) => void }> = 
         You
       </span>
       {people.map((p, i) => (
-        <span key={p} className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-hairline-strong bg-surface-raised pl-2.5 text-[15px] text-zinc-100 sm:min-h-8 sm:text-[13px]">
+        <span key={p} className="inline-flex min-h-10 items-center rounded-lg border border-hairline-strong bg-surface-raised pl-2.5 text-[15px] text-zinc-100 sm:min-h-8 sm:text-[13px]">
           {p}
           <button
             type="button"
             aria-label={`Remove ${p}`}
             onClick={() => onChange(people.filter((_, j) => j !== i))}
-            className="grid h-10 w-9 place-items-center rounded-lg text-zinc-400 hover:text-zinc-100 sm:h-8 sm:w-7 kw-focus"
+            className="grid h-10 w-8 place-items-center rounded-lg text-zinc-400 hover:text-zinc-100 sm:h-8 sm:w-6 kw-focus"
           >
             <X size={14} aria-hidden="true" />
           </button>
@@ -717,8 +717,13 @@ export const PocketGallerySheet: React.FC<PocketGallerySheetProps> = ({ botName,
             {kit ? kit.name : s.make ? 'Make your own' : 'Describe your own'}
           </h2>
           <p className="text-[14px] leading-5 text-zinc-300 sm:text-[12.5px]">{kit ? kit.line : 'Say what you need; your bot picks the closest kit and asks the rest.'}</p>
+          {phone && (
+            <div className="mt-1.5">
+              <Steps at={2} />
+            </div>
+          )}
         </div>
-        <Steps at={2} />
+        {!phone && <Steps at={2} />}
         {!phone && (
           <button type="button" aria-label="Close" onClick={onClose} disabled={sending} className="-mr-1 grid h-10 w-10 shrink-0 place-items-center rounded-xl text-zinc-300 hover:bg-surface-overlay hover:text-zinc-50 kw-focus">
             <X size={18} aria-hidden="true" />
@@ -765,24 +770,27 @@ export const PocketGallerySheet: React.FC<PocketGallerySheetProps> = ({ botName,
             Sends to {botName}: “{text}”
           </span>
         </p>
-        {phase.s === 'error' && (
-          <div role="alert" className="mb-2 flex flex-wrap items-center gap-2" data-make-error>
-            <span className="inline-flex items-center rounded-full border border-rose-300/40 bg-rose-300/10 px-2.5 py-0.5 text-[12px] font-semibold text-bad">Not made</span>
-            <span className="min-w-0 flex-1 text-[14px] text-zinc-200 sm:text-[13px]">{makeError(phase.reason)}</span>
-            <span className="flex gap-2">
-              <button type="button" onClick={() => void make()} className={`${btnQuiet} min-h-11 px-3 text-[14px] sm:min-h-8 sm:text-[12.5px]`}>
+        {phase.s === 'error' ? (
+          <div role="alert" className="space-y-2" data-make-error>
+            <p className="flex items-start gap-2">
+              <span className="inline-flex shrink-0 items-center rounded-full border border-rose-300/40 bg-rose-300/10 px-2.5 py-0.5 text-[12px] font-semibold text-bad">Not made</span>
+              <span className="min-w-0 flex-1 text-[14px] leading-5 text-zinc-200 sm:text-[13px]">{makeError(phase.reason)}</span>
+            </p>
+            <div className="flex gap-2">
+              <button type="button" onClick={() => void make()} className={`${btnPrimary} min-h-[52px] flex-1 text-[17px] sm:min-h-11 sm:text-[15px]`}>
                 Try again
               </button>
-              <button type="button" onClick={askInChat} className={`${btnQuiet} min-h-11 px-3 text-[14px] sm:min-h-8 sm:text-[12.5px]`}>
+              <button type="button" onClick={askInChat} className={`${btnQuiet} min-h-[52px] px-4 text-[16px] sm:min-h-11 sm:text-[14px]`}>
                 Ask in chat
               </button>
-            </span>
+            </div>
           </div>
+        ) : (
+          <button type="button" onClick={() => void make()} disabled={!ready || sending || !kitOn} aria-disabled={!ready || !kitOn} className={`${btnPrimary} min-h-[52px] w-full text-[17px] sm:min-h-11 sm:text-[15px]`} data-make>
+            {sending ? <Loader2 size={18} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <QrCode size={18} aria-hidden="true" />}
+            {sending ? MAKING : step.at === 'describe' ? 'Send to my bot' : 'Make it and show the QR'}
+          </button>
         )}
-        <button type="button" onClick={() => void make()} disabled={!ready || sending || !kitOn} aria-disabled={!ready || !kitOn} className={`${btnPrimary} min-h-[52px] w-full text-[17px] sm:min-h-11 sm:text-[15px]`} data-make>
-          {sending ? <Loader2 size={18} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <QrCode size={18} aria-hidden="true" />}
-          {sending ? MAKING : step.at === 'describe' ? 'Send to my bot' : 'Make it and show the QR'}
-        </button>
         <p role="status" className="mt-1.5 min-h-[1em] text-center text-[13px] text-zinc-400 empty:hidden">
           {sending && phase.slow ? STILL_WORKING : ''}
         </p>
@@ -869,7 +877,7 @@ export const PocketAppsPage: React.FC<{
           <h1 id="pocket-apps-title" className="text-[17px] font-bold text-zinc-50 sm:text-[15px]">
             Pocket apps
           </h1>
-          <p className="truncate text-[13px] text-zinc-400 sm:text-[12px]">Little apps guests open from a QR code, no account</p>
+          <p className="text-[13px] leading-[18px] text-zinc-400 sm:truncate sm:text-[12px]">Little apps guests open from a QR code, no account</p>
         </div>
         <button type="button" onClick={() => onUse(null)} className={`${btnPrimary} min-h-11 shrink-0 px-3.5 text-[14px] sm:min-h-9 sm:text-[13px]`}>
           <Plus size={16} aria-hidden="true" />

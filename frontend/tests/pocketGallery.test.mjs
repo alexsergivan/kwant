@@ -274,6 +274,7 @@ test('a failed send shows the plain error chip with Try again and Ask in chat, a
   const err = v.host.querySelector('[data-make-error]');
   assert.match(err.textContent, /Couldn’t make it: the bot is offline\./);
   assert.ok(byText(err, 'button', 'Try again'));
+  assert.equal(v.host.querySelector("[data-make]"), null, "Make it hides while the error shows (design check b7)");
   assert.ok(byText(err, 'button', 'Ask in chat'));
   assert.match(v.host.querySelector('[data-sends]').textContent, /5 rounds/);
   assert.equal(v.host.querySelector('[aria-label="5 rounds"]').getAttribute('aria-checked'), 'true');
