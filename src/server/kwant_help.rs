@@ -71,12 +71,12 @@ pub fn answer(question: &str, live: Value) -> Value {
     }
 }
 
-/// An account's name as safe to show a bot: one that holds an `@` or a long token (a pasted email
-/// or key) becomes "<Engine> account".
+/// An account's name as safe to show a bot: one that holds an `@`, a word starting `sk-` or a long
+/// token (a pasted email or key) becomes "<Engine> account".
 pub fn safe_account_name(engine: &str, name: &str) -> String {
     let looks_secret = name.contains('@')
         || name.split(|c: char| c.is_whitespace() || c == '/' || c == ':').any(|w| w.len() >= 20 && w.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.'))
-        || name.to_ascii_lowercase().contains("sk-");
+        || name.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).any(|w| w.to_ascii_lowercase().starts_with("sk-"));
     let name = name.trim();
     if looks_secret || name.is_empty() {
         let mut e = engine.chars();
@@ -149,5 +149,8 @@ mod tests {
         assert_eq!(safe_account_name("codex", "sk-proj-abcdefghijklmnopqrstuvwxyz"), "Codex account");
         assert_eq!(safe_account_name("grok", "key xai-0123456789abcdefghijKLMN"), "Grok account");
         assert_eq!(safe_account_name("grok", "  "), "Grok account");
+        assert_eq!(safe_account_name("claude", "my sk-ant-x"), "Claude account");
+        // QA (Rigel): "sk-" inside a plain word is not a key
+        assert_eq!(safe_account_name("claude", "Task-bot"), "Task-bot");
     }
 }

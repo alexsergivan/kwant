@@ -237,7 +237,8 @@ pub fn thing(question: &str) -> String {
             break;
         }
     }
-    let mut t = t.trim_matches(['"', '“', '”', ' ']).to_string();
+    // the line puts the thing in “ ”, so quotes of its own would pair up wrongly (QA, Rigel)
+    let mut t: String = t.chars().filter(|c| !matches!(c, '"' | '“' | '”')).collect::<String>().trim().to_string();
     if t.chars().count() > 80 {
         t = t.chars().take(79).collect::<String>() + "…";
     }
@@ -327,7 +328,8 @@ mod tests {
         // copy-check fix 2: the person's words in quotes, leads and a trailing "kwant" dropped
         assert_eq!(thing("Does kwant have dark mode?"), "dark mode");
         assert_eq!(thing("Can you send SMS from kwant?"), "send SMS");
-        assert_eq!(thing("Is there an \"undo\" button?"), "undo\" button");
+        assert_eq!(thing("Is there an \"undo\" button?"), "undo button");
+        assert_eq!(thing("“dark mode”"), "dark mode");
         assert_eq!(thing("what's new in 9.9.9"), "what's new in 9.9.9");
         // untrusted input never panics: a Kelvin sign lowercases to an ASCII k of another length
         assert_eq!(thing("Can \u{212A}want export?"), "Can \u{212A}want export");
