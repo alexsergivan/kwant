@@ -54,7 +54,7 @@ pub fn answer(question: &str, live: Value) -> Value {
 /// [`answer`] with `registered` deciding which kits exist. Pure, for tests.
 pub fn answer_with(question: &str, live: Value, registered: impl Fn(&str) -> bool) -> Value {
     let question: String = question.chars().take(MAX_QUESTION_CHARS).collect();
-    match manual::search_where(&question, |e| e.kit.map_or(true, |k| registered(k))) {
+    match manual::search_where(&question, |e| e.kit.is_none_or(&registered)) {
         Hit::Found(e) => {
             let mut out = json!({
                 "found": true,
