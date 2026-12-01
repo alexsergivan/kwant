@@ -10,18 +10,19 @@ mod quizmaster_support;
 
 use kwnt::pocket::{kits, MAKE_SETTING, NO_READY_MADE, SWITCH_PAGE};
 use kwnt::server::continuity;
-use kwnt::server::{desk_tool, gather_tool, pocket_make_tool, queue_tool, quizmaster_tools, santa_tool, wall_tool};
+use kwnt::server::{desk_tool, gather_tool, pocket_make_tool, queue_tool, quizmaster_tools, santa_tool, split_tool, wall_tool};
 use quizmaster_support::{rpc, setup, tool_names, turn, Env};
 use serde_json::Value;
 
-/// The six kits 0.10 ships, by the names the note uses (a kit added later joins by itself).
-const SIX: [(&str, &str); 6] = [
+/// The seven kits 0.10.3 ships, by the names the note uses (a kit added later joins by itself).
+const SEVEN: [(&str, &str); 7] = [
     ("quiz", "Quiz"),
     ("santa", "Secret Santa"),
     ("gather", "RSVP, sign-up or vote"),
     ("wall", "Photo wall"),
     ("desk", "Guest guide or booking desk"),
     ("queue", "Queue ticket"),
+    ("split", "Split costs"),
 ];
 
 /// Every tool that makes or runs a pocket app from chat.
@@ -37,6 +38,7 @@ fn kit_tool_names() -> Vec<&'static str> {
         queue_tool::TOOL,
         gather_tool::TOOL,
         wall_tool::TOOL,
+        split_tool::TOOL,
         pocket_make_tool::TOOL,
     ]
 }
@@ -68,7 +70,7 @@ async fn the_note_lists_every_kit_and_where_the_off_ones_are_turned_on() {
     let e = setup(true).await;
     let token = turn(&e, &e.bot, "turn-pocket-known").await;
     let names: Vec<&str> = kits::ready_made_kits().iter().map(|k| k.name()).collect();
-    for (id, name) in SIX {
+    for (id, name) in SEVEN {
         assert!(kits::ready_made_kits().iter().any(|k| k.id() == id && k.name() == name), "{id} is listed as {name}: {names:?}");
     }
     assert!(!kits::ready_made_kits().iter().any(|k| k.id() == "test" || k.id() == kits::MADE_ID), "{names:?}");
@@ -84,7 +86,7 @@ async fn the_note_lists_every_kit_and_where_the_off_ones_are_turned_on() {
     let n = note(&block).unwrap_or_else(|| panic!("a note while the quiz is on: {block}"));
     assert!(n.contains("- On now: Quiz.\n"), "{n}");
     let others: Vec<&str> = names.iter().copied().filter(|n| *n != "Quiz").collect();
-    assert_eq!(others.len(), 5, "{names:?}");
+    assert_eq!(others.len(), 6, "{names:?}");
     assert!(n.contains(&format!("- Off: {}. {turn_on}", others.join("; "))), "{n}");
     assert_eq!(n.matches(SWITCH_PAGE).count(), 1, "{n}");
     assert!(!n.contains(" is off in ") && !n.contains("All of them are on"), "{n}");
@@ -148,7 +150,7 @@ async fn every_pocket_kit_tool_description_starts_with_pocket_app() {
     }
     // and the tools behind them, called directly
     let mut direct = quizmaster_tools::tools();
-    direct.extend([santa_tool::tool(), desk_tool::tool(), queue_tool::tool(), gather_tool::tool(), wall_tool::tool(), pocket_make_tool::tool()]);
+    direct.extend([santa_tool::tool(), desk_tool::tool(), queue_tool::tool(), gather_tool::tool(), wall_tool::tool(), split_tool::tool(), pocket_make_tool::tool()]);
     assert_eq!(direct.len(), kit_tool_names().len());
     for t in &direct {
         let d = t["description"].as_str().unwrap_or("");
