@@ -213,6 +213,14 @@ class MediaFreshness(unittest.TestCase):
         self.write({"reel": "0.1.0"})
         self.assertEqual(gate.media_freshness_gaps("0.9.11", self.root), [])
 
+    def test_cut_of_the_reel_is_never_checked(self):
+        self.write({"reel": "0.1.0", "reel-team": "0.1.0"})
+        self.assertEqual(gate.media_freshness_gaps("0.9.11", self.root), [])
+
+    def test_clip_named_like_the_reel_without_a_dash_is_checked(self):
+        self.write({"reelish": "0.1.0"})
+        self.assertEqual(len(gate.media_freshness_gaps("0.9.11", self.root)), 1)
+
     def test_missing_file_is_a_gap(self):
         (self.root / "site-src" / "media-versions.json").unlink()
         found = gate.media_freshness_gaps("0.7.2", self.root)
