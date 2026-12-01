@@ -199,7 +199,7 @@ pub fn proof(reply: &str, folder: Option<&FsPath>) -> Proof {
         None
     };
     let done = super::keep_going::done_line(reply).is_some();
-    let image = done && [".png", ".jpg", ".jpeg", ".webp", ".gif"].iter().any(|ext| low.contains(ext)) && (low.contains("screenshot") || reply.contains("!["));
+    let image = done && (image_link(reply) || folder.is_some_and(|dir| named_image(reply, dir)));
     let file = done
         && folder.is_some_and(|dir| {
             reply.split('`').skip(1).step_by(2).map(str::trim).filter(|p| !p.is_empty() && !p.contains(char::is_whitespace)).any(|p| {
@@ -207,6 +207,32 @@ pub fn proof(reply: &str, folder: Option<&FsPath>) -> Proof {
             })
         });
     Proof { found: tests_passed.is_some() || image || file, tests_passed }
+}
+
+const IMAGE_EXTS: [&str; 5] = [".png", ".jpg", ".jpeg", ".webp", ".gif"];
+
+fn is_image_path(p: &str) -> bool {
+    let low = p.to_lowercase();
+    IMAGE_EXTS.iter().any(|ext| low.len() > ext.len() && low.ends_with(ext))
+}
+
+/// A markdown image link to an image file: `![alt](shots/after.png)`. The word "screenshot" next
+/// to ".png" isn't one ("I could not take a screenshot (no .png made)").
+fn image_link(reply: &str) -> bool {
+    reply.split("![").skip(1).any(|rest| {
+        rest.split_once("](")
+            .and_then(|(_, target)| target.split_once(')'))
+            .is_some_and(|(target, _)| target.split_whitespace().next().is_some_and(is_image_path))
+    })
+}
+
+/// An image file the reply names that exists inside `dir` (the same check as other files).
+fn named_image(reply: &str, dir: &FsPath) -> bool {
+    reply
+        .split(|c: char| c.is_whitespace() || "`'\"()[]<>,;".contains(c))
+        .map(|w| w.trim_end_matches(['.', ':', '!', '?']))
+        .filter(|w| is_image_path(w))
+        .any(|w| super::missions::checks::inside(dir, w).is_ok_and(|real| real.is_file()))
 }
 
 // ── Moving steps ────────────────────────────────────────────────────────────────────────────
@@ -711,6 +737,14 @@ mod tests {
         assert!(!proof("I could not take a screenshot (no .png made).\nDone: nothing to show.", d).found, "no image link, no image");
         assert!(proof("Changed `src/lib.rs`.\nDone: the handler is fixed.", d).found, "the same file at Done");
         assert!(proof("Screenshot: ![after](shots/after.png)\nDone: it shows.", d).found);
+        // A named image counts only when the file is there
+        assert!(!proof("Saved the screenshot to shots/after.png.\nDone: it shows.", d).found, "an image that isn't there");
+        std::fs::create_dir_all(dir.path().join("shots")).unwrap();
+        std::fs::write(dir.path().join("shots/after.png"), "x").unwrap();
+        assert!(proof("Saved the screenshot to shots/after.png.\nDone: it shows.", d).found, "an image that is there");
+        assert!(!proof("Saved the screenshot to shots/after.png, see below.", d).found, "an image without Done");
+        assert!(!proof("Saved it to ../after.png.\nDone: it shows.", d).found, "an image outside the folder");
+        assert!(!proof("Here is ![a link](notes.md)\nDone: written.", d).found, "a link that isn't an image");
     }
 
     /// QA F3: "no tests failed" isn't a failure; only a counted failure or `test result: FAILED` is.
