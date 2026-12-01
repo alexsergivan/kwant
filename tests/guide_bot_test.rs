@@ -1,0 +1,325 @@
+//! kg4: Pip, the kwant guide bot. Made once per space when its first AI account works, with one
+//! quiet welcome in its direct chat; never doubled (a second account, a restart), "Pip Guide" when
+//! a bot is already called Pip, and never made again once removed. Only Pip is offered kg3a's plans.
+//! In #general a question about kwant goes to Pip; everything else routes as before.
+//! A fake claude CLI answers turns. Its own test binary: it changes PATH.
+
+use axum::{
+    body::{to_bytes, Body},
+    http::{Request, StatusCode},
+    Router,
+};
+use kwnt::{
+    broker::PermissionBroker,
+    config::Config,
+    db::{spaces::SpaceId, Database},
+    drivers::engines::EngineId,
+    router::LayaRouter,
+    server::{bot_actions::plans_offered, create_router, guide, AppState},
+    tools::ToolRunner,
+    RuntimeEvent,
+};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::Duration;
+use tower::ServiceExt;
+
+const FAKE_CLAUDE: &str = r#"#!/bin/sh
+case "$1" in
+  auth) echo '{"loggedIn":true}'; exit 0 ;;
+esac
+printf '%s\n' "$*" >> "$(dirname "$0")/prompts.log"
+echo '{"type":"result","is_error":false,"num_turns":1,"result":"answer ok"}'
+"#;
+
+/// Installs the fake claude CLI once; returns its folder (it logs every turn's arguments to
+/// `prompts.log` there).
+fn fake_cli() -> &'static PathBuf {
+    static DONE: OnceLock<PathBuf> = OnceLock::new();
+    DONE.get_or_init(|| {
+        let bin = tempfile::tempdir().unwrap().keep().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let fake = bin.join("claude");
+        std::fs::write(&fake, FAKE_CLAUDE).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::env::set_var("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()));
+        bin
+    })
+}
+
+async fn call(app: &Router, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+    let req = Request::builder().method(method).uri(uri).header("content-type", "application/json");
+    let body = body.map(|v| Body::from(v.to_string())).unwrap_or_else(Body::empty);
+    let resp = app.clone().oneshot(req.body(body).unwrap()).await.unwrap();
+    let s = resp.status();
+    let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    (s, serde_json::from_slice(&bytes).unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into())))
+}
+
+async fn ok(app: &Router, method: &str, uri: &str, body: Option<Value>) -> Value {
+    let (s, v) = call(app, method, uri, body).await;
+    assert!(s.is_success(), "{method} {uri}: {s} {v}");
+    v
+}
+
+async fn setup() -> (Router, AppState, tempfile::TempDir) {
+    let tmp = tempfile::tempdir().unwrap();
+    let (app, state) = boot(tmp.path()).await;
+    (app, state, tmp)
+}
+
+/// The app on `dir`'s data: a second call on the same folder is a restart.
+async fn boot(dir: &Path) -> (Router, AppState) {
+    fake_cli();
+    let tmp = dir;
+    let db = Database::init(tmp).await.unwrap();
+    let config = Config {
+        data_dir: tmp.to_path_buf(),
+        laya_url: "http://127.0.0.1:9".into(),
+        browser_cdp_url: Some("http://127.0.0.1:9".into()),
+        ..Config::default()
+    };
+    let state = AppState::new(
+        config.clone(),
+        db,
+        ToolRunner::new(tmp.join("workspace")),
+        PermissionBroker::new(),
+        LayaRouter::new(config.laya_url.clone()),
+    );
+    (create_router(state.clone()), state)
+}
+
+fn specialist(name: &str, title: &str, persona: &str) -> Value {
+    json!({"name": name, "title": title, "persona_prompt": persona,
+        "avatar_sprite": "s", "driver_type": "api", "preferred_model": "claude"})
+}
+
+fn space() -> SpaceId {
+    SpaceId::default_space()
+}
+
+fn engines_off_except(state: &AppState, keep: &[EngineId]) {
+    state.engines.set_disabled(EngineId::ALL.into_iter().filter(|e| !keep.contains(e)).collect());
+}
+
+/// Leaves only `keep` in the Default space, so the seeded starter bots don't take part.
+async fn only(app: &Router, state: &AppState, keep: &[&str]) {
+    for k in state.db.list_kwants(&space()).await.unwrap() {
+        if !keep.contains(&k.id.as_str()) {
+            ok(app, "DELETE", &format!("/api/kwants/{}", k.id), None).await;
+        }
+    }
+}
+
+async fn setting(state: &AppState) -> Option<String> {
+    state.db.get_setting(&format!("guide:{}", space().as_str())).await.unwrap()
+}
+
+/// The bots made as the guide (by its instructions), whatever their name.
+async fn guides(state: &AppState) -> Vec<(String, String)> {
+    let all = state.db.list_kwants(&space()).await.unwrap();
+    all.into_iter().filter(|k| k.persona_prompt == guide::INSTRUCTIONS).map(|k| (k.id, k.name)).collect()
+}
+
+/// The `meta` of every message in a bot's direct chat.
+async fn direct_metas(state: &AppState, id: &str) -> Vec<Value> {
+    let msgs = state.db.list_messages(id, 50).await.unwrap();
+    msgs.iter()
+        .filter(|m| m.direct_kwant_id.as_deref() == Some(id))
+        .map(|m| m.meta.as_deref().and_then(|m| serde_json::from_str::<Value>(m).ok()).unwrap_or(Value::Null))
+        .collect()
+}
+
+/// How many pushes (Notify) were sent on `events` so far.
+fn pushes(events: &mut tokio::sync::broadcast::Receiver<RuntimeEvent>) -> usize {
+    let mut n = 0;
+    while let Ok(e) = events.try_recv() {
+        if matches!(e.unscoped(), RuntimeEvent::Notify { .. }) {
+            n += 1;
+        }
+    }
+    n
+}
+
+/// Fresh install: no Pip while no AI account works; once one does, exactly one Pip with one
+/// welcome, named in the guide setting, and only Pip is offered plans. Another account and a
+/// restart make no second one.
+#[tokio::test]
+async fn pip_is_made_once_when_the_first_account_works() {
+    let (app, state, tmp) = setup().await;
+    engines_off_except(&state, &[]);
+    assert!(guide::ensure(&state, &space()).await.is_none());
+    assert_eq!(ok(&app, "GET", "/api/guide", None).await, json!({"id": null, "name": null, "removed": false}));
+    assert!(guides(&state).await.is_empty());
+    assert_eq!(setting(&state).await, None);
+
+    // The first account works: Pip is made, once
+    engines_off_except(&state, &[EngineId::Claude]);
+    let mut events = state.event_sender.subscribe();
+    let pip = guide::ensure(&state, &space()).await.expect("Pip is made");
+    assert_eq!((pip.name.as_str(), pip.title.as_str(), pip.avatar_sprite.as_str()), ("Pip", "kwant guide", "guide"));
+    assert_eq!(setting(&state).await.as_deref(), Some(pip.id.as_str()));
+    assert_eq!(ok(&app, "GET", "/api/guide", None).await, json!({"id": pip.id, "name": "Pip", "removed": false}));
+    let welcome = direct_metas(&state, &pip.id).await;
+    assert_eq!(welcome.len(), 1, "one welcome: {welcome:?}");
+    assert_eq!(welcome[0]["kind"], "guide_welcome");
+    assert_eq!(pushes(&mut events), 0, "the welcome is never pushed");
+
+    // Only Pip is offered plans
+    assert!(plans_offered(&state, &pip.id).await);
+    for k in state.db.list_kwants(&space()).await.unwrap().iter().filter(|k| k.id != pip.id) {
+        assert!(!plans_offered(&state, &k.id).await, "{} is not the guide", k.name);
+    }
+
+    // Another account connects (every engine on) and the sweep runs again: no second Pip
+    engines_off_except(&state, &EngineId::ALL);
+    assert_eq!(guide::ensure(&state, &space()).await.map(|k| k.id), Some(pip.id.clone()));
+    ok(&app, "GET", "/api/guide", None).await;
+    assert_eq!(guides(&state).await, vec![(pip.id.clone(), "Pip".to_string())]);
+
+    // A restart on the same data: still the one Pip with its one welcome
+    drop((app, state));
+    let (app, state) = boot(tmp.path()).await;
+    assert_eq!(guide::ensure(&state, &space()).await.map(|k| k.id), Some(pip.id.clone()));
+    assert_eq!(ok(&app, "GET", "/api/guide", None).await["id"], pip.id.as_str());
+    assert_eq!(guides(&state).await.len(), 1);
+    assert_eq!(direct_metas(&state, &pip.id).await.len(), 1);
+}
+
+/// A bot the person already called Pip stays exactly as it was; the guide is "Pip Guide".
+#[tokio::test]
+async fn a_bot_already_called_pip_is_left_alone() {
+    let (app, state, _tmp) = setup().await;
+    let mine = ok(&app, "POST", "/api/kwants", Some(specialist("Pip", "Pipeline tracker", "You track my sales pipeline."))).await;
+    let mine_id = mine["id"].as_str().unwrap().to_string();
+    let before = state.db.get_kwant(&mine_id).await.unwrap().unwrap();
+
+    let pip = guide::ensure(&state, &space()).await.expect("the guide is made");
+    assert_eq!(pip.name, "Pip Guide");
+    assert_ne!(pip.id, mine_id);
+    assert_eq!(setting(&state).await.as_deref(), Some(pip.id.as_str()));
+    let after = state.db.get_kwant(&mine_id).await.unwrap().expect("my Pip is still here");
+    assert_eq!(
+        (after.name.as_str(), after.title.as_str(), after.persona_prompt.as_str(), after.avatar_sprite.as_str()),
+        (before.name.as_str(), before.title.as_str(), before.persona_prompt.as_str(), before.avatar_sprite.as_str())
+    );
+    assert!(!plans_offered(&state, &mine_id).await);
+    assert!(plans_offered(&state, &pip.id).await);
+    assert!(direct_metas(&state, &mine_id).await.is_empty(), "no welcome in my Pip's chat");
+}
+
+/// Removed is for good: not on the next sweep, a new account, a restart (an upgrade runs the same
+/// sweep at start), nor when the app asks for it.
+#[tokio::test]
+async fn a_removed_pip_is_never_made_again() {
+    let (app, state, tmp) = setup().await;
+    let pip = guide::ensure(&state, &space()).await.expect("Pip is made");
+    ok(&app, "DELETE", &format!("/api/kwants/{}", pip.id), None).await;
+
+    assert!(guide::ensure(&state, &space()).await.is_none());
+    assert_eq!(ok(&app, "GET", "/api/guide", None).await, json!({"id": null, "name": null, "removed": true}));
+    engines_off_except(&state, &[]);
+    engines_off_except(&state, &EngineId::ALL);
+    assert!(guide::ensure(&state, &space()).await.is_none(), "a new account doesn't bring it back");
+    for k in state.db.list_kwants(&space()).await.unwrap() {
+        assert!(!plans_offered(&state, &k.id).await, "{} is offered plans after Pip was removed", k.name);
+    }
+
+    drop((app, state));
+    let (app, state) = boot(tmp.path()).await;
+    assert!(guide::ensure(&state, &space()).await.is_none(), "not after a restart or upgrade");
+    assert_eq!(ok(&app, "GET", "/api/guide", None).await["removed"], true);
+    assert!(guides(&state).await.is_empty());
+}
+
+/// An upgraded space (bots and history already there) gets Pip on the start-up sweep, quietly:
+/// nothing new counted unread and no push.
+#[tokio::test]
+async fn an_upgraded_space_gets_pip_quietly() {
+    let (app, state, _tmp) = setup().await;
+    let writer = ok(&app, "POST", "/api/kwants", Some(specialist("Writer", "Copywriter", "You write product copy."))).await;
+    let writer = writer["id"].as_str().unwrap().to_string();
+    sent_to_bot(&app, &state, &writer, "hello").await;
+    let unread = kwnt::server::away::unread_total(&state, &space()).await.unwrap();
+    let mut events = state.event_sender.subscribe();
+
+    let pip = guide::ensure(&state, &space()).await.expect("Pip is made on upgrade");
+    assert_eq!(direct_metas(&state, &pip.id).await.len(), 1);
+    assert_eq!(kwnt::server::away::unread_total(&state, &space()).await.unwrap(), unread, "the welcome isn't unread");
+    assert_eq!(pushes(&mut events), 0, "no push for the welcome");
+}
+
+/// Sends `prompt` to `channel` and returns who it was routed to, on what basis and why, once the
+/// turn ended.
+async fn routed_to(app: &Router, state: &AppState, channel: &str, prompt: &str) -> (String, Option<String>, String) {
+    let mut events = state.event_sender.subscribe();
+    ok(app, "POST", "/api/chat/send", Some(json!({"channel_id": channel, "prompt": prompt, "sender_id": "user"}))).await;
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let mut pick = None;
+        loop {
+            match events.recv().await.map(|e| e.unscoped().clone()) {
+                Ok(RuntimeEvent::RoutingDecided { kwant_id, basis, reason, .. }) => pick = Some((kwant_id, basis, reason)),
+                Ok(RuntimeEvent::TurnEnded { .. }) => return pick.expect("routed"),
+                Err(e) => panic!("events: {e}"),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("the message was handled")
+}
+
+/// Sends `body` and waits for its turn to end; returns who answered.
+async fn send_and_wait(app: &Router, state: &AppState, body: Value) -> String {
+    let mut events = state.event_sender.subscribe();
+    let sent = ok(app, "POST", "/api/chat/send", Some(body)).await;
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !matches!(events.recv().await.map(|e| e.unscoped().clone()), Ok(RuntimeEvent::TurnEnded { .. })) {}
+    })
+    .await
+    .expect("the turn ended");
+    sent["kwant"].as_str().unwrap_or_else(|| panic!("{sent}")).to_string()
+}
+
+async fn sent_to(app: &Router, state: &AppState, channel: &str, prompt: &str) -> String {
+    send_and_wait(app, state, json!({"channel_id": channel, "prompt": prompt, "sender_id": "user"})).await
+}
+
+async fn sent_to_bot(app: &Router, state: &AppState, kwant: &str, prompt: &str) -> String {
+    send_and_wait(app, state, json!({"kwant_id": kwant, "prompt": prompt, "sender_id": "user"})).await
+}
+
+/// In #general: a question about kwant goes to Pip with basis "guide"; a specialist's question to
+/// the specialist; one nothing fits to the Concierge; `@Pip` to Pip. Laya unreachable.
+#[tokio::test]
+async fn kwant_questions_in_general_go_to_pip_and_the_rest_routes_as_before() {
+    let (app, state, _tmp) = setup().await;
+    let script = ok(&app, "POST", "/api/kwants", Some(specialist("Scriptwriter", "TikTok Scriptwriter & Hook Specialist",
+        "You write short TikTok video scripts and scroll-stopping hooks for book content."))).await["id"].as_str().unwrap().to_string();
+    let atlas = ok(&app, "POST", "/api/kwants", Some(specialist("Atlas", "Technical SEO", "You audit sites for crawl errors, sitemaps and page speed."))).await["id"].as_str().unwrap().to_string();
+    only(&app, &state, &[&script, &atlas]).await;
+    let general = state.db.general_channel(&space()).await.unwrap().expect("#general").id;
+
+    // Before Pip exists, a kwant question routes as today
+    let (to, basis, _) = routed_to(&app, &state, &general, "how do I turn on pocket apps").await;
+    assert_ne!(basis.as_deref(), Some("guide"), "{to}");
+
+    let pip = guide::ensure(&state, &space()).await.expect("Pip is made");
+    let (to, basis, reason) = routed_to(&app, &state, &general, "how do I turn on pocket apps").await;
+    assert_eq!((to.as_str(), basis.as_deref()), (pip.id.as_str(), Some("guide")));
+    assert_eq!(reason, "This is about kwant itself, so Pip answers it");
+
+    let (to, basis, _) = routed_to(&app, &state, &general, "Write a TikTok hook for this fantasy book").await;
+    assert_eq!((to.as_str(), basis.as_deref()), (script.as_str(), Some("keywords")), "a specialist's question stays theirs");
+
+    let (to, basis, _) = routed_to(&app, &state, &general, "Best place to eat corn dogs in Munich tomorrow?").await;
+    assert_eq!(basis.as_deref(), Some("concierge"), "nothing fits: the Concierge, as before");
+    assert_ne!(to, pip.id);
+
+    assert_eq!(sent_to(&app, &state, &general, "@Pip where are the routines?").await, "Pip");
+}
