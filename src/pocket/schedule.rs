@@ -300,7 +300,7 @@ pub fn ended_block(s: &Snapshot, sched: Option<&ScheduleRow>, zone: &Zone) -> Va
     let winner = results["teams"].as_array().and_then(|a| a.first()).map(|t| json!({ "name": t["name"], "points": t["points"] }));
     // party-card-and-results: an RSVP, sign-up, vote or wall ends as its own card (`gather` or
     // `wall`, never `results`), which the chat draws; a vote that never closed has none
-    let party = matches!(s.row.kit.as_str(), super::gather::ID | super::wall::ID);
+    let party = matches!(s.row.kit.as_str(), super::gather::ID | super::wall::ID | super::split::ID);
     let part = if party { crate::server::smart_results::pocket::party_part(&s.row.kit, &s.spec, &s.kit_state, &s.players, true, Utc::now(), None) } else { None };
     let results = if party { Value::Null } else { results };
     let mut block = json!({
