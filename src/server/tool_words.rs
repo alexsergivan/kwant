@@ -56,6 +56,7 @@ const VERBS: &[Verb] = &[
     ("browser_snapshot", "reading the browser page", "read the browser page", false),
     ("browser_screenshot", "looking at the browser page", "look at the browser page", false),
     ("ask_user", "asking you a question", "ask you a question", false),
+    ("idea_drop", "leaving a note in the Idea jar", "leave a note in the Idea jar", false),
     ("request_human_step", "asking you to do a step in the browser", "ask you to do a step in the browser", false),
     ("web_search", "searching the web", "search the web", false),
     ("websearch", "searching the web", "search the web", false),
