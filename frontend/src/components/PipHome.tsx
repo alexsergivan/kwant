@@ -27,6 +27,7 @@ import {
   setPeeksOff,
   setPipHidden,
   subscribePrefs,
+  focusGuideFallback,
 } from '../guide';
 
 // ---------- what's open (one panel, one menu, one confirm for the whole app) ----------
@@ -56,16 +57,12 @@ let confirmOpener: HTMLElement | null = null;
 const active = () => (typeof document === 'undefined' ? null : (document.activeElement as HTMLElement | null));
 export function returnFocus(...first: Array<HTMLElement | null>): void {
   if (typeof window === 'undefined') return;
+  // A timer, not useFocusAfterRender: this is a plain function called from the stores, and every target is already
+  // on screen (the opener, the menu button, the nook or "?"); it only waits for the closing layer to unmount.
   window.setTimeout(() => {
     const now = active();
     if (now && now !== document.body && now.isConnected) return;
-    const fallbacks = ['[data-pip-menu-button]', '[data-pip-open]', '[data-guide-help]'].map((q) => document.querySelector<HTMLElement>(q));
-    // The first one still on screen takes it (a hidden one refuses focus, so the next is tried).
-    for (const el of [...first, ...fallbacks]) {
-      if (!el || !el.isConnected) continue;
-      el.focus();
-      if (document.activeElement === el) return;
-    }
+    focusGuideFallback(...first);
   }, 0);
 }
 export const openGuidePanel = (from: PanelFrom) => {

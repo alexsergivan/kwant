@@ -5,7 +5,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ModernAvatar } from './ModernAvatar';
 import { useEscapeLayer } from '../escape';
-import { type ShowMeStep, controlSelector, currentShowMe, endShowMe, isScreenOnly, notFoundTip, registerShowMeLayer, screenOnlyTip, subscribeShowMe } from '../guide';
+import { type ShowMeStep, controlSelector, currentShowMe, endShowMe, focusGuideFallback, isScreenOnly, notFoundTip, registerShowMeLayer, screenOnlyTip, subscribeShowMe } from '../guide';
 
 /** How long a step waits for its control after navigating (Settings opens, a lazy page loads). */
 const FIND_MS = 1500;
@@ -73,7 +73,8 @@ export function ShowMeLayer({ phone, navigate, guideName, guideId }: ShowMeLayer
   const [shown, setShown] = useState(false);
   const screenOnly = found === 'screen';
   // Screen only keeps Show me's focus and Esc rules (A.5): focus in the card, Esc closes, focus back to the button.
-  useEscapeLayer(cardRef, !!req && found !== null, endShowMe, { modal: true });
+  // When the opener went with the panel Show me closed, focus goes to Pip, the "?" or the page heading, not <body>.
+  useEscapeLayer(cardRef, !!req && found !== null, endShowMe, { modal: true, fallback: () => focusGuideFallback() });
   useLayoutEffect(() => {
     setShown(false);
     if (found === null) return;
@@ -130,10 +131,10 @@ export function ShowMeLayer({ phone, navigate, guideName, guideId }: ShowMeLayer
         </div>
         <div className="mt-3 flex items-center gap-2">
           <span className="flex-1 text-[12px] text-zinc-400">{screenOnly && n === 1 ? '' : `Step ${i + 1} of ${n}`}</span>
-          {screenOnly && n === 1 ? null : <button type="button" data-skip onClick={endShowMe} className={`rounded-lg px-3 text-[13px] text-zinc-300 hover:bg-white/5 ${phone ? 'min-h-[44px]' : 'h-8'}`}>
+          {screenOnly && n === 1 ? null : <button type="button" data-skip onClick={endShowMe} className={`rounded-lg px-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-300 text-[13px] text-zinc-300 hover:bg-white/5 ${phone ? 'min-h-[44px]' : 'h-8'}`}>
             Skip
           </button>}
-          <button type="button" data-got-it onClick={next} className={`rounded-lg bg-sky-700 px-3 text-[13px] font-medium text-zinc-50 hover:bg-sky-600 ${phone ? 'min-h-[44px]' : 'h-8'}`}>
+          <button type="button" data-got-it onClick={next} className={`rounded-lg focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-300 bg-sky-700 px-3 text-[13px] font-medium text-zinc-50 hover:bg-sky-600 ${phone ? 'min-h-[44px]' : 'h-8'}`}>
             Got it
           </button>
         </div>
