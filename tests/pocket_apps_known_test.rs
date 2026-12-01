@@ -92,6 +92,7 @@ async fn the_note_lists_every_kit_and_where_the_off_ones_are_turned_on() {
     assert!(!n.contains(" is off in ") && !n.contains("All of them are on"), "{n}");
     assert!(!n.contains("Make your own") && !n.contains(pocket_make_tool::TOOL), "{n}");
     assert!(n.contains(NO_READY_MADE) && n.contains("Never say pocket apps are only quizzes"), "{n}");
+    assert!(n.contains("offer to do it in chat. Never say pocket apps are only quizzes"), "one line while made is off: {n}");
     assert!(n.contains("standalone HTML file"), "{n}");
     assert!(n.contains("starts with \"Pocket app:\""), "{n}");
     assert_eq!(block.matches("[Pocket apps]").count(), 1, "one note: {block}");
@@ -110,7 +111,7 @@ async fn the_note_lists_every_kit_and_where_the_off_ones_are_turned_on() {
     switches(&e, "on", "on").await;
     let n = note(&tools_section(&e).await).unwrap().to_string();
     assert!(n.contains(&format!("- Make your own is on: `{}`", pocket_make_tool::TOOL)), "{n}");
-    assert!(n.contains("when none fits it makes a custom one from kwant's building blocks. Call it first and follow its answer."), "{n}");
+    assert!(n.contains("when none fits it makes a custom one from kwant's building blocks. Call it first and follow its answer.\n- Never say pocket apps are only quizzes"), "{n}");
     assert!(!n.contains(NO_READY_MADE) && n.contains("Never say pocket apps are only quizzes"), "{n}");
 
     // only `made`: none of the ready-made kits is on, one line with the way to turn them on

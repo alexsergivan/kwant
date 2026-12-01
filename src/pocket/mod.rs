@@ -306,7 +306,7 @@ pub fn bots_note(switch: &Switch) -> Option<String> {
     if switch.allows(kits::MADE_ID) {
         out.push_str(&format!(
             "- Make your own is on: `{}` finds which ready-made app fits a request, and when none fits it makes a custom one from \
-            kwant's building blocks. Call it first and follow its answer.\n",
+            kwant's building blocks. Call it first and follow its answer.\n- ",
             crate::server::pocket_make_tool::TOOL
         ));
     } else {
@@ -314,7 +314,9 @@ pub fn bots_note(switch: &Switch) -> Option<String> {
             "- When a request fits none of them, say plainly \"{NO_READY_MADE}\", then name the closest one or offer to do it in chat. "
         ));
     }
-    out.push_str("- Never say pocket apps are only quizzes, and never make a standalone HTML file and call it a pocket app.");
+    // Both branches end where this sentence goes: on its own line with `made` on, and with it off
+    // at the end of the NO_READY_MADE line, as before (the golden fixture is byte-identical).
+    out.push_str("Never say pocket apps are only quizzes, and never make a standalone HTML file and call it a pocket app.");
     Some(out)
 }
 
