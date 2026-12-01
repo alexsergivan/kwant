@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { withoutGuide } from '../guide';
 import { Hash, Plus, CheckCircle2, ShieldCheck, KeyRound, Loader2, Users, ChevronDown, Settings, Settings2, X, Crown, UserPlus, Pencil, Inbox, Search, Split, Hand, MoreHorizontal, UserMinus, MessageSquare, KanbanSquare, CalendarClock } from 'lucide-react';
 import { ModernAvatar, modelBadgeSnapshot, useModelBadge } from './ModernAvatar';
 import { playSfx } from '../audio/chiptune';
@@ -103,6 +104,12 @@ export interface Team {
 export type SidebarSection = 'all' | 'chats' | 'bots';
 
 export interface SidebarProps {
+  /** kg5: this space's guide (Pip). It leaves the BOTS list; its DM is reached from the nook, its menu or Settings › Bots. */
+  guideId?: string | null;
+  /** The nook or perch shows: lists get 56 px more bottom padding so the last row never hides under it. */
+  pipPad?: boolean;
+  /** Pip's nook, at the bottom of the desktop sidebar. */
+  nook?: React.ReactNode;
   space: Space;
   spaces: Space[];
   onSwitchSpace: (id: string) => void;
@@ -367,6 +374,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenSearch,
   section = 'all',
   phone = false,
+  guideId = null,
+  pipPad = false,
+  nook,
   kwants,
   channels,
   teams = [],
@@ -1079,7 +1089,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
     );
   };
 
-  const groups = botGroups(teams, kwants);
+  // Pip isn't one of the person's bots: BOTS counts and lists only their own (kg5, A.2).
+  const ownBots = withoutGuide(kwants, guideId);
+  const groups = botGroups(teams, ownBots);
   const teamOf = (id: string) => groups.find((g) => g.team && g.bots.some((b) => b.id === id))?.team?.name;
   // "+ Team", "+ Bot", "+ Channel": the + says new and the heading says what kind; the full phrase is the label.
   const headButton = (word: string, label: string, title: string, onClick: () => void) =>
@@ -1167,7 +1179,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
       </div>
 
-      <div className="flex-1 overflow-y-auto p-2 space-y-4">
+      <div className={`flex-1 overflow-y-auto p-2 space-y-4 ${pipPad && phone ? 'pb-[64px]' : ''}`}>
         {showChats && (
         <div ref={utilityRows} className="space-y-0.5" data-utility-rows>
           <button type="button" onClick={onOpenSearch} className={navRow(false)}>
@@ -1329,14 +1341,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {showBots && (
         <div data-bot-list>
           <div className={sectionHead}>
-            <h2 className="whitespace-nowrap shrink-0">Bots ({kwants.length})</h2>
+            <h2 className="whitespace-nowrap shrink-0">Bots ({ownBots.length})</h2>
             <span className="flex items-center gap-1 shrink-0">
               {headButton('Team', 'New team', `New team in ${space.name}`, onCreateTeam)}
               {headButton('Bot', 'New bot', `New bot in ${space.name}`, () => onSummonKwant())}
             </span>
           </div>
           <div className="mt-1 space-y-2">
-            {kwants.length === 0 && teams.length === 0 && (
+            {ownBots.length === 0 && teams.length === 0 && (
               <div className="px-2.5 py-1.5 text-[11px] text-zinc-500">No bots in {space.name} yet.</div>
             )}
             {groups.map((g) =>
@@ -1369,6 +1381,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {/* Desktop: a one-time tip; Settings › All spaces keeps "Use kwant bots on your phone" for later */}
         {section === 'all' && onOpenPhoneApp && <PhoneAppTip className={navRow(false)} onOpen={onOpenPhoneApp} />}
       </div>
+
+      {nook}
 
       {/* Footer: what this space's bots run on, from the real checks */}
       {/* On the phone's Chats tab only while nothing can run, so setup is never hidden there */}

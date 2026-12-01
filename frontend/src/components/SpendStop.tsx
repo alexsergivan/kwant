@@ -244,7 +244,7 @@ export const SpendStopFields: React.FC<{
   const uErr = stopUsdError(value.usd);
   const state = today ? todayState(today) : null;
   return (
-    <div className="space-y-2" role="group" aria-labelledby="spend-stop-h" data-spend-stop>
+    <div className="space-y-2" role="group" aria-labelledby="spend-stop-h" data-spend-stop data-control-id="spend-stop">
       <div>
         <p id="spend-stop-h" className="text-[11px] font-semibold text-zinc-200">
           Daily spending stop

@@ -260,6 +260,10 @@ const REPLY_PLAIN = 'kw-reply-plain text-sm leading-relaxed text-zinc-200 w-full
 const OTHER_BUBBLE = 'bg-transparent text-zinc-200 rounded-tl-sm border border-zinc-700';
 
 export interface ChatViewProps {
+  /** kg5: the "?" that opens Pip about this chat (null without a guide). */
+  helpButton?: React.ReactNode;
+  /** kg5: the line under Pip's welcome while the nook or perch shows ("I live at the bottom of the sidebar."). */
+  guideLiveLine?: string | null;
   /** H3: a line under the person's held message ("Waiting for Juno: …", Try again), by message id. */
   heldNotes?: Record<string, React.ReactNode>;
   /**
@@ -641,6 +645,8 @@ const MessageRows = React.memo(
 );
 
 export const ChatView: React.FC<ChatViewProps> = ({
+  helpButton,
+  guideLiveLine,
   heldNotes,
   dropOff = false,
   title,
@@ -2633,6 +2639,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </div>
           )}
           {!isUser && !underReply && <ReplyCheckLine outcome={outcome} onDetails={() => askDetails(msg.id)} />}
+          {!isUser && guideLiveLine && parseMetaObject(msg.meta)?.kind === 'guide_welcome' && (
+            // kg5: where Pip lives, said live (the stored welcome never names the nook or perch).
+            <p className="mt-1 text-[12px] text-zinc-400" data-guide-live-line>{guideLiveLine}</p>
+          )}
           {!isUser && !underReply && keepTarget && saysCantSeeFile(text) && (
             // keep-file-for-bot: the reply says it can't see a file in this chat; Space docs is where every chat can.
             <KeepFilesChip bot={displayName || keepTarget.bot} />
@@ -3261,6 +3271,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             <Monitor size={12} aria-hidden="true" />
             {headLabel('Bot browser', 'Browser')}
           </button>
+          {helpButton}
         </div>
       </div>
 
