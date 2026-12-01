@@ -71,6 +71,7 @@ pub mod queue_tool;
 pub mod pocket_make_tool;
 pub mod gather_tool;
 pub mod wall_tool;
+pub mod split_tool;
 pub mod quizmaster_live;
 pub mod desk_turns;
 pub mod outsider_turns;
