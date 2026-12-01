@@ -64,9 +64,9 @@ The catalogue. Static data from the built-in business packs in `packs/` (§10), 
 }
 ```
 
-- Order: helpers, inbox, sales, coding, home, local-services, real-estate, recruiting, online-shop (`packs/index.json`). `routine` is `null` for Helpers and Coding.
-- `asks` (only when the template asks something): `[{"id": "business_name", "label": "What is your business called?", "example": "Bright Spark Electrical"}, …]`. Each is one optional question for the create's `answers` (§3a). Local services asks business_name, what_you_sell and area; Real estate asks business_name, area and what_you_sell; Recruiting asks business_name, roles and hiring_for; Online shop asks business_name, what_you_sell, sell_on and returns_policy; the 0.9 templates have no `asks` key.
-- `routines` (only when a pack has two or more): every routine, in the same shape as `routine`, which stays the first. Local services, Real estate, Recruiting and Online shop have three each; the 0.9 templates have none.
+- Order: helpers, inbox, sales, coding, home, local-services, real-estate, recruiting, online-shop, agency (`packs/index.json`). `routine` is `null` for Helpers and Coding.
+- `asks` (only when the template asks something): `[{"id": "business_name", "label": "What is your business called?", "example": "Bright Spark Electrical"}, …]`. Each is one optional question for the create's `answers` (§3a). Local services asks business_name, what_you_sell and area; Real estate asks business_name, area and what_you_sell; Recruiting asks business_name, roles and hiring_for; Online shop asks business_name, what_you_sell, sell_on and returns_policy; Agency / freelancer asks business_name, services, ideal_client and payment_terms; the 0.9 templates have no `asks` key.
+- `routines` (only when a pack has two or more): every routine, in the same shape as `routine`, which stays the first. Local services, Real estate, Recruiting, Online shop and Agency / freelancer have three each; the 0.9 templates have none.
 - `slot` is the bot's key in `names` (§3). It is the template's own name for that bot and never changes. **Not the preset**: Coding has two `backend` bots (TechLead and Backend), so a preset can't be a key.
 - `skills[].body` is included so the preview's **Read** works offline.
 - `used_in_space`: a team in this space was made from this template and not undone (T10's "already used here").
