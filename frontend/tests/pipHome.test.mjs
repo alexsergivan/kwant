@@ -192,6 +192,45 @@ test('Show me: a missing control gets the not-found tip and no ring; it navigate
   r.done();
 });
 
+test('Take me there (screen only): opens the screen at once, no ring, no scrim, "You\'re in …", never not-found', async () => {
+  const went = [];
+  const r = mount();
+  m.flushSync(() => r.root.render(h(m.ShowMeLayer, { phone: false, navigate: (id) => went.push(id) })));
+  m.flushSync(() => m.showMe([{ screen_id: 'settings/routines', control_id: '', tip: 'ignored', path: ['Settings', 'All spaces', 'Routines'] }]));
+  await settle(30);
+  assert.deepEqual(went, ['settings/routines']);
+  assert.equal(r.host.querySelector('[data-show-me]')?.getAttribute('data-show-me'), 'screen', 'shown without the 1.5 s wait');
+  assert.equal(r.host.querySelector('[data-show-me-ring]'), null);
+  assert.equal(r.host.querySelector('.bg-black\\/60'), null, 'no scrim');
+  assert.match(r.host.textContent, /You're in Routines\./);
+  assert.doesNotMatch(r.host.textContent, /couldn't find|Step 1 of 1|Skip/);
+  const card = r.host.querySelector('[role="dialog"]');
+  assert.equal(card.style.bottom, '24px');
+  await settle(1800);
+  assert.doesNotMatch(r.host.textContent, /couldn't find/, 'still never says not-found');
+  m.flushSync(() => [...r.host.querySelectorAll('button')].find((b) => b.textContent === 'Got it').click());
+  assert.equal(m.currentShowMe(), null);
+  r.done();
+});
+
+test('Take me there on a phone: 16 px side margins above the safe area; a joined path reads by its last label', async () => {
+  assert.equal(m.screenOnlyTip(['Settings › All spaces › Bots']), "You're in Bots.");
+  assert.equal(m.screenOnlyTip([]), "You're here.");
+  assert.equal(m.isScreenOnly({ control_id: '  ' }), true);
+  const r = mount();
+  m.flushSync(() => r.root.render(h(m.ShowMeLayer, { phone: true, navigate() {} })));
+  m.flushSync(() => m.showMe([{ screen_id: 'inbox', control_id: '', tip: '', path: ['Inbox'] }]));
+  await settle(30);
+  const card = r.host.querySelector('[role="dialog"]');
+  assert.equal(card.style.left, '16px');
+  assert.equal(card.style.right, '16px');
+  assert.match(r.host.textContent, /You're in Inbox\./);
+  m.flushSync(() => card.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+  await settle(10);
+  assert.equal(m.currentShowMe(), null, 'Esc closes it');
+  r.done();
+});
+
 test('Pip is not counted among your bots: the space sub-line drops 1 only when Pip is in this space', () => {
   const c = { bots: 4, ready_accounts: 1, unread: 0 };
   assert.equal(m.countsWithoutGuide(c, 'pip', ['a', 'b', 'c', 'pip']).bots, 3);

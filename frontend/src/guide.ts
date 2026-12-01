@@ -332,6 +332,15 @@ export function screenTarget(screenId: string): ScreenTarget {
 /** The real control for a Show me step: `data-control-id` on the element (SettingsModal's rows carry their ids). */
 export const controlSelector = (controlId: string) => `[data-control-id="${controlId.replace(/["\\]/g, '')}"]`;
 
+/** A step with a screen and no control (Take me there, A.5 screen only): no ring, no wait, never "I couldn't find it". */
+export const isScreenOnly = (step: Pick<ShowMeStep, 'control_id'>) => !String(step.control_id ?? '').trim();
+
+/** The screen-only tip: "You're in <last label>." (a joined "A › B" path counts by its last label). */
+export function screenOnlyTip(path: string[] | undefined): string {
+  const last = (path ?? []).flatMap((p) => String(p).split('›')).map((p) => p.trim()).filter(Boolean).pop();
+  return last ? `You're in ${last}.` : "You're here.";
+}
+
 /** The tip's line when the control can't be found: points to its place in words, never at the wrong thing. */
 export function notFoundTip(path: string[]): string {
   return path.length ? `I couldn't find it on this screen. It's in ${path.join(' › ')}.` : "I couldn't find it on this screen.";
