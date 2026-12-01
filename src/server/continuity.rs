@@ -2796,12 +2796,14 @@ fn approval_body(name: &str, tool_name: &str, details: &serde_json::Value) -> St
             None => super::tool_words::wants_to(tool_name, server),
         },
     };
+    // A clipped page ends the action with "…": no "." after it
+    let stop = if action.ends_with('…') { "" } else { "." };
     if let Some(payment) = payment_words(details) {
-        return format!("{name} wants to {action}. {payment}");
+        return format!("{name} wants to {action}{stop} {payment}");
     }
     match bot_description(details) {
         Some(said) => format!("{name} wants to {action}: {said}"),
-        None => format!("{name} wants to {action}. Open kwant to allow or deny it."),
+        None => format!("{name} wants to {action}{stop} Open kwant to allow or deny it."),
     }
 }
 
@@ -2833,8 +2835,13 @@ fn kwnt_click(tool_name: &str, details: &serde_json::Value) -> Option<String> {
             ClickTarget::Ref(_) => return None,
         },
     };
-    // A checkout page's payment reason already names the page: said once, in that sentence
-    let said = |page: &str| details["payment_reason"].as_str().is_some_and(|why| super::missions::autofix::redact(why).contains(page));
+    // A checkout page's payment reason already names the page: said once, in that sentence. The
+    // reason's page is lower-cased (`checkout_page`) and never clipped, so compare without case
+    // and without a clipped page's "…"
+    let said = |page: &str| {
+        let page = page.trim_end_matches('…').to_lowercase();
+        details["payment_reason"].as_str().is_some_and(|why| super::missions::autofix::redact(why).to_lowercase().contains(&page))
+    };
     Some(match details["page"].as_str().and_then(tidy).filter(|p| !said(p)) {
         Some(page) => format!("click “{label}” on {page}"),
         None => format!("click “{label}”"),
@@ -3069,6 +3076,23 @@ mod tests {
         let long = kwnt(json!({"action": "click", "ref": 3}), json!({"click_label": "B".repeat(90), "page": format!("x.example/{}", "p".repeat(90))}));
         let said = body(&long);
         assert!(said.contains(&format!("“{}…”", "B".repeat(59))) && said.contains(&format!(" on x.example/{}…", "p".repeat(49))), "{said}");
+        // Mira's copy check: a clipped page gets no "." after its "…"
+        assert!(said.ends_with("… Open kwant to allow or deny it."), "{said}");
+        assert!(!said.contains("…."), "{said}");
+
+        // QA F1 (Rigel) / Mira: a checkout page in another case, or clipped, is still said once
+        let mixed = kwnt(
+            json!({"action": "click", "ref": 7}),
+            json!({"click_label": "Pay", "page": "shop.example/Cart/Checkout", "payment_reason": "a click on a checkout page (shop.example/cart/checkout)"}),
+        );
+        assert_eq!(body(&mixed), "Writer wants to click “Pay”. This looks like a payment: a click on a checkout page (shop.example/cart/checkout).");
+        let deep = format!("shop.example/checkout/{}", "s".repeat(80));
+        let clipped = kwnt(
+            json!({"action": "click", "ref": 7}),
+            json!({"click_label": "Pay", "page": format!("{}…", &deep[..59]), "payment_reason": format!("a click on a checkout page ({deep})")}),
+        );
+        let said = body(&clipped);
+        assert!(said.starts_with("Writer wants to click “Pay”. This looks like a payment: "), "{said}");
     }
 
     /// approval-click-details: what `decide` puts on the request for a click, from the call, the
