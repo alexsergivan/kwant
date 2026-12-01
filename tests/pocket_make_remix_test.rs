@@ -1,9 +1,10 @@
 //! pa12-V1 (autonomy/pocket-apps/pa12/V1/brief.md): "Make your own", builder path (a). The bot's
-//! `pocket_make` tool is offered only while pa12 L1's switch lets `made` through, and its one
-//! action, `remix`, routes to the kit that already exists: it names the kit's own create tool and
+//! `pocket_make` tool is offered only while pa12 L1's switch lets `made` through, and its
+//! `remix` action routes to the kit that already exists: it names the kit's own create tool and
 //! carries that kit's own rules, and makes nothing itself. The pocket is then made by the kit's
-//! tool, so the reply gets the kit's normal card. `kit: none` answers that no ready-made app fits
-//! and kwant can't make a custom app from chat yet, and makes nothing else. A kit that's off, or has no chat tool on this build, gets a plain
+//! tool, so the reply gets the kit's normal card. `kit: none` (V2) answers that no ready-made app
+//! fits and sends the bot on to path (b), the custom app from blocks (tests/pocket_make_blocks_test.rs),
+//! and makes nothing itself. A kit that's off, or has no chat tool on this build, gets a plain
 //! "nothing was made". The fake model here is the test calling the bot's own tools endpoint.
 
 mod quizmaster_support;
@@ -145,13 +146,13 @@ async fn with_no_arguments_it_answers_the_order_and_the_kits_that_are_on() {
     let v = quizmaster_support::rpc(&e, &token, "tools/list", json!({})).await;
     let t = v["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == pocket_make_tool::TOOL).unwrap().clone();
     let d = t["description"].as_str().unwrap();
-    assert!(d.contains("It makes nothing itself") && d.contains("custom app"), "{d}");
-    // Scoped to apps guests open on their phones, and it never promises a custom app (Mira F4)
+    // Scoped to apps guests open on their phones (Mira F4); V2 makes the custom app from blocks
     assert!(d.contains("open on their phones"), "{d}");
-    assert!(d.contains("can't make a custom app from chat yet") && !d.contains("can make it as a custom app"), "{d}");
+    assert!(d.contains("custom app from kwant's ready-made blocks") && d.contains("draft") && d.contains("publish"), "{d}");
+    assert!(!d.contains("can't make a custom app"), "{d}");
     // The code rule is about pocket apps only (Mira F2)
-    assert!(text.contains("Don't write the code or screens for a pocket app yourself"), "{text}");
-    assert!(!text.contains("I can make that as a custom app"), "{text}");
+    assert!(text.contains("Don't write code, HTML or scripts for a pocket app yourself"), "{text}");
+    assert!(!text.contains("can't make a custom app"), "{text}");
     assert!(pocket_kits(&e).await.is_empty());
 }
 
@@ -248,12 +249,12 @@ async fn kit_none_says_custom_app_and_makes_nothing() {
     let (text, err) = tool(&e, &token, pocket_make_tool::TOOL, args.clone()).await;
     assert!(!err, "{text}");
     assert!(text.contains(&format!("\"{}\"", pocket_make_tool::CUSTOM_APP)), "{text}");
-    assert!(text.contains("nothing was made") && text.contains("no code"), "{text}");
-    // V1 can't keep a custom-app promise (Mira F1/F3): it says so, offers a close kit, makes nothing else
-    assert!(text.contains("I can't make a custom app from chat yet."), "{text}");
-    assert!(!text.contains("I can make that as a custom app"), "{text}");
-    assert!(text.contains("If a kit comes close, say what it would leave out and offer it."), "{text}");
-    assert!(text.contains("Make nothing else") && text.contains("unless the person picks that kit"), "{text}");
+    assert!(text.contains("nothing was made") && text.contains("Don't write code"), "{text}");
+    // V2: the promise is kept by path (b), the custom app from blocks; this call itself makes nothing
+    assert!(text.contains("{\"action\": \"draft\", \"spec\""), "{text}");
+    assert!(text.contains(&format!("\"{}\"", pocket_make_tool::BLOCKS_CANT)), "{text}");
+    assert!(!text.contains("can't make a custom app"), "{text}");
+    assert!(text.contains("unless the person picks that kit"), "{text}");
     assert!(!text.contains("_create"), "names no kit tool: {text}");
     assert!(pocket_kits(&e).await.is_empty(), "no pocket row");
     let m = reply_as(&e, &e.bot, vec![call(pocket_make_tool::TOOL, args, "ok", &text)]).await;
@@ -293,8 +294,9 @@ async fn bad_arguments_are_refused_and_nothing_is_echoed() {
     switches(&e, "on", Some("on")).await;
     let token = turn(&e, &e.bot, "t-bad").await;
     let cases = [
-        (json!({"action": "draft", "kit": "quiz"}), "one action, remix"),
-        (json!({"action": "publish"}), "one action, remix"),
+        (json!({"action": "build", "kit": "quiz"}), "actions are remix, draft, check and publish"),
+        (json!({"action": "draft", "kit": "quiz"}), "A draft needs spec"),
+        (json!({"action": "draft", "spec": "<img src=x onerror=alert(1)>"}), "spec isn't valid JSON"),
         (json!({"action": "remix"}), "needs both"),
         (json!({"kit": "santa"}), "needs both"),
         (json!({"action": "remix", "kit": "made"}), "kit must be one of"),
@@ -307,6 +309,19 @@ async fn bad_arguments_are_refused_and_nothing_is_echoed() {
         assert!(err, "{args}: {text}");
         assert!(text.contains(want) && text.contains("Nothing was made"), "{args}: {text}");
         assert!(!text.contains("onerror") && !text.contains("xxxxxxxx"), "nothing echoed: {text}");
+    }
+    // check and publish need the bot's own code and a version, and never echo a code
+    let cases = [
+        (json!({"action": "publish"}), "A publish needs code and version"),
+        (json!({"action": "check", "code": "ABCDEF"}), "Give version"),
+        (json!({"action": "check", "code": "<b>onerror</b>", "version": 1}), "no custom app of yours"),
+        (json!({"action": "publish", "code": "ZZZZZZ", "version": 1}), "no custom app of yours"),
+    ];
+    for (args, want) in cases {
+        let (text, err) = tool(&e, &token, pocket_make_tool::TOOL, args.clone()).await;
+        assert!(err, "{args}: {text}");
+        assert!(text.contains(want) && text.contains("Nothing was changed"), "{args}: {text}");
+        assert!(!text.contains("onerror") && !text.contains("ZZZZZZ"), "nothing echoed: {text}");
     }
     // `why` is never echoed, even on a good call
     let (text, err) = tool(&e, &token, pocket_make_tool::TOOL, json!({"action": "Remix", "kit": "Santa", "why": "<script>zz9</script>"})).await;

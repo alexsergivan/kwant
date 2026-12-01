@@ -41,6 +41,7 @@ import { ImportError, ImportRecord, downloadExport, importApi, importErrorText }
 import { memberIdsOf, type Channel, type Kwant, type Team } from './Sidebar';
 import { SpaceApprovalsSetting } from './ApprovalsSetting';
 import { DevModeSettings } from './DevModeSettings';
+import { FrameworkSettings } from './FrameworkSettings';
 import { SpaceDocsTab } from './SpaceDocsTab';
 
 import type { AppSettingsPage, AppsSection, SettingsScope, SpaceSettingsTab } from '../nav';
@@ -494,7 +495,7 @@ const ImportTab: React.FC<TabProps> = ({ space, kwants, onOpenImport, onImported
   );
 };
 
-const GeneralTab: React.FC<Props> = ({ space, spaces, kwants, teams, onSpaceSaved, onArchived, onApprovalsChanged }) => {
+const GeneralTab: React.FC<Props> = ({ space, spaces, kwants, teams, onSpaceSaved, onArchived, onApprovalsChanged, onNewTeam }) => {
   const [name, setName] = useState(space.name);
   const [icon, setIcon] = useState(space.icon);
   // "amber" from the server shows as its swatch.
@@ -547,6 +548,8 @@ const GeneralTab: React.FC<Props> = ({ space, spaces, kwants, teams, onSpaceSave
     <>
       {/* First: the one setting here that changes what the bots do (name and icon are set once). */}
       <DevModeSettings key={`dev-${space.id}`} spaceId={space.id} spaceName={space.name} approvals={space.approvals} teams={devTeamRefs(teams, kwants)} />
+      {/* df6a: how each coding team builds, under Dev mode and only while it is on. */}
+      <FrameworkSettings key={`fw-${space.id}`} spaceId={space.id} teams={teams} bots={kwants} onNewTeam={onNewTeam} />
 
       <form onSubmit={save} {...editorProps(dirty)} className={`${card} p-4 space-y-4`}>
         <div className="flex items-center gap-3">

@@ -3,7 +3,7 @@
 //!
 //! This checks the title, retention, the reveal date, players, words and the collections; the
 //! secret groups, `actions` and `steps` are checked by [`super::actions::check_spec`] (L4).
-//! `screens` is only type-checked here: its contents belong to V2.
+//! `screens` holds the ready-made blocks each surface shows, checked by [`super::blocks::check`] (V2).
 
 use super::super::kits::spec_date;
 use chrono::{Duration, Utc};
@@ -126,7 +126,9 @@ pub fn validate(spec: &Value) -> Result<(), String> {
     }
     check_collections(o.get("collections"))?;
     // L4: the secret groups, the action configs and the steps, which name collections
-    super::actions::check_spec(spec)
+    super::actions::check_spec(spec)?;
+    // V2: the screens' blocks, which name collections, fields, the vote and secret groups
+    super::blocks::check(spec)
 }
 
 /// pa12 P1s: the host's first name as kwant's strip shows it ("Made by Oleks's bot."), from the
