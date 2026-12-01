@@ -352,3 +352,21 @@ test('closing a panel opened from "?" puts focus back on "?"', async () => {
   assert.equal(document.activeElement, r.host.querySelector('[data-guide-help]'));
   r.done();
 });
+
+test('Take me there: when the opener went with the panel, Esc puts focus on "?" (Rigel F6), never <body>', async () => {
+  localStorage.clear();
+  const r = mount();
+  const opener = document.createElement('button');
+  opener.textContent = 'chip in the panel';
+  document.body.append(opener);
+  opener.focus();
+  m.flushSync(() => r.root.render(h('div', null, h(m.GuideHelpButton, { guide, phone: false }), h(m.ShowMeLayer, { phone: false, navigate: () => opener.remove() }))));
+  m.flushSync(() => m.showMe([{ screen_id: 'inbox', control_id: '', tip: '' }]));
+  await settle(30);
+  assert.ok(r.host.querySelector('[role="dialog"]')?.contains(document.activeElement), 'focus starts in the card');
+  document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  await settle(20);
+  assert.equal(m.currentShowMe(), null);
+  assert.equal(document.activeElement, r.host.querySelector('[data-guide-help]'));
+  r.done();
+});

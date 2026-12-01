@@ -306,6 +306,24 @@ export function registerShowMeLayer(): () => void {
 /** React form of showMeReady(). */
 export const useShowMeReady = () => useSyncExternalStore(subscribeShowMeReady, showMeReady, showMeReady);
 
+/**
+ * Gives focus to the first of `first`, then Pip's menu button, the nook or perch, the "?" and the page heading that
+ * takes it, and returns that element (null when none does). A hidden one refuses focus, so the next is tried. For a
+ * closed layer whose opener went with it (the panel Show me navigated away from, a removed menu).
+ */
+export function focusGuideFallback(...first: Array<HTMLElement | null | undefined>): HTMLElement | null {
+  if (typeof document === 'undefined') return null;
+  const rest = ['[data-pip-menu-button]', '[data-pip-open]', '[data-guide-help]', '#space-settings-title', '[data-composer-form] textarea'].map((q) =>
+    document.querySelector<HTMLElement>(q),
+  );
+  for (const el of [...first, ...rest]) {
+    if (!el || !el.isConnected || el.closest('[inert]')) continue;
+    el.focus({ preventScroll: true });
+    if (document.activeElement === el) return el;
+  }
+  return null;
+}
+
 export function endShowMe(): void {
   if (!showMeRequest) return;
   for (const s of showMeRequest.steps) markTourSeen(s.screen_id);
