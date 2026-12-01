@@ -4,7 +4,7 @@ import './guest.css';
 import { codeFrom, Env } from './api';
 import { GuestApp } from './app';
 import { isGone, renderGone } from './gone';
-import { remoteToken } from './remote/link';
+import { hostKey, remoteToken } from './remote/link';
 import { screenToken } from './screen/link';
 
 function boot(): unknown {
@@ -40,6 +40,8 @@ const code = codeFrom(w.location.pathname);
 const screen = screenToken(w, code);
 // The same for the host remote (pa4b): #remote=<token>, read and wiped before any request.
 const remote = screen === undefined ? remoteToken(w, code) : undefined;
+// santa-public v2: the Secret Santa organizer link (#host=<key>), read and wiped the same way.
+const host = screen === undefined && remote === undefined ? hostKey(w, code) : undefined;
 
 /** The boot JSON names the kit. Without one (an old box), the public `info` does; if that fails too, the quiz. */
 async function kit(b: unknown): Promise<string> {
@@ -85,12 +87,19 @@ async function main(): Promise<void> {
   } else if (remote !== undefined && kitOf(b) === 'made') {
     // pa12 P2: a made pocket's remote draws the spec's blocks with the host's buttons (the boot names the kit; no extra fetch).
     app = new (await import('./made/made')).MadeApp(root, env, code, 'remote', remote || undefined);
+  } else if (remote !== undefined && (await kit(b)) === 'santa') {
+    // santa-public v2: a Secret Santa's host remote link is the organizer page, not the quiz remote.
+    const { SantaHost } = await import('./santa-remote/remote');
+    app = new SantaHost(root, env, code, remote || undefined, 'token');
   } else if (remote !== undefined) {
     const { RemoteApp } = await import('./remote/remote');
     app = new RemoteApp(root, env, code, remote || undefined);
   } else {
     const k = await kit(b);
-    if (k === 'santa') {
+    if (k === 'santa' && host !== undefined) {
+      const { SantaHost } = await import('./santa-remote/remote');
+      app = new SantaHost(root, env, code, host || undefined);
+    } else if (k === 'santa') {
       const { SantaApp } = await import('./santa/app');
       app = new SantaApp(root, { ...env, store: store() }, code);
     } else if (k === 'wall') {

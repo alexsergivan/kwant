@@ -8,6 +8,7 @@ import { CREATURE_NAMES } from '../art';
 import { clock, day } from '../app';
 import { giftbox, saIcon, santa } from './look';
 import { cap, PinInput, pinCopy, Problem } from './pin';
+import { madeCard, madeStrip } from '../madewith';
 import { Ask, santaFrom, SantaView, Screen, screenOf } from './view';
 
 const TOAST_MS = 4000;
@@ -344,14 +345,14 @@ export class SantaApp {
   /** Draws the screen when something it shows changed. Typing never redraws; focus and caret survive a redraw. */
   paint(force = false): void {
     const scr = this.screenNow();
-    const sig = JSON.stringify([scr, this.view, this.problem, this.busy, this.wishOpen, this.lateNote, this.bd.reset, [...this.formErr], this.popping(), this.opening, this.away?.tries]);
+    const sig = JSON.stringify([scr, this.view, this.api.madeWith, this.problem, this.busy, this.wishOpen, this.lateNote, this.bd.reset, [...this.formErr], this.popping(), this.opening, this.away?.tries]);
     if (!force && sig === this.sig) return;
     this.sig = sig;
     const active = document.activeElement as HTMLInputElement | null;
     const k = active?.getAttribute?.('data-k');
     const sel = k && typeof active?.selectionStart === 'number' ? [active.selectionStart, active.selectionEnd ?? active.selectionStart] : null;
     const scrollY = typeof window !== 'undefined' ? window.scrollY : 0;
-    const page = h('main', { class: `g sa s-${scr}`, 'data-screen': scr }, this.bar(scr), this.body(scr), this.madeWith());
+    const page = h('main', { class: `g sa s-${scr}`, 'data-screen': scr }, this.bar(scr), this.body(scr), this.madeWith(scr));
     this.root.replaceChildren(page);
     if (k) {
       const el = this.root.querySelector<HTMLInputElement>(`[data-k="${k}"]`);
@@ -408,8 +409,9 @@ export class SantaApp {
     return h('header', { class: 'bar' }, santa(28), h('b', null, v?.title ?? ''), h('span', { class: 'sp' }), h('span', { class: 'muted tab', 'data-bar': '' }, right));
   }
 
-  private madeWith(): HTMLElement {
-    return h('footer', { class: 'madewith' }, 'made with ', h('a', { href: 'https://kwant.si', rel: 'noopener noreferrer', target: '_blank' }, 'kwant'));
+  /** santa-public v2: the box's made-with strip (end card after the reveal), else the plain footer. */
+  private madeWith(scr: string): HTMLElement {
+    return scr === 'reveal' || scr === 'ended' ? madeCard(this.api.madeWith) : madeStrip(this.api.madeWith);
   }
 
   private message(art: HTMLElement, title: string, lead: string, small?: string, ...more: Kid[]): HTMLElement {
@@ -991,7 +993,7 @@ export class SantaApp {
     return h('span', { class: 'kw-sticker kw-sticker-ink kw-sticker-sm', 'data-sticker': 'ink' }, h('span', null, 'New'));
   }
 
-  private asks(v: SantaView): HTMLElement {
+  private asks(v: SantaView): HTMLElement | null {
     const m = v.match!;
     const a = v.asks;
     const now = this.env.now();
@@ -1085,6 +1087,8 @@ export class SantaApp {
       );
     }
     if (kids.length && v.expires_at) kids.push(h('p', { class: 'small' }, `Questions and answers go through a word filter, and links are removed. All of it is deleted on ${day(v.expires_at)}.`));
+    // santa-public v2: a box with Santa asks off sends none and `open: false`; no empty "Santa asks" region then.
+    if (!kids.length) return null;
     return h('section', { class: 'stack', 'aria-label': 'Santa asks' }, kids);
   }
 

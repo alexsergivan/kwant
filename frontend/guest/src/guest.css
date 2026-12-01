@@ -223,6 +223,15 @@ svg.pi.ok { color: var(--kw-ok); }
 .notice svg.pi { margin-top: 2px; color: var(--sky-300); }
 .madewith { text-align: center; font-size: 12px; color: var(--zinc-400); padding: 10px 0 14px; }
 .madewith a { color: var(--zinc-300); text-decoration: underline; text-underline-offset: 2px; display: inline-block; line-height: 20px; padding: 12px 8px; margin: -12px -8px; }
+/* santa-public v2: the box's `made_with` strip (madewith.ts). Shown only when the envelope has it. */
+.mkstrip { display: flex; justify-content: center; padding: 10px 12px 14px; }
+.mkstrip .mk-a { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; min-height: 44px; padding: 6px 14px; border-radius: 999px; border: 1px solid var(--kw-hairline-strong); background: var(--kw-surface-main); color: var(--zinc-200); font-size: 13px; line-height: 18px; text-decoration: none; }
+.mkstrip .mk-a:hover { border-color: var(--sky-300); }
+.mkstrip .mk-k { flex: 0 0 auto; font-weight: 800; color: var(--sky-300); }
+.mkstrip .mk-t { min-width: 0; overflow-wrap: anywhere; }
+.mkcard { margin: 8px 12px 16px; padding: 16px; border-radius: 18px; border: 1px solid var(--kw-hairline-strong); background: var(--kw-surface-main); display: flex; flex-direction: column; gap: 12px; align-items: stretch; text-align: center; }
+.mkcard .mk-t { margin: 0; font-size: 15px; line-height: 22px; color: var(--zinc-200); overflow-wrap: anywhere; }
+.mkcard .mk-go { margin: 0; justify-content: center; text-decoration: none; min-height: 48px; }
 
 /* ---- toast (2c) ---- */
 /* At the bottom, over nothing that matters, and never in the way of a tap (design-check fix 2). */

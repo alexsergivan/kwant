@@ -4,6 +4,7 @@
 // count of what the guest is typing. The page only ever holds this guest's own conversation.
 import { Api, Env, Fail, Live } from '../api';
 import { AVATARS, fmt, h, Kid } from '../dom';
+import { madeStrip } from '../madewith';
 import { clock, day } from '../app';
 import { PinInput, Problem } from '../santa/pin';
 import { book, joinCopy, Line, longCopy, names, Names, noteCopy, offCopy, sayCopy, slowCopy } from './copy';
@@ -13,6 +14,7 @@ import { closedPick, Pick, picker } from './picker';
 import { chipLabel, notPast, openSlots, timeLabel, whenLabel } from './slots';
 import { bookingFrom, deskFrom, DeskView, Msg, Screen, screenOf, slotsFrom } from './view';
 import { bookingWhen, strip } from './strip';
+import { santaCard } from './santa-card';
 
 /** design.md "For Iris" 4: without a socket the page asks `state` every 15 s. */
 export const POLL_DESK_MS = 15_000;
@@ -379,7 +381,7 @@ export class DeskApp {
   /** Draws the screen when something it shows changed. Typing never redraws; focus, caret and the thread's place survive. */
   paint(force = false): void {
     const scr = this.screenNow();
-    const sig = JSON.stringify([scr, this.view, this.problem, this.busy, this.bd.reset, this.outbox.items, this.isSlow(), this.slowUntil, this.isSlow() && !!this.draft.trim(), this.sayErr, this.away?.tries, { ...this.pick, note: 0 }, this.asking, this.cancelBusy, this.stripSay]);
+    const sig = JSON.stringify([scr, this.view, this.api.madeWith, this.problem, this.busy, this.bd.reset, this.outbox.items, this.isSlow(), this.slowUntil, this.isSlow() && !!this.draft.trim(), this.sayErr, this.away?.tries, { ...this.pick, note: 0 }, this.asking, this.cancelBusy, this.stripSay]);
     if (!force && sig === this.sig) return;
     this.sig = sig;
     const active = document.activeElement as HTMLInputElement | null;
@@ -391,7 +393,7 @@ export class DeskApp {
     const before = new Set(this.drawn);
     const chat = scr === 'chat';
     const sheet = chat && this.view ? this.sheet(this.view) : [];
-    const page = h('main', { class: `g dk${chat ? ' gc' : ''} s-${scr}${sheet.length ? ' picking' : ''}`, 'data-screen': scr }, this.bar(scr), this.body(scr), chat ? null : this.madeWith(), sheet);
+    const page = h('main', { class: `g dk${chat ? ' gc' : ''} s-${scr}${sheet.length ? ' picking' : ''}`, 'data-screen': scr }, this.bar(scr), this.body(scr), chat && !this.api.madeWith ? null : this.madeWith(), sheet);
     // The chat behind the sheet can't be reached while it is open (aria-modal plus inert).
     if (sheet.length) for (const el of page.children) if (!sheet.includes(el as HTMLElement)) el.setAttribute('inert', '');
     this.pick.fresh = false;
@@ -455,8 +457,9 @@ export class DeskApp {
     return last?.note === 'host_away' && v.waiting ? 'failed' : undefined;
   }
 
+  /** santa-public v2: the box's made-with strip, else the plain footer. */
   private madeWith(): HTMLElement {
-    return h('footer', { class: 'madewith' }, 'made with ', h('a', { href: 'https://kwant.si', rel: 'noopener noreferrer', target: '_blank' }, 'kwant'));
+    return madeStrip(this.api.madeWith);
   }
 
   private message(art: HTMLElement, title: string, lead: string, ...more: Kid[]): HTMLElement {
@@ -831,7 +834,11 @@ export class DeskApp {
       const tile = h('span', { class: 'hostav', 'aria-hidden': 'true' }, n.anon ? dIcon('bell') : [...n.host][0].toUpperCase());
       return this.bubble('host', m.id, tile, [h('b', null, n.Host), h('span', { class: 'hosttag' }, 'host'), ` · ${clock(m.at)}`], m.text);
     }
-    return this.botBubble(m.offers ? [m.text, this.offers(m)] : m.text, m.id, m.at);
+    const bot = this.botBubble(m.offers ? [m.text, this.offers(m)] : m.text, m.id, m.at);
+    // santa-public v2: Santa's "ready" card sits under its message, the width of the thread.
+    if (!m.card) return bot;
+    const nav = typeof navigator === 'undefined' ? undefined : (navigator as never);
+    return h('div', { class: 'gmc' }, bot, santaCard(m.card, { nav }));
   }
 
   /** A booking note's time: its own start, else its slot's. Without either the note says it without a time. */

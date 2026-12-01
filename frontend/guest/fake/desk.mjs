@@ -60,7 +60,40 @@ const seat = (view = {}) => ({
   view: { ...face, me: { id: me0.id, name: me0.name, creature: me0.avatar, delete_on: view.messages?.length ? day(7) : null }, starters, messages: [], waiting_for_host: false, bot_typing: false, limits: limits(), ...view },
 });
 
+// santa-public v2: a `make: "santa"` desk on santa.kwant.si. Santa's message carries Lin's ready card; the box has
+// made_with on. Sample group and links (server-impl.md shapes); the key in organizer_url is a fake.
+const MADE_WITH = { text: 'Made with kwant. Make your own Secret Santa in a chat.', url: 'https://kwant.si/santa' };
+const sface = { kit: 'desk', title: 'Secret Santa', place: 'santa.kwant.si', host_name: 'kwant', bot: { name: 'Santa', sprite: 'desk' }, keep_days: 7 };
+const card = (organizer = true) => ({
+  kind: 'santa_ready',
+  code: 'santahost-office',
+  title: 'Office Secret Santa',
+  join_url: 'https://santa.kwant.si/p/santahost-office',
+  ...(organizer ? { organizer_url: 'https://santa.kwant.si/p/santahost-office#host=fake-host-key-0123456789abcdef' } : {}),
+  gift_on: '2026-12-18',
+  budget: '€25',
+  reveal: true,
+});
+const santaChat = (organizer = true) => [
+  G('s1', 'Make a Secret Santa for my office, 8 people, €25, gifts on Dec 18.', 3),
+  B('s2', "Here's what I have: Office Secret Santa, gifts on Dec 18, budget €25, and who gave to whom shows on the day.", 3),
+  G('s3', 'Yes, make it.', 2),
+  { ...B('s4', 'Done. Your Secret Santa is ready. Send your friends the invite, and keep the organizer link for yourself.', 1), card: card(organizer) },
+];
+const sseat = (view = {}) => ({
+  me: me0,
+  view: { ...sface, me: { id: me0.id, name: me0.name, creature: me0.avatar, delete_on: day(7) }, starters: [], messages: [], waiting_for_host: false, bot_typing: false, limits: limits(), ...view },
+});
+
 export const deskScenarios = {
+  // ---- santa-public v2 (Ada's plan, items 1 and 2) ----
+  // The ready card for the guest who made it: QR, share, copy, organizer link. made_with on.
+  'desk-santa': { state: sseat({ messages: santaChat(true) }), face: sface, madeWith: MADE_WITH },
+  // The same card as anyone else would see it (no organizer_url); made_with off, so the plain footer.
+  'desk-santa-noorg': { state: sseat({ messages: santaChat(false) }), face: sface },
+  // The desk's first screen with made_with on (the strip under the join form).
+  'desk-santa-join': { state: 401, join: sseat(), face: sface, madeWith: MADE_WITH },
+
   // G1 join (and G11 from "I've joined before"); join gives G2, rejoin gives G5.
   'desk-join': { state: 401, join: seat(), rejoin: seat({ messages: [...late, H('m6', 'Hi Ana, 2 pm is fine. Leave the key in the box.', 1)] }) },
   // G1 refused: the desk already has its most guests.
@@ -118,8 +151,9 @@ export const deskScenarios = {
 };
 
 /** pa1's v1 envelope around a desk view. `me` absent: the face only (info, boot). */
-export function deskEnvelope({ code, version, me, view, ended = false }) {
+export function deskEnvelope({ code, version, me, view, ended = false, madeWith }) {
   return {
+    ...(madeWith ? { made_with: madeWith } : {}),
     api: 'pocket/1',
     version,
     viewer: me ? 'guest' : 'anyone',
@@ -144,8 +178,9 @@ export class DeskBox {
     this.n = 100;
   }
   env(seated = true) {
-    if (seated && this.seat) return deskEnvelope({ code: this.code, version: this.version, me: this.seat.me, view: this.seat.view, ended: this.s?.endedSeat });
-    return deskEnvelope({ code: this.code, version: this.version, view: { ...(this.s?.booking ? bface : face) }, ended: this.s?.ended || this.s?.endedSeat });
+    const madeWith = this.s?.madeWith;
+    if (seated && this.seat) return deskEnvelope({ code: this.code, version: this.version, me: this.seat.me, view: this.seat.view, ended: this.s?.endedSeat, madeWith });
+    return deskEnvelope({ code: this.code, version: this.version, view: { ...(this.s?.face ?? (this.s?.booking ? bface : face)) }, ended: this.s?.ended || this.s?.endedSeat, madeWith });
   }
   /** A push from server.mjs: a function edits the seat's view (a reply arrives, typing stops). */
   set(fn) {

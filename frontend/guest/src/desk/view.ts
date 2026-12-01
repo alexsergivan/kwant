@@ -21,6 +21,49 @@ export interface Msg {
   /** pa13b K9: open slot ids Bell offers as chips in its reply (at most 3). */
   offers?: string[];
   client_id?: string;
+  /** santa-public v2: the Secret Santa a `make: "santa"` desk made for this guest (only ever in their own view). */
+  card?: SantaCard;
+}
+
+/**
+ * santa-public v2 (Lin, server-impl.md): `card: {kind: "santa_ready", code, title, join_url, organizer_url, gift_on,
+ * budget?, reveal}` on Santa's message. `organizer_url` carries the host key in its fragment and only the guest who made
+ * the Santa gets it; the box owner's copy has none. Links must be https.
+ */
+export interface SantaCard {
+  kind: 'santa_ready';
+  code: string;
+  title: string;
+  join_url: string;
+  organizer_url?: string;
+  gift_on?: string;
+  budget?: string;
+  reveal: boolean;
+}
+
+const https = (x: unknown): string | undefined => {
+  if (typeof x !== 'string') return undefined;
+  try {
+    const u = new URL(x);
+    return u.protocol === 'https:' && !u.username && !u.password ? u.href : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+export function cardFrom(x: unknown): SantaCard | undefined {
+  const c = obj(x);
+  const code = str(c?.code);
+  const join = https(c?.join_url);
+  if (!c || c.kind !== 'santa_ready' || !code || !join) return undefined;
+  const out: SantaCard = { kind: 'santa_ready', code, title: (str(c.title) ?? '').trim(), join_url: join, reveal: c.reveal !== false };
+  const org = https(c.organizer_url);
+  if (org) out.organizer_url = org;
+  const g = str(c.gift_on);
+  if (g && /^\d{4}-\d{2}-\d{2}$/.test(g)) out.gift_on = g;
+  const b = str(c.budget)?.trim();
+  if (b) out.budget = b;
+  return out;
 }
 
 /** pa13b: one time the box offers. `start` is the box's wall-clock time, "YYYY-MM-DDTHH:MM". */
@@ -155,6 +198,10 @@ function msgFrom(x: unknown): Msg | undefined {
   if (from === 'bot' && Array.isArray(m.offers)) {
     const ids = m.offers.filter((o): o is string => typeof o === 'string' && !!o).slice(0, OFFERS);
     if (ids.length) out.offers = ids;
+  }
+  if (from === 'bot') {
+    const card = cardFrom(m.card);
+    if (card) out.card = card;
   }
   const c = str(m.client_id);
   if (c && from === 'guest') out.client_id = c;

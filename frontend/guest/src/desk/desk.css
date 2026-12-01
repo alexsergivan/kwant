@@ -173,3 +173,29 @@
 @media (prefers-reduced-motion: reduce) {
   .sheet.new, .scrim.new, .gtimes button.on, .bks.new { animation: none; }
 }
+
+/* ===================== santa-public v2: "Your Secret Santa is ready" (desk/santa-card.ts). Tokens only. */
+.gmc { display: flex; flex-direction: column; gap: 8px; }
+.scard { margin-left: 36px; min-width: 0; padding: 16px; border-radius: 18px; background: var(--kw-surface-main); border: 1px solid var(--kw-hairline-strong); display: flex; flex-direction: column; gap: 12px; }
+.scard .sc-k { margin: 0; font-size: 12px; line-height: 16px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--kw-ok); }
+.scard .sc-t { margin: 0; font-size: 20px; line-height: 26px; font-weight: 800; color: var(--zinc-50); overflow-wrap: anywhere; }
+.scard .sc-f { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 6px; }
+.scard .sc-f li { display: inline-flex; align-items: center; min-height: 26px; padding: 0 10px; border-radius: 999px; font-size: 13px; color: var(--zinc-200); border: 1px solid var(--kw-hairline-strong); }
+.scard .sc-join { display: flex; gap: 14px; align-items: center; }
+.scard .sc-qr { flex: 0 0 auto; width: 128px; height: 128px; padding: 0; border-radius: 12px; background: var(--zinc-50); color: var(--kw-surface-rail); display: grid; place-items: center; }
+.scard .sc-qr svg { width: 128px; height: 128px; display: block; }
+.scard .sc-qr path { fill: currentColor; }
+.scard .sc-qrno { font-size: 12px; text-align: center; padding: 8px; }
+.scard .sc-jt { min-width: 0; display: flex; flex-direction: column; gap: 6px; font-size: 14px; line-height: 20px; color: var(--zinc-300); }
+.scard .sc-jt p { margin: 0; }
+.scard .sc-url { display: inline-flex; align-items: center; min-height: 44px; color: var(--sky-300); overflow-wrap: anywhere; text-decoration: underline; text-underline-offset: 2px; }
+.scard .sc-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.scard .sc-row > *, .scard .sc-cb { flex: 1 1 160px; min-width: 0; }
+.scard .sc-row .gbtn, .scard .sc-cb .gbtn { width: 100%; min-height: 48px; font-size: 15px; margin: 0; justify-content: center; text-decoration: none; }
+.scard .sc-org { padding-top: 12px; border-top: 1px solid var(--kw-hairline); display: flex; flex-direction: column; gap: 10px; }
+.scard .sc-oh { margin: 0; font-size: 14px; line-height: 20px; color: var(--zinc-300); }
+.scard .sc-oh b { color: var(--zinc-50); }
+@media (max-width: 420px) {
+  .scard { margin-left: 0; padding: 14px; }
+  .scard .sc-join { flex-direction: column; align-items: flex-start; }
+}
