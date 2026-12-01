@@ -362,7 +362,11 @@ test('settle_changed: not a failure; the list is drawn again from extra.settle a
   await t.click('[data-yes]');
   const band = t.$('[data-band]');
   assert.equal(band.getAttribute('role'), 'status');
-  assert.match(band.textContent, /The payments changed while you were looking\./);
+  // The server's own words (split.rs, copy fix 3), shown as a status line, never as an error (qa.md finding 3).
+  assert.match(band.textContent, /The list just changed: someone changed a cost or marked a payment\. Here it is again\. Nothing was marked paid\./);
+  assert.equal(t.$('[role="alert"]'), null, 'not an error');
+  assert.doesNotMatch(t.text(), /Not marked paid\./);
+  assert.ok(document.activeElement?.hasAttribute('data-band'), 'focus moves to the status line');
   assert.equal(t.$('[role="dialog"]'), null);
   assert.equal(t.root.querySelectorAll('[data-pay]').length, before - 1, 'drawn from extra.settle');
   assert.equal(t.$('[data-pay="m2-m1"]'), null, 'the line someone else marked is gone');
@@ -370,6 +374,19 @@ test('settle_changed: not a failure; the list is drawn again from extra.settle a
   assert.equal(t.app.view.settle.length, before - 1);
   assert.equal(t.acts('mark_paid').length, 1, 'nothing marked again');
   t.app.stop();
+});
+
+test('G11: someone else\'s cost names the host once, like split.rs not_yours', async () => {
+  for (const [id, words] of [
+    ['c1', /Only Kai \(who added it\) or Oleks \(the host\) can change this cost\. Something wrong\? Tell them\./],
+    ['c2', /Only Oleks \(the host\) can change this cost\. Something wrong\? Tell Oleks\./],
+  ]) {
+    const t = await open('split-costs');
+    await t.click(`[data-cost="${id}"]`);
+    assert.match(t.text(), words);
+    assert.doesNotMatch(t.text(), /Oleks \(who added it\)|Oleks or Oleks/);
+    t.app.stop();
+  }
 });
 
 test('G18 locked: no Add, the dock is Settle up, rows open read-only', async () => {

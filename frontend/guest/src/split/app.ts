@@ -16,7 +16,8 @@ import { Cost, currencyWords, Member, money, oneCost, parseAmount, previewShares
 export const POLL_SPLIT_MS = 5_000;
 const INFO_MS = 10_000;
 /** G19: a cost that didn't reach the trip is tried again this often (and at once when the computer is back). */
-const SETTLE_CHANGED = 'The payments changed while you were looking.';
+/** The server's 409 settle_changed words (split.rs, Mira's copy fix 3), used when the reply carries none. */
+const SETTLE_CHANGED = 'The list just changed: someone changed a cost or marked a payment. Here it is again.';
 export const RESEND_S = 20;
 const TOAST_MS = 4000;
 /** G22: the read-only list shows this many costs before "Show all". */
@@ -83,7 +84,7 @@ export class SplitApp {
   /** Where focus goes back to when a sheet or page closes. */
   private back = '';
   /** G20 and settle_changed: a plain status line (role status), until the guest closes it. */
-  band: { lead: string; tail: string } | null = null;
+  band: { lead: string; tail: string; settle?: true } | null = null;
   private toast = '';
   private resendIn = 0;
   private showAll = false;
@@ -187,7 +188,7 @@ export class SplitApp {
     const typing = !!this.form;
     // The settle_changed band already says the list moved, and why it matters to this guest: the paid notice that
     // caused it is counted as seen, not drawn over it.
-    if (this.band?.lead !== SETTLE_CHANGED) this.band = {
+    if (!this.band?.settle) this.band = {
       lead: n.kind === 'cost_deleted' ? `${n.text}${looking ? ' while you were looking.' : '.'}` : `${n.text}.`,
       tail: [n.kind === 'cost_deleted' ? 'Your balance is updated.' : 'The list is updated for everyone.', typing ? 'Nothing you typed was lost.' : ''].filter(Boolean).join(' '),
     };
@@ -313,6 +314,21 @@ export class SplitApp {
 
   private host(): string {
     return hostOf(this.view?.host ?? '');
+  }
+
+  /** The host mid-sentence, named once: "Oleks (the host)", or "the host" with no host seat (split.rs host_ref). */
+  private hostRef(): string {
+    const n = this.view?.host;
+    return n ? `${n} (the host)` : 'the host';
+  }
+
+  private isHostTag(tag: string): boolean {
+    return tag === 'host' || !!this.member(tag)?.host;
+  }
+
+  /** Who may change a cost, naming the host once (split.rs not_yours). */
+  private whoMayChange(addedBy: string): string {
+    return this.isHostTag(addedBy) ? `Only ${this.hostRef()} can change this cost.` : `Only ${this.who(addedBy)} (who added it) or ${this.hostRef()} can change this cost.`;
   }
 
   private lockedWords(v: SplitView): string {
@@ -491,7 +507,7 @@ export class SplitApp {
       return this.paint(true);
     }
     if (r.error === 'locked') return this.fieldErr({ field: 'form', text: this.lockedWords(v) });
-    if (r.error === 'not_yours') return this.fieldErr({ field: 'form', text: r.message ?? `Only who added it or ${this.host()} can change this.` });
+    if (r.error === 'not_yours') return this.fieldErr({ field: 'form', text: r.message ?? this.whoMayChange(v.costs.find((c) => c.id === f.edit)?.added_by ?? 'host') });
     this.fieldErr(costErr(r.error, v.currency, r.message));
   }
 
@@ -585,7 +601,7 @@ export class SplitApp {
     const extra = (r.body?.extra as Record<string, unknown> | undefined) ?? r.body;
     const list = settleFrom(extra?.settle, new Set(v.members.map((m) => m.id)));
     this.view = { ...v, settle: list };
-    this.band = { lead: SETTLE_CHANGED, tail: 'Here is the new list: nothing was marked.' };
+    this.band = { lead: r.message || SETTLE_CHANGED, tail: 'Nothing was marked paid.', settle: true };
     this.live.now();
     this.paint(true);
     this.focus('[data-band]');
@@ -889,7 +905,7 @@ export class SplitApp {
       { class: 'body' },
       this.keep(this.keepLine(v)),
       this.hero(v),
-      h('div', { class: 'notice plain', role: 'alert', 'data-taken': '' }, sIcon('warn'), h('span', null, h('b', null, `${n} has already joined, on another phone.`), ` If that was you, open your page with your PIN. If it wasn't, tell ${host}: ${host} can free the name.`)),
+      h('div', { class: 'notice plain', role: 'alert', 'data-taken': '' }, sIcon('warn'), h('span', null, h('b', null, `${n} has already joined, on another phone.`), ` If that was you, open your page with your PIN. If it wasn't, tell ${host}.`)),
       me,
       other,
     );
@@ -1053,7 +1069,7 @@ export class SplitApp {
       this.paint();
       this.focus('[data-tab].on');
     });
-    return h('div', { class: 'notice plain band', role: 'status', tabindex: -1, 'data-band': '' }, h('span', null, h('b', null, b.lead), b.tail ? ` ${b.tail}` : ''), ok);
+    return h('div', { class: 'notice plain band', role: 'status', tabindex: -1, 'data-band': '', 'data-k': 'band' }, h('span', null, h('b', null, b.lead), b.tail ? ` ${b.tail}` : ''), ok);
   }
 
   /** "You owe" / "You get back" / "You're square", the server's net. */
@@ -1395,9 +1411,11 @@ export class SplitApp {
       const del = h('button', { type: 'button', class: 'mbtn bad', 'data-delete': '' }, 'Delete');
       del.addEventListener('click', () => this.openSheet({ kind: 'delete', id: c.id }, '[data-delete]'));
       actions = h('div', { class: 'acts' }, edit, del);
-      note = c.mine || c.added_by === v.me ? `Only you and ${this.host()} (the host) can change it.` : `You're the host: you can change any cost. ${this.who(c.added_by)} sees that you did.`;
+      note = v.is_host
+        ? `You're the host: you can change any cost.${c.mine || c.added_by === v.me ? '' : ` ${this.who(c.added_by)} sees that you did.`}`
+        : `Only you and ${this.hostRef()} can change it.`;
     } else if (v.locked_at) note = `${cap(this.host())} locked the trip: no changes.`;
-    else note = `Only ${this.who(c.added_by)} (who added it) or ${this.host()} (the host) can change this. Something wrong? Tell them.`;
+    else note = `${this.whoMayChange(c.added_by)} Something wrong? Tell ${this.isHostTag(c.added_by) ? this.host() : 'them'}.`;
     return h(
       'div',
       { class: 'body costpage' },

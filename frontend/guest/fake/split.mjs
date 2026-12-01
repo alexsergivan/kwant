@@ -84,7 +84,7 @@ const copy = (x) => JSON.parse(JSON.stringify(x));
 export const splitScenarios = {
   join: { seated: false, people: PEOPLE.map((p) => (p.id === 'm2' || p.id === 'm5' ? { ...p, avatar: null, joined: false } : p)), joinAs: 'm2' },
   open: { seated: false, open_list: true, people: PEOPLE.slice(0, 3), costs: [], joinAs: 'new' },
-  taken: { seated: false, people: PEOPLE.map((p) => (p.id === 'm5' ? { ...p, avatar: null, joined: false } : p)), joinError: { status: 409, error: 'name_taken', message: 'Someone already joined with that name. If it’s you, open your page again.' } },
+  taken: { seated: false, people: PEOPLE.map((p) => (p.id === 'm5' ? { ...p, avatar: null, joined: false } : p)), joinError: { status: 409, error: 'name_taken', message: 'Ana has already joined, on another phone. If that was you, open your page with your PIN. If it wasn’t, tell Oleks.' } },
   empty: { seated: true, costs: [] },
   costs: { seated: true },
   host: { seated: true, me: 'm1' },
@@ -192,7 +192,7 @@ export class SplitBox {
       const name = String(body.name ?? '').trim();
       if (name === 'Oleks') return err(403, 'host_seat', { message: "That's Oleks's place. Oleks opens it from kwant." });
       let p = this.people.find((x) => x.name.toLowerCase() === name.toLowerCase());
-      if (p?.joined) return err(409, 'name_taken', { message: 'Someone already joined with that name. If it’s you, open your page again.' });
+      if (p?.joined) return err(409, 'name_taken', { message: `${p.name} has already joined, on another phone. If that was you, open your page with your PIN. If it wasn’t, tell Oleks.` });
       if (!p && !this.s.open_list) return err(403, 'not_on_list', { message: "That name isn't on the trip. Ask Oleks to add you." });
       if (!p) {
         p = { id: `m${this.people.length + 1}`, name, avatar: null, joined: false, host: false };
@@ -260,10 +260,11 @@ export class SplitBox {
           this.changedOnce = true;
           const [f, t, x] = lines[0];
           this.payments.push({ id: `p${++this.n}`, from: f, to: t, cents: x, marked_by: f, at: now });
-          this.notices.push({ id: ++this.n, kind: 'paid', text: `${this.people.find((p) => p.id === f).name} marked paid: ${fmt(x)} to ${this.people.find((p) => p.id === t).name}`, at: now });
+          // split.rs words: the payee hears "<who> marked paid: <amount> to you"; nobody else outside the line hears anything.
+          if (t === this.me) this.notices.push({ id: ++this.n, kind: 'paid', text: `${this.people.find((p) => p.id === f).name} marked paid: ${fmt(x)} to you`, at: now });
           this.version++;
           const fresh = settle(ids, balances(ids, this.costs, this.payments)).map(([from, to, cents]) => ({ from, to, cents, can_mark: from === this.me || to === this.me }));
-          return err(409, 'settle_changed', { message: 'The payments changed.', extra: { settle: fresh } });
+          return err(409, 'settle_changed', { message: 'The list just changed: someone changed a cost or marked a payment. Here it is again.', extra: { settle: fresh } });
         }
         if (!lines.some(([f, t, x]) => f === b.from && t === b.to && x === b.cents)) return err(409, 'settle_changed', { extra: { settle: lines.map(([from, to, cents]) => ({ from, to, cents, can_mark: true })) } });
         this.payments.push({ id: `p${++this.n}`, from: b.from, to: b.to, cents: b.cents, marked_by: this.me, at: now });

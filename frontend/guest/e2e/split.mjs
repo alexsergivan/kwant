@@ -288,7 +288,7 @@ const text = (page) => page.evaluate(() => document.body.innerText);
   await page.click('[data-mark="m4-m1"]');
   await page.click('[data-yes]');
   await want(page, '[data-band]', 'settle_changed band');
-  if (!/The payments changed while you were looking/.test(await text(page))) problems.push('settle_changed: no band words');
+  if (!/The list just changed: someone changed a cost or marked a payment/.test(await text(page))) problems.push('settle_changed: no band words');
   await shot(page, log, 'g14-settle-changed');
   await ctx.close();
 }
