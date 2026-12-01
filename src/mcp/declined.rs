@@ -383,6 +383,7 @@ mod tests {
             builtin: builtin.then(|| BuiltinCall { cwd: Some("/work/repo".into()), outside_folder: true }),
             smart: None,
             payment: None,
+            click: None,
         }
     }
 

@@ -535,6 +535,7 @@ fn row_families(row: &Approval) -> Vec<String> {
         builtin,
         smart: None,
         payment: None,
+        click: None,
     };
     declined::families(&req)
 }

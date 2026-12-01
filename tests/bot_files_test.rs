@@ -284,6 +284,7 @@ async fn reads_need_no_card_in_an_always_ask_turn_but_a_customer_turn_still_asks
         builtin: None,
         smart: None,
         payment: None,
+        click: None,
     };
     assert!(approver.approve(req("read_file")).await);
     assert!(approver.approve(req("list_dir")).await);
