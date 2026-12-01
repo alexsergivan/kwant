@@ -1165,7 +1165,9 @@ def header(root, active, home_page=False):
     def nl(href, text, name):
         return f'<a class="nl" href="{href}"{_cur(active == name)}>{text}</a>'
 
-    flat = [(packs, "Packs", "packs", "heart"), (f"{root}docs/quickstart.html", "Docs", "docs", "down")]
+    # Packs stays out of the nav until Iris's /packs pages are built (Ada, Dec 1); menus still link the docs.
+    packs_nav = nav_href(root, NAV_PACKS[0], None)
+    flat = [(packs_nav, "Packs", "packs", "heart"), (f"{root}docs/quickstart.html", "Docs", "docs", "down")]
     if BLOG_LIVE:
         flat.append((f"{root}blog/index.html", "Blog", "blog", "arrow"))
     links = "\n      ".join(nl(h, t, a) for h, t, a, _ in flat if h)
@@ -1210,7 +1212,7 @@ def footer(root, home_page=False):
     crew = "".join(char(r) for r in ("research", "designer", "brand", "tech_lead", "qa"))
     hero_js = f'\n<script src="{root}assets/js/hero.js" defer></script>' if home_page else ""
     # The same pages as the nav: a v2 page once it is built, its stand-in until then (see NAV_PRODUCT, NAV_WHO).
-    packs = nav_href(root, *NAV_PACKS)
+    packs = nav_href(root, NAV_PACKS[0], None)
     foot_packs = f'      <a href="{packs}">Packs</a>\n' if packs else ""
     compare = nav_href(root, *NAV_PRODUCT[3][:2])
     foot_compare = f'      <a href="{compare}">Compare</a>\n' if compare else ""
