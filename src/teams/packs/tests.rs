@@ -705,11 +705,24 @@ fn content_creator_answers_fill_their_lines_and_never_rules_are_everywhere() {
     for w in ["Thanks, Question, Hostile or a complaint, Brand, sponsor, press or legal, or Spam", "Hostile or a complaint: don't draft a reply", "Brand, sponsor, press or legal: don't draft"] {
         assert!(sort.body.contains(w), "{w}: {}", sort.body);
     }
+    // An empty inbox is said out loud, with how to fix it, and pasted comments count too
+    assert!(sort.body.contains("If you find no comment or mention notifications at all, say so once"), "{}", sort.body);
+    assert!(sort.body.contains("or can paste comments here"), "{}", sort.body);
+    assert!(plain.bots[1].persona.contains("If nothing reaches the inbox, say so once"), "{}", plain.bots[1].persona);
+    let email = t.needs.iter().find(|n| n.id == "email").unwrap();
+    assert!(email.why.contains("Turn on email notifications for comments on each platform."), "{}", email.why);
+    assert!(t.readme.contains(&format!("- Connect email: {}{}", email.why[..1].to_lowercase(), &email.why[1..])), "README email line");
     // A reply is drafted only for a plain question or thanks, and only from what the person said
     let reply = t.skills.iter().find(|s| s.name == "Draft a comment reply").unwrap();
     for w in ["Draft only for a plain question or a thank-you", "If you don't know the answer, don't guess", "Never put a number, a price, a date, a result or a promise"] {
         assert!(reply.body.contains(w), "{w}: {}", reply.body);
     }
+    // A mail draft only answers an email a person sent; a platform's notification goes nowhere
+    assert!(reply.body.contains("only if a mail app is connected and the message is an email a person sent directly, not a notification from a platform"), "{}", reply.body);
+    assert!(!reply.body.contains("came by email"), "{}", reply.body);
+    let mail = t.needs.iter().find(|n| n.id == "mail_app").unwrap();
+    assert!(mail.why.contains("emails people send you directly") && mail.why.contains("Comment replies stay in the chat"), "{}", mail.why);
+    assert!(t.readme.contains(&format!("- Connect Gmail or Outlook (optional): {}{}", mail.why[..1].to_lowercase(), &mail.why[1..])), "README mail line");
     // A post plan uses only the person's facts and never copies another creator
     let plan = t.skills.iter().find(|s| s.name == "Draft a week's post plan").unwrap();
     for w in ["Mark any fact you aren't sure of with \"check\"", "Never copy another creator's post, image or words", "nothing is posted or scheduled"] {
@@ -725,6 +738,9 @@ fn content_creator_answers_fill_their_lines_and_never_rules_are_everywhere() {
     for w in ["There is no analytics app", "Don't write a digest without numbers", "Never estimate, round up, fill a gap"] {
         assert!(digest.body.contains(w), "{w}: {}", digest.body);
     }
+    // Posts are ranked only against the same platform and the same kind of number
+    assert!(digest.body.contains("Compare a post only with posts on the same platform and the same kind of number"), "{}", digest.body);
+    assert!(digest.body.contains("never across platforms"), "{}", digest.body);
 }
 
 #[test]

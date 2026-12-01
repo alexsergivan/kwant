@@ -1,6 +1,6 @@
 # Content creator
 
-Keeps your post ideas, sorts comments and turns one piece into drafts for every platform, for your OK.
+Plans your posts, sorts comments and turns one piece into many, for your OK.
 
 A ready-made helper team for a content creator. It keeps a running list of post ideas from your notes, your topics and what did well, and each week drafts a short plan of posts in your voice, with the posts drafted. It sorts the comment and mention notifications and messages that reach your inbox and drafts short replies to plain questions and thanks. It turns one finished piece into drafts for your other platforms, and writes a weekly digest of what did well from the numbers you give it. Hostile comments, complaints, sponsors, brand deals, press and legal messages always come to you. Nothing is posted, published or sent until you have checked it and done it yourself.
 
@@ -21,8 +21,8 @@ You can skip these. The team then asks you once in its chat.
 
 ## Starts with
 
-- Connect email: so Comments can read comment and mention notifications, messages and brand or sponsor mail that reach your inbox. Read-only (IMAP). Done when an IMAP source in Loose ends checks OK.
-- Connect Gmail or Outlook (optional): reply drafts are saved in your mail app, still unsent. Done when a Gmail or Outlook app connection is active.
+- Connect email: so Comments can read the comment and mention notifications, messages and brand or sponsor mail that reach your inbox. Turn on email notifications for comments on each platform. Read-only (IMAP). Done when an IMAP source in Loose ends checks OK.
+- Connect Gmail or Outlook (optional): replies to emails people send you directly are saved as drafts in your mail app, still unsent. Comment replies stay in the chat for you to post. Done when a Gmail or Outlook app connection is active.
 
 ## Routines (off until you turn them on)
 
