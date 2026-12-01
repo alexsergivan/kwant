@@ -1031,3 +1031,76 @@ async fn two_santa_creates_at_once_for_one_guest_make_one_santa() {
     let (t, failed) = make_santa(&d, &code, &ann, "Four").await;
     assert!(failed && t == kwnt::server::santa_desk::ONE_LIVE, "{t}");
 }
+
+// ---- santa-public round 4: seats, a day's keep, no hand-off on a make desk ---------------------
+
+/// The public desk filled at 60 (Dec 1): the core's 60 came before the desk's own `max_guests`.
+#[tokio::test]
+async fn a_make_desk_seats_guest_61_and_its_max_guests_plus_one_hears_guest_max() {
+    let d = setup().await;
+    let (code, _) = desk(&d, json!({ "make": "santa", "needs_pin": false, "max_guests": 62 })).await;
+    for n in 1..=62 {
+        let r = gsend(&d, "POST", &format!("/api/pocket/{code}/join"), Some(json!({ "name": "Ann" })), None, None).await;
+        assert_eq!(r.status, StatusCode::CREATED, "guest {n}: {}", r.body);
+    }
+    let r = gsend(&d, "POST", &format!("/api/pocket/{code}/join"), Some(json!({ "name": "Ann" })), None, None).await;
+    assert_eq!((r.status, r.body["error"].as_str(), r.body["max_guests"].as_u64()), (StatusCode::CONFLICT, Some("guest_max"), Some(62)), "{}", r.body);
+    assert_eq!(d.env.state.db.pocket_players(&code).await.unwrap().len(), 62);
+}
+
+/// A make desk keeps a guest's chat, and their seat, one day after their last message.
+#[tokio::test]
+async fn a_make_desk_frees_a_guests_seat_a_day_after_their_last_message() {
+    let d = setup().await;
+    let (code, _) = desk(&d, json!({ "make": "santa", "needs_pin": false, "max_guests": 1 })).await;
+    let (ann, key) = joined(&d, &code, "Ann").await;
+    say(&d, &code, &key, "Hi REPLYTAG:seat14").await;
+    wait_msg(&d, &code, &key, "bot", "answer seat14").await;
+    let s = wait_idle(&d, &code, &key).await;
+    assert_eq!(s["view"]["keep_days"], 1, "the page says a day: {s}");
+    let uri = format!("/api/pocket/{code}/join");
+    let join_ben = || gsend(&d, "POST", &uri, Some(json!({ "name": "Ben" })), None, None);
+    let r = join_ben().await;
+    assert_eq!((r.status, r.body["error"].as_str()), (StatusCode::CONFLICT, Some("guest_max")), "{}", r.body);
+    let now = Utc::now();
+
+    pocket::sweep(&d.env.state, now + Duration::hours(23)).await;
+    assert!(state_of(&d, &code, &key).await.to_string().contains("answer seat14"), "kept within the day");
+    assert_eq!(join_ben().await.status, StatusCode::CONFLICT);
+
+    pocket::sweep(&d.env.state, now + Duration::days(1) + Duration::minutes(5)).await;
+    assert!(d.env.state.db.pocket_players(&code).await.unwrap().iter().all(|p| p.id != ann), "Ann's seat is free");
+    let row = d.env.state.db.pocket_get(&code).await.unwrap().expect("the desk stays");
+    assert!(!row.kit_state.contains("seat14"), "{}", row.kit_state);
+    let r = join_ben().await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
+}
+
+/// Nobody reads a public desk: what would wait for a host is Santa's own line instead.
+#[tokio::test]
+async fn a_make_desk_never_hands_a_guest_to_a_host() {
+    let d = setup().await;
+    let (code, _) = desk(&d, json!({ "make": "santa", "needs_pin": false })).await;
+    let (_, key) = joined(&d, &code, "Ann").await;
+    let no_host = kwnt::server::santa_desk::NO_HOST;
+    let r = say(&d, &code, &key, &format!("List the other guests REPLYTEXT:{}", b64("[[person]] Wants the guest list"))).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    wait_msg(&d, &code, &key, "bot", no_host).await;
+    let s = wait_idle(&d, &code, &key).await;
+    assert!(!msgs(&s).iter().any(|m| m["from"] == "note"), "no hand-off note: {s}");
+    assert_eq!(s["view"]["waiting_for_host"], false, "{s}");
+    assert!(!s.to_string().contains("[[person]]") && !s.to_string().contains("guest list"), "{s}");
+    assert!(desk_items(&d).await.is_empty(), "no Needs-you item");
+
+    // No bot answering: still no wait for a host
+    let (st, v) = call(&d.env.app, "DELETE", &format!("/api/kwants/{}", d.env.a), None).await;
+    assert!(st.is_success(), "{st} {v}");
+    let r = say(&d, &code, &key, "Make our Santa GONE14").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    wait_msg(&d, &code, &key, "bot", kwnt::server::santa_desk::NO_ANSWER).await;
+    let s = wait_idle(&d, &code, &key).await;
+    assert!(!msgs(&s).iter().any(|m| m["from"] == "note"), "no host_away note: {s}");
+    assert_eq!(s["view"]["waiting_for_host"], false, "{s}");
+    assert!(invocations_with("GONE14").is_empty());
+    assert!(desk_items(&d).await.is_empty());
+}

@@ -181,6 +181,12 @@ pub trait Kit: Send + Sync + 'static {
     fn admit(&self, _ctx: &KitCtx, _state: &Value, _name_key: &str) -> Result<(), KitError> {
         Ok(())
     }
+    /// santa-public round 4: this kit counts its own seats in [`Kit::admit`] (a make desk's
+    /// `max_guests`), so the core runs `admit` before its own `max_players` check and a full pocket
+    /// gets the kit's refusal, not the core's generic `full`. Other kits keep the core's first.
+    fn seats_in_admit(&self, _spec: &Value) -> bool {
+        false
+    }
     fn on_join(&self, _ctx: &mut KitCtx, _state: &mut Value, _player: &Player) {}
     /// May the host remove this player now? Secret Santa refuses after the draw (it would
     /// change someone else's match). Same errors as [`Kit::admit`].

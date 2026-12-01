@@ -1139,10 +1139,18 @@ pub async fn join(state: &AppState, code: &str, req: JoinRequest) -> PResult<(Pl
             }
         }
     }
+    // santa-public round 4: a kit that counts its own seats (a make desk's `max_guests`) refuses
+    // first, so its guests hear its own "full" (`guest_max`)
+    let own_seats = kit.seats_in_admit(&s.spec);
+    if own_seats {
+        kit.admit(&KitCtx::new(&s.spec, &s.players, now), &s.kit_state, &name_key).map_err(kit_refusal)?;
+    }
     if s.players.len() >= rules.max_players {
         return Err(PocketError::new(StatusCode::CONFLICT, "full", "It's full.").with(json!({ "max_players": rules.max_players })));
     }
-    kit.admit(&KitCtx::new(&s.spec, &s.players, now), &s.kit_state, &name_key).map_err(kit_refusal)?;
+    if !own_seats {
+        kit.admit(&KitCtx::new(&s.spec, &s.players, now), &s.kit_state, &name_key).map_err(kit_refusal)?;
+    }
     let salt = keys::new_salt();
     let pin_hash = pin.map(|p| keys::hash_secret(p, &salt));
     state

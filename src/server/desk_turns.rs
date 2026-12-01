@@ -163,8 +163,10 @@ async fn run_one(state: &AppState, code: &str, guest: &str, texts: Vec<String>, 
     let Some(player) = s.players.iter().find(|p| p.id == guest).cloned() else { return false };
     let bot = s.spec["answer_bot"].as_str().unwrap_or("");
     let label = desk::bot_label(&s.spec);
+    // santa-public: on a make desk the turn makes this guest's Secret Santa and nothing else
+    let maker = desk::makes_santa(&s.spec);
     let Ok(Some(kwant)) = state.db.get_kwant(bot).await else {
-        let _ = hand_off(state, code, guest, &no_reply_why(&label, NoReply::BotGone), desk::HOST_AWAY, None).await;
+        let _ = no_reply(state, code, guest, maker, &label, NoReply::BotGone, None).await;
         let _ = pocket::server_event(state, code, "idle", &json!({ "guest": guest })).await;
         return false;
     };
@@ -179,8 +181,6 @@ async fn run_one(state: &AppState, code: &str, guest: &str, texts: Vec<String>, 
         },
     };
     let never = outsider::never_rules(state, &kwant.space_id, &kwant.id).await;
-    // santa-public: on a make desk the turn makes this guest's Secret Santa and nothing else
-    let maker = desk::makes_santa(&s.spec);
     let _registered = maker.then(|| santa_desk::register(&thread_id, code, guest));
     let turn = outsider::OutsiderTurn {
         kwant: &kwant,
@@ -212,16 +212,19 @@ async fn run_one(state: &AppState, code: &str, guest: &str, texts: Vec<String>, 
     };
     let step = match result {
         Ok(reply) => match outsider::handoff_reason(&reply, desk::REASON_MAX) {
+            // santa-public round 4: nobody reads a make desk, so its bot's `[[person]]` is Santa's
+            // own line, never a wait for a host
+            Some(_) if maker => say_instead(state, code, guest, santa_desk::NO_HOST, cost).await,
             Some(why) => hand_off(state, code, guest, &asked_why(&label, why), desk::HANDOFF, cost).await,
             None => {
                 let app_url = outsider::app_url(state, &kwant.space_id).await;
                 match outsider::plain_reply(&reply, app_url.as_deref()) {
                     Some(out) => pocket::server_event(state, code, "answer", &json!({ "guest": guest, "text": out, "cost_usd": cost })).await.map(|_| ()),
-                    None => hand_off(state, code, guest, &no_reply_why(&label, NoReply::Empty), desk::HOST_AWAY, cost).await,
+                    None => no_reply(state, code, guest, maker, &label, NoReply::Empty, cost).await,
                 }
             }
         },
-        Err(_) => hand_off(state, code, guest, &no_reply_why(&label, NoReply::Failed), desk::HOST_AWAY, None).await,
+        Err(_) => no_reply(state, code, guest, maker, &label, NoReply::Failed, None).await,
     };
     match step {
         Ok(()) => true,
@@ -262,6 +265,22 @@ fn no_reply_why(bot: &str, why: NoReply) -> String {
         NoReply::Empty => format!("{bot} had no reply it could send"),
         NoReply::Failed => format!("{bot} couldn't answer this message"),
     }
+}
+
+/// No reply reached the guest: the host has it ([`desk::HOST_AWAY`]); on a make desk, where no
+/// host reads, Santa says so itself (santa-public round 4).
+async fn no_reply(state: &AppState, code: &str, guest: &str, maker: bool, label: &str, why: NoReply, cost_usd: Option<f64>) -> pocket::PResult<()> {
+    match why {
+        NoReply::Empty if maker => say_instead(state, code, guest, santa_desk::NO_HOST, cost_usd).await,
+        _ if maker => say_instead(state, code, guest, santa_desk::NO_ANSWER, cost_usd).await,
+        _ => hand_off(state, code, guest, &no_reply_why(label, why), desk::HOST_AWAY, cost_usd).await,
+    }
+}
+
+/// santa-public round 4: a make desk's fixed line in the bot's place (no Needs-you item, no
+/// notification: nobody is behind a public desk).
+async fn say_instead(state: &AppState, code: &str, guest: &str, text: &str, cost_usd: Option<f64>) -> pocket::PResult<()> {
+    pocket::server_event(state, code, "answer", &json!({ "guest": guest, "text": text, "cost_usd": cost_usd })).await.map(|_| ())
 }
 
 /// The bot's own `[[person]]` reason; the desk's label when it gave none (Telegram keeps

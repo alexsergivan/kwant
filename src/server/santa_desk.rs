@@ -267,6 +267,12 @@ pub const TOO_MANY_PEOPLE: &str = "A Secret Santa here is for 3 to 30 people.";
 pub const GIFT_TOO_FAR: &str = "The gift day has to be within the next 60 days.";
 pub const REVEAL_ON_GIFT_DAY: &str = "The reveal has to be on the gift day.";
 pub const SWITCHED_OFF: &str = "Making a Secret Santa isn't available here right now. Please try again later.";
+/// santa-public round 4: what a make desk's guest reads when its bot asked for a person or had no
+/// reply it could send. Nobody reads a public desk, so it never waits for a host.
+pub const NO_HOST: &str = "I can only set up Secret Santas here, and nobody else reads this chat. \
+     Tell me about your group (how many people, the budget and the gift day) and I'll make yours.";
+/// … and when its turn failed or no bot is answering.
+pub const NO_ANSWER: &str = "Sorry, I couldn't answer that just now. Please send it again in a minute.";
 pub const NOT_MADE: &str = "Something went wrong and nothing was made. Please try again in a minute.";
 
 /// The guest's spec, made to fit this desk: 3 to 30 people, the gift day within 60 days, Santa

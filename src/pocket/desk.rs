@@ -37,6 +37,11 @@ pub const PER_HOUR: usize = 20;
 pub const MAX_CHARS: usize = 1000;
 /// Days a guest's data stays after their last message; also days after the end for the pocket.
 pub const KEEP_DAYS: i64 = 7;
+/// santa-public round 4: [`KEEP_DAYS`] on a make desk. A guest holds a seat only while their chat
+/// is kept, so a public desk's seats serve its `max_guests` new guests a day (one network: 3 an
+/// hour, at most 72 a day), and a desk that makes `make_daily` Santas a day never runs out of
+/// seats first. The organizer's card (with their organizer link) goes with the chat.
+pub const MAKE_KEEP_DAYS: i64 = 1;
 /// Characters of the house guide.
 pub const GUIDE_MAX: usize = 12_000;
 /// Bot replies a day for the whole pocket: the default and the bounds.
@@ -551,6 +556,12 @@ fn cap_now(spec: &Value, s: &St) -> u64 {
 /// A cost a turn reported, as `cost_usd` on `answer`/`handoff`; nonsense is ignored.
 pub const COST_MAX_USD: f64 = 100.0;
 
+/// Days a guest's chat (and seat) stays after their last message: [`MAKE_KEEP_DAYS`] on a make
+/// desk, else [`KEEP_DAYS`].
+pub fn keep_days(spec: &Value) -> i64 {
+    if makes_santa(spec) { MAKE_KEEP_DAYS } else { KEEP_DAYS }
+}
+
 pub fn max_guests(spec: &Value) -> usize {
     let (default, most) = if makes_santa(spec) { (MAX_CEILING as u64, MAX_CEILING as u64) } else { (MAX_GUESTS, DEFAULT_MAX_PLAYERS as u64) };
     spec.get("max_guests").and_then(Value::as_u64).unwrap_or(default).clamp(1, most) as usize
@@ -734,9 +745,10 @@ impl G {
         slots.iter().find(|x| x.id == b.slot)?.local().map(|t| t.date() + Duration::days(1))
     }
 
-    /// 7 days after the guest's last message, or the day after their booking if that's later.
-    fn delete_on(&self, slots: &[Slot]) -> Option<String> {
-        let last = self.last_at.map(|t| local_day(t) + Duration::days(KEEP_DAYS));
+    /// `keep` days ([`keep_days`]) after the guest's last message, or the day after their booking
+    /// if that's later.
+    fn delete_on(&self, slots: &[Slot], keep: i64) -> Option<String> {
+        let last = self.last_at.map(|t| local_day(t) + Duration::days(keep));
         last.max(self.booked_until(slots)).map(|d| d.to_string())
     }
 
@@ -839,7 +851,7 @@ fn host_text(body: &Value) -> Result<String, KitError> {
 pub struct Desk;
 
 impl Desk {
-    fn guest_row(s: &St, slots: &[Slot], p: &Player) -> Value {
+    fn guest_row(s: &St, slots: &[Slot], keep: i64, p: &Player) -> Value {
         let g = s.guests.get(&p.id);
         let last = g.and_then(|g| g.msgs.iter().rev().find(|m| m.from != NOTE)).map(|m| json!({ "from": m.from, "text": cut(&m.text, LAST_MAX), "at": m.at }));
         json!({
@@ -851,7 +863,7 @@ impl Desk {
             "last": last,
             "unread": g.map_or(0, G::unread),
             "msgs": g.map_or(0, |g| g.msgs.iter().filter(|m| m.from != NOTE).count()),
-            "delete_on": g.and_then(|g| g.delete_on(slots)),
+            "delete_on": g.and_then(|g| g.delete_on(slots, keep)),
             "booking": g.and_then(|g| g.booking.as_ref()).map(|b| json!({ "slot": b.slot, "state": b.state })),
         })
     }
@@ -859,12 +871,13 @@ impl Desk {
     /// The host's guest list, newest activity first.
     fn guest_list(ctx: &KitCtx, s: &St) -> Vec<Value> {
         let slots = s.slots(ctx.spec);
+        let keep = keep_days(ctx.spec);
         let mut rows: Vec<(DateTime<Utc>, Value)> = ctx
             .players
             .iter()
             .map(|p| {
                 let at = s.guests.get(&p.id).and_then(|g| g.msgs.last().map(|m| m.at)).unwrap_or(p.joined_at);
-                (at, Self::guest_row(s, &slots, p))
+                (at, Self::guest_row(s, &slots, keep, p))
             })
             .collect();
         rows.sort_by_key(|a| std::cmp::Reverse(a.0));
@@ -878,7 +891,7 @@ impl Desk {
             "place": spec_str(spec, "place"),
             "host_name": spec_str(spec, "host_name"),
             "bot": bot_face(spec),
-            "keep_days": KEEP_DAYS,
+            "keep_days": keep_days(spec),
             "mode": if is_booking(spec) { MODE_BOOKING } else { MODE_GUIDE },
             "what": Some(spec_str(spec, "what")).filter(|w| !w.is_empty()),
             "make": makes_santa(spec).then_some(MAKE_SANTA),
@@ -952,7 +965,7 @@ impl Desk {
             "id": me,
             "name": player.map(|p| p.name.as_str()),
             "creature": player.map(|p| p.avatar.as_str()),
-            "delete_on": g.and_then(|g| g.delete_on(&s.slots(ctx.spec))),
+            "delete_on": g.and_then(|g| g.delete_on(&s.slots(ctx.spec), keep_days(ctx.spec))),
         });
         v["starters"] = json!(starters(ctx.spec));
         v["messages"] = json!(messages(g, true));
@@ -1210,10 +1223,12 @@ impl Kit for Desk {
 
     fn rules(&self, spec: &Value) -> KitRules {
         KitRules {
-            retention: Retention::AfterLastMessage { days: KEEP_DAYS },
+            retention: Retention::AfterLastMessage { days: keep_days(spec) },
             needs_pin: spec.get("needs_pin").and_then(Value::as_bool).unwrap_or(true),
-            // The kit's own `max_guests` is checked in `admit`, so a full desk says `guest_max`
-            max_players: DEFAULT_MAX_PLAYERS,
+            // santa-public round 4: a make desk's seats are its `max_guests` (up to
+            // [`MAX_CEILING`]), counted in `admit`, which the core runs first
+            // ([`Kit::seats_in_admit`]), so a full make desk says `guest_max`. Other desks keep 60.
+            max_players: self.player_ceiling(spec),
             guest_actions: if is_booking(spec) { &["say", "request", "cancel"] } else { &["say"] },
             host_actions: if is_booking(spec) { &["reply", "resolve", "set_cap", "confirm", "decline", "set_slots"] } else { &["reply", "resolve", "set_cap"] },
         }
@@ -1306,6 +1321,10 @@ impl Kit for Desk {
     }
 
     fn strangers(&self, spec: &Value) -> bool {
+        makes_santa(spec)
+    }
+
+    fn seats_in_admit(&self, spec: &Value) -> bool {
         makes_santa(spec)
     }
 
@@ -1603,7 +1622,7 @@ impl Kit for Desk {
                 let last = g.and_then(|g| g.last_at).unwrap_or(p.joined_at);
                 // pa13b: a booked guest's chat stays until the day after their slot
                 let booked = g.and_then(|g| g.booked_until(&slots)).is_some_and(|d| local_day(ctx.now) < d);
-                last + Duration::days(KEEP_DAYS) <= ctx.now && !booked
+                last + Duration::days(keep_days(ctx.spec)) <= ctx.now && !booked
             })
             .map(|p| p.id.clone())
             .collect()
@@ -1619,7 +1638,7 @@ impl Kit for Desk {
                 "id": p.id,
                 "name": p.name,
                 "creature": p.avatar,
-                "delete_on": g.and_then(|g| g.delete_on(&s.slots(ctx.spec))),
+                "delete_on": g.and_then(|g| g.delete_on(&s.slots(ctx.spec), keep_days(ctx.spec))),
                 "waiting": g.is_some_and(G::waits),
                 "handoff_reason": g.and_then(|g| g.handoff_reason(&p.name)),
                 "booking": g.and_then(|g| g.booking.as_ref()).map(|b| json!({ "slot": b.slot, "state": b.state, "note": b.note, "text": b.text, "at": b.at, "by": b.by() })),
@@ -2393,5 +2412,33 @@ mod tests {
         let spec = spec();
         let ctx = KitCtx::new(&spec, &ps, now);
         assert!(matches!(Desk.admit(&ctx, &Desk.init(&spec), "cy"), Err(KitError::Coded { code: "guest_max", .. })));
+    }
+
+    /// santa-public round 4: a make desk seats its own `max_guests` (past the core's 60) and a
+    /// guest holds a seat, and their chat, one day after their last message; other desks are as
+    /// they were.
+    #[test]
+    fn a_make_desk_seats_its_own_guests_and_holds_a_seat_one_day() {
+        let now = Utc::now();
+        let ps = players(now);
+        let mut make = spec();
+        make["make"] = json!(MAKE_SANTA);
+        make.as_object_mut().unwrap().remove("max_guests");
+        assert!(Desk.seats_in_admit(&make) && !Desk.seats_in_admit(&spec()));
+        assert_eq!(Desk.rules(&make).max_players, MAX_CEILING);
+        assert_eq!((max_guests(&make), Desk.rules(&spec()).max_players), (MAX_CEILING, DEFAULT_MAX_PLAYERS));
+        assert_eq!(Desk.rules(&make).retention, Retention::AfterLastMessage { days: 1 });
+        assert_eq!(Desk.rules(&spec()).retention, Retention::AfterLastMessage { days: KEEP_DAYS });
+        assert_eq!((Desk::face(&make)["keep_days"].clone(), Desk::face(&spec())["keep_days"].clone()), (json!(1), json!(7)));
+
+        let mut st = Desk.init(&make);
+        say(&mut st, &mut KitCtx::new(&make, &ps, now), "pl_ann", "hi").unwrap();
+        say(&mut st, &mut KitCtx::new(&make, &ps, now + Duration::hours(20)), "pl_ben", "hi").unwrap();
+        let ctx = KitCtx::new(&make, &ps, now + Duration::hours(23));
+        assert!(Desk.idle_players(&ctx, &st).is_empty(), "both wrote in the last day");
+        let ctx = KitCtx::new(&make, &ps, now + Duration::days(1) + Duration::minutes(1));
+        assert_eq!(Desk.idle_players(&ctx, &st), vec!["pl_ann".to_string()], "Ann's seat is free a day after her last message");
+        let ann = Desk.view(&ctx, &st, &Viewer::Guest("pl_ann".into()));
+        assert_eq!(ann["me"]["delete_on"], json!((local_day(now) + Duration::days(1)).to_string()), "{ann}");
     }
 }
