@@ -467,7 +467,7 @@ const SplitJoinBox: React.FC<{ block: PocketBlock; join: SantaInfo['join'] }> = 
     setMode(next);
     radios.current[modes.indexOf(next)]?.focus();
   };
-  const how = 'Splitter';
+  const how = 'me'; // the card speaks as the bot ("I only do the maths"); no persona name
   const chat = 'the group chat';
   return (
     <div className="flex flex-col gap-4 rounded-2xl border border-sky-800/70 bg-surface-rail/40 p-3.5 sm:flex-row" data-join="full" data-join-mode={anywhere ? 'anywhere' : join?.wifi_url ? 'wifi' : 'none'}>
@@ -977,7 +977,8 @@ const SplitRows: React.FC<{ s: SplitInfo; dates: SplitDates }> = ({ s, dates }) 
   const sum = s.summary;
   const phase = splitPhase(s);
   const joined = s.members.filter((m) => m.joined || m.host);
-  const stack = s.members.filter((m) => m.joined && !m.host && m.avatar && m.avatar !== 'brand');
+  // Everyone who joined, host seat included, so the faces match the joined count.
+  const stack = s.members.filter((m) => m.joined && (m.host || (m.avatar && m.avatar !== 'brand')));
   if (phase === 'settled' || phase === 'open_end') {
     const ended = dayText(dates.ended_at);
     const all = sum.payments + sum.to_settle;
@@ -1033,7 +1034,7 @@ const SplitRows: React.FC<{ s: SplitInfo; dates: SplitDates }> = ({ s, dates }) 
   return (
     <ul className="flex flex-col gap-2.5" data-rows>
       <Row icon={<Users size={15} aria-hidden="true" />} aside={stack.length > 0 ? <CreatureStack ms={stack} /> : undefined}>
-        {num(sum.joined)} of {num(sum.people)} joined
+        <strong className="font-semibold text-zinc-100">{num(sum.joined)} of {num(sum.people)}</strong> joined
         {joined.length < s.members.length ? ` · ${s.members.map((m) => m.name).join(', ')}` : ''}
       </Row>
       {phase === 'made' ? (
@@ -1042,11 +1043,14 @@ const SplitRows: React.FC<{ s: SplitInfo; dates: SplitDates }> = ({ s, dates }) 
         <>
           <Row icon={<Receipt size={15} aria-hidden="true" />}>
             <span className="tabular-nums">
-              {plural(sum.costs, 'cost')} · {money(sum.total_cents, s.currency)} in all{last ? ` · ${last}` : ''}
+              <strong className="font-semibold text-zinc-100">
+                {plural(sum.costs, 'cost')} · {money(sum.total_cents, s.currency)}
+              </strong>{' '}
+              in all{last ? ` · ${last}` : ''}
             </span>
           </Row>
           <Row icon={<Scale size={15} aria-hidden="true" />}>
-            {sum.to_settle === 0 ? 'Everyone is square right now.' : `To settle up now: ${plural(sum.to_settle, 'payment')}.`}{' '}
+            {sum.to_settle === 0 ? 'Everyone is square right now.' : <>To settle up now: <strong className="font-semibold text-zinc-100">{plural(sum.to_settle, 'payment')}</strong>.</>}{' '}
             {sum.to_settle === 0 ? null : <MyNet s={s} />}
           </Row>
         </>

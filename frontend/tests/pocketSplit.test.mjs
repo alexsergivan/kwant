@@ -230,6 +230,7 @@ test('C2 Trip on: counts, the last cost, my balance in ok, a compact join and Op
   assert.match(t, /5 of 5 joined/);
   assert.doesNotMatch(t, /joined · Oleks/, 'everyone joined: no name list');
   assert.ok(v.host.querySelector('[data-stack]'), 'the creature stack');
+  assert.equal(v.host.querySelector('[data-stack]').children.length, 5, 'one face per joined person, host seat included');
   assert.match(t, /8 costs · €1,039\.43 in all · last: Train to Sintra, added by Zoe, Sun 8:40 PM/);
   assert.match(t, /To settle up now: 4 payments\. You get back €407\.95/);
   assert.ok(v.host.querySelector('[data-my-net="back"] .text-ok'), 'gets back uses the ok token');
