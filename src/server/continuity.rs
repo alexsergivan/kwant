@@ -176,6 +176,8 @@ pub async fn prompt_block_memories(
             - `page_source` reads a public page's HTML source: the <head> (title, meta description, canonical, robots, \
             hreflang, Open Graph), headings, image alt text, links and structured data, none of which WebFetch or the browser \
             shows. It never needs the user's approval.\n\
+            - For any \"how do I…\", \"can kwant…\" or \"what's new\" question about kwant itself, ask `kwant_help` first and answer only \
+            from what it returns, with its path and link; when it finds nothing, say its `say` line instead of guessing.\n\
             - When a tool fails in a way the next bot would hit too, or you find the trick that makes it work, or you needed \
             a tool you don't have, `note_tool` writes it down once (kind broke, tip or missing). Notes are hints for other bots, \
             checked by the person; never note secrets, and don't note one-off typos.\n\
@@ -495,6 +497,7 @@ pub(crate) const READ_ONLY_SELF_TOOLS: &[&str] = &[
     // Paid only through the space's own OpenAI key, capped per video and per day
     super::watch_video::TOOL,
     super::space_docs::TOOL,
+    super::kwant_help::TOOL,
     super::bot_files::READ_FILE,
     super::bot_files::LIST_DIR,
     "mcp_search",
@@ -772,6 +775,8 @@ fn tool_list(scope: &SelfScope, board: bool, notes: bool) -> Value {
         list.extend(super::smart_results::present_result_tools());
         list.extend(super::mcp_suggest::tools());
         list.extend(super::page_source::tools());
+        // kwant-help (kg2): every bot can ask the built-in kwant manual
+        list.push(super::kwant_help::tool());
         if scope.offers_folder_tools() {
             list.extend(super::bot_files::tools());
         }
@@ -1650,6 +1655,7 @@ async fn call_tool(
         "mcp_search" => super::mcp_suggest::tool_search(state, scope, args).await,
         "mcp_suggest" => super::mcp_suggest::tool_suggest(state, scope, args).await,
         super::page_source::TOOL => super::page_source::tool_call(state, scope, args).await,
+        super::kwant_help::TOOL => super::kwant_help::tool_call(state, scope, args).await,
         super::idea_drop::TOOL => super::idea_drop::call(state, scope, args).await,
         super::tool_notes::TOOL => super::tool_notes::call(state, scope, args).await,
         n if super::missions::truth_ledger::handles(n) => super::missions::truth_ledger::call(state, scope, n, args).await,
