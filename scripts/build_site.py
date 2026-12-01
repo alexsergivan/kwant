@@ -237,6 +237,7 @@ IC = {
     "server": ["#########", "#.......#", "#.##..#.#", "#########", "#.......#", "#.##..#.#", "#########", "....#....", "..#####.."],
     "phone": [".#####.", "#.....#", "#.....#", "#.....#", "#.....#", "#.....#", "#.....#", "#..#..#", ".#####."],
     "chev": ["#.....#", "##...##", ".##.##.", "..###..", "...#..."],
+    "close": ["#.....#", ".#...#.", "..#.#..", "...#...", "..#.#..", ".#...#.", "#.....#"],
     "menu": ["#########", ".........", ".........", "#########", ".........", ".........", "#########"],
     "cloud": [
         "......####......", "....########....", "...##########...", ".#############..", "#######..#######",
@@ -254,7 +255,7 @@ RAILWAY_LAYA = "https://railway.com/deploy/kwant-laya?referralCode=1WRbgr&utm_me
 # The Railway wording, said once (site-v2 plan §2, Oleks Dec 1: "referral deployments to railway should be structured
 # better and more visible"). railway() and railway_card() both read these, so every page says exactly the same thing.
 # No prices: Railway bills by use and sets its own prices, so the copy links to its pricing page instead.
-RAILWAY_PRICING = "https://railway.com/pricing"
+RAILWAY_PRICING = "https://railway.com/pricing?referralCode=1WRbgr"  # every Railway link carries the referral code
 RW_KICKER = "No server needed"
 RW_TITLE = "Run kwant on Railway in one click"
 RW_SAY = ("Railway sets up kwant, the bots' private browser and a disk for your data, so routines keep going while your "
@@ -574,6 +575,8 @@ def expand(body, root):
     body = re.sub(r"\{\{install:([a-z0-9-]+)\}\}", lambda m: install(m[1]), body)
     body = re.sub(r"\{\{railway:([a-z0-9-]+)(?::(h[23]))?\}\}", lambda m: railway(m[1], root, m[2] or "h3"), body)
     body = body.replace("{{run-your-way}}", run_your_way(root))
+    if "{{demo-button}}" in body:
+        body = body.replace("{{demo-button}}", reel_markup(root)[0])
     if "{{moved:changelog}}" in body:
         body = body.replace("{{moved:changelog}}", " ".join(changelog_ids()))
     if "{{jump:all}}" in body:
@@ -597,8 +600,9 @@ def expand(body, root):
     return body
 
 
-# The "Watch it work · 0:52" reel (home page, desktop). The pill and its lightbox are only emitted once the video is in
-# site/assets/media, so the site never links to a missing file. The description is the reel's text alternative.
+# The home demo (ia.md #4: the hero's second button, "Watch the demo", until Kit's demo H replaces this clip). The button
+# and its lightbox are only emitted once the video is in site/assets/media, so the site never links to a missing file.
+# The description is the reel's text alternative.
 REEL = "assets/media/reel.mp4"
 REEL_VTT = "assets/media/reel.vtt"
 REEL_POSTERS = ("assets/media/reel-poster-960.webp", "assets/media/reel-poster-1920.webp")
@@ -610,15 +614,15 @@ REEL_LENGTH = "0:52"
 
 
 def reel_markup(root):
-    """The reel pill and its <dialog>. Without JS the pill is a plain link to the mp4. hero.js opens the dialog and only
+    """The hero's Watch the demo button and its <dialog>. Without JS the button is a plain link to the mp4. hero.js opens the dialog and only
     then sets the video's src and poster, so nothing of the reel loads with the page."""
     if not (OUT / REEL).exists():
         return "", ""
     posters = " ".join(f'data-poster-{w}="{root}{p}"' for w, p in zip(("sm", "lg"), REEL_POSTERS) if (OUT / p).exists())
     track = (f'\n      <track kind="captions" srclang="en" label="English" data-src="{root}{REEL_VTT}">'
              if (OUT / REEL_VTT).exists() else "")
-    pill = (f'\n  <div class="reel"><a class="btn btn-line px" href="{root}{REEL}" data-reel aria-haspopup="dialog" '
-            f'aria-controls="reel-dialog">{px_icon(IC["play"])}Watch it work <span>{REEL_LENGTH}</span></a></div>')
+    pill = (f'<p class="hero-demo"><a class="btn btn-line px" href="{root}{REEL}" data-reel aria-haspopup="dialog" '
+            f'aria-controls="reel-dialog">{px_icon(IC["play"])}Watch the demo <span>{REEL_LENGTH}</span></a></p>')
     dialog = f"""
 <dialog class="reel-dialog" id="reel-dialog" aria-labelledby="reel-title" aria-describedby="reel-desc">
   <div class="reel-bar"><h2 id="reel-title">Watch kwant work</h2><button type="button" class="reel-close" data-reel-close aria-label="Close video">Close</button></div>
@@ -632,24 +636,27 @@ def reel_markup(root):
     return pill, dialog
 
 
-# The main nav (site-v2 plan §2): Product ▾ · For ▾ · Download & deploy · Docs · Blog · ★ · Get started.
-# A menu entry shows once its page is built from site-src (built_paths), so PR 2's pages join the menus by themselves;
-# a menu with nothing to show is left out. (page path, label, one line under it, active name)
-NAV_MENUS = [
-    ("Product", "product", [
-        ("features.html", "Features", "What kwant does, by capability", "features"),
-        ("pocket-apps.html", "Pocket apps", "Quizzes and sign-ups your bot runs live", "pocket-apps"),
-        ("packs.html", "Packs", "Ready-made teams in one tap", "packs"),
-        ("docs/phone.html", "On your phone", "No app store needed", "phone"),
-        ("compare.html", "Compare", "kwant next to other AI tools", "compare"),
-        ("changelog.html", "Changelog", "What's new in every release", "changelog"),
-    ]),
-    ("For", "for", [
-        ("for/developers.html", "Developers", "Coding teams, CLIs, MCP and self-hosting", "developers"),
-        ("for/business.html", "Business", "Sales, support and client work, with your OK first", "business"),
-        ("for/everyone.html", "Everyone", "Helpers for home, family and friends", "everyone"),
-    ]),
+# The main nav (site-v2 ia.md, Mira Dec 1): Product ▾ · Who it's for ▾ · Packs · Docs · Blog · ★ · [Download & deploy].
+# Each entry names its v2 page and, until PR 2 builds it, a stand-in page that exists today (None: hidden until then),
+# so the nav never links to a missing page. (page path, stand-in, icon or creature, title, one line, active name)
+NAV_PRODUCT = [
+    ("features.html", None, "star", "Features", "Everything kwant does, in seven groups.", "features"),
+    ("pocket-apps.html", None, "cursor", "Pocket apps", "One sentence in, a QR code out.", "pocket-apps"),
+    ("docs/phone.html", None, "full", "On your phone", "A phone app with no app store.", "phone"),
+    ("compare.html", "self-hosted-ai-agents.html", "check", "Compare", "kwant next to chat apps and agent frameworks.", "compare"),
+    ("changelog.html", None, "up", "What's new", None, "changelog"),
 ]
+NAV_WHO = [
+    ("for/developers.html", "self-hosted-ai-agents.html", "tech_lead", "Developers",
+     "A coding team in your repo. It plans, builds and tests; you merge.", "developers"),
+    ("for/business.html", "docs/bots-and-teams.html#ready-made", "architect", "Business",
+     "Your inbox, customers, bookings and leads. It drafts; you send.", "business"),
+    ("for/everyone.html", "docs/quickstart.html", "user", "Everyone",
+     "Everyday help that asks before anything risky. No code.", "everyone"),
+]
+CREATURES = {"tech_lead", "architect", "user"}
+NAV_PACKS = ("packs.html", "docs/bots-and-teams.html#ready-made")
+POPULAR_PACKS = [("coding", "Coding"), ("online-shop", "Online shop"), ("inbox", "Inbox"), ("helpers", "Helpers")]
 _BUILT = None
 
 
@@ -661,64 +668,113 @@ def built_paths():
     return _BUILT
 
 
-def nav_menus(root, active):
-    """[(label, key, [(href, label, line, current)])], only entries whose page exists, only menus with entries."""
+def nav_href(root, path, standin):
+    """The v2 page once it is built, else its stand-in, else None (the entry is left out)."""
+    if path in built_paths():
+        return f"{root}{path}"
+    if standin and standin.split("#")[0] in built_paths():
+        return f"{root}{standin}"
+    return None
+
+
+def whats_new_line():
+    ver, day = releases()[0]
+    return f"{ver}, {day:%b} {day.day}. Every release, with clips."
+
+
+def nav_items(root, active, items):
+    """[(href, icon html, title, line, current)] for the entries that have a page."""
     out = []
-    for label, key, items in NAV_MENUS:
-        live = [(f"{root}{path}", text, line, act == active) for path, text, line, act in items if path in built_paths()]
-        if live:
-            out.append((label, key, live))
+    for path, standin, ic, title, line, name in items:
+        href = nav_href(root, path, standin)
+        if not href:
+            continue
+        art = char(ic) if ic in CREATURES else px_icon(IC[ic])
+        out.append((href, art, title, line or whats_new_line(), active == name and path in built_paths()))
     return out
 
 
+def _cur(on):
+    return ' aria-current="page"' if on else ""
+
+
 def header(root, active, home_page=False):
-    """The floating pill nav: brand, the Product (and later For) menus, Download & deploy, Docs, Blog once it is live,
-    the GitHub star count written at build time, and Get started. Each menu is a <details>, so it opens with the
-    keyboard and without JS; site.js closes it on Escape, on a click outside and when another one opens. Under 760 px
-    everything moves into one Menu. The home page adds the reel pill (its dialog sits after <main>, see footer)."""
-    reel = reel_markup(root)[0] if home_page else ""
+    """The floating pill nav (design.md § Nav). Product and Who it's for are <details> menus, so they open with Enter or
+    Space and without JS; site.js keeps one open at a time and closes them on Esc (focus back on the button), on a click
+    outside and when focus leaves. Below 1024 px the pill is brand · GitHub · Get kwant · Menu, and Menu opens a
+    full-height sheet with a sticky Download & deploy bar; site.js locks the page scroll and keeps focus inside it."""
     home = root or "./"
-    def nl(href, text, name):
-        cur = ' aria-current="page"' if active == name else ""
-        return f'<a class="nl" href="{href}"{cur}>{text}</a>'
-    menus = nav_menus(root, active)
-    def item(href, text, line, cur):
-        return (f'<li><a href="{href}"{" aria-current=" + chr(34) + "page" + chr(34) if cur else ""}>'
-                f'<b>{text}</b><span>{line}</span></a></li>')
-    dds = "".join(
-        f'<details class="nav-dd" data-nav-dd><summary class="nl{" on" if any(c for *_, c in items) else ""}">'
-        f'{label}{px_icon(IC["chev"], "chev")}</summary>'
-        f'<ul class="dd-panel px" aria-label="{label}">{"".join(item(*i) for i in items)}</ul></details>'
-        for label, key, items in menus
-    )
-    blog = nl(f"{root}blog/index.html", "Blog", "blog") if BLOG_LIVE else ""
-    flat = [(f"{root}deploy.html", "Download &amp; deploy", "deploy"), (f"{root}docs/quickstart.html", "Docs", "docs")]
-    if BLOG_LIVE:
-        flat.append((f"{root}blog/index.html", "Blog", "blog"))
-    phone_menu = "".join(
-        f'<p class="menu-h">{label}</p><ul>{"".join(item(*i) for i in items)}</ul>' for label, key, items in menus
-    ) + '<ul class="menu-flat">' + "".join(
-        f'<li><a href="{h}"{" aria-current=" + chr(34) + "page" + chr(34) if active == n else ""}><b>{t}</b></a></li>'
-        for h, t, n in flat) + "</ul>" + (
-        f'<a class="btn btn-solid px menu-get" href="{root}docs/quickstart.html">Get started</a>')
     n = stars()
+    product = nav_items(root, active, NAV_PRODUCT)
+    who = nav_items(root, active, NAV_WHO)
+    packs = nav_href(root, *NAV_PACKS)
+    deploy = f"{root}deploy.html"
+
+    def row(href, art, title, line, cur, arrow=False):
+        tail = '<span class="arr" aria-hidden="true">›</span>' if arrow else ""
+        return (f'<li><a class="mi" href="{href}"{_cur(cur)}><span class="ico" aria-hidden="true">{art}</span>'
+                f'<span class="mt"><b>{title}</b><span>{line}</span></span>{tail}</a></li>')
+
+    reel_ok = (OUT / REEL).exists()
+    side_demo = ""
+    if reel_ok:
+        side_demo = (f'<div class="side"><span class="mono-label">See it work</span>'
+                     f'<a class="reel-thumb" href="{root}{REEL}"><span class="rt-img">'
+                     f'<img src="{root}{REEL_POSTERS[0]}" width="960" height="540" loading="lazy" alt="">'
+                     f'<span class="play">{px_icon(IC["play"])}<span>Watch the demo</span><i>{REEL_LENGTH}</i></span></span>'
+                     f'<b>A team of bots, start to finish</b><span>Captions on</span></a></div>')
+    prod_menu = (f'<div class="mega px{" two" if side_demo else ""}"><ul>{"".join(row(*i) for i in product)}</ul>{side_demo}'
+                 f'<p class="mega-foot"><span>Open source · AGPL-3.0</span>'
+                 f'<a href="{root}docs/quickstart.html">Docs: Quickstart <span aria-hidden="true">→</span></a></p></div>')
+    pack_links = [(nav_href(root, f"packs/{k}.html", None), label) for k, label in POPULAR_PACKS]
+    if any(h for h, _ in pack_links):
+        popular = "".join(f'<a class="q" href="{h}">{label}<span aria-hidden="true">→</span></a>' for h, label in pack_links if h)
+    else:
+        popular = f'<p class="q-names">{", ".join(label for _, label in POPULAR_PACKS)} and more.</p>'
+    all_packs = ("All 10 packs" if "packs.html" in built_paths() else "Ready-made teams")
+    who_menu = (f'<div class="mega two px"><ul>{"".join(row(*i) for i in who)}</ul>'
+                f'<div class="side"><span class="mono-label">Popular packs</span>{popular}'
+                f'<a class="all" href="{packs}">{all_packs} <span aria-hidden="true">→</span></a></div></div>')
+
+    def dd(label, menu, items):
+        on = " on" if any(i[-1] for i in items) else ""
+        return (f'<details class="nav-dd" data-nav-dd><summary class="nl{on}">{label}{px_icon(IC["chev"], "chev")}</summary>'
+                f'{menu}</details>')
+
+    def nl(href, text, name):
+        return f'<a class="nl" href="{href}"{_cur(active == name)}>{text}</a>'
+
+    flat = [(packs, "Packs", "packs", "heart"), (f"{root}docs/quickstart.html", "Docs", "docs", "down")]
+    if BLOG_LIVE:
+        flat.append((f"{root}blog/index.html", "Blog", "blog", "arrow"))
+    links = "\n      ".join(nl(h, t, a) for h, t, a, _ in flat if h)
+    more = "".join(
+        f'<li><a class="mi" href="{h}"{_cur(active == a)}><span class="ico" aria-hidden="true">{px_icon(IC[i])}</span>'
+        f'<span class="mt"><b>{t}</b></span><span class="arr" aria-hidden="true">›</span></a></li>' for h, t, a, i in flat if h
+    ) + (f'<li><a class="mi" href="{GITHUB}" rel="noopener"><span class="ico" aria-hidden="true">{px_icon(IC["star"])}</span>'
+         f'<span class="mt"><b>GitHub · ★ {n}</b></span><span class="arr" aria-hidden="true">›</span></a></li>')
+    sheet = (f'<div class="sheet" role="group" aria-label="Menu">'
+             f'<p class="menu-h">Who it’s for</p><ul>{"".join(row(*i, arrow=True) for i in who)}</ul>'
+             f'<p class="menu-h">Product</p><ul>{"".join(row(*i, arrow=True) for i in product)}</ul>'
+             f'<p class="menu-h">More</p><ul>{more}</ul>'
+             f'<div class="sheet-cta"><a class="btn btn-solid px" href="{deploy}">Download &amp; deploy</a>'
+             f'<p><a class="rw" href="{deploy}#railway">No computer that’s always on? Deploy on Railway <span aria-hidden="true">→</span></a></p></div></div>')
     return f"""<a class="skip" href="#main">Skip to content</a>
 <header class="topbar">
   <nav class="pill px" aria-label="Main">
     <a class="brand" href="{home}" aria-label="kwant home">{LOGO}<span>kwant</span></a>
     <div class="nav-full">
-      {dds}
-      {nl(f"{root}deploy.html", "Download &amp; deploy", "deploy")}
-      {nl(f"{root}docs/quickstart.html", "Docs", "docs")}
-      {blog}
+      {dd("Product", prod_menu, product)}
+      {dd("Who it’s for", who_menu, who)}
+      {links}
     </div>
     <a class="nl stars" href="{GITHUB}" rel="noopener" aria-label="kwant on GitHub, {n} stars">{GH_ICON}<b>★ {n}</b></a>
-    <a class="btn btn-solid btn-get px" href="{root}docs/quickstart.html">Get started</a>
-    <details class="nav-menu" data-nav-dd>
-      <summary class="nl" aria-label="Menu">{px_icon(IC["menu"], "burger")}<span>Menu</span></summary>
-      <div class="menu-panel px">{phone_menu}</div>
+    <a class="btn btn-solid btn-get px" href="{deploy}"{_cur(active == "deploy")}><span class="lg">Download &amp; deploy</span><span class="sm">Get kwant</span></a>
+    <details class="nav-menu" data-nav-dd data-sheet>
+      <summary class="nl" aria-label="Menu">{px_icon(IC["menu"], "burger")}{px_icon(IC["close"], "x")}</summary>
+      {sheet}
     </details>
-  </nav>{reel}
+  </nav>
 </header>"""
 
 
@@ -729,6 +785,12 @@ def footer(root, home_page=False):
     blog = f'      <a href="{root}blog/index.html">Blog</a>\n' if BLOG_LIVE else ""
     crew = "".join(char(r) for r in ("research", "designer", "brand", "tech_lead", "qa"))
     hero_js = f'\n<script src="{root}assets/js/hero.js" defer></script>' if home_page else ""
+    # The same pages as the nav: a v2 page once it is built, its stand-in until then (see NAV_PRODUCT, NAV_WHO).
+    packs = nav_href(root, *NAV_PACKS)
+    foot_packs = f'      <a href="{packs}">Packs</a>\n' if packs else ""
+    compare = nav_href(root, *NAV_PRODUCT[3][:2])
+    foot_compare = f'      <a href="{compare}">Compare</a>\n' if compare else ""
+    foot_who = "".join(f'      <a href="{h}">{t}</a>\n' for h, _, t, *_ in nav_items(root, None, NAV_WHO))
     return f"""{dialog.lstrip()}
 <footer class="site-footer">
   <div class="ground" aria-hidden="true"><div class="crew">{crew}</div></div>
@@ -742,14 +804,16 @@ def footer(root, home_page=False):
     <nav aria-label="Product">
       <h2>Product</h2>
       <a href="{root}features.html">Features</a>
-      <a href="{root}pocket-apps.html">Pocket apps</a>
+{foot_packs}      <a href="{root}pocket-apps.html">Pocket apps</a>
+{foot_compare}      <a href="{root}changelog.html">What's new</a>
       <a href="{root}deploy.html">Download &amp; deploy</a>
-      <a href="{root}changelog.html">Changelog</a>
-      <a href="{root}docs/quickstart.html">Quickstart</a>
-      <a href="{root}docs/install.html">Install &amp; run</a>
       <a href="{root}docs/phone.html">On your phone</a>
-      <a href="{root}self-hosted-ai-agents.html">Self-hosted AI agents</a>
+      <a href="{root}docs/quickstart.html">Quickstart</a>
 {blog}      <a href="{root}docs/mcp.html">MCP tools</a>
+    </nav>
+    <nav aria-label="Who it's for">
+      <h2>Who it’s for</h2>
+{foot_who}      <a href="{root}self-hosted-ai-agents.html">Self-hosted AI agents</a>
     </nav>
     <nav aria-label="Using kwant">
       <h2>Using kwant</h2>
@@ -1274,7 +1338,7 @@ def blog_post_body(meta, body, posts, root):
 {expand(markdown(body), root)}
     <aside class="post-cta" aria-label="Try kwant">
       <p><strong>Try kwant.</strong> A self-hosted team of AI agents in one binary, free and open source.</p>
-      <p class="cta"><a class="btn btn-violet" href="{root}docs/install.html">Install kwant</a> <a class="btn btn-soft" href="{GITHUB}" rel="noopener">See it on GitHub</a></p>
+      <p class="cta"><a class="btn btn-violet" href="{root}deploy.html">Install kwant</a> <a class="btn btn-soft" href="{GITHUB}" rel="noopener">See it on GitHub</a></p>
     </aside>
   </article>
   {rel_html}

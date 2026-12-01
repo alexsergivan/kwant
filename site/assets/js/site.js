@@ -245,31 +245,58 @@
   });
 })();
 
-// The nav menus (Product, For, and the phone-width Menu) are <details>, so they open with Enter or Space and without
-// JS. Here: one open at a time, Escape closes and puts focus back on its button, a click or focus outside closes it.
+// The nav menus (Product, Who it's for, and the phone-width Menu) are <details>, so they open with Enter or Space and
+// without JS. Here: one open at a time, Escape closes and puts focus back on its button, a click or focus outside
+// closes a menu. The Menu sheet (data-sheet) instead keeps Tab inside itself and its button, locks the page scroll and
+// closes when the window grows past 1023 px.
 (function () {
   var menus = document.querySelectorAll("details[data-nav-dd]");
   if (!menus.length) return;
+  var root = document.documentElement;
   function closeAll(except) {
     menus.forEach(function (d) { if (d !== except) d.open = false; });
   }
   menus.forEach(function (d) {
     var sum = d.querySelector("summary");
+    var sheet = d.hasAttribute("data-sheet");
     sum.setAttribute("aria-expanded", d.open ? "true" : "false");
     d.addEventListener("toggle", function () {
       sum.setAttribute("aria-expanded", d.open ? "true" : "false");
+      if (sheet) {
+        root.classList.toggle("sheet-open", d.open);
+        sum.setAttribute("aria-label", d.open ? "Close menu" : "Menu");
+      }
       if (d.open) closeAll(d);
     });
     d.addEventListener("keydown", function (e) {
-      if (e.key === "Escape" && d.open) { d.open = false; sum.focus(); e.stopPropagation(); }
+      if (e.key === "Escape" && d.open) { d.open = false; sum.focus(); e.stopPropagation(); return; }
+      if (sheet && d.open && e.key === "Tab") {
+        var f = Array.prototype.filter.call(d.querySelectorAll("summary, a[href]"), function (el) { return el.offsetParent !== null; });
+        var first = f[0], last = f[f.length - 1];
+        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+      }
     });
-    d.addEventListener("focusout", function (e) {
+    if (!sheet) d.addEventListener("focusout", function (e) {
       if (d.open && e.relatedTarget && !d.contains(e.relatedTarget)) d.open = false;
     });
+    if (sheet && window.matchMedia) window.matchMedia("(min-width: 1024px)").addEventListener("change", function (m) { if (m.matches) d.open = false; });
   });
   document.addEventListener("click", function (e) {
     menus.forEach(function (d) { if (d.open && !d.contains(e.target)) d.open = false; });
   });
+})();
+
+// Old Railway links: /#railway (the home page once had the Railway card) goes on to /deploy#railway.
+(function () {
+  if (!document.body.classList.contains("page-home") || document.getElementById("railway")) return;
+  function go() {
+    if (location.hash !== "#railway") return;
+    var dep = document.querySelector(".btn-get[href]");
+    location.replace((dep ? dep.getAttribute("href") : "/deploy") + "#railway");
+  }
+  go();
+  window.addEventListener("hashchange", go);
 })();
 
 // /features was the release log before site-v2. Its old links (/features#new-0102, /features#runaway-command) go on
