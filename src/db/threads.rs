@@ -113,7 +113,18 @@ pub struct Delegation {
     /// `finished_batch`).
     #[sqlx(default)]
     pub lead_turn_id: Option<String>,
+    /// While a usage limit holds the hand-off: when its parked retry runs (the pending
+    /// "usage_limit" row in `parked_turns`; never a budget hold). Filled in by the readers the app
+    /// shows ([`Database::get_delegation`], `delegation_for_thread`, `list_delegations`), so the
+    /// card says "waits for the usage limit · back 16:42" instead of "is working on it".
+    #[sqlx(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_at: Option<DateTime<Utc>>,
 }
+
+/// The delegation's columns plus its pending usage-limit retry (see `Delegation::retry_at`).
+const WITH_RETRY: &str = "SELECT d.*, (SELECT p.retry_at FROM parked_turns p WHERE p.delegation_id = d.id \
+     AND p.status = 'pending' AND p.reason = 'usage_limit' ORDER BY p.retry_at LIMIT 1) AS retry_at FROM delegations d";
 
 impl Delegation {
     pub fn is_open(&self) -> bool {
@@ -417,6 +428,49 @@ impl Database {
         self.get_thread(id).await
     }
 
+    /// Deletes one thread and everything in it (pa13a: a front desk guest's conversation with the
+    /// bot, when the guest's data expires or the pocket goes). Same order as deleting a bot:
+    /// files, messages, delegations, its waits closed, its questions, then the thread.
+    pub async fn delete_thread_with_messages(&self, id: &str) -> Result<bool, DbError> {
+        let mut tx = self.pool.begin().await?;
+        for sql in [
+            "DELETE FROM attachments WHERE thread_id = ?1",
+            "DELETE FROM messages WHERE thread_id = ?1",
+            "DELETE FROM delegations WHERE thread_id = ?1",
+            "UPDATE waiting_on_person SET status = 'closed' WHERE status != 'closed' AND thread_id = ?1",
+            "DELETE FROM questions WHERE thread_id = ?1",
+        ] {
+            sqlx::query(sql).bind(id).execute(&mut *tx).await?;
+        }
+        let done = sqlx::query("DELETE FROM threads WHERE id = ?1").bind(id).execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    /// pa13a: where `thread_id`'s messages end now (a row mark for [`Self::reply_cost_after`]).
+    pub async fn thread_mark(&self, thread_id: &str) -> Result<i64, DbError> {
+        Ok(sqlx::query_scalar("SELECT COALESCE(MAX(rowid), 0) FROM messages WHERE thread_id = ?").bind(thread_id).fetch_one(&self.pool).await?)
+    }
+
+    /// pa13a: what the bot's replies saved in `thread_id` after `mark` cost, summed over the
+    /// replies whose engine said (`meta.usage.cost_usd`); `None` when none did. (Row order, not
+    /// `created_at`, which has whole seconds only.)
+    ///
+    /// No `sender_id` filter: a bot's reply row carries its *name* there (not its id), and the
+    /// thread (a guest's private desk chat) plus the row mark already pick out this turn's reply.
+    pub async fn reply_cost_after(&self, thread_id: &str, mark: i64) -> Result<Option<f64>, DbError> {
+        let cost: Option<f64> = sqlx::query_scalar(
+            "SELECT SUM(CAST(json_extract(meta, '$.usage.cost_usd') AS REAL)) FROM messages \
+             WHERE thread_id = ? AND rowid > ? AND sender_role = 'kwant' \
+               AND meta IS NOT NULL AND json_valid(meta) AND json_type(meta, '$.usage.cost_usd') IN ('real', 'integer')",
+        )
+        .bind(thread_id)
+        .bind(mark)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(cost)
+    }
+
     /// Moves the thread up the list when something happens in it.
     pub async fn touch_thread(&self, id: &str) -> Result<(), DbError> {
         sqlx::query("UPDATE threads SET updated_at = ? WHERE id = ?")
@@ -486,6 +540,7 @@ impl Database {
             after_delegation_id: None,
             relayed_from_delegation_id: None,
             lead_turn_id: None,
+            retry_at: None,
         };
         sqlx::query(
             "INSERT INTO delegations (id, thread_id, lead_kwant_id, specialist_kwant_id, origin_channel_id, origin_kwant_id, \
@@ -512,7 +567,7 @@ impl Database {
     }
 
     pub async fn get_delegation(&self, id: &str) -> Result<Option<Delegation>, DbError> {
-        Ok(sqlx::query_as::<_, Delegation>("SELECT * FROM delegations WHERE id = ?")
+        Ok(sqlx::query_as::<_, Delegation>(&format!("{WITH_RETRY} WHERE d.id = ?"))
             .bind(id)
             .fetch_optional(&self.pool)
             .await?)
@@ -520,7 +575,7 @@ impl Database {
 
     pub async fn delegation_for_thread(&self, thread_id: &str) -> Result<Option<Delegation>, DbError> {
         Ok(sqlx::query_as::<_, Delegation>(
-            "SELECT * FROM delegations WHERE thread_id = ? ORDER BY created_at DESC LIMIT 1",
+            &format!("{WITH_RETRY} WHERE d.thread_id = ? ORDER BY d.created_at DESC LIMIT 1"),
         )
         .bind(thread_id)
         .fetch_optional(&self.pool)
@@ -530,8 +585,10 @@ impl Database {
     /// Newest first; `lead` and `status` narrow it down.
     pub async fn list_delegations(&self, lead: Option<&str>, status: Option<&str>, limit: i64) -> Result<Vec<Delegation>, DbError> {
         Ok(sqlx::query_as::<_, Delegation>(
-            "SELECT * FROM delegations WHERE (? IS NULL OR lead_kwant_id = ?) AND (? IS NULL OR status = ?) \
-             ORDER BY created_at DESC, rowid DESC LIMIT ?",
+            &format!(
+                "{WITH_RETRY} WHERE (? IS NULL OR d.lead_kwant_id = ?) AND (? IS NULL OR d.status = ?) \
+                 ORDER BY d.created_at DESC, d.rowid DESC LIMIT ?"
+            ),
         )
         .bind(lead)
         .bind(lead)
@@ -670,6 +727,14 @@ impl Database {
             .execute(&self.pool)
             .await?;
         Ok(())
+    }
+
+    /// The hand-offs the lead's turn `turn_id` started with the `delegate` tool, oldest first.
+    pub async fn list_delegations_for_turn(&self, turn_id: &str) -> Result<Vec<Delegation>, DbError> {
+        Ok(sqlx::query_as::<_, Delegation>("SELECT * FROM delegations WHERE lead_turn_id = ? ORDER BY created_at, rowid")
+            .bind(turn_id)
+            .fetch_all(&self.pool)
+            .await?)
     }
 
     /// Delegations parked until `after` ends.

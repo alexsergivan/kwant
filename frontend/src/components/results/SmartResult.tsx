@@ -48,13 +48,16 @@ const TYPE_LABEL: Record<SmartBlock['type'], string> = {
   findings: 'Findings',
   verification: 'Checks',
   files: 'Files',
+  pocket: 'Pocket app',
 };
 
-/** Where the block's data came from, in plain words (plan §A.6). */
-export function evidenceText(block: SmartBlock): string {
+/** Where the block's data came from, in plain words (plan §A.6). Null when it came from the reply itself: the card
+ *  sits inside that reply, so "From this reply" would say nothing (Oleks, Nov 26). */
+export function evidenceText(block: SmartBlock): string | null {
   const p = block.provenance;
-  if (p.kind !== 'kwant_data') return 'From this reply';
+  if (p.kind !== 'kwant_data') return null;
   if (p.ref.startsWith('task:')) return 'From task checks';
+  if (p.ref.startsWith('pocket:')) return 'From your pocket app';
   const id = p.ref.slice('attachment:'.length);
   const file = block.type === 'files' ? block.items.find((f) => f.attachment_id === id) : undefined;
   return file ? `From attachment ${file.name}` : block.type === 'files' && block.items.length > 1 ? 'From attachments' : 'From an attachment';
@@ -214,6 +217,7 @@ export function verifiedCounts(block: SmartBlock): { passed: number; total: numb
 /** The footer every block shares, in the message's action row: (Verified), Show as text, Copy data, Evidence. */
 const Footer: React.FC<{ block: SmartBlock; messageId: string; asText: boolean; onToggle: () => void }> = ({ block, messageId, asText, onToggle }) => {
   const verified = verifiedCounts(block);
+  const evidence = evidenceText(block);
   return (
     <SmartActions messageId={messageId}>
       {verified && (
@@ -230,11 +234,13 @@ const Footer: React.FC<{ block: SmartBlock; messageId: string; asText: boolean; 
         Show as text
       </button>
       {block.type !== 'recipe' && <CopyData block={block} messageId={messageId} />}
-      {/* Where the numbers come from: a chip in the row's style, a fact rather than a button. */}
-      <span className={evidenceClass} data-evidence title={evidenceText(block)}>
-        <EvidenceIcon block={block} />
-        <span className="truncate">{evidenceText(block)}</span>
-      </span>
+      {/* Where the numbers come from, only when that isn't the reply itself: a quiet caption, a fact rather than a button. */}
+      {evidence && (
+        <span className={evidenceClass} data-evidence title={evidence}>
+          <EvidenceIcon block={block} />
+          <span className="truncate">{evidence}</span>
+        </span>
+      )}
     </SmartActions>
   );
 };
@@ -269,19 +275,22 @@ export const SmartResult: React.FC<SmartResultProps> = ({ raw, reply, messageId,
     setAsText(!asText);
   };
   const name = block.title ?? TYPE_LABEL[block.type];
+  const pocket = block.type === 'pocket';
+  const own = pocket || block.type === 'recipe';
 
   return (
     <div role="group" aria-label={name} data-smart-frame={block.type} className={slot ? 'mt-3 min-w-0 max-w-full' : 'min-w-0 max-w-full'}>
       {/* A recipe's card already leads with the dish name. */}
-      {slot && block.title && block.type !== 'recipe' && <div className="mb-1.5 text-xs font-semibold text-zinc-300">{block.title}</div>}
-      {asText ? (
+      {/* A Pocket card leads with its own name, and has its own actions and footer (pa4). */}
+      {slot && block.title && !own && <div className="mb-1.5 text-xs font-semibold text-zinc-300">{block.title}</div>}
+      {asText && !pocket ? (
         text
       ) : (
         <SmartResultBoundary fallback={text}>
           <Component block={block} messageId={messageId} reply={reply} ask={askAbout} />
         </SmartResultBoundary>
       )}
-      <Footer block={block} messageId={messageId} asText={asText} onToggle={toggle} />
+      {!pocket && <Footer block={block} messageId={messageId} asText={asText} onToggle={toggle} />}
     </div>
   );
 };

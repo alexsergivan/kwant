@@ -9,6 +9,7 @@ import { ArchivedSpacesModal, NewSpaceModal, SpaceRail } from './components/Spac
 import { Toasts, Toast } from './components/Toasts';
 import { InstallHint } from './components/InstallHint';
 import { AppUpdateBanner } from './components/AppUpdateBanner';
+import { AppErrorBoundary } from './components/AppErrorBoundary';
 import { playSfx } from './audio/chiptune';
 import {
   Space,
@@ -24,7 +25,8 @@ import {
   spacesApi,
 } from './spaces';
 import { NotifyEvent, TOAST_KINDS, browserNotifyEnabled, notificationPermission, shouldShowOsNotification } from './continuity';
-import { cardFromQuery, isNotificationOpen, placeOfQuery, resyncPushOnLoad, showDeviceNotification, spaceTargetOfNotification, targetFromQuery } from './push';
+import { cardFromQuery, goalFromQuery, goalOfNotification, isNotificationOpen, placeOfQuery, resyncPushOnLoad, showDeviceNotification, spaceTargetOfNotification, targetFromQuery } from './push';
+import { openGoalOnBoard } from './goals';
 import { requestSpendStopFocus } from './spendStop';
 
 const INBOX_NEW: SpaceView = { kind: 'inbox', tab: 'new' };
@@ -123,10 +125,14 @@ export const App: React.FC = () => {
               ...(cardId ? { cardId } : {}),
             }
           : null;
+      // 34d: a goal notice's address (`?goal=<id>`) opens the space's Mission board with the goal's drawer. The bot's
+      // chat stays the target, so with the board off it opens as before; a goal that is gone says so on the board.
+      const goalId = here ? goalFromQuery(window.location.search) : null;
       // An old address (/away, /loose-ends, /connections…) opens its new place, rewritten in place.
-      open(s.id, fromUrl, true, here && 'view' in route ? route.view ?? null : null);
-      // The card is shown once: a reload doesn't flash it again
-      if (cardId && window.location.search) window.history.replaceState(null, '', window.location.pathname);
+      open(s.id, fromUrl, true, goalId ? { kind: 'board' } : here && 'view' in route ? route.view ?? null : null);
+      if (goalId) openGoalOnBoard(goalId);
+      // The card and the goal are shown once: a reload doesn't open them again
+      if ((cardId || goalId) && window.location.search) window.history.replaceState(null, '', window.location.pathname);
     });
   }, [reload, open]);
 
@@ -177,6 +183,20 @@ export const App: React.FC = () => {
     [open, reload],
   );
 
+  // A tap on another space's notification: its chat, or for a goal notice (34d) that space's Mission board with the
+  // goal's drawer (the bot's chat when the board is off there).
+  const goToNotified = useCallback(
+    (sid: string, n: Parameters<typeof spaceTargetOfNotification>[0] & { goal_id?: string | null }) => {
+      const goal = goalOfNotification(n);
+      if (!goal) return switchTo(sid, spaceTargetOfNotification(n));
+      playSfx('click');
+      open(sid, spaceTargetOfNotification(n), false, { kind: 'board' });
+      openGoalOnBoard(goal);
+      reload();
+    },
+    [switchTo, open, reload],
+  );
+
   // Ctrl/⌘ 1–9 switches spaces.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -206,7 +226,7 @@ export const App: React.FC = () => {
         const sid = n.space_id ?? event.space_id;
         if (!sid || sid === currentRef.current) return;
         const name = n.space_name ?? 'another space';
-        const go = () => switchTo(sid, spaceTargetOfNotification(n));
+        const go = () => goToNotified(sid, n);
         reload();
         if (!document.hidden && (TOAST_KINDS as string[]).includes(n.kind)) {
           const id = ++toastIdRef.current;
@@ -220,7 +240,7 @@ export const App: React.FC = () => {
       }
     };
     return () => sse.close();
-  }, [activeCount, switchTo, reload]);
+  }, [activeCount, goToNotified, reload]);
 
   // A tap on a notification from another space (sw.js posts it): switch there. The open space's
   // own are SpaceApp's, which can also open a question or browser step.
@@ -231,11 +251,11 @@ export const App: React.FC = () => {
       const m = e.data;
       if (!isNotificationOpen(m) || !m.space_id || m.space_id === currentRef.current) return;
       if (!spaces?.some((s) => s.id === m.space_id)) return;
-      switchTo(m.space_id, spaceTargetOfNotification(m));
+      goToNotified(m.space_id, m);
     };
     sw.addEventListener('message', onMessage);
     return () => sw.removeEventListener('message', onMessage);
-  }, [spaces, switchTo]);
+  }, [spaces, goToNotified]);
 
   // Re-tell the server about this device's push subscription (it drops one the push service
   // rejected, or on sign-out), once per load.
@@ -279,9 +299,28 @@ export const App: React.FC = () => {
 
   return (
     <div className="h-[var(--kwnt-app-height,100dvh)] w-screen flex flex-col bg-zinc-950 text-zinc-100 overflow-hidden font-sans pt-[env(safe-area-inset-top)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
+      <a
+        href="#main-pane"
+        data-skip-link
+        className="sr-only focus:not-sr-only focus:fixed focus:top-[calc(env(safe-area-inset-top)_+_0.5rem)] focus:left-[calc(env(safe-area-inset-left)_+_0.5rem)] focus:z-50 focus:rounded-lg focus:bg-sky-500 focus:px-3 focus:py-2 focus:text-sm focus:font-semibold focus:text-zinc-950 focus:outline-none focus:ring-2 focus:ring-sky-200 focus:shadow-raised"
+        onClick={(e) => {
+          e.preventDefault();
+          // A waiting card (an approval or question) wins over the plain conversation pane: it's
+          // what the skip link is for most of the time (Ada: Shift+Tab from the composer already
+          // reaches it, so this is just a fast way there from the top).
+          const target =
+            document.querySelector<HTMLElement>('[data-needs-you-strip]') ?? document.querySelector<HTMLElement>('[data-main-pane]');
+          target?.focus({ preventScroll: true });
+          target?.scrollIntoView?.({ block: 'start' });
+        }}
+      >
+        Skip to conversation
+      </a>
       <AppUpdateBanner />
       <div className="flex-1 min-h-0 flex">
         <SpaceRail spaces={spaces} currentId={current.id} onSwitch={switchTo} onCreate={openCreate} onOpenAppSettings={() => requestView({ kind: 'settings', scope: 'app' })} />
+        {/* #1301: a crash inside the space shows a line and Reload here; the rail still switches spaces. */}
+        <AppErrorBoundary resetKey={current.id}>
         <SpaceApp
           key={current.id}
           space={current}
@@ -319,6 +358,7 @@ export const App: React.FC = () => {
             if (window.location.pathname !== path) window.history.replaceState(null, '', path);
           }}
         />
+        </AppErrorBoundary>
       </div>
 
       {creating && (

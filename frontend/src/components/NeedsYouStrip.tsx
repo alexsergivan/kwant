@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowUp, Check, ChevronLeft, ChevronRight, Globe, Hand, Inbox, Loader2, Play, RotateCcw, type LucideIcon } from 'lucide-react';
+import { ArrowUp, Check, ChevronLeft, ChevronRight, Globe, Hand, Inbox, Loader2, Play, Plug, Reply, RotateCcw, Square, type LucideIcon } from 'lucide-react';
 import type { AwayItem } from '../away';
 import { approvalLine } from '../approvals';
 import { localClock } from '../clock';
@@ -7,11 +7,13 @@ import {
   ACTION_LABEL,
   BUSY_LABEL,
   RESOLVES,
+  RUN_AGAIN_SKIPPED,
   actionName,
+  replyButtonLabel,
   askAction,
   askHint,
   askKind,
-  askLine,
+  bandLine,
   canClear,
   retryRoute,
   failLine,
@@ -20,6 +22,8 @@ import {
   type AskAction,
 } from '../askHere';
 import { useFocusAfterRender } from '../focusAfterRender';
+import type { RailStep } from '../waitingState';
+import { TurnRail } from './WaitingBanner';
 
 export interface NeedsYouStripProps {
   /** The open asks in this chat, oldest first (`asksHere`). Nothing shows when empty. */
@@ -44,6 +48,12 @@ export interface NeedsYouStripProps {
   /** The chat on screen; announcements only compare asks within one chat. */
   hereKey?: string;
   phone?: boolean;
+  /**
+   * thread-waiting-once (0.9.60): the turn waiting on `bot`'s question, while the chat's amber banner yields to
+   * this strip. On that bot's question the strip also carries what the banner held: the team rail under the
+   * hint, and the ghost Stop / "Stop team" beside "Go to the question" (no onStop in a thread: its header has Stop).
+   */
+  waitTurn?: { bot: string; rail?: RailStep[]; stopLabel?: string; onStop?: () => void };
   /** Tests: the clock's "now", and how long a sent action waits before its button comes back. */
   now?: number;
   sentWaitMs?: number;
@@ -56,6 +66,9 @@ const ICON: Record<AskAction, LucideIcon> = {
   answer: ArrowUp,
   decide: ArrowUp,
   browser: Globe,
+  tools: Plug,
+  run_again: RotateCcw,
+  reply: Reply,
 };
 
 /** How long a sent Retry / Continue / Ask again waits for the close event before its button comes back. */
@@ -73,7 +86,7 @@ const focusComposer = () => document.querySelector<HTMLElement>('textarea[data-c
  * through several. It reads the Needs-you list, not the messages, so it shows even when the ask's message
  * isn't loaded, and it goes in the same render as the sidebar row once the list drops the item.
  */
-export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, onDismiss, onShow, onOpenInbox, focusKey, hereKey, phone, now, sentWaitMs = SENT_WAIT_MS }) => {
+export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, onDismiss, onShow, onOpenInbox, focusKey, hereKey, phone, waitTurn, now, sentWaitMs = SENT_WAIT_MS }) => {
   const [index, setIndex] = useState(0);
   const shownId = useRef<string | null>(null);
   // The action can be sending while "Done, clear it" stays pressable; clearing stops both.
@@ -84,6 +97,10 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
   const clearLock = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [sent, setSent] = useState(false);
+  // routine-run-again: Run again says "Started." at once and holds its button until the run takes the item away.
+  const [started, setStarted] = useState(false);
+  // A Run again the server skipped because a run is still going: said in the hint, and the button comes back.
+  const [skipped, setSkipped] = useState(false);
   const [gone, setGone] = useState(false);
   // A dismiss the server refused (409 use_*): the ask's own button instead, and no Done.
   const [switched, setSwitched] = useState<AskAction | null>(null);
@@ -96,15 +113,26 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
   // Leaving: the last ask fades for 120 ms (none under reduced motion) instead of vanishing mid-read.
   const [ghost, setGhost] = useState<AwayItem[] | null>(null);
   const prevAsks = useRef<AwayItem[]>(asks);
+  // chat-gap-scroll: the fade's timer lives in a ref, not in the effect's cleanup. The parent passes a new `asks`
+  // array on every render, so a cleanup-owned timer was cancelled by any re-render inside the 120 ms (the stream
+  // starting, the inbox refetch) and the ghost stayed mounted, invisible and full height, above the composer.
+  const ghostTimer = useRef<number | null>(null);
+  const stopGhostTimer = () => {
+    if (ghostTimer.current !== null) window.clearTimeout(ghostTimer.current);
+    ghostTimer.current = null;
+  };
+  useEffect(() => stopGhostTimer, []);
   const shown = asks.length ? asks : ghost ?? [];
   const leaving = !asks.length && !!ghost;
   useLayoutEffect(() => {
     const before = prevAsks.current;
     prevAsks.current = asks;
-    if (asks.length || !before.length) {
-      if (asks.length) setGhost(null);
+    if (asks.length) {
+      stopGhostTimer();
+      setGhost(null);
       return;
     }
+    if (!before.length) return;
     // The strip is going: focus that was in it goes to the composer, never to the page body.
     if (hadFocus.current) {
       hadFocus.current = false;
@@ -112,8 +140,11 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
     }
     if (!motionOk()) return;
     setGhost(before);
-    const t = window.setTimeout(() => setGhost(null), 120);
-    return () => window.clearTimeout(t);
+    stopGhostTimer();
+    ghostTimer.current = window.setTimeout(() => {
+      ghostTimer.current = null;
+      setGhost(null);
+    }, 120);
   }, [asks]);
 
   const i = stripIndex(shown, shownId.current, index);
@@ -129,6 +160,8 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
       setActing(false);
       setClearing(false);
       setSent(false);
+      setStarted(false);
+      setSkipped(false);
       setGone(false);
       setSwitched(null);
       actLock.current = false;
@@ -179,7 +212,7 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
     const fresh = asks.find((a) => !was.ids.has(a.id));
     if (fresh) {
       const act = askAction(fresh);
-      say(`${fresh.kwant_name} needs you: ${act ? ACTION_LABEL[act] : canClear(fresh) ? 'Done, clear it' : `write to ${fresh.kwant_name}`}`);
+      say(`${fresh.kwant_name} needs you: ${act === 'reply' ? actionName('reply', fresh.kwant_name) : act ? ACTION_LABEL[act] : canClear(fresh) ? 'Done, clear it' : `write to ${fresh.kwant_name}`}`);
     }
   }, [asks, hereKey]);
   const live = (
@@ -202,6 +235,10 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
   const time = localClock(item.timestamp, now);
   const goTo = action === 'answer' || action === 'decide';
   const resolving = !!action && RESOLVES.has(action);
+  // The banner gave its Stop to the strip, so Stop shows on whichever ask is up (QA: an older ask first left no Stop).
+  // The rail goes with the waiting bot's own question only.
+  const turnHere = waitTurn && action === 'answer' && item.kwant_id === waitTurn.bot ? waitTurn : null;
+  const stopHere = waitTurn?.onStop ? waitTurn : null;
 
   const step = (d: number) => {
     const next = Math.min(Math.max(0, i + d), n - 1);
@@ -236,9 +273,12 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
   const act = async () => {
     if (actLock.current || clearLock.current || leaving || !action) return;
     if (gone) return onOpenInbox?.(item);
+    // A bot blocked on the person's answer: nothing to send, the answer goes in the message box (bot-remembers-minors d).
+    if (action === 'reply') return focusComposer();
     actLock.current = true;
     setError(null);
     setSent(false);
+    setSkipped(false);
     setActing(true);
     let waiting = false;
     try {
@@ -246,14 +286,24 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
         const found = onShow ? await onShow(item) : true;
         if (!found) setGone(true);
       } else {
-        await onAction(item, action);
-        if (resolving) {
+        const r = await onAction(item, action);
+        if (action === 'run_again' && r === 'skipped') {
+          setSkipped(true);
+          setSaid(RUN_AGAIN_SKIPPED);
+        } else if (resolving) {
           // Sent: wait for the close event. Still open after 5 s, the button comes back with a note.
           waiting = true;
+          if (action === 'run_again') {
+            setActing(false);
+            setStarted(true);
+            setSent(true);
+            setSaid('Started.');
+          }
           sentTimer.current = window.setTimeout(() => {
             sentTimer.current = null;
             actLock.current = false;
             setActing(false);
+            setStarted(false);
             setSent(true);
           }, sentWaitMs);
         }
@@ -270,9 +320,9 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
 
   const stacked = phone || narrow;
   const btnH = phone ? 'h-11 text-[14px]' : 'h-8';
-  const Icon = gone ? Inbox : action ? ICON[action] : null;
+  const Icon = gone ? Inbox : started ? Check : action ? ICON[action] : null;
   const busyAct = acting && resolving;
-  const label = gone ? 'Open in Inbox' : action ? (busyAct ? BUSY_LABEL[action] ?? ACTION_LABEL[action] : ACTION_LABEL[action]) : '';
+  const label = gone ? 'Open in Inbox' : action === 'reply' ? replyButtonLabel(bot, phone) : action ? (busyAct ? BUSY_LABEL[action] ?? ACTION_LABEL[action] : started ? 'Started' : ACTION_LABEL[action]) : '';
   // After a 409 switch: why Done went away (Mira's fix 5).
   const switchedHint =
     switched === 'answer'
@@ -281,15 +331,17 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
         ? 'This one clears when you Allow or Deny it on its card.'
         : switched === 'browser'
           ? `This one clears when you finish or decline it in ${bot}’s browser.`
-          : null;
-  const hint = gone ? 'Its card isn’t in this chat anymore.' : sent ? `Sent. This clears once ${bot} answers.` : switchedHint ?? askHint(item, action, bot, clearable);
+          : switched === 'tools'
+            ? 'This one clears when you press Done or Skip on its card in the chat.'
+            : null;
+  const hint = gone ? 'Its card isn’t in this chat anymore.' : sent ? (action === 'run_again' ? 'Started.' : `Sent. This clears once ${bot} answers.`) : skipped ? RUN_AGAIN_SKIPPED : switchedHint ?? askHint(item, action, bot, clearable);
   const stepBtn =
     'kws-hit inline-flex items-center justify-center w-7 h-7 rounded-lg border border-hairline-strong text-zinc-200 hover:bg-white/[0.08] disabled:opacity-40 disabled:cursor-default kw-focus';
 
   const buttons = (
     <div
       data-strip-buttons
-      className={phone ? `mt-2.5 flex gap-2 ${action === 'browser' && !gone ? 'flex-col-reverse' : ''}` : stacked ? 'mt-2 flex justify-end gap-2' : 'flex items-center gap-2 self-center row-start-2 col-start-2'}
+      className={phone ? `mt-2.5 flex gap-2 ${(action === 'browser' || action === 'tools') && !gone ? 'flex-col-reverse' : ''}` : stacked ? 'mt-2 flex justify-end gap-2' : 'flex items-center gap-2 self-center row-start-2 col-start-2'}
     >
       {clearable && (
         <button
@@ -297,7 +349,7 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
           data-strip-dismiss
           disabled={clearing || leaving}
           aria-busy={clearing || undefined}
-          aria-label="Done, clear it from Needs attention"
+          aria-label="Done, clear it from Needs you"
           onClick={() => void clear()}
           className={`kw-btn-ghost ${btnH} ${phone ? 'flex-1' : ''} disabled:opacity-60 disabled:cursor-default`}
         >
@@ -305,12 +357,24 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
           {clearing ? 'Clearing…' : 'Done, clear it'}
         </button>
       )}
+      {stopHere && (
+        <button
+          type="button"
+          data-strip-stop=""
+          disabled={leaving}
+          onClick={stopHere.onStop}
+          className={`kw-btn-ghost ${btnH} ${phone ? 'flex-1' : ''} whitespace-nowrap disabled:opacity-60 disabled:cursor-default`}
+        >
+          <Square size={10} aria-hidden="true" className="fill-current shrink-0" />
+          {stopHere.stopLabel || 'Stop'}
+        </button>
+      )}
       {action && (
         <button
           ref={actionRef}
           type="button"
           data-strip-action={gone ? 'inbox' : action}
-          disabled={busyAct || clearing || leaving}
+          disabled={busyAct || started || clearing || leaving}
           aria-busy={busyAct || undefined}
           aria-label={gone ? 'Open in Inbox' : actionName(action, bot)}
           onClick={() => void act()}
@@ -331,7 +395,7 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
         tabIndex={-1}
         data-needs-you-strip={item.id}
         data-action={action ?? 'none'}
-        data-strip-state={clearing ? 'clearing' : busyAct ? 'busy' : gone ? 'gone' : error ? 'error' : sent ? 'sent' : 'idle'}
+        data-strip-state={clearing ? 'clearing' : busyAct ? 'busy' : gone ? 'gone' : error ? 'error' : skipped ? 'skipped' : started ? 'started' : sent ? 'sent' : 'idle'}
         aria-labelledby={headId}
         onFocus={() => (hadFocus.current = true)}
         onBlur={(e) => {
@@ -370,18 +434,19 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
           </p>
           {/* The whole line, never cut: it wraps, and the box scrolls past 240 px. */}
           <p data-strip-line className="mt-0.5 text-body font-medium text-zinc-50 break-words">
-            {approvalLine(item) ?? askLine(item)}
+            {approvalLine(item) ?? bandLine(item, action)}
           </p>
           <p data-strip-hint className={`mt-0.5 text-meta ${gone ? 'text-zinc-300' : 'text-zinc-400'}`}>
             {hint}
           </p>
+          {!!turnHere?.rail?.length && <TurnRail rail={turnHere.rail} className="mt-1" />}
           {error && (
             <p role="alert" data-strip-error className="mt-1 text-meta text-bad break-words">
               {error}
             </p>
           )}
         </div>
-        {clearable || action ? buttons : null}
+        {clearable || action || stopHere ? buttons : null}
       </section>
     </>
   );

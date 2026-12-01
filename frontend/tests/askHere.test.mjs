@@ -75,7 +75,7 @@ test('one action per item: the server says it, else it is inferred from the kind
   assert.equal(m.askAction({ ...stopped, action: 'bogus' }), 'retry', 'an unknown action is ignored (older shape)');
   assert.equal(m.askAction({ ...stopped, action: null }), null, 'an explicit null: nothing resolves it but Done');
   assert.equal(m.askAction(item('delegation')), null);
-  assert.deepEqual(Object.values(m.ACTION_LABEL), ['Retry', 'Continue', 'Ask again', 'Go to the question', 'Go to the approval', 'Open the browser step']);
+  assert.deepEqual(Object.values(m.ACTION_LABEL), ['Retry', 'Continue', 'Ask again', 'Go to the question', 'Go to the approval', 'Open the browser step', 'Open Tools', 'Run again', 'Answer']);
 });
 
 test('the full line: the title whole; a title cut for a row gives way to the summary; an approval its question', () => {
@@ -180,13 +180,13 @@ test('strip, one ask in each state A1–A8: eyebrow, kind, the whole line, hint,
     assert.equal(head.textContent, 'Quant needs you', 'named by its eyebrow');
     assert.match(s.querySelector('[data-strip-kind]').textContent, new RegExp(`^${kind} · `));
     assert.doesNotMatch(s.querySelector('[data-strip-kind]').textContent, /Quant/, 'one bot in view: no name in the kind line');
-    assert.equal(s.querySelector('[data-strip-line]').textContent, m.askLine(it), 'the whole line');
+    assert.equal(s.querySelector('[data-strip-line]').textContent, m.bandLine(it, m.askAction(it)), 'the whole line');
     assert.doesNotMatch(s.querySelector('[data-strip-line]').getAttribute('class'), /truncate|line-clamp/, 'never cut');
     assert.equal(s.querySelector('[data-strip-hint]').textContent, m.askHint(it, m.askAction(it), 'Quant'));
     const buttons = [...s.querySelectorAll('[data-strip-buttons] button')];
     assert.ok(buttons[0].hasAttribute('data-strip-dismiss'), 'Done, clear it always shows, left of the action');
     assert.equal(buttons[0].textContent, 'Done, clear it');
-    assert.equal(buttons[0].getAttribute('aria-label'), 'Done, clear it from Needs attention');
+    assert.equal(buttons[0].getAttribute('aria-label'), 'Done, clear it from Needs you');
     if (label) {
       assert.equal(buttons[1].getAttribute('data-strip-action'), action);
       assert.equal(buttons[1].textContent, label);
@@ -202,7 +202,8 @@ test('strip, one ask in each state A1–A8: eyebrow, kind, the whole line, hint,
 test('strip: it reads the list, not the chat, so it shows when the notice is not rendered', () => {
   // No messages anywhere: the strip still says the ask (Oleks's row opened onto nothing)
   const d = parse(h(m.NeedsYouStrip, { asks: [stopped], onAction: noop, onDismiss: async () => {} }));
-  assert.equal(d.querySelector('[data-strip-line]').textContent, STALL);
+  // 33h: the band's own hint says Retry, so the line drops its trailing copy of it.
+  assert.equal(d.querySelector('[data-strip-line]').textContent, 'The model sent nothing for 120 s, so this reply was stopped.');
 });
 
 test('strip: steps through several asks (M1, M2), rings each one shown, and goes live when they close', async () => {
@@ -367,7 +368,8 @@ test('pinned row: hover and focus give the whole ask in a tooltip the row is des
   assert.equal(row.getAttribute('aria-label'), null, 'the row keeps its name');
   const tip = d.getElementById('pin-tip-quant');
   assert.equal(tip.getAttribute('role'), 'tooltip');
-  assert.ok(row.getAttribute('aria-describedby').split(' ').includes('pin-tip-quant'));
+  // aria-describedby lives on the row's one real button, not the div around it (Pixel's FIX on #1186: no duplicate)
+  assert.ok(row.querySelector('button').getAttribute('aria-describedby').split(' ').includes('pin-tip-quant'));
   assert.ok(tip.hasAttribute('hidden'), 'hidden until hover or focus');
   const [top, line] = tip.querySelectorAll('span');
   assert.match(top.textContent, /^Quant · Stopped · /);
@@ -634,8 +636,8 @@ test('29w: App passes stripOnlyApproval; ChatView keeps approvalCardInView from 
   // Round 3 (Rigel): followingCard comes from the same measurement, after onScroll has updated stickRef.
   assert.match(check, /setFollowingCard\(stickRef\.current && rows\.length > 0\)/);
   // Kept mounted (no re-enter animation, its state stays) and hidden at once: no new motion.
-  assert.match(chat, /className=\{stripAside \? 'hidden' : 'contents'\}.*\n\s*\{needsYouStrip\}\n\s*<\/div>/);
-  assert.doesNotMatch(chat, /\n\s*\{needsYouStrip\}\n\n\s*<form/);
+  assert.match(chat, /className=\{stripAside \? 'hidden' : 'contents'\}.*\n\s*\{stripNode\}\n\s*<\/div>/);
+  assert.doesNotMatch(chat, /\n\s*\{(?:needsYouStrip|stripNode)\}\n\n\s*<form/);
   // Round 2 (Mira): only keyboard focus hands off to the composer; a tap (Android focuses the button) must not
   // raise the soft keyboard over Allow / Deny.
   assert.match(chat, /onFocus=\{\(e\) => \(stripHadFocusRef\.current = \(e\.target as HTMLElement\)\.matches\(':focus-visible'\)\)\}/);
@@ -754,4 +756,32 @@ test('30h: the approval flash box is as wide as the card, and adds nothing to it
   // Top and bottom: the card's my-3 collapses through the wrapper only while the wrapper has no margin, padding,
   // border or its own formatting context, so none of those may join the wrapper (its one margin class is !mt-0).
   for (const c of onCls.filter((c) => c !== '!mt-0')) assert.doesNotMatch(c, /^!?(-?m[trblxy]?|p[trblxy]?|border|ring|flex|grid|inline|overflow|flow-root|w)-|^!?(flex|grid|inline-block|flow-root|border|contents)$/, c);
+});
+
+// 33h minor d (autonomy/done-pane-polish/brief.md): a stopped reply's Retry advice shows once in the band.
+test('33h: a stopped ask with Retry says the Retry advice once in the band; the line keeps the cause', () => {
+  const RETRY_IN_CHAT = 'Retry in the chat sends your message again.';
+  const crash = item('stopped', {
+    id: 'w-crash', title: '', retry: null, message_id: 'm-crash',
+    summary: `Couldn’t finish this reply: its model stopped without an answer. Try again, or switch its model. ${RETRY_IN_CHAT}`,
+  });
+  for (const it of [crash, stopped]) {
+    const d = parse(h(m.NeedsYouStrip, { asks: [it], onAction: noop, onDismiss: async () => {}, onShow: noop, now: NOW }));
+    const s = d.querySelector('[data-needs-you-strip]');
+    assert.equal(s.getAttribute('data-action'), 'retry');
+    const line = s.querySelector('[data-strip-line]').textContent;
+    const hint = s.querySelector('[data-strip-hint]').textContent;
+    const said = (line + ' ' + hint).match(/Retry[^.]* sends your (last )?message/g) ?? [];
+    assert.equal(said.length, 1, `the advice once, not twice: ${line} | ${hint}`);
+    assert.equal(hint, 'Retry sends your last message to Quant again.', 'the hint by the button keeps it');
+    assert.doesNotMatch(line, /Retry in the chat/, 'the line drops its trailing copy');
+  }
+  assert.equal(
+    m.bandLine(crash, 'retry'),
+    'Couldn’t finish this reply: its model stopped without an answer. Try again, or switch its model.',
+  );
+  // Only with a Retry button in the band: with no button, the line still says where Retry is.
+  assert.equal(m.bandLine(crash, null), m.askLine(crash));
+  // A line that is nothing but the advice keeps it.
+  assert.equal(m.bandLine(item('stopped', { title: RETRY_IN_CHAT }), 'retry'), RETRY_IN_CHAT);
 });

@@ -38,3 +38,32 @@ node perf/stream/run.mjs --n 300 --width 390 --message-html m.html  # the landed
 
 It needs `playwright-core` and a Chromium; point `PLAYWRIGHT_CORE` (path to its `index.mjs`) and `CHROMIUM`
 at them. Numbers depend on the machine and its load: compare runs from the same machine and the same hour.
+
+## Typing in a long chat (33j)
+
+`typing.mjs` opens the same harness chat, focuses the composer and types 57 keys 60 ms apart (Mira's UX-pass run).
+For each key it times keydown until after the next frame, and prints `p50`, `p95`, `max` (ms), the React `commits`
+and the page's DOM `nodes`. `?results=10` (its default `--results 10`) gives ten bot replies a smart result
+(tables, charts, metrics, findings, a timeline), spread evenly over the chat.
+
+```sh
+cd frontend
+npx vite build --config perf/stream/vite.config.mts          # on the team server: through bin/heavy
+node perf/stream/typing.mjs --n 100 --width 1440 --label after
+node perf/stream/typing.mjs --n 100 --width 390 --motion no-preference
+node perf/stream/typing.mjs --n 14 --results 0               # a short chat, to compare
+node perf/stream/typing.mjs --dist /path/to/other/dist ...   # another build (before and after on one machine)
+```
+
+## The UI budget in CI (ui-perf-budget)
+
+CI job `ui-perf` runs `perf/ui_budget.mjs`: this harness 3 times (`--n 300 --tokens 2000 --rate 50`, median of
+commitsPerSecond and p95FrameMs, lastWordsShown in every run) plus the gzip size of the app and the guest page from the
+normal build, against `perf/ui_budget.json`. Over a limit fails the job. Numbers and how the limits were set:
+autonomy/ui-perf-budget/impl.md. To set new limits, run the job with `--calibrate` on 3 runners and take the median.
+
+```sh
+cd frontend
+npm run build && npx vite build --config perf/stream/vite.config.mts   # on the team server: through bin/heavy
+node perf/ui_budget.mjs --dist dist --out results.json                  # PLAYWRIGHT_CORE, CHROMIUM as above
+```

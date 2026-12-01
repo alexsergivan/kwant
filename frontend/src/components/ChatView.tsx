@@ -3,9 +3,11 @@ import { parseWatchMeta, type WatchMeta } from '../missionWatch';
 import { flushSync } from 'react-dom';
 import { createStreamText, useStreamPart, useStreamThinking, useStreamWriting, type StreamText, type StreamView } from '../streamText';
 import { queuedText } from '../claudeVm';
+import { stepsWho } from '../toolLabel';
 import { QueuedBeside } from './QueuedBeside';
 import { WaitingBanner } from './WaitingBanner';
-import { answerPlaceholder, isTeamTurn, onlyAskOpen, turnRail, waitingStopLabel } from '../waitingState';
+import type { NeedsYouStripProps } from './NeedsYouStrip';
+import { answerPlaceholder, bannerYieldsToStrip, isTeamTurn, onlyAskOpen, turnRail, waitingStopLabel } from '../waitingState';
 import type { SwitchEntry } from '../watchLive';
 import { emptyTrialReplyLine, trialCardsAfter, trialOf } from '../showOnce';
 import { parsePick } from '../engines';
@@ -13,19 +15,28 @@ import { onContinuity } from '../continuity';
 import { TrialWaitsCard } from './SkillsPanel';
 import { agentSenderLabel, messageAbout, otherSenderLabel, senderLetter } from '../agentConnections';
 import { ArrowDown, ArrowUp, AtSign, Paperclip, Sparkles, ChevronDown, ChevronRight, Check, ChevronLeft, User, Users, Square, Settings2, Folder, GitBranch, Pencil, Pin, Monitor, CircleSlash } from 'lucide-react';
-import { ModernAvatar } from './ModernAvatar';
+import { ModernAvatar, creatureFor } from './ModernAvatar';
+import { replyThreadStyle } from './replyThread';
+import { botLooksRev, subscribeBotLooks } from '../botLooks';
 import { WorkingAvatar } from './WorkingAvatar';
 import { BotHome } from './BotHome';
 import { accountCardShows } from '../firstScreen';
-import { ChatHome, answerTarget, goodAt, recipientsOf, teamAnswerLine, teamChipLabel, teamChipTitle } from '../botHome';
+import { ChatHome, answerTarget, goodAt, recipientsOf, teamAnswerLine } from '../botHome';
 import { moodNoticed } from '../kwantMood';
+import { perkBot } from '../avatarLife';
+import { newestReplyIds } from '../avatarFaces';
 import { NewTag } from './NewTag';
-import { PHONE_QUERY, TOUCH_QUERY } from '../layout';
+import { ComposerPlusMenu } from './ComposerPlusMenu';
+import { PHONE_QUERY, SM_QUERY, TOUCH_QUERY } from '../layout';
 import { useMedia } from '../useMedia';
-import { composerStacked, fitPlaceholder, keyboardMode, measureText16, phonePlaceholder } from '../composer';
+import { answersChip, composerStacked, fitPlaceholder, hintLearned, hintLineShows, keyboardMode, markHintLearned, measureText16, phonePlaceholder, suggestedShows } from '../composer';
 import { isNewThing, markNewSeen, subscribeNew } from '../whatsNew';
-import { ModernApprovalCard, PendingApproval } from './ModernApprovalCard';
+import { ModernApprovalCard, PendingApproval, approvalAction } from './ModernApprovalCard';
+import { placeSettled } from '../settledPlace';
+import { deskGuestOf, deskHandoff, deskSentTo } from '../deskThread';
+import { DeskHandoffChip, DeskReplyComposer, DeskSentRow, useDeskThread } from './DeskReplyComposer';
 import { MentionPopover, MentionItem } from './MentionPopover';
+import { mentionHandle } from '../mentionHandle';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { StreamMarkdown } from './StreamMarkdown';
 import { ToolCallsList } from './ToolCallsList';
@@ -36,7 +47,7 @@ import { PinnedInstructions, PinnedItem } from './Instructions';
 import { DelegationMeta, parseDelegationMeta } from '../threads';
 import { QuestionMeta, foldedAnswerIds, parseMetaObject, parseQuestionMeta } from '../questions';
 import { fromTelegram, sentToTelegram } from '../telegram';
-import { AllowedFromTelegram, ViaTelegram } from './TelegramMarks';
+import { AllowedFromTelegram, AllowedInApp, DeniedInApp, ViaTelegram } from './TelegramMarks';
 import { RefusedCustomerCall } from './RefusedCustomerCall';
 import { HumanStep, HumanStepMeta, parseHumanStepMeta } from '../humanSteps';
 import { LiveActivity, foldLiveSteps, hasThinkingText, parseActivityMeta } from '../activity';
@@ -46,7 +57,7 @@ import { pagesOfReply, type ReplyPage } from '../browserPages';
 import { ReplyCheckLine } from './ReplyCheckLine';
 import { replyOutcome } from '../replyOutcome';
 import { effortWords, isCliRunLine } from '../reasoningEcho';
-import { FailoverNote, REPLY_NAME, REPLY_NAME_LINE_LIVE_HEIGHT, ReplyMeta, replyNameLine } from './ReplyMeta';
+import { FailoverNote, MessageTime, REPLY_NAME, REPLY_NAME_LINE_LIVE_HEIGHT, ReplyMeta, replyNameLine } from './ReplyMeta';
 import { assignSwitchNotes, liveSwitchNote, type SwitchNote } from '../failoverNotes';
 import { savedFailoverHandoff, savedFailoverNotice } from '../failover';
 import { SuggestionMeta, parseSuggestionMeta } from '../mcpSuggestions';
@@ -72,7 +83,8 @@ import type { Attachment } from '../attachments';
 import type { PointSink } from './PointLayer';
 import { DropRecipient, FOLDER_NOTE, dragHasFiles, dropAnnouncement, dropCard, leaveMs, modalOpen, previewDrag, splitDrop, windowDragWatch } from '../dragPreview';
 import { DropBot, DropLayer, DropPhase } from './DropLayer';
-import { EarlierCopies, FileTiles, PointChip, UploadChip } from './Attachments';
+import { EarlierCopies, FileTiles, KeepFilesChip, PointChip, UploadChip } from './Attachments';
+import { KeepTarget, saysCantSeeFile } from '../keepFile';
 import { arrangeSharedFiles, botDisplayName, botOf, madeWithCaption, shareInfo } from '../sharedFiles';
 import { parseToolNoteMeta } from '../toolNotes';
 import { ToolFailureLine } from './ToolFailureLine';
@@ -81,17 +93,19 @@ import { ToolNoteLine } from './ToolNoteLine';
 import { ranOnLabel } from '../engines';
 import { replyCostWords, replyTokens } from '../modelUsage';
 import { parseRoutingMeta, ranOnAccount } from '../spaces';
-import { SetupNeededCard, parseSetupMeta } from './SetupNeededCard';
+import { SetupNeededCard, newestSetupId, parseSetupMeta } from './SetupNeededCard';
 import { ConnectionSuggestionMeta, parseConnectionMeta } from '../connectionSuggestions';
-import { routeReasonText, routeWhyText } from '../routeReason';
+import { routeLineWhy, routeRole, routeWhyText } from '../routeReason';
 import { useInbox } from '../inboxStore';
-import { doneItemsOf, doneOf } from '../replyDone';
+import { doneItemsOf, doneOf, onlyNoteSteps } from '../replyDone';
+import { parseToolCalls } from '../mcp';
 import { APPROVE_TEXT, approveRowId, changePlaceholder, refocusAfterApprove } from '../approvalAsk';
 import { DoneCheckLine } from './DoneMarker';
 import { ApproveRow } from './ApproveRow';
 import { CopyGhost } from './CopyGhost';
 import { copyText } from '../copyText';
 import { ContinuedLine, MessageMore, MessageMoreError } from './MessageMore';
+import { ChatStartLine, EarlierButton, type EarlierState } from './ChatStart';
 import { CONTINUE_LABEL, canContinueFrom } from '../continueChat';
 import { RoutineRow } from './RoutineRow';
 import { routineOf } from '../routineRow';
@@ -109,14 +123,14 @@ import { IDEA_MAX, isIdeaCommand } from '../ideas';
 import { ideaBlockedLine, ideaLength } from '../ideaShell';
 import { JarIcon } from './JarIcon';
 import { consultedNames, hideStreamingDecisions, messageDecisions, parseWorkAhead } from '../decideFirst';
-import { approvalScrollAction, fullyVisible, isNearBottom, nextFollowing } from '../approvalVisibility';
-import { approvalPillShows, stripStepsAside } from '../askHere';
+import { approvalScrollAction, fullyVisible, holdPlaceBy, inputStopsFollowing, isAtBottom, isNearBottom, lazyRowsHold, nextFollowing, scrollIntent } from '../approvalVisibility';
+import { approvalPillShows, isBlockedOnPerson, replyPlaceholder, stripStepsAside } from '../askHere';
 import { DecidingLine, DecisionChips, WorkAheadBody } from './Proactive';
 import { RouteChoiceMeta, parseRouteChoiceMeta, questionsOfReplies } from '../routeChoice';
 import { SmartActionsSlot } from './results/SmartActions';
 import { WorkingStrip } from './WorkingStrip';
 import { ScrollRow } from './ScrollRow';
-import { liveBubble, waitingOn } from '../workingStrip';
+import { liveBubble, liveTurnStart, waitingOn } from '../workingStrip';
 import { COMPOSE_PREFILL_EVENT, withPrefill } from './results/SmartResult';
 import { FilesPreviewOnly } from './results/Files';
 import { ReactionButtons, ReplyButton, ReplyChip, ReplyQuote } from './MessageReactions';
@@ -124,6 +138,9 @@ import { DictationAnnouncer, DictationLine, DictationSetupPopover, MicButton, us
 import { ReactResult, Reaction, ReplyRef, botNameOf, excerptOf, questionMessageId, reactionOf, replyRefOf } from '../reactReply';
 import type { FloorResolveOpts } from '../dev/types';
 import { useAfterRender } from '../focusAfterRender';
+
+// chat-scroll-holds-place: 33q's lazy rows only where they hold still (not WebKit, see lazyRowsHold).
+const LAZY_ROWS = typeof navigator === 'undefined' || lazyRowsHold(navigator.userAgent);
 
 /** 31q: px the desktop mention tag keeps clear below the composer's top hairline. */
 const NEW_TAG_CLEAR = 4;
@@ -169,12 +186,15 @@ export interface QueuedState {
   named?: boolean;
 }
 
-/** "Drafter: Write" for a resolved approval row; the card's own words, nothing computed. */
+/**
+ * 33a: "Drafter wanted to run a command" for a kept approval line (app or Telegram): the card's own
+ * "<Bot> wants to …" words (approvalAction), in the past.
+ */
 function approvalLead(a: PendingApproval): string {
   const d = (a.details ?? {}) as Record<string, unknown>;
   const who = typeof d.kwant_name === 'string' && d.kwant_name ? d.kwant_name : null;
-  const what = typeof d.summary === 'string' && d.summary ? d.summary : a.tool_name;
-  return who ? `${who}: ${what}` : what;
+  const action = approvalAction(a);
+  return who ? `${who} wanted to ${action}` : `Wanted to ${action}`;
 }
 
 export interface DiscussionState {
@@ -235,11 +255,16 @@ function SenderLetter({ name }: { name: string }) {
 }
 const REPLY_AVATAR_PHONE = 20;
 const REPLY_BUBBLE = 'px-3.5 py-3 sm:p-5 rounded-2xl text-sm leading-relaxed shadow-sm w-full';
-const REPLY_BUBBLE_BOT = 'bg-zinc-900/60 text-zinc-200 rounded-tl-sm border border-zinc-800/80';
+/** bubble-not-alert: a bot reply is text on the page with its creature thread; boxes are for yours, guests and status. */
+const REPLY_PLAIN = 'kw-reply-plain text-sm leading-relaxed text-zinc-200 w-full';
 // 25b: a customer's or a bot's chat-API message, on the left. Outline only: not yours (filled, lighter), not a bot reply (filled); never violet.
 const OTHER_BUBBLE = 'bg-transparent text-zinc-200 rounded-tl-sm border border-zinc-700';
 
 export interface ChatViewProps {
+  /** kg1: given, the paperclip becomes "+" (Attach files, New pocket app) and this opens the gallery sheet. */
+  onNewPocketApp?: () => void;
+  /** Pocket kits this kwant can make, for the menu's teaser line. */
+  pocketTeaser?: string;
   /** H3: a line under the person's held message ("Waiting for Juno: …", Try again), by message id. */
   heldNotes?: Record<string, React.ReactNode>;
   /**
@@ -267,7 +292,7 @@ export interface ChatViewProps {
   /** 0.8.0 B3: this bot's pre-push cards (Dev mode), shown above its approvals. */
   prepush?: React.ReactNode;
   /** Approvals answered in Telegram (G4), kept as a resolved row; `refused` marks a customer's call nobody allowed (22d). */
-  settledApprovals?: (PendingApproval & { refused?: true })[];
+  settledApprovals?: (PendingApproval & { refused?: true; via?: 'app'; denied?: { reason: string | null } })[];
   isStreaming: boolean;
   streamingSpeakerName?: string;
   /** `attachments` are files already uploaded from the composer. */
@@ -287,6 +312,8 @@ export interface ChatViewProps {
   routingState?: RoutingState | null;
   onCancelDiscussion?: () => void;
   teamMembers?: Array<{ id: string; name: string; title: string; avatar_sprite: string }>;
+  /** The team's lead, for the Answers chip's "<lead> leads" (composer-diet a). */
+  teamLeadId?: string | null;
   teamId?: string;
   teamName?: string;
   workspacePath?: string;
@@ -347,6 +374,15 @@ export interface ChatViewProps {
   onContinueFrom?: (msg: ChatMessage) => Promise<string | void>;
   /** The open thread's kind ('chat' or 'delegation'); absent in the bot's main chat. */
   threadKind?: string | null;
+  /**
+   * failed-handoff-retry: in a hand-off's thread, the failed hand-off's board task; Retry reruns it, so the result goes
+   * back to the chat that asked. Null when this thread has no failed hand-off with a task: its notices then offer no
+   * Retry, since sending the message again here would rerun the helper without ever reaching the lead.
+   */
+  handOffTaskId?: string | null;
+  /** The open thread's `created_by` and title: "pocket-guest" is a front desk guest's thread (its composer replies to the guest). */
+  threadCreatedBy?: string | null;
+  threadTitle?: string | null;
   /** A continued chat's quiet first line, linking back to the message it came from. */
   continuedFrom?: { text: string; onOpen: () => void } | null;
   /** Goes up when the composer should take focus (a new continued chat just opened). */
@@ -359,6 +395,8 @@ export interface ChatViewProps {
   needsYouStrip?: React.ReactNode;
   /** 22i: the strip shows an ask here, so the working line drops its own "Answer ↑". */
   needsYouOpen?: boolean;
+  /** thread-waiting-once: the bots with an open question on the Needs-you strip here (their ids). */
+  stripQuestionBots?: string[];
   /** 29w: the strip's only ask is this chat's live approval, so it steps aside while that card's buttons are on screen. */
   stripOnlyApproval?: boolean;
   /** 30a: the strip offers "Go to the approval" for a live approval here, so the "Approval waiting" pill steps aside. */
@@ -368,6 +406,12 @@ export interface ChatViewProps {
   viewingHistory?: boolean;
   /** Leaves that window for the latest messages. */
   onJumpToLatest?: () => void;
+  /** 33k: whether earlier messages exist ('more'), are loading, or the first message is shown ('start'). Unset: neither line. */
+  earlier?: EarlierState;
+  /** 33k: the start line's words ("Start of this conversation" in a thread); defaults to the direct-chat line. */
+  startLabel?: string;
+  /** 33k: loads the page before the first message and puts it in front of `messages`; true when messages came in front. */
+  onLoadEarlier?: () => boolean | Promise<boolean>;
   /** Under the header: the bot's conversations and the open thread's controls. */
   subHeader?: React.ReactNode;
   /** Phone only: the header's second line in place of the subtitle (the thread picker in a bot's chat). */
@@ -396,8 +440,8 @@ export interface ChatViewProps {
   renderBotAction?: (msg: ChatMessage, meta: BotActionMeta, flash: boolean) => React.ReactNode;
   /** 0.9.0 P5: a bot's tool-note line (meta kind "tool_note"); "See the note" opens it on Connections. */
   onOpenToolNote?: (noteId: string) => void;
-  /** 0.9.5: a connection-failure line's fix button (meta kind "tool_failure") opens Connections. */
-  onOpenConnections?: () => void;
+  /** 0.9.5: a connection-failure line's fix button (meta kind "tool_failure") opens Connections; 34h: on that row. */
+  onOpenConnections?: (connectionId?: string) => void;
   /** A mission watcher's check report (message meta kind "watch"). */
   renderWatchReport?: (msg: ChatMessage, meta: WatchMeta, flash: boolean) => React.ReactNode;
   /** A bot's proposal to hire a new bot (message meta kind "hire_proposal"). */
@@ -416,6 +460,8 @@ export interface ChatViewProps {
   spaceId?: string;
   /** A short notice at the corner of the window (dictation stopped because you left the chat). */
   onToast?: (title: string, detail?: string) => void;
+  /** routine-row-opens-history: a routine row's History opens Routines on the routine with that name. */
+  onOpenRoutineHistory?: (name: string) => void;
   /** Opens Settings › All spaces › Usage at the daily spending stop. */
   onOpenUsage?: () => void;
   /** Opens App settings at the Computer card, "Run Claude inside the VM" focused (isolation notices). */
@@ -439,6 +485,8 @@ export interface ChatViewProps {
   awaitingAnswer?: boolean;
   /** …and the pause is a browser step (sign-in, CAPTCHA) rather than a question. */
   awaitingBrowser?: boolean;
+  /** 0.9.55: the step wait is a Tools fix (with awaitingBrowser): Tools words instead of browser ones. */
+  awaitingTools?: boolean;
   /** The bot whose question the open chat's turn waits on (its id and name), for the waiting banner. */
   awaitingBot?: { id: string; name: string } | null;
   /** The running reply's steps so far (thinking, tools, waits). */
@@ -475,94 +523,92 @@ export const renderFormattedText = (text: string): React.ReactNode => {
   });
 };
 
-const LayaRoutingCard: React.FC<{ routing: RoutingState; spaceName?: string }> = ({ routing, spaceName }) => {
+/**
+ * 36c router-one-line: who answers, as one quiet line. "✦ Sent to Quant, the team lead · Why · Change".
+ * The short why shows inline from md up and behind "Why" on phones; "Change" opens the candidates in place.
+ * The router's own name and its offline note never show here: Details (routeWhyText) and Settings keep them.
+ */
+export const LayaRoutingCard: React.FC<{ routing: RoutingState; spaceName?: string }> = ({ routing }) => {
+  const [whyOpen, setWhyOpen] = useState(false);
+  const [othersOpen, setOthersOpen] = useState(false);
   const deciding = routing.phase === 'deciding';
   const isDiscuss = routing.mode === 'discuss';
-  const why = routeReasonText(routing);
-  const pool = routing.candidateCount ?? (routing.candidates.length || null);
-  const where = spaceName ? ` in ${spaceName}` : '';
+  const role = routeRole(routing);
+  const why = routeLineWhy(routing);
+  const others = routing.candidates;
+  const ids = `kw-route-${routing.contextId ?? 'live'}`;
+  const link =
+    'inline-flex items-center min-h-[44px] -my-3 px-1.5 rounded-md text-sky-300 font-medium hover:text-sky-200 md:min-h-0 md:my-0 md:py-0.5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 focus-visible:outline-offset-2';
 
   return (
-    <div className="flex items-start gap-3.5 w-full max-w-5xl" aria-live="polite">
-      <div className="w-[34px] h-[34px] flex-shrink-0 rounded-full bg-sky-500/15 border border-sky-500/40 flex items-center justify-center shadow-sm shadow-sky-500/10">
-        <Sparkles size={16} className={`text-info ${deciding ? 'animate-pulse' : ''}`} />
+    <div className="flex flex-col items-start w-full max-w-5xl pl-1 text-[13px] leading-5 text-zinc-400" data-route-line>
+      <div className="flex items-center gap-x-2 gap-y-1 flex-wrap min-w-0" aria-live="polite">
+        <Sparkles size={14} aria-hidden="true" className={`text-sky-300 flex-shrink-0 ${deciding ? 'motion-safe:animate-pulse' : ''}`} />
+        {deciding ? (
+          <span className="inline-flex items-center gap-1.5">
+            <span>Choosing who answers</span>
+            <span className="inline-flex gap-0.5" aria-hidden="true">
+              {[0, 1, 2].map((i) => (
+                <span key={i} className="w-1 h-1 rounded-full bg-sky-300 motion-safe:animate-bounce" style={{ animationDelay: `${i * 150}ms` }} />
+              ))}
+            </span>
+          </span>
+        ) : (
+          <>
+            <span className="min-w-0">
+              {isDiscuss ? 'Team discussion led by ' : 'Sent to '}
+              <b className="font-semibold text-zinc-200">{routing.kwantName}</b>
+              {role && `, ${role}`}
+              {why && <span className="hidden md:inline"> · {why}</span>}
+            </span>
+            {why && (
+              <button type="button" className={`${link} md:hidden`} aria-expanded={whyOpen} aria-controls={`${ids}-why`} onClick={() => setWhyOpen((o) => !o)}>
+                Why
+              </button>
+            )}
+            {others.length > 1 && (
+              <button type="button" className={link} aria-expanded={othersOpen} aria-controls={`${ids}-others`} onClick={() => setOthersOpen((o) => !o)}>
+                Who else
+              </button>
+            )}
+          </>
+        )}
       </div>
-      <div className="flex flex-col items-start min-w-0 flex-1 max-w-4xl">
-        <div className="flex items-center gap-2 mb-1.5 text-[11px] text-zinc-400 font-medium">
-          <span className="text-zinc-200">Laya</span>
-          <span className="text-zinc-500">· router</span>
+      {!deciding && why && whyOpen && (
+        <p id={`${ids}-why`} className="md:hidden mt-1 pl-[22px] text-xs text-zinc-400 motion-safe:animate-[kw-opacity-in_160ms_ease-out_both]">
+          {why}
+        </p>
+      )}
+      {!deciding && othersOpen && others.length > 1 && (
+        <div
+          id={`${ids}-others`}
+          role="group"
+          aria-label="Who else could answer"
+          className="mt-2 pl-[22px] flex flex-col gap-1.5 motion-safe:animate-[kw-opacity-in_160ms_ease-out_both]"
+        >
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {others.map((c) => {
+              const chosen = c.id === routing.kwantId;
+              return (
+                <span
+                  key={c.id}
+                  title={c.title && c.title !== c.name ? `${c.name}, ${c.title}` : c.name}
+                  className={`flex items-center gap-1.5 pl-0.5 pr-2.5 py-0.5 rounded-full border text-[11px] ${
+                    chosen ? 'border-sky-400/60 bg-sky-500/20 text-sky-100' : 'border-transparent bg-transparent text-zinc-400 cursor-default'
+                  }`}
+                >
+                  <ModernAvatar role={c.name} name={c.name} size={18} mood="idle" />
+                  <span>{c.name}</span>
+                  {chosen && <Check size={11} className="text-info" aria-label="answering" />}
+                </span>
+              );
+            })}
+          </div>
+          <span className="text-xs text-zinc-400">After {routing.kwantName} replies, tap “Wrong bot?” in its Details to send your message to one of them.</span>
         </div>
-        <div className="px-4 py-3 rounded-2xl rounded-tl-sm bg-sky-950/20 border border-sky-500/20 text-sm text-zinc-200 shadow-sm w-full">
-          {deciding ? (
-            <div className="flex items-center gap-2">
-              <span>
-                {pool ? `Choosing from ${pool} ${pool === 1 ? 'bot' : 'bots'}${where}` : `Choosing who's best to answer${where}`}
-              </span>
-              <span className="inline-flex gap-0.5" aria-hidden="true">
-                {[0, 1, 2].map((i) => (
-                  <span
-                    key={i}
-                    className="w-1 h-1 rounded-full bg-sky-300 animate-bounce"
-                    style={{ animationDelay: `${i * 150}ms` }}
-                  />
-                ))}
-              </span>
-            </div>
-          ) : (
-            <div className="flex flex-col gap-0.5">
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <span>{isDiscuss ? 'Starting a team discussion led by' : 'Sending your question to'}</span>
-                <span className="font-semibold text-sky-200">{routing.kwantName}</span>
-                {routing.kwantTitle && <span className="text-zinc-400 text-xs">({routing.kwantTitle})</span>}
-              </div>
-              {why && <span className="text-xs text-zinc-400">{why}</span>}
-              {routing.fallback && <span className="text-xs text-amber-300/90">Picked by keywords (Laya is offline)</span>}
-            </div>
-          )}
-
-          {routing.candidates.length > 0 && (
-            <div className="mt-2.5 flex items-center gap-1.5 flex-wrap">
-              {routing.candidates.map((c, i) => {
-                const chosen = !deciding && c.id === routing.kwantId;
-                return (
-                  <div
-                    key={c.id}
-                    title={`${c.name} — ${c.title}`}
-                    className={`flex items-center gap-1.5 pl-0.5 pr-2.5 py-0.5 rounded-full border text-[11px] transition-all duration-300 ${
-                      chosen
-                        ? 'border-sky-400/60 bg-sky-500/20 text-sky-100 scale-105'
-                        : deciding
-                          ? 'border-zinc-700/60 bg-zinc-900/60 text-zinc-300 animate-pulse'
-                          : 'border-zinc-800 bg-zinc-900/40 text-zinc-500 opacity-50'
-                    }`}
-                    style={deciding ? { animationDelay: `${i * 200}ms` } : undefined}
-                  >
-                    <ModernAvatar role={c.name} name={c.name} size={18} />
-                    <span>{c.name}</span>
-                    {chosen && <Check size={11} className="text-info" />}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      </div>
+      )}
     </div>
   );
-};
-
-/** True below Tailwind's sm breakpoint, kept in sync with resizes. */
-const useNarrow = () => {
-  const query = '(max-width: 639px)';
-  const [narrow, setNarrow] = useState(() => typeof window !== 'undefined' && !!window.matchMedia?.(query).matches);
-  useEffect(() => {
-    const mq = window.matchMedia?.(query);
-    if (!mq) return;
-    const on = () => setNarrow(mq.matches);
-    mq.addEventListener('change', on);
-    return () => mq.removeEventListener('change', on);
-  }, []);
-  return narrow;
 };
 
 /**
@@ -577,14 +623,31 @@ const StreamPart = React.memo(function StreamPart({ stream, part, onGrow }: { st
   const streamingText = useStreamPart(stream, part);
   useEffect(onGrow, [streamingText, onGrow]);
   if (part === 'thinking') return <>{streamingText}</>;
-  return (
-    <div className="kw-wa-in kw-wa-hold">
-      <StreamMarkdown content={shownWords(streamingText)} />
-    </div>
-  );
+  // 36d: the words stream under the scene (behind its hairline); the scene stays, so nothing holds its height.
+  return <StreamMarkdown content={shownWords(streamingText)} />;
 });
 
+/** 33j: one empty list, so a chat without reroute targets doesn't hand the rows a new array on every render. */
+const NO_REROUTE_TARGETS: Array<{ id: string; name: string; title: string }> = [];
+/** 33j: likewise for kept approval lines, which the rows place among the messages (33a). */
+const NO_SETTLED: NonNullable<ChatViewProps['settledApprovals']> = [];
+
+/**
+ * 33j: the loaded message rows, drawn by ChatView through a ref so a keystroke in the composer doesn't redraw them.
+ * `deps` lists every ChatView value the rows read (directly or through the handlers they hold); the rows redraw
+ * only when one of them changes. The composer's own state (its text, focus, dictation, uploads) is never in it.
+ * A fragment: no box of its own, so the log's spacing and layout are as before.
+ */
+const MessageRows = React.memo(
+  function MessageRows({ draw }: { draw: React.MutableRefObject<() => React.ReactNode>; deps: readonly unknown[] }) {
+    return <>{draw.current()}</>;
+  },
+  (a, b) => a.draw === b.draw && a.deps.length === b.deps.length && a.deps.every((v, i) => Object.is(v, b.deps[i])),
+);
+
 export const ChatView: React.FC<ChatViewProps> = ({
+  onNewPocketApp,
+  pocketTeaser,
   heldNotes,
   dropOff = false,
   title,
@@ -597,7 +660,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   streamingThinking: streamingThinkingProp = '',
   pendingApprovals,
   prepush,
-  settledApprovals = [],
+  settledApprovals = NO_SETTLED,
   isStreaming,
   streamingSpeakerName,
   onSendMessage,
@@ -611,6 +674,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   routingState,
   onCancelDiscussion,
   teamMembers,
+  teamLeadId,
   teamId,
   teamName,
   workspacePath,
@@ -650,15 +714,22 @@ export const ChatView: React.FC<ChatViewProps> = ({
   highlightRing,
   needsYouStrip,
   needsYouOpen,
+  stripQuestionBots,
   stripOnlyApproval = false,
   stripHasApproval = false,
   onContinueFrom,
   threadKind,
+  handOffTaskId = null,
+  threadCreatedBy,
+  threadTitle,
   continuedFrom,
   focusComposerKey,
   onHighlightDone,
   viewingHistory,
   onJumpToLatest,
+  earlier,
+  startLabel,
+  onLoadEarlier,
   subHeader,
   threadLine,
   notice,
@@ -678,11 +749,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
   renderWatchReport,
   renderHire,
   renderRouteChoice,
-  rerouteTargets = [],
+  rerouteTargets = NO_REROUTE_TARGETS,
   onSendToOtherBot,
   onOpenAccounts,
   spaceId,
   onToast,
+  onOpenRoutineHistory,
   onOpenUsage,
   onOpenComputerSettings,
   budgetBotId = null,
@@ -695,6 +767,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   recheckingEngines,
   awaitingAnswer,
   awaitingBrowser,
+  awaitingTools,
   awaitingBot,
   liveActivity,
   liveAudit,
@@ -703,7 +776,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   deciding,
   onChangeDecision,
 }) => {
-  const narrow = useNarrow();
+  // A changed avatar look re-tints the reply bubbles, as it already redraws the avatars.
+  useSyncExternalStore(subscribeBotLooks, botLooksRev, botLooksRev);
   const [internalIsVmPaneOpen, setInternalIsVmPaneOpen] = useState(false);
   const vmOpen = isVmPaneOpen !== undefined ? isVmPaneOpen : internalIsVmPaneOpen;
   const toggleVm = onToggleVmPane || (() => setInternalIsVmPaneOpen((prev) => !prev));
@@ -713,10 +787,53 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // rows while in use. Desktop never changes.
   const phone = useMedia(PHONE_QUERY);
   const touch = useMedia(TOUCH_QUERY);
+  // 33q: a row draws only the avatar this width shows (gutter from `sm` up, name line below), not both behind CSS.
+  const wideRows = useMedia(SM_QUERY);
 
   const [composerFocused, setComposerFocused] = useState(false);
+  // 34c: a tap elsewhere takes the focus on its press (mousedown), and leaving keyboard mode reflows the chat (the
+  // header grows, the thread bar comes back, the list pins to the bottom). Done inside the tap, that moved what the
+  // finger pressed before the release, so the click hit something else ("Show details" took two taps). A blur during
+  // a press leaves keyboard mode once that press is released (after its click); any other blur leaves at once.
+  const pressingRef = useRef(false);
+  const leaveAfterPressRef = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    const down = () => { pressingRef.current = true; };
+    const up = () => {
+      pressingRef.current = false;
+      const leave = leaveAfterPressRef.current;
+      leaveAfterPressRef.current = null;
+      // After the click this release sends, which comes in the same task.
+      if (leave) window.setTimeout(leave, 0);
+    };
+    window.addEventListener('mousedown', down, true);
+    window.addEventListener('mouseup', up, true);
+    // A press that turns into a drag or a scroll never sends mouseup.
+    window.addEventListener('dragstart', up, true);
+    window.addEventListener('touchcancel', up, true);
+    return () => {
+      window.removeEventListener('mousedown', down, true);
+      window.removeEventListener('mouseup', up, true);
+      window.removeEventListener('dragstart', up, true);
+      window.removeEventListener('touchcancel', up, true);
+      leaveAfterPressRef.current = null;
+    };
+  }, []);
+  const composerBlurred = () => {
+    if (!pressingRef.current) {
+      setComposerFocused(false);
+      return;
+    }
+    leaveAfterPressRef.current = () => setComposerFocused(!!textareaRef.current && document.activeElement === textareaRef.current);
+  };
+  const composerFocusedIn = () => {
+    leaveAfterPressRef.current = null;
+    setComposerFocused(true);
+  };
   const kbd = keyboardMode({ phone, touch, focused: composerFocused });
   const [fieldWidth, setFieldWidth] = useState(0);
+  // composer-diet b: the hint line under the field is learned once; the first sent message puts it away for good.
+  const [hintDone, setHintDone] = useState(hintLearned);
   const [uploads, setUploads] = useState<PendingUpload[]>([]);
   const stacked = composerStacked({ phone, focused: composerFocused, hasContent: inputVal.length > 0 || uploads.length > 0 });
   const [uploadNote, setUploadNote] = useState<string | null>(null);
@@ -746,7 +863,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // 31x: a paused budget is a lasting state (its banner replaces the tag until it clears), not a passing overlay,
   // so like streaming it makes no room; the room comes back when the budget clears and "mention" is still new.
   const budgetPaused = chatBudget?.state === 'paused';
-  // 31q: desktop's "New" on "@" sits 6 px above the field (#478). With nothing else above the field it poked
+  // 31q: "New" on "@" sits above the field (desktop 6 px, #478; phone 4 px, bot-remembers-minors c). With nothing else above the field it poked
   // past the composer's top edge into the chat and covered whatever scrolled under it. While it shows, the
   // composer grows by exactly that overhang (+4 px clear of the hairline), so the tag never sits on a message;
   // when it goes, so does the room. The chat's own follow-the-bottom pin handles the list getting shorter.
@@ -759,14 +876,31 @@ export const ChatView: React.FC<ChatViewProps> = ({
       newTagRoomRef.current = v;
       setNewTagRoom(v);
     };
-    if (!wrap || phone || isStreaming || budgetPaused || !mentionNew) return set(0);
+    // Round 2 (Mira): on a phone with the tools stacked under the text, "New" hides and its room goes with it.
+    if (!wrap || isStreaming || budgetPaused || !mentionNew || (phone && stacked)) return set(0);
     const measure = () => {
       const tag = wrap.querySelector<HTMLElement>('[data-new-tag="mention"]');
       if (!tag) return set(0);
+      const form = wrap.querySelector<HTMLElement>('[data-composer-form]');
+      // bot-remembers-minors c (phone): "New" stays on the "@" button's column but sits above the field, 4 px
+      // clear of its edge, as on desktop (31q). How far "@" is below the field's top changes with the layout
+      // (one row, or stacked under the text while typing), so it is measured, never assumed.
+      if (phone && form) {
+        const at = tag.closest('button');
+        if (at) form.style.setProperty('--kw-at-lift', `${Math.round(at.getBoundingClientRect().top - form.getBoundingClientRect().top)}px`);
+      }
       const r = tag.getBoundingClientRect();
       // Hidden for a moment (picker, dictation, drop layer): keep the room, so the chat doesn't jump.
       if (r.height === 0) return;
-      const edge = wrap.getBoundingClientRect().top + wrap.clientTop + NEW_TAG_CLEAR;
+      // bot-remembers-minors c: clear of the composer's top hairline, and of any box above the field inside the
+      // composer (the Needs-you card, the working line): the room sits right above the field, so it parts them.
+      let top = wrap.getBoundingClientRect().top + wrap.clientTop;
+      for (const el of wrap.querySelectorAll<HTMLElement>(':scope > *, :scope > [data-needs-you-slot] > *')) {
+        if (el === form || !form || el.hasAttribute('data-new-tag-room') || !(el.compareDocumentPosition(form) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
+        const b = el.getBoundingClientRect();
+        if (b.height > 0) top = Math.max(top, b.bottom);
+      }
+      const edge = top + NEW_TAG_CLEAR;
       const over = edge - r.top;
       const next = Math.max(0, Math.ceil(newTagRoomRef.current + over));
       if (Math.abs(next - newTagRoomRef.current) >= 1) set(next);
@@ -775,8 +909,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(measure);
     ro.observe(wrap);
+    const form = wrap.querySelector('[data-composer-form]');
+    if (form) ro.observe(form);
     return () => ro.disconnect();
-  }, [phone, isStreaming, budgetPaused, mentionNew]);
+  }, [phone, isStreaming, budgetPaused, mentionNew, stacked]);
   const rootRef = useRef<HTMLDivElement>(null);
   // Chips that came with the drop that just landed, by key, with their place in it (for the stagger).
   const [freshChips, setFreshChips] = useState<Record<string, number>>({});
@@ -805,17 +941,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
     onToast: onToast ? (t) => onToast(t) : undefined,
   });
 
-  const handleInsertTag = (tag: string) => {
-    playSfx('click');
-    setInputVal((prev) => {
-      const trimmed = prev.trim();
-      return trimmed ? `${trimmed} ${tag} ` : `${tag} `;
-    });
-    if (textareaRef.current) {
-      textareaRef.current.focus();
-    }
-  };
-
   // Fallback to fetch kwants and teams if not provided as props
   const [internalKwants, setInternalKwants] = useState<Array<{ id: string; name: string; title: string; avatar_sprite: string; preferred_model?: string }>>([]);
   const [internalTeams, setInternalTeams] = useState<Array<{ id: string; name: string; description?: string; member_kwants?: string[] }>>([]);
@@ -840,6 +965,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   const activeKwants = kwantsProp || internalKwants;
   // Every bot a message here can come from: names and ids resolve against these, never the chat title (P4).
+  // desk-host-reply-composer: a front desk guest's thread replies to the guest, never to the bot.
+  const deskGuest = useMemo(() => deskGuestOf(threadCreatedBy, messages, threadTitle), [threadCreatedBy, messages, threadTitle]);
+  const desk = useDeskThread(deskGuest, messages.length);
+  const deskBot = (home?.kind === 'bot' ? home.bot?.name : undefined) ?? title;
+  // keep-file-for-bot: a chat file the person keeps goes to this space's documents; the label names this
+  // chat's bot (a bot chat or its thread), or "your bots" in a channel or team chat.
+  const keepBot = home?.kind === 'bot' ? home.bot?.name ?? null : null;
+  const keepTarget = useMemo<KeepTarget | undefined>(() => (spaceId ? { space: spaceId, bot: keepBot } : undefined), [spaceId, keepBot]);
   const knownBots = useMemo(() => {
     const all: Array<{ id: string; name: string }> = [...activeKwants, ...(teamMembers ?? [])];
     if (home?.kind === 'bot' && home.bot) all.push({ id: home.bot.id, name: home.bot.name });
@@ -857,6 +990,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const liveSpeaker = streamingSpeakerName || title;
   // Who the live row shows: the current speaker in a discussion, else the replying bot.
   const liveName = discussionState?.inProgress && discussionState.currentSpeaker ? discussionState.currentSpeaker : liveSpeaker;
+  // The live reply's creature thread wears the live avatar's colour from its first frame (same args as that ModernAvatar).
+  const liveThread = replyThreadStyle(creatureFor(liveName, liveName).body);
+  // 36a: who the live steps' words name; never the team or room chat's title (stepsWho).
+  const stepsName = stepsWho({
+    discussing: discussionState?.inProgress,
+    currentSpeaker: discussionState?.currentSpeaker,
+    streamingSpeakerName,
+    title,
+    direct: home?.kind === 'bot',
+  });
   const livePages = useMemo(() => pagesOfReply(liveActivity?.steps), [liveActivity?.steps]);
   const savedTrail = useMemo((): { id: string; bot: string; pages: ReplyPage[] } | null => {
     const from = (m: ChatMessage) => {
@@ -902,6 +1045,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       type: 'kwant' as const,
       id: k.id,
       name: k.name,
+      handle: mentionHandle(k.name),
       title: k.title,
       goodAt: goodAt(k),
       avatar_sprite: k.avatar_sprite,
@@ -918,6 +1062,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
   const [mentionStartIndex, setMentionStartIndex] = useState<number>(-1);
   const [selectedIndex, setSelectedIndex] = useState(0);
+  // composer-diet a: the "@" the Answers chip typed, and how its list closed (see answersChipTap).
+  const chipUndo = useRef<{ before: string; after: string } | null>(null);
+  const chipClose = useRef<'pick' | 'dismiss' | null>(null);
 
   const checkMention = (text: string, cursorPos: number | null) => {
     if (cursorPos === null || cursorPos === undefined) {
@@ -943,6 +1090,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         const q = mentionQuery.toLowerCase();
         return (
           item.name.toLowerCase().includes(q) ||
+          (item.handle?.toLowerCase().includes(q) ?? false) ||
           (item.title && item.title.toLowerCase().includes(q)) ||
           (item.goodAt?.some((g) => g.toLowerCase().includes(q)) ?? false)
         );
@@ -970,7 +1118,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const textBefore = inputVal.slice(0, mentionStartIndex);
     const textAfter = inputVal.slice(cursorPos);
     markNewSeen('mention');
-    const mentionText = `@${item.name} `;
+    chipClose.current = 'pick';
+    const mentionText = `@${item.handle ?? item.name} `;
     const newVal = `${textBefore}${mentionText}${textAfter}`;
     setInputVal(newVal);
     setMentionQuery(null);
@@ -1008,6 +1157,99 @@ export const ChatView: React.FC<ChatViewProps> = ({
     el.scrollTop = homeShowingRef.current ? 0 : el.scrollHeight;
     lastScrollTopRef.current = el.scrollTop;
   };
+  // chat-scroll-holds-place: while the person reads (not following), nothing but their own input moves the messages.
+  // `userScrollAtRef`: when their last scrolling input came (wheel, touch, a scrolling key, a scrollbar drag); a scroll
+  // event soon after it is theirs. `placeRef`: the message they're looking at (nearest the middle) and its offset.
+  const userScrollAtRef = useRef(-Infinity);
+  const scrollbarDragRef = useRef(false);
+  const placeRef = useRef<{ row: Element; top: number; atScrollTop: number } | null>(null);
+  const userScrolling = () => scrollbarDragRef.current || performance.now() - userScrollAtRef.current < 400;
+  /** Takes the reader's place: the message row at the middle of the chat (a few points tried, rows have gaps). */
+  const takePlace = () => {
+    const el = scrollRef.current;
+    // While earlier messages load, the reader keeps scrolling and rows keep settling: the place 33k restores once
+    // they're drawn is where the first message is now, not where it was when the load began.
+    const a = earlierAnchorRef.current;
+    if (el && a) {
+      const first = el.querySelector(`[data-message-id="${CSS.escape(a.id)}"]`);
+      if (first) a.top = first.getBoundingClientRect().top - el.getBoundingClientRect().top;
+      a.fromBottom = el.scrollHeight - el.scrollTop;
+    }
+    if (!el || stickRef.current || jumpingRef.current) {
+      placeRef.current = null;
+      return;
+    }
+    const box = el.getBoundingClientRect();
+    const x = box.left + box.width / 2;
+    let row: Element | null = null;
+    for (const dy of [0, -40, 40, -120, 120]) {
+      row = document.elementFromPoint?.(x, box.top + box.height / 2 + dy)?.closest('[data-message-id]') ?? null;
+      if (row && el.contains(row)) break;
+      row = null;
+    }
+    placeRef.current = row ? { row, top: row.getBoundingClientRect().top - box.top, atScrollTop: el.scrollTop } : null;
+  };
+  /** Puts the reader's message back where it was when something above it changed height (a row settling from its
+   *  33q estimate, a chart measuring itself, a card above opening). Runs from the ResizeObservers, before the paint. */
+  const holdPlace = () => {
+    const el = scrollRef.current;
+    const p = placeRef.current;
+    if (!el || !p || stickRef.current || jumpingRef.current) return;
+    // Its row drawn anew (React replaced the element): the same message, found by its id.
+    const id = p.row.getAttribute('data-message-id');
+    const row = p.row.isConnected ? p.row : id ? el.querySelector(`[data-message-id="${CSS.escape(id)}"]`) : null;
+    if (!row) return takePlace();
+    const by = holdPlaceBy(p, { top: row.getBoundingClientRect().top - el.getBoundingClientRect().top, scrollTop: el.scrollTop });
+    if (by) {
+      el.scrollTop += by;
+      lastScrollTopRef.current = el.scrollTop;
+    }
+    takePlace();
+  };
+  // 33q: a jump (search hit, quote, waiting card) scrolls smoothly from the bottom. While it runs, rows it passes settle
+  // from their kw-row-lazy estimate, and the row re-pin below must not pull the view back. When it ends, one instant
+  // scroll lands it on the real heights (the smooth scroll set off from the estimates). Reduced motion is instant already.
+  const jumpingRef = useRef(false);
+  const jumpLeftRef = useRef(false);
+  const jumpUpRef = useRef(false);
+  const jumpEndRef = useRef<(() => void) | null>(null);
+  const onScreen = (target: HTMLElement, box: HTMLElement) => {
+    const r = target.getBoundingClientRect();
+    const b = box.getBoundingClientRect();
+    return r.bottom > b.top && r.top < b.bottom;
+  };
+  const jumpTo = (target: HTMLElement, block: ScrollLogicalPosition) => {
+    jumpEndRef.current?.();
+    const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const box = scrollRef.current;
+    if (reduce || !box) {
+      target.scrollIntoView({ block, behavior: 'auto' });
+      return;
+    }
+    jumpingRef.current = true;
+    jumpLeftRef.current = false;
+    jumpUpRef.current = target.getBoundingClientRect().top < box.getBoundingClientRect().top;
+    let t = 0;
+    const end = (settle: boolean) => {
+      box.removeEventListener('scrollend', onEnd);
+      window.clearTimeout(t);
+      if (jumpEndRef.current === stop) jumpEndRef.current = null;
+      // Only when the scroll got there: a reader who scrolled away mid-jump is not pulled back.
+      if (settle && target.isConnected && onScreen(target, box)) target.scrollIntoView({ block, behavior: 'auto' });
+      jumpingRef.current = false;
+    };
+    // A scrollend with the target still off screen (a wheel mid-jump can end one early while the jump goes on) waits
+    // for the next; the timer is the last word.
+    const onEnd = () => {
+      if (target.isConnected && onScreen(target, box)) end(true);
+    };
+    const stop = () => end(false);
+    jumpEndRef.current = stop;
+    box.addEventListener('scrollend', onEnd);
+    // The timer covers a browser without scrollend, or a target already in place.
+    t = window.setTimeout(() => end(true), 3000);
+    target.scrollIntoView({ block, behavior: 'smooth' });
+  };
   // A waiting card whose buttons are off screen while the person reads further up.
   const [approvalOffscreen, setApprovalOffscreen] = useState(false);
   // 29w: some card's Allow / Deny row is fully on screen (the same measurement), so the strip need not repeat it.
@@ -1029,16 +1271,44 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const onScroll = () => {
     const el = scrollRef.current;
     if (el) {
-      stickRef.current = nextFollowing(stickRef.current, { nearBottom: isNearBottom(el), scrollTop: el.scrollTop, lastScrollTop: lastScrollTopRef.current });
+      // 33q: during a jump up, a move down at the bottom is the reader taking over (the jump itself only goes up).
+      const backDown = jumpingRef.current && jumpUpRef.current && isNearBottom(el) && el.scrollTop > lastScrollTopRef.current + 1;
+      stickRef.current = nextFollowing(stickRef.current, {
+        nearBottom: isNearBottom(el),
+        atBottom: isAtBottom(el),
+        scrollTop: el.scrollTop,
+        lastScrollTop: lastScrollTopRef.current,
+        user: userScrolling(),
+      });
       lastScrollTopRef.current = el.scrollTop;
+      // A scroll event at the very position the place was taken at is one the chat made itself (33k's restore, a
+      // hold) arriving late: rows that settled since must still be held against that place, not baked into a new one.
+      const p = placeRef.current;
+      if (!p || userScrolling() || Math.abs(el.scrollTop - p.atScrollTop) > 0.5) takePlace();
+      // 33q: a jump that left the bottom, then the reader came back to it: the jump is over and the re-pin is theirs again.
+      if (jumpingRef.current) {
+        if (!stickRef.current) jumpLeftRef.current = true;
+        else if (jumpLeftRef.current || backDown) jumpEndRef.current?.();
+      }
     }
     checkApprovalVisible();
   };
   // Phone (0.6.13 spec A3/C2): the working strip is the one live line, so the stream drops what repeats it.
   // (`phone` is the A1 PHONE_QUERY flag above).
   const stripWaitsOn = isStreaming ? waitingOn({ live: liveActivity, queued: !!queued, awaitingAnswer: !!awaitingAnswer, awaitingBrowser: !!awaitingBrowser }) : null;
+  // #1278: when the live turn started, for the time on its name line. Taken once, when the row stops waiting in line,
+  // so it never ticks or moves; a step that started well before that (the chat was reopened mid-turn) moves it back.
+  // One ChatView serves every chat, so the start belongs to the chat and the bot it was taken for.
+  const liveStartRef = useRef<{ key: string; at: number } | null>(null);
+  const liveStartKey = `${contextKey ?? ''}|${streamingSpeakerName ?? ''}`;
+  if (!isStreaming || queued) liveStartRef.current = null;
+  else if (liveStartRef.current === null || liveStartRef.current.key !== liveStartKey) liveStartRef.current = { key: liveStartKey, at: Date.now() };
+  const liveStartedAt = liveStartRef.current === null ? null : liveTurnStart(liveActivity, liveStartRef.current.at);
   // What the live bubble holds before its first words: a pending approval reads as "waiting for your OK", not loading.
   const bubble = liveBubble({ live: liveActivity, queued: !!queued, awaitingAnswer: !!awaitingAnswer, awaitingBrowser: !!awaitingBrowser, writing });
+  // 36d: the scene is the one working status: getting started, a step, writing. Queued and waiting on the person stay plain.
+  // A step that waits on the person while words stream keeps today's open steps card (an ask never hides, 18f).
+  const sceneShown = bubble === 'starting' || (bubble === 'text' && !liveActivity?.steps.some((st) => st.status === 'waiting'));
   // The strip's "Answer ↑": the open question card, else the approval card, fully in view.
   const showWaitingCard = (on: 'question' | 'approval') => {
     if (on === 'approval') return showApproval();
@@ -1078,6 +1348,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
   // 29w: the Needs-you strip steps aside while its one ask is the live approval whose buttons are on screen.
   const stripAside = stripStepsAside({ strip: !!needsYouStrip, onlyApproval: stripOnlyApproval, cardInView: approvalCardInView, followingCard });
+  // thread-waiting-once (Mira's m6): the strip shows the same question, so the banner isn't drawn; the strip takes
+  // its Stop (not in a thread: the thread header has Stop) and the team rail. Without the strip the banner stays.
+  const bannerYields = bannerYieldsToStrip({ askOnly, askerId: awaitingBot?.id, stripQuestionBots, stripAside });
+  const stripNode =
+    bannerYields && React.isValidElement<NeedsYouStripProps>(needsYouStrip)
+      ? React.cloneElement(needsYouStrip, {
+          waitTurn: { bot: awaitingBot!.id, rail: askRail, stopLabel: waitingStopLabel(teamChat), onStop: threadKind ? undefined : onCancelDiscussion },
+        })
+      : needsYouStrip;
   const stripSlotRef = useRef<HTMLDivElement | null>(null);
   const stripHadFocusRef = useRef(false);
   // Its "Go to the approval" brings the card into view and the strip goes: focus that was in it goes to the
@@ -1100,6 +1379,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       queued={!!queued}
       awaitingAnswer={!!awaitingAnswer}
       awaitingBrowser={!!awaitingBrowser}
+      awaitingTools={!!awaitingTools}
       writing={writing}
       // 22i: one ask gets one button. While the Needs-you strip shows it, the strip's Go to … is that button.
       onAnswer={needsYouOpen ? undefined : showWaitingCard}
@@ -1116,20 +1396,117 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (!el || typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(() => {
       if (stickRef.current) pinToBottom(el);
+      else holdPlace();
       checkApprovalVisible();
     });
     ro.observe(el);
     el.querySelectorAll('[data-approval-card]').forEach((c) => ro.observe(c));
     return () => ro.disconnect();
   }, [approvalKey]);
+  // 33q: rows settle to their real height after the first paint (kw-row-lazy rows start at an estimate, a chart
+  // measures its width), so while the person follows the bottom a row changing height keeps the newest in view.
+  // Only a real change of height counts, and never during a jump. chat-gap-scroll: a row new to this list is measured
+  // when it's observed, before the pin below lands on it: a row below the screen still has its 160 px estimate then,
+  // and draws at its real height a frame later. Its first observation used to be ignored, so with no reply streaming
+  // (nothing else re-pins) the newest message stayed that difference below the view.
+  const rowHeightsRef = useRef(new WeakMap<Element, number>());
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const heights = rowHeightsRef.current;
+    const ro = new ResizeObserver((entries) => {
+      let grew = false;
+      for (const e of entries) {
+        const h = e.borderBoxSize?.[0]?.blockSize ?? e.contentRect.height;
+        const was = heights.get(e.target);
+        heights.set(e.target, h);
+        if (was !== undefined && Math.abs(was - h) > 0.5) grew = true;
+      }
+      if (grew && stickRef.current && !jumpingRef.current) pinToBottom(el);
+      // Reading: every callback, also a row's first one. Rows come under watch after they're drawn (this effect),
+      // so a new row that settled in between is no "change" here, yet it moved the messages below it.
+      else if (!stickRef.current) holdPlace();
+    });
+    el.querySelectorAll('[data-message-id]').forEach((r) => {
+      if (!heights.has(r)) heights.set(r, r.getBoundingClientRect().height);
+      ro.observe(r);
+    });
+    return () => ro.disconnect();
+  }, [messages, contextKey]);
+  useEffect(() => () => jumpEndRef.current?.(), []);
+  // chat-scroll-holds-place: the person's own scrolling input, seen before the scroll it makes. Scrolling up (or
+  // dragging the scrollbar) stops following at once, so a streamed word or a row settling in the same frame can't pin
+  // the view back down over it; any of it ends a running jump without its late settle. Passive: scrolling stays as is.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const took = (dir: 'up' | 'down' | null) => {
+      if (!dir) return;
+      userScrollAtRef.current = performance.now();
+      if (inputStopsFollowing(dir, el.scrollTop)) stickRef.current = false;
+      jumpEndRef.current?.();
+    };
+    let touchY: number | null = null;
+    const onWheel = (e: WheelEvent) => took(scrollIntent({ kind: 'wheel', deltaY: e.deltaY }));
+    const onTouchStart = (e: TouchEvent) => {
+      touchY = e.touches[0]?.clientY ?? null;
+    };
+    const onTouchMove = (e: TouchEvent) => {
+      const y = e.touches[0]?.clientY;
+      if (y === undefined) return;
+      if (touchY !== null) took(scrollIntent({ kind: 'touch', dy: y - touchY }));
+      touchY = y;
+    };
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      // Only keys that scroll this chat: focus in it, or nowhere (the page). A focused button or field keeps its keys.
+      if (t && t !== document.body && !el.contains(t)) return;
+      const editable = !!t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(t.tagName));
+      took(scrollIntent({ kind: 'key', key: e.key, shiftKey: e.shiftKey, editable }));
+    };
+    // The scrollbar: a press on the scroller itself, right of its content box (rows cover the rest).
+    const onDown = (e: PointerEvent) => {
+      if (e.target !== el || e.offsetX < el.clientWidth) return;
+      scrollbarDragRef.current = true;
+      took('up');
+    };
+    const onUp = () => {
+      if (!scrollbarDragRef.current) return;
+      scrollbarDragRef.current = false;
+      userScrollAtRef.current = performance.now();
+    };
+    const opts = { passive: true } as const;
+    el.addEventListener('wheel', onWheel, opts);
+    el.addEventListener('touchstart', onTouchStart, opts);
+    el.addEventListener('touchmove', onTouchMove, opts);
+    el.addEventListener('pointerdown', onDown, opts);
+    window.addEventListener('pointerup', onUp, opts);
+    window.addEventListener('pointercancel', onUp, opts);
+    document.addEventListener('keydown', onKey, opts);
+    return () => {
+      el.removeEventListener('wheel', onWheel);
+      el.removeEventListener('touchstart', onTouchStart);
+      el.removeEventListener('touchmove', onTouchMove);
+      el.removeEventListener('pointerdown', onDown);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      document.removeEventListener('keydown', onKey);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   useEffect(() => {
     stickRef.current = true;
+    placeRef.current = null;
+    // 33k: an earlier page for the chat left behind never lands here.
+    earlierAnchorRef.current = null;
+    focusStartRef.current = false;
+    if (scrollRef.current) scrollRef.current.style.overflowAnchor = '';
   }, [contextKey]);
-  // Phone: the field's width picks the placeholder (A1), and its height follows when it moves between
-  // one row and two. Keyboard mode keeps the last message in view while the chat follows the bottom.
+  // The field's width picks the placeholder (A1 on phones; composer-diet d on desktop too), and its height
+  // follows when it moves between one row and two. Keyboard mode keeps the last message in view.
   useEffect(() => {
     const el = textareaRef.current;
-    if (!el || !phone) return;
+    if (!el) return;
     const measure = () => setFieldWidth(el.clientWidth);
     measure();
     if (typeof ResizeObserver === 'undefined') return;
@@ -1145,6 +1522,88 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
     if (scrollRef.current && stickRef.current) pinToBottom(scrollRef.current);
   }, [kbd, stacked]);
+  // 33k: "Earlier messages". The page comes in above what the person reads; the first message shown before it stays
+  // where it was on screen (the browser's own scroll anchoring is off meanwhile, so it doesn't move it twice).
+  const earlierBtnRef = useRef<HTMLButtonElement>(null);
+  const chatStartRef = useRef<HTMLParagraphElement>(null);
+  const earlierAnchorRef = useRef<{ id: string; top: number; fromBottom: number; hadFocus: boolean } | null>(null);
+  /** The button had focus and the chat reached its start with nothing new: focus goes to the start line once drawn. */
+  const focusStartRef = useRef(false);
+  const firstId = messages[0]?.id;
+  const loadEarlier = () => {
+    const el = scrollRef.current;
+    if (!onLoadEarlier || earlier !== 'more' || !firstId || !el) return;
+    stickRef.current = false;
+    const row = el.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(firstId)}"]`);
+    earlierAnchorRef.current = {
+      id: firstId,
+      top: row ? row.getBoundingClientRect().top - el.getBoundingClientRect().top : 0,
+      fromBottom: el.scrollHeight - el.scrollTop,
+      hadFocus: document.activeElement === earlierBtnRef.current,
+    };
+    el.style.overflowAnchor = 'none';
+    // When messages came in front, the layout effect below puts the view back once they're drawn. When nothing
+    // did (an error, an empty last page, another chat), the browser gets its own anchoring back now.
+    const nothingCame = () => {
+      const a = earlierAnchorRef.current;
+      if (a?.id !== firstId) return;
+      earlierAnchorRef.current = null;
+      if (scrollRef.current) scrollRef.current.style.overflowAnchor = '';
+      // An empty last page (an exact multiple of 100): the start line replaces the button with no new first
+      // message, so the layout effect below never runs. Focus follows to the line now, or once it's drawn.
+      if (!a.hadFocus) return;
+      if (chatStartRef.current?.isConnected && !earlierBtnRef.current?.isConnected) chatStartRef.current.focus({ preventScroll: true });
+      else focusStartRef.current = true;
+    };
+    void Promise.resolve(onLoadEarlier()).then((came) => {
+      if (!came) nothingCame();
+    }, nothingCame);
+  };
+  useLayoutEffect(() => {
+    const a = earlierAnchorRef.current;
+    const el = scrollRef.current;
+    if (!a || !el || firstId === a.id) return;
+    earlierAnchorRef.current = null;
+    const row = el.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(a.id)}"]`);
+    // chat-scroll-holds-place: the message the reader is on goes back where it was. The old first one can change
+    // itself as earlier ones arrive in front of it (its name line folds into theirs), so it's only the fallback.
+    const p = placeRef.current;
+    const placeId = p?.row.getAttribute('data-message-id');
+    const placeRow = p && (p.row.isConnected ? p.row : placeId ? el.querySelector(`[data-message-id="${CSS.escape(placeId)}"]`) : null);
+    if (p && placeRow) el.scrollTop += placeRow.getBoundingClientRect().top - el.getBoundingClientRect().top - p.top;
+    else if (row) el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top - a.top;
+    else el.scrollTop = el.scrollHeight - a.fromBottom;
+    lastScrollTopRef.current = el.scrollTop;
+    el.style.overflowAnchor = '';
+    // chat-scroll-holds-place: the new rows still hold their 33q estimate; as they settle, the place taken here holds.
+    takePlace();
+    // At the start the button gives way to the start line: focus follows it there.
+    if (a.hadFocus && !earlierBtnRef.current?.isConnected) chatStartRef.current?.focus({ preventScroll: true });
+  }, [firstId]);
+  useLayoutEffect(() => {
+    if (!focusStartRef.current) return;
+    if (earlier !== 'start') {
+      if (earlier !== 'loading') focusStartRef.current = false;
+      return;
+    }
+    focusStartRef.current = false;
+    if (!earlierBtnRef.current?.isConnected) chatStartRef.current?.focus({ preventScroll: true });
+  }, [earlier]);
+  // Scrolled up to the button: it loads by itself (only once the person has left the bottom, never on open).
+  useEffect(() => {
+    const btn = earlierBtnRef.current;
+    const root = scrollRef.current;
+    if (earlier !== 'more' || !btn || !root || typeof IntersectionObserver === 'undefined') return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting) && !stickRef.current) loadEarlier();
+      },
+      { root },
+    );
+    io.observe(btn);
+    return () => io.disconnect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [earlier, firstId, viewingHistory]);
   // Back from an older window: land on the newest message
   useEffect(() => {
     if (!viewingHistory) stickRef.current = true;
@@ -1152,7 +1611,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   useEffect(() => {
     if (scrollRef.current && stickRef.current) pinToBottom(scrollRef.current);
     checkApprovalVisible();
-  }, [messages, writing, thinking, approvalKey, routingState, queued, contextKey]);
+  }, [messages, writing, thinking, approvalKey, routingState, queued, contextKey, desk.lines]);
   // Each streamed update (at most one a frame) keeps the bottom pinned while the person follows the chat.
   const onStreamGrowRef = useRef(() => {});
   onStreamGrowRef.current = () => {
@@ -1193,8 +1652,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (pendingApprovals.some((a) => a.id === highlightMessageId)) {
       const card = scrollRef.current?.querySelector<HTMLElement>(`[data-approval-card="${CSS.escape(highlightMessageId)}"]`);
       if (!card) return;
-      const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-      card.scrollIntoView({ block: 'center', behavior: reduce ? 'auto' : 'smooth' });
+      jumpTo(card, 'center');
       // 30a: the strip's "Go to the approval" pressed from the keyboard lands focus on the card (as the question
       // card's first choice does), never on Allow / Deny. A tap, an Inbox row or a notification leaves focus alone.
       const from = document.activeElement;
@@ -1213,8 +1671,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
     const el = scrollRef.current?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(highlightMessageId)}"]`);
     if (!el) return;
-    const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    el.scrollIntoView({ block: 'center', behavior: reduce ? 'auto' : 'smooth' });
+    jumpTo(el, 'center');
     restartFlash(highlightMessageId, highlightRing ? 'ask' : 'search');
     onHighlightDone?.();
   }, [highlightMessageId, highlightRing, messages, openThoughts, onHighlightDone, pendingApprovals]);
@@ -1323,8 +1780,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const el = scrollRef.current?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(quoteJump.id)}"]`);
     setQuoteJump(null);
     if (!el) return;
-    const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    el.scrollIntoView({ block: 'center', behavior: reduce ? 'auto' : 'smooth' });
+    jumpTo(el, 'center');
     if (el.tabIndex < 0 || el.hasAttribute('tabindex')) el.focus({ preventScroll: true });
     // 30q: same race-free restart as search and approvals, so a second click on a quote always rings again.
     restartFlash(quoteJump.id, 'quote');
@@ -1423,7 +1879,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         continue;
       }
       const key = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-      added.push({ key, name: file.name || 'pasted file', size: file.size, mime: file.type || undefined, progress: 0, state: 'uploading' });
+      added.push({ key, name: file.name || 'pasted file', size: file.size, mime: file.type || undefined, file, progress: 0, state: 'uploading' });
       startUpload(key, file);
     }
     setUploadNote(notes.length ? notes.join(' ') : null);
@@ -1538,6 +1994,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const replying = replyTo;
     const refs = readyAttachments(uploads);
     const sent = onSendMessage(inputVal.trim(), refs, replying ? { replyTo: replying } : undefined);
+    if (!hintDone) {
+      markHintLearned();
+      setHintDone(true);
+    }
     if (refs.some((r) => r.point)) setSentPicks((n) => n + 1);
     setReplyTo(null);
     // A send that fails keeps the reply, unless the person has moved on to another one.
@@ -1545,8 +2005,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
       void (sent as Promise<boolean | void>).then((ok) => {
         if (ok === false) setReplyTo((now) => now ?? replying);
       });
-    // The bots this goes to blink once, so you see who received it.
-    recipientsOf(inputVal, activeKwants, home?.kind === 'bot' ? home.bot?.id : undefined).forEach(moodNoticed);
+    // The bots this goes to blink once, so you see who received it. The bot whose chat this is also perks up
+    // (living avatars: wide eyes, "o", one hop on its live avatars); an @mentioned bot keeps the plain blink.
+    const directId = home?.kind === 'bot' ? home.bot?.id : undefined;
+    recipientsOf(inputVal, activeKwants, directId).forEach(moodNoticed);
+    if (directId) perkBot(directId);
     setInputVal('');
     setUploads([]);
     setUploadNote(null);
@@ -1593,6 +2056,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       }
       if (e.key === 'Escape') {
         e.preventDefault();
+        chipClose.current = 'dismiss';
         setMentionQuery(null);
         return;
       }
@@ -1638,11 +2102,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
   };
 
-  const retries = retryTargets(messages);
+  // 33j: memoized, so the message rows (MessageRows' deps) don't see a new map on every render
+  const retries = useMemo(() => retryTargets(messages), [messages]);
   const retrySend = async (target: { text: string; attachments: AttachmentRef[] }) => {
     stickRef.current = true;
     if ((await onSendMessage(target.text, target.attachments)) === false) throw new Error('not sent');
   };
+  // failed-handoff-retry: a hand-off's thread retries the hand-off itself (or offers no Retry), never a resend.
+  const handOffThread = threadKind === 'delegation';
+  const retryFor = (id: string) => (handOffThread && !handOffTaskId ? null : retries.get(id));
+  const retryHere = handOffThread && handOffTaskId ? () => awayApi.retryTask(handOffTaskId) : retrySend;
 
   const switchNoteFor = useMemo(
     () => assignSwitchNotes(switchNotes ?? [], messages, (m) => botDisplayName(m.sender_id, knownBots)),
@@ -1676,12 +2145,36 @@ export const ChatView: React.FC<ChatViewProps> = ({
     return repeats;
   }, [listed, renderDelegation]);
   const liveNote = isStreaming ? liveSwitchNote(switchNotes ?? [], switchNoteFor, streamingSpeakerName || title) : null;
+  // 36d (working-scene/design.md §5): the scene's region goes with the scene, so the end of the turn is said once
+  // here: "Quant replied." or, after the composer's Stop, "Quant stopped.". Not on opening another chat.
+  const [turnEndSaid, setTurnEndSaid] = useState('');
+  const liveTurnRef = useRef<{ name: string; key: string | undefined } | null>(null);
+  const stopPressedRef = useRef(false);
+  useEffect(() => {
+    if (isStreaming) {
+      liveTurnRef.current = { name: streamingSpeakerName || title, key: contextKey };
+      setTurnEndSaid('');
+      return;
+    }
+    const was = liveTurnRef.current;
+    liveTurnRef.current = null;
+    const stopped = stopPressedRef.current;
+    stopPressedRef.current = false;
+    if (!was || was.key !== contextKey) return;
+    setTurnEndSaid(`${was.name} ${stopped ? 'stopped' : 'replied'}.`);
+    const id = window.setTimeout(() => setTurnEndSaid(''), 5000);
+    return () => window.clearTimeout(id);
+  }, [isStreaming, contextKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Replies that arrive while the chat is open slide in; the first load and a stream handing over to its saved copy do not
-  const freshTrack = useRef<{ key: string | undefined; seen: Set<string> | null; fresh: Set<string>; streamEnded: number; wasStreaming: boolean }>({
+  // `landed`: bot replies that are a stream handing over to its saved copy (Ada's "one bot on screen while it works":
+  // the row avatar comes back with one hop, the bot stepping away from the laptop). The saved copy can mount while the
+  // live row is still up, so the hop waits for `!isStreaming`: it plays as the live row leaves, not beside it.
+  const freshTrack = useRef<{ key: string | undefined; seen: Set<string> | null; fresh: Set<string>; landed: Set<string>; streamEnded: number; wasStreaming: boolean }>({
     key: undefined,
     seen: null,
     fresh: new Set(),
+    landed: new Set(),
     streamEnded: 0,
     wasStreaming: false,
   });
@@ -1696,11 +2189,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
       t.key = contextKey;
       t.seen = new Set(messages.map((m) => m.id));
       t.fresh = new Set();
+      t.landed = new Set();
     } else {
       for (const m of messages) {
         if (t.seen.has(m.id)) continue;
         t.seen.add(m.id);
         if (!isStreaming && Date.now() - t.streamEnded > 2500) t.fresh.add(m.id);
+        else if (m.sender_role !== 'user') t.landed.add(m.id);
       }
     }
   }
@@ -1709,6 +2204,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [endedTrials, setEndedTrials] = useState<ReadonlySet<string>>(() => new Set());
   useEffect(() => onContinuity('trial_ended', (t) => setEndedTrials((prev) => (prev.has(t.skill_id) ? prev : new Set(prev).add(t.skill_id)))), []);
   const trialCards = useMemo(() => trialCardsAfter(messages, endedTrials), [messages, endedTrials]);
+  // Living avatars: only each bot's newest reply row shows its mood face; older rows keep the plain face (reading stays calm).
+  const newestReplies = useMemo(() => newestReplyIds(messages), [messages]);
+  // Each failed turn adds a setup card; only the newest shows, older ones don't render.
+  const newestSetup = useMemo(() => newestSetupId(messages), [messages]);
+
+  // The landed set is spent once the live row is gone and the rows have drawn: a later re-render, scroll-back or
+  // remount never hops again (ModernAvatar's own effects run before this one).
+  useEffect(() => {
+    if (!isStreaming && freshTrack.current.landed.size) freshTrack.current.landed.clear();
+  });
 
   // `prev`: the message shown just above, so a kwant line under another sits close to it (0.9.5 F5)
   const renderMessage = (msg: ChatMessage, prev?: ChatMessage) => {
@@ -1719,8 +2224,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
           key={msg.id}
           messageId={msg.id}
           interruption={interruption}
-          retry={retries.get(msg.id)}
-          onRetry={retrySend}
+          retry={retryFor(msg.id)}
+          onRetry={retryHere}
+          handOff={handOffThread}
           flash={flashId === msg.id}
         />
       );
@@ -1732,8 +2238,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
           messageId={msg.id}
           meta={isolation}
           text={msg.text}
-          retry={canRun === false ? null : retries.get(msg.id)}
-          onRetry={retrySend}
+          retry={canRun === false ? null : retryFor(msg.id)}
+          onRetry={retryHere}
           onOpenComputerSettings={onOpenComputerSettings}
           onOpenAccounts={onOpenAccounts}
           onChangeTeamFolder={onChangeTeamFolder}
@@ -1804,9 +2310,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
       return <React.Fragment key={msg.id}>{renderRouteChoice(msg, routeChoice, flashId === msg.id, asked?.text)}</React.Fragment>;
     }
     const setup = msg.meta && onOpenAccounts ? parseSetupMeta(msg.meta) : null;
+    if (setup && onOpenAccounts && msg.id !== newestSetup) return null;
     if (setup && onOpenAccounts)
       return (
-        <div key={msg.id} data-message-id={msg.id} className="w-full max-w-5xl">
+        <div key={msg.id} data-message-id={msg.id} className="kw-row-lazy w-full max-w-5xl">
           <SetupNeededCard
             meta={setup}
             botName={botDisplayName(msg.sender_id, knownBots)}
@@ -1894,9 +2401,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
           body={renderFormattedText(msg.text)}
           at={msg.created_at}
           flash={flashId === msg.id}
+          onOpenHistory={onOpenRoutineHistory && routine ? () => onOpenRoutineHistory(routine) : undefined}
         />
       );
     const isUser = msg.sender_role === 'user';
+    // desk-host-reply-composer: the host's reply the server saved here (meta `to_guest`) is the "You → Tom" line.
+    if (deskGuest && isUser && deskSentTo(msg))
+      return <DeskSentRow key={msg.id} line={{ id: msg.id, text: msg.text, at: msg.created_at ?? '', asked_at: msg.created_at ?? '' }} guestName={deskGuest.guestName} />;
     const files = msg.meta ? parseAttachments(msg.meta) : [];
     // A bot's share_file note: the file tiles say it all.
     const filesOnly = files.length > 0 && isSharedFileMessage(msg.meta);
@@ -1909,13 +2420,22 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const cost = isUser ? null : replyCostWords(msg.meta);
     const asksOk = msg.id === approveId;
     // A reply that asks (the Approve row, or the thumbs as yes/no) is never marked done.
-    const done = isUser ? null : doneOf(msg, doneItems, { asks: asksOk || (msg.id === questionId && !answered.has(msg.id)) });
+    const done = isUser
+      ? null
+      : doneOf(msg, doneItems, {
+          asks: asksOk || (msg.id === questionId && !answered.has(msg.id)),
+          notesOnly: onlyNoteSteps(savedActivity?.steps, savedActivity ? null : msg.tool_calls ? parseToolCalls(msg.tool_calls) : null),
+        });
     // Any auto-routed channel, not only #general: the server attaches `routing` wherever it picked the bot.
     const routed = isUser ? null : parseRoutingMeta(msg.meta);
+    // A stream's saved copy, once the live row is gone: its avatar hops (after a routed reply's 200 ms hand-off).
+    const landHop = !isStreaming && newestReplies.has(msg.id) && freshTrack.current.landed.has(msg.id) ? (routed ? 200 : 0) : undefined;
     // Older channel replies still hold a raw [DECISIONS] block: hidden here, its lines shown as chips
     const shownDecisions = isUser ? null : messageDecisions(msg.text, msg.meta);
     const decisions = shownDecisions?.decisions ?? [];
-    const text = shownDecisions ? shownDecisions.text : msg.text;
+    // desk-host-reply-composer: the bot's raw `[[person]] …` line shows as the hand-off chip.
+    const handoff = deskGuest && !isUser ? deskHandoff(shownDecisions ? shownDecisions.text : msg.text, deskBot) : null;
+    const text = handoff ? handoff.text : shownDecisions ? shownDecisions.text : msg.text;
     // S-F7: a trial turn that came back empty says so, in muted text, instead of a blank bubble.
     const emptyTrial =
       !isUser && msg.sender_role === 'kwant' && !(text ?? '').trim() && !files.length && msg.results == null && trialOf(msg)
@@ -1937,6 +2457,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const replyKwantId = isUser
       ? undefined
       : routed?.kwant_id ?? (home?.kind === 'bot' ? home.bot?.id : undefined) ?? botOf(msg.sender_id, knownBots)?.id;
+    // A bot reply's creature thread takes its avatar's colour, resolved with the avatar's own args so the two always agree.
+    const replyThread = isUser || onYourSide || workAhead ? undefined : replyThreadStyle(creatureFor(title, displayName, replyKwantId).body);
 
     return (
       <div
@@ -1947,7 +2469,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         data-shared-under={underReply ? '' : undefined}
         // The log's space-y gap would win over a margin class; inline style pulls the tiles up to the reply's actions
         style={underReply ? { marginTop: '0.5rem' } : undefined}
-        className={`group/msg flex items-start gap-3.5 w-full max-w-5xl rounded-xl focus:outline-none ${onYourSide ? 'ml-auto flex-row-reverse justify-start' : ''} ${
+        className={`kw-row-lazy group/msg flex items-start gap-3.5 w-full max-w-5xl rounded-xl focus:outline-none ${onYourSide ? 'ml-auto flex-row-reverse justify-start' : ''} ${
           flashId === msg.id ? (flashKind === 'quote' ? 'kw-flash-quote' : 'kw-flash') : ''
         } ${freshTrack.current.fresh.has(msg.id) ? 'kws-in' : ''}`}
       >
@@ -1961,15 +2483,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
           <span className={routed && freshTrack.current.fresh.has(msg.id) ? 'kws-handoff inline-flex' : 'contents'}>
             {otherSender ? (
               <SenderLetter name={otherSender} />
-            ) : (
+            ) : wideRows ? (
               <ModernAvatar
                 role={isUser ? 'user' : title}
                 name={displayName}
                 size={REPLY_AVATAR}
                 kwantId={replyKwantId}
                 modelBadge={false}
+                face={newestReplies.has(msg.id) ? 'mood' : 'plain'}
+                land={landHop}
               />
-            )}
+            ) : null}
           </span>
         </span>
         )}
@@ -1978,8 +2502,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
           {underReply ? (
             <span className="sr-only">Shared by {displayName}</span>
           ) : isUser ? (
-            <div className="flex items-center gap-2 mb-1.5 text-[11px] text-zinc-400 font-medium max-w-full min-w-0 whitespace-nowrap" data-sender={otherSender ? 'other' : undefined}>
+            // #1278: the time sits next to the name as on a bot reply; on your side the row mirrors, so the name stays by your avatar
+            <div className={`flex items-center gap-2 mb-1.5 text-[11px] text-zinc-400 font-medium max-w-full min-w-0 whitespace-nowrap ${onYourSide ? 'flex-row-reverse' : ''}`} data-sender={otherSender ? 'other' : undefined}>
               <span className={otherSender ? 'text-zinc-200 min-w-0 truncate' : 'text-zinc-200 shrink-0'}>{displayName}</span>
+              <MessageTime at={msg.created_at} kind="user" />
               {fromTelegram(parseMetaObject(msg.meta)) && <ViaTelegram />}
             </div>
           ) : (
@@ -1988,7 +2514,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               name={displayName}
               at={msg.created_at}
               sentToTelegram={sentToTelegram(parseMetaObject(msg.meta))}
-              avatar={<span className={routed && freshTrack.current.fresh.has(msg.id) ? 'kws-handoff inline-flex' : 'inline-flex'}><ModernAvatar role={title} name={displayName} size={REPLY_AVATAR_PHONE} kwantId={replyKwantId} modelBadge={false} /></span>}
+              avatar={wideRows ? undefined : <span className={routed && freshTrack.current.fresh.has(msg.id) ? 'kws-handoff inline-flex' : 'inline-flex'} style={{ ['--kw-avatar-cut' as string]: 'var(--kw-surface-main)' }}><ModernAvatar role={title} name={displayName} size={REPLY_AVATAR_PHONE} kwantId={replyKwantId} modelBadge={false} face={newestReplies.has(msg.id) ? 'mood' : 'plain'} land={landHop} /></span>}
               ranOn={ranOn}
               account={account}
               effort={effortWords(msg.reasoning_content)}
@@ -2025,7 +2551,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             >
               {/* What the reply did: "12 steps · 41s", opening to the steps (tool calls go inside) */}
               {savedActivity && (
-                <SavedActivityList activity={savedActivity} idBase={`act-${msg.id}`} openRequest={detailsAsk[msg.id]} focusStep={outcome?.stepId ?? null}>
+                <SavedActivityList activity={savedActivity} idBase={`act-${msg.id}`} openRequest={detailsAsk[msg.id]} focusStep={outcome?.stepId ?? null} who={displayName}>
                   {msg.tool_calls && (
                     <div className="border-t border-zinc-800/60 p-2">
                       <ToolCallsList raw={msg.tool_calls} />
@@ -2041,7 +2567,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   <button
                     type="button"
                     onClick={() => toggleThought(msg.id)}
-                    className="max-w-full min-w-0 flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs text-zinc-400 hover:text-zinc-200 bg-zinc-900/80 hover:bg-zinc-900 border border-zinc-800 hover:border-zinc-700/80 transition-all cursor-pointer shadow-sm group"
+                    className="max-w-full min-w-0 flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs text-zinc-400 hover:text-zinc-200 bg-zinc-900/80 hover:bg-zinc-900 border border-zinc-800 hover:border-zinc-700/80 transition-all motion-reduce:transition-none cursor-pointer shadow-sm group"
                   >
                     <Sparkles size={13} className="text-sky-400 group-hover:rotate-12 transition-transform flex-shrink-0" />
                     <span className="truncate min-w-0 sm:max-w-md">
@@ -2074,15 +2600,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
             ) : null;
           })()}
           <div
-            className={`${REPLY_BUBBLE} ${
+            className={
               onYourSide
-                ? 'bg-zinc-800 text-zinc-100 rounded-tr-sm border border-zinc-700/60 max-w-2xl'
+                ? `${REPLY_BUBBLE} bg-zinc-800 text-zinc-100 rounded-tr-sm border border-zinc-700/60 max-w-2xl`
                 : isUser
-                  ? `${OTHER_BUBBLE} max-w-2xl`
+                  ? `${REPLY_BUBBLE} ${OTHER_BUBBLE} max-w-2xl`
                   : workAhead
-                    ? 'bg-sky-950/15 text-zinc-200 rounded-tl-sm border border-dashed border-sky-400/25'
-                    : REPLY_BUBBLE_BOT
-            }`}
+                    ? `${REPLY_BUBBLE} bg-sky-950/15 text-zinc-200 rounded-tl-sm border border-dashed border-sky-400/25`
+                    : REPLY_PLAIN
+            }
+            style={replyThread}
+            data-reply-plain={!isUser && !workAhead ? '' : undefined}
             data-other-bubble={isUser && !onYourSide ? '' : undefined}
             data-work-ahead={workAhead ? '' : undefined}
           >
@@ -2100,6 +2628,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 <CircleSlash size={14} aria-hidden="true" className="mt-[3px] shrink-0" />
                 <span>{emptyTrial}</span>
               </p>
+            ) : handoff ? (
+              <>
+                {(text.trim() || msg.results != null) && <MarkdownRenderer content={text} results={msg.results} messageId={msg.id} />}
+                <DeskHandoffChip reason={handoff.reason} />
+              </>
             ) : (
               <MarkdownRenderer content={text} results={msg.results} messageId={msg.id} />
             )}
@@ -2107,7 +2640,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </div>
           )}
           {!isUser && !underReply && <ReplyCheckLine outcome={outcome} onDetails={() => askDetails(msg.id)} />}
-          {files.length > 0 && <FileTiles files={files} align={onYourSide ? 'end' : 'start'} sharedBy={filesOnly && !isUser ? displayName : undefined} at={msg.created_at ?? null} />}
+          {!isUser && !underReply && keepTarget && saysCantSeeFile(text) && (
+            // keep-file-for-bot: the reply says it can't see a file in this chat; Space docs is where every chat can.
+            <KeepFilesChip bot={displayName || keepTarget.bot} />
+          )}
+          {files.length > 0 && <FileTiles files={files} align={onYourSide ? 'end' : 'start'} sharedBy={filesOnly && !isUser ? displayName : undefined} at={msg.created_at ?? null} keep={keepTarget} />}
           {isUser && heldNotes?.[msg.id]}
           {filesOnly && !isUser && files.length > 0 && shareInfo(msg.meta).auto && (
             // P4: kwnt posted the turn's last screenshot because the reply claimed a picture and none was shared.
@@ -2178,7 +2715,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
               )}
               {msg.sender_role === 'kwant' && !workAhead && !msg.id.startsWith('temp-') && (
                 <>
-                  <ReplyButton botName={displayName} active={replyTo?.id === msg.id} onReply={() => startReply(msg)} />
+                  {/* desk-host-reply-composer F1: a guest thread has no bot composer, so Reply would be a dead control */}
+                  {!deskGuest && <ReplyButton botName={displayName} active={replyTo?.id === msg.id} onReply={() => startReply(msg)} />}
                   {onReact && (
                     <ReactionButtons
                       messageId={msg.id}
@@ -2206,6 +2744,108 @@ export const ChatView: React.FC<ChatViewProps> = ({
     );
   };
 
+  // 33a: the chat's items, and where each kept approval line sits among them (Mira's fix 1).
+  const chatItems = groupDiscussionThreads(listed, { foldOpen: askOnly });
+  const itemTime = (item: (typeof chatItems)[number]) => (item.kind === 'message' ? item.message.created_at : item.turns[item.turns.length - 1]?.created_at);
+  const settledPlaced = placeSettled(chatItems.map(itemTime), settledApprovals);
+  // desk-host-reply-composer: a reply on its way (its echo), in time order among the messages until the saved copy lands.
+  const deskPlaced = placeSettled(chatItems.map(itemTime), deskGuest ? desk.lines : []);
+  const renderDeskSent = (line: (typeof desk.lines)[number]) => <DeskSentRow key={line.id} line={line} guestName={deskGuest?.guestName ?? ''} />;
+  const renderSettled = (approval: (typeof settledApprovals)[number]) =>
+    approval.refused ? (
+      <RefusedCustomerCall key={approval.id} approval={approval} />
+    ) : approval.denied ? (
+      <DeniedInApp key={approval.id} lead={approvalLead(approval)} reason={approval.denied.reason} />
+    ) : approval.via === 'app' ? (
+      <AllowedInApp key={approval.id} lead={approvalLead(approval)} />
+    ) : (
+      <AllowedFromTelegram key={approval.id} lead={approvalLead(approval)} />
+    );
+  const renderItem = (item: (typeof chatItems)[number], n: number, items: typeof chatItems) => {
+    if (item.kind === 'message') {
+      const trial = trialCards.get(item.message.id);
+      const above = items[n - 1];
+      // A kept line between two messages starts the next one's header again.
+      const prev = above?.kind === 'message' && !trialCards.has(above.message.id) && !settledPlaced.after.has(n - 1) ? above.message : undefined;
+      if (!trial) return renderMessage(item.message, prev);
+      return (
+        <Fragment key={item.message.id}>
+          {renderMessage(item.message, prev)}
+          <TrialWaitsCard key={`trial:${trial.skill_id}`} skillId={trial.skill_id} kwantId={item.message.sender_role === 'kwant' ? item.message.sender_id : (item.message.direct_kwant_id ?? item.message.sender_id)} onOpenSkills={onOpenSkills} />
+        </Fragment>
+      );
+    }
+      const threadKey = `thread:${item.id}`;
+      const isThreadOpen = !!openThoughts[threadKey];
+      return (
+        <div key={threadKey} className="w-full max-w-5xl">
+          <button
+            type="button"
+            onClick={() => toggleThought(threadKey)}
+            className="sm:ml-[48px] max-w-full flex items-center gap-2.5 px-3 py-1.5 rounded-xl text-xs text-zinc-400 hover:text-zinc-200 bg-zinc-900/60 hover:bg-zinc-900 border border-zinc-800 hover:border-zinc-700/80 transition-all motion-reduce:transition-none cursor-pointer"
+          >
+            {isThreadOpen ? <ChevronDown size={13} className="text-zinc-500" /> : <ChevronRight size={13} className="text-zinc-500" />}
+            <span className="flex -space-x-1.5">
+              {item.speakers.map((name) => (
+                <ModernAvatar key={name} role={name} name={name} size={18} />
+              ))}
+            </span>
+            <span className="min-w-0 truncate">
+              Team discussed • {item.turns.length} {item.turns.length === 1 ? 'turn' : 'turns'} • {item.speakers.join(', ')}
+            </span>
+          </button>
+          {isThreadOpen && (
+            <div className="mt-4 ml-2 pl-3 sm:ml-[30px] sm:pl-4 border-l border-zinc-800 space-y-6">
+              {item.turns.map((t, i, all) => renderMessage(t, all[i - 1]))}
+            </div>
+          )}
+        </div>
+      );
+  };
+  // 33j: the rows live in MessageRows, which redraws only when something they read changes, never on a keystroke.
+  // Everything renderMessage and the list read (and the handlers they hand the rows use), minus the composer's state
+  // and React's own setters and refs, which never change. A value missing here leaves a row stale: add it.
+  const rowDeps = [
+    // props
+    messages, canRun, title, spaceName, home, threadKind, isStreaming, budgetBotId, ollamaReady, recheckingEngines,
+    rerouteTargets, settledApprovals, heldNotes, renderDelegation, renderQuestion, renderHumanStep, renderMcpSuggestion,
+    renderConnectionSuggestion, renderWatchReport, renderBotAction, renderHire, renderRouteChoice, onSendMessage,
+    onOpenComputerSettings, onOpenAccounts, onChangeTeamFolder, onEditBot, onOpenConnections, onOpenToolNote,
+    onRecheckEngines, onRaiseBudget, onOpenUsage, onSendToOtherBot, onChangeDecision, onReact, onOpenSkills,
+    onContinueFrom, onVmOpenByPerson, onToggleVmPane, handOffTaskId,
+    // ChatView's own
+    listed, askOnly, trialCards, openThoughts, retries, flashId, flashKind, repeatStarts, knownBots, chatBudget,
+    approveId, doneItems, questionId, answered, activeKwants, arranged, liveShareIds, detailsAsk, switchNoteFor,
+    questionOf, approving, phone, replyTo, copiedId, continueError, continuing, newestId, vmOpen,
+    deskGuest, deskBot, desk.lines, newestSetup,
+  ];
+  const drawRows = () => (
+    <>
+      {settledPlaced.after.get(-1)?.map(renderSettled)}
+      {deskPlaced.after.get(-1)?.map(renderDeskSent)}
+      {chatItems.map((item, n, items) => {
+        // 33a: kept approval lines sit after the item that came before their card.
+        const linesAfter = settledPlaced.after.get(n);
+        const sentAfter = deskPlaced.after.get(n);
+        if (linesAfter || sentAfter)
+          return (
+            <Fragment key={`settled-after:${item.kind === 'message' ? item.message.id : item.id}`}>
+              {renderItem(item, n, items)}
+              {linesAfter?.map(renderSettled)}
+              {sentAfter?.map(renderDeskSent)}
+            </Fragment>
+          );
+        return renderItem(item, n, items);
+      })}
+      {deskPlaced.end.map(renderDeskSent)}
+    </>
+  );
+  const drawRowsRef = useRef(drawRows);
+  drawRowsRef.current = drawRows;
+  const drawLiveShares = () => arranged.live.map((m) => renderMessage(m));
+  const drawLiveSharesRef = useRef(drawLiveShares);
+  drawLiveSharesRef.current = drawLiveShares;
+
   // The empty chat shows a home (a bot's own chat, #general, or a team's chat) instead of a bare pane and a row of chips
   // Nothing in the chat yet and nothing on its way: no message, reply, queued turn, routing or waiting card.
   const chatIsEmpty = messages.length === 0 && !isStreaming && !queued && !deciding && pendingApprovals.length === 0;
@@ -2223,13 +2863,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
     text: inputVal,
     botName: home?.bot?.name ?? title,
     teamName,
-    names: activeKwants.map((k) => k.name).concat(activeTeams.map((t) => t.name)),
+    names: activeKwants.map((k) => mentionHandle(k.name)).concat(activeTeams.map((t) => t.name)),
   });
 
   // ---------- 0.8.0 drop files into the chat (design.md §2–§6) ----------
   // Who gets the files: the same answer as the "Answers:" hint, so the two never disagree.
   const mentioned = target.kind === 'mention' ? target.label.replace(/^@/, '') : '';
-  const mentionedBot = mentioned ? activeKwants.find((k) => k.name.toLowerCase() === mentioned.toLowerCase()) : undefined;
+  const mentionedBot = mentioned ? activeKwants.find((k) => mentionHandle(k.name).toLowerCase() === mentioned.toLowerCase()) : undefined;
   const asDropBot = (k: { id: string; name: string; avatar_sprite?: string }): DropBot => ({ id: k.id, name: k.name, avatar: k.avatar_sprite });
   const roomBots: DropBot[] = (teamMembers?.length ? teamMembers : activeKwants).map(asDropBot);
   // A team @mention shows that team's bots, like a room (#478 M4); never a made-up face for the team.
@@ -2371,12 +3011,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
   const layerPhase: DropPhase | null = livePhase ?? exiting;
   const composerLit = livePhase === 'over';
+  const toolDesk = 'w-11 h-11 sm:w-9 sm:h-9 text-zinc-300 hover:text-zinc-50 hover:bg-white/[0.08] focus-visible:outline-sky-400';
   const toolPhone = 'w-11 h-11 text-[#a39dcc] hover:text-zinc-100 hover:bg-white/[0.06] active:bg-white/[0.06] focus-visible:outline-[#b8adff]';
   // Phone hint row (spec A2): no "@ mention · attach files" on touch, and "Answers:" only where it isn't
   // obvious (channels and team chats, or a direct chat with an @mention typed).
   const showAnswers = !ideaMode && (!phone || home?.kind !== 'bot' || target.kind === 'mention');
-  const showHintText = !(phone && touch);
+  const showHintText = hintLineShows({ phone, touch, learned: hintDone });
+  // composer-diet a: the lead's face and name ride in the Answers chip while the team answers (not after an @mention).
+  const lead = target.kind === 'team' && teamLeadId ? teamMembers?.find((m) => m.id === teamLeadId) ?? null : null;
+  const chip = answersChip({ who: target.kind === 'laya' ? target.label : target.label.replace(/^@/, ''), lead: lead?.name });
   const measure16 = (t: string) => measureText16(t, textareaRef.current ? getComputedStyle(textareaRef.current).fontFamily : '');
+  // bot-remembers-minors d: a bot here blocked on the person's answer ("Blocked: your opening hours") asks for it.
+  const blockedOn = React.isValidElement<NeedsYouStripProps>(needsYouStrip) ? needsYouStrip.props.asks?.find(isBlockedOnPerson)?.kwant_name ?? null : null;
   const placeholder = dict.phase === 'recording' && !inputVal
     ? 'Speak now…'
     : changeFor && replyTo
@@ -2385,11 +3031,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
     ? phone
       ? fitPlaceholder(answerPlaceholder(awaitingBot?.name || streamingSpeakerName || title), 'Your answer…', fieldWidth, measure16)
       : answerPlaceholder(awaitingBot?.name || streamingSpeakerName || title)
-    : phone
-    ? phonePlaceholder(title, fieldWidth, (t) => measureText16(t, textareaRef.current ? getComputedStyle(textareaRef.current).fontFamily : ''))
-    : spaceName && !narrow
-      ? `Message ${title} in ${spaceName}`
-      : `Message ${title}`;
+    : blockedOn
+    ? phone
+      ? fitPlaceholder(replyPlaceholder(blockedOn), 'Your answer…', fieldWidth, measure16)
+      : replyPlaceholder(blockedOn)
+    : // composer-diet d: "Message {title}" when it fits the field, else "Message", on desktop as on the phone. No
+      // " in {space}": the sidebar and the header already say where you are.
+      phonePlaceholder(title, fieldWidth, measure16);
   const insertAt = () => {
     playSfx('click');
     const el = textareaRef.current;
@@ -2397,7 +3045,65 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setInputVal(next);
     el?.focus();
     requestAnimationFrame(() => checkMention(next, next.length));
+    return next;
   };
+  // composer-diet a (Mira F1, F1b): the Answers chip opens the list by typing "@"; that "@" is the chip's, not the
+  // person's. How the list closes decides what happens to it:
+  //   a pick keeps "@Name "; Escape, a second tap or a tap outside take the "@" back when nothing was typed after it
+  //   (a typed "@Qu" stays: the person wrote a name); closing by typing words that aren't a name drops only the "@".
+  // The @ button and a hand-typed "@" never set chipUndo, so they keep today's behaviour (Rigel F2: second tap closes).
+  const answersChipTap = () => {
+    markNewSeen('mention');
+    if (isMentionOpen && chipUndo.current) {
+      chipClose.current = 'dismiss';
+      setMentionQuery(null);
+      setMentionStartIndex(-1);
+      return;
+    }
+    const before = inputVal;
+    chipClose.current = null;
+    chipUndo.current = { before, after: insertAt() };
+  };
+  // F1b: a tap outside the list (and the chip and the field) closes a list the chip opened. Layout effect: listening
+  // from the same frame the list appears, so a quick tap away is never missed.
+  useLayoutEffect(() => {
+    if (!isMentionOpen || !chipUndo.current) return;
+    const away = (e: PointerEvent) => {
+      const t = e.target as Element | null;
+      if (t?.closest?.('#kw-mention-list, [data-answers-chip], textarea[data-composer]')) return;
+      chipClose.current = 'dismiss';
+      setMentionQuery(null);
+      setMentionStartIndex(-1);
+    };
+    document.addEventListener('pointerdown', away, true);
+    return () => document.removeEventListener('pointerdown', away, true);
+  }, [isMentionOpen]);
+  const mentionWasOpen = useRef(false);
+  useEffect(() => {
+    if (isMentionOpen) {
+      mentionWasOpen.current = true;
+      return;
+    }
+    if (!mentionWasOpen.current) return;
+    mentionWasOpen.current = false;
+    const undo = chipUndo.current;
+    const how = chipClose.current;
+    chipUndo.current = null;
+    chipClose.current = null;
+    if (!undo || how === 'pick') return;
+    if (inputVal === undo.after) {
+      setInputVal(undo.before);
+      return;
+    }
+    if (how === 'dismiss' || !inputVal.startsWith(undo.after)) return;
+    // Closed by typing: keep a typed name ("@Quant "), else drop only the chip's "@" and keep every word.
+    const rest = inputVal.slice(undo.after.length);
+    const word = rest.match(/^[a-zA-Z0-9_-]*/)?.[0].toLowerCase() ?? '';
+    if (word && mentionItems.some((i) => (i.handle ?? i.name).toLowerCase() === word)) return;
+    const next = undo.after.slice(0, -1) + rest;
+    setInputVal(next);
+    afterRender(() => textareaRef.current?.setSelectionRange(next.length, next.length));
+  }, [isMentionOpen]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // 18f: once the reply has words the steps fold (desktop: the saved reply's row; phone: the compact row as is) and
   // move below the bubble, into the landed action row's place, so landing moves nothing above the words.
@@ -2408,6 +3114,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       idBase={`live-${liveActivity.turnId}`}
       compact={phone}
       folded={stepsBelow}
+      who={stepsName}
       lead={
         livePages.length > 0 ? (
           <BrowsedChip botName={liveSpeaker} steps={liveActivity.steps} live phone={phone} onOpen={() => openBrowserFor(null)} />
@@ -2452,7 +3159,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </button>
         )}
         {home?.kind === 'bot' && home.bot && (
-          <ModernAvatar role={home.bot.avatar_sprite} name={home.bot.name} size={phone ? (kbd ? 28 : 32) : 34} kwantId={home.bot.id} className="rounded-xl" />
+          <ModernAvatar role={home.bot.avatar_sprite} name={home.bot.name} size={phone ? (kbd ? 28 : 32) : 34} kwantId={home.bot.id} className="rounded-xl" life="header" />
         )}
         <div className="min-w-0 flex-1">
           <h2
@@ -2473,7 +3180,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           {(workspacePath || repoUrl) && (
             <div
               className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-mono text-zinc-300 bg-zinc-900 border border-zinc-700/60 max-w-[200px] truncate"
-              title={workspacePath ? `Workspace directory: ${workspacePath}` : `Git Repository: ${repoUrl}`}
+              title={workspacePath ? `Team folder: ${workspacePath}` : `Team repo: ${repoUrl}`}
             >
               {workspacePath ? (
                 <Folder size={12} className="text-amber-400 flex-shrink-0" />
@@ -2576,7 +3283,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       </div>
 
       {/* Waiting for the person: replaces the discussion banner while the only open thing is a question */}
-      {askOnly && (
+      {askOnly && !bannerYields && (
         <WaitingBanner
           lines={[{ kind: 'answer', bot: awaitingBot?.name || streamingSpeakerName || title }]}
           rail={askRail}
@@ -2637,12 +3344,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
           <div
             ref={scrollRef}
             onScroll={onScroll}
-            className="relative flex-1 overflow-y-auto px-3 py-4 sm:p-6 space-y-5 sm:space-y-6"
+            className={`relative flex-1 overflow-y-auto px-3 py-4 sm:p-6 space-y-5 sm:space-y-6 ${LAZY_ROWS ? '' : 'kw-no-lazy'}`}
             role="log"
             aria-label={`Messages in ${title}`}
             aria-busy={isStreaming}
           >
         {topCard}
+        {!viewingHistory && messages.length > 0 && (earlier === 'more' || earlier === 'loading') && (
+          <EarlierButton ref={earlierBtnRef} loading={earlier === 'loading'} onLoad={loadEarlier} />
+        )}
+        {!viewingHistory && messages.length > 0 && earlier === 'start' && <ChatStartLine ref={chatStartRef} label={startLabel ?? `Start of your chat with ${title}`} firstAt={messages[0].created_at} />}
         {continuedFrom && <ContinuedLine text={continuedFrom.text} onOpen={continuedFrom.onOpen} />}
         {welcome && messages.length === 0 && welcome}
         {showHome && home && (
@@ -2660,46 +3371,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             />
           </div>
         )}
-        {groupDiscussionThreads(listed, { foldOpen: askOnly }).map((item, n, items) => {
-          if (item.kind === 'message') {
-            const trial = trialCards.get(item.message.id);
-            const above = items[n - 1];
-            const prev = above?.kind === 'message' && !trialCards.has(above.message.id) ? above.message : undefined;
-            if (!trial) return renderMessage(item.message, prev);
-            return (
-              <Fragment key={item.message.id}>
-                {renderMessage(item.message, prev)}
-                <TrialWaitsCard key={`trial:${trial.skill_id}`} skillId={trial.skill_id} kwantId={item.message.sender_role === 'kwant' ? item.message.sender_id : (item.message.direct_kwant_id ?? item.message.sender_id)} onOpenSkills={onOpenSkills} />
-              </Fragment>
-            );
-          }
-          const threadKey = `thread:${item.id}`;
-          const isThreadOpen = !!openThoughts[threadKey];
-          return (
-            <div key={threadKey} className="w-full max-w-5xl">
-              <button
-                type="button"
-                onClick={() => toggleThought(threadKey)}
-                className="sm:ml-[48px] max-w-full flex items-center gap-2.5 px-3 py-1.5 rounded-xl text-xs text-zinc-400 hover:text-zinc-200 bg-zinc-900/60 hover:bg-zinc-900 border border-zinc-800 hover:border-zinc-700/80 transition-all cursor-pointer"
-              >
-                {isThreadOpen ? <ChevronDown size={13} className="text-zinc-500" /> : <ChevronRight size={13} className="text-zinc-500" />}
-                <span className="flex -space-x-1.5">
-                  {item.speakers.map((name) => (
-                    <ModernAvatar key={name} role={name} name={name} size={18} />
-                  ))}
-                </span>
-                <span className="min-w-0 truncate">
-                  Team discussed • {item.turns.length} {item.turns.length === 1 ? 'turn' : 'turns'} • {item.speakers.join(', ')}
-                </span>
-              </button>
-              {isThreadOpen && (
-                <div className="mt-4 ml-2 pl-3 sm:ml-[30px] sm:pl-4 border-l border-zinc-800 space-y-6">
-                  {item.turns.map((t, i, all) => renderMessage(t, all[i - 1]))}
-                </div>
-              )}
-            </div>
-          );
-        })}
+        <MessageRows draw={drawRowsRef} deps={rowDeps} />
 
         {/* Laya routing: which agent will answer */}
         {isStreaming && routingState && !discussionState?.inProgress && (
@@ -2719,20 +3391,35 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </div>
         )}
 
+        {/* 36d: "Quant replied." / "Quant stopped." once, after the scene (and its region) goes */}
+        <p className="sr-only" role="status" aria-live="polite" data-turn-end-said="">{turnEndSaid}</p>
+
         {/* Live Streaming Assistant Message (or its place in the queue, in the same frame) */}
         {isStreaming && !deciding && routingState?.phase !== 'deciding' && !askOnly && (
           <div className="flex items-start gap-3.5 w-full max-w-5xl" data-live-row="">
-            {/* The finished reply's geometry (16a): avatar column from sm up, in the name line on phones */}
-            <span className="hidden sm:contents">
-              <ModernAvatar role={liveName} name={liveName} size={REPLY_AVATAR} />
-            </span>
+            {/* The finished reply's geometry (16a): avatar column from sm up, in the name line on phones. While the scene
+                shows, its bot at the laptop is the row's only bot: an empty slot of the avatar's size holds the place, so
+                the name line and bubble don't move when the reply lands (Ada, Nov 26: "one bot on screen while it works"). */}
+            {sceneShown ? (
+              <span className="hidden sm:block w-9 h-9 shrink-0" aria-hidden="true" data-live-avatar-slot="" />
+            ) : (
+              <span className="hidden sm:contents">
+                <ModernAvatar role={liveName} name={liveName} size={REPLY_AVATAR} />
+              </span>
+            )}
             <div className="flex flex-col items-start min-w-0 flex-1 max-w-4xl">
               {/* The finished name line's type and height (17c), so it doesn't grow when the reply lands */}
               <div className={replyNameLine(REPLY_NAME_LINE_LIVE_HEIGHT)} data-live-name-line="">
-                <span className="sm:hidden shrink-0 inline-flex">
-                  <ModernAvatar role={liveName} name={liveName} size={REPLY_AVATAR_PHONE} />
-                </span>
+                {sceneShown ? (
+                  <span className="sm:hidden shrink-0 w-5 h-5" aria-hidden="true" data-live-avatar-slot="" />
+                ) : (
+                  <span className="sm:hidden shrink-0 inline-flex">
+                    <ModernAvatar role={liveName} name={liveName} size={REPLY_AVATAR_PHONE} />
+                  </span>
+                )}
                 <span className={REPLY_NAME}>{liveName}</span>
+                {/* #1278: when this turn started, where the finished reply's time will sit; not while it waits in line */}
+                {!queued && <MessageTime at={liveStartedAt} kind="live" />}
                 {queued ? (
                   <span className="inline-flex items-center gap-1 text-zinc-400 text-[10px]">
                     <span className="w-1.5 h-1.5 rounded-full bg-zinc-500" aria-hidden="true" />
@@ -2741,7 +3428,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 ) : (awaitingAnswer || bubble === 'approval') && !phone ? (
                   <span className="inline-flex items-center gap-1 text-amber-300 text-[10px]">
                     <span className="w-1.5 h-1.5 rounded-full bg-amber-300" aria-hidden="true" />
-                    {bubble === 'approval' ? 'Waiting for your OK' : awaitingBrowser ? 'Waiting for you in the browser' : 'Waiting for your answer'}
+                    {bubble === 'approval' ? 'Waiting for your OK' : awaitingBrowser ? (awaitingTools ? 'Waiting for you in Tools' : 'Waiting for you in the browser') : 'Waiting for your answer'}
                   </span>
                 ) : discussionState?.inProgress ? (
                   <span className="inline-flex items-center gap-1 text-sky-400 text-[10px]">
@@ -2751,9 +3438,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 ) : null /* "Generating" would repeat the working strip */}
               </div>
 
-              {liveNote && <FailoverNote text={liveNote} />}
+              {/* 36d: while the scene shows, the steps and the engine note are under its Steps toggle; a turn that
+                  waits on the person (or in line) keeps them here, above its plain line, as before. */}
+              {!sceneShown && liveNote && <FailoverNote text={liveNote} />}
 
-              {liveActivity && !stepsBelow && liveStepsList}
+              {!sceneShown && liveActivity && !stepsBelow && liveStepsList}
 
               {thinking && (
                 <div className="mb-2 p-2.5 rounded-xl bg-sky-950/20 border border-sky-500/20 text-xs text-sky-300/90 flex items-center gap-2 animate-pulse motion-reduce:animate-none max-w-full">
@@ -2762,28 +3451,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 </div>
               )}
 
-              {/* On a phone the strip says "working" and "waiting": no skeleton, no "Paused on…" bubble. */}
-              {(!phone || queued || writing) && (
-              <div className={`${REPLY_BUBBLE} min-h-[3.5rem] ${REPLY_BUBBLE_BOT} kw-live-in`} data-live-bubble-body="">
-                {queued ? (
-                  <p className="text-zinc-300" role="status">
-                    {queued.position ? <strong className="font-medium text-zinc-100">#{queued.position} in line.</strong> : <strong className="font-medium text-zinc-100">In line.</strong>}{' '}
-                    {queuedText(queued.reason, queued.slots)}
-                  </p>
-                ) : writing ? (
-                  /* The scene's 62 px holds under the first words (kw-wa-hold, in StreamPart), so the bubble does not jump; they come up from half, never from nothing (32e). */
-                  <StreamPart stream={stream} part="text" onGrow={onStreamGrow} />
-                ) : awaitingAnswer ? (
-                  <p className="text-zinc-400" role="status">
-                    {awaitingBrowser
-                      ? 'Paused on the browser step above. Do it in the browser panel and press Done; this reply carries on from it.'
-                      : 'Paused on the question above. Answer it there; this reply carries on from it.'}
-                  </p>
-                ) : bubble === 'approval' ? (
-                  <p className="text-zinc-400" role="status" data-live-bubble="approval">
-                    Paused on the approval below. Allow or deny it there; this reply carries on from it.
-                  </p>
-                ) : (
+              {/* 36d: the scene is the one working status, on a phone too. On a phone the strip still says "waiting" (with Answer ↑), so no "Paused on…" bubble there. */}
+              {sceneShown ? (
+                <div className={`${REPLY_PLAIN} kw-live-in`} style={liveThread} data-live-bubble-body="" data-reply-scene="">
                   <WorkingAvatar
                     name={
                       discussionState?.inProgress && discussionState.currentSpeaker
@@ -2791,13 +3461,49 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         : streamingSpeakerName || title
                     }
                     audit={liveAudit}
-                  />
+                    live={liveActivity}
+                    writing={writing}
+                    phone={phone}
+                    footer={liveNote}
+                    who={stepsName}
+                    onWatch={onWatchBrowser && !vmOpen ? onWatchBrowser : undefined}
+                    idBase={liveActivity ? `live-${liveActivity.turnId}` : undefined}
+                    lead={
+                      liveActivity && livePages.length > 0 ? (
+                        <BrowsedChip botName={liveSpeaker} steps={liveActivity.steps} live phone={phone} onOpen={() => openBrowserFor(null)} />
+                      ) : undefined
+                    }
+                  >
+                    {writing ? <StreamPart stream={stream} part="text" onGrow={onStreamGrow} /> : null}
+                  </WorkingAvatar>
+                </div>
+              ) : (!phone || queued || writing) && (
+              <div className={`${REPLY_PLAIN} min-h-[3.5rem] kw-live-in`} style={liveThread} data-live-bubble-body="">
+                {queued ? (
+                  <p className="text-zinc-300" role="status">
+                    {queued.position ? <strong className="font-medium text-zinc-100">#{queued.position} in line.</strong> : <strong className="font-medium text-zinc-100">In line.</strong>}{' '}
+                    {queuedText(queued.reason, queued.slots)}
+                  </p>
+                ) : writing ? (
+                  <StreamPart stream={stream} part="text" onGrow={onStreamGrow} />
+                ) : awaitingAnswer ? (
+                  <p className="text-zinc-400" role="status">
+                    {awaitingBrowser && awaitingTools
+                      ? 'Paused on the Tools step above. Open Tools and fix it, then press Done on the card; this reply carries on from it.'
+                      : awaitingBrowser
+                      ? 'Paused on the browser step above. Do it in the browser panel and press Done; this reply carries on from it.'
+                      : 'Paused on the question above. Answer it there; this reply carries on from it.'}
+                  </p>
+                ) : (
+                  <p className="text-zinc-400" role="status" data-live-bubble="approval">
+                    Paused on the approval below. Allow or deny it there; this reply carries on from it.
+                  </p>
                 )}
               </div>
               )}
 
               {/* 18f: once words stream, the steps row sits below the bubble, where the landed action row goes */}
-              {liveActivity && stepsBelow && liveStepsList}
+              {!sceneShown && liveActivity && stepsBelow && liveStepsList}
 
               {!queued && <QueuedBeside items={queuedBeside} />}
             </div>
@@ -2805,17 +3511,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
         )}
 
         {/* P4: the running bot's shares, already in the place its saved reply will give them */}
-        {liveRowShown && arranged.live.map((m) => renderMessage(m))}
+        {liveRowShown && <MessageRows draw={drawLiveSharesRef} deps={rowDeps} />}
 
         {/* Approvals allowed in Telegram (G4): "✓ Allowed once from Telegram", live and after a reload;
-            22d: a customer's call nobody allowed, in that customer's chat */}
-        {settledApprovals.map((approval) =>
-          approval.refused ? (
-            <RefusedCustomerCall key={approval.id} approval={approval} />
-          ) : (
-            <AllowedFromTelegram key={approval.id} lead={approvalLead(approval)} />
-          ),
-        )}
+            33a: allowed once here, "✓ You allowed once"; 22d: a customer's call nobody allowed, in that customer's chat.
+            33a: a line whose card came before a later message sits among the messages (renderSettled above); these are
+            the newest ones and the ones with no time. */}
+        {settledPlaced.end.map(renderSettled)}
 
         {/* 0.8.0 B3: checks before this bot pushes */}
         {prepush}
@@ -2841,8 +3543,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
       </div>
 
       {/* Suggested prompts for who is in this chat: one swipeable row on phones */}
-      {/* O2 §6: hidden while nothing can run, instead of shown disabled */}
-      {messages.length <= 1 && suggestions.length > 0 && !showHome && canRun !== false && (
+      {/* O2 §6: hidden while nothing can run, instead of shown disabled. composer-diet c: and while a reply streams */}
+      {suggestedShows({ messages: messages.length, suggestions: suggestions.length, showHome, canRun, streaming: isStreaming }) && (
         <ScrollRow
           className="kw-scroll-row px-3 sm:px-6 py-2 flex flex-nowrap sm:flex-wrap items-center gap-2 overflow-x-auto sm:overflow-visible select-none"
           role="group"
@@ -2867,58 +3569,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         ref={composerWrapRef}
         className={`px-3 ${phone ? 'pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]' : 'pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]'} sm:p-4 border-t border-hairline bg-surface-side/60`}
       >
-        {newTagRoom > 0 && <div aria-hidden="true" data-new-tag-room={newTagRoom} style={{ height: newTagRoom }} />}
-        {teamMembers && teamMembers.length > 0 && (
-          <ScrollRow
-            className={
-              phone
-                ? // Phone: 28 px chips that tap like 44 px. The row scrolls sideways, which clips
-                  // anything sticking out of it, so it carries 8 px above and below for the chips'
-                  // kws-hit areas and gives the same space back in its margins (row stays 28 px).
-                  'kw-scroll-row max-w-4xl mx-auto -mt-1.5 mb-0.5 py-2 flex items-center gap-1.5 overflow-x-auto text-xs select-none'
-                : 'kw-scroll-row max-w-4xl mx-auto mb-2.5 flex items-center gap-1.5 overflow-x-auto text-xs select-none'
-            }
-            role="group"
-            aria-label="Ask a member"
-          >
-            <span className="shrink-0 text-[11px] font-medium text-zinc-500 whitespace-nowrap">Ask:</span>
-            {teamMembers.map((m) => (
-              <button
-                key={m.id}
-                type="button"
-                onClick={() => handleInsertTag(`@${m.name}`)}
-                data-compact={phone ? '' : undefined}
-                className={
-                  phone
-                    ? 'kws-hit h-7 shrink-0 whitespace-nowrap flex items-center gap-1.5 px-2.5 rounded-full bg-zinc-800/90 hover:bg-zinc-700 text-zinc-300 hover:text-zinc-100 border border-zinc-700/60 transition-all text-xs cursor-pointer shadow-sm active:scale-95'
-                    : 'shrink-0 whitespace-nowrap flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-zinc-800/90 hover:bg-zinc-700 text-zinc-300 hover:text-zinc-100 border border-zinc-700/60 transition-all text-xs cursor-pointer shadow-sm active:scale-95'
-                }
-                title={`Ask ${m.name}`}
-              >
-                <ModernAvatar role={m.avatar_sprite} name={m.name} size={14} kwantId={m.id} />
-                <span>@{m.name}</span>
-              </button>
-            ))}
-            {teamName && (
-              <button
-                type="button"
-                onClick={() => handleInsertTag(`@${teamName}`)}
-                data-compact={phone ? '' : undefined}
-                className={
-                  phone
-                    ? 'kws-hit h-7 shrink-0 max-w-[14rem] whitespace-nowrap flex items-center gap-1.5 px-2.5 rounded-full bg-sky-950/60 hover:bg-sky-900/60 text-sky-300 hover:text-sky-200 border border-sky-800/60 transition-all text-xs cursor-pointer shadow-sm active:scale-95'
-                    : 'shrink-0 max-w-[14rem] whitespace-nowrap flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-sky-950/60 hover:bg-sky-900/60 text-sky-300 hover:text-sky-200 border border-sky-800/60 transition-all text-xs cursor-pointer shadow-sm active:scale-95'
-                }
-                title={teamChipTitle(teamName)}
-                aria-label={teamChipTitle(teamName)}
-                data-team-chip=""
-              >
-                <Users size={12} className="shrink-0 text-sky-400" aria-hidden="true" />
-                <span className="min-w-0 truncate">{teamChipLabel(teamName)}</span>
-              </button>
-            )}
-          </ScrollRow>
-        )}
+        {/* composer-diet a: the Ask row is gone; the Answers chip under the field opens the member list. */}
 
         {/* On a phone the strip's "Answer ↑" stands in for this pill while the bot waits on the card. */}
         {/* 30a: one pointer per card: it also steps aside while the Needs-you strip offers "Go to the approval". */}
@@ -2960,9 +3611,23 @@ export const ChatView: React.FC<ChatViewProps> = ({
         {/* 22i: below the working line, right above the box (design.md §2 order). */}
         {/* 29w: it steps aside (instantly, kept mounted) while it only repeats the approval card on screen. */}
         <div ref={stripSlotRef} className={stripAside ? 'hidden' : 'contents'} data-needs-you-slot={stripAside ? 'aside' : 'shown'} onFocus={(e) => (stripHadFocusRef.current = (e.target as HTMLElement).matches(':focus-visible'))} onBlur={() => (stripHadFocusRef.current = false)}>
-          {needsYouStrip}
+          {stripNode}
         </div>
 
+        {/* desk-host-reply-composer: a front desk guest's thread gets "Reply to Tom", never the bot's composer. */}
+        {deskGuest ? (
+          <DeskReplyComposer
+            guest={deskGuest}
+            bot={deskBot}
+            desk={desk}
+            phone={phone}
+            onSend={() => {
+              stickRef.current = true;
+            }}
+          />
+        ) : (
+        <>
+        {newTagRoom > 0 && <div aria-hidden="true" data-new-tag-room={newTagRoom} style={{ height: newTagRoom }} />}
         <form
           onSubmit={handleSubmit}
           aria-label={`Message ${title}`}
@@ -3066,8 +3731,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
             aria-autocomplete="list"
             rows={1}
             value={inputVal}
-            onFocus={() => setComposerFocused(true)}
-            onBlur={() => setComposerFocused(false)}
+            onFocus={composerFocusedIn}
+            onBlur={composerBlurred}
             onChange={(e) => {
               const val = e.target.value;
               setInputVal(val);
@@ -3116,16 +3781,28 @@ export const ChatView: React.FC<ChatViewProps> = ({
           {/* Phone, in use: the tools get their own 44 px row under the text. Elsewhere this wrapper is
               display: contents, so the buttons sit beside the field as before. */}
           <div data-composer-tools className={stacked ? 'basis-full flex items-center h-11' : 'contents'}>
+          {onNewPocketApp ? (
+            <ComposerPlusMenu
+              phone={phone}
+              toolClass={phone ? toolPhone : toolDesk}
+              attachDisabled={uploadSlotsLeft(uploads) === 0}
+              attachTitle={uploadSlotsLeft(uploads) === 0 ? `Up to ${MAX_ATTACHMENTS} files per message` : ATTACH_TITLE}
+              onAttach={() => fileInputRef.current?.click()}
+              onNewPocketApp={onNewPocketApp}
+              teaser={pocketTeaser ?? 'Quiz, Secret Santa and more'}
+            />
+          ) : (
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
             disabled={uploadSlotsLeft(uploads) === 0}
             title={uploadSlotsLeft(uploads) === 0 ? `Up to ${MAX_ATTACHMENTS} files per message` : ATTACH_TITLE}
             aria-label="Attach files"
-            className={`${phone ? toolPhone : 'w-11 h-11 sm:w-9 sm:h-9 text-zinc-300 hover:text-zinc-50 hover:bg-white/[0.08] focus-visible:outline-sky-400'} rounded-xl flex items-center justify-center flex-shrink-0 disabled:opacity-40 disabled:cursor-not-allowed transition-colors focus-visible:outline focus-visible:outline-2`}
+            className={`${phone ? toolPhone : toolDesk} rounded-xl flex items-center justify-center flex-shrink-0 disabled:opacity-40 disabled:cursor-not-allowed transition-colors focus-visible:outline focus-visible:outline-2`}
           >
             <Paperclip size={phone ? 18 : 17} aria-hidden="true" />
           </button>
+          )}
           <button
             type="button"
             onClick={() => {
@@ -3137,11 +3814,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
             className={`relative ${phone ? toolPhone : 'w-11 h-11 sm:w-9 sm:h-9 text-zinc-300 hover:text-zinc-50 hover:bg-white/[0.08] focus-visible:outline-sky-400'} rounded-xl flex items-center justify-center flex-shrink-0 transition-colors focus-visible:outline focus-visible:outline-2`}
           >
             <AtSign size={phone ? 18 : 17} aria-hidden="true" />
-            {/* Phone (spec A5): "New" anchors to the @ button's own box, never on the field's border or an Ask chip.
-                15e: it sits centred above the 18 px glyph with 2 px clear (its bottom edge 9 + 2 px above the
-                button's middle), so it never covers the "@". Same hide rules as desktop's tag below. */}
+            {/* Phone (spec A5): "New" anchors to the @ button's column, centred over the "@", never on an Ask chip.
+                bot-remembers-minors c: it sits above the field, 4 px clear of its edge (31q, as on desktop), never
+                on the border or over the glyph; --kw-at-lift is how far this button's top is below the field's
+                top (measured; 9 px when on one row). Same hide rules as desktop's tag below. */}
             {phone && !isStreaming && (
-              <NewTag id="mention" className={`absolute left-1/2 -translate-x-1/2 bottom-[calc(50%+11px)] ${isMentionOpen ? 'hidden' : ''} ${dict.popOpen ? 'hidden' : ''} ${layerPhase || budgetBanner ? 'hidden' : ''}`} />
+              <NewTag id="mention" className={`absolute left-1/2 -translate-x-1/2 bottom-[calc(100%+var(--kw-at-lift,9px)+4px)] ${stacked ? 'hidden' : ''} ${isMentionOpen ? 'hidden' : ''} ${dict.popOpen ? 'hidden' : ''} ${layerPhase || budgetBanner ? 'hidden' : ''}`} />
             )}
           </button>
           {stacked && <span className="flex-1" aria-hidden="true" />}
@@ -3162,7 +3840,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
           {isStreaming && !askOnly && (
             <button
               type="button"
-              onClick={onCancelDiscussion}
+              onClick={() => {
+                stopPressedRef.current = true;
+                onCancelDiscussion?.();
+              }}
               className="w-11 h-11 sm:w-9 sm:h-9 rounded-xl flex items-center justify-center transition-colors flex-shrink-0 bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-400/30 cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-rose-400"
               title={discussionState?.inProgress && discussionState.kind !== 'handoff' ? 'Stop Discussion' : 'Stop'}
               aria-label={discussionState?.inProgress && discussionState.kind !== 'handoff' ? 'Stop discussion' : 'Stop'}
@@ -3229,15 +3910,37 @@ export const ChatView: React.FC<ChatViewProps> = ({
           data-composer-hints
         >
           {showAnswers && (
-            <span
-              className={`kw-chip min-w-0 ${showHintText ? 'max-w-[min(22rem,60%)]' : 'max-w-full'} ${target.kind === 'laya' ? 'kw-chip-accent' : target.kind === 'mention' ? 'kw-chip-info' : ''}`}
+            // composer-diet a: one "who answers" control. It reads "Answers: <who> · <lead> leads ▾" and opens the
+            // member list the @ button opens; picking someone puts their @name in the field, as the Ask row did.
+            // Phone: drawn 32 px tall, 44 px to the touch (kws-hit).
+            <button
+              type="button"
+              onClick={answersChipTap}
+              aria-haspopup="listbox"
+              aria-expanded={isMentionOpen}
+              aria-label={chip.name}
+              className={`kw-chip min-w-0 ${showHintText ? 'max-w-[min(26rem,62%)]' : 'max-w-full'} ${phone ? 'kws-hit h-8' : ''} ${target.kind === 'laya' ? 'kw-chip-accent' : target.kind === 'mention' ? 'kw-chip-info' : ''} cursor-pointer hover:border-sky-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400`}
               title={target.detail}
               data-answer-target={target.kind}
+              data-answers-chip=""
+              data-compact={phone ? '' : undefined}
             >
-              {target.kind === 'laya' ? <Sparkles size={12} className="shrink-0" aria-hidden="true" /> : <AtSign size={12} className="shrink-0" aria-hidden="true" />}
+              {target.kind === 'laya' ? <Sparkles size={12} className="shrink-0" aria-hidden="true" /> : !lead ? <AtSign size={12} className="shrink-0" aria-hidden="true" /> : null}
               <span className="shrink-0 whitespace-nowrap text-zinc-400 font-normal">Answers:</span>
               <span className="min-w-0 truncate" data-answer-name="">{target.kind === 'laya' ? target.label : target.label.replace(/^@/, '')}</span>
-            </span>
+              {lead && (
+                <span className="flex items-center gap-1 min-w-0 pl-2 ml-0.5 border-l border-hairline text-zinc-300 font-normal" data-answer-lead="">
+                  {/* Resting face: at 14 px the working ring ran into "leads" (Mira F2); the reply header shows the mood. */}
+                  <ModernAvatar role={lead.avatar_sprite} name={lead.name} size={14} kwantId={lead.id} mood="idle" />
+                  <span className="truncate">{chip.lead} leads</span>
+                </span>
+              )}
+              <ChevronDown
+                size={12}
+                className={`shrink-0 text-zinc-400 transition-transform duration-150 motion-reduce:transition-none ${isMentionOpen ? 'rotate-180' : ''}`}
+                aria-hidden="true"
+              />
+            </button>
           )}
           {showHintText && (
             <span className="min-w-0 truncate text-right">
@@ -3248,6 +3951,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </span>
           )}
         </div>
+        </>
+        )}
       </div>
     </div>
 

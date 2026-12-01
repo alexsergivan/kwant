@@ -33,7 +33,8 @@ const chatProps = (settledApprovals) => ({
   title: 'Shop', subtitle: '', messages: [], streamingText: '', streamingThinking: '', isStreaming: false,
   pendingApprovals: [], settledApprovals, onSendMessage: () => {}, onResolveApproval: () => {}, kwants: [], teams: [],
 });
-const LINE = "A customer&#x27;s message tried to use memory search. It didn&#x27;t run, because nobody allowed it.";
+// bot-remembers-minors: kwant's own note tools read in words ("look through its notes"), not "use memory search".
+const LINE = "A customer&#x27;s message tried to look through its notes. It didn&#x27;t run, because nobody allowed it.";
 
 test('a refused row with a thread link is drawn only in that thread, as one quiet line with no buttons', () => {
   const settled = a.refusedFromRecords([refusedRow()], now);
@@ -93,7 +94,7 @@ test('an allowed_once Telegram row still reads "Allowed once from Telegram", and
   const here = a.settledByTime(a.approvalsForChat(settled, customerThread));
   assert.deepEqual(here.map((r) => r.id), ['ap_r1', 'ap_t1'], 'the 21:00 refusal before the 21:30 Telegram allow');
   const html = ui.chat(chatProps(here));
-  assert.match(html, /Shop: Bash · <b[^>]*>✓ Allowed once from Telegram<\/b>/);
+  assert.match(html, /Shop wanted to run a command · <b[^>]*>✓ Allowed once from Telegram<\/b>/); // 33a: the card's own words
   assert.ok(html.indexOf('data-refused-call') < html.indexOf('data-resolved-via="telegram"'));
   // Lines without a time keep their order after the timed ones.
   assert.deepEqual(a.settledByTime([{ id: 'x' }, { id: 'y', asked_at: '2026-11-15T21:00:00Z' }, { id: 'z' }]).map((r) => r.id), ['y', 'x', 'z']);

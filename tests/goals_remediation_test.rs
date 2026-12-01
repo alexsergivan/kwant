@@ -125,6 +125,22 @@ async fn mend_goal(e: &Env, id: &str) {
     on_change(&e.state, &before, &after, &[], owed).await;
 }
 
+/// [`break_goal`] that also logs the `not_met` event the runner logs, so the incident starts here.
+async fn break_logged(e: &Env, id: &str) {
+    let before = e.state.db.get_goal(id).await.unwrap().unwrap().status;
+    let after = e.state.db.set_goal_status(id, "not_met", "failing", &[], Some(("not_met", json!({"failing": ["a check"]})))).await.unwrap().unwrap();
+    on_change(&e.state, &before, &after, &["a check".to_string()], false).await;
+}
+
+/// [`mend_goal`] that also logs the `met` event the runner logs, which closes the incident (and
+/// what the person was told about it), as in `goals::runner`.
+async fn mend_logged(e: &Env, id: &str) {
+    let before = e.state.db.get_goal(id).await.unwrap().unwrap().status;
+    let owed = e.state.db.told_broken(id).await.unwrap();
+    let after = e.state.db.set_goal_status(id, "met", "", &[], Some(("met", json!({})))).await.unwrap().unwrap();
+    on_change(&e.state, &before, &after, &[], owed).await;
+}
+
 /// The kind of the newest notice sent about the goal.
 async fn last_notice(e: &Env, id: &str) -> Option<String> {
     e.state.db.goal_events(id, 100).await.unwrap().into_iter().find(|ev| ev.kind == "notified").and_then(|ev| ev.detail_value()["kind"].as_str().map(str::to_string))
@@ -134,8 +150,23 @@ async fn kinds(e: &Env, id: &str) -> Vec<String> {
     e.state.db.goal_events(id, 100).await.unwrap().into_iter().map(|ev| ev.kind).collect()
 }
 
+/// Every notice sent about the goal, whatever its kind.
 async fn sent(e: &Env, id: &str) -> i64 {
-    e.state.db.goal_notices_since(id, 0).await.unwrap()
+    notified(e, id).await.len() as i64
+}
+
+/// The kinds of the notices sent about the goal, oldest first.
+async fn notified(e: &Env, id: &str) -> Vec<String> {
+    let mut out: Vec<String> = e.state.db.goal_events(id, 200).await.unwrap().into_iter().filter(|ev| ev.kind == "notified").filter_map(|ev| ev.detail_value()["kind"].as_str().map(str::to_string)).collect();
+    out.reverse();
+    out
+}
+
+/// The kinds of the notices the cap held back, oldest first.
+async fn capped(e: &Env, id: &str) -> Vec<String> {
+    let mut out: Vec<String> = e.state.db.goal_events(id, 200).await.unwrap().into_iter().filter(|ev| ev.kind == "notice_capped").filter_map(|ev| ev.detail_value()["kind"].as_str().map(str::to_string)).collect();
+    out.reverse();
+    out
 }
 
 async fn open_link(e: &Env, id: &str) -> kwnt::db::goal_missions::GoalLink {
@@ -316,7 +347,7 @@ async fn g_r_07_a_failed_fix_replans_after_the_cooldown_then_stops_at_two_attemp
     assert!(e.state.db.open_goal_link_of(&g.id).await.unwrap().is_none(), "no third attempt");
     assert_eq!(e.state.db.goal_links(&g.id, 10).await.unwrap().len(), 2);
     assert_eq!(status(&e, &g.id).await, ("needs_you".into(), "fix_failed".into()));
-    let told = e.state.db.goal_notices_since(&g.id, 0).await.unwrap();
+    let told = sent(&e, &g.id).await;
     assert!(told <= 3, "never more than three notices: {told}");
 }
 
@@ -748,15 +779,66 @@ async fn g_p_03_a_fix_that_breaks_another_goal_is_a_conflict_and_never_ping_pong
 }
 
 #[tokio::test]
-async fn g_q_29_a_goal_that_keeps_breaking_never_sends_more_than_three_notices_a_day() {
+async fn g_q_29_a_goal_that_keeps_breaking_never_sends_more_than_three_broken_notices_a_day() {
     let e = setup().await;
     let g = goal(&e, "Site is up", "watch").await;
     for _ in 0..5 {
-        break_goal(&e, &g.id).await;
-        mend_goal(&e, &g.id).await;
+        break_logged(&e, &g.id).await;
+        mend_logged(&e, &g.id).await;
     }
-    assert_eq!(sent(&e, &g.id).await, 3, "three, then silence");
-    assert!(kinds(&e, &g.id).await.contains(&"notice_capped".to_string()), "what was held back is logged, never sent late");
+    // Each break the person heard about gets its "OK again"; the fourth and fifth are held back,
+    // and a recovery nobody was told about stays quiet
+    assert_eq!(notified(&e, &g.id).await, ["broken", "recovered", "broken", "recovered", "broken", "recovered"], "three, then silence");
+    assert_eq!(capped(&e, &g.id).await, ["broken", "broken"], "what was held back is logged, never sent late");
+    assert_eq!(e.state.db.goal_notices_since(&g.id, 0).await.unwrap(), 3);
+}
+
+// 33y (Mira's UX pass at 0.9.40, fix #2): one normal incident (broken, decision, recovered) no
+// longer uses up the day. The same goal breaking again that day still tells the person it broke,
+// that a fix waits for their decision, and that kwant gave up and needs them.
+#[tokio::test]
+async fn g_q_30_a_second_incident_the_same_day_still_tells_the_person() {
+    let e = setup().await;
+    let g = goal(&e, "Site is up", "suggest").await;
+    // Incident 1: broken, the decision, then it recovers on its own. The status changes log
+    // their events as the runner does, so each incident starts and ends where it really would.
+    break_logged(&e, &g.id).await;
+    tick_at(&e.state, now()).await;
+    let l1 = open_link(&e, &g.id).await;
+    investigated(&e, &l1).await;
+    tick_at(&e.state, now()).await;
+    mend_logged(&e, &g.id).await;
+    tick_at(&e.state, now()).await;
+    assert_eq!(e.state.db.goal_links(&g.id, 5).await.unwrap()[0].outcome.as_deref(), Some("not_needed"));
+    assert_eq!(notified(&e, &g.id).await, ["broken", "decision", "recovered"]);
+    // Incident 2, the same day: broken and the decision go out again
+    break_logged(&e, &g.id).await;
+    let t0 = now();
+    tick_at(&e.state, t0).await;
+    let l = open_link(&e, &g.id).await;
+    assert_eq!(l.attempt, 1, "a new incident starts its own attempts");
+    investigated(&e, &l).await;
+    tick_at(&e.state, t0).await;
+    assert_eq!(status(&e, &g.id).await, ("needs_you".into(), "fix_ready".into()));
+    assert_eq!(notified(&e, &g.id).await, ["broken", "decision", "recovered", "broken", "decision"]);
+    // The person runs the fix (as g_r_20: its bot picks it up, the tick sees it running); it
+    // fails, the replan's investigation fails too, and kwant stops
+    let (s, v) = send(&e, "POST", &format!("/api/tasks/{}/run", l.fix_task_id), None, None, None).await;
+    assert!(s.is_success(), "{v}");
+    e.state.db.claim_task(&l.fix_task_id, &e.bot, None, None, 60_000, false, &e.bot).await.unwrap().unwrap();
+    tick_at(&e.state, t0).await;
+    assert_eq!(status(&e, &g.id).await.0, "fixing");
+    fail(&e, &l.fix_task_id).await;
+    tick_at(&e.state, t0 + MIN).await;
+    tick_at(&e.state, t0 + 12 * MIN).await;
+    let l2 = open_link(&e, &g.id).await;
+    assert_eq!(l2.attempt, 2);
+    fail(&e, &l2.investigate_task_id).await;
+    tick_at(&e.state, t0 + 13 * MIN).await;
+    tick_at(&e.state, t0 + 30 * MIN).await;
+    assert_eq!(status(&e, &g.id).await.0, "needs_you");
+    assert_eq!(notified(&e, &g.id).await, ["broken", "decision", "recovered", "broken", "decision", "needs_you"], "and it needs you");
+    assert!(capped(&e, &g.id).await.is_empty(), "nothing held back: {:?}", capped(&e, &g.id).await);
 }
 
 #[tokio::test]
@@ -890,6 +972,130 @@ async fn g_d_03_no_draft_turn_when_three_drafts_already_wait() {
     let space = SpaceId::default_space().as_str().to_string();
     let (s, _) = send(&e, "POST", "/api/goals/draft", None, Some(json!({"space_id": space, "kwant_id": e.bot, "text": "the site answers"})), None).await;
     assert_eq!(s, StatusCode::CONFLICT);
+}
+
+// 34f goal-draft-says-why: a draft turn that saved no draft says why, once, in its own space
+
+/// Every `GoalDraftFailed` sent so far, as (space, bot, reason).
+fn draft_failures(rx: &mut tokio::sync::broadcast::Receiver<kwnt::drivers::events::RuntimeEvent>) -> Vec<(String, String, String)> {
+    let mut out = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        if let kwnt::drivers::events::RuntimeEvent::GoalDraftFailed { space_id, kwant_id, reason } = ev {
+            out.push((space_id, kwant_id, reason));
+        }
+    }
+    out
+}
+
+/// The bot's own `goal_propose`, as its draft turn calls it.
+async fn propose(e: &Env, args: Value) -> (String, bool) {
+    let scope = kwnt::server::continuity::SelfScope { kwant_id: e.bot.clone(), ..Default::default() };
+    kwnt::server::goals::tool::call(&e.state, &scope, &args).await
+}
+
+#[tokio::test]
+async fn g_d_04_a_refused_draft_says_the_refusal_once_and_saves_nothing() {
+    let e = setup().await;
+    let space = SpaceId::default_space().as_str().to_string();
+    let mut rx = e.state.event_sender.subscribe();
+    let bad = json!({"title": "The site answers", "checks": [{"kind": "http", "spec": {"url": "example.com"}}]});
+    let reason = kwnt::server::goals_remediation::run_draft(&e.state, &space, &e.bot, async {
+        let (text, err) = propose(&e, bad.clone()).await;
+        assert!(err, "{text}");
+        assert_eq!(text, "check 1: spec.url must start with http:// or https://");
+        Ok("I proposed it.".to_string())
+    })
+    .await;
+    assert_eq!(reason.as_deref(), Some("check 1: spec.url must start with http:// or https://"));
+    assert_eq!(draft_failures(&mut rx), vec![(space.clone(), e.bot.clone(), "check 1: spec.url must start with http:// or https://".to_string())]);
+    assert!(e.state.db.list_goals(&space).await.unwrap().is_empty(), "no draft goal");
+}
+
+#[tokio::test]
+async fn g_d_05_the_last_refusal_wins_and_a_later_save_sends_nothing() {
+    let e = setup().await;
+    let space = SpaceId::default_space().as_str().to_string();
+    let mut rx = e.state.event_sender.subscribe();
+    // Two refusals: the reason is the last one, without the checks' raw text
+    let reason = kwnt::server::goals_remediation::run_draft(&e.state, &space, &e.bot, async {
+        propose(&e, json!({"title": "Up", "checks": [{"kind": "http", "spec": {"url": "example.com"}}]})).await;
+        propose(&e, json!({"title": "Up", "checks": "secret-looking text the bot sent"})).await;
+        Ok(String::new())
+    })
+    .await;
+    assert_eq!(reason.as_deref(), Some("the checks weren’t in a shape kwant takes"));
+    let sent = draft_failures(&mut rx);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(!sent[0].2.contains("secret-looking"), "tool arguments never go in the reason");
+
+    // A refusal, then a saved draft: nothing to say
+    let reason = kwnt::server::goals_remediation::run_draft(&e.state, &space, &e.bot, async {
+        propose(&e, json!({"title": "Up", "checks": [{"kind": "http", "spec": {"url": "example.com"}}]})).await;
+        let (text, err) = propose(&e, json!({"title": "Report exists", "checks": [{"kind": "file_exists", "spec": {"path": "report.md"}}]})).await;
+        assert!(!err, "{text}");
+        Ok("Proposed.".to_string())
+    })
+    .await;
+    assert_eq!(reason, None);
+    assert!(draft_failures(&mut rx).is_empty(), "a turn that saved a draft sends no failure");
+    assert_eq!(e.state.db.count_draft_goals(&space).await.unwrap(), 1);
+}
+
+#[tokio::test]
+async fn g_d_06_no_call_or_a_failed_turn_still_says_why() {
+    let e = setup().await;
+    let space = SpaceId::default_space().as_str().to_string();
+    let mut rx = e.state.event_sender.subscribe();
+    let reason = kwnt::server::goals_remediation::run_draft(&e.state, &space, &e.bot, async { Ok("Looks fine to me.".to_string()) }).await;
+    assert_eq!(reason.as_deref(), Some("it didn’t propose any checks"));
+    let reason = kwnt::server::goals_remediation::run_draft(&e.state, &space, &e.bot, async {
+        Err(format!("the engine stopped:\n{}.", "x".repeat(400)))
+    })
+    .await
+    .unwrap();
+    assert!(reason.starts_with("the engine stopped: xxx"), "one line: {reason}");
+    assert!(reason.chars().count() <= 200, "{}", reason.chars().count());
+    assert!(reason.ends_with('…'));
+    let sent = draft_failures(&mut rx);
+    assert_eq!(sent.len(), 2, "one per turn: {sent:?}");
+    assert_eq!(sent[0].2, "it didn’t propose any checks");
+    // A refusal beats the turn's error
+    let reason = kwnt::server::goals_remediation::run_draft(&e.state, &space, &e.bot, async {
+        propose(&e, json!({"title": "", "checks": [{"kind": "file_exists", "spec": {"path": "a"}}]})).await;
+        Err("the draft took longer than ten minutes".to_string())
+    })
+    .await;
+    assert_eq!(reason.as_deref(), Some("title must be 1–200 characters"));
+}
+
+#[tokio::test]
+async fn g_d_07_the_failure_stays_in_its_space_and_other_bots_calls_dont_count() {
+    let e = setup().await;
+    let space = SpaceId::default_space().as_str().to_string();
+    let other_bot = e.state.db.list_kwants(&SpaceId::default_space()).await.unwrap()[1].id.clone();
+    let mut rx = e.state.event_sender.subscribe();
+    let reason = kwnt::server::goals_remediation::run_draft(&e.state, &space, &e.bot, async {
+        // Another bot in the space saves a goal while this one drafts: it isn't this draft
+        let scope = kwnt::server::continuity::SelfScope { kwant_id: other_bot.clone(), ..Default::default() };
+        let (text, err) = kwnt::server::goals::tool::call(&e.state, &scope, &json!({"title": "Report exists", "checks": [{"kind": "file_exists", "spec": {"path": "report.md"}}]})).await;
+        assert!(!err, "{text}");
+        Ok(String::new())
+    })
+    .await;
+    assert_eq!(reason.as_deref(), Some("it didn’t propose any checks"));
+    let mut seen = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        if matches!(ev, kwnt::drivers::events::RuntimeEvent::GoalDraftFailed { .. }) {
+            seen.push(ev);
+        }
+    }
+    assert_eq!(seen.len(), 1);
+    let wire = kwnt::server::sse::wire_event(&e.state.db, &mut Default::default(), &seen[0]).await;
+    assert_eq!(wire["type"], "goal_draft_failed");
+    assert_eq!(wire["space_id"], json!(space));
+    assert_eq!(wire["kwant_id"], json!(e.bot));
+    assert!(kwnt::server::sse::in_space(&wire, Some(&space)));
+    assert!(!kwnt::server::sse::in_space(&wire, Some("spc_elsewhere")), "never on another space's stream");
 }
 
 // Post-0.6.5 (Rigel's remediation Minor 1): deleting a goal closes its open Restore mission
@@ -1092,4 +1298,374 @@ async fn lapse_7_deleted_and_paused_goals_are_left_out_and_rows_are_newest_first
     let (s, _) = send(&e, "DELETE", &format!("/api/goals/{}", b.id), None, None, None).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(titles(e.state.db.goal_lapses_of_bot(&e.bot, 0, 10).await.unwrap()), ["First site"]);
+}
+
+// 33w: a Fix task checks what the goal checks (Mira's UX pass at 0.9.40, item 1)
+
+/// A site on 127.0.0.1 whose /sitemap.xml answers 200 with `body`.
+async fn sitemap_site(body: &'static str) -> String {
+    let app = Router::new().route("/sitemap.xml", axum::routing::get(move || async move { body }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    format!("http://{addr}/sitemap.xml")
+}
+
+/// A fix-mode goal "the sitemap lists /pricing": one required http check, body_contains "/pricing".
+async fn sitemap_goal(e: &Env, url: &str) -> Goal {
+    let new = NewGoal {
+        space_id: SpaceId::default_space().as_str().into(),
+        title: "The sitemap lists every page".into(),
+        description: String::new(),
+        kwant_id: e.bot.clone(),
+        folder: e.folder.to_string_lossy().into_owned(),
+        mode: "fix".into(),
+        interval_minutes: 60,
+        confirm_failures: 2,
+        budget_tokens: 0,
+        max_fixes_per_day: 3,
+        priority: 2,
+        created_by: "person".into(),
+        draft: false,
+        checks: vec![NewGoalCheck {
+            label: "sitemap lists /pricing".into(),
+            kind: "http".into(),
+            spec: json!({"url": url}),
+            metric: Some("body_contains".into()),
+            operator: None,
+            target: Some("/pricing".into()),
+            severity: "required".into(),
+            freshness_minutes: 180,
+        }],
+    };
+    match e.state.db.create_goal(&new, now()).await.unwrap() {
+        Created::Goal(g) => *g,
+        Created::TooManyDrafts => panic!("draft"),
+    }
+}
+
+async fn verified_7d(e: &Env) -> i64 {
+    let (_, v) = send(e, "GET", "/api/missions/insights", None, None, None).await;
+    v["verified_7d"].as_i64().unwrap_or_else(|| panic!("insights: {v}"))
+}
+
+#[tokio::test]
+async fn g_r_33w_a_fix_that_changed_nothing_fails_the_goals_own_test_and_is_not_verified() {
+    let e = setup().await;
+    // The sitemap answers 200 but doesn't list /pricing, and the fix changes nothing
+    let url = sitemap_site("<urlset><url><loc>/about</loc></url></urlset>").await;
+    let g = sitemap_goal(&e, &url).await;
+    break_goal(&e, &g.id).await;
+    tick_at(&e.state, now()).await;
+    let l = open_link(&e, &g.id).await;
+    investigated(&e, &l).await;
+    let fix_checks = e.state.db.list_checks(&l.fix_task_id).await.unwrap();
+    let http = fix_checks.iter().find(|c| c.kind == "http").expect("the goal's http check is on the Fix");
+    assert_eq!(http.spec_value()["contains"], json!("/pricing"), "the Fix check carries the goal's predicate: {}", http.spec);
+    let before = verified_7d(&e).await;
+
+    finish(&e, &l.fix_task_id).await;
+
+    let fix = task(&e, &l.fix_task_id).await;
+    assert_ne!(fix.state, "verified", "a fix that changed nothing is not verified");
+    let http = e.state.db.list_checks(&l.fix_task_id).await.unwrap().into_iter().find(|c| c.kind == "http").unwrap();
+    assert_eq!(http.status, "failed", "{http:?}");
+    assert!(http.output_excerpt.as_deref().unwrap_or("").contains("does not contain \"/pricing\""), "{http:?}");
+    assert_eq!(verified_7d(&e).await, before, "\"Verified this week\" does not go up");
+    tick_at(&e.state, now()).await;
+    assert!(!kinds(&e, &g.id).await.contains(&"fix_verified".to_string()));
+}
+
+#[tokio::test]
+async fn g_r_33w_a_fix_that_worked_still_passes_the_goals_test_and_is_verified() {
+    let e = setup().await;
+    let url = sitemap_site("<urlset><url><loc>/about</loc></url><url><loc>/pricing</loc></url></urlset>").await;
+    let g = sitemap_goal(&e, &url).await;
+    break_goal(&e, &g.id).await;
+    tick_at(&e.state, now()).await;
+    let l = open_link(&e, &g.id).await;
+    investigated(&e, &l).await;
+    assert_eq!(finish(&e, &l.fix_task_id).await, StatusCode::OK);
+    assert_eq!(task(&e, &l.fix_task_id).await.state, "verified");
+}
+
+// 34b: a goal kwant can't fix on its own says so (follow-up to 33w)
+
+fn http_check(label: &str, metric: &str, op: Option<&str>, target: &str) -> NewGoalCheck {
+    NewGoalCheck {
+        label: label.into(),
+        kind: "http".into(),
+        spec: json!({"url": "http://127.0.0.1:9/"}),
+        metric: Some(metric.into()),
+        operator: op.map(str::to_string),
+        target: Some(target.into()),
+        severity: "required".into(),
+        freshness_minutes: 180,
+    }
+}
+
+/// A fix-mode goal with these required checks, led by `bot`.
+async fn goal_checked_by(e: &Env, bot: &str, checks: Vec<NewGoalCheck>) -> Goal {
+    let new = NewGoal {
+        space_id: SpaceId::default_space().as_str().into(),
+        title: "The site answers fast".into(),
+        description: String::new(),
+        kwant_id: bot.into(),
+        folder: e.folder.to_string_lossy().into_owned(),
+        mode: "fix".into(),
+        interval_minutes: 60,
+        confirm_failures: 2,
+        budget_tokens: 0,
+        max_fixes_per_day: 3,
+        priority: 2,
+        created_by: "person".into(),
+        draft: false,
+        checks,
+    };
+    match e.state.db.create_goal(&new, now()).await.unwrap() {
+        Created::Goal(g) => *g,
+        Created::TooManyDrafts => panic!("draft"),
+    }
+}
+
+/// Logs the `not_met` event a real check run writes when the goal goes failing; the incident
+/// starts at the first one since it was last met.
+async fn logged_not_met(e: &Env, id: &str) {
+    e.state.db.add_goal_event(id, "not_met", "kwant", &json!({"failing": ["answers in 500 ms"], "confirmed_after": 2})).await.unwrap();
+}
+
+async fn needs_you_sent(e: &Env, id: &str) -> usize {
+    e.state.db.goal_events(id, 100).await.unwrap().into_iter().filter(|x| x.kind == "notified" && x.detail_value()["kind"] == json!("needs_you")).count()
+}
+
+#[tokio::test]
+async fn g_r_34b_a_goal_no_fix_can_test_goes_to_needs_you_once_and_says_why() {
+    let e = setup().await;
+    let bot = e.bot.clone();
+    let g = goal_checked_by(&e, &bot, vec![http_check("answers in 500 ms", "latency_ms", Some("lt"), "500")]).await;
+    logged_not_met(&e, &g.id).await;
+    break_goal(&e, &g.id).await;
+    tick_at(&e.state, now()).await;
+    assert_eq!(status(&e, &g.id).await, ("needs_you".into(), "no_fix_check".into()), "it says why nothing is fixing it");
+    assert_eq!(needs_you_sent(&e, &g.id).await, 1, "one Needs you notice");
+    assert!(e.state.db.open_goal_link_of(&g.id).await.unwrap().is_none(), "no Restore mission");
+    assert!(e.state.db.list_missions(&SpaceId::default_space(), None).await.unwrap().is_empty());
+    // More ticks in the same incident, even with the status put back to failing, tell no one again
+    tick_at(&e.state, now()).await;
+    // The next run sees it failing again (needs_you to not_met logs another not_met, same incident)
+    logged_not_met(&e, &g.id).await;
+    break_quiet(&e, &g.id).await;
+    tick_at(&e.state, now()).await;
+    assert_eq!(status(&e, &g.id).await, ("needs_you".into(), "no_fix_check".into()));
+    assert_eq!(needs_you_sent(&e, &g.id).await, 1, "still one Needs you notice for this incident");
+    assert!(e.state.db.list_missions(&SpaceId::default_space(), None).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn g_r_34b_one_check_a_fix_can_test_still_opens_the_mission() {
+    let e = setup().await;
+    let bot = e.bot.clone();
+    let g = goal_checked_by(&e, &bot, vec![http_check("answers in 500 ms", "latency_ms", Some("lt"), "500"), http_check("says ok", "body_contains", None, "ok")]).await;
+    break_goal(&e, &g.id).await;
+    tick_at(&e.state, now()).await;
+    let l = open_link(&e, &g.id).await;
+    assert_ne!(status(&e, &g.id).await.1, "no_fix_check");
+    assert_eq!(needs_you_sent(&e, &g.id).await, 0);
+    let fix_checks = e.state.db.list_checks(&l.fix_task_id).await.unwrap();
+    assert_eq!(fix_checks.len(), 1, "only the check the Fix can test: {fix_checks:?}");
+    assert_eq!(fix_checks[0].spec_value()["contains"], json!("ok"));
+}
+
+#[tokio::test]
+async fn g_r_34b_a_goal_whose_bot_is_gone_is_not_called_unfixable() {
+    let e = setup().await;
+    let g = goal_checked_by(&e, "a-bot-that-is-gone", vec![http_check("answers in 500 ms", "latency_ms", Some("lt"), "500")]).await;
+    break_goal(&e, &g.id).await;
+    tick_at(&e.state, now()).await;
+    assert_ne!(status(&e, &g.id).await.1, "no_fix_check", "no lead bot is a different problem");
+    assert_eq!(needs_you_sent(&e, &g.id).await, 0);
+    assert!(e.state.db.list_missions(&SpaceId::default_space(), None).await.unwrap().is_empty());
+}
+
+// -- 34k goal-recovered-says-who (Mira's goals UX pass at 0.9.40, minors f and h) -----------------
+
+use kwnt::drivers::events::RuntimeEvent;
+
+/// The goal notices (title, body) sent since `rx` subscribed, oldest first.
+fn goal_notices(rx: &mut tokio::sync::broadcast::Receiver<RuntimeEvent>) -> Vec<(String, String)> {
+    use tokio::sync::broadcast::error::TryRecvError;
+    let mut out = Vec::new();
+    loop {
+        match rx.try_recv() {
+            Ok(RuntimeEvent::Notify { kind, title, body, .. }) if kind == "goal_alert" => out.push((title, body)),
+            Ok(_) => {}
+            Err(TryRecvError::Lagged(n)) => panic!("missed {n} events"),
+            Err(_) => break,
+        }
+    }
+    out
+}
+
+async fn bot_name(e: &Env) -> String {
+    e.state.db.get_kwant(&e.bot).await.unwrap().unwrap().name
+}
+
+fn clock(ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms).unwrap().format("%H:%M UTC").to_string()
+}
+
+/// A raw connection to the test's database, to move a logged run back in time.
+async fn raw(e: &Env) -> sqlx::SqlitePool {
+    sqlx::SqlitePool::connect(&format!("sqlite://{}", e._tmp.path().join("kwnt.db").display())).await.unwrap()
+}
+
+/// Breaks the goal for real (its file is missing, one run confirms), lets the tick open the
+/// remediation, finishes Investigate, makes the fix (the file is back) and verifies it. The goal
+/// itself hasn't run again yet: its next run is the one that finds it met.
+async fn fixed_but_not_rechecked(e: &Env, g: &Goal) -> kwnt::db::goal_missions::GoalLink {
+    let _ = std::fs::remove_file(e.folder.join("ok.txt"));
+    assert_eq!(run_now(e, &g.id).await.status, "not_met");
+    tick_at(&e.state, now()).await;
+    let l = open_link(e, &g.id).await;
+    investigated(e, &l).await;
+    std::fs::write(e.folder.join("ok.txt"), "x").unwrap();
+    assert_eq!(finish(e, &l.fix_task_id).await, StatusCode::OK);
+    tick_at(&e.state, now()).await;
+    assert_eq!(open_link(e, &g.id).await.id, l.id, "the link waits for the goal's own re-check");
+    l
+}
+
+const ON_ITS_OWN: &str = "Its checks pass again. Nothing else to do.";
+
+// f: the run that finds the goal met again comes before the tick that logs `fix_verified`, so the
+// recovered notice reads the incident's verified fix itself
+#[tokio::test]
+async fn g_r_27_a_fix_that_worked_names_the_bot_in_the_recovered_notice() {
+    let e = setup().await;
+    let name = bot_name(&e).await;
+    std::fs::write(e.folder.join("ok.txt"), "x").unwrap();
+    let g = goal_with(&e, "Site is up", &e.folder.to_string_lossy(), "fix", 2, "ok.txt", 1).await;
+    assert_eq!(run_now(&e, &g.id).await.status, "met");
+    fixed_but_not_rechecked(&e, &g).await;
+    let mut rx = e.state.event_sender.subscribe();
+    assert_eq!(run_now(&e, &g.id).await.status, "met");
+    assert_eq!(goal_notices(&mut rx), [("Site is up is OK again".to_string(), format!("{name}'s fix worked; its checks pass again."))]);
+    tick_at(&e.state, now()).await;
+    assert!(kinds(&e, &g.id).await.contains(&"fix_verified".to_string()));
+    assert_eq!(notified(&e, &g.id).await, ["broken", "recovered"]);
+}
+
+#[tokio::test]
+async fn g_r_28_a_goal_that_recovers_on_its_own_keeps_the_old_words() {
+    let e = setup().await;
+    // Suggest mode: the fix is still held when the goal passes again, nothing ran
+    let g = goal(&e, "Site is up", "suggest").await;
+    break_logged(&e, &g.id).await;
+    tick_at(&e.state, now()).await;
+    let l = open_link(&e, &g.id).await;
+    investigated(&e, &l).await;
+    tick_at(&e.state, now()).await;
+    assert_eq!(status(&e, &g.id).await, ("needs_you".into(), "fix_ready".into()));
+    let mut rx = e.state.event_sender.subscribe();
+    mend_logged(&e, &g.id).await;
+    assert_eq!(goal_notices(&mut rx), [("Site is up is OK again".to_string(), ON_ITS_OWN.to_string())]);
+    // And with no remediation at all (watch mode), in a folder of its own so it isn't grouped
+    let other = e._tmp.path().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    let w = goal_in(&e, "Watched", &other, "watch", 2).await;
+    break_logged(&e, &w.id).await;
+    tick_at(&e.state, now()).await;
+    let mut rx = e.state.event_sender.subscribe();
+    mend_logged(&e, &w.id).await;
+    assert_eq!(goal_notices(&mut rx), [("Watched is OK again".to_string(), ON_ITS_OWN.to_string())]);
+}
+
+#[tokio::test]
+async fn g_r_29_a_fix_from_an_earlier_incident_does_not_count() {
+    let e = setup().await;
+    let name = bot_name(&e).await;
+    std::fs::write(e.folder.join("ok.txt"), "x").unwrap();
+    let g = goal_with(&e, "Site is up", &e.folder.to_string_lossy(), "fix", 2, "ok.txt", 1).await;
+    assert_eq!(run_now(&e, &g.id).await.status, "met");
+    // Incident 1: fixed by the bot, and verified
+    fixed_but_not_rechecked(&e, &g).await;
+    let mut rx = e.state.event_sender.subscribe();
+    assert_eq!(run_now(&e, &g.id).await.status, "met");
+    assert_eq!(goal_notices(&mut rx)[0].1, format!("{name}'s fix worked; its checks pass again."));
+    tick_at(&e.state, now()).await;
+    assert_eq!(e.state.db.goal_links(&g.id, 5).await.unwrap()[0].outcome.as_deref(), Some("verified"));
+    // Incident 2: it breaks again and comes back before any fix ran
+    std::fs::remove_file(e.folder.join("ok.txt")).unwrap();
+    assert_eq!(run_now(&e, &g.id).await.status, "not_met");
+    tick_at(&e.state, now()).await;
+    assert_ne!(task(&e, &open_link(&e, &g.id).await.fix_task_id).await.state, "verified");
+    std::fs::write(e.folder.join("ok.txt"), "x").unwrap();
+    let mut rx = e.state.event_sender.subscribe();
+    assert_eq!(run_now(&e, &g.id).await.status, "met");
+    assert_eq!(goal_notices(&mut rx), [("Site is up is OK again".to_string(), ON_ITS_OWN.to_string())], "incident 1's fix_verified isn't this incident's");
+    assert_eq!(notified(&e, &g.id).await, ["broken", "recovered", "broken", "recovered"]);
+}
+
+// h: with confirm_failures 2 the broken notice goes out a run after the first failure. Its "Since"
+// is that first failing run, and the goal says the same time (`incident_since`) for the row.
+#[tokio::test]
+async fn g_q_31_the_broken_notice_says_since_the_first_failing_run() {
+    let e = setup().await;
+    std::fs::write(e.folder.join("ok.txt"), "x").unwrap();
+    let g = goal_with(&e, "Site is up", &e.folder.to_string_lossy(), "watch", 2, "ok.txt", 2).await;
+    assert_eq!(run_now(&e, &g.id).await.status, "met");
+    let (_, v) = send(&e, "GET", &format!("/api/goals/{}", g.id), None, None, None).await;
+    assert_eq!(v["goal"]["incident_since"], Value::Null, "a met goal has no incident");
+    std::fs::remove_file(e.folder.join("ok.txt")).unwrap();
+    assert_eq!(run_now(&e, &g.id).await.status, "met", "one failure is not news");
+    // That first failing run was three hours ago, so its time can't be mistaken for the notice's
+    let pool = raw(&e).await;
+    sqlx::query("UPDATE goal_events SET created_at = created_at - ? WHERE goal_id = ? AND kind = 'checked' AND json_extract(detail, '$.verdict') = 'not_met'")
+        .bind(180 * MIN)
+        .bind(&g.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (first,): (i64,) = sqlx::query_as("SELECT created_at FROM goal_events WHERE goal_id = ? AND kind = 'checked' AND json_extract(detail, '$.verdict') = 'not_met'")
+        .bind(&g.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(now() - first >= 179 * MIN);
+    let mut rx = e.state.event_sender.subscribe();
+    assert_eq!(run_now(&e, &g.id).await.status, "not_met");
+    let got = goal_notices(&mut rx);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(got[0].1.starts_with(&format!("Since {}, this isn't true: ", clock(first))), "{}", got[0].1);
+    // The incident's `not_met` event keeps that time, and the goal reads it back
+    let broke = e.state.db.goal_events(&g.id, 50).await.unwrap().into_iter().find(|ev| ev.kind == "not_met").unwrap();
+    assert_eq!(broke.detail_value()["since"], json!(first));
+    let (_, v) = send(&e, "GET", &format!("/api/goals/{}", g.id), None, None, None).await;
+    assert_eq!(v["goal"]["incident_since"], json!(first));
+    // Later runs of the same incident keep it
+    run_now(&e, &g.id).await;
+    let (_, v) = send(&e, "GET", "/api/goals", None, None, None).await;
+    let row = v["goals"].as_array().unwrap().iter().find(|x| x["id"] == json!(g.id)).cloned().unwrap();
+    assert_eq!(row["incident_since"], json!(first), "the list row says the same time");
+    // It passes again: no incident, no time
+    std::fs::write(e.folder.join("ok.txt"), "x").unwrap();
+    assert_eq!(run_now(&e, &g.id).await.status, "met");
+    let (_, v) = send(&e, "GET", &format!("/api/goals/{}", g.id), None, None, None).await;
+    assert_eq!(v["goal"]["incident_since"], Value::Null);
+}
+
+#[tokio::test]
+async fn g_q_32_with_one_confirming_run_the_since_is_that_run() {
+    let e = setup().await;
+    std::fs::write(e.folder.join("ok.txt"), "x").unwrap();
+    let g = goal_with(&e, "Site is up", &e.folder.to_string_lossy(), "watch", 2, "ok.txt", 1).await;
+    assert_eq!(run_now(&e, &g.id).await.status, "met");
+    std::fs::remove_file(e.folder.join("ok.txt")).unwrap();
+    assert_eq!(run_now(&e, &g.id).await.status, "not_met");
+    let broke = e.state.db.goal_events(&g.id, 50).await.unwrap().into_iter().find(|ev| ev.kind == "not_met").unwrap();
+    assert_eq!(broke.detail_value()["since"], json!(broke.created_at), "the confirming run is the first failure");
+    let (_, v) = send(&e, "GET", &format!("/api/goals/{}", g.id), None, None, None).await;
+    assert_eq!(v["goal"]["incident_since"], json!(broke.created_at));
 }

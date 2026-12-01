@@ -32,6 +32,8 @@ import {
   METRICS,
   MODE_OPTIONS,
   OPEN_GOAL_EVENT,
+  GOAL_NOT_NOW_KEY,
+  takePendingGoal,
   OPERATOR_WORDS,
   PRIORITY_OPTIONS,
   StatusLook,
@@ -41,6 +43,9 @@ import {
   checkObserved,
   clockText,
   currentWorkText,
+  FIX_READY_TEXT,
+  firstMetIds,
+  fixReadyForOk,
   draftFromForm,
   emptyCheckRow,
   eventTaskId,
@@ -84,6 +89,10 @@ const goodBtn = `${btn} bg-teal-300 text-zinc-950 font-semibold hover:bg-teal-20
 const mainBtn = `${btn} bg-sky-600 text-white hover:bg-sky-700`;
 const dangerBtn = `${btn} border border-rose-500/40 text-rose-200 hover:bg-rose-500/10`;
 const linkBtn = `inline-flex items-center min-h-[40px] sm:min-h-0 rounded text-sky-300 underline underline-offset-2 hover:text-sky-200 ${focusRing}`;
+// A link inside a sentence: it keeps the sentence's line height (a button lays out as an inline block, so padding
+// would push the lines apart, and so would the phone 44 px rule, hence data-compact); on a phone an invisible layer
+// makes the tap target 44 px tall instead.
+const inlineLinkBtn = `relative inline rounded text-left text-sky-300 underline underline-offset-2 hover:text-sky-200 after:absolute after:inset-x-0 after:-inset-y-[14px] sm:after:hidden ${focusRing}`;
 const field =
   'w-full min-w-0 min-h-[40px] sm:min-h-[36px] px-2.5 py-1.5 bg-zinc-950 border border-zinc-800 rounded-lg text-xs text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-sky-500 aria-[invalid=true]:border-rose-500/70';
 const heading = 'text-[11px] font-medium uppercase tracking-wide text-zinc-500';
@@ -466,7 +475,7 @@ export const GoalRow: React.FC<{
             <button type="button" onClick={() => onOpenTask(fixTask.id)} className={`relative z-10 min-w-0 truncate text-left text-sky-300 underline underline-offset-2 hover:text-sky-200 rounded ${focusRing}`} data-open-fix>
               {fixTask.title}
             </button>
-            <span className="shrink-0 text-zinc-500">· {fixTask.held ? 'fix ready, waiting for your OK' : stateLabel(fixTask.state).label}</span>
+            <span className="shrink-0 text-zinc-500">· {fixTask.held && fixReadyForOk(g) ? FIX_READY_TEXT : stateLabel(fixTask.state).label}</span>
           </p>
         ) : work ? (
           <p className="mt-0.5 flex min-w-0 items-center gap-1 text-[11px] text-zinc-400" data-goal-line="work">
@@ -1076,18 +1085,22 @@ const DOT: Record<ReturnType<typeof goalEventTone>, string> = {
   plain: 'bg-zinc-500',
 };
 
-/** Oldest first, as the story went: broke → looked into → approved → fixed → verified. */
-export const GoalTimeline: React.FC<{ events: GoalEvent[]; names: Record<string, string>; now: number; onOpenTask?: (id: string) => void }> = ({ events, names, now, onOpenTask }) => {
-  if (events.length === 0) return <p className="text-[11px] text-zinc-500">Nothing has happened yet.</p>;
+/** Oldest first, as the story went: broke → looked into → approved → fixed → verified. Each run's `checked` event is
+ *  left out: the heartbeat draws those, and 24 "Checked: OK" lines a day would bury the story. */
+export const GoalTimeline: React.FC<{ events: GoalEvent[]; names: Record<string, string>; now: number; bot?: string | null; onOpenTask?: (id: string) => void }> = ({ events, names, now, bot = null, onOpenTask }) => {
+  const story = events.filter((e) => e.kind !== 'checked');
+  if (story.length === 0) return <p className="text-[11px] text-zinc-500">Nothing has happened yet.</p>;
+  // firstMetIds reads the full list: it already steps over passing `checked` events.
+  const first = firstMetIds(events);
   return (
     <ol className="space-y-2 border-l border-zinc-800 pl-3" data-goal-timeline>
-      {events.map((e) => {
+      {story.map((e) => {
         const task = eventTaskId(e);
         const quote = goalEventQuote(e);
         return (
           <li key={e.id} className="relative text-[11px]" data-event={e.kind}>
             <span className={`absolute -left-[17px] top-1 h-2 w-2 rounded-full ${DOT[goalEventTone(e.kind)]}`} aria-hidden="true" />
-            <span className={`text-zinc-200 ${wrap}`}>{goalEventText(e, names)}</span>
+            <span className={`text-zinc-200 ${wrap}`}>{goalEventText(e, names, { bot, first: first.has(e.id) })}</span>
             {task && onOpenTask && (
               <>
                 {' '}
@@ -1140,7 +1153,7 @@ export const GoalDetailBody: React.FC<{
       <div className="space-y-1.5">
         <div className="flex flex-wrap items-center gap-2">
           <GoalStatusPill status={g.status} />
-          <GoalHeartbeat dots={heartbeatDots(d.events)} status={g.status} fixing={!!(g.open_fix_task || g.open_mission)} />
+          <GoalHeartbeat dots={heartbeatDots(d.events)} status={g.status} fixing={!!(g.open_fix_task || g.open_mission)} className="kws-heartbeat-fit" />
           {/* A draft's hint already says nothing runs yet. */}
           {!draft && <span className="text-[11px] text-zinc-500">{scheduleText(g, now)}</span>}
         </div>
@@ -1213,7 +1226,7 @@ export const GoalDetailBody: React.FC<{
                       <span className={`text-zinc-200 ${wrap}`}>{m.title}</span>
                     )}
                     {missionLine(m) && <span className="text-zinc-500"> · {missionLine(m)}</span>}
-                    {isOpenMission(m) && m.run_task_id && <span className="text-amber-200"> · fix ready, waiting for your OK</span>}
+                    {isOpenMission(m) && m.run_task_id && fixReadyForOk(g) && <span className="text-amber-200"> · {FIX_READY_TEXT}</span>}
                   </span>
                 </li>
               ))}
@@ -1232,7 +1245,7 @@ export const GoalDetailBody: React.FC<{
                     ) : (
                       <span className={`text-zinc-200 ${wrap}`}>{t.title}</span>
                     )}
-                    <span className="text-zinc-500"> · {t.held ? 'fix ready, waiting for your OK' : stateLabel(t.state).label}</span>
+                    <span className="text-zinc-500"> · {t.held && fixReadyForOk(g) ? FIX_READY_TEXT : stateLabel(t.state).label}</span>
                   </span>
                 </li>
               ))}
@@ -1262,7 +1275,7 @@ export const GoalDetailBody: React.FC<{
 
       <section className="space-y-1.5">
         <h4 className={heading}>What happened</h4>
-        <GoalTimeline events={d.events} names={names} now={now} onOpenTask={onOpenTask} />
+        <GoalTimeline events={d.events} names={names} now={now} bot={g.kwant_id ? names[g.kwant_id] ?? null : null} onOpenTask={onOpenTask} />
       </section>
       {error && (
         <p role="alert" className={`text-[11px] text-rose-300 ${wrap}`} data-goal-detail-error>
@@ -1393,7 +1406,7 @@ export const GoalChip: React.FC<{ goal: { id: string; title: string }; onOpen?: 
 type Panel = { kind: 'new' } | { kind: 'form'; seed: string } | { kind: 'edit'; goal: Goal } | { kind: 'goal'; id: string };
 
 const OPEN_KEY = 'kwnt.goals.open';
-const NOT_NOW_KEY = 'kwnt.goals.notnow';
+const NOT_NOW_KEY = GOAL_NOT_NOW_KEY;
 const readJson = <T,>(key: string, fallback: T): T => {
   try {
     const v = localStorage.getItem(key);
@@ -1449,7 +1462,9 @@ export const GoalsStrip: React.FC<{
   openPanel?: 'new' | 'form';
   hidden?: boolean;
   api?: GoalsApi;
-}> = ({ names, bots, spaceId = null, now = Date.now(), onOpenTask, onOpenMission, initial, openGoalId, openPanel, hidden = false, api = goalsApi }) => {
+  /** How many goals the strip draws as Needs you (0 while loading or without Goals): the board's "Waiting on you" adds them. */
+  onNeedsYou?: (n: number) => void;
+}> = ({ names, bots, spaceId = null, now = Date.now(), onOpenTask, onOpenMission, initial, openGoalId, openPanel, hidden = false, api = goalsApi, onNeedsYou }) => {
   const headId = useId();
   const listId = useId();
   const [goals, setGoals] = useState<Goal[] | null>(initial ? initial.goals : null);
@@ -1470,7 +1485,13 @@ export const GoalsStrip: React.FC<{
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [drafting, setDrafting] = useState<{ bot: string; text: string; at: number; known: string[] } | null>(null);
+  const [drafting, setDrafting] = useState<{ bot: string; kwantId: string; text: string; at: number; known: string[] } | null>(null);
+  // 34f: the bot's draft turn ended without a draft; says why, in place of the drafting line.
+  const [draftFailed, setDraftFailed] = useState<{ bot: string; text: string; reason: string } | null>(null);
+  const draftingRef = useRef(drafting);
+  draftingRef.current = drafting;
+  // The draft request on its way: a failure for its bot that arrives before the reply is kept here.
+  const askingRef = useRef<{ kwantId: string; reason: string | null } | null>(null);
   // Detail reads for list rows that don't carry their incident (D8): the strip can show the decision without the drawer.
   const [reads, setReads] = useState<Record<string, GoalDetail>>({});
   const reading = useRef<Set<string>>(new Set());
@@ -1607,11 +1628,33 @@ export const GoalsStrip: React.FC<{
   useEffect(() => {
     const onOpen = (e: Event) => {
       const id = (e as CustomEvent<{ id?: unknown }>).detail?.id;
-      if (typeof id === 'string' && id) setPanel({ kind: 'goal', id });
+      if (typeof id === 'string' && id) {
+        takePendingGoal();
+        setPanel({ kind: 'goal', id });
+      }
     };
+    // Opened from the Inbox before the board was on screen: open it now.
+    const pending = takePendingGoal();
+    if (pending) setPanel({ kind: 'goal', id: pending });
     window.addEventListener(OPEN_GOAL_EVENT, onOpen);
     return () => window.removeEventListener(OPEN_GOAL_EVENT, onOpen);
   }, []);
+
+  // 34f: the server says the bot we wait on saved no draft: stop the spinner and say why.
+  useEffect(
+    () =>
+      onMission('goal_draft_failed', (e) => {
+        if (e.space_id && spaceId && e.space_id !== spaceId) return;
+        // The turn can fail before the request's reply arrives: keep the reason for requestDraft
+        const asked = askingRef.current;
+        if (asked && asked.kwantId === e.kwant_id) asked.reason = e.reason;
+        const cur = draftingRef.current;
+        if (!cur || cur.kwantId !== e.kwant_id) return;
+        setDrafting(null);
+        setDraftFailed({ bot: cur.bot, text: cur.text, reason: e.reason });
+      }),
+    [spaceId],
+  );
 
   // A requested draft: done when a draft this strip hadn't seen shows up, or after ten minutes.
   useEffect(() => {
@@ -1794,6 +1837,8 @@ export const GoalsStrip: React.FC<{
     setFormError(null);
     const k = `draft:${kwantId}:${text}`;
     const key = (keys.current[k] ??= newIdempotencyKey());
+    const asked: { kwantId: string; reason: string | null } = { kwantId, reason: null };
+    askingRef.current = asked;
     try {
       const g = await api.draft({ space_id: spaceId, kwant_id: kwantId, text }, key);
       if (!alive.current) return;
@@ -1802,13 +1847,20 @@ export const GoalsStrip: React.FC<{
       if (g) {
         upsert(g);
         setPanel(g.status === 'draft' ? { kind: 'goal', id: g.id } : null);
+      } else if (asked.reason !== null) {
+        // It already failed while the request was on its way
+        setDrafting(null);
+        setDraftFailed({ bot: names[kwantId] ?? 'The bot', text, reason: asked.reason });
+        setPanel(null);
       } else {
-        setDrafting({ bot: names[kwantId] ?? 'The bot', text, at: Date.now(), known: (goals ?? []).map((x) => x.id) });
+        setDraftFailed(null);
+        setDrafting({ bot: names[kwantId] ?? 'The bot', kwantId, text, at: Date.now(), known: (goals ?? []).map((x) => x.id) });
         setPanel(null);
       }
     } catch (e) {
       setFormError(errText(e, 'Couldn’t ask for a draft. Try again.'));
     } finally {
+      if (askingRef.current === asked) askingRef.current = null;
       savingRef.current = false;
       if (alive.current) setSaving(false);
     }
@@ -1833,10 +1885,17 @@ export const GoalsStrip: React.FC<{
     return r ? { ...g, ...r.goal, checks: g.checks.length ? g.checks : r.goal.checks } : g;
   });
   const eventsOf = (id: string) => reads[id]?.events ?? (detail && detail.goal.id === id ? detail.events : []);
+  // The row's squares: the open detail's (the freshest), else what the list row carries (every goal, healthy ones
+  // too, which never read the detail), else a detail read.
+  const rowBeats = (g: Goal) => (detail && detail.goal.id === g.id ? detail.events : null) ?? g.heartbeat ?? reads[g.id]?.events ?? [];
   const sorted = sortGoals(merged.map((g) => ({ ...g, raw_status: g.status, status: displayStatus(g, eventsOf(g.id), now, notNow[g.id] ?? null) })));
   const firstMet = useFirstMoment('goal_met', spaceId ?? '', goals ? sorted.map((g) => ({ id: g.id, reached: g.status === 'met' })) : null);
   const [firstDone, setFirstDone] = useState(false);
   const drafts = sorted.filter((g) => g.status === 'draft').length;
+  const needsYouN = sorted.filter((g) => g.status === 'needs_you').length;
+  useEffect(() => {
+    onNeedsYou?.(needsYouN);
+  }, [onNeedsYou, needsYouN]);
   const panelTitle =
     panel?.kind === 'new'
       ? 'New goal'
@@ -1907,12 +1966,44 @@ export const GoalsStrip: React.FC<{
     setFormError(null);
     setPanel({ kind: 'new' });
   };
-  const draftingLine = drafting && (
+  const draftingLine = drafting ? (
     <p role="status" className={`flex min-w-0 items-center gap-1.5 text-[11px] text-sky-200 ${wrap}`} data-goals-drafting>
       <Loader2 size={11} className={`shrink-0 ${spin}`} aria-hidden="true" />
       {drafting.bot} is drafting checks for “{quotedGoalText(drafting.text)}”. The draft shows here.
     </p>
-  );
+  ) : draftFailed ? (
+    <p role="status" className="flex min-w-0 items-start gap-1.5 text-[11px] text-amber-200" data-goals-draft-failed>
+      <AlertTriangle size={11} className="mt-[3px] shrink-0" aria-hidden="true" />
+      <span className={`min-w-0 flex-1 ${wrap}`}>
+        {draftFailed.bot} couldn’t draft it: {draftFailed.reason.replace(/[.\s]+$/, '')}.{' '}
+        <button
+          type="button"
+          onClick={() => {
+            const seed = draftFailed.text;
+            setDraftFailed(null);
+            setFormError(null);
+            setPanel({ kind: 'form', seed });
+          }}
+          className={inlineLinkBtn}
+          data-compact
+          data-goals-draft-write
+        >
+          Write the checks yourself
+        </button>
+        .
+      </span>
+      <button
+        type="button"
+        onClick={(e) => {
+          // Keyboard focus goes to "New goal", the natural next step, instead of falling to the page
+          e.currentTarget.closest('[data-goals-strip]')?.querySelector<HTMLElement>('[data-new-goal]')?.focus();
+          setDraftFailed(null);
+        }}
+        aria-label="Dismiss" className={`-my-2.5 -mr-2 inline-flex h-10 w-10 shrink-0 items-center justify-center rounded text-zinc-500 hover:text-zinc-200 sm:my-0 sm:mr-0 sm:h-auto sm:w-auto sm:p-0.5 ${focusRing}`} data-goals-draft-dismiss>
+        <X size={11} aria-hidden="true" />
+      </button>
+    </p>
+  ) : null;
 
   // Empty: one line with a link, not a panel (B.0 rule 5), so the board's columns stay in view.
   if (goals !== null && sorted.length === 0)
@@ -2006,7 +2097,7 @@ export const GoalsStrip: React.FC<{
                 error={errors[g.id] ?? null}
                 decision={decision}
                 hideOnPhone={i >= cap}
-                heartbeat={heartbeatDots(eventsOf(g.id))}
+                heartbeat={heartbeatDots(rowBeats(g))}
                 onOpen={(x) => setPanel({ kind: 'goal', id: x.id })}
                 onOpenTask={openTask}
                 onAction={(a) => void act(g, a)}

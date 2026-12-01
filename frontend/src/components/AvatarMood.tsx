@@ -1,5 +1,6 @@
-import React, { useCallback, useSyncExternalStore } from 'react';
+import React, { useCallback, useMemo, useSyncExternalStore } from 'react';
 import { moodOf, noticesOf, subscribeMood, type Mood } from '../kwantMood';
+import { smallMark } from '../avatarMarks';
 
 const noop = () => undefined;
 
@@ -7,6 +8,28 @@ const noop = () => undefined;
 export function useKwantMood(kwantId: string | undefined): Mood {
   const subscribe = useCallback((on: () => void) => (kwantId ? subscribeMood(kwantId, on) : noop), [kwantId]);
   return useSyncExternalStore(subscribe, () => moodOf(kwantId), () => moodOf(kwantId));
+}
+
+/**
+ * 33r: the moods of a list of bots, as one map that changes only when one of their moods does (a joined-string
+ * snapshot over the same store, so no polling and no extra renders while nothing changes).
+ */
+export function useKwantMoods(ids: string[]): Record<string, Mood> {
+  const key = ids.join('\n');
+  const subscribe = useCallback(
+    (on: () => void) => {
+      const offs = key ? key.split('\n').map((id) => subscribeMood(id, on)) : [];
+      return () => offs.forEach((off) => off());
+    },
+    [key],
+  );
+  const snap = () => (key ? key.split('\n').map((id) => moodOf(id)).join('\n') : '');
+  const moods = useSyncExternalStore(subscribe, snap, snap);
+  return useMemo(() => {
+    const out: Record<string, Mood> = {};
+    if (key) moods.split('\n').forEach((m, i) => (out[key.split('\n')[i]] = m as Mood));
+    return out;
+  }, [key, moods]);
 }
 
 /** How many times the person has messaged this bot; the avatar blinks once per change. */
@@ -59,11 +82,14 @@ function glyph(mood: Mood): React.ReactNode[] {
   }
 }
 
-/** Badge geometry for an avatar size: 2 px cells up to 40 px, 4 px from 64 px (96 px Bot home). */
-export function moodBadge(size: number): { cellPx: number; px: number; offset: number; radius: number; cut: number } {
+/** Badge geometry for an avatar size. Under 36 px (small-avatar-badges): a 10 px plate, the 5x5 glyph only (no ink pad
+ *  ring), square, at -4 px, so it never touches the face. 36-63 px: the 14 px 7x7 plate; 64 px and up: 4 px cells. */
+export function moodBadge(size: number): { cellPx: number; px: number; offset: number; radius: number; cut: number; pad: boolean } {
+  const sm = smallMark(size, 'mood');
+  if (sm) return { cellPx: 2, px: sm.px, offset: -sm.out, radius: 0, cut: 1, pad: false };
   const big = size >= 64;
   const cellPx = big ? 4 : 2;
-  return { cellPx, px: cellPx * 7, offset: big ? -6 : -4, radius: big ? 4 : 2, cut: big ? 2 : 1 };
+  return { cellPx, px: cellPx * 7, offset: big ? -6 : -4, radius: big ? 4 : 2, cut: big ? 2 : 1, pad: true };
 }
 
 export interface AvatarMoodProps {
@@ -85,7 +111,7 @@ export const AvatarMood: React.FC<AvatarMoodProps> = ({ mood, size }) => {
   const b = moodBadge(size);
   return (
     <svg
-      viewBox="0 0 7 7"
+      viewBox={b.pad ? '0 0 7 7' : '1 1 5 5'}
       width={b.px}
       height={b.px}
       className={`kw-mood kw-mood-${mood} pointer-events-none absolute`}

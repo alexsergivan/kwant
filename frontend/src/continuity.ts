@@ -14,6 +14,9 @@ export interface SearchHit {
   channel_id: string | null;
   channel_name: string | null;
   kwant_id: string | null;
+  /** 33i: set when the message is in one of a bot's threads (`kwant_id` is then the thread's bot). Older servers omit both. */
+  thread_id?: string | null;
+  thread_title?: string | null;
   author: string;
   /** Raw message text with `<mark>…</mark>` around hits. Not HTML-escaped. */
   snippet: string;
@@ -34,10 +37,33 @@ export interface Memory {
 /** Most pinned notes per bot (the server's MAX_PINNED_PER_KWANT). */
 export const MAX_PINNED = 10;
 
-/** The Memory tab's order: pinned first, then newest first. Takes the API's oldest-first list. */
+const when = (iso: string | undefined) => {
+  const t = iso ? Date.parse(iso) : NaN;
+  return Number.isNaN(t) ? 0 : t;
+};
+
+/**
+ * The Memory tab's order: pinned first, then last changed first (`updated_at`, ties by `created_at`), so a note
+ * that was just edited comes to the top. Takes the API's oldest-first list; full ties keep the newest-made first.
+ */
 export const memoriesForDisplay = (list: Memory[]): Memory[] => {
   const newest = [...list].reverse();
-  return [...newest.filter((m) => m.pinned), ...newest.filter((m) => !m.pinned)];
+  const byChange = (a: Memory, b: Memory) =>
+    when(b.updated_at) - when(a.updated_at) || when(b.created_at) - when(a.created_at);
+  return [...newest.filter((m) => m.pinned).sort(byChange), ...newest.filter((m) => !m.pinned).sort(byChange)];
+};
+
+/** The Memory tab shows "Find a note" once a bot has more notes than this. */
+export const MEMORY_FIND_FROM = 8;
+
+/** Lower case, accents dropped, spaces collapsed: "Café  MILL" and "cafe mill" compare equal. */
+export const foldForFind = (s: string): string =>
+  s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+
+/** The notes whose text contains `query` (case- and accent-insensitive). An empty query keeps them all. */
+export const findMemories = (list: Memory[], query: string): Memory[] => {
+  const q = foldForFind(query);
+  return q ? list.filter((m) => foldForFind(m.text).includes(q)) : list;
 };
 
 export type Weekday = 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat' | 'sun';
@@ -81,6 +107,8 @@ export interface Routine {
   last_status: RunStatus | null;
   /** 28f: the last run's reason, sent from 28b round 2 (absent on older servers, where the card badge reads as before). */
   last_error?: string | null;
+  /** routine-answered-later: the last run's question was answered after it ended (absent on older servers). */
+  last_answered_later?: boolean;
   created_at: string;
   /** The schedule in the server's words, e.g. "monthly on day 1 at 09:00 Europe/Berlin". */
   schedule_text?: string;
@@ -96,12 +124,15 @@ export interface Routine {
 export interface RoutineRun {
   id: string;
   routine_id: string;
-  trigger: 'schedule' | 'manual';
+  /** `retry`: AutoFix ran a failed run again (routine-retry-once). */
+  trigger: 'schedule' | 'manual' | 'retry';
   started_at: string;
   ended_at: string | null;
   status: RunStatus;
   error: string | null;
   message_id: string | null;
+  /** routine-answered-later: the run ended waiting on a question the person answered later (absent on older servers). */
+  answered_later?: boolean;
 }
 
 export interface RoutineInput {
@@ -127,17 +158,21 @@ export type NotifyKind =
   | 'automation_suggested'
   | 'tier_proposed'
   | 'fact_disputed'
-  | 'spend_stopped';
+  | 'fact_proposed'
+  | 'spend_stopped'
+  | 'turn_stopped';
 export const NOTIFY_KINDS: Array<{ id: NotifyKind; label: string }> = [
   { id: 'turn_finished', label: 'A bot finished replying' },
+  { id: 'turn_stopped', label: 'A bot stopped or is blocked' },
   { id: 'approval_needed', label: 'A bot needs your approval' },
   { id: 'routine_failed', label: 'A routine failed' },
   { id: 'delegation_finished', label: 'A delegated task finished' },
   { id: 'delegation_stalled', label: 'A delegated task is taking long' },
   { id: 'skill_proposed', label: 'A bot proposed a skill to review' },
   { id: 'question_asked', label: 'A bot has a question for you' },
-  { id: 'human_step', label: 'A bot needs you in the browser' },
+  { id: 'human_step', label: 'A bot needs you in the browser or in Tools' },
   { id: 'fact_disputed', label: 'Two saved facts disagree' },
+  { id: 'fact_proposed', label: 'A bot proposes a shared fact' },
 ];
 
 /** Only the Mac app sends it (and only its server accepts it), so it is listed there alone. */
@@ -193,6 +228,7 @@ export const TOAST_KINDS: NotifyKind[] = [
   'automation_suggested',
   'tier_proposed',
   'fact_disputed',
+  'fact_proposed',
 ];
 
 export interface NotifyEvent {
@@ -209,6 +245,8 @@ export interface NotifyEvent {
   thread_id?: string | null;
   /** The card to show there: an approval's id (0.8.1 F6). */
   card_id?: string | null;
+  /** The goal a goal notice is about (34d): a tap opens it on the Mission board. */
+  goal_id?: string | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -255,26 +293,78 @@ export interface HitGroup {
   key: string;
   channel_id: string | null;
   kwant_id: string | null;
+  /** 33i: the thread the group's hits are in. */
+  thread_id: string | null;
   label: string;
   hits: SearchHit[];
 }
 
-/** Groups hits by where they were said, keeping the server's ranking (best group first). */
-export function groupHits(hits: SearchHit[], kwantName: (id: string) => string | undefined): HitGroup[] {
+/** 33i: "Ledger · 2025 tax return"; the title alone when the bot isn't known, never the word "bot". */
+export function threadLabel(botName: string | undefined, title: string | null | undefined): string {
+  const t = title?.trim() || 'Untitled conversation';
+  return botName ? `${botName} · ${t}` : t;
+}
+
+/**
+ * 33p: does a thread title match what was searched? Every query word of 2+ characters must start some word of the
+ * title, ignoring case ("tax ret" matches "2025 tax return"; "taxes" doesn't match "tax return").
+ */
+export function titleMatches(title: string | null | undefined, query: string | null | undefined): boolean {
+  const words = queryWords(query);
+  if (!words.length || !title) return false;
+  const titleWords = title.toLowerCase().split(/\s+/).filter(Boolean);
+  return words.every((w) => titleWords.some((t) => t.startsWith(w)));
+}
+
+const queryWords = (query: string | null | undefined) => (query ?? '').toLowerCase().split(/\s+/).filter((w) => w.length >= 2);
+
+/**
+ * Groups hits by where they were said, keeping the server's ranking (best group first). 33p: with a query, thread
+ * groups whose title matches it move to the front; both parts keep their order.
+ */
+export function groupHits(hits: SearchHit[], kwantName: (id: string) => string | undefined, query?: string): HitGroup[] {
   const groups = new Map<string, HitGroup>();
   for (const h of hits) {
-    const key = h.channel_id ? `c:${h.channel_id}` : `k:${h.kwant_id ?? ''}`;
+    const thread = !h.channel_id && h.thread_id ? h.thread_id : null;
+    const key = h.channel_id ? `c:${h.channel_id}` : thread ? `t:${thread}` : `k:${h.kwant_id ?? ''}`;
     let g = groups.get(key);
     if (!g) {
+      const name = (h.kwant_id && kwantName(h.kwant_id)) || undefined;
       const label = h.channel_id
         ? channelLabel(h.channel_name ?? h.channel_id)
-        : `Direct chat · ${(h.kwant_id && kwantName(h.kwant_id)) || 'bot'}`;
-      g = { key, channel_id: h.channel_id, kwant_id: h.channel_id ? null : h.kwant_id, label, hits: [] };
+        : thread
+          ? threadLabel(name, h.thread_title)
+          : `Direct chat · ${name || 'bot'}`;
+      g = { key, channel_id: h.channel_id, kwant_id: h.channel_id ? null : h.kwant_id, thread_id: thread, label, hits: [] };
       groups.set(key, g);
     }
     g.hits.push(h);
   }
-  return Array.from(groups.values());
+  const all = Array.from(groups.values());
+  if (!queryWords(query).length) return all;
+  const first = all.filter((g) => g.thread_id && titleMatches(g.hits[0].thread_title, query));
+  return first.length ? [...first, ...all.filter((g) => !first.includes(g))] : all;
+}
+
+/**
+ * 33i: where a search hit opens. A thread hit opens that thread (its route takes `around`); a channel or
+ * direct-chat hit opens that chat, as before. null when the hit names no place.
+ */
+export type JumpRoute =
+  | { kind: 'thread'; kwant_id: string; thread_id: string; ctx: string; latest: string; around: string }
+  | { kind: 'chat'; ctx: string; latest: string; around: string };
+
+export function jumpRoute(hit: Pick<SearchHit, 'message_id' | 'channel_id' | 'kwant_id' | 'thread_id'>): JumpRoute | null {
+  const enc = encodeURIComponent;
+  const around = `around=${enc(hit.message_id)}`;
+  if (!hit.channel_id && hit.thread_id && hit.kwant_id) {
+    const base = `/api/threads/${enc(hit.thread_id)}/messages`;
+    return { kind: 'thread', kwant_id: hit.kwant_id, thread_id: hit.thread_id, ctx: hit.thread_id, latest: base, around: `${base}?${around}` };
+  }
+  const ctx = hit.channel_id ?? hit.kwant_id;
+  if (!ctx) return null;
+  const base = `/api/channels/${enc(ctx)}/messages`;
+  return { kind: 'chat', ctx, latest: base, around: `${base}?${around}` };
 }
 
 export const channelLabel = (name: string) => (name.startsWith('team-') ? `@${name.slice(5)}` : `#${name}`);
@@ -633,7 +723,9 @@ export type ContinuityEvent =
   /** Show it once: SSE `show_once_trial_ended` (api.md §10), a "Try it once" run finished. */
   | { type: 'trial_ended'; data: { skill_id: string; recording_id: string | null; bot: string; outcome: string } }
   /** kwant suggested a routine (re-broadcast from its notification), so an open Routines list reloads. */
-  | { type: 'automation_suggested'; data: NotifyEvent };
+  | { type: 'automation_suggested'; data: NotifyEvent }
+  /** A routine was made, changed, paused or deleted (here or by a bot), so routine cards read it again. */
+  | { type: 'routines_changed'; data: { routine_id: string | null } };
 
 const bus = typeof EventTarget !== 'undefined' ? new EventTarget() : null;
 
@@ -653,9 +745,11 @@ export function onContinuity<T extends ContinuityEvent['type']>(
 // ---------------------------------------------------------------------------
 // API
 
-async function request<T>(method: string, url: string, body?: unknown): Promise<T> {
+async function request<T>(method: string, url: string, body?: unknown, keepalive = false): Promise<T> {
   const res = await fetch(url, {
     method,
+    // keepalive lets a delete sent while the page closes still reach the server
+    ...(keepalive ? { keepalive: true } : {}),
     headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
@@ -674,6 +768,13 @@ async function request<T>(method: string, url: string, body?: unknown): Promise<
 }
 
 const enc = encodeURIComponent;
+
+/** Tells routine cards a routine changed once the request succeeded. */
+async function changed<T>(routine_id: string | null, p: Promise<T>): Promise<T> {
+  const out = await p;
+  emitContinuity({ type: 'routines_changed', data: { routine_id } });
+  return out;
+}
 
 export const continuityApi = {
   setTeamInstructions: (id: string, instructions: string) =>
@@ -694,12 +795,14 @@ export const continuityApi = {
     request<Memory>('PATCH', `/api/kwants/${enc(kwantId)}/memories/${enc(id)}`, { text }),
   pinMemory: (kwantId: string, id: string, pinned: boolean) =>
     request<Memory>('PATCH', `/api/kwants/${enc(kwantId)}/memories/${enc(id)}`, { pinned }),
-  removeMemory: (kwantId: string, id: string) => request<void>('DELETE', `/api/kwants/${enc(kwantId)}/memories/${enc(id)}`),
+  removeMemory: (kwantId: string, id: string, keepalive = false) =>
+    request<void>('DELETE', `/api/kwants/${enc(kwantId)}/memories/${enc(id)}`, undefined, keepalive),
 
   routines: () => request<Routine[]>('GET', '/api/routines'),
-  createRoutine: (body: RoutineInput) => request<Routine>('POST', '/api/routines', body),
-  updateRoutine: (id: string, body: Partial<RoutineInput>) => request<Routine>('PATCH', `/api/routines/${enc(id)}`, body),
-  removeRoutine: (id: string) => request<void>('DELETE', `/api/routines/${enc(id)}`),
+  createRoutine: (body: RoutineInput) => changed(null, request<Routine>('POST', '/api/routines', body)),
+  updateRoutine: (id: string, body: Partial<RoutineInput>) => changed(id, request<Routine>('PATCH', `/api/routines/${enc(id)}`, body)),
+  removeRoutine: (id: string, keepalive = false) =>
+    changed(id, request<void>('DELETE', `/api/routines/${enc(id)}`, undefined, keepalive)),
   runRoutine: (id: string) => request<RoutineRun>('POST', `/api/routines/${enc(id)}/run`),
   routineRuns: (id: string, limit = 20) => request<RoutineRun[]>('GET', `/api/routines/${enc(id)}/runs?limit=${limit}`),
 };

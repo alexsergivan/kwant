@@ -2,6 +2,8 @@
 // card say what a bot does in words ("opening a pull request on GitHub"), never the raw
 // `create_pull_request (github)`. A tool we don't know falls back to its name with spaces.
 
+import { shellWords } from './shellWords';
+
 /** How a few well-known servers are written. Others are shown as they come. */
 const SERVERS: Record<string, string> = {
   github: 'GitHub',
@@ -45,6 +47,7 @@ const VERBS: Record<string, Verb> = {
   browser_snapshot: ['reading the browser page', 'read the browser page'],
   browser_screenshot: ['looking at the browser page', 'look at the browser page'],
   ask_user: ['asking you a question', 'ask you a question'],
+  idea_drop: ['leaving a note in the Idea jar', 'leave a note in the Idea jar'],
   request_human_step: ['asking you to do a step in the browser', 'ask you to do a step in the browser'],
   web_search: ['searching the web', 'search the web'],
   websearch: ['searching the web', 'search the web'],
@@ -53,7 +56,70 @@ const VERBS: Record<string, Verb> = {
   read_file: ['reading a file', 'read a file'],
   write_file: ['writing a file', 'write a file'],
   edit_file: ['changing a file', 'change a file'],
+  // specific-step-titles: Claude Code's and Codex's other built-ins, so no step reads "Using ToolSearch"
+  toolsearch: ['finding the right tool', 'find the right tool'],
+  todowrite: ['updating its to-do list', 'update its to-do list'],
+  update_plan: ['updating its plan', 'update its plan'],
+  exitplanmode: ['sharing its plan', 'share its plan'],
+  search_files: ['searching the files', 'search the files'],
+  find_files: ['looking for files', 'look for files'],
+  list_dir: ['listing files', 'list files'],
+  ask_helper: ['asking a helper', 'ask a helper'],
+  notebookedit: ['changing a notebook', 'change a notebook'],
+  apply_patch: ['changing files', 'change files'],
+  bashoutput: ['checking a running command', 'check a running command'],
+  killshell: ['stopping a running command', 'stop a running command'],
+  killbash: ['stopping a running command', 'stop a running command'],
+  use_skill: ['using a skill', 'use a skill'],
+  watch_video: ['watching a video', 'watch a video'],
 };
+
+/**
+ * Claude's own built-in names and the key they read as (tool_words.rs `BUILT_IN_ALIASES`, 33u). Only for a
+ * built-in (no server): an MCP server's own `read` or `task` tool isn't Claude's Read or Task.
+ */
+const BUILT_IN_ALIASES: Record<string, string> = {
+  read: 'read_file',
+  write: 'write_file',
+  edit: 'edit_file',
+  multiedit: 'edit_file',
+  // specific-step-titles: names a server's own tool could share, so only for a built-in
+  glob: 'find_files',
+  grep: 'search_files',
+  ls: 'list_dir',
+  task: 'ask_helper',
+  agent: 'ask_helper',
+  skill: 'use_skill',
+};
+
+/**
+ * Claude Code's bundled browser tools, `agent_browser_<x>` (seen as `mcp__browser__agent_browser_snapshot`), 33u:
+ * `<x>` reads as `browser_<x>` when that key exists, else as the key here, else as `browser_act` ("using the
+ * browser"). Never the raw name. tool_words.rs `AGENT_BROWSER`.
+ */
+const AGENT_BROWSER: Record<string, string> = {
+  back: 'browser_open',
+  forward: 'browser_open',
+  reload: 'browser_open',
+  read: 'browser_snapshot',
+  get_text: 'browser_snapshot',
+  get_title: 'browser_snapshot',
+  get_url: 'browser_snapshot',
+};
+
+const has = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k);
+const own = (o: Record<string, Verb>, k: string): Verb | undefined => (has(o, k) ? o[k] : undefined);
+
+/** The words for a tool, as tool_words.rs `verb` finds them. The same list is pinned on both sides (tests/fixtures/tool_words.json). */
+function known(tool: string, builtIn: boolean): Verb | undefined {
+  const lower = tool.trim().toLowerCase();
+  if (builtIn && has(BUILT_IN_ALIASES, lower)) return own(VERBS, BUILT_IN_ALIASES[lower]);
+  const direct = own(VERBS, lower);
+  if (direct) return direct;
+  if (!lower.startsWith('agent_browser_')) return undefined;
+  const x = lower.slice('agent_browser_'.length);
+  return own(VERBS, `browser_${x}`) ?? (has(AGENT_BROWSER, x) ? own(VERBS, AGENT_BROWSER[x]) : undefined) ?? VERBS.browser_act;
+}
 
 /** `mcp__github__create_pull_request` → the tool and its server; other names as given. */
 function split(name: string, server?: string | null): { tool: string; server: string | null } {
@@ -62,15 +128,82 @@ function split(name: string, server?: string | null): { tool: string; server: st
   return { tool: name ?? '', server: server || null };
 }
 
+// ---- bot-remembers-minors: kwant's own note tools in words ----
+
+/** kwant's own note tools (src/mcp continuity tools), as they come bare or behind kwant's own server. */
+export const NOTE_TOOLS = ['memory_add', 'memory_update', 'memory_delete', 'memory_search'] as const;
+export type NoteTool = (typeof NOTE_TOOLS)[number];
+const NOTE_SERVERS = ['kwnt_tools', 'kwnt', 'kwant'];
+
+/** [-ing, plain, past]. */
+const NOTE_VERBS: Record<NoteTool, [string, string, string]> = {
+  memory_add: ['saving a note', 'save a note', 'Saved a note'],
+  memory_update: ['updating a note', 'update a note', 'Updated a note'],
+  memory_delete: ['deleting a note', 'delete a note', 'Deleted a note'],
+  memory_search: ['looking through its notes', 'look through its notes', 'Looked through its notes'],
+};
+
+/** The note tool a call is (`memory_add`, `mcp__kwnt_tools__memory_add`), or null. Another server's `memory_add` isn't kwant's. */
+export function noteTool(name: string | null | undefined, server?: string | null): NoteTool | null {
+  const p = split(name ?? '', server);
+  if (p.server && !NOTE_SERVERS.includes(p.server.toLowerCase())) return null;
+  const t = p.tool.trim().toLowerCase();
+  return (NOTE_TOOLS as readonly string[]).includes(t) ? (t as NoteTool) : null;
+}
+
+/** The first `max` characters of a note, cut back to the last whole word with "…" when it is longer. Words only. */
+export function clipAtWord(text: string, max = 60): string {
+  const t = text.replace(/\s+/g, ' ').trim();
+  if (t.length <= max) return t;
+  const head = t.slice(0, max);
+  const sp = head.lastIndexOf(' ');
+  const cut = t.charAt(max) === ' ' ? head : sp > 0 ? head.slice(0, sp) : head.slice(0, max - 1);
+  return `${cut.replace(/[\s,;:.!?\-–—]+$/, '')}…`;
+}
+
+function noteText(args: unknown): string | null {
+  let a = args;
+  if (typeof a === 'string') {
+    try {
+      a = JSON.parse(a);
+    } catch {
+      return null;
+    }
+  }
+  if (!a || typeof a !== 'object') return null;
+  const t = (a as { text?: unknown }).text;
+  return typeof t === 'string' && t.trim() ? t : null;
+}
+
+const NOTE_DONE = new Set(['ok', 'done', 'allowed']);
+/** A call or step that didn't go through (Mira's design check C1): "Tried to save a note", never "Saving…". */
+export const NOTE_FAILED: ReadonlySet<string> = new Set(['error', 'failed', 'denied', 'declined', 'stopped']);
+
+/**
+ * A note tool call's row title, or null for any other tool: "Saved a note: “Never post on Sundays”" once it ran,
+ * "Tried to save a note: “…”" when it failed or was denied, "Saving a note: “…”" while running; "Saved a note" alone when the call carries no text (an update that only pins).
+ * The text is the bot's own argument, drawn as text; nothing is computed from it.
+ */
+export function noteCallTitle(name: string | null | undefined, server: string | null | undefined, args: unknown, status?: string): string | null {
+  const note = noteTool(name, server);
+  if (!note) return null;
+  const words = NOTE_VERBS[note];
+  const head = NOTE_DONE.has(status ?? '') ? words[2] : NOTE_FAILED.has(status ?? '') ? `Tried to ${words[1]}` : cap(words[0]);
+  const text = note === 'memory_add' || note === 'memory_update' ? noteText(args) : null;
+  return text ? `${head}: “${clipAtWord(text)}”` : head;
+}
+
 const serverName = (s: string) => SERVERS[s.toLowerCase()] ?? s;
 const spaced = (t: string) => t.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
 
 function verb(name: string, server: string | null | undefined, form: 0 | 1): string {
+  const note = noteTool(name, server);
+  if (note) return NOTE_VERBS[note][form];
   const p = split(name, server);
-  const known = VERBS[p.tool.toLowerCase()];
-  if (known) {
-    const words = known[form];
-    return known[2] && p.server ? `${words} on ${serverName(p.server)}` : words;
+  const v = known(p.tool, !p.server);
+  if (v) {
+    const words = v[form];
+    return v[2] && p.server ? `${words} on ${serverName(p.server)}` : words;
   }
   const head = form === 0 ? 'using' : 'use';
   const tool = spaced(p.tool) || 'a tool';
@@ -141,6 +274,9 @@ export function readableStepTitle(title: string, status?: string): string {
     // The step carries no args, so the target is "something" (design §3.4). Done steps use the past form.
     if (ha) return ha.ing === 'Looking at your home' ? 'Looked at your home' : `${cap(homePhrase(ha, 'past'))} · Home Assistant`;
   }
+  // bot-remembers-minors: a step carries no args, so a finished note step reads "Saved a note" (the tool-call row under
+  // it shows the note itself).
+  if (m && noteTool(m[1], m[2])) return noteCallTitle(m[1], m[2], null, status) as string;
   return m ? cap(toolLabel(m[1], m[2])) : title;
 }
 
@@ -260,4 +396,102 @@ export function homePhrase(h: HomeAction, form: 'base' | 'ing' | 'past'): string
   const sp = /^(.*) (on|off)$/.exec(words);
   const head = sp ? `${sp[1]} something ${sp[2]}` : /\bthe\b/.test(words) ? words : `${words} something`;
   return [head, h.rest].filter(Boolean).join(' ');
+}
+
+// ---- 36a one-status-steps: shell steps in plain words ----
+
+/** The command a shell step ran, from its title (server `summarize`: "Running `…`", cut at 80 with "…"), or null. */
+export function shellCommandOf(title: string): string | null {
+  const m = /^Running `([\s\S]+)`$/.exec(title.trim());
+  return m ? m[1] : null;
+}
+
+/** ssh options that take a value (OpenSSH), so the value isn't read as the host. */
+const SSH_VALUE_OPTS = new Set('BbcDEeFIiJLlmOoPpQRSWw'.split(''));
+
+/**
+ * The host an `ssh` command connects to ("root@203.0.113.66" → "203.0.113.66"), or null when the command isn't
+ * ssh or the host isn't plain (letters, digits, dots, dashes, colons for IPv6). Words only: nothing is resolved.
+ */
+export function sshHost(cmd: string): string | null {
+  const words = cmd.trim().split(/\s+/);
+  if (!words.length || !/(^|\/)(ssh|mosh)$/.test(words[0])) return null;
+  for (let i = 1; i < words.length; i++) {
+    const w = words[i];
+    if (w === '--') {
+      i++;
+      if (i < words.length) return plainHost(words[i]);
+      return null;
+    }
+    if (w.startsWith('-') && w.length > 1) {
+      // "-p 22" takes the next word; "-p22" and "-oX=Y" carry their own; flags like "-tt" take none.
+      const last = w[w.length - 1];
+      if (w.length === 2 && SSH_VALUE_OPTS.has(last)) i++;
+      continue;
+    }
+    return plainHost(w);
+  }
+  return null;
+}
+
+function plainHost(dest: string): string | null {
+  let h = dest.replace(/^ssh:\/\//, '').replace(/^['"]|['"]$/g, '');
+  h = h.slice(h.lastIndexOf('@') + 1).replace(/\/.*$/, '');
+  if (/^\[[0-9a-fA-F:.]+\](:\d+)?$/.test(h)) h = h.slice(1, h.indexOf(']'));
+  else if (/^[^:]+:\d+$/.test(h)) h = h.slice(0, h.indexOf(':'));
+  return /^[A-Za-z0-9][A-Za-z0-9.\-_:]{0,252}$/.test(h) ? h : null;
+}
+
+/** Words that say a command couldn't reach its host (ssh, curl, git), so a retried step can say "didn't connect". */
+const NO_CONNECT = /connection (timed out|refused|reset|closed)|could not resolve|no route to host|network is unreachable|operation timed out|connect to host|timed out/i;
+
+/**
+ * A shell step's title in words, specific enough to tell rows apart (specific-step-titles, Nov 25): "Checking git
+ * status", "Reading config.toml", "Restarting trailhead-shop on 203.0.113.66"; an unknown program reads "Running
+ * <program>", and "Running a command" only when nothing plain is readable (shellWords.ts). The exact command stays
+ * behind "Show command". A step the bot retried after says what happened (36a): "A command on 203.0.113.66 didn't
+ * connect, so Quant tried again". `host` is set so the row can set it in bold. Null for any other step (its title
+ * stays as readableStepTitle makes it).
+ */
+export function plainShellTitle(step: { title: string; detail?: string }, retried = false, who?: string): { text: string; host: string | null } | null {
+  const cmd = shellCommandOf(step.title);
+  if (!cmd) return null;
+  if (retried) {
+    const host = sshHost(cmd);
+    const verb = NO_CONNECT.test(step.detail ?? '') ? 'didn’t connect' : 'didn’t work';
+    const name = who?.trim() || 'the bot';
+    return { text: `${host ? `A command on ${host}` : 'A command'} ${verb}, so ${name} tried again`, host };
+  }
+  // The whole command when the step carries it (running or done); a failed step's detail is its error, so then the
+  // title's, which the server cuts at 80 with "…".
+  const full = shellCommandText(step) ?? cmd;
+  return shellWords(full, full === cmd && cmd.endsWith('…'));
+}
+
+/**
+ * 36a: the command behind "Show command": the step's detail when it is the whole command (a running or finished
+ * step), else the title's (cut at 80, ending "…"; a failed step's detail is its error, not the command).
+ */
+export function shellCommandText(step: { title: string; detail?: string }): string | null {
+  const cmd = shellCommandOf(step.title);
+  if (!cmd) return null;
+  const head = cmd.endsWith('…') ? cmd.slice(0, -1) : cmd;
+  return step.detail && step.detail.startsWith(head) ? step.detail : cmd;
+}
+
+/**
+ * 36a (Mira's design check, fix 1): who a live step's words name. Never the chat: in a discussion, the current
+ * speaker; else the replying bot; the chat title only in a direct chat, where it is the bot's own name. Undefined
+ * means plainShellTitle says "the bot".
+ */
+export function stepsWho(o: {
+  discussing?: boolean;
+  currentSpeaker?: string | null;
+  streamingSpeakerName?: string | null;
+  title?: string | null;
+  direct: boolean;
+}): string | undefined {
+  if (o.discussing && o.currentSpeaker) return o.currentSpeaker;
+  if (o.streamingSpeakerName) return o.streamingSpeakerName;
+  return o.direct ? o.title || undefined : undefined;
 }

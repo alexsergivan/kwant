@@ -1,5 +1,6 @@
 pub mod discussion;
 pub mod routes;
+pub mod frameworks;
 pub mod error_shape;
 pub mod delivery_plan;
 pub mod sse;
@@ -16,6 +17,9 @@ pub mod engine_login;
 pub mod auth;
 pub mod signin;
 pub mod continuity;
+pub mod search_extra;
+pub mod mention_push;
+pub mod tool_words;
 pub mod memory_recall;
 pub mod fresh_eyes;
 pub mod goals_remediation;
@@ -24,7 +28,9 @@ pub mod budget;
 pub mod spend_stop;
 pub mod bot_budget;
 pub mod scheduler;
+pub mod scheduler_heartbeat;
 pub mod turns;
+pub mod lost_turns;
 pub mod delegation;
 pub mod continue_chat;
 pub mod keep_going;
@@ -35,10 +41,12 @@ pub mod picture_claims;
 pub mod point;
 pub mod delivery_check;
 pub mod video;
+pub mod watch_video;
 pub mod questions;
 pub mod activity;
 pub mod bot_status;
 pub mod human_steps;
+pub mod wall_tools;
 pub mod browser_pages;
 pub mod skills;
 pub mod spaces;
@@ -48,6 +56,7 @@ pub mod glance;
 pub mod computer;
 pub mod mcp_directory;
 pub mod mcp_suggest;
+pub mod idea_drop;
 pub mod page_source;
 pub mod bot_files;
 pub mod tool_failures;
@@ -56,12 +65,25 @@ pub mod openai_key;
 pub mod transcribe;
 pub mod connection_suggest;
 pub mod bot_actions;
+pub mod quiz_draft_api;
+pub mod quizmaster_tools;
+pub mod santa_tool;
+pub mod desk_tool;
+pub mod queue_tool;
+pub mod pocket_make_tool;
+pub mod gather_tool;
+pub mod wall_tool;
+pub mod split_tool;
+pub mod quizmaster_live;
+pub mod desk_turns;
+pub mod outsider_turns;
 pub mod hires;
 pub mod concierge;
 pub mod rerouting;
 pub mod import_routes;
 pub mod inbox;
 pub mod inbox_done;
+pub mod inbox_pockets;
 pub mod isolated_folders_routes;
 pub mod always_allowed;
 pub mod approval_modes;
@@ -86,6 +108,7 @@ pub mod goals;
 pub mod app_update_routes;
 pub mod smart_results;
 pub mod space_docs;
+pub mod kwant_help;
 pub mod dev;
 pub(crate) mod gitfile;
 pub mod show_once;
@@ -109,6 +132,11 @@ use axum::{
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::{broadcast, Mutex};
+
+/// Events the live channel keeps for its slowest reader. One busy reply streams hundreds of text
+/// deltas, so 128 let an app that paused for a moment fall behind (stuck-getting-started, 0.9.51).
+/// A reader that falls further behind than this gets its stream closed (see [`sse::sse_handler`]).
+pub const EVENT_BUFFER: usize = 1024;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -141,6 +169,8 @@ pub struct AppState {
     pub approval_wait_ms: Arc<std::sync::atomic::AtomicU64>,
     /// Wakes the scheduler early when routines change.
     pub scheduler_wake: Arc<tokio::sync::Notify>,
+    /// When the scheduler's loop last started and finished a pass (`/api/health` → `scheduler`).
+    pub scheduler_heartbeat: Arc<scheduler_heartbeat::Heartbeat>,
     /// `ask_user` calls waiting for the user's answer.
     pub questions: Arc<questions::QuestionHub>,
     /// `request_human_step` calls waiting for the person to sign in or solve a CAPTCHA.
@@ -181,6 +211,8 @@ pub struct AppState {
     pub agent_vm: Arc<crate::sandbox::agent_vm::AgentVm>,
     /// Dictation's 2-at-once slots and the wait for one (a test shortens the wait).
     pub dictation: Arc<transcribe::Slots>,
+    /// Pocket apps (pa1): per-pocket locks, viewers, snapshots, guest limits and the guest listener.
+    pub pocket: Arc<crate::pocket::Hub>,
 }
 
 impl AppState {
@@ -191,7 +223,7 @@ impl AppState {
         broker: PermissionBroker,
         router: LayaRouter,
     ) -> Self {
-        let (event_sender, _) = broadcast::channel(128);
+        let (event_sender, _) = broadcast::channel(EVENT_BUFFER);
         let config_data_dir = config.data_dir.clone();
         let sandbox_manager = Arc::new(SandboxManager::new());
         let browser_controllers = Arc::new(Mutex::new(HashMap::new()));
@@ -223,6 +255,7 @@ impl AppState {
                 crate::mcp::APPROVAL_TIMEOUT_SECS * 1000,
             )),
             scheduler_wake: Default::default(),
+            scheduler_heartbeat: Default::default(),
             questions: Default::default(),
             human_steps: Default::default(),
             job_pages: Default::default(),
@@ -230,7 +263,8 @@ impl AppState {
             codex_login: Arc::new(engine_login::EngineLogin::system(crate::profiles::Engine::Codex)),
             grok_login: Arc::new(engine_login::EngineLogin::system(crate::profiles::Engine::Grok)),
             mcp_registry: Arc::new(crate::mcp::registry::McpRegistry::from_env()),
-            mcp_directory: Arc::default(),
+            // Find a tool's rows wait on disk, in the data folder, until they are a hit (perf-idle-memory A2)
+            mcp_directory: Arc::new(crate::mcp::directory::Directory::new(config_data_dir.join("cache"))),
             composio_api: Arc::new(crate::mcp::composio::ComposioApi::from_env()),
             credentials: Arc::new(crate::sandbox::vault::PasswordVault::open(&config_data_dir)),
             zombie: Default::default(),
@@ -243,6 +277,7 @@ impl AppState {
             spend: Arc::default(),
             agent_vm,
             dictation: Arc::default(),
+            pocket: Arc::default(),
         }
     }
 
@@ -324,6 +359,10 @@ pub fn create_router(state: AppState) -> Router {
             "/api/teams/:id",
             get(routes::get_team).put(routes::update_team).patch(continuity::patch_team).delete(routes::delete_team),
         )
+        // df2 Frameworks: the picker's list, a team's Framework and stop choice, a space's default
+        .route("/api/frameworks", get(frameworks::list))
+        .route("/api/teams/:id/framework", put(frameworks::put_team))
+        .route("/api/spaces/:id/framework", get(frameworks::get_space).put(frameworks::put_space))
         .route("/api/chat/send", post(routes::send_chat))
         .route("/api/chat/cancel", post(routes::cancel_chat))
         .route("/api/approvals", get(approval_modes::list))
@@ -489,6 +528,10 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/bot-actions/:id/undo", post(bot_actions::undo))
         .route("/api/bot-actions/:id/confirm", post(bot_actions::confirm))
         .route("/api/bot-actions/:id/decline", post(bot_actions::decline))
+        .route("/api/bot-plans/:id", get(bot_actions::plan_get))
+        .route("/api/bot-plans/:id/apply", post(bot_actions::plan_apply))
+        .route("/api/bot-plans/:id/undo", post(bot_actions::plan_undo))
+        .route("/api/bot-plans/:id/decline", post(bot_actions::plan_decline))
         .route("/api/route-choices/:id/resolve", post(rerouting::resolve_route))
         .route("/api/route-corrections", post(rerouting::correct_route))
         .route("/api/hires", get(hires::list))
@@ -498,6 +541,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/spaces/:id/transcribe", get(transcribe::status).post(transcribe::transcribe))
         .route("/api/channels/:id", get(continuity::get_channel).patch(continuity::patch_channel))
         .route("/api/search", get(continuity::search))
+        .route("/api/search/extra", get(search_extra::search_extra))
         .route("/api/kwants/:id/memories", get(continuity::list_memories).post(continuity::add_memory))
         .route("/api/kwants/:id/lessons", get(missions::lessons::get_lessons))
         .route("/api/kwants/:id/model-usage", get(model_usage::get_usage))
@@ -650,6 +694,9 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/glance/ask", post(glance::ask))
         .route("/api/events", get(sse::sse_handler))
         .merge(show_once::routes::router())
+        .merge(crate::pocket::host_api::router())
+        // pa4c: the person's edits to a quiz draft's questions (person only, behind pocket_apps)
+        .merge(quiz_draft_api::router())
         .fallback(crate::embedded::static_handler)
         .layer(axum::middleware::from_fn_with_state(state.clone(), spaces::row_guard))
         .layer(axum::middleware::from_fn_with_state(state.clone(), auth::guard))

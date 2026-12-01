@@ -44,20 +44,51 @@ pub struct AwayRow {
     pub direct_kwant_id: Option<String>,
     /// Questions only: the JSON array of choices.
     pub choices: Option<String>,
+    /// Routine runs only: the run's routine, so a failed one can offer Run again
+    /// (`POST /api/routines/:id/run`). `NULL` on every other kind.
+    pub routine_id: Option<String>,
+    /// Failed routine runs whose summary is the bot's reply: the run's raw error, the summary
+    /// when the reply is no summary (a usage-limit line). Other queries don't select it.
+    #[sqlx(default)]
+    pub fallback: Option<String>,
+    /// inbox-question-job-and-time (m8), questions only: the hand-off the question was asked in
+    /// (the delegation whose thread it is) and that hand-off's lead. `None` for a question in a
+    /// direct chat, a channel or a plain thread. Other queries don't select them.
+    #[sqlx(default)]
+    pub job_title: Option<String>,
+    #[sqlx(default)]
+    pub job_lead: Option<String>,
 }
 
+/// The hand-off: the asker's own in that thread, else any; live before ended, then newest.
+/// Two lookups, not one `ORDER BY d1.specialist_kwant_id = q.kwant_id`: SQLite can't resolve an
+/// outer column in a correlated subquery's ORDER BY (`no such column: q.kwant_id`).
 const OPEN_QUESTIONS: &str = "
     SELECT 'question' AS kind, q.id, q.kwant_id, k.name AS kwant_name, q.question AS title, q.status,
-           NULL AS body, q.created_at AS at, q.thread_id, q.channel_id, q.direct_kwant_id, q.choices
+           NULL AS body, q.created_at AS at, q.thread_id, q.channel_id, q.direct_kwant_id, q.choices,
+           NULL AS routine_id, d.title AS job_title, lead.name AS job_lead
     FROM questions q LEFT JOIN kwants k ON k.id = q.kwant_id
+    LEFT JOIN delegations d ON d.id = COALESCE(
+        (SELECT d1.id FROM delegations d1
+         WHERE q.thread_id IS NOT NULL AND d1.thread_id = q.thread_id AND d1.specialist_kwant_id = q.kwant_id
+         ORDER BY d1.status IN ('queued', 'running') DESC, d1.created_at DESC, d1.rowid DESC LIMIT 1),
+        (SELECT d1.id FROM delegations d1
+         WHERE q.thread_id IS NOT NULL AND d1.thread_id = q.thread_id
+         ORDER BY d1.status IN ('queued', 'running') DESC, d1.created_at DESC, d1.rowid DESC LIMIT 1))
+    LEFT JOIN kwants lead ON lead.id = d.lead_kwant_id
     WHERE q.status = 'open'
       AND COALESCE(k.space_id, 'spc_default') = ?3";
 
 /// `?1` = since. Completed delegations report the specialist's result message.
+/// inbox-question-job-and-time (m9): the row's time is when that message arrived when it came
+/// after `ended_at` (a teammate that ended its turn on a question, then finished after the
+/// person's late answer: `resume_after_answer` posts the result but leaves `ended_at`). The
+/// `ended_at > ?1` filter is unchanged.
 const DELEGATIONS_ENDED: &str = "
     SELECT 'delegation' AS kind, d.id, d.specialist_kwant_id AS kwant_id, k.name AS kwant_name, d.title, d.status,
            CASE WHEN d.status = 'completed' THEN COALESCE(m.text, d.error) ELSE COALESCE(d.error, m.text) END AS body,
-           d.ended_at AS at, d.thread_id, NULL AS channel_id, NULL AS direct_kwant_id, NULL AS choices
+           CASE WHEN julianday(m.created_at) > julianday(d.ended_at) THEN m.created_at ELSE d.ended_at END AS at, d.thread_id, NULL AS channel_id, NULL AS direct_kwant_id, NULL AS choices,
+           NULL AS routine_id
     FROM delegations d
     LEFT JOIN kwants k ON k.id = d.specialist_kwant_id
     LEFT JOIN messages m ON m.id = d.result_message_id
@@ -68,7 +99,7 @@ const DELEGATIONS_ENDED: &str = "
 const DELEGATIONS_STUCK: &str = "
     SELECT 'delegation' AS kind, d.id, d.specialist_kwant_id AS kwant_id, k.name AS kwant_name, d.title,
            'stuck' AS status, NULL AS body, d.started_at AS at, d.thread_id,
-           NULL AS channel_id, NULL AS direct_kwant_id, NULL AS choices
+           NULL AS channel_id, NULL AS direct_kwant_id, NULL AS choices, NULL AS routine_id
     FROM delegations d LEFT JOIN kwants k ON k.id = d.specialist_kwant_id
     WHERE d.status = 'running' AND d.started_at < ?1
       AND COALESCE(k.space_id, 'spc_default') = ?3
@@ -76,12 +107,22 @@ const DELEGATIONS_STUCK: &str = "
       AND EXISTS (SELECT 1 FROM threads t WHERE t.id = d.thread_id)
       AND NOT EXISTS (SELECT 1 FROM attention_closed x WHERE x.kind = 'delegation' AND x.ref_id = d.id)";
 
-/// `?1` = since. A routine posts in its channel, or the kwant's direct chat when it has none.
+/// `?1` = since. A routine posts in its channel, or the kwant's direct chat when it has none, or
+/// one of its kwant's threads (routine-inbox-tidy: the item opens that thread while it exists;
+/// once it is gone, the direct chat as before).
+/// routine-failed-row-bot-words: a run that failed (`error`, `incomplete`) reads the bot's own
+/// reply when it left one, with the raw step error as `fallback`; no reply, the error. A
+/// `needs_you` run keeps its own wording (26b, unanswered-question-not-ok).
 const ROUTINE_RUNS_ENDED: &str = "
     SELECT 'routine_run' AS kind, r.id, rt.kwant_id, k.name AS kwant_name, rt.name AS title, r.status,
-           CASE WHEN r.status = 'ok' THEN m.text ELSE r.error END AS body, r.ended_at AS at,
-           NULL AS thread_id, rt.channel_id,
-           CASE WHEN rt.channel_id IS NULL THEN rt.kwant_id END AS direct_kwant_id, NULL AS choices
+           CASE WHEN r.status = 'ok' THEN m.text
+                WHEN r.status IN ('error', 'incomplete') THEN COALESCE(m.text, r.error)
+                ELSE r.error END AS body, r.ended_at AS at,
+           CASE WHEN EXISTS (SELECT 1 FROM threads t WHERE t.id = rt.thread_id) THEN rt.thread_id END AS thread_id,
+           rt.channel_id,
+           CASE WHEN rt.channel_id IS NULL THEN rt.kwant_id END AS direct_kwant_id, NULL AS choices,
+           r.routine_id,
+           CASE WHEN r.status IN ('error', 'incomplete') AND m.text IS NOT NULL THEN r.error END AS fallback
     FROM routine_runs r
     JOIN routines rt ON rt.id = r.routine_id
     LEFT JOIN kwants k ON k.id = rt.kwant_id
@@ -104,7 +145,11 @@ const FINISHED_RUNS: &str = "r.status = 'ok'";
 /// 22i close rules for a failed routine run: its bot or channel is gone, a later run of the same
 /// routine started (Run now or the next schedule), or it is in `attention_closed`. 26b: a run whose
 /// step waits on the person (`needs_you`) or failed (`incomplete`) didn't finish either.
+/// unanswered-question-not-ok: a `needs_you` run that waits on a question
+/// ([`crate::server::scheduler::QUESTION_ERROR`]) isn't listed: its open question is the one
+/// Needs-you item, and answering or dismissing it leaves nothing behind.
 const FAILED_RUNS: &str = "r.status IN ('error', 'incomplete', 'needs_you')
+      AND NOT (r.status = 'needs_you' AND COALESCE(r.error, '') = 'A step is waiting for your answer, so it didn''t finish')
       AND k.id IS NOT NULL
       AND (rt.channel_id IS NULL OR EXISTS (SELECT 1 FROM channels c WHERE c.id = rt.channel_id))
       AND NOT EXISTS (SELECT 1 FROM routine_runs r2 WHERE r2.routine_id = r.routine_id
@@ -193,7 +238,7 @@ impl Database {
         let sql = format!(
             "SELECT 'approval' AS kind, a.id, a.kwant_id, k.name AS kwant_name, a.tool_name AS title, a.status,
                     a.parameters AS body, a.created_at AS at, NULL AS thread_id, NULL AS channel_id,
-                    NULL AS direct_kwant_id, NULL AS choices
+                    NULL AS direct_kwant_id, NULL AS choices, NULL AS routine_id
              FROM approvals a LEFT JOIN kwants k ON k.id = a.kwant_id
              WHERE a.status = 'pending' AND a.id IN ({marks})
              ORDER BY a.created_at DESC, a.rowid DESC"
@@ -447,6 +492,14 @@ const CHAT_COLUMNS: [&str; 3] = ["channel_id", "direct_kwant_id", "thread_id"];
 const ROUTINE_RUN_RESULT: &str =
     "SELECT r.message_id, rt.instructions, r.routine_id, r.trigger FROM routine_runs r JOIN routines rt ON rt.id = r.routine_id WHERE r.id = ?";
 
+/// `messages.created_at` is SQLite's `CURRENT_TIMESTAMP` text (`2026-11-21 19:02:20`), while sqlx
+/// writes a bound `DateTime` as `2026-11-21T19:02:20…`: as `' ' < 'T'`, every message of that day
+/// compared before it (33d). Bound in the column's own format (as `db/auditor.rs` does), the
+/// comparison is right and still uses the `(chat, created_at)` indexes.
+fn message_time(t: DateTime<Utc>) -> String {
+    t.format("%Y-%m-%d %H:%M:%S").to_string()
+}
+
 /// `?` = chat id, at.
 fn person_before_sql(col: &str) -> String {
     format!("SELECT * FROM messages WHERE {col} = ? AND created_at <= ? AND sender_role = 'user' ORDER BY created_at DESC, rowid DESC LIMIT 1")
@@ -470,12 +523,15 @@ fn task_reply_before_sql(col: &str) -> String {
 
 /// `?` = lead, from, to. `delegations_by_lead` is on `(lead_kwant_id, created_at)`.
 const LEAD_DELEGATIONS: &str =
-    "SELECT * FROM delegations WHERE lead_kwant_id = ? AND created_at >= ? AND created_at <= ? ORDER BY created_at DESC, rowid DESC LIMIT 100";
+    "SELECT * FROM delegations WHERE lead_kwant_id = ? AND created_at >= ? AND created_at < ? ORDER BY created_at DESC, rowid DESC LIMIT 100";
 
 impl Database {
     /// The hand-offs `lead` made between `from` and `to` (at most 100, newest first): a team
-    /// job's members.
+    /// job's members. `to` counts to the end of its second: a message's time is whole seconds
+    /// and a hand-off's keeps its fraction, so one made in the reply's own second is still in.
     pub async fn lead_delegations(&self, lead: &str, from: DateTime<Utc>, to: DateTime<Utc>) -> Result<Vec<Delegation>, DbError> {
+        use chrono::Timelike;
+        let to = to.with_nanosecond(0).unwrap_or(to) + chrono::Duration::seconds(1);
         Ok(sqlx::query_as(LEAD_DELEGATIONS).bind(lead).bind(from).bind(to).fetch_all(&self.pool).await?)
     }
 
@@ -483,7 +539,7 @@ impl Database {
     /// keeps the ones whose lead is in its space).
     pub async fn done_replies(&self, since: DateTime<Utc>, limit: i64) -> Result<Vec<DoneReplyRow>, DbError> {
         Ok(sqlx::query_as(&format!("{DONE_REPLIES} ORDER BY created_at DESC, rowid DESC LIMIT ?2"))
-            .bind(since)
+            .bind(message_time(since))
             .bind(limit)
             .fetch_all(&self.pool)
             .await?)
@@ -516,7 +572,7 @@ impl Database {
         for col in CHAT_COLUMNS {
             let row = sqlx::query_as::<_, Message>(&person_before_sql(col))
             .bind(context)
-            .bind(at)
+            .bind(message_time(at))
             .fetch_optional(&self.pool)
             .await?;
             if row.is_some() {
@@ -540,8 +596,8 @@ impl Database {
             let after = sqlx::query_as::<_, Message>(&task_reply_after_sql(col))
             .bind(context)
             .bind(bot_name)
-            .bind(review_at)
-            .bind(review_at + slack)
+            .bind(message_time(review_at))
+            .bind(message_time(review_at + slack))
             .fetch_optional(&self.pool)
             .await?;
             if after.is_some() {
@@ -550,7 +606,7 @@ impl Database {
             let before = sqlx::query_as::<_, Message>(&task_reply_before_sql(col))
             .bind(context)
             .bind(bot_name)
-            .bind(review_at)
+            .bind(message_time(review_at))
             .fetch_optional(&self.pool)
             .await?;
             if before.is_some() {
@@ -571,6 +627,15 @@ fn newest(mut rows: Vec<AwayRow>, limit: i64) -> Vec<AwayRow> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// unanswered-question-not-ok: the SQL leaves out exactly the scheduler's question error,
+    /// quoted for SQL, and only for `needs_you`.
+    #[test]
+    fn failed_runs_leave_out_the_question_error() {
+        let quoted = crate::server::scheduler::QUESTION_ERROR.replace('\'', "''");
+        assert!(FAILED_RUNS.contains(&format!("r.status = 'needs_you' AND COALESCE(r.error, '') = '{quoted}'")), "{FAILED_RUNS}");
+        assert!(!FAILED_RUNS.contains(&crate::server::scheduler::NEEDS_YOU_ERROR.replace('\'', "''")));
+    }
 
     async fn plan(db: &Database, sql: &str) -> Vec<String> {
         let rows: Vec<(i64, i64, i64, String)> = sqlx::query_as(&format!("EXPLAIN QUERY PLAN {sql}"))
@@ -783,6 +848,48 @@ mod tests {
         assert_eq!(db.attention_item_owner("routine_run", "r2b").await.unwrap(), None, "only a failed run is dismissable");
     }
 
+    /// routine-inbox-tidy (Minor g): a routine that posts in one of its bot's threads links its
+    /// runs to that thread; once the thread is gone the run still opens the bot's chat, as before.
+    #[tokio::test]
+    async fn a_thread_routines_run_links_its_thread_while_the_thread_exists() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        bot(&db, "k1").await;
+        let t = db.create_thread("k1", "Shop digest", "chat", None, "user").await.unwrap().id;
+        for (id, thread) in [("rt1", Some(t.as_str())), ("rt2", None)] {
+            sqlx::query("INSERT INTO routines (id, kwant_id, name, instructions, schedule, space_id, thread_id) VALUES (?, 'k1', ?, 'do it', '0 9 * * *', 'spc_default', ?)")
+                .bind(id)
+                .bind(format!("routine {id}"))
+                .bind(thread)
+                .execute(&db.pool)
+                .await
+                .unwrap();
+        }
+        run(&db, "r1", "rt1", "error", 60).await;
+        run(&db, "r2", "rt2", "error", 60).await;
+        run(&db, "r3", "rt1", "ok", 30).await;
+        let space = SpaceId::default_space();
+        let since = Utc::now() - chrono::Duration::days(7);
+        let stuck_before = Utc::now() - chrono::Duration::minutes(30);
+        let link = |rows: &[AwayRow], id: &str| {
+            let r = rows.iter().find(|r| r.id == id).unwrap_or_else(|| panic!("no row {id}: {rows:?}"));
+            (r.thread_id.clone(), r.channel_id.clone(), r.direct_kwant_id.clone())
+        };
+        let finished = db.away_finished(&space, since, 50).await.unwrap();
+        assert_eq!(link(&finished, "r3"), (Some(t.clone()), None, Some("k1".into())));
+        // r3 ran later, so r1 (same routine) left Needs attention; without it, r1 is back
+        sqlx::query("DELETE FROM routine_runs WHERE id = 'r3'").execute(&db.pool).await.unwrap();
+        let failed = db.away_failed(&space, since, stuck_before, 50).await.unwrap();
+        assert_eq!(link(&failed, "r1"), (Some(t.clone()), None, Some("k1".into())));
+        assert_eq!(link(&failed, "r2"), (None, None, Some("k1".into())));
+        // The thread is deleted: the run still opens somewhere, the bot's chat
+        sqlx::query("DELETE FROM threads WHERE id = ?").bind(&t).execute(&db.pool).await.unwrap();
+        let failed = db.away_failed(&space, since, stuck_before, 50).await.unwrap();
+        assert_eq!(link(&failed, "r1"), (None, None, Some("k1".into())));
+        let (_, counted) = db.away_counts(&space, since, stuck_before).await.unwrap();
+        assert_eq!(counted, 2, "both failed runs are still listed and counted");
+    }
+
     /// 22i: a hand-off still running past the stuck threshold closes when it ends (as before) or
     /// when the person dismisses it.
     #[tokio::test]
@@ -900,11 +1007,249 @@ mod tests {
             turn_id: None,
             sandbox_target: None,
             page_key: None,
+            tools: None,
         };
         db.create_human_step_with_card(&step_place, "captcha", "Solve the CAPTCHA", None, None, "auto", |_| None).await.unwrap();
         let steps = db.list_human_steps(Some("open"), None, Some(&space)).await.unwrap();
         assert_eq!(steps.len(), 1);
         assert!(db.close_human_step(&steps[0].id, "declined").await.unwrap());
         assert!(db.list_human_steps(Some("open"), None, Some(&space)).await.unwrap().is_empty());
+    }
+
+
+    /// A message as kwnt saves it: `created_at` is SQLite's `CURRENT_TIMESTAMP` text
+    /// (`2026-11-21 10:00:00`), never sqlx's `2026-11-21T10:00:00…`.
+    async fn said_at(db: &Database, id: &str, role: &str, sender: &str, text: &str, at: &str, meta: Option<&str>) {
+        sqlx::query("INSERT INTO messages (id, direct_kwant_id, sender_role, sender_id, text, meta, created_at) VALUES (?, 'k1', ?, ?, ?, ?, ?)")
+            .bind(id)
+            .bind(role)
+            .bind(sender)
+            .bind(text)
+            .bind(meta)
+            .bind(at)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+    }
+
+    fn utc(at: &str) -> DateTime<Utc> {
+        chrono::NaiveDateTime::parse_from_str(at, "%Y-%m-%d %H:%M:%S").unwrap().and_utc()
+    }
+
+    /// 33d: the request a `Done:` closes is the person's message before it, not the newest one of
+    /// that day (a bound `DateTime` is written with a `T`, and `' ' < 'T'`).
+    #[tokio::test]
+    async fn the_persons_message_before_is_not_the_newest_of_that_day() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        said_at(&db, "ask", "user", "user", "Plan a 3-day trip", "2026-11-21 10:00:00", None).await;
+        said_at(&db, "later", "user", "user", "And a packing list?", "2026-11-21 10:02:00", None).await;
+        let before = db.last_person_message_before("k1", utc("2026-11-21 10:01:00")).await.unwrap();
+        assert_eq!(before.map(|m| m.id).as_deref(), Some("ask"));
+        // The same second counts as before
+        let same = db.last_person_message_before("k1", utc("2026-11-21 10:02:00")).await.unwrap();
+        assert_eq!(same.map(|m| m.id).as_deref(), Some("later"));
+        assert!(db.last_person_message_before("k1", utc("2026-11-21 09:59:59")).await.unwrap().is_none());
+    }
+
+    /// 33d: a `Done:` reply later on the day of `since` is listed (it compared before `since`).
+    #[tokio::test]
+    async fn a_done_reply_later_the_same_day_is_after_since() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        let done = r#"{"chain_done": {"text": "plan saved"}}"#;
+        said_at(&db, "early", "kwant", "Ann", "Done: list made", "2026-11-21 08:00:00", Some(done)).await;
+        said_at(&db, "late", "kwant", "Ann", "Done: plan saved", "2026-11-21 10:05:00", Some(done)).await;
+        let rows = db.done_replies(utc("2026-11-21 09:00:00"), 10).await.unwrap();
+        assert_eq!(rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["late"]);
+    }
+
+    /// 33d: a hand-off made in the same second as the `Done:` reply (whole seconds) still counts
+    /// (its time keeps a fraction, which compared after the reply's); the next second doesn't.
+    #[tokio::test]
+    async fn a_hand_off_in_the_done_replys_own_second_is_a_member() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        let reply = utc("2026-11-21 10:05:07");
+        for (id, ms) in [("before", -400), ("same", 650), ("next", 1200)] {
+            sqlx::query("INSERT INTO delegations (id, thread_id, lead_kwant_id, specialist_kwant_id, task, title, status, created_at) VALUES (?, 't', 'lead', 'spec', 'task', 'job', 'completed', ?)")
+                .bind(id)
+                .bind(reply + chrono::Duration::milliseconds(ms))
+                .execute(&db.pool)
+                .await
+                .unwrap();
+        }
+        let ids = |v: Vec<Delegation>| v.into_iter().map(|d| d.id).collect::<Vec<_>>();
+        let got = ids(db.lead_delegations("lead", utc("2026-11-21 10:05:00"), reply).await.unwrap());
+        assert_eq!(got, ["same", "before"]);
+        // The request's own second is in too (`from` is whole seconds as well)
+        let got = ids(db.lead_delegations("lead", utc("2026-11-21 10:05:06"), utc("2026-11-21 10:05:06")).await.unwrap());
+        assert_eq!(got, ["before"]);
+    }
+
+    /// 33d: a task's result reply is the bot's first reply from its review within the slack, not
+    /// its newest reply of that day.
+    #[tokio::test]
+    async fn a_tasks_result_reply_is_the_one_after_its_review_not_the_newest_of_that_day() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        said_at(&db, "morning", "kwant", "Ann", "Earlier work", "2026-11-21 09:00:00", None).await;
+        said_at(&db, "result", "kwant", "Ann", "Here is the result", "2026-11-21 10:03:00", None).await;
+        said_at(&db, "evening", "kwant", "Ann", "Something else", "2026-11-21 18:00:00", None).await;
+        let review = utc("2026-11-21 10:02:30");
+        let m = db.task_result_message("k1", "Ann", review, chrono::Duration::minutes(5)).await.unwrap();
+        assert_eq!(m.map(|m| m.id).as_deref(), Some("result"));
+        // Nothing within the slack: the last reply before the review
+        let m = db.task_result_message("k1", "Ann", utc("2026-11-21 12:00:00"), chrono::Duration::minutes(5)).await.unwrap();
+        assert_eq!(m.map(|m| m.id).as_deref(), Some("result"));
+    }
+
+    // ---- inbox-question-job-and-time (m8, m9) ----
+
+    async fn iqjt_bot(db: &Database, id: &str, name: &str) {
+        sqlx::query("INSERT INTO kwants (id, name, title, persona_prompt, avatar_sprite, space_id) VALUES (?, ?, 't', 'p', 'a', 'spc_default')")
+            .bind(id)
+            .bind(name)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn iqjt_hand_off(
+        db: &Database,
+        id: &str,
+        thread: &str,
+        lead: &str,
+        specialist: &str,
+        title: &str,
+        status: &str,
+        created: DateTime<Utc>,
+        ended: Option<DateTime<Utc>>,
+        result: Option<&str>,
+    ) {
+        sqlx::query(
+            "INSERT INTO delegations (id, thread_id, lead_kwant_id, specialist_kwant_id, task, title, status, created_at, started_at, ended_at, result_message_id) \
+             VALUES (?, ?, ?, ?, 'task', ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(id)
+        .bind(thread)
+        .bind(lead)
+        .bind(specialist)
+        .bind(title)
+        .bind(status)
+        .bind(created)
+        .bind(created)
+        .bind(ended)
+        .bind(result)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    }
+
+    async fn iqjt_question(db: &Database, id: &str, kwant: &str, thread: Option<&str>, direct: Option<&str>, text: &str) {
+        sqlx::query(
+            "INSERT INTO questions (id, kwant_id, thread_id, direct_kwant_id, question, choices, status, created_at) \
+             VALUES (?, ?, ?, ?, ?, '[\"Up to 2000\",\"Up to 4000\"]', 'open', ?)",
+        )
+        .bind(id)
+        .bind(kwant)
+        .bind(thread)
+        .bind(direct)
+        .bind(text)
+        .bind(Utc::now())
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    }
+
+    /// m8: a question asked inside a hand-off names that job and its lead (the asking teammate's
+    /// open hand-off when the thread had several); one asked in a direct chat or a plain thread
+    /// names neither, and the join adds no rows. Reads the columns by name, as `AwayRow` does.
+    #[tokio::test]
+    async fn a_question_in_a_hand_off_names_its_job_and_lead() {
+        use sqlx::Row;
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        iqjt_bot(&db, "planner", "Planner").await;
+        iqjt_bot(&db, "researcher", "Researcher").await;
+        iqjt_bot(&db, "writer", "Writer").await;
+        let now = Utc::now();
+        let mins = chrono::Duration::minutes;
+        let job = db.create_thread("planner", "Compare three caterers", "delegation", None, "planner").await.unwrap().id;
+        let plain = db.create_thread("planner", "Notes", "chat", None, "planner").await.unwrap().id;
+        // An earlier finished hand-off in the same thread, and a newer one to another teammate
+        iqjt_hand_off(&db, "d0", &job, "planner", "researcher", "List caterers", "completed", now - mins(60), Some(now - mins(50)), None).await;
+        iqjt_hand_off(&db, "d1", &job, "planner", "researcher", "Compare three caterers", "running", now - mins(10), None, None).await;
+        iqjt_hand_off(&db, "d2", &job, "planner", "writer", "Write the summary", "queued", now - mins(1), None, None).await;
+        iqjt_question(&db, "q_job", "researcher", Some(&job), None, "Which caterer budget?").await;
+        iqjt_question(&db, "q_direct", "researcher", None, Some("researcher"), "Which city?").await;
+        iqjt_question(&db, "q_plain", "planner", Some(&plain), None, "Which day?").await;
+
+        let space = SpaceId::default_space();
+        let rows = sqlx::query(&format!("{OPEN_QUESTIONS} ORDER BY q.created_at DESC, q.rowid DESC LIMIT ?2"))
+            .bind(Utc::now())
+            .bind(50)
+            .bind(space.as_str())
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+        let mut got: Vec<(String, Option<String>, Option<String>)> = rows
+            .iter()
+            .map(|r| {
+                let col = |c: &str| r.try_get::<Option<String>, _>(c).unwrap_or_else(|e| panic!("no {c} column: {e}"));
+                (r.get::<String, _>("id"), col("job_title"), col("job_lead"))
+            })
+            .collect();
+        got.sort();
+        let s = |x: &str| Some(x.to_string());
+        assert_eq!(
+            got,
+            vec![
+                ("q_direct".into(), None, None),
+                ("q_job".into(), s("Compare three caterers"), s("Planner")),
+                ("q_plain".into(), None, None),
+            ]
+        );
+        assert_eq!(db.away_open_questions(&space, 50).await.unwrap().len(), 3);
+        assert_eq!(db.away_count_open_questions(&space).await.unwrap(), 3, "the join adds no rows");
+    }
+
+    /// m9: a teammate's result that arrived after its hand-off ended (it ended its turn on a
+    /// question, then finished after the person's answer: `resume_after_answer` posts the result
+    /// without moving `ended_at`) shows when it arrived; one posted with the end keeps `ended_at`.
+    #[tokio::test]
+    async fn a_late_result_shows_when_it_arrived() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        iqjt_bot(&db, "planner", "Planner").await;
+        iqjt_bot(&db, "researcher", "Researcher").await;
+        let now = Utc::now();
+        let mins = chrono::Duration::minutes;
+        let ended = now - mins(13); // 16:47
+        let arrived = now - mins(10); // 16:50
+        let on_time = ended + chrono::Duration::milliseconds(20);
+        for (id, at) in [("m_late", arrived), ("m_on_time", on_time)] {
+            sqlx::query("INSERT INTO messages (id, direct_kwant_id, sender_role, sender_id, text, created_at) VALUES (?, 'planner', 'kwant', 'Researcher', 'Three caterers compared.', ?)")
+                .bind(id)
+                .bind(at)
+                .execute(&db.pool)
+                .await
+                .unwrap();
+        }
+        let mut t = Vec::new();
+        for i in 0..3 {
+            t.push(db.create_thread("planner", &format!("t{i}"), "delegation", None, "planner").await.unwrap().id);
+        }
+        iqjt_hand_off(&db, "late", &t[0], "planner", "researcher", "Compare", "completed", now - mins(20), Some(ended), Some("m_late")).await;
+        iqjt_hand_off(&db, "on_time", &t[1], "planner", "researcher", "Compare", "completed", now - mins(20), Some(ended), Some("m_on_time")).await;
+        iqjt_hand_off(&db, "no_msg", &t[2], "planner", "researcher", "Compare", "completed", now - mins(20), Some(ended), None).await;
+
+        let rows = db.away_finished(&SpaceId::default_space(), now - chrono::Duration::days(7), 50).await.unwrap();
+        let at: std::collections::HashMap<String, i64> = rows.into_iter().map(|r| (r.id, r.at.timestamp_millis())).collect();
+        assert_eq!(at.len(), 3, "all three listed: {at:?}");
+        assert_eq!(at["late"], arrived.timestamp_millis(), "the late result's own time, not ended_at");
+        assert_eq!(at["on_time"], on_time.timestamp_millis());
+        assert_eq!(at["no_msg"], ended.timestamp_millis());
     }
 }

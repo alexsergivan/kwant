@@ -10,6 +10,9 @@ import { teamNameToSave } from '../teamChannel';
 import { TeamRepoDevLine } from './TeamRepoDevLine';
 import { useEscapeLayer } from '../escape';
 import { SuggestMembersButton } from './ReadyTeamsEntry';
+import { TeamFrameworkRow } from './FrameworkSettings';
+import { isCodingTeam } from '../frameworks';
+import { useDevModeOn } from './DevModeSwitch';
 
 /** The workspace tab a team opens on: its own folder or repo, else (A8, no workspace yet) Git Repo for "Pick a repo",
  *  Local Folder for "Pick a folder", or Default. */
@@ -73,6 +76,7 @@ export const ManageTeamModal: React.FC<ManageTeamModalProps> = ({
   onDeleteTeam,
   focusWorkspace = false,
 }) => {
+  const devModeOn = useDevModeOn();
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [instructions, setInstructions] = useState('');
@@ -336,10 +340,13 @@ export const ManageTeamModal: React.FC<ManageTeamModalProps> = ({
             rows={4}
           />
 
+          {/* df6a ("Other places"): the coding team's Framework, the same sheet as Settings › This space. */}
+          {team && devModeOn && isCodingTeam(team) && <TeamFrameworkRow team={team} bots={kwants} onSheet={setSheetOpen} />}
+
           {/* Team Workspace */}
           <div ref={wsRef} data-team-workspace>
             <label className="block text-xs font-medium text-zinc-400 mb-1.5">
-              Team Workspace
+              Team folder
             </label>
             <div className="grid grid-cols-3 gap-1.5 p-1 bg-zinc-950 rounded-lg border border-zinc-800 text-xs mb-2">
               <button
@@ -497,7 +504,7 @@ export const ManageTeamModal: React.FC<ManageTeamModalProps> = ({
 
             {workspaceType === 'default' && (
               <p className="text-[11px] text-zinc-500">
-                Uses the default shared workspace directory.
+                Uses kwant’s shared folder.
               </p>
             )}
           </div>

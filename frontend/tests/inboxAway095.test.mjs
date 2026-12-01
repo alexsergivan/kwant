@@ -252,6 +252,64 @@ test('a team job opens in the pane: led-by meta, the lead’s answer, the team�
   root.unmount();
 });
 
+test('done-rows-fold-handoffs: the team job’s pane lists its folded hand-offs, one line each, and Open opens that thread', async () => {
+  const opened = [];
+  const { q, qa, root } = await mountInbox({ onOpen: (i) => opened.push(i) });
+  // Collapsed row: unchanged, no hand-off lines in it
+  assert.equal(q('[data-row="tj-spring"] [data-folded-row]'), null);
+  await click(q('[data-option="tj-spring"]'));
+  assert.equal(q('[data-done-folded] h3').textContent, 'Hand-offs');
+  const rows = qa('[data-folded-row]');
+  assert.deepEqual(rows.map((r) => r.getAttribute('data-folded-row')), ['dl-1', 'dl-2']);
+  assert.match(rows[0].textContent, /^Ben · Compare house blend prices · Nov 11, 10:34\u00a0PM\s*Open/);
+  assert.equal(rows[0].querySelector('time').getAttribute('dateTime'), fx.AWAY_TEAM_JOB.folded[0].timestamp);
+  const open = rows[1].querySelector('[data-open-folded="dl-2"]');
+  assert.equal(open.getAttribute('aria-label'), 'Open Cody’s hand-off: Draft the spring sale email');
+  // It sits after the trail and before Why
+  assert.ok(q('[data-done-trail]').compareDocumentPosition(q('[data-done-folded]')) & Node.DOCUMENT_POSITION_FOLLOWING);
+  assert.ok(q('[data-done-folded]').compareDocumentPosition(q('[data-done-why]')) & Node.DOCUMENT_POSITION_FOLLOWING);
+  await click(open);
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].kind, 'delegation');
+  assert.equal(opened[0].id, 'dl-2');
+  assert.equal(opened[0].kwant_id, 'k-cody');
+  assert.deepEqual(opened[0].link, { thread_id: 'th-cody', channel_id: null, direct_kwant_id: null });
+  root.unmount();
+});
+
+test('done-rows-fold-handoffs: teamFolded keeps valid entries of team jobs only; none, none drawn', async () => {
+  assert.equal(a.teamFolded(fx.AWAY_TEAM_JOB).length, 2);
+  assert.deepEqual(a.teamFolded({ ...fx.AWAY_TEAM_JOB, folded: undefined }), []);
+  assert.deepEqual(a.teamFolded({ ...fx.AWAY_TEAM_JOB, kind: 'delegation' }), [], 'only team jobs');
+  const bad = [null, { delegation_id: 'x', kwant_name: 'B', title: '', link: { thread_id: 't' } }, { delegation_id: 'y', kwant_name: 'B', title: 'T', link: { thread_id: null, channel_id: null, direct_kwant_id: null } }, { delegation_id: 'z', kwant_name: 'B', title: 'T' }];
+  assert.deepEqual(a.teamFolded({ ...fx.AWAY_TEAM_JOB, folded: [...bad, fx.AWAY_TEAM_JOB.folded[0]] }).map((f) => f.delegation_id), ['dl-1']);
+  const data = clone(fx.AWAY_INBOX);
+  delete data.items.find((i) => i.id === 'tj-spring').folded;
+  const { q, root } = await mountInbox({}, data);
+  await click(q('[data-option="tj-spring"]'));
+  assert.equal(q('[data-done-folded]'), null, 'an older server sends no folded: no section');
+  root.unmount();
+});
+
+test('done-rows-fold-handoffs round 2: on phone the time goes under the line with no hanging dot; m1+m2 is 3 rows, one Not checked', async () => {
+  let r = await mountInbox();
+  await click(r.q('[data-option="tj-spring"]'));
+  const t = r.q('[data-folded-row="dl-1"] time');
+  assert.match(t.parentElement.className, /\bblock\b/);
+  assert.match(t.parentElement.className, /\bsm:inline\b/);
+  const dot = t.previousElementSibling;
+  assert.equal(dot.textContent, ' · ');
+  assert.equal(dot.getAttribute('aria-hidden'), 'true');
+  assert.match(dot.className, /\bhidden sm:inline\b/);
+  r.root.unmount();
+  r = await mountInbox({}, clone(fx.AWAY_M1M2_INBOX));
+  assert.deepEqual(r.qa('[data-row]').map((x) => x.getAttribute('data-row')).sort(), ['r-ben', 'r-cody', 'tj-spring']);
+  await click(r.q('[data-option="tj-spring"]'));
+  assert.equal(r.qa('[data-done-check="not_checked"]').length, 1, 'one Not checked box, on the job');
+  assert.equal(r.qa('[data-folded-row]').length, 2);
+  r.root.unmount();
+});
+
 test('F7: a finished hand-off with no review and no part B fields: summary answer, Ask Cody to redo in chat opens its chat', async () => {
   const data = clone(fx.AWAY_INBOX);
   data.items.push(clone(fx.AWAY_HANDOFF));
@@ -277,7 +335,6 @@ test('Why for a task and a hand-off (Needs B 3)', () => {
   assert.equal(a.whyLead({ ...base, why_kind: 'routine' }), null, 'routines keep their own copy');
   assert.equal(a.whyLead({ ...base, why: '  ', why_kind: 'task' }), null);
   assert.equal(a.ledLine({ ...fx.AWAY_TEAM_JOB, members: [1, 2, 3, 4].map((n) => ({ kwant_id: `k${n}`, kwant_name: `B${n}` })) }), 'Ann led B1, B2 and 2 more');
-  assert.equal(a.teamSize({ ...fx.AWAY_TEAM_JOB, members: [] }), '1 bot');
   assert.equal(a.teamSize({ ...fx.AWAY_TEAM_JOB, members: undefined }), null, 'no members field: no count');
 });
 
@@ -297,6 +354,7 @@ test('header: n new, nothing new, and today’s window line on a server older th
   assert.equal(a.unreadLine(fx.AWAY_INBOX, now), '2 new since you last looked, 2 h ago');
   const none = clone(fx.AWAY_INBOX);
   none.items.forEach((i) => (i.unread = false));
+  none.items = none.items.filter((i) => i.group !== 'waiting_on_you');
   assert.equal(a.unreadLine(none, now), 'Nothing new since you last looked, 2 h ago');
   const old = clone(fx.AWAY_INBOX);
   old.items.forEach((i) => delete i.unread);
@@ -311,6 +369,35 @@ test('header: n new, nothing new, and today’s window line on a server older th
   assert.equal(q('[data-done-footer]'), null, 'Re-check 5: no footer under an empty Done');
   assert.match(q('[data-section="done"] h3').textContent, /· 0/);
   root.unmount();
+});
+
+test('inbox-new-count-line: open Needs-you rows are named, never "Nothing new" above them (0.9.61)', () => {
+  const now = Date.parse(fx.AWAY_INBOX.now);
+  const ask = fx.AWAY_INBOX.items.find((i) => i.group === 'waiting_on_you');
+  const done = fx.AWAY_INBOX.items.filter((i) => i.group !== 'waiting_on_you');
+  const q = (id, unread) => ({ ...clone(ask), id, unread });
+  // 1. Two open questions, both read (the Inbox was opened, so the seen marker moved past them).
+  const read2 = { ...clone(fx.AWAY_INBOX), items: [q('ap-1', false), q('ap-2', false), ...clone(done).map((i) => ({ ...i, unread: false }))] };
+  assert.equal(a.unreadLine(read2, now), '2 waiting on you · nothing new since you looked');
+  assert.equal(a.unreadLine(read2, now), `${a.sectionItems(read2).needs.length} waiting on you · nothing new since you looked`, 'the Needs you heading’s own number');
+  assert.equal(a.unreadLine(read2, now, 1), '3 waiting on you · nothing new since you looked', 'a front desk guest is a Needs you row too');
+  const justNow = { ...clone(read2), last_seen: fx.AWAY_INBOX.now };
+  assert.equal(a.unreadLine(justNow, now), '2 waiting on you · nothing new since you looked', 'the 0.9.60 shoot’s case, no "since just now"');
+  // 2. One unread and one read question: the new one is what the line counts, as before.
+  const mixed = { ...clone(read2), items: [q('ap-1', true), q('ap-2', false)] };
+  assert.equal(a.unreadLine(mixed, now), '1 new since you last looked, 2 h ago');
+  // 3. Nothing open and nothing unread: today’s line. A read failed row is open too; a folded run counts once.
+  const quiet = { ...clone(read2), items: clone(done).map((i) => ({ ...i, unread: false })) };
+  assert.equal(a.unreadLine(quiet, now), 'Nothing new since you last looked, 2 h ago');
+  assert.equal(a.unreadLine({ ...quiet, items: [] }, now), 'Nothing new since you last looked, 2 h ago');
+  const stuck = { ...clone(quiet), items: [...clone(quiet).items, { ...q('f-1', false), group: 'failed_or_stuck' }] };
+  assert.equal(a.unreadLine(stuck, now), '1 waiting on you · nothing new since you looked');
+  // 4. A server older than part B: null, so the caller keeps the window line.
+  const old = clone(read2);
+  old.items.forEach((i) => delete i.unread);
+  old.since = old.last_seen;
+  assert.equal(a.unreadLine(old, now), null);
+  assert.equal(a.unreadLine(old, now, 2), null, 'desk guests do not make an old server look new');
 });
 
 test('F3: after Looks good the notice uses the button’s words and the routine’s name; a failure says nothing was saved', async () => {
@@ -354,4 +441,72 @@ test('F4: on a phone, Ask Ben to redo… spans the row when there is no Roll bac
 test('routine History: a run with a result message links to it', () => {
   assert.deepEqual(m.runResultTarget(fx.AWAY_ROUTINE, fx.AWAY_RUN), fx.AWAY_TARGET);
   assert.equal(m.runResultTarget(fx.AWAY_ROUTINE, { ...fx.AWAY_RUN, message_id: null }), null);
+});
+
+// 33h (autonomy/done-pane-polish/brief.md) minor b: an answer served as the excerpt (or summary) is markdown too.
+test('33h: an excerpt-only answer with a markdown table renders a table in the same named region', async () => {
+  const data = clone(fx.AWAY_INBOX);
+  const tj = data.items.find((i) => i.id === 'tj-spring');
+  tj.answer_excerpt = 'Done: prices checked.\n\n| Shop | 1 kg |\n|---|---|\n| Beanline | $24.00 |\n| RoastCo | $26.50 |';
+  const { q, root } = await mountInbox({}, data);
+  await click(q('[data-option="tj-spring"]'));
+  const ans = q('[data-answer-text]');
+  assert.ok(ans.querySelector('table'), 'a table, not raw pipes');
+  assert.equal(ans.querySelectorAll('td').length, 4);
+  assert.equal(/\|---/.test(ans.textContent), false, 'no raw markdown left');
+  assert.equal(ans.getAttribute('role'), 'region');
+  assert.equal(ans.getAttribute('tabindex'), '0');
+  assert.equal(ans.getAttribute('aria-label'), 'Ann’s answer');
+  assert.match(ans.className, /max-sm:\[&_td\]:whitespace-nowrap/);
+  root.unmount();
+});
+
+test('33h: a summary-only answer renders through the same region too', async () => {
+  const data = clone(fx.AWAY_INBOX);
+  data.items.push({ ...clone(fx.AWAY_HANDOFF), summary: '**Drafted** the sale email' });
+  const { q, root } = await mountInbox({}, data);
+  await click(q('[data-option="d-spring"]'));
+  const ans = q('[data-answer-text]');
+  assert.equal(ans.getAttribute('role'), 'region');
+  assert.ok(ans.querySelector('strong'), 'markdown, not literal asterisks');
+  assert.equal(ans.textContent.includes('**'), false);
+  root.unmount();
+});
+
+// 33h minor a: a team of one is a solo job: no "1 bot", and its trail is "What Ann did".
+test('33h: teamSize is null for a team of 1; the trail heading names the bot', () => {
+  const solo = { ...fx.AWAY_TEAM_JOB, members: [] };
+  assert.equal(a.teamSize(solo), null);
+  assert.equal(a.teamSize({ ...fx.AWAY_TEAM_JOB, members: [{ kwant_id: 'k-ann', kwant_name: 'Ann' }] }), null, 'only the lead');
+  assert.equal(a.teamSize(fx.AWAY_TEAM_JOB), '3 bots');
+  assert.equal(a.trailHeading(solo), 'What Ann did');
+  assert.equal(a.trailHeading({ ...fx.AWAY_TEAM_JOB, members: undefined }), 'What Ann did', 'no members sent (33d server)');
+  assert.equal(a.trailHeading(fx.AWAY_TEAM_JOB), 'What the team did');
+});
+
+test('33h: a solo team job’s Done row says its bot, not "1 bot"; its pane says "What Ann did"', async () => {
+  const data = clone(fx.AWAY_INBOX);
+  data.items.find((i) => i.id === 'tj-spring').members = [];
+  const { q, root } = await mountInbox({}, data);
+  const row = q('[data-option="tj-spring"]');
+  assert.equal(/1 bot/.test(row.textContent), false, row.textContent);
+  await click(row);
+  assert.equal(q('[data-done-trail] h3').textContent, 'What Ann did');
+  root.unmount();
+});
+
+// 33h re-check (Mira): the excerpt is plain lines with list markers stripped, so its line breaks stay.
+test('33h: an excerpt-only list answer keeps its line breaks; a loaded message keeps normal markdown flow', async () => {
+  const data = clone(fx.AWAY_INBOX);
+  data.items.find((i) => i.id === 'tj-spring').answer_excerpt = 'Found:\nBen checked 2 shops\nCody drafted the email';
+  const { q, root } = await mountInbox({}, data);
+  await click(q('[data-option="tj-spring"]'));
+  const ans = q('[data-answer-text]');
+  assert.match(ans.className, /\[&_p\]:whitespace-pre-line/);
+  assert.match(ans.querySelector('p').textContent, /Found:\nBen checked 2 shops\nCody drafted the email/);
+  root.unmount();
+  const m2 = await mountInbox({ doneDetails: { 'r-prices': fx.AWAY_DETAIL } });
+  await click(m2.q('[data-option="r-prices"]'));
+  assert.doesNotMatch(m2.q('[data-answer-text]').className, /whitespace-pre-line/, 'the loaded message flows as markdown');
+  m2.root.unmount();
 });

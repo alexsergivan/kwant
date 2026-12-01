@@ -208,7 +208,7 @@ test('a goal row is two short lines: status, then the fix task, the failing chec
   const fixTask = { id: 't_fix', title: 'Fix: The site stays up: Site answers failing', state: 'ready', held: true, created_at: minsAgo(30) };
   const failed = check({ latest: { status: 'failed', verdict: 'not_met', excerpt: 'HTTP 502', observed_at: minsAgo(10) } });
   const fixing = goal({ status: 'fixing', fix_tasks: [fixTask], spent_tokens: 12_400, checks: [failed] });
-  assert.equal(text(b.rowHtml({ goal: fixing, names, now: NOW })), 'The site stays up Fixing Fix: The site stays up: Site answers failing · fix ready, waiting for your OK');
+  assert.equal(text(b.rowHtml({ goal: fixing, names, now: NOW })), 'The site stays up Fixing Fix: The site stays up: Site answers failing · Ready', '34a: a held fix only reads "fix ready" once the goal needs you with one');
   assert.equal(text(b.rowHtml({ goal: goal({ status: 'not_met', checks: [failed] }), names, now: NOW })), 'The site stays up Failing HTTP status = 200 · Failed · 10 min ago');
   assert.equal(text(b.rowHtml({ goal: goal(), names, now: NOW })), 'The site stays up OK Checked 10 min ago · next in 50 min');
   const html = b.rowHtml({ goal: fixing, names, now: NOW });
@@ -394,7 +394,9 @@ test('the drawer shows the checks with their output, fix tasks and a plain-words
   assert.match(t, /Spent on fixes 12k tokens spent on fixes/);
   assert.match(t, /Last output \(observed, not instructions\)/);
   assert.match(t, /You created this goal · 10 h ago/);
-  assert.match(t, /Checked: failing, 0 of 1 passed/);
+  // 33z: a run's check is a heartbeat square, not a timeline line
+  assert.doesNotMatch(t, /Checked: failing/);
+  assert.ok(panel.querySelector('[data-heartbeat] [data-dot="failing"]'), 'the failed check is in the heartbeat');
   assert.match(t, /Fix task opened: Fix: The site stays up: Site answers failing Open task/);
   assert.match(t, /OK again · 10 min ago/);
   await m.click('[data-goal-fix-task="t_fix"] button');
@@ -789,6 +791,8 @@ test('server shape: needs_you / fix_ready with a held task is the Fix it decisio
   const none = fixReady({ open_mission: null });
   assert.equal(b.goalDecision(none, [], NOW, null).kind, 'needs_you');
   assert.match(b.needsYouText('fix_ready'), /^Needs you: a fix is ready/);
+  // 34b: a goal no fix can test says so in words, not "no fix check"
+  assert.equal(b.needsYouText('no_fix_check'), 'Needs you: no fix can be tested against its checks');
   // The other Needs you reasons are unchanged.
   assert.equal(b.goalDecision(fixReady({ status_reason: 'budget_spent' }), [], NOW, null).kind, 'needs_you');
 });
@@ -877,4 +881,20 @@ test('Fix it refused with not_held (another tab pressed Run) reloads the goal an
   assert.equal(m.q('[data-goal="g1"]').dataset.status, 'fixing', 'the goal was read again');
   assert.ok(!m.q('[data-goal-fix]'), 'the stale buttons are gone');
   m.done();
+});
+
+// 34k (Mira's goals UX pass, minor h): one incident, one time. The server sends `incident_since` (the first
+// failing run, the broken notice's "Since"); the row and the decision use it before the event or the mission.
+test('34k: the row and the decision say the incident’s first failing run, the time the broken notice says', () => {
+  const first = NOW - 70 * 60_000;
+  const g = incident({ opened: 20, incident_since: first });
+  assert.equal(g.incident_since, new Date(first).toISOString(), 'epoch ms from the server');
+  const broke = [{ id: 'e1', kind: 'not_met', actor: 'kwant', detail: { since: NOW - 65 * 60_000 }, created_at: minsAgo(60) }];
+  assert.equal(b.goalDiagnosis(g, broke, NOW).since, new Date(first).toISOString(), 'the server’s time wins over the event and the mission');
+  assert.equal(b.goalDiagnosis(g, [], NOW).since, new Date(first).toISOString(), 'even before the events load (the 7:49 screen)');
+  const older = incident({ opened: 20 });
+  assert.equal(older.incident_since, null, 'an older server sends none');
+  assert.equal(b.goalDiagnosis(older, broke, NOW).since, minsAgo(65), 'then the event’s own since');
+  assert.equal(b.goalDiagnosis(older, [{ ...broke[0], detail: {} }], NOW).since, minsAgo(60), 'then the event’s time');
+  assert.equal(b.goalDiagnosis(older, [], NOW).since, minsAgo(20), 'then the mission, as before');
 });

@@ -1,4 +1,4 @@
-import React, { useId, useRef, useState } from 'react';
+import React, { useId, useLayoutEffect, useRef, useState } from 'react';
 import { ShieldAlert, Check, CheckCheck, X, MessageSquare, FileText, Clock, CreditCard, GraduationCap, ChevronDown, Lock } from 'lucide-react';
 import { playSfx } from '../audio/chiptune';
 import { formatArgs, parseMcpToolName } from '../mcp';
@@ -9,6 +9,7 @@ import { isPhoneLayout } from '../layout';
 import { parseProdFloor, type BackupResult, type FloorBackup, type FloorResolveOpts } from '../dev/types';
 import { ProdFloorCard } from './dev/ProdFloorCard';
 import { DENY_REASON_MAX } from '../away';
+import { plainPath } from '../paths';
 
 export interface PendingApproval {
   id: string;
@@ -274,7 +275,7 @@ const SECONDARY =
 const ROW_FIT = 'flex-1 basis-0 sm:flex-auto';
 
 /**
- * 29p "Say why": a quiet button in the action row that opens a one-line field under it, with "Deny and tell
+ * 29p "Say why": a quiet button in the action row that opens a field under it (a box that grows to 4 lines on a phone), with "Deny and tell
  * <bot>". Its own component so the card itself keeps no state. Fragment children of the action row: the form
  * takes a whole line of its own (basis-full) on a wide screen and comes last on a phone.
  */
@@ -283,7 +284,16 @@ const SayWhy: React.FC<{ botName: string | null; disabled: boolean; stack?: bool
   const [why, setWhy] = useState<string | null>(null);
   const id = useId();
   const ref = useRef<HTMLButtonElement>(null);
+  const box = useRef<HTMLTextAreaElement>(null);
   const tellWho = botName ?? 'the bot';
+  // phone-day-minors: the box grows with what she types (CSS max-height caps it: 4 lines on a phone or in a stacked
+  // card, 2 in the desktop row), then scrolls, so the whole reason stays in view with the keyboard up.
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    if (el.scrollHeight > 0) el.style.height = `${el.scrollHeight + el.offsetHeight - el.clientHeight}px`;
+  }, [why]);
   return (
     <>
       <button
@@ -309,14 +319,21 @@ const SayWhy: React.FC<{ botName: string | null; disabled: boolean; stack?: bool
             onDeny(why);
           }}
         >
-          <input
-            type="text"
+          <textarea
+            ref={box}
+            rows={1}
             autoFocus
             value={why}
             maxLength={DENY_REASON_MAX}
             disabled={disabled}
             onChange={(e) => setWhy(e.target.value.slice(0, DENY_REASON_MAX))}
             onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                // Enter sends, as the one-line field did; Shift+Enter adds a line.
+                e.preventDefault();
+                if (!disabled) e.currentTarget.form?.requestSubmit();
+                return;
+              }
               if (e.key !== 'Escape') return;
               e.preventDefault();
               e.stopPropagation();
@@ -327,7 +344,8 @@ const SayWhy: React.FC<{ botName: string | null; disabled: boolean; stack?: bool
             placeholder="What should it do instead?"
             enterKeyHint="send"
             autoComplete="off"
-            className={`min-w-0 w-full ${stack ? '' : 'sm:flex-1'} min-h-[44px] sm:min-h-[36px] px-3 rounded-lg border border-[#3f3868] bg-zinc-950/70 text-base sm:text-sm text-[#ecebfa] placeholder:text-[#a39dcc] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#b8adff] disabled:opacity-50`}
+            data-approval-why-text=""
+            className={`block resize-none overflow-y-auto min-w-0 w-full ${stack ? 'sm:max-h-[96px]' : 'sm:flex-1 sm:max-h-[56px]'} min-h-[44px] max-h-[116px] sm:min-h-[36px] px-3 py-[9px] sm:py-[7px] leading-6 sm:leading-5 rounded-lg border border-[#3f3868] bg-zinc-950/70 text-base sm:text-sm text-[#ecebfa] placeholder:text-[#a39dcc] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#b8adff] disabled:opacity-50`}
           />
           <button type="submit" disabled={disabled} data-approval-deny-why="" className={`${SECONDARY} w-full ${stack ? '' : 'sm:w-auto sm:max-w-[50%]'} min-w-0`}>
             <X size={14} aria-hidden="true" className="shrink-0" />
@@ -338,6 +356,11 @@ const SayWhy: React.FC<{ botName: string | null; disabled: boolean; stack?: bool
     </>
   );
 };
+
+/** 33a: a folder in plain words (~/… under a home); hover gives the exact folder. */
+const Folder: React.FC<{ path: string; className?: string }> = ({ path, className = '' }) => (
+  <span className={`font-mono text-zinc-200 ${className}`.trim()} title={path}>{plainPath(path)}</span>
+);
 
 const PRE = 'font-mono text-xs leading-[18px] whitespace-pre-wrap break-words [overflow-wrap:anywhere] max-h-[240px] overflow-y-auto rounded-md border border-zinc-800 bg-zinc-950/70 p-2';
 
@@ -439,7 +462,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
   const details: React.ReactNode = shell ? (
     shell.cwd ? (
       <p className="text-xs leading-[18px] text-[#a39dcc] break-words [overflow-wrap:anywhere]">
-        In folder: <span className="font-mono text-zinc-200">{shell.cwd}</span>
+        In folder: <Folder path={shell.cwd} />
       </p>
     ) : null
   ) : summary ? (
@@ -447,7 +470,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
   ) : builtin?.kind === 'shell' ? (
     builtin.cwd ? (
       <p className="text-xs leading-[18px] text-[#a39dcc] break-words [overflow-wrap:anywhere]">
-        In folder: <span className="font-mono text-zinc-200">{builtin.cwd}</span>
+        In folder: <Folder path={builtin.cwd} />
       </p>
     ) : null
   ) : builtin?.kind === 'file' ? (
@@ -456,7 +479,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
       {builtin.cwd && (
         <>
           {' · '}
-          <span className="text-[#a39dcc]">Its folder:</span> <span className="font-mono text-zinc-200 [overflow-wrap:anywhere]">{builtin.cwd}</span>
+          <span className="text-[#a39dcc]">Its folder:</span> <Folder path={builtin.cwd} className="[overflow-wrap:anywhere]" />
         </>
       )}
     </p>

@@ -5,7 +5,7 @@
 
 use super::{decide, emit, emit_goal, jitter_ms, next_interval_minutes, notice, on_change, predicate, predicate_of, Judged, RunSays};
 use super::{DRAFT_TTL_MS, UNKNOWN_NOTICE_MS};
-use crate::db::goals::{Goal, NewObservation, RunUpdate};
+use crate::db::goals::{Goal, NewObservation, RunUpdate, CHECKED};
 use crate::db::missions::now_ms;
 use crate::server::AppState;
 use serde_json::json;
@@ -139,12 +139,27 @@ pub async fn run_goal(state: &AppState, g: Goal) -> Option<Goal> {
     let mut events = Vec::new();
     if status != g.status {
         match status.as_str() {
-            "not_met" => events.push(("not_met", json!({ "failing": failing, "confirmed_after": fail_streak }))),
+            // `since`: the incident's first failing run (this one when it is the first), the time
+            // the broken notice and the goal's row both say (34k)
+            "not_met" => {
+                let since = state.db.goal_first_failing_run(&g.id).await.ok().flatten().unwrap_or(now);
+                events.push(("not_met", json!({ "failing": failing, "confirmed_after": fail_streak, "since": since })))
+            }
             "met" => events.push(("met", json!({}))),
             "unknown" => events.push(("unknown", json!({ "reason": status_reason }))),
             _ => {}
         }
     }
+    // Every run logs what it saw, changed or not: the heartbeat draws one square per check. A held
+    // blip still says it couldn't tell. Only required checks count, as they decide the status.
+    let required = judged.iter().filter(|j| j.required);
+    let verdict = match says {
+        RunSays::Met => predicate::MET,
+        RunSays::Failed => predicate::NOT_MET,
+        RunSays::Unknown => predicate::UNKNOWN,
+    };
+    let passed = required.clone().filter(|j| j.verdict == predicate::MET).count();
+    events.push((CHECKED, json!({ "verdict": verdict, "passed": passed, "total": required.count() })));
     // Read before this run logs `met`, which closes the stretch the person was told about
     let owed_recovery = status == "met" && g.status != "met" && state.db.told_broken(&g.id).await.unwrap_or(false);
     let next = now + next_interval_minutes(g.interval_minutes, error_runs) * 60_000 + jitter_ms(g.interval_minutes);

@@ -41,6 +41,7 @@ import {
   isImported,
   isKept,
   keepOwnBotsLine,
+  keepStarterBotsLine,
   isLive,
   isSignInUrl,
   loginApi as defaultLoginApi,
@@ -64,10 +65,13 @@ import { copyText } from '../copyText';
 
 const FOCUS = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400';
 const SLOW_S = 40;
+/** "Getting {name} ready…" with the CLI still missing this long reads as stalled (32y). */
+const STALL_MS = 20_000;
 const KEY_PROVIDERS = [
   { card: 'anthropic_api', label: 'Anthropic', note: 'Paid per use on your Anthropic account.' },
   { card: 'openai_api', label: 'OpenAI', note: 'Paid per use on your OpenAI account.' },
   { card: 'xai_api', label: 'xAI', note: 'Paid per use on your xAI account.' },
+  { card: 'mistral_api', label: 'Mistral', note: "Paid per use on your Mistral account. Mistral's free plan is too limited for bots." },
 ] as const;
 
 /** Where kwant runs, for "on {host}" (§10): the address the page was opened on, unless it's this computer. */
@@ -314,6 +318,42 @@ const InstallPanel: React.FC<{
     );
   }
   return null;
+};
+
+/** "Getting {name} ready…" once the install is done but the CLI isn't there yet; after 20 s, Try again (32y). */
+const ReadyWait: React.FC<{ name: string; phone: boolean; onRetry: () => void; onOther: () => void }> = ({ name, phone, onRetry, onOther }) => {
+  const [stalled, setStalled] = useState(false);
+  const [round, setRound] = useState(0);
+  useEffect(() => {
+    const t = setTimeout(() => setStalled(true), STALL_MS);
+    return () => clearTimeout(t);
+  }, [round]);
+  if (!stalled)
+    return (
+      <p className="text-[13px] text-zinc-300 inline-flex items-center gap-2" role="status">
+        <Spinner />
+        Getting {name} ready…
+      </p>
+    );
+  return (
+    <FailRow tone="bad" icon="alert" title={`Getting ${name} ready is taking too long.`} reason="It usually takes a few seconds, and kwant still can’t find it.">
+      <Btn
+        phone={phone}
+        kind="primary"
+        onClick={() => {
+          setStalled(false);
+          setRound((r) => r + 1);
+          onRetry();
+        }}
+      >
+        <RotateCw size={13} aria-hidden="true" />
+        Try again
+      </Btn>
+      <Btn phone={phone} kind="link" onClick={onOther}>
+        Choose another AI
+      </Btn>
+    </FailRow>
+  );
 };
 
 /** The O1 install route can't do this one here (e.g. Codex without its standalone build, §11). */
@@ -742,7 +782,7 @@ const KeyPanel: React.FC<{ phone: boolean; onAdded: () => void }> = ({ phone, on
         ))}
       </div>
       <div className="mt-2">
-        <NewKeyAccountForm key={card} card={card} onCancel={() => undefined} onCreated={onAdded} />
+        <NewKeyAccountForm key={card} card={card} onCancel={() => undefined} onCreated={onAdded} getStarted={{ label: p.label }} />
       </div>
       <p className="mt-1 text-xs text-zinc-400">{p.note} The key stays on this computer.</p>
     </div>
@@ -852,7 +892,7 @@ export const TeamStep: React.FC<{
         {!start && <li>
           <button type="button" data-keep-starter onClick={onKeep} className={`${tile} h-full flex flex-col gap-1 border-dashed border-zinc-600 bg-transparent hover:border-zinc-500`}>
             <span className="text-sm font-semibold text-zinc-100">{mainSpace ? 'Keep the starter bots' : 'Keep the bots you have'}</span>
-            <span className="text-[12.5px] leading-[18px] text-zinc-300">{mainSpace ? 'Architect, TechLead and DevOps, in #general.' : keepOwnBotsLine(botNames, spaceName)}</span>
+            <span className="text-[12.5px] leading-[18px] text-zinc-300">{mainSpace ? keepStarterBotsLine(botNames) : keepOwnBotsLine(botNames, spaceName)}</span>
             <span className="mt-auto text-right text-xs text-sky-300" aria-hidden="true">
               Use ›
             </span>
@@ -909,7 +949,7 @@ export interface GetStartedProps {
   /** Reads /api/engines again (after an install or a sign-in). */
   reloadEngines: () => void;
   /** The card goes for good ("Keep the starter bots" after step 2). */
-  onDismissed: () => void;
+  onDismissed?: () => void;
   loginApiOverride?: LoginApi;
   /** For tests and shots: the address it's opened on. */
   hostOverride?: string | null;
@@ -1002,7 +1042,7 @@ export const GetStarted: React.FC<GetStartedProps> = ({ space, bots, engines, re
   const keep = () => {
     if (v.done2) {
       dismiss(space);
-      onDismissed();
+      onDismissed?.();
     } else markStarted(space, 'kept');
   };
   // Start with @team: today's Keep, then the composer, so the next thing is the first ask.
@@ -1015,7 +1055,7 @@ export const GetStarted: React.FC<GetStartedProps> = ({ space, bots, engines, re
   const importedBots = () => {
     if (v.done2) {
       dismiss(space);
-      onDismissed();
+      onDismissed?.();
     } else markStarted(space, 'imported');
   };
 
@@ -1045,12 +1085,7 @@ export const GetStarted: React.FC<GetStartedProps> = ({ space, bots, engines, re
       return <InstallPanel track={track} name={cliName(le)} host={host} where={where} phone={phone} onRetry={() => install(le)} onOther={other} />;
     if (missing) {
       if (canAuto === false) return <CantInstall engine={engineOf(le)} name={cliName(le)} choice={le} />;
-      return (
-        <p className="text-[13px] text-zinc-300 inline-flex items-center gap-2" role="status">
-          <Spinner />
-          Getting {cliName(le)} ready…
-        </p>
-      );
+      return <ReadyWait key={le} name={cliName(le)} phone={phone} onRetry={() => install(le)} onOther={other} />;
     }
     if (le === 'claude') return <ClaudePaste api={api} phone={phone} onDone={signedIn} onOther={other} />;
     if (noRoute[le]) return <TerminalSignIn engine={le} phone={phone} recheck={reloadEngines} />;
@@ -1072,7 +1107,7 @@ export const GetStarted: React.FC<GetStartedProps> = ({ space, bots, engines, re
         <h3 id={stepIds[n - 1]} tabIndex={-1} className={`min-w-0 text-sm ${state === 'open' ? 'font-semibold text-zinc-100' : state === 'done' ? 'font-medium text-zinc-200' : 'font-medium text-zinc-400'} focus:outline-none`}>
           <span className="sr-only">{`Step ${n} of 3, `}</span>
           {title}
-          <span className="sr-only">{`, ${said}`}</span>
+          <span className="sr-only">{`, ${said}${value ? ',' : ''}`}</span>
           {value ? <span className="ml-2 text-xs font-normal text-zinc-400">{value}</span> : null}
         </h3>
         {extra}

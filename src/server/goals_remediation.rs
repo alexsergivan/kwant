@@ -8,8 +8,10 @@
 //! - at most [`MAX_ATTEMPTS`] attempts per incident, a [`COOLDOWN_MS`] pause between them, at most
 //!   `max_fixes_per_day` attempts per rolling day (one Investigate + Fix counts as one) and the
 //!   goal's token budget; past any of them the goal is `needs_you`, never retried;
-//! - at most [`NOTICE_CAP`] notifications per goal per rolling 24 hours, sent only when its state
-//!   changes (broken, decision ready, needs you, recovered/fixed), each once per incident;
+//! - notifications only when its state changes (broken, decision ready, needs you, recovered/fixed),
+//!   each once per incident; at most [`NOTICE_CAP`] broken ones per goal per rolling 24 hours (a
+//!   decision or needs-you is never held back by that) and [`crate::server::goals::NOTICE_CEILING`]
+//!   of every kind;
 //! - one remediation per folder at a time: goals that break within [`GROUP_MS`] of each other share
 //!   one mission and one decision, the rest wait by priority;
 //! - after a verified fix the folder's other approved goals are re-checked; one that flipped from
@@ -68,7 +70,8 @@ pub fn gate(attempts: i64, fixes_today: i64, max_fixes: i64, budget: i64, spent:
     Gate::Go
 }
 
-/// Whether one more notification about a goal may go out, given how many went in the last 24 h.
+/// Whether one more broken notification about a goal may go out, given how many broken ones went
+/// in the last 24 h.
 pub fn notice_allowed(sent_in_day: i64) -> bool {
     sent_in_day < NOTICE_CAP
 }
@@ -148,18 +151,49 @@ fn fix_brief(goal: &Goal, checks: &[GoalCheck], obs: &[crate::db::goals::Observa
     s
 }
 
+/// The Fix task's checks: each required goal check the mission's own checks can run with the same
+/// test the goal uses. A check they can't express exactly is left out, so the Fix can never pass
+/// on a weaker test; the goal's own re-check after the fix still decides.
 fn plan_checks(checks: &[GoalCheck]) -> Vec<PlanCheck> {
-    checks
-        .iter()
-        .filter(|c| c.required())
-        .map(|c| PlanCheck { kind: c.kind.clone(), spec: c.spec_value(), required: Some(true), goal_approved: true })
-        .collect()
+    checks.iter().filter(|c| c.required()).filter_map(fix_check).collect()
+}
+
+/// One goal check as a Fix check, with its predicate carried into the spec, or None when the
+/// mission check can't test what the goal tests: an http check gets `expect_status` (status eq) or
+/// `contains` (body_contains), which `missions::checks` http reads; a command check only for exit
+/// code 0, which is what a command check passes on; the file kinds as they are (they have no
+/// predicate). Everything else (latency, JSON values, stdout, ne) has no mission equivalent.
+fn fix_check(c: &GoalCheck) -> Option<PlanCheck> {
+    use crate::server::goals::predicate;
+    let mut spec = c.spec_value();
+    let pred = match c.metric.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+        Some(_) => Some(crate::server::goals::predicate_of(c)?),
+        None => predicate::default_predicate(&c.kind),
+    };
+    let op = pred.as_ref().and_then(|p| p.operator.as_deref());
+    match (c.kind.as_str(), pred.as_ref().map(|p| p.metric.as_str())) {
+        ("file_exists" | "file_contains" | "file_sha256", None) => {}
+        ("http", Some("status")) if matches!(op, None | Some("eq")) => {
+            let want = pred.as_ref()?.target.trim().parse::<u16>().ok().filter(|s| (100..=599).contains(s))?;
+            spec.as_object_mut()?.insert("expect_status".into(), want.into());
+        }
+        ("http", Some("body_contains")) => {
+            let needle = pred.as_ref()?.target.clone();
+            if needle.is_empty() {
+                return None;
+            }
+            spec.as_object_mut()?.insert("contains".into(), needle.into());
+        }
+        ("command", Some("exit_code")) if matches!(op, None | Some("eq")) && pred.as_ref()?.target.trim() == "0" => {}
+        _ => return None,
+    }
+    Some(PlanCheck { kind: c.kind.clone(), spec, required: Some(true), goal_approved: true })
 }
 
 // -- notices ----------------------------------------------------------------------------------
 
-/// Sends a notice about a goal through the goal loop's own sender, so one cap (three per goal per
-/// rolling 24 hours) and one record (`notified`, or `notice_capped` when the cap held it back)
+/// Sends a notice about a goal through the goal loop's own sender, so one set of caps (three
+/// broken per goal per rolling 24 hours, a ceiling over every kind) and one record (`notified`, or `notice_capped` when the cap held it back)
 /// cover every notice. Callers ask [`told_this_incident`] first, which counts a held-back notice
 /// as settled, so a capped one never goes out late and is logged once.
 async fn notice(state: &AppState, goal: &Goal, kind: &'static str, title: String, body: String) {
@@ -540,11 +574,14 @@ async fn open_remediations(state: &AppState, now: i64) {
         }
         let key = incident_key(state, &goal);
         match holders.get(&key) {
-            None => {
-                if let Some(h) = open_mission(state, &goal, incident_at, attempts, now).await {
+            None => match open_mission(state, &goal, incident_at, attempts, now).await {
+                Ok(h) => {
                     holders.insert(key, h);
                 }
-            }
+                // None of its required checks is one a Fix can test: the person hears why, once
+                Err(NoMission::NoFixCheck) => stop(state, &goal, "no_fix_check", incident_at).await,
+                Err(NoMission::NotNow) => {}
+            },
             Some(h) if (incident_at - h.incident_at).abs() <= GROUP_MS && h.joinable => {
                 join_mission(state, &goal, incident_at, attempts, h, now).await;
             }
@@ -564,13 +601,18 @@ async fn stop(state: &AppState, goal: &Goal, reason: &'static str, incident_at: 
     if told_this_incident(state, goal, &["needs_you"], incident_at).await {
         return;
     }
-    let why = match reason {
+    notice(state, goal, "needs_you", format!("{} needs you", goal.title), stop_why(reason).into()).await;
+}
+
+/// The Needs you notice's one line for a stop reason.
+fn stop_why(reason: &str) -> &'static str {
+    match reason {
         "max_attempts" | "fix_failed" => "Two attempts did not restore it.",
         "max_fixes" => "It has used today's fix allowance.",
         "budget" => "Its fix budget is used up.",
+        "no_fix_check" => "A fix can't be tested against this goal's checks, so none will be tried. It's yours to fix.",
         _ => "It can't be fixed automatically.",
-    };
-    notice(state, goal, "needs_you", format!("{} needs you", goal.title), why.into()).await;
+    }
 }
 
 async fn wait_for(state: &AppState, goal: &Goal, holder: &str) {
@@ -581,14 +623,22 @@ async fn wait_for(state: &AppState, goal: &Goal, holder: &str) {
     }
 }
 
-async fn open_mission(state: &AppState, goal: &Goal, incident_at: i64, attempts: i64, now: i64) -> Option<Holder> {
+/// Why [`open_mission`] opened nothing.
+enum NoMission {
+    /// None of the goal's required checks is one a Fix can test ([`plan_checks`] is empty).
+    NoFixCheck,
+    /// Anything else (no lead bot, a read failed, someone else opened one): try again next tick.
+    NotNow,
+}
+
+async fn open_mission(state: &AppState, goal: &Goal, incident_at: i64, attempts: i64, now: i64) -> Result<Holder, NoMission> {
     let space = SpaceId::new(goal.space_id.as_str());
-    let lead = missions::bot_in_space(state, &space, &goal.kwant_id).await?;
-    let checks = state.db.goal_checks(&goal.id).await.ok()?;
+    let lead = missions::bot_in_space(state, &space, &goal.kwant_id).await.ok_or(NoMission::NotNow)?;
+    let checks = state.db.goal_checks(&goal.id).await.map_err(|_| NoMission::NotNow)?;
     let obs = state.db.recent_observations(&goal.id, 1).await.unwrap_or_default();
     let fix_checks = plan_checks(&checks);
     if fix_checks.is_empty() {
-        return None;
+        return Err(NoMission::NoFixCheck);
     }
     let attempt = attempts + 1;
     let mission_budget = if goal.budget_tokens > 0 {
@@ -645,9 +695,9 @@ async fn open_mission(state: &AppState, goal: &Goal, incident_at: i64, attempts:
         PlanPlace { workspace_path: folder_of(state, goal), ..PlanPlace::default() },
     )
     .await
-    .ok()?;
-    let inv = tasks.iter().find(|t| t.title.starts_with("Investigate:"))?;
-    let fix = tasks.iter().find(|t| t.title.starts_with("Fix:"))?;
+    .map_err(|_| NoMission::NotNow)?;
+    let inv = tasks.iter().find(|t| t.title.starts_with("Investigate:")).ok_or(NoMission::NotNow)?;
+    let fix = tasks.iter().find(|t| t.title.starts_with("Fix:")).ok_or(NoMission::NotNow)?;
     let new = NewLink {
         goal_id: goal.id.clone(),
         mission_id: mission.id.clone(),
@@ -660,14 +710,14 @@ async fn open_mission(state: &AppState, goal: &Goal, incident_at: i64, attempts:
     if state.db.open_goal_link(&new, now).await.ok().flatten().is_none() {
         // Someone else opened one meanwhile: this mission is not wanted
         let _ = state.db.set_mission_status(&mission.id, "active", "cancelled", Some("kwant")).await;
-        return None;
+        return Err(NoMission::NotNow);
     }
     if attempt > 1 {
         let _ = state.db.add_goal_event(&goal.id, "replanned", "kwant", &json!({"attempt": attempt, "mission_id": mission.id, "previous": previous.as_deref().map(|p| untrusted(p, 400))})).await;
     }
     let _ = state.db.add_goal_event(&goal.id, "mission_opened", "kwant", &json!({"mission_id": mission.id, "attempt": attempt})).await;
     missions::emit_mission(state, &mission.id).await;
-    Some(Holder { goal_id: goal.id.clone(), mission_id: mission.id, incident_at, investigate_task_id: inv.id.clone(), fix_task_id: fix.id.clone(), joinable: true })
+    Ok(Holder { goal_id: goal.id.clone(), mission_id: mission.id, incident_at, investigate_task_id: inv.id.clone(), fix_task_id: fix.id.clone(), joinable: true })
 }
 
 async fn join_mission(state: &AppState, goal: &Goal, incident_at: i64, attempts: i64, h: &Holder, now: i64) {
@@ -703,6 +753,17 @@ async fn run_task_of(state: &AppState, link: &GoalLink) -> Option<String> {
     (fix.held_at.is_some() && matches!(fix.state.as_str(), "ready" | "backlog")).then_some(fix.id)
 }
 
+/// Whether this incident's own fix made the goal pass: its open remediation's Fix task is
+/// verified. Read by the recovered notice (34k), which the goal's passing run sends before the next
+/// tick closes the link and logs `fix_verified`; a link closes when its goal passes, so an earlier
+/// incident's verified fix is never this one's.
+pub async fn fixed_this_incident(state: &AppState, goal: &Goal) -> bool {
+    let Some(link) = state.db.open_goal_link_of(&goal.id).await.ok().flatten() else {
+        return false;
+    };
+    state.db.get_task(&link.fix_task_id).await.ok().flatten().is_some_and(|t| t.state == "verified")
+}
+
 /// The Investigate report summary of the incident that is open, if there is one.
 async fn diagnosis_of(state: &AppState, goal_id: &str, mission_id: &str) -> Option<String> {
     let evs = state.db.goal_events(goal_id, 40).await.ok()?;
@@ -728,10 +789,14 @@ pub async fn extras(state: &AppState, goal: &Goal) -> serde_json::Value {
             "diagnosis": d,
         });
     }
+    // When the open incident began (its first failing run): the row, the decision and the broken
+    // notice all say this one time (34k)
+    let since = if crate::server::goals::INCIDENT.contains(&goal.status.as_str()) { state.db.goal_incident_since(&goal.id).await.ok().flatten() } else { None };
     json!({
         "waiting_for": if goal.status == "waiting" { json!(goal.status_reason) } else { serde_json::Value::Null },
         "diagnosis": diagnosis,
         "open_mission": open,
+        "incident_since": since,
     })
 }
 
@@ -1013,6 +1078,96 @@ impl Drop for DraftSlot {
     }
 }
 
+/// 34f: what `goal_propose` did in a space's running draft turn, so a turn that saved no draft can
+/// say why. Lives only while the turn runs; nothing is stored.
+#[derive(Default)]
+struct DraftWatch {
+    kwant_id: String,
+    saved: bool,
+    refusal: Option<String>,
+}
+
+static DRAFT_WATCH: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, DraftWatch>>> = std::sync::LazyLock::new(Default::default);
+
+fn watch_key(state: &AppState, space_id: &str) -> String {
+    format!("{}:{space_id}", state.config.data_dir.display())
+}
+
+/// Ends a draft turn's watch however the turn ends (a dropped task too).
+struct WatchGuard(String);
+
+impl Drop for WatchGuard {
+    fn drop(&mut self) {
+        DRAFT_WATCH.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.0);
+    }
+}
+
+/// The most of a reason the board shows.
+const DRAFT_REASON_CHARS: usize = 200;
+pub const NO_PROPOSAL: &str = "it didn’t propose any checks";
+
+/// One plain line of at most [`DRAFT_REASON_CHARS`]: no control characters or line breaks, and no
+/// closing full stop (the board's sentence adds its own).
+fn short_reason(text: &str) -> String {
+    let line = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>();
+    let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    let line = line.trim_end_matches(['.', ' ']);
+    if line.chars().count() <= DRAFT_REASON_CHARS {
+        return line.to_string();
+    }
+    let mut cut: String = line.chars().take(DRAFT_REASON_CHARS - 1).collect();
+    cut.truncate(cut.trim_end().len());
+    cut.push('…');
+    cut
+}
+
+/// `goal_propose` tells the space's running draft turn what happened: `Ok` when it saved a draft,
+/// `Err(why)` when it was refused (`why` is kwant's own message, never the bot's arguments). A
+/// call from any other bot, or with no draft running in the space, changes nothing.
+pub fn note_draft_call(state: &AppState, space_id: &str, kwant_id: &str, outcome: Result<(), &str>) {
+    let mut watches = DRAFT_WATCH.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(w) = watches.get_mut(&watch_key(state, space_id)) else {
+        return;
+    };
+    if w.kwant_id != kwant_id {
+        return;
+    }
+    match outcome {
+        Ok(()) => w.saved = true,
+        Err(why) => w.refusal = Some(why.to_string()),
+    }
+}
+
+/// Runs one draft `turn` of `kwant_id` in `space_id` and, when it saved no draft, sends that space
+/// one [`RuntimeEvent::GoalDraftFailed`] with why: the last refusal of its `goal_propose`, else the
+/// turn's error, else [`NO_PROPOSAL`]. Returns the reason it sent.
+pub async fn run_draft<F>(state: &AppState, space_id: &str, kwant_id: &str, turn: F) -> Option<String>
+where
+    F: std::future::Future<Output = Result<String, String>>,
+{
+    let key = watch_key(state, space_id);
+    DRAFT_WATCH.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone(), DraftWatch { kwant_id: kwant_id.into(), ..Default::default() });
+    let guard = WatchGuard(key);
+    let reply = turn.await;
+    let watch = DRAFT_WATCH.lock().unwrap_or_else(|e| e.into_inner()).remove(&guard.0).unwrap_or_default();
+    drop(guard);
+    if let Err(e) = &reply {
+        tracing::info!(bot = %kwant_id, error = %e, "the goal draft turn ended without a reply");
+    }
+    if watch.saved {
+        return None;
+    }
+    let reason = match (watch.refusal, reply) {
+        (Some(why), _) => short_reason(&why),
+        (None, Err(e)) => short_reason(&e),
+        (None, Ok(_)) => String::new(),
+    };
+    let reason = if reason.is_empty() { NO_PROPOSAL.to_string() } else { reason };
+    tracing::info!(bot = %kwant_id, space = %space_id, reason = %reason, "the goal draft turn saved no draft");
+    let _ = state.event_sender.send(crate::drivers::events::RuntimeEvent::GoalDraftFailed { space_id: space_id.into(), kwant_id: kwant_id.into(), reason: reason.clone() });
+    Some(reason)
+}
+
 /// What the bot is asked in a draft turn (the plan's prompt, with the person's words quoted as
 /// data so they cannot rewrite it).
 pub fn draft_prompt(text: &str) -> String {
@@ -1060,21 +1215,22 @@ pub async fn draft(State(state): State<AppState>, Json(body): Json<DraftBody>) -
     };
     let prompt = draft_prompt(text);
     let started = state.clone();
+    let space_id = body.space_id.clone();
     tokio::spawn(async move {
         let _slot = slot;
         use crate::server::routes::{scope_for, turn_once, TurnOpts};
         let job = started.turns.start_job([bot.id.clone()]);
-        let reply = match scope_for(&started, &bot, None, None, &job, 0).await {
-            Ok(scope) => {
-                let mut opts = TurnOpts::always_asking("Goal draft");
-                (opts.unsaved, opts.quiet_failure, opts.purpose) = (true, true, Some(DRAFT_PURPOSE.into()));
-                tokio::time::timeout(DRAFT_TIMEOUT, turn_once(&scope, &bot, prompt, opts)).await.unwrap_or_else(|_| Err("the draft took longer than ten minutes".into()))
+        let turn = async {
+            match scope_for(&started, &bot, None, None, &job, 0).await {
+                Ok(scope) => {
+                    let mut opts = TurnOpts::always_asking("Goal draft");
+                    (opts.unsaved, opts.quiet_failure, opts.purpose) = (true, true, Some(DRAFT_PURPOSE.into()));
+                    tokio::time::timeout(DRAFT_TIMEOUT, turn_once(&scope, &bot, prompt, opts)).await.unwrap_or_else(|_| Err("the draft took longer than ten minutes".into()))
+                }
+                Err(e) => Err(e),
             }
-            Err(e) => Err(e),
         };
-        if let Err(e) = reply {
-            tracing::info!(bot = %bot.id, error = %e, "the goal draft turn ended without a reply");
-        }
+        run_draft(&started, &space_id, &bot.id, turn).await;
     });
     (StatusCode::ACCEPTED, Json(json!({ "started": true, "kwant_id": body.kwant_id, "space_id": body.space_id }))).into_response()
 }
@@ -1082,6 +1238,20 @@ pub async fn draft(State(state): State<AppState>, Json(body): Json<DraftBody>) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_draft_reason_is_one_short_plain_line() {
+        assert_eq!(short_reason("check 1: spec.url must start with http:// or https://"), "check 1: spec.url must start with http:// or https://");
+        assert_eq!(short_reason("  two\nlines\t and\u{7}a bell.  "), "two lines and a bell");
+        assert_eq!(short_reason("..."), "");
+        let long = short_reason(&format!("{} tail", "word ".repeat(80)));
+        assert_eq!(long.chars().count(), 200, "{long}");
+        assert!(long.ends_with("word…"), "{long}");
+        assert!(!long.contains("tail"));
+        // Multi-byte text is cut on a character, never inside one
+        let wide = short_reason(&"é".repeat(300));
+        assert_eq!(wide.chars().count(), 200);
+    }
 
     #[test]
     fn the_gates_apply_in_order() {
@@ -1108,6 +1278,76 @@ mod tests {
         let t = untrusted("ok\u{0}\u{1b}[31m ``` <<<end>>> ", 10);
         assert!(!t.contains('\u{0}') && !t.contains('\u{1b}') && !t.contains("```"));
         assert!(untrusted(&"x".repeat(5000), 100).chars().count() <= 101);
+    }
+
+    fn gc(kind: &str, spec: serde_json::Value, metric: Option<&str>, operator: Option<&str>, target: Option<&str>) -> GoalCheck {
+        GoalCheck {
+            id: "c".into(), goal_id: "g".into(), position: 0, label: "check".into(), kind: kind.into(), spec: spec.to_string(),
+            metric: metric.map(Into::into), operator: operator.map(Into::into), target: target.map(Into::into),
+            severity: "required".into(), freshness_minutes: 180,
+        }
+    }
+
+    #[test]
+    fn fix_checks_test_what_the_goal_tests() {
+        let url = json!({"url": "http://127.0.0.1:1/sitemap.xml"});
+        // body_contains: the Fix check must find the same text, not just any 2xx
+        let p = plan_checks(&[gc("http", url.clone(), Some("body_contains"), None, Some("/pricing"))]);
+        assert_eq!(p.len(), 1);
+        assert_eq!(p[0].kind, "http");
+        assert_eq!(p[0].spec, json!({"url": "http://127.0.0.1:1/sitemap.xml", "contains": "/pricing"}));
+        assert!(p[0].goal_approved && p[0].required == Some(true));
+        // status eq 200, and a status with no operator (eq is its default)
+        let p = plan_checks(&[gc("http", url.clone(), Some("status"), Some("eq"), Some("200"))]);
+        assert_eq!(p[0].spec["expect_status"], json!(200));
+        let p = plan_checks(&[gc("http", url.clone(), Some("status"), None, Some("404"))]);
+        assert_eq!(p[0].spec["expect_status"], json!(404));
+        // no metric: the kind's default, status eq 200
+        let p = plan_checks(&[gc("http", url.clone(), None, None, None)]);
+        assert_eq!(p[0].spec["expect_status"], json!(200));
+        // a command check is the same test only for exit code 0
+        let cmd = json!({"command": "true"});
+        assert_eq!(plan_checks(&[gc("command", cmd.clone(), None, None, None)])[0].spec, cmd);
+        assert_eq!(plan_checks(&[gc("command", cmd.clone(), Some("exit_code"), Some("eq"), Some("0"))]).len(), 1);
+        // the file kinds carry over as they are
+        let f = json!({"path": "ok.txt"});
+        assert_eq!(plan_checks(&[gc("file_exists", f.clone(), None, None, None)])[0].spec, f);
+    }
+
+    #[test]
+    fn a_goal_check_the_fix_cannot_express_is_left_out() {
+        let url = json!({"url": "http://127.0.0.1:1/"});
+        let cmd = json!({"command": "true"});
+        for c in [
+            gc("http", url.clone(), Some("status"), Some("ne"), Some("500")),
+            gc("http", url.clone(), Some("latency_ms"), Some("lt"), Some("500")),
+            gc("http", json!({"url": "http://127.0.0.1:1/", "pointer": "/ok"}), Some("json_value"), Some("eq"), Some("true")),
+            gc("command", cmd.clone(), Some("exit_code"), Some("ne"), Some("0")),
+            gc("command", cmd.clone(), Some("exit_code"), Some("eq"), Some("3")),
+            gc("command", cmd.clone(), Some("stdout_contains"), None, Some("ok")),
+            gc("command", cmd.clone(), Some("stdout_number"), Some("gt"), Some("1")),
+            gc("http", url.clone(), Some("status"), Some("eq"), Some("oops")),
+            gc("ftp", url.clone(), None, None, None),
+        ] {
+            assert!(plan_checks(std::slice::from_ref(&c)).is_empty(), "{:?} {:?} {:?}", c.kind, c.metric, c.operator);
+        }
+        // only the one it can express stays
+        let both = [gc("http", url.clone(), Some("latency_ms"), Some("lt"), Some("500")), gc("http", url.clone(), Some("body_contains"), None, Some("ok"))];
+        let p = plan_checks(&both);
+        assert_eq!(p.len(), 1);
+        assert_eq!(p[0].spec["contains"], json!("ok"));
+        // advisory checks never were Fix checks
+        let mut adv = gc("http", url, Some("body_contains"), None, Some("ok"));
+        adv.severity = "advisory".into();
+        assert!(plan_checks(&[adv]).is_empty());
+    }
+
+    #[test]
+    fn a_goal_no_fix_can_test_says_why_in_its_notice() {
+        assert_eq!(stop_why("no_fix_check"), "A fix can't be tested against this goal's checks, so none will be tried. It's yours to fix.");
+        // the other reasons keep their words
+        assert_eq!(stop_why("budget"), "Its fix budget is used up.");
+        assert_eq!(stop_why("something_new"), "It can't be fixed automatically.");
     }
 
     #[test]

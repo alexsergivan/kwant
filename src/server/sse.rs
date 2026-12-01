@@ -122,7 +122,9 @@ pub fn owners(event: &RuntimeEvent) -> Vec<Owner> {
         E::Error { kwant_id, .. } => contexts([kwant_id]),
         E::RoutineRun { routine_id, .. } => vec![Owner::Routine(routine_id.clone())],
         E::TaskUpdated { task: v } | E::MissionUpdated { mission: v } => fields(v, &["space_id"], Owner::Space),
-        E::GoalUpdated { space_id, .. } | E::IdeaUpdated { space_id, .. } => vec![Owner::Space(space_id.clone())],
+        E::GoalUpdated { space_id, .. } | E::GoalDraftFailed { space_id, .. } | E::IdeaUpdated { space_id, .. } => {
+            vec![Owner::Space(space_id.clone())]
+        }
         E::DevCard { space_id, .. }
         | E::DevPrepush { space_id, .. }
         | E::DevMode { space_id, .. }
@@ -179,7 +181,9 @@ pub async fn wire_event(db: &Database, cache: &mut HashMap<String, Option<String
 
 /// `GET /api/events`: every event, each tagged with its `space_id`. With `?space=<id>`, only
 /// that space's events and the [`GLOBAL_EVENTS`]; an event that can't be placed is dropped. An
-/// unknown space is a 404 and an archived one a 409, as for the collections.
+/// unknown space is a 404 and an archived one a 409, as for the collections. A reader that falls
+/// more than [`super::EVENT_BUFFER`] events behind loses its connection, so it reconnects and
+/// reloads instead of missing events quietly.
 pub async fn sse_handler(State(state): State<AppState>, uri: Uri) -> Response {
     let only = match super::spaces::space_param(uri.query()) {
         None => None,
@@ -191,6 +195,15 @@ pub async fn sse_handler(State(state): State<AppState>, uri: Uri) -> Response {
     let rx = state.event_sender.subscribe();
     let cache = Arc::new(Mutex::new(HashMap::new()));
     let stream = BroadcastStream::new(rx)
+        // stuck-getting-started (0.9.51): a reader that fell behind lost events, `turn_ended` among
+        // them. Carrying on left a chat "getting started" for hours, so the stream ends instead: the
+        // app reconnects and reads the running turns and the open chat again, as on every connect.
+        .take_while(|msg| {
+            if let Err(e) = msg {
+                tracing::info!(error = %e, "an event stream fell behind; closing it so the app reloads what it missed");
+            }
+            futures::future::ready(msg.is_ok())
+        })
         .filter_map(|msg| async move { msg.ok() })
         .then(move |event| {
             let db = state.db.clone();
@@ -240,7 +253,7 @@ mod tests {
             E::ApprovalWithdrawn { id: s("a"), answered_via: None, outcome: None },
             E::TurnComplete { tokens: 1, duration_ms: 1, kwant_id: Some(s("k")), profile_id: None },
             E::TurnStarted { kwant_id: s("k"), context_id: Some(s("c")), turn_id: None, thread_id: None, audit: None },
-            E::TurnEnded { kwant_id: s("k"), context_id: None, outcome: s("completed"), turn_id: None, thread_id: None, quiet: false },
+            E::TurnEnded { kwant_id: s("k"), context_id: None, outcome: s("completed"), turn_id: None, thread_id: None, quiet: false, reply: None },
             E::TurnQueued { turn_id: s("x"), kwant_id: s("k"), context_id: None, thread_id: None, position: 1, reason: s("x"), slots: None },
             E::TurnRunsOn {
                 kwant_id: s("k"),
@@ -331,6 +344,7 @@ mod tests {
             E::TaskUpdated { task: json!({"id": "t", "space_id": "spc_x"}) },
             E::MissionUpdated { mission: json!({"id": "m", "space_id": "spc_x"}) },
             E::GoalUpdated { id: s("g"), status: s("met"), space_id: s("spc_x") },
+            E::GoalDraftFailed { space_id: s("spc_x"), kwant_id: s("k"), reason: s("x") },
             E::DevCard { space_id: s("spc_x"), id: s("dvc_1"), kind: s("landed"), status: s("ready") },
             E::DevPrepush { space_id: s("spc_x"), id: s("pp_1"), kwant_id: s("kw"), status: s("blocked") },
             E::DevMode { space_id: s("spc_x"), on: true },
@@ -354,6 +368,7 @@ mod tests {
                 held_message: false,
                 thread_id: None,
                 card_id: None,
+                goal_id: None,
             },
         ];
         for e in &all {
@@ -408,6 +423,7 @@ mod tests {
                 | E::TaskUpdated { .. }
                 | E::MissionUpdated { .. }
                 | E::GoalUpdated { .. }
+                | E::GoalDraftFailed { .. }
                 | E::DevCard { .. }
                 | E::DevPrepush { .. }
                 | E::DevMode { .. }

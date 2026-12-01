@@ -80,7 +80,7 @@ const AUTH: [&str; 16] = [
 ];
 
 // A usage limit or empty balance: a retry before it resets only burns an attempt
-const QUOTA: [&str; 13] = [
+const QUOTA: [&str; 14] = [
     "usage limit",
     "hit your limit",
     "reached your limit",
@@ -92,9 +92,11 @@ const QUOTA: [&str; 13] = [
     "usage_limit_exceeded",
     "credit balance is too low",
     "billing_error",
-    // kwant's own messages when an account ran out (profile_turn.rs, drivers/engines.rs)
+    // kwant's own messages when an account ran out (profile_turn.rs, drivers/engines.rs), and
+    // when every account is out (`profile_turn::all_out_line`, routes.rs)
     "out of usage",
     "quota exceeded",
+    "every model is out",
 ];
 
 const TRANSIENT: [&str; 19] = [
@@ -741,6 +743,27 @@ async fn execute(state: &AppState, a: &Attempt) {
     }
 }
 
+/// What AutoFix does with a routine run that just ended `error` or `incomplete`, so the person hears
+/// about one failure once (routine-retry-once). The board takes the run's end first (the listener
+/// may not have seen it yet; taking it twice changes nothing), which records the failure and plans
+/// AutoFix's answer. `None`: AutoFix runs it again (a scheduled or running attempt for this
+/// failure), so the notice waits for the last attempt. `Some(n)`: nothing will run it again; `n` is
+/// how many times AutoFix already retried it (0 with the board or AutoFix off, a class only the
+/// person can fix, a suggestion, or the attempts used up).
+pub async fn routine_run_failed(state: &AppState, routine_id: &str, run_id: &str, status: &str) -> Option<i64> {
+    super::listener::on_routine_run(state, routine_id, run_id, status).await;
+    let Ok(Some(task)) = state.db.task_by_source("routine", run_id).await else { return Some(0) };
+    let retries = task.attempts.max(0);
+    if task.state != "failed" {
+        return Some(retries);
+    }
+    let failures = state.db.failures_of(&task.id).await.unwrap_or_default();
+    let Some(f) = failures.last() else { return Some(retries) };
+    let attempts = state.db.attempts_of(&task.id).await.unwrap_or_default();
+    let again = attempts.iter().any(|a| a.failure_id == f.id && matches!(a.status.as_str(), "scheduled" | "running"));
+    if again { None } else { Some(retries) }
+}
+
 /// A routine retry is a new run of the routine; its task is linked to the failed one (§4.4).
 async fn retry_routine(state: &AppState, a: &Attempt, failed: &Task) {
     let routine = match failed.source_id.as_deref() {
@@ -755,7 +778,7 @@ async fn retry_routine(state: &AppState, a: &Attempt, failed: &Task) {
         return;
     };
     let routine_id = routine.id.clone();
-    let Some(run) = crate::server::scheduler::start_run(state, routine, "manual").await else {
+    let Some(run) = crate::server::scheduler::start_run(state, routine, crate::server::scheduler::RETRY).await else {
         let _ = state.db.move_attempt(a, "running", "failed", Some("the routine run couldn't start")).await;
         return;
     };
@@ -1281,9 +1304,9 @@ mod tests {
         let auth = ProviderFailure { class: FailClass::Auth, retry_at: None, detail: "401".into() };
         // The exact texts a turn ends with, built by the code that writes them: a rewording breaks this
         let texts = [
-            give_up_notice("Ann", &p("This machine"), &auth, 1),
-            give_up_notice("Ann", &p("Work"), &auth, 2),
-            switch_notice(&p("Work"), &p("Personal"), &auth),
+            give_up_notice("Ann", &p("This machine"), &auth, 1, "UTC"),
+            give_up_notice("Ann", &p("Work"), &auth, 2, "UTC"),
+            switch_notice(&p("Work"), &p("Personal"), &auth, "UTC"),
             crate::drivers::engines::no_engine_notice("Ann", false).0,
             crate::drivers::engines::no_engine_notice("Ann", true).0,
             crate::drivers::engines::NO_CUSTOM_ACCOUNT.to_string(),
@@ -1322,9 +1345,13 @@ mod tests {
         let open = ProviderFailure { class: FailClass::Quota, retry_at: None, detail: String::new() };
         // The exact texts a turn ends with, built by the code that writes them: a rewording breaks this
         let texts = [
-            give_up_notice("Ann", &p("This machine"), &until, 1),
-            give_up_notice("Ann", &p("Work"), &open, 2),
-            switch_notice(&p("Work"), &p("Personal"), &until),
+            give_up_notice("Ann", &p("This machine"), &until, 1, "UTC"),
+            give_up_notice("Ann", &p("Work"), &open, 2, "UTC"),
+            switch_notice(&p("Work"), &p("Personal"), &until, "UTC"),
+            // every account is out (limit-stop-says-so: a hand-off it stopped says "Stopped: … hit
+            // a usage limit"), with and without the parked retry
+            crate::server::profile_turn::all_out_line("02:09 CET"),
+            "Every model is out until 02:09 CET.".to_string(),
             // and the Claude CLI's own usage-limit lines
             "Claude AI usage limit reached|1792162800".to_string(),
             "You've hit your limit · resets 5pm".to_string(),

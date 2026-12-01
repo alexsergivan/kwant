@@ -5,9 +5,34 @@ import { awayTarget, type AwayItem } from './away';
 import { parseAttachments } from './attachments';
 import type { ChatMessage } from './components/ChatView';
 import { retryTargets, type RetryTarget } from './interruptions';
+import { runAgainId } from './routineRunAgain';
 
 /** What resolves an item. Servers with Lin's 22i part send it as `action`; older ones get it inferred. */
-export type AskAction = 'retry' | 'continue' | 'ask_again' | 'answer' | 'decide' | 'browser';
+export type AskAction = 'retry' | 'continue' | 'ask_again' | 'answer' | 'decide' | 'browser' | 'tools' | 'run_again' | 'reply';
+
+/** The start of a reply that ended blocked on the person (`BLOCKED_PREFIX` in src/server/waiting.rs). */
+const BLOCKED_PREFIX = /^Blocked:\s/;
+
+/**
+ * bot-remembers-minors (d): a bot's reply that ended "Blocked: …" waiting for something only the person
+ * knows (opening hours, a price). The server lists it as a stop with Retry, but sending the same message
+ * again only gets the same answer: the person has to write back. A restart, a stall, an expired approval,
+ * a paused chain or a browser step is not one of these and keeps its own button.
+ */
+export function isBlockedOnPerson(item: { kind: string; retry?: unknown; human_step_id?: string | null; title?: string | null; summary?: string | null }): boolean {
+  if (item.kind !== 'stopped' || item.human_step_id) return false;
+  if (item.retry && typeof item.retry === 'object' && (item.retry as { type?: unknown }).type) return false;
+  return BLOCKED_PREFIX.test((item.summary ?? '').trim()) || BLOCKED_PREFIX.test((item.title ?? '').trim());
+}
+
+/** The composer's placeholder while a bot waits on the person's answer (bot-remembers-minors d). */
+/** Round 2 (Mira): on a phone the strip's primary button has about 192 px at 390, so a bot name over 12 characters
+ *  reads just "Answer" there (the card's header already names the bot). The aria-label keeps "Answer <bot>". */
+export const REPLY_NAME_MAX_PHONE = 12;
+export const replyButtonLabel = (bot: string, phone = false): string =>
+  phone && bot.trim().length > REPLY_NAME_MAX_PHONE ? ACTION_LABEL.reply : actionName('reply', bot);
+
+export const replyPlaceholder = (bot: string): string => `Answer ${bot.trim() || 'the bot'}…`;
 
 const ACTIONS: ReadonlySet<string> = new Set(['retry', 'continue', 'ask_again', 'answer', 'decide', 'browser']);
 
@@ -24,10 +49,18 @@ export const onStrip = (item: Pick<AwayItem, 'kind'>): boolean => item.kind !== 
  * A stopped item resumes by Ask again (an approval that expired), Continue (a paused chain), the
  * browser step it waits on, or Retry (resend the person's message).
  */
-export function askAction(item: Pick<AwayItem, 'kind' | 'retry' | 'human_step_id'> & { action?: unknown; task_id?: string | null }): AskAction | null {
+export function askAction(
+  item: Pick<AwayItem, 'kind' | 'retry' | 'human_step_id'> & { action?: unknown; task_id?: string | null; status?: string; routine_id?: unknown; fix_in?: unknown; title?: string | null; summary?: string | null },
+): AskAction | null {
+  // 0.9.55 (#1262): a step whose fix is in Tools › MCP servers (the bot's tools for the site can't connect) opens Tools, never the browser
+  if (item.kind === 'stopped' && item.human_step_id && item.fix_in === 'tools') return 'tools';
+  // routine-run-again: a failed routine run that names its routine starts it again, whatever the server's `action`.
+  if (typeof item.status === 'string' && runAgainId({ kind: item.kind, status: item.status, routine_id: item.routine_id })) return 'run_again';
   // A failed hand-off or run retries only through its board task (#700, Ada): no task_id, no Retry,
   // whatever the server says; the person asks the bot again in the thread.
   if (isHandOff(item) && !item.task_id && (item.action === 'retry' || item.action === undefined)) return null;
+  // A reply blocked on the person's answer: they answer in the chat, whatever the server's `action` says.
+  if (isBlockedOnPerson(item)) return 'reply';
   if (typeof item.action === 'string' && ACTIONS.has(item.action)) return item.action as AskAction;
   // A 22i server says "nothing resolves it" with an explicit null: only Done, clear it.
   if (item.action === null) return null;
@@ -58,13 +91,17 @@ export const ACTION_LABEL: Record<AskAction, string> = {
   answer: 'Go to the question',
   decide: 'Go to the approval',
   browser: 'Open the browser step',
+  tools: 'Open Tools',
+  run_again: 'Run again',
+  // The strip shows "Answer <bot>" (actionName); this is the word without a name.
+  reply: 'Answer',
 };
 
 /** The pressed button's words while its request runs (only the actions that resolve the ask). */
-export const BUSY_LABEL: Partial<Record<AskAction, string>> = { retry: 'Retrying…', continue: 'Continuing…', ask_again: 'Asking…' };
+export const BUSY_LABEL: Partial<Record<AskAction, string>> = { retry: 'Retrying…', continue: 'Continuing…', ask_again: 'Asking…', run_again: 'Starting…' };
 
 /** Actions that resolve the ask (the strip waits on the server); the rest only take the person to it. */
-export const RESOLVES: ReadonlySet<AskAction> = new Set(['retry', 'continue', 'ask_again']);
+export const RESOLVES: ReadonlySet<AskAction> = new Set(['retry', 'continue', 'ask_again', 'run_again']);
 
 const failed = (item: Pick<AwayItem, 'status'>) => item.status === 'failed' || item.status === 'interrupted' || item.status === 'error';
 
@@ -83,6 +120,10 @@ export function askKind(item: Pick<AwayItem, 'kind' | 'status'>, action: AskActi
       return 'Approval';
     case 'browser':
       return 'Browser step';
+    case 'tools':
+      return 'Tools step';
+    case 'reply':
+      return 'Waiting for your answer';
   }
   return failed(item) ? 'Failed' : 'Stuck';
 }
@@ -96,6 +137,8 @@ export function askHint(item: Pick<AwayItem, 'kind' | 'status'>, action: AskActi
   if (!action && item.kind === 'routine_run' && failed(item)) return 'There’s no button for this one. Press Run now on it in Routines, or clear it once it’s handled.';
   if (!action && isHandOff(item) && failed(item)) return `There’s no button for this one. Ask ${bot} again here, or clear it once it’s handled.`;
   switch (action) {
+    case 'run_again':
+      return clearable ? 'Run it again here, or clear it once it’s handled.' : 'Run again starts the routine again now.';
     case 'retry':
       return failed(item) ? 'Retry runs it again from the start.' : `Retry sends your last message to ${bot} again.`;
     case 'continue':
@@ -108,9 +151,16 @@ export function askHint(item: Pick<AwayItem, 'kind' | 'status'>, action: AskActi
       return 'Allow or Deny it on the card in the chat.';
     case 'browser':
       return `Do it in ${bot}’s browser, then press Done there.`;
+    case 'tools':
+      return 'Fix it in Tools, then press Done on its card in the chat.';
+    case 'reply':
+      return `Write it in the message box and send it. ${bot} carries on from there.`;
   }
   return `There’s no button for this one. Write to ${bot}, or clear it once it’s handled.`;
 }
+
+/** Run again while the routine is still running: nothing new started, and that is not an error (Mira's design check). */
+export const RUN_AGAIN_SKIPPED = 'It’s already running, so nothing new started. Clear this once that run is done.';
 
 /** The action button's accessible name: its words plus whose ask it is (design.md §5). */
 export function actionName(action: AskAction, bot: string): string {
@@ -127,6 +177,12 @@ export function actionName(action: AskAction, bot: string): string {
       return `Go to ${bot}’s approval`;
     case 'browser':
       return `Open ${bot}’s browser step`;
+    case 'tools':
+      return `Open Tools to fix ${bot}’s tools`;
+    case 'run_again':
+      return `Run ${bot}’s routine again`;
+    case 'reply':
+      return `Answer ${bot}`;
   }
 }
 
@@ -134,7 +190,7 @@ export function actionName(action: AskAction, bot: string): string {
 export function failLine(what: AskAction | 'dismiss', reason: string | null, bot: string): string {
   const why = (reason ?? '').trim().replace(/[.\s]+$/, '');
   if (what === 'dismiss') return why ? `Couldn’t clear it: ${why}.` : 'Couldn’t clear it.';
-  const verb = what === 'continue' ? 'continue' : what === 'ask_again' ? 'ask again' : 'retry';
+  const verb = what === 'continue' ? 'continue' : what === 'ask_again' ? 'ask again' : what === 'run_again' ? 'run it again' : 'retry';
   return why ? `Couldn’t ${verb}: ${why}. Try again, or write to ${bot}.` : `Couldn’t ${verb}. Try again, or write to ${bot}.`;
 }
 
@@ -154,6 +210,17 @@ export function askLine(item: Pick<AwayItem, 'kind' | 'title' | 'summary' | 'que
   const cut = /(…|\.\.\.)$/.test(title);
   if (cut && summary && summary.length > title.length) return bare(summary);
   return bare(title);
+}
+
+/** The advice a stopped notice ends with (`src/server/stopped.rs`), which the band's hint already gives by its button. */
+const RETRY_IN_CHAT = /\s*Retry in the chat sends your message again\.\s*$/;
+
+/** The band's line: the whole line, minus a trailing "Retry in the chat…" when the band has its own Retry (33h, minor d). */
+export function bandLine(item: Pick<AwayItem, 'kind' | 'title' | 'summary' | 'question'>, action: AskAction | null): string {
+  const line = askLine(item);
+  if (action !== 'retry') return line;
+  const cut = line.replace(RETRY_IN_CHAT, '');
+  return cut ? cut : line;
 }
 
 /** The place a chat is: what the pane shows now, or where an item lives. */
@@ -272,7 +339,7 @@ export const canClear = (item: Pick<AwayItem, 'dismissable'>): boolean => (typeo
  * A dismiss refused with 409 because the ask has its own answer, which tells the bot (#700): the button
  * the strip switches to instead. Anything else is an error.
  */
-export function switchFor(code: string | null | undefined): AskAction | null {
+export function switchFor(code: string | null | undefined, item?: { fix_in?: unknown } | null): AskAction | null {
   switch (code) {
     case 'use_question_answer':
       return 'answer';
@@ -280,7 +347,8 @@ export function switchFor(code: string | null | undefined): AskAction | null {
     case 'use_watch_decide':
       return 'decide';
     case 'use_step_decline':
-      return 'browser';
+      // 0.9.55: a Tools step's card is answered after fixing Tools, not in the browser
+      return item?.fix_in === 'tools' ? 'tools' : 'browser';
   }
   return null;
 }

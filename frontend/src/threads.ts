@@ -20,6 +20,8 @@ export interface Delegation {
   created_at: string;
   started_at: string | null;
   ended_at: string | null;
+  /** While a usage limit holds the hand-off: when kwnt retries it (ISO). Absent otherwise. */
+  retry_at?: string | null;
 }
 
 export interface ActiveTurn {
@@ -134,10 +136,17 @@ export function reloadOnTurnEnd(_turnId: string | null | undefined): boolean {
  * Loads of one chat can finish out of order (a slow first load landing after a later one). Each
  * load takes a number when it starts; only the newest started load for a chat may replace what's
  * on screen, so an older answer never hides a reply a newer one already showed.
+ *
+ * 33c: a message that arrives live while a load is running may be missing from that load's list (the
+ * load read the chat just before the server saved it; the lead's hand-off card did this). `noteLive`
+ * remembers it, and `keepLive` puts it back when that load lands, so it doesn't vanish until a reload.
  */
 export class ChatLoads {
   private seq: Record<string, number> = {};
   private newest: Record<string, Promise<void>> = {};
+  private running: Record<string, number> = {};
+  /** Messages that came live while a load was running, each with the newest load started before it. */
+  private live: Record<string, { after: number; message: { id: string } }[]> = {};
 
   start(ctx: string): number {
     this.seq[ctx] = (this.seq[ctx] ?? 0) + 1;
@@ -155,11 +164,40 @@ export class ChatLoads {
    * (dropped the working line) while the list without the reply was still on screen, so the asked-for OK was
    * the newest message again and "… is waiting for your OK" came back for a few frames.
    */
-  run(ctx: string, load: (isLatest: () => boolean) => Promise<void>): Promise<void> {
+  run(
+    ctx: string,
+    load: (isLatest: () => boolean, keepLive: <M extends { id: string }>(data: M[]) => M[]) => Promise<void>,
+  ): Promise<void> {
     const n = this.start(ctx);
-    const p = load(() => this.isLatest(ctx, n));
+    this.running[ctx] = (this.running[ctx] ?? 0) + 1;
+    const p = load(
+      () => this.isLatest(ctx, n),
+      (data) => this.keepLive(ctx, n, data),
+    ).finally(() => {
+      this.running[ctx] -= 1;
+      // The newest load has landed: every live message so far is in its list or was put back
+      if (this.isLatest(ctx, n)) delete this.live[ctx];
+    });
     this.newest[ctx] = p;
     return this.landed(ctx, p);
+  }
+
+  /** A message that just came live in `ctx` (33c): kept for the loads already running, which may have missed it. */
+  noteLive(ctx: string, message: { id: string }): void {
+    if (!this.running[ctx]) return;
+    (this.live[ctx] ??= []).push({ after: this.seq[ctx] ?? 0, message });
+  }
+
+  /**
+   * `data`, the list load `n` of `ctx` got, plus the messages that came live after that load started and aren't in
+   * it, in the order they came. A message the load also has is never added twice.
+   */
+  keepLive<M extends { id: string }>(ctx: string, n: number, data: M[]): M[] {
+    const missed = (this.live[ctx] ?? [])
+      .filter((l) => l.after >= n && !data.some((m) => m.id === l.message.id))
+      .map((l) => l.message as M);
+    const once = missed.filter((m, i) => missed.findIndex((x) => x.id === m.id) === i);
+    return once.length ? [...data, ...once] : data;
   }
 
   private async landed(ctx: string, p: Promise<void>): Promise<void> {
@@ -259,6 +297,21 @@ export function queuePosition(turns: TurnMap, turnId: string): number | null {
   const computed = ahead + 1;
   return t.reported ? Math.min(t.reported, computed) : computed;
 }
+
+/**
+ * stuck-getting-started (0.9.51): the chats showing a reply as live (`live`, keyed by chat) that no
+ * turn the server lists runs in. A missed `turn_ended` left one "getting started" for hours.
+ */
+export const unlistedLive = (live: Readonly<Record<string, unknown>>, turns: TurnMap): string[] => {
+  const busy = new Set(Object.values(turns).map((t) => t.context_id));
+  return Object.keys(live).filter((ctx) => !busy.has(ctx));
+};
+
+/** The least time between two re-reads of the running turns when the window comes back. */
+export const REREAD_GAP_MS = 5_000;
+
+/** Whether the window coming back (focus, or the tab shown again) re-reads the running turns now. */
+export const rereadDue = (lastAt: number, now: number, hidden: boolean): boolean => !hidden && now - lastAt >= REREAD_GAP_MS;
 
 export const turnsIn = (turns: TurnMap, contextId: string): TrackedTurn[] =>
   Object.values(turns)
@@ -478,8 +531,8 @@ export function parseDelegationMeta(raw: unknown): DelegationMeta | null {
   };
 }
 
-/** 32j: what a running teammate is waiting on the person for, if anything. */
-export type DelegationWaiting = 'approval' | 'question';
+/** 32j: what a running teammate is waiting on: the person (an approval or a question), or a usage limit to reset. */
+export type DelegationWaiting = 'approval' | 'question' | 'usage_limit';
 
 type WaitingApproval = { kwant_id: string | null; link: { thread_id?: string | null } | null; refused?: true };
 
@@ -502,16 +555,30 @@ export function delegationWaitingApproval<A extends WaitingApproval>(
 }
 
 /**
+ * When a usage limit holds the hand-off, the time kwnt retries it; null once that time has passed
+ * (the retry is starting), when it isn't held, or for an unreadable time.
+ */
+export function delegationRetryAt(live: Pick<Delegation, 'retry_at'> | null | undefined, now = Date.now()): Date | null {
+  if (!live?.retry_at) return null;
+  const at = new Date(live.retry_at);
+  return Number.isNaN(at.getTime()) || at.getTime() <= now ? null : at;
+}
+
+/**
  * 32j: whether the teammate on a delegation is blocked on the person: a pending approval (above),
- * else an open question in its thread. Structural types so threads.ts stays import-free.
+ * else an open question in its thread; else, with the live record, a usage limit it waits out
+ * (limit-wait-says-so). Structural types so threads.ts stays import-free.
  */
 export function delegationWaiting(
   meta: Pick<DelegationMeta, 'thread_id' | 'specialist_id'>,
   approvals: ReadonlyArray<WaitingApproval>,
   questions: Readonly<Record<string, { thread_id: string | null; status: string }>>,
+  live?: Pick<Delegation, 'retry_at'> | null,
+  now = Date.now(),
 ): DelegationWaiting | null {
   if (delegationWaitingApproval(meta, approvals)) return 'approval';
   for (const q of Object.values(questions)) if (q.status === 'open' && q.thread_id && q.thread_id === meta.thread_id) return 'question';
+  if (delegationRetryAt(live, now)) return 'usage_limit';
   return null;
 }
 
@@ -519,7 +586,14 @@ export function delegationWaiting(
 export function delegationStatusLine(
   status: DelegationStatus,
   specialist: string,
-  opts: { queuePos?: number | null; error?: string | null; waiting?: DelegationWaiting | null; action?: string | null } = {},
+  opts: {
+    queuePos?: number | null;
+    error?: string | null;
+    waiting?: DelegationWaiting | null;
+    action?: string | null;
+    /** For 'usage_limit': when it's back, on the person's clock ("16:42", "Wed 09:10"). */
+    back?: string | null;
+  } = {},
 ): string {
   switch (status) {
     case 'queued':
@@ -528,8 +602,11 @@ export function delegationStatusLine(
       // The action is the approval card's own words ("send an email"); without one, never guess.
       if (opts.waiting === 'approval') return opts.action ? `${specialist} needs your OK to ${opts.action}` : `${specialist} needs your OK`;
       if (opts.waiting === 'question') return `${specialist} asked you a question`;
+      if (opts.waiting === 'usage_limit') return opts.back ? `${specialist} waits for the usage limit · back ${opts.back}` : `${specialist} waits for the usage limit`;
       return `${specialist} is working on it`;
     case 'completed':
+      // Its question timed out but is still open: one answer is all the job needs.
+      if (opts.waiting === 'question') return `${specialist} needs your answer to finish`;
       return `${specialist} finished`;
     case 'failed':
       return opts.error ? `${specialist} couldn't finish: ${opts.error}` : `${specialist} couldn't finish`;

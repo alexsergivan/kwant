@@ -380,6 +380,12 @@ pub fn person_only(method: &Method, path: &str) -> bool {
         // P5 tool notes: bots file them with `note_tool`; only the person reads, edits, fixes or
         // deletes them, and their text is what every bot with the tool sees
         ["", "api", "tool-notes", ..] => true,
+        // Pocket apps (pa1): only the person lists, reads, makes, ends and deletes pockets; guest
+        // and host keys of a pocket work only on the guest port, never here
+        ["", "api", "pockets", ..] => true,
+        // pa4c: a quiz draft's questions as the person edits them; a bot changes its own drafts
+        // through its Pocket tools only
+        ["", "api", "quiz-drafts", ..] => true,
         // Raw clicks by position are the person's live view: a bot clicking by coordinates would
         // skip the payment floor, which reads the element under a label (bots use /act)
         ["", "api", "sandbox", _, "interact"] => true,
@@ -472,6 +478,10 @@ pub fn person_only(method: &Method, path: &str) -> bool {
         ["", "api", "teams", "from-template" | "suggest"] => true,
         ["", "api", "teams", _, "template"] => true,
         ["", "api", "teams", _] => matches!(*method, Method::DELETE | Method::PUT | Method::PATCH),
+        // df2: which Framework a team builds with, when it stops for the person, and a space's
+        // default for new teams are the person's; reading them stays open
+        ["", "api", "teams", _, "framework"] => *method != Method::GET && *method != Method::HEAD,
+        ["", "api", "spaces", _, "framework"] => *method != Method::GET && *method != Method::HEAD,
         ["", "api", "channels", _] => *method == Method::PATCH,
         ["", "api", "kwants", _] => *method == Method::DELETE,
         // 25e: what a bot may do without asking, and taking it back, are the person's
@@ -493,6 +503,8 @@ pub fn person_only(method: &Method, path: &str) -> bool {
         ["", "api", "facts", ..] => true,
         ["", "api", "skills", ..] => *method != Method::GET && *method != Method::HEAD,
         ["", "api", "bot-actions" | "imports", _, "undo"] => *method == Method::POST,
+        // kg3a: applying a bot's plan and its Undo all are the person's, like a single Undo
+        ["", "api", "bot-plans", _, "apply" | "undo"] => *method == Method::POST,
         // Import from this computer reads the person's home folder (other apps' bots, memories and
         // skills), and a GitHub link makes the server fetch from the internet: both the person's
         // (0.8.0 A2/A3), the list included
@@ -1016,6 +1028,26 @@ mod tests {
         let (get, post, put, del) = (Method::GET, Method::POST, Method::PUT, Method::DELETE);
         assert!(person_only(&get, "/api/sandbox/t1/passwords"));
         assert!(person_only(&get, "/api/tool-notes"));
+        // Pocket apps (pa1): bots never list, make, end or delete pockets
+        assert!(person_only(&get, "/api/pockets"));
+        assert!(person_only(&post, "/api/pockets"));
+        assert!(person_only(&get, "/api/pockets/abcdef"));
+        assert!(person_only(&del, "/api/pockets/abcdef"));
+        assert!(person_only(&post, "/api/pockets/abcdef/host-key"));
+        assert!(person_only(&post, "/api/pockets/abcdef/link"));
+        assert!(person_only(&post, "/api/pockets/abcdef/when"));
+        assert!(person_only(&post, "/api/pockets/abcdef/tunnel"));
+        assert!(person_only(&post, "/api/pockets/abcdef/action"));
+        assert!(person_only(&post, "/api/pockets/abcdef/remove"));
+        assert!(person_only(&post, "/api/pockets/abcdef/reset-pin"));
+        assert!(person_only(&get, "/api/pockets/abcdef/photo/ph_AAAAAAAAAAAAAAAA"));
+        assert!(person_only(&get, "/api/pockets/abcdef/app/versions"));
+        assert!(person_only(&post, "/api/pockets/abcdef/app/rollback"));
+        assert!(person_only(&get, "/api/quiz-drafts/qd_1"));
+        assert!(person_only(&post, "/api/quiz-drafts/qd_1/questions"));
+        assert!(person_only(&Method::PATCH, "/api/quiz-drafts/qd_1/questions/2"));
+        assert!(person_only(&del, "/api/quiz-drafts/qd_1/questions/2"));
+        assert!(!person_only(&get, "/api/pocket/abcdef/state"), "the guest API isn't on the main port at all");
         assert!(person_only(&get, "/api/glance"));
         assert!(person_only(&post, "/api/glance/ask"));
         assert!(person_only(&post, "/api/questions/q1/answer"));
@@ -1056,6 +1088,12 @@ mod tests {
         assert!(!person_only(&get, "/api/team-templates"));
         assert!(!person_only(&post, "/api/teams"));
         assert!(!person_only(&get, "/api/teams/t1"));
+        // df2 Frameworks: setting a team's or a space's is the person's; the list and reads aren't
+        assert!(person_only(&put, "/api/teams/t1/framework"));
+        assert!(person_only(&put, "/api/spaces/spc_default/framework"));
+        assert!(!person_only(&get, "/api/teams/t1/framework"));
+        assert!(!person_only(&get, "/api/spaces/spc_default/framework"));
+        assert!(!person_only(&get, "/api/frameworks"));
         assert!(person_only(&get, "/api/kwants/k1/always-allowed"));
         assert!(person_only(&del, "/api/kwants/k1/always-allowed/"));
         for (m, p) in [
@@ -1212,6 +1250,10 @@ mod tests {
         assert!(person_only(&del, "/api/kwants/k1"));
         assert!(person_only(&del, "/api/teams/t1/"));
         assert!(person_only(&post, "/api/bot-actions/b1/undo"));
+        assert!(person_only(&post, "/api/bot-plans/p1/apply"));
+        assert!(person_only(&post, "/api/bot-plans/p1/undo"));
+        assert!(!person_only(&get, "/api/bot-plans/p1"));
+        assert!(!person_only(&post, "/api/bot-plans/p1/decline"));
         assert!(person_only(&post, "/api/imports/i1/undo"));
         assert!(person_only(&get, "/api/import/local"));
         assert!(person_only(&post, "/api/import/local/preview"));

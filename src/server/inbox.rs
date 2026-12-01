@@ -573,6 +573,47 @@ pub fn connection_item(at: DateTime<Utc>, v: &Value, last_seen: Option<DateTime<
     })
 }
 
+/// party-card-and-results: a Photo Wall's waiting photos (`inbox_pockets::wall_needs_you`) as one
+/// Waiting-on-you row; its title and summary come with it.
+pub fn wall_item(at: DateTime<Utc>, mut v: Value, last_seen: Option<DateTime<Utc>>) -> Value {
+    let unread = last_seen.is_none_or(|s| at > s);
+    let name = v["kwant_name"].as_str().unwrap_or("").to_string();
+    let id = v["id"].as_str().unwrap_or("").to_string();
+    v["status"] = json!("open");
+    v["timestamp"] = json!(rfc3339(at));
+    v["group"] = json!(Group::WaitingOnYou.key());
+    v["sort_key"] = sort_key(Group::WaitingOnYou, None, at.timestamp_millis(), unread, &name, &id);
+    v["unread"] = json!(unread);
+    v
+}
+
+/// pa13a: a front desk guest the bot handed to the person (`desk_turns::needs_you`, as listed on
+/// /api/waiting) as a Waiting-on-you row, "Emma needs you" / "Sea-view flat · Guest Guide". Every
+/// field of the /api/waiting item stays (the card's Allow row reads them); the Inbox fields are
+/// added. Its id is `desk:<code>:<guest>`, the same as the card's, so answering in either place
+/// closes both.
+pub fn desk_item(at: DateTime<Utc>, mut v: Value, last_seen: Option<DateTime<Utc>>) -> Value {
+    let unread = last_seen.is_none_or(|s| at > s);
+    let name = v["kwant_name"].as_str().unwrap_or("").to_string();
+    let id = v["id"].as_str().unwrap_or("").to_string();
+    let title = format!("{} needs you", v["guest_name"].as_str().unwrap_or("A guest"));
+    // pa13b: a Booking Desk's item says so
+    let kind = if v["mode"] == "booking" { "Booking Desk" } else { "Guest Guide" };
+    let summary = match v["pocket_title"].as_str().unwrap_or("") {
+        "" => kind.to_string(),
+        place => format!("{place} · {kind}"),
+    };
+    v["title"] = json!(title);
+    v["summary"] = json!(summary);
+    v["status"] = json!("open");
+    v["timestamp"] = json!(rfc3339(at));
+    v["link"] = json!({"thread_id": v["thread_id"], "channel_id": v["channel_id"], "direct_kwant_id": v["direct_kwant_id"]});
+    v["group"] = json!(Group::WaitingOnYou.key());
+    v["sort_key"] = sort_key(Group::WaitingOnYou, None, at.timestamp_millis(), unread, &name, &id);
+    v["unread"] = json!(unread);
+    v
+}
+
 /// A review item, and the facts its group and buttons came from; `None` when it isn't listed.
 pub fn review_item(r: &ReviewInput, last_seen: Option<DateTime<Utc>>) -> Option<(Value, ReviewFacts)> {
     let t = &r.task;
@@ -821,9 +862,12 @@ pub async fn get(State(state): State<AppState>, Scope(space): Scope, Query(q): Q
         let prepush_needs_you = prepush.iter().filter(|c| (c.status == BLOCKED || c.status == PREPUSH_FAILED) && c.tries >= NEEDS_YOU_TRIES).count() as i64;
         let reviews = gather(&state, &space).await?;
         let team_jobs = inbox_done::team_jobs(&state, &space, since, seen).await?;
+        // pa4c: pockets whose results were posted, counted like other finished work
+        let pockets = super::inbox_pockets::items(&state, &space, since, seen).await?;
+        let unseen_pockets = super::inbox_pockets::unread(&state, &space, default_since).await?;
         // The same sum as `/api/away`'s `unseen.total` (`away::unread_total`): team jobs carry
         // `unread` in the list but are not counted, so the two badges agree.
-        let unseen = waiting_count + unseen_finished + unseen_failed;
+        let unseen = waiting_count + unseen_finished + unseen_failed + unseen_pockets;
         // The answer, trail and why of each done item
         let mut done = Vec::with_capacity(finished.len() + failed.len());
         for (row, group) in failed.into_iter().map(|r| (r, Group::FailedOrStuck)).chain(finished.into_iter().map(|r| (r, Group::Finished))) {
@@ -834,22 +878,26 @@ pub async fn get(State(state): State<AppState>, Scope(space): Scope, Query(q): Q
         for r in &reviews {
             review_facts.push(inbox_done::task_facts(&state, &r.task, &r.kwant_name, r.in_review_since).await?);
         }
-        Ok::<_, DbError>((waiting, done, unseen, prepush_needs_you, reviews, review_facts, team_jobs))
+        Ok::<_, DbError>((waiting, done, unseen, prepush_needs_you, reviews, review_facts, team_jobs, pockets))
     }
     .await;
-    let Ok((waiting, done, unseen_total, prepush_needs_you, reviews, review_facts, team_jobs)) = result else {
+    let Ok((waiting, done, unseen_total, prepush_needs_you, reviews, review_facts, team_jobs, pockets)) = result else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     // What a mission watcher left for the person (P1), listed and counted as on /api/away
     let watch = super::missions::watch::waiting_items(&state, &space).await;
-    // Work that stopped and waits for the person to resume it (0.9.5), as on /api/away
-    let stopped = away::stopped_items(&state, &space).await;
-    // A connection only the person can fix (0.9.5), as listed on /api/waiting
-    let connections = match state.db.list_kwants(&space).await {
-        Ok(kwants) => super::tool_failures::needs_you(&state, &kwants).await,
-        Err(_) => Vec::new(),
+    // Work that stopped and waits for the person to resume it (0.9.5), as on /api/away, but
+    // titled with the person's request it was working on (33m)
+    let stopped = away::stopped_items(&state, &space, true).await;
+    // A connection only the person can fix (0.9.5), and (pa13a) a front desk guest waiting for
+    // the person, both as listed on /api/waiting
+    let (connections, desks) = match state.db.list_kwants(&space).await {
+        Ok(kwants) => (super::tool_failures::needs_you(&state, &kwants).await, super::desk_turns::needs_you(&state, &kwants).await),
+        Err(_) => (Vec::new(), Vec::new()),
     };
-    let unseen_total = unseen_total + watch.len() as i64 + stopped.len() as i64 + connections.len() as i64;
+    // party-card-and-results: an open Photo Wall with photos waiting for the host, one row per wall
+    let walls = super::inbox_pockets::wall_needs_you(&state, &space).await.unwrap_or_default();
+    let unseen_total = unseen_total + watch.len() as i64 + stopped.len() as i64 + connections.len() as i64 + desks.len() as i64 + walls.len() as i64;
 
     let mut items: Vec<Value> = Vec::new();
     items.extend(waiting.into_iter().map(|r| away_item(r, Group::WaitingOnYou, seen)));
@@ -859,6 +907,8 @@ pub async fn get(State(state): State<AppState>, Scope(space): Scope, Query(q): Q
     // puts on these items, so an away item comes through here unchanged
     away::annotate(&state, &mut items).await;
     items.extend(connections.into_iter().map(|(at, v)| connection_item(at, &v, seen)));
+    items.extend(desks.into_iter().map(|(at, v)| desk_item(at, v, seen)));
+    items.extend(walls.into_iter().map(|(at, v)| wall_item(at, v, seen)));
     // An approval's title is its own question when the call names what it is about (Iris's #539).
     // `question` is sent only then, so the Inbox can tell it from today's tool title, which stays
     // in `title` when there is none (every screen prints `title`).
@@ -868,8 +918,15 @@ pub async fn get(State(state): State<AppState>, Scope(space): Scope, Query(q): Q
             v["question"] = json!(q);
         }
     }
+    // done-rows-fold-handoffs: a finished hand-off folded into its team job's row has no row of
+    // its own (a failed or stuck one keeps it). The badge is unchanged, as on /api/away.
+    let folded = inbox_done::folded_ids(&team_jobs);
     let mut done_items = Vec::with_capacity(done.len());
     for (row, group, facts) in done {
+        // The row's `source` is `{kind: "delegation", delegation_id: row.id}`
+        if group == Group::Finished && row.kind == "delegation" && folded.contains(&row.id) {
+            continue;
+        }
         let mut v = away_item(row, group, seen);
         let unread = v["unread"].as_bool().unwrap_or(true);
         inbox_done::apply(&mut v, &facts, unread);
@@ -884,6 +941,7 @@ pub async fn get(State(state): State<AppState>, Scope(space): Scope, Query(q): Q
         }
     }
     items.extend(team_jobs);
+    items.extend(pockets);
     Json(response(items, unseen_total, prepush_needs_you, since, seen, now)).into_response()
 }
 
