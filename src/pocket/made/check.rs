@@ -313,7 +313,7 @@ async fn drive_guest(guest_origin: &str, tw_code: &str, name: &str, chrome: &Pat
             Err(e) => tracing::info!("pocket_make check (browser): {e} (a surface with no code for this version has nothing to click)"),
         }
 
-        let page_text = ctrl.extract_content().await.unwrap_or_default();
+        let page_text = format!("{} {}", ctrl.extract_content().await.unwrap_or_default(), app_frame_text(&ctrl).await);
         let report = watcher.finish().await;
         judge(&report, &page_text, spec)
     })
