@@ -231,6 +231,9 @@ test('C2 Trip on: counts, the last cost, my balance in ok, a compact join and Op
   assert.doesNotMatch(t, /joined · Oleks/, 'everyone joined: no name list');
   assert.ok(v.host.querySelector('[data-stack]'), 'the creature stack');
   assert.equal(v.host.querySelector('[data-stack]').children.length, 5, 'one face per joined person, host seat included');
+  assert.ok(v.host.querySelector('[data-stack]').children[0].querySelector('[data-creature="brand"]'), 'the host comes first, as the brand creature');
+  assert.equal(v.host.querySelectorAll('[data-stack] [data-creature="brand"]').length, 1, 'only the host wears the brand creature');
+  assert.equal(v.host.querySelector('[data-stack] .bg-sky-600'), null, 'no lettered host disc');
   assert.match(t, /8 costs · €1,039\.43 in all · last: Train to Sintra, added by Zoe, Sun 8:40 PM/);
   assert.match(t, /To settle up now: 4 payments\. You get back €407\.95/);
   assert.ok(v.host.querySelector('[data-my-net="back"] .text-ok'), 'gets back uses the ok token');
@@ -275,6 +278,9 @@ test('C3 Lock asks first, then C4 Locked shows the settle-up list', async () => 
   assert.match(t, /Everyone sees this list/);
   assert.match(t, /Ana pays Oleks €150\.62\s*Paid · Mon 11:20 AM/);
   assert.equal(v.host.querySelectorAll('[data-line="open"]').length, 3);
+  assert.ok(v.host.querySelector('[data-line="open"] strong.text-zinc-50'), 'an open amount is stressed');
+  assert.equal(v.host.querySelector('[data-line="paid"] strong.text-zinc-50'), null, 'a paid row steps back');
+  assert.ok(v.host.querySelector('[data-settle-list] ul.divide-y'), 'divided rows');
   assert.match(t, /Kai pays Ben €15\.34\s*Not marked yet/);
   assert.equal(v.host.querySelector('[role="progressbar"]').getAttribute('aria-valuenow'), '25');
   assert.match(t, /When every payment is marked paid, the trip ends by itself and I post the summary here\./);
@@ -293,7 +299,7 @@ test('C5 Ended and all settled: the one holo, the deletion date, See all costs a
   assert.match(t, /Everyone is square: all 4 payments marked paid · 8 costs · €1,039\.43/);
   assert.equal(holos(v), 1, 'exactly one holo');
   assert.match(t, /All settled/);
-  assert.match(t, /The link is closed\. Names and costs are deleted on Thu, Jul 16 \(30 days after the end\)\./);
+  assert.match(t, /The trip's page is deleted on Thu, Jul 16\. This summary stays in the chat\./);
   assert.ok(!t.includes(m.SPLIT_MONEY_LINE), 'no money line once ended');
   assert.equal(v.host.querySelector('[data-join]'), null);
   assert.ok(m.earnedAllSettled(m.validPocket(blk('settled')).split));
@@ -310,12 +316,25 @@ test('C6 Ended with payments open: what is not marked paid, and no holo', async 
   const el = v.host.querySelector('[data-split]');
   assert.equal(el.dataset.split, 'open_end');
   const t = el.textContent;
-  assert.match(t, /Ended Tue, Jun 16 · 8 costs · €1,039\.43 · 2 of 4 payments marked paid/);
+  assert.match(t, /8 costs · €1,039\.43 · 2 of 4 payments marked paid/);
+  assert.doesNotMatch(t, /Jun 16 · 8 costs/, 'the chip alone carries the end date');
+  assert.match(v.host.querySelector('.kw-chip').textContent, /Ended Tue, Jun 16/);
   assert.match(t, /Not marked paid: Kai pays Ben €15\.34 · Zoe pays Oleks €163\.55/);
   assert.match(t, /deleted on Thu, Jul 16/);
   assert.equal(holos(v), 0, 'no sticker');
   assert.ok(button(v, 'See all costs') && button(v, 'Delete it all now'));
   assert.equal(m.earnedAllSettled(m.validPocket(blk('open_end')).split), false);
+});
+
+test('End now: the card says it, so the done note is for screen readers only', async () => {
+  box(readOf('locked'), { end: { body: readOf('open_end', { ended_at: '2026-06-16T08:15:00Z', expires_at: '2026-07-16T08:15:00Z' }) } });
+  const v = await card('locked');
+  await click(button(v, 'End now'));
+  await click(button(v, 'End it'));
+  const done = v.host.querySelector('[data-done="ok"]');
+  assert.ok(done, 'the done note is there');
+  assert.equal(done.getAttribute('role'), 'status');
+  assert.ok(done.classList.contains('sr-only'), 'quiet on screen');
 });
 
 test('C7 People: who joined, a refusal in the server words, and Add', async () => {

@@ -37,6 +37,7 @@ import { Sticker } from '../Sticker';
 import { linkUrl, pocketApi, PocketApiError } from '../../pocketApi';
 import { useFocusAfterRender } from '../../focusAfterRender';
 import { BTN, Bar, GHOST, HALF, ICON, LATER_CLS, LinkField, PRIMARY, Qr, Row, STOP, THIS_COMPUTER_ONLY, THIS_COMPUTER_WIFI_LINE } from './pocketParts';
+import { creatureFor, renderCreature } from '../ModernAvatar';
 import { GuestCreature, HowTo, NoQuickLink, useGuestPort, validSantaJoin } from './PocketSanta';
 
 // ---------------------------------------------------------------------------------------------------
@@ -355,10 +356,16 @@ export function splitBudgetLine(b: Pick<PocketBlock, 'budget'>): string {
 }
 
 const totals = (s: SplitInfo) => `${plural(s.summary.costs, 'cost')} · ${money(s.summary.total_cents, s.currency)}`;
-const lineText = (s: SplitInfo, l: SplitSettle) => `${nameOf(s.members, l.from)} pays ${nameOf(s.members, l.to)} ${money(l.cents, s.currency)}`;
+/** A settle line with the amount stressed: the eye lands on the money first. Paid lines step back. */
+const Line: React.FC<{ s: SplitInfo; l: SplitSettle; paid?: boolean }> = ({ s, l, paid }) => (
+  <span className={`tabular-nums ${paid ? 'text-zinc-400' : 'text-zinc-200'}`}>
+    {nameOf(s.members, l.from)} pays {nameOf(s.members, l.to)}{' '}
+    <strong className={`font-semibold ${paid ? 'text-zinc-300' : 'text-zinc-50'}`}>{money(l.cents, s.currency)}</strong>
+  </span>
+);
 const deletesLine = (dates: SplitDates) => {
   const d = dayText(dates.expires_at);
-  return d ? `The link is closed. Names and costs are deleted on ${d} (30 days after the end).` : 'The link is closed. Names and costs are deleted 30 days after the end.';
+  return d ? `The trip's page is deleted on ${d}. This summary stays in the chat.` : "The trip's page is deleted 30 days after the end. This summary stays in the chat.";
 };
 
 function inviteText(name: string, url: string): string {
@@ -376,13 +383,21 @@ export const ReceiptGlyph: React.FC<{ size?: number }> = ({ size = 22 }) => (
   </svg>
 );
 
-/** A person's face: their creature once they joined; the host seat and anyone not joined yet get their initial. */
+/** A person's face: the bot's brand creature for the host seat, a guest's creature once they joined, else their initial. */
+const BrandFace: React.FC<{ size: number }> = ({ size }) => (
+  <svg viewBox="5 2.5 16 17" width={size} height={size} aria-hidden="true" data-creature="brand" style={{ imageRendering: 'pixelated', shapeRendering: 'crispEdges' }}>
+    {renderCreature(creatureFor('brand', '')).filter((r) => (r as React.ReactElement).key !== 'shadow')}
+  </svg>
+);
+
 const Face: React.FC<{ m: SplitMember; size?: number }> = ({ m, size = 22 }) =>
-  m.avatar && m.avatar !== 'brand' ? (
+  m.host || m.avatar === 'brand' ? (
+    <BrandFace size={size} />
+  ) : m.avatar ? (
     <GuestCreature avatar={m.avatar} size={size} />
   ) : (
     <span
-      className={`inline-flex shrink-0 items-center justify-center rounded-full text-[11px] font-bold ${m.host ? 'bg-sky-600 text-white' : 'border border-dashed border-zinc-500 text-zinc-300'}`}
+      className="inline-flex shrink-0 items-center justify-center rounded-full border border-dashed border-zinc-500 text-[11px] font-bold text-zinc-300"
       style={{ width: size, height: size }}
       aria-hidden="true"
     >
@@ -393,7 +408,7 @@ const Face: React.FC<{ m: SplitMember; size?: number }> = ({ m, size = 22 }) =>
 const CreatureStack: React.FC<{ ms: SplitMember[] }> = ({ ms }) =>
   ms.length > 0 ? (
     <span className="flex -space-x-1.5" aria-hidden="true" data-stack>
-      {ms.slice(0, 9).map((m) => (
+      {[...ms.filter((m) => m.host), ...ms.filter((m) => !m.host)].slice(0, 9).map((m) => (
         <span key={m.id} className="rounded-md bg-surface-raised">
           <Face m={m} />
         </span>
@@ -586,10 +601,10 @@ const SettleList: React.FC<{ s: SplitInfo }> = ({ s }) => {
         </h4>
         <span className="text-[13px] text-zinc-400 sm:text-meta">Everyone sees this list</span>
       </div>
-      <ul className="flex flex-col gap-1.5">
+      <ul className="flex flex-col divide-y divide-hairline">
         {s.payments.map((p) => (
-          <li key={p.id} className="flex flex-wrap items-center justify-between gap-x-3 text-[15px] leading-[22px] text-zinc-200 sm:text-[13px] sm:leading-5" data-line="paid">
-            <span className="tabular-nums">{lineText(s, p)}</span>
+          <li key={p.id} className="grid min-h-[44px] grid-cols-1 gap-0.5 py-2 text-[15px] leading-[22px] sm:flex sm:min-h-[40px] sm:items-center sm:justify-between sm:gap-x-3 sm:text-[13px] sm:leading-5" data-line="paid">
+            <Line s={s} l={p} paid />
             <span className="inline-flex items-center gap-1 text-ok">
               <CheckCircle2 size={14} aria-hidden="true" />
               Paid{shortAt(p.at) ? ` · ${shortAt(p.at)}` : ''}
@@ -597,8 +612,8 @@ const SettleList: React.FC<{ s: SplitInfo }> = ({ s }) => {
           </li>
         ))}
         {s.settle.map((l) => (
-          <li key={`${l.from}-${l.to}`} className="flex flex-wrap items-center justify-between gap-x-3 text-[15px] leading-[22px] text-zinc-200 sm:text-[13px] sm:leading-5" data-line="open">
-            <span className="tabular-nums">{lineText(s, l)}</span>
+          <li key={`${l.from}-${l.to}`} className="grid min-h-[44px] grid-cols-1 gap-0.5 py-2 text-[15px] leading-[22px] sm:flex sm:min-h-[40px] sm:items-center sm:justify-between sm:gap-x-3 sm:text-[13px] sm:leading-5" data-line="open">
+            <Line s={s} l={l} />
             <span className="text-zinc-400">Not marked yet</span>
           </li>
         ))}
@@ -934,6 +949,12 @@ const SplitActions: React.FC<{
             Lock trip
           </button>
           {endBtn('End')}
+          {phase === 'on' && !url ? (
+            <p className="col-span-2 flex items-start gap-2 text-meta text-zinc-400 sm:basis-full" data-no-link>
+              <Wifi size={14} className={ICON} aria-hidden="true" />
+              {noLink}.
+            </p>
+          ) : null}
         </div>
       );
     case 'locked':
@@ -980,7 +1001,6 @@ const SplitRows: React.FC<{ s: SplitInfo; dates: SplitDates }> = ({ s, dates }) 
   // Everyone who joined, host seat included, so the faces match the joined count.
   const stack = s.members.filter((m) => m.joined && (m.host || (m.avatar && m.avatar !== 'brand')));
   if (phase === 'settled' || phase === 'open_end') {
-    const ended = dayText(dates.ended_at);
     const all = sum.payments + sum.to_settle;
     return (
       <ul className="flex flex-col gap-2.5" data-rows>
@@ -997,12 +1017,20 @@ const SplitRows: React.FC<{ s: SplitInfo; dates: SplitDates }> = ({ s, dates }) 
         ) : (
           <>
             <Row icon={<Square size={15} aria-hidden="true" />}>
-              {ended ? `Ended ${ended}` : 'Ended'} · {totals(s)}
+              {totals(s)}
               {all > 0 ? ` · ${num(sum.payments)} of ${plural(all, 'payment')} marked paid` : ''}
             </Row>
             {s.settle.length > 0 && (
               <Row icon={<Scale size={15} aria-hidden="true" />}>
-                <span className="tabular-nums">Not marked paid: {s.settle.map((l) => lineText(s, l)).join(' · ')}</span>
+                <span className="tabular-nums">
+                  Not marked paid:{' '}
+                  {s.settle.map((l, i) => (
+                    <React.Fragment key={`${l.from}-${l.to}`}>
+                      {i > 0 ? ' · ' : ''}
+                      <Line s={s} l={l} />
+                    </React.Fragment>
+                  ))}
+                </span>
               </Row>
             )}
           </>
@@ -1023,7 +1051,7 @@ const SplitRows: React.FC<{ s: SplitInfo; dates: SplitDates }> = ({ s, dates }) 
       <>
         <ul className="flex flex-col gap-2.5" data-rows>
           <Row icon={<Lock size={15} aria-hidden="true" />}>
-            {atText(s.locked_at) ? `Locked ${atText(s.locked_at)}` : 'Locked'} · {totals(s)}. No new costs.
+            {atText(s.locked_at) ? `Locked ${atText(s.locked_at)}` : 'Locked'} · <strong className="font-semibold text-zinc-50">{totals(s)}</strong>. No new costs.
           </Row>
           {moneyRow}
         </ul>
@@ -1034,7 +1062,7 @@ const SplitRows: React.FC<{ s: SplitInfo; dates: SplitDates }> = ({ s, dates }) 
   return (
     <ul className="flex flex-col gap-2.5" data-rows>
       <Row icon={<Users size={15} aria-hidden="true" />} aside={stack.length > 0 ? <CreatureStack ms={stack} /> : undefined}>
-        <strong className="font-semibold text-zinc-100">{num(sum.joined)} of {num(sum.people)}</strong> joined
+        <strong className="font-semibold text-zinc-50">{num(sum.joined)} of {num(sum.people)}</strong> joined
         {joined.length < s.members.length ? ` · ${s.members.map((m) => m.name).join(', ')}` : ''}
       </Row>
       {phase === 'made' ? (
@@ -1043,14 +1071,14 @@ const SplitRows: React.FC<{ s: SplitInfo; dates: SplitDates }> = ({ s, dates }) 
         <>
           <Row icon={<Receipt size={15} aria-hidden="true" />}>
             <span className="tabular-nums">
-              <strong className="font-semibold text-zinc-100">
+              <strong className="font-semibold text-zinc-50">
                 {plural(sum.costs, 'cost')} · {money(sum.total_cents, s.currency)}
               </strong>{' '}
               in all{last ? ` · ${last}` : ''}
             </span>
           </Row>
           <Row icon={<Scale size={15} aria-hidden="true" />}>
-            {sum.to_settle === 0 ? 'Everyone is square right now.' : <>To settle up now: <strong className="font-semibold text-zinc-100">{plural(sum.to_settle, 'payment')}</strong>.</>}{' '}
+            {sum.to_settle === 0 ? 'Everyone is square right now.' : <>To settle up now: <strong className="font-semibold text-zinc-50">{plural(sum.to_settle, 'payment')}</strong>.</>}{' '}
             {sum.to_settle === 0 ? null : <MyNet s={s} />}
           </Row>
         </>
@@ -1063,7 +1091,8 @@ const SplitRows: React.FC<{ s: SplitInfo; dates: SplitDates }> = ({ s, dates }) 
 // ---------------------------------------------------------------------------------------------------
 // The card
 
-type Done = { kind: 'ok' | 'error'; text: string; closes: boolean } | null;
+// quiet: only screen readers hear it, because the card itself already says so (End).
+type Done = { kind: 'ok' | 'error'; text: string; closes: boolean; quiet?: boolean } | null;
 
 export const SPLIT_POLL_MS = 30_000;
 export const SPLIT_GONE_TEXT = 'This trip is gone: it was deleted or its keep time ended. Nothing of it is left on this Mac.';
@@ -1141,7 +1170,7 @@ export const SplitCard: React.FC<{ block: PocketBlock }> = ({ block }) => {
         goneRef.current = true;
         shown = true;
       } else await pocketApi.end(code);
-      setDone({ kind: 'ok', text: DONE_TEXT[kind], closes: kind === 'delete' });
+      setDone({ kind: 'ok', text: DONE_TEXT[kind], closes: kind === 'delete', quiet: kind === 'end' });
       setConfirm(null);
       if (kind === 'end') setPeople(false);
     } catch (e) {
@@ -1218,7 +1247,7 @@ export const SplitCard: React.FC<{ block: PocketBlock }> = ({ block }) => {
           </p>
         ) : null}
         {done && !gone ? (
-          <p role="status" className={`flex items-start gap-2 text-[15px] sm:text-[13px] ${done.kind === 'ok' ? 'text-ok' : 'text-bad'}`} data-done={done.kind}>
+          <p role="status" className={done.quiet ? 'sr-only' : `flex items-start gap-2 text-[15px] sm:text-[13px] ${done.kind === 'ok' ? 'text-ok' : 'text-bad'}`} data-done={done.kind}>
             {done.kind === 'ok' ? <Check size={15} className={ICON} aria-hidden="true" /> : <AlertTriangle size={15} className={ICON} aria-hidden="true" />}
             {done.text}
           </p>
