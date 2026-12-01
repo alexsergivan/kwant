@@ -7,7 +7,7 @@
 //! nothing and which the person marks done. Contract: docs/bot-actions.md, "Plans".
 
 use super::{
-    action_json, and_list, arg, can_undo, capitalize, error, fail, read, refused_setting, undo_action, Ctx, Mode, Planned,
+    action_json, and_list, arg, can_undo, capitalize, error, fail, read, refused_setting, undo_action, undo_blocked, Ctx, Mode, Planned,
     ToolResult, AGENT_TOOLS, APPROVALS, APPROVALS_MODE, AUTH, COMPUTER, ENGINES, MCP, SECRETS,
 };
 use crate::db::bot_actions::{BotAction, BotPlan, NewBotPlan, NewPlanStep, MAX_PLAN_STEPS};
@@ -471,6 +471,13 @@ impl Ctx<'_> {
                 });
             }
         }
+        // Only yours steps: Apply would have nothing to do, so the card could never be applied
+        if requests.is_empty() && safe.iter().all(|s| s.action == YOURS) {
+            return fail(
+                "Nothing was planned: every step is the person's own. A plan needs at least one change you make; \
+                just tell the person what to do instead.",
+            );
+        }
         let origin = self.scope.origin.as_ref();
         let new = NewBotPlan {
             space_id: self.space.to_string(),
@@ -766,6 +773,12 @@ pub async fn undo(State(state): State<AppState>, headers: HeaderMap, Path(id): P
         }
         plan_changed(&state, &id, Some(&now)).await;
         results.push(step_result(&now, reason));
+    }
+    // Applied steps that can never go back (a quiz draft, a routine run) stay, and are named
+    for a in state.db.bot_plan_steps(&id).await.unwrap_or_default() {
+        if let Some(why) = undo_blocked(&a).filter(|_| a.status == "applied" && !destructive(&a.action)) {
+            results.push(step_result(&a, Some(format!("it stays: {why}"))));
+        }
     }
     // A step that couldn't go back keeps the plan applied, so Undo all can try it again
     let _ = state.db.resolve_bot_plan(&id, "undoing", if left == 0 { "undone" } else { "applied" }).await;

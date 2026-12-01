@@ -479,6 +479,11 @@ async fn a_yours_step_applies_nothing_undo_all_skips_it_and_only_the_person_mark
         {"tool": "stripe_checkout", "args": {}},
     ]})).await;
     assert!(text.contains("never spends"), "the never list is unchanged: {text}");
+    // Only the person's steps: Apply would have nothing to do
+    let text = refused(&e, &token, "plan_propose", json!({"summary": "Pay", "steps": [
+        {"tool": "yours", "args": {"need": "payment", "what": "Pay the invoice", "why": "Only you can pay"}},
+    ]})).await;
+    assert!(text.contains("every step is the person's own"), "{text}");
 
     let id = propose(&e, &token, "Set up the helper and its key", json!([
         {"tool": "bot_update", "args": {"bot": e.other.name, "title": "Key keeper"}},

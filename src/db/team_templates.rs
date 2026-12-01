@@ -593,10 +593,6 @@ impl Database {
         })
     }
 
-    /// Takes back everything `action_id`'s create made, in one transaction (T4): the new bots
-    /// (with their skills, routines and history), the team, and its chat (deleted when empty,
-    /// else archived as a team delete does). Reused bots only leave the team. The bot action's
-    /// own status is the caller's (`server::bot_actions::resolve`).
     /// kg3b: a ready-made team the guide bot installed (`pack_install`) is logged once, as the
     /// bot's own change `to_action`: its creation moves to that row and the create's own
     /// `team_template` row goes, in one transaction. `false` when `from_action` isn't a creation.
@@ -616,6 +612,10 @@ impl Database {
         Ok(true)
     }
 
+    /// Takes back everything `action_id`'s create made, in one transaction (T4): the new bots
+    /// (with their skills, routines and history), the team, and its chat (deleted when empty,
+    /// else archived as a team delete does). Reused bots only leave the team. The bot action's
+    /// own status is the caller's (`server::bot_actions::resolve`).
     pub async fn undo_team_creation(&self, action_id: &str) -> Result<Created, UndoError> {
         let c = self.team_creation_by_action(action_id).await?.ok_or(UndoError::NotFound)?;
         if c.status != "applied" {
