@@ -106,6 +106,11 @@ pub const MAKE_SANTA: &str = "santa";
 /// Santas a make desk may make in a day (the box's date): the default and the most.
 pub const MAKE_DAILY: u64 = 200;
 pub const MAKE_DAILY_MAX: u64 = 200;
+/// santa-public round 3: a reservation nobody finished (the box stopped mid-make) stops holding
+/// the guest's place after this long.
+pub const MAKING_STALE_MINUTES: i64 = 5;
+/// What `make_reserve` says while another `santa_create` for the same guest is running.
+pub const MAKING_NOW: &str = "This guest's Secret Santa is being made right now. Its card will show in this chat in a moment.";
 /// How long a made Santa's links and title may be on the guest's card.
 pub const MADE_URL_MAX: usize = 2048;
 /// A make desk's most bot replies a day: a public desk answers many strangers (a Santa takes
@@ -217,6 +222,10 @@ struct G {
     /// Shown in this guest's own view only, never the host's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     made: Option<Made>,
+    /// santa-public round 3: a `santa_create` for this guest holds this from `make_reserve` until
+    /// `made` or `make_release`, so a second one waits its turn (stale after [`MAKING_STALE_MINUTES`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    making: Option<DateTime<Utc>>,
 }
 
 /// santa-public: what a make desk made for one guest, for that guest's card. `organizer_url`
@@ -1296,6 +1305,10 @@ impl Kit for Desk {
         serde_json::to_value(St { v: 1, ..St::default() }).unwrap_or(Value::Null)
     }
 
+    fn strangers(&self, spec: &Value) -> bool {
+        makes_santa(spec)
+    }
+
     fn admit(&self, ctx: &KitCtx, _state: &Value, _name_key: &str) -> Result<(), KitError> {
         let max = max_guests(ctx.spec);
         if ctx.players.len() >= max {
@@ -1498,10 +1511,18 @@ impl Kit for Desk {
                     return Err(KitError::BadInput("This desk doesn't make anything.".into()));
                 }
                 s.roll(ctx.now);
-                if s.made_today >= make_daily(ctx.spec) {
+                // One make at a time per guest: this runs under the desk's lock, so of two
+                // parallel santa_create calls only one holds the place; the caller checks for a
+                // live Santa after reserving
+                let now = ctx.now;
+                let busy = s.guests.get(&pid).and_then(|g| g.making).is_some_and(|at| now - at < Duration::minutes(MAKING_STALE_MINUTES));
+                if busy {
+                    json!({ "ok": false, "why": MAKING_NOW })
+                } else if s.made_today >= make_daily(ctx.spec) {
                     json!({ "ok": false, "why": "So many Secret Santas were made here today that the limit is reached. Please come back tomorrow." })
                 } else {
                     s.made_today += 1;
+                    s.guests.entry(pid).or_default().making = Some(now);
                     json!({ "ok": true })
                 }
             }
@@ -1509,6 +1530,9 @@ impl Kit for Desk {
             "make_release" => {
                 s.roll(ctx.now);
                 s.made_today = s.made_today.saturating_sub(1);
+                if let Some(g) = s.guests.get_mut(&pid) {
+                    g.making = None;
+                }
                 json!({})
             }
             // The Santa is made: this guest's card (and only theirs) shows it
@@ -1547,7 +1571,9 @@ impl Kit for Desk {
                     delete_on: made_fact(&body["delete_on"]),
                     at: ctx.now,
                 };
-                s.guests.entry(pid).or_default().made = Some(made);
+                let g = s.guests.entry(pid).or_default();
+                g.made = Some(made);
+                g.making = None;
                 json!({})
             }
             // The worker couldn't go on (its bot is gone): nothing is running for this guest
@@ -1747,6 +1773,34 @@ mod tests {
 
     fn players(now: DateTime<Utc>) -> Vec<Player> {
         ["ann", "ben"].iter().map(|n| Player { id: format!("pl_{n}"), name: n.to_string(), avatar: "fox".into(), team: None, joined_at: now }).collect()
+    }
+
+    #[test]
+    fn a_make_desk_makes_one_santa_at_a_time_per_guest() {
+        let now = Utc::now();
+        let spec = json!({ "title": "Santa desk", "make": "santa", "needs_pin": false });
+        let players = players(now);
+        let mut st = Desk.init(&spec);
+        let ev = |st: &mut Value, at: DateTime<Utc>, name: &str, who: &str| {
+            let mut ctx = KitCtx::new(&spec, &players, at);
+            Desk.server_event(&mut ctx, st, name, &json!({ "guest": who })).unwrap()
+        };
+        assert_eq!(ev(&mut st, now, "make_reserve", "pl_ann")["ok"], true);
+        let again = ev(&mut st, now, "make_reserve", "pl_ann");
+        assert_eq!(again["ok"], false, "the second waits while the first is made");
+        assert_eq!(again["why"], MAKING_NOW);
+        assert_eq!(ev(&mut st, now, "make_reserve", "pl_ben")["ok"], true, "another guest isn't held up");
+        // Given back: the next one may go
+        ev(&mut st, now, "make_release", "pl_ann");
+        assert_eq!(ev(&mut st, now, "make_reserve", "pl_ann")["ok"], true);
+        // Made: the place is free (the live-Santa check then says no)
+        let mut ctx = KitCtx::new(&spec, &players, now);
+        Desk.server_event(&mut ctx, &mut st, "made", &json!({ "guest": "pl_ann", "code": "S1", "organizer_url": "/p/S1#host=k" })).unwrap();
+        assert_eq!(ev(&mut st, now, "make_reserve", "pl_ann")["ok"], true);
+        // A make the box never finished stops holding the place after 5 minutes
+        assert_eq!(ev(&mut st, now + Duration::minutes(4), "make_reserve", "pl_ann")["ok"], false);
+        assert_eq!(ev(&mut st, now + Duration::minutes(MAKING_STALE_MINUTES), "make_reserve", "pl_ann")["ok"], true);
+        assert!(Desk.strangers(&spec) && !Desk.strangers(&json!({ "title": "x", "guide": "g" })));
     }
 
     fn say(st: &mut Value, ctx: &mut KitCtx, who: &str, text: &str) -> Result<(), KitError> {

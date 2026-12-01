@@ -326,6 +326,13 @@ fn fail(msg: impl Into<String>) -> (String, bool) {
     (msg.into(), true)
 }
 
+/// Whether `guest` of make desk `desk` has a Santa that is still open.
+async fn live_santa(state: &AppState, desk: &str, guest: &str) -> bool {
+    let Ok(Some(d)) = pocket::snapshot(state, desk).await else { return false };
+    let Some(code) = desk::made_code(&d.kit_state, guest) else { return false };
+    matches!(pocket::snapshot(state, &code).await, Ok(Some(s)) if s.row.state == crate::db::pocket::OPEN)
+}
+
 /// `santa_create` in a maker turn: the Santa for `maker`'s guest.
 pub async fn call(state: &AppState, scope: &SelfScope, maker: &Maker, args: &Value) -> (String, bool) {
     if !santa_tool::enabled(state).await {
@@ -342,22 +349,23 @@ pub async fn call(state: &AppState, scope: &SelfScope, maker: &Maker, args: &Val
         return fail(SWITCHED_OFF);
     }
     let Some(guest) = d.players.iter().find(|p| p.id == maker.guest) else { return fail(NOT_MADE) };
-    // One live Santa per guest
-    if let Some(code) = desk::made_code(&d.kit_state, &maker.guest) {
-        if matches!(pocket::snapshot(state, &code).await, Ok(Some(s)) if s.row.state == crate::db::pocket::OPEN) {
-            return fail(ONE_LIVE);
-        }
-    }
     let spec = match maker_spec(spec, &guest.name, now) {
         Ok(s) => s,
         Err(e) => return fail(format!("Nothing was made: {e}")),
     };
-    // Today's count, before it's made (given back if it isn't)
+    // Today's count and this guest's one make at a time, before it's made (given back if it
+    // isn't). The reservation is taken under the desk's lock, so of two parallel calls for one
+    // guest only one gets past here until the other is made or given back
     let guest_arg = json!({ "guest": maker.guest });
     match pocket::server_event(state, &maker.desk, "make_reserve", &guest_arg).await {
         Ok(r) if r["ok"] == json!(true) => {}
         Ok(r) => return fail(r["why"].as_str().unwrap_or(NOT_MADE).to_string()),
         Err(_) => return fail(NOT_MADE),
+    }
+    // One live Santa per guest, read after reserving: an earlier call has made its card by now
+    if live_santa(state, &maker.desk, &maker.guest).await {
+        let _ = pocket::server_event(state, &maker.desk, "make_release", &guest_arg).await;
+        return fail(ONE_LIVE);
     }
     // No origin chat: a Santa's reminder and results (names, and at the reveal who gave to whom)
     // are never posted into the guest's desk thread, which the bot reads back on the next turn.

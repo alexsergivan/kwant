@@ -237,6 +237,13 @@ pub trait Kit: Send + Sync + 'static {
     fn nameless_join(&self) -> bool {
         false
     }
+    /// santa-public round 3: `true` when the guests are strangers to each other (a public make
+    /// desk). A taken name then gets the next free number ("Anna" → "Anna 2") instead of 409
+    /// `name_taken`, and nobody signs in again by name (`rejoin` answers 403 `no_rejoin`): the
+    /// phone's own key is the only way back, so a stranger who types "Anna" never becomes Anna.
+    fn strangers(&self, _spec: &Value) -> bool {
+        false
+    }
     /// A plain line the guest page and the person's card show before anyone types (plan rules 9
     /// and 11), beside the retention line. `None` (the default): nothing beyond retention.
     fn notice(&self, _spec: &Value) -> Option<&'static str> {

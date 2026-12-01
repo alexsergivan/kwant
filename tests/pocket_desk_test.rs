@@ -56,7 +56,11 @@ fn fresh_ip() -> String {
 
 /// A request to the guest port: with a guest's cookie or the host's key.
 async fn gsend(d: &D, method: &str, uri: &str, body: Option<Value>, cookie: Option<(&str, &str)>, bearer: Option<&str>) -> Res {
-    let ip = fresh_ip();
+    gsend_from(d, &fresh_ip(), method, uri, body, cookie, bearer).await
+}
+
+/// [`gsend`] from one given address (the limits per address).
+async fn gsend_from(d: &D, ip: &str, method: &str, uri: &str, body: Option<Value>, cookie: Option<(&str, &str)>, bearer: Option<&str>) -> Res {
     let mut req = Request::builder().method(method).uri(uri).header("host", GHOST).header("content-type", "application/json").header("x-forwarded-for", ip);
     if let Some((k, v)) = cookie {
         req = req.header("cookie", format!("{k}={v}"));
@@ -847,4 +851,183 @@ async fn a_santa_desk_makes_one_santa_for_the_guest_and_runs_nothing_else() {
         let info = gsend(&d, "GET", &format!("/api/pocket/{c}/info"), None, None, None).await;
         assert_eq!(info.body["made_with"], json!({ "text": pocket::MADE_WITH_TEXT, "url": pocket::MADE_WITH_URL }), "{}", info.body);
     }
+}
+
+// ---- santa-public round 3: strangers on a make desk ---------------------------------------------
+
+fn guest_key(r: &Res, code: &str) -> Option<String> {
+    let cookie = guest::guest_cookie(code);
+    r.headers
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find_map(|c| c.split(';').next()?.split_once('=').filter(|(k, _)| *k == cookie).map(|(_, v)| v.to_string()))
+}
+
+/// What only a Santa's organizer may hold: the card, its link and its key.
+fn has_organizer_bits(v: &Value, host_key: &str) -> bool {
+    let t = v.to_string();
+    t.contains("santa_ready") || t.contains("organizer_url") || t.contains("#host=") || t.contains(host_key)
+}
+
+/// A Santa made for `guest` the way the bot's tool call makes it; returns the tool's answer.
+async fn make_santa(d: &D, desk: &str, guest: &str, title: &str) -> (String, bool) {
+    let scope = kwnt::server::continuity::SelfScope { kwant_id: d.env.a.clone(), ..Default::default() };
+    let maker = kwnt::server::santa_desk::Maker { desk: desk.into(), guest: guest.into() };
+    kwnt::server::santa_desk::call(&d.env.state, &scope, &maker, &santa_args(title)).await
+}
+
+fn card_of(state: &Value) -> Option<Value> {
+    msgs(state).into_iter().find(|m| m["card"]["kind"] == "santa_ready").map(|m| m["card"].clone())
+}
+
+fn host_key_of(card: &Value) -> String {
+    card["organizer_url"].as_str().unwrap().split_once("#host=").unwrap().1.to_string()
+}
+
+#[tokio::test]
+async fn a_stranger_who_types_a_taken_name_on_a_make_desk_is_someone_else() {
+    let d = setup().await;
+    let (code, desk_host) = desk(&d, json!({ "make": "santa", "needs_pin": false })).await;
+    let (ann, ann_key) = joined(&d, &code, "Anna").await;
+    let (text, failed) = make_santa(&d, &code, &ann, "Anna's Santa").await;
+    assert!(!failed, "{text}");
+    let host_key = host_key_of(&card_of(&state_of(&d, &code, &ann_key).await).expect("Anna's card"));
+
+    // B1: a second visitor who types "Anna" joins as "Anna 2", a different guest with no card
+    let r = gsend(&d, "POST", &format!("/api/pocket/{code}/join"), Some(json!({ "name": "anna" })), None, None).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
+    assert_eq!(r.body["me"]["name"], "Anna 2");
+    assert_ne!(r.body["me"]["id"], json!(ann));
+    assert!(!has_organizer_bits(&r.body, &host_key), "{}", r.body);
+    let other_id = r.body["me"]["id"].as_str().unwrap().to_string();
+    let other_key = guest_key(&r, &code).expect("the newcomer's own cookie");
+    let other = state_of(&d, &code, &other_key).await;
+    assert!(!has_organizer_bits(&other, &host_key), "{other}");
+    let r = gsend(&d, "POST", &format!("/api/pocket/{code}/join"), Some(json!({ "name": "Anna" })), None, None).await;
+    assert_eq!(r.body["me"]["name"], "Anna 3", "{}", r.body);
+    // A name at the longest still gets its number, cut to fit
+    let long = "Aleksandra Ivanovaxy";
+    assert_eq!(long.chars().count(), pocket::words::NAME_MAX);
+    joined(&d, &code, long).await;
+    let r = gsend(&d, "POST", &format!("/api/pocket/{code}/join"), Some(json!({ "name": long })), None, None).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
+    assert_eq!(r.body["me"]["name"], "Aleksandra Ivanova 2");
+
+    // Nobody signs in again by name: refused before the name is looked at, and no cookie
+    for name in ["Anna", "Anna 2", "Nobody"] {
+        let r = gsend(&d, "POST", &format!("/api/pocket/{code}/rejoin"), Some(json!({ "name": name, "pin": "4821" })), None, None).await;
+        assert_eq!(r.status, StatusCode::FORBIDDEN, "{name}: {}", r.body);
+        assert_eq!(r.body["error"], "no_rejoin", "{}", r.body);
+        assert_eq!(r.body["message"], pocket::NO_REJOIN);
+        assert!(guest_key(&r, &code).is_none() && !has_organizer_bits(&r.body, &host_key), "{name}: {}", r.body);
+    }
+    // Anna's own key still opens her page, with her card
+    assert!(has_organizer_bits(&state_of(&d, &code, &ann_key).await, &host_key));
+
+    // The desk's owner, looking at Anna's conversation, never sees her organizer link
+    let owner = host_get(&d, &code, &desk_host, &format!("?view=guest:{ann}")).await;
+    assert_eq!(owner.status, StatusCode::OK, "{}", owner.body);
+    assert!(owner.body.to_string().contains("Anna"), "the owner's view of Anna: {}", owner.body);
+    assert!(!has_organizer_bits(&owner.body, &host_key), "{}", owner.body);
+    let owner = host_get(&d, &code, &desk_host, "").await;
+    assert!(!has_organizer_bits(&owner.body, &host_key), "{}", owner.body);
+
+    // Two guests, two Santas: each sees only their own card
+    let (text, failed) = make_santa(&d, &code, &other_id, "Office Santa").await;
+    assert!(!failed, "{text}");
+    let other = state_of(&d, &code, &other_key).await;
+    let other_host = host_key_of(&card_of(&other).expect("Anna 2's card"));
+    assert_ne!(other_host, host_key);
+    assert!(!other.to_string().contains(&host_key) && !other.to_string().contains("Anna's Santa"), "{other}");
+    let mine = state_of(&d, &code, &ann_key).await;
+    assert!(!mine.to_string().contains(&other_host) && !mine.to_string().contains("Office Santa"), "{mine}");
+    let owner = host_get(&d, &code, &desk_host, &format!("?view=guest:{other_id}")).await;
+    assert!(!has_organizer_bits(&owner.body, &other_host), "{}", owner.body);
+}
+
+#[tokio::test]
+async fn a_desk_that_makes_nothing_still_says_name_taken_and_lets_its_guest_back_by_name() {
+    let d = setup().await;
+    let (code, _) = desk(&d, json!({})).await;
+    let (ann, _) = joined(&d, &code, "Anna").await;
+    let r = gsend(&d, "POST", &format!("/api/pocket/{code}/join"), Some(json!({ "name": "Anna", "pin": "1111" })), None, None).await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    assert_eq!(r.body["error"], "name_taken");
+    let r = gsend(&d, "POST", &format!("/api/pocket/{code}/rejoin"), Some(json!({ "name": "Anna", "pin": "4821" })), None, None).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["me"]["id"], json!(ann));
+    assert!(guest_key(&r, &code).is_some());
+    // Many guests from one address are fine here (a holiday flat's Wi-Fi)
+    let ip = fresh_ip();
+    for n in 0..5 {
+        let r = gsend_from(&d, &ip, "POST", &format!("/api/pocket/{code}/join"), Some(json!({ "name": format!("Guest {n}"), "pin": "4821" })), None, None).await;
+        assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
+    }
+}
+
+#[tokio::test]
+async fn a_make_desk_takes_3_new_guests_an_hour_from_one_address() {
+    let d = setup().await;
+    let (code, _) = desk(&d, json!({ "make": "santa", "needs_pin": false })).await;
+    let ip = fresh_ip();
+    let uri = format!("/api/pocket/{code}/join");
+    // A refused join (no name) adds nobody and spends nothing
+    let r = gsend_from(&d, &ip, "POST", &uri, Some(json!({ "name": "" })), None, None).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
+    let mut keys = Vec::new();
+    for name in ["Ann", "Ben", "Cy"] {
+        let r = gsend_from(&d, &ip, "POST", &uri, Some(json!({ "name": name })), None, None).await;
+        assert_eq!(r.status, StatusCode::CREATED, "{name}: {}", r.body);
+        keys.push(guest_key(&r, &code).unwrap());
+    }
+    let r = gsend_from(&d, &ip, "POST", &uri, Some(json!({ "name": "Dee" })), None, None).await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "{}", r.body);
+    assert_eq!(r.body["error"], "slow_down");
+    assert_eq!(r.body["limit"], "network");
+    assert_eq!(r.body["message"], pocket::limits::STRANGER_JOINS_FULL);
+    assert!(guest_key(&r, &code).is_none());
+    // A guest already in, on their own phone, is no new guest
+    let cookie = guest::guest_cookie(&code);
+    let r = gsend_from(&d, &ip, "POST", &uri, Some(json!({ "name": "Ann" })), Some((&cookie, &keys[0])), None).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    // Another address has its own 3
+    let r = gsend(&d, "POST", &uri, Some(json!({ "name": "Dee" })), None, None).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
+    assert_eq!(d.env.state.db.pocket_players(&code).await.unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn a_full_make_desk_says_guest_max() {
+    let d = setup().await;
+    let (code, _) = desk(&d, json!({ "make": "santa", "needs_pin": false, "max_guests": 2 })).await;
+    joined(&d, &code, "Ann").await;
+    joined(&d, &code, "Ann").await;
+    let r = gsend(&d, "POST", &format!("/api/pocket/{code}/join"), Some(json!({ "name": "Ann" })), None, None).await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    assert_eq!(r.body["error"], "guest_max", "{}", r.body);
+    assert_eq!(r.body["max_guests"], 2);
+    assert_eq!(d.env.state.db.pocket_players(&code).await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn two_santa_creates_at_once_for_one_guest_make_one_santa() {
+    let d = setup().await;
+    let (code, _) = desk(&d, json!({ "make": "santa", "needs_pin": false })).await;
+    let (ann, ann_key) = joined(&d, &code, "Ann").await;
+    let ((a, a_failed), (b, b_failed), (c, c_failed)) =
+        tokio::join!(make_santa(&d, &code, &ann, "One"), make_santa(&d, &code, &ann, "Two"), make_santa(&d, &code, &ann, "Three"));
+    let made = [a_failed, b_failed, c_failed].iter().filter(|f| !**f).count();
+    assert_eq!(made, 1, "exactly one is made: {a} | {b} | {c}");
+    for (t, failed) in [(&a, a_failed), (&b, b_failed), (&c, c_failed)] {
+        if failed {
+            assert!(t == kwnt::server::santa_desk::ONE_LIVE || t == pocket::desk::MAKING_NOW, "{t}");
+        }
+    }
+    let santas = d.env.state.db.pocket_list().await.unwrap().into_iter().filter(|p| p.kit == "santa").count();
+    assert_eq!(santas, 1, "one Santa pocket");
+    let s = state_of(&d, &code, &ann_key).await;
+    assert_eq!(msgs(&s).iter().filter(|m| m["card"]["kind"] == "santa_ready").count(), 1);
+    let (t, failed) = make_santa(&d, &code, &ann, "Four").await;
+    assert!(failed && t == kwnt::server::santa_desk::ONE_LIVE, "{t}");
 }

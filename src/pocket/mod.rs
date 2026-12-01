@@ -1106,7 +1106,7 @@ pub async fn join(state: &AppState, code: &str, req: JoinRequest) -> PResult<(Pl
     // A nameless kit (the queue, pa11b): the guest sends nothing and gets a key; whatever came in
     // the body is dropped, and the player's name key is its own id so it never collides
     let nameless = s.as_ref().and_then(|s| s.kit()).is_some_and(|k| k.nameless_join());
-    let (name, name_key, avatar, team) = if nameless {
+    let (mut name, mut name_key, avatar, team) = if nameless {
         (String::new(), id.clone(), String::new(), None)
     } else {
         let (name, name_key) = cleaned?;
@@ -1127,11 +1127,16 @@ pub async fn join(state: &AppState, code: &str, req: JoinRequest) -> PResult<(Pl
     };
     if !nameless {
         if let Some(existing) = state.db.pocket_player_by_name(code, &name_key).await? {
-            return Err(if existing.removed_at.is_some() {
-                PocketError::new(StatusCode::FORBIDDEN, "removed", "The host removed this name.")
+            // santa-public round 3: strangers never share a name, so nobody can claim another's
+            if kit.strangers(&s.spec) {
+                (name, name_key) = free_name(state, code, &name).await?;
             } else {
-                PocketError::new(StatusCode::CONFLICT, "name_taken", "Someone already joined with that name. If it's you, open your page again.")
-            });
+                return Err(if existing.removed_at.is_some() {
+                    PocketError::new(StatusCode::FORBIDDEN, "removed", "The host removed this name.")
+                } else {
+                    PocketError::new(StatusCode::CONFLICT, "name_taken", "Someone already joined with that name. If it's you, open your page again.")
+                });
+            }
         }
     }
     if s.players.len() >= rules.max_players {
@@ -1166,6 +1171,26 @@ pub async fn join(state: &AppState, code: &str, req: JoinRequest) -> PResult<(Pl
     save(state, code, &kit_state, ctx, now).await?;
     Ok((row, key))
 }
+
+/// The most numbers [`free_name`] tries ("Anna 2" … "Anna 500"): more than a desk's seats.
+const NAME_NUMBER_MOST: usize = 500;
+
+/// santa-public round 3: the first free "Name N" (N from 2) for a stranger whose name is taken,
+/// the name cut so it stays within [`words::NAME_MAX`].
+async fn free_name(state: &AppState, code: &str, name: &str) -> PResult<(String, String)> {
+    for n in 2..=NAME_NUMBER_MOST {
+        let tail = format!(" {n}");
+        let base: String = name.chars().take(words::NAME_MAX.saturating_sub(tail.chars().count())).collect();
+        let Ok((shown, key)) = words::clean_name(&format!("{}{tail}", base.trim_end())) else { continue };
+        if state.db.pocket_player_by_name(code, &key).await?.is_none() {
+            return Ok((shown, key));
+        }
+    }
+    Err(PocketError::new(StatusCode::CONFLICT, "name_taken", "That name is taken here. Pick another name."))
+}
+
+/// santa-public round 3: what `rejoin` answers on a desk whose guests are strangers.
+pub const NO_REJOIN: &str = "You can only get back in on the phone you joined with. To start again, join with another name.";
 
 async fn save(state: &AppState, code: &str, kit_state: &Value, ctx: KitCtx<'_>, now: DateTime<Utc>) -> PResult<()> {
     let forgot = ctx.forgot;
@@ -1205,6 +1230,11 @@ pub async fn rejoin(state: &AppState, code: &str, req: RejoinRequest) -> PResult
     let _g = lock.lock().await;
     let s = snapshot(state, code).await?.ok_or_else(PocketError::not_found)?;
     let rules = s.rules().ok_or_else(PocketError::not_found)?;
+    // santa-public round 3: no name-only way back where guests are strangers (checked before the
+    // name, so the answer never says whether a name is here)
+    if s.kit().is_some_and(|k| k.strangers(&s.spec)) {
+        return Err(PocketError::new(StatusCode::FORBIDDEN, "no_rejoin", NO_REJOIN));
+    }
     let now = Utc::now();
     let name_key = words::clean_name(&req.name).map(|(_, k)| k).map_err(|_| no_such_name())?;
     let p = state.db.pocket_player_by_name(code, &name_key).await?.ok_or_else(no_such_name)?;
