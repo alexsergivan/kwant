@@ -858,7 +858,7 @@ async fn settle_keys(state: &AppState, p: &BotPlan) {
     let ready = super::guide::ready_engines(state, &SpaceId::new(&p.space_id)).await;
     for row in waiting {
         let id = yours_fields(row)["control_id"].as_str().unwrap_or("").to_string();
-        if ready.iter().any(|e| *e == id) {
+        if ready.contains(&id) {
             finish_yours(state, p, row, "Done: the key is in.").await;
         }
     }
