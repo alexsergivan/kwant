@@ -1201,9 +1201,9 @@ mod tests {
       "_g-Bsx4iv6B.js": { "file": "g-Bsx4iv6B.js", "name": "pin", "imports": ["index.html"] },
       "_g-screen-CiV1uodV.js": { "file": "g-screen-CiV1uodV.js", "name": "screen-kit", "css": ["g-screen-DDnNgybH.css"] },
       "index.html": { "file": "g-CLOlplx-.js", "name": "index", "src": "index.html", "isEntry": true,
-        "dynamicImports": ["src/wall/screen-wall.ts", "src/screen/screen.ts", "src/remote/remote.ts", "src/santa/app.ts", "src/wall/wall.ts"],
+        "dynamicImports": ["src/wall/screen-wall.ts", "src/screen/screen.ts", "src/remote/remote.ts", "src/santa/santa.ts", "src/wall/wall.ts"],
         "css": ["g-C217eN2_.css"], "assets": ["inter-guest-7Mrhzw1r.woff2"] },
-      "src/santa/app.ts": { "file": "g-BaJmXTTC.js", "name": "app", "src": "src/santa/app.ts", "isDynamicEntry": true,
+      "src/santa/santa.ts": { "file": "g-BaJmXTTC.js", "name": "santa", "src": "src/santa/santa.ts", "isDynamicEntry": true,
         "imports": ["index.html", "_g-Bsx4iv6B.js"] },
       "src/wall/wall.ts": { "file": "g-DlP3H-VQ.js", "name": "wall", "src": "src/wall/wall.ts", "isDynamicEntry": true,
         "imports": ["index.html", "_g-Bsx4iv6B.js", "_g-BelQZJRj.js"], "css": ["g-CPZ3uKF4.css"], "dynamicImports": ["src/wall/screen-wall.ts"] },
@@ -1275,17 +1275,17 @@ mod tests {
         assert!(!page.contains("evil.example/x.js\""), "{page}");
         // Only plain file names from the manifest become links
         let bad = json!({
-            "src/santa/app.ts": { "file": "g-ok1.js", "imports": ["a", "b", "c", "d", "e", "f"], "css": ["x\" onload=\"alert(1).css", "g-ok2.css"] },
+            "src/santa/santa.ts": { "file": "g-ok1.js", "imports": ["a", "b", "c", "d", "e", "f"], "css": ["x\" onload=\"alert(1).css", "g-ok2.css"] },
             "a": { "file": "//evil.example/x.js" }, "b": { "file": "../x.js" }, "c": { "file": "x y.js" },
             "d": { "file": "index.html" }, "e": { "file": "javascript:alert(1)" }, "f": { "file": 7 }
         });
         assert_eq!(
-            kit_preload_links(&bad, INDEX, "src/santa/app.ts"),
+            kit_preload_links(&bad, INDEX, "src/santa/santa.ts"),
             r#"<link rel="modulepreload" crossorigin href="/p/_a/g-ok1.js"><link rel="preload" as="style" crossorigin href="/p/_a/g-ok2.css">"#
         );
         // An import loop ends
-        let looped = json!({ "src/santa/app.ts": { "file": "g-a.js", "imports": ["_b"] }, "_b": { "file": "g-b.js", "imports": ["src/santa/app.ts", "_b"] } });
-        assert_eq!(kit_preload_links(&looped, INDEX, "src/santa/app.ts").matches("<link").count(), 2);
+        let looped = json!({ "src/santa/santa.ts": { "file": "g-a.js", "imports": ["_b"] }, "_b": { "file": "g-b.js", "imports": ["src/santa/santa.ts", "_b"] } });
+        assert_eq!(kit_preload_links(&looped, INDEX, "src/santa/santa.ts").matches("<link").count(), 2);
     }
 
     #[test]
