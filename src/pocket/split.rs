@@ -435,6 +435,16 @@ impl St {
         self.host_seat.as_deref().and_then(|id| self.member(id)).map_or_else(|| "the host".into(), |m| m.name.clone())
     }
 
+    /// The host mid-sentence, said once: "Oleks (the host)", else "the host".
+    fn host_ref(&self) -> String {
+        self.host_seat.as_deref().and_then(|id| self.member(id)).map_or_else(|| "the host".into(), |m| format!("{} (the host)", m.name))
+    }
+
+    /// Whether a tag (a member id, or "host") is the host.
+    fn is_host_tag(&self, tag: &str) -> bool {
+        tag == "host" || self.host_seat.as_deref() == Some(tag)
+    }
+
     fn by_key(&self, k: &str) -> Option<&Member> {
         self.members.iter().find(|m| key(&m.name).as_deref() == Some(k))
     }
@@ -724,7 +734,7 @@ fn str_field<'a>(body: &'a Value, f: &str) -> Option<&'a str> {
 fn clean_what(raw: Option<&str>) -> Result<String, KitError> {
     let raw = raw.unwrap_or("");
     words::clean_text(raw, WHAT_MAX).map_err(|e| match e {
-        words::TextError::Empty => coded(400, "what_empty", "Say what it was for."),
+        words::TextError::Empty => coded(400, "what_empty", "Say what it was, like Dinner or Taxi."),
         words::TextError::TooLong(_) => coded(400, "what_long", format!("At most {WHAT_MAX} characters.")),
         words::TextError::NotAllowed => coded(400, "what_not_allowed", "Please use other words."),
     })
@@ -736,7 +746,7 @@ fn amount_error(code: &'static str, cur: Currency) -> KitError {
         "amount_zero" => "The amount can't be 0.".to_string(),
         "amount_too_big" => format!("One cost can be at most {}.", fmt(MAX_MINOR, cur)),
         _ if cur.minor == 0 => "Type a whole amount, like 1500.".to_string(),
-        _ => "Type the amount like 12.50 or 12,50.".to_string(),
+        _ => "Type the amount like 12.50 or 12,50: one decimal mark, two digits after it at most.".to_string(),
     };
     coded(400, code, message)
 }
@@ -760,7 +770,7 @@ impl St {
 
     /// The split as member ids, in list order, each once.
     fn split(&self, body: &Value) -> Result<Vec<String>, KitError> {
-        let ids = body.get("split").and_then(Value::as_array).ok_or_else(|| coded(400, "split_empty", "Pick who it was for."))?;
+        let ids = body.get("split").and_then(Value::as_array).ok_or_else(|| coded(400, "split_empty", "Tick at least one person to split it with."))?;
         let mut picked = Vec::new();
         for v in ids {
             let id = v.as_str().unwrap_or("");
@@ -770,7 +780,7 @@ impl St {
         picked.sort_unstable();
         picked.dedup();
         if picked.is_empty() {
-            return Err(coded(400, "split_empty", "Pick who it was for."));
+            return Err(coded(400, "split_empty", "Tick at least one person to split it with."));
         }
         Ok(picked.into_iter().map(|i| self.members[i].id.clone()).collect())
     }
@@ -780,7 +790,12 @@ impl St {
         let i = self.costs.iter().position(|c| c.id == id).ok_or_else(|| coded(404, "gone", "That cost was deleted."))?;
         let c = &self.costs[i];
         if !(actor.host || actor.tag() == c.added_by) {
-            return Err(coded(403, "not_yours", format!("Only {} or {} can change this cost.", self.name_of(&c.added_by), self.host_name())));
+            let msg = if self.is_host_tag(&c.added_by) {
+                format!("Only {} can change this cost.", self.host_ref())
+            } else {
+                format!("Only {} (who added it) or {} can change this cost.", self.name_of(&c.added_by), self.host_ref())
+            };
+            return Err(coded(403, "not_yours", msg));
         }
         if self.locked_at.is_some() {
             return Err(self.locked_error());
@@ -869,7 +884,7 @@ impl St {
             return Err(coded(403, "not_yours", "Only the two people in a payment, or the host, can mark it paid."));
         }
         if !self.settle().iter().any(|(d, c, x)| *d == from && *c == to && *x == cents) {
-            return Err(coded_with(409, "settle_changed", "The list changed: someone added or changed a cost.", json!({ "settle": self.settle_json(Some(actor), true) })));
+            return Err(coded_with(409, "settle_changed", "The list just changed: someone changed a cost or marked a payment. Here it is again.", json!({ "settle": self.settle_json(Some(actor), true) })));
         }
         if self.payments.len() >= MAX_PAYMENTS {
             return Err(coded(409, "too_many_payments", "This trip can't take more payments."));
@@ -880,11 +895,11 @@ impl St {
         let amount = fmt(cents, self.currency());
         let who = self.name_of(&tag);
         if tag != to {
-            let text = if tag == from { format!("{who} marked paid: {amount} to you") } else { format!("{who} marked paid: {} pays you {amount}", self.name_of(&from)) };
+            let text = if tag == from { format!("{who} marked paid: {amount} to you") } else { format!("{who} marked paid: {} paid you {amount}", self.name_of(&from)) };
             self.notify(&to, "paid", text, now);
         }
         if tag != from {
-            let text = if tag == to { format!("{who} marked your payment paid: {amount}") } else { format!("{who} marked paid: you pay {} {amount}", self.name_of(&to)) };
+            let text = if tag == to { format!("{who} marked your payment paid: {amount}") } else { format!("{who} marked paid: you paid {} {amount}", self.name_of(&to)) };
             self.notify(&from, "paid", text, now);
         }
         Ok(())
@@ -894,7 +909,13 @@ impl St {
         let id = str_field(body, "payment_id").ok_or_else(|| bad("Which payment?"))?;
         let i = self.payments.iter().position(|p| p.id == id).ok_or_else(|| coded(404, "gone", "That payment isn't marked paid any more."))?;
         if !(actor.host || actor.tag() == self.payments[i].marked_by) {
-            return Err(coded(403, "not_yours", format!("Only {} or {} can undo this.", self.name_of(&self.payments[i].marked_by), self.host_name())));
+            let by = &self.payments[i].marked_by;
+            let msg = if self.is_host_tag(by) {
+                format!("Only {} can undo this.", self.host_ref())
+            } else {
+                format!("Only {} (who marked it) or {} can undo this.", self.name_of(by), self.host_ref())
+            };
+            return Err(coded(403, "not_yours", msg));
         }
         self.payments.remove(i);
         Ok(())
@@ -975,7 +996,11 @@ impl Kit for Split {
                 let host = s.host_name();
                 Err(coded(403, "host_seat", format!("That's {host}'s place. {host} opens it from kwant.")))
             }
-            Some(m) if m.player_id.is_some() => Err(coded(409, "name_taken", "Someone already joined with that name. If it's you, open your page again.")),
+            Some(m) if m.player_id.is_some() => Err(coded(
+                409,
+                "name_taken",
+                format!("{} has already joined, on another phone. If that was you, open your page with your PIN. If it wasn't, tell {}.", m.name, s.host_name()),
+            )),
             Some(_) => Ok(()),
             None if !s.open_list => Err(coded(403, "not_on_list", format!("That name isn't on the trip. Ask {} to add you.", s.host_name()))),
             None if s.members.len() >= MAX_PEOPLE => Err(coded(409, "full", format!("A trip has at most {MAX_PEOPLE} people."))),
@@ -1097,10 +1122,10 @@ impl Kit for Split {
         let s = load(state);
         let b = s.balances();
         let my_net = s.host_seat.as_deref().and_then(|id| s.index(id)).map(|i| b[i].net);
-        let last = s.costs.last().map(|c| json!({ "what": c.what, "by": s.name_of(&c.added_by), "at": c.added_at }));
+        let last = s.costs.last().map(|c| json!({ "what": c.what, "by": if c.added_by == "host" { "the host".to_string() } else { s.name_of(&c.added_by) }, "at": c.added_at }));
         json!({
             "people": s.members.len(),
-            "joined": s.members.iter().filter(|m| m.player_id.is_some()).count(),
+            "joined": s.members.iter().filter(|m| m.player_id.is_some() || s.host_seat.as_deref() == Some(m.id.as_str())).count(),
             "costs": s.costs.len(),
             "total_cents": s.total(),
             "currency": s.currency().json(),
@@ -1671,6 +1696,70 @@ mod tests {
         }
         assert_eq!(Split.end_summary(&state).unwrap(), "8 costs, €1,039.43. Not marked paid yet: Kai pays Ben €15.34, Zoe pays Oleks €163.55.");
         assert_eq!(Split.end_summary(&Split.init(&spec)).unwrap(), "No costs were added.");
+    }
+
+    fn msg(r: Result<(), KitError>) -> String {
+        match r {
+            Err(KitError::Coded { message, .. }) => message,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Mira's copy check at a340f8a1: the host is named once, notices are past tense, the host seat counts as joined.
+    #[test]
+    fn the_words_a_guest_sees_name_the_host_once() {
+        let (spec, mut state, ps) = joined();
+        add_lisbon(&spec, &ps, &mut state);
+        let ben = guest("p3");
+        // c1 is Kai's taxi, c2 is the host's Airbnb (added from the host seat)
+        assert_eq!(msg(act(&spec, &ps, &mut state, &ben, "delete_cost", json!({"id": "c1"}))), "Only Kai (who added it) or Oleks (the host) can change this cost.");
+        assert_eq!(msg(act(&spec, &ps, &mut state, &ben, "delete_cost", json!({"id": "c2"}))), "Only Oleks (the host) can change this cost.");
+        // The host marks Kai pays Ben: both hear it in the past tense
+        act(&spec, &ps, &mut state, &guest("p2"), "mark_paid", json!({"from": "m2", "to": "m1", "cents": 15062})).unwrap();
+        act(&spec, &ps, &mut state, &Viewer::Host, "mark_paid", json!({"from": "m4", "to": "m3", "cents": 1534})).unwrap();
+        let st = load(&state);
+        let text = |to: &str| st.notices.iter().filter(|n| n.to == to).map(|n| n.text.clone()).collect::<Vec<_>>();
+        assert_eq!(text("m3"), ["Oleks marked paid: Kai paid you €15.34"]);
+        assert_eq!(text("m4"), ["Oleks marked paid: you paid Ben €15.34"]);
+        let pay = |from: &str| st.payments.iter().find(|p| p.from == from).unwrap().id.clone();
+        let (by_host, by_ana) = (pay("m4"), pay("m2"));
+        assert_eq!(msg(act(&spec, &ps, &mut state, &guest("p5"), "undo_paid", json!({"payment_id": by_host}))), "Only Oleks (the host) can undo this.");
+        assert_eq!(msg(act(&spec, &ps, &mut state, &guest("p5"), "undo_paid", json!({"payment_id": by_ana}))), "Only Ana (who marked it) or Oleks (the host) can undo this.");
+        // A name that already joined says who to tell
+        let ctx = KitCtx::new(&spec, &ps, at("2026-06-13T10:00:00Z"));
+        let taken = Split.admit(&ctx, &state, "ana").map_err(|e| msg(Err(e)));
+        assert_eq!(taken, Err("Ana has already joined, on another phone. If that was you, open your page with your PIN. If it wasn't, tell Oleks.".to_string()));
+        // The card's count: four guests plus the host seat
+        assert_eq!(Split.host_summary(&ctx, &state)["joined"], 5);
+        assert_eq!(Split.host_summary(&KitCtx::new(&spec, &[], at("2026-06-12T09:00:00Z")), &Split.init(&spec))["joined"], 1, "the host seat alone");
+        // Bad input words
+        let body = json!({"what": " ", "amount": "1", "paid_by": "m3", "split": ["m3"]});
+        assert_eq!(msg(act(&spec, &ps, &mut state, &ben, "add_cost", body)), "Say what it was, like Dinner or Taxi.");
+        let body = json!({"what": "Taxi", "amount": "1.234,50", "paid_by": "m3", "split": ["m3"]});
+        assert_eq!(msg(act(&spec, &ps, &mut state, &ben, "add_cost", body)), "Type the amount like 12.50 or 12,50: one decimal mark, two digits after it at most.");
+        let body = json!({"what": "Taxi", "amount": "1", "paid_by": "m3", "split": []});
+        assert_eq!(msg(act(&spec, &ps, &mut state, &ben, "add_cost", body)), "Tick at least one person to split it with.");
+        // A stale line says why it moved
+        let r = act(&spec, &ps, &mut state, &ben, "mark_paid", json!({"from": "m4", "to": "m3", "cents": 1}));
+        assert_eq!(msg(r), "The list just changed: someone changed a cost or marked a payment. Here it is again.");
+    }
+
+    #[test]
+    fn with_no_host_seat_the_host_is_the_host() {
+        let mut sp = spec();
+        sp.as_object_mut().unwrap().remove("host_name");
+        let mut state = Split.init(&sp);
+        let ps = vec![player("p2", "Ana"), player("p3", "Ben")];
+        for i in 0..ps.len() {
+            let ctx = KitCtx::new(&sp, &ps[..i], at("2026-06-12T09:00:00Z"));
+            assert_eq!(Split.admit(&ctx, &state, &ps[i].name.to_lowercase()), Ok(()));
+            Split.on_join(&mut KitCtx::new(&sp, &ps[..=i], at("2026-06-12T09:00:00Z")), &mut state, &ps[i]);
+        }
+        let body = json!({"what": "Groceries", "amount": "20", "paid_by": "m2", "split": ["m2", "m3"]});
+        act(&sp, &ps, &mut state, &Viewer::Host, "add_cost", body).unwrap();
+        assert_eq!(msg(act(&sp, &ps, &mut state, &guest("p3"), "delete_cost", json!({"id": "c1"}))), "Only the host can change this cost.");
+        let h = Split.host_summary(&KitCtx::new(&sp, &ps, at("2026-06-13T10:00:00Z")), &state);
+        assert_eq!((h["joined"].as_u64(), h["last"]["by"].as_str()), (Some(2), Some("the host")));
     }
 
     #[test]
