@@ -44,6 +44,8 @@ export interface ReplyMetaProps extends ReplyFacts {
   now?: number;
   /** The reply also went out to Telegram (G4): "· sent to Telegram too" after the time. */
   sentToTelegram?: boolean;
+  /** kg6b: a label after the name ("kwant guide" on Pip's replies). */
+  tag?: React.ReactNode;
   /** Steps and the reasoning item; shown with the facts when Details is open. */
   children?: React.ReactNode;
 }
@@ -92,7 +94,7 @@ export const MessageTime: React.FC<{ at?: string | number | null; now?: number; 
 const hasContent = (n: React.ReactNode) => React.Children.toArray(n).length > 0;
 
 /** A bot reply's header: one line, "Name · [Done] · 3:42 PM · Details", and a Details toggle holding the rest in words. */
-export const ReplyMeta: React.FC<ReplyMetaProps> = ({ name, at, avatar, ranOn, account, effort, tokens, cost, failed = false, outcome, openRequest, note, route, done, handoff, now, sentToTelegram = false, children }) => {
+export const ReplyMeta: React.FC<ReplyMetaProps> = ({ name, at, avatar, ranOn, account, effort, tokens, cost, failed = false, outcome, openRequest, note, route, done, handoff, now, sentToTelegram = false, tag, children }) => {
   const [open, setOpen] = useState(false);
   useEffect(() => {
     if (openRequest) setOpen(true);
@@ -141,6 +143,7 @@ export const ReplyMeta: React.FC<ReplyMetaProps> = ({ name, at, avatar, ranOn, a
       <div className={replyNameLine('sm:flex-wrap', !!told)} data-name-line-wraps={told ? '' : undefined}>
         {avatar && <span className="sm:hidden shrink-0 inline-flex">{avatar}</span>}
         <span className={REPLY_NAME}>{name}</span>
+        {tag}
         {done && <DoneMarker done={done} />}
         {handoff && <EngineChip label={[ranOn, account].filter(Boolean).join(' · ')} short={ranOn ? ranOn.split(' · ').pop() : null} handoff={handoff} />}
         <MessageTime at={at} now={now} />

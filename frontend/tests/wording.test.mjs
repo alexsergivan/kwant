@@ -47,9 +47,10 @@ const RULED_PW = /\bkwant (?:picks|picked|moves to|didn’t say)\b|\b(?:not in|r
 // program that connects, in the sheet's helper, token, MCP Server off and can't-reach copy and the Tested sticker's title.
 const RULED_HA = /\bkwant (?:will connect to|reached Home Assistant|can’t reach|runs on another computer)\b|\blets kwant (?:into|control)\b|\bapps like kwant\b/g;
 
-// Pip, the kwant guide (kg4/kg5, Mira's kwant-guide design A.2/A.3, copy-checked): kwant is the product Pip explains,
-// so the nook label, the panel field, its source line, the guide's name and one starter question name it.
-const RULED_GUIDE = /\bAsk (?:me|anything) about kwant\b|\byour kwant guide\b|\bAnswers come from the kwant\b|\bWhat can kwant do\b/g;
+// Pip, the kwant guide (kg4/kg5/kg6b, Mira's kwant-guide design A.2-A.4, A.7, A.8, copy-checked): kwant is the product
+// Pip explains, so the nook label, the panel field, its source line, the guide's name, one starter question, the
+// "kwant guide" tag, the routing line ("This is about kwant itself") and the manual's source and not-sure lines name it.
+const RULED_GUIDE = /\bAsk (?:me|anything) about kwant\b|\byour kwant guide\b|\bAnswers come from the kwant\b|\bWhat can kwant do\b|\bkwant (?:guide|manual|itself)\b|\b(?:[Ff]rom|in) the kwant\b/g;
 
 /** Whether a literal reads like text a person sees (a sentence, or a capitalised word). */
 const looksVisible = (text, node) => {
