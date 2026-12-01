@@ -58,6 +58,7 @@ Key facts:
 - [Download & deploy: kwant for Mac, Windows, Linux, Railway or a VPS](https://kwant.si/deploy): Download kwant for Mac, Windows or Linux, deploy it on Railway in one click (kwant or kwant + Laya), run it on a VPS with Docker, or use it on your phone. Free and open source.
 - [Features: what kwant, the self-hosted AI agent team, does](https://kwant.si/features): What kwant does, by capability: a team of AI agents with @mention handoffs, checked results, routines that work while you're away, spaces and account failover, pocket apps, any model or MCP tool, and self-hosting.
 - [Pocket apps: quizzes and sign-ups your bot runs live](https://kwant.si/pocket-apps): Ask a kwant bot for a pub quiz, a Secret Santa or a sign-up sheet. Guests scan a QR code and join from their phone with no account, and the bot runs it live.
+- [Secret Santa in one message](https://kwant.si/santa): Tell Santa, a kwant bot, about your group. One QR code for everyone. No sign-up, no ads, and the organizer never sees matches.
 - [Self-Hosted AI Agent Team: Run One Yourself](https://kwant.si/self-hosted-ai-agents): What a self-hosted AI agent team is, what it takes to run one, and what stays on your machine. How kwant does it: one binary, your own logins.
 
 ## Who it's for

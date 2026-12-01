@@ -345,3 +345,12 @@
     wasBottom = b;
   }, { passive: true });
 })();
+
+// Seasonal links (the Secret Santa announcement and menu row) carry data-until="YYYY-MM-DD", the first day they're over.
+// The build leaves them out after their season; this hides them on the day itself if the site isn't rebuilt in time.
+(function () {
+  var today = new Date().toISOString().slice(0, 10);
+  document.querySelectorAll("[data-until]").forEach(function (el) {
+    if (today >= el.getAttribute("data-until")) el.hidden = true;
+  });
+})();
