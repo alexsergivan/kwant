@@ -8,6 +8,7 @@ export const KWANT_HELP = 'kwant_help';
 
 export interface ShowMeTarget {
   screen_id: string;
+  /** '' for a manual entry that names a screen but no control: that one is "Take me there" (A.5 screen only). */
   control_id: string;
 }
 
@@ -55,8 +56,11 @@ const showMeOf = (v: unknown): ShowMeTarget | null => {
   if (!v || typeof v !== 'object') return null;
   const s = v as Record<string, unknown>;
   const screen = text(s.screen_id, 120);
+  if (!screen) return null;
+  // The server sends control_id null for a screen-only entry; anything else must be a real id.
+  if (s.control_id == null || (typeof s.control_id === 'string' && !s.control_id.trim())) return { screen_id: screen, control_id: '' };
   const control = text(s.control_id, 120);
-  return screen && control ? { screen_id: screen, control_id: control } : null;
+  return control ? { screen_id: screen, control_id: control } : null;
 };
 
 /** The JSON object a recorded result holds: the tool's text as is, or MCP's `{content:[{type:'text',text}]}`. */

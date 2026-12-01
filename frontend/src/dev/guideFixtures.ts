@@ -27,6 +27,16 @@ export const kwantHelpTeams = () => ({
   live,
 });
 
+/** A manual entry with a screen but no control (13 of 39 today): Take me there, not Show me (A.5 screen only). */
+export const kwantHelpScreenOnly = () => ({
+  found: true,
+  answer_md: 'A routine runs a bot on a schedule: pick the bot, write what it should do, and choose when.',
+  path: ['Settings', 'This space', 'Routines', 'New routine'],
+  source: { title: 'Schedule work with a routine', url: 'https://kwant.si/docs/routines#routines', version: MANUAL_VERSION },
+  show_me: { screen_id: 'settings/routines', control_id: null },
+  live,
+});
+
 export const kwantHelpNotFound = () => ({
   found: false,
   say: `I couldn’t find “export a chat as a PDF” in the kwant ${MANUAL_VERSION} manual, so I won’t guess.`,
@@ -58,6 +68,17 @@ export const guideMessages = {
       text: 'A Quiz pocket app does that: questions on a big screen, everyone answers on their phone with a QR code.\n\nPocket apps are off on this computer.',
       tool_calls: JSON.stringify([helpCall(kwantHelpFound())]),
       created_at: at('40:04'),
+    },
+  ],
+  screenOnly: (): ChatMessage[] => [
+    { id: 'u5', sender_role: 'user', sender_id: 'user', text: 'Can a bot check my inbox every morning?', created_at: at('42:00') },
+    {
+      id: 'g5',
+      sender_role: 'kwant',
+      sender_id: GUIDE_NAME,
+      text: 'Yes, with a routine. It runs a bot on a schedule: pick the bot, write what it should do, and choose when.',
+      tool_calls: JSON.stringify([helpCall(kwantHelpScreenOnly())]),
+      created_at: at('42:04'),
     },
   ],
   notFound: (): ChatMessage[] => [

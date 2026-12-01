@@ -97,7 +97,12 @@ test('anything unreadable falls back to the plain reply: bad JSON, no say, a hal
   assert.deepEqual(odd.path, [], 'a path with a non-label part is dropped whole, never shown half');
   assert.equal(odd.source.url, null, 'only https links');
   assert.equal(odd.source.version, null);
-  assert.equal(odd.showMe, null, 'Show me needs both ids');
+  assert.deepEqual(odd.showMe, { screen_id: 'x', control_id: '' }, 'a screen with no control is Take me there');
+  for (const control_id of [7, 'x'.repeat(121), ['a']]) {
+    const bad = ga.parseGuideAnswer(JSON.stringify({ ...fx.kwantHelpFound(), show_me: { screen_id: 'x', control_id } }));
+    assert.equal(bad.showMe, null, `a control id that is not one drops the button: ${JSON.stringify(control_id).slice(0, 20)}`);
+  }
+  assert.equal(ga.parseGuideAnswer(JSON.stringify({ ...fx.kwantHelpFound(), show_me: { control_id: 'a' } })).showMe, null, 'no screen, no button');
   const httpLink = ga.parseGuideAnswer(JSON.stringify({ ...fx.kwantHelpFound(), source: { title: 'P', url: 'http://kwant.si/x' } }));
   assert.equal(httpLink.source.url, null);
 });
@@ -148,8 +153,30 @@ test("Show me calls Pixel's spotlight with the screen, the control and the path 
   assert.equal(ga.showMeTip(['Settings', 'Pocket apps']), "Here's Pocket apps, in Settings.");
   assert.equal(ga.showMeTip(['Inbox']), "Here's Inbox.");
   assert.equal(ga.showMeTip([]), 'Here it is.');
-  // No target (a manual entry with a screen but no control id): no button, never a ring on the wrong thing.
-  assert.doesNotMatch(m.pieces({ ...a, showMe: null }), /Show me/);
+  // No target at all: no button.
+  assert.doesNotMatch(m.pieces({ ...a, showMe: null }), /Show me|Take me there/);
+});
+
+test('a screen-only entry (control_id null, as kwant_help.rs sends it) gets Take me there: screen, no control, path for the tip (A.5)', () => {
+  const a = ga.parseGuideAnswer(JSON.stringify({ ...fx.kwantHelpFound(), show_me: { screen_id: 'settings/app/bots', control_id: null } }));
+  assert.deepEqual(a.showMe, { screen_id: 'settings/app/bots', control_id: '' });
+  const html = m.pieces(a);
+  assert.match(html, /<button type="button"[^>]*data-guide-show-me="screen"[^>]*>.*Take me there<\/button>/);
+  assert.doesNotMatch(html, /Show me/);
+  const { host, done } = m.mountPieces(a);
+  try {
+    host.querySelector('[data-guide-show-me]').click();
+    const req = gd.currentShowMe();
+    assert.ok(req, 'a request was made');
+    assert.equal(req.steps.length, 1);
+    assert.equal(req.steps[0].screen_id, 'settings/app/bots');
+    assert.equal(req.steps[0].control_id, '');
+    assert.ok(gd.isScreenOnly(req.steps[0]), "kg5 reads it as screen only: no ring, no wait, never \"I couldn't find it\"");
+    assert.deepEqual(req.steps[0].path, ['Settings', 'All spaces', 'Bots on their own', 'Pocket apps']);
+    assert.equal(gd.screenOnlyTip(req.steps[0].path), "You're in Pocket apps.");
+  } finally {
+    done();
+  }
 });
 
 test('not sure: the server line is added only when the reply left it out; the closest page opens; no Show me', () => {

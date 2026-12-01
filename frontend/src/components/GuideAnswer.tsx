@@ -3,9 +3,9 @@
 // result (guideAnswer.ts): the path as chips, the manual page it came from, Show me, or the not-sure block.
 // Plain text only, never HTML from data; no number is made up here.
 import React from 'react';
-import { BookOpen, CircleHelp, ExternalLink, MousePointerClick } from 'lucide-react';
+import { ArrowRight, BookOpen, CircleHelp, ExternalLink, MousePointerClick } from 'lucide-react';
 import { pathWords, saysLine, showMeTip, type GuideAnswer, type ShowMeTarget } from '../guideAnswer';
-import { showMe } from '../guide';
+import { isScreenOnly, screenOnlyTip, showMe } from '../guide';
 
 /** "kwant guide" next to Pip's name on each of its messages. */
 export const GuideTag: React.FC = () => (
@@ -74,17 +74,23 @@ const SourceLine: React.FC<{ title: string; url: string | null; version: string 
 /**
  * Show me: Pixel's spotlight (kg5, ../guide) goes to the screen, rings the control and, when it can't find it, says
  * where it is in the path's own words. The tip is one sentence made of the answer's path (real UI labels).
+ * A manual entry with a screen but no control gets "Take me there" instead: kg5 opens the screen with no ring and
+ * says "You're in {last label}." (A.5 screen only), so it never waits and reports a miss it was never asked to find.
  */
 export const ShowMeButton: React.FC<{ target: ShowMeTarget; path: readonly string[] }> = ({ target, path }) => {
+  const screenOnly = isScreenOnly(target);
+  const Icon = screenOnly ? ArrowRight : MousePointerClick;
   return (
     <button
       type="button"
-      onClick={() => showMe([{ ...target, tip: showMeTip(path), path: [...path] }])}
+      onClick={() =>
+        showMe([{ ...target, tip: screenOnly ? screenOnlyTip([...path]) : showMeTip(path), path: [...path] }])
+      }
       className="inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-8 rounded-xl border border-sky-500/60 bg-sky-950/60 px-3.5 text-[13px] font-semibold text-zinc-50 hover:bg-sky-900/60 hover:border-sky-400/70 active:translate-y-px motion-reduce:active:translate-y-0 transition-colors motion-reduce:transition-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-300"
-      data-guide-show-me=""
+      data-guide-show-me={screenOnly ? 'screen' : ''}
     >
-      <MousePointerClick size={15} aria-hidden="true" className="text-sky-200" />
-      Show me
+      <Icon size={15} aria-hidden="true" className="text-sky-200" />
+      {screenOnly ? 'Take me there' : 'Show me'}
     </button>
   );
 };
