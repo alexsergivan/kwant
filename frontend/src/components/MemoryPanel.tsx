@@ -18,6 +18,7 @@ import { playSfx } from '../audio/chiptune';
 import { editorProps } from '../escape';
 import { LessonLine, missionsApi } from '../missions';
 import { isPhoneLayout } from '../layout';
+import { useAfterRender } from '../focusAfterRender';
 
 const smallBtn =
   'inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
@@ -331,13 +332,13 @@ export const MemoryPanel: React.FC<{
 
   // Once per note asked for: when the list has it, bring it into view (centre, so the dialog's header can't hide it).
   const focusedOnce = useRef<string | null>(null);
+  const afterRender = useAfterRender();
   useEffect(() => {
     if (!focusNoteId || focusedOnce.current === focusNoteId || !memories?.some((m) => m.id === focusNoteId)) return;
     focusedOnce.current = focusNoteId;
-    requestAnimationFrame(() =>
-      document.querySelector<HTMLElement>(`#memory-list [data-memory-id="${CSS.escape(focusNoteId)}"]`)?.scrollIntoView({ block: 'center' }),
-    );
-  }, [focusNoteId, memories]);
+    const id = focusNoteId;
+    afterRender(() => document.querySelector<HTMLElement>(`#memory-list [data-memory-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'center' }));
+  }, [focusNoteId, memories, afterRender]);
 
   const full = (memories?.length ?? 0) >= MAX_MEMORIES;
   const canFind = (memories?.length ?? 0) > MEMORY_FIND_FROM;

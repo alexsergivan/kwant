@@ -17,6 +17,7 @@ import { sheetShown } from '../pwa';
 import { SPACE_PIXEL_ICONS } from '../spaceIcons';
 import { DocMark } from './DocMark';
 import { DocViewerOpen, DocViewerSheet } from './DocViewerSheet';
+import { useFocusAfterRender } from '../focusAfterRender';
 import { ModernAvatar } from './ModernAvatar';
 import { SpaceGlyph } from './Spaces';
 import type { Channel, Kwant } from './Sidebar';
@@ -59,7 +60,9 @@ function filePlace(f: ExtraFile, kwantName: (id: string) => string | undefined, 
 }
 
 const fileKey = (f: ExtraFile) => `file-${f.id ?? f.url}`;
-const hitDomId = (key: string) => `search-hit-${key.replace(/[^\w-]/g, '_')}`;
+/** Chat rows keep their old `search-hit-<message id>`; notes and files get their own prefix. */
+const hitDomId = (key: string) =>
+  key.startsWith('msg-') ? `search-hit-${key.slice(4)}` : `search-${key.replace(/[^\w-]/g, '_')}`;
 
 /** Search chats, Memory notes and files; picking a row opens it where it lives. */
 export const SearchModal: React.FC<{
@@ -88,6 +91,7 @@ export const SearchModal: React.FC<{
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const seqRef = useRef(0);
+  const focusAfterRender = useFocusAfterRender();
 
   useEffect(() => {
     if (isOpen) {
@@ -422,7 +426,7 @@ export const SearchModal: React.FC<{
           open={doc}
           onClose={() => {
             setDoc(null);
-            requestAnimationFrame(() => inputRef.current?.focus());
+            focusAfterRender(() => inputRef.current);
           }}
         />
       )}
