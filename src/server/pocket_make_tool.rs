@@ -33,7 +33,7 @@
 use super::continuity::SelfScope;
 use super::quizmaster_tools::PocketOrigin;
 use super::AppState;
-use crate::pocket::made::{dry_run, spec as made_spec, versions};
+use crate::pocket::made::{check, dry_run, spec as made_spec, versions};
 use crate::pocket::{desk, gather, kits, queue, santa, split, wall, CreateRequest};
 use serde_json::{json, Value};
 
@@ -486,7 +486,16 @@ async fn check(state: &AppState, scope: &SelfScope, args: &Value) -> ToolResult 
     let spec: Value = serde_json::from_str(&row.spec).unwrap_or(Value::Null);
     let result = match made_spec::validate(&spec) {
         Err(m) => Err(m),
-        Ok(()) => dry_run::run(state, &spec).await,
+        Ok(()) => match dry_run::run(state, &spec).await {
+            Ok(mut done) => match check::run(state, &code, version).await {
+                Ok(more) => {
+                    done.extend(more);
+                    Ok(done)
+                }
+                Err(e) => Err(e),
+            },
+            Err(e) => Err(e),
+        },
     };
     match result {
         Ok(done) => {

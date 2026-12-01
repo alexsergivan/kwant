@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 - The Custom API docs now say MCP tools are offered on Anthropic-Messages servers too, not only OpenAI-chat ones (#1219)
+- A bot-written pocket app's check now also drives a real, locked-down headless browser through one round of the app's own buttons, on top of the existing server-side checks, before the app can go live (pa12 K3)
 
 ## [Mac 0.10.3] - 2026-12-01
 
