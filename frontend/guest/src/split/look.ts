@@ -24,7 +24,7 @@ export function bot(size: 22 | 28 | 64 | 96, mood?: Mood, label?: string): HTMLE
     s.append(wrap);
   } else s.append(body);
   const el = h('div', label ? { class: `qm qm${size}`, role: 'img', 'aria-label': label } : { class: `qm qm${size}`, 'aria-hidden': 'true' }, s);
-  if (mood && !small) el.append(svg('0 0 7 7', mood === 'thinking' ? MOOD_THINKING : MOOD_FINISHED, `mood mood-${mood} px`));
+  if (mood) el.append(svg('0 0 7 7', mood === 'thinking' ? MOOD_THINKING : MOOD_FINISHED, `mood mood-${mood} px`));
   return el;
 }
 

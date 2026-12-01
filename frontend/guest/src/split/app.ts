@@ -580,7 +580,6 @@ export class SplitApp {
     this.busy = '';
     this.sheet = null;
     if (r.ok) {
-      this.say('Marked paid');
       if (r.view) this.show(r.view);
       else this.live.now();
       this.paint(true);
@@ -1245,7 +1244,7 @@ export class SplitApp {
   private whenWords(iso: string): string {
     const d = new Date(iso);
     if (Number.isNaN(d.getTime())) return '';
-    return `${d.toLocaleDateString(undefined, { weekday: 'short' })} ${clock(iso)}`;
+    return `${d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })} at ${clock(iso)}`;
   }
 
   private deleteLine(v: SplitView): HTMLElement {
@@ -1276,7 +1275,7 @@ export class SplitApp {
     const f = this.form!;
     const cur = v.currency;
     const off = f.waiting || f.busy;
-    const close = h('button', { type: 'button', class: 'ib', 'aria-label': f.edit ? 'Close without saving' : 'Close, nothing is added', 'data-close': '', disabled: f.waiting }, sIcon('x'));
+    const close = h('button', { type: 'button', class: 'ib', 'aria-label': f.edit ? 'Close without saving' : 'Close, nothing is added', 'data-close': '', disabled: f.waiting }, sIcon('x', 'pi x7'));
     close.addEventListener('click', this.closeForm);
     const err = (field: Field) => (f.err?.field === field ? h('p', { class: 'field-err', role: 'alert', id: `sp-err-${field}` }, sIcon('warn'), h('span', null, f.err.text)) : null);
     const bad = (field: Field) => (f.err?.field === field ? 'true' : null);
@@ -1357,7 +1356,7 @@ export class SplitApp {
     return h(
       'div',
       { class: 'notice plain wait', 'data-not-saved': '' },
-      bot(28),
+      bot(28, 'thinking'),
       h('span', null, h('b', null, 'Not saved yet.'), ` ${cap(hostsOf(v.host))} computer is asleep, so the trip can't take new costs right now. Your cost is kept on this phone; I'll save it when the computer is back. `, h('span', { 'data-retry': '', role: 'status' }, this.retryLine())),
     );
   }
@@ -1396,12 +1395,12 @@ export class SplitApp {
   private costPage(v: SplitView): HTMLElement {
     const c = v.costs.find((x) => x.id === this.open)!;
     const cur = v.currency;
-    const close = h('button', { type: 'button', class: 'ib', 'aria-label': 'Back to costs', 'data-close': '' }, sIcon('x'));
+    const close = h('button', { type: 'button', class: 'ib', 'aria-label': 'Back to costs', 'data-close': '' }, sIcon('arrow', 'pi back'));
     close.addEventListener('click', this.closeCost);
     const added = c.added_by === v.me ? 'you' : this.who(c.added_by, false);
     const rows = c.split.map((id) => {
       const m = this.member(id);
-      return h('li', { class: 'row' }, m ? face(m, 28) : null, h('span', { class: 'nm' }, id === v.me ? 'You' : (m?.name ?? '')), h('span', { class: 'amt' }, c.shares[id] !== undefined ? money(c.shares[id], cur) : ''));
+      return h('li', { class: 'row' }, m ? face(m, 28) : null, h('span', { class: 'nm' }, `${id === v.me ? 'You' : (m?.name ?? '')}${id === c.paid_by ? ' · paid' : ''}`), h('span', { class: 'amt' }, c.shares[id] !== undefined ? money(c.shares[id], cur) : ''));
     });
     let actions: Kid = null;
     let note = '';
@@ -1419,7 +1418,7 @@ export class SplitApp {
     return h(
       'div',
       { class: 'body costpage' },
-      h('div', { class: 'phd ib-row' }, close, h('h1', { id: 'sp-cost-h', tabindex: -1 }, c.what)),
+      h('div', { class: 'phd ib-row' }, close, h('h1', { id: 'sp-cost-h', tabindex: -1 }, c.what), v.is_host ? h('span', { class: 'chip host-tag', 'data-host-tag': '' }, 'Host') : null),
       this.bandBox(),
       h('div', { class: 'bigamt' }, money(c.cents, cur)),
       h('p', { class: 'soft' }, `${this.who(c.paid_by)} paid · added by ${added}${c.added_at ? `, ${this.whenWords(c.added_at)}` : ''}`),
@@ -1427,7 +1426,7 @@ export class SplitApp {
       h('h3', { class: 'day' }, `Split between ${c.split.length === 1 ? '1 person' : `${c.split.length} people`}`),
       h('ul', { class: 'dl' }, rows),
       actions,
-      h('p', { class: 'soft small', 'data-who-can': '' }, note),
+      c.can_edit || v.locked_at ? h('p', { class: 'soft small', 'data-who-can': '' }, note) : h('div', { class: 'notice plain', 'data-who-can': '' }, sIcon('info'), h('span', null, note)),
     );
   }
 

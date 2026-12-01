@@ -98,7 +98,7 @@ test('copy: G8 field errors, join errors, by-lines', () => {
   assert.equal(m.joinErr({ ok: false, status: 403, error: 'not_on_list' }, 'Oleks').sub, 'Ask Oleks to add you.');
   const ms = [{ id: 'm1', name: 'Oleks' }, { id: 'm2', name: 'Ana' }, { id: 'm3', name: 'Ben' }, { id: 'm4', name: 'Kai' }];
   assert.equal(m.splitWords(['m1', 'm2', 'm3', 'm4'], ms, 'm2'), 'split everyone');
-  assert.equal(m.splitWords(['m1', 'm3', 'm4'], ms, 'm2'), '3 people, not you');
+  assert.equal(m.splitWords(['m1', 'm3', 'm4'], ms, 'm2'), 'split 3 ways, not you');
   assert.equal(m.whoMayMark('Kai', 'Oleks', 'Oleks', true), 'Only Kai or Oleks can mark this paid.');
   assert.equal(m.whoMayMark('Kai', 'Ben', 'Oleks', false), 'Only Kai, Ben or Oleks (the host) can mark this paid.');
 });
@@ -387,6 +387,27 @@ test('G11: someone else\'s cost names the host once, like split.rs not_yours', a
     assert.doesNotMatch(t.text(), /Oleks \(who added it\)|Oleks or Oleks/);
     t.app.stop();
   }
+});
+
+test('Mira design check at ea0e1818: Host tag and back arrow on the cost page; framed read-only note; no toast over Undo', async () => {
+  const h = await open('split-host');
+  await h.click('[data-cost="c3"]');
+  assert.equal(h.$('[data-host-tag]')?.textContent, 'Host', 'fix 2: Host tag in the header');
+  assert.equal(h.$('[data-close]').getAttribute('aria-label'), 'Back to costs');
+  assert.ok(h.$('[data-close] svg.back'), 'fix 3: the arrow, flipped by CSS');
+  h.app.stop();
+  const g = await open('split-costs');
+  await g.click('[data-cost="c3"]');
+  assert.equal(g.$('[data-host-tag]'), null, 'a guest has no Host tag');
+  assert.ok(g.$('div.notice[data-who-can] svg'), 'fix 7: the read-only note is a framed notice with an icon');
+  assert.match(g.text(), /Kai · paid/, 'fix 6: the payer row says paid');
+  await g.click('[data-close]');
+  await g.click('[data-tab="settle"]');
+  await g.click('[data-mark="m2-m1"]');
+  await g.click('[data-yes]');
+  assert.ok(g.$('[data-undo]'));
+  assert.equal(g.$('.toast'), null, 'fix 1: no toast over the focused Undo');
+  g.app.stop();
 });
 
 test('G18 locked: no Add, the dock is Settle up, rows open read-only', async () => {

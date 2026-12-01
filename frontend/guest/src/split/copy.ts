@@ -50,11 +50,11 @@ export function joinErr(r: Fail, host: string): Problem {
   return pinCopy(r, H, true);
 }
 
-/** "split everyone", "3 people", "3 people, not you" (G5's by-line). */
+/** "split everyone", "split 4 ways", "split 3 ways, not you" (G5's by-line, one verb on all). */
 export function splitWords(split: string[], members: Member[], me: string | null): string {
   if (split.length === members.length) return 'split everyone';
   const n = split.length;
-  const people = n === 1 ? (members.find((m) => m.id === split[0])?.id === me ? 'just you' : `just ${members.find((m) => m.id === split[0])?.name ?? ''}`) : `${n} people`;
+  const people = n === 1 ? (members.find((m) => m.id === split[0])?.id === me ? 'just you' : `just ${members.find((m) => m.id === split[0])?.name ?? ''}`) : `split ${n} ways`;
   return me && !split.includes(me) && n > 1 ? `${people}, not you` : people;
 }
 
