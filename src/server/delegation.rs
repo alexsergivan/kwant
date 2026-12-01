@@ -248,6 +248,10 @@ pub struct Origin {
     pub channel_id: Option<String>,
     pub kwant_id: Option<String>,
     pub thread_id: Option<String>,
+    /// df3a: the team the lead's turn worked for, when its chat doesn't say (a direct chat). Kept
+    /// on the hand-off's thread only when the lead leads or is in that team of its space, so the
+    /// specialist's turn gets the team's Framework step and `method_doc`.
+    pub team_id: Option<String>,
 }
 
 pub struct StartRequest {
@@ -315,6 +319,11 @@ impl Created {
 /// [`start`] without starting the turn: a round of hand-offs creates every delegation before any
 /// runs, so one that finishes at once can't report to the lead while a sibling doesn't exist yet
 /// (see `finished_batch`).
+/// Whether `bot` leads `team` or is one of its members.
+fn in_team(team: &crate::db::models::Team, bot: &str) -> bool {
+    team.lead_kwant_id == bot || serde_json::from_str::<Vec<String>>(&team.member_kwants).unwrap_or_default().iter().any(|m| m == bot)
+}
+
 pub(super) async fn create(state: &AppState, req: StartRequest) -> Result<Created, (StatusCode, String)> {
     let bad = |m: &str| Err((StatusCode::BAD_REQUEST, m.to_string()));
     if req.lead.id == req.specialist.id {
@@ -378,6 +387,15 @@ pub(super) async fn create(state: &AppState, req: StartRequest) -> Result<Create
             return bad("thread_id must be one of the lead's own threads");
         }
         thread.team_id
+    };
+    // df3a: else the team the lead's turn worked for, if the lead belongs to it
+    let team_id = match (team_id, &o.team_id) {
+        (Some(t), _) => Some(t),
+        (None, Some(tid)) => match state.db.get_team(tid).await.ok().flatten() {
+            Some(t) if t.space_id == space.as_str() && in_team(&t, &req.lead.id) => Some(t.id),
+            _ => None,
+        },
+        (None, None) => None,
     };
     // A repeat of the same request (a retried tool call, a reply naming the bot twice) starts nothing
     let since = Utc::now() - chrono::Duration::seconds(DEDUPE_SECS);
@@ -2055,7 +2073,7 @@ pub async fn create_delegation(State(state): State<AppState>, Json(p): Json<Dele
         specialist,
         task: p.task,
         title: p.title,
-        origin: Origin { channel_id: p.channel_id, kwant_id: p.kwant_id, thread_id: p.thread_id },
+        origin: Origin { channel_id: p.channel_id, kwant_id: p.kwant_id, thread_id: p.thread_id, team_id: None },
         continue_lead: p.continue_lead.unwrap_or(true),
         origin_depth,
         allowed: None,
@@ -2143,6 +2161,7 @@ pub async fn tool_delegate(state: &AppState, scope: &super::continuity::SelfScop
             channel_id: origin.channel_id.clone(),
             kwant_id: origin.direct_kwant_id.clone(),
             thread_id: origin.thread_id.clone(),
+            team_id: origin.team_id.clone(),
         },
         continue_lead: true,
         origin_depth: origin.depth,

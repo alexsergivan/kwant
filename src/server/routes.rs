@@ -2357,6 +2357,12 @@ impl TurnOpts {
     /// retry already, a discussion round, or a no-tools turn. The parked row keeps only the prompt
     /// and its retry runs with default options, so a no-tools turn would come back with tools over
     /// the same untrusted text. Its caller gets the "out until" failure and retries itself.
+    /// df3a: whether the stage engine reads this turn: a reply in the chat, not a fresh-eyes
+    /// review, a discussion round, a replay, an audit, a purpose turn or an unsaved view.
+    pub(super) fn stage_turn(&self) -> bool {
+        !self.fresh_eyes && self.discussion.is_none() && self.rehearse.is_none() && self.audit.is_none() && !self.unsaved && self.purpose.is_none()
+    }
+
     pub(super) fn no_park(&self) -> bool {
         self.retried || self.discussion.is_some() || self.no_tools || self.fresh_eyes || self.purpose.as_deref() == Some(super::dev::tickets::BRIEF_PURPOSE)
     }
@@ -2456,6 +2462,17 @@ fn person_words(person_turn: bool, current: Option<&Message>) -> Option<&str> {
 /// current and earlier messages; the same as [`crate::drivers::from_person`].
 pub(crate) fn is_persons(m: &Message) -> bool {
     crate::drivers::from_person(m)
+}
+
+/// df3a: whether the person's message `m` asks for a change (a fix, an addition): the turn's
+/// carried plan when it has one, else the message's own words. Not gated on a git folder, unlike
+/// the delivery plan: the stage engine only records the steps.
+fn delivery_kind_is_change(opts: &TurnOpts, m: &Message) -> bool {
+    use crate::router::delivery::{keyword_plan, Deliverable};
+    match opts.delivery.as_deref() {
+        Some(p) => p.kind == Deliverable::Change,
+        None => keyword_plan(&m.text, &[]).kind == Deliverable::Change,
+    }
 }
 
 /// The turn's one delivery plan (P9/P10): the prompt's "[What to deliver]" hint and the delivery
@@ -2706,7 +2723,12 @@ pub(super) async fn turn_once(
     let hook = opts.hook.clone();
     let (next, handover) = (opts.delivery_next.clone(), opts.chat_handover.clone());
     let mention_push = opts.mention_push.clone();
+    let stage_turn = opts.stage_turn();
     let reply = run_kwant_turn_inner(scope, target_kwant, prompt, opts, &tag).await;
+    // df3a: the reply may finish its team's current Framework step (never holds or starts a turn)
+    if let (Ok(text), true, false) = (&reply, stage_turn, scope.cancel_token.is_cancelled()) {
+        super::stage_engine::after_turn(scope, target_kwant, text).await;
+    }
     let follow_up = follow_up && !hook.is_some_and(|h| h.lock().is_ok_and(|h| h.held.is_some()));
     if scope.cancel_token.is_cancelled() {
         super::questions::cancel_for_turn(&scope.state, &tag.turn_id).await;
@@ -3244,7 +3266,11 @@ async fn run_kwant_turn_inner(
         let had = history.len();
         crate::drivers::drop_current_message(&mut history, &prompt);
         // The person's message this turn answers, when the prompt is that message
+        // df3a: the person's message this turn answers, for the stage engine. A person's turn whose
+        // prompt carries kwant's notes still answers the newest message in the chat
+        let stage_message = if opts.nav_prompt.is_some() { last_before_drop.clone() } else { None };
         let current_message = last_before_drop.filter(|_| history.len() < had);
+        let stage_message = current_message.clone().or(stage_message).filter(is_persons);
         // P9: the person's own earlier words for the delivery plan, before the reply marks below
         // quote the bot's text in front of them (a connected agent's asks and a bot's chat-API
         // messages aren't the person's; see [`is_persons`])
@@ -3523,6 +3549,17 @@ async fn run_kwant_turn_inner(
         )
         .await;
         let skills = super::skills::prompt_block(state, &target_kwant.id, &prompt, with_tools).await;
+        // df3a: the bot doing its team's current Framework step gets that step's text, as its own
+        // "[Framework step]" block after the skills (so the skills limits are untouched)
+        let skills = if opts.stage_turn() {
+            let asks_change = stage_message.as_ref().is_some_and(|m| {
+                delivery_kind_is_change(&opts, m)
+            });
+            let step = super::stage_engine::before_turn(scope, target_kwant, stage_message.as_ref(), asks_change).await;
+            format!("{skills}{step}")
+        } else {
+            skills
+        };
         // P9/P10: how the result should reach the person, for the prompt's "[What to deliver]" hint
         // and the delivery check after the turn: one plan per turn ([`turn_plan`]). The carried
         // plan, else the job's plan (P10's analyzer) for the person's message this turn answers,
