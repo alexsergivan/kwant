@@ -31,7 +31,7 @@
 <link rel="preload" href="assets/fonts/pixelify-sans.woff2?v=4840ba0cdf" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="assets/fonts/inter-var.woff2?v=977e43492e" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="assets/fonts/jetbrains-mono.woff2?v=8247becaf0" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="assets/css/site.css?v=f51bc0287f">
+<link rel="stylesheet" href="assets/css/site.css?v=d2cddca054">
 </head>
 <body class="page-deploy">
 <a class="skip" href="#main">Skip to content</a>
@@ -56,14 +56,14 @@
 <main id="main">
 <section class="page-head">
   <div class="wrap">
-    <p class="kicker">Download &amp; deploy</p>
-    <h1>Run kwant your way</h1>
-    <p class="lede">Free and open source. Run your team on your own computer, on Railway in one click, or on any server with Docker, and reach it from your phone.</p>
+    <p class="kicker">Free and open source</p>
+    <h1>Download &amp; deploy kwant</h1>
+    <p class="lede">Run your team on your own computer, on Railway in one click, or on any server with Docker, and reach it from your phone.</p>
     <p class="proof">0.10.2 released Dec 1 <span aria-hidden="true">·</span> <a href="https://github.com/alexsergivan/kwant/releases" rel="noopener">101 releases since Oct 25</a> <span aria-hidden="true">·</span> <a href="https://github.com/alexsergivan/kwant" rel="noopener">AGPL-3.0, open source</a></p>
     <nav class="jump-inline" aria-label="On this page">
-      <a href="#download">Download the app</a> <span aria-hidden="true">·</span>
-      <a href="#railway">Railway</a> <span aria-hidden="true">·</span>
-      <a href="#server">VPS or Docker</a> <span aria-hidden="true">·</span>
+      <a href="#download">Download the app</a>
+      <a href="#railway">Railway</a>
+      <a href="#server">VPS or Docker</a>
       <a href="#phone">Phone</a>
     </nav>
   </div>
@@ -76,20 +76,23 @@
       <h2 id="download-title">Download the app</h2>
       <p>Open it, add an AI account you already have and ask your first question. Your bots, chats and files stay on your computer.</p>
     </div>
-    <ul class="os-grid">
-      <li class="os-card px">
+    <ul class="os-grid" data-dl data-os="mac">
+      <li class="os-card px os-mac">
+        <span class="os-you"><svg class="pi" viewBox="0 0 9 9" shape-rendering="crispEdges" fill="currentColor" aria-hidden="true"><rect x="7" y="1" width="2" height="1"/><rect x="6" y="2" width="2" height="1"/><rect x="5" y="3" width="2" height="1"/><rect x="0" y="4" width="2" height="1"/><rect x="4" y="4" width="2" height="1"/><rect x="1" y="5" width="4" height="1"/><rect x="2" y="6" width="2" height="1"/></svg>Your computer</span>
         <h3><svg class="pi" viewBox="0 0 8 9" shape-rendering="crispEdges" fill="currentColor" aria-hidden="true"><rect x="3" y="0" width="2" height="1"/><rect x="3" y="1" width="2" height="1"/><rect x="3" y="2" width="2" height="1"/><rect x="0" y="3" width="1" height="1"/><rect x="3" y="3" width="2" height="1"/><rect x="7" y="3" width="1" height="1"/><rect x="0" y="4" width="2" height="1"/><rect x="3" y="4" width="2" height="1"/><rect x="6" y="4" width="2" height="1"/><rect x="1" y="5" width="6" height="1"/><rect x="2" y="6" width="4" height="1"/><rect x="3" y="7" width="2" height="1"/><rect x="0" y="8" width="8" height="1"/></svg> Mac</h3>
         <p>Apple silicon and Intel, one universal app.</p>
-        <a class="btn btn-violet px" href="https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg" rel="noopener"><svg class="pi" viewBox="0 0 8 9" shape-rendering="crispEdges" fill="currentColor" aria-hidden="true"><rect x="3" y="0" width="2" height="1"/><rect x="3" y="1" width="2" height="1"/><rect x="3" y="2" width="2" height="1"/><rect x="0" y="3" width="1" height="1"/><rect x="3" y="3" width="2" height="1"/><rect x="7" y="3" width="1" height="1"/><rect x="0" y="4" width="2" height="1"/><rect x="3" y="4" width="2" height="1"/><rect x="6" y="4" width="2" height="1"/><rect x="1" y="5" width="6" height="1"/><rect x="2" y="6" width="4" height="1"/><rect x="3" y="7" width="2" height="1"/><rect x="0" y="8" width="8" height="1"/></svg><span>Download for Mac</span></a>
+        <a class="btn btn-line px" href="https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg" rel="noopener"><svg class="pi" viewBox="0 0 8 9" shape-rendering="crispEdges" fill="currentColor" aria-hidden="true"><rect x="3" y="0" width="2" height="1"/><rect x="3" y="1" width="2" height="1"/><rect x="3" y="2" width="2" height="1"/><rect x="0" y="3" width="1" height="1"/><rect x="3" y="3" width="2" height="1"/><rect x="7" y="3" width="1" height="1"/><rect x="0" y="4" width="2" height="1"/><rect x="3" y="4" width="2" height="1"/><rect x="6" y="4" width="2" height="1"/><rect x="1" y="5" width="6" height="1"/><rect x="2" y="6" width="4" height="1"/><rect x="3" y="7" width="2" height="1"/><rect x="0" y="8" width="8" height="1"/></svg><span>Download for Mac</span></a>
         <p class="os-note">It isn't notarized by Apple yet, so macOS stops it the first time: <a href="/docs/install#mac">how to open it</a>.</p>
       </li>
-      <li class="os-card px">
+      <li class="os-card px os-windows">
+        <span class="os-you"><svg class="pi" viewBox="0 0 9 9" shape-rendering="crispEdges" fill="currentColor" aria-hidden="true"><rect x="7" y="1" width="2" height="1"/><rect x="6" y="2" width="2" height="1"/><rect x="5" y="3" width="2" height="1"/><rect x="0" y="4" width="2" height="1"/><rect x="4" y="4" width="2" height="1"/><rect x="1" y="5" width="4" height="1"/><rect x="2" y="6" width="2" height="1"/></svg>Your computer</span>
         <h3><svg class="pi" viewBox="0 0 8 9" shape-rendering="crispEdges" fill="currentColor" aria-hidden="true"><rect x="3" y="0" width="2" height="1"/><rect x="3" y="1" width="2" height="1"/><rect x="3" y="2" width="2" height="1"/><rect x="0" y="3" width="1" height="1"/><rect x="3" y="3" width="2" height="1"/><rect x="7" y="3" width="1" height="1"/><rect x="0" y="4" width="2" height="1"/><rect x="3" y="4" width="2" height="1"/><rect x="6" y="4" width="2" height="1"/><rect x="1" y="5" width="6" height="1"/><rect x="2" y="6" width="4" height="1"/><rect x="3" y="7" width="2" height="1"/><rect x="0" y="8" width="8" height="1"/></svg> Windows <span class="beta">beta</span></h3>
         <p>64-bit, a per-user install with no admin rights.</p>
         <a class="btn btn-line px" href="https://github.com/alexsergivan/kwant/releases/download/mac-v0.10.2/kwant_0.10.2_windows_x64_beta_setup.exe" rel="noopener"><svg class="pi" viewBox="0 0 8 9" shape-rendering="crispEdges" fill="currentColor" aria-hidden="true"><rect x="3" y="0" width="2" height="1"/><rect x="3" y="1" width="2" height="1"/><rect x="3" y="2" width="2" height="1"/><rect x="0" y="3" width="1" height="1"/><rect x="3" y="3" width="2" height="1"/><rect x="7" y="3" width="1" height="1"/><rect x="0" y="4" width="2" height="1"/><rect x="3" y="4" width="2" height="1"/><rect x="6" y="4" width="2" height="1"/><rect x="1" y="5" width="6" height="1"/><rect x="2" y="6" width="4" height="1"/><rect x="3" y="7" width="2" height="1"/><rect x="0" y="8" width="8" height="1"/></svg><span>Download for Windows</span></a>
         <p class="os-note">It isn't signed yet, so Windows warns the first time: click <b>More info</b>, then <b>Run anyway</b>.</p>
       </li>
-      <li class="os-card px">
+      <li class="os-card px os-linux">
+        <span class="os-you"><svg class="pi" viewBox="0 0 9 9" shape-rendering="crispEdges" fill="currentColor" aria-hidden="true"><rect x="7" y="1" width="2" height="1"/><rect x="6" y="2" width="2" height="1"/><rect x="5" y="3" width="2" height="1"/><rect x="0" y="4" width="2" height="1"/><rect x="4" y="4" width="2" height="1"/><rect x="1" y="5" width="4" height="1"/><rect x="2" y="6" width="2" height="1"/></svg>Your computer</span>
         <h3><svg class="pi" viewBox="0 0 8 9" shape-rendering="crispEdges" fill="currentColor" aria-hidden="true"><rect x="3" y="0" width="2" height="1"/><rect x="3" y="1" width="2" height="1"/><rect x="3" y="2" width="2" height="1"/><rect x="0" y="3" width="1" height="1"/><rect x="3" y="3" width="2" height="1"/><rect x="7" y="3" width="1" height="1"/><rect x="0" y="4" width="2" height="1"/><rect x="3" y="4" width="2" height="1"/><rect x="6" y="4" width="2" height="1"/><rect x="1" y="5" width="6" height="1"/><rect x="2" y="6" width="4" height="1"/><rect x="3" y="7" width="2" height="1"/><rect x="0" y="8" width="8" height="1"/></svg> Linux <span class="beta">beta</span></h3>
         <p>x86_64: a <code>.deb</code> for Ubuntu 22.04+ and Debian 12+, or an AppImage for other distros.</p>
         <a class="btn btn-line px" href="https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb" rel="noopener"><svg class="pi" viewBox="0 0 8 9" shape-rendering="crispEdges" fill="currentColor" aria-hidden="true"><rect x="3" y="0" width="2" height="1"/><rect x="3" y="1" width="2" height="1"/><rect x="3" y="2" width="2" height="1"/><rect x="0" y="3" width="1" height="1"/><rect x="3" y="3" width="2" height="1"/><rect x="7" y="3" width="1" height="1"/><rect x="0" y="4" width="2" height="1"/><rect x="3" y="4" width="2" height="1"/><rect x="6" y="4" width="2" height="1"/><rect x="1" y="5" width="6" height="1"/><rect x="2" y="6" width="4" height="1"/><rect x="3" y="7" width="2" height="1"/><rect x="0" y="8" width="8" height="1"/></svg><span>Download the .deb</span></a>

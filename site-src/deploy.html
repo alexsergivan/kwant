@@ -8,14 +8,14 @@ card_art: avatar:devops
 ---
 <section class="page-head">
   <div class="wrap">
-    <p class="kicker">Download &amp; deploy</p>
-    <h1>Run kwant your way</h1>
-    <p class="lede">Free and open source. Run your team on your own computer, on Railway in one click, or on any server with Docker, and reach it from your phone.</p>
+    <p class="kicker">Free and open source</p>
+    <h1>Download &amp; deploy kwant</h1>
+    <p class="lede">Run your team on your own computer, on Railway in one click, or on any server with Docker, and reach it from your phone.</p>
     {{releases}}
     <nav class="jump-inline" aria-label="On this page">
-      <a href="#download">Download the app</a> <span aria-hidden="true">·</span>
-      <a href="#railway">Railway</a> <span aria-hidden="true">·</span>
-      <a href="#server">VPS or Docker</a> <span aria-hidden="true">·</span>
+      <a href="#download">Download the app</a>
+      <a href="#railway">Railway</a>
+      <a href="#server">VPS or Docker</a>
       <a href="#phone">Phone</a>
     </nav>
   </div>
@@ -28,20 +28,23 @@ card_art: avatar:devops
       <h2 id="download-title">Download the app</h2>
       <p>Open it, add an AI account you already have and ask your first question. Your bots, chats and files stay on your computer.</p>
     </div>
-    <ul class="os-grid">
-      <li class="os-card px">
+    <ul class="os-grid" data-dl data-os="mac">
+      <li class="os-card px os-mac">
+        <span class="os-you">{{icon:check}}Your computer</span>
         <h3>{{icon:down}} Mac</h3>
         <p>Apple silicon and Intel, one universal app.</p>
-        <a class="btn btn-violet px" href="https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg" rel="noopener">{{icon:down}}<span>Download for Mac</span></a>
+        <a class="btn btn-line px" href="https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg" rel="noopener">{{icon:down}}<span>Download for Mac</span></a>
         <p class="os-note">It isn't notarized by Apple yet, so macOS stops it the first time: <a href="docs/install.html#mac">how to open it</a>.</p>
       </li>
-      <li class="os-card px">
+      <li class="os-card px os-windows">
+        <span class="os-you">{{icon:check}}Your computer</span>
         <h3>{{icon:down}} Windows <span class="beta">beta</span></h3>
         <p>64-bit, a per-user install with no admin rights.</p>
         <a class="btn btn-line px" href="{{windows_exe}}" rel="noopener">{{icon:down}}<span>Download for Windows</span></a>
         <p class="os-note">It isn't signed yet, so Windows warns the first time: click <b>More info</b>, then <b>Run anyway</b>.</p>
       </li>
-      <li class="os-card px">
+      <li class="os-card px os-linux">
+        <span class="os-you">{{icon:check}}Your computer</span>
         <h3>{{icon:down}} Linux <span class="beta">beta</span></h3>
         <p>x86_64: a <code>.deb</code> for Ubuntu 22.04+ and Debian 12+, or an AppImage for other distros.</p>
         <a class="btn btn-line px" href="https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb" rel="noopener">{{icon:down}}<span>Download the .deb</span></a>
