@@ -1,5 +1,6 @@
 pub mod discussion;
 pub mod routes;
+pub mod frameworks;
 pub mod error_shape;
 pub mod delivery_plan;
 pub mod sse;
@@ -55,6 +56,7 @@ pub mod glance;
 pub mod computer;
 pub mod mcp_directory;
 pub mod mcp_suggest;
+pub mod idea_drop;
 pub mod page_source;
 pub mod bot_files;
 pub mod tool_failures;
@@ -355,6 +357,10 @@ pub fn create_router(state: AppState) -> Router {
             "/api/teams/:id",
             get(routes::get_team).put(routes::update_team).patch(continuity::patch_team).delete(routes::delete_team),
         )
+        // df2 Frameworks: the picker's list, a team's Framework and stop choice, a space's default
+        .route("/api/frameworks", get(frameworks::list))
+        .route("/api/teams/:id/framework", put(frameworks::put_team))
+        .route("/api/spaces/:id/framework", get(frameworks::get_space).put(frameworks::put_space))
         .route("/api/chat/send", post(routes::send_chat))
         .route("/api/chat/cancel", post(routes::cancel_chat))
         .route("/api/approvals", get(approval_modes::list))
