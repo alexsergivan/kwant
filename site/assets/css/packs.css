@@ -57,7 +57,7 @@
 .pcard .never { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); font-size: 13.5px; color: var(--dim); }
 .pcard .never b { color: var(--v8); font-weight: 600; }
 .pcard .meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; margin-top: auto; padding-top: 16px; font: 500 12.5px var(--mono); color: var(--dim); }
-.pcard .meta a { display: inline-block; padding-block: 11px; margin-block: -11px; color: var(--link); font: 600 14.5px var(--sans); }
+.pcard .meta a { display: inline-flex; align-items: center; min-height: 44px; margin-block: -11px; color: var(--link); font: 600 14.5px var(--sans); }
 .how3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; margin: 0; padding: 0; list-style: none; }
 .how3 .n { display: inline-block; padding: 2px 7px; background: var(--v7); color: var(--v1); font: 600 12px var(--mono); }
 .how3 h3 { margin-top: 12px; }
@@ -114,8 +114,6 @@
   .ph h1 { font-size: 38px; line-height: 1.04; }
   .ph .lede { font-size: 17px; }
   .ph .row .btn { width: 100%; }
-  .pfilter { flex-wrap: nowrap; overflow-x: auto; margin-inline: -16px; padding-inline: 16px; scrollbar-width: none; }
-  .pfilter a { flex: none; }
   .safe { padding: 22px 18px; gap: 20px; }
 }
 @media (prefers-reduced-motion: reduce) {

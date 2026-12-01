@@ -16,7 +16,7 @@ import subprocess
 E = lambda s: html.escape(str(s), quote=True)
 
 GROUPS = [
-    ("business", "For business", "Business", "Customers, enquiries, bookings and leads. Every pack drafts; you send.",
+    ("business", "For business", "Business", "Customers, enquiries, leads and posts. Every pack drafts; nothing goes out until you send or post it.",
      ["online-shop", "local-services", "agency", "sales", "real-estate", "recruiting", "content-creator"]),
     ("personal", "For you", "Personal", "Everyday help, your mail and your home.", ["helpers", "inbox", "home"]),
     ("developers", "For developers", "Developers", "A team that works in your repo.", ["coding"]),
@@ -83,6 +83,30 @@ WORDS = {1: "one", 2: "two", 3: "three", 4: "four", 5: "five", 6: "six"}
 DEMO = "k-packs-tour"
 LEAD = ' <span class="lead">Lead</span>'
 TICK = ["........", "......##", ".....##.", "....##..", "##.##...", ".###....", "..#.....", "........"]
+
+
+# Mira's design check PR 2 (1520-4): skill text is written about "the person"; the site speaks to you.
+YOU_FORM = [
+    ("the person's", "your"),
+    ("the person knows", "you know"),
+    ("the person gives", "you give"),
+    ("ready for them", "ready for you"),
+    ("in their voice", "in your voice"),
+    ("what they have said", "what you have said"),
+    ("for their other platforms", "for your other platforms"),
+    ("keeping their facts", "keeping your facts"),
+    ("their topics", "your topics"),
+    ("the person", "you"),
+]
+YOU_AGREE = []  # explicit (wrong, right) pairs for verb agreement after YOU_FORM
+
+
+def you_form(s):
+    """Rewrite a skill description into second person for the public page."""
+    for a, b in YOU_FORM + YOU_AGREE:
+        s = s.replace(a, b)
+    # "You"/"Your" at the start of the text or of a sentence.
+    return re.sub(r"(^|[.!?]\s+)(you|your)\b", lambda m: m.group(1) + m.group(2).capitalize(), s)
 
 
 def drafts_rule(p):
@@ -294,7 +318,7 @@ class Site:
                      f'<ul class="nos">{rows}</ul></div></div></section>')
         skills = ""
         if p["skills"]:
-            items = "".join(f'<li class="px"><b>{E(s["name"])}</b><span>{E(s["description"])}</span></li>' for s in p["skills"])
+            items = "".join(f'<li class="px"><b>{E(s["name"])}</b><span>{E(you_form(s["description"]))}</span></li>' for s in p["skills"])
             skills = (f'<section class="sec" aria-labelledby="sk-title"><div class="wrap">'
                       f'<div class="sec-top"><div><p class="kicker mono-label">Skills</p><h2 id="sk-title">What it knows how to do.</h2></div></div>'
                       f'<ul class="skills">{items}</ul></div></section>')
