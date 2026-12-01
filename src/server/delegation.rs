@@ -397,6 +397,13 @@ pub(super) async fn create(state: &AppState, req: StartRequest) -> Result<Create
         },
         (None, None) => None,
     };
+    // df3b: a coding team's step that waits for the person (or would, once it ends here) holds a
+    // hand-off to the bot of a later step; the lead reads why and the chat shows it
+    if let Some(tid) = team_id.as_deref() {
+        if let Err(why) = super::stage_engine::hold_handoff(state, tid, o.channel_id.as_deref(), o.thread_id.as_deref(), &req.specialist).await {
+            return Err((StatusCode::CONFLICT, why));
+        }
+    }
     // A repeat of the same request (a retried tool call, a reply naming the bot twice) starts nothing
     let since = Utc::now() - chrono::Duration::seconds(DEDUPE_SECS);
     if let Ok(Some(same)) = state

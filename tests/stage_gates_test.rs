@@ -1,0 +1,545 @@
+//! df3b stage gates: a coding team's change stops for the person where its stop choice says, and
+//! `POST /api/teams/:id/changes/:change_id/gate` answers it. A fake claude CLI on PATH answers as
+//! the bot named in its system prompt ("You are <name>, …") from files under `$KWNT_TEST_BEHAVE`
+//! (`<name>` for a turn, `<name>.resume` for a lead resumed with results, `<name>.answer` for a lead
+//! resumed with the person's answer to its card) and saves every argument of every call, the
+//! system prompt included, as `$KWNT_TEST_PROMPTS/<name>-<ns>`. Its own test binary: it changes PATH.
+
+#[path = "common/exe.rs"]
+mod exe;
+
+use axum::{
+    body::{to_bytes, Body},
+    http::{Request, StatusCode},
+    Router,
+};
+use kwnt::{
+    broker::PermissionBroker,
+    config::Config,
+    db::{
+        framework_changes::{NewChange, StepState},
+        models::Message,
+        Database,
+    },
+    router::LayaRouter,
+    server::{
+        continuity::{SelfScope, TurnOrigin},
+        create_router, AppState,
+    },
+    teams::templates,
+    tools::ToolRunner,
+};
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::sync::OnceLock;
+use std::time::Duration;
+use tower::ServiceExt;
+
+const FAKE_CLAUDE: &str = r#"#!/bin/sh
+case "$1" in
+  auth) echo '{"loggedIn":true}'; exit 0 ;;
+esac
+for a; do last="$a"; done
+me=$(printf '%s\n' "$@" | sed -n 's/.*You are \([A-Za-z0-9]*\), .*/\1/p' | head -n 1)
+printf '%s\n' "$@" > "$KWNT_TEST_PROMPTS/$me-$(date +%s%N)"
+file="$KWNT_TEST_BEHAVE/$me"
+case "$last" in
+  *"as one numbered list"*) [ -f "$file.list" ] && file="$file.list" ;;
+  *"finished the task you delegated"*|*"tasks you delegated have ended"*) [ -f "$file.resume" ] && file="$file.resume" ;;
+  *"answered the question you asked earlier"*) [ -f "$file.answer" ] && file="$file.answer" ;;
+esac
+if [ ! -f "$file" ]; then
+  echo '{"type":"result","is_error":false,"num_turns":1,"result":"Done."}'
+  exit 0
+fi
+first=$(head -n 1 "$file")
+case "$first" in
+  FAIL) echo "boom" >&2; exit 1 ;;
+  WAIT:*)
+    release="${first#WAIT:}"
+    i=0
+    while [ ! -f "$release" ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done
+    out=$(tail -n +2 "$file" | sed -e ':a' -e 'N' -e '$!ba' -e 's/\n/\\n/g') ;;
+  *) out=$(sed -e ':a' -e 'N' -e '$!ba' -e 's/\n/\\n/g' "$file") ;;
+esac
+printf '{"type":"result","is_error":false,"num_turns":1,"result":"%s"}\n' "$out"
+"#;
+
+struct Dirs {
+    prompts: PathBuf,
+    behave: PathBuf,
+}
+
+fn dirs() -> &'static Dirs {
+    static DIRS: OnceLock<Dirs> = OnceLock::new();
+    DIRS.get_or_init(|| {
+        let root = tempfile::tempdir().unwrap().keep();
+        let (bin, prompts, behave) = (root.join("bin"), root.join("prompts"), root.join("behave"));
+        for d in [&bin, &prompts, &behave] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let fake = bin.join("claude");
+        exe::write_executable(&fake, FAKE_CLAUDE);
+        std::env::set_var("KWNT_TEST_PROMPTS", &prompts);
+        std::env::set_var("KWNT_TEST_BEHAVE", &behave);
+        std::env::set_var("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()));
+        Dirs { prompts, behave }
+    })
+}
+
+/// What bot `name` replies (see the module doc); names are unique per test.
+fn behave(name: &str, reply: &str) {
+    std::fs::write(dirs().behave.join(name), reply).unwrap();
+}
+
+/// Prompts bot `name` got, oldest first.
+fn prompts_of(name: &str) -> Vec<String> {
+    let mut found: Vec<(u128, String)> = std::fs::read_dir(&dirs().prompts)
+        .unwrap()
+        .filter_map(|e| {
+            let e = e.ok()?;
+            let file = e.file_name().into_string().ok()?;
+            let ns = file.strip_prefix(&format!("{name}-"))?.parse().ok()?;
+            Some((ns, std::fs::read_to_string(e.path()).ok()?))
+        })
+        .collect();
+    found.sort();
+    found.into_iter().map(|(_, p)| p).collect()
+}
+
+async fn call(app: &Router, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+    call_as(app, method, uri, body, None).await
+}
+
+async fn call_as(app: &Router, method: &str, uri: &str, body: Option<Value>, bearer: Option<&str>) -> (StatusCode, Value) {
+    let mut req = Request::builder().method(method).uri(uri).header("content-type", "application/json");
+    if let Some(t) = bearer {
+        req = req.header("authorization", format!("Bearer {t}"));
+    }
+    let resp = app
+        .clone()
+        .oneshot(req.body(body.map(|v| Body::from(v.to_string())).unwrap_or_else(Body::empty)).unwrap())
+        .await
+        .unwrap();
+    let s = resp.status();
+    let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    (s, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+}
+
+struct Env {
+    app: Router,
+    state: AppState,
+    _tmp: tempfile::TempDir,
+}
+
+async fn setup() -> Env {
+    dirs();
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let db = Database::init(&data).await.unwrap();
+    // These turns predate the mission board, which is now on by default; keep it off here.
+    db.set_setting("mission_board", "false").await.unwrap();
+    // These chains predate keep-going turns; a stalled lead isn't nudged here.
+    db.set_setting("keep_going_turns", "0").await.unwrap();
+    // Laya is unreachable: turns use the kwant's preferred model, the fake claude
+    let config = Config {
+        data_dir: data.clone(),
+        laya_url: "http://127.0.0.1:9".into(),
+        browser_cdp_url: Some("http://127.0.0.1:9".into()),
+        ..Config::default()
+    };
+    let state = AppState::new(
+        config.clone(),
+        db,
+        ToolRunner::new(data.join("workspace")),
+        PermissionBroker::new(),
+        LayaRouter::new(config.laya_url.clone()),
+    );
+    Env { app: create_router(state.clone()), state, _tmp: tmp }
+}
+
+async fn add_bot(env: &Env, name: &str, title: &str) -> String {
+    let (s, v) = call(&env.app, "POST", "/api/kwants", Some(json!({"name": name, "title": title, "persona_prompt": "", "soul": "", "avatar_sprite": "default", "driver_type": "cli", "preferred_model": "claude"}))).await;
+    assert!(s.is_success(), "{s} {v}");
+    v["id"].as_str().or(v["kwant"]["id"].as_str()).unwrap().to_string()
+}
+
+/// A team led by the first of `bots` (name, title) with all of them in it; returns the team, its
+/// channel and the bot ids.
+async fn team(env: &Env, team: &str, bots: &[(&str, &str)]) -> (String, String, Vec<String>) {
+    let mut ids = Vec::new();
+    for (n, title) in bots {
+        ids.push(add_bot(env, n, title).await);
+    }
+    let (s, v) = call(&env.app, "POST", "/api/teams", Some(json!({"name": team, "lead_kwant_id": ids[0], "member_kwants": ids}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let team_id = v["id"].as_str().or(v["team"]["id"].as_str()).expect("the team's id").to_string();
+    let (_, channels) = call(&env.app, "GET", "/api/channels", None).await;
+    let channel = channels.as_array().unwrap().iter().find(|c| c["name"] == format!("team-{team}").as_str()).unwrap()["id"].as_str().unwrap().to_string();
+    (team_id, channel, ids)
+}
+
+async fn say_in(env: &Env, channel: &str, prompt: &str) {
+    let (s, v) = call(&env.app, "POST", "/api/chat/send", Some(json!({"channel_id": channel, "prompt": prompt, "sender_id": "user"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+}
+
+async fn messages(env: &Env, channel: &str) -> Vec<Message> {
+    env.state.db.list_messages(channel, 200).await.unwrap()
+}
+
+async fn wait_for<F, Fut>(what: &str, mut check: F)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    for _ in 0..300 {
+        if check().await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("timed out waiting for {what}");
+}
+
+/// What still runs for `channel`: a turn, or a job holding the chat or one of its hand-offs.
+/// - The person's message holds a job keyed by the chat until its turn, the hand-offs that run in that
+///   turn's task (a teammate's @mentions, in order, "once @An1 has the numbers" ones too) and the
+///   one list of asks are done (routes.rs `send_chat`, `execute_single_turn`). A lead resumed with
+///   results holds the chat too (delegation.rs `continue_lead`).
+/// - A lead's hand-off runs in a job keyed by its own id, not the chat's (delegation.rs `spawn_run`),
+///   and one parked behind another starts or fails in its prerequisite's `finish`. That job ends
+///   with the specialist's turn, before `finish` saves the result and resumes the lead (`run`
+///   drops it first), so a lead's test waits for the lead's resume ([`lead_resumed`]) before it settles.
+async fn running(env: &Env, channel: &str) -> Vec<String> {
+    let turns = &env.state.turns;
+    let mut what: Vec<String> = turns.active_turns().iter().map(|t| format!("{} turn of {} in {}", t.state, t.kwant_id, t.context_id)).collect();
+    if turns.has_job(channel) {
+        what.push(format!("a job holding the chat: {:?}", turns.job_keys_holding(channel)));
+    }
+    for d in env.state.db.list_delegations(None, None, 200).await.unwrap() {
+        if d.origin_channel_id.as_deref() == Some(channel) && turns.has_job(&d.id) {
+            what.push(format!("the hand-off to {} ({}): {:?}", d.specialist_kwant_id, d.status, turns.job_keys_holding(&d.id)));
+        }
+    }
+    what
+}
+
+/// Waits until the chat's dispatches have ended, then checks nothing starts there again.
+async fn settle(env: &Env, channel: &str) {
+    wait_for("the chat's dispatches to end", || async { running(env, channel).await.is_empty() }).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let late = running(env, channel).await;
+    assert!(late.is_empty(), "started in the chat after its dispatches ended: {late:?}");
+}
+
+/// Whether lead `name` was resumed with its hand-offs' results (the prompts of delegation.rs `continue_lead`).
+fn lead_resumed(name: &str) -> bool {
+    prompts_of(name).iter().any(|p| p.contains("tasks you delegated have ended") || p.contains("finished the task you delegated"))
+}
+
+// --- helpers of this file ---
+
+fn coding_instructions() -> String {
+    templates::get("coding").expect("the coding template").instructions.clone()
+}
+
+/// The prompts `name` got that carry a "[Framework step]" block.
+fn step_prompts(name: &str) -> Vec<String> {
+    prompts_of(name).into_iter().filter(|p| p.contains("[Framework step]")).collect()
+}
+
+/// The team's changes as the person reads them.
+async fn changes(env: &Env, team_id: &str) -> Vec<Value> {
+    let (s, v) = call(&env.app, "GET", &format!("/api/teams/{team_id}/changes"), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    v.as_array().cloned().expect("a list of changes")
+}
+
+async fn the_change(env: &Env, team_id: &str) -> Value {
+    let list = changes(env, team_id).await;
+    assert_eq!(list.len(), 1, "{list:?}");
+    list[0].clone()
+}
+
+fn statuses(change: &Value) -> Vec<(String, String)> {
+    change["steps"].as_array().unwrap().iter().map(|s| (s["id"].as_str().unwrap().to_string(), s["status"].as_str().unwrap().to_string())).collect()
+}
+
+fn pair(id: &str, status: &str) -> (String, String) {
+    (id.to_string(), status.to_string())
+}
+
+/// A coding team `name` led by `lead` (Tech Lead) with `dev` (Backend Engineer), on kwant default
+/// with `stop_mode` ("" keeps the team's default, before_build).
+async fn coding_team(env: &Env, name: &str, lead: &str, dev: &str, stop_mode: &str) -> (String, String, Vec<String>) {
+    let (team_id, channel, ids) = team(env, name, &[(lead, "Tech Lead"), (dev, "Backend Engineer")]).await;
+    env.state.db.set_team_instructions(&team_id, &coding_instructions()).await.unwrap();
+    if !stop_mode.is_empty() {
+        env.state.db.set_team_framework(&team_id, None, Some(stop_mode)).await.unwrap();
+    }
+    (team_id, channel, ids)
+}
+
+async fn gate(env: &Env, team_id: &str, change_id: &str, body: Value) -> (StatusCode, Value) {
+    call(&env.app, "POST", &format!("/api/teams/{team_id}/changes/{change_id}/gate"), Some(body)).await
+}
+
+/// The chat's "Not sent to …" lines.
+async fn refusals(env: &Env, channel: &str) -> Vec<String> {
+    messages(env, channel).await.into_iter().map(|m| m.text).filter(|t| t.starts_with("Not sent to")).collect()
+}
+
+/// The person asks `lead` for a change; its reply posts the plan, says `Done:` and hands the build
+/// on, which the Plan's gate stops. Returns the change once the chat is quiet.
+async fn plan_and_hold(env: &Env, team_id: &str, channel: &str, lead: &str, dev: &str, ask: &str) -> Value {
+    behave(lead, &format!("Plan: change the handler, then test it.\n@{dev} please build it.\nDone: the plan is above."));
+    say_in(env, channel, &format!("@{lead} {ask}")).await;
+    wait_for("the lead's turn", || async { !prompts_of(lead).is_empty() }).await;
+    settle(env, channel).await;
+    the_change(env, team_id).await
+}
+
+// --- tests ---
+
+/// The default stop (before_build): the lead's Plan waits for the person, the hand-off to the
+/// builder is refused with the reason, the card shows design.md §4's text; approve moves on (the
+/// lead carries on from the card's answer, the builder builds, the change ends) and a second
+/// approve is a 409.
+#[tokio::test]
+async fn before_build_stops_at_the_plan_and_approve_moves_on() {
+    let env = setup().await;
+    let (team_id, channel, _) = coding_team(&env, "sg-bb", "TLa", "Bea", "").await;
+    let c = plan_and_hold(&env, &team_id, &channel, "TLa", "Bea", "fix the login button").await;
+
+    // The lead's Plan prompt says the person approves it, not "hand it on"
+    let tl = step_prompts("TLa");
+    assert!(tl[0].contains("step \"Plan\"") && tl[0].contains("The person approves it on a card"), "{}", tl[0]);
+    assert!(prompts_of("Bea").is_empty(), "the builder doesn't start before the approval");
+    assert_eq!(refusals(&env, &channel).await, ["Not sent to Bea: the Plan waits for approval first"]);
+
+    assert_eq!(c["stop_mode"], "before_build");
+    assert_eq!(statuses(&c), [pair("plan", "waiting"), pair("build", "upcoming")]);
+    assert!(c["closed_at"].is_null(), "the lead's Done: doesn't end a change that waits");
+    let g = &c["gate"];
+    let gate_id = g["gate_id"].as_str().expect("the card was asked").to_string();
+    assert_eq!(c["steps"][0]["gate_id"], gate_id.as_str());
+    assert!(c["steps"][1]["gate_id"].is_null());
+    assert_eq!(g["change_id"], c["change_id"]);
+    assert_eq!(g["step_id"], "plan");
+    assert_eq!(g["kind"], "approve");
+    assert_eq!(g["next_step_label"], "Build");
+    assert_eq!(g["actions"], json!(["approve", "ask_changes"]));
+    assert_eq!(g["heading"], "✋ TLa needs you");
+    assert!(g["kind_line"].as_str().unwrap().starts_with("Approve · Plan · "), "{g}");
+    assert_eq!(g["line"], "Approve the plan for “fix the login button”");
+    assert_eq!(g["hint"], "Approve and Bea starts building. Ask for changes and TLa rewrites it.");
+    for field in ["heading", "kind_line", "line", "hint"] {
+        let t = g[field].as_str().unwrap().to_lowercase();
+        assert!(!t.contains("kwant") && !t.contains("agent"), "{field}: {t}");
+    }
+    let q = env.state.db.get_question(&gate_id).await.unwrap().expect("the card's question");
+    assert_eq!(q.status, "open");
+    assert_eq!(q.channel_id.as_deref(), Some(channel.as_str()), "the card is in the team chat");
+
+    // Approve: Plan done, Build now; the lead carries on and hands the build on
+    behave("TLa.answer", "Approved, so: @Bea please build it.");
+    behave("Bea", "Built it.\ntest result: ok. 4 passed; 0 failed\nDone: the login button works.");
+    behave("TLa.resume", "Done: Bea built it and the tests pass.");
+    let change_id = c["change_id"].as_str().unwrap().to_string();
+    let (s, v) = gate(&env, &team_id, &change_id, json!({"action": "approve"})).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(statuses(&v), [pair("plan", "done"), pair("build", "now")]);
+    assert!(v["gate"].is_null(), "{v}");
+    assert_eq!(env.state.db.get_question(&gate_id).await.unwrap().unwrap().status, "answered");
+
+    wait_for("Bea's Build block", || async { !step_prompts("Bea").is_empty() }).await;
+    wait_for("the lead's resume", || async { lead_resumed("TLa") }).await;
+    settle(&env, &channel).await;
+    assert!(prompts_of("TLa").iter().any(|p| p.contains("Answer: Approve")), "the lead carried on from the card");
+    assert!(step_prompts("Bea")[0].contains("step \"Build\""), "{}", step_prompts("Bea")[0]);
+    let c = the_change(&env, &team_id).await;
+    assert_eq!(statuses(&c), [pair("plan", "done"), pair("build", "done")]);
+    assert!(!c["closed_at"].is_null(), "{c}");
+
+    // Nothing waits any more
+    let (s, v) = gate(&env, &team_id, &change_id, json!({"action": "approve"})).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+}
+
+/// "every": the Plan waits too, and its card says the lead moves on to the next step.
+#[tokio::test]
+async fn every_stops_at_each_person_step() {
+    let env = setup().await;
+    let (team_id, channel, _) = coding_team(&env, "sg-every", "TLb", "Beb", "every").await;
+    let c = plan_and_hold(&env, &team_id, &channel, "TLb", "Beb", "add a logout link").await;
+    assert_eq!(c["stop_mode"], "every");
+    assert_eq!(statuses(&c), [pair("plan", "waiting"), pair("build", "upcoming")]);
+    assert_eq!(c["gate"]["line"], "Approve the Plan for “add a logout link”");
+    assert_eq!(c["gate"]["hint"], "Approve and TLb moves on to the Build. Ask for changes and TLb rewrites it.");
+    assert!(prompts_of("Beb").is_empty());
+}
+
+/// "never": no card, the hand-off goes through and the change walks to the end.
+#[tokio::test]
+async fn never_does_not_stop() {
+    let env = setup().await;
+    let (team_id, channel, _) = coding_team(&env, "sg-never", "TLc", "Bec", "never").await;
+    behave("TLc", "Plan: change the handler.\n@Bec please build it.");
+    behave("TLc.resume", "Done: Bec built it.");
+    behave("Bec", "Built.\ntest result: ok. 1 passed; 0 failed\nDone: built.");
+    say_in(&env, &channel, "@TLc fix the footer").await;
+    wait_for("Bec's turn", || async { !prompts_of("Bec").is_empty() }).await;
+    wait_for("the lead's resume", || async { lead_resumed("TLc") }).await;
+    settle(&env, &channel).await;
+    let c = the_change(&env, &team_id).await;
+    assert_eq!(c["stop_mode"], "never");
+    assert!(c["gate"].is_null(), "{c}");
+    assert_eq!(statuses(&c), [pair("plan", "done"), pair("build", "done")]);
+    assert!(refusals(&env, &channel).await.is_empty());
+    assert!(!step_prompts("TLc")[0].contains("The person approves it on a card"));
+}
+
+/// The stop choice is the change's own, taken when it starts: the team switching to "never" later
+/// doesn't let the hand-off past the Plan.
+#[tokio::test]
+async fn the_stop_choice_is_read_from_the_change_not_the_team() {
+    let env = setup().await;
+    let (team_id, channel, _) = coding_team(&env, "sg-own", "TLd", "Bed", "").await;
+    behave("TLd", "Thinking about the plan.");
+    say_in(&env, &channel, "@TLd fix the search box").await;
+    wait_for("TLd's turn", || async { !prompts_of("TLd").is_empty() }).await;
+    settle(&env, &channel).await;
+    assert_eq!(the_change(&env, &team_id).await["stop_mode"], "before_build");
+
+    env.state.db.set_team_framework(&team_id, None, Some("never")).await.unwrap();
+    behave("TLd", "Plan: debounce it.\n@Bed please build it.\nDone: plan above.");
+    say_in(&env, &channel, "@TLd go on").await;
+    wait_for("TLd's second turn", || async { prompts_of("TLd").len() >= 2 }).await;
+    settle(&env, &channel).await;
+    let c = the_change(&env, &team_id).await;
+    assert_eq!(c["stop_mode"], "before_build");
+    assert_eq!(statuses(&c), [pair("plan", "waiting"), pair("build", "upcoming")]);
+    assert_eq!(refusals(&env, &channel).await, ["Not sent to Bed: the Plan waits for approval first"]);
+    assert!(prompts_of("Bed").is_empty());
+}
+
+/// Ask for changes: the Plan is now again, the note goes to its bot in its next step prompt, and
+/// the card is answered. A missing note or an unknown action is a 400 and changes nothing.
+#[tokio::test]
+async fn ask_changes_keeps_the_step_and_the_note_reaches_its_bot() {
+    let env = setup().await;
+    let (team_id, channel, _) = coding_team(&env, "sg-ask", "TLe", "Bee", "").await;
+    let c = plan_and_hold(&env, &team_id, &channel, "TLe", "Bee", "speed up the export").await;
+    let change_id = c["change_id"].as_str().unwrap().to_string();
+    let gate_id = c["gate"]["gate_id"].as_str().unwrap().to_string();
+
+    for bad in [json!({"action": "ask_changes"}), json!({"action": "ask_changes", "note": "  "}), json!({"action": "merge"}), json!({"action": "ask_changes", "note": "x".repeat(2001)})] {
+        let (s, v) = gate(&env, &team_id, &change_id, bad.clone()).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{bad}: {v}");
+    }
+    assert_eq!(statuses(&the_change(&env, &team_id).await), [pair("plan", "waiting"), pair("build", "upcoming")]);
+    let (s, v) = gate(&env, "no-such-team", &change_id, json!({"action": "approve"})).await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{v}");
+    let (s, v) = gate(&env, &team_id, "no-such-change", json!({"action": "approve"})).await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{v}");
+
+    behave("TLe.answer", "Rewriting the plan.");
+    let before = prompts_of("TLe").len();
+    let (s, v) = gate(&env, &team_id, &change_id, json!({"action": "ask_changes", "note": "Stream the rows instead of loading them all"})).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(statuses(&v), [pair("plan", "now"), pair("build", "upcoming")]);
+    assert!(v["gate"].is_null());
+    assert_eq!(v["gate_note"], "Stream the rows instead of loading them all");
+    assert_eq!(env.state.db.get_question(&gate_id).await.unwrap().unwrap().status, "answered");
+
+    wait_for("the lead's next turn", || async { prompts_of("TLe").len() > before }).await;
+    settle(&env, &channel).await;
+    let last = prompts_of("TLe").pop().unwrap();
+    assert!(last.contains("Answer: Stream the rows"), "the lead carried on from the card: {last}");
+    assert!(last.contains("The person asked for changes to this step: “Stream the rows instead of loading them all”"), "{last}");
+    assert!(last.contains("step \"Plan\""), "{last}");
+    assert!(prompts_of("Bee").is_empty(), "the builder still waits");
+    // Nothing waits now: approve is a 409
+    let (s, _) = gate(&env, &team_id, &change_id, json!({"action": "approve"})).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+}
+
+/// Only the person answers a gate: a bot's turn token (or any bearer that isn't the API token)
+/// gets 403 and nothing moves.
+#[tokio::test]
+async fn a_bot_cannot_answer_a_gate() {
+    let env = setup().await;
+    let (team_id, channel, ids) = coding_team(&env, "sg-bot", "TLf", "Bef", "").await;
+    let c = plan_and_hold(&env, &team_id, &channel, "TLf", "Bef", "fix the avatar upload").await;
+    let change_id = c["change_id"].as_str().unwrap().to_string();
+    let token = "turn-token-sg-bot";
+    env.state.self_tools.lock().await.insert(
+        token.into(),
+        SelfScope {
+            kwant_id: ids[0].clone(),
+            kwant_name: "TLf".into(),
+            origin: Some(TurnOrigin { channel_id: Some(channel.clone()), ..Default::default() }),
+            turn_id: Some("t-sg-bot".into()),
+            ..Default::default()
+        },
+    );
+    let uri = format!("/api/teams/{team_id}/changes/{change_id}/gate");
+    for t in [token, "not-the-api-token"] {
+        for body in [json!({"action": "approve"}), json!({"action": "ask_changes", "note": "do it my way"})] {
+            let (s, v) = call_as(&env.app, "POST", &uri, Some(body), Some(t)).await;
+            assert_eq!(s, StatusCode::FORBIDDEN, "{t}: {v}");
+        }
+    }
+    let c = the_change(&env, &team_id).await;
+    assert_eq!(statuses(&c), [pair("plan", "waiting"), pair("build", "upcoming")]);
+    assert!(c["gate_note"].is_null());
+}
+
+/// Two approvals at once take the same lock as the turns: one moves the step, the other is a 409.
+#[tokio::test]
+async fn two_approvals_at_once_move_the_step_once() {
+    let env = setup().await;
+    let (team_id, channel, _) = coding_team(&env, "sg-race", "TLg", "Beg", "").await;
+    let c = plan_and_hold(&env, &team_id, &channel, "TLg", "Beg", "fix the date picker").await;
+    let change_id = c["change_id"].as_str().unwrap().to_string();
+    behave("TLg.answer", "Thanks.");
+    let body = json!({"action": "approve"});
+    let (a, b) = tokio::join!(gate(&env, &team_id, &change_id, body.clone()), gate(&env, &team_id, &change_id, body.clone()));
+    let mut codes = [a.0, b.0];
+    codes.sort();
+    assert_eq!(codes, [StatusCode::OK, StatusCode::CONFLICT], "{a:?} {b:?}");
+    settle(&env, &channel).await;
+    assert_eq!(statuses(&the_change(&env, &team_id).await), [pair("plan", "done"), pair("build", "now")]);
+    let answers = prompts_of("TLg").iter().filter(|p| p.contains("[The user answered the question you asked earlier]")).count();
+    assert_eq!(answers, 1, "the lead carries on once");
+}
+
+/// A change saved before df3b, with no stop choice, stops before the build like the default.
+#[tokio::test]
+async fn an_old_change_without_a_stop_choice_stops_before_the_build() {
+    let env = setup().await;
+    let (team_id, channel, ids) = coding_team(&env, "sg-old", "TLh", "Beh", "never").await;
+    let step = |id: &str, status: &str| StepState { id: id.into(), status: status.into(), file_path: None };
+    env.state
+        .db
+        .create_framework_change(&NewChange {
+            team_id: team_id.clone(),
+            lead_bot_id: ids[0].clone(),
+            context_id: channel.clone(),
+            message_id: None,
+            title: "fix the share button".into(),
+            framework_id: "kwant".into(),
+            stop_mode: String::new(),
+            path: "all".into(),
+            fallback_reason: None,
+            steps: vec![step("plan", "now"), step("build", "upcoming")],
+        })
+        .await
+        .unwrap();
+    let c = plan_and_hold(&env, &team_id, &channel, "TLh", "Beh", "go on").await;
+    assert_eq!(c["title"], "fix the share button", "the person's message joined the open change");
+    assert_eq!(statuses(&c), [pair("plan", "waiting"), pair("build", "upcoming")]);
+    assert_eq!(c["gate"]["hint"], "Approve and Beh starts building. Ask for changes and TLh rewrites it.");
+    assert_eq!(refusals(&env, &channel).await, ["Not sent to Beh: the Plan waits for approval first"]);
+}
