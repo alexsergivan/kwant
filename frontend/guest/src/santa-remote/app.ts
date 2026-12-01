@@ -154,6 +154,7 @@ export class SantaHost {
 
   paint(): void {
     const k = (document.activeElement as HTMLElement | null)?.getAttribute('data-k');
+    if (this.v?.title) document.title = `Organizer · ${this.v.title}`;
     this.page.replaceChildren(...this.body(), madeStrip(this.api.madeWith));
     if (k) this.page.querySelector<HTMLElement>(`[data-k="${CSS.escape(k)}"]`)?.focus({ preventScroll: true });
   }
@@ -174,7 +175,8 @@ export class SantaHost {
     if (this.screen === 'gone') return this.mid('finished', 'This Secret Santa has ended', 'It was deleted, as promised. Thanks for running it.');
     const v = this.v;
     if (!v) return [h('main', { class: 'sh-mid', 'aria-busy': this.away ? null : 'true' }, santa(64, 'thinking'), h('p', null, this.away ? "Can't reach kwant right now. Trying again..." : 'Opening your Secret Santa...'))];
-    const facts = [v.gift_on ? `Gifts on ${day(v.gift_on)}` : null, v.budget ? `Budget ${v.budget}` : null].filter(Boolean).join(' · ');
+    // Live box: say when the reveal is off, so a host knows before the draw (the box has no action to turn it on).
+    const facts = [v.gift_on ? `Gifts on ${day(v.gift_on)}` : null, v.budget ? `Budget ${v.budget}` : null, v.reveal === 'never' ? 'No reveal' : null].filter(Boolean).join(' · ');
     const collecting = v.phase === 'collecting' && !v.ended;
     return [
       h(
@@ -193,6 +195,7 @@ export class SantaHost {
         this.people(v, collecting),
         collecting ? this.pairs(v) : null,
         collecting ? this.draw(v) : v.ended ? null : this.after(v),
+        v.ended ? null : this.end(),
       ),
     ];
   }
@@ -329,6 +332,22 @@ export class SantaHost {
       );
     }
     return h('section', { class: 'sh-card', 'aria-labelledby': 'sh-draw' }, kids);
+  }
+
+  /** Live box: a quiet way to end it (POST host/end), behind a confirm. */
+  private end(): HTMLElement {
+    if (this.confirm !== 'end') return h('div', { class: 'sh-end' }, this.btn('End this Secret Santa', 'end', () => {
+      this.confirm = 'end';
+      this.paint();
+      this.page.querySelector<HTMLElement>('[data-k="end-no"]')?.focus();
+    }, 'gbtn ghost sm'));
+    return h(
+      'section',
+      { class: 'sh-card', 'aria-labelledby': 'sh-endq' },
+      h('h2', { id: 'sh-endq' }, 'End this Secret Santa?'),
+      h('p', null, "Nobody can join, draw or open a match after this, and you can't undo it."),
+      h('div', { class: 'sh-row' }, this.btn(this.busy === 'end' ? 'Ending...' : 'End it', 'end-yes', () => void this.act('end', 'host/end', {}, 'This Secret Santa has ended.'), 'gbtn bad'), this.btn('Keep it going', 'end-no', () => ((this.confirm = ''), this.paint()), 'gbtn ghost')),
+    );
   }
 
   private after(v: SantaHostView): HTMLElement {

@@ -28,6 +28,8 @@ export const santaHostScenarios = {
   },
   // After the reveal.
   'santahost-revealed': { view: base({ phase: 'revealed', reveal: 'shown', drawn_at: '2026-12-02T18:00:00Z', revealed_at: '2026-12-18T18:00:00Z', draw: { can_draw: false, blocked: null, overdue: false }, people: people.map((p) => row(p, { looked: true, gift_ready: true })) }), madeWith: MADE_WITH },
+  // Live box (Dec 1): a desk-made Santa whose reveal is off (reveal never); nothing can turn it on.
+  'santahost-noreveal': { view: base({ reveal: 'never', reveal_at: null }), madeWith: MADE_WITH },
   // Sign-in throttled.
   'santahost-slow': { view: base(), slow: true },
 };
@@ -44,7 +46,7 @@ export class SantaHostBox {
     this.actions = [];
   }
   env(host = true) {
-    const pocket = { code: this.code, kit: 'santa', title: 'Office Secret Santa', state: 'open', opens_at: null, closes_at: null, ended_at: null, expires_at: '2026-12-25T18:00:00Z', players: this.v.people.length, max_players: 60, needs_pin: true, retention: { kind: 'after_date', days: 7 } };
+    const pocket = { code: this.code, kit: 'santa', title: 'Office Secret Santa', state: this.ended ? 'ended' : 'open', opens_at: null, closes_at: null, ended_at: null, expires_at: '2026-12-25T18:00:00Z', players: this.v.people.length, max_players: 60, needs_pin: true, retention: { kind: 'after_date', days: 7 } };
     const { phase, gift_on, budget, host_name, reveal, reveal_at, joined, expected } = this.v;
     return {
       ...(this.s.madeWith && !host ? { made_with: this.s.madeWith } : {}), // Lin: only info carries it
@@ -88,6 +90,13 @@ export class SantaHostBox {
       if (this.v.phase !== 'collecting') return notNow('People can be removed only before the draw.');
       this.v.people = this.v.people.filter((p) => p.id !== body.player_id);
       this.actions.push(['remove', body.player_id]);
+      return ok();
+    }
+    // POST host/end (pa1b): the pocket ends; the answer is the host view with state ended.
+    if (what === 'host/end') {
+      if (this.ended) return err(410, 'ended');
+      this.ended = true;
+      this.actions.push(['end']);
       return ok();
     }
     if (what === 'host/reset-pin') {

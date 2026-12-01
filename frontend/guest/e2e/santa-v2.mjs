@@ -151,6 +151,35 @@ for (const [w, h, sfx] of [[390, 844, '390'], [1440, 900, '1440']]) {
   await p.page.click('[data-k="draw"]');
   await shot(p, 'host-draw-confirm-390', '[data-k="draw-yes"]');
   await p.ctx.close();
+  // Live box fixes (Ada, Dec 1): keep line without "0 days after", tab titles, No reveal, End with a confirm.
+  p = await open('santa-v2-join-keep');
+  await shot(p, 'live-santa-join-keep-390', '[data-keep]');
+  const keep0 = await p.page.locator('[data-keep]').innerText();
+  if (/\(|computer/.test(keep0)) problems.push(`live-santa-join-keep-390: keep line "${keep0}"`);
+  if ((await p.page.title()) !== 'Office Secret Santa') problems.push(`live-santa-join-keep-390: title "${await p.page.title()}"`);
+  await p.ctx.close();
+  p = await open('desk-santa', { seated: true });
+  await p.page.waitForSelector('[data-santa-card]');
+  if ((await p.page.title()) !== 'Secret Santa') problems.push(`live desk: title "${await p.page.title()}"`);
+  await p.ctx.close();
+  // The fake keeps one box per code, so 1440 goes first and only 390 really ends it.
+  for (const [w, h, tag] of [[1440, 900, '1440'], [390, 844, '390']]) {
+    p = await open('santahost-noreveal', { width: w, height: h, hash: `#host=${HOST_KEY}` });
+    await p.page.waitForSelector('[data-k="end"]');
+    if (!/No reveal/.test(await p.page.locator('.sh-head .sh-hint').innerText())) problems.push(`live-host-noreveal-${tag}: no "No reveal"`);
+    if (!/^Organizer · /.test(await p.page.title())) problems.push(`live-host-noreveal-${tag}: title "${await p.page.title()}"`);
+    await shot(p, `live-host-noreveal-end-${tag}`, '[data-k="end"]');
+    await p.page.click('[data-k="end"]');
+    await shot(p, `live-host-end-confirm-${tag}`, '[data-k="end-yes"]');
+    if (tag === '1440') {
+      await p.ctx.close();
+      continue;
+    }
+    await p.page.click('[data-k="end-yes"]');
+    await p.page.waitForSelector('[data-k="end"]', { state: 'detached' });
+    await shot(p, `live-host-ended-${tag}`, '.sh-card');
+    await p.ctx.close();
+  }
 }
 
 await browser.close();

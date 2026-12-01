@@ -47,3 +47,4 @@
   .sh-p { grid-template-columns: 36px minmax(0, 1fr); }
   .sh-acts { grid-column: 1 / -1; justify-content: flex-start; }
 }
+.sh-end { display: flex; justify-content: center; padding: 8px 0 4px; }

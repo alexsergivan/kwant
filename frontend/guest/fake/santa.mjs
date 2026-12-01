@@ -46,6 +46,8 @@ export const santaScenarios = {
   'santa-v2-join': { state: 401, info: facts, join: seat({ ...facts, my_wish: null }), madeWith: MADE_WITH, asksOff: true },
   // M2: the same join without made_with (a private box): the keep line names the organizer's computer.
   'santa-v2-join-plain': { state: 401, info: facts, join: seat({ ...facts, my_wish: null }), asksOff: true },
+  // Live box (Dec 1): a desk-made Santa keeps until its keep_until, so pocket.retention is 0 days after that date.
+  'santa-v2-join-keep': { state: 401, info: facts, join: seat({ ...facts, my_wish: null }), madeWith: MADE_WITH, asksOff: true, keepDays: 0 },
   'santa-v2-waiting': { state: seat({ ...facts, my_wish: 'Warm socks' }), madeWith: MADE_WITH, asksOff: true },
   'santa-v2-unwrap': { state: seat({ ...drawn, can_open: true }), open: { match: secretMatch, asks: off }, madeWith: MADE_WITH, asksOff: true },
   'santa-v2-match': { state: seat({ ...drawn, opened: true, match: { ...jonas, wish: null }, asks: off }), madeWith: MADE_WITH, asksOff: true },
@@ -105,7 +107,7 @@ export function santaEnvelope(s, { code, version, me, view, ended = false }) {
     pocket: {
       code, kit: 'santa', title: 'Office Secret Santa', state: ended ? 'ended' : 'open', opens_at: null, closes_at: null,
       ended_at: ended ? '2026-12-18T18:00:00Z' : null, expires_at: '2026-12-25T18:00:00Z',
-      players: view.joined ?? 5, max_players: 60, needs_pin: true, retention: { kind: 'after_date', days: 7 },
+      players: view.joined ?? 5, max_players: 60, needs_pin: true, retention: { kind: 'after_date', days: s?.keepDays ?? 7 },
     },
     ...(me ? { me: { id: me.id, name: me.name, avatar: me.avatar, team: null, notices: me.notices ?? [] } } : {}),
     view,

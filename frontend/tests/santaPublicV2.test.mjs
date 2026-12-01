@@ -517,3 +517,70 @@ test('organizer: a wrong key, a throttled sign-in and no made_with', async () =>
   assert.equal(b.$('[data-made-with]'), null);
   assert.ok(b.$('.madewith'));
 });
+
+// ---------- live box fixes (Ada, Dec 1, santa.kwant.si) ----------
+
+test('live 1: a desk-made Santa (retention 0 days after keep_until) has no "0 days after" bracket; a usual one keeps its count', async () => {
+  const t = harness(SantaBox, 'santa-v2-join-keep', m.SantaApp);
+  await t.app.start(null);
+  await flush();
+  const line = t.$('[data-keep]').textContent;
+  assert.match(line, /^Kept on santa\.kwant\.si until [^()]+, then deleted\.$/);
+  assert.doesNotMatch(line, /0 days|computer/);
+  const u = harness(SantaBox, 'santa-v2-join', m.SantaApp);
+  await u.app.start(null);
+  await flush();
+  assert.match(u.$('[data-keep]').textContent, /\(7 days after the (reveal|gift day)\), then deleted\.$/);
+});
+
+test('live 4: the tab title is the desk\'s, the Santa\'s and the organizer\'s own, never "Join the quiz"', async () => {
+  document.title = 'Join the quiz';
+  const d = harness(DeskBox, 'desk-santa', m.DeskApp);
+  await d.app.start(null);
+  await flush();
+  assert.equal(document.title, 'Secret Santa');
+  document.title = 'Join the quiz';
+  const s = harness(SantaBox, 'santa-v2-join', m.SantaApp);
+  await s.app.start(null);
+  await flush();
+  assert.equal(document.title, 'Office Secret Santa');
+  document.title = 'Join the quiz';
+  const o = harness(SantaHostBox, 'santahost-office', m.SantaHost, { key: HOST_KEY });
+  await o.app.start(null);
+  await flush();
+  assert.equal(document.title, 'Organizer · Office Secret Santa');
+});
+
+test('live 2: with the reveal off the organizer page says "No reveal" and offers no way to turn it on', async () => {
+  const t = harness(SantaHostBox, 'santahost-noreveal', m.SantaHost, { key: HOST_KEY });
+  await t.app.start(null);
+  await flush();
+  assert.match(t.$('.sh-head .sh-hint').textContent, /No reveal$/);
+  const o = harness(SantaHostBox, 'santahost-office', m.SantaHost, { key: HOST_KEY });
+  await o.app.start(null);
+  await flush();
+  assert.doesNotMatch(o.$('.sh-head .sh-hint').textContent, /No reveal/);
+});
+
+test('live 3: "End this Secret Santa" asks first, Keep it going backs out, End it posts host/end and shows the ended card', async () => {
+  const t = harness(SantaHostBox, 'santahost-office', m.SantaHost, { key: HOST_KEY });
+  await t.app.start(null);
+  await flush();
+  await click(t.$('[data-k="end"]'));
+  assert.equal(t.calls.filter((c) => c.path === 'host/end').length, 0, 'nothing ends before the confirm');
+  assert.match(t.text(), /End this Secret Santa\?\s*Nobody can join, draw or open a match after this, and you can't undo it\./);
+  assert.equal(document.activeElement, t.$('[data-k="end-no"]'), 'focus on the safe choice');
+  await click(t.$('[data-k="end-no"]'));
+  assert.ok(t.$('[data-k="end"]'));
+  assert.equal(t.calls.filter((c) => c.path === 'host/end').length, 0);
+  await click(t.$('[data-k="end"]'));
+  await click(t.$('[data-k="end-yes"]'));
+  assert.deepEqual(t.box.actions.at(-1), ['end']);
+  assert.match(t.text(), /This Secret Santa has ended/);
+  assert.equal(t.$('[data-k="end"]'), null, 'no End once ended');
+  assert.equal(t.$('[data-k="draw"]'), null);
+  const d = harness(SantaHostBox, 'santahost-drawn', m.SantaHost, { key: HOST_KEY });
+  await d.app.start(null);
+  await flush();
+  assert.ok(d.$('[data-k="end"]'), 'End is there after the draw too');
+});

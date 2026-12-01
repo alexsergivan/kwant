@@ -355,6 +355,7 @@ export class SantaApp {
     const k = active?.getAttribute?.('data-k');
     const sel = k && typeof active?.selectionStart === 'number' ? [active.selectionStart, active.selectionEnd ?? active.selectionStart] : null;
     const scrollY = typeof window !== 'undefined' ? window.scrollY : 0;
+    if (this.view?.title) document.title = this.view.title;
     const page = h('main', { class: `g sa s-${scr}`, 'data-screen': scr }, this.bar(scr), this.body(scr), this.madeWith(scr));
     this.root.replaceChildren(page);
     if (k) {
@@ -435,7 +436,8 @@ export class SantaApp {
     if (!at) return null;
     const host = this.host();
     const after = v.facts.reveal === 'scheduled' || v.facts.reveal === 'shown' ? 'the reveal' : 'the gift day';
-    const why = v.keep_days !== undefined ? ` (${v.keep_days} day${v.keep_days === 1 ? '' : 's'} after ${after})` : '';
+    // Live box: a desk-made Santa keeps until its own keep_until (retention days 0), so a count after the gift day would be wrong.
+    const why = v.keep_days ? ` (${v.keep_days} day${v.keep_days === 1 ? '' : 's'} after ${after})` : '';
     // Mira M2: on a public box (made_with set) the data is on that server, not on the organizer's computer.
     const where = this.api.madeWith ? this.env.location.host : `${poss(host)} computer`;
     const text = full ? `Kept on ${where} until ${day(at)}${why}, then deleted.` : `Everything here is deleted on ${day(at)}.`;

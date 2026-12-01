@@ -419,6 +419,7 @@ export class DeskApp {
     const atBottom = !old || old.scrollHeight - old.scrollTop - old.clientHeight <= BOTTOM_PX;
     const top = old?.scrollTop ?? 0;
     const before = new Set(this.drawn);
+    if (this.view?.title) document.title = this.view.title;
     const chat = scr === 'chat';
     const sheet = chat && this.view ? this.sheet(this.view) : [];
     const page = h('main', { class: `g dk${chat ? ' gc' : ''} s-${scr}${sheet.length ? ' picking' : ''}`, 'data-screen': scr }, this.bar(scr), this.body(scr), chat && !this.api.madeWith ? null : this.madeWith(), sheet);
