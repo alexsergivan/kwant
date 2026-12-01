@@ -755,13 +755,22 @@ async fn deleting_the_pocket_deletes_every_guests_thread() {
 
 fn santa_args(title: &str) -> Value {
     let gift = (Utc::now() + Duration::days(20)).date_naive();
-    json!({ "spec": { "title": title, "gift_on": gift.to_string(), "reveal_at": format!("{gift}T19:00:00Z"), "expected": 3 } })
+    json!({ "spec": { "title": title, "gift_on": gift.to_string(), "reveal_at": format!("{gift}T19:00:00Z"), "expected": 3,
+                      "budget": "€20", "keep_apart": [["Ann", "Ben"]] } })
 }
 
 #[tokio::test]
 async fn a_santa_desk_makes_one_santa_for_the_guest_and_runs_nothing_else() {
     let d = setup().await;
-    d.env.state.db.set_setting(pocket::address::PUBLIC_URL_SETTING, "https://santa.example.com").await.unwrap();
+    // The box sets its address through the settings API: https only, no path; "" removes it
+    for bad in ["http://santa.example.com", "https://santa.example.com/p", "https://u:p@santa.example.com", "santa.example.com"] {
+        let (st, _) = call(&d.env.app, "POST", "/api/settings", Some(json!({ "pocket_public_url": bad }))).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{bad}");
+    }
+    let (st, _) = call(&d.env.app, "POST", "/api/settings", Some(json!({ "pocket_public_url": "https://Santa.Example.com/" }))).await;
+    assert_eq!(st, StatusCode::OK);
+    let (_, settings) = call(&d.env.app, "GET", "/api/settings", None).await;
+    assert_eq!(settings["pocket_public_url"], "https://santa.example.com", "{settings}");
     let (code, desk_host) = desk(&d, json!({ "make": "santa" })).await;
     let (_, key) = joined(&d, &code, "Ann").await;
     let (_, ben_key) = joined(&d, &code, "Ben").await;
@@ -788,19 +797,27 @@ async fn a_santa_desk_makes_one_santa_for_the_guest_and_runs_nothing_else() {
     let t = wait_msg(&d, &code, &key, "bot", "answer santa3").await["text"].as_str().unwrap().to_string();
     assert!(t.contains("Made \"Friends Santa\"") && !t.contains("TOOLERROR") && !t.contains("TOOLDENIED"), "{t}");
     let s = wait_idle(&d, &code, &key).await;
-    let card = s["view"]["santa"].clone();
+    let card = msgs(&s).iter().find(|m| m["card"]["kind"] == "santa_ready").map(|m| m["card"].clone()).expect("Ann's ready card");
     let organizer = card["organizer_url"].as_str().expect("Ann's card has her organizer link").to_string();
     let (page, host_key) = organizer.split_once("#host=").unwrap();
     assert!(page.starts_with("https://santa.example.com/"), "{organizer}");
     assert_eq!(card["join_url"], page);
     assert_eq!(card["qr"], page);
     let santa_code = card["code"].as_str().unwrap().to_string();
+    let gift = (Utc::now() + Duration::days(20)).date_naive();
+    assert_eq!(card["title"], "Friends Santa");
+    assert_eq!(card["gift_on"], gift.to_string());
+    assert_eq!(card["budget"], "€20");
+    assert_eq!(card["reveal"], true);
+    assert_eq!(card["reveal_at"], format!("{gift}T19:00:00Z"));
+    assert_eq!(card["keep_apart"], json!([["Ann", "Ben"]]));
+    assert_eq!(card["delete_on"], (gift + Duration::days(7)).to_string(), "7 days after the gift day");
     assert!(!host_key.is_empty());
-    // The key is in no message, no prompt the model saw, no other view
-    assert!(msgs(&s).iter().all(|m| !m.to_string().contains(host_key)), "{s}");
+    // The key is in no message but the card, no prompt the model saw, no other view
+    assert!(msgs(&s).iter().filter(|m| m["card"].is_null()).all(|m| !m.to_string().contains(host_key)), "{s}");
     assert!(common::invocations_with(host_key).is_empty(), "the model never sees the host key");
     let ben = state_of(&d, &code, &ben_key).await;
-    assert!(ben["view"]["santa"].is_null() && !ben.to_string().contains(host_key), "{ben}");
+    assert!(!ben.to_string().contains("santa_ready") && !ben.to_string().contains(host_key), "{ben}");
     let desk_host_view = host_get(&d, &code, &desk_host, "").await;
     assert_eq!(desk_host_view.status, StatusCode::OK);
     assert!(!desk_host_view.body.to_string().contains(host_key), "{}", desk_host_view.body);

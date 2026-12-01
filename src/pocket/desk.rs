@@ -112,6 +112,9 @@ pub const MADE_URL_MAX: usize = 2048;
 /// about 6 replies), so its `daily_cap` and the host's `set_cap` go up to this.
 pub const MAKE_DAILY_CAP_MAX: u64 = 1000;
 pub const MADE_TITLE_MAX: usize = 80;
+/// The made card's short facts (budget, dates, a name in a pair) and its most pairs.
+const MADE_FACT_MAX: usize = 40;
+const MADE_PAIRS_MAX: usize = 60;
 
 pub const REQUESTED: &str = "requested";
 pub const CONFIRMED: &str = "confirmed";
@@ -228,7 +231,48 @@ struct Made {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     join_url: Option<String>,
     organizer_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    budget: Option<String>,
+    /// Everyone sees who gave to whom at `reveal_at` (false: never).
+    #[serde(default)]
+    reveal: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reveal_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    keep_apart: Vec<[String; 2]>,
+    /// The day the Santa's data is deleted (YYYY-MM-DD, UTC).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    delete_on: Option<String>,
     at: DateTime<Utc>,
+}
+
+impl Made {
+    /// The ready card as a bot message in the maker's own thread: `card.kind` is `santa_ready`.
+    /// Rendered into that guest's view only, never stored in the thread the bot or host reads.
+    fn message(&self) -> Value {
+        let mut card = json!({
+            "kind": "santa_ready",
+            "code": self.code,
+            "title": self.title,
+            "join_url": self.join_url,
+            "qr": self.join_url,
+            "organizer_url": self.organizer_url,
+            "reveal": self.reveal,
+            "reveal_at": self.reveal_at,
+            "keep_apart": self.keep_apart,
+        });
+        let optional = [("gift_on", &self.gift_on), ("budget", &self.budget), ("delete_on", &self.delete_on)];
+        for (k, v) in optional.into_iter().filter_map(|(k, v)| Some((k, v.as_ref()?))) {
+            card[k] = json!(v);
+        }
+        json!({
+            "id": format!("santa_ready_{}", self.code),
+            "from": "bot",
+            "text": format!("Your Secret Santa \"{}\" is ready.", self.title),
+            "at": self.at,
+            "card": card,
+        })
+    }
 }
 
 impl std::fmt::Debug for Made {
@@ -533,6 +577,11 @@ fn made_url(v: &Value) -> Option<String> {
         .filter(|u| u.starts_with("https://") || u.starts_with("http://") || (u.starts_with("/p/") && !u.starts_with("/p//")))
         .filter(|u| u.len() <= MADE_URL_MAX && !u.chars().any(|c| c.is_control() || c.is_whitespace() || c == '\\'))
         .map(str::to_string)
+}
+
+/// One short fact for the made card (a budget, a date, a name): trimmed, cut, never empty.
+fn made_fact(v: &Value) -> Option<String> {
+    v.as_str().map(|t| cut(t.trim(), MADE_FACT_MAX)).filter(|t| !t.is_empty())
 }
 
 /// The house guide (the bot's facts).
@@ -901,17 +950,12 @@ impl Desk {
         v["waiting_for_host"] = json!(g.is_some_and(G::waits));
         v["bot_typing"] = json!(g.is_some_and(|g| g.busy));
         v["limits"] = json!({ "per_hour": PER_HOUR, "left_this_hour": left, "next_at": next_at, "max_chars": MAX_CHARS });
-        // santa-public: the Santa this guest organizes, with its organizer link: this view only
-        if let Some(m) = g.and_then(|g| g.made.as_ref()) {
-            v["santa"] = json!({
-                "code": m.code,
-                "title": m.title,
-                "gift_on": m.gift_on,
-                "join_url": m.join_url,
-                "qr": m.join_url,
-                "organizer_url": m.organizer_url,
-                "at": m.at,
-            });
+        // santa-public: the Santa this guest organizes, as a ready card on a bot message in its
+        // place in the thread, with its organizer link: this view only
+        if let (Some(m), Some(list)) = (g.and_then(|g| g.made.as_ref()), v["messages"].as_array_mut()) {
+            let later = |x: &Value| x["at"].as_str().and_then(|t| DateTime::parse_from_rfc3339(t).ok()).is_some_and(|t| t > m.at);
+            let at = list.iter().position(later).unwrap_or(list.len());
+            list.insert(at, m.message());
         }
         if is_booking(ctx.spec) {
             v["slots"] = json!(Self::guest_slots(ctx.spec, s, ctx.now));
@@ -1484,6 +1528,23 @@ impl Kit for Desk {
                     gift_on: body.get("gift_on").and_then(Value::as_str).map(|d| cut(d.trim(), 40)).filter(|d| !d.is_empty()),
                     join_url: made_url(&body["join_url"]),
                     organizer_url,
+                    budget: made_fact(&body["budget"]),
+                    reveal: body["reveal"].as_bool().unwrap_or(false),
+                    reveal_at: made_fact(&body["reveal_at"]),
+                    keep_apart: body["keep_apart"]
+                        .as_array()
+                        .map(|pairs| {
+                            pairs
+                                .iter()
+                                .filter_map(|p| match p.as_array().map(Vec::as_slice) {
+                                    Some([a, b]) => Some([made_fact(a)?, made_fact(b)?]),
+                                    _ => None,
+                                })
+                                .take(MADE_PAIRS_MAX)
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    delete_on: made_fact(&body["delete_on"]),
                     at: ctx.now,
                 };
                 s.guests.entry(pid).or_default().made = Some(made);

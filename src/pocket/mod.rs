@@ -67,10 +67,10 @@ pub const DEFAULT: &str = "on";
 /// runs only while this is `on` and [`SETTING`] is `on` or names `made`. Off by default, and any
 /// value but `on` (missing, unreadable, a typo) is off.
 pub const MAKE_SETTING: &str = "pocket_make";
-/// santa-public: "Made with kwant" on every guest page (`made_with` in `/info`). `on` or `off`
+/// santa-public: "Set up by a kwant bot from one message" on every guest page (`made_with` in `/info`). `on` or `off`
 /// (the default); anything else is off.
 pub const MADE_WITH_SETTING: &str = "pocket_made_with";
-pub const MADE_WITH_TEXT: &str = "Made with kwant";
+pub const MADE_WITH_TEXT: &str = "Set up by a kwant bot from one message";
 pub const MADE_WITH_URL: &str = "https://kwant.si";
 /// The version every guest response names (`"api": "pocket/1"`).
 pub const API_VERSION: &str = "pocket/1";

@@ -5768,6 +5768,8 @@ pub struct SettingsResponse {
     pub pocket_make: String,
     /// santa-public: "Made with kwant" on every guest page's `/info`, `on` or `off` (the default).
     pub pocket_made_with: String,
+    /// santa-public: the box's own https address for guest pages (`pocket_public_url`), "" when none.
+    pub pocket_public_url: String,
     /// Every kit this build has, for the Settings control.
     pub pocket_kits: Vec<&'static str>,
 }
@@ -5839,6 +5841,9 @@ pub struct SaveSettingsPayload {
     pub pocket_make: Option<String>,
     /// santa-public: `on` or `off` (`crate::pocket::made_with_setting_value`); anything else is refused.
     pub pocket_made_with: Option<String>,
+    /// santa-public: the box's own `https://host[:port]` for guest pages (join and organizer
+    /// links); "" removes it. Anything else (http, a path, user info) is refused.
+    pub pocket_public_url: Option<String>,
 }
 
 pub async fn get_settings(State(state): State<AppState>) -> Result<Json<SettingsResponse>, StatusCode> {
@@ -5914,6 +5919,14 @@ pub async fn get_settings(State(state): State<AppState>) -> Result<Json<Settings
         pocket_apps: crate::pocket::stored_setting(&state.db).await,
         pocket_make: if crate::pocket::make_on(&state.db).await { "on" } else { "off" }.into(),
         pocket_made_with: if crate::pocket::made_with_on(&state.db).await { "on" } else { "off" }.into(),
+        pocket_public_url: state
+            .db
+            .get_setting(crate::pocket::address::PUBLIC_URL_SETTING)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|u| crate::pocket::address::clean_public_url(&u))
+            .unwrap_or_default(),
         // pa12 L2: `made` has its own switch (`pocket_make`), so Settings' kit list leaves it out
         pocket_kits: crate::pocket::kits::plain_kit_ids(),
     }))
@@ -6014,6 +6027,14 @@ pub async fn save_settings(
     let pocket_made_with = match payload.pocket_made_with.as_deref().map(crate::pocket::made_with_setting_value) {
         Some(Err(e)) => return bad(e),
         Some(Ok(v)) => Some(v),
+        None => None,
+    };
+    let pocket_public_url = match payload.pocket_public_url.as_deref().map(str::trim) {
+        Some("") => Some(String::new()),
+        Some(raw) => match crate::pocket::address::clean_public_url(raw) {
+            Some(u) => Some(u),
+            None => return bad("pocket_public_url must be an https address with no path, like https://santa.example.com".to_string()),
+        },
         None => None,
     };
     if payload.chain_token_budget.is_some_and(|n| n > super::budget::MAX) {
@@ -6227,6 +6248,12 @@ pub async fn save_settings(
     }
     if let Some(city) = location {
         let _ = state.db.set_setting(super::bot_actions::LOCATION_SETTING, &city).await;
+    }
+    if let Some(u) = pocket_public_url {
+        if let Err(e) = state.db.set_setting(crate::pocket::address::PUBLIC_URL_SETTING, &u).await {
+            tracing::warn!("pocket apps: saving pocket_public_url failed: {e}");
+            return Err((StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "Could not save pocket_public_url" }))));
+        }
     }
     if let Some(v) = pocket_made_with {
         if let Err(e) = state.db.set_setting(crate::pocket::MADE_WITH_SETTING, v).await {

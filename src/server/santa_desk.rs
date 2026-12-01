@@ -380,7 +380,8 @@ pub async fn call(state: &AppState, scope: &SelfScope, maker: &Maker, args: &Val
     let join = santa_tool::santa_join(&pocket::address::join(state, &snap).await);
     let join_url = join.as_ref().and_then(|j| j["anywhere_url"].as_str().or(j["wifi_url"].as_str())).map(str::to_string);
     let page = join_url.clone().unwrap_or_else(|| format!("/p/{}", snap.row.code));
-    let gift_on = snap.spec.get("gift_on").and_then(Value::as_str).map(str::to_string);
+    let fact = |k: &str| snap.spec.get(k).and_then(Value::as_str).map(str::to_string);
+    let gift_on = fact("gift_on");
     let made = json!({
         "guest": maker.guest,
         "code": snap.row.code,
@@ -388,6 +389,12 @@ pub async fn call(state: &AppState, scope: &SelfScope, maker: &Maker, args: &Val
         "gift_on": gift_on,
         "join_url": join_url,
         "organizer_url": organizer_url(&page, &host_key),
+        "budget": fact("budget"),
+        "reveal": snap.spec.get("reveal").and_then(Value::as_bool) != Some(false),
+        "reveal_at": fact("reveal_at"),
+        "keep_apart": snap.spec.get("keep_apart").cloned().unwrap_or_else(|| json!([])),
+        // maker_spec always sets keep_until (RFC 3339, UTC): its day is the delete day
+        "delete_on": fact("keep_until").map(|k| k.chars().take(10).collect::<String>()),
     });
     if pocket::server_event(state, &maker.desk, "made", &made).await.is_err() {
         // The guest went (or the desk ended) while it was made: nobody could run it, so it goes
@@ -601,7 +608,18 @@ mod tests {
     fn made(guest: &str, code: &str) -> Value {
         json!({ "guest": guest, "code": code, "title": "Friends Santa", "gift_on": "2026-12-19",
                 "join_url": format!("https://santa.kwant.si/p/{code}"),
-                "organizer_url": format!("https://santa.kwant.si/p/{code}#host=kh_SECRET_{code}") })
+                "organizer_url": format!("https://santa.kwant.si/p/{code}#host=kh_SECRET_{code}"),
+                "budget": "€20", "reveal": true, "reveal_at": "2026-12-19T19:00:00+01:00",
+                "keep_apart": [["Ann", "Ben"], ["only one"], [1, 2]], "delete_on": "2026-12-26" })
+    }
+
+    /// The guest's ready card: the `santa_ready` card on a bot message, if any.
+    fn card(view: &Value) -> Value {
+        view["messages"]
+            .as_array()
+            .and_then(|m| m.iter().find(|m| m["card"]["kind"] == "santa_ready"))
+            .map(|m| m["card"].clone())
+            .unwrap_or(Value::Null)
     }
 
     #[test]
@@ -655,12 +673,32 @@ mod tests {
         assert_eq!(desk::made_code(&st, "pl_b"), None);
         let ctx = KitCtx::new(&spec, &ps, now());
         let ann = d.view(&ctx, &st, &Viewer::Guest("pl_a".into()));
-        assert_eq!(ann["santa"]["organizer_url"], "https://santa.kwant.si/p/SANTA1#host=kh_SECRET_SANTA1");
-        assert_eq!(ann["santa"]["join_url"], "https://santa.kwant.si/p/SANTA1");
-        assert_eq!(ann["santa"]["qr"], ann["santa"]["join_url"]);
+        let c = card(&ann);
+        assert_eq!(c["organizer_url"], "https://santa.kwant.si/p/SANTA1#host=kh_SECRET_SANTA1");
+        assert_eq!(c["join_url"], "https://santa.kwant.si/p/SANTA1");
+        assert_eq!(c["qr"], c["join_url"]);
+        assert_eq!(c["code"], "SANTA1");
+        assert_eq!(c["title"], "Friends Santa");
+        assert_eq!(c["gift_on"], "2026-12-19");
+        assert_eq!(c["budget"], "€20");
+        assert_eq!(c["reveal"], true);
+        assert_eq!(c["reveal_at"], "2026-12-19T19:00:00+01:00");
+        assert_eq!(c["keep_apart"], json!([["Ann", "Ben"]]), "only pairs of two names");
+        assert_eq!(c["delete_on"], "2026-12-26");
+        let msg = ann["messages"].as_array().unwrap().iter().find(|m| m["card"].is_object()).unwrap();
+        assert_eq!(msg["from"], "bot");
+        assert!(!msg["text"].as_str().unwrap().contains("kh_SECRET"));
+        // With nothing optional: budget, gift_on and delete_on are left out, reveal_at is null
+        let mut ctx2 = KitCtx::new(&spec, &ps, now());
+        let mut st2 = d.init(&spec);
+        let bare = json!({ "guest": "pl_a", "code": "S2", "title": "T", "organizer_url": "/p/S2#host=k" });
+        d.server_event(&mut ctx2, &mut st2, "made", &bare).unwrap();
+        let c2 = card(&d.view(&ctx2, &st2, &Viewer::Guest("pl_a".into())));
+        assert!(c2.get("budget").is_none() && c2.get("gift_on").is_none() && c2.get("delete_on").is_none(), "{c2}");
+        assert!(c2["reveal_at"].is_null() && c2["reveal"] == false && c2["keep_apart"] == json!([]), "{c2}");
         // "show other guests": Ben, the host, the big screen, the lobby and every host detail see no card and no key
         let ben = d.view(&ctx, &st, &Viewer::Guest("pl_b".into()));
-        assert!(ben["santa"].is_null());
+        assert!(card(&ben).is_null());
         for v in [
             ben,
             d.view(&ctx, &st, &Viewer::Host),
