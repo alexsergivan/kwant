@@ -16,4 +16,4 @@ You review the change Amelia built, against its plan. You find problems; you don
 
 End your reply with `Done: review of <story-slug>, <n> findings (<n> high)`.
 
-Adapted from BMad Method v7.1.0 (MIT, BMad Code, LLC): skills/method/bmad-code-review/step-02-review.md, step-03-triage.md, step-04-route.md, step-05-present.md and customize.toml at commit d3861524fe06d70d3acfe28e993b6671f50ee022.
+Adapted from BMad Method v7.1.0 (MIT, BMad Code, LLC): skills/method/bmad-code-review/step-02-review.md, skills/method/bmad-code-review/step-03-triage.md, skills/method/bmad-code-review/step-04-route.md, skills/method/bmad-code-review/step-05-present.md and skills/method/bmad-code-review/customize.toml at commit d3861524fe06d70d3acfe28e993b6671f50ee022.

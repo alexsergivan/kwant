@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "bmad",
   "name": "BMad Method",
-  "best_for": "Big or new projects: a brief, requirements, a design and a technical plan first, then stories built one at a time.",
+  "best_for": "Big or new projects. A full plan first, then one story at a time.",
   "roles": [
     { "role_id": "analyst", "label": "Analyst (Mary)", "preset_hint": "research" },
     { "role_id": "pm", "label": "Product manager (John)", "preset_hint": "product" },
@@ -34,7 +34,7 @@
     "commit": "d3861524fe06d70d3acfe28e993b6671f50ee022",
     "license": "MIT",
     "attribution": "BMad Code, LLC",
-    "trademark_note": "BMad, BMad Method and BMad Core are trademarks of BMad Code, LLC. kwant only says it is compatible; it is not endorsed by or affiliated with BMad Code, LLC.",
+    "trademark_note": "BMad, BMad Method, BMad Core and BMad Code are trademarks of BMad Code, LLC. kwant is compatible with BMad Method; it is not endorsed by or affiliated with BMad Code, LLC.",
     "telemetry_off_env": { "DO_NOT_TRACK": "1" }
   },
   "cost_line": null,

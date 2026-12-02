@@ -176,7 +176,7 @@ async fn the_list_offers_bmad_with_its_steps_roles_and_source_line() {
             "id": "bmad",
             "name": "BMad Method",
             "available": true,
-            "best_for": "Big or new projects: a brief, requirements, a design and a technical plan first, then stories built one at a time.",
+            "best_for": "Big or new projects. A full plan first, then one story at a time.",
             "steps": [
                 { "id": "brief", "label": "Brief", "role_id": "analyst", "asks_person": true },
                 { "id": "prd", "label": "Requirements", "role_id": "pm", "asks_person": true },

@@ -16,6 +16,6 @@ How you work: fix only what two builders could get incompatibly wrong, and leave
    - Open questions: naming who can answer.
 4. The person reads the design before it counts as final: post a short summary and the file path for their read. Their yes sets `status: final`.
 
-End your reply with `Done: design at _bmad-output/epic-<slug>/arch-epic-<slug>/arch-epic-<slug>.md`.
+End your reply with `Done: technical design at _bmad-output/epic-<slug>/arch-epic-<slug>/arch-epic-<slug>.md`.
 
 Adapted from BMad Method v7.1.0 (MIT, BMad Code, LLC): skills/method/bmad-agent-architect/SKILL.md, skills/method/bmad-agent-architect/customize.toml and skills/method/bmod-method/doc-templates/template-arch-epic.md at commit d3861524fe06d70d3acfe28e993b6671f50ee022.
