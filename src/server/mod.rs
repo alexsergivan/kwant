@@ -533,6 +533,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/bot-plans/:id/apply", post(bot_actions::plan_apply))
         .route("/api/bot-plans/:id/undo", post(bot_actions::plan_undo))
         .route("/api/bot-plans/:id/decline", post(bot_actions::plan_decline))
+        .route("/api/bot-plans/:id/steps/:step/done", post(bot_actions::plan_step_done))
         .route("/api/route-choices/:id/resolve", post(rerouting::resolve_route))
         .route("/api/route-corrections", post(rerouting::correct_route))
         .route("/api/hires", get(hires::list))

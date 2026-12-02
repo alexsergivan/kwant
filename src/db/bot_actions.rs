@@ -452,6 +452,22 @@ impl Database {
         self.get_bot_action(id).await
     }
 
+    /// kg3b: a plan's "This one's yours" step the person did: `confirmed`, with `after` (what it
+    /// asked and the note). It keeps its `plan_call`, so it never reads as a change to undo.
+    /// `false` when the step wasn't a waiting yours-step.
+    pub async fn finish_yours_step(&self, id: &str, after: &serde_json::Value) -> Result<bool, DbError> {
+        let done = sqlx::query(
+            "UPDATE bot_actions SET status = 'confirmed', resolved_at = ?, after = ?
+             WHERE id = ? AND status = 'pending' AND action = 'yours' AND plan_id IS NOT NULL",
+        )
+        .bind(Utc::now())
+        .bind(after.to_string())
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+        Ok(done.rows_affected() == 1)
+    }
+
     /// A planned step that couldn't run, or that the person declined: `declined`, with `reason`
     /// (when given) in its details. `false` when the step was no longer waiting.
     pub async fn decline_planned_bot_action(&self, id: &str, reason: Option<&str>) -> Result<bool, DbError> {
@@ -507,6 +523,31 @@ impl Database {
             ("SELECT COUNT(*) FROM skills WHERE kwant_id = ?1", "it already has skills"),
             ("SELECT COUNT(*) FROM mcp_suggestions WHERE kwant_id = ?1 OR direct_kwant_id = ?1", "it already suggested tools"),
             ("SELECT COUNT(*) FROM hire_proposals WHERE kwant_id = ?1", "it already proposed hiring bots"),
+        ];
+        for (sql, why) in checks {
+            let (n,): (i64,) = sqlx::query_as(sql).bind(id).fetch_one(&self.pool).await?;
+            if n > 0 {
+                return Ok(Some(why));
+            }
+        }
+        Ok(None)
+    }
+
+    /// kg3b: what a bot made by an installed pack has done since, so Undo keeps it; `None` when it
+    /// has done nothing yet. Unlike [`Self::kwant_in_use`], leading its own team and having the
+    /// pack's own skills don't count: the pack gave it those.
+    pub async fn kwant_used_since_made(&self, id: &str) -> Result<Option<&'static str>, DbError> {
+        let checks: [(&str, &'static str); 6] = [
+            (
+                "SELECT COUNT(*) FROM messages WHERE direct_kwant_id = ?1 OR (sender_role = 'kwant' AND sender_id = (SELECT name FROM kwants WHERE id = ?1) \
+                 AND (channel_id IN (SELECT id FROM channels WHERE space_id = (SELECT space_id FROM kwants WHERE id = ?1))))",
+                "it already has chat history",
+            ),
+            ("SELECT COUNT(*) FROM threads WHERE kwant_id = ?1", "it already has threads"),
+            ("SELECT COUNT(*) FROM delegations WHERE lead_kwant_id = ?1 OR specialist_kwant_id = ?1", "it already has delegated work"),
+            ("SELECT COUNT(*) FROM questions WHERE kwant_id = ?1", "it already asked questions"),
+            ("SELECT COUNT(*) FROM attachments WHERE kwant_id = ?1 OR direct_kwant_id = ?1", "it already has files"),
+            ("SELECT COUNT(*) FROM approvals WHERE kwant_id = ?1", "it already has approvals"),
         ];
         for (sql, why) in checks {
             let (n,): (i64,) = sqlx::query_as(sql).bind(id).fetch_one(&self.pool).await?;
