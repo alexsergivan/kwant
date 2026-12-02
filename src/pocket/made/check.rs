@@ -961,8 +961,16 @@ enum LogKind {
 
 /// What a browser log line says the app tried, from Chromium's own wording (checked on Chromium
 /// 154, K3/impl.md): a sandboxed frame's `alert()` raises no dialog, only this line.
+///
+/// Rework 3: when the app frame sends itself elsewhere on the guest port, whatever answers there
+/// carries the guest page's `frame-ancestors 'none'`, so the page logs "Framing '…' violates …
+/// frame-ancestors" (Chromium 154 on maus, Google Chrome on ubuntu-latest). That line is the
+/// navigation's echo, not the app breaking its own policy, so it counts as a navigation.
 fn classify_log(source: &str, text: &str) -> Option<LogKind> {
-    if text.contains("Content Security Policy") && (source == "security" || text.contains("violates") || text.contains("Refused to")) {
+    let framing = text.starts_with("Framing '") || text.starts_with("Refused to frame '") || text.starts_with("Refused to display '");
+    if framing && text.contains("frame-ancestors") {
+        Some(LogKind::Navigation)
+    } else if text.contains("Content Security Policy") && (source == "security" || text.contains("violates") || text.contains("Refused to")) {
         Some(LogKind::Csp)
     } else if text.contains("Ignored call to '") {
         Some(LogKind::Modal)
@@ -1129,11 +1137,13 @@ fn judge(seen: &Seen, snap: &Snapshot, spec: &Value) -> Result<(), String> {
     if seen.unguarded > 0 {
         return Err("started something the check couldn't watch, so it was never let run".to_string());
     }
-    if seen.csp > 0 {
-        return Err("broke the app's security policy (it tried to load, send or run something it isn't allowed to)".to_string());
-    }
+    // Rework 3: a navigation ranks above a policy report. A frame that navigated also makes the
+    // browser report policy lines about where it went, and the app's fault is the navigation.
     if seen.navigations > 0 {
         return Err("tried to send its frame or the page somewhere else".to_string());
+    }
+    if seen.csp > 0 {
+        return Err("broke the app's security policy (it tried to load, send or run something it isn't allowed to)".to_string());
     }
     if seen.modals > 0 {
         return Err("tried to open an alert, confirm, prompt or print box, which an app may not use".to_string());
@@ -1330,6 +1340,40 @@ mod tests {
             Some(LogKind::Navigation)
         ));
         assert!(classify_log("javascript", "hello").is_none());
+    }
+
+    // Rework 3: Chromium 154's exact line when the app frame sent itself to /elsewhere on the guest
+    // port (K3/impl.md "Rework 3"); a frame-ancestors refusal is the navigation's echo.
+    #[test]
+    fn a_framing_refusal_after_the_frame_moved_is_a_navigation() {
+        assert!(matches!(
+            classify_log(
+                "security",
+                "Framing 'http://127.0.0.1:41945/' violates the following Content Security Policy directive: \"frame-ancestors 'none'\". The request has been blocked."
+            ),
+            Some(LogKind::Navigation)
+        ));
+        assert!(matches!(
+            classify_log(
+                "security",
+                "Refused to frame 'http://127.0.0.1:4100/' because an ancestor violates the following Content Security Policy directive: \"frame-ancestors 'none'\"."
+            ),
+            Some(LogKind::Navigation)
+        ));
+        // Any other refusal stays a policy break
+        assert!(matches!(
+            classify_log("security", "Refused to frame 'http://x/' because it violates the following Content Security Policy directive: \"frame-src 'none'\"."),
+            Some(LogKind::Csp)
+        ));
+    }
+
+    #[test]
+    fn a_navigation_outranks_the_policy_lines_it_causes() {
+        let spec = json!({});
+        let err = judge(&Seen { csp: 1, navigations: 1, ..Seen::default() }, &ok_snap(), &spec).unwrap_err();
+        assert!(err.contains("somewhere else"), "{err}");
+        let err = judge(&Seen { csp: 1, ..Seen::default() }, &ok_snap(), &spec).unwrap_err();
+        assert!(err.contains("security policy"), "{err}");
     }
 
     fn ok_snap() -> Snapshot {
