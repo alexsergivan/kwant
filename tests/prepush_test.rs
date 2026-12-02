@@ -486,6 +486,7 @@ async fn kwants_own_github_tools_go_through_the_pre_push_card() {
             builtin: None,
             smart: None,
             payment: None,
+            click: None,
         };
         let db = env.state.db.clone();
         async move { kwnt::server::dev::floor::for_call(&db, &req).await.map(|(f, _)| f.kind) }
@@ -581,6 +582,7 @@ async fn kwants_own_github_tools_go_through_the_pre_push_card() {
         builtin: None,
         smart: None,
         payment: None,
+        click: None,
     };
     let pass = approver.prepush_gate(&req).await.expect("the override lets it go");
     assert_eq!(pass.overrides, std::slice::from_ref(&row.id));
@@ -692,6 +694,7 @@ fn bash(env: &Env, turn: &str, command: &str, folder: &Path) -> ToolApprovalRequ
         builtin: None,
         smart: None,
         payment: None,
+        click: None,
     }
 }
 

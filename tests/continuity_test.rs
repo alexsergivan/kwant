@@ -701,6 +701,7 @@ async fn memory_search_finds_a_note_cut_from_the_prompt() {
         builtin: None,
         smart: None,
         payment: None,
+        click: None,
     };
     assert!(kwnt::mcp::ToolApprover::approve(&approver, req("memory_search")).await);
     assert!(!kwnt::mcp::ToolApprover::approve(&approver, req("memory_add")).await);
@@ -1154,6 +1155,7 @@ async fn self_tools_are_scoped_to_the_turn_and_kwant() {
         builtin: None,
         smart: None,
         payment: None,
+        click: None,
     };
     assert!(
         ctx.approver.approve(approve(SELF_SERVER_NAME)).await,

@@ -59,6 +59,7 @@ async fn card_from_before_the_restart(env: &Env, args: Value) -> String {
         builtin: Some(kwnt::mcp::BuiltinCall { cwd: None, outside_folder: false }),
         smart: None,
         payment: None,
+        click: None,
     };
     let mut events = env.state.event_sender.subscribe();
     // The asking turn never hears back: its process "stopped"
@@ -246,6 +247,7 @@ async fn card_by(env: &Env, kwant: &str) -> String {
         builtin: None,
         smart: None,
         payment: None,
+        click: None,
     };
     let mut events = env.state.event_sender.subscribe();
     tokio::spawn(async move { a.decide(req).await });
