@@ -248,7 +248,9 @@ jobs:
   # perf_budget.json's "release" object (the median of 3 CI runs + 15%); a blocking measure over its limit fails this job.
   # A release build takes ~10+ minutes, so a pull request runs it only when it touches the release build (src/, Cargo.*,
   # build.rs, scripts/perf_budget.*, this file: perf_budget.py RELEASE_RUN_PATHS); pushes to main always run it. A
-  # skipped run passes, so the check never blocks a docs or frontend-only PR.
+  # skipped run passes, so the check never blocks a docs or frontend-only PR. release-ci-flakes (0.10.5): 9 runs, and
+  # the times block as ratios to a CPU yardstick timed on the same runner (raw seconds only WARN), because GitHub's
+  # runners differ ~1.7x in speed; see scripts/perf_budget.py.
   perf-release:
     name: perf-release
     runs-on: ubuntu-latest

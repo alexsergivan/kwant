@@ -232,7 +232,11 @@
   boxes.forEach(function (box) {
     if (os) { box.setAttribute("data-os", os); box.setAttribute("data-os-found", ""); }
     box.querySelectorAll("a[data-os-link]").forEach(function (a) {
-      a.addEventListener("click", function () { box.setAttribute("data-os", a.getAttribute("data-os-link")); });
+      a.addEventListener("click", function () {
+        // A pick by hand is not "your computer" any more, so its chip goes (PR 1 design check, M6).
+        box.setAttribute("data-os", a.getAttribute("data-os-link"));
+        box.removeAttribute("data-os-found");
+      });
     });
   });
 })();
@@ -314,4 +318,30 @@
   }
   go();
   window.addEventListener("hashchange", go);
+})();
+
+// /deploy's sticky jump bar (site v2 N1): the link for the section on screen gets aria-current, which draws its underline.
+(function () {
+  var bar = document.querySelector("[data-jumps]");
+  if (!bar || !("IntersectionObserver" in window)) return;
+  var links = Array.prototype.slice.call(bar.querySelectorAll('a[href^="#"]'));
+  var secs = links.map(function (a) { return document.getElementById(a.getAttribute("href").slice(1)); });
+  function mark(i) {
+    links.forEach(function (a, j) { if (i === j) a.setAttribute("aria-current", "true"); else a.removeAttribute("aria-current"); });
+  }
+  var seen = secs.map(function () { return false; });
+  // The last section is too short to reach the observer band, so the bottom of the page marks it (1521-7).
+  function atBottom() { return innerHeight + scrollY >= document.documentElement.scrollHeight - 2; }
+  function markFirst() { var first = seen.indexOf(true); if (first > -1) mark(first); }
+  var io = new IntersectionObserver(function (entries) {
+    entries.forEach(function (e) { var i = secs.indexOf(e.target); if (i > -1) seen[i] = e.isIntersecting; });
+    if (!atBottom()) markFirst();
+  }, { rootMargin: "-140px 0px -55% 0px" });
+  secs.forEach(function (s) { if (s) io.observe(s); });
+  var wasBottom = false;
+  window.addEventListener("scroll", function () {
+    var b = atBottom();
+    if (b) mark(links.length - 1); else if (wasBottom) markFirst();
+    wasBottom = b;
+  }, { passive: true });
 })();

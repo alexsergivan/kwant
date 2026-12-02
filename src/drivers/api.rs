@@ -512,7 +512,7 @@ const DEFER_TOOLS_ABOVE_CHARS: usize = 12_000;
 const UPFRONT_TOOLS_CHARS: usize = 8_000;
 /// kwnt's own tools a turn always gets in full: talking to the person, memory, teammates, the
 /// browser and files. The rest (routines, bots, spaces, settings, …) are a lookup away.
-pub(crate) const CORE_SELF_TOOLS: [&str; 18] = [
+pub(crate) const CORE_SELF_TOOLS: [&str; 19] = [
     "ask_user",
     "search_history",
     "memory_add",
@@ -531,6 +531,8 @@ pub(crate) const CORE_SELF_TOOLS: [&str; 18] = [
     "list_dir",
     // space-docs-for-every-bot: the prompt names it, so it is never a lookup away
     "space_docs",
+    // df4: the Framework step block names it when it cuts a step's text
+    "method_doc",
     // kwant-help (kg2): the prompt names it for every "how do I" about kwant
     "kwant_help",
 ];
