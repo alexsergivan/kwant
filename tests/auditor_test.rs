@@ -752,6 +752,7 @@ async fn free_in_audit_turn(bot: &Kwant, tool: &str, args: Value) -> bool {
         builtin: None,
         smart: None,
         payment: None,
+        click: None,
     };
     approver.approve(req).await
 }
@@ -842,6 +843,7 @@ async fn in_audit_turn(e: &Env, bot: &Kwant, tool: &str, args: Value) -> Approva
         builtin: None,
         smart: None,
         payment: None,
+        click: None,
     };
     approver.decide(req).await
 }

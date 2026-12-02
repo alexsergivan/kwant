@@ -482,6 +482,8 @@ pub fn person_only(method: &Method, path: &str) -> bool {
         // default for new teams are the person's; reading them stays open
         ["", "api", "teams", _, "framework"] => *method != Method::GET && *method != Method::HEAD,
         ["", "api", "spaces", _, "framework"] => *method != Method::GET && *method != Method::HEAD,
+        // df3a: a team's changes and their steps are the person's to read
+        ["", "api", "teams", _, "changes"] => true,
         ["", "api", "channels", _] => *method == Method::PATCH,
         ["", "api", "kwants", _] => *method == Method::DELETE,
         // 25e: what a bot may do without asking, and taking it back, are the person's
@@ -1096,6 +1098,8 @@ mod tests {
         assert!(!person_only(&get, "/api/teams/t1/framework"));
         assert!(!person_only(&get, "/api/spaces/spc_default/framework"));
         assert!(!person_only(&get, "/api/frameworks"));
+        // df3a: only the person reads a team's changes
+        assert!(person_only(&get, "/api/teams/t1/changes"));
         assert!(person_only(&get, "/api/kwants/k1/always-allowed"));
         assert!(person_only(&del, "/api/kwants/k1/always-allowed/"));
         for (m, p) in [

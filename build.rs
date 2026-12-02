@@ -5,6 +5,11 @@
 //!
 //! `packs/methods/<id>/` holds the Frameworks (method packs, df2) the same way, listed in
 //! `packs/methods/index.json`; `teams::methods` reads and checks them. `methods` is not a pack.
+//!
+//! kwant-help (kg2): the kwant manual (`kwant_manual`) is built here too, from the docs pages
+//! (`site-src/docs-*.html`, `site-src/pocket-apps.html`) cut into plain-text sections, the
+//! features registry (`docs/manual/features.json`) and What's new (`frontend/src/whatsnew/*.json`),
+//! so the binary answers "how do I…" with nothing read from disk or the network at run time.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -73,7 +78,12 @@ fn main() {
     embed(&mut code, "BUILTIN_METHODS", &methods, &index, "packs/methods");
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("builtin_methods.rs");
     fs::write(out, code).unwrap();
+
+    manual::build(&manifest, &PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("kwant_manual.rs"));
 }
+
+#[path = "build_manual.rs"]
+mod manual;
 
 /// The folder in `packs/` that holds the Frameworks rather than a pack.
 const METHODS: &str = "methods";

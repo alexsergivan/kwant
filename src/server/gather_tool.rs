@@ -53,7 +53,7 @@ pub async fn enabled(state: &AppState) -> bool {
 pub fn tool() -> Value {
     json!({
         "name": TOOL,
-        "description": "Make an RSVP (who's coming, plus-ones, food needs, who paid), a sign-up sheet (a potluck, volunteer shifts or any \
+        "description": "Pocket app: make an RSVP (who's coming, plus-ones, food needs, who paid), a sign-up sheet (a potluck, volunteer shifts or any \
             slots with a limit each, with a waiting list), or a vote (a poll with one pick, or ranked; always a secret ballot: nobody, not \
             even the person, sees who voted for what). Guests open one link on their phones and answer with a first name and a PIN. Call it \
             first with no arguments to get the fields and rules, then with the whole thing: it checks it, opens it and answers with the guest \

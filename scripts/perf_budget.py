@@ -24,11 +24,25 @@ timed is kwnt, not a model or the network. Per run it takes:
                     within --browser-wait seconds, default 60), the row is `SKIP` with the reason and the run goes on
                     (a runner where Chrome cannot start is not a performance regression, so the browser is dropped for
                     the remaining runs). A Chrome that does start and is slower than its limit still FAILS.
+  yardstick_s       not kwnt: a fixed job (YARDSTICK_CODE: start Python and run a 3-million-step integer loop, ~0.15-0.3 s)
+                    timed just before each run's cold start. It says how fast this runner's CPU is right now.
+  cold_start_ratio, first_reply_ratio
+                    cold_start_s and first_reply_s divided by that run's yardstick_s (release-ci-flakes, 0.10.5). CI
+                    runners differ in speed by ~1.7x, which moved cold start 0.235-0.392 s on main with no code change;
+                    the ratio cancels most of the runner and keeps kwnt. The release build blocks on these ratios; its raw
+                    seconds keep limits but only WARN. A release run without yardstick samples FAILS the ratio rows
+                    (perf_budget.json "required"), it never skips them.
 
 Memory is read in the first --memory-runs runs only (each costs 2 x --idle-seconds of waiting); the other measures
-are taken in all --runs. The median of the runs is compared with scripts/perf_budget.json. A median over its limit
-FAILS; a median at its limit passes. Only a FAIL in a *blocking* measure (perf_budget.json "blocking") exits 1 and turns
-CI red; a measure that is not blocking (browser_launch_s for now) shows WARN instead and exits 0.
+are taken in all --runs (default 5; 9 for --profile release, so a median outlasts up to 4 samples that a busy
+neighbour on the runner slowed down: on GitHub runners such spikes come in bursts, e.g. 0.82, 1.01 and 0.58 s among
+0.31 s cold starts, and a median of 5 failed on them). The median of the runs is compared with
+scripts/perf_budget.json. A median over its limit FAILS; a median at its limit passes. Only a FAIL in a *blocking*
+measure (perf_budget.json "blocking") exits 1 and turns CI red; a measure that is not blocking (browser_launch_s for
+now) shows WARN instead and exits 0.
+
+A slow runner makes kwnt and the yardstick slower together, so the ratios stay and the run passes (raw rows may WARN).
+A slower kwnt makes only kwnt slower: +25% in cold start is +25% in its ratio, which FAILS at the same +15% headroom.
 
 Usage:
   python3 scripts/perf_budget.py --kwnt target/debug/kwnt [--browser /usr/bin/chromium] [--out perf-results.json]
@@ -39,6 +53,8 @@ Usage:
   python3 scripts/perf_budget.py --profile release --kwnt target/release/kwnt   # the release build, against the
                                                                       # "release" limits in perf_budget.json
   python3 scripts/perf_budget.py --set-release-limits a.json b.json c.json      # release limits from 3 CI runs
+  python3 scripts/perf_budget.py --set-release-limits a.json b.json c.json --measures cold_start_s first_reply_s
+                                                                      # only those measures (memory limits kept)
   git diff --name-only BASE HEAD | python3 scripts/perf_budget.py --needs-release-run   # prints true or false
 
 Profiles (perf-release-budget, 0.9.56): CI measures two builds. `debug` (the fresh-machine job's target/debug/kwnt) is
@@ -94,7 +110,21 @@ MEASURES = {
     "after_reply_anon_mb": ("heap (anon), 30 s after first reply", "MB", 1.3, 0),
     "after_search_anon_mb": ("heap (anon), 30 s after Find a tool synced", "MB", 1.3, 0),
     "browser_launch_s": ("bot browser launch (cold Chrome to page open)", "s", 1.5, 1),
+    "cold_start_ratio": ("cold start / runner yardstick", "x", 1.5, 2),
+    "first_reply_ratio": ("first reply / runner yardstick", "x", 1.5, 2),
 }
+
+# release-ci-flakes (0.10.5): the ratio measures divide each sample by the yardstick taken on the same runner just
+# before it, so a slow runner (GitHub's ubuntu-latest machines differ by ~1.7x in cold start, Nov 29-Dec 2) moves both
+# and the ratio stays, while a slower kwnt moves only the numerator. measure id -> the raw measure it is made from.
+RATIO_MEASURES = {"cold_start_ratio": "cold_start_s", "first_reply_ratio": "first_reply_s"}
+YARDSTICK_REPEATS = 1   # yardstick runs per sample (the median is the sample's yardstick_s); 1 is what was calibrated
+# The yardstick: a fixed job that does not touch kwnt: start a fresh Python and run a pure CPU loop, timed from the spawn
+# to its exit, as cold_start_s is. Chosen on 20 GitHub runners (release-ci-flakes impl.md, Dec 2): it tracked kwnt's
+# cold start best (correlation 0.86, first reply 0.92) and cut the runner-to-runner spread of the release times from
+# 1.73x to 1.43x (cold) and 2.03x to 1.51x (first reply). A disk-shaped job (a fresh SQLite database) tracked worse
+# than no yardstick (2.19x). Changing it changes every ratio: set the release ratio limits again when it changes.
+YARDSTICK_CODE = "s = 0\nfor i in range(3_000_000): s += i * i\n"
 
 # What the fake claude prints: signed in, then a reply streamed at once. Same idea as FAKE_CLAUDE in
 # tests/turn_recovery_test.rs.
@@ -241,9 +271,14 @@ def compute_limits(baseline):
 
 
 PROFILES = ("debug", "release")
-DEFAULT_RELEASE_BLOCKING = {"cold_start_s", "first_reply_s", "idle_rss_mb", "after_reply_rss_mb", "after_search_rss_mb"}
+# release-ci-flakes (0.10.5): release times block on the ratio to the runner yardstick; the raw seconds only WARN
+DEFAULT_RELEASE_BLOCKING = {"cold_start_ratio", "first_reply_ratio", "idle_rss_mb", "after_reply_rss_mb", "after_search_rss_mb"}
+# Measures a release run must have: one that is missing FAILS instead of SKIP, so a run without its yardstick can never
+# pass unjudged (perf_budget.json "required"; a section without the key requires nothing, as before)
+DEFAULT_RELEASE_REQUIRED = {"cold_start_ratio", "first_reply_ratio"}
+RELEASE_RUNS = 9  # release runs per measure (release-ci-flakes): a median of 9 outlasts 4 slowed samples, 5 only 2
 RELEASE_HEADROOM = 1.15                      # release limits: the median of 3 CI runs + 15% (Ada's brief, Nov 26)
-RELEASE_DECIMALS = {"s": 2, "MB": 0}         # rounded up to 0.01 s and to whole MB
+RELEASE_DECIMALS = {"s": 2, "MB": 0, "x": 2}  # rounded up to 0.01 s, to whole MB and to 0.01 x the yardstick
 # A pull request runs the perf-release job only when it touches one of these (a release build adds ~10+ minutes).
 # Pushes to main always run it. Prefixes end in "/" (a folder) or match the start of the path.
 RELEASE_RUN_PATHS = ("src/", "Cargo.toml", "Cargo.lock", "build.rs", "scripts/perf_budget.", ".github/workflows/ci.yml")
@@ -262,11 +297,14 @@ def section_of(limits_file_data, profile):
     return section
 
 
-def release_limits(run_medians):
+def release_limits(run_medians, only=None):
     """Release limits from several CI runs: for each measure, the median of the runs' medians x RELEASE_HEADROOM,
-    rounded up (times to 0.01 s, memory to 1 MB). A measure no run has is left out. Returns (baseline, limits)."""
+    rounded up (times to 0.01 s, memory to 1 MB, ratios to 0.01). A measure no run has is left out, and so is one not
+    in `only` when it is given. Returns (baseline, limits)."""
     baseline, limits = {}, {}
     for key, (_, unit, _, _) in MEASURES.items():
+        if only is not None and key not in only:
+            continue
         med = median([m.get(key) for m in run_medians])
         if med is None:
             continue
@@ -284,14 +322,26 @@ def anon_of(split):
     return split.get("anon_mb") if isinstance(split, dict) else None
 
 
+def ratio_samples(raw, yardsticks):
+    """Each raw sample divided by the yardstick taken just before it on the same runner; None where either is missing
+    (or the yardstick is not positive)."""
+    raw, yardsticks = list(raw or []), list(yardsticks or [])
+    return [r / y if r is not None and y else None
+            for r, y in zip(raw, yardsticks + [None] * (len(raw) - len(yardsticks)))]
+
+
 def samples_of(results):
     """A saved perf-results.json's raw samples per measure. A file from before the heap measures has no anon samples:
-    they are taken from its memory_split, so an older CI artifact can be re-judged against today's limits."""
+    they are taken from its memory_split, so an older CI artifact can be re-judged against today's limits. The ratio
+    samples are always made again from the raw ones and yardstick_s, never read from the file; a file from before the
+    yardstick has none."""
     samples = dict(results.get("samples") or {})
     split = results.get("memory_split") or {}
     for key, reading in ANON_MEASURES.items():
         if not samples.get(key) and split.get(reading):
             samples[key] = [anon_of(s) for s in split[reading]]
+    for key, raw in RATIO_MEASURES.items():
+        samples[key] = ratio_samples(samples.get(raw), samples.get("yardstick_s"))
     return samples
 
 
@@ -306,6 +356,11 @@ def needs_release_run(paths):
     return any(p.strip().startswith(RELEASE_RUN_PATHS) for p in paths if p.strip())
 
 
+def required_of(limits_file_data):
+    """The measures a run must have (perf_budget.json "required"): a missing one FAILS instead of SKIP."""
+    return {k for k in (limits_file_data.get("required") or []) if k in MEASURES}
+
+
 def blocking_of(limits_file_data):
     """The measures whose FAIL blocks CI: perf_budget.json's "blocking" list. A file without the key blocks on every
     measure (the old behaviour), so an older limits file is never silently weaker. Unknown ids are ignored."""
@@ -313,20 +368,30 @@ def blocking_of(limits_file_data):
     return set(MEASURES) if listed is None else {k for k in listed if k in MEASURES}
 
 
-def judge(medians, limits, skipped=None, blocking=None):
+def judge(medians, limits, skipped=None, blocking=None, required=None):
     """One row per measure: {id, median, limit, status, reason, blocking}. Status is PASS (at or under the limit), FAIL
-    (over, in a blocking measure), WARN (over, in a measure that does not block), SKIP (not measured, e.g. no browser,
-    or Chrome would not start; `skipped` maps a measure id to why) or NO LIMIT (measured, but perf_budget.json has no
-    limit for it: not a failure). `reason` is set on a SKIP row only. `blocking` defaults to every measure."""
+    (over, in a blocking measure; or, in a `required` one, not measured or without a limit), WARN (over, in a measure
+    that does not block), SKIP (not measured, e.g. no browser, or Chrome would not start; `skipped` maps a measure id to why) or
+    NO LIMIT (measured, but perf_budget.json has no limit for it: not a failure). `reason` is set on SKIP rows and on a
+    missing required measure. `blocking` defaults to every measure, `required` to none."""
     rows = []
     skipped = skipped or {}
     blocking = set(MEASURES) if blocking is None else set(blocking)
+    required = set(required or ())
     for key in MEASURES:
         med, limit = medians.get(key), limits.get(key)
         reason = None
-        if med is None:
+        if med is None and key in required:
+            status = "FAIL"
+            reason = skipped.get(key) or "not measured, and this profile requires it"
+            if key in RATIO_MEASURES:
+                reason += " (a ratio needs yardstick_s samples next to " + RATIO_MEASURES[key] + ")"
+        elif med is None:
             status = "SKIP"
             reason = skipped.get(key)
+        elif limit is None and key in required:
+            status = "FAIL"
+            reason = "measured, but perf_budget.json has no limit for it, and this profile requires it"
         elif limit is None:
             status = "NO LIMIT"
         else:
@@ -482,6 +547,18 @@ class Events:
             self.conn.close()
 
 
+def yardstick(repeats=YARDSTICK_REPEATS):
+    """The runner yardstick: YARDSTICK_CODE in a fresh Python (-I, no user site or environment), timed from the spawn to
+    its exit; the median of `repeats` runs, in seconds. Fails loudly: a yardstick that cannot run must not pass a gate."""
+    times = []
+    for _ in range(repeats):
+        t0 = time.perf_counter()
+        subprocess.run([sys.executable, "-I", "-c", YARDSTICK_CODE], check=True, timeout=120,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        times.append(time.perf_counter() - t0)
+    return statistics.median(times)
+
+
 def wait_health(port, seconds):
     end = time.perf_counter() + seconds
     while time.perf_counter() < end:
@@ -596,6 +673,8 @@ def one_run(kwnt, browser, idle_seconds, take_memory, log, browser_wait=60, regi
         env["KWNT_COMPUTER_MODE"] = "local"
         env["KWNT_CHROME_PATH"] = browser
     out = {}
+    # the runner's speed right now, just before this run's cold start; both ratios of this run are over it
+    before = yardstick()
     t0 = time.perf_counter()
     proc = subprocess.Popen([str(kwnt), "serve", "--no-laya"], env=env, stdout=open(root / "kwnt.log", "w"),
                             stderr=subprocess.STDOUT, cwd=str(root), start_new_session=True)
@@ -620,6 +699,9 @@ def one_run(kwnt, browser, idle_seconds, take_memory, log, browser_wait=60, regi
         if not events.seen.wait(30):
             raise RuntimeError("no reply text arrived in 30 s")
         out["first_reply_s"] = events.first_text - t_send
+        out["yardstick_s"] = before
+        for key, raw in RATIO_MEASURES.items():
+            out[key] = out[raw] / before
 
         if take_memory:
             # 30 s after startup, then 30 s after the reply (measured from when each happened)
@@ -671,7 +753,7 @@ def main():
     ap.add_argument("--kwnt", help="path to the kwnt binary (required unless --judge)")
     ap.add_argument("--judge", metavar="RESULTS_JSON", help="judge a saved perf-results.json against the limits again, without running kwnt")
     ap.add_argument("--browser", help="Chrome or Chromium for the browser measure (default: found on PATH; none = skipped)")
-    ap.add_argument("--runs", type=int, default=5, help="runs per measure (default 5)")
+    ap.add_argument("--runs", type=int, help=f"runs per measure (default 5; {RELEASE_RUNS} for --profile release)")
     ap.add_argument("--memory-runs", type=int, default=3, help="runs that also read memory (default 3; each waits 2 x idle-seconds)")
     ap.add_argument("--idle-seconds", type=float, default=30, help="how long kwnt idles before memory is read (default 30)")
     ap.add_argument("--browser-wait", type=float, default=60, help="how long to wait for Chrome's debugging port before the browser row is skipped (default 60)")
@@ -681,6 +763,7 @@ def main():
     ap.add_argument("--update-baseline", action="store_true", help="rewrite the limits file from this run (on purpose, not in CI; debug only)")
     ap.add_argument("--profile", choices=PROFILES, help="which build this is, so which limits apply (default debug; --judge: the saved file's)")
     ap.add_argument("--set-release-limits", nargs="+", metavar="RESULTS_JSON", help="write the \"release\" limits from saved CI runs (median + 15%%)")
+    ap.add_argument("--measures", nargs="+", metavar="ID", help="with --set-release-limits: rewrite only these measures (e.g. keep the memory limits)")
     ap.add_argument("--needs-release-run", action="store_true", help="read changed paths on stdin, print true when the perf-release job should run")
     args = ap.parse_args()
     if args.needs_release_run:
@@ -689,12 +772,14 @@ def main():
     limits_path = Path(args.limits)
     limits_data = json.loads(limits_path.read_text()) if limits_path.is_file() else {}
     if args.set_release_limits:
-        return set_release_limits(limits_path, limits_data, [Path(f) for f in args.set_release_limits])
+        return set_release_limits(limits_path, limits_data, [Path(f) for f in args.set_release_limits], args.measures)
     if args.judge:
         saved = json.loads(Path(args.judge).read_text())
         profile = args.profile or saved.get("profile") or "debug"
         return judge_saved(Path(args.judge), saved, profile, limits_data)
     profile = args.profile or "debug"
+    if args.runs is None:
+        args.runs = RELEASE_RUNS if profile == "release" else 5
     if args.update_baseline and profile != "debug":
         ap.error("--update-baseline rewrites the debug limits only; use --set-release-limits for release")
     try:
@@ -702,7 +787,7 @@ def main():
     except ValueError as e:
         print(f"performance budget: {e} ({limits_path})", flush=True)
         return 2
-    limits, blocking = section.get("limits", {}), blocking_of(section)
+    limits, blocking, required = section.get("limits", {}), blocking_of(section), required_of(section)
     if not args.kwnt:
         ap.error("--kwnt is required (or --judge a saved results file)")
 
@@ -741,17 +826,19 @@ def main():
     if registry:
         registry.close()
     medians = {k: median([r.get(k) for r in runs]) for k in MEASURES}
+    yard = median([r.get("yardstick_s") for r in runs])
     for key, reading in ANON_MEASURES.items():
         # memory was read but /proc gave no RssAnon: say so, never a silent pass of a blocking measure
         if medians[key] is None and key not in skipped and any(r.get(f"{reading}_rss_split") for r in runs):
             skipped[key] = "no RssAnon in /proc/<pid>/status"
-    rows = judge(medians, limits, skipped, blocking)
+    rows = judge(medians, limits, skipped, blocking, required)
     print(f"\n{profile} build\n" + table(rows))
+    print(yardstick_line(yard))
 
     results = {
         "when": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
         "profile": profile, "kwnt": str(kwnt), "runs": args.runs, "memory_runs": args.memory_runs, "idle_seconds": args.idle_seconds,
-        "browser": found_browser, "browser_skip": skipped.get("browser_launch_s"), "chrome_diagnosis": diagnosis, "measures": rows, "samples": {k: [r.get(k) for r in runs] for k in MEASURES},
+        "browser": found_browser, "browser_skip": skipped.get("browser_launch_s"), "chrome_diagnosis": diagnosis, "measures": rows, "samples": {k: [r.get(k) for r in runs] for k in [*MEASURES, "yardstick_s"]},
         "memory_split": {k: [r.get(f"{k}_rss_split") for r in runs[:args.memory_runs]] for k in ("idle", "after_reply", "after_search")},
         "directory_sync_s": [r.get("directory_sync_s") for r in runs[:args.memory_runs]],
         "directory_log": [r.get("directory_log") for r in runs[:args.memory_runs]],
@@ -761,7 +848,7 @@ def main():
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a") as f:
-            f.write(summary_markdown(rows, profile))
+            f.write(summary_markdown(rows, profile) + f"\n{yardstick_line(yard)}\n")
             if diagnosis:
                 f.write("\n<details><summary>Why Chrome did not start</summary>\n\n```\n" + diagnosis + "\n```\n</details>\n")
 
@@ -777,6 +864,11 @@ def main():
         print(f"rewrote {limits_path}")
         return 0
     return report_exit(rows)
+
+
+def yardstick_line(yard):
+    return ("runner yardstick (a fixed CPU loop, not kwnt): " + ("not measured" if yard is None else f"median {yard:.3f} s")
+            + "; the ratio rows are each sample over the yardstick taken just before it")
 
 
 def report_exit(rows):
@@ -796,26 +888,63 @@ def judge_saved(path, saved, profile, limits_data):
         return 2
     medians = medians_of_results(saved)
     skipped = {"browser_launch_s": saved["browser_skip"]} if saved.get("browser_skip") else {}
-    rows = judge(medians, section.get("limits", {}), skipped, blocking_of(section))
+    rows = judge(medians, section.get("limits", {}), skipped, blocking_of(section), required_of(section))
     print(f"judging {path} as the {profile} build (no kwnt run)\n" + table(rows))
+    print(yardstick_line(median((saved.get("samples") or {}).get("yardstick_s") or [])))
     return report_exit(rows)
 
 
-def set_release_limits(limits_path, limits_data, result_files):
-    """--set-release-limits: the "release" limits from saved CI runs of the release build. Keeps the section's note
-    and blocking list; every other part of the file is left as it is."""
+def set_release_limits(limits_path, limits_data, result_files, only=None):
+    """--set-release-limits: the "release" limits from saved CI runs of the release build. Keeps the section's note,
+    blocking and required lists; every other part of the file is left as it is. With `only` (--measures), only those
+    measures' baseline and limit are rewritten (the rest stay, with their old baseline_from)."""
     saved = [json.loads(f.read_text()) for f in result_files]
     wrong = [str(f) for f, r in zip(result_files, saved) if r.get("profile") != "release"]
     if wrong:
         print(f"not release-build results (profile != release): {', '.join(wrong)}", flush=True)
         return 2
-    baseline, limits = release_limits([medians_of_results(r) for r in saved])
+    if only is not None:
+        unknown = sorted(set(only) - set(MEASURES))
+        if unknown:
+            print(f"unknown measures: {', '.join(unknown)} (known: {', '.join(MEASURES)})", flush=True)
+            return 2
+    baseline, limits = release_limits([medians_of_results(r) for r in saved], only)
+    # the measures the release section will require once written (an older section gets the default list below)
+    will_require = {k for k in (limits_data.get("release") or {}).get("required", DEFAULT_RELEASE_REQUIRED) if k in MEASURES}
+    lost = sorted(will_require - set(limits))
+    if only is None and lost:
+        print(f"these runs have no {', '.join(lost)} (no yardstick_s samples), which a release run requires: nothing was "
+              "rewritten. Use --measures to set the other limits from them.", flush=True)
+        return 2
+    if only is not None:
+        missing = sorted(set(only) - set(limits))
+        if missing:
+            print(f"no run measured: {', '.join(missing)}; nothing was rewritten", flush=True)
+            return 2
     section = dict(limits_data.get("release") or {})
     section.setdefault("blocking", sorted(DEFAULT_RELEASE_BLOCKING))
-    section["baseline"] = baseline
-    section["baseline_from"] = {"files": [f"{f.parent.name}/{f.name}" for f in result_files], "when": [r.get("when") for r in saved],
-                                "rule": f"median of the runs' medians x {RELEASE_HEADROOM}, rounded up"}
-    section["limits"] = limits
+    section.setdefault("required", sorted(DEFAULT_RELEASE_REQUIRED))
+    # the file's last 3 path parts: a CI download keeps the run id there (<run id>/<artifact>/perf-results-release.json)
+    source = {"files": ["/".join(f.parts[-3:]) for f in result_files], "when": [r.get("when") for r in saved],
+              "rule": f"median of the runs' medians x {RELEASE_HEADROOM}, rounded up"}
+    if only is None:
+        section["baseline"], section["limits"], section["baseline_from"] = baseline, limits, source
+    else:
+        # only these measures: their baseline and limit are replaced, and where they came from is listed next to the
+        # older sources (an older source no longer names a measure set again here)
+        before = list(section.get("baseline") or {})   # what an older single source set
+        section["baseline"] = {**(section.get("baseline") or {}), **baseline}
+        section["limits"] = {**(section.get("limits") or {}), **limits}
+        froms = section.get("baseline_from") or {}
+        if "files" in froms:
+            kept = [k for k in froms.get("measures", before) if k not in limits]
+            froms = {"sets": [{**froms, "measures": kept}]}
+        sets = []
+        for old in froms.get("sets") or []:
+            kept = [k for k in old.get("measures", []) if k not in limits]
+            if kept:
+                sets.append({**old, "measures": kept})
+        section["baseline_from"] = {"sets": sets + [{"measures": sorted(limits), **source}]}
     limits_data["release"] = section
     limits_path.write_text(json.dumps(limits_data, indent=2) + "\n")
     print(f"rewrote the release limits in {limits_path}: {json.dumps(limits)}")
