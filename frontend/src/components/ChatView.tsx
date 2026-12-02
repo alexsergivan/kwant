@@ -62,6 +62,7 @@ import { assignSwitchNotes, liveSwitchNote, type SwitchNote } from '../failoverN
 import { savedFailoverHandoff, savedFailoverNotice } from '../failover';
 import { SuggestionMeta, parseSuggestionMeta } from '../mcpSuggestions';
 import { BotActionMeta, HireMeta, parseBotActionMeta, parseHireMeta } from '../botActions';
+import { BotPlanMeta, parseBotPlanMeta } from '../botPlans';
 import {
   AttachmentRef,
   MAX_ATTACHMENTS,
@@ -261,6 +262,10 @@ const REPLY_PLAIN = 'kw-reply-plain text-sm leading-relaxed text-zinc-200 w-full
 const OTHER_BUBBLE = 'bg-transparent text-zinc-200 rounded-tl-sm border border-zinc-700';
 
 export interface ChatViewProps {
+  /** kg5: the "?" that opens Pip about this chat (null without a guide). */
+  helpButton?: React.ReactNode;
+  /** kg5: the line under Pip's welcome while the nook or perch shows ("I live at the bottom of the sidebar."). */
+  guideLiveLine?: string | null;
   /** kg1: given, the paperclip becomes "+" (Attach files, New pocket app) and this opens the gallery sheet. */
   onNewPocketApp?: () => void;
   /** Pocket kits this kwant can make, for the menu's teaser line. */
@@ -438,6 +443,8 @@ export interface ChatViewProps {
   renderConnectionSuggestion?: (msg: ChatMessage, meta: ConnectionSuggestionMeta, flash: boolean) => React.ReactNode;
   /** A change a bot made in the app (message meta kind "bot_action"). */
   renderBotAction?: (msg: ChatMessage, meta: BotActionMeta, flash: boolean) => React.ReactNode;
+  /** kg6a: a bot's plan (`meta.kind` "bot_plan") as one card with Set it all up and Undo all. */
+  renderBotPlan?: (msg: ChatMessage, meta: BotPlanMeta, flash: boolean) => React.ReactNode;
   /** 0.9.0 P5: a bot's tool-note line (meta kind "tool_note"); "See the note" opens it on Connections. */
   onOpenToolNote?: (noteId: string) => void;
   /** 0.9.5: a connection-failure line's fix button (meta kind "tool_failure") opens Connections; 34h: on that row. */
@@ -646,6 +653,8 @@ const MessageRows = React.memo(
 );
 
 export const ChatView: React.FC<ChatViewProps> = ({
+  helpButton,
+  guideLiveLine,
   onNewPocketApp,
   pocketTeaser,
   heldNotes,
@@ -744,6 +753,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   renderMcpSuggestion,
   renderConnectionSuggestion,
   renderBotAction,
+  renderBotPlan,
   onOpenToolNote,
   onOpenConnections,
   renderWatchReport,
@@ -2276,6 +2286,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
       return <React.Fragment key={msg.id}>{renderConnectionSuggestion(msg, connection, flashId === msg.id)}</React.Fragment>;
     const watch = msg.meta && renderWatchReport ? parseWatchMeta(msg.meta) : null;
     if (watch && renderWatchReport) return <React.Fragment key={msg.id}>{renderWatchReport(msg, watch, flashId === msg.id)}</React.Fragment>;
+    const botPlan = msg.meta && renderBotPlan ? parseBotPlanMeta(msg.meta) : null;
+    if (botPlan && renderBotPlan) return <React.Fragment key={msg.id}>{renderBotPlan(msg, botPlan, flashId === msg.id)}</React.Fragment>;
     const botAction = msg.meta && renderBotAction ? parseBotActionMeta(msg.meta) : null;
     if (botAction && renderBotAction) return <React.Fragment key={msg.id}>{renderBotAction(msg, botAction, flashId === msg.id)}</React.Fragment>;
     const toolFailure = msg.meta ? parseToolFailureMeta(msg.meta) : null;
@@ -2640,6 +2652,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </div>
           )}
           {!isUser && !underReply && <ReplyCheckLine outcome={outcome} onDetails={() => askDetails(msg.id)} />}
+          {!isUser && guideLiveLine && parseMetaObject(msg.meta)?.kind === 'guide_welcome' && (
+            // kg5: where Pip lives, said live (the stored welcome never names the nook or perch).
+            <p className="mt-1 text-[12px] text-zinc-400" data-guide-live-line>{guideLiveLine}</p>
+          )}
           {!isUser && !underReply && keepTarget && saysCantSeeFile(text) && (
             // keep-file-for-bot: the reply says it can't see a file in this chat; Space docs is where every chat can.
             <KeepFilesChip bot={displayName || keepTarget.bot} />
@@ -2809,7 +2825,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     // props
     messages, canRun, title, spaceName, home, threadKind, isStreaming, budgetBotId, ollamaReady, recheckingEngines,
     rerouteTargets, settledApprovals, heldNotes, renderDelegation, renderQuestion, renderHumanStep, renderMcpSuggestion,
-    renderConnectionSuggestion, renderWatchReport, renderBotAction, renderHire, renderRouteChoice, onSendMessage,
+    renderConnectionSuggestion, renderWatchReport, renderBotAction, renderBotPlan, renderHire, renderRouteChoice, onSendMessage,
     onOpenComputerSettings, onOpenAccounts, onChangeTeamFolder, onEditBot, onOpenConnections, onOpenToolNote,
     onRecheckEngines, onRaiseBudget, onOpenUsage, onSendToOtherBot, onChangeDecision, onReact, onOpenSkills,
     onContinueFrom, onVmOpenByPerson, onToggleVmPane, handOffTaskId,
@@ -3269,6 +3285,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             <Monitor size={12} aria-hidden="true" />
             {headLabel('Bot browser', 'Browser')}
           </button>
+          {helpButton}
         </div>
       </div>
 

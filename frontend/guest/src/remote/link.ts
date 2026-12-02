@@ -5,15 +5,15 @@
 // undefined for a guest's phone. Same shape as the big screen's screenToken (screen/link.ts).
 import type { LinkWindow } from '../screen/link';
 
-export function remoteToken(w: LinkWindow, code: string): string | undefined {
-  const m = /(?:^#|&)remote=([^&]*)/.exec(w.location.hash);
+export function remoteToken(w: LinkWindow, code: string, name = 'remote'): string | undefined {
+  const m = new RegExp(`(?:^#|&)${name}=([^&]*)`).exec(w.location.hash);
   let flag: LinkWindow['sessionStorage'] = null;
   try {
     flag = w.sessionStorage;
   } catch {
     flag = null;
   }
-  const key = `kw-remote-${code}`;
+  const key = `kw-${name}-${code}`;
   if (m) {
     w.history.replaceState(null, '', w.location.pathname + w.location.search);
     try {
@@ -35,3 +35,9 @@ export function remoteToken(w: LinkWindow, code: string): string | undefined {
     return undefined;
   }
 }
+
+/**
+ * santa-public v2: the Secret Santa organizer link, /p/<code>#host=<host_key> (Lin's `organizer_url`). Read and wiped
+ * the same way, before any request; the page then signs in with host/signin {key} and keeps the kph_<code> cookie.
+ */
+export const hostKey = (w: LinkWindow, code: string): string | undefined => remoteToken(w, code, 'host');

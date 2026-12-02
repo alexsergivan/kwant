@@ -61,7 +61,19 @@ fn the_sample_passes() {
     let (m, f) = good();
     let method = check(&m, &f).unwrap();
     assert_eq!(method.stages[0].text, "Write a short plan.");
-    assert_eq!(method.source_line(), "Compatible with Sample v1.0.0 · by Sample Co · MIT · kwant is not affiliated");
+    assert_eq!(method.source_line(), "Compatible with Sample v1 · by Sample Co · MIT · kwant is not affiliated");
+}
+
+#[test]
+fn the_source_line_shows_the_major_release() {
+    // BMad's TRADEMARK.md words compatibility per major release ("Compatible with BMad Method v6")
+    for (version, shows) in [("v7.1.0", "v7"), ("v7", "v7"), (" V12.0.3 ", "V12"), ("2.0", "2"), ("main", "main"), ("2024-05", "2024-05"), ("", "")] {
+        assert_eq!(major_version(version), shows, "{version:?}");
+    }
+    let (mut m, f) = good();
+    m["source"]["version"] = json!("v7.1.0");
+    let method = check(&m, &f).unwrap();
+    assert_eq!(method.source_line(), "Compatible with Sample v7 · by Sample Co · MIT · kwant is not affiliated");
 }
 
 // One test per refusal the brief names (df2 item 3).
@@ -119,7 +131,7 @@ fn refuses_a_bmad_name_without_a_source() {
     let (mut m, f) = good();
     m["name"] = json!("BMad Method");
     let method = check(&m, &f).unwrap();
-    assert_eq!(method.source_line(), "Compatible with BMad Method v1.0.0 · by Sample Co · MIT · kwant is not affiliated");
+    assert_eq!(method.source_line(), "Compatible with BMad Method v1 · by Sample Co · MIT · kwant is not affiliated");
 }
 
 #[test]
@@ -197,7 +209,7 @@ fn a_framework_not_available_yet_is_name_only() {
 fn builtins_pass_and_kwant_default_comes_first() {
     let all = builtin();
     let ids: Vec<&str> = all.iter().map(|m| m.id.as_str()).collect();
-    assert_eq!(ids, ["kwant", "openspec", "spec-kit", "superpowers"]);
+    assert_eq!(ids, ["kwant", "bmad", "openspec", "spec-kit", "superpowers"]);
     let kwant = get(DEFAULT_ID).unwrap();
     assert!(kwant.available);
     assert!(kwant.source.is_none());
@@ -207,6 +219,7 @@ fn builtins_pass_and_kwant_default_comes_first() {
     assert!(kwant.stages.iter().all(|s| s.artifact_path.is_none()));
     let roles: Vec<&str> = kwant.roles.iter().map(|r| r.role_id.as_str()).collect();
     assert_eq!(roles, ["lead", "dev", "qa"]);
+    assert!(get("bmad").unwrap().available, "bmad comes right after kwant default and is available");
     for later in ["openspec", "spec-kit", "superpowers"] {
         let m = get(later).unwrap();
         assert!(!m.available, "{later}");
@@ -260,13 +273,91 @@ fn the_kwant_card_has_the_design_copy() {
 #[test]
 fn kwnt_pack_check_passes_on_the_shipped_frameworks() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("packs/methods");
-    for id in ["kwant", "openspec", "spec-kit", "superpowers"] {
+    for id in ["kwant", "bmad", "openspec", "spec-kit", "superpowers"] {
         let (lines, ok) = packs::check_report(&root.join(id));
         assert!(ok, "{id}: {lines:?}");
         assert!(lines[0].starts_with(&format!("ok: Framework {id} ")), "{lines:?}");
     }
     let (lines, _) = packs::check_report(&root.join("kwant"));
     assert_eq!(lines, ["ok: Framework kwant (kwant default): 3 roles, 2 stages, one path"]);
+    let (lines, ok) = packs::check_report(&root.join("bmad"));
+    assert!(ok, "{lines:?}");
+    assert_eq!(lines, ["ok: Framework bmad (BMad Method): 7 roles, 8 stages, two paths"]);
+}
+
+// df5: the BMad Method adapter, pinned to v7.1.0.
+
+#[test]
+fn bmad_is_pinned_and_says_where_it_comes_from() {
+    let bmad = get("bmad").unwrap();
+    assert!(bmad.available);
+    assert_eq!(bmad.name, "BMad Method");
+    let source = bmad.source.as_ref().unwrap();
+    assert_eq!(source.repo, "https://github.com/bmad-code-org/BMAD-METHOD");
+    assert_eq!(source.version, "v7.1.0");
+    assert_eq!(source.commit, "d3861524fe06d70d3acfe28e993b6671f50ee022");
+    assert_eq!((source.license.as_str(), source.attribution.as_str()), ("MIT", "BMad Code, LLC"));
+    assert!(source.trademark_note.contains("not endorsed by or affiliated with"));
+    assert_eq!(source.telemetry_off_env, BTreeMap::from([("DO_NOT_TRACK".to_string(), json!("1"))]));
+    assert_eq!(bmad.source_line(), "Compatible with BMad Method v7 · by BMad Code, LLC · MIT · kwant is not affiliated");
+    assert_eq!(bmad.detect, ["_bmad/"]);
+    // Never "official", and BMad's own track names stay out of the card's copy
+    let card = serde_json::to_string(&bmad.card()).unwrap().to_ascii_lowercase();
+    for word in ["official", "fast lane", "full depth"] {
+        assert!(!card.contains(word), "{word}: {card}");
+    }
+    // The LICENSE is BMad's MIT notice, verbatim
+    let license = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("packs/methods/bmad/LICENSE")).unwrap();
+    assert!(license.starts_with("MIT License\n\nCopyright (c) 2025 BMad Code, LLC\n"), "{license}");
+    assert!(license.contains("TRADEMARK NOTICE:"));
+}
+
+#[test]
+fn bmad_steps_follow_the_pinned_order_and_ask_the_person_where_bmad_does() {
+    let bmad = get("bmad").unwrap();
+    assert_eq!(bmad.tracks.all, ["brief", "prd", "ux", "architecture", "stories", "story-plan", "build", "review"]);
+    assert_eq!(bmad.tracks.fewer.as_deref(), Some(&["story-plan".to_string(), "build".into(), "review".into()][..]));
+    let gates: Vec<(&str, &str, &str)> = bmad.stages.iter().map(|s| (s.id.as_str(), s.role_id.as_str(), s.gate.as_str())).collect();
+    assert_eq!(
+        gates,
+        [
+            ("brief", "analyst", "person"),
+            ("prd", "pm", "person"),
+            ("ux", "ux", "person"),
+            ("architecture", "architect", "person"),
+            ("stories", "po", "person"),
+            ("story-plan", "dev", "person"),
+            ("build", "dev", "auto"),
+            ("review", "reviewer", "person"),
+        ]
+    );
+    let roles: Vec<(&str, &str)> = bmad.roles.iter().map(|r| (r.role_id.as_str(), r.label.as_str())).collect();
+    assert_eq!(
+        roles,
+        [
+            ("analyst", "Analyst (Mary)"),
+            ("pm", "Product manager (John)"),
+            ("ux", "UX designer (Sally)"),
+            ("architect", "Architect (Winston)"),
+            ("po", "Product owner (Sofia)"),
+            ("dev", "Builder (Amelia)"),
+            ("reviewer", "Code reviewer"),
+        ]
+    );
+    for s in &bmad.stages {
+        // No literal artifact path: BMad's paths carry a per-change slug the step engine can't fill yet
+        assert!(s.artifact_path.is_none(), "{}", s.id);
+        assert!(!s.text.trim().is_empty() && s.text.len() <= MAX_STAGE_TEXT_BYTES, "{}", s.id);
+        // Each text names where it comes from, at the pinned commit, and ends the step with Done:
+        assert!(s.text.trim_end().ends_with("at commit d3861524fe06d70d3acfe28e993b6671f50ee022."), "{}", s.id);
+        assert!(s.text.contains("Adapted from BMad Method v7.1.0 (MIT, BMad Code, LLC)"), "{}", s.id);
+        assert!(s.text.contains("End your reply with `Done:"), "{}", s.id);
+    }
+    // Every document step names where it writes in _bmad-output/
+    for id in ["brief", "prd", "ux", "architecture", "stories", "story-plan"] {
+        let text = &bmad.stages.iter().find(|s| s.id == id).unwrap().text;
+        assert!(text.contains("`_bmad-output/"), "{id}");
+    }
 }
 
 #[test]
@@ -289,8 +380,9 @@ fn kwnt_pack_check_reports_a_broken_framework_folder() {
 #[test]
 fn refuse_id_and_stop_mode_say_why_plainly() {
     assert_eq!(refuse_id("kwant"), None);
-    assert_eq!(refuse_id("bmad").unwrap(), "There's no Framework called \"bmad\". Pick one of: kwant (kwant default).");
-    assert_eq!(refuse_id("openspec").unwrap(), "OpenSpec isn't available yet. Pick one of: kwant (kwant default).");
+    assert_eq!(refuse_id("bmad"), None);
+    assert_eq!(refuse_id("taskmaster").unwrap(), "There's no Framework called \"taskmaster\". Pick one of: kwant (kwant default), bmad (BMad Method).");
+    assert_eq!(refuse_id("openspec").unwrap(), "OpenSpec isn't available yet. Pick one of: kwant (kwant default), bmad (BMad Method).");
     for mode in STOP_MODES {
         assert_eq!(refuse_stop_mode(mode), None);
     }
