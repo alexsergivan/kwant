@@ -458,6 +458,7 @@ async fn replay_mode_refuses_every_outward_call_and_records_it() {
         builtin,
         smart: None,
         payment: None,
+        click: None,
     };
     let inside = || Some(BuiltinCall { cwd: Some("/scratch".into()), outside_folder: false });
     let outside = || Some(BuiltinCall { cwd: Some("/scratch".into()), outside_folder: true });
