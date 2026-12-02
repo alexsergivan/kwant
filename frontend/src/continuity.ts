@@ -23,6 +23,39 @@ export interface SearchHit {
   created_at: string | null;
 }
 
+/** GET /api/search/extra: Memory notes and files of the space (search-notes-and-files/impl.md contract). */
+export interface ExtraNote {
+  id: string;
+  kwant_id: string;
+  kwant_name: string;
+  text: string;
+  /** Matching words in `<mark>`; not HTML-escaped (same rule as SearchHit.snippet). */
+  snippet: string;
+  pinned: boolean;
+  updated_at: string;
+}
+
+export interface ExtraFile {
+  kind: 'doc' | 'attachment';
+  /** Attachment id; absent for a doc. */
+  id?: string;
+  name: string;
+  size: number;
+  mime?: string;
+  /** Doc: `kwant-doc://<space>/<file>`; attachment: `/api/attachments/<id>/content`. */
+  url: string;
+  kwant_id?: string;
+  channel_id?: string;
+  thread_id?: string;
+  message_id?: string;
+  created_at: string | null;
+}
+
+export interface ExtraResults {
+  notes: ExtraNote[];
+  files: ExtraFile[];
+}
+
 export interface Memory {
   id: string;
   text: string;
@@ -32,6 +65,11 @@ export interface Memory {
   pinned_by?: 'user' | 'agent' | null;
   created_at: string;
   updated_at: string;
+  /**
+   * The server thinks this note reads as a rule or as hours and should be pinned ("Keep this always?"). It already
+   * checked: not pinned, the bot wrote it, not turned off with Not now, fewer than 10 pinned. Older servers omit it.
+   */
+  suggest_pin?: boolean;
 }
 
 /** Most pinned notes per bot (the server's MAX_PINNED_PER_KWANT). */
@@ -275,6 +313,26 @@ export function snippetParts(snippet: string): SnippetPart[] {
     }
   }
   return parts;
+}
+
+/**
+ * search-notes-and-files: a snippet without its markdown, `<mark>` kept. "**<mark>Mill</mark> & Co**" reads
+ * "<mark>Mill</mark> & Co"; links keep their words, list/heading/quote marks and code fences go, `snake_case` stays.
+ * Run on the whole string (before snippetParts), so a mark inside bold or a link is still found.
+ */
+export function plainSnippet(snippet: string): string {
+  return snippet
+    .replace(/^\s*(```|~~~).*$/gm, '')
+    .replace(/!?\[([^\]\n]*)\]\([^)\n]*\)/g, '$1')
+    .replace(/^[ \t]{0,3}#{1,6}[ \t]+/gm, '')
+    .replace(/^[ \t]*>[ \t]?/gm, '')
+    .replace(/^[ \t]*(?:[-*+]|\d{1,3}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?/gm, '')
+    .replace(/(\*\*|__|~~)/g, '')
+    .replace(/(^|[^\p{L}\p{N}*_])[*_](?=[^\s*_])/gmu, '$1')
+    .replace(/([^\s*_])[*_](?=$|[^\p{L}\p{N}*_])/gmu, '$1')
+    .replace(/`+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 const HTML_ESCAPES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
@@ -789,12 +847,21 @@ export const continuityApi = {
     return request<SearchHit[]>('GET', `/api/search?${p}`);
   },
 
+  /** Notes and files for the same words (0.10.1+). The open space is added by the app's fetch wrapper. */
+  searchExtra: (q: string, opts: { limit?: number } = {}) => {
+    const p = new URLSearchParams({ q, limit: String(opts.limit ?? 5) });
+    return request<ExtraResults>('GET', `/api/search/extra?${p}`);
+  },
+
   memories: (kwantId: string) => request<Memory[]>('GET', `/api/kwants/${enc(kwantId)}/memories`),
   addMemory: (kwantId: string, text: string) => request<Memory>('POST', `/api/kwants/${enc(kwantId)}/memories`, { text }),
   updateMemory: (kwantId: string, id: string, text: string) =>
     request<Memory>('PATCH', `/api/kwants/${enc(kwantId)}/memories/${enc(id)}`, { text }),
   pinMemory: (kwantId: string, id: string, pinned: boolean) =>
     request<Memory>('PATCH', `/api/kwants/${enc(kwantId)}/memories/${enc(id)}`, { pinned }),
+  /** "Not now" on "Keep this always?": stored on the note, so no device asks again. */
+  dismissPinHint: (kwantId: string, id: string) =>
+    request<Memory>('PATCH', `/api/kwants/${enc(kwantId)}/memories/${enc(id)}`, { pin_hint: 'off' }),
   removeMemory: (kwantId: string, id: string, keepalive = false) =>
     request<void>('DELETE', `/api/kwants/${enc(kwantId)}/memories/${enc(id)}`, undefined, keepalive),
 

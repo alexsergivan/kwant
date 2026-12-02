@@ -381,6 +381,7 @@ async fn an_approval_card_or_a_question_returns_waiting_on_person() {
         builtin: None,
         smart: None,
         payment: None,
+        click: None,
     };
     let waiter = tokio::spawn(async move { approver.decide(req).await });
     let mut seen = Value::Null;

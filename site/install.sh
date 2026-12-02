@@ -173,7 +173,8 @@ install_linux() {
   case "$link" in
     http://127.0.0.1:* | http://localhost:* | "http://[::1]:"*)
       # Only this machine can open a loopback link (and its QR code): a laptop needs a tunnel
-      say "Open $link in a browser on this machine."
+      say "Open this link in a browser on this machine:"
+      say "$link"
       say "On a server? On your laptop, first run:"
       say "  ssh -N -L $port:127.0.0.1:$port $(id -un)@<this-server>"
       say "then open the same link there. For a phone (HTTPS), see https://kwant.si/docs/install"

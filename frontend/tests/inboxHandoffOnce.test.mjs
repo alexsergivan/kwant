@@ -150,3 +150,61 @@ test('the Inbox draws two Done rows with the results, and the header says 3 new'
   assert.match(el.textContent, /3 new/);
   root.unmount();
 });
+
+// inbox-keeps-checker-line (Rigel's finding 1 on #1485): a hand-off's text replaces only "No required checks yet."
+// Once a checker ran, the server's review line is the checker's own summary (verdict_of, src/server/inbox.rs), and it stays.
+const CHECKER_LINE = 'Checked against the ask: hold is real, deposit unpaid as asked.';
+const checkedHold = () => {
+  const r = clone(REAL);
+  const t = byId(r, 't-hold');
+  t.summary = CHECKER_LINE;
+  Object.assign(t.verdict, { line: CHECKER_LINE, result: 'pass', id: 'v-hold', confidence: 'high', checked_at: t.timestamp });
+  t.checked = { state: 'checked', items: [], items_dropped: 0, line: CHECKER_LINE };
+  return r;
+};
+
+test('the three review lines: a checker summary stays, "No required checks yet." is replaced, "2 of 2 required checks passed." stays', () => {
+  // (a) a checker's own summary: kept, the hand-off still folds (one row)
+  const ck = checkedHold();
+  const sk = a.sectionItems(ck);
+  assert.equal(sk.handoffFor['t-hold'].id, 'd-hold', 'still one row');
+  assert.equal(a.foldedLine(sk, byId(ck, 't-hold')), null, 'no hand-off text over the checker’s line');
+  // Only verdict.line set (no summary): same
+  const vl = checkedHold();
+  byId(vl, 't-hold').summary = '';
+  assert.equal(a.foldedLine(a.sectionItems(vl), byId(vl, 't-hold')), null);
+  // (b) "No required checks yet." (with stray spaces): the hand-off's result, as before
+  const no = clone(REAL);
+  byId(no, 't-hold').summary = '  No required checks yet. ';
+  assert.match(a.foldedLine(a.sectionItems(no), byId(no, 't-hold')), /^Dec 12 is held at Vila Zlatica/);
+  assert.match(a.foldedLine(a.sectionItems(REAL), byId(REAL, 't-hold')), /^Dec 12 is held at Vila Zlatica/);
+  // (c) "2 of 2 required checks passed.": kept
+  const req = clone(REAL);
+  byId(req, 't-hold').summary = '2 of 2 required checks passed.';
+  byId(req, 't-hold').verdict.line = '2 of 2 required checks passed.';
+  byId(req, 't-hold').verdict.result = 'pass';
+  assert.equal(a.foldedLine(a.sectionItems(req), byId(req, 't-hold')), null);
+  // A routine run's summary still wins for its own review
+  assert.equal(a.foldedLine({ runFor: { 't-hold': { summary: 'Ran' } }, handoffFor: {} }, byId(ck, 't-hold')), 'Ran');
+});
+
+test('the Inbox row of a checked hand-off shows the checker’s sentence, not the hand-off’s text', async () => {
+  document.body.innerHTML = '';
+  sessionStorage.clear();
+  s.inboxStore.reset();
+  const data = checkedHold();
+  s.inboxSource.get = async () => data;
+  s.inboxStore.patch({ data });
+  const el = document.createElement('div');
+  document.body.appendChild(el);
+  const root = createRoot(el);
+  root.render(h(m.InboxNew, { onOpen: () => {}, noLoad: true, wide: false, now: Date.parse(data.now) }));
+  await settle();
+  const done = el.querySelector('[data-section="done"]') ?? [...el.querySelectorAll('[data-section]')].pop();
+  const text = done.textContent;
+  assert.equal((text.match(/Hold Dec 12 at Vila Zlatica/g) || []).length, 1, 'still one row');
+  assert.match(text, /Checked against the ask: hold is real, deposit unpaid as asked\./);
+  assert.doesNotMatch(text, /Dec 12 is held at Vila Zlatica/);
+  assert.match(text, /Subject: Team offsite on Fri Dec 12 at Vila Zlatica/, 'the unchecked review still reads its hand-off');
+  root.unmount();
+});

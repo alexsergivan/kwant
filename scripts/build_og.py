@@ -128,6 +128,9 @@ def card(meta):
     y = 168
     group = next((g for g, items in site.DOC_GROUPS for s, _ in items if meta.get("nav") == s), None)
     kicker = (f"Docs · {group}" if group else "Every feature" if meta.get("active") == "features"
+              else "Changelog" if meta.get("active") == "changelog"
+              else "Download & deploy" if meta.get("active") == "deploy"
+              else "Who it’s for" if meta.get("active") in ("developers", "business", "everyone")
               else "Blog" if meta.get("active") == "blog" else "")
     if kicker:
         draw.text((left, y), kicker.upper(), font=font("inter-var", 21, 700), fill=VIOLET)

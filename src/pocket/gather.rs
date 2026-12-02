@@ -1282,6 +1282,9 @@ impl Kit for Gather {
     fn id(&self) -> &'static str {
         ID
     }
+    fn name(&self) -> &'static str {
+        "RSVP, sign-up or vote"
+    }
 
     fn rules(&self, _spec: &Value) -> KitRules {
         KitRules {

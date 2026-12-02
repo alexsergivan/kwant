@@ -1161,6 +1161,7 @@ fn ask_through_the_approver(env: &Env, turn: &str, tool: &str, always_ask: bool)
         builtin: None,
         smart: None,
         payment: None,
+        click: None,
     };
     tokio::spawn(async move { approver.decide(req).await })
 }

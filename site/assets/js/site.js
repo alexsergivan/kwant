@@ -227,11 +227,16 @@
   if (!/Android|iPhone|iPad|iPod|CrOS/i.test(ua)) {
     if (/Win/i.test(plat) || /Windows NT/i.test(ua)) os = "windows";
     else if (/Linux/i.test(plat) || /X11|Linux/i.test(ua)) os = "linux";
+    else if (/Mac/i.test(plat) || /Macintosh/i.test(ua)) os = navigator.maxTouchPoints > 1 ? null : "mac";
   }
   boxes.forEach(function (box) {
-    if (os) box.setAttribute("data-os", os);
+    if (os) { box.setAttribute("data-os", os); box.setAttribute("data-os-found", ""); }
     box.querySelectorAll("a[data-os-link]").forEach(function (a) {
-      a.addEventListener("click", function () { box.setAttribute("data-os", a.getAttribute("data-os-link")); });
+      a.addEventListener("click", function () {
+        // A pick by hand is not "your computer" any more, so its chip goes (PR 1 design check, M6).
+        box.setAttribute("data-os", a.getAttribute("data-os-link"));
+        box.removeAttribute("data-os-found");
+      });
     });
   });
 })();
@@ -243,4 +248,100 @@
   document.querySelectorAll('a[href$="kwant_universal.dmg"]').forEach(function (a) {
     a.addEventListener("click", function () { d.open = true; });
   });
+})();
+
+// The nav menus (Product, Who it's for, and the phone-width Menu) are <details>, so they open with Enter or Space and
+// without JS. Here: one open at a time, Escape closes and puts focus back on its button, a click or focus outside
+// closes a menu. The Menu sheet (data-sheet) instead keeps Tab inside itself and its button, locks the page scroll and
+// closes when the window grows past 1023 px.
+(function () {
+  var menus = document.querySelectorAll("details[data-nav-dd]");
+  if (!menus.length) return;
+  var root = document.documentElement;
+  function closeAll(except) {
+    menus.forEach(function (d) { if (d !== except) d.open = false; });
+  }
+  menus.forEach(function (d) {
+    var sum = d.querySelector("summary");
+    var sheet = d.hasAttribute("data-sheet");
+    sum.setAttribute("aria-expanded", d.open ? "true" : "false");
+    d.addEventListener("toggle", function () {
+      sum.setAttribute("aria-expanded", d.open ? "true" : "false");
+      if (sheet) {
+        root.classList.toggle("sheet-open", d.open);
+        sum.setAttribute("aria-label", d.open ? "Close menu" : "Menu");
+      }
+      if (d.open) closeAll(d);
+    });
+    d.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && d.open) { d.open = false; sum.focus(); e.stopPropagation(); return; }
+      if (sheet && d.open && e.key === "Tab") {
+        var f = Array.prototype.filter.call(d.querySelectorAll("summary, a[href]"), function (el) { return el.offsetParent !== null; });
+        var first = f[0], last = f[f.length - 1];
+        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+      }
+    });
+    if (!sheet) d.addEventListener("focusout", function (e) {
+      if (d.open && e.relatedTarget && !d.contains(e.relatedTarget)) d.open = false;
+    });
+    if (sheet && window.matchMedia) window.matchMedia("(min-width: 1024px)").addEventListener("change", function (m) { if (m.matches) d.open = false; });
+  });
+  document.addEventListener("click", function (e) {
+    menus.forEach(function (d) { if (d.open && !d.contains(e.target)) d.open = false; });
+  });
+})();
+
+// Old Railway links: /#railway (the home page once had the Railway card) goes on to /deploy#railway.
+(function () {
+  if (!document.body.classList.contains("page-home") || document.getElementById("railway")) return;
+  function go() {
+    if (location.hash !== "#railway") return;
+    var dep = document.querySelector(".btn-get[href]");
+    location.replace((dep ? dep.getAttribute("href") : "/deploy") + "#railway");
+  }
+  go();
+  window.addEventListener("hashchange", go);
+})();
+
+// /features was the release log before site-v2. Its old links (/features#new-0102, /features#runaway-command) go on
+// to the same place on /changelog: the page lists every moved id in data-moved, and a hash it doesn't have that is on
+// that list is sent there.
+(function () {
+  var box = document.querySelector("[data-moved-to]");
+  if (!box) return;
+  var moved = " " + box.getAttribute("data-moved") + " ";
+  function go() {
+    var id = decodeURIComponent(location.hash.slice(1));
+    if (!id || document.getElementById(id) || moved.indexOf(" " + id + " ") < 0) return;
+    location.replace(box.getAttribute("data-moved-to") + "#" + encodeURIComponent(id));
+  }
+  go();
+  window.addEventListener("hashchange", go);
+})();
+
+// /deploy's sticky jump bar (site v2 N1): the link for the section on screen gets aria-current, which draws its underline.
+(function () {
+  var bar = document.querySelector("[data-jumps]");
+  if (!bar || !("IntersectionObserver" in window)) return;
+  var links = Array.prototype.slice.call(bar.querySelectorAll('a[href^="#"]'));
+  var secs = links.map(function (a) { return document.getElementById(a.getAttribute("href").slice(1)); });
+  function mark(i) {
+    links.forEach(function (a, j) { if (i === j) a.setAttribute("aria-current", "true"); else a.removeAttribute("aria-current"); });
+  }
+  var seen = secs.map(function () { return false; });
+  // The last section is too short to reach the observer band, so the bottom of the page marks it (1521-7).
+  function atBottom() { return innerHeight + scrollY >= document.documentElement.scrollHeight - 2; }
+  function markFirst() { var first = seen.indexOf(true); if (first > -1) mark(first); }
+  var io = new IntersectionObserver(function (entries) {
+    entries.forEach(function (e) { var i = secs.indexOf(e.target); if (i > -1) seen[i] = e.isIntersecting; });
+    if (!atBottom()) markFirst();
+  }, { rootMargin: "-140px 0px -55% 0px" });
+  secs.forEach(function (s) { if (s) io.observe(s); });
+  var wasBottom = false;
+  window.addEventListener("scroll", function () {
+    var b = atBottom();
+    if (b) mark(links.length - 1); else if (wasBottom) markFirst();
+    wasBottom = b;
+  }, { passive: true });
 })();
