@@ -306,7 +306,7 @@ mod tests {
     // telegram-send-once: a request that never left is Network for every call, so it may go again
     #[tokio::test]
     async fn a_request_that_never_connected_is_network() {
-        let base = stub::refused_base();
+        let (_held, base) = stub::refused_base();
         let c = client(&base);
         assert_eq!(c.send_message(1, "hi", None, None).await, Err(TgError::Network));
         assert_eq!(c.send_plain(1, "hi", None).await, Err(TgError::Network));
@@ -402,12 +402,17 @@ pub(crate) mod stub {
         }
     }
 
-    /// A base URL nothing listens on, so every request is refused before it leaves.
-    pub fn refused_base() -> String {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = l.local_addr().unwrap();
-        drop(l);
-        format!("http://{addr}")
+    /// A base URL nothing listens on, so every request is refused before it leaves. The port
+    /// stays held by a bound, never-listening socket without `SO_REUSEADDR` for as long as the
+    /// guard lives: a freed port could otherwise go to a parallel test's server, turning "nothing
+    /// listening" into a real (if unexpected) answer (#675, the same fix in browser_recovery_test
+    /// and custom_api_test).
+    pub fn refused_base() -> (tokio::net::TcpSocket, String) {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.set_reuseaddr(false).unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr = socket.local_addr().unwrap();
+        (socket, format!("http://{addr}"))
     }
 
     /// Answers the n-th connection with `script[n]`, and every later one with the last line.

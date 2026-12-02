@@ -623,10 +623,13 @@ impl ToolApprover for SelfToolsApprover {
         // The payment floor (D8): a click or key on a checkout page, a pay-type button or a typed
         // card number gets a card in every mode. The address comes from the browser, not the bot.
         if req.server == SELF_SERVER_NAME && req.tool == BROWSER_ACT {
-            let why = match &self.browser {
-                Some((state, target)) => browser_act_payment(state, target, &req.arguments).await,
-                None => crate::mcp::payment_floor::reason(&req, None),
+            // approval-click-details: what the click hits rides along, payment or not, so the
+            // card and the push can name the button and the page
+            let (why, click) = match &self.browser {
+                Some((state, target)) => browser_act_check(state, target, &req.arguments, true).await,
+                None => (crate::mcp::payment_floor::reason(&req, None), click_seen(&req.arguments, None, None)),
             };
+            req.click = click;
             if let Some(why) = why {
                 req.payment = Some(why);
                 return self.inner.decide(req).await;
@@ -691,37 +694,108 @@ fn outside_turn(scope: &SelfScope) -> Option<&str> {
 /// hits, a form that posts to a checkout, card fields and payment frames (`page_reason`). Uses
 /// only a browser that is already open. If the page can't be read, only the first rules count.
 pub async fn browser_act_payment(state: &AppState, target: &str, args: &Value) -> Option<String> {
+    browser_act_check(state, target, args, false).await.0
+}
+
+/// [`browser_act_payment`], plus what a click hits (`click_seen`) when `want_click`: the label of
+/// the element the page check found (a click by ref too) and the page's host and path. It reads
+/// the page no more than the payment check does, except once for a click by ref when the label or
+/// address rule fired first; a page that can't be read only leaves the label out.
+pub async fn browser_act_check(state: &AppState, target: &str, args: &Value, want_click: bool) -> (Option<String>, Option<crate::mcp::ClickSeen>) {
     use crate::mcp::payment_floor::{browser_act_reason, page_reason, PageSignals};
+    use crate::sandbox::ClickTarget;
     let ctrl = state.browser_controllers.lock().await.get(target).cloned();
     let url = match &ctrl {
         Some(ctrl) => ctrl.current_url.lock().await.clone(),
         None => None,
     };
-    if let Some(why) = browser_act_reason(args, url.as_deref()) {
-        return Some(why);
-    }
-    let ctrl = ctrl?;
     let action = args["action"].as_str().unwrap_or("");
+    let is_click = matches!(action, "click_text" | "click");
+    let seen = |url: Option<&str>, label: Option<&str>| if want_click && is_click { click_seen(args, url, label) } else { None };
+    if let Some(why) = browser_act_reason(args, url.as_deref()) {
+        // The page wasn't read: a click by ref holds only a number, so one read for its label
+        let mut label = None;
+        if let (true, true, Some(ctrl), Some(needle @ ClickTarget::Ref(_))) = (want_click, is_click, &ctrl, ClickTarget::from_args(args)) {
+            if let Ok(page) = ctrl.payment_signals(Some(&needle)).await {
+                label = serde_json::from_value::<PageSignals>(page).ok().and_then(|p| p.target).map(|t| t.label);
+            }
+        }
+        return (Some(why), seen(url.as_deref(), label.as_deref()));
+    }
+    let Some(ctrl) = ctrl else {
+        return (None, seen(None, None));
+    };
     let needle = match action {
-        "click_text" | "click" => Some(crate::sandbox::ClickTarget::from_args(args)?),
+        "click_text" | "click" => match ClickTarget::from_args(args) {
+            Some(needle) => Some(needle),
+            None => return (None, None),
+        },
         "key" => None,
-        _ => return None,
+        _ => return (None, None),
     };
     let page = match ctrl.payment_signals(needle.as_ref()).await {
         Ok(page) => page,
         Err(e) => {
             tracing::warn!(error = %e, "payment floor could not read the page");
-            return None;
+            return (None, seen(url.as_deref(), None));
         }
     };
     // The address the page reports now (the stored one can lag a client-side navigation)
-    if let Some(now) = page["url"].as_str().filter(|u| Some(*u) != url.as_deref()) {
+    let now = page["url"].as_str().filter(|u| Some(*u) != url.as_deref()).map(str::to_string);
+    let shown = now.as_deref().or(url.as_deref());
+    let signals: PageSignals = serde_json::from_value(page).unwrap_or_default();
+    let label = signals.target.as_ref().map(|t| t.label.clone());
+    let click = seen(shown, label.as_deref());
+    if let Some(now) = now.as_deref() {
         if let Some(why) = browser_act_reason(args, Some(now)) {
-            return Some(why);
+            return (Some(why), click);
         }
     }
-    let signals: PageSignals = serde_json::from_value(page).unwrap_or_default();
-    page_reason(action, args["key"].as_str(), &signals)
+    (page_reason(action, args["key"].as_str(), &signals), click)
+}
+
+/// What a `browser_act` click hits, for the approval's `click_label` and `page`: the label the
+/// page check read (`label`), else the bot's own `text` for a click by label (never a ref's
+/// number), and `url` as host and path (`click_page`). Both masked, one line, clipped to 60.
+/// `None` for another action, or when neither is known.
+pub(crate) fn click_seen(args: &Value, url: Option<&str>, label: Option<&str>) -> Option<crate::mcp::ClickSeen> {
+    use crate::sandbox::ClickTarget;
+    if !matches!(args["action"].as_str(), Some("click" | "click_text")) {
+        return None;
+    }
+    let tidy = |text: &str| Some(clip(&super::missions::autofix::redact(text), 60)).filter(|t| !t.is_empty());
+    let label = label.and_then(tidy).or_else(|| match ClickTarget::from_args(args)? {
+        ClickTarget::Text(text) => tidy(&text),
+        ClickTarget::Ref(_) => None,
+    });
+    let page = url.and_then(click_page).and_then(|p| tidy(&p));
+    (label.is_some() || page.is_some()).then_some(crate::mcp::ClickSeen { label, page })
+}
+
+/// A web page's host and path as a card shows it (`vila-zlatica.example/booking`): no scheme,
+/// sign-in, port, query or fragment, the host in lower case, each piece masked, no trailing `/`. `None` for an
+/// address that isn't http(s) (`about:blank`, `data:`, `file:`).
+fn click_page(url: &str) -> Option<String> {
+    let (scheme, rest) = url.trim().split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return None;
+    }
+    let rest = rest.split(['?', '#']).next().unwrap_or("");
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let host = host.rsplit('@').next().unwrap_or(host);
+    // `[::1]:8080` keeps its brackets; `example.com:8080` loses the port
+    let host = match host.strip_prefix('[') {
+        Some(v6) => format!("[{}]", v6.split(']').next().unwrap_or("")),
+        None => host.split(':').next().unwrap_or(host).to_string(),
+    }
+    .to_lowercase();
+    if host.is_empty() || host == "[]" {
+        return None;
+    }
+    // Each piece masked on its own, so a token in the path hides only itself, not the whole page
+    let redact = super::missions::autofix::redact;
+    let path = path.split('/').map(redact).collect::<Vec<_>>().join("/");
+    Some(format!("{}/{path}", redact(&host)).trim_end_matches('/').to_string())
 }
 
 /// The tools a turn's kwant server lists: `skill_draft` only while the bot has a Skill Foundry
@@ -2874,20 +2948,26 @@ fn approval_body(name: &str, tool_name: &str, details: &serde_json::Value) -> St
             None => super::tool_words::wants_to(tool_name, server),
         },
     };
+    // A clipped page ends the action with "…": no "." after it
+    let stop = if action.ends_with('…') { "" } else { "." };
     if let Some(payment) = payment_words(details) {
-        return format!("{name} wants to {action}. {payment}");
+        return format!("{name} wants to {action}{stop} {payment}");
     }
     match bot_description(details) {
         Some(said) => format!("{name} wants to {action}: {said}"),
-        None => format!("{name} wants to {action}. Open kwant to allow or deny it."),
+        None => format!("{name} wants to {action}{stop} Open kwant to allow or deny it."),
     }
 }
 
-/// `click “{label}”` for a click by label with kwant's own `browser_act`, the label masked and
-/// clipped to 60. The target is read the way the browser reads it (`ClickTarget::from_args`): a
-/// `ref` wins over `text`, and a text that is a whole line copied from the clickable list
-/// (`[3] button "Add to cart"`) is that ref. A click by ref holds only a number, so it is `None`
-/// (it reads as "use the browser"), as is another tool or action.
+/// `click “{label}”` for a click with kwant's own `browser_act`, then ` on {page}` when the
+/// approval names the page (`details.page`) and its payment reason doesn't already, both masked
+/// and clipped to 60. The label is the one
+/// the page check read (`details.click_label`, a click by ref too, approval-click-details); else,
+/// for a click by label, the bot's `text`, read the way the browser reads it
+/// (`ClickTarget::from_args`): a `ref` wins over `text`, and a text that is a whole line copied
+/// from the clickable list (`[3] button "Add to cart"`) is that ref. A click by ref with no
+/// `click_label` holds only a number, so it is `None` (it reads as "use the browser"), as is
+/// another tool or action.
 fn kwnt_click(tool_name: &str, details: &serde_json::Value) -> Option<String> {
     use crate::sandbox::browser::ClickTarget;
     if details["server"].as_str() != Some(crate::mcp::SELF_SERVER_NAME) {
@@ -2899,11 +2979,25 @@ fn kwnt_click(tool_name: &str, details: &serde_json::Value) -> Option<String> {
     if tool != BROWSER_ACT || !matches!(args["action"].as_str(), Some("click" | "click_text")) {
         return None;
     }
-    let ClickTarget::Text(text) = ClickTarget::from_args(args)? else {
-        return None;
+    let tidy = |text: &str| Some(clip(&super::missions::autofix::redact(text), 60)).filter(|t| !t.is_empty());
+    let label = match details["click_label"].as_str().and_then(tidy) {
+        Some(label) => label,
+        None => match ClickTarget::from_args(args)? {
+            ClickTarget::Text(text) => tidy(&text)?,
+            ClickTarget::Ref(_) => return None,
+        },
     };
-    let label = clip(&super::missions::autofix::redact(&text), 60);
-    (!label.is_empty()).then(|| format!("click “{label}”"))
+    // A checkout page's payment reason already names the page: said once, in that sentence. The
+    // reason's page is lower-cased (`checkout_page`) and never clipped, so compare without case
+    // and without a clipped page's "…"
+    let said = |page: &str| {
+        let page = page.trim_end_matches('…').to_lowercase();
+        details["payment_reason"].as_str().is_some_and(|why| super::missions::autofix::redact(why).to_lowercase().contains(&page))
+    };
+    Some(match details["page"].as_str().and_then(tidy).filter(|p| !said(p)) {
+        Some(page) => format!("click “{label}” on {page}"),
+        None => format!("click “{label}”"),
+    })
 }
 
 /// Why the call counts as a payment, in the in-app card's words: "This uses your {credits}
@@ -3079,6 +3173,126 @@ mod tests {
             body("Bash", &invoice),
             "Writer wants to run a command. This looks like a payment: a request that writes to api.stripe.com, a payment service."
         );
+    }
+
+    /// approval-click-details (Mira's phone-day row 71): a click by ref names its button from the
+    /// page (`details.click_label`), and the page's host and path follow (`details.page`), once:
+    /// a checkout reason that already names the page keeps it to itself.
+    #[test]
+    fn an_approval_push_names_a_ref_click_and_its_page() {
+        use serde_json::json;
+        let open = ". Open kwant to allow or deny it.";
+        let act = "mcp__kwnt_tools__browser_act";
+        let kwnt = |arguments: serde_json::Value, extra: serde_json::Value| {
+            let mut d = json!({"source": "mcp", "server": "kwnt_tools", "tool": "browser_act", "arguments": arguments, "kwant_id": "k1", "kwant_name": "Writer"});
+            for (k, v) in extra.as_object().unwrap() {
+                d[k] = v.clone();
+            }
+            d
+        };
+        let body = |details: &serde_json::Value| approval_body("Writer", act, details);
+
+        // A click by ref: the label the page check read, and the page
+        let by_ref = kwnt(json!({"action": "click", "ref": 3}), json!({"click_label": "Hold Dec 12"}));
+        assert_eq!(body(&by_ref), format!("Writer wants to click “Hold Dec 12”{open}"));
+        let on_page = kwnt(json!({"action": "click", "ref": 3}), json!({"click_label": "Hold Dec 12", "page": "vila-zlatica.example/booking"}));
+        assert_eq!(body(&on_page), format!("Writer wants to click “Hold Dec 12” on vila-zlatica.example/booking{open}"));
+        // A click by label: the page's label wins over the bot's shorter text
+        let by_text = kwnt(json!({"action": "click_text", "text": "Hold"}), json!({"click_label": "Hold Dec 12 for 14 (free)", "page": "vila-zlatica.example/booking"}));
+        assert_eq!(body(&by_text), format!("Writer wants to click “Hold Dec 12 for 14 (free)” on vila-zlatica.example/booking{open}"));
+        // No click_label (the page couldn't be read): the bot's text, and the page
+        let text_only = kwnt(json!({"action": "click_text", "text": "Book now"}), json!({"page": "shop.example/cart"}));
+        assert_eq!(body(&text_only), format!("Writer wants to click “Book now” on shop.example/cart{open}"));
+        // A ref and a page but no label still can't name the button
+        let unnamed = kwnt(json!({"action": "click", "ref": 3}), json!({"page": "shop.example/cart"}));
+        assert_eq!(body(&unnamed), format!("Writer wants to use the browser{open}"));
+
+        // A checkout page names itself in the payment sentence, so it is said once
+        let checkout = kwnt(
+            json!({"action": "click", "ref": 7}),
+            json!({"click_label": "Hold Dec 12", "page": "127.0.0.1/vila-zlatica/checkout", "payment_reason": "a click on a checkout page (127.0.0.1/vila-zlatica/checkout)"}),
+        );
+        assert_eq!(body(&checkout), "Writer wants to click “Hold Dec 12”. This looks like a payment: a click on a checkout page (127.0.0.1/vila-zlatica/checkout).");
+        // A pay-type button elsewhere keeps its page
+        let pay = kwnt(json!({"action": "click", "ref": 9}), json!({"click_label": "Pay €60", "page": "shop.example/cart", "payment_reason": "a \"pay\" button"}));
+        assert_eq!(body(&pay), "Writer wants to click “Pay €60” on shop.example/cart. This looks like a payment: a “pay” button.");
+        // A key press is no click: as before
+        let key = kwnt(json!({"action": "key", "key": "Enter"}), json!({"payment_reason": "Enter on a checkout page (shop.example/checkout)"}));
+        assert_eq!(body(&key), "Writer wants to use the browser. This looks like a payment: Enter on a checkout page (shop.example/checkout).");
+
+        // What reaches the push is masked and clipped again, whatever the details hold
+        let keyed = kwnt(json!({"action": "click", "ref": 3}), json!({"click_label": "Use ghp_abcdefghijklmnop1234", "page": "x.example/a\nb"}));
+        let said = body(&keyed);
+        assert!(!said.contains("ghp_abcdefghijklmnop1234") && !said.contains('\n'), "{said}");
+        assert_eq!(said, format!("Writer wants to click “Use [redacted]” on x.example/a b{open}"));
+        let long = kwnt(json!({"action": "click", "ref": 3}), json!({"click_label": "B".repeat(90), "page": format!("x.example/{}", "p".repeat(90))}));
+        let said = body(&long);
+        assert!(said.contains(&format!("“{}…”", "B".repeat(59))) && said.contains(&format!(" on x.example/{}…", "p".repeat(49))), "{said}");
+        // Mira's copy check: a clipped page gets no "." after its "…"
+        assert!(said.ends_with("… Open kwant to allow or deny it."), "{said}");
+        assert!(!said.contains("…."), "{said}");
+
+        // QA F1 (Rigel) / Mira: a checkout page in another case, or clipped, is still said once
+        let mixed = kwnt(
+            json!({"action": "click", "ref": 7}),
+            json!({"click_label": "Pay", "page": "shop.example/Cart/Checkout", "payment_reason": "a click on a checkout page (shop.example/cart/checkout)"}),
+        );
+        assert_eq!(body(&mixed), "Writer wants to click “Pay”. This looks like a payment: a click on a checkout page (shop.example/cart/checkout).");
+        let deep = format!("shop.example/checkout/{}", "s".repeat(80));
+        let clipped = kwnt(
+            json!({"action": "click", "ref": 7}),
+            json!({"click_label": "Pay", "page": format!("{}…", &deep[..59]), "payment_reason": format!("a click on a checkout page ({deep})")}),
+        );
+        let said = body(&clipped);
+        assert!(said.starts_with("Writer wants to click “Pay”. This looks like a payment: "), "{said}");
+    }
+
+    /// approval-click-details: what `decide` puts on the request for a click, from the call, the
+    /// browser's address and the label the page check read.
+    #[test]
+    fn click_seen_keeps_the_label_and_a_clean_page() {
+        use crate::mcp::ClickSeen;
+        use serde_json::json;
+        let seen = |label: Option<&str>, page: Option<&str>| Some(ClickSeen { label: label.map(str::to_string), page: page.map(str::to_string) });
+        let by_ref = json!({"action": "click", "ref": 3});
+        let by_text = json!({"action": "click_text", "text": "Hold"});
+        let url = "https://user:pw@Vila-Zlatica.Example:8443/booking?token=abc123&x=1#pay";
+
+        // A ref click: the page's label; the page without sign-in, port, query or fragment
+        assert_eq!(click_seen(&by_ref, Some(url), Some("Hold Dec 12")), seen(Some("Hold Dec 12"), Some("vila-zlatica.example/booking")));
+        // The page couldn't be read: no label for a ref, the bot's text for a click by label
+        assert_eq!(click_seen(&by_ref, Some(url), None), seen(None, Some("vila-zlatica.example/booking")));
+        assert_eq!(click_seen(&by_text, Some(url), None), seen(Some("Hold"), Some("vila-zlatica.example/booking")));
+        assert_eq!(click_seen(&by_text, Some(url), Some("  ")), seen(Some("Hold"), Some("vila-zlatica.example/booking")));
+        assert_eq!(click_seen(&by_text, None, Some("Hold Dec 12 for 14 (free)")), seen(Some("Hold Dec 12 for 14 (free)"), None));
+        // A copied list line is a ref, never a label
+        assert_eq!(click_seen(&json!({"action": "click_text", "text": "[3] button \"Add to cart\""}), None, None), None);
+        assert_eq!(click_seen(&by_ref, None, None), None);
+
+        // Masked: a key in the label or the path hides itself, the host stays readable
+        let masked = click_seen(&by_ref, Some("https://x.example/reset/ghp_abcdefghijklmnop1234/done"), Some("Use sk-abcdefghijklmnop1234")).unwrap();
+        assert_eq!(masked, ClickSeen { label: Some("Use [redacted]".into()), page: Some("x.example/reset/[redacted]/done".into()) });
+        let random = click_seen(&by_ref, Some("https://x.example/r/Zq8VwK3mT9pL2rX7nB4c"), None).unwrap();
+        assert_eq!(random.page.as_deref(), Some("x.example/r/[redacted]"));
+        // One line, 60 characters
+        let long = click_seen(&by_ref, Some(&format!("https://x.example/{}", "p".repeat(80))), Some(&format!("a\n{}", "b".repeat(80)))).unwrap();
+        let (label, page) = (long.label.unwrap(), long.page.unwrap());
+        assert!(label.starts_with("a b") && label.chars().count() == 60 && label.ends_with('…'), "{label}");
+        assert!(page.chars().count() == 60 && page.ends_with('…'), "{page}");
+
+        // Pages: http(s) only, root without a slash, IPv6 keeps its brackets
+        assert_eq!(click_page("http://127.0.0.1:8080/vila-zlatica/checkout/"), Some("127.0.0.1/vila-zlatica/checkout".into()));
+        assert_eq!(click_page("https://Shop.Example"), Some("shop.example".into()));
+        assert_eq!(click_page("https://shop.example/?q=1"), Some("shop.example".into()));
+        assert_eq!(click_page("http://[::1]:3000/a"), Some("[::1]/a".into()));
+        for odd in ["about:blank", "data:text/html,<b>x</b>", "file:///etc/passwd", "chrome://settings", "", "https://", "https:///x"] {
+            assert_eq!(click_page(odd), None, "{odd}");
+        }
+
+        // Other actions carry nothing
+        for args in [json!({"action": "key", "key": "Enter"}), json!({"action": "type", "ref": 2, "text": "x"}), json!({"action": "hover", "text": "Pay"})] {
+            assert_eq!(click_seen(&args, Some(url), Some("Pay")), None, "{args}");
+        }
     }
 
     /// approval-push-says-the-click: a long or odd label is one masked line of 60 characters, and

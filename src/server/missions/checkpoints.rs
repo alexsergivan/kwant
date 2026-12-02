@@ -1673,6 +1673,7 @@ mod tests {
             builtin: server.is_empty().then(|| crate::mcp::BuiltinCall { cwd: Some(cwd.into()), outside_folder: false }),
             smart: None,
             payment: None,
+            click: None,
         }
     }
 
