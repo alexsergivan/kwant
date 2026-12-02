@@ -4,15 +4,18 @@
 // count of what the guest is typing. The page only ever holds this guest's own conversation.
 import { Api, Env, Fail, Live } from '../api';
 import { AVATARS, fmt, h, Kid } from '../dom';
+import { madeStrip } from '../madewith';
 import { clock, day } from '../app';
 import { PinInput, Problem } from '../santa/pin';
 import { book, joinCopy, Line, longCopy, names, Names, noteCopy, offCopy, sayCopy, slowCopy } from './copy';
-import { bell, dIcon, Mood } from './look';
+import { bell, dIcon, face, Mood } from './look';
 import { clientId, Out, Outbox, Store } from './outbox';
+import { keepOrg, readOrg } from './orgback';
 import { closedPick, Pick, picker } from './picker';
 import { chipLabel, notPast, openSlots, timeLabel, whenLabel } from './slots';
 import { bookingFrom, deskFrom, DeskView, Msg, Screen, screenOf, slotsFrom } from './view';
 import { bookingWhen, strip } from './strip';
+import type { santaCard } from './santa-card';
 
 /** design.md "For Iris" 4: without a socket the page asks `state` every 15 s. */
 export const POLL_DESK_MS = 15_000;
@@ -26,7 +29,11 @@ export type DeskEnv = Env & {
   clearInterval: (id: number) => void;
   /** localStorage when the browser allows it: the outbox. */
   store?: Store | null;
+  /** santa-public v2: the Santa ready card's own chunk (desk/card.ts), passed in by main so it is never in a first load. */
+  card?: () => Promise<{ santaCard: typeof santaCard }>;
 };
+/** The make desk's ask in its hello (Mira D2). */
+const MAKE_ASK = 'Tell me about your group in one message: how many people, the budget and the gift day.';
 
 type JoinDraft = { name: string; pin: string };
 type BackDraft = { name: string; pin: string; code: string; newPin: string; reset: boolean };
@@ -77,6 +84,7 @@ export class DeskApp {
   /** Messages already drawn: only new ones get the entrance motion. */
   private drawn = new Set<string>();
   private painted = false;
+  private sc?: typeof santaCard | 0;
   private stick = true;
   private sending = false;
   /** pa13b: the Pick a time sheet. */
@@ -102,10 +110,32 @@ export class DeskApp {
       gone: (status, error) => void this.onGone(status, error),
     });
     this.live.pollMs = POLL_DESK_MS;
+    // santa-public: kwant.si/santa's "Start" links here with `?say=<text>`. It waits in the composer (at most 1,000
+    // characters), is read once and taken out of the address, and is never sent until the guest sends it.
+    const u = globalThis.location && new URL(location.href);
+    const say = u?.searchParams.get('say');
+    if (say != null) {
+      this.draft = [...say.trim()].slice(0, 1000).join('');
+      u!.searchParams.delete('say');
+      history.replaceState(history.state, '', u!.href);
+    }
+  }
+
+  /** A make desk's starter: into the composer, cursor at the end, nothing sent. */
+  private fill(text: string): void {
+    this.draft = text;
+    const i = this.root.querySelector<HTMLTextAreaElement>('#d-say');
+    if (!i) return;
+    i.value = text;
+    i.dispatchEvent(new Event('input'));
+    i.focus();
+    i.setSelectionRange(text.length, text.length);
   }
 
   /** The page's public facts first, then `state` finds out whether this phone has a seat. */
   async start(boot?: unknown): Promise<void> {
+    // santa-public v2: `made_with` is only on `info` (Lin, server-impl.md §4): read it once, then draw the strip.
+    void this.api.info().then(() => this.paint());
     const b = boot ? this.api.take(boot) : undefined;
     if (b) this.show(b);
     else this.paint();
@@ -151,11 +181,14 @@ export class DeskApp {
     if (this.gone) return;
     const lost = this.lostPick(v);
     this.view = v;
+    face.santa = v.make;
     if (v.me) {
       this.hadSeat = true;
       this.rejoin = false;
       this.outbox.open(this.code, v.me.id);
       this.outbox.settle(v.messages);
+      // santa-desk-come-back: the organizer's own phone keeps the way back to their Santa's page past the 1-day chat.
+      if (v.make) keepOrg(this.env.store, this.code, [...v.messages].reverse().find((m) => m.card?.organizer_url)?.card, this.env.now());
       // The box's own "no more this hour" (a reload during G6) switches the composer off the same way.
       if (v.limits.left_this_hour === 0 && v.limits.next_at && !this.slowUntil) this.slow(v.limits.next_at);
     }
@@ -191,10 +224,11 @@ export class DeskApp {
   private async onGone(status: number, error?: string): Promise<void> {
     if (status === 401 || error === 'signed_out') {
       // The seat is gone from this phone (a PIN reset ends old sign-ins): back to the public facts, then name and PIN.
+      // A make desk has no rejoin (403 no_rejoin): it lands on its own join screen.
       this.live.stop();
       this.away = null;
       this.env.clearInterval(this.awayTick);
-      if (this.hadSeat) this.rejoin = true;
+      if (this.hadSeat && !this.view?.make) this.rejoin = true;
       const i = await this.api.info();
       if (i.ok && i.view) {
         this.show(i.view);
@@ -371,7 +405,7 @@ export class DeskApp {
     if (this.gone) return this.gone;
     const v = this.view;
     if (!v) return this.away ? 'away' : 'loading';
-    const s = screenOf(v, { rejoin: this.rejoin });
+    const s = screenOf(v, { rejoin: this.rejoin && !v.make });
     if (this.away && s !== 'chat' && s !== 'ended') return 'away';
     return s;
   }
@@ -379,7 +413,7 @@ export class DeskApp {
   /** Draws the screen when something it shows changed. Typing never redraws; focus, caret and the thread's place survive. */
   paint(force = false): void {
     const scr = this.screenNow();
-    const sig = JSON.stringify([scr, this.view, this.problem, this.busy, this.bd.reset, this.outbox.items, this.isSlow(), this.slowUntil, this.isSlow() && !!this.draft.trim(), this.sayErr, this.away?.tries, { ...this.pick, note: 0 }, this.asking, this.cancelBusy, this.stripSay]);
+    const sig = JSON.stringify([scr, this.view, this.api.madeWith, this.problem, this.busy, this.bd.reset, this.outbox.items, this.isSlow(), this.slowUntil, this.isSlow() && !!this.draft.trim(), this.sayErr, this.away?.tries, { ...this.pick, note: 0 }, this.asking, this.cancelBusy, this.stripSay]);
     if (!force && sig === this.sig) return;
     this.sig = sig;
     const active = document.activeElement as HTMLInputElement | null;
@@ -389,9 +423,10 @@ export class DeskApp {
     const atBottom = !old || old.scrollHeight - old.scrollTop - old.clientHeight <= BOTTOM_PX;
     const top = old?.scrollTop ?? 0;
     const before = new Set(this.drawn);
+    if (this.view?.title) document.title = this.view.title;
     const chat = scr === 'chat';
     const sheet = chat && this.view ? this.sheet(this.view) : [];
-    const page = h('main', { class: `g dk${chat ? ' gc' : ''} s-${scr}${sheet.length ? ' picking' : ''}`, 'data-screen': scr }, this.bar(scr), this.body(scr), chat ? null : this.madeWith(), sheet);
+    const page = h('main', { class: `g dk${chat ? ' gc' : ''} s-${scr}${sheet.length ? ' picking' : ''}`, 'data-screen': scr }, this.bar(scr), this.body(scr), chat && !this.api.madeWith ? null : this.madeWith(), sheet);
     // The chat behind the sheet can't be reached while it is open (aria-modal plus inert).
     if (sheet.length) for (const el of page.children) if (!sheet.includes(el as HTMLElement)) el.setAttribute('inert', '');
     this.pick.fresh = false;
@@ -455,8 +490,10 @@ export class DeskApp {
     return last?.note === 'host_away' && v.waiting ? 'failed' : undefined;
   }
 
+  /** santa-public v2: the box's made-with strip, else the plain footer. */
   private madeWith(): HTMLElement {
-    return h('footer', { class: 'madewith' }, 'made with ', h('a', { href: 'https://kwant.si', rel: 'noopener noreferrer', target: '_blank' }, 'kwant'));
+    // Mira D6: on Santa's own desk the strip's first line names the bot.
+    return madeStrip(this.api.madeWith, this.view?.make ? `${this.view.bot || 'Santa'} is a kwant bot` : undefined);
   }
 
   private message(art: HTMLElement, title: string, lead: string, ...more: Kid[]): HTMLElement {
@@ -471,12 +508,13 @@ export class DeskApp {
   private keepTail(v: DeskView, your = false): string {
     const d = v.keep_days;
     const what = your ? 'Your messages' : 'Messages';
-    return d === undefined ? `${what} are deleted after your last one.` : `${what} are deleted ${fmt(d)} day${d === 1 ? '' : 's'} after your last one.`;
+    // A make desk that ever says 0 days: no number ("0 days" reads as never kept).
+    return d === undefined || (v.make && d <= 0) ? `${what} are deleted after your last one.` : `${what} are deleted ${fmt(d)} day${d === 1 ? '' : 's'} after your last one.`;
   }
 
   private hero(v: DeskView): HTMLElement {
     const n = this.n();
-    const sub = [v.place, n.anon ? '' : `hosted by ${n.host}`].filter(Boolean).join(' · ');
+    const sub = v.make ? 'A kwant bot that makes your Secret Santa' : [v.place, n.anon ? '' : `hosted by ${n.host}`].filter(Boolean).join(' · ');
     return h('div', { class: 'hero' }, bell(64), h('div', null, h('h1', { id: 'title' }, v.title), sub ? h('div', { class: 'soft sub' }, sub) : null));
   }
 
@@ -539,26 +577,33 @@ export class DeskApp {
     const form = h(
       'form',
       { class: 'body', novalidate: true, 'aria-labelledby': 'title' },
-      this.keep(bk ? book.keep_booking(n, v.keep_days) : `${n.Host} and ${n.hosts} bot, ${n.bot}, read this chat. ${n.bot} answers first. ${this.keepTail(v)}`),
+      this.keep(bk ? book.keep_booking(n, v.keep_days) : v.make ? `${n.bot} and ${n.host} can read this chat. ${this.keepTail(v)}` : `${n.Host} and ${n.hosts} bot, ${n.bot}, read this chat. ${n.bot} answers first. ${this.keepTail(v)}`),
       this.hero(v),
-      h('div', { class: 'say' }, h('div', { class: 'b' }, bk ? book.join_say(n, v.what) : `Ask me anything about your stay: Wi-Fi, check-out, parking. I answer from ${n.hosts} house guide and ask ${n.host} when I can't.`)),
-      h('div', null, h('label', { class: 'lbl', for: 'd-name' }, 'Your first name ', h('small', { id: 'name-why' }, `${n.host} sees it`)), name),
+      h('div', { class: 'say' }, h('div', { class: 'b' }, bk ? book.join_say(n, v.what) : v.make ? "Tell me about your group in one message. I'll make it and give you one QR code for everyone." : `Ask me anything about your stay: Wi-Fi, check-out, parking. I answer from ${n.hosts} house guide and ask ${n.host} when I can't.`)),
+      h('div', null, h('label', { class: 'lbl', for: 'd-name' }, 'Your first name ', h('small', { id: 'name-why' }, v.make ? 'your group sees it' : `${n.host} sees it`)), name),
       pin ? h('div', null, h('label', { class: 'lbl', for: 'd-pin' }, 'Pick a 4-digit PIN ', h('small', { id: 'pin-why' }, 'to come back on another phone')), pin.el) : null,
       this.problemBox(),
       btn,
       h(
         'div',
         { class: 'ginfos' },
-        h('p', { class: 'ginfo' }, dIcon('bot'), h('span', null, `${n.bot} is a bot. To write a reply it sends your message to ${n.hosts} AI service. Nothing else about you leaves ${n.hosts} computer.`)),
-        h('p', { class: 'ginfo' }, dIcon('person'), h('span', null, bk ? book.join_nobook(n) : `${n.bot} can't say yes to anything: a late check-out or an extra night is ${n.hosts} call.`)),
+        h('p', { class: 'ginfo' }, dIcon('bot'), h('span', null, v.make ? `${n.bot} is a bot. To reply it sends your messages to an AI model. No email, no account.` : `${n.bot} is a bot. To write a reply it sends your message to ${n.hosts} AI service. Nothing else about you leaves ${n.hosts} computer.`)),
+        h('p', { class: 'ginfo' }, dIcon('person'), h('span', null, bk ? book.join_nobook(n) : v.make ? `${n.bot} only makes Secret Santas. It can't see or share anyone's match, not even yours.` : `${n.bot} can't say yes to anything: a late check-out or an extra night is ${n.hosts} call.`)),
       ),
-      h('p', { class: 'center' }, this.linkButton("I've joined before", () => this.goRejoin(), 'to-rejoin')),
+      v.make ? this.orgBack() : h('p', { class: 'center' }, this.linkButton("I've joined before", () => this.goRejoin(), 'to-rejoin')),
     );
     form.addEventListener('submit', (e) => {
       e.preventDefault();
       void this.submitJoin();
     });
     return form;
+  }
+
+  /** santa-desk-come-back: one quiet line back to the organizer page this phone kept. The key is only in the href. */
+  private orgBack(): HTMLElement | null {
+    const o = readOrg(this.env.store, this.code, this.env.now());
+    if (!o) return null;
+    return h('p', { class: 'center orgback', 'data-org-back': '' }, 'Running this Secret Santa? ', h('a', { href: o.organizer_url, rel: 'noreferrer' }, 'Open your organizer page'));
   }
 
   private goRejoin(): void {
@@ -745,7 +790,7 @@ export class DeskApp {
     // Bell's hello is the page's own (the box keeps no greeting): first in the thread, under today's divider when empty.
     const first = v.messages[0]?.at;
     items.push(divider(first ?? new Date(now).toISOString()));
-    items.push(this.botBubble(bk ? book.hello(me.name, n) : `Hi ${me.name}! I'm ${n.bot}, ${n.hosts} bot. Ask me about the stay. If I don't know, I'll ask ${n.host}.`, 'hello'));
+    items.push(this.botBubble(bk ? book.hello(me.name, n) : `Hi ${me.name}! I'm ${n.bot}, ${v.make ? `a kwant bot. ${MAKE_ASK} I'll do the rest.` : `${n.hosts} bot. Ask me about the stay. If I don't know, I'll ask ${n.host}.`}`, 'hello'));
     for (const m of v.messages) {
       items.push(divider(m.at));
       items.push(this.msg(m, n));
@@ -786,7 +831,8 @@ export class DeskApp {
     if (quick.length || pickChip) {
       const chips = quick.map((s) => {
         const b = h('button', { type: 'button', 'data-starter': '' }, s);
-        b.addEventListener('click', () => void this.send(s));
+        // santa-public: on a make desk a starter is an example to change, so it fills the composer and never sends.
+        b.addEventListener('click', () => (v.make ? this.fill(s) : void this.send(s)));
         return b;
       });
       if (pickChip) {
@@ -794,7 +840,7 @@ export class DeskApp {
         b.addEventListener('click', () => this.openPick('', 'pk-open-start'));
         chips.unshift(b);
       }
-      starters = h('div', { class: 'gstart', role: 'group', 'aria-label': 'Quick questions' }, chips);
+      starters = h('div', { class: v.make ? 'gstart ex' : 'gstart', role: 'group', 'aria-label': 'Quick questions' }, chips);
     }
     return h('div', { class: 'chat' }, this.bookingStrip(v, n), this.offbar(), h('div', { class: 'tw' }, thread, pill), starters, this.composer(v, n, slow));
   }
@@ -831,7 +877,23 @@ export class DeskApp {
       const tile = h('span', { class: 'hostav', 'aria-hidden': 'true' }, n.anon ? dIcon('bell') : [...n.host][0].toUpperCase());
       return this.bubble('host', m.id, tile, [h('b', null, n.Host), h('span', { class: 'hosttag' }, 'host'), ` · ${clock(m.at)}`], m.text);
     }
-    return this.botBubble(m.offers ? [m.text, this.offers(m)] : m.text, m.id, m.at);
+    const bot = this.botBubble(m.offers ? [m.text, this.offers(m)] : m.text, m.id, m.at);
+    // santa-public v2: Santa's "ready" card sits under its message, the width of the thread.
+    if (!m.card) return bot;
+    // The card's code is its own chunk: fetched the first time a card shows, then the thread is drawn again.
+    if (!this.sc) {
+      if (this.sc !== 0 && this.env.card) {
+        this.sc = 0;
+        void this.env.card().then((c) => {
+          this.sc = c.santaCard;
+          this.paint(true);
+        });
+      }
+      return bot;
+    }
+    const santaCard = this.sc;
+    const nav = typeof navigator === 'undefined' ? undefined : (navigator as never);
+    return h('div', { class: 'gmc' }, bot, santaCard(m.card, { nav, store: this.env.store, open: (u) => void globalThis.open?.(u, '_blank', 'noopener'), icon: dIcon, face: () => bell(28) }));
   }
 
   /** A booking note's time: its own start, else its slot's. Without either the note says it without a time. */
