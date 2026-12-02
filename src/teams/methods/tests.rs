@@ -221,7 +221,8 @@ fn builtins_pass_and_kwant_default_comes_first() {
     assert_eq!(roles, ["lead", "dev", "qa"]);
     assert!(get("bmad").unwrap().available, "bmad comes right after kwant default and is available");
     assert!(get("spec-kit").unwrap().available, "spec-kit is available");
-    for later in ["openspec", "superpowers"] {
+    assert!(get("superpowers").unwrap().available, "superpowers is available");
+    for later in ["openspec"] {
         let m = get(later).unwrap();
         assert!(!m.available, "{later}");
         assert!(m.stages.is_empty() && m.roles.is_empty(), "{later} is name-only");
@@ -287,6 +288,9 @@ fn kwnt_pack_check_passes_on_the_shipped_frameworks() {
     let (lines, ok) = packs::check_report(&root.join("spec-kit"));
     assert!(ok, "{lines:?}");
     assert_eq!(lines, ["ok: Framework spec-kit (Spec Kit): 4 roles, 9 stages, two paths"]);
+    let (lines, ok) = packs::check_report(&root.join("superpowers"));
+    assert!(ok, "{lines:?}");
+    assert_eq!(lines, ["ok: Framework superpowers (Superpowers): 3 roles, 5 stages, one path"]);
 }
 
 // df5: the BMad Method adapter, pinned to v7.1.0.
@@ -452,6 +456,89 @@ fn spec_kit_specify_numbers_the_folder_and_writes_feature_json_like_the_pinned_s
     assert!(constitution.contains("`.specify/memory/constitution.md`"));
 }
 
+// The Superpowers adapter, pinned to v7.0.2.
+
+const SUPERPOWERS_COMMIT: &str = "22f0b463e7a5e579904dd6211a520321035526f7";
+
+#[test]
+fn superpowers_is_pinned_and_says_where_it_comes_from() {
+    let sp = get("superpowers").unwrap();
+    assert!(sp.available);
+    assert_eq!(sp.name, "Superpowers");
+    assert_eq!(sp.best_for, "Disciplined build loops: tests first, a review between tasks.");
+    let source = sp.source.as_ref().unwrap();
+    assert_eq!(source.repo, "https://github.com/obra/superpowers");
+    assert_eq!(source.version, "v7.0.2");
+    assert_eq!(source.commit, SUPERPOWERS_COMMIT);
+    assert_eq!((source.license.as_str(), source.attribution.as_str()), ("MIT", "Jesse Vincent"));
+    assert!(source.trademark_note.contains("not endorsed by or affiliated with Jesse Vincent or Prime Radiant"));
+    // README "Telemetry": the visual companion's logo; these switches turn it off
+    assert_eq!(
+        source.telemetry_off_env,
+        BTreeMap::from([
+            ("DISABLE_TELEMETRY".to_string(), json!("1")),
+            ("DO_NOT_TRACK".to_string(), json!("1")),
+            ("SUPERPOWERS_DISABLE_TELEMETRY".to_string(), json!("true")),
+        ])
+    );
+    assert_eq!(sp.source_line(), "Compatible with Superpowers v7 · by Jesse Vincent · MIT · kwant is not affiliated");
+    // brainstorming and writing-plans commit their files here; .superpowers/ is ignored scratch
+    assert_eq!(sp.detect, ["docs/superpowers/"]);
+    assert_eq!(sp.files_line, "Writes its designs and plans in docs/superpowers/ in your repo.");
+    // Never "official"
+    let card = serde_json::to_string(&sp.card()).unwrap().to_ascii_lowercase();
+    assert!(!card.contains("official"), "{card}");
+    // The LICENSE is Superpowers' MIT notice, verbatim
+    let license = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("packs/methods/superpowers/LICENSE")).unwrap();
+    assert!(license.starts_with("MIT License\n\nCopyright (c) 2025 Jesse Vincent\n"), "{license}");
+}
+
+#[test]
+fn superpowers_steps_follow_the_pinned_chain_and_ask_the_person_where_superpowers_does() {
+    let sp = get("superpowers").unwrap();
+    // README "The Basic Workflow"; worktrees, TDD and verification are rules inside the steps
+    assert_eq!(sp.tracks.all, ["brainstorm", "plan", "build", "review", "finish"]);
+    assert_eq!(sp.tracks.fewer, None);
+    let gates: Vec<(&str, &str, &str)> = sp.stages.iter().map(|s| (s.id.as_str(), s.role_id.as_str(), s.gate.as_str())).collect();
+    assert_eq!(
+        gates,
+        [
+            ("brainstorm", "lead", "person"),
+            ("plan", "lead", "person"),
+            ("build", "dev", "auto"),
+            ("review", "reviewer", "auto"),
+            ("finish", "dev", "person"),
+        ]
+    );
+    let roles: Vec<(&str, &str)> = sp.roles.iter().map(|r| (r.role_id.as_str(), r.label.as_str())).collect();
+    assert_eq!(roles, [("lead", "Lead"), ("dev", "Builder"), ("reviewer", "Reviewer")]);
+    let credit = format!("at commit {SUPERPOWERS_COMMIT}.");
+    for s in &sp.stages {
+        // No literal artifact path: designs and plans carry a date and a name
+        assert!(s.artifact_path.is_none(), "{}", s.id);
+        assert!(!s.text.trim().is_empty() && s.text.len() <= MAX_STAGE_TEXT_BYTES, "{}", s.id);
+        assert!(s.text.trim_end().ends_with(&credit), "{}", s.id);
+        assert!(s.text.contains("Adapted from Superpowers v7.0.2 (MIT, Jesse Vincent): skills/"), "{}", s.id);
+        assert!(s.text.contains("End your reply with `Done:"), "{}", s.id);
+        // Vendored text only: no scripts, companion server, npx or plugin install at run time
+        assert!(s.text.contains("Don't run Superpowers' scripts, its visual companion server or `npx`"), "{}", s.id);
+        // Harness-only parts are plain steps: the text above the credit line names no subagent or Skill tool
+        let body = s.text.trim_end().rsplit_once("\n\n").unwrap().0;
+        for word in ["npm install", "/plugin install", "start-server.sh", "subagent", "Skill tool"] {
+            assert!(!body.contains(word), "{}: {word}", s.id);
+        }
+    }
+    let text = |id: &str| sp.stages.iter().find(|s| s.id == id).unwrap().text.clone();
+    assert!(text("brainstorm").contains("`docs/superpowers/specs/YYYY-MM-DD-<topic>-design.md`"));
+    assert!(text("brainstorm").contains("Nothing gets built until they approve it"));
+    assert!(text("plan").contains("`docs/superpowers/plans/YYYY-MM-DD-<feature-name>.md`"));
+    assert!(text("build").contains("No production code without a failing test first."));
+    assert!(text("build").contains("as a fresh step each"));
+    assert!(text("build").contains("No claim without fresh evidence"));
+    assert!(text("review").contains("read-only"));
+    assert!(text("finish").contains("Never merge"));
+}
+
 #[test]
 fn kwnt_pack_check_reports_a_broken_framework_folder() {
     let dir = tempfile::tempdir().unwrap();
@@ -473,8 +560,8 @@ fn kwnt_pack_check_reports_a_broken_framework_folder() {
 fn refuse_id_and_stop_mode_say_why_plainly() {
     assert_eq!(refuse_id("kwant"), None);
     assert_eq!(refuse_id("bmad"), None);
-    assert_eq!(refuse_id("taskmaster").unwrap(), "There's no Framework called \"taskmaster\". Pick one of: kwant (kwant default), bmad (BMad Method), spec-kit (Spec Kit).");
-    assert_eq!(refuse_id("openspec").unwrap(), "OpenSpec isn't available yet. Pick one of: kwant (kwant default), bmad (BMad Method), spec-kit (Spec Kit).");
+    assert_eq!(refuse_id("taskmaster").unwrap(), "There's no Framework called \"taskmaster\". Pick one of: kwant (kwant default), bmad (BMad Method), spec-kit (Spec Kit), superpowers (Superpowers).");
+    assert_eq!(refuse_id("openspec").unwrap(), "OpenSpec isn't available yet. Pick one of: kwant (kwant default), bmad (BMad Method), spec-kit (Spec Kit), superpowers (Superpowers).");
     for mode in STOP_MODES {
         assert_eq!(refuse_stop_mode(mode), None);
     }

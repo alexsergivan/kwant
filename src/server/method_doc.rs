@@ -168,6 +168,18 @@ mod tests {
     }
 
     #[test]
+    fn lists_and_reads_the_superpowers_files() {
+        let (out, err) = run(&json!({"method_id": "superpowers"}));
+        assert!(!err, "{out}");
+        for f in ["- method.json (", "- README.md (", "- LICENSE (", "- stages/brainstorm.md (", "- stages/finish.md ("] {
+            assert!(out.contains(f), "{f} missing in {out}");
+        }
+        let (out, err) = run(&json!({"method_id": "superpowers", "path": "stages/build.md"}));
+        assert!(!err, "{out}");
+        assert!(out.starts_with("--- superpowers/stages/build.md ---\nYou build the approved plan one task at a time"), "{out}");
+    }
+
+    #[test]
     fn reads_one_file_whole() {
         let (out, err) = run(&json!({"method_id": "kwant", "path": "stages/plan.md"}));
         assert!(!err, "{out}");
