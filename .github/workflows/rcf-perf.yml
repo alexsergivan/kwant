@@ -1,0 +1,63 @@
+# THROWAWAY (release-ci-flakes, Juno): never merge. ci.yml's perf-release job, 3 times on 3 runners, on the branch's
+# final perf_budget.py and perf_budget.json (the PR-path gate is dropped: every copy runs).
+name: rcf-perf
+on:
+  pull_request:
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: frontend-dist
+          path: frontend/dist
+          retention-days: 1
+
+  perf-release:
+    name: perf-release ${{ matrix.n }}
+    runs-on: ubuntu-latest
+    needs: frontend
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: frontend-dist
+          path: frontend/dist
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: perf-release
+      - name: Build kwnt (release)
+        run: cargo build --release --locked --bin kwnt
+      - name: Performance budget (release)
+        timeout-minutes: 20
+        run: python3 scripts/perf_budget.py --profile release --kwnt target/release/kwnt --browser "$(command -v google-chrome || command -v chromium)" --out "$RUNNER_TEMP/perf-results-release.json"
+      - name: Performance budget results (release)
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: perf-results-release-${{ matrix.n }}
+          path: ${{ runner.temp }}/perf-results-release.json
+          if-no-files-found: ignore
+          retention-days: 30
