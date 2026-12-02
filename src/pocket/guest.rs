@@ -337,12 +337,13 @@ pub fn fill_boot(index: &str, boot: &Value) -> String {
 /// manifest names it (the same file frontend/guest/src/main.ts imports for the kit). The quiz is
 /// in the entry. The TV screen and the host remote are picked by the link's `#fragment`, which
 /// never reaches the server, so their pages get the same links as the kit's phones.
-const KIT_CHUNKS: [(&str, &str); 5] = [
+const KIT_CHUNKS: [(&str, &str); 6] = [
     ("santa", "src/santa/app.ts"),
     ("wall", "src/wall/wall.ts"),
     ("gather", "src/gather/app.ts"),
     ("desk", "src/desk/desk.ts"),
     ("queue", "src/queue/queue.ts"),
+    ("split", "src/split/split.ts"),
 ];
 
 /// A file name that goes into an `href` as is: one of the page's own files, plain characters only.

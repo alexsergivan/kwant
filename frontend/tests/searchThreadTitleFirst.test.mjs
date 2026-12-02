@@ -29,6 +29,8 @@ const results = {
 const asked = [];
 let gate = null;
 g.fetch = g.window.fetch = async (url) => {
+  // search-notes-and-files: the Notes/Files call that runs next to each search; none here.
+  if (String(url).startsWith('/api/search/extra')) return new Response('{"notes":[],"files":[]}', { status: 200, headers: { 'Content-Type': 'application/json' } });
   const q = new URL(url, 'http://localhost').searchParams.get('q');
   asked.push(q);
   if (gate) await gate;

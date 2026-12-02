@@ -192,6 +192,7 @@ fn cli_call(env: &Env, server: &str, tool: &str) -> ToolApprovalRequest {
         builtin: None,
         smart: None,
         payment: None,
+        click: None,
     }
 }
 

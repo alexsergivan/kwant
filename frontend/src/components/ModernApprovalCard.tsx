@@ -198,11 +198,34 @@ export const waitingNote = (bot: string | null) =>
   `${bot ?? 'The bot'} stopped waiting for an answer and nothing ran. Allow starts it again to make this call; Deny closes the card.`;
 
 /**
+ * approval-card-click-line: the button and page of a click with kwant's own browser (`kwnt_tools`
+ * `browser_act`, action `click` / `click_text`), from the server's `details.click_label` and
+ * `details.page` (#1522, both already masked and clipped to 60). Null without a label (an older
+ * server, another action), so the card keeps "use the browser". The page is null when the payment
+ * reason already names it (a checkout page), compared like the push: no case, no clipped "…".
+ */
+export function browserClick(approval: PendingApproval): { label: string; page: string | null } | null {
+  const mcp = mcpView(approval);
+  if (!mcp || mcp.server !== 'kwnt_tools' || mcp.tool.replace(/^mcp__kwnt_tools__/, '') !== 'browser_act') return null;
+  const args = mcp.raw && typeof mcp.raw === 'object' && !Array.isArray(mcp.raw) ? (mcp.raw as Record<string, unknown>) : {};
+  if (args.action !== 'click' && args.action !== 'click_text') return null;
+  const d = approval.details ?? {};
+  const label = typeof d.click_label === 'string' ? d.click_label.trim() : '';
+  if (!label) return null;
+  const page = typeof d.page === 'string' ? d.page.trim() : '';
+  const why = typeof d.payment_reason === 'string' ? d.payment_reason.toLowerCase() : '';
+  const said = !!page && !!why && why.includes(page.replace(/…+$/, '').toLowerCase());
+  return { label, page: page && !said ? page : null };
+}
+
+/**
  * What the bot asks to do, in words, after "<Bot> wants to": "open a pull request on GitHub".
  * The card's sentence and the Inbox title both use it, so they always say the same thing.
  */
 export function approvalAction(approval: PendingApproval): string {
   if (localShellView(approval)) return 'run a command on your computer';
+  const click = browserClick(approval);
+  if (click) return `click “${click.label}”${click.page ? ` on ${click.page}` : ''}`;
   const mcp = mcpView(approval);
   const builtin = mcp ? null : builtinView(approval);
   if (builtin?.kind === 'shell') return 'run a command';
@@ -436,8 +459,10 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
   // "<Bot> wants to open a pull request on <Server>", the server in bold.
   const action = approvalAction(approval);
   const home = mcp && !summary ? homeView(approval) : null;
+  // A browser click bolds the page it appended, never an " on " inside the button's label ("Turn on alerts").
+  const click = home ? null : browserClick(approval);
   // Home Assistant: bold the device, never the "on" of "turn on" (design §3.3).
-  const on = mcp && !summary && !home ? / on (.+)$/.exec(action) : null;
+  const on = mcp && !summary && !home && !click ? / on (.+)$/.exec(action) : null;
   // 26f marks lock/door/alarm calls with `home_always_ask` (`always_ask` stays the started-by turn's
   // field). Only a Home Assistant card gets the lock note, as a second guard.
   const lockNote = !!home && homeAlwaysAsk;
@@ -446,7 +471,11 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
       {home.base} <strong className="font-semibold text-zinc-50">{home.target}</strong>
       {home.rest ? ` ${home.rest}` : ''}
     </>
-  ) : on ? <>{action.slice(0, on.index)} on <strong className="font-semibold text-zinc-50">{on[1]}</strong></> : action;
+  ) : click?.page ? (
+    <>
+      {action.slice(0, action.length - click.page.length - 4)} on <strong className="font-semibold text-zinc-50">{click.page}</strong>
+    </>
+  ) : click ? action : on ? <>{action.slice(0, on.index)} on <strong className="font-semibold text-zinc-50">{on[1]}</strong></> : action;
 
   const facts: Array<[string, string]> = home
     ? homeFacts(mcp?.raw)

@@ -1,8 +1,26 @@
+<h2 align="center">Grok Bot, Claude Duet and OpenAI Dots, but yours:<br>self-hosted, on accounts you already pay for.</h2>
+
 <p align="center">
-  <img src="docs/media/readme-hero.png" alt="kwant: a pixel-art night town where a team of bots hand work to each other" width="1280">
+  <a href="docs/media/kwant-demo.webp"><img src="docs/media/kwant-demo.webp" alt="18-second demo: you ask Ann, the lead bot, whether checkout is slow; she hands it to Ben and gets his answer back; Ben's risky command waits for your Allow once; the Inbox shows the task done with Checked: Review by Ann passed." width="960"></a>
 </p>
 
-<h3 align="center">Your own team of AI bots that check each other’s work before saying “done”.</h3>
+<p align="center">A team of AI bots on your laptop or server. The lead bot hands work to the others,<br>risky steps wait for your OK, and “done” means a check passed, not a bot’s word.</p>
+
+<p align="center"><b>One ~40 MB download</b> for a server: a single Rust binary with the web app inside.<br><b>No telemetry · no sign-up · open source (AGPL-3.0)</b></p>
+
+```sh
+curl -fsSL https://kwant.si/install.sh | sh
+```
+
+<p align="center"><sub>Linux (x86_64, arm64) or Mac, no sudo, checks the download’s SHA-256. Or get the desktop app:</sub></p>
+
+<p align="center">
+  <a href="https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg"><img src="https://img.shields.io/badge/Download-macOS-5c3fd0?style=for-the-badge&logo=apple&logoColor=white&labelColor=160c3a" alt="Download kwant for macOS"></a>
+  <a href="https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb"><img src="https://img.shields.io/badge/Download-Linux_.deb-5c3fd0?style=for-the-badge&logo=linux&logoColor=white&labelColor=160c3a" alt="Download kwant for Linux (.deb)"></a>
+  <a href="https://github.com/alexsergivan/kwant/releases/latest/download/kwant_x86_64.AppImage"><img src="https://img.shields.io/badge/Download-Linux_AppImage-5c3fd0?style=for-the-badge&logo=linux&logoColor=white&labelColor=160c3a" alt="Download kwant for Linux (AppImage)"></a>
+  <br>
+  <sub>macOS: one app for Apple silicon and Intel · Linux x86_64 (beta): .deb or AppImage · A server: <a href="#self-hosting-on-a-vps">binary or Docker</a> · Phone: <a href="#on-your-phone-iphone-and-android">add it to your Home Screen</a> · <a href="https://github.com/alexsergivan/kwant/releases/latest">All downloads</a></sub>
+</p>
 
 <p align="center">
   <a href="https://kwant.si">Website</a> ·
@@ -11,14 +29,6 @@
   <a href="https://kwant.si/alternatives/grok-bot">Compare</a> ·
   <a href="CHANGELOG.md">Changelog</a> ·
   <a href="https://github.com/alexsergivan/kwant/discussions">Discussions</a>
-</p>
-
-<p align="center">
-  <a href="https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg"><img src="https://img.shields.io/badge/Download-macOS-5c3fd0?style=for-the-badge&logo=apple&logoColor=white&labelColor=160c3a" alt="Download kwant for macOS"></a>
-  <a href="https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb"><img src="https://img.shields.io/badge/Download-Linux_.deb-5c3fd0?style=for-the-badge&logo=linux&logoColor=white&labelColor=160c3a" alt="Download kwant for Linux (.deb)"></a>
-  <a href="https://github.com/alexsergivan/kwant/releases/latest/download/kwant_x86_64.AppImage"><img src="https://img.shields.io/badge/Download-Linux_AppImage-5c3fd0?style=for-the-badge&logo=linux&logoColor=white&labelColor=160c3a" alt="Download kwant for Linux (AppImage)"></a>
-  <br>
-  <sub>macOS: one app for Apple silicon and Intel · Linux x86_64 (beta): .deb or AppImage · A server: <a href="#self-hosting-on-a-vps">binary or Docker</a> · Phone: <a href="#on-your-phone-iphone-and-android">add it to your Home Screen</a> · <a href="https://github.com/alexsergivan/kwant/releases/latest">All downloads</a></sub>
 </p>
 
 <p align="center">
@@ -36,18 +46,6 @@
 kwant gives you a team of bots that share chats, hand work to each other with an @mention and get it done on their own, on a schedule or while you're away. Each message goes to the bot that fits, and the reply says why. Work shows up as cards on a Mission board, and a task turns **Verified** only when kwant runs the check itself, never on a bot's word. Keep separate spaces for work and home, each with its own bots and accounts. Run it as an app on your Mac, Linux or Windows (beta) PC, or on a server, with the Claude, Codex or Grok CLI you already use, or your own API keys.
 
 It's written in Rust (Tokio, Axum, SQLite) with a React web app embedded in the binary.
-
-![A kwant channel: Designer answers a question about empty states, then @mentions QA, and QA checks it on a 360 pixel screen.](docs/media/handoff.webp)
-
----
-
-## New in 0.10
-
-- **New in 0.10.0.** **Pocket apps are on**: guests join your quizzes, Secret Santas and other pocket apps from their phones, with no account. An install that never set Pocket apps gets them on; turn them off in Settings › All spaces › Bots on their own. **One switch for Pocket apps**: Settings › All spaces › Bots on their own has a Pocket apps switch; off, guests can't join and bots can't make pocket apps. **A team for local services**: a sixth ready-made team, Local services, takes enquiries and booking requests, keeps the booking list and drafts review replies, and never sends anything to a customer without your OK. **Retry a failed hand-off**: a hand-off that failed has Retry in the Inbox, and the result goes back to the chat that asked. **Telegram approvals in plain words**: an approval request on Telegram says what the bot wants to do, such as sending a message on Slack, instead of internal tool names. **A saved note says what it saved**: when a bot remembers something, the chat shows “Saved a note: …” with the note's words instead of a tool name.
-- **New in 0.10.1.** **Keep a chat file for your bots**: **Keep for** on a text, PDF or CSV file in a chat puts it in Space docs, so your bots can read it in any chat. **Shared facts wait for you in the Inbox**: when a bot proposes a fact for everyone, the Inbox shows it with **Confirm** and **Not true**; your other bots use it only after you confirm. **Bot names with spaces**: a bot may be called "Shop helper"; it's mentioned as @ShopHelper, and existing bots keep their names and handles. **Bots watch videos**: attach a clip or let a bot download one, and it sees a storyboard of the frames and, with an OpenAI API key, what is said and when.
-- **New in 0.10.2.** **A team for estate and letting agents**: a new ready-made team, Real estate, sorts enquiries, keeps the viewing list and drafts listings from your notes, and never sends anything to a client without your OK. **A team for hiring**: a new ready-made team, Recruiting, keeps your candidate pipeline, books interviews and drafts job posts from your notes; it never rejects or ranks anyone on its own and sends nothing without your OK. **Bots jot down what they notice**: when a bot spots something outside its task, it leaves a note in your Idea jar and carries on, instead of fixing it unasked or stopping to ask. **A team for your online shop**: a new ready-made team, Online shop, drafts answers to customer questions, review requests and product listings from your notes; refunds, returns and complaints always come to you, and nothing goes to a customer without your OK.
-
-0.9 added reviews in the Inbox with a second check before you approve, Point in Watch live, a worktree for each bot task, Suggest a team, the perch, Home Assistant, Deny that can say why, Done while you were away, and bots that come alive. Every change is in the [CHANGELOG](CHANGELOG.md).
 
 ---
 
@@ -148,7 +146,7 @@ cd kwant
 make run          # builds the web app (frontend/dist), then runs `cargo run -- serve`
 ```
 
-Open **http://127.0.0.1:8799**. A new person's `#general` opens with the **Get started** card: choose your AI, sign in, pick a team ([guide](https://kwant.si/docs/quickstart#get-started)). A fresh install starts with the **@helpers** team in `#general`: Assistant leads, with Researcher and Writer. Make more with **New bot**, from a ready-made persona or blank.
+Open **http://127.0.0.1:8799** in your browser. A new person's `#general` opens with the **Get started** card: choose your AI, sign in, pick a team ([guide](https://kwant.si/docs/quickstart#get-started)). A fresh install starts with the **@helpers** team in `#general`: Assistant leads, with Researcher and Writer. Make more with **New bot**, from a ready-made persona or blank.
 
 The binary embeds `frontend/dist`, so on a fresh clone `cargo build`, `cargo test` and `cargo run -- serve` fail to compile until you've run `make run` or `make frontend` once.
 
@@ -168,6 +166,18 @@ In Chrome or Edge, click **Install app** in **Settings → All spaces** (the sid
 To get notifications on your phone with kwant closed, install it (on an iPhone, add it to the Home Screen first) and turn on **Settings → All spaces → Notifications → Notify me on this device**. kwant then sends a Web Push notification for each kind you've ticked there, such as an approval or a question. It goes through your browser's push service (Google's for Chrome on Android, Apple's on an iPhone), encrypted so that service can't read it. Signing a browser out under **Signed-in devices** stops its notifications.
 
 More in the [quickstart](https://kwant.si/docs/quickstart), [install](https://kwant.si/docs/install) and [phone](https://kwant.si/docs/phone) docs.
+
+---
+
+## New in 0.10
+
+- **New in 0.10.0.** **Pocket apps are on**: guests join your quizzes, Secret Santas and other pocket apps from their phones, with no account. An install that never set Pocket apps gets them on; turn them off in Settings › All spaces › Bots on their own. **One switch for Pocket apps**: Settings › All spaces › Bots on their own has a Pocket apps switch; off, guests can't join and bots can't make pocket apps. **A team for local services**: a sixth ready-made team, Local services, takes enquiries and booking requests, keeps the booking list and drafts review replies, and never sends anything to a customer without your OK. **Retry a failed hand-off**: a hand-off that failed has Retry in the Inbox, and the result goes back to the chat that asked. **Telegram approvals in plain words**: an approval request on Telegram says what the bot wants to do, such as sending a message on Slack, instead of internal tool names. **A saved note says what it saved**: when a bot remembers something, the chat shows “Saved a note: …” with the note's words instead of a tool name.
+- **New in 0.10.1.** **Keep a chat file for your bots**: **Keep for** on a text, PDF or CSV file in a chat puts it in Space docs, so your bots can read it in any chat. **Shared facts wait for you in the Inbox**: when a bot proposes a fact for everyone, the Inbox shows it with **Confirm** and **Not true**; your other bots use it only after you confirm. **Bot names with spaces**: a bot may be called "Shop helper"; it's mentioned as @ShopHelper, and existing bots keep their names and handles. **Bots watch videos**: attach a clip or let a bot download one, and it sees a storyboard of the frames and, with an OpenAI API key, what is said and when.
+- **New in 0.10.2.** **A team for estate and letting agents**: a new ready-made team, Real estate, sorts enquiries, keeps the viewing list and drafts listings from your notes, and never sends anything to a client without your OK. **A team for hiring**: a new ready-made team, Recruiting, keeps your candidate pipeline, books interviews and drafts job posts from your notes; it never rejects or ranks anyone on its own and sends nothing without your OK. **Bots jot down what they notice**: when a bot spots something outside its task, it leaves a note in your Idea jar and carries on, instead of fixing it unasked or stopping to ask. **A team for your online shop**: a new ready-made team, Online shop, drafts answers to customer questions, review requests and product listings from your notes; refunds, returns and complaints always come to you, and nothing goes to a customer without your OK.
+- **New in 0.10.3.** **Split costs** is a new pocket app: ask a bot to split a trip's costs, everyone adds what they paid from one link on their phone, and kwant works out who pays whom (it only does the maths; nobody pays through kwant). **New pocket app:** tap + where you type a message, pick a pocket app, answer a few questions and tap Make it; a new Pocket apps page in the sidebar shows the ones running now. **Ask your bots about kwant:** any bot answers "how do I…" questions from a manual built into kwant, with where to find it and a link, and says so when the manual doesn't cover it. **A team for your client work**: a new ready-made team, Agency / freelancer, keeps a short list of what each client asked for and was promised, and drafts status updates, proposal outlines and payment reminders from your notes; prices, discounts, disputes and scope changes always come to you, and nothing goes to a client without your OK. **A team for your posts**: a new ready-made team, Content creator, keeps your post ideas, drafts a weekly plan in your voice, sorts comments and drafts replies to plain questions and thanks, and turns one finished piece into drafts for your other platforms; it never posts for you, never answers a hostile comment, complaint or sponsor, and never makes up numbers.
+- **New in 0.10.4.** **Clearer approvals:** when a bot asks to click something in its browser, the approval names the button and the page, like “Hold Dec 12” on vila-zlatica.example/booking. **Search notes and files:** search now finds your bots' notes and your files, not just chat lines; a note opens on its bot's Memory tab, a doc in the viewer.
+
+0.9 added reviews in the Inbox with a second check before you approve, Point in Watch live, a worktree for each bot task, Suggest a team, the perch, Home Assistant, Deny that can say why, Done while you were away, and bots that come alive. Every change is in the [CHANGELOG](CHANGELOG.md).
 
 ---
 
@@ -255,7 +265,7 @@ echo KWNT_ALLOWED_ORIGINS=https://kwant.example.com >> .env && docker compose up
 
 *We earn commissions when you shop through the links below.*
 
-[Create a DigitalOcean account](https://www.awin1.com/cread.php?awinmid=123996&awinaffid=3169369&ued=https%3A%2F%2Fwww.digitalocean.com%2F) and run kwant on a 2 GB Droplet (4 GB with Laya). A DigitalOcean 1-Click App is coming soon.
+[Run kwant on a DigitalOcean droplet](https://www.awin1.com/cread.php?awinmid=123996&awinaffid=3169369&clickref=readme) (affiliate link, it helps fund kwant). A 2 GB droplet runs kwant, 4 GB with Laya. [kwant on a DigitalOcean droplet in 5 minutes](https://kwant.si/blog/kwant-on-a-digitalocean-droplet) walks through it with the one-line installer. A DigitalOcean 1-Click App is coming soon.
 
 The button reads [`render.yaml`](render.yaml): one web service from the released image with a 1 GB disk on `/data`. **Render keeps files only on a disk, and disks need a paid instance** (Starter or up), so the free plan won't work. Render makes the sign-in token: copy `KWNT_API_TOKEN` from the service's **Environment** page and paste it on the sign-in screen.
 
