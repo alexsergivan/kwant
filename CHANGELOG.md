@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Fixed
+- Point and Take over now scale a click against the frame actually drawn in the pane, not the newest one the stream has reported: a click could land on the wrong element right after a resize during a page's navigation (#1012)
+
 ## [Mac 0.10.4] - 2026-12-02
 
 kwant 0.10.4: a bot browser that restarts itself when it stops answering, approvals that name the button and the page a bot will click and search that also finds your bots' notes and your files.
