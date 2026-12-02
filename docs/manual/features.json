@@ -745,5 +745,24 @@
     "tools": [
       "kwant_help"
     ]
+  },
+  {
+    "id": "tool-method-doc",
+    "kind": "tool",
+    "title": "Bots read their team's Framework",
+    "summary": "In a team that runs a Framework other than kwant default, bots read its README, every step's full text, templates and checklists. Read-only.",
+    "path": [],
+    "url": "https://kwant.si/docs/bots-and-teams#channels-teams",
+    "keywords": [
+      "framework",
+      "method pack",
+      "framework files",
+      "step text",
+      "templates",
+      "checklists"
+    ],
+    "tools": [
+      "method_doc"
+    ]
   }
 ]
