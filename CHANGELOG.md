@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Added
+- A bot-made pocket app that passed its check can be saved as your own kit, kept on your computer until you delete it, downloaded as a file and imported on another kwant. An imported kit is checked like new code: its hashes are rebuilt, bot hooks, longer data keeping and more than 60 players are refused, and a pocket made from it goes live only after its full check passes. Exported files never carry secret answers (pa12 L8)
+
 ## [Mac 0.10.4] - 2026-12-02
 
 kwant 0.10.4: a bot browser that restarts itself when it stops answering, approvals that name the button and the page a bot will click and search that also finds your bots' notes and your files.

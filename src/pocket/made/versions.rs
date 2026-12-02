@@ -133,11 +133,11 @@ pub struct Hashes {
 }
 
 impl Hashes {
-    fn to_json(&self) -> Value {
+    pub fn to_json(&self) -> Value {
         json!({ "script": [self.prelude, self.app_js], "style": [self.pocket_css, self.app_css] })
     }
 
-    fn from_json(v: &Value) -> Option<Hashes> {
+    pub fn from_json(v: &Value) -> Option<Hashes> {
         let s = |k: &str, i: usize| v[k][i].as_str().map(str::to_string);
         Some(Hashes { prelude: s("script", 0)?, app_js: s("script", 1)?, pocket_css: s("style", 0)?, app_css: s("style", 1)? })
     }
