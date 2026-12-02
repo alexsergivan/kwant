@@ -272,8 +272,8 @@ pub async fn correct_route(State(state): State<AppState>, headers: HeaderMap, Js
     };
     let space = SpaceId::new(&channel.space_id);
     let all = state.db.list_kwants(&space).await.unwrap_or_default();
-    let concierge = super::concierge::id(&state, &space, &all).await;
-    let members = super::routes::routing_members(&channel, &all, concierge.as_deref());
+    let left_out = super::routes::not_routed(&state, &space, &all).await;
+    let members = super::routes::routing_members(&channel, &all, &left_out);
     let Some(kwant) = members.iter().find(|k| k.id == body.kwant_id) else {
         return error(StatusCode::BAD_REQUEST, "that bot doesn't answer in this channel");
     };
@@ -342,7 +342,8 @@ pub(super) async fn hand_back(state: &AppState, from_id: &str, channel_id: &str,
     }
     let all = state.db.list_kwants(&space).await.unwrap_or_default();
     let concierge = super::concierge::id(state, &space, &all).await;
-    let members: Vec<Kwant> = super::routes::routing_members(&channel, &all, concierge.as_deref()).into_iter().filter(|k| k.id != from.id).collect();
+    let left_out = super::routes::not_routed(state, &space, &all).await;
+    let members: Vec<Kwant> = super::routes::routing_members(&channel, &all, &left_out).into_iter().filter(|k| k.id != from.id).collect();
     let to = next_after_handback(state, &space, &channel, &all, &members, &from, &msg.text, concierge.as_deref()).await;
     let Some((to, fit)) = to else {
         return Err("No one else here fits it better; answer it as well as you can.".into());

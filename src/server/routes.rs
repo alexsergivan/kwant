@@ -4800,8 +4800,8 @@ async fn send_chat_routed(
             // A plain "…?" reply gives way when the message clearly belongs to another bot
             if !a.card {
                 if let Ok(Some(channel)) = state.db.get_channel(cid).await {
-                    let concierge = super::concierge::id(&state, &space, &all_kwants).await;
-                    let members = routing_members(&channel, &all_kwants, concierge.as_deref());
+                    let left_out = not_routed(&state, &space, &all_kwants).await;
+                    let members = routing_members(&channel, &all_kwants, &left_out);
                     if channel.routing_mode == "auto" && members.len() > 1 {
                         let route = state
                             .router
@@ -5223,19 +5223,28 @@ async fn send_chat_routed(
                     .find(|k| k.id == channel.lead_kwant_id)
                     .or_else(|| all_kwants.first())
                     .cloned();
-                let concierge = super::concierge::id(&state, &space, &all_kwants).await;
-                let members = routing_members(&channel, &all_kwants, concierge.as_deref());
+                let left_out = not_routed(&state, &space, &all_kwants).await;
+                let members = routing_members(&channel, &all_kwants, &left_out);
+                let general = channel.name == "general";
+                // kg4: a question about kwant itself in #general goes to Pip, the guide, before
+                // any routing; everything else routes as before (Pip is never a candidate)
+                let guide = if general && channel.routing_mode == "auto" {
+                    super::guide::for_question(&state, &space, &payload.prompt, &all_kwants).await
+                } else {
+                    None
+                };
 
-                if channel.routing_mode == "auto" && members.len() > 1 {
+                if channel.routing_mode == "auto" && (members.len() > 1 || guide.is_some()) {
                     let hints = super::rerouting::hints_for(&state, &space, &members).await;
                     let context_id = payload.channel_id.clone();
                     let _ = state.event_sender.send(RuntimeEvent::RoutingStarted {
                         context_id: context_id.clone(),
                         candidates: routing_candidates(&members),
                     });
-                    let route = match pre_route.take() {
-                        Some(route) => route,
-                        None => {
+                    let route = match (guide.as_ref(), pre_route.take()) {
+                        (Some(pip), _) => super::guide::route(pip),
+                        (None, Some(route)) => route,
+                        (None, None) => {
                             state
                                 .router
                                 .route_channel_query_hinted(
@@ -5249,13 +5258,17 @@ async fn send_chat_routed(
                                 .await
                         }
                     };
-                    let general = channel.name == "general";
                     // #general leans to the Concierge when nothing fits (made now, the first time,
                     // unless the person removed it); anywhere else the pick stands
                     let mut route = route;
                     // Earlier requests like this one the Concierge answered, when it should suggest a hire
                     let mut similar: Option<Vec<String>> = None;
-                    let mut chosen = members.iter().find(|k| k.id == route.kwant_id).cloned().or(lead);
+                    let mut chosen = members
+                        .iter()
+                        .find(|k| k.id == route.kwant_id)
+                        .cloned()
+                        .or_else(|| guide.clone().filter(|g| g.id == route.kwant_id))
+                        .or(lead);
                     let removed = matches!(super::concierge::state(&state, &space, &all_kwants).await, super::concierge::State::Removed);
                     match crate::router::team::settle(&route, general, !removed) {
                         crate::router::team::Settle::Concierge => {
@@ -5354,8 +5367,16 @@ async fn send_chat_routed(
 
 /// The bots role scoring picks from in `channel`: its members without the Concierge, which only
 /// answers what no one else fits (see `super::concierge`).
-pub(super) fn routing_members(channel: &crate::db::models::Channel, all_kwants: &[Kwant], concierge: Option<&str>) -> Vec<Kwant> {
-    channel_members(channel, all_kwants).into_iter().filter(|k| Some(k.id.as_str()) != concierge).collect()
+pub(super) fn routing_members(channel: &crate::db::models::Channel, all_kwants: &[Kwant], left_out: &[String]) -> Vec<Kwant> {
+    channel_members(channel, all_kwants).into_iter().filter(|k| !left_out.contains(&k.id)).collect()
+}
+
+/// The bots role scoring never picks: the Concierge (it answers what nothing fits) and Pip, the
+/// guide (kg4: it takes questions about kwant itself before routing, `guide::for_question`).
+pub(super) async fn not_routed(state: &AppState, space: &SpaceId, all_kwants: &[Kwant]) -> Vec<String> {
+    let concierge = super::concierge::id(state, space, all_kwants).await;
+    let guide = super::guide::id(state, space, all_kwants).await;
+    concierge.into_iter().chain(guide).collect()
 }
 
 /// The bots a channel message can be routed to. #general is the hub for every agent, including
