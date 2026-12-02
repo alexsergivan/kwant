@@ -411,7 +411,6 @@ kwant 0.9.39: a sales step that waits for a real answer and ready-made teams tha
 - After you undo a ready-made team, its tile comes straight back so you can make it again, and a taken team handle is flagged before you press Create (#988)
 - When you rename a bot or the team handle before creating a ready-made team, the new names now reach the bots' instructions, skills and routine too, so no text still points at the old name (#984)
 - When a teammate's reply hands over to another bot, its words keep their author's name until the next bot starts (#987)
->>>>>>> origin/main
 
 ## [Mac 0.9.38] - 2026-11-21
 
