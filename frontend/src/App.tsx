@@ -60,6 +60,9 @@ import { type ServerStates, chatHasInstalledServer, fetchServerStates, suggestio
 import { ApiError, BotActionMeta, HireMeta, applyBotAction, applyHire, botActionsApi, changesBots, decisionError, hiresApi, parseBotActionMeta } from './botActions';
 import { Reloader, debouncedReload, reloadListsFor } from './liveLists';
 import { BotActionCard, type BotActionDecision } from './components/BotActionCard';
+import { PlanCard, type PlanAct, type PlanActOutcome } from './components/PlanCard';
+import { BotPlanMeta, applyBotPlan, botPlansApi, isUndoConflict, planOf, planResults } from './botPlans';
+import { askAbout } from './components/results/SmartResult';
 import { HireCard, type HireDecision } from './components/HireCard';
 import { RouteChoiceCard } from './components/RouteChoiceCard';
 import { RouteChoiceMeta, applyRouteChoice, correctRoute, isAskingReply, rerouteTargetsFor, resolveRouteChoice } from './routeChoice';
@@ -1290,6 +1293,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const needsSignInSeq = useMemo(() => ++serverSeqRef.current, [needsSignIn]);
   // Cards for changes bots made (bot_action_updated) and hire proposals (hire_updated), by id.
   const [botActions, setBotActions] = useState<Record<string, BotActionMeta>>({});
+  // kg6a: plan cards by plan id, from each step's bot_action_updated (`action.plan`) and the plan routes' replies.
+  const [botPlans, setBotPlans] = useState<Record<string, BotPlanMeta>>({});
   const [hires, setHires] = useState<Record<string, HireMeta>>({});
   // Laya's "Who should answer this?" cards, by route_choice_id (route_choice_updated).
   const [routeChoices, setRouteChoices] = useState<Record<string, RouteChoiceMeta>>({});
@@ -1696,6 +1701,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           case 'BotActionUpdated': {
             const a = event.data?.action;
             if (a?.id) setBotActions((prev) => applyBotAction(prev, a));
+            if (a?.plan) setBotPlans((prev) => applyBotPlan(prev, a.plan));
             // A bot's routine change (or its undo) moves the routine; routine cards read it again.
             const card = parseBotActionMeta(a?.card);
             if (card?.target_kind === 'routine') emitContinuity({ type: 'routines_changed', data: { routine_id: card.target_id } });
@@ -3081,6 +3087,51 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       return decisionError(err, d === 'undo' ? 'undo it' : d === 'confirm' ? 'confirm it' : 'decline it');
     }
   };
+  // kg6a: Set it all up, Undo all and Not now on a plan card; [I added it] on a yours step.
+  const rereadPlan = (planId: string) =>
+    botPlansApi
+      .get(planId)
+      .then((card) => setBotPlans((prev) => applyBotPlan(prev, card)))
+      .catch(() => {});
+  const handleBotPlan = async (planId: string, act: PlanAct): Promise<PlanActOutcome> => {
+    try {
+      const reply = act === 'apply' ? await botPlansApi.apply(planId) : act === 'undo' ? await botPlansApi.undo(planId) : await botPlansApi.decline(planId);
+      setBotPlans((prev) => applyBotPlan(prev, planOf(reply)));
+      if (act !== 'decline') {
+        // A plan can add or remove bots, teams and channels: pick up the lists without a reload.
+        refreshRoster();
+        void syncChannelsAfterUndo();
+      }
+      playSfx('click');
+      return { results: planResults(reply) };
+    } catch (err) {
+      // Undo all after a newer change: the button stays, and the server's line says why.
+      if (act === 'undo' && isUndoConflict(err)) return { conflict: (err as Error).message };
+      // A double tap or another tab got there first: read the plan again, quietly.
+      if (err instanceof ApiError && err.status === 409) {
+        void rereadPlan(planId);
+        return;
+      }
+      if (err instanceof PersonCancelledError) return { error: err.message };
+      const why = err instanceof Error && err.message ? err.message.replace(/[.!]+$/, '') : 'something went wrong';
+      return { error: `I couldn’t finish: ${why}. Nothing else changed.` };
+    }
+  };
+  const handlePlanStepDone = async (planId: string, step: number): Promise<string | void> => {
+    try {
+      const card = await botPlansApi.stepDone(planId, step);
+      setBotPlans((prev) => applyBotPlan(prev, card));
+      playSfx('click');
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        void rereadPlan(planId);
+        return;
+      }
+      if (err instanceof PersonCancelledError) return err.message;
+      const why = err instanceof Error && err.message ? err.message.replace(/[.!]+$/, '') : 'something went wrong';
+      return `I couldn’t finish: ${why}. Nothing else changed.`;
+    }
+  };
   const refreshHires = () =>
     hiresApi
       .list()
@@ -3141,6 +3192,22 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         onOpenRoutine={handleOpenRoutine}
         flash={flash}
         botIds={botIds}
+      />
+    );
+  };
+  const renderBotPlan = (msg: ChatMessage, meta: BotPlanMeta, flash: boolean) => {
+    const owner = meta.kwant_id ?? undefined;
+    return (
+      <PlanCard
+        meta={meta}
+        messageId={msg.id}
+        kwantName={kwantName(owner) ?? (msg.sender_id && msg.sender_id.length <= 20 ? msg.sender_id : chatTitle)}
+        kwantId={owner}
+        live={botPlans[meta.plan_id]}
+        onAct={handleBotPlan}
+        onStepDone={handlePlanStepDone}
+        onChange={askAbout}
+        flash={flash}
       />
     );
   };
@@ -5035,6 +5102,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           renderMcpSuggestion={renderMcpSuggestion}
           renderConnectionSuggestion={renderConnectionSuggestion}
           renderBotAction={renderBotAction}
+          renderBotPlan={renderBotPlan}
           onOpenToolNote={openToolNote}
           onOpenConnections={openConnections}
           renderWatchReport={renderWatchReport}

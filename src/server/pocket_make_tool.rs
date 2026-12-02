@@ -190,7 +190,7 @@ fn rules(on: &[&str]) -> String {
 
 /// The tool that makes `kit` from chat on this build, and that kit's own rules. `None`: this build
 /// has no chat tool for it (queue, gather and wall on this base).
-fn kit_tool(kit: &str) -> Option<(&'static str, String)> {
+pub(crate) fn kit_tool(kit: &str) -> Option<(&'static str, String)> {
     match kit {
         crate::kits::quiz::KIT_ID => Some(("pocket_create", super::quizmaster_tools::template())),
         santa::ID => Some((super::santa_tool::TOOL, super::santa_tool::RULES.to_string())),
@@ -220,7 +220,7 @@ fn on_now(on: &[&str]) -> String {
     format!("On this kwant now: {}.", list.join(", "))
 }
 
-fn name_of(kit: &str) -> &'static str {
+pub(crate) fn name_of(kit: &str) -> &'static str {
     KITS.iter().find(|(id, ..)| *id == kit).map(|(_, n, _)| *n).unwrap_or("kit")
 }
 

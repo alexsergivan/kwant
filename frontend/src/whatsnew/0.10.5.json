@@ -1,0 +1,19 @@
+{
+  "version": "0.10.5",
+  "date": "2026-12-02",
+  "highlights": [
+    {
+      "id": "stage-gates",
+      "title": "Coding teams wait for your OK on the plan",
+      "text": "Before a coding team builds, the lead's plan now waits on a card in the team chat: tap Approve, or Ask for changes with a note. To go back, set Stop to Never in the team's Framework.",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": [
+    "Coding-team leads post a numbered plan before a bigger change, then hand each step on without waiting.",
+    "Guest pages for a front desk or a Secret Santa show their own title in the browser tab.",
+    "On a Secret Santa desk, the organizer's phone keeps a link back to their organizer page after the 1-day chat is gone.",
+    "Point and Take over now land a click where you clicked, even right after the page resized while loading."
+  ]
+}
