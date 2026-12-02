@@ -156,6 +156,18 @@ mod tests {
     }
 
     #[test]
+    fn lists_and_reads_the_spec_kit_files() {
+        let (out, err) = run(&json!({"method_id": "spec-kit"}));
+        assert!(!err, "{out}");
+        for f in ["- method.json (", "- README.md (", "- LICENSE (", "- stages/constitution.md (", "- stages/converge.md ("] {
+            assert!(out.contains(f), "{f} missing in {out}");
+        }
+        let (out, err) = run(&json!({"method_id": "spec-kit", "path": "stages/specify.md"}));
+        assert!(!err, "{out}");
+        assert!(out.starts_with("--- spec-kit/stages/specify.md ---\nYou write the feature's spec"), "{out}");
+    }
+
+    #[test]
     fn reads_one_file_whole() {
         let (out, err) = run(&json!({"method_id": "kwant", "path": "stages/plan.md"}));
         assert!(!err, "{out}");
@@ -205,6 +217,7 @@ mod tests {
         assert!(!offers(Some("kwant")));
         assert!(!offers(Some("taskmaster")), "an unknown stored id has no files");
         assert!(offers(Some("bmad")));
+        assert!(offers(Some("spec-kit")));
         assert!(offers(Some("openspec")));
         assert!(offers(Some("superpowers")));
     }
