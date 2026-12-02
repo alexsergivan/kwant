@@ -1278,6 +1278,7 @@ mod tests {
             builtin: None,
             smart: None,
             payment: None,
+            click: None,
         }
     }
 

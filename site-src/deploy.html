@@ -1,0 +1,91 @@
+title: Download & deploy: kwant for Mac, Windows, Linux, Railway or a VPS
+description: Download kwant for Mac, Windows or Linux, deploy it on Railway in one click (kwant or kwant + Laya), run it on a VPS with Docker, or use it on your phone. Free and open source.
+card_title: Download & deploy
+path: deploy.html
+active: deploy
+card: The app, Railway in one click, a VPS or Docker, and your phone.
+card_art: avatar:devops
+---
+<section class="page-head">
+  <div class="wrap">
+    <p class="kicker">Free and open source</p>
+    <h1>Download &amp; deploy kwant</h1>
+    <p class="lede">Run your team on your own computer, on Railway in one click, or on any server with Docker, and reach it from your phone.</p>
+    {{releases}}
+    <nav class="jump-inline" aria-label="On this page">
+      <a href="#download">Download the app</a>
+      <a href="#railway">Railway</a>
+      <a href="#server">VPS or Docker</a>
+      <a href="#phone">Phone</a>
+    </nav>
+  </div>
+</section>
+
+<section id="download" class="fgroup deploy-sec" aria-labelledby="download-title">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">On your computer</p>
+      <h2 id="download-title">Download the app</h2>
+      <p>Open it, add an AI account you already have and ask your first question. Your bots, chats and files stay on your computer.</p>
+    </div>
+    <ul class="os-grid" data-dl data-os="mac">
+      <li class="os-card px os-mac">
+        <span class="os-you">{{icon:check}}Your computer</span>
+        <h3>{{icon:down}} Mac</h3>
+        <p>Apple silicon and Intel, one universal app.</p>
+        <a class="btn btn-line px" href="https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg" rel="noopener">{{icon:down}}<span>Download for Mac</span></a>
+        <p class="os-note">It isn't notarized by Apple yet, so macOS stops it the first time: <a href="docs/install.html#mac">how to open it</a>.</p>
+      </li>
+      <li class="os-card px os-windows">
+        <span class="os-you">{{icon:check}}Your computer</span>
+        <h3>{{icon:down}} Windows <span class="beta">beta</span></h3>
+        <p>64-bit, a per-user install with no admin rights.</p>
+        <a class="btn btn-line px" href="{{windows_exe}}" rel="noopener">{{icon:down}}<span>Download for Windows</span></a>
+        <p class="os-note">It isn't signed yet, so Windows warns the first time: click <b>More info</b>, then <b>Run anyway</b>.</p>
+      </li>
+      <li class="os-card px os-linux">
+        <span class="os-you">{{icon:check}}Your computer</span>
+        <h3>{{icon:down}} Linux <span class="beta">beta</span></h3>
+        <p>x86_64: a <code>.deb</code> for Ubuntu 22.04+ and Debian 12+, or an AppImage for other distros.</p>
+        <a class="btn btn-line px" href="https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb" rel="noopener">{{icon:down}}<span>Download the .deb</span></a>
+        <p class="os-note">Or the <a href="https://github.com/alexsergivan/kwant/releases/latest/download/kwant_x86_64.AppImage" rel="noopener">AppImage</a> (<a href="docs/install.html#linux">how to install</a>).</p>
+      </li>
+    </ul>
+    <p class="section-foot"><a class="more-link" href="docs/quickstart.html">Read the quickstart →</a> <a class="more-link" href="https://github.com/alexsergivan/kwant/releases" rel="noopener">Every release on GitHub →</a></p>
+  </div>
+</section>
+
+<section id="railway" class="fgroup alt deploy-sec">
+  <div class="wrap">
+    {{railway:deploy:h2}}
+  </div>
+</section>
+
+<section id="server" class="fgroup deploy-sec" aria-labelledby="server-title">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">Your own server</p>
+      <h2 id="server-title">A VPS or Docker, in one command</h2>
+      <p>One command starts kwant, the Laya router and a private browser for the bots. You need Docker with Compose and about 4 GB of free memory.</p>
+    </div>
+    {{install:deploy}}
+    <p class="section-foot"><a class="more-link" href="docs/install.html#docker">Docker Compose on a VPS →</a> <a class="more-link" href="docs/install.html#stores">Render, CasaOS, Umbrel and Coolify →</a></p>
+  </div>
+</section>
+
+<section id="phone" class="fgroup alt deploy-sec" aria-labelledby="phone-title">
+  <div class="wrap">
+    <div class="row">
+      <div class="row-copy">
+        <p class="kicker">No app store</p>
+        <h2 id="phone-title">On your phone</h2>
+        <p>Open your kwant server's https address in Safari or Chrome and add it to the Home Screen. You get your bots, approvals and a notification when a bot needs you, on iPhone or Android.</p>
+        <a class="more-link" href="docs/phone.html">How to install it →</a>
+      </div>
+      <div class="phones">
+        <div class="phone">{{shot:phone-team-chat|The Product team summary on a phone screen.|240px}}</div>
+        <div class="phone">{{shot:phone-approval|The approval card for a GitHub pull request on a phone screen.|240px}}</div>
+      </div>
+    </div>
+  </div>
+</section>
