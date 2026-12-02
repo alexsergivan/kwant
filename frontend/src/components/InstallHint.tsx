@@ -1,6 +1,16 @@
 import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import { Download, Share, SquarePlus, X } from 'lucide-react';
-import { INSTALL_HINT_DISMISSED_KEY, installHintKind, isIos, isPhoneCardOnScreen, isStandalone, runInstallPrompt, subscribePhoneCard } from '../pwa';
+import {
+  INSTALL_HINT_DISMISSED_KEY,
+  installHintKind,
+  isIos,
+  isPhoneCardOnScreen,
+  isSheetOnScreen,
+  isStandalone,
+  runInstallPrompt,
+  subscribePhoneCard,
+  subscribeSheet,
+} from '../pwa';
 import { useInstall } from '../useInstall';
 
 const PHONE_QUERY = '(max-width: 767px)';
@@ -20,6 +30,7 @@ export const InstallHint: React.FC = () => {
   const [dismissed, setDismissed] = useState(readDismissed);
   const [phone, setPhone] = useState(() => !!window.matchMedia?.(PHONE_QUERY).matches);
   const phoneCardOnScreen = useSyncExternalStore(subscribePhoneCard, isPhoneCardOnScreen, () => false);
+  const sheetOnScreen = useSyncExternalStore(subscribeSheet, isSheetOnScreen, () => false);
 
   useEffect(() => {
     const mq = window.matchMedia?.(PHONE_QUERY);
@@ -38,6 +49,7 @@ export const InstallHint: React.FC = () => {
     ios: isIos(navigator),
     canPrompt: !!prompt,
     phoneCardOnScreen,
+    sheetOnScreen,
   });
   if (!kind) return null;
 

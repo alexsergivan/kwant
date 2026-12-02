@@ -316,6 +316,7 @@ impl McpToolSession {
                     smart: Some(read_only_verdict(t.tool.read_only)),
                     // 26h: a paid generation (FLUX, Picsart credits) always asks, also by its address
                     payment: super::payment_floor::credits_reason(server, server_url, &t.tool.name),
+                    click: None,
                 };
                 // B2: a write to a GitHub branch waits for its pre-push card before any card or rule
                 // 28k: a push the gate holds shows "Blocked before push" on its step; the bot

@@ -20,6 +20,14 @@ for kwnt's own browser, the address the browser itself reports. Nothing the bot 
 every MCP tool, through claude's permission prompt and the MCP gateway), in
 `SelfToolsApprover` (kwnt's own `browser_act`), and for API drivers' `execute_shell`.
 
+The same `browser_act` check keeps what a click hits, payment or not, for the card and the push
+(approval-click-details): `details.click_label` is the label of the element the click really
+hits as the page reports it (a click by ref too; else the bot's `text` for a click by label),
+and `details.page` is the page's host and path (`vila-zlatica.example/booking`: no scheme,
+sign-in, port, query or fragment). Both are masked, one line and clipped to 60 characters, and
+either can be missing. The push reads `Writer wants to click “Hold Dec 12” on
+vila-zlatica.example/booking`. Telegram never shows either.
+
 ## What counts as a payment
 
 **MCP and Composio tools** (by tool name, server name, and the `tool_slug`s inside

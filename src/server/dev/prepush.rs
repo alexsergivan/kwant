@@ -969,6 +969,7 @@ pub async fn check_mcp(state: &AppState, kwant_id: &str, server: &str, tool: &st
         builtin: None,
         smart: None,
         payment: None,
+        click: None,
     };
     if prod_floor::reason(&req, &ctx).is_some() {
         return Ok(Pass::default());
