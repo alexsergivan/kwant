@@ -11,6 +11,9 @@
   its limits are the median of 3 CI runs + 15%, rounded up; the job runs on PRs that touch the release build only;
 - perf-debug-heap-budget (Nov 30): the debug build blocks on heap (the *_anon_mb rows) and only WARNs on total RSS
   (its file pages are code size); release total RSS still blocks; a run without a memory split never crashes.
+- release-ci-flakes (0.10.5): release times block on their ratio to a runner yardstick taken on the same runner, so a
+  slow runner passes and a slower kwnt fails; a release run without yardstick samples (or a ratio without a limit)
+  FAILS instead of skipping; --set-release-limits --measures rewrites only the named measures (memory kept).
 """
 import json
 import os
@@ -436,6 +439,8 @@ class ReleaseProfile(unittest.TestCase):
         data = release_file()
         data["release"]["note"] = "kept"
         files = [release_results([60.0, 61.0, 62.0]), release_results([64.0] * 3), release_results([63.0] * 3)]
+        for f in files:
+            f["samples"]["yardstick_s"] = [0.15] * 5   # a full rewrite needs the ratios a release run requires
         code, out = self.run_main(["--set-release-limits", "{0}", "{1}", "{2}"], data, files)
         self.assertEqual(code, 0)
         self.assertEqual(out["limits"], LIMITS)              # the debug limits are untouched
@@ -445,6 +450,8 @@ class ReleaseProfile(unittest.TestCase):
         self.assertEqual(out["release"]["limits"]["idle_rss_mb"], 73.0)   # 63 x 1.15 = 72.45 -> 73
         self.assertEqual(out["release"]["limits"]["after_reply_rss_mb"], 81.0)  # 70 x 1.15 = 80.5 -> 81
         self.assertEqual(len(out["release"]["baseline_from"]["files"]), 3)
+        self.assertEqual(out["release"]["limits"]["cold_start_ratio"], 2.3)   # 0.3 / 0.15 = 2.0 x 1.15
+        self.assertEqual(out["release"]["required"], sorted(pb.DEFAULT_RELEASE_REQUIRED))
 
     def test_set_release_limits_refuses_debug_results(self):
         files = [release_results([60.0] * 3), release_results([60.0] * 3, profile="debug"), release_results([60.0] * 3)]
@@ -505,7 +512,8 @@ class ShippedReleaseJob(unittest.TestCase):
         self.assertEqual(pb.blocking_of(release), pb.DEFAULT_RELEASE_BLOCKING)
         for key in pb.DEFAULT_RELEASE_BLOCKING:
             self.assertIn(key, release["limits"], key)
-            self.assertLessEqual(release["limits"][key], data["limits"][key], key)
+            if key in data["limits"]:  # the ratios have no debug limit
+                self.assertLessEqual(release["limits"][key], data["limits"][key], key)
         for key, limit in release["limits"].items():
             self.assertIn(key, pb.MEASURES)
             if key in release.get("baseline", {}):
@@ -578,3 +586,195 @@ class BarePathHasWhatChromesLauncherNeeds(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def yardstick_results(cold, first, yard, profile="release"):
+    """A saved release results file with yardstick samples: every value is repeated 5 times."""
+    r = release_results([80.0] * 3, profile)
+    r["samples"].update({"cold_start_s": [cold] * 5, "first_reply_s": [first] * 5, "yardstick_s": [yard] * 5})
+    return r
+
+
+class RunnerYardstick(unittest.TestCase):
+    """release-ci-flakes (0.10.5): main's cold start moved 0.235-0.392 s with the runner, not the code. Release times
+    are judged as kwnt / yardstick, both taken on the same runner, so the runner cancels and kwnt stays."""
+
+    LIMITS = {**RELEASE_LIMITS, "idle_rss_mb": 93.0, "cold_start_s": 0.37, "first_reply_s": 0.04,
+              "cold_start_ratio": 2.0, "first_reply_ratio": 0.2}
+
+    def limits_file(self):
+        data = release_file(self.LIMITS)
+        data["release"]["required"] = sorted(pb.DEFAULT_RELEASE_REQUIRED)
+        return data
+
+    def code(self, results, data=None):
+        return ReleaseProfile.run_main(self, ["--judge", "{0}"], data or self.limits_file(), [results])[0]
+
+    def rows(self, results, data=None):
+        section = pb.section_of(data or self.limits_file(), "release")
+        return pb.judge(pb.medians_of_results(results), section["limits"], None, pb.blocking_of(section), pb.required_of(section))
+
+    def test_the_ratio_is_each_sample_over_the_yardstick_just_before_it(self):
+        got = pb.ratio_samples([0.3, 0.6, None, 0.4], [0.15, 0.2, 0.1, None])
+        self.assertAlmostEqual(got[0], 2.0)
+        self.assertAlmostEqual(got[1], 3.0)
+        self.assertEqual(got[2:], [None, None])
+        self.assertEqual(pb.ratio_samples([0.3, 0.3], [0.15]), [2.0, None])   # fewer yardsticks: no made-up ratio
+        self.assertEqual(pb.ratio_samples([0.3], [0.0]), [None])
+        self.assertEqual(pb.ratio_samples(None, None), [])
+
+    def test_ratios_are_made_again_from_the_raw_samples_never_read_from_the_file(self):
+        r = yardstick_results(0.3, 0.03, 0.15)
+        r["samples"]["cold_start_ratio"] = [0.01] * 5   # a doctored ratio is ignored
+        medians = pb.medians_of_results(r)
+        self.assertAlmostEqual(medians["cold_start_ratio"], 2.0)
+        self.assertAlmostEqual(medians["first_reply_ratio"], 0.2)
+        self.assertIsNone(pb.medians_of_results(release_results([80.0] * 3))["cold_start_ratio"])
+
+    def test_a_slow_runner_passes_with_the_raw_rows_warning(self):
+        # the run on 0.10.3's red main (46674863869): cold start 0.392 s; here the runner is 1.25x slower in both
+        rows = self.rows(yardstick_results(0.3 * 1.25, 0.03 * 1.25, 0.15 * 1.25))
+        self.assertEqual(status(rows, "cold_start_ratio"), "PASS")
+        self.assertEqual(status(rows, "cold_start_s"), "WARN")     # 0.375 > 0.37, but raw seconds do not block
+        self.assertEqual(pb.exit_code(rows), 0)
+        self.assertEqual(self.code(yardstick_results(0.375, 0.0375, 0.1875)), 0)
+
+    def test_a_kwnt_25_percent_slower_on_the_same_runner_fails(self):
+        self.assertEqual(self.code(yardstick_results(0.3, 0.03, 0.15)), 0)                   # ratio 2.0 = the limit
+        rows = self.rows(yardstick_results(0.3 * 1.25, 0.03, 0.15))
+        self.assertEqual(status(rows, "cold_start_ratio"), "FAIL")
+        self.assertEqual(self.code(yardstick_results(0.3 * 1.25, 0.03, 0.15)), 1)
+        self.assertEqual(self.code(yardstick_results(0.3, 0.03 * 1.25, 0.15)), 1)           # first reply too
+        # even on a fast runner, where the raw seconds are well under their limit
+        self.assertEqual(self.code(yardstick_results(0.2 * 1.25, 0.02, 0.1)), 1)
+
+    def test_a_release_run_without_a_yardstick_fails_and_never_skips(self):
+        rows = self.rows(release_results([80.0] * 3))
+        self.assertEqual(status(rows, "cold_start_ratio"), "FAIL")
+        self.assertIn("yardstick_s", next(r["reason"] for r in rows if r["id"] == "cold_start_ratio"))
+        self.assertEqual(self.code(release_results([80.0] * 3)), 1)
+        # without "required" (an older limits file) a missing measure is still a SKIP, as before
+        self.assertEqual(status(pb.judge({}, self.LIMITS, blocking=pb.DEFAULT_RELEASE_BLOCKING), "cold_start_ratio"), "SKIP")
+
+    def test_a_required_measure_without_a_limit_fails(self):
+        data = self.limits_file()
+        del data["release"]["limits"]["first_reply_ratio"]
+        rows = self.rows(yardstick_results(0.3, 0.03, 0.15), data)
+        self.assertEqual(status(rows, "first_reply_ratio"), "FAIL")
+        self.assertEqual(self.code(yardstick_results(0.3, 0.03, 0.15), data), 1)
+
+    def test_debug_never_requires_the_ratios(self):
+        data = self.limits_file()
+        rows = pb.judge(pb.medians_of_results(release_results([80.0] * 3, "debug")), data["limits"], None,
+                        pb.blocking_of(data), pb.required_of(data))
+        self.assertEqual(status(rows, "cold_start_ratio"), "SKIP")
+
+    def test_the_yardstick_runs_here_and_is_a_positive_time(self):
+        self.assertGreater(pb.yardstick(repeats=1), 0)
+
+    def test_the_yardstick_does_not_touch_kwnt(self):
+        self.assertNotIn("kwnt", pb.YARDSTICK_CODE)
+
+
+class SetSomeReleaseLimits(unittest.TestCase):
+    """--set-release-limits ... --measures: re-set the times from main runs and keep the memory limits as they are."""
+
+    def run_set(self, files, *measures, data=None):
+        data = data or release_file()
+        argv = ["--set-release-limits", *[f"{{{i}}}" for i in range(len(files))]] + (["--measures", *measures] if measures else [])
+        return ReleaseProfile.run_main(self, argv, data, files)
+
+    def test_only_the_named_measures_change(self):
+        files = [yardstick_results(0.30, 0.030, 0.15), yardstick_results(0.40, 0.040, 0.20), yardstick_results(0.32, 0.033, 0.16)]
+        code, out = self.run_set(files, "cold_start_s", "cold_start_ratio")
+        self.assertEqual(code, 0)
+        rel = out["release"]
+        self.assertEqual(rel["limits"]["cold_start_s"], 0.37)          # 0.32 x 1.15 = 0.368 -> 0.37
+        self.assertEqual(rel["limits"]["cold_start_ratio"], 2.3)       # 2.0 x 1.15
+        for key in ("idle_rss_mb", "after_reply_rss_mb", "after_search_rss_mb", "first_reply_s", "browser_launch_s"):
+            self.assertEqual(rel["limits"][key], RELEASE_LIMITS[key], key)
+        self.assertEqual(rel["baseline_from"]["sets"][-1]["measures"], ["cold_start_ratio", "cold_start_s"])
+        self.assertEqual(len(rel["baseline_from"]["sets"][-1]["files"]), 3)
+        self.assertEqual(out["limits"], LIMITS)
+
+    def test_an_older_source_keeps_only_the_measures_it_still_set(self):
+        data = release_file()
+        data["release"]["baseline"] = dict(RELEASE_LIMITS)   # what that older source set
+        data["release"]["baseline_from"] = {"files": ["a", "b", "c"], "when": [None] * 3, "rule": "r"}
+        files = [yardstick_results(0.3, 0.03, 0.15)] * 3
+        code, out = self.run_set(files, "cold_start_s", data=data)
+        sets = out["release"]["baseline_from"]["sets"]
+        self.assertEqual(code, 0)
+        self.assertNotIn("cold_start_s", sets[0]["measures"])
+        self.assertIn("idle_rss_mb", sets[0]["measures"])
+        self.assertEqual(sets[0]["files"], ["a", "b", "c"])
+        self.assertEqual(sets[1]["measures"], ["cold_start_s"])
+
+    def test_unknown_or_unmeasured_measures_rewrite_nothing(self):
+        files = [release_results([60.0] * 3)] * 3
+        for measures in (("cold_start_secs",), ("cold_start_ratio",)):   # a typo; a ratio with no yardstick samples
+            code, out = self.run_set(files, *measures)
+            self.assertEqual(code, 2, measures)
+            self.assertEqual(out["release"]["limits"], RELEASE_LIMITS)
+
+    def test_a_full_rewrite_from_runs_without_a_yardstick_is_refused(self):
+        code, out = self.run_set([release_results([60.0] * 3)] * 3)
+        self.assertEqual(code, 2)
+        self.assertEqual(out["release"]["limits"], RELEASE_LIMITS)
+
+
+class ShippedRatioLimits(unittest.TestCase):
+    def test_release_requires_and_blocks_the_ratios_and_only_warns_on_raw_seconds(self):
+        release = pb.section_of(json.loads((ROOT / "scripts" / "perf_budget.json").read_text()), "release")
+        self.assertEqual(pb.required_of(release), pb.DEFAULT_RELEASE_REQUIRED)
+        for key in pb.DEFAULT_RELEASE_REQUIRED:
+            self.assertIn(key, release["limits"])
+            self.assertIn(key, pb.blocking_of(release))
+        for key in ("cold_start_s", "first_reply_s"):
+            self.assertIn(key, release["limits"])
+            self.assertNotIn(key, pb.blocking_of(release))
+
+
+class RunsPerProfile(unittest.TestCase):
+    """release-ci-flakes: a release run takes 9 samples (a median of 9 outlasts 4 slowed ones), debug keeps 5."""
+
+    def runs_of(self, *argv):
+        import tempfile
+        calls = []
+
+        def fake_run(*a, **k):
+            calls.append(a)
+            return {"cold_start_s": 0.3, "first_reply_s": 0.03, "yardstick_s": 0.2}
+        with tempfile.TemporaryDirectory() as d:
+            kwnt = Path(d) / "kwnt"
+            kwnt.write_text("")
+            lim = Path(d) / "limits.json"
+            lim.write_text(json.dumps(release_file()))
+            args = ["perf_budget.py", "--kwnt", str(kwnt), "--memory-runs", "0", "--no-registry", "--limits", str(lim),
+                    "--out", str(Path(d) / "out.json"), *argv]
+            with mock.patch.object(sys, "argv", args), mock.patch.object(pb, "one_run", side_effect=fake_run), \
+                    mock.patch.object(pb, "find_browser", return_value=None), mock.patch("builtins.print"):
+                pb.main()
+            saved = json.loads((Path(d) / "out.json").read_text())
+        self.assertEqual(saved["runs"], len(calls))
+        return len(calls)
+
+    def test_release_defaults_to_nine_runs_and_debug_to_five(self):
+        self.assertEqual(pb.RELEASE_RUNS, 9)
+        self.assertEqual(self.runs_of("--profile", "release"), 9)
+        self.assertEqual(self.runs_of(), 5)
+
+    def test_runs_still_wins_when_given(self):
+        self.assertEqual(self.runs_of("--profile", "release", "--runs", "3"), 3)
+
+    def test_the_ci_release_step_keeps_the_nine_run_default(self):
+        ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+        step = next(l for l in ci.splitlines() if "--profile release" in l and "perf_budget.py" in l)
+        self.assertNotIn("--runs", step)
+
+    def test_a_median_of_the_release_runs_outlasts_four_slowed_samples(self):
+        # calib-13 on Dec 2 (AMD EPYC 9V74): cold-start ratios with 3 spikes in the first 5 samples
+        cold = [0.816, 0.322, 1.012, 0.576, 0.310, 0.504, 0.320, 0.309, 0.310]
+        self.assertGreater(pb.median(cold[:5]), 0.5)
+        self.assertLess(pb.median(cold), 0.33)
+        self.assertLess(pb.median([1.0] * 4 + [0.31] * 5), 0.32)

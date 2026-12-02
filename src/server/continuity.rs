@@ -599,6 +599,7 @@ pub(crate) const READ_ONLY_SELF_TOOLS: &[&str] = &[
     // Paid only through the space's own OpenAI key, capped per video and per day
     super::watch_video::TOOL,
     super::space_docs::TOOL,
+    super::method_doc::TOOL,
     super::kwant_help::TOOL,
     super::bot_files::READ_FILE,
     super::bot_files::LIST_DIR,
@@ -862,6 +863,12 @@ async fn offered_tools(state: &AppState, scope: &SelfScope) -> Value {
             list.extend(crate::pocket::wall_pick::tools());
         }
     }
+    // df4: a team running a Framework other than kwant default reads its files
+    if super::method_doc::offered(state, scope).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.push(super::method_doc::tool());
+        }
+    }
     // kg3a: plans, only for the space's guide bot (kg4 names it); no other bot sees the tool
     if super::bot_actions::plans_offered(state, &scope.kwant_id).await {
         if let Some(list) = tools.as_array_mut() {
@@ -936,6 +943,12 @@ pub(crate) async fn self_tool_names(state: &AppState, scope: &SelfScope) -> Vec<
     if crate::pocket::wall_pick::picking_bot(state, &scope.kwant_id) {
         if let Some(list) = tools.as_array_mut() {
             list.extend(crate::pocket::wall_pick::tools());
+        }
+    }
+    // df4: a team running a Framework other than kwant default reads its files
+    if super::method_doc::offered(state, scope).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.push(super::method_doc::tool());
         }
     }
     // kg3a: plans, only for the space's guide bot (kg4 names it); no other bot sees the tool
@@ -1865,6 +1878,7 @@ async fn call_tool(
         "tier_propose" => super::missions::flight_school::call_propose(state, scope, args).await,
         "list_attachments" if scope.origin.is_some() => super::attachments::tool_list(state, scope).await,
         super::space_docs::TOOL if scope.origin.is_some() => super::space_docs::tool_call(state, scope, args).await,
+        super::method_doc::TOOL => super::method_doc::tool_call(state, scope, args).await,
         "share_file" if scope.origin.is_some() => super::attachments::tool_share(state, scope, args).await,
         "delegate" => super::delegation::tool_delegate(state, scope, args).await,
         "delegation_status" => super::delegation::tool_status(state, scope, args).await,
