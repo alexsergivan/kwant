@@ -8,6 +8,8 @@ import { CREATURE_NAMES } from '../art';
 import { clock, day } from '../app';
 import { giftbox, saIcon, santa } from './look';
 import { cap, PinInput, pinCopy, Problem } from './pin';
+import { madeStrip } from '../madewith';
+import { madeCard } from './endcard';
 import { Ask, santaFrom, SantaView, Screen, screenOf } from './view';
 
 const TOAST_MS = 4000;
@@ -125,6 +127,8 @@ export class SantaApp {
 
   /** Same boot as the quiz: the page's public facts first, then `state` finds out whether this phone has a seat. */
   async start(boot?: unknown): Promise<void> {
+    // santa-public v2: `made_with` is only on `info` (Lin, server-impl.md §4): read it once, then draw the strip.
+    void this.api.info().then(() => this.paint());
     // A device that held a seat for this code before (a PIN reset, a sign-out) opens "Welcome back", not "late".
     if (this.heldSeat()) this.rejoin = true;
     const b = boot ? this.api.take(boot) : undefined;
@@ -344,14 +348,15 @@ export class SantaApp {
   /** Draws the screen when something it shows changed. Typing never redraws; focus and caret survive a redraw. */
   paint(force = false): void {
     const scr = this.screenNow();
-    const sig = JSON.stringify([scr, this.view, this.problem, this.busy, this.wishOpen, this.lateNote, this.bd.reset, [...this.formErr], this.popping(), this.opening, this.away?.tries]);
+    const sig = JSON.stringify([scr, this.view, this.api.madeWith, this.problem, this.busy, this.wishOpen, this.lateNote, this.bd.reset, [...this.formErr], this.popping(), this.opening, this.away?.tries]);
     if (!force && sig === this.sig) return;
     this.sig = sig;
     const active = document.activeElement as HTMLInputElement | null;
     const k = active?.getAttribute?.('data-k');
     const sel = k && typeof active?.selectionStart === 'number' ? [active.selectionStart, active.selectionEnd ?? active.selectionStart] : null;
     const scrollY = typeof window !== 'undefined' ? window.scrollY : 0;
-    const page = h('main', { class: `g sa s-${scr}`, 'data-screen': scr }, this.bar(scr), this.body(scr), this.madeWith());
+    if (this.view?.title) document.title = this.view.title;
+    const page = h('main', { class: `g sa s-${scr}`, 'data-screen': scr }, this.bar(scr), this.body(scr), this.madeWith(scr));
     this.root.replaceChildren(page);
     if (k) {
       const el = this.root.querySelector<HTMLInputElement>(`[data-k="${k}"]`);
@@ -408,8 +413,9 @@ export class SantaApp {
     return h('header', { class: 'bar' }, santa(28), h('b', null, v?.title ?? ''), h('span', { class: 'sp' }), h('span', { class: 'muted tab', 'data-bar': '' }, right));
   }
 
-  private madeWith(): HTMLElement {
-    return h('footer', { class: 'madewith' }, 'made with ', h('a', { href: 'https://kwant.si', rel: 'noopener noreferrer', target: '_blank' }, 'kwant'));
+  /** santa-public v2: the box's made-with strip (end card after the reveal), else the plain footer. */
+  private madeWith(scr: string): HTMLElement {
+    return scr === 'reveal' || scr === 'ended' ? madeCard(this.api.madeWith) : madeStrip(this.api.madeWith);
   }
 
   private message(art: HTMLElement, title: string, lead: string, small?: string, ...more: Kid[]): HTMLElement {
@@ -430,8 +436,11 @@ export class SantaApp {
     if (!at) return null;
     const host = this.host();
     const after = v.facts.reveal === 'scheduled' || v.facts.reveal === 'shown' ? 'the reveal' : 'the gift day';
-    const why = v.keep_days !== undefined ? ` (${v.keep_days} day${v.keep_days === 1 ? '' : 's'} after ${after})` : '';
-    const text = full ? `Kept on ${poss(host)} computer until ${day(at)}${why}, then deleted.` : `Everything here is deleted on ${day(at)}.`;
+    // Live box: a desk-made Santa keeps until its own keep_until (retention days 0), so a count after the gift day would be wrong.
+    const why = v.keep_days ? ` (${v.keep_days} day${v.keep_days === 1 ? '' : 's'} after ${after})` : '';
+    // Mira M2: on a public box (made_with set) the data is on that server, not on the organizer's computer.
+    const where = this.api.madeWith ? this.env.location.host : `${poss(host)} computer`;
+    const text = full ? `Kept on ${where} until ${day(at)}${why}, then deleted.` : `Everything here is deleted on ${day(at)}.`;
     return h('div', { class: 'keep', 'data-keep': '' }, icon('lock', 'pi'), h('span', null, text));
   }
 
@@ -991,7 +1000,7 @@ export class SantaApp {
     return h('span', { class: 'kw-sticker kw-sticker-ink kw-sticker-sm', 'data-sticker': 'ink' }, h('span', null, 'New'));
   }
 
-  private asks(v: SantaView): HTMLElement {
+  private asks(v: SantaView): HTMLElement | null {
     const m = v.match!;
     const a = v.asks;
     const now = this.env.now();
@@ -1085,6 +1094,8 @@ export class SantaApp {
       );
     }
     if (kids.length && v.expires_at) kids.push(h('p', { class: 'small' }, `Questions and answers go through a word filter, and links are removed. All of it is deleted on ${day(v.expires_at)}.`));
+    // santa-public v2: a box with Santa asks off sends none and `open: false`; no empty "Santa asks" region then.
+    if (!kids.length) return null;
     return h('section', { class: 'stack', 'aria-label': 'Santa asks' }, kids);
   }
 
