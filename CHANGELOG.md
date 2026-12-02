@@ -22,6 +22,7 @@ kwant 0.10.4: a bot browser that restarts itself when it stops answering, approv
 ### Changed
 - When a bot asks to click something in its browser, the approval now names the button it will click and the page it's on, like “Hold Dec 12” on vila-zlatica.example/booking, instead of "use the browser": on the approval card, in the notification, in the Inbox title and in the Needs you line. This works also when the bot picked the button by its number on the page rather than by its words. The page shows only the site and path: sign-ins, ports, queries and anything that looks like a key are left out, and a checkout page is named only once (#1522, #1524)
 - The Custom API docs now say MCP tools are offered on Anthropic-Messages servers too, not only OpenAI-chat ones (#1219)
+- A bot-written pocket app's check now also drives a real, locked-down headless browser through one round of the app's own buttons, on top of the existing server-side checks, before the app can go live (pa12 K3)
 
 ### Fixed
 - The bot browser now restarts itself when the link to it inside its container stops, instead of staying unreachable until someone restarts it by hand. A popup a page opened and left behind (an abandoned sign-in, a link that opened a new tab) now closes with that page, so popups no longer pile up and wear the browser down. When the bot browser can't be reached, its panel now points to Restart browser and the machine running kwant instead of blaming Docker (#1508)
