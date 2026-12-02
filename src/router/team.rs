@@ -1096,6 +1096,17 @@ pub const TEAM_BUILDING_NOTE: &str = "(kwant routing note: this message asks to 
     so it came to you as the lead. Work out which bots it needs, then propose them all on one card with \
     propose_hire, using members and new_team. The person approves the card; nothing is created before that.)";
 
+/// Nouns that make the word before them part of a thing being built or worked on rather than a
+/// part of kwant: "build the team page", "add a channel filter", "rename the key column". Shared by
+/// [`is_team_building_request`] and the guide's kwant-question check (`server::guide`).
+pub const OTHER_NOUNS: &[&str] = &[
+    "page", "view", "screen", "component", "api", "endpoint", "table", "model", "settings", "list", "filter",
+    "field", "route", "schema", "feature", "tab", "panel", "button", "modal", "form", "member", "members",
+    "picker", "selector", "test", "tests", "id", "name", "lead", "channel", "description", "instructions",
+    "workspace", "folder", "repo", "icon", "discussion", "meeting", "chat", "avatar", "card", "column", "columns",
+    "dashboard", "pr", "logo", "service", "services",
+];
+
 /// "Create a team to…", "hire a few bots", "assemble a squad of agents": a request to put bots
 /// together, as opposed to code that mentions teams ("build the team page", "add a team filter").
 pub fn is_team_building_request(prompt: &str) -> bool {
@@ -1106,13 +1117,6 @@ pub fn is_team_building_request(prompt: &str) -> bool {
     const WEAK_VERBS: &[&str] = &["put", "make", "start"];
     const GROUPS: &[&str] = &["team", "teams", "crew", "squad", "bots", "agents", "specialists"];
     const MEMBERS: &[&str] = &["bot", "bots", "agent", "agents", "someone", "specialist", "specialists", "people"];
-    /// After the group word, these make it a thing in the app rather than bots to hire.
-    const OTHER_NOUNS: &[&str] = &[
-        "page", "view", "screen", "component", "api", "endpoint", "table", "model", "settings", "list", "filter",
-        "field", "route", "schema", "feature", "tab", "panel", "button", "modal", "form", "member", "members",
-        "picker", "selector", "test", "tests", "id", "name", "lead", "channel", "description", "instructions",
-        "workspace", "folder", "repo", "icon", "discussion", "meeting", "chat", "avatar", "card",
-    ];
     /// What may stand between the verb and the group: "put together a small team", "spin up 3 agents".
     const FILLER: &[&str] = &[
         "a", "an", "the", "new", "small", "whole", "full", "together", "up", "my", "our", "some", "few", "couple",
