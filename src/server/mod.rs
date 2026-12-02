@@ -704,6 +704,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/events", get(sse::sse_handler))
         .merge(show_once::routes::router())
         .merge(crate::pocket::host_api::router())
+        .merge(crate::pocket::made::kits_api::router())
         // pa4c: the person's edits to a quiz draft's questions (person only, behind pocket_apps)
         .merge(quiz_draft_api::router())
         .fallback(crate::embedded::static_handler)
