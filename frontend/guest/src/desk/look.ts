@@ -3,6 +3,10 @@
 import { MOOD_FINISHED, MOOD_THINKING, QM_FRAME } from '../art';
 import { h, paint, svg } from '../dom';
 import { BL_BODY, BL_BODY_SMALL, BL_PALETTE, BL_SMALL_TRANSFORM, DESK_ICONS, MOOD_FAILED } from './bell-art';
+import { SA_BODY, SA_BODY_SMALL, SA_PALETTE, SA_SMALL_TRANSFORM } from '../santa-art';
+
+/** santa-public: a `make: "santa"` desk's bot is Santa, the real ModernAvatar Santa, in every bar and bubble. */
+export const face = { santa: false };
 
 const NS = 'http://www.w3.org/2000/svg';
 
@@ -19,10 +23,11 @@ export function bell(size: 28 | 64 | 96, mood?: Mood, label?: string): HTMLEleme
   s.setAttribute('class', 'px');
   s.setAttribute('aria-hidden', 'true');
   s.append(paint(QM_FRAME));
-  const body = paint(small ? BL_BODY_SMALL : BL_BODY, 'qm-body', BL_PALETTE);
+  const sa = face.santa;
+  const body = sa ? paint(small ? SA_BODY_SMALL : SA_BODY, 'qm-body', SA_PALETTE) : paint(small ? BL_BODY_SMALL : BL_BODY, 'qm-body', BL_PALETTE);
   if (small) {
     const wrap = document.createElementNS(NS, 'g');
-    wrap.setAttribute('transform', BL_SMALL_TRANSFORM);
+    wrap.setAttribute('transform', sa ? SA_SMALL_TRANSFORM : BL_SMALL_TRANSFORM);
     wrap.append(body);
     s.append(wrap);
   } else s.append(body);

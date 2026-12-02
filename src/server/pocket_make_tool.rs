@@ -33,7 +33,7 @@
 use super::continuity::SelfScope;
 use super::quizmaster_tools::PocketOrigin;
 use super::AppState;
-use crate::pocket::made::{dry_run, spec as made_spec, versions};
+use crate::pocket::made::{check, dry_run, spec as made_spec, versions};
 use crate::pocket::{desk, gather, kits, queue, santa, split, wall, CreateRequest};
 use serde_json::{json, Value};
 
@@ -190,7 +190,7 @@ fn rules(on: &[&str]) -> String {
 
 /// The tool that makes `kit` from chat on this build, and that kit's own rules. `None`: this build
 /// has no chat tool for it (queue, gather and wall on this base).
-fn kit_tool(kit: &str) -> Option<(&'static str, String)> {
+pub(crate) fn kit_tool(kit: &str) -> Option<(&'static str, String)> {
     match kit {
         crate::kits::quiz::KIT_ID => Some(("pocket_create", super::quizmaster_tools::template())),
         santa::ID => Some((super::santa_tool::TOOL, super::santa_tool::RULES.to_string())),
@@ -220,7 +220,7 @@ fn on_now(on: &[&str]) -> String {
     format!("On this kwant now: {}.", list.join(", "))
 }
 
-fn name_of(kit: &str) -> &'static str {
+pub(crate) fn name_of(kit: &str) -> &'static str {
     KITS.iter().find(|(id, ..)| *id == kit).map(|(_, n, _)| *n).unwrap_or("kit")
 }
 
@@ -486,7 +486,16 @@ async fn check(state: &AppState, scope: &SelfScope, args: &Value) -> ToolResult 
     let spec: Value = serde_json::from_str(&row.spec).unwrap_or(Value::Null);
     let result = match made_spec::validate(&spec) {
         Err(m) => Err(m),
-        Ok(()) => dry_run::run(state, &spec).await,
+        Ok(()) => match dry_run::run(state, &spec).await {
+            Ok(mut done) => match check::run(state, &code, version).await {
+                Ok(more) => {
+                    done.extend(more);
+                    Ok(done)
+                }
+                Err(e) => Err(e),
+            },
+            Err(e) => Err(e),
+        },
     };
     match result {
         Ok(done) => {

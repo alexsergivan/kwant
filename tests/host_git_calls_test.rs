@@ -54,6 +54,7 @@ const DYNAMIC_OK: &[(&str, &str, &str)] = &[
     ("pocket/address.rs", "bin", "tailscale, from the fixed TAILSCALE_PATHS list, for a read-only `funnel status --json` (pa10a); never git"),
     ("pocket/tunnel.rs", "bin", "cloudflared, checked with --version: one already installed (PATH or the usual places), or the pinned, SHA-256-checked GitHub release kwant downloaded (pa6); never git"),
     ("pocket/tunnel.rs", "&bin", "that same checked cloudflared, running the quick tunnel to the guest port (pa6); never git"),
+    ("pocket/made/check.rs", "chrome", "Chrome/Chromium for the pocket-app browser check (pa12 K3), found by sandbox::computer::local_chrome_path (KWNT_CHROME_PATH, the usual install paths, then PATH) and launched with check_args only; never git"),
     ("pocket/tunnel.rs", "awake_bin", "/usr/bin/caffeinate from keep_awake_command, macOS only, holding the Mac awake while pockets are live (pa6); never git"),
 ];
 

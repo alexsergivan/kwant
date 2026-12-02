@@ -10,6 +10,7 @@ import { join, extname } from 'node:path';
 import { FakeBox, CSP, KIWI_SVG } from './views.mjs';
 import { SantaBox } from './santa.mjs';
 import { DeskBox } from './desk.mjs';
+import { SantaHostBox } from './santa-host.mjs';
 import { SplitBox } from './split.mjs';
 import { GatherBox } from './gather.mjs';
 import { RemoteBox } from './remote.mjs';
@@ -32,7 +33,7 @@ export function startFake({ port = 8731, dist = DIST, actionDelayMs = 400, boot 
     // (wall.mjs), desk- the front desk (desk.mjs), split- Split costs (split.mjs), queue- and screen-queue- the Queue ticket and its big screen (queue.mjs), made-,
     // screen-made- and remote-made- a pa12 "Make your own" pocket on its three surfaces (made.mjs); the rest are quiz scenarios.
     if (!boxes.has(code))
-      boxes.set(code, /^(screen-|remote-)?made-/.test(code) ? new MadeBox(code) : code.startsWith('queue-') || code.startsWith('screen-queue-') ? new QueueBox(code) : code.startsWith('wall-') || code.startsWith('screen-wall-') ? new WallBox(code) : code.startsWith('santa-') ? new SantaBox(code) : code.startsWith('desk-') ? new DeskBox(code) : code.startsWith('split-') ? new SplitBox(code) : code.startsWith('gather-') ? new GatherBox(code) : code.startsWith('screen-') ? new ScreenBox(code) : code.startsWith('remote-') ? new RemoteBox(code) : new FakeBox(code));
+      boxes.set(code, /^(screen-|remote-)?made-/.test(code) ? new MadeBox(code) : code.startsWith('queue-') || code.startsWith('screen-queue-') ? new QueueBox(code) : code.startsWith('wall-') || code.startsWith('screen-wall-') ? new WallBox(code) : code.startsWith('santahost-') ? new SantaHostBox(code) : code.startsWith('santa-') ? new SantaBox(code) : code.startsWith('desk-') ? new DeskBox(code) : code.startsWith('split-') ? new SplitBox(code) : code.startsWith('gather-') ? new GatherBox(code) : code.startsWith('screen-') ? new ScreenBox(code) : code.startsWith('remote-') ? new RemoteBox(code) : new FakeBox(code));
     return boxes.get(code);
   };
 
@@ -68,7 +69,7 @@ export function startFake({ port = 8731, dist = DIST, actionDelayMs = 400, boot 
       }
       return send(res, 200, html, TYPES['.html'], { 'Content-Security-Policy': CSP, 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' });
     }
-    m = p.match(/^\/api\/pocket\/((?:screen|remote)-[^/]+)\/(host\/[\w/-]+)$/);
+    m = p.match(/^\/api\/pocket\/((?:screen|remote|santahost)-[^/]+)\/(host\/[\w/-]+)$/);
     if (m) {
       const [, code, what] = m;
       let body = '';
@@ -151,6 +152,9 @@ export function startFake({ port = 8731, dist = DIST, actionDelayMs = 400, boot 
     if (code.startsWith('screen-')) {
       const signed = (req.headers.cookie ?? '').includes(`kph_${code}=`);
       if (new URL(req.url, 'http://x').searchParams.get('view') !== 'screen' || box(code).handle('host/state?view=screen', {}, { signed }).status !== 200) return socket.destroy();
+    } else if (code.startsWith('santahost-')) {
+      const signed = (req.headers.cookie ?? '').includes(`kph_${code}=`);
+      if (new URL(req.url, 'http://x').searchParams.get('view') !== 'host' || box(code).handle('host/state', {}, { signed }).status !== 200) return socket.destroy();
     } else if (code.startsWith('remote-')) {
       const kph = (req.headers.cookie ?? '').match(new RegExp(`kph_${code}=(\\w+)`))?.[1] ?? false;
       if (new URL(req.url, 'http://x').searchParams.get('view') !== 'host' || box(code).handle('host/state', {}, { signed: kph }).status !== 200) return socket.destroy();
@@ -173,7 +177,7 @@ export function startFake({ port = 8731, dist = DIST, actionDelayMs = 400, boot 
       if (typeof view === 'function') view(b);
       b.version++;
     } else b.set(view);
-    const data = Buffer.from(JSON.stringify({ type: 'state', ...(b instanceof ScreenBox || b instanceof RemoteBox || b instanceof WallBox || b instanceof QueueBox || b instanceof MadeBox ? b.env() : b.env(view)) }));
+    const data = Buffer.from(JSON.stringify({ type: 'state', ...(b instanceof ScreenBox || b instanceof RemoteBox || b instanceof SantaHostBox || b instanceof WallBox || b instanceof QueueBox || b instanceof MadeBox ? b.env() : b.env(view)) }));
     const head = data.length < 126 ? Buffer.from([0x81, data.length]) : Buffer.from([0x81, 126, data.length >> 8, data.length & 255]);
     for (const s of sockets.get(code) ?? []) s.write(Buffer.concat([head, data]));
   };
