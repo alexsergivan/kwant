@@ -4,6 +4,7 @@
 // {name} (by name, for "That's me"), action {name, body}, ws (`{type:"state", ...}` pushes, `signed_out`, `gone`, `removed`;
 // without WebSocket the page polls state every 2 s). Same origin only: the CSP allows nothing else.
 import type { Answer, BoardRow, GuestView, Question, Retention, Reveal, Team } from './view';
+import { MadeWith, madeWithFrom } from './madewith';
 
 export interface Env {
   fetch: typeof fetch;
@@ -231,6 +232,8 @@ export class Api<V = GuestView> {
   private last: unknown;
   /** Where the view comes from: the guest's own `state` and `ws`, or the big screen's `host/state?view=screen` and `ws?view=screen`. */
   statePath = 'state';
+  /** The box's `made_with` strip from the last envelope that had one (madewith.ts). */
+  madeWith: MadeWith | undefined;
   wsPath = 'ws';
   constructor(private env: Env, readonly code: string, private parse: Parse<V> = fromState as unknown as Parse<V>) {
     this.base = `/api/pocket/${encodeURIComponent(code)}`;
@@ -268,6 +271,9 @@ export class Api<V = GuestView> {
    * where it is: a slow HTTP reply (an answer, a join) can land after a newer push, and the page must not go back to it.
    */
   take(json: unknown): V | undefined {
+    // santa-public v2: a box with `made_with` on sends it in every envelope; a 204 or a reply without it keeps the last.
+    const mw = madeWithFrom(json);
+    if (mw) this.madeWith = mw;
     const s = this.parse(json, this.memo);
     if (s?.version !== undefined && this.version !== undefined && s.version < this.version) return undefined;
     if (s?.version !== undefined) this.version = s.version;

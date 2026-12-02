@@ -9,7 +9,8 @@
 //!
 //! Limits: 20 messages an hour per guest (the 21st is a 429 `slow_down`), 1,000 characters a
 //! message (413 `too_long`), `max_guests` guests (409 `guest_max`), and `daily_cap` bot replies
-//! a day for the whole pocket: past it a message is saved and waits for the host (no model call).
+//! a day for the whole pocket: past it a message is saved and waits for the host (no model call);
+//! on a make desk Santa's [`RESTING`] line answers it instead and no host is told.
 //! The host's `set_cap` changes that limit on a running desk (it wins over the spec's).
 //!
 //! Retention: a guest's data goes 7 days after their last message (their row, keys, events,
@@ -23,7 +24,7 @@
 //! host's to undo (`decline`); its guest's chat stays until the day after the slot, and after
 //! that the seat stays taken with no name (`guest` and `name` null on the host's view).
 
-use super::kits::{Kit, KitCtx, KitError, KitRules, Player, Retention, Viewer, DEFAULT_MAX_PLAYERS};
+use super::kits::{Kit, KitCtx, KitError, KitRules, Player, Retention, Viewer, DEFAULT_MAX_PLAYERS, MAX_CEILING};
 use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -37,6 +38,11 @@ pub const PER_HOUR: usize = 20;
 pub const MAX_CHARS: usize = 1000;
 /// Days a guest's data stays after their last message; also days after the end for the pocket.
 pub const KEEP_DAYS: i64 = 7;
+/// santa-public round 4: [`KEEP_DAYS`] on a make desk. A guest holds a seat only while their chat
+/// is kept, so a public desk's seats serve its `max_guests` new guests a day (one network: 3 an
+/// hour, at most 72 a day), and a desk that makes `make_daily` Santas a day never runs out of
+/// seats first. The organizer's card (with their organizer link) goes with the chat.
+pub const MAKE_KEEP_DAYS: i64 = 1;
 /// Characters of the house guide.
 pub const GUIDE_MAX: usize = 12_000;
 /// Bot replies a day for the whole pocket: the default and the bounds.
@@ -98,6 +104,33 @@ pub const REQ_PER_HOUR: usize = 6;
 /// Open times the bot's note lists, soonest first.
 pub const BOT_SLOTS_MAX: usize = 30;
 
+// ---- santa-public: a desk whose bot makes Secret Santas ----
+
+/// `spec.make`: the desk's bot makes one thing for a guest, with one tool, and nothing else
+/// (`server/santa_desk.rs`). Only `santa` exists.
+pub const MAKE_SANTA: &str = "santa";
+/// Santas a make desk may make in a day (the box's date): the default and the most.
+pub const MAKE_DAILY: u64 = 200;
+pub const MAKE_DAILY_MAX: u64 = 200;
+/// santa-public round 3: a reservation nobody finished (the box stopped mid-make) stops holding
+/// the guest's place after this long.
+pub const MAKING_STALE_MINUTES: i64 = 5;
+/// What `make_reserve` says while another `santa_create` for the same guest is running.
+pub const MAKING_NOW: &str = "This guest's Secret Santa is being made right now. Its card will show in this chat in a moment.";
+/// How long a made Santa's links and title may be on the guest's card.
+pub const MADE_URL_MAX: usize = 2048;
+/// A make desk's most bot replies a day: a public desk answers many strangers (a Santa takes
+/// about 6 replies), so its `daily_cap` and the host's `set_cap` go up to this: 1500 is ~250
+/// Santas, so `make_daily` (at most 200) binds first (santa-public round 5).
+pub const MAKE_DAILY_CAP_MAX: u64 = 1500;
+/// santa-public round 5: what a make desk's Santa says, in the bot's place, to every message past
+/// the daily cap. Nobody waits for a host there; no model call, not counted against the cap.
+pub const RESTING: &str = "I've made all the Secret Santas I can for today. Please come back tomorrow.";
+pub const MADE_TITLE_MAX: usize = 80;
+/// The made card's short facts (budget, dates, a name in a pair) and its most pairs.
+const MADE_FACT_MAX: usize = 40;
+const MADE_PAIRS_MAX: usize = 60;
+
 pub const REQUESTED: &str = "requested";
 pub const CONFIRMED: &str = "confirmed";
 pub const DECLINED: &str = "declined";
@@ -132,7 +165,8 @@ struct St {
     next: u64,
     #[serde(default)]
     guests: BTreeMap<String, G>,
-    /// The host's `set_cap` (10 to 200); it wins over the spec's `daily_cap`.
+    /// The host's `set_cap` (10 to [`cap_max`]: 200, or 1500 on a make desk); it wins over the
+    /// spec's `daily_cap`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cap: Option<u64>,
     /// What the bot's turns cost, summed over the turns whose engine said (`priced_turns`).
@@ -150,6 +184,9 @@ struct St {
     /// at the end); the Inbox's Done row says "Ended with N unanswered".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ended_unanswered: Option<u64>,
+    /// santa-public: Santas made today (reserved before each is made, given back if it fails).
+    #[serde(default)]
+    made_today: u64,
 }
 
 /// pa13b: a confirmed seat kept after its guest's data went: the seat stays taken, nameless.
@@ -192,6 +229,76 @@ struct G {
     /// pa13b: when this guest's requests of the last hour came.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     reqs: Vec<DateTime<Utc>>,
+    /// santa-public: the Secret Santa this guest organizes (made by the bot on a make desk).
+    /// Shown in this guest's own view only, never the host's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    made: Option<Made>,
+    /// santa-public round 3: a `santa_create` for this guest holds this from `make_reserve` until
+    /// `made` or `make_release`, so a second one waits its turn (stale after [`MAKING_STALE_MINUTES`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    making: Option<DateTime<Utc>>,
+}
+
+/// santa-public: what a make desk made for one guest, for that guest's card. `organizer_url`
+/// carries the Santa's host key: it is in this guest's view and nowhere else (no host view, no
+/// event, no log line; its `Debug` leaves it out).
+#[derive(Clone, Serialize, Deserialize)]
+struct Made {
+    code: String,
+    title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gift_on: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    join_url: Option<String>,
+    organizer_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    budget: Option<String>,
+    /// Everyone sees who gave to whom at `reveal_at` (false: never).
+    #[serde(default)]
+    reveal: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reveal_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    keep_apart: Vec<[String; 2]>,
+    /// The day the Santa's data is deleted (YYYY-MM-DD, UTC).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    delete_on: Option<String>,
+    at: DateTime<Utc>,
+}
+
+impl Made {
+    /// The ready card as a bot message in the maker's own thread: `card.kind` is `santa_ready`.
+    /// Rendered into that guest's view only, never stored in the thread the bot or host reads.
+    fn message(&self) -> Value {
+        let mut card = json!({
+            "kind": "santa_ready",
+            "code": self.code,
+            "title": self.title,
+            "join_url": self.join_url,
+            "qr": self.join_url,
+            "organizer_url": self.organizer_url,
+            "reveal": self.reveal,
+            "reveal_at": self.reveal_at,
+            "keep_apart": self.keep_apart,
+        });
+        let optional = [("gift_on", &self.gift_on), ("budget", &self.budget), ("delete_on", &self.delete_on)];
+        for (k, v) in optional.into_iter().filter_map(|(k, v)| Some((k, v.as_ref()?))) {
+            card[k] = json!(v);
+        }
+        json!({
+            "id": format!("santa_ready_{}", self.code),
+            "from": "bot",
+            "text": format!("Your Secret Santa \"{}\" is ready.", self.title),
+            "at": self.at,
+            "card": card,
+        })
+    }
+}
+
+impl std::fmt::Debug for Made {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Made").field("code", &self.code).field("at", &self.at).finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -439,19 +546,68 @@ fn spec_str<'a>(spec: &'a Value, field: &str) -> &'a str {
 }
 
 pub fn daily_cap(spec: &Value) -> u64 {
-    spec.get("daily_cap").and_then(Value::as_u64).unwrap_or(DAILY_CAP).clamp(DAILY_CAP_MIN, DAILY_CAP_MAX)
+    spec.get("daily_cap").and_then(Value::as_u64).unwrap_or(DAILY_CAP).clamp(DAILY_CAP_MIN, cap_max(spec))
+}
+
+/// The most `daily_cap` may be: [`DAILY_CAP_MAX`], or [`MAKE_DAILY_CAP_MAX`] on a make desk.
+pub fn cap_max(spec: &Value) -> u64 {
+    if makes_santa(spec) { MAKE_DAILY_CAP_MAX } else { DAILY_CAP_MAX }
 }
 
 /// The limit in force: the host's `set_cap`, else the spec's.
 fn cap_now(spec: &Value, s: &St) -> u64 {
-    s.cap.map_or_else(|| daily_cap(spec), |c| c.clamp(DAILY_CAP_MIN, DAILY_CAP_MAX))
+    s.cap.map_or_else(|| daily_cap(spec), |c| c.clamp(DAILY_CAP_MIN, cap_max(spec)))
 }
 
 /// A cost a turn reported, as `cost_usd` on `answer`/`handoff`; nonsense is ignored.
 pub const COST_MAX_USD: f64 = 100.0;
 
+/// Days a guest's chat (and seat) stays after their last message: [`MAKE_KEEP_DAYS`] on a make
+/// desk, else [`KEEP_DAYS`].
+pub fn keep_days(spec: &Value) -> i64 {
+    if makes_santa(spec) { MAKE_KEEP_DAYS } else { KEEP_DAYS }
+}
+
 pub fn max_guests(spec: &Value) -> usize {
-    spec.get("max_guests").and_then(Value::as_u64).unwrap_or(MAX_GUESTS).clamp(1, DEFAULT_MAX_PLAYERS as u64) as usize
+    let (default, most) = if makes_santa(spec) { (MAX_CEILING as u64, MAX_CEILING as u64) } else { (MAX_GUESTS, DEFAULT_MAX_PLAYERS as u64) };
+    spec.get("max_guests").and_then(Value::as_u64).unwrap_or(default).clamp(1, most) as usize
+}
+
+/// santa-public: the desk's bot makes Secret Santas (`make: "santa"`).
+pub fn makes_santa(spec: &Value) -> bool {
+    spec.get("make").and_then(Value::as_str) == Some(MAKE_SANTA)
+}
+
+/// santa-public: Santas a make desk may make a day.
+pub fn make_daily(spec: &Value) -> u64 {
+    spec.get("make_daily").and_then(Value::as_u64).unwrap_or(MAKE_DAILY).clamp(1, MAKE_DAILY_MAX)
+}
+
+/// santa-public: the code of the Santa this guest organizes, if the desk made one for them.
+pub fn made_code(state: &Value, guest: &str) -> Option<String> {
+    load(state).guests.get(guest).and_then(|g| g.made.as_ref()).map(|m| m.code.clone())
+}
+
+/// santa-public: the desk's state as a log line would print it (the made card's `Debug` has no
+/// link), for tests.
+#[cfg(test)]
+pub fn debug_state(state: &Value) -> String {
+    format!("{:?}", load(state).guests)
+}
+
+/// A link for the made card: http(s), or a path on this box (`/p/…`, a box with no address yet),
+/// one line, not too long.
+fn made_url(v: &Value) -> Option<String> {
+    v.as_str()
+        .map(str::trim)
+        .filter(|u| u.starts_with("https://") || u.starts_with("http://") || (u.starts_with("/p/") && !u.starts_with("/p//")))
+        .filter(|u| u.len() <= MADE_URL_MAX && !u.chars().any(|c| c.is_control() || c.is_whitespace() || c == '\\'))
+        .map(str::to_string)
+}
+
+/// One short fact for the made card (a budget, a date, a name): trimmed, cut, never empty.
+fn made_fact(v: &Value) -> Option<String> {
+    v.as_str().map(|t| cut(t.trim(), MADE_FACT_MAX)).filter(|t| !t.is_empty())
 }
 
 /// The house guide (the bot's facts).
@@ -484,6 +640,7 @@ impl St {
             self.day = today;
             self.replies_today = 0;
             self.messages_today = 0;
+            self.made_today = 0;
         }
     }
 
@@ -557,8 +714,17 @@ impl St {
         !slot.past(now) && self.open_seats(slot) > 0
     }
 
-    /// Past the daily cap: the guest waits for the host, with one `daily_cap` note a day.
-    fn cap(&mut self, pid: &str, now: DateTime<Utc>) {
+    /// Past the daily cap: the guest waits for the host, with one `daily_cap` note a day. On a make
+    /// desk (`make`) nobody is behind it: Santa's [`RESTING`] line instead, on every capped
+    /// message, with no wait, no note and nothing for a host (santa-public round 5).
+    fn cap(&mut self, pid: &str, now: DateTime<Utc>, make: bool) {
+        if make {
+            let g = self.guests.entry(pid.to_string()).or_default();
+            g.pending.clear();
+            g.busy = false;
+            self.push(pid, BOT, RESTING.to_string(), now, None, None);
+            return;
+        }
         let today = local_day(now).to_string();
         let note = {
             let g = self.guests.entry(pid.to_string()).or_default();
@@ -594,9 +760,10 @@ impl G {
         slots.iter().find(|x| x.id == b.slot)?.local().map(|t| t.date() + Duration::days(1))
     }
 
-    /// 7 days after the guest's last message, or the day after their booking if that's later.
-    fn delete_on(&self, slots: &[Slot]) -> Option<String> {
-        let last = self.last_at.map(|t| local_day(t) + Duration::days(KEEP_DAYS));
+    /// `keep` days ([`keep_days`]) after the guest's last message, or the day after their booking
+    /// if that's later.
+    fn delete_on(&self, slots: &[Slot], keep: i64) -> Option<String> {
+        let last = self.last_at.map(|t| local_day(t) + Duration::days(keep));
         last.max(self.booked_until(slots)).map(|d| d.to_string())
     }
 
@@ -699,7 +866,7 @@ fn host_text(body: &Value) -> Result<String, KitError> {
 pub struct Desk;
 
 impl Desk {
-    fn guest_row(s: &St, slots: &[Slot], p: &Player) -> Value {
+    fn guest_row(s: &St, slots: &[Slot], keep: i64, p: &Player) -> Value {
         let g = s.guests.get(&p.id);
         let last = g.and_then(|g| g.msgs.iter().rev().find(|m| m.from != NOTE)).map(|m| json!({ "from": m.from, "text": cut(&m.text, LAST_MAX), "at": m.at }));
         json!({
@@ -711,7 +878,7 @@ impl Desk {
             "last": last,
             "unread": g.map_or(0, G::unread),
             "msgs": g.map_or(0, |g| g.msgs.iter().filter(|m| m.from != NOTE).count()),
-            "delete_on": g.and_then(|g| g.delete_on(slots)),
+            "delete_on": g.and_then(|g| g.delete_on(slots, keep)),
             "booking": g.and_then(|g| g.booking.as_ref()).map(|b| json!({ "slot": b.slot, "state": b.state })),
         })
     }
@@ -719,12 +886,13 @@ impl Desk {
     /// The host's guest list, newest activity first.
     fn guest_list(ctx: &KitCtx, s: &St) -> Vec<Value> {
         let slots = s.slots(ctx.spec);
+        let keep = keep_days(ctx.spec);
         let mut rows: Vec<(DateTime<Utc>, Value)> = ctx
             .players
             .iter()
             .map(|p| {
                 let at = s.guests.get(&p.id).and_then(|g| g.msgs.last().map(|m| m.at)).unwrap_or(p.joined_at);
-                (at, Self::guest_row(s, &slots, p))
+                (at, Self::guest_row(s, &slots, keep, p))
             })
             .collect();
         rows.sort_by_key(|a| std::cmp::Reverse(a.0));
@@ -738,9 +906,10 @@ impl Desk {
             "place": spec_str(spec, "place"),
             "host_name": spec_str(spec, "host_name"),
             "bot": bot_face(spec),
-            "keep_days": KEEP_DAYS,
+            "keep_days": keep_days(spec),
             "mode": if is_booking(spec) { MODE_BOOKING } else { MODE_GUIDE },
             "what": Some(spec_str(spec, "what")).filter(|w| !w.is_empty()),
+            "make": makes_santa(spec).then_some(MAKE_SANTA),
         })
     }
 
@@ -811,13 +980,20 @@ impl Desk {
             "id": me,
             "name": player.map(|p| p.name.as_str()),
             "creature": player.map(|p| p.avatar.as_str()),
-            "delete_on": g.and_then(|g| g.delete_on(&s.slots(ctx.spec))),
+            "delete_on": g.and_then(|g| g.delete_on(&s.slots(ctx.spec), keep_days(ctx.spec))),
         });
         v["starters"] = json!(starters(ctx.spec));
         v["messages"] = json!(messages(g, true));
         v["waiting_for_host"] = json!(g.is_some_and(G::waits));
         v["bot_typing"] = json!(g.is_some_and(|g| g.busy));
         v["limits"] = json!({ "per_hour": PER_HOUR, "left_this_hour": left, "next_at": next_at, "max_chars": MAX_CHARS });
+        // santa-public: the Santa this guest organizes, as a ready card on a bot message in its
+        // place in the thread, with its organizer link: this view only
+        if let (Some(m), Some(list)) = (g.and_then(|g| g.made.as_ref()), v["messages"].as_array_mut()) {
+            let later = |x: &Value| x["at"].as_str().and_then(|t| DateTime::parse_from_rfc3339(t).ok()).is_some_and(|t| t > m.at);
+            let at = list.iter().position(later).unwrap_or(list.len());
+            list.insert(at, m.message());
+        }
         if is_booking(ctx.spec) {
             v["slots"] = json!(Self::guest_slots(ctx.spec, s, ctx.now));
             v["my_booking"] = Self::my_booking(ctx.spec, s, g);
@@ -1037,7 +1213,7 @@ impl Desk {
         s.messages_today += 1;
         s.push(pid, GUEST, text.clone(), now, client_id, None);
         if s.replies_today >= cap_now(ctx.spec, s) {
-            s.cap(pid, now);
+            s.cap(pid, now, makes_santa(ctx.spec));
         } else {
             let g = s.guests.entry(pid.to_string()).or_default();
             g.pending.push(text);
@@ -1055,12 +1231,19 @@ impl Kit for Desk {
         "Guest guide or booking desk"
     }
 
+    /// santa-public: a make desk takes up to [`MAX_CEILING`] guests (its `max_guests`, checked in `admit`).
+    fn player_ceiling(&self, spec: &Value) -> usize {
+        if makes_santa(spec) { MAX_CEILING } else { DEFAULT_MAX_PLAYERS }
+    }
+
     fn rules(&self, spec: &Value) -> KitRules {
         KitRules {
-            retention: Retention::AfterLastMessage { days: KEEP_DAYS },
+            retention: Retention::AfterLastMessage { days: keep_days(spec) },
             needs_pin: spec.get("needs_pin").and_then(Value::as_bool).unwrap_or(true),
-            // The kit's own `max_guests` is checked in `admit`, so a full desk says `guest_max`
-            max_players: DEFAULT_MAX_PLAYERS,
+            // santa-public round 4: a make desk's seats are its `max_guests` (up to
+            // [`MAX_CEILING`]), counted in `admit`, which the core runs first
+            // ([`Kit::seats_in_admit`]), so a full make desk says `guest_max`. Other desks keep 60.
+            max_players: self.player_ceiling(spec),
             guest_actions: if is_booking(spec) { &["say", "request", "cancel"] } else { &["say"] },
             host_actions: if is_booking(spec) { &["reply", "resolve", "set_cap", "confirm", "decline", "set_slots"] } else { &["reply", "resolve", "set_cap"] },
         }
@@ -1090,9 +1273,25 @@ impl Kit for Desk {
         if spec.get("guide").is_some_and(|v| !v.is_null() && !v.is_string()) {
             return Err("guide must be text.".into());
         }
+        let make = match spec.get("make") {
+            None | Some(Value::Null) => false,
+            Some(Value::String(m)) if m == MAKE_SANTA => true,
+            _ => return Err(format!("make must be {MAKE_SANTA:?} or left out.")),
+        };
+        if make && booking {
+            return Err("A desk that makes Secret Santas can't take bookings too.".into());
+        }
+        if let Some(c) = spec.get("make_daily").filter(|v| !v.is_null()) {
+            if !make {
+                return Err("make_daily needs make.".into());
+            }
+            if !c.as_u64().is_some_and(|c| (1..=MAKE_DAILY_MAX).contains(&c)) {
+                return Err(format!("make_daily must be a whole number from 1 to {MAKE_DAILY_MAX}."));
+            }
+        }
         let g = guide(spec);
-        // A booking desk answers from its times; its guide is optional
-        if g.is_empty() && !booking {
+        // A booking desk answers from its times and a make desk from its own rules; their guide is optional
+        if g.is_empty() && !booking && !make {
             return Err("Write the house guide: the facts the bot answers from.".into());
         }
         if booking {
@@ -1104,13 +1303,15 @@ impl Kit for Desk {
             return Err(format!("The house guide can have up to {GUIDE_MAX} characters."));
         }
         if let Some(c) = spec.get("daily_cap").filter(|v| !v.is_null()) {
-            if !c.as_u64().is_some_and(|c| (DAILY_CAP_MIN..=DAILY_CAP_MAX).contains(&c)) {
-                return Err(format!("daily_cap must be a whole number from {DAILY_CAP_MIN} to {DAILY_CAP_MAX}."));
+            let most = if make { MAKE_DAILY_CAP_MAX } else { DAILY_CAP_MAX };
+            if !c.as_u64().is_some_and(|c| (DAILY_CAP_MIN..=most).contains(&c)) {
+                return Err(format!("daily_cap must be a whole number from {DAILY_CAP_MIN} to {most}."));
             }
         }
         if let Some(m) = spec.get("max_guests").filter(|v| !v.is_null()) {
-            if !m.as_u64().is_some_and(|m| (1..=DEFAULT_MAX_PLAYERS as u64).contains(&m)) {
-                return Err(format!("max_guests must be a whole number from 1 to {DEFAULT_MAX_PLAYERS}."));
+            let most = (if make { MAX_CEILING } else { DEFAULT_MAX_PLAYERS }) as u64;
+            if !m.as_u64().is_some_and(|m| (1..=most).contains(&m)) {
+                return Err(format!("max_guests must be a whole number from 1 to {most}."));
             }
         }
         if let Some(st) = spec.get("starters").filter(|v| !v.is_null()) {
@@ -1132,6 +1333,14 @@ impl Kit for Desk {
 
     fn init(&self, _spec: &Value) -> Value {
         serde_json::to_value(St { v: 1, ..St::default() }).unwrap_or(Value::Null)
+    }
+
+    fn strangers(&self, spec: &Value) -> bool {
+        makes_santa(spec)
+    }
+
+    fn seats_in_admit(&self, spec: &Value) -> bool {
+        makes_santa(spec)
     }
 
     fn admit(&self, ctx: &KitCtx, _state: &Value, _name_key: &str) -> Result<(), KitError> {
@@ -1175,14 +1384,15 @@ impl Kit for Desk {
                 g.waiting = None;
                 g.read_at = Some(ctx.now);
             }
-            // The card's cap stepper: clamped to 10..200. Guests already waiting past the old
+            // The card's cap stepper: clamped to 10..cap_max (200, 1500 on a make desk). Guests already waiting past the old
             // limit stay with the host; their next message goes to the bot while under it.
             (Viewer::Host, "set_cap") => {
                 let cap = body.get("cap").and_then(|c| c.as_i64().or_else(|| c.as_f64().filter(|f| f.is_finite() && f.fract() == 0.0).map(|f| f as i64)));
+                let most = cap_max(ctx.spec);
                 let Some(cap) = cap else {
-                    return Err(KitError::BadInput(format!("cap must be a whole number from {DAILY_CAP_MIN} to {DAILY_CAP_MAX}.")));
+                    return Err(KitError::BadInput(format!("cap must be a whole number from {DAILY_CAP_MIN} to {most}.")));
                 };
-                s.cap = Some(cap.clamp(DAILY_CAP_MIN as i64, DAILY_CAP_MAX as i64) as u64);
+                s.cap = Some(cap.clamp(DAILY_CAP_MIN as i64, most as i64) as u64);
             }
             _ => return Err(KitError::BadInput("That action isn't one this pocket knows.".into())),
         }
@@ -1232,6 +1442,12 @@ impl Kit for Desk {
             "address": null,
             "guests": Self::guest_list(ctx, &s),
         });
+        // santa-public: how many Santas today, never which guest has one or its links
+        if makes_santa(ctx.spec) {
+            let made = if s.day == local_day(ctx.now).to_string() { s.made_today } else { 0 };
+            out["counts"]["santas_made_today"] = json!(made);
+            out["counts"]["make_daily"] = json!(make_daily(ctx.spec));
+        }
         if is_booking(ctx.spec) {
             let slots = s.slots(ctx.spec);
             let future = |id: &str| slots.iter().any(|x| x.id == id && !x.past(ctx.now));
@@ -1280,8 +1496,12 @@ impl Kit for Desk {
                 if g.pending.is_empty() {
                     g.busy = false;
                     json!({ "texts": [] })
+                } else if s.replies_today >= cap && makes_santa(ctx.spec) {
+                    // santa-public round 5: Santa's RESTING line is in the chat; no host is told
+                    s.cap(&pid, ctx.now, true);
+                    json!({ "texts": [], "resting": true })
                 } else if s.replies_today >= cap {
-                    s.cap(&pid, ctx.now);
+                    s.cap(&pid, ctx.now, false);
                     json!({ "texts": [], "capped": true })
                 } else {
                     let texts = std::mem::take(&mut g.pending);
@@ -1322,6 +1542,78 @@ impl Kit for Desk {
                 s.guests.entry(pid).or_default().waiting = Some(Waiting::new(if request { ASK_REQUEST } else { HANDOFF }, why, ctx.now));
                 json!({})
             }
+            // santa-public: one of today's Santas for this guest, before it's made. Refusals are
+            // sentences the bot can say
+            "make_reserve" => {
+                if !makes_santa(ctx.spec) {
+                    return Err(KitError::BadInput("This desk doesn't make anything.".into()));
+                }
+                s.roll(ctx.now);
+                // One make at a time per guest: this runs under the desk's lock, so of two
+                // parallel santa_create calls only one holds the place; the caller checks for a
+                // live Santa after reserving
+                let now = ctx.now;
+                let busy = s.guests.get(&pid).and_then(|g| g.making).is_some_and(|at| now - at < Duration::minutes(MAKING_STALE_MINUTES));
+                if busy {
+                    json!({ "ok": false, "why": MAKING_NOW })
+                } else if s.made_today >= make_daily(ctx.spec) {
+                    json!({ "ok": false, "why": "So many Secret Santas were made here today that the limit is reached. Please come back tomorrow." })
+                } else {
+                    s.made_today += 1;
+                    s.guests.entry(pid).or_default().making = Some(now);
+                    json!({ "ok": true })
+                }
+            }
+            // The Santa couldn't be made: today's count gets its place back
+            "make_release" => {
+                s.roll(ctx.now);
+                s.made_today = s.made_today.saturating_sub(1);
+                if let Some(g) = s.guests.get_mut(&pid) {
+                    g.making = None;
+                }
+                json!({})
+            }
+            // The Santa is made: this guest's card (and only theirs) shows it
+            "made" => {
+                if !makes_santa(ctx.spec) {
+                    return Err(KitError::BadInput("This desk doesn't make anything.".into()));
+                }
+                let code = body.get("code").and_then(Value::as_str).map(str::trim).filter(|c| !c.is_empty() && c.len() <= 64);
+                let organizer = made_url(&body["organizer_url"]);
+                let (Some(code), Some(organizer_url)) = (code, organizer) else {
+                    return Err(KitError::BadInput("made needs code and organizer_url.".into()));
+                };
+                let title = cut(body.get("title").and_then(Value::as_str).unwrap_or("").trim(), MADE_TITLE_MAX);
+                let made = Made {
+                    code: code.to_string(),
+                    title,
+                    gift_on: body.get("gift_on").and_then(Value::as_str).map(|d| cut(d.trim(), 40)).filter(|d| !d.is_empty()),
+                    join_url: made_url(&body["join_url"]),
+                    organizer_url,
+                    budget: made_fact(&body["budget"]),
+                    reveal: body["reveal"].as_bool().unwrap_or(false),
+                    reveal_at: made_fact(&body["reveal_at"]),
+                    keep_apart: body["keep_apart"]
+                        .as_array()
+                        .map(|pairs| {
+                            pairs
+                                .iter()
+                                .filter_map(|p| match p.as_array().map(Vec::as_slice) {
+                                    Some([a, b]) => Some([made_fact(a)?, made_fact(b)?]),
+                                    _ => None,
+                                })
+                                .take(MADE_PAIRS_MAX)
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    delete_on: made_fact(&body["delete_on"]),
+                    at: ctx.now,
+                };
+                let g = s.guests.entry(pid).or_default();
+                g.made = Some(made);
+                g.making = None;
+                json!({})
+            }
             // The worker couldn't go on (its bot is gone): nothing is running for this guest
             "idle" => {
                 let g = s.guests.entry(pid).or_default();
@@ -1349,7 +1641,7 @@ impl Kit for Desk {
                 let last = g.and_then(|g| g.last_at).unwrap_or(p.joined_at);
                 // pa13b: a booked guest's chat stays until the day after their slot
                 let booked = g.and_then(|g| g.booked_until(&slots)).is_some_and(|d| local_day(ctx.now) < d);
-                last + Duration::days(KEEP_DAYS) <= ctx.now && !booked
+                last + Duration::days(keep_days(ctx.spec)) <= ctx.now && !booked
             })
             .map(|p| p.id.clone())
             .collect()
@@ -1365,7 +1657,7 @@ impl Kit for Desk {
                 "id": p.id,
                 "name": p.name,
                 "creature": p.avatar,
-                "delete_on": g.and_then(|g| g.delete_on(&s.slots(ctx.spec))),
+                "delete_on": g.and_then(|g| g.delete_on(&s.slots(ctx.spec), keep_days(ctx.spec))),
                 "waiting": g.is_some_and(G::waits),
                 "handoff_reason": g.and_then(|g| g.handoff_reason(&p.name)),
                 "booking": g.and_then(|g| g.booking.as_ref()).map(|b| json!({ "slot": b.slot, "state": b.state, "note": b.note, "text": b.text, "at": b.at, "by": b.by() })),
@@ -1519,6 +1811,34 @@ mod tests {
 
     fn players(now: DateTime<Utc>) -> Vec<Player> {
         ["ann", "ben"].iter().map(|n| Player { id: format!("pl_{n}"), name: n.to_string(), avatar: "fox".into(), team: None, joined_at: now }).collect()
+    }
+
+    #[test]
+    fn a_make_desk_makes_one_santa_at_a_time_per_guest() {
+        let now = Utc::now();
+        let spec = json!({ "title": "Santa desk", "make": "santa", "needs_pin": false });
+        let players = players(now);
+        let mut st = Desk.init(&spec);
+        let ev = |st: &mut Value, at: DateTime<Utc>, name: &str, who: &str| {
+            let mut ctx = KitCtx::new(&spec, &players, at);
+            Desk.server_event(&mut ctx, st, name, &json!({ "guest": who })).unwrap()
+        };
+        assert_eq!(ev(&mut st, now, "make_reserve", "pl_ann")["ok"], true);
+        let again = ev(&mut st, now, "make_reserve", "pl_ann");
+        assert_eq!(again["ok"], false, "the second waits while the first is made");
+        assert_eq!(again["why"], MAKING_NOW);
+        assert_eq!(ev(&mut st, now, "make_reserve", "pl_ben")["ok"], true, "another guest isn't held up");
+        // Given back: the next one may go
+        ev(&mut st, now, "make_release", "pl_ann");
+        assert_eq!(ev(&mut st, now, "make_reserve", "pl_ann")["ok"], true);
+        // Made: the place is free (the live-Santa check then says no)
+        let mut ctx = KitCtx::new(&spec, &players, now);
+        Desk.server_event(&mut ctx, &mut st, "made", &json!({ "guest": "pl_ann", "code": "S1", "organizer_url": "/p/S1#host=k" })).unwrap();
+        assert_eq!(ev(&mut st, now, "make_reserve", "pl_ann")["ok"], true);
+        // A make the box never finished stops holding the place after 5 minutes
+        assert_eq!(ev(&mut st, now + Duration::minutes(4), "make_reserve", "pl_ann")["ok"], false);
+        assert_eq!(ev(&mut st, now + Duration::minutes(MAKING_STALE_MINUTES), "make_reserve", "pl_ann")["ok"], true);
+        assert!(Desk.strangers(&spec) && !Desk.strangers(&json!({ "title": "x", "guide": "g" })));
     }
 
     fn say(st: &mut Value, ctx: &mut KitCtx, who: &str, text: &str) -> Result<(), KitError> {
@@ -2043,6 +2363,80 @@ mod tests {
     }
 
     #[test]
+    fn a_make_desk_past_its_cap_answers_resting_opens_no_wait_and_tells_no_host() {
+        let now = Utc::now();
+        let ps = players(now);
+        let spec = json!({ "title": "Santa desk", "make": "santa", "needs_pin": false, "daily_cap": DAILY_CAP_MIN, "bot": { "name": "Santa" } });
+        let mut st = Desk.init(&spec);
+        let mut ctx = KitCtx::new(&spec, &ps, now);
+        fn take(st: &mut Value, ctx: &mut KitCtx, who: &str) -> Value {
+            Desk.server_event(ctx, st, "take", &json!({ "guest": who })).unwrap()
+        }
+        for i in 0..DAILY_CAP_MIN - 1 {
+            say(&mut st, &mut ctx, "pl_ann", &format!("q{i}")).unwrap();
+            take(&mut st, &mut ctx, "pl_ann");
+        }
+        // Ben writes under the cap; Ann's turn uses its last reply before Ben's turn is taken
+        say(&mut st, &mut ctx, "pl_ben", "Hi Santa").unwrap();
+        say(&mut st, &mut ctx, "pl_ann", "last").unwrap();
+        assert_eq!(take(&mut st, &mut ctx, "pl_ann")["texts"], json!(["last"]));
+        let t = take(&mut st, &mut ctx, "pl_ben");
+        assert_eq!(t, json!({ "texts": [], "resting": true }), "never `capped`: the worker tells no host");
+        // Past the cap Ann's every message gets Santa's line, from the server
+        say(&mut st, &mut ctx, "pl_ann", "one more?").unwrap();
+        say(&mut st, &mut ctx, "pl_ann", "please?").unwrap();
+        assert!(!capped_at(&st, "pl_ann", now), "after_act tells no host either");
+        assert_eq!(take(&mut st, &mut ctx, "pl_ann"), json!({ "texts": [] }), "nothing queued for the bot");
+        assert!(busy_guests(&st).is_empty());
+        for (who, n) in [("pl_ann", 2), ("pl_ben", 1)] {
+            let v = Desk.view(&ctx, &st, &Viewer::Guest(who.into()));
+            assert_eq!(v["waiting_for_host"], json!(false), "{who}");
+            assert_eq!(v["bot_typing"], json!(false), "{who}");
+            let msgs = v["messages"].as_array().unwrap();
+            assert!(msgs.iter().all(|m| m["from"] != json!(NOTE)), "no daily_cap (or any) note: {msgs:?}");
+            let resting: Vec<&Value> = msgs.iter().filter(|m| m["from"] == json!(BOT)).collect();
+            assert_eq!(resting.len(), n, "{who}: one RESTING per capped message");
+            assert!(resting.iter().all(|m| m["text"] == json!(RESTING)));
+            assert_eq!(msgs.last().unwrap()["text"], json!(RESTING), "{who} never sees silence");
+        }
+        // No inbox row, no wait, and RESTING never counted against the cap
+        assert!(waiting_guests(&spec, &st).is_empty());
+        let sum = Desk.host_summary(&ctx, &st);
+        assert_eq!(sum["counts"]["waiting"], json!(0));
+        assert_eq!(sum["counts"]["replies_today"], json!(DAILY_CAP_MIN));
+        // A new day: Ann's next message goes to the bot again
+        let mut ctx = KitCtx::new(&spec, &ps, now + Duration::days(1));
+        say(&mut st, &mut ctx, "pl_ann", "Make our Santa").unwrap();
+        assert_eq!(take(&mut st, &mut ctx, "pl_ann")["texts"], json!(["Make our Santa"]));
+    }
+
+    #[test]
+    fn set_cap_takes_1500_on_a_make_desk_and_stays_at_most_200_elsewhere() {
+        let now = Utc::now();
+        let ps = players(now);
+        assert_eq!(MAKE_DAILY_CAP_MAX, 1500);
+        let make = json!({ "title": "Santa desk", "make": "santa", "needs_pin": false, "daily_cap": 1000, "bot": { "name": "Santa" } });
+        assert_eq!(cap_max(&make), 1500);
+        assert!(Desk.validate_spec(&json!({ "title": "x", "make": "santa", "daily_cap": 1500 })).is_ok());
+        assert!(Desk.validate_spec(&json!({ "title": "x", "make": "santa", "daily_cap": 1501 })).is_err());
+        assert!(Desk.validate_spec(&json!({ "title": "x", "guide": "g", "daily_cap": 1500 })).is_err());
+        let mut st = Desk.init(&make);
+        let mut ctx = KitCtx::new(&make, &ps, now);
+        assert!(Desk.rules(&make).host_actions.contains(&"set_cap"));
+        assert_eq!(Desk.host_summary(&ctx, &st)["counts"]["daily_cap"], json!(1000), "the spec's, as on 52xn5s");
+        for (cap, want) in [(1500, 1500), (1200, 1200), (5000, 1500), (3, 10)] {
+            Desk.act(&mut ctx, &mut st, &Viewer::Host, "set_cap", &json!({ "cap": cap })).unwrap();
+            assert_eq!(Desk.host_summary(&ctx, &st)["counts"]["daily_cap"], json!(want), "make desk, {cap}");
+        }
+        // An ordinary desk: 1500 is clamped to 200, as before
+        let plain = spec();
+        let mut st = Desk.init(&plain);
+        let mut ctx = KitCtx::new(&plain, &ps, now);
+        Desk.act(&mut ctx, &mut st, &Viewer::Host, "set_cap", &json!({ "cap": 1500 })).unwrap();
+        assert_eq!(Desk.host_summary(&ctx, &st)["counts"]["daily_cap"], json!(DAILY_CAP_MAX));
+    }
+
+    #[test]
     fn the_hosts_set_cap_wins_over_the_spec_and_is_clamped() {
         let now = Utc::now();
         let ps = players(now);
@@ -2111,5 +2505,33 @@ mod tests {
         let spec = spec();
         let ctx = KitCtx::new(&spec, &ps, now);
         assert!(matches!(Desk.admit(&ctx, &Desk.init(&spec), "cy"), Err(KitError::Coded { code: "guest_max", .. })));
+    }
+
+    /// santa-public round 4: a make desk seats its own `max_guests` (past the core's 60) and a
+    /// guest holds a seat, and their chat, one day after their last message; other desks are as
+    /// they were.
+    #[test]
+    fn a_make_desk_seats_its_own_guests_and_holds_a_seat_one_day() {
+        let now = Utc::now();
+        let ps = players(now);
+        let mut make = spec();
+        make["make"] = json!(MAKE_SANTA);
+        make.as_object_mut().unwrap().remove("max_guests");
+        assert!(Desk.seats_in_admit(&make) && !Desk.seats_in_admit(&spec()));
+        assert_eq!(Desk.rules(&make).max_players, MAX_CEILING);
+        assert_eq!((max_guests(&make), Desk.rules(&spec()).max_players), (MAX_CEILING, DEFAULT_MAX_PLAYERS));
+        assert_eq!(Desk.rules(&make).retention, Retention::AfterLastMessage { days: 1 });
+        assert_eq!(Desk.rules(&spec()).retention, Retention::AfterLastMessage { days: KEEP_DAYS });
+        assert_eq!((Desk::face(&make)["keep_days"].clone(), Desk::face(&spec())["keep_days"].clone()), (json!(1), json!(7)));
+
+        let mut st = Desk.init(&make);
+        say(&mut st, &mut KitCtx::new(&make, &ps, now), "pl_ann", "hi").unwrap();
+        say(&mut st, &mut KitCtx::new(&make, &ps, now + Duration::hours(20)), "pl_ben", "hi").unwrap();
+        let ctx = KitCtx::new(&make, &ps, now + Duration::hours(23));
+        assert!(Desk.idle_players(&ctx, &st).is_empty(), "both wrote in the last day");
+        let ctx = KitCtx::new(&make, &ps, now + Duration::days(1) + Duration::minutes(1));
+        assert_eq!(Desk.idle_players(&ctx, &st), vec!["pl_ann".to_string()], "Ann's seat is free a day after her last message");
+        let ann = Desk.view(&ctx, &st, &Viewer::Guest("pl_ann".into()));
+        assert_eq!(ann["me"]["delete_on"], json!((local_day(now) + Duration::days(1)).to_string()), "{ann}");
     }
 }

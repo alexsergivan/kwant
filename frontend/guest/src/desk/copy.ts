@@ -58,6 +58,8 @@ export const offCopy: Line = ['No connection.', 'Your message is saved on this p
 /** A refused join or rejoin. 409 guest_max (and pa1's own full) is the desk's; the rest is pa1's PIN flow. */
 export function joinCopy(r: Fail, n: Names, joining: boolean): Problem {
   if (r.error === 'guest_max' || r.error === 'full') return { title: 'This guide is full right now.', sub: `Ask ${n.host} to make room.` };
+  // santa-public v2 (Lin, B1): a make desk never rejoins by name; the chat opens only where it started.
+  if (r.error === 'no_rejoin') return { title: 'This chat opens only on the phone that started it.', sub: 'Join with a new name to start another.', field: 'name' };
   return pinCopy(r, n.host, joining);
 }
 
