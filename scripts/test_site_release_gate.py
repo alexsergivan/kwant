@@ -70,8 +70,9 @@ class Gaps(unittest.TestCase):
         (root / "site-src").mkdir()
         (root / "site" / "assets" / "media").mkdir(parents=True)
         (root / "CHANGELOG.md").write_text(CHANGELOG)
-        (root / "site-src" / "features.html").write_text('<section id="new-072" class="fgroup"></section>')
-        (root / "site-src" / "index.html").write_text('<a href="features.html#new-072">New</a>')
+        (root / "site-src" / "changelog.html").write_text('<section id="new-072" class="fgroup"></section>')
+        (root / "site-src" / "features.html").write_text('<section id="team" class="fgroup"></section>')
+        (root / "site-src" / "index.html").write_text('<a href="changelog.html#new-072">New in 0.7.2</a>')
         (root / "site-src" / "media-versions.json").write_text(json.dumps({"clip-a": "0.7.2", "reel": "0.1.0"}))
         if readme_text is not None:
             (root / "README.md").write_text(readme_text)
@@ -93,6 +94,37 @@ class Gaps(unittest.TestCase):
 
     def test_missing_readme_is_a_gap(self):
         self.assertEqual(gate.gaps(self.tree(None)), ["README.md is missing"])
+
+    def test_release_without_a_changelog_section_is_a_gap(self):
+        root = self.tree(readme("## New in 0.7\n\n- **A** (0.7.2).\n"))
+        (root / "site-src" / "changelog.html").write_text('<section id="new-071" class="fgroup"></section>')
+        found = gate.gaps(root)
+        self.assertEqual(len(found), 1)
+        self.assertTrue(found[0].startswith("changelog.html: no 'New in 0.7.2' section"))
+
+    def test_missing_changelog_page_is_a_gap(self):
+        root = self.tree(readme("## New in 0.7\n\n- **A** (0.7.2).\n"))
+        (root / "site-src" / "changelog.html").unlink()
+        self.assertTrue(gate.gaps(root)[0].startswith("changelog.html: no 'New in 0.7.2' section"))
+
+    def test_data_covers_counts_on_the_changelog(self):
+        root = self.tree(readme("## New in 0.7\n\n- **A** (0.7.2).\n"))
+        (root / "site-src" / "changelog.html").write_text('<section id="new-07" data-covers="0.7.1 0.7.2"></section>')
+        (root / "site-src" / "index.html").write_text('<a href="changelog.html#new-07">New</a>')
+        self.assertEqual(gate.gaps(root), [])
+
+    def test_home_without_the_changelog_link_is_a_gap(self):
+        root = self.tree(readme("## New in 0.7\n\n- **A** (0.7.2).\n"))
+        (root / "site-src" / "index.html").write_text('<a href="features.html#new-072">New</a>')
+        self.assertEqual(gate.gaps(root), ["index.html: the New in line doesn't link to changelog.html#new-072 "
+                                           "(\"New in 0.7.2: <one sentence> · All releases\")"])
+
+    def test_release_notes_left_in_features_are_a_gap(self):
+        root = self.tree(readme("## New in 0.7\n\n- **A** (0.7.2).\n"))
+        (root / "site-src" / "features.html").write_text('<section id="new-073" class="fgroup"></section>')
+        found = gate.gaps(root)
+        self.assertEqual(len(found), 1)
+        self.assertTrue(found[0].startswith("features.html: has a 'New in' section"))
 
     def test_stale_deploy_pins_fail_unless_the_image_isnt_out_yet(self):
         root = self.tree(readme("## New in 0.7\n\n- **A** (0.7.2).\n"), pinned="0.7.1")
