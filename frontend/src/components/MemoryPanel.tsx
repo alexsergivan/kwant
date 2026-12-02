@@ -48,8 +48,19 @@ export const MemoryRow: React.FC<{
   kwantName?: string;
   /** Tests: start in the Undo window. */
   initialPending?: boolean;
-}> = ({ memory, onSave, onDelete, onPin, onDismissPinHint, kwantName, initialPending = false }) => {
+  /** search-notes-and-files: reached from search; glows once (kw-flash, an outline without motion). */
+  focused?: boolean;
+}> = ({ memory, onSave, onDelete, onPin, onDismissPinHint, kwantName, initialPending = false, focused = false }) => {
   const [editing, setEditing] = useState(false);
+  // The glow from search lasts its 2.4 s, then the class goes: under reduced motion it is a still outline,
+  // and amber here also means pinned.
+  const [flashing, setFlashing] = useState(focused);
+  useEffect(() => {
+    if (!focused) return;
+    setFlashing(true);
+    const t = setTimeout(() => setFlashing(false), 2400);
+    return () => clearTimeout(t);
+  }, [focused]);
   const [text, setText] = useState(memory.text);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -123,7 +134,10 @@ export const MemoryRow: React.FC<{
 
   return (
     <li
-      className={`p-2.5 rounded-lg border space-y-1.5 ${memory.pinned ? 'border-amber-500/30 bg-amber-500/5' : 'border-zinc-800 bg-zinc-950/60'}`}
+      data-memory-id={memory.id}
+      className={`p-2.5 rounded-lg border space-y-1.5 scroll-mt-3 ${memory.pinned ? 'border-amber-500/30 bg-amber-500/5' : 'border-zinc-800 bg-zinc-950/60'}${
+        flashing ? ' kw-flash' : ''
+      }`}
     >
       <div className="flex items-center gap-2 text-[10px] text-zinc-500">
         <SourceBadge source={memory.source} />
@@ -296,7 +310,13 @@ export const LessonsGroup: React.FC<{ kwantName: string; lines: LessonLine[] | n
 };
 
 /** A kwant's memory: what it keeps between chats. Refreshes live when the kwant changes it. */
-export const MemoryPanel: React.FC<{ kwantId: string; kwantName: string; onOpenTask?: (taskId: string) => void }> = ({ kwantId, kwantName, onOpenTask }) => {
+export const MemoryPanel: React.FC<{
+  kwantId: string;
+  kwantName: string;
+  onOpenTask?: (taskId: string) => void;
+  /** search-notes-and-files: scroll this note into view and highlight it once it has loaded. */
+  focusNoteId?: string | null;
+}> = ({ kwantId, kwantName, onOpenTask, focusNoteId = null }) => {
   const [memories, setMemories] = useState<Memory[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
@@ -383,6 +403,16 @@ export const MemoryPanel: React.FC<{ kwantId: string; kwantName: string; onOpenT
       window.removeEventListener('resize', lift);
     };
   }, [findFocused, query]);
+
+  // Once per note asked for: when the list has it, bring it into view (centre, so the dialog's header can't hide it).
+  const focusedOnce = useRef<string | null>(null);
+  const afterRender = useAfterRender();
+  useEffect(() => {
+    if (!focusNoteId || focusedOnce.current === focusNoteId || !memories?.some((m) => m.id === focusNoteId)) return;
+    focusedOnce.current = focusNoteId;
+    const id = focusNoteId;
+    afterRender(() => document.querySelector<HTMLElement>(`#memory-list [data-memory-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'center' }));
+  }, [focusNoteId, memories, afterRender]);
 
   const full = (memories?.length ?? 0) >= MAX_MEMORIES;
   const canFind = (memories?.length ?? 0) > MEMORY_FIND_FROM;
@@ -515,6 +545,7 @@ export const MemoryPanel: React.FC<{ kwantId: string; kwantName: string; onOpenT
               <MemoryRow
                 key={m.id}
                 memory={m}
+                focused={!!focusNoteId && m.id === focusNoteId}
                 onSave={(t) => wrap(() => continuityApi.updateMemory(kwantId, m.id, t))()}
                 onPin={(pinned) => wrap(() => continuityApi.pinMemory(kwantId, m.id, pinned))()}
                 onDismissPinHint={() => wrap(() => continuityApi.dismissPinHint(kwantId, m.id))()}

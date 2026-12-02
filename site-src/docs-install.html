@@ -85,10 +85,25 @@ card_art: avatar:devops
 <p>kwant bots also installs from the browser, so it opens in its own window. In Chrome or Edge, click <b>Install app</b> in <b>Settings → All spaces</b> (or the install icon in the address bar; the sidebar also offers it once, as a tip). In Safari on a Mac, choose <b>File › Add to Dock</b>. On a phone, open your kwant in Safari or Chrome and add it to the Home Screen: <a href="phone.html">kwant on your phone</a> has the steps. Browsers only install pages served over https or from <code>127.0.0.1</code>, so a server needs an <a href="#proxy">HTTPS reverse proxy</a> first.</p>
 
 <h2 id="local">On your own computer</h2>
-<p>Run <code>kwnt serve</code> and open <a href="http://127.0.0.1:8799">http://127.0.0.1:8799</a>. There's nothing to sign in to: requests from this machine need no token, and <code>kwnt serve</code> prints nothing about one.</p>
+<p>Run <code>kwnt serve</code> and open <a href="http://127.0.0.1:8799">http://127.0.0.1:8799</a> in your browser. There's nothing to sign in to: requests from this machine need no token, and <code>kwnt serve</code> prints nothing about one.</p>
 <p>"This machine" means a loopback connection with a loopback <code>Host</code> and no proxy headers. A VPS you reach through an SSH tunnel counts too:</p>
 <pre><code>ssh -N -L 8799:127.0.0.1:8799 user@your-vps   <span class="c"># on your computer, then open http://127.0.0.1:8799</span></code></pre>
 <p>Not with Docker: its published port always counts as remote. And <code>127.0.0.1</code> only: opening kwant at your computer's network address (say <code>192.168.1.20:8799</code>) counts as another machine.</p>
+
+<h2 id="wont-open">kwant won't open at http://127.0.0.1:8799?</h2>
+<p>Check these in order.</p>
+<ol>
+  <li><p><strong>Is kwant running?</strong> In a terminal on the same machine, run:</p>
+<pre><code>curl -s http://127.0.0.1:8799/api/health</code></pre>
+  <p>An answer with <code>"app":"kwnt"</code> means it's running and the problem is the browser or the address. No answer means it isn't running: start it with <code>kwnt serve</code> and keep that terminal open. If you installed with the one-line script, its logs are in <code>journalctl --user -u kwnt</code>, or in <code>~/.kwnt/kwnt.log</code> on machines without systemd.</p></li>
+  <li><strong>Run <code>kwnt doctor</code>.</strong> It checks Laya, the browser, the AI CLIs, the data folder and access, and prints the command that fixes each missing part. <code>kwnt status</code> shows the port and data folder kwant is set to use.</li>
+  <li><strong>Is port 8799 already taken?</strong> If <code>kwnt serve</code> stops with "Address already in use", another program (often a second copy of kwant) has the port. See which one with <code>lsof -i :8799</code> on a Mac, or <code>ss -ltnp 'sport = :8799'</code> on Linux. Stop it, or start kwant on another port with <code>kwnt serve --port 8800</code> and open that port instead.</li>
+  <li><p><strong>Is kwant on a server?</strong> Then <code>127.0.0.1</code> on your laptop is your laptop, not the server. On your laptop, open a tunnel first and leave it running:</p>
+<pre><code>ssh -N -L 8799:127.0.0.1:8799 user@server</code></pre>
+  <p>Then open the address on your laptop:</p>
+<pre><code>http://127.0.0.1:8799</code></pre>
+  </li>
+</ol>
 
 <h2 id="one-line">A Linux server in one line</h2>
 <p>New in 0.7.6. On Ubuntu 22.04 or newer, or Debian 12 or newer, on x86_64 or arm64, one command installs kwant and starts it. Run it as the user that should run kwant:</p>
