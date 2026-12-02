@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Fixed
+- Point and Take over now scale a click against the frame actually drawn in the pane, not the newest one the stream has reported: a click could land on the wrong element right after a resize during a page's navigation (#1012)
+
 ## [Mac 0.10.4] - 2026-12-02
 
 kwant 0.10.4: a bot browser that restarts itself when it stops answering, approvals that name the button and the page a bot will click and search that also finds your bots' notes and your files.
@@ -21,7 +24,6 @@ kwant 0.10.4: a bot browser that restarts itself when it stops answering, approv
 - The Custom API docs now say MCP tools are offered on Anthropic-Messages servers too, not only OpenAI-chat ones (#1219)
 
 ### Fixed
-- Point and Take over now scale a click against the frame actually drawn in the pane, not the newest one the stream has reported: a click could land on the wrong element right after a resize during a page's navigation
 - The bot browser now restarts itself when the link to it inside its container stops, instead of staying unreachable until someone restarts it by hand. A popup a page opened and left behind (an abandoned sign-in, a link that opened a new tab) now closes with that page, so popups no longer pile up and wear the browser down. When the bot browser can't be reached, its panel now points to Restart browser and the machine running kwant instead of blaming Docker (#1508)
 - A flaky Telegram test is steady again: its "nothing listens" port is now held for the whole test, so a parallel test's server can't be given it and turn a refused connection into a real answer (#1508)
 
