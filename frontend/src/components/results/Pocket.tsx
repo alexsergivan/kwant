@@ -51,6 +51,7 @@ import { GatherCard, findBallotPair, validGather } from './PocketGather';
 import { DeskCard, validDesk } from './PocketDesk';
 import { QueueCard, validQueue } from './PocketQueue';
 import { SplitCard, validSplit } from './PocketSplit';
+import { MadeChips, MadeSection, madeView, useMadeApp } from './PocketMade';
 import type { RendererProps } from './registry';
 
 // ---------------------------------------------------------------------------------------------------
@@ -1453,6 +1454,10 @@ const QuizPocket: React.FC<RendererProps<PocketBlock>> = ({ block: chatBlock, as
   const linkSeq = useRef(0);
   const panelId = useId();
   useEffect(() => () => clearTimeout(linkTimer.current), []);
+  // pa12 P3: a bot-made app's versions, its state rows and controls (PocketMade.tsx). Every other kit skips this.
+  const made = chatBlock.kit === 'made';
+  const madeApp = useMadeApp(chatBlock.code, made && !gone);
+  const madeChips = made && madeApp.versions && block.state === 'live' ? <MadeChips view={madeView(madeApp.versions)} /> : null;
 
   if (block.state === 'ended' && block.results) return <ResultsCard block={block} results={block.results} ask={ask} />;
 
@@ -1564,14 +1569,14 @@ const QuizPocket: React.FC<RendererProps<PocketBlock>> = ({ block: chatBlock, as
           <h3 className="text-[20px] font-bold leading-[26px] text-zinc-50 sm:text-[19px]">{block.name}</h3>
           {/* Phone: the state chip sits under the name, so a long name keeps the width. */}
           <span className="mt-1.5 block sm:hidden">
-            <StateChip block={block} opens={opens} />
+            {madeChips ?? <StateChip block={block} opens={opens} />}
           </span>
           {(block.state === 'live' ? block.live?.now ?? block.when : block.when) && (
             <p className="text-[13px] text-zinc-300">{block.state === 'live' ? block.live?.now ?? block.when : block.when}</p>
           )}
         </div>
         <span className="hidden shrink-0 sm:block">
-          <StateChip block={block} opens={opens} />
+          {madeChips ?? <StateChip block={block} opens={opens} />}
         </span>
       </header>
       <div className="relative flex flex-col gap-4">
@@ -1582,6 +1587,7 @@ const QuizPocket: React.FC<RendererProps<PocketBlock>> = ({ block: chatBlock, as
           </p>
         ) : null}
         <Body block={block} mode={mode} setMode={setMode} closed={done?.kind === 'ok'} phoneLink={phoneLink} gone={gone} />
+        {made && !gone ? <MadeSection code={block.code} app={madeApp} joinUrl={block.join && block.state === 'live' ? urlFor(block.join, mode) ?? urlFor(block.join, mode === 'wifi' ? 'anywhere' : 'wifi') : null} /> : null}
         {done ? (
           <p role="status" className={`flex items-start gap-2 text-[15px] sm:text-[13px] ${done.kind === 'ok' ? 'text-ok' : 'text-bad'}`} data-done={done.kind}>
             {done.kind === 'ok' ? <Check size={15} className={ICON} aria-hidden="true" /> : <AlertTriangle size={15} className={ICON} aria-hidden="true" />}
