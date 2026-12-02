@@ -1,0 +1,98 @@
+[
+  {
+    "id": "kwant",
+    "name": "kwant default",
+    "available": true,
+    "best_for": "Most changes.",
+    "steps": [
+      {
+        "id": "plan",
+        "label": "Plan",
+        "role_id": "lead",
+        "asks_person": true
+      },
+      {
+        "id": "build",
+        "label": "Build",
+        "role_id": "dev",
+        "asks_person": false
+      }
+    ],
+    "short_steps": null,
+    "roles": [
+      {
+        "role_id": "lead",
+        "label": "Lead"
+      },
+      {
+        "role_id": "dev",
+        "label": "Developer"
+      },
+      {
+        "role_id": "qa",
+        "label": "QA"
+      }
+    ],
+    "files_line": null,
+    "source_line": "Made by kwant",
+    "cost_line": null
+  },
+  {
+    "id": "bmad",
+    "name": "BMad Method",
+    "available": true,
+    "best_for": "Bigger features.",
+    "steps": [
+      {
+        "id": "brief",
+        "label": "Brief",
+        "role_id": "analyst",
+        "asks_person": false
+      },
+      {
+        "id": "prd",
+        "label": "PRD",
+        "role_id": "pm",
+        "asks_person": true
+      },
+      {
+        "id": "ux",
+        "label": "UX",
+        "role_id": "ux",
+        "asks_person": false
+      },
+      {
+        "id": "architecture",
+        "label": "Architecture",
+        "role_id": "architect",
+        "asks_person": true
+      },
+      {
+        "id": "stories",
+        "label": "Stories",
+        "role_id": "sm",
+        "asks_person": false
+      },
+      {
+        "id": "build",
+        "label": "Build",
+        "role_id": "dev",
+        "asks_person": false
+      },
+      {
+        "id": "review",
+        "label": "Review",
+        "role_id": "qa",
+        "asks_person": false
+      }
+    ],
+    "short_steps": [
+      "build",
+      "review"
+    ],
+    "roles": [],
+    "files_line": null,
+    "source_line": null,
+    "cost_line": null
+  }
+]

@@ -2734,6 +2734,16 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       });
     }, 700);
   };
+  /** df6b: "Open the approval ›" on a Building card: the lead's Needs-you card (its away item's id is the gate id),
+   * else the team chat. */
+  const openChangeApproval = (change: { gate_id: string | null; team_id: string }) => {
+    const item = change.gate_id ? awayItems.find((i) => i.id === change.gate_id) : undefined;
+    if (item) return openAwayItem(item);
+    const team = teams.find((t) => t.id === change.team_id);
+    const chan = team ? teamChannelOf(channels, team) : null;
+    if (!chan || !openTarget({ channel_id: chan.id, kwant_id: null })) return pushToast('That team chat is gone.');
+    setPage('chat');
+  };
   /** 0.8.0 B3: a pre-push Inbox item opens the bot's chat at its card. */
   const openPrepush = (c: PrepushCardData) => {
     if (!openTarget({ channel_id: null, kwant_id: c.kwant_id })) return pushToast('That bot no longer exists.');
@@ -5173,7 +5183,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     />
   );
   const attentionRankOf = new Map((attention ?? []).map((a) => [a.kwant.id, a.rank]));
-  const devDeskPage = <DevDeskView key={space.id} spaceId={space.id} spaceName={space.name} onBack={backToList} onOpenLooseEnds={connectDevGitHub} teams={devTeamRefs(teams, kwants)} bots={kwants.map((k) => ({ id: k.id, name: k.name, role: k.title, rank: attentionRankOf.get(k.id) }))} defaultBotId={!isChannel ? selectedId : null} onOpenTask={missionBoard ? (id) => { setPendingTaskId(id); showPage('board'); } : undefined} onOpenChat={(id, thread) => { if (thread) { openThread(id, thread); return; } if (!openTarget({ channel_id: null, kwant_id: id })) pushToast('That bot no longer exists.'); }} />;
+  const devDeskPage = <DevDeskView key={space.id} spaceId={space.id} spaceName={space.name} onBack={backToList} onOpenLooseEnds={connectDevGitHub} teams={devTeamRefs(teams, kwants)} bots={kwants.map((k) => ({ id: k.id, name: k.name, role: k.title, rank: attentionRankOf.get(k.id) }))} defaultBotId={!isChannel ? selectedId : null} onOpenTask={missionBoard ? (id) => { setPendingTaskId(id); showPage('board'); } : undefined} onOpenChat={(id, thread) => { if (thread) { openThread(id, thread); return; } if (!openTarget({ channel_id: null, kwant_id: id })) pushToast('That bot no longer exists.'); }} onOpenApproval={openChangeApproval} />;
   const pocketPage = (
     <PocketAppsPage
       key={space.id}

@@ -19,6 +19,9 @@ import { personFetch } from '../auth';
 import { WorktreesPanel, useWorktrees } from './dev/WorktreesTab';
 import { worktreeCount, worktreeStore } from '../dev/worktrees';
 import { usePhoneLayout } from '../usePhoneLayout';
+import { BuildingPanel, buildingOn, useBuilding } from './dev/BuildingTab';
+import { buildingCounts, buildingStore, type Change } from '../dev/building';
+import { frameworksApi, type Framework } from '../frameworks';
 import { parseRecipients, type DevRecipients } from '../dev/types';
 
 /** Fix it "Send to…" (#609): the card's recipients. Module-level, so each card fetches once. */
@@ -134,7 +137,7 @@ export const firstPolling = (dev: DevModeState | null, landedCount: number): boo
 // ---------------------------------------------------------------------------
 // The sidebar row
 
-export const DevDeskRow: React.FC<{ spaceId: string; active: boolean; onOpen: () => void; className?: string }> = ({ spaceId, active, onOpen, className }) => {
+export const DevDeskRow: React.FC<{ spaceId: string; active: boolean; onOpen: () => void; className?: string; teams?: DevTeamRef[] }> = ({ spaceId, active, onOpen, className, teams }) => {
   const desk = useDesk(spaceId, true);
   const dev = useDevMode(spaceId);
   const landed = desk.landed?.rollup?.count ?? 0;
@@ -145,6 +148,9 @@ export const DevDeskRow: React.FC<{ spaceId: string; active: boolean; onOpen: ()
   // 0.7.6 (design §7): plus tickets waiting on you (questions, Brief ready); amber when there's one.
   // With Jira never connected (or an older server) tickets are null and the badge is the 0.7.5 one.
   const jira = useJira(spaceId, !!dev?.on);
+  // df6b (design.md §3 "Other places"): "1 needs you · 2 building" ahead of the landed/reviews status.
+  const building = useBuilding(spaceId, teams ?? [], !!dev?.on);
+  const bc = buildingOn(!!dev?.on, teams, building) ? buildingCounts(building.changes) : { open: 0, waiting: 0 };
   const badge = deskBadge(rowBadge(dev, reviews), jira?.site ? jira.tickets : null);
   const count = badge.count;
   // Flow F4: one soft highlight the first time the row appears in this space; never again, never looping.
@@ -187,6 +193,19 @@ export const DevDeskRow: React.FC<{ spaceId: string; active: boolean; onOpen: ()
               {' · '}
             </span>
           )}
+          {bc.open > 0 && (
+            <span data-dev-desk-building>
+              {bc.waiting > 0 && (
+                <>
+                  <span className="text-amber-300" data-dev-desk-building-needs>
+                    {bc.waiting} {bc.waiting === 1 ? 'needs' : 'need'} you
+                  </span>
+                  {' · '}
+                </>
+              )}
+              {bc.open} building{' · '}
+            </span>
+          )}
           {desk.landed || desk.reviews ? deskStatus(landed, reviews) : desk.error ? 'Couldn’t load' : 'Loading…'}
         </span>
       </span>
@@ -209,7 +228,7 @@ export const DevDeskRow: React.FC<{ spaceId: string; active: boolean; onOpen: ()
 // ---------------------------------------------------------------------------
 // The page
 
-type Tab = 'landed' | 'reviews' | 'tickets' | 'worktrees';
+type Tab = 'landed' | 'reviews' | 'building' | 'tickets' | 'worktrees';
 
 export interface DevDeskViewProps {
   spaceId: string;
@@ -233,9 +252,11 @@ export interface DevDeskViewProps {
   defaultBotId?: string | null;
   /** Fix it "Send to…": "Open task ›" on a sent finding opens it on the board. */
   onOpenTask?: (taskId: string) => void;
+  /** df6b: "Open the approval ›" on a waiting change: the team chat at the lead's Needs-you card. */
+  onOpenApproval?: (change: Change) => void;
 }
 
-export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSaveToNotion, initialTab = 'landed', now, onOpenLooseEnds, teams, bots, onOpenChat, defaultBotId, onOpenTask }) => {
+export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSaveToNotion, initialTab = 'landed', now, onOpenLooseEnds, teams, bots, onOpenChat, defaultBotId, onOpenTask, onOpenApproval }) => {
   const dev = useDevMode(spaceId);
   const connect = (anchor?: HTMLElement) => (onOpenLooseEnds ? onOpenLooseEnds(anchor) : openGitHubConnect({ space: spaceId, anchor }));
   // 0.7.2: with several repos, both lists filter by one (All · app · site) through `?repo=`.
@@ -265,6 +286,30 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
   useEffect(() => {
     if (tab === 'worktrees' && !worktreesOn) setTab('landed');
   }, [tab, worktreesOn]);
+  // df6b: Building shows while Dev mode is on, a coding team exists and the server has /changes.
+  const building = useBuilding(spaceId, teams ?? [], !!dev?.on);
+  const isBuildingOn = buildingOn(!!dev?.on, teams, building);
+  const bc = buildingCounts(building.changes);
+  const codingTeams = useMemo(() => (teams ?? []).filter((t) => t.coding), [teams]);
+  const [frameworks, setFrameworks] = useState<Framework[] | null>(null);
+  useEffect(() => {
+    if (!isBuildingOn) return undefined;
+    let live = true;
+    frameworksApi.list().then(
+      (l) => live && setFrameworks(l),
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [isBuildingOn]);
+  const reloadBuilding = useCallback(
+    () => void buildingStore.load(spaceId, codingTeams.map((t) => ({ id: t.id, name: t.name, hats: t.hats }))),
+    [spaceId, codingTeams],
+  );
+  useEffect(() => {
+    if (tab === 'building' && !isBuildingOn && !building.loading) setTab('landed');
+  }, [tab, isBuildingOn, building.loading]);
   // Flow F6: opening the desk clears the row badge on every device. On a deep link to /s/<space>/dev
   // the store is still empty here, so the first state to arrive (fetched before the server saw the
   // desk) is cleared too, and again once the server has it.
@@ -421,9 +466,10 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
   // 0.7.7: older branches and pull requests get no review; one quiet line says how many were left out.
   const freshLine = freshReviewsLine(dev, repo);
 
-  const tabs: Array<{ key: Tab; label: string; count: number; tone?: 'needs' }> = [
+  const tabs: Array<{ key: Tab; label: string; count: number; tone?: 'needs'; waiting?: number }> = [
     { key: 'landed', label: 'What landed', count: unseen },
     { key: 'reviews', label: 'Reviews', count: open },
+    ...(isBuildingOn ? [{ key: 'building' as Tab, label: 'Building', count: bc.open, tone: bc.waiting ? ('needs' as const) : undefined, waiting: bc.waiting }] : []),
     ...(worktreesOn ? [{ key: 'worktrees' as Tab, label: 'Worktrees', count: worktreeCount(wt.list) }] : []),
     ...(ticketsOn ? [{ key: 'tickets' as Tab, label: 'Tickets', count: jira.needs, tone: 'needs' as const }] : []),
   ];
@@ -466,13 +512,13 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
         )}
         <button
           type="button"
-          onClick={() => void (tab === 'worktrees' ? worktreeStore.load(spaceId) : deskStore.load(spaceId, repo))}
-          disabled={tab === 'worktrees' ? wt.loading : desk.loading}
+          onClick={() => void (tab === 'worktrees' ? worktreeStore.load(spaceId) : tab === 'building' ? reloadBuilding() : deskStore.load(spaceId, repo))}
+          disabled={tab === 'worktrees' ? wt.loading : tab === 'building' ? building.loading : desk.loading}
           aria-label="Refresh"
           data-dev-refresh
           className="kw-btn-ghost shrink-0 max-sm:w-11 max-sm:h-11 max-sm:px-0 disabled:opacity-60"
         >
-          <RefreshCw size={14} className={(tab === 'worktrees' ? wt.loading : desk.loading) ? 'animate-spin motion-reduce:animate-none' : ''} aria-hidden="true" />
+          <RefreshCw size={14} className={(tab === 'worktrees' ? wt.loading : tab === 'building' ? building.loading : desk.loading) ? 'animate-spin motion-reduce:animate-none' : ''} aria-hidden="true" />
           <span className="hidden sm:inline">Refresh</span>
         </button>
       </div>
@@ -512,7 +558,14 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
                   {t.count > 0 && (
                     <span className="kw-dv-tab-count" data-tone={t.tone}>
                       {t.count}
-                      {t.tone === 'needs' && <span className="sr-only"> {t.count === 1 ? 'needs you' : 'need you'}</span>}
+                      {t.key === 'building' ? (
+                        <span className="sr-only">
+                          {' '}
+                          building{t.waiting ? `, ${t.waiting} ${t.waiting === 1 ? 'needs' : 'need'} you` : ''}
+                        </span>
+                      ) : (
+                        t.tone === 'needs' && <span className="sr-only"> {t.count === 1 ? 'needs you' : 'need you'}</span>
+                      )}
                     </span>
                   )}
                 </button>
@@ -520,7 +573,7 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
             })}
           </div>
 
-          {filters.length > 1 && tab !== 'worktrees' && (
+          {filters.length > 1 && tab !== 'worktrees' && tab !== 'building' && (
             <div role="group" aria-label="Show cards from" className="kw-dv-filters" data-dev-repo-filters>
               {[{ key: null as string | null, label: 'All', repo: 'All repos' }, ...filters].map((f) => (
                 <button
@@ -538,7 +591,7 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
             </div>
           )}
 
-          {(desk.error || actionError) && tab !== 'worktrees' && (
+          {(desk.error || actionError) && tab !== 'worktrees' && tab !== 'building' && (
             <div role="alert" className="px-3 py-2 rounded-lg border border-rose-400/30 bg-rose-500/10 flex flex-wrap items-center gap-2 text-xs text-rose-100">
               <span className="min-w-0 flex-1">{actionError ?? desk.error}</span>
               {desk.error && !actionError && (
@@ -552,6 +605,17 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
           <div ref={panelRef} role="tabpanel" id={`${tabsId}-panel`} aria-labelledby={`${tabsId}-${tab}`} className="space-y-3">
             {tab === 'worktrees' && worktreesOn ? (
               <WorktreesPanel space={spaceId} data={wt} bots={bots ?? []} defaultBotId={defaultBotId} onOpenChat={onOpenChat} phone={phone} now={now} />
+            ) : tab === 'building' && isBuildingOn ? (
+              <BuildingPanel
+                data={building}
+                teams={codingTeams}
+                frameworks={frameworks}
+                phone={phone}
+                repoName={dev?.repos.length === 1 ? dev.repos[0].repo : dev?.repo ?? null}
+                now={now}
+                onRetry={reloadBuilding}
+                onOpenApproval={onOpenApproval}
+              />
             ) : tab === 'tickets' && ticketsOn ? (
               <TicketsPanel space={spaceId} data={jira} names={ticketNames} />
             ) : tab === 'landed' && polling ? (
