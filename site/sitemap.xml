@@ -1,10 +1,22 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>https://kwant.si/packs</loc><lastmod>2026-12-01</lastmod></url>
+  <url><loc>https://kwant.si/packs/helpers</loc><lastmod>2026-11-30</lastmod></url>
+  <url><loc>https://kwant.si/packs/inbox</loc><lastmod>2026-11-30</lastmod></url>
+  <url><loc>https://kwant.si/packs/sales</loc><lastmod>2026-11-30</lastmod></url>
+  <url><loc>https://kwant.si/packs/coding</loc><lastmod>2026-11-30</lastmod></url>
+  <url><loc>https://kwant.si/packs/home</loc><lastmod>2026-11-30</lastmod></url>
+  <url><loc>https://kwant.si/packs/local-services</loc><lastmod>2026-11-30</lastmod></url>
+  <url><loc>https://kwant.si/packs/real-estate</loc><lastmod>2026-12-01</lastmod></url>
+  <url><loc>https://kwant.si/packs/recruiting</loc><lastmod>2026-11-30</lastmod></url>
+  <url><loc>https://kwant.si/packs/online-shop</loc><lastmod>2026-12-01</lastmod></url>
+  <url><loc>https://kwant.si/packs/agency</loc><lastmod>2026-12-01</lastmod></url>
+  <url><loc>https://kwant.si/packs/content-creator</loc><lastmod>2026-12-01</lastmod></url>
   <url><loc>https://kwant.si/alternatives/claude-duet</loc><lastmod>2026-12-01</lastmod></url>
-  <url><loc>https://kwant.si/alternatives/grok-bot</loc><lastmod>2026-12-02</lastmod></url>
-  <url><loc>https://kwant.si/alternatives/hermes-agent</loc><lastmod>2026-12-02</lastmod></url>
+  <url><loc>https://kwant.si/alternatives/grok-bot</loc><lastmod>2026-12-01</lastmod></url>
+  <url><loc>https://kwant.si/alternatives/hermes-agent</loc><lastmod>2026-12-01</lastmod></url>
   <url><loc>https://kwant.si/alternatives/openai-dots</loc><lastmod>2026-12-01</lastmod></url>
-  <url><loc>https://kwant.si/alternatives/openclaw</loc><lastmod>2026-12-02</lastmod></url>
+  <url><loc>https://kwant.si/alternatives/openclaw</loc><lastmod>2026-12-01</lastmod></url>
   <url><loc>https://kwant.si/changelog</loc><lastmod>2026-12-02</lastmod></url>
   <url><loc>https://kwant.si/contact</loc><lastmod>2026-11-06</lastmod></url>
   <url><loc>https://kwant.si/deploy</loc><lastmod>2026-12-02</lastmod></url>
