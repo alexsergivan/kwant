@@ -10,6 +10,6 @@ Don't run Superpowers' scripts, its visual companion server or `npx`, and don't 
 
 Say in one or two sentences what the tests showed and where the pull request is.
 
-End your reply with `Done: <the pull request>, tests pass`.
+End your reply with `Done: <the pull request, or the branch kept as it is>, tests pass`.
 
 Adapted from Superpowers v7.0.2 (MIT, Jesse Vincent): skills/finishing-a-development-branch/SKILL.md, skills/requesting-code-review/SKILL.md and skills/verification-before-completion/SKILL.md at commit 22f0b463e7a5e579904dd6211a520321035526f7.

@@ -18,12 +18,13 @@ kwant's own short texts, adapted from Superpowers by Jesse Vincent (MIT, see `LI
 - Commit: `22f0b463e7a5e579904dd6211a520321035526f7`
 - Repo: https://github.com/obra/superpowers
 
-Superpowers is a project of Jesse Vincent and Prime Radiant. kwant only says it is compatible; it is not endorsed by
-or affiliated with Jesse Vincent or Prime Radiant.
+Superpowers is a project of Jesse Vincent and Prime Radiant. kwant is compatible with Superpowers; it is not
+endorsed by or affiliated with Jesse Vincent or Prime Radiant.
 
 kwant runs none of Superpowers' scripts, hooks or plugin installers, and never starts its visual companion server, so
-the companion's logo is never fetched from primeradiant.com. Every run still sets `DO_NOT_TRACK=1`,
-`SUPERPOWERS_DISABLE_TELEMETRY=true` and `DISABLE_TELEMETRY=1`, the switches its README names.
+the companion's logo is never fetched from primeradiant.com. Its README names the switches that turn that off
+(SUPERPOWERS_DISABLE_TELEMETRY, DISABLE_TELEMETRY, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC); method.json lists the
+ones pack check verifies in source.telemetry_off_env.
 
 | kwant file | Adapted from (at the commit above) |
 | --- | --- |
@@ -41,8 +42,8 @@ plain steps:
 
 - The Skill tool, the `using-superpowers` skill and the SessionStart hook are left out: kwant's stage engine says
   which step runs.
-- A fresh subagent per task becomes a fresh step per task with a review between tasks, inside Build. kwant starts no
-  subagents.
+- A fresh subagent per task becomes "start each task fresh, review it before the next", all inside the one Build step.
+  kwant starts no subagents.
 - `using-git-worktrees` becomes "work only on the change's own branch" with a clean baseline first: kwant's Dev mode
   owns the branch.
 - `verification-before-completion` and `systematic-debugging` are rules inside Build and Finish, not steps.

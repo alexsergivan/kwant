@@ -12,8 +12,8 @@ You find out what the person actually wants, and why, before anything gets built
 
 If a picture would help, describe it in words or sketch it in the design. Don't run Superpowers' scripts, its visual companion server or `npx`, and don't install its plugin.
 
-Say in one or two sentences what the design settles and what you need from the person.
+Say in one or two sentences what the design settles and ask the person to approve it. Until they say yes, end with that question and no Done line.
 
-End your reply with `Done: design docs/superpowers/specs/<file> approved`.
+End your reply with `Done: design docs/superpowers/specs/<file> approved` once they have.
 
 Adapted from Superpowers v7.0.2 (MIT, Jesse Vincent): skills/brainstorming/SKILL.md at commit 22f0b463e7a5e579904dd6211a520321035526f7.

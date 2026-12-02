@@ -536,7 +536,15 @@ fn superpowers_steps_follow_the_pinned_chain_and_ask_the_person_where_superpower
     assert!(text("brainstorm").contains("Nothing gets built until they approve it"));
     assert!(text("plan").contains("`docs/superpowers/plans/YYYY-MM-DD-<feature-name>.md`"));
     assert!(text("build").contains("No production code without a failing test first."));
-    assert!(text("build").contains("as a fresh step each"));
+    assert!(text("build").contains("and start each one fresh"));
+    // A step that waits for the person's yes doesn't claim it in the reply that asks for it
+    for id in ["brainstorm", "plan"] {
+        assert!(text(id).contains("Until they say yes, end with that question and no Done line."), "{id}");
+        assert!(text(id).contains("approved` once they have."), "{id}");
+    }
+    // The README (served to bots by method_doc) doesn't claim kwant sets telemetry switches at run time
+    let readme = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("packs/methods/superpowers/README.md")).unwrap();
+    assert!(!readme.contains("Every run still sets") && !readme.contains("DO_NOT_TRACK"), "{readme}");
     assert!(text("build").contains("No claim without fresh evidence"));
     assert!(text("review").contains("read-only"));
     assert!(text("finish").contains("Never merge"));

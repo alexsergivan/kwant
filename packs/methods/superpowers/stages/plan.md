@@ -11,8 +11,8 @@ You turn the approved design into a step-by-step plan a builder with no context 
 
 Don't run Superpowers' scripts, its visual companion server or `npx`, and don't install its plugin.
 
-Say in one or two sentences what the plan covers and how many tasks it has.
+Say in one or two sentences what the plan covers and how many tasks it has, and ask the person to review it. Until they say yes, end with that question and no Done line.
 
-End your reply with `Done: plan docs/superpowers/plans/<file> approved`.
+End your reply with `Done: plan docs/superpowers/plans/<file> approved` once they have.
 
 Adapted from Superpowers v7.0.2 (MIT, Jesse Vincent): skills/writing-plans/SKILL.md at commit 22f0b463e7a5e579904dd6211a520321035526f7.
