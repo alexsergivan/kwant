@@ -193,8 +193,11 @@ fn leaky_spec(secret: &str) -> Value {
         "format": "made/1",
         "title": "Leaky",
         "retention": "after_end",
-        "collections": {},
-        "secrets": { "word": secret },
+        // A spec needs 1 to 12 collections (Rework 2: with none, create refused it before the check ran).
+        "collections": {
+            "notes": { "read": "everyone", "write": "guest_many", "max_per_guest": 5, "fields": { "text": {"type":"text","max":80} } }
+        },
+        "secrets": { "word": [secret] },
         "actions": {}, "steps": [], "screens": {}
     })
 }
@@ -267,7 +270,8 @@ async fn a_card_number_field_fails_the_check() {
 // -------------------------------------------------------------------------------------------
 // CK3: the memory ceiling (RLIMIT_DATA, per process) is enforced by the kernel, not just carried
 // around as a number: under 128 MB Chromium dies before it opens its DevTools port (checked on
-// Chromium 154), under the real 512 MB it starts. Launches and closes a throwaway Chromium only.
+// Chromium 154 and on Google Chrome on ubuntu-latest), under the real ceiling (1 GiB since Rework 2;
+// 512 MB made Google Chrome abort on CI) it starts. Launches and closes a throwaway Chromium only.
 // -------------------------------------------------------------------------------------------
 
 #[tokio::test]
@@ -278,7 +282,8 @@ async fn ck3_a_small_memory_ceiling_keeps_chrome_from_ever_starting() {
     let err = check::try_launch_chrome_for_tests(&chrome, small).await.expect_err("a 128 MB ceiling must keep it from starting");
     assert!(err.contains("DevTools port"), "{err}");
 
-    let normal = 512 * 1024 * 1024;
+    let normal = check::memory_ceiling_for_tests();
+    assert!(normal > small);
     check::try_launch_chrome_for_tests(&chrome, normal).await.expect("the usual ceiling must still let it start");
 }
 

@@ -57,7 +57,12 @@ const WALL_CLOCK: Duration = Duration::from_secs(60);
 /// RLIMIT_AS can't be used: Chrome reserves terabytes of address space for its V8 cage and
 /// PartitionAlloc up front and dies at once under a 512 MB RLIMIT_AS (Rework 1 item 1). There is
 /// no Windows equivalent here; the browser legs only ever run on Linux CI (K3/impl.md).
-const MEMORY_CEILING_BYTES: u64 = 512 * 1024 * 1024;
+/// 1 GiB, not 512 MB (Rework 2): RLIMIT_DATA counts each process's private writable *virtual*
+/// memory, thread stacks included, not what it really uses. Google Chrome's browser process on
+/// ubuntu-latest sits at 518-657 MB of it with only ~230 MB resident, so under 512 MB its GLib
+/// thread pool can't start and it aborts (`g_task_thread_pool_init: assertion failed`). Renderers
+/// size V8 to the limit and stay under it; a page that really eats memory still dies.
+const MEMORY_CEILING_BYTES: u64 = 1024 * 1024 * 1024;
 const PORT_WAIT: Duration = Duration::from_secs(10);
 /// The join screen, the join itself and the app frame's *attach* each get this long.
 const DOM_WAIT: Duration = Duration::from_secs(10);
@@ -99,8 +104,11 @@ async fn run_inner(state: &AppState, code: &str, version: i64, wall: Duration) -
 
     let Some(chrome) = computer::local_chrome_path() else {
         return Err(
-            "Browser check: no Chromium is installed on this box, so the version can't be checked in a real browser. Install Google \
-             Chrome or Chromium on PATH, or set KWNT_CHROME_PATH to its binary."
+            // Fail closed (brief.md:46), but say plainly the app wasn't found broken: it wasn't checked.
+            // kwant's Docker image has no Chromium, so this is what pocket_make sees there (K3/impl.md).
+            "Browser check: not run. This kwant has no Chrome or Chromium, so the version wasn't checked in a real browser; \
+             nothing was found wrong with the app, but it can't be published until it passes. Install Google Chrome or \
+             Chromium on PATH, or set KWNT_CHROME_PATH to its binary, then check it again."
                 .to_string(),
         );
     };
@@ -274,6 +282,93 @@ struct Launched {
     child: Child,
     port: u16,
     profile: PathBuf,
+    stderr: StderrTail,
+}
+
+/// How many of Chromium's last stderr lines a failed launch reports (Rework 2).
+const STDERR_LINES: usize = 20;
+/// Lines Chromium writes on every start on a box with no desktop session; they'd push the line
+/// that names the real problem out of the tail.
+const STDERR_NOISE: &[&str] = &[":ERROR:dbus/", "crashpad/util/file/file_io_posix.cc"];
+
+/// Chromium's last [`STDERR_LINES`] stderr lines, read for as long as it runs (so the pipe never
+/// fills), each cut to [`LOG_LINE`] characters with the profile, browser and temp paths taken out
+/// (CK6). Only a launch that fails, or a browser that dies before it shows a page, reports them.
+#[derive(Clone, Default)]
+struct StderrTail(Arc<StdMutex<std::collections::VecDeque<String>>>);
+
+impl StderrTail {
+    fn follow(&self, pipe: tokio::process::ChildStderr, hide: Vec<String>) {
+        use tokio::io::AsyncBufReadExt;
+        let tail = self.clone();
+        tokio::spawn(async move {
+            let mut lines = tokio::io::BufReader::new(pipe).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                tail.push(&line, &hide);
+            }
+        });
+    }
+
+    fn push(&self, line: &str, hide: &[String]) {
+        let Some(line) = tail_line(line, hide) else { return };
+        let mut t = lock(&self.0);
+        if t.len() == STDERR_LINES {
+            t.pop_front();
+        }
+        t.push_back(line);
+    }
+
+    fn lines(&self) -> Vec<String> {
+        lock(&self.0).iter().cloned().collect()
+    }
+
+    /// " Chromium's last lines: ...", or nothing when it wrote none.
+    fn report(&self) -> String {
+        let l = self.lines();
+        if l.is_empty() {
+            String::new()
+        } else {
+            format!(" Chromium's last lines:\n  {}", l.join("\n  "))
+        }
+    }
+}
+
+/// One stderr line as the tail keeps it: the hidden paths replaced, cut to [`LOG_LINE`]; `None`
+/// for blank lines and [`STDERR_NOISE`].
+fn tail_line(line: &str, hide: &[String]) -> Option<String> {
+    let mut line = line.to_string();
+    for h in hide.iter().filter(|h| h.len() > 1) {
+        line = line.replace(h.as_str(), "<path>");
+    }
+    let line: String = line.trim_end().chars().take(LOG_LINE).collect();
+    (!line.trim().is_empty() && !STDERR_NOISE.iter().any(|n| line.contains(n))).then_some(line)
+}
+
+/// One plain sentence naming the fix, from what is known about why Chromium didn't start: kwant
+/// running as root (Chromium won't sandbox itself as root, and this check never turns the sandbox
+/// off), a system that blocks the sandbox, or the memory ceiling. Empty when none of these shows.
+fn launch_hint(lines: &[String], as_root: bool) -> &'static str {
+    let has = |needles: &[&str]| lines.iter().any(|l| needles.iter().any(|n| l.contains(n)));
+    if as_root {
+        " kwant is running as root, and Chromium won't run its sandbox as root (this check never turns the sandbox off): run kwant as a normal user."
+    } else if has(&["No usable sandbox", "setuid sandbox", "zygote_host", "user namespace", "Operation not permitted"]) {
+        " This system blocks Chromium's sandbox (Ubuntu 23.10 and later limit user namespaces): install Google Chrome or Chromium from its own package, which allows it, or set KWNT_CHROME_PATH to one."
+    } else if has(&["Out of memory", "out of memory", "OOM", "Cannot allocate memory", "mmap failed", "g_task_thread_pool_init", "pthread_create", "Resource temporarily unavailable"]) {
+        " It ran out of memory under the check's per-process memory ceiling."
+    } else {
+        ""
+    }
+}
+
+#[cfg(unix)]
+fn running_as_root() -> bool {
+    // SAFETY: geteuid has no preconditions and can't fail.
+    unsafe { libc::geteuid() == 0 }
+}
+
+#[cfg(not(unix))]
+fn running_as_root() -> bool {
+    false
 }
 
 impl Launched {
@@ -305,6 +400,13 @@ fn kill_tree(child: &mut Child) {
 pub async fn try_launch_chrome_for_tests(chrome: &Path, memory_ceiling_bytes: u64) -> Result<(), String> {
     launch_chrome(chrome, memory_ceiling_bytes).await?.kill().await;
     Ok(())
+}
+
+/// Tests only (CK3): the ceiling every real check uses.
+#[cfg(feature = "test-seams")]
+#[doc(hidden)]
+pub fn memory_ceiling_for_tests() -> u64 {
+    MEMORY_CEILING_BYTES
 }
 
 /// Tests only (CK5/DS8): the queue's capacity right now, and the constant it was built from.
@@ -375,7 +477,8 @@ async fn launch_chrome(chrome: &Path, memory_ceiling_bytes: u64) -> Result<Launc
         return Err(format!("its own launch would have included {f}, which this check refuses to run with"));
     }
     let mut cmd = Command::new(chrome);
-    cmd.args(&args).kill_on_drop(true).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    // stderr is kept (last lines only) so a launch that fails can say why (Rework 2).
+    cmd.args(&args).kill_on_drop(true).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -401,20 +504,35 @@ async fn launch_chrome(chrome: &Path, memory_ceiling_bytes: u64) -> Result<Launc
             return Err(format!("couldn't start: {e}"));
         }
     };
+    let stderr = StderrTail::default();
+    if let Some(pipe) = child.stderr.take() {
+        let home = std::env::var("HOME").unwrap_or_default();
+        let hide = vec![
+            profile.display().to_string(),
+            chrome.display().to_string(),
+            std::env::temp_dir().display().to_string().trim_end_matches('/').to_string(),
+            home,
+        ];
+        stderr.follow(pipe, hide);
+    }
 
     let deadline = Instant::now() + PORT_WAIT;
     loop {
         if let Some(port) = computer::read_devtools_port(&profile) {
-            return Ok(Launched { child, port, profile });
+            return Ok(Launched { child, port, profile, stderr });
         }
         let exited = matches!(child.try_wait(), Ok(Some(_)));
         if exited || Instant::now() >= deadline {
             kill_tree(&mut child);
             let _ = child.wait().await;
+            // Let the reader take what the dying browser wrote last.
+            sleep(Duration::from_millis(200)).await;
             let _ = tokio::fs::remove_dir_all(&profile).await;
             return Err(format!(
-                "{} before it opened its DevTools port (as root, Chromium needs --no-sandbox, which this check refuses)",
-                if exited { "exited" } else { "didn't start in time" }
+                "{} before it opened its DevTools port.{}{}",
+                if exited { "exited" } else { "didn't start in time" },
+                launch_hint(&stderr.lines(), running_as_root()),
+                stderr.report()
             ));
         }
         sleep(Duration::from_millis(50)).await;
@@ -712,6 +830,8 @@ struct Snapshot {
     frame_read: bool,
 }
 
+const NO_PAGE: &str = "its browser never showed a page to drive";
+
 async fn page_ws_url(port: u16) -> Result<String, String> {
     let client = reqwest::Client::builder().no_proxy().timeout(CALL_WAIT).build().map_err(|e| e.to_string())?;
     let deadline = Instant::now() + PORT_WAIT;
@@ -725,7 +845,7 @@ async fn page_ws_url(port: u16) -> Result<String, String> {
             }
         }
         if Instant::now() >= deadline {
-            return Err("its browser never showed a page to drive".to_string());
+            return Err(NO_PAGE.to_string());
         }
         sleep(Duration::from_millis(100)).await;
     }
@@ -889,6 +1009,7 @@ enum Leg<'a> {
 
 async fn drive(guest: &GuestOrigin, tw_code: &str, leg: Leg<'_>, needs_frame: bool, chrome: &Path, spec: &Value, wall: Duration) -> Result<(), String> {
     let launched = launch_chrome(chrome, MEMORY_CEILING_BYTES).await.map_err(|e| format!("couldn't launch its browser: it {e}"))?;
+    let stderr = launched.stderr.clone();
     let seen_slot: Arc<StdMutex<Option<Shared>>> = Arc::new(StdMutex::new(None));
     let slot = seen_slot.clone();
     let port = launched.port;
@@ -908,6 +1029,8 @@ async fn drive(guest: &GuestOrigin, tw_code: &str, leg: Leg<'_>, needs_frame: bo
     let by_rule = seen.and_then(|s| judge(&lock(&s), &Snapshot { frame_read: true, ..Snapshot::default() }, spec).err());
     match outcome {
         Ok(Ok(())) => Ok(()),
+        // A browser that died before showing a page says why in its own words (Rework 2).
+        Ok(Err(e)) if e == NO_PAGE => Err(format!("{e}.{}{}", launch_hint(&stderr.lines(), running_as_root()), stderr.report())),
         Ok(Err(e)) => Err(by_rule.unwrap_or(e)),
         Err(_) => Err(by_rule.unwrap_or_else(|| format!("took longer than {}s and was stopped", wall.as_secs()))),
     }
@@ -1236,5 +1359,41 @@ mod tests {
             assert!(sentences.insert(err.clone()), "two rules share a sentence: {err}");
         }
         assert!(judge(&Seen { log: vec!["console: hello".into()], ..Seen::default() }, &ok_snap(), &spec).is_ok());
+    }
+
+    // Rework 2: a launch that fails says why in Chromium's own words, with a plain fix when one is known.
+    #[test]
+    fn a_failed_launch_names_the_fix_it_can_tell() {
+        let lines = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let gtask = lines(&["GLib-GIO:ERROR:../../../gio/gtask.c:2415:g_task_thread_pool_init: assertion failed: (task_pool != NULL)"]);
+        assert!(launch_hint(&gtask, false).contains("memory ceiling"));
+        let sandbox = lines(&["[1:1:FATAL:zygote_host_impl_linux.cc(128)] No usable sandbox! ..."]);
+        assert!(launch_hint(&sandbox, false).contains("Ubuntu 23.10"));
+        // As root the sandbox can't run whatever Chromium said, and the fix is never --no-sandbox
+        for l in [&gtask, &sandbox, &Vec::new()] {
+            let h = launch_hint(l, true);
+            assert!(h.contains("run kwant as a normal user"), "{h}");
+            assert!(!h.contains("--no-sandbox"), "{h}");
+        }
+        assert_eq!(launch_hint(&lines(&["something else"]), false), "");
+    }
+
+    #[test]
+    fn the_stderr_tail_keeps_the_last_lines_without_paths_or_noise() {
+        let hide = vec!["/tmp/kwnt-check-abc".to_string(), "/home/someone".to_string(), "/".to_string()];
+        assert_eq!(tail_line("open /tmp/kwnt-check-abc/Default failed in /home/someone  ", &hide).as_deref(), Some("open <path>/Default failed in <path>"));
+        assert_eq!(tail_line("[1:2:1202/003153.48:ERROR:dbus/bus.cc:405] Failed to connect to the bus", &hide), None);
+        assert_eq!(tail_line("   ", &hide), None);
+        assert_eq!(tail_line(&"x".repeat(LOG_LINE * 2), &hide).unwrap().chars().count(), LOG_LINE);
+
+        let tail = StderrTail::default();
+        assert_eq!(tail.report(), "");
+        for i in 0..STDERR_LINES + 5 {
+            tail.push(&format!("line {i}"), &hide);
+        }
+        let got = tail.lines();
+        assert_eq!(got.len(), STDERR_LINES);
+        assert_eq!(got.first().map(String::as_str), Some("line 5"));
+        assert!(tail.report().starts_with(" Chromium's last lines:\n  line 5"), "{}", tail.report());
     }
 }
