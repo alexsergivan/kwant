@@ -10,7 +10,10 @@
 import { personFetch } from '../auth';
 import type { Framework, Hat } from '../frameworks';
 
-export type StepStatus = 'done' | 'now' | 'waiting' | 'skipped' | 'upcoming';
+/** The server's five, plus 'unconfirmed': display only, never parsed. On an ended change (closed_at set) a step the
+ * server left `waiting` (tests failed, or no proof: stage_engine.rs end()) can no longer be answered, so the card
+ * shows it as not confirmed instead of waiting for you (see shownChange). */
+export type StepStatus = 'done' | 'now' | 'waiting' | 'skipped' | 'upcoming' | 'unconfirmed';
 const STATUSES: StepStatus[] = ['done', 'now', 'waiting', 'skipped', 'upcoming'];
 
 export interface ChangeStep {
@@ -108,13 +111,25 @@ export function parseChanges(raw: unknown): Change[] {
 // ---------------------------------------------------------------------------
 // What the card shows
 
-export type ChangeState = 'waiting' | 'building' | 'done';
+export type ChangeState = 'waiting' | 'building' | 'done' | 'ended';
 
-/** Waiting when a step waits for the person; done once the change is closed or no step is left to do. */
+/** Closed first: a closed change with a step left `waiting` ended without that step confirmed ('ended'; nothing
+ * for the person to answer), else it is done. An open change waits when a step waits for the person, is done
+ * when no step is left to do, else it is building. */
 export function changeState(c: Change): ChangeState {
+  if (c.closed_at) return c.steps.some((s) => s.status === 'waiting') ? 'ended' : 'done';
   if (c.steps.some((s) => s.status === 'waiting')) return 'waiting';
-  if (c.closed_at || !c.steps.some((s) => s.status === 'now' || s.status === 'upcoming')) return 'done';
+  if (!c.steps.some((s) => s.status === 'now' || s.status === 'upcoming')) return 'done';
   return 'building';
+}
+
+/** The step an ended change stopped at (the one the server left `waiting`). */
+export const endedStep = (c: Change): ChangeStep | null => (c.closed_at ? c.steps.find((s) => s.status === 'waiting') ?? null : null);
+
+/** What the strip draws: on an ended change a `waiting` step shows as 'unconfirmed' (neutral, no amber). */
+export function shownChange(c: Change): Change {
+  if (changeState(c) !== 'ended') return c;
+  return { ...c, steps: c.steps.map((s) => (s.status === 'waiting' ? { ...s, status: 'unconfirmed' as const } : s)) };
 }
 
 /** design.md §3: the Tested sticker only when the review step's test check passed (`tests_passed: true`). */
@@ -141,6 +156,7 @@ const STATUS_WORDS: Record<StepStatus, string> = {
   waiting: 'waiting for you',
   skipped: 'skipped',
   upcoming: 'not started',
+  unconfirmed: 'not confirmed',
 };
 /** "PRD, waiting for you" (design.md §3, one aria-label per node). */
 export const stepAria = (s: ChangeStep): string => `${s.label}, ${STATUS_WORDS[s.status]}`;
@@ -187,6 +203,8 @@ export function stepSub(s: ChangeStep, names: { doer: string | null; wearers: st
       return 'Waiting for you';
     case 'skipped':
       return 'Skipped';
+    case 'unconfirmed':
+      return 'Not confirmed';
     default:
       return joinNames(names.wearers);
   }
@@ -199,9 +217,10 @@ export function doneLine(c: Change): string {
   return `${done} ${done === 1 ? 'step' : 'steps'}${skipped ? `, ${skipped} skipped` : ''}`;
 }
 
-/** Open = not closed. The tab count, and the ones that wait for the person (amber). */
+/** Open = not closed (closed_at null) and a step still to do. The tab count, and the ones that wait for the
+ * person (amber). A closed change never counts, whatever its steps say. */
 export function buildingCounts(changes: Change[] | null): { open: number; waiting: number } {
-  const open = (changes ?? []).filter((c) => changeState(c) !== 'done');
+  const open = (changes ?? []).filter((c) => c.closed_at == null && changeState(c) !== 'done');
   return { open: open.length, waiting: open.filter((c) => changeState(c) === 'waiting').length };
 }
 

@@ -16,8 +16,10 @@ import {
   currentIndex,
   doneLine,
   earnsTested,
+  endedStep,
   frameworkChip,
   furthestReached,
+  shownChange,
   stepAria,
   stepDoer,
   stepSub,
@@ -174,7 +176,7 @@ export const ChangeCard: React.FC<{
           </>
         )}
       </div>
-      {phone ? <PhoneStrip change={c} who={who} /> : <DesktopStrip change={c} who={who} />}
+      {phone ? <PhoneStrip change={shownChange(c)} state={state} who={who} /> : <DesktopStrip change={shownChange(c)} who={who} />}
       <Footer change={c} state={state} who={who} phone={phone} team={team} onOpenApproval={onOpenApproval} />
     </article>
   );
@@ -213,6 +215,12 @@ const Node: React.FC<{ step: ChangeStep; who: Who; size: 24 | 22 }> = ({ step, w
       );
     case 'skipped':
       return <span className={`${px} shrink-0 rounded-full border-2 border-dashed border-zinc-600`} data-node="skipped" />;
+    case 'unconfirmed':
+      return (
+        <span className={`${px} shrink-0 rounded-full border-2 border-zinc-500 grid place-items-center`} data-node="unconfirmed">
+          <span className="w-2 h-0.5 rounded-full bg-zinc-400" />
+        </span>
+      );
     default:
       return <span className={`${px} shrink-0 rounded-full border-2 border-zinc-600`} data-node="upcoming" />;
   }
@@ -224,6 +232,7 @@ const LABEL_TONE: Record<ChangeStep['status'], string> = {
   waiting: 'text-amber-300 font-semibold',
   skipped: 'text-zinc-500 font-normal',
   upcoming: 'text-zinc-400 font-semibold',
+  unconfirmed: 'text-zinc-300 font-semibold',
 };
 const SUB_TONE: Record<ChangeStep['status'], string> = {
   done: 'text-zinc-400',
@@ -231,6 +240,7 @@ const SUB_TONE: Record<ChangeStep['status'], string> = {
   waiting: 'text-amber-300',
   skipped: 'text-zinc-500',
   upcoming: 'text-zinc-400',
+  unconfirmed: 'text-zinc-400',
 };
 
 /** A done step's label links to its file (new tab), title = its path. */
@@ -293,17 +303,18 @@ const DesktopStrip: React.FC<{ change: Change; who: Who }> = ({ change: c, who }
 // Phone strip: a segmented bar, one line, and "All steps ▾" with the full list in 44 px rows.
 
 const SEGMENT: Record<ChangeStep['status'], string> = {
-  done: 'bg-sky-500',
+  done: 'bg-sky-600',
   now: 'bg-sky-300',
   waiting: 'bg-amber-300',
   skipped: 'border border-dashed border-zinc-600',
   upcoming: 'bg-zinc-700',
+  unconfirmed: 'bg-zinc-500',
 };
 
-const PhoneStrip: React.FC<{ change: Change; who: Who }> = ({ change: c, who }) => {
+/** `state` is the real change's (the strip gets the shown copy, where an ended change has no waiting step). */
+const PhoneStrip: React.FC<{ change: Change; state: ReturnType<typeof changeState>; who: Who }> = ({ change: c, state, who }) => {
   const [open, setOpen] = useState(false);
   const listId = useId();
-  const state = changeState(c);
   const i = currentIndex(c);
   const step = c.steps[Math.max(0, i)];
   const sub = step ? stepSub(step, who(step)) : '';
@@ -320,9 +331,13 @@ const PhoneStrip: React.FC<{ change: Change; who: Who }> = ({ change: c, who }) 
             <>
               <strong className="font-semibold text-zinc-100">Done</strong> · {doneLine(c)}
             </>
+          ) : state === 'ended' ? (
+            <>
+              <strong className="font-semibold text-zinc-100">Ended</strong> · {step?.label} · {sub}
+            </>
           ) : (
             <>
-              Step {i + 1} of {c.steps.length} · <strong className="font-semibold text-zinc-100">{step?.label}</strong> ·{' '}
+              Step {Math.max(i, 0) + 1} of {c.steps.length} · <strong className="font-semibold text-zinc-100">{step?.label}</strong> ·{' '}
               <span className={step?.status === 'waiting' ? 'text-amber-300' : step?.status === 'now' ? 'text-zinc-300' : ''}>{sub}</span>
             </>
           )}
@@ -351,6 +366,7 @@ const PhoneStrip: React.FC<{ change: Change; who: Who }> = ({ change: c, who }) 
                   {s.label}
                   {s.status === 'waiting' && <span> · Waiting for you</span>}
                   {s.status === 'skipped' && <span> · Skipped</span>}
+                  {s.status === 'unconfirmed' && <span> · Not confirmed</span>}
                 </span>
                 {(author || s.file_path) && (
                   <span className="block truncate text-[11px] leading-4 text-zinc-400">
@@ -416,6 +432,22 @@ const Footer: React.FC<{
         {onOpenApproval && (
           <button type="button" onClick={() => onOpenApproval(c)} className={`kw-btn-primary justify-center ${phone ? 'min-h-[44px] w-full' : 'shrink-0'}`} data-building-open-approval>
             {c.gate_id ? 'Open the approval' : 'Open the team chat'}
+            <ChevronRight size={15} aria-hidden="true" />
+          </button>
+        )}
+      </div>
+    );
+  }
+  if (state === 'ended') {
+    // Closed with a step left unconfirmed (tests failed or no proof): nothing to answer, so no amber and no
+    // primary button, only the way to the team chat to read why.
+    const step = endedStep(c);
+    return (
+      <div className={shell} data-building-footer="ended">
+        <p className="min-w-0 flex-1 text-body text-zinc-300">{step ? `Ended · the ${step.label} wasn’t confirmed` : 'Ended'}</p>
+        {onOpenApproval && (
+          <button type="button" onClick={() => onOpenApproval({ ...c, gate_id: null })} className={`kw-btn-ghost justify-center ${phone ? 'min-h-[44px] w-full' : 'shrink-0'} ${focusRing}`} data-building-open-chat>
+            Open the team chat
             <ChevronRight size={15} aria-hidden="true" />
           </button>
         )}

@@ -311,6 +311,70 @@ test('Building sits after Reviews with its open count, amber when one waits; Ref
   assert.ok(asked.length > before, 'Refresh on Building rereads the changes');
 });
 
+test('a closed change with a waiting step has ended: not counted, no amber, the team chat as a ghost', async () => {
+  const [ended] = parsed([fx.CLOSED_FAILED]);
+  assert.equal(b.changeState(ended), 'ended');
+  assert.deepEqual(b.buildingCounts([ended]), { open: 0, waiting: 0 });
+  const [build, wait, done] = parsed(fx.ALL);
+  assert.deepEqual(b.buildingCounts([build, wait, done, ended]), { open: 2, waiting: 1 });
+  // Closed always wins, even with a step still marked now.
+  assert.deepEqual(b.buildingCounts([{ ...build, closed_at: '2026-12-02T13:10:00Z' }]), { open: 0, waiting: 0 });
+
+  let opened = null;
+  for (const phone of [false, true]) {
+    const host = await panel([ended], { phone, onOpenApproval: (c) => (opened = c) });
+    const el = card(host, 'ch-pdf');
+    assert.equal(el.dataset.state, 'ended');
+    assert.doesNotMatch(el.outerHTML, /amber/, 'no amber anywhere on an ended card');
+    assert.doesNotMatch(text(el), /Waiting for you/);
+    assert.equal(el.querySelector('[data-building-open-approval]'), null, 'no primary button');
+    assert.equal(el.querySelector('.kw-btn-primary'), null);
+    const footer = el.querySelector('[data-building-footer="ended"]');
+    assert.equal(text(footer.querySelector('p')), 'Ended · the Build wasn’t confirmed');
+    const ghost = footer.querySelector('[data-building-open-chat]');
+    assert.match(ghost.className, /kw-btn-ghost/);
+    assert.equal(text(ghost), 'Open the team chat');
+    await click(ghost);
+    assert.equal(opened.change_id, 'ch-pdf');
+    assert.equal(opened.gate_id, null, 'goes to the team chat, never to a gate');
+    const step = el.querySelector('[data-step="build"]');
+    assert.equal(step.dataset.status, 'unconfirmed');
+    assert.equal(step.getAttribute('aria-label'), 'Build, not confirmed');
+    if (phone) {
+      assert.equal(text(el.querySelector('[data-building-line]')), 'Ended · Build · Not confirmed');
+      assert.equal(el.querySelector('[data-segment="unconfirmed"]') !== null, true);
+    } else {
+      assert.equal(text(step.querySelector('[data-step-sub]')), 'Not confirmed');
+    }
+    document.body.replaceChildren();
+  }
+
+  // The tab and the sidebar row: only the open ones count.
+  changesStatus = 200;
+  changesBody = [...fx.ALL, fx.CLOSED_FAILED];
+  const host = await desk([fx.TEAM]);
+  assert.equal(text(host.querySelector('[data-dev-tab="building"]')), 'Building2 building, 1 needs you');
+  changesBody = [fx.BUILDING, fx.DONE, fx.CLOSED_FAILED];
+  const quiet = await desk([fx.TEAM]);
+  const count = quiet.querySelector('[data-dev-tab="building"] .kw-dv-tab-count');
+  assert.equal(count.dataset.tone, undefined, 'no amber tab tone');
+  assert.equal(text(count), '1 building');
+  m.deskStore._reset();
+  b.buildingStore._reset();
+  const row = await render(h(m.DevDeskRow, { spaceId: 'sp1', active: false, onOpen() {}, teams: [fx.TEAM] }));
+  const line = row.querySelector('[data-dev-desk-building]');
+  assert.equal(line.querySelector('[data-dev-desk-building-needs]'), null, 'no sidebar "needs you"');
+  assert.doesNotMatch(text(line), /needs you/);
+  changesBody = fx.ALL;
+});
+
+test('phone line never says Step 0', async () => {
+  const [build] = parsed([fx.BUILDING]);
+  const fresh = { ...build, steps: build.steps.map((s) => ({ ...s, status: 'upcoming', file_url: null, file_path: null })) };
+  const host = await panel([fresh], { phone: true });
+  assert.match(text(card(host, 'ch-csv').querySelector('[data-building-line]')), /^Step 1 of 2 · Plan/);
+});
+
 test('no count tone when nothing waits', async () => {
   changesBody = [fx.BUILDING, fx.DONE];
   const host = await desk([fx.TEAM]);

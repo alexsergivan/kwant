@@ -121,5 +121,21 @@ export const DONE = {
 /** The same done change whose tests did not pass (or weren't run): no sticker. */
 export const DONE_UNTESTED = { ...DONE, change_id: 'ch-search-2', tests_passed: false };
 
+/** Closed with a step left waiting: the lead said Done but the Build's tests failed, so the server's end() turned
+ * it `waiting`, dropped the gate and set closed_at (stage_engine.rs:301-312). Nothing to answer: it shows as ended. */
+export const CLOSED_FAILED = {
+  ...BUILDING,
+  change_id: 'ch-pdf',
+  title: 'Add PDF export to the reports page',
+  branch: 'kwant/pdf-export',
+  created_at: '2026-12-02T12:05:00Z',
+  tests_passed: false,
+  steps: [
+    { id: 'plan', label: 'Plan', status: 'done', ...file('docs/kwant/pdf-export/plan.md'), gate_id: null },
+    { id: 'build', label: 'Build', status: 'waiting', file_path: null, file_url: null, gate_id: null },
+  ],
+  closed_at: '2026-12-02T13:10:00Z',
+};
+
 export const ALL = [BUILDING, WAITING, DONE];
 export { otto, pip, bea, rex };
