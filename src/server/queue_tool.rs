@@ -47,7 +47,7 @@ pub async fn enabled(state: &AppState) -> bool {
 pub fn tool() -> Value {
     json!({
         "name": TOOL,
-        "description": "Set up a take-a-number queue: a ticket queue for walk-ins at a bakery, shop, counter, market stall, clinic or \
+        "description": "Pocket app: set up a take-a-number queue: a ticket queue for walk-ins at a bakery, shop, counter, market stall, clinic or \
             event. Customers take a number on their phones and see their place in line; the person calls the next number, pauses \
             or closes the queue. No app, no account, no phone number. Call it first with no arguments to get the fields and rules, \
             then with the whole queue: it opens the queue at once. Ask the person at most one question. Never promise an opening \

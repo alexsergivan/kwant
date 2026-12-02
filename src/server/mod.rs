@@ -73,6 +73,7 @@ pub mod queue_tool;
 pub mod pocket_make_tool;
 pub mod gather_tool;
 pub mod wall_tool;
+pub mod split_tool;
 pub mod quizmaster_live;
 pub mod desk_turns;
 pub mod outsider_turns;
@@ -108,6 +109,9 @@ pub mod goals;
 pub mod app_update_routes;
 pub mod smart_results;
 pub mod space_docs;
+pub mod method_doc;
+pub mod stage_engine;
+pub mod kwant_help;
 pub mod dev;
 pub(crate) mod gitfile;
 pub mod show_once;
@@ -363,6 +367,7 @@ pub fn create_router(state: AppState) -> Router {
         // df2 Frameworks: the picker's list, a team's Framework and stop choice, a space's default
         .route("/api/frameworks", get(frameworks::list))
         .route("/api/teams/:id/framework", put(frameworks::put_team))
+        .route("/api/teams/:id/changes", get(stage_engine::list))
         .route("/api/spaces/:id/framework", get(frameworks::get_space).put(frameworks::put_space))
         .route("/api/chat/send", post(routes::send_chat))
         .route("/api/chat/cancel", post(routes::cancel_chat))

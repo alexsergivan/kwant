@@ -70,6 +70,7 @@ pub mod receipts;
 pub mod mission_watch;
 pub mod verifier;
 pub mod last_ran_on;
+pub mod framework_changes;
 pub mod frameworks;
 
 /// What a space's #general says about itself. New channels only: stored descriptions keep their text.
@@ -336,6 +337,10 @@ impl Database {
         if spaces {
             db.migrate_frameworks().await?;
         }
+        // df3a: one record per coding request a team works on (add-only, no foreign key, so a
+        // rebuild of `teams` can't drop it). A future step that rebuilds `teams` goes above
+        // `migrate_frameworks`, which re-adds its trigger (df2 finding 3; pinned by a test)
+        db.migrate_framework_changes().await?;
         db.pool.close().await;
 
         // Said out loud rather than left to sqlx's default: every writer, a goal proposal

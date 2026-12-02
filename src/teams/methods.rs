@@ -255,7 +255,34 @@ pub fn builtin() -> &'static [Method] {
 }
 
 pub fn get(id: &str) -> Option<&'static Method> {
+    #[cfg(feature = "test-seams")]
+    if let Some(m) = test_seams::get(id) {
+        return Some(m);
+    }
     builtin().iter().find(|m| m.id == id)
+}
+
+/// Tests only: Frameworks [`get`] finds next to the built-ins (df3a's two-step method with a
+/// file to make). Never in a release build: the feature is on only for the test builds.
+#[cfg(feature = "test-seams")]
+pub mod test_seams {
+    use super::Method;
+    use std::sync::Mutex;
+
+    static EXTRA: Mutex<Vec<&'static Method>> = Mutex::new(Vec::new());
+
+    /// Makes `method` findable by [`super::get`] for the rest of the process (an id already
+    /// registered is replaced).
+    pub fn register(method: Method) {
+        let leaked: &'static Method = Box::leak(Box::new(method));
+        let mut all = EXTRA.lock().unwrap_or_else(|e| e.into_inner());
+        all.retain(|m| m.id != leaked.id);
+        all.push(leaked);
+    }
+
+    pub(super) fn get(id: &str) -> Option<&'static Method> {
+        EXTRA.lock().unwrap_or_else(|e| e.into_inner()).iter().copied().find(|m| m.id == id)
+    }
 }
 
 /// Why `id` can't be a team's or a space's Framework, in words for the person; `None` when it can.

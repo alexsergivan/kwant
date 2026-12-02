@@ -234,6 +234,11 @@ IC = {
     "full": ["###..###", "#......#", "#......#", "........", "........", "#......#", "#......#", "###..###"],
     "arrow": ["....#...", ".....#..", "########", ".....#..", "....#..."],
     "up": ["########", "...##...", "..####..", ".######.", "##.##.##", "#..##..#", "...##...", "...##...", "...##..."],
+    "server": ["#########", "#.......#", "#.##..#.#", "#########", "#.......#", "#.##..#.#", "#########", "....#....", "..#####.."],
+    "phone": [".#####.", "#.....#", "#.....#", "#.....#", "#.....#", "#.....#", "#.....#", "#..#..#", ".#####."],
+    "chev": ["#.....#", "##...##", ".##.##.", "..###..", "...#..."],
+    "close": ["#.....#", ".#...#.", "..#.#..", "...#...", "..#.#..", ".#...#.", "#.....#"],
+    "menu": ["#########", ".........", ".........", "#########", ".........", ".........", "#########"],
     "cloud": [
         "......####......", "....########....", "...##########...", ".#############..", "#######..#######",
         "######....######", "#####......#####", "#######..#######", "#######..#######", ".######..######.",
@@ -247,34 +252,567 @@ RAILWAY_KWANT = "https://railway.com/deploy/kwant-1?referralCode=1WRbgr&utm_medi
 RAILWAY_LAYA = "https://railway.com/deploy/kwant-laya?referralCode=1WRbgr&utm_medium=integration&utm_source=button&utm_campaign=kwant"
 
 
+# The Railway wording, said once (site-v2 plan §2, Oleks Dec 1: "referral deployments to railway should be structured
+# better and more visible"). railway() and railway_card() both read these, so every page says exactly the same thing.
+# No prices: Railway bills by use and sets its own prices, so the copy links to its pricing page instead.
+RAILWAY_PRICING = "https://railway.com/pricing?referralCode=1WRbgr"  # every Railway link carries the referral code
+RW_KICKER = "No server needed"
+RW_TITLE = "Run kwant on Railway in one click"
+RW_SAY = ("Railway sets up kwant, the bots' private browser and a disk for your data, so routines keep going while your "
+          "laptop sleeps. It makes your sign-in token too.")
+RW_BILL = "Railway bills you directly"  # no trial or setup-time claims (Ada, PR 2a brief)
+RW_SUPPORT = ("Deploying with these buttons supports kwant: Railway shares part of what it charges with the project, at no "
+              "extra cost to you.")
+# The two templates side by side. Every line is from the README's Railway section and its measured image sizes.
+RW_OPTIONS = [
+    {"key": "kwant", "name": "kwant", "tag": "The simple start", "url": RAILWAY_KWANT, "btn": "Deploy kwant",
+     "rows": [("What you get", "kwant, always on · the bots' private browser · a disk for your data · your sign-in token"),
+              ("Who answers", "kwant picks the bot by keyword, with your routing rules"),
+              ("Memory", "The lighter one: kwant alone idles at about 25 MB, the browser at about 0.4 GB"),
+              ("Setup", "Deploy, copy the sign-in token from Variables, add an API key")]},
+    {"key": "laya", "name": "kwant + Laya", "tag": "Smarter routing", "url": RAILWAY_LAYA, "btn": "Deploy kwant + Laya",
+     "rows": [("What you get", "Everything in kwant, plus the Laya router"),
+              ("Who answers", "Laya picks the model and effort for bots set to auto, and adds its guess when kwant "
+                              "picks who answers"),
+              ("Memory", "Uses about 2 GB more RAM"),  # the README and docs/install wording
+              ("Setup", "The same three steps. Laya's image is bigger (3.2 GB), so the first build takes longer")]},
+]
+
+
+def railway_fine(root):
+    return (f'<strong class="rw-bill">{RW_BILL}</strong>: see <a href="{RAILWAY_PRICING}" rel="noopener">Railway\'s pricing</a>. {RW_SUPPORT} '
+            f'<a href="{root}docs/install.html#railway">How to sign in</a>')
+
+
 def railway(uid, root, h="h3"):
-    """{{railway:ID}} or {{railway:ID:h2}}: the "run it on Railway" card, with the deploy button and the kwant + Laya
-    link. Its title is an h3 by default; pass h2 where the card sits right under the page's h1 (docs), so headings don't skip."""
-    kwant, laya = html.escape(RAILWAY_KWANT), html.escape(RAILWAY_LAYA)
+    """{{railway:ID}} or {{railway:ID:h2}}: the "run it on Railway" card: what Railway sets up, then kwant and kwant +
+    Laya side by side, each with its own deploy button, then who bills you. Its title is an h3 by default; pass h2
+    where the card sits right under the page's h1 (docs, /deploy), so headings don't skip. One <h4> per option sits
+    under that title, so the options take the next level down."""
+    sub = f"h{int(h[1]) + 1}"
+    opts = "".join(
+        f'<div class="rw-opt rw-{o["key"]} px" aria-labelledby="{uid}-rw-{o["key"]}">'
+        + (f'<span class="ink-tag">Start here</span>' if uid == "deploy" and o["key"] == "kwant" else "") +
+        f'<p class="rw-tag mono-label">{html.escape(o["tag"])}</p>'
+        f'<{sub} class="rw-name" id="{uid}-rw-{o["key"]}">{html.escape(o["name"])}</{sub}>'
+        f'<dl>' + "".join(f'<div><dt>{html.escape(k)}</dt><dd>{html.escape(v)}</dd></div>' for k, v in o["rows"]) + '</dl>'
+        f'<a class="btn {"btn-violet" if o["key"] == "kwant" else "btn-line"} px" href="{html.escape(o["url"])}" '
+        f'rel="noopener">{px_icon(IC["up"])}<span>{html.escape(o["btn"])}</span></a></div>'
+        for o in RW_OPTIONS
+    )
     return (
-        f'<aside class="cloud cloud-{uid} px" aria-labelledby="{uid}-cloud-title">'
+        f'<aside class="cloud cloud-{uid} px" id="{uid}-railway" aria-labelledby="{uid}-cloud-title">'
         f'<div class="cloud-art" aria-hidden="true">{px_icon(IC["cloud"], "cloud-pi")}</div>'
         f'<div class="cloud-copy">'
-        f'<p class="cloud-k mono-label">No server needed</p>'
-        f'<{h} class="cloud-h" id="{uid}-cloud-title">Run kwant on Railway in one click</{h}>'
-        f'<p class="cloud-say">Railway sets up kwant, the bots\' private browser and a disk for your data, so routines '
-        f'keep going while your laptop sleeps. It makes your sign-in token too.</p>'
-        f'<div class="cloud-act">'
-        f'<a class="btn btn-violet px" href="{kwant}" rel="noopener">{px_icon(IC["up"])}'
-        f'<span>Deploy on Railway</span></a>'
-        f'<a class="cloud-alt" href="{laya}" rel="noopener">Or deploy with Laya, for smarter routing '
-        f'<span aria-hidden="true">→</span></a>'
+        f'<p class="cloud-k mono-label">{RW_KICKER}</p>'
+        f'<{h} class="cloud-h" id="{uid}-cloud-title">{RW_TITLE}</{h}>'
+        f'<p class="cloud-say">{html.escape(RW_SAY)}</p>'
         f'</div>'
-        f'<p class="cloud-fine">New Railway accounts start with a free trial, then Railway bills you directly. '
-        f'Deploying with this button supports kwant: Railway shares part of what it charges with the project, at no '
-        f'extra cost to you. <a href="{root}docs/install.html#railway">How to sign in</a></p>'
-        f'</div>'
-        f'<div class="cloud-get" aria-label="What Railway sets up">'
-        f'<p class="mono-label">What you get</p><ul>'
-        + "".join(f'<li>{px_icon(IC["check"], "cloud-ok")}<span>{t}</span></li>' for t in (
-            "kwant, always on", "The bots' private browser", "A disk for your data", "Your sign-in token"))
-        + f'</ul></div></aside>'
+        f'<div class="rw-opts">{opts}</div>'
+        f'<p class="cloud-fine">{railway_fine(root)}</p>'
+        f'</aside>'
     )
+
+
+def railway_card(root):
+    """The Railway card in "Run it your way": the same title, words and kwant button as railway(), short, with the
+    kwant + Laya choice one click away on /deploy."""
+    return (
+        f'<div class="ryw-head"><span class="ryw-ic" aria-hidden="true">{px_icon(IC["cloud"], "cloud-pi")}</span>'
+        f'<p class="mono-label">{RW_KICKER}</p></div>'
+        f'<h3>{RW_TITLE}</h3>'
+        f'<p>{html.escape(RW_SAY)}</p>'
+        f'<p class="ryw-fine">{RW_BILL}.</p>'
+        f'<div class="ryw-foot"><a class="btn btn-violet px" href="{html.escape(RAILWAY_KWANT)}" rel="noopener">'
+        f'{px_icon(IC["up"])}<span>Deploy on Railway</span></a>'
+        f'<a class="ryw-more" href="{root}deploy.html#railway">kwant or kwant + Laya? Compare&nbsp;<span aria-hidden="true">→</span></a></div>'
+    )
+
+
+def run_your_way(root, h="h2"):
+    """{{run-your-way}}: the four equal ways to run kwant (site-v2 plan §3.8): the app, Railway, a VPS or Docker, the
+    phone. Home's bottom; PR 2 ends every page with it."""
+    dl = "https://github.com/alexsergivan/kwant/releases/latest/download"
+    cards = [
+        ("app", f'<div class="ryw-head"><span class="ryw-ic" aria-hidden="true">{px_icon(IC["down"])}</span>'
+                f'<p class="mono-label">On your computer</p></div>'
+                f'<h3>The Mac, Windows or Linux app</h3>'
+                f'<p>Download it, open it and add an AI account. Your bots, chats and files stay on your computer.</p>'
+                f'<div class="ryw-foot"><div class="dl" data-dl data-os="mac">'
+                f'<a class="btn btn-line px on-mac" href="{dl}/kwant_universal.dmg" rel="noopener" data-os-link="mac">{px_icon(IC["down"])}<span>Download for Mac</span></a>'
+                f'<a class="btn btn-line px on-windows" href="{windows_installer()}" rel="noopener" data-os-link="windows">{px_icon(IC["down"])}<span>Download for Windows</span> <span class="beta">beta</span></a>'
+                f'<a class="btn btn-line px on-linux" href="{dl}/kwant_amd64.deb" rel="noopener" data-os-link="linux">{px_icon(IC["down"])}<span>Download for Linux</span> <span class="beta">beta</span></a>'
+                f'</div>'
+                f'<a class="ryw-more" href="{root}deploy.html#download">Every download <span aria-hidden="true">→</span></a></div>'),
+        ("railway", railway_card(root)),
+        ("server", f'<div class="ryw-head"><span class="ryw-ic" aria-hidden="true">{px_icon(IC["server"])}</span>'
+                   f'<p class="mono-label">Your own server</p></div>'
+                   f'<h3>A VPS or Docker</h3>'
+                   f'<p>One command starts kwant, the Laya router and the bots\' private browser. You need Docker with '
+                   f'Compose and about 4 GB of free memory.</p>'
+                   f'<div class="ryw-foot"><a class="btn btn-line px" href="{root}deploy.html#server">See the one-liner</a>'
+                   f'<a class="ryw-more" href="{root}docs/install.html">Install &amp; run <span aria-hidden="true">→</span></a></div>'),
+        ("phone", f'<div class="ryw-head"><span class="ryw-ic" aria-hidden="true">{px_icon(IC["phone"])}</span>'
+                  f'<p class="mono-label">No app store</p></div>'
+                  f'<h3>On your phone</h3>'
+                  f'<p>Open your kwant\'s https address in Safari or Chrome and add it to the Home Screen. It tells you '
+                  f'when a bot needs you.</p>'
+                  f'<div class="ryw-foot"><a class="btn btn-line px" href="{root}docs/phone.html">Set up your phone</a>'
+                  f'<a class="ryw-more" href="{root}docs/approvals.html">Approvals on the go <span aria-hidden="true">→</span></a></div>'),
+    ]
+    items = "".join(f'<li class="ryw-card ryw-{k} px">{c}</li>' for k, c in cards)
+    return (f'<section class="ryw" id="run" aria-labelledby="ryw-title"><div class="wrap">'
+            f'<div class="sec-head"><p class="kicker">Download &amp; deploy</p>'
+            f'<{h} id="ryw-title">Run it your way</{h}>'
+            f'<p>Free and open source. Pick where your team lives.</p></div>'
+            f'<ul class="ryw-grid">{items}</ul></div></section>')
+
+
+# ---- Site v2 PR 2a: Home v2 and the three /for/ pages (Mira's design/mockups home-*.html and persona-*.html) ----
+# One set of building blocks for both: media figures that only show a video when its file is there, pack tiles and
+# cards read from packs/<id>/pack.json, an accordion FAQ that the FAQPage JSON-LD reads, and the persona template.
+
+def webp_size(path):
+    """(width, height) of a .webp file from its header (VP8, VP8L or VP8X), so every <img> carries its real size."""
+    b = path.read_bytes()[:30]
+    kind = b[12:16]
+    if kind == b"VP8 ":
+        return int.from_bytes(b[26:28], "little") & 0x3FFF, int.from_bytes(b[28:30], "little") & 0x3FFF
+    if kind == b"VP8L":
+        n = int.from_bytes(b[21:25], "little")
+        return (n & 0x3FFF) + 1, ((n >> 14) & 0x3FFF) + 1
+    if kind == b"VP8X":
+        return int.from_bytes(b[24:27], "little") + 1, int.from_bytes(b[27:30], "little") + 1
+    sys.exit(f"{path.name}: not a webp this build can read")
+
+
+def media_img(root, name, alt="", sizes="(max-width: 860px) calc(100vw - 52px), 400px", eager=False):
+    """An <img> for a site/assets/media file (the 640w one), with its 1280w twin in srcset when there is one:
+    thumb-x-640.webp + thumb-x-1280.webp, clip-x-poster-640.webp + clip-x-poster.webp, phone-x-390 + phone-x-780."""
+    path = MEDIA / name
+    if not path.exists():
+        sys.exit(f"media_img: assets/media/{name} is missing")
+    w, h = webp_size(path)
+    big = next((n for n in (name.replace("-640.", "-1280."), name.replace("-poster-640.", "-poster."),
+                            name.replace("-390.", "-780."), name.replace("-1440.", "-2880."))
+                if n != name and (MEDIA / n).exists()), None)
+    src = f"{root}assets/media/{name}"
+    srcset = (f' srcset="{src} {w}w, {root}assets/media/{big} {webp_size(MEDIA / big)[0]}w" sizes="{sizes}"' if big else "")
+    lazy = "" if eager else ' loading="lazy"'
+    return (f'<img src="{src}"{srcset} width="{w}" height="{h}"{lazy} decoding="async" '
+            f'alt="{html.escape(alt, quote=True)}">')
+
+
+# The demo videos Kit records (storyboards.md): H on the home hero, D, B and E on the /for/ pages. A slot is only drawn
+# when site/assets/media/demo-<x>.mp4 is there; until then the place shows a still and there is no Watch button.
+# Optional next to it: demo-<x>-poster.webp (the poster), demo-<x>.vtt (captions), demo-<x>.json {"length": "0:45"}.
+def demo(x):
+    """{"src", "poster", "vtt", "length"} for demo x, or None when its video isn't in site/assets/media yet."""
+    if not (MEDIA / f"demo-{x}.mp4").exists():
+        return None
+    extra = MEDIA / f"demo-{x}.json"
+    length = json.loads(extra.read_text()).get("length", "") if extra.exists() else ""
+    return {"src": f"assets/media/demo-{x}.mp4", "length": length,
+            "poster": f"assets/media/demo-{x}-poster.webp" if (MEDIA / f"demo-{x}-poster.webp").exists() else None,
+            "vtt": f"assets/media/demo-{x}.vtt" if (MEDIA / f"demo-{x}.vtt").exists() else None}
+
+
+def demo_video(root, d, label):
+    poster = f' poster="{root}{d["poster"]}"' if d["poster"] else ""
+    track = f'<track kind="captions" srclang="en" label="English" src="{root}{d["vtt"]}">' if d["vtt"] else ""
+    return (f'<video controls playsinline preload="none"{poster} aria-label="{html.escape(label, quote=True)}">'
+            f'<source src="{root}{d["src"]}" type="video/mp4">{track}</video>')
+
+
+SPRITE = {"product": "architect", "writer": "designer", "data": "research", "home": "brand"}
+PACK_ORDER = ["online-shop", "local-services", "agency", "sales", "real-estate", "recruiting", "content-creator",
+              "helpers", "inbox", "home", "coding"]
+_BUSINESS = PACK_ORDER[:7]
+_PACKS = None
+
+
+def packs():
+    """{id: pack.json} for every ready-made team in packs/."""
+    global _PACKS
+    if _PACKS is None:
+        _PACKS = {p.parent.name: json.loads(p.read_text()) for p in sorted((ROOT / "packs").glob("*/pack.json"))}
+        missing = sorted(set(_PACKS) - set(PACK_ORDER))
+        if missing:
+            sys.exit(f"build_site: packs/ has packs that PACK_ORDER doesn't list: {', '.join(missing)}. "
+                     "Add them to PACK_ORDER in scripts/build_site.py.")
+    return _PACKS
+
+
+def pack_ids():
+    """PACK_ORDER, keeping only the packs this checkout has (content-creator is on main but not on every branch)."""
+    return [k for k in PACK_ORDER if k in packs()]
+
+
+def business_packs():
+    return [k for k in _BUSINESS if k in packs()]
+
+
+def all_packs_label():
+    return f"All {len(packs())} packs"
+
+
+def pack_href(root, pid):
+    """The pack's own page once Iris's /packs pages are built, else the ready-made teams docs."""
+    return nav_href(root, f"packs/{pid}.html", NAV_PACKS[1])
+
+
+def team_avs(p, n=3):
+    return ('<span class="avs" aria-hidden="true">'
+            + "".join(avatar(SPRITE.get(b["avatar_sprite"], b["avatar_sprite"])) for b in p["bots"][:n]) + "</span>")
+
+
+def plural(n, word):
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+def pack_counts(p):
+    r = len(p.get("routines", []))
+    return plural(len(p["bots"]), "bot") + (f" · {plural(r, 'routine')}" if r else "")
+
+
+def pack_tile(root, pid):
+    p = packs()[pid]
+    return (f'<li><a class="vcard px pack-tile" href="{pack_href(root, pid)}">{team_avs(p)}'
+            f'<h3>{html.escape(p["label"])}</h3><p>{html.escape(p["card_line"])}</p>'
+            f'<span class="meta">{pack_counts(p)}</span></a></li>')
+
+
+def lower1(s):
+    return s[0].lower() + s[1:]
+
+
+def never_text(n):
+    """A pack's "never" line for the website. The site says a draft waits for you to send it, not for "your OK"
+    (Mira 1521-4), so the Agency line loses its " without your OK"; the pack itself is unchanged."""
+    return n.replace(" without your OK.", ".")
+
+
+def pack_card(root, pid, h="h3"):
+    p = packs()[pid]
+    ticks = "".join(f'<li>{px_icon(IC["check"])}<span><b>{html.escape(b["name"])}</b>: {html.escape(b["line"])}</span></li>'
+                    for b in p["bots"][:3])
+    never = f'<p class="never"><b>Never</b> {html.escape(lower1(never_text(p["never"][0])))}</p>' if p.get("never") else ""
+    return (f'<li class="vcard px pcard"><div class="top">{team_avs(p)}<span class="meta">{pack_counts(p)}</span></div>'
+            f'<{h}>{html.escape(p["label"])}</{h}><p class="line">{html.escape(p["card_line"])}</p>'
+            f'<ul class="ticks">{ticks}</ul>{never}'
+            f'<a class="go" href="{pack_href(root, pid)}">The {html.escape(p["label"])} pack <span aria-hidden="true">→</span></a></li>')
+
+
+def faq_block(items, title="Questions people ask first", uid="faq"):
+    """An accordion FAQ: <details> rows, the first one open. Each question is an <h3> inside its <summary>, so headings stay
+    in order and faq_items() (the FAQPage JSON-LD) reads exactly what the page shows."""
+    rows = "".join(f'<details{" open" if i == 0 else ""}><summary><h3>{q}</h3></summary><p>{a}</p></details>'
+                   for i, (q, a) in enumerate(items))
+    return (f'<section class="faq faq-v2" id="{uid}" aria-labelledby="{uid}-title"><div class="wrap">'
+            f'<div class="sec-top"><div><p class="kicker mono-label">Questions</p><h2 id="{uid}-title">{title}</h2></div></div>'
+            f'<div class="faq-acc">{rows}</div></div></section>')
+
+
+def sec_top(kicker, h2, hid, sub="", more=None):
+    sub = f'<p class="sub">{sub}</p>' if sub else ""
+    link = f'<a class="more-link" href="{more[0]}">{more[1]} <span aria-hidden="true">→</span></a>' if more and more[0] else ""
+    return (f'<div class="sec-top"><div><p class="kicker mono-label">{kicker}</p><h2 id="{hid}">{h2}</h2>{sub}</div>'
+            f'{link}</div>')
+
+
+# ---- Home v2 blocks ----
+HOME_PERSONAS = [
+    ("developers", "tech_lead", "For developers", "A coding team in your repo",
+     "TechLead plans, Frontend and Backend build, and QA tests every change. Dev mode watches one repo; you merge.",
+     "thumb-v074-coding-agents-640.webp", "d", "kwant for developers"),
+    ("business", "architect", "For business", "Bots for your shop, inbox and bookings",
+     "They draft answers to customer questions, sort enquiries and keep track of bookings. You send every reply "
+     "yourself.", "thumb-v0102-online-shop-640.webp", "b", "kwant for business"),
+    ("everyone", "user", "For everyone", "Everyday help, no code",
+     "It plans, looks things up and writes. Routines check things while you sleep, and payments always ask you.",
+     "thumb-v0960-inbox-job-640.webp", "e", "kwant for everyone"),
+]
+
+
+def home_personas(root):
+    cards = []
+    for key, role, kicker, h3, line, still, x, go in HOME_PERSONAS:
+        href = nav_href(root, f"for/{key}.html", None) or f"{root}deploy.html"
+        d = demo(x)
+        media = (f'<div class="poster">{demo_video(root, d, f"Demo: {go}")}</div>' if d
+                 else f'<div class="poster">{media_img(root, still, "", "(max-width: 860px) calc(100vw - 52px), 380px")}</div>')
+        cards.append(f'<li class="vcard px persona">{media}<div class="body"><span class="who" aria-hidden="true">{char(role)}</span>'
+                     f'<p class="mono-label">{kicker}</p><h3>{h3}</h3><p>{line}</p>'
+                     f'<a class="go" href="{href}">{go} <span aria-hidden="true">→</span></a></div></li>')
+    return (f'<section class="sec" id="who" aria-labelledby="who-title"><div class="wrap">'
+            + sec_top("Who it’s for", "Pick your team.", "who-title", "The same app, set up three ways. Each page shows what it does for you.")
+            + f'<ul class="grid3 plain">{"".join(cards)}</ul></div></section>')
+
+
+TEAM_TILES = [
+    ("handoff", "They hand work on", "One bot answers, then hands the next step to a teammate with an @mention.",
+     "clip-handoff-poster-640.webp"),
+    ("shield", "They ask before risky steps", "A git push or an unknown command shows the exact command first. Payments always ask.",
+     "clip-approval-poster-640.webp"),
+    ("check", "“Done” means checked", "A card turns Verified only when kwant runs the check itself, and keeps the receipt.",
+     "thumb-v090-review-inbox-640.webp"),
+    ("cursor", "Point at what’s wrong", "Click the exact spot on a page and the bot gets it, with no long description.",
+     "clip-v090-point-at-it-poster-640.webp"),
+]
+
+
+def home_team(root):
+    tiles = "".join(f'<li class="vcard px"><span class="ico" aria-hidden="true">{px_icon(IC[i])}</span><h3>{t}</h3><p>{p}</p>'
+                    f'<div class="poster shot">{media_img(root, s, "", "(max-width: 860px) calc(100vw - 52px), 290px")}</div></li>'
+                    for i, t, p, s in TEAM_TILES)
+    return (f'<section class="sec band" id="team" aria-labelledby="team-title"><div class="wrap">'
+            + sec_top("A real team", "A team, not a chat box.", "team-title",
+                      "Each bot has a job. They talk to each other, so you don’t have to pass messages along.",
+                      (f"{root}features.html", "All features"))
+            + f'<ul class="grid4 team-tiles plain">{tiles}</ul></div></section>')
+
+
+def home_packs(root):
+    n = len(packs())
+    more = (f"{root}packs.html", f"See all {n} packs") if "packs.html" in built_paths() else (nav_href(root, *NAV_PACKS), "Ready-made teams")
+    tiles = "".join(pack_tile(root, k) for k in pack_ids())
+    tiles += (f'<li><a class="vcard px pack-tile more" href="{more[0]}">All {n} packs <span aria-hidden="true">→</span></a></li>')
+    return (f'<section class="sec" id="packs" aria-labelledby="packs-title"><div class="wrap">'
+            + sec_top("Packs", "Start with a ready-made team.", "packs-title",
+                      "Pick a pack and answer a few questions. Its bots, skills and routines are set up, and routines stay "
+                      "off until you turn them on.", more)
+            + f'<ul class="grid4 packs-home plain">{tiles}</ul></div></section>')
+
+
+POCKET_KITS = ["Quiz night", "Secret Santa", "Sign-ups, RSVPs, votes", "Photo wall", "Guest guide", "Queue ticket"]
+QR = "###.#.######.#.###.#..##..#####..#...#..#..###...#.#.####.##..#..#.#.##.###.#.##..#.##.###"
+
+
+def pocket_block(root, uid="pocket", h="h2"):
+    qr = '<div class="qr" aria-hidden="true">' + "".join("<i></i>" if c == "#" else '<i class="o"></i>' for c in QR) + "</div>"
+    kits = "".join(f"<li class=\"chip\">{k}</li>" for k in POCKET_KITS)
+    return (f'<section class="sec band" id="{uid}" aria-labelledby="{uid}-title"><div class="wrap pocket-split">'
+            f'<div><p class="kicker mono-label">Pocket apps</p><{h} id="{uid}-title">One sentence in, a QR code out.</{h}>'
+            f'<p class="sub">Ask for a quiz night, a Secret Santa or a sign-up sheet. A bot builds it, plays it with 30 '
+            f'pretend players, then shows a QR code. Guests join from their phones with no account.</p>'
+            f'<ul class="chips kits plain" aria-label="Pocket app kits">{kits}</ul>'
+            f'<p class="pocket-go"><a class="btn btn-line px" href="{root}pocket-apps.html">See pocket apps</a></p></div>'
+            f'<div class="pocket-art"><div class="phone-frame px">'
+            f'{media_img(root, "phone-v0100-pocket-switch-390.webp", "kwant on a phone: Settings, Bots on their own, with the Pocket apps switch turned on.", "(max-width: 640px) 220px, 280px")}'
+            f'</div>{qr}<span class="qrlabel" aria-hidden="true">Scan to join</span></div>'
+            f'</div></section>')
+
+
+def trust_strip():
+    return ('<div class="trust" aria-label="At a glance"><div class="wrap"><ul>'
+            f'<li><b>★ {stars()}</b> on GitHub</li><li>Claude, Codex, Grok or API keys</li>'
+            '<li>Mac · Windows · Linux · Railway · Docker</li><li><b>No telemetry</b></li></ul></div></div>')
+
+
+# ---- The /for/ pages: one template, three sets of words ----
+CODING_WORKS = [
+    ("Claude Code, Codex, Grok CLI", "Use the logins you already pay for. When one runs out, the next takes over."),
+    ("API keys or your own server", "Anthropic, OpenAI or xAI keys, local Ollama, or an OpenAI-compatible server."),
+    ("Any MCP server", "Give bots your own tools."),
+    ("A private browser", "Bots open pages in their own browser, and you can point at what’s wrong."),
+    ("VM mode", "Run a bot’s work inside a container."),
+    ("Jira tickets", "Dev mode can take work from Jira."),
+    ("GitHub", "Loose ends reads issues and pull requests, read-only."),
+    ("One binary or Docker", "On your laptop or a VPS."),
+]
+PERSONAS = {
+    "developers": {
+        "crumb": "For developers", "kicker": "kwant for developers", "role": "tech_lead", "demo": "d",
+        "h1": "A self-hosted AI coding team. You merge.",
+        "lede": "TechLead turns a request into a small plan, Frontend and Backend build it, and QA tests every change. "
+                "Dev mode watches one repo, and nothing reaches main without you.",
+        "small": "Free and open source · Works with the Claude Code, Codex or Grok logins you have",
+        "also": ("self-hosted-ai-agents.html", "Self-hosted AI agents, compared"),
+        "still": ("thumb-v074-coding-agents-640.webp", "The coding team at work: a request split into tasks for TechLead, Frontend, Backend and QA."),
+        # The still is the Coding agents screen, so the caption says what it shows. The demo-video caption
+        # ("A request becomes a plan, a branch, a tested change and a Verified card.") comes back in PR 3.
+        "caption": "Your Claude Code and Codex logins, connected as coding agents.",
+        "steps_h": "From request to merge in three steps.",
+        "steps": [("thumb-v0102-frameworks-640.webp", "Pick a repo and a method",
+                   "Dev mode watches one repo. Use kwant’s own method, OpenSpec, Spec Kit or Superpowers."),
+                  ("thumb-v071-dev-on-640.webp", "Ask for a change",
+                   "The team plans it, splits the work and builds it on a branch. The Dev desk shows what landed, in plain words."),
+                  ("thumb-v090-review-inbox-640.webp", "Check and merge",
+                   "A bot that didn’t write the pull request reviews it. A card turns Verified only when kwant runs the check. You merge.")],
+        "packs": ["coding"], "packs_h": "The Coding pack.", "methods": True,
+        "works_h": "Bring your own agents and keys.", "works": CODING_WORKS,
+        "safe_line": "On Ask only when risky, a git push, a network call, an unknown command or a change outside the bot’s "
+                     "folder shows the exact command: Allow once, Always allow or Deny.",
+        "safe_packs": ["coding"],
+        "safe_extra": "Pushes to main, deploys and other production steps always ask first.",
+        "faq_h": "Developer questions",
+        "faq": [("Which coding agents does it use?", "The Claude Code, Codex or Grok CLI logins you already have, or an API key. "
+                 "Set a priority order; when one account runs out, the turn moves to the next."),
+                ("Can it push to main?", "No. The Coding pack never merges, pushes to main or tags a release. Production steps always ask first."),
+                ("Does it work with my framework?", "Pick kwant’s default method, OpenSpec, Spec Kit or Superpowers. Each one "
+                 "keeps its files in your repo."),
+                ("Where does my code go?", "It stays on your computer or server. Your prompts go only to the AI accounts you "
+                 "add. There is no telemetry.")],
+    },
+    "business": {
+        "crumb": "For business", "kicker": "kwant for business", "role": "architect", "demo": "b",
+        "h1": "AI agents for your business. They draft; you send.",
+        "lede": "A team for your shop, your clients or your bookings. Bots read new mail, draft the answers and route each "
+                "enquiry to the right place. Every reply waits for you, unsent.",
+        "small": "Free and open source · One space per client or shop · Runs on your computer, Railway or your server",
+        "also": None,
+        "still": ("thumb-v0102-online-shop-640.webp", "The Online shop pack: Orders, Reviews and Listings bots with their routines."),
+        # Describes the Online shop still. The demo-video caption ("A customer question comes in, a bot drafts
+        # the answer, and you OK it.") comes back in PR 3.
+        "caption": "The Online shop team: three bots, one job each.",
+        "steps_h": "A message in, a draft out, your OK.",
+        "steps": [("thumb-v0960-inbox-job-640.webp", "A message comes in",
+                   "A customer question, a new enquiry or a booking request lands in your mail. A routine checks it on a schedule."),
+                  ("thumb-v0100-local-services-640.webp", "A bot drafts the answer",
+                   "The right bot drafts a reply from your notes and the order or booking email, and routes anything unusual to you."),
+                  ("clip-approval-poster-640.webp", "You send it, even from your phone",
+                   "The draft waits, unsent, in kwant or in your mail app. Refunds, complaints and prices always come to you.")],
+        "packs": "business", "packs_h": "Ready-made teams for your business.", "methods": False,
+        "works_h": "It works with the tools you already use.",
+        "works": [("Gmail or Outlook drafts", "Replies are saved in your mail app, still unsent."),
+                  ("Any mailbox, read-only", "Bots read new mail over IMAP. They can’t send from it."),
+                  ("Inbox", "What finished, what’s stuck and the one thing that waits for you."),
+                  ("Routines", "Morning orders, new enquiries, a Friday wrap-up. Off until you turn them on."),
+                  ("A space per client", "Each space has its own bots, chats, accounts and rules. Nothing leaks between them."),
+                  ("A CRM", "The Sales pack skips companies you already have."),
+                  ("On your phone", "Approve and answer from the phone’s browser. No app store."),
+                  ("Telegram", "Get questions and approvals in a Telegram chat.")],
+        "safe_line": "Every business pack drafts and routes. Anything that reaches a customer, a client or a candidate "
+                     "waits for your OK.",
+        "safe_packs": ["online-shop", "agency", "local-services"],
+        "safe_extra": "Payments always ask you, even behind a plain “Continue”.",
+        "faq_h": "Business questions",
+        "faq": [("Does it send email for me?", "No. Bots draft replies and save them in Gmail or Outlook, unsent. You read "
+                 "them and press send."),
+                ("Can it handle complaints or refunds?", "No. A complaint, a refund, a discount or a price change always comes to "
+                 "you. The bot flags it and leaves it to you."),
+                ("Can I keep clients apart?", "Yes. Give each client or shop its own space, with its own bots, chats, accounts "
+                 "and rules."),
+                ("What does it cost?", "kwant is free and open source. You bring an AI account, and if you run it on Railway "
+                 "or a server, that host bills you.")],
+    },
+    "everyone": {
+        "crumb": "For everyone", "kicker": "kwant for everyone", "role": "user", "demo": "e",
+        "h1": "A personal AI assistant team that works while you’re away.",
+        "lede": "Ask in plain words. A small team plans, looks things up and writes, runs routines while you sleep and asks "
+                "before anything risky. No code, and it works on your phone.",
+        "small": "Free and open source · No code · On your phone with no app store",
+        "also": None,
+        "still": ("thumb-v0960-inbox-job-640.webp", "A bot working through a job from your inbox, step by step."),
+        "caption": "Ask in one sentence, come back to finished work and one question for you.",
+        "steps_h": "Ask once, get it done.",
+        "steps": [("thumb-v0100-pocket-switch-640.webp", "Ask in one sentence",
+                   "“Plan a quiz night”, “Check my mail every morning”, “Find a cheaper phone plan”."),
+                  ("thumb-v0921-home-assistant-640.webp", "It builds it or checks it",
+                   "A bot makes the pocket app, sets up the routine or looks it up, and shows its sources."),
+                  ("clip-approval-poster-640.webp", "It asks before anything risky",
+                   "Payments, unlocking a door and risky commands show you exactly what will happen first.")],
+        "packs": ["helpers", "inbox", "home"], "packs_h": "Three teams to start with.", "methods": False,
+        "pocket": True,
+        "works_h": "It fits into your day.",
+        "works": [("Your phone", "Add kwant to the Home Screen. It tells you when a bot needs you."),
+                  ("Home Assistant", "Check the house and switch things. Locks, doors and alarms always ask."),
+                  ("Pocket apps", "Quiz nights, sign-ups and guest guides your guests open with a QR code."),
+                  ("Morning routines", "An inbox digest, a weather check or lights out, on a schedule you set."),
+                  ("Your mail", "The Inbox pack sorts it and drafts replies for you to send."),
+                  ("Telegram", "Write to your bots and answer their questions from a Telegram chat."),
+                  ("Letters and bills", "Photograph one and kwant pulls out the deadline and amounts."),
+                  ("Any AI account", "A Claude, Codex or Grok login you already pay for, or an API key.")],
+        "safe_line": "Bots do ordinary work on their own. Payments, unlocking a door and anything risky show you the "
+                     "exact step first.",
+        "safe_packs": ["inbox", "home"],
+        "safe_extra": "Payments always ask you, even behind a plain “Continue”.",
+        "faq_h": "Questions",
+        "faq": [("Do I need to know how to code?", "No. Pick a pack, answer a few questions and talk to your bots in plain words."),
+                ("Does it work on my phone?", "Yes. Open your kwant in Safari or Chrome and add it to the Home Screen. "
+                 "There’s no app store, and it tells you when a bot needs you."),
+                ("Will it spend money or unlock things on its own?", "No. Payments always ask, and the Home pack never unlocks a "
+                 "door, opens the garage or turns off the alarm without you."),
+                ("Is it free?", "Yes. kwant is free and open source. You bring an AI account you already have, or an API key.")],
+    },
+}
+
+
+def persona_media(root, p):
+    d = demo(p["demo"])
+    if d:
+        inner = f'<div class="poster">{demo_video(root, d, p["caption"])}</div>'
+    else:
+        inner = f'<div class="poster">{media_img(root, p["still"][0], p["still"][1], "(max-width: 860px) calc(100vw - 52px), 600px", eager=True)}</div>'
+    return f'<figure class="vid-big px">{inner}<figcaption>{p["caption"]}</figcaption></figure>'
+
+
+def persona(key, root):
+    """{{persona:KEY}}: a whole /for/ page from PERSONAS[KEY] (Mira's persona-1440/390 mockups, design.md § Persona)."""
+    p = PERSONAS[key]
+    also = f'<a class="ph-also" href="{root}{p["also"][0]}">{p["also"][1]} <span aria-hidden="true">→</span></a>' if p["also"] else ""
+    d = demo(p["demo"])
+    watch = ""
+    if d:
+        length = f' <span class="beta">{d["length"]}</span>' if d["length"] else ""
+        watch = f'<a class="btn btn-line px" href="#demo">{px_icon(IC["play"])}<span>Watch the demo</span>{length}</a>'
+    head = (f'<section class="ph"><div class="wrap ph-grid"><div>'
+            f'<nav class="crumbs" aria-label="Breadcrumb"><a href="{root or "./"}">kwant</a><span aria-hidden="true">/</span>'
+            f'<span aria-current="page">{p["crumb"]}</span></nav>'
+            f'<p class="kicker mono-label ph-k">{p["kicker"]}</p><h1>{p["h1"]}</h1>'
+            f'<p class="lede">{p["lede"]}</p>'
+            f'<div class="ph-row"><a class="btn btn-solid px" href="{root}deploy.html">Download &amp; deploy</a>{watch}</div>'
+            f'<p class="small">{p["small"]}</p>{also}</div>'
+            f'<div id="demo">{persona_media(root, p)}</div></div></section>')
+    steps = "".join(f'<li class="vcard px"><div class="poster">{media_img(root, s, "", "(max-width: 860px) calc(100vw - 52px), 380px")}</div>'
+                    f'<div class="body"><span class="n">{i}</span><h3>{t}</h3><p>{line}</p></div></li>'
+                    for i, (s, t, line) in enumerate(p["steps"], 1))
+    how = (f'<section class="sec band" aria-labelledby="how-title"><div class="wrap">'
+           + sec_top("How it works", p["steps_h"], "how-title") + f'<ol class="steps3 plain">{steps}</ol></div></section>')
+    pk = packs()
+    if p["methods"]:
+        c = pk["coding"]
+        team = "".join(f'<span>{avatar(SPRITE.get(b["avatar_sprite"], b["avatar_sprite"]))}<span><b>{html.escape(b["name"])}</b> · '
+                       f'{html.escape(b["title"])}</span></span>' for b in c["bots"])
+        ticks = "".join(f'<li>{px_icon(IC["check"])}<span><b>{html.escape(b["name"])}</b>: {html.escape(b["line"])}</span></li>'
+                        for b in c["bots"])
+        meths = [json.loads((ROOT / "packs/methods" / m / "method.json").read_text()) for m in ("kwant", "openspec", "spec-kit", "superpowers")]
+        mhtml = "".join(f'<li class="vcard px method"><h4>{html.escape(m["name"])}</h4><p>{html.escape(m["best_for"])}</p></li>' for m in meths)
+        body = (f'<div class="packrow"><div class="vcard px pack-big">'
+                f'<div class="poster">{media_img(root, "thumb-v074-coding-agents-640.webp", "", "(max-width: 860px) calc(100vw - 52px), 640px")}</div>'
+                f'<div class="body"><h3>{html.escape(c["label"])}</h3><div class="team-line">{team}</div><ul class="ticks">{ticks}</ul>'
+                f'<a class="go" href="{pack_href(root, "coding")}">The Coding pack <span aria-hidden="true">→</span></a></div></div>'
+                f'<div><h3 class="mono-label method-h">Pick a method</h3><ul class="plain">{mhtml}</ul></div></div>')
+        sub = html.escape(c["card_line"])
+    else:
+        ids = business_packs() if p["packs"] == "business" else [k for k in p["packs"] if k in packs()]
+        body = f'<ul class="grid3 plain pcards">{"".join(pack_card(root, k) for k in ids)}</ul>'
+        sub = "Pick one and answer a few questions. Routines stay off until you turn them on."
+    more = (f"{root}packs.html", all_packs_label()) if "packs.html" in built_paths() else (nav_href(root, *NAV_PACKS), "Ready-made teams")
+    packs_sec = (f'<section class="sec" aria-labelledby="pk-title"><div class="wrap">'
+                 + sec_top("Your pack", p["packs_h"], "pk-title", sub, more) + body + '</div></section>')
+    pocket = pocket_block(root, "pocket", "h2") if p.get("pocket") else ""
+    works = "".join(f'<li><b>{t}</b><span>{dsc}</span></li>' for t, dsc in p["works"])
+    works_sec = (f'<section class="sec{"" if pocket else " band"}" aria-labelledby="works-title"><div class="wrap">'
+                 + sec_top("Works with", p["works_h"], "works-title") + f'<ul class="works">{works}</ul></div></section>')
+    nevers = []
+    for pid in p["safe_packs"]:
+        for n in pk[pid].get("never", [])[:2 if len(p["safe_packs"]) > 1 else 6]:
+            nevers.append(f'<li>{px_icon(IC["shield"])}<span><b>{html.escape(pk[pid]["label"])}</b> never '
+                          f'{html.escape(lower1(never_text(n)))}</span></li>')
+    nevers.append(f'<li>{px_icon(IC["shield"])}<span>{p["safe_extra"]}</span></li>')
+    safe = (f'<section class="sec" aria-labelledby="safe-title"><div class="wrap"><div class="safe px">'
+            f'<div><p class="kicker mono-label">Safe by default</p><h2 id="safe-title">Risky steps ask first.</h2>'
+            f'<p>{p["safe_line"]}</p></div><ul class="ticks nos">{"".join(nevers)}</ul></div></div></section>')
+    faq = faq_block([(html.escape(q), html.escape(a)) for q, a in p["faq"]], p["faq_h"])
+    return head + how + packs_sec + pocket + works_sec + safe + faq + run_your_way(root)
+
+
+def home_block(name, root):
+    """{{home:NAME}}: one Home v2 section (see site-src/index.html for the order)."""
+    return {"trust": trust_strip, "who": lambda: home_personas(root), "team": lambda: home_team(root),
+            "packs": lambda: home_packs(root), "pocket": lambda: pocket_block(root)}[name]()
+
 
 # The GitHub star count in the nav, read once per build. The build never needs the network: offline, rate-limited or
 # slow, it falls back to STARS_FALLBACK. KWANT_STARS=<n> pins it (KWANT_STARS=off skips the call).
@@ -439,7 +977,7 @@ JUMP_VERSIONS = 6
 
 
 def release_kickers(body):
-    """features.html: the "New in 0.9.7" kicker above each release h2 becomes an amber `v0.9.7` chip and the release
+    """changelog.html: the "New in 0.9.7" kicker above each release h2 becomes an amber `v0.9.7` chip and the release
     date (design.md: "amber v0.9.7 chip + date"). The page source keeps "New in X" so release edits stay the same."""
     dates = {v: d for v, d in releases()}
 
@@ -456,11 +994,26 @@ def release_kickers(body):
 
 
 def jump_versions(body):
-    """The newest releases as mono links at the start of the features jump bar, then a divider before the topics."""
+    """The newest releases as mono links at the start of the changelog jump bar, then a divider before the topics."""
     found = re.findall(r'<section id="(new-\d+)"[^>]*>\s*<div class="wrap">\s*<div class="section-head">\s*'
                        r'<p class="kicker">New in (\d+(?:\.\d+)+)(?: to (\d+(?:\.\d+)+))?', body)
     links = "".join(f'<li><a class="ver" href="#{sid}">{last or first}</a></li>' for sid, first, last in found[:JUMP_VERSIONS])
     return f'<ul class="jump">{links}</ul><span class="sep" aria-hidden="true"></span>' if links else ""
+
+
+def jump_all(body):
+    """/changelog: every release as a link, newest first, in a <details> under the page head."""
+    found = re.findall(r'<section id="(new-\d+)"[^>]*>\s*<div class="wrap">\s*<div class="section-head">\s*'
+                       r'<p class="kicker">New in (\d+(?:\.\d+)+)(?: to (\d+(?:\.\d+)+))?', body)
+    links = "".join(f'<li><a class="ver" href="#{sid}">{last or first}</a></li>' for sid, first, last in found)
+    return (f'<details class="all-rel"><summary class="px">Jump to any release</summary>'
+            f'<ul>{links}</ul></details>') if found else ""
+
+
+def changelog_ids():
+    """Every id on /changelog. They all lived on /features before site-v2, so features.html lists them for site.js,
+    which sends an old link such as /features#new-0102 or /features#runaway-command on to /changelog."""
+    return sorted(set(re.findall(r'\bid="([^"{}]+)"', parse(SRC / "changelog.html")[1])))
 
 
 def expand(body, root):
@@ -468,6 +1021,15 @@ def expand(body, root):
     body = re.sub(r"\{\{(" + "|".join(OPERATOR) + r")\}\}", lambda m: operator(m[1]), body)
     body = re.sub(r"\{\{install:([a-z0-9-]+)\}\}", lambda m: install(m[1]), body)
     body = re.sub(r"\{\{railway:([a-z0-9-]+)(?::(h[23]))?\}\}", lambda m: railway(m[1], root, m[2] or "h3"), body)
+    body = body.replace("{{run-your-way}}", run_your_way(root))
+    body = re.sub(r"\{\{home:([a-z]+)\}\}", lambda m: home_block(m[1], root), body)
+    body = re.sub(r"\{\{persona:([a-z]+)\}\}", lambda m: persona(m[1], root), body)
+    if "{{demo-button}}" in body:
+        body = body.replace("{{demo-button}}", reel_markup(root)[0])
+    if "{{moved:changelog}}" in body:
+        body = body.replace("{{moved:changelog}}", " ".join(changelog_ids()))
+    if "{{jump:all}}" in body:
+        body = body.replace("{{jump:all}}", jump_all(body))
     body = body.replace("{{railway_url}}", html.escape(RAILWAY_KWANT)).replace("{{railway_laya_url}}", html.escape(RAILWAY_LAYA))
     if "{{releases}}" in body:
         body = body.replace("{{releases}}", release_line())
@@ -487,8 +1049,9 @@ def expand(body, root):
     return body
 
 
-# The "Watch it work · 0:52" reel (home page, desktop). The pill and its lightbox are only emitted once the video is in
-# site/assets/media, so the site never links to a missing file. The description is the reel's text alternative.
+# The home demo (ia.md #4: the hero's second button, "Watch the demo", until Kit's demo H replaces this clip). The button
+# and its lightbox are only emitted once the video is in site/assets/media, so the site never links to a missing file.
+# The description is the reel's text alternative.
 REEL = "assets/media/reel.mp4"
 REEL_VTT = "assets/media/reel.vtt"
 REEL_POSTERS = ("assets/media/reel-poster-960.webp", "assets/media/reel-poster-1920.webp")
@@ -500,15 +1063,15 @@ REEL_LENGTH = "0:52"
 
 
 def reel_markup(root):
-    """The reel pill and its <dialog>. Without JS the pill is a plain link to the mp4. hero.js opens the dialog and only
+    """The hero's Watch the demo button and its <dialog>. Without JS the button is a plain link to the mp4. hero.js opens the dialog and only
     then sets the video's src and poster, so nothing of the reel loads with the page."""
     if not (OUT / REEL).exists():
         return "", ""
     posters = " ".join(f'data-poster-{w}="{root}{p}"' for w, p in zip(("sm", "lg"), REEL_POSTERS) if (OUT / p).exists())
     track = (f'\n      <track kind="captions" srclang="en" label="English" data-src="{root}{REEL_VTT}">'
              if (OUT / REEL_VTT).exists() else "")
-    pill = (f'\n  <div class="reel"><a class="btn btn-line px" href="{root}{REEL}" data-reel aria-haspopup="dialog" '
-            f'aria-controls="reel-dialog">{px_icon(IC["play"])}Watch it work <span>{REEL_LENGTH}</span></a></div>')
+    pill = (f'<p class="hero-demo"><a class="btn btn-line px" href="{root}{REEL}" data-reel aria-haspopup="dialog" '
+            f'aria-controls="reel-dialog">{px_icon(IC["play"])}Watch the demo <span>{REEL_LENGTH}</span></a></p>')
     dialog = f"""
 <dialog class="reel-dialog" id="reel-dialog" aria-labelledby="reel-title" aria-describedby="reel-desc">
   <div class="reel-bar"><h2 id="reel-title">Watch kwant work</h2><button type="button" class="reel-close" data-reel-close aria-label="Close video">Close</button></div>
@@ -522,34 +1085,172 @@ def reel_markup(root):
     return pill, dialog
 
 
+# The main nav (site-v2 ia.md, Mira Dec 1): Product ▾ · Who it's for ▾ · Packs · Docs · Blog · ★ · [Download & deploy].
+# Each entry names its v2 page and, until PR 2 builds it, a stand-in page that exists today (None: hidden until then),
+# so the nav never links to a missing page. (page path, stand-in, icon or creature, title, one line, active name)
+NAV_PRODUCT = [
+    ("features.html", None, "star", "Features", "Everything kwant does, in seven groups.", "features"),
+    ("pocket-apps.html", None, "cursor", "Pocket apps", "One sentence in, a QR code out.", "pocket-apps"),
+    ("docs/phone.html", None, "full", "On your phone", "A phone app with no app store.", "phone"),
+    ("compare.html", "self-hosted-ai-agents.html", "check", "Compare", "kwant next to chat apps and agent frameworks.", "compare"),
+    ("changelog.html", None, "up", "What's new", None, "changelog"),
+]
+NAV_WHO = [
+    ("for/developers.html", "self-hosted-ai-agents.html", "tech_lead", "Developers",
+     "A coding team in your repo. It plans, builds and tests; you merge.", "developers"),
+    ("for/business.html", "docs/bots-and-teams.html#ready-made", "architect", "Business",
+     "Your inbox, customers, bookings and leads. It drafts; you send.", "business"),
+    ("for/everyone.html", "docs/quickstart.html", "user", "Everyone",
+     "Everyday help that asks before anything risky. No code.", "everyone"),
+]
+CREATURES = {"tech_lead", "architect", "user"}
+NAV_PACKS = ("packs.html", "docs/bots-and-teams.html#ready-made")
+POPULAR_PACKS = [("coding", "Coding"), ("online-shop", "Online shop"), ("inbox", "Inbox"), ("helpers", "Helpers")]
+_BUILT = None
+
+
+def built_paths():
+    """The output path of every page in site-src (its path: header, e.g. docs-phone.html -> docs/phone.html)."""
+    global _BUILT
+    if _BUILT is None:
+        _BUILT = {parse(f)[0]["path"] for f in SRC.rglob("*.html")}
+        # Iris's /packs pages (scripts/site_packs.py, site-v2 PR 2b) are generated from packs/<id>/pack.json, not from
+        # site-src, so they count as built once that script is in the tree: pack tiles and the nav then link them.
+        if (ROOT / "scripts" / "site_packs.py").exists():
+            _BUILT |= {"packs.html"} | {f"packs/{p.parent.name}.html" for p in (ROOT / "packs").glob("*/pack.json")}
+    return _BUILT
+
+
+def nav_href(root, path, standin):
+    """The v2 page once it is built, else its stand-in, else None (the entry is left out)."""
+    if path in built_paths():
+        return f"{root}{path}"
+    if standin and standin.split("#")[0] in built_paths():
+        return f"{root}{standin}"
+    return None
+
+
+def whats_new_line():
+    ver, day = releases()[0]
+    return f"{ver}, {day:%b} {day.day}. Every release, with clips."
+
+
+def nav_items(root, active, items):
+    """[(href, icon html, title, line, current)] for the entries that have a page."""
+    out = []
+    for path, standin, ic, title, line, name in items:
+        href = nav_href(root, path, standin)
+        if not href:
+            continue
+        art = char(ic) if ic in CREATURES else px_icon(IC[ic])
+        out.append((href, art, title, line or whats_new_line(), active == name and path in built_paths()))
+    return out
+
+
+def _cur(on):
+    return ' aria-current="page"' if on else ""
+
+
 def header(root, active, home_page=False):
-    """The floating pill nav (Mira's site redesign): brand, Features, Docs, Blog once it is live, the GitHub star
-    count written at build time, and Get started. The home page adds the reel pill and its dialog."""
-    reel, dialog = reel_markup(root) if home_page else ("", "")
+    """The floating pill nav (design.md § Nav). Product and Who it's for are <details> menus, so they open with Enter or
+    Space and without JS; site.js keeps one open at a time and closes them on Esc (focus back on the button), on a click
+    outside and when focus leaves. Below 1024 px the pill is brand · GitHub · Get kwant · Menu, and Menu opens a
+    full-height sheet with a sticky Download & deploy bar; site.js locks the page scroll and keeps focus inside it."""
     home = root or "./"
-    def nl(href, text, name):
-        cur = ' aria-current="page"' if active == name else ""
-        return f'<a class="nl" href="{href}"{cur}>{text}</a>'
-    blog = nl(f"{root}blog/index.html", "Blog", "blog") + "\n    " if BLOG_LIVE else ""
     n = stars()
+    product = nav_items(root, active, NAV_PRODUCT)
+    who = nav_items(root, active, NAV_WHO)
+    packs = nav_href(root, *NAV_PACKS)
+    deploy = f"{root}deploy.html"
+
+    def row(href, art, title, line, cur, arrow=False):
+        tail = '<span class="arr" aria-hidden="true">›</span>' if arrow else ""
+        return (f'<li><a class="mi" href="{href}"{_cur(cur)}><span class="ico" aria-hidden="true">{art}</span>'
+                f'<span class="mt"><b>{title}</b><span>{line}</span></span>{tail}</a></li>')
+
+    reel_ok = (OUT / REEL).exists()
+    side_demo = ""
+    if reel_ok:
+        side_demo = (f'<div class="side"><span class="mono-label">See it work</span>'
+                     f'<a class="reel-thumb" href="{home}?demo"><span class="rt-img">'
+                     f'<img src="{root}{REEL_POSTERS[0]}" width="960" height="540" loading="lazy" alt="">'
+                     f'<span class="play">{px_icon(IC["play"])}<span>Watch the demo</span><i>{REEL_LENGTH}</i></span></span>'
+                     f'<b>A team of bots, start to finish</b><span>Captions on</span></a></div>')
+    prod_menu = (f'<div class="mega px{" two" if side_demo else ""}"><ul>{"".join(row(*i) for i in product)}</ul>{side_demo}'
+                 f'<p class="mega-foot"><span>Open source · AGPL-3.0</span>'
+                 f'<a href="{root}docs/quickstart.html">Docs: Quickstart <span aria-hidden="true">→</span></a></p></div>')
+    pack_links = [(nav_href(root, f"packs/{k}.html", None), label) for k, label in POPULAR_PACKS]
+    if any(h for h, _ in pack_links):
+        popular = "".join(f'<a class="q" href="{h}">{label}<span aria-hidden="true">→</span></a>' for h, label in pack_links if h)
+    else:
+        popular = f'<p class="q-names">{", ".join(label for _, label in POPULAR_PACKS)} and more.</p>'
+    all_packs = (all_packs_label() if "packs.html" in built_paths() else "Ready-made teams")
+    who_menu = (f'<div class="mega two px"><ul>{"".join(row(*i) for i in who)}</ul>'
+                f'<div class="side"><span class="mono-label">Popular packs</span>{popular}'
+                f'<a class="all" href="{packs}">{all_packs} <span aria-hidden="true">→</span></a></div></div>')
+
+    def dd(label, menu, items):
+        on = " on" if any(i[-1] for i in items) else ""
+        return (f'<details class="nav-dd" data-nav-dd><summary class="nl{on}">{label}{px_icon(IC["chev"], "chev")}</summary>'
+                f'{menu}</details>')
+
+    def nl(href, text, name):
+        return f'<a class="nl" href="{href}"{_cur(active == name)}>{text}</a>'
+
+    # Packs stays out of the nav until Iris's /packs pages are built (Ada, Dec 1); menus still link the docs.
+    packs_nav = nav_href(root, NAV_PACKS[0], None)
+    flat = [(packs_nav, "Packs", "packs", "heart"), (f"{root}docs/quickstart.html", "Docs", "docs", "down")]
+    if BLOG_LIVE:
+        flat.append((f"{root}blog/index.html", "Blog", "blog", "arrow"))
+    links = "\n      ".join(nl(h, t, a) for h, t, a, _ in flat if h)
+    more = "".join(
+        f'<li><a class="mi" href="{h}"{_cur(active == a)}><span class="ico" aria-hidden="true">{px_icon(IC[i])}</span>'
+        f'<span class="mt"><b>{t}</b></span><span class="arr" aria-hidden="true">›</span></a></li>' for h, t, a, i in flat if h
+    ) + (f'<li><a class="mi" href="{GITHUB}" rel="noopener"><span class="ico gh" aria-hidden="true">{GH_ICON}</span>'
+         f'<span class="mt"><b>GitHub · ★ {n}</b></span><span class="arr" aria-hidden="true">›</span></a></li>')
+    def group(gid, title, items):
+        return (f'<div class="sheet-g" role="group" aria-labelledby="sheet-{gid}"><p class="menu-h" id="sheet-{gid}">{title}</p>'
+                f'<ul>{items}</ul></div>')
+    sheet = (f'<div class="sheet" role="group" aria-label="Menu">'
+             + group("who", "Who it’s for", "".join(row(*i, arrow=True) for i in who))
+             + group("product", "Product", "".join(row(*i, arrow=True) for i in product))
+             + group("more", "More", more)
+             + f'<div class="sheet-cta"><a class="btn btn-solid px" href="{deploy}">Download &amp; deploy</a>'
+             f'<p><a class="rw" href="{deploy}#railway">No computer that’s always on? Deploy on Railway <span aria-hidden="true">→</span></a></p></div></div>')
     return f"""<a class="skip" href="#main">Skip to content</a>
 <header class="topbar">
   <nav class="pill px" aria-label="Main">
     <a class="brand" href="{home}" aria-label="kwant home">{LOGO}<span>kwant</span></a>
-    {nl(f"{root}features.html", "Features", "features")}
-    {nl(f"{root}docs/quickstart.html", "Docs", "docs")}
-    {blog}<a class="nl stars" href="{GITHUB}" rel="noopener" aria-label="kwant on GitHub, {n} stars">{GH_ICON}<b>★ {n}</b></a>
-    <a class="btn btn-solid btn-get px" href="{root}docs/quickstart.html">Get started</a>
-  </nav>{reel}
-</header>{dialog}"""
+    <div class="nav-full">
+      {dd("Product", prod_menu, product)}
+      {dd("Who it’s for", who_menu, who)}
+      {links}
+    </div>
+    <a class="nl stars" href="{GITHUB}" rel="noopener" aria-label="kwant on GitHub, {n} stars">{GH_ICON}<b>★ {n}</b></a>
+    <a class="btn btn-solid btn-get px" href="{deploy}"{_cur(active == "deploy")}><span class="lg">Download &amp; deploy</span><span class="sm">Get kwant</span></a>
+    <details class="nav-menu" data-nav-dd data-sheet>
+      <summary class="nl" aria-label="Menu">{px_icon(IC["menu"], "burger")}{px_icon(IC["close"], "x")}</summary>
+      {sheet}
+    </details>
+  </nav>
+</header>"""
 
 
 def footer(root, home_page=False):
     home = root or "./"
+    # The reel's <dialog> (with its "Watch kwant work" h2) comes after <main>, so the page's h1 is its first heading.
+    dialog = reel_markup(root)[1] if home_page else ""
     blog = f'      <a href="{root}blog/index.html">Blog</a>\n' if BLOG_LIVE else ""
     crew = "".join(char(r) for r in ("research", "designer", "brand", "tech_lead", "qa"))
     hero_js = f'\n<script src="{root}assets/js/hero.js" defer></script>' if home_page else ""
-    return f"""<footer class="site-footer">
+    # The same pages as the nav: a v2 page once it is built, its stand-in until then (see NAV_PRODUCT, NAV_WHO).
+    packs = nav_href(root, NAV_PACKS[0], None)
+    foot_packs = f'      <a href="{packs}">Packs</a>\n' if packs else ""
+    compare = nav_href(root, *NAV_PRODUCT[3][:2])
+    foot_compare = f'      <a href="{compare}">Compare</a>\n' if compare else ""
+    foot_who = "".join(f'      <a href="{h}">{t}</a>\n' for h, _, t, *_ in nav_items(root, None, NAV_WHO))
+    return f"""{dialog.lstrip()}
+<footer class="site-footer">
   <div class="ground" aria-hidden="true"><div class="crew">{crew}</div></div>
   <div class="wrap">
     <div class="foot-grid">
@@ -561,15 +1262,19 @@ def footer(root, home_page=False):
     <nav aria-label="Product">
       <h2>Product</h2>
       <a href="{root}features.html">Features</a>
-      <a href="{root}pocket-apps.html">Pocket apps</a>
-      <a href="{root}docs/quickstart.html">Quickstart</a>
-      <a href="{root}docs/install.html">Install &amp; run</a>
+{foot_packs}      <a href="{root}pocket-apps.html">Pocket apps</a>
+{foot_compare}      <a href="{root}changelog.html">What's new</a>
+      <a href="{root}deploy.html">Download &amp; deploy</a>
       <a href="{root}docs/phone.html">On your phone</a>
-      <a href="{root}self-hosted-ai-agents.html">Self-hosted AI agents</a>
-{blog}      <a href="{root}docs/mcp.html">MCP tools</a>
+    </nav>
+    <nav aria-label="Who it's for">
+      <h2>Who it’s for</h2>
+{foot_who}      <a href="{root}self-hosted-ai-agents.html">Self-hosted AI agents</a>
     </nav>
     <nav aria-label="Using kwant">
       <h2>Using kwant</h2>
+      <a href="{root}docs/quickstart.html">Quickstart</a>
+{blog}      <a href="{root}docs/mcp.html">MCP tools</a>
       <a href="{root}docs/spaces.html">Spaces</a>
       <a href="{root}docs/accounts.html">Accounts</a>
       <a href="{root}docs/approvals.html">Approvals</a>
@@ -686,11 +1391,11 @@ LICENSES = [f"{GITHUB}/blob/main/LICENSE"]
 def faq_items(body):
     """(question, answer) pairs from the page's <section class="faq">: each <h3> and the <p> right after it, as plain text,
     so the FAQPage JSON-LD always says exactly what the page shows."""
-    section = re.search(r'<section class="faq"[^>]*>(.*?)</section>', body, re.S)
+    section = re.search(r'<section class="faq[" ][^>]*>(.*?)</section>', body, re.S)
     if not section:
         sys.exit("faq: yes, but the page has no <section class=\"faq\">")
     text = lambda h: html.unescape(re.sub(r"<[^>]+>", "", h)).strip()
-    return [(text(q), text(a)) for q, a in re.findall(r"<h3[^>]*>(.*?)</h3>\s*<p>(.*?)</p>", section[1], re.S)]
+    return [(text(q), text(a)) for q, a in re.findall(r"<h3[^>]*>(.*?)</h3>\s*(?:</summary>)?\s*<p>(.*?)</p>", section[1], re.S)]
 
 
 def structured_data(meta, url, title, image, dates, body=""):
@@ -705,7 +1410,8 @@ def structured_data(meta, url, title, image, dates, body=""):
             org,
             {"@type": "WebSite", "@id": SITE_ID, "name": "kwant", "url": SITE_URL + "/", "inLanguage": "en", "publisher": {"@id": ORG_ID}},
             {"@type": "SoftwareApplication", "@id": APP_ID, "name": "kwant", "alternateName": "kwnt", "url": SITE_URL + "/", "description": meta["description"],
-             "applicationCategory": "DeveloperApplication", "operatingSystem": "macOS, Linux", "image": image,
+             "applicationCategory": "DeveloperApplication", "operatingSystem": "macOS, Windows, Linux",
+             "softwareVersion": releases()[0][0], "image": image,
              "screenshot": f"{SITE_URL}/assets/media/desktop-team-discussion-1440.webp",
              "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
              "license": LICENSES, "isAccessibleForFree": True, "downloadUrl": GITHUB, "sameAs": [GITHUB],
@@ -742,11 +1448,23 @@ def structured_data(meta, url, title, image, dates, body=""):
         ]
     elif path == "404.html":
         return ""
+    elif path == "deploy.html":
+        # Download & deploy: the app's download and install facts next to the page and its crumbs.
+        graph = [
+            {"@type": "WebPage", "@id": url, "name": title, "description": meta["description"], "url": url, "image": image,
+             "inLanguage": "en", "dateModified": dates[1], "about": {"@id": APP_ID}, "isPartOf": {"@id": SITE_ID}},
+            {"@type": "SoftwareApplication", "@id": APP_ID, "name": "kwant", "url": SITE_URL + "/",
+             "applicationCategory": "DeveloperApplication", "operatingSystem": "macOS, Windows, Linux",
+             "softwareVersion": releases()[0][0], "downloadUrl": f"{SITE_URL}/deploy",
+             "installUrl": f"{SITE_URL}/docs/install", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
+             "isAccessibleForFree": True, "license": LICENSES},
+            crumbs([("kwant", SITE_URL + "/"), ("Download & deploy", url)]),
+        ]
     else:
         graph = [
             {"@type": "ContactPage" if path == "contact.html" else "WebPage", "@id": url, "name": title, "description": meta["description"], "url": url, "image": image,
              "inLanguage": "en", "dateModified": dates[1], "about": {"@id": APP_ID}, "isPartOf": {"@id": SITE_ID}},
-            crumbs([("kwant", SITE_URL + "/"), (title.split(":")[0], url)]),
+            crumbs([("kwant", SITE_URL + "/"), (meta.get("crumb") or title.split(":")[0], url)]),
         ]
     if meta.get("faq") == "yes":
         graph.append({"@type": "FAQPage", "@id": url + "#faq", "url": url, "mainEntity": [
@@ -759,7 +1477,7 @@ def structured_data(meta, url, title, image, dates, body=""):
 
 def page(meta, body, root, dates):
     title = meta["title"]
-    full_title = title if title.startswith("kwant") else f"{title} · kwant"
+    full_title = title if title.startswith("kwant") or title.endswith("| kwant") else f"{title} · kwant"
     desc = html.escape(meta["description"], quote=True)
     is404 = meta["path"] == "404.html"
     robots = '<meta name="robots" content="noindex">\n' if is404 else ""
@@ -1078,7 +1796,7 @@ def blog_post_body(meta, body, posts, root):
 {expand(markdown(body), root)}
     <aside class="post-cta" aria-label="Try kwant">
       <p><strong>Try kwant.</strong> A self-hosted team of AI agents in one binary, free and open source.</p>
-      <p class="cta"><a class="btn btn-violet" href="{root}docs/install.html">Install kwant</a> <a class="btn btn-soft" href="{GITHUB}" rel="noopener">See it on GitHub</a></p>
+      <p class="cta"><a class="btn btn-violet" href="{root}deploy.html">Install kwant</a> <a class="btn btn-soft" href="{GITHUB}" rel="noopener">See it on GitHub</a></p>
     </aside>
   </article>
   {rel_html}
@@ -1246,6 +1964,10 @@ Key facts:
 - Mac app: https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg
 - Linux app (beta, x86_64): https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb (Ubuntu 22.04+, Debian 12+) or https://github.com/alexsergivan/kwant/releases/latest/download/kwant_x86_64.AppImage
 - Windows app (beta, 64-bit): {{windows_exe}} (per-user install, no admin rights; the latest one is always on https://github.com/alexsergivan/kwant/releases/latest).
+- Downloads and every way to run it (app, Railway one click, VPS or Docker, phone): https://kwant.si/deploy
+- Railway one click: a ready template deploys kwant (or kwant with the Laya router) to your Railway account; Railway bills
+  you directly. https://kwant.si/deploy#railway
+- Release notes for every version: https://kwant.si/changelog
 - Phone app (iPhone and Android, no app store): open your kwant server's https address in Safari or Chrome and add it to the Home Screen; it gets notifications when a bot needs you. https://kwant.si/docs/phone
 - Run Claude inside the VM (Linux, off by default): each bot's Claude replies run in a container with no network, and the real key stays outside. https://kwant.si/docs/agents-in-vm
 - The program you install and run is called `kwnt` (`kwnt serve`).
@@ -1279,9 +2001,13 @@ def llms_txt(pages):
     alternatives = sorted(p for p in pages if p.startswith("alternatives/"))
     blog = ["blog/index.html"] * ("blog/index.html" in pages) + sorted((p for p in pages if p.startswith("blog/") and p != "blog/index.html"),
                                                                         key=lambda p: pages[p]["date"], reverse=True)
-    main = sorted((p for p in pages if p not in docs + alternatives + blog and p not in ("privacy.html", "terms.html", "404.html")), key=lambda p: p != "index.html")
+    who = [p for p in ("for/developers.html", "for/business.html", "for/everyone.html") if p in pages]
+    main = sorted((p for p in pages if p not in docs + alternatives + blog + who and p not in ("privacy.html", "terms.html", "404.html")), key=lambda p: p != "index.html")
     legal = [p for p in ("privacy.html", "terms.html") if p in pages]
-    out = [LLMS_INTRO.replace("{{windows_exe}}", windows_installer()), "## Site", *map(line, main), "", "## Docs", *map(line, docs), ""]
+    out = [LLMS_INTRO.replace("{{windows_exe}}", windows_installer()), "## Site", *map(line, main), ""]
+    if who:
+        out += ["## Who it's for", *map(line, who), ""]
+    out += ["## Docs", *map(line, docs), ""]
     if alternatives:
         out += ["## Alternatives", *map(line, alternatives), ""]
     if blog:
