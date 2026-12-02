@@ -117,6 +117,32 @@ for (const [w, h, sfx] of [[390, 844, '390'], [1440, 900, '1440']]) {
     if (!/one QR code for everyone/.test(txt)) problems.push(`desk-join-strip-${tag}: Mira's D1 say bubble missing`);
     await p.ctx.close();
   }
+  // santa-desk-come-back: the maker's own phone keeps the organizer link; when the seat lapses (401) the make desk
+  // lands on its join screen (never the hotel "Welcome back") with one quiet line back to the organizer page.
+  p = await open('desk-santa', { seated: true });
+  await shot(p, 'desk-come-back-card-390', '[data-santa-card] .sc-org');
+  const kept = await p.page.evaluate(() => localStorage.getItem('kw-santa-org:desk-santa'));
+  if (!kept || JSON.parse(kept).delete_on !== '2026-12-25') problems.push(`desk-come-back: organizer link not kept (${kept})`);
+  await p.ctx.clearCookies();
+  await p.page.reload();
+  const back = await shot(p, 'desk-come-back-join-390', '[data-org-back] a');
+  if (/Welcome back|Open my chat/.test(back)) problems.push('desk-come-back-join-390: hotel rejoin screen on a make desk');
+  if ((await p.page.getAttribute('[data-org-back] a', 'href')) !== JSON.parse(kept ?? '{}').organizer_url) problems.push('desk-come-back-join-390: line does not link the kept organizer page');
+  if ((await p.page.evaluate(() => { const c = document.body.cloneNode(true); c.querySelector('[data-org-back] a')?.removeAttribute('href'); return c.outerHTML; })).includes('fake-host-key')) problems.push('desk-come-back-join-390: the key is in the page outside the link');
+  await p.ctx.close();
+  for (const dark of [false, true]) {
+    const tag = `390${dark ? '-dark' : ''}`;
+    p = await open('desk-santa-join', { dark, store: { 'kw-santa-org:desk-santa-join': JSON.stringify({ code: 'santahost-office', organizer_url: 'https://santa.kwant.si/p/santahost-office#host=fake-host-key-0123456789abcdef', delete_on: '2099-12-25' }) } });
+    const j = await shot(p, `desk-join-organizer-line-${tag}`, '[data-org-back] a');
+    if (!/Running this Secret Santa\? Open your organizer page/.test(j)) problems.push(`desk-join-organizer-line-${tag}: line missing`);
+    const r = await p.page.locator('[data-org-back] a').boundingBox();
+    if (!r || r.height < 44) problems.push(`desk-join-organizer-line-${tag}: link under 44 px tall (${r?.height})`);
+    await p.ctx.close();
+    p = await open('desk-santa-join', { dark });
+    await shot(p, `desk-join-no-organizer-line-${tag}`, '[data-made-with]');
+    if (await p.page.$('[data-org-back]')) problems.push(`desk-join-no-organizer-line-${tag}: line shown with nothing kept`);
+    await p.ctx.close();
+  }
   // D2: Santa's greeting; a starter fills the composer (nothing is sent).
   p = await open('desk-santa-greet', { seated: true });
   await shot(p, 'desk-greet-390', '.gstart, [data-made-with]');

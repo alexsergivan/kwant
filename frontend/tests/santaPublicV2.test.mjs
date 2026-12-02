@@ -59,15 +59,15 @@ function harness(Box, name, App, opts = {}) {
     clearTimeout: () => {},
     setInterval: () => 0,
     clearInterval: () => {},
-    now: () => Date.parse('2026-12-05T10:00:00Z'),
+    now: () => opts.now ?? Date.parse('2026-12-05T10:00:00Z'),
     location: { pathname: '/p/t', protocol: 'https:', host: 'santa.kwant.si' },
-    store: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) },
+    store: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: (k) => store.delete(k) },
     card: async () => ({ santaCard: m.santaCard }),
   };
   const root = document.getElementById('app');
   root.replaceChildren();
   const app = new App(root, env, 't', opts.key, ...(opts.as ? [opts.as] : []));
-  return { app, root, box, calls, $: (s) => root.querySelector(s), $$: (s) => [...root.querySelectorAll(s)], text: () => root.textContent.replace(/\s+/g, ' ') };
+  return { app, root, box, calls, store, $: (s) => root.querySelector(s), $$: (s) => [...root.querySelectorAll(s)], text: () => root.textContent.replace(/\s+/g, ' ') };
 }
 const click = async (el) => {
   assert.ok(el, 'element to click');
@@ -583,4 +583,145 @@ test('live 3: "End this Secret Santa" asks first, Keep it going backs out, End i
   await d.app.start(null);
   await flush();
   assert.ok(d.$('[data-k="end"]'), 'End is there after the draw too');
+});
+
+// ---------- santa-desk-come-back (Rigel's should-fix items from #1527/#1528 QA) ----------
+
+const ORG = 'https://santa.kwant.si/p/santahost-office#host=fake-host-key-0123456789abcdef';
+/** The seat lapses (401 signed_out): the box no longer knows this phone, and the next state call finds out. */
+const lapse = async (t) => {
+  t.box.seat = null;
+  t.app.wake();
+  await flush();
+};
+
+test('come back 1: a make desk whose sign-in lapses (401) lands on its join screen, never the hotel "Welcome back"', async () => {
+  const t = harness(DeskBox, 'desk-santa', m.DeskApp);
+  await t.app.start(null);
+  await flush();
+  assert.equal(t.app.screenNow(), 'chat');
+  await lapse(t);
+  assert.equal(t.app.screenNow(), 'join');
+  assert.equal(t.$('[data-screen]').getAttribute('data-screen'), 'join');
+  assert.doesNotMatch(t.text(), /Welcome back|Open my chat|on any phone/);
+  assert.equal(t.$('[data-to-rejoin]'), null);
+  assert.equal(t.$('[data-rejoin]'), null);
+  assert.ok(t.$('#d-name'), 'name field of the join screen');
+  assert.equal(t.calls.filter((c) => /rejoin/.test(c.path)).length, 0, 'never asks the box to rejoin (it would be 403 no_rejoin)');
+  t.app.stop();
+});
+
+test('come back 1: a hotel desk whose sign-in lapses (401) still opens "Welcome back" as before', async () => {
+  const t = harness(DeskBox, 'desk-first', m.DeskApp);
+  await t.app.start(null);
+  await flush();
+  assert.equal(t.app.screenNow(), 'chat');
+  await lapse(t);
+  assert.equal(t.app.screenNow(), 'rejoin');
+  assert.match(t.text(), /Welcome back/);
+  assert.ok(t.$('[data-rejoin]'));
+  t.app.stop();
+});
+
+test('come back 2: the organizer step keeps {code, organizer_url, delete_on} on this phone only; nothing is sent', async () => {
+  const t = harness(DeskBox, 'desk-santa', m.DeskApp);
+  await t.app.start(null);
+  await flush();
+  assert.deepEqual(JSON.parse(t.store.get('kw-santa-org:t')), { code: 'santahost-office', organizer_url: ORG, delete_on: '2026-12-25' });
+  assert.equal(JSON.stringify(t.calls).includes('fake-host-key'), false, 'the key never goes to the box');
+  t.app.stop();
+});
+
+test('come back 2: after a lapse the join screen shows one quiet line to the organizer page; the key only in its href', async () => {
+  const t = harness(DeskBox, 'desk-santa', m.DeskApp);
+  await t.app.start(null);
+  await flush();
+  // "I've saved it" folds the step; the kept link stays (it is only a fallback).
+  const box = t.$('.sc-cbx');
+  box.checked = true;
+  box.dispatchEvent(new dom.window.Event('change'));
+  await flush();
+  assert.ok(t.store.get('kw-santa-org:t'));
+  await lapse(t);
+  const line = t.$('[data-org-back]');
+  assert.ok(line, 'the line on the join screen');
+  assert.equal(line.textContent, 'Running this Secret Santa? Open your organizer page');
+  const a = line.querySelector('a');
+  assert.equal(a.getAttribute('href'), ORG);
+  a.removeAttribute('href');
+  assert.equal(t.root.innerHTML.includes('fake-host-key'), false, 'the key is nowhere else in the page');
+  t.app.stop();
+});
+
+test('come back 2: a new visit on the same phone shows the line; another phone (no card kept) never does', async () => {
+  const kept = [['kw-santa-org:t', JSON.stringify({ code: 'santahost-office', organizer_url: ORG, delete_on: '2026-12-25' })]];
+  const t = harness(DeskBox, 'desk-santa-join', m.DeskApp, { store: kept });
+  await t.app.start(null);
+  await flush();
+  assert.ok(t.$('[data-org-back] a'));
+  const other = harness(DeskBox, 'desk-santa-join', m.DeskApp);
+  await other.app.start(null);
+  await flush();
+  assert.equal(other.$('[data-org-back]'), null, 'nothing kept, no line');
+  // A guest whose card has no organizer link (anyone but the maker) keeps nothing.
+  const guest = harness(DeskBox, 'desk-santa-noorg', m.DeskApp);
+  await guest.app.start(null);
+  await flush();
+  assert.equal(guest.store.size, 0);
+  await lapse(guest);
+  assert.equal(guest.$('[data-org-back]'), null);
+  // A hotel desk never shows it, even with an entry under its code.
+  const hotel = harness(DeskBox, 'desk-join', m.DeskApp, { store: kept });
+  await hotel.app.start(null);
+  await flush();
+  assert.equal(hotel.$('[data-org-back]'), null);
+  for (const x of [t, other, guest, hotel]) x.app.stop();
+});
+
+test('come back 2: the line shows through the delete day and is dropped the day after (fake clock)', async () => {
+  const kept = () => [['kw-santa-org:t', JSON.stringify({ code: 'santahost-office', organizer_url: ORG, delete_on: '2026-12-25' })]];
+  const last = harness(DeskBox, 'desk-santa-join', m.DeskApp, { store: kept(), now: new Date(2026, 11, 25, 23, 0).getTime() });
+  await last.app.start(null);
+  await flush();
+  assert.ok(last.$('[data-org-back]'), 'still there on the delete day');
+  const after = harness(DeskBox, 'desk-santa-join', m.DeskApp, { store: kept(), now: new Date(2026, 11, 26, 0, 30).getTime() });
+  await after.app.start(null);
+  await flush();
+  assert.equal(after.$('[data-org-back]'), null);
+  assert.equal(after.store.has('kw-santa-org:t'), false, 'the expired entry is dropped');
+  for (const x of [last, after]) x.app.stop();
+});
+
+test('come back 2: a kept entry that isn\'t an organizer link (or is junk) is dropped and never drawn', async () => {
+  for (const bad of [
+    'not json',
+    JSON.stringify({ code: 'x', organizer_url: 'javascript:alert(1)#host=k', delete_on: '2026-12-25' }),
+    JSON.stringify({ code: 'x', organizer_url: 'https://santa.kwant.si/p/x', delete_on: '2026-12-25' }),
+    JSON.stringify({ code: 'x', organizer_url: 'https://u:p@santa.kwant.si/p/x#host=k', delete_on: '2026-12-25' }),
+    JSON.stringify({ code: 'x', organizer_url: ORG, delete_on: 'soon' }),
+  ]) {
+    const t = harness(DeskBox, 'desk-santa-join', m.DeskApp, { store: [['kw-santa-org:t', bad]] });
+    await t.app.start(null);
+    await flush();
+    assert.equal(t.$('[data-org-back]'), null, bad);
+    assert.equal(t.store.has('kw-santa-org:t'), false, bad);
+    t.app.stop();
+  }
+});
+
+test('come back 3: a make desk keeps "1 day" (singular) and never says "0 days"; hotel desks unchanged', async () => {
+  const one = harness(DeskBox, 'desk-santa-1day', m.DeskApp);
+  await one.app.start(null);
+  await flush();
+  assert.equal(one.$('[data-keep]').textContent, 'Santa and kwant can read this chat. Messages are deleted 1 day after your last one.');
+  const zero = harness(DeskBox, 'desk-santa-0day', m.DeskApp);
+  await zero.app.start(null);
+  await flush();
+  assert.equal(zero.$('[data-keep]').textContent, 'Santa and kwant can read this chat. Messages are deleted after your last one.');
+  assert.doesNotMatch(zero.text(), /0 days/);
+  const hotel = harness(DeskBox, 'desk-join', m.DeskApp);
+  await hotel.app.start(null);
+  await flush();
+  assert.match(hotel.$('[data-keep]').textContent, /Messages are deleted 7 days after your last one\./);
+  for (const x of [one, zero, hotel]) x.app.stop();
 });

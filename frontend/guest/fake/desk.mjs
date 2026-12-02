@@ -100,6 +100,9 @@ export const deskScenarios = {
   // B1 (Lin): a make desk numbers a taken name ("Ana 2"), refuses name-only rejoin (403 no_rejoin) and rate-limits (429).
   'desk-santa-join-taken': { state: 401, join: sseat(), face: sface, madeWith: MADE_WITH, joinAs: 'Ana 2' },
   'desk-santa-join-norejoin': { state: 401, join: sseat(), face: sface, joinError: { status: 403, error: 'no_rejoin' } },
+  // santa-desk-come-back: the box's keep_days on a make desk is 1 (MAKE_KEEP_DAYS, #1528); 0 must never read "0 days".
+  'desk-santa-1day': { state: 401, join: sseat(), face: { ...sface, keep_days: 1 }, madeWith: MADE_WITH },
+  'desk-santa-0day': { state: 401, join: sseat(), face: { ...sface, keep_days: 0 }, madeWith: MADE_WITH },
   'desk-santa-join-slow': { state: 401, join: sseat(), face: sface, joinError: { status: 429, error: 'slow_down' } },
   // D2: Santa's greeting (the page's own hello) with starters; in a make desk a starter fills the composer instead of sending.
   'desk-santa-greet': { state: sseat({ starters: ['Office party, 8 people, €25, gifts on Dec 18', 'Family, 6 people, keep Mia and Sam apart'], messages: [] }), face: sface, madeWith: MADE_WITH },

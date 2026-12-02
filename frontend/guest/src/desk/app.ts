@@ -10,6 +10,7 @@ import { PinInput, Problem } from '../santa/pin';
 import { book, joinCopy, Line, longCopy, names, Names, noteCopy, offCopy, sayCopy, slowCopy } from './copy';
 import { bell, dIcon, face, Mood } from './look';
 import { clientId, Out, Outbox, Store } from './outbox';
+import { keepOrg, readOrg } from './orgback';
 import { closedPick, Pick, picker } from './picker';
 import { chipLabel, notPast, openSlots, timeLabel, whenLabel } from './slots';
 import { bookingFrom, deskFrom, DeskView, Msg, Screen, screenOf, slotsFrom } from './view';
@@ -186,6 +187,8 @@ export class DeskApp {
       this.rejoin = false;
       this.outbox.open(this.code, v.me.id);
       this.outbox.settle(v.messages);
+      // santa-desk-come-back: the organizer's own phone keeps the way back to their Santa's page past the 1-day chat.
+      if (v.make) keepOrg(this.env.store, this.code, [...v.messages].reverse().find((m) => m.card?.organizer_url)?.card, this.env.now());
       // The box's own "no more this hour" (a reload during G6) switches the composer off the same way.
       if (v.limits.left_this_hour === 0 && v.limits.next_at && !this.slowUntil) this.slow(v.limits.next_at);
     }
@@ -221,10 +224,11 @@ export class DeskApp {
   private async onGone(status: number, error?: string): Promise<void> {
     if (status === 401 || error === 'signed_out') {
       // The seat is gone from this phone (a PIN reset ends old sign-ins): back to the public facts, then name and PIN.
+      // A make desk has no rejoin (403 no_rejoin): it lands on its own join screen.
       this.live.stop();
       this.away = null;
       this.env.clearInterval(this.awayTick);
-      if (this.hadSeat) this.rejoin = true;
+      if (this.hadSeat && !this.view?.make) this.rejoin = true;
       const i = await this.api.info();
       if (i.ok && i.view) {
         this.show(i.view);
@@ -401,7 +405,7 @@ export class DeskApp {
     if (this.gone) return this.gone;
     const v = this.view;
     if (!v) return this.away ? 'away' : 'loading';
-    const s = screenOf(v, { rejoin: this.rejoin });
+    const s = screenOf(v, { rejoin: this.rejoin && !v.make });
     if (this.away && s !== 'chat' && s !== 'ended') return 'away';
     return s;
   }
@@ -504,7 +508,8 @@ export class DeskApp {
   private keepTail(v: DeskView, your = false): string {
     const d = v.keep_days;
     const what = your ? 'Your messages' : 'Messages';
-    return d === undefined ? `${what} are deleted after your last one.` : `${what} are deleted ${fmt(d)} day${d === 1 ? '' : 's'} after your last one.`;
+    // A make desk that ever says 0 days: no number ("0 days" reads as never kept).
+    return d === undefined || (v.make && d <= 0) ? `${what} are deleted after your last one.` : `${what} are deleted ${fmt(d)} day${d === 1 ? '' : 's'} after your last one.`;
   }
 
   private hero(v: DeskView): HTMLElement {
@@ -585,13 +590,20 @@ export class DeskApp {
         h('p', { class: 'ginfo' }, dIcon('bot'), h('span', null, v.make ? `${n.bot} is a bot. To reply it sends your messages to an AI model. No email, no account.` : `${n.bot} is a bot. To write a reply it sends your message to ${n.hosts} AI service. Nothing else about you leaves ${n.hosts} computer.`)),
         h('p', { class: 'ginfo' }, dIcon('person'), h('span', null, bk ? book.join_nobook(n) : v.make ? `${n.bot} only makes Secret Santas. It can't see or share anyone's match, not even yours.` : `${n.bot} can't say yes to anything: a late check-out or an extra night is ${n.hosts} call.`)),
       ),
-      v.make ? null : h('p', { class: 'center' }, this.linkButton("I've joined before", () => this.goRejoin(), 'to-rejoin')),
+      v.make ? this.orgBack() : h('p', { class: 'center' }, this.linkButton("I've joined before", () => this.goRejoin(), 'to-rejoin')),
     );
     form.addEventListener('submit', (e) => {
       e.preventDefault();
       void this.submitJoin();
     });
     return form;
+  }
+
+  /** santa-desk-come-back: one quiet line back to the organizer page this phone kept. The key is only in the href. */
+  private orgBack(): HTMLElement | null {
+    const o = readOrg(this.env.store, this.code, this.env.now());
+    if (!o) return null;
+    return h('p', { class: 'center orgback', 'data-org-back': '' }, 'Running this Secret Santa? ', h('a', { href: o.organizer_url, rel: 'noreferrer' }, 'Open your organizer page'));
   }
 
   private goRejoin(): void {

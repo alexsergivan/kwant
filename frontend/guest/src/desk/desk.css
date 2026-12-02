@@ -178,3 +178,7 @@
 
 /* ===================== santa-public v2: "Your Secret Santa is ready" (desk/santa-card.ts). Tokens only. */
 .gmc { display: flex; flex-direction: column; gap: 8px; }
+/* santa-desk-come-back: the quiet way back to a kept organizer page, on a make desk's join screen. */
+.orgback { margin: 0; color: var(--zinc-300); font-size: 14px; line-height: 20px; }
+.orgback a { display: inline-block; padding: 12px 4px; margin: -12px -4px; color: var(--sky-300); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+.orgback a:focus-visible { outline: 3px solid var(--sky-300); outline-offset: 2px; border-radius: 4px; }
