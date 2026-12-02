@@ -176,7 +176,7 @@ type Accessory =
   | 'antenna' | 'spikes' | 'ears' | 'horns' | 'sprout' | 'crown' | 'visor'
   | 'beret' | 'glasses' | 'goggles' | 'tie' | 'quill' | 'bulb'
   | 'mortarboard' | 'star' | 'bowtie' | 'cap' | 'sunhat' | 'toque' | 'headband'
-  | 'partyhat' | 'hardhat' | 'flower' | 'house' | 'host' | 'knithat' | 'camera' | 'clipboard' | 'bell' | 'none';
+  | 'partyhat' | 'hardhat' | 'flower' | 'house' | 'host' | 'knithat' | 'camera' | 'clipboard' | 'bell' | 'flag' | 'none';
 
 export interface Creature {
   body: string;
@@ -295,6 +295,11 @@ const ROLE_CREATURES: Record<string, [keyof typeof PALETTES, Accessory]> = {
    * santa and tally.
    */
   desk: ['teal', 'bell'],
+  /**
+   * kg5: Pip, the space's kwant guide (GET /api/guide), a sky creature holding up a gold flag on its left, because the
+   * mood badge owns the top right (autonomy/kwant-guide/design.md §0, src/guide-flag.ts). Picked style only.
+   */
+  guide: ['sky', 'flag'],
 };
 
 /** Style ids (picked or saved), as opposed to a title or name passed as a hint. */
@@ -399,8 +404,21 @@ const BELL_SHINE = '#fff1b8';
 const BELL_SHADE = '#c28a14';
 const BELL_BASE = '#2a1d4a';
 
+// Pip's flag: sprite art from kwant-guide/src/guide-flag.ts (a light pole, a gold pennant with a darker lower edge).
+const FLAG_POLE = '#e1d6ff';
+const FLAG_GOLD = '#ffd23f';
+const FLAG_SHADE = '#d98a1f';
+const FLAG_SHINE = '#fff0a0';
+
 function renderAccessory(c: Creature) {
   switch (c.accessory) {
+    case 'flag':
+      // Behind the body: the pole (x5, y4-17) and the pennant flying right above the head (y4-8).
+      return [
+        px(5, 4, 1, 14, FLAG_POLE),
+        px(6, 4, 6, 1, FLAG_GOLD), px(6, 5, 5, 1, FLAG_GOLD), px(6, 6, 4, 1, FLAG_GOLD), px(6, 7, 3, 1, FLAG_SHADE), px(6, 8, 2, 1, FLAG_SHADE),
+        px(7, 4, 3, 1, FLAG_SHINE),
+      ];
     case 'clipboard':
       // Tally's pencil, one row behind the head (pink eraser left, lead right).
       return [px(4, 6, 1, 1, PENCIL_ERASER), px(5, 6, 7, 1, PENCIL_YELLOW), px(6, 6, 3, 1, PENCIL_SHINE), px(12, 6, 1, 1, PENCIL_WOOD), px(13, 6, 1, 1, INK)];
@@ -494,6 +512,9 @@ function renderAccessory(c: Creature) {
 // Accessories worn in front of the body (on the face or chest)
 function renderOverlay(c: Creature) {
   switch (c.accessory) {
+    case 'flag':
+      // The hand holding the pole.
+      return [px(5, 12, 2, 2, c.body), px(5, 13, 2, 1, c.shade)];
     case 'bell':
       // Bell's service bell, held low on the right (x13-21, y12-19): never over the eyes or the smile.
       return [
