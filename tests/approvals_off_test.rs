@@ -350,6 +350,7 @@ async fn with_approvals_on_a_kwant_started_turn_asks_and_says_who_started_it() {
             builtin: None,
             smart: None,
             payment: None,
+            click: None,
         };
         assert_eq!(approver.decide(req).await, want, "always_ask {always_ask}");
     }

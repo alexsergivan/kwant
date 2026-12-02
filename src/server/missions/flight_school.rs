@@ -940,6 +940,7 @@ mod tests {
             builtin: None,
             smart: None,
             payment: None,
+            click: None,
         };
         for free in ["memory_add", "task_update", "mission_plan", "tier_status", "ask_user", "search_history"] {
             assert_eq!(gate_effect(&req(free), None), "none", "{free}");
