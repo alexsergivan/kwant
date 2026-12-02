@@ -1106,6 +1106,20 @@ html.sheet-open { overflow: hidden; }
 .dl .hero-demo .btn { display: inline-flex; min-height: 44px; gap: 8px; font-size: 15px; }
 .hero-demo .btn span { color: var(--dim); font: 500 13px var(--mono); }
 .dl .hero-demo .btn .pi { display: inline-block; width: 12px; height: 12px; }
+/* Watch the demo sits in the download row next to Linux, so the reel starts where Oleks's first screen has it (Mira r5 #1).
+   Phones keep it stacked under the download button. */
+.dl-row .hero-demo { margin: 0; }
+@media (max-width: 640px) {
+  .dl-row .hero-demo { margin: 16px 0 0; }
+  .dl-row .hero-demo .btn-line { display: inline-flex; }
+}
+/* Keep the Team caption clear of the pixel creatures (Mira r5 #2). At 680 px the Team caption takes two lines and the
+   others one, so every caption keeps two lines' room (the reel doesn't jump between moments) and the stage gives
+   those 26 px back, keeping the reel where Oleks's first screen has it. */
+@media (min-width: 641px) {
+  .stage { margin-top: 50px; }
+  .stage .moment-caption { max-width: 680px; min-height: 52px; }
+}
 
 /* The Railway card: kwant and kwant + Laya side by side, one wording everywhere (railway() in build_site.py). */
 .cloud .rw-opts { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 4px; }
