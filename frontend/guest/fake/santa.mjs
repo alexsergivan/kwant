@@ -37,7 +37,28 @@ const matchAsks = {
   open: true,
 };
 
+// santa-public v2: a Santa made by the kwant.si desk. Santa asks are off (the box sends none, `open: false`, and
+// ask/answer/seen_asks answer 400 asks_off); made_with is on.
+const MADE_WITH = { text: 'Set up by a kwant bot from one message', url: 'https://kwant.si' };
+const off = { sent: [], received: [], left_today: 0, max_chars: 200, open: false };
+
 export const santaScenarios = {
+  'santa-v2-join': { state: 401, info: facts, join: seat({ ...facts, my_wish: null }), madeWith: MADE_WITH, asksOff: true },
+  // M2: the same join without made_with (a private box): the keep line names the organizer's computer.
+  'santa-v2-join-plain': { state: 401, info: facts, join: seat({ ...facts, my_wish: null }), asksOff: true },
+  // Live box (Dec 1): a desk-made Santa keeps until its keep_until, so pocket.retention is 0 days after that date.
+  'santa-v2-join-keep': { state: 401, info: facts, join: seat({ ...facts, my_wish: null }), madeWith: MADE_WITH, asksOff: true, keepDays: 0 },
+  'santa-v2-waiting': { state: seat({ ...facts, my_wish: 'Warm socks' }), madeWith: MADE_WITH, asksOff: true },
+  'santa-v2-unwrap': { state: seat({ ...drawn, can_open: true }), open: { match: secretMatch, asks: off }, madeWith: MADE_WITH, asksOff: true },
+  'santa-v2-match': { state: seat({ ...drawn, opened: true, match: { ...jonas, wish: null }, asks: off }), madeWith: MADE_WITH, asksOff: true },
+  'santa-v2-reveal': {
+    state: seat({ ...revealed, opened: true, match: secretMatch, my_santa: priya, asks: off, reveal_loop: [{ giver: mia, receiver: jonas }, { giver: jonas, receiver: sam }, { giver: sam, receiver: leo }, { giver: leo, receiver: priya }, { giver: priya, receiver: mia }] }),
+    madeWith: MADE_WITH,
+    asksOff: true,
+  },
+  // The reveal on a box with made_with off: the plain "made with kwant" footer, no end card.
+  'santa-v2-reveal-plain': { state: seat({ ...revealed, opened: true, match: secretMatch, my_santa: priya, asks: off, reveal_loop: [{ giver: mia, receiver: jonas }, { giver: jonas, receiver: mia }] }), asksOff: true },
+
   // G1 join (and G3/G4 from "I've joined before"); join gives G2, rejoin gives the opened match.
   'santa-join': { state: 401, info: facts, join: seat({ ...facts, my_wish: null }), rejoin: seat({ ...drawn, opened: true, match: secretMatch, asks: matchAsks }) },
   // G4: every rejoin is a wrong PIN with 3 tries left.
@@ -79,13 +100,14 @@ export const santaScenarios = {
 /** pa1's v1 envelope around a santa view. `me` absent: the public facts only (info, boot). */
 export function santaEnvelope(s, { code, version, me, view, ended = false }) {
   return {
+    ...(s?.madeWith && !me ? { made_with: s.madeWith } : {}), // Lin: only the public info carries it
     api: 'pocket/1',
     version,
     viewer: me ? 'guest' : 'anyone',
     pocket: {
       code, kit: 'santa', title: 'Office Secret Santa', state: ended ? 'ended' : 'open', opens_at: null, closes_at: null,
       ended_at: ended ? '2026-12-18T18:00:00Z' : null, expires_at: '2026-12-25T18:00:00Z',
-      players: view.joined ?? 5, max_players: 60, needs_pin: true, retention: { kind: 'after_date', days: 7 },
+      players: view.joined ?? 5, max_players: 60, needs_pin: true, retention: { kind: 'after_date', days: s?.keepDays ?? 7 },
     },
     ...(me ? { me: { id: me.id, name: me.name, avatar: me.avatar, team: null, notices: me.notices ?? [] } } : {}),
     view,
@@ -153,6 +175,7 @@ export class SantaBox {
       const v = this.seat.view;
       const b = body.body ?? {};
       const notNow = (message) => err(409, 'not_now', { message });
+      if (this.s.asksOff && ['ask', 'answer', 'seen_asks'].includes(body.name)) return err(400, 'asks_off', { message: 'Santa asks are off here.' });
       switch (body.name) {
         case 'open_match':
           if (v.phase === 'collecting' || !v.in_draw) return notNow("The names aren't drawn yet.");

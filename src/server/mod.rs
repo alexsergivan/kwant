@@ -77,6 +77,7 @@ pub mod split_tool;
 pub mod quizmaster_live;
 pub mod desk_turns;
 pub mod outsider_turns;
+pub mod santa_desk;
 pub mod hires;
 pub mod concierge;
 pub mod rerouting;
@@ -365,6 +366,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/frameworks", get(frameworks::list))
         .route("/api/teams/:id/framework", put(frameworks::put_team))
         .route("/api/teams/:id/changes", get(stage_engine::list))
+        .route("/api/teams/:id/changes/:change_id/gate", post(stage_engine::gate))
         .route("/api/spaces/:id/framework", get(frameworks::get_space).put(frameworks::put_space))
         .route("/api/chat/send", post(routes::send_chat))
         .route("/api/chat/cancel", post(routes::cancel_chat))

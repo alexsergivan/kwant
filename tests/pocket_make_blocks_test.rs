@@ -4,7 +4,12 @@
 //! makes nothing), `check {code, version}` (the validator again, then the server's dry run with
 //! pretend guests through `act`) and `publish {code, version}` (go live, only after a passed check,
 //! with the guest link). The fake model here is the test calling the bot's own tools endpoint.
+//! Since pa12 K3 a check also plays the app in a real browser, so the two tests that pass a check
+//! open the guest page and need Chrome or Chromium (in CI, KWNT_TEST_REQUIRE=1, a missing one fails
+//! them; it never skips them).
 
+#[path = "support/skip.rs"]
+mod skip;
 mod quizmaster_support;
 
 use chrono::Utc;
@@ -12,7 +17,7 @@ use kwnt::pocket::kits::{Viewer, MADE_ID};
 use kwnt::pocket::made::{spec as made_spec, versions};
 use kwnt::pocket::{JoinRequest, MAKE_SETTING};
 use kwnt::server::{pocket_make_tool, quizmaster_tools};
-use quizmaster_support::{setup, tool, tool_names, turn, Env};
+use quizmaster_support::{setup, setup_with_guest_page, tool, tool_names, turn, Env};
 use serde_json::{json, Value};
 
 const MAKE: &str = pocket_make_tool::TOOL;
@@ -20,6 +25,19 @@ const MAKE: &str = pocket_make_tool::TOOL;
 async fn switches(e: &Env, apps: &str, make: &str) {
     e.state.db.set_setting(quizmaster_tools::SETTING, apps).await.unwrap();
     e.state.db.set_setting(MAKE_SETTING, make).await.unwrap();
+}
+
+/// A kwant whose pocket apps and pocket_make are on and whose guest page is open, as the
+/// supervisor leaves it: what a check needs to load the app in a browser (pa12 K3).
+async fn checkable() -> Option<Env> {
+    if kwnt::sandbox::computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return None;
+    }
+    let e = setup_with_guest_page().await;
+    switches(&e, "on", "on").await;
+    kwnt::pocket::listener::reconcile(&e.state).await;
+    Some(e)
 }
 
 /// "A shelf where everyone adds a book and votes for the next read", as a made/1 spec.
@@ -73,8 +91,7 @@ fn args(action: &str, code: &str, version: i64) -> Value {
 
 #[tokio::test]
 async fn shelf_draft_check_publish_then_a_guest_puts_and_votes() {
-    let e = setup(false).await;
-    switches(&e, "on", "on").await;
+    let Some(e) = checkable().await else { return };
     let token = turn(&e, &e.bot, "t-shelf").await;
 
     // Draft: the spec as an object, or as JSON text (some models send that)
@@ -261,8 +278,7 @@ async fn a_link_hidden_by_invisible_characters_is_refused_and_makes_nothing() {
 #[tokio::test]
 async fn a_bot_keeps_at_most_five_apps_it_never_published() {
     // QA F4: every first draft is a real pocket
-    let e = setup(false).await;
-    switches(&e, "on", "on").await;
+    let Some(e) = checkable().await else { return };
     let token = turn(&e, &e.bot, "t-cap").await;
     let mut codes = Vec::new();
     for _ in 0..pocket_make_tool::MAX_UNPUBLISHED {

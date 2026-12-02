@@ -96,7 +96,7 @@ fn fail(msg: impl Into<String>) -> ToolResult {
 }
 
 /// The spec argument: an object, or a string holding one.
-fn spec_arg(args: &Value) -> Result<Option<Value>, String> {
+pub(crate) fn spec_arg(args: &Value) -> Result<Option<Value>, String> {
     let v = match args.get("spec") {
         None | Some(Value::Null) => return Ok(None),
         Some(Value::String(s)) => serde_json::from_str::<Value>(s).map_err(|e| format!("`spec` isn't valid JSON: {e}"))?,
