@@ -206,6 +206,8 @@ import { NeedsYouPill } from './components/NeedsYouPill';
 import { DevModeError, devApi, devStore, devTeamRefs } from './devMode';
 import { GitHubConnectHost, connectedToast, openGitHubConnect } from './components/GitHubConnect';
 import { HomeAssistantHost, openHomeAssistant } from './components/HomeAssistantSheet';
+import { PocketAppsPage, PocketGallerySheet, loadPocketSettings, usePocketSettings } from './components/PocketGallery';
+import { galleryKits, kitsTeaser } from './pocketGallery';
 import { JiraSetupHost } from './components/JiraSetup';
 import { useDevMode, useDevModeOn } from './components/DevModeSwitch';
 import { DevModeSuggestion, SUGGEST_HIDDEN } from './components/DevModeSuggestion';
@@ -284,7 +286,7 @@ const fetchChannelList = async (): Promise<Channel[]> => {
 };
 
 type PhoneTab = 'chats' | 'bots' | 'jar' | 'inbox' | 'space';
-type MainPage = 'inbox' | 'board' | 'parallel' | 'dev' | 'jar';
+type MainPage = 'inbox' | 'board' | 'parallel' | 'dev' | 'jar' | 'pocket';
 
 /** Phones: what a page shows, opened by a tap or by a link. Every page covers the list but the jar, a tab of it (spec §2.2). */
 const phoneViewForPage = (page: MainPage): 'list' | 'chat' => (page === 'jar' ? 'list' : 'chat');
@@ -620,8 +622,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const switchLogRef = useRef(createOutageLog());
   // What fills the main pane instead of a chat: the Inbox (New or Loose ends), the Mission board
   // or Parallel Universe. The Inbox's unseen count is the sidebar badge.
-  const [page, setPage] = useState<'chat' | 'inbox' | 'board' | 'parallel' | 'dev' | 'jar'>(() =>
-    initialView?.kind === 'inbox' || initialView?.kind === 'board' || initialView?.kind === 'parallel' || initialView?.kind === 'dev' || initialView?.kind === 'jar'
+  const [page, setPage] = useState<'chat' | 'inbox' | 'board' | 'parallel' | 'dev' | 'jar' | 'pocket'>(() =>
+    initialView?.kind === 'inbox' || initialView?.kind === 'board' || initialView?.kind === 'parallel' || initialView?.kind === 'dev' || initialView?.kind === 'jar' || initialView?.kind === 'pocket'
       ? initialView.kind
       : 'chat',
   );
@@ -636,6 +638,13 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   };
   const isPhoneRef = useRef(isPhone);
   isPhoneRef.current = isPhone;
+  // kg1 pocket-gallery: the gallery sheet (from the composer's "+" or the Pocket apps page) and the page's list.
+  const [pocketSheet, setPocketSheet] = useState<{ startKit: string | null; fromPage: boolean } | null>(null);
+  const [pocketMade, setPocketMade] = useState(0);
+  const pocketSettings = usePocketSettings();
+  useEffect(() => {
+    void loadPocketSettings();
+  }, [space.id]);
   // Today's spending stop: Needs you (Inbox › New) with its Continue today, focused.
   const [spendStopSeq, setSpendStopSeq] = useState(0);
   const openSpendStop = () => {
@@ -1254,6 +1263,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const [editingKwant, setEditingKwant] = useState<Kwant | null>(null);
   const [deletingKwant, setDeletingKwant] = useState<Kwant | null>(null);
   const [editingTab, setEditingTab] = useState<EditTab>('profile');
+  // search-notes-and-files: the Memory note a search row opened (cleared when the bot's settings close).
+  const [focusNoteId, setFocusNoteId] = useState<string | null>(null);
   // Skills waiting for review, for the counts on the bot's header and Skills tab.
   const [pendingSkills, setPendingSkills] = useState<Skill[]>([]);
   // Bots' questions by id: open ones from the server, plus every question_updated since.
@@ -2483,7 +2494,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     return true;
   };
   openTargetRef.current = openTarget;
-  const openAgentSettings = (kwant: Kwant, tab: EditTab = 'profile') => {
+  const openAgentSettings = (kwant: Kwant, tab: EditTab = 'profile', noteId: string | null = null) => {
+    setFocusNoteId(noteId);
     setEditingTab(tab);
     setEditingKwant(kwant);
     playSfx('click');
@@ -4600,6 +4612,11 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         showPage('board');
         playSfx('click');
       }}
+      pocketAppsActive={page === 'pocket'}
+      onOpenPocketApps={() => {
+        showPage('pocket');
+        playSfx('click');
+      }}
       onOpenRoutines={() => {
         // From the sidebar, no card's Edit or Pause focus carries over.
         setRoutineFocus(null);
@@ -4872,6 +4889,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           isStreaming={isCurrentContextStreaming}
           streamingSpeakerName={live[openCtx] || undefined}
           onSendMessage={handleSendMessage}
+          onNewPocketApp={() => setPocketSheet({ startKit: null, fromPage: false })}
+          pocketTeaser={kitsTeaser(galleryKits(pocketSettings.kits))}
           onReact={handleReact}
           onResolveApproval={handleResolveApproval}
           kwants={kwants}
@@ -5087,7 +5106,21 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   );
   const attentionRankOf = new Map((attention ?? []).map((a) => [a.kwant.id, a.rank]));
   const devDeskPage = <DevDeskView key={space.id} spaceId={space.id} spaceName={space.name} onBack={backToList} onOpenLooseEnds={connectDevGitHub} teams={devTeamRefs(teams, kwants)} bots={kwants.map((k) => ({ id: k.id, name: k.name, role: k.title, rank: attentionRankOf.get(k.id) }))} defaultBotId={!isChannel ? selectedId : null} onOpenTask={missionBoard ? (id) => { setPendingTaskId(id); showPage('board'); } : undefined} onOpenChat={(id, thread) => { if (thread) { openThread(id, thread); return; } if (!openTarget({ channel_id: null, kwant_id: id })) pushToast('That bot no longer exists.'); }} />;
-  const mainPane = needsSetup ? setupChecklist : page === 'parallel' ? parallel : page === 'board' && missionBoard ? missionsPage : page === 'dev' && devOn ? devDeskPage : page === 'jar' ? jarPage : page === 'inbox' ? inbox : !loaded ? (
+  const pocketPage = (
+    <PocketAppsPage
+      key={space.id}
+      phone={isPhone}
+      refreshKey={pocketMade}
+      onBack={backToList}
+      onUse={(kit) => setPocketSheet({ startKit: kit, fromPage: true })}
+      onOpenPocket={(p) => {
+        const owner = kwants.find((k) => k.id === p.owner_kwant_id);
+        if (owner) handleSelectKwant(owner);
+        else pushToast('That bot no longer exists.');
+      }}
+    />
+  );
+  const mainPane = needsSetup ? setupChecklist : page === 'pocket' ? pocketPage : page === 'parallel' ? parallel : page === 'board' && missionBoard ? missionsPage : page === 'dev' && devOn ? devDeskPage : page === 'jar' ? jarPage : page === 'inbox' ? inbox : !loaded ? (
     <main className="flex-1 flex items-center justify-center text-xs text-zinc-500">
       <Loader2 size={14} className="mr-2 animate-spin motion-reduce:animate-none" aria-hidden="true" /> Opening {space.name}…
     </main>
@@ -5256,8 +5289,12 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           onSignInClaude={openClaudeSignIn}
           enginesRefreshKey={settingsClosedCount}
           initialTab={editingTab}
+          focusNoteId={focusNoteId}
           pendingSkills={editingKwant ? pendingSkillCounts[editingKwant.id] ?? 0 : 0}
-          onClose={() => setEditingKwant(null)}
+          onClose={() => {
+            setEditingKwant(null);
+            setFocusNoteId(null);
+          }}
           onOpenTask={
             missionBoard
               ? (id) => {
@@ -5404,7 +5441,20 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
             openConnections();
           }}
         />
-        {isSearchOpen && <SearchModal isOpen onClose={() => setIsSearchOpen(false)} kwants={kwants} onJump={handleJump} />}
+        {isSearchOpen && (
+          <SearchModal
+            isOpen
+            onClose={() => setIsSearchOpen(false)}
+            kwants={kwants}
+            channels={channels}
+            onJump={handleJump}
+            onOpenNote={(kwantId, noteId) => {
+              const k = kwants.find((x) => x.id === kwantId);
+              if (k) openAgentSettings(k, 'memory', noteId);
+              else pushToast('That bot no longer exists.');
+            }}
+          />
+        )}
       </Suspense>
 
       {editingChannelInstructions && (
@@ -5421,6 +5471,25 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       <StarAsk needsYou={Object.keys(needsYouByKwant).length > 0} waiting={awaitingTurns.size > 0 || pendingApprovals.length > 0} />
       <Toasts toasts={toasts} onDismiss={dismissToast} />
       <JiraSetupHost onSaved={() => pushToast('Taking tickets from Jira', 'Tickets you hand over show up on the Dev desk.')} />
+      {pocketSheet && (
+        <PocketGallerySheet
+          key={`${pocketSheet.startKit ?? 'gallery'}`}
+          botName={chatTitle}
+          channel={isChannel ? currentChannel?.name ?? null : null}
+          phone={isPhone}
+          startKit={pocketSheet.startKit || null}
+          startDescribe={pocketSheet.startKit === ''}
+          send={(text) => handleSendMessage(text)}
+          onClose={() => setPocketSheet(null)}
+          onSent={() => {
+            setPocketMade((n) => n + 1);
+            if (pocketSheet.fromPage) {
+              setPage('chat');
+              setPhoneView('chat');
+            }
+          }}
+        />
+      )}
       <HomeAssistantHost
         teamIds={teams.map((t) => t.id)}
         teamKwants={(id) => {

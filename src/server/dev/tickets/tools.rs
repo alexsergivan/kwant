@@ -641,6 +641,7 @@ mod tests {
             builtin: builtin.map(|outside| BuiltinCall { cwd: Some("/w".into()), outside_folder: outside }),
             smart: None,
             payment: None,
+            click: None,
         }
     }
 

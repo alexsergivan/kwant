@@ -345,6 +345,23 @@ pub struct ToolApprovalRequest {
     /// Why the caller already knows this call pays (kwnt's browser on a checkout page), for the
     /// payment floor; the approver also checks the call itself ([`payment_floor::reason`]).
     pub payment: Option<String>,
+    /// What a click with kwnt's own `browser_act` hits, as the payment check saw it, for the
+    /// approval's `click_label` and `page` (approval-click-details). `None` for everything else.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub click: Option<ClickSeen>,
+}
+
+/// The button a `browser_act` click hits and the page it is on, both already masked, one line
+/// and clipped (`continuity::click_seen`). Either can be missing: a click by ref on a page that
+/// couldn't be read has no label, a browser with no address has no page.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct ClickSeen {
+    /// The element's label from the page (`PageSignals.target.label`), else the bot's `text`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// The page's host and path: no scheme, sign-in, port, query or fragment.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page: Option<String>,
 }
 
 /// Whether a call may run without a card under "Ask only when risky", and why.

@@ -188,6 +188,7 @@ fn request(e: &Env, server: &str, tool: &str, arguments: Value) -> ToolApprovalR
         builtin: None,
         smart: None,
         payment: None,
+        click: None,
     }
 }
 

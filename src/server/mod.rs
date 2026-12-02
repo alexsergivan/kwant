@@ -73,6 +73,7 @@ pub mod queue_tool;
 pub mod pocket_make_tool;
 pub mod gather_tool;
 pub mod wall_tool;
+pub mod split_tool;
 pub mod quizmaster_live;
 pub mod desk_turns;
 pub mod outsider_turns;
@@ -109,6 +110,7 @@ pub mod smart_results;
 pub mod space_docs;
 pub mod method_doc;
 pub mod stage_engine;
+pub mod kwant_help;
 pub mod dev;
 pub(crate) mod gitfile;
 pub mod show_once;
@@ -529,6 +531,10 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/bot-actions/:id/undo", post(bot_actions::undo))
         .route("/api/bot-actions/:id/confirm", post(bot_actions::confirm))
         .route("/api/bot-actions/:id/decline", post(bot_actions::decline))
+        .route("/api/bot-plans/:id", get(bot_actions::plan_get))
+        .route("/api/bot-plans/:id/apply", post(bot_actions::plan_apply))
+        .route("/api/bot-plans/:id/undo", post(bot_actions::plan_undo))
+        .route("/api/bot-plans/:id/decline", post(bot_actions::plan_decline))
         .route("/api/route-choices/:id/resolve", post(rerouting::resolve_route))
         .route("/api/route-corrections", post(rerouting::correct_route))
         .route("/api/hires", get(hires::list))

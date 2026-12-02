@@ -92,7 +92,7 @@ Press **Connect**. The sheet tests the connection and reports the result in plai
 
 <figure>
   <div class="frame">{{shot:v0921-home-assistant|The Connect Home Assistant sheet after a successful connect: Address homeassistant.local, "kwant will connect to http://homeassistant.local:8123/api/mcp", Connected · 14 actions with a Tested sticker, and "House can use it now."}}</div>
-  <figcaption>Official 0.9.21 product shot from the <a href="{{root}}features.html#connect-home-assistant">features page</a>.</figcaption>
+  <figcaption>Official 0.9.21 product shot from the <a href="{{root}}changelog.html#connect-home-assistant">changelog</a>.</figcaption>
 </figure>
 
 The token field clears after every Connect. Leaving it empty on a later try keeps the saved token (the sheet says **Saved. Paste a new one to replace it.**).
@@ -147,7 +147,7 @@ A server counts as Home Assistant by the name it reports when it connects (`home
 
 <figure>
   <div class="frame">{{shot:v0921-locks-ask|An approval card: "House wants to unlock Front door", area Hallway, in Home Assistant, with the lock note and only Deny and Allow once}}</div>
-  <figcaption>Official 0.9.21 product shot from the <a href="{{root}}features.html#home-locks-always-ask">features page</a>. Our live test with <code>qwen2.5-home7</code> never called the lock tool, so we didn't capture our own card — see the model notes below.</figcaption>
+  <figcaption>Official 0.9.21 product shot from the <a href="{{root}}changelog.html#home-locks-always-ask">changelog</a>. Our live test with <code>qwen2.5-home7</code> never called the lock tool, so we didn't capture our own card — see the model notes below.</figcaption>
 </figure>
 
 If you walk away, a card waits about five minutes. Nothing runs until you allow it. Since 0.9.21, a routine step nobody approved no longer counts as done: the run says a step was waiting for your approval and didn't run, and the reply's **Details** name the step.
