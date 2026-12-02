@@ -144,6 +144,18 @@ mod tests {
     }
 
     #[test]
+    fn lists_and_reads_the_bmad_files() {
+        let (out, err) = run(&json!({"method_id": "bmad"}));
+        assert!(!err, "{out}");
+        for f in ["- method.json (", "- README.md (", "- LICENSE (", "- stages/brief.md (", "- stages/review.md ("] {
+            assert!(out.contains(f), "{f} missing in {out}");
+        }
+        let (out, err) = run(&json!({"method_id": "bmad", "path": "stages/brief.md"}));
+        assert!(!err, "{out}");
+        assert!(out.starts_with("--- bmad/stages/brief.md ---\nYou are Mary, the Business Analyst."), "{out}");
+    }
+
+    #[test]
     fn reads_one_file_whole() {
         let (out, err) = run(&json!({"method_id": "kwant", "path": "stages/plan.md"}));
         assert!(!err, "{out}");
@@ -176,9 +188,9 @@ mod tests {
 
     #[test]
     fn refuses_unknown_ids_and_names_the_known_ones() {
-        let (out, err) = run(&json!({"method_id": "bmad"}));
+        let (out, err) = run(&json!({"method_id": "taskmaster"}));
         assert!(err);
-        assert_eq!(out, "There's no Framework called \"bmad\". Known ones: kwant, openspec, spec-kit, superpowers.");
+        assert_eq!(out, "There's no Framework called \"taskmaster\". Known ones: kwant, bmad, openspec, spec-kit, superpowers.");
         let (out, err) = run(&json!({"method_id": "../kwant", "path": "README.md"}));
         assert!(err && out.starts_with("There's no Framework called"), "{out}");
         let (out, err) = run(&json!({}));
@@ -191,7 +203,8 @@ mod tests {
     fn the_rule_offers_it_only_for_a_known_framework_other_than_kwant() {
         assert!(!offers(None));
         assert!(!offers(Some("kwant")));
-        assert!(!offers(Some("bmad")), "an unknown stored id has no files");
+        assert!(!offers(Some("taskmaster")), "an unknown stored id has no files");
+        assert!(offers(Some("bmad")));
         assert!(offers(Some("openspec")));
         assert!(offers(Some("superpowers")));
     }

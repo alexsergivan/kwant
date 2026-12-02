@@ -18,6 +18,7 @@ pub mod blocks;
 pub mod check;
 pub mod collections;
 pub mod dry_run;
+pub mod kits_api;
 pub mod lint;
 pub mod secrets;
 pub mod spec;

@@ -29,6 +29,13 @@
 //!   newest first: a bot-made app's versions (pa12 L5). 404 for any other kit
 //! - `POST   /api/pockets/:code/app/rollback`  (optional `{from}`) the same, after the newest earlier version that passed
 //!   its check went live again. 409 `nothing_to_roll_back`, 410 `ended`
+//! - `POST   /api/pockets/:code/app/check`  `{version}` → 202, the same: the full check (dry run, then the
+//!   browser check) starts on that draft in the background; the list shows it `checking`, then
+//!   `passed` or `failed` with its report (pa12 L8). 409 `version_moved_on` for anything but a draft
+//! - `POST   /api/pockets/:code/app/live`   `{version}` → the same, after that version went live. 409
+//!   `not_passed` unless its check passed (pa12 L8: a pocket made from a kit goes live only this way)
+//! - A made pocket's card has `imported`: its live (or newest) version came from an imported kit (pa12 L8)
+//! - Saved kits and kit files: `/api/pocket-kits`, see `crate::pocket::made::kits_api` (pa12 L8)
 //! - `DELETE /api/pockets/:code`           204, final
 
 use super::kits::Viewer;
@@ -57,6 +64,31 @@ pub fn router() -> Router<AppState> {
         .route("/api/pockets/:code/photo/:id", get(photo))
         .route("/api/pockets/:code/app/versions", get(app_versions))
         .route("/api/pockets/:code/app/rollback", post(app_rollback))
+        .route("/api/pockets/:code/app/check", post(app_check))
+        .route("/api/pockets/:code/app/live", post(app_live))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VersionBody {
+    version: i64,
+}
+
+/// pa12 L8: the person starts the full check on a draft (a pocket made from a kit has no bot to
+/// run `pocket_make check`).
+async fn app_check(State(state): State<AppState>, Path(code): Path<String>, Json(b): Json<VersionBody>) -> PResult<Response> {
+    found(&state, &code).await?;
+    super::made::kits_api::start_check(&state, &code, b.version).await?;
+    let Json(list) = app_versions(State(state), Path(code)).await?;
+    Ok((StatusCode::ACCEPTED, Json(list)).into_response())
+}
+
+/// pa12 L8: the person makes a version that passed its check live (`versions::go_live` refuses
+/// anything else with 409 `not_passed`).
+async fn app_live(State(state): State<AppState>, Path(code): Path<String>, Json(b): Json<VersionBody>) -> PResult<Json<Value>> {
+    found(&state, &code).await?;
+    super::made::versions::go_live(&state, &code, b.version).await?;
+    app_versions(State(state), Path(code)).await
 }
 
 /// pa12 L5: a bot-made app's versions for the person's card (person-only like every
@@ -125,11 +157,11 @@ async fn wall_zip(State(state): State<AppState>, Path(code): Path<String>, Query
     super::wall::zip_response(&state, &code, pick).await
 }
 
-fn off() -> PocketError {
+pub(crate) fn off() -> PocketError {
     PocketError::new(StatusCode::NOT_FOUND, "pocket_apps_off", format!("Pocket apps are off. Turn them on in {}.", super::SWITCH_PAGE))
 }
 
-async fn on(state: &AppState) -> PResult<()> {
+pub(crate) async fn on(state: &AppState) -> PResult<()> {
     if super::enabled(&state.db).await {
         Ok(())
     } else {
@@ -155,7 +187,7 @@ async fn list(State(state): State<AppState>) -> PResult<Json<Value>> {
     if enabled {
         for row in state.db.pocket_list().await? {
             if let Some(s) = super::snapshot(&state, &row.code).await? {
-                pockets.push(card(&s));
+                pockets.push(super::made::kits_api::person_card(&state, &s).await?);
             }
         }
     }
@@ -177,10 +209,11 @@ async fn create(State(state): State<AppState>, Json(req): Json<super::CreateRequ
         return Err(off());
     }
     let (s, host_key) = super::create(&state, req).await?;
-    Ok((StatusCode::CREATED, Json(json!({ "pocket": card(&s), "host_key": host_key }))).into_response())
+    let pocket = super::made::kits_api::person_card(&state, &s).await?;
+    Ok((StatusCode::CREATED, Json(json!({ "pocket": pocket, "host_key": host_key }))).into_response())
 }
 
-async fn found(state: &AppState, code: &str) -> PResult<std::sync::Arc<Snapshot>> {
+pub(crate) async fn found(state: &AppState, code: &str) -> PResult<std::sync::Arc<Snapshot>> {
     on(state).await?;
     if !keys::valid_code(code) {
         return Err(PocketError::not_found());
@@ -229,7 +262,8 @@ async fn read_json(state: &AppState, s: &Snapshot) -> PResult<Value> {
         v
     });
     let join = super::address::join(state, s).await;
-    Ok(json!({ "pocket": card(s), "summary": summary, "removed": counts.removed, "host_view": host_view, "join": join }))
+    let pocket = super::made::kits_api::person_card(state, s).await?;
+    Ok(json!({ "pocket": pocket, "summary": summary, "removed": counts.removed, "host_view": host_view, "join": join }))
 }
 
 /// A host action from the person's card (the same names the host remote sends).

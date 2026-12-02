@@ -8,11 +8,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
-### Fixed
-- kwant.si: /for/developers, /for/business and /for/everyone now show finished demo videos (D, B, E) instead of the Dec 1 rough cuts; the home hero's "Watch the demo" clip is now finished demo H too, replacing the older reel clip
-- kwant.si: /for/everyone's demo (E) reshot in a personal Home space with a real quiz dry run, QR join and three guests playing from their phones, replacing the earlier Trailhead-team cut
-- kwant.si: /for/everyone's demo (E) now shows the real QR join card between the quiz going live and the first guest joining, instead of narrating the QR line over a plain join screen
-
 ## [Mac 0.10.5] - 2026-12-02
 
 kwant 0.10.5: coding teams that wait for your OK on the plan before they build and coding-team leads that post a numbered plan before bigger changes.
