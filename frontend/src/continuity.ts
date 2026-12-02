@@ -65,6 +65,11 @@ export interface Memory {
   pinned_by?: 'user' | 'agent' | null;
   created_at: string;
   updated_at: string;
+  /**
+   * The server thinks this note reads as a rule or as hours and should be pinned ("Keep this always?"). It already
+   * checked: not pinned, the bot wrote it, not turned off with Not now, fewer than 10 pinned. Older servers omit it.
+   */
+  suggest_pin?: boolean;
 }
 
 /** Most pinned notes per bot (the server's MAX_PINNED_PER_KWANT). */
@@ -854,6 +859,9 @@ export const continuityApi = {
     request<Memory>('PATCH', `/api/kwants/${enc(kwantId)}/memories/${enc(id)}`, { text }),
   pinMemory: (kwantId: string, id: string, pinned: boolean) =>
     request<Memory>('PATCH', `/api/kwants/${enc(kwantId)}/memories/${enc(id)}`, { pinned }),
+  /** "Not now" on "Keep this always?": stored on the note, so no device asks again. */
+  dismissPinHint: (kwantId: string, id: string) =>
+    request<Memory>('PATCH', `/api/kwants/${enc(kwantId)}/memories/${enc(id)}`, { pin_hint: 'off' }),
   removeMemory: (kwantId: string, id: string, keepalive = false) =>
     request<void>('DELETE', `/api/kwants/${enc(kwantId)}/memories/${enc(id)}`, undefined, keepalive),
 

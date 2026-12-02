@@ -188,6 +188,20 @@ fn per_day(slots: &[Value]) -> std::collections::BTreeMap<NaiveDate, Vec<String>
     by
 }
 
+/// The id of the card's first time that starts at least an hour from now, so no :00 or :30 mark
+/// passing during the test can make it past before it is asked for.
+fn safely_ahead(slots: &Value) -> String {
+    let after = Local::now().naive_local() + Duration::hours(1);
+    let slot = slots
+        .as_array()
+        .expect("the card's times")
+        .iter()
+        .find(|s| NaiveDateTime::parse_from_str(s["start"].as_str().unwrap(), "%Y-%m-%dT%H:%M").unwrap() >= after)
+        .unwrap_or_else(|| panic!("a time an hour or more ahead: {slots}"));
+    assert_eq!(slot["past"], json!(false), "{slot}");
+    slot["id"].as_str().expect("a slot id").to_string()
+}
+
 #[tokio::test]
 async fn desk_create_is_offered_only_while_the_switch_lets_desks_through() {
     let e = setup(false).await;
@@ -264,13 +278,15 @@ async fn a_guide_desk_is_a_desk_pocket_owned_by_the_bot_from_its_own_chat_and_th
 #[tokio::test]
 async fn a_booking_fill_tue_to_sat_10_to_6_every_30_minutes_makes_16_times_a_day() {
     let e = setup(true).await;
+    // `now` is read before the fill, so every time the fill made is after it even when a :00 or
+    // :30 mark passes while the desk is made (a `now` read after could equal or pass a fresh slot)
+    let now = Local::now().naive_local();
     let (code, text) = make(&e, haircut(2)).await;
     let row = e.state.db.pocket_get(&code).await.unwrap().unwrap();
     let spec: Value = serde_json::from_str(&row.spec).unwrap();
     let slots = spec["slots"].as_array().expect("the fill became slots").clone();
     assert!(text.contains(&format!("Booking desk with {} times", slots.len())), "{text}");
     let by = per_day(&slots);
-    let now = Local::now().naive_local();
     let full: Vec<String> = (0..16).map(|i| format!("{:02}:{:02}", 10 + i / 2, (i % 2) * 30)).collect();
     for (day, times) in &by {
         assert!(![Weekday::Sun, Weekday::Mon].contains(&day.weekday()), "{day}");
@@ -372,7 +388,9 @@ async fn no_block_carries_a_pin_or_key_or_a_guests_words_even_after_guests_join_
     }
     // Ann asks for the first time, with a note only the person may read
     let m = reply_as(&e, &e.bot, &e.bot.id, vec![call(haircut(2), "ok", &text)]).await;
-    let slot = pocket(&m).unwrap()["desk"]["slots"][0]["id"].as_str().expect("a slot id").to_string();
+    // A time safely ahead, never the first one: that is the next half hour, which can start
+    // (and so be refused as past) between making the desk and Ann's ask
+    let slot = safely_ahead(&pocket(&m).unwrap()["desk"]["slots"]);
     kwnt::pocket::act(&e.state, &code, &Viewer::Guest(ids[0].clone()), "request", &json!({"slot": slot, "note": "door code 4821 please"}))
         .await
         .unwrap_or_else(|err| panic!("Ann asks: {}", err.message));
