@@ -9,9 +9,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## Unreleased
 
 ### Fixed
-- Point and Take over now scale a click against the frame actually drawn in the pane, not the newest one the stream has reported: a click could land on the wrong element right after a resize during a page's navigation (#1012)
 - kwant.si: /for/developers, /for/business and /for/everyone now show finished demo videos (D, B, E) instead of the Dec 1 rough cuts; the home hero's "Watch the demo" clip is now finished demo H too, replacing the older reel clip
 - kwant.si: /for/everyone's demo (E) reshot in a personal Home space with a real quiz dry run, QR join and three guests playing from their phones, replacing the earlier Trailhead-team cut
+- kwant.si: /for/everyone's demo (E) now shows the real QR join card between the quiz going live and the first guest joining, instead of narrating the QR line over a plain join screen
+
+## [Mac 0.10.5] - 2026-12-02
+
+kwant 0.10.5: coding teams that wait for your OK on the plan before they build and coding-team leads that post a numbered plan before bigger changes.
+
+### Added
+- A front desk can now make Secret Santas for anyone who opens its link: give the desk's spec `make: "santa"`, and its bot asks about the group in one message, makes the Secret Santa and shows a ready card in that person's chat only, with one QR code and join link for the whole group and the organizer's own link, which opens an organizer page that works on a phone. On such a desk the bot can only make Secret Santas: no other tools, no approval cards, and it never hands a guest to you. Each guest has one Secret Santa going at a time; the desk makes up to 200 a day (`make_daily`), seats up to 240 guests (`max_guests`), lets 3 new guests an hour join from one network, keeps a chat 1 day after its last message, and past the day's reply cap (up to 1500) answers "I've made all the Secret Santas I can for today. Please come back tomorrow." Nothing changes for other desks. New: the `pocket_made_with` setting (on shows "Set up by a kwant bot from one message" under every guest page) and `KWNT_TRUSTED_PROXIES`, the proxies (addresses or CIDR ranges) whose forwarded address kwant trusts for a guest; guest pages also show their own title in the browser tab (#1527, #1528)
+- On a Secret Santa desk, the organizer's own phone keeps the link to their organizer page until the day the Secret Santa is deleted, so once the 1-day chat is gone the desk's join page shows "Running this Secret Santa? Open your organizer page". The link stays in that phone's browser storage and is never sent anywhere, so anyone using the same browser on that phone can open it. A guest whose chat has ended lands on the desk's join page, never on a "Welcome back" screen (#1536)
+
+### Changed
+- Coding teams now stop for your OK on the plan before they build. The lead's plan waits on an "Approve the plan for …" card in the team chat and in Needs you, with Approve and Ask for changes; asking for changes sends your note to the lead, who rewrites the plan. The team's "When should the team stop for your OK?" choice decides where it stops: Before building (the default), At every check, or Never. Upgrading: coding teams now stop for your OK on the plan; set Stop to Never to go back (Manage team, Framework, Change) (#1511)
+- On coding teams, the lead now posts a numbered plan before a bigger change (at most 5 steps, a "done when" line, risks and what's out of scope), then hands each step on without waiting. The plan also suggests splitting a large change into smaller pull requests and asking QA to prepare test cases at the same time, and the lead still asks one short question when a request can be read two ways. Other teams see no change (#1499)
+
+### Fixed
+- Point and Take over now scale a click against the frame actually drawn in the pane, not the newest one the stream has reported: a click could land on the wrong element right after a resize during a page's navigation (#1012)
 
 ## [Mac 0.10.4] - 2026-12-02
 
@@ -24,6 +39,7 @@ kwant 0.10.4: a bot browser that restarts itself when it stops answering, approv
 ### Changed
 - When a bot asks to click something in its browser, the approval now names the button it will click and the page it's on, like “Hold Dec 12” on vila-zlatica.example/booking, instead of "use the browser": on the approval card, in the notification, in the Inbox title and in the Needs you line. This works also when the bot picked the button by its number on the page rather than by its words. The page shows only the site and path: sign-ins, ports, queries and anything that looks like a key are left out, and a checkout page is named only once (#1522, #1524)
 - The Custom API docs now say MCP tools are offered on Anthropic-Messages servers too, not only OpenAI-chat ones (#1219)
+- A bot-written pocket app's check now also drives a real, locked-down headless browser through one round of the app's own buttons, on top of the existing server-side checks, before the app can go live (pa12 K3)
 
 ### Fixed
 - The bot browser now restarts itself when the link to it inside its container stops, instead of staying unreachable until someone restarts it by hand. A popup a page opened and left behind (an abandoned sign-in, a link that opened a new tab) now closes with that page, so popups no longer pile up and wear the browser down. When the bot browser can't be reached, its panel now points to Restart browser and the machine running kwant instead of blaming Docker (#1508)

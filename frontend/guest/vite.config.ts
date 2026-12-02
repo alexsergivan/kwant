@@ -31,8 +31,11 @@ export default defineConfig({
         entryFileNames: 'g-[hash].js',
         // The Wall's big screen (pa14) shares the quiz screen's CSS and QR maker: both go in one screen-kit chunk, so they
         // stay out of the phone budget whichever screen loads first.
-        manualChunks: (id) => (/[\\/]src[\\/]screen[\\/](qr\.ts|screen\.css)$|[\\/]node_modules[\\/]uqr[\\/]/.test(id) ? 'screen-kit' : undefined),
-        chunkFileNames: (c) => (c.name.startsWith('screen') ? 'g-screen-[hash].js' : c.name === 'remote' ? 'g-remote-[hash].js' : 'g-[hash].js'),
+        // santa-public v2: the QR maker is its own small chunk, so the desk's "Your Secret Santa is ready" card and the Santa
+        // organizer page draw a QR without pulling in the big screen's CSS.
+        manualChunks: (id) =>
+          /[\\/]src[\\/]screen[\\/]qr\.ts$|[\\/]node_modules[\\/]uqr[\\/]/.test(id) ? 'qr' : /[\\/]src[\\/]screen[\\/]screen\.css$/.test(id) ? 'screen-kit' : undefined,
+        chunkFileNames: (c) => (c.name.startsWith('screen') ? 'g-screen-[hash].js' : c.name === 'remote' || c.name === 'santa-remote' ? 'g-remote-[hash].js' : c.name === 'qr' ? 'g-qr-[hash].js' : 'g-[hash].js'),
         assetFileNames: (a) => {
           const n = a.names?.[0] ?? a.name ?? '';
           return n.endsWith('.woff2') ? 'inter-guest-[hash][extname]' : n.startsWith('screen') ? 'g-screen-[hash][extname]' : n.startsWith('remote') ? 'g-remote-[hash][extname]' : 'g-[hash][extname]';

@@ -545,7 +545,7 @@ export class ApiError extends Error {
   }
 }
 
-async function call<T>(method: string, url: string, body?: unknown): Promise<T> {
+export async function call<T>(method: string, url: string, body?: unknown): Promise<T> {
   // Undo, confirm and decline are person-only: after "Confirm it's you" the call goes through.
   const res = await personFetch(url, {
     method,
