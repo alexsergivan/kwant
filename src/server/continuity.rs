@@ -869,10 +869,11 @@ async fn offered_tools(state: &AppState, scope: &SelfScope) -> Value {
             list.push(super::method_doc::tool());
         }
     }
-    // kg3a: plans, only for the space's guide bot (kg4 names it); no other bot sees the tool
+    // kg3a: plans, only for the space's guide bot (kg4 names it); no other bot sees the tool.
+    // kg3b: the guide's own change tools come with it, so other bots' first reply stays as small
     if super::bot_actions::plans_offered(state, &scope.kwant_id).await {
         if let Some(list) = tools.as_array_mut() {
-            list.push(super::bot_actions::plan_tool());
+            list.extend(super::bot_actions::guide_tools());
         }
     }
     if super::missions::foundry::enabled(state).await && matches!(state.db.drafting_run_of(&scope.kwant_id).await, Ok(Some(_))) {
@@ -951,10 +952,11 @@ pub(crate) async fn self_tool_names(state: &AppState, scope: &SelfScope) -> Vec<
             list.push(super::method_doc::tool());
         }
     }
-    // kg3a: plans, only for the space's guide bot (kg4 names it); no other bot sees the tool
+    // kg3a: plans, only for the space's guide bot (kg4 names it); no other bot sees the tool.
+    // kg3b: the guide's own change tools come with it, so other bots' first reply stays as small
     if super::bot_actions::plans_offered(state, &scope.kwant_id).await {
         if let Some(list) = tools.as_array_mut() {
-            list.push(super::bot_actions::plan_tool());
+            list.extend(super::bot_actions::guide_tools());
         }
     }
     tools.as_array().map(|a| a.iter().filter_map(|t| t["name"].as_str().map(String::from)).collect()).unwrap_or_default()
