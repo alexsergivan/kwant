@@ -4,6 +4,7 @@ card_title: Your own team of AI bots
 path: index.html
 card: They share chats, hand work to each other and get it done on their own.
 card_art: scene
+faq: yes
 ---
 <section class="hero" aria-labelledby="hero-title">
   <canvas data-nebula aria-hidden="true"></canvas>
@@ -16,12 +17,13 @@ card_art: scene
         <a class="btn px os-mac" href="https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg" rel="noopener" data-os-link="mac">{{icon:down}}<span><span class="dl-long">Download for </span>Mac</span></a>
         <a class="btn px os-windows" href="{{windows_exe}}" rel="noopener" data-os-link="windows">{{icon:down}}<span><span class="dl-long">Download for </span>Windows</span> <span class="beta">beta</span></a>
         <a class="btn px os-linux" href="https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb" rel="noopener" data-os-link="linux">{{icon:down}}<span><span class="dl-long">Download for </span>Linux</span> <span class="beta">beta</span></a>
+        {{demo-button}}
       </div>
       <p class="dl-note on-windows">It isn't signed yet, so Windows warns the first time: click <b>More info</b>, then <b>Run anyway</b>.</p>
       <p class="dl-note on-linux">A <code>.deb</code> for Ubuntu and Debian on x86_64; other distros, the <a href="https://github.com/alexsergivan/kwant/releases/latest/download/kwant_x86_64.AppImage" rel="noopener">AppImage</a> (<a href="docs/install.html#linux">how to install</a>).</p>
       <div class="dl-sub">
-        <a href="docs/quickstart.html">A VPS or Docker? Get started <span aria-hidden="true">→</span></a>
-        <a href="{{railway_url}}" rel="noopener">No server? Deploy on Railway <span aria-hidden="true">→</span></a>
+        <a href="deploy.html#server">A VPS or Docker? Get started <span aria-hidden="true">→</span></a>
+        <a href="deploy.html#railway">No server? Deploy on Railway <span aria-hidden="true">→</span></a>
         <a href="docs/phone.html">On your phone? No app store needed <span aria-hidden="true">→</span></a>
       <details class="mac-first on-mac" id="mac-first">
         <summary>
@@ -95,7 +97,7 @@ card_art: scene
       <div class="row-copy">
         <h3>A pill, wherever you are</h3>
         <p>An approval, a question or a sign-in slides in at the top for a few seconds. Click it to go there. On a phone too, and under the Mac app's menu-bar icon.</p>
-        <a class="more-link" href="features.html#new-069">What's new in 0.6.9 →</a>
+        <a class="more-link" href="docs/approvals.html#cards">How approvals reach you →</a>
       </div>
       <div class="frame">{{video:clip-v69-pill|Demo: you're reading #design-review when TechLead, in another chat, needs your OK. A Needs you pill slides in at the top; clicking it opens TechLead's chat at the approval card.}}</div>
     </div>
@@ -105,7 +107,7 @@ card_art: scene
       <div class="row-copy">
         <h3>Yes, go ahead</h3>
         <p>When the bot's newest message asks you something, 👍 means Yes, go ahead and 👎 means No; hover a thumb to see which. Pick one and the bot carries on without you typing. Anywhere else, a 👍 or 👎 is feedback the bot reads next time.</p>
-        <a class="more-link" href="features.html#new-0611">What's new in 0.6.11 →</a>
+        <a class="more-link" href="docs/approvals.html">Approvals docs →</a>
       </div>
       <div class="frame">{{video:clip-v611-react|Demo: release notes for Trailhead 2.4 end with Shall I publish them now? Clicking the thumbs-up, which means Yes, go ahead, answers it: the working line appears and TechLead replies that the notes are published, with nothing typed.}}</div>
     </div>
@@ -115,13 +117,12 @@ card_art: scene
 
 <section class="added" aria-labelledby="new-title">
   <div class="wrap">
-    <div class="added-head"><h2 id="new-title" class="mono-label">Added in <b>0.10.3</b></h2><a href="features.html#new-0103">Everything new <span aria-hidden="true">→</span></a></div>
+    <div class="added-head"><h2 id="new-title" class="mono-label">Added in <b>0.10.4</b></h2><a href="changelog.html#new-0104">Everything new <span aria-hidden="true">→</span></a></div>
     <ul class="new-list">
-      <li><a href="features.html#split-costs"><img src="assets/media/thumb-v0103-split-640.webp" srcset="assets/media/thumb-v0103-split-320.webp 320w, assets/media/thumb-v0103-split-640.webp 640w, assets/media/thumb-v0103-split-1280.webp 1280w" sizes="(max-width: 640px) 112px, (max-width: 1000px) 50vw, 290px" width="640" height="400" loading="lazy" decoding="async" alt=""><b>Split costs</b><span>One link for the group; kwant works out who pays whom.</span></a></li>
-      <li><a href="features.html#pocket-gallery"><img src="assets/media/thumb-v0103-pocket-gallery-640.webp" srcset="assets/media/thumb-v0103-pocket-gallery-320.webp 320w, assets/media/thumb-v0103-pocket-gallery-640.webp 640w, assets/media/thumb-v0103-pocket-gallery-1280.webp 1280w" sizes="(max-width: 640px) 112px, (max-width: 1000px) 50vw, 290px" width="640" height="400" loading="lazy" decoding="async" alt=""><b>New pocket app</b><span>Pick one from the + menu, answer a few questions, tap Make it.</span></a></li>
-      <li><a href="features.html#fixes-0103"><img src="assets/media/thumb-v0103-agency-pack-640.webp" srcset="assets/media/thumb-v0103-agency-pack-320.webp 320w, assets/media/thumb-v0103-agency-pack-640.webp 640w, assets/media/thumb-v0103-agency-pack-1280.webp 1280w" sizes="(max-width: 640px) 112px, (max-width: 1000px) 50vw, 290px" width="640" height="400" loading="lazy" decoding="async" alt=""><b>A team for your client work</b><span>Client asks, proposals and payment reminders, with your OK first.</span></a></li>
+      <li><a href="changelog.html#approval-click"><img src="assets/media/thumb-v0104-approval-click-640.webp" srcset="assets/media/thumb-v0104-approval-click-320.webp 320w, assets/media/thumb-v0104-approval-click-640.webp 640w, assets/media/thumb-v0104-approval-click-1280.webp 1280w" sizes="(max-width: 640px) 112px, (max-width: 1000px) 50vw, 290px" width="640" height="400" loading="lazy" decoding="async" alt=""><b>Approvals name the button</b><span>See what a bot will click, and on which page, before you allow it.</span></a></li>
+      <li><a href="changelog.html#fixes-0104"><img src="assets/media/thumb-v0104-pin-hint-640.webp" srcset="assets/media/thumb-v0104-pin-hint-320.webp 320w, assets/media/thumb-v0104-pin-hint-640.webp 640w, assets/media/thumb-v0104-pin-hint-1280.webp 1280w" sizes="(max-width: 640px) 112px, (max-width: 1000px) 50vw, 290px" width="640" height="400" loading="lazy" decoding="async" alt=""><b>Keep this always?</b><span>A rule your bot saved asks to be pinned, in one tap.</span></a></li>
     </ul>
-    <p class="new-note">Also new: <a href="features.html#runaway-command">A runaway command can't take kwant down</a>, and <a href="features.html#fixes-0928">smaller fixes</a>. <a href="features.html#new-0103">What's new in 0.10.3</a> · <a href="https://github.com/alexsergivan/kwant/blob/main/CHANGELOG.md" rel="noopener">every release</a></p>
+    <p class="new-note">Also new: <a href="changelog.html#search-notes-files">Search notes and files</a>, and <a href="changelog.html#fixes-0104">smaller fixes</a>. <a href="changelog.html#new-0104">What's new in 0.10.4</a> · <a href="changelog.html">every release</a></p>
     {{releases}}
   </div>
 </section>
@@ -248,45 +249,47 @@ card_art: scene
   <div class="wrap">
     <h2 id="more-title" class="new-title">More in kwant</h2>
     <ul class="new-list">
-      <li id="parallel"><a href="features.html#parallel"><b>Parallel Universe</b><span>Load-test up to three ways to deploy on your own server before you pick one.</span></a></li>
-      <li id="more"><a href="features.html#more"><b>Bots that grow with you</b><span>Changes with an Undo, search across every chat, imports and @mention handoffs.</span></a></li>
+      <li id="parallel"><a href="docs/parallel-universe.html"><b>Parallel Universe</b><span>Load-test up to three ways to deploy on your own server before you pick one.</span></a></li>
+      <li id="more"><a href="features.html#team"><b>Bots that grow with you</b><span>Changes with an Undo, search across every chat, imports and @mention handoffs.</span></a></li>
       <li id="phone"><a href="docs/phone.html"><b>On your phone, no app store</b><span>Open your kwant in the phone's browser and add it to the Home Screen. Approvals and notifications come with it.</span></a></li>
-      <li id="works-with"><a href="features.html#works-with"><b>Works with what you have</b><span>Claude Code, Codex, Grok, API keys and any MCP server. Mac, Linux, Docker.</span></a></li>
+      <li id="works-with"><a href="features.html#models"><b>Works with what you have</b><span>Claude Code, Codex, Grok, API keys and any MCP server. Mac, Windows, Linux, Docker.</span></a></li>
     </ul>
     <p class="section-foot"><a class="more-link" href="features.html">See every feature →</a></p>
   </div>
 </section>
 
-<section class="setup" aria-labelledby="setup-title">
+{{run-your-way}}
+
+<section class="faq" id="faq" aria-labelledby="faq-title">
   <div class="wrap">
     <div class="sec-head">
-      <h2 id="setup-title">Up and running in three steps</h2>
-      <p>You need Rust and Node.js to build it, and one AI account.</p>
+      <h2 id="faq-title">Questions people ask first</h2>
     </div>
-    <ol class="steps">
-      <li class="step">
-        <p class="step-n">1</p>
-        <h3>Build and run</h3>
-        <pre class="step-code"><code>make run</code></pre>
-        <p>The web app opens on your machine. On a server, open the link it prints once.</p>
-      </li>
-      <li class="step">
-        <p class="step-n">2</p>
-        <h3>Add an account</h3>
-        <p class="step-chips"><span>Claude Code</span><span>Codex</span><span>Grok</span><span>API key</span></p>
-        <p>Use a CLI you're already signed in to, or paste a key. Add as many as you like.</p>
-      </li>
-      <li class="step">
-        <p class="step-n">3</p>
-        <h3>Ask your team</h3>
-        <p class="step-say">"Every weekday at 9, check the deploys."</p>
-        <p>The bot answers, or sets up a routine with an Undo button.</p>
-      </li>
-    </ol>
-    {{railway:home}}
-    <p class="section-foot"><a class="more-link" href="docs/quickstart.html">Read the quickstart →</a></p>
+    <div class="faq-list">
+      <div class="faq-item px">
+        <h3>Is kwant free?</h3>
+        <p>Yes. kwant is open source under AGPL-3.0 and costs nothing. You bring your own AI accounts, and if you run it on a server or Railway, that host bills you for the server.</p>
+      </div>
+      <div class="faq-item px">
+        <h3>Which AI accounts does it work with?</h3>
+        <p>The Claude Code, Codex or Grok CLI logins you already have, Anthropic, OpenAI or xAI API keys, local Ollama, or any OpenAI-compatible server. When one account runs out of usage, bots move to the next one in your order.</p>
+      </div>
+      <div class="faq-item px">
+        <h3>Where does my data live?</h3>
+        <p>On the machine that runs kwant, in one folder (~/.kwnt by default). There is no telemetry: kwant sends nothing to its developers, and messages only go to the AI provider each bot uses.</p>
+      </div>
+      <div class="faq-item px">
+        <h3>Do I need a server?</h3>
+        <p>No. The app runs on your Mac, Windows or Linux computer. A VPS, Docker or Railway keeps your bots working while your computer sleeps.</p>
+      </div>
+      <div class="faq-item px">
+        <h3>Which systems does it run on?</h3>
+        <p>macOS, Windows (beta, 64-bit) and Linux (beta, a .deb or an AppImage), Docker on any server, and your phone through its browser, with no app store.</p>
+      </div>
+    </div>
   </div>
 </section>
+
 
 <section class="outro" aria-labelledby="outro-title">
   <div class="wrap outro-grid">
@@ -298,7 +301,6 @@ card_art: scene
         <a class="btn btn-violet px" href="docs/quickstart.html">Read the quickstart</a>
         <a class="btn btn-line px" href="docs/install.html">Run it on a server</a>
       </div>
-      <p class="outro-cloud"><a href="{{railway_url}}" rel="noopener">No server? Deploy on Railway <span aria-hidden="true">→</span></a></p>
         <div class="dl" data-dl data-os="mac">
           <div class="cta">
             <a class="btn btn-line px on-mac" href="https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg" rel="noopener" data-os-link="mac">Download for Mac</a>

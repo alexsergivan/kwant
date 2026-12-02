@@ -73,8 +73,9 @@ check "/api/health says app kwnt" health
 check "first line names kwant and the arch" grep -Eq '^✓ kwant [0-9][^ ]* for Linux (x86_64|arm64)$' /tmp/out
 check "says it runs in the background" grep -q '^✓ Runs in the background' /tmp/out
 check "Mira's background line" grep -qx '✓ Laya and a browser for the bots are getting ready in the background' /tmp/out
-link_line='^Open http://127\.0\.0\.1:18799/#kwnt_token=[A-Za-z0-9._-]{16,} in a browser on this machine\.$'
-check "the one-time link, to open on this machine" grep -Eq "$link_line" /tmp/out
+link_line='^http://127\.0\.0\.1:18799/#kwnt_token=[A-Za-z0-9._-]{16,}$'
+check "the instruction, on its own line" grep -qx 'Open this link in a browser on this machine:' /tmp/out
+check "the one-time link alone on the next line, nothing after it" grep -Eq "$link_line" /tmp/out
 check "on a server: the ssh tunnel first" grep -qx 'On a server? On your laptop, first run:' /tmp/out
 check "the tunnel uses the port and this user" grep -qx '  ssh -N -L 18799:127.0.0.1:18799 tester@<this-server>' /tmp/out
 check "then the same link; HTTPS for a phone" grep -qx 'then open the same link there. For a phone (HTTPS), see https://kwant.si/docs/install' /tmp/out
