@@ -18,6 +18,7 @@ import type { Channel, Kwant } from './Sidebar';
 import { BotApprovalsSetting } from './ApprovalsSetting';
 import { FlightSchoolPanel } from './FlightSchoolPanel';
 import { useEscapeLayer } from '../escape';
+import { sheetShown } from '../pwa';
 import { BrowserSites, FieldErrorKey, SITE_LIMITS, changedSites, fieldError, sitesOf, sitesSummary } from '../browserSites';
 import { useFocusAfterRender } from '../focusAfterRender';
 import { avatarForJob, hasCustomMoreOptions } from '../newBotForm';
@@ -83,6 +84,8 @@ interface NewAgentModalProps {
   channels?: Channel[];
   /** Tab to open on (editing only), e.g. 'skills' from a "skill proposed" notification. */
   initialTab?: EditTab;
+  /** search-notes-and-files: the Memory note to scroll to and highlight (opened from search). */
+  focusNoteId?: string | null;
   /** Skills waiting for review, shown as a count on the Skills tab. */
   pendingSkills?: number;
   /** Editing only: opens the Delete bot confirm. */
@@ -120,6 +123,7 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
   browserUrl,
   channels = [],
   initialTab = 'profile',
+  focusNoteId = null,
   pendingSkills = 0,
   onRequestDelete,
   onApprovalsChanged,
@@ -171,6 +175,8 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
   const current: ProfileFields = { name, title, roleStyle: avatar, model, prompt, soul, profileId, failover, covers: covers.join('\n'), avoids: avoids.join('\n'), sites: JSON.stringify(sites) };
   const unsaved = !!base && (Object.keys(base) as (keyof ProfileFields)[]).some((k) => base[k] !== current[k]);
   const rootRef = useRef<HTMLDivElement>(null);
+  // The phone's install banner steps aside while this sheet is open.
+  useEffect(() => (isOpen ? sheetShown() : undefined), [isOpen]);
   useEscapeLayer(rootRef, isOpen, onClose, {
     modal: true,
     unsaved,
@@ -389,7 +395,7 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
 
         {isEdit && kwantId && tab === 'memory' && (
           <div role="tabpanel" id="agent-panel-memory" aria-labelledby="agent-tab-memory">
-            <MemoryPanel kwantId={kwantId} kwantName={initial?.name ?? 'This bot'} onOpenTask={onOpenTask} />
+            <MemoryPanel kwantId={kwantId} kwantName={initial?.name ?? 'This bot'} onOpenTask={onOpenTask} focusNoteId={focusNoteId} />
           </div>
         )}
         {isEdit && kwantId && tab === 'skills' && (

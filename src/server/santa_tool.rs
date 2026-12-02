@@ -48,7 +48,7 @@ pub async fn enabled(state: &AppState) -> bool {
 pub fn tool() -> Value {
     json!({
         "name": TOOL,
-        "description": "Make a Secret Santa (also called a gift exchange, Kris Kringle or Wichteln) for a family, office or group of friends. \
+        "description": "Pocket app: make a Secret Santa (also called a gift exchange, Kris Kringle or Wichteln) for a family, office or group of friends. \
             People join on their phones with a first name and a PIN, kwant draws the names and keeps apart any couples the person names, and each \
             person sees only who they give to. Call it first with no spec to get the fields and rules, then with the whole spec: it checks it, opens \
             the Secret Santa and shows its card, with the invite, in the person's chat. Never draw names yourself or post who gets whom.",

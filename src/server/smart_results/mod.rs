@@ -313,6 +313,12 @@ pub struct Pocket {
     /// id or a file size. Absent on the wire when none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wall: Option<serde_json::Value>,
+    /// trip-split-kit: a Split costs trip's card (frontend `validSplit`, Pixel), on kit `split`
+    /// only and only there: the kit's host view (members with balances, costs, the settle-up list,
+    /// payments), its `summary` and its own `join` while open. First names, what each cost was for
+    /// and amounts in cents; never a guest's player id, key, token or PIN. Absent when none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

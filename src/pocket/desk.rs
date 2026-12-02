@@ -1051,6 +1051,9 @@ impl Kit for Desk {
     fn id(&self) -> &'static str {
         ID
     }
+    fn name(&self) -> &'static str {
+        "Guest guide or booking desk"
+    }
 
     fn rules(&self, spec: &Value) -> KitRules {
         KitRules {

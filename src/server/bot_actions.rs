@@ -5,6 +5,9 @@
 //! Deleting a bot, archiving a space or removing an account only files a request the person
 //! confirms. Secrets, sign-ins, approvals, MCP installs and the computer stay with the person.
 //! Contract: docs/bot-actions.md.
+//!
+//! kg3a: the guide bot can also propose a plan, several of these changes on one card with one
+//! Apply and one Undo all ([`plans`]).
 
 // Helpers return the ready-made error `Response`
 #![allow(clippy::result_large_err)]
@@ -26,6 +29,19 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
+
+mod guide;
+mod plans;
+pub use plans::{apply as plan_apply, decline as plan_decline, get as plan_get, guide_setting, offered as plans_offered,
+    step_done as plan_step_done, tool as plan_tool, undo as plan_undo, PLAN_TOOL};
+
+/// kg3b: what only the guide is offered, `plan_propose` and its own change tools (pocket_set,
+/// kit_set, team_create, pack_install, pocket_start). Other bots' first reply stays as it was.
+pub fn guide_tools() -> Vec<Value> {
+    let mut list = vec![plan_tool()];
+    list.extend(guide::tools());
+    list
+}
 
 /// The setting that holds the person's time zone (IANA); routines default to it.
 pub const TIMEZONE_SETTING: &str = "timezone";
@@ -67,7 +83,7 @@ const TOOL_NAMES: [&str; 23] = [
 ];
 
 pub fn handles(name: &str) -> bool {
-    TOOL_NAMES.contains(&name)
+    TOOL_NAMES.contains(&name) || name == PLAN_TOOL || guide::TOOLS.contains(&name)
 }
 
 fn schedule_schema() -> Value {
@@ -358,6 +374,35 @@ struct Ctx<'a> {
     state: &'a AppState,
     scope: &'a SelfScope,
     space: SpaceId,
+    mode: Mode,
+}
+
+/// kg3a: how a change tool runs.
+#[derive(Clone)]
+enum Mode {
+    /// A bot's own call: it applies (or files its request) and posts its card.
+    Run,
+    /// Checking a plan's step: every check the tool makes, then stop before changing anything and
+    /// return what the step will do. `Planned` names what earlier steps create.
+    Check(Planned),
+    /// The person applied the plan: run the step and fill in its waiting row (no card of its own).
+    Fill(String),
+    /// A plan's destructive step: its own request and card as usual, marked as that plan's step.
+    Tag { plan_id: String, step: i64 },
+}
+
+/// What a plan's earlier steps will create, so later steps can name them.
+#[derive(Clone, Default)]
+struct Planned {
+    bots: Vec<String>,
+    channels: Vec<String>,
+    routines: Vec<String>,
+    /// Teams an earlier step makes (team_create, pack_install)
+    teams: Vec<String>,
+    /// Kits an earlier step turns on; "*" when it turns Pocket apps on
+    kits_on: Vec<String>,
+    /// An earlier step turns Pocket apps or a kit on or off
+    switches: bool,
 }
 
 type ToolResult = (String, bool);
@@ -381,7 +426,7 @@ pub async fn call(state: &AppState, scope: &SelfScope, name: &str, args: &Value)
         Ok(Some(s)) => s,
         _ => return fail("Could not find your space."),
     };
-    let cx = Ctx { state, scope, space };
+    let cx = Ctx { state, scope, space, mode: Mode::Run };
     let changes = !matches!(
         name,
         "routine_list" | "bot_list" | "settings_get" | "space_get" | "space_list" | "channel_list"
@@ -401,7 +446,24 @@ pub async fn call(state: &AppState, scope: &SelfScope, name: &str, args: &Value)
             Err(_) => return fail("Could not check your changes this turn."),
         }
     }
-    match name {
+    if name == PLAN_TOOL || guide::TOOLS.contains(&name) {
+        // Only the guide bot is offered plans and its own tools (kg4 names it); to any other bot
+        // they don't exist
+        if !plans::offered(state, &scope.kwant_id).await {
+            return fail(format!("Unknown tool {name}."));
+        }
+        if name == PLAN_TOOL {
+            return cx.plan_propose(args).await;
+        }
+    }
+    cx.run_tool(name, args).await
+}
+
+impl Ctx<'_> {
+    /// One change or read tool, as this context runs it ([`Mode`]).
+    async fn run_tool(&self, name: &str, args: &Value) -> ToolResult {
+        let cx = self;
+        match name {
         "routine_list" => cx.routine_list().await,
         "routine_create" => cx.routine_create(args).await,
         "follow_up_create" => cx.follow_up_create(args).await,
@@ -425,7 +487,13 @@ pub async fn call(state: &AppState, scope: &SelfScope, name: &str, args: &Value)
         "channel_create" => cx.channel_create(args).await,
         "channel_update" => cx.channel_update(args).await,
         "profile_delete" => cx.profile_delete(args).await,
+        "pocket_set" => cx.pocket_set(args).await,
+        "kit_set" => cx.kit_set(args).await,
+        "team_create" => cx.team_create(args).await,
+        "pack_install" => cx.pack_install(args).await,
+        "pocket_start" => cx.pocket_start(args).await,
         _ => fail(format!("Unknown tool {name}.")),
+        }
     }
 }
 
@@ -493,9 +561,37 @@ impl Ctx<'_> {
         }
         let r = r.trim_start_matches('@');
         let all = self.db().list_kwants(&self.space).await.unwrap_or_default();
-        all.into_iter()
-            .find(|k| crate::router::tags::answers_to(&k.name, r))
-            .ok_or_else(|| fail(format!("There is no bot \"{r}\" in your space; bot_list shows them.")))
+        if let Some(k) = all.into_iter().find(|k| crate::router::tags::answers_to(&k.name, r)) {
+            return Ok(k);
+        }
+        // A bot an earlier step of the plan creates: checked as if it were there
+        if let Some(name) = self.planned().and_then(|p| p.bots.iter().find(|b| crate::router::tags::answers_to(b, r))) {
+            if let Ok(Some(mut k)) = self.db().get_kwant(&self.scope.kwant_id).await {
+                k.id = format!("planned:{name}");
+                k.name = name.clone();
+                return Ok(k);
+            }
+        }
+        Err(fail(format!("There is no bot \"{r}\" in your space; bot_list shows them.")))
+    }
+
+    /// What earlier steps of the plan being checked create; `None` outside a check.
+    fn planned(&self) -> Option<&Planned> {
+        match &self.mode {
+            Mode::Check(p) => Some(p),
+            _ => None,
+        }
+    }
+
+    /// While checking a plan's step: the step passed every check, so stop here and say what it
+    /// will do. `None` when the tool should go on and make the change.
+    fn checked(&self, will: String) -> Option<ToolResult> {
+        matches!(self.mode, Mode::Check(_)).then_some((will, false))
+    }
+
+    /// Part of a plan the person applies with one tap (checking it, or applying it).
+    fn in_plan(&self) -> bool {
+        matches!(self.mode, Mode::Check(_) | Mode::Fill(_))
     }
 
     async fn channel(&self, reference: &str) -> Result<crate::db::models::Channel, ToolResult> {
@@ -504,9 +600,23 @@ impl Ctx<'_> {
         }
         let r = reference.trim_start_matches('#');
         let all = self.db().list_channels(&self.space).await.unwrap_or_default();
-        all.into_iter()
-            .find(|c| c.name.eq_ignore_ascii_case(r))
-            .ok_or_else(|| fail(format!("There is no channel \"{reference}\" in your space; channel_list shows them.")))
+        if let Some(c) = all.into_iter().find(|c| c.name.eq_ignore_ascii_case(r)) {
+            return Ok(c);
+        }
+        if let Some(name) = self.planned().and_then(|p| p.channels.iter().find(|c| c.eq_ignore_ascii_case(r))) {
+            return Ok(crate::db::models::Channel {
+                id: format!("planned:{name}"),
+                name: name.clone(),
+                description: None,
+                lead_kwant_id: self.scope.kwant_id.clone(),
+                member_kwants: "[]".into(),
+                routing_mode: "auto".into(),
+                created_at: None,
+                instructions: None,
+                space_id: self.space.to_string(),
+            });
+        }
+        Err(fail(format!("There is no channel \"{reference}\" in your space; channel_list shows them.")))
     }
 
     async fn routine(&self, args: &Value) -> Result<crate::db::continuity::RoutineRow, ToolResult> {
@@ -520,6 +630,31 @@ impl Ctx<'_> {
         let found: Vec<_> = all.into_iter().filter(|x| x.name.eq_ignore_ascii_case(r)).collect();
         match found.len() {
             1 => Ok(found.into_iter().next().unwrap_or_else(|| unreachable!())),
+            0 if self.planned().is_some_and(|p| p.routines.iter().any(|x| x.eq_ignore_ascii_case(r))) => {
+                Ok(crate::db::continuity::RoutineRow {
+                    id: format!("planned:{r}"),
+                    kwant_id: self.scope.kwant_id.clone(),
+                    channel_id: None,
+                    name: r.to_string(),
+                    instructions: String::new(),
+                    schedule: "{}".into(),
+                    enabled: true,
+                    next_run_at: None,
+                    last_run_at: None,
+                    created_at: chrono::Utc::now(),
+                    last_status: None,
+                    last_error: None,
+                    last_answered_later: false,
+                    space_id: self.space.to_string(),
+                    thread_id: None,
+                    context_message_id: None,
+                    origin: None,
+                    suggestion_id: None,
+                    task_class: None,
+                    acceptance: None,
+                    checks: None,
+                })
+            }
             0 => Err(fail(format!("There is no routine \"{r}\" in your space; routine_list shows them."))),
             _ => Err(fail(format!("Several routines are called \"{r}\"; give its id from routine_list."))),
         }
@@ -638,6 +773,21 @@ impl Ctx<'_> {
         after: Option<Value>,
         status: &str,
     ) -> Result<BotAction, String> {
+        match &self.mode {
+            // An applied plan's step: its waiting row becomes the change; the plan's card shows it
+            Mode::Fill(row) => {
+                return match self.db().fill_planned_bot_action(row, target_id.as_deref(), &summary, before.as_ref(), after.as_ref(), status).await {
+                    Ok(Some(a)) => {
+                        tracing::info!(action_id = %a.id, plan_id = ?a.plan_id, action = %a.action, target = ?a.target_id,
+                            "a plan's step changed the app");
+                        Ok(a)
+                    }
+                    _ => Err("The change was made but could not be logged.".into()),
+                };
+            }
+            Mode::Check(_) => return Err("Nothing is recorded while a plan is checked.".into()),
+            _ => {}
+        }
         let origin = self.scope.origin.as_ref();
         let new = NewBotAction {
             space_id: self.space.as_str().to_string(),
@@ -678,10 +828,25 @@ impl Ctx<'_> {
                 ))
             })
             .await;
-        let (a, card) = recorded.map_err(|e| {
+        let (mut a, card) = recorded.map_err(|e| {
             tracing::warn!(error = %e, action, "could not record a bot action");
             "The change was made but could not be logged.".to_string()
         })?;
+        if let Mode::Tag { plan_id, step } = &self.mode {
+            if self.db().tag_bot_action_plan(&a.id, plan_id, *step).await.is_ok() {
+                if let Ok(Some(tagged)) = self.db().get_bot_action(&a.id).await {
+                    a = tagged;
+                    if let Some(mid) = &a.message_id {
+                        let _ = self.db().set_message_meta(mid, &card_meta(&a)).await;
+                    }
+                }
+            }
+        }
+        // A plan's request shows its plan on its card
+        let card = match (&self.mode, card, &a.message_id) {
+            (Mode::Tag { .. }, Some(_), Some(mid)) => self.db().get_message(mid).await.ok().flatten(),
+            (_, c, _) => c,
+        };
         if let Some(card) = card {
             if let Some(t) = &a.thread_id {
                 let _ = self.db().touch_thread(t).await;
@@ -713,6 +878,9 @@ impl Ctx<'_> {
     }
 
     async fn requested(&self, action: &str, kind: &str, id: String, summary: String, after: Value) -> ToolResult {
+        if let Some(r) = self.checked(summary.clone()) {
+            return r;
+        }
         match self.record(action, kind, Some(id), summary.clone(), None, Some(after), "pending").await {
             Ok(_) => (
                 format!("Asked the person: {summary}. Nothing changes until they confirm the card. Tell them it is waiting for them."),
@@ -776,6 +944,13 @@ impl Ctx<'_> {
             (Schedule::Once { .. }, None) if target.id == self.scope.kwant_id => self.anchor().await,
             _ => None,
         };
+        if matches!(self.mode, Mode::Check(_)) {
+            let (Some(name), Some(_)) = (arg(args, "name"), arg(args, "instructions")) else {
+                return fail("name and instructions are required");
+            };
+            let text = schedule_text(&serde_json::to_value(&schedule).unwrap_or(Value::Null));
+            return (format!("create routine '{name}', {text}, as {}", target.name), false);
+        }
         let schedule_tz = schedule.tz().map(str::to_string);
         let payload = RoutinePayload {
             kwant_id: Some(target.id.clone()),
@@ -854,6 +1029,9 @@ impl Ctx<'_> {
             Some(n) => n.to_string(),
             None => format!("Follow-up: {}", check.chars().take(60).collect::<String>()),
         };
+        if let Some(r) = self.checked(format!("schedule a follow-up '{name}' at {}", at.to_rfc3339())) {
+            return r;
+        }
         let payload = RoutinePayload {
             kwant_id: Some(me.id.clone()),
             channel_id: Some(channel),
@@ -883,6 +1061,10 @@ impl Ctx<'_> {
     }
 
     async fn routine_patch(&self, action: &str, row: crate::db::continuity::RoutineRow, payload: RoutinePayload, verb: &str) -> ToolResult {
+        // "updated" / "paused" / "resumed" → "update" / "pause" / "resume"
+        if let Some(r) = self.checked(format!("{} routine '{}'", verb.trim_end_matches('d'), row.name)) {
+            return r;
+        }
         let before = serde_json::to_value(super::scheduler::RoutineView::from(row.clone())).unwrap_or(Value::Null);
         let resp = super::scheduler::update_by(self.state, row.id.clone(), payload, By::Bot).await;
         let view = match read(resp).await {
@@ -951,7 +1133,12 @@ impl Ctx<'_> {
             Err(e) => return e,
         };
         if row.enabled == on {
-            return (format!("Routine '{}' is already {}.", row.name, if on { "on" } else { "paused" }), false);
+            let already = format!("Routine '{}' is already {}.", row.name, if on { "on" } else { "paused" });
+            // A plan's step must change something
+            if self.planned().is_some() {
+                return fail(format!("{already} Leave this step out."));
+            }
+            return (already, false);
         }
         let payload = RoutinePayload { enabled: Some(on), ..Default::default() };
         let (action, verb) = if on { ("routine_resume", "resumed") } else { ("routine_pause", "paused") };
@@ -990,6 +1177,9 @@ impl Ctx<'_> {
             Ok(r) => r,
             Err(e) => return e,
         };
+        if let Some(r) = self.checked(format!("delete routine '{}'", row.name)) {
+            return r;
+        }
         let before = serde_json::to_value(super::scheduler::RoutineView::from(row.clone())).unwrap_or(Value::Null);
         let d = self.routine_details(&before).await;
         if let Err(e) = read(super::scheduler::remove(State(self.state.clone()), Path(row.id.clone())).await).await {
@@ -1156,6 +1346,15 @@ pub(super) async fn record_quiet(state: &AppState, new: &NewBotAction) -> Result
 }
 
 impl Ctx<'_> {
+    /// kg3b: a model the guide picks (other than "auto" or the bot's current one) runs on an
+    /// account already connected in the space. Other bots' picks are checked as before.
+    async fn guide_engine(&self, model: &str, current: &str) -> Option<ToolResult> {
+        if model == "auto" || model == current || !plans::offered(self.state, &self.scope.kwant_id).await {
+            return None;
+        }
+        guide::engine_connected(self.state, &self.space, model).await.err().map(|e| fail(format!("Nothing was changed: {e}")))
+    }
+
     async fn bot_create(&self, args: &Value) -> ToolResult {
         if let Some(r) = refuse_extra(args, &["mcp_env", "env", "headers", "api_key", "password", "token", "approvals"]) {
             return r;
@@ -1164,6 +1363,9 @@ impl Ctx<'_> {
         if let Err(e) = Self::check_model(&model) {
             return e;
         }
+        if let Some(r) = self.guide_engine(&model, "auto").await {
+            return r;
+        }
         let avatar = arg(args, "avatar").unwrap_or("default");
         if !AVATARS.contains(&avatar) {
             return fail(format!("Unknown avatar \"{avatar}\"; use one of {}.", AVATARS.join(", ")));
@@ -1171,7 +1373,8 @@ impl Ctx<'_> {
         let (Some(name), Some(title), Some(instructions)) = (arg(args, "name"), arg(args, "title"), arg(args, "instructions")) else {
             return fail("name, title and instructions are required");
         };
-        if args["requested_by_person"].as_bool() != Some(true) {
+        // In a plan, the person's tap on Apply is their OK for every step
+        if !self.in_plan() && args["requested_by_person"].as_bool() != Some(true) {
             return fail(
                 "Nothing was created: bot_create is only for a bot the person asked for in this conversation (set \
                 requested_by_person). To suggest a new bot yourself, use propose_hire; the space's hire policy decides.",
@@ -1180,11 +1383,15 @@ impl Ctx<'_> {
         if let Some(why) = super::hires::create_clash(self.state, &self.space, name, title).await {
             return fail(format!("Nothing was created. {why}"));
         }
+        if let Some(r) = self.checked(format!("create bot {name} ({title}), model {model}")) {
+            return r;
+        }
         // requested_by_person is only this bot's word, so it shares the daily cap on bots made
-        // without a card; past it, the person confirms the bot themselves
+        // without a card; past it, the person confirms the bot themselves. A plan's bots are on a
+        // card the person applied, so they neither need nor use up the cap.
         let cap = crate::db::hires::AUTO_HIRES_PER_DAY;
         let _cap = super::hires::AUTO_HIRE_CAP.lock().await;
-        if self.state.db.auto_hires_today(&self.space).await.unwrap_or(i64::MAX) >= cap {
+        if !self.in_plan() && self.state.db.auto_hires_today(&self.space).await.unwrap_or(i64::MAX) >= cap {
             return fail(format!(
                 "Nothing was created: {cap} bots were already made without a card in the last 24 hours. \
                 Use propose_hire (requested_by_person true) so the person confirms this one on a card."
@@ -1243,6 +1450,9 @@ impl Ctx<'_> {
         if let Err(e) = Self::check_model(&model) {
             return e;
         }
+        if let Some(r) = self.guide_engine(&model, &target.preferred_model).await {
+            return r;
+        }
         if let Some(a) = arg(args, "avatar") {
             if !AVATARS.contains(&a) {
                 return fail(format!("Unknown avatar \"{a}\"; use one of {}.", AVATARS.join(", ")));
@@ -1263,6 +1473,9 @@ impl Ctx<'_> {
             Ok(p) => p,
             Err(e) => return fail(format!("The bot was not changed: {e}")),
         };
+        if let Some(r) = self.checked(format!("update bot {}", arg(args, "name").unwrap_or(&target.name))) {
+            return r;
+        }
         let resp = super::routes::update_kwant(State(self.state.clone()), Path(target.id.clone()), Json(payload)).await.into_response();
         match read(resp).await {
             Ok(_) => {}
@@ -1346,6 +1559,10 @@ impl Ctx<'_> {
             let k = k.trim().to_ascii_lowercase();
             payload.insert(k, v.clone());
         }
+        let words: Vec<String> = payload.iter().map(|(k, v)| format!("{k} = {v}")).collect();
+        if let Some(r) = self.checked(format!("change settings: {}", words.join(", "))) {
+            return r;
+        }
         if let Err(e) = save_settings(self.state, Value::Object(payload.clone())).await {
             return fail(format!("Nothing was changed: {e}"));
         }
@@ -1405,6 +1622,9 @@ impl Ctx<'_> {
         let Some(name) = arg(args, "name") else {
             return fail("name is required");
         };
+        if let Some(r) = self.checked(format!("create space {name}")) {
+            return r;
+        }
         let body = super::spaces::CreateBody {
             name: name.to_string(),
             icon: arg(args, "icon").map(str::to_string),
@@ -1441,10 +1661,14 @@ impl Ctx<'_> {
         if body.as_object().is_some_and(|m| m.is_empty()) {
             return fail("Give a name, icon or color to change.");
         }
+        let fields: Vec<String> = body.as_object().map(|m| m.keys().cloned().collect()).unwrap_or_default();
         let patch = match serde_json::from_value(body) {
             Ok(p) => p,
             Err(e) => return fail(format!("The space was not changed: {e}")),
         };
+        if let Some(r) = self.checked(format!("change the space's {}", and_list(&fields))) {
+            return r;
+        }
         if let Err(e) = read(super::spaces::update(State(self.state.clone()), Default::default(), Path(self.space.to_string()), Json(patch)).await).await {
             return fail(format!("The space was not changed: {e}"));
         }
@@ -1503,6 +1727,9 @@ impl Ctx<'_> {
                     Err(e) => return e,
                 }
             }
+        }
+        if let Some(r) = self.checked(format!("create channel #{}, led by {}", name.trim_start_matches('#'), lead.name)) {
+            return r;
         }
         let input = crate::db::models::NewChannel {
             name: name.to_string(),
@@ -1564,6 +1791,16 @@ impl Ctx<'_> {
             }
             v
         };
+        if self.planned().is_some() {
+            let mut parts = vec![];
+            if let Some(t) = text {
+                parts.push(format!("{} the instructions", if t.trim().is_empty() { "clear" } else { "set" }));
+            }
+            if let Some(m) = &members {
+                parts.push(format!("set the members ({} bots)", m.len()));
+            }
+            return (format!("{} of #{}", parts.join(" and "), channel.name), false);
+        }
         let before = snapshot(self.db().channel_instructions(&channel.id).await.ok().flatten(), channel.member_kwants.clone());
         let payload = super::continuity::ChannelPatch {
             instructions: text.map(str::to_string),
@@ -1650,14 +1887,26 @@ fn card_text(a: &BotAction) -> String {
     format!("{lead}: {}.", capitalize(&a.summary))
 }
 
+/// Why an applied change can't be undone at all, whatever happens next; `None` when it can.
+fn undo_blocked(a: &BotAction) -> Option<&'static str> {
+    match a.action.as_str() {
+        "routine_run_now" => Some("a run that already started can't be undone"),
+        // A quiz draft has no end path (kg3b); the person deletes it on its own card
+        "pocket_start" if a.after_json()["can_end"].as_bool() == Some(false) => {
+            Some("a quiz draft has nothing to end, so Undo can't remove it; delete it on its own card")
+        }
+        _ => None,
+    }
+}
+
 /// Whether the person can undo the action now.
 fn can_undo(a: &BotAction) -> bool {
-    a.status == "applied" && a.action != "routine_run_now"
+    a.status == "applied" && undo_blocked(a).is_none()
 }
 
 /// The card's `meta` (docs/bot-actions.md).
 pub fn card_meta(a: &BotAction) -> Value {
-    json!({
+    let mut meta = json!({
         "kind": "bot_action",
         "action_id": a.id,
         "action": a.action,
@@ -1668,10 +1917,17 @@ pub fn card_meta(a: &BotAction) -> Value {
         "details": a.after_json(),
         "status": a.status,
         "can_undo": can_undo(a),
-        "needs_confirmation": a.status == "pending",
+        "undo_reason": (a.status == "applied").then(|| undo_blocked(a)).flatten(),
+        // A plan's step waiting for Apply is confirmed on the plan's card, not its own
+        "needs_confirmation": a.status == "pending" && a.plan_call.is_none(),
         "created_at": a.created_at,
         "resolved_at": a.resolved_at,
-    })
+    });
+    if let Some(p) = &a.plan_id {
+        meta["plan_id"] = json!(p);
+        meta["plan_step"] = json!(a.plan_step);
+    }
+    meta
 }
 
 fn action_json(a: &BotAction) -> Value {
@@ -1742,6 +1998,9 @@ where
         Ok(a) => a,
         Err(r) => return r,
     };
+    if a.plan_call.is_some() {
+        return error(StatusCode::CONFLICT, "this is a step of a plan: apply or decline the plan on its card");
+    }
     if a.status != from {
         return error(StatusCode::CONFLICT, format!("this change is {}", a.status));
     }
@@ -1774,8 +2033,8 @@ where
 /// change to the same thing would be overwritten, or the thing can't be put back safely.
 pub async fn undo(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>) -> Response {
     if let Ok(Some(a)) = state.db.get_bot_action(&id).await {
-        if a.status == "applied" && !can_undo(&a) {
-            return error(StatusCode::CONFLICT, "a run that already started can't be undone");
+        if let Some(why) = (a.status == "applied").then(|| undo_blocked(&a)).flatten() {
+            return error(StatusCode::CONFLICT, why);
         }
         if a.status == "applied" {
             if let Ok(Some(newer)) = state.db.newer_bot_action(&a).await {
@@ -1964,7 +2223,21 @@ async fn undo_action(state: &AppState, a: &BotAction) -> Result<Option<String>, 
                 }
             }
         }
-        crate::db::team_templates::ACTION => {
+        crate::db::team_templates::ACTION => undo_template(state, a).await?,
+        "pocket_set" | "kit_set" => guide::undo_switch(state, a).await?,
+        "team_create" => guide::undo_team(state, a).await?,
+        "pack_install" => guide::undo_pack(state, a).await?,
+        "pocket_start" => guide::undo_pocket(state, a).await?,
+        _ => return Err(error(StatusCode::CONFLICT, "this change can't be undone")),
+    }
+    Ok(None)
+}
+
+/// Undo of a ready-made team (from Teams, or the guide's `pack_install`): everything it made goes.
+async fn undo_template(state: &AppState, a: &BotAction) -> Result<(), Response> {
+    let space = SpaceId::new(&a.space_id);
+    {
+        {
             use crate::db::team_templates::UndoError;
             let refuse = |code: &str, msg: String, extra: Value| {
                 let mut body = json!({ "error": msg, "code": code });
@@ -2005,9 +2278,8 @@ async fn undo_action(state: &AppState, a: &BotAction) -> Result<Option<String>, 
                 }
             }
         }
-        _ => return Err(error(StatusCode::CONFLICT, "this change can't be undone")),
     }
-    Ok(None)
+    Ok(())
 }
 
 async fn confirm_action(state: &AppState, a: &BotAction) -> Result<(), Response> {
@@ -2025,6 +2297,7 @@ async fn confirm_action(state: &AppState, a: &BotAction) -> Result<(), Response>
                 .await
                 .map(|_| ())
         }
+        "pocket_off" | "kit_off" => guide::confirm_off(state, a).await,
         _ => Err(error(StatusCode::CONFLICT, "this request can't be confirmed")),
     }
 }

@@ -447,6 +447,18 @@ impl BrokerApprover {
                 details["credits"] = json!(app.label());
             }
         }
+        // approval-click-details: what a click with kwnt's own browser hits, already masked, one
+        // line and clipped to 60 (`continuity::click_seen`), for the card's and the push's
+        // `Click “Hold Dec 12”` and `on vila-zlatica.example/booking`. Additive: older apps
+        // ignore them, and Telegram never shows them (`telegram::bridge::on_approval`).
+        if let Some(click) = &req.click {
+            if let Some(label) = &click.label {
+                details["click_label"] = json!(label);
+            }
+            if let Some(page) = &click.page {
+                details["page"] = json!(page);
+            }
+        }
         if let Some(why) = &tier {
             details["tier_reason"] = json!(why);
         }
@@ -1392,6 +1404,7 @@ fn noted_request(session: &PermissionSession, tool_name: &str, server: &str, too
         builtin,
         smart: None,
         payment: None,
+        click: None,
     }
 }
 
@@ -1484,6 +1497,7 @@ async fn decide(session: &PermissionSession, args: &Value, smart: bool, grant: O
         builtin,
         smart: verdict,
         payment: None,
+        click: None,
     };
     // A push the person's Retry or Override covers skips the ordinary card (0.9.7)
     // 29o: and a Deny may come with the person's reason
@@ -1946,6 +1960,7 @@ mod declined_tests {
             builtin: Some(mcp::BuiltinCall { cwd: None, outside_folder: false }),
             smart: None,
             payment: None,
+            click: None,
         }
     }
 

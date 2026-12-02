@@ -5,8 +5,8 @@
 //! Builder path (a), V1's `remix`, **routes; it never makes**:
 //! - With no arguments it answers with the order to try things in ([`RULES`]) and the kits that
 //!   are on now.
-//! - `kit` quiz, santa or desk (a kit whose chat tool exists and is on): the answer names that
-//!   kit's own create tool (`pocket_create`, `santa_create`, `desk_create`) and carries that kit's
+//! - `kit` quiz, santa, desk or split (a kit whose chat tool exists and is on): the answer names
+//!   that kit's own create tool (`pocket_create`, `santa_create`, `desk_create`, `split_create`) and carries that kit's
 //!   own rules, so the bot makes the pocket through the kit's tool. The kit's card, checks and
 //!   smart_results (which find the pocket by the kit tool's name) stay as they are.
 //! - A kit that is off, or that has no chat tool on this build (queue, gather, wall here): a plain
@@ -34,7 +34,7 @@ use super::continuity::SelfScope;
 use super::quizmaster_tools::PocketOrigin;
 use super::AppState;
 use crate::pocket::made::{dry_run, spec as made_spec, versions};
-use crate::pocket::{desk, gather, kits, queue, santa, wall, CreateRequest};
+use crate::pocket::{desk, gather, kits, queue, santa, split, wall, CreateRequest};
 use serde_json::{json, Value};
 
 type ToolResult = (String, bool);
@@ -63,13 +63,14 @@ const NOT_YOURS: &str = "There's no custom app of yours with that code. Nothing 
 const WHY_MAX_CHARS: usize = 300;
 
 /// The kits path (a) can name: (kit id, the name people know it by, what it is for).
-const KITS: [(&str, &str, &str); 6] = [
+const KITS: [(&str, &str, &str); 7] = [
     (crate::kits::quiz::KIT_ID, "quiz", "a pub quiz, class quiz or party quiz that guests play on their phones"),
     (santa::ID, "Secret Santa", "a Secret Santa or gift exchange: kwant draws the names, and each person sees only their own"),
     (desk::ID, "front desk", "a guest guide that answers guests' questions, or a booking desk where people ask for a time"),
     (queue::ID, "queue", "a walk-in queue: people take a ticket on their phone and wait to be called"),
     (gather::ID, "sign-up, RSVP or vote", "people say if they're coming, sign up for a slot, or vote"),
     (wall::ID, "photo wall", "guests send party photos, and the host picks which ones show"),
+    (split::ID, "cost split", "a group shares the costs of a trip, a holiday house, a flat or a dinner, and kwant works out who pays whom"),
 ];
 
 pub fn handles(name: &str) -> bool {
@@ -85,15 +86,15 @@ pub async fn enabled(state: &AppState) -> bool {
 pub fn tool() -> Value {
     json!({
         "name": TOOL,
-        "description": "Use this first when the person asks for an app, game or page that their guests or group open on their phones \
+        "description": "Pocket app: use this first when the person asks for an app, game or page that their guests or group open on their phones \
             (\"make me an app for our book swap\", \"a game for the party\"). It finds which of kwant's ready-made pocket apps fits (a \
-            quiz, a Secret Santa or a front desk) and tells you which tool makes it with the person's own words. If none fits, it makes a \
+            quiz, a Secret Santa, a front desk or a cost split for a trip) and tells you which tool makes it with the person's own words. If none fits, it makes a \
             custom app from kwant's ready-made blocks: draft a made/1 spec, check it, then publish it. Call it first with no arguments \
             to get the rules.",
         "inputSchema": {"type": "object", "properties": {
             "action": {"type": "string", "enum": ACTIONS,
                 "description": "remix: find the kit that makes this. draft: save a made/1 spec. check: try a draft with pretend guests. publish: make a checked version live."},
-            "kit": {"type": "string", "enum": ["quiz", "santa", "desk", "queue", "gather", "wall", NONE],
+            "kit": {"type": "string", "enum": ["quiz", "santa", "desk", "queue", "gather", "wall", "split", NONE],
                 "description": "remix only: the kit that fits, or none when the app needs its own lists, fields or steps that no kit has"},
             "why": {"type": "string", "description": "remix only: one line, why this kit fits (or why none does)"},
             "spec": {"type": "object", "description": "draft only: the made/1 spec (see the rules)"},
@@ -189,11 +190,12 @@ fn rules(on: &[&str]) -> String {
 
 /// The tool that makes `kit` from chat on this build, and that kit's own rules. `None`: this build
 /// has no chat tool for it (queue, gather and wall on this base).
-fn kit_tool(kit: &str) -> Option<(&'static str, String)> {
+pub(crate) fn kit_tool(kit: &str) -> Option<(&'static str, String)> {
     match kit {
         crate::kits::quiz::KIT_ID => Some(("pocket_create", super::quizmaster_tools::template())),
         santa::ID => Some((super::santa_tool::TOOL, super::santa_tool::RULES.to_string())),
         desk::ID => Some((super::desk_tool::TOOL, super::desk_tool::RULES.to_string())),
+        split::ID => Some((super::split_tool::TOOL, super::split_tool::RULES.to_string())),
         _ => None,
     }
 }
@@ -218,7 +220,7 @@ fn on_now(on: &[&str]) -> String {
     format!("On this kwant now: {}.", list.join(", "))
 }
 
-fn name_of(kit: &str) -> &'static str {
+pub(crate) fn name_of(kit: &str) -> &'static str {
     KITS.iter().find(|(id, ..)| *id == kit).map(|(_, n, _)| *n).unwrap_or("kit")
 }
 
@@ -559,13 +561,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_kit_is_a_real_kit_and_only_three_have_a_chat_tool() {
+    fn every_kit_is_a_real_kit_and_only_four_have_a_chat_tool() {
         for (id, ..) in KITS {
             assert!(kits::kit(id).is_some(), "{id} is a kit");
             assert_ne!(id, kits::MADE_ID);
         }
         let with_tool: Vec<&str> = KITS.iter().map(|(id, ..)| *id).filter(|id| kit_tool(id).is_some()).collect();
-        assert_eq!(with_tool, ["quiz", "santa", "desk"]);
+        assert_eq!(with_tool, ["quiz", "santa", "desk", "split"]);
     }
 
     #[test]

@@ -18,6 +18,7 @@ import { playSfx } from '../audio/chiptune';
 import { editorProps } from '../escape';
 import { LessonLine, missionsApi } from '../missions';
 import { isPhoneLayout } from '../layout';
+import { useAfterRender } from '../focusAfterRender';
 
 const smallBtn =
   'inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
@@ -41,14 +42,40 @@ export const MemoryRow: React.FC<{
   onSave: (text: string) => Promise<string | void>;
   onDelete: (leaving?: boolean) => Promise<string | void>;
   onPin?: (pinned: boolean) => Promise<string | void>;
+  /** "Not now" on "Keep this always?". Without it (or without onPin) the chip never shows. */
+  onDismissPinHint?: () => Promise<string | void>;
+  /** Names the bot in the chip's hint line. */
+  kwantName?: string;
   /** Tests: start in the Undo window. */
   initialPending?: boolean;
-}> = ({ memory, onSave, onDelete, onPin, initialPending = false }) => {
+  /** search-notes-and-files: reached from search; glows once (kw-flash, an outline without motion). */
+  focused?: boolean;
+}> = ({ memory, onSave, onDelete, onPin, onDismissPinHint, kwantName, initialPending = false, focused = false }) => {
   const [editing, setEditing] = useState(false);
+  // The glow from search lasts its 2.4 s, then the class goes: under reduced motion it is a still outline,
+  // and amber here also means pinned.
+  const [flashing, setFlashing] = useState(focused);
+  useEffect(() => {
+    if (!focused) return;
+    setFlashing(true);
+    const t = setTimeout(() => setFlashing(false), 2400);
+    return () => clearTimeout(t);
+  }, [focused]);
   const [text, setText] = useState(memory.text);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Keep / Not now hide the chip at once; an error brings it back. Cleared once the server stops suggesting, so a
+  // later suggestion for the same note can show again.
+  const [hintGone, setHintGone] = useState(false);
+  const pinRef = useRef<HTMLButtonElement>(null);
+  const keepRef = useRef<HTMLButtonElement>(null);
+  const notNowRef = useRef<HTMLButtonElement>(null);
+  const afterRender = useAfterRender();
   const removal = useUndoableDelete(undefined, initialPending);
+
+  useEffect(() => {
+    if (!memory.suggest_pin) setHintGone(false);
+  }, [memory.suggest_pin]);
 
   useEffect(() => {
     if (!editing) setText(memory.text);
@@ -75,6 +102,26 @@ export const MemoryRow: React.FC<{
     setError(err || null);
   };
 
+  const showHint = !!memory.suggest_pin && !memory.pinned && !editing && !hintGone && !!onPin && !!onDismissPinHint;
+
+  /** Keep pins the note (the Pin button's own call); Not now turns the suggestion off for this note. */
+  const answerHint = async (keep: boolean) => {
+    if (!onPin || !onDismissPinHint) return;
+    setHintGone(true);
+    setBusy(true);
+    const err = await (keep ? onPin(true) : onDismissPinHint());
+    setBusy(false);
+    setError(err || null);
+    if (err) setHintGone(false);
+    // The chip held focus and was hidden; once the row re-renders, hand focus on (unless the person already moved
+    // it): back to the button they pressed when the chip returns with an error, else to the row's Pin button.
+    afterRender(() => {
+      const at = document.activeElement;
+      if (at && at !== document.body) return;
+      (err ? (keep ? keepRef : notNowRef) : pinRef).current?.focus();
+    });
+  };
+
   const remove = () => {
     setError(null);
     removal.start(async (leaving) => {
@@ -87,7 +134,10 @@ export const MemoryRow: React.FC<{
 
   return (
     <li
-      className={`p-2.5 rounded-lg border space-y-1.5 ${memory.pinned ? 'border-amber-500/30 bg-amber-500/5' : 'border-zinc-800 bg-zinc-950/60'}`}
+      data-memory-id={memory.id}
+      className={`p-2.5 rounded-lg border space-y-1.5 scroll-mt-3 ${memory.pinned ? 'border-amber-500/30 bg-amber-500/5' : 'border-zinc-800 bg-zinc-950/60'}${
+        flashing ? ' kw-flash' : ''
+      }`}
     >
       <div className="flex items-center gap-2 text-[10px] text-zinc-500">
         <SourceBadge source={memory.source} />
@@ -103,6 +153,7 @@ export const MemoryRow: React.FC<{
         <span className="ml-auto flex items-center gap-1">
           {onPin && !editing && (
             <button
+              ref={pinRef}
               type="button"
               onClick={togglePin}
               disabled={busy}
@@ -170,6 +221,35 @@ export const MemoryRow: React.FC<{
       ) : (
         <p className="text-xs text-zinc-200 whitespace-pre-wrap break-words">{memory.text}</p>
       )}
+      {showHint && (
+        <div
+          role="group"
+          aria-labelledby={`pin-hint-${memory.id}`}
+          className="flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-md border border-amber-500/25 bg-amber-500/5 px-2 py-1.5"
+          data-pin-hint
+        >
+          <span id={`pin-hint-${memory.id}`} className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-200">
+            <Pin size={11} aria-hidden="true" /> Keep this always?
+          </span>
+          <span className="ml-auto flex items-center gap-1.5">
+            <button
+              ref={keepRef}
+              type="button"
+              onClick={() => answerHint(true)}
+              disabled={busy}
+              className={`${smallBtn} max-sm:min-h-[44px] max-sm:px-3.5 border-amber-500/40 bg-amber-500/15 text-amber-100 hover:bg-amber-500/25`}
+            >
+              Keep
+            </button>
+            <button ref={notNowRef} type="button" onClick={() => answerHint(false)} disabled={busy} className={`${quietBtn} max-sm:min-h-[44px] max-sm:px-3.5`}>
+              Not now
+            </button>
+          </span>
+          <p className="basis-full text-[10px] text-zinc-400 leading-relaxed">
+            {kwantName ?? 'The bot'} reads pinned notes every turn, even in a long list.
+          </p>
+        </div>
+      )}
       {(error ?? removal.error) && (
         <p className="text-[11px] text-rose-400" role="alert">
           {error ?? `Couldn’t delete it: ${removal.error}`}
@@ -230,7 +310,13 @@ export const LessonsGroup: React.FC<{ kwantName: string; lines: LessonLine[] | n
 };
 
 /** A kwant's memory: what it keeps between chats. Refreshes live when the kwant changes it. */
-export const MemoryPanel: React.FC<{ kwantId: string; kwantName: string; onOpenTask?: (taskId: string) => void }> = ({ kwantId, kwantName, onOpenTask }) => {
+export const MemoryPanel: React.FC<{
+  kwantId: string;
+  kwantName: string;
+  onOpenTask?: (taskId: string) => void;
+  /** search-notes-and-files: scroll this note into view and highlight it once it has loaded. */
+  focusNoteId?: string | null;
+}> = ({ kwantId, kwantName, onOpenTask, focusNoteId = null }) => {
   const [memories, setMemories] = useState<Memory[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
@@ -317,6 +403,16 @@ export const MemoryPanel: React.FC<{ kwantId: string; kwantName: string; onOpenT
       window.removeEventListener('resize', lift);
     };
   }, [findFocused, query]);
+
+  // Once per note asked for: when the list has it, bring it into view (centre, so the dialog's header can't hide it).
+  const focusedOnce = useRef<string | null>(null);
+  const afterRender = useAfterRender();
+  useEffect(() => {
+    if (!focusNoteId || focusedOnce.current === focusNoteId || !memories?.some((m) => m.id === focusNoteId)) return;
+    focusedOnce.current = focusNoteId;
+    const id = focusNoteId;
+    afterRender(() => document.querySelector<HTMLElement>(`#memory-list [data-memory-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'center' }));
+  }, [focusNoteId, memories, afterRender]);
 
   const full = (memories?.length ?? 0) >= MAX_MEMORIES;
   const canFind = (memories?.length ?? 0) > MEMORY_FIND_FROM;
@@ -449,8 +545,11 @@ export const MemoryPanel: React.FC<{ kwantId: string; kwantName: string; onOpenT
               <MemoryRow
                 key={m.id}
                 memory={m}
+                focused={!!focusNoteId && m.id === focusNoteId}
                 onSave={(t) => wrap(() => continuityApi.updateMemory(kwantId, m.id, t))()}
                 onPin={(pinned) => wrap(() => continuityApi.pinMemory(kwantId, m.id, pinned))()}
+                onDismissPinHint={() => wrap(() => continuityApi.dismissPinHint(kwantId, m.id))()}
+                kwantName={kwantName}
                 onDelete={wrap((leaving?: boolean) => continuityApi.removeMemory(kwantId, m.id, leaving))}
               />
             ))}

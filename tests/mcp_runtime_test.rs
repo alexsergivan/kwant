@@ -86,6 +86,7 @@ fn request(tool: &str) -> ToolApprovalRequest {
         builtin: None,
         smart: None,
         payment: None,
+        click: None,
     }
 }
 
