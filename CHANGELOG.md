@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 - Point and Take over now scale a click against the frame actually drawn in the pane, not the newest one the stream has reported: a click could land on the wrong element right after a resize during a page's navigation (#1012)
+- kwant.si: /for/developers, /for/business and /for/everyone now show finished demo videos (D, B, E) instead of the Dec 1 rough cuts; the home hero demo (H) is not in this round and keeps the existing reel clip for now
 
 ## [Mac 0.10.4] - 2026-12-02
 
