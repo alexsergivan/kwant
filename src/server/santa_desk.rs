@@ -459,6 +459,7 @@ mod tests {
             builtin: builtin.then_some(crate::mcp::BuiltinCall { cwd: None, outside_folder: false }),
             smart: None,
             payment: None,
+            click: None,
         }
     }
 
