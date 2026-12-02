@@ -307,6 +307,27 @@ pub async fn draft(state: &AppState, code: &str, d: Draft) -> PResult<i64> {
     Ok(version)
 }
 
+/// pa12 DS8: what a version shows when kwant restarted while its check ran.
+pub const INTERRUPTED: &str = "The check stopped before it finished (kwant restarted). Draft it again and check it.";
+
+/// pa12 DS8: at server start no check is running, so a version still `checking` was cut off by a
+/// restart; it becomes `failed` with [`INTERRUPTED`] instead of staying `checking` for ever.
+/// Returns how many were moved.
+pub async fn fail_interrupted(state: &AppState) -> u64 {
+    match state.db.pocket_app_versions_fail_checking(INTERRUPTED).await {
+        Ok(n) => {
+            if n > 0 {
+                tracing::info!("pocket apps: {n} version check(s) cut off by a restart marked failed");
+            }
+            n
+        }
+        Err(e) => {
+            tracing::warn!("pocket apps: couldn't mark interrupted version checks failed: {e}");
+            0
+        }
+    }
+}
+
 /// The check's progress on a draft: `checking`, then `passed` or `failed` with its report.
 /// 409 `version_moved_on` for a version that is already passed, failed, live or retired.
 pub async fn set_check(state: &AppState, code: &str, version: i64, to: &str, report: Option<&str>) -> PResult<()> {
