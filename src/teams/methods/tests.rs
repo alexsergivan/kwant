@@ -222,9 +222,12 @@ fn builtins_pass_and_kwant_default_comes_first() {
     assert!(get("bmad").unwrap().available, "bmad comes right after kwant default and is available");
     assert!(get("spec-kit").unwrap().available, "spec-kit is available");
     assert!(get("superpowers").unwrap().available, "superpowers is available");
-    for later in ["openspec"] {
-        let m = get(later).unwrap();
-        assert!(!m.available, "{later}");
+    // The built-ins not available yet. Once a Framework lands, drop it from this list; the
+    // loop then checks whatever is left (nothing, once every built-in is available).
+    let later: Vec<&str> = all.iter().filter(|m| !m.available).map(|m| m.id.as_str()).collect();
+    assert_eq!(later, ["openspec"]);
+    for m in all.iter().filter(|m| !m.available) {
+        let later = m.id.as_str();
         assert!(m.stages.is_empty() && m.roles.is_empty(), "{later} is name-only");
         assert!(m.source_line().ends_with("kwant is not affiliated"), "{later}");
         assert!(m.source.as_ref().unwrap().telemetry_off_env.contains_key("DO_NOT_TRACK"), "{later}");
