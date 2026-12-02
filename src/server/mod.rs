@@ -109,6 +109,8 @@ pub mod goals;
 pub mod app_update_routes;
 pub mod smart_results;
 pub mod space_docs;
+pub mod method_doc;
+pub mod stage_engine;
 pub mod kwant_help;
 pub mod dev;
 pub(crate) mod gitfile;
@@ -363,6 +365,7 @@ pub fn create_router(state: AppState) -> Router {
         // df2 Frameworks: the picker's list, a team's Framework and stop choice, a space's default
         .route("/api/frameworks", get(frameworks::list))
         .route("/api/teams/:id/framework", put(frameworks::put_team))
+        .route("/api/teams/:id/changes", get(stage_engine::list))
         .route("/api/spaces/:id/framework", get(frameworks::get_space).put(frameworks::put_space))
         .route("/api/chat/send", post(routes::send_chat))
         .route("/api/chat/cancel", post(routes::cancel_chat))
@@ -533,6 +536,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/bot-plans/:id/apply", post(bot_actions::plan_apply))
         .route("/api/bot-plans/:id/undo", post(bot_actions::plan_undo))
         .route("/api/bot-plans/:id/decline", post(bot_actions::plan_decline))
+        .route("/api/bot-plans/:id/steps/:step/done", post(bot_actions::plan_step_done))
         .route("/api/route-choices/:id/resolve", post(rerouting::resolve_route))
         .route("/api/route-corrections", post(rerouting::correct_route))
         .route("/api/hires", get(hires::list))

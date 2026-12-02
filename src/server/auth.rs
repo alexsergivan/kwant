@@ -482,6 +482,8 @@ pub fn person_only(method: &Method, path: &str) -> bool {
         // default for new teams are the person's; reading them stays open
         ["", "api", "teams", _, "framework"] => *method != Method::GET && *method != Method::HEAD,
         ["", "api", "spaces", _, "framework"] => *method != Method::GET && *method != Method::HEAD,
+        // df3a: a team's changes and their steps are the person's to read
+        ["", "api", "teams", _, "changes"] => true,
         ["", "api", "channels", _] => *method == Method::PATCH,
         ["", "api", "kwants", _] => *method == Method::DELETE,
         // 25e: what a bot may do without asking, and taking it back, are the person's
@@ -505,6 +507,8 @@ pub fn person_only(method: &Method, path: &str) -> bool {
         ["", "api", "bot-actions" | "imports", _, "undo"] => *method == Method::POST,
         // kg3a: applying a bot's plan and its Undo all are the person's, like a single Undo
         ["", "api", "bot-plans", _, "apply" | "undo"] => *method == Method::POST,
+        // kg3b: only the person marks a "This one's yours" step done
+        ["", "api", "bot-plans", _, "steps", _, "done"] => *method == Method::POST,
         // Import from this computer reads the person's home folder (other apps' bots, memories and
         // skills), and a GitHub link makes the server fetch from the internet: both the person's
         // (0.8.0 A2/A3), the list included
@@ -1094,6 +1098,8 @@ mod tests {
         assert!(!person_only(&get, "/api/teams/t1/framework"));
         assert!(!person_only(&get, "/api/spaces/spc_default/framework"));
         assert!(!person_only(&get, "/api/frameworks"));
+        // df3a: only the person reads a team's changes
+        assert!(person_only(&get, "/api/teams/t1/changes"));
         assert!(person_only(&get, "/api/kwants/k1/always-allowed"));
         assert!(person_only(&del, "/api/kwants/k1/always-allowed/"));
         for (m, p) in [
@@ -1254,6 +1260,8 @@ mod tests {
         assert!(person_only(&post, "/api/bot-plans/p1/undo"));
         assert!(!person_only(&get, "/api/bot-plans/p1"));
         assert!(!person_only(&post, "/api/bot-plans/p1/decline"));
+        assert!(person_only(&post, "/api/bot-plans/p1/steps/2/done"));
+        assert!(!person_only(&get, "/api/bot-plans/p1/steps/2"));
         assert!(person_only(&post, "/api/imports/i1/undo"));
         assert!(person_only(&get, "/api/import/local"));
         assert!(person_only(&post, "/api/import/local/preview"));

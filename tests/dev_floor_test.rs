@@ -40,6 +40,7 @@ fn request(env: &Env, command: &str) -> ToolApprovalRequest {
         builtin: None,
         smart: None,
         payment: None,
+        click: None,
     }
 }
 

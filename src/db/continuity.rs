@@ -34,6 +34,9 @@ pub const MEMORY_PINS_DOWN: &str = "DROP TRIGGER IF EXISTS kwant_memories_ledger
     DROP TABLE IF EXISTS kwant_memories_fts; \
     ALTER TABLE kwant_memories DROP COLUMN pinned_by; \
     ALTER TABLE kwant_memories DROP COLUMN imported";
+/// Undoes the "Not now" column (see [`Database::migrate_memory_pin_hint`]); kept for rollbacks and
+/// tested. No trigger or index reads it, so dropping the column is all it takes.
+pub const MEMORY_PIN_HINT_DOWN: &str = "ALTER TABLE kwant_memories DROP COLUMN pin_hint_off_at";
 /// Most search results per request.
 pub const MAX_SEARCH_LIMIT: i64 = 50;
 /// Most runs kept per routine; older ones are pruned when a run starts.
@@ -464,7 +467,17 @@ impl Database {
         } else {
             self.repair_search_index_if_out_of_step("kwant_memories", "kwant_memories_fts").await?;
         }
-        self.migrate_memory_vectors().await
+        self.migrate_memory_vectors().await?;
+        self.migrate_memory_pin_hint().await
+    }
+
+    /// Additive and reversible ([`MEMORY_PIN_HINT_DOWN`]): `pin_hint_off_at`, set when the person
+    /// answers "Not now" to "Keep this always?" on a note. Older binaries ignore it.
+    async fn migrate_memory_pin_hint(&self) -> Result<(), DbError> {
+        let _ = sqlx::query("ALTER TABLE kwant_memories ADD COLUMN pin_hint_off_at TEXT")
+            .execute(&self.pool)
+            .await;
+        Ok(())
     }
 
     /// Additive: the side table hybrid recall keeps one embedding per memory in (see
@@ -693,7 +706,8 @@ impl Database {
     ) -> Result<Memory, MemoryError> {
         let text = clean_memory_text(text)?;
         let res = sqlx::query(
-            "UPDATE kwant_memories SET text = ?, source = 'user', imported = 0, updated_at = ? WHERE id = ? AND kwant_id = ?",
+            "UPDATE kwant_memories SET text = ?, source = 'user', imported = 0, pin_hint_off_at = NULL, updated_at = ? \
+             WHERE id = ? AND kwant_id = ?",
         )
         .bind(&text)
         .bind(Utc::now())
@@ -733,7 +747,7 @@ impl Database {
             super::truth_ledger::note_provenance(&mut tx, id, super::truth_ledger::Provenance::Outside { turn_id }).await?;
         }
         let res = sqlx::query(
-            "UPDATE kwant_memories SET text = ?, updated_at = ? \
+            "UPDATE kwant_memories SET text = ?, pin_hint_off_at = NULL, updated_at = ? \
              WHERE id = ? AND kwant_id = ? AND source <> 'user'",
         )
         .bind(&text)
@@ -838,6 +852,34 @@ impl Database {
             .await?;
         tx.commit().await?;
         self.get_memory(id).await
+    }
+
+    /// The person said "Not now" to "Keep this always?" on one of the kwant's notes: it stops being
+    /// suggested until its text changes (both edits clear the mark). Idempotent; the first answer's
+    /// time is kept.
+    pub async fn set_memory_pin_hint_off(&self, kwant_id: &str, id: &str) -> Result<Memory, MemoryError> {
+        let res = sqlx::query(
+            "UPDATE kwant_memories SET pin_hint_off_at = COALESCE(pin_hint_off_at, ?) WHERE id = ? AND kwant_id = ?",
+        )
+        .bind(Utc::now())
+        .bind(id)
+        .bind(kwant_id)
+        .execute(&self.pool)
+        .await?;
+        if res.rows_affected() == 0 {
+            return Err(MemoryError::NotFound);
+        }
+        self.get_memory(id).await
+    }
+
+    /// Ids of the kwant's notes the person said "Not now" to (see [`Self::set_memory_pin_hint_off`]).
+    pub async fn memory_pin_hints_off(&self, kwant_id: &str) -> Result<std::collections::HashSet<String>, DbError> {
+        let rows: Vec<(String,)> =
+            sqlx::query_as("SELECT id FROM kwant_memories WHERE kwant_id = ? AND pin_hint_off_at IS NOT NULL")
+                .bind(kwant_id)
+                .fetch_all(&self.pool)
+                .await?;
+        Ok(rows.into_iter().map(|(id,)| id).collect())
     }
 
     /// The kwant's notes matching every word of `q` (as prefixes), best match first. Empty for a

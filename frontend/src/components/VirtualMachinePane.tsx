@@ -1012,8 +1012,8 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
                   {pointOn && point && (
                     <PointLayer
                       request={stream.request}
-                      page={stream.frame ? { width: stream.frame.width, height: stream.frame.height } : null}
-                      frameId={stream.frame?.id ?? null}
+                      page={steady.frame ? { width: steady.frame.width, height: steady.frame.height } : null}
+                      frameId={steady.frame?.id ?? null}
                       pageUrl={pageUrl}
                       phone={narrow}
                       sink={point}
@@ -1090,7 +1090,7 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
                 <div className="text-center p-6 text-zinc-500 text-xs">
                   <Globe size={32} className="mx-auto mb-2 opacity-40 text-zinc-500" />
                   <p>{browserReady ? 'Browser idle' : 'Browser unavailable'}</p>
-                  <p className="text-[10px] text-zinc-500 mt-1">{browserReady ? readyHint : isLocal ? 'Check that Chrome is installed, then use Restart browser below' : 'Start Docker, then use Restart browser below'}</p>
+                  <p className="text-[10px] text-zinc-500 mt-1">{browserReady ? readyHint : isLocal ? 'Check that Chrome is installed, then use Restart browser below' : 'Use Restart browser below. If it keeps failing, the machine running kwant needs a look.'}</p>
                 </div>
               )}
             </div>
@@ -1238,7 +1238,7 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
           botName={pageBot}
           pageUrl={pageUrl}
           image={frameSrc}
-          page={stream.frame ? { width: stream.frame.width, height: stream.frame.height } : undefined}
+          page={steady.frame ? { width: steady.frame.width, height: steady.frame.height } : undefined}
           onFrameDone={() => {
             if (paneFrameId.current !== null) stream.acknowledgeFrame(paneFrameId.current);
           }}

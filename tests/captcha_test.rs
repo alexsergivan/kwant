@@ -22,7 +22,7 @@ use kwnt::{
     config::Config,
     db::{spaces::SpaceId, Database},
     router::LayaRouter,
-    sandbox::{computer, service::BrowserService, BrowserController},
+    sandbox::{computer, service::BrowserService, BrowserController, BrowserError},
     server::{
         browser_stream::BrowserInput,
         continuity::{SelfScope, TurnOrigin},
@@ -88,19 +88,93 @@ async fn state_with(tmp: &TempDir, endpoint: Option<String>) -> AppState {
     AppState::new(config.clone(), db, ToolRunner::new(tmp.path().join("workspace")), PermissionBroker::new(), LayaRouter::new(config.laya_url))
 }
 
-async fn open(ctrl: &BrowserController, url: &str) {
-    ctrl.navigate_unlocked(url).await.unwrap();
-    for _ in 0..50 {
-        let ready = ctrl.send_cdp_command("Runtime.evaluate", json!({"expression": "document.readyState", "returnByValue": true})).await.unwrap();
-        if ready["result"]["value"] == "complete" {
-            return;
+/// How long a test waits on the browser before it fails. A fixture page loads in well under a
+/// second, so only a browser that is really stuck uses this up. A CI runner that stalls for a
+/// moment does not: on #1522 one stalled long enough that two DevTools commands passed their own
+/// 15 s timeout, and both tests failed on the `Timeout` (release-ci-flakes).
+const BROWSER_WAIT: Duration = Duration::from_secs(45);
+
+/// `call` again while it fails with a DevTools [`BrowserError::Timeout`], until [`BROWSER_WAIT`]
+/// has passed. Any other error, or the wait running out, fails the test with `what` it was doing.
+async fn retry_timeout<T, F, Fut>(what: &str, mut call: F) -> T
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, BrowserError>>,
+{
+    let started = std::time::Instant::now();
+    for attempt in 1.. {
+        match call().await {
+            Ok(value) => return value,
+            Err(BrowserError::Timeout) if started.elapsed() < BROWSER_WAIT => {
+                eprintln!("{what}: DevTools timed out on attempt {attempt} after {:?}, trying again", started.elapsed());
+            }
+            Err(e) => panic!("{what}: {e} (attempt {attempt}, after {:?})", started.elapsed()),
+        }
+    }
+    unreachable!()
+}
+
+/// Polls `check` every 50 ms until it gives a value, for at most [`BROWSER_WAIT`]; then fails
+/// the test, saying what it waited for and the last thing it saw.
+async fn wait_for<T, F, Fut>(what: &str, mut check: F) -> T
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, String>>,
+{
+    let started = std::time::Instant::now();
+    loop {
+        let last = match check().await {
+            Ok(value) => return value,
+            Err(last) => last,
+        };
+        if started.elapsed() >= BROWSER_WAIT {
+            panic!("gave up waiting for {what} after {:?}; last saw {last}", started.elapsed());
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 
+/// `expression`'s value in the page.
+async fn eval(ctrl: &BrowserController, expression: &str) -> Value {
+    let reply = retry_timeout(&format!("evaluating {expression}"), || {
+        ctrl.send_cdp_command("Runtime.evaluate", json!({"expression": expression, "returnByValue": true}))
+    })
+    .await;
+    reply["result"]["value"].clone()
+}
+
+/// The person's own navigation to `url` (no banner handling), returning once that page has
+/// loaded. Fails loudly when it never does, instead of carrying on with the page before it.
+async fn open(ctrl: &BrowserController, url: &str) {
+    retry_timeout(&format!("opening {url}"), || ctrl.navigate_unlocked(url)).await;
+    wait_for(&format!("{url} to load"), || async move {
+        let state = eval(ctrl, "[location.href, document.readyState]").await;
+        if state == json!([url, "complete"]) { Ok(()) } else { Err(state.to_string()) }
+    })
+    .await
+}
+
+/// A bot's navigation to `url` (site rules, cookie banners declined).
+async fn bot_open(ctrl: &BrowserController, url: &str) {
+    retry_timeout(&format!("the bot opening {url}"), || ctrl.navigate(url)).await;
+}
+
 async fn title(ctrl: &BrowserController) -> String {
-    ctrl.sync_location().await.map(|(_, t)| t).unwrap_or_default()
+    wait_for("the page's title", || async move { ctrl.sync_location().await.map(|(_, t)| t).ok_or_else(|| "no answer".to_string()) }).await
+}
+
+/// Waits until the page's title is `want`, then asserts it, so a slow runner gets time but a
+/// wrong title still fails, with `context` and the title last seen.
+async fn assert_title(ctrl: &BrowserController, want: &str, context: &str) {
+    let started = std::time::Instant::now();
+    loop {
+        let seen = title(ctrl).await;
+        if seen == want || started.elapsed() >= Duration::from_secs(10) {
+            assert_eq!(seen, want, "{context}");
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 /// The kind and the box size a fixture should give.
@@ -152,9 +226,9 @@ async fn the_probe_finds_each_vendor_with_its_box_and_ignores_lookalikes() {
     ];
     for (file, want) in cases {
         open(&ctrl, &format!("{base}{file}")).await;
-        let hit = ctrl.probe_captcha().await.unwrap();
-        let scrolled = ctrl.send_cdp_command("Runtime.evaluate", json!({"expression": "window.scrollX + window.scrollY", "returnByValue": true})).await.unwrap();
-        assert_eq!(scrolled["result"]["value"].as_f64(), Some(0.0), "{file}: the probe must never scroll");
+        let hit = retry_timeout(&format!("probing {file}"), || ctrl.probe_captcha()).await;
+        let scrolled = eval(&ctrl, "window.scrollX + window.scrollY").await;
+        assert_eq!(scrolled.as_f64(), Some(0.0), "{file}: the probe must never scroll");
         match (want, hit) {
             (None, None) => {}
             (Some((kind, 0.0, 0.0)), Some(hit)) => {
@@ -171,7 +245,7 @@ async fn the_probe_finds_each_vendor_with_its_box_and_ignores_lookalikes() {
         }
     }
     open(&ctrl, &format!("{base}tiktok_slider.html")).await;
-    let hit = ctrl.probe_captcha().await.unwrap().unwrap();
+    let hit = retry_timeout("probing tiktok_slider.html", || ctrl.probe_captcha()).await.unwrap();
     assert_eq!((hit.x, hit.y), (460.0, 180.0));
 }
 
@@ -189,17 +263,21 @@ async fn bot_navigation_declines_cookie_banners_and_never_accepts_one() {
         // only accept buttons: left alone for the person
         ("consent_accept_only.html", "untouched"),
     ] {
-        ctrl.navigate(&format!("{base}{file}")).await.unwrap();
-        assert_eq!(title(&ctrl).await, want, "{file}");
+        bot_open(&ctrl, &format!("{base}{file}")).await;
+        assert_title(&ctrl, want, file).await;
     }
-    // The person's own navigation from the live view never touches banners
-    ctrl.navigate_unlocked(&format!("{base}consent_onetrust.html")).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(1200)).await;
-    assert_eq!(title(&ctrl).await, "OneTrust");
+    // The person's own navigation from the live view never touches banners. Nothing to wait for
+    // here (it's a "never"), so once the page has loaded, the title is watched for 1.2 s
+    open(&ctrl, &format!("{base}consent_onetrust.html")).await;
+    let watched = std::time::Instant::now();
+    while watched.elapsed() < Duration::from_millis(1200) {
+        assert_eq!(title(&ctrl).await, "OneTrust", "the person's own navigation touched the banner");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }
 
 async fn cookie_names(ctrl: &BrowserController) -> Vec<String> {
-    let all = ctrl.send_cdp_command("Network.getAllCookies", json!({})).await.unwrap();
+    let all = retry_timeout("reading the cookies", || ctrl.send_cdp_command("Network.getAllCookies", json!({}))).await;
     all["cookies"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap().to_string()).collect()
 }
 
@@ -214,7 +292,7 @@ async fn vm_cookies_are_kept_per_bot_across_a_browser_restart() {
     let service = BrowserService::new(root.clone(), Some(endpoint));
     let a = service.session("bot-a", &root).await.unwrap();
     let b = service.session("bot-b", &root).await.unwrap();
-    a.navigate(&format!("{base}set-cookie")).await.unwrap();
+    bot_open(&a, &format!("{base}set-cookie")).await;
     assert!(cookie_names(&a).await.contains(&"kwnt_test".to_string()));
     assert!(!cookie_names(&b).await.contains(&"kwnt_test".to_string()), "each bot's context has its own cookies");
     let jar = service.cookie_jar("bot-a");
@@ -236,8 +314,7 @@ async fn vm_cookies_are_kept_per_bot_across_a_browser_restart() {
     let a = service.session("bot-a", &root).await.unwrap();
     assert!(cookie_names(&a).await.contains(&"kwnt_test".to_string()), "restored into the fresh context");
     open(&a, &format!("{base}article.html")).await;
-    let cookie = a.send_cdp_command("Runtime.evaluate", json!({"expression": "document.cookie", "returnByValue": true})).await.unwrap();
-    assert_eq!(cookie["result"]["value"], "kwnt_test=kept");
+    assert_eq!(eval(&a, "document.cookie").await, "kwnt_test=kept");
     let b = service.session("bot-b", &root).await.unwrap();
     assert!(!cookie_names(&b).await.contains(&"kwnt_test".to_string()));
 
@@ -290,13 +367,10 @@ fn call(app: &Router, token: &str, name: &str, args: Value) -> tokio::task::Join
 }
 
 async fn open_step(state: &AppState) -> kwnt::db::human_steps::HumanStep {
-    for _ in 0..200 {
-        if let Some(s) = state.db.list_human_steps(Some("open"), None, None).await.unwrap().pop() {
-            return s;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    panic!("no step was raised");
+    wait_for("a step to be raised", || async move {
+        state.db.list_human_steps(Some("open"), None, None).await.unwrap().pop().ok_or_else(|| "no open step".to_string())
+    })
+    .await
 }
 
 #[tokio::test]
@@ -333,8 +407,8 @@ async fn a_bot_landing_on_a_slider_gets_a_step_with_its_box_that_closes_once_sol
     ] {
         ctrl.dispatch_input(input).await.unwrap();
     }
-    let log = ctrl.send_cdp_command("Runtime.evaluate", json!({"expression": "window.dragLog ? dragLog.join(',') : ''", "returnByValue": true})).await.unwrap();
-    assert_eq!(log["result"]["value"], "down:1,move:1,move:1,up:0", "the page sees a real held drag");
+    let log = eval(&ctrl, "window.dragLog ? dragLog.join(',') : ''").await;
+    assert_eq!(log, "down:1,move:1,move:1,up:0", "the page sees a real held drag");
 
     // Nobody presses Done: the check is gone, so the step closes and the bot carries on
     let (text, is_error) = tokio::time::timeout(Duration::from_secs(20), task).await.expect("the turn resumes").unwrap();
