@@ -156,18 +156,101 @@ fn same_origin(headers: &HeaderMap) -> bool {
     hosts.iter().flatten().filter_map(|v| v.to_str().ok()).any(|h| h.eq_ignore_ascii_case(origin_host))
 }
 
-/// The guest's address, for the in-memory limiter only (never stored or logged). Behind a local
-/// tunnel the peer is loopback, so the tunnel's header names the guest.
+/// santa-public round 3: the proxies in front of the guest port, besides loopback, whose
+/// forwarded headers name the guest: comma-separated addresses or CIDR ranges, e.g.
+/// `172.17.0.1` or `172.16.0.0/12, fd00::/8`. Unset or empty: loopback only, as before. A box in
+/// docker sets the bridge, since there the peer of every request is the bridge's gateway.
+pub const TRUSTED_PROXIES_ENV: &str = "KWNT_TRUSTED_PROXIES";
+
+/// Parsed [`TRUSTED_PROXIES_ENV`]: (network, prefix length) pairs.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TrustedProxies(Vec<(IpAddr, u8)>);
+
+impl TrustedProxies {
+    /// Parses the list. Every entry that isn't an address or a CIDR range is returned on the
+    /// right (the good ones still count).
+    pub fn parse(raw: &str) -> (Self, Vec<String>) {
+        let mut nets = Vec::new();
+        let mut bad = Vec::new();
+        for part in raw.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+            let (addr, len) = part.split_once('/').map_or((part, None), |(a, l)| (a, Some(l)));
+            let net = addr.parse::<IpAddr>().ok().map(|ip| ip.to_canonical()).and_then(|ip| {
+                let most = if ip.is_ipv4() { 32 } else { 128 };
+                match len {
+                    None => Some((ip, most)),
+                    Some(l) => l.parse::<u8>().ok().filter(|l| *l <= most).map(|l| (ip, l)),
+                }
+            });
+            match net {
+                Some(n) => nets.push(n),
+                None => bad.push(part.to_string()),
+            }
+        }
+        (Self(nets), bad)
+    }
+
+    /// Whether `ip` is in one of the ranges.
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        let ip = ip.to_canonical();
+        self.0.iter().any(|(net, len)| match (net, ip) {
+            (IpAddr::V4(n), IpAddr::V4(i)) => prefix_eq(&n.octets(), &i.octets(), *len),
+            (IpAddr::V6(n), IpAddr::V6(i)) => prefix_eq(&n.octets(), &i.octets(), *len),
+            _ => false,
+        })
+    }
+
+    /// Whether a request from `ip` may say whose it is: loopback, or one of the ranges.
+    fn trusts(&self, ip: IpAddr) -> bool {
+        ip.to_canonical().is_loopback() || self.contains(ip)
+    }
+}
+
+fn prefix_eq(a: &[u8], b: &[u8], len: u8) -> bool {
+    let (whole, rest) = (len as usize / 8, len % 8);
+    if a[..whole] != b[..whole] {
+        return false;
+    }
+    rest == 0 || (a[whole] ^ b[whole]) & (0xffu8 << (8 - rest)) == 0
+}
+
+/// The box's [`TRUSTED_PROXIES_ENV`], read once; bad entries are logged and left out.
+fn trusted_proxies() -> &'static TrustedProxies {
+    static PROXIES: OnceLock<TrustedProxies> = OnceLock::new();
+    PROXIES.get_or_init(|| {
+        let (proxies, bad) = TrustedProxies::parse(&std::env::var(TRUSTED_PROXIES_ENV).unwrap_or_default());
+        if !bad.is_empty() {
+            tracing::warn!(env = TRUSTED_PROXIES_ENV, bad = ?bad, "pocket: these trusted proxies aren't addresses or CIDR ranges; left out");
+        }
+        proxies
+    })
+}
+
+/// The guest's address, for the in-memory limiter only (never stored or logged).
 fn client_ip(peer: Option<SocketAddr>, headers: &HeaderMap) -> IpAddr {
-    let peer_ip = peer.map(|p| p.ip()).unwrap_or(IpAddr::from([127, 0, 0, 1]));
-    if !peer_ip.is_loopback() {
+    client_ip_via(peer, headers, trusted_proxies())
+}
+
+/// [`client_ip`] with a given proxy list. Behind a local tunnel (or a trusted proxy) the peer is
+/// the proxy, so its header names the guest: `Cf-Connecting-Ip`, else the right-most
+/// `X-Forwarded-For` entry that isn't itself a proxy (a proxy that appends leaves what the visitor
+/// typed on the left, where it doesn't count). Anyone else is their own address.
+fn client_ip_via(peer: Option<SocketAddr>, headers: &HeaderMap, proxies: &TrustedProxies) -> IpAddr {
+    let peer_ip = peer.map(|p| p.ip().to_canonical()).unwrap_or(IpAddr::from([127, 0, 0, 1]));
+    if !proxies.trusts(peer_ip) {
         return peer_ip;
     }
-    let forwarded = headers
-        .get("cf-connecting-ip")
-        .and_then(|v| v.to_str().ok())
-        .or_else(|| headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()).and_then(|v| v.split(',').next()));
-    forwarded.and_then(|v| v.trim().parse().ok()).unwrap_or(peer_ip)
+    if let Some(ip) = headers.get("cf-connecting-ip").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<IpAddr>().ok()) {
+        return ip.to_canonical();
+    }
+    let Some(chain) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) else { return peer_ip };
+    for hop in chain.rsplit(',') {
+        match hop.trim().parse::<IpAddr>() {
+            Ok(ip) if proxies.trusts(ip) => continue,
+            Ok(ip) => return ip.to_canonical(),
+            Err(_) => return peer_ip,
+        }
+    }
+    peer_ip
 }
 
 fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
@@ -602,7 +685,12 @@ pub fn public_json(s: &Snapshot) -> Value {
 /// What anyone with the link sees before joining: no names, no guest text.
 async fn info(State(state): State<AppState>, Path(code): Path<String>) -> PResult<Json<Value>> {
     let s = pocket(&state, &code).await?;
-    Ok(Json(public_json(&s)))
+    let mut v = public_json(&s);
+    // santa-public: the box's "Made with kwant" line, on every guest page while it's on
+    if let Some(m) = super::made_with(&state.db).await {
+        v["made_with"] = m;
+    }
+    Ok(Json(v))
 }
 
 fn signed_in(state_json: Value, cookie: HeaderValue, status: StatusCode) -> Response {
@@ -625,7 +713,23 @@ async fn join(
         return Ok((StatusCode::OK, Json(super::view_json(&s, &Viewer::Guest(p.id), Utc::now()))).into_response());
     }
     signin_limit(&state, peer(ci), &headers)?;
-    let (p, key) = super::join(&state, &code, req).await?;
+    // santa-public round 3: 3 new guests an hour from one address where guests are strangers
+    let s = pocket(&state, &code).await?;
+    let stranger_ip = s.kit().is_some_and(|k| k.strangers(&s.spec)).then(|| client_ip(peer(ci), &headers));
+    if let Some(ip) = stranger_ip {
+        if !state.pocket.limits.stranger_join(&code, ip) {
+            return Err(PocketError::new(StatusCode::TOO_MANY_REQUESTS, "slow_down", super::limits::STRANGER_JOINS_FULL).with(json!({ "limit": "network" })));
+        }
+    }
+    let (p, key) = match super::join(&state, &code, req).await {
+        Ok(joined) => joined,
+        Err(e) => {
+            if let Some(ip) = stranger_ip {
+                state.pocket.limits.stranger_join_failed(&code, ip);
+            }
+            return Err(e);
+        }
+    };
     let s = pocket(&state, &code).await?;
     let body = super::view_json(&s, &Viewer::Guest(p.id), Utc::now());
     Ok(signed_in(body, set_cookie(&guest_cookie(&code), &key, &code, &headers), StatusCode::CREATED))
@@ -1014,6 +1118,67 @@ async fn serve_ws(mut socket: WebSocket, state: AppState, code: String, who: WsW
 mod tests {
     use super::*;
     use axum::body::to_bytes;
+
+    fn fwd(pairs: &[(&'static str, &str)]) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        for (k, v) in pairs {
+            h.insert(*k, HeaderValue::from_str(v).unwrap());
+        }
+        h
+    }
+
+    fn at(ip: &str) -> Option<SocketAddr> {
+        Some(SocketAddr::new(ip.parse().unwrap(), 40000))
+    }
+
+    fn ip(s: &str) -> IpAddr {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn trusted_proxies_parse_addresses_and_ranges() {
+        let (p, bad) = TrustedProxies::parse(" 172.17.0.1 , 10.0.0.0/8,fd00::/8,, ::ffff:192.0.2.1, nope, 1.2.3.4/33, 1.2.3.0/x ");
+        assert_eq!(bad, vec!["nope", "1.2.3.4/33", "1.2.3.0/x"]);
+        for a in ["172.17.0.1", "10.1.2.3", "fd12::1", "192.0.2.1", "::ffff:172.17.0.1"] {
+            assert!(p.contains(ip(a)), "{a}");
+        }
+        for a in ["172.17.0.2", "11.0.0.1", "fe80::1", "192.0.2.2"] {
+            assert!(!p.contains(ip(a)), "{a}");
+        }
+        let (p, _) = TrustedProxies::parse("172.16.0.0/12");
+        assert!(p.contains(ip("172.31.255.1")) && !p.contains(ip("172.32.0.1")));
+        assert_eq!(TrustedProxies::parse(""), (TrustedProxies::default(), vec![]));
+        let (all, _) = TrustedProxies::parse("0.0.0.0/0");
+        assert!(all.contains(ip("8.8.8.8")) && !all.contains(ip("::2")));
+    }
+
+    #[test]
+    fn a_trusted_proxy_names_the_guest_like_loopback_does() {
+        let none = TrustedProxies::default();
+        let (docker, _) = TrustedProxies::parse("172.17.0.1");
+        let h = fwd(&[("x-forwarded-for", "203.0.113.5")]);
+        // Unset: only loopback is a proxy (behind docker the bridge was every visitor's address)
+        assert_eq!(client_ip_via(at("172.17.0.1"), &h, &none), ip("172.17.0.1"));
+        assert_eq!(client_ip_via(at("127.0.0.1"), &h, &none), ip("203.0.113.5"));
+        // Set to the bridge: its header names the visitor, also when the peer is IPv6-mapped
+        assert_eq!(client_ip_via(at("172.17.0.1"), &h, &docker), ip("203.0.113.5"));
+        assert_eq!(client_ip_via(at("::ffff:172.17.0.1"), &h, &docker), ip("203.0.113.5"));
+        let cf = fwd(&[("cf-connecting-ip", "198.51.100.9"), ("x-forwarded-for", "203.0.113.5")]);
+        assert_eq!(client_ip_via(at("172.17.0.1"), &cf, &docker), ip("198.51.100.9"));
+        // Anyone else's headers count for nothing
+        assert_eq!(client_ip_via(at("203.0.113.77"), &cf, &docker), ip("203.0.113.77"));
+        // What a visitor typed sits left of what the proxy added, so it can't pick its bucket
+        let spoof = fwd(&[("x-forwarded-for", "1.1.1.1, 203.0.113.5")]);
+        assert_eq!(client_ip_via(at("172.17.0.1"), &spoof, &docker), ip("203.0.113.5"));
+        let chain = fwd(&[("x-forwarded-for", "203.0.113.5, 172.17.0.1, 127.0.0.1")]);
+        assert_eq!(client_ip_via(at("172.17.0.1"), &chain, &docker), ip("203.0.113.5"));
+        // Nothing usable: the proxy's own address
+        for junk in ["", "not-an-ip", "172.17.0.1"] {
+            let h = fwd(&[("x-forwarded-for", junk)]);
+            assert_eq!(client_ip_via(at("172.17.0.1"), &h, &docker), ip("172.17.0.1"), "{junk:?}");
+        }
+        assert_eq!(client_ip_via(at("172.17.0.1"), &HeaderMap::new(), &docker), ip("172.17.0.1"));
+    }
 
     #[test]
     fn the_page_csp_names_frames_objects_and_workers() {

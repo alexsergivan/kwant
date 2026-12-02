@@ -599,6 +599,7 @@ pub(crate) const READ_ONLY_SELF_TOOLS: &[&str] = &[
     // Paid only through the space's own OpenAI key, capped per video and per day
     super::watch_video::TOOL,
     super::space_docs::TOOL,
+    super::method_doc::TOOL,
     super::kwant_help::TOOL,
     super::bot_files::READ_FILE,
     super::bot_files::LIST_DIR,
@@ -800,6 +801,10 @@ fn click_page(url: &str) -> Option<String> {
 /// The tools a turn's kwant server lists: `skill_draft` only while the bot has a Skill Foundry
 /// draft run open.
 async fn offered_tools(state: &AppState, scope: &SelfScope) -> Value {
+    // santa-public: a Santa desk's guest turn gets santa_create and nothing else
+    if let Some(tools) = super::santa_desk::offered(&super::santa_desk::turn(state, scope)) {
+        return Value::Array(tools);
+    }
     // A Dev mode brief turn gets its four reading tools and nothing else (J6, J7)
     if super::dev::tickets::tools::brief_thread(state, scope).is_some() {
         return Value::Array(super::dev::tickets::tools::tools());
@@ -862,10 +867,17 @@ async fn offered_tools(state: &AppState, scope: &SelfScope) -> Value {
             list.extend(crate::pocket::wall_pick::tools());
         }
     }
-    // kg3a: plans, only for the space's guide bot (kg4 names it); no other bot sees the tool
+    // df4: a team running a Framework other than kwant default reads its files
+    if super::method_doc::offered(state, scope).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.push(super::method_doc::tool());
+        }
+    }
+    // kg3a: plans, only for the space's guide bot (kg4 names it); no other bot sees the tool.
+    // kg3b: the guide's own change tools come with it, so other bots' first reply stays as small
     if super::bot_actions::plans_offered(state, &scope.kwant_id).await {
         if let Some(list) = tools.as_array_mut() {
-            list.push(super::bot_actions::plan_tool());
+            list.extend(super::bot_actions::guide_tools());
         }
     }
     if super::missions::foundry::enabled(state).await && matches!(state.db.drafting_run_of(&scope.kwant_id).await, Ok(Some(_))) {
@@ -878,6 +890,9 @@ async fn offered_tools(state: &AppState, scope: &SelfScope) -> Value {
 
 /// The names of the kwant tools `scope`'s turns are offered (without `skill_draft`).
 pub(crate) async fn self_tool_names(state: &AppState, scope: &SelfScope) -> Vec<String> {
+    if let Some(tools) = super::santa_desk::offered(&super::santa_desk::turn(state, scope)) {
+        return tools.iter().filter_map(|t| t["name"].as_str().map(str::to_string)).collect();
+    }
     if super::dev::tickets::tools::brief_thread(state, scope).is_some() {
         return super::dev::tickets::tools::TOOLS.iter().map(|t| t.to_string()).collect();
     }
@@ -938,10 +953,17 @@ pub(crate) async fn self_tool_names(state: &AppState, scope: &SelfScope) -> Vec<
             list.extend(crate::pocket::wall_pick::tools());
         }
     }
-    // kg3a: plans, only for the space's guide bot (kg4 names it); no other bot sees the tool
+    // df4: a team running a Framework other than kwant default reads its files
+    if super::method_doc::offered(state, scope).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.push(super::method_doc::tool());
+        }
+    }
+    // kg3a: plans, only for the space's guide bot (kg4 names it); no other bot sees the tool.
+    // kg3b: the guide's own change tools come with it, so other bots' first reply stays as small
     if super::bot_actions::plans_offered(state, &scope.kwant_id).await {
         if let Some(list) = tools.as_array_mut() {
-            list.push(super::bot_actions::plan_tool());
+            list.extend(super::bot_actions::guide_tools());
         }
     }
     tools.as_array().map(|a| a.iter().filter_map(|t| t["name"].as_str().map(String::from)).collect()).unwrap_or_default()
@@ -1625,6 +1647,22 @@ pub async fn self_endpoint(
             if super::fresh_eyes::refuses(scope.turn_id.as_deref(), name) {
                 return tool_text(id, super::fresh_eyes::REFUSED_TEXT, true);
             }
+            // santa-public: a Santa desk's guest turn runs santa_create for that guest and nothing
+            // else, whatever the guest talked the bot into (its approver allows that one call with
+            // no card, so it carries no every-call pass)
+            match super::santa_desk::turn(&state, &scope) {
+                super::santa_desk::Turn::Other => {}
+                t => {
+                    if let Some(text) = super::santa_desk::refused(&t, name) {
+                        tracing::info!(kwant = %scope.kwant_id, tool = %name, "santa desk: refused a maker turn's call");
+                        return tool_text(id, text, true);
+                    }
+                    if let super::santa_desk::Turn::Maker(m) = t {
+                        let (text, is_error) = super::santa_desk::call(&state, &scope, &m, args).await;
+                        return tool_text(id, text, is_error);
+                    }
+                }
+            }
             // A customer's turn: only a call the approver allowed runs, whatever the CLI's own rules say
             if let Some(turn) = scope.turn_id.as_deref() {
                 if !super::mcp_runtime::take_every_call_pass(turn, name, args) {
@@ -1865,6 +1903,7 @@ async fn call_tool(
         "tier_propose" => super::missions::flight_school::call_propose(state, scope, args).await,
         "list_attachments" if scope.origin.is_some() => super::attachments::tool_list(state, scope).await,
         super::space_docs::TOOL if scope.origin.is_some() => super::space_docs::tool_call(state, scope, args).await,
+        super::method_doc::TOOL => super::method_doc::tool_call(state, scope, args).await,
         "share_file" if scope.origin.is_some() => super::attachments::tool_share(state, scope, args).await,
         "delegate" => super::delegation::tool_delegate(state, scope, args).await,
         "delegation_status" => super::delegation::tool_status(state, scope, args).await,

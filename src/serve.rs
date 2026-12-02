@@ -76,6 +76,8 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<(
     crate::server::scheduler::spawn_background(state.clone(), cancel.clone());
     // Show it once: stop recordings a restart cut off, then purge steps and expire recordings
     crate::server::show_once::spawn_sweeper(state.clone(), cancel.clone());
+    // pa12 DS8: before any check can start, a version a restart cut off mid-check becomes failed
+    crate::pocket::made::versions::fail_interrupted(&state).await;
     // Pocket apps (pa1): the guest listener, expiry sweeper and kit timers, only while switched on
     crate::pocket::listener::spawn(state.clone(), cancel.clone());
     // pa3b: the Quizmaster opens, moves and closes pockets through the core (every use checks the switch)

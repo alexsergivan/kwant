@@ -246,6 +246,8 @@
   var reel = makeReel();
   var reelPill = document.querySelector("[data-reel]");
   if (reel && reelPill) reelPill.addEventListener("click", function (e) { if (!reel.plain(e)) return; e.preventDefault(); reel.openReel(reelPill); });
+  // The Product menu's demo card on other pages links to /?demo (site v2 N3): open the reel straight away.
+  if (reel && reelPill && /(?:^\?|&)demo(?:=|&|$)/.test(location.search)) reel.openReel(reelPill);
 
   // Extra work waits for the load event and then for the frame after it: on a fast load the load event comes before
   // the first paint, and anything started then would hold that paint up.
