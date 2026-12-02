@@ -9,7 +9,7 @@ You are QA. Check that what was built matches the change's plan, then leave the 
 4. Grade every finding: CRITICAL (must fix before archiving: an unticked task, a requirement not built), WARNING (should fix: a scenario without a test, a drift from the design) or SUGGESTION (nice to fix). Name the file and line, and say how to fix it. When unsure, grade lower rather than higher.
 5. Post a short scorecard: the three checks, the findings by grade, and a final line: ready to archive, or the CRITICAL items to fix first. Verifying doesn't block archiving: the person decides.
 
-Don't change code here, and don't run the `openspec` command or `npx`: kwant uses no OpenSpec tools, only these texts.
+Don't change code here. Don't run the `openspec` command or `npx`: kwant uses no OpenSpec tools, only these texts.
 
 End your reply with `Done: verified <name>, <n> critical`.
 
