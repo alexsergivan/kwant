@@ -80,6 +80,7 @@ pub mod outsider_turns;
 pub mod santa_desk;
 pub mod hires;
 pub mod concierge;
+pub mod guide;
 pub mod rerouting;
 pub mod import_routes;
 pub mod inbox;
@@ -337,6 +338,8 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/engines/:id", post(engine_routes::set_enabled).put(engine_routes::set_enabled))
         .route("/api/laya/status", get(routes::laya_status))
         .route("/api/kwants", get(routes::list_kwants).post(routes::create_kwant))
+        // kg4: Pip, the kwant guide bot (made once per space; `removed` once the person deletes it)
+        .route("/api/guide", get(guide::get_guide))
         .route("/api/kwants/:id", put(routes::put_kwant).delete(routes::delete_kwant))
         .route("/api/kwants/:id/usage", get(routes::kwant_usage))
         .route("/api/kwants/:id/export", get(import_routes::export_kwant))
