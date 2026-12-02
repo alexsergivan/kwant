@@ -694,7 +694,7 @@ mod tests {
     fn an_unknown_or_unavailable_framework_runs_kwant_default_with_a_reason() {
         let (m, why) = resolve("kwant");
         assert_eq!((m.id.as_str(), why), ("kwant", None));
-        let (m, why) = resolve("openspec");
+        let (m, why) = resolve("superpowers");
         assert_eq!(m.id, "kwant");
         assert!(why.as_deref().is_some_and(|w| w.contains("isn't available yet") && !w.contains('\n')), "{why:?}");
         let (m, why) = resolve("no-such-thing");
