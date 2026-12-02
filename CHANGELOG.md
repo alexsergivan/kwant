@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 - The Custom API docs now say MCP tools are offered on Anthropic-Messages servers too, not only OpenAI-chat ones (#1219)
+- `kwnt --help`, `kwnt serve --help` and `kwnt agents --help` say "kwant" and "bots" instead of "Kwants" and "kwants" (#1221)
 
 ### Fixed
 - A flaky Telegram test is steady again: its "nothing listens" port is now held for the whole test, so a parallel test's server can't be given it and turn a refused connection into a real answer (#1508)
