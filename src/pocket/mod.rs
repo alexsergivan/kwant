@@ -32,6 +32,7 @@ pub mod queue;
 pub mod quiz_kit;
 pub mod santa;
 pub mod schedule;
+pub mod split;
 pub mod toolkit;
 pub mod tunnel;
 pub mod wall;
@@ -259,6 +260,69 @@ pub async fn made_off(state: &AppState, s: &Snapshot) -> bool {
 /// At least one kit is on: the guest port listens, the sweeper runs, the person's list shows.
 pub async fn enabled(db: &Database) -> bool {
     switch(db).await.any()
+}
+
+/// pocket-apps-known: what every pocket kit tool's description starts with, so a bot that
+/// searches its tools for "pocket" finds all of them, not only the quiz's `pocket_*` tools.
+pub const TOOL_PREFIX: &str = "Pocket app: ";
+
+/// pocket-apps-known: what a bot says when no ready-made kit fits, word for word.
+pub const NO_READY_MADE: &str = "kwant has no ready-made pocket app for that yet";
+
+/// pocket-apps-known: the "Pocket apps" note in a turn's tools section while any kit is on
+/// (`None` while `switch` is off): every ready-made kit by its plain name ([`kits::ready_made_kits`],
+/// so a newly registered kit shows by itself), which are on ("All of them are on." in the default
+/// case, not the list again), the off ones on one line with the one way to turn them on (the page
+/// has a single switch and "Turn all on", no switch per app), "Make your own" only while `made` is
+/// on, and what to say when nothing fits.
+pub fn bots_note(switch: &Switch) -> Option<String> {
+    if !switch.any() {
+        return None;
+    }
+    let all = kits::ready_made_kits();
+    let on: Vec<&str> = all.iter().filter(|k| switch.allows(k.id())).map(|k| k.name()).collect();
+    let off: Vec<&str> = all.iter().filter(|k| !switch.allows(k.id())).map(|k| k.name()).collect();
+    let turn_on = format!(
+        "The person turns them on with \"Turn all on\" under Pocket apps in {SWITCH_PAGE}; there is no switch for one app."
+    );
+    let mut out = format!(
+        "\n\n[Pocket apps]\n\
+        Pocket apps are kwant's ready-made apps that guests open on their phones from one link, with nothing to install and no account. \
+        kwant has {}: {}. Each one's tool description starts with \"{}\".\n",
+        all.len(),
+        all.iter().map(|k| k.name()).collect::<Vec<_>>().join("; "),
+        TOOL_PREFIX.trim_end()
+    );
+    if on.is_empty() {
+        out.push_str(&format!("- None of them is on now. {turn_on}\n"));
+    } else if off.is_empty() {
+        out.push_str("- All of them are on.\n");
+    } else {
+        out.push_str(&format!("- On now: {}.\n", on.join("; ")));
+        out.push_str(&format!("- Off: {}. {turn_on}\n", off.join("; ")));
+    }
+    // With Make your own on, pocket_make (V2) answers a request no kit fits with a custom app, so
+    // the note doesn't also script "no ready-made pocket app" for that moment (Mira, ee415906).
+    if switch.allows(kits::MADE_ID) {
+        out.push_str(&format!(
+            "- Make your own is on: `{}` finds which ready-made app fits a request, and when none fits it makes a custom one from \
+            kwant's building blocks. Call it first and follow its answer.\n- ",
+            crate::server::pocket_make_tool::TOOL
+        ));
+    } else {
+        out.push_str(&format!(
+            "- When a request fits none of them, say plainly \"{NO_READY_MADE}\", then name the closest one or offer to do it in chat. "
+        ));
+    }
+    // Both branches end where this sentence goes: on its own line with `made` on, and with it off
+    // at the end of the NO_READY_MADE line, as before (the golden fixture is byte-identical).
+    out.push_str("Never say pocket apps are only quizzes, and never make a standalone HTML file and call it a pocket app.");
+    Some(out)
+}
+
+/// [`bots_note`] for the switch as stored now.
+pub async fn bots_note_now(db: &Database) -> Option<String> {
+    bots_note(&switch(db).await)
 }
 
 /// `kit` is on: pockets of it can be made, and its own routes, tools and hooks run.

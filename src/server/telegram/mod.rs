@@ -826,7 +826,8 @@ mod send_once_tests {
     #[tokio::test]
     async fn a_send_that_never_left_is_retried() {
         let e = setup().await;
-        let refused = runner(&stub::refused_base());
+        let (_held, refused_base) = stub::refused_base();
+        let refused = runner(&refused_base);
         let tries = AtomicUsize::new(0);
         let got = with_retries(&e.state, &refused, || {
             tries.fetch_add(1, Ordering::SeqCst);

@@ -1,0 +1,442 @@
+//! df3a stage engine: a coding team's change walks its Framework's steps. A fake claude CLI on
+//! PATH answers as the bot named in its system prompt ("You are <name>, …") from files under
+//! `$KWNT_TEST_BEHAVE` (`<name>` for a turn, `<name>.resume` for a lead resumed with results) and
+//! saves every argument of every call, the system prompt included, as
+//! `$KWNT_TEST_PROMPTS/<name>-<ns>`. Its own test binary: it changes PATH.
+
+#[path = "common/exe.rs"]
+mod exe;
+
+use axum::{
+    body::{to_bytes, Body},
+    http::{Request, StatusCode},
+    Router,
+};
+use kwnt::{
+    broker::PermissionBroker,
+    config::Config,
+    db::{models::Message, spaces::SpaceId, Database},
+    router::LayaRouter,
+    server::{create_router, stage_engine, AppState},
+    teams::{methods, templates},
+    tools::ToolRunner,
+};
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::sync::OnceLock;
+use std::time::Duration;
+use tower::ServiceExt;
+
+const FAKE_CLAUDE: &str = r#"#!/bin/sh
+case "$1" in
+  auth) echo '{"loggedIn":true}'; exit 0 ;;
+esac
+for a; do last="$a"; done
+me=$(printf '%s\n' "$@" | sed -n 's/.*You are \([A-Za-z0-9]*\), .*/\1/p' | head -n 1)
+printf '%s\n' "$@" > "$KWNT_TEST_PROMPTS/$me-$(date +%s%N)"
+file="$KWNT_TEST_BEHAVE/$me"
+case "$last" in
+  *"as one numbered list"*) [ -f "$file.list" ] && file="$file.list" ;;
+  *"finished the task you delegated"*|*"tasks you delegated have ended"*) [ -f "$file.resume" ] && file="$file.resume" ;;
+esac
+if [ ! -f "$file" ]; then
+  echo '{"type":"result","is_error":false,"num_turns":1,"result":"Done."}'
+  exit 0
+fi
+first=$(head -n 1 "$file")
+case "$first" in
+  FAIL) echo "boom" >&2; exit 1 ;;
+  WAIT:*)
+    release="${first#WAIT:}"
+    i=0
+    while [ ! -f "$release" ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done
+    out=$(tail -n +2 "$file" | sed -e ':a' -e 'N' -e '$!ba' -e 's/\n/\\n/g') ;;
+  *) out=$(sed -e ':a' -e 'N' -e '$!ba' -e 's/\n/\\n/g' "$file") ;;
+esac
+printf '{"type":"result","is_error":false,"num_turns":1,"result":"%s"}\n' "$out"
+"#;
+
+struct Dirs {
+    prompts: PathBuf,
+    behave: PathBuf,
+}
+
+fn dirs() -> &'static Dirs {
+    static DIRS: OnceLock<Dirs> = OnceLock::new();
+    DIRS.get_or_init(|| {
+        let root = tempfile::tempdir().unwrap().keep();
+        let (bin, prompts, behave) = (root.join("bin"), root.join("prompts"), root.join("behave"));
+        for d in [&bin, &prompts, &behave] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let fake = bin.join("claude");
+        exe::write_executable(&fake, FAKE_CLAUDE);
+        std::env::set_var("KWNT_TEST_PROMPTS", &prompts);
+        std::env::set_var("KWNT_TEST_BEHAVE", &behave);
+        std::env::set_var("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()));
+        Dirs { prompts, behave }
+    })
+}
+
+/// What bot `name` replies (see the module doc); names are unique per test.
+fn behave(name: &str, reply: &str) {
+    std::fs::write(dirs().behave.join(name), reply).unwrap();
+}
+
+/// Prompts bot `name` got, oldest first.
+fn prompts_of(name: &str) -> Vec<String> {
+    let mut found: Vec<(u128, String)> = std::fs::read_dir(&dirs().prompts)
+        .unwrap()
+        .filter_map(|e| {
+            let e = e.ok()?;
+            let file = e.file_name().into_string().ok()?;
+            let ns = file.strip_prefix(&format!("{name}-"))?.parse().ok()?;
+            Some((ns, std::fs::read_to_string(e.path()).ok()?))
+        })
+        .collect();
+    found.sort();
+    found.into_iter().map(|(_, p)| p).collect()
+}
+
+async fn call(app: &Router, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(method)
+                .uri(uri)
+                .header("content-type", "application/json")
+                .body(body.map(|v| Body::from(v.to_string())).unwrap_or_else(Body::empty))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let s = resp.status();
+    let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    (s, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+}
+
+struct Env {
+    app: Router,
+    state: AppState,
+    data: PathBuf,
+    _tmp: tempfile::TempDir,
+}
+
+async fn setup() -> Env {
+    dirs();
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let db = Database::init(&data).await.unwrap();
+    // These turns predate the mission board, which is now on by default; keep it off here.
+    db.set_setting("mission_board", "false").await.unwrap();
+    // These chains predate keep-going turns; a stalled lead isn't nudged here.
+    db.set_setting("keep_going_turns", "0").await.unwrap();
+    // Laya is unreachable: turns use the kwant's preferred model, the fake claude
+    let config = Config {
+        data_dir: data.clone(),
+        laya_url: "http://127.0.0.1:9".into(),
+        browser_cdp_url: Some("http://127.0.0.1:9".into()),
+        ..Config::default()
+    };
+    let state = AppState::new(
+        config.clone(),
+        db,
+        ToolRunner::new(data.join("workspace")),
+        PermissionBroker::new(),
+        LayaRouter::new(config.laya_url.clone()),
+    );
+    Env { app: create_router(state.clone()), state, data, _tmp: tmp }
+}
+
+async fn add_bot(env: &Env, name: &str, title: &str) -> String {
+    let (s, v) = call(&env.app, "POST", "/api/kwants", Some(json!({"name": name, "title": title, "persona_prompt": "", "soul": "", "avatar_sprite": "default", "driver_type": "cli", "preferred_model": "claude"}))).await;
+    assert!(s.is_success(), "{s} {v}");
+    v["id"].as_str().or(v["kwant"]["id"].as_str()).unwrap().to_string()
+}
+
+/// A team led by the first of `bots` (name, title) with all of them in it; returns the team, its
+/// channel and the bot ids.
+async fn team(env: &Env, team: &str, bots: &[(&str, &str)]) -> (String, String, Vec<String>) {
+    let mut ids = Vec::new();
+    for (n, title) in bots {
+        ids.push(add_bot(env, n, title).await);
+    }
+    let (s, v) = call(&env.app, "POST", "/api/teams", Some(json!({"name": team, "lead_kwant_id": ids[0], "member_kwants": ids}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let team_id = v["id"].as_str().or(v["team"]["id"].as_str()).expect("the team's id").to_string();
+    let (_, channels) = call(&env.app, "GET", "/api/channels", None).await;
+    let channel = channels.as_array().unwrap().iter().find(|c| c["name"] == format!("team-{team}").as_str()).unwrap()["id"].as_str().unwrap().to_string();
+    (team_id, channel, ids)
+}
+
+async fn say_in(env: &Env, channel: &str, prompt: &str) {
+    let (s, v) = call(&env.app, "POST", "/api/chat/send", Some(json!({"channel_id": channel, "prompt": prompt, "sender_id": "user"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+}
+
+async fn messages(env: &Env, channel: &str) -> Vec<Message> {
+    env.state.db.list_messages(channel, 200).await.unwrap()
+}
+
+async fn wait_for<F, Fut>(what: &str, mut check: F)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    for _ in 0..300 {
+        if check().await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("timed out waiting for {what}");
+}
+
+/// What still runs for `channel`: a turn, or a job holding the chat or one of its hand-offs.
+/// - The person's message holds a job keyed by the chat until its turn, the hand-offs that run in that
+///   turn's task (a teammate's @mentions, in order, "once @An1 has the numbers" ones too) and the
+///   one list of asks are done (routes.rs `send_chat`, `execute_single_turn`). A lead resumed with
+///   results holds the chat too (delegation.rs `continue_lead`).
+/// - A lead's hand-off runs in a job keyed by its own id, not the chat's (delegation.rs `spawn_run`),
+///   and one parked behind another starts or fails in its prerequisite's `finish`. That job ends
+///   with the specialist's turn, before `finish` saves the result and resumes the lead (`run`
+///   drops it first), so a lead's test waits for the lead's resume ([`lead_resumed`]) before it settles.
+async fn running(env: &Env, channel: &str) -> Vec<String> {
+    let turns = &env.state.turns;
+    let mut what: Vec<String> = turns.active_turns().iter().map(|t| format!("{} turn of {} in {}", t.state, t.kwant_id, t.context_id)).collect();
+    if turns.has_job(channel) {
+        what.push(format!("a job holding the chat: {:?}", turns.job_keys_holding(channel)));
+    }
+    for d in env.state.db.list_delegations(None, None, 200).await.unwrap() {
+        if d.origin_channel_id.as_deref() == Some(channel) && turns.has_job(&d.id) {
+            what.push(format!("the hand-off to {} ({}): {:?}", d.specialist_kwant_id, d.status, turns.job_keys_holding(&d.id)));
+        }
+    }
+    what
+}
+
+/// Waits until the chat's dispatches have ended, then checks nothing starts there again.
+async fn settle(env: &Env, channel: &str) {
+    wait_for("the chat's dispatches to end", || async { running(env, channel).await.is_empty() }).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let late = running(env, channel).await;
+    assert!(late.is_empty(), "started in the chat after its dispatches ended: {late:?}");
+}
+
+/// Whether lead `name` was resumed with its hand-offs' results (the prompts of delegation.rs `continue_lead`).
+fn lead_resumed(name: &str) -> bool {
+    prompts_of(name).iter().any(|p| p.contains("tasks you delegated have ended") || p.contains("finished the task you delegated"))
+}
+
+async fn delegation_to(env: &Env, lead: &str, to: &str) -> Option<kwnt::db::threads::Delegation> {
+    env.state.db.list_delegations(Some(lead), None, 20).await.unwrap().into_iter().find(|d| d.specialist_kwant_id == to)
+}
+
+// --- helpers of this file ---
+
+/// The coding template's pinned instructions: a team with them takes part in the stage engine.
+fn coding_instructions() -> String {
+    templates::get("coding").expect("the coding template").instructions.clone()
+}
+
+/// The prompts `name` got that carry a "[Framework step]" block.
+fn step_prompts(name: &str) -> Vec<String> {
+    prompts_of(name).into_iter().filter(|p| p.contains("[Framework step]")).collect()
+}
+
+/// The team's changes as the person reads them.
+async fn changes(env: &Env, team_id: &str) -> Vec<Value> {
+    let (s, v) = call(&env.app, "GET", &format!("/api/teams/{team_id}/changes"), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    v.as_array().cloned().unwrap_or_else(|| v["changes"].as_array().cloned().expect("a list of changes"))
+}
+
+fn statuses(change: &Value) -> Vec<(String, String)> {
+    change["steps"].as_array().unwrap().iter().map(|s| (s["id"].as_str().unwrap().to_string(), s["status"].as_str().unwrap().to_string())).collect()
+}
+
+fn pair(id: &str, status: &str) -> (String, String) {
+    (id.to_string(), status.to_string())
+}
+
+/// The team's folder, where its turns run.
+fn team_folder(env: &Env, team: &str) -> PathBuf {
+    kwnt::tools::team_workspace_path(&kwnt::db::spaces::space_data_dir(&env.data, &SpaceId::default_space()), team, None, None)
+}
+
+/// A two-step Framework for these tests: the lead writes `specs/spec.md`, then a developer builds.
+fn register_two_step() {
+    let base = methods::get(methods::DEFAULT_ID).expect("kwant default").clone();
+    let mut m = base.clone();
+    m.id = "se-two".into();
+    m.name = "Two steps".into();
+    let plan = base.stages.iter().find(|s| s.id == "plan").unwrap();
+    let build = base.stages.iter().find(|s| s.id == "build").unwrap();
+    let mut spec = plan.clone();
+    spec.id = "spec".into();
+    spec.label = "Spec".into();
+    spec.artifact_path = Some("specs/spec.md".into());
+    m.stages = vec![spec, build.clone()];
+    m.tracks.all = vec!["spec".into(), "build".into()];
+    m.tracks.fewer = None;
+    methods::test_seams::register(m);
+}
+
+// --- tests ---
+
+/// kwant default on a coding team: the person's change goes plan → build, every step's bot gets its
+/// block with the pack rules, the record ends done with the tests' result, and nothing stops to ask.
+#[tokio::test]
+async fn kwant_default_walks_plan_then_build() {
+    let env = setup().await;
+    let (team_id, channel, _) = team(&env, "se-kwant", &[("TL1", "Tech Lead"), ("Be1", "Backend Engineer")]).await;
+    env.state.db.set_team_instructions(&team_id, &coding_instructions()).await.unwrap();
+    behave("TL1", "Plan: change the button's handler, then test it.\n@Be1 please build it.");
+    behave("TL1.resume", "Be1 built it and the tests pass.");
+    behave("Be1", "Built it.\ntest result: ok. 4 passed; 0 failed\nDone: the login button works.");
+    say_in(&env, &channel, "@TL1 fix the login button").await;
+    wait_for("Be1's turn", || async { !prompts_of("Be1").is_empty() }).await;
+    wait_for("the lead's resume", || async { lead_resumed("TL1") }).await;
+    settle(&env, &channel).await;
+
+    let tl = step_prompts("TL1");
+    assert_eq!(tl.len(), 1, "the lead gets the Plan block once");
+    assert!(tl[0].contains("step \"Plan\"") && tl[0].contains("Lead hat"), "{}", tl[0]);
+    assert!(!tl[0].contains("change's last step"), "plan isn't the last step");
+    // QA F1: no new stop for an existing coding lead
+    assert!(!tl[0].contains("wait for the person's OK"), "{}", tl[0]);
+    assert!(tl[0].contains(stage_engine::HAND_ON), "{}", tl[0]);
+    let be = step_prompts("Be1");
+    assert_eq!(be.len(), 1, "the developer gets the Build block once");
+    assert!(be[0].contains("step \"Build\"") && be[0].contains("Developer hat"), "{}", be[0]);
+    assert!(be[0].contains("change's last step"), "build asks for proof: {}", be[0]);
+    for rule in stage_engine::pack_rules() {
+        assert!(be[0].contains(rule.as_str()), "the pack rule {rule:?} is in the Build prompt");
+    }
+
+    let list = changes(&env, &team_id).await;
+    assert_eq!(list.len(), 1, "{list:?}");
+    let c = &list[0];
+    assert_eq!(c["framework_id"], "kwant");
+    assert_eq!(c["path"], "all");
+    assert_eq!(c["team_id"], team_id.as_str());
+    assert_eq!(c["title"], "fix the login button");
+    assert_eq!(c["tests_passed"], true);
+    assert!(c["pr_number"].is_null(), "no PR in df3a");
+    assert_eq!(statuses(c), [pair("plan", "done"), pair("build", "done")]);
+    assert!(!c["closed_at"].is_null(), "a finished change is closed");
+
+    // No new stop: nothing waits on the person, and the hand-off ran without an OK
+    let msgs = messages(&env, &channel).await;
+    assert!(msgs.iter().all(|m| !m.text.contains("[Framework step]")), "the block stays in prompts");
+    assert!(env.state.db.list_delegations(None, None, 20).await.unwrap().iter().all(|d| !d.is_open()), "no hand-off is left waiting");
+
+    // An unknown team has no list
+    let (s, v) = call(&env.app, "GET", "/api/teams/no-such-team/changes", None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{v}");
+}
+
+/// A step that makes a file stays `now` until the file exists: the next bot's hand-off gets no
+/// block, then once the file is there the list shows the step done and the next bot gets its block.
+#[tokio::test]
+async fn a_file_step_waits_for_its_file() {
+    register_two_step();
+    let env = setup().await;
+    let (team_id, channel, _) = team(&env, "se-files", &[("TL2", "Tech Lead"), ("Be2", "Backend Engineer")]).await;
+    env.state.db.set_team_framework(&team_id, Some("se-two"), None).await.unwrap();
+    behave("TL2", "Writing the spec first.\n@Be2 please build the search page.");
+    behave("TL2.resume", "Be2 waits for the spec.");
+    behave("Be2", "Built.\ntest result: ok. 2 passed; 0 failed");
+    say_in(&env, &channel, "@TL2 add a search page").await;
+    wait_for("Be2's turn", || async { !prompts_of("Be2").is_empty() }).await;
+    wait_for("the lead's resume", || async { lead_resumed("TL2") }).await;
+    settle(&env, &channel).await;
+
+    let tl = step_prompts("TL2");
+    assert!(!tl.is_empty() && tl[0].contains("step \"Spec\""), "the lead gets the Spec block: {tl:?}");
+    assert!(step_prompts("Be2").is_empty(), "no Build block while specs/spec.md is missing");
+    let c = &changes(&env, &team_id).await[0];
+    assert_eq!(c["framework_id"], "se-two");
+    assert_eq!(statuses(c), [pair("spec", "now"), pair("build", "upcoming")]);
+
+    let folder = team_folder(&env, "se-files");
+    std::fs::create_dir_all(folder.join("specs")).unwrap();
+    std::fs::write(folder.join("specs/spec.md"), "# Search\n").unwrap();
+    let c = &changes(&env, &team_id).await[0];
+    assert_eq!(statuses(c), [pair("spec", "done"), pair("build", "now")]);
+    assert_eq!(c["steps"][0]["file_path"], "specs/spec.md");
+
+    say_in(&env, &channel, "@Be2 build it now").await;
+    wait_for("Be2's Build block", || async { !step_prompts("Be2").is_empty() }).await;
+    settle(&env, &channel).await;
+    let be = step_prompts("Be2");
+    assert!(be[0].contains("step \"Build\"") && be[0].contains("change's last step"), "{}", be[0]);
+    let c = &changes(&env, &team_id).await[0];
+    assert_eq!(statuses(c), [pair("spec", "done"), pair("build", "done")]);
+    assert_eq!(c["tests_passed"], true);
+    assert_eq!(changes(&env, &team_id).await.len(), 1, "the follow-up joined the open change");
+}
+
+/// A Framework this build can't run yet: the change runs kwant default and says why.
+#[tokio::test]
+async fn an_unavailable_framework_falls_back_to_kwant_default() {
+    let env = setup().await;
+    let (team_id, channel, _) = team(&env, "se-fall", &[("TL3", "Tech Lead")]).await;
+    // Straight into the store: the API refuses it, an older or edited database may still hold it
+    env.state.db.set_team_framework(&team_id, Some("openspec"), None).await.unwrap();
+    behave("TL3", "Plan: fix the typo.");
+    say_in(&env, &channel, "@TL3 fix the typo on the home page").await;
+    wait_for("TL3's turn", || async { !prompts_of("TL3").is_empty() }).await;
+    settle(&env, &channel).await;
+
+    let c = &changes(&env, &team_id).await[0];
+    assert_eq!(c["framework_id"], "kwant");
+    let why = c["fallback_reason"].as_str().expect("a reason");
+    assert!(why.contains("runs kwant default") && !why.contains('\n'), "{why}");
+    let tl = step_prompts("TL3");
+    assert!(!tl.is_empty() && tl[0].contains("step \"Plan\"") && tl[0].contains(why), "{tl:?}");
+    assert_eq!(statuses(c)[0], pair("plan", "now"));
+}
+
+/// A hand-off on a team with a Framework other than kwant default carries the team, so the
+/// teammate is offered method_doc for the Framework's files.
+#[tokio::test]
+async fn a_handoff_on_a_framework_team_is_offered_method_doc() {
+    register_two_step();
+    let env = setup().await;
+    let (team_id, channel, ids) = team(&env, "se-doc", &[("TL4", "Tech Lead"), ("Be4", "Backend Engineer")]).await;
+    env.state.db.set_team_framework(&team_id, Some("se-two"), None).await.unwrap();
+    behave("TL4", "@Be4 please look at the spec template.");
+    say_in(&env, &channel, "@TL4 explain how we write specs").await;
+    wait_for("Be4's turn", || async { !prompts_of("Be4").is_empty() }).await;
+    wait_for("the lead's resume", || async { lead_resumed("TL4") }).await;
+    settle(&env, &channel).await;
+
+    let d = delegation_to(&env, &ids[0], &ids[1]).await.expect("the hand-off");
+    let thread = env.state.db.get_thread(&d.thread_id).await.unwrap().expect("its thread");
+    assert_eq!(thread.team_id.as_deref(), Some(team_id.as_str()));
+    assert!(kwnt::server::method_doc::offered_for(&env.state.db, thread.team_id.as_deref()).await);
+    assert!(changes(&env, &team_id).await.is_empty(), "a question starts no change");
+}
+
+/// QA F4: a team that isn't a coding team (no template, plain instructions) asks for a change:
+/// no bot gets a Framework step and the team has no change record.
+#[tokio::test]
+async fn a_non_coding_team_gets_no_steps_and_no_record() {
+    let env = setup().await;
+    let (team_id, channel, _) = team(&env, "se-plain", &[("TL5", "Support Lead"), ("Be5", "Backend Engineer")]).await;
+    env.state.db.set_team_instructions(&team_id, "Answer customers politely and keep replies short.").await.unwrap();
+    behave("TL5", "@Be5 please fix the signup form.");
+    behave("TL5.resume", "Be5 fixed it.\nDone: the signup form works.");
+    behave("Be5", "Fixed.\ntest result: ok. 3 passed; 0 failed\nDone: the signup form works.");
+    say_in(&env, &channel, "@TL5 fix the signup form").await;
+    wait_for("Be5's turn", || async { !prompts_of("Be5").is_empty() }).await;
+    wait_for("the lead's resume", || async { lead_resumed("TL5") }).await;
+    settle(&env, &channel).await;
+
+    assert!(!prompts_of("TL5").is_empty(), "the lead ran");
+    assert!(step_prompts("TL5").is_empty(), "no Framework step for the lead: {:?}", step_prompts("TL5"));
+    assert!(step_prompts("Be5").is_empty(), "no Framework step for the teammate: {:?}", step_prompts("Be5"));
+    assert!(changes(&env, &team_id).await.is_empty(), "no change record");
+}

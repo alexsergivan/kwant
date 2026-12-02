@@ -1,0 +1,24 @@
+{
+  "version": "0.10.4",
+  "date": "2026-12-02",
+  "highlights": [
+    {
+      "id": "approval-click",
+      "title": "Approvals name the button and the page",
+      "text": "When a bot asks to click something in its browser, the approval now says what and where, like “Hold Dec 12” on vila-zlatica.example/booking, instead of \"use the browser\".",
+      "image": null,
+      "open": null
+    },
+    {
+      "id": "search-notes-files",
+      "title": "Search finds your bots' notes and your files",
+      "text": "Search now lists matching notes from your bots' memory and your files with the chat results. Pick a note to open it on that bot's Memory tab, or a file to open it.",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": [
+    "The bot browser restarts itself when it stops answering, and popups close with the page that opened them.",
+    "A note the bot saved that reads like a rule now asks \"Keep this always?\", so you can pin it in one tap."
+  ]
+}

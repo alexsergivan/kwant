@@ -74,8 +74,10 @@ export function installHintKind(s: {
   ios: boolean;
   canPrompt: boolean;
   phoneCardOnScreen?: boolean;
+  /** search-notes-and-files: a sheet (search, or one opened from it) is open; the hint would sit over it. */
+  sheetOnScreen?: boolean;
 }): InstallHintKind {
-  if (s.standalone || s.dismissed || !s.phone || !s.secure || s.phoneCardOnScreen) return null;
+  if (s.standalone || s.dismissed || !s.phone || !s.secure || s.phoneCardOnScreen || s.sheetOnScreen) return null;
   if (s.canPrompt) return 'prompt';
   return s.ios ? 'ios' : null;
 }
@@ -213,5 +215,33 @@ export function trackAppHeight(win: Window = window): () => void {
   return () => {
     vv.removeEventListener('resize', update);
     vv.removeEventListener('scroll', update);
+  };
+}
+
+// search-notes-and-files: the same count for sheets (search, a bot's settings, the doc viewer), so the floating
+// InstallHint never covers an open sheet's rows or buttons on a phone.
+let sheets = 0;
+const sheetListeners = new Set<() => void>();
+const notifySheet = () => sheetListeners.forEach((fn) => fn());
+
+/** Call when a sheet opens; returns the close cleanup (safe to call twice). */
+export function sheetShown(): () => void {
+  sheets += 1;
+  notifySheet();
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
+    sheets -= 1;
+    notifySheet();
+  };
+}
+
+export const isSheetOnScreen = (): boolean => sheets > 0;
+
+export function subscribeSheet(fn: () => void): () => void {
+  sheetListeners.add(fn);
+  return () => {
+    sheetListeners.delete(fn);
   };
 }
