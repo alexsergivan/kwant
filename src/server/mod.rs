@@ -77,6 +77,7 @@ pub mod split_tool;
 pub mod quizmaster_live;
 pub mod desk_turns;
 pub mod outsider_turns;
+pub mod santa_desk;
 pub mod hires;
 pub mod concierge;
 pub mod guide;

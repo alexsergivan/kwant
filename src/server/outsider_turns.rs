@@ -116,6 +116,8 @@ pub(in crate::server) fn resume_as_outsider(chat: &Value, opts: &mut TurnOpts) {
     match chat["purpose"].as_str() {
         Some(super::telegram::customers::PURPOSE) => super::telegram::customers::customer_opts(opts),
         Some(super::desk_turns::PURPOSE) => super::desk_turns::guest_opts(opts),
+        // A resumed maker turn has no guest registered: kwnt's endpoint gives it no tool at all
+        Some(super::santa_desk::MAKER_PURPOSE) => super::santa_desk::maker_opts(opts),
         _ => {}
     }
 }
