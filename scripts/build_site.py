@@ -1055,13 +1055,13 @@ def expand(body, root):
 REEL = "assets/media/demo-h.mp4"
 REEL_VTT = "assets/media/demo-h.vtt"
 REEL_POSTERS = ("assets/media/demo-h-poster-960.webp", "assets/media/demo-h-poster.webp")
-REEL_DESC = ("kwant demo, 68 seconds. A team of bots shares one chat and hands off work; a risky step waits for your "
+REEL_DESC = ("kwant demo, 67 seconds. A team of bots shares one chat and hands off work; a risky step waits for your "
              "OK with the exact command, even from your phone. Ask for a quiz, a sign-up sheet or a Secret Santa and "
              "friends join with a QR code, or start from a ready-made team for your shop, inbox or code. It runs on "
              "your Mac, your PC, your own server or on Railway in one click. Recorded on a sample demo workspace, "
              "with no real account or repo.")
-# The real length (demos-v2/final/demo-h.json: 67.84 s, ffprobe-confirmed). The label never claims a full minute.
-REEL_LENGTH = "1:08"
+# The real length (demos-v2/final/demo-h.json: 67.00 s, ffprobe-confirmed). The label never claims a full minute.
+REEL_LENGTH = "1:07"
 
 
 def reel_markup(root):

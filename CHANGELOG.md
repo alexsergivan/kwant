@@ -11,6 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 - Point and Take over now scale a click against the frame actually drawn in the pane, not the newest one the stream has reported: a click could land on the wrong element right after a resize during a page's navigation (#1012)
 - kwant.si: /for/developers, /for/business and /for/everyone now show finished demo videos (D, B, E) instead of the Dec 1 rough cuts; the home hero's "Watch the demo" clip is now finished demo H too, replacing the older reel clip
+- kwant.si: /for/everyone's demo (E) reshot in a personal Home space with a real quiz dry run, QR join and three guests playing from their phones, replacing the earlier Trailhead-team cut
 
 ## [Mac 0.10.4] - 2026-12-02
 
