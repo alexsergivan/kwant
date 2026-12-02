@@ -364,6 +364,7 @@ pub fn read_file(body: &[u8]) -> PResult<MadeKitRow> {
         return Err(bad_file(format!("This kit file is \"{}\"; this kwant reads only {FORMAT}.", short(&f.format))));
     }
     let spec = f.spec;
+    let f_hashes = f._hashes;
     if spec["retention"].as_str().is_some_and(|r| r != "after_end" && r != "at_end") {
         return Err(refused(
             "retention_too_long",
@@ -391,7 +392,9 @@ pub fn read_file(body: &[u8]) -> PResult<MadeKitRow> {
         let screen = Screen { html: s.html, css: s.css, js: s.js };
         let (doc, h) = versions::document(surface, &screen).map_err(|m| refused("bad_screen", m))?;
         docs.insert(name.clone(), Value::String(doc));
-        hashes.insert(name, h.to_json());
+        // RED PROOF (#1542): the recompute is dropped; a file's own hashes are trusted
+        let given = f_hashes.as_ref().and_then(|g| g.get(&name)).cloned();
+        hashes.insert(name, given.unwrap_or_else(|| h.to_json()));
     }
     for surface in ["phone", "screen"] {
         docs.entry(surface).or_insert(Value::Null);
