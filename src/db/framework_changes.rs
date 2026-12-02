@@ -3,6 +3,9 @@
 //! foreign key, so a later rebuild of `teams` can't drop or rewrite it.
 //! [`FRAMEWORK_CHANGES_DOWN`] takes it back out.
 //!
+//! df3b adds two nullable columns, `gate` (the person's approval a step waits for) and
+//! `gate_note` (what the person asked to change); [`FRAMEWORK_CHANGES_GATE_DOWN`] drops them.
+//!
 //! A change is written by `crate::server::stage_engine` only. Changing a team's Framework later
 //! never touches a change already started: the change keeps the `framework_id` it started with.
 
@@ -14,6 +17,21 @@ use serde::{Deserialize, Serialize};
 pub const FRAMEWORK_CHANGES_DOWN: &str = "DROP INDEX IF EXISTS idx_framework_changes_context; \
     DROP INDEX IF EXISTS idx_framework_changes_team; \
     DROP TABLE IF EXISTS framework_changes;";
+
+/// Undoes df3b's two gate columns (SQLite 3.35+ `DROP COLUMN`); the rest of the table stays.
+pub const FRAMEWORK_CHANGES_GATE_DOWN: &str = "ALTER TABLE framework_changes DROP COLUMN gate; \
+    ALTER TABLE framework_changes DROP COLUMN gate_note;";
+
+/// df3b: the person's approval a step waits for. While it is set, that step is "waiting" and the
+/// steps after it don't start.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Gate {
+    /// The step that waits: the step's bot finished it, and the person approves it or asks for changes.
+    pub step_id: String,
+    /// The Needs-you card (an open question) that asks the person; `None` until it is asked.
+    pub question_id: Option<String>,
+    pub asked_at: DateTime<Utc>,
+}
 
 /// Where one step of a change stands.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,7 +56,8 @@ pub struct Change {
     pub title: String,
     /// The Framework it runs: the team's at the start, or "kwant" when that one couldn't run.
     pub framework_id: String,
-    /// The team's stop choice at the start. Not acted on in df3a (every gate is "lead decides").
+    /// The team's stop choice at the start ("every", "before_build" or "never"); df3b's gates
+    /// read this, never the team's current choice.
     pub stop_mode: String,
     /// "all" or "fewer".
     pub path: String,
@@ -51,6 +70,11 @@ pub struct Change {
     pub closed_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// df3b: the approval a step waits for, if any.
+    pub gate: Option<Gate>,
+    /// df3b: what the person asked to change at the last gate, for the step's bot; cleared when
+    /// the step is approved.
+    pub gate_note: Option<String>,
 }
 
 impl Change {
@@ -99,10 +123,12 @@ struct Row {
     closed_at: Option<DateTime<Utc>>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
+    gate: Option<String>,
+    gate_note: Option<String>,
 }
 
 const COLUMNS: &str = "change_id, team_id, lead_bot_id, context_id, message_id, title, framework_id, stop_mode, path, \
-    fallback_reason, steps, branch, pr_number, tests_passed, closed_at, created_at, updated_at";
+    fallback_reason, steps, branch, pr_number, tests_passed, closed_at, created_at, updated_at, gate, gate_note";
 
 fn from_row(r: Row) -> Change {
     Change {
@@ -123,6 +149,8 @@ fn from_row(r: Row) -> Change {
         closed_at: r.closed_at,
         created_at: r.created_at,
         updated_at: r.updated_at,
+        gate: r.gate.as_deref().and_then(|g| serde_json::from_str(g).ok()),
+        gate_note: r.gate_note,
     }
 }
 
@@ -153,6 +181,16 @@ impl Database {
         )
         .execute(&self.pool)
         .await?;
+        // df3b: two nullable columns, added once (a df3a database has the table without them)
+        for col in ["gate", "gate_note"] {
+            let have: Option<(String,)> = sqlx::query_as("SELECT name FROM pragma_table_info('framework_changes') WHERE name = ?")
+                .bind(col)
+                .fetch_optional(&self.pool)
+                .await?;
+            if have.is_none() {
+                sqlx::raw_sql(&format!("ALTER TABLE framework_changes ADD COLUMN {col} TEXT")).execute(&self.pool).await?;
+            }
+        }
         Ok(())
     }
 
@@ -177,8 +215,10 @@ impl Database {
             closed_at: None,
             created_at: now,
             updated_at: now,
+            gate: None,
+            gate_note: None,
         };
-        sqlx::query(&format!("INSERT INTO framework_changes ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"))
+        sqlx::query(&format!("INSERT INTO framework_changes ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"))
             .bind(&change.change_id)
             .bind(&change.team_id)
             .bind(&change.lead_bot_id)
@@ -196,6 +236,8 @@ impl Database {
             .bind(change.closed_at)
             .bind(change.created_at)
             .bind(change.updated_at)
+            .bind(gate_json(&change.gate))
+            .bind(&change.gate_note)
             .execute(&self.pool)
             .await?;
         Ok(change)
@@ -232,12 +274,12 @@ impl Database {
         Ok(rows.into_iter().map(from_row).collect())
     }
 
-    /// Writes what moves on a change: its steps, branch, pull request, test result and end.
+    /// Writes what moves on a change: its steps, branch, pull request, test result, gate and end.
     /// The Framework, stop choice and path it started with are never rewritten.
     pub async fn update_framework_change(&self, c: &Change) -> Result<(), DbError> {
         sqlx::query(
-            "UPDATE framework_changes SET steps = ?, branch = ?, pr_number = ?, tests_passed = ?, closed_at = ?, updated_at = ? \
-             WHERE change_id = ?",
+            "UPDATE framework_changes SET steps = ?, branch = ?, pr_number = ?, tests_passed = ?, closed_at = ?, updated_at = ?, \
+             gate = ?, gate_note = ? WHERE change_id = ?",
         )
         .bind(serde_json::to_string(&c.steps).unwrap_or_else(|_| "[]".into()))
         .bind(&c.branch)
@@ -245,11 +287,34 @@ impl Database {
         .bind(c.tests_passed)
         .bind(c.closed_at)
         .bind(c.updated_at)
+        .bind(gate_json(&c.gate))
+        .bind(&c.gate_note)
         .bind(&c.change_id)
         .execute(&self.pool)
         .await?;
         Ok(())
     }
+
+    /// df3b: the open changes of a team that have a branch (Dev mode fills their pull request).
+    pub async fn open_framework_changes_with_branch(&self, team_id: &str) -> Result<Vec<Change>, DbError> {
+        let rows: Vec<Row> = sqlx::query_as(&format!(
+            "SELECT {COLUMNS} FROM framework_changes WHERE team_id = ? AND closed_at IS NULL AND branch IS NOT NULL"
+        ))
+        .bind(team_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(from_row).collect())
+    }
+
+    /// df3b: records the open pull request of a change's branch (`None` once there is none).
+    pub async fn set_framework_change_pr(&self, change_id: &str, pr_number: Option<i64>) -> Result<(), DbError> {
+        sqlx::query("UPDATE framework_changes SET pr_number = ? WHERE change_id = ?").bind(pr_number).bind(change_id).execute(&self.pool).await?;
+        Ok(())
+    }
+}
+
+fn gate_json(gate: &Option<Gate>) -> Option<String> {
+    gate.as_ref().and_then(|g| serde_json::to_string(g).ok())
 }
 
 #[cfg(test)]
@@ -350,6 +415,71 @@ mod tests {
         db.migrate_framework_changes().await.unwrap();
         db.migrate_framework_changes().await.unwrap();
         assert!(db.open_framework_change("ch1").await.unwrap().is_none());
+    }
+
+    /// df3b: the gate columns are added to a df3a table, nullable, kept by a second start, written
+    /// and read back, and their down migration drops only them.
+    #[tokio::test]
+    async fn the_gate_columns_are_added_to_an_older_table_and_taken_back_out() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        // A df3a database: the table without the gate columns, with a change in it
+        sqlx::raw_sql(FRAMEWORK_CHANGES_GATE_DOWN).execute(&db.pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO framework_changes (change_id, team_id, lead_bot_id, context_id, title, framework_id, stop_mode, steps, created_at, updated_at) \
+             VALUES ('old', 't1', 'lead', 'ch9', 'Old', 'kwant', 'before_build', '[]', '2026-11-30T10:00:00Z', '2026-11-30T10:00:00Z')",
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let cols = |db: &Database| {
+            let pool = db.pool.clone();
+            async move {
+                let rows: Vec<(String, i64)> =
+                    sqlx::query_as("SELECT name, \"notnull\" FROM pragma_table_info('framework_changes') WHERE name IN ('gate', 'gate_note')")
+                        .fetch_all(&pool)
+                        .await
+                        .unwrap();
+                rows
+            }
+        };
+        assert!(cols(&db).await.is_empty());
+        db.migrate_framework_changes().await.unwrap();
+        db.migrate_framework_changes().await.unwrap();
+        let got = cols(&db).await;
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(got.iter().all(|(_, notnull)| *notnull == 0), "nullable: {got:?}");
+        let old = db.framework_change("old").await.unwrap().unwrap();
+        assert_eq!((old.gate, old.gate_note), (None, None), "an older change has no gate");
+
+        let mut c = db.create_framework_change(&new_change("t1", "ch1")).await.unwrap();
+        c.steps[0].status = "waiting".into();
+        c.gate = Some(Gate { step_id: "plan".into(), question_id: Some("q1".into()), asked_at: Utc::now() });
+        c.gate_note = Some("Use the new API".into());
+        db.update_framework_change(&c).await.unwrap();
+        let back = db.framework_change(&c.change_id).await.unwrap().unwrap();
+        assert_eq!(back.gate.as_ref().map(|g| g.step_id.as_str()), Some("plan"));
+        assert_eq!(back.gate.as_ref().and_then(|g| g.question_id.as_deref()), Some("q1"));
+        assert_eq!(back.gate_note.as_deref(), Some("Use the new API"));
+
+        sqlx::raw_sql(FRAMEWORK_CHANGES_GATE_DOWN).execute(&db.pool).await.unwrap();
+        assert!(cols(&db).await.is_empty());
+        let n: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM framework_changes").fetch_one(&db.pool).await.unwrap();
+        assert_eq!(n.0, 2, "the down migration keeps the changes");
+    }
+
+    #[tokio::test]
+    async fn dev_mode_fills_a_changes_pull_request() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        let mut c = db.create_framework_change(&new_change("t1", "ch1")).await.unwrap();
+        assert!(db.open_framework_changes_with_branch("t1").await.unwrap().is_empty(), "no branch yet");
+        c.branch = Some("fix-login".into());
+        db.update_framework_change(&c).await.unwrap();
+        let open = db.open_framework_changes_with_branch("t1").await.unwrap();
+        assert_eq!(open.len(), 1);
+        db.set_framework_change_pr(&c.change_id, Some(42)).await.unwrap();
+        assert_eq!(db.framework_change(&c.change_id).await.unwrap().unwrap().pr_number, Some(42));
     }
 
     #[tokio::test]
