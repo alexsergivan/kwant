@@ -349,6 +349,21 @@ test('a closed change with a waiting step has ended: not counted, no amber, the 
     document.body.replaceChildren();
   }
 
+  // QA N1: a BMad change that ended at Build with the Review skipped names the Build on the phone line.
+  const [bmad] = parsed([fx.BMAD_ENDED]);
+  assert.equal(b.changeState(bmad), 'ended');
+  assert.deepEqual(b.buildingCounts([bmad]), { open: 0, waiting: 0 });
+  {
+    const host = await panel([bmad], { phone: true });
+    const el = card(host, 'ch-help-ended');
+    assert.match(text(el.querySelector('[data-building-line]')), /^Ended · Build · /);
+    assert.equal(text(el.querySelector('[data-building-line]')), 'Ended · Build · Not confirmed');
+    assert.equal(text(el.querySelector('[data-building-footer="ended"] p')), 'Ended · the Build wasn’t confirmed');
+    assert.equal(el.querySelector('[data-step="review"]').dataset.status, 'skipped');
+    assert.doesNotMatch(el.outerHTML, /amber/);
+    document.body.replaceChildren();
+  }
+
   // The tab and the sidebar row: only the open ones count.
   changesStatus = 200;
   changesBody = [...fx.ALL, fx.CLOSED_FAILED];

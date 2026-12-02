@@ -137,5 +137,19 @@ export const CLOSED_FAILED = {
   closed_at: '2026-12-02T13:10:00Z',
 };
 
+/** BMad Method, ended at Build: the server's end() left the Build `waiting` and marked the Review `skipped`
+ * (QA N1: the phone line must name the Build, not the last skipped step). */
+export const BMAD_ENDED = {
+  ...DONE,
+  change_id: 'ch-help-ended',
+  title: 'Search the help articles by tag',
+  branch: 'kwant/help-tags',
+  pr_number: null,
+  tests_passed: false,
+  steps: DONE.steps.map((s) =>
+    s.id === 'build' ? { ...s, status: 'waiting' } : s.id === 'review' ? { ...s, status: 'skipped', file_path: null, file_url: null } : s,
+  ),
+};
+
 export const ALL = [BUILDING, WAITING, DONE];
 export { otto, pip, bea, rex };

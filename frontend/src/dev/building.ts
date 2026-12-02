@@ -135,8 +135,11 @@ export function shownChange(c: Change): Change {
 /** design.md §3: the Tested sticker only when the review step's test check passed (`tests_passed: true`). */
 export const earnsTested = (c: Change): boolean => c.tests_passed === true;
 
-/** The step the card points at: the waiting one, else the one in progress, else the last reached. */
+/** The step the card points at: on an ended change's shown copy the unconfirmed one (later steps are `skipped`,
+ *  so the last reached would name the wrong step), else the waiting one, else the one in progress, else the last reached. */
 export function currentIndex(c: Change): number {
+  const u = c.steps.findIndex((s) => s.status === 'unconfirmed');
+  if (u >= 0) return u;
   const w = c.steps.findIndex((s) => s.status === 'waiting');
   if (w >= 0) return w;
   const n = c.steps.findIndex((s) => s.status === 'now');
