@@ -16,8 +16,12 @@ RUN npm run build
 FROM rust:1-bookworm AS build
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
-COPY build.rs ./
+COPY build.rs build_manual.rs ./
 COPY packs packs
+# build.rs builds the kwant manual (kwant_help) from these: the features registry, the docs pages, What's new
+COPY docs/manual docs/manual
+COPY site-src site-src
+COPY frontend/src/whatsnew frontend/src/whatsnew
 COPY src src
 COPY docker docker
 COPY --from=web /app/frontend/dist frontend/dist

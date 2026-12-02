@@ -1,8 +1,11 @@
 {
-  "clip-handoff": "0.10.0",
-  "clip-approval": "0.10.0",
-  "clip-v090-point-at-it": "0.10.0",
-  "clip-spaces-routine": "0.10.0",
-  "clip-v090-review-inbox": "0.10.0",
-  "reel": "0.9.9"
+  "clip-handoff": "0.10.3",
+  "clip-approval": "0.10.3",
+  "clip-v090-point-at-it": "0.10.3",
+  "clip-spaces-routine": "0.10.3",
+  "clip-v090-review-inbox": "0.10.3",
+  "clip-v69-pill": "0.10.3",
+  "clip-v611-react": "0.10.3",
+  "reel": "0.9.9",
+  "reel-team": "0.9.9"
 }
