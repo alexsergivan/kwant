@@ -161,9 +161,17 @@ fn the_prompt_lists_only_the_packs_files_and_says_never_merge() {
     for f in &m.repo_files {
         assert!(p.contains(&format!("   - `{f}`")), "{f} listed");
     }
-    // Exactly the pack's files are listed as files to copy, nothing else
-    let listed: Vec<&str> = p.lines().filter(|l| l.starts_with("   - `")).collect();
-    assert_eq!(listed.len(), m.repo_files.len(), "{listed:?}");
+    // Step 2 lists exactly the pack's files to copy, nothing else
+    let step2 = p.split("\n2. Copy").nth(1).unwrap().split("\n3. Commit").next().unwrap();
+    let listed: Vec<&str> = step2.lines().filter(|l| l.starts_with("   - `")).collect();
+    let want: Vec<String> = m.repo_files.iter().map(|f| format!("   - `{f}`")).collect();
+    assert_eq!(listed, want, "{step2}");
+    // The PR body in step 5 names the same files again, and no others
+    let step5 = p.split("\n5. Open").nth(1).unwrap().split("\n6. Reply").next().unwrap();
+    let in_body: Vec<&str> = step5.lines().filter(|l| l.starts_with("   - `")).collect();
+    assert_eq!(in_body, want, "{step5}");
+    // Every file line in the prompt is one of the pack's files
+    assert_eq!(p.lines().filter(|l| l.trim_start().starts_with("- `")).count(), 2 * m.repo_files.len(), "{p}");
     for want in [
         "`kwant/add-bmad-files`",
         "Copy exactly these 3 files, byte for byte, and nothing else",
@@ -200,6 +208,9 @@ fn the_prompt_is_fence_safe() {
     assert!(inside[0].starts_with("repo: acme/web"));
     assert!(inside[1].starts_with("default branch: main"));
     assert!(!p.lines().any(|l| l.starts_with("2. Delete")), "{p}");
+    // Nothing else in the prompt names the fence tags, so the one fence is the only one
+    let plain = turn_prompt(m, "acme/web", Some("main"));
+    assert_eq!((plain.matches("<task>").count(), plain.matches("</task>").count()), (1, 1), "{plain}");
 }
 
 #[test]

@@ -253,9 +253,11 @@ async fn add_refuses_with_plain_codes_and_changes_nothing() {
         (json!({"team_id": web}), 400, "bad_request"),
         (json!({"team_id": web, "framework_id": "bmad", "extra": 1}), 400, "bad_request"),
         (json!({"team_id": "no-such-team", "framework_id": "bmad"}), 404, "not_found"),
-        // Plain is on kwant default; spec-kit has no files
+        // Plain is on kwant default, Web isn't on kwant default, and kwant default has no files.
+        // (Only kwant default and BMad Method are available on every base this test runs on.)
         (json!({"team_id": plain, "framework_id": "bmad"}), 409, "no_files"),
-        (json!({"team_id": web, "framework_id": "spec-kit"}), 409, "no_files"),
+        (json!({"team_id": web, "framework_id": "kwant"}), 409, "no_files"),
+        (json!({"team_id": plain, "framework_id": "kwant"}), 409, "no_files"),
         // A local-only folder
         (json!({"team_id": local, "framework_id": "bmad"}), 409, "not_linked"),
     ] {
