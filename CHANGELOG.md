@@ -8,10 +8,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.10.4] - 2026-12-02
+
+kwant 0.10.4: a bot browser that restarts itself when it stops answering, approvals that name the button and the page a bot will click and search that also finds your bots' notes and your files.
+
+### Added
+- In Manage bot › Memory, a note the bot saved that reads like a rule or opening hours now asks "Keep this always?" with Keep and Not now. Keep pins the note, so the bot reads it every turn, even in a long list; Not now stops asking about that note. Nothing is pinned until you tap Keep, and kwant stops asking once 10 notes are pinned. For now it recognises rules and hours written in English (#1519, #1525)
+- **Search finds your bots' notes and your files.** Search now shows Notes (what your bots keep in their memory) and Files (space docs and files sent in chat) with the chat results, in one list you move through with ↑↓ and Enter. A note opens that bot's Memory tab with the note highlighted; a doc opens in the viewer, and Esc takes you back to your search; a file sent in chat jumps to its message. If a file is gone, search says so under the row instead of opening a broken page. On a phone the rows are bigger and the install banner stays out of the way (#1509)
+
 ### Changed
+- When a bot asks to click something in its browser, the approval now names the button it will click and the page it's on, like “Hold Dec 12” on vila-zlatica.example/booking, instead of "use the browser": on the approval card, in the notification, in the Inbox title and in the Needs you line. This works also when the bot picked the button by its number on the page rather than by its words. The page shows only the site and path: sign-ins, ports, queries and anything that looks like a key are left out, and a checkout page is named only once (#1522, #1524)
 - The Custom API docs now say MCP tools are offered on Anthropic-Messages servers too, not only OpenAI-chat ones (#1219)
 
 ### Fixed
+- The bot browser now restarts itself when the link to it inside its container stops, instead of staying unreachable until someone restarts it by hand. A popup a page opened and left behind (an abandoned sign-in, a link that opened a new tab) now closes with that page, so popups no longer pile up and wear the browser down. When the bot browser can't be reached, its panel now points to Restart browser and the machine running kwant instead of blaming Docker (#1508)
 - A flaky Telegram test is steady again: its "nothing listens" port is now held for the whole test, so a parallel test's server can't be given it and turn a refused connection into a real answer (#1508)
 
 ## [Mac 0.10.3] - 2026-12-01
