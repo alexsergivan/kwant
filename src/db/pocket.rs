@@ -1046,6 +1046,16 @@ impl Database {
         Ok(done.rows_affected() > 0)
     }
 
+    /// pa12 DS8: every version still `checking` becomes `failed` with `report`. Only called at
+    /// server start, when no check can be running, so any `checking` row is one a restart cut off.
+    pub async fn pocket_app_versions_fail_checking(&self, report: &str) -> Result<u64, DbError> {
+        let done = sqlx::query("UPDATE pocket_app_versions SET state = 'failed', report = ? WHERE state = 'checking'")
+            .bind(report)
+            .execute(&self.pool)
+            .await?;
+        Ok(done.rows_affected())
+    }
+
     /// Makes `version` the live one, if its state is one of `from`: the live one before it
     /// becomes `old_to` (with `old_report`, if given), and the pocket takes the version's spec and
     /// title and bumps its own version, in one transaction. `false` (nothing changed) when the
