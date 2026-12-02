@@ -337,6 +337,11 @@ pub async fn read(state: &AppState, mode: &DevRepoRow, h: &History<'_>, forge: O
     let Some(forge) = forge else { return Ok(()) };
     // Open PRs
     let pulls = forge.open_changes(&mode.branch, cache).await?;
+    // df3b: a coding team's open change whose branch has an open PR shows its number
+    if let Some(team) = mode.team.as_deref() {
+        let heads: Vec<(u64, &str)> = pulls.iter().map(|p| (p.number, p.head_branch.as_str())).collect();
+        crate::server::stage_engine::fill_pr_numbers(state, team, &heads).await;
+    }
     reviews(state, h, forge, mode, &kwants, &pulls).await?;
 
     // CI that was still running

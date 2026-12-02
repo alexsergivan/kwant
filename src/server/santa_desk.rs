@@ -268,8 +268,9 @@ pub const GIFT_TOO_FAR: &str = "The gift day has to be within the next 60 days."
 pub const REVEAL_ON_GIFT_DAY: &str = "The reveal has to be on the gift day.";
 pub const SWITCHED_OFF: &str = "Making a Secret Santa isn't available here right now. Please try again later.";
 /// santa-public round 4: what a make desk's guest reads when its bot asked for a person or had no
-/// reply it could send. Nobody reads a public desk, so it never waits for a host.
-pub const NO_HOST: &str = "I can only set up Secret Santas here, and nobody else reads this chat. \
+/// reply it could send. Nobody answers on a public desk, so it never waits for a host. The desk's
+/// owner can still read the chat (the guest notice says so), so this line only says no one replies.
+pub const NO_HOST: &str = "I can only set up Secret Santas here, and no one else replies in this chat. \
      Tell me about your group (how many people, the budget and the gift day) and I'll make yours.";
 /// santa-public round 5: Santa's line past a make desk's daily cap (the kit sends it itself).
 pub use desk::RESTING;
@@ -434,6 +435,14 @@ pub async fn call(state: &AppState, scope: &SelfScope, maker: &Maker, args: &Val
 mod tests {
     use super::*;
     use crate::pocket::kits::{Kit, KitCtx, Player, Viewer};
+
+    /// The guest notice says the desk's owner and Santa read the chat; Santa must not say otherwise.
+    #[test]
+    fn no_host_says_no_one_replies_not_that_no_one_reads() {
+        assert!(NO_HOST.contains("no one else replies in this chat"), "{NO_HOST}");
+        assert!(!NO_HOST.contains("reads") && !NO_HOST.contains("nobody"), "{NO_HOST}");
+        assert!(NO_HOST.ends_with("Tell me about your group (how many people, the budget and the gift day) and I'll make yours."), "{NO_HOST}");
+    }
 
     fn now() -> DateTime<Utc> {
         DateTime::parse_from_rfc3339("2026-12-01T12:00:00Z").unwrap().with_timezone(&Utc)
