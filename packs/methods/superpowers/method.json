@@ -3,20 +3,33 @@
   "id": "superpowers",
   "name": "Superpowers",
   "best_for": "Disciplined build loops: tests first, a review between tasks.",
-  "roles": [],
-  "stages": [],
-  "tracks": { "all": [], "fewer": null },
-  "detect": [],
-  "files_line": "Writes plans in your repo and builds in a worktree.",
+  "roles": [
+    { "role_id": "lead", "label": "Lead", "preset_hint": "lead" },
+    { "role_id": "dev", "label": "Builder", "preset_hint": ["frontend", "backend"] },
+    { "role_id": "reviewer", "label": "Reviewer", "preset_hint": "qa" }
+  ],
+  "stages": [
+    { "id": "brainstorm", "label": "Brainstorm", "role_id": "lead", "artifact_path": null, "text_file": "stages/brainstorm.md", "reads": [], "gate": "person" },
+    { "id": "plan", "label": "Plan", "role_id": "lead", "artifact_path": null, "text_file": "stages/plan.md", "reads": [], "gate": "person" },
+    { "id": "build", "label": "Build", "role_id": "dev", "artifact_path": null, "text_file": "stages/build.md", "reads": [], "gate": "auto" },
+    { "id": "review", "label": "Code review", "role_id": "reviewer", "artifact_path": null, "text_file": "stages/review.md", "reads": [], "gate": "auto" },
+    { "id": "finish", "label": "Finish", "role_id": "dev", "artifact_path": null, "text_file": "stages/finish.md", "reads": [], "gate": "person" }
+  ],
+  "tracks": {
+    "all": ["brainstorm", "plan", "build", "review", "finish"],
+    "fewer": null
+  },
+  "detect": ["docs/superpowers/"],
+  "files_line": "Writes its designs and plans in docs/superpowers/ in your repo.",
   "source": {
     "repo": "https://github.com/obra/superpowers",
-    "version": "",
-    "commit": "",
+    "version": "v7.0.2",
+    "commit": "22f0b463e7a5e579904dd6211a520321035526f7",
     "license": "MIT",
     "attribution": "Jesse Vincent",
-    "trademark_note": "",
+    "trademark_note": "Superpowers is a project of Jesse Vincent and Prime Radiant. kwant is compatible with Superpowers; it is not endorsed by or affiliated with Jesse Vincent or Prime Radiant.",
     "telemetry_off_env": { "DO_NOT_TRACK": "1", "SUPERPOWERS_DISABLE_TELEMETRY": "true", "DISABLE_TELEMETRY": "1" }
   },
   "cost_line": null,
-  "available": false
+  "available": true
 }

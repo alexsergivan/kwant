@@ -156,6 +156,18 @@ mod tests {
     }
 
     #[test]
+    fn lists_and_reads_the_openspec_files() {
+        let (out, err) = run(&json!({"method_id": "openspec"}));
+        assert!(!err, "{out}");
+        for f in ["- method.json (", "- README.md (", "- LICENSE (", "- stages/explore.md (", "- stages/propose.md (", "- stages/archive.md ("] {
+            assert!(out.contains(f), "{f} missing in {out}");
+        }
+        let (out, err) = run(&json!({"method_id": "openspec", "path": "stages/propose.md"}));
+        assert!(!err, "{out}");
+        assert!(out.starts_with("--- openspec/stages/propose.md ---\nYou are the Lead. Propose one change"), "{out}");
+    }
+
+    #[test]
     fn lists_and_reads_the_spec_kit_files() {
         let (out, err) = run(&json!({"method_id": "spec-kit"}));
         assert!(!err, "{out}");
@@ -165,6 +177,18 @@ mod tests {
         let (out, err) = run(&json!({"method_id": "spec-kit", "path": "stages/specify.md"}));
         assert!(!err, "{out}");
         assert!(out.starts_with("--- spec-kit/stages/specify.md ---\nYou write the feature's spec"), "{out}");
+    }
+
+    #[test]
+    fn lists_and_reads_the_superpowers_files() {
+        let (out, err) = run(&json!({"method_id": "superpowers"}));
+        assert!(!err, "{out}");
+        for f in ["- method.json (", "- README.md (", "- LICENSE (", "- stages/brainstorm.md (", "- stages/finish.md ("] {
+            assert!(out.contains(f), "{f} missing in {out}");
+        }
+        let (out, err) = run(&json!({"method_id": "superpowers", "path": "stages/build.md"}));
+        assert!(!err, "{out}");
+        assert!(out.starts_with("--- superpowers/stages/build.md ---\nYou build the approved plan one task at a time"), "{out}");
     }
 
     #[test]
@@ -194,8 +218,9 @@ mod tests {
             assert!(out.starts_with("Can't read"), "{path:?}: {out}");
         }
         // A file of another Framework isn't reachable through this one
-        let (out, err) = run(&json!({"method_id": "openspec", "path": "README.md"}));
-        assert!(err && out.contains("openspec has no file \"README.md\". Its files: method.json."), "{out}");
+        // (every built-in has a README.md now, so ask for a step only Superpowers has)
+        let (out, err) = run(&json!({"method_id": "openspec", "path": "stages/brainstorm.md"}));
+        assert!(err && out.contains("openspec has no file \"stages/brainstorm.md\". Its files: "), "{out}");
     }
 
     #[test]

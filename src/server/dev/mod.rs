@@ -14,6 +14,7 @@ pub mod facts;
 pub mod fix_it;
 pub mod floor;
 pub mod forge;
+pub mod framework_offers;
 pub mod git;
 pub mod generate;
 pub mod landed;

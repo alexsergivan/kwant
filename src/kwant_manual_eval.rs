@@ -4,6 +4,8 @@
 //! A line is `group<TAB>question<TAB>expected[<TAB>screen id<TAB>screen path joined with ›]`.
 //! `expected` is an entry id (or `a|b`: either is right) that must be the best match,
 //! `NOT_FOUND`, or `versions:0.10.6,0.10.5` (newest first; `+fixed` when the fixes are asked for).
+//! In the question and `expected`, `@0` is the newest version in the changelog, `@1` the one
+//! before it, and so on, so the lines about "what's new" and "since" hold after every release.
 
 use super::*;
 
@@ -41,10 +43,31 @@ pub fn right(a: &Answer, expected: &str) -> bool {
     }
 }
 
+/// `line` with each `@N` replaced by the Nth newest changelog version (`@0` is the newest).
+pub fn relative(line: &str) -> String {
+    let list = changelog_versions();
+    let mut out = String::new();
+    let mut rest = line;
+    while let Some(at) = rest.find('@') {
+        out.push_str(&rest[..at]);
+        let digits: String = rest[at + 1..].chars().take_while(char::is_ascii_digit).collect();
+        if digits.is_empty() {
+            out.push('@');
+        } else {
+            let n: usize = digits.parse().unwrap();
+            out.push_str(list.get(n).and_then(|e| e.version).unwrap_or_else(|| panic!("@{n}: the changelog has {} versions", list.len())));
+        }
+        rest = &rest[at + 1 + digits.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Runs every line of `tsv`.
 pub fn run(tsv: &str) -> Vec<Line> {
     let mut out = Vec::new();
     for line in tsv.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')) {
+        let line = relative(line);
         let f: Vec<&str> = line.split('\t').collect();
         assert!(f.len() >= 3, "eval line needs group, question and expected: {line:?}");
         let screen = f.get(3).filter(|s| !s.is_empty()).map(|id| Screen {
