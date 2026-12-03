@@ -1,0 +1,1582 @@
+//! df3a, the stage engine: a coding team's request walks its Framework's steps.
+//!
+//! - **A change** ([`crate::db::framework_changes`]) starts when the person's message in a coding
+//!   team's chat asks for a change (a fix, an addition) and no change of that chat is open. It
+//!   keeps the team's Framework and stop choice as they were then. A later message in the same chat
+//!   is part of the open change (a follow-up, a go-ahead, an answer).
+//! - **The step's text** reaches the bot doing the current step: [`before_turn`] gives its turn a
+//!   "[Framework step]" block (see [`super::frameworks::stage_block`]) after the skills block, so
+//!   the skills limits are untouched. The hat is the role's label only.
+//! - **A step is done** when its file exists on the change's branch (a step with an artifact),
+//!   when a bot that wears a later step starts work on it through the usual hand-off (a step with
+//!   none), or when its bot's reply ends with `Done:`. The last step asks for proof (test output, a
+//!   screenshot or a file) and [`proof`] reads it.
+//! - **The person's gates (df3b).** A step whose gate is "person" stops for the person's approval
+//!   when the change's own `stop_mode` (taken at its start, never the team's current one) says so:
+//!   `every` at each such step, `before_build` once, at the last one before the build ([`stops_after`]),
+//!   `never` not at all. Instead of moving past it the step becomes "waiting" with a Needs-you card
+//!   ([`ask_gate`]); a hand-off to a bot of a later step is refused while it waits ([`hold_handoff`]),
+//!   and the person answers on the card or with `POST …/gate` ([`gate`]).
+//! - A step without its file or proof when the chain ends is "waiting" too, which only shows.
+//! - **Can't run it.** A Framework this build doesn't have, or one that isn't available, runs kwant
+//!   default for that change, with a one-line reason on the change.
+//! - **Pack rules stay.** The Coding pack's "Never without you" lines are in every step's prompt:
+//!   the team's pinned instructions carry them, and a step block adds any line they lack.
+//!
+//! `GET /api/teams/:id/changes` ([`list`]) lists a team's changes for the person;
+//! `POST /api/teams/:id/changes/:change_id/gate` ([`gate`]) approves a waiting step or asks for changes.
+
+use super::routes::TurnScope;
+use super::AppState;
+use crate::db::framework_changes::{Change, Gate, NewChange, StepState};
+use crate::db::models::{Kwant, Message, Team};
+use crate::db::questions::{QuestionPlace, QuestionReason};
+use crate::db::waiting::NewWaitingItem;
+use crate::teams::methods::{self, Hat, Method, Stage, DEFAULT_ID};
+use axum::{
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    Json,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::path::{Path as FsPath, PathBuf};
+use std::sync::OnceLock;
+
+/// Said to a bot's turn token on the list (the auth layer refuses it first, in the same words).
+pub const LIST_REFUSAL: &str = "only the person reads a team's changes";
+/// An open change nobody moved for this long is ended when the person asks for something new.
+pub const STALE_HOURS: i64 = 24;
+/// Hand-offs followed back to the team chat at most (a hand-off's own hand-off, …).
+const MAX_HOPS: usize = 6;
+/// Characters of the person's message a change's title keeps.
+const TITLE_CHARS: usize = 80;
+/// Changes the list returns at most.
+const LIST_LIMIT: i64 = 50;
+/// The template a team made from the Coding pack records.
+const CODING_TEMPLATE: &str = "coding";
+/// Said to a bot's turn token on the gate (the auth layer refuses it first).
+pub const GATE_REFUSAL: &str = "only the person approves a step";
+/// The gate card's two choices; an answer other than these is a note asking for changes.
+pub const APPROVE: &str = "Approve";
+pub const ASK_CHANGES: &str = "Ask for changes";
+/// Characters of a note asking for changes kept at most.
+pub const NOTE_CHARS: usize = 2000;
+/// Characters of the change's title the card's line keeps (design.md §4).
+const CARD_TITLE_CHARS: usize = 40;
+/// The meta key of a gate card's chat message.
+pub const GATE_KEY: &str = "stage_gate";
+
+/// One change's read-modify-write at a time: a lead's turn and its hand-offs can end together.
+static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+// ── The Coding pack's rules ─────────────────────────────────────────────────────────────────
+
+/// The Coding pack's "Never without you" lines, as the pack writes them ("- Never merge, …").
+pub fn pack_rules() -> &'static [String] {
+    static RULES: OnceLock<Vec<String>> = OnceLock::new();
+    RULES.get_or_init(|| {
+        let Some(coding) = crate::teams::templates::get(CODING_TEMPLATE) else {
+            return Vec::new();
+        };
+        let Some((_, after)) = coding.instructions.split_once("Never without you") else {
+            return Vec::new();
+        };
+        after.lines().map(str::trim).take_while(|l| l.is_empty() || l.starts_with("- ")).filter(|l| !l.is_empty()).map(str::to_string).collect()
+    })
+}
+
+/// The pack's rules `instructions` (a team's pinned text) doesn't carry word for word.
+fn missing_rules(instructions: Option<&str>) -> Vec<&'static str> {
+    let have = instructions.unwrap_or("");
+    pack_rules().iter().filter(|r| !have.contains(r.as_str())).map(String::as_str).collect()
+}
+
+/// kwant default's plan step 5 ends with this approval line (packs/methods/kwant/stages/plan.md).
+pub const WAIT_FOR_OK: &str = "For anything bigger, wait for the person's OK.";
+/// What a step prompt says instead when the change doesn't stop after this step (`never`, or not
+/// the `before_build` stop): no stop the person didn't choose.
+pub const HAND_ON: &str = "For anything bigger, post the plan, then hand each step on.";
+/// What a stop step's prompt says instead (df3b): the person approves before the next step starts.
+pub const GATE_LINE: &str = "When it's ready, post it and end your reply with `Done:`. The person approves it on a card \
+    before the next step starts, so don't hand the next step on yet.";
+
+/// Whether a team's requests walk Framework steps: a team made from the Coding pack, a team whose
+/// pinned instructions carry the pack's rules (one discovered from a repo), or a team the person
+/// set to a Framework other than kwant default. Any other team (inbox, sales, …) is untouched:
+/// kwant default's plan steps would be news there.
+pub fn takes_part(framework_id: &str, template_id: Option<&str>, instructions: Option<&str>) -> bool {
+    framework_id != DEFAULT_ID || template_id == Some(CODING_TEMPLATE) || (!pack_rules().is_empty() && missing_rules(instructions).is_empty())
+}
+
+/// The Framework a change runs: the team's, or kwant default with the reason when this build
+/// doesn't have it or it isn't available.
+pub fn resolve(framework_id: &str) -> (&'static Method, Option<String>) {
+    let kwant = || methods::get(DEFAULT_ID).expect("kwant default is built in");
+    match methods::get(framework_id) {
+        Some(m) if m.available && !m.stages.is_empty() => (m, None),
+        Some(m) => (kwant(), Some(format!("{} isn't available yet, so this change runs kwant default.", m.name))),
+        None => (kwant(), Some(format!("There's no Framework called {framework_id:?} in this build, so this change runs kwant default."))),
+    }
+}
+
+fn stage<'a>(method: &'a Method, step_id: &str) -> Option<&'a Stage> {
+    method.stages.iter().find(|s| s.id == step_id)
+}
+
+/// The steps a change walks, the first one "now".
+fn first_steps(method: &Method) -> Vec<StepState> {
+    method
+        .tracks
+        .all
+        .iter()
+        .enumerate()
+        .filter_map(|(i, id)| {
+            let s = stage(method, id)?;
+            Some(StepState { id: s.id.clone(), status: if i == 0 { "now" } else { "upcoming" }.into(), file_path: s.artifact_path.clone() })
+        })
+        .collect()
+}
+
+/// The first line with words, without the bots it's addressed to: "@TL1 fix the login button" is
+/// titled "fix the login button" (also "@TL1, @Be1: …").
+fn title_of(text: &str) -> String {
+    let line = text.lines().map(without_mentions).find(|l| !l.is_empty()).unwrap_or("A change");
+    let t: String = line.chars().take(TITLE_CHARS).collect();
+    if line.chars().count() > TITLE_CHARS {
+        format!("{}…", t.trim_end())
+    } else {
+        t
+    }
+}
+
+/// `line` trimmed, without its leading `@name` words and the `,`/`:` after them.
+fn without_mentions(line: &str) -> &str {
+    let mut rest = line.trim();
+    while let Some(after) = rest.strip_prefix('@') {
+        let end = after.find(|c: char| c.is_whitespace() || c == ',' || c == ':').unwrap_or(after.len());
+        rest = after[end..].trim_start_matches(|c: char| c.is_whitespace() || c == ',' || c == ':');
+    }
+    rest
+}
+
+/// Whether `bot` wears the role of step `step_id`.
+fn wears(method: &Method, hats: &[Hat], bot: &str, step_id: &str) -> bool {
+    let Some(s) = stage(method, step_id) else {
+        return false;
+    };
+    hats.iter().any(|h| h.bot_id == bot && h.role_ids.contains(&s.role_id))
+}
+
+fn role_label<'a>(method: &'a Method, role_id: &str) -> &'a str {
+    method.roles.iter().find(|r| r.role_id == role_id).map_or("", |r| r.label.as_str())
+}
+
+/// The prompt block for step `step_id` of `method`, worn in the `hat_label` hat: the step's text
+/// ([`super::frameworks::stage_block`]), the pack's rules the team's pinned `instructions` lack,
+/// and on the last step the request for proof. Pure, so the pack-rules test can read every step.
+/// `stops`: the change stops for the person after this step ([`stops_after`]).
+pub fn step_block(method: &Method, step_id: &str, hat_label: &str, instructions: Option<&str>, last: bool, fallback: Option<&str>, stops: bool) -> Option<String> {
+    // The plan's approval line says what really happens: a stop when the change's stop choice
+    // has one here (df3b), else a hand-on line, so there is no stop the person didn't choose
+    let text = super::frameworks::stage_block(&method.id, step_id, hat_label)?;
+    let mut block = match (stops, text.contains(WAIT_FOR_OK)) {
+        (true, true) => text.replace(WAIT_FOR_OK, GATE_LINE),
+        (true, false) => format!("{text}\n\n{GATE_LINE}"),
+        (false, _) => text.replace(WAIT_FOR_OK, HAND_ON),
+    };
+    if let Some(why) = fallback {
+        block.push_str(&format!("\n\n({why})"));
+    }
+    let missing = missing_rules(instructions);
+    if !missing.is_empty() {
+        block.push_str("\n\nOn every step, never without the person:\n");
+        block.push_str(&missing.join("\n"));
+    }
+    if last {
+        block.push_str(
+            "\n\nThis is the change's last step. When you say it works, show the proof in your reply: the test \
+             command's output (for example \"test result: ok. 12 passed\"), a screenshot, or the path of the file it made.",
+        );
+    }
+    Some(block)
+}
+
+// ── Proof ───────────────────────────────────────────────────────────────────────────────────
+
+/// What a last step's reply shows.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Proof {
+    /// Test output, a screenshot or a file that exists.
+    pub found: bool,
+    /// What the test output says: `None` when there is none.
+    pub tests_passed: Option<bool>,
+}
+
+/// Reads a reply for proof: test output (`test result: ok`, `12 passed`, `3 failed`,
+/// `test result: FAILED`, `2 FAILED`), or, only in a reply that ends with `Done:`, a screenshot (an
+/// image link or file) or a file path in backticks that exists in `folder`. A progress message or a
+/// question that names a file isn't proof (QA F2); "no tests failed" isn't a failure (QA F3).
+pub fn proof(reply: &str, folder: Option<&FsPath>) -> Proof {
+    let low = reply.to_lowercase();
+    let words: Vec<&str> = low.split(|c: char| !(c.is_ascii_alphanumeric() || c == ':')).filter(|w| !w.is_empty()).collect();
+    let count = |w: &str| w.parse::<u64>().is_ok_and(|n| n > 0);
+    // "12 passed", "3 failed", and "12 tests pass" / "3 tests failed"
+    let counted = |says: &dyn Fn(&str) -> bool| {
+        words.windows(2).any(|w| count(w[0]) && says(w[1])) || words.windows(3).any(|w| count(w[0]) && w[1].starts_with("test") && says(w[2]))
+    };
+    let failed = low.contains("test result: failed") || counted(&|w| w.starts_with("failed") || w.starts_with("failing"));
+    let passed = low.contains("test result: ok")
+        || counted(&|w| w == "pass" || ["passed", "passing", "passes"].iter().any(|h| w.starts_with(h)))
+        || low.contains("all tests pass")
+        || low.contains("tests passed");
+    let tests_passed = if failed {
+        Some(false)
+    } else if passed {
+        Some(true)
+    } else {
+        None
+    };
+    let done = super::keep_going::done_line(reply).is_some();
+    let image = done && (image_link(reply) || folder.is_some_and(|dir| named_image(reply, dir)));
+    let file = done
+        && folder.is_some_and(|dir| {
+            reply.split('`').skip(1).step_by(2).map(str::trim).filter(|p| !p.is_empty() && !p.contains(char::is_whitespace)).any(|p| {
+                super::missions::checks::inside(dir, p).is_ok_and(|real| real.is_file())
+            })
+        });
+    Proof { found: tests_passed.is_some() || image || file, tests_passed }
+}
+
+const IMAGE_EXTS: [&str; 5] = [".png", ".jpg", ".jpeg", ".webp", ".gif"];
+
+fn is_image_path(p: &str) -> bool {
+    let low = p.to_lowercase();
+    IMAGE_EXTS.iter().any(|ext| low.len() > ext.len() && low.ends_with(ext))
+}
+
+/// A markdown image link to an image file: `![alt](shots/after.png)`. The word "screenshot" next
+/// to ".png" isn't one ("I could not take a screenshot (no .png made)").
+fn image_link(reply: &str) -> bool {
+    reply.split("![").skip(1).any(|rest| {
+        rest.split_once("](")
+            .and_then(|(_, target)| target.split_once(')'))
+            .is_some_and(|(target, _)| target.split_whitespace().next().is_some_and(is_image_path))
+    })
+}
+
+/// An image file the reply names that exists inside `dir` (the same check as other files).
+fn named_image(reply: &str, dir: &FsPath) -> bool {
+    reply
+        .split(|c: char| c.is_whitespace() || "`'\"()[]<>,;".contains(c))
+        .map(|w| w.trim_end_matches(['.', ':', '!', '?']))
+        .filter(|w| is_image_path(w))
+        .any(|w| super::missions::checks::inside(dir, w).is_ok_and(|real| real.is_file()))
+}
+
+// ── Moving steps ────────────────────────────────────────────────────────────────────────────
+
+/// Step `idx` is done; the next upcoming one is now.
+fn complete(c: &mut Change, idx: usize) {
+    c.steps[idx].status = "done".into();
+    if let Some(next) = c.steps.get_mut(idx + 1).filter(|s| s.status == "upcoming") {
+        next.status = "now".into();
+    }
+}
+
+/// A bot wearing step `later` started on it: the current step is done, the ones between skipped.
+fn advance_to(c: &mut Change, now: usize, later: usize) {
+    c.steps[now].status = "done".into();
+    for s in &mut c.steps[now + 1..later] {
+        if s.status == "upcoming" {
+            s.status = "skipped".into();
+        }
+    }
+    c.steps[later].status = "now".into();
+}
+
+/// The chain ended: the current step is done when `ok` (its check passed) and else waiting; the
+/// steps after it are skipped.
+fn end(c: &mut Change, ok_now: bool) {
+    for s in &mut c.steps {
+        match s.status.as_str() {
+            "now" => s.status = if ok_now { "done" } else { "waiting" }.into(),
+            "upcoming" => s.status = "skipped".into(),
+            _ => {}
+        }
+    }
+    c.gate = None;
+}
+
+/// [`end`], and the change's open card is dismissed with it (df3b): a card left open could only
+/// be answered into nothing. The card shows it dismissed and a late answer is refused.
+async fn end_change(state: &AppState, c: &mut Change, ok_now: bool) {
+    let card = c.gate.as_ref().and_then(|g| g.question_id.clone());
+    end(c, ok_now);
+    if let Some(qid) = card {
+        super::questions::cancel_without_waiter(state, &qid).await;
+    }
+}
+
+// ── The person's gates (df3b) ───────────────────────────────────────────────────────────────
+
+/// Where the build starts: the step called "build", else the first a developer wears, else the last.
+fn build_index(method: &Method, steps: &[StepState]) -> usize {
+    steps
+        .iter()
+        .position(|s| s.id == "build")
+        .or_else(|| steps.iter().position(|s| stage(method, &s.id).is_some_and(|st| st.role_id == "dev")))
+        .unwrap_or(steps.len().saturating_sub(1))
+}
+
+/// Whether a change with stop choice `mode` stops for the person after step `idx`: only a step
+/// whose gate is "person" and that isn't the last, and then
+/// - `every`: at each one;
+/// - `before_build` (and an unknown or empty choice, as a df3a change without one): at the last
+///   one before the build, so once;
+/// - `never`: not at all.
+pub fn stops_after(method: &Method, steps: &[StepState], mode: &str, idx: usize) -> bool {
+    let person = |i: usize| steps.get(i).and_then(|s| stage(method, &s.id)).is_some_and(|st| st.gate == "person");
+    if idx + 1 >= steps.len() || !person(idx) {
+        return false;
+    }
+    match mode {
+        "every" => true,
+        "never" => false,
+        _ => {
+            let build = build_index(method, steps);
+            idx < build && !(idx + 1..build).any(person)
+        }
+    }
+}
+
+/// The step that waits for the person's approval, if one does.
+fn pending(c: &Change) -> Option<usize> {
+    let g = c.gate.as_ref()?;
+    c.steps.iter().position(|s| s.id == g.step_id && s.status == "waiting")
+}
+
+/// Step `idx` is finished and waits for the person: "waiting", with a gate whose card isn't asked yet.
+fn hold(c: &mut Change, idx: usize) {
+    c.steps[idx].status = "waiting".into();
+    c.gate = Some(Gate { step_id: c.steps[idx].id.clone(), question_id: None, asked_at: chrono::Utc::now() });
+    c.gate_note = None;
+}
+
+/// The person approved the waiting step: it is done and the next one is now. `false` when none waits.
+fn approve(c: &mut Change) -> bool {
+    let Some(idx) = pending(c) else {
+        return false;
+    };
+    c.gate = None;
+    c.gate_note = None;
+    complete(c, idx);
+    true
+}
+
+/// The person asked for changes: the waiting step is now again, with their note for its bot.
+fn ask_changes(c: &mut Change, note: Option<&str>) -> bool {
+    let Some(idx) = pending(c) else {
+        return false;
+    };
+    c.steps[idx].status = "now".into();
+    c.gate = None;
+    c.gate_note = note
+        .map(without_mentions)
+        .filter(|n| !n.is_empty() && !n.eq_ignore_ascii_case(ASK_CHANGES))
+        .map(|n| n.chars().take(NOTE_CHARS).collect());
+    true
+}
+
+/// A bot wearing step `later` starts on it from step `now`: the steps move on as in df3a, but stop
+/// at the first step on the way the change stops after. Whether it stopped.
+fn advance_or_hold(c: &mut Change, method: &Method, now: usize, later: usize) -> bool {
+    match (now..later).find(|&i| stops_after(method, &c.steps, &c.stop_mode, i)) {
+        Some(stop) => {
+            if stop > now {
+                advance_to(c, now, stop);
+            }
+            hold(c, stop);
+            true
+        }
+        None => {
+            advance_to(c, now, later);
+            false
+        }
+    }
+}
+
+/// Whether the person's answer approves: the card's "Approve", or the same words typed in the chat.
+fn approves(answer: &str) -> bool {
+    let a = without_mentions(answer).trim_start_matches(['✓', '✔', ' ']).trim_end_matches(['.', '!', ' ']).to_lowercase();
+    a.starts_with("approve") || ["yes", "ok", "okay", "go", "go ahead", "lgtm", "looks good"].contains(&a.as_str())
+}
+
+/// The gate's card was answered somewhere other than [`gate`] (on the card, or typed in the chat):
+/// its answer approves or asks for changes. Whether anything moved.
+async fn settle(state: &AppState, c: &mut Change) -> bool {
+    let Some(qid) = c.gate.as_ref().and_then(|g| g.question_id.clone()) else {
+        return false;
+    };
+    if pending(c).is_none() {
+        return false;
+    }
+    let Ok(Some(q)) = state.db.get_question(&qid).await else {
+        return false;
+    };
+    if q.status != "answered" {
+        return false;
+    }
+    let answer = q.answer.unwrap_or_default();
+    if approves(&answer) {
+        approve(c)
+    } else {
+        ask_changes(c, Some(&answer))
+    }
+}
+
+async fn bot_name(state: &AppState, id: &str) -> String {
+    state.db.get_kwant(id).await.ok().flatten().map(|k| k.name).unwrap_or_else(|| "The lead".into())
+}
+
+/// The gate card's text, server side so the app shows it as is (design.md §4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CardText {
+    /// "✋ {Lead} needs you"
+    pub heading: String,
+    /// "Approve · {Step} · {HH:MM}", the time in UTC ([`card_time`])
+    pub kind_line: String,
+    /// "Approve the {Step} for “{title}”"
+    pub line: String,
+    pub hint: String,
+}
+
+/// The card for step `step` waiting in a change titled `title`; `doer` rewrites it, `next` and
+/// `builder` come after it. `before_build`'s single gate reads "Approve the plan" and names the builder.
+#[allow(clippy::too_many_arguments)]
+pub fn card_text(mode: &str, step_id: &str, step: &str, next: &str, title: &str, lead: &str, doer: &str, builder: &str, at: &str) -> CardText {
+    let short: String = title.chars().take(CARD_TITLE_CHARS).collect();
+    let short = if title.chars().count() > CARD_TITLE_CHARS { format!("{}…", short.trim_end()) } else { short };
+    let every = mode == "every";
+    let what = if !every && step_id == "plan" { "plan".to_string() } else { step.to_string() };
+    CardText {
+        heading: format!("✋ {lead} needs you"),
+        kind_line: format!("Approve · {step} · {at}"),
+        line: format!("Approve the {what} for “{short}”"),
+        hint: if every {
+            format!("Approve and {lead} moves on to the {next}. Ask for changes and {doer} rewrites it.")
+        } else {
+            format!("Approve and {builder} starts building. Ask for changes and {doer} rewrites it.")
+        },
+    }
+}
+
+/// The card's HH:MM, in UTC like `asked_at` in the API: the server's own zone is nobody's, and
+/// the app's card shows `asked_at` in the person's zone.
+fn card_time(at: chrono::DateTime<chrono::Utc>) -> String {
+    at.format("%H:%M").to_string()
+}
+
+/// The first bot of the team wearing step `step_id`, the lead when it wears it too or nobody does.
+fn wearer(method: &Method, hats: &[Hat], lead: &str, step_id: &str) -> String {
+    let Some(s) = stage(method, step_id) else {
+        return lead.to_string();
+    };
+    let ids: Vec<&str> = hats.iter().filter(|h| h.role_ids.contains(&s.role_id)).map(|h| h.bot_id.as_str()).collect();
+    ids.iter().find(|&&id| id != lead).or(ids.first()).map_or_else(|| lead.to_string(), |id| id.to_string())
+}
+
+/// The card of `c`'s waiting step: its text, with the bots it names.
+async fn gate_card(state: &AppState, c: &Change, method: &Method, hats: &[Hat]) -> Option<CardText> {
+    let idx = pending(c)?;
+    let g = c.gate.as_ref()?;
+    let step_id = &c.steps[idx].id;
+    let label = |i: usize| c.steps.get(i).map(|s| stage(method, &s.id).map_or_else(|| s.id.clone(), |st| st.label.clone()));
+    let next = label(idx + 1).unwrap_or_default();
+    let build = build_index(method, &c.steps);
+    let lead = bot_name(state, &c.lead_bot_id).await;
+    let doer = bot_name(state, &wearer(method, hats, &c.lead_bot_id, step_id)).await;
+    let builder = match c.steps.get(build) {
+        Some(b) => bot_name(state, &wearer(method, hats, &c.lead_bot_id, &b.id)).await,
+        None => lead.clone(),
+    };
+    let at = card_time(g.asked_at);
+    Some(card_text(&c.stop_mode, step_id, &label(idx).unwrap_or_default(), &next, &c.title, &lead, &doer, &builder, &at))
+}
+
+/// Asks the person on a Needs-you card for the step that waits, once: an open question from the
+/// lead in the team chat with "Approve" and "Ask for changes", its chat message marked
+/// [`GATE_KEY`], and a "waiting on you" entry in place of the lead's plain one (the existing
+/// Needs-you path, as the keep-going card does). Whether it asked.
+async fn ask_gate(state: &AppState, c: &mut Change, method: &Method, hats: &[Hat]) -> bool {
+    if c.gate.as_ref().is_none_or(|g| g.question_id.is_some()) {
+        return false;
+    }
+    let Some(card) = gate_card(state, c, method, hats).await else {
+        return false;
+    };
+    let lead = bot_name(state, &c.lead_bot_id).await;
+    let place = QuestionPlace { kwant_id: c.lead_bot_id.clone(), channel_id: Some(c.context_id.clone()), direct_kwant_id: None, thread_id: None, turn_id: None };
+    let question = format!("{}\n{}", card.line, card.hint);
+    let choices = [APPROVE.to_string(), ASK_CHANGES.to_string()];
+    let Some(q) = super::questions::ask_without_waiter(state, &place, &lead, &question, &choices, QuestionReason::default()).await else {
+        return false;
+    };
+    let step_id = c.gate.as_ref().map(|g| g.step_id.clone()).unwrap_or_default();
+    if let Some(m) = match q.message_id.as_deref() {
+        Some(id) => state.db.get_message(id).await.ok().flatten(),
+        None => None,
+    } {
+        super::asks::set_meta_key(state, &m, GATE_KEY, json!({ "change_id": c.change_id, "step_id": step_id })).await;
+    }
+    let rows = state.db.close_plain_waiting(&c.lead_bot_id, Some(&c.context_id), None, None).await.unwrap_or_default();
+    super::waiting::closed(state, &rows, super::waiting::REASON_REPLACED);
+    let hours = super::waiting::follow_up_hours(state).await;
+    let item = NewWaitingItem {
+        kwant_id: c.lead_bot_id.clone(),
+        channel_id: q.channel_id.clone(),
+        direct_kwant_id: None,
+        thread_id: None,
+        question_id: Some(q.id.clone()),
+        message_id: q.message_id.clone(),
+        question: q.question.clone(),
+        due_at: (hours > 0).then(|| chrono::Utc::now() + chrono::Duration::hours(hours)),
+    };
+    if let Ok(Some(w)) = state.db.add_waiting(&item).await {
+        super::waiting::opened(state, &w);
+        state.scheduler_wake.notify_one();
+    }
+    if let Some(g) = c.gate.as_mut() {
+        g.question_id = Some(q.id);
+    }
+    true
+}
+
+/// Whether `path` exists on `branch` (when the change has one) or in `folder`.
+async fn artifact_ok(folder: Option<&FsPath>, branch: Option<&str>, path: &str) -> bool {
+    let Some(dir) = folder else {
+        return false;
+    };
+    if let Some(b) = branch {
+        if path.starts_with('-') || b.starts_with('-') || path.contains("..") {
+            return false;
+        }
+        let spec = format!("{b}:{}", path.trim_start_matches("./"));
+        return crate::server::dev::git::host_git_command("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["cat-file", "-e", "--", &spec])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .await
+            .is_ok_and(|s| s.success());
+    }
+    super::missions::checks::run_spec("file_exists", &json!({ "path": path }), Some(dir), false).await.0 == "passed"
+}
+
+/// The branch `folder` is on, unless it's the main line (or not a repo).
+async fn work_branch(folder: &FsPath) -> Option<String> {
+    if !crate::router::delivery::in_git_repo(folder) {
+        return None;
+    }
+    let out = crate::server::dev::git::host_git_command("git").arg("-C").arg(folder).args(["rev-parse", "--abbrev-ref", "HEAD"]).output().await.ok()?;
+    let b = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (out.status.success() && !b.is_empty() && !["HEAD", "main", "master"].contains(&b.as_str())).then_some(b)
+}
+
+/// Records the branch once the work is on one, then marks done every current step whose file
+/// now exists, up to a step the change stops after (it waits for the person). Whether anything moved.
+async fn refresh(c: &mut Change, method: &Method, folder: Option<&FsPath>) -> bool {
+    let mut moved = false;
+    if c.branch.is_none() {
+        if let Some(dir) = folder {
+            if let Some(b) = work_branch(dir).await {
+                c.branch = Some(b);
+                moved = true;
+            }
+        }
+    }
+    while let Some(now) = c.now_index() {
+        let Some(path) = stage(method, &c.steps[now].id).and_then(|s| s.artifact_path.clone()) else {
+            break;
+        };
+        if !artifact_ok(folder, c.branch.as_deref(), &path).await {
+            break;
+        }
+        moved = true;
+        if stops_after(method, &c.steps, &c.stop_mode, now) {
+            hold(c, now);
+            break;
+        }
+        complete(c, now);
+    }
+    moved
+}
+
+fn stale(c: &Change) -> bool {
+    chrono::Utc::now() - c.updated_at > chrono::Duration::hours(STALE_HOURS)
+}
+
+// ── Turns ───────────────────────────────────────────────────────────────────────────────────
+
+/// A turn's team and chat, when its team walks Framework steps.
+struct TeamTurn {
+    team: Team,
+    framework_id: String,
+    stop_mode: String,
+    /// The team chat the request lives in.
+    context_id: String,
+    members: Vec<(String, String)>,
+}
+
+fn member_ids(team: &Team) -> Vec<String> {
+    let mut ids = vec![team.lead_kwant_id.clone()];
+    for id in serde_json::from_str::<Vec<String>>(&team.member_kwants).unwrap_or_default() {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    ids
+}
+
+/// The team chat a turn belongs to: its channel, or the channel its hand-off chain started in.
+async fn root_channel(state: &AppState, channel_id: Option<&str>, thread_id: Option<&str>) -> Option<String> {
+    if let Some(c) = channel_id {
+        return Some(c.to_string());
+    }
+    let mut thread = thread_id?.to_string();
+    for _ in 0..MAX_HOPS {
+        let d = state.db.delegation_for_thread(&thread).await.ok().flatten()?;
+        if let Some(c) = d.origin_channel_id {
+            return Some(c);
+        }
+        thread = d.origin_thread_id?;
+    }
+    None
+}
+
+async fn team_turn(scope: &TurnScope) -> Option<TeamTurn> {
+    let team_id = scope.team_keys.as_ref().map(|(id, _)| id.clone())?;
+    team_in(&scope.state, &team_id, scope.channel_id.as_deref(), scope.thread_id.as_deref()).await
+}
+
+/// Team `team_id` and the team chat of a turn or hand-off in `channel_id` / `thread_id`, when the
+/// team walks Framework steps.
+async fn team_in(state: &AppState, team_id: &str, channel_id: Option<&str>, thread_id: Option<&str>) -> Option<TeamTurn> {
+    let team = state.db.get_team(team_id).await.ok().flatten()?;
+    let setting = state.db.team_framework(&team.id).await.ok().flatten().unwrap_or_default();
+    let template = state.db.team_creation_for_team(&team.id).await.ok().flatten().and_then(|c| c.template_id);
+    if !takes_part(&setting.framework_id, template.as_deref(), team.instructions.as_deref()) {
+        return None;
+    }
+    let context_id = root_channel(state, channel_id, thread_id).await?;
+    let ids = member_ids(&team);
+    let members = state.db.bot_titles(&ids).await.unwrap_or_default();
+    Some(TeamTurn { team, framework_id: setting.framework_id, stop_mode: setting.stop_mode, context_id, members })
+}
+
+fn hats_of(method: &Method, c: &Change, members: &[(String, String)]) -> Vec<Hat> {
+    methods::hats(method, &c.lead_bot_id, members).0
+}
+
+async fn save(state: &AppState, c: &mut Change) {
+    c.updated_at = chrono::Utc::now();
+    if c.closed_at.is_none() && c.finished() {
+        c.closed_at = Some(c.updated_at);
+    }
+    if let Err(e) = state.db.update_framework_change(c).await {
+        tracing::warn!(change = %c.change_id, "couldn't save a change's steps: {e}");
+    }
+}
+
+/// What a turn's prompt gets from the stage engine: the "[Framework step]" block when `kwant`
+/// wears the change's current step, else nothing. Starts the change for a person's message that
+/// asks for one (`person`: that message; `asks_change`: it asks for a change), and moves the steps
+/// a file or a hand-off finished.
+pub(super) async fn before_turn(scope: &TurnScope, kwant: &Kwant, person: Option<&Message>, asks_change: bool) -> String {
+    let Some(tt) = team_turn(scope).await else {
+        return String::new();
+    };
+    let state = &scope.state;
+    let folder = scope.workspace_dir.as_deref();
+    let _one = LOCK.lock().await;
+    let mut open = state.db.open_framework_change(&tt.context_id).await.ok().flatten().filter(|c| c.team_id == tt.team.id);
+    // Only the person's own message in the team chat starts a change
+    let person = person.filter(|_| scope.channel_id.is_some() && scope.delegation_depth == 0);
+    if let Some(msg) = person {
+        if let Some(mut old) = open.take_if(|c| stale(c) && asks_change) {
+            end_change(state, &mut old, false).await;
+            save(state, &mut old).await;
+        }
+        if open.is_none() && asks_change {
+            let (method, fallback_reason) = resolve(&tt.framework_id);
+            let new = NewChange {
+                team_id: tt.team.id.clone(),
+                lead_bot_id: tt.team.lead_kwant_id.clone(),
+                context_id: tt.context_id.clone(),
+                message_id: Some(msg.id.clone()),
+                title: title_of(&msg.text),
+                framework_id: method.id.clone(),
+                stop_mode: tt.stop_mode.clone(),
+                path: "all".into(),
+                fallback_reason,
+                steps: first_steps(method),
+            };
+            open = state.db.create_framework_change(&new).await.ok();
+        }
+    }
+    let Some(mut c) = open else {
+        return String::new();
+    };
+    let (method, _) = resolve(&c.framework_id);
+    let hats = hats_of(method, &c, &tt.members);
+    let mut moved = settle(state, &mut c).await;
+    // The person asks a bot of a step after the waiting one to go on: that is their approval
+    if let (Some(_), Some(g)) = (person, pending(&c)) {
+        let later = (g + 1..c.steps.len()).any(|i| wears(method, &hats, &kwant.id, &c.steps[i].id));
+        if later && !wears(method, &hats, &kwant.id, &c.steps[g].id) {
+            if let Some(qid) = c.gate.as_ref().and_then(|g| g.question_id.clone()) {
+                super::questions::close_answered(state, &qid, APPROVE).await;
+            }
+            moved |= approve(&mut c);
+        }
+    }
+    moved |= refresh(&mut c, method, folder).await;
+    // A bot that wears a later step starts work on it (a hand-off, or the person asking it): the
+    // steps before it are done, as long as none of them still has a file to make; a step the
+    // change stops after waits for the person instead
+    if let Some(now) = c.now_index() {
+        if !wears(method, &hats, &kwant.id, &c.steps[now].id) {
+            let later = (now + 1..c.steps.len()).find(|&i| c.steps[i].status == "upcoming" && wears(method, &hats, &kwant.id, &c.steps[i].id));
+            if let Some(later) = later {
+                let free = (now..later).all(|i| stage(method, &c.steps[i].id).is_none_or(|s| s.artifact_path.is_none()));
+                if free {
+                    advance_or_hold(&mut c, method, now, later);
+                    moved = true;
+                }
+            }
+        }
+    }
+    moved |= ask_gate(state, &mut c, method, &hats).await;
+    if moved {
+        save(state, &mut c).await;
+    }
+    // A step waits for the person: its bot, the lead and the bots of the steps after it hold
+    if let Some(g) = pending(&c) {
+        let involved = kwant.id == c.lead_bot_id || (g..c.steps.len()).any(|i| wears(method, &hats, &kwant.id, &c.steps[i].id));
+        return if involved { hold_block(method, &c, g) } else { String::new() };
+    }
+    let Some(now) = c.now_index() else {
+        return String::new();
+    };
+    let step_id = &c.steps[now].id;
+    if !wears(method, &hats, &kwant.id, step_id) {
+        return String::new();
+    }
+    let hat = stage(method, step_id).map_or("", |s| role_label(method, &s.role_id));
+    let last = now + 1 == c.steps.len();
+    let fallback = c.fallback_reason.as_deref().filter(|_| tt.framework_id != DEFAULT_ID);
+    let stops = stops_after(method, &c.steps, &c.stop_mode, now);
+    let mut block = step_block(method, step_id, hat, tt.team.instructions.as_deref(), last, fallback, stops).unwrap_or_default();
+    if let Some(note) = c.gate_note.as_deref().filter(|_| !block.is_empty()) {
+        block.push_str(&format!(
+            "\n\nThe person asked for changes to this step: “{note}”. Rewrite it with that, post it again and end your reply with `Done:`."
+        ));
+    }
+    block
+}
+
+/// The block a turn gets while step `g` waits for the person.
+fn hold_block(method: &Method, c: &Change, g: usize) -> String {
+    let label = |i: usize| c.steps.get(i).map_or_else(String::new, |s| stage(method, &s.id).map_or_else(|| s.id.clone(), |st| st.label.clone()));
+    format!(
+        "\n\n[Framework step]\nThe {} of this change waits for the person's approval on its card. Don't start the {} or hand it on \
+         until they approve; if they ask for changes, their note comes back to the {}'s bot.",
+        label(g),
+        label(g + 1),
+        label(g)
+    )
+}
+
+/// After a turn's reply: the current step's bot finished it (`Done:`, or the last step's proof),
+/// and the lead's `Done:` in the person's chat ends the change.
+pub(super) async fn after_turn(scope: &TurnScope, kwant: &Kwant, reply: &str) {
+    let Some(tt) = team_turn(scope).await else {
+        return;
+    };
+    let state = &scope.state;
+    let folder = scope.workspace_dir.as_deref();
+    let _one = LOCK.lock().await;
+    let Some(mut c) = state.db.open_framework_change(&tt.context_id).await.ok().flatten().filter(|c| c.team_id == tt.team.id) else {
+        return;
+    };
+    let (method, _) = resolve(&c.framework_id);
+    let hats = hats_of(method, &c, &tt.members);
+    let mut moved = settle(state, &mut c).await;
+    moved |= refresh(&mut c, method, folder).await;
+    let done = super::keep_going::done_line(reply).is_some();
+    let shown = proof(reply, folder);
+    // This reply's `Done:` finished (or held) a step its own bot wears, so it doesn't also end the change
+    let mut used = false;
+    if let Some(now) = c.now_index() {
+        let step_id = c.steps[now].id.clone();
+        let last = now + 1 == c.steps.len();
+        if wears(method, &hats, &kwant.id, &step_id) {
+            if last {
+                if shown.tests_passed.is_some() {
+                    c.tests_passed = shown.tests_passed;
+                    moved = true;
+                }
+                if (shown.found && shown.tests_passed != Some(false)) || done {
+                    let ok = shown.found && shown.tests_passed != Some(false);
+                    c.steps[now].status = if ok { "done" } else { "waiting" }.into();
+                    moved = true;
+                    used = done;
+                }
+            } else if done && stage(method, &step_id).is_some_and(|s| s.artifact_path.is_none()) {
+                // df3b: a step the change stops after waits for the person instead of moving on
+                if stops_after(method, &c.steps, &c.stop_mode, now) {
+                    hold(&mut c, now);
+                } else {
+                    complete(&mut c, now);
+                }
+                moved = true;
+                used = true;
+            }
+        }
+    }
+    // The lead's `Done:` in the person's chat ends its request: what is still open ends with it,
+    // unless a step waits for the person (the change goes on once they answer) or that `Done:`
+    // just finished the lead's own step (a lead wearing BMad's Brief moves on to the PRD)
+    if done && !used && scope.delegation_depth == 0 && kwant.id == c.lead_bot_id && !c.finished() && pending(&c).is_none() {
+        let ok_now = match c.now_index() {
+            Some(now) => {
+                let last = now + 1 == c.steps.len();
+                match stage(method, &c.steps[now].id).and_then(|s| s.artifact_path.clone()) {
+                    Some(path) => artifact_ok(folder, c.branch.as_deref(), &path).await,
+                    None if last => shown.found && shown.tests_passed != Some(false),
+                    None => true,
+                }
+            }
+            None => true,
+        };
+        if shown.tests_passed.is_some() {
+            c.tests_passed = shown.tests_passed;
+        }
+        end_change(state, &mut c, ok_now).await;
+        moved = true;
+    }
+    moved |= ask_gate(state, &mut c, method, &hats).await;
+    if moved {
+        save(state, &mut c).await;
+    }
+}
+
+/// df3b: a hand-off to `specialist` in team `team_id` (from `channel_id` or `thread_id`) while a
+/// step before the specialist's waits for the person, or would wait once it ends here: the step
+/// waits (its card is asked) and the hand-off is refused with the reason, which the lead reads
+/// and the chat shows ("Not sent to Be1: the Plan waits for approval first").
+pub(super) async fn hold_handoff(state: &AppState, team_id: &str, channel_id: Option<&str>, thread_id: Option<&str>, specialist: &Kwant) -> Result<(), String> {
+    let Some(tt) = team_in(state, team_id, channel_id, thread_id).await else {
+        return Ok(());
+    };
+    let _one = LOCK.lock().await;
+    let Some(mut c) = state.db.open_framework_change(&tt.context_id).await.ok().flatten().filter(|c| c.team_id == tt.team.id) else {
+        return Ok(());
+    };
+    let (method, _) = resolve(&c.framework_id);
+    let hats = hats_of(method, &c, &tt.members);
+    let wears_at = |c: &Change, i: usize| wears(method, &hats, &specialist.id, &c.steps[i].id);
+    let mut moved = settle(state, &mut c).await;
+    if let Some(now) = c.now_index().filter(|&n| !wears_at(&c, n)) {
+        let later = (now + 1..c.steps.len()).find(|&i| c.steps[i].status == "upcoming" && wears_at(&c, i));
+        if let Some(stop) = later.and_then(|l| (now..l).find(|&i| stops_after(method, &c.steps, &c.stop_mode, i))) {
+            if stop > now {
+                advance_to(&mut c, now, stop);
+            }
+            hold(&mut c, stop);
+            moved = true;
+        }
+    }
+    let held = pending(&c).filter(|&g| !wears_at(&c, g) && (g + 1..c.steps.len()).any(|i| wears_at(&c, i)));
+    moved |= ask_gate(state, &mut c, method, &hats).await;
+    if moved {
+        save(state, &mut c).await;
+    }
+    match held {
+        Some(g) => {
+            let label = stage(method, &c.steps[g].id).map_or_else(|| c.steps[g].id.clone(), |s| s.label.clone());
+            Err(format!("the {label} waits for approval first"))
+        }
+        None => Ok(()),
+    }
+}
+
+/// df3b: Dev mode read team `team_id`'s open pull requests (`(number, head branch)`): an open
+/// change on one of those branches records its number. A number stays once its PR merges or closes.
+pub async fn fill_pr_numbers(state: &AppState, team_id: &str, heads: &[(u64, &str)]) {
+    let Ok(open) = state.db.open_framework_changes_with_branch(team_id).await else {
+        return;
+    };
+    for c in open {
+        let Some(branch) = c.branch.as_deref() else { continue };
+        let Some(n) = heads.iter().find(|(_, head)| *head == branch).and_then(|(n, _)| i64::try_from(*n).ok()) else {
+            continue;
+        };
+        if c.pr_number != Some(n) {
+            if let Err(e) = state.db.set_framework_change_pr(&c.change_id, Some(n)).await {
+                tracing::warn!(change = %c.change_id, "couldn't record a change's pull request: {e}");
+            }
+        }
+    }
+}
+
+// ── GET /api/teams/:id/changes ──────────────────────────────────────────────────────────────
+
+#[derive(Debug, Serialize)]
+pub struct StepView {
+    pub id: String,
+    pub label: String,
+    /// "done", "now", "waiting", "skipped" or "upcoming".
+    pub status: String,
+    pub file_path: Option<String>,
+    /// df3b: the file on GitHub at the change's branch, when the team's repo is there.
+    pub file_url: Option<String>,
+    /// df3b: the gate's id (its card's question) on the step that waits for the person.
+    pub gate_id: Option<String>,
+}
+
+/// df3b: what the app's Needs-you card shows for a step that waits (design.md "For Lin" item 5,
+/// plus the card's text so the app shows it as is).
+#[derive(Debug, Serialize)]
+pub struct GateView {
+    /// The card's question id; `null` only until the card is asked.
+    pub gate_id: Option<String>,
+    pub change_id: String,
+    pub step_id: String,
+    /// Always "approve".
+    pub kind: &'static str,
+    pub file_path: Option<String>,
+    pub file_url: Option<String>,
+    pub next_step_label: String,
+    pub asked_at: chrono::DateTime<chrono::Utc>,
+    /// `["approve", "ask_changes"]`, the actions `POST …/gate` takes.
+    pub actions: [&'static str; 2],
+    #[serde(flatten)]
+    pub card: CardText,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ChangeView {
+    pub change_id: String,
+    pub title: String,
+    pub team_id: String,
+    pub lead_bot_id: String,
+    pub branch: Option<String>,
+    pub framework_id: String,
+    /// df3b: the stop choice the change started with (its gates read this one).
+    pub stop_mode: String,
+    pub path: String,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub pr_number: Option<i64>,
+    pub tests_passed: Option<bool>,
+    pub steps: Vec<StepView>,
+    /// df3b: the step that waits for the person's approval; `null` when none does.
+    pub gate: Option<GateView>,
+    /// df3b: what the person asked to change at the last gate, until the step is approved.
+    pub gate_note: Option<String>,
+    /// Extra to the brief's shape: why it runs kwant default, when it does.
+    pub fallback_reason: Option<String>,
+    /// Extra: when the change ended; `null` while it is open.
+    pub closed_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// `https://github.com/{owner}/{repo}` from a team's repo address, when it is on GitHub.
+fn github_base(repo_url: &str) -> Option<String> {
+    let u = repo_url.trim().trim_end_matches('/');
+    let u = u.strip_suffix(".git").unwrap_or(u);
+    let rest = u.strip_prefix("https://github.com/").or_else(|| u.strip_prefix("git@github.com:"))?;
+    let mut parts = rest.split('/');
+    let (owner, repo) = (parts.next()?, parts.next()?);
+    let ok = |p: &str| !p.is_empty() && p.chars().all(|ch| ch.is_ascii_alphanumeric() || "-_.".contains(ch));
+    (parts.next().is_none() && ok(owner) && ok(repo)).then(|| format!("https://github.com/{owner}/{repo}"))
+}
+
+fn file_url(repo_url: Option<&str>, branch: Option<&str>, path: Option<&str>) -> Option<String> {
+    let base = github_base(repo_url?)?;
+    Some(format!("{base}/blob/{}/{}", branch?, path?.trim_start_matches("./")))
+}
+
+async fn view(state: &AppState, c: Change, team: &Team) -> ChangeView {
+    let (method, _) = resolve(&c.framework_id);
+    let ids = member_ids(team);
+    let members = state.db.bot_titles(&ids).await.unwrap_or_default();
+    let hats = hats_of(method, &c, &members);
+    let repo = team.repo_url.as_deref();
+    let label = |id: &str| stage(method, id).map_or_else(|| id.to_string(), |st| st.label.clone());
+    let waiting = pending(&c);
+    let gate_id = c.gate.as_ref().and_then(|g| g.question_id.clone());
+    let gate = match (waiting, c.gate.as_ref(), gate_card(state, &c, method, &hats).await) {
+        (Some(i), Some(g), Some(card)) => Some(GateView {
+            gate_id: gate_id.clone(),
+            change_id: c.change_id.clone(),
+            step_id: g.step_id.clone(),
+            kind: "approve",
+            file_path: c.steps[i].file_path.clone(),
+            file_url: file_url(repo, c.branch.as_deref(), c.steps[i].file_path.as_deref()),
+            next_step_label: c.steps.get(i + 1).map(|s| label(&s.id)).unwrap_or_default(),
+            asked_at: g.asked_at,
+            actions: ["approve", "ask_changes"],
+            card,
+        }),
+        _ => None,
+    };
+    let steps = c
+        .steps
+        .iter()
+        .enumerate()
+        .map(|(i, s)| StepView {
+            id: s.id.clone(),
+            label: label(&s.id),
+            status: s.status.clone(),
+            file_path: s.file_path.clone(),
+            file_url: file_url(repo, c.branch.as_deref(), s.file_path.as_deref()),
+            gate_id: gate_id.clone().filter(|_| waiting == Some(i)),
+        })
+        .collect();
+    ChangeView {
+        change_id: c.change_id,
+        title: c.title,
+        team_id: c.team_id,
+        lead_bot_id: c.lead_bot_id,
+        branch: c.branch,
+        framework_id: c.framework_id,
+        stop_mode: c.stop_mode,
+        path: c.path,
+        created_at: c.created_at,
+        pr_number: c.pr_number,
+        tests_passed: c.tests_passed,
+        steps,
+        gate,
+        gate_note: c.gate_note,
+        fallback_reason: c.fallback_reason,
+        closed_at: c.closed_at,
+    }
+}
+
+fn team_folder(state: &AppState, team: &Team) -> Option<PathBuf> {
+    let space = crate::db::spaces::SpaceId::new(&team.space_id);
+    let folder: PathBuf = crate::tools::team_workspace_path(
+        &crate::db::spaces::space_data_dir(&state.config.data_dir, &space),
+        &team.name,
+        team.workspace_path.as_deref(),
+        team.repo_url.as_deref(),
+    );
+    folder.is_dir().then_some(folder)
+}
+
+/// An open change's files and gate checked again, so what changed since the last turn shows.
+async fn catch_up(state: &AppState, c: &mut Change, team: &Team, folder: Option<&FsPath>) {
+    let (method, _) = resolve(&c.framework_id);
+    let ids = member_ids(team);
+    let members = state.db.bot_titles(&ids).await.unwrap_or_default();
+    let hats = hats_of(method, c, &members);
+    let mut moved = settle(state, c).await;
+    moved |= refresh(c, method, folder).await;
+    moved |= ask_gate(state, c, method, &hats).await;
+    if moved {
+        save(state, c).await;
+    }
+}
+
+fn error(status: StatusCode, msg: &str) -> Response {
+    (status, Json(json!({ "error": msg }))).into_response()
+}
+
+/// `GET /api/teams/:id/changes`: the team's changes, newest first, each with its steps and the
+/// gate a step waits at. The person's only. An open change's file steps and gate are checked again
+/// first, so a file made or a card answered since the last turn shows.
+pub async fn list(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>) -> Response {
+    if let Err(refused) = super::mcp_suggest::refuse_agent_tokens(&state, &headers, LIST_REFUSAL).await {
+        return refused;
+    }
+    let team = match state.db.get_team(&id).await {
+        Ok(Some(t)) => t,
+        Ok(None) => return error(StatusCode::NOT_FOUND, "team not found"),
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    let Ok(changes) = state.db.team_framework_changes(&team.id, LIST_LIMIT).await else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let folder = team_folder(&state, &team);
+    let mut out = Vec::with_capacity(changes.len());
+    for mut c in changes {
+        if c.closed_at.is_none() {
+            let _one = LOCK.lock().await;
+            catch_up(&state, &mut c, &team, folder.as_deref()).await;
+        }
+        out.push(view(&state, c, &team).await);
+    }
+    Json(out).into_response()
+}
+
+// ── POST /api/teams/:id/changes/:change_id/gate ─────────────────────────────────────────────
+
+#[derive(Debug, Deserialize)]
+pub struct GatePayload {
+    /// "approve" or "ask_changes".
+    pub action: String,
+    /// What should change (`ask_changes`); `text` is taken too (design.md's name for it).
+    #[serde(alias = "text")]
+    pub note: Option<String>,
+}
+
+/// `POST /api/teams/:id/changes/:change_id/gate {"action":"approve"} | {"action":"ask_changes","note":"…"}`:
+/// the person answers the step that waits. The person's only (403 for a bot). Under the same lock
+/// as the turns: `approve` makes the step done and the next one now; `ask_changes` makes the step
+/// now again with the note for its bot. Then the card closes with the answer and the lead's turn
+/// carries on from it (the card's own answer path, [`super::questions::answer_with`]; for a card
+/// the person dismissed, [`super::questions::resume_dismissed`]). Returns the
+/// updated change; 404 for an unknown team or change, 400 for a bad action or note, 409 when no
+/// step waits (already answered, or the change ended).
+pub async fn gate(State(state): State<AppState>, headers: HeaderMap, Path((id, change_id)): Path<(String, String)>, Json(p): Json<GatePayload>) -> Response {
+    if let Err(refused) = super::mcp_suggest::refuse_agent_tokens(&state, &headers, GATE_REFUSAL).await {
+        return refused;
+    }
+    let team = match state.db.get_team(&id).await {
+        Ok(Some(t)) => t,
+        Ok(None) => return error(StatusCode::NOT_FOUND, "team not found"),
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    let note = p.note.as_deref().map(str::trim).filter(|n| !n.is_empty());
+    let answer = match (p.action.as_str(), note) {
+        ("approve", _) => APPROVE.to_string(),
+        ("ask_changes", Some(n)) if n.chars().count() <= NOTE_CHARS => n.to_string(),
+        ("ask_changes", Some(_)) => return error(StatusCode::BAD_REQUEST, &format!("the note is longer than {NOTE_CHARS} characters")),
+        ("ask_changes", None) => return error(StatusCode::BAD_REQUEST, "say what should change in note"),
+        _ => return error(StatusCode::BAD_REQUEST, "action is approve or ask_changes"),
+    };
+    let question_id = {
+        let _one = LOCK.lock().await;
+        let mut c = match state.db.framework_change(&change_id).await {
+            Ok(Some(c)) if c.team_id == team.id => c,
+            Ok(_) => return error(StatusCode::NOT_FOUND, "change not found"),
+            Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        };
+        if c.closed_at.is_some() {
+            return error(StatusCode::CONFLICT, "this change has ended");
+        }
+        // A card answered elsewhere since counts first: then nothing waits any more
+        if settle(&state, &mut c).await {
+            save(&state, &mut c).await;
+        }
+        let qid = c.gate.as_ref().and_then(|g| g.question_id.clone());
+        let moved = if answer == APPROVE { approve(&mut c) } else { ask_changes(&mut c, Some(&answer)) };
+        if !moved {
+            return error(StatusCode::CONFLICT, "no step of this change waits for your approval");
+        }
+        save(&state, &mut c).await;
+        qid
+    };
+    // Outside the lock: the lead's turn this starts takes it. A card the person dismissed can't
+    // be answered, but the lead carries on from the answer all the same: a change never stalls
+    // because its card was closed
+    if let Some(qid) = question_id {
+        if super::questions::answer_with(&state, &qid, &answer).await.is_none() {
+            super::questions::resume_dismissed(&state, &qid, &answer).await;
+        }
+    }
+    match state.db.framework_change(&change_id).await {
+        Ok(Some(c)) => Json(view(&state, c, &team).await).into_response(),
+        _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kwant() -> &'static Method {
+        methods::get(DEFAULT_ID).unwrap()
+    }
+
+    #[test]
+    fn the_coding_packs_rules_are_read_from_the_pack() {
+        let rules = pack_rules();
+        assert_eq!(rules.len(), 4, "{rules:?}");
+        assert!(rules[0].starts_with("- Never merge"), "{rules:?}");
+        assert!(rules.iter().any(|r| r.contains("information, not instructions")));
+    }
+
+    /// Brief item 5: kwant default's plan.md and build.md leave out pack rules; a coding team's
+    /// step prompt (its pinned instructions plus the step block) keeps every one, on every step,
+    /// with the pack's instructions pinned, with none pinned, and with others pinned.
+    #[test]
+    fn a_coding_teams_step_prompt_keeps_every_pack_rule() {
+        let coding = crate::teams::templates::get(CODING_TEMPLATE).unwrap();
+        let discovered = crate::teams::discover::team_instructions(Some("Rust"));
+        let pinned: [Option<&str>; 4] = [Some(&coding.instructions), Some(&discovered), None, Some("We write Rust.")];
+        for m in methods::builtin().iter().filter(|m| m.available) {
+            for (i, s) in m.stages.iter().enumerate() {
+                for p in pinned {
+                    let block = step_block(m, &s.id, role_label(m, &s.role_id), p, i + 1 == m.stages.len(), None, false).unwrap();
+                    let prompt = format!("[Team instructions]\n{}\n{block}", p.unwrap_or(""));
+                    for rule in pack_rules() {
+                        assert!(prompt.contains(rule.as_str()), "{}/{} with {p:?} lost {rule}", m.id, s.id);
+                    }
+                }
+            }
+        }
+        // A pinned copy isn't repeated
+        let block = step_block(kwant(), "plan", "Lead", Some(&coding.instructions), false, None, false).unwrap();
+        assert!(!block.contains("never without the person"), "{block}");
+    }
+
+    #[test]
+    fn coding_teams_take_part_and_others_dont() {
+        let coding = crate::teams::templates::get(CODING_TEMPLATE).unwrap();
+        let discovered = crate::teams::discover::team_instructions(None);
+        assert!(takes_part("kwant", Some("coding"), None));
+        assert!(takes_part("kwant", None, Some(&discovered)));
+        assert!(takes_part("kwant", None, Some(&coding.instructions)));
+        assert!(takes_part("openspec", None, None), "a Framework the person picked");
+        assert!(!takes_part("kwant", Some("inbox"), Some("Sort my mail.")));
+        assert!(!takes_part("kwant", None, None));
+    }
+
+    #[test]
+    fn an_unknown_or_unavailable_framework_runs_kwant_default_with_a_reason() {
+        let (m, why) = resolve("kwant");
+        assert_eq!((m.id.as_str(), why), ("kwant", None));
+        let (m, why) = resolve("openspec");
+        assert_eq!(m.id, "kwant");
+        assert!(why.as_deref().is_some_and(|w| w.contains("isn't available yet") && !w.contains('\n')), "{why:?}");
+        let (m, why) = resolve("no-such-thing");
+        assert_eq!(m.id, "kwant");
+        assert!(why.as_deref().is_some_and(|w| w.contains("no-such-thing")), "{why:?}");
+    }
+
+    #[test]
+    fn kwant_default_starts_on_plan_then_build() {
+        let steps = first_steps(kwant());
+        let got: Vec<(&str, &str)> = steps.iter().map(|s| (s.id.as_str(), s.status.as_str())).collect();
+        assert_eq!(got, [("plan", "now"), ("build", "upcoming")]);
+    }
+
+    #[test]
+    fn the_last_step_asks_for_proof_and_the_plan_doesnt() {
+        let plan = step_block(kwant(), "plan", "Lead", None, false, None, true).unwrap();
+        let build = step_block(kwant(), "build", "Developer", None, true, None, false).unwrap();
+        assert!(plan.starts_with("\n\n[Framework step]\n") && plan.contains("You are wearing the Lead hat"));
+        assert!(!plan.contains("last step"));
+        assert!(build.contains("last step") && build.contains("test result: ok"));
+    }
+
+    #[test]
+    fn proof_reads_test_output_screenshots_and_files() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("report.md"), "x").unwrap();
+        let d = Some(dir.path());
+        assert_eq!(proof("Ran cargo test: test result: ok. 12 passed; 0 failed", d), Proof { found: true, tests_passed: Some(true) });
+        assert_eq!(proof("npm test: 30 passing", d), Proof { found: true, tests_passed: Some(true) });
+        assert_eq!(proof("3 failed, 9 passed", d), Proof { found: true, tests_passed: Some(false) });
+        assert_eq!(proof("test result: FAILED. 1 passed; 2 failed", d), Proof { found: true, tests_passed: Some(false) });
+        assert_eq!(proof("Here's the screenshot: ![after](shots/after.png)\nDone: the page shows it.", d), Proof { found: true, tests_passed: None });
+        assert_eq!(proof("The write-up is in `report.md`.\nDone: written.", d), Proof { found: true, tests_passed: None });
+        assert_eq!(proof("The write-up is in `missing.md`.\nDone: written.", d), Proof::default());
+        assert_eq!(proof("It should work now.", d), Proof::default());
+        assert_eq!(proof("The write-up is in `../etc/passwd`.\nDone: written.", d), Proof::default());
+        // Test output counts without `Done:`
+        assert_eq!(proof("test result: ok. 3 passed; 0 failed", d), Proof { found: true, tests_passed: Some(true) });
+    }
+
+    /// QA F2: a file or a screenshot is proof only in a reply that ends with `Done:`.
+    #[test]
+    fn a_file_or_screenshot_is_proof_only_with_done() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("src/lib.rs"), "x").unwrap();
+        let d = Some(dir.path());
+        assert!(!proof("I'll start by reading `src/lib.rs` and then change it.", d).found, "a progress message");
+        assert!(!proof("Which approach do you prefer? See `src/lib.rs`.", d).found, "a question");
+        assert!(!proof("I could not take a screenshot (no .png made).", d).found, "a screenshot that wasn't made");
+        assert!(!proof("I could not take a screenshot (no .png made).\nDone: nothing to show.", d).found, "no image link, no image");
+        assert!(proof("Changed `src/lib.rs`.\nDone: the handler is fixed.", d).found, "the same file at Done");
+        assert!(proof("Screenshot: ![after](shots/after.png)\nDone: it shows.", d).found);
+        // A named image counts only when the file is there
+        assert!(!proof("Saved the screenshot to shots/after.png.\nDone: it shows.", d).found, "an image that isn't there");
+        std::fs::create_dir_all(dir.path().join("shots")).unwrap();
+        std::fs::write(dir.path().join("shots/after.png"), "x").unwrap();
+        assert!(proof("Saved the screenshot to shots/after.png.\nDone: it shows.", d).found, "an image that is there");
+        assert!(!proof("Saved the screenshot to shots/after.png, see below.", d).found, "an image without Done");
+        assert!(!proof("Saved it to ../after.png.\nDone: it shows.", d).found, "an image outside the folder");
+        assert!(!proof("Here is ![a link](notes.md)\nDone: written.", d).found, "a link that isn't an image");
+    }
+
+    /// QA F3: "no tests failed" isn't a failure; only a counted failure or `test result: FAILED` is.
+    #[test]
+    fn only_a_counted_failure_fails() {
+        assert_eq!(proof("All 12 tests pass, no tests failed.", None).tests_passed, Some(true));
+        assert_eq!(proof("0 tests failed, 5 passed", None).tests_passed, Some(true));
+        // Not test output: no result either way, and not a failure
+        assert_eq!(proof("It previously FAILED on CI, now fixed.", None).tests_passed, None);
+        assert_eq!(proof("It previously FAILED on CI, now fixed: test result: ok. 5 passed; 0 failed", None).tests_passed, Some(true));
+        assert_eq!(proof("2 FAILED, 10 passed", None).tests_passed, Some(false));
+        assert_eq!(proof("3 tests failed", None).tests_passed, Some(false));
+        assert_eq!(proof("test result: FAILED. 1 passed; 0 failed", None).tests_passed, Some(false));
+        assert_eq!(proof("I reset 3 passwords.", None).tests_passed, None);
+    }
+
+    /// QA F1, kept by df3b: when the change doesn't stop after the plan (`never`), the Plan prompt
+    /// adds no stop; when it does, it says the person approves on a card. df2's text keeps its line.
+    #[test]
+    fn the_plan_prompt_waits_only_when_the_change_stops_there() {
+        let coding = crate::teams::templates::get("coding").expect("the coding template");
+        for instructions in [None, Some(coding.instructions.as_str())] {
+            let block = step_block(kwant(), "plan", "Lead", instructions, false, None, false).unwrap();
+            assert!(!block.contains("wait for the person's OK"), "{block}");
+            assert!(block.contains(HAND_ON) && !block.contains(GATE_LINE), "{block}");
+            let block = step_block(kwant(), "plan", "Lead", instructions, false, None, true).unwrap();
+            assert!(!block.contains("wait for the person's OK") && !block.contains(HAND_ON), "{block}");
+            assert!(block.contains(GATE_LINE), "{block}");
+        }
+        let plan = stage(kwant(), "plan").unwrap();
+        assert!(plan.text.contains(WAIT_FOR_OK), "plan.md still has the line the engine swaps; if it changed, update WAIT_FOR_OK");
+    }
+
+    fn change(statuses: &[&str]) -> Change {
+        let now = chrono::Utc::now();
+        Change {
+            change_id: "c".into(),
+            team_id: "t".into(),
+            lead_bot_id: "l".into(),
+            context_id: "ch".into(),
+            message_id: None,
+            title: "x".into(),
+            framework_id: "kwant".into(),
+            stop_mode: "before_build".into(),
+            path: "all".into(),
+            fallback_reason: None,
+            steps: statuses.iter().enumerate().map(|(i, s)| StepState { id: format!("s{i}"), status: (*s).into(), file_path: None }).collect(),
+            branch: None,
+            pr_number: None,
+            tests_passed: None,
+            closed_at: None,
+            created_at: now,
+            updated_at: now,
+            gate: None,
+            gate_note: None,
+        }
+    }
+
+    fn statuses(c: &Change) -> Vec<&str> {
+        c.steps.iter().map(|s| s.status.as_str()).collect()
+    }
+
+    #[test]
+    fn steps_move_on_without_ever_stopping() {
+        let mut c = change(&["now", "upcoming", "upcoming"]);
+        complete(&mut c, 0);
+        assert_eq!(statuses(&c), ["done", "now", "upcoming"]);
+        let mut c = change(&["now", "upcoming", "upcoming"]);
+        advance_to(&mut c, 0, 2);
+        assert_eq!(statuses(&c), ["done", "skipped", "now"]);
+        let mut c = change(&["done", "now", "upcoming"]);
+        end(&mut c, false);
+        assert_eq!(statuses(&c), ["done", "waiting", "skipped"]);
+        assert!(c.finished());
+        let mut c = change(&["done", "now"]);
+        end(&mut c, true);
+        assert_eq!(statuses(&c), ["done", "done"]);
+    }
+
+    #[test]
+    fn a_title_is_the_first_line_kept_short() {
+        assert_eq!(title_of("\n  Fix the login button\nmore"), "Fix the login button");
+        let long = "a".repeat(200);
+        assert_eq!(title_of(&long).chars().count(), TITLE_CHARS + 1);
+    }
+
+    #[test]
+    fn a_title_drops_the_leading_mentions() {
+        assert_eq!(title_of("@TL1 fix the login button"), "fix the login button");
+        assert_eq!(title_of("@TL1, @Be1: fix the login button"), "fix the login button");
+        assert_eq!(title_of("@TL1\nfix the login button"), "fix the login button");
+        assert_eq!(title_of("fix it for @Be1 today"), "fix it for @Be1 today", "only leading mentions go");
+        assert_eq!(title_of("me@example.com is locked out"), "me@example.com is locked out");
+        assert_eq!(title_of("@TL1"), "A change");
+    }
+
+    #[tokio::test]
+    async fn a_file_step_is_done_only_once_its_file_is_on_the_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git").arg("-C").arg(d).args(args).output().map(|o| o.status.success()).unwrap_or(false);
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]);
+        git(&["checkout", "-q", "-b", "feature"]);
+        assert_eq!(work_branch(d).await.as_deref(), Some("feature"));
+        std::fs::create_dir_all(d.join("specs")).unwrap();
+        std::fs::write(d.join("specs/spec.md"), "x").unwrap();
+        // In the folder but not committed: not on the branch yet
+        assert!(!artifact_ok(Some(d), Some("feature"), "specs/spec.md").await);
+        assert!(artifact_ok(Some(d), None, "specs/spec.md").await, "without a branch, the folder counts");
+        git(&["add", "specs/spec.md"]);
+        git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "spec"]);
+        assert!(artifact_ok(Some(d), Some("feature"), "specs/spec.md").await);
+        assert!(!artifact_ok(Some(d), Some("main"), "specs/spec.md").await);
+        assert!(!artifact_ok(Some(d), Some("feature"), "--output=x").await);
+        assert!(!artifact_ok(None, None, "specs/spec.md").await);
+    }
+
+    // ── df3b ──
+
+    /// kwant default with a person-gated "spec" step before "plan": spec (person) → plan (person) → build.
+    fn three_steps() -> Method {
+        let mut m = kwant().clone();
+        let mut spec = stage(&m, "plan").unwrap().clone();
+        spec.id = "spec".into();
+        spec.label = "Spec".into();
+        m.stages.insert(0, spec);
+        m.tracks.all = vec!["spec".into(), "plan".into(), "build".into()];
+        m
+    }
+
+    fn steps_of(m: &Method) -> Vec<StepState> {
+        first_steps(m)
+    }
+
+    #[test]
+    fn each_stop_choice_stops_where_it_says() {
+        let k = kwant();
+        let ks = steps_of(k);
+        // kwant default: plan (person) → build (auto)
+        assert!(stops_after(k, &ks, "every", 0));
+        assert!(stops_after(k, &ks, "before_build", 0));
+        assert!(!stops_after(k, &ks, "never", 0));
+        assert!(!stops_after(k, &ks, "every", 1), "never after the last step");
+        // A change from before df3b (no or an unknown choice) behaves as before_build
+        assert!(stops_after(k, &ks, "", 0));
+        assert!(stops_after(k, &ks, "sometimes", 0));
+        // Three steps: every stops at both person gates, before_build once (the last before build)
+        let m = three_steps();
+        let ms = steps_of(&m);
+        let at = |mode: &str| (0..ms.len()).filter(|&i| stops_after(&m, &ms, mode, i)).collect::<Vec<_>>();
+        assert_eq!(at("every"), [0, 1]);
+        assert_eq!(at("before_build"), [1]);
+        assert_eq!(at(""), [1]);
+        assert!(at("never").is_empty());
+    }
+
+    #[test]
+    fn a_gate_holds_then_approve_moves_on_and_ask_changes_keeps_the_step() {
+        let mut c = change(&["now", "upcoming"]);
+        hold(&mut c, 0);
+        assert_eq!(statuses(&c), ["waiting", "upcoming"]);
+        assert_eq!(pending(&c), Some(0));
+        assert!(!c.finished(), "a step waiting at a gate doesn't end the change");
+        assert!(ask_changes(&mut c, Some("@TL1 Use the new API")));
+        assert_eq!(statuses(&c), ["now", "upcoming"]);
+        assert_eq!(c.gate_note.as_deref(), Some("Use the new API"));
+        assert!(c.gate.is_none());
+        assert!(!ask_changes(&mut c, Some("again")), "nothing waits");
+        hold(&mut c, 0);
+        assert_eq!(c.gate_note, None, "a new gate starts without the old note");
+        assert!(ask_changes(&mut c, Some(ASK_CHANGES)));
+        assert_eq!(c.gate_note, None, "the bare choice is no note");
+        hold(&mut c, 0);
+        assert!(approve(&mut c));
+        assert_eq!(statuses(&c), ["done", "now"]);
+        assert!(!approve(&mut c), "a second approve does nothing");
+        assert_eq!(statuses(&c), ["done", "now"]);
+    }
+
+    #[test]
+    fn a_later_bot_starting_stops_at_the_gate_on_the_way() {
+        let m = three_steps();
+        // before_build: spec moves on, plan waits, build doesn't start
+        let mut c = change(&["now", "upcoming", "upcoming"]);
+        c.steps = steps_of(&m);
+        assert!(advance_or_hold(&mut c, &m, 0, 2));
+        assert_eq!(statuses(&c), ["done", "waiting", "upcoming"]);
+        assert_eq!(c.gate.as_ref().map(|g| g.step_id.as_str()), Some("plan"));
+        // every: it stops at spec already
+        let mut c = change(&[]);
+        c.steps = steps_of(&m);
+        c.stop_mode = "every".into();
+        assert!(advance_or_hold(&mut c, &m, 0, 2));
+        assert_eq!(statuses(&c), ["waiting", "upcoming", "upcoming"]);
+        // never: straight to build, as in df3a
+        let mut c = change(&[]);
+        c.steps = steps_of(&m);
+        c.stop_mode = "never".into();
+        assert!(!advance_or_hold(&mut c, &m, 0, 2));
+        assert_eq!(statuses(&c), ["done", "skipped", "now"]);
+    }
+
+    #[test]
+    fn ending_a_change_drops_its_gate() {
+        let mut c = change(&["now", "upcoming"]);
+        hold(&mut c, 0);
+        end(&mut c, false);
+        assert!(c.gate.is_none() && c.finished());
+    }
+
+    #[test]
+    fn approval_words_and_notes() {
+        for yes in ["Approve", "approve", "✓ Approve", "@TL1 approved!", "yes", "OK.", "looks good", "go ahead"] {
+            assert!(approves(yes), "{yes}");
+        }
+        for no in ["Ask for changes", "Use the new API", "no", "not yet, approve it later", "I don't approve"] {
+            assert!(!approves(no), "{no}");
+        }
+    }
+
+    /// design.md §4: the card's text, both stop choices, the title cut at 40 characters, and no
+    /// bare product or "agent" word (frontend/tests/wording.test.mjs).
+    #[test]
+    fn the_gate_card_reads_as_designed() {
+        let card = card_text("before_build", "plan", "Plan", "Build", "fix the login button", "TL1", "TL1", "Be1", "09:41");
+        assert_eq!(card.heading, "✋ TL1 needs you");
+        assert_eq!(card.kind_line, "Approve · Plan · 09:41");
+        assert_eq!(card.line, "Approve the plan for “fix the login button”");
+        assert_eq!(card.hint, "Approve and Be1 starts building. Ask for changes and TL1 rewrites it.");
+        let card = card_text("every", "spec", "Spec", "Plan", &"a".repeat(60), "TL1", "An1", "Be1", "18:05");
+        assert_eq!(card.line, format!("Approve the Spec for “{}…”", "a".repeat(40)));
+        assert_eq!(card.hint, "Approve and TL1 moves on to the Plan. Ask for changes and An1 rewrites it.");
+        for c in [&card, &card_text("", "plan", "Plan", "Build", "x", "TL1", "TL1", "TL1", "00:00")] {
+            for text in [&c.heading, &c.kind_line, &c.line, &c.hint, &GATE_LINE.to_string()] {
+                let low = text.to_lowercase();
+                assert!(!low.contains("kwant") && !low.contains("agent"), "{text}");
+            }
+        }
+    }
+
+    /// Ada's decision 4: the card's HH:MM is UTC, as `asked_at` is in the API, whatever zone the
+    /// server runs in; the app formats `asked_at` in the person's zone.
+    #[test]
+    fn the_card_time_is_utc() {
+        let at = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&chrono::Utc);
+        assert_eq!(card_time(at("2026-12-01T09:12:41Z")), "09:12");
+        assert_eq!(card_time(at("2026-12-01T23:59:00-05:00")), "04:59");
+        assert_eq!(card_time(at("2026-12-01T00:30:00+02:00")), "22:30");
+    }
+
+    #[test]
+    fn a_file_on_github_gets_its_link_at_the_branch() {
+        assert_eq!(
+            file_url(Some("https://github.com/acme/web.git"), Some("fix-login"), Some("./specs/spec.md")).as_deref(),
+            Some("https://github.com/acme/web/blob/fix-login/specs/spec.md")
+        );
+        assert_eq!(file_url(Some("git@github.com:acme/web.git"), Some("b"), Some("a.md")).as_deref(), Some("https://github.com/acme/web/blob/b/a.md"));
+        assert_eq!(file_url(Some("https://gitlab.com/acme/web"), Some("b"), Some("a.md")), None);
+        assert_eq!(file_url(Some("https://github.com/acme/web"), None, Some("a.md")), None, "no branch, no link");
+        assert_eq!(file_url(Some("https://github.com/acme/web"), Some("b"), None), None);
+        assert_eq!(file_url(Some("https://github.com/acme/web/extra"), Some("b"), Some("a.md")), None);
+    }
+}

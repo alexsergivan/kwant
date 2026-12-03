@@ -11,7 +11,11 @@ Key facts:
 - kwant has no token (no coin, no crypto). The official X account is @kwantbot (https://x.com/kwantbot).
 - Mac app: https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg
 - Linux app (beta, x86_64): https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb (Ubuntu 22.04+, Debian 12+) or https://github.com/alexsergivan/kwant/releases/latest/download/kwant_x86_64.AppImage
-- Windows app (beta, 64-bit): https://github.com/alexsergivan/kwant/releases/download/mac-v0.10.3/kwant_0.10.3_windows_x64_beta_setup.exe (per-user install, no admin rights; the latest one is always on https://github.com/alexsergivan/kwant/releases/latest).
+- Windows app (beta, 64-bit): https://github.com/alexsergivan/kwant/releases/download/mac-v0.10.6/kwant_0.10.6_windows_x64_beta_setup.exe (per-user install, no admin rights; the latest one is always on https://github.com/alexsergivan/kwant/releases/latest).
+- Downloads and every way to run it (app, Railway one click, VPS or Docker, phone): https://kwant.si/deploy
+- Railway one click: a ready template deploys kwant (or kwant with the Laya router) to your Railway account; Railway bills
+  you directly. https://kwant.si/deploy#railway
+- Release notes for every version: https://kwant.si/changelog
 - Phone app (iPhone and Android, no app store): open your kwant server's https address in Safari or Chrome and add it to the Home Screen; it gets notifications when a bot needs you. https://kwant.si/docs/phone
 - Run Claude inside the VM (Linux, off by default): each bot's Claude replies run in a container with no network, and the real key stays outside. https://kwant.si/docs/agents-in-vm
 - The program you install and run is called `kwnt` (`kwnt serve`).
@@ -38,10 +42,30 @@ Key facts:
 
 ## Site
 - [kwant (kwnt): self-hosted AI agent team in one binary](https://kwant.si/): Open-source, self-hosted AI agents that share chats, hand off work and run on a schedule. One Rust binary (kwnt) for your laptop or a VPS.
+- [Ready-made AI agent teams: 11 packs](https://kwant.si/packs): Ready-made AI agent teams for a shop, an inbox, sales, hiring, posts, a home or a repo. Each pack sets up its bots, skills and routines, and says what it never does.
+- [kwant Helpers: Your Self-Hosted AI Assistant Team](https://kwant.si/packs/helpers): A self-hosted AI assistant team for everyday tasks: one bot plans, one looks things up and checks the facts, one drafts emails, posts and documents.
+- [kwant Inbox: AI Agents for Email Triage & Replies](https://kwant.si/packs/inbox): AI agents that sort your mail, tell you what needs you today and draft replies in your voice. They never send, delete or unsubscribe; you do.
+- [kwant Sales: AI Agents for Follow-Up & Outreach](https://kwant.si/packs/sales): AI sales agents that find leads that fit, with a source for each, and draft first emails and follow-ups. They never send or message anyone; you do.
+- [kwant Coding: Self-Hosted AI Dev Agent Team](https://kwant.si/packs/coding): A self-hosted AI coding team for your repo: a tech lead plans, frontend and backend engineers build, QA tests every change. It never merges; you merge.
+- [kwant Home: a Self-Hosted AI Agent for Home Assistant](https://kwant.si/packs/home): A self-hosted AI agent for Home Assistant: it checks your home and switches things when you ask. Unlocking a door or turning off the alarm always asks you.
+- [kwant Local Services: AI Agents for Trades & Shops](https://kwant.si/packs/local-services): AI agents for trades and local businesses: they draft replies to enquiries, keep your bookings, draft reminders and review replies. You send each one.
+- [kwant Real Estate: AI Agents for Listings & Leads](https://kwant.si/packs/real-estate): AI agents for estate and letting agents: they draft replies to enquiries, keep your viewings and draft listings from your notes. Offers and prices stay with you.
+- [kwant Recruiting: AI Agents for Hiring & Interviews](https://kwant.si/packs/recruiting): AI agents for hiring: they keep your pipeline, write a match note per application, book interviews and draft job posts. You decide on every candidate.
+- [kwant Online Shop: AI Agents for Order & Support](https://kwant.si/packs/online-shop): AI agents for your online shop: they draft replies to customer questions, review requests and listings for your OK. Complaints, refunds and returns come to you.
+- [kwant Agency: AI Agents for Agencies & Freelancers](https://kwant.si/packs/agency): AI agents for agencies and freelancers: they keep track of clients, sort new enquiries and draft status updates and payment reminders. You send each one.
+- [kwant Content Creator: AI Agents for Posts & Comments](https://kwant.si/packs/content-creator): AI agents for content creators: they keep your idea list, draft a weekly post plan, sort comments and turn one piece into drafts for other platforms. You post.
+- [Changelog: what's new in every kwant release](https://kwant.si/changelog): Release notes for kwant, the self-hosted team of AI agents, newest first: what each version added, with screenshots and short clips, back to 0.5.
 - [Contact](https://kwant.si/contact): How to reach the people behind kwant. Email contact@kwant.si for questions, a commercial license, privacy requests or press. Bugs and ideas go to GitHub issues, security problems to a private GitHub report.
-- [Features: self-hosted AI agent orchestration](https://kwant.si/features): Teams and @mention handoffs, Dev mode code review, the Idea jar, Smart Results, Goals, model failover across accounts, spaces, routines, approvals, memory, skills, MCP tools and a bot browser.
+- [Download & deploy: kwant for Mac, Windows, Linux, Railway or a VPS](https://kwant.si/deploy): Download kwant for Mac, Windows or Linux, deploy it on Railway in one click (kwant or kwant + Laya), run it on a VPS with Docker, or use it on your phone. Free and open source.
+- [Claude Duet EU alternative, and OpenAI Dots | kwant](https://kwant.si/eu): Claude Duet EU alternative, and an OpenAI Dots alternative for Europe. kwant is self-hosted and open source, on accounts you already pay for.
+- [Features: what kwant, the self-hosted AI agent team, does](https://kwant.si/features): What kwant does, by capability: a team of AI agents with @mention handoffs, checked results, routines that work while you're away, spaces and account failover, pocket apps, any model or MCP tool, and self-hosting.
 - [Pocket apps: quizzes and sign-ups your bot runs live](https://kwant.si/pocket-apps): Ask a kwant bot for a pub quiz, a Secret Santa or a sign-up sheet. Guests scan a QR code and join from their phone with no account, and the bot runs it live.
 - [Self-Hosted AI Agent Team: Run One Yourself](https://kwant.si/self-hosted-ai-agents): What a self-hosted AI agent team is, what it takes to run one, and what stays on your machine. How kwant does it: one binary, your own logins.
+
+## Who it's for
+- [Self-Hosted AI Coding Agents & MCP | kwant](https://kwant.si/for/developers): Run Claude Code, Codex & Grok CLI agents on your own VPS. Sandboxed VM, MCP servers, local Ollama, git review, Home Assistant. No telemetry.
+- [AI Agent Team for Business Tasks | kwant](https://kwant.si/for/business): Agents for sales follow-up, inboxes, recruiting, real estate & shops. They ask before risky actions, run on schedule, self-hosted per client.
+- [Your Personal AI Assistant Team | kwant](https://kwant.si/for/everyone): A private team of AI helpers for your phone, no app store needed. Morning digests, home routines, pocket apps, approve actions on the go.
 
 ## Docs
 - [Quickstart: run a team of AI agents locally](https://kwant.si/docs/quickstart): Download the kwant app for Mac or Linux, add a Claude, Codex or Grok login or an API key, and ask your first team of AI bots a question.

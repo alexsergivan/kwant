@@ -1,0 +1,50 @@
+/* santa-public v2: the Secret Santa organizer page (santa-remote/app.ts). Kit tokens only (guest.css token block); ships
+   in the g-remote-* chunk, so a guest's phone never loads it. One column, never wider than the phone page. */
+.g.sh { max-width: 560px; margin: 0 auto; }
+.sh-head { display: flex; gap: 12px; align-items: center; padding: 18px 16px 6px; min-width: 0; }
+.sh-head > div { min-width: 0; }
+.sh-k { margin: 0; font-size: 12px; line-height: 16px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--zinc-400); }
+.sh-hint { margin: 0; font-size: 14px; line-height: 20px; color: var(--zinc-300); overflow-wrap: anywhere; }
+.sh-main { padding: 10px 16px 8px; display: flex; flex-direction: column; gap: 14px; }
+.sh-mid { padding: 48px 20px; display: flex; flex-direction: column; align-items: center; gap: 12px; text-align: center; }
+.sh-mid p { margin: 0; color: var(--zinc-200); font-size: 16px; line-height: 24px; }
+.sh-card { padding: 16px; border-radius: 18px; background: var(--kw-surface-main); border: 1px solid var(--kw-hairline-strong); display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.sh-card p { margin: 0; font-size: 15px; line-height: 22px; color: var(--zinc-200); }
+.sh-card h2 { font-size: 20px; line-height: 26px; }
+.sh-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.sh-row > .gbtn { flex: 1 1 160px; width: auto; min-height: 52px; font-size: 16px; }
+.g .gbtn.sm { width: auto; min-height: 44px; font-size: 14px; padding: 0 12px; border-radius: 12px; box-shadow: none; }
+.g .gbtn.bad { background: color-mix(in srgb, var(--kw-bad) 18%, transparent); border-color: var(--kw-bad); color: var(--zinc-50); box-shadow: none; }
+.sh-join { display: flex; gap: 14px; align-items: center; }
+.sh-qr { flex: 0 0 auto; width: 136px; height: 136px; border-radius: 12px; background: var(--zinc-50); color: var(--kw-surface-rail); display: grid; place-items: center; }
+.sh-qr svg { width: 136px; height: 136px; display: block; }
+.sh-qr path { fill: currentColor; }
+.sh-jt { min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.sh-url { display: inline-flex; align-items: center; min-height: 44px; color: var(--sky-300); overflow-wrap: anywhere; text-decoration: underline; text-underline-offset: 2px; font-size: 14px; }
+.sh-people, .sh-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.sh-p { display: grid; grid-template-columns: 36px minmax(0, 1fr) auto; gap: 4px 10px; align-items: center; padding: 8px 0; border-top: 1px solid var(--kw-hairline); }
+.sh-p:first-child { border-top: 0; }
+.sh-av { width: 36px; height: 36px; }
+.sh-pn { min-width: 0; display: flex; flex-direction: column; }
+.sh-pn b { color: var(--zinc-50); overflow-wrap: anywhere; }
+.sh-ticks { font-size: 13px; color: var(--zinc-400); }
+.sh-lock { font-size: 13px; color: var(--kw-warn); }
+.sh-acts { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+.sh-code { grid-column: 1 / -1; }
+.sh-code b { font-family: ui-monospace, monospace; color: var(--zinc-50); letter-spacing: .06em; }
+.sh-list li { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--zinc-200); }
+.sh-pairadd { display: flex; flex-wrap: wrap; gap: 8px; }
+.sh-pairadd .sh-in { flex: 1 1 140px; min-width: 0; min-height: 48px; border-radius: 12px; padding: 0 12px; background: var(--kw-surface-raised); color: var(--zinc-50); border: 1px solid var(--kw-hairline-strong); font-size: 16px; }
+.sh-pairadd .gbtn { flex: 1 1 140px; width: auto; min-height: 48px; }
+.sh-empty { display: flex; gap: 12px; align-items: center; }
+.sh-note { padding: 10px 12px; border-radius: 12px; border: 1px solid var(--kw-hairline-strong); }
+.sh-note.warn { border-color: color-mix(in srgb, var(--kw-warn) 50%, transparent); }
+.sh-err { padding: 10px 12px; border-radius: 12px; color: var(--zinc-50); border: 1px solid var(--kw-bad); }
+.sh-meter { font-size: 16px; }
+.sh-meter b { font-size: 32px; line-height: 36px; font-weight: 800; color: var(--zinc-50); }
+@media (max-width: 420px) {
+  .sh-join { flex-direction: column; align-items: flex-start; }
+  .sh-p { grid-template-columns: 36px minmax(0, 1fr); }
+  .sh-acts { grid-column: 1 / -1; justify-content: flex-start; }
+}
+.sh-end { display: flex; justify-content: center; padding: 8px 0 4px; }
