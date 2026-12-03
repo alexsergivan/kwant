@@ -14,12 +14,13 @@ jobs:
     name: build ${{ matrix.bin }}
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         include:
           - bin: A
             ref: 720b699dcf9a4452c365a3b9424c59a541d508b1
           - bin: B
-            ref: c4f0e054
+            ref: c4f0e054cfbd1293c9ae07f252e53e3ae155f382
     steps:
       - uses: actions/checkout@v7
         with:
