@@ -100,6 +100,25 @@ export const PP_MANY = {
   ]),
 };
 
+/**
+ * prepush-last-try F (Oleks, Dec 3): the review holds the push on 2 findings (high and critical, both in
+ * `blockers`, as the server sends them) and notes 2 more (medium, low). The row says "2 findings to fix"; Show tags those 2 and lists the rest after.
+ */
+export const PP_NEEDS_YOU_REVIEW = {
+  ...base, id: 'pp_needs_review', status: 'blocked', tries: 2, needs_you: true, created_at: PP_T0 + 6 * min, updated_at: PP_T0 + 8 * min,
+  checks: [...ALL_PASS.slice(0, 4), row('review', 'hit', '2 findings to fix'), ALL_PASS[5]],
+  blockers: [
+    { source: 'review', severity: 'high', title: 'Live config changed before the review', file: 'docs/deploy-notes.md', line: 9 },
+    { source: 'review', severity: 'critical', title: 'Two flags now fail closed and can stop the engine', file: 'docker-compose.yml', line: 61 },
+  ],
+  card: inner([
+    { id: 'r10', source: 'review', severity: 'medium', title: 'The stop is wider than the configured 15%', file: 'docs/deploy-notes.md', line: 41, detail: 'The record says the extra loss is small; nothing in this branch checks it.', state: 'open' },
+    { id: 'r11', source: 'review', severity: 'high', title: 'Live config changed before the review', file: 'docs/deploy-notes.md', line: 9, detail: 'The restart happened before anyone reviewed the change. That is a decision for the person, not a commit.', state: 'open' },
+    { id: 'r12', source: 'review', severity: 'low', title: 'The deploy note repeats the version twice', file: 'docs/deploy-notes.md', line: 3, detail: null, state: 'open' },
+    { id: 'r13', source: 'review', severity: 'critical', title: 'Two flags now fail closed and can stop the engine', file: 'docker-compose.yml', line: 61, detail: 'Both flags used to default; now compose refuses to start if either is unset.', state: 'open' },
+  ]),
+};
+
 const why = 'Didn\'t run: the checks took longer than 12 minutes';
 export const PP_FAILED = {
   ...base, id: 'pp_failed', status: 'failed', diffstat: null,

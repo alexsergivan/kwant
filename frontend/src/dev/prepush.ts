@@ -353,6 +353,26 @@ export function rowFindings(c: PrepushCard, key: CheckKey): PrepushFinding[] {
   return c.blockers.filter((f) => src.includes(f.source));
 }
 
+const sameFinding = (a: PrepushFinding, b: PrepushFinding): boolean =>
+  a.source === b.source && a.title === b.title && a.file === b.file && a.line === b.line;
+
+/**
+ * prepush-last-try F: whether one finding behind a row holds the push. It does when the server lists it
+ * in `blockers` (same source, title, file and line), or when it is open and critical or high, which is
+ * what the review row's "N findings to fix" counts (prepush.rs). Risk and semgrep never hold a push.
+ */
+export function findingHolds(c: PrepushCard, key: CheckKey, f: PrepushFinding): boolean {
+  if (key === 'risk' || key === 'semgrep') return false;
+  return c.blockers.some((b) => sameFinding(b, f)) || (f.open && (f.severity === 'critical' || f.severity === 'high'));
+}
+
+/** What Show lists, split: the findings that hold the push first, then the ones only noted. Order kept. */
+export function rowFindingGroups(c: PrepushCard, key: CheckKey): { holds: PrepushFinding[]; noted: PrepushFinding[] } {
+  const all = rowFindings(c, key);
+  const holds = all.filter((f) => findingHolds(c, key, f));
+  return { holds, noted: all.filter((f) => !holds.includes(f)) };
+}
+
 /** Rows folded into one on phone (P3–P6): passing rows only; findings always show. */
 export function foldable(c: PrepushCard): boolean {
   const p = phaseOf(c);
@@ -390,7 +410,10 @@ export function footer(c: PrepushCard, bot: string): string {
     case 'P3':
       return `The push waits, then every check runs again. Try ${c.tries} of ${NEEDS_YOU_TRIES}.`;
     case 'P4':
-      return `The push is waiting for you. It's also in your Inbox.`;
+      // prepush-last-try F: which button fits which finding. Only when there are findings to weigh.
+      return c.status === 'blocked' && openCount(c) > 0
+        ? `The push is waiting for you. It's also in your Inbox. Ask ${bot} to try again when a commit can fix it; for something already live, or a decision, use Push anyway with your reason.`
+        : `The push is waiting for you. It's also in your Inbox.`;
     case 'P6':
       return '';
     case 'P7':

@@ -775,3 +775,82 @@ test('19d: Pushed · the time today, with the date on another day (localClock), 
   assert.equal(m.pushedLine(at, later), `Pushed · ${day}, ${m.hhmm(at)}`);
   assert.equal(m.pushedLine(null, later), 'Pushed');
 });
+
+// prepush-last-try F (Oleks, Dec 3): "2 findings to fix" over 4+ untagged items. Show now lists the findings
+// that hold the push first, tagged, then the rest under one small heading; in P4 they start open.
+test('review Show: findings that hold the push come first and tagged; the rest under one heading', async () => {
+  const c = card(fx.PP_NEEDS_YOU_REVIEW);
+  const g = m.rowFindingGroups(c, 'review');
+  assert.deepEqual(g.holds.map((f) => f.id), ['r11', 'r13'], 'server order kept');
+  assert.deepEqual(g.noted.map((f) => f.id), ['r10', 'r12']);
+  // Same source, title, file and line matches a blocker; an open critical/high one holds even when absent from it.
+  const one = card({ ...fx.PP_NEEDS_YOU_REVIEW, blockers: fx.PP_NEEDS_YOU_REVIEW.blockers.slice(0, 1) });
+  assert.deepEqual(m.rowFindingGroups(one, 'review').holds.map((f) => f.id), ['r11', 'r13']);
+  const moved = card({ ...fx.PP_NEEDS_YOU_REVIEW, blockers: [{ ...fx.PP_NEEDS_YOU_REVIEW.blockers[0], line: 10 }] });
+  assert.equal(m.findingHolds(moved, 'review', { ...g.holds[0], severity: 'medium' }), false, 'another line is another finding');
+  assert.equal(m.findingHolds(c, 'review', { ...g.holds[0], severity: 'medium' }), true, 'in blockers holds whatever the severity');
+  assert.equal(m.findingHolds(c, 'semgrep', { ...g.holds[0], source: 'semgrep' }), false, 'semgrep never holds');
+  const { host } = await mount(m.PrepushCard, { card: c, bot: 'Quant', onRetry: async () => {}, onOverride: async () => {} });
+  const row = host.querySelector('[data-check="review"]');
+  const items = [...row.querySelectorAll('[data-finding]')];
+  assert.deepEqual(items.map((li) => li.dataset.finding), ['holds', 'holds', 'noted', 'noted']);
+  assert.match(text(items[0]), /^Holds the push: Live config changed before the review ?docs\/deploy-notes\.md:9/);
+  assert.match(text(items[1]), /^Holds the push: Two flags now fail closed/);
+  for (const li of items.slice(2)) assert.equal(li.querySelector('[data-holds]'), null, 'a noted finding has no tag');
+  const head = row.querySelector('[data-noted-head]');
+  assert.equal(text(head), "Also noted, doesn't hold the push");
+  assert.ok(head.compareDocumentPosition(items[2]) & window.Node.DOCUMENT_POSITION_FOLLOWING, 'the heading sits above the noted ones');
+  assert.equal(row.querySelectorAll('[data-noted-head]').length, 1, 'one heading');
+  assert.doesNotMatch(row.innerHTML, /holo/, 'plain chip, never holo');
+});
+
+test('review Show: the row count and the tagged list agree', async () => {
+  for (const raw of [fx.PP_NEEDS_YOU_REVIEW, fx.PP_MANY]) {
+    const c = card(raw);
+    const k = c.checks.find((x) => x.key === 'review');
+    const n = Number(/^(\d+) findings? to fix/.exec(k.text)[1]);
+    assert.equal(m.rowFindingGroups(c, 'review').holds.length, n, `${raw.id}: "${k.text}"`);
+    const { host } = await mount(m.PrepushCard, { card: c, bot: 'Pixel' });
+    const row = host.querySelector('[data-check="review"]');
+    if (row.querySelector('[data-finding]') === null) await click(row.querySelector('button'));
+    assert.equal(row.querySelectorAll('[data-holds]').length, n);
+  }
+  // Only noted findings (a soft row): no tag and no heading, the row already says it doesn't block.
+  const { host } = await mount(m.PrepushCard, { card: card(fx.PP_MANY), bot: 'Pixel' });
+  const tests = host.querySelector('[data-check="tests"]');
+  await click(tests.querySelector('button'));
+  assert.equal(tests.querySelectorAll('[data-holds]').length, 0);
+  assert.equal(tests.querySelector('[data-noted-head]'), null);
+  assert.match(text(tests), /A test now skips the empty inbox case/);
+});
+
+test('P4: the review findings start open, Hide still works; P3 starts closed and opens on the move to P4', async () => {
+  const { host } = await mount(m.PrepushCard, { card: card(fx.PP_NEEDS_YOU_REVIEW), bot: 'Quant', onRetry: async () => {}, onOverride: async () => {} });
+  const show = host.querySelector('[data-check="review"] button');
+  assert.equal(show.getAttribute('aria-expanded'), 'true');
+  assert.ok(document.getElementById(show.getAttribute('aria-controls')), 'aria-controls names the open list');
+  assert.equal(host.querySelectorAll('[data-finding]').length, 4);
+  await click(show);
+  assert.equal(show.getAttribute('aria-expanded'), 'false');
+  assert.equal(text(show), 'Show Fresh-eyes review findings');
+  assert.equal(host.querySelectorAll('[data-finding]').length, 0);
+
+  const p3 = { ...fx.PP_NEEDS_YOU_REVIEW, id: 'pp_p3', tries: 1, needs_you: false };
+  const { host: h2, rerender } = await mount(m.PrepushCard, { card: card(p3), bot: 'Quant' });
+  assert.equal(h2.querySelector('[data-check="review"] button').getAttribute('aria-expanded'), 'false', 'P3: closed');
+  await rerender({ card: card({ ...p3, tries: 2, needs_you: true }), bot: 'Quant' });
+  assert.equal(h2.querySelector('[data-check="review"] button').getAttribute('aria-expanded'), 'true', 'the move to P4 opens it');
+  // Other P4 cards: a gitleaks hit is not the review row, so it stays closed.
+  const { host: h3 } = await mount(m.PrepushCard, { card: card(fx.PP_NEEDS_YOU), bot: 'Pixel' });
+  assert.equal(h3.querySelector('[data-check="secrets"] button').getAttribute('aria-expanded'), 'false');
+});
+
+test('P4 footer: which button fits which finding, only when there are findings', () => {
+  const out = html(m.PrepushCard, { card: card(fx.PP_NEEDS_YOU_REVIEW), bot: 'Quant', onRetry: async () => {}, onOverride: async () => {} });
+  assert.match(out, /Quant couldn&#x27;t clear 2 findings after 2 tries\./);
+  assert.match(
+    m.footer(card(fx.PP_NEEDS_YOU_REVIEW), 'Quant'),
+    /It's also in your Inbox\. Ask Quant to try again when a commit can fix it; for something already live, or a decision, use Push anyway with your reason\.$/,
+  );
+  assert.equal(m.footer(card(fx.PP_FAILED_NEEDS_YOU), 'Pixel'), "The push is waiting for you. It's also in your Inbox.", 'checks that could not run: no findings to weigh');
+});
