@@ -139,6 +139,9 @@ import { DictationAnnouncer, DictationLine, DictationSetupPopover, MicButton, us
 import { ReactResult, Reaction, ReplyRef, botNameOf, excerptOf, questionMessageId, reactionOf, replyRefOf } from '../reactReply';
 import type { FloorResolveOpts } from '../dev/types';
 import { useAfterRender } from '../focusAfterRender';
+import { StepsPathChip } from './StepsPathChip';
+import type { FrameworkTeam } from './FrameworkSettings';
+import { StepsPath } from '../stepsPath';
 
 // chat-scroll-holds-place: 33q's lazy rows only where they hold still (not WebKit, see lazyRowsHold).
 const LAZY_ROWS = typeof navigator === 'undefined' || lazyRowsHold(navigator.userAgent);
@@ -172,6 +175,8 @@ export interface ChatMessage {
 export interface SendOptions {
   /** The bot message this one replies to. */
   replyTo?: ChatMessage;
+  /** steps-path-chip: the steps the person picked for this message; absent when the lead picks. */
+  stepsPath?: 'all' | 'fewer';
 }
 
 /** The open chat's turn is waiting for a free slot. */
@@ -319,6 +324,8 @@ export interface ChatViewProps {
   teamMembers?: Array<{ id: string; name: string; title: string; avatar_sprite: string }>;
   /** The team's lead, for the Answers chip's "<lead> leads" (composer-diet a). */
   teamLeadId?: string | null;
+  /** steps-path-chip: the open team with its Framework fields; the chip shows when that Framework has two paths. */
+  frameworkTeam?: FrameworkTeam | null;
   teamId?: string;
   teamName?: string;
   workspacePath?: string;
@@ -684,6 +691,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onCancelDiscussion,
   teamMembers,
   teamLeadId,
+  frameworkTeam,
   teamId,
   teamName,
   workspacePath,
@@ -1693,6 +1701,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   // Reply: the bot message the next send answers. Cleared on send and when the chat changes.
   const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
+  // steps-path-chip: the steps picked for the next message only. Another team, or a send, puts it back to Lead picks.
+  const [stepsPath, setStepsPath] = useState<StepsPath>('lead');
+  const frameworkTeamId = frameworkTeam?.id ?? null;
+  useEffect(() => setStepsPath('lead'), [frameworkTeamId]);
   useEffect(() => {
     setReplyTo(null);
   }, [contextKey]);
@@ -2003,7 +2015,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
     stickRef.current = true;
     const replying = replyTo;
     const refs = readyAttachments(uploads);
-    const sent = onSendMessage(inputVal.trim(), refs, replying ? { replyTo: replying } : undefined);
+    const steps = frameworkTeam && stepsPath !== 'lead' ? stepsPath : undefined;
+    const sent = onSendMessage(inputVal.trim(), refs, replying || steps ? { ...(replying ? { replyTo: replying } : {}), ...(steps ? { stepsPath: steps } : {}) } : undefined);
+    if (steps) setStepsPath('lead');
     if (!hintDone) {
       markHintLearned();
       setHintDone(true);
@@ -3923,7 +3937,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         )}
         {/* Under the field: who will answer, and what the field understands */}
         <div
-          className={`max-w-4xl mx-auto mt-1.5 px-1 flex items-center justify-between gap-3 text-meta text-zinc-400${kbd || (!showAnswers && !showHintText) ? ' hidden' : ''}`}
+          className={`max-w-4xl mx-auto mt-1.5 px-1 flex items-center justify-start gap-3 text-meta text-zinc-400${kbd || (!showAnswers && !showHintText) ? ' hidden' : ''}`}
           data-composer-hints
         >
           {showAnswers && (
@@ -3959,8 +3973,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
               />
             </button>
           )}
+          {frameworkTeam && !ideaMode && (
+            // steps-path-chip (design.md §6): "{Framework} · Lead picks ▾", only for a Framework with two paths.
+            <StepsPathChip
+              team={frameworkTeam}
+              bots={teamMembers ?? []}
+              leadName={teamMembers?.find((m) => m.id === teamLeadId)?.name ?? null}
+              path={stepsPath}
+              onPick={setStepsPath}
+              phone={phone}
+            />
+          )}
           {showHintText && (
-            <span className="min-w-0 truncate text-right">
+            // ml-auto: the chips pack left, the hint stays right.
+            <span className="min-w-0 truncate text-right ml-auto">
               <span className="sm:hidden">@ mention · attach files</span>
               <span className="hidden sm:inline">
                 <kbd className="font-sans text-zinc-300">@</kbd> mention a bot · <kbd className="font-sans text-zinc-300">Enter</kbd> send · <kbd className="font-sans text-zinc-300">Shift+Enter</kbd> new line · drop or paste files

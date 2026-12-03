@@ -228,6 +228,8 @@ import { type GuideInfo, type GuideScreen, NO_GUIDE, fetchGuide, screenTarget, s
 import { latestWhatsNew } from './whatsNewContent';
 import { openWhatsNew, otherDialogOpen } from './whatsNewSheet';
 import type { FloorResolveOpts } from './dev/types';
+import type { FrameworkTeam } from './components/FrameworkSettings';
+import { stepsBody } from './stepsPath';
 
 // Kwant and Tools editors are their own chunks. They stay mounted (rendering nothing while closed),
 // so both load right after start-up and opening them never waits.
@@ -2331,7 +2333,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(
           threadId
-            ? { thread_id: threadId, prompt: text, sender_id: 'PlayerHero', attachment_ids, ...(reply_to_message_id ? { reply_to_message_id } : {}) }
+            ? { thread_id: threadId, prompt: text, sender_id: 'PlayerHero', attachment_ids, ...(reply_to_message_id ? { reply_to_message_id } : {}), ...stepsBody(opts.stepsPath) }
             : {
                 channel_id: isTargetChannel ? targetId : null,
                 kwant_id: !isTargetChannel ? targetId : null,
@@ -2340,6 +2342,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
                 sender_id: 'PlayerHero',
                 attachment_ids,
                 ...(reply_to_message_id ? { reply_to_message_id } : {}),
+                // steps-path-chip: "all" | "fewer" only when the person picked one; Lead picks sends nothing.
+                ...stepsBody(opts.stepsPath),
               },
         ),
       });
@@ -5052,6 +5056,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           onCancelDiscussion={handleCancelDiscussion}
           teamMembers={currentTeamMembers}
           teamLeadId={currentTeam?.lead_kwant_id ?? null}
+          frameworkTeam={currentTeam ? (currentTeam as FrameworkTeam) : null}
           teamId={activeSandboxId}
           teamName={activeSandboxName}
           workspacePath={currentTeam?.workspace_path}
