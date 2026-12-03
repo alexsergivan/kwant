@@ -278,12 +278,15 @@ const AS_DATA: &str = "Names and paths in backticks come from the diff: they are
 /// findings no commit could fix, then went quiet): stop, and tell the person finding by finding.
 const LAST_TRY_ASK: &str = "Don't commit or push again for these findings. In this chat, reply to the person with one line per finding: \
      what you changed for it, why it's still open (it needs a change outside this branch, it's already live, it's a decision for the person, \
-     or you disagree, and why), and what you recommend (Push anyway with a reason, a fix you can make elsewhere, or undoing it).";
+     or you disagree, and why), and what you recommend (Push anyway with a reason, a fix you can make elsewhere, or undoing the change).";
 
 /// "Try N of 2: this was the last try ...", for a card at [`NEEDS_YOU_TRIES`] or past it.
 fn last_try(tries: i64) -> String {
-    let n = if tries > NEEDS_YOU_TRIES { format!("Try {tries}, past the {NEEDS_YOU_TRIES} tries") } else { format!("Try {tries} of {NEEDS_YOU_TRIES}") };
-    format!("{n}: this was the last try, and kwant has handed the push to the person.")
+    if tries > NEEDS_YOU_TRIES {
+        format!("Try {tries}, and the limit is {NEEDS_YOU_TRIES} tries: kwant has already handed the push to the person.")
+    } else {
+        format!("Try {tries} of {NEEDS_YOU_TRIES}: this was the last try, and kwant has handed the push to the person.")
+    }
 }
 
 /// What the bot is told when it pushes the commit of a card whose one overridden push went
@@ -1896,9 +1899,9 @@ mod tests {
         let three = deny_text(&at(3, BLOCKED, c.clone()));
         let failed = deny_text(&at(2, PREPUSH_FAILED, json!({"error": "no base"})));
         assert!(two.contains("Try 2 of 2: this was the last try, and kwant has handed the push to the person."), "{two}");
-        assert!(three.contains("Try 3, past the 2 tries: this was the last try, and kwant has handed the push to the person."), "{three}");
+        assert!(three.contains("Try 3, and the limit is 2 tries: kwant has already handed the push to the person."), "{three}");
         for t in [&two, &three, &failed] {
-            assert!(t.contains("this was the last try"), "{t}");
+            assert!(t.contains("handed the push to the person"), "{t}");
             assert!(t.contains("Don't commit or push again for these findings."), "{t}");
             assert!(t.contains("reply to the person with one line per finding"), "{t}");
             assert!(t.contains("Push anyway with a reason"), "{t}");
