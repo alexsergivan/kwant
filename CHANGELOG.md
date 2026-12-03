@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Changed
+- Bots have a new look: each one is a small pixel buddy on a softly tinted tile, with a ring that shows what it's doing (working, waiting for you, or a holographic ring when it's done) and one plain status line beside it in the bot list, the chat header and on team cards that says Working, Waiting for you, Standing by, Done or Stuck. The AI a bot runs on moved from the corner of its picture into its tooltip (#PR)
+
 ## [Mac 0.10.7] - 2026-12-03
 
 kwant 0.10.7: the Dev desk's Building tab for coding teams, the OpenSpec Framework for coding teams in Dev mode and the Spec Kit Framework for coding teams in Dev mode.

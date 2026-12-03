@@ -90,7 +90,9 @@ test('the avatar dot shows the status in words for tooltips and screen readers',
   assert.match(html, /data-status="needs_you"/);
   assert.match(html, /title="Editor · Needs you"/);
   assert.match(html, /<span class="sr-only">Editor · Needs you<\/span>/);
-  assert.match(html, /bg-amber-400/);
+  // new look D: no dot; needs you is the warn ring (data-state="waiting") around the tile
+  assert.match(html, /data-state="waiting"/);
+  assert.doesNotMatch(html, /bg-amber-400/);
   assert.doesNotMatch(html, /emerald/);
 });
 

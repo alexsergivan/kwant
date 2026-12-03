@@ -76,8 +76,9 @@ for (const phone of [false, true]) {
       assert.match(p.innerHTML, /width="14"/, 'hand 14 px');
       const status = row.querySelector('[data-bot-busy]');
       assert.ok(status, `${name}: a status line`);
-      assert.equal(status.textContent, 'Needs you in the browser');
-      assert.match(status.getAttribute('class'), /\btext-warn\b/);
+      // new look D: <StatusLine> says it as "Waiting for you · in the browser", in the warn colour (data-kind)
+      assert.equal(status.textContent, 'Waiting for you · in the browser');
+      assert.equal(status.getAttribute('data-kind'), 'waiting');
     }
   });
 }
@@ -85,10 +86,10 @@ for (const phone of [false, true]) {
 test('a bot that needs you because its chat waits on the browser keeps where (no doubled words)', () => {
   const d = doc(render({ busyKwants: { k0: 'Needs you in the browser in Engineering Room', k1: 'Working here' } }));
   const line = (id) => d.querySelector(`[data-bot-row="${id}"] [data-bot-busy]`).textContent;
-  assert.equal(line('k0'), 'Needs you in the browser in Engineering Room');
-  assert.equal(line('k1'), 'Needs you in the browser', 'an open step outranks "Working" while it is open');
+  assert.equal(line('k0'), 'Waiting for you · in the browser in Engineering Room');
+  assert.equal(line('k1'), 'Waiting for you · in the browser', 'an open step outranks "Working" while it is open');
   const free = doc(render({ needsYou: {}, busyKwants: { k1: 'Working here' } }));
-  assert.equal(free.querySelector('[data-bot-row="k1"] [data-bot-busy]').textContent, 'Working here', 'back to the normal status once done');
+  assert.equal(free.querySelector('[data-bot-row="k1"] [data-bot-busy]').textContent, 'Working · here', 'back to the normal status once done');
   assert.equal(free.querySelectorAll('[data-bot-needs-you]').length, 0);
 });
 
@@ -98,7 +99,7 @@ test('hover and focus never change the name line, and a bot with no title still 
   for (const el of d.querySelectorAll('[data-bot-name], [data-bot-needs-you]')) assert.doesNotMatch(el.getAttribute('class'), /group-(hover|focus-within)\//);
   const row = d.querySelector('[data-bot-row="k9"]');
   const status = row.querySelector('[data-bot-name-line] + p');
-  assert.equal(status.textContent, '');
+  assert.equal(status.textContent, 'Standing by', 'new look D: an idle bot with no title says Standing by');
   assert.match(status.getAttribute('class'), /min-h-\[1\.125rem\]/, 'one text-meta line high even with no title');
   const src = readFileSync(new URL('../tailwind.config.js', import.meta.url), 'utf8');
   assert.match(src, /meta: \['0\.75rem', \{ lineHeight: '1\.125rem' \}\]/, 'the reserved height is text-meta\'s line height');

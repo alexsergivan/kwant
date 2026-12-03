@@ -15,7 +15,9 @@ import { onContinuity } from '../continuity';
 import { TrialWaitsCard } from './SkillsPanel';
 import { agentSenderLabel, messageAbout, otherSenderLabel, senderLetter } from '../agentConnections';
 import { ArrowDown, ArrowUp, AtSign, Paperclip, Sparkles, ChevronDown, ChevronRight, Check, ChevronLeft, User, Users, Square, Settings2, Folder, GitBranch, Pencil, Pin, Monitor, CircleSlash } from 'lucide-react';
-import { ModernAvatar, creatureFor } from './ModernAvatar';
+import { ModernAvatar, creatureFor, useKwantWorking, useModelBadge } from './ModernAvatar';
+import { StatusLine } from './StatusLine';
+import { statusLineText, type StatusLineValue } from '../statusLine';
 import { replyThreadStyle } from './replyThread';
 import { botLooksRev, subscribeBotLooks } from '../botLooks';
 import { WorkingAvatar } from './WorkingAvatar';
@@ -1310,6 +1312,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
   // Phone (0.6.13 spec A3/C2): the working strip is the one live line, so the stream drops what repeats it.
   // (`phone` is the A1 PHONE_QUERY flag above).
+  // new look D: the bot chat's header says the bot's state in one <StatusLine>; the model it runs on (which left the
+  // avatar tile) is in that line's tooltip.
+  const headBotId = home?.kind === 'bot' ? home.bot?.id : undefined;
+  const headWorking = useKwantWorking(headBotId);
+  const headBadge = useModelBadge(headBotId);
+  const headWaits = !!headBotId && isStreaming && (!!awaitingAnswer || !!awaitingBrowser);
+  const headLine: StatusLineValue = headWaits
+    ? { kind: 'waiting', detail: awaitingBrowser ? (awaitingTools ? 'in Tools' : 'in the browser') : 'answer the question below' }
+    : headWorking
+      ? { kind: 'working', detail: subtitle || undefined }
+      : { kind: 'standing', detail: subtitle || undefined };
   const stripWaitsOn = isStreaming ? waitingOn({ live: liveActivity, queued: !!queued, awaitingAnswer: !!awaitingAnswer, awaitingBrowser: !!awaitingBrowser }) : null;
   // #1278: when the live turn started, for the time on its name line. Taken once, when the row stops waiting in line,
   // so it never ticks or moves; a step that started well before that (the chat was reopened mid-turn) moves it back.
@@ -3195,7 +3208,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </button>
         )}
         {home?.kind === 'bot' && home.bot && (
-          <ModernAvatar role={home.bot.avatar_sprite} name={home.bot.name} size={phone ? (kbd ? 28 : 32) : 34} kwantId={home.bot.id} className="rounded-xl" life="header" />
+          <ModernAvatar role={home.bot.avatar_sprite} name={home.bot.name} size={phone && kbd ? 28 : 32} kwantId={home.bot.id} status={headWaits ? 'needs_you' : undefined} life="header" />
         )}
         <div className="min-w-0 flex-1">
           <h2
@@ -3206,6 +3219,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </h2>
           {kbd ? null : phone && threadLine ? (
             <div className="flex min-w-0 mt-0.5">{threadLine}</div>
+          ) : headBotId ? (
+            <StatusLine
+              {...headLine}
+              className={`${phone ? 'mt-0.5' : ''} max-w-lg`}
+              title={[statusLineText(headLine), headBadge?.label].filter(Boolean).join('\n')}
+              data={{ 'data-head-status': headLine.kind }}
+            />
           ) : (
             <p className={`${phone ? 'text-[13px] leading-4 mt-0.5' : 'text-meta'} text-zinc-400 truncate max-w-lg`}>{subtitle}</p>
           )}

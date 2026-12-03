@@ -271,9 +271,10 @@ test('sidebar heads say "+ Team" / "+ Bot" / "+ Channel" with the full phrase as
   assert.match(s, /className="shrink-0 whitespace-nowrap flex items-center gap-1 text-2xs/);
   assert.match(s, /min-h-11 px-3 shrink-0 whitespace-nowrap/);
   assert.match(s, /whitespace-nowrap shrink-0">Bots \(/);
-  // Working in the busy line is violet, like the avatar dot; never teal
-  assert.match(s, /'text-\[#b8adff\]'/);
-  assert.match(s, /'bg-\[#9d8fff\] kw-pulse'/);
+  // new look D: the busy line is a <StatusLine>; Working takes the working token (modern.css), never teal
+  assert.match(s, /<StatusLine\b/);
+  const css = src('../styles/modern.css');
+  assert.match(css, /\.kw-sl\[data-kind='working'\][^{]*\{[^}]*var\(--kw-working/);
 });
 
 test('composer: 44 px buttons on phones; "New" on @ clears when the picker opens and hides under it', () => {

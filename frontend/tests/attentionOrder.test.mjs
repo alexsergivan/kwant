@@ -110,12 +110,12 @@ test('desktop: pinned "Needs you · 3" (asks only) above Channels, copies with "
     const also = p.querySelector('button').getAttribute('aria-describedby').split(' ').find((id) => id.startsWith('pin-also-'));
     assert.equal(d.getElementById(also).textContent, 'Also listed in @core');
   }
-  // Line tones: amber, rose, zinc-200
-  const tone = (id) => block.querySelector(`[data-pin-row="${id}"] [data-bot-busy]`).getAttribute('class');
-  assert.match(tone('lin'), /text-warn/);
-  assert.match(tone('jun'), /text-rose-300/);
-  assert.match(tone('iri'), /text-zinc-200/);
-  assert.match(block.querySelector('[data-pin-row="iri"] [data-bot-busy]').textContent, /Finished: legend under the plot/);
+  // Line kinds (new look D StatusLine): waiting (warn), stuck (bad), done (ok)
+  const tone = (id) => block.querySelector(`[data-pin-row="${id}"] [data-bot-busy]`).getAttribute('data-kind');
+  assert.equal(tone('lin'), 'waiting');
+  assert.equal(tone('jun'), 'stuck');
+  assert.equal(tone('iri'), 'done');
+  assert.match(block.querySelector('[data-pin-row="iri"] [data-bot-busy]').textContent, /Done · legend under the plot/);
   // The open chat (Iris) is lit in both places
   assert.match(block.querySelector('[data-pin-row="iri"]').getAttribute('class'), /bg-accent-soft/);
   assert.match(d.querySelector('[data-bot-row="iri"]').getAttribute('class'), /bg-accent-soft/);

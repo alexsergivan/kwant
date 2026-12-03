@@ -73,9 +73,12 @@ test('a team home keeps "· lead" on the lead, even when the lead moves down', (
   m.setMoodNeedsYou(['mira']);
   const home = { kind: 'team', team: { name: 'Ship', purpose: 'Ship it', lead: 'Ada', members: team } };
   const html = m.render({ home, team: team.slice(0, 5) });
-  assert.deepEqual(chipNames(html), ['Mira', 'Ada', 'Lin', 'Pixel', 'Rigel']);
-  const ada = chips(html).find((c) => c.includes('data-lead'));
-  assert.match(ada, /Ada<span class="text-zinc-400">· lead<\/span>/);
+  // new look D: a team home shows cards (buddy, name, StatusLine), still needs-you first
+  const cards = html.split('data-team-card="').slice(1);
+  assert.deepEqual(cards.map((c) => c.match(/<span class="truncate">([^<]+)<\/span>/)[1]), ['Mira', 'Ada', 'Lin', 'Pixel', 'Rigel']);
+  const ada = cards.find((c) => c.includes('data-lead'));
+  assert.match(ada, /Ada<\/span><span class="[^"]*">· lead<\/span>/);
+  assert.match(cards[0], /data-kind="waiting"/, 'Mira says Waiting for you');
   reset();
 });
 

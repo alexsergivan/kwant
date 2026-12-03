@@ -111,40 +111,75 @@
   font-family: theme('fontFamily.mono') !important;
 }
 
-/* Working kwant avatars: transform and opacity only, so it stays on the compositor. */
-/* Living avatars: the working bob moves the body one whole cell in two frames (was a 0.9 px glide). */
-@keyframes kw-avatar-bob {
+/* Lantern buddies (new look D, tokens.json > avatar): a squircle tile tinted from the bot colour (22% over raised in
+   dark, 26% over panel in light), no frame, badge, dot or "!". State is a ring: working and waiting a 1.5 px line in
+   their status colour with a 2 px gap; done (earned) the holo foil ring, 1.5 / 2 / 2.5 px at 24 / 32 / 48+ px.
+   Working breathes 1 px over the ambient period and blinks about every 5 s; all of it still under reduced motion
+   (the OS setting and data-motion="reduce"). Fallbacks are the tokens.json values until PR A's vars land. */
+.kw-bd { border-radius: var(--kw-r-avatar, 32%); }
+.kw-bd[data-tile] { background: color-mix(in srgb, var(--kw-bd-body) 22%, var(--kw-raised, #1b1636)); }
+:root[data-theme='light'] .kw-bd[data-tile] { background: color-mix(in srgb, var(--kw-bd-body) 26%, var(--kw-panel, #ffffff)); }
+.kw-bd[data-state='working'],
+.kw-bd[data-state='waiting'] { outline: 1.5px solid var(--kw-working, #94b5ff); outline-offset: var(--kw-holo-ring-gap, 2px); }
+.kw-bd[data-state='waiting'] { outline-color: var(--kw-warn, #f6c860); }
+:root[data-theme='light'] .kw-bd[data-state='working'] { outline-color: var(--kw-working, #2c5fcf); }
+:root[data-theme='light'] .kw-bd[data-state='waiting'] { outline-color: var(--kw-warn, #985000); }
+.kw-bd[data-state='done']::after {
+  content: '';
+  position: absolute;
+  inset: calc(-1 * (var(--kw-holo-ring-gap, 2px) + var(--kw-bd-rw, 2px)));
+  border-radius: var(--kw-r-avatar, 32%);
+  padding: var(--kw-bd-rw, 2px);
+  background: var(--kw-holo-foil, linear-gradient(105deg, #ff6ec7, #ffd36e, #7dffb0, #5ee0ff, #9b7bff, #ff6ec7, #ffd36e, #7dffb0, #5ee0ff, #9b7bff));
+  background-size: 200% 100%;
+  opacity: var(--kw-holo-foil-opacity, 0.85);
+  pointer-events: none;
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+}
+.kw-bd-lids { display: none; }
+@keyframes kw-bd-breathe {
   0% { transform: translateY(0); }
   50% { transform: translateY(-1px); }
 }
-
-@keyframes kw-avatar-ring {
-  0%, 100% { opacity: 0.35; transform: scale(1); }
-  50% { opacity: 0.95; transform: scale(1.07); }
+@keyframes kw-bd-blink {
+  0%, 96% { opacity: 0; }
+  97%, 99% { opacity: 1; }
+  100% { opacity: 0; }
 }
-
-.kw-avatar-working .kw-avatar-body {
-  transform-box: fill-box;
-  transform-origin: center bottom;
-  animation: kw-avatar-bob 0.9s steps(1, end) infinite;
-}
-
-.kw-avatar-ring {
-  position: absolute;
-  inset: -2px;
-  border-radius: 30%;
-  box-shadow: 0 0 0 1.5px #9d8fff, 0 0 8px 1px rgb(157 143 255 / 0.55);
-  pointer-events: none;
-  animation: kw-avatar-ring 1.4s ease-in-out infinite;
-}
-
+.kw-bd[data-state='working'] > .kw-bd-art,
+.kw-avatar-working .kw-bd-art { animation: kw-bd-breathe var(--kw-dur-ambient, 2400ms) steps(1, end) infinite; }
+.kw-bd[data-state='working'] .kw-bd-lids { display: inline; opacity: 0; animation: kw-bd-blink 5000ms steps(1, end) infinite; }
 @media (prefers-reduced-motion: reduce) {
-  .kw-avatar-working .kw-avatar-body,
-  .kw-avatar-ring {
-    animation: none;
-  }
-  .kw-avatar-ring { opacity: 0.9; }
+  .kw-bd > .kw-bd-art,
+  .kw-avatar-working .kw-bd-art { animation: none; }
+  .kw-bd .kw-bd-lids { display: none !important; animation: none; }
 }
+:root[data-motion='reduce'] .kw-bd > .kw-bd-art,
+:root[data-motion='reduce'] .kw-avatar-working .kw-bd-art { animation: none; }
+:root[data-motion='reduce'] .kw-bd .kw-bd-lids { display: none !important; animation: none; }
+
+/* <StatusLine> (new look D, tokens.json > statusLine): the icon and word in the status colour, the detail muted. */
+.kw-sl { line-height: 1.125rem; }
+.kw-sl-icon { margin-top: 3px; }
+.kw-sl-detail { color: var(--kw-muted, #a7a1cd); }
+.kw-sl[data-kind='working'] .kw-sl-icon, .kw-sl[data-kind='working'] .kw-sl-word { color: var(--kw-working, #94b5ff); }
+.kw-sl[data-kind='waiting'] .kw-sl-icon, .kw-sl[data-kind='waiting'] .kw-sl-word { color: var(--kw-warn, #f6c860); }
+.kw-sl[data-kind='standing'] .kw-sl-icon, .kw-sl[data-kind='standing'] .kw-sl-word { color: var(--kw-muted, #a7a1cd); }
+.kw-sl[data-kind='done'] .kw-sl-icon, .kw-sl[data-kind='done'] .kw-sl-word { color: var(--kw-ok, #6fdcae); }
+.kw-sl[data-kind='stuck'] .kw-sl-icon, .kw-sl[data-kind='stuck'] .kw-sl-word { color: var(--kw-bad, #ff9fb0); }
+:root[data-theme='light'] .kw-sl-detail,
+:root[data-theme='light'] .kw-sl[data-kind='standing'] .kw-sl-icon,
+:root[data-theme='light'] .kw-sl[data-kind='standing'] .kw-sl-word { color: var(--kw-muted, #5f5886); }
+:root[data-theme='light'] .kw-sl[data-kind='working'] .kw-sl-icon, :root[data-theme='light'] .kw-sl[data-kind='working'] .kw-sl-word { color: var(--kw-working, #2c5fcf); }
+:root[data-theme='light'] .kw-sl[data-kind='waiting'] .kw-sl-icon, :root[data-theme='light'] .kw-sl[data-kind='waiting'] .kw-sl-word { color: var(--kw-warn, #985000); }
+:root[data-theme='light'] .kw-sl[data-kind='done'] .kw-sl-icon, :root[data-theme='light'] .kw-sl[data-kind='done'] .kw-sl-word { color: var(--kw-ok, #1b7a4c); }
+:root[data-theme='light'] .kw-sl[data-kind='stuck'] .kw-sl-icon, :root[data-theme='light'] .kw-sl[data-kind='stuck'] .kw-sl-word { color: var(--kw-bad, #c22f4b); }
+@keyframes kw-sl-spin { to { transform: rotate(360deg); } }
+.kw-sl[data-kind='working'] .kw-sl-icon { animation: kw-sl-spin 1.2s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .kw-sl .kw-sl-icon { animation: none !important; } }
+:root[data-motion='reduce'] .kw-sl .kw-sl-icon { animation: none !important; }
 
 /* Toasts slide in; without motion they just appear. */
 @keyframes kw-toast-in {
@@ -203,12 +238,6 @@
   left: 50%;
   transform: translateX(-50%);
   width: 100%;
-}
-
-/* The phone strip's and desktop status line's working avatar: a softer, slower bob than in the stream. */
-.kws-strip-phone .kw-avatar-working .kw-avatar-body,
-.kws-strip-line .kw-avatar-working .kw-avatar-body {
-  animation-duration: 1.6s;
 }
 
 /* Phones: every control is at least 44px to tap, and text fields are 16px so iOS doesn't zoom
@@ -694,6 +723,14 @@ a.kw-sticker:hover { transform: rotate(var(--kw-tilt)) scale(1.04); box-shadow: 
   .kw-avatar .kw-face-eyes, .kw-avatar .kw-face-mouth, .kw-avatar .kw-tw-hide { display: inline !important; }
   .kw-avatar[data-hop] .kw-avatar-body { transform: none; }
 }
+
+/* PR A's in-app Motion setting (data-motion="reduce") stills the living avatars like the OS setting does. */
+:root[data-motion='reduce'] .kw-avatar .kw-life { display: none !important; }
+:root[data-motion='reduce'] .kw-avatar .kw-face-eyes,
+:root[data-motion='reduce'] .kw-avatar .kw-face-mouth,
+:root[data-motion='reduce'] .kw-avatar .kw-tw-hide { display: inline !important; }
+:root[data-motion='reduce'] .kw-avatar[data-hop] .kw-avatar-body { transform: none; }
+:root[data-motion='reduce'] .kw-avatar-blink { display: none; }
 
 /* Browser takeover stage (Mira's spec §2, §4, §5): enters with a fade and a slight scale; nothing loops */
 @keyframes kw-stage-in { from { opacity: 0; transform: scale(0.98); } to { opacity: 1; transform: none; } }
