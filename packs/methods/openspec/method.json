@@ -3,20 +3,33 @@
   "id": "openspec",
   "name": "OpenSpec",
   "best_for": "Existing code: one change at a time, proposed before it is built.",
-  "roles": [],
-  "stages": [],
-  "tracks": { "all": [], "fewer": null },
+  "roles": [
+    { "role_id": "lead", "label": "Lead", "preset_hint": "lead" },
+    { "role_id": "dev", "label": "Developer", "preset_hint": ["frontend", "backend"] },
+    { "role_id": "qa", "label": "QA", "preset_hint": "qa" }
+  ],
+  "stages": [
+    { "id": "explore", "label": "Explore", "role_id": "lead", "artifact_path": null, "text_file": "stages/explore.md", "reads": [], "gate": "person" },
+    { "id": "propose", "label": "Propose", "role_id": "lead", "artifact_path": null, "text_file": "stages/propose.md", "reads": [], "gate": "person" },
+    { "id": "apply", "label": "Apply", "role_id": "dev", "artifact_path": null, "text_file": "stages/apply.md", "reads": [], "gate": "auto" },
+    { "id": "verify", "label": "Verify", "role_id": "qa", "artifact_path": null, "text_file": "stages/verify.md", "reads": [], "gate": "person" },
+    { "id": "archive", "label": "Archive", "role_id": "lead", "artifact_path": null, "text_file": "stages/archive.md", "reads": [], "gate": "person" }
+  ],
+  "tracks": {
+    "all": ["explore", "propose", "apply", "verify", "archive"],
+    "fewer": ["propose", "apply", "archive"]
+  },
   "detect": ["openspec/"],
   "files_line": "Writes its files in openspec/ in your repo.",
   "source": {
     "repo": "https://github.com/Fission-AI/OpenSpec",
-    "version": "",
-    "commit": "",
+    "version": "v2.2.0",
+    "commit": "f1cd852f4edce22b8df9548a4df889172ca8ff25",
     "license": "MIT",
     "attribution": "Fission AI",
-    "trademark_note": "",
+    "trademark_note": "OpenSpec is made by Fission AI. kwant is compatible with OpenSpec; it is not endorsed by or affiliated with Fission AI.",
     "telemetry_off_env": { "DO_NOT_TRACK": "1", "OPENSPEC_TELEMETRY": "0" }
   },
   "cost_line": null,
-  "available": false
+  "available": true
 }

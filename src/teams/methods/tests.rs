@@ -220,14 +220,14 @@ fn builtins_pass_and_kwant_default_comes_first() {
     let roles: Vec<&str> = kwant.roles.iter().map(|r| r.role_id.as_str()).collect();
     assert_eq!(roles, ["lead", "dev", "qa"]);
     assert!(get("bmad").unwrap().available, "bmad comes right after kwant default and is available");
+    assert!(get("openspec").unwrap().available, "openspec comes after bmad and is available");
     assert!(get("spec-kit").unwrap().available, "spec-kit is available");
-    for later in ["openspec", "superpowers"] {
-        let m = get(later).unwrap();
-        assert!(!m.available, "{later}");
-        assert!(m.stages.is_empty() && m.roles.is_empty(), "{later} is name-only");
-        assert!(m.source_line().ends_with("kwant is not affiliated"), "{later}");
-        assert!(m.source.as_ref().unwrap().telemetry_off_env.contains_key("DO_NOT_TRACK"), "{later}");
-    }
+    // Superpowers is the one Framework still coming later: name-only until its adapter lands.
+    let later = get("superpowers").unwrap();
+    assert!(!later.available, "superpowers");
+    assert!(later.stages.is_empty() && later.roles.is_empty(), "superpowers is name-only");
+    assert!(later.source_line().ends_with("kwant is not affiliated"), "superpowers");
+    assert!(later.source.as_ref().unwrap().telemetry_off_env.contains_key("DO_NOT_TRACK"), "superpowers");
     // No outside name on kwant's own
     assert!(all.iter().filter(|m| m.source.is_none()).all(|m| !m.name.to_ascii_lowercase().contains("bmad")));
 }
@@ -284,6 +284,9 @@ fn kwnt_pack_check_passes_on_the_shipped_frameworks() {
     let (lines, ok) = packs::check_report(&root.join("bmad"));
     assert!(ok, "{lines:?}");
     assert_eq!(lines, ["ok: Framework bmad (BMad Method): 7 roles, 8 stages, two paths"]);
+    let (lines, ok) = packs::check_report(&root.join("openspec"));
+    assert!(ok, "{lines:?}");
+    assert_eq!(lines, ["ok: Framework openspec (OpenSpec): 3 roles, 5 stages, two paths"]);
     let (lines, ok) = packs::check_report(&root.join("spec-kit"));
     assert!(ok, "{lines:?}");
     assert_eq!(lines, ["ok: Framework spec-kit (Spec Kit): 4 roles, 9 stages, two paths"]);
@@ -362,6 +365,71 @@ fn bmad_steps_follow_the_pinned_order_and_ask_the_person_where_bmad_does() {
         let text = &bmad.stages.iter().find(|s| s.id == id).unwrap().text;
         assert!(text.contains("`_bmad-output/"), "{id}");
     }
+}
+
+// df8a: the OpenSpec adapter, pinned to v2.2.0.
+
+#[test]
+fn openspec_is_pinned_and_says_where_it_comes_from() {
+    let openspec = get("openspec").unwrap();
+    assert!(openspec.available);
+    assert_eq!(openspec.name, "OpenSpec");
+    assert_eq!(openspec.best_for, "Existing code: one change at a time, proposed before it is built.");
+    let source = openspec.source.as_ref().unwrap();
+    assert_eq!(source.repo, "https://github.com/Fission-AI/OpenSpec");
+    assert_eq!(source.version, "v2.2.0");
+    assert_eq!(source.commit, "f1cd852f4edce22b8df9548a4df889172ca8ff25");
+    assert_eq!((source.license.as_str(), source.attribution.as_str()), ("MIT", "Fission AI"));
+    assert!(source.trademark_note.contains("not endorsed by or affiliated with"));
+    assert_eq!(
+        source.telemetry_off_env,
+        BTreeMap::from([("DO_NOT_TRACK".to_string(), json!("1")), ("OPENSPEC_TELEMETRY".to_string(), json!("0"))])
+    );
+    assert_eq!(openspec.source_line(), "Compatible with OpenSpec v2 · by Fission AI · MIT · kwant is not affiliated");
+    assert_eq!(openspec.detect, ["openspec/"]);
+    assert_eq!(openspec.files_line, "Writes its files in openspec/ in your repo.");
+    let card = serde_json::to_string(&openspec.card()).unwrap().to_ascii_lowercase();
+    assert!(!card.contains("official"), "{card}");
+    // The LICENSE is Fission AI's MIT notice, verbatim
+    let license = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("packs/methods/openspec/LICENSE")).unwrap();
+    assert!(license.starts_with("MIT License\n\nCopyright (c) 2025 FISSION AI INC\n"), "{license}");
+}
+
+#[test]
+fn openspec_steps_follow_the_pinned_order_and_ask_the_person_where_openspec_does() {
+    let openspec = get("openspec").unwrap();
+    assert_eq!(openspec.tracks.all, ["explore", "propose", "apply", "verify", "archive"]);
+    assert_eq!(openspec.tracks.fewer.as_deref(), Some(&["propose".to_string(), "apply".into(), "archive".into()][..]));
+    let gates: Vec<(&str, &str, &str)> = openspec.stages.iter().map(|s| (s.id.as_str(), s.role_id.as_str(), s.gate.as_str())).collect();
+    assert_eq!(
+        gates,
+        [
+            ("explore", "lead", "person"),
+            ("propose", "lead", "person"),
+            ("apply", "dev", "auto"),
+            ("verify", "qa", "person"),
+            ("archive", "lead", "person"),
+        ]
+    );
+    let roles: Vec<(&str, &str)> = openspec.roles.iter().map(|r| (r.role_id.as_str(), r.label.as_str())).collect();
+    assert_eq!(roles, [("lead", "Lead"), ("dev", "Developer"), ("qa", "QA")]);
+    for s in &openspec.stages {
+        // No literal artifact path: the change folder carries a per-change name the step engine can't fill yet
+        assert!(s.artifact_path.is_none(), "{}", s.id);
+        assert!(!s.text.trim().is_empty() && s.text.len() <= MAX_STAGE_TEXT_BYTES, "{}", s.id);
+        assert!(s.text.trim_end().ends_with("at commit f1cd852f4edce22b8df9548a4df889172ca8ff25."), "{}", s.id);
+        assert!(s.text.contains("Adapted from OpenSpec v2.2.0 (MIT, Fission AI)"), "{}", s.id);
+        assert!(s.text.contains("End your reply with `Done:"), "{}", s.id);
+        // Vendored text only: never the OpenSpec command or npx
+        assert!(s.text.contains("Don't run the `openspec` command or `npx`"), "{}", s.id);
+        // One change name, picked once and reused
+        assert!(s.text.contains("change name"), "{}", s.id);
+    }
+    let text = |id: &str| openspec.stages.iter().find(|s| s.id == id).unwrap().text.clone();
+    assert!(text("propose").contains("`openspec/changes/<name>/`"));
+    assert!(text("propose").contains("ask me to apply it"));
+    assert!(text("archive").contains("RENAMED") && text("archive").contains("`openspec/specs/<capability>/spec.md`"));
+    assert!(text("archive").contains("`openspec/changes/archive/YYYY-MM-DD-<name>/`"));
 }
 
 // df8b: the Spec Kit adapter, pinned to v1.4.7.
@@ -621,8 +689,10 @@ fn kwnt_pack_check_reads_hidden_repo_files_but_no_other_hidden_file() {
 fn refuse_id_and_stop_mode_say_why_plainly() {
     assert_eq!(refuse_id("kwant"), None);
     assert_eq!(refuse_id("bmad"), None);
-    assert_eq!(refuse_id("taskmaster").unwrap(), "There's no Framework called \"taskmaster\". Pick one of: kwant (kwant default), bmad (BMad Method), spec-kit (Spec Kit).");
-    assert_eq!(refuse_id("openspec").unwrap(), "OpenSpec isn't available yet. Pick one of: kwant (kwant default), bmad (BMad Method), spec-kit (Spec Kit).");
+    assert_eq!(refuse_id("taskmaster").unwrap(), "There's no Framework called \"taskmaster\". Pick one of: kwant (kwant default), bmad (BMad Method), openspec (OpenSpec), spec-kit (Spec Kit).");
+    assert_eq!(refuse_id("openspec"), None);
+    assert_eq!(refuse_id("spec-kit"), None);
+    assert_eq!(refuse_id("superpowers").unwrap(), "Superpowers isn't available yet. Pick one of: kwant (kwant default), bmad (BMad Method), openspec (OpenSpec), spec-kit (Spec Kit).");
     for mode in STOP_MODES {
         assert_eq!(refuse_stop_mode(mode), None);
     }
