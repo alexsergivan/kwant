@@ -3,20 +3,38 @@
   "id": "spec-kit",
   "name": "Spec Kit",
   "best_for": "New features where the spec is the contract.",
-  "roles": [],
-  "stages": [],
-  "tracks": { "all": [], "fewer": null },
+  "roles": [
+    { "role_id": "lead", "label": "Lead", "preset_hint": "lead" },
+    { "role_id": "spec", "label": "Spec writer", "preset_hint": "product" },
+    { "role_id": "dev", "label": "Builder", "preset_hint": ["frontend", "backend"] },
+    { "role_id": "reviewer", "label": "Reviewer", "preset_hint": "qa" }
+  ],
+  "stages": [
+    { "id": "constitution", "label": "Constitution", "role_id": "lead", "artifact_path": null, "text_file": "stages/constitution.md", "reads": [], "gate": "person" },
+    { "id": "specify", "label": "Specify", "role_id": "spec", "artifact_path": null, "text_file": "stages/specify.md", "reads": [], "gate": "person" },
+    { "id": "clarify", "label": "Clarify", "role_id": "spec", "artifact_path": null, "text_file": "stages/clarify.md", "reads": [], "gate": "person" },
+    { "id": "plan", "label": "Plan", "role_id": "lead", "artifact_path": null, "text_file": "stages/plan.md", "reads": [], "gate": "person" },
+    { "id": "checklist", "label": "Checklist", "role_id": "reviewer", "artifact_path": null, "text_file": "stages/checklist.md", "reads": [], "gate": "person" },
+    { "id": "tasks", "label": "Tasks", "role_id": "lead", "artifact_path": null, "text_file": "stages/tasks.md", "reads": [], "gate": "auto" },
+    { "id": "analyze", "label": "Analyze", "role_id": "reviewer", "artifact_path": null, "text_file": "stages/analyze.md", "reads": [], "gate": "person" },
+    { "id": "implement", "label": "Implement", "role_id": "dev", "artifact_path": null, "text_file": "stages/implement.md", "reads": [], "gate": "auto" },
+    { "id": "converge", "label": "Converge", "role_id": "reviewer", "artifact_path": null, "text_file": "stages/converge.md", "reads": [], "gate": "auto" }
+  ],
+  "tracks": {
+    "all": ["constitution", "specify", "clarify", "plan", "checklist", "tasks", "analyze", "implement", "converge"],
+    "fewer": ["specify", "plan", "tasks", "implement", "converge"]
+  },
   "detect": [".specify/"],
-  "files_line": "Writes its files in .specify/ in your repo.",
+  "files_line": "Writes its files in specs/ and .specify/ in your repo.",
   "source": {
     "repo": "https://github.com/github/spec-kit",
-    "version": "",
-    "commit": "",
+    "version": "v1.4.7",
+    "commit": "d368e78c2a790f0312b09ec599edde34404a1b1d",
     "license": "MIT",
     "attribution": "GitHub",
-    "trademark_note": "",
+    "trademark_note": "GitHub is a trademark of GitHub, Inc. kwant is compatible with Spec Kit; it is not endorsed by or affiliated with GitHub, Inc.",
     "telemetry_off_env": { "DO_NOT_TRACK": "1" }
   },
   "cost_line": null,
-  "available": false
+  "available": true
 }

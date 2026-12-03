@@ -150,8 +150,8 @@ async fn with_no_arguments_it_answers_the_order_and_the_kits_that_are_on() {
     assert!(d.contains("open on their phones"), "{d}");
     assert!(d.contains("custom app from kwant's ready-made blocks") && d.contains("draft") && d.contains("publish"), "{d}");
     assert!(!d.contains("can't make a custom app"), "{d}");
-    // The code rule is about pocket apps only (Mira F2)
-    assert!(text.contains("Don't write code, HTML or scripts for a pocket app yourself"), "{text}");
+    // The code rule is about pocket apps only (Mira F2); V3 allows code only as path (c)
+    assert!(text.contains("Write code for a pocket app only as (c) says"), "{text}");
     assert!(!text.contains("can't make a custom app"), "{text}");
     assert!(pocket_kits(&e).await.is_empty());
 }
