@@ -5211,6 +5211,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           onChangeDecision={handleChangeDecision}
           helpButton={<GuideHelpButton guide={guide} phone={isPhone} />}
           guideLiveLine={pipPad ? (isPhone ? 'I sit on the tab bar, above Space.' : 'I live at the bottom of the sidebar.') : null}
+          guideId={guide.id}
         />
   );
   // The view on screen, for the address bar; and views asked for from outside (the rail's gear,

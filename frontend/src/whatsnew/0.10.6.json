@@ -1,0 +1,23 @@
+{
+  "version": "0.10.6",
+  "date": "2026-12-03",
+  "highlights": [
+    {
+      "id": "pip-guide",
+      "title": "Meet Pip, your guide to kwant",
+      "text": "Pip lives at the bottom of the sidebar. Ask how to do anything: Pip answers from this version's manual, shows you where it is, or sets it up after you see the plan.",
+      "image": null,
+      "open": null
+    },
+    {
+      "id": "pip-plan-card",
+      "title": "Pip's plan, on one card",
+      "text": "When Pip offers to set several things up, you see them all on one card: Set it all up, Change or Not now. One Undo all puts it all back. Steps only you can do get their own card.",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": [
+    "With Dev mode on, coding teams can pick the BMad Method Framework: a full plan first, then one story at a time."
+  ]
+}
