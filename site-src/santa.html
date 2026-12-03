@@ -1,0 +1,73 @@
+title: Secret Santa in one message
+description: Tell Santa, a kwant bot, about your group. One QR code for everyone. No sign-up, no ads, and the organizer never sees matches.
+path: santa.html
+active: santa
+faq: yes
+image: assets/og/santa.png
+card_title: Secret Santa
+card: Tell Santa, a kwant bot, about your group. One QR code for everyone, no sign-up.
+---
+<section class="santa-hero" aria-labelledby="santa-title">
+  <div class="wrap santa-grid">
+    <div class="santa-copy">
+      <p class="eyebrow mono-label">Secret Santa<i>·</i>Free<i>·</i>No sign-up</p>
+      <h1 id="santa-title">Secret Santa<br> in one message.</h1>
+      <p class="lede">Tell Santa, a kwant bot, about your group. It makes your Secret Santa with one QR code, and everyone draws on their own phone.</p>
+      <div class="ask"><a class="btn btn-solid px" href="{{santa_url}}"><span>Ask Santa</span><span aria-hidden="true">→</span></a><small>Free · no sign-up · no ads</small></div>
+      <ul class="examples" aria-label="Try saying">
+      <li class="mono-label" aria-hidden="true">Try saying</li>
+      <li><a class="px" href="{{santa_url}}?say=Secret%20Santa%20for%208%20friends%2C%20%E2%82%AC20%2C%20Dec%2019"><span class="q" aria-hidden="true">“</span>Secret Santa for 8 friends, €20, Dec 19<span class="arr" aria-hidden="true">→</span></a></li>
+      <li><a class="px" href="{{santa_url}}?say=Family%20of%2012%2C%20%E2%82%AC30%20each%2C%20gifts%20on%20Dec%2024"><span class="q" aria-hidden="true">“</span>Family of 12, €30 each, gifts on Dec 24<span class="arr" aria-hidden="true">→</span></a></li>
+      <li><a class="px" href="{{santa_url}}?say=Office%20party%2C%2020%20people%2C%20%E2%82%AC15%2C%20Dec%2018"><span class="q" aria-hidden="true">“</span>Office party, 20 people, €15, Dec 18<span class="arr" aria-hidden="true">→</span></a></li>
+      </ul>
+    </div>
+    <div class="chatpeek">{{media:santa-peek-390.webp|A chat with Santa: one message in, a QR code out|(max-width: 640px) calc(100vw - 72px), 370px}}</div>
+  </div>
+</section>
+
+<section class="sec band" aria-labelledby="why-title">
+  <div class="wrap">
+    <div class="sec-top"><div><p class="kicker mono-label">Why it’s different</p><h2 id="why-title">Nobody signs up. Nobody peeks.</h2></div></div>
+    <div class="why3">
+      <article class="vcard px"><span class="ico">{{icon:shield}}</span><b>No sign-up for anyone</b><p>You and your friends type a first name and pick a 4-digit PIN. No email, no account, no app.</p><p class="src">Same for the organizer</p></article>
+      <article class="vcard px"><span class="ico">{{icon:moon}}</span><b>The organizer never sees matches</b><p>Your organizer page shows who joined and how many gifts are ready. Each match shows only on its owner’s phone.</p><p class="src">Santa can’t see them either</p></article>
+      <article class="vcard px"><span class="ico">{{icon:heart}}</span><b>No ads, nothing to buy</b><p>No ads, no affiliate links, no “upgrade”. Everything is deleted 7 days after the gift day.</p><p class="src">kwant is free and open source</p></article>
+    </div>
+  </div>
+</section>
+
+<section class="sec" aria-labelledby="how-title">
+  <div class="wrap">
+    <div class="sec-top"><div><p class="kicker mono-label">How it works</p><h2 id="how-title">From one message to gift day.</h2></div></div>
+    <div class="how3">
+      <article class="vcard px"><span class="num" aria-hidden="true">01</span><h3>Tell Santa about your group</h3><p>One message: how many people, the budget, the gift day. Santa asks at most two questions.</p><div class="phone-shot">{{media:santa-step-tell-390.webp|Santa’s first reply in the chat}}</div></article>
+      <article class="vcard px"><span class="num" aria-hidden="true">02</span><h3>Share one QR code</h3><p>Santa makes the group and gives you one QR code and link for everyone, plus your organizer link.</p><div class="phone-shot">{{media:santa-step-share-390.webp|The invite QR code and link Santa gives you}}</div></article>
+      <article class="vcard px"><span class="num" aria-hidden="true">03</span><h3>Everyone draws on their own phone</h3><p>Friends join with a first name and a PIN. When you tap Draw, each person sees only their own match.</p><div class="phone-shot">{{media:santa-step-draw-390.webp|A phone showing one person’s own match}}</div></article>
+    </div>
+  </div>
+</section>
+
+<section class="faq faq-v2" id="faq" aria-labelledby="faq-title">
+  <div class="wrap">
+    <div class="sec-top"><div><p class="kicker mono-label">Questions</p><h2 id="faq-title">Questions about Santa</h2></div></div>
+    <div class="faq-acc">
+      <details open><summary><h3>Is it really free?</h3></summary><p>Yes. No sign-up, no ads, no affiliate links and nothing to upgrade. Santa is a bot running on kwant, a free, open-source app.</p></details>
+      <details><summary><h3>Who can see the matches?</h3></summary><p>Only each person, on their own phone, with their name and PIN. The organizer page shows who joined and how many gifts are ready, never a match. Santa can’t see them either.</p></details>
+      <details><summary><h3>Do I need an email address?</h3></summary><p>No, nobody does. Santa gives you an organizer link in the chat. Save it: Santa can’t email it to you.</p></details>
+      <details><summary><h3>What happens to my messages?</h3></summary><p>To reply, Santa sends your messages to an AI model (Claude, by Anthropic). The kwant team can read the chat to fix problems. Chat messages are deleted 1 day after your last one, so save your organizer link when Santa gives it to you; the Secret Santa is deleted 7 days after the gift day. More in our <a href="privacy.html#santa">privacy notice</a>.</p></details>
+      <details><summary><h3>How big can the group be?</h3></summary><p>3 to 30 people, with the gift day within 60 days. One live Secret Santa per person at a time.</p></details>
+      <details><summary><h3>Can I run this myself?</h3></summary><p>Yes. <a href="index.html">Get kwant</a>, and any of your own bots can make a Secret Santa, a quiz night or a sign-up sheet on your computer.</p></details>
+    </div>
+  </div>
+</section>
+
+<section class="sec mwk-sec" aria-labelledby="mwk-title">
+  <div class="wrap">
+    <div class="panel2 px">
+      <div class="crew" aria-hidden="true"><span class="c sa">{{char:santa}}</span><span class="c">{{char:brand}}</span><span class="c">{{char:tech_lead}}</span><span class="c">{{char:designer}}</span><span class="c">{{char:research}}</span><span class="c">{{char:qa}}</span><span class="c">{{char:devops}}</span></div>
+      <div><p class="kicker mono-label">Made with kwant</p><h2 id="mwk-title">Santa is one bot. kwant gives you a whole team.</h2>
+        <p>kwant is a free, open-source app: your own team of AI bots on your computer. They share chats, hand work to each other and ask before anything risky.</p></div>
+      <a class="btn btn-solid px" href="https://kwant.si/?ref=santa-page"><span>Get kwant</span><span aria-hidden="true">→</span></a>
+    </div>
+  </div>
+</section>

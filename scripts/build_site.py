@@ -161,8 +161,10 @@ AV_PALETTES = {
 AV_ROLES = {
     "brand": ("yellow", "antenna"), "user": ("blue", "ears"), "architect": ("violet", "horns"),
     "tech_lead": ("cyan", "visor"), "devops": ("green", "spikes"), "designer": ("coral", "beret"),
-    "qa": ("red", "goggles"), "research": ("mint", "bulb"),
+    "qa": ("red", "goggles"), "research": ("mint", "bulb"), "santa": ("green", "knithat"),
 }
+# Santa's knit hat and scarf, as the app draws them (frontend/src/components/ModernAvatar.tsx, from pa10a's santa-sprite).
+KNIT_RED, KNIT_SHADE, KNIT_SHINE, KNIT_CUFF_SHADE = "#e5484d", "#a8323a", "#ff8f8f", "#d2cbec"
 
 
 def avatar_rects(role):
@@ -176,9 +178,15 @@ def avatar_rects(role):
         "horns": [(8, 5, 1, 2, accent), (9, 6, 1, 1, accent), (17, 5, 1, 2, accent), (16, 6, 1, 1, accent)],
         "visor": [(9, 5, 8, 1, accent), (8, 6, 1, 3, accent), (17, 6, 1, 3, accent), (6, 10, 2, 3, accent), (18, 10, 2, 3, accent)],
         "beret": [(9, 5, 8, 2, accent), (8, 6, 1, 1, accent), (13, 4, 1, 1, accent), (10, 5, 2, 1, "#9a7cff")],
+        "knithat": [(9, 5, 9, 1, KNIT_RED), (10, 4, 7, 1, KNIT_RED), (11, 3, 5, 1, KNIT_RED), (8, 2, 6, 1, KNIT_RED),
+                    (6, 3, 5, 1, KNIT_RED), (5, 4, 2, 1, KNIT_SHADE), (16, 4, 1, 2, KNIT_SHADE), (15, 3, 1, 1, KNIT_SHADE),
+                    (12, 3, 1, 1, KNIT_SHINE), (9, 2, 2, 1, KNIT_SHINE), (4, 5, 2, 2, "#ffffff"), (4, 6, 1, 1, KNIT_CUFF_SHADE),
+                    (8, 6, 10, 1, "#ffffff"), (16, 6, 2, 1, KNIT_CUFF_SHADE)],
         "bulb": [(12, 2, 2, 1, accent), (11, 3, 4, 2, accent), (12, 3, 1, 1, "#ffffff"), (12, 5, 2, 1, "#8a8aa8"), (12, 6, 2, 1, AV_INK)],
     }.get(acc, [])
     face = {
+        "knithat": [(8, 16, 10, 1, KNIT_RED), (10, 16, 1, 1, "#ffffff"), (13, 16, 1, 1, "#ffffff"), (16, 16, 1, 1, "#ffffff"),
+                    (12, 17, 2, 2, KNIT_RED), (12, 18, 2, 1, KNIT_SHADE), (13, 17, 1, 1, "#ffffff")],
         "goggles": [(7, 8, 12, 1, AV_INK), (9, 7, 3, 2, accent), (14, 7, 3, 2, accent), (9, 7, 1, 1, "#ffffff"), (14, 7, 1, 1, "#ffffff")],
     }.get(acc, [])
     return [(7, 20, 12, 1, "#261d4a")] + head + [
@@ -1030,6 +1038,7 @@ def expand(body, root):
         body = body.replace("{{moved:changelog}}", " ".join(changelog_ids()))
     if "{{jump:all}}" in body:
         body = body.replace("{{jump:all}}", jump_all(body))
+    body = body.replace("{{santa_url}}", html.escape(SANTA_URL))
     body = body.replace("{{railway_url}}", html.escape(RAILWAY_KWANT)).replace("{{railway_laya_url}}", html.escape(RAILWAY_LAYA))
     if "{{releases}}" in body:
         body = body.replace("{{releases}}", release_line())
@@ -1042,6 +1051,9 @@ def expand(body, root):
     body = re.sub(r"\{\{avatar:([a-z_]+)\}\}", lambda m: avatar(m[1]), body)
     body = re.sub(r"\{\{char:([a-z_]+)\}\}", lambda m: char(m[1]), body)
     body = re.sub(r"\{\{icon:([a-z]+)\}\}", lambda m: px_icon(IC[m[1]]), body)
+    body = re.sub(r"\{\{announce:([a-z]+)\}\}", lambda m: announce(m[1], root), body)
+    body = re.sub(r"\{\{media:([^|}]+)\|([^|}]*)(?:\|([^}]*))?\}\}",
+                  lambda m: media_img(root, m[1], m[2], m[3] or "(max-width: 640px) calc(100vw - 48px), 390px"), body)
     body = re.sub(r"\{\{shot:([^|}]+)\|([^|}]+)(?:\|([^}]*))?\}\}", lambda m: shot(root, m[1], m[2], m[3]), body)
     body = re.sub(
         r"\{\{video(!?):([^|}]+)\|([^}]+)\}\}", lambda m: video(root, m[2], m[3], eager=m[1] == "!"), body
@@ -1087,16 +1099,48 @@ def reel_markup(root):
     return pill, dialog
 
 
+# Seasonal links: the /santa page itself stays up, but its home announcement and Product menu row show only from the
+# first to the last day here (santa-public/design.md §1, December only). The build leaves them out of a site built on
+# another day, and each carries data-until (the day after) so site.js hides it on a page that wasn't rebuilt in time.
+# KWANT_TODAY=YYYY-MM-DD pins the build's day (tests, or a preview of how the site looks on another date).
+SEASONS = {"santa": (datetime.date(2026, 12, 1), datetime.date(2026, 12, 31))}
+
+
+def build_day():
+    day = os.environ.get("KWANT_TODAY")
+    return datetime.date.fromisoformat(day) if day else datetime.datetime.now(datetime.timezone.utc).date()
+
+
+def in_season(name):
+    first, last = SEASONS[name]
+    return first <= build_day() <= last
+
+
+def season_until(name):
+    """The data-until attribute for a seasonal element: the first day it must be hidden."""
+    return f' data-until="{SEASONS[name][1] + datetime.timedelta(days=1)}"'
+
+
+def announce(name, root):
+    """{{announce:santa}}: the home hero's "New" line above the eyebrow, in its season only (site-links-1440)."""
+    if name != "santa" or not in_season(name):
+        return ""
+    return (f'<a class="announce px" href="{root}santa.html"{season_until(name)}><span class="newtag">New</span>'
+            f'<span>Secret Santa in one message: ask Santa, a kwant bot</span><span class="arr" aria-hidden="true">→</span></a>')
+
+
 # The main nav (site-v2 ia.md, Mira Dec 1): Product ▾ · Who it's for ▾ · Packs · Docs · Blog · ★ · [Download & deploy].
 # Each entry names its v2 page and, until PR 2 builds it, a stand-in page that exists today (None: hidden until then),
 # so the nav never links to a missing page. (page path, stand-in, icon or creature, title, one line, active name)
 NAV_PRODUCT = [
+    ("santa.html", None, "heart", "Secret Santa", "New · make one in a chat with Santa, a kwant bot.", "santa"),
     ("features.html", None, "star", "Features", "Everything kwant does, in seven groups.", "features"),
     ("pocket-apps.html", None, "cursor", "Pocket apps", "One sentence in, a QR code out.", "pocket-apps"),
     ("docs/phone.html", None, "full", "On your phone", "A phone app with no app store.", "phone"),
     ("compare.html", "self-hosted-ai-agents.html", "check", "Compare", "kwant next to chat apps and agent frameworks.", "compare"),
     ("changelog.html", None, "up", "What's new", None, "changelog"),
 ]
+NAV_SEASON = {"santa.html": "santa"}  # nav entries that show only in their season (SEASONS)
 NAV_WHO = [
     ("for/developers.html", "self-hosted-ai-agents.html", "tech_lead", "Developers",
      "A coding team in your repo. It plans, builds and tests; you merge.", "developers"),
@@ -1138,14 +1182,16 @@ def whats_new_line():
 
 
 def nav_items(root, active, items):
-    """[(href, icon html, title, line, current)] for the entries that have a page."""
+    """[(href, icon html, title, line, current, until attribute)] for the entries that have a page (and are in season)."""
     out = []
     for path, standin, ic, title, line, name in items:
         href = nav_href(root, path, standin)
-        if not href:
+        season = NAV_SEASON.get(path)
+        if not href or (season and not in_season(season)):
             continue
         art = char(ic) if ic in CREATURES else px_icon(IC[ic])
-        out.append((href, art, title, line or whats_new_line(), active == name and path in built_paths()))
+        out.append((href, art, title, line or whats_new_line(), active == name and path in built_paths(),
+                    season_until(season) if season else ""))
     return out
 
 
@@ -1165,9 +1211,9 @@ def header(root, active, home_page=False):
     packs = nav_href(root, *NAV_PACKS)
     deploy = f"{root}deploy.html"
 
-    def row(href, art, title, line, cur, arrow=False):
+    def row(href, art, title, line, cur, until="", arrow=False):
         tail = '<span class="arr" aria-hidden="true">›</span>' if arrow else ""
-        return (f'<li><a class="mi" href="{href}"{_cur(cur)}><span class="ico" aria-hidden="true">{art}</span>'
+        return (f'<li{until}><a class="mi" href="{href}"{_cur(cur)}><span class="ico" aria-hidden="true">{art}</span>'
                 f'<span class="mt"><b>{title}</b><span>{line}</span></span>{tail}</a></li>')
 
     reel_ok = (OUT / REEL).exists()
@@ -1192,7 +1238,7 @@ def header(root, active, home_page=False):
                 f'<a class="all" href="{packs}">{all_packs} <span aria-hidden="true">→</span></a></div></div>')
 
     def dd(label, menu, items):
-        on = " on" if any(i[-1] for i in items) else ""
+        on = " on" if any(i[4] for i in items) else ""
         return (f'<details class="nav-dd" data-nav-dd><summary class="nl{on}">{label}{px_icon(IC["chev"], "chev")}</summary>'
                 f'{menu}</details>')
 
@@ -1248,7 +1294,7 @@ def footer(root, home_page=False):
     # The same pages as the nav: a v2 page once it is built, its stand-in until then (see NAV_PRODUCT, NAV_WHO).
     packs = nav_href(root, NAV_PACKS[0], None)
     foot_packs = f'      <a href="{packs}">Packs</a>\n' if packs else ""
-    compare = nav_href(root, *NAV_PRODUCT[3][:2])
+    compare = nav_href(root, *next(e for e in NAV_PRODUCT if e[0] == "compare.html")[:2])
     foot_compare = f'      <a href="{compare}">Compare</a>\n' if compare else ""
     foot_who = "".join(f'      <a href="{h}">{t}</a>\n' for h, _, t, *_ in nav_items(root, None, NAV_WHO))
     return f"""{dialog.lstrip()}
@@ -1387,6 +1433,9 @@ def og_image(path, image=None):
 
 
 ORG_ID, SITE_ID, APP_ID = f"{SITE_URL}/#org", f"{SITE_URL}/#website", f"{SITE_URL}/#app"
+# Where "Ask Santa" and the example asks on /santa go. The Santa box sends / on to its real /p/<desk code> and keeps ?say=.
+# Desk codes are 6 random characters, so link the root; change this one line if that ever moves.
+SANTA_URL = "https://santa.kwant.si/"
 LICENSES = [f"{GITHUB}/blob/main/LICENSE"]
 
 
@@ -1461,6 +1510,19 @@ def structured_data(meta, url, title, image, dates, body=""):
              "installUrl": f"{SITE_URL}/docs/install", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
              "isAccessibleForFree": True, "license": LICENSES},
             crumbs([("kwant", SITE_URL + "/"), ("Download & deploy", url)]),
+        ]
+    elif path == "santa.html":
+        # The Secret Santa landing: the page, and Santa itself as a free web app (a kwant bot on santa.kwant.si).
+        graph = [
+            {"@type": "WebPage", "@id": url, "name": title, "description": meta["description"], "url": url, "image": image,
+             "inLanguage": "en", "dateModified": dates[1], "about": {"@id": url + "#santa"}, "isPartOf": {"@id": SITE_ID}},
+            {"@type": "WebApplication", "@id": url + "#santa", "name": "Santa, a kwant bot", "url": SANTA_URL,
+             "description": "Makes a Secret Santa from one chat message: one QR code for the group, and each person draws on their own phone.",
+             "applicationCategory": "LifestyleApplication", "operatingSystem": "Any (web browser)", "browserRequirements": "Requires a web browser",
+             "offers": {"@type": "Offer", "price": "0", "priceCurrency": "EUR"}, "isAccessibleForFree": True,
+             "author": {"@id": ORG_ID}, "publisher": {"@id": ORG_ID}, "isBasedOn": {"@id": APP_ID}},
+            crumbs([("kwant", SITE_URL + "/"), ("Secret Santa", url)]),
+            org,
         ]
     else:
         graph = [

@@ -13,6 +13,7 @@ Each card uses three optional header keys in the page source:
     <title> can change without changing the card
   card: a short line under the title (falls back to the description's first sentence)
   card_art: what sits on the CRT screen: scene (the pixel town), team (every role's avatar) or avatar:ROLE
+A page with an image: key (a path under site/, like /santa's assets/og/santa.png) ships its own card and gets none here.
 Published blog posts (site-src/blog/*.md) get a card too, as does the blog index once there is a post; pass --drafts to
 draw cards for draft posts as well, for a local preview built with build_site.py --drafts.
 """
@@ -182,8 +183,8 @@ def main():
     written = []
     for src in sorted(site.SRC.glob("*.html")):
         meta, _ = site.parse(src)
-        if meta["path"] == "404.html":
-            continue
+        if meta["path"] == "404.html" or meta.get("image"):
+            continue  # 404 uses the home card; a page with an image: key ships its own (e.g. /santa's assets/og/santa.png)
         name = slug(meta["path"])
         card(meta).save(out / f"{name}.png", optimize=True)
         written.append(name)
