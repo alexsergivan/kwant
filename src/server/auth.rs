@@ -383,6 +383,9 @@ pub fn person_only(method: &Method, path: &str) -> bool {
         // Pocket apps (pa1): only the person lists, reads, makes, ends and deletes pockets; guest
         // and host keys of a pocket work only on the guest port, never here
         ["", "api", "pockets", ..] => true,
+        // pa12 L8: saved kits and kit files are the person's own; a bot never saves, imports,
+        // exports or deletes one, nor makes a pocket from one
+        ["", "api", "pocket-kits", ..] => true,
         // pa4c: a quiz draft's questions as the person edits them; a bot changes its own drafts
         // through its Pocket tools only
         ["", "api", "quiz-drafts", ..] => true,
@@ -484,6 +487,8 @@ pub fn person_only(method: &Method, path: &str) -> bool {
         ["", "api", "spaces", _, "framework"] => *method != Method::GET && *method != Method::HEAD,
         // df3a: a team's changes and their steps are the person's to read
         ["", "api", "teams", _, "changes"] => true,
+        // df3b: only the person approves a step or asks for changes at a gate
+        ["", "api", "teams", _, "changes", _, "gate"] => true,
         ["", "api", "channels", _] => *method == Method::PATCH,
         ["", "api", "kwants", _] => *method == Method::DELETE,
         // 25e: what a bot may do without asking, and taking it back, are the person's
@@ -1047,6 +1052,15 @@ mod tests {
         assert!(person_only(&get, "/api/pockets/abcdef/photo/ph_AAAAAAAAAAAAAAAA"));
         assert!(person_only(&get, "/api/pockets/abcdef/app/versions"));
         assert!(person_only(&post, "/api/pockets/abcdef/app/rollback"));
+        assert!(person_only(&post, "/api/pockets/abcdef/app/check"));
+        assert!(person_only(&post, "/api/pockets/abcdef/app/live"));
+        // pa12 L8: saved kits
+        assert!(person_only(&get, "/api/pocket-kits"));
+        assert!(person_only(&post, "/api/pocket-kits"));
+        assert!(person_only(&del, "/api/pocket-kits/0123456789abcdef0123456789abcdef"));
+        assert!(person_only(&post, "/api/pocket-kits/import"));
+        assert!(person_only(&get, "/api/pocket-kits/0123456789abcdef0123456789abcdef/file"));
+        assert!(person_only(&post, "/api/pocket-kits/0123456789abcdef0123456789abcdef/pocket"));
         assert!(person_only(&get, "/api/quiz-drafts/qd_1"));
         assert!(person_only(&post, "/api/quiz-drafts/qd_1/questions"));
         assert!(person_only(&Method::PATCH, "/api/quiz-drafts/qd_1/questions/2"));
@@ -1100,6 +1114,8 @@ mod tests {
         assert!(!person_only(&get, "/api/frameworks"));
         // df3a: only the person reads a team's changes
         assert!(person_only(&get, "/api/teams/t1/changes"));
+        // df3b: only the person answers a gate
+        assert!(person_only(&post, "/api/teams/t1/changes/c1/gate"));
         assert!(person_only(&get, "/api/kwants/k1/always-allowed"));
         assert!(person_only(&del, "/api/kwants/k1/always-allowed/"));
         for (m, p) in [

@@ -657,6 +657,31 @@ pub async fn ask_without_waiter(state: &AppState, place: &QuestionPlace, kwant_n
     Some(q)
 }
 
+/// Closes an open question kwant asked without a waiter because what it asked about is gone (a
+/// stage gate's change ended): its card shows it dismissed and a late answer is refused (409).
+/// `None` if it wasn't open.
+pub async fn cancel_without_waiter(state: &AppState, id: &str) -> Option<Question> {
+    let q = close(state, id, "cancelled", None).await?;
+    drop(state.questions.take(&q.id));
+    Some(q)
+}
+
+/// The person answered, somewhere other than its card, a question whose card they dismissed (a
+/// stage gate answered in the app after its chat card was closed): the question stays dismissed
+/// and the bot that asked carries on with the answer in a new turn, as after a late answer.
+/// `false` (nothing starts) when the question is unknown or wasn't dismissed.
+pub async fn resume_dismissed(state: &AppState, id: &str, text: &str) -> bool {
+    let Ok(Some(q)) = state.db.get_question(id).await else {
+        return false;
+    };
+    if q.status != "cancelled" {
+        return false;
+    }
+    let text: String = text.trim().chars().take(MAX_ANSWER_CHARS).collect();
+    resume(state, &q, &text).await;
+    true
+}
+
 /// Closes an open question kwant asked without a waiter, answered somewhere other than its card
 /// (the chat, Go with the defaults, Jira): its card shows the answer. `None` if it wasn't open.
 pub async fn close_answered(state: &AppState, id: &str, answer: &str) -> Option<Question> {

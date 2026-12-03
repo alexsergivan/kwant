@@ -285,13 +285,15 @@ fn register_two_step() {
 
 // --- tests ---
 
-/// kwant default on a coding team: the person's change goes plan → build, every step's bot gets its
-/// block with the pack rules, the record ends done with the tests' result, and nothing stops to ask.
+/// kwant default on a coding team that chose "never": the person's change goes plan → build, every
+/// step's bot gets its block with the pack rules, the record ends done with the tests' result, and
+/// nothing stops to ask. (A team's default, "before_build", stops at the Plan: stage_gates_test.rs.)
 #[tokio::test]
 async fn kwant_default_walks_plan_then_build() {
     let env = setup().await;
     let (team_id, channel, _) = team(&env, "se-kwant", &[("TL1", "Tech Lead"), ("Be1", "Backend Engineer")]).await;
     env.state.db.set_team_instructions(&team_id, &coding_instructions()).await.unwrap();
+    env.state.db.set_team_framework(&team_id, None, Some("never")).await.unwrap();
     behave("TL1", "Plan: change the button's handler, then test it.\n@Be1 please build it.");
     behave("TL1.resume", "Be1 built it and the tests pass.");
     behave("Be1", "Built it.\ntest result: ok. 4 passed; 0 failed\nDone: the login button works.");
@@ -344,7 +346,8 @@ async fn a_file_step_waits_for_its_file() {
     register_two_step();
     let env = setup().await;
     let (team_id, channel, _) = team(&env, "se-files", &[("TL2", "Tech Lead"), ("Be2", "Backend Engineer")]).await;
-    env.state.db.set_team_framework(&team_id, Some("se-two"), None).await.unwrap();
+    // "never": this test is about the file, not the person's gate after the Spec
+    env.state.db.set_team_framework(&team_id, Some("se-two"), Some("never")).await.unwrap();
     behave("TL2", "Writing the spec first.\n@Be2 please build the search page.");
     behave("TL2.resume", "Be2 waits for the spec.");
     behave("Be2", "Built.\ntest result: ok. 2 passed; 0 failed");
