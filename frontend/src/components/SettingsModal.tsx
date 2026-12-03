@@ -1378,7 +1378,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
             </div>
           )}
 
-          <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-zinc-800">
+          <div
+            className={`${paged && !finding && page === 'appearance' && !authRequired ? 'hidden' : 'flex'} items-center justify-end gap-2.5 pt-2 border-t border-zinc-800`}
+          >
             {authRequired && (
               <button
                 type="button"

@@ -58,6 +58,7 @@ export default {
         glass: 'var(--kw-glass)',
         scrim: 'var(--kw-scrim)',
       },
+      ringColor: { hairline: 'var(--kw-hairline)', 'hairline-strong': 'var(--kw-hairline-strong)' },
       borderColor: {
         hairline: 'var(--kw-hairline)',
         'hairline-strong': 'var(--kw-hairline-strong)',
