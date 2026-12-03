@@ -349,7 +349,7 @@ fn scope_list(items: &[String]) -> Vec<String> {
 /// 3a: a template with the person's handle, names and answers; every other text is the
 /// template's. 34l: the answers fill the pack's `{{placeholders}}` before the 32p renames.
 #[allow(clippy::result_large_err)]
-fn template_plan(t: &Template, req: &Map<String, Value>, key: Option<String>, tz: String) -> Result<Plan, Response> {
+pub(crate) fn template_plan(t: &Template, req: &Map<String, Value>, key: Option<String>, tz: String) -> Result<Plan, Response> {
     let answers = template_answers(t, req.get("answers"))?;
     let t = &t.filled(&answers);
     let handle = match req.get("handle") {

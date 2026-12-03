@@ -30,9 +30,18 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
+mod guide;
 mod plans;
 pub use plans::{apply as plan_apply, decline as plan_decline, get as plan_get, guide_setting, offered as plans_offered,
-    tool as plan_tool, undo as plan_undo, PLAN_TOOL};
+    step_done as plan_step_done, tool as plan_tool, undo as plan_undo, PLAN_TOOL};
+
+/// kg3b: what only the guide is offered, `plan_propose` and its own change tools (pocket_set,
+/// kit_set, team_create, pack_install, pocket_start). Other bots' first reply stays as it was.
+pub fn guide_tools() -> Vec<Value> {
+    let mut list = vec![plan_tool()];
+    list.extend(guide::tools());
+    list
+}
 
 /// The setting that holds the person's time zone (IANA); routines default to it.
 pub const TIMEZONE_SETTING: &str = "timezone";
@@ -74,7 +83,7 @@ const TOOL_NAMES: [&str; 23] = [
 ];
 
 pub fn handles(name: &str) -> bool {
-    TOOL_NAMES.contains(&name) || name == PLAN_TOOL
+    TOOL_NAMES.contains(&name) || name == PLAN_TOOL || guide::TOOLS.contains(&name)
 }
 
 fn schedule_schema() -> Value {
@@ -388,6 +397,12 @@ struct Planned {
     bots: Vec<String>,
     channels: Vec<String>,
     routines: Vec<String>,
+    /// Teams an earlier step makes (team_create, pack_install)
+    teams: Vec<String>,
+    /// Kits an earlier step turns on; "*" when it turns Pocket apps on
+    kits_on: Vec<String>,
+    /// An earlier step turns Pocket apps or a kit on or off
+    switches: bool,
 }
 
 type ToolResult = (String, bool);
@@ -431,12 +446,15 @@ pub async fn call(state: &AppState, scope: &SelfScope, name: &str, args: &Value)
             Err(_) => return fail("Could not check your changes this turn."),
         }
     }
-    if name == PLAN_TOOL {
-        // Only the guide bot is offered plans (kg4 names it); to any other bot it doesn't exist
+    if name == PLAN_TOOL || guide::TOOLS.contains(&name) {
+        // Only the guide bot is offered plans and its own tools (kg4 names it); to any other bot
+        // they don't exist
         if !plans::offered(state, &scope.kwant_id).await {
             return fail(format!("Unknown tool {name}."));
         }
-        return cx.plan_propose(args).await;
+        if name == PLAN_TOOL {
+            return cx.plan_propose(args).await;
+        }
     }
     cx.run_tool(name, args).await
 }
@@ -469,6 +487,11 @@ impl Ctx<'_> {
         "channel_create" => cx.channel_create(args).await,
         "channel_update" => cx.channel_update(args).await,
         "profile_delete" => cx.profile_delete(args).await,
+        "pocket_set" => cx.pocket_set(args).await,
+        "kit_set" => cx.kit_set(args).await,
+        "team_create" => cx.team_create(args).await,
+        "pack_install" => cx.pack_install(args).await,
+        "pocket_start" => cx.pocket_start(args).await,
         _ => fail(format!("Unknown tool {name}.")),
         }
     }
@@ -1323,6 +1346,15 @@ pub(super) async fn record_quiet(state: &AppState, new: &NewBotAction) -> Result
 }
 
 impl Ctx<'_> {
+    /// kg3b: a model the guide picks (other than "auto" or the bot's current one) runs on an
+    /// account already connected in the space. Other bots' picks are checked as before.
+    async fn guide_engine(&self, model: &str, current: &str) -> Option<ToolResult> {
+        if model == "auto" || model == current || !plans::offered(self.state, &self.scope.kwant_id).await {
+            return None;
+        }
+        guide::engine_connected(self.state, &self.space, model).await.err().map(|e| fail(format!("Nothing was changed: {e}")))
+    }
+
     async fn bot_create(&self, args: &Value) -> ToolResult {
         if let Some(r) = refuse_extra(args, &["mcp_env", "env", "headers", "api_key", "password", "token", "approvals"]) {
             return r;
@@ -1330,6 +1362,9 @@ impl Ctx<'_> {
         let model = arg(args, "model").unwrap_or("auto").to_string();
         if let Err(e) = Self::check_model(&model) {
             return e;
+        }
+        if let Some(r) = self.guide_engine(&model, "auto").await {
+            return r;
         }
         let avatar = arg(args, "avatar").unwrap_or("default");
         if !AVATARS.contains(&avatar) {
@@ -1414,6 +1449,9 @@ impl Ctx<'_> {
         let model = arg(args, "model").map(str::to_string).unwrap_or_else(|| target.preferred_model.clone());
         if let Err(e) = Self::check_model(&model) {
             return e;
+        }
+        if let Some(r) = self.guide_engine(&model, &target.preferred_model).await {
+            return r;
         }
         if let Some(a) = arg(args, "avatar") {
             if !AVATARS.contains(&a) {
@@ -1849,9 +1887,21 @@ fn card_text(a: &BotAction) -> String {
     format!("{lead}: {}.", capitalize(&a.summary))
 }
 
+/// Why an applied change can't be undone at all, whatever happens next; `None` when it can.
+fn undo_blocked(a: &BotAction) -> Option<&'static str> {
+    match a.action.as_str() {
+        "routine_run_now" => Some("a run that already started can't be undone"),
+        // A quiz draft has no end path (kg3b); the person deletes it on its own card
+        "pocket_start" if a.after_json()["can_end"].as_bool() == Some(false) => {
+            Some("a quiz draft has nothing to end, so Undo can't remove it; delete it on its own card")
+        }
+        _ => None,
+    }
+}
+
 /// Whether the person can undo the action now.
 fn can_undo(a: &BotAction) -> bool {
-    a.status == "applied" && a.action != "routine_run_now"
+    a.status == "applied" && undo_blocked(a).is_none()
 }
 
 /// The card's `meta` (docs/bot-actions.md).
@@ -1867,6 +1917,7 @@ pub fn card_meta(a: &BotAction) -> Value {
         "details": a.after_json(),
         "status": a.status,
         "can_undo": can_undo(a),
+        "undo_reason": (a.status == "applied").then(|| undo_blocked(a)).flatten(),
         // A plan's step waiting for Apply is confirmed on the plan's card, not its own
         "needs_confirmation": a.status == "pending" && a.plan_call.is_none(),
         "created_at": a.created_at,
@@ -1982,8 +2033,8 @@ where
 /// change to the same thing would be overwritten, or the thing can't be put back safely.
 pub async fn undo(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>) -> Response {
     if let Ok(Some(a)) = state.db.get_bot_action(&id).await {
-        if a.status == "applied" && !can_undo(&a) {
-            return error(StatusCode::CONFLICT, "a run that already started can't be undone");
+        if let Some(why) = (a.status == "applied").then(|| undo_blocked(&a)).flatten() {
+            return error(StatusCode::CONFLICT, why);
         }
         if a.status == "applied" {
             if let Ok(Some(newer)) = state.db.newer_bot_action(&a).await {
@@ -2172,7 +2223,21 @@ async fn undo_action(state: &AppState, a: &BotAction) -> Result<Option<String>, 
                 }
             }
         }
-        crate::db::team_templates::ACTION => {
+        crate::db::team_templates::ACTION => undo_template(state, a).await?,
+        "pocket_set" | "kit_set" => guide::undo_switch(state, a).await?,
+        "team_create" => guide::undo_team(state, a).await?,
+        "pack_install" => guide::undo_pack(state, a).await?,
+        "pocket_start" => guide::undo_pocket(state, a).await?,
+        _ => return Err(error(StatusCode::CONFLICT, "this change can't be undone")),
+    }
+    Ok(None)
+}
+
+/// Undo of a ready-made team (from Teams, or the guide's `pack_install`): everything it made goes.
+async fn undo_template(state: &AppState, a: &BotAction) -> Result<(), Response> {
+    let space = SpaceId::new(&a.space_id);
+    {
+        {
             use crate::db::team_templates::UndoError;
             let refuse = |code: &str, msg: String, extra: Value| {
                 let mut body = json!({ "error": msg, "code": code });
@@ -2213,9 +2278,8 @@ async fn undo_action(state: &AppState, a: &BotAction) -> Result<Option<String>, 
                 }
             }
         }
-        _ => return Err(error(StatusCode::CONFLICT, "this change can't be undone")),
     }
-    Ok(None)
+    Ok(())
 }
 
 async fn confirm_action(state: &AppState, a: &BotAction) -> Result<(), Response> {
@@ -2233,6 +2297,7 @@ async fn confirm_action(state: &AppState, a: &BotAction) -> Result<(), Response>
                 .await
                 .map(|_| ())
         }
+        "pocket_off" | "kit_off" => guide::confirm_off(state, a).await,
         _ => Err(error(StatusCode::CONFLICT, "this request can't be confirmed")),
     }
 }

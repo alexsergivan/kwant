@@ -6,7 +6,7 @@ import { mentionHandle } from './mentionHandle';
 import { refreshDictation } from './dictation';
 import { DecidingMap, applyDecideEvent, decisionsApi, hydrateDeciding } from './decideFirst';
 import { Sidebar, Kwant, Channel, Team, memberIdsOf, realAskCount } from './components/Sidebar';
-import { chatAfterBotDelete, dropBotFromTeams, normalizeChannels, normalizeTeams } from './botDelete';
+import { botDeleteApi, chatAfterBotDelete, dropBotFromTeams, normalizeChannels, normalizeTeams } from './botDelete';
 import { SpaceSettings, SpaceSettingsTab } from './components/SpaceSettings';
 import { OPEN_SPACE_DOCS_EVENT } from './keepFile';
 import { InboxPage } from './components/InboxPage';
@@ -60,6 +60,9 @@ import { type ServerStates, chatHasInstalledServer, fetchServerStates, suggestio
 import { ApiError, BotActionMeta, HireMeta, applyBotAction, applyHire, botActionsApi, changesBots, decisionError, hiresApi, parseBotActionMeta } from './botActions';
 import { Reloader, debouncedReload, reloadListsFor } from './liveLists';
 import { BotActionCard, type BotActionDecision } from './components/BotActionCard';
+import { PlanCard, type PlanAct, type PlanActOutcome } from './components/PlanCard';
+import { BotPlanMeta, applyBotPlan, botPlansApi, isUndoConflict, planOf, planResults } from './botPlans';
+import { askAbout } from './components/results/SmartResult';
 import { HireCard, type HireDecision } from './components/HireCard';
 import { RouteChoiceCard } from './components/RouteChoiceCard';
 import { RouteChoiceMeta, applyRouteChoice, correctRoute, isAskingReply, rerouteTargetsFor, resolveRouteChoice } from './routeChoice';
@@ -219,6 +222,11 @@ import { PrepushPointers } from './components/dev/PrepushPointers';
 import { ModernAvatar } from './components/ModernAvatar';
 import { PREPUSH_EVENT, messageNotSent as prepushMessageNotSent, needsYou as prepushNeedsYou, overrideMessage, prepushApi, retryMessage, type PrepushCard as PrepushCardData } from './dev/prepush';
 import { StepReview } from './components/ShowOnce';
+import { GuideHelpButton, GuideLayer, PipNook, PipPerch, closeGuidePanel, guidePanelOpen, usePipPad } from './components/PipHome';
+import { ShowMeLayer } from './components/ShowMe';
+import { type GuideInfo, type GuideScreen, NO_GUIDE, fetchGuide, screenTarget, setPipHidden, withoutGuide } from './guide';
+import { latestWhatsNew } from './whatsNewContent';
+import { openWhatsNew, otherDialogOpen } from './whatsNewSheet';
 import type { FloorResolveOpts } from './dev/types';
 
 // Kwant and Tools editors are their own chunks. They stay mounted (rendering nothing while closed),
@@ -645,6 +653,63 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   useEffect(() => {
     void loadPocketSettings();
   }, [space.id]);
+  // kg5 Pip's home: this space's guide (GET /api/guide). No guide, or removed: no nook, perch, "?" or panel.
+  const [guide, setGuide] = useState<GuideInfo>(NO_GUIDE);
+  const botIdsKey = kwants.map((k) => k.id).join(',');
+  useEffect(() => {
+    let live = true;
+    fetchGuide(space.id).then((g) => live && setGuide(g));
+    return () => {
+      live = false;
+    };
+  }, [space.id, botIdsKey]);
+  const pipPad = usePipPad(guide);
+  const whatsNewLatest = latestWhatsNew();
+  // The screen Pip is asked about: a manual screen_id plus its real labels.
+  const guideScreen: GuideScreen = (() => {
+    const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
+    if (spaceSettingsTab) {
+      if (settingsScope === 'app') return { id: appSettingsPage === 'general' ? 'settings/app' : `settings/app/${appSettingsPage}`, path: ['Settings', 'All spaces', cap(appSettingsPage)] };
+      return { id: `settings/${spaceSettingsTab}`, path: ['Settings', 'This space', cap(spaceSettingsTab)] };
+    }
+    if (page === 'inbox') return { id: 'inbox', path: ['Inbox'] };
+    if (page === 'board') return { id: 'board', path: ['Mission board'] };
+    if (page === 'jar') return { id: 'jar', path: ['Idea jar'] };
+    if (isChannel) {
+      const ch = channels.find((c) => c.id === selectedId);
+      return { id: selectedId === space.general_channel_id ? 'chat/general' : 'chat/channel', path: [ch ? `#${ch.name}` : 'Chats'] };
+    }
+    if (selectedTeamId) return { id: 'chat/team', path: [teams.find((t) => t.id === selectedTeamId)?.name ?? 'Team'] };
+    const bot = kwants.find((k) => k.id === selectedId);
+    return { id: 'chat/bot', path: [bot?.name ?? 'Chats'] };
+  })();
+  // Show me: open the step's screen (Settings page or tab, Inbox, Board, Jar).
+  const showMeNavigate = (screenId: string) => {
+    const t = screenTarget(screenId);
+    if (!t) return;
+    closeGuidePanel();
+    if (t.kind === 'app-settings') openAppSettings(t.page);
+    else if (t.kind === 'space-settings') openSpaceSettings(t.tab as SpaceSettingsTab);
+    else showPage(t.page);
+  };
+  const openPipChat = () => {
+    const k = kwants.find((x) => x.id === guide.id);
+    closeGuidePanel();
+    if (spaceSettingsTab) closeSpaceSettings();
+    if (page !== 'chat') setPage('chat');
+    if (k) handleSelectKwant(k);
+    else if (guide.id) openTarget({ channel_id: null, kwant_id: guide.id });
+    setPhoneView('chat');
+  };
+  const removePip = async (): Promise<string | null> => {
+    if (!guide.id) return null;
+    const err = await botDeleteApi.remove(guide.id, guide.name ?? 'Pip');
+    if (err) return err;
+    setPipHidden(false);
+    await handleKwantDeleted(guide.id);
+    setGuide(await fetchGuide(space.id));
+    return null;
+  };
   // Today's spending stop: Needs you (Inbox › New) with its Continue today, focused.
   const [spendStopSeq, setSpendStopSeq] = useState(0);
   const openSpendStop = () => {
@@ -1263,6 +1328,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const [editingKwant, setEditingKwant] = useState<Kwant | null>(null);
   const [deletingKwant, setDeletingKwant] = useState<Kwant | null>(null);
   const [editingTab, setEditingTab] = useState<EditTab>('profile');
+  // search-notes-and-files: the Memory note a search row opened (cleared when the bot's settings close).
+  const [focusNoteId, setFocusNoteId] = useState<string | null>(null);
   // Skills waiting for review, for the counts on the bot's header and Skills tab.
   const [pendingSkills, setPendingSkills] = useState<Skill[]>([]);
   // Bots' questions by id: open ones from the server, plus every question_updated since.
@@ -1288,6 +1355,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const needsSignInSeq = useMemo(() => ++serverSeqRef.current, [needsSignIn]);
   // Cards for changes bots made (bot_action_updated) and hire proposals (hire_updated), by id.
   const [botActions, setBotActions] = useState<Record<string, BotActionMeta>>({});
+  // kg6a: plan cards by plan id, from each step's bot_action_updated (`action.plan`) and the plan routes' replies.
+  const [botPlans, setBotPlans] = useState<Record<string, BotPlanMeta>>({});
   const [hires, setHires] = useState<Record<string, HireMeta>>({});
   // Laya's "Who should answer this?" cards, by route_choice_id (route_choice_updated).
   const [routeChoices, setRouteChoices] = useState<Record<string, RouteChoiceMeta>>({});
@@ -1694,6 +1763,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           case 'BotActionUpdated': {
             const a = event.data?.action;
             if (a?.id) setBotActions((prev) => applyBotAction(prev, a));
+            if (a?.plan) setBotPlans((prev) => applyBotPlan(prev, a.plan));
             // A bot's routine change (or its undo) moves the routine; routine cards read it again.
             const card = parseBotActionMeta(a?.card);
             if (card?.target_kind === 'routine') emitContinuity({ type: 'routines_changed', data: { routine_id: card.target_id } });
@@ -2492,7 +2562,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     return true;
   };
   openTargetRef.current = openTarget;
-  const openAgentSettings = (kwant: Kwant, tab: EditTab = 'profile') => {
+  const openAgentSettings = (kwant: Kwant, tab: EditTab = 'profile', noteId: string | null = null) => {
+    setFocusNoteId(noteId);
     setEditingTab(tab);
     setEditingKwant(kwant);
     playSfx('click');
@@ -3078,6 +3149,51 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       return decisionError(err, d === 'undo' ? 'undo it' : d === 'confirm' ? 'confirm it' : 'decline it');
     }
   };
+  // kg6a: Set it all up, Undo all and Not now on a plan card; [I added it] on a yours step.
+  const rereadPlan = (planId: string) =>
+    botPlansApi
+      .get(planId)
+      .then((card) => setBotPlans((prev) => applyBotPlan(prev, card)))
+      .catch(() => {});
+  const handleBotPlan = async (planId: string, act: PlanAct): Promise<PlanActOutcome> => {
+    try {
+      const reply = act === 'apply' ? await botPlansApi.apply(planId) : act === 'undo' ? await botPlansApi.undo(planId) : await botPlansApi.decline(planId);
+      setBotPlans((prev) => applyBotPlan(prev, planOf(reply)));
+      if (act !== 'decline') {
+        // A plan can add or remove bots, teams and channels: pick up the lists without a reload.
+        refreshRoster();
+        void syncChannelsAfterUndo();
+      }
+      playSfx('click');
+      return { results: planResults(reply) };
+    } catch (err) {
+      // Undo all after a newer change: the button stays, and the server's line says why.
+      if (act === 'undo' && isUndoConflict(err)) return { conflict: (err as Error).message };
+      // A double tap or another tab got there first: read the plan again, quietly.
+      if (err instanceof ApiError && err.status === 409) {
+        void rereadPlan(planId);
+        return;
+      }
+      if (err instanceof PersonCancelledError) return { error: err.message };
+      const why = err instanceof Error && err.message ? err.message.replace(/[.!]+$/, '') : 'something went wrong';
+      return { error: `I couldn’t finish: ${why}. Nothing else changed.` };
+    }
+  };
+  const handlePlanStepDone = async (planId: string, step: number): Promise<string | void> => {
+    try {
+      const card = await botPlansApi.stepDone(planId, step);
+      setBotPlans((prev) => applyBotPlan(prev, card));
+      playSfx('click');
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        void rereadPlan(planId);
+        return;
+      }
+      if (err instanceof PersonCancelledError) return err.message;
+      const why = err instanceof Error && err.message ? err.message.replace(/[.!]+$/, '') : 'something went wrong';
+      return `I couldn’t finish: ${why}. Nothing else changed.`;
+    }
+  };
   const refreshHires = () =>
     hiresApi
       .list()
@@ -3138,6 +3254,22 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         onOpenRoutine={handleOpenRoutine}
         flash={flash}
         botIds={botIds}
+      />
+    );
+  };
+  const renderBotPlan = (msg: ChatMessage, meta: BotPlanMeta, flash: boolean) => {
+    const owner = meta.kwant_id ?? undefined;
+    return (
+      <PlanCard
+        meta={meta}
+        messageId={msg.id}
+        kwantName={kwantName(owner) ?? (msg.sender_id && msg.sender_id.length <= 20 ? msg.sender_id : chatTitle)}
+        kwantId={owner}
+        live={botPlans[meta.plan_id]}
+        onAct={handleBotPlan}
+        onStepDone={handlePlanStepDone}
+        onChange={askAbout}
+        flash={flash}
       />
     );
   };
@@ -3751,10 +3883,12 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     : `#${currentChannel?.name || 'general'}`;
 
   const isGeneral = isChannel && !currentTeam && currentChannel?.name === 'general';
+  // Pip is the space's guide, not one of "your bots".
+  const ownBotCount = withoutGuide(kwants, guide.id).length;
   const chatSubtitle = !isChannel
     ? currentKwant?.title || 'Kwant bot'
     : isGeneral
-      ? `The best fit of your ${kwants.length} ${kwants.length === 1 ? 'bot' : 'bots'} answers`
+      ? `The best fit of your ${ownBotCount} ${ownBotCount === 1 ? 'bot' : 'bots'} answers`
       : currentTeam?.description || currentChannel?.description || `A team in ${space.name}`;
 
   // "Suggested:" prompts from who is in this chat, so a kitchen team isn't offered developer prompts
@@ -4517,6 +4651,23 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     heldNotes[h.messageId] = node;
   }
 
+  // The nook (desktop sidebar) or the perch (phone tab bar); the peek waits while a chat runs or a dialog is open.
+  const pipHome = (where: 'nook' | 'perch') => {
+    const Home = where === 'nook' ? PipNook : PipPerch;
+    const busy = turnsIn(turns, openCtx).length > 0 || otherDialogOpen() || guidePanelOpen() || !!spaceSettingsTab;
+    return (
+      <Home
+        guide={guide}
+        latest={whatsNewLatest?.version ?? null}
+        latestLine={whatsNewLatest?.highlights?.[0]?.title ?? null}
+        busy={busy}
+        // Only once the bots have loaded: before that the list is empty in every space.
+        emptyScreen={kwants.length > 0 && kwants.every((k) => k.id === guide.id) ? 'space-empty' : null}
+        onWhatsNew={() => whatsNewLatest && openWhatsNew(whatsNewLatest.version)}
+        onOpenChat={openPipChat}
+      />
+    );
+  };
   const sidebar = (section: 'all' | 'chats' | 'bots') => (
     <Sidebar
       space={space}
@@ -4532,6 +4683,9 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       onOpenSearch={() => setIsSearchOpen(true)}
       section={section}
       phone={isPhone}
+      guideId={guide.id}
+      pipPad={pipPad}
+      nook={!isPhone && section === 'all' ? pipHome('nook') : undefined}
       onOpenAccounts={openSettings}
       onSignInClaude={openClaudeSignIn}
       enginesRefreshKey={settingsClosedCount}
@@ -5032,6 +5186,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           renderMcpSuggestion={renderMcpSuggestion}
           renderConnectionSuggestion={renderConnectionSuggestion}
           renderBotAction={renderBotAction}
+          renderBotPlan={renderBotPlan}
           onOpenToolNote={openToolNote}
           onOpenConnections={openConnections}
           renderWatchReport={renderWatchReport}
@@ -5049,6 +5204,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           contextKey={openCtx}
           deciding={decidingHere ? { botName: kwantName(decidingHere.kwantId) ?? chatTitle, consulted: decidingHere.consulted } : null}
           onChangeDecision={handleChangeDecision}
+          helpButton={<GuideHelpButton guide={guide} phone={isPhone} />}
+          guideLiveLine={pipPad ? (isPhone ? 'I sit on the tab bar, above Space.' : 'I live at the bottom of the sidebar.') : null}
         />
   );
   // The view on screen, for the address bar; and views asked for from outside (the rail's gear,
@@ -5212,6 +5369,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
                 <DropPillHost />
               </main>
             )}
+            {(showPhoneList || needsSetup) && pipHome('perch')}
             {(showPhoneList || needsSetup) && (
               <PhoneTabBar
                 label={`${space.name} sections`}
@@ -5286,8 +5444,12 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           onSignInClaude={openClaudeSignIn}
           enginesRefreshKey={settingsClosedCount}
           initialTab={editingTab}
+          focusNoteId={focusNoteId}
           pendingSkills={editingKwant ? pendingSkillCounts[editingKwant.id] ?? 0 : 0}
-          onClose={() => setEditingKwant(null)}
+          onClose={() => {
+            setEditingKwant(null);
+            setFocusNoteId(null);
+          }}
           onOpenTask={
             missionBoard
               ? (id) => {
@@ -5434,7 +5596,20 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
             openConnections();
           }}
         />
-        {isSearchOpen && <SearchModal isOpen onClose={() => setIsSearchOpen(false)} kwants={kwants} onJump={handleJump} />}
+        {isSearchOpen && (
+          <SearchModal
+            isOpen
+            onClose={() => setIsSearchOpen(false)}
+            kwants={kwants}
+            channels={channels}
+            onJump={handleJump}
+            onOpenNote={(kwantId, noteId) => {
+              const k = kwants.find((x) => x.id === kwantId);
+              if (k) openAgentSettings(k, 'memory', noteId);
+              else pushToast('That bot no longer exists.');
+            }}
+          />
+        )}
       </Suspense>
 
       {editingChannelInstructions && (
@@ -5510,6 +5685,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       </p>
       <NeedsYouPill items={pill.items} rev={pill.rev} spriteOf={spriteOf} onOpen={openPill} onDismiss={dismissPill} />
       <WhatsNewHost established={whatsNewEstablished} onOpen={(v) => applyViewRef.current(v)} />
+      <GuideLayer guide={guide} phone={isPhone} screen={guideScreen} version={whatsNewLatest?.version ?? null} onOpenChat={openPipChat} onRemove={removePip} />
+      <ShowMeLayer phone={isPhone} navigate={showMeNavigate} guideId={guide.id} guideName={guide.name} />
     </div>
     </ReadyTeamsProvider>
   );

@@ -225,16 +225,32 @@ impl Method {
     }
 
     /// "Made by kwant" for kwant's own; otherwise what it is compatible with, who made it, its
-    /// license, and that kwant is not affiliated (df0 result 4: no logos, never "official").
+    /// license, and that kwant is not affiliated (df0 result 4: no logos, never "official"). The
+    /// version shows as its major release ("v7.1.0" as "v7"): compatibility is claimed per major
+    /// release, the way BMad's TRADEMARK.md words it ("Compatible with BMad Method v6").
     pub fn source_line(&self) -> String {
         match &self.source {
             None => "Made by kwant".into(),
             Some(s) => {
-                let version = if s.version.trim().is_empty() { String::new() } else { format!(" {}", s.version.trim()) };
+                let version = match major_version(&s.version) {
+                    "" => String::new(),
+                    v => format!(" {v}"),
+                };
                 format!("Compatible with {}{version} · by {} · {} · kwant is not affiliated", self.name, s.attribution.trim(), s.license.trim())
             }
         }
     }
+}
+
+/// A release's major part: "v7.1.0" and "v7" are "v7", "2.0" is "2". A version that doesn't start
+/// with a number (after an optional "v") stays as it is.
+fn major_version(version: &str) -> &str {
+    let v = version.trim();
+    let digits = v.strip_prefix(['v', 'V']).unwrap_or(v);
+    if !digits.starts_with(|c: char| c.is_ascii_digit()) {
+        return v;
+    }
+    v.split_once('.').map_or(v, |(major, _)| major)
 }
 
 /// The built-in Frameworks, in picker order (kwant default first). Each passed [`check_files`];
@@ -255,7 +271,34 @@ pub fn builtin() -> &'static [Method] {
 }
 
 pub fn get(id: &str) -> Option<&'static Method> {
+    #[cfg(feature = "test-seams")]
+    if let Some(m) = test_seams::get(id) {
+        return Some(m);
+    }
     builtin().iter().find(|m| m.id == id)
+}
+
+/// Tests only: Frameworks [`get`] finds next to the built-ins (df3a's two-step method with a
+/// file to make). Never in a release build: the feature is on only for the test builds.
+#[cfg(feature = "test-seams")]
+pub mod test_seams {
+    use super::Method;
+    use std::sync::Mutex;
+
+    static EXTRA: Mutex<Vec<&'static Method>> = Mutex::new(Vec::new());
+
+    /// Makes `method` findable by [`super::get`] for the rest of the process (an id already
+    /// registered is replaced).
+    pub fn register(method: Method) {
+        let leaked: &'static Method = Box::leak(Box::new(method));
+        let mut all = EXTRA.lock().unwrap_or_else(|e| e.into_inner());
+        all.retain(|m| m.id != leaked.id);
+        all.push(leaked);
+    }
+
+    pub(super) fn get(id: &str) -> Option<&'static Method> {
+        EXTRA.lock().unwrap_or_else(|e| e.into_inner()).iter().copied().find(|m| m.id == id)
+    }
 }
 
 /// Why `id` can't be a team's or a space's Framework, in words for the person; `None` when it can.

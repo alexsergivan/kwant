@@ -41,6 +41,10 @@ impl Chain {
 
     pub fn is_popup(&self, target: &str) -> bool { self.open.iter().any(|t| t == target) }
 
+    /// The popups still open in this chain, oldest first. Chrome never closes them on its own
+    /// once their opener navigates or closes: the caller does, with [`Popups::open_targets`].
+    pub fn open_targets(&self) -> &[String] { &self.open }
+
     /// A page `target` opened by `opener`: followed when the bot's page or one of its popups
     /// opened it. `true` when the page in front changed.
     pub fn opened(&mut self, target: &str, opener: &str) -> bool {
@@ -96,6 +100,9 @@ impl Popups {
     }
 
     pub fn chain(&self) -> Chain { self.with(|c| c.clone()) }
+
+    /// The popups still open in this chain (not the home page), oldest first.
+    pub fn open_targets(&self) -> Vec<String> { self.with(|c| c.open_targets().to_vec()) }
 
     /// Bumped each time the page in front changes.
     pub fn changes(&self) -> watch::Receiver<u64> { self.changed.subscribe() }

@@ -11,7 +11,7 @@ Key facts:
 - kwant has no token (no coin, no crypto). The official X account is @kwantbot (https://x.com/kwantbot).
 - Mac app: https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg
 - Linux app (beta, x86_64): https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb (Ubuntu 22.04+, Debian 12+) or https://github.com/alexsergivan/kwant/releases/latest/download/kwant_x86_64.AppImage
-- Windows app (beta, 64-bit): https://github.com/alexsergivan/kwant/releases/download/mac-v0.10.3/kwant_0.10.3_windows_x64_beta_setup.exe (per-user install, no admin rights; the latest one is always on https://github.com/alexsergivan/kwant/releases/latest).
+- Windows app (beta, 64-bit): https://github.com/alexsergivan/kwant/releases/download/mac-v0.10.5/kwant_0.10.5_windows_x64_beta_setup.exe (per-user install, no admin rights; the latest one is always on https://github.com/alexsergivan/kwant/releases/latest).
 - Downloads and every way to run it (app, Railway one click, VPS or Docker, phone): https://kwant.si/deploy
 - Railway one click: a ready template deploys kwant (or kwant with the Laya router) to your Railway account; Railway bills
   you directly. https://kwant.si/deploy#railway
@@ -57,6 +57,7 @@ Key facts:
 - [Changelog: what's new in every kwant release](https://kwant.si/changelog): Release notes for kwant, the self-hosted team of AI agents, newest first: what each version added, with screenshots and short clips, back to 0.5.
 - [Contact](https://kwant.si/contact): How to reach the people behind kwant. Email contact@kwant.si for questions, a commercial license, privacy requests or press. Bugs and ideas go to GitHub issues, security problems to a private GitHub report.
 - [Download & deploy: kwant for Mac, Windows, Linux, Railway or a VPS](https://kwant.si/deploy): Download kwant for Mac, Windows or Linux, deploy it on Railway in one click (kwant or kwant + Laya), run it on a VPS with Docker, or use it on your phone. Free and open source.
+- [Claude Duet EU alternative, and OpenAI Dots | kwant](https://kwant.si/eu): Claude Duet EU alternative, and an OpenAI Dots alternative for Europe. kwant is self-hosted and open source, on accounts you already pay for.
 - [Features: what kwant, the self-hosted AI agent team, does](https://kwant.si/features): What kwant does, by capability: a team of AI agents with @mention handoffs, checked results, routines that work while you're away, spaces and account failover, pocket apps, any model or MCP tool, and self-hosting.
 - [Pocket apps: quizzes and sign-ups your bot runs live](https://kwant.si/pocket-apps): Ask a kwant bot for a pub quiz, a Secret Santa or a sign-up sheet. Guests scan a QR code and join from their phone with no account, and the bot runs it live.
 - [Secret Santa in one message](https://kwant.si/santa): Tell Santa, a kwant bot, about your group. One QR code for everyone. No sign-up, no ads, and the organizer never sees matches.

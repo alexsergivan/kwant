@@ -103,13 +103,15 @@ Each action posts a message from the bot (`sender_role: "kwant"`, `sender_id: <b
 ```
 
 - `status` is one of `applied | undone | pending | confirmed | declined`.
-- `target_kind` is one of `routine | bot | settings | space | channel | profile`.
+- `target_kind` is one of `routine | bot | settings | space | channel | profile | team | pocket`.
+- `undo_reason` is set on an applied change that can never be undone, saying why (`routine_run_now`; a `pocket_start` quiz draft).
 - `details` depends on the target:
   - routine: as above, plus `run_id` and `run_status` for `routine_run_now`;
   - bot: `kwant_id, name, title, instructions, soul, avatar, model, profile_id, profile_failover, mcp_server_ids`;
   - settings: only the changed keys;
   - space: `space_id, name, icon, color, archived`;
-  - channel: `channel_id, name, instructions` or `lead_kwant_id, member_kwants`.
+  - channel: `channel_id, name, instructions` or `lead_kwant_id, member_kwants`;
+  - the guide's own actions: see "The guide's own actions (kg3b)" below.
 - Pending actions also have `details.reason`.
 
 Suggested buttons:
@@ -138,7 +140,9 @@ A plan is several changes on one card. The person taps **Apply** once to make th
 - `summary`: one sentence for the card, at most 300 characters.
 - `steps`: 1 to **10** steps. Each `tool` is a change tool with the args it takes on its own.
   - Applied by the plan: `routine_create`, `follow_up_create`, `routine_update`, `routine_pause`, `routine_resume`, `routine_delete`, `bot_create`, `bot_update`, `settings_update`, `space_create`, `space_update`, `channel_create`, `channel_update`.
-  - **Destructive** (`bot_delete`, `space_archive`, `profile_delete`): each is filed at once as its own pending request with its own card (`needs_confirmation: true`, plus `plan_id` and `plan_step`). Apply never runs it; the person confirms or declines it on that card, as with any other request.
+  - kg3b, the guide's own tools: `pocket_set`, `kit_set`, `team_create`, `pack_install`, `pocket_start`. A later step can name a team or a bot a `team_create` / `pack_install` step makes, and a `pocket_start` can follow the `kit_set` that turns its kit on.
+  - **Yours** (kg3b): `{"tool": "yours", "args": {need, what, why, screen_id?, control_id?}}` with `need` one of `key | sign_in | payment | email | notify_token`, `what` and `why` one sentence each (≤300), the ids ≤100. It applies nothing. It is the only way a plan can include something on the never list (paying, sending email): as the person's own step. A plan made only of yours steps is refused ("Nothing was planned: every step is the person's own…"), since Apply would have nothing to do.
+  - **Destructive** (`bot_delete`, `space_archive`, `profile_delete`, and `kit_set` / `pocket_set` off while guests are in): each is filed at once as its own pending request with its own card (`needs_confirmation: true`, plus `plan_id` and `plan_step`). Apply never runs it; the person confirms or declines it on that card, as with any other request.
 - Every step is checked when the plan is proposed, by the same code its tool runs, stopping just before the change. A later step can name a bot, channel or routine that an earlier step creates. The first step that fails refuses the whole plan (`Nothing was planned. Step N (tool): <the tool's reason>`) and nothing is recorded.
 - A step outside the lists above is refused with the same lines as "Refused" above. Payments, email and deleting history get their own lines. `routine_run_now` is refused because it can't be undone; reads are refused because they belong before the plan.
 - A plan counts as **one change** against the 10-per-turn limit when it is proposed. Applying it later counts nothing more.
@@ -150,6 +154,7 @@ A plan is several changes on one card. The person taps **Apply** once to make th
 - Each step is a `bot_actions` row with `plan_id` and `plan_step` (1-based). The status CHECK is unchanged.
   - A safe step waits as `pending` with `plan_call` (`{tool, args}`, never sent to clients). Apply runs it and the row becomes an ordinary `applied` change with before, after and Undo. Its `created_at` is when it was applied.
   - A destructive step is an ordinary pending request (no `plan_call`).
+- A yours step is a row with `action: "yours"`, `target_kind: "person"` and `plan_call` `{tool: "yours", args}`. It stays `pending` through Apply; done, it is `confirmed` with `after` = its args plus `note`.
 - The single-action routes refuse to confirm or decline a waiting safe step (409 "this is a step of a plan: apply or decline the plan on its card"). Single **Undo** works on an applied step.
 
 ### The card
@@ -159,9 +164,13 @@ The plan's message (`sender_role: "kwant"`) carries `meta`:
 ```
 {kind: "bot_plan", plan_id, kwant_id, summary, status,
  steps: [{id, step, action, target_kind, target_id, summary, status,
-          needs_confirmation, own_card, can_undo, reason}],
- done, total, can_apply, can_undo, created_at, resolved_at}
+          needs_confirmation, own_card, can_undo, reason,
+          // yours steps only:
+          need, what, why, screen_id, control_id, note}],
+ done, total, can_apply, can_undo, yours_left, created_at, resolved_at}
 ```
+
+- A yours step's `status` is `yours` while it waits and `done` once done (also `declined` with the plan). It has `can_undo: false`, isn't counted in `done`/`total`/`can_apply`/`can_undo`, and `yours_left` counts the waiting ones. Its line in the text ends "(yours: <why>)" or "(done, by you)".
 
 - `done` and `total` count the steps Apply runs; destructive steps are listed with `own_card: true`.
 - `reason` is set on a step that was declined at Apply, with what its tool said.
@@ -177,9 +186,32 @@ The plan's message (`sender_role: "kwant"`) carries `meta`:
 - `POST /api/bot-plans/:id/undo` (Undo all) undoes the applied steps **newest first**, and returns the same shape.
   - First it checks every step: if another applied change outside the plan touched one of its targets since, it returns 409 "Something changed after this. Undo that first, or undo these one by one." and undoes nothing.
   - A step that can't go back is named in its `reason`; the others still go back, and the plan stays `applied` so Undo all can try again.
+  - A step that can never go back (it has an `undo_reason`: a routine run, a quiz draft) is left as it is and listed in `results` with the reason "it stays: …"; the plan still becomes `undone`.
 - `POST /api/bot-plans/:id/decline`: the waiting steps are declined and nothing changes. Destructive requests keep their own cards.
-- `apply` and `undo` are person-only in `auth.rs` (401 `{person_only:true}` from another machine without the API token). All three POSTs return **403** for a turn token or a non-API bearer.
+- `POST /api/bot-plans/:id/steps/:step/done` (kg3b): the person did yours step `:step`. Returns the card meta; the step's `note` is "Done, by you. Nothing for <bot> to undo." 404 when `:step` isn't a yours step, 409 when it is done already or the plan is declined or undone. Person-only like apply and undo. Apply and Undo all never touch a yours step.
+- A waiting `need: "key"` step whose `control_id` is an engine id (`anthropic_api`, `openai_api`, `xai_api`, `claude`, `codex`, …) is done on its own, with "Done: the key is in. Nothing for <bot> to undo.", once that engine is connected (checked when the card is read and after Apply). Other needs are only the person's to mark.
+- `apply`, `undo` and `steps/:step/done` are person-only in `auth.rs` (401 `{person_only:true}` from another machine without the API token). All three POSTs return **403** for a turn token or a non-API bearer.
 - Progress uses the existing event: for each step, SSE `bot_action_updated { action }`, where `action` also carries `plan` (the plan card meta above). The plan message's meta and text are updated too. There is no new event kind.
+
+## The guide's own actions (kg3b)
+
+The guide bot (the one in `guide:<space_id>`) gets five more change tools. They are offered **only with `plan_propose`**: no other bot sees them, so other bots' first reply carries no extra tools, and any other bot calling one gets `Unknown tool <name>.` Each one applies like any bot change: an `applied` row with before and after, a card with **Undo**, and a place in plans (they are safe steps).
+
+| Tool | Logged as | `target_kind` / `target_id` | `details` (after) | Undo |
+|---|---|---|---|---|
+| `pocket_set {on}` | `pocket_set` | `settings` / `pocket_apps` | `{pocket_apps}` (before: the old value) | puts the old value back |
+| `kit_set {kit, on}` | `kit_set` | `settings` / `pocket_apps` | `{pocket_apps, kit, on}` | puts the old value back |
+| `team_create {name, lead, members?, description?}` | `team_create` | `team` / team id | `{team_id, name, lead_kwant_id, member_kwants, members}` | deletes the team |
+| `pack_install {pack, name?, names?, answers?}` | `pack_install` | `team` / team id | the ready-made team's `Created` | removes everything it made |
+| `pocket_start {kit, args}` | `pocket_start` | `pocket` / pocket code or quiz draft id | `{kit, code, title, can_end}` | ends the pocket |
+
+- **pocket_set / kit_set** change the `pocket_apps` switch for every space, through the same save as `POST /api/settings`. `kit` is one of the plain kits (`made` is refused: it has its own switch, the person's). Turning one kit off while all are on stores the list of every other kit, so a kit added in a later version starts off until it is turned on. "Already on/off" is refused (unless an earlier step of the same plan changes the switch).
+- **Off while guests are in** (players in an open pocket of that kit, or of any kit for `pocket_set`): nothing changes. It is a pending request instead, logged as `kit_off` / `pocket_off` (`needs_confirmation: true`, details `{pocket_apps_before, pocket_apps, guests, kit?}`), like `bot_delete`. **Confirm** works the value out again from the switch as it is then. In a plan it gets its own card and Apply never does it. Guests are counted from the pocket tables (cheap); a count that can't be read counts as a guest. A confirmed off has no Undo (turn it on again).
+- Undo of a switch: 409 "Pocket apps were changed since, so they stay as they are now" when the switch isn't what the change left; 409 when the old value would turn off a kit that has guests in now.
+- **team_create** uses the same code as `POST /api/teams`. Undo: 409 "the team X changed since (it was renamed, it has a new lead, N bots joined, bots left it), so it stays"; otherwise `DELETE /api/teams/:id`'s code.
+- **pack_install** uses the same code as `POST /api/teams/from-template` (`name` is its `handle`), and the ready-made team's own Undo row is folded into this one (one change, one card). Undo works as for a ready-made team (24 hours, same refusals), and also 409 "<bot> is in use (…), so the pack stays" once one of its new bots has messages, threads, delegations, questions, attachments or approvals.
+- **pocket_start** calls the kit's own create tool: `quiz` → `pocket_create`, `santa` → `santa_create`, `desk` → `desk_create`; `args` is what that tool takes. Refused while the kit is off: "The <kit> kit is off, so nothing was started. Turn it on first (kit_set …), then start it." (in a plan, an earlier `kit_set` or `pocket_set` on counts). Undo ends the pocket; 409 "N guests have joined, so it stays open; end it on its card". A quiz makes a draft, which has no end: `can_undo: false`, `undo_reason` says to delete it on its own card.
+- **Model picks**: when the guide gives `bot_create` or `bot_update` a model (not `auto`, not the bot's current one), the engine must be connected in the space already (Claude: the Claude sign-in or an Anthropic key; Codex: the sign-in or an OpenAI key; Grok: the sign-in or an xAI key; Custom API; Ollama). Otherwise: "Nothing was changed: Connect <engine> first in Settings › This space › Accounts." Other bots' model picks are checked as before.
 
 ## Hiring
 

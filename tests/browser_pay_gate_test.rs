@@ -134,6 +134,7 @@ fn act_request(e: &Env, args: Value) -> ToolApprovalRequest {
         builtin: None,
         smart: None,
         payment: None,
+        click: None,
     }
 }
 

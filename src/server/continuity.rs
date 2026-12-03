@@ -385,6 +385,104 @@ pub fn similar_note<'a>(text: &str, memories: &'a [Memory], skip_id: &str) -> Op
 /// Share of words two notes must have in common to count as near-duplicates.
 const SIMILAR_NOTE: f64 = 0.6;
 
+/// Whether a note reads like a standing rule ("Never post on Sundays") or opening hours ("Open
+/// Tue–Sat 8:00–16:00"): the kind that must not fall out of the prompt, so the person is offered
+/// "Keep this always?" on it. A plain word check, no model call; – and - both count.
+///
+/// - Rule: the word always, never, every, don't (dont, don’t), the words "do not", "only on" or
+///   "only after", or no … on <day> ("No deliveries on Saturdays").
+/// - Hours: a day (Monday, Mondays, Mon, weekdays, weekends; Sun, Sat and Wed only capitalised or
+///   in a range like sat-sun) with a time (9:00, 9am, 9 am, 17h, 8:00–16:00, 9–5, 24/7); or open,
+///   opens, closed, closes or opening hours with a day or a time.
+pub fn pin_hint(text: &str) -> bool {
+    let text = text.replace(['–', '—', '‒'], "-").replace(['’', '‘'], "'");
+    let lower = text.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| !(c.is_alphanumeric() || c == '\''))
+        .map(|w| w.trim_matches('\''))
+        .filter(|w| !w.is_empty())
+        .collect();
+    let has = |w: &str| words.contains(&w);
+    let pair = |a: &str, b: &str| words.windows(2).any(|p| p[0] == a && p[1] == b);
+
+    // Days and times, read from whitespace tokens so 8:00-16:00 and Tue-Sat stay whole
+    let mut day = false;
+    let mut time = false;
+    let tokens: Vec<&str> = text.split_whitespace().collect();
+    for (i, raw) in tokens.iter().enumerate() {
+        let token = raw.trim_matches(|c: char| !(c.is_alphanumeric() || c == ':' || c == '/'));
+        let parts: Vec<&str> = token.split('-').filter(|p| !p.is_empty()).collect();
+        let range = parts.len() >= 2;
+        for part in &parts {
+            if is_day(part, range) {
+                day = true;
+            }
+            if is_clock(part) {
+                time = true;
+            }
+        }
+        if range && parts.iter().all(|p| p.parse::<u8>().is_ok_and(|h| h <= 24)) {
+            time = true; // 9-5
+        }
+        if token.parse::<u8>().is_ok_and(|h| (1..=12).contains(&h))
+            && tokens.get(i + 1).is_some_and(|next| {
+                let next = next.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+                matches!(next.as_str(), "am" | "pm" | "a.m" | "p.m")
+            })
+        {
+            time = true; // 9 am
+        }
+    }
+    if words.iter().any(|w| matches!(*w, "weekdays" | "weekday" | "weekends" | "weekend")) {
+        day = true;
+    }
+
+    let rule = ["always", "never", "every", "don't", "dont"].iter().any(|w| has(w))
+        || pair("do", "not")
+        || pair("only", "on")
+        || pair("only", "after")
+        || words.iter().position(|w| *w == "no").is_some_and(|at| {
+            words[at..].windows(2).any(|p| p[0] == "on" && is_day(p[1], true))
+        });
+    let open_words = ["open", "opens", "closed", "closes"].iter().any(|w| has(w)) || pair("opening", "hours");
+    rule || (day && time) || (open_words && (day || time))
+}
+
+/// A weekday name, plural or short form. Sun, Sat and Wed are also everyday words, so they count
+/// only capitalised or inside a range (`loose`).
+fn is_day(word: &str, loose: bool) -> bool {
+    let word = word.trim_matches(|c: char| !c.is_alphabetic());
+    let lower = word.to_lowercase();
+    let full = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
+    if full.iter().any(|d| lower == *d || lower.strip_suffix('s') == Some(d)) {
+        return true;
+    }
+    if matches!(lower.as_str(), "mon" | "tue" | "tues" | "thu" | "thur" | "thurs" | "fri") {
+        return true;
+    }
+    matches!(lower.as_str(), "sun" | "sat" | "wed") && (loose || word.starts_with(char::is_uppercase))
+}
+
+/// A clock time: 9:00, 16:30, 9am, 9.30pm, 17h, 24/7.
+fn is_clock(part: &str) -> bool {
+    let lower = part.to_lowercase();
+    if lower == "24/7" {
+        return true;
+    }
+    let digits = |s: &str| !s.is_empty() && s.len() <= 2 && s.chars().all(|c| c.is_ascii_digit());
+    let (body, suffixed) = match lower.strip_suffix("am").or_else(|| lower.strip_suffix("pm")) {
+        Some(b) => (b, true),
+        None => match lower.strip_suffix('h') {
+            Some(b) if digits(b) => return b.parse::<u8>().is_ok_and(|h| h <= 24),
+            _ => (lower.as_str(), false),
+        },
+    };
+    if let Some((h, m)) = body.split_once([':', '.']) {
+        return digits(h) && m.len() == 2 && digits(m) && (suffixed || h.parse::<u8>().is_ok_and(|h| h <= 24) && body.contains(':'));
+    }
+    suffixed && digits(body) && body.parse::<u8>().is_ok_and(|h| (1..=12).contains(&h))
+}
+
 /// Memory search hits as plain text for an agent, marked as saved notes.
 pub fn memory_hits_as_text(hits: &[Memory]) -> String {
     if hits.is_empty() {
@@ -501,6 +599,7 @@ pub(crate) const READ_ONLY_SELF_TOOLS: &[&str] = &[
     // Paid only through the space's own OpenAI key, capped per video and per day
     super::watch_video::TOOL,
     super::space_docs::TOOL,
+    super::method_doc::TOOL,
     super::kwant_help::TOOL,
     super::bot_files::READ_FILE,
     super::bot_files::LIST_DIR,
@@ -524,10 +623,13 @@ impl ToolApprover for SelfToolsApprover {
         // The payment floor (D8): a click or key on a checkout page, a pay-type button or a typed
         // card number gets a card in every mode. The address comes from the browser, not the bot.
         if req.server == SELF_SERVER_NAME && req.tool == BROWSER_ACT {
-            let why = match &self.browser {
-                Some((state, target)) => browser_act_payment(state, target, &req.arguments).await,
-                None => crate::mcp::payment_floor::reason(&req, None),
+            // approval-click-details: what the click hits rides along, payment or not, so the
+            // card and the push can name the button and the page
+            let (why, click) = match &self.browser {
+                Some((state, target)) => browser_act_check(state, target, &req.arguments, true).await,
+                None => (crate::mcp::payment_floor::reason(&req, None), click_seen(&req.arguments, None, None)),
             };
+            req.click = click;
             if let Some(why) = why {
                 req.payment = Some(why);
                 return self.inner.decide(req).await;
@@ -592,42 +694,117 @@ fn outside_turn(scope: &SelfScope) -> Option<&str> {
 /// hits, a form that posts to a checkout, card fields and payment frames (`page_reason`). Uses
 /// only a browser that is already open. If the page can't be read, only the first rules count.
 pub async fn browser_act_payment(state: &AppState, target: &str, args: &Value) -> Option<String> {
+    browser_act_check(state, target, args, false).await.0
+}
+
+/// [`browser_act_payment`], plus what a click hits (`click_seen`) when `want_click`: the label of
+/// the element the page check found (a click by ref too) and the page's host and path. It reads
+/// the page no more than the payment check does, except once for a click by ref when the label or
+/// address rule fired first; a page that can't be read only leaves the label out.
+pub async fn browser_act_check(state: &AppState, target: &str, args: &Value, want_click: bool) -> (Option<String>, Option<crate::mcp::ClickSeen>) {
     use crate::mcp::payment_floor::{browser_act_reason, page_reason, PageSignals};
+    use crate::sandbox::ClickTarget;
     let ctrl = state.browser_controllers.lock().await.get(target).cloned();
     let url = match &ctrl {
         Some(ctrl) => ctrl.current_url.lock().await.clone(),
         None => None,
     };
-    if let Some(why) = browser_act_reason(args, url.as_deref()) {
-        return Some(why);
-    }
-    let ctrl = ctrl?;
     let action = args["action"].as_str().unwrap_or("");
+    let is_click = matches!(action, "click_text" | "click");
+    let seen = |url: Option<&str>, label: Option<&str>| if want_click && is_click { click_seen(args, url, label) } else { None };
+    if let Some(why) = browser_act_reason(args, url.as_deref()) {
+        // The page wasn't read: a click by ref holds only a number, so one read for its label
+        let mut label = None;
+        if let (true, true, Some(ctrl), Some(needle @ ClickTarget::Ref(_))) = (want_click, is_click, &ctrl, ClickTarget::from_args(args)) {
+            if let Ok(page) = ctrl.payment_signals(Some(&needle)).await {
+                label = serde_json::from_value::<PageSignals>(page).ok().and_then(|p| p.target).map(|t| t.label);
+            }
+        }
+        return (Some(why), seen(url.as_deref(), label.as_deref()));
+    }
+    let Some(ctrl) = ctrl else {
+        return (None, seen(None, None));
+    };
     let needle = match action {
-        "click_text" | "click" => Some(crate::sandbox::ClickTarget::from_args(args)?),
+        "click_text" | "click" => match ClickTarget::from_args(args) {
+            Some(needle) => Some(needle),
+            None => return (None, None),
+        },
         "key" => None,
-        _ => return None,
+        _ => return (None, None),
     };
     let page = match ctrl.payment_signals(needle.as_ref()).await {
         Ok(page) => page,
         Err(e) => {
             tracing::warn!(error = %e, "payment floor could not read the page");
-            return None;
+            return (None, seen(url.as_deref(), None));
         }
     };
     // The address the page reports now (the stored one can lag a client-side navigation)
-    if let Some(now) = page["url"].as_str().filter(|u| Some(*u) != url.as_deref()) {
+    let now = page["url"].as_str().filter(|u| Some(*u) != url.as_deref()).map(str::to_string);
+    let shown = now.as_deref().or(url.as_deref());
+    let signals: PageSignals = serde_json::from_value(page).unwrap_or_default();
+    let label = signals.target.as_ref().map(|t| t.label.clone());
+    let click = seen(shown, label.as_deref());
+    if let Some(now) = now.as_deref() {
         if let Some(why) = browser_act_reason(args, Some(now)) {
-            return Some(why);
+            return (Some(why), click);
         }
     }
-    let signals: PageSignals = serde_json::from_value(page).unwrap_or_default();
-    page_reason(action, args["key"].as_str(), &signals)
+    (page_reason(action, args["key"].as_str(), &signals), click)
+}
+
+/// What a `browser_act` click hits, for the approval's `click_label` and `page`: the label the
+/// page check read (`label`), else the bot's own `text` for a click by label (never a ref's
+/// number), and `url` as host and path (`click_page`). Both masked, one line, clipped to 60.
+/// `None` for another action, or when neither is known.
+pub(crate) fn click_seen(args: &Value, url: Option<&str>, label: Option<&str>) -> Option<crate::mcp::ClickSeen> {
+    use crate::sandbox::ClickTarget;
+    if !matches!(args["action"].as_str(), Some("click" | "click_text")) {
+        return None;
+    }
+    let tidy = |text: &str| Some(clip(&super::missions::autofix::redact(text), 60)).filter(|t| !t.is_empty());
+    let label = label.and_then(tidy).or_else(|| match ClickTarget::from_args(args)? {
+        ClickTarget::Text(text) => tidy(&text),
+        ClickTarget::Ref(_) => None,
+    });
+    let page = url.and_then(click_page).and_then(|p| tidy(&p));
+    (label.is_some() || page.is_some()).then_some(crate::mcp::ClickSeen { label, page })
+}
+
+/// A web page's host and path as a card shows it (`vila-zlatica.example/booking`): no scheme,
+/// sign-in, port, query or fragment, the host in lower case, each piece masked, no trailing `/`. `None` for an
+/// address that isn't http(s) (`about:blank`, `data:`, `file:`).
+fn click_page(url: &str) -> Option<String> {
+    let (scheme, rest) = url.trim().split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return None;
+    }
+    let rest = rest.split(['?', '#']).next().unwrap_or("");
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let host = host.rsplit('@').next().unwrap_or(host);
+    // `[::1]:8080` keeps its brackets; `example.com:8080` loses the port
+    let host = match host.strip_prefix('[') {
+        Some(v6) => format!("[{}]", v6.split(']').next().unwrap_or("")),
+        None => host.split(':').next().unwrap_or(host).to_string(),
+    }
+    .to_lowercase();
+    if host.is_empty() || host == "[]" {
+        return None;
+    }
+    // Each piece masked on its own, so a token in the path hides only itself, not the whole page
+    let redact = super::missions::autofix::redact;
+    let path = path.split('/').map(redact).collect::<Vec<_>>().join("/");
+    Some(format!("{}/{path}", redact(&host)).trim_end_matches('/').to_string())
 }
 
 /// The tools a turn's kwant server lists: `skill_draft` only while the bot has a Skill Foundry
 /// draft run open.
 async fn offered_tools(state: &AppState, scope: &SelfScope) -> Value {
+    // santa-public: a Santa desk's guest turn gets santa_create and nothing else
+    if let Some(tools) = super::santa_desk::offered(&super::santa_desk::turn(state, scope)) {
+        return Value::Array(tools);
+    }
     // A Dev mode brief turn gets its four reading tools and nothing else (J6, J7)
     if super::dev::tickets::tools::brief_thread(state, scope).is_some() {
         return Value::Array(super::dev::tickets::tools::tools());
@@ -690,10 +867,17 @@ async fn offered_tools(state: &AppState, scope: &SelfScope) -> Value {
             list.extend(crate::pocket::wall_pick::tools());
         }
     }
-    // kg3a: plans, only for the space's guide bot (kg4 names it); no other bot sees the tool
+    // df4: a team running a Framework other than kwant default reads its files
+    if super::method_doc::offered(state, scope).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.push(super::method_doc::tool());
+        }
+    }
+    // kg3a: plans, only for the space's guide bot (kg4 names it); no other bot sees the tool.
+    // kg3b: the guide's own change tools come with it, so other bots' first reply stays as small
     if super::bot_actions::plans_offered(state, &scope.kwant_id).await {
         if let Some(list) = tools.as_array_mut() {
-            list.push(super::bot_actions::plan_tool());
+            list.extend(super::bot_actions::guide_tools());
         }
     }
     if super::missions::foundry::enabled(state).await && matches!(state.db.drafting_run_of(&scope.kwant_id).await, Ok(Some(_))) {
@@ -706,6 +890,9 @@ async fn offered_tools(state: &AppState, scope: &SelfScope) -> Value {
 
 /// The names of the kwant tools `scope`'s turns are offered (without `skill_draft`).
 pub(crate) async fn self_tool_names(state: &AppState, scope: &SelfScope) -> Vec<String> {
+    if let Some(tools) = super::santa_desk::offered(&super::santa_desk::turn(state, scope)) {
+        return tools.iter().filter_map(|t| t["name"].as_str().map(str::to_string)).collect();
+    }
     if super::dev::tickets::tools::brief_thread(state, scope).is_some() {
         return super::dev::tickets::tools::TOOLS.iter().map(|t| t.to_string()).collect();
     }
@@ -766,10 +953,17 @@ pub(crate) async fn self_tool_names(state: &AppState, scope: &SelfScope) -> Vec<
             list.extend(crate::pocket::wall_pick::tools());
         }
     }
-    // kg3a: plans, only for the space's guide bot (kg4 names it); no other bot sees the tool
+    // df4: a team running a Framework other than kwant default reads its files
+    if super::method_doc::offered(state, scope).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.push(super::method_doc::tool());
+        }
+    }
+    // kg3a: plans, only for the space's guide bot (kg4 names it); no other bot sees the tool.
+    // kg3b: the guide's own change tools come with it, so other bots' first reply stays as small
     if super::bot_actions::plans_offered(state, &scope.kwant_id).await {
         if let Some(list) = tools.as_array_mut() {
-            list.push(super::bot_actions::plan_tool());
+            list.extend(super::bot_actions::guide_tools());
         }
     }
     tools.as_array().map(|a| a.iter().filter_map(|t| t["name"].as_str().map(String::from)).collect()).unwrap_or_default()
@@ -1453,6 +1647,22 @@ pub async fn self_endpoint(
             if super::fresh_eyes::refuses(scope.turn_id.as_deref(), name) {
                 return tool_text(id, super::fresh_eyes::REFUSED_TEXT, true);
             }
+            // santa-public: a Santa desk's guest turn runs santa_create for that guest and nothing
+            // else, whatever the guest talked the bot into (its approver allows that one call with
+            // no card, so it carries no every-call pass)
+            match super::santa_desk::turn(&state, &scope) {
+                super::santa_desk::Turn::Other => {}
+                t => {
+                    if let Some(text) = super::santa_desk::refused(&t, name) {
+                        tracing::info!(kwant = %scope.kwant_id, tool = %name, "santa desk: refused a maker turn's call");
+                        return tool_text(id, text, true);
+                    }
+                    if let super::santa_desk::Turn::Maker(m) = t {
+                        let (text, is_error) = super::santa_desk::call(&state, &scope, &m, args).await;
+                        return tool_text(id, text, is_error);
+                    }
+                }
+            }
             // A customer's turn: only a call the approver allowed runs, whatever the CLI's own rules say
             if let Some(turn) = scope.turn_id.as_deref() {
                 if !super::mcp_runtime::take_every_call_pass(turn, name, args) {
@@ -1693,6 +1903,7 @@ async fn call_tool(
         "tier_propose" => super::missions::flight_school::call_propose(state, scope, args).await,
         "list_attachments" if scope.origin.is_some() => super::attachments::tool_list(state, scope).await,
         super::space_docs::TOOL if scope.origin.is_some() => super::space_docs::tool_call(state, scope, args).await,
+        super::method_doc::TOOL => super::method_doc::tool_call(state, scope, args).await,
         "share_file" if scope.origin.is_some() => super::attachments::tool_share(state, scope, args).await,
         "delegate" => super::delegation::tool_delegate(state, scope, args).await,
         "delegation_status" => super::delegation::tool_status(state, scope, args).await,
@@ -1882,6 +2093,9 @@ pub struct MemoryView {
     pub imported: bool,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub updated_at: chrono::DateTime<chrono::Utc>,
+    /// Offer the person "Keep this always?": the bot saved a rule or opening hours ([`pin_hint`])
+    /// that isn't pinned, the person hasn't said "Not now" to it, and there is room for one more pin.
+    pub suggest_pin: bool,
 }
 
 impl From<Memory> for MemoryView {
@@ -1895,8 +2109,35 @@ impl From<Memory> for MemoryView {
             imported: m.imported,
             created_at: m.created_at,
             updated_at: m.updated_at,
+            suggest_pin: false,
         }
     }
+}
+
+/// Whether "Keep this always?" fits this one note, leaving out the pin room (see [`memory_views`]).
+fn suggests_pin(m: &Memory, hints_off: &std::collections::HashSet<String>) -> bool {
+    !m.pinned() && m.source == "agent" && !hints_off.contains(&m.id) && pin_hint(&m.text)
+}
+
+/// A kwant's notes as the app sees them, `suggest_pin` worked out over the whole list: never while
+/// [`store::MAX_PINNED_PER_KWANT`] notes are pinned, so the offer can't end in "already pinned".
+fn memory_views(list: Vec<Memory>, hints_off: &std::collections::HashSet<String>) -> Vec<MemoryView> {
+    let room = (list.iter().filter(|m| m.pinned()).count() as i64) < store::MAX_PINNED_PER_KWANT;
+    list.into_iter()
+        .map(|m| {
+            let suggest_pin = room && suggests_pin(&m, hints_off);
+            MemoryView { suggest_pin, ..MemoryView::from(m) }
+        })
+        .collect()
+}
+
+/// One note as [`memory_views`] would list it; without the offer if the list can't be read.
+async fn memory_view(state: &AppState, kwant_id: &str, m: Memory) -> MemoryView {
+    let (Ok(list), Ok(off)) = (state.db.list_memories(kwant_id).await, state.db.memory_pin_hints_off(kwant_id).await) else {
+        return MemoryView::from(m);
+    };
+    let id = m.id.clone();
+    memory_views(list, &off).into_iter().find(|v| v.id == id).unwrap_or_else(|| MemoryView::from(m))
 }
 
 #[derive(Deserialize)]
@@ -1906,11 +2147,13 @@ pub struct MemoryPayload {
     pub pinned: bool,
 }
 
-/// `PATCH` body: new text, a pin change, or both.
+/// `PATCH` body: new text, a pin change, `"pin_hint": "off"` (the person's "Not now" to "Keep this
+/// always?"), or any mix; applied in that order.
 #[derive(Deserialize)]
 pub struct MemoryPatch {
     pub text: Option<String>,
     pub pinned: Option<bool>,
+    pub pin_hint: Option<String>,
 }
 
 fn memory_error(e: MemoryError) -> Response {
@@ -1939,11 +2182,9 @@ pub async fn list_memories(
     if let Err(r) = kwant_exists(&state, &kwant_id).await {
         return r;
     }
-    match state.db.list_memories(&kwant_id).await {
-        Ok(list) => {
-            Json(list.into_iter().map(MemoryView::from).collect::<Vec<_>>()).into_response()
-        }
-        Err(_) => internal(),
+    match (state.db.list_memories(&kwant_id).await, state.db.memory_pin_hints_off(&kwant_id).await) {
+        (Ok(list), Ok(off)) => Json(memory_views(list, &off)).into_response(),
+        _ => internal(),
     }
 }
 
@@ -1971,8 +2212,11 @@ pub async fn update_memory(
     Path((kwant_id, id)): Path<(String, String)>,
     Json(p): Json<MemoryPatch>,
 ) -> Response {
-    if p.text.is_none() && p.pinned.is_none() {
-        return error(StatusCode::BAD_REQUEST, "text or pinned is required");
+    if p.text.is_none() && p.pinned.is_none() && p.pin_hint.is_none() {
+        return error(StatusCode::BAD_REQUEST, "text, pinned or pin_hint is required");
+    }
+    if p.pin_hint.as_deref().is_some_and(|h| h != "off") {
+        return error(StatusCode::BAD_REQUEST, "pin_hint can only be \"off\"");
     }
     let mut result = None;
     if let Some(text) = &p.text {
@@ -1982,12 +2226,15 @@ pub async fn update_memory(
         let change = store::PinChange { pinned, by_person: true };
         result = Some(state.db.set_memory_pinned(&kwant_id, &id, change).await);
     }
-    match result.expect("text or pinned was applied") {
+    if let (Some(_), None | Some(Ok(_))) = (&p.pin_hint, &result) {
+        result = Some(state.db.set_memory_pin_hint_off(&kwant_id, &id).await);
+    }
+    match result.expect("text, pinned or pin_hint was applied") {
         Ok(m) => {
             let _ = state
                 .event_sender
-                .send(RuntimeEvent::MemoryChanged { kwant_id });
-            Json(MemoryView::from(m)).into_response()
+                .send(RuntimeEvent::MemoryChanged { kwant_id: kwant_id.clone() });
+            Json(memory_view(&state, &kwant_id, m).await).into_response()
         }
         Err(e) => memory_error(e),
     }
@@ -2726,20 +2973,26 @@ fn approval_body(name: &str, tool_name: &str, details: &serde_json::Value) -> St
             None => super::tool_words::wants_to(tool_name, server),
         },
     };
+    // A clipped page ends the action with "…": no "." after it
+    let stop = if action.ends_with('…') { "" } else { "." };
     if let Some(payment) = payment_words(details) {
-        return format!("{name} wants to {action}. {payment}");
+        return format!("{name} wants to {action}{stop} {payment}");
     }
     match bot_description(details) {
         Some(said) => format!("{name} wants to {action}: {said}"),
-        None => format!("{name} wants to {action}. Open kwant to allow or deny it."),
+        None => format!("{name} wants to {action}{stop} Open kwant to allow or deny it."),
     }
 }
 
-/// `click “{label}”` for a click by label with kwant's own `browser_act`, the label masked and
-/// clipped to 60. The target is read the way the browser reads it (`ClickTarget::from_args`): a
-/// `ref` wins over `text`, and a text that is a whole line copied from the clickable list
-/// (`[3] button "Add to cart"`) is that ref. A click by ref holds only a number, so it is `None`
-/// (it reads as "use the browser"), as is another tool or action.
+/// `click “{label}”` for a click with kwant's own `browser_act`, then ` on {page}` when the
+/// approval names the page (`details.page`) and its payment reason doesn't already, both masked
+/// and clipped to 60. The label is the one
+/// the page check read (`details.click_label`, a click by ref too, approval-click-details); else,
+/// for a click by label, the bot's `text`, read the way the browser reads it
+/// (`ClickTarget::from_args`): a `ref` wins over `text`, and a text that is a whole line copied
+/// from the clickable list (`[3] button "Add to cart"`) is that ref. A click by ref with no
+/// `click_label` holds only a number, so it is `None` (it reads as "use the browser"), as is
+/// another tool or action.
 fn kwnt_click(tool_name: &str, details: &serde_json::Value) -> Option<String> {
     use crate::sandbox::browser::ClickTarget;
     if details["server"].as_str() != Some(crate::mcp::SELF_SERVER_NAME) {
@@ -2751,11 +3004,25 @@ fn kwnt_click(tool_name: &str, details: &serde_json::Value) -> Option<String> {
     if tool != BROWSER_ACT || !matches!(args["action"].as_str(), Some("click" | "click_text")) {
         return None;
     }
-    let ClickTarget::Text(text) = ClickTarget::from_args(args)? else {
-        return None;
+    let tidy = |text: &str| Some(clip(&super::missions::autofix::redact(text), 60)).filter(|t| !t.is_empty());
+    let label = match details["click_label"].as_str().and_then(tidy) {
+        Some(label) => label,
+        None => match ClickTarget::from_args(args)? {
+            ClickTarget::Text(text) => tidy(&text)?,
+            ClickTarget::Ref(_) => return None,
+        },
     };
-    let label = clip(&super::missions::autofix::redact(&text), 60);
-    (!label.is_empty()).then(|| format!("click “{label}”"))
+    // A checkout page's payment reason already names the page: said once, in that sentence. The
+    // reason's page is lower-cased (`checkout_page`) and never clipped, so compare without case
+    // and without a clipped page's "…"
+    let said = |page: &str| {
+        let page = page.trim_end_matches('…').to_lowercase();
+        details["payment_reason"].as_str().is_some_and(|why| super::missions::autofix::redact(why).to_lowercase().contains(&page))
+    };
+    Some(match details["page"].as_str().and_then(tidy).filter(|p| !said(p)) {
+        Some(page) => format!("click “{label}” on {page}"),
+        None => format!("click “{label}”"),
+    })
 }
 
 /// Why the call counts as a payment, in the in-app card's words: "This uses your {credits}
@@ -2933,6 +3200,126 @@ mod tests {
         );
     }
 
+    /// approval-click-details (Mira's phone-day row 71): a click by ref names its button from the
+    /// page (`details.click_label`), and the page's host and path follow (`details.page`), once:
+    /// a checkout reason that already names the page keeps it to itself.
+    #[test]
+    fn an_approval_push_names_a_ref_click_and_its_page() {
+        use serde_json::json;
+        let open = ". Open kwant to allow or deny it.";
+        let act = "mcp__kwnt_tools__browser_act";
+        let kwnt = |arguments: serde_json::Value, extra: serde_json::Value| {
+            let mut d = json!({"source": "mcp", "server": "kwnt_tools", "tool": "browser_act", "arguments": arguments, "kwant_id": "k1", "kwant_name": "Writer"});
+            for (k, v) in extra.as_object().unwrap() {
+                d[k] = v.clone();
+            }
+            d
+        };
+        let body = |details: &serde_json::Value| approval_body("Writer", act, details);
+
+        // A click by ref: the label the page check read, and the page
+        let by_ref = kwnt(json!({"action": "click", "ref": 3}), json!({"click_label": "Hold Dec 12"}));
+        assert_eq!(body(&by_ref), format!("Writer wants to click “Hold Dec 12”{open}"));
+        let on_page = kwnt(json!({"action": "click", "ref": 3}), json!({"click_label": "Hold Dec 12", "page": "vila-zlatica.example/booking"}));
+        assert_eq!(body(&on_page), format!("Writer wants to click “Hold Dec 12” on vila-zlatica.example/booking{open}"));
+        // A click by label: the page's label wins over the bot's shorter text
+        let by_text = kwnt(json!({"action": "click_text", "text": "Hold"}), json!({"click_label": "Hold Dec 12 for 14 (free)", "page": "vila-zlatica.example/booking"}));
+        assert_eq!(body(&by_text), format!("Writer wants to click “Hold Dec 12 for 14 (free)” on vila-zlatica.example/booking{open}"));
+        // No click_label (the page couldn't be read): the bot's text, and the page
+        let text_only = kwnt(json!({"action": "click_text", "text": "Book now"}), json!({"page": "shop.example/cart"}));
+        assert_eq!(body(&text_only), format!("Writer wants to click “Book now” on shop.example/cart{open}"));
+        // A ref and a page but no label still can't name the button
+        let unnamed = kwnt(json!({"action": "click", "ref": 3}), json!({"page": "shop.example/cart"}));
+        assert_eq!(body(&unnamed), format!("Writer wants to use the browser{open}"));
+
+        // A checkout page names itself in the payment sentence, so it is said once
+        let checkout = kwnt(
+            json!({"action": "click", "ref": 7}),
+            json!({"click_label": "Hold Dec 12", "page": "127.0.0.1/vila-zlatica/checkout", "payment_reason": "a click on a checkout page (127.0.0.1/vila-zlatica/checkout)"}),
+        );
+        assert_eq!(body(&checkout), "Writer wants to click “Hold Dec 12”. This looks like a payment: a click on a checkout page (127.0.0.1/vila-zlatica/checkout).");
+        // A pay-type button elsewhere keeps its page
+        let pay = kwnt(json!({"action": "click", "ref": 9}), json!({"click_label": "Pay €60", "page": "shop.example/cart", "payment_reason": "a \"pay\" button"}));
+        assert_eq!(body(&pay), "Writer wants to click “Pay €60” on shop.example/cart. This looks like a payment: a “pay” button.");
+        // A key press is no click: as before
+        let key = kwnt(json!({"action": "key", "key": "Enter"}), json!({"payment_reason": "Enter on a checkout page (shop.example/checkout)"}));
+        assert_eq!(body(&key), "Writer wants to use the browser. This looks like a payment: Enter on a checkout page (shop.example/checkout).");
+
+        // What reaches the push is masked and clipped again, whatever the details hold
+        let keyed = kwnt(json!({"action": "click", "ref": 3}), json!({"click_label": "Use ghp_abcdefghijklmnop1234", "page": "x.example/a\nb"}));
+        let said = body(&keyed);
+        assert!(!said.contains("ghp_abcdefghijklmnop1234") && !said.contains('\n'), "{said}");
+        assert_eq!(said, format!("Writer wants to click “Use [redacted]” on x.example/a b{open}"));
+        let long = kwnt(json!({"action": "click", "ref": 3}), json!({"click_label": "B".repeat(90), "page": format!("x.example/{}", "p".repeat(90))}));
+        let said = body(&long);
+        assert!(said.contains(&format!("“{}…”", "B".repeat(59))) && said.contains(&format!(" on x.example/{}…", "p".repeat(49))), "{said}");
+        // Mira's copy check: a clipped page gets no "." after its "…"
+        assert!(said.ends_with("… Open kwant to allow or deny it."), "{said}");
+        assert!(!said.contains("…."), "{said}");
+
+        // QA F1 (Rigel) / Mira: a checkout page in another case, or clipped, is still said once
+        let mixed = kwnt(
+            json!({"action": "click", "ref": 7}),
+            json!({"click_label": "Pay", "page": "shop.example/Cart/Checkout", "payment_reason": "a click on a checkout page (shop.example/cart/checkout)"}),
+        );
+        assert_eq!(body(&mixed), "Writer wants to click “Pay”. This looks like a payment: a click on a checkout page (shop.example/cart/checkout).");
+        let deep = format!("shop.example/checkout/{}", "s".repeat(80));
+        let clipped = kwnt(
+            json!({"action": "click", "ref": 7}),
+            json!({"click_label": "Pay", "page": format!("{}…", &deep[..59]), "payment_reason": format!("a click on a checkout page ({deep})")}),
+        );
+        let said = body(&clipped);
+        assert!(said.starts_with("Writer wants to click “Pay”. This looks like a payment: "), "{said}");
+    }
+
+    /// approval-click-details: what `decide` puts on the request for a click, from the call, the
+    /// browser's address and the label the page check read.
+    #[test]
+    fn click_seen_keeps_the_label_and_a_clean_page() {
+        use crate::mcp::ClickSeen;
+        use serde_json::json;
+        let seen = |label: Option<&str>, page: Option<&str>| Some(ClickSeen { label: label.map(str::to_string), page: page.map(str::to_string) });
+        let by_ref = json!({"action": "click", "ref": 3});
+        let by_text = json!({"action": "click_text", "text": "Hold"});
+        let url = "https://user:pw@Vila-Zlatica.Example:8443/booking?token=abc123&x=1#pay";
+
+        // A ref click: the page's label; the page without sign-in, port, query or fragment
+        assert_eq!(click_seen(&by_ref, Some(url), Some("Hold Dec 12")), seen(Some("Hold Dec 12"), Some("vila-zlatica.example/booking")));
+        // The page couldn't be read: no label for a ref, the bot's text for a click by label
+        assert_eq!(click_seen(&by_ref, Some(url), None), seen(None, Some("vila-zlatica.example/booking")));
+        assert_eq!(click_seen(&by_text, Some(url), None), seen(Some("Hold"), Some("vila-zlatica.example/booking")));
+        assert_eq!(click_seen(&by_text, Some(url), Some("  ")), seen(Some("Hold"), Some("vila-zlatica.example/booking")));
+        assert_eq!(click_seen(&by_text, None, Some("Hold Dec 12 for 14 (free)")), seen(Some("Hold Dec 12 for 14 (free)"), None));
+        // A copied list line is a ref, never a label
+        assert_eq!(click_seen(&json!({"action": "click_text", "text": "[3] button \"Add to cart\""}), None, None), None);
+        assert_eq!(click_seen(&by_ref, None, None), None);
+
+        // Masked: a key in the label or the path hides itself, the host stays readable
+        let masked = click_seen(&by_ref, Some("https://x.example/reset/ghp_abcdefghijklmnop1234/done"), Some("Use sk-abcdefghijklmnop1234")).unwrap();
+        assert_eq!(masked, ClickSeen { label: Some("Use [redacted]".into()), page: Some("x.example/reset/[redacted]/done".into()) });
+        let random = click_seen(&by_ref, Some("https://x.example/r/Zq8VwK3mT9pL2rX7nB4c"), None).unwrap();
+        assert_eq!(random.page.as_deref(), Some("x.example/r/[redacted]"));
+        // One line, 60 characters
+        let long = click_seen(&by_ref, Some(&format!("https://x.example/{}", "p".repeat(80))), Some(&format!("a\n{}", "b".repeat(80)))).unwrap();
+        let (label, page) = (long.label.unwrap(), long.page.unwrap());
+        assert!(label.starts_with("a b") && label.chars().count() == 60 && label.ends_with('…'), "{label}");
+        assert!(page.chars().count() == 60 && page.ends_with('…'), "{page}");
+
+        // Pages: http(s) only, root without a slash, IPv6 keeps its brackets
+        assert_eq!(click_page("http://127.0.0.1:8080/vila-zlatica/checkout/"), Some("127.0.0.1/vila-zlatica/checkout".into()));
+        assert_eq!(click_page("https://Shop.Example"), Some("shop.example".into()));
+        assert_eq!(click_page("https://shop.example/?q=1"), Some("shop.example".into()));
+        assert_eq!(click_page("http://[::1]:3000/a"), Some("[::1]/a".into()));
+        for odd in ["about:blank", "data:text/html,<b>x</b>", "file:///etc/passwd", "chrome://settings", "", "https://", "https:///x"] {
+            assert_eq!(click_page(odd), None, "{odd}");
+        }
+
+        // Other actions carry nothing
+        for args in [json!({"action": "key", "key": "Enter"}), json!({"action": "type", "ref": 2, "text": "x"}), json!({"action": "hover", "text": "Pay"})] {
+            assert_eq!(click_seen(&args, Some(url), Some("Pay")), None, "{args}");
+        }
+    }
+
     /// approval-push-says-the-click: a long or odd label is one masked line of 60 characters, and
     /// the payment reason one line of 120, so the push (clipped to 160 on the device) keeps the
     /// button and the start of the reason.
@@ -3056,6 +3443,70 @@ mod tests {
         assert_eq!(similar_note("prefers tea never coffee in the morning", &list, "new").map(|m| m.id.as_str()), Some("a"));
         assert!(similar_note("Works at a bakery", &list, "new").is_none());
         assert!(similar_note("Prefers tea, never coffee", &list, "a").is_none(), "a note isn't its own duplicate");
+    }
+
+    #[test]
+    fn pin_hint_spots_rules_and_hours() {
+        for yes in [
+            "Never post on Sundays",
+            "Shop open Tue–Sat 8:00–16:00",
+            "Closed on Mondays",
+            "Always reply in Ukrainian",
+            "Opening hours: weekdays 9–5",
+            "Don’t tag Sam in posts",
+            "Do not send invoices before the 5th",
+            "Every Friday the newsletter goes out",
+            "Post only on weekdays",
+            "Reply only after Sam has checked",
+            "No deliveries on Saturdays",
+            "Bakery hours Mon-Fri 7am-3pm",
+            "Market stall Sat 9 am to 1 pm",
+            "Kitchen closes at 21:30",
+            "Open 24/7",
+            "Café: Wed 10.30am-2pm",
+        ] {
+            assert!(pin_hint(yes), "should offer a pin: {yes}");
+        }
+        for no in [
+            "Harvest Flour costs 4.20 a bag",
+            "Sam's daughter is called Mia",
+            "The logo is in the shared folder",
+            "",
+            "   ",
+            "Sam sat with Mia at the meeting",
+            "The project is open source",
+            "Invoice 2026-12-01 was paid",
+            "Mondays are busy",
+            "Meeting notes are at 3:15 in the recording",
+        ] {
+            assert!(!pin_hint(no), "should not offer a pin: {no:?}");
+        }
+    }
+
+    #[test]
+    fn suggest_pin_needs_a_bot_rule_unpinned_unanswered_and_room() {
+        let bot = |id: &str, text: &str| Memory { source: "agent".into(), ..memory(id, text) };
+        let mut pinned = bot("p", "Never post on Sundays");
+        pinned.pinned_by = Some("agent".into());
+        let list = vec![
+            bot("r", "Always reply in Ukrainian"),
+            bot("f", "Harvest Flour costs 4.20 a bag"),
+            memory("u", "Closed on Mondays"),
+            pinned,
+            bot("n", "Shop open Tue–Sat 8:00–16:00"),
+        ];
+        let off: std::collections::HashSet<String> = ["n".to_string()].into();
+        let suggested = |views: Vec<MemoryView>| views.into_iter().filter(|v| v.suggest_pin).map(|v| v.id).collect::<Vec<_>>();
+        assert_eq!(suggested(memory_views(list.clone(), &off)), ["r"]);
+
+        // Ten pins: nothing is offered, so the chip can't end in "already pinned"
+        let mut full = list;
+        for i in 0..store::MAX_PINNED_PER_KWANT - 1 {
+            let mut m = bot(&format!("pin{i}"), "x");
+            m.pinned_by = Some("user".into());
+            full.push(m);
+        }
+        assert!(suggested(memory_views(full, &off)).is_empty());
     }
 
     #[test]

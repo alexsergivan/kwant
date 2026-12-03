@@ -133,7 +133,7 @@ pub async fn for_no_match(app: &AppState, space: &SpaceId, channel_id: &str, all
 /// model this machine runs without an account (its own CLI login, an API key in Settings,
 /// Ollama). The second half is the same check a turn makes before it says no account can run
 /// bots (`run_kwant_turn_inner`), so the Concierge waits exactly while its reply would be that.
-async fn can_answer(app: &AppState, space: &SpaceId) -> bool {
+pub(super) async fn can_answer(app: &AppState, space: &SpaceId) -> bool {
     let accounts = super::profile_turn::call_accounts(app, space).await;
     if connected(&accounts) {
         return true;

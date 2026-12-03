@@ -33,5 +33,24 @@ chrome_pid=$!
 # timeout: a site guard or download connection sitting idle is normal, not stuck.
 socat TCP-LISTEN:9222,fork,reuseaddr,max-children=64 TCP:127.0.0.1:9223 &
 proxy_pid=$!
-trap 'kill "$chrome_pid" "$proxy_pid" 2>/dev/null || true' EXIT INT TERM
-wait "$chrome_pid"
+
+# POSIX sh has no `wait -n`: poll until either dies. If socat alone dies (its own fork limit, say)
+# the container must not stay "Up" with nothing answering on 9222 while Chromium runs on: that
+# left `docker restart: unless-stopped` with nothing to restart, and kwant's own "Restart browser"
+# can only reset its connection, not bring the bridge back.
+shutting_down=0
+on_signal() { shutting_down=1; kill "$chrome_pid" "$proxy_pid" 2>/dev/null || true; }
+trap on_signal INT TERM
+
+while kill -0 "$chrome_pid" 2>/dev/null && kill -0 "$proxy_pid" 2>/dev/null; do
+  sleep 1
+done
+kill "$chrome_pid" "$proxy_pid" 2>/dev/null || true
+
+[ "$shutting_down" -eq 1 ] && exit 0
+if kill -0 "$chrome_pid" 2>/dev/null; then
+  echo "browser-entrypoint: the 9222 bridge (socat) died; exiting so Docker restarts the container" >&2
+else
+  echo "browser-entrypoint: chromium died; exiting so Docker restarts the container" >&2
+fi
+exit 1

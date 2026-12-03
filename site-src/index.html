@@ -18,12 +18,13 @@ faq: yes
         <a class="btn px os-mac" href="https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg" rel="noopener" data-os-link="mac">{{icon:down}}<span><span class="dl-long">Download for </span>Mac</span></a>
         <a class="btn px os-windows" href="{{windows_exe}}" rel="noopener" data-os-link="windows">{{icon:down}}<span><span class="dl-long">Download for </span>Windows</span> <span class="beta">beta</span></a>
         <a class="btn px os-linux" href="https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb" rel="noopener" data-os-link="linux">{{icon:down}}<span><span class="dl-long">Download for </span>Linux</span> <span class="beta">beta</span></a>
+        {{demo-button}}
       </div>
       <p class="dl-note on-windows">It isn't signed yet, so Windows warns the first time: click <b>More info</b>, then <b>Run anyway</b>.</p>
       <p class="dl-note on-linux">A <code>.deb</code> for Ubuntu and Debian on x86_64; other distros, the <a href="https://github.com/alexsergivan/kwant/releases/latest/download/kwant_x86_64.AppImage" rel="noopener">AppImage</a> (<a href="docs/install.html#linux">how to install</a>).</p>
       <div class="dl-sub">
-        <a href="docs/quickstart.html">A VPS or Docker? Get started <span aria-hidden="true">→</span></a>
-        <a href="{{railway_url}}" rel="noopener">No server? Deploy on Railway <span aria-hidden="true">→</span></a>
+        <a href="deploy.html#server">A VPS or Docker? Get started <span aria-hidden="true">→</span></a>
+        <a href="deploy.html#railway">No server? Deploy on Railway <span aria-hidden="true">→</span></a>
         <a href="docs/phone.html">On your phone? No app store needed <span aria-hidden="true">→</span></a>
       <details class="mac-first on-mac" id="mac-first">
         <summary>
@@ -103,6 +104,18 @@ faq: yes
   </div>
 </section>
 
+<section class="added" aria-labelledby="new-title">
+  <div class="wrap">
+    <div class="added-head"><h2 id="new-title" class="mono-label">Added in <b>0.10.5</b></h2><a href="changelog.html#new-0105">Everything new <span aria-hidden="true">→</span></a></div>
+    <ul class="new-list">
+      <li><a href="changelog.html#fixes-0105"><img src="assets/media/thumb-v0105-plan-gate-640.webp" srcset="assets/media/thumb-v0105-plan-gate-320.webp 320w, assets/media/thumb-v0105-plan-gate-640.webp 640w, assets/media/thumb-v0105-plan-gate-1280.webp 1280w" sizes="(max-width: 640px) 112px, (max-width: 1000px) 50vw, 290px" width="640" height="400" loading="lazy" decoding="async" alt=""><b>Plans wait for your OK</b><span>Nothing gets built until you approve the plan, or ask for changes.</span></a></li>
+      <li><a href="changelog.html#fixes-0105"><img src="assets/media/thumb-v0105-santa-desk-640.webp" srcset="assets/media/thumb-v0105-santa-desk-320.webp 320w, assets/media/thumb-v0105-santa-desk-640.webp 640w, assets/media/thumb-v0105-santa-desk-1280.webp 1280w" sizes="(max-width: 640px) 112px, (max-width: 1000px) 50vw, 290px" width="640" height="400" loading="lazy" decoding="async" alt=""><b>Secret Santa from a front desk</b><span>Open the desk's link and its bot makes your Secret Santa, QR code included.</span></a></li>
+    </ul>
+    <p class="new-note">Also new: <a href="changelog.html#fixes-0105">smaller fixes</a>. <a href="changelog.html#new-0105">What's new in 0.10.5</a> · <a href="changelog.html">every release</a></p>
+    {{releases}}
+  </div>
+</section>
+
 <section class="tour compare-home sec" id="compare" aria-labelledby="compare-title">
   <div class="wrap">
     <div class="sec-top"><div><p class="kicker mono-label">How it compares</p><h2 id="compare-title">Other AI tools say “done”. kwant shows it.</h2></div>
@@ -140,5 +153,3 @@ faq: yes
   </div>
 </section>
 
-<p class="newline"><span class="wrap"><b>New</b>0.10.3, Dec 1: <a href="changelog.html#new-0103">Split costs, a pocket app for shared trip costs, and a + menu for making pocket apps.</a> <span aria-hidden="true">·</span> <a href="changelog.html">What’s new <span aria-hidden="true">→</span></a></span></p>
-<div class="wrap">{{releases}}</div>

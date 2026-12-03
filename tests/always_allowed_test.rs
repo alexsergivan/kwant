@@ -47,6 +47,7 @@ fn mcp_call(env: &Env, tool_name: &str) -> ToolApprovalRequest {
         builtin: None,
         smart: None,
         payment: None,
+        click: None,
     }
 }
 
