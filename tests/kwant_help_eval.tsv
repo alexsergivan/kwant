@@ -1,0 +1,116 @@
+# kwant_help eval (pip-smarter P1). group<TAB>question<TAB>expected[<TAB>screen id<TAB>screen path].
+# expected: entry id (a|b: either), NOT_FOUND, or versions:<newest first>[+fixed]. See src/kwant_manual_eval.rs.
+# chips: every suggested question in frontend/src/guide.ts, with the screen the panel shows it on.
+chips	What does Pocket apps do?	feature-pocket-apps-switch|docs-pocket-apps	settings/app/bots	Settings › All spaces › Bots on their own
+chips	Is it safe to turn on?	feature-pocket-apps-switch|feature-bots-on-their-own|docs-pocket-apps-3	settings/app/bots	Settings › All spaces › Bots on their own
+chips	What do “Bots on their own” do?	feature-bots-on-their-own	settings/app/bots	Settings › All spaces › Bots on their own
+chips	How do I add an AI account?	feature-accounts-add	settings/apps	Settings › This space › Apps
+chips	Which account goes first?	feature-accounts-order	settings/apps	Settings › This space › Apps
+chips	How do I connect an app?	feature-apps-connect	settings/apps	Settings › This space › Apps
+chips	How do I schedule work?	feature-routine-make	settings/routines	Settings › This space › Routines
+chips	Can a routine run while I’m away?	feature-routine-away	settings/routines	Settings › This space › Routines
+chips	How do I pause a routine?	feature-routine-pause	settings/routines	Settings › This space › Routines
+chips	What can I change here?	feature-settings-here|feature-approvals-rule	settings/general	Settings › This space › General
+chips	What does this setting do?	feature-settings-here|feature-approvals-rule	settings/general	Settings › This space › General
+chips	How do I undo a change?	feature-undo	settings/general	Settings › This space › General
+chips	Who answers in #general?	feature-channel-who-answers|docs-docs-bots-and-teams-7	chat/general	#general
+chips	How do I make a channel?	feature-channel-make	chat/general	#general
+chips	How do I ask one bot only?	feature-ask-one-bot	chat/general	#general
+chips	Who answers here?	feature-channel-who-answers|docs-docs-bots-and-teams-7	chat/channel	#launch
+chips	How do I add a bot to this channel?	feature-channel-bots	chat/channel	#launch
+chips	How do I pin instructions?	feature-channel-pin	chat/channel	#launch
+chips	How does a team work together?	feature-team-lead|docs-docs-bots-and-teams-16|docs-docs-bots-and-teams-18	chat/team	Product
+chips	How do I add a member?	feature-team-add-member	chat/team	Product
+chips	Who is the lead?	feature-team-lead	chat/team	Product
+chips	What can this bot do?	feature-bot-good-for	chat/bot	Researcher
+chips	How do I change its model?	feature-bot-model	chat/bot	Researcher
+chips	How do I give it a document?	feature-space-docs-add|feature-tool-attachments	chat/bot	Researcher
+chips	What lands in Inbox?	feature-inbox	inbox	Inbox
+chips	What does “needs you” mean?	feature-needs-you	inbox	Inbox
+chips	How do I clear it?	feature-inbox-clear	inbox	Inbox
+chips	What is the Mission board?	feature-mission-board|feature-mission-board-switch|docs-docs-mission-board	board	Mission board
+chips	When is a task Verified?	feature-task-verified|docs-docs-mission-board-3	board	Mission board
+chips	How do I add a task?	feature-board-add-task	board	Mission board
+chips	What is the Idea jar?	feature-idea-jar-switch|docs-docs-idea-jar	jar	Idea jar
+chips	Who reads my ideas?	feature-idea-jar-who|docs-docs-idea-jar-4	jar	Idea jar
+chips	How do I turn a take into work?	feature-idea-take-do-it|docs-docs-idea-jar-3	jar	Idea jar
+chips	What can kwant do?	feature-about-kwant
+chips	How do I make a bot?	feature-bot-make
+chips	How do I make a pocket app?	feature-kit-made|docs-pocket-apps
+chips	Make a pocket app for Friday	feature-kit-made|docs-pocket-apps
+chips	Set up a team for my bakery	feature-team-make|docs-docs-bots-and-teams-14
+chips	What's new in 0.10.6?	versions:0.10.6
+# everyday: what people type (eval/everyday-50.txt), no screen.
+everyday	What's is new in kwant 0.10.1 - 0.10.6?	versions:0.10.6,0.10.5,0.10.4,0.10.3,0.10.2,0.10.1
+everyday	What's new in kwant 0.10.1 - 0.10.6?	versions:0.10.6,0.10.5,0.10.4,0.10.3,0.10.2,0.10.1
+everyday	What's new since 0.10.3?	versions:0.10.6,0.10.5,0.10.4
+everyday	What changed in the last few versions?	versions:0.10.6,0.10.5,0.10.4
+everyday	What's new?	versions:0.10.6
+everyday	What's is new?	versions:0.10.6
+everyday	What's new in 0.10.4?	versions:0.10.4
+everyday	What was fixed in 0.10.5?	versions:0.10.5+fixed
+everyday	When did Pip arrive?	whatsnew-0.10.6-pip-guide
+everyday	Which version added Split costs?	whatsnew-0.10.3-split-costs
+everyday	Release notes	versions:0.10.6
+everyday	Show me the changelog	versions:0.10.6
+everyday	What's new in the latest update?	versions:0.10.6
+everyday	What did the last update fix?	versions:0.10.6+fixed
+everyday	How do I add a Claude account?	feature-accounts-add
+everyday	How do I make a team?	feature-team-make
+everyday	How do I turn on pocket apps?	feature-pocket-apps-switch
+everyday	How do I make a routine that runs every morning?	feature-routine-make
+everyday	How do I connect Telegram?	feature-telegram-pair
+everyday	Can bots read my email?	feature-apps-connect
+everyday	How do I change a bot's model?	feature-bot-model
+everyday	How do I delete a bot?	feature-bot-delete
+everyday	Where are my bot's memories?	feature-tool-memory|docs-docs-memory-skills-1
+everyday	How do I stop a bot asking for approval?	feature-approvals-rule
+everyday	How do I invite someone to my space?	NOT_FOUND
+everyday	How do I turn on Dev mode?	docs-docs-dev-mode-1|docs-docs-dev-mode
+everyday	What is a front desk?	feature-kit-desk
+everyday	How do I make a Secret Santa?	feature-kit-santa
+everyday	Can I run kwant on my own server?	feature-self-host|docs-docs-install
+everyday	How do I update kwant?	feature-whats-new|docs-docs-install-6
+everyday	How do I back up my data?	feature-import-export
+everyday	Can I search my files?	whatsnew-0.10.4-search-notes-files|docs-docs-memory-skills-4|feature-tool-search-history
+everyday	Is there a dark mode?	NOT_FOUND
+everyday	Who answers in #general?	feature-channel-who-answers|docs-docs-bots-and-teams-7
+everyday	How do I make a channel?	feature-channel-make
+everyday	How do I ask one bot only?	feature-ask-one-bot
+everyday	What can Pip do?	feature-pip
+everyday	Can I use my OpenAI key?	docs-docs-accounts-6|feature-accounts-add
+everyday	How do I connect Gmail?	feature-apps-connect
+everyday	Can I add an MCP server?	feature-mcp-add
+everyday	Can I use local models with Ollama?	docs-docs-models-2
+everyday	Can I talk to my bots by voice?	feature-dictate
+everyday	Is there a phone app?	feature-phone-install
+everyday	How do I give a bot a browser?	feature-tool-browser|docs-docs-browser
+everyday	Why is my bot not answering?	feature-bot-stuck|docs-docs-bots-and-teams-5
+everyday	My bot is stuck, what do I do?	feature-bot-stuck|docs-docs-bots-and-teams-5
+everyday	What's the difference between a team and a channel?	feature-team-vs-channel|docs-docs-bots-and-teams-6
+everyday	How much does kwant cost?	feature-about-kwant
+everyday	How do I hide Pip?	feature-pip-hide
+everyday	How do I split costs for a trip?	feature-kit-split
+# not-in-kwant: kwant has none of these, so the bot must say it couldn't find it.
+not-in-kwant	Can I export a chat to PDF?	NOT_FOUND
+not-in-kwant	Can I pay with Stripe?	NOT_FOUND
+not-in-kwant	Is there dark mode for the TV page?	NOT_FOUND
+not-in-kwant	Can kwant order pizza for me?	NOT_FOUND
+not-in-kwant	Does kwant have a Windows phone app?	NOT_FOUND
+not-in-kwant	Can I video call my bots?	NOT_FOUND
+# versions: the brief's cases.
+versions	What's is new in kwant 0.10.1 - 0.10.6?	versions:0.10.6,0.10.5,0.10.4,0.10.3,0.10.2,0.10.1
+versions	what's new since 0.10.3	versions:0.10.6,0.10.5,0.10.4
+versions	what changed in the last 3 versions	versions:0.10.6,0.10.5,0.10.4
+versions	what was fixed in 0.10.5	versions:0.10.5+fixed
+versions	What's new in 0.10.4?	versions:0.10.4
+versions	what's new in 0.99.0	NOT_FOUND
+versions	what's new from 0.10.5	versions:0.10.6,0.10.5
+versions	what's new after 0.10.4	versions:0.10.6,0.10.5
+versions	release notes between 0.10.2 and 0.10.4	versions:0.10.4,0.10.3,0.10.2
+versions	what's new 0.10.2 to 0.10.3	versions:0.10.3,0.10.2
+versions	what's new in 0.10.3–0.10.4	versions:0.10.4,0.10.3
+versions	last 2 updates	versions:0.10.6,0.10.5
+versions	what's new since 0.10.6	NOT_FOUND
+versions	what's new in 9.9.9	NOT_FOUND
+versions	How do I update kwant?	feature-whats-new|docs-docs-install-6

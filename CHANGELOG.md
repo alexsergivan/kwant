@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Changed
+- Pip finds more of what you ask. What's new now covers several versions at once (like "0.10.1 - 0.10.6", "since 0.10.3" or "the last 3 updates") and what each one fixed. Pip knows everyday words for things (remove for delete, engine for model) and what "here", "this" and "it" mean on the screen you're on. When no page is a sure answer, Pip gets up to three near pages to judge, and still says so when the manual doesn't cover something (#PR)
+
 ## [Mac 0.10.6] - 2026-12-03
 
 kwant 0.10.6: a guide called Pip at the bottom of the sidebar, Pip setting things up for you once you've seen the whole plan, answers from Pip that show where things are and which manual page they come from, the BMad Method Framework for coding teams in Dev mode and pocket app kits you can save and import, switched off by default.
