@@ -323,7 +323,7 @@ async fn an_edit_goes_live_by_itself_after_its_check_and_one_that_drops_guest_da
     let (text, err) = tool(&e, &token, MAKE, args("check", &code, v2)).await;
     assert!(!err, "{text}");
     assert!(text.starts_with("Check passed for version 2:") && text.contains("It's live now in place of version 1"), "{text}");
-    assert!(text.contains("go back to version 1 with one tap"), "{text}");
+    assert!(text.contains("go back to version 1 with Roll back, under Versions on the app's card"), "{text}");
     assert_eq!(states(&e, &code).await, (vec![versions::LIVE.to_string(), versions::RETIRED.to_string()], Some(2)));
     let (status, v2_doc) = doc(&e, &code, v2, "phone").await;
     assert_eq!(status, StatusCode::OK);
@@ -338,6 +338,25 @@ async fn an_edit_goes_live_by_itself_after_its_check_and_one_that_drops_guest_da
     let (text, err) = tool(&e, &token, MAKE, draft_c(Some(&code), renamed, p)).await;
     assert!(err && text.starts_with("Nothing was changed: ") && text.contains("Guests keep the version they have."), "{text}");
     assert_eq!(states(&e, &code).await.0.len(), 2, "no version 3");
+
+    // Three refused (c) edits of the live v2: the stop says v2 stays live, and offers no older version
+    let mut last = String::new();
+    for _ in 0..3 {
+        let mut form = phone("15 seconds");
+        form["html"] = json!(format!("<form></form>{}", form["html"].as_str().unwrap()));
+        let (text, err) = tool(&e, &token, MAKE, draft_c(Some(&code), shelf_c(), form)).await;
+        assert!(err && text.starts_with("Nothing was made: On the phone screen: "), "{text}");
+        last = text;
+    }
+    assert!(last.contains("That's 3 tries in a row that didn't pass, so stop trying."), "{last}");
+    assert!(
+        last.contains(
+            " Version 2 is still live and stays live: tell the person the change didn't go through, and their guests keep the app as it is."
+        ),
+        "{last}"
+    );
+    assert!(!last.contains("so don't offer one") && !last.contains("offer the person"), "{last}");
+    assert_eq!(states(&e, &code).await.1, Some(2), "v2 stays live");
 }
 
 // (6) The new argument is in the schema only when pocket_make is offered at all

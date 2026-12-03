@@ -155,12 +155,13 @@ what the report says, draft again with the code, and check the new version.
 3. Publish: {\"action\": \"publish\", \"code\": \"<code>\", \"version\": <n>}, only after its check passed. The answer has the guest link.
 Stop after 3 refused drafts or failed checks in a row. Tell the person in one plain line what you couldn't make, in their words, with \
 no spec words (block, collection, version, code). If they ask you to try again, keep the same code, so it stays one app.
-(c) Only if the blocks can't show something the ask needs (a board or a game screen no block draws), write the screens yourself. \
-Still never sound, payments, sign-ins or maps. Draft with the spec and screens_code: {\"action\": \"draft\", \"spec\": {...}, \
-\"screens_code\": {\"phone\": {\"html\": \"...\", \"css\": \"...\", \"js\": \"...\"}, \"screen\": {...}}}. phone is what each guest sees \
-and is required; screen, the big screen, only shows. Leave the spec's phone and screen blocks out. Then check and publish as in (b). \
-You get 3 tries in a row: after the third refused draft or failed check, pocket_make tells you to stop. Then tell the person in one \
-plain line what you couldn't make, with no spec words, and offer what pocket_make names instead.
+(c) Only if the blocks can't show something the ask needs (a game board, a bingo card or a puzzle grid that no block draws), write \
+the screens yourself. Never for sound, drawing, maps, photos, payments or sign-ins: (c) can't do those either. Draft with the spec \
+and screens_code: {\"action\": \"draft\", \"spec\": {...}, \"screens_code\": {\"phone\": {\"html\": \"...\", \"css\": \"...\", \
+\"js\": \"...\"}, \"screen\": {...}}}. phone is what each guest sees and is required; screen, the big screen, only shows. Your code \
+draws those two, so leave phone and screen out of the spec's screens. Then check and publish as in (b). You get 3 tries in a row: \
+after the third refused screen code or failed check, pocket_make tells you to stop. Then tell the person in one plain line what you \
+couldn't make, with no spec words, and offer only what pocket_make names.
 To change a live app (\"make the timer 20 seconds\"), draft again with its code and check the new version. Guests keep the old \
 version until the new one passes its check, and then it goes live by itself.
 
@@ -222,15 +223,15 @@ or imports of its own, no position: fixed, no z-index above 10, and motion only 
   s.view has collections[name].rows/count/locked/tally, players[{id,name,avatar}], step, timer, turn, scores and revealed; \
 s.faces[id] is a player's face. Guest actions are put, take_back, answer and vote. Put guests' words in only through textContent, \
 value, alt or aria-*, build with document.createElement and replaceChildren(), and wire events only with addEventListener. No \
-fetch, storage, innerHTML, .style, eval, a timer given a string, location, parent, top or alert (a variable named top is refused too: \
-name it most).
+fetch, storage, innerHTML, .style, eval, a timer given a string, location, parent, top or alert (a variable named top is refused too, so \
+call it something else, like best).
 - Use kwant's classes (pocket.css is already in the page): mblocks, mb (a card), h2 for the title, h3 for a card heading, lead, \
 small, muted, mlbl, mbig, mcount, mdone, err, mempty, mline, mtag, mfield with lbl, input, gbtn (one main button per card; gbtn \
 ghost, gbtn msm), mchoice with mopt, mrow (me for the viewer's own), mface, minit, mboard, mopt-row, mvote with mn, mbar, mtiles \
 with mtile, mclock, mturn, mscores with mrank, mreveal. Buttons say what happens (\"Add to the shelf\", not \"Submit\").
-- The code never sees secrets. Write it from the spec the draft's answer gives back, where each secret is ‹secret N›. A secret \
-reaches a screen only in s.view.revealed after the host reveals it, so never put an answer in the code, even one the person typed \
-in the chat. A screen that holds a secret is refused, and so is one that shows a secret before the reveal.
+- The code never holds a secret. Every (c) answer gives the spec back with each secret as ‹secret N›: write later drafts from \
+that. A secret reaches a screen only in s.view.revealed after the host reveals it, so never put an answer in the code, even one the \
+person typed in the chat. A screen that holds a secret is refused, and so is one that shows a secret before the reveal.
 Example phone code for the shelf above (css may be empty):
 html: <section class=\"mb\" aria-labelledby=\"ah\"><h3 id=\"ah\">Add a book</h3><label class=\"mfield\"><span class=\"lbl\">Book \
 title</span><input id=\"title\" class=\"input\" maxlength=\"80\" autocomplete=\"off\"></label><button id=\"add\" class=\"gbtn\" \
@@ -350,10 +351,12 @@ async fn remix(state: &AppState, args: &Value) -> ToolResult {
             format!(
                 "No kit fits, so nothing was made yet. First check that kwant's building blocks can do the whole ask (path (b) of the \
                  rules). If they can, tell the person, in one line: \"{CUSTOM_APP}\" Then call pocket_make with {{\"action\": \"draft\", \
-                 \"spec\": {{...}}}} and a made/1 spec built only from the ready-made blocks, then check it and publish it. If they can't do \
-                 part of it, name that part in the person's words, say \"{BLOCKS_CANT}\", offer the closest app they can make, and draft it \
-                 only if the person says yes. Don't write code unless the blocks can't show part of it (path (c) of the rules), and don't make it \
-                 with another kit's tool unless the person picks that kit."
+                 \"spec\": {{...}}}} and a made/1 spec built only from the ready-made blocks, then check it and publish it. If the ask \
+                 needs sound, drawing, maps, photos, payments or sign-ins, name that part in the person's words, say \"{BLOCKS_CANT}\", \
+                 offer the closest app the blocks can make, and draft it only if the person says yes. If the only part the blocks can't \
+                 do is a screen they can't draw (a game board, a bingo card or a puzzle grid), write that screen yourself as path (c) of \
+                 the rules says. Don't write code for anything else, and don't make it with another kit's tool unless the person picks \
+                 that kit."
             ),
             false,
         );
@@ -642,11 +645,19 @@ async fn after_failed_try(state: &AppState, key: &str, code: Option<&str>) -> St
         Some(c) => blocks_version(state, c).await,
         None => None,
     };
-    match (code, offer) {
-        (Some(_), Some((v, true))) => out.push_str(&format!(
+    // A live app made with code wins over any older blocks version: never offer one in its place
+    let live = match code {
+        Some(c) => versions::list(state, c).await.ok().and_then(|(_, live)| live),
+        None => None,
+    };
+    match (code, offer, live) {
+        (Some(_), Some((v, true)), _) => out.push_str(&format!(
             " Version {v} of this app, made from kwant's ready-made blocks, is live and stays live: tell the person their guests keep that one."
         )),
-        (Some(c), Some((v, false))) => out.push_str(&format!(
+        (Some(_), _, Some(live)) => out.push_str(&format!(
+            " Version {live} is still live and stays live: tell the person the change didn't go through, and their guests keep the app as it is."
+        )),
+        (Some(c), Some((v, false)), None) => out.push_str(&format!(
             " Version {v} of this app, made from kwant's ready-made blocks, passed its check: offer the person that one instead, and \
              publish it with {{\"action\": \"publish\", \"code\": \"{c}\", \"version\": {v}}} only if they say yes."
         )),
@@ -842,8 +853,8 @@ async fn check(state: &AppState, scope: &SelfScope, args: &Value) -> ToolResult 
                     Ok(()) => (
                         format!(
                             "{tried} It's live now in place of version {old}: guests see the change on their next screen, and the \
-                             person can go back to version {old} with one tap on the app's card. Tell them in one line what changed, in \
-                             their words."
+                             person can go back to version {old} with Roll back, under Versions on the app's card. Tell the person in \
+                             one line what changed, in their words."
                         ),
                         false,
                     ),
@@ -1011,7 +1022,7 @@ mod tests {
         assert!(b < c, "{RULES}");
         for want in [
             "\"screens_code\": {\"phone\": {\"html\"",
-            "Still never sound, payments, sign-ins or maps.",
+            "Never for sound, drawing, maps, photos, payments or sign-ins: (c) can't do those either.",
             "kwant.onState(function (s) { draw(s); });",
             "kwant.act('vote', { collection: 'picks', value: id });",
             "‹secret N›",
