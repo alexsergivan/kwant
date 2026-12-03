@@ -297,7 +297,7 @@ export interface RoutingMeta {
   candidate_count?: number | null;
   fallback?: boolean;
   matched_terms?: string[];
-  /** How the bot was picked: skills, keywords, only, lead, several, discuss, concierge, ask, handback or learned; see routeReason.ts. */
+  /** How the bot was picked: skills, keywords, only, lead, several, discuss, concierge, ask, handback, learned or guide (a question about kwant itself, answered by the space's guide, Pip); see routeReason.ts. */
   basis?: string;
   /** How well the pick fits, 0–1; absent on older messages. */
   fit?: number;

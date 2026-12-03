@@ -77,10 +77,21 @@ pub async fn setup_default() -> Env {
     setup_with(None).await
 }
 
+/// pa12 K3: like `setup(false)`, but the guest page (when it opens) listens on a free port, never on
+/// the default main port + 1, so `pocket_make check` can load the app in a real browser. Turn the
+/// switches on, then call `kwnt::pocket::listener::reconcile` as the supervisor would.
+pub async fn setup_with_guest_page() -> Env {
+    build(Some("off"), true).await
+}
+
 async fn setup_with(pocket_apps: Option<&str>) -> Env {
+    build(pocket_apps, false).await
+}
+
+async fn build(pocket_apps: Option<&str>, guest_page: bool) -> Env {
     let tmp = tempdir().unwrap();
     let db = Database::init(tmp.path()).await.unwrap();
-    let config = Config { data_dir: tmp.path().to_path_buf(), ..Config::default() };
+    let config = Config { data_dir: tmp.path().to_path_buf(), pocket_port: guest_page.then_some(0), ..Config::default() };
     let state = AppState::new(
         config.clone(),
         db,

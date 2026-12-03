@@ -446,11 +446,13 @@ test('notices: a wrong-PIN try on this seat shows once and is cleared', async ()
 
 test('css: lid and card motion as specified, static under reduced motion; sticker tokens match modern.css', () => {
   const css = readFileSync(new URL('../guest/src/guest.css', import.meta.url), 'utf8');
-  assert.match(css, /\.giftbox\.open \.lid\s*\{[^}]*transform:\s*translateY\(-6px\) rotate\(-8deg\)[^}]*opacity:\s*0/);
-  assert.match(css, /\.lid\s*\{[^}]*180ms/);
-  assert.match(css, /@keyframes sa-pop\s*\{\s*from\s*\{[^}]*scale\(0?\.96\)/);
-  assert.match(css, /\.pop\s*\{[^}]*160ms/);
-  const reduced = css.slice(css.lastIndexOf('prefers-reduced-motion'));
+  // santa-public v2: the Santa page's own rules ship in its lazy chunk (santa/santa.css).
+  const sa = readFileSync(new URL('../guest/src/santa/santa.css', import.meta.url), 'utf8');
+  assert.match(sa, /\.giftbox\.open \.lid\s*\{[^}]*transform:\s*translateY\(-6px\) rotate\(-8deg\)[^}]*opacity:\s*0/);
+  assert.match(sa, /\.lid\s*\{[^}]*180ms/);
+  assert.match(sa, /@keyframes sa-pop\s*\{\s*from\s*\{[^}]*scale\(0?\.96\)/);
+  assert.match(sa, /\.pop\s*\{[^}]*160ms/);
+  const reduced = sa.slice(sa.lastIndexOf('prefers-reduced-motion'));
   assert.match(reduced, /\.lid/);
   assert.match(reduced, /\.pop/);
   const modern = readFileSync(new URL('../src/styles/modern.css', import.meta.url), 'utf8');

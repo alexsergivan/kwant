@@ -181,6 +181,12 @@ pub trait Kit: Send + Sync + 'static {
     fn admit(&self, _ctx: &KitCtx, _state: &Value, _name_key: &str) -> Result<(), KitError> {
         Ok(())
     }
+    /// santa-public round 4: this kit counts its own seats in [`Kit::admit`] (a make desk's
+    /// `max_guests`), so the core runs `admit` before its own `max_players` check and a full pocket
+    /// gets the kit's refusal, not the core's generic `full`. Other kits keep the core's first.
+    fn seats_in_admit(&self, _spec: &Value) -> bool {
+        false
+    }
     fn on_join(&self, _ctx: &mut KitCtx, _state: &mut Value, _player: &Player) {}
     /// May the host remove this player now? Secret Santa refuses after the draw (it would
     /// change someone else's match). Same errors as [`Kit::admit`].
@@ -235,6 +241,13 @@ pub trait Kit: Send + Sync + 'static {
     /// avatar or team in the join body and gives the player an empty name, so a key needs nothing
     /// typed. A kit that asks for a first name keeps it in its own state.
     fn nameless_join(&self) -> bool {
+        false
+    }
+    /// santa-public round 3: `true` when the guests are strangers to each other (a public make
+    /// desk). A taken name then gets the next free number ("Anna" → "Anna 2") instead of 409
+    /// `name_taken`, and nobody signs in again by name (`rejoin` answers 403 `no_rejoin`): the
+    /// phone's own key is the only way back, so a stranger who types "Anna" never becomes Anna.
+    fn strangers(&self, _spec: &Value) -> bool {
         false
     }
     /// A plain line the guest page and the person's card show before anyone types (plan rules 9

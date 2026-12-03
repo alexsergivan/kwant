@@ -1049,17 +1049,19 @@ def expand(body, root):
     return body
 
 
-# The home demo (ia.md #4: the hero's second button, "Watch the demo", until Kit's demo H replaces this clip). The button
-# and its lightbox are only emitted once the video is in site/assets/media, so the site never links to a missing file.
-# The description is the reel's text alternative.
-REEL = "assets/media/reel.mp4"
-REEL_VTT = "assets/media/reel.vtt"
-REEL_POSTERS = ("assets/media/reel-poster-960.webp", "assets/media/reel-poster-1920.webp")
-REEL_DESC = ("kwant demo, 52 seconds. A team of bots picks up a task and hands it on, you point at the exact spot on a "
-             "page that's wrong, a bot asks before running a risky command, each task shows the checks it passed, and a "
-             "routine keeps watching overnight. Recorded on a sample demo workspace, with no real account or repo.")
-# The real length (Kit's reel.json: 51.8 s). The label never claims a full minute.
-REEL_LENGTH = "0:52"
+# The home demo (ia.md #4: the hero's second button, "Watch the demo"). Kit's demo H (site-media-kit/demos-v2). The
+# button and its lightbox are only emitted once the video is in site/assets/media, so the site never links to a
+# missing file. The description is the reel's text alternative.
+REEL = "assets/media/demo-h.mp4"
+REEL_VTT = "assets/media/demo-h.vtt"
+REEL_POSTERS = ("assets/media/demo-h-poster-960.webp", "assets/media/demo-h-poster.webp")
+REEL_DESC = ("kwant demo, 67 seconds. A team of bots shares one chat and hands off work; a risky step waits for your "
+             "OK with the exact command, even from your phone. Ask for a quiz, a sign-up sheet or a Secret Santa and "
+             "friends join with a QR code, or start from a ready-made team for your shop, inbox or code. It runs on "
+             "your Mac, your PC, your own server or on Railway in one click. Recorded on a sample demo workspace, "
+             "with no real account or repo.")
+# The real length (demos-v2/final/demo-h.json: 67.00 s, ffprobe-confirmed). The label never claims a full minute.
+REEL_LENGTH = "1:07"
 
 
 def reel_markup(root):
@@ -2036,6 +2038,7 @@ def main(argv=None):
     written, lastmod, metas = [], {}, {}
     posts = blog_posts(drafts="--drafts" in argv)
     BLOG_LIVE = bool(posts)
+    __import__("site_packs").build(sys.modules[__name__], written, lastmod, metas)  # /packs and /packs/<id> (site_packs.py)
     # Every blog file is rebuilt from site-src/blog, so a post that was deleted or turned back into a draft goes away too.
     shutil.rmtree(OUT / "blog", ignore_errors=True)
     for src in sorted(SRC.glob("*.html")):

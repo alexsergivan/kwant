@@ -17,7 +17,8 @@ export type RouteBasis =
   | 'concierge'
   | 'ask'
   | 'handback'
-  | 'learned';
+  | 'learned'
+  | 'guide';
 
 export interface RouteReasonInput {
   kwantName?: string;
@@ -32,7 +33,7 @@ export interface RouteReasonInput {
 /** "Lin handed this back (…), so Ada takes it": the server's handback sentence starts with the name. */
 const handbackName = (reason?: string) => reason?.match(/^(\S+) handed this back\b/)?.[1];
 
-/** The fixed line for the router's newer picks (Concierge, ask card, hand-back, learned), or null for
+/** The fixed line for the router's newer picks (Concierge, ask card, hand-back, learned, guide), or null for
  *  any other basis. These always use the app's own wording, never the server's longer sentence. */
 export function pickedLine(r: RouteReasonInput): string | null {
   const name = r.kwantName || 'another bot';
@@ -45,6 +46,9 @@ export function pickedLine(r: RouteReasonInput): string | null {
       return `${r.handedBackBy || handbackName(r.reason) || 'The first bot'} said it’s not their area, so ${name} took it.`;
     case 'learned':
       return `You sent a message like this to ${name} before.`;
+    case 'guide':
+      // kg6b: the server's sentence (src/server/guide.rs REASON), with the guide's own name ("Pip Guide" on a clash).
+      return `This is about kwant itself, so ${r.kwantName || 'the kwant guide'} answers it.`;
     default:
       return null;
   }
@@ -111,6 +115,7 @@ export function routeRole(r: { kwantName?: string; kwantTitle?: string; basis?: 
     case 'only':
       return 'the only bot here';
     case 'concierge':
+    case 'guide':
       return null;
   }
   const title = r.kwantTitle?.trim();
