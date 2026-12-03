@@ -1380,9 +1380,11 @@ mod tests {
     fn an_unknown_or_unavailable_framework_runs_kwant_default_with_a_reason() {
         let (m, why) = resolve("kwant");
         assert_eq!((m.id.as_str(), why), ("kwant", None));
-        let (m, why) = resolve("superpowers");
+        // Every built-in is available now, so a stored id this build doesn't have stands in for
+        // one that isn't: both run kwant default with a one-line reason.
+        let (m, why) = resolve("taskmaster");
         assert_eq!(m.id, "kwant");
-        assert!(why.as_deref().is_some_and(|w| w.contains("isn't available yet") && !w.contains('\n')), "{why:?}");
+        assert!(why.as_deref().is_some_and(|w| w.contains("runs kwant default") && !w.contains('\n')), "{why:?}");
         let (m, why) = resolve("no-such-thing");
         assert_eq!(m.id, "kwant");
         assert!(why.as_deref().is_some_and(|w| w.contains("no-such-thing")), "{why:?}");
