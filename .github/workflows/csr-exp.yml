@@ -1,6 +1,7 @@
-# THROWAWAY (cold-start-ratio-red, Juno): never merge. Bisect: builds kwnt (release, as perf-release does) at 8 main
-# commits between 720b699d (ratio gate landed) and c4f0e054, takes A and B from run 47170302316, then on 8 runners
-# interleaves all 10 cold starts (1 ms health poll). ci.yml and windows.yml are removed on this branch only.
+# THROWAWAY (cold-start-ratio-red, Juno): never merge. Pinpoint: builds kwnt (release, as perf-release does) at
+# cb4fdb0a (just before Pip, #1507), 7e2de65e (Pip), e43b468a (main now) and 2498389c (#1584, the fix on e43b468a),
+# takes A (720b699d) and B (c4f0e054) from run 47170302316, then on 6 runners interleaves the 6 cold starts
+# (1 ms health poll). ci.yml and windows.yml are removed on this branch only.
 name: csr-exp
 on:
   pull_request:
@@ -18,14 +19,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { n: p1, ref: "13e31571" }
-          - { n: p2, ref: "a1c285a8" }
-          - { n: p3, ref: "693b14b4" }
-          - { n: p4, ref: "2d087881" }
-          - { n: p5, ref: "88bcbaa7" }
-          - { n: p6, ref: "810b9efc" }
-          - { n: p7, ref: "f1b18173" }
-          - { n: p8, ref: "4b4ae2a2" }
+          - { n: p1, ref: "cb4fdb0a0f3656e2fb8beeae0538b7b17a84d5ea" }
+          - { n: p2, ref: "7e2de65ecffb5ef767f45c232bd85c1728d4dc97" }
+          - { n: p3, ref: "e43b468a5b58b5337e73cb36468e0bf364a4de4c" }
+          - { n: p4, ref: "2498389ce287e29c0181397b3cc87e923b892c51" }
     steps:
       - uses: actions/checkout@v7
         with:
@@ -56,7 +53,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        n: [1, 2, 3, 4, 5, 6, 7, 8]
+        n: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
