@@ -7,6 +7,8 @@ import {
   ADDED_MS,
   HIDDEN_MS,
   INSECURE_WHY,
+  LIVE_PAUSE_MS,
+  LIVE_PIECES,
   MAX_SECONDS,
   NO_WORDS,
   SILENCE_LEVEL,
@@ -29,12 +31,14 @@ import {
   setMicHidden,
   transcribe,
   undoDictated,
+  wavBlob,
   wordCount,
   wordsLabel,
   type Inserted,
   type MicView,
 } from '../dictation';
 import { useAfterRender } from '../focusAfterRender';
+import { LocalDictationInstall } from './LocalDictation';
 
 export type DictPhase = 'idle' | 'asking' | 'recording' | 'transcribing';
 
@@ -67,6 +71,8 @@ export interface Dictation {
   line: DictLine | null;
   canUndo: boolean;
   silent: boolean;
+  /** The last words heard so far, while recording with Whisper on kwant's computer. */
+  heard: string;
   startedAt: number;
   levelRef: RefObject<number>;
   secure: boolean;
@@ -92,6 +98,10 @@ interface Rec {
   stream: MediaStream;
   recorder: MediaRecorder;
   chunks: Blob[];
+  /** Plain sound, for Whisper on kwant's computer; null for OpenAI, which takes the recorder's file. */
+  pcm: Int16Array<ArrayBuffer>[] | null;
+  /** Ends the request for the words so far. */
+  live: AbortController;
   ctx: AudioContext | null;
   raf: number;
   cap: ReturnType<typeof setTimeout>;
@@ -107,6 +117,7 @@ export function useDictation(o: DictationOptions): Dictation {
   const [phase, setPhaseState] = useState<DictPhase>('idle');
   const [line, setLine] = useState<DictLine | null>(null);
   const [silent, setSilent] = useState(false);
+  const [heard, setHeard] = useState('');
   const [startedAt, setStartedAt] = useState(0);
   const [popOpen, setPopOpen] = useState(false);
   const [announce, setAnnounceState] = useState({ text: '', n: 0 });
@@ -172,9 +183,16 @@ export function useDictation(o: DictationOptions): Dictation {
     recRef.current = null;
     clearTimeout(r.cap);
     cancelAnimationFrame(r.raf);
+    r.live.abort();
+    setHeard('');
     void r.ctx?.close().catch(() => {});
     const seconds = Math.max(0, (Date.now() - r.startedAt) / 1000);
     const finish = () => {
+      if (r.pcm?.length) return void send(wavBlob(r.pcm), seconds);
+      if (r.pcm) {
+        setPhase('idle');
+        return setLine({ kind: 'warn', text: NO_WORDS });
+      }
       const type = r.recorder.mimeType || r.chunks[0]?.type || 'audio/webm';
       void send(new Blob(r.chunks, { type }), seconds);
     };
@@ -264,6 +282,22 @@ export function useDictation(o: DictationOptions): Dictation {
     focusMic();
   };
 
+  /** The words so far, again and again until the recording stops. What lands in the box is the whole recording's text. */
+  const listen = async (rec: Rec, pcm: Int16Array<ArrayBuffer>[], sid: string) => {
+    let sent = 0;
+    while (recRef.current === rec) {
+      await new Promise((r) => setTimeout(r, LIVE_PAUSE_MS));
+      if (recRef.current !== rec || pcm.length === sent) continue;
+      sent = pcm.length;
+      try {
+        const r = await transcribe(sid, wavBlob(pcm.slice(-LIVE_PIECES)), langHint(navigator.language), rec.live.signal);
+        if (recRef.current === rec && r.ok && r.text.trim()) setHeard((sent > LIVE_PIECES ? '… ' : '') + r.text.trim());
+      } catch {
+        return; // stopped
+      }
+    }
+  };
+
   const start = async () => {
     const sid = live.current.spaceId;
     if (!sid) return;
@@ -290,14 +324,35 @@ export function useDictation(o: DictationOptions): Dictation {
       stream.getTracks().forEach((t) => t.stop());
       return;
     }
+    const known = cachedAvailability(sid);
+    const local = known !== undefined && known !== 'error' && known.source === 'local';
+    const AC: typeof AudioContext | undefined = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    const pcm: Int16Array<ArrayBuffer>[] = [];
     let recorder: MediaRecorder;
+    let ctx: AudioContext | null = null;
     try {
       recorder = new MediaRecorder(stream);
+      if (local) {
+        ctx = new AC!();
+        await ctx.audioWorklet.addModule('/dictation-pcm.js');
+        const tap = new AudioWorkletNode(ctx, 'dictation-pcm');
+        tap.port.onmessage = (e) => pcm.push(e.data);
+        // Browsers only run a node that leads to the speakers; this one stays silent
+        ctx.createMediaStreamSource(stream).connect(tap).connect(ctx.destination);
+        void ctx.resume();
+      }
     } catch {
+      void ctx?.close().catch(() => {});
       stream.getTracks().forEach((t) => t.stop());
+      if (gen !== genRef.current) return;
       setPhase('idle');
       setLine({ kind: 'warn', text: micErrorText('', live.current.phone) });
       focusMic();
+      return;
+    }
+    if (gen !== genRef.current) {
+      void ctx?.close().catch(() => {});
+      stream.getTracks().forEach((t) => t.stop());
       return;
     }
     const chunks: Blob[] = [];
@@ -305,19 +360,17 @@ export function useDictation(o: DictationOptions): Dictation {
       if (e.data && e.data.size > 0) chunks.push(e.data);
     };
     const now = Date.now();
-    const rec: Rec = { stream, recorder, chunks, ctx: null, raf: 0, cap: setTimeout(() => stopRec(true), MAX_SECONDS * 1000), startedAt: now };
+    const rec: Rec = { stream, recorder, chunks, pcm: local ? pcm : null, live: new AbortController(), ctx, raf: 0, cap: setTimeout(() => stopRec(true), MAX_SECONDS * 1000), startedAt: now };
     recRef.current = rec;
     // The device going away (unplugged) stops and keeps what's there.
     stream.getAudioTracks().forEach((t) => t.addEventListener('ended', () => recRef.current === rec && stopRec(true)));
     // The level meter and the silence hint, at about 15 fps.
     try {
-      const AC: typeof AudioContext | undefined = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       if (AC) {
-        const ctx = new AC();
-        const an = ctx.createAnalyser();
+        const meter = (rec.ctx ??= new AC());
+        const an = meter.createAnalyser();
         an.fftSize = 1024;
-        ctx.createMediaStreamSource(stream).connect(an);
-        rec.ctx = ctx;
+        meter.createMediaStreamSource(stream).connect(an);
         const buf = new Float32Array(an.fftSize);
         let last = 0;
         let lastSound = now;
@@ -350,6 +403,7 @@ export function useDictation(o: DictationOptions): Dictation {
     setPhase('recording');
     setLine({ kind: 'recording' });
     say('Listening. Press the mic or Escape to stop.');
+    if (local) void listen(rec, pcm, sid);
   };
 
   /** Everything stops and nothing is kept (Cancel, chat change, hidden tab). */
@@ -522,6 +576,7 @@ export function useDictation(o: DictationOptions): Dictation {
     line,
     canUndo,
     silent,
+    heard,
     startedAt,
     levelRef,
     secure,
@@ -700,6 +755,7 @@ export function DictationLine({ d, phone, botName, reduced }: { d: Dictation; ph
     );
   if (l.kind === 'recording')
     return (
+      <>
       <div data-dictation-line="recording" className={box}>
         <span className={lead}>
           <span className="w-2 h-2 rounded-full bg-[#fb7185] shadow-[0_0_0_3px_rgb(251_113_133/0.18)] flex-none" aria-hidden="true" />
@@ -718,6 +774,12 @@ export function DictationLine({ d, phone, botName, reduced }: { d: Dictation; ph
           Cancel
         </LineButton>
       </div>
+      {d.heard && (
+        <p data-dictation-heard className={`basis-full min-w-0 m-0 max-h-[60px] flex flex-col justify-end overflow-hidden px-2 pb-1 leading-5 text-zinc-300 ${phone ? 'text-[13px]' : 'text-[12.5px]'}`}>
+          <span className="break-words">{d.heard}</span>
+        </p>
+      )}
+      </>
     );
   if (l.kind === 'transcribing')
     return (
@@ -803,6 +865,7 @@ export function DictationSetupPopover({ d, phone, onOpenAccounts }: { d: Dictati
         Dictation isn’t set up in this space
       </h4>
       <p className="m-0 mb-3 text-[13px] leading-[19px] text-zinc-300">{d.why}</p>
+      {d.secure && <LocalDictationInstall phone={phone} />}
       <div className="flex flex-wrap gap-2">
         {accounts && (
           <button
@@ -825,7 +888,7 @@ export function DictationSetupPopover({ d, phone, onOpenAccounts }: { d: Dictati
         </button>
       </div>
       <p className="m-0 mt-3 pt-2.5 border-t border-hairline text-[12px] leading-[17px] text-zinc-400">
-        OpenAI turns what you say into text with this space’s key. The words land in this box and nothing goes to a bot until you press Send.
+        With a key, OpenAI turns what you say into text. Either way the words land in this box and nothing goes to a bot until you press Send.
       </p>
     </div>
   );

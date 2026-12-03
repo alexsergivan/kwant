@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Added
+- **Dictation without an OpenAI key.** The mic can use a small speech model on the computer kwant runs on, and shows the words while you speak, on your phone too. Press the mic to be asked whether to install it (57 MB, plus whisper.cpp), or do it in Settings › This space › Apps & accounts › Dictation. Nothing installs by itself, recordings stay on that computer, and Remove goes back to the key
+
 ## [Mac 0.10.7] - 2026-12-03
 
 kwant 0.10.7: the Dev desk's Building tab for coding teams, the OpenSpec Framework for coding teams in Dev mode and the Spec Kit Framework for coding teams in Dev mode.

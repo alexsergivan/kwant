@@ -1238,6 +1238,7 @@ mod tests {
         assert!(person_only(&get, "/api/connections"));
         assert!(person_only(&get, "/api/setup/status"));
         assert!(person_only(&post, "/api/setup/install"));
+        assert!(person_only(&del, "/api/setup/dictation"));
         assert!(person_only(&get, "/api/setup/jobs/setup-1"));
         assert!(person_only(&get, "/api/push/key"));
         assert!(person_only(&post, "/api/push/subscribe"));

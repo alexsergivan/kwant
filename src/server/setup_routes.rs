@@ -6,6 +6,8 @@
 //!   One install at a time (409 while one runs).
 //! - `GET /api/setup/jobs/:id?after=N`: the job's state and its output lines from line `N` on;
 //!   poll with `after` = the last `next` to follow the install live.
+//! - `DELETE /api/setup/dictation`: removes dictation on this computer, so the mic uses the space's
+//!   OpenAI key again (409 while an install runs).
 //!
 //! The same plans as `kwnt setup` (`crate::setup`): nothing runs with sudo; steps that need it
 //! come back as `manual` commands for the person.
@@ -190,7 +192,7 @@ pub async fn install(State(state): State<AppState>, Json(body): Json<InstallBody
     let Some(item) = ItemId::parse(&body.item) else {
         return err(
             StatusCode::BAD_REQUEST,
-            json!({ "error": format!("unknown part '{}'; use laya, browser, claude, codex, grok or docker", body.item) }),
+            json!({ "error": format!("unknown part '{}'; use laya, browser, claude, codex, grok, docker or dictation", body.item) }),
         );
     };
     let probe = setup::probe(&state.config).await;
@@ -272,6 +274,20 @@ fn cli_found(item: ItemId, reports: &[EngineReport]) -> Result<(), String> {
             Err(format!("Installed, but {} still isn't found on this computer.", cli.as_str()))
         }
         _ => Ok(()),
+    }
+}
+
+/// `DELETE /api/setup/dictation`
+pub async fn remove_dictation(State(state): State<AppState>) -> Response {
+    if let Some(running) = state.setup.running() {
+        return err(StatusCode::CONFLICT, json!({ "error": "an install is running", "job_id": running }));
+    }
+    let dir = crate::whisper::dir(&state.config.data_dir);
+    match tokio::fs::remove_dir_all(&dir).await {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            err(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": format!("couldn't remove {}: {e}", dir.display()) }))
+        }
+        _ => StatusCode::NO_CONTENT.into_response(),
     }
 }
 

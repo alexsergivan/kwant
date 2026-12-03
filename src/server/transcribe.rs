@@ -2,14 +2,15 @@
 //! the spoken words back as text, to put in the text box. The person reads and edits them there;
 //! nothing reaches a bot before they press Send.
 //!
-//! The words come from the space's own OpenAI account, in the order hybrid recall uses for
+//! With dictation installed on this computer ([`crate::whisper`]) the words come from there, and the
+//! recording goes nowhere else. Otherwise they come from the space's own OpenAI account, in the order hybrid recall uses for
 //! embeddings ([`super::openai_key`], shared with `memory_recall::source_for_space`), minus
 //! Ollama, which has no speech-to-text:
 //! 1. an enabled OpenAI API-key account of the space (an `api_key` profile on Codex) with a key;
 //! 2. the host's OpenAI key (Settings, else `OPENAI_API_KEY`), unless This machine is off for
 //!    Codex in the space;
 //!
-//! and neither while the OpenAI API engine is turned off. Local Whisper is a follow-up.
+//! and neither while the OpenAI API engine is turned off.
 //!
 //! Nothing is stored: the audio stays in memory for the one call (at most [`MAX_AUDIO_BYTES`]),
 //! no attachment row, no file, no chat message, no memory. Only the person transcribes: a bot's
@@ -88,6 +89,8 @@ const AUDIO_TYPES: [(&str, &str); 10] = [
 /// Where a space's dictation goes.
 #[derive(Clone, PartialEq)]
 pub enum TranscribeSource {
+    /// Whisper on this computer, installed in this data folder. Takes WAV only.
+    Local { data_dir: std::path::PathBuf },
     /// `base` is the API root without `/v1`.
     OpenAi { base: String, key: String },
 }
@@ -95,6 +98,7 @@ pub enum TranscribeSource {
 impl std::fmt::Debug for TranscribeSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            TranscribeSource::Local { .. } => write!(f, "Local"),
             TranscribeSource::OpenAi { base, .. } => write!(f, "OpenAi({base}, key <redacted>)"),
         }
     }
@@ -104,6 +108,7 @@ impl TranscribeSource {
     /// The `source` the routes answer with.
     pub fn name(&self) -> &'static str {
         match self {
+            TranscribeSource::Local { .. } => "local",
             TranscribeSource::OpenAi { .. } => "openai",
         }
     }
@@ -127,6 +132,9 @@ fn why_no_key(no: NoKey) -> &'static str {
 
 /// The space's dictation source, or why there is none.
 pub async fn transcribe_source_for_space(state: &AppState, space: &SpaceId) -> Result<TranscribeSource, &'static str> {
+    if crate::whisper::ready(&state.config.data_dir) {
+        return Ok(TranscribeSource::Local { data_dir: state.config.data_dir.clone() });
+    }
     openai_key::key_for_space(state, space).await.map(|key| TranscribeSource::OpenAi { base: api_base(), key }).map_err(why_no_key)
 }
 
@@ -171,7 +179,7 @@ fn no_transcriber(why: &str) -> Response {
     (StatusCode::CONFLICT, Json(json!({"error": why, "code": "no_transcriber", "why": why}))).into_response()
 }
 
-/// `GET /api/spaces/:id/transcribe` → `{available, source: "openai"|null, why: string|null}`.
+/// `GET /api/spaces/:id/transcribe` → `{available, source: "local"|"openai"|null, why: string|null}`.
 pub async fn status(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     let space = SpaceId::new(id.trim());
     match state.db.get_space(&space).await {
@@ -267,6 +275,11 @@ pub async fn transcribe(
         Ok(s) => s,
         Err(why) => return no_transcriber(why),
     };
+    let local = matches!(source, TranscribeSource::Local { .. });
+    if local && file_name != "audio.wav" {
+        // A page from before dictation was installed still records webm or mp4
+        return refusal(StatusCode::UNSUPPORTED_MEDIA_TYPE, "bad_audio_type", "Dictation on this computer needs audio/wav. Reload the page, then try again.");
+    }
     // The slot before the body: a recording waiting for its turn holds no memory, and one that
     // gets `busy` is never read.
     let Ok(Ok(_slot)) = tokio::time::timeout(state.dictation.queue_wait, state.dictation.at_once.acquire()).await else {
@@ -279,7 +292,12 @@ pub async fn transcribe(
     let size = audio.len();
     match send(&source, audio, file_name, lang.as_deref()).await {
         Ok((text, model)) => {
-            tracing::info!(space = %space, bytes = size, model, "dictation transcribed");
+            // While the person speaks, a local recording comes here about once a second
+            if local {
+                tracing::debug!(space = %space, bytes = size, model, "dictation transcribed");
+            } else {
+                tracing::info!(space = %space, bytes = size, model, "dictation transcribed");
+            }
             Json(json!({"text": text, "source": source.name()})).into_response()
         }
         Err(why) => {
@@ -330,8 +348,12 @@ fn too_large() -> Response {
 }
 
 /// Sends the recording with [`MODEL`], then [`FALLBACK_MODEL`] if OpenAI says the first doesn't
-/// exist. `Ok((text, model))`, or a plain reason that never has the key or OpenAI's own words.
+/// exist; or turns it into text here. `Ok((text, model))`, or a plain reason that never has the key
+/// or OpenAI's own words.
 pub async fn send(source: &TranscribeSource, audio: Bytes, file_name: &str, lang: Option<&str>) -> Result<(String, &'static str), &'static str> {
+    if let TranscribeSource::Local { data_dir } = source {
+        return crate::whisper::transcribe(data_dir, &audio, lang).await.map(|text| (text, "whisper-base"));
+    }
     match send_one(source, &audio, file_name, lang, MODEL).await.and_then(plain_text) {
         Err(Upstream::ModelMissing) => match send_one(source, &audio, file_name, lang, FALLBACK_MODEL).await.and_then(plain_text) {
             Ok(text) => Ok((text, FALLBACK_MODEL)),
@@ -477,7 +499,8 @@ async fn send_one_as(
     model: &str,
     timed: bool,
 ) -> Result<Value, Upstream> {
-    let TranscribeSource::OpenAi { base, key } = source;
+    // Local recordings never get here: `send` keeps them, and videos only ever use an OpenAI key
+    let TranscribeSource::OpenAi { base, key } = source else { return Err(Upstream::Unreachable) };
     let boundary = format!("kwnt-{}", uuid::Uuid::new_v4().simple());
     let resp = client_for(base)
         .post(format!("{}/v1/audio/transcriptions", base.trim_end_matches('/')))

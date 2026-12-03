@@ -8,7 +8,7 @@ const primaryBtn =
 const linkCls = 'inline-flex items-center gap-0.5 text-info hover:text-sky-200 underline-offset-2 hover:underline';
 
 /** How long an install usually takes, for the progress line. */
-const ABOUT: Partial<Record<SetupItemId, string>> = { claude: 'about 15 seconds' };
+const ABOUT: Partial<Record<SetupItemId, string>> = { claude: 'about 15 seconds', dictation: 'a 57 MB download' };
 
 type Phase = { kind: 'idle' } | { kind: 'installing' } | { kind: 'done' } | { kind: 'failed'; lastLine: string | null };
 

@@ -636,7 +636,7 @@ async fn recall_and_dictation_pick_the_same_key() {
         };
         let dictation = match transcribe::transcribe_source_for_space(&state, &space).await {
             Ok(transcribe::TranscribeSource::OpenAi { key, .. }) => Some(key),
-            Err(_) => None,
+            _ => None,
         };
         (recall, dictation)
     };
@@ -658,4 +658,52 @@ async fn recall_and_dictation_pick_the_same_key() {
     for space in [&both, &host, &off, &off_own] {
         assert_eq!(keys(state.clone(), space.clone()).await, (None, None), "engine off: {space}");
     }
+}
+
+/// Puts a `whisper-cli` that says what it was given where the install puts the real one.
+#[cfg(target_os = "linux")]
+fn fake_whisper(data: &Path, script: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" };
+    let bin = kwnt::whisper::dir(data).join("bin").join(format!("whisper-bin-ubuntu-{arch}"));
+    std::fs::create_dir_all(&bin).unwrap();
+    let cli = bin.join("whisper-cli");
+    // Written beside and moved in: a process forked by another test may still hold a file just written
+    let part = bin.join("part");
+    std::fs::write(&part, format!("#!/bin/sh\n{script}\n")).unwrap();
+    std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::rename(&part, &cli).unwrap();
+    std::fs::write(kwnt::whisper::model(data), b"model").unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn dictation_on_this_computer_beats_the_key_until_it_is_removed() {
+    let (app, state, tmp) = setup().await;
+    space_key(&state, &SpaceId::default_space(), "sk-local-unused").await;
+    fake_whisper(tmp.path(), r#"n=$(wc -c); echo; echo "  got $n bytes "; shift 2; echo " $*""#);
+    let (_, v) = status(&app, DEF).await;
+    assert_eq!(v, json!({"available": true, "source": "local", "why": null}));
+
+    let before = files(tmp.path());
+    let (code, v) = call(&app, audio_post(DEF, "?lang=IT", "audio/wav", vec![1; 300_000])).await;
+    assert_eq!(code, StatusCode::OK, "{v}");
+    assert_eq!(v, json!({"text": "got 300000 bytes -l it -nt -np -sns -f -", "source": "local"}));
+    // whisper.cpp stops on a code it doesn't know, such as a Norwegian browser's nb
+    let (_, v) = call(&app, audio_post(DEF, "?lang=nb", "audio/wav", vec![1; 10])).await;
+    assert!(v["text"].as_str().unwrap().contains("-l auto"), "{v}");
+    assert_eq!(files(tmp.path()), before, "the recording isn't written down");
+
+    let (code, v) = call(&app, audio_post(DEF, "", "audio/webm", vec![1; 10])).await;
+    assert_eq!((code, v["code"].clone()), (StatusCode::UNSUPPORTED_MEDIA_TYPE, json!("bad_audio_type")), "whisper-cli can't read webm");
+    assert!(calls_with("sk-local-unused").is_empty(), "nothing goes to OpenAI");
+
+    fake_whisper(tmp.path(), "echo 'no such thing' >&2; exit 3");
+    let (code, v) = call(&app, audio_post(DEF, "", "audio/wav", vec![1; 300_000])).await;
+    assert_eq!((code, v["code"].clone()), (StatusCode::BAD_GATEWAY, json!("transcriber_failed")), "a failure is never an empty text");
+
+    let (code, _) = call(&app, Request::delete("/api/setup/dictation").body(Body::empty()).unwrap()).await;
+    assert_eq!(code, StatusCode::NO_CONTENT);
+    let (_, v) = status(&app, DEF).await;
+    assert_eq!(v["source"], "openai", "the key is used again");
 }
