@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Added
+- The kwant server can now give bots email, with nothing extra to install: one mailbox (Gmail, Fastmail, iCloud, Proton Bridge or your own server) gives each bot its own address for every sign-up, and the bot receives only the sign-in code or link, never the email itself. Bots send mail only to the addresses you list, and a waiting question can also reach you by email and be answered by your own reply. Forged senders, failed DMARC checks and auto-replies are ignored. The Settings screen for it comes in a later version; see docs/bot-email.md.
+
 ## [Mac 0.10.6] - 2026-12-03
 
 kwant 0.10.6: a guide called Pip at the bottom of the sidebar, Pip setting things up for you once you've seen the whole plan, answers from Pip that show where things are and which manual page they come from, the BMad Method Framework for coding teams in Dev mode and pocket app kits you can save and import, switched off by default.

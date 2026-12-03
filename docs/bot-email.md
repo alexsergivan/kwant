@@ -1,6 +1,6 @@
 # Bot email
 
-Since 0.10.0 (phase 1), bots can use email with nothing extra to install. It is built into kwnt in Rust, so the Mac, Linux and Windows apps need no Node, no CLI and no outside mail service. The person connects one mailbox in **Settings › Bot email**, and then:
+Bots can use email with nothing extra to install. It is built into kwnt in Rust, so the Mac, Linux and Windows apps need no Node, no CLI and no outside mail service. The person connects one mailbox in **Settings › Bot email**, and then:
 
 1. **A bot gets its own address for a sign-up.** `mail_address` returns a new address for one use. After the bot submits it on the site, `mail_wait_code` returns only the sign-in code (4–8 digits) or the sign-in link, never the email itself. The bot finishes the step on its own instead of raising a "Sign-in code needed" step.
 2. **Asks go out by email (opt-in).** When a bot's question waits for the person, it can also go out by email. A reply from the person's own address answers it, like a reply in the app or on Telegram.
@@ -22,7 +22,7 @@ The safety rules, their test cases and the one-tag-per-use design are ported fro
 | Proton Bridge | Bridge password, on 127.0.0.1 | yes | Bridge's self-signed certificate is accepted on loopback only |
 | Other | password, host and port | yes | needs the receiving server's authserv-id for DMARC |
 
-Outlook.com isn't offered: it takes only OAuth, not app passwords, for IMAP. The list comes from `mail::config::PROVIDERS` (`GET /api/connections/bot-email/providers`), so a new provider is a new entry, not a new screen.
+Outlook.com isn't offered: it takes only OAuth, not app passwords, for IMAP. The list comes from `mail::config::PROVIDERS` (`GET /api/connections/bot-email/providers`), so a new provider is a new entry, not a new screen. Each entry also says how kwnt reaches it (`backend`: `imap_smtp`, or `hosted` for a mail service over HTTPS) and what the person enters to sign in (`sign_in`: `app_password` or `token`). Every entry in this version is IMAP + SMTP with an app password.
 
 **Recommended: a mailbox just for the bots** (`mailbox: "bots"`). Their mail and the person's never mix.
 
@@ -139,18 +139,19 @@ Nothing is saved until the test passes. A failed test reports the step and a cod
 
 | Path | What |
 |---|---|
-| `src/mail/mod.rs` | the `MailProvider` trait, `RawMail`, `OutgoingMail`, `MailError` |
+| `src/mail/mod.rs` | the `MailProvider` trait, `RawMail`, `OutgoingMail`, `MailError`, and `open` (the provider for a saved mailbox) |
 | `src/mail/imap_smtp.rs` | the IMAP + SMTP provider |
 | `src/mail/safety.rs`, `parse.rs` | the ported ClankerInbox rules and the mail parser |
 | `src/mail/inbox.rs`, `flow.rs`, `outgoing.rs` | codes, answers, and the mail kwnt writes |
 | `src/mail/config.rs` | presets and limits |
 | `src/db/bot_email.rs` | config, per-bot on/off, tags, seen mail, log |
 | `src/server/bot_email/` | the tools, the asks loop and the setup API |
-| `tests/bot_email_e2e.rs` | end to end against an in-process fake IMAP + SMTP server |
+| `src/mail/seams.rs` | tests only (`test-seams` feature): adds a fake hosted provider to the list |
+| `tests/bot_email_e2e.rs` | end to end against an in-process fake IMAP + SMTP server, and against a fake provider that assigns addresses |
 
 ## Later phases
 
 - **Phase 2:** your own domain on Cloudflare, with the ported ClankerInbox Worker deployed through the Cloudflare API.
 - **Phase 3:** ready-made kwant.si addresses (paid), through a `KwantCloud` provider.
 
-The trait already allows what phase 3 needs: a provider that assigns addresses, signs in with a token and fetches over HTTPS. `src/mail/inbox.rs` tests a hosted provider against a forged From.
+The trait already allows what phase 3 needs: a provider that assigns addresses, signs in with a token and fetches over HTTPS. Phase 3 adds one entry to the provider list (`backend: hosted`, `sign_in: token`, its `api` origin) and one branch in `mail::open`; nothing in the core changes. `an_assigning_provider_runs_the_same_server_path` in `tests/bot_email_e2e.rs` runs the setup test, the reply check, a sign-up code, the send list and an emailed question through a fake one, and every check holds. A release build refuses any hosted entry until that provider exists.
