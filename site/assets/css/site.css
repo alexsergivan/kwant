@@ -1479,3 +1479,10 @@ a.vcard:focus-visible { outline: 2px solid var(--v6); outline-offset: 3px; }
   .mwk-sec .panel2 .btn { width: 100%; }
   .announce { font-size: 14px; }
 }
+/* With the announce in the hero, keep the reel where main has it (Mira's M1, #1530) */
+.hero:has(> .hero-copy > .announce) { padding-top: 108px; }
+.hero-copy > .announce { margin-bottom: 14px; }
+@media (max-width: 640px) {
+  .hero:has(> .hero-copy > .announce) { padding-top: 92px; }
+  .hero-copy > .announce { text-align: left; }
+}
