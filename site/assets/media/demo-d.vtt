@@ -1,0 +1,41 @@
+WEBVTT
+
+1
+00:00:00.000 --> 00:00:05.391
+kwant gives your code a small team that works the way your team already does.
+
+2
+00:00:05.541 --> 00:00:08.543
+Point it at one repo and pick how you work:
+
+3
+00:00:08.623 --> 00:00:12.473
+kwant's own method, OpenSpec, Spec Kit, or Superpowers.
+
+4
+00:00:12.623 --> 00:00:17.594
+TechLead turns a request into a plan and hands pieces to the right bot.
+
+5
+00:00:17.744 --> 00:00:19.404
+QA runs the real checks,
+
+6
+00:00:19.484 --> 00:00:23.976
+and a card only turns Verified when kwant has actually run them.
+
+7
+00:00:24.126 --> 00:00:27.761
+Anything that touches main waits for you to approve,
+
+8
+00:00:27.841 --> 00:00:31.618
+right down to the exact command, even from your phone.
+
+9
+00:00:31.768 --> 00:00:36.179
+It uses the Claude Code, Codex or Grok logins you already have.
+
+10
+00:00:36.329 --> 00:00:37.799
+kwant for developers.

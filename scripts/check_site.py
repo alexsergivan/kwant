@@ -99,9 +99,10 @@ def resolve(page_path, ref):
 def exists(target, raw):
     if raw in redirects() or raw.rstrip("/") in redirects():
         return True
-    if target.is_dir():
-        return (target / "index.html").exists()
-    return target.exists() or target.with_suffix(".html").exists()
+    # Pages serves /packs from packs.html even when a packs/ folder (packs/<id>.html) sits next to it.
+    if target.is_dir() and (target / "index.html").exists():
+        return True
+    return target.is_file() or target.with_suffix(".html").is_file()
 
 
 def png_size(path):

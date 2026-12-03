@@ -79,7 +79,7 @@ const SwitchRow: React.FC<{
   /** More ids the switch is described by, after its hint (a warning line under it). */
   describedBy?: string;
 }> = ({ id, label, hint, checked, onToggle, children, describedBy }) => (
-  <div className="flex items-start gap-3 bg-zinc-950/60 p-3 rounded-xl border border-zinc-800">
+  <div className="flex items-start gap-3 bg-zinc-950/60 p-3 rounded-xl border border-zinc-800" data-control-id={id}>
     <div className="flex-1 min-w-0">
       <p id={`${id}-label`} className="text-xs font-medium text-zinc-200">{label}</p>
       <p id={`${id}-hint`} className="text-[11px] text-zinc-500">{hint}</p>
