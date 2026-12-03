@@ -220,7 +220,8 @@ fn builtins_pass_and_kwant_default_comes_first() {
     let roles: Vec<&str> = kwant.roles.iter().map(|r| r.role_id.as_str()).collect();
     assert_eq!(roles, ["lead", "dev", "qa"]);
     assert!(get("bmad").unwrap().available, "bmad comes right after kwant default and is available");
-    for later in ["openspec", "spec-kit", "superpowers"] {
+    assert!(get("spec-kit").unwrap().available, "spec-kit is available");
+    for later in ["openspec", "superpowers"] {
         let m = get(later).unwrap();
         assert!(!m.available, "{later}");
         assert!(m.stages.is_empty() && m.roles.is_empty(), "{later} is name-only");
@@ -283,6 +284,9 @@ fn kwnt_pack_check_passes_on_the_shipped_frameworks() {
     let (lines, ok) = packs::check_report(&root.join("bmad"));
     assert!(ok, "{lines:?}");
     assert_eq!(lines, ["ok: Framework bmad (BMad Method): 7 roles, 8 stages, two paths"]);
+    let (lines, ok) = packs::check_report(&root.join("spec-kit"));
+    assert!(ok, "{lines:?}");
+    assert_eq!(lines, ["ok: Framework spec-kit (Spec Kit): 4 roles, 9 stages, two paths"]);
 }
 
 // df5: the BMad Method adapter, pinned to v7.1.0.
@@ -358,6 +362,94 @@ fn bmad_steps_follow_the_pinned_order_and_ask_the_person_where_bmad_does() {
         let text = &bmad.stages.iter().find(|s| s.id == id).unwrap().text;
         assert!(text.contains("`_bmad-output/"), "{id}");
     }
+}
+
+// df8b: the Spec Kit adapter, pinned to v1.4.7.
+
+const SPEC_KIT_COMMIT: &str = "d368e78c2a790f0312b09ec599edde34404a1b1d";
+
+#[test]
+fn spec_kit_is_pinned_and_says_where_it_comes_from() {
+    let sk = get("spec-kit").unwrap();
+    assert!(sk.available);
+    assert_eq!(sk.name, "Spec Kit");
+    assert_eq!(sk.best_for, "New features where the spec is the contract.");
+    let source = sk.source.as_ref().unwrap();
+    assert_eq!(source.repo, "https://github.com/github/spec-kit");
+    assert_eq!(source.version, "v1.4.7");
+    assert_eq!(source.commit, SPEC_KIT_COMMIT);
+    assert_eq!((source.license.as_str(), source.attribution.as_str()), ("MIT", "GitHub"));
+    assert!(source.trademark_note.contains("not endorsed by or affiliated with GitHub"));
+    assert_eq!(source.telemetry_off_env, BTreeMap::from([("DO_NOT_TRACK".to_string(), json!("1"))]));
+    assert_eq!(sk.source_line(), "Compatible with Spec Kit v1 · by GitHub · MIT · kwant is not affiliated");
+    assert_eq!(sk.detect, [".specify/"]);
+    assert_eq!(sk.files_line, "Writes its files in specs/ and .specify/ in your repo.");
+    // Never "official"
+    let card = serde_json::to_string(&sk.card()).unwrap().to_ascii_lowercase();
+    assert!(!card.contains("official"), "{card}");
+    // The LICENSE is Spec Kit's MIT notice, verbatim
+    let license = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("packs/methods/spec-kit/LICENSE")).unwrap();
+    assert!(license.starts_with("MIT License\n\nCopyright GitHub, Inc.\n"), "{license}");
+}
+
+#[test]
+fn spec_kit_steps_follow_the_pinned_paths_and_ask_the_person_where_spec_kit_does() {
+    let sk = get("spec-kit").unwrap();
+    // docs/quickstart.md: the Full path, and the Shorter path for smaller features
+    assert_eq!(sk.tracks.all, ["constitution", "specify", "clarify", "plan", "checklist", "tasks", "analyze", "implement", "converge"]);
+    assert_eq!(
+        sk.tracks.fewer.as_deref(),
+        Some(&["specify".to_string(), "plan".into(), "tasks".into(), "implement".into(), "converge".into()][..])
+    );
+    let gates: Vec<(&str, &str, &str)> = sk.stages.iter().map(|s| (s.id.as_str(), s.role_id.as_str(), s.gate.as_str())).collect();
+    assert_eq!(
+        gates,
+        [
+            ("constitution", "lead", "person"),
+            ("specify", "spec", "person"),
+            ("clarify", "spec", "person"),
+            ("plan", "lead", "person"),
+            ("checklist", "reviewer", "person"),
+            ("tasks", "lead", "auto"),
+            ("analyze", "reviewer", "person"),
+            ("implement", "dev", "auto"),
+            ("converge", "reviewer", "auto"),
+        ]
+    );
+    let roles: Vec<(&str, &str)> = sk.roles.iter().map(|r| (r.role_id.as_str(), r.label.as_str())).collect();
+    assert_eq!(roles, [("lead", "Lead"), ("spec", "Spec writer"), ("dev", "Builder"), ("reviewer", "Reviewer")]);
+    let credit = format!("at commit {SPEC_KIT_COMMIT}.");
+    for s in &sk.stages {
+        // No literal artifact path: the feature folder carries its number and name
+        assert!(s.artifact_path.is_none(), "{}", s.id);
+        assert!(!s.text.trim().is_empty() && s.text.len() <= MAX_STAGE_TEXT_BYTES, "{}", s.id);
+        assert!(s.text.trim_end().ends_with(&credit), "{}", s.id);
+        assert!(s.text.contains("Adapted from Spec Kit v1.4.7 (MIT, GitHub): templates/commands/"), "{}", s.id);
+        assert!(s.text.contains("End your reply with `Done:"), "{}", s.id);
+        // Vendored text only: no Spec Kit CLI, installer or script at run time
+        for word in ["specify init", "uvx", "pip install", ".specify/scripts", "create-new-feature.sh`"] {
+            assert!(!s.text.contains(word), "{}: {word}", s.id);
+        }
+    }
+    // Every step after Specify finds the feature the way the pinned scripts do
+    for s in sk.stages.iter().filter(|s| !["constitution", "specify"].contains(&s.id.as_str())) {
+        assert!(s.text.contains("Read `.specify/feature.json`: its `feature_directory` is the feature's folder."), "{}", s.id);
+    }
+}
+
+#[test]
+fn spec_kit_specify_numbers_the_folder_and_writes_feature_json_like_the_pinned_scripts() {
+    let sk = get("spec-kit").unwrap();
+    let text = &sk.stages.iter().find(|s| s.id == "specify").unwrap().text;
+    // scripts/bash/create-new-feature.sh: the next free three-digit number under specs/
+    assert!(text.contains("add one and write it with at least three digits: `001` when there are none"), "{text}");
+    assert!(text.contains("`feature_numbering`") && text.contains("`YYYYMMDD-HHMMSS`"), "the timestamp option");
+    assert!(text.contains("`specs/<prefix>-<name>/`, for example `specs/003-user-auth/`"));
+    // scripts/bash/common.sh _persist_feature_json
+    assert!(text.contains(r#"`.specify/feature.json` with exactly `{"feature_directory": "specs/<prefix>-<name>"}`"#), "{text}");
+    assert!(text.contains("Don't make or switch a git branch"), "branches come only from the opt-in git extension");
+    let constitution = &sk.stages.iter().find(|s| s.id == "constitution").unwrap().text;
+    assert!(constitution.contains("`.specify/memory/constitution.md`"));
 }
 
 #[test]
@@ -529,8 +621,8 @@ fn kwnt_pack_check_reads_hidden_repo_files_but_no_other_hidden_file() {
 fn refuse_id_and_stop_mode_say_why_plainly() {
     assert_eq!(refuse_id("kwant"), None);
     assert_eq!(refuse_id("bmad"), None);
-    assert_eq!(refuse_id("taskmaster").unwrap(), "There's no Framework called \"taskmaster\". Pick one of: kwant (kwant default), bmad (BMad Method).");
-    assert_eq!(refuse_id("openspec").unwrap(), "OpenSpec isn't available yet. Pick one of: kwant (kwant default), bmad (BMad Method).");
+    assert_eq!(refuse_id("taskmaster").unwrap(), "There's no Framework called \"taskmaster\". Pick one of: kwant (kwant default), bmad (BMad Method), spec-kit (Spec Kit).");
+    assert_eq!(refuse_id("openspec").unwrap(), "OpenSpec isn't available yet. Pick one of: kwant (kwant default), bmad (BMad Method), spec-kit (Spec Kit).");
     for mode in STOP_MODES {
         assert_eq!(refuse_stop_mode(mode), None);
     }
