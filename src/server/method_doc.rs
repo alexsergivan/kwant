@@ -218,8 +218,9 @@ mod tests {
             assert!(out.starts_with("Can't read"), "{path:?}: {out}");
         }
         // A file of another Framework isn't reachable through this one
-        let (out, err) = run(&json!({"method_id": "superpowers", "path": "README.md"}));
-        assert!(err && out.contains("superpowers has no file \"README.md\". Its files: method.json."), "{out}");
+        // (every built-in has a README.md now, so ask for a step only Superpowers has)
+        let (out, err) = run(&json!({"method_id": "openspec", "path": "stages/brainstorm.md"}));
+        assert!(err && out.contains("openspec has no file \"stages/brainstorm.md\". Its files: "), "{out}");
     }
 
     #[test]
