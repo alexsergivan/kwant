@@ -81,7 +81,7 @@ const Finding: React.FC<{ f: PrepushFinding; holds: boolean }> = ({ f, holds }) 
         <span className="sr-only">{': '}</span>
       </span>
     )}
-    <span className={holds ? 'text-rose-300' : 'text-zinc-200'}>{f.title}</span>
+    <span className={holds ? 'text-rose-300' : 'text-zinc-300'}>{f.title}</span>
     {where(f) && <code className="dv-sha ml-1.5 inline-block max-w-full align-middle [overflow-wrap:anywhere]">{where(f)}</code>}
     {f.detail && <span className="mt-0.5 block text-zinc-400">{f.detail}</span>}
   </li>

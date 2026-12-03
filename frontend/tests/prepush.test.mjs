@@ -797,6 +797,9 @@ test('review Show: findings that hold the push come first and tagged; the rest u
   assert.match(text(items[0]), /^Holds the push: Live config changed before the review ?docs\/deploy-notes\.md:9/);
   assert.match(text(items[1]), /^Holds the push: Two flags now fail closed/);
   for (const li of items.slice(2)) assert.equal(li.querySelector('[data-holds]'), null, 'a noted finding has no tag');
+  // Mira (design-check #1572): noted titles at zinc-300, no brighter than the rose titles that hold the push.
+  for (const li of items.slice(2)) assert.ok(li.querySelector('span.text-zinc-300'), 'noted title is zinc-300');
+  assert.ok(items[0].querySelector('span.text-rose-300'));
   const head = row.querySelector('[data-noted-head]');
   assert.equal(text(head), "Also noted, doesn't hold the push");
   assert.ok(head.compareDocumentPosition(items[2]) & window.Node.DOCUMENT_POSITION_FOLLOWING, 'the heading sits above the noted ones');
@@ -850,7 +853,7 @@ test('P4 footer: which button fits which finding, only when there are findings',
   assert.match(out, /Quant couldn&#x27;t clear 2 findings after 2 tries\./);
   assert.match(
     m.footer(card(fx.PP_NEEDS_YOU_REVIEW), 'Quant'),
-    /It's also in your Inbox\. Ask Quant to try again when a commit can fix it; for something already live, or a decision, use Push anyway with your reason\.$/,
+    /It's also in your Inbox\. If a commit can fix a finding, ask Quant to try again\. If it's about something already live, or it's a decision, use Push anyway and give your reason\.$/,
   );
   assert.equal(m.footer(card(fx.PP_FAILED_NEEDS_YOU), 'Pixel'), "The push is waiting for you. It's also in your Inbox.", 'checks that could not run: no findings to weigh');
 });

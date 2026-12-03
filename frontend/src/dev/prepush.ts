@@ -412,7 +412,7 @@ export function footer(c: PrepushCard, bot: string): string {
     case 'P4':
       // prepush-last-try F: which button fits which finding. Only when there are findings to weigh.
       return c.status === 'blocked' && openCount(c) > 0
-        ? `The push is waiting for you. It's also in your Inbox. Ask ${bot} to try again when a commit can fix it; for something already live, or a decision, use Push anyway with your reason.`
+        ? `The push is waiting for you. It's also in your Inbox. If a commit can fix a finding, ask ${bot} to try again. If it's about something already live, or it's a decision, use Push anyway and give your reason.`
         : `The push is waiting for you. It's also in your Inbox.`;
     case 'P6':
       return '';
