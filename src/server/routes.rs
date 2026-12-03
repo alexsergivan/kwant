@@ -765,6 +765,12 @@ pub struct SendChatPayload {
     /// `client_message_id`, so a racing duplicate can answer with it. Set only by the server.
     #[serde(skip)]
     pub message_id: Option<String>,
+    /// pip-smarter P2: the screen the Pip panel shows, `{id, path[]}`. Kept as `Value` so a bad
+    /// one never fails the send: a valid one ([`super::guide::screen_from`]) is saved in the
+    /// person's message `meta` (never its text) and only the space's Pip reads it; anything
+    /// else is dropped.
+    #[serde(default)]
+    pub guide_screen: Option<serde_json::Value>,
 }
 
 pub(super) async fn get_configured_key(db: &crate::db::Database, target_model: &str) -> Option<String> {
@@ -3443,6 +3449,12 @@ async fn run_kwant_turn_inner(
         if let Some(note) = super::reactions::feedback_note(&db, &context_id, &target_kwant.name).await {
             final_prompt.push_str(&note);
         }
+        // pip-smarter P2: Pip's turn knows which screen the person sent it from (the panel's
+        // `guide_screen`); this turn only, never in the saved text, and no other bot gets it
+        let guide_screen = super::guide::turn_screen(state, target_kwant, current_message.as_ref()).await;
+        if let Some(screen) = &guide_screen {
+            final_prompt.push_str(&format!("\n\n[{}]", super::guide::screen_line(screen)));
+        }
 
         // A routed model id like "claude-sonnet" still runs on Claude's accounts, never
         // straight on this machine's login
@@ -4605,6 +4617,10 @@ pub async fn send_chat(
         if let Some((id, name)) = super::mcp_suggest::calling_bot(&state, &headers).await {
             merge_meta(&mut payload.meta, Some(&json!({ SENT_BY_BOT_NAME: name, SENT_BY_KWANT_ID: id })));
         }
+    }
+    // pip-smarter P2: the Pip panel's screen rides in the person's message meta, only when valid
+    if let Some(screen) = payload.guide_screen.take().filter(|_| from_person).as_ref().and_then(super::guide::screen_from) {
+        merge_meta(&mut payload.meta, Some(&json!({ super::guide::SCREEN_META_KEY: screen })));
     }
     // The composer's `/idea <text>` goes in the idea jar: no message is saved, no bot sees it
     if let Some(text) = super::idea_jar::slash_idea(&payload.prompt) {
