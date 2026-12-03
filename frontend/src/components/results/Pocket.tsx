@@ -897,7 +897,7 @@ const Body: React.FC<{ block: PocketBlock; mode: PocketJoinMode; setMode: (m: Po
 /** The box answered 404 for this pocket: it was deleted (ux-pass-0952 #3). */
 export const GONE_LINE = 'Deleted. The link is closed, and the names and answers are gone.';
 const deletionLine = (b: PocketBlock) =>
-  `The link is closed. Names and answers are deleted ${b.ended?.deletes_on ? `on ${b.ended.deletes_on}` : b.kit === 'quiz' ? '7 days after the quiz' : 'when the keep time ends'}.`;
+  b.kit === 'made' ? "The link is closed, and guests can't open the app any more." : `The link is closed. Names and answers are deleted ${b.ended?.deletes_on ? `on ${b.ended.deletes_on}` : b.kit === 'quiz' ? '7 days after the quiz' : 'when the keep time ends'}.`;
 
 // ---------------------------------------------------------------------------------------------------
 // Remote and big screen links (pa4b)
@@ -1085,6 +1085,8 @@ const Actions: React.FC<{
         </div>
       );
     case 'ended':
+      // pa12 P3 (Rigel M1): a made app has no results, questions or winners to keep, so its Ended card offers none.
+      if (block.kit === 'made') return see ? <div className={grid}>{see}</div> : null;
       return (
         <div className={grid}>
           <button type="button" className={`${PRIMARY} ${full}`} onClick={() => ask(`Show me the results of ${block.name}`)} data-action="results">
@@ -1592,7 +1594,7 @@ const QuizPocket: React.FC<RendererProps<PocketBlock>> = ({ block: chatBlock, as
           </p>
         ) : null}
         <Body block={block} mode={mode} setMode={setMode} closed={done?.kind === 'ok'} phoneLink={phoneLink} gone={gone} />
-        {made && !gone ? <MadeSection code={block.code} app={madeApp} joinUrl={block.join && block.state === 'live' ? urlFor(block.join, mode) ?? urlFor(block.join, mode === 'wifi' ? 'anywhere' : 'wifi') : null} /> : null}
+        {made && !gone ? <MadeSection code={block.code} app={madeApp} ended={block.state === 'ended'} joinUrl={block.join && block.state === 'live' ? urlFor(block.join, mode) ?? urlFor(block.join, mode === 'wifi' ? 'anywhere' : 'wifi') : null} /> : null}
         {done ? (
           <p role="status" className={`flex items-start gap-2 text-[15px] sm:text-[13px] ${done.kind === 'ok' ? 'text-ok' : 'text-bad'}`} data-done={done.kind}>
             {done.kind === 'ok' ? <Check size={15} className={ICON} aria-hidden="true" /> : <AlertTriangle size={15} className={ICON} aria-hidden="true" />}

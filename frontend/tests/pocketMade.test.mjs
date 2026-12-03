@@ -278,6 +278,29 @@ test('the card: a made pocket gets the made chips and rows; other kits never rea
   assert.equal(quiz.some((c) => c[1].includes('/app/')), false);
 });
 
+test('an Ended made card: no quiz actions, no Live row or sticker, Versions and Save stay; the quiz Ended card is unchanged (Rigel M1)', async () => {
+  box([['GET /api/pockets/mk7app/app/versions', { body: LIVE }], ['GET /api/pockets/mk7app', { body: { pocket: { code: 'mk7app', kit: 'made', title: 'Book swap', state: 'ended' }, summary: null, removed: 0 } }]]);
+  const block = m.validPocket({ id: 'p', type: 'pocket', source: { kind: 'slot' }, provenance: { kind: 'reply_text' }, code: 'mk7app', kit: 'made', name: 'Book swap', state: 'ended' });
+  const v = await mount(h(m.Pocket, { block, ask: () => {} }));
+  const text = v.host.textContent;
+  for (const w of [/results/i, /Run it again/, /Keep the results/, /Live:/, /quiz/i, /Names and answers/]) assert.doesNotMatch(text, w);
+  assert.match(text, /The link is closed, and guests can't open the app any more\./);
+  assert.equal(v.host.querySelector('[class*="kw-sticker"]'), null, 'nothing is live, so no Checked holo');
+  for (const a of ['results', 'again', 'try-as-player', 'roll-back', 'check', 'share']) assert.equal(act(v, a), null, a);
+  assert.ok(act(v, 'versions'));
+  assert.ok(act(v, 'save-kit'));
+  await click(act(v, 'versions'));
+  assert.equal(act(v, 'roll-back'), null, 'no Roll back in Versions once ended');
+
+  box([['GET /api/pockets/fq7k2m', { body: { pocket: { code: 'fq7k2m', kit: 'quiz', title: 'Q', state: 'ended' }, summary: null, removed: 0 } }]]);
+  const qb = m.validPocket({ id: 'q', type: 'pocket', source: { kind: 'slot' }, provenance: { kind: 'reply_text' }, code: 'fq7k2m', kit: 'quiz', name: 'Quiz', state: 'ended' });
+  const q = await mount(h(m.Pocket, { block: qb, ask: () => {} }));
+  assert.ok(act(q, 'results'));
+  assert.ok(act(q, 'again'));
+  assert.match(q.host.textContent, /Keep the results/);
+  assert.match(q.host.textContent, /Names and answers are deleted 7 days after the quiz\./);
+});
+
 // ---- My kits ----
 
 const KITS = {

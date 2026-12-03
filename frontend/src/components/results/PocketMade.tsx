@@ -274,8 +274,10 @@ export const MadeSection: React.FC<{
   app: MadeApp;
   /** The guest port's join page (`…/p/<code>`), when the box has said it. */
   joinUrl: string | null;
+  /** The pocket ended: nothing is live, so no Live row, Checked sticker, Check it/Share, Roll back or Try as a player (Rigel M1). */
+  ended?: boolean;
   now?: Date;
-}> = ({ code, app, joinUrl, now }) => {
+}> = ({ code, app, joinUrl, ended = false, now }) => {
   const [open, setOpen] = useState(false);
   const [focus, setFocus] = useState<number | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -299,7 +301,8 @@ export const MadeSection: React.FC<{
       </p>
     );
   }
-  const view = madeView(a, now);
+  const full = madeView(a, now);
+  const view: MadeView = ended ? { ...full, rows: [], checked: false, canRollBack: false, next: null } : full;
   const run = async (name: string, f: () => Promise<AppVersions | string>) => {
     setBusy(name);
     setMsg(null);
@@ -361,7 +364,7 @@ export const MadeSection: React.FC<{
           )}
         </div>
       )}
-      {view.live && joinUrl && (
+      {view.live && joinUrl && !ended && (
         <div className="flex flex-col gap-1">
           <button type="button" className={`${GHOST} self-start`} onClick={() => openAsPlayer(joinUrl)} data-action="try-as-player">
             <ExternalLink size={16} aria-hidden="true" />
