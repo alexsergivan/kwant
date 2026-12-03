@@ -605,6 +605,8 @@ pub(crate) const READ_ONLY_SELF_TOOLS: &[&str] = &[
     super::bot_files::LIST_DIR,
     "mcp_search",
     super::page_source::TOOL,
+    super::bot_email::TOOL_ADDRESS,
+    super::bot_email::TOOL_WAIT,
     "skill_get",
     BROWSER_CITE,
     "task_list",
@@ -987,6 +989,7 @@ fn tool_list(scope: &SelfScope, board: bool, notes: bool) -> Value {
         list.extend(super::page_source::tools());
         // kwant-help (kg2): every bot can ask the built-in kwant manual
         list.push(super::kwant_help::tool());
+        list.extend(super::bot_email::tools());
         if scope.offers_folder_tools() {
             list.extend(super::bot_files::tools());
         }
@@ -1886,6 +1889,7 @@ async fn call_tool(
         super::tool_notes::TOOL => super::tool_notes::call(state, scope, args).await,
         n if super::missions::truth_ledger::handles(n) => super::missions::truth_ledger::call(state, scope, n, args).await,
         super::connection_suggest::TOOL if scope.origin.is_some() => super::connection_suggest::tool_call(state, scope, args).await,
+        n if super::bot_email::handles(n) => super::bot_email::call(state, scope, n, args).await,
         n if super::bot_actions::handles(n) => super::bot_actions::call(state, scope, n, args).await,
         n if super::quizmaster_tools::handles(n) => super::quizmaster_tools::call(state, scope, n, args).await,
         n if super::santa_tool::handles(n) => super::santa_tool::call(state, scope, args).await,
