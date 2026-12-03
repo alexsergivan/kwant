@@ -840,9 +840,9 @@ test('P4: the review findings start open, Hide still works; P3 starts closed and
   assert.equal(h2.querySelector('[data-check="review"] button').getAttribute('aria-expanded'), 'false', 'P3: closed');
   await rerender({ card: card({ ...p3, tries: 2, needs_you: true }), bot: 'Quant' });
   assert.equal(h2.querySelector('[data-check="review"] button').getAttribute('aria-expanded'), 'true', 'the move to P4 opens it');
-  // Other P4 cards: a gitleaks hit is not the review row, so it stays closed.
+  // A gitleaks blocker holds the push too, so in P4 its row starts open as well.
   const { host: h3 } = await mount(m.PrepushCard, { card: card(fx.PP_NEEDS_YOU), bot: 'Pixel' });
-  assert.equal(h3.querySelector('[data-check="secrets"] button').getAttribute('aria-expanded'), 'false');
+  assert.equal(h3.querySelector('[data-check="secrets"] button').getAttribute('aria-expanded'), 'true');
 });
 
 test('P4 footer: which button fits which finding, only when there are findings', () => {
@@ -853,4 +853,41 @@ test('P4 footer: which button fits which finding, only when there are findings',
     /It's also in your Inbox\. Ask Quant to try again when a commit can fix it; for something already live, or a decision, use Push anyway with your reason\.$/,
   );
   assert.equal(m.footer(card(fx.PP_FAILED_NEEDS_YOU), 'Pixel'), "The push is waiting for you. It's also in your Inbox.", 'checks that could not run: no findings to weigh');
+});
+
+// prepush-last-try F (Ada, Dec 3): in P4 every row with a finding that holds the push starts open.
+const expanded = (host, key) => host.querySelector(`[data-check="${key}"] button`)?.getAttribute('aria-expanded');
+
+test('P4: a gitleaks blocker and a review blocker both start open; a noted-only row stays closed', async () => {
+  const c = card(fx.PP_NEEDS_YOU_SECRETS);
+  assert.equal(m.phaseOf(c), 'P4');
+  const { host } = await mount(m.PrepushCard, { card: c, bot: 'Quant', onRetry: async () => {}, onOverride: async () => {} });
+  assert.equal(expanded(host, 'secrets'), 'true', 'secrets holds: open');
+  assert.equal(expanded(host, 'review'), 'true', 'review holds: open');
+  assert.equal(expanded(host, 'tests'), 'false', 'tests only notes: closed');
+  assert.match(text(host.querySelector('[data-check="secrets"]')), /Holds the push: A key-shaped string in a test fixture/);
+  assert.equal(host.querySelector('[data-check="tests"] [data-finding]'), null);
+  // Hide works on each open row on its own.
+  await click(host.querySelector('[data-check="secrets"] button'));
+  assert.equal(expanded(host, 'secrets'), 'false');
+  assert.equal(expanded(host, 'review'), 'true');
+  // The noted-only row still opens on Show, untagged.
+  await click(host.querySelector('[data-check="tests"] button'));
+  assert.equal(host.querySelectorAll('[data-check="tests"] [data-holds]').length, 0);
+});
+
+test('not P4: nothing starts open; the move into P4 opens the holding rows only', async () => {
+  const p3 = { ...fx.PP_NEEDS_YOU_SECRETS, id: 'pp_p3s', tries: 1, needs_you: false };
+  assert.notEqual(m.phaseOf(card(p3)), 'P4');
+  const { host, rerender } = await mount(m.PrepushCard, { card: card(p3), bot: 'Quant' });
+  for (const key of ['secrets', 'tests', 'review']) assert.equal(expanded(host, key), 'false', `${key} closed outside P4`);
+  assert.equal(host.querySelectorAll('[data-finding]').length, 0);
+  for (const raw of [fx.PP_BLOCKED, fx.PP_MANY]) {
+    const { host: h } = await mount(m.PrepushCard, { card: card(raw), bot: 'Pixel' });
+    assert.equal(h.querySelectorAll('[aria-expanded="true"]').length, 0, `${raw.id}: nothing open`);
+  }
+  await rerender({ card: card({ ...p3, tries: 2, needs_you: true }), bot: 'Quant' });
+  assert.equal(expanded(host, 'secrets'), 'true');
+  assert.equal(expanded(host, 'review'), 'true');
+  assert.equal(expanded(host, 'tests'), 'false');
 });

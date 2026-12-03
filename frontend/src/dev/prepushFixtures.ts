@@ -119,6 +119,32 @@ export const PP_NEEDS_YOU_REVIEW = {
   ]),
 };
 
+/**
+ * prepush-last-try F (Ada, Dec 3): P4 with a gitleaks blocker and a review blocker, plus a tamper row that
+ * only notes (medium, not in `blockers`). Both holding rows start open; the tests row stays closed.
+ */
+export const PP_NEEDS_YOU_SECRETS = {
+  ...base, id: 'pp_needs_secrets', status: 'blocked', tries: 2, needs_you: true, created_at: PP_T0 + 6 * min, updated_at: PP_T0 + 8 * min,
+  checks: [
+    row('secrets', 'hit', '1 possible secret in the diff'),
+    pass('pkgs', "No new package that doesn't exist"),
+    row('tests', 'hit', '1 test removed, skipped or weakened'),
+    pass('risk', 'Low risk'),
+    row('review', 'hit', '1 finding to fix'),
+    ALL_PASS[5],
+  ],
+  blockers: [keyBlocker, { source: 'review', severity: 'high', title: 'Sign-in redirect drops the return path', file: 'frontend/src/auth.ts', line: 42 }],
+  card: inner(
+    [
+      KEY_FINDING,
+      { id: 't1', source: 'tamper', severity: 'medium', title: 'A test now skips the empty inbox case', file: 'frontend/tests/inbox.test.mjs', line: 31, state: 'open' },
+      { id: 'r2', source: 'review', severity: 'high', title: 'Sign-in redirect drops the return path', file: 'frontend/src/auth.ts', line: 42, detail: 'After sign-in the person lands on Home, not the Inbox they opened.', state: 'open' },
+      NIT,
+    ],
+    { security: { secrets: { state: 'hit', count: 1 }, packages: { state: 'pass', count: 0 }, semgrep: { state: 'not_run', count: 0, reason: "semgrep isn't installed on the server" } } },
+  ),
+};
+
 const why = 'Didn\'t run: the checks took longer than 12 minutes';
 export const PP_FAILED = {
   ...base, id: 'pp_failed', status: 'failed', diffstat: null,

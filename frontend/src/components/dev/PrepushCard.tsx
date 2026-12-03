@@ -87,14 +87,17 @@ const Finding: React.FC<{ f: PrepushFinding; holds: boolean }> = ({ f, holds }) 
   </li>
 );
 
-const Row: React.FC<{ k: PrepushCheck; card: Card; hidePhone: boolean; openFirst?: boolean }> = ({ k, card, hidePhone, openFirst = false }) => {
-  // prepush-last-try F: when the card needs the person, the review's findings start open. Hide still works.
+const Row: React.FC<{ k: PrepushCheck; card: Card; hidePhone: boolean; needsYou?: boolean }> = ({ k, card, hidePhone, needsYou = false }) => {
+  const { holds, noted } = k.state === 'hit' ? rowFindingGroups(card, k.key) : { holds: [], noted: [] };
+  // prepush-last-try F (Ada, Dec 3): when the card needs the person, every row with a finding that holds
+  // the push starts open (secrets, packages, tamper, review alike); rows with only noted findings stay
+  // closed. Hide still works; a move into P4 while on screen opens the same rows.
+  const openFirst = needsYou && holds.length > 0;
   const [show, setShow] = useState(openFirst);
   useEffect(() => {
     if (openFirst) setShow(true);
   }, [openFirst]);
   const id = useId();
-  const { holds, noted } = k.state === 'hit' ? rowFindingGroups(card, k.key) : { holds: [], noted: [] };
   const count = holds.length + noted.length;
   const dim = k.state === 'not_installed';
   // A hit the server doesn't count as a blocker (risk, a low tamper or review finding): the LED stays
@@ -513,7 +516,7 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
             </li>
           )}
           {card.checks.map((k) => (
-            <Row key={k.key} k={k} card={card} openFirst={phase === 'P4' && k.key === 'review'} hidePhone={(fold && k.state === 'pass' && !unfold) || k.state === 'not_installed'} />
+            <Row key={k.key} k={k} card={card} needsYou={phase === 'P4'} hidePhone={(fold && k.state === 'pass' && !unfold) || k.state === 'not_installed'} />
           ))}
         </ul>
       )}
