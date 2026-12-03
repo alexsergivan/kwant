@@ -15,6 +15,7 @@ use axum::{
 };
 use kwnt::{
     broker::PermissionBroker,
+    drivers::events::RuntimeEvent,
     config::Config,
     db::{
         models::{Kwant, NewKwant, NewTeam},
@@ -36,10 +37,10 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 use tempfile::{tempdir, TempDir};
+use tokio::sync::broadcast::{error::TryRecvError, Receiver};
 use tower::ServiceExt;
 
 const TOKEN: &str = "project-map-test-token-0123456789abcdef";
-const KEY: &str = "you/app";
 
 async fn setup() -> (Router, AppState, TempDir) {
     let tmp = tempdir().unwrap();
@@ -169,80 +170,140 @@ fn map_args(edges: Value) -> Value {
     })
 }
 
+/// The `dev_card` events of maps sent so far: `(id, status)`.
+fn map_cards(rx: &mut Receiver<RuntimeEvent>) -> Vec<(String, String)> {
+    let mut out = vec![];
+    loop {
+        match rx.try_recv() {
+            Ok(RuntimeEvent::DevCard { id, kind, status, .. }) if kind == "map" => out.push((id, status)),
+            Ok(_) | Err(TryRecvError::Lagged(_)) => {}
+            Err(_) => return out,
+        }
+    }
+}
+
+struct World {
+    app: Router,
+    state: AppState,
+    lead: Kwant,
+    head: String,
+    key: String,
+    q: String,
+    _tmp: TempDir,
+}
+
+impl World {
+    /// A space whose team "App" (lead Ada) works in a committed repo that Dev mode watches as `key`.
+    async fn new(key: &str) -> World {
+        draw::hold_turns_for_tests(true);
+        let (app, state, tmp) = setup().await;
+        let (dir, head) = repo(tmp.path());
+        let lead = bot(&state, "Ada").await;
+        let team = NewTeam {
+            name: "App".into(),
+            description: None,
+            icon: None,
+            lead_kwant_id: lead.id.clone(),
+            member_kwants: vec![lead.id.clone()],
+            workspace_path: Some(dir.to_string_lossy().to_string()),
+            repo_url: None,
+        };
+        let team_id = state.db.create_team(&SpaceId::default_space(), &team).await.unwrap().id;
+        state.db.add_dev_repo_git(SpaceId::default_space().as_str(), key, Some(&team_id), key, None, "main", &dir.to_string_lossy(), "team").await.unwrap();
+        let q = format!("?repo={}", key.replace('/', "%2F"));
+        World { app, state, lead, head, key: key.into(), q, _tmp: tmp }
+    }
+
+    async fn get(&self) -> Value {
+        let (status, body) = call(&self.app, "GET", &uri(&format!("dev/map{}", self.q)), None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body
+    }
+
+    async fn press(&self) -> (StatusCode, Value) {
+        call(&self.app, "POST", &uri(&format!("dev/map/draw{}", self.q)), None).await
+    }
+
+    /// The chat of the drawing that runs now.
+    fn thread(&self) -> String {
+        draw::drawing_thread(SpaceId::default_space().as_str(), &self.key).expect("a drawing is open")
+    }
+}
+
 #[tokio::test]
 async fn get_is_null_until_a_drawing_saves_and_draw_runs_once_at_a_time() {
-    draw::hold_turns_for_tests(true);
-    let (app, state, tmp) = setup().await;
-    let (dir, head) = repo(tmp.path());
-    let lead = bot(&state, "Ada").await;
-    let team = NewTeam {
-        name: "App".into(),
-        description: None,
-        icon: None,
-        lead_kwant_id: lead.id.clone(),
-        member_kwants: vec![lead.id.clone()],
-        workspace_path: Some(dir.to_string_lossy().to_string()),
-        repo_url: None,
-    };
-    let team_id = state.db.create_team(&SpaceId::default_space(), &team).await.unwrap().id;
+    let w = World::new("you/app").await;
+    let (app, state, lead, head, q) = (&w.app, &w.state, &w.lead, &w.head, &w.q);
     let space = SpaceId::default_space();
-    state.db.add_dev_repo_git(space.as_str(), KEY, Some(&team_id), KEY, None, "main", &dir.to_string_lossy(), "team").await.unwrap();
-    let q = format!("?repo={}", KEY.replace('/', "%2F"));
+    let mut rx = state.event_sender.subscribe();
 
     // Nothing drawn yet
-    assert_eq!(call(&app, "GET", &uri(&format!("dev/map{q}")), None).await, (StatusCode::OK, json!({"map": null, "stale": null})));
-    assert_eq!(call(&app, "GET", &uri("dev/map"), None).await.0, StatusCode::BAD_REQUEST);
-    assert_eq!(call(&app, "GET", &uri("dev/map?repo=nobody%2Fnothing"), None).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(w.get().await, json!({"map": null}));
+    assert_eq!(call(app, "GET", &uri("dev/map"), None).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(call(app, "GET", &uri("dev/map?repo=nobody%2Fnothing"), None).await.0, StatusCode::NOT_FOUND);
     // The person's routes: a bot's turn token gets neither
-    let bearer = turn_token(&state, &lead).await;
-    assert_eq!(call(&app, "GET", &uri(&format!("dev/map{q}")), Some(&bearer)).await.0, StatusCode::FORBIDDEN);
-    assert_eq!(call(&app, "POST", &uri(&format!("dev/map/draw{q}")), Some(&bearer)).await.0, StatusCode::FORBIDDEN);
-    assert_eq!(state.db.project_map(space.as_str(), KEY).await.unwrap(), None, "a bot's press changed nothing");
+    let bearer = turn_token(state, lead).await;
+    assert_eq!(call(app, "GET", &uri(&format!("dev/map{q}")), Some(&bearer)).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(call(app, "POST", &uri(&format!("dev/map/draw{q}")), Some(&bearer)).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(state.db.project_map(space.as_str(), &w.key).await.unwrap(), None, "a bot's press changed nothing");
 
-    // Draw: the map is drawing; a second press does nothing
-    let (status, body) = call(&app, "POST", &uri(&format!("dev/map/draw{q}")), None).await;
-    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-    assert_eq!((body["started"].clone(), body["stale"].clone()), (json!(true), json!({"kind": "drawing"})));
-    let thread = body["thread_id"].as_str().unwrap().to_string();
-    assert_eq!(call(&app, "GET", &uri(&format!("dev/map{q}")), None).await.1, json!({"map": null, "stale": {"kind": "drawing"}}));
-    let (status, again) = call(&app, "POST", &uri(&format!("dev/map/draw{q}")), None).await;
-    assert_eq!((status, again), (StatusCode::OK, json!({"started": false, "stale": {"kind": "drawing"}})));
-    let session = draw::peek(&thread).expect("the first press's drawing is still the open one");
+    // The first press: 202 with a placeholder map that is drawing; GET shows the same
+    let (status, first) = w.press().await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{first}");
+    let map = &first["map"];
+    let stale = map["stale"].clone();
+    assert_eq!((stale["kind"].clone(), stale["by_bot_id"].clone()), (json!("drawing"), json!(lead.id)));
+    assert!(chrono::DateTime::parse_from_rfc3339(stale["since"].as_str().unwrap()).is_ok(), "{stale}");
+    assert_eq!(map["drawn"], Value::Null, "drawn is only a finished drawing");
+    assert_eq!((map["parts"].clone(), map["edges"].clone(), map["summary"].clone()), (json!([]), json!([]), json!("")));
+    assert_eq!(map["deps"], json!({"registries": [], "links": [], "inside_links": []}));
+    assert_eq!((map["version"].clone(), map["project"]["id"].clone(), map["project"]["branch"].clone()), (json!(1), json!("you/app"), json!("main")));
+    assert_eq!((map["updates"].clone(), map["work"].clone()), (json!([]), json!([])));
+    assert_eq!(first.as_object().unwrap().len(), 1, "POST answers {{map}} like GET");
+    assert_eq!(w.get().await, first);
+    // A second press: 200, the same body, nothing else happens
+    let thread = w.thread();
+    assert_eq!(w.press().await, (StatusCode::OK, first.clone()));
+    assert_eq!(w.thread(), thread, "no second drawing");
+    let session = draw::peek(&thread).unwrap();
     assert_eq!((session.kwant_id.as_str(), session.reason.as_str()), (lead.id.as_str(), "first"));
 
-    // A refused map: one line, nothing stored
+    // A refused map: one line, the placeholder stays
     let bad = map_args(json!([{"from": "app", "to": "ghost", "kind": "calls"}]));
-    let (line, is_error) = draw::call(&state, &thread, draw::SAVE_TOOL, &bad).await;
+    let (line, is_error) = draw::call(state, &thread, draw::SAVE_TOOL, &bad).await;
     assert!(is_error);
     assert_eq!(line, "The arrow from \"app\" to \"ghost\" names \"ghost\", which isn't a part on the map.");
-    assert_eq!(call(&app, "GET", &uri(&format!("dev/map{q}")), None).await.1["map"], Value::Null);
+    assert_eq!(w.get().await, first);
     // Another tool in a drawing turn is refused
-    assert_eq!(draw::call(&state, &thread, "memory_add", &json!({})).await, (draw::REFUSED_TEXT.to_string(), true));
+    assert_eq!(draw::call(state, &thread, "memory_add", &json!({})).await, (draw::REFUSED_TEXT.to_string(), true));
+    assert_eq!(map_cards(&mut rx), vec![], "no event until the drawing ends");
 
-    // A good map: stored with kwant's flags and the repo's deps
+    // A good map: stored with kwant's flags and the repo's deps; stale clears; the tab hears "ready"
     let good = map_args(json!([
         {"from": "app", "to": "signin", "label": "checks", "kind": "calls"},
         {"from": "app", "to": "data", "kind": "feeds"},
         {"from": "ci", "to": "github", "kind": "deploys"}
     ]));
-    let (line, is_error) = draw::call(&state, &thread, draw::SAVE_TOOL, &good).await;
+    let (line, is_error) = draw::call(state, &thread, draw::SAVE_TOOL, &good).await;
     assert!(!is_error, "{line}");
     assert_eq!(line, "Saved the map: 4 parts inside, 1 outside, 3 arrows, 2 links to other folders or repos.");
-    assert!(draw::call(&state, &thread, draw::SAVE_TOOL, &good).await.1, "one save per drawing");
+    assert_eq!(map_cards(&mut rx), vec![("map:you/app".to_string(), "ready".to_string())]);
+    assert!(draw::call(state, &thread, draw::SAVE_TOOL, &good).await.1, "one save per drawing");
+    draw::after_turn(state, &thread, None).await;
+    assert_eq!(map_cards(&mut rx), vec![], "a saved drawing's end sends nothing more");
 
-    let (status, body) = call(&app, "GET", &uri(&format!("dev/map{q}")), None).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["stale"], Value::Null);
+    let body = w.get().await;
     let map = &body["map"];
+    assert_eq!(map["stale"], Value::Null);
     assert_eq!(map["version"], json!(1));
-    assert_eq!(map["project"]["id"], json!(KEY));
+    assert_eq!(map["project"]["id"], json!("you/app"));
     assert_eq!(map["project"]["branch"], json!("main"));
     assert_eq!(map["project"]["folders"][0]["id"], json!("main"));
     assert_eq!(map["drawn"]["sha"], json!(head));
     assert_eq!(map["drawn"]["by_bot_id"], json!(lead.id));
     assert_eq!(map["drawn"]["reason"], json!("first"));
     assert_eq!(map["drawn"]["from"], json!(["folders", "Cargo.toml", "README.md"]), "a path outside the repo isn't kept");
-    assert_eq!((map["updates"].clone(), map["work"].clone(), map["stale"].clone()), (json!([]), json!([]), Value::Null));
+    assert_eq!((map["updates"].clone(), map["work"].clone()), (json!([]), json!([])));
     let flags = |id: &str| map["parts"].as_array().unwrap().iter().find(|p| p["id"] == id).unwrap()["flags"].clone();
     // The bot's risk_rule money flag is dropped; kwant's own sign-in flag comes first, the bot's own read stays
     assert_eq!(
@@ -266,26 +327,62 @@ async fn get_is_null_until_a_drawing_saves_and_draw_runs_once_at_a_time() {
     assert_eq!(links[0]["where"]["exists"], json!(true));
     assert_eq!(links[0]["declared_in"], json!([{"file": "Cargo.toml", "line": 6, "text": "engine-core = { path = \"../engine-core\" }"}]));
     assert_eq!(links[0]["used_by"], json!(["app"]));
-    assert_eq!((links[0]["linked"].clone(), links[0]["can_add"].clone(), links[0]["why_not"].clone()), (json!(false), json!(false), json!("Adding other folders comes in a later kwant")));
+    assert_eq!((links[0]["linked"].clone(), links[0]["can_add"].clone(), links[0]["why_not"].clone()), (json!(false), json!(false), json!("Adding it to this project comes in a later version.")));
     assert_eq!(links[1]["kind"], json!("git_repo"));
     assert_eq!(links[1]["where"], json!({"url": "github.com/you/indicators", "ref": "v0.4", "copy_here": false}));
     assert!(!links[1]["declared_in"][0]["text"].as_str().unwrap().contains("tok@"), "no password in a stored line");
     assert!(links.iter().all(|l| l.get("peek").is_none()));
 
-    // Draw again, then the turn ends without a save: the old map stays and says why
-    let (status, body) = call(&app, "POST", &uri(&format!("dev/map/draw{q}")), None).await;
-    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-    let thread2 = body["thread_id"].as_str().unwrap().to_string();
+    // A redraw: 202, the stored map with only stale set to drawing (drawn unchanged)
+    let saved = body["map"].clone();
+    let (status, redraw) = w.press().await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{redraw}");
+    let stale = redraw["map"]["stale"].clone();
+    assert_eq!((stale["kind"].clone(), stale["by_bot_id"].clone()), (json!("drawing"), json!(lead.id)));
+    let mut same = redraw["map"].clone();
+    same["stale"] = Value::Null;
+    assert_eq!(same, saved, "a redraw changes nothing but stale");
+    let thread2 = w.thread();
+    assert_ne!(thread2, thread);
     assert_eq!(draw::peek(&thread2).unwrap().reason, "by_hand");
-    assert_eq!(call(&app, "GET", &uri(&format!("dev/map{q}")), None).await.1["map"]["stale"], json!({"kind": "drawing"}));
-    draw::after_turn(&state, &thread2, None).await;
-    let body = call(&app, "GET", &uri(&format!("dev/map{q}")), None).await.1;
-    let why = json!({"kind": "draw_failed", "why": "The bot ended without saving a map; press Draw to try again."});
-    assert_eq!(body["stale"], why);
-    assert_eq!(body["map"]["stale"], why);
-    assert_eq!(body["map"]["drawn"]["sha"], json!(head), "the old map is kept");
+    assert_eq!(w.press().await, (StatusCode::OK, redraw.clone()), "the second press of a redraw does nothing");
+
+    // The turn ends without a save: the old map stays, stale says why, the tab hears "failed"
+    draw::after_turn(state, &thread2, None).await;
+    let body = w.get().await;
+    assert_eq!(body["map"]["stale"], json!({"kind": "draw_failed", "why": "The bot ended without saving a map; press Draw to try again."}));
+    let mut same = body["map"].clone();
+    same["stale"] = Value::Null;
+    assert_eq!(same, saved, "the old map is kept");
+    assert_eq!(map_cards(&mut rx), vec![("map:you/app".to_string(), "failed".to_string())]);
     // The ended drawing's tool does nothing now
-    assert!(draw::call(&state, &thread2, draw::SAVE_TOOL, &good).await.1);
+    assert!(draw::call(state, &thread2, draw::SAVE_TOOL, &good).await.1);
     // And Draw can be pressed again
-    assert_eq!(call(&app, "POST", &uri(&format!("dev/map/draw{q}")), None).await.0, StatusCode::ACCEPTED);
+    assert_eq!(w.press().await.0, StatusCode::ACCEPTED);
+}
+
+#[tokio::test]
+async fn a_first_drawing_that_ends_without_a_save_leaves_the_placeholder_failed() {
+    let w = World::new("you/first").await;
+    let mut rx = w.state.event_sender.subscribe();
+    let (status, first) = w.press().await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{first}");
+    let thread = w.thread();
+    draw::after_turn(&w.state, &thread, Some("the drawing took longer than 15 minutes".into())).await;
+
+    let body = w.get().await;
+    let map = &body["map"];
+    assert_eq!(map["stale"], json!({"kind": "draw_failed", "why": "The drawing took longer than 15 minutes; press Draw to try again."}));
+    assert_eq!((map["drawn"].clone(), map["parts"].clone(), map["edges"].clone()), (Value::Null, json!([]), json!([])), "parts stay as they were");
+    assert_eq!(map_cards(&mut rx), vec![("map:you/first".to_string(), "failed".to_string())]);
+    // A second end of the same drawing changes nothing and sends nothing
+    draw::after_turn(&w.state, &thread, None).await;
+    assert_eq!(map_cards(&mut rx), vec![]);
+
+    // The next press is still the first drawing
+    let (status, again) = w.press().await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{again}");
+    assert_eq!(again["map"]["stale"]["kind"], json!("drawing"));
+    assert_eq!(again["map"]["drawn"], Value::Null);
+    assert_eq!(draw::peek(&w.thread()).unwrap().reason, "first");
 }

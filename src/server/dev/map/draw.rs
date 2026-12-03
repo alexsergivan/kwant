@@ -1,19 +1,24 @@
 //! The map's routes, its drawing turn and the turn's one tool (brief items 4 and 5).
 //!
-//! `GET /api/spaces/:id/dev/map?repo=<key>` returns `{map, stale}`. `POST …/dev/map/draw?repo=<key>`
+//! `GET /api/spaces/:id/dev/map?repo=<key>` returns `{map}`. `POST …/dev/map/draw?repo=<key>`
 //! starts a turn of the repo's team lead in its own chat, "Draw the project map for <repo>", with
-//! one fixed instruction. The turn only reads (like a Jira brief turn: [`MapApprover`]) and
-//! ends with `project_map_save`, which checks the map, adds kwant's own flags and the repo's deps,
-//! and stores it. While it runs the map's `stale` is `{"kind":"drawing"}`; a turn that ends
-//! without a saved map leaves `{"kind":"draw_failed","why":…}` and keeps the old map.
+//! one fixed instruction, and answers `{map}` too (202 when it started one, 200 when a drawing
+//! already runs). The turn only reads (like a Jira brief turn: [`MapApprover`]) and ends with
+//! `project_map_save`, which checks the map, adds kwant's own flags and the repo's deps, and
+//! stores it. While it runs the map's `stale` is `{"kind":"drawing","by_bot_id","since"}` and
+//! `drawn` stays the last finished drawing (null on a first one, whose map is a placeholder with
+//! no parts); a turn that ends without a saved map leaves `{"kind":"draw_failed","why":…}` and
+//! keeps the old map. Either ending sends `dev_card {kind:"map", id:"map:<repo key>"}` (Ada's
+//! contract decision, brief.md).
 
 use super::check::{self, MAX_FROM, MAX_SUMMARY};
 use super::deps::{self, Place, MAX_MANIFEST_BYTES};
 use super::{flags, Edge, Part, MAIN_FOLDER, VERSION};
 use crate::db::dev_mode::DevRepoRow;
 use crate::db::models::{Kwant, Team};
-use crate::db::project_map::{ProjectMapRow, STALE_DRAWING};
+use crate::db::project_map::{stale_drawing, ProjectMapRow};
 use crate::db::spaces::SpaceId;
+use crate::drivers::events::RuntimeEvent;
 use crate::mcp::{ApprovalOutcome, ToolApprovalRequest, ToolApprover, SELF_SERVER_NAME};
 use crate::server::continuity::SelfScope;
 use crate::server::dev::git::Repo;
@@ -107,6 +112,21 @@ pub fn peek(thread_id: &str) -> Option<Session> {
     sessions().get(thread_id).cloned()
 }
 
+/// The chat of the open drawing of `repo_key` in `space_id`, if one is open.
+pub fn drawing_thread(space_id: &str, repo_key: &str) -> Option<String> {
+    sessions().values().find(|s| s.space_id == space_id && s.repo_key == repo_key && !s.saved).map(|s| s.thread_id.clone())
+}
+
+/// The `dev_card` id of a repo's map.
+pub fn card_id(repo_key: &str) -> String {
+    format!("map:{repo_key}")
+}
+
+/// Sends `dev_card {kind:"map", id:"map:<repo key>", status}`: the Map tab re-reads on it.
+fn notify(state: &AppState, space_id: &str, repo_key: &str, status: &str) {
+    let _ = state.event_sender.send(RuntimeEvent::DevCard { space_id: space_id.into(), id: card_id(repo_key), kind: "map".into(), status: status.into() });
+}
+
 /// The drawing chat `scope`'s turn belongs to, when it is a drawing turn: a running turn of
 /// that kwant with [`MAP_PURPOSE`], in a chat with an open ledger for that kwant.
 pub fn map_thread(state: &AppState, scope: &SelfScope) -> Option<String> {
@@ -144,14 +164,33 @@ fn parse(text: Option<&str>) -> Value {
     text.and_then(|t| serde_json::from_str(t).ok()).unwrap_or(Value::Null)
 }
 
-/// `{map, stale}`: the stored map with its current `stale`, or `map: null`.
+/// `{map}`: the stored map with its current `stale`, or `map: null` before the first press.
 pub fn body(row: Option<&ProjectMapRow>) -> Value {
     let stale = parse(row.and_then(|r| r.stale.as_deref()));
     let mut map = parse(row.and_then(|r| r.map.as_deref()));
     if let Some(m) = map.as_object_mut() {
-        m.insert("stale".into(), stale.clone());
+        m.insert("stale".into(), stale);
     }
-    json!({"map": map, "stale": stale})
+    json!({"map": map})
+}
+
+/// `project` of a map: the repo, its watched branch and its one folder (`~` for the home folder).
+fn project(row: &DevRepoRow, root: Option<&Path>, home: Option<&Path>) -> Value {
+    let name = row.repo.rsplit('/').next().unwrap_or(&row.repo).to_string();
+    let path = root.map(|r| match home.and_then(|h| r.strip_prefix(h).ok()) {
+        Some(rest) => format!("~/{}", rest.display()),
+        None => r.display().to_string(),
+    });
+    json!({"id": row.key, "name": name, "repo": row.repo, "branch": row.branch,
+        "folders": [{"id": MAIN_FOLDER, "name": name, "path": path, "kind": "main"}]})
+}
+
+/// What a first press stores until the save lands: a map with no parts and `drawn: null`.
+pub fn placeholder(project: Value, stale: Value) -> Value {
+    json!({
+        "version": VERSION, "project": project, "drawn": null, "stale": stale, "updates": [], "summary": "",
+        "parts": [], "edges": [], "deps": deps::Deps::default(), "work": [],
+    })
 }
 
 /// `GET /api/spaces/:id/dev/map?repo=<key>`.
@@ -211,19 +250,24 @@ pub async fn draw(State(state): State<AppState>, headers: HeaderMap, UrlPath(id)
         Ok(m) => m,
         Err(e) => return internal(e),
     };
+    let root = folder_of(&row, Some(&team));
     let draw_id = uuid::Uuid::new_v4().to_string();
     let now = Utc::now();
     let retake = now - chrono::Duration::from_std(RETAKE_AFTER).unwrap_or_default();
-    match state.db.claim_project_map_draw(&sp, &key, &draw_id, now, retake).await {
+    let stale = stale_drawing(&lead.id, now);
+    let empty = placeholder(project(&row, root.as_deref(), dirs::home_dir().as_deref()), parse(Some(&stale)));
+    match state.db.claim_project_map_draw(&sp, &key, &draw_id, &stale, &empty.to_string(), now, retake).await {
         Ok(true) => {}
-        Ok(false) => return not_started(&state, &sp, &key).await,
+        Ok(false) => return answer(&state, &sp, &key, StatusCode::OK).await,
         Err(e) => return internal(e),
     }
     let fail = |why: &'static str| {
         let (state, sp, key, draw_id) = (state.clone(), sp.clone(), key.clone(), draw_id.clone());
         async move {
-            let _ = state.db.fail_project_map_draw(&sp, &key, &draw_id, why, Utc::now()).await;
-            not_started(&state, &sp, &key).await
+            if matches!(state.db.fail_project_map_draw(&sp, &key, &draw_id, why, Utc::now()).await, Ok(true)) {
+                notify(&state, &sp, &key, "failed");
+            }
+            answer(&state, &sp, &key, StatusCode::OK).await
         }
     };
     if !matches!(state.db.take_dev_call(&sp).await, Ok(true)) {
@@ -234,11 +278,12 @@ pub async fn draw(State(state): State<AppState>, headers: HeaderMap, UrlPath(id)
         Ok(t) => t,
         Err(e) => {
             tracing::warn!(repo = %key, error = %e, "dev: could not open the map's chat");
-            return fail("kwant couldn't open the map's chat; press Draw to try again.").await;
+            return fail("The map's chat couldn't be opened; press Draw to try again.").await;
         }
     };
-    let root = folder_of(&row, Some(&team));
-    let reason = if before.as_ref().is_some_and(|m| m.map.is_some()) { "by_hand" } else { "first" };
+    // A placeholder from a first press that failed has `drawn: null`: the next one is still the first
+    let drawn_before = before.as_ref().is_some_and(|m| parse(m.map.as_deref())["drawn"].is_object());
+    let reason = if drawn_before { "by_hand" } else { "first" };
     open(Session {
         space_id: sp.clone(),
         repo_key: key.clone(),
@@ -258,12 +303,13 @@ pub async fn draw(State(state): State<AppState>, headers: HeaderMap, UrlPath(id)
             after_turn(&state, &thread_id, result.err()).await;
         });
     }
-    (StatusCode::ACCEPTED, Json(json!({"started": true, "stale": parse(Some(STALE_DRAWING)), "thread_id": thread.id}))).into_response()
+    answer(&state, &sp, &key, StatusCode::ACCEPTED).await
 }
 
-async fn not_started(state: &AppState, sp: &str, key: &str) -> Response {
+/// `{map}` as GET shows it, with `status`.
+async fn answer(state: &AppState, sp: &str, key: &str, status: StatusCode) -> Response {
     match state.db.project_map(sp, key).await {
-        Ok(m) => Json(json!({"started": false, "stale": body(m.as_ref())["stale"]})).into_response(),
+        Ok(m) => (status, Json(body(m.as_ref()))).into_response(),
         Err(e) => internal(e),
     }
 }
@@ -306,8 +352,10 @@ pub async fn after_turn(state: &AppState, thread_id: &str, error: Option<String>
         Some(_) => "The bot couldn't finish the drawing; press Draw to try again.",
         None => "The bot ended without saving a map; press Draw to try again.",
     };
-    if let Err(e) = state.db.fail_project_map_draw(&s.space_id, &s.repo_key, &s.draw_id, why, Utc::now()).await {
-        tracing::warn!(error = %e, "dev: could not record a failed map drawing");
+    match state.db.fail_project_map_draw(&s.space_id, &s.repo_key, &s.draw_id, why, Utc::now()).await {
+        Ok(true) => notify(state, &s.space_id, &s.repo_key, "failed"),
+        Ok(false) => {}
+        Err(e) => tracing::warn!(error = %e, "dev: could not record a failed map drawing"),
     }
 }
 
@@ -453,17 +501,12 @@ async fn save(state: &AppState, s: &Session, args: &Value) -> Result<String, Str
     let mut found = deps::read(&read.manifests, &Place { root: s.root.clone(), home: home.clone() });
     deps::fill_used_by(&mut found, &parts);
     let from: Vec<String> = a.from.into_iter().map(|f| f.trim().to_string()).filter(|f| f == "folders" || check::inside_repo(f)).take(MAX_FROM).collect();
-    let row = state.db.dev_repo(&s.space_id, &s.repo_key).await.ok().flatten();
-    let (repo, branch) = row.as_ref().map(|r| (r.repo.clone(), r.branch.clone())).unwrap_or_default();
-    let name = repo.rsplit('/').next().unwrap_or(&repo).to_string();
-    let path = s.root.as_ref().map(|r| match home.as_deref().and_then(|h| r.strip_prefix(h).ok()) {
-        Some(rest) => format!("~/{}", rest.display()),
-        None => r.display().to_string(),
-    });
+    let Some(row) = state.db.dev_repo(&s.space_id, &s.repo_key).await.ok().flatten() else {
+        return Err("Dev mode doesn't watch this repo any more; nothing was saved.".into());
+    };
     let map = json!({
         "version": VERSION,
-        "project": {"id": s.repo_key, "name": name, "repo": repo, "branch": branch,
-            "folders": [{"id": MAIN_FOLDER, "name": name, "path": path, "kind": "main"}]},
+        "project": project(&row, s.root.as_deref(), home.as_deref()),
         "drawn": {"at": Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true), "sha": read.sha, "by_bot_id": s.kwant_id,
             "from": from, "reason": s.reason, "after_changes": []},
         "stale": null,
@@ -475,7 +518,7 @@ async fn save(state: &AppState, s: &Session, args: &Value) -> Result<String, Str
         "work": [],
     });
     match state.db.save_project_map(&s.space_id, &s.repo_key, &s.draw_id, &map.to_string(), Utc::now()).await {
-        Ok(true) => {}
+        Ok(true) => notify(state, &s.space_id, &s.repo_key, "ready"),
         Ok(false) => return Err("A newer drawing replaced this one; nothing was saved.".into()),
         Err(e) => {
             tracing::warn!(error = %e, "dev: could not save a project map");
@@ -576,8 +619,8 @@ mod tests {
     }
 
     #[test]
-    fn get_shows_stale_on_the_map_and_on_its_own() {
-        assert_eq!(body(None), json!({"map": null, "stale": null}));
+    fn get_shows_stale_on_the_map_and_a_first_press_a_placeholder() {
+        assert_eq!(body(None), json!({"map": null}));
         let row = |map: Option<&str>, stale: Option<&str>| ProjectMapRow {
             space_id: "s".into(),
             repo_key: "k".into(),
@@ -587,8 +630,22 @@ mod tests {
             drawing_since: None,
             updated_at: Utc::now(),
         };
-        assert_eq!(body(Some(&row(None, Some(STALE_DRAWING)))), json!({"map": null, "stale": {"kind": "drawing"}}));
-        assert_eq!(body(Some(&row(Some(r#"{"version":1,"stale":null}"#), Some(STALE_DRAWING)))), json!({"map": {"version": 1, "stale": {"kind": "drawing"}}, "stale": {"kind": "drawing"}}));
+        let at = Utc::now();
+        let drawing = stale_drawing("ada", at);
+        let since = at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        assert_eq!(parse(Some(&drawing)), json!({"kind": "drawing", "by_bot_id": "ada", "since": since}));
+        assert_eq!(
+            body(Some(&row(Some(r#"{"version":1,"stale":null}"#), Some(&drawing)))),
+            json!({"map": {"version": 1, "stale": {"kind": "drawing", "by_bot_id": "ada", "since": since}}})
+        );
+        // The placeholder has every key of a full map (project-map/examples/kwant.map.json)
+        let full: Value = serde_json::from_str(include_str!("fixtures/kwant.map.json")).unwrap();
+        let empty = placeholder(json!({"id": "you/app"}), parse(Some(&drawing)));
+        let keys = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+        assert_eq!(keys(&empty), keys(&full));
+        assert_eq!(keys(&empty["deps"]), keys(&full["deps"]));
+        assert_eq!((empty["drawn"].clone(), empty["parts"].clone(), empty["edges"].clone()), (Value::Null, json!([]), json!([])));
+        assert_eq!(card_id("you/app"), "map:you/app");
         assert!(prompt("you/app", None).contains(SAVE_TOOL));
     }
 }

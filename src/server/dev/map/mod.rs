@@ -21,7 +21,7 @@ pub const VERSION: u32 = 1;
 /// The id of the repo's own folder in `project.folders`.
 pub const MAIN_FOLDER: &str = "main";
 /// What a link to another folder or repo says about adding it (B2 adds them).
-pub const WHY_NOT_YET: &str = "Adding other folders comes in a later kwant";
+pub const WHY_NOT_YET: &str = "Adding it to this project comes in a later version.";
 
 /// One box on the map.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
