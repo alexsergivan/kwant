@@ -152,9 +152,9 @@ async fn the_list_has_kwant_default_first_and_the_later_ones_name_only() {
                 "cost_line": "the baseline"
             })
         );
-        // "Coming later: OpenSpec · Superpowers"
+        // Nothing is coming later: every built-in is available
         let later: Vec<&str> = list.iter().filter(|f| f["available"] == false).map(|f| f["name"].as_str().unwrap()).collect();
-        assert_eq!(later.join(" · "), "OpenSpec · Superpowers");
+        assert!(later.is_empty(), "{later:?}");
         for f in list.iter().filter(|f| f["available"] == false) {
             assert_eq!(f["steps"], json!([]), "{f}");
             assert_eq!(f["roles"], json!([]), "{f}");
@@ -243,6 +243,39 @@ async fn the_list_offers_spec_kit_with_its_steps_roles_and_source_line() {
 }
 
 #[tokio::test]
+async fn the_list_offers_superpowers_with_its_steps_roles_and_source_line() {
+    let (app, _state, _tmp) = setup().await;
+    let (s, v) = call(&app, "GET", "/api/frameworks", None, None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let sp = v.as_array().unwrap().iter().find(|f| f["id"] == "superpowers").unwrap().clone();
+    assert_eq!(
+        sp,
+        json!({
+            "id": "superpowers",
+            "name": "Superpowers",
+            "available": true,
+            "best_for": "Disciplined build loops: tests first, a review between tasks.",
+            "steps": [
+                { "id": "brainstorm", "label": "Brainstorm", "role_id": "lead", "asks_person": true },
+                { "id": "plan", "label": "Plan", "role_id": "lead", "asks_person": true },
+                { "id": "build", "label": "Build", "role_id": "dev", "asks_person": false },
+                { "id": "review", "label": "Code review", "role_id": "reviewer", "asks_person": false },
+                { "id": "finish", "label": "Finish", "role_id": "dev", "asks_person": true }
+            ],
+            "short_steps": null,
+            "roles": [
+                { "role_id": "lead", "label": "Lead" },
+                { "role_id": "dev", "label": "Builder" },
+                { "role_id": "reviewer", "label": "Reviewer" }
+            ],
+            "files_line": "Writes its designs and plans in docs/superpowers/ in your repo.",
+            "source_line": "Compatible with Superpowers v7 · by Jesse Vincent · MIT · kwant is not affiliated",
+            "cost_line": null
+        })
+    );
+}
+
+#[tokio::test]
 async fn a_bmad_team_gives_the_lead_the_roles_nobody_was_made_for() {
     let (app, state, _tmp) = setup().await;
     let (team, bots) = coding_team(&app, &state, "Big", true).await;
@@ -263,6 +296,59 @@ async fn a_bmad_team_gives_the_lead_the_roles_nobody_was_made_for() {
     let missing: Vec<&str> = v["missing_roles"].as_array().unwrap().iter().map(|m| m["role_id"].as_str().unwrap()).collect();
     assert_eq!(missing, ["analyst", "pm", "ux", "po"]);
     assert!(v["missing_roles"].as_array().unwrap().iter().all(|m| m["covered_by_bot_id"] == json!(lead)));
+}
+
+#[tokio::test]
+async fn the_list_offers_openspec_with_its_steps_roles_and_source_line() {
+    let (app, _state, _tmp) = setup().await;
+    let (s, v) = call(&app, "GET", "/api/frameworks", None, None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let openspec = v.as_array().unwrap().iter().find(|f| f["id"] == "openspec").unwrap().clone();
+    assert_eq!(
+        openspec,
+        json!({
+            "id": "openspec",
+            "name": "OpenSpec",
+            "available": true,
+            "best_for": "Existing code: one change at a time, proposed before it is built.",
+            "steps": [
+                { "id": "explore", "label": "Explore", "role_id": "lead", "asks_person": true },
+                { "id": "propose", "label": "Propose", "role_id": "lead", "asks_person": true },
+                { "id": "apply", "label": "Apply", "role_id": "dev", "asks_person": false },
+                { "id": "verify", "label": "Verify", "role_id": "qa", "asks_person": true },
+                { "id": "archive", "label": "Archive", "role_id": "lead", "asks_person": true }
+            ],
+            "short_steps": ["propose", "apply", "archive"],
+            "roles": [
+                { "role_id": "lead", "label": "Lead" },
+                { "role_id": "dev", "label": "Developer" },
+                { "role_id": "qa", "label": "QA" }
+            ],
+            "files_line": "Writes its files in openspec/ in your repo.",
+            "source_line": "Compatible with OpenSpec v2 · by Fission AI · MIT · kwant is not affiliated",
+            "cost_line": null
+        })
+    );
+}
+
+#[tokio::test]
+async fn an_openspec_team_wears_the_same_hats_as_kwant_default() {
+    let (app, state, _tmp) = setup().await;
+    let (team, bots) = coding_team(&app, &state, "Spec", true).await;
+    let (lead, fe, qa) = (&bots[0].id, &bots[1].id, &bots[2].id);
+    let uri = format!("/api/teams/{}/framework", team["id"].as_str().unwrap());
+    let (s, v) = call(&app, "PUT", &uri, Some(json!({ "framework_id": "openspec" })), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["framework_id"], "openspec");
+    assert_eq!(
+        v["hats"],
+        json!([
+            { "bot_id": lead, "role_ids": ["lead"] },
+            { "bot_id": fe, "role_ids": ["dev"] },
+            { "bot_id": qa, "role_ids": ["qa"] }
+        ])
+    );
+    assert_eq!(v["missing_roles"], json!([]));
 }
 
 #[tokio::test]
@@ -314,8 +400,7 @@ async fn the_person_sets_a_teams_framework_and_bad_values_get_a_plain_400() {
 
     // 400s, each in words, and nothing changes
     let cases = [
-        (json!({ "framework_id": "taskmaster" }), "There's no Framework called \"taskmaster\". Pick one of: kwant (kwant default), bmad (BMad Method), spec-kit (Spec Kit)."),
-        (json!({ "framework_id": "openspec" }), "OpenSpec isn't available yet. Pick one of: kwant (kwant default), bmad (BMad Method), spec-kit (Spec Kit)."),
+        (json!({ "framework_id": "taskmaster" }), "There's no Framework called \"taskmaster\". Pick one of: kwant (kwant default), bmad (BMad Method), openspec (OpenSpec), spec-kit (Spec Kit), superpowers (Superpowers)."),
         (json!({ "stop_mode": "sometimes" }), "stop_mode \"sometimes\" must be \"every\", \"before_build\" or \"never\"."),
         (json!({}), "Send a framework_id, a stop_mode, or both."),
     ];
@@ -366,8 +451,8 @@ async fn a_spaces_default_is_what_new_teams_start_on() {
     assert_eq!(s, StatusCode::OK);
     assert_eq!(v, json!({ "space_id": "spc_default", "default_framework_id": "kwant" }));
 
-    let (s, v) = call(&app, "PUT", uri, Some(json!({ "default_framework_id": "superpowers" })), None).await;
-    assert_eq!((s, v["error"].as_str()), (StatusCode::BAD_REQUEST, Some("Superpowers isn't available yet. Pick one of: kwant (kwant default), bmad (BMad Method), spec-kit (Spec Kit).")));
+    let (s, v) = call(&app, "PUT", uri, Some(json!({ "default_framework_id": "taskmaster" })), None).await;
+    assert_eq!((s, v["error"].as_str()), (StatusCode::BAD_REQUEST, Some("There's no Framework called \"taskmaster\". Pick one of: kwant (kwant default), bmad (BMad Method), openspec (OpenSpec), spec-kit (Spec Kit), superpowers (Superpowers).")));
     let (s, v) = call(&app, "PUT", uri, Some(json!({ "default_framework_id": "nope" })), None).await;
     assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
     let (s, v) = call(&app, "PUT", uri, Some(json!({ "default_framework_id": " kwant " })), None).await;

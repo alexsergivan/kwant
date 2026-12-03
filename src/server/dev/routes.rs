@@ -84,14 +84,17 @@ pub fn ordered_rows(rows: &[DevRepoRow], sources: &[repo::Source]) -> Vec<DevRep
 }
 
 /// `GET /api/spaces/:id/dev_mode` reply (T8): the switch, `repos[]`, the deprecated one-repo
-/// fields (the first watched repo's), `sources`, `status`, `new_reviews` and the forge.
+/// fields (the first watched repo's), `sources`, `status`, `new_reviews`, the forge and
+/// `framework_offers` (df7, [`super::framework_offers`]).
 #[allow(clippy::result_large_err)]
 pub async fn mode_json(state: &AppState, space: &SpaceId) -> Result<Value, Response> {
     repo::reconcile_on_read(state, space).await;
     let row = state.db.dev_mode(space.as_str()).await.map_err(internal)?;
     let rows = state.db.dev_repos(space.as_str()).await.map_err(internal)?;
     let calls = state.db.dev_calls_today(space.as_str()).await.map_err(internal)?;
-    let sources = repo::detect(state, space).await;
+    // Every team's source (df7 groups teams on one repo), then the first of each repo as before
+    let all_sources = repo::detect_all(state, space).await;
+    let sources = repo::dedupe(all_sources.clone());
     let hosts = repo::github_hosts(state).await;
     let teams = state.db.list_teams(space).await.unwrap_or_default();
     let team_name = |id: Option<&str>| id.and_then(|id| teams.iter().find(|t| t.id == id)).map(|t| t.name.clone());
@@ -210,6 +213,8 @@ pub async fn mode_json(state: &AppState, space: &SpaceId) -> Result<Value, Respo
         v["install_hint"] = json!(super::git::INSTALL_HINT);
     }
     v["sources"] = json!(sources);
+    // df7: a Framework whose marker is in a team's checkout, offered once (design §5)
+    v["framework_offers"] = super::framework_offers::offers_json(state, space, &all_sources).await;
     v["new_reviews"] = json!(new_reviews(state, row.as_ref()).await);
     // Where a review would be posted, and as whom (post-to-github.md P7 and its amendment)
     let (forge, login) = super::post::forge_json(state, v["repo"].as_str().is_some_and(|r| !r.is_empty())).await;

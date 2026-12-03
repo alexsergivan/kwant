@@ -275,8 +275,20 @@ mod stage_block_tests {
         assert_eq!(stage_block("taskmaster", "plan", "Lead"), None);
         assert_eq!(stage_block("bmad", "plan", "Lead"), None, "bmad has no plan stage");
         assert_eq!(stage_block("kwant", "deploy", "Lead"), None);
-        // A stub Framework has no stages yet
-        assert_eq!(stage_block("openspec", "plan", "Lead"), None);
+        assert_eq!(stage_block("superpowers", "deploy", "Lead"), None, "superpowers has no deploy stage");
+        assert_eq!(stage_block("openspec", "plan", "Lead"), None, "openspec has no plan stage");
+    }
+
+    #[test]
+    fn an_openspec_step_fits_whole_without_a_cut() {
+        let openspec = methods::get("openspec").unwrap();
+        for s in &openspec.stages {
+            let block = stage_block("openspec", &s.id, "Lead").unwrap();
+            assert!(block.ends_with(s.text.trim_end()), "{}", s.id);
+            assert!(!block.contains("method_doc"), "{} is cut", s.id);
+        }
+        let block = stage_block("openspec", "explore", "Lead").unwrap();
+        assert!(block.starts_with("\n\n[Framework step]\nOpenSpec · step \"Explore\". You are wearing the Lead hat for this step.\n\n"));
     }
 
     #[test]

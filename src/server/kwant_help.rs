@@ -442,7 +442,8 @@ mod tests {
         assert_eq!(a["matches"][0]["source"]["version"], "0.10.4");
         assert_eq!(a["versions"][0]["version"], "0.10.4");
         assert!(!a["answer_md"].as_str().unwrap().is_empty());
-        for q in ["what's new in 0.99.0", "what's new since 0.10.6"] {
+        let since_newest = format!("what's new since {}", manual::VERSION);
+        for q in ["what's new in 0.99.0", since_newest.as_str()] {
             let n = answer(q, json!({}));
             assert_eq!(n["found"], false, "{q}: {n}");
             assert!(n["say"].as_str().unwrap().starts_with("I couldn't find “"), "{n}");

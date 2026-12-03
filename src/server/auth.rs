@@ -1128,6 +1128,9 @@ mod tests {
             (&get, "/api/spaces/s1/dev/reviews"),
             (&post, "/api/spaces/s1/dev/release_notes"),
             (&post, "/api/spaces/s1/dev/backup"),
+            // df7: the Framework offer's Use and Keep kwant default
+            (&post, "/api/spaces/s1/dev/framework-offers/dismiss"),
+            (&post, "/api/spaces/s1/dev/framework-offers/use"),
             (&get, "/api/dev/cards/dvc_1"),
             (&post, "/api/dev/cards/dvc_1/findings/f1"),
             (&post, "/api/dev/cards/dvc_1/post"),
