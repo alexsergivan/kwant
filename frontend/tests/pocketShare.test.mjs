@@ -172,6 +172,42 @@ test('copy invite failure: "Couldn\'t copy", a plain chip', async () => {
   assert.equal(live.querySelector('.kw-chip-ok'), null);
 });
 
+test('phone: the Copy slot turns into the chip in its own box; still a button; sr-only announcement', async () => {
+  await mount(sheet({}, { phone: true }));
+  const before = $('[data-action="copy-invite"]').className;
+  assert.match(before, /min-h-\[52px\]/);
+  await click($('[data-action="copy-invite"]'));
+  const chip = $('[data-action="copy-invite"]');
+  assert.equal(chip.tagName, 'BUTTON', 'still a button');
+  assert.equal(chip.dataset.copiedChip, 'yes');
+  assert.ok(chip.classList.contains('kw-chip') && chip.classList.contains('kw-chip-ok'));
+  for (const c of ['min-h-[52px]', 'rounded-xl', 'justify-center', 'text-[16px]', 'flex-1']) assert.ok(chip.classList.contains(c), c);
+  assert.equal(chip.textContent.trim(), 'Copied');
+  const live = $('[data-copied]');
+  assert.ok(live.classList.contains('sr-only'), 'announcement is sr-only on phone');
+  assert.equal(live.getAttribute('aria-live'), 'polite');
+  assert.equal(live.textContent.trim(), 'Copied');
+  assert.equal(live.querySelector('.kw-chip'), null, 'no floating chip');
+  clipboard.text = '';
+  await click(chip);
+  assert.equal(clipboard.text, $('[data-invite]').value, 'a second tap copies again');
+  await new Promise((r) => setTimeout(r, m.COPIED_MS + 100));
+  await settle();
+  assert.equal($('[data-action="copy-invite"]').dataset.copiedChip, undefined, 'back to the button');
+  assert.match($('[data-action="copy-invite"]').textContent, /Copy invite message/);
+});
+
+test('phone: a failed copy shows a plain "Couldn\'t copy" chip in the slot', async () => {
+  clipboard.fail = true;
+  await mount(sheet({}, { phone: true }));
+  await click($('[data-action="copy-invite"]'));
+  const chip = $('[data-action="copy-invite"]');
+  assert.equal(chip.dataset.copiedChip, 'failed');
+  assert.ok(chip.classList.contains('kw-chip'));
+  assert.equal(chip.classList.contains('kw-chip-ok'), false);
+  assert.equal(chip.textContent.trim(), "Couldn't copy");
+});
+
 test('the invite is editable, capped at 300, and the counter follows; Copy sends the edited text', async () => {
   await mount(sheet());
   const ta = $('[data-invite]');
@@ -204,6 +240,7 @@ test('no link: NoLinkYet instead of the QR and link, and no copy buttons', async
   const d = $('[data-share-sheet]');
   assert.equal(d.dataset.shareSheet, 'no-link');
   assert.ok($('[data-share-no-link]'));
+  assert.equal($('[data-share-no-link] [data-no-link-hint]').textContent.trim(), "You pick how phones join on the app's card in your chat.");
   assert.equal($('[data-invite]'), null);
   assert.equal($('[data-action="copy-invite"]'), null);
   assert.equal($('[data-action="web-share"]'), null);

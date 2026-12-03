@@ -240,27 +240,30 @@ export const PocketShareSheet: React.FC<PocketShareSheetProps> = ({ pocket, onCl
         ) : (
           <div className="flex items-start gap-3 rounded-2xl border border-dashed border-hairline-strong px-4 py-4" data-share-no-link>
             <ModernAvatar role={galleryKit(pocket.kit).creature} name={pocket.kit} size={28} modelBadge={false} face="plain" />
-            <NoLinkYet mode={noLinkMode(join)} note={join?.wifi_note} />
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <NoLinkYet mode={noLinkMode(join)} note={join?.wifi_note} />
+              <p className="text-[13px] leading-5 text-zinc-400 sm:text-meta" data-no-link-hint>
+                You pick how phones join on the app's card in your chat.
+              </p>
+            </div>
           </div>
         )}
       </div>
 
       <div className="relative flex shrink-0 flex-wrap items-center gap-2 border-t border-hairline bg-surface-side px-4 pb-[max(12px,env(safe-area-inset-bottom))] pt-3 sm:rounded-b-2xl sm:px-5">
-        {/* Phone: the chip floats above the footer, so the sheet never changes height when it shows. */}
-        <p aria-live="polite" className={phone ? 'pointer-events-none absolute inset-x-0 -top-12 flex justify-center' : 'min-h-[1px] min-w-0 flex-1'} data-copied={copied ?? ''}>
-          {copied && (
-            // A solid backing: on phone the chip floats over the message like a toast.
-            <span className={`inline-flex rounded-full ${phone ? 'bg-surface-side shadow-raised' : ''}`}>
-              {copied === 'yes' ? (
-                <span className="kw-chip kw-chip-ok">
-                  <Check size={12} aria-hidden="true" />
-                  Copied
-                </span>
-              ) : (
-                <span className="kw-chip">Couldn't copy</span>
-              )}
-            </span>
-          )}
+        {/* Phone: the Copy slot itself turns into the chip (same box), so nothing covers the message and the sheet keeps its height. */}
+        <p aria-live="polite" className={phone ? 'sr-only' : 'min-h-[1px] min-w-0 flex-1'} data-copied={copied ?? ''}>
+          {copied &&
+            (phone ? (
+              copied === 'yes' ? 'Copied' : "Couldn't copy"
+            ) : copied === 'yes' ? (
+              <span className="kw-chip kw-chip-ok">
+                <Check size={12} aria-hidden="true" />
+                Copied
+              </span>
+            ) : (
+              <span className="kw-chip">Couldn't copy</span>
+            ))}
         </p>
         {url ? (
           <div className={`flex gap-2 ${phone ? 'w-full' : ''}`}>
@@ -270,10 +273,30 @@ export const PocketShareSheet: React.FC<PocketShareSheetProps> = ({ pocket, onCl
                 Share…
               </button>
             )}
-            <button type="button" onClick={() => void copyInvite()} className={`${btnPrimary} min-h-[52px] px-4 text-[16px] sm:min-h-10 sm:text-[14px] ${phone ? (share ? 'flex-[2]' : 'flex-1') : ''}`} data-action="copy-invite">
-              <Copy size={16} aria-hidden="true" />
-              Copy invite message
-            </button>
+            {phone && copied ? (
+              // The chip in the button's own box: still a button, so a second tap copies again.
+              <button
+                type="button"
+                onClick={() => void copyInvite()}
+                className={`${copied === 'yes' ? 'kw-chip kw-chip-ok' : 'kw-chip'} justify-center text-[16px] min-h-[52px] rounded-xl px-4 kw-focus ${share ? 'flex-[2]' : 'flex-1'}`}
+                data-action="copy-invite"
+                data-copied-chip={copied}
+              >
+                {copied === 'yes' ? (
+                  <>
+                    <Check size={16} aria-hidden="true" />
+                    Copied
+                  </>
+                ) : (
+                  "Couldn't copy"
+                )}
+              </button>
+            ) : (
+              <button type="button" onClick={() => void copyInvite()} className={`${btnPrimary} min-h-[52px] px-4 text-[16px] sm:min-h-10 sm:text-[14px] ${phone ? (share ? 'flex-[2]' : 'flex-1') : ''}`} data-action="copy-invite">
+                <Copy size={16} aria-hidden="true" />
+                Copy invite message
+              </button>
+            )}
           </div>
         ) : (
           <button type="button" onClick={onClose} className={`${btnQuiet} min-h-11 px-4 text-[15px] sm:min-h-10 sm:text-[14px] ${phone ? 'w-full' : ''}`}>

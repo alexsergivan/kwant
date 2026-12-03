@@ -694,7 +694,7 @@ const MadeDone: React.FC<{ step: MadeStep; botName: string; onClose: () => void 
           <Loader2 size={16} className="mt-0.5 shrink-0 text-sky-300 motion-safe:animate-spin" aria-hidden="true" />
           <span className="min-w-0">
             {found
-              ? `${found.title}: checking it before guests can join. The QR shows here when it's ready.`
+              ? `${found.title}: checking it before guests can join. Share turns on when it's ready.`
               : late
                 ? `${botName} is taking a while. Its card in your chat shows the QR when it's ready.`
                 : `Sent to ${botName}. Your pocket app shows here when it's made.`}
