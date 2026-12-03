@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Fixed
+- When the pre-push check holds a bot's push, the bot now hears which try it is (Try 1 of 2), and that a finding a commit can't fix, like something already live or a decision, is yours to call. After the last try it stops committing for those findings and tells you in the chat, one line per finding: what it changed, why it's still open, and what it recommends, such as Push anyway with a reason (#PR)
+
 ## [Mac 0.10.6] - 2026-12-03
 
 kwant 0.10.6: a guide called Pip at the bottom of the sidebar, Pip setting things up for you once you've seen the whole plan, answers from Pip that show where things are and which manual page they come from, the BMad Method Framework for coding teams in Dev mode and pocket app kits you can save and import, switched off by default.
