@@ -490,11 +490,11 @@ async fn a_non_coding_team_gets_no_steps_and_no_record() {
 #[tokio::test]
 async fn the_leads_done_on_its_own_brief_keeps_the_change_going() {
     let env = setup().await;
-    let (team_id, channel, _) = team(&env, "se-lead-done", &[("TL7", "Tech Lead"), ("Be7", "Backend Engineer")]).await;
+    let (team_id, channel, _) = team(&env, "se-lead-done", &[("TL11", "Tech Lead"), ("Be11", "Backend Engineer")]).await;
     env.state.db.set_team_framework(&team_id, Some("bmad"), None).await.unwrap();
-    behave("TL7", "Brief drafted for your read.\nDone: brief at `_bmad-output/brief-search/brief-search.md`.");
-    say_in(&env, &channel, "@TL7 add a search page").await;
-    wait_for("TL7's turn", || async { !prompts_of("TL7").is_empty() }).await;
+    behave("TL11", "Brief drafted for your read.\nDone: brief at `_bmad-output/brief-search/brief-search.md`.");
+    say_in(&env, &channel, "@TL11 add a search page").await;
+    wait_for("TL11's turn", || async { !prompts_of("TL11").is_empty() }).await;
     settle(&env, &channel).await;
 
     let c = &changes(&env, &team_id).await[0];
@@ -520,11 +520,11 @@ async fn the_leads_done_on_its_own_brief_keeps_the_change_going() {
 #[tokio::test]
 async fn the_leads_done_on_a_brief_that_stops_holds_it_for_the_person() {
     let env = setup().await;
-    let (team_id, channel, _) = team(&env, "se-lead-hold", &[("TL8", "Tech Lead"), ("Be8", "Backend Engineer")]).await;
+    let (team_id, channel, _) = team(&env, "se-lead-hold", &[("TL12", "Tech Lead"), ("Be12", "Backend Engineer")]).await;
     env.state.db.set_team_framework(&team_id, Some("bmad"), Some("every")).await.unwrap();
-    behave("TL8", "Brief drafted for your read.\nDone: brief at `_bmad-output/brief-search/brief-search.md`.");
-    say_in(&env, &channel, "@TL8 add a search page").await;
-    wait_for("TL8's turn", || async { !prompts_of("TL8").is_empty() }).await;
+    behave("TL12", "Brief drafted for your read.\nDone: brief at `_bmad-output/brief-search/brief-search.md`.");
+    say_in(&env, &channel, "@TL12 add a search page").await;
+    wait_for("TL12's turn", || async { !prompts_of("TL12").is_empty() }).await;
     settle(&env, &channel).await;
 
     let c = &changes(&env, &team_id).await[0];
@@ -568,8 +568,8 @@ async fn lead_says_done(env: &Env, team_id: &str, channel: &str, lead: &str, rep
 #[tokio::test]
 async fn kwant_default_the_leads_closing_done_still_ends_the_change() {
     let env = setup().await;
-    let (team_id, channel) = build_in_progress(&env, "se-lead-close", "TL9", "Be9").await;
-    let c = lead_says_done(&env, &team_id, &channel, "TL9", "Be9 built it.\ntest result: ok. 4 passed; 0 failed\nDone: the login button works.").await;
+    let (team_id, channel) = build_in_progress(&env, "se-lead-close", "TL13", "Be13").await;
+    let c = lead_says_done(&env, &team_id, &channel, "TL13", "Be13 built it.\ntest result: ok. 4 passed; 0 failed\nDone: the login button works.").await;
     assert_eq!(statuses(&c), [pair("plan", "done"), pair("build", "done")]);
     assert_eq!(c["tests_passed"], true);
     assert!(!c["closed_at"].is_null(), "{c}");
@@ -580,8 +580,8 @@ async fn kwant_default_the_leads_closing_done_still_ends_the_change() {
 #[tokio::test]
 async fn kwant_default_the_leads_done_mid_build_still_ends_the_change() {
     let env = setup().await;
-    let (team_id, channel) = build_in_progress(&env, "se-lead-mid", "TL10", "Be10").await;
-    let c = lead_says_done(&env, &team_id, &channel, "TL10", "Stopping here for now.\nDone: Be10 changed the handler.").await;
+    let (team_id, channel) = build_in_progress(&env, "se-lead-mid", "TL14", "Be14").await;
+    let c = lead_says_done(&env, &team_id, &channel, "TL14", "Stopping here for now.\nDone: Be14 changed the handler.").await;
     assert_eq!(statuses(&c), [pair("plan", "done"), pair("build", "waiting")]);
     assert!(!c["closed_at"].is_null(), "{c}");
 }
