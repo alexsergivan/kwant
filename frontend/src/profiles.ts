@@ -118,6 +118,22 @@ export const CUSTOM_PRESETS: Array<{ id: string; label: string; name: string; ur
     needsKey: true,
     note: 'Free models from build.nvidia.com. Needs an NVIDIA API key (starts with nvapi-).',
   },
+  {
+    id: 'llamacpp',
+    label: 'llama.cpp',
+    name: 'llama.cpp',
+    urls: { 'openai-chat': 'http://localhost:8080/v1' },
+    needsKey: false,
+    note: 'Start llama-server first. It listens on port 8080 unless you gave it another --port.',
+  },
+  {
+    id: 'vllm',
+    label: 'vLLM',
+    name: 'vLLM',
+    urls: { 'openai-chat': 'http://localhost:8000/v1' },
+    needsKey: false,
+    note: 'Start vllm serve with --enable-auto-tool-choice and your model’s --tool-call-parser, so bots can use tools.',
+  },
   { id: 'lmstudio', label: 'LM Studio', name: 'LM Studio', urls: { 'openai-chat': 'http://localhost:1234/v1' }, needsKey: false, note: 'Start LM Studio’s local server first.' },
 ];
 

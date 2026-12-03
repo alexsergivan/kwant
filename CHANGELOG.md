@@ -8,6 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Added
+- **llama.cpp and vLLM in the server list.** Adding a server now fills in their addresses next to LM Studio's, and "Pick one to start" has "Use your own model server", so kwant can start with no cloud account
+
+### Fixed
+- A model server on port 8000 (vLLM's default) is no longer taken for kwant's Laya router, which left every message routed by keywords. kwant's own Laya then starts on a free port
+
 ## [Mac 0.10.7] - 2026-12-03
 
 kwant 0.10.7: the Dev desk's Building tab for coding teams, the OpenSpec Framework for coding teams in Dev mode and the Spec Kit Framework for coding teams in Dev mode.
