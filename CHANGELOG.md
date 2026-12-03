@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Added
+- The Dev desk has a Map tab: a picture of the repo's parts, how they call each other, which ones touch money, production or secrets (and whether a rule or the bot said so), which bots are working where, and the dependencies read from the manifests
+
 ## [Mac 0.10.7] - 2026-12-03
 
 kwant 0.10.7: the Dev desk's Building tab for coding teams, the OpenSpec Framework for coding teams in Dev mode and the Spec Kit Framework for coding teams in Dev mode.
