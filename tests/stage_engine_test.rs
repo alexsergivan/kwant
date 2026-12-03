@@ -456,6 +456,46 @@ async fn an_openspec_teams_first_request_starts_at_explore_in_the_leads_hat() {
     );
 }
 
+/// df8b: a Spec Kit team's first request starts at Spec Kit's first step, Constitution, in the
+/// lead's hat, with the pinned stage text.
+#[tokio::test]
+async fn a_spec_kit_teams_first_request_starts_at_the_constitution_in_the_leads_hat() {
+    let env = setup().await;
+    let (team_id, channel, _) = team(&env, "se-speckit", &[("TL7", "Tech Lead"), ("Be7", "Backend Engineer")]).await;
+    env.state.db.set_team_framework(&team_id, Some("spec-kit"), None).await.unwrap();
+    behave("TL7", "Constitution drafted for your read.");
+    say_in(&env, &channel, "@TL7 add a search page").await;
+    wait_for("TL7's turn", || async { !prompts_of("TL7").is_empty() }).await;
+    settle(&env, &channel).await;
+
+    let tl = step_prompts("TL7");
+    assert_eq!(tl.len(), 1, "the lead gets the Constitution block once: {tl:?}");
+    assert!(tl[0].contains("Spec Kit · step \"Constitution\". You are wearing the Lead hat for this step."), "{}", tl[0]);
+    assert!(tl[0].contains("You keep the project's constitution"), "{}", tl[0]);
+    assert!(tl[0].contains("`.specify/memory/constitution.md`"), "{}", tl[0]);
+    assert!(tl[0].contains("templates/commands/constitution.md"), "the text credits its source: {}", tl[0]);
+    assert!(!tl[0].contains("change's last step"), "constitution isn't the last step");
+    assert!(step_prompts("Be7").is_empty(), "the builder has no step yet");
+
+    let c = &changes(&env, &team_id).await[0];
+    assert_eq!(c["framework_id"], "spec-kit");
+    assert!(c["fallback_reason"].is_null(), "spec-kit is available: {c}");
+    assert_eq!(
+        statuses(c),
+        [
+            pair("constitution", "now"),
+            pair("specify", "upcoming"),
+            pair("clarify", "upcoming"),
+            pair("plan", "upcoming"),
+            pair("checklist", "upcoming"),
+            pair("tasks", "upcoming"),
+            pair("analyze", "upcoming"),
+            pair("implement", "upcoming"),
+            pair("converge", "upcoming"),
+        ]
+    );
+}
+
 /// A Framework this build can't run yet: the change runs kwant default and says why.
 #[tokio::test]
 async fn an_unavailable_framework_falls_back_to_kwant_default() {
