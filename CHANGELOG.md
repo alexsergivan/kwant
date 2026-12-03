@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Added
+- Pocket apps have a Share sheet: the QR, the link and an invite message you can edit and copy, plus Try as a guest to see the guest page yourself without joining (#1582)
+
 ## [Mac 0.10.7] - 2026-12-03
 
 kwant 0.10.7: the Dev desk's Building tab for coding teams, the OpenSpec Framework for coding teams in Dev mode and the Spec Kit Framework for coding teams in Dev mode.
