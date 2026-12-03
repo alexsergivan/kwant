@@ -87,6 +87,8 @@ const CALLS_OK: &[(&str, &str)] = &[
     ("server/dev/git.rs", "run"),
     ("server/dev/git.rs", "run_with"),
     ("server/dev/git.rs", "version"),
+    // kv reads a manifest key named git (Cargo/pyproject), never starts git
+    ("server/dev/map/deps.rs", "kv"),
 ];
 
 const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "fish", "cmd", "powershell", "pwsh"];

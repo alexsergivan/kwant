@@ -1068,7 +1068,7 @@ members = ["../plugins"]
 
     #[test]
     fn urls_lose_their_passwords_and_schemes() {
-        assert_eq!(clean_url("https://x-access-token:ghp_secret@github.com/you/a.git"), "github.com/you/a");
+        assert_eq!(clean_url("https://x-access-token:s3cret@github.com/you/a.git"), "github.com/you/a");
         assert_eq!(clean_url("git+ssh://git@github.com/you/b.git"), "github.com/you/b");
         assert_eq!(clean_url("git@github.com:you/c.git"), "github.com/you/c");
         assert_eq!(clean_url("https://gitlab.com/g/d?private_token=abc"), "gitlab.com/g/d");
