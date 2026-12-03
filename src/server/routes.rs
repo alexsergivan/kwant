@@ -3314,6 +3314,7 @@ async fn run_kwant_turn_inner(
             sandbox_target: Some(sandbox_target.clone()),
             repeats: Default::default(),
             folder_tools: Default::default(),
+            guide_screen: None,
         };
         // A replay works in its own scratch browser and asks nobody
         let _turn_on_browser = opts.rehearse.is_none().then(|| state.human_steps.track_turn(&sandbox_target, turn_scope.clone()));
@@ -3469,7 +3470,9 @@ async fn run_kwant_turn_inner(
         }
         let attempts: Vec<Option<LlmProfile>> = std::mem::take(&mut global.attempts);
         // The agents' own continuity tools, for engines that can call MCP tools
-        let self_scope = (engine.is_some() && !opts.no_tools && super::continuity::agent_tools_enabled(state).await).then(|| turn_scope.clone());
+        // pip-smarter P2: the turn's screen is the default `screen` of its kwant_help calls
+        let self_scope = (engine.is_some() && !opts.no_tools && super::continuity::agent_tools_enabled(state).await)
+            .then(|| super::continuity::SelfScope { guide_screen: guide_screen.clone().map(Into::into), ..turn_scope.clone() });
         let browser_sign_in = self_scope.as_ref().is_some_and(super::continuity::offers_browser_sign_in);
         // space-docs-for-every-bot: the space_docs tool exists only where the own tools do
         let own_tools = self_scope.is_some();

@@ -10,7 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 - Pip finds more of what you ask. What's new now covers several versions at once (like "0.10.1 - 0.10.6", "since 0.10.3" or "the last 3 updates") and what each one fixed. Pip knows everyday words for things (remove for delete, engine for model) and what "here", "this" and "it" mean on the screen you're on. When no page is a sure answer, Pip gets up to three near pages to judge, and still says so when the manual doesn't cover something (#1569)
-- Pip keeps up with updates: a Pip whose instructions you never edited gets the new version's instructions when kwant starts, and one you edited stays exactly as you wrote it. When you ask from the Pip panel, Pip is told which screen you're on (like Settings › All spaces › Bots) for that question only; it isn't saved in your message, and no other bot gets it (#1567)
+- Pip keeps up with updates: a Pip whose instructions you never edited gets the new version's instructions when kwant starts, and one you edited stays exactly as you wrote it. Pip's new instructions list what's new one line per version with the changelog link, answer "tell me more" from the whole manual page, and use a near page only when it plainly answers. When you ask from the Pip panel, Pip is told which screen you're on (like Settings › All spaces › Bots), so "here" and "it" mean that screen, for that question only; it isn't saved in your message, and no other bot gets it (#1567)
 
 ## [Mac 0.10.6] - 2026-12-03
 

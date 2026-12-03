@@ -409,6 +409,9 @@ async fn guide_screen_reaches_only_pips_turn_and_a_bad_one_never_breaks_the_send
     let log = || std::fs::read_to_string(fake_cli().join("prompts.log")).unwrap_or_default();
     let line = "[The person is looking at: Settings › All spaces › Bots (settings/app/bots)]";
     let bots = json!({"id": "settings/app/bots", "path": ["Settings", "All spaces", "Bots"]});
+    // The turn's own line, bracketed: Pip's instructions name the line too, unbracketed
+    let told = "[The person is looking at:";
+    assert!(guide::INSTRUCTIONS.contains("The person is looking at") && !guide::INSTRUCTIONS.contains(told));
 
     // To Pip: the turn gets the line; the saved text is the person's words only
     let asked = "Who answers here, gs-p2-one?";
@@ -423,13 +426,13 @@ async fn guide_screen_reaches_only_pips_turn_and_a_bad_one_never_breaks_the_send
     let next = "And what does it do, gs-p2-two?";
     send_and_wait(&app, &state, json!({"kwant_id": pip.id, "prompt": next, "sender_id": "user"})).await;
     let turn = log().lines().skip_while(|l| !l.contains(next)).collect::<Vec<_>>().join("\n");
-    assert!(!turn.is_empty() && !turn.contains("The person is looking at"), "{turn}");
+    assert!(!turn.is_empty() && !turn.contains(told), "{turn}");
 
     // Another bot: ignored
     let elsewhere = "How are my books, gs-p2-three?";
     send_and_wait(&app, &state, json!({"kwant_id": other, "prompt": elsewhere, "sender_id": "user", "guide_screen": bots})).await;
     let turn = log().lines().skip_while(|l| !l.contains(elsewhere)).collect::<Vec<_>>().join("\n");
-    assert!(!turn.is_empty() && !turn.contains("The person is looking at"), "{turn}");
+    assert!(!turn.is_empty() && !turn.contains(told), "{turn}");
 
     // Bad ones and unknown fields: the message is sent and answered, without a screen
     for (n, bad) in [
@@ -451,6 +454,6 @@ async fn guide_screen_reaches_only_pips_turn_and_a_bad_one_never_breaks_the_send
         assert_eq!(text, asked);
         assert!(meta.get("guide_screen").is_none(), "{bad} -> {meta}");
         let turn = log().lines().skip_while(|l| !l.contains(&asked)).collect::<Vec<_>>().join("\n");
-        assert!(!turn.is_empty() && !turn.contains("The person is looking at"), "{bad}: {turn}");
+        assert!(!turn.is_empty() && !turn.contains(told), "{bad}: {turn}");
     }
 }
