@@ -1,0 +1,71 @@
+# THROWAWAY (cold-start-ratio-red, Juno): never merge. Builds kwnt (release, as perf-release does) at main right after
+# the ratio gate landed (A) and at main now (B), then on 12 runners interleaves their cold starts with and without the
+# bot browser. ci.yml and windows.yml are removed on this branch only.
+name: csr-exp
+on:
+  pull_request:
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+jobs:
+  build:
+    name: build ${{ matrix.bin }}
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - bin: A
+            ref: 720b699dcf9a4452c365a3b9424c59a541d508b1
+          - bin: B
+            ref: c4f0e054
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.ref }}
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 20
+      - run: cd frontend && npm ci && npm run build
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: perf-release
+          save-if: false
+      - run: cargo build --release --locked --bin kwnt && git rev-parse HEAD > target/release/REF
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kwnt-${{ matrix.bin }}
+          path: |
+            target/release/kwnt
+            target/release/REF
+          retention-days: 3
+
+  exp:
+    name: exp ${{ matrix.n }}
+    runs-on: ubuntu-latest
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: kwnt-A
+          path: a
+      - uses: actions/download-artifact@v8
+        with:
+          name: kwnt-B
+          path: b
+      - name: Experiment
+        timeout-minutes: 25
+        run: chmod +x a/kwnt b/kwnt && cat a/REF b/REF && python3 .github/csr/exp.py a/kwnt b/kwnt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: exp-${{ matrix.n }}
+          path: exp.json
+          retention-days: 30
