@@ -222,13 +222,12 @@ fn builtins_pass_and_kwant_default_comes_first() {
     assert!(get("bmad").unwrap().available, "bmad comes right after kwant default and is available");
     assert!(get("openspec").unwrap().available, "openspec comes after bmad and is available");
     assert!(get("spec-kit").unwrap().available, "spec-kit is available");
-    for later in ["superpowers"] {
-        let m = get(later).unwrap();
-        assert!(!m.available, "{later}");
-        assert!(m.stages.is_empty() && m.roles.is_empty(), "{later} is name-only");
-        assert!(m.source_line().ends_with("kwant is not affiliated"), "{later}");
-        assert!(m.source.as_ref().unwrap().telemetry_off_env.contains_key("DO_NOT_TRACK"), "{later}");
-    }
+    // Superpowers is the one Framework still coming later: name-only until its adapter lands.
+    let later = get("superpowers").unwrap();
+    assert!(!later.available, "superpowers");
+    assert!(later.stages.is_empty() && later.roles.is_empty(), "superpowers is name-only");
+    assert!(later.source_line().ends_with("kwant is not affiliated"), "superpowers");
+    assert!(later.source.as_ref().unwrap().telemetry_off_env.contains_key("DO_NOT_TRACK"), "superpowers");
     // No outside name on kwant's own
     assert!(all.iter().filter(|m| m.source.is_none()).all(|m| !m.name.to_ascii_lowercase().contains("bmad")));
 }
