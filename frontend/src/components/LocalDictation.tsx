@@ -15,8 +15,8 @@ export const LocalDictationInstall: React.FC<{ phone?: boolean; popover?: boolea
   <div data-local-dictation="" className={`mb-3 space-y-2 ${phone ? '[&_button]:min-h-11 [&_button]:px-3.5 [&_button]:text-[13px]' : ''}`}>
     <p className={`m-0 text-zinc-300 ${popover ? 'text-[13px] leading-[19px]' : 'text-[12px] leading-[18px]'}`}>
       {popover
-        ? 'No key? Whisper is a small speech model that kwant can install on its own computer. It sends nothing to a cloud service and shows the words while you speak.'
-        : 'Whisper is a small speech model that kwant can install on its own computer. It needs no key, sends nothing to a cloud service, and shows the words while you speak.'}
+        ? 'No key? Whisper is a small speech model you can install on the computer kwant runs on. It sends nothing to a cloud service and shows the words while you speak.'
+        : 'Whisper is a small speech model you can install on the computer kwant runs on. It needs no key, sends nothing to a cloud service, and shows the words while you speak.'}
     </p>
     <EngineInstall
       item="dictation"
