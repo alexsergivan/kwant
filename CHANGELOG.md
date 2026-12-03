@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## Unreleased
 
 ### Fixed
-- When the pre-push check holds a bot's push, the bot now hears which try it is (Try 1 of 2), and that a finding a commit can't fix, like something already live or a decision, is yours to call. After the last try it stops committing for those findings and tells you in the chat, one line per finding: what it changed, why it's still open, and what it recommends, such as Push anyway with a reason (#PR)
+- When the pre-push check holds a bot's push, the bot now hears which try it is (Try 1 of 2), and that a finding a commit can't fix, like something already live or a decision, is yours to call. After the last try it stops committing for those findings and tells you in the chat, one line per finding: what it changed, why it's still open, and what it recommends, such as Push anyway with a reason (#1571)
 
 ## [Mac 0.10.6] - 2026-12-03
 
