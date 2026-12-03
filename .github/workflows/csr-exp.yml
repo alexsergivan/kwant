@@ -1,6 +1,6 @@
 # THROWAWAY (cold-start-ratio-red, Juno): never merge. Builds kwnt (release, as perf-release does) at main right after
-# the ratio gate landed (A) and at main now (B), then on 12 runners interleaves their cold starts with and without the
-# bot browser. ci.yml and windows.yml are removed on this branch only.
+# the ratio gate landed (A) and at main now (B), then on 12 runners interleaves their cold starts with and without the bot browser (and B with its folders in RAM),
+# ci.yml and windows.yml are removed on this branch only.
 name: csr-exp
 on:
   pull_request:
