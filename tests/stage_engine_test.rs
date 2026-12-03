@@ -420,6 +420,42 @@ async fn a_bmad_teams_first_request_starts_at_the_brief_in_the_analysts_hat() {
     );
 }
 
+/// df8a: an OpenSpec team's first request starts at OpenSpec's first step, Explore, in the lead's
+/// hat, with the pinned stage text.
+#[tokio::test]
+async fn an_openspec_teams_first_request_starts_at_explore_in_the_leads_hat() {
+    let env = setup().await;
+    let (team_id, channel, _) = team(&env, "se-openspec", &[("TL8", "Tech Lead"), ("Be8", "Backend Engineer")]).await;
+    env.state.db.set_team_framework(&team_id, Some("openspec"), None).await.unwrap();
+    behave("TL8", "Explored the change with you.");
+    say_in(&env, &channel, "@TL8 add a dark mode").await;
+    wait_for("TL8's turn", || async { !prompts_of("TL8").is_empty() }).await;
+    settle(&env, &channel).await;
+
+    let tl = step_prompts("TL8");
+    assert_eq!(tl.len(), 1, "the lead gets the Explore block once: {tl:?}");
+    assert!(tl[0].contains("OpenSpec · step \"Explore\". You are wearing the Lead hat for this step."), "{}", tl[0]);
+    assert!(tl[0].contains("You are the Lead, in OpenSpec's explore mode"), "{}", tl[0]);
+    assert!(tl[0].contains("`openspec/changes/<name>/`"), "{}", tl[0]);
+    assert!(tl[0].contains("skills/openspec-explore/SKILL.md"), "the text credits its source: {}", tl[0]);
+    assert!(!tl[0].contains("change's last step"), "explore isn't the last step");
+    assert!(step_prompts("Be8").is_empty(), "the developer has no step yet");
+
+    let c = &changes(&env, &team_id).await[0];
+    assert_eq!(c["framework_id"], "openspec");
+    assert!(c["fallback_reason"].is_null(), "openspec is available: {c}");
+    assert_eq!(
+        statuses(c),
+        [
+            pair("explore", "now"),
+            pair("propose", "upcoming"),
+            pair("apply", "upcoming"),
+            pair("verify", "upcoming"),
+            pair("archive", "upcoming"),
+        ]
+    );
+}
+
 /// df8b: a Spec Kit team's first request starts at Spec Kit's first step, Constitution, in the
 /// lead's hat, with the pinned stage text.
 #[tokio::test]
@@ -466,7 +502,7 @@ async fn an_unavailable_framework_falls_back_to_kwant_default() {
     let env = setup().await;
     let (team_id, channel, _) = team(&env, "se-fall", &[("TL3", "Tech Lead")]).await;
     // Straight into the store: the API refuses it, an older or edited database may still hold it
-    env.state.db.set_team_framework(&team_id, Some("openspec"), None).await.unwrap();
+    env.state.db.set_team_framework(&team_id, Some("superpowers"), None).await.unwrap();
     behave("TL3", "Plan: fix the typo.");
     say_in(&env, &channel, "@TL3 fix the typo on the home page").await;
     wait_for("TL3's turn", || async { !prompts_of("TL3").is_empty() }).await;
@@ -521,4 +557,107 @@ async fn a_non_coding_team_gets_no_steps_and_no_record() {
     assert!(step_prompts("TL5").is_empty(), "no Framework step for the lead: {:?}", step_prompts("TL5"));
     assert!(step_prompts("Be5").is_empty(), "no Framework step for the teammate: {:?}", step_prompts("Be5"));
     assert!(changes(&env, &team_id).await.is_empty(), "no change record");
+}
+
+// --- lead-done-mid-change: the lead's `Done:` on its own step keeps the change going ---
+
+/// A Lead + Builder team on BMad Method: the lead wears the Analyst hat, so its `Done:` on the
+/// Brief finishes the Brief and the change moves on to the PRD. It doesn't end the change.
+#[tokio::test]
+async fn the_leads_done_on_its_own_brief_keeps_the_change_going() {
+    let env = setup().await;
+    let (team_id, channel, _) = team(&env, "se-lead-done", &[("TL11", "Tech Lead"), ("Be11", "Backend Engineer")]).await;
+    env.state.db.set_team_framework(&team_id, Some("bmad"), None).await.unwrap();
+    behave("TL11", "Brief drafted for your read.\nDone: brief at `_bmad-output/brief-search/brief-search.md`.");
+    say_in(&env, &channel, "@TL11 add a search page").await;
+    wait_for("TL11's turn", || async { !prompts_of("TL11").is_empty() }).await;
+    settle(&env, &channel).await;
+
+    let c = &changes(&env, &team_id).await[0];
+    assert_eq!(c["framework_id"], "bmad");
+    assert_eq!(
+        statuses(c),
+        [
+            pair("brief", "done"),
+            pair("prd", "now"),
+            pair("ux", "upcoming"),
+            pair("architecture", "upcoming"),
+            pair("stories", "upcoming"),
+            pair("story-plan", "upcoming"),
+            pair("build", "upcoming"),
+            pair("review", "upcoming"),
+        ]
+    );
+    assert!(c["closed_at"].is_null(), "the lead's Done: on the Brief doesn't end the change: {c}");
+}
+
+/// Same team, stopping at every step: the lead's `Done:` on the Brief holds it for the person,
+/// and the change stays open (today's behaviour).
+#[tokio::test]
+async fn the_leads_done_on_a_brief_that_stops_holds_it_for_the_person() {
+    let env = setup().await;
+    let (team_id, channel, _) = team(&env, "se-lead-hold", &[("TL12", "Tech Lead"), ("Be12", "Backend Engineer")]).await;
+    env.state.db.set_team_framework(&team_id, Some("bmad"), Some("every")).await.unwrap();
+    behave("TL12", "Brief drafted for your read.\nDone: brief at `_bmad-output/brief-search/brief-search.md`.");
+    say_in(&env, &channel, "@TL12 add a search page").await;
+    wait_for("TL12's turn", || async { !prompts_of("TL12").is_empty() }).await;
+    settle(&env, &channel).await;
+
+    let c = &changes(&env, &team_id).await[0];
+    assert_eq!(statuses(c)[0], pair("brief", "waiting"));
+    assert_eq!(statuses(c)[1], pair("prd", "upcoming"));
+    assert_eq!(c["gate"]["step_id"], "brief", "{c}");
+    assert!(c["closed_at"].is_null(), "{c}");
+}
+
+/// kwant default, "never": the lead plans and hands on, the builder works on the Build without
+/// proof, and the change is still open with the Build `now`. Returns the team and its chat.
+async fn build_in_progress(env: &Env, name: &str, lead: &str, dev: &str) -> (String, String) {
+    let (team_id, channel, _) = team(env, name, &[(lead, "Tech Lead"), (dev, "Backend Engineer")]).await;
+    env.state.db.set_team_instructions(&team_id, &coding_instructions()).await.unwrap();
+    env.state.db.set_team_framework(&team_id, None, Some("never")).await.unwrap();
+    behave(lead, &format!("Plan: change the handler, then test it.\n@{dev} please build it."));
+    behave(&format!("{lead}.resume"), &format!("{dev} is on it."));
+    behave(dev, "Changed the handler, still on it.");
+    say_in(env, &channel, &format!("@{lead} fix the login button")).await;
+    wait_for("the builder's turn", || async { !prompts_of(dev).is_empty() }).await;
+    wait_for("the lead's resume", || async { lead_resumed(lead) }).await;
+    settle(env, &channel).await;
+    let c = &changes(env, &team_id).await[0];
+    assert_eq!(statuses(c), [pair("plan", "done"), pair("build", "now")]);
+    assert!(c["closed_at"].is_null(), "{c}");
+    (team_id, channel)
+}
+
+/// The lead says `Done:` in the person's chat with `reply`; returns the change once it's quiet.
+async fn lead_says_done(env: &Env, team_id: &str, channel: &str, lead: &str, reply: &str) -> Value {
+    let before = prompts_of(lead).len();
+    behave(lead, reply);
+    say_in(env, channel, &format!("@{lead} where are we?")).await;
+    wait_for("the lead's turn", || async { prompts_of(lead).len() > before }).await;
+    settle(env, channel).await;
+    changes(env, team_id).await[0].clone()
+}
+
+/// kwant default: the lead's closing `Done:` with the tests' result, after the builder's work,
+/// still ends the change, the Build done (today's behaviour).
+#[tokio::test]
+async fn kwant_default_the_leads_closing_done_still_ends_the_change() {
+    let env = setup().await;
+    let (team_id, channel) = build_in_progress(&env, "se-lead-close", "TL13", "Be13").await;
+    let c = lead_says_done(&env, &team_id, &channel, "TL13", "Be13 built it.\ntest result: ok. 4 passed; 0 failed\nDone: the login button works.").await;
+    assert_eq!(statuses(&c), [pair("plan", "done"), pair("build", "done")]);
+    assert_eq!(c["tests_passed"], true);
+    assert!(!c["closed_at"].is_null(), "{c}");
+}
+
+/// kwant default: the lead's `Done:` while the builder's Build is still `now` ends the change,
+/// the Build waiting without proof (today's behaviour).
+#[tokio::test]
+async fn kwant_default_the_leads_done_mid_build_still_ends_the_change() {
+    let env = setup().await;
+    let (team_id, channel) = build_in_progress(&env, "se-lead-mid", "TL14", "Be14").await;
+    let c = lead_says_done(&env, &team_id, &channel, "TL14", "Stopping here for now.\nDone: Be14 changed the handler.").await;
+    assert_eq!(statuses(&c), [pair("plan", "done"), pair("build", "waiting")]);
+    assert!(!c["closed_at"].is_null(), "{c}");
 }

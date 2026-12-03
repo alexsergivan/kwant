@@ -223,6 +223,10 @@ pub struct Source {
     /// `None` when git couldn't read it. Never sent to the browser.
     #[serde(skip)]
     pub fetch: Option<String>,
+    /// The team's folder when it is a git checkout of its own (df7: where a Framework's marker
+    /// is looked for); `None` when the team has a repo link and no checkout. Never sent.
+    #[serde(skip)]
+    pub dir: Option<std::path::PathBuf>,
 }
 
 impl Source {
@@ -416,6 +420,23 @@ pub struct TeamRef<'a> {
 /// link, or else its folder (`tools::team_workspace_path` under `space_dir`) when that is a git
 /// checkout. `gh_hosts` are the hosts whose repos are `owner/name` (see [`github_hosts`]).
 pub async fn detect_teams(teams: &[TeamRef<'_>], space_dir: &std::path::Path, gh_hosts: &[String]) -> Vec<Source> {
+    dedupe(detect_teams_all(teams, space_dir, gh_hosts).await)
+}
+
+/// The first source of each repo, in order: what [`detect_teams`] keeps of [`detect_teams_all`].
+pub fn dedupe(all: Vec<Source>) -> Vec<Source> {
+    let mut out: Vec<Source> = Vec::new();
+    for s in all {
+        if !out.iter().any(|o| o.key == s.key) {
+            out.push(s);
+        }
+    }
+    out
+}
+
+/// [`detect_teams`] without the dedupe: one source per team that has a repo, so two teams on one
+/// repo both show (df7's "Use it for a team?").
+pub async fn detect_teams_all(teams: &[TeamRef<'_>], space_dir: &std::path::Path, gh_hosts: &[String]) -> Vec<Source> {
     let mut out: Vec<Source> = Vec::new();
     for t in teams {
         let link = t.repo_url.map(str::trim).filter(|s| !s.is_empty());
@@ -442,20 +463,23 @@ pub async fn detect_teams(teams: &[TeamRef<'_>], space_dir: &std::path::Path, gh
                 format!("local:{}", real.display())
             }
         };
-        if out.iter().any(|s| s.key == key) {
-            continue;
-        }
-        out.push(Source { team: t.name.to_string(), team_id: t.id.to_string(), repo, host, from, branch, key, fetch });
+        let dir = read.is_some().then(|| folder.clone());
+        out.push(Source { team: t.name.to_string(), team_id: t.id.to_string(), repo, host, from, branch, key, fetch, dir });
     }
     out
 }
 
 /// The repos `space`'s teams already point at, in team order (plan any-git.md S1).
 pub async fn detect(state: &AppState, space: &SpaceId) -> Vec<Source> {
+    dedupe(detect_all(state, space).await)
+}
+
+/// [`detect`] without the dedupe: one source per team that has a repo, in team order.
+pub async fn detect_all(state: &AppState, space: &SpaceId) -> Vec<Source> {
     let teams = state.db.list_teams(space).await.unwrap_or_default();
     let refs: Vec<TeamRef> = teams.iter().map(|t| TeamRef { id: &t.id, name: &t.name, workspace_path: t.workspace_path.as_deref(), repo_url: t.repo_url.as_deref() }).collect();
     let dir = crate::db::spaces::space_data_dir(&state.config.data_dir, space);
-    detect_teams(&refs, &dir, &github_hosts(state).await).await
+    detect_teams_all(&refs, &dir, &github_hosts(state).await).await
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1041,7 +1065,7 @@ mod tests {
 
     #[test]
     fn the_status_says_what_the_desk_shows() {
-        let src = |host: Option<&str>| Source { team: "T".into(), team_id: "t".into(), repo: "o/r".into(), host: host.map(str::to_string), from: "folder", branch: None, key: String::new(), fetch: Some("https://x.example/o/r".into()) };
+        let src = |host: Option<&str>| Source { team: "T".into(), team_id: "t".into(), repo: "o/r".into(), host: host.map(str::to_string), from: "folder", branch: None, key: String::new(), fetch: Some("https://x.example/o/r".into()), dir: None };
         let github = [src(Some("github.com"))];
         let gitlab = [src(Some("gitlab.com")), src(None)];
         assert_eq!(status(true, "o/r", &github, &gh(), false, true), "watching");

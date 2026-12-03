@@ -51,6 +51,7 @@ pub mod reactions;
 pub mod routing;
 pub mod smart_results;
 pub mod dev_mode;
+pub mod dev_framework_offers;
 pub mod dev_ticket_briefs;
 pub mod dev_fix_it;
 pub mod dev_prepush;
@@ -341,6 +342,8 @@ impl Database {
         // rebuild of `teams` can't drop it). A future step that rebuilds `teams` goes above
         // `migrate_frameworks`, which re-adds its trigger (df2 finding 3; pinned by a test)
         db.migrate_framework_changes().await?;
+        // df7: the Framework offers the person dismissed, per space (add-only, no foreign key)
+        db.migrate_dev_framework_offers().await?;
         db.pool.close().await;
 
         // Said out loud rather than left to sqlx's default: every writer, a goal proposal

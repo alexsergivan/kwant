@@ -818,6 +818,8 @@ pub(super) async fn after_turn(scope: &TurnScope, kwant: &Kwant, reply: &str) {
     moved |= refresh(&mut c, method, folder).await;
     let done = super::keep_going::done_line(reply).is_some();
     let shown = proof(reply, folder);
+    // This reply's `Done:` finished (or held) a step its own bot wears, so it doesn't also end the change
+    let mut used = false;
     if let Some(now) = c.now_index() {
         let step_id = c.steps[now].id.clone();
         let last = now + 1 == c.steps.len();
@@ -831,6 +833,7 @@ pub(super) async fn after_turn(scope: &TurnScope, kwant: &Kwant, reply: &str) {
                     let ok = shown.found && shown.tests_passed != Some(false);
                     c.steps[now].status = if ok { "done" } else { "waiting" }.into();
                     moved = true;
+                    used = done;
                 }
             } else if done && stage(method, &step_id).is_some_and(|s| s.artifact_path.is_none()) {
                 // df3b: a step the change stops after waits for the person instead of moving on
@@ -840,12 +843,14 @@ pub(super) async fn after_turn(scope: &TurnScope, kwant: &Kwant, reply: &str) {
                     complete(&mut c, now);
                 }
                 moved = true;
+                used = true;
             }
         }
     }
     // The lead's `Done:` in the person's chat ends its request: what is still open ends with it,
-    // unless a step waits for the person (the change goes on once they answer)
-    if done && scope.delegation_depth == 0 && kwant.id == c.lead_bot_id && !c.finished() && pending(&c).is_none() {
+    // unless a step waits for the person (the change goes on once they answer) or that `Done:`
+    // just finished the lead's own step (a lead wearing BMad's Brief moves on to the PRD)
+    if done && !used && scope.delegation_depth == 0 && kwant.id == c.lead_bot_id && !c.finished() && pending(&c).is_none() {
         let ok_now = match c.now_index() {
             Some(now) => {
                 let last = now + 1 == c.steps.len();
@@ -1245,7 +1250,7 @@ mod tests {
     fn an_unknown_or_unavailable_framework_runs_kwant_default_with_a_reason() {
         let (m, why) = resolve("kwant");
         assert_eq!((m.id.as_str(), why), ("kwant", None));
-        let (m, why) = resolve("openspec");
+        let (m, why) = resolve("superpowers");
         assert_eq!(m.id, "kwant");
         assert!(why.as_deref().is_some_and(|w| w.contains("isn't available yet") && !w.contains('\n')), "{why:?}");
         let (m, why) = resolve("no-such-thing");
