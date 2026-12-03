@@ -152,9 +152,9 @@ async fn the_list_has_kwant_default_first_and_the_later_ones_name_only() {
                 "cost_line": "the baseline"
             })
         );
-        // "Coming later: OpenSpec · Spec Kit · Superpowers"
+        // "Coming later: OpenSpec · Superpowers"
         let later: Vec<&str> = list.iter().filter(|f| f["available"] == false).map(|f| f["name"].as_str().unwrap()).collect();
-        assert_eq!(later.join(" · "), "OpenSpec · Spec Kit · Superpowers");
+        assert_eq!(later.join(" · "), "OpenSpec · Superpowers");
         for f in list.iter().filter(|f| f["available"] == false) {
             assert_eq!(f["steps"], json!([]), "{f}");
             assert_eq!(f["roles"], json!([]), "{f}");
@@ -199,6 +199,44 @@ async fn the_list_offers_bmad_with_its_steps_roles_and_source_line() {
             ],
             "files_line": "Writes its files in _bmad-output/ in your repo.",
             "source_line": "Compatible with BMad Method v7 · by BMad Code, LLC · MIT · kwant is not affiliated",
+            "cost_line": null
+        })
+    );
+}
+
+#[tokio::test]
+async fn the_list_offers_spec_kit_with_its_steps_roles_and_source_line() {
+    let (app, _state, _tmp) = setup().await;
+    let (s, v) = call(&app, "GET", "/api/frameworks", None, None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let sk = v.as_array().unwrap().iter().find(|f| f["id"] == "spec-kit").unwrap().clone();
+    assert_eq!(
+        sk,
+        json!({
+            "id": "spec-kit",
+            "name": "Spec Kit",
+            "available": true,
+            "best_for": "New features where the spec is the contract.",
+            "steps": [
+                { "id": "constitution", "label": "Constitution", "role_id": "lead", "asks_person": true },
+                { "id": "specify", "label": "Specify", "role_id": "spec", "asks_person": true },
+                { "id": "clarify", "label": "Clarify", "role_id": "spec", "asks_person": true },
+                { "id": "plan", "label": "Plan", "role_id": "lead", "asks_person": true },
+                { "id": "checklist", "label": "Checklist", "role_id": "reviewer", "asks_person": true },
+                { "id": "tasks", "label": "Tasks", "role_id": "lead", "asks_person": false },
+                { "id": "analyze", "label": "Analyze", "role_id": "reviewer", "asks_person": true },
+                { "id": "implement", "label": "Implement", "role_id": "dev", "asks_person": false },
+                { "id": "converge", "label": "Converge", "role_id": "reviewer", "asks_person": false }
+            ],
+            "short_steps": ["specify", "plan", "tasks", "implement", "converge"],
+            "roles": [
+                { "role_id": "lead", "label": "Lead" },
+                { "role_id": "spec", "label": "Spec writer" },
+                { "role_id": "dev", "label": "Builder" },
+                { "role_id": "reviewer", "label": "Reviewer" }
+            ],
+            "files_line": "Writes its files in specs/ and .specify/ in your repo.",
+            "source_line": "Compatible with Spec Kit v1 · by GitHub · MIT · kwant is not affiliated",
             "cost_line": null
         })
     );
@@ -276,8 +314,8 @@ async fn the_person_sets_a_teams_framework_and_bad_values_get_a_plain_400() {
 
     // 400s, each in words, and nothing changes
     let cases = [
-        (json!({ "framework_id": "taskmaster" }), "There's no Framework called \"taskmaster\". Pick one of: kwant (kwant default), bmad (BMad Method)."),
-        (json!({ "framework_id": "openspec" }), "OpenSpec isn't available yet. Pick one of: kwant (kwant default), bmad (BMad Method)."),
+        (json!({ "framework_id": "taskmaster" }), "There's no Framework called \"taskmaster\". Pick one of: kwant (kwant default), bmad (BMad Method), spec-kit (Spec Kit)."),
+        (json!({ "framework_id": "openspec" }), "OpenSpec isn't available yet. Pick one of: kwant (kwant default), bmad (BMad Method), spec-kit (Spec Kit)."),
         (json!({ "stop_mode": "sometimes" }), "stop_mode \"sometimes\" must be \"every\", \"before_build\" or \"never\"."),
         (json!({}), "Send a framework_id, a stop_mode, or both."),
     ];
@@ -329,7 +367,7 @@ async fn a_spaces_default_is_what_new_teams_start_on() {
     assert_eq!(v, json!({ "space_id": "spc_default", "default_framework_id": "kwant" }));
 
     let (s, v) = call(&app, "PUT", uri, Some(json!({ "default_framework_id": "superpowers" })), None).await;
-    assert_eq!((s, v["error"].as_str()), (StatusCode::BAD_REQUEST, Some("Superpowers isn't available yet. Pick one of: kwant (kwant default), bmad (BMad Method).")));
+    assert_eq!((s, v["error"].as_str()), (StatusCode::BAD_REQUEST, Some("Superpowers isn't available yet. Pick one of: kwant (kwant default), bmad (BMad Method), spec-kit (Spec Kit).")));
     let (s, v) = call(&app, "PUT", uri, Some(json!({ "default_framework_id": "nope" })), None).await;
     assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
     let (s, v) = call(&app, "PUT", uri, Some(json!({ "default_framework_id": " kwant " })), None).await;

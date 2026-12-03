@@ -28,6 +28,7 @@ import type { InboxItem } from '../api/inbox';
 import { useDevMode } from './DevModeSwitch';
 import { SpaceSubline } from './FirstScreenBits';
 import { DevDeskRow } from './DevDesk';
+import { devTeamRefs } from '../devMode';
 import { GlobeSlot, WatchGlobe, useFadeOut, useLingeringIds } from './WatchLive';
 import type { Browsing } from '../watchLive';
 import { IdeaJarRow } from './IdeaJarRow';
@@ -1292,7 +1293,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
         {devOn && onOpenDevDesk && showChats && (
           <div data-dev-desk-pin>
-            <DevDeskRow spaceId={space.id} active={devDeskActive} onOpen={onOpenDevDesk} className={navRow(devDeskActive)} />
+            <DevDeskRow spaceId={space.id} active={devDeskActive} onOpen={onOpenDevDesk} className={navRow(devDeskActive)} teams={devTeamRefs(teams, kwants)} />
           </div>
         )}
 
