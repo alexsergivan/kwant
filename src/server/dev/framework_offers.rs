@@ -351,10 +351,25 @@ mod tests {
     fn only_available_frameworks_are_found() {
         let tmp = tempfile::tempdir().unwrap();
         let d = tmp.path();
-        // Placeholders' markers (spec-kit, openspec) stay silent
-        std::fs::create_dir(d.join(".specify")).unwrap();
-        std::fs::create_dir(d.join("openspec")).unwrap();
+        // Placeholders' markers stay silent (read from the built-ins: each adapter makes one live)
+        let plant = |dir: &std::path::Path, marker: &str| match marker.strip_suffix('/') {
+            Some(p) => std::fs::create_dir_all(dir.join(p)).unwrap(),
+            None => std::fs::write(dir.join(marker), "").unwrap(),
+        };
+        for m in methods::builtin().iter().filter(|m| !m.available) {
+            for k in &m.detect {
+                plant(d, k);
+            }
+        }
         assert!(found_in(d).is_empty(), "{:?}", found_in(d).iter().map(|(m, _)| &m.id).collect::<Vec<_>>());
+        // Every available Framework (kwant default aside) is found by each of its markers
+        for m in methods::builtin().iter().filter(|m| m.available && m.id != DEFAULT_ID) {
+            for k in &m.detect {
+                let one = tempfile::tempdir().unwrap();
+                plant(one.path(), k);
+                assert!(found_in(one.path()).iter().any(|(f, at)| f.id == m.id && *at == k.as_str()), "{} {k}", m.id);
+            }
+        }
         std::fs::create_dir(d.join("_bmad")).unwrap();
         let got: Vec<(&str, &str)> = found_in(d).iter().map(|(m, k)| (m.id.as_str(), *k)).collect();
         assert_eq!(got, [("bmad", "_bmad/")]);

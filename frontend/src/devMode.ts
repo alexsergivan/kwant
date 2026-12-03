@@ -296,19 +296,42 @@ export interface DevTeamRef {
   lead?: DevBotRef | null;
   /** Every bot on the team, lead first (the avatar stack). */
   members?: DevBotRef[];
+  /** df6b: a coding team (made from the coding template or with a repo), so the Building tab reads its changes. */
+  coding?: boolean;
+  /** df6b: the team's hats under its Framework (df2 team payload), for who is on which step. */
+  hats?: Array<{ bot_id: string; role_ids: string[] }>;
+  /** df6b: the team's repo link, for the Building tab's pull request link. */
+  repo_url?: string | null;
 }
 
 /** Teams as Dev mode shows them, with the lead and members resolved from the roster. */
 export function devTeamRefs(
-  teams: Array<{ id: string; name: string; lead_kwant_id?: string; member_kwants?: unknown }>,
+  teams: Array<{ id: string; name: string; lead_kwant_id?: string; member_kwants?: unknown; repo_url?: string | null; created_from_template?: string | null }>,
   kwants: Array<{ id: string; name: string; avatar_sprite: string }>,
 ): DevTeamRef[] {
   const byId = new Map(kwants.map((k) => [k.id, { id: k.id, name: k.name, avatar: k.avatar_sprite }]));
   return teams.map((t) => {
     const lead = (t.lead_kwant_id && byId.get(t.lead_kwant_id)) || null;
     const ids = [...(t.lead_kwant_id ? [t.lead_kwant_id] : []), ...memberIdsOfTeam(t.member_kwants).filter((m) => m !== t.lead_kwant_id)];
-    return { id: t.id, name: t.name, lead, members: ids.map((m) => byId.get(m)).filter((k): k is DevBotRef => !!k) };
+    const hats = hatsOf((t as { hats?: unknown }).hats);
+    return {
+      id: t.id,
+      name: t.name,
+      lead,
+      members: ids.map((m) => byId.get(m)).filter((k): k is DevBotRef => !!k),
+      coding: t.created_from_template === 'coding' || !!t.repo_url,
+      ...(hats ? { hats } : {}),
+      repo_url: t.repo_url ?? null,
+    };
   });
+}
+
+/** A team payload's hats (df2), kept only when well formed. */
+function hatsOf(raw: unknown): Array<{ bot_id: string; role_ids: string[] }> | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  return raw
+    .filter((h): h is { bot_id: string; role_ids: unknown[] } => !!h && typeof h === 'object' && typeof (h as { bot_id?: unknown }).bot_id === 'string' && Array.isArray((h as { role_ids?: unknown }).role_ids))
+    .map((h) => ({ bot_id: h.bot_id, role_ids: h.role_ids.filter((r): r is string => typeof r === 'string') }));
 }
 
 export type RowAction = 'connect' | 'link' | 'remove';

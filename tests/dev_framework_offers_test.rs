@@ -26,6 +26,7 @@ use kwnt::{
         continuity::{SelfScope, TurnOrigin},
         create_router, mcp_runtime, AppState,
     },
+    teams::methods,
     tools::ToolRunner,
 };
 use serde_json::{json, Value};
@@ -150,8 +151,11 @@ async fn a_bmad_folder_is_offered_used_with_undo_and_dismissed_by_the_person_onl
     let other = bot(&state, "Mo").await;
     let web_dir = folder(&repos, "web", Some("_bmad"));
     let web = team(&state, "Web", &lead, &web_dir).await;
-    // A placeholder's marker and no marker: never offered
-    let specs = team(&state, "Specs", &other, &folder(&repos, "specs", Some(".specify"))).await;
+    // A placeholder's marker and no marker: never offered. The placeholder comes from the
+    // built-ins (one goes live with each adapter), and once none is left a marker nobody uses.
+    let placeholder = methods::builtin().iter().find(|m| !m.available && m.detect.iter().any(|d| d.ends_with('/')));
+    let specs_marker = placeholder.map_or(".not-a-framework/", |m| m.detect.iter().find(|d| d.ends_with('/')).unwrap().as_str());
+    let specs = team(&state, "Specs", &other, &folder(&repos, "specs", Some(specs_marker))).await;
     let plain = team(&state, "Plain", &other, &folder(&repos, "plain", None)).await;
 
     // Found in Web's folder: one line for Web, worded from the reply alone
@@ -205,15 +209,19 @@ async fn a_bmad_folder_is_offered_used_with_undo_and_dismissed_by_the_person_onl
     assert_eq!(offers(&app).await[0]["offered"], true);
 
     // Bad asks get plain errors and change nothing
-    for (body, status, code) in [
-        (json!({"team_id": web, "framework_id": "spec-kit"}), StatusCode::BAD_REQUEST, "bad_request"),
+    let mut bad = vec![
         (json!({"team_id": web, "framework_id": "nope"}), StatusCode::BAD_REQUEST, "bad_request"),
         (json!({"team_id": "no-such-team", "framework_id": "bmad"}), StatusCode::NOT_FOUND, "not_found"),
         // Plain's folder has no marker: this route only takes an offer
         (json!({"team_id": plain, "framework_id": "bmad"}), StatusCode::CONFLICT, "no_offer"),
         (json!({"team_id": specs, "framework_id": "bmad"}), StatusCode::CONFLICT, "no_offer"),
         (json!({"team_id": web}), StatusCode::BAD_REQUEST, "bad_request"),
-    ] {
+    ];
+    // A Framework that isn't available yet can't be used either
+    if let Some(m) = placeholder {
+        bad.push((json!({"team_id": web, "framework_id": m.id}), StatusCode::BAD_REQUEST, "bad_request"));
+    }
+    for (body, status, code) in bad {
         let (s, v) = call(&app, "POST", &space_uri("dev/framework-offers/use"), Some(body.clone()), None).await;
         assert_eq!((s, v["code"].as_str()), (status, Some(code)), "{body}: {v}");
     }
