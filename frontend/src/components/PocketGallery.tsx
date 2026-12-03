@@ -6,6 +6,7 @@ import { askAbout } from './results/SmartResult';
 import { pocketApi, type PocketCard } from '../pocketApi';
 import { pocketEnded } from '../deskThread';
 import { pocketSaveError } from '../pocketSetting';
+import { MadeCard, MyKits } from './PocketKits';
 import {
   MAKING,
   NOT_SENT,
@@ -853,6 +854,9 @@ export const PocketAppsPage: React.FC<{
   const [running, setRunning] = useState<PocketCard[] | null>(null);
   const [listFailed, setListFailed] = useState(false);
   const [justOn, setJustOn] = useState<{ prev: string; kit: string | null } | null>(null);
+  // pa12 P3: a made pocket of the person's own (made from a kit) has no bot chat; its card opens here.
+  const [managing, setManaging] = useState<string | null>(null);
+  const [ownRefresh, setRefresh] = useState(0);
   useEffect(() => {
     void loadPocketSettings();
   }, []);
@@ -870,7 +874,7 @@ export const PocketAppsPage: React.FC<{
     return () => {
       live = false;
     };
-  }, [refreshKey, s.stored]);
+  }, [refreshKey, s.stored, ownRefresh]);
   return (
     <main className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-surface-main" aria-labelledby="pocket-apps-title" data-pocket-page>
       <header className="flex shrink-0 items-center gap-3 border-b border-hairline px-4 py-3 sm:px-6">
@@ -913,6 +917,16 @@ export const PocketAppsPage: React.FC<{
               <ul className="grid gap-3 sm:grid-cols-2" data-running>
                 {running.map((p) => {
                   const k = galleryKit(p.kit);
+                  const own = p.kit === 'made' && !p.owner_kwant_id && s.make;
+                  if (own && managing === p.code)
+                    return (
+                      <li key={p.code} className="sm:col-span-2">
+                        <MadeCard pocket={p} />
+                        <button type="button" onClick={() => setManaging(null)} className={`${btnQuiet} mt-2 min-h-11 px-3.5 text-[14px] sm:min-h-9 sm:text-[13px]`}>
+                          Close
+                        </button>
+                      </li>
+                    );
                   return (
                     <li key={p.code} className="flex min-h-[72px] items-center gap-3 rounded-2xl border border-hairline-strong bg-surface-raised px-3.5 py-3">
                       <KitCreature kit={k} size={32} />
@@ -920,6 +934,11 @@ export const PocketAppsPage: React.FC<{
                         <p className="truncate text-[15px] font-bold text-zinc-50 sm:text-[14px]">{p.title}</p>
                         <p className="truncate text-[13px] text-zinc-400 sm:text-[12px]">{runningLine(p)}</p>
                       </div>
+                      {own ? (
+                        <button type="button" onClick={() => setManaging(p.code)} aria-label={`Open ${p.title}`} className={`${btnQuiet} min-h-11 shrink-0 px-3.5 text-[14px] sm:min-h-9 sm:text-[13px]`} data-manage={p.code}>
+                          Open
+                        </button>
+                      ) : (
                       <button
                         type="button"
                         onClick={() => onOpenPocket(p)}
@@ -930,12 +949,14 @@ export const PocketAppsPage: React.FC<{
                       >
                         Open
                       </button>
+                      )}
                     </li>
                   );
                 })}
               </ul>
             )}
           </section>
+          {s.make && <MyKits onMade={() => setRefresh((n) => n + 1)} />}
           <section aria-labelledby="pocket-start" className="space-y-2.5">
             <h2 id="pocket-start" className="text-[12px] font-semibold uppercase tracking-wider text-zinc-400">
               Start one
