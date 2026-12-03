@@ -420,6 +420,42 @@ async fn a_bmad_teams_first_request_starts_at_the_brief_in_the_analysts_hat() {
     );
 }
 
+/// df8a: an OpenSpec team's first request starts at OpenSpec's first step, Explore, in the lead's
+/// hat, with the pinned stage text.
+#[tokio::test]
+async fn an_openspec_teams_first_request_starts_at_explore_in_the_leads_hat() {
+    let env = setup().await;
+    let (team_id, channel, _) = team(&env, "se-openspec", &[("TL8", "Tech Lead"), ("Be8", "Backend Engineer")]).await;
+    env.state.db.set_team_framework(&team_id, Some("openspec"), None).await.unwrap();
+    behave("TL8", "Explored the change with you.");
+    say_in(&env, &channel, "@TL8 add a dark mode").await;
+    wait_for("TL8's turn", || async { !prompts_of("TL8").is_empty() }).await;
+    settle(&env, &channel).await;
+
+    let tl = step_prompts("TL8");
+    assert_eq!(tl.len(), 1, "the lead gets the Explore block once: {tl:?}");
+    assert!(tl[0].contains("OpenSpec · step \"Explore\". You are wearing the Lead hat for this step."), "{}", tl[0]);
+    assert!(tl[0].contains("You are the Lead, in OpenSpec's explore mode"), "{}", tl[0]);
+    assert!(tl[0].contains("`openspec/changes/<name>/`"), "{}", tl[0]);
+    assert!(tl[0].contains("skills/openspec-explore/SKILL.md"), "the text credits its source: {}", tl[0]);
+    assert!(!tl[0].contains("change's last step"), "explore isn't the last step");
+    assert!(step_prompts("Be8").is_empty(), "the developer has no step yet");
+
+    let c = &changes(&env, &team_id).await[0];
+    assert_eq!(c["framework_id"], "openspec");
+    assert!(c["fallback_reason"].is_null(), "openspec is available: {c}");
+    assert_eq!(
+        statuses(c),
+        [
+            pair("explore", "now"),
+            pair("propose", "upcoming"),
+            pair("apply", "upcoming"),
+            pair("verify", "upcoming"),
+            pair("archive", "upcoming"),
+        ]
+    );
+}
+
 /// df8b: a Spec Kit team's first request starts at Spec Kit's first step, Constitution, in the
 /// lead's hat, with the pinned stage text.
 #[tokio::test]
@@ -496,7 +532,8 @@ async fn an_unavailable_framework_falls_back_to_kwant_default() {
     let env = setup().await;
     let (team_id, channel, _) = team(&env, "se-fall", &[("TL3", "Tech Lead")]).await;
     // Straight into the store: the API refuses it, an older or edited database may still hold it
-    env.state.db.set_team_framework(&team_id, Some("openspec"), None).await.unwrap();
+    // Every built-in is available, so a synthetic id stands in for one this build can't run
+    env.state.db.set_team_framework(&team_id, Some("taskmaster"), None).await.unwrap();
     behave("TL3", "Plan: fix the typo.");
     say_in(&env, &channel, "@TL3 fix the typo on the home page").await;
     wait_for("TL3's turn", || async { !prompts_of("TL3").is_empty() }).await;

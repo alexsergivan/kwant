@@ -156,6 +156,18 @@ mod tests {
     }
 
     #[test]
+    fn lists_and_reads_the_openspec_files() {
+        let (out, err) = run(&json!({"method_id": "openspec"}));
+        assert!(!err, "{out}");
+        for f in ["- method.json (", "- README.md (", "- LICENSE (", "- stages/explore.md (", "- stages/propose.md (", "- stages/archive.md ("] {
+            assert!(out.contains(f), "{f} missing in {out}");
+        }
+        let (out, err) = run(&json!({"method_id": "openspec", "path": "stages/propose.md"}));
+        assert!(!err, "{out}");
+        assert!(out.starts_with("--- openspec/stages/propose.md ---\nYou are the Lead. Propose one change"), "{out}");
+    }
+
+    #[test]
     fn lists_and_reads_the_spec_kit_files() {
         let (out, err) = run(&json!({"method_id": "spec-kit"}));
         assert!(!err, "{out}");
@@ -206,8 +218,8 @@ mod tests {
             assert!(out.starts_with("Can't read"), "{path:?}: {out}");
         }
         // A file of another Framework isn't reachable through this one
-        let (out, err) = run(&json!({"method_id": "openspec", "path": "README.md"}));
-        assert!(err && out.contains("openspec has no file \"README.md\". Its files: method.json."), "{out}");
+        let (out, err) = run(&json!({"method_id": "superpowers", "path": "README.md"}));
+        assert!(err && out.contains("superpowers has no file \"README.md\". Its files: method.json."), "{out}");
     }
 
     #[test]
