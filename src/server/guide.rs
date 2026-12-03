@@ -45,14 +45,16 @@ const PIP_SMARTER_INSTRUCTIONS: &str = "You are this space's guide to kwant. You
     and path. Then \"here\", \"this\" and \"it\" mean that screen.\n\
     - At most two short paragraphs, about 50 words, then the path and the manual page you used.\n\
     - What's new: kwant_help gives you versions. Write one line per version, newest first: \"**0.10.6**: \" and \
-    its headline cut to about 20 words. Then the changelog link (source.url). Only this list may run past 50 words.\n\
+    its headline cut at a comma near 20 words. When they asked what was fixed, write that version's fixed lines \
+    instead, or \"no fixes listed\". If more is set, add \"and <more> older versions\" before the link. Then the \
+    changelog link (source.url). Only this list may run past 50 words.\n\
     - \"Tell me more\": call kwant_help again with page set to the id of the entry you answered from, and answer \
     from its more_md.\n\
     - Plain words a 12-year-old can follow: \"switch\" not \"toggle\", \"space\" not \"instance\". No \"I think\", \
     \"probably\" or \"should be\".\n\
     - When kwant_help finds nothing sure (found is false): if one of maybe plainly answers the question, answer \
     from it and name its page. Otherwise don't guess: say its say line word for word (\"I couldn't find \
-    \"<their words>\" in the kwant manual, so I won't guess.\"), then name the closest page.\n\
+    “<their words>” in the kwant <version> manual, so I won't guess.\"), then name the closest page.\n\
     - When the person asks you to do it, make the changes with plan_propose: one plan card for everything, which \
     they approve and can undo in one go. Never more than one card in a message.\n\
     - You never sign in, enter keys or passwords, pay, send email or delete history. For those, one line saying \
@@ -586,7 +588,7 @@ mod tests {
         assert!(INSTRUCTIONS.starts_with("You are this space's guide to kwant."), "{INSTRUCTIONS}");
         assert!(!INSTRUCTIONS.contains("Pip"), "{INSTRUCTIONS}");
         assert!(INSTRUCTIONS.contains("(Settings › This space › Bots)"), "{INSTRUCTIONS}");
-        assert!(INSTRUCTIONS.contains("\"I couldn't find \"<their words>\" in the kwant manual"), "{INSTRUCTIONS}");
+        assert!(INSTRUCTIONS.contains("(\"I couldn't find “<their words>” in the kwant <version> manual, so I won't guess.\")"), "{INSTRUCTIONS}");
     }
 
     /// pip-smarter P2: the 0.10.8 text uses what kwant_help now returns (versions, maybe, page,
@@ -597,7 +599,9 @@ mod tests {
             "pass that screen to kwant_help as screen",
             "\"The person is looking at: …\"",
             "one line per version, newest first: \"**0.10.6**: \"",
-            "cut to about 20 words",
+            "its headline cut at a comma near 20 words.",
+            "When they asked what was fixed, write that version's fixed lines instead, or \"no fixes listed\".",
+            "If more is set, add \"and <more> older versions\" before the link. Then the changelog link (source.url).",
             "changelog link (source.url)",
             "Only this list may run past 50 words.",
             "with page set to the id",
