@@ -930,6 +930,7 @@ pub async fn ask(State(state): State<AppState>, Json(p): Json<AskPayload>) -> Re
         meta: None,
         client_message_id: p.client_message_id,
         message_id: None,
+        steps_path: None,
     };
     match super::routes::send_chat_inner(state, payload, true).await {
         Ok(Json(v)) => Json(json!({

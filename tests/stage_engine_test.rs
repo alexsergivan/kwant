@@ -482,3 +482,136 @@ async fn a_non_coding_team_gets_no_steps_and_no_record() {
     assert!(step_prompts("Be5").is_empty(), "no Framework step for the teammate: {:?}", step_prompts("Be5"));
     assert!(changes(&env, &team_id).await.is_empty(), "no change record");
 }
+
+// --- df6c: "Steps for your next message" ---
+
+/// The person's message with `steps_path` set.
+async fn say_with_path(env: &Env, channel: &str, prompt: &str, path: &str) {
+    let body = json!({"channel_id": channel, "prompt": prompt, "sender_id": "user", "steps_path": path});
+    let (s, v) = call(&env.app, "POST", "/api/chat/send", Some(body)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+}
+
+/// The steps a BMad change on fewer steps walks, as the list shows them at its start.
+fn fewer_start() -> [(String, String); 3] {
+    [pair("story-plan", "now"), pair("build", "upcoming"), pair("review", "upcoming")]
+}
+
+/// The lead's note while it picks the path (stage_engine::path_note for BMad).
+const PICK_NOTE: &str = "`Path: Fewer steps` (Story plan, Build, Code review, for small fixes)";
+
+/// "Fewer steps" on a BMad team: the change walks tracks.fewer, set by the person; the message
+/// keeps the pick; the lead isn't asked to pick; a follow-up with another pick changes nothing.
+#[tokio::test]
+async fn a_fewer_steps_message_on_a_bmad_team_starts_on_the_fewer_path() {
+    let env = setup().await;
+    let (team_id, channel, _) = team(&env, "sp-fewer", &[("TL11", "Tech Lead"), ("Be11", "Backend Engineer")]).await;
+    env.state.db.set_team_framework(&team_id, Some("bmad"), None).await.unwrap();
+    behave("TL11", "On it.");
+    say_with_path(&env, &channel, "@TL11 fix the typo in the footer", "fewer").await;
+    wait_for("TL11's turn", || async { !prompts_of("TL11").is_empty() }).await;
+    settle(&env, &channel).await;
+
+    let list = changes(&env, &team_id).await;
+    assert_eq!(list.len(), 1);
+    let c = &list[0];
+    assert_eq!((c["path"].as_str(), c["path_by"].as_str()), (Some("fewer"), Some("person")), "{c}");
+    assert_eq!(statuses(c), fewer_start());
+    let sent = messages(&env, &channel).await.into_iter().find(|m| m.sender_role == "user").expect("the person's message");
+    let meta: Value = serde_json::from_str(sent.meta.as_deref().unwrap_or("{}")).unwrap();
+    assert_eq!(meta["steps_path"], "fewer", "{meta}");
+    assert!(prompts_of("TL11").iter().all(|p| !p.contains(PICK_NOTE)), "the person picked: the lead isn't asked");
+
+    // A follow-up in the open change keeps its path, whatever it sends
+    say_with_path(&env, &channel, "@TL11 and the one in the header", "all").await;
+    wait_for("TL11's second turn", || async { prompts_of("TL11").len() >= 2 }).await;
+    settle(&env, &channel).await;
+    let list = changes(&env, &team_id).await;
+    assert_eq!(list.len(), 1, "still the same change: {list:?}");
+    assert_eq!((list[0]["change_id"].as_str(), list[0]["path"].as_str()), (c["change_id"].as_str(), Some("fewer")));
+    assert_eq!(statuses(&list[0]), fewer_start());
+}
+
+/// "All steps" on a BMad team walks every step, and the lead isn't asked to pick.
+#[tokio::test]
+async fn an_all_steps_message_on_a_bmad_team_walks_every_step() {
+    let env = setup().await;
+    let (team_id, channel, _) = team(&env, "sp-all", &[("TL12", "Tech Lead"), ("Be12", "Backend Engineer")]).await;
+    env.state.db.set_team_framework(&team_id, Some("bmad"), None).await.unwrap();
+    behave("TL12", "Brief drafted.\nPath: Fewer steps");
+    say_with_path(&env, &channel, "@TL12 add a search page", "all").await;
+    wait_for("TL12's turn", || async { !prompts_of("TL12").is_empty() }).await;
+    settle(&env, &channel).await;
+
+    let c = &changes(&env, &team_id).await[0];
+    assert_eq!((c["path"].as_str(), c["path_by"].as_str()), (Some("all"), Some("person")), "the person's pick stays: {c}");
+    let all = methods::get("bmad").unwrap().tracks.all.clone();
+    assert_eq!(statuses(c).iter().map(|(id, _)| id.clone()).collect::<Vec<_>>(), all);
+    assert_eq!(statuses(c)[0], pair("brief", "now"));
+    let tl = step_prompts("TL12");
+    assert!(!tl.is_empty() && tl.iter().all(|p| p.contains("step \"Brief\"") && !p.contains(PICK_NOTE)), "{tl:?}");
+}
+
+/// No pick on a BMad team: the change starts on all steps with the lead to pick, the lead's Brief
+/// block asks for a `Path:` line, and its `Path: Fewer steps` switches the change to fewer steps.
+/// A later `Path: All steps` changes nothing.
+#[tokio::test]
+async fn without_a_pick_the_leads_path_line_picks_fewer_steps() {
+    let env = setup().await;
+    let (team_id, channel, _) = team(&env, "sp-lead", &[("TL13", "Tech Lead"), ("Be13", "Backend Engineer")]).await;
+    env.state.db.set_team_framework(&team_id, Some("bmad"), None).await.unwrap();
+    behave("TL13", "Plan: change one word in the footer.\nPath: Fewer steps");
+    say_in(&env, &channel, "@TL13 fix the typo in the footer").await;
+    wait_for("TL13's turn", || async { !prompts_of("TL13").is_empty() }).await;
+    settle(&env, &channel).await;
+
+    let tl = step_prompts("TL13");
+    assert_eq!(tl.len(), 1, "{tl:?}");
+    assert!(tl[0].contains("step \"Brief\"") && tl[0].contains(PICK_NOTE) && tl[0].contains("`Path: All steps` (Brief,"), "{}", tl[0]);
+    let c = &changes(&env, &team_id).await[0];
+    assert_eq!((c["path"].as_str(), c["path_by"].as_str()), (Some("fewer"), Some("lead_picked")), "{c}");
+    assert_eq!(statuses(c), fewer_start());
+
+    behave("TL13", "Thinking again.\nPath: All steps");
+    say_in(&env, &channel, "@TL13 any news?").await;
+    wait_for("TL13's second turn", || async { prompts_of("TL13").len() >= 2 }).await;
+    settle(&env, &channel).await;
+    assert!(prompts_of("TL13").iter().skip(1).all(|p| !p.contains(PICK_NOTE)), "the path is picked: the note is gone");
+    let list = changes(&env, &team_id).await;
+    assert_eq!(list.len(), 1);
+    assert_eq!((list[0]["path"].as_str(), list[0]["path_by"].as_str()), (Some("fewer"), Some("lead_picked")));
+    assert_eq!(statuses(&list[0]), fewer_start());
+}
+
+/// No pick and no `Path:` line in the lead's reply: the change stays on all steps, settled.
+#[tokio::test]
+async fn without_a_pick_or_a_path_line_the_change_stays_on_all_steps() {
+    let env = setup().await;
+    let (team_id, channel, _) = team(&env, "sp-none", &[("TL14", "Tech Lead"), ("Be14", "Backend Engineer")]).await;
+    env.state.db.set_team_framework(&team_id, Some("bmad"), None).await.unwrap();
+    behave("TL14", "Brief drafted for your read.");
+    say_in(&env, &channel, "@TL14 add a search page").await;
+    wait_for("TL14's turn", || async { !prompts_of("TL14").is_empty() }).await;
+    settle(&env, &channel).await;
+    let c = &changes(&env, &team_id).await[0];
+    assert_eq!((c["path"].as_str(), c["path_by"].as_str()), (Some("all"), Some("lead_picked")), "{c}");
+    assert_eq!(statuses(c)[0], pair("brief", "now"));
+    assert_eq!(statuses(c).len(), methods::get("bmad").unwrap().tracks.all.len());
+}
+
+/// kwant default has one path: "fewer" is ignored, and nobody is asked to pick.
+#[tokio::test]
+async fn a_one_path_framework_ignores_fewer_steps() {
+    let env = setup().await;
+    let (team_id, channel, _) = team(&env, "sp-kwant", &[("TL15", "Tech Lead")]).await;
+    env.state.db.set_team_instructions(&team_id, &coding_instructions()).await.unwrap();
+    behave("TL15", "Plan: fix it.\nPath: Fewer steps");
+    say_with_path(&env, &channel, "@TL15 fix the login button", "fewer").await;
+    wait_for("TL15's turn", || async { !prompts_of("TL15").is_empty() }).await;
+    settle(&env, &channel).await;
+    let c = &changes(&env, &team_id).await[0];
+    assert_eq!(c["framework_id"], "kwant");
+    assert_eq!((c["path"].as_str(), c["path_by"].as_str()), (Some("all"), Some("person")), "{c}");
+    assert_eq!(statuses(c), [pair("plan", "now"), pair("build", "upcoming")]);
+    assert!(step_prompts("TL15").iter().all(|p| !p.contains("Path: Fewer steps")));
+}
