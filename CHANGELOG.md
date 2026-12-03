@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## Unreleased
 
 ### Added
-- Internal (no visible change yet): a model catalog with sources and dates for every model kwant offers (`GET /api/models/catalog`, with speed from your own runs) and live per-turn numbers for the coming status bar (the `turn_usage` event) (#PRNUM)
+- Internal (no visible change yet): a model catalog with sources and dates for every model kwant offers (`GET /api/models/catalog`, with speed from your own runs) and live per-turn numbers for the coming status bar (the `turn_usage` event) (#1585)
 
 ## [Mac 0.10.7] - 2026-12-03
 
