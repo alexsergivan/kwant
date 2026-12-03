@@ -18,7 +18,10 @@
 //! true), `reveal_at` (RFC 3339, required while `reveal` is true: the bot writes 7 PM on the gift
 //! day in the person's time zone), `draw_at` (RFC 3339, optional), `expected` (3-60, optional),
 //! `people` (names expected, optional), `keep_apart` (`[["Mia","Sam"], ...]`), `budget` (text,
-//! for example "€25"), `host_name`.
+//! for example "€25"), `host_name`, `asks` (bool, default true: false turns Santa questions off),
+//! `keep_until` (RFC 3339 or a date, optional: the data goes then instead of 7 days after the
+//! reveal or gift day; it may only shorten that, and never before the gift day ends),
+//! `max_people` (3-60, optional: the most who may join; `expected` and `people` fit in it).
 
 use super::kits::{spec_date, Kit, KitCtx, KitError, KitRules, Player, Retention, Viewer, DEFAULT_MAX_PLAYERS};
 use super::words;
@@ -38,6 +41,11 @@ pub const SENDS_PER_DAY: i64 = 10;
 /// Kept-apart pairs per pocket.
 pub const MAX_PAIRS: usize = 60;
 const DATE_FIELDS: &[&str] = &["reveal_at", "gift_on"];
+/// With `keep_until` in the spec, the data goes exactly then.
+const KEEP_FIELDS: &[&str] = &["keep_until"];
+const GUEST_ACTIONS: &[&str] = &["open_match", "set_wish", "gift_ready", "ask", "answer", "seen_asks"];
+/// With `asks: false`: no questions and no answers.
+const GUEST_ACTIONS_NO_ASKS: &[&str] = &["open_match", "set_wish", "gift_ready", "seen_asks"];
 const RETENTION_DAYS: i64 = 7;
 
 pub const COLLECTING: &str = "collecting";
@@ -276,6 +284,38 @@ fn reveal_at(spec: &Value) -> Option<DateTime<Utc>> {
     spec.get("reveal_at").and_then(spec_date)
 }
 
+/// The most people who may join: the spec's `max_people`, else [`DEFAULT_MAX_PLAYERS`].
+pub fn max_people(spec: &Value) -> usize {
+    spec.get("max_people").and_then(Value::as_u64).map_or(DEFAULT_MAX_PLAYERS, |n| (n as usize).clamp(MIN_PEOPLE, DEFAULT_MAX_PLAYERS))
+}
+
+/// Santa questions are on unless the spec says `asks: false`.
+pub fn asks_on(spec: &Value) -> bool {
+    spec.get("asks").and_then(Value::as_bool) != Some(false)
+}
+
+/// When the data goes with no `keep_until`: [`RETENTION_DAYS`] after `reveal_at` when the spec
+/// has one, else after the gift day (a plain date read as its end, UTC). A `keep_until` may only
+/// shorten this, so anything that sets one (the Santa desk's `maker_spec`) caps it here.
+pub fn usual_keep_until(spec: &Value) -> Option<DateTime<Utc>> {
+    Retention::AfterDate { fields: DATE_FIELDS, days: RETENTION_DAYS }.expires_at(spec, None)
+}
+
+/// The spec's `keep_until` must be a date, may only shorten the usual retention
+/// ([`usual_keep_until`]) and may not come before the gift day ends or the reveal.
+fn check_keep_until(spec: &Value) -> Result<(), String> {
+    let Some(v) = spec.get("keep_until").filter(|v| !v.is_null()) else { return Ok(()) };
+    let keep = spec_date(v).ok_or("keep_until must be a date (YYYY-MM-DD) or an RFC 3339 time.")?;
+    let usual = usual_keep_until(spec);
+    if usual.is_some_and(|u| keep > u) {
+        return Err(format!("keep_until can't be later than {RETENTION_DAYS} days after the reveal or gift day."));
+    }
+    if spec.get("gift_on").and_then(spec_date).is_some_and(|g| keep < g) || reveal_at(spec).is_some_and(|r| keep < r) {
+        return Err("keep_until can't be before the gift day ends or before the reveal.".into());
+    }
+    Ok(())
+}
+
 /// The start of the gift day: midnight UTC for a plain date, else the time given.
 fn gift_start(spec: &Value) -> Option<DateTime<Utc>> {
     let v = spec.get("gift_on")?;
@@ -338,6 +378,92 @@ fn pair_names(body: &Value) -> Result<[String; 2], KitError> {
 pub struct Santa;
 
 impl Santa {
+    /// [`Kit::validate_spec`] as of `now` (the dates are checked against it), for tests that
+    /// need a fixed day.
+    pub fn validate_spec_at(&self, spec: &Value, now: DateTime<Utc>) -> Result<(), String> {
+        if !spec.is_object() {
+            return Err("The spec must be a JSON object.".into());
+        }
+        if spec_str(spec, "title").is_none() {
+            return Err("The spec needs a title.".into());
+        }
+        let date = |f: &str| -> Result<Option<DateTime<Utc>>, String> {
+            match spec.get(f) {
+                None | Some(Value::Null) => Ok(None),
+                Some(v) => spec_date(v).map(Some).ok_or_else(|| format!("{f} must be a date (YYYY-MM-DD) or an RFC 3339 time.")),
+            }
+        };
+        let gift = date("gift_on")?.ok_or("The spec needs gift_on, the day gifts are given.")?;
+        let reveal = match spec.get("reveal") {
+            None | Some(Value::Null) => true,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => return Err("reveal must be true or false.".into()),
+        };
+        let reveal_at = date("reveal_at")?;
+        if reveal && reveal_at.is_none() {
+            return Err("With the reveal on, the spec needs reveal_at (7 PM on the gift day in the person's time zone, unless they said otherwise).".into());
+        }
+        let draw_at = date("draw_at")?;
+        if let (Some(d), Some(r)) = (draw_at, reveal_at) {
+            if r <= d {
+                return Err("reveal_at must be after draw_at.".into());
+            }
+        }
+        if let Some(d) = draw_at {
+            if d > gift {
+                return Err("draw_at must be before the gift day.".into());
+            }
+        }
+        check_dates(spec, now)?;
+        if let Some(m) = spec.get("max_people").filter(|v| !v.is_null()) {
+            if !m.as_u64().is_some_and(|n| (MIN_PEOPLE as u64..=DEFAULT_MAX_PLAYERS as u64).contains(&n)) {
+                return Err(format!("max_people must be a whole number from {MIN_PEOPLE} to {DEFAULT_MAX_PLAYERS}."));
+            }
+        }
+        let most = max_people(spec);
+        if let Some(e) = spec.get("expected").filter(|v| !v.is_null()) {
+            match e.as_u64() {
+                Some(n) if (MIN_PEOPLE as u64..=most as u64).contains(&n) => {}
+                _ => return Err(format!("expected must be a whole number from {MIN_PEOPLE} to {most}.")),
+            }
+        }
+        if let Some(p) = spec.get("people").filter(|v| !v.is_null()) {
+            let names = p.as_array().ok_or("people must be a list of names.")?;
+            if names.len() > most {
+                return Err(format!("people holds at most {most} names."));
+            }
+            for n in names {
+                let n = n.as_str().ok_or("people must be a list of names.")?;
+                words::clean_name(n).map_err(|e| format!("{n:?} in people: {}", e.message()))?;
+            }
+        }
+        if let Some(k) = spec.get("keep_apart").filter(|v| !v.is_null()) {
+            let pairs = k.as_array().ok_or("keep_apart must be a list of name pairs.")?;
+            if pairs.len() > MAX_PAIRS {
+                return Err(format!("keep_apart holds at most {MAX_PAIRS} pairs."));
+            }
+            for pair in pairs {
+                let arr = pair.as_array().filter(|a| a.len() == 2).ok_or("Each keep_apart entry is a pair of two names.")?;
+                pair_names(&json!({ "a": arr[0], "b": arr[1] })).map_err(|e| match e {
+                    KitError::BadInput(m) | KitError::NotNow(m) | KitError::Coded { message: m, .. } => format!("keep_apart: {m}"),
+                })?;
+            }
+        }
+        if spec.get("asks").is_some_and(|v| !v.is_null() && !v.is_boolean()) {
+            return Err("asks must be true or false.".into());
+        }
+        check_keep_until(spec)?;
+        for (f, max) in [("budget", 24), ("host_name", 40)] {
+            if let Some(v) = spec.get(f).filter(|v| !v.is_null()) {
+                let t = v.as_str().ok_or(format!("{f} must be text."))?;
+                if t.chars().count() > max {
+                    return Err(format!("{f} is at most {max} characters."));
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn person(p: &Player) -> Value {
         json!({ "id": p.id, "name": p.name, "avatar": p.avatar })
     }
@@ -415,12 +541,14 @@ impl Santa {
         v["match"] = json!(my_match);
         v["gift_ready"] = json!(s.ready.contains(me) && !s.ready_old.contains(me));
         v["notices"] = json!(notices);
+        let asks = asks_on(ctx.spec);
         v["asks"] = json!({
             "sent": sent,
             "received": received,
             "left_today": (SENDS_PER_DAY - s.sends_today(me, ctx.now)).max(0),
             "max_chars": ASK_MAX,
-            "open": s.phase == DRAWN && opened,
+            "open": asks && s.phase == DRAWN && opened,
+            "off": !asks,
         });
         v["my_santa"] = json!(if revealed { santa.and_then(|g| ctx.player(g)).map(Self::person) } else { None });
         v["reveal_loop"] = json!(reveal_loop);
@@ -484,88 +612,19 @@ impl Kit for Santa {
         "Secret Santa"
     }
 
-    fn rules(&self, _spec: &Value) -> KitRules {
+    fn rules(&self, spec: &Value) -> KitRules {
+        let keep = spec.get("keep_until").and_then(spec_date).is_some();
         KitRules {
-            retention: Retention::AfterDate { fields: DATE_FIELDS, days: RETENTION_DAYS },
+            retention: if keep { Retention::AfterDate { fields: KEEP_FIELDS, days: 0 } } else { Retention::AfterDate { fields: DATE_FIELDS, days: RETENTION_DAYS } },
             needs_pin: true,
-            max_players: DEFAULT_MAX_PLAYERS,
-            guest_actions: &["open_match", "set_wish", "gift_ready", "ask", "answer", "seen_asks"],
+            max_players: max_people(spec),
+            guest_actions: if asks_on(spec) { GUEST_ACTIONS } else { GUEST_ACTIONS_NO_ASKS },
             host_actions: &["draw_now", "add_pair", "remove_pair", "add_late", "remove_late", "reveal_now", "skip_reveal"],
         }
     }
 
     fn validate_spec(&self, spec: &Value) -> Result<(), String> {
-        if !spec.is_object() {
-            return Err("The spec must be a JSON object.".into());
-        }
-        if spec_str(spec, "title").is_none() {
-            return Err("The spec needs a title.".into());
-        }
-        let date = |f: &str| -> Result<Option<DateTime<Utc>>, String> {
-            match spec.get(f) {
-                None | Some(Value::Null) => Ok(None),
-                Some(v) => spec_date(v).map(Some).ok_or_else(|| format!("{f} must be a date (YYYY-MM-DD) or an RFC 3339 time.")),
-            }
-        };
-        let gift = date("gift_on")?.ok_or("The spec needs gift_on, the day gifts are given.")?;
-        let reveal = match spec.get("reveal") {
-            None | Some(Value::Null) => true,
-            Some(Value::Bool(b)) => *b,
-            Some(_) => return Err("reveal must be true or false.".into()),
-        };
-        let reveal_at = date("reveal_at")?;
-        if reveal && reveal_at.is_none() {
-            return Err("With the reveal on, the spec needs reveal_at (7 PM on the gift day in the person's time zone, unless they said otherwise).".into());
-        }
-        let draw_at = date("draw_at")?;
-        if let (Some(d), Some(r)) = (draw_at, reveal_at) {
-            if r <= d {
-                return Err("reveal_at must be after draw_at.".into());
-            }
-        }
-        if let Some(d) = draw_at {
-            if d > gift {
-                return Err("draw_at must be before the gift day.".into());
-            }
-        }
-        check_dates(spec, Utc::now())?;
-        if let Some(e) = spec.get("expected").filter(|v| !v.is_null()) {
-            match e.as_u64() {
-                Some(n) if (MIN_PEOPLE as u64..=DEFAULT_MAX_PLAYERS as u64).contains(&n) => {}
-                _ => return Err(format!("expected must be a whole number from {MIN_PEOPLE} to {DEFAULT_MAX_PLAYERS}.")),
-            }
-        }
-        if let Some(p) = spec.get("people").filter(|v| !v.is_null()) {
-            let names = p.as_array().ok_or("people must be a list of names.")?;
-            if names.len() > DEFAULT_MAX_PLAYERS {
-                return Err(format!("people holds at most {DEFAULT_MAX_PLAYERS} names."));
-            }
-            for n in names {
-                let n = n.as_str().ok_or("people must be a list of names.")?;
-                words::clean_name(n).map_err(|e| format!("{n:?} in people: {}", e.message()))?;
-            }
-        }
-        if let Some(k) = spec.get("keep_apart").filter(|v| !v.is_null()) {
-            let pairs = k.as_array().ok_or("keep_apart must be a list of name pairs.")?;
-            if pairs.len() > MAX_PAIRS {
-                return Err(format!("keep_apart holds at most {MAX_PAIRS} pairs."));
-            }
-            for pair in pairs {
-                let arr = pair.as_array().filter(|a| a.len() == 2).ok_or("Each keep_apart entry is a pair of two names.")?;
-                pair_names(&json!({ "a": arr[0], "b": arr[1] })).map_err(|e| match e {
-                    KitError::BadInput(m) | KitError::NotNow(m) | KitError::Coded { message: m, .. } => format!("keep_apart: {m}"),
-                })?;
-            }
-        }
-        for (f, max) in [("budget", 24), ("host_name", 40)] {
-            if let Some(v) = spec.get(f).filter(|v| !v.is_null()) {
-                let t = v.as_str().ok_or(format!("{f} must be text."))?;
-                if t.chars().count() > max {
-                    return Err(format!("{f} is at most {max} characters."));
-                }
-            }
-        }
-        Ok(())
+        self.validate_spec_at(spec, Utc::now())
     }
 
     fn init(&self, spec: &Value) -> Value {
@@ -667,6 +726,9 @@ impl Kit for Santa {
                 } else {
                     s.ready.remove(me);
                 }
+            }
+            (Viewer::Guest(_), "ask" | "answer") if !asks_on(ctx.spec) => {
+                return Err(not_now("Santa questions are off in this Secret Santa."));
             }
             (Viewer::Guest(me), "ask") => {
                 if s.phase != DRAWN {

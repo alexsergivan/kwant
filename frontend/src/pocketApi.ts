@@ -24,6 +24,8 @@ export interface PocketCard {
   owner_kwant_id?: string | null;
   /** `/p/<code>` on the guest port. */
   path?: string;
+  /** pa12 L8: a made pocket whose live (or newest) version came from an imported kit file. */
+  imported?: boolean;
 }
 
 export interface PocketList {
@@ -158,14 +160,15 @@ const FALLBACK: Record<string, string> = {
   not_found: 'This pocket app no longer exists.',
 };
 
-async function call<T>(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string, body?: unknown): Promise<T> {
+async function call<T>(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string, body?: unknown, raw?: string): Promise<T> {
   let res: Response;
+  const sends = body !== undefined || raw !== undefined;
   try {
     res = await fetch(path, {
       method,
-      headers: body === undefined ? { Accept: 'application/json' } : { Accept: 'application/json', 'Content-Type': 'application/json' },
+      headers: sends ? { Accept: 'application/json', 'Content-Type': 'application/json' } : { Accept: 'application/json' },
       credentials: 'same-origin',
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      ...(raw !== undefined ? { body: raw } : body === undefined ? {} : { body: JSON.stringify(body) }),
     });
   } catch {
     throw new PocketApiError('Your box didn’t answer. Check the connection and try again.', 0, null);
@@ -273,6 +276,141 @@ export const pocketApi = {
   queueAction: async (code: string, name: string, body?: Record<string, unknown>) =>
     call<PocketRead>('POST', `${one(code)}/action`, body === undefined ? { name } : { name, body }),
   waiting: async () => call<unknown>('GET', '/api/waiting'),
+  // pa12 P3: a bot-made app's versions (L5, on main) and the person's check and share (L8, #1542). Every answer is the
+  // versions list again, validated here; a broken one is a PocketApiError, never a half-drawn card.
+  appVersions: async (code: string) => appVersions(await call<unknown>('GET', `${one(code)}/app/versions`)),
+  /** One tap: `from` is the live version the card showed, so a double tap rolls back once (409 `live_changed`). */
+  appRollback: async (code: string, from: number) => appVersions(await call<unknown>('POST', `${one(code)}/app/rollback`, { from })),
+  /** A draft starts its full check (202); the card then watches `app/versions` until it passed or failed. */
+  appCheck: async (code: string, version: number) => appVersions(await call<unknown>('POST', `${one(code)}/app/check`, { version })),
+  /** Only a version that passed goes live (409 `not_passed`). The card calls this only for a `passed` row. */
+  appLive: async (code: string, version: number) => appVersions(await call<unknown>('POST', `${one(code)}/app/live`, { version })),
+};
+
+// ---- pa12 P3: versions of a bot-made app, and the person's saved kits (Lin's L8, /api/pocket-kits) ----
+
+export type AppVersionState = 'draft' | 'checking' | 'passed' | 'failed' | 'live' | 'retired';
+const VERSION_STATES: AppVersionState[] = ['draft', 'checking', 'passed', 'failed', 'live', 'retired'];
+
+export interface AppVersion {
+  version: number;
+  state: AppVersionState;
+  /** The check's one plain sentence (a failed one's reason; "Rolled back by the person." after a rollback). */
+  report: string | null;
+  /** The bot's kwant id, or "kit:imported" for a version copied from an imported kit file. */
+  made_by: string | null;
+  created_at: string;
+  /** When its check finished. Not sent by the server yet (impl.md gap 1); the card leaves the time out without it. */
+  checked_at?: string | null;
+}
+
+/** pa12 L5 + P3 gap 2: phones that dropped the live version's frame (not sent by the server yet). */
+export interface AppStopped {
+  phones: number;
+  /** The violation's plain words (style guide section 7), e.g. "it tried to open a web page". */
+  what: string;
+}
+
+export interface AppVersions {
+  live: number | null;
+  /** Newest first. */
+  versions: AppVersion[];
+  stopped?: AppStopped | null;
+}
+
+export const IMPORTED_BY = 'kit:imported';
+/** versions.rs ROLLED_BACK: the report a rolled-back version gets. */
+export const ROLLED_BACK_REPORT = 'Rolled back by the person.';
+const MAX_VERSIONS = 200;
+const isVersionNo = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 1_000_000;
+const shortText = (v: unknown, max: number) => (typeof v === 'string' && v.length <= max ? v : null);
+const isoTime = (v: unknown) => typeof v === 'string' && v.length <= 40 && Number.isFinite(Date.parse(v));
+const BAD_ANSWER = () => new PocketApiError('The box sent something unexpected. Try again.', 200, 'bad_answer');
+
+/** The versions list as `app/versions`, `rollback`, `check` and `live` send it. Throws on anything else. */
+export function appVersions(raw: unknown): AppVersions {
+  const r = raw as Record<string, unknown> | null;
+  if (!r || typeof r !== 'object' || !Array.isArray(r.versions) || r.versions.length > MAX_VERSIONS) throw BAD_ANSWER();
+  if (r.live !== null && r.live !== undefined && !isVersionNo(r.live)) throw BAD_ANSWER();
+  const versions: AppVersion[] = [];
+  for (const v of r.versions as unknown[]) {
+    const o = v as Record<string, unknown> | null;
+    if (!o || typeof o !== 'object' || !isVersionNo(o.version) || !VERSION_STATES.includes(o.state as AppVersionState) || !isoTime(o.created_at)) throw BAD_ANSWER();
+    if (o.report !== null && o.report !== undefined && shortText(o.report, 2000) === null) throw BAD_ANSWER();
+    if (o.made_by !== null && o.made_by !== undefined && shortText(o.made_by, 80) === null) throw BAD_ANSWER();
+    versions.push({
+      version: o.version,
+      state: o.state as AppVersionState,
+      report: typeof o.report === 'string' ? o.report : null,
+      made_by: typeof o.made_by === 'string' ? o.made_by : null,
+      created_at: o.created_at as string,
+      ...(isoTime(o.checked_at) ? { checked_at: o.checked_at as string } : {}),
+    });
+  }
+  versions.sort((a, b) => b.version - a.version);
+  const live = versions.find((v) => v.state === 'live')?.version ?? null;
+  const s = r.stopped as Record<string, unknown> | null | undefined;
+  const stopped = s && typeof s === 'object' && Number.isInteger(s.phones) && (s.phones as number) > 0 && (s.phones as number) <= 10_000 && shortText(s.what, 200) ? { phones: s.phones as number, what: s.what as string } : null;
+  return { live, versions, ...(stopped ? { stopped } : {}) };
+}
+
+export type KitSource = 'mine' | 'imported';
+export interface SavedKit {
+  id: string;
+  title: string;
+  version: number;
+  source: KitSource;
+  created_at: string;
+}
+export interface SavedKits {
+  kits: SavedKit[];
+  max: number;
+}
+
+/** kits_api.rs: a kit id is 32 hex characters (uuid simple). */
+export const validKitId = (id: string) => /^[0-9a-f]{32}$/.test(id);
+/** kits_api.rs MAX_IMPORT_BYTES. */
+export const MAX_KIT_FILE_BYTES = 512 * 1024;
+export const KIT_TOO_BIG = 'A kit file can be at most 512 KB.';
+
+function savedKit(raw: unknown): SavedKit {
+  const o = raw as Record<string, unknown> | null;
+  if (!o || typeof o !== 'object' || typeof o.id !== 'string' || !validKitId(o.id) || shortText(o.title, 200) === null || !isVersionNo(o.version) || (o.source !== 'mine' && o.source !== 'imported') || !isoTime(o.created_at)) throw BAD_ANSWER();
+  return { id: o.id, title: o.title as string, version: o.version, source: o.source, created_at: o.created_at as string };
+}
+export function savedKits(raw: unknown): SavedKits {
+  const r = raw as Record<string, unknown> | null;
+  if (!r || typeof r !== 'object' || !Array.isArray(r.kits) || r.kits.length > 500) throw BAD_ANSWER();
+  const max = Number.isInteger(r.max) && (r.max as number) > 0 && (r.max as number) <= 10_000 ? (r.max as number) : 50;
+  return { kits: (r.kits as unknown[]).map(savedKit), max };
+}
+const kitPath = (id: string) => {
+  if (!validKitId(id)) throw new PocketApiError("There's no saved kit with that id.", 404, 'no_such_kit');
+  return `/api/pocket-kits/${id}`;
+};
+
+export const kitApi = {
+  list: async () => savedKits(await call<unknown>('GET', '/api/pocket-kits')),
+  /** Save as my kit: the live version unless `version` is given. 409 `not_checked` / `too_many_kits` keep their sentence. */
+  save: async (code: string, version?: number) => {
+    if (!validPocketCode(code)) throw new PocketApiError(FALLBACK.not_found, 404, 'not_found');
+    return savedKit(await call<unknown>('POST', '/api/pocket-kits', version === undefined ? { code } : { code, version }));
+  },
+  remove: async (id: string) => call<void>('DELETE', kitPath(id)),
+  /** The download (Content-Disposition: attachment); a plain link, never fetched into the page. */
+  fileUrl: (id: string) => `${kitPath(id)}/file`,
+  /** The file's text as is: the server reads it as untrusted and answers each refusal with one sentence. */
+  import: async (text: string) => {
+    if (new Blob([text]).size > MAX_KIT_FILE_BYTES) throw new PocketApiError(KIT_TOO_BIG, 413, 'kit_too_big');
+    return savedKit(await call<unknown>('POST', '/api/pocket-kits/import', undefined, text));
+  },
+  /** A new made pocket of the person's own, holding the kit as version 1, a draft: nothing is live yet. */
+  makePocket: async (id: string) => {
+    const r = (await call<unknown>('POST', `${kitPath(id)}/pocket`)) as Record<string, unknown> | null;
+    const p = r?.pocket as PocketCard | undefined;
+    if (!p || typeof p !== 'object' || typeof p.code !== 'string' || !validPocketCode(p.code) || !isVersionNo(r?.version)) throw BAD_ANSWER();
+    return { pocket: p, version: r!.version as number };
+  },
 };
 
 /**

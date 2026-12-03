@@ -1,0 +1,36 @@
+/* santa-public v2: the Santa ready card, loaded with its chunk (desk/card.ts), never in a desk's first load. */
+.scard { margin-left: 36px; min-width: 0; padding: 14px; border-radius: 18px; border: 1px solid var(--sky-700); background: linear-gradient(color-mix(in srgb, var(--sky-500) 16%, var(--kw-surface-raised)), var(--kw-surface-raised) 160px); display: grid; gap: 12px; }
+.sc-h { display: flex; gap: 10px; align-items: center; }
+.sc-h .qm { width: 36px; height: 36px; }
+.sc-k { font-size: 12px; line-height: 16px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--sky-200); }
+.sc-t { margin: 1px 0 0; font-size: 18px; line-height: 23px; font-weight: 800; color: var(--zinc-50); overflow-wrap: anywhere; }
+.sc-f { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 6px; }
+.sc-f li { display: inline-flex; align-items: center; gap: 5px; min-height: 26px; padding: 0 9px; border-radius: 999px; font-size: 12.5px; font-weight: 600; color: var(--zinc-200); background: var(--kw-surface-main); border: 1px solid var(--kw-hairline-strong); }
+.scard .pi { width: 13px; height: 13px; flex-shrink: 0; }
+.sc-lab { font-size: 13px; font-weight: 700; color: var(--zinc-100); display: flex; gap: 8px; align-items: center; }
+.sc-lab small { margin-left: auto; font-weight: 500; color: var(--zinc-400); font-size: 12px; }
+.sc-n { width: 26px; height: 26px; border-radius: 8px; display: grid; place-items: center; flex-shrink: 0; font: 700 13px/1 ui-monospace, monospace; background: var(--sky-800); color: var(--zinc-100); border: 1px solid var(--sky-600); }
+.sc-n.ok { background: color-mix(in srgb, var(--kw-ok) 18%, transparent); border-color: color-mix(in srgb, var(--kw-ok) 45%, transparent); color: var(--kw-ok); }
+.sc-org { display: grid; gap: 12px; }
+.sc-save { border-radius: 16px; padding: 12px; background: var(--kw-surface-raised); border: 1px solid color-mix(in srgb, var(--kw-warn) 45%, transparent); display: grid; gap: 8px; }
+.sc-save > p { font-size: 13.5px; line-height: 19px; color: var(--zinc-200); }
+.sc-save b { color: var(--zinc-50); }
+.sc-key { font: 12px/18px ui-monospace, monospace; color: var(--zinc-300); background: var(--kw-surface-main); border: 1px solid var(--zinc-700); border-radius: 10px; padding: 8px 10px; overflow-wrap: anywhere; }
+.sc-key b { color: var(--kw-warn); font-weight: 500; }
+.sc-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.sc-b { min-height: 44px; border-radius: 12px; display: flex; align-items: center; justify-content: center; padding: 0 10px; font-size: 14.5px; font-weight: 600; border: 1px solid var(--kw-hairline-strong); background: color-mix(in srgb, var(--zinc-50) 4%, transparent); color: var(--zinc-50); text-decoration: none; }
+.sc-b.pri { background: var(--sky-600); border-color: var(--sky-300); }
+.sc-b.quiet { border-color: transparent; background: transparent; color: var(--sky-200); text-decoration: underline; text-underline-offset: 3px; }
+.sc-check { position: relative; display: flex; align-items: center; gap: 10px; min-height: 44px; font-size: 14px; color: var(--zinc-100); }
+.sc-cbx { position: absolute; opacity: 0; width: 24px; height: 24px; margin: 0; }
+.sc-box { width: 24px; height: 24px; border-radius: 7px; border: 2px solid var(--zinc-500); display: grid; place-items: center; flex-shrink: 0; color: transparent; }
+.sc-cbx:checked + .sc-box { background: var(--sky-600); border-color: var(--sky-300); color: var(--zinc-50); }
+.sc-cbx:focus-visible + .sc-box { outline: 2px solid var(--sky-300); outline-offset: 2px; }
+.sc-fold { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 0 0 12px; border-radius: 12px; background: var(--kw-surface-main); border: 1px solid var(--kw-hairline-strong); font-size: 14px; color: var(--zinc-200); }
+.sc-link { margin-left: auto; }
+.scard hr { border: 0; border-top: 1px solid var(--kw-hairline); margin: 2px 0; }
+.sc-qr { width: 196px; aspect-ratio: 1; margin: 2px auto 0; padding: 12px; border-radius: 14px; background: var(--zinc-50); color: var(--kw-surface-rail); display: grid; place-items: center; }
+.sc-qr svg { width: 100%; height: auto; display: block; }
+.sc-qr path { fill: currentColor; }
+.sc-url { text-align: center; font: 600 14px/22px ui-monospace, monospace; color: var(--zinc-50); overflow-wrap: anywhere; }
+.sc-url small { display: block; font: 500 13px/19px 'Inter Guest', Inter, system-ui, sans-serif; color: var(--zinc-400); }

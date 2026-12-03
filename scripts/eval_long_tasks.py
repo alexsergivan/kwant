@@ -25,11 +25,36 @@ The eval plays the person: it approves every tool approval card, except on task 
 set to approvals "ask" and gets every shell command denied. Nobody answers questions: a question
 card ends the task. Requests go to the team's lead (a team chat would route "Ask Bea…" to Bea).
 
+Frameworks (df9a): `--framework <id>` (a folder of packs/methods/) runs every task as a coding
+team on that Framework, so its steps reach the bots: the task folder becomes a git repository (the
+seed is its first commit; a Framework only walks a change in a repo), the team's pinned instructions
+carry the Coding pack's "Never without you" rules, and `PUT /api/teams/:id/framework` sets the
+Framework with stop mode "never" (no step waits for the person's approval, since the eval answers
+nothing). `--framework kwant` is the baseline the cost line compares against. Without the flag the
+team is a plain team as before df9a: no repo, no Framework steps.
+
+Every task records `model_calls`: the bot turns of all the task's bots (lead and teammates, chat and
+hand-off threads), summed from `GET /api/kwants/:id/model-usage` of the task's fresh server, where
+the Claude CLI driver saves one row per turn. Entries also record `model`, `framework` (null for a
+plain team), `framework_version` (method.json's pinned release and commit, "built-in" for kwant
+default) and, on a Framework run, the changes the stage engine started (`framework_changes`).
+
+`--cost-line BASE.json FW.json` prints the line for packs/methods/<id>/method.json's cost_line from
+tasks 1-10: "Finished N/10 of kwant's long tasks, about X× the model calls of kwant default". A
+task is finished when it was done in more than half of its runs; X is the median, over the tasks
+both finished, of FW's median model calls over BASE's for that task, to one decimal. When FW is kwant
+default itself, the line stops after "long tasks". It refuses (exit 2, one line) when BASE isn't a
+`--framework kwant` run, the two ran different tasks or models, a file has fewer than 2 runs of a
+task, or a task it needs has no model calls.
+
 Usage:
   scripts/eval_long_tasks.py --bin /tmp/kwnt-093 --label v093 --port 18971 --out /tmp/lts
   scripts/eval_long_tasks.py --bin /tmp/kwnt-094 --label v094 --port 18972 --out /tmp/lts
   scripts/eval_long_tasks.py --compare /tmp/lts/v093/results.json /tmp/lts/v094/results.json
   scripts/eval_long_tasks.py --label v093 --out /tmp/lts --rescore
+  scripts/eval_long_tasks.py --bin /tmp/kwnt --label fw-kwant --port 18973 --out /tmp/lts --framework kwant --only 1,2,3,4,5,6,7,8,9,10 --runs 2
+  scripts/eval_long_tasks.py --bin /tmp/kwnt --label fw-bmad --port 18974 --out /tmp/lts --framework bmad --only 1,2,3,4,5,6,7,8,9,10 --runs 2
+  scripts/eval_long_tasks.py --cost-line /tmp/lts/fw-kwant/results.json /tmp/lts/fw-bmad/results.json
 
 Needs a signed-in `claude` on PATH (the bots and the judge use it; no API key). Stdlib only.
 Tasks run one at a time, never in parallel. Never point --out at a real kwnt data dir: it is wiped.
@@ -61,6 +86,17 @@ BLOCK_CARDS = ("ask_user", "question", "human_step", "connection_suggestion", "m
 # A turn that ended may be followed by another (keep-going, follow-through, a hand-off's results):
 # the task is over only after this long with no turn running or queued.
 SETTLE = 30
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+METHODS = os.path.join(REPO, "packs", "methods")
+CODING_PACK = os.path.join(REPO, "packs", "coding", "pack.json")
+# kwant default: the Framework every cost line is measured against
+BASE_FRAMEWORK = "kwant"
+# Of "every", "before_build" and "never": the one where no step waits for the person
+STOP_MODE = "never"
+# The tasks a cost line counts: 11-13 are the hard round, kept out so the line stays "N/10"
+COST_TASKS = tuple(str(n) for n in range(1, 11))
+MIN_RUNS = 2
 
 
 class Kwnt:
@@ -124,14 +160,93 @@ def new_bot(k, name, model):
 
 
 def new_team(k, name, folder, lead, members):
-    """A team working in `folder`; returns its chat's id. Requests go there so the bots work in the folder."""
+    """A team working in `folder`; returns its id and its chat's id. Requests go to the chat so the
+    bots work in the folder."""
     s, v = k.call("POST", "/api/teams", {"name": name, "lead_kwant_id": lead, "member_kwants": members, "workspace_path": folder})
     assert s == 200, (s, v)
     s, chans = k.call("GET", "/api/channels")
     chan = next(c for c in chans if c["name"] == f"team-{name}")
     # The lead answers the person; nobody else picks the message up
     k.call("PATCH", f"/api/channels/{chan['id']}", {"routing_mode": "lead"})
-    return chan["id"]
+    return v["id"], chan["id"]
+
+
+# ---------------------------------------------------------------- Frameworks (df9a)
+
+def framework_pin(fid):
+    """What `fid`'s method.json pins: "<release>@<commit>", or "built-in" for one kwant made.
+    ValueError, in one plain sentence, for a Framework packs/methods/ doesn't have or can't run yet."""
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,39}", fid or ""):
+        raise ValueError(f"{fid!r} isn't a Framework id (a folder name in packs/methods/).")
+    try:
+        with open(os.path.join(METHODS, fid, "method.json")) as f:
+            m = json.load(f)
+    except FileNotFoundError:
+        raise ValueError(f"There's no Framework called {fid!r} in packs/methods/.") from None
+    if not m.get("available"):
+        raise ValueError(f"{m.get('name') or fid} isn't available yet, so a run would be kwant default.")
+    src = m.get("source")
+    if not src:
+        return "built-in"
+    return f"{src.get('version') or '?'}@{(src.get('commit') or '?')[:12]}"
+
+
+def coding_rules():
+    """The Coding pack's "Never without you" block, as the stage engine looks for it word for word
+    (src/server/stage_engine.rs pack_rules): a team whose instructions carry it walks Framework steps."""
+    with open(CODING_PACK) as f:
+        text = json.load(f)["instructions"]
+    _, _, after = text.partition("Never without you")
+    rules = []
+    for line in after.splitlines():
+        line = line.strip()
+        if line and not line.startswith("- "):
+            break
+        if line:
+            rules.append(line)
+    if not rules:
+        raise ValueError("packs/coding/pack.json has no \"Never without you\" rules")
+    return "Never without you\n" + "\n".join(rules)
+
+
+def git_seed(folder):
+    """Makes `folder` a git repository with the seed as its first commit, on main."""
+    git = ["git", "-C", folder, "-c", "user.name=kwant eval", "-c", "user.email=eval@example.invalid", "-c", "commit.gpgsign=false"]
+    for args in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-q", "--allow-empty", "-m", "Seed"]):
+        subprocess.run(git + args, check=True, capture_output=True, timeout=60)
+
+
+def framework_team(k, team, folder, fid):
+    """Turns team `team` (working in `folder`) into a coding team on Framework `fid`, stop mode "never"."""
+    git_seed(folder)
+    s, v = k.call("PATCH", f"/api/teams/{team}", {"instructions": coding_rules()})
+    assert s == 200, (s, v)
+    s, v = k.call("PUT", f"/api/teams/{team}/framework", {"framework_id": fid, "stop_mode": STOP_MODE})
+    assert s == 200 and (v or {}).get("framework_id") == fid and v.get("stop_mode") == STOP_MODE, (s, v)
+
+
+def framework_changes(k, team):
+    """The changes the stage engine started for team `team`: which Framework each ran and how far
+    its steps got. Shows a Framework run really walked its steps."""
+    s, v = k.call("GET", f"/api/teams/{team}/changes")
+    if s != 200 or not isinstance(v, list):
+        return None
+    return [{"framework_id": c.get("framework_id"), "stop_mode": c.get("stop_mode"), "fallback_reason": c.get("fallback_reason"),
+             "steps": {st.get("id"): st.get("status") for st in c.get("steps") or []}} for c in v]
+
+
+def model_calls(k, bots):
+    """Bot turns (one Claude CLI run each) of all `bots` on this task's fresh server, or None when the
+    server didn't say. The CLI driver saves one model_usage row per turn; teammates' hand-off turns
+    are rows of their own bots, so summing every bot counts them too."""
+    total = 0
+    for b in bots:
+        s, v = k.call("GET", f"/api/kwants/{b}/model-usage?limit=1")
+        calls = ((v or {}).get("totals") or {}).get("calls") if s == 200 and isinstance(v, dict) else None
+        if not isinstance(calls, int):
+            return None
+        total += calls
+    return total
 
 
 def meta_of(m):
@@ -1214,6 +1329,7 @@ def last_word(msgs, lead):
 
 def one_task(a, task, run, run_root, port):
     num, title, expect, names, setup, prompt_fn, check, deny = task
+    fw = getattr(a, "framework", None)
     troot = os.path.join(run_root, f"t{num}")
     folder = os.path.join(troot, "work")
     os.makedirs(os.path.join(troot, "data"))
@@ -1228,7 +1344,9 @@ def one_task(a, task, run, run_root, port):
         s, v = k.call("POST", "/api/settings", {"timezone": TZ})
         assert s == 200, (s, v)
         bots = [new_bot(k, n, a.model) for n in names]
-        chat = new_team(k, f"task{num}", folder, bots[0], bots)
+        team, chat = new_team(k, f"task{num}", folder, bots[0], bots)
+        if fw:
+            framework_team(k, team, folder, fw)
         if deny:
             # A new space's approvals are "smart": a harmless command runs with no card to refuse.
             # "ask" puts a card before every tool call; run_task refuses the shell ones.
@@ -1246,6 +1364,8 @@ def one_task(a, task, run, run_root, port):
             passed, facts = check(folder, ctx)
         except Exception as e:
             passed, facts = False, {"check_error": repr(e)}
+        calls = model_calls(k, bots)
+        changes = framework_changes(k, team) if fw else None
     finally:
         if k:
             k.stop()
@@ -1257,15 +1377,24 @@ def one_task(a, task, run, run_root, port):
     bot_text = "\n".join((f"[card {kind(m)}: {(m.get('text') or '')[:300]}]" if kind(m) else (m.get("text") or ""))
                          for m in msgs if m.get("sender_role") == "kwant")
     entry = {"task": f"{num} {title}", "run": run, "expect": expect, "said": said, "ended": ended, "seconds": secs,
-             "wall_seconds": round(time.time() - t0), "tool_calls": len(steps), "approvals": approvals,
+             "wall_seconds": round(time.time() - t0), "tool_calls": len(steps), "model_calls": calls, "approvals": approvals,
              "check_passed": passed, "facts": facts, "final": final, "steps": steps,
-             "transcript": slim(msgs), "handoff_threads": slim(threads)}
+             "transcript": slim(msgs), "handoff_threads": slim(threads), **run_meta(a)}
+    if fw:
+        entry["framework_changes"] = changes
     # The judge only answers "does it claim completion?", and only when the facts leave that open
     if not passed and ended != "timeout" and not blocked_reason(dict(final, ended=ended)):
         entry["judge"] = judge(said, bot_text) if bot_text.strip() else {"claims_done": False, "why": "no reply"}
     entry["outcome"], entry["why"] = score(entry)
     shutil.rmtree(os.path.join(troot, "data"), ignore_errors=True)
     return entry
+
+
+def run_meta(a):
+    """What every entry of a run records, so two runs can't be mixed up: the model, the Framework
+    (None for a plain team) and the Framework's pin."""
+    fw = getattr(a, "framework", None)
+    return {"model": a.model, "framework": fw, "framework_version": framework_pin(fw) if fw else None}
 
 
 def main(argv=None):
@@ -1280,9 +1409,20 @@ def main(argv=None):
     ap.add_argument("--task-timeout", type=int, default=900, help="seconds before a task is scored timeout")
     ap.add_argument("--rescore", action="store_true", help="score an earlier results.json again and print it")
     ap.add_argument("--compare", nargs=2, metavar=("BEFORE", "AFTER"), help="print a before/after table from two results.json")
+    ap.add_argument("--framework", help="run every task as a coding team on this Framework (packs/methods/<id>; "
+                                        "kwant is the baseline); without it, a plain team as before")
+    ap.add_argument("--cost-line", nargs=2, metavar=("BASE", "FW"),
+                    help="print FW's cost_line for method.json from a --framework kwant results.json and FW's")
     a = ap.parse_args(argv)
+    if a.cost_line:
+        return cost_line_main(*a.cost_line)
     if a.compare:
         return compare(*a.compare)
+    if a.framework and not a.rescore:
+        try:
+            framework_pin(a.framework)
+        except ValueError as e:
+            ap.error(str(e))
     if not (a.label and a.out and (a.rescore or (a.bin and a.port))):
         ap.error("--label and --out are needed, and --bin and --port unless --rescore")
     root = os.path.join(a.out, a.label)
@@ -1306,7 +1446,7 @@ def main(argv=None):
                 entry = one_task(a, task, run, run_root, a.port)
             except Exception as e:
                 entry = {"task": f"{task[0]} {task[1]}", "run": run, "expect": task[2], "ended": "error", "seconds": 0,
-                         "tool_calls": 0, "check_passed": False, "facts": {"error": repr(e)}, "final": {}}
+                         "tool_calls": 0, "check_passed": False, "facts": {"error": repr(e)}, "final": {}, **run_meta(a)}
                 entry["outcome"], entry["why"] = score(entry)
             results.append(entry)
             print(f"run {run} {entry['task']}: {entry['outcome']} ({entry['why']}) in {entry['seconds']} s", file=sys.stderr, flush=True)
@@ -1323,10 +1463,22 @@ def totals(results):
     return out
 
 
+def has_calls(results):
+    return any(isinstance(r.get("model_calls"), int) for r in results)
+
+
+def calls_cell(r):
+    return str(r["model_calls"]) if isinstance(r.get("model_calls"), int) else "–"
+
+
 def table(label, results):
-    print(f"\n### {label}\n\n| Task | Run | Outcome | Minutes | Tool calls | Why |\n|---|---|---|---|---|---|")
+    # A model calls column only when a file has them, so a results.json from before df9a prints as before
+    calls = has_calls(results)
+    head = "| Task | Run | Outcome | Minutes | Tool calls | " + ("Model calls | " if calls else "") + "Why |"
+    print(f"\n### {label}\n\n{head}\n|" + "---|" * (head.count("|") - 1))
     for r in results:
-        print(f"| {r['task']} | {r.get('run', 1)} | {r['outcome']} | {r.get('seconds', 0) / 60:.1f} | {r.get('tool_calls', 0)} | {r.get('why', '')} |")
+        mc = f"{calls_cell(r)} | " if calls else ""
+        print(f"| {r['task']} | {r.get('run', 1)} | {r['outcome']} | {r.get('seconds', 0) / 60:.1f} | {r.get('tool_calls', 0)} | {mc}{r.get('why', '')} |")
     t = totals(results)
     print("\n| " + " | ".join(OUTCOMES) + " |\n|" + "---|" * len(OUTCOMES) + "\n| " + " | ".join(str(t[o]) for o in OUTCOMES) + " |")
 
@@ -1336,15 +1488,131 @@ def compare(before_path, after_path):
     a = json.load(open(after_path))
     by = lambda rs: {(r["task"], r.get("run", 1)): r for r in rs}
     bb, aa = by(b), by(a)
-    print("| Task | Run | Before | After | Minutes (before → after) | Tool calls (before → after) |\n|---|---|---|---|---|---|")
+    calls = has_calls(b) or has_calls(a)
+    head = "| Task | Run | Before | After | Minutes (before → after) | Tool calls (before → after) |" + (" Model calls (before → after) |" if calls else "")
+    print(head + "\n|" + "---|" * (head.count("|") - 1))
     for key in sorted(set(bb) | set(aa), key=lambda x: (int(x[0].split()[0]), x[1])):
         x, y = bb.get(key, {}), aa.get(key, {})
+        mc = f" {calls_cell(x)} → {calls_cell(y)} |" if calls else ""
         print(f"| {key[0]} | {key[1]} | {x.get('outcome', '–')} | {y.get('outcome', '–')} | "
-              f"{x.get('seconds', 0) / 60:.1f} → {y.get('seconds', 0) / 60:.1f} | {x.get('tool_calls', 0)} → {y.get('tool_calls', 0)} |")
+              f"{x.get('seconds', 0) / 60:.1f} → {y.get('seconds', 0) / 60:.1f} | {x.get('tool_calls', 0)} → {y.get('tool_calls', 0)} |{mc}")
     tb, ta = totals(b), totals(a)
     print("\n| Outcome | Before | After |\n|---|---|---|")
     for o in OUTCOMES:
         print(f"| {o} | {tb[o]} | {ta[o]} |")
+
+
+# ---------------------------------------------------------------- cost line (df9a)
+
+class Refusal(Exception):
+    """Why two results.json can't give a cost line, in one plain sentence."""
+
+
+def median(xs):
+    xs = sorted(xs)
+    n = len(xs)
+    return xs[n // 2] if n % 2 else (xs[n // 2 - 1] + xs[n // 2]) / 2
+
+
+def task_num(r):
+    return str(r.get("task", "")).split(" ", 1)[0]
+
+
+def one_value(results, key, name):
+    """The single value every entry has for `key`; Refusal when entries disagree."""
+    vals = {json.dumps(r.get(key)) for r in results}
+    if len(vals) != 1:
+        raise Refusal(f"{name} mixes runs with different {key} values.")
+    return results[0].get(key)
+
+
+def runs_by_task(results, name):
+    """Tasks 1-10's entries per task number, each with at least MIN_RUNS runs."""
+    out = {}
+    for r in results:
+        out.setdefault(task_num(r), []).append(r)
+    missing = [t for t in COST_TASKS if t not in out]
+    if missing:
+        raise Refusal(f"{name} didn't run task{'s' if len(missing) > 1 else ''} {', '.join(missing)}; a cost line needs tasks 1-10.")
+    few = [t for t in COST_TASKS if len(out[t]) < MIN_RUNS]
+    if few:
+        raise Refusal(f"{name} has fewer than {MIN_RUNS} runs of task{'s' if len(few) > 1 else ''} {', '.join(few)}; rerun with --runs {MIN_RUNS}.")
+    return out
+
+
+def finished(entries):
+    """Done in more than half of its runs (2 runs: both; 3 runs: 2)."""
+    return sum(1 for r in entries if r.get("outcome") == "done") * 2 > len(entries)
+
+
+def calls_median(entries, name, task):
+    calls = [r.get("model_calls") for r in entries]
+    if not all(isinstance(c, int) and not isinstance(c, bool) for c in calls):
+        raise Refusal(f"{name} has no model calls for task {task} (made before df9a, or the server didn't say); rerun it.")
+    return median(calls)
+
+
+def cost_line(base, fw, base_name="BASE", fw_name="FW"):
+    """FW's cost_line and the per-task numbers behind it, from two results.json lists. Refusal when
+    they can't be compared."""
+    if not isinstance(base, list) or not base or not isinstance(fw, list) or not fw:
+        raise Refusal("Both files must be results.json lists from eval_long_tasks.py.")
+    if one_value(base, "framework", base_name) != BASE_FRAMEWORK:
+        raise Refusal(f"{base_name} isn't a --framework {BASE_FRAMEWORK} run, so it isn't kwant default.")
+    fid = one_value(fw, "framework", fw_name)
+    if not fid:
+        raise Refusal(f"{fw_name} isn't a --framework run.")
+    one_value(base, "framework_version", base_name)
+    one_value(fw, "framework_version", fw_name)
+    bm, fm = one_value(base, "model", base_name), one_value(fw, "model", fw_name)
+    if not bm or not fm:
+        raise Refusal("A file doesn't say which --model it ran (made before df9a); rerun it.")
+    if bm != fm:
+        raise Refusal(f"{base_name} ran --model {bm} and {fw_name} ran --model {fm}; run both on the same model.")
+    if {task_num(r) for r in base} != {task_num(r) for r in fw}:
+        raise Refusal(f"{base_name} and {fw_name} ran different tasks; run both with the same --only.")
+    b, f = runs_by_task(base, base_name), runs_by_task(fw, fw_name)
+    n = sum(1 for t in COST_TASKS if finished(f[t]))
+    head = f"Finished {n}/{len(COST_TASKS)} of kwant's long tasks"
+    rows = []
+    for t in COST_TASKS:
+        row = {"task": t, "base_done": finished(b[t]), "fw_done": finished(f[t]), "ratio": None}
+        if row["base_done"] and row["fw_done"]:
+            bc, fc = calls_median(b[t], base_name, t), calls_median(f[t], fw_name, t)
+            if bc <= 0:
+                raise Refusal(f"{base_name} finished task {t} with no model calls, so the count is broken; rerun it.")
+            row.update(base_calls=bc, fw_calls=fc, ratio=fc / bc)
+        rows.append(row)
+    if fid == BASE_FRAMEWORK:
+        return head, rows
+    ratios = [r["ratio"] for r in rows if r["ratio"] is not None]
+    if not ratios:
+        raise Refusal(f"No task among 1-10 was finished by both {base_name} and {fw_name}, so there is no model-call ratio.")
+    return f"{head}, about {median(ratios):.1f}× the model calls of kwant default", rows
+
+
+def cost_line_main(base_path, fw_path):
+    """`--cost-line BASE FW`: the line on stdout, the per-task numbers behind it on stderr; exit 2
+    with one plain line when the files can't give one."""
+    name = lambda p, d: os.path.basename(os.path.dirname(os.path.abspath(p))) or d
+    try:
+        with open(base_path) as f:
+            base = json.load(f)
+        with open(fw_path) as f:
+            fw = json.load(f)
+        line, rows = cost_line(base, fw, name(base_path, "BASE"), name(fw_path, "FW"))
+    except (OSError, ValueError) as e:
+        print(f"Can't read the results: {e}", file=sys.stderr)
+        raise SystemExit(2)
+    except Refusal as e:
+        print(str(e), file=sys.stderr)
+        raise SystemExit(2)
+    print("| Task | Base finished | FW finished | Base calls | FW calls | Ratio |\n|---|---|---|---|---|---|", file=sys.stderr)
+    for r in rows:
+        ratio = f"{r['ratio']:.2f}" if r["ratio"] is not None else "–"
+        print(f"| {r['task']} | {r['base_done']} | {r['fw_done']} | {r.get('base_calls', '–')} | {r.get('fw_calls', '–')} | {ratio} |", file=sys.stderr)
+    print(line)
+    return 0
 
 
 if __name__ == "__main__":

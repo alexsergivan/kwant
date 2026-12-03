@@ -60,7 +60,53 @@ const seat = (view = {}) => ({
   view: { ...face, me: { id: me0.id, name: me0.name, creature: me0.avatar, delete_on: view.messages?.length ? day(7) : null }, starters, messages: [], waiting_for_host: false, bot_typing: false, limits: limits(), ...view },
 });
 
+// santa-public v2: a `make: "santa"` desk on santa.kwant.si. Santa's message carries Lin's ready card; the box has
+// made_with on. Sample group and links (server-impl.md shapes); the key in organizer_url is a fake.
+const MADE_WITH = { text: 'Set up by a kwant bot from one message', url: 'https://kwant.si' };
+const sface = { kit: 'desk', make: 'santa', title: 'Secret Santa', place: 'santa.kwant.si', host_name: 'kwant', bot: { name: 'Santa', sprite: 'desk' }, keep_days: 7 };
+const card = (organizer = true) => ({
+  kind: 'santa_ready',
+  code: 'santahost-office',
+  title: 'Office Secret Santa',
+  join_url: 'https://santa.kwant.si/p/santahost-office',
+  ...(organizer ? { organizer_url: 'https://santa.kwant.si/p/santahost-office#host=fake-host-key-0123456789abcdef' } : {}),
+  qr: 'https://santa.kwant.si/p/santahost-office',
+  reveal: true,
+  reveal_at: '2026-12-18T18:00:00Z',
+  keep_apart: [['Mia', 'Sam']],
+  gift_on: '2026-12-18',
+  budget: '€25',
+  delete_on: '2026-12-25',
+});
+const santaChat = (organizer = true) => [
+  G('s1', 'Make a Secret Santa for my office, 8 people, €25, gifts on Dec 18.', 3),
+  B('s2', "Here's what I have: Office Secret Santa, gifts on Dec 18, budget €25, and who gave to whom shows on the day.", 3),
+  G('s3', 'Yes, make it.', 2),
+  { ...B('s4', 'Done. Your Secret Santa is ready. Send your friends the invite, and keep the organizer link for yourself.', 1), card: card(organizer) },
+];
+const sseat = (view = {}) => ({
+  me: me0,
+  view: { ...sface, me: { id: me0.id, name: me0.name, creature: me0.avatar, delete_on: day(7) }, starters: [], messages: [], waiting_for_host: false, bot_typing: false, limits: limits(), ...view },
+});
+
 export const deskScenarios = {
+  // ---- santa-public v2 (Ada's plan, items 1 and 2) ----
+  // The ready card for the guest who made it: QR, share, copy, organizer link. made_with on.
+  'desk-santa': { state: sseat({ messages: santaChat(true) }), face: sface, madeWith: MADE_WITH },
+  // The same card as anyone else would see it (no organizer_url); made_with off, so the plain footer.
+  'desk-santa-noorg': { state: sseat({ messages: santaChat(false) }), face: sface },
+  // The desk's first screen with made_with on (the strip under the join form).
+  'desk-santa-join': { state: 401, join: sseat(), face: sface, madeWith: MADE_WITH },
+  // B1 (Lin): a make desk numbers a taken name ("Ana 2"), refuses name-only rejoin (403 no_rejoin) and rate-limits (429).
+  'desk-santa-join-taken': { state: 401, join: sseat(), face: sface, madeWith: MADE_WITH, joinAs: 'Ana 2' },
+  'desk-santa-join-norejoin': { state: 401, join: sseat(), face: sface, joinError: { status: 403, error: 'no_rejoin' } },
+  // santa-desk-come-back: the box's keep_days on a make desk is 1 (MAKE_KEEP_DAYS, #1528); 0 must never read "0 days".
+  'desk-santa-1day': { state: 401, join: sseat(), face: { ...sface, keep_days: 1 }, madeWith: MADE_WITH },
+  'desk-santa-0day': { state: 401, join: sseat(), face: { ...sface, keep_days: 0 }, madeWith: MADE_WITH },
+  'desk-santa-join-slow': { state: 401, join: sseat(), face: sface, joinError: { status: 429, error: 'slow_down' } },
+  // D2: Santa's greeting (the page's own hello) with starters; in a make desk a starter fills the composer instead of sending.
+  'desk-santa-greet': { state: sseat({ starters: ['Office party, 8 people, €25, gifts on Dec 18', 'Family, 6 people, keep Mia and Sam apart'], messages: [] }), face: sface, madeWith: MADE_WITH },
+
   // G1 join (and G11 from "I've joined before"); join gives G2, rejoin gives G5.
   'desk-join': { state: 401, join: seat(), rejoin: seat({ messages: [...late, H('m6', 'Hi Ana, 2 pm is fine. Leave the key in the box.', 1)] }) },
   // G1 refused: the desk already has its most guests.
@@ -118,15 +164,17 @@ export const deskScenarios = {
 };
 
 /** pa1's v1 envelope around a desk view. `me` absent: the face only (info, boot). */
-export function deskEnvelope({ code, version, me, view, ended = false }) {
+export function deskEnvelope({ code, version, me, view, ended = false, madeWith }) {
   return {
+    ...(madeWith && !me ? { made_with: madeWith } : {}), // Lin: only the public info carries it
     api: 'pocket/1',
     version,
     viewer: me ? 'guest' : 'anyone',
     pocket: {
       code, kit: 'desk', title: view?.title ?? face.title, state: ended ? 'ended' : 'open', opens_at: null, closes_at: null,
       ended_at: ended ? ago(60) : null, expires_at: ended ? new Date(Date.now() + 7 * 86400000).toISOString() : null,
-      players: null, max_players: null, needs_pin: true, retention: { kind: 'after_last_message', days: 7 },
+      players: null, max_players: null, needs_pin: !view?.make, // Lin: a make desk has no PIN
+      retention: { kind: 'after_last_message', days: 7 },
     },
     ...(me ? { me: { id: me.id, name: me.name, avatar: me.avatar, team: null, notices: [] } } : {}),
     view,
@@ -144,8 +192,9 @@ export class DeskBox {
     this.n = 100;
   }
   env(seated = true) {
-    if (seated && this.seat) return deskEnvelope({ code: this.code, version: this.version, me: this.seat.me, view: this.seat.view, ended: this.s?.endedSeat });
-    return deskEnvelope({ code: this.code, version: this.version, view: { ...(this.s?.booking ? bface : face) }, ended: this.s?.ended || this.s?.endedSeat });
+    const madeWith = this.s?.madeWith;
+    if (seated && this.seat) return deskEnvelope({ code: this.code, version: this.version, me: this.seat.me, view: this.seat.view, ended: this.s?.endedSeat, madeWith });
+    return deskEnvelope({ code: this.code, version: this.version, view: { ...(this.s?.face ?? (this.s?.booking ? bface : face)) }, ended: this.s?.ended || this.s?.endedSeat, madeWith });
   }
   /** A push from server.mjs: a function edits the seat's view (a reply arrives, typing stops). */
   set(fn) {
@@ -167,10 +216,10 @@ export class DeskBox {
     if (what === 'info') return { status: 200, body: this.env(false) };
     if (what === 'join') {
       if (this.s.joinError) return err(this.s.joinError.status, this.s.joinError.error, this.s.joinError);
-      if (!/^\d{4}$/.test(body.pin ?? '')) return err(400, 'pin_required', { message: 'Pick a 4-digit PIN.' });
+      if (!this.s.face?.make && !/^\d{4}$/.test(body.pin ?? '')) return err(400, 'pin_required', { message: 'Pick a 4-digit PIN.' });
       if (!this.s.join) return err(409, 'name_taken');
       this.seat = copy(this.s.join);
-      const name = body.name ?? this.seat.me.name;
+      const name = this.s.joinAs ?? body.name ?? this.seat.me.name; // Lin (B1): a make desk numbers a taken name
       this.seat.me = { ...this.seat.me, name, avatar: body.avatar ?? this.seat.me.avatar };
       this.seat.view.me = { ...this.seat.view.me, name };
       this.version++;

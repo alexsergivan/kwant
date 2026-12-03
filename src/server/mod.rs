@@ -77,8 +77,10 @@ pub mod split_tool;
 pub mod quizmaster_live;
 pub mod desk_turns;
 pub mod outsider_turns;
+pub mod santa_desk;
 pub mod hires;
 pub mod concierge;
+pub mod guide;
 pub mod rerouting;
 pub mod import_routes;
 pub mod inbox;
@@ -336,6 +338,8 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/engines/:id", post(engine_routes::set_enabled).put(engine_routes::set_enabled))
         .route("/api/laya/status", get(routes::laya_status))
         .route("/api/kwants", get(routes::list_kwants).post(routes::create_kwant))
+        // kg4: Pip, the kwant guide bot (made once per space; `removed` once the person deletes it)
+        .route("/api/guide", get(guide::get_guide))
         .route("/api/kwants/:id", put(routes::put_kwant).delete(routes::delete_kwant))
         .route("/api/kwants/:id/usage", get(routes::kwant_usage))
         .route("/api/kwants/:id/export", get(import_routes::export_kwant))
@@ -365,6 +369,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/frameworks", get(frameworks::list))
         .route("/api/teams/:id/framework", put(frameworks::put_team))
         .route("/api/teams/:id/changes", get(stage_engine::list))
+        .route("/api/teams/:id/changes/:change_id/gate", post(stage_engine::gate))
         .route("/api/spaces/:id/framework", get(frameworks::get_space).put(frameworks::put_space))
         .route("/api/chat/send", post(routes::send_chat))
         .route("/api/chat/cancel", post(routes::cancel_chat))
@@ -699,6 +704,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/events", get(sse::sse_handler))
         .merge(show_once::routes::router())
         .merge(crate::pocket::host_api::router())
+        .merge(crate::pocket::made::kits_api::router())
         // pa4c: the person's edits to a quiz draft's questions (person only, behind pocket_apps)
         .merge(quiz_draft_api::router())
         .fallback(crate::embedded::static_handler)

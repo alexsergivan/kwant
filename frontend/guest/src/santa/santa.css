@@ -1,0 +1,54 @@
+/* pa10a Secret Santa: rules only the Santa page uses, moved out of guest.css (santa-public v2) so they load with its chunk. */
+.sa .fine { margin-top: 8px; font-size: 14px; line-height: 20px; }
+.sa .small.fine { font-size: 13px; line-height: 19px; }
+.sa .input.bad { border-color: color-mix(in srgb, var(--kw-warn) 70%, transparent); }
+.sa .input.code { text-transform: uppercase; letter-spacing: 0.2em; font-weight: 700; }
+.sa .gbtn.done { border-color: var(--kw-ok); color: var(--kw-ok); }
+.sa .gbtn svg.pi { width: 16px; height: 16px; }
+.qa { display: grid; gap: 8px; }
+.askrow { margin-top: 0; }
+.sec-h { font-size: 17px; line-height: 24px; font-weight: 700; display: flex; gap: 8px; align-items: center; margin: 8px 0 -4px; }
+.sec-h:focus { outline: none; }
+.sa section.stack > .err { text-align: left; }
+.sa .timer { flex: none; height: 6px; border-radius: 3px; border-color: var(--kw-hairline); margin-top: 10px; width: 100%; }
+.sa .timer i { background: var(--sky-400); }
+.sa.s-unwrap .body { justify-content: center; gap: 18px; }
+.sa .timer i { transition: none; }
+.sa .timer i.w0 { transform: scaleX(0); }
+.sa .timer i.w1 { transform: scaleX(0.05); }
+.sa .timer i.w2 { transform: scaleX(0.1); }
+.sa .timer i.w3 { transform: scaleX(0.15); }
+.sa .timer i.w4 { transform: scaleX(0.2); }
+.sa .timer i.w5 { transform: scaleX(0.25); }
+.sa .timer i.w6 { transform: scaleX(0.3); }
+.sa .timer i.w7 { transform: scaleX(0.35); }
+.sa .timer i.w8 { transform: scaleX(0.4); }
+.sa .timer i.w9 { transform: scaleX(0.45); }
+.sa .timer i.w10 { transform: scaleX(0.5); }
+.sa .timer i.w11 { transform: scaleX(0.55); }
+.sa .timer i.w12 { transform: scaleX(0.6); }
+.sa .timer i.w13 { transform: scaleX(0.65); }
+.sa .timer i.w14 { transform: scaleX(0.7); }
+.sa .timer i.w15 { transform: scaleX(0.75); }
+.sa .timer i.w16 { transform: scaleX(0.8); }
+.sa .timer i.w17 { transform: scaleX(0.85); }
+.sa .timer i.w18 { transform: scaleX(0.9); }
+.sa .timer i.w19 { transform: scaleX(0.95); }
+.sa .timer i.w20 { transform: scaleX(1); }
+.chain { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.chain .lk { display: grid; grid-template-columns: 1fr 22px 1fr; align-items: center; gap: 4px; min-height: 52px; padding: 0 12px; border-radius: 12px; background: var(--kw-surface-main); border: 1px solid var(--kw-hairline); font-size: 15px; font-weight: 600; }
+.chain .lk.me { border: 2px solid var(--sky-300); background: color-mix(in srgb, var(--sky-500) 14%, var(--kw-surface-main)); }
+.chain .p { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.chain .pn { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chain .xs { width: 22px; height: 28px; flex-shrink: 0; }
+.chain .ar { color: var(--zinc-400); display: grid; place-items: center; }
+.chain .ar svg.pi { width: 14px; height: 9px; }
+.giftbox { width: 180px; height: 162px; margin: 6px auto 0; display: block; overflow: visible; }
+.giftbox .lid { transform-box: fill-box; transform-origin: 50% 100%; transition: transform 180ms var(--kw-ease), opacity 180ms var(--kw-ease); }
+.giftbox.open .lid { transform: translateY(-6px) rotate(-8deg); opacity: 0; }
+.pop { animation: sa-pop 160ms var(--kw-ease) both; }
+@keyframes sa-pop { from { transform: scale(0.96); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .giftbox .lid { transition: none; }
+  .pop { animation: none; }
+}
