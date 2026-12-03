@@ -19,7 +19,8 @@ kwant's own short texts, adapted from BMad Method by BMad Code, LLC (MIT, see `L
 BMad, BMad Method and BMad Core are trademarks of BMad Code, LLC. kwant only says it is compatible; it is not
 endorsed by or affiliated with BMad Code, LLC.
 
-kwant runs none of BMad's scripts or installers and makes no network calls for it. Every run sets `DO_NOT_TRACK=1`.
+kwant runs none of BMad's scripts or installers and makes no network calls for it. `method.json` lists the switch
+`kwnt pack check` verifies in `source.telemetry_off_env` (`DO_NOT_TRACK`).
 
 | kwant file | Adapted from (at the commit above) |
 | --- | --- |
