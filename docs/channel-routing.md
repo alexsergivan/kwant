@@ -1,7 +1,7 @@
 # Channel routing
 
 A message in a channel without an @mention goes to the member that fits it best. Code:
-`src/router/team.rs` (scoring), `src/server/concierge.rs`, `src/server/rerouting.rs`.
+`src/router/team.rs` (scoring), `src/server/concierge.rs`, `src/server/guide.rs`, `src/server/rerouting.rs`.
 
 ## Fit
 
@@ -14,6 +14,7 @@ message and not just the latest one.
 |---|---|
 | ≥ 0.6 | Routed to the best member |
 | 0.4–0.6, two candidates | The person is asked (basis `ask`), in any channel. Never for @mentions or DMs |
+| A question about kwant itself in #general | Pip, the guide, answers it (basis `guide`), before any scoring; see below |
 | Anything else in #general | The Concierge answers (basis `concierge`), made on first need |
 | Anything else elsewhere | The channel's own members, as before (lead or last speaker) |
 
@@ -83,3 +84,34 @@ Concierge's turn asks it to call `propose_hire` once with `evidence: {basis: "re
 similar_requests}`. The usual hire policy applies (a role the person denied is refused, the card
 asks). Those messages aren't counted again, and nothing is suggested while a Concierge proposal is
 pending.
+
+## The guide (Pip)
+
+Pip is kwant's own guide bot: it answers questions about kwant from the built-in manual
+(`kwant_help`) and is the only bot offered plans (`plan_propose`). Code: `src/server/guide.rs`.
+
+- **Made once per space**, when the space's first AI account works (a sweep at start and every
+  minute, and `GET /api/guide`). An upgraded space gets it on the first start. Its id is the
+  `guide:<space>` setting. It is made only once the space has #general, so it never becomes
+  #general's lead.
+- **One welcome** in its direct chat (`meta.kind: "guide_welcome"`, with three `try` questions),
+  saved quietly: no push and nothing counted unread.
+- **Name**: "Pip". When a bot is already called Pip (or answers to @Pip), the guide is "Pip Guide"
+  and the existing bot is left as it is. Both taken: no guide.
+- **Removed is for good**, by the Concierge's rule: the setting is set but its bot is gone. Pip is
+  then never made again (restart, another account, upgrade) and no bot is offered plans.
+- **Routing in #general**: a message about kwant itself (it asks about kwant by name, or asks about
+  or for one of kwant's parts: pocket apps, the Inbox, settings, making a routine or team, adding a
+  key) goes to Pip with basis `guide` and the reason "This is about kwant itself, so Pip answers it".
+  The test is a fixed word list, so it works the same without Laya. It is kept narrow so ordinary
+  work stays with the specialists: the word "kwant" needs a question or kwant as the subject ("Fix
+  the kwant build in CI" and "Write a tweet announcing kwant 0.10.3" route as before); a thing
+  that names part of something being built doesn't count ("Add a settings page to the dashboard",
+  "Rename the key column"); and "bot" counts only in a question about the space's bots ("how can I
+  delete a bot", not "Remove bot traffic from the analytics"). Pip is never a scoring candidate
+  (like the Concierge), so every other message routes exactly as before. `@Pip` (`@PipGuide` when
+  it is called Pip Guide) reaches it anywhere. Other channels route as before.
+- **Follow-ups**: Pip keeps a #general conversation only when the person replies to its message,
+  @mentions it, or answers a question Pip asked. A follow-up like "and how do I turn it off?" is
+  not a kwant question on its own, so it routes as any other message (usually the Concierge).
+- `GET /api/guide?space=` returns `{id, name, removed}` (`id` and `name` null while there is none).

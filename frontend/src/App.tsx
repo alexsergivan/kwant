@@ -6,7 +6,7 @@ import { mentionHandle } from './mentionHandle';
 import { refreshDictation } from './dictation';
 import { DecidingMap, applyDecideEvent, decisionsApi, hydrateDeciding } from './decideFirst';
 import { Sidebar, Kwant, Channel, Team, memberIdsOf, realAskCount } from './components/Sidebar';
-import { chatAfterBotDelete, dropBotFromTeams, normalizeChannels, normalizeTeams } from './botDelete';
+import { botDeleteApi, chatAfterBotDelete, dropBotFromTeams, normalizeChannels, normalizeTeams } from './botDelete';
 import { SpaceSettings, SpaceSettingsTab } from './components/SpaceSettings';
 import { OPEN_SPACE_DOCS_EVENT } from './keepFile';
 import { InboxPage } from './components/InboxPage';
@@ -222,6 +222,11 @@ import { PrepushPointers } from './components/dev/PrepushPointers';
 import { ModernAvatar } from './components/ModernAvatar';
 import { PREPUSH_EVENT, messageNotSent as prepushMessageNotSent, needsYou as prepushNeedsYou, overrideMessage, prepushApi, retryMessage, type PrepushCard as PrepushCardData } from './dev/prepush';
 import { StepReview } from './components/ShowOnce';
+import { GuideHelpButton, GuideLayer, PipNook, PipPerch, closeGuidePanel, guidePanelOpen, usePipPad } from './components/PipHome';
+import { ShowMeLayer } from './components/ShowMe';
+import { type GuideInfo, type GuideScreen, NO_GUIDE, fetchGuide, screenTarget, setPipHidden, withoutGuide } from './guide';
+import { latestWhatsNew } from './whatsNewContent';
+import { openWhatsNew, otherDialogOpen } from './whatsNewSheet';
 import type { FloorResolveOpts } from './dev/types';
 
 // Kwant and Tools editors are their own chunks. They stay mounted (rendering nothing while closed),
@@ -648,6 +653,63 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   useEffect(() => {
     void loadPocketSettings();
   }, [space.id]);
+  // kg5 Pip's home: this space's guide (GET /api/guide). No guide, or removed: no nook, perch, "?" or panel.
+  const [guide, setGuide] = useState<GuideInfo>(NO_GUIDE);
+  const botIdsKey = kwants.map((k) => k.id).join(',');
+  useEffect(() => {
+    let live = true;
+    fetchGuide(space.id).then((g) => live && setGuide(g));
+    return () => {
+      live = false;
+    };
+  }, [space.id, botIdsKey]);
+  const pipPad = usePipPad(guide);
+  const whatsNewLatest = latestWhatsNew();
+  // The screen Pip is asked about: a manual screen_id plus its real labels.
+  const guideScreen: GuideScreen = (() => {
+    const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
+    if (spaceSettingsTab) {
+      if (settingsScope === 'app') return { id: appSettingsPage === 'general' ? 'settings/app' : `settings/app/${appSettingsPage}`, path: ['Settings', 'All spaces', cap(appSettingsPage)] };
+      return { id: `settings/${spaceSettingsTab}`, path: ['Settings', 'This space', cap(spaceSettingsTab)] };
+    }
+    if (page === 'inbox') return { id: 'inbox', path: ['Inbox'] };
+    if (page === 'board') return { id: 'board', path: ['Mission board'] };
+    if (page === 'jar') return { id: 'jar', path: ['Idea jar'] };
+    if (isChannel) {
+      const ch = channels.find((c) => c.id === selectedId);
+      return { id: selectedId === space.general_channel_id ? 'chat/general' : 'chat/channel', path: [ch ? `#${ch.name}` : 'Chats'] };
+    }
+    if (selectedTeamId) return { id: 'chat/team', path: [teams.find((t) => t.id === selectedTeamId)?.name ?? 'Team'] };
+    const bot = kwants.find((k) => k.id === selectedId);
+    return { id: 'chat/bot', path: [bot?.name ?? 'Chats'] };
+  })();
+  // Show me: open the step's screen (Settings page or tab, Inbox, Board, Jar).
+  const showMeNavigate = (screenId: string) => {
+    const t = screenTarget(screenId);
+    if (!t) return;
+    closeGuidePanel();
+    if (t.kind === 'app-settings') openAppSettings(t.page);
+    else if (t.kind === 'space-settings') openSpaceSettings(t.tab as SpaceSettingsTab);
+    else showPage(t.page);
+  };
+  const openPipChat = () => {
+    const k = kwants.find((x) => x.id === guide.id);
+    closeGuidePanel();
+    if (spaceSettingsTab) closeSpaceSettings();
+    if (page !== 'chat') setPage('chat');
+    if (k) handleSelectKwant(k);
+    else if (guide.id) openTarget({ channel_id: null, kwant_id: guide.id });
+    setPhoneView('chat');
+  };
+  const removePip = async (): Promise<string | null> => {
+    if (!guide.id) return null;
+    const err = await botDeleteApi.remove(guide.id, guide.name ?? 'Pip');
+    if (err) return err;
+    setPipHidden(false);
+    await handleKwantDeleted(guide.id);
+    setGuide(await fetchGuide(space.id));
+    return null;
+  };
   // Today's spending stop: Needs you (Inbox › New) with its Continue today, focused.
   const [spendStopSeq, setSpendStopSeq] = useState(0);
   const openSpendStop = () => {
@@ -3831,10 +3893,12 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     : `#${currentChannel?.name || 'general'}`;
 
   const isGeneral = isChannel && !currentTeam && currentChannel?.name === 'general';
+  // Pip is the space's guide, not one of "your bots".
+  const ownBotCount = withoutGuide(kwants, guide.id).length;
   const chatSubtitle = !isChannel
     ? currentKwant?.title || 'Kwant bot'
     : isGeneral
-      ? `The best fit of your ${kwants.length} ${kwants.length === 1 ? 'bot' : 'bots'} answers`
+      ? `The best fit of your ${ownBotCount} ${ownBotCount === 1 ? 'bot' : 'bots'} answers`
       : currentTeam?.description || currentChannel?.description || `A team in ${space.name}`;
 
   // "Suggested:" prompts from who is in this chat, so a kitchen team isn't offered developer prompts
@@ -4597,6 +4661,23 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     heldNotes[h.messageId] = node;
   }
 
+  // The nook (desktop sidebar) or the perch (phone tab bar); the peek waits while a chat runs or a dialog is open.
+  const pipHome = (where: 'nook' | 'perch') => {
+    const Home = where === 'nook' ? PipNook : PipPerch;
+    const busy = turnsIn(turns, openCtx).length > 0 || otherDialogOpen() || guidePanelOpen() || !!spaceSettingsTab;
+    return (
+      <Home
+        guide={guide}
+        latest={whatsNewLatest?.version ?? null}
+        latestLine={whatsNewLatest?.highlights?.[0]?.title ?? null}
+        busy={busy}
+        // Only once the bots have loaded: before that the list is empty in every space.
+        emptyScreen={kwants.length > 0 && kwants.every((k) => k.id === guide.id) ? 'space-empty' : null}
+        onWhatsNew={() => whatsNewLatest && openWhatsNew(whatsNewLatest.version)}
+        onOpenChat={openPipChat}
+      />
+    );
+  };
   const sidebar = (section: 'all' | 'chats' | 'bots') => (
     <Sidebar
       space={space}
@@ -4612,6 +4693,9 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       onOpenSearch={() => setIsSearchOpen(true)}
       section={section}
       phone={isPhone}
+      guideId={guide.id}
+      pipPad={pipPad}
+      nook={!isPhone && section === 'all' ? pipHome('nook') : undefined}
       onOpenAccounts={openSettings}
       onSignInClaude={openClaudeSignIn}
       enginesRefreshKey={settingsClosedCount}
@@ -5130,6 +5214,9 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           contextKey={openCtx}
           deciding={decidingHere ? { botName: kwantName(decidingHere.kwantId) ?? chatTitle, consulted: decidingHere.consulted } : null}
           onChangeDecision={handleChangeDecision}
+          helpButton={<GuideHelpButton guide={guide} phone={isPhone} />}
+          guideLiveLine={pipPad ? (isPhone ? 'I sit on the tab bar, above Space.' : 'I live at the bottom of the sidebar.') : null}
+          guideId={guide.id}
         />
   );
   // The view on screen, for the address bar; and views asked for from outside (the rail's gear,
@@ -5293,6 +5380,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
                 <DropPillHost />
               </main>
             )}
+            {(showPhoneList || needsSetup) && pipHome('perch')}
             {(showPhoneList || needsSetup) && (
               <PhoneTabBar
                 label={`${space.name} sections`}
@@ -5608,6 +5696,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       </p>
       <NeedsYouPill items={pill.items} rev={pill.rev} spriteOf={spriteOf} onOpen={openPill} onDismiss={dismissPill} />
       <WhatsNewHost established={whatsNewEstablished} onOpen={(v) => applyViewRef.current(v)} />
+      <GuideLayer guide={guide} phone={isPhone} screen={guideScreen} version={whatsNewLatest?.version ?? null} onOpenChat={openPipChat} onRemove={removePip} />
+      <ShowMeLayer phone={isPhone} navigate={showMeNavigate} guideId={guide.id} guideName={guide.name} />
     </div>
     </ReadyTeamsProvider>
   );

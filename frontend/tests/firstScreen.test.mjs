@@ -227,7 +227,9 @@ test('D: Get started with a team renders the Start tile and "Or add a team for o
 // ------------------------------------------------------------------ F: words on these screens
 
 test('F: "the best fit" replaces "Laya picks" on the first screens, and the welcome says "Welcome to kwant"', () => {
-  assert.match(src('App.tsx'), /`The best fit of your \$\{kwants\.length\} \$\{kwants\.length === 1 \? 'bot' : 'bots'\} answers`/);
+  // kg5: Pip, the space's guide, isn't one of "your bots".
+  assert.match(src('App.tsx'), /`The best fit of your \$\{ownBotCount\} \$\{ownBotCount === 1 \? 'bot' : 'bots'\} answers`/);
+  assert.match(src('App.tsx'), /const ownBotCount = withoutGuide\(kwants, guide\.id\)\.length;/);
   assert.match(src('botHome.ts'), /label: 'Best fit', detail: 'The best bot for each message answers\. Type @ and a name to choose one yourself\.'/);
   assert.match(src('components/Sidebar.tsx'), /'The best fit answers here'/);
   assert.match(src('components/SpaceReadyCard.tsx'), /The best fit answers, only from/);

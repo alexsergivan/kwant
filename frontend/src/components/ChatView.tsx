@@ -96,7 +96,9 @@ import { replyCostWords, replyTokens } from '../modelUsage';
 import { parseRoutingMeta, ranOnAccount } from '../spaces';
 import { SetupNeededCard, newestSetupId, parseSetupMeta } from './SetupNeededCard';
 import { ConnectionSuggestionMeta, parseConnectionMeta } from '../connectionSuggestions';
-import { routeLineWhy, routeRole, routeWhyText } from '../routeReason';
+import { pickedLine, routeLineWhy, routeRole, routeWhyText } from '../routeReason';
+import { guideAnswerOf } from '../guideAnswer';
+import { GuideAnswerPieces, GuideRouteLine, GuideTag } from './GuideAnswer';
 import { useInbox } from '../inboxStore';
 import { doneItemsOf, doneOf, onlyNoteSteps } from '../replyDone';
 import { parseToolCalls } from '../mcp';
@@ -262,6 +264,12 @@ const REPLY_PLAIN = 'kw-reply-plain text-sm leading-relaxed text-zinc-200 w-full
 const OTHER_BUBBLE = 'bg-transparent text-zinc-200 rounded-tl-sm border border-zinc-700';
 
 export interface ChatViewProps {
+  /** kg5: the "?" that opens Pip about this chat (null without a guide). */
+  helpButton?: React.ReactNode;
+  /** kg5: the line under Pip's welcome while the nook or perch shows ("I live at the bottom of the sidebar."). */
+  guideLiveLine?: string | null;
+  /** kg6b: this space's guide (Pip) from GET /api/guide, for its tag, routing line and answer pieces. Null without one. */
+  guideId?: string | null;
   /** kg1: given, the paperclip becomes "+" (Attach files, New pocket app) and this opens the gallery sheet. */
   onNewPocketApp?: () => void;
   /** Pocket kits this kwant can make, for the menu's teaser line. */
@@ -649,6 +657,9 @@ const MessageRows = React.memo(
 );
 
 export const ChatView: React.FC<ChatViewProps> = ({
+  helpButton,
+  guideLiveLine,
+  guideId = null,
   onNewPocketApp,
   pocketTeaser,
   heldNotes,
@@ -2463,9 +2474,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const replyKwantId = isUser
       ? undefined
       : routed?.kwant_id ?? (home?.kind === 'bot' ? home.bot?.id : undefined) ?? botOf(msg.sender_id, knownBots)?.id;
-    // A bot reply's creature thread takes its avatar's colour, resolved with the avatar's own args so the two always agree.
-    const replyThread = isUser || onYourSide || workAhead ? undefined : replyThreadStyle(creatureFor(title, displayName, replyKwantId).body);
+    // kg6b: Pip's own replies (matched by GET /api/guide's id, or the router's "guide" pick) get the tag; their
+    // kwant_help result adds the path, the source and Show me, or the not-sure block. Other bots' replies stay as they are.
+    // The sender wins over the chat's home bot, so another bot's reply in Pip's own chat stays plain.
+    const replyBotId = isUser ? undefined : routed?.kwant_id ?? botOf(msg.sender_id, knownBots)?.id ?? replyKwantId;
+    const fromGuide = !isUser && !workAhead && (routed?.basis === 'guide' || (!!guideId && replyBotId === guideId));
+    const guideAnswer = fromGuide && msg.tool_calls ? guideAnswerOf(msg.tool_calls) : null;
+    const guideRoute = fromGuide && routed?.basis === 'guide' ? pickedLine({ basis: 'guide', kwantName: routed.kwant_name || displayName }) : null;
 
+    // A bot reply's creature thread takes its avatar's colour, resolved with the avatar's own args so the two always agree.
+    // kg6b A.7: a not-sure answer keeps the quiet hairline rule instead (the thread's own fallback colour), same geometry.
+    const replyThread =
+      isUser || onYourSide || workAhead || guideAnswer?.kind === 'notsure' ? undefined : replyThreadStyle(creatureFor(title, displayName, replyKwantId).body);
     return (
       <div
         key={msg.id}
@@ -2516,8 +2536,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </div>
           ) : (
             // One line, "Name · 3:42 PM"; the model, account, tokens, steps and reasoning wait behind Details
+            <>
+            {guideRoute && <GuideRouteLine line={guideRoute} />}
             <ReplyMeta
               name={displayName}
+              tag={fromGuide ? <GuideTag /> : undefined}
               at={msg.created_at}
               sentToTelegram={sentToTelegram(parseMetaObject(msg.meta))}
               avatar={wideRows ? undefined : <span className={routed && freshTrack.current.fresh.has(msg.id) ? 'kws-handoff inline-flex' : 'inline-flex'} style={{ ['--kw-avatar-cut' as string]: 'var(--kw-surface-main)' }}><ModernAvatar role={title} name={displayName} size={REPLY_AVATAR_PHONE} kwantId={replyKwantId} modelBadge={false} face={newestReplies.has(msg.id) ? 'mood' : 'plain'} land={landHop} /></span>}
@@ -2590,6 +2613,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 </div>
               )}
             </ReplyMeta>
+            </>
           )}
 
           {/* Message Body Bubble */}
@@ -2616,6 +2640,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     : REPLY_PLAIN
             }
             style={replyThread}
+            data-guide-notsure={guideAnswer?.kind === 'notsure' ? '' : undefined}
             data-reply-plain={!isUser && !workAhead ? '' : undefined}
             data-other-bubble={isUser && !onYourSide ? '' : undefined}
             data-work-ahead={workAhead ? '' : undefined}
@@ -2645,7 +2670,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </div>
           </div>
           )}
+          {guideAnswer && !underReply && <GuideAnswerPieces answer={guideAnswer} replyText={text} />}
           {!isUser && !underReply && <ReplyCheckLine outcome={outcome} onDetails={() => askDetails(msg.id)} />}
+          {!isUser && guideLiveLine && parseMetaObject(msg.meta)?.kind === 'guide_welcome' && (
+            // kg5: where Pip lives, said live (the stored welcome never names the nook or perch).
+            <p className="mt-1 text-[12px] text-zinc-400" data-guide-live-line>{guideLiveLine}</p>
+          )}
           {!isUser && !underReply && keepTarget && saysCantSeeFile(text) && (
             // keep-file-for-bot: the reply says it can't see a file in this chat; Space docs is where every chat can.
             <KeepFilesChip bot={displayName || keepTarget.bot} />
@@ -2823,7 +2853,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     listed, askOnly, trialCards, openThoughts, retries, flashId, flashKind, repeatStarts, knownBots, chatBudget,
     approveId, doneItems, questionId, answered, activeKwants, arranged, liveShareIds, detailsAsk, switchNoteFor,
     questionOf, approving, phone, replyTo, copiedId, continueError, continuing, newestId, vmOpen,
-    deskGuest, deskBot, desk.lines, newestSetup,
+    deskGuest, deskBot, desk.lines, newestSetup, guideId,
   ];
   const drawRows = () => (
     <>
@@ -3275,6 +3305,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             <Monitor size={12} aria-hidden="true" />
             {headLabel('Bot browser', 'Browser')}
           </button>
+          {helpButton}
         </div>
       </div>
 
