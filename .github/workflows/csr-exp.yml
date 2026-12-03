@@ -18,14 +18,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { n: p1, ref: 13e31571 }
-          - { n: p2, ref: a1c285a8 }
-          - { n: p3, ref: 693b14b4 }
-          - { n: p4, ref: 2d087881 }
-          - { n: p5, ref: 88bcbaa7 }
-          - { n: p6, ref: 810b9efc }
-          - { n: p7, ref: f1b18173 }
-          - { n: p8, ref: 4b4ae2a2 }
+          - { n: p1, ref: "13e31571" }
+          - { n: p2, ref: "a1c285a8" }
+          - { n: p3, ref: "693b14b4" }
+          - { n: p4, ref: "2d087881" }
+          - { n: p5, ref: "88bcbaa7" }
+          - { n: p6, ref: "810b9efc" }
+          - { n: p7, ref: "f1b18173" }
+          - { n: p8, ref: "4b4ae2a2" }
     steps:
       - uses: actions/checkout@v7
         with:
