@@ -147,10 +147,11 @@ test('the trading-bot map renders 11 parts, and each linked folder is its own bo
   assert.ok(core, 'engine-core is a box');
   assert.match(text(core), /On this computer · ~\/dev\/engine-core/);
   assert.equal(text(core.querySelector('[data-map-declared]')), 'pyproject.toml:14');
-  assert.equal(text(core.querySelector('[data-map-later]')), 'Adding other folders comes in a later version');
+  assert.equal(text(core.querySelector('[data-map-later]')), 'Adding it to this project comes in a later version.');
   assert.equal(host.querySelector('[data-map-dep] button, button[data-map-add]'), null, 'no Add or Remove yet');
   const ind = host.querySelector('[data-map-dep="link:indicators"]');
   assert.match(text(ind), /no copy here/);
+  assert.doesNotMatch(text(ind.querySelector('.kw-dm-where')), /@/, 'the box leaves the ref to the detail panel');
 });
 
 test('wires are drawn only between known parts, and to an outside service only from the last rank', async () => {
@@ -303,6 +304,11 @@ test('a first drawing is a placeholder map: the drawing state names stale.by_bot
   assert.equal(map.drawingBotId(map.parseMap({ ...KWANT, stale: { kind: 'drawing' } })), 'ada');
   let host = await panel(placeholder);
   assert.match(text(host.querySelector('[data-map-drawing]')), /^Pixel is drawing the map of kwant/);
+  // No known bot: the line still says who, like the redraw banner's "A bot".
+  m.map.mapStore._reset();
+  document.body.replaceChildren();
+  host = await panel({ ...PLACEHOLDER, stale: { kind: 'drawing', by_bot_id: null } });
+  assert.match(text(host.querySelector('[data-map-drawing]')), /^A bot is drawing the map of kwant/);
   // A redraw over a stored map: the banner names the drawing bot, not the last drawing's.
   m.map.mapStore._reset();
   document.body.replaceChildren();
@@ -325,9 +331,9 @@ test('couldn’t draw: a banner with the reason and Try again; no repo: "No map 
   const host = await panel({ project: { name: 'kwant' }, stale: { kind: 'draw_failed', why: 'Ada ran out of time reading src/server/' }, parts: [], edges: [] });
   const f = host.querySelector('[data-map-failed]');
   assert.equal(f.getAttribute('role'), 'alert');
-  assert.match(text(f), /Couldn’t draw the map: Ada ran out of time reading src\/server\//);
+  assert.match(text(f), /Couldn’t draw the map: Ada ran out of time reading src\/server\/\./, 'the reason gets its full stop');
   assert.ok(host.querySelector('[data-map-retry]'));
-  assert.ok(host.querySelector('[data-map-draw]'), 'Draw stays under it');
+  assert.equal(host.querySelector('[data-map-draw]'), null, 'Try again is the one action, no second Draw under it');
   m.map.mapStore._reset();
   document.body.replaceChildren();
   const none = await panel(null, { hasRepo: false });

@@ -78,12 +78,15 @@
 .kw-dm-rows .kw-dm-t small { display: block; font-size: 12px; line-height: 16px; color: theme('colors.zinc.400'); }
 .kw-dm-rows .kw-dm-mono { font-family: theme('fontFamily.mono'); font-size: 12px; color: theme('colors.sky.200'); }
 .kw-dm-rowbtn { display: flex; align-items: flex-start; gap: 8px; width: 100%; text-align: left; padding: 5px 4px; margin: 0 -4px; border-radius: 8px; color: inherit; min-height: 32px; }
+.kw-dm-rows > li:has(> .kw-dm-rowbtn) { padding: 0; }
+.kw-dm-phone .kw-dm-rowbtn { min-height: 44px; align-items: center; }
 .kw-dm-rowbtn:hover { background: rgb(255 255 255 / 0.04); }
 .kw-dm-rowbtn:focus-visible { outline: 2px solid theme('colors.sky.300'); outline-offset: 0; }
 .kw-dm-zp { display: inline-flex; margin-top: 2px; flex: none; }
 .kw-dm-ph-head { display: flex; align-items: flex-start; gap: 10px; }
 .kw-dm-ico { width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center; background: color-mix(in srgb, theme('colors.sky.500') 18%, transparent); color: theme('colors.sky.300'); flex: none; }
 .kw-dm-x { margin-left: auto; width: 32px; height: 32px; display: grid; place-items: center; color: theme('colors.zinc.400'); border-radius: 8px; flex: none; }
+.kw-dm-phone .kw-dm-x { width: 44px; height: 44px; margin: -6px -6px 0 auto; }
 .kw-dm-x:hover { color: theme('colors.zinc.100'); background: rgb(255 255 255 / 0.05); }
 .kw-dm-x:focus-visible { outline: 2px solid theme('colors.sky.300'); outline-offset: 2px; }
 .kw-dm-chips { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -97,7 +100,7 @@
 .kw-dm-state p { font-size: 13px; line-height: 20px; color: theme('colors.zinc.400'); max-width: 420px; }
 .kw-dm-steps { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: theme('colors.zinc.300'); text-align: left; margin-top: 4px; list-style: none; padding: 0; }
 .kw-dm-steps li { display: flex; gap: 6px; align-items: center; }
-.kw-dm-steps svg { color: var(--kw-ok); flex: none; }
+.kw-dm-steps svg { color: theme('colors.zinc.400'); flex: none; }
 .kw-dm-steps li[data-now] svg { color: theme('colors.sky.300'); }
 .kw-dm-banner { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 10px 14px; border-radius: 10px; border: 1px solid color-mix(in srgb, theme('colors.sky.300') 35%, transparent); background: color-mix(in srgb, theme('colors.sky.500') 10%, transparent); font-size: 13px; line-height: 20px; color: theme('colors.zinc.200'); }
 .kw-dm-banner > svg { color: theme('colors.sky.300'); flex: none; }

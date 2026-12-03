@@ -170,7 +170,7 @@ export const MapPanel: React.FC<MapPanelProps> = ({ space, repo, repoName, hasRe
     <div role="alert" className="kw-dm-banner" data-tone="bad" data-map-failed>
       <CircleAlert size={14} aria-hidden="true" />
       <span className="flex-1 min-w-0">
-        Couldn’t draw the map{failed.why ? `: ${failed.why}` : '.'}
+        Couldn’t draw the map{failed.why ? `: ${failed.why.replace(/([^.!?])$/, '$1.')}` : '.'}
         {view.kind === 'map' ? ' The last map is shown.' : ''}
       </span>
       <button type="button" onClick={draw} disabled={data.asked} className={`kw-btn-ghost ${phone ? 'min-h-[44px]' : ''} ${focusRing}`} data-map-retry>
@@ -210,9 +210,11 @@ export const MapPanel: React.FC<MapPanelProps> = ({ space, repo, repoName, hasRe
           data="none"
           text={`A map shows the parts of ${name}, how they talk to each other, and which ones touch money, production or secrets. A bot reads folders, manifests and the README. Nothing is run.`}
         >
-          <button type="button" onClick={draw} disabled={data.asked} className={`kw-btn-primary mt-3 ${phone ? 'min-h-[44px]' : ''} ${focusRing}`} data-map-draw>
-            Draw the map
-          </button>
+          {!failed && (
+            <button type="button" onClick={draw} disabled={data.asked} className={`kw-btn-primary mt-3 ${phone ? 'min-h-[44px]' : ''} ${focusRing}`} data-map-draw>
+              Draw the map
+            </button>
+          )}
         </EmptyState>
       </div>
     );
@@ -254,7 +256,7 @@ const DrawingState: React.FC<{ name: string; map: ProjectMap | null; bots: MapBo
       )}
       <h3 className="flex items-center gap-2">
         <RefreshCw size={14} className="text-sky-300 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-        {bot ? `${bot.name} is drawing the map of ${name}` : `Drawing the map of ${name}`}
+        {bot ? `${bot.name} is drawing the map of ${name}` : `A bot is drawing the map of ${name}`}
       </h3>
       <p>{bot ? bot.name : 'The bot'} reads folders, manifests and the README. Nothing is run.</p>
       <ul className="kw-dm-steps" aria-label="What it reads">
@@ -642,8 +644,8 @@ const DepButton: React.FC<{ map: ProjectMap; dep: DepBox; style?: React.CSSPrope
   const at = declaredAt(l!);
   const users = usedBy(map, l!);
   const where = linkWhere(l!);
-  const whereLine = l!.kind === 'git_repo' ? `${where}${l!.copy_here === false ? ' · no copy here' : ''}` : `On this computer · ${where}`;
-  const later = l!.why_not ?? 'Adding other folders comes in a later version';
+  const whereLine = l!.kind === 'git_repo' ? `${l!.url ?? ''}${l!.copy_here === false ? ' · no copy here' : ''}` : `On this computer · ${where}`;
+  const later = l!.why_not ?? 'Adding it to this project comes in a later version.';
   return (
     <button
       type="button"
@@ -763,7 +765,7 @@ const Summary: React.FC<{ map: ProjectMap; bots: MapBot[]; shown: Shown; phone: 
           {phone ? (
             <div className="kw-dm-chips">
               {live.map((p) => (
-                <button key={p.id} type="button" className={`kw-dm-live min-h-[32px] ${focusRing}`} onClick={(e) => onPick(p.id, e.currentTarget)} aria-label={`${p.name}: ${flagWords(p.flags)}`}>
+                <button key={p.id} type="button" className={`kw-dm-live min-h-[44px] ${focusRing}`} onClick={(e) => onPick(p.id, e.currentTarget)} aria-label={`${p.name}: ${flagWords(p.flags)}`}>
                   <Zap size={12} aria-hidden="true" />
                   {p.name}
                 </button>
@@ -794,7 +796,7 @@ const Summary: React.FC<{ map: ProjectMap; bots: MapBot[]; shown: Shown; phone: 
           <ul className="kw-dm-rows">
             {work.map((w, i) => (
               <li key={`${w.bot_id}:${w.part_id}:${i}`}>
-                <button type="button" className={`kw-dm-rowbtn ${phone ? 'min-h-[44px]' : ''} ${focusRing}`} onClick={() => onOpenWorktrees?.()} disabled={!onOpenWorktrees} data-map-work-row>
+                <button type="button" className={`kw-dm-rowbtn ${focusRing}`} onClick={() => onOpenWorktrees?.()} disabled={!onOpenWorktrees} data-map-work-row>
                   <ModernAvatar name={w.bot.name} role={w.bot.role ?? undefined} kwantId={w.bot.id ?? undefined} size={22} modelBadge={false} />
                   <span className="kw-dm-t">
                     {w.bot.name} · <b className="font-medium text-zinc-50">{w.part.name}</b>
@@ -913,7 +915,7 @@ const Detail: React.FC<{ map: ProjectMap; sel: NonNullable<Sel>; workOf: WorkOf;
         )}
         <p className="kw-dm-hint" data-map-later>
           <Info size={14} className="text-sky-300 shrink-0" aria-hidden="true" />
-          <span>{l.why_not ?? 'Adding other folders comes in a later version'}</span>
+          <span>{l.why_not ?? 'Adding it to this project comes in a later version.'}</span>
         </p>
       </div>
     );
