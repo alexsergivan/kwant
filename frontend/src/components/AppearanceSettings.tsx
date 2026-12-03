@@ -29,8 +29,8 @@ function Segmented<T extends string | number>({
           return (
             <label
               key={String(o.value)}
-              className={`relative cursor-pointer select-none rounded-md px-3 py-1 text-sm transition-colors has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-focus ${
-                on ? 'bg-panel text-ink shadow-card' : 'text-muted hover:text-ink'
+              className={`relative cursor-pointer select-none inline-flex items-center min-h-11 sm:min-h-0 rounded-md px-3 py-1 text-sm transition-colors has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-focus ${
+                on ? 'bg-overlay text-ink font-medium ring-1 ring-hairline-strong shadow-card' : 'text-muted hover:text-ink'
               }`}
             >
               <input type="radio" name={name} className="sr-only" checked={on} onChange={() => onPick(o.value)} />
@@ -61,7 +61,7 @@ function Toggle({ id, label, hint, on, onFlip }: { id: string; label: string; hi
         aria-labelledby={`${id}-label`}
         aria-describedby={`${id}-hint`}
         onClick={onFlip}
-        className={`relative shrink-0 w-9 h-5 rounded-full transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus ${on ? 'bg-accent' : 'bg-zinc-700'}`}
+        className={`relative shrink-0 w-9 h-5 rounded-full before:absolute before:-inset-3 before:content-[''] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus ${on ? 'bg-accent' : 'bg-control-edge'}`}
       >
         <span className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform motion-reduce:transition-none ${on ? 'translate-x-4' : ''}`} />
       </button>
@@ -107,7 +107,7 @@ export function AppearanceSettings({ legendClass, topClass = '' }: { legendClass
         onPick={(v) => set({ textSize: v })}
       />
       <Toggle id="kw-reduce-motion" label="Reduce motion" hint="Stops slides and bounces. Avatars keep their face." on={a.reduceMotion} onFlip={() => set({ reduceMotion: !a.reduceMotion })} />
-      <Toggle id="kw-blur" label="Blur" hint="Frosted glass behind the composer and menus. Off makes them solid." on={a.blur} onFlip={() => set({ blur: !a.blur })} />
+      <Toggle id="kw-blur" label="Blur" hint="Soft blur behind dialogs and sticky headers. Off makes them solid." on={a.blur} onFlip={() => set({ blur: !a.blur })} />
       <Toggle id="kw-shine" label="Shine" hint="The moving holo on things you earned. Off keeps a quiet still foil." on={a.shine} onFlip={() => set({ shine: !a.shine })} />
       <Toggle
         id="kw-more-detail"

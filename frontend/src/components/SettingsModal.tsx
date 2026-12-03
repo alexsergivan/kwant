@@ -1392,6 +1392,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
                 <LogOut size={13} /> Sign out
               </button>
             )}
+            {/* Appearance saves each control at once, so Cancel/Save would only mislead there. */}
+            {!(paged && !finding && page === 'appearance') && (
+            <>
             <button
               type="button"
               onClick={() => {
@@ -1410,6 +1413,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
             >
               {saving ? 'Saving…' : 'Save'}
             </button>
+            </>
+            )}
           </div>
         </div>
     </>,

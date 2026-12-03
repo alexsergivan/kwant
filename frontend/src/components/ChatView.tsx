@@ -3671,8 +3671,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
           data-composer-form
           data-stacked={phone ? String(stacked) : undefined}
           className={`relative max-w-4xl mx-auto flex flex-wrap items-end ${stacked ? 'gap-x-1.5 gap-y-1' : 'gap-1.5'} border rounded-2xl p-2 transition-colors ${
-            phone ? 'bg-[#1a1538]' : 'bg-surface-raised shadow-raised'
-          } ${phone ? 'border-ink/10 focus-within:border-[#6c58e0]/70' : 'border-hairline-strong focus-within:border-sky-400/50'}${
+            phone ? 'bg-surface-raised' : 'bg-surface-raised shadow-raised'
+          } ${phone ? 'border-ink/10 focus-within:border-accent/70' : 'border-hairline-strong focus-within:border-sky-400/50'}${
             layerPhase ? ' kw-dd-raised' : ''
           }${composerLit ? ' kw-dd-lit' : ''}`}
           data-drop-lit={composerLit ? 'true' : undefined}
