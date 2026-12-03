@@ -1,0 +1,168 @@
+//! 0.10.9 project-map-server: one project map per (space, repo key), as the version-1 JSON of
+//! project-map design.md "The map JSON shape". Add-only: one new table with no foreign key.
+//! [`DEV_PROJECT_MAPS_DOWN`] takes it back out.
+//!
+//! `map` is the stored drawing (null until the first one lands). `stale` is what the map's own
+//! `stale` field shows: `{"kind":"drawing"}` while a drawing runs, `{"kind":"draw_failed","why":…}`
+//! when one ended without a map, else null. `draw_id` names the drawing that holds the row, so
+//! only that drawing can save or fail it.
+
+use super::{Database, DbError};
+use chrono::{DateTime, Utc};
+
+/// Undoes [`Database::migrate_project_maps`].
+pub const DEV_PROJECT_MAPS_DOWN: &str = "DROP TABLE IF EXISTS dev_project_maps;";
+
+/// Turning Dev mode off for a space deletes its rows here too.
+pub const PROJECT_MAP_TABLES: [&str; 1] = ["dev_project_maps"];
+
+/// A project map row.
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct ProjectMapRow {
+    pub space_id: String,
+    pub repo_key: String,
+    /// The map JSON, as saved.
+    pub map: Option<String>,
+    /// The `stale` JSON, or none.
+    pub stale: Option<String>,
+    pub draw_id: Option<String>,
+    pub drawing_since: Option<DateTime<Utc>>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// `stale` while a drawing runs.
+pub const STALE_DRAWING: &str = r#"{"kind":"drawing"}"#;
+
+impl Database {
+    pub(crate) async fn migrate_project_maps(&self) -> Result<(), DbError> {
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS dev_project_maps (
+                space_id TEXT NOT NULL,
+                repo_key TEXT NOT NULL,
+                map TEXT,
+                stale TEXT,
+                draw_id TEXT,
+                drawing_since TIMESTAMP,
+                updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (space_id, repo_key)
+            )",
+        )
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// The map row of `repo_key` in `space_id`, if one was ever drawn or started.
+    pub async fn project_map(&self, space_id: &str, repo_key: &str) -> Result<Option<ProjectMapRow>, DbError> {
+        Ok(sqlx::query_as("SELECT * FROM dev_project_maps WHERE space_id = ? AND repo_key = ?")
+            .bind(space_id)
+            .bind(repo_key)
+            .fetch_optional(&self.pool)
+            .await?)
+    }
+
+    /// Starts drawing `repo_key` as `draw_id`: `stale` becomes drawing. `false` when another
+    /// drawing holds the row and started after `retake_before` (a second press does nothing);
+    /// one that started earlier is taken over, since its turn can't still be running.
+    pub async fn claim_project_map_draw(&self, space_id: &str, repo_key: &str, draw_id: &str, now: DateTime<Utc>, retake_before: DateTime<Utc>) -> Result<bool, DbError> {
+        let done = sqlx::query(
+            "INSERT INTO dev_project_maps (space_id, repo_key, map, stale, draw_id, drawing_since, updated_at)
+             VALUES (?, ?, NULL, ?, ?, ?, ?)
+             ON CONFLICT (space_id, repo_key) DO UPDATE SET
+                stale = excluded.stale, draw_id = excluded.draw_id, drawing_since = excluded.drawing_since, updated_at = excluded.updated_at
+             WHERE dev_project_maps.draw_id IS NULL OR dev_project_maps.drawing_since IS NULL OR dev_project_maps.drawing_since < ?",
+        )
+        .bind(space_id)
+        .bind(repo_key)
+        .bind(STALE_DRAWING)
+        .bind(draw_id)
+        .bind(now)
+        .bind(now)
+        .bind(retake_before)
+        .execute(&self.pool)
+        .await?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    /// Saves the map `draw_id` drew and ends the drawing. `false` when that drawing no longer
+    /// holds the row (taken over, or already ended).
+    pub async fn save_project_map(&self, space_id: &str, repo_key: &str, draw_id: &str, map: &str, now: DateTime<Utc>) -> Result<bool, DbError> {
+        let done = sqlx::query(
+            "UPDATE dev_project_maps SET map = ?, stale = NULL, draw_id = NULL, drawing_since = NULL, updated_at = ?
+             WHERE space_id = ? AND repo_key = ? AND draw_id = ?",
+        )
+        .bind(map)
+        .bind(now)
+        .bind(space_id)
+        .bind(repo_key)
+        .bind(draw_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    /// Ends drawing `draw_id` without a map: `stale` becomes `{"kind":"draw_failed","why":…}`.
+    /// The map drawn before, if any, stays. `false` when that drawing no longer holds the row.
+    pub async fn fail_project_map_draw(&self, space_id: &str, repo_key: &str, draw_id: &str, why: &str, now: DateTime<Utc>) -> Result<bool, DbError> {
+        let stale = serde_json::json!({"kind": "draw_failed", "why": why}).to_string();
+        let done = sqlx::query(
+            "UPDATE dev_project_maps SET stale = ?, draw_id = NULL, drawing_since = NULL, updated_at = ?
+             WHERE space_id = ? AND repo_key = ? AND draw_id = ?",
+        )
+        .bind(stale)
+        .bind(now)
+        .bind(space_id)
+        .bind(repo_key)
+        .bind(draw_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(done.rows_affected() == 1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Duration;
+
+    #[tokio::test]
+    async fn a_drawing_claims_saves_or_fails_once_and_the_down_migration_takes_the_table_out() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        let t0 = Utc::now();
+        let before = t0 - Duration::minutes(20);
+        assert!(db.project_map("s1", "github.com/a/b").await.unwrap().is_none());
+
+        assert!(db.claim_project_map_draw("s1", "github.com/a/b", "d1", t0, before).await.unwrap());
+        assert!(!db.claim_project_map_draw("s1", "github.com/a/b", "d2", t0, before).await.unwrap(), "a second press does nothing");
+        let row = db.project_map("s1", "github.com/a/b").await.unwrap().unwrap();
+        assert_eq!(row.stale.as_deref(), Some(STALE_DRAWING));
+        assert_eq!(row.draw_id.as_deref(), Some("d1"));
+        assert!(row.map.is_none());
+
+        assert!(!db.save_project_map("s1", "github.com/a/b", "d2", "{}", t0).await.unwrap(), "only the drawing that holds the row saves");
+        assert!(db.save_project_map("s1", "github.com/a/b", "d1", r#"{"version":1}"#, t0).await.unwrap());
+        let row = db.project_map("s1", "github.com/a/b").await.unwrap().unwrap();
+        assert_eq!((row.map.as_deref(), row.stale, row.draw_id), (Some(r#"{"version":1}"#), None, None));
+
+        // A redraw that fails keeps the old map and says why
+        assert!(db.claim_project_map_draw("s1", "github.com/a/b", "d3", t0, before).await.unwrap());
+        assert!(db.fail_project_map_draw("s1", "github.com/a/b", "d3", "No map was saved.", t0).await.unwrap());
+        assert!(!db.fail_project_map_draw("s1", "github.com/a/b", "d3", "again", t0).await.unwrap());
+        let row = db.project_map("s1", "github.com/a/b").await.unwrap().unwrap();
+        assert_eq!(row.map.as_deref(), Some(r#"{"version":1}"#));
+        let stale: serde_json::Value = serde_json::from_str(row.stale.as_deref().unwrap()).unwrap();
+        assert_eq!(stale, serde_json::json!({"kind": "draw_failed", "why": "No map was saved."}));
+
+        // A drawing whose turn can't still be running is taken over
+        assert!(db.claim_project_map_draw("s1", "github.com/a/b", "d4", before - Duration::minutes(1), before - Duration::minutes(30)).await.unwrap());
+        assert!(db.claim_project_map_draw("s1", "github.com/a/b", "d5", t0, before).await.unwrap());
+        // Per space
+        assert!(db.claim_project_map_draw("s2", "github.com/a/b", "d6", t0, before).await.unwrap());
+
+        sqlx::raw_sql(DEV_PROJECT_MAPS_DOWN).execute(&db.pool).await.unwrap();
+        assert!(db.project_map("s1", "github.com/a/b").await.is_err(), "the table is gone");
+        db.migrate_project_maps().await.unwrap();
+        assert!(db.project_map("s1", "github.com/a/b").await.unwrap().is_none());
+    }
+}

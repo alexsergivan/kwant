@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Added
+- With Dev mode on, kwant keeps a project map for each watched repo: press Draw and the project's lead bot reads the repo and saves 5-12 plain-words parts and their arrows. kwant checks the map, marks parts that hold sign-in, payment, database or deploy files, and lists the other folders and repos the code depends on, read from its manifests without running anything (server and API; the Map tab comes next)
+
 ## [Mac 0.10.7] - 2026-12-03
 
 kwant 0.10.7: the Dev desk's Building tab for coding teams, the OpenSpec Framework for coding teams in Dev mode and the Spec Kit Framework for coding teams in Dev mode.
