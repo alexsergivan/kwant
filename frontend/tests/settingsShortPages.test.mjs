@@ -114,9 +114,9 @@ const shown = (el) => !el.closest('[hidden]') && !el.closest('[data-find-hidden]
 // ---------------------------------------------------------------------------------------------------- address
 
 test('settings/app opens General, settings/app/<page> opens that page, old links still open General', () => {
-  assert.deepEqual([...m.APP_SETTINGS_PAGES], ['general', 'bots', 'usage', 'notifications']);
+  assert.deepEqual([...m.APP_SETTINGS_PAGES], ['general', 'appearance', 'bots', 'usage', 'notifications']);
   assert.deepEqual(m.parseView('settings/app'), { view: { kind: 'settings', scope: 'app', page: 'general' }, legacy: false });
-  for (const page of ['bots', 'usage', 'notifications']) {
+  for (const page of ['appearance', 'bots', 'usage', 'notifications']) {
     const seg = m.viewSegment({ kind: 'settings', scope: 'app', page });
     assert.equal(seg, `settings/app/${page}`);
     assert.deepEqual(m.parseView(seg), { view: { kind: 'settings', scope: 'app', page }, legacy: false });
@@ -148,12 +148,13 @@ test('deep links pick the page that holds their switch', () => {
 
 // ---------------------------------------------------------------------------------------------------- pages
 
-test('four pages: each section sits on its page and the others are hidden, not unmounted', async () => {
+test('five pages: each section sits on its page and the others are hidden, not unmounted', async () => {
   const { host } = await mount(app('general'));
   const at = (sel) => pageOf(q(sel, host));
   assert.equal(at('#settings-timezone'), 'general', 'Where you are');
   assert.equal(at('#sfx-label'), 'general', 'UI sounds');
   assert.equal(at('[data-for-developers]'), 'general');
+  assert.equal(at('[data-appearance]'), 'appearance', 'Theme, text size, motion, blur, shine, detail');
   assert.equal(at('#agent-tools-label'), 'bots');
   assert.equal(at('[data-switch="decide-first"]'), 'bots');
   assert.equal(at('[data-switch="mission-board"]'), 'bots');
@@ -254,17 +255,17 @@ const shell = (props = {}) =>
     ...props,
   });
 
-test('All spaces has the same left nav as This space, four pages, one h3 with the page name', async () => {
+test('All spaces has the same left nav as This space, five pages, one h3 with the page name', async () => {
   const picked = [];
   const v = await mount(shell({ appPage: 'usage', onAppPage: (p) => picked.push(p) }));
   const nav = q('nav[data-app-settings-nav]', v.host);
-  assert.deepEqual(qa('button', nav).map((b) => b.textContent), ['General', 'Bots on their own', 'Usage', 'Notifications']);
+  assert.deepEqual(qa('button', nav).map((b) => b.textContent), ['General', 'Appearance', 'Bots on their own', 'Usage', 'Notifications']);
   assert.equal(q('[aria-current="page"]', nav).textContent, 'Usage');
   assert.match(nav.className, /md:flex-col/, 'a column on desktop, chips on phones, like This space');
   const h3 = qa('h3', v.host).filter((e) => e.closest('[data-app-page]') && !e.closest('[data-settings-page]'));
   assert.deepEqual(h3.map((e) => e.textContent), ['Usage']);
   // One h3 per page: the cards inside (version, AI use) are h4 under it.
-  for (const page of ['general', 'bots', 'usage', 'notifications']) {
+  for (const page of ['general', 'appearance', 'bots', 'usage', 'notifications']) {
     await v.render(shell({ appPage: page }));
     const all = qa('h3', v.host).filter(shown).map((e) => e.textContent.trim());
     assert.equal(all.length, 1, `${page}: ${all.join(' | ')}`);
@@ -272,7 +273,7 @@ test('All spaces has the same left nav as This space, four pages, one h3 with th
   await v.render(shell({ appPage: 'usage', onAppPage: (p) => picked.push(p) }));
   assert.match(v.host.textContent, /Applies to every space and to this app/);
   assert.ok(!shown(q('[data-all-spaces-spaces]', v.host)), 'the Spaces card is on General');
-  await click(qa('button', nav)[1]);
+  await click(qa('button', nav)[2]);
   assert.deepEqual(picked, ['bots']);
 });
 

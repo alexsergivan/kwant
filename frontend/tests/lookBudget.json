@@ -1,0 +1,17 @@
+{
+  "_note": "Look budget (new-look-foundation PR A). Counts may go down, never up: tests/lookBudget.test.mjs. Targets are what the calm pass (A2) aims for.",
+  "target": {
+    "rawHex": 0,
+    "arbitraryText": 0,
+    "uppercaseTrack": 0,
+    "outlinePills": 0,
+    "fontSizes": 6
+  },
+  "counts": {
+    "rawHex": 782,
+    "arbitraryText": 2410,
+    "uppercaseTrack": 73,
+    "outlinePills": 37,
+    "fontSizes": 26
+  }
+}

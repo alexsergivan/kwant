@@ -948,7 +948,7 @@ const LinkPanel: React.FC<{ id: string; link: Link; name: string; onOpenHere: ()
             <div className="text-[15px] font-semibold text-zinc-50 sm:text-[14px]">{t.title}</div>
             <p className="text-[13px] leading-5 text-zinc-300 sm:text-meta" data-where>{phone ? t.wherePhone : t.where}</p>
           </div>
-          <button type="button" onClick={onClose} className="-mr-1 -mt-1 grid h-11 w-11 shrink-0 place-items-center rounded-lg text-zinc-400 hover:bg-white/[0.05] hover:text-zinc-100 kw-focus sm:h-9 sm:w-9" aria-label={`Close ${t.title.toLowerCase()}`} data-link-close>
+          <button type="button" onClick={onClose} className="-mr-1 -mt-1 grid h-11 w-11 shrink-0 place-items-center rounded-lg text-zinc-400 hover:bg-ink/[0.05] hover:text-zinc-100 kw-focus sm:h-9 sm:w-9" aria-label={`Close ${t.title.toLowerCase()}`} data-link-close>
             <X size={16} aria-hidden="true" />
           </button>
         </div>
@@ -1317,7 +1317,7 @@ const ResultsCard: React.FC<{ block: PocketBlock; results: PocketResults; ask: (
           <button
             type="button"
             onClick={() => setConfirm(true)}
-            className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-3 font-medium text-zinc-300 hover:bg-white/[0.04] hover:text-zinc-100 kw-focus ${BTN} col-span-2 sm:ml-auto`}
+            className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-3 font-medium text-zinc-300 hover:bg-ink/[0.04] hover:text-zinc-100 kw-focus ${BTN} col-span-2 sm:ml-auto`}
             data-action="delete"
           >
             <Trash2 size={14} aria-hidden="true" />

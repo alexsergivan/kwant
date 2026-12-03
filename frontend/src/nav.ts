@@ -13,7 +13,7 @@ export type SpaceSettingsTab = (typeof SPACE_SETTINGS_TABS)[number];
 export type SettingsScope = 'space' | 'app';
 
 /** Settings › All spaces pages (36e). `settings/app` is General; the others are `settings/app/<page>`. */
-export const APP_SETTINGS_PAGES = ['general', 'bots', 'usage', 'notifications'] as const;
+export const APP_SETTINGS_PAGES = ['general', 'appearance', 'bots', 'usage', 'notifications'] as const;
 export type AppSettingsPage = (typeof APP_SETTINGS_PAGES)[number];
 
 /** The All spaces page that holds a focusRow target, so a deep link opens that page first. */

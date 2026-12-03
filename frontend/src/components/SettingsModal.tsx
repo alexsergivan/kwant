@@ -38,6 +38,7 @@ import { ClaudeIsolationRow } from './ClaudeIsolationRow';
 import { LayaStatusRow } from './LayaStatus';
 import { useAppUpdate } from './AppUpdateBanner';
 import { VersionCard } from './VersionCard';
+import { AppearanceSettings } from './AppearanceSettings';
 import { StarAskSettingsLink } from './StarAsk';
 import { ProactiveSettings, WORK_AHEAD_CAP_MAX, WORK_AHEAD_CAP_MIN, parseProactiveSettings } from '../decideFirst';
 import { IDEA_CAP_DEFAULT, IDEA_CAP_MAX, IDEA_CAP_MIN, ideaCapForSwitch, lastIdeaCap, parseIdeaCap, rememberIdeaCap } from '../ideaShell';
@@ -1214,6 +1215,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
                 <BudgetOverview open={isOpen} onOpenBot={onOpenBotBudget} />
               </div>
             </fieldset>
+          </div>
+
+          <div hidden={!show('appearance')} data-settings-page="appearance">
+            <AppearanceSettings legendClass={pageLegend('appearance')} topClass={pageTop} />
           </div>
 
           <div hidden={!show('notifications')} data-settings-page="notifications">

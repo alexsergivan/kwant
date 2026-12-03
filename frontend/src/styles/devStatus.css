@@ -135,7 +135,7 @@
   border-radius: 14px;
   border: 1px solid rgb(157 143 255 / 0.28);
   background: linear-gradient(180deg, rgb(30 27 46 / 0.97), rgb(20 20 27 / 0.97));
-  box-shadow: 0 12px 32px -8px rgb(0 0 0 / 0.6), inset 0 1px 0 rgb(255 255 255 / 0.04);
+  box-shadow: 0 12px 32px -8px rgb(var(--kw-black) / 0.6), inset 0 1px 0 rgb(255 255 255 / 0.04);
   animation: kw-dv-ontoast-in 180ms ease-out;
 }
 .kw-dv-ontoast-head {
