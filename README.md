@@ -178,6 +178,7 @@ More in the [quickstart](https://kwant.si/docs/quickstart), [install](https://kw
 - **New in 0.10.4.** **Clearer approvals:** when a bot asks to click something in its browser, the approval names the button and the page, like “Hold Dec 12” on vila-zlatica.example/booking. **Search notes and files:** search now finds your bots' notes and your files, not just chat lines; a note opens on its bot's Memory tab, a doc in the viewer.
 - **New in 0.10.5.** Coding teams that wait for your OK on the plan before they build and coding-team leads that post a numbered plan before bigger changes.
 - **New in 0.10.6.** **Pip, your guide to kwant:** every space has Pip, who answers how-to questions from this version's manual, shows you where things are and sets them up after you see the plan; remove Pip and it won't come back.
+- **New in 0.10.7.** The Dev desk's Building tab for coding teams, the OpenSpec Framework for coding teams in Dev mode and the Spec Kit Framework for coding teams in Dev mode.
 
 0.9 added reviews in the Inbox with a second check before you approve, Point in Watch live, a worktree for each bot task, Suggest a team, the perch, Home Assistant, Deny that can say why, Done while you were away, and bots that come alive. Every change is in the [CHANGELOG](CHANGELOG.md).
 
