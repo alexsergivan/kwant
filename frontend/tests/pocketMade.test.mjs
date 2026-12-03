@@ -86,8 +86,11 @@ test('each state row says the style guide words', () => {
 
   const imp = view(IMP_DRAFT);
   assert.deepEqual(imp.chips, ['imported']);
-  assert.deepEqual(texts(imp), ["Someone else made this. kwant checked it like new code. It isn't live until you share it."]);
-  assert.deepEqual(texts(view(IMP_CHECKING)), [m.IMPORTED_LINE, m.CHECKING_LINE(1)]);
+  // The Imported line follows the version's state: never "checked" before the check ran (Mira must-fix 2).
+  assert.deepEqual(texts(imp), ["Someone else made this. kwant checks it like new code first. It isn't live until you share it."]);
+  assert.deepEqual(texts(view(IMP_CHECKING)), [m.IMPORTED_LINE.pending, m.CHECKING_LINE(1)]);
+  assert.deepEqual(texts(view(IMP_PASSED)), ["Someone else made this. kwant checked it like new code, and it passed. It isn't live until you share it."]);
+  assert.equal(texts(view(list(V(1, 'failed', { made_by: 'kit:imported', report: 'The vote button never answered.' }))))[0], "Someone else made this. kwant checked it like new code. It isn't live until you share it.");
   assert.deepEqual(view(IMP_LIVE).chips, ['live', 'imported']);
 });
 
@@ -166,6 +169,8 @@ test('Live: the sticker, Try as a player in a new tab with noopener, and no fram
   assert.equal(v.host.querySelectorAll('.kw-sticker, [class*="kw-sticker"]').length > 0, true, 'Checked sticker');
   assert.match(v.host.textContent, /Checked/);
   assert.match(v.host.textContent, new RegExp(m.TRY_LINE.replace(/[.:]/g, '\\$&')));
+  assert.equal(m.TRY_LINE, 'See it as guests do: opens the guest page in a new tab. You join like any guest.', 'no "pretend player" until the box has one');
+  assert.equal([...v.host.querySelectorAll('[data-made-row] .whitespace-nowrap')].map((x) => x.textContent).join(), 'checked 2:05 PM', '"PM" never wraps alone');
   await click(act(v, 'try-as-player'));
   assert.deepEqual(opened, [['http://192.168.1.20:7480/p/mk7app', '_blank', 'noopener,noreferrer']]);
   assert.equal(v.host.querySelector('iframe'), null);
@@ -206,7 +211,8 @@ test('Imported: Check it, then Share; app/live is never called before the versio
     ['POST /api/pockets/kit0001/app/live', (b) => (assert.deepEqual(JSON.parse(b), { version: 1 }), (state = IMP_LIVE), { body: IMP_LIVE })],
   ]);
   const v = await mount(h(Section, { code: 'kit0001', joinUrl: null }));
-  assert.match(v.host.textContent, /Someone else made this\. kwant checked it like new code\. It isn't live until you share it\./);
+  assert.match(v.host.textContent, /Someone else made this\. kwant checks it like new code first\. It isn't live until you share it\./);
+  assert.doesNotMatch(v.host.textContent, /checked it/, 'nothing says checked before the check ran');
   assert.equal(act(v, 'share'), null, 'no Share on a draft');
   await click(act(v, 'check'));
   assert.match(v.host.textContent, /Checking version 1: 30 pretend players and 3 phones try every step\./);
@@ -217,6 +223,7 @@ test('Imported: Check it, then Share; app/live is never called before the versio
   state = IMP_PASSED;
   v.root.render(h(Section, { code: 'kit0001', joinUrl: null, key: 'again' }));
   await settle();
+  assert.match(v.host.textContent, /kwant checked it like new code, and it passed\./);
   assert.equal(calls.some((c) => c[1].endsWith('/app/live')), false, 'still not live on its own');
   await click(act(v, 'share'));
   assert.equal(calls.filter((c) => c[1].endsWith('/app/live')).length, 1);
@@ -251,11 +258,23 @@ test('the card: a made pocket gets the made chips and rows; other kits never rea
   assert.ok(v.host.querySelector('[data-made-chips] [data-chip="live"]'));
   assert.match(v.host.textContent, /Version 3 didn't pass, so guests stay on version 2\. The vote button did nothing on 2 phones\./);
   assert.ok(calls.some((c) => c[1] === '/api/pockets/mk7app/app/versions'));
+  // Mira must-fix 1: a made app's card never uses the quiz's words, its End included.
+  assert.match(v.host.textContent, /This box stays awake until you end it\./);
+  assert.doesNotMatch(v.host.textContent, /quiz/i, 'a made card says nothing about a quiz');
+  assert.equal(act(v, 'end').textContent.trim(), 'End it');
+  await click(act(v, 'end'));
+  const confirm = v.host.querySelector('[data-confirm="end"]');
+  assert.equal(confirm.getAttribute('aria-label'), 'End Book swap?');
+  assert.equal(confirm.querySelector('p').textContent, "End Book swap? The link closes now, and guests can't open the app any more.");
+  assert.deepEqual([...confirm.querySelectorAll('button')].map((x) => x.textContent.trim()), ['End it', 'Keep going']);
+  assert.doesNotMatch(v.host.textContent, /quiz|winners|scores/i);
 
   const quiz = box([['GET /api/pockets/fq7k2m', { body: { pocket: { code: 'fq7k2m', kit: 'quiz', title: 'Q', state: 'live' }, summary: null, removed: 0 } }]]);
   const qb = m.validPocket({ id: 'q', type: 'pocket', source: { kind: 'slot' }, provenance: { kind: 'reply_text' }, code: 'fq7k2m', kit: 'quiz', name: 'Quiz', state: 'live' });
   const q = await mount(h(m.Pocket, { block: qb, ask: () => {} }));
   assert.equal(q.host.querySelector('[data-made]'), null);
+  assert.match(q.host.textContent, /until the quiz ends/, 'the quiz keeps its own words');
+  assert.equal(act(q, 'end').textContent.trim(), 'End quiz');
   assert.equal(quiz.some((c) => c[1].includes('/app/')), false);
 });
 

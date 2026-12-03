@@ -662,20 +662,25 @@ const ConfirmBox: React.FC<{ block: PocketBlock; kind: 'stop' | 'end'; busy: boo
   const yes = useRef<HTMLButtonElement | null>(null);
   useEffect(() => yes.current?.focus(), []);
   const leader = block.live?.leader;
+  // pa12 P3 (Mira must-fix 1): a made app has no scores or winners, so its End follows Split's pattern.
+  const made = block.kit === 'made';
+  const endQ = made ? `End ${block.name}?` : 'End the quiz now?';
   const text =
-    kind === 'end'
+    kind === 'end' && made
+      ? "The link closes now, and guests can't open the app any more."
+      : kind === 'end'
       ? `Scores so far become the final results${leader ? `: ${leader.name} win with ${num(leader.points)}` : ''}. Everyone sees the winners, the link closes, and the results go to your chat.`
       : `${block.name} stops here: nothing more gets written or checked, and nobody can join. You can ask Quizmaster for a new one any time.`;
   return (
     <div
       role="alertdialog"
-      aria-label={kind === 'end' ? 'End the quiz?' : `Stop ${block.name}?`}
+      aria-label={kind === 'end' ? (made ? `End ${block.name}?` : 'End the quiz?') : `Stop ${block.name}?`}
       onKeyDown={(e) => e.key === 'Escape' && !busy && onNo()}
       className="kw-fade-in flex flex-col gap-3 rounded-xl border border-rose-300/35 bg-rose-300/[0.06] p-3.5"
       data-confirm={kind}
     >
       <p className="text-[15px] leading-[22px] text-zinc-100 sm:text-body">
-        <strong className="font-semibold">{kind === 'end' ? 'End the quiz now?' : `Stop ${block.name}?`}</strong> {text}
+        <strong className="font-semibold">{kind === 'end' ? endQ : `Stop ${block.name}?`}</strong> {text}
       </p>
       <div className="grid grid-cols-1 gap-2 sm:flex sm:flex-wrap">
         <button
@@ -686,10 +691,10 @@ const ConfirmBox: React.FC<{ block: PocketBlock; kind: 'stop' | 'end'; busy: boo
           className={`inline-flex items-center justify-center gap-1.5 rounded-xl bg-rose-600 px-3.5 font-semibold text-white hover:bg-rose-700 disabled:opacity-60 kw-focus ${BTN}`}
         >
           {busy ? <Loader2 size={14} className="motion-safe:animate-spin" aria-hidden="true" /> : <Square size={14} aria-hidden="true" />}
-          {kind === 'end' ? 'End and show winners' : 'Stop the quiz'}
+          {kind === 'end' ? (made ? 'End it' : 'End and show winners') : 'Stop the quiz'}
         </button>
         <button type="button" onClick={onNo} disabled={busy} className={GHOST}>
-          {kind === 'end' ? 'Keep playing' : 'Keep going'}
+          {kind === 'end' && !made ? 'Keep playing' : 'Keep going'}
         </button>
       </div>
     </div>
@@ -859,7 +864,7 @@ const Body: React.FC<{ block: PocketBlock; mode: PocketJoinMode; setMode: (m: Po
             {block.paused && (
               <Row icon={<Pause size={15} />}>The timer is paused. Phones and the big screen say "Back in a moment".</Row>
             )}
-            <Row icon={<Hourglass size={15} />}>This box stays awake until the quiz ends.</Row>
+            <Row icon={<Hourglass size={15} />}>{block.kit === 'made' ? 'This box stays awake until you end it.' : 'This box stays awake until the quiz ends.'}</Row>
           </ul>
           {qr && <CompactJoin block={block} phoneLink={phoneLink} />}
         </>
@@ -1075,7 +1080,7 @@ const Actions: React.FC<{
           {see}
           <button type="button" onClick={onEnd} className={`${STOP} col-span-2 justify-self-center sm:ml-auto`} data-action="end">
             <Square size={14} aria-hidden="true" />
-            End quiz
+            {block.kit === 'made' ? 'End it' : 'End quiz'}
           </button>
         </div>
       );
@@ -1489,10 +1494,10 @@ const QuizPocket: React.FC<RendererProps<PocketBlock>> = ({ block: chatBlock, as
       await pocketApi.end(block.code);
       // The chip turns Ended with the line, not at the next read (Mira D3).
       if (kind === 'end') setBox({ code: block.code, state: 'ended', endedAt: new Date().toISOString(), join: null });
-      setDone({ kind: 'ok', text: kind === 'end' ? 'Ended. Quizmaster is posting the winners in this chat.' : `Stopped. Nobody can join ${block.name} now.` });
+      setDone({ kind: 'ok', text: kind === 'end' ? (made ? `Ended. Nobody can open ${block.name} now.` : 'Ended. Quizmaster is posting the winners in this chat.') : `Stopped. Nobody can join ${block.name} now.` });
       setConfirm(null);
     } catch (e) {
-      setDone({ kind: 'error', text: `Couldn't ${kind === 'end' ? 'end the quiz' : 'stop it'}: ${e instanceof PocketApiError ? e.message : 'something went wrong.'} Try again.` });
+      setDone({ kind: 'error', text: `Couldn't ${kind === 'end' ? (made ? 'end it' : 'end the quiz') : 'stop it'}: ${e instanceof PocketApiError ? e.message : 'something went wrong.'} Try again.` });
     } finally {
       setBusy(false);
     }

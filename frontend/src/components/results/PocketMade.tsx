@@ -21,6 +21,8 @@ export interface MadeRow {
   tone: 'info' | 'warn' | 'plain';
   text: string;
   spin?: boolean;
+  /** The Live line: its "checked {time}" tail never wraps apart. */
+  live?: boolean;
   /** "See what failed": opens Versions at that row. */
   see?: number;
   /** "Roll back" in the row itself (Stopped on phones). */
@@ -60,8 +62,16 @@ export function checkedTime(iso: string | null | undefined, now = new Date()): s
 }
 
 export const CHECKING_LINE = (n: number) => `Checking version ${n}: 30 pretend players and 3 phones try every step.`;
-export const IMPORTED_LINE = "Someone else made this. kwant checked it like new code. It isn't live until you share it.";
-export const TRY_LINE = 'See it as guests do: opens in a new tab as a pretend player.';
+/** The Imported line follows the version's state, so it never says "checked" before the check ran (Mira, design check must-fix 2). */
+export const IMPORTED_LINE = {
+  pending: "Someone else made this. kwant checks it like new code first. It isn't live until you share it.",
+  passed: "Someone else made this. kwant checked it like new code, and it passed. It isn't live until you share it.",
+  failed: "Someone else made this. kwant checked it like new code. It isn't live until you share it.",
+} as const;
+export const importedLine = (state: AppVersion['state']) =>
+  state === 'passed' ? IMPORTED_LINE.passed : state === 'failed' ? IMPORTED_LINE.failed : IMPORTED_LINE.pending;
+/** Until the box has a pretend-player mode (impl.md server gap 3), the host joins like any guest (must-fix 3). */
+export const TRY_LINE = 'See it as guests do: opens the guest page in a new tab. You join like any guest.';
 export const liveLine = (v: AppVersion, now?: Date) => {
   const at = checkedTime(v.checked_at, now);
   return `Live: version ${v.version} · checked${at ? ` ${at}` : ''}`;
@@ -101,7 +111,7 @@ export function madeView(a: AppVersions, now?: Date): MadeView {
       rows.push({ tone: 'plain', text: `Rolled back to version ${live.version}. Guests moved to it on their next screen. Version ${top.version} is kept in Versions.` });
     } else {
       chips.push('live');
-      rows.push({ tone: 'plain', text: liveLine(live, now) });
+      rows.push({ tone: 'plain', live: true, text: liveLine(live, now) });
       checked = !imported;
       if (top?.state === 'checking') rows.push({ tone: 'info', spin: true, text: `Version ${top.version} is being checked. Guests stay on version ${live.version} until it passes.` });
       else if (top?.state === 'failed')
@@ -117,7 +127,7 @@ export function madeView(a: AppVersions, now?: Date): MadeView {
     if (newest.state === 'checking') chips.push('checking');
     if (imported) {
       chips.push('imported');
-      rows.push({ tone: 'plain', text: IMPORTED_LINE });
+      rows.push({ tone: 'plain', text: importedLine(newest.state) });
     }
     if (newest.state === 'checking') rows.push({ tone: 'info', spin: true, text: CHECKING_LINE(newest.version) });
     else if (newest.state === 'failed') rows.push({ tone: 'warn', see: newest.version, text: `Version ${newest.version} didn't pass. ${reasonOf(newest.report)}` });
@@ -211,6 +221,18 @@ export const MadeChips: React.FC<{ view: MadeView }> = ({ view }) => (
 const ROW_CLS = 'flex items-start gap-2 text-[15px] leading-[22px] sm:text-[13px] sm:leading-5';
 type Msg = { kind: 'ok' | 'error'; text: string } | null;
 
+/** A row's words; the Live line keeps "checked {time}" together so "PM" never wraps alone at 390 (Mira should-fix 1). */
+const RowText: React.FC<{ row: MadeRow }> = ({ row }) => {
+  const i = row.live ? row.text.indexOf(' · checked') : -1;
+  if (i < 0) return <>{row.text}</>;
+  return (
+    <>
+      {row.text.slice(0, i + 3)}
+      <span className="whitespace-nowrap">{row.text.slice(i + 3)}</span>
+    </>
+  );
+};
+
 const RowLine: React.FC<{ row: MadeRow; onSee: (n: number) => void; onRollBack: (() => void) | null; busy: boolean }> = ({ row, onSee, onRollBack, busy }) => (
   <li
     className={`${ROW_CLS} ${row.tone === 'warn' ? 'rounded-xl border border-amber-300/35 bg-amber-300/[0.07] px-3 py-2.5 text-zinc-100' : row.tone === 'info' ? 'rounded-xl border border-sky-800/70 bg-sky-500/[0.06] px-3 py-2.5 text-zinc-100' : 'text-zinc-200'}`}
@@ -224,7 +246,7 @@ const RowLine: React.FC<{ row: MadeRow; onSee: (n: number) => void; onRollBack: 
       <FileCheck2 size={15} className={`${ICON} text-sky-300`} aria-hidden="true" />
     )}
     <span className="min-w-0 flex-1">
-      {row.text}
+      <RowText row={row} />
       {(row.see !== undefined || (row.rollBack && onRollBack)) && (
         <span className="mt-2 flex flex-wrap gap-2">
           {row.rollBack && onRollBack && (
@@ -312,7 +334,9 @@ export const MadeSection: React.FC<{
               {i === 0 && sticker ? (
                 <li className={`${ROW_CLS} text-zinc-200`} data-made-row="live">
                   <FileCheck2 size={15} className={`${ICON} text-sky-300`} aria-hidden="true" />
-                  <span className="min-w-0 flex-1">{r.text}</span>
+                  <span className="min-w-0 flex-1">
+                    <RowText row={r} />
+                  </span>
                   <span className="shrink-0">{sticker}</span>
                 </li>
               ) : (
