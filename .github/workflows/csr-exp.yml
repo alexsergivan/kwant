@@ -1,0 +1,82 @@
+# THROWAWAY (cold-start-ratio-red, Juno): never merge. Pinpoint: builds kwnt (release, as perf-release does) at
+# cb4fdb0a (just before Pip, #1507), 7e2de65e (Pip), e43b468a (main now) and 2498389c (#1584, the fix on e43b468a),
+# takes A (720b699d) and B (c4f0e054) from run 47170302316, then on 6 runners interleaves the 6 cold starts
+# (1 ms health poll). ci.yml and windows.yml are removed on this branch only.
+name: csr-exp
+on:
+  pull_request:
+permissions:
+  contents: read
+  actions: read
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+jobs:
+  build:
+    name: build ${{ matrix.n }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { n: p1, ref: "cb4fdb0a0f3656e2fb8beeae0538b7b17a84d5ea" }
+          - { n: p2, ref: "7e2de65ecffb5ef767f45c232bd85c1728d4dc97" }
+          - { n: p3, ref: "e43b468a5b58b5337e73cb36468e0bf364a4de4c" }
+          - { n: p4, ref: "2498389ce287e29c0181397b3cc87e923b892c51" }
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - run: git checkout -q ${{ matrix.ref }} && git rev-parse HEAD
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 20
+      - run: cd frontend && npm ci && npm run build
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: perf-release
+          save-if: false
+      - run: cargo build --release --locked --bin kwnt && git rev-parse HEAD > target/release/REF
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kwnt-${{ matrix.n }}
+          path: |
+            target/release/kwnt
+            target/release/REF
+          retention-days: 3
+
+  bisect:
+    name: bisect ${{ matrix.n }}
+    runs-on: ubuntu-latest
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: kwnt-p*
+          path: builds
+      - uses: actions/download-artifact@v8
+        with:
+          name: kwnt-A
+          path: builds/p0
+          run-id: 47170302316
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: kwnt-B
+          path: builds/p9
+          run-id: 47170302316
+          github-token: ${{ github.token }}
+      - name: Bisect
+        timeout-minutes: 30
+        run: ls builds && python3 .github/csr/bisect.py builds
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bisect-${{ matrix.n }}
+          path: bisect.json
+          retention-days: 30
