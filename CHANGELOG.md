@@ -8,8 +8,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
-### Changed
-- Pip finds more of what you ask. What's new now covers several versions at once (like "0.10.1 - 0.10.6", "since 0.10.3" or "the last 3 updates") and what each one fixed. Pip knows everyday words for things (remove for delete, engine for model) and what "here", "this" and "it" mean on the screen you're on. When no page is a sure answer, Pip gets up to three near pages to judge, and still says so when the manual doesn't cover something (#1569)
+## [Mac 0.10.7] - 2026-12-03
+
+kwant 0.10.7: the Dev desk's Building tab for coding teams, the OpenSpec Framework for coding teams in Dev mode and the Spec Kit Framework for coding teams in Dev mode.
+
+### Added
+- The Dev desk has a Building tab: each change a coding team works on, which step it's on, who's on it and where it waits for you (#1549)
+- With Dev mode on, a coding team can now use the OpenSpec Framework, picked in Settings › This space › Frameworks. It suits existing code: each change is proposed before it is built, then applied, verified and archived (Explore, Propose, Apply, Verify, Archive), with a shorter path (Propose, Apply, Archive) for small fixes. It writes its files in openspec/ in your repo. Its step texts are adapted from OpenSpec v2.2.0 (MIT, Fission AI); kwant is compatible with OpenSpec, runs no OpenSpec command or installer and makes no network calls for it, and is not affiliated with Fission AI (#1550)
+- With Dev mode on, a coding team can now use the Spec Kit Framework, picked in Settings › This space › Frameworks next to kwant's own and BMad Method. It suits new features where the spec is the contract: the team's rules and a written spec come first, then a plan, a checklist and tasks, then the build, with a shorter path (Specify, Plan, Tasks, Implement, Converge) for small fixes. It writes its files in specs/ and .specify/ in your repo. Its step texts are adapted from Spec Kit v1.4.7 (MIT, GitHub); kwant is compatible with Spec Kit, runs no Spec Kit installer and makes no network calls for it, and is not affiliated with GitHub (#1551)
+
+### Fixed
+- On a Framework team whose lead also covers an early step (such as BMad Method's Brief on a team with only a lead and a builder), the lead finishing that step with "Done:" now moves the change on to the next step instead of ending the whole change after step one (#1559)
 
 ## [Mac 0.10.6] - 2026-12-03
 

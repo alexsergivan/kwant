@@ -394,7 +394,7 @@ pub fn check_report(dir: &Path) -> (Vec<String>, bool) {
 }
 
 /// A path inside the method folder or the repo: relative, `/`-separated, no `..`, no hidden part.
-fn plain_relative(path: &str) -> bool {
+pub fn plain_relative(path: &str) -> bool {
     !path.trim().is_empty()
         && !path.starts_with('/')
         && !path.contains('\\')
