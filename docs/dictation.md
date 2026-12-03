@@ -96,7 +96,7 @@ Every refusal is `{"error": "<a sentence for the person>", "code": "<code>"}`; 4
 | 404 | `not_found` | `no such space` |
 | 409 | `archived` | `this space is archived; restore it first` |
 | 413 | `too_large` | `The recording is over 25 MB. Record a shorter message.` (a declared `Content-Length` over 25 MB, before any byte is read) |
-| 415 | `bad_audio_type` | `Send the recording as audio/webm, audio/mp4, audio/mpeg, audio/wav or audio/ogg.` (on this computer: `Dictation on this computer needs audio/wav. Reload the page, then try again.`) |
+| 415 | `bad_audio_type` | `Send the recording as audio/webm, audio/mp4, audio/mpeg, audio/wav or audio/ogg.` (on this computer: `Dictation changed since this page opened. Reload the page, then try again.`) |
 | 400 | `bad_lang` | `lang must be a two-letter language code such as en.` |
 | 409 | `no_transcriber` | the `why` from GET, also as `why` |
 | 429 | `busy` | `Other recordings are being turned into text. Try again in a moment.` (no slot within 30 s; the body isn't read) |
@@ -105,7 +105,7 @@ Every refusal is `{"error": "<a sentence for the person>", "code": "<code>"}`; 4
 | 400 | `empty_audio` | `The recording is empty.` |
 | 502 | `transcriber_failed` | one of the reasons below |
 
-On this computer the one 502 reason is `This computer couldn't turn the recording into text.`; the log says
+On this computer the one 502 reason is `kwant's computer couldn't turn the recording into text.`; the log says
 why. With an OpenAI key, the 502 reasons are (OpenAI's own error text is never passed on, since its 401 quotes part of the key):
 
 - `The OpenAI key was refused.` (401, 403)

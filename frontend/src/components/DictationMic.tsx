@@ -775,7 +775,7 @@ export function DictationLine({ d, phone, botName, reduced }: { d: Dictation; ph
         </LineButton>
       </div>
       {d.heard && (
-        <p data-dictation-heard className={`basis-full min-w-0 m-0 max-h-[60px] flex flex-col justify-end overflow-hidden px-2 pb-1 leading-5 text-zinc-300 ${phone ? 'text-[13px]' : 'text-[12.5px]'}`}>
+        <p data-dictation-heard className={`basis-full min-w-0 m-0 max-h-[64px] flex flex-col justify-end overflow-hidden px-2 pb-1 leading-5 text-zinc-300 ${phone ? 'text-[13px]' : 'text-[12.5px]'}`}>
           <span className="break-words">{d.heard}</span>
         </p>
       )}
@@ -865,7 +865,7 @@ export function DictationSetupPopover({ d, phone, onOpenAccounts }: { d: Dictati
         Dictation isn’t set up in this space
       </h4>
       <p className="m-0 mb-3 text-[13px] leading-[19px] text-zinc-300">{d.why}</p>
-      {d.secure && <LocalDictationInstall phone={phone} />}
+      {d.secure && <LocalDictationInstall phone={phone} popover />}
       <div className="flex flex-wrap gap-2">
         {accounts && (
           <button
@@ -874,7 +874,7 @@ export function DictationSetupPopover({ d, phone, onOpenAccounts }: { d: Dictati
               d.closePopover(false);
               onOpenAccounts?.();
             }}
-            className={`${btn} inline-flex items-center rounded-[10px] bg-accent-gradient kw-hover-deepen text-white font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-300`}
+            className={`${btn} inline-flex items-center rounded-[10px] border border-hairline-strong bg-white/[0.03] text-zinc-200 font-medium hover:bg-white/[0.08] focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400`}
           >
             Open Apps &amp; accounts
           </button>

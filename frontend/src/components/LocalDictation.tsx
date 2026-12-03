@@ -7,12 +7,29 @@ import { EngineInstall } from './EngineInstall';
 
 const DOCS = 'https://github.com/alexsergivan/kwant/blob/main/docs/dictation.md#on-this-computer';
 
-export const LocalDictationInstall: React.FC<{ phone?: boolean }> = ({ phone }) => (
-  <div data-local-dictation="" className={`mb-3 space-y-1.5 ${phone ? '[&_button]:min-h-11 [&_button]:text-[13px]' : ''}`}>
-    <p className="m-0 text-[12px] leading-[18px] text-zinc-300">
-      Whisper is a small speech model for the computer kwant runs on: no key, nothing sent to a cloud service, and you see the words while you speak, on your phone too.
+/** Install and Try again in the mic's popover look like the popover's own buttons (one primary there). */
+const POPOVER_BTN =
+  'kw-focus inline-flex items-center gap-1.5 min-h-8 px-3 text-[12.5px] rounded-[10px] bg-accent-gradient kw-hover-deepen text-white font-semibold motion-reduce:transition-none';
+
+export const LocalDictationInstall: React.FC<{ phone?: boolean; popover?: boolean }> = ({ phone, popover }) => (
+  <div data-local-dictation="" className={`mb-3 space-y-2 ${phone ? '[&_button]:min-h-11 [&_button]:px-3.5 [&_button]:text-[13px]' : ''}`}>
+    <p className={`m-0 text-zinc-300 ${popover ? 'text-[13px] leading-[19px]' : 'text-[12px] leading-[18px]'}`}>
+      {popover
+        ? 'No key? Whisper is a small speech model that kwant can install on its own computer. It sends nothing to a cloud service and shows the words while you speak.'
+        : 'Whisper is a small speech model that kwant can install on its own computer. It needs no key, sends nothing to a cloud service, and shows the words while you speak.'}
     </p>
-    <EngineInstall item="dictation" name="Whisper" url={DOCS} needed onInstalled={refreshDictation} />
+    <EngineInstall
+      item="dictation"
+      name="Whisper"
+      url={DOCS}
+      needed
+      onInstalled={refreshDictation}
+      hideLead
+      buttonClass={popover ? POPOVER_BTN : undefined}
+      manualName="whisper.cpp"
+      manualLead="kwant can’t install Whisper on its computer by itself."
+      manualThen=", then open the mic again."
+    />
   </div>
 );
 

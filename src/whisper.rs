@@ -152,10 +152,10 @@ async fn download(url: &str, sha256: &str, log: &(dyn Fn(String) + Send + Sync))
 
 /// The words in a WAV recording. `lang`: an ISO-639-1 hint; without one whisper.cpp listens for it.
 pub async fn transcribe(data_dir: &Path, wav: &[u8], lang: Option<&str>) -> Result<String, &'static str> {
-    let cli = cli(data_dir).ok_or("Dictation was removed from this computer. Install it again in Apps & accounts.")?;
+    let cli = cli(data_dir).ok_or("Dictation was removed from kwant's computer. Install it again in Apps & accounts.")?;
     run(&cli, &model(data_dir), wav, lang).await.map_err(|e| {
         tracing::warn!(error = %e, "whisper-cli failed");
-        "This computer couldn't turn the recording into text."
+        "kwant's computer couldn't turn the recording into text."
     })
 }
 

@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## Unreleased
 
 ### Added
-- **Dictation without an OpenAI key.** The mic can use a small speech model on the computer kwant runs on, and shows the words while you speak, on your phone too. Press the mic to be asked whether to install it (57 MB, plus whisper.cpp), or do it in Settings › This space › Apps & accounts › Dictation. Nothing installs by itself, recordings stay on that computer, and Remove goes back to the key
+- **Dictation without an OpenAI key.** The mic can install Whisper, a small speech model, on kwant’s computer and shows the words while you speak. Install it from the mic or in Settings › This space › Apps & accounts › Dictation; recordings stay on that computer
 
 ## [Mac 0.10.7] - 2026-12-03
 

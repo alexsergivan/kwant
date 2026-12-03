@@ -278,7 +278,7 @@ pub async fn transcribe(
     let local = matches!(source, TranscribeSource::Local { .. });
     if local && file_name != "audio.wav" {
         // A page from before dictation was installed still records webm or mp4
-        return refusal(StatusCode::UNSUPPORTED_MEDIA_TYPE, "bad_audio_type", "Dictation on this computer needs audio/wav. Reload the page, then try again.");
+        return refusal(StatusCode::UNSUPPORTED_MEDIA_TYPE, "bad_audio_type", "Dictation changed since this page opened. Reload the page, then try again.");
     }
     // The slot before the body: a recording waiting for its turn holds no memory, and one that
     // gets `busy` is never read.

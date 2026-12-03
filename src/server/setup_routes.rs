@@ -285,7 +285,8 @@ pub async fn remove_dictation(State(state): State<AppState>) -> Response {
     let dir = crate::whisper::dir(&state.config.data_dir);
     match tokio::fs::remove_dir_all(&dir).await {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-            err(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": format!("couldn't remove {}: {e}", dir.display()) }))
+            tracing::warn!(dir = %dir.display(), error = %e, "couldn't remove dictation");
+            err(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": format!("Couldn't remove dictation: {e}") }))
         }
         _ => StatusCode::NO_CONTENT.into_response(),
     }
