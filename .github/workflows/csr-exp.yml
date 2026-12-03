@@ -1,31 +1,36 @@
-# THROWAWAY (cold-start-ratio-red, Juno): never merge. Builds kwnt (release, as perf-release does) at main right after
-# the ratio gate landed (A) and at main now (B), then on 12 runners interleaves their cold starts with and without the bot browser (and B with its folders in RAM),
-# ci.yml and windows.yml are removed on this branch only.
+# THROWAWAY (cold-start-ratio-red, Juno): never merge. Bisect: builds kwnt (release, as perf-release does) at 8 main
+# commits between 720b699d (ratio gate landed) and c4f0e054, takes A and B from run 47170302316, then on 8 runners
+# interleaves all 10 cold starts (1 ms health poll). ci.yml and windows.yml are removed on this branch only.
 name: csr-exp
 on:
   pull_request:
 permissions:
   contents: read
+  actions: read
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
 jobs:
   build:
-    name: build ${{ matrix.bin }}
+    name: build ${{ matrix.n }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         include:
-          - bin: A
-            ref: 720b699dcf9a4452c365a3b9424c59a541d508b1
-          - bin: B
-            ref: c4f0e054cfbd1293c9ae07f252e53e3ae155f382
+          - { n: p1, ref: 13e31571 }
+          - { n: p2, ref: a1c285a8 }
+          - { n: p3, ref: 693b14b4 }
+          - { n: p4, ref: 2d087881 }
+          - { n: p5, ref: 88bcbaa7 }
+          - { n: p6, ref: 810b9efc }
+          - { n: p7, ref: f1b18173 }
+          - { n: p8, ref: 4b4ae2a2 }
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ matrix.ref }}
           fetch-depth: 0
+      - run: git checkout -q ${{ matrix.ref }} && git rev-parse HEAD
       - uses: actions/setup-node@v7
         with:
           node-version: 20
@@ -38,35 +43,43 @@ jobs:
       - run: cargo build --release --locked --bin kwnt && git rev-parse HEAD > target/release/REF
       - uses: actions/upload-artifact@v7
         with:
-          name: kwnt-${{ matrix.bin }}
+          name: kwnt-${{ matrix.n }}
           path: |
             target/release/kwnt
             target/release/REF
           retention-days: 3
 
-  exp:
-    name: exp ${{ matrix.n }}
+  bisect:
+    name: bisect ${{ matrix.n }}
     runs-on: ubuntu-latest
     needs: build
     strategy:
       fail-fast: false
       matrix:
-        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        n: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
+          pattern: kwnt-p*
+          path: builds
+      - uses: actions/download-artifact@v8
+        with:
           name: kwnt-A
-          path: a
+          path: builds/p0
+          run-id: 47170302316
+          github-token: ${{ github.token }}
       - uses: actions/download-artifact@v8
         with:
           name: kwnt-B
-          path: b
-      - name: Experiment
-        timeout-minutes: 25
-        run: chmod +x a/kwnt b/kwnt && cat a/REF b/REF && python3 .github/csr/exp.py a/kwnt b/kwnt
+          path: builds/p9
+          run-id: 47170302316
+          github-token: ${{ github.token }}
+      - name: Bisect
+        timeout-minutes: 30
+        run: ls builds && python3 .github/csr/bisect.py builds
       - uses: actions/upload-artifact@v7
         with:
-          name: exp-${{ matrix.n }}
-          path: exp.json
+          name: bisect-${{ matrix.n }}
+          path: bisect.json
           retention-days: 30
