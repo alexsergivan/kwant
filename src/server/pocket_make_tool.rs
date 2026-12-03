@@ -27,15 +27,34 @@
 //! - `publish {code, version}`: `versions::go_live`, which takes only a version whose check passed;
 //!   the answer carries the guest link the way the kit tools give it.
 //!
+//! Builder path (c), V3: when the blocks can't show the ask, the bot writes the screens itself.
+//! - `draft {spec, screens_code, code?}`: `screens_code` is `{"phone": {html, css, js}, "screen":
+//!   {...}}`. Before anything is stored, each surface goes through the secret scan
+//!   ([`crate::pocket::made::secrets::secrets_in`]) and then K2's lint
+//!   ([`crate::pocket::made::lint::lint`]); the first finding refuses the draft with its own
+//!   sentence and nothing is stored. Then `versions::draft` stores the spec and the documents.
+//! - Every (c) answer that names the spec quotes only `secrets::spec_for_builder(spec)`, and a
+//!   failed check's report is scanned again before it reaches the bot.
+//! - Tries: screen refusals and failed (c) checks count together per app (per bot for a first
+//!   draft that has no code yet); after [`MAX_TRIES`] in a row the answer tells the bot to stop and
+//!   offers a version of the same app made from blocks that passed its check, if there is one.
+//!
+//! Edits by chat (V3): a later `draft` with the code of a live app is version n+1; guests stay on n
+//! until n+1 passes its check, and then `check` makes it live by itself (plan.md section 7). The
+//! additive rule (`versions::additive`, run inside `versions::draft`) refuses an edit that would drop
+//! or retype what guests already wrote.
+//!
 //! Only `draft`, `check` and `publish` write, and only to a made pocket this bot owns. `why` is never
 //! echoed, nor is a code that isn't the bot's own.
 
 use super::continuity::SelfScope;
 use super::quizmaster_tools::PocketOrigin;
 use super::AppState;
-use crate::pocket::made::{check, dry_run, spec as made_spec, versions};
+use crate::pocket::made::{check, dry_run, lint, secrets, spec as made_spec, versions};
 use crate::pocket::{desk, gather, kits, queue, santa, split, wall, CreateRequest};
 use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
 
 type ToolResult = (String, bool);
 
@@ -59,6 +78,8 @@ pub const BLOCKS_CANT: &str = "kwant's building blocks can't do that part yet.";
 /// QA F4: a first draft makes a real pocket, so a bot keeps at most this many it never published.
 pub const MAX_UNPUBLISHED: usize = 5;
 const NOT_YOURS: &str = "There's no custom app of yours with that code. Nothing was changed.";
+/// Path (c): screen refusals and failed checks in a row before the bot is told to stop (plan.md:123).
+pub const MAX_TRIES: u32 = 3;
 /// The longest `why` (one line) a call may carry.
 const WHY_MAX_CHARS: usize = 300;
 
@@ -84,13 +105,19 @@ pub async fn enabled(state: &AppState) -> bool {
 }
 
 pub fn tool() -> Value {
+    // One surface of `screens_code`
+    let surface = json!({"type": "object", "properties": {
+        "html": {"type": "string", "description": "body markup only"},
+        "css": {"type": "string", "description": "one stylesheet"},
+        "js": {"type": "string", "description": "one script"}
+    }});
     json!({
         "name": TOOL,
         "description": "Pocket app: use this first when the person asks for an app, game or page that their guests or group open on their phones \
             (\"make me an app for our book swap\", \"a game for the party\"). It finds which of kwant's ready-made pocket apps fits (a \
             quiz, a Secret Santa, a front desk or a cost split for a trip) and tells you which tool makes it with the person's own words. If none fits, it makes a \
-            custom app from kwant's ready-made blocks: draft a made/1 spec, check it, then publish it. Call it first with no arguments \
-            to get the rules.",
+            custom app from kwant's ready-made blocks: draft a made/1 spec, check it, then publish it. Only when the blocks can't show it \
+            do you write the screens yourself (screens_code). Call it first with no arguments to get the rules.",
         "inputSchema": {"type": "object", "properties": {
             "action": {"type": "string", "enum": ACTIONS,
                 "description": "remix: find the kit that makes this. draft: save a made/1 spec. check: try a draft with pretend guests. publish: make a checked version live."},
@@ -98,6 +125,10 @@ pub fn tool() -> Value {
                 "description": "remix only: the kit that fits, or none when the app needs its own lists, fields or steps that no kit has"},
             "why": {"type": "string", "description": "remix only: one line, why this kit fits (or why none does)"},
             "spec": {"type": "object", "description": "draft only: the made/1 spec (see the rules)"},
+            "screens_code": {"type": "object",
+                "description": "draft only, path (c) of the rules: the screens you wrote, {\"phone\": {\"html\", \"css\", \"js\"}, \"screen\": {...}}. \
+                    phone is required. Leave it out when the blocks can show the app.",
+                "properties": {"phone": surface.clone(), "screen": surface}},
             "code": {"type": "string", "description": "The custom app's code from draft's answer. Leave it out on the first draft; give it on every later draft, check and publish."},
             "version": {"type": "integer", "minimum": 1, "description": "check and publish: the version number from draft's answer"}
         }},
@@ -124,6 +155,15 @@ what the report says, draft again with the code, and check the new version.
 3. Publish: {\"action\": \"publish\", \"code\": \"<code>\", \"version\": <n>}, only after its check passed. The answer has the guest link.
 Stop after 3 refused drafts or failed checks in a row. Tell the person in one plain line what you couldn't make, in their words, with \
 no spec words (block, collection, version, code). If they ask you to try again, keep the same code, so it stays one app.
+(c) Only if the blocks can't show something the ask needs (a game board, a bingo card or a puzzle grid that no block draws), write \
+the screens yourself. Never for sound, drawing, maps, photos, payments or sign-ins: (c) can't do those either. Draft with the spec \
+and screens_code: {\"action\": \"draft\", \"spec\": {...}, \"screens_code\": {\"phone\": {\"html\": \"...\", \"css\": \"...\", \
+\"js\": \"...\"}, \"screen\": {...}}}. phone is what each guest sees and is required; screen, the big screen, only shows. Your code \
+draws those two, so leave phone and screen out of the spec's screens. Then check and publish as in (b). You get 3 tries in a row: \
+after the third refused screen code or failed check, pocket_make tells you to stop. Then tell the person in one plain line what you \
+couldn't make, with no spec words, and offer only what pocket_make names.
+To change a live app (\"make the timer 20 seconds\"), draft again with its code and check the new version. Guests keep the old \
+version until the new one passes its check, and then it goes live by itself.
 
 The made/1 spec:
 {\"format\": \"made/1\", \"title\": \"<at most 80 characters>\", \"collections\": {...}, \"actions\": {...}, \"screens\": {...}}, and if \
@@ -170,7 +210,40 @@ Example, \"a shelf where everyone adds a book and votes for the next read\":
 \"title\", \"label\": \"Book title\"}], \"submit\": \"Add to the shelf\"}, {\"type\": \"board\", \"from\": \"shelf\", \
 \"show\": \"title\", \"vote\": \"shelf\", \"label\": \"Vote for the next read\"}]}}}
 
-Don't write code, HTML or scripts for a pocket app yourself, and never make two pockets for one ask.
+Screen code, path (c) only (kwant's style guide):
+- html is body markup only, from div section header footer main h1 h2 h3 p span b strong em small ul ol li button label input select \
+option textarea fieldset legend img svg rect circle path g title template time br hr. No form, script, style, link, a, iframe, canvas, \
+video or audio, no style= or on...= attributes, nothing loaded from the web. input type is text, number, radio, checkbox or range, and \
+autocomplete is left out or off. Never ask guests for a password, PIN, card, bank or sign-in details.
+- css is one stylesheet in kwant's colour names (var(--kw-...), var(--zinc-...), var(--sky-...), var(--team-...)): no colours, fonts \
+or imports of its own, no position: fixed, no z-index above 10, and motion only inside @media (prefers-reduced-motion: no-preference).
+- js is one script, and it talks to kwant through exactly two calls:
+  kwant.onState(function (s) { draw(s); });           // called with every new state, first call right after load
+  kwant.act('vote', { collection: 'picks', value: id }); // phone only; fire and forget
+  s.view has collections[name].rows/count/locked/tally, players[{id,name,avatar}], step, timer, turn, scores and revealed; \
+s.faces[id] is a player's face. Guest actions are put, take_back, answer and vote. Put guests' words in only through textContent, \
+value, alt or aria-*, build with document.createElement and replaceChildren(), and wire events only with addEventListener. No \
+fetch, storage, innerHTML, .style, eval, a timer given a string, location, parent, top or alert (a variable named top is refused too, so \
+call it something else, like best).
+- Use kwant's classes (pocket.css is already in the page): mblocks, mb (a card), h2 for the title, h3 for a card heading, lead, \
+small, muted, mlbl, mbig, mcount, mdone, err, mempty, mline, mtag, mfield with lbl, input, gbtn (one main button per card; gbtn \
+ghost, gbtn msm), mchoice with mopt, mrow (me for the viewer's own), mface, minit, mboard, mopt-row, mvote with mn, mbar, mtiles \
+with mtile, mclock, mturn, mscores with mrank, mreveal. Buttons say what happens (\"Add to the shelf\", not \"Submit\").
+- The code never holds a secret. Every (c) answer gives the spec back with each secret as ‹secret N›: write later drafts from \
+that. A secret reaches a screen only in s.view.revealed after the host reveals it, so never put an answer in the code, even one the \
+person typed in the chat. A screen that holds a secret is refused, and so is one that shows a secret before the reveal.
+Example phone code for the shelf above (css may be empty):
+html: <section class=\"mb\" aria-labelledby=\"ah\"><h3 id=\"ah\">Add a book</h3><label class=\"mfield\"><span class=\"lbl\">Book \
+title</span><input id=\"title\" class=\"input\" maxlength=\"80\" autocomplete=\"off\"></label><button id=\"add\" class=\"gbtn\" \
+type=\"button\">Add to the shelf</button></section><section class=\"mb\" aria-labelledby=\"sh\"><h3 id=\"sh\">On the shelf</h3><ul \
+id=\"shelf\"></ul></section>
+js: function h(tag, cls, text) { var e = document.createElement(tag); e.className = cls; e.textContent = text; return e; } \
+kwant.onState(function (s) { var l = document.getElementById('shelf'); l.replaceChildren(); (s.view.collections.shelf.rows || \
+[]).forEach(function (r) { l.appendChild(h('li', 'mrow', r.values.title)); }); }); \
+document.getElementById('add').addEventListener('click', function () { var t = document.getElementById('title'); if \
+(!t.value.trim()) return; kwant.act('put', { collection: 'shelf', values: { title: t.value.trim() } }); t.value = ''; });
+
+Write code for a pocket app only as (c) says, and never make two pockets for one ask.
 
 Kits:";
 
@@ -278,9 +351,12 @@ async fn remix(state: &AppState, args: &Value) -> ToolResult {
             format!(
                 "No kit fits, so nothing was made yet. First check that kwant's building blocks can do the whole ask (path (b) of the \
                  rules). If they can, tell the person, in one line: \"{CUSTOM_APP}\" Then call pocket_make with {{\"action\": \"draft\", \
-                 \"spec\": {{...}}}} and a made/1 spec built only from the ready-made blocks, then check it and publish it. If they can't do \
-                 part of it, name that part in the person's words, say \"{BLOCKS_CANT}\", offer the closest app they can make, and draft it \
-                 only if the person says yes. Don't write code, and don't make it with another kit's tool unless the person picks that kit."
+                 \"spec\": {{...}}}} and a made/1 spec built only from the ready-made blocks, then check it and publish it. If the ask \
+                 needs sound, drawing, maps, photos, payments or sign-ins, name that part in the person's words, say \"{BLOCKS_CANT}\", \
+                 offer the closest app the blocks can make, and draft it only if the person says yes. If the only part the blocks can't \
+                 do is a screen they can't draw (a game board, a bingo card or a puzzle grid), write that screen yourself as path (c) of \
+                 the rules says. Don't write code for anything else, and don't make it with another kit's tool unless the person picks \
+                 that kit."
             ),
             false,
         );
@@ -390,6 +466,206 @@ async fn unpublished(state: &AppState, owner: &str) -> Vec<String> {
     out
 }
 
+// ---- Path (c): the screens the bot wrote ------------------------------------------------------
+
+/// `screens_code`, parsed: the phone's code and, if given, the big screen's.
+#[derive(Debug, Clone, PartialEq)]
+struct ScreensCode {
+    phone: versions::Screen,
+    screen: Option<versions::Screen>,
+}
+
+/// `screens_code`: `Ok(None)` when absent or null (path (b)); an object, or a JSON text of one.
+fn screens_arg(args: &Value) -> Result<Option<ScreensCode>, String> {
+    let v = match args.get("screens_code") {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::String(s)) => serde_json::from_str::<Value>(s).map_err(|_| "screens_code isn't valid JSON.".to_string())?,
+        Some(v) => v.clone(),
+    };
+    let o = v.as_object().ok_or("screens_code must be a JSON object: {\"phone\": {\"html\", \"css\", \"js\"}, \"screen\": {...}}.")?;
+    if let Some(k) = o.keys().find(|k| *k != "phone" && *k != "screen") {
+        let k: String = k.chars().take(24).collect();
+        return Err(format!("screens_code takes phone and screen, not {k:?}; the host's remote is always kwant's own."));
+    }
+    let one = |name: &str| -> Result<Option<versions::Screen>, String> {
+        let v = match o.get(name) {
+            None | Some(Value::Null) => return Ok(None),
+            Some(v) => v,
+        };
+        let part = v.as_object().ok_or(format!("screens_code.{name} must be an object with html, css and js."))?;
+        if let Some(k) = part.keys().find(|k| !["html", "css", "js"].contains(&k.as_str())) {
+            let k: String = k.chars().take(24).collect();
+            return Err(format!("screens_code.{name} takes html, css and js, not {k:?}."));
+        }
+        let text = |k: &str| match part.get(k) {
+            None | Some(Value::Null) => Ok(String::new()),
+            Some(Value::String(s)) => Ok(s.clone()),
+            Some(_) => Err(format!("screens_code.{name}.{k} must be a string.")),
+        };
+        let screen = versions::Screen { html: text("html")?, css: text("css")?, js: text("js")? };
+        if screen.html.trim().is_empty() {
+            return Err(format!("screens_code.{name} needs html: the body markup."));
+        }
+        Ok(Some(screen))
+    };
+    let phone = one("phone")?.ok_or("screens_code needs phone: what each guest sees.")?;
+    Ok(Some(ScreensCode { phone, screen: one("screen")? }))
+}
+
+/// The two gates before a (c) draft is stored, per surface (phone first): the secret scan, then
+/// K2's lint. The scan goes first so that no lint sentence (which may quote a button's text) can
+/// carry a secret. `Err` is one sentence; it never holds a secret's value.
+fn screens_gate(spec: &Value, code: &ScreensCode) -> Result<(), String> {
+    let surfaces = [(versions::Surface::Phone, Some(&code.phone)), (versions::Surface::Screen, code.screen.as_ref())];
+    for (surface, screen) in surfaces {
+        let Some(sc) = screen else { continue };
+        let name = surface_name(surface);
+        for part in [&sc.html, &sc.css, &sc.js] {
+            if let Some(leak) = secrets::secrets_in(part, spec).first() {
+                return Err(format!(
+                    "The {name} screen shows a secret before the reveal ({}): show a secret only from s.view.revealed, after the host reveals it.",
+                    leak.item
+                ));
+            }
+        }
+        let lint_surface = match surface {
+            versions::Surface::Phone => lint::Surface::Phone,
+            versions::Surface::Screen => lint::Surface::Screen,
+        };
+        if let Some(f) = lint::lint(lint_surface, &sc.html, &sc.css, &sc.js).refusals.first() {
+            return Err(format!("On the {name} screen: {}", f.sentence));
+        }
+    }
+    Ok(())
+}
+
+/// How an answer names a surface: "the phone screen", "the big screen".
+fn surface_name(surface: versions::Surface) -> &'static str {
+    match surface {
+        versions::Surface::Phone => "phone",
+        versions::Surface::Screen => "big",
+    }
+}
+
+/// What a lint warning says to the bot (the copy rules, style-guide.md section 7): it doesn't stop
+/// the draft.
+fn screens_warnings(code: &ScreensCode) -> Vec<String> {
+    let mut out = Vec::new();
+    let surfaces = [(lint::Surface::Phone, "phone", Some(&code.phone)), (lint::Surface::Screen, "big", code.screen.as_ref())];
+    for (surface, name, screen) in surfaces {
+        let Some(sc) = screen else { continue };
+        for w in lint::lint(surface, &sc.html, &sc.css, &sc.js).warnings {
+            out.push(format!("On the {name} screen: {}", w.sentence));
+        }
+    }
+    out
+}
+
+/// The only spec text a (c) answer carries: the spec with every secret as `‹secret N›`.
+fn builder_spec(spec: &Value) -> String {
+    format!(
+        "The spec as the screens see it, with each secret as ‹secret N› (write the code from this): {}",
+        secrets::spec_for_builder(spec)
+    )
+}
+
+/// A check report for a (c) answer: shown only when it holds none of the spec's secrets (SE2,
+/// CK6; K3's own reports already never quote one, so this is the second lock).
+fn scrubbed(report: &str, spec: &Value) -> String {
+    if secrets::secrets_in(report, spec).is_empty() {
+        report.to_string()
+    } else {
+        "the check found a problem, and its report named a secret, so it isn't shown here. Look for a place the screens could show \
+         an answer before the reveal."
+            .to_string()
+    }
+}
+
+/// Path (c) tries in a row, per app code (or per bot for a first draft that has no code yet), on
+/// this kwant (its data folder, so two kwants in one process never share a count). Kept in
+/// memory: a restart starts the count again, which only ever gives the bot more tries.
+static TRIES: LazyLock<Mutex<HashMap<String, u32>>> = LazyLock::new(Default::default);
+
+fn tries_key(state: &AppState, owner: &str, code: Option<&str>) -> String {
+    let dir = state.config.data_dir.display();
+    match code {
+        Some(c) => format!("{dir}|code:{c}"),
+        None => format!("{dir}|new:{owner}"),
+    }
+}
+
+/// One more failed try; returns how many in a row now.
+fn bump_tries(key: &str) -> u32 {
+    let mut m = TRIES.lock().unwrap_or_else(|e| e.into_inner());
+    let n = m.entry(key.to_string()).or_insert(0);
+    *n += 1;
+    *n
+}
+
+fn clear_tries(key: &str) -> u32 {
+    TRIES.lock().unwrap_or_else(|e| e.into_inner()).remove(key).unwrap_or(0)
+}
+
+/// A first (c) draft that made its app takes the bot's count for "a new app" with it.
+fn carry_tries(from: &str, to: &str) {
+    let mut m = TRIES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(n) = m.remove(from) {
+        m.insert(to.to_string(), n);
+    }
+}
+
+/// The newest version of `code` made from blocks (no screen code) that passed its check and can be
+/// offered: (its number, whether it's live).
+async fn blocks_version(state: &AppState, code: &str) -> Option<(i64, bool)> {
+    let (list, _) = versions::list(state, code).await.ok()?;
+    for v in list.into_iter().filter(|v| v.state == versions::PASSED || v.state == versions::LIVE) {
+        if let Ok(Some(row)) = state.db.pocket_app_version(code, v.version).await {
+            if row.phone_doc.is_none() && row.screen_doc.is_none() {
+                return Some((v.version, v.state == versions::LIVE));
+            }
+        }
+    }
+    None
+}
+
+/// Counts one failed (c) try and, at [`MAX_TRIES`], the stop: what the bot says, and the (b)
+/// version to offer if `code` has one that passed its check. Empty before the limit.
+async fn after_failed_try(state: &AppState, key: &str, code: Option<&str>) -> String {
+    let n = bump_tries(key);
+    if n < MAX_TRIES {
+        return format!(" That's try {n} of {MAX_TRIES}.");
+    }
+    // The stop is said once; if the person asks for another go, it gets 3 more tries
+    clear_tries(key);
+    let mut out = format!(
+        " That's {MAX_TRIES} tries in a row that didn't pass, so stop trying. Tell the person in one plain line what you couldn't \
+         make, in their words, with no spec words (block, collection, version, code, screen code)."
+    );
+    let offer = match code {
+        Some(c) => blocks_version(state, c).await,
+        None => None,
+    };
+    // A live app made with code wins over any older blocks version: never offer one in its place
+    let live = match code {
+        Some(c) => versions::list(state, c).await.ok().and_then(|(_, live)| live),
+        None => None,
+    };
+    match (code, offer, live) {
+        (Some(_), Some((v, true)), _) => out.push_str(&format!(
+            " Version {v} of this app, made from kwant's ready-made blocks, is live and stays live: tell the person their guests keep that one."
+        )),
+        (Some(_), _, Some(live)) => out.push_str(&format!(
+            " Version {live} is still live and stays live: tell the person the change didn't go through, and their guests keep the app as it is."
+        )),
+        (Some(c), Some((v, false)), None) => out.push_str(&format!(
+            " Version {v} of this app, made from kwant's ready-made blocks, passed its check: offer the person that one instead, and \
+             publish it with {{\"action\": \"publish\", \"code\": \"{c}\", \"version\": {v}}} only if they say yes."
+        )),
+        _ => out.push_str(" There's no version made from kwant's ready-made blocks to offer, so don't offer one."),
+    }
+    out
+}
+
 async fn draft(state: &AppState, scope: &SelfScope, args: &Value) -> ToolResult {
     let spec = match spec_arg(args) {
         Ok(s) => s,
@@ -399,9 +675,31 @@ async fn draft(state: &AppState, scope: &SelfScope, args: &Value) -> ToolResult 
         Ok(c) => c,
         Err(e) => return fail(format!("{e} Nothing was made.")),
     };
+    let screens = match screens_arg(args) {
+        Ok(s) => s,
+        Err(e) => return fail(format!("{e} Nothing was made.")),
+    };
     // Checked before anything is made, so a refused spec leaves nothing behind
     if let Err(m) = made_spec::validate(&spec) {
         return refused_spec(&m, if code.is_some() { Retry::SameCode } else { Retry::New });
+    }
+    // Path (c): the screens' gates, before anything is made or stored. A code must be the bot's
+    // own first, so a try is only ever counted on its own app.
+    if let Some(sc) = &screens {
+        let owned_code = match code {
+            Some(c) => match owned(state, scope, c).await {
+                Ok(s) => Some(s.row.code.clone()),
+                Err(e) => return fail(e),
+            },
+            None => None,
+        };
+        if let Err(m) = screens_gate(&spec, sc) {
+            let key = tries_key(state, &scope.kwant_id, owned_code.as_deref());
+            let retry = owned_code.as_deref().map_or(Retry::New, Retry::Code);
+            let (text, _) = refused_spec(&m, retry);
+            let tries = after_failed_try(state, &key, owned_code.as_deref()).await;
+            return fail(format!("{text}{tries}\n{}", builder_spec(&spec)));
+        }
     }
     let made_by = Some(scope.kwant_id.clone());
     let (code, new) = match code {
@@ -436,26 +734,59 @@ async fn draft(state: &AppState, scope: &SelfScope, args: &Value) -> ToolResult 
             }
         }
     };
-    let d = versions::Draft { spec, phone: None, screen: None, made_by };
+    let (phone, screen) = match &screens {
+        Some(sc) => (Some(sc.phone.clone()), sc.screen.clone()),
+        None => (None, None),
+    };
+    let d = versions::Draft { spec: spec.clone(), phone, screen, made_by };
     let version = match versions::draft(state, &code, d).await {
         Ok(v) => v,
         Err(e) => {
             // A first draft that can't be stored takes its new pocket with it
             if new {
                 let _ = crate::pocket::delete(state, &code).await;
-                return refused_spec(&e.message, Retry::New);
             }
-            return refused_spec(&e.message, Retry::Code(&code));
+            if e.code == "not_additive" {
+                // An edit of an app guests are in: the live version stays, nothing to retry here
+                return fail(format!(
+                    "Nothing was changed: {} Guests keep the version they have. Tell the person in one plain line that this change \
+                     needs a new app, and make one only if they ask.",
+                    e.message
+                ));
+            }
+            let retry = if new { Retry::New } else { Retry::Code(&code) };
+            if screens.is_some() && e.code == "bad_screen" {
+                let key = tries_key(state, &scope.kwant_id, (!new).then_some(code.as_str()));
+                let (text, _) = refused_spec(&e.message, retry);
+                let tries = after_failed_try(state, &key, (!new).then_some(code.as_str())).await;
+                return fail(format!("{text}{tries}\n{}", builder_spec(&spec)));
+            }
+            return refused_spec(&e.message, retry);
         }
     };
-    (
-        format!(
-            "Draft saved: version {version} of the custom app {code}. It isn't live yet, and nobody has its link. Next, call pocket_make \
-             with {{\"action\": \"check\", \"code\": \"{code}\", \"version\": {version}}}. Don't tell the person it's ready until it's \
-             published."
-        ),
-        false,
-    )
+    let live = versions::list(state, &code).await.ok().and_then(|(_, live)| live);
+    let mut text = format!(
+        "Draft saved: version {version} of the custom app {code}. It isn't live yet, and nobody has its link. Next, call pocket_make \
+         with {{\"action\": \"check\", \"code\": \"{code}\", \"version\": {version}}}. Don't tell the person it's ready until it's \
+         published."
+    );
+    if let Some(live) = live {
+        text = format!(
+            "Draft saved: version {version} of the custom app {code}. Guests stay on version {live} until this one passes its check, \
+             and then it goes live by itself. Next, call pocket_make with {{\"action\": \"check\", \"code\": \"{code}\", \"version\": \
+             {version}}}. Don't tell the person it changed until the check passed."
+        );
+    }
+    if let Some(sc) = &screens {
+        if new {
+            carry_tries(&tries_key(state, &scope.kwant_id, None), &tries_key(state, &scope.kwant_id, Some(&code)));
+        }
+        for w in screens_warnings(sc) {
+            text.push_str(&format!("\nThe check of the words says (it doesn't stop the draft): {w}"));
+        }
+        text.push_str(&format!("\n{}", builder_spec(&spec)));
+    }
+    (text, false)
 }
 
 async fn check(state: &AppState, scope: &SelfScope, args: &Value) -> ToolResult {
@@ -497,28 +828,61 @@ async fn check(state: &AppState, scope: &SelfScope, args: &Value) -> ToolResult 
             Err(e) => Err(e),
         },
     };
+    // Path (c): this version carries the bot's own screens
+    let own_screens = row.phone_doc.is_some() || row.screen_doc.is_some();
+    let key = tries_key(state, &scope.kwant_id, Some(&code));
     match result {
         Ok(done) => {
             let report = format!("Dry run passed: {}.", done.join(", "));
             if let Err(e) = versions::set_check(state, &code, version, versions::PASSED, Some(&report)).await {
                 return fail(format!("The check ran but couldn't be saved: {} Check again.", e.message));
             }
-            (
-                format!(
-                    "Check passed for version {version}: pretend guests tried {} and nothing was refused, and no secret showed before \
-                     the reveal. Next, call pocket_make with {publish_next}.",
-                    done.join(", ")
-                ),
-                false,
-            )
+            if own_screens {
+                clear_tries(&key);
+            }
+            let tried = format!(
+                "Check passed for version {version}: pretend guests tried {} and nothing was refused, and no secret showed before \
+                 the reveal.",
+                done.join(", ")
+            );
+            // An edit of a live app goes live by itself once it passed (plan.md section 7); the
+            // person can roll it back with one tap on the card
+            let live = versions::list(state, &code).await.ok().and_then(|(_, live)| live);
+            match live {
+                Some(old) if old != version => match versions::go_live(state, &code, version).await {
+                    Ok(()) => (
+                        format!(
+                            "{tried} It's live now in place of version {old}: guests see the change on their next screen, and the \
+                             person can go back to version {old} with Roll back, under Versions on the app's card. Tell the person in \
+                             one line what changed, in their words."
+                        ),
+                        false,
+                    ),
+                    Err(e) => fail(format!(
+                        "{tried} But it couldn't go live: {} Guests stay on version {old}. Tell the person in one plain line that the \
+                         change didn't go through.",
+                        e.message
+                    )),
+                },
+                _ => (format!("{tried} Next, call pocket_make with {publish_next}."), false),
+            }
         }
         Err(report) => {
             if let Err(e) = versions::set_check(state, &code, version, versions::FAILED, Some(&report)).await {
                 tracing::warn!("pocket_make check: saving the failed check: {}", e.message);
             }
+            if !own_screens {
+                return fail(format!(
+                    "Check failed for version {version}: {report} Nothing is live. Fix that in the spec, call pocket_make draft with code \
+                     \"{code}\", then check the new version."
+                ));
+            }
+            let tries = after_failed_try(state, &key, Some(&code)).await;
             fail(format!(
-                "Check failed for version {version}: {report} Nothing is live. Fix that in the spec, call pocket_make draft with code \
-                 \"{code}\", then check the new version."
+                "Check failed for version {version}: {} Nothing new is live. Fix that in the spec or the screens, call pocket_make \
+                 draft with code \"{code}\", then check the new version.{tries}\n{}",
+                scrubbed(&report, &spec),
+                builder_spec(&spec)
             ))
         }
     }
@@ -630,6 +994,138 @@ mod tests {
         for bad in [json!({}), json!({"version": 0}), json!({"version": -1}), json!({"version": 1.5}), json!({"version": "x"})] {
             assert!(version_arg(&bad).is_err(), "{bad}");
         }
+    }
+
+    /// The (c) example code in RULES, joined the way the Rust string joins it.
+    fn rules_example() -> versions::Screen {
+        let at = RULES.find("\nhtml: ").expect("the example html") + "\nhtml: ".len();
+        let html_end = RULES[at..].find("\njs: ").expect("the example js") + at;
+        let js_at = html_end + "\njs: ".len();
+        let js_end = RULES[js_at..].find("\n\n").expect("the end of the example") + js_at;
+        versions::Screen { html: RULES[at..html_end].to_string(), css: String::new(), js: RULES[js_at..js_end].to_string() }
+    }
+
+    fn shelf_with_secret(secret: &str) -> Value {
+        json!({
+            "format": "made/1",
+            "title": "Book swap shelf",
+            "collections": {"shelf": {"read": "everyone", "write": "guest_many", "max_per_guest": 3,
+                "fields": {"title": {"type": "text", "max": 80}}}},
+            "secrets": {"answers": [secret]}
+        })
+    }
+
+    #[test]
+    fn the_rules_explain_path_c_and_edits() {
+        let b = RULES.find("(b) Only if no kit fits").unwrap();
+        let c = RULES.find("(c) Only if the blocks can't show something").expect("path (c)");
+        assert!(b < c, "{RULES}");
+        for want in [
+            "\"screens_code\": {\"phone\": {\"html\"",
+            "Never for sound, drawing, maps, photos, payments or sign-ins: (c) can't do those either.",
+            "kwant.onState(function (s) { draw(s); });",
+            "kwant.act('vote', { collection: 'picks', value: id });",
+            "‹secret N›",
+            "To change a live app (\"make the timer 20 seconds\"), draft again with its code",
+            "Guests keep the old version until the new one passes its check",
+            "Write code for a pocket app only as (c) says, and never make two pockets for one ask.",
+        ] {
+            assert!(RULES.contains(want), "{want} in {RULES}");
+        }
+        assert!(!RULES.contains("Don't write code, HTML or scripts for a pocket app yourself"), "{RULES}");
+        assert!(RULES.contains(&MAX_TRIES.to_string()), "{RULES}");
+    }
+
+    #[test]
+    fn the_screen_code_example_in_the_rules_passes_lint_and_holds_no_secret() {
+        let ex = rules_example();
+        assert!(ex.html.starts_with("<section class=\"mb\"") && ex.html.contains("Book title</span>"), "{}", ex.html);
+        assert!(ex.js.starts_with("function h(") && ex.js.ends_with("t.value = ''; });"), "{}", ex.js);
+        let report = lint::lint(lint::Surface::Phone, &ex.html, &ex.css, &ex.js);
+        assert!(report.refusals.is_empty(), "{:?}", report.refusals);
+        let code = ScreensCode { phone: ex.clone(), screen: None };
+        assert_eq!(screens_gate(&shelf_with_secret("lighthouse9"), &code), Ok(()));
+        versions::document(versions::Surface::Phone, &ex).expect("the example makes a document");
+    }
+
+    #[test]
+    fn screens_code_argument() {
+        let ok = json!({"phone": {"html": "<p>Hi</p>", "js": "kwant.onState(function (s) {});"}});
+        let want = ScreensCode {
+            phone: versions::Screen { html: "<p>Hi</p>".into(), css: String::new(), js: "kwant.onState(function (s) {});".into() },
+            screen: None,
+        };
+        assert_eq!(screens_arg(&json!({})), Ok(None));
+        assert_eq!(screens_arg(&json!({"screens_code": null})), Ok(None));
+        assert_eq!(screens_arg(&json!({"screens_code": ok})), Ok(Some(want.clone())));
+        assert_eq!(screens_arg(&json!({"screens_code": ok.to_string()})), Ok(Some(want)), "JSON text, as some models send it");
+        let both = json!({"phone": {"html": "<p>a</p>"}, "screen": {"html": "<p>b</p>", "css": "p{margin:0}"}});
+        let got = screens_arg(&json!({"screens_code": both})).unwrap().unwrap();
+        assert_eq!(got.screen.unwrap().css, "p{margin:0}");
+        for (bad, says) in [
+            (json!("{nope"), "screens_code isn't valid JSON."),
+            (json!([1]), "screens_code must be a JSON object"),
+            (json!({"screen": {"html": "<p>b</p>"}}), "screens_code needs phone"),
+            (json!({"phone": {"html": "<p>a</p>"}, "remote": {"html": "<p>r</p>"}}), "not \"remote\"; the host's remote is always kwant's own"),
+            (json!({"phone": "<p>a</p>"}), "screens_code.phone must be an object"),
+            (json!({"phone": {"html": "<p>a</p>", "head": "<script>"}}), "screens_code.phone takes html, css and js, not \"head\""),
+            (json!({"phone": {"html": "<p>a</p>", "js": 3}}), "screens_code.phone.js must be a string."),
+            (json!({"phone": {"html": "  ", "js": "x"}}), "screens_code.phone needs html"),
+        ] {
+            let e = screens_arg(&json!({"screens_code": bad})).unwrap_err();
+            assert!(e.contains(says), "{bad}: {e}");
+        }
+    }
+
+    #[test]
+    fn the_gate_scans_for_secrets_before_lint_and_never_repeats_one() {
+        let spec = shelf_with_secret("lighthouse9");
+        let ex = rules_example();
+        // A secret in a button's text, on a screen that also breaks a lint rule: the secret is
+        // what's refused, and the answer names its place in the spec, not its value
+        for (part, phone) in [
+            ("html", versions::Screen { html: format!("<form></form><button type=\"button\">Lighthouse9</button>{}", ex.html), ..ex.clone() }),
+            ("css", versions::Screen { css: "/* lighthouse9 */".into(), ..ex.clone() }),
+            ("js", versions::Screen { js: format!("var a = 'lighthouse9'; {}", ex.js), ..ex.clone() }),
+        ] {
+            let e = screens_gate(&spec, &ScreensCode { phone, screen: None }).unwrap_err();
+            assert!(e.starts_with("The phone screen shows a secret before the reveal (secrets.answers[0])"), "{part}: {e}");
+            assert!(!e.to_lowercase().contains("lighthouse9"), "{part}: {e}");
+        }
+        // The big screen is gated too
+        let screen = versions::Screen { html: "<p>lighthouse9</p>".into(), css: String::new(), js: String::new() };
+        let e = screens_gate(&spec, &ScreensCode { phone: ex.clone(), screen: Some(screen) }).unwrap_err();
+        assert!(e.starts_with("The big screen shows a secret before the reveal (secrets.answers[0])"), "{e}");
+        // No secret: K2's first refusal, per surface
+        let form = versions::Screen { html: format!("<form></form>{}", ex.html), ..ex.clone() };
+        let e = screens_gate(&spec, &ScreensCode { phone: form, screen: None }).unwrap_err();
+        assert!(e.starts_with("On the phone screen: "), "{e}");
+        let pw = versions::Screen { html: format!("<input type=\"password\">{}", ex.html), ..ex.clone() };
+        assert!(screens_gate(&spec, &ScreensCode { phone: pw, screen: None }).unwrap_err().starts_with("On the phone screen: "));
+    }
+
+    #[test]
+    fn answers_quote_only_the_redacted_spec_and_reports_that_name_a_secret_are_hidden() {
+        let spec = shelf_with_secret("lighthouse9");
+        let b = builder_spec(&spec);
+        assert!(b.contains("‹secret 1›") && !b.contains("lighthouse9"), "{b}");
+        assert_eq!(scrubbed("found no button in the app to play a round with", &spec), "found no button in the app to play a round with");
+        let s = scrubbed("the phone showed Lighthouse9", &spec);
+        assert!(!s.to_lowercase().contains("lighthouse9") && s.contains("its report named a secret"), "{s}");
+    }
+
+    #[test]
+    fn tries_count_in_a_row_and_move_with_a_new_app() {
+        let (new, app) = ("test|new:k_tries", "test|code:TRIES1");
+        assert_eq!(bump_tries(new), 1);
+        assert_eq!(bump_tries(new), 2);
+        carry_tries(new, app);
+        assert_eq!(bump_tries(new), 1, "the new-app count moved to the app");
+        assert_eq!(bump_tries(app), 3);
+        assert_eq!(clear_tries(app), 3);
+        assert_eq!(bump_tries(app), 1, "a passed check starts the count again");
+        clear_tries(app);
+        clear_tries(new);
     }
 
     #[test]

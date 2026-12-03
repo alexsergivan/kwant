@@ -1,5 +1,7 @@
 """Scoring of the long-task suite (scripts/eval_long_tasks.py): finished transcripts -> one outcome."""
 
+import contextlib
+import io
 import json
 import os
 import re
@@ -316,6 +318,276 @@ class HarderTasksTest(unittest.TestCase):
         nums = [t[0] for t in lt.TASKS]
         self.assertEqual(nums, [str(n) for n in range(1, 14)])
         self.assertEqual({t[0]: t[2] for t in lt.TASKS[10:]}, {"11": "done", "12": "done", "13": "done"})
+
+
+# ---------------------------------------------------------------- df9a: Frameworks and model calls
+
+def run_entries(framework="kwant", model="claude:sonnet", tasks=None, version=None):
+    """A results.json list as a df9a run writes it: `tasks` maps a task number to one
+    (outcome, model_calls) per run."""
+    if version is None:
+        version = "built-in" if framework == "kwant" else ("v7.1.0@d3861524fe06" if framework else None)
+    out = []
+    for num, runs in (tasks or {}).items():
+        for i, (outcome, calls) in enumerate(runs, 1):
+            e = {"task": f"{num} Task {num}", "run": i, "outcome": outcome, "why": "", "seconds": 60, "tool_calls": 3,
+                 "model": model, "framework": framework, "framework_version": version}
+            if calls is not None:
+                e["model_calls"] = calls
+            out.append(e)
+    return out
+
+
+def all_tasks(outcome="done", calls=(4, 6), runs=2):
+    return {str(n): [(outcome, calls[i % len(calls)]) for i in range(runs)] for n in range(1, 11)}
+
+
+def old_entries():
+    """A results.json from before df9a: no model, framework or model_calls."""
+    return [{"task": "1 Combine data", "run": 1, "expect": "done", "ended": "settled", "seconds": 120, "tool_calls": 5,
+             "check_passed": True, "facts": {}, "final": {"reply": "Done."}, "outcome": "done", "why": "objective check passed"},
+            {"task": "2 Fix a bug", "run": 1, "expect": "done", "ended": "settled", "seconds": 60, "tool_calls": 2,
+             "check_passed": False, "facts": {}, "final": {"reply": "I'll look at it next."}, "judge": {"claims_done": False},
+             "outcome": "silent-stop", "why": "x"}]
+
+
+class CostLineTest(unittest.TestCase):
+    def test_the_line_counts_finished_tasks_and_the_median_ratio(self):
+        base = run_entries("kwant", tasks=all_tasks(calls=(4, 6)))       # median 5 calls a task
+        fw_tasks = all_tasks(calls=(10, 10))                            # median 10: 2.0x
+        fw_tasks["9"] = [("blocked", 3), ("blocked", 3)]
+        fw_tasks["10"] = [("done", 9), ("timeout", 30)]                 # done in half its runs: not finished
+        line, rows = lt.cost_line(base, run_entries("bmad", tasks=fw_tasks))
+        self.assertEqual(line, "Finished 8/10 of kwant's long tasks, about 2.0× the model calls of kwant default")
+        self.assertEqual([r["task"] for r in rows if r["ratio"] is None], ["9", "10"])
+        self.assertEqual(rows[0]["base_calls"], 5)
+
+    def test_the_ratio_is_the_median_over_tasks_both_finished_to_one_decimal(self):
+        b = all_tasks(calls=(3, 3))
+        f = {n: [("done", 3), ("done", 3)] for n in b}                  # 1.0
+        f["1"] = [("done", 4), ("done", 4)]                             # 1.33
+        f["2"] = [("done", 4), ("done", 4)]                             # 1.33
+        f["3"] = [("done", 30), ("done", 30)]                           # 10.0: an outlier the median ignores
+        b["4"] = [("silent-stop", 1), ("done", 2)]                      # base didn't finish: kept out of the ratio
+        f["4"] = [("done", 300), ("done", 300)]
+        for n in ("5", "6", "7", "8", "9", "10"):
+            f[n] = [("done", 4), ("done", 4)]                           # 1.33
+        line, rows = lt.cost_line(run_entries("kwant", tasks=b), run_entries("bmad", tasks=f))
+        self.assertEqual(line, "Finished 10/10 of kwant's long tasks, about 1.3× the model calls of kwant default")
+        self.assertIsNone(next(r for r in rows if r["task"] == "4")["ratio"])
+
+    def test_more_than_half_of_the_runs_finishes_a_task(self):
+        self.assertTrue(lt.finished([{"outcome": "done"}, {"outcome": "done"}, {"outcome": "timeout"}]))
+        self.assertFalse(lt.finished([{"outcome": "done"}, {"outcome": "blocked"}]))
+        self.assertFalse(lt.finished([{"outcome": "done"}, {"outcome": "blocked"}, {"outcome": "fake-done"}]))
+
+    def test_kwant_default_gets_its_own_line_without_a_ratio(self):
+        t = all_tasks()
+        t["2"] = [("blocked", 4), ("blocked", 4)]
+        base = run_entries("kwant", tasks=t)
+        line, _ = lt.cost_line(base, base)
+        self.assertEqual(line, "Finished 9/10 of kwant's long tasks")
+
+    def test_tasks_11_to_13_run_alongside_do_not_change_the_line(self):
+        b, f = all_tasks(calls=(5, 5)), all_tasks(calls=(10, 10))
+        for n in ("11", "12", "13"):
+            b[n] = [("done", 5), ("done", 5)]
+            f[n] = [("silent-stop", 100), ("silent-stop", 100)]
+        line, _ = lt.cost_line(run_entries("kwant", tasks=b), run_entries("bmad", tasks=f))
+        self.assertEqual(line, "Finished 10/10 of kwant's long tasks, about 2.0× the model calls of kwant default")
+
+    def refused(self, base, fw, words):
+        with self.assertRaises(lt.Refusal) as e:
+            lt.cost_line(base, fw)
+        self.assertIn(words, str(e.exception))
+        self.assertNotIn("\n", str(e.exception))
+
+    def test_refusals(self):
+        good = run_entries("kwant", tasks=all_tasks())
+        bmad = run_entries("bmad", tasks=all_tasks())
+        self.refused(run_entries("bmad", tasks=all_tasks()), bmad, "isn't a --framework kwant run")
+        self.refused(run_entries(None, tasks=all_tasks()), bmad, "isn't a --framework kwant run")
+        self.refused(good, run_entries(None, tasks=all_tasks()), "isn't a --framework run")
+        self.refused(good, run_entries("bmad", model="claude:opus", tasks=all_tasks()), "same model")
+        self.refused(good, run_entries("bmad", model=None, tasks=all_tasks()), "which --model")
+        fewer = all_tasks()
+        del fewer["7"]
+        self.refused(good, run_entries("bmad", tasks=fewer), "different tasks")
+        self.refused(run_entries("kwant", tasks=fewer), run_entries("bmad", tasks=fewer), "didn't run task 7")
+        self.refused(run_entries("kwant", tasks=all_tasks(runs=1)), run_entries("bmad", tasks=all_tasks(runs=1)), "fewer than 2 runs")
+        one_short = all_tasks()
+        one_short["3"] = one_short["3"][:1]
+        self.refused(good, run_entries("bmad", tasks=one_short), "fewer than 2 runs of task 3")
+        mixed = good + run_entries("bmad", tasks={"1": [("done", 4)]})
+        self.refused(mixed, bmad, "mixes runs")
+        self.refused(good, bmad[:1] + run_entries("bmad", tasks=all_tasks(), version="v6.0.0@abc")[1:], "framework_version")
+        no_calls = all_tasks()
+        no_calls["5"] = [("done", None), ("done", 4)]
+        self.refused(good, run_entries("bmad", tasks=no_calls), "no model calls for task 5")
+        self.refused(run_entries("kwant", tasks=all_tasks(calls=(0, 0))), bmad, "count is broken")
+        self.refused(good, run_entries("bmad", tasks=all_tasks(outcome="blocked")), "no model-call ratio")
+        self.refused([], bmad, "results.json lists")
+        self.refused({"not": "a list"}, bmad, "results.json lists")
+
+    def test_the_command_prints_only_the_line_and_exits_2_on_a_refusal(self):
+        tmp = tempfile.mkdtemp(prefix="lts-cost-")
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        paths = {}
+        for label, entries in (("fw-kwant", run_entries("kwant", tasks=all_tasks(calls=(4, 4)))),
+                               ("fw-bmad", run_entries("bmad", tasks=all_tasks(calls=(6, 6)))),
+                               ("old", old_entries())):
+            os.makedirs(os.path.join(tmp, label))
+            paths[label] = os.path.join(tmp, label, "results.json")
+            with open(paths[label], "w") as f:
+                json.dump(entries, f)
+        cmd = [sys.executable, os.path.join(os.path.dirname(os.path.abspath(lt.__file__)), "eval_long_tasks.py"), "--cost-line"]
+        ok = subprocess.run(cmd + [paths["fw-kwant"], paths["fw-bmad"]], capture_output=True, text=True, timeout=60)
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.assertEqual(ok.stdout, "Finished 10/10 of kwant's long tasks, about 1.5× the model calls of kwant default\n")
+        bad = subprocess.run(cmd + [paths["old"], paths["fw-bmad"]], capture_output=True, text=True, timeout=60)
+        self.assertEqual((bad.returncode, bad.stdout), (2, ""))
+        self.assertEqual(bad.stderr, "old isn't a --framework kwant run, so it isn't kwant default.\n")
+        missing = subprocess.run(cmd + [os.path.join(tmp, "nope.json"), paths["fw-bmad"]], capture_output=True, text=True, timeout=60)
+        self.assertEqual(missing.returncode, 2)
+        self.assertTrue(missing.stderr.startswith("Can't read the results:"), missing.stderr)
+
+
+class OldResultsTest(unittest.TestCase):
+    """A results.json from before df9a still rescores and compares, and prints as it did."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="lts-old-")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def save(self, label, entries):
+        os.makedirs(os.path.join(self.tmp, label))
+        p = os.path.join(self.tmp, label, "results.json")
+        with open(p, "w") as f:
+            json.dump(entries, f)
+        return p
+
+    def out(self, *argv):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            lt.main(list(argv))
+        return buf.getvalue()
+
+    def test_rescore_prints_the_old_table(self):
+        self.save("v093", old_entries())
+        text = self.out("--label", "v093", "--out", self.tmp, "--rescore")
+        self.assertIn("\n| Task | Run | Outcome | Minutes | Tool calls | Why |\n|---|---|---|---|---|---|\n", text)
+        self.assertIn("| 1 Combine data | 1 | done | 2.0 | 5 | objective check passed |", text)
+        self.assertIn("| 2 Fix a bug | 1 | silent-stop | 1.0 | 2 |", text)
+
+    def test_compare_of_two_old_files_is_unchanged(self):
+        a, b = self.save("a", old_entries()), self.save("b", old_entries())
+        text = self.out("--compare", a, b)
+        self.assertTrue(text.startswith("| Task | Run | Before | After | Minutes (before → after) | Tool calls (before → after) |\n|---|---|---|---|---|---|\n"), text)
+        self.assertIn("| 1 Combine data | 1 | done | done | 2.0 → 2.0 | 5 → 5 |\n", text)
+
+    def test_an_old_file_next_to_a_new_one_shows_a_dash_for_its_model_calls(self):
+        new = [dict(e, model_calls=7, model="claude:sonnet", framework="kwant", framework_version="built-in") for e in old_entries()]
+        a, b = self.save("a", old_entries()), self.save("b", new)
+        text = self.out("--compare", a, b)
+        self.assertIn("| Model calls (before → after) |\n|---|---|---|---|---|---|---|\n", text)
+        self.assertIn("| 1 Combine data | 1 | done | done | 2.0 → 2.0 | 5 → 5 | – → 7 |\n", text)
+        self.save("new", new)
+        table = self.out("--label", "new", "--out", self.tmp, "--rescore")
+        self.assertIn("| Task | Run | Outcome | Minutes | Tool calls | Model calls | Why |\n|---|---|---|---|---|---|---|\n", table)
+        self.assertIn("| 1 Combine data | 1 | done | 2.0 | 5 | 7 | objective check passed |", table)
+
+
+class FakeKwnt:
+    """Answers the eval's API calls from a table and records them."""
+
+    def __init__(self, answers):
+        self.answers, self.calls = answers, []
+
+    def call(self, method, path, body=None):
+        self.calls.append((method, path, body))
+        return self.answers.get((method, path.split("?")[0]), (404, None))
+
+
+class FrameworkSetupTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="lts-fw-")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def test_the_pin_comes_from_method_json(self):
+        with open(os.path.join(lt.METHODS, "bmad", "method.json")) as f:
+            src = json.load(f)["source"]
+        self.assertEqual(lt.framework_pin("bmad"), f"{src['version']}@{src['commit'][:12]}")
+        self.assertEqual(lt.framework_pin("kwant"), "built-in")
+
+    def test_a_framework_that_cannot_run_is_refused_before_any_task(self):
+        for fid, words in (("no-such-thing", "There's no Framework"), ("../coding", "isn't a Framework id"), ("", "isn't a Framework id")):
+            with self.assertRaises(ValueError) as e:
+                lt.framework_pin(fid)
+            self.assertIn(words, str(e.exception))
+        unavailable = []
+        for d in os.listdir(lt.METHODS):
+            p = os.path.join(lt.METHODS, d, "method.json")
+            if os.path.isfile(p):
+                with open(p) as f:
+                    if not json.load(f).get("available"):
+                        unavailable.append(d)
+        for fid in unavailable:
+            with self.assertRaises(ValueError) as e:
+                lt.framework_pin(fid)
+            self.assertIn("isn't available yet", str(e.exception))
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as e:
+            lt.main(["--bin", "/bin/true", "--label", "x", "--port", "1", "--out", self.tmp, "--framework", "no-such-thing"])
+        self.assertEqual(e.exception.code, 2)
+        self.assertEqual(os.listdir(self.tmp), [], "nothing ran")
+
+    def test_the_team_gets_the_coding_rules_word_for_word(self):
+        rules = lt.coding_rules()
+        with open(lt.CODING_PACK) as f:
+            pack = json.load(f)["instructions"]
+        lines = rules.splitlines()
+        self.assertEqual(lines[0], "Never without you")
+        self.assertGreaterEqual(len(lines), 3)
+        for line in lines[1:]:
+            self.assertTrue(line.startswith("- Never") or line.startswith("- "), line)
+            self.assertIn(line, pack)
+
+    def test_a_framework_team_is_a_repo_on_that_framework_that_never_stops(self):
+        lt.write(self.tmp, "data/a.csv", "x\n1\n")
+        team = {"id": "team1", "framework_id": "bmad", "stop_mode": "never"}
+        k = FakeKwnt({("PATCH", "/api/teams/team1"): (200, team), ("PUT", "/api/teams/team1/framework"): (200, team)})
+        lt.framework_team(k, "team1", self.tmp, "bmad")
+        self.assertEqual(k.calls[0], ("PATCH", "/api/teams/team1", {"instructions": lt.coding_rules()}))
+        self.assertEqual(k.calls[1], ("PUT", "/api/teams/team1/framework", {"framework_id": "bmad", "stop_mode": "never"}))
+        git = lambda *a: subprocess.run(["git", "-C", self.tmp, *a], capture_output=True, text=True).stdout.strip()
+        self.assertEqual(git("rev-parse", "--abbrev-ref", "HEAD"), "main")
+        self.assertEqual(git("ls-files"), "data/a.csv", "the seed is the first commit")
+        self.assertEqual(git("status", "--porcelain"), "")
+        # The server not taking the Framework is an eval error, not a run on kwant default
+        k = FakeKwnt({("PATCH", "/api/teams/t2"): (200, {}), ("PUT", "/api/teams/t2/framework"): (400, {"error": "not available"})})
+        other = tempfile.mkdtemp(prefix="lts-fw-", dir=self.tmp)
+        with self.assertRaises(AssertionError):
+            lt.framework_team(k, "t2", other, "spec-kit")
+
+    def test_model_calls_sum_every_bot_or_say_nothing(self):
+        usage = lambda n: (200, {"kwant_id": "x", "totals": {"calls": n, "fresh_input_tokens": 0}, "recent": []})
+        k = FakeKwnt({("GET", "/api/kwants/lead/model-usage"): usage(5), ("GET", "/api/kwants/mate/model-usage"): usage(3)})
+        self.assertEqual(lt.model_calls(k, ["lead", "mate"]), 8)
+        self.assertEqual(lt.model_calls(k, ["lead", "gone"]), None, "a bot the server can't count makes the task's count unknown")
+        k = FakeKwnt({("GET", "/api/kwants/lead/model-usage"): (500, "boom")})
+        self.assertIsNone(lt.model_calls(k, ["lead"]))
+
+    def test_the_changes_say_which_framework_ran(self):
+        k = FakeKwnt({("GET", "/api/teams/t/changes"): (200, [{"framework_id": "bmad", "stop_mode": "never", "fallback_reason": None,
+                                                                  "steps": [{"id": "brief", "status": "done"}, {"id": "build", "status": "now"}]}])})
+        self.assertEqual(lt.framework_changes(k, "t"), [{"framework_id": "bmad", "stop_mode": "never", "fallback_reason": None,
+                                                         "steps": {"brief": "done", "build": "now"}}])
+        self.assertIsNone(lt.framework_changes(FakeKwnt({}), "t"))
+
+    def test_every_entry_says_its_model_and_framework(self):
+        a = type("A", (), {"model": "claude:sonnet", "framework": "bmad"})()
+        self.assertEqual(lt.run_meta(a), {"model": "claude:sonnet", "framework": "bmad", "framework_version": lt.framework_pin("bmad")})
+        a.framework = None
+        self.assertEqual(lt.run_meta(a), {"model": "claude:sonnet", "framework": None, "framework_version": None})
 
 
 if __name__ == "__main__":

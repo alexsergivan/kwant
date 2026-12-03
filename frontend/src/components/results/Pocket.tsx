@@ -51,6 +51,7 @@ import { GatherCard, findBallotPair, validGather } from './PocketGather';
 import { DeskCard, validDesk } from './PocketDesk';
 import { QueueCard, validQueue } from './PocketQueue';
 import { SplitCard, validSplit } from './PocketSplit';
+import { MadeChips, MadeSection, madeView, useMadeApp } from './PocketMade';
 import type { RendererProps } from './registry';
 
 // ---------------------------------------------------------------------------------------------------
@@ -661,20 +662,25 @@ const ConfirmBox: React.FC<{ block: PocketBlock; kind: 'stop' | 'end'; busy: boo
   const yes = useRef<HTMLButtonElement | null>(null);
   useEffect(() => yes.current?.focus(), []);
   const leader = block.live?.leader;
+  // pa12 P3 (Mira must-fix 1): a made app has no scores or winners, so its End follows Split's pattern.
+  const made = block.kit === 'made';
+  const endQ = made ? `End ${block.name}?` : 'End the quiz now?';
   const text =
-    kind === 'end'
+    kind === 'end' && made
+      ? "The link closes now, and guests can't open the app any more."
+      : kind === 'end'
       ? `Scores so far become the final results${leader ? `: ${leader.name} win with ${num(leader.points)}` : ''}. Everyone sees the winners, the link closes, and the results go to your chat.`
       : `${block.name} stops here: nothing more gets written or checked, and nobody can join. You can ask Quizmaster for a new one any time.`;
   return (
     <div
       role="alertdialog"
-      aria-label={kind === 'end' ? 'End the quiz?' : `Stop ${block.name}?`}
+      aria-label={kind === 'end' ? (made ? `End ${block.name}?` : 'End the quiz?') : `Stop ${block.name}?`}
       onKeyDown={(e) => e.key === 'Escape' && !busy && onNo()}
       className="kw-fade-in flex flex-col gap-3 rounded-xl border border-rose-300/35 bg-rose-300/[0.06] p-3.5"
       data-confirm={kind}
     >
       <p className="text-[15px] leading-[22px] text-zinc-100 sm:text-body">
-        <strong className="font-semibold">{kind === 'end' ? 'End the quiz now?' : `Stop ${block.name}?`}</strong> {text}
+        <strong className="font-semibold">{kind === 'end' ? endQ : `Stop ${block.name}?`}</strong> {text}
       </p>
       <div className="grid grid-cols-1 gap-2 sm:flex sm:flex-wrap">
         <button
@@ -685,10 +691,10 @@ const ConfirmBox: React.FC<{ block: PocketBlock; kind: 'stop' | 'end'; busy: boo
           className={`inline-flex items-center justify-center gap-1.5 rounded-xl bg-rose-600 px-3.5 font-semibold text-white hover:bg-rose-700 disabled:opacity-60 kw-focus ${BTN}`}
         >
           {busy ? <Loader2 size={14} className="motion-safe:animate-spin" aria-hidden="true" /> : <Square size={14} aria-hidden="true" />}
-          {kind === 'end' ? 'End and show winners' : 'Stop the quiz'}
+          {kind === 'end' ? (made ? 'End it' : 'End and show winners') : 'Stop the quiz'}
         </button>
         <button type="button" onClick={onNo} disabled={busy} className={GHOST}>
-          {kind === 'end' ? 'Keep playing' : 'Keep going'}
+          {kind === 'end' && !made ? 'Keep playing' : 'Keep going'}
         </button>
       </div>
     </div>
@@ -858,7 +864,7 @@ const Body: React.FC<{ block: PocketBlock; mode: PocketJoinMode; setMode: (m: Po
             {block.paused && (
               <Row icon={<Pause size={15} />}>The timer is paused. Phones and the big screen say "Back in a moment".</Row>
             )}
-            <Row icon={<Hourglass size={15} />}>This box stays awake until the quiz ends.</Row>
+            <Row icon={<Hourglass size={15} />}>{block.kit === 'made' ? 'This box stays awake until you end it.' : 'This box stays awake until the quiz ends.'}</Row>
           </ul>
           {qr && <CompactJoin block={block} phoneLink={phoneLink} />}
         </>
@@ -891,7 +897,7 @@ const Body: React.FC<{ block: PocketBlock; mode: PocketJoinMode; setMode: (m: Po
 /** The box answered 404 for this pocket: it was deleted (ux-pass-0952 #3). */
 export const GONE_LINE = 'Deleted. The link is closed, and the names and answers are gone.';
 const deletionLine = (b: PocketBlock) =>
-  `The link is closed. Names and answers are deleted ${b.ended?.deletes_on ? `on ${b.ended.deletes_on}` : b.kit === 'quiz' ? '7 days after the quiz' : 'when the keep time ends'}.`;
+  b.kit === 'made' ? "The link is closed, and guests can't open the app any more." : `The link is closed. Names and answers are deleted ${b.ended?.deletes_on ? `on ${b.ended.deletes_on}` : b.kit === 'quiz' ? '7 days after the quiz' : 'when the keep time ends'}.`;
 
 // ---------------------------------------------------------------------------------------------------
 // Remote and big screen links (pa4b)
@@ -1074,11 +1080,13 @@ const Actions: React.FC<{
           {see}
           <button type="button" onClick={onEnd} className={`${STOP} col-span-2 justify-self-center sm:ml-auto`} data-action="end">
             <Square size={14} aria-hidden="true" />
-            End quiz
+            {block.kit === 'made' ? 'End it' : 'End quiz'}
           </button>
         </div>
       );
     case 'ended':
+      // pa12 P3 (Rigel M1): a made app has no results, questions or winners to keep, so its Ended card offers none.
+      if (block.kit === 'made') return see ? <div className={grid}>{see}</div> : null;
       return (
         <div className={grid}>
           <button type="button" className={`${PRIMARY} ${full}`} onClick={() => ask(`Show me the results of ${block.name}`)} data-action="results">
@@ -1453,6 +1461,10 @@ const QuizPocket: React.FC<RendererProps<PocketBlock>> = ({ block: chatBlock, as
   const linkSeq = useRef(0);
   const panelId = useId();
   useEffect(() => () => clearTimeout(linkTimer.current), []);
+  // pa12 P3: a bot-made app's versions, its state rows and controls (PocketMade.tsx). Every other kit skips this.
+  const made = chatBlock.kit === 'made';
+  const madeApp = useMadeApp(chatBlock.code, made && !gone);
+  const madeChips = made && madeApp.versions && block.state === 'live' ? <MadeChips view={madeView(madeApp.versions)} /> : null;
 
   if (block.state === 'ended' && block.results) return <ResultsCard block={block} results={block.results} ask={ask} />;
 
@@ -1484,10 +1496,10 @@ const QuizPocket: React.FC<RendererProps<PocketBlock>> = ({ block: chatBlock, as
       await pocketApi.end(block.code);
       // The chip turns Ended with the line, not at the next read (Mira D3).
       if (kind === 'end') setBox({ code: block.code, state: 'ended', endedAt: new Date().toISOString(), join: null });
-      setDone({ kind: 'ok', text: kind === 'end' ? 'Ended. Quizmaster is posting the winners in this chat.' : `Stopped. Nobody can join ${block.name} now.` });
+      setDone({ kind: 'ok', text: kind === 'end' ? (made ? `Ended. Nobody can open ${block.name} now.` : 'Ended. Quizmaster is posting the winners in this chat.') : `Stopped. Nobody can join ${block.name} now.` });
       setConfirm(null);
     } catch (e) {
-      setDone({ kind: 'error', text: `Couldn't ${kind === 'end' ? 'end the quiz' : 'stop it'}: ${e instanceof PocketApiError ? e.message : 'something went wrong.'} Try again.` });
+      setDone({ kind: 'error', text: `Couldn't ${kind === 'end' ? (made ? 'end it' : 'end the quiz') : 'stop it'}: ${e instanceof PocketApiError ? e.message : 'something went wrong.'} Try again.` });
     } finally {
       setBusy(false);
     }
@@ -1564,14 +1576,14 @@ const QuizPocket: React.FC<RendererProps<PocketBlock>> = ({ block: chatBlock, as
           <h3 className="text-[20px] font-bold leading-[26px] text-zinc-50 sm:text-[19px]">{block.name}</h3>
           {/* Phone: the state chip sits under the name, so a long name keeps the width. */}
           <span className="mt-1.5 block sm:hidden">
-            <StateChip block={block} opens={opens} />
+            {madeChips ?? <StateChip block={block} opens={opens} />}
           </span>
           {(block.state === 'live' ? block.live?.now ?? block.when : block.when) && (
             <p className="text-[13px] text-zinc-300">{block.state === 'live' ? block.live?.now ?? block.when : block.when}</p>
           )}
         </div>
         <span className="hidden shrink-0 sm:block">
-          <StateChip block={block} opens={opens} />
+          {madeChips ?? <StateChip block={block} opens={opens} />}
         </span>
       </header>
       <div className="relative flex flex-col gap-4">
@@ -1582,6 +1594,7 @@ const QuizPocket: React.FC<RendererProps<PocketBlock>> = ({ block: chatBlock, as
           </p>
         ) : null}
         <Body block={block} mode={mode} setMode={setMode} closed={done?.kind === 'ok'} phoneLink={phoneLink} gone={gone} />
+        {made && !gone ? <MadeSection code={block.code} app={madeApp} ended={block.state === 'ended'} joinUrl={block.join && block.state === 'live' ? urlFor(block.join, mode) ?? urlFor(block.join, mode === 'wifi' ? 'anywhere' : 'wifi') : null} /> : null}
         {done ? (
           <p role="status" className={`flex items-start gap-2 text-[15px] sm:text-[13px] ${done.kind === 'ok' ? 'text-ok' : 'text-bad'}`} data-done={done.kind}>
             {done.kind === 'ok' ? <Check size={15} className={ICON} aria-hidden="true" /> : <AlertTriangle size={15} className={ICON} aria-hidden="true" />}
