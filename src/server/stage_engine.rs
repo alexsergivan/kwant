@@ -225,6 +225,14 @@ fn untouched(c: &Change) -> bool {
     c.gate.is_none() && c.steps.iter().enumerate().all(|(i, s)| s.status == if i == 0 { "now" } else { "upcoming" })
 }
 
+/// df6c: whether `bot_id`'s turn moves `c` on to a later step it wears. Not the lead's turn while
+/// no step has moved: taking the person's request isn't starting a later step. On fewer steps a
+/// lead that wears only Code review (no QA bot) would else hold the Story plan for approval
+/// before its bot wrote it.
+fn moves_on(c: &Change, bot_id: &str) -> bool {
+    !(bot_id == c.lead_bot_id && untouched(c))
+}
+
 /// The lead's reply settles a change whose lead picks the path: `Path: Fewer steps` while no step
 /// has moved starts it again on `tracks.fewer`, the first of those steps "now"; anything else keeps
 /// "all". Either way the path is settled ([`PATH_BY_LEAD_PICKED`]) and never changes again.
@@ -856,7 +864,7 @@ pub(super) async fn before_turn(scope: &TurnScope, kwant: &Kwant, person: Option
     // A bot that wears a later step starts work on it (a hand-off, or the person asking it): the
     // steps before it are done, as long as none of them still has a file to make; a step the
     // change stops after waits for the person instead
-    if let Some(now) = c.now_index() {
+    if let Some(now) = c.now_index().filter(|_| moves_on(&c, &kwant.id)) {
         if !wears(method, &hats, &kwant.id, &c.steps[now].id) {
             let later = (now + 1..c.steps.len()).find(|&i| c.steps[i].status == "upcoming" && wears(method, &hats, &kwant.id, &c.steps[i].id));
             if let Some(later) = later {
@@ -1804,6 +1812,22 @@ mod tests {
         let mut c = bmad_change(PATH_BY_PERSON);
         assert!(!lead_pick(&mut c, bmad(), Some("fewer")));
         assert_eq!((c.path.as_str(), c.steps.len()), ("all", bmad().tracks.all.len()));
+    }
+
+    /// df6c: the lead's turn doesn't move a change no step of which has moved (fewer steps start
+    /// on the Builder's Story plan, and the lead may wear Code review); anyone else's does, and
+    /// the lead's does once a step moved.
+    #[test]
+    fn the_leads_turn_moves_a_change_on_only_after_a_step_moved() {
+        let mut c = bmad_change(PATH_BY_PERSON);
+        c.steps = first_steps(bmad(), "fewer");
+        assert!(!moves_on(&c, "l"), "the lead takes the request: Story plan stays now");
+        assert!(moves_on(&c, "b"), "another bot wearing a later step still moves it on");
+        complete(&mut c, 0);
+        assert!(moves_on(&c, "l"), "a step moved: the lead's turn moves it on as before");
+        let mut c = bmad_change(PATH_BY_PERSON);
+        hold(&mut c, 0);
+        assert!(moves_on(&c, "l"), "a step waits for the person: not untouched");
     }
 
     #[test]
