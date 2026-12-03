@@ -164,6 +164,7 @@ test('resting chip after the Answers chip; menu opens with the three rows and th
   await settle();
   assert.equal(v.host.querySelector('[data-steps-menu]'), null);
   assert.equal(document.activeElement, chip);
+  assert.match(readFileSync(new URL('../src/components/DictationMic.tsx', import.meta.url), 'utf8'), /document\.querySelector\('[^']*\[data-steps-menu\][^']*'\)\) return;/, 'Esc while dictating closes the menu, not the mic');
   v.done();
 });
 
