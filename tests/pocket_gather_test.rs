@@ -362,7 +362,22 @@ async fn leave_freed_copies(t: &T, marker: &str) {
         sqlx::query("INSERT INTO sbu_old (x) VALUES (?)").bind(format!("{marker}{}", " ".repeat(3000))).execute(&mut c).await.unwrap();
     }
     sqlx::query("DROP TABLE sbu_old").execute(&mut c).await.unwrap();
-    sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)").execute(&mut c).await.unwrap();
+    // The old copies go into the file and the log is emptied, for sure: a vote's close starts a
+    // wipe of the log in the background (`Hub::wipe_soon`), and while that checkpoint holds
+    // SQLite's checkpoint lock this one answers busy (1, -1, -1) and copies nothing. The copies
+    // then sat in the log only, and the background one could move them into the file between
+    // the two reads below, so neither file showed them (gather-salt-test-flake). Repeated until
+    // it copied everything: after that the log is empty, so a checkpoint still to come changes
+    // nothing, and nothing else writes before the check
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let r: (i64, i64, i64) = sqlx::query_as("PRAGMA wal_checkpoint(TRUNCATE)").fetch_one(&mut c).await.unwrap();
+        if r == (0, 0, 0) {
+            break;
+        }
+        assert!(std::time::Instant::now() < until, "the log never emptied: {r:?}");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
     c.close().await.unwrap();
     assert_eq!(files_holding(t, marker), vec!["kwnt.db"], "the old copies sit in the file's free space");
 }
