@@ -31,7 +31,7 @@ pub fn tool() -> Value {
             each {{id, title, answer_md, path, source, show_me?}}, and the top-level fields are the first one. \
             Answer only from them and add no steps they don't have. \
             Name the path as the person sees it, joined with › (Settings › All spaces › …), and link source.url. \
-            A what's new question returns kind \"versions\": versions [{{version, date, headline, highlights, fixed?}}], newest first; \
+            A what's new question returns kind \"versions\": versions [{{version, date, headline, highlights, fixed?}}], newest first; fixed is there when they asked what was fixed: answer from it, not from headline; \
             more counts older versions left out, and source.url lists them all. \
             For more on one entry, call again with page set to its id: you get more_md. \
             Use live (pocket apps and kits on now, the space's AI account names) for what is true on this kwant. \
@@ -156,6 +156,17 @@ pub fn answer_on(question: &str, screen: Option<&Screen>, live: Value, registere
     }
 }
 
+/// A fixes question's answer for one version: `**0.10.5** fixed:` and one `- line` per fixed
+/// line, or `**0.10.4**: no fixes listed.`
+fn fixed_md(e: &&manual::Entry) -> String {
+    let (_, _, fixed) = manual::release_notes(e, true);
+    let v = e.version.unwrap_or("");
+    if fixed.is_empty() {
+        return format!("**{v}**: no fixes listed.");
+    }
+    std::iter::once(format!("**{v}** fixed:")).chain(fixed.iter().map(|l| format!("- {l}"))).collect::<Vec<_>>().join("\n")
+}
+
 /// A "what's new" answer: the versions newest first, the changelog link, and the What's new
 /// screen. One version also keeps its What's new answer at the top level, as before.
 fn versions_json(v: &manual::Versions, live: Value) -> Value {
@@ -179,7 +190,8 @@ fn versions_json(v: &manual::Versions, live: Value) -> Value {
     };
     let whats_new = manual::entry("feature-whats-new");
     let answer_md = match v.single {
-        Some(s) if !v.fixes || v.list.is_empty() => manual::answer_md(s),
+        _ if v.fixes && !v.list.is_empty() => v.list.iter().map(fixed_md).collect::<Vec<_>>().join("\n"),
+        Some(s) if v.list.is_empty() || !v.fixes => manual::answer_md(s),
         _ => v.list.iter().map(|e| format!("**{}**: {}", e.version.unwrap_or(""), e.summary)).collect::<Vec<_>>().join("\n"),
     };
     let path = v.single.or(whats_new).map(|e| e.path).unwrap_or(&[]);
@@ -407,8 +419,19 @@ mod tests {
         let v = &a["versions"][0];
         assert_eq!(v["version"], "0.10.5");
         assert!(v["fixed"].is_array(), "{a}");
+        // the answer is the fixes, not the headline
+        let md = a["answer_md"].as_str().unwrap();
+        let headline = v["headline"].as_str().unwrap();
+        assert!(md.starts_with("**0.10.5** fixed:\n- "), "{a}");
+        assert!(!md.contains(headline), "{a}");
+        for l in v["fixed"].as_array().unwrap() {
+            assert!(md.contains(&format!("- {}", l.as_str().unwrap())), "{a}");
+        }
         // one version links its own section
         assert!(a["source"]["url"].as_str().unwrap().contains('#'), "{a}");
+        // a version without a Fixed section says so
+        let none = answer("what was fixed in 0.10.6", json!({}));
+        assert_eq!(none["answer_md"], "**0.10.6**: no fixes listed.", "{none}");
     }
 
     #[test]
