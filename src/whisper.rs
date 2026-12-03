@@ -167,8 +167,9 @@ async fn run(cli: &Path, model: &Path, wav: &[u8], lang: Option<&str>) -> Result
     let mut child = cmd
         .arg("-m")
         .arg(model)
-        // No times, only the words, no "[music]"
-        .args(["-l", lang, "-nt", "-np", "-sns", "-f", "-"])
+        // No times, only the words, no "[music]". With the recording on stdin, whisper.cpp makes
+        // stdout its output file and stops printing the words there, so -otxt asks for them
+        .args(["-l", lang, "-nt", "-np", "-sns", "-otxt", "-f", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

@@ -688,7 +688,7 @@ async fn dictation_on_this_computer_beats_the_key_until_it_is_removed() {
     let before = files(tmp.path());
     let (code, v) = call(&app, audio_post(DEF, "?lang=IT", "audio/wav", vec![1; 300_000])).await;
     assert_eq!(code, StatusCode::OK, "{v}");
-    assert_eq!(v, json!({"text": "got 300000 bytes -l it -nt -np -sns -f -", "source": "local"}));
+    assert_eq!(v, json!({"text": "got 300000 bytes -l it -nt -np -sns -otxt -f -", "source": "local"}));
     // whisper.cpp stops on a code it doesn't know, such as a Norwegian browser's nb
     let (_, v) = call(&app, audio_post(DEF, "?lang=nb", "audio/wav", vec![1; 10])).await;
     assert!(v["text"].as_str().unwrap().contains("-l auto"), "{v}");
@@ -697,6 +697,11 @@ async fn dictation_on_this_computer_beats_the_key_until_it_is_removed() {
     let (code, v) = call(&app, audio_post(DEF, "", "audio/webm", vec![1; 10])).await;
     assert_eq!((code, v["code"].clone()), (StatusCode::UNSUPPORTED_MEDIA_TYPE, json!("bad_audio_type")), "whisper-cli can't read webm");
     assert!(calls_with("sk-local-unused").is_empty(), "nothing goes to OpenAI");
+
+    // Like whisper.cpp 1.7.6 and later: with the recording on stdin, the words reach stdout only with -otxt
+    fake_whisper(tmp.path(), r#"cat >/dev/null; case " $* " in *" -otxt "*) printf ' Ask not what your country can do for you.\n';; esac"#);
+    let (code, v) = call(&app, audio_post(DEF, "", "audio/wav", vec![1; 300_000])).await;
+    assert_eq!((code, v["text"].clone()), (StatusCode::OK, json!("Ask not what your country can do for you.")), "{v}");
 
     fake_whisper(tmp.path(), "echo 'no such thing' >&2; exit 3");
     let (code, v) = call(&app, audio_post(DEF, "", "audio/wav", vec![1; 300_000])).await;
