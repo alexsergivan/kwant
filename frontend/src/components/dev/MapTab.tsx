@@ -45,6 +45,7 @@ import {
   FLAG_WORDS,
   agoText,
   botFor,
+  drawingBotId,
   depsSentence,
   flagWords,
   hatchOf,
@@ -221,7 +222,7 @@ export const MapPanel: React.FC<MapPanelProps> = ({ space, repo, repoName, hasRe
       {view.map.stale?.kind === 'drawing' && (
         <div role="status" className="kw-dm-banner" data-map-redrawing>
           <RefreshCw size={14} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
-          <span className="flex-1 min-w-0">{botFor(view.map.drawn?.by_bot_id ?? null, bots)?.name ?? 'A bot'} is drawing a new map. This one stays until it’s done.</span>
+          <span className="flex-1 min-w-0">{botFor(drawingBotId(view.map), bots)?.name ?? 'A bot'} is drawing a new map. This one stays until it’s done.</span>
         </div>
       )}
       {failBanner}
@@ -243,7 +244,7 @@ const EmptyState: React.FC<{ title: string; data: string; text: React.ReactNode;
 };
 
 const DrawingState: React.FC<{ name: string; map: ProjectMap | null; bots: MapBot[] }> = ({ name, map, bots }) => {
-  const bot = botFor(map?.drawn?.by_bot_id ?? null, bots);
+  const bot = botFor(drawingBotId(map), bots);
   return (
     <div className="kw-dm-card kw-dm-state" role="status" data-map-drawing>
       {bot ? (

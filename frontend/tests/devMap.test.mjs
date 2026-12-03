@@ -42,6 +42,8 @@ const h = React.createElement;
 // The server: GET answers `getBody` (or 404 without a code when `mapRoute` is false); POST draw is counted.
 let getBody = { map: null };
 let mapRoute = true;
+let drawStatus = 202;
+const PLACEHOLDER = { version: 1, project: { name: 'kwant' }, drawn: null, stale: null, updates: [], summary: '', parts: [], edges: [], deps: { registries: [], links: [] }, work: [] };
 const calls = [];
 g.fetch = g.window.fetch = async (url, init = {}) => {
   const u = String(url);
@@ -51,8 +53,10 @@ g.fetch = g.window.fetch = async (url, init = {}) => {
     calls.push(`${method} ${u}`);
     if (!mapRoute) return json({}, 404);
     if (u.includes('/dev/map/draw')) {
-      getBody = { map: { ...(getBody.map ?? { project: { name: 'kwant' }, parts: [], edges: [] }), stale: { kind: 'drawing' } } };
-      return json({ ok: true }, 202);
+      // Contract decision (Dec 3): a first drawing is a placeholder map; drawn stays the last finished drawing.
+      const body = { map: { ...(getBody.map ?? PLACEHOLDER), stale: { kind: 'drawing', by_bot_id: 'ada', since: '2026-12-03T11:39:00Z' } } };
+      getBody = body;
+      return json(body, drawStatus);
     }
     return json(getBody);
   }
@@ -286,6 +290,35 @@ test('drawing state: the bot, what it reads, and that nothing is run', async () 
   assert.ok(again.querySelector('[data-map-redrawing]'));
   assert.equal(parts(again).length, 16);
   assert.equal(map.mapView({ ...map.MAP_EMPTY, loaded: true, map: map.parseMap({ stale: { kind: 'drawing' } }) }, true).kind, 'drawing');
+});
+
+test('a first drawing is a placeholder map: the drawing state names stale.by_bot_id, and a 200 or a 202 from Draw both show it', async () => {
+  const placeholder = { ...PLACEHOLDER, stale: { kind: 'drawing', by_bot_id: 'pixel', since: '2026-12-03T11:39:00Z' } };
+  const parsed = map.parseMap(placeholder);
+  assert.deepEqual(parsed.stale, { kind: 'drawing', by_bot_id: 'pixel', since: '2026-12-03T11:39:00Z' });
+  assert.equal(parsed.drawn, null);
+  assert.equal(map.drawingBotId(parsed), 'pixel');
+  // stale.by_bot_id comes first; drawn.by_bot_id is only the fallback.
+  assert.equal(map.drawingBotId(map.parseMap({ ...KWANT, stale: { kind: 'drawing', by_bot_id: 'lin' } })), 'lin');
+  assert.equal(map.drawingBotId(map.parseMap({ ...KWANT, stale: { kind: 'drawing' } })), 'ada');
+  let host = await panel(placeholder);
+  assert.match(text(host.querySelector('[data-map-drawing]')), /^Pixel is drawing the map of kwant/);
+  // A redraw over a stored map: the banner names the drawing bot, not the last drawing's.
+  m.map.mapStore._reset();
+  document.body.replaceChildren();
+  host = await panel({ ...KWANT, stale: { kind: 'drawing', by_bot_id: 'lin' } });
+  assert.match(text(host.querySelector('[data-map-redrawing]')), /^Lin is drawing a new map/);
+  for (const status of [202, 200]) {
+    m.map.mapStore._reset();
+    document.body.replaceChildren();
+    drawStatus = status;
+    host = await panel(null);
+    await click(host.querySelector('[data-map-draw]'));
+    const d = host.querySelector('[data-map-drawing]');
+    assert.ok(d, `${status}: the drawing state shows`);
+    assert.match(text(d), /^Ada is drawing the map of kwant/, `${status}`);
+  }
+  drawStatus = 202;
 });
 
 test('couldn’t draw: a banner with the reason and Try again; no repo: "No map yet" with how to link one', async () => {

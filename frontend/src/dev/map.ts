@@ -73,7 +73,7 @@ export interface MapWork {
   worktree: string | null;
 }
 
-export type MapStale = { kind: 'drawing' } | { kind: 'draw_failed'; why: string | null } | { kind: 'update_failed'; change_id: string | null; why: string | null };
+export type MapStale = { kind: 'drawing'; by_bot_id: string | null; since: string | null } | { kind: 'draw_failed'; why: string | null } | { kind: 'update_failed'; change_id: string | null; why: string | null };
 
 export interface ProjectMap {
   project: { name: string; repo: string | null; branch: string | null; folders: { id: string; name: string; path: string | null; kind: string }[] };
@@ -164,7 +164,7 @@ function placeMissing(parts: MapPart[]): MapPart[] {
 function parseStale(v: unknown): MapStale | null {
   const o = rec(v);
   if (!o) return null;
-  if (o.kind === 'drawing') return { kind: 'drawing' };
+  if (o.kind === 'drawing') return { kind: 'drawing', by_bot_id: str(o.by_bot_id), since: str(o.since) };
   if (o.kind === 'draw_failed') return { kind: 'draw_failed', why: str(o.why) };
   if (o.kind === 'update_failed') return { kind: 'update_failed', change_id: str(o.change_id), why: str(o.why) };
   return null;
@@ -252,6 +252,12 @@ export function parseMap(v: unknown): ProjectMap | null {
       return r && part_id && bot_id && ids.has(part_id) ? [{ part_id, bot_id, what: str(r.what) ?? '', ticket: str(r.ticket), worktree: str(r.worktree) }] : [];
     }),
   };
+}
+
+/** Who is drawing: `stale.by_bot_id` while a drawing runs (contract decision, Dec 3), else the last drawing's bot. */
+export function drawingBotId(m: ProjectMap | null): string | null {
+  const s = m?.stale;
+  return (s?.kind === 'drawing' ? s.by_bot_id : null) ?? m?.drawn?.by_bot_id ?? null;
 }
 
 /** The GET answer `{ map: <json> | null }`. */
@@ -613,7 +619,9 @@ export const mapStore = {
     const k = key(space, repo);
     put(k, { asked: true, drawError: null });
     try {
-      await mapApi.draw(space, repo);
+      // 202 starts a drawing; 200 means one is already running. Both answer `{map}` like GET.
+      const now = parseMapAnswer(await mapApi.draw(space, repo));
+      if (now) put(k, { map: now, loaded: true });
     } catch (e) {
       put(k, { asked: false, drawError: e instanceof Error ? e.message : 'Couldn’t start drawing the map.' });
       return;
