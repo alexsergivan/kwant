@@ -224,7 +224,7 @@ pub fn ask_text(
     out.push_str(&format!(
         "\n\n—\nOnly replies from {who} count. kwant reads the top of your reply and ignores the quoted email. \
          A reply can answer this question; it can't approve anything or start new work.\n\
-         Stop these emails: kwant › Settings › Connections › Bot email."
+         Stop these emails: turn email asks off in kwant."
     ));
     out
 }
@@ -251,10 +251,31 @@ pub fn confirm_text(bot: &str, answer: &str, link: Option<&str>) -> String {
     )
 }
 
-/// M4: the question was already answered.
-pub fn too_late_text(answer: &str, at: &str, link: Option<&str>) -> String {
-    let a: String = clean_line(answer).chars().take(200).collect();
-    format!("This was already answered in kwant ({a}, at {at}), so your reply wasn't used. Nothing changed.{}\n\n—\nYou can't reply to this one.", link_lines(link, "See it in kwant:"))
+/// M4: the question was already answered (`status` "answered") or closed without an answer
+/// ("cancelled": dismissed, or its turn was stopped). `at` is `%H:%M` UTC, empty when unknown.
+pub fn too_late_text(status: &str, answer: Option<&str>, at: &str, link: Option<&str>) -> String {
+    let when = if at.is_empty() {
+        String::new()
+    } else {
+        format!(" at {} UTC", clean_line(at))
+    };
+    let head = match (status, answer) {
+        ("answered", Some(answer)) => {
+            let a: String = clean_line(answer).chars().take(200).collect();
+            let when = if at.is_empty() {
+                String::new()
+            } else {
+                format!(", at {} UTC", clean_line(at))
+            };
+            format!("This was already answered ({a}{when})")
+        }
+        ("answered", None) => format!("This was already answered{when}"),
+        _ => format!("This question was closed{when}"),
+    };
+    format!(
+        "{head}, so your reply wasn't used. Nothing changed.{}\n\n—\nYou can't reply to this one.",
+        link_lines(link, "See it in kwant:")
+    )
 }
 
 /// M5: the reply picked no single option.
@@ -388,7 +409,25 @@ mod tests {
         assert!(unclear_text("2 or 3", &["a".into(), "b".into()], None).contains("\"2 or 3\""));
         assert!(confirm_text("Drafter", "Wednesday", None)
             .starts_with("Got it: Wednesday. Drafter is carrying on."));
-        assert!(too_late_text("Monday", "10:22", None).contains("(Monday, at 10:22)"));
+        assert!(too_late_text("answered", Some("Monday"), "10:22", None)
+            .starts_with("This was already answered (Monday, at 10:22 UTC), so your reply wasn't used. Nothing changed."));
+        let closed = too_late_text(
+            "cancelled",
+            None,
+            "14:05",
+            Some("https://kwant.example/q/1"),
+        );
+        assert!(closed.starts_with("This question was closed at 14:05 UTC, so your reply wasn't used. Nothing changed."), "{closed}");
+        assert!(
+            closed.contains("See it in kwant:\nhttps://kwant.example/q/1")
+                && closed.ends_with("You can't reply to this one.")
+        );
+        assert!(
+            !closed.contains("answered") && !closed.contains("cancelled"),
+            "{closed}"
+        );
+        assert!(too_late_text("cancelled", None, "", None)
+            .starts_with("This question was closed, so your reply"));
         assert!(test_text("bots@inbox.example.dev").contains("reply to this email with: ok"));
     }
 }

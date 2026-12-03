@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## Unreleased
 
 ### Added
-- The kwant server can now give bots email, with nothing extra to install: one mailbox (Gmail, Fastmail, iCloud, Proton Bridge or your own server) gives each bot its own address for every sign-up, and the bot receives only the sign-in code or link, never the email itself. Bots send mail only to the addresses you list, and a waiting question can also reach you by email and be answered by your own reply. Forged senders, failed DMARC checks and auto-replies are ignored. The Settings screen for it comes in a later version; see docs/bot-email.md.
+- The kwant server can now give bots email, with nothing extra to install: one mailbox (Gmail, Fastmail, iCloud, Proton Bridge or your own server) gives each bot a new address for every sign-up (iCloud shares one address), and the bot receives only the sign-in code or link, never the email itself. Bots send mail only to the addresses you list, and a waiting question can also reach you by email and be answered by your own reply. Mail with a forged sender, a failed DMARC check or an auto-reply is ignored. For now it's set up through the server's API; the Settings screen comes in a later version. See docs/bot-email.md.
 
 ## [Mac 0.10.7] - 2026-12-03
 

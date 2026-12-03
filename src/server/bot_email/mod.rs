@@ -139,6 +139,26 @@ impl Unready {
         }
     }
 
+    /// Why the mailbox couldn't be read, for the chat line ("Couldn't read the bot mailbox: …").
+    pub fn pill_reason(&self) -> &'static str {
+        match self {
+            Unready::Off => "it isn't set up",
+            Unready::Locked => "your saved passwords are locked",
+            Unready::NoPassword => "its password can't be read",
+        }
+    }
+
+    /// mail_send's result when the mailbox isn't ready.
+    pub fn for_send(&self) -> &'static str {
+        match self {
+            Unready::Off => "Not sent: Bot email isn't set up in this space.",
+            Unready::Locked => {
+                "Not sent: the bot mailbox's password is locked in the person's saved passwords."
+            }
+            Unready::NoPassword => "Not sent: the bot mailbox's password can't be read.",
+        }
+    }
+
     pub fn for_bot(&self) -> &'static str {
         match self {
             Unready::Off => "Bot email isn't set up in this space. Ask the person for the code with request_human_step (kind two_factor) if you have it, or in your reply.",
@@ -450,10 +470,10 @@ pub fn pill_text(
         "got_link" => format!("Got the sign-in link{from}"),
         "timeout" => format!("No email{from} in {minutes} minutes. {bot} asked you instead."),
         "mailbox_error" => format!(
-            "Couldn't read the bot mailbox: {}. Fix it in Bot email",
+            "Couldn't read the bot mailbox: {}.",
             reason.unwrap_or("it failed")
         ),
-        "email_off" => format!("{bot}'s email is off, so it asked you for the code. Turn it on"),
+        "email_off" => format!("{bot}'s email is off, so it asked you for the code."),
         _ => String::new(),
     }
 }
@@ -598,7 +618,7 @@ async fn tool_wait(
                 "mailbox_error",
                 domain.as_deref(),
                 minutes,
-                Some("its password can't be read"),
+                Some(u.pill_reason()),
                 Some(u.code()),
             )
             .await;
@@ -774,7 +794,7 @@ async fn tool_send(
     }
     let r = match ready(state, space).await {
         Ok(r) => r,
-        Err(u) => return (format!("Bot email can't send: {}", u.code()), true),
+        Err(u) => return (u.for_send().into(), true),
     };
     let (Some(subject), Some(text)) = (str_arg(args, "subject"), str_arg(args, "text")) else {
         return ("subject and text are required".into(), true);
@@ -1267,7 +1287,6 @@ async fn answer(state: &AppState, r: &Ready, tag: &MailTag, from: &str, text: &s
     if q.status != "open" {
         log("late", None).await;
         let _ = state.db.bot_email_use_tag(&tag.tag).await;
-        let was = q.answer.clone().unwrap_or_else(|| q.status.clone());
         let at = q
             .answered_at
             .map(|t| t.format("%H:%M").to_string())
@@ -1278,7 +1297,7 @@ async fn answer(state: &AppState, r: &Ready, tag: &MailTag, from: &str, text: &s
             tag,
             from,
             &subject,
-            outgoing::too_late_text(&was, &at, link.as_deref()),
+            outgoing::too_late_text(&q.status, q.answer.as_deref(), &at, link.as_deref()),
             "too_late",
         )
         .await;
@@ -1362,11 +1381,44 @@ mod tests {
         );
         assert_eq!(
             pill_text("Drafter", "email_off", None, 5, None),
-            "Drafter's email is off, so it asked you for the code. Turn it on"
+            "Drafter's email is off, so it asked you for the code."
         );
         assert_eq!(
             mailbox_reason("app_password_required"),
             "the password was refused"
         );
+    }
+
+    #[test]
+    fn an_unready_mailbox_says_why_in_words_not_codes() {
+        let line =
+            |u: Unready| pill_text("Drafter", "mailbox_error", None, 5, Some(u.pill_reason()));
+        assert_eq!(
+            line(Unready::Off),
+            "Couldn't read the bot mailbox: it isn't set up."
+        );
+        assert_eq!(
+            line(Unready::Locked),
+            "Couldn't read the bot mailbox: your saved passwords are locked."
+        );
+        assert_eq!(
+            line(Unready::NoPassword),
+            "Couldn't read the bot mailbox: its password can't be read."
+        );
+        assert_eq!(
+            Unready::Off.for_send(),
+            "Not sent: Bot email isn't set up in this space."
+        );
+        assert_eq!(
+            Unready::Locked.for_send(),
+            "Not sent: the bot mailbox's password is locked in the person's saved passwords."
+        );
+        assert_eq!(
+            Unready::NoPassword.for_send(),
+            "Not sent: the bot mailbox's password can't be read."
+        );
+        for u in [Unready::Off, Unready::Locked, Unready::NoPassword] {
+            assert!(!u.for_send().contains(u.code()) && !u.pill_reason().contains('_'));
+        }
     }
 }

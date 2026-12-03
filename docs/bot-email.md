@@ -1,6 +1,6 @@
 # Bot email
 
-Bots can use email with nothing extra to install. It is built into kwnt in Rust, so the Mac, Linux and Windows apps need no Node, no CLI and no outside mail service. The person connects one mailbox in **Settings › Bot email**, and then:
+Bots can use email with nothing extra to install. It is built into kwnt in Rust, so the Mac, Linux and Windows apps need no Node, no CLI and no outside mail service. The person connects one mailbox through the API below (a **Settings** screen for it comes in a later version), and then:
 
 1. **A bot gets its own address for a sign-up.** `mail_address` returns a new address for one use. After the bot submits it on the site, `mail_wait_code` returns only the sign-in code (4–8 digits) or the sign-in link, never the email itself. The bot finishes the step on its own instead of raising a "Sign-in code needed" step.
 2. **Asks go out by email (opt-in).** When a bot's question waits for the person, it can also go out by email. A reply from the person's own address answers it, like a reply in the app or on Telegram.
@@ -68,7 +68,7 @@ Every check runs in the core (`src/mail/`), whatever the provider. A provider on
 - **Every mail kwnt sends** carries `Auto-Submitted: auto-generated` and `X-Loop: kwant`.
 - **Hourly caps**, per space: 30 sends, and 20 received from one sender.
 - **Replies** are read with quoted text and signatures removed.
-- An answer picks a choice by its number or its exact text. A reply that picks nothing, or a number that isn't a choice, gets "I couldn't tell which one" and the ask stays open.
+- An answer picks a choice by its number or its exact text. A reply that picks nothing, or a number that isn't a choice, gets an email saying the reply "didn't pick one answer, so it wasn't used", with the numbered choices again and the ask stays open.
 
 Refused mail is logged in `bot_email_log` with its reason (`not_on_list`, `dmarc`, …), never its text.
 
@@ -85,7 +85,7 @@ The tools are offered in every turn. They refuse, and point the bot to `request_
 - the password is locked;
 - the bot's email is off.
 
-`mail_wait_code` counts as outside text in the truth ledger. While a bot waits, its chat shows one line, updated in place ("Waiting for the sign-in code from tiktok.com…", then "Got the sign-in code from tiktok.com"). That line never holds the code.
+`mail_wait_code` counts as outside text in the truth ledger. While a bot waits, its chat shows one line, updated in place ("Waiting for an email from tiktok.com · up to 5 min", then "Got the sign-in code from tiktok.com"). That line never holds the code.
 
 ## Asks by email
 
@@ -102,7 +102,7 @@ Then, every 20 seconds:
 - A reply is matched by the address it was sent to, or by `In-Reply-To`/`References`.
   - It must pass every check above.
   - It answers through the same path as the app (`answered_via: "email"`), and kwnt confirms by email.
-  - A reply after the question was answered elsewhere gets "already answered".
+  - A reply after the question was answered elsewhere gets "already answered" (or "closed", if the question was dismissed).
 
 ## API (person only; a bot's token gets 403)
 
