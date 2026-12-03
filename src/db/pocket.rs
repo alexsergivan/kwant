@@ -24,6 +24,8 @@ pub const MAX_LINK_SESSIONS_PER_ROLE: i64 = 5;
 pub const MAX_LINK_TOKENS_PER_ROLE: i64 = 10;
 /// pa12 L5: versions of a bot-made app one pocket keeps; the oldest that isn't live goes first.
 pub const MAX_APP_VERSIONS: i64 = 10;
+/// pa12 L8: saved kits ("Save as my kit" and imports) the box keeps; the next one is refused.
+pub const MAX_MADE_KITS: i64 = 50;
 
 #[derive(Debug, Clone, FromRow, PartialEq)]
 pub struct PocketRow {
@@ -104,6 +106,33 @@ pub struct LiveAppRow {
     pub phone: bool,
     pub screen: bool,
 }
+
+/// pa12 L8: a saved kit: a copy of one app version (spec, documents, hashes) that stays when the
+/// pocket it came from is changed or deleted. `docs` is `{"phone": doc|null, "screen": doc|null}`,
+/// `source` is `mine` or `imported`.
+#[derive(Debug, Clone, FromRow, PartialEq)]
+pub struct MadeKitRow {
+    pub id: String,
+    pub title: String,
+    pub version: i64,
+    pub spec: String,
+    pub docs: String,
+    pub hashes: String,
+    pub source: String,
+    pub created_at: DateTime<Utc>,
+}
+
+/// A saved kit as the person's list shows it (no spec, no documents).
+#[derive(Debug, Clone, FromRow, PartialEq, Serialize)]
+pub struct MadeKitInfo {
+    pub id: String,
+    pub title: String,
+    pub version: i64,
+    pub source: String,
+    pub created_at: DateTime<Utc>,
+}
+
+const MADE_KIT_COLS: &str = "id, title, version, spec, docs, hashes, source, created_at";
 
 const APP_VERSION_COLS: &str = "pocket_code, version, spec, phone_doc, screen_doc, hashes, state, report, made_by, created_at";
 
@@ -277,6 +306,19 @@ impl Database {
                 PRIMARY KEY (pocket_code, version)
             )",
             "CREATE UNIQUE INDEX IF NOT EXISTS pocket_app_versions_live ON pocket_app_versions(pocket_code) WHERE state = 'live'",
+            // pa12 L8: kits the person saved from a version or imported from a file. Not tied to
+            // a pocket: a pocket made from one gets its own copy, and deleting either leaves the
+            // other. At most `MAX_MADE_KITS`
+            "CREATE TABLE IF NOT EXISTS made_kits (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                version INTEGER NOT NULL,
+                spec TEXT NOT NULL,
+                docs TEXT NOT NULL,
+                hashes TEXT NOT NULL,
+                source TEXT NOT NULL CHECK (source IN ('mine', 'imported')),
+                created_at TEXT NOT NULL
+            )",
         ] {
             sqlx::query(stmt).execute(&self.pool).await?;
         }
@@ -1096,5 +1138,46 @@ impl Database {
         }
         tx.commit().await?;
         Ok(true)
+    }
+
+    // pa12 L8: saved kits
+
+    /// Stores a kit unless the box already keeps [`MAX_MADE_KITS`] (count and insert in one
+    /// transaction). `false` when full.
+    pub async fn made_kit_insert(&self, k: &MadeKitRow) -> Result<bool, DbError> {
+        let mut tx = self.pool.begin().await?;
+        let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM made_kits").fetch_one(&mut *tx).await?;
+        if count >= MAX_MADE_KITS {
+            return Ok(false);
+        }
+        sqlx::query("INSERT INTO made_kits (id, title, version, spec, docs, hashes, source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+            .bind(&k.id)
+            .bind(&k.title)
+            .bind(k.version)
+            .bind(&k.spec)
+            .bind(&k.docs)
+            .bind(&k.hashes)
+            .bind(&k.source)
+            .bind(k.created_at)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    pub async fn made_kit(&self, id: &str) -> Result<Option<MadeKitRow>, DbError> {
+        Ok(sqlx::query_as(&format!("SELECT {MADE_KIT_COLS} FROM made_kits WHERE id = ?")).bind(id).fetch_optional(&self.pool).await?)
+    }
+
+    /// Newest first, without the spec and documents.
+    pub async fn made_kits(&self) -> Result<Vec<MadeKitInfo>, DbError> {
+        Ok(sqlx::query_as("SELECT id, title, version, source, created_at FROM made_kits ORDER BY created_at DESC, rowid DESC")
+            .fetch_all(&self.pool)
+            .await?)
+    }
+
+    pub async fn made_kit_delete(&self, id: &str) -> Result<bool, DbError> {
+        let done = sqlx::query("DELETE FROM made_kits WHERE id = ?").bind(id).execute(&self.pool).await?;
+        Ok(done.rows_affected() > 0)
     }
 }

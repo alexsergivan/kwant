@@ -1,0 +1,48 @@
+# BMad Method
+
+Compatible with BMad Method v7 · by BMad Code, LLC · MIT · kwant is not affiliated.
+
+Big or new projects: a brief, requirements, a design and a technical plan first, then stories built one at a time.
+
+Steps: Brief → Requirements → UX design → Technical design → Stories → Story plan → Build → Code review.
+Small changes take the short path: Story plan → Build → Code review.
+It writes its files in `_bmad-output/` in your repo.
+
+## Where it comes from
+
+kwant's own short texts, adapted from BMad Method by BMad Code, LLC (MIT, see `LICENSE`), pinned to:
+
+- Release: `v7.1.0`
+- Commit: `d3861524fe06d70d3acfe28e993b6671f50ee022`
+- Repo: https://github.com/bmad-code-org/BMAD-METHOD
+
+BMad, BMad Method and BMad Core are trademarks of BMad Code, LLC. kwant only says it is compatible; it is not
+endorsed by or affiliated with BMad Code, LLC.
+
+kwant runs none of BMad's scripts or installers and makes no network calls for it. Every run sets `DO_NOT_TRACK=1`.
+
+| kwant file | Adapted from (at the commit above) |
+| --- | --- |
+| `stages/brief.md` | `skills/method/bmad-agent-analyst/SKILL.md`, `customize.toml`; `skills/method/bmod-method/doc-templates/template-brief.md` |
+| `stages/prd.md` | `skills/method/bmad-agent-pm/SKILL.md`, `customize.toml`; `skills/method/bmod-method/doc-templates/template-prd-epic.md` |
+| `stages/ux.md` | `skills/method/bmad-agent-ux-designer/SKILL.md`, `customize.toml`; `skills/method/bmod-method/doc-templates/template-ux-quick.md` |
+| `stages/architecture.md` | `skills/method/bmad-agent-architect/SKILL.md`, `customize.toml`; `skills/method/bmod-method/doc-templates/template-arch-epic.md` |
+| `stages/stories.md` | `skills/method/bmad-agent-po/workflow.md`, `customize.toml` |
+| `stages/story-plan.md` | `skills/method/bmad-build/step-02-plan.md`, `plan-template.md`; `skills/method/bmad-agent-dev/customize.toml` |
+| `stages/build.md` | `skills/method/bmad-build/step-03-implement.md`, `step-05-present.md`; `skills/method/bmad-agent-dev/customize.toml` |
+| `stages/review.md` | `skills/method/bmad-code-review/step-02-review.md` to `step-05-present.md`, `customize.toml` |
+| `LICENSE` | `LICENSE`, verbatim |
+
+The step order follows each agent's `[skill.help] after` in its `bmod.toml` and
+`skills/method/bmod-method/help/routing.toml`. A step's `gate` is `person` where BMad stops for the person's read or
+yes. The retrospective (`bmad-retrospective`) is left out: it runs once per epic, not per change.
+
+## Re-pinning to a newer release
+
+1. Clone the repo into its own folder and check out the newest tag: `git tag -l 'v*' --sort=-v:refname | head -1`.
+2. Note the tag and its commit (`git rev-list -n 1 <tag>`), and diff the files in the table against the old commit.
+3. Carry any change into the stage texts (each stays under 6 KB), keep the order and gates in `method.json` true to
+   the `bmod.toml` files, then set `source.version` and `source.commit` and update this README's pin and every
+   stage text's last line.
+4. Copy the new `LICENSE` verbatim.
+5. Run `kwnt pack check packs/methods/bmad` and the Frameworks tests.
