@@ -1080,6 +1080,9 @@ struct ChatRequest<'a> {
     url: &'a str,
     api_key: Option<&'a str>,
     model: &'a str,
+    /// The built-in Ollama engine (not a Custom API account): its models are local and free
+    /// wherever its server is, as in `GET /api/models/catalog`.
+    ollama: bool,
     temperature: f64,
     max_tokens: i64,
     /// Model calls allowed this turn; each round of MCP tool calls costs one.
@@ -1123,6 +1126,9 @@ impl ChatRequest<'_> {
     /// What the model catalog knows about this request's model at this request's server (list
     /// prices only at the provider's own API; a local server's unknown model is free).
     fn model_facts(&self) -> super::model_catalog::ModelFacts {
+        if self.ollama {
+            return super::model_catalog::facts(Some(super::engines::EngineId::Ollama), self.model);
+        }
         super::model_catalog::facts_on_account(self.url, self.model)
     }
 
@@ -1656,6 +1662,7 @@ impl Driver for ApiDriver {
 
         let (url, api_key) = self.resolve_endpoint_and_key(target_model);
         let custom = self.custom_base.is_some();
+        let ollama_engine = is_ollama(target_model) && !custom;
         if !self.env_keys && api_key.is_none() && !custom {
             return Ok(TurnOutput::refused(crate::profiles::ProviderFailure {
                 class: crate::profiles::FailClass::Auth,
@@ -1714,6 +1721,7 @@ impl Driver for ApiDriver {
                 url: &url,
                 api_key: api_key.as_deref(),
                 model: &model,
+                ollama: ollama_engine,
                 temperature: input.kwant.temperature,
                 max_tokens,
                 max_calls: mcp.map(|c| c.max_tool_iterations).unwrap_or(1),
@@ -2069,6 +2077,7 @@ mod tests {
             url,
             api_key: Some(key),
             model: "claude",
+            ollama: false,
             temperature: 0.7,
             max_tokens: 100,
             max_calls: 1,
@@ -2117,6 +2126,24 @@ mod tests {
         record_call(&router, crate::db::usage::PURPOSE_REPLY, Some(u), &json!({})).await;
         let d = router.usage_detail().unwrap();
         assert_eq!((d.catalog_cost_usd, d.context_window), (None, Some(1_000_000)));
+    }
+
+    /// Rigel's F2 on #1585: the built-in Ollama engine is local and free like the catalog route
+    /// says, even on a remote server or with a model named like a catalog id.
+    #[tokio::test]
+    async fn the_ollama_engine_is_free_wherever_its_server_is() {
+        let u = Usage { input: 100, output: 50, cache_creation: 0, cache_read: 0, total: None };
+        for (url, model) in [
+            ("https://ollama.example.com/v1/chat/completions", "llama3.3:70b"),
+            ("http://127.0.0.1:11434/v1/chat/completions", "claude-sonnet-5-5"),
+        ] {
+            let mut r = request(url, "k");
+            r.model = model;
+            r.ollama = true;
+            record_call(&r, crate::db::usage::PURPOSE_REPLY, Some(u), &json!({})).await;
+            let d = r.usage_detail().unwrap();
+            assert_eq!((d.catalog_cost_usd, d.context_window), (Some(0.0), None), "{url} {model}");
+        }
     }
 
     #[tokio::test]

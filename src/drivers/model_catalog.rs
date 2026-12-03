@@ -1027,8 +1027,10 @@ pub fn facts_on_account(base_url: &str, id: &str) -> ModelFacts {
 }
 
 /// Whether a server address is this machine or a private network: loopback, RFC 1918 and
-/// unique-local addresses, link-local, `localhost` and `*.local`. A name that only resolves
-/// privately (a VPN host) counts as cloud: kwant doesn't look names up here.
+/// unique-local addresses, link-local, shared address space (100.64.0.0/10, which Tailscale
+/// and carrier NAT use), `localhost` and `*.local`, and an IPv4-mapped IPv6 address of any of
+/// those. A name that only resolves privately (a VPN host) counts as cloud: kwant doesn't look
+/// names up here.
 pub fn is_local_base(base_url: &str) -> bool {
     let Ok(url) = url::Url::parse(base_url.trim()) else {
         return false;
@@ -1038,13 +1040,22 @@ pub fn is_local_base(base_url: &str) -> bool {
             let d = d.trim_end_matches('.').to_lowercase();
             d == "localhost" || d.ends_with(".localhost") || d.ends_with(".local")
         }
-        Some(url::Host::Ipv4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified(),
+        Some(url::Host::Ipv4(ip)) => is_local_v4(ip),
         Some(url::Host::Ipv6(ip)) => {
+            if let Some(v4) = ip.to_ipv4_mapped() {
+                return is_local_v4(v4);
+            }
             let first = ip.segments()[0];
             ip.is_loopback() || ip.is_unspecified() || (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
         }
         None => false,
     }
+}
+
+fn is_local_v4(ip: std::net::Ipv4Addr) -> bool {
+    let [a, b, ..] = ip.octets();
+    let shared = a == 100 && (b & 0xc0) == 64;
+    ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified() || shared
 }
 
 /// The key a usage row's model groups under for speed: the catalog id when the model has a row
@@ -1254,10 +1265,30 @@ mod tests {
             "http://mac-studio.local:1234/v1",
             "http://[fd12::1]/v1",
             "http://169.254.1.1/v1",
+            // Tailscale and carrier NAT (100.64.0.0/10), both ends
+            "http://100.64.0.1:11434/v1",
+            "http://100.101.102.103:1234/v1",
+            "http://100.127.255.254/v1",
+            // IPv4-mapped IPv6 of a local address
+            "http://[::ffff:10.0.0.1]/v1",
+            "http://[::ffff:127.0.0.1]:8080/v1",
+            "http://[::ffff:100.100.1.1]/v1",
         ] {
             assert!(is_local_base(u), "{u}");
         }
-        for u in ["https://api.openai.com/v1", "https://8.8.8.8/v1", "http://172.32.0.1/v1", "https://localhost.example.com/v1", "nonsense", ""] {
+        for u in [
+            "https://api.openai.com/v1",
+            "https://8.8.8.8/v1",
+            "http://172.32.0.1/v1",
+            "https://localhost.example.com/v1",
+            "nonsense",
+            "",
+            // just outside 100.64.0.0/10
+            "http://100.63.255.255/v1",
+            "http://100.128.0.1/v1",
+            // IPv4-mapped IPv6 of a public address
+            "http://[::ffff:8.8.8.8]/v1",
+        ] {
             assert!(!is_local_base(u), "{u}");
         }
     }
