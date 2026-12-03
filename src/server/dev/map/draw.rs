@@ -271,14 +271,14 @@ pub async fn draw(State(state): State<AppState>, headers: HeaderMap, UrlPath(id)
         }
     };
     if !matches!(state.db.take_dev_call(&sp).await, Ok(true)) {
-        return fail("Dev mode's daily model call cap is reached; press Draw tomorrow.").await;
+        return fail("Dev mode's daily model call cap is reached; try again tomorrow.").await;
     }
     let title = format!("Draw the project map for {}", row.repo);
     let thread = match state.db.create_thread(&lead.id, &title, "chat", Some(&team.id), "kwant").await {
         Ok(t) => t,
         Err(e) => {
             tracing::warn!(repo = %key, error = %e, "dev: could not open the map's chat");
-            return fail("The map's chat couldn't be opened; press Draw to try again.").await;
+            return fail("The map's chat couldn't be opened.").await;
         }
     };
     // A placeholder from a first press that failed has `drawn: null`: the next one is still the first
@@ -347,10 +347,10 @@ pub async fn after_turn(state: &AppState, thread_id: &str, error: Option<String>
         return;
     }
     let why = match error.as_deref() {
-        Some(e) if e.ends_with(ENGINE_REFUSED) => "The map is drawn only on Claude or Codex; switch the lead's model and press Draw again.",
-        Some(e) if e.contains("15 minutes") => "The drawing took longer than 15 minutes; press Draw to try again.",
-        Some(_) => "The bot couldn't finish the drawing; press Draw to try again.",
-        None => "The bot ended without saving a map; press Draw to try again.",
+        Some(e) if e.ends_with(ENGINE_REFUSED) => "The map is drawn only on Claude or Codex; put the team's lead on one of them, then try again.",
+        Some(e) if e.contains("15 minutes") => "The drawing took longer than 15 minutes.",
+        Some(_) => "The bot couldn't finish the drawing.",
+        None => "The bot ended without saving a map.",
     };
     match state.db.fail_project_map_draw(&s.space_id, &s.repo_key, &s.draw_id, why, Utc::now()).await {
         Ok(true) => notify(state, &s.space_id, &s.repo_key, "failed"),

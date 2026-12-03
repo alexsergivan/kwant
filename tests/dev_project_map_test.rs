@@ -350,7 +350,7 @@ async fn get_is_null_until_a_drawing_saves_and_draw_runs_once_at_a_time() {
     // The turn ends without a save: the old map stays, stale says why, the tab hears "failed"
     draw::after_turn(state, &thread2, None).await;
     let body = w.get().await;
-    assert_eq!(body["map"]["stale"], json!({"kind": "draw_failed", "why": "The bot ended without saving a map; press Draw to try again."}));
+    assert_eq!(body["map"]["stale"], json!({"kind": "draw_failed", "why": "The bot ended without saving a map."}));
     let mut same = body["map"].clone();
     same["stale"] = Value::Null;
     assert_eq!(same, saved, "the old map is kept");
@@ -372,7 +372,7 @@ async fn a_first_drawing_that_ends_without_a_save_leaves_the_placeholder_failed(
 
     let body = w.get().await;
     let map = &body["map"];
-    assert_eq!(map["stale"], json!({"kind": "draw_failed", "why": "The drawing took longer than 15 minutes; press Draw to try again."}));
+    assert_eq!(map["stale"], json!({"kind": "draw_failed", "why": "The drawing took longer than 15 minutes."}));
     assert_eq!((map["drawn"].clone(), map["parts"].clone(), map["edges"].clone()), (Value::Null, json!([]), json!([])), "parts stay as they were");
     assert_eq!(map_cards(&mut rx), vec![("map:you/first".to_string(), "failed".to_string())]);
     // A second end of the same drawing changes nothing and sends nothing
