@@ -1,0 +1,18 @@
+{
+  "version": "0.10.7",
+  "date": "2026-12-03",
+  "highlights": [
+    {
+      "id": "dev-building-tab",
+      "title": "See what your coding team is building",
+      "text": "With Dev mode on, the Dev desk has a Building tab: each change a coding team works on, which step it's on, who's on it and where it waits for you.",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": [
+    "With Dev mode on, coding teams can pick the OpenSpec Framework: for existing code, one change at a time, proposed before it is built.",
+    "With Dev mode on, coding teams can pick the Spec Kit Framework: a written spec first, then a plan, tasks and the build.",
+    "On a Framework team, the lead finishing an early step it covers itself now moves the change on to the next step instead of ending it."
+  ]
+}
