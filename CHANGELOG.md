@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Fixed
+- kwant answers sooner after it starts: Pip's first check now waits 10 seconds instead of running during startup (#1584)
+
 ## [Mac 0.10.7] - 2026-12-03
 
 kwant 0.10.7: the Dev desk's Building tab for coding teams, the OpenSpec Framework for coding teams in Dev mode and the Spec Kit Framework for coding teams in Dev mode.

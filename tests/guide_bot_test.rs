@@ -254,6 +254,33 @@ async fn an_upgraded_space_gets_pip_quietly() {
     assert_eq!(pushes(&mut events), 0, "no push for the welcome");
 }
 
+/// The start-up sweep waits [`guide::FIRST_SWEEP_AFTER`], so making Pip (a CLI lookup per engine,
+/// a new bot, its welcome) never runs while kwant starts (cold-start-ratio-red); the app's
+/// `GET /api/guide` doesn't wait for it. Then the sweep makes Pip on its own.
+#[tokio::test]
+async fn the_start_up_sweep_waits_until_kwant_is_up() {
+    assert!(guide::FIRST_SWEEP_AFTER >= Duration::from_secs(5), "the first sweep is well after start");
+    let (app, state, _tmp) = setup().await;
+    let cancel = tokio_util::sync::CancellationToken::new();
+    guide::spawn_sweep(state.clone(), cancel.clone());
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(guides(&state).await.is_empty(), "no Pip while kwant starts");
+    assert_eq!(ok(&app, "GET", "/api/guide", None).await["name"], "Pip", "the app's first look makes it at once");
+    assert_eq!(guides(&state).await.len(), 1);
+    cancel.cancel();
+
+    let (_app, state, _tmp) = setup().await;
+    let cancel = tokio_util::sync::CancellationToken::new();
+    guide::spawn_sweep_after(state.clone(), cancel.clone(), Duration::from_millis(200));
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while guides(&state).await.is_empty() {
+        assert!(std::time::Instant::now() < deadline, "the first sweep made no Pip");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(guides(&state).await.len(), 1);
+    cancel.cancel();
+}
+
 /// Sends `prompt` to `channel` and returns who it was routed to, on what basis and why, once the
 /// turn ended.
 async fn routed_to(app: &Router, state: &AppState, channel: &str, prompt: &str) -> (String, Option<String>, String) {
