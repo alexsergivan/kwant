@@ -64,7 +64,9 @@ test('busy space: Kit (working, 9th) and Scout (needs you, 11th) come into the f
   assert.ok(!ada.includes('sr-only') && !ada.includes('data-hero-state'), 'everyone else stays as today');
   assert.match(ada, /title="Ada&#x27;s job"/);
   assert.deepEqual(faces(html).slice(0, 3), ['Ada', 'Scout', 'Kit'], 'Scout takes the front (middle) face, Kit goes right');
-  assert.match(html, /z-10 scale-110[^>]*><div[^>]*title="Scout needs you"/, 'the front slot is Scout');
+  // new look D (Mira F1): no scaling; the front slot is the z-10 tile at 96 and the only one with a state ring.
+  assert.match(html, /z-10"[^>]*><div[^>]*title="Scout"[^>]*data-state="waiting"/, 'the front slot is Scout, ringed');
+  assert.equal((html.slice(0, html.indexOf('<h2')).match(/data-state="/g) ?? []).length, 1, 'flankers wear no ring');
   reset();
 });
 
@@ -98,7 +100,7 @@ test('big faces: a 2-bot space with a state puts the 1st in front; quiet keeps l
   m.setMoodNeedsYou(['lin']);
   const html = m.render({ home: general, team: two });
   assert.deepEqual(faces(html), ['Ada', 'Lin'], 'order Lin, Ada becomes faces [Ada, Lin] with Lin in front');
-  assert.match(html, /z-10 scale-110[^>]*><div[^>]*title="Lin needs you"/);
+  assert.match(html, /z-10"[^>]*><div[^>]*title="Lin"[^>]*data-state="waiting"/);
   m.setMoodNeedsYou(['ada']);
   assert.deepEqual(faces(m.render({ home: general, team: [team[0]] })), ['Ada'], 'one bot stays as it is');
   reset();

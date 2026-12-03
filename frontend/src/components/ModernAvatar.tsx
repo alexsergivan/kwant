@@ -1,3 +1,4 @@
+import type { StatusKind } from '../statusLine';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { HardHat, useDevModeOn } from './DevModeSwitch';
 import { isKwantWorking, lastRunOf, liveRunOf, subscribeKwant } from '../kwantActivity';
@@ -52,6 +53,11 @@ interface ModernAvatarProps {
   land?: number;
   /** A finished piece of work the person hasn't seen yet: the tile wears the holo ring (earned). */
   done?: boolean;
+  /**
+   * The kind of the <StatusLine> shown next to this avatar. When set, the ring follows it and nothing else, so the ring
+   * and the word always say the same state (working and waiting rings, holo only on Done). 'none' keeps the tile bare.
+   */
+  lineKind?: StatusKind | 'none';
 }
 
 const noopUnsubscribe = () => undefined;
@@ -748,6 +754,8 @@ export const holoRingWidth = (size: number): number => (size >= 48 ? 2.5 : size 
 /** The buddy art is a whole number of px per cell: 12, 24, 36, 48 ... (below 24 px the art is the avatar). */
 export const buddyArtSize = (size: number): number => (size < 24 ? size : Math.max(12, Math.floor(size / 12) * 12));
 export type AvatarRing = 'working' | 'waiting' | 'done';
+/** A status line's kind as the avatar's ring: Stuck and Standing by wear none. */
+const LINE_RING: Record<StatusKind | 'none', AvatarRing | undefined> = { working: 'working', waiting: 'waiting', done: 'done', stuck: undefined, standing: undefined, none: undefined };
 
 const cellKey = ([x, y, w, h]: BuddyCell, i: number, prefix: string) => `${prefix}${x}-${y}-${w}-${h}-${i}`;
 const rect = (c: Creature, cell: BuddyCell, key: string, className?: string) => (
@@ -806,6 +814,7 @@ export const ModernAvatar: React.FC<ModernAvatarProps> = ({
   life,
   land,
   done = false,
+  lineKind,
 }) => {
   const turnWorking = useKwantWorking(kwantId);
   const working = moodOverride ? moodOverride === 'working' : turnWorking;
@@ -820,7 +829,10 @@ export const ModernAvatar: React.FC<ModernAvatarProps> = ({
   const shownMood: Mood = plain ? 'idle' : mood;
   const ringOn = working && !plain;
   const moodText = moodTextOverride ?? moodLabel(shownMood, name, restingUntilOf(kwantId));
-  const label = moodText ?? (shown ? statusText(name, shown) : name ? (ringOn ? `${name} is working…` : name) : undefined);
+  // Rigel S2: with a StatusLine beside it the avatar names only the bot; the line says the state, in the five words.
+  const label = lineKind !== undefined
+    ? (moodTextOverride ?? name)
+    : (moodText ?? (shown ? statusText(name, shown) : name ? (ringOn ? `${name} is working…` : name) : undefined));
   // Provider and model left the tile (new look D): the avatar's tooltip still names them.
   const badge = useModelBadge(modelBadge ? kwantId : undefined);
   const tip = badge && label ? `${label}\n${badge.label}` : (label ?? badge?.label);
@@ -835,6 +847,8 @@ export const ModernAvatar: React.FC<ModernAvatarProps> = ({
   // One ring at a time: waiting for you beats working beats done. None under 24 px or on an older reply row.
   const ring: AvatarRing | undefined = !tiled || plain
     ? undefined
+    : lineKind !== undefined
+      ? LINE_RING[lineKind]
     : shownMood === 'needs_you' || shown === 'needs_you'
       ? 'waiting'
       : ringOn || shown === 'working'

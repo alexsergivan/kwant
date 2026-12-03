@@ -123,8 +123,7 @@ test('ring CSS: 1.5 px outlines with a 2 px gap (working, warn), done wears the 
 test('reduced motion: breathe, blink and the spinner stop for the OS setting and for data-motion="reduce"', () => {
   const css = read('src/styles/modern.css');
   assert.match(css, /@keyframes kw-bd-breathe \{[^@]*translateY\(-1px\)/);
-  const media = css.slice(css.indexOf('@media (prefers-reduced-motion: reduce) {\n  .kw-bd > .kw-bd-art'));
-  assert.match(media, /^@media \(prefers-reduced-motion: reduce\) \{\n  \.kw-bd > \.kw-bd-art,\n  \.kw-avatar-working \.kw-bd-art \{ animation: none; \}/);
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{\n  \/\* Rigel M1[^\n]*\n  \.kw-bd > \.kw-bd-art,\n  \.kw-bd\[data-state='working'\] > \.kw-bd-art,\n  \.kw-avatar-working \.kw-bd-art \{ animation: none; \}/);
   assert.match(css, /:root\[data-motion='reduce'\] \.kw-bd > \.kw-bd-art,\n:root\[data-motion='reduce'\] \.kw-avatar-working \.kw-bd-art \{ animation: none; \}/);
   assert.match(css, /:root\[data-motion='reduce'\] \.kw-bd \.kw-bd-lids \{ display: none !important; animation: none; \}/);
   assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{ \.kw-sl \.kw-sl-icon \{ animation: none !important; \} \}/);
@@ -185,4 +184,67 @@ test('StatusLine is used in sidebar rows, the chat header and team cards', () =>
   assert.match(read('src/components/Sidebar.tsx'), /<StatusLine\n\s+\{\.\.\.sl\}/);
   assert.match(read('src/components/ChatView.tsx'), /<StatusLine[\s\S]{0,400}data-head-status/);
   assert.match(read('src/components/BotHome.tsx'), /data-team-card=\{k\.id\}[\s\S]{0,1200}<StatusLine \{\.\.\.line\} \/>/);
+});
+
+// ---- Design check (Mira F1-F4) and QA (Rigel M1, S1, S2) fixes ----
+
+test('the ring follows the StatusLine beside it: done wears holo only with "Done", stuck and standing wear none', () => {
+  const state = (html) => html.match(/data-state="(\w+)"/)?.[1];
+  // A finished mood next to a "Standing by" line: no holo (the old mismatch).
+  assert.equal(state(s.avatar({ size: 32, mood: 'finished', lineKind: 'standing' })), undefined);
+  assert.equal(state(s.avatar({ size: 32, mood: 'finished', lineKind: 'done' })), 'done');
+  assert.equal(state(s.avatar({ size: 32, done: true, lineKind: 'stuck' })), undefined);
+  assert.equal(state(s.avatar({ size: 32, status: 'needs_you', lineKind: 'waiting' })), 'waiting');
+  assert.equal(state(s.avatar({ size: 32, mood: 'working', lineKind: 'working' })), 'working');
+  assert.equal(state(s.avatar({ size: 96, mood: 'working', lineKind: 'none' })), undefined);
+  // For every kind, the ring is exactly the line's ring.
+  const want = { working: 'working', waiting: 'waiting', done: 'done', stuck: undefined, standing: undefined };
+  for (const [kind, ring] of Object.entries(want)) assert.equal(state(s.avatar({ size: 32, mood: 'finished', lineKind: kind })), ring, kind);
+  // With a line beside it, the avatar's name carries no old dot word ("Needs you", "Available").
+  assert.doesNotMatch(s.avatar({ size: 32, status: 'available', lineKind: 'standing' }), /title="[^"]*Available/);
+});
+
+test('a stuck or done row reads Stuck or Done with its own detail, never Standing by', () => {
+  assert.deepEqual(s.rowStatus({ busyLine: 'Stuck: the supplier site is down', warn: false, asked: false, attRank: 2, attLine: true, status: 'available' }), { kind: 'stuck', detail: 'the supplier site is down' });
+  assert.deepEqual(s.rowStatus({ busyLine: 'Finished: legend under the plot', warn: false, asked: false, attRank: 4, attLine: true, status: 'available' }), { kind: 'done', detail: 'legend under the plot' });
+});
+
+test('an ask reads "asked a question" in the Needs you box and on the team row alike', () => {
+  const r = s.rowStatus({ busyLine: 'Asked you a question', warn: true, asked: true, status: 'needs_you' });
+  assert.deepEqual(r, { kind: 'waiting', detail: 'asked a question' });
+  assert.equal(s.busyStatus('Asked you a question').detail, r.detail);
+});
+
+test('Sidebar: team rows take the bot own stuck/done item; the ring comes from the row line; no holo in Needs you', () => {
+  const src = read('src/components/Sidebar.tsx');
+  assert.match(src, /const ownAtt = !pin && !chat \? attention\?\.find\(\(a\) => a\.kwant\.id === k\.id && \(a\.rank === 2 \|\| a\.rank === 4\)\)/);
+  assert.match(src, /const att = pin\?\.att \?\? chat\?\.att \?\? ownAtt;/);
+  assert.match(src, /lineKind=\{ringKind\}/);
+  assert.match(src, /pin && pin\.att\.rank <= PINNED_RANK && sl\.kind === 'done' \? 'none' : sl\.kind/);
+  assert.match(src, /wrap=\{!!\(\(chat \|\| pin\) && \(asked \|\| attLine\)\)\}/);
+  assert.doesNotMatch(src, /statusText\(k\.name, status\)/);
+});
+
+test('team home hero: three tiles at 96, no scaling, 12 px overlap, squircle knock-out, ring only on the lead', () => {
+  const src = read('src/components/BotHome.tsx');
+  const hero = src.slice(src.indexOf('data-hero-faces'), src.indexOf('shown.length === 0 && <Sparkles'));
+  assert.match(hero, /size=\{96\}/);
+  assert.doesNotMatch(hero, /scale-110|size=\{72\}|rounded-2xl ring-4/);
+  assert.match(hero, /-ml-3/);
+  assert.match(hero, /className="kw-bd-knock"/);
+  assert.match(hero, /lineKind=\{isLead \? moodStatus\(moods\[k\.id\]\)\.kind : 'none'\}/);
+  assert.match(src, /size=\{32\} kwantId=\{k\.id\} lineKind=\{line\.kind\}/);
+  const css = read('src/styles/modern.css');
+  assert.match(css, /\.kw-bd-knock \{ box-shadow: 0 0 0 3px var\(--kw-surface-main/);
+  assert.match(read('src/components/ChatView.tsx'), /lineKind=\{headLine\.kind\}/);
+});
+
+test('OS reduced motion beats the working breathe: the media query names the working selector itself (Rigel M1)', () => {
+  const css = read('src/styles/modern.css');
+  const at = css.indexOf("@media (prefers-reduced-motion: reduce) {\n  /* Rigel M1");
+  assert.ok(at > 0);
+  const block = css.slice(at, css.indexOf('}', css.indexOf('animation: none', at)) + 1);
+  // The working rule outside: .kw-bd[data-state='working'] > .kw-bd-art (0,3,0). The reduce rule must match it.
+  assert.match(block, /\.kw-bd\[data-state='working'\] > \.kw-bd-art,/);
+  assert.match(block, /animation: none/);
 });

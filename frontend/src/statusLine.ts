@@ -28,8 +28,8 @@ const strip = (line: string, re: RegExp): string | undefined => {
   return rest || undefined;
 };
 
-/** "Done: x" / "Finished: x" / "Failed: x" lose the lead word, which the coloured word already says. */
-const unprefix = (d?: string): string | undefined => d?.replace(/^(Done|Finished|Failed):\s*/, '') || undefined;
+/** "Done: x" / "Finished: x" / "Failed: x" / "Stuck: x" lose the lead word, which the coloured word already says. */
+const unprefix = (d?: string): string | undefined => d?.replace(/^(Done|Finished|Failed|Stuck):\s*/, '') || undefined;
 
 /** A busy line from busyLines() as kind, word and detail. */
 export function busyStatus(line: string): StatusLineValue {
@@ -61,7 +61,11 @@ export interface RowStatusInput {
 /** The sidebar row's status line. Waiting for you replaces the old "!" on the avatar and the amber line. */
 export function rowStatus(r: RowStatusInput): StatusLineValue {
   if (r.busyLine) {
-    if (r.asked) return { kind: 'waiting', detail: r.busyLine };
+    // Mira F3: an ask reads the same everywhere ("asked a question"), in the Needs you box and on the team row.
+    if (r.asked) {
+      const b = busyStatus(r.busyLine);
+      return b.kind === 'waiting' ? b : { kind: 'waiting', detail: r.busyLine };
+    }
     if (r.attLine && r.attRank === 2) return { kind: 'stuck', detail: unprefix(r.busyLine) };
     if (r.attLine && r.attRank === 4) return { kind: 'done', detail: unprefix(r.busyLine) };
     if (r.attLine) return { kind: 'waiting', detail: r.busyLine };

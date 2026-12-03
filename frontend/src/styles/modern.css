@@ -138,6 +138,8 @@
   -webkit-mask-composite: xor;
   mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
 }
+/* A stacked tile's knock-out (team-home hero): a ring of page colour that follows the squircle. */
+.kw-bd-knock { box-shadow: 0 0 0 3px var(--kw-surface-main, #120e26); }
 .kw-bd-lids { display: none; }
 @keyframes kw-bd-breathe {
   0% { transform: translateY(0); }
@@ -152,7 +154,9 @@
 .kw-avatar-working .kw-bd-art { animation: kw-bd-breathe var(--kw-dur-ambient, 2400ms) steps(1, end) infinite; }
 .kw-bd[data-state='working'] .kw-bd-lids { display: inline; opacity: 0; animation: kw-bd-blink 5000ms steps(1, end) infinite; }
 @media (prefers-reduced-motion: reduce) {
+  /* Rigel M1: name the working rule here too, or its higher specificity keeps the breathe running. */
   .kw-bd > .kw-bd-art,
+  .kw-bd[data-state='working'] > .kw-bd-art,
   .kw-avatar-working .kw-bd-art { animation: none; }
   .kw-bd .kw-bd-lids { display: none !important; animation: none; }
 }

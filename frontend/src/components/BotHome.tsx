@@ -105,12 +105,27 @@ export const BotHome: React.FC<BotHomeProps> = ({ home, team = [], prompts, canR
             <ModernAvatar role={bot.avatar_sprite} name={bot.name} size={96} kwantId={bot.id} asleep={asleep} className="rounded-2xl shadow-raised" life="full" />
           </span>
         ) : (
-          <span className="relative flex -space-x-5" aria-hidden="true">
-            {faces.map((k, i) => (
-              <span key={k.id} className={`kw-float rounded-2xl ring-4 ring-[var(--kw-surface-main)] ${i === 1 ? 'z-10 scale-110' : ''}`} style={{ animationDelay: `${i * 300}ms` }}>
-                <ModernAvatar role={k.avatar_sprite} name={k.name} size={72} kwantId={k.id} asleep={asleep} life="full" />
-              </span>
-            ))}
+          // Mira F1: three Lantern tiles at 96 (no scaling, so the 12-grid stays on whole pixels), overlapping 12 px; the
+          // knock-out is on the tile itself so it follows the squircle. Only the lead wears its state ring: the flankers
+          // are who is here, and the cards below say each one's state.
+          <span className="relative flex" aria-hidden="true" data-hero-faces="">
+            {faces.map((k, i) => {
+              const isLead = lead0 && k.id === shown[0].id;
+              return (
+                <span key={k.id} className={`kw-float relative ${i > 0 ? '-ml-3' : ''} ${isLead ? 'z-10' : ''}`} style={{ animationDelay: `${i * 300}ms` }}>
+                  <ModernAvatar
+                    role={k.avatar_sprite}
+                    name={k.name}
+                    size={96}
+                    kwantId={k.id}
+                    asleep={asleep}
+                    life="full"
+                    className="kw-bd-knock"
+                    lineKind={isLead ? moodStatus(moods[k.id]).kind : 'none'}
+                  />
+                </span>
+              );
+            })}
             {shown.length === 0 && <Sparkles size={56} className="text-sky-200" />}
           </span>
         )}
@@ -151,7 +166,7 @@ export const BotHome: React.FC<BotHomeProps> = ({ home, team = [], prompts, canR
                   data-lead={leads ? '' : undefined}
                   data-hero-state={heroState(moods[k.id]) ?? undefined}
                 >
-                  <ModernAvatar role={k.avatar_sprite} name={k.name} size={32} kwantId={k.id} />
+                  <ModernAvatar role={k.avatar_sprite} name={k.name} size={32} kwantId={k.id} lineKind={line.kind} />
                   <div className="min-w-0 flex-1">
                     <p className="flex min-w-0 items-baseline gap-1 text-body font-semibold text-zinc-100">
                       <span className="truncate">{k.name}</span>

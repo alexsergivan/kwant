@@ -317,7 +317,8 @@ test('0.9.8 #7: a bot pinned to a signed-out engine with failover off gets no gr
   assert.match(side, /const pinnedTip = pinnedCantRun\(k, engines\.engines\);\n\s+const status = asked \? 'needs_you' : statusOf\(k\.id, botStatus, pinnedTip \? false : canRun\);/);
   // Pixel's FIX on #1186: the same ternary now also feeds the row button's hover title (avatarStatusTitle),
   // so it is hoisted into a const the avatar span reads instead of repeating the expression inline.
-  assert.match(side, /const avatarStatusTitle = status === 'cant_run' \? pinnedTip \?\? "Can't run yet: no account works here" : statusText\(k\.name, status\);/);
+  // new look D (Rigel S2): otherwise the tooltip says the row's StatusLine words.
+  assert.match(side, /const avatarStatusTitle = status === 'cant_run' \? pinnedTip \?\? "Can't run yet: no account works here" : `\$\{k\.name\} · \$\{statusLineText\(sl\)\}`;/);
   assert.match(side, /title=\{avatarStatusTitle\}/);
 });
 

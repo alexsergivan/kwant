@@ -7,8 +7,8 @@ import { ModernAvatar, modelBadgeSnapshot, useModelBadge } from './ModernAvatar'
 import { playSfx } from '../audio/chiptune';
 import { badgeText } from '../away';
 import { canRunNow, engineTip, isUsable, pinnedCantRun, type RunsOn } from '../engines';
-import { statusOf, statusText, type BotStatus } from '../botStatus';
-import { rowStatus } from '../statusLine';
+import { statusOf, type BotStatus } from '../botStatus';
+import { rowStatus, statusLineText } from '../statusLine';
 import { StatusLine } from './StatusLine';
 import { EnginesApi, useEngines } from '../useEngines';
 import { claudeNeedsSignIn } from '../claudeLogin';
@@ -641,7 +641,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const botRow = (k: Kwant, team?: Team, chat?: { needs?: NeedsYouRow; att?: AttentionRow<Kwant> }, pin?: { att: AttentionRow<Kwant>; alsoIn?: string }) => {
     // Phones never light a row: the list is a launcher, and coming back to it shows no stale selection
     const active = !phone && onChat && !isChannel && selectedId === k.id;
-    const att = pin?.att ?? chat?.att;
+    // Mira F2: a team or plain row (no pin, no chat) still says what broke or finished, from the bot's own attention
+    // item, even when the same bot is also pinned in Needs you; the ring follows the same line.
+    const ownAtt = !pin && !chat ? attention?.find((a) => a.kwant.id === k.id && (a.rank === 2 || a.rank === 4)) : undefined;
+    const att = pin?.att ?? chat?.att ?? ownAtt;
     const asked = chat?.needs ?? (att?.rank === 1 ? att.needs : undefined);
     // H5 ranks 2–4 say what broke (Stuck), what waits for review (Waiting for you, 0.9 V1) or what finished (Done);
     // a review that needs you is Waiting for you too (statusLine.ts rowStatus).
@@ -722,7 +725,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
     // dropped what those conveyed too (needs-you count, lead, the approvals mark). Both are rebuilt here
     // from the same pieces, via modelBadgeSnapshot (a plain read, not useModelBadge: botRow runs a variable
     // number of times per render across several .map()s, so a real hook can't be called in it).
-    const avatarStatusTitle = status === 'cant_run' ? pinnedTip ?? "Can't run yet: no account works here" : statusText(k.name, status);
+    const sl = rowStatus({ busyLine, warn, asked: !!asked, attRank: att?.rank, attLine: !!attLine && busyLine === attLine, status, doneLine, title: k.title });
+    // Rigel S2: the avatar's tooltip says the same five words as the row's StatusLine, never the old dot labels.
+    const avatarStatusTitle = status === 'cant_run' ? pinnedTip ?? "Can't run yet: no account works here" : `${k.name} · ${statusLineText(sl)}`;
     const busyTitle = busyLine ? (fullLine ? undefined : busyLine === busyKwants[k.id] ? busyTitles?.[k.id] ?? busyLine : busyLine) : doneLine;
     const needsLabel = needs > 0 && !asked ? `Needs you (${needs})` : undefined;
     const leadLabel = isLead ? `Leads @${team!.name}` : undefined;
@@ -734,7 +739,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
           .filter(Boolean)
           .join('\n');
     const rowDescribedBy = [tipId, pin?.alsoIn ? `pin-also-${k.id}` : null].filter(Boolean).join(' ') || undefined;
-    const sl = rowStatus({ busyLine, warn, asked: !!asked, attRank: att?.rank, attLine: !!attLine && busyLine === attLine, status, doneLine, title: k.title });
+    // Mira F4: holo never sits inside the Needs you box (D6); a Done row there keeps the green word, without the foil.
+    const ringKind = pin && pin.att.rank <= PINNED_RANK && sl.kind === 'done' ? 'none' : sl.kind;
     return (
       <div
         key={`${pin ? 'pin' : chat ? 'chat' : team?.id ?? 'none'}:${k.id}`}
@@ -765,7 +771,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           className="absolute inset-0 rounded-xl cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 data-[arrived]:outline data-[arrived]:outline-2 data-[arrived]:outline-sky-400"
         />
         <span className="shrink-0" title={avatarStatusTitle}>
-          <ModernAvatar role={k.avatar_sprite} name={k.name} size={32} status={warn ? 'needs_you' : status} kwantId={k.id} life="list" done={sl.kind === 'done'} />
+          <ModernAvatar role={k.avatar_sprite} name={k.name} size={32} status={warn ? 'needs_you' : status} kwantId={k.id} life="list" lineKind={ringKind} />
         </span>
         <div className="flex-1 min-w-0">
           {/* The name line never changes on hover: padding it here made the name wrap and the row jump */}
@@ -869,7 +875,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               avatar's "!" and the amber dot. An idle row says "Standing by · <title>". */}
           <StatusLine
             {...sl}
-            wrap={!!(chat && (asked || attLine))}
+            wrap={!!((chat || pin) && (asked || attLine))}
             className={`${actionRoom}${!phone && hasRowActions ? ' min-h-[1.125rem]' : ''}`}
             title={busyLine ? busyTitle ?? null : doneLine ?? k.title ?? null}
             data={busyLine ? { 'data-bot-busy': '' } : doneLine ? { 'data-bot-done': '' } : undefined}
