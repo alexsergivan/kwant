@@ -897,6 +897,7 @@ mod tests {
             let id = top(q, Some(sc)).unwrap_or_else(|| panic!("{q:?} on {}: not found", sc.id));
             assert!(on_screen(entry(id).unwrap(), sc), "{q:?} on {}: {id}", sc.id);
         }
+        assert_eq!(top("How do I turn it off?", Some(&jar)), Some("feature-idea-jar-switch"));
         assert_ne!(top("How do I turn it off?", Some(&jar)), top("How do I turn it off?", None));
         // with no screen, "this" names nothing
         assert_eq!(top("What does this do?", None), None);

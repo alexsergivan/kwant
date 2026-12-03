@@ -471,7 +471,9 @@
     "keywords": [
       "idea jar",
       "drop an idea",
-      "ideas"
+      "ideas",
+      "turn off the idea jar",
+      "turn on the idea jar"
     ],
     "screens": [
       "jar"
