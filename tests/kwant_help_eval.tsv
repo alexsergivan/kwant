@@ -1,5 +1,6 @@
 # kwant_help eval (pip-smarter P1). group<TAB>question<TAB>expected[<TAB>screen id<TAB>screen path].
 # expected: entry id (a|b: either), NOT_FOUND, or versions:<newest first>[+fixed]. See src/kwant_manual_eval.rs.
+# @0 is the newest changelog version, @1 the one before it: lines about the latest or "since" use them.
 # chips: every suggested question in frontend/src/guide.ts, with the screen the panel shows it on.
 chips	What does Pocket apps do?	feature-pocket-apps-switch|docs-pocket-apps	settings/app/bots	Settings › All spaces › Bots on their own
 chips	Is it safe to turn on?	feature-pocket-apps-switch|feature-bots-on-their-own|docs-pocket-apps-3	settings/app/bots	Settings › All spaces › Bots on their own
@@ -43,18 +44,18 @@ chips	What's new in 0.10.6?	versions:0.10.6
 # everyday: what people type (eval/everyday-50.txt), no screen.
 everyday	What's is new in kwant 0.10.1 - 0.10.6?	versions:0.10.6,0.10.5,0.10.4,0.10.3,0.10.2,0.10.1
 everyday	What's new in kwant 0.10.1 - 0.10.6?	versions:0.10.6,0.10.5,0.10.4,0.10.3,0.10.2,0.10.1
-everyday	What's new since 0.10.3?	versions:0.10.6,0.10.5,0.10.4
-everyday	What changed in the last few versions?	versions:0.10.6,0.10.5,0.10.4
-everyday	What's new?	versions:0.10.6
-everyday	What's is new?	versions:0.10.6
+everyday	What's new since @3?	versions:@0,@1,@2
+everyday	What changed in the last few versions?	versions:@0,@1,@2
+everyday	What's new?	versions:@0
+everyday	What's is new?	versions:@0
 everyday	What's new in 0.10.4?	versions:0.10.4
 everyday	What was fixed in 0.10.5?	versions:0.10.5+fixed
 everyday	When did Pip arrive?	whatsnew-0.10.6-pip-guide
 everyday	Which version added Split costs?	whatsnew-0.10.3-split-costs
-everyday	Release notes	versions:0.10.6
-everyday	Show me the changelog	versions:0.10.6
-everyday	What's new in the latest update?	versions:0.10.6
-everyday	What did the last update fix?	versions:0.10.6+fixed
+everyday	Release notes	versions:@0
+everyday	Show me the changelog	versions:@0
+everyday	What's new in the latest update?	versions:@0
+everyday	What did the last update fix?	versions:@0+fixed
 everyday	How do I add a Claude account?	feature-accounts-add
 everyday	How do I make a team?	feature-team-make
 everyday	How do I turn on pocket apps?	feature-pocket-apps-switch
@@ -100,17 +101,17 @@ not-in-kwant	Does kwant have a Windows phone app?	NOT_FOUND
 not-in-kwant	Can I video call my bots?	NOT_FOUND
 # versions: the brief's cases.
 versions	What's is new in kwant 0.10.1 - 0.10.6?	versions:0.10.6,0.10.5,0.10.4,0.10.3,0.10.2,0.10.1
-versions	what's new since 0.10.3	versions:0.10.6,0.10.5,0.10.4
-versions	what changed in the last 3 versions	versions:0.10.6,0.10.5,0.10.4
+versions	what's new since @3	versions:@0,@1,@2
+versions	what changed in the last 3 versions	versions:@0,@1,@2
 versions	what was fixed in 0.10.5	versions:0.10.5+fixed
 versions	What's new in 0.10.4?	versions:0.10.4
 versions	what's new in 0.99.0	NOT_FOUND
-versions	what's new from 0.10.5	versions:0.10.6,0.10.5
-versions	what's new after 0.10.4	versions:0.10.6,0.10.5
+versions	what's new from @1	versions:@0,@1
+versions	what's new after @2	versions:@0,@1
 versions	release notes between 0.10.2 and 0.10.4	versions:0.10.4,0.10.3,0.10.2
 versions	what's new 0.10.2 to 0.10.3	versions:0.10.3,0.10.2
 versions	what's new in 0.10.3–0.10.4	versions:0.10.4,0.10.3
-versions	last 2 updates	versions:0.10.6,0.10.5
-versions	what's new since 0.10.6	NOT_FOUND
+versions	last 2 updates	versions:@0,@1
+versions	what's new since @0	NOT_FOUND
 versions	what's new in 9.9.9	NOT_FOUND
 versions	How do I update kwant?	feature-whats-new|docs-docs-install-6

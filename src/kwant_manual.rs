@@ -819,6 +819,16 @@ mod tests {
     }
 
     #[test]
+    fn eval_at_n_is_the_nth_newest_changelog_version() {
+        let list = changelog_versions();
+        let (v0, v1) = (list[0].version.unwrap(), list[1].version.unwrap());
+        assert_eq!(eval::relative("since @1\tversions:@0"), format!("since {v1}\tversions:{v0}"));
+        assert_eq!(eval::relative("me@ x @"), "me@ x @");
+        assert_eq!(eval::relative("0.10.4"), "0.10.4");
+        assert!(std::panic::catch_unwind(|| eval::relative("@9999")).is_err());
+    }
+
+    #[test]
     fn version_questions_and_ranges() {
         // Oleks's question (pip-smarter): a range, both ends included, newest first
         let v = versions("What's is new in kwant 0.10.1 - 0.10.6?");
@@ -827,10 +837,12 @@ mod tests {
         for q in ["what changed from 0.10.1 to 0.10.6", "whats new 0.10.1–0.10.6", "what's new between 0.10.6 and 0.10.1"] {
             assert_eq!(listed(&versions(q)), listed(&v), "{q}");
         }
-        // since/after leave the named version out, from keeps it
-        assert_eq!(listed(&versions("what's new since 0.10.3")), ["0.10.6", "0.10.5", "0.10.4"]);
-        assert_eq!(listed(&versions("what changed after 0.10.4")), ["0.10.6", "0.10.5"]);
-        assert_eq!(listed(&versions("what's new from 0.10.4")), ["0.10.6", "0.10.5", "0.10.4"]);
+        // since/after leave the named version out, from keeps it (@N: the Nth newest, so these
+        // hold after every release)
+        let at = |q: &str| listed(&versions(&eval::relative(q))).join(",");
+        assert_eq!(at("what's new since @3"), eval::relative("@0,@1,@2"));
+        assert_eq!(at("what changed after @2"), eval::relative("@0,@1"));
+        assert_eq!(at("what's new from @2"), eval::relative("@0,@1,@2"));
         // the last N, newest first
         let last = versions("what's new in the last 3 versions?");
         assert_eq!(last.list.len(), 3);
