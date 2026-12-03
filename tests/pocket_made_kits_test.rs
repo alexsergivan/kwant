@@ -481,6 +481,24 @@ async fn an_imported_app_tells_guests_it_came_from_a_file_and_never_names_the_fi
     assert_eq!(g.body["view"]["app"], want, "{}", g.text);
     assert!(!g.text.contains("Sarah"), "{}", g.text);
 
+    // Saving the imported version as a kit keeps it `imported` (the label isn't laundered), and a
+    // pocket made from that kit still says "file"; the bot's own version saves as `mine`
+    let r = send(&t, "POST", "/api/pocket-kits", Some(json!({ "code": code }))).await;
+    assert_eq!((r.status, r.body["source"].as_str()), (StatusCode::CREATED, Some(kits_api::IMPORTED)), "{}", r.body);
+    let resaved = r.body["id"].as_str().unwrap().to_string();
+    let r = send(&t, "POST", "/api/pocket-kits", Some(json!({ "code": code, "version": v2 }))).await;
+    assert_eq!((r.status, r.body["source"].as_str()), (StatusCode::CREATED, Some(kits_api::MINE)), "{}", r.body);
+    let r = send(&t, "POST", &format!("/api/pocket-kits/{resaved}/pocket"), None).await;
+    assert_eq!((r.status, &r.body["pocket"]["imported"]), (StatusCode::CREATED, &json!(true)), "{}", r.body);
+    let again = r.body["pocket"]["code"].as_str().unwrap().to_string();
+    let again_host = r.body["host_key"].as_str().unwrap().to_string();
+    pass(&t, &again, 1).await;
+    versions::go_live(&t.state, &again, 1).await.unwrap();
+    let again_key = guest_key(&t, &again, "Cy", "198.51.100.9").await;
+    let [g, _, _] = states(&t, &again, &again_key, &again_host).await;
+    assert_eq!(g.body["view"]["app"], want, "{}", g.text);
+    assert!(!g.text.contains("Sarah"), "{}", g.text);
+
     // A pocket whose own bot made the version with the same spec: `by`, no `from`
     let r = send(&t, "POST", "/api/pockets", Some(json!({ "kit": "made", "spec": named.clone() }))).await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
