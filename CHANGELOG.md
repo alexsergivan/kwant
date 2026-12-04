@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## Unreleased
 
 ### Fixed
-- Custom pocket apps: one app keeps at most 3 drafts waiting for their check, so a bot drafting in a loop can't push other drafts back, and the check's own test pocket no longer shows in your pocket list while it runs (#PR)
+- Custom pocket apps: one app keeps at most 3 drafts waiting for their check, so a bot drafting in a loop can't push other drafts back, and the check's own test pocket no longer shows in your pocket list while it runs (#1640)
 
 ## [Mac 0.10.9] - 2026-12-04
 
