@@ -2376,7 +2376,7 @@ impl TurnOpts {
     }
 
     pub(super) fn no_park(&self) -> bool {
-        self.retried || self.discussion.is_some() || self.no_tools || self.fresh_eyes || self.purpose.as_deref() == Some(super::dev::tickets::BRIEF_PURPOSE)
+        self.retried || self.discussion.is_some() || self.no_tools || self.fresh_eyes || super::dev::reading_purpose(self.purpose.as_deref())
     }
 
     /// The link to open in the bot browser before the turn: only a full link in the person's own
@@ -2499,7 +2499,7 @@ fn turn_plan(opts: &TurnOpts, current: Option<&Message>, recent: &[&str], git_re
     let person = current.filter(|m| opts.nav_prompt.is_some() && is_persons(m));
     crate::router::delivery::plan_for_turn(crate::router::delivery::TurnPlanInput {
         no_tools: opts.no_tools,
-        read_only: opts.purpose.as_deref() == Some(super::dev::tickets::BRIEF_PURPOSE),
+        read_only: super::dev::reading_purpose(opts.purpose.as_deref()),
         fresh_eyes: opts.fresh_eyes,
         carried: opts
             .delivery
@@ -3219,7 +3219,7 @@ async fn run_kwant_turn_inner(
         // tier. Its plan by `delivery::plan_for_turn`'s rules: the carried one, else the job's plan
         // for the person's message this turn answers, else that message's words. A prompt kwant or a
         // bot wrote (hand-off, routine, mission, decide round) answers no message: no plan, no floor
-        let read_only = opts.purpose.as_deref() == Some(super::dev::tickets::BRIEF_PURPOSE);
+        let read_only = super::dev::reading_purpose(opts.purpose.as_deref());
         let newest = if opts.fresh_eyes { Vec::new() } else { db.list_messages(&tag.context_id, 1).await.unwrap_or_default() };
         let answered = super::delivery_plan::answered_message(newest.last(), &prompt);
         let job_plan = super::delivery_plan::plan_for_answer(&scope.job_id, answered.map(|m| m.id.as_str()));
@@ -3668,7 +3668,8 @@ async fn run_kwant_turn_inner(
         // Dev mode brief (J7) runs on Claude, whose hook holds every call to reading, or on Codex,
         // in its own read-only sandbox with the gateway's calls held the same way; never on an
         // engine that can be neither gated nor sandboxed, and never retried on one
-        let brief_turn = opts.purpose.as_deref() == Some(super::dev::tickets::BRIEF_PURPOSE);
+        // A project map drawing is held the same way
+        let brief_turn = super::dev::reading_purpose(opts.purpose.as_deref());
         let rehearse_blocked = if brief_turn {
             !engine.is_some_and(super::dev::tickets::brief_engine) || mcp_turn.is_none()
         } else {
@@ -3704,7 +3705,11 @@ async fn run_kwant_turn_inner(
             gave_up = Some(text);
         } else if attempts.is_empty() {
             let text = if brief_turn && (rehearse_blocked || had_attempts) {
-                super::dev::tickets::engine_refused_line(&target_kwant.name)
+                if opts.purpose.as_deref() == Some(super::dev::map::draw::MAP_PURPOSE) {
+                    super::dev::map::draw::engine_refused_line(&target_kwant.name)
+                } else {
+                    super::dev::tickets::engine_refused_line(&target_kwant.name)
+                }
             } else if rehearse_blocked {
                 format!("⚠️ [{}] A skill replay runs only on Claude, with kwant's tool checks on.", target_kwant.name)
             } else {
