@@ -399,7 +399,7 @@ pub enum RuntimeEvent {
     #[serde(rename = "goal_draft_failed", alias = "GoalDraftFailed")]
     GoalDraftFailed { space_id: String, kwant_id: String, reason: String },
     /// A Dev mode card was added or changed (plan §3.2); refetch `GET /api/spaces/:id/dev/…`.
-    /// `kind` is `landed`, `review` or `release_notes`; `status` `pending`, `ready`, `failed` or `stale`.
+    /// `kind` is `landed`, `review`, `release_notes` or `map` (a project map: id `map:<repo key>`); `status` `pending`, `ready`, `failed` or `stale`.
     #[serde(rename = "dev_card", alias = "DevCard")]
     DevCard { space_id: String, id: String, kind: String, status: String },
     /// B2: a bot's pre-push card was made or changed (fresh-eyes-audit.md §4); refetch

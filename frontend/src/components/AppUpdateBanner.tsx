@@ -8,10 +8,21 @@ import { openWhatsNew } from '../whatsNewSheet';
 const PHONE_QUERY = '(max-width: 767px)';
 const UPDATED_NOTE_MS = 10000;
 
-/** The shared update state; starts the one poller on first use. */
+const users = new WeakMap<UpdateController, number>();
+
+/** The shared update state; starts the one poller on first use and stops it when the last user unmounts
+ * (the status bar lives in the page now, so a test or a phone that unmounts it mustn't leave a timer behind). */
 export function useAppUpdate(ctrl: UpdateController = appUpdateController()) {
   const model = useSyncExternalStore(ctrl.subscribe, ctrl.get, ctrl.get);
-  useEffect(() => ctrl.start(), [ctrl]);
+  useEffect(() => {
+    users.set(ctrl, (users.get(ctrl) ?? 0) + 1);
+    ctrl.start();
+    return () => {
+      const left = (users.get(ctrl) ?? 1) - 1;
+      users.set(ctrl, left);
+      if (left === 0) ctrl.stop();
+    };
+  }, [ctrl]);
   return { model, ctrl };
 }
 

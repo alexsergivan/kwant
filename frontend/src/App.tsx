@@ -11,7 +11,7 @@ import { SpaceSettings, SpaceSettingsTab } from './components/SpaceSettings';
 import { OPEN_SPACE_DOCS_EVENT } from './keepFile';
 import { InboxPage } from './components/InboxPage';
 import type { MessageTarget } from './components/DoneDetail';
-import { AppSettingsPage, AppsSection, InboxTab, SettingsScope, SpaceView, appSettingsPageForRow, viewSegment } from './nav';
+import { AppSettingsPage, AppsSection, InboxTab, SettingsScope, SpaceView, appSettingsPageForRow, settingsScreen, viewSegment } from './nav';
 import { PHONE_QUERY } from './layout';
 import { useSettingsCover } from './settingsFocus';
 import { WhatsNewHost } from './components/WhatsNewSheet';
@@ -669,11 +669,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const whatsNewLatest = latestWhatsNew();
   // The screen Pip is asked about: a manual screen_id plus its real labels.
   const guideScreen: GuideScreen = (() => {
-    const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
-    if (spaceSettingsTab) {
-      if (settingsScope === 'app') return { id: appSettingsPage === 'general' ? 'settings/app' : `settings/app/${appSettingsPage}`, path: ['Settings', 'All spaces', cap(appSettingsPage)] };
-      return { id: `settings/${spaceSettingsTab}`, path: ['Settings', 'This space', cap(spaceSettingsTab)] };
-    }
+    if (spaceSettingsTab) return settingsScreen(settingsScope, spaceSettingsTab, appSettingsPage);
     if (page === 'inbox') return { id: 'inbox', path: ['Inbox'] };
     if (page === 'board') return { id: 'board', path: ['Mission board'] };
     if (page === 'jar') return { id: 'jar', path: ['Idea jar'] };
