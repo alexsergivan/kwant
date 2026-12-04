@@ -136,6 +136,17 @@ pub fn replace_output(text: &str) -> Value {
     })
 }
 
+/// 0.11: the PostToolUse answer that adds `text` for the model after a call's own output (the
+/// pre-push design note after a push that went).
+pub fn add_context(text: &str) -> Value {
+    json!({
+        "hookSpecificOutput": {
+            "hookEventName": "PostToolUse",
+            "additionalContext": text,
+        }
+    })
+}
+
 /// Writes the curl config (`url = "…"`, mode 0600) for this turn's hooks next to its MCP config.
 /// Removed when the returned guard drops.
 pub fn write_curl_config(config_dir: &Path, permission_url: &str) -> std::io::Result<ConfigFile> {
@@ -647,6 +658,11 @@ mod tests {
         other["session_id"] = json!("../x");
         other["transcript_path"] = json!("/home/o/../x.jsonl");
         assert_eq!(tool_results_dir(&other), None);
+        // 0.11: the pre-push design note goes after a Bash call's own output, which stays
+        let out = add_context("The push went. kwant's design check found 1 AI-design tell");
+        assert_eq!(out["hookSpecificOutput"]["hookEventName"], "PostToolUse");
+        assert_eq!(out["hookSpecificOutput"]["additionalContext"], "The push went. kwant's design check found 1 AI-design tell");
+        assert!(out["hookSpecificOutput"].get("updatedMCPToolOutput").is_none());
         let out = replace_output("Image saved in this chat as flux-generate_image-1.png (id a1); the person sees it there.");
         assert_eq!(out["hookSpecificOutput"]["hookEventName"], "PostToolUse");
         assert_eq!(out["hookSpecificOutput"]["updatedMCPToolOutput"][0]["type"], "text");

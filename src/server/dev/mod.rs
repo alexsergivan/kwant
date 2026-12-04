@@ -4,12 +4,13 @@
 //! `generate` turns them into cards. The production floor lives in `crate::mcp::prod_floor`.
 //!
 //! Lin owns `facts`, `routes`, `poller`, `post`, `repo`, `backup` and `floor`; Vega owns `generate`, `landed`,
-//! `review`, `risk`, `tamper`, `notes`, `source` and `web_guidance`; Juno owns `scan`, `forge`,
+//! `review`, `risk`, `tamper`, `notes`, `source` and `web_guidance`; Juno owns `scan`, `design`, `forge`,
 //! `atlassian` and `fix_it`; `tickets` is split per its api.md §1.1 (Juno: `source`, `pickup`, `store`, `routes`;
 //! Vega: `brief*`, `tools`, `links`, `mission`, `prompt`; `hooks` and `seam` are the join).
 
 pub mod atlassian;
 pub mod backup;
+pub mod design;
 pub mod facts;
 pub mod fix_it;
 pub mod floor;
