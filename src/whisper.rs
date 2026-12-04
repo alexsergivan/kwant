@@ -14,6 +14,10 @@ const RELEASES: &str = "https://github.com/ggml-org/whisper.cpp/releases/downloa
 const MODEL: &str = "ggml-base-q5_1.bin";
 const MODEL_URL: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base-q5_1.bin";
 const MODEL_SHA256: &str = "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898";
+/// Silero VAD (885 KB) finds the voice in a recording. Without it Whisper makes up words for silence and noise.
+const VAD: &str = "ggml-silero-v6.2.0.bin";
+const VAD_URL: &str = "https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v6.2.0.bin";
+const VAD_SHA256: &str = "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987";
 const MAX_DOWNLOAD: usize = 128 << 20;
 /// Longest wait for one recording (10 minutes of speech on a slow computer).
 pub const TIMEOUT: Duration = Duration::from_secs(300);
@@ -73,6 +77,10 @@ pub fn model(data_dir: &Path) -> PathBuf {
     dir(data_dir).join(MODEL)
 }
 
+pub fn vad(data_dir: &Path) -> PathBuf {
+    dir(data_dir).join(VAD)
+}
+
 /// The downloaded `whisper-cli`, else one the person installed (Homebrew).
 pub fn cli(data_dir: &Path) -> Option<PathBuf> {
     pin()
@@ -112,12 +120,17 @@ pub async fn install(data_dir: &Path, log: &(dyn Fn(String) + Send + Sync)) -> R
     if model(data_dir).is_file() {
         return Ok(());
     }
+    let vad = vad(data_dir);
+    tokio::fs::write(&vad, download(VAD_URL, VAD_SHA256, log).await?).await.map_err(fail)?;
     let bytes = download(MODEL_URL, MODEL_SHA256, log).await?;
     let part = dir.join(format!("{MODEL}.part"));
     tokio::fs::write(&part, bytes).await.map_err(fail)?;
     let cli = cli(data_dir).ok_or("whisper-cli is missing")?;
     log("  trying it on a second of silence".into());
-    run(&cli, &part, &silence(), None).await.map_err(|e| format!("whisper-cli doesn't work on this computer: {e}"))?;
+    // First without the VAD, which would keep the silence from ever reaching the model
+    for vad in [None, Some(vad.as_path())] {
+        run(&cli, &part, vad, &silence(), None).await.map_err(|e| format!("whisper-cli doesn't work on this computer: {e}"))?;
+    }
     tokio::fs::rename(&part, model(data_dir)).await.map_err(fail)
 }
 
@@ -150,26 +163,39 @@ async fn download(url: &str, sha256: &str, log: &(dyn Fn(String) + Send + Sync))
     Ok(out)
 }
 
-/// The words in a WAV recording. `lang`: an ISO-639-1 hint; without one whisper.cpp listens for it.
+/// 4 seconds of 16 kHz mono 16-bit sound: from here on Whisper hears the language itself.
+const HINT_BYTES: usize = 4 * 32_000;
+
+/// The words in a WAV recording. `lang`: an ISO-639-1 hint for a short one; else whisper.cpp listens for it.
 pub async fn transcribe(data_dir: &Path, wav: &[u8], lang: Option<&str>) -> Result<String, &'static str> {
     let cli = cli(data_dir).ok_or("Dictation was removed from kwant's computer. Install it again in Apps & accounts.")?;
-    run(&cli, &model(data_dir), wav, lang).await.map_err(|e| {
+    // Not there when dictation was installed before kwant used it
+    let vad = Some(vad(data_dir)).filter(|p| p.is_file());
+    run(&cli, &model(data_dir), vad.as_deref(), wav, lang).await.map_err(|e| {
         tracing::warn!(error = %e, "whisper-cli failed");
         "kwant's computer couldn't turn the recording into text."
     })
 }
 
-async fn run(cli: &Path, model: &Path, wav: &[u8], lang: Option<&str>) -> Result<String, String> {
-    let lang = lang.filter(|l| LANGS.contains(&format!(" {l} "))).unwrap_or("auto");
+async fn run(cli: &Path, model: &Path, vad: Option<&Path>, wav: &[u8], lang: Option<&str>) -> Result<String, String> {
+    // Told the wrong language Whisper translates, and people don't always speak their browser's. So the hint
+    // only counts for a recording too short for Whisper to tell
+    let lang = lang.filter(|l| wav.len() < HINT_BYTES && LANGS.contains(&format!(" {l} "))).unwrap_or("auto");
     let mut cmd = tokio::process::Command::new(cli);
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    if let Some(vad) = vad {
+        // A second on each side of a voice stays: with whisper.cpp's own 30 ms a first word can get lost
+        cmd.arg("--vad").arg("-vm").arg(vad).args(["-vsd", "1000", "-vp", "1000"]);
+    }
     let mut child = cmd
         .arg("-m")
         .arg(model)
-        // No times, only the words, no "[music]". With the recording on stdin, whisper.cpp makes
-        // stdout its output file and stops printing the words there, so -otxt asks for them
-        .args(["-l", lang, "-nt", "-np", "-sns", "-otxt", "-f", "-"])
+        // Only the words, no "[music]". With the recording on stdin, whisper.cpp makes stdout its output
+        // file and stops printing the words there, so -otxt asks for them, without times. Not -nt: it
+        // makes Whisper jump 30 s ahead after each stretch, and what was said in between is lost.
+        // -mc 0: a mistake in one stretch doesn't carry over into the next
+        .args(["-l", lang, "-mc", "0", "-np", "-sns", "-otxt", "-f", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -192,8 +218,9 @@ async fn run(cli: &Path, model: &Path, wav: &[u8], lang: Option<&str>) -> Result
         let err = String::from_utf8_lossy(&out.stderr);
         return Err(format!("{} {}", out.status, err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("")));
     }
-    // One line per stretch of speech
-    Ok(String::from_utf8_lossy(&out.stdout).split_whitespace().collect::<Vec<_>>().join(" "))
+    // One line per stretch of speech. A cough or a clock's tick comes back as "..."
+    let text = String::from_utf8_lossy(&out.stdout).split_whitespace().collect::<Vec<_>>().join(" ");
+    Ok(if text.contains(char::is_alphanumeric) { text } else { String::new() })
 }
 
 /// A second of silence as 16 kHz mono 16-bit WAV.

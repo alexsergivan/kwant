@@ -15,13 +15,18 @@ OpenAI key, and a recording goes nowhere else. A phone uses it too: it sends the
 - It is [whisper.cpp](https://github.com/ggml-org/whisper.cpp)'s `whisper-cli` and the multilingual
   Whisper base model (57 MB), both pinned and checked by SHA-256, in `<data>/dictation`. Before the mic
   uses them kwant tries them on a second of silence (`src/whisper.rs`).
+- Whisper makes up words for silence and noise ("you", "Thank you."), so whisper.cpp's voice detection
+  (Silero VAD, 885 KB, pinned too) first leaves out what has no voice, keeping a second on each side of
+  one. With no voice at all the text is empty.
 - Linux (x64, arm64) and Windows (x64) get whisper.cpp's own build. whisper.cpp publishes none for a
   Mac, so there kwant installs `whisper-cpp` with Homebrew; without Homebrew, install that first. Any
   `whisper-cli` already on the PATH is used as is. It isn't in the Docker image yet.
 - The page sends 16 kHz mono WAV (`audio/wav`; anything else gets 415 `bad_audio_type`). While the
   person speaks it also sends the last 15 seconds again and again and shows the words above the box.
   The text that lands in the box is the whole recording's, made once they stop.
-- `lang` is the browser's language. A code Whisper doesn't know is left to its own detection.
+- Whisper hears the language itself. `lang`, the browser's language, only counts for a recording under
+  4 seconds, which is too short to tell: with the wrong language Whisper translates instead of writing
+  down what was said. A code Whisper doesn't know is left to its own detection.
 - Each recording runs one process, stopped after 5 minutes; nothing stays in memory in between.
 
 ## With an OpenAI key
