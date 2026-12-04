@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, Gauge, Loader2, Play, Settings as SettingsIcon } from 'lucide-react';
+import { Check, Gauge, Hand, Loader2, Play, Settings as SettingsIcon } from 'lucide-react';
 import {
   SpendStoppedItem,
   SpendStoppedMeta,
@@ -71,7 +71,7 @@ const StopBody: React.FC<{
             <Gauge size={15} className="mt-0.5 shrink-0 text-warn" aria-hidden="true" />
             <span className="min-w-0">{text}</span>
           </p>
-          {detail && <p className="mt-1 pl-[23px] text-meta text-warn/60 font-mono">{detail}</p>}
+          {detail && <p className="mt-1 pl-[23px] text-meta text-zinc-400 font-mono">{detail}</p>}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {onOpenSettings && (
@@ -165,7 +165,13 @@ export const SpendStoppedNotice: React.FC<SpendStoppedNoticeProps> = ({ messageI
 };
 
 /** Needs you: the stop's waiting item, first, with the same Continue today. Nothing when no stop holds work. */
-export const SpendStopNeedsYou: React.FC<{ send?: typeof fetch; onOpenSettings?: () => void; refreshKey?: unknown }> = ({ send, onOpenSettings, refreshKey }) => {
+export const SpendStopNeedsYou: React.FC<{
+  send?: typeof fetch;
+  onOpenSettings?: () => void;
+  refreshKey?: unknown;
+  /** 1 while the stop waits on the person, for the page's Needs you count. */
+  onWaiting?: (n: number) => void;
+}> = ({ send, onOpenSettings, refreshKey, onWaiting }) => {
   const api = useRef(spendStopApi(send)).current;
   const [item, setItem] = useState<SpendStoppedItem | null>(null);
   const box = useRef<HTMLElement>(null);
@@ -187,6 +193,12 @@ export const SpendStopNeedsYou: React.FC<{ send?: typeof fetch; onOpenSettings?:
     box.current.scrollIntoView?.({ block: 'start', behavior: 'auto' });
     box.current.querySelector<HTMLElement>('[data-spend-continue]')?.focus({ preventScroll: true });
   }, [focusSeq]);
+  // M1 (Mira): the Needs you count includes this row. A cleanup reports 0 when it unmounts.
+  const waitingN = item ? 1 : 0;
+  useEffect(() => {
+    onWaiting?.(waitingN);
+    return () => onWaiting?.(0);
+  }, [waitingN, onWaiting]);
   if (!item) return null;
   return (
     <section ref={box} aria-labelledby="needs-spend-h" data-needs-spend-stop data-needs-you>
@@ -195,9 +207,11 @@ export const SpendStopNeedsYou: React.FC<{ send?: typeof fetch; onOpenSettings?:
         Needs you: spending stop
       </h3>
       <div className="kw-card p-4" data-row-card>
-        <p className="mb-1.5 flex items-start gap-2">
-          <span className="min-w-0 flex-1 text-ui font-semibold text-zinc-100">Spending stop</span>
-          <span className="kw-chip kw-chip-warn shrink-0">Needs you</span>
+        {/* S1 (Mira): name line and status line, as the item rows have; no chip. */}
+        <p className="text-meta font-semibold text-zinc-300">Spending stop</p>
+        <p className="mb-1.5 mt-0.5 flex items-center gap-1 text-meta font-semibold text-warn" data-row-status>
+          <Hand size={12} strokeWidth={2.25} aria-hidden="true" />
+          Limit reached
         </p>
         <StopBody
           headingId="needs-spend-text"

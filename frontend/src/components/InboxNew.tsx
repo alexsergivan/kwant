@@ -916,7 +916,7 @@ export interface InboxNewProps {
   onOpen: (item: AwayItem) => void;
   /** Unseen counts for the badge fallback (older servers). */
   onCounts?: (waiting: number) => void;
-  /** Needs-you rows the `top` slot draws (shared facts a bot proposed): counted in Needs you, and its empty line hides. */
+  /** Needs-you rows the `top` slot draws (pushes, spending stop, goals, facts, budgets): counted in the section and the header line. */
   extraNeeds?: number;
   onApprovalResolved?: (id: string) => void;
   /** Phone: back to the chat list. */
@@ -1202,7 +1202,7 @@ export const InboxNew: React.FC<InboxNewProps> = ({
           <Hand size={18} className="shrink-0 text-warn" aria-hidden="true" />
           Needs you
         </h2>
-        <p className="text-meta text-zinc-400 truncate mt-0.5">{data ? (unreadLine(data, now, desk.length) ?? windowLabel(data.since, now)) : 'Everything that waits on you, in one place'}</p>
+        <p className="text-meta text-zinc-400 truncate mt-0.5">{data ? (unreadLine(data, now, desk.length + extraNeeds) ?? windowLabel(data.since, now)) : 'Everything that waits on you, in one place'}</p>
       </div>
       <button
         type="button"

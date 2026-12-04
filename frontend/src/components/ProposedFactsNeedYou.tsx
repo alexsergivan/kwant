@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Check, RotateCcw, X } from 'lucide-react';
 import { MissionError, factsApi, newIdempotencyKey } from '../missions';
 import { factConflictText, type Fact } from '../truthLedger';
@@ -25,8 +25,10 @@ export const ProposedFactsNeedYou: React.FC<{
   names: Readonly<Record<string, string>>;
   /** After Confirm or Not true (and after a 409): read the list again. */
   onChanged?: () => void;
+  /** How many rows wait on the person (not yet confirmed or rejected), for the page's Needs you count. */
+  onWaiting?: (n: number) => void;
   api?: Pick<typeof factsApi, 'accept' | 'reject'>;
-}> = ({ facts, names, onChanged, api = factsApi }) => {
+}> = ({ facts, names, onChanged, onWaiting, api = factsApi }) => {
   const [settled, setSettled] = useState<Record<string, Settled>>({});
   const [busy, setBusy] = useState<Record<string, FactOutcome>>({});
   const [failed, setFailed] = useState<Record<string, { fact: Fact; action: FactOutcome; text: string }>>({});
@@ -38,7 +40,13 @@ export const ProposedFactsNeedYou: React.FC<{
   for (const s of Object.values(settled)) kept.set(s.fact.id, s.fact);
   for (const x of Object.values(failed)) if (!kept.has(x.fact.id)) kept.set(x.fact.id, x.fact);
   const rows = [...kept.values()].sort((a, b) => a.created_at.localeCompare(b.created_at));
-  const waiting = rows.some((f) => !settled[f.id]);
+  const waitingN = rows.filter((f) => !settled[f.id]).length;
+  const waiting = waitingN > 0;
+  // M1 (Mira): the Needs you count includes this strip's rows. A cleanup reports 0 when it unmounts.
+  useEffect(() => {
+    onWaiting?.(waitingN);
+    return () => onWaiting?.(0);
+  }, [waitingN, onWaiting]);
   if (rows.length === 0) return null;
 
   const decide = async (f: Fact, action: FactOutcome) => {
@@ -111,7 +119,7 @@ export const ProposedFactsNeedYou: React.FC<{
                   </div>
                 </div>
                 {!done && (
-                  <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 max-sm:w-full">
+                  <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 max-sm:w-full max-sm:justify-start" data-needs-fact-actions>
                     <button type="button" aria-disabled={doing ? true : undefined} onClick={() => { if (doing) return; void decide(f, 'accepted'); }} className={btnConfirm} aria-describedby={id} data-fact-confirm>
                       {fail?.action === 'accepted' && !doing ? <RotateCcw size={13} aria-hidden="true" /> : <Check size={13} aria-hidden="true" />}
                       {doing === 'accepted' ? 'Confirming…' : fail?.action === 'accepted' ? 'Try again' : 'Confirm'}

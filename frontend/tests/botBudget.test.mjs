@@ -360,7 +360,7 @@ test('wiring: bot settings, chat, sidebar, Inbox, Settings › Usage and live re
   assert.equal(chat.match(/\$\{layerPhase \|\| budgetBanner \? 'hidden' : ''\}/g)?.length, 2);
   assert.doesNotMatch(chat, /\$\{layerPhase \? 'hidden' : ''\}/);
   const app = src('App.tsx');
-  assert.match(app, /<BudgetNeedsYou onRaise=\{raiseBudget\} \/>/);
+  assert.match(app, /<BudgetNeedsYou onRaise=\{raiseBudget\} onWaiting=\{setBudgetRows\} \/>/);
   assert.match(app, /isBudgetMessage\(m\)\) void budgetStore\.refresh\(\)/);
   assert.match(app, /requestBudgetFocus\(kwantId\);\s*openAgentSettings\(k, 'usage'\)/);
   assert.match(app, /onOpenBotBudget=\{raiseBudget\}/);

@@ -204,7 +204,7 @@ export const BudgetNotice: React.FC<{
             )}
             <span className="min-w-0">{text}</span>
           </p>
-          {usage && <p className="mt-1 pl-[23px] text-meta text-warn/60 font-mono">{usage}</p>}
+          {usage && <p className="mt-1 pl-[23px] text-meta text-zinc-400 font-mono">{usage}</p>}
         </div>
         {canAct && current && stopped && (live.state === 'paused' || live.state === 'continued') && (
           <PausedActions budget={live} onRaise={onRaise} describedBy={headingId} send={send} />
@@ -223,7 +223,12 @@ export const BudgetNotice: React.FC<{
 // ---------------------------------------------------------------- Needs you
 
 /** Inbox › New, at the top: each bot paused at its budget, then each at 80% or more. Nothing when none. */
-export const BudgetNeedsYou: React.FC<{ onRaise?: (kwantId: string) => void; send?: typeof fetch }> = ({ onRaise, send }) => {
+export const BudgetNeedsYou: React.FC<{
+  onRaise?: (kwantId: string) => void;
+  send?: typeof fetch;
+  /** How many rows wait on the person (not continued this visit), for the page's Needs you count. */
+  onWaiting?: (n: number) => void;
+}> = ({ onRaise, send, onWaiting }) => {
   const { list } = useBudgets();
   // Continued during this visit: the row stays, done, so focus and the confirmation stay put (#536 Mira F4).
   // It goes on the next visit to the Inbox. A ref, not state: the shared list's update renders synchronously,
@@ -232,6 +237,12 @@ export const BudgetNeedsYou: React.FC<{ onRaise?: (kwantId: string) => void; sen
   const items = list
     ? budgetsNeedingYou(list.bots.map((b) => (continued.has(b.kwant_id) && b.state === 'continued' ? { ...b, state: 'paused' as const } : b)))
     : [];
+  // M1 (Mira): the Needs you count includes these rows. A cleanup reports 0 when it unmounts.
+  const waitingN = items.filter((b) => !continued.has(b.kwant_id)).length;
+  useEffect(() => {
+    onWaiting?.(waitingN);
+    return () => onWaiting?.(0);
+  }, [waitingN, onWaiting]);
   if (!items.length) return null;
   // A block whose rows are all done drops data-needs-you, so the all-clear line can come back
   const allDone = items.every((b) => continued.has(b.kwant_id));
@@ -278,7 +289,7 @@ export const BudgetNeedsYou: React.FC<{ onRaise?: (kwantId: string) => void; sen
                   {/* Done after Continue: no amber and no meter, just what was used (Mira, 0.9.5 follow-up 1) */}
                   <div className="mt-1.5 pl-[23px] flex flex-wrap items-center gap-x-2 gap-y-1">
                     {!done && <BudgetMeter budget={b} className="max-w-[160px]" />}
-                    <span className={`min-w-0 break-words text-meta font-mono ${done ? 'text-zinc-500' : 'text-warn/60'}`}>{usedLine(b)}</span>
+                    <span className={`min-w-0 break-words text-meta font-mono ${done ? 'text-zinc-500' : 'text-zinc-400'}`}>{usedLine(b)}</span>
                   </div>
                 </div>
                 {paused ? (

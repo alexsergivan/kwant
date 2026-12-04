@@ -16,7 +16,7 @@ const TABS: { id: InboxTab; label: string }[] = [
 export const InboxPage: React.FC<{
   tab: InboxTab;
   onTab: (tab: InboxTab) => void;
-  /** Unseen items, shown on the New tab. */
+  /** Unseen items. Shown on the Needs you tab only while Loose ends is open (M1, Mira): on the Needs you page its header line carries the number. */
   count?: number;
   /** Something really needs you (a rank 1–2 row): only then is the count amber, as on the sidebar pill. */
   ask?: boolean;
@@ -68,7 +68,7 @@ export const InboxPage: React.FC<{
               }`}
             >
               {t.label}
-              {t.id === 'new' && count > 0 && (
+              {t.id === 'new' && tab !== 'new' && count > 0 && (
                 <span className={`min-w-[16px] px-1 rounded-full ${inboxPillClass(ask)} text-meta font-semibold text-center`}>
                   {badgeText(count)}
                   <span className="sr-only"> new</span>

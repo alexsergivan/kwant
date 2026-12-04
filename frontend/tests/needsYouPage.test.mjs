@@ -20,6 +20,9 @@ const m = await loadBundled(`
   export { InboxNew } from './src/components/InboxNew';
   export { InboxPage } from './src/components/InboxPage';
   export { ProposedFactsNeedYou } from './src/components/ProposedFactsNeedYou';
+  export { SpendStopNeedsYou } from './src/components/SpendStop';
+  export { forgetToday } from './src/components/SpendStop';
+  export { createRoot } from 'react-dom/client';
 `);
 const { React, store: s } = m;
 const h = React.createElement;
@@ -120,4 +123,52 @@ test('tabs: Needs you and Loose ends as a segmented control', () => {
   assert.match(tabs[0].className, /bg-surface-raised/);
   assert.match(tabs[0].className, /kw-focus/);
   assert.match(tabs[1].className, /max-sm:min-h-11/, '44 px on a phone');
+});
+
+// M1 (Mira's design check at 0c65c283): one page, one number. The strips report their waiting rows, and the
+// section heading and the header line count them with the item rows.
+test('the Needs you count adds the strips: a fact, a spending stop and one waiting item make 3', async () => {
+  const base = clone(m.INBOX_FIXTURE);
+  const one = base.items.find((i) => i.group === 'waiting_on_you');
+  const data = seed({ ...base, items: [{ ...one, unread: false }] });
+  m.forgetToday();
+  const send = async (url) =>
+    String(url).includes('/api/waiting')
+      ? new Response(JSON.stringify({ items: [{ id: 'spend_stopped:2026-12-04', kind: 'spend_stopped', text: 'Today’s spending limit is reached.', created_at: data.now }] }), { status: 200 })
+      : new Response('{}', { status: 404 });
+  const Page = () => {
+    const [facts, setFacts] = React.useState(0);
+    const [spend, setSpend] = React.useState(0);
+    return h(m.InboxNew, {
+      noLoad: true,
+      wide: true,
+      now: Date.parse(data.now),
+      extraNeeds: facts + spend,
+      top: h(React.Fragment, null,
+        h(m.SpendStopNeedsYou, { send, onWaiting: setSpend }),
+        h(m.ProposedFactsNeedYou, { facts: [fact], names: { k_shop: 'ShopHelper' }, onWaiting: setFacts })),
+    });
+  };
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const root = m.createRoot(host);
+  root.render(h(Page));
+  for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 0));
+  assert.ok(host.querySelector('[data-needs-spend-stop]'), 'the spending stop row is there');
+  assert.ok(host.querySelector('[data-needs-fact="f1"]'), 'the fact row is there');
+  const heading = host.querySelector('#inbox-needs');
+  assert.match(heading.textContent, /·\s*3\b/, 'Needs you · 3');
+  // No chip inside a list already titled Needs you; the status line says it.
+  assert.equal(host.querySelector('[data-needs-spend-stop] .kw-chip-warn'), null);
+  assert.match(host.querySelector('[data-needs-spend-stop] [data-row-status]').textContent, /Limit reached/);
+  root.unmount();
+  host.remove();
+});
+
+test('the tab pill (new items) shows only while Loose ends is open', () => {
+  const on = doc(h(m.InboxPage, { tab: 'new', count: 4, onTab() {}, newPage: null, loosePage: null }));
+  assert.ok(!/\b4\b/.test(on.querySelector('[data-inbox-tab="new"]').textContent), 'no pill on the Needs you tab itself');
+  const off = doc(h(m.InboxPage, { tab: 'loose', count: 4, onTab() {}, newPage: null, loosePage: null }));
+  const pill = off.querySelector('[data-inbox-tab="new"]');
+  assert.match(pill.textContent, /4\s*new/);
 });

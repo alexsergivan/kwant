@@ -17,10 +17,12 @@ export function goalNeedsYouReason(g: Goal): string | null {
  */
 export const GoalsNeedYou: React.FC<{
   onOpen: (id: string) => void;
+  /** How many rows wait on the person, for the page's Needs you count. */
+  onWaiting?: (n: number) => void;
   refreshKey?: unknown;
   now?: number;
   api?: Pick<typeof goalsApi, 'list'>;
-}> = ({ onOpen, refreshKey, now, api = goalsApi }) => {
+}> = ({ onOpen, onWaiting, refreshKey, now, api = goalsApi }) => {
   const [goals, setGoals] = useState<Goal[]>([]);
   const [seq, setSeq] = useState(0);
   const alive = useRef(true);
@@ -56,6 +58,13 @@ export const GoalsNeedYou: React.FC<{
     };
   }, []);
 
+  const waitingN = goals.length;
+  // M1 (Mira): the Needs you count includes this strip's rows. A cleanup reports 0 when it unmounts.
+  useEffect(() => {
+    onWaiting?.(waitingN);
+    return () => onWaiting?.(0);
+  }, [waitingN, onWaiting]);
+
   if (goals.length === 0) return null;
   return (
     <section aria-labelledby="needs-goals-h" data-needs-goals data-needs-you>
@@ -78,10 +87,7 @@ export const GoalsNeedYou: React.FC<{
                 <Target size={16} />
               </span>
               <span className="min-w-0 flex-1">
-                <span className="flex items-start gap-2">
-                  <span className="min-w-0 flex-1 text-ui font-semibold text-zinc-100">Goal</span>
-                  <span className="kw-chip kw-chip-warn shrink-0">Needs you</span>
-                </span>
+                <span className="block text-meta font-semibold text-zinc-300">Goal</span>
                 {why && (
                   <span className="mt-0.5 block text-meta text-warn [overflow-wrap:anywhere]" data-needs-goal-why>
                     {why}

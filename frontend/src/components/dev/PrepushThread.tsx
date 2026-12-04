@@ -4,6 +4,7 @@
 // none: fresh-eyes-audit.md §4.6, open question 7), so it resolves as soon as the card moves on.
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Hand } from 'lucide-react';
 import { ModernAvatar } from '../ModernAvatar';
 import { PrepushCard } from './PrepushCard';
 import {
@@ -209,13 +210,21 @@ export const PrepushThread: React.FC<{
 };
 
 /** The Inbox's "Needs you" rows for pushes waiting on the person (Mira P4). */
-export const PrepushNeedsYou: React.FC<{ cards: Card[]; names: Record<string, string>; onOpen: (c: Card) => void; acted?: ReadonlySet<string> }> = ({
-  cards,
-  names,
-  onOpen,
-  acted,
-}) => {
+export const PrepushNeedsYou: React.FC<{
+  cards: Card[];
+  names: Record<string, string>;
+  onOpen: (c: Card) => void;
+  acted?: ReadonlySet<string>;
+  /** How many rows wait on the person, for the page's Needs you count. */
+  onWaiting?: (n: number) => void;
+}> = ({ cards, names, onOpen, acted, onWaiting }) => {
   const list = needsYou(cards, acted);
+  const waitingN = list.length;
+  // M1 (Mira): the Needs you count includes this strip's rows. A cleanup reports 0 when it unmounts.
+  useEffect(() => {
+    onWaiting?.(waitingN);
+    return () => onWaiting?.(0);
+  }, [waitingN, onWaiting]);
   if (list.length === 0) return null;
   return (
     <section aria-labelledby="needs-prepush-h" data-needs-prepush data-needs-you>
@@ -238,9 +247,11 @@ export const PrepushNeedsYou: React.FC<{ cards: Card[]; names: Record<string, st
                 <ModernAvatar role={who} name={who} size={32} kwantId={c.kwant_id} mood="needs_you" moodText={`${who}: needs you`} />
               </span>
               <span className="min-w-0 flex-1">
-                <span className="flex items-start gap-2">
-                  <span className="min-w-0 flex-1 truncate text-ui font-semibold text-zinc-100">{who}</span>
-                  <span className="kw-chip kw-chip-warn shrink-0">Needs you</span>
+                {/* S1 (Mira): the item-row layout. Name line, then the status line (no chip: the list is already Needs you). */}
+                <span className="block truncate text-meta font-semibold text-zinc-300">{who}</span>
+                <span className="mt-0.5 flex items-center gap-1 text-meta font-semibold text-warn" data-row-status>
+                  <Hand size={12} strokeWidth={2.25} aria-hidden="true" />
+                  Push waiting
                 </span>
                 <span className="mt-1.5 block text-ui text-zinc-100 [overflow-wrap:anywhere]" data-row-sentence>{inboxLine(c, who)}</span>
                 {/* One item per branch: the branch goes under the line at every width, since it is what tells two items apart (Mira FIX 5). */}
