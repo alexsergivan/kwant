@@ -569,6 +569,18 @@ impl Database {
         Ok(row)
     }
 
+    /// Sets a kwant's `persona_prompt` to `new` only while it is still `old` (pip-smarter P2: Pip
+    /// gets a new version's instructions, never over an edit). Returns whether it changed.
+    pub async fn replace_persona_prompt(&self, id: &str, old: &str, new: &str) -> Result<bool, DbError> {
+        let done = sqlx::query("UPDATE kwants SET persona_prompt = ? WHERE id = ? AND persona_prompt = ?")
+            .bind(new)
+            .bind(id)
+            .bind(old)
+            .execute(&self.pool)
+            .await?;
+        Ok(done.rows_affected() == 1)
+    }
+
     /// Updates a kwant's profile. Its past messages follow a rename, since messages store the sender's name.
     pub async fn update_kwant(&self, id: &str, input: &UpdateKwant) -> Result<Option<Kwant>, DbError> {
         let Some(existing) = self.get_kwant(id).await? else {
