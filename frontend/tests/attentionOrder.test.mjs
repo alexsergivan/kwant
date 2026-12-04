@@ -116,17 +116,18 @@ test('desktop: many asks add no rows; calm or before the first fetch, the rows r
   }
 });
 
-test('team header rollup: one line of words next to the name; the team button says the same', () => {
+test('team header rollup: a line of words under the name (new-look-monitor R2-1); the team button says the same', () => {
   const d = doc(render());
   const r = d.querySelector('[data-team-rollup="t1"]');
   assert.equal(r.getAttribute('aria-hidden'), 'true', 'the button name carries it');
   assert.match(r.textContent, /^2 need you · 1 stuck · 1 finished/);
-  assert.match(r.getAttribute('class'), /text-warn/);
+  assert.match(r.querySelector('[data-rollup-part="needs"]').getAttribute('class'), /text-warn/);
+  assert.match(r.querySelector('[data-rollup-part="stuck"]').getAttribute('class'), /text-bad/);
   assert.doesNotMatch(r.innerHTML, /tabular-nums|rounded-full/, 'words, no dots');
   assert.match(d.querySelector('[data-team-group] button[aria-label^="Open the @"]').getAttribute('aria-label'), /2 need you, 1 stuck, 1 finished/);
   const calm = doc(render({ attention: rows({ needs: [], failed: [], finished: [] }) }));
   assert.equal(calm.querySelector('[data-team-rollup="t1"]').textContent, '3 working', 'Lin is still busy');
-  assert.match(calm.querySelector('[data-team-rollup="t1"]').getAttribute('class'), /text-zinc-400/);
+  assert.match(calm.querySelector('[data-rollup-part="working"]').getAttribute('class'), /text-zinc-400/);
   const idle = doc(render({ attention: rows({ needs: [], failed: [], finished: [], busy: {} }) }));
   assert.equal(idle.querySelector('[data-team-rollup]'), null);
 });

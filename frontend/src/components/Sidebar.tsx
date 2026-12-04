@@ -805,22 +805,37 @@ export const Sidebar: React.FC<SidebarProps> = ({
     return c;
   };
 
-  // new-look-shell B1 (audit.md §4): a team group's one-line rollup in words, "1 needs you · 2 working". No dots, no
-  // count pill: the one count is on the Needs you row. Gone when nobody in the team needs anything or works.
-  const teamRollup = (t: Team) => {
+  // new-look-shell B1 (audit.md §4): a team group's rollup in words, "1 needs you · 2 working". No dots, no count
+  // pill: the one count is on the Needs you row. Gone when nobody in the team needs anything or works.
+  // new-look-monitor (Mira R2-1): its own second line under the name, so it isn't cut off at 216-256 px; each part
+  // in its own tone (needs you warn, stuck bad, the rest zinc-400), and the full text in `title`.
+  const teamRollup = (t: Team, open?: () => void) => {
     if (!attention) return null;
     const c = teamCounts(t);
     const parts = [
-      c.needs ? `${c.needs} ${c.needs === 1 ? 'needs' : 'need'} you` : '',
-      c.stuck ? `${c.stuck} stuck` : '',
-      c.review ? `${c.review} to review` : '',
-      c.finished ? `${c.finished} finished` : '',
-      c.working ? `${c.working} working` : '',
-    ].filter(Boolean);
+      c.needs ? { k: 'needs', text: `${c.needs} ${c.needs === 1 ? 'needs' : 'need'} you`, tone: 'text-warn' } : null,
+      c.stuck ? { k: 'stuck', text: `${c.stuck} stuck`, tone: 'text-bad' } : null,
+      c.review ? { k: 'review', text: `${c.review} to review`, tone: 'text-zinc-400' } : null,
+      c.finished ? { k: 'finished', text: `${c.finished} finished`, tone: 'text-zinc-400' } : null,
+      c.working ? { k: 'working', text: `${c.working} working`, tone: 'text-zinc-400' } : null,
+    ].filter((x): x is { k: string; text: string; tone: string } => !!x);
     if (!parts.length) return null;
+    const full = parts.map((x) => x.text).join(' · ');
     return (
-      <span data-team-rollup={t.id} aria-hidden="true" className={`min-w-0 truncate text-meta ${c.needs ? 'text-warn' : c.stuck ? 'text-bad' : 'text-zinc-400'}`}>
-        {parts.join(' · ')}
+      <span
+        data-team-rollup={t.id}
+        aria-hidden="true"
+        title={full}
+        // Above the row's covering button so its title shows on hover; a click still opens the team chat.
+        onClick={open}
+        className="relative cursor-pointer basis-full order-last min-w-0 truncate pl-[42px] pr-1 -mt-0.5 text-meta leading-4 text-zinc-400"
+      >
+        {parts.map((x, i) => (
+          <React.Fragment key={x.k}>
+            {i > 0 && <span className="text-zinc-500"> · </span>}
+            <span data-rollup-part={x.k} className={x.tone}>{x.text}</span>
+          </React.Fragment>
+        ))}
       </span>
     );
   };
@@ -840,7 +855,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div
         data-team-row={t.id}
         title={`Open the @${teamNamed(t.name)} chat`}
-        className={`relative w-full flex items-center justify-between px-1.5 py-1.5 rounded-lg text-ui font-medium transition-colors text-left group ${
+        className={`relative w-full flex flex-wrap items-center justify-between px-1.5 py-1.5 rounded-lg text-ui font-medium transition-colors text-left group ${
           active ? 'bg-accent-soft text-zinc-50 shadow-card border border-sky-300/25' : 'text-zinc-300 hover:text-zinc-50 hover:bg-ink/[0.05] border border-transparent'
         }`}
       >
@@ -878,8 +893,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </button>
           )}
           <Users size={14} className={active ? 'text-sky-400' : 'text-zinc-500 group-hover:text-zinc-400'} aria-hidden="true" />
-          <span className="truncate shrink-0 max-w-full">@{t.name}</span>
-          {withMembers && !phone && teamRollup(t)}
+          <span className="truncate min-w-0">@{t.name}</span>
         </div>
         <div className="flex items-center gap-1 flex-shrink-0">
           {/* The gear stays visible (audit S18): hover-only controls hide from touch and from discovery */}
@@ -905,6 +919,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <GlobeSlot browsing={!browserNeedsYou?.has(t.id) ? browsingOwners[t.id] : undefined} name={`@${t.name}`} phone={phone} className="mr-px" onWatch={onWatchBrowser} />
           )}
         </div>
+        {withMembers && !phone && teamRollup(t, () => onSelectTeam(t))}
       </div>
     );
   };

@@ -266,6 +266,8 @@ const OTHER_BUBBLE = 'bg-transparent text-zinc-200 rounded-tl-sm border border-z
 export interface ChatViewProps {
   /** kg5: the "?" that opens Pip about this chat (null without a guide). */
   helpButton?: React.ReactNode;
+  /** new-look-monitor B2a: the "N working · View" pill, first in the header's right group (desktop only). */
+  monitor?: React.ReactNode;
   /** kg5: the line under Pip's welcome while the nook or perch shows ("I live at the bottom of the sidebar."). */
   guideLiveLine?: string | null;
   /** kg6b: this space's guide (Pip) from GET /api/guide, for its tag, routing line and answer pieces. Null without one. */
@@ -658,6 +660,7 @@ const MessageRows = React.memo(
 
 export const ChatView: React.FC<ChatViewProps> = ({
   helpButton,
+  monitor,
   guideLiveLine,
   guideId = null,
   onNewPocketApp,
@@ -1385,7 +1388,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // The running turn's summary line (WorkingStrip): inside the composer section, right above the box.
   const budgetBanner = chatBudget?.state === 'paused' ? <BudgetPausedBanner budget={chatBudget} onRaise={onRaiseBudget} /> : null;
   // Waiting state: the banner says whose move it is, so no strip and no running clock.
-  const workingStrip = askOnly ? null : (
+  // new-look-monitor B2a (audit C12): desktop has no strip. The header's monitor pill and the bot's own status line
+  // carry who is working; the question card in the stream and the approval pill carry "Answer", and the header's
+  // Bot browser button carries "Watch". Phones (< 640 px) keep the strip exactly as before.
+  const workingStrip = askOnly || !phone ? null : (
     <WorkingStrip
       active={isStreaming}
       name={discussionState?.inProgress && discussionState.currentSpeaker ? discussionState.currentSpeaker : streamingSpeakerName || title}
@@ -3178,11 +3184,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
       data-drop-phase={layerPhase ?? undefined}
       {...dropHandlers}
     >
-      {/* Channel / bot header: 56 px on a phone, 48 px in keyboard mode (instant, no animation) */}
+      {/* Channel / bot header: 56 px on a phone, 48 px in keyboard mode (instant, no animation). relative z-20: its
+          backdrop-blur makes it a stacking context, and without a z-index the message list (relative, later in the
+          DOM) sat above the Running now popover and took its clicks. */}
       <div
         ref={headerRef}
         data-chat-header
-        className={`${kbd ? 'h-12' : 'h-14'} shrink-0 border-b border-hairline px-2 sm:px-6 gap-2 flex items-center justify-between bg-surface-main/80 backdrop-blur-md select-none`}
+        className={`${kbd ? 'h-12' : 'h-14'} relative z-20 shrink-0 border-b border-hairline px-2 sm:px-6 gap-2 flex items-center justify-between bg-surface-main/80 backdrop-blur-md select-none`}
       >
         {onBack && (
           <button
@@ -3212,6 +3220,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         </div>
 
         <div className="flex items-center gap-0.5 sm:gap-3 shrink-0">
+          {!phone && monitor}
           {/* Active Team Workspace Badge */}
           {(workspacePath || repoUrl) && (
             <div

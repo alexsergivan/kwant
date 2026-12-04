@@ -184,6 +184,8 @@ import { askAction, asksHere, closedId, onlyLiveApproval, stripHasLiveApproval, 
 import { NeedsYouStrip } from './components/NeedsYouStrip';
 import { chainBudgetApi } from './chainBudget';
 import { needsYouRows, attentionRows } from './chatsTab';
+import { monitorRows, type MonitorRow } from './monitor';
+import { WorkingMonitor } from './components/WorkingMonitor';
 import { Space, eventsUrl, getCurrentSpace, pickInitialChat } from './spaces';
 import { canRunNow, isUsable } from './engines';
 import { useEngines } from './useEngines';
@@ -4623,6 +4625,45 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     />
   );
 
+  // new-look-monitor B2a: the header's "N working · View" pill. Same busy lines and the same needs-you set as the
+  // sidebar rows and the phone Chats "Working" section, so they agree; a bot waiting on the person is not listed.
+  const monitorNeeds = new Set([
+    ...needsYouRows(awayItems, needsYouByKwant, new Set(kwants.map((k) => k.id)), needsYouToolsByKwant).map((r) => r.kwant_id),
+    ...needsYouNow,
+  ]);
+  const runningRows = monitorRows(kwants, busyKwants, busyTitles, monitorNeeds, Object.values(turns));
+  const openRunning = (r: MonitorRow<Kwant>) => {
+    const t = r.turn;
+    if (t?.thread_id) return openThread(r.kwant.id, t.thread_id);
+    const ch = t && t.context_id !== r.kwant.id ? channels.find((c) => c.id === t.context_id) : undefined;
+    if (ch) handleSelectChannel(ch);
+    else handleSelectKwant(r.kwant);
+  };
+  const stopRunning = async (r: MonitorRow<Kwant>): Promise<string | void> => {
+    const t = r.turn;
+    if (!t) return "Couldn't stop it: its reply has already ended.";
+    // A side task (or delegation): the chat's own thread Stop.
+    if (t.thread_id) {
+      const th = threadsByKwant[t.kwant_id]?.find((x) => x.id === t.thread_id) ?? ({ id: t.thread_id, delegation: null } as unknown as Thread);
+      return handleStopThread(th);
+    }
+    // A direct chat or a channel: the composer's own Stop request (handleCancelDiscussion), for that chat.
+    const direct = t.context_id === t.kwant_id;
+    const ch = direct ? undefined : channels.find((c) => c.id === t.context_id);
+    const team = ch ? teamOfChannel(teams, ch) : null;
+    try {
+      const res = await fetch('/api/chat/cancel', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(direct ? { kwant_id: t.context_id, turn_id: t.turn_id } : { channel_id: t.context_id, team_id: team?.id ?? null }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    } catch (err) {
+      return `Couldn't stop it: ${errText(err)}`;
+    }
+  };
+  const monitorPill = <WorkingMonitor rows={runningRows} onOpen={openRunning} onStop={stopRunning} />;
+
   // H5: every bot in the one attention order. Not computed until the Inbox's first fetch lands, so the
   // pinned block never flashes empty-then-full. The open chat counts as read while it is open.
   const attention = awayDone
@@ -5215,6 +5256,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           deciding={decidingHere ? { botName: kwantName(decidingHere.kwantId) ?? chatTitle, consulted: decidingHere.consulted } : null}
           onChangeDecision={handleChangeDecision}
           helpButton={<GuideHelpButton guide={guide} phone={isPhone} />}
+          monitor={monitorPill}
           guideLiveLine={pipPad ? (isPhone ? 'I sit on the tab bar, above Space.' : 'I live at the bottom of the sidebar.') : null}
           guideId={guide.id}
         />
