@@ -76,7 +76,7 @@ pub const REPO_NOT_FOUND: &str = "There's no repo at that address.";
 pub const REPO_LINKED_ALREADY: &str = "That repo is linked already.";
 pub const COPY_FAILED: &str = "kwant couldn't copy that repo. Try again.";
 /// A copy a Redraw's refresh didn't start because [`REFRESH_BUDGET`] was used up.
-pub const OUT_OF_TIME: &str = "Refreshing the other copies took too long, so this one wasn't refreshed this time.";
+pub const OUT_OF_TIME: &str = "kwant ran out of time before getting to it. Redraw the map to try again.";
 
 /// What a ref that isn't in the repo (or isn't a name git takes) says.
 pub fn ref_line(r: &str) -> String {

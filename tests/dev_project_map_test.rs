@@ -1089,7 +1089,7 @@ async fn a_refresh_out_of_time_starts_no_copy_and_marks_each_one() {
     let line = folder(&w.get().await["map"], "indicators").unwrap()["repo"]["stale_line"].clone();
     assert_eq!(
         line,
-        json!("Couldn't refresh this copy, so the map still uses the older one. Refreshing the other copies took too long, so this one wasn't refreshed this time.")
+        json!("Couldn't refresh this copy, so the map still uses the older one. kwant ran out of time before getting to it. Redraw the map to try again.")
     );
 
     // The next refresh with time left fetches it and the line goes
