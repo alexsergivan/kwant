@@ -401,3 +401,46 @@ test('F4: a later turn that sent no numbers keeps the earlier turn’s numbers a
   const u3 = usage({ turn_id: 't9', context_id: 'c2' });
   assert.equal(sb.tagAttempt(r.tag, u3, claude, null, 'c2').usage, u3);
 });
+
+// Rigel F5: the chat's tag starts over when you leave and come back, so the store itself must drop numbers
+// from a turn or attempt that has been replaced, for every chat, open or not.
+const raw = (over = {}) => ({ kwant_id: 'k1', turn_id: 't1', context_id: 'c1', model_name: 'Sonnet 5.5', input_tokens: 182000, output_tokens: 1400, cost_usd: 0.084, elapsed_ms: 1000, ...over });
+const onTurn = (turn, ctx = 'c1') => ({ kwant_id: 'k1', turn_id: turn, context_id: ctx });
+const runsOn = (turn, engine, model, picked_by = 'pinned') => ({ ...onTurn(turn), engine, model, picked_by });
+
+test('F5: numbers, then a no-numbers turn, then switching away and back shows none', () => {
+  sb.resetUsage();
+  sb.noteTurnStartedUsage(onTurn('t1'));
+  sb.noteRunsOnUsage(runsOn('t1', 'claude', 'claude-sonnet-5-5'));
+  sb.noteTurnUsage(raw());
+  assert.equal(sb.usageForContext('c1')?.turn_id, 't1');
+  sb.noteTurnStartedUsage(onTurn('t2'));
+  sb.noteRunsOnUsage(runsOn('t2', 'codex', 'gpt-5.5-codex'));
+  // Back in the chat with a fresh tag: the store has nothing for it.
+  assert.equal(sb.usageForContext('c1'), null);
+  assert.equal(sb.tagAttempt(sb.NO_TAG, sb.usageForContext('c1'), 'codex|gpt-5.5-codex|pinned', null, 'c1').usage, null);
+  // A late event from t1 doesn't bring it back.
+  sb.noteTurnUsage(raw());
+  assert.equal(sb.usageForContext('c1'), null);
+  // t2 sending its own numbers does show.
+  sb.noteTurnUsage(raw({ turn_id: 't2', input_tokens: 90000 }));
+  assert.equal(sb.usageForContext('c1')?.input_tokens, 90000);
+});
+
+test('F5: numbers, failover to Codex, switching away and back mid-turn shows none', () => {
+  sb.resetUsage();
+  sb.noteTurnStartedUsage(onTurn('t1'));
+  sb.noteRunsOnUsage(runsOn('t1', 'claude', 'claude-sonnet-5-5'));
+  sb.noteTurnUsage(raw());
+  sb.noteRunsOnUsage(runsOn('t1', 'codex', 'gpt-5.5-codex', 'fallback'));
+  assert.equal(sb.usageForContext('c1'), null);
+  // A repeat of the same run (no move) keeps numbers that arrived under it.
+  sb.noteTurnUsage(raw({ input_tokens: 5000 }));
+  sb.noteRunsOnUsage(runsOn('t1', 'codex', 'gpt-5.5-codex', 'fallback'));
+  assert.equal(sb.usageForContext('c1')?.input_tokens, 5000);
+  // Other chats are untouched.
+  sb.noteTurnUsage(raw({ context_id: 'c2', turn_id: 'x1' }));
+  sb.noteTurnStartedUsage(onTurn('t3'));
+  assert.equal(sb.usageForContext('c2')?.turn_id, 'x1');
+  sb.resetUsage();
+});

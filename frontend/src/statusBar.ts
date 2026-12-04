@@ -81,12 +81,52 @@ const notify = () => {
 };
 const keyOf = (u: LiveUsage) => u.context_id ?? u.thread_id ?? u.kwant_id;
 
+/** Per chat: the newest turn seen in it and the run (attempt) it is on, kept for every chat, open or not (Rigel F5). */
+const runOf = new Map<string, { turn: string; key: string }>();
+const ctxOfEvent = (o: Record<string, unknown>): string | null => text(o.context_id) ?? text(o.thread_id) ?? text(o.kwant_id);
+
 /** A `turn_usage` event came in. A newer turn in the same chat replaces the older one's numbers. */
 export function noteTurnUsage(data: unknown): void {
   const u = parseLiveUsage(data);
   if (!u) return;
+  const run = runOf.get(keyOf(u));
+  if (run && run.turn !== u.turn_id) return; // a late event from a turn that has since been replaced
   byContext.set(keyOf(u), u);
   notify();
+}
+
+/** Drops a chat's numbers when they belong to another turn, or to an attempt this turn has moved off. */
+function dropUnless(ctx: string, turn: string, sameAttempt: boolean): void {
+  const u = byContext.get(ctx);
+  if (u && (u.turn_id !== turn || !sameAttempt)) {
+    byContext.delete(ctx);
+    notify();
+  }
+}
+
+/** `turn_started` in any chat: an earlier turn's numbers there are gone, even when that turn sends none (F4/F5). */
+export function noteTurnStartedUsage(data: unknown): void {
+  if (!data || typeof data !== 'object') return;
+  const o = data as Record<string, unknown>;
+  const ctx = ctxOfEvent(o);
+  const turn = text(o.turn_id);
+  if (!ctx || !turn) return;
+  if (runOf.get(ctx)?.turn !== turn) runOf.set(ctx, { turn, key: '' });
+  dropUnless(ctx, turn, true);
+}
+
+/** `turn_runs_on` in any chat: a failover keeps the turn id, so the attempt it left takes its numbers with it. */
+export function noteRunsOnUsage(data: unknown): void {
+  if (!data || typeof data !== 'object') return;
+  const o = data as Record<string, unknown>;
+  const ctx = ctxOfEvent(o);
+  const turn = text(o.turn_id);
+  const engine = text(o.engine);
+  if (!ctx || !turn || !engine) return;
+  const key = attemptKey({ engine, model: text(o.model), picked_by: text(o.picked_by) });
+  const prev = runOf.get(ctx);
+  runOf.set(ctx, { turn, key });
+  dropUnless(ctx, turn, !prev || prev.turn !== turn || !prev.key || prev.key === key);
 }
 
 /** GET /api/turns after a (re)connect: each running turn's newest numbers (`turns[].live`), when it sent any. */
@@ -114,6 +154,7 @@ export function subscribeUsage(l: Listener): () => void {
 /** Tests and a space switch. */
 export function resetUsage(): void {
   byContext.clear();
+  runOf.clear();
   notify();
 }
 

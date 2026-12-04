@@ -36,7 +36,7 @@ import { starAskStore } from './starAsk';
 import { LiveActivity, appendThinking, applyActivity, parseStep, seedActivity } from './activity';
 import { liveNamingOrder, namesToFill, workingLabel } from './workingStrip';
 import { StatusBar } from './components/StatusBar';
-import { noteTurnUsage, seedTurnUsage } from './statusBar';
+import { noteRunsOnUsage, noteTurnStartedUsage, noteTurnUsage, seedTurnUsage } from './statusBar';
 import { doneLines, stepWaitFlags } from './waitingState';
 import { botOf } from './sharedFiles';
 import {
@@ -1629,6 +1629,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
               else settle(ctx);
             } else {
               if (event.type === 'turn_started' || event.type === 'TurnStarted') {
+                noteTurnStartedUsage(d);
                 turnStarted(d.kwant_id, key);
                 moodTurnStarted(d.kwant_id);
               }
@@ -1643,6 +1644,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           case 'turn_runs_on':
             // The engine and model a turn runs on: at its start, and again when it fails over (model badge).
             if (event.data?.kwant_id) turnRunsOn(event.data.kwant_id, event.data);
+            noteRunsOnUsage(event.data);
             break;
           case 'thread_updated':
           case 'ThreadUpdated': {
