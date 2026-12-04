@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Plug, Terminal, Globe, Info, Loader2 } from 'lucide-react';
-import { McpServer, EngineKeys, mcpSupportFor } from '../mcp';
+import { McpServer, EngineKeys, mcpSupportFor, serverSwitch, toggleServerId } from '../mcp';
 
 interface KwantToolsPickerProps {
   /** Engine the kwant runs on (preferred_model), to say honestly when tools won't work. */
@@ -11,6 +11,18 @@ interface KwantToolsPickerProps {
   /** The bot's approvals are off: its tools run without a card. */
   approvalsOff?: boolean;
 }
+
+/** The switch's track and knob, shared with Panel › Tools. `md` is the Panel's larger one. */
+export const SwitchTrack: React.FC<{ on: boolean; size?: 'sm' | 'md' }> = ({ on, size = 'sm' }) =>
+  size === 'md' ? (
+    <span aria-hidden="true" data-switch-track={on ? 'on' : 'off'} className={`relative flex-shrink-0 w-10 h-6 rounded-full transition-colors motion-reduce:transition-none ${on ? 'bg-sky-600' : 'bg-zinc-700'}`}>
+      <span className={`absolute top-1 w-4 h-4 rounded-full bg-white shadow transition-all motion-reduce:transition-none ${on ? 'left-5' : 'left-1'}`} />
+    </span>
+  ) : (
+    <span className={`relative flex-shrink-0 w-8 h-[18px] rounded-full transition-colors ${on ? 'bg-sky-600' : 'bg-zinc-700'}`}>
+      <span className={`absolute top-0.5 w-3.5 h-3.5 rounded-full bg-white shadow transition-all ${on ? 'left-[16px]' : 'left-0.5'}`} />
+    </span>
+  );
 
 /**
  * "Tools this bot can use": one switch per registered MCP server. Every server is on for every
@@ -41,8 +53,7 @@ export const KwantToolsPicker: React.FC<KwantToolsPickerProps> = ({ model, selec
   }, []);
 
   const support = mcpSupportFor(model, keys);
-  const toggle = (id: string) =>
-    onChange(selected.includes(id) ? selected.filter((s) => s !== id) : [...selected, id]);
+  const toggle = (id: string) => onChange(toggleServerId(selected, id));
   const offCount = servers ? servers.filter((s) => s.enabled && !selected.includes(s.id)).length : 0;
 
   return (
@@ -100,8 +111,7 @@ export const KwantToolsPicker: React.FC<KwantToolsPickerProps> = ({ model, selec
       ) : (
         <ul className={`rounded-lg border border-zinc-800 divide-y divide-zinc-800/80 bg-zinc-950/60 ${support.supported ? '' : 'opacity-60'}`}>
           {servers.map((s) => {
-            const paused = !s.enabled;
-            const on = !paused && selected.includes(s.id);
+            const { on, paused } = serverSwitch(s, selected);
             return (
               <li key={s.id}>
                 <button
@@ -125,9 +135,7 @@ export const KwantToolsPicker: React.FC<KwantToolsPickerProps> = ({ model, selec
                       </span>
                     )}
                   </span>
-                  <span className={`relative flex-shrink-0 w-8 h-[18px] rounded-full transition-colors ${on ? 'bg-sky-600' : 'bg-zinc-700'}`}>
-                    <span className={`absolute top-0.5 w-3.5 h-3.5 rounded-full bg-white shadow transition-all ${on ? 'left-[16px]' : 'left-0.5'}`} />
-                  </span>
+                  <SwitchTrack on={on} />
                 </button>
               </li>
             );

@@ -43,7 +43,8 @@ import { ToolCallsList } from './ToolCallsList';
 import { VirtualMachinePane, TerminalLogEntry, chosenPaneTab, useNarrow as usePaneNarrow } from './VirtualMachinePane';
 import { Panel } from './Panel';
 import { PanelFiles, PanelSideTasks, type PanelSideTasksProps } from './PanelTabs';
-import { PanelTab, PanelView, chatFiles, chosenPanelView, rememberPanelView, shownTab } from '../panel';
+import { PanelTools, type PanelToolsProps } from './PanelTools';
+import { PanelTab, PanelView, chatFiles, chosenPanelView, rememberPanelView, shownTab, toolLog } from '../panel';
 import { playSfx } from '../audio/chiptune';
 import { groupDiscussionThreads, stripDiscussionMarkers } from '../discussionThreads';
 import { PinnedInstructions, PinnedItem } from './Instructions';
@@ -381,6 +382,8 @@ export interface ChatViewProps {
   vmOpenedByBot?: boolean;
   /** B2b: the desktop Panel's Side tasks tab (a bot's chat only): the thread list, New, Stop and Archive. */
   sideTasks?: PanelSideTasksProps | null;
+  /** B2c: the desktop Panel's Tools tab (a direct chat only): this bot's tool switches and servers. The log is built here. */
+  panelTools?: Omit<PanelToolsProps, 'log' | 'onJump'> | null;
   /** Pinned team/channel instructions, shown collapsed above the messages. */
   pinned?: PinnedItem[];
   /** Opens the channel's instructions editor; only for channels. */
@@ -739,6 +742,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   vmClosing = false,
   vmOpenedByBot = false,
   sideTasks = null,
+  panelTools = null,
   pinned = [],
   onEditInstructions,
   highlightMessageId,
@@ -827,7 +831,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
     },
     [teamId],
   );
-  const panelTabs = useMemo<PanelTab[]>(() => (sideTasks ? ['browser', 'terminal', 'files', 'sidetasks'] : ['browser', 'terminal', 'files']), [!!sideTasks]);
+  const panelTabs = useMemo<PanelTab[]>(() => {
+    const tabs: PanelTab[] = ['browser', 'terminal', 'files'];
+    if (sideTasks) tabs.push('sidetasks');
+    if (panelTools) tabs.push('tools');
+    return tabs;
+  }, [!!sideTasks, !!panelTools]);
   const panelTab = shownTab(panelView.tab, panelTabs);
   // Anything that asks for the page (a bot opening its browser, Solve, a card's Sign in) shows Browser
   const showBrowser = useCallback(() => setPanelViewState((v) => (v.tab === 'browser' ? v : { tab: 'browser', logins: false })), []);
@@ -1045,6 +1054,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   }, [activeKwants, teamMembers, home]);
   // B2b Panel › Files: the files FileTiles show in this chat, newest first
   const panelFiles = useMemo(() => chatFiles(messages, (m) => botDisplayName(m.sender_id ?? undefined, knownBots)), [messages, knownBots]);
+  const panelToolLog = useMemo(() => (panelTools ? toolLog(messages) : []), [messages, !!panelTools]);
 
   // ---------- 0.9.8 browser panel (design browser-panel/design.md A, B) ----------
   // The trail the panel shows: the reply whose chip was tapped; else the running turn's; else the newest reply that browsed.
@@ -1706,6 +1716,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setFlashId(null);
     setFlashKind(kind);
     setFlashNext(id);
+  };
+  // B2c: a Tools log row shows the reply that made the call, the way a search hit does
+  const jumpToToolReply = (id: string) => {
+    const el = scrollRef.current?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(id)}"]`);
+    if (!el) return;
+    jumpTo(el, 'center');
+    restartFlash(id, 'search');
   };
   useEffect(() => {
     if (!flashNext) return;
@@ -4163,6 +4180,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           />
         {panelTab === 'files' && <PanelFiles files={panelFiles} bot={keepBot} canKeep={!!keepTarget} />}
         {panelTab === 'sidetasks' && sideTasks && <PanelSideTasks {...sideTasks} />}
+        {panelTab === 'tools' && panelTools && <PanelTools {...panelTools} log={panelToolLog} onJump={jumpToToolReply} />}
       </Panel>
     ) : null}
   </div>

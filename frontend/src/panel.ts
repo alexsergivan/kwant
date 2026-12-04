@@ -1,8 +1,9 @@
 // new-look B2b: the right Panel (desktop). Its tabs, the width it keeps per space, and the files list.
 // The phone keeps the bot computer sheet as today until B3.
 import { AttachmentRef, parseAttachments } from './attachments';
+import { RecordedToolCall, parseToolCalls } from './mcp';
 
-export type PanelTab = 'browser' | 'terminal' | 'files' | 'sidetasks';
+export type PanelTab = 'browser' | 'terminal' | 'files' | 'sidetasks' | 'tools';
 /** The tab plus Browser's Logins sub-view (the old `vault` tab). */
 export interface PanelView {
   tab: PanelTab;
@@ -103,4 +104,53 @@ export function chatFiles(messages: readonly FileMessage[], nameOf: (m: FileMess
     }
   }
   return out;
+}
+
+export interface ToolLogEntry {
+  /** Unique in the log: the message id plus the call's place in it. */
+  key: string;
+  call: RecordedToolCall;
+  messageId: string;
+  at: string | null;
+}
+
+interface ToolMessage {
+  id: string;
+  tool_calls?: string | null;
+  created_at?: string | null;
+}
+
+/** Panel › Tools log: the last call first. Built from the loaded messages' `tool_calls`, the data under each reply. */
+export function toolLog(messages: readonly ToolMessage[]): ToolLogEntry[] {
+  const out: ToolLogEntry[] = [];
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (!m.tool_calls) continue;
+    const calls = parseToolCalls(m.tool_calls);
+    for (let j = calls.length - 1; j >= 0; j--) out.push({ key: `${m.id}:${j}`, call: calls[j], messageId: m.id, at: m.created_at ?? null });
+  }
+  return out;
+}
+
+/** How many log rows show before "Full log". */
+export const TOOL_LOG_SHOWN = 20;
+
+/** The log row's argument line: the first string value, else compact JSON, one line, cut at `max`. */
+export function toolArgLine(args: unknown, max = 60): string {
+  let value = args;
+  if (typeof value === 'string') {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      // a plain string argument
+    }
+  }
+  let line = '';
+  if (typeof value === 'string') line = value;
+  else if (value && typeof value === 'object') {
+    const first = Object.values(value as Record<string, unknown>).find((v) => typeof v === 'string' && v.trim());
+    line = typeof first === 'string' ? first : Object.keys(value).length ? JSON.stringify(value) : '';
+  } else if (value !== undefined && value !== null) line = String(value);
+  line = line.replace(/\s+/g, ' ').trim();
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 }

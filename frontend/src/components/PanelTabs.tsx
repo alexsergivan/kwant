@@ -10,13 +10,13 @@ import { StatusBadge, type ThreadBarProps } from './ThreadBar';
 /** The kit's pixel folder (9×7) and list (9×7), for the empty states. currentColor only. */
 const FOLDER = ['###......', '#..#####.', '#.......#', '#.......#', '#.......#', '#.......#', '#########'];
 const LIST = ['##.######', '.........', '##.######', '.........', '##.#####.', '.........', '##.####..'];
-const Glyph: React.FC<{ rows: string[]; name: string }> = ({ rows, name }) => (
+export const Glyph: React.FC<{ rows: string[]; name: string }> = ({ rows, name }) => (
   <svg viewBox={`0 0 ${rows[0].length} ${rows.length}`} width={36} height={28} aria-hidden="true" data-glyph={name} style={{ shapeRendering: 'crispEdges' }}>
     {rows.flatMap((row, y) => [...row].map((c, x) => (c === '#' ? <rect key={`${x}-${y}`} x={x} y={y} width={1} height={1} fill="currentColor" /> : null)))}
   </svg>
 );
 
-const Empty: React.FC<{ glyph: React.ReactNode; title: string; line: string }> = ({ glyph, title, line }) => (
+export const Empty: React.FC<{ glyph: React.ReactNode; title: string; line: string }> = ({ glyph, title, line }) => (
   <div className="flex flex-col items-center text-center gap-2 px-6 py-10 text-zinc-400" data-panel-empty="">
     <span className="text-zinc-500">{glyph}</span>
     <p className="text-ui font-medium text-zinc-200">{title}</p>
@@ -24,7 +24,7 @@ const Empty: React.FC<{ glyph: React.ReactNode; title: string; line: string }> =
   </div>
 );
 
-const heading = 'flex items-center gap-2 px-4 pt-4 pb-2 text-ui font-semibold text-zinc-100';
+export const heading = 'flex items-center gap-2 px-4 pt-4 pb-2 text-ui font-semibold text-zinc-100';
 const quiet =
   'inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-meta font-medium text-zinc-200 border border-hairline-strong bg-ink/[0.04] hover:bg-ink/[0.09] transition-colors motion-reduce:transition-none cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 disabled:opacity-60 disabled:cursor-default aria-disabled:opacity-60 aria-disabled:cursor-default';
 const iconAction =

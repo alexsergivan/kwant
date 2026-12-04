@@ -596,6 +596,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     onSpacesChanged();
   };
   const [isMcpOpen, setIsMcpOpen] = useState(false);
+  // B2c: goes up when Edit bot or the servers screen closes, so Panel › Tools loads this bot's switches again
+  const [toolsRefresh, setToolsRefresh] = useState(0);
   // Connections' "+ Add connection" opens Tools straight on adding a server.
   const [mcpStartAdding, setMcpStartAdding] = useState(false);
   // Add a tool opened from Apps & accounts' Find a tool, straight on that tool's form.
@@ -4515,6 +4517,24 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const sideTasks = threadBarProps
     ? { ...threadBarProps, onStop: (t: Thread) => handleStopThread(t), onArchive: (t: Thread, archived: boolean) => handleArchiveThread(t, archived) }
     : null;
+  // new-look B2c: Panel › Tools, in a chat with one bot only (team tools are B2d's call)
+  const panelTools =
+    currentKwant && !currentTeam
+      ? {
+          kwantId: currentKwant.id,
+          botName: currentKwant.name,
+          avatar: currentKwant.avatar_sprite,
+          model: currentKwant.preferred_model,
+          approvalsOff: approvalsOff(currentKwant),
+          save: (id: string, ids: string[]) => saveKwantMcpServers(id, ids),
+          onManageServers: () => setIsMcpOpen(true),
+          onAddServer: () => {
+            setMcpStartAdding(true);
+            setIsMcpOpen(true);
+          },
+          refreshKey: toolsRefresh,
+        }
+      : null;
   const subHeader = currentKwant ? (
     <>
       {shownThread && (
@@ -5170,6 +5190,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           vmClosing={paneClosing}
           vmOpenedByBot={paneOpenedBy?.by === 'bot'}
           sideTasks={sideTasks}
+          panelTools={panelTools}
           vmShowOnceBot={currentKwant && !currentTeam ? { id: currentKwant.id, name: currentKwant.name } : undefined}
           pinned={pinned}
           onEditInstructions={
@@ -5524,6 +5545,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           onClose={() => {
             setEditingKwant(null);
             setFocusNoteId(null);
+            setToolsRefresh((n) => n + 1);
           }}
           onOpenTask={
             missionBoard
@@ -5662,7 +5684,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           startWith={mcpStartWith}
           focusServer={mcpFocus}
           onFocusShown={() => setMcpFocus(null)}
-          onClose={() => { setIsMcpOpen(false); setMcpStartAdding(false); setMcpStartWith(null); setMcpFocus(null); }}
+          onClose={() => { setIsMcpOpen(false); setMcpStartAdding(false); setMcpStartWith(null); setMcpFocus(null); setToolsRefresh((n) => n + 1); }}
           kwants={kwants}
           onOpenConnections={() => {
             setIsMcpOpen(false);
