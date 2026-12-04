@@ -441,7 +441,7 @@ pub async fn decorate(state: &AppState, space: &SpaceId, key: &str, body: &mut V
             let from = copy_from(s, r.added_at);
             f["repo"] = json!({"url": s["url"], "ref": s["ref"], "refreshed_at": from.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)});
             if let Some(why) = s.pointer("/refresh_failed/line").and_then(Value::as_str) {
-                f["repo"]["stale_line"] = json!(stale_line(why, from));
+                f["repo"]["stale_line"] = json!(stale_line(why));
             }
         }
         if !there {
@@ -543,10 +543,11 @@ fn copy_from(note: &Value, added_at: DateTime<Utc>) -> DateTime<Utc> {
 }
 
 /// What a copy whose last refresh failed says: `why` is that refresh's [`clone_line`] (or
-/// [`clone_of`]'s refusal), `from` when the copy the map uses was fetched.
-pub fn stale_line(why: &str, from: DateTime<Utc>) -> String {
-    let why = why.trim().trim_end_matches('.');
-    format!("Couldn't refresh this copy: {why}. The map uses the copy from {}.", from.format("%b %-d, %Y, %H:%M UTC"))
+/// [`clone_of`]'s refusal), kept whole. No date: the Map tab shows `refreshed_at` in the device's clock.
+pub fn stale_line(why: &str) -> String {
+    let why = why.trim();
+    let stop = if why.ends_with(['.', '!', '?']) { "" } else { "." };
+    format!("Couldn't refresh this copy, so the map still uses the older one. {why}{stop}")
 }
 
 /// Per project `(space, repo key)`: whether its copies are being refreshed now, and how many

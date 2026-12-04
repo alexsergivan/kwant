@@ -1012,13 +1012,13 @@ async fn redraw_refreshes_repo_copies_keeps_a_copy_that_fails_and_never_touches_
     let n = note(&copy);
     assert_eq!(n["refreshed_at"], json!(at), "kept from the last refresh that worked");
     assert_eq!(n["refresh_failed"]["line"], json!(linked::ref_line("v0.4")));
-    let from = chrono::DateTime::parse_from_rfc3339(&at).unwrap().with_timezone(&chrono::Utc);
     let map = w.get().await["map"].clone();
     let repo = &folder(&map, "indicators").unwrap()["repo"];
-    assert_eq!(repo["stale_line"], json!(linked::stale_line(&linked::ref_line("v0.4"), from)));
+    assert_eq!(repo["refreshed_at"], json!(at), "the date travels as refreshed_at, never in the line");
+    assert_eq!(repo["stale_line"], json!(linked::stale_line(&linked::ref_line("v0.4"))));
     assert_eq!(
         repo["stale_line"],
-        json!(format!("Couldn't refresh this copy: That repo has no branch, tag or commit called v0.4. The map uses the copy from {}.", from.format("%b %-d, %Y, %H:%M UTC")))
+        json!("Couldn't refresh this copy, so the map still uses the older one. That repo has no branch, tag or commit called v0.4.")
     );
     assert_eq!(folder(&map, "indicators").unwrap()["exists"], json!(true));
     assert_eq!(w.turn_dirs().await.len(), 2, "bots still read the old copy");
@@ -1042,7 +1042,7 @@ async fn redraw_refreshes_repo_copies_keeps_a_copy_that_fails_and_never_touches_
     assert_eq!(snapshot(&copy), kept);
     assert_eq!(note(&copy)["refreshed_at"], at);
     let line = folder(&w.get().await["map"], "indicators").unwrap()["repo"]["stale_line"].as_str().unwrap().to_string();
-    assert!(line.starts_with("Couldn't refresh this copy: ") && line.contains(". The map uses the copy from "), "{line}");
+    assert!(line.starts_with("Couldn't refresh this copy, so the map still uses the older one. "), "{line}");
     assert_eq!(snapshot(&engine), local, "the person's folder, still untouched");
     finish(&w).await;
 
@@ -1053,10 +1053,11 @@ async fn redraw_refreshes_repo_copies_keeps_a_copy_that_fails_and_never_touches_
 }
 
 #[test]
-fn a_stale_line_has_one_full_stop_before_its_date() {
-    let from = chrono::DateTime::parse_from_rfc3339("2026-12-04T09:05:00Z").unwrap().with_timezone(&chrono::Utc);
+fn a_stale_line_keeps_its_reason_whole() {
     assert_eq!(
-        linked::stale_line(linked::UNREACHABLE, from),
-        "Couldn't refresh this copy: kwant couldn't reach that repo's server. Check the address and try again. The map uses the copy from Dec 4, 2026, 09:05 UTC."
+        linked::stale_line(linked::UNREACHABLE),
+        "Couldn't refresh this copy, so the map still uses the older one. kwant couldn't reach that repo's server. Check the address and try again."
     );
+    // A reason cut short without its own full stop gets one, and only one
+    assert_eq!(linked::stale_line("  kwant couldn't copy that repo  "), "Couldn't refresh this copy, so the map still uses the older one. kwant couldn't copy that repo.");
 }
