@@ -147,3 +147,4 @@ html.mtvpage, html.mtvpage body { height: 100%; overflow: hidden; background: va
 .m-screen .mstopped .mstopicon .pi { width: 3vw; height: 3vw; }
 .g.m-screen .mstopped h2 { font-size: 3vw; line-height: 1.25; max-width: 60vw; }
 .g.m-screen .mstopped .lead { font-size: 1.8vw; line-height: 1.35; max-width: 60vw; }
+.m-screen .mb-money .mbal { max-width: 60vw; }

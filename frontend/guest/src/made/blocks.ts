@@ -303,10 +303,11 @@ function money(c: Ctx, b: Extract<Block, { type: 'money' }>, i: number): HTMLEle
         h('li', { class: `mrow${x.id === c.v.me ? ' me' : ''}` },
           face(c, x.id),
           h('span', { class: 'mtext' }, x.id === c.v.me ? 'You' : x.name, h('span', { class: 'muted' }, ' ', netWord(x.net, x.id === c.v.me))),
-          x.net !== 0 ? h('b', { class: `tab mnet${x.net > 0 ? ' gets' : ''}` }, x.net_text) : null)))
+                    // The word says owes or gets back, so the amount has no sign ("You owe €15.00", as the Split kit writes it).
+          x.net !== 0 ? h('b', { class: `tab mnet${x.net > 0 ? ' gets' : ''}` }, fmt(Math.abs(x.net), m.currency)) : null)))
     : null;
+  if (m.total === 0 && !m.payments.length) return card('money', b.label, total, h('p', { class: 'mempty muted' }, screen ? 'No costs yet.' : 'No costs yet. Add one and the balances show here.'));
   if (screen) return card('money', b.label, total, balances);
-  if (m.total === 0 && !m.payments.length) return card('money', b.label, total, h('p', { class: 'mempty muted' }, 'No costs yet. Add one and the balances show here.'));
   const lines = m.settle.length
     ? h('ul', { class: 'mlist msettle', 'aria-label': 'Who pays whom' }, ...m.settle.map((l) => {
         const k = `${key}-s-${l.from}-${l.to}`;
@@ -324,7 +325,7 @@ function money(c: Ctx, b: Extract<Block, { type: 'money' }>, i: number): HTMLEle
     ? h('div', { class: 'mpaid' }, h('h3', { class: 'mlbl' }, 'Marked paid'),
         h('ul', { class: 'mlist' }, ...[...m.payments].reverse().map((p) => {
           const k = `${key}-p-${p.id}`;
-          const by = p.by && p.by !== p.from ? (p.by === 'host' ? 'the host' : nameOf(c, p.by)) : null;
+          const by = p.by && p.by !== p.from ? (p.by === 'host' ? (c.surface === 'remote' ? 'you' : 'the host') : nameOf(c, p.by)) : null;
           return h('li', { class: 'mrow' },
             face(c, p.from),
             h('span', { class: 'mtext' }, `${nameOf(c, p.from)} paid ${p.to === c.v.me ? 'you' : nameOf(c, p.to)}`, by ? h('span', { class: 'muted' }, ` · marked by ${by === 'You' ? 'you' : by}`) : null),

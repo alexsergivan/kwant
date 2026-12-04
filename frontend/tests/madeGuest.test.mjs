@@ -364,6 +364,8 @@ test('money: Mark paid only on my own lines; it sends settle with the line', asy
   const d = draw('', 'money');
   assert.match(d.text, /Total spent/);
   assert.match(d.text, /€45\.00/);
+  assert.match(d.text, /You owe\s*€15\.00/, 'no minus after owes');
+  assert.doesNotMatch(d.text, /−€/);
   const marks = [...d.root.querySelectorAll('button')].filter((b) => /Mark paid/.test(b.textContent));
   assert.equal(marks.length, 1, "Ben's line to Ana has no button on Mo's phone");
   assert.match(marks[0].getAttribute('aria-label'), /Ana/);
@@ -389,9 +391,14 @@ test('money: Undo only where `mine`; it sends undo_paid with the payment id', as
   assert.match(h.text, /marked by the host/i);
   const r = draw('remote-', 'money-host');
   assert.equal([...r.root.querySelectorAll('button')].filter((b) => /^Undo/.test(b.textContent)).length, 1, 'the host can undo it from the remote');
+  assert.match(r.text, /marked by you/, 'the host reads their own mark as theirs on the remote');
+  assert.doesNotMatch(r.text, /marked by the host/);
 });
 
 test('money: the big screen shows the total and balances only, no buttons', () => {
+  const empty = draw('screen-', 'money-empty');
+  assert.match(empty.text, /No costs yet\./);
+  assert.doesNotMatch(empty.text, /is square/);
   for (const scene of ['money', 'money-paid', 'money-settled']) {
     const d = draw('screen-', scene);
     assert.equal(d.root.querySelectorAll('button, input, form').length, 0, scene);
