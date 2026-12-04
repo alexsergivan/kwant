@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Added
+- Each space now reports how many things there are waiting on you (questions, approvals, sign-in steps, held pushes and other asks), apart from its unread count, so a space can show it needs you only when something really does (#1602)
+
 ## [Mac 0.10.8] - 2026-12-04
 
 kwant 0.10.8: the Superpowers Framework for coding teams in Dev mode, a bot that explains a held push instead of going quiet and a Pip that finds more of what you ask.
