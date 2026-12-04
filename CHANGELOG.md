@@ -10,7 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 - With Dev mode on, kwant keeps a project map for each watched repo: press Draw and the project's lead bot reads the repo and saves 5-12 plain-words parts and their arrows. kwant checks the map, marks parts that hold sign-in, payment, database or deploy files, and lists the other folders and repos the code depends on, read from its manifests without running anything (server and API; the Map tab comes next) (#1581)
-- With Dev mode on, review, landed and pre-push cards say which parts of the project map a change touches and which of them its plan named, and a review card says when the change no longer matches the map. When a change lands, kwant adds the parts and arrows it brings to the map, with an Undo for you, and redraws the whole map after every third landed change (server and API; the cards come next)
+- With Dev mode on, review, landed and pre-push cards say which parts of the project map a change touches and which of them its plan named, and a review card says when the change no longer matches the map. When a change lands, kwant adds the parts and arrows it brings to the map, with an Undo for you, and redraws the whole map after every third landed change (server and API; the cards come next) (#1594)
 
 ## [Mac 0.10.7] - 2026-12-03
 
