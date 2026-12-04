@@ -1494,7 +1494,8 @@ async fn run_handoffs(scope: &TurnScope, already_spoken: &[String], replies: &[(
         });
         done += 1;
         spoken.push(kwant.id.clone());
-        match run_kwant_turn(scope, &kwant, prompt, TurnOpts::default()).await {
+        let opts = TurnOpts { brief: Some(repeat_key(&from_text, &kwant.name)), ..Default::default() };
+        match run_kwant_turn(scope, &kwant, prompt, opts).await {
             Some(reply) => {
                 outcomes.insert(kwant.id.clone(), chain_outcome(scope, &context_id, &kwant, Some(&reply), since).await);
                 enqueue(&mut queue, &spoken, &kwant, &reply);
@@ -1996,7 +1997,8 @@ pub fn handoff_title(text: &str, name: &str) -> Option<String> {
     }
     let rest = &line[lower.find(&mention)? + mention.len()..];
     // A '`' right after the name closes the inline code it was mentioned in ("`@QA` please …")
-    let rest = rest.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, ',' | ':' | '-' | '–' | '—' | '*' | '_' | '.' | '`'));
+    let punctuation = |c: char| c.is_whitespace() || matches!(c, ',' | ':' | '-' | '–' | '—' | '*' | '_' | '.' | '`');
+    let rest = crate::router::runs_on::without_brackets(rest.trim_start_matches(punctuation)).trim_start_matches(punctuation);
     let end = rest
         .char_indices()
         .find(|&(i, c)| matches!(c, '.' | '!' | '?') && rest[i + c.len_utf8()..].starts_with(char::is_whitespace))
@@ -2245,6 +2247,10 @@ pub(super) struct TurnOpts {
     pub(super) audit: Option<Box<super::turns::AuditTurn>>,
     /// The model tier this turn runs on whatever Laya's effort says (see [`crate::router::with_tier`]).
     pub(super) tier: Option<crate::drivers::engines::Tier>,
+    /// The part of the work this turn does for a teammate or a mission that planned it, without
+    /// kwant's own words around it: it decides the effort instead of the whole prompt
+    /// (see [`crate::router::runs_on`]).
+    pub(super) brief: Option<String>,
     /// A Skill Foundry replay (a dry run, see [`super::mcp_runtime::RehearseApprover`]): runs only
     /// on Claude with kwant's permission hook, opens no page, and logs refused calls here.
     pub(super) rehearse: Option<super::mcp_runtime::RehearseLog>,
@@ -2529,6 +2535,7 @@ struct Carried {
     routed: Option<(String, String)>,
     routing: Option<serde_json::Value>,
     tier: Option<crate::drivers::engines::Tier>,
+    brief: Option<String>,
     purpose: Option<String>,
     task: Option<super::missions::lessons::TaskHint>,
     /// A turn that ran beside its bot's running turn in the chat (a lead hearing its hand-offs)
@@ -2555,6 +2562,7 @@ impl Carried {
             routed: o.routed.clone(),
             routing: o.routing.clone(),
             tier: o.tier,
+            brief: o.brief.clone(),
             purpose: o.purpose.clone(),
             task: o.task.clone(),
             beside_running: o.beside_running,
@@ -2566,8 +2574,8 @@ impl Carried {
     }
 
     fn into_opts(self) -> TurnOpts {
-        let Carried { always_ask, every_call, strict_ask, started_by, delegation_id, routed, routing, tier, purpose, task, beside_running, delivery_seen: _, source, mention_push, error_result_fails } = self;
-        TurnOpts { always_ask, every_call, strict_ask, started_by, delegation_id, routed, routing, tier, purpose, task, beside_running, source, mention_push, error_result_fails, ..Default::default() }
+        let Carried { always_ask, every_call, strict_ask, started_by, delegation_id, routed, routing, tier, brief, purpose, task, beside_running, delivery_seen: _, source, mention_push, error_result_fails } = self;
+        TurnOpts { always_ask, every_call, strict_ask, started_by, delegation_id, routed, routing, tier, brief, purpose, task, beside_running, source, mention_push, error_result_fails, ..Default::default() }
     }
 
     /// The delivery check's continuation of the turn: checked against the first turn's `plan`
@@ -3181,6 +3189,8 @@ async fn run_kwant_turn_inner(
                     .cloned()
                     .collect();
                 let routable = if routable.is_empty() { &available_models } else { &routable };
+                // The whole prompt, never `opts.brief` alone: "keep it private" is in the person's
+                // request, and it must hold for the teammates too
                 router.route_prompt_with_models(&prompt, "chat", routable).await
             }
         };
@@ -3198,7 +3208,12 @@ async fn run_kwant_turn_inner(
             },
         };
         let mut route = route;
-        if opts.routed.is_none() {
+        // A part of work that is already planned: its model and its effort are two choices
+        let part = opts.brief.as_deref().filter(|_| opts.routed.is_none()).map(|b| crate::router::runs_on::RunsOn::of_part(b, &target_kwant.name));
+        if let Some(part) = part {
+            route.effort_level = part.tier.as_effort().into();
+            route.reasoning = format!("{} · {} tier: a part of work that is already planned", route.reasoning, part.tier.as_str());
+        } else if opts.routed.is_none() {
             if let Some(capped) = crate::router::fallback::cap_effort_for_attachment(&prompt, &route.effort_level) {
                 route.reasoning = format!("{} · effort capped at {capped}: a short message with an attachment", route.reasoning);
                 route.effort_level = capped.into();
@@ -3223,7 +3238,7 @@ async fn run_kwant_turn_inner(
         let newest = if opts.fresh_eyes { Vec::new() } else { db.list_messages(&tag.context_id, 1).await.unwrap_or_default() };
         let answered = super::delivery_plan::answered_message(newest.last(), &prompt);
         let job_plan = super::delivery_plan::plan_for_answer(&scope.job_id, answered.map(|m| m.id.as_str()));
-        if opts.routed.is_none() && opts.tier.is_none() {
+        if opts.routed.is_none() && opts.tier.is_none() && part.is_none() {
             let plan = crate::router::delivery::plan_for_turn(crate::router::delivery::TurnPlanInput {
                 no_tools: opts.no_tools,
                 read_only,
@@ -3233,9 +3248,15 @@ async fn run_kwant_turn_inner(
                 recent: &[],
                 git_repo: workspace_dir.as_deref().is_some_and(crate::router::delivery::in_git_repo),
             });
-            if let Some(floor) = plan.and_then(|p| crate::router::analyzer::effort_floor(&p, &route.effort_level)) {
+            if let Some(floor) = plan.as_ref().and_then(|p| crate::router::analyzer::effort_floor(p, &route.effort_level)) {
                 route.reasoning = format!("{} · effort raised to {floor}: the person expects to see an image, a link or a change", route.reasoning);
                 route.effort_level = floor.into();
+            }
+            let leads = answered.is_some() && is_team_channel_lead(scope, target_kwant).await;
+            let message = answered.map_or("", |m| m.text.as_str());
+            if let Some(raised) = crate::router::analyzer::planning_effort(plan.as_ref(), &target_kwant.id, leads, message, &route.effort_level) {
+                route.reasoning = format!("{} · effort raised to {raised}: it plans the work its teammates do", route.reasoning);
+                route.effort_level = raised.into();
             }
         }
         let route = crate::router::apply_preferred_model(route, pin);
@@ -3251,7 +3272,8 @@ async fn run_kwant_turn_inner(
             event_broadcast.send(RuntimeEvent::TurnComplete { tokens: 0, duration_ms: 0, kwant_id: Some(target_kwant.id.clone()), profile_id: None });
             return Err(text);
         }
-        let effort_level = route.effort_level.clone();
+        // Of a part, the effort that picks its tier; each attempt sets the part's own effort on its model
+        let mut effort_level = route.effort_level.clone();
         let tier = route.tier.unwrap_or(crate::drivers::engines::Tier::Balanced);
         let pinned_model = route.model.clone();
         let pinned_family = crate::router::parse_pin(pin).family.is_some();
@@ -3826,6 +3848,10 @@ async fn run_kwant_turn_inner(
                 });
             let mut input = turn_input.clone();
             input.model = if unlisted_api { None } else { choice.as_ref().and_then(|c| c.run_id()).map(str::to_string) };
+            if let Some(part) = part {
+                effort_level = part.effort_on(choice.as_ref().filter(|_| !unlisted_api).and_then(|c| c.tier)).into();
+                input.effort_level = Some(effort_level.clone());
+            }
             if cross {
                 input.model_override = Some(target_model.clone());
             }
