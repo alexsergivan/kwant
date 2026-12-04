@@ -239,7 +239,8 @@ async fn get_is_null_until_a_drawing_saves_and_draw_runs_once_at_a_time() {
 
     // Nothing drawn yet
     assert_eq!(w.get().await, json!({"map": null}));
-    assert_eq!(call(app, "GET", &uri("dev/map"), None).await.0, StatusCode::BAD_REQUEST);
+    // No ?repo=: the space's only repo (the Map tab sends none with one repo)
+    assert_eq!(call(app, "GET", &uri("dev/map"), None).await, (StatusCode::OK, json!({"map": null})));
     assert_eq!(call(app, "GET", &uri("dev/map?repo=nobody%2Fnothing"), None).await.0, StatusCode::NOT_FOUND);
     // The person's routes: a bot's turn token gets neither
     let bearer = turn_token(state, lead).await;
