@@ -175,3 +175,17 @@ test('M1b: on a phone the status row stays one line unless an action shows', asy
   assert.match(phone, /:not\(:has\(\.act\)\) \.checked \{ flex: none; white-space: nowrap; margin-left: auto; \}/);
   assert.match(phone, /\[data-dv-repo-forge='line'\] \{ display: none; \}/);
 });
+
+test('Rigel B2: phone tabs use 6 px sides and a 4 px label gap so four tabs fit a 358 px track', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const css = await readFile(new URL('../src/styles/devStatus.css', import.meta.url), 'utf8');
+  assert.match(css, /@media \(max-width: 639px\) \{ \.kw-dv-tab \{ min-height: 44px; padding: 0 6px; gap: 4px; \} \}/);
+});
+
+test('Rigel B1: a failed action says "Couldn’t finish", only a failed load says "Can’t load"', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const src = await readFile(new URL('../src/components/DevDesk.tsx', import.meta.url), 'utf8');
+  const card = src.slice(src.indexOf('data-dev-desk-error'), src.indexOf('Try again'));
+  assert.match(card, /\{actionError \? 'Couldn’t finish' : 'Can’t load'\}/);
+  assert.match(card, /desk\.error && !actionError/, 'Try again only for a failed load');
+});

@@ -602,7 +602,7 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
 
           {(desk.error || actionError) && tab !== 'worktrees' && tab !== 'building' && (
             <div role="alert" className="kw-card px-4 py-3 flex flex-wrap items-center gap-2" data-dev-desk-error>
-              <span className="kw-chip kw-chip-bad shrink-0">Can’t load</span>
+              <span className="kw-chip kw-chip-bad shrink-0">{actionError ? 'Couldn’t finish' : 'Can’t load'}</span>
               <span className="min-w-0 flex-1 text-meta text-zinc-300">{actionError ?? desk.error}</span>
               {desk.error && !actionError && (
                 <button type="button" onClick={() => void deskStore.load(spaceId, repo)} className={buttonClass({ variant: 'quiet', edge: true, size: 'sm' })}>

@@ -223,8 +223,8 @@
   color: var(--dv-t4);
 }
 .kw-dv-tab[aria-selected='true'] .kw-dv-tab-count { color: var(--dv-t2); }
-/* Phone: 44 px tall, tighter sides so four tabs fit 390 px without scrolling. */
-@media (max-width: 639px) { .kw-dv-tab { min-height: 44px; padding: 0 8px; } }
+/* Phone: 44 px tall, tighter sides and label gap so four tabs fit a 358 px track (390 px screen) without scrolling. */
+@media (max-width: 639px) { .kw-dv-tab { min-height: 44px; padding: 0 6px; gap: 4px; } }
 @media (prefers-reduced-motion: reduce) { .kw-dv-tab { transition: none; } }
 
 /* 0.7.2: repo filter chips over both lists (All · app · site). */
