@@ -341,7 +341,7 @@ async fn make_answers(t: &T) -> [(StatusCode, Value, Value); 2] {
 #[tokio::test]
 async fn a_made_pocket_refused_only_by_make_your_own_says_make_your_own_is_off() {
     let t = setup().await;
-    let make_off = (StatusCode::NOT_FOUND, json!("pocket_make_off"), json!(format!("Make your own is off. Turn it on in {}.", pocket::SWITCH_PAGE)));
+    let make_off = (StatusCode::NOT_FOUND, json!("pocket_make_off"), json!("\"Make your own\" is off."));
     let apps_off = (StatusCode::NOT_FOUND, json!("pocket_apps_off"), json!(format!("Pocket apps are off. Turn them on in {}.", pocket::SWITCH_PAGE)));
     let made = put_pocket(&t, MADE_ID).await;
     let missing = keys::new_code();

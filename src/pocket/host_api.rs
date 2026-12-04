@@ -165,7 +165,8 @@ pub(crate) fn off() -> PocketError {
 /// your own" (`pocket_make`) is off. Still 404, so it reads like `pocket_apps_off` to a client
 /// that only checks the status.
 pub(crate) fn make_off() -> PocketError {
-    PocketError::new(StatusCode::NOT_FOUND, "pocket_make_off", format!("Make your own is off. Turn it on in {}.", super::SWITCH_PAGE))
+    // Mira's copy check: no page named until that page shows a Make your own switch
+    PocketError::new(StatusCode::NOT_FOUND, "pocket_make_off", "\"Make your own\" is off.")
 }
 
 /// The refusal for making a made pocket while `made` is off: [`make_off`] when `pocket_make` is

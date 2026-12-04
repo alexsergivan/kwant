@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## Unreleased
 
 ### Fixed
-- Making your own pocket app while pocket apps are on but Make your own is off now says "Make your own is off" instead of "Pocket apps are off". Guests still see a made app that's turned off as a code that doesn't exist
+- Making your own pocket app while pocket apps are on but Make your own is off now says that Make your own is off, instead of "Pocket apps are off". Guests still see a made app that's turned off as a code that doesn't exist
 
 ## [Mac 0.10.9] - 2026-12-04
 
