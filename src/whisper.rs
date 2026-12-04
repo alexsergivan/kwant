@@ -1,0 +1,212 @@
+//! Dictation on this computer: whisper.cpp's `whisper-cli` and one small multilingual model, put in
+//! `<data>/dictation` only when the person asks (Setup's `dictation` part). One short process per
+//! recording, so nothing stays in memory and no port is open. The recording goes in through stdin
+//! and never touches the disk.
+
+use crate::server::dev::scan::gitleaks::sha256_hex;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+use tokio::io::AsyncWriteExt;
+
+const RELEASES: &str = "https://github.com/ggml-org/whisper.cpp/releases/download/b5907";
+/// Whisper base, 5-bit: the smallest one that still writes languages other than English well.
+const MODEL: &str = "ggml-base-q5_1.bin";
+const MODEL_URL: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base-q5_1.bin";
+const MODEL_SHA256: &str = "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898";
+const MAX_DOWNLOAD: usize = 128 << 20;
+/// Longest wait for one recording (10 minutes of speech on a slow computer).
+pub const TIMEOUT: Duration = Duration::from_secs(300);
+/// The two- and three-letter codes whisper.cpp knows; it refuses any other (a browser's `nb`).
+const LANGS: &str = " en zh de es ru ko fr ja pt tr pl ca nl ar sv it id hi fi vi he uk el ms cs ro da hu ta no th ur hr bg lt la mi ml cy sk te fa lv bn sr az sl kn et mk br eu is hy ne mn bs kk sq sw gl mr pa si km sn yo so af oc ka be tg sd gu am yi lo uz fo ht ps tk nn mt sa lb my bo tl mg as tt haw ln ha ba jw su yue ";
+
+/// One platform's build in the pinned release. whisper.cpp publishes none for a Mac, where
+/// Homebrew's `whisper-cpp` is used.
+struct Pin {
+    os: &'static str,
+    arch: &'static str,
+    archive: &'static str,
+    sha256: &'static str,
+    /// `whisper-cli` inside the archive, next to the libraries it loads.
+    cli: &'static str,
+}
+
+const PINS: [Pin; 3] = [
+    Pin {
+        os: "linux",
+        arch: "x86_64",
+        archive: "whisper-bin-ubuntu-x64.tar.gz",
+        sha256: "a6199027fe5b4239c84171d2bca4c0ff44ec86a515494d5a39b237b212d429bd",
+        cli: "whisper-bin-ubuntu-x64/whisper-cli",
+    },
+    Pin {
+        os: "linux",
+        arch: "aarch64",
+        archive: "whisper-bin-ubuntu-arm64.tar.gz",
+        sha256: "da2e86ac058e1db0281167355428665b82c0d92e4506d186a3894bec55ceefef",
+        cli: "whisper-bin-ubuntu-arm64/whisper-cli",
+    },
+    Pin {
+        os: "windows",
+        arch: "x86_64",
+        archive: "whisper-bin-x64.zip",
+        sha256: "ecca07b277d943e9b9f4712856a144b857271a6b333104e511e1988e80db582b",
+        cli: "Release/whisper-cli.exe",
+    },
+];
+
+fn pin() -> Option<&'static Pin> {
+    PINS.iter().find(|p| p.os == std::env::consts::OS && p.arch == std::env::consts::ARCH)
+}
+
+/// Whether kwant can download `whisper-cli` for this computer.
+pub fn has_build() -> bool {
+    pin().is_some()
+}
+
+/// `<data>/dictation`: everything the install adds, so removing it is removing this folder.
+pub fn dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("dictation")
+}
+
+pub fn model(data_dir: &Path) -> PathBuf {
+    dir(data_dir).join(MODEL)
+}
+
+/// The downloaded `whisper-cli`, else one the person installed (Homebrew).
+pub fn cli(data_dir: &Path) -> Option<PathBuf> {
+    pin()
+        .map(|p| dir(data_dir).join("bin").join(p.cli))
+        .filter(|p| p.is_file())
+        .or_else(|| crate::drivers::find_cli_binary("whisper-cli").map(PathBuf::from))
+}
+
+/// The model is written last, after a trial run, so it being there means the install finished.
+pub fn ready(data_dir: &Path) -> bool {
+    model(data_dir).is_file() && cli(data_dir).is_some()
+}
+
+/// Downloads what's missing, checks it against the pinned SHA-256s and tries it on a second of
+/// silence before dictation uses it.
+pub async fn install(data_dir: &Path, log: &(dyn Fn(String) + Send + Sync)) -> Result<(), String> {
+    let dir = dir(data_dir);
+    let fail = |e: std::io::Error| format!("couldn't write to {}: {e}", dir.display());
+    tokio::fs::create_dir_all(&dir).await.map_err(fail)?;
+    if cli(data_dir).is_none() {
+        let p = pin().ok_or("whisper.cpp has no build for this computer; install its whisper-cli yourself, then try again")?;
+        let bytes = download(&format!("{RELEASES}/{}", p.archive), p.sha256, log).await?;
+        let (archive, staging) = (dir.join(p.archive), dir.join(".staging"));
+        let _ = tokio::fs::remove_dir_all(&staging).await;
+        tokio::fs::create_dir_all(&staging).await.map_err(fail)?;
+        tokio::fs::write(&archive, bytes).await.map_err(fail)?;
+        // Windows' own tar reads zip files too
+        let unpacked = tokio::process::Command::new("tar").arg("-xf").arg(&archive).arg("-C").arg(&staging).stdin(Stdio::null()).output().await;
+        let _ = tokio::fs::remove_file(&archive).await;
+        if !unpacked.map_err(|e| format!("couldn't run tar: {e}"))?.status.success() || !staging.join(p.cli).is_file() {
+            return Err(format!("{} couldn't be unpacked", p.archive));
+        }
+        let bin = dir.join("bin");
+        let _ = tokio::fs::remove_dir_all(&bin).await;
+        tokio::fs::rename(&staging, &bin).await.map_err(fail)?;
+    }
+    if model(data_dir).is_file() {
+        return Ok(());
+    }
+    let bytes = download(MODEL_URL, MODEL_SHA256, log).await?;
+    let part = dir.join(format!("{MODEL}.part"));
+    tokio::fs::write(&part, bytes).await.map_err(fail)?;
+    let cli = cli(data_dir).ok_or("whisper-cli is missing")?;
+    log("  trying it on a second of silence".into());
+    run(&cli, &part, &silence(), None).await.map_err(|e| format!("whisper-cli doesn't work on this computer: {e}"))?;
+    tokio::fs::rename(&part, model(data_dir)).await.map_err(fail)
+}
+
+/// One pinned file, whole in memory (the largest is 57 MB), refused unless its SHA-256 matches.
+async fn download(url: &str, sha256: &str, log: &(dyn Fn(String) + Send + Sync)) -> Result<Vec<u8>, String> {
+    let name = url.rsplit('/').next().unwrap_or(url);
+    let failed = |e: reqwest::Error| format!("the download of {name} failed: {}", e.without_url());
+    let http = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(30))
+        .read_timeout(Duration::from_secs(60))
+        .user_agent(concat!("kwnt/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(failed)?;
+    let mut res = http.get(url).send().await.and_then(|r| r.error_for_status()).map_err(failed)?;
+    let total = res.content_length().unwrap_or(0) >> 20;
+    let (mut out, mut next_note) = (Vec::new(), 0);
+    while let Some(chunk) = res.chunk().await.map_err(failed)? {
+        out.extend_from_slice(&chunk);
+        if out.len() > MAX_DOWNLOAD {
+            return Err(format!("{name} is larger than expected, so it wasn't used"));
+        }
+        if out.len() >= next_note {
+            log(format!("  {name}: {} of {total} MB", out.len() >> 20));
+            next_note = out.len() + (10 << 20);
+        }
+    }
+    if sha256_hex(&out) != sha256 {
+        return Err(format!("{name} doesn't match its pinned SHA-256, so it wasn't used"));
+    }
+    Ok(out)
+}
+
+/// The words in a WAV recording. `lang`: an ISO-639-1 hint; without one whisper.cpp listens for it.
+pub async fn transcribe(data_dir: &Path, wav: &[u8], lang: Option<&str>) -> Result<String, &'static str> {
+    let cli = cli(data_dir).ok_or("Dictation was removed from kwant's computer. Install it again in Apps & accounts.")?;
+    run(&cli, &model(data_dir), wav, lang).await.map_err(|e| {
+        tracing::warn!(error = %e, "whisper-cli failed");
+        "kwant's computer couldn't turn the recording into text."
+    })
+}
+
+async fn run(cli: &Path, model: &Path, wav: &[u8], lang: Option<&str>) -> Result<String, String> {
+    let lang = lang.filter(|l| LANGS.contains(&format!(" {l} "))).unwrap_or("auto");
+    let mut cmd = tokio::process::Command::new(cli);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    let mut child = cmd
+        .arg("-m")
+        .arg(model)
+        // No times, only the words, no "[music]". With the recording on stdin, whisper.cpp makes
+        // stdout its output file and stops printing the words there, so -otxt asks for them
+        .args(["-l", lang, "-nt", "-np", "-sns", "-otxt", "-f", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        // Cancel drops the request, which ends the process with it
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    if let Some(handle) = child.raw_handle() {
+        crate::drivers::win_job::hold_helper(handle);
+    }
+    let mut stdin = child.stdin.take().ok_or("no stdin")?;
+    let feed = async move {
+        // A process that stopped early says why through its exit status
+        let _ = stdin.write_all(wav).await;
+    };
+    let both = async { tokio::join!(feed, child.wait_with_output()).1 };
+    let out = tokio::time::timeout(TIMEOUT, both).await.map_err(|_| "it took too long")?.map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("{} {}", out.status, err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("")));
+    }
+    // One line per stretch of speech
+    Ok(String::from_utf8_lossy(&out.stdout).split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+/// A second of silence as 16 kHz mono 16-bit WAV.
+fn silence() -> Vec<u8> {
+    const BYTES: u32 = 32_000;
+    let mut wav = Vec::with_capacity(44 + BYTES as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + BYTES).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+    wav.extend_from_slice(&16_000u32.to_le_bytes());
+    wav.extend_from_slice(&BYTES.to_le_bytes());
+    wav.extend_from_slice(b"\x02\0\x10\0data");
+    wav.extend_from_slice(&BYTES.to_le_bytes());
+    wav.resize(44 + BYTES as usize, 0);
+    wav
+}

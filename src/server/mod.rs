@@ -455,6 +455,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/passwords/migrate", post(passwords::migrate_to_bitwarden))
         .route("/api/setup/status", get(setup_routes::status))
         .route("/api/setup/install", post(setup_routes::install))
+        .route("/api/setup/dictation", axum::routing::delete(setup_routes::remove_dictation))
         .route("/api/setup/jobs/:id", get(setup_routes::job))
         .route("/api/zombie/cases", get(zombie_routes::list_cases))
         .route("/api/zombie/cases/:id", get(zombie_routes::get_case))

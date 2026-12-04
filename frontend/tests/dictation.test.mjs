@@ -610,3 +610,106 @@ test('Mira round 1 fixes: transcribing wraps, phone 6 px gaps, desktop one-line 
   // 4. both mention New tags hide while the setup popover is open
   assert.equal((chat.match(/\$\{dict\.popOpen \? 'hidden' : ''\}/g) || []).length, 2);
 });
+
+// ---------------------------------------------------------------------------------------------------
+// Whisper on kwant's computer
+
+test('dictation-pcm.js averages the microphone down to 16 kHz, whatever its rate', () => {
+  const code = readFileSync(new URL('../public/dictation-pcm.js', import.meta.url), 'utf8');
+  for (const rate of [8000, 16000, 44100, 48000]) {
+    let Tap;
+    const posted = [];
+    class Base {
+      port = { postMessage: (p) => posted.push(p) };
+    }
+    new Function('registerProcessor', 'AudioWorkletProcessor', 'sampleRate', code)((_, c) => (Tap = c), Base, rate);
+    const tap = new Tap();
+    // a second of a steady half-loud level, in the browser's blocks of 128
+    for (let i = 0; i < Math.ceil(rate / 128) + 2; i++) assert.equal(tap.process([[new Float32Array(128).fill(0.5)]]), true);
+    assert.equal(tap.process([[]]), true, 'no input yet');
+    assert.equal(posted.length, 10, `${rate}: ten pieces of 0.1 s`);
+    for (const p of posted) assert.ok(p.length === 1600 && p.every((v) => v === 16383), `${rate}`);
+    assert.notEqual(posted[0], posted[1], 'each piece is its own');
+  }
+});
+
+test('wavBlob: a 16 kHz mono 16-bit file with the right lengths', async () => {
+  const b = ui.wavBlob([new Int16Array([1, -1]), new Int16Array([2])]);
+  assert.equal(b.type, 'audio/wav');
+  const v = new DataView(await b.arrayBuffer());
+  const text = (at) => String.fromCharCode(...[0, 1, 2, 3].map((i) => v.getUint8(at + i)));
+  assert.deepEqual([text(0), text(8), text(12), text(36)], ['RIFF', 'WAVE', 'fmt ', 'data']);
+  assert.deepEqual([v.byteLength, v.getUint32(4, true), v.getUint32(40, true)], [50, 42, 6]);
+  assert.deepEqual([v.getUint16(22, true), v.getUint32(24, true), v.getUint32(28, true), v.getUint16(34, true)], [1, 16000, 32000, 16]);
+  assert.deepEqual([44, 46, 48].map((at) => v.getInt16(at, true)), [1, -1, 2]);
+});
+
+test('Whisper on kwant’s computer: the words show while speaking, and the whole recording’s text lands in the box', async () => {
+  reset();
+  let port;
+  const node = { connect: (n) => n };
+  dom.window.AudioContext = class {
+    audioWorklet = { addModule: async () => {} };
+    createMediaStreamSource = () => ({ ...node });
+    createAnalyser = () => ({ ...node, getFloatTimeDomainData() {} });
+    resume = async () => {};
+    close = async () => {};
+  };
+  globalThis.AudioWorkletNode = class {
+    port = (port = {});
+    connect = (n) => n;
+  };
+  server.get.spc_w = { available: true, source: 'local', why: null };
+  const v = ui.mount(props({ spaceId: 'spc_w' }));
+  await settle();
+  click(micBtn(v.host));
+  await settle();
+  server.answers.push([200, { text: 'prenota un', source: 'local' }]);
+  for (let i = 0; i < 200; i++) port.onmessage({ data: new Int16Array(1600) });
+  for (const until = Date.now() + 5000; !$(v.host, '[data-dictation-heard]') && Date.now() < until; ) await settle(1);
+  assert.equal($(v.host, '[data-dictation-heard]')?.textContent, '… prenota un');
+  assert.equal($(v.host, 'textarea[data-composer]').value, '', 'nothing lands in the box yet');
+  assert.equal(server.posts[0].type, 'audio/wav');
+  assert.equal(server.posts[0].body.size, 44 + ui.LIVE_PIECES * 3200, 'only the last 15 s');
+
+  server.answers = [[200, { text: 'Prenota un tavolo.', source: 'local' }]];
+  click(micBtn(v.host));
+  await settle();
+  assert.equal(server.posts.at(-1).body.size, 44 + 200 * 3200, 'the whole recording');
+  assert.equal($(v.host, 'textarea[data-composer]').value, 'Prenota un tavolo.');
+  assert.equal($(v.host, '[data-dictation-heard]'), null);
+  v.unmount();
+  delete dom.window.AudioContext;
+});
+
+test('Not set up, on a phone: the mic asks whether to install the speech model, and works once it has', async () => {
+  reset();
+  media.phone = media.coarse = true;
+  server.get.spc_install = { available: false, source: null, why: 'Add an OpenAI API key in Apps & accounts to dictate.' };
+  const plain = globalThis.fetch;
+  const asked = [];
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    if (!u.startsWith('/api/setup/')) return plain(url, init);
+    asked.push(`${init.method ?? 'GET'} ${u} ${init.body ?? ''}`.trim());
+    const ok = (status, body) => ({ ok: true, status, json: async () => body });
+    if (u.endsWith('/status')) return ok(200, { items: [{ id: 'dictation', label: '', state: 'missing', can_install: true }] });
+    if (u.endsWith('/install')) return ok(202, { job_id: 'setup-1' });
+    server.get.spc_install = { available: true, source: 'local', why: null };
+    return ok(200, { id: 'setup-1', state: 'done', error: null, lines: [], next: 0 });
+  };
+  const v = ui.mount(props({ spaceId: 'spc_install', onOpenAccounts: () => {} }));
+  await settle();
+  click(micBtn(v.host));
+  await settle();
+  const install = [...$(v.host, '[data-dictation-popover]').querySelectorAll('button')].find((b) => b.textContent === 'Install Whisper');
+  assert.ok(install, $(v.host, '[data-dictation-popover]').textContent);
+  assert.ok(!asked.some((a) => a.startsWith('POST')), 'nothing installs before the person says so');
+  click(install);
+  await settle();
+  assert.ok(asked.includes('POST /api/setup/install {"item":"dictation"}'), asked.join('\n'));
+  assert.equal($(v.host, '[data-dictation-popover]'), null);
+  assert.equal(micBtn(v.host).dataset.mic, 'ready');
+  v.unmount();
+  globalThis.fetch = plain;
+});
