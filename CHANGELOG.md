@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Fixed
+
+- A new quiz's Ready card in chat no longer says it was deleted before the quiz opens.
+
 ## [Mac 0.10.8] - 2026-12-04
 
 kwant 0.10.8: the Superpowers Framework for coding teams in Dev mode, a bot that explains a held push instead of going quiet and a Pip that finds more of what you ask.
