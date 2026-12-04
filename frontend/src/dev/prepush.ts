@@ -335,12 +335,13 @@ const ROW_SOURCES: Record<CheckKey, FindingSource[]> = {
 
 /**
  * Whether a row that found something holds the push. The server's `blockers` list decides (contract
- * §4.3 "blocks?"): risk never blocks on its own, semgrep never blocks, and a tamper or review hit
- * blocks only when a high or critical finding behind it is in `blockers`.
+ * §4.3 "blocks?"): risk never blocks on its own, and a tamper, review or semgrep hit blocks only when a
+ * finding behind it is in `blockers`. Semgrep is there only for an ERROR rule from the repo's own
+ * .semgrep.yml (the server maps ERROR to high); a WARNING or INFO finding stays a soft row.
  */
 export function rowBlocks(c: PrepushCard, key: CheckKey): boolean {
   const src = ROW_SOURCES[key];
-  if (src.length === 0 || key === 'semgrep') return false;
+  if (src.length === 0) return false;
   return c.blockers.some((b) => src.includes(b.source));
 }
 
@@ -359,10 +360,11 @@ const sameFinding = (a: PrepushFinding, b: PrepushFinding): boolean =>
 /**
  * prepush-last-try F: whether one finding behind a row holds the push. It does when the server lists it
  * in `blockers` (same source, title, file and line), or when it is open and critical or high, which is
- * what the review row's "N findings to fix" counts (prepush.rs). Risk and semgrep never hold a push.
+ * what the review row's "N findings to fix" counts (prepush.rs). Risk never holds a push. Semgrep holds
+ * only when the server lists it in `blockers` (an ERROR rule from the repo's own .semgrep.yml, sent as high).
  */
 export function findingHolds(c: PrepushCard, key: CheckKey, f: PrepushFinding): boolean {
-  if (key === 'risk' || key === 'semgrep') return false;
+  if (key === 'risk') return false;
   return c.blockers.some((b) => sameFinding(b, f)) || (f.open && (f.severity === 'critical' || f.severity === 'high'));
 }
 
