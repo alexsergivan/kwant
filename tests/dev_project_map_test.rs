@@ -664,6 +664,11 @@ async fn a_bot_reads_a_linked_folder_but_never_writes_there() {
 /// A public repo kwant "fetches" from `tmp/<name>` instead of `https://github.com/you/<name>`
 /// (the `test-seams` source hook; the address is still checked as in production). Its `main` has
 /// `src/lib.rs` and a tag `v0.4`, then one more commit; `extra` adds files to that last commit.
+/// Held for the whole of each test that serves `github.com/you/indicators`: the test sources
+/// are kept by address for every test in this binary, so two such tests at once would fetch from
+/// each other's repo.
+static INDICATORS: std::sync::LazyLock<tokio::sync::Mutex<()>> = std::sync::LazyLock::new(Default::default);
+
 fn upstream(tmp: &Path, name: &str, cap: Option<u64>, extra: &[(&str, &[u8])]) -> std::path::PathBuf {
     let dir = tmp.join("upstream").join(name);
     std::fs::create_dir_all(&dir).unwrap();
@@ -715,6 +720,7 @@ fn copies(w: &World) -> Vec<String> {
 
 #[tokio::test]
 async fn a_git_repo_link_is_copied_linked_read_only_and_removed_with_only_its_copy() {
+    let _one = INDICATORS.lock().await;
     let w = World::new("you/cloned").await;
     let space = SpaceId::default_space();
     w.state.db.set_dev_mode(space.as_str(), true, None, None).await.unwrap();
@@ -952,6 +958,7 @@ fn move_tag(source: &Path, readme: &str) -> String {
 
 #[tokio::test]
 async fn redraw_refreshes_repo_copies_keeps_a_copy_that_fails_and_never_touches_local_folders() {
+    let _one = INDICATORS.lock().await;
     let w = World::new("you/refresh").await;
     let space = SpaceId::default_space();
     w.state.db.set_dev_mode(space.as_str(), true, None, None).await.unwrap();
@@ -1050,6 +1057,46 @@ async fn redraw_refreshes_repo_copies_keeps_a_copy_that_fails_and_never_touches_
     let root = copy.parent().unwrap();
     let parts: Vec<_> = std::fs::read_dir(root).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with('.')).collect();
     assert!(parts.is_empty(), "{parts:?}");
+}
+
+#[tokio::test]
+async fn a_refresh_out_of_time_starts_no_copy_and_marks_each_one() {
+    let _one = INDICATORS.lock().await;
+    let w = World::new("you/budget").await;
+    let space = SpaceId::default_space();
+    w.state.db.set_dev_mode(space.as_str(), true, None, None).await.unwrap();
+    let source = upstream(&w.tmp(), "indicators", None, &[]);
+    drawn(&w).await;
+    assert_eq!(w.add(json!({"link_id": "indicators"}), None).await.0, StatusCode::OK);
+    let rows = w.state.db.linked_folders(space.as_str(), &w.key).await.unwrap();
+    let linked_now: Vec<(String, std::path::PathBuf)> = rows.iter().map(|r| (r.id.clone(), std::path::PathBuf::from(&r.path))).collect();
+    let copy = linked_now.iter().find(|(id, _)| id == "indicators").unwrap().1.clone();
+    let old_head = git(&copy, &["rev-parse", "HEAD"]);
+    let before = note(&copy);
+    move_tag(&source, "moved on\n");
+    let kept = snapshot(&copy);
+
+    // No time left: no copy is started, each keeps its old copy and says why
+    let tried = linked::refresh_copies_within(&w.state, &space, &w.key, &linked_now, std::time::Duration::ZERO).await;
+    assert_eq!(tried, 0, "no copy started");
+    assert_eq!(linked::refreshes_ended(space.as_str(), &w.key), 1);
+    assert_eq!(snapshot(&copy), kept, "the old copy, byte for byte");
+    assert_eq!(git(&copy, &["rev-parse", "HEAD"]), old_head);
+    let n = note(&copy);
+    assert_eq!(n.get("refreshed_at"), before.get("refreshed_at"), "{n}");
+    assert_eq!(n["refresh_failed"]["line"], json!(linked::OUT_OF_TIME));
+    assert!(chrono::DateTime::parse_from_rfc3339(n["refresh_failed"]["at"].as_str().unwrap()).is_ok(), "{n}");
+    let line = folder(&w.get().await["map"], "indicators").unwrap()["repo"]["stale_line"].clone();
+    assert_eq!(
+        line,
+        json!("Couldn't refresh this copy, so the map still uses the older one. Refreshing the other copies took too long, so this one wasn't refreshed this time.")
+    );
+
+    // The next refresh with time left fetches it and the line goes
+    assert_eq!(linked::refresh_copies(&w.state, &space, &w.key, &linked_now).await, 1);
+    assert!(note(&copy).get("refresh_failed").is_none());
+    assert_ne!(git(&copy, &["rev-parse", "HEAD"]), old_head);
+    assert!(folder(&w.get().await["map"], "indicators").unwrap()["repo"].get("stale_line").is_none());
 }
 
 #[test]

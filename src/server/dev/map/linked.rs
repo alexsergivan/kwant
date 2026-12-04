@@ -40,6 +40,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 /// Folders one project may link.
 pub const MAX_LINKED: usize = 8;
@@ -74,6 +75,8 @@ pub const TOO_SLOW: &str = "Copying that repo took more than 2 minutes, so kwant
 pub const REPO_NOT_FOUND: &str = "There's no repo at that address.";
 pub const REPO_LINKED_ALREADY: &str = "That repo is linked already.";
 pub const COPY_FAILED: &str = "kwant couldn't copy that repo. Try again.";
+/// A copy a Redraw's refresh didn't start because [`REFRESH_BUDGET`] was used up.
+pub const OUT_OF_TIME: &str = "Refreshing the other copies took too long, so this one wasn't refreshed this time.";
 
 /// What a ref that isn't in the repo (or isn't a name git takes) says.
 pub fn ref_line(r: &str) -> String {
@@ -537,6 +540,11 @@ pub async fn decorate(state: &AppState, space: &SpaceId, key: &str, body: &mut V
 /// The longest failure line a side note keeps.
 const MAX_LINE: usize = 300;
 
+/// How long one Redraw's refresh may take in total before it starts no more copies, so the
+/// refresh and the drawing turn (`TURN_TIMEOUT`, 15 min) stay inside `RETAKE_AFTER` (20 min). A
+/// copy already being fetched when it runs out still finishes, within [`git::CLONE_TIMEOUT`].
+pub const REFRESH_BUDGET: Duration = Duration::from_secs(4 * 60);
+
 /// When copy note `note` was last fetched: its `refreshed_at`, else when it was added.
 fn copy_from(note: &Value, added_at: DateTime<Utc>) -> DateTime<Utc> {
     note["refreshed_at"].as_str().and_then(|t| DateTime::parse_from_rfc3339(t).ok()).map_or(added_at, |t| t.with_timezone(&Utc))
@@ -593,9 +601,16 @@ async fn note_change(dest: &Path, change: impl FnOnce(&mut serde_json::Map<Strin
 /// [`git::clone_linked`]. A whole new copy replaces the old one only once it is complete, so a
 /// failed refresh leaves the old copy as it was. The side note gets `refreshed_at`, or
 /// `refresh_failed {at, line}` (cleared by the next refresh that works). Local folders are never
-/// touched. A refresh of the same project already running makes this one do nothing. Returns
-/// how many copies it tried.
+/// touched. A refresh of the same project already running makes this one do nothing. Once
+/// [`REFRESH_BUDGET`] is used up, copies not yet started keep their old copy and get
+/// `refresh_failed` with [`OUT_OF_TIME`]. Returns how many copies it tried.
 pub async fn refresh_copies(state: &AppState, space: &SpaceId, key: &str, linked_now: &[(String, PathBuf)]) -> usize {
+    refresh_copies_within(state, space, key, linked_now, REFRESH_BUDGET).await
+}
+
+/// [`refresh_copies`] with a total time `budget` (tests pass a short one).
+#[doc(hidden)]
+pub async fn refresh_copies_within(state: &AppState, space: &SpaceId, key: &str, linked_now: &[(String, PathBuf)], budget: Duration) -> usize {
     let sp = space.as_str();
     {
         let mut r = refreshes();
@@ -607,6 +622,7 @@ pub async fn refresh_copies(state: &AppState, space: &SpaceId, key: &str, linked
     }
     let _running = Running(sp.to_string(), key.to_string());
     let started = Utc::now();
+    let clock = Instant::now();
     let data_dir = state.config.data_dir.clone();
     let copies: Vec<&(String, PathBuf)> = linked_now.iter().filter(|(_, p)| git::is_linked_clone(&data_dir, sp, p)).collect();
     if copies.is_empty() {
@@ -639,6 +655,16 @@ pub async fn refresh_copies(state: &AppState, space: &SpaceId, key: &str, linked
         let still_linked = state.db.linked_folders(sp, key).await.is_ok_and(|rows| rows.iter().any(|r| r.id == *id && is_copy_at(&data_dir, sp, r, path)));
         let Some(note) = read_source(path).filter(|_| still_linked && path.is_dir()) else { continue };
         if note["refreshed_at"].as_str().and_then(|t| DateTime::parse_from_rfc3339(t).ok()).is_some_and(|t| t >= started) {
+            continue;
+        }
+        if clock.elapsed() >= budget {
+            // Out of time: this copy isn't started, keeps its old copy, and the map says why
+            tracing::info!(repo = %key, folder = %id, "dev: a repo copy was not refreshed; the refresh ran out of time");
+            let at = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+            note_change(path, |n| {
+                n.insert("refresh_failed".into(), json!({"at": at, "line": OUT_OF_TIME}));
+            })
+            .await;
             continue;
         }
         tried += 1;
