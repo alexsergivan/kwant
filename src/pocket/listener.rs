@@ -204,9 +204,10 @@ mod tests {
         let ticks = Arc::new(AtomicUsize::new(0));
         let others = Arc::new(AtomicUsize::new(0));
         let (t, o, c) = (ticks.clone(), others.clone(), cancel.clone());
+        let stop = cancel.clone();
         let ms = Duration::from_millis;
         let sup = tokio::spawn(async move {
-            supervise(&c, [ms(5), ms(7), ms(2)], move |arm| {
+            supervise(&stop, [ms(5), ms(7), ms(2)], move |arm| {
                 let (t, o, c) = (t.clone(), o.clone(), c.clone());
                 async move {
                     if arm != Arm::Tick {
