@@ -3208,7 +3208,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </button>
         )}
         {home?.kind === 'bot' && home.bot && (
-          <ModernAvatar role={home.bot.avatar_sprite} name={home.bot.name} size={phone && kbd ? 28 : 32} kwantId={home.bot.id} status={headWaits ? 'needs_you' : undefined} life="header" lineKind={headLine.kind} />
+          <ModernAvatar role={home.bot.avatar_sprite} name={home.bot.name} size={32} kwantId={home.bot.id} status={headWaits ? 'needs_you' : undefined} life="header" lineKind={headLine.kind} />
         )}
         <div className="min-w-0 flex-1">
           <h2

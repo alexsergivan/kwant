@@ -23,6 +23,11 @@ export interface StatusLineValue {
 /** The whole line as one string, for aria-labels and tooltips: "Working · on Launch plan". */
 export const statusLineText = (v: StatusLineValue): string => [v.word ?? STATUS_WORD[v.kind], v.detail].filter(Boolean).join(' · ');
 
+/** Rigel S4: a sidebar row's button name. The status part is the row's own StatusLine in the five words, so a screen
+ *  reader hears what the screen shows ("Lin, Waiting for you · asked a question"), never "Asked you a question". */
+export const rowLabelText = (name: string, sl: StatusLineValue, extras: (string | undefined)[] = []): string =>
+  [name, ...extras, statusLineText(sl)].filter(Boolean).join(', ');
+
 const strip = (line: string, re: RegExp): string | undefined => {
   const rest = line.replace(re, '').trim();
   return rest || undefined;

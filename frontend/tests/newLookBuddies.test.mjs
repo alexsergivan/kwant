@@ -9,11 +9,11 @@ import { loadBundled } from './bundle.mjs';
 const s = await loadBundled(`
   import React from 'react';
   import { renderToStaticMarkup } from 'react-dom/server.browser';
-  import { ModernAvatar, AVATAR_STYLES, pickCreature, holoRingWidth, buddyArtSize } from './src/components/ModernAvatar';
+  import { ModernAvatar, AVATAR_STYLES, pickCreature, holoRingWidth, buddyArtSize, snapAvatarSize } from './src/components/ModernAvatar';
   import { StatusLine } from './src/components/StatusLine';
   export * from './src/buddies';
   export * from './src/statusLine';
-  export { AVATAR_STYLES, pickCreature, holoRingWidth, buddyArtSize };
+  export { AVATAR_STYLES, pickCreature, holoRingWidth, buddyArtSize, snapAvatarSize };
   export const avatar = (p) => renderToStaticMarkup(React.createElement(ModernAvatar, { name: 'Ada', role: 'Tech Lead', modelBadge: false, ...p }));
   export const line = (p) => renderToStaticMarkup(React.createElement(StatusLine, p));
 `);
@@ -247,4 +247,56 @@ test('OS reduced motion beats the working breathe: the media query names the wor
   // The working rule outside: .kw-bd[data-state='working'] > .kw-bd-art (0,3,0). The reduce rule must match it.
   assert.match(block, /\.kw-bd\[data-state='working'\] > \.kw-bd-art,/);
   assert.match(block, /animation: none/);
+});
+
+// ---- Follow-ups (Dec 4): Rigel S4, still flankers, Rigel S3 ----
+
+test('Rigel S4: a sidebar row button name uses the five words its StatusLine shows, never the old ones', () => {
+  const ask = s.rowStatus({ busyLine: 'Asked you a question', warn: true, asked: true, status: 'needs_you' });
+  assert.equal(s.rowLabelText('Lin', ask), 'Lin, Waiting for you · asked a question');
+  const stuck = s.rowStatus({ busyLine: 'Failed: the supplier site is down', warn: false, asked: false, attRank: 2, attLine: true, status: 'available' });
+  assert.equal(s.rowLabelText('Juno', stuck), 'Juno, Stuck · the supplier site is down');
+  const done = s.rowStatus({ busyLine: 'Finished: legend under the plot', warn: false, asked: false, attRank: 4, attLine: true, status: 'available' });
+  assert.equal(s.rowLabelText('Iris', done, ['Leads @core', undefined]), 'Iris, Leads @core, Done · legend under the plot');
+  const queued = s.rowStatus({ busyLine: 'Waiting to work on #site', warn: false, asked: false, attLine: false, status: 'queued' });
+  assert.equal(s.rowLabelText('Mira', queued), 'Mira, Standing by · queued on #site');
+  const working = s.rowStatus({ busyLine: 'Working on #ci', warn: false, asked: false, attLine: false, status: 'working' });
+  assert.equal(s.rowLabelText('Rigel', working), 'Rigel, Working · on #ci');
+  for (const l of [ask, stuck, done, queued, working].map((v) => s.rowLabelText('X', v))) {
+    assert.doesNotMatch(l, /Asked you|Failed:|Finished:|Waiting to work|Working on/);
+  }
+  const src = read('src/components/Sidebar.tsx');
+  assert.match(src, /const rowLabel = rowLabelText\(k\.name, sl, \[leadLabel, needsLabel, approvalsLabel\]\);/);
+  assert.doesNotMatch(src, /busyLine \?\? doneLine \?\? k\.title\]/);
+});
+
+test('team home: only the avatar with a working ring breathes; the flankers stay still while their bots work', () => {
+  const still = s.avatar({ size: 96, kwantId: 'k2', mood: 'working', lineKind: 'none' });
+  assert.doesNotMatch(still, /kw-avatar-working/, 'a flanker at work does not breathe');
+  assert.doesNotMatch(still, /data-state=|kw-bd-lids/, 'nor ring or blink');
+  const lead = s.avatar({ size: 96, kwantId: 'k1', mood: 'working', lineKind: 'working' });
+  assert.match(lead, /kw-avatar-working/);
+  assert.match(lead, /data-state="working"/);
+  // The breathe follows the ring everywhere: a waiting ring on a working bot is still, and so is a plain reply row.
+  assert.doesNotMatch(s.avatar({ size: 32, kwantId: 'k1', mood: 'working', lineKind: 'waiting' }), /kw-avatar-working/);
+  assert.doesNotMatch(s.avatar({ size: 32, kwantId: 'k1', mood: 'working', face: 'plain' }), /kw-avatar-working/);
+  assert.match(s.avatar({ size: 32, kwantId: 'k1', mood: 'working' }), /kw-avatar-working/);
+  assert.match(read('src/components/ModernAvatar.tsx'), /\$\{ring === 'working' \? 'kw-avatar-working' : ''\}/);
+});
+
+test('Rigel S3: tiles snap to 24 / 32 / 48 / 96 (ties go up); under 24 keeps its size; phone header is 32', () => {
+  const cases = { 24: 24, 26: 24, 28: 32, 30: 32, 32: 32, 34: 32, 36: 32, 40: 48, 44: 48, 48: 48, 56: 48, 64: 48, 72: 96, 80: 96, 96: 96, 120: 96 };
+  for (const [from, to] of Object.entries(cases)) assert.equal(s.snapAvatarSize(+from), to, `${from} -> ${to}`);
+  for (const n of [14, 16, 18, 20, 22]) assert.equal(s.snapAvatarSize(n), n);
+  for (const n of [24, 28, 30, 34, 36, 44, 56, 64, 72, 96]) {
+    const px = s.snapAvatarSize(n);
+    assert.ok([24, 32, 48, 96].includes(px));
+    assert.match(s.avatar({ size: n }), new RegExp(`style="width:${px}px;height:${px}px;`), `${n} renders a ${px} px tile`);
+    assert.match(s.avatar({ size: n }), new RegExp(`--kw-bd-rw:${s.holoRingWidth(px)}px`));
+  }
+  assert.match(s.avatar({ size: 18 }), /style="width:18px;height:18px;/);
+  // The phone keyboard-mode header (48 px bar) uses 32, the same as the normal header: no 28 any more.
+  const chat = read('src/components/ChatView.tsx');
+  assert.match(chat, /<ModernAvatar role=\{home\.bot\.avatar_sprite\} name=\{home\.bot\.name\} size=\{32\}/);
+  assert.doesNotMatch(chat, /phone && kbd \? 28 : 32/);
 });

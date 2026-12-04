@@ -752,6 +752,12 @@ export const guestCreature = (id: string | null | undefined): Creature => {
 /** Lantern ring sizes (tokens.json > avatar.ring): the holo ring is 1.5 / 2 / 2.5 px at 24 / 32 / 48+ px. */
 export const holoRingWidth = (size: number): number => (size >= 48 ? 2.5 : size >= 32 ? 2 : 1.5);
 /** The buddy art is a whole number of px per cell: 12, 24, 36, 48 ... (below 24 px the art is the avatar). */
+/** Rigel S3: a tile is 24, 32, 48 or 96 px (tokens.json > avatar.sizes). Any other size from 24 up snaps to the
+ *  nearest of those, a tie going to the larger one (28 is 32, so the dev hat's 28 px rule still holds). Under 24 px
+ *  the plain face keeps its own size. */
+export const AVATAR_SIZES = [24, 32, 48, 96] as const;
+export const snapAvatarSize = (size: number): number =>
+  size < 24 ? size : AVATAR_SIZES.reduce((best, s) => (Math.abs(s - size) <= Math.abs(best - size) ? s : best), AVATAR_SIZES[0]);
 export const buddyArtSize = (size: number): number => (size < 24 ? size : Math.max(12, Math.floor(size / 12) * 12));
 export type AvatarRing = 'working' | 'waiting' | 'done';
 /** A status line's kind as the avatar's ring: Stuck and Standing by wear none. */
@@ -802,7 +808,7 @@ export function renderBuddy(c: Creature, o: FaceOptions = {}) {
 export const ModernAvatar: React.FC<ModernAvatarProps> = ({
   role,
   name = '',
-  size = 36,
+  size: asked = 32,
   status,
   className = '',
   kwantId,
@@ -816,6 +822,7 @@ export const ModernAvatar: React.FC<ModernAvatarProps> = ({
   done = false,
   lineKind,
 }) => {
+  const size = snapAvatarSize(asked);
   const turnWorking = useKwantWorking(kwantId);
   const working = moodOverride ? moodOverride === 'working' : turnWorking;
   // Never green (or idle grey) while a turn runs: the turn stream wins over a stale status.
@@ -895,7 +902,7 @@ export const ModernAvatar: React.FC<ModernAvatarProps> = ({
     <div
       ref={rootRef}
       data-life-zone={lifeOn ? life : undefined}
-      className={`kw-avatar kw-bd relative inline-grid place-items-center flex-shrink-0 select-none ${size < 36 ? 'kw-avatar-sm' : ''} ${ringOn ? 'kw-avatar-working' : ''} ${shownMood === 'resting' ? 'kw-avatar-resting' : ''} ${className}`}
+      className={`kw-avatar kw-bd relative inline-grid place-items-center flex-shrink-0 select-none ${size < 36 ? 'kw-avatar-sm' : ''} ${ring === 'working' ? 'kw-avatar-working' : ''} ${shownMood === 'resting' ? 'kw-avatar-resting' : ''} ${className}`}
       style={style}
       title={tip}
       role={moodTextOverride ? 'img' : undefined}

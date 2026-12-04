@@ -8,7 +8,7 @@ import { playSfx } from '../audio/chiptune';
 import { badgeText } from '../away';
 import { canRunNow, engineTip, isUsable, pinnedCantRun, type RunsOn } from '../engines';
 import { statusOf, type BotStatus } from '../botStatus';
-import { rowStatus, statusLineText } from '../statusLine';
+import { rowLabelText, rowStatus, statusLineText } from '../statusLine';
 import { StatusLine } from './StatusLine';
 import { EnginesApi, useEngines } from '../useEngines';
 import { claudeNeedsSignIn } from '../claudeLogin';
@@ -732,7 +732,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
     const needsLabel = needs > 0 && !asked ? `Needs you (${needs})` : undefined;
     const leadLabel = isLead ? `Leads @${team!.name}` : undefined;
     const approvalsLabel = approvalsDiffers(k, space.approvals) ? (approvalsOff(k) ? 'Approvals off' : 'Asks before acting') : undefined;
-    const rowLabel = [k.name, leadLabel, needsLabel, approvalsLabel, busyLine ?? doneLine ?? k.title].filter(Boolean).join(', ');
+    // Rigel S4: the button's name says the same five words the row shows ("Lin, Waiting for you · asked a question"),
+    // never the old ones ("Asked you a question", "Failed:", "Finished:").
+    const rowLabel = rowLabelText(k.name, sl, [leadLabel, needsLabel, approvalsLabel]);
     const rowTitle = tipId
       ? undefined
       : [`${k.name} · ${modelBadgeSnapshot(k.id)?.label ?? engineTip(k.preferred_model)}`, avatarStatusTitle, busyTitle, needsLabel ? needsTip : undefined]

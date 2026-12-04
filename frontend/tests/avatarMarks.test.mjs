@@ -120,7 +120,9 @@ test('36 px and up: the small-mark tables still return today\'s values for the s
   assert.deepEqual(s.moodBadge(64), { cellPx: 4, px: 28, offset: -6, radius: 4, cut: 2, pad: true });
   assert.deepEqual(s.moodBadge(96), { cellPx: 4, px: 28, offset: -6, radius: 4, cut: 2, pad: true });
   for (const size of [36, 48, 72, 96]) assert.equal(s.modelBadgeSize(size), Math.max(14, Math.min(28, Math.round(size * 0.28))));
-  assert.doesNotMatch(s.html({ size: 36, mood: 'finished' }), /kw-avatar-sm/);
+  assert.doesNotMatch(s.html({ size: 48, mood: 'finished' }), /kw-avatar-sm/);
+  // Rigel S3: a 36 px caller now gets the 32 px tile, which is a small one.
+  assert.match(s.html({ size: 36, mood: 'finished' }), /kw-avatar-sm[^>]*width:32px/);
 });
 
 test('ChatView: the phone reply avatar cuts its plate out of the stream background', () => {
