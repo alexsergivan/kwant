@@ -52,6 +52,7 @@ pub mod routing;
 pub mod smart_results;
 pub mod dev_mode;
 pub mod dev_framework_offers;
+pub mod project_map;
 pub mod dev_ticket_briefs;
 pub mod dev_fix_it;
 pub mod dev_prepush;
@@ -345,6 +346,8 @@ impl Database {
         db.migrate_framework_changes().await?;
         // df7: the Framework offers the person dismissed, per space (add-only, no foreign key)
         db.migrate_dev_framework_offers().await?;
+        // 0.10.9 project-map-server: one project map per repo (add-only, no foreign key)
+        db.migrate_project_maps().await?;
         // bot-email-phase1: bot email (add-only, no foreign key; down: `bot_email::BOT_EMAIL_DOWN`)
         db.migrate_bot_email().await?;
         db.pool.close().await;

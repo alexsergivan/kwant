@@ -815,6 +815,10 @@ async fn offered_tools(state: &AppState, scope: &SelfScope) -> Value {
     if super::dev::tickets::tools::brief_thread(state, scope).is_some() {
         return Value::Array(super::dev::tickets::tools::tools());
     }
+    // A Dev mode map drawing gets project_map_save and nothing else
+    if super::dev::map::draw::map_thread(state, scope).is_some() {
+        return Value::Array(super::dev::map::draw::tools());
+    }
     let board = super::missions::enabled(state).await;
     let mut tools = tool_list(scope, board, super::tool_notes::offered(state, scope));
     if super::missions::truth_ledger::on(state).await {
@@ -901,6 +905,9 @@ pub(crate) async fn self_tool_names(state: &AppState, scope: &SelfScope) -> Vec<
     }
     if super::dev::tickets::tools::brief_thread(state, scope).is_some() {
         return super::dev::tickets::tools::TOOLS.iter().map(|t| t.to_string()).collect();
+    }
+    if super::dev::map::draw::map_thread(state, scope).is_some() {
+        return super::dev::map::draw::TOOLS.iter().map(|t| t.to_string()).collect();
     }
     let board = super::missions::enabled(state).await;
     let mut tools = tool_list(scope, board, super::tool_notes::offered(state, scope));
@@ -1689,6 +1696,11 @@ pub async fn self_endpoint(
                 } else {
                     (super::dev::tickets::tools::REFUSED_TEXT.to_string(), true)
                 };
+                return tool_text(id, text, is_error);
+            }
+            // A Dev mode map drawing: project_map_save runs, nothing else does
+            if let Some(thread) = super::dev::map::draw::map_thread(&state, &scope) {
+                let (text, is_error) = super::dev::map::draw::call(&state, &thread, name, args).await;
                 return tool_text(id, text, is_error);
             }
             // 18a: after the refusal gates (a refused call isn't a failed one, and is never counted),
