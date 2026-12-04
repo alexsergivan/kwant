@@ -4,6 +4,7 @@
 
 use super::facts::{Author, DevFacts};
 use super::tickets::brief::TicketCheck;
+use super::map::cards::{self as map_cards, MapView, Proposal};
 use super::generate::{ask_json, cut_of, diff_text, fence_safe, json_object, text_field, Model, DATA_RULES};
 use super::risk::{self, Inputs, Risk};
 use super::tamper::{self, Flag};
@@ -341,6 +342,21 @@ pub(super) async fn card<M: Model>(facts: &DevFacts, picked: Option<&Picked>, mo
 /// `matches`, "Matches the ticket", with a verdict and one item per done-when line. It is its own
 /// block (api-decisions 17): the intent check and the findings are as for any PR.
 pub(super) async fn card_for<M: Model>(facts: &DevFacts, picked: Option<&Picked>, model: Option<&mut M>, ticket: Option<&TicketCheck>) -> (&'static str, Value) {
+    let (status, card, _) = card_with_map(facts, picked, model, ticket, None).await;
+    (status, card)
+}
+
+/// [`card_for`] for a repo with a drawn project map (project-map-cards): the reviewer also sees
+/// the map and may name parts and arrows the diff adds or removes, and one sentence when it makes
+/// the map wrong. Their proposal comes back as it is (`None` without a map or an answer); the
+/// caller checks it against the map and puts `touched` on the card.
+pub(super) async fn card_with_map<M: Model>(
+    facts: &DevFacts,
+    picked: Option<&Picked>,
+    model: Option<&mut M>,
+    ticket: Option<&TicketCheck>,
+    map: Option<&MapView>,
+) -> (&'static str, Value, Option<Proposal>) {
     let flags = tamper::check(&facts.files);
     let security = facts.security.as_ref().map_or_else(security_not_run, super::scan::Security::card_json);
     let (secrets, missing_packages) = security_hits(&security);
@@ -352,20 +368,29 @@ pub(super) async fn card_for<M: Model>(facts: &DevFacts, picked: Option<&Picked>
     let mut error = None;
     let mut reply = None;
     let mut ticket_rows: Vec<TicketRow> = Vec::new();
+    let mut proposal = None;
     let mut cut = facts.cut.clone();
     if let (Some(p), Some(model)) = (picked, model) {
-        let (text, c) = prompt(facts, &p.bot, &rules, &flags, ticket);
+        let (mut text, c) = prompt(facts, &p.bot, &rules, &flags, ticket);
+        if let Some(view) = map {
+            text = format!("{text}\n\n{}", map_cards::prompt(view, true));
+        }
         cut = c;
-        let parse = |r: &str| -> Result<(Reply, Vec<TicketRow>), String> {
+        let parse = |r: &str| -> Result<(Reply, Vec<TicketRow>, Option<Proposal>), String> {
             let reply = parse_reply(r, &paths)?;
             let rows = match ticket {
                 Some(t) => parse_ticket_rows(&json_object(r)?, t.lines.len(), &paths)?,
                 None => Vec::new(),
             };
-            Ok((reply, rows))
+            // The map block never fails the review: what doesn't read is left out
+            let proposal = match map {
+                Some(_) => Some(map_cards::parse_proposal(&json_object(r)?)),
+                None => None,
+            };
+            Ok((reply, rows, proposal))
         };
         match ask_json(model, &text, parse).await {
-            Ok((r, t)) => (reply, ticket_rows) = (Some(r), t),
+            Ok((r, t, m)) => (reply, ticket_rows, proposal) = (Some(r), t, m),
             Err(e) => (status, error) = (FAILED, Some(e)),
         }
     }
@@ -417,7 +442,7 @@ pub(super) async fn card_for<M: Model>(facts: &DevFacts, picked: Option<&Picked>
     if let Some(e) = error {
         card.insert("error".into(), json!(e));
     }
-    (status, Value::Object(card))
+    (status, Value::Object(card), proposal)
 }
 
 /// B1, "Checked with fresh eyes" on a review card (fresh-eyes-audit.md §3): `checked` only when a
@@ -687,6 +712,31 @@ mod tests {
         let (_, c) = card::<Stub>(&f, None, None).await;
         assert_eq!((c["security"]["secrets"]["state"].as_str(), c["risk"]["level"].as_str()), (Some("not_run"), Some("low")));
         assert_eq!(c["security"]["secrets"]["reason"], "gitleaks didn't finish within 60 seconds");
+    }
+
+    #[tokio::test]
+    async fn with_a_map_the_reviewer_sees_it_and_their_map_sentence_comes_back_without_changing_the_card() {
+        let f = review_facts(303);
+        let picked = choose(vec![bot("kw_demo_rigel", "Rigel", "codex")], &f.author).unwrap();
+        let view = crate::server::dev::map::cards::tests::view();
+        let reply = GOOD.trim_end_matches('}').to_string()
+            + r#", "map": {"added_edges": [{"from": "risk", "to": "gh", "kind": "calls"}], "disagrees": "Risk rules now call GitHub."}}"#;
+        let mut m = Stub::new(vec![Ok(reply)]);
+        let (status, c, proposal) = card_with_map(&f, Some(&picked), Some(&mut m), None, Some(&view)).await;
+        assert_eq!(status, READY, "{c}");
+        let p = proposal.expect("a proposal");
+        assert_eq!(p.disagrees.as_deref(), Some("Risk rules now call GitHub."));
+        assert_eq!(p.added_edges.len(), 1);
+        assert!(m.prompts[0].contains("<map>\nParts:\n- risk ") && m.prompts[0].contains("\"disagrees\""), "{}", m.prompts[0]);
+        assert!(c.get("touched").is_none(), "touched is the caller's, from the stored map");
+        // A reply with no map block still makes the card; without a map nothing is asked
+        let mut m = Stub::new(vec![Ok(GOOD.into())]);
+        let (status, _, proposal) = card_with_map(&f, Some(&picked), Some(&mut m), None, Some(&view)).await;
+        assert_eq!((status, proposal), (READY, Some(crate::server::dev::map::cards::Proposal::default())));
+        let mut m = Stub::new(vec![Ok(GOOD.into())]);
+        let (_, _, proposal) = card_with_map(&f, Some(&picked), Some(&mut m), None, None).await;
+        assert_eq!(proposal, None);
+        assert!(!m.prompts[0].contains("<map>"));
     }
 
     #[tokio::test]
