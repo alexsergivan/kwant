@@ -15,10 +15,16 @@
 //! 23a: "the same error" ignores the error's numbers (durations, timestamps, PIDs, ports, counts)
 //! and long hex ids (shas, uuids), so a test run that prints "finished in 3.21s" each time is
 //! still the same failure. The stop text quotes the latest real error.
+//!
+//! #1622: the guard also sees a turn that goes round in circles with calls that work (the same search
+//! in other words, the same file again). [`RepeatGuard::result`] remembers each result, and an API
+//! turn asks [`RepeatGuard::step`] after each of its steps: after [`REPEAT_LIMIT`] steps in a row with
+//! nothing new the model is told ([`IN_CIRCLES`]), after [`REPEAT_CEILING`] it gets no more tools
+//! ([`LAST_WORD`]) and its reply says so ([`CIRCLES_NOTE`]). The CLI engines run their own steps.
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::sync::Mutex;
+use std::{collections::HashSet, sync::Mutex, time::Duration};
 
 /// Identical failures after which the same call is no longer sent.
 pub const REPEAT_LIMIT: u32 = 3;
@@ -27,6 +33,16 @@ pub const REPEAT_LIMIT: u32 = 3;
 pub const REPEAT_CEILING: u32 = 2 * REPEAT_LIMIT;
 /// Calls the guard remembers per turn; the least recently failed one is dropped first.
 pub const MAX_KEYS: usize = 64;
+/// A step this long waited for something (a build, a download), which is no circle.
+const WAITED: Duration = Duration::from_secs(10);
+/// Told to a model whose last steps brought nothing new.
+pub const IN_CIRCLES: &str = "[kwant] Your last steps brought nothing new: the same results came back. Try a different way, \
+    or do the work with what you have. If something is missing, say what.";
+/// And when it went on.
+pub const LAST_WORD: &str = "[kwant] Your steps still bring nothing new, so there are no more tools in this turn. Reply now: \
+    what you did, what you found and what is missing. Don't say something is done when it isn't.";
+/// How the reply to that ends, for the person and the bot that handed the work out.
+pub const CIRCLES_NOTE: &str = "(Stopped: this bot's last steps brought nothing new, so the work may not be finished.)";
 /// How much of the repeated error the stop text quotes.
 const QUOTE_MAX_CHARS: usize = 200;
 
@@ -46,6 +62,23 @@ struct Entry {
 #[derive(Default)]
 pub struct RepeatGuard {
     entries: Mutex<Vec<Entry>>,
+    steps: Mutex<Steps>,
+}
+
+/// What an API turn's steps brought so far.
+#[derive(Default)]
+struct Steps {
+    seen: HashSet<[u8; 32]>,
+    news: bool,
+    idle: u32,
+}
+
+/// What [`RepeatGuard::step`] says after a step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    Working,
+    InCircles,
+    Stop,
 }
 
 /// 18a: `SelfScope` derives `Debug`; the entries hold hashes and error texts, so only their count shows.
@@ -135,6 +168,48 @@ impl RepeatGuard {
             }
             _ => {}
         }
+    }
+
+    /// Remembers what a call of this step brought. A lookup is new when its result is, however it was
+    /// asked: its own words are left out, as many tools repeat them ("No tool matches \"calendar\"").
+    /// A call that can change something is also new when its arguments are ("Saved." for another file).
+    /// An error is the same by its [`shape`], and the person's decision (denied, unanswered) is no circle.
+    pub fn result(&self, name: &str, arguments: &Value, reads: bool, status: &str, text: &str) {
+        let mut text = match status {
+            "ok" => text.trim().to_string(),
+            "error" => shape(text.trim()),
+            _ => {
+                self.steps.lock().unwrap_or_else(|e| e.into_inner()).news = true;
+                return;
+            }
+        };
+        let asked = if reads {
+            for word in arguments.as_object().into_iter().flat_map(|o| o.values()).filter_map(Value::as_str).filter(|w| w.len() > 2) {
+                text = text.replace(word, "");
+            }
+            &Value::Null
+        } else {
+            arguments
+        };
+        let mut h = Sha256::new();
+        h.update(Self::key(name, asked));
+        h.update(text.as_bytes());
+        let mut steps = self.steps.lock().unwrap_or_else(|e| e.into_inner());
+        steps.news |= steps.seen.insert(h.finalize().into());
+    }
+
+    /// A step (the calls of one model reply) is over.
+    pub fn step(&self, took: Duration) -> Step {
+        let mut steps = self.steps.lock().unwrap_or_else(|e| e.into_inner());
+        if std::mem::take(&mut steps.news) {
+            steps.idle = 0;
+        } else if took < WAITED {
+            steps.idle += 1;
+            if steps.idle == REPEAT_LIMIT {
+                return Step::InCircles;
+            }
+        }
+        if steps.idle >= REPEAT_CEILING { Step::Stop } else { Step::Working }
     }
 
     #[cfg(test)]
@@ -494,5 +569,53 @@ mod tests {
         let t = stop_text(3, &long);
         assert!(t.contains(&format!("\"{}… [truncated]\"", "e".repeat(200))));
         assert!(!t.contains(&"e".repeat(201)));
+    }
+
+    /// What the guard says after steps of one call each.
+    fn steps(calls: &[(&str, Value, bool, String)], took: Duration) -> Vec<Step> {
+        let g = RepeatGuard::default();
+        calls
+            .iter()
+            .map(|(tool, args, reads, result)| {
+                g.result(tool, args, *reads, "ok", result);
+                g.step(took)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn steps_in_circles_are_told_and_then_stopped() {
+        use Step::*;
+        // Also when the tool repeats the question
+        for says in [|_| "No matching messages.".to_string(), |i: usize| format!("Nothing for \"coffee {i}\".")] as [fn(usize) -> String; 2] {
+            let search: Vec<_> = (0..7).map(|i| ("search", json!({"query": format!("coffee {i}")}), true, says(i))).collect();
+            assert_eq!(steps(&search, Duration::ZERO), [Working, Working, Working, InCircles, Working, Working, Stop]);
+        }
+        let edit = vec![("edit", json!({"a": 1}), false, "Saved.".to_string()); 4];
+        assert_eq!(steps(&edit, Duration::ZERO).last(), Some(&InCircles), "the same change again and again");
+        // Failing in other words, with another number each time
+        let g = RepeatGuard::default();
+        let fails: Vec<Step> = (0..4)
+            .map(|i| {
+                g.result("get_board", &json!({ "id": i }), true, "error", &format!("board {i} not found"));
+                g.step(Duration::ZERO)
+            })
+            .collect();
+        assert_eq!(fails.last(), Some(&InCircles));
+    }
+
+    #[test]
+    fn work_waiting_and_the_persons_no_are_not_circles() {
+        let working = |calls: Vec<_>, took| assert!(steps(&calls, took).iter().all(|s| *s == Step::Working));
+        working((0..20).map(|i| ("write", json!({"path": format!("{i}.md")}), false, "Saved.".to_string())).collect(), Duration::ZERO);
+        working((0..20).map(|i| ("read", json!({}), true, format!("page {i}"))).collect(), Duration::ZERO);
+        working(vec![("build_status", json!({}), true, "running".to_string()); 20], WAITED);
+        // Something new starts the count again
+        working((0..40).map(|i| ("look", json!({}), true, if i % 3 == 0 { format!("new {i}") } else { "same".into() })).collect(), Duration::ZERO);
+        let g = RepeatGuard::default();
+        for _ in 0..10 {
+            g.result("send", &json!({}), false, "denied", "The user denied this tool call.");
+            assert_eq!(g.step(Duration::ZERO), Step::Working);
+        }
     }
 }
