@@ -279,7 +279,7 @@ test('sidebar heads have one "+" that opens the same New menu (Bot, Team, Channe
   assert.match(s, /\{newMenu\('Bots'\)\}/);
   for (const k of ['bot', 'team', 'channel']) assert.ok(menu.includes(`data-new-item="${k}"`), k);
   assert.match(menu, /aria-label=\{label\}/);
-  assert.match(menu, /phone \? 'h-11 w-11 -mr-2' : 'h-6 w-6'/, '44 px on phones');
+  assert.match(menu, /phone \? 'h-11 w-11 -mr-2 -my-2\.5' : 'h-6 w-6'/, '44 px on phones');
   assert.match(s, /whitespace-nowrap shrink-0">Bots</);
   // Working in the busy line is violet, like the avatar dot; never teal
   assert.match(s, /'text-accent-ink'/);

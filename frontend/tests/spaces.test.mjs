@@ -69,7 +69,7 @@ test('Laya says who she picked, from how many bots, in which space', () => {
   assert.equal(m.parseRoutingMeta('not json'), null);
 });
 
-test('the rail marks the open space and shows one quiet dot, no count, where something needs you', () => {
+test('the rail marks the open space and shows one quiet neutral dot, no count, where there is new activity', () => {
   const html = m.rail({
     spaces: [space(), space({ id: 'spc_b', name: 'Side', is_default: false, counts: { bots: 1, ready_accounts: 1, unread: 3 } })],
     currentId: 'spc_default', onSwitch: noop, onCreate: noop, onOpenAppSettings: noop,
@@ -79,7 +79,11 @@ test('the rail marks the open space and shows one quiet dot, no count, where som
   // new-look-shell B1: no counts on the rail; one dot, and the name says it
   assert.doesNotMatch(html, />3</);
   assert.equal((html.match(/data-rail-dot/g) ?? []).length, 1);
-  assert.match(html, /aria-label="Side, needs you"/);
+  // counts.unread is any unseen item, not an ask: neutral, and named "new activity" (Mira M2)
+  assert.match(html, /aria-label="Side, new activity"/);
+  assert.match(html, /title="Side, new activity/);
+  assert.match(html, /data-rail-dot[^>]*bg-zinc-300/);
+  assert.doesNotMatch(html, /data-rail-dot[^>]*bg-warn/);
   assert.doesNotMatch(html, /\b[Aa]gents?\b/);
 });
 

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Hash, LayoutTemplate, Plus, UserPlus, Users } from 'lucide-react';
 import { useReadyTeams } from './ReadyTeams';
+import { ModernAvatar } from './ModernAvatar';
 
 // new-look-shell B1 (audit.md §4): one "+ New" menu. Every sidebar section's "+" opens this same menu: Bot, Team,
 // Channel, and Team from a template (the ready-made teams that used to sit in a box under the bot list). Arrow
@@ -16,13 +17,17 @@ export interface NewMenuProps {
   onChannel?: () => void;
 }
 
-/** The menu's most height (max-h-80) plus its gap. */
-const MENU_ROOM = 326;
+/** The menu's most height (max-h-[22rem], 352 px) plus its gap. */
+const MENU_ROOM = 358;
+/** Never cap the menu below this: a smaller list scrolls inside. */
+const MENU_MIN = 120;
 
 export const NewMenu: React.FC<NewMenuProps> = ({ section, phone = false, onBot, onTeam, onChannel }) => {
   const [open, setOpen] = useState(false);
   // Near the bottom of the window the menu opens upward, so the sidebar's scroll area never cuts it off
   const [up, setUp] = useState(false);
+  // In a short window neither side may fit the whole menu: it is capped to the room on its side and scrolls inside
+  const [cap, setCap] = useState<number | null>(null);
   const btn = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const rt = useReadyTeams();
@@ -34,7 +39,8 @@ export const NewMenu: React.FC<NewMenuProps> = ({ section, phone = false, onBot,
   };
   useEffect(() => {
     if (!open) return;
-    items()[0]?.focus();
+    // preventScroll: focusing the first item must not scroll the sidebar and push the + out of view (Rigel S1)
+    items()[0]?.focus({ preventScroll: true });
     const away = (e: PointerEvent) => {
       const t = e.target as Node;
       if (!menu.current?.contains(t) && !btn.current?.contains(t)) setOpen(false);
@@ -67,7 +73,12 @@ export const NewMenu: React.FC<NewMenuProps> = ({ section, phone = false, onBot,
       let box: Element | null = btn.current?.parentElement ?? null;
       while (box && !/(auto|scroll)/.test(getComputedStyle(box).overflowY)) box = box.parentElement;
       const area = box?.getBoundingClientRect() ?? { top: 0, bottom: window.innerHeight };
-      setUp(!!r && r.bottom + MENU_ROOM > area.bottom && r.top - area.top > area.bottom - r.bottom);
+      const below = r ? area.bottom - r.bottom : MENU_ROOM;
+      const above = r ? r.top - area.top : 0;
+      const goUp = below < MENU_ROOM && above > below;
+      setUp(goUp);
+      const room = (goUp ? above : below) - 6;
+      setCap(room < MENU_ROOM - 6 ? Math.max(MENU_MIN, Math.floor(room)) : null);
     }
     setOpen(next);
   };
@@ -75,7 +86,7 @@ export const NewMenu: React.FC<NewMenuProps> = ({ section, phone = false, onBot,
     close(false);
     run();
   };
-  const row = `flex w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-ui text-zinc-100 hover:bg-ink/[0.06] focus-visible:bg-ink/[0.06] focus-visible:outline-none ${
+  const row = `flex w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-ui text-zinc-100 hover:bg-ink/[0.06] kw-focus ${
     phone ? 'min-h-11' : 'min-h-9'
   }`;
   const label = `New in ${section}: bot, team or channel`;
@@ -97,7 +108,7 @@ export const NewMenu: React.FC<NewMenuProps> = ({ section, phone = false, onBot,
           }
         }}
         className={`inline-flex items-center justify-center rounded-lg text-zinc-400 hover:text-zinc-50 hover:bg-ink/[0.06] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 ${
-          phone ? 'h-11 w-11 -mr-2' : 'h-6 w-6'
+          phone ? 'h-11 w-11 -mr-2 -my-2.5' : 'h-6 w-6'
         } ${open ? 'bg-ink/[0.08] text-zinc-50' : ''}`}
       >
         <Plus size={phone ? 18 : 14} aria-hidden="true" />
@@ -109,7 +120,8 @@ export const NewMenu: React.FC<NewMenuProps> = ({ section, phone = false, onBot,
           aria-label="New"
           data-new-menu
           onKeyDown={onKey}
-          className={`absolute right-0 ${up ? 'bottom-full mb-1.5' : 'top-full mt-1.5'} z-50 w-60 max-h-80 overflow-y-auto overscroll-contain rounded-xl border border-hairline-strong bg-surface-raised p-1.5 shadow-float normal-case tracking-normal font-normal animate-[t-rise_140ms_ease-out] motion-reduce:animate-none`}
+          style={cap ? { maxHeight: cap } : undefined}
+          className={`absolute right-0 ${up ? 'bottom-full mb-1.5' : 'top-full mt-1.5'} z-50 w-60 max-h-[22rem] overflow-y-auto overscroll-contain rounded-xl border border-hairline-strong bg-surface-raised p-1.5 shadow-float normal-case tracking-normal font-normal animate-[t-rise_140ms_ease-out] motion-reduce:animate-none`}
         >
           <button type="button" role="menuitem" data-new-item="bot" onClick={pick(onBot)} className={row}>
             <UserPlus size={16} className="shrink-0 text-zinc-400" aria-hidden="true" />
@@ -143,8 +155,15 @@ export const NewMenu: React.FC<NewMenuProps> = ({ section, phone = false, onBot,
                   onClick={pick(() => rt!.open({ kind: 'template', templateId: t.id }))}
                   className={row}
                 >
-                  <LayoutTemplate size={16} className="shrink-0 text-zinc-400" aria-hidden="true" />
-                  <span className="truncate">{t.label}</span>
+                  {/* The template's own pixel creatures, as TeamTemplatePicks draws them (Mira S2) */}
+                  <span className="flex shrink-0 -space-x-[5px]" aria-hidden="true">
+                    {(t.bots ?? []).slice(0, 3).map((b) => (
+                      <span key={b.key} className="rounded-full ring-2 ring-surface-raised">
+                        <ModernAvatar role={b.avatar_sprite} name={b.name} size={16} />
+                      </span>
+                    ))}
+                  </span>
+                  <span className="truncate">{t.label} team</span>
                 </button>
               ))}
             </div>

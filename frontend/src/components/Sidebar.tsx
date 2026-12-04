@@ -661,8 +661,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 never inside a word ("Researche / r"). A word too long for the line ends in "…"; the
                 whole name and what it runs on are in the tooltip */}
             <BotName kwant={k} className={`min-w-0 text-ui font-semibold leading-5 text-zinc-100 ${NAME_WRAP}`} />
-            {/* new-look-shell B1: no crown chip. The lead is first in its team, and "Leads @team" is in the row's
-                accessible name and tooltip. */}
+            {/* new-look-shell B1: no crown chip. The lead is named in plain words (Mira M1); "Leads @team" is in the
+                row's accessible name and tooltip, so this is hidden from screen readers. */}
+            {isLead && (
+              <span data-lead-word aria-hidden="true" className="shrink-0 whitespace-nowrap text-meta leading-5 text-zinc-400">
+                · lead
+              </span>
+            )}
             {/* new-look-calm-pass (A2, Mira's N1): no ✋ count chip on the name line. The status line below says
                 "Needs you in the browser" in words, and the one count lives on the Needs you row. */}
             {/* The space header already says when approvals are off for everyone: a bot only gets its own mark when it differs */}
@@ -886,7 +891,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 playSfx('click');
                 onManageTeam(t);
               }}
-              className="relative p-1 hover:text-zinc-100 hover:bg-ink/[0.06] rounded transition-colors motion-reduce:transition-none text-zinc-500"
+              // WCAG 2.2 target-size (axe): a 24x24 box (p-1.5 around 12px), -m-0.5 hands the extra back so the row
+              // keeps its spacing; touch phones restate the 44px icon-button rule, as on the chevron
+              className="relative -m-0.5 p-1.5 hover:text-zinc-100 hover:bg-ink/[0.06] rounded transition-colors motion-reduce:transition-none text-zinc-500 [@media(max-width:767px)_and_(pointer:coarse)]:m-0 [@media(max-width:767px)_and_(pointer:coarse)]:min-w-11 [@media(max-width:767px)_and_(pointer:coarse)]:min-h-11 [@media(max-width:767px)_and_(pointer:coarse)]:inline-flex [@media(max-width:767px)_and_(pointer:coarse)]:items-center [@media(max-width:767px)_and_(pointer:coarse)]:justify-center"
               title={`Team settings for @${t.name}`}
               aria-label={`Team settings for @${t.name}`}
             >
@@ -1019,6 +1026,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           aria-valuemin={SIDEBAR_MIN}
           aria-valuemax={SIDEBAR_MAX}
           aria-valuenow={width}
+          aria-valuetext={`${width} pixels`}
           tabIndex={0}
           title="Drag to resize. Double-click to reset."
           data-sidebar-resize
@@ -1214,11 +1222,48 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </section>
         )}
 
+        {/* Every bot once, grouped by team; bots in no team last. Above Channels (IA order, Mira M4) */}
+        {showBots && (
+        <div data-bot-list>
+          <div className={sectionHead}>
+            <h2 className="whitespace-nowrap shrink-0">Bots</h2>
+            {newMenu('Bots')}
+          </div>
+          <div className="mt-1 space-y-2">
+            {ownBots.length === 0 && teams.length === 0 && (
+              <div className="px-2.5 py-1.5 text-meta text-zinc-500">No bots in {space.name} yet.</div>
+            )}
+            {groups.map((g) =>
+              g.team ? (
+                <div key={g.team.id} data-team-group={g.team.id}>
+                  {teamRow(g.team, true)}
+                  {!collapsedTeams.has(g.team.id) && (
+                    <div className="ml-[13px] pl-1.5 border-l border-zinc-800 mt-0.5 space-y-0.5">
+                      {g.bots.map((k) => botRow(k, g.team!))}
+                      {addMember(g.team)}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                g.bots.length > 0 && (
+                  <div key="no-team" data-team-group="none">
+                    {teams.length > 0 && (
+                      <div className="px-2 pt-1 pb-0.5 text-meta font-semibold text-zinc-500">No team</div>
+                    )}
+                    <div className="space-y-0.5">{g.bots.map((k) => botRow(k))}</div>
+                  </div>
+                )
+              ),
+            )}
+          </div>
+        </div>
+        )}
+
         {/* Channels Section */}
         {showChats && (
         <div data-chats-section="channels">
           <div className={sectionHead}>
-            <span className="whitespace-nowrap shrink-0">Channels</span>
+            <h2 className="whitespace-nowrap shrink-0">Channels</h2>
             {newMenu('Channels')}
           </div>
           <div className="mt-1 space-y-0.5">
@@ -1274,43 +1319,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <h2 id="chats-direct-head" className={sectionHead}>Direct chats</h2>
             <div className="mt-1 space-y-0.5">{directBots.map((k) => botRow(k, undefined, {}))}</div>
           </section>
-        )}
-
-        {/* Every bot once, grouped by team; bots in no team last */}
-        {showBots && (
-        <div data-bot-list>
-          <div className={sectionHead}>
-            <h2 className="whitespace-nowrap shrink-0">Bots</h2>
-            {newMenu('Bots')}
-          </div>
-          <div className="mt-1 space-y-2">
-            {ownBots.length === 0 && teams.length === 0 && (
-              <div className="px-2.5 py-1.5 text-meta text-zinc-500">No bots in {space.name} yet.</div>
-            )}
-            {groups.map((g) =>
-              g.team ? (
-                <div key={g.team.id} data-team-group={g.team.id}>
-                  {teamRow(g.team, true)}
-                  {!collapsedTeams.has(g.team.id) && (
-                    <div className="ml-[13px] pl-1.5 border-l border-zinc-800 mt-0.5 space-y-0.5">
-                      {g.bots.map((k) => botRow(k, g.team!))}
-                      {addMember(g.team)}
-                    </div>
-                  )}
-                </div>
-              ) : (
-                g.bots.length > 0 && (
-                  <div key="no-team" data-team-group="none">
-                    {teams.length > 0 && (
-                      <div className="px-2 pt-1 pb-0.5 text-meta font-semibold text-zinc-500">No team</div>
-                    )}
-                    <div className="space-y-0.5">{g.bots.map((k) => botRow(k))}</div>
-                  </div>
-                )
-              ),
-            )}
-          </div>
-        </div>
         )}
 
         {/* Desktop: a one-time tip; Settings › All spaces keeps "Use kwant bots on your phone" for later */}

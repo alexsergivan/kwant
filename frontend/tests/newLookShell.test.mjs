@@ -118,7 +118,7 @@ test('phones: no resize handle and no fixed width (the sheet is full width)', ()
 test('one "+" per section heading, each named for its section, no counts on the headings', () => {
   const d = doc();
   const openers = [...d.querySelectorAll('[data-new-menu-opener]')];
-  assert.deepEqual(openers.map((b) => b.getAttribute('data-new-menu-opener')), ['Channels', 'Bots']);
+  assert.deepEqual(openers.map((b) => b.getAttribute('data-new-menu-opener')), ['Bots', 'Channels']);
   for (const b of openers) {
     assert.equal(b.getAttribute('aria-haspopup'), 'menu');
     assert.equal(b.getAttribute('aria-expanded'), 'false');
@@ -182,4 +182,40 @@ test('a long space name keeps its full name in the tooltip and the accessible na
   const toggle = phone.querySelector(`button[aria-label="${long}: switch space"]`);
   assert.ok(toggle, 'the phone space toggle names the space in full');
   assert.equal(toggle.getAttribute('title'), long);
+});
+
+// ---- design check (Mira M1, M3, M4, N1) ----
+
+test('Bots sit above Channels (IA order), both headings are h2', () => {
+  const d = doc();
+  const bots = d.querySelector('[data-bot-list]');
+  const chans = d.querySelector('[data-chats-section="channels"]');
+  assert.ok(bots && chans);
+  assert.ok(bots.compareDocumentPosition(chans) & 4, 'Channels come after Bots');
+  assert.equal(chans.querySelector('h2')?.textContent, 'Channels');
+  const sheet = doc({ phone: true });
+  const b2 = sheet.querySelector('[data-bot-list]'); const c2 = sheet.querySelector('[data-chats-section="channels"]');
+  if (b2 && c2) assert.ok(b2.compareDocumentPosition(c2) & 4, 'phone sheet too');
+});
+
+test('a team lead is named in plain words after the name, hidden from screen readers (the row name says it)', () => {
+  const team = { id: 't1', name: 'Kitchen', lead_kwant_id: 'k1', member_kwants: ['k1', 'k2'], space_id: 'spc_shell' };
+  const d = doc({ kwants: [bot('k1', 'Wren'), bot('k2', 'Pike')], teams: [team] });
+  const words = [...d.querySelectorAll('[data-lead-word]')];
+  assert.equal(words.length, 1);
+  assert.equal(words[0].textContent.trim(), '· lead');
+  assert.equal(words[0].getAttribute('aria-hidden'), 'true');
+  assert.match(words[0].getAttribute('class'), /text-meta/);
+});
+
+test('+ New menu items show the shared focus ring; the resize handle reads its width in pixels', async () => {
+  const { host, done } = await mount(h(m.NewMenu, { section: 'Bots', onBot: noop, onTeam: noop }));
+  await act(() => host.querySelector('[data-new-menu-opener]').click());
+  for (const i of host.querySelectorAll('[role="menuitem"]')) {
+    assert.match(i.className, /kw-focus/);
+    assert.doesNotMatch(i.className, /focus-visible:outline-none/);
+  }
+  done();
+  const grip = doc().querySelector('[data-sidebar-resize]');
+  assert.equal(grip.getAttribute('aria-valuetext'), '256 pixels');
 });
