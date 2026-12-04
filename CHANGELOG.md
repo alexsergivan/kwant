@@ -26,6 +26,7 @@ kwant 0.10.8: the Superpowers Framework for coding teams in Dev mode, a bot that
 - When the pre-push check holds a push, the bot now hears which try it is, and that a finding no commit can fix is your call. After the last try it stops committing and tells you in the chat, finding by finding, what it changed, why it's still open and what it recommends (#1571)
 - When the pre-push card needs you, each finding that holds the push is marked and shown open, so the count matches the list, and the card says what to do next: ask the bot to try again, or use Push anyway with your reason (#1572)
 - kwant answers sooner after it starts: Pip's first check now waits 10 seconds instead of running during startup (#1584)
+- The pre-push card now marks a semgrep error that holds the push, instead of saying it doesn't block
 
 ## [Mac 0.10.7] - 2026-12-03
 
