@@ -300,6 +300,13 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
   const mapOn = !!dev?.on && !mapData.missing;
   const mapHasRepo = !!mapRepoRow || (!!dev?.repo && dev.status !== 'no_repo');
   const mapRepoName = (mapRepoRow?.repo ?? dev?.repo ?? '').replace(/\/+$/, '').split('/').pop() || null;
+  // B2a: the project's team reads a linked folder; the repo's team, else the first team (the server's rule), else unknown.
+  const mapTeam = useMemo(() => {
+    const t = (teams ?? []).find((x) => !!mapRepoRow?.team_id && x.id === mapRepoRow.team_id) ?? (teams ?? [])[0];
+    if (!t?.members?.length) return null;
+    const role = new Map((bots ?? []).map((b) => [b.id, b.role ?? null]));
+    return t.members.map((m) => ({ id: m.id, name: m.name, role: role.get(m.id) ?? null }));
+  }, [teams, bots, mapRepoRow?.team_id]);
   useEffect(() => {
     if (tab === 'map' && !mapOn) setTab('landed');
   }, [tab, mapOn]);
@@ -636,6 +643,7 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
                 phone={phone}
                 now={now}
                 onOpenWorktrees={worktreesOn ? () => setTab('worktrees') : undefined}
+                team={mapTeam}
               />
             ) : tab === 'worktrees' && worktreesOn ? (
               <WorktreesPanel space={spaceId} data={wt} bots={bots ?? []} defaultBotId={defaultBotId} onOpenChat={onOpenChat} phone={phone} now={now} />
