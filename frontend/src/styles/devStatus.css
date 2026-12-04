@@ -213,7 +213,8 @@
   color: var(--dv-t4);
 }
 .kw-dv-tab[aria-selected='true'] .kw-dv-tab-count { color: var(--dv-t2); }
-@media (max-width: 639px) { .kw-dv-tab { min-height: 44px; } }
+/* Phone: 44 px tall, tighter sides so four tabs fit 390 px without scrolling. */
+@media (max-width: 639px) { .kw-dv-tab { min-height: 44px; padding: 0 8px; } }
 @media (prefers-reduced-motion: reduce) { .kw-dv-tab { transition: none; } }
 
 /* 0.7.2: repo filter chips over both lists (All · app · site). */
