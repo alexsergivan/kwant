@@ -8,6 +8,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Added
+- Settings › All spaces › Appearance: Theme, Text size (90, 100 or 115%), Reduce motion, Blur, Shine and Show more detail, saved on this device. kwant's dark look moves to the new Lantern colours, and a light theme is on its way (try it with ?theme=light) (#1586)
+- Internal (no visible change yet): a model catalog with sources and dates for every model kwant offers (`GET /api/models/catalog`, with model speed measured on this server) and live per-turn numbers for the coming status bar (the `turn_usage` event) (#1585)
+- A status bar along the bottom of the desktop window: the bot, its model, what it's doing, and while it replies its tools, speed, tokens, how full its context is, the cost and the running time. Click it or press Enter for the details; Esc closes them, and each device remembers which you like. Engines that don't report numbers (Codex CLI, Grok CLI) show the model, what the bot is doing and the time. "Update available" now sits at the right of the bar instead of across the top of the window
+
+### Changed
+- A calmer look: five text sizes, one button style (primary, quiet or danger), sentence-case labels and status colours that mean the same thing everywhere. Light theme is now on: pick it, or let System follow your computer, in Settings › All spaces › Appearance. A bot that needs you says it once, in words, instead of a ✋ count
+- A tidier sidebar: Search, then Needs you with the one count, then Pinned pages (All pages holds the rest), Channels and Bots. Each bot says what it's doing in its own row, a team shows a one-line summary, and one + per section makes a bot, team, channel or team from a template. Drag the sidebar's edge to resize it; each space remembers its width. The space rail shows a quiet dot where something needs you, instead of a count
+
 ## [Mac 0.10.9] - 2026-12-04
 
 kwant 0.10.9: the lead's All steps or Fewer steps pick on two-path Frameworks, your own model server with llama.cpp or vLLM, dictation without an OpenAI key, a map of each project on the Dev desk and a Share sheet for pocket apps.

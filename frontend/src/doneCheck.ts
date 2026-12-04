@@ -124,9 +124,9 @@ export function splitLine(state: CheckState, line: string): { prefix: string | n
 
 /** Box tone per state (design.md section 1 table). */
 export const STATE_STYLE: Record<CheckState, { box: string; icon: string; prefix: string; open: boolean }> = {
-  checked: { box: 'border-teal-300/25 bg-teal-300/[0.05]', icon: 'text-ok', prefix: 'text-ok', open: false },
-  partly: { box: 'border-amber-300/30 bg-amber-300/[0.05]', icon: 'text-warn', prefix: 'text-warn', open: false },
-  failed: { box: 'border-rose-300/35 bg-rose-300/[0.06]', icon: 'text-bad', prefix: 'text-bad', open: true },
+  checked: { box: 'border-ok/25 bg-ok/[0.05]', icon: 'text-ok', prefix: 'text-ok', open: false },
+  partly: { box: 'border-warn/30 bg-warn/[0.05]', icon: 'text-warn', prefix: 'text-warn', open: false },
+  failed: { box: 'border-bad/35 bg-bad/[0.06]', icon: 'text-bad', prefix: 'text-bad', open: true },
   not_checked: { box: 'border-dashed border-hairline-strong bg-transparent', icon: 'text-zinc-400', prefix: 'text-zinc-200', open: false },
 };
 

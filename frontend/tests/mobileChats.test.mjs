@@ -71,7 +71,7 @@ test('Needs you header and lines are amber (warn), never holo, and only when som
   const head = d.querySelector('#chats-needs-head');
   assert.equal(head.textContent, 'Needs you · 3');
   assert.match(head.getAttribute('class'), /!text-warn/);
-  assert.match(head.getAttribute('class'), /!text-\[11px\]/);
+  assert.match(head.getAttribute('class'), /!text-meta/);
   assert.match(head.getAttribute('class'), /tracking-\[0\.06em\]/);
   for (const r of d.querySelectorAll('[data-chat-row="needs"]')) {
     const line = r.querySelector('[data-bot-busy]');
@@ -112,7 +112,7 @@ test('phone Bots tab: every row has exactly one ⋯ (44×44, 16 px icon) and no 
     const more = r.querySelectorAll('[data-row-more]');
     assert.equal(more.length, 1, `${r.getAttribute('data-bot-row')} has one ⋯`);
     assert.match(more[0].getAttribute('class'), /\bw-11\b.*\bh-11\b/);
-    assert.match(more[0].getAttribute('class'), /text-\[#a39dcc\]/);
+    assert.match(more[0].getAttribute('class'), /text-muted/);
     assert.match(more[0].innerHTML, /width="16"/);
     assert.equal(r.querySelector('.lucide-pencil, [class*="lucide-pencil"]'), null, 'no pencil in the row');
   }

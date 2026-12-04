@@ -250,16 +250,16 @@ function SenderLetter({ name }: { name: string }) {
     <span
       aria-hidden="true"
       data-sender-letter={letter}
-      className="w-9 h-9 shrink-0 rounded-full bg-zinc-800 border border-zinc-700/60 text-zinc-200 text-sm font-semibold inline-flex items-center justify-center select-none"
+      className="w-9 h-9 shrink-0 rounded-full bg-zinc-800 border border-zinc-700/60 text-zinc-200 text-ui font-semibold inline-flex items-center justify-center select-none"
     >
       {letter || <User size={16} className="text-zinc-400" />}
     </span>
   );
 }
 const REPLY_AVATAR_PHONE = 20;
-const REPLY_BUBBLE = 'px-3.5 py-3 sm:p-5 rounded-2xl text-sm leading-relaxed shadow-sm w-full';
+const REPLY_BUBBLE = 'px-3.5 py-3 sm:p-5 rounded-2xl text-ui leading-relaxed shadow-sm w-full';
 /** bubble-not-alert: a bot reply is text on the page with its creature thread; boxes are for yours, guests and status. */
-const REPLY_PLAIN = 'kw-reply-plain text-sm leading-relaxed text-zinc-200 w-full';
+const REPLY_PLAIN = 'kw-reply-plain text-ui leading-relaxed text-zinc-200 w-full';
 // 25b: a customer's or a bot's chat-API message, on the left. Outline only: not yours (filled, lighter), not a bot reply (filled); never violet.
 const OTHER_BUBBLE = 'bg-transparent text-zinc-200 rounded-tl-sm border border-zinc-700';
 
@@ -524,7 +524,7 @@ export const renderFormattedText = (text: string): React.ReactNode => {
       return (
         <span
           key={index}
-          className="inline-flex items-center px-1.5 py-0.5 rounded text-sky-400 bg-sky-500/10 font-medium text-[11px] border border-sky-500/20"
+          className="inline-flex items-center px-1.5 py-0.5 rounded text-sky-400 bg-sky-500/10 font-medium text-meta border border-sky-500/20"
         >
           {part}
         </span>
@@ -552,7 +552,7 @@ export const LayaRoutingCard: React.FC<{ routing: RoutingState; spaceName?: stri
     'inline-flex items-center min-h-[44px] -my-3 px-1.5 rounded-md text-sky-300 font-medium hover:text-sky-200 md:min-h-0 md:my-0 md:py-0.5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 focus-visible:outline-offset-2';
 
   return (
-    <div className="flex flex-col items-start w-full max-w-5xl pl-1 text-[13px] leading-5 text-zinc-400" data-route-line>
+    <div className="flex flex-col items-start w-full max-w-5xl pl-1 text-ui leading-5 text-zinc-400" data-route-line>
       <div className="flex items-center gap-x-2 gap-y-1 flex-wrap min-w-0" aria-live="polite">
         <Sparkles size={14} aria-hidden="true" className={`text-sky-300 flex-shrink-0 ${deciding ? 'motion-safe:animate-pulse' : ''}`} />
         {deciding ? (
@@ -586,7 +586,7 @@ export const LayaRoutingCard: React.FC<{ routing: RoutingState; spaceName?: stri
         )}
       </div>
       {!deciding && why && whyOpen && (
-        <p id={`${ids}-why`} className="md:hidden mt-1 pl-[22px] text-xs text-zinc-400 motion-safe:animate-[kw-opacity-in_160ms_ease-out_both]">
+        <p id={`${ids}-why`} className="md:hidden mt-1 pl-[22px] text-meta text-zinc-400 motion-safe:animate-[kw-opacity-in_160ms_ease-out_both]">
           {why}
         </p>
       )}
@@ -604,7 +604,7 @@ export const LayaRoutingCard: React.FC<{ routing: RoutingState; spaceName?: stri
                 <span
                   key={c.id}
                   title={c.title && c.title !== c.name ? `${c.name}, ${c.title}` : c.name}
-                  className={`flex items-center gap-1.5 pl-0.5 pr-2.5 py-0.5 rounded-full border text-[11px] ${
+                  className={`flex items-center gap-1.5 pl-0.5 pr-2.5 py-0.5 rounded-full border text-meta ${
                     chosen ? 'border-sky-400/60 bg-sky-500/20 text-sky-100' : 'border-transparent bg-transparent text-zinc-400 cursor-default'
                   }`}
                 >
@@ -615,7 +615,7 @@ export const LayaRoutingCard: React.FC<{ routing: RoutingState; spaceName?: stri
               );
             })}
           </div>
-          <span className="text-xs text-zinc-400">After {routing.kwantName} replies, tap “Wrong bot?” in its Details to send your message to one of them.</span>
+          <span className="text-meta text-zinc-400">After {routing.kwantName} replies, tap “Wrong bot?” in its Details to send your message to one of them.</span>
         </div>
       )}
     </div>
@@ -2529,7 +2529,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             <span className="sr-only">Shared by {displayName}</span>
           ) : isUser ? (
             // #1278: the time sits next to the name as on a bot reply; on your side the row mirrors, so the name stays by your avatar
-            <div className={`flex items-center gap-2 mb-1.5 text-[11px] text-zinc-400 font-medium max-w-full min-w-0 whitespace-nowrap ${onYourSide ? 'flex-row-reverse' : ''}`} data-sender={otherSender ? 'other' : undefined}>
+            <div className={`flex items-center gap-2 mb-1.5 text-meta text-zinc-400 font-medium max-w-full min-w-0 whitespace-nowrap ${onYourSide ? 'flex-row-reverse' : ''}`} data-sender={otherSender ? 'other' : undefined}>
               <span className={otherSender ? 'text-zinc-200 min-w-0 truncate' : 'text-zinc-200 shrink-0'}>{displayName}</span>
               <MessageTime at={msg.created_at} kind="user" />
               {fromTelegram(parseMetaObject(msg.meta)) && <ViaTelegram />}
@@ -2596,7 +2596,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   <button
                     type="button"
                     onClick={() => toggleThought(msg.id)}
-                    className="max-w-full min-w-0 flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs text-zinc-400 hover:text-zinc-200 bg-zinc-900/80 hover:bg-zinc-900 border border-zinc-800 hover:border-zinc-700/80 transition-all motion-reduce:transition-none cursor-pointer shadow-sm group"
+                    className="max-w-full min-w-0 flex items-center gap-2 px-3 py-1.5 rounded-xl text-meta text-zinc-400 hover:text-zinc-200 bg-zinc-900/80 hover:bg-zinc-900 border border-zinc-800 hover:border-zinc-700/80 transition-all motion-reduce:transition-none cursor-pointer shadow-sm group"
                   >
                     <Sparkles size={13} className="text-sky-400 group-hover:rotate-12 transition-transform flex-shrink-0" />
                     <span className="truncate min-w-0 sm:max-w-md">
@@ -2606,7 +2606,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   </button>
 
                   {isThoughtOpen && (
-                    <div className="mt-1.5 p-3.5 rounded-xl bg-zinc-950/90 border border-zinc-800 text-xs text-zinc-300 whitespace-pre-wrap leading-relaxed shadow-inner max-h-80 overflow-y-auto">
+                    <div className="mt-1.5 p-3.5 rounded-xl bg-zinc-950/90 border border-zinc-800 text-meta text-zinc-300 whitespace-pre-wrap leading-relaxed shadow-inner max-h-80 overflow-y-auto">
                       {msg.reasoning_content}
                     </div>
                   )}
@@ -2655,7 +2655,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             ) : workAhead ? (
               <WorkAheadBody messageId={msg.id} text={text} />
             ) : emptyTrial ? (
-              <p className="flex items-start gap-2 text-sm leading-5 text-zinc-400" data-empty-trial-reply="">
+              <p className="flex items-start gap-2 text-ui leading-5 text-zinc-400" data-empty-trial-reply="">
                 <CircleSlash size={14} aria-hidden="true" className="mt-[3px] shrink-0" />
                 <span>{emptyTrial}</span>
               </p>
@@ -2674,7 +2674,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           {!isUser && !underReply && <ReplyCheckLine outcome={outcome} onDetails={() => askDetails(msg.id)} />}
           {!isUser && guideLiveLine && parseMetaObject(msg.meta)?.kind === 'guide_welcome' && (
             // kg5: where Pip lives, said live (the stored welcome never names the nook or perch).
-            <p className="mt-1 text-[12px] text-zinc-400" data-guide-live-line>{guideLiveLine}</p>
+            <p className="mt-1 text-meta text-zinc-400" data-guide-live-line>{guideLiveLine}</p>
           )}
           {!isUser && !underReply && keepTarget && saysCantSeeFile(text) && (
             // keep-file-for-bot: the reply says it can't see a file in this chat; Space docs is where every chat can.
@@ -2685,7 +2685,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           {filesOnly && !isUser && files.length > 0 && shareInfo(msg.meta).auto && (
             // P4: kwnt posted the turn's last screenshot because the reply claimed a picture and none was shared.
             // 26h: a file an MCP tool made names the app (its preset label, else the server name as typed).
-            <p data-shared-auto="" className="mt-1 text-[11px] text-zinc-500">
+            <p data-shared-auto="" className="mt-1 text-meta text-zinc-500">
               {madeWithCaption(shareInfo(msg.meta).madeWith)}
             </p>
           )}
@@ -2743,7 +2743,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             <>
             {/* 19f: on a phone the ghost icons keep one row (no wrap) and the smart-result actions get their own row below */}
             <div
-              className={`mt-2 flex ${phone ? 'flex-nowrap' : 'flex-wrap'} items-center gap-0 sm:gap-1 text-zinc-400 text-xs max-w-full min-w-0`}
+              className={`mt-2 flex ${phone ? 'flex-nowrap' : 'flex-wrap'} items-center gap-0 sm:gap-1 text-zinc-400 text-meta max-w-full min-w-0`}
               data-reply-actions={phone ? 'phone' : 'desktop'}
             >
               {!phone && savedActivity && (
@@ -2768,7 +2768,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               {!phone && msg.results != null && <SmartActionsSlot messageId={msg.id} />}
             </div>
             {phone && msg.results != null && (
-              <div className="mt-1 flex flex-wrap items-center gap-2 text-zinc-400 text-xs max-w-full min-w-0 empty:hidden" data-smart-row="">
+              <div className="mt-1 flex flex-wrap items-center gap-2 text-zinc-400 text-meta max-w-full min-w-0 empty:hidden" data-smart-row="">
                 <SmartActionsSlot messageId={msg.id} />
               </div>
             )}
@@ -2818,7 +2818,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           <button
             type="button"
             onClick={() => toggleThought(threadKey)}
-            className="sm:ml-[48px] max-w-full flex items-center gap-2.5 px-3 py-1.5 rounded-xl text-xs text-zinc-400 hover:text-zinc-200 bg-zinc-900/60 hover:bg-zinc-900 border border-zinc-800 hover:border-zinc-700/80 transition-all motion-reduce:transition-none cursor-pointer"
+            className="sm:ml-[48px] max-w-full flex items-center gap-2.5 px-3 py-1.5 rounded-xl text-meta text-zinc-400 hover:text-zinc-200 bg-zinc-900/60 hover:bg-zinc-900 border border-zinc-800 hover:border-zinc-700/80 transition-all motion-reduce:transition-none cursor-pointer"
           >
             {isThreadOpen ? <ChevronDown size={13} className="text-zinc-500" /> : <ChevronRight size={13} className="text-zinc-500" />}
             <span className="flex -space-x-1.5">
@@ -3047,8 +3047,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
   const layerPhase: DropPhase | null = livePhase ?? exiting;
   const composerLit = livePhase === 'over';
-  const toolDesk = 'w-11 h-11 sm:w-9 sm:h-9 text-zinc-300 hover:text-zinc-50 hover:bg-white/[0.08] focus-visible:outline-sky-400';
-  const toolPhone = 'w-11 h-11 text-[#a39dcc] hover:text-zinc-100 hover:bg-white/[0.06] active:bg-white/[0.06] focus-visible:outline-[#b8adff]';
+  const toolDesk = 'w-11 h-11 sm:w-9 sm:h-9 text-zinc-300 hover:text-zinc-50 hover:bg-ink/[0.08] focus-visible:outline-sky-400';
+  const toolPhone = 'w-11 h-11 text-muted hover:text-zinc-100 hover:bg-ink/[0.06] active:bg-ink/[0.06] focus-visible:outline-accent-ink';
   // Phone hint row (spec A2): no "@ mention · attach files" on touch, and "Answers:" only where it isn't
   // obvious (channels and team chats, or a direct chat with an @mention typed).
   const showAnswers = !ideaMode && (!phone || home?.kind !== 'bot' || target.kind === 'mention');
@@ -3164,7 +3164,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const headLabel = (wide: string, short: string = wide) => (
     <>
       <span className="hidden sm:inline">{wide}</span>
-      <span className="sm:hidden text-[10px] leading-3 font-medium" data-head-caption>{short}</span>
+      <span className="sm:hidden text-meta leading-3 font-medium" data-head-caption>{short}</span>
     </>
   );
   const headPhone = 'max-sm:flex-col max-sm:gap-0.5 max-sm:h-11 max-sm:min-w-11 max-sm:px-1';
@@ -3189,7 +3189,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             type="button"
             onClick={onBack}
             aria-label="Back to chats"
-            className="shrink-0 w-11 h-11 -ml-1 inline-flex items-center justify-center rounded-lg text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#b8adff]"
+            className="shrink-0 w-11 h-11 -ml-1 inline-flex items-center justify-center rounded-lg text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-ink"
           >
             <ChevronLeft size={18} />
           </button>
@@ -3199,7 +3199,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         )}
         <div className="min-w-0 flex-1">
           <h2
-            className={`${phone ? (kbd ? 'text-[15px] leading-5' : 'text-base leading-5') : 'text-body'} font-semibold text-zinc-50 flex items-center gap-2 min-w-0`}
+            className={`${phone ? (kbd ? 'text-body leading-5' : 'text-body leading-5') : 'text-ui'} font-semibold text-zinc-50 flex items-center gap-2 min-w-0`}
           >
             <span className="truncate">{title}</span>
             {titleExtra}
@@ -3207,7 +3207,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           {kbd ? null : phone && threadLine ? (
             <div className="flex min-w-0 mt-0.5">{threadLine}</div>
           ) : (
-            <p className={`${phone ? 'text-[13px] leading-4 mt-0.5' : 'text-meta'} text-zinc-400 truncate max-w-lg`}>{subtitle}</p>
+            <p className={`${phone ? 'text-ui leading-4 mt-0.5' : 'text-meta'} text-zinc-400 truncate max-w-lg`}>{subtitle}</p>
           )}
         </div>
 
@@ -3215,11 +3215,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
           {/* Active Team Workspace Badge */}
           {(workspacePath || repoUrl) && (
             <div
-              className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-mono text-zinc-300 bg-zinc-900 border border-zinc-700/60 max-w-[200px] truncate"
+              className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-meta font-mono text-zinc-300 bg-zinc-900 border border-zinc-700/60 max-w-[200px] truncate"
               title={workspacePath ? `Team folder: ${workspacePath}` : `Team repo: ${repoUrl}`}
             >
               {workspacePath ? (
-                <Folder size={12} className="text-amber-400 flex-shrink-0" />
+                <Folder size={12} className="text-warn flex-shrink-0" />
               ) : (
                 <GitBranch size={12} className="text-ok flex-shrink-0" />
               )}
@@ -3248,7 +3248,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 <button
                   type="button"
                   onClick={onManageTeam}
-                  className={`kw-head-btn ${headPhone} flex items-center justify-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium text-zinc-200 bg-white/[0.04] hover:bg-white/[0.09] hover:text-zinc-50 border border-hairline-strong transition-colors cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400`}
+                  className={`kw-head-btn ${headPhone} flex items-center justify-center gap-1.5 px-2.5 py-1 rounded-lg text-meta font-medium text-zinc-200 bg-ink/[0.04] hover:bg-ink/[0.09] hover:text-zinc-50 border border-hairline-strong transition-colors cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400`}
                   title="Team members and settings"
                   aria-label="Manage team"
                 >
@@ -3263,11 +3263,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
             <button
               type="button"
               onClick={onEditInstructions}
-              className={`kw-head-btn ${headPhone} flex items-center justify-center gap-1.5 max-md:min-w-11 px-2.5 py-1 rounded-lg text-xs font-medium text-zinc-200 bg-white/[0.04] hover:bg-white/[0.09] hover:text-zinc-50 border border-hairline-strong transition-colors cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400`}
+              className={`kw-head-btn ${headPhone} flex items-center justify-center gap-1.5 max-md:min-w-11 px-2.5 py-1 rounded-lg text-meta font-medium text-zinc-200 bg-ink/[0.04] hover:bg-ink/[0.09] hover:text-zinc-50 border border-hairline-strong transition-colors cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400`}
               title="Pin instructions every bot reads in this channel"
               aria-label="Pin instructions"
             >
-              <Pin size={12} className="text-amber-300" aria-hidden="true" />
+              <Pin size={12} className="text-warn" aria-hidden="true" />
               {headLabel('Pin')}
             </button>
           )}
@@ -3276,7 +3276,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             <button
               type="button"
               onClick={onEditKwant}
-              className={`kw-head-btn ${headPhone} flex items-center justify-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium text-zinc-200 bg-white/[0.04] hover:bg-white/[0.09] hover:text-zinc-50 border border-hairline-strong transition-colors cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400`}
+              className={`kw-head-btn ${headPhone} flex items-center justify-center gap-1.5 px-2.5 py-1 rounded-lg text-meta font-medium text-zinc-200 bg-ink/[0.04] hover:bg-ink/[0.09] hover:text-zinc-50 border border-hairline-strong transition-colors cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400`}
               title={`Edit ${title}'s name, avatar, model and persona`}
               aria-label={`Edit ${title}`}
             >
@@ -3293,10 +3293,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
               playSfx('click');
               toggleVm();
             }}
-            className={`kw-head-btn ${headPhone} max-sm:rounded-lg flex items-center justify-center gap-1.5 max-md:min-w-11 px-2.5 py-1 rounded-full text-xs font-medium transition-colors border cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 ${
+            className={`kw-head-btn ${headPhone} max-sm:rounded-lg flex items-center justify-center gap-1.5 max-md:min-w-11 px-2.5 py-1 rounded-full text-meta font-medium transition-colors bg-raised cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 ${
               vmOpen
                 ? 'text-sky-200 bg-sky-400/15 border-sky-300/40'
-                : 'text-zinc-200 bg-white/[0.04] hover:bg-white/[0.09] border-hairline-strong hover:text-zinc-50'
+                : 'text-zinc-200 bg-ink/[0.04] hover:bg-ink/[0.09] border-hairline-strong hover:text-zinc-50'
             }`}
             title="Show or hide the bot's browser"
             aria-label="Bot browser"
@@ -3332,7 +3332,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       {/* Discussion In-Flight Banner */}
       {discussionState?.inProgress && !askOnly && (
         <div className="px-3 sm:px-6 pt-3 select-none flex-shrink-0">
-          <div className="flex items-center justify-between gap-2 px-3 sm:px-4 py-2 bg-sky-950/40 border border-sky-800/40 rounded-xl mb-3 text-xs">
+          <div className="flex items-center justify-between gap-2 px-3 sm:px-4 py-2 bg-sky-950/40 border border-sky-800/40 rounded-xl mb-3 text-meta">
             <div className="flex items-center gap-2 text-sky-200 min-w-0">
               <Users size={14} className="text-sky-400 animate-pulse shrink-0" />
               <span className="min-w-0">
@@ -3363,7 +3363,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               <button
                 type="button"
                 onClick={onCancelDiscussion}
-                className="shrink-0 flex items-center gap-1 px-2.5 py-1 bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 rounded border border-rose-500/30 transition-colors cursor-pointer"
+                className="shrink-0 flex items-center gap-1 px-2.5 py-1 bg-bad/20 hover:bg-bad/30 text-bad rounded border border-bad/30 transition-colors cursor-pointer"
               >
                 <Square size={11} fill="currentColor" />
                 {/* 32n: a handoff has no discussion, so it just says Stop, like its cards in the stream */}
@@ -3458,17 +3458,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 {/* #1278: when this turn started, where the finished reply's time will sit; not while it waits in line */}
                 {!queued && <MessageTime at={liveStartedAt} kind="live" />}
                 {queued ? (
-                  <span className="inline-flex items-center gap-1 text-zinc-400 text-[10px]">
+                  <span className="inline-flex items-center gap-1 text-zinc-400 text-meta">
                     <span className="w-1.5 h-1.5 rounded-full bg-zinc-500" aria-hidden="true" />
                     In line
                   </span>
                 ) : (awaitingAnswer || bubble === 'approval') && !phone ? (
-                  <span className="inline-flex items-center gap-1 text-amber-300 text-[10px]">
-                    <span className="w-1.5 h-1.5 rounded-full bg-amber-300" aria-hidden="true" />
+                  <span className="inline-flex items-center gap-1 text-warn text-meta">
+                    <span className="w-1.5 h-1.5 rounded-full bg-warn" aria-hidden="true" />
                     {bubble === 'approval' ? 'Waiting for your OK' : awaitingBrowser ? (awaitingTools ? 'Waiting for you in Tools' : 'Waiting for you in the browser') : 'Waiting for your answer'}
                   </span>
                 ) : discussionState?.inProgress ? (
-                  <span className="inline-flex items-center gap-1 text-sky-400 text-[10px]">
+                  <span className="inline-flex items-center gap-1 text-sky-400 text-meta">
                     <span className="w-1.5 h-1.5 rounded-full bg-sky-400 animate-ping motion-reduce:animate-none" aria-hidden="true" />
                     Speaking...
                   </span>
@@ -3482,7 +3482,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               {!sceneShown && liveActivity && !stepsBelow && liveStepsList}
 
               {thinking && (
-                <div className="mb-2 p-2.5 rounded-xl bg-sky-950/20 border border-sky-500/20 text-xs text-sky-300/90 flex items-center gap-2 animate-pulse motion-reduce:animate-none max-w-full">
+                <div className="mb-2 p-2.5 rounded-xl bg-sky-950/20 border border-sky-500/20 text-meta text-sky-300/90 flex items-center gap-2 animate-pulse motion-reduce:animate-none max-w-full">
                   <Sparkles size={13} className="text-sky-400 flex-shrink-0" />
                   <span className="truncate"><StreamPart stream={stream} part="thinking" onGrow={onStreamGrow} /></span>
                 </div>
@@ -3587,13 +3587,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
           role="group"
           aria-label="Suggested prompts"
         >
-          <span className="shrink-0 text-[11px] font-medium text-zinc-500">Suggested:</span>
+          <span className="shrink-0 text-meta font-medium text-zinc-500">Suggested:</span>
           {suggestions.map((prompt) => (
             <button
               key={prompt}
               type="button"
               onClick={() => handlePromptSuggestion(prompt)}
-              className="shrink-0 whitespace-nowrap px-2.5 py-1 rounded-full text-xs text-zinc-400 bg-zinc-900 border border-zinc-800 hover:border-zinc-700 hover:text-zinc-200 transition-all shadow-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
+              className="shrink-0 whitespace-nowrap px-2.5 py-1 rounded-full text-meta text-zinc-400 bg-zinc-900 border border-zinc-800 hover:border-zinc-700 hover:text-zinc-200 transition-all shadow-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
             >
               {prompt}
             </button>
@@ -3618,7 +3618,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 playSfx('click');
                 showApproval();
               }}
-              className="flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-full border border-amber-500/40 bg-amber-950/70 text-xs font-medium text-amber-200 hover:bg-amber-900/70 shadow-lg focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
+              className="flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-full border border-warn/40 bg-warn-soft/70 text-meta font-medium text-warn hover:bg-warn-soft/70 shadow-lg focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
             >
               <ArrowDown size={12} aria-hidden="true" />
               {pendingApprovals.length === 1 ? 'Approval waiting' : `${pendingApprovals.length} approvals waiting`}
@@ -3627,7 +3627,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         )}
 
         {viewingHistory && (
-          <div role="status" className="max-w-4xl mx-auto mb-2 flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl border border-sky-800/50 bg-sky-950/40 text-xs text-sky-200">
+          <div role="status" className="max-w-4xl mx-auto mb-2 flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl border border-sky-800/50 bg-sky-950/40 text-meta text-sky-200">
             <span className="min-w-0">Showing older messages around the search result.</span>
             <button
               type="button"
@@ -3671,8 +3671,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
           data-composer-form
           data-stacked={phone ? String(stacked) : undefined}
           className={`relative max-w-4xl mx-auto flex flex-wrap items-end ${stacked ? 'gap-x-1.5 gap-y-1' : 'gap-1.5'} border rounded-2xl p-2 transition-colors ${
-            phone ? 'bg-[#1a1538]' : 'bg-surface-raised shadow-raised'
-          } ${phone ? 'border-white/10 focus-within:border-[#6c58e0]/70' : 'border-hairline-strong focus-within:border-sky-400/50'}${
+            phone ? 'bg-surface-raised' : 'bg-surface-raised shadow-raised'
+          } ${phone ? 'border-ink/10 focus-within:border-accent/70' : 'border-hairline-strong focus-within:border-sky-400/50'}${
             layerPhase ? ' kw-dd-raised' : ''
           }${composerLit ? ' kw-dd-lit' : ''}`}
           data-drop-lit={composerLit ? 'true' : undefined}
@@ -3700,7 +3700,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 </ul>
               )}
               {uploadNote && (
-                <p role="alert" className="flex items-start gap-2 text-[11px] text-amber-300">
+                <p role="alert" className="flex items-start gap-2 text-meta text-warn">
                   <span className="min-w-0">{uploadNote}</span>
                   <button type="button" onClick={() => setUploadNote(null)} className="shrink-0 text-zinc-500 hover:text-zinc-300 underline-offset-2 hover:underline">
                     Dismiss
@@ -3710,7 +3710,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </div>
           )}
           {ideaMode && (
-            <p data-idea-hint className="basis-full min-w-0 px-1 pt-0.5 flex items-center gap-1.5 text-[12px] leading-4 text-sky-200">
+            <p data-idea-hint className="basis-full min-w-0 px-1 pt-0.5 flex items-center gap-1.5 text-meta leading-4 text-sky-200">
               <JarIcon size={13} className="shrink-0 text-info" />
               <span className="min-w-0 line-clamp-2">
                 Goes in the idea jar, not to{' '}
@@ -3736,12 +3736,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 aria-selected="true"
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={completeIdea}
-                className="w-full flex items-center gap-2.5 px-2.5 min-h-11 sm:min-h-9 rounded-lg bg-white/[0.06] text-left text-sm text-zinc-100 hover:bg-white/[0.08]"
+                className="w-full flex items-center gap-2.5 px-2.5 min-h-11 sm:min-h-9 rounded-lg bg-ink/[0.06] text-left text-ui text-zinc-100 hover:bg-ink/[0.08]"
               >
                 <JarIcon size={15} className="text-info shrink-0" />
                 <span className="font-semibold text-info">/idea</span>
                 <span className="text-zinc-400">Drop an idea in the jar</span>
-                <kbd className="ml-auto font-sans text-[11px] text-zinc-500">Tab</kbd>
+                <kbd className="ml-auto font-sans text-meta text-zinc-500">Tab</kbd>
               </button>
             </div>
           )}
@@ -3800,8 +3800,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
             className={
               phone
-                ? `${stacked ? 'basis-full w-full py-2' : 'flex-1 py-2.5'} min-w-0 bg-transparent px-3 text-base leading-6 text-zinc-50 placeholder:text-[#8f88bb] placeholder:whitespace-nowrap placeholder:overflow-hidden placeholder:text-ellipsis focus:outline-none resize-none max-h-40 font-sans`
-                : 'flex-1 min-w-0 bg-transparent px-3 py-1.5 text-body text-zinc-50 placeholder-zinc-400 focus:outline-none resize-none max-h-40 font-sans'
+                ? `${stacked ? 'basis-full w-full py-2' : 'flex-1 py-2.5'} min-w-0 bg-transparent px-3 text-body leading-6 text-zinc-50 placeholder:text-muted placeholder:whitespace-nowrap placeholder:overflow-hidden placeholder:text-ellipsis focus:outline-none resize-none max-h-40 font-sans`
+                : 'flex-1 min-w-0 bg-transparent px-3 py-1.5 text-ui text-zinc-50 placeholder-zinc-400 focus:outline-none resize-none max-h-40 font-sans'
             }
           />
           <input
@@ -3848,7 +3848,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             }}
             title="Mention a bot: it answers instead of the default"
             aria-label="Mention a bot"
-            className={`relative ${phone ? toolPhone : 'w-11 h-11 sm:w-9 sm:h-9 text-zinc-300 hover:text-zinc-50 hover:bg-white/[0.08] focus-visible:outline-sky-400'} rounded-xl flex items-center justify-center flex-shrink-0 transition-colors focus-visible:outline focus-visible:outline-2`}
+            className={`relative ${phone ? toolPhone : 'w-11 h-11 sm:w-9 sm:h-9 text-zinc-300 hover:text-zinc-50 hover:bg-ink/[0.08] focus-visible:outline-sky-400'} rounded-xl flex items-center justify-center flex-shrink-0 transition-colors focus-visible:outline focus-visible:outline-2`}
           >
             <AtSign size={phone ? 18 : 17} aria-hidden="true" />
             {/* Phone (spec A5): "New" anchors to the @ button's column, centred over the "@", never on an Ask chip.
@@ -3881,7 +3881,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 stopPressedRef.current = true;
                 onCancelDiscussion?.();
               }}
-              className="w-11 h-11 sm:w-9 sm:h-9 rounded-xl flex items-center justify-center transition-colors flex-shrink-0 bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-400/30 cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-rose-400"
+              className="w-11 h-11 sm:w-9 sm:h-9 rounded-xl flex items-center justify-center transition-colors flex-shrink-0 bg-bad/20 hover:bg-bad/30 text-bad border border-bad/30 cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-bad"
               title={discussionState?.inProgress && discussionState.kind !== 'handoff' ? 'Stop Discussion' : 'Stop'}
               aria-label={discussionState?.inProgress && discussionState.kind !== 'handoff' ? 'Stop discussion' : 'Stop'}
             >
@@ -3892,7 +3892,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             <span
               data-idea-counter
               aria-hidden="true"
-              className={`flex-shrink-0 px-1.5 text-[11px] tabular-nums ${ideaLength(inputVal) > IDEA_MAX ? 'text-rose-300' : 'text-zinc-500'}`}
+              className={`flex-shrink-0 px-1.5 text-meta tabular-nums ${ideaLength(inputVal) > IDEA_MAX ? 'text-bad' : 'text-zinc-500'}`}
             >
               {ideaLength(inputVal).toLocaleString('en-US')} / {IDEA_MAX.toLocaleString('en-US')}
             </span>
@@ -3921,13 +3921,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
               title={dict.busy ? 'Waiting for dictation to finish' : stillUploading ? 'Waiting for uploads to finish' : undefined}
               disabled={!canSend}
               data-send-ready={canSend ? 'true' : 'false'}
-              className={`${phone ? 'w-11 h-11 ml-1.5 focus-visible:outline-[#b8adff]' : 'w-11 h-11 sm:w-9 sm:h-9 focus-visible:outline-sky-300'} rounded-xl flex items-center justify-center flex-shrink-0 transition-[transform,filter,box-shadow,background-color] duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 ${
+              className={`${phone ? 'w-11 h-11 ml-1.5 focus-visible:outline-accent-ink' : 'w-11 h-11 sm:w-9 sm:h-9 focus-visible:outline-sky-300'} rounded-xl flex items-center justify-center flex-shrink-0 transition-[transform,filter,box-shadow,background-color] duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 ${
                 canSend
                   ? phone
-                    ? 'bg-[#6c58e0] text-white hover:bg-[#5845bd] active:scale-95 motion-reduce:transition-none motion-reduce:active:scale-100'
+                    ? 'bg-sky-600 text-white hover:bg-sky-700 active:scale-95 motion-reduce:transition-none motion-reduce:active:scale-100'
                     : 'bg-accent-gradient kw-hover-deepen text-white shadow-glow active:scale-95 motion-reduce:transition-none motion-reduce:active:scale-100'
                   : phone
-                    ? 'bg-[#2c2552] text-[#5a5383] cursor-not-allowed'
+                    ? 'bg-zinc-800 text-zinc-500 cursor-not-allowed'
                     : 'bg-surface-overlay text-zinc-400 cursor-not-allowed'
               }`}
             >
@@ -3937,7 +3937,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </div>
         </form>
         {ideaLine && (
-          <p id="kw-idea-line" role="alert" data-idea-line className="max-w-4xl mx-auto mt-1.5 px-1 text-meta text-rose-300">
+          <p id="kw-idea-line" role="alert" data-idea-line className="max-w-4xl mx-auto mt-1.5 px-1 text-meta text-bad">
             {ideaLine}
           </p>
         )}

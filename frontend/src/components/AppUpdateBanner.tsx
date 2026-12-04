@@ -8,14 +8,25 @@ import { openWhatsNew } from '../whatsNewSheet';
 const PHONE_QUERY = '(max-width: 767px)';
 const UPDATED_NOTE_MS = 10000;
 
-/** The shared update state; starts the one poller on first use. */
+const users = new WeakMap<UpdateController, number>();
+
+/** The shared update state; starts the one poller on first use and stops it when the last user unmounts
+ * (the status bar lives in the page now, so a test or a phone that unmounts it mustn't leave a timer behind). */
 export function useAppUpdate(ctrl: UpdateController = appUpdateController()) {
   const model = useSyncExternalStore(ctrl.subscribe, ctrl.get, ctrl.get);
-  useEffect(() => ctrl.start(), [ctrl]);
+  useEffect(() => {
+    users.set(ctrl, (users.get(ctrl) ?? 0) + 1);
+    ctrl.start();
+    return () => {
+      const left = (users.get(ctrl) ?? 1) - 1;
+      users.set(ctrl, left);
+      if (left === 0) ctrl.stop();
+    };
+  }, [ctrl]);
   return { model, ctrl };
 }
 
-interface ViewProps {
+export interface ViewProps {
   view: BannerView;
   onUpdate: () => void;
   onDismiss: () => void;
@@ -24,7 +35,7 @@ interface ViewProps {
 }
 
 const btn =
-  'inline-flex min-h-[32px] items-center gap-1.5 rounded-lg px-3 text-xs font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400';
+  'inline-flex min-h-[32px] items-center gap-1.5 rounded-lg px-3 text-meta font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400';
 
 /** The slim bar itself, without the polling: what tests and screenshots render. */
 export const AppUpdateBannerView: React.FC<ViewProps> = ({ view, onUpdate, onDismiss, onWhatsNew }) => {
@@ -33,20 +44,20 @@ export const AppUpdateBannerView: React.FC<ViewProps> = ({ view, onUpdate, onDis
   const notes = view.kind === 'available' || view.kind === 'error' ? view.notes.trim() : '';
   const tone =
     view.kind === 'error'
-      ? 'border-amber-500/30 bg-amber-500/10'
+      ? 'border-warn/30 bg-warn/10'
       : view.kind === 'updated'
-        ? 'border-teal-400/30 bg-teal-400/10'
+        ? 'border-ok/30 bg-ok/10'
         : 'border-sky-500/30 bg-sky-500/10';
 
   return (
-    <aside aria-label="App update" data-update-banner={view.kind} className={`shrink-0 border-b ${tone} text-xs text-zinc-100`}>
+    <aside aria-label="App update" data-update-banner={view.kind} className={`shrink-0 border-b ${tone} text-meta text-zinc-100`}>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2">
         <p className="flex min-w-0 flex-1 items-center gap-2" role="status" aria-live="polite">
           {view.kind === 'available' && <ArrowUpCircle size={15} className="shrink-0 text-sky-300" aria-hidden="true" />}
           {(view.kind === 'downloading' || view.kind === 'restarting') && (
             <Loader2 size={15} className="shrink-0 animate-spin text-sky-300 motion-reduce:animate-none" aria-hidden="true" />
           )}
-          {view.kind === 'error' && <AlertTriangle size={15} className="shrink-0 text-amber-300" aria-hidden="true" />}
+          {view.kind === 'error' && <AlertTriangle size={15} className="shrink-0 text-warn" aria-hidden="true" />}
           {view.kind === 'updated' && <CheckCircle2 size={15} className="shrink-0 text-ok" aria-hidden="true" />}
           <span className="min-w-0">
             {view.kind === 'available' && (
@@ -117,7 +128,7 @@ export const AppUpdateBannerView: React.FC<ViewProps> = ({ view, onUpdate, onDis
             type="button"
             onClick={onWhatsNew}
             data-see-whats-new
-            className={`${btn} min-h-[28px] h-7 border border-teal-400/35 px-2.5 text-teal-200 hover:bg-teal-400/15 hover:text-teal-50`}
+            className={`${btn} min-h-[28px] h-7 border border-ok/35 px-2.5 text-ok hover:bg-ok/15 hover:text-ok`}
           >
             See what’s new
           </button>
@@ -144,9 +155,10 @@ export const AppUpdateBannerView: React.FC<ViewProps> = ({ view, onUpdate, onDis
   );
 };
 
-/** "kwant X.Y.Z is ready" across the top of the Mac app. Renders nothing off the Mac app and on
- * phone-sized screens (the update runs on the Mac, so a phone gets the kwant card in Settings only). */
-export const AppUpdateBanner: React.FC = () => {
+/** The update's state for the status bar's chip (new-look-statusbar C2 moved it there from a bar across the top of the
+ * Mac app). null off the Mac app and on phone-sized screens (the update runs on the Mac, so a phone gets the kwant
+ * card in Settings only). "Updated to" goes away by itself after a few seconds. */
+export function useUpdateView(): ViewProps | null {
   const { model, ctrl } = useAppUpdate();
   const [dismissed, setDismissed] = useState(dismissedVersion);
   const [phone, setPhone] = useState(() => !!window.matchMedia?.(PHONE_QUERY).matches);
@@ -167,17 +179,14 @@ export const AppUpdateBanner: React.FC = () => {
 
   const view = bannerView(model, dismissed);
   if (!view || phone) return null;
-  return (
-    <AppUpdateBannerView
-      key={`${view.kind}-${view.version}`}
-      view={view}
-      onUpdate={() => void ctrl.install()}
-      onWhatsNew={view.kind === 'updated' && hasWhatsNew(view.version) ? () => openWhatsNew(view.version) : undefined}
-      onDismiss={() => {
-        if (view.kind === 'updated') return ctrl.clearUpdated();
-        dismissVersion(view.version);
-        setDismissed(view.version);
-      }}
-    />
-  );
-};
+  return {
+    view,
+    onUpdate: () => void ctrl.install(),
+    onWhatsNew: view.kind === 'updated' && hasWhatsNew(view.version) ? () => openWhatsNew(view.version) : undefined,
+    onDismiss: () => {
+      if (view.kind === 'updated') return ctrl.clearUpdated();
+      dismissVersion(view.version);
+      setDismissed(view.version);
+    },
+  };
+}

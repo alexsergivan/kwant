@@ -9,11 +9,11 @@ const DOCS = 'https://github.com/alexsergivan/kwant/blob/main/docs/dictation.md#
 
 /** Install and Try again in the mic's popover look like the popover's own buttons (one primary there). */
 const POPOVER_BTN =
-  'kw-focus inline-flex items-center gap-1.5 min-h-8 px-3 text-[12.5px] rounded-[10px] bg-accent-gradient kw-hover-deepen text-white font-semibold motion-reduce:transition-none';
+  'kw-focus inline-flex items-center gap-1.5 min-h-8 px-3 text-meta rounded-[10px] bg-accent-gradient kw-hover-deepen text-white font-semibold motion-reduce:transition-none';
 
 export const LocalDictationInstall: React.FC<{ phone?: boolean; popover?: boolean }> = ({ phone, popover }) => (
-  <div data-local-dictation="" className={`mb-3 space-y-2 ${phone ? '[&_button]:min-h-11 [&_button]:px-3.5 [&_button]:text-[13px]' : ''}`}>
-    <p className={`m-0 text-zinc-300 ${popover ? 'text-[13px] leading-[19px]' : 'text-[12px] leading-[18px]'}`}>
+  <div data-local-dictation="" className={`mb-3 space-y-2 ${phone ? '[&_button]:min-h-11 [&_button]:px-3.5 [&_button]:text-ui' : ''}`}>
+    <p className={`m-0 text-zinc-300 ${popover ? 'text-ui leading-[19px]' : 'text-meta leading-[18px]'}`}>
       {popover
         ? 'No key? Whisper is a small speech model you can install on the computer kwant runs on. It sends nothing to a cloud service and shows the words while you speak.'
         : 'Whisper is a small speech model you can install on the computer kwant runs on. It needs no key, sends nothing to a cloud service, and shows the words while you speak.'}
@@ -53,17 +53,17 @@ export const LocalDictationSetting: React.FC<{ spaceId: string }> = ({ spaceId }
 
   return (
     <section aria-labelledby="kw-local-dictation" className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-3 space-y-2">
-      <h4 id="kw-local-dictation" className="m-0 text-xs font-medium text-zinc-200">
+      <h4 id="kw-local-dictation" className="m-0 text-meta font-medium text-zinc-200">
         Dictation
       </h4>
       {now.source === 'local' ? (
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="m-0 text-[11px] text-zinc-400">The mic uses Whisper on the computer kwant runs on, in every space.</p>
+          <p className="m-0 text-meta text-zinc-400">The mic uses Whisper on the computer kwant runs on, in every space.</p>
           <button
             type="button"
             disabled={busy}
             onClick={() => void remove()}
-            className="kw-focus px-2.5 py-1 min-h-[28px] rounded-md border border-zinc-700 text-[11px] text-zinc-200 hover:bg-zinc-800 disabled:opacity-50"
+            className="kw-focus px-2.5 py-1 min-h-[28px] rounded-md border border-zinc-700 text-meta text-zinc-200 hover:bg-zinc-800 disabled:opacity-50"
           >
             Remove
           </button>
@@ -72,7 +72,7 @@ export const LocalDictationSetting: React.FC<{ spaceId: string }> = ({ spaceId }
         <LocalDictationInstall />
       )}
       {error && (
-        <p role="alert" className="m-0 text-[11px] text-rose-300">
+        <p role="alert" className="m-0 text-meta text-rose-300">
           {error}
         </p>
       )}

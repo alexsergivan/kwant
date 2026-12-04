@@ -28,10 +28,10 @@ export interface ReviewItemViewProps {
 }
 
 export const VERDICT_STYLE = {
-  pass: { icon: CheckCircle2, text: 'text-teal-300', box: 'border-teal-400/25 bg-teal-400/5' },
-  fail: { icon: XCircle, text: 'text-rose-300', box: 'border-rose-400/30 bg-rose-400/[.06]' },
-  needs_you: { icon: Hand, text: 'text-amber-300', box: 'border-amber-500/30 bg-amber-950/25' },
-  none: { icon: MinusCircle, text: 'text-zinc-400', box: 'border-zinc-700 bg-white/[.02]' },
+  pass: { icon: CheckCircle2, text: 'text-ok', box: 'border-ok/25 bg-ok/5' },
+  fail: { icon: XCircle, text: 'text-bad', box: 'border-bad/30 bg-bad/[.06]' },
+  needs_you: { icon: Hand, text: 'text-warn', box: 'border-warn/30 bg-warn-soft/25' },
+  none: { icon: MinusCircle, text: 'text-zinc-400', box: 'border-zinc-700 bg-ink/[.02]' },
 } as const;
 
 export const ReviewItemStub: React.FC<ReviewItemViewProps> = ({ item, onApprove, busy = false }) => {
@@ -43,36 +43,36 @@ export const ReviewItemStub: React.FC<ReviewItemViewProps> = ({ item, onApprove,
       <header className="flex items-start gap-3">
         <ModernAvatar role={item.kwant_name} name={item.kwant_name} size={34} kwantId={item.kwant_id} />
         <div className="min-w-0 flex-1">
-          <h2 className="text-base font-semibold text-zinc-100 break-words">{item.title}</h2>
+          <h2 className="text-body font-semibold text-zinc-100 break-words">{item.title}</h2>
           <div className="mt-1 flex flex-wrap gap-1.5">
-            {item.round.n > 1 && <span className="px-1.5 rounded-md border border-sky-400/40 text-[11px] text-sky-200">Round {item.round.n}</span>}
+            {item.round.n > 1 && <span className="px-1.5 rounded-md border border-sky-400/40 text-meta text-sky-200">Round {item.round.n}</span>}
             {item.risk.level && item.risk.level !== 'medium' && (
-              <span className={`px-1.5 rounded-md border text-[11px] ${item.risk.level === 'high' ? 'border-amber-500/40 text-amber-200' : 'border-zinc-600 text-zinc-300'}`}>
+              <span className={`px-1.5 rounded-md border text-meta ${item.risk.level === 'high' ? 'border-warn/40 text-warn' : 'border-zinc-600 text-zinc-300'}`}>
                 {item.risk.level === 'high' ? 'High risk' : 'Low risk'}
               </span>
             )}
           </div>
-          <p className="mt-1 text-xs text-zinc-400">
+          <p className="mt-1 text-meta text-zinc-400">
             {[item.project, `round ${item.round.n} of ${item.round.max}`].filter(Boolean).join(' · ')}
           </p>
         </div>
       </header>
       <section className={`rounded-xl border p-3 ${v.box}`} aria-label="Verdict">
-        <p className={`flex items-center gap-1.5 text-sm font-semibold ${v.text}`}>
+        <p className={`flex items-center gap-1.5 text-ui font-semibold ${v.text}`}>
           <Icon size={16} aria-hidden="true" />
           {VERDICT_WORD[item.verdict.result]}
           {item.verdict.confidence && <span className="font-normal text-zinc-400">· {item.verdict.confidence} confidence</span>}
         </p>
-        <p className="mt-1 text-sm text-zinc-200">{item.verdict.line}</p>
+        <p className="mt-1 text-ui text-zinc-200">{item.verdict.line}</p>
       </section>
       {item.held_actions.length > 0 && (
-        <section className="rounded-xl border border-amber-500/30 bg-amber-950/20 p-3 space-y-2" aria-label="Held">
+        <section className="rounded-xl border border-warn/30 bg-warn-soft/20 p-3 space-y-2" aria-label="Held">
           {item.held_actions.map((h) => (
             <div key={h.approval_id}>
-              <p className="flex items-center gap-1.5 text-xs font-semibold text-amber-200">
+              <p className="flex items-center gap-1.5 text-meta font-semibold text-warn">
                 <Hand size={13} aria-hidden="true" /> Held: {item.kwant_name} wants to run this, exactly:
               </p>
-              <pre className="mt-1 whitespace-pre-wrap font-mono text-xs text-zinc-200">{h.args_display}</pre>
+              <pre className="mt-1 whitespace-pre-wrap font-mono text-meta text-zinc-200">{h.args_display}</pre>
             </div>
           ))}
         </section>
@@ -82,19 +82,19 @@ export const ReviewItemStub: React.FC<ReviewItemViewProps> = ({ item, onApprove,
           type="button"
           aria-disabled={!!ap.blocked || busy}
           onClick={() => !ap.blocked && !busy && onApprove?.(item)}
-          className={`kw-focus inline-flex items-center gap-1.5 min-h-[44px] lg:min-h-[34px] px-4 rounded-lg text-sm font-semibold bg-sky-600 text-white ${ap.blocked || busy ? 'opacity-[.42] cursor-not-allowed' : 'hover:bg-sky-700'}`}
+          className={`kw-focus inline-flex items-center gap-1.5 min-h-[44px] lg:min-h-[34px] px-4 rounded-lg text-ui font-semibold bg-sky-600 text-white ${ap.blocked || busy ? 'opacity-[.42] cursor-not-allowed' : 'hover:bg-sky-700'}`}
           data-stub-approve
         >
           {busy ? <Loader2 size={14} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <CheckCircle2 size={14} aria-hidden="true" />}
           {busy ? 'Approving…' : ap.label}
         </button>
         {ap.blocked && (
-          <p className="flex items-center gap-1 text-[11.5px] text-amber-200">
+          <p className="flex items-center gap-1 text-meta text-warn">
             <Hand size={12} aria-hidden="true" /> {ap.blocked}
           </p>
         )}
       </div>
-      <p className="rounded-lg border border-dashed border-zinc-700 p-3 text-xs text-zinc-500" data-stub-note>
+      <p className="rounded-lg border border-dashed border-zinc-700 p-3 text-meta text-zinc-500" data-stub-note>
         Send back, Roll back and the details (Couldn’t check, Decisions, What done looks like, Evidence) arrive with the full item view.
       </p>
     </div>

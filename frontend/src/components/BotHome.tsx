@@ -37,11 +37,11 @@ export const AccountCard: React.FC<{ onOpenAccounts?: () => void }> = ({ onOpenA
         <Plug size={16} />
       </span>
       <div className="min-w-0">
-        <h3 className="text-[16px] font-semibold leading-[22px] text-zinc-50">Connect an AI account to start</h3>
-        <p className="mt-1 text-[14px] leading-[21px] text-zinc-300">Your bots think with an AI account you already have. Any one of these works:</p>
+        <h3 className="text-body font-semibold leading-[22px] text-zinc-50">Connect an AI account to start</h3>
+        <p className="mt-1 text-ui leading-[21px] text-zinc-300">Your bots think with an AI account you already have. Any one of these works:</p>
         <ul className="mt-2.5 flex flex-wrap gap-1.5" aria-label="Accounts that work">
           {ACCOUNT_WAYS.map((w) => (
-            <li key={w.name} className="rounded-full border border-white/[0.14] px-2.5 py-0.5 text-[12px] text-zinc-100">
+            <li key={w.name} className="rounded-full bg-raised border-ink/[0.14] px-2.5 py-0.5 text-meta text-zinc-100">
               {w.name}
               {w.plan && <span className="text-zinc-400"> {w.plan}</span>}
             </li>
@@ -53,7 +53,7 @@ export const AccountCard: React.FC<{ onOpenAccounts?: () => void }> = ({ onOpenA
           type="button"
           onClick={onOpenAccounts}
           data-connect-account
-          className="inline-flex h-11 w-full items-center justify-center rounded-xl bg-accent-gradient kw-hover-deepen px-4 text-body font-semibold text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 focus-visible:ring-offset-2 focus-visible:ring-offset-[#120e26] sm:h-9 sm:w-auto"
+          className="inline-flex h-11 w-full items-center justify-center rounded-xl bg-accent-gradient kw-hover-deepen px-4 text-ui font-semibold text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 focus-visible:ring-offset-2 focus-visible:ring-offset-panel sm:h-9 sm:w-auto"
         >
           Connect an account
         </button>
@@ -93,13 +93,13 @@ export const BotHome: React.FC<BotHomeProps> = ({ home, team = [], prompts, canR
       {/* The hero: a soft glow behind the floating avatar. Static at .35; it breathes in violet only while the bot works. */}
       <div className="relative mb-4 flex h-36 w-36 items-center justify-center sm:h-44 sm:w-44">
         <span
-          className={`absolute inset-0 rounded-full blur-2xl ${working ? 'kw-glow bg-[#9d8fff] opacity-60 motion-reduce:opacity-50' : asleep ? 'bg-accent-gradient opacity-20' : 'bg-accent-gradient opacity-35'}`}
+          className={`absolute inset-0 rounded-full blur-2xl ${working ? 'kw-glow bg-accent opacity-60 motion-reduce:opacity-50' : asleep ? 'bg-accent-gradient opacity-20' : 'bg-accent-gradient opacity-35'}`}
           data-glow={working ? 'working' : asleep ? 'asleep' : 'still'}
           aria-hidden="true"
         />
         {bot ? (
           // 96 px with 4 px mood cells (spec.md §2); the mood badge is cut out of the main surface
-          <span className="kw-float relative" style={{ '--kw-avatar-cut': 'var(--kw-surface-main, #120e26)' } as React.CSSProperties}>
+          <span className="kw-float relative" style={{ '--kw-avatar-cut': 'var(--kw-surface-main)' } as React.CSSProperties}>
             <ModernAvatar role={bot.avatar_sprite} name={bot.name} size={96} kwantId={bot.id} asleep={asleep} className="rounded-2xl shadow-raised" life="full" />
           </span>
         ) : (
@@ -117,7 +117,7 @@ export const BotHome: React.FC<BotHomeProps> = ({ home, team = [], prompts, canR
       <h2 className="text-display font-bold text-zinc-50" data-team-home-title={crew ? '' : undefined}>
         {bot ? bot.name : crew ? crew.name : 'What do you want done?'}
       </h2>
-      <p className="mt-1 max-w-md text-body text-zinc-300" data-team-home-line={crew ? '' : undefined}>
+      <p className="mt-1 max-w-md text-ui text-zinc-300" data-team-home-line={crew ? '' : undefined}>
         {bot ? bot.title : crew ? teamHomeLine(crew) : 'Say it in your own words. The bot that fits best picks it up, or type @ and a name to choose one.'}
       </p>
 
@@ -169,7 +169,7 @@ export const BotHome: React.FC<BotHomeProps> = ({ home, team = [], prompts, canR
         <AccountCard onOpenAccounts={onOpenAccounts} />
       ) : cards.length > 0 && (
         <div className="mt-8 w-full text-left">
-          <p className="mb-2 flex items-center gap-1.5 text-meta font-semibold uppercase tracking-wider text-zinc-400">
+          <p className="mb-2 flex items-center gap-1.5 text-meta font-semibold text-zinc-400">
             <MessageSquareText size={13} aria-hidden="true" /> {general || crew ? 'For example' : 'Try asking'} <NewTag id="starters" className="ml-1.5 normal-case tracking-normal" />
           </p>
           <div className={`kw-stagger grid grid-cols-1 gap-2.5 ${cards.length === 3 ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`} role="group" aria-label="Suggested prompts">
@@ -186,12 +186,12 @@ export const BotHome: React.FC<BotHomeProps> = ({ home, team = [], prompts, canR
                   }}
                   disabled={canRun === false}
                   title={canRun === false ? 'Add an account first' : 'Fills the message box so you can edit it before sending'}
-                  className="kw-card-interactive group flex min-h-14 items-start gap-3 p-3.5 hover:border-white/[0.14] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 focus-visible:ring-offset-2 focus-visible:ring-offset-[#120e26] sm:min-h-[72px]"
+                  className="kw-card-interactive group flex min-h-14 items-start gap-3 p-3.5 hover:border-ink/[0.14] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 focus-visible:ring-offset-2 focus-visible:ring-offset-panel sm:min-h-[72px]"
                 >
                   <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-sky-200">
                     <Icon size={16} aria-hidden="true" />
                   </span>
-                  <span className="min-w-0 flex-1 text-body font-medium leading-snug text-zinc-100">{prompt}</span>
+                  <span className="min-w-0 flex-1 text-ui font-medium leading-snug text-zinc-100">{prompt}</span>
                   <ArrowRight size={16} className="mt-1 shrink-0 text-zinc-500 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-sky-300 motion-reduce:transition-none" aria-hidden="true" />
                 </button>
               );
@@ -202,14 +202,14 @@ export const BotHome: React.FC<BotHomeProps> = ({ home, team = [], prompts, canR
 
       {bot && home.recent && home.recent.length > 0 && (
         <div className="mt-6 w-full text-left">
-          <p className="mb-2 flex items-center gap-1.5 text-meta font-semibold uppercase tracking-wider text-zinc-400">
+          <p className="mb-2 flex items-center gap-1.5 text-meta font-semibold text-zinc-400">
             <Clock size={13} aria-hidden="true" /> Pick up where you left off
           </p>
           <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             {home.recent.map((r) => (
               <li key={r.id}>
                 <button type="button" onClick={() => home.onOpenRecent?.(r.id)} className="kw-card-interactive flex w-full items-center justify-between gap-3 px-3.5 py-2.5">
-                  <span className="min-w-0 truncate text-body text-zinc-100">{r.title}</span>
+                  <span className="min-w-0 truncate text-ui text-zinc-100">{r.title}</span>
                   <span className="shrink-0 text-meta text-zinc-400">{ago(r.updated_at)}</span>
                 </button>
               </li>

@@ -29,7 +29,7 @@ export interface ProposalsApi {
 }
 
 const focusRing = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400';
-const btn = `inline-flex items-center justify-center gap-1 px-3 min-h-[40px] sm:min-h-[32px] rounded-lg text-xs font-medium disabled:opacity-50 ${focusRing}`;
+const btn = `inline-flex items-center justify-center gap-1 px-3 min-h-[40px] sm:min-h-[32px] rounded-lg text-meta font-medium disabled:opacity-50 ${focusRing}`;
 
 /** A scorecard's numbers as a small definition list, with what it can ask for under them. */
 export const ScorecardView: React.FC<{ card: Partial<Scorecard>; compact?: boolean }> = ({ card, compact = false }) => {
@@ -38,23 +38,23 @@ export const ScorecardView: React.FC<{ card: Partial<Scorecard>; compact?: boole
   return (
     <div className="space-y-1.5" data-scorecard={card.task_class ?? ''}>
       {rows.length === 0 ? (
-        <p className="text-[11px] text-zinc-500">No settled work in this kind yet.</p>
+        <p className="text-meta text-zinc-500">No settled work in this kind yet.</p>
       ) : (
-        <dl className={`grid gap-x-3 gap-y-0.5 text-[11px] ${compact ? 'grid-cols-[auto_1fr]' : 'grid-cols-[auto_1fr] sm:grid-cols-[auto_1fr_auto_1fr]'}`}>
+        <dl className={`grid gap-x-3 gap-y-0.5 text-meta ${compact ? 'grid-cols-[auto_1fr]' : 'grid-cols-[auto_1fr] sm:grid-cols-[auto_1fr_auto_1fr]'}`}>
           {rows.map((r) => (
             <React.Fragment key={r.label}>
               <dt className="text-zinc-500">{r.label}</dt>
-              <dd className={`tabular-nums ${r.bad ? 'text-rose-300' : 'text-zinc-200'}`}>{r.value}</dd>
+              <dd className={`tabular-nums ${r.bad ? 'text-bad' : 'text-zinc-200'}`}>{r.value}</dd>
             </React.Fragment>
           ))}
         </dl>
       )}
       {status && (
-        <p className={`text-[11px] ${status.ready ? 'text-ok' : 'text-zinc-400'}`} data-scorecard-status={status.ready ? 'ready' : 'not-yet'}>
+        <p className={`text-meta ${status.ready ? 'text-ok' : 'text-zinc-400'}`} data-scorecard-status={status.ready ? 'ready' : 'not-yet'}>
           {status.text}
         </p>
       )}
-      {card.window_days ? <p className="text-[10px] text-zinc-600">From the board’s own records of the last {card.window_days} days.</p> : null}
+      {card.window_days ? <p className="text-meta text-zinc-500">From the board’s own records of the last {card.window_days} days.</p> : null}
     </div>
   );
 };
@@ -97,31 +97,31 @@ export const ProposalCard: React.FC<{
   return (
     <li
       aria-labelledby={`${id}-t`}
-      className={`rounded-xl border px-3 py-2.5 space-y-2 ${open ? 'border-amber-500/30 bg-amber-500/5' : 'border-zinc-800 bg-zinc-900/40'}`}
+      className={`rounded-xl border px-3 py-2.5 space-y-2 ${open ? 'border-warn/30 bg-warn/5' : 'border-zinc-800 bg-zinc-900/40'}`}
       data-proposal={p.id}
       data-status={p.status}
     >
       <div className="flex items-start gap-2">
-        <GraduationCap size={16} className={`mt-0.5 shrink-0 ${open ? 'text-amber-300' : 'text-zinc-500'}`} aria-hidden="true" />
+        <GraduationCap size={16} className={`mt-0.5 shrink-0 ${open ? 'text-warn' : 'text-zinc-500'}`} aria-hidden="true" />
         <div className="min-w-0 flex-1">
-          <p id={`${id}-t`} className="text-xs font-medium text-zinc-100 break-words">
+          <p id={`${id}-t`} className="text-meta font-medium text-zinc-100 break-words">
             {proposalTitle(p, bot)}
           </p>
-          <p className="text-[11px] text-zinc-400">
-            {proposalChange(p)} <span className="text-zinc-600">· asked {ago(p.created_at, now)}</span>
+          <p className="text-meta text-zinc-400">
+            {proposalChange(p)} <span className="text-zinc-500">· asked {ago(p.created_at, now)}</span>
           </p>
         </div>
       </div>
 
       {p.reason && (
-        <blockquote className="border-l-2 border-zinc-700 pl-2 text-[11px] text-zinc-300 break-words">
+        <blockquote className="border-l-2 border-zinc-700 pl-2 text-meta text-zinc-300 break-words">
           <span className="sr-only">{bot} says: </span>
           {p.reason}
         </blockquote>
       )}
 
       {p.scorecard && (
-        <details className="text-[11px]">
+        <details className="text-meta">
           <summary className={`cursor-pointer text-zinc-400 hover:text-zinc-200 rounded ${focusRing}`}>Its scorecard when it asked</summary>
           <div className="mt-1.5">
             <ScorecardView card={{ ...p.scorecard, task_class: p.task_class }} />
@@ -130,13 +130,13 @@ export const ProposalCard: React.FC<{
       )}
 
       {error && (
-        <p role="alert" className="flex items-start gap-1.5 text-[11px] text-rose-300" data-proposal-error>
+        <p role="alert" className="flex items-start gap-1.5 text-meta text-bad" data-proposal-error>
           <AlertTriangle size={12} className="mt-px shrink-0" aria-hidden="true" /> <span>{error}</span>
         </p>
       )}
 
       {!open ? (
-        <p className={`text-[11px] ${p.status === 'granted' ? 'text-ok' : 'text-zinc-400'}`} data-outcome={p.status}>
+        <p className={`text-meta ${p.status === 'granted' ? 'text-ok' : 'text-zinc-400'}`} data-outcome={p.status}>
           {proposalOutcome(p, bot)}
         </p>
       ) : declining ? (
@@ -152,9 +152,9 @@ export const ProposalCard: React.FC<{
             onChange={(e) => setNote(e.target.value)}
             onKeyDown={onNoteKey}
             placeholder="Why not? (optional)"
-            className="flex-1 min-w-[10rem] bg-zinc-950 border border-zinc-800 rounded-lg px-2.5 min-h-[40px] sm:min-h-[32px] text-xs text-zinc-100 placeholder-zinc-600 focus:border-sky-500 focus:outline-none"
+            className="flex-1 min-w-[10rem] bg-zinc-950 border border-zinc-800 rounded-lg px-2.5 min-h-[40px] sm:min-h-[32px] text-meta text-zinc-100 placeholder-zinc-600 focus:border-sky-500 focus:outline-none"
           />
-          <button type="button" disabled={busy} onClick={submitDecline} className={`${btn} border border-rose-500/40 text-rose-200 hover:bg-rose-500/10`} data-confirm-decline>
+          <button type="button" disabled={busy} onClick={submitDecline} className={`${btn} border border-bad/40 text-bad hover:bg-bad/10`} data-confirm-decline>
             {busy ? <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null} Decline
           </button>
           <button type="button" disabled={busy} onClick={() => setDeclining(false)} className={`${btn} text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800`}>
@@ -163,14 +163,14 @@ export const ProposalCard: React.FC<{
         </div>
       ) : (
         <div className="flex flex-wrap items-center gap-2" role="group" aria-label={`Decide: ${proposalTitle(p, bot)}`}>
-          <button type="button" disabled={busy} onClick={() => onGrant(p)} className={`${btn} bg-teal-300 text-zinc-950 font-semibold hover:bg-teal-200`} data-grant>
+          <button type="button" disabled={busy} onClick={() => onGrant(p)} className={`${btn} bg-ok-soft text-ok font-semibold hover:bg-ok/25`} data-grant>
             {busy ? <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <Check size={12} aria-hidden="true" />}
             Grant {p.to_tier === 'act' ? 'Act' : p.to_tier === 'sandbox' ? 'Sandbox' : 'Observe'}
           </button>
           <button type="button" disabled={busy} onClick={() => setDeclining(true)} className={`${btn} border border-zinc-700 bg-zinc-800/80 text-zinc-100 hover:bg-zinc-700`} data-decline>
             <X size={12} aria-hidden="true" /> Decline…
           </button>
-          <span className="text-[10px] text-zinc-500">Payments always ask you, whatever the tier.</span>
+          <span className="text-meta text-zinc-500">Payments always ask you, whatever the tier.</span>
         </div>
       )}
     </li>
@@ -287,7 +287,7 @@ export const TierRequests: React.FC<{
   const bot = (p: TierProposal) => names[p.kwant_id] ?? 'A bot';
   return (
     <section aria-labelledby={headId} className="space-y-2" data-tier-requests={open.length}>
-      <h3 id={headId} className="flex items-center gap-1.5 text-xs font-medium text-amber-200">
+      <h3 id={headId} className="flex items-center gap-1.5 text-meta font-medium text-warn">
         <GraduationCap size={14} aria-hidden="true" /> Needs you: {open.length === 1 ? 'a bot asks' : open.length > 1 ? `${open.length} bots ask` : 'tier requests'} for more freedom
       </h3>
       <ul className="grid gap-2 md:grid-cols-2">
@@ -296,7 +296,7 @@ export const TierRequests: React.FC<{
         ))}
       </ul>
       {open.length === 0 && (
-        <p className="text-[11px] text-zinc-500" data-requests-done>
+        <p className="text-meta text-zinc-500" data-requests-done>
           Nothing else is waiting.{' '}
           <button type="button" onClick={() => setDecided([])} className={`underline hover:text-zinc-300 rounded ${focusRing}`}>
             Hide
@@ -355,7 +355,7 @@ export const ScorecardDisclosure: React.FC<{
         aria-expanded={shown}
         aria-controls={`${id}-c`}
         onClick={() => setShown((v) => !v)}
-        className={`text-[11px] text-sky-300 hover:text-sky-200 rounded ${focusRing}`}
+        className={`text-meta text-sky-300 hover:text-sky-200 rounded ${focusRing}`}
         data-scorecard-toggle={taskClass}
       >
         {shown ? 'Hide scorecard' : 'Scorecard'}
@@ -364,13 +364,13 @@ export const ScorecardDisclosure: React.FC<{
       {shown && (
         <div id={`${id}-c`} className="mt-1.5 rounded-lg bg-zinc-950/60 px-2.5 py-2">
           {loading && !c ? (
-            <p className="flex items-center gap-1.5 text-[11px] text-zinc-400">
+            <p className="flex items-center gap-1.5 text-meta text-zinc-400">
               <Loader2 size={11} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> Loading the scorecard…
             </p>
           ) : error && !c ? (
-            <p role="alert" className="flex flex-wrap items-center gap-2 text-[11px] text-rose-300">
+            <p role="alert" className="flex flex-wrap items-center gap-2 text-meta text-bad">
               <AlertTriangle size={12} aria-hidden="true" /> {error}
-              <button type="button" onClick={reload} className={`underline hover:text-rose-200 rounded ${focusRing}`}>
+              <button type="button" onClick={reload} className={`underline hover:text-bad rounded ${focusRing}`}>
                 Try again
               </button>
             </p>

@@ -97,7 +97,7 @@ test('approval card on a phone: header, one sentence, two key facts, details clo
   assert.match(b[0].attrs, /min-h-\[44px\]/);
   assert.match(b[1].attrs, /w-full/);
   assert.match(b[1].attrs, /min-h-\[48px\]/);
-  assert.match(b[1].attrs, /bg-teal-300 hover:bg-teal-200 .*text-zinc-950/);
+  assert.match(b[1].attrs, /bg-ok-soft hover:bg-ok\/25 .*text-ok/);
   for (const x of b.slice(2)) assert.match(x.attrs, /min-h-\[44px\]/, x.label);
   // Allow once is the only child of its row; Deny and Always allow share the next one.
   assert.match(html, /data-approval-actions[^>]*>\s*<button[^>]*data-approval-allow[\s\S]*?<\/button>\s*<div data-approval-deny-row="" class="flex flex-wrap gap-2">\s*<button[^>]*>[\s\S]*?>Deny<\/span><\/button>\s*<button[^>]*>[\s\S]*?>Always allow<\/span><\/button><\/div>/);
@@ -113,7 +113,7 @@ test('approval card on desktop: details open, the JSON wraps between words, neve
   assert.match(pre[1], /whitespace-pre-wrap/);
   assert.match(pre[1], /\[overflow-wrap:anywhere\]/);
   assert.match(pre[1], /max-h-\[240px\]/);
-  assert.match(pre[1], /text-xs leading-\[18px\]/);
+  assert.match(pre[1], /text-meta leading-\[18px\]/);
 });
 
 test('a payment card offers no Always allow on a phone either: its second row is just Deny', () => {
@@ -133,7 +133,7 @@ test('a still-open card keeps its note and puts Allow and continue on the first 
 
 test('the header shows when the bot asked, when known', () => {
   const html = m.card({ approval: pr({ asked_at: new Date().toISOString() }), onResolve: noop, phone: true });
-  assert.match(html, /<time[^>]*text-\[#a39dcc\][^>]*>[^<]+<\/time>/);
+  assert.match(html, /<time[^>]*text-muted[^>]*>[^<]+<\/time>/);
   assert.doesNotMatch(m.card({ approval: pr(), onResolve: noop, phone: true }), /<time/);
 });
 
@@ -164,9 +164,9 @@ test('on a phone the strip is one quiet line: no card, 28 px, 12 px text, 16 px 
   assert.ok(line.split(' ').includes('h-7'), 'about 28 px tall');
   // No card: no border, background, shadow or rounding on the phone.
   assert.doesNotMatch(wrap + ' ' + line, /\bborder\b|\bbg-|shadow|rounded|min-h-\[44px\]/);
-  assert.doesNotMatch(html, /text-sm/);
+  assert.doesNotMatch(html, /text-ui/);
   assert.match(html, /style="width:16px;height:16px"/);
-  assert.match(html, /class="min-w-0 flex-1 truncate text-xs leading-4 text-zinc-400" role="status" aria-live="polite"/);
+  assert.match(html, /class="min-w-0 flex-1 truncate text-meta leading-4 text-zinc-400" role="status" aria-live="polite"/);
   assert.match(html, /<span class="font-medium text-zinc-300">Architect<\/span>/);
   assert.match(html, /class="shrink-0 inline-flex "/, 'waiting: no working pulse');
   assert.match(text(html), /Architect is waiting for your OK/);
@@ -185,7 +185,7 @@ test('phone strip buttons are 28 px to look at and 44 px to tap: data-compact pl
     assert.match(b.attrs, /data-compact/, b.label);
     assert.match(b.attrs, /kws-hit/, b.label);
     assert.match(b.attrs, /\bh-7\b/, b.label);
-    assert.match(b.attrs, /text-xs/, b.label);
+    assert.match(b.attrs, /text-meta/, b.label);
     // N1: the label ends on the time's right edge (the button's own px-2 pulled back by -mr-2).
     assert.match(b.attrs, /(^|\s)-mr-2(\s|")/, b.label);
   }
@@ -200,14 +200,14 @@ test('waiting on a question, the strip says so and offers Answer, which goes to 
   assert.match(html, /data-waiting-on="question"/);
   const answer = buttons(html).find((b) => b.label === 'Answer');
   assert.ok(answer, 'Answer button');
-  assert.match(answer.attrs, /text-xs font-semibold text-amber-200/);
+  assert.match(answer.attrs, /text-meta font-semibold text-warn/);
   assert.match(answer.attrs, /data-strip-answer/);
   assert.doesNotMatch(html, /data-working-elapsed/, 'the time hides behind Answer');
   // Desktop (Mira, 0.8.0): Answer for a question only, in place of the time; no kws-hit there.
   const desk = m.strip({ active: true, name: 'QA', title: 'QA', awaitingAnswer: true, phone: false, onAnswer: noop });
   const dAnswer = buttons(desk).find((b) => b.label === 'Answer');
   assert.ok(dAnswer, 'desktop Answer for a question');
-  for (const c of ['-mr-2', 'h-7', 'font-semibold', 'text-amber-200', 'outline-[#b8adff]']) assert.ok(dAnswer.attrs.includes(c), c);
+  for (const c of ['-mr-2', 'h-7', 'font-semibold', 'text-warn', 'outline-accent-ink']) assert.ok(dAnswer.attrs.includes(c), c);
   assert.doesNotMatch(desk, /kws-hit|data-working-elapsed/);
   const approval = m.strip({ active: true, name: 'QA', title: 'QA', live: live([step({ kind: 'approval', status: 'waiting', title: 'Approve' })]), phone: false, onAnswer: noop });
   assert.ok(!buttons(approval).some((b) => b.label === 'Answer'), 'approvals keep the pill on desktop');
@@ -228,7 +228,7 @@ test('desktop strip is the composer status line: no card, 28 px, 20 px avatar, e
   // Answer is the one thing on the right: no clock, no Watch behind it (Watch is in the scene, 36d).
   assert.doesNotMatch(html, /data-working-elapsed|data-watch-button/);
   const answer = /<button[^>]*data-strip-answer=""[^>]*>/.exec(html)[0];
-  for (const c of ['h-7', '-mr-2 ', 'text-xs', 'text-amber-200']) assert.ok(answer.includes(c), c);
+  for (const c of ['h-7', '-mr-2 ', 'text-meta', 'text-warn']) assert.ok(answer.includes(c), c);
 });
 
 test('ChatView puts the strip inside the composer section, right above the box, on a phone and on desktop (0.8.1 F4)', () => {
@@ -271,18 +271,18 @@ test('question card: a short placeholder on one line, a 16 px field and 44 px ta
   const html = m.question({ meta, messageId: 'm1', kwantName: 'QA', waiting: true, onAnswer: async () => {}, onDismiss: async () => {} });
   const field = /<textarea([^>]*)>/.exec(html)[1];
   assert.match(field, /placeholder="Your own answer…"/);
-  assert.match(field, /text-base/);
+  assert.match(field, /text-body/);
   assert.match(field, /placeholder:whitespace-nowrap/);
   const b = buttons(html);
   for (const c of b.filter((x) => /aria-pressed/.test(x.attrs))) {
     assert.match(c.attrs, /w-full/, c.label);
     assert.match(c.attrs, /min-h-\[48px\]/, c.label);
-    assert.match(c.attrs, /text-base leading-\[22px\]/, c.label);
+    assert.match(c.attrs, /text-body leading-\[22px\]/, c.label);
   }
   const skip = b.find((x) => x.label === 'Skip question');
   assert.match(skip.attrs, /min-h-\[44px\]/);
-  assert.match(skip.attrs, /text-sm/);
-  assert.match(skip.attrs, /text-\[#a39dcc\]/);
+  assert.match(skip.attrs, /text-ui/);
+  assert.match(skip.attrs, /text-muted/);
   assert.match(html, /w-11 h-11/, 'a 44 px send button');
   // The strip already says the bot waits: on a phone the card does not say it again (C2: at most twice).
   assert.match(html, /<span class="[^"]*max-md:hidden[^"]*" data-question-waiting="">/);

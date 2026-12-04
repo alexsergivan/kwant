@@ -34,7 +34,9 @@ import { HumanStepCard } from './components/HumanStepCard';
 import { StarAsk } from './components/StarAsk';
 import { starAskStore } from './starAsk';
 import { LiveActivity, appendThinking, applyActivity, parseStep, seedActivity } from './activity';
-import { liveNamingOrder, namesToFill } from './workingStrip';
+import { liveNamingOrder, namesToFill, workingLabel } from './workingStrip';
+import { StatusBar } from './components/StatusBar';
+import { noteRunsOnUsage, noteTurnStartedUsage, noteTurnUsage, seedTurnUsage } from './statusBar';
 import { doneLines, stepWaitFlags } from './waitingState';
 import { botOf } from './sharedFiles';
 import {
@@ -1269,6 +1271,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     const { turns: list } = await threadsApi.turns();
     if (fresh && turnEventsRef.current !== seen) return;
     const map = hydrateTurns(list);
+    seedTurnUsage(list);
     setDeciding(hydrateDeciding(list));
     for (const t of Object.values(map)) if (t.thread_id) knownThreadsRef.current.add(t.thread_id);
     turnsRef.current = map;
@@ -1626,6 +1629,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
               else settle(ctx);
             } else {
               if (event.type === 'turn_started' || event.type === 'TurnStarted') {
+                noteTurnStartedUsage(d);
                 turnStarted(d.kwant_id, key);
                 moodTurnStarted(d.kwant_id);
               }
@@ -1633,9 +1637,14 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
             }
             break;
           }
+          case 'turn_usage':
+            // new-look-statusbar: the running turn's tokens, cost and speed (per attempt; restarts on failover).
+            noteTurnUsage(event.data);
+            break;
           case 'turn_runs_on':
             // The engine and model a turn runs on: at its start, and again when it fails over (model badge).
             if (event.data?.kwant_id) turnRunsOn(event.data.kwant_id, event.data);
+            noteRunsOnUsage(event.data);
             break;
           case 'thread_updated':
           case 'ThreadUpdated': {
@@ -4126,6 +4135,12 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     turnId: t.turn_id,
   });
   const queuedHere: QueuedState | null = chatQueue.alone ? asQueued(chatQueue.alone) : null;
+  // new-look-statusbar: the bottom bar follows the open chat's running turn, else the chat's own bot.
+  const barTurn = openTurns.find((t) => t.state === 'running') ?? null;
+  const barBot = (barTurn ? kwants.find((k) => k.id === barTurn.kwant_id) : null) ?? currentKwant ?? null;
+  const barAction = barTurn
+    ? workingLabel({ live: activityHere, queued: !!queuedHere, awaitingAnswer: awaitingHere, awaitingBrowser: awaitingBrowserHere, awaitingTools: awaitingToolsHere })
+    : null;
   // P6: a turn waiting behind the reply that runs here shows under it, not hidden until it starts.
   const queuedBeside: QueuedState[] = chatQueue.beside.map((t) => ({ ...asQueued(t), named: waitsForOtherBot(turns, openCtx, t) }));
 
@@ -4166,11 +4181,11 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           else if (t.context_id === t.kwant_id) openDirectChat();
           else openTarget({ channel_id: t.context_id, kwant_id: null });
         }}
-        className="inline-flex items-center gap-1.5 min-w-0 max-w-[16rem] sm:max-w-xs px-2 py-0.5 rounded-full border border-sky-500/30 bg-sky-500/10 text-[11px] text-sky-200 hover:bg-sky-500/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
+        className="inline-flex items-center gap-1.5 min-w-0 max-w-[16rem] sm:max-w-xs px-2 py-0.5 rounded-full border border-sky-500/30 bg-sky-500/10 text-meta text-sky-200 hover:bg-sky-500/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
         title={elsewhere.map((t) => (t.audit ? auditTurnLine(t.audit, kwantNames, { subject: false }) : describeContext(t.context_id, t.kwant_id))).join(', ')}
       >
         {awaitingTurns.has(elsewhere[0].turn_id) ? (
-          <HelpCircle size={10} className="shrink-0 text-amber-300" aria-hidden="true" />
+          <HelpCircle size={10} className="shrink-0 text-warn" aria-hidden="true" />
         ) : (
           <Loader2 size={10} className="shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />
         )}
@@ -4194,7 +4209,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       <button
         type="button"
         onClick={() => openAgentSettings(currentKwant, 'skills')}
-        className="inline-flex items-center gap-1 shrink-0 px-2 py-0.5 rounded-full border border-amber-500/30 bg-amber-500/10 text-[11px] text-amber-200 hover:bg-amber-500/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-400"
+        className="inline-flex items-center gap-1 shrink-0 px-2 py-0.5 rounded-full border border-warn/30 bg-warn/10 text-meta text-warn hover:bg-warn/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-warn"
       >
         <ListChecks size={11} aria-hidden="true" />
         {pendingHere === 1 ? '1 skill to review' : `${pendingHere} skills to review`}
@@ -4474,12 +4489,12 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
 
   shownMessagesRef.current = viewingHistory ? historyWindow.messages : messages;
   const errorBar = messagesError ? (
-    <div role="alert" className="px-3 sm:px-6 py-2 border-b border-rose-500/20 bg-rose-500/5 flex items-center gap-2 text-xs text-rose-300">
+    <div role="alert" className="px-3 sm:px-6 py-2 border-b border-bad/20 bg-bad/5 flex items-center gap-2 text-meta text-bad">
       <span>{messagesError}</span>
       <button
         type="button"
         onClick={() => refreshContext(openCtx)}
-        className="px-2 py-0.5 rounded border border-rose-500/30 hover:bg-rose-500/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-rose-500"
+        className="px-2 py-0.5 rounded border border-bad/30 hover:bg-bad/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-bad"
       >
         Retry
       </button>
@@ -5282,7 +5297,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     />
   );
   const mainPane = needsSetup ? setupChecklist : page === 'pocket' ? pocketPage : page === 'parallel' ? parallel : page === 'board' && missionBoard ? missionsPage : page === 'dev' && devOn ? devDeskPage : page === 'jar' ? jarPage : page === 'inbox' ? inbox : !loaded ? (
-    <main className="flex-1 flex items-center justify-center text-xs text-zinc-500">
+    <main className="flex-1 flex items-center justify-center text-meta text-zinc-500">
       <Loader2 size={14} className="mr-2 animate-spin motion-reduce:animate-none" aria-hidden="true" /> Opening {space.name}…
     </main>
   ) : liveGate === 'miss' ? (
@@ -5293,7 +5308,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       onBack={isPhone ? () => { setLiveGate(null); setPhoneView('list'); } : undefined}
     />
   ) : liveGate === 'pending' ? (
-    <main className="flex-1 flex items-center justify-center text-xs text-zinc-500">
+    <main className="flex-1 flex items-center justify-center text-meta text-zinc-500">
       <Loader2 size={14} className="mr-2 animate-spin motion-reduce:animate-none" aria-hidden="true" /> Opening the live page…
     </main>
   ) : chat;
@@ -5413,6 +5428,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           </>
         )}
       </div>
+      {!isPhone && <StatusBar bot={barBot} contextId={openCtx || null} turn={barTurn} action={barAction} steps={barTurn ? activityHere?.steps ?? null : null} engines={engines.engines} />}
 
       {/* New bot */}
       <Suspense fallback={null}>
@@ -5560,7 +5576,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           appSettings={(page) => (
             <Suspense
               fallback={
-                <p className="flex items-center gap-2 text-xs text-zinc-400">
+                <p className="flex items-center gap-2 text-meta text-zinc-400">
                   <Loader2 size={13} className="animate-spin motion-reduce:animate-none" /> Loading…
                 </p>
               }
