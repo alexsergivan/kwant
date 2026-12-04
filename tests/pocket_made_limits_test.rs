@@ -473,15 +473,22 @@ fn big_values(n: usize) -> Value {
 /// Plan section 5, kit state: an action that would leave the serialized state over 512 KB gets a
 /// 409 `full` with one sentence and nothing of it is saved; actions that fit still work. Over
 /// HTTP, so the state checked is the one the core saved. The host's view of that state (some
-/// 500 KB of rows) is cut to 64 KB with true counts.
+/// 500 KB of rows) is cut to 64 KB with true counts. Filling it takes some 85 host puts, more than
+/// the host's lane holds at once (20, back at 10 a second), so the test waits for the lane to
+/// fill again before each 20th put: production limits unchanged, and a slower machine only means
+/// more tokens, never fewer.
 #[tokio::test]
 async fn a_state_over_512_kb_is_409_full_and_nothing_is_saved() {
     let t = setup(true).await;
     let spec = big_spec();
     assert_eq!(Made.validate_spec(&spec), Ok(()));
     let (code, host) = made(&t, spec).await;
+    let refill = Duration::from_secs_f64(HOST_ACTIONS_BURST / HOST_ACTIONS_PER_SEC) + Duration::from_millis(100);
     let mut refused_at = None;
     for i in 0..100 {
+        if i > 0 && i % (HOST_ACTIONS_BURST as usize) == 0 {
+            tokio::time::sleep(refill).await;
+        }
         let coll = if i < 50 { "big1" } else { "big2" };
         let r = host_act(&t, &code, &host, "put", json!({ "collection": coll, "values": big_values(i) })).await;
         if r.status == StatusCode::CONFLICT {
