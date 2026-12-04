@@ -20,9 +20,10 @@ kwant's own short texts, adapted from OpenSpec by Fission AI (MIT, see `LICENSE`
 OpenSpec is made by Fission AI. kwant only says it is compatible; it is not endorsed by or affiliated with Fission AI.
 
 kwant runs none of OpenSpec's commands, installers or `npx`, and makes no network calls for it: the bots write the
-files OpenSpec's `openspec` command would write, by hand, from these texts. Every run sets `DO_NOT_TRACK=1` and
-`OPENSPEC_TELEMETRY=0`, which turn off OpenSpec's usage counting and its update check if someone runs the
-`openspec` command themselves in the same repo.
+files OpenSpec's `openspec` command would write, by hand, from these texts. OpenSpec's own docs name `DO_NOT_TRACK=1`
+and `OPENSPEC_TELEMETRY=0` as the switches that turn off its usage counting and its update check if someone runs the
+`openspec` command themselves in the same repo; `method.json` lists them in `source.telemetry_off_env`, which
+`kwnt pack check` verifies.
 
 | kwant file | Adapted from (at the commit above) |
 | --- | --- |

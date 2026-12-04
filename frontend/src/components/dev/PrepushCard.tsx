@@ -24,7 +24,7 @@ import {
   phaseOf,
   reasonOk,
   rowBlocks,
-  rowFindings,
+  rowFindingGroups,
   statusChip,
   toolLine,
   afterRetryLine,
@@ -73,18 +73,32 @@ export interface PrepushCardProps {
 
 const where = (f: PrepushFinding) => (f.file ? `${f.file}${f.line !== null ? `:${f.line}` : ''}` : null);
 
-const Finding: React.FC<{ f: PrepushFinding }> = ({ f }) => (
-  <li className="min-w-0 text-meta text-zinc-300 [overflow-wrap:anywhere]">
-    <span className="text-rose-300">{f.title}</span>
+const Finding: React.FC<{ f: PrepushFinding; holds: boolean }> = ({ f, holds }) => (
+  <li data-finding={holds ? 'holds' : 'noted'} className="min-w-0 text-meta text-zinc-300 [overflow-wrap:anywhere]">
+    {holds && (
+      <span data-holds className="kw-chip kw-chip-bad mb-0.5 mr-1.5 px-1.5 py-0 align-middle text-[11px] leading-[16px]">
+        Holds the push
+        <span className="sr-only">{': '}</span>
+      </span>
+    )}
+    <span className={holds ? 'text-rose-300' : 'text-zinc-300'}>{f.title}</span>
     {where(f) && <code className="dv-sha ml-1.5 inline-block max-w-full align-middle [overflow-wrap:anywhere]">{where(f)}</code>}
     {f.detail && <span className="mt-0.5 block text-zinc-400">{f.detail}</span>}
   </li>
 );
 
-const Row: React.FC<{ k: PrepushCheck; card: Card; hidePhone: boolean }> = ({ k, card, hidePhone }) => {
-  const [show, setShow] = useState(false);
+const Row: React.FC<{ k: PrepushCheck; card: Card; hidePhone: boolean; needsYou?: boolean }> = ({ k, card, hidePhone, needsYou = false }) => {
+  const { holds, noted } = k.state === 'hit' ? rowFindingGroups(card, k.key) : { holds: [], noted: [] };
+  // prepush-last-try F (Ada, Dec 3): when the card needs the person, every row with a finding that holds
+  // the push starts open (secrets, packages, tamper, review alike); rows with only noted findings stay
+  // closed. Hide still works; a move into P4 while on screen opens the same rows.
+  const openFirst = needsYou && holds.length > 0;
+  const [show, setShow] = useState(openFirst);
+  useEffect(() => {
+    if (openFirst) setShow(true);
+  }, [openFirst]);
   const id = useId();
-  const found = k.state === 'hit' ? rowFindings(card, k.key) : [];
+  const count = holds.length + noted.length;
   const dim = k.state === 'not_installed';
   // A hit the server doesn't count as a blocker (risk, a low tamper or review finding): the LED stays
   // "found a problem", the words say it doesn't hold the push (Mira Later 4, contract §4.3).
@@ -106,19 +120,37 @@ const Row: React.FC<{ k: PrepushCheck; card: Card; hidePhone: boolean }> = ({ k,
             {soft && <span data-soft className="text-zinc-400"> · doesn't block</span>}
           </p>
         </div>
-        {found.length > 0 && (
+        {count > 0 && (
           <button type="button" className={LINK} aria-expanded={show} aria-controls={id} onClick={() => setShow((s) => !s)}>
             {show ? 'Hide' : 'Show'}
             <span className="sr-only"> {CHECK_NAME[k.key]} findings</span>
           </button>
         )}
       </div>
-      {show && found.length > 0 && (
-        <ul id={id} role="list" className="mt-1.5 space-y-1 pl-[18px] sm:pl-[198px]">
-          {found.map((f, i) => (
-            <Finding key={f.id ?? `${f.title}-${i}`} f={f} />
-          ))}
-        </ul>
+      {show && count > 0 && (
+        <div id={id} className="mt-1.5 pl-[18px] sm:pl-[198px]">
+          {holds.length > 0 && (
+            <ul role="list" aria-label="Holds the push" className="space-y-1.5">
+              {holds.map((f, i) => (
+                <Finding key={f.id ?? `${f.title}-${i}`} f={f} holds />
+              ))}
+            </ul>
+          )}
+          {noted.length > 0 && (
+            <>
+              {holds.length > 0 && (
+                <p data-noted-head className="mt-2.5 text-[11px] font-medium leading-[15px] text-zinc-500">
+                  Also noted, doesn't hold the push
+                </p>
+              )}
+              <ul role="list" aria-label="Also noted, doesn't hold the push" className={`space-y-1.5 ${holds.length > 0 ? 'mt-1' : ''}`}>
+                {noted.map((f, i) => (
+                  <Finding key={f.id ?? `${f.title}-${i}`} f={f} holds={false} />
+                ))}
+              </ul>
+            </>
+          )}
+        </div>
       )}
     </li>
   );
@@ -484,7 +516,7 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
             </li>
           )}
           {card.checks.map((k) => (
-            <Row key={k.key} k={k} card={card} hidePhone={(fold && k.state === 'pass' && !unfold) || k.state === 'not_installed'} />
+            <Row key={k.key} k={k} card={card} needsYou={phase === 'P4'} hidePhone={(fold && k.state === 'pass' && !unfold) || k.state === 'not_installed'} />
           ))}
         </ul>
       )}
