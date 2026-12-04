@@ -516,6 +516,14 @@ export function withRead(b: PocketBlock, r: BoxRead | null): PocketBlock {
 }
 
 /** A box bound to 127.0.0.1 with no from-anywhere address: a quick link is the only way phones get in. */
+/**
+ * The block's code names a pocket app the card can read. Until `pocket_open` makes the pocket, the server
+ * sends the quiz draft's own id (`qd_…`, smart_results/pocket.rs `block()`) as the code: there is no box
+ * yet, and reading /api/pockets/qd_… answers 404 not_found, which would turn a Ready card "Deleted".
+ */
+export const hasBox = (b: Pick<PocketBlock, 'code' | 'draft'>): boolean =>
+  validPocketCode(b.code) && b.code !== b.draft && !b.code.startsWith('qd_');
+
 /** Live but the doors aren't open yet: `opens_at` (from the read) still ahead of `now`. Otherwise null: Live as before. */
 export const opensAhead = (b: PocketBlock, r: BoxRead | null, now: number): number | null =>
   b.state === 'live' && r && r.code === b.code && r.state === 'open' && typeof r.opensAt === 'number' && r.opensAt > now ? r.opensAt : null;
@@ -1377,7 +1385,7 @@ const QuizPocket: React.FC<RendererProps<PocketBlock>> = ({ block: chatBlock, as
   const [box, setBox] = useState<BoxRead | null>(null);
   const read = box && box.code === chatBlock.code ? box : null;
   const boxOver = read?.state === 'ended' || read?.state === 'gone';
-  const watch = (chatBlock.state === 'ready' || chatBlock.state === 'live') && !boxOver && validPocketCode(chatBlock.code);
+  const watch = (chatBlock.state === 'ready' || chatBlock.state === 'live') && !boxOver && hasBox(chatBlock);
   const fast = read?.join?.tunnel?.state === 'starting';
   // Read at once only the first time for a code; a restart (a quick link starting or started) waits its interval.
   const readFor = useRef<string | null>(null);
