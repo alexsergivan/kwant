@@ -11,6 +11,8 @@
 //                   CSS font-size (px / rem, or var(--kw-fs-*) by its name). Target 5 (D5). Printed pages (pt) don't count.
 //   paletteHex      hexes in the palette files below: art (the creatures, the idea jar), stored data (space colours) and
 //                   sample data. They are content, not UI colour, and they ratchet on their own count.
+//   whiteRgb        rgb(255 255 255 / a) outside a var(--x, …) fallback: white only shows on dark (Mira design-check M2;
+//                   calmPass lightSafe maps it to hairline / ink / the control edge). Target 0.
 // new-look-calm-pass (A2): rawHex skips issue numbers ("#512") and JSX comments; sizes count the named scale and CSS.
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -46,15 +48,17 @@ const HEX = /(?<![A-Za-z0-9&])#(?:[0-9a-f]{6}|[0-9a-f]{3})(?:[0-9a-f]{2})?(?![\w
 const isColour = (h) => !/^#\d{3}$/.test(h) || /^#(\d)\1\1$/.test(h);
 const ARB_TEXT = /(?<![\w-])(?:[\w-]+:)*text-\[(\d*\.?\d+(?:px|rem|em))\]/g;
 const STEP_TEXT = /(?<![\w-])(?:[\w-]+:)*text-(xs|sm|base|lg|xl|[2-9]xl|2xs|meta|ui|body|title|display)(?![\w-])/g;
+const WHITE_RGB = /rgba?\(\s*255[\s,_]+255[\s,_]+255\s*[\/,_]/g;
 const CSS_SIZE = /font-size:\s*(?:var\(--kw-fs-(\w+)\)|(\d*\.?\d+(?:px|rem|em)))/g;
 
 /** Counts for one file's text. Exported shape is what lookBudget.json holds. */
 export function count(text, isCss) {
-  const out = { rawHex: 0, arbitraryText: 0, uppercaseTrack: 0, outlinePills: 0, sizes: new Set() };
+  const out = { rawHex: 0, arbitraryText: 0, uppercaseTrack: 0, outlinePills: 0, whiteRgb: 0, sizes: new Set() };
   for (const line of text.split('\n')) {
     // Comments are fine: they are where the reasons live.
     const code = isCss ? line.replace(/\/\*.*?\*\//g, '') : line.replace(/\{?\/\*.*?\*\/\}?/g, '').replace(/^\s*(\/\/|\*|\/\*).*$/, '').replace(/\s\/\/\s.*$/, '');
     out.rawHex += (code.match(HEX) || []).filter(isColour).length;
+    out.whiteRgb += (code.replace(/var\(--[\w-]+,\s*rgba?\([^)]*\)\)/g, '').match(WHITE_RGB) || []).length;
     for (const m of code.matchAll(ARB_TEXT)) {
       out.arbitraryText++;
       out.sizes.add(m[1]);
@@ -69,20 +73,20 @@ export function count(text, isCss) {
 }
 
 function measure() {
-  const t = { rawHex: 0, arbitraryText: 0, uppercaseTrack: 0, outlinePills: 0, fontSizes: 0, paletteHex: 0 };
+  const t = { rawHex: 0, arbitraryText: 0, uppercaseTrack: 0, outlinePills: 0, whiteRgb: 0, fontSizes: 0, paletteHex: 0 };
   const sizes = new Set();
   for (const p of walk(src)) {
     const c = count(readFileSync(p, 'utf8'), p.endsWith('.css'));
     if (PALETTE_FILES.has(relative(src, p))) t.paletteHex += c.rawHex;
     else t.rawHex += c.rawHex;
-    for (const k of ['arbitraryText', 'uppercaseTrack', 'outlinePills']) t[k] += c[k];
+    for (const k of ['arbitraryText', 'uppercaseTrack', 'outlinePills', 'whiteRgb']) t[k] += c[k];
     c.sizes.forEach((s) => sizes.add(s));
   }
   t.fontSizes = sizes.size;
   return t;
 }
 
-test('the look budget only goes down (rawHex, arbitraryText, uppercaseTrack, outlinePills, fontSizes)', () => {
+test('the look budget only goes down (rawHex, arbitraryText, uppercaseTrack, outlinePills, whiteRgb, fontSizes)', () => {
   const now = measure();
   const budget = JSON.parse(readFileSync(BUDGET, 'utf8'));
   if (process.env.LOOK_BUDGET_UPDATE) {
@@ -106,4 +110,5 @@ test('the counter sees what it should', () => {
   assert.equal(count('<p>PR #512 {/* #abcdef */}</p>', false).rawHex, 0);
   assert.deepEqual([...count('a { font-size: var(--kw-fs-ui); } b { font-size: 13px; } c { font-size: 10pt; }', true).sizes].sort(), ['13px', 'ui']);
   assert.equal(count('a { color: #fff; } /* #000 */', true).rawHex, 1);
+  assert.equal(count('a { border: 1px solid rgb(255 255 255 / .1); b: var(--kw-hairline, rgb(255 255 255 / .1)); }', true).whiteRgb, 1);
 });

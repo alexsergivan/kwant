@@ -127,7 +127,7 @@
   white-space: nowrap;
 }
 .kws-chip:focus-visible { outline: 2px solid rgb(var(--kw-accent-ink-rgb)); outline-offset: 2px; }
-.kws-chip-engine { background: rgb(var(--kw-overlay-rgb)); box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.07); color: rgb(var(--kw-ink2-rgb)); }
+.kws-chip-engine { background: rgb(var(--kw-overlay-rgb)); box-shadow: inset 0 0 0 1px var(--kw-hairline); color: rgb(var(--kw-ink2-rgb)); }
 .kws-chip-failover { background: rgb(var(--kw-accent-soft-rgb)); box-shadow: inset 0 0 0 1px rgb(var(--kw-sky-800)); color: rgb(var(--kw-sky-100)); }
 .kws-chip-learned { background: rgb(var(--kw-overlay-rgb)); color: rgb(var(--kw-sky-200)); }
 
@@ -142,7 +142,7 @@
   width: max-content;
   max-width: min(280px, 80vw);
   padding: 4px 8px;
-  border: 1px solid rgb(255 255 255 / 0.14);
+  border: 1px solid var(--kw-hairline-strong);
   border-radius: 8px;
   background: rgb(var(--kw-zinc-800));
   color: rgb(var(--kw-sky-100));
@@ -177,7 +177,7 @@
 .kws-beat-fixing { background: rgb(var(--kw-warn-rgb)); }
 .kws-beat-failing { background: rgb(var(--kw-bad-rgb)); }
 .kws-beat-unknown { box-shadow: inset 0 0 0 1.5px rgb(var(--kw-zinc-500)); }
-.kws-beat-newest { outline: 1px solid rgb(255 255 255 / 0.55); outline-offset: 1px; }
+.kws-beat-newest { outline: 1px solid rgb(var(--kw-ink-rgb) / 0.55); outline-offset: 1px; }
 .kws-beat-count { font-size: var(--kw-fs-meta); line-height: 16px; color: rgb(var(--kw-ink2-rgb)); font-variant-numeric: tabular-nums; }
 .kws-beat-word { font-size: var(--kw-fs-meta); line-height: 16px; font-weight: 600; }
 /* Phones: the last 5 squares and the word. */

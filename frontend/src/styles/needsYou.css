@@ -17,7 +17,7 @@
 }
 
 .kw-nudge {
-  --kw-n-bg: rgb(var(--kw-overlay-rgb)); --kw-n-edge: rgb(255 255 255 / .10);
+  --kw-n-bg: rgb(var(--kw-overlay-rgb)); --kw-n-edge: var(--kw-hairline);
   --kw-n-t1: rgb(var(--kw-zinc-50)); --kw-n-t2: rgb(var(--kw-zinc-300)); --kw-n-chev: rgb(var(--kw-zinc-500));
   --kw-n-shadow: 0 10px 28px rgb(var(--kw-black) / .45), 0 1px 3px rgb(var(--kw-black) / .35);
   pointer-events: auto;

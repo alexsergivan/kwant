@@ -819,7 +819,7 @@ a.kw-sticker:hover { transform: rotate(var(--kw-tilt)) scale(1.04); box-shadow: 
 .kw-dv[data-armed] .kw-dv-val { color: var(--dv-armed); }
 .kw-dv-track {
   position: relative; display: block; width: 40px; height: 22px; border-radius: 11px; flex-shrink: 0;
-  background: rgb(var(--kw-zinc-800)); box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.14); transition: background-color 160ms var(--kw-ease), box-shadow 160ms var(--kw-ease);
+  background: rgb(var(--kw-zinc-800)); box-shadow: inset 0 0 0 1px var(--kw-hairline-strong); transition: background-color 160ms var(--kw-ease), box-shadow 160ms var(--kw-ease);
 }
 .kw-dv:not([aria-disabled='true']):hover .kw-dv-track { background: rgb(var(--kw-zinc-700)); }
 .kw-dv[data-on] .kw-dv-track { background: rgb(var(--kw-sky-600)); box-shadow: none; }
@@ -845,9 +845,9 @@ a.kw-sticker:hover { transform: rotate(var(--kw-tilt)) scale(1.04); box-shadow: 
 
 /* The space controls block (explainer spec §1): two identical rows, Dev mode and Approvals. Full
    sidebar content width, so it lines up with the nav rows below. */
-.kw-sc { margin-top: 6px; border: 1px solid rgb(255 255 255 / 0.07); border-radius: 12px; background: rgb(255 255 255 / 0.025); }
+.kw-sc { margin-top: 6px; border: 1px solid var(--kw-hairline); border-radius: 12px; background: rgb(var(--kw-ink-rgb) / 0.025); }
 .kw-sc-row { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; column-gap: 10px; align-items: center; min-height: 40px; padding: 6px 6px 6px 10px; }
-.kw-sc-row + .kw-sc-row { border-top: 1px solid rgb(255 255 255 / 0.07); }
+.kw-sc-row + .kw-sc-row { border-top: 1px solid var(--kw-hairline); }
 .kw-sc-icon { display: block; }
 .kw-sc-label { display: flex; align-items: center; gap: 4px; min-width: 0; font-size: var(--kw-fs-ui); line-height: 20px; font-weight: 500; color: theme('colors.zinc.100'); }
 .kw-sc-help {
@@ -867,7 +867,7 @@ a.kw-sticker:hover { transform: rotate(var(--kw-tilt)) scale(1.04); box-shadow: 
 .kw-sc-branch { flex-shrink: 0; color: theme('colors.sky.300'); font-weight: 500; }
 .kw-sc-led[data-s='off'] { background: transparent; box-shadow: inset 0 0 0 1.5px theme('colors.zinc.500'); }
 /* Answer 3: the Approvals row while loading. Same grid and height as the row, no text. */
-.kw-sc-skel { display: block; border-radius: 9999px; background: rgb(255 255 255 / 0.06); animation: kw-sc-skel 1.4s ease-in-out infinite; }
+.kw-sc-skel { display: block; border-radius: 9999px; background: rgb(var(--kw-ink-rgb) / 0.06); animation: kw-sc-skel 1.4s ease-in-out infinite; }
 .kw-sc-skel-icon { width: 16px; height: 16px; border-radius: 5px; }
 .kw-sc-skel-line { width: 72px; height: 10px; }
 .kw-sc-skel-chip { width: 56px; height: 24px; }
@@ -883,9 +883,9 @@ a.kw-sticker:hover { transform: rotate(var(--kw-tilt)) scale(1.04); box-shadow: 
 .kw-sc-value { display: inline-flex; align-items: center; gap: 2px; border-radius: 9999px; padding-left: 0; }
 .kw-sc-chip {
   display: inline-flex; align-items: center; height: 24px; padding: 0 9px; border-radius: 9999px; font-size: var(--kw-fs-meta); line-height: 18px; font-weight: 500;
-  background: rgb(255 255 255 / 0.04); box-shadow: inset 0 0 0 1px var(--kw-hairline-strong, rgb(255 255 255 / 0.14)); color: theme('colors.zinc.200');
+  background: rgb(var(--kw-ink-rgb) / 0.04); box-shadow: inset 0 0 0 1px var(--kw-hairline-strong, rgb(255 255 255 / 0.14)); color: theme('colors.zinc.200');
 }
-.kw-sc-value:hover .kw-sc-chip { background: rgb(255 255 255 / 0.07); }
+.kw-sc-value:hover .kw-sc-chip { background: rgb(var(--kw-ink-rgb) / 0.07); }
 .kw-sc-chip[data-tone='warn'] { background: rgb(252 211 77 / 0.10); box-shadow: inset 0 0 0 1px rgb(252 211 77 / 0.30); color: rgb(var(--kw-warn-rgb)); }
 .kw-sc-phone .kw-sc-row { min-height: 52px; padding: 4px 4px 4px 12px; }
 .kw-sc-phone .kw-sc-sub { margin-top: -6px; padding-bottom: 4px; }
@@ -896,23 +896,23 @@ a.kw-sticker:hover { transform: rotate(var(--kw-tilt)) scale(1.04); box-shadow: 
 
 /* The explainer (spec §4): a popover beside the sidebar on desktop, a bottom sheet on phones. */
 .kw-dvx {
-  background: rgb(var(--kw-overlay-rgb)); border: 1px solid rgb(255 255 255 / 0.14); color: theme('colors.zinc.300');
-  box-shadow: 0 18px 48px -12px rgb(var(--kw-black) / 0.85), inset 0 1px 0 rgb(255 255 255 / 0.05);
+  background: rgb(var(--kw-overlay-rgb)); border: 1px solid var(--kw-hairline-strong); color: theme('colors.zinc.300');
+  box-shadow: 0 18px 48px -12px rgb(var(--kw-black) / 0.85), inset 0 1px 0 rgb(var(--kw-ink-rgb) / 0.05);
 }
 .kw-dvx-pop { position: fixed; z-index: 60; width: 368px; border-radius: 16px; padding: 16px 16px 14px; animation: kw-dvx-in 160ms var(--kw-ease) both; }
 @keyframes kw-dvx-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 .kw-dvx-arrow {
   position: absolute; left: -6px; width: 11px; height: 11px; background: rgb(var(--kw-overlay-rgb)); transform: rotate(45deg);
-  border-left: 1px solid rgb(255 255 255 / 0.14); border-bottom: 1px solid rgb(255 255 255 / 0.14);
+  border-left: 1px solid var(--kw-hairline-strong); border-bottom: 1px solid var(--kw-hairline-strong);
 }
 .kw-dvx-kicker { font: 600 var(--kw-fs-meta)/16px 'JetBrains Mono', ui-monospace, monospace; color: theme('colors.sky.300'); padding-right: 28px; }
 .kw-dvx-title { margin-top: 4px; font-size: var(--kw-fs-body); line-height: 24px; font-weight: 600; color: theme('colors.zinc.50'); padding-right: 20px; }
 .kw-dvx-lead { margin-top: 8px; font-size: var(--kw-fs-ui); line-height: 22px; color: theme('colors.zinc.300'); }
-.kw-dvx-list { margin-top: 12px; padding-top: 12px; border-top: 1px solid rgb(255 255 255 / 0.08); display: flex; flex-direction: column; gap: 8px; font-size: var(--kw-fs-meta); line-height: 18px; color: theme('colors.zinc.400'); }
+.kw-dvx-list { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--kw-hairline); display: flex; flex-direction: column; gap: 8px; font-size: var(--kw-fs-meta); line-height: 18px; color: theme('colors.zinc.400'); }
 .kw-dvx-list li { display: flex; gap: 10px; align-items: baseline; }
 .kw-dvx-list strong { font-weight: 600; color: theme('colors.zinc.100'); }
 .kw-dvx-n { font: 600 var(--kw-fs-meta)/18px 'JetBrains Mono', ui-monospace, monospace; color: theme('colors.sky.300'); flex-shrink: 0; }
-.kw-dvx-trust { margin-top: 12px; display: flex; gap: 8px; padding: 8px 10px; border-radius: 10px; background: rgb(255 255 255 / 0.04); font-size: var(--kw-fs-meta); line-height: 18px; color: theme('colors.zinc.400'); }
+.kw-dvx-trust { margin-top: 12px; display: flex; gap: 8px; padding: 8px 10px; border-radius: 10px; background: rgb(var(--kw-ink-rgb) / 0.04); font-size: var(--kw-fs-meta); line-height: 18px; color: theme('colors.zinc.400'); }
 .kw-dvx-trust strong { font-weight: 600; color: theme('colors.zinc.100'); }
 .kw-dvx-actions { margin-top: 14px; display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
 .kw-dvx-primary {
@@ -929,10 +929,10 @@ a.kw-sticker:hover { transform: rotate(var(--kw-tilt)) scale(1.04); box-shadow: 
 .kw-dvx-close {
   position: absolute; top: 8px; right: 8px; width: 28px; height: 28px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; color: theme('colors.zinc.400');
 }
-.kw-dvx-close:hover { color: theme('colors.zinc.100'); background: rgb(255 255 255 / 0.06); }
+.kw-dvx-close:hover { color: theme('colors.zinc.100'); background: rgb(var(--kw-ink-rgb) / 0.06); }
 .kw-dvx-primary:focus-visible, .kw-dvx-guide:focus-visible, .kw-dvx-close:focus-visible { outline: 2px solid theme('colors.sky.400'); outline-offset: 2px; }
 .kw-dvx-layer { position: fixed; inset: 0; z-index: 70; display: flex; flex-direction: column; justify-content: flex-end; }
-.kw-dvx-scrim { position: absolute; inset: 0; background: rgb(6 3 20 / 0.6); animation: kw-dvx-fade 200ms var(--kw-ease) both; }
+.kw-dvx-scrim { position: absolute; inset: 0; background: var(--kw-scrim); animation: kw-dvx-fade 200ms var(--kw-ease) both; }
 @keyframes kw-dvx-fade { from { opacity: 0; } to { opacity: 1; } }
 .kw-dvx-sheet {
   position: relative; width: 100%; max-height: 88vh; overflow-y: auto; overscroll-behavior: contain; border-radius: 20px 20px 0 0; border-bottom: 0;
@@ -1060,14 +1060,14 @@ a.kw-sticker:hover { transform: rotate(var(--kw-tilt)) scale(1.04); box-shadow: 
   --dv-t1: var(--t1); --dv-t2: var(--t2); --dv-t3: var(--t3); --dv-t4: var(--t4); --dv-t5: var(--t5);
   --dv-accent: var(--accent); --dv-accent-strong: var(--accent-strong);
   /* new Dev tokens (style v2) */
-  --dv-code-bg: rgb(10 7 25 / .72);          /* command boxes, diff excerpts, sha chips */
+  --dv-code-bg: rgb(var(--kw-sunken-rgb) / .72);          /* command boxes, diff excerpts, sha chips */
   --dv-add: rgb(var(--kw-ok-rgb));  --dv-add-bg: rgb(94 234 212 / .10);
   --dv-del: rgb(var(--kw-bad-rgb));  --dv-del-bg: rgb(253 164 175 / .12);
   --dv-led-ok: rgb(var(--kw-ok-rgb)); --dv-led-run: rgb(var(--kw-accent-rgb)); --dv-led-warn: rgb(var(--kw-warn-rgb)); --dv-led-bad: rgb(var(--kw-bad-rgb)); --dv-led-off: rgb(var(--kw-zinc-500));
   --dv-rail: rgb(157 143 255 / .38);         /* git rail line */
   --dv-hazard: rgb(var(--kw-warn-rgb));                      /* production floor edge only */
   --dv-stamp: rgb(var(--kw-ok-rgb));                       /* LGTM ink */
-  --dv-kbd-bg: rgb(var(--kw-overlay-rgb)); --dv-kbd-bd: rgb(255 255 255 / .18);
+  --dv-kbd-bg: rgb(var(--kw-overlay-rgb)); --dv-kbd-bd: var(--kw-hairline-strong);
   --dv-caret: rgb(var(--kw-accent-ink-rgb));
   --dv-armed: rgb(var(--kw-warn-rgb));                       /* the switch's armed state (amber = "press again") */
   --dv-warn-bd: rgb(252 211 77 / .35); --dv-warn-bg: rgb(252 211 77 / .10);

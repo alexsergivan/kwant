@@ -147,6 +147,14 @@ export function applyAppearance(a: Appearance = readAppearance(), env: Appearanc
 const listeners = new Set<(a: Appearance) => void>();
 
 export function saveAppearance(next: Appearance): void {
+  // Picking a theme ends this tab's ?theme= override (Mira design-check S-1): the pick is what the person sees now.
+  if (next.theme !== readAppearance().theme) {
+    try {
+      sessionStorage.removeItem(THEME_OVERRIDE_KEY);
+    } catch {
+      /* no session storage: nothing to clear */
+    }
+  }
   try {
     localStorage.setItem(APPEARANCE_KEY, JSON.stringify(next));
   } catch {

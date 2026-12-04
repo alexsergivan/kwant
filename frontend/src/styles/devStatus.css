@@ -21,8 +21,8 @@
   height: 34px;
   padding: 0 10px;
   border-radius: 10px;
-  border: 1px solid rgb(255 255 255 / 0.14);
-  background: rgb(6 3 20 / 0.35);
+  border: 1px solid rgb(var(--kw-border-control-rgb));
+  background: rgb(var(--kw-sunken-rgb) / 0.35);
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: var(--kw-fs-meta);
   color: theme('colors.zinc.100');
@@ -81,7 +81,7 @@
 
 .kw-dv-intro {
   border-radius: 18px;
-  border: 1px dashed rgb(255 255 255 / 0.16);
+  border: 1px dashed var(--kw-hairline-strong);
   padding: 16px 18px 18px;
   background:
     linear-gradient(rgb(157 143 255 / 0.05) 1px, transparent 1px) 0 0 / 16px 16px,
@@ -112,8 +112,8 @@
 .kw-dv-ontoast {
   border-radius: 14px;
   border: 1px solid rgb(157 143 255 / 0.28);
-  background: linear-gradient(180deg, rgb(30 27 46 / 0.97), rgb(20 20 27 / 0.97));
-  box-shadow: 0 12px 32px -8px rgb(var(--kw-black) / 0.6), inset 0 1px 0 rgb(255 255 255 / 0.04);
+  background: rgb(var(--kw-overlay-rgb) / 0.97);
+  box-shadow: 0 12px 32px -8px rgb(var(--kw-black) / 0.6), inset 0 1px 0 rgb(var(--kw-ink-rgb) / 0.04);
   animation: kw-dv-ontoast-in 180ms ease-out;
 }
 .kw-dv-ontoast-head {
@@ -123,8 +123,8 @@
 @keyframes kw-dv-ontoast-in { from { opacity: 0; transform: translateY(6px); } }
 
 /* Flow F4: still placeholders while the first poll runs (no shimmer). */
-.kw-dv-skel { background: rgb(255 255 255 / 0.015); }
-.kw-dv-skel-bar { display: inline-block; border-radius: 6px; background: rgb(255 255 255 / 0.06); }
+.kw-dv-skel { background: rgb(var(--kw-ink-rgb) / 0.015); }
+.kw-dv-skel-bar { display: inline-block; border-radius: 6px; background: rgb(var(--kw-ink-rgb) / 0.06); }
 .kw-dv-skel-bar.block { display: block; }
 
 /* Flow copy §4: one soft highlight the first time the Dev desk row appears: accent-soft fades in over

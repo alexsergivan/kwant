@@ -5,7 +5,8 @@
     "arbitraryText": 0,
     "uppercaseTrack": 0,
     "outlinePills": 0,
-    "fontSizes": 5
+    "fontSizes": 5,
+    "whiteRgb": 0
   },
   "counts": {
     "rawHex": 0,
@@ -13,6 +14,7 @@
     "uppercaseTrack": 0,
     "outlinePills": 0,
     "fontSizes": 5,
-    "paletteHex": 266
+    "paletteHex": 266,
+    "whiteRgb": 0
   }
 }

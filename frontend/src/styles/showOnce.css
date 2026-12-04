@@ -40,10 +40,10 @@
   display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 7px;
   color: var(--so-t4); background: transparent; border: 0;
 }
-.so-icbtn:hover { background: rgb(255 255 255 / 0.06); color: var(--so-t1); }
+.so-icbtn:hover { background: rgb(var(--kw-ink-rgb) / 0.06); color: var(--so-t1); }
 .so-input {
   width: 100%; min-width: 0; height: 36px; padding: 0 12px; border-radius: 10px; background: rgb(var(--kw-panel-rgb));
-  border: 1px solid rgb(255 255 255 / 0.14); font-size: var(--kw-fs-ui); color: var(--so-t1);
+  border: 1px solid rgb(var(--kw-border-control-rgb)); font-size: var(--kw-fs-ui); color: var(--so-t1);
 }
 .so-input::placeholder { color: var(--so-t5); }
 .so-input:focus { border-color: var(--so-accent-strong); outline: none; box-shadow: 0 0 0 3px rgb(157 143 255 / 0.2); }
@@ -86,7 +86,7 @@ textarea.so-input { height: auto; padding: 8px 10px; line-height: 20px; resize: 
 .so-bar .so-q { color: var(--so-rec-t1); }
 .so-bar .so-url { color: var(--so-rec-t1); }
 .so-bar .so-url-path { color: var(--so-rec-t); }
-.so-bar .so-mask { background: rgb(255 255 255 / 0.06); border-color: rgb(254 205 211 / 0.3); color: var(--so-rec-t1); }
+.so-bar .so-mask { background: rgb(var(--kw-ink-rgb) / 0.06); border-color: rgb(254 205 211 / 0.3); color: var(--so-rec-t1); }
 .so-bar .so-mask svg { color: var(--so-rec-t); }
 .so-near { flex: 1; min-width: 0; display: inline-flex; align-items: center; gap: 6px; color: rgb(var(--kw-warn-rgb)); font-weight: 600; }
 .so-near svg { color: rgb(var(--kw-warn-rgb)); flex: none; }
@@ -117,7 +117,7 @@ textarea.so-input { height: auto; padding: 8px 10px; line-height: 20px; resize: 
 .so-pop .kw-button { height: 32px; padding: 0 12px; }
 
 /* ---------- review sheet ---------- */
-.so-sheet-wrap { position: fixed; inset: 0; z-index: 80; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgb(5 3 15 / 0.6); }
+.so-sheet-wrap { position: fixed; inset: 0; z-index: 80; display: flex; align-items: center; justify-content: center; padding: 16px; background: var(--kw-scrim); }
 .so-rv {
   width: 100%; max-width: 600px; max-height: min(86vh, 760px); display: flex; flex-direction: column; border-radius: 16px;
   background: var(--kw-surface-raised); border: 1px solid rgb(var(--kw-zinc-700)); box-shadow: 0 24px 60px -20px rgb(var(--kw-black) / 0.8); color: var(--so-t2);
@@ -141,9 +141,9 @@ textarea.so-input { height: auto; padding: 8px 10px; line-height: 20px; resize: 
 .so-banner.bad .kw-button { height: 30px; flex: none; }
 .so-steps { list-style: none; margin: 0 -8px; padding: 0; display: flex; flex-direction: column; }
 .so-step { position: relative; display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 4px 8px; border-radius: 8px; font-size: var(--kw-fs-ui); line-height: 20px; color: var(--so-t2); }
-.so-step:hover, .so-step:focus-within { background: rgb(255 255 255 / 0.04); }
+.so-step:hover, .so-step:focus-within { background: rgb(var(--kw-ink-rgb) / 0.04); }
 .so-n { width: 22px; flex: none; text-align: right; font: 500 var(--kw-fs-meta)/1 var(--so-mono); color: var(--so-t5); }
-.so-ic { width: 24px; height: 24px; flex: none; display: grid; place-items: center; border-radius: 6px; background: rgb(255 255 255 / 0.04); color: var(--so-t4); }
+.so-ic { width: 24px; height: 24px; flex: none; display: grid; place-items: center; border-radius: 6px; background: rgb(var(--kw-ink-rgb) / 0.04); color: var(--so-t4); }
 .so-tx { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .so-step.secret .so-ic { color: var(--so-accent); background: rgb(184 173 255 / 0.10); }
 .so-step.note { background: rgb(184 173 255 / 0.06); box-shadow: inset 2px 0 0 var(--so-accent-strong); }
@@ -155,9 +155,9 @@ textarea.so-input { height: auto; padding: 8px 10px; line-height: 20px; resize: 
 .so-more { display: none !important; }
 .so-menu { position: absolute; z-index: 3; right: 8px; top: calc(100% - 4px); min-width: 200px; padding: 4px; border-radius: 10px; background: var(--kw-surface-overlay); border: 1px solid rgb(var(--kw-zinc-700)); box-shadow: 0 14px 30px -10px rgb(var(--kw-black) / 0.7); animation: so-rise 160ms var(--kw-ease) both; }
 .so-menu button { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 44px; padding: 0 12px; border-radius: 8px; font-size: var(--kw-fs-ui); color: var(--so-t2); text-align: left; }
-.so-menu button:hover, .so-menu button:focus-visible { background: rgb(255 255 255 / 0.06); outline: none; }
+.so-menu button:hover, .so-menu button:focus-visible { background: rgb(var(--kw-ink-rgb) / 0.06); outline: none; }
 .so-menu button.bad { color: rgb(var(--kw-bad-rgb)); }
-.so-step.gone { color: var(--so-t4); font-size: var(--kw-fs-ui); background: rgb(255 255 255 / 0.02); }
+.so-step.gone { color: var(--so-t4); font-size: var(--kw-fs-ui); background: rgb(var(--kw-ink-rgb) / 0.02); }
 .so-step.gone .so-tx { padding-left: 34px; }
 .so-undo { display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 10px; border-radius: 7px; font-size: var(--kw-fs-meta); font-weight: 600; color: rgb(var(--kw-sky-200)); border: 1px solid rgb(157 143 255 / 0.4); background: rgb(157 143 255 / 0.1); }
 .so-undo:hover { background: rgb(157 143 255 / 0.2); }
@@ -185,7 +185,7 @@ textarea.so-input { height: auto; padding: 8px 10px; line-height: 20px; resize: 
 .so-entry { display: flex; gap: 8px; flex-wrap: wrap; }
 .so-entry-help { margin: -4px 0 0; font-size: var(--kw-fs-meta); line-height: 16px; color: var(--so-t4); }
 /* Mira §4.1: a neutral "needs you" card (not amber, not violet); text 13.5/20 --t1, a 32 px outline button */
-.so-entry-wait { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--so-line); background: rgb(255 255 255 / .03); font-size: var(--kw-fs-ui); line-height: 20px; color: var(--so-t1); }
+.so-entry-wait { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--so-line); background: rgb(var(--kw-ink-rgb) / .03); font-size: var(--kw-fs-ui); line-height: 20px; color: var(--so-t1); }
 .so-entry-wait > span { flex: 1 1 260px; min-width: 0; }
 .so-entry-wait > button { height: 32px; flex: none; }
 .so-badge-you { display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; border-radius: 4px; font-size: var(--kw-fs-meta); font-weight: 500; line-height: 12px; background: rgb(108 88 224 / 0.10); color: var(--so-accent); border: 1px solid rgb(108 88 224 / 0.25); }

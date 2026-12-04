@@ -22,6 +22,8 @@
 //              a near-black or #2c2552 panel fill -> bg-overlay; a black drop shadow -> shadow-float / shadow-panel.
 //              Other bg-black/N (code wells) -> bg-sunken; a white inset 1px line -> ring-hairline.
 //              The image viewer (kw-viewer-in) stays black on purpose.
+//   lightSafe  CSS rgb(255 255 255 / a) and near-black rgb(): field borders -> control edge, rings -> hairline,
+//              fills -> ink/a, backdrops -> scrim, panels -> sunken / overlay (Mira design-check M2; rule below).
 //
 // Files listed in KEEP_HEX keep their hexes on purpose (art palettes, brand marks, stored data); impl.md says why.
 import { readFileSync, writeFileSync, readdirSync, statSync, existsSync } from 'node:fs';
@@ -287,6 +289,55 @@ function passIslands(t, isCss) {
   });
 }
 
+// ---------------------------------------------------------------- lightSafe (CSS white / near-black literals)
+// Mira design-check M2: rgb(255 255 255 / a) and near-black rgb() in plain CSS only work on dark.
+//   a text-field border (selector names input)      -> rgb(var(--kw-border-control-rgb))  (WCAG 1.4.11, 3:1)
+//   a border / outline / 1px inset ring / --*-edge|bd: a <= .10 -> var(--kw-hairline), <= .20 -> var(--kw-hairline-strong),
+//                                                      else rgb(var(--kw-ink-rgb) / a)
+//   any other white (fills, hovers, top highlights) -> rgb(var(--kw-ink-rgb) / a)
+//   a near-black backdrop (selector has scrim/veil/wrap, or inset: 0) -> var(--kw-scrim)
+//   a near-black fill -> rgb(var(--kw-sunken-rgb) / a); two near-blacks in one gradient -> rgb(var(--kw-overlay-rgb) / a)
+// Kept: a white inside a var(--x, …) fallback, and .tk-holo (the earned sticker uses the holo tokens; KEEP_RULES).
+const KEEP_RULES = /\.tk-holo(?![\w-])/;
+const WHITE = /rgba?\(\s*255[\s,]+255[\s,]+255\s*[\/,]\s*(\.?[\d.]+)\s*\)/g;
+const NEARBLACK = /rgba?\(\s*(\d+)[\s,]+(\d+)[\s,]+(\d+)\s*[\/,]\s*(\.?[\d.]+)\s*\)/g;
+function passLightSafe(t, isCss) {
+  if (!isCss) return t;
+  let sel = '';
+  return t.split('\n').map((line) => {
+    const open = line.lastIndexOf('{');
+    if (open >= 0) sel = line.slice(0, open);
+    if (KEEP_RULES.test(sel) || KEEP_RULES.test(line)) return line;
+    const code = line.replace(/\/\*.*?\*\//g, '');
+    if (!WHITE.test(code) && !NEARBLACK.test(code)) return line;
+    WHITE.lastIndex = 0; NEARBLACK.lastIndex = 0;
+    // protect var(--x, fallback)
+    const guards = [];
+    let out = line.replace(/var\(--[\w-]+,\s*rgba?\([^)]*\)\)/g, (m) => { guards.push(m); return `\u0000${guards.length - 1}\u0000`; });
+    out = out.replace(/((?:--[\w-]+|[\w-]+)\s*:\s*)([^;]*)/g, (decl, head, val) => {
+      const prop = head.replace(/\s*:\s*$/, '');
+      const edgeProp = /^(border|outline)|^--[\w-]*(edge|bd|ring|line)$/.test(prop);
+      const field = /input/.test(sel) && /^border/.test(prop);
+      val = val.replace(WHITE, (m, a, off, whole) => {
+        const alpha = parseFloat(a);
+        const ring = edgeProp || (prop === 'box-shadow' && /inset\s+0\s+0\s+0\s+1px\s*$/.test(whole.slice(0, off)));
+        if (field) return 'rgb(var(--kw-border-control-rgb))';
+        if (ring && alpha <= 0.10) return 'var(--kw-hairline)';
+        if (ring && alpha <= 0.20) return 'var(--kw-hairline-strong)';
+        return `rgb(var(--kw-ink-rgb) / ${a})`;
+      });
+      const blacks = [...val.matchAll(NEARBLACK)].filter((m) => +m[1] <= 32 && +m[2] <= 30 && +m[3] <= 48);
+      if (blacks.length && /^(background|--[\w-]*bg)/.test(prop)) {
+        const backdrop = /scrim|veil|-wrap(?![\w-])/.test(sel) || /inset:\s*0/.test(code);
+        if (/gradient/.test(val) && blacks.length >= 2) return `${head}rgb(var(--kw-overlay-rgb) / ${blacks[0][4]})`;
+        val = val.replace(NEARBLACK, (m, r, g, b, a) => (+r <= 32 && +g <= 30 && +b <= 48 ? (backdrop ? 'var(--kw-scrim)' : `rgb(var(--kw-sunken-rgb) / ${a})`) : m));
+      }
+      return head + val;
+    });
+    return out.replace(/\u0000(\d+)\u0000/g, (_, i) => guards[+i]);
+  }).join('\n');
+}
+
 // ---------------------------------------------------------------- run
 function* walk(dir) {
   for (const name of readdirSync(dir)) {
@@ -304,6 +355,7 @@ export function transform(text, rel) {
   t = passPills(t, isCss);
   t = passButtons(t, isCss);
   t = passIslands(t, isCss);
+  t = passLightSafe(t, isCss);
   t = passContrast(t);
   return t;
 }

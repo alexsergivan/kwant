@@ -11,7 +11,7 @@
   justify-content: center;
   animation: kw-dd-in 120ms var(--kw-ease) both;
 }
-.kw-dd-veil { position: absolute; inset: 0; background: rgb(18 14 38 / 0.8); transition: background-color 160ms var(--kw-ease), opacity 140ms cubic-bezier(0.4, 0, 1, 1); }
+.kw-dd-veil { position: absolute; inset: 0; background: var(--kw-scrim); transition: background-color 160ms var(--kw-ease), opacity 140ms cubic-bezier(0.4, 0, 1, 1); }
 .kw-dd-frame {
   position: absolute;
   inset: 10px;
@@ -58,7 +58,7 @@
 .kw-dd-refuse2 { margin-top: 4px; font-size: var(--kw-fs-meta); line-height: 17px; color: rgb(var(--kw-muted-rgb)); }
 
 /* A. armed: files are in the window, the pointer isn't over the chat */
-.kw-dd[data-phase='armed'] .kw-dd-veil { background: rgb(18 14 38 / 0.55); }
+.kw-dd[data-phase='armed'] .kw-dd-veil { background: var(--kw-scrim); }
 .kw-dd[data-phase='armed'] .kw-dd-frame { box-shadow: inset 0 0 0 1.5px rgb(157 143 255 / 0.3); transition-duration: 120ms; }
 .kw-dd[data-phase='armed'] .kw-dd-corner { fill: rgb(var(--kw-sky-600)); }
 .kw-dd[data-phase='armed'] .kw-dd-card { transform: scale(0.96); opacity: 0.94; border-color: rgb(157 143 255 / 0.2); box-shadow: 0 24px 64px rgb(var(--kw-black) / 0.45); transition-duration: 120ms; }
@@ -104,7 +104,7 @@
 .kw-dd-pill {
   position: absolute; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 50;
   display: inline-flex; align-items: center; gap: 8px; padding: 10px 16px; border-radius: 999px;
-  background: rgb(var(--kw-overlay-rgb)); border: 1px solid rgb(255 255 255 / 0.14); box-shadow: 0 12px 32px rgb(var(--kw-black) / 0.5);
+  background: rgb(var(--kw-overlay-rgb)); border: 1px solid var(--kw-hairline-strong); box-shadow: 0 12px 32px rgb(var(--kw-black) / 0.5);
   font-size: var(--kw-fs-ui); line-height: 18px; color: rgb(var(--kw-ink-rgb)); white-space: nowrap; pointer-events: none;
   animation: kw-dd-in 120ms var(--kw-ease) both;
 }

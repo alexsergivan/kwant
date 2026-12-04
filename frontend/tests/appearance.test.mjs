@@ -166,3 +166,25 @@ test('S2-S4: words for text size, one card with dividers, switches show what the
     globalThis.matchMedia = prev;
   }
 });
+
+test('S-1: picking a theme ends the tab\'s ?theme override; other changes keep it', () => {
+  const mem = (init = {}) => {
+    const s = { ...init };
+    return { getItem: (k) => (k in s ? s[k] : null), setItem: (k, v) => { s[k] = String(v); }, removeItem: (k) => { delete s[k]; }, s };
+  };
+  const ls = mem({ 'kwant:appearance': '{"theme":"system"}' });
+  const ss = mem({ 'kwant:theme-override': 'light' });
+  const saved = { localStorage: globalThis.localStorage, sessionStorage: globalThis.sessionStorage };
+  Object.defineProperty(globalThis, 'localStorage', { value: ls, configurable: true });
+  Object.defineProperty(globalThis, 'sessionStorage', { value: ss, configurable: true });
+  try {
+    m.saveAppearance({ ...m.readAppearance(), textSize: 115 });
+    assert.equal(ss.s['kwant:theme-override'], 'light', 'a text-size change keeps the override');
+    m.saveAppearance({ ...m.readAppearance(), theme: 'dark' });
+    assert.equal(ss.s['kwant:theme-override'], undefined, 'picking Dark ends it');
+    assert.equal(JSON.parse(ls.s['kwant:appearance']).theme, 'dark');
+  } finally {
+    Object.defineProperty(globalThis, 'localStorage', { value: saved.localStorage, configurable: true });
+    Object.defineProperty(globalThis, 'sessionStorage', { value: saved.sessionStorage, configurable: true });
+  }
+});

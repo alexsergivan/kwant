@@ -39,7 +39,7 @@ function Segmented<T extends string | number>({
 }) {
   return (
     <div className="flex flex-wrap items-center gap-3 p-3" data-setting-row>
-      <span className="flex-1 min-w-[8rem]">
+      <span className="basis-full sm:basis-auto sm:flex-1 sm:min-w-[8rem]">
         <span id={`${name}-label`} className="block text-ui font-medium text-ink">
           {label}
         </span>
@@ -107,9 +107,13 @@ function useEnv(): AppearanceEnv {
   useEffect(() => {
     if (typeof matchMedia !== 'function') return;
     const again = () => setEnv(currentEnv());
+    const off = onAppearance(again);
     const qs = ['(prefers-color-scheme: light)', '(prefers-reduced-motion: reduce)', '(prefers-reduced-transparency: reduce)'].map((q) => matchMedia(q));
     qs.forEach((m) => m.addEventListener?.('change', again));
-    return () => qs.forEach((m) => m.removeEventListener?.('change', again));
+    return () => {
+      off();
+      qs.forEach((m) => m.removeEventListener?.('change', again));
+    };
   }, []);
   return env;
 }
