@@ -5,14 +5,16 @@
 //! - [`flags`]: the flags kwant adds itself, from the risk and production-floor path rules.
 //! - [`deps`]: what the repo's manifests point at outside it, read from git, never run.
 //! - [`draw`]: the routes, the drawing turn and its `project_map_save` tool.
+//! - [`linked`]: local folders linked to a project (project-map-linked B2a), read only for bots.
 //!
 //! Not in this slice: the touched card payloads, automatic updates (`updates[]`, Undo), redraws,
-//! linked folders, peeks and any frontend.
+//! cloned git repos, writing in linked folders, peeks and any frontend.
 
 pub mod check;
 pub mod deps;
 pub mod draw;
 pub mod flags;
+pub mod linked;
 
 use serde::{Deserialize, Serialize};
 
@@ -20,7 +22,7 @@ use serde::{Deserialize, Serialize};
 pub const VERSION: u32 = 1;
 /// The id of the repo's own folder in `project.folders`.
 pub const MAIN_FOLDER: &str = "main";
-/// What a link to another folder or repo says about adding it (B2 adds them).
+/// What a link to another git repo says about adding it (B2b clones them).
 pub const WHY_NOT_YET: &str = "Adding it to this project comes in a later version.";
 
 /// One box on the map.

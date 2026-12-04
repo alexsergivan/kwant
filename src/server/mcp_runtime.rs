@@ -53,6 +53,9 @@ pub struct PermissionSession {
     /// ([`permission_hook_endpoint`]). Separate from 18a's guard for kwnt's own tools; it goes
     /// when `finish_turn` drops the session.
     pub repeats: Arc<crate::mcp::repeat_guard::RepeatGuard>,
+    /// project-map-linked (B2a): the turn's linked folders (canonical). Reads there run like
+    /// reads in `cwd`; a write there is refused without a card ([`mcp::builtin_tools::linked_call`]).
+    pub linked: Vec<PathBuf>,
 }
 
 impl PermissionSession {
@@ -66,6 +69,7 @@ impl PermissionSession {
             gateway: Default::default(),
             ended: CancellationToken::new(),
             repeats: Default::default(),
+            linked: Vec::new(),
         }
     }
 
@@ -1458,17 +1462,30 @@ async fn decide(session: &PermissionSession, args: &Value, smart: bool, grant: O
         _ => {
             let folder = mcp::builtin_tools::canonical_folder(session.cwd.as_deref());
             // A WebFetch check may resolve a host name: keep that off the async workers
-            let (decision, smart_verdict) = {
-                let (tool, input, folder) = (tool_name.to_string(), input.clone(), folder.clone());
+            let (decision, smart_verdict, linked) = {
+                let (tool, input, folder, linked) = (tool_name.to_string(), input.clone(), folder.clone(), session.linked.clone());
                 tokio::task::spawn_blocking(move || {
-                    let decision = mcp::builtin_tools::decide(&tool, &input, folder.as_deref());
+                    let linked = mcp::builtin_tools::linked_call(&tool, &input, folder.as_deref(), &linked);
+                    let decision = match linked {
+                        mcp::builtin_tools::LinkedCall::Read(_) => mcp::builtin_tools::BuiltinDecision::Allow,
+                        _ => mcp::builtin_tools::decide(&tool, &input, folder.as_deref()),
+                    };
                     let ask = matches!(decision, mcp::builtin_tools::BuiltinDecision::Ask { .. });
                     let verdict = (smart && ask).then(|| mcp::builtin_tools::smart_verdict(&tool, &input, folder.as_deref()));
-                    (decision, verdict)
+                    (decision, verdict, linked)
                 })
                 .await
-                .unwrap_or((mcp::builtin_tools::BuiltinDecision::Ask { outside_folder: false }, None))
+                .unwrap_or((mcp::builtin_tools::BuiltinDecision::Ask { outside_folder: false }, None, mcp::builtin_tools::LinkedCall::None))
             };
+            // project-map-linked (B2a): bots only read linked folders, approvals on or off
+            if let mcp::builtin_tools::LinkedCall::Write(at) = linked {
+                tracing::info!(kwant = %session.kwant_id, tool = %tool_name, folder = %at.display(), "refused a call that would change a linked folder");
+                let call = mcp::BuiltinCall { cwd: folder.or_else(|| session.cwd.clone()).map(|f| f.display().to_string()), outside_folder: true };
+                let req = noted_request(session, tool_name, "", tool_name, &input, Some(call));
+                session.ctx.approver.note(&req, "denied", None).await;
+                session.ctx.record(json!({"id": tool_use_id, "name": tool_name, "server": "", "tool": tool_name, "arguments": input, "status": "denied"}));
+                return json!({"behavior": "deny", "message": mcp::builtin_tools::LINKED_READ_ONLY});
+            }
             match decision {
                 mcp::builtin_tools::BuiltinDecision::Allow => {
                     let cwd = folder.or_else(|| session.cwd.clone()).map(|f| f.display().to_string());

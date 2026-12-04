@@ -347,6 +347,8 @@ impl Database {
         db.migrate_dev_framework_offers().await?;
         // 0.10.9 project-map-server: one project map per repo (add-only, no foreign key)
         db.migrate_project_maps().await?;
+        // project-map-linked (B2a): the folders linked to a project (add-only, no foreign key)
+        db.migrate_linked_folders().await?;
         db.pool.close().await;
 
         // Said out loud rather than left to sqlx's default: every writer, a goal proposal
