@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Added
+- Internal (no visible change yet): a model catalog with sources and dates for every model kwant offers (`GET /api/models/catalog`, with model speed measured on this server) and live per-turn numbers for the coming status bar (the `turn_usage` event) (#1585)
+
 ## [Mac 0.10.7] - 2026-12-03
 
 kwant 0.10.7: the Dev desk's Building tab for coding teams, the OpenSpec Framework for coding teams in Dev mode and the Spec Kit Framework for coding teams in Dev mode.
