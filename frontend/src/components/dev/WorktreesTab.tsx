@@ -339,7 +339,7 @@ const RepoGroup: React.FC<{ space: string; repo: WorktreeRepo; home: string | nu
           </button>
         </EmptyTerm>
       ) : (
-        <ul className="rounded-[14px] border border-hairline bg-surface-raised divide-y divide-[color:var(--kw-hairline)]">{children}</ul>
+        <ul className="kw-card divide-y divide-[color:var(--kw-hairline)]">{children}</ul>
       )}
     </section>
   );

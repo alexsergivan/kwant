@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 - A calmer look: five text sizes, one button style (primary, quiet or danger), sentence-case labels and status colours that mean the same thing everywhere. Light theme is now on: pick it, or let System follow your computer, in Settings › All spaces › Appearance. A bot that needs you says it once, in words, instead of a ✋ count
 - A tidier sidebar: Search, then Needs you with the one count, then Pinned pages (All pages holds the rest), Channels and Bots. Each bot says what it's doing in its own row, a team shows a one-line summary, and one + per section makes a bot, team, channel or team from a template. Drag the sidebar's edge to resize it; each space remembers its width. The space rail shows a quiet dot where something needs you, instead of a count
+- The Dev desk on the new cards: one quiet header line, tabs as one segmented control with plain counts, and one main button per card. A change in Building that waits on you is outlined and has one button, Open the approval. "Tested" on a merged change is the page's only shiny sticker
 
 ## [Mac 0.10.7] - 2026-12-03
 

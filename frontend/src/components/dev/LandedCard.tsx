@@ -1,6 +1,7 @@
 import React from 'react';
 import { AlertTriangle, ChevronRight, FileText, FlaskConical, GitCommitHorizontal, GitMerge, ShieldCheck } from 'lucide-react';
 import { Sticker } from '../Sticker';
+import { buttonClass } from '../Button';
 import type { Forge, LandedCard as Landed, LandedListProps, ReviewCard } from '../../dev/types';
 import { byDay, clock, forgeOpen, prName, prRef, landedNode, openFindings, riskReasons, showVerified, testsWords } from '../../dev/logic';
 import { DiffStat, Led, OutLink, RiskChip, Sha, Who, personText } from './parts';
@@ -74,8 +75,10 @@ export const LandedCard: React.FC<{ card: Landed; reviews?: ReviewCard[]; onOpen
         {card.risk && <RiskChip level={card.risk.level} />}
         {card.meta && <span className="text-meta text-zinc-400">{card.meta}</span>}
         {verified && (
-          <Sticker tone="holo" icon={<ShieldCheck aria-hidden="true" />} className="ml-auto" ariaLabel="Verified: CI is green and someone other than the author reviewed it" title="CI green and reviewed by someone other than the author">
-            Verified
+          // new-look-devdesk (direction.md:404): "Tested" on a merged card is the Dev desk's one earned holo. Same rule as
+          // before (showVerified: CI green, reviewed by someone other than the author, nothing left open).
+          <Sticker tone="holo" icon={<ShieldCheck aria-hidden="true" />} className="ml-auto" ariaLabel="Tested: CI is green and someone other than the author reviewed it" title="CI green and reviewed by someone other than the author">
+            Tested
           </Sticker>
         )}
       </div>
@@ -213,11 +216,7 @@ export const LandedCard: React.FC<{ card: Landed; reviews?: ReviewCard[]; onOpen
                 <span aria-hidden="true" className="text-zinc-400">
                   ·
                 </span>
-                <button
-                  type="button"
-                  onClick={() => onOpenReview(pr, card.repo)}
-                  className="kw-focus inline-flex min-h-[44px] items-center rounded text-sky-300 hover:text-sky-200 hover:underline sm:min-h-0"
-                >
+                <button type="button" onClick={() => onOpenReview(pr, card.repo)} className={buttonClass({ variant: 'quiet', size: 'sm' })}>
                   Open review
                 </button>
               </>

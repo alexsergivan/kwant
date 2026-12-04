@@ -956,9 +956,9 @@ test('fix 4: rollup actions stack full width on one line below 640 px, Draft rel
   });
 });
 
-test('first-run Got it: the same ghost style as the off note\'s Turn back on, 44 px on phone', async () => {
+test('first-run Got it: an A2 quiet small button (44 px on phone from .kw-button)', async () => {
   const { root } = await landedDesk({ cards: [], rollup: ZERO, last_tag: null }, { later: false });
   const b = document.querySelector('[data-dev-intro-close]');
-  for (const c of ['min-h-[44px]', 'sm:min-h-[28px]', 'text-sky-300', 'hover:bg-sky-500/10', 'rounded-lg', 'font-semibold']) assert.ok(b.className.includes(c), c);
+  for (const c of ['kw-button', 'kw-button-quiet', 'kw-button-sm']) assert.ok(b.classList.contains(c), c);
   root.unmount();
 });
