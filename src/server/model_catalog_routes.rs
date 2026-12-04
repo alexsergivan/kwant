@@ -1,6 +1,6 @@
 //! `GET /api/models/catalog`: every model the picker can offer now, with what the model catalog
-//! knows about it (context window, max output, prices, abilities, sources) and its speed from the
-//! person's own past runs. Read-only; it never checks an engine or a server (it reads the cached
+//! knows about it (context window, max output, prices, abilities, sources) and its speed from
+//! this server's past runs. Read-only; it never checks an engine or a server (it reads the cached
 //! checks `GET /api/engines` and `GET /api/profiles` read).
 
 use super::profile_turn::with_accounts;
@@ -44,10 +44,15 @@ pub struct OfferedModel {
     pub tier: Option<Tier>,
     #[serde(flatten)]
     pub facts: ModelFacts,
-    /// Median output tokens per second over the person's own recent runs; null before any.
+    /// Median output tokens per second over this server's recent runs of the model (every space's:
+    /// it measures this server's link and the provider); null until [`SPEED_MIN_RUNS`] measured
+    /// runs. How many runs it is over is never sent: a space must not learn how much the
+    /// server's other spaces use a model (D12).
     pub speed_tps: Option<f64>,
-    pub speed_runs: usize,
 }
+
+/// A model's speed is shown only once the server has this many measured runs of it.
+pub const SPEED_MIN_RUNS: usize = 5;
 
 /// A Custom API account as the catalog needs it: the server's address only decides whether the
 /// model is local and whether list prices apply; it isn't sent back.
@@ -94,9 +99,8 @@ pub async fn catalog(State(state): State<AppState>, Scope(space): Scope) -> Json
 pub fn offered(engines: &[EngineReport], custom: &[CustomOffer], speeds: &[ModelSpeed]) -> Vec<OfferedModel> {
     let speed: HashMap<&str, &ModelSpeed> = speeds.iter().map(|s| (s.model.as_str(), s)).collect();
     let with_speed = |mut m: OfferedModel| {
-        if let Some(s) = speed.get(model_catalog::speed_key(&m.id).as_str()) {
+        if let Some(s) = speed.get(model_catalog::speed_key(&m.id).as_str()).filter(|s| s.runs >= SPEED_MIN_RUNS) {
             m.speed_tps = Some(s.tokens_per_s);
-            m.speed_runs = s.runs;
         }
         m
     };
@@ -115,7 +119,6 @@ pub fn offered(engines: &[EngineReport], custom: &[CustomOffer], speeds: &[Model
                 tier: m.tier,
                 facts: model_catalog::facts(Some(r.id), &m.id),
                 speed_tps: None,
-                speed_runs: 0,
             }));
         }
     }
@@ -138,7 +141,6 @@ pub fn offered(engines: &[EngineReport], custom: &[CustomOffer], speeds: &[Model
                 default: m.default,
                 tier: m.tier,
                 speed_tps: None,
-                speed_runs: 0,
             }));
         }
     }
@@ -221,8 +223,33 @@ mod tests {
         let engines = vec![engine(EngineId::Claude, vec![model("opus"), model("haiku")])];
         let speeds = vec![ModelSpeed { model: "claude-opus-5-5".into(), tokens_per_s: 61.5, runs: 12 }];
         let all = offered(&engines, &[], &speeds);
-        assert_eq!((all[0].speed_tps, all[0].speed_runs), (Some(61.5), 12), "`opus` runs are claude-opus-5-5's");
-        assert_eq!((all[1].speed_tps, all[1].speed_runs), (None, 0));
+        assert_eq!(all[0].speed_tps, Some(61.5), "`opus` runs are claude-opus-5-5's");
+        assert_eq!(all[1].speed_tps, None);
+    }
+
+    #[test]
+    fn speed_shows_from_five_runs_and_never_says_how_many() {
+        let engines = vec![engine(EngineId::Claude, vec![model("opus"), model("sonnet")])];
+        let speeds = |opus: usize, sonnet: usize| {
+            vec![
+                ModelSpeed { model: "claude-opus-5-5".into(), tokens_per_s: 61.5, runs: opus },
+                ModelSpeed { model: "claude-sonnet-5-5".into(), tokens_per_s: 88.0, runs: sonnet },
+            ]
+        };
+        let four = offered(&engines, &[], &speeds(4, 1));
+        assert_eq!((four[0].speed_tps, four[1].speed_tps), (None, None), "under 5 measured runs: no speed");
+        let five = offered(&engines, &[], &speeds(5, 200));
+        assert_eq!((five[0].speed_tps, five[1].speed_tps), (Some(61.5), Some(88.0)), "5 or more: the median");
+        for list in [&four, &five] {
+            let v = serde_json::to_value(list).unwrap();
+            for m in v.as_array().unwrap() {
+                assert!(m.get("speed_tps").is_some(), "speed_tps is always sent, null or a number: {m}");
+                assert!(m.as_object().unwrap().keys().all(|k| !k.contains("runs")), "no run count leaves the server: {m}");
+            }
+        }
+        let resp = CatalogResponse { checked_on: model_catalog::CHECKED_ON, models: five, rows: model_catalog::ROWS };
+        let body = serde_json::to_string(&resp).unwrap();
+        assert!(!body.contains("speed_runs"), "neither models[] nor rows[] carry speed_runs");
     }
 
     #[test]
@@ -240,11 +267,11 @@ mod tests {
         for key in [
             "engine", "engine_kind", "ready", "id", "label", "default", "tier", "known", "catalog_id", "provider", "name", "where",
             "context_window", "max_output", "price_in", "price_out", "price_cache_read", "price_cache_write", "long_context", "basis",
-            "abilities", "deprecated", "sources", "checked_on", "unknown_reason", "speed_tps", "speed_runs",
+            "abilities", "deprecated", "sources", "checked_on", "unknown_reason", "speed_tps",
         ] {
             assert!(m.get(key).is_some(), "missing {key}: {m}");
         }
-        assert!(m.get("account_id").is_none() && m.get("base_url").is_none());
+        assert!(m.get("account_id").is_none() && m.get("base_url").is_none() && m.get("speed_runs").is_none());
         assert_eq!(m["engine"], "anthropic_api");
         assert_eq!(m["where"], "cloud");
         assert_eq!(m["basis"], "list");
