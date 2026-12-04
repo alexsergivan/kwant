@@ -523,6 +523,10 @@ pub struct SelfScope {
     /// engine attempt by the chat turn (a failover can move a turn from an API engine to a CLI);
     /// every clone of the turn's scope shares it. Off by default: CLI engines read with their own tools.
     pub folder_tools: Arc<std::sync::atomic::AtomicBool>,
+    /// pip-smarter P2: the screen the person sent this turn's message from (the Pip panel's
+    /// `guide_screen`), set only for a turn of the space's Pip ([`super::guide::turn_screen`]).
+    /// `kwant_help` reads it as its `screen` when the bot passes none.
+    pub guide_screen: Option<crate::kwant_manual::Screen>,
 }
 
 impl SelfScope {
@@ -809,6 +813,10 @@ async fn offered_tools(state: &AppState, scope: &SelfScope) -> Value {
     if super::dev::tickets::tools::brief_thread(state, scope).is_some() {
         return Value::Array(super::dev::tickets::tools::tools());
     }
+    // A Dev mode map drawing gets project_map_save and nothing else
+    if super::dev::map::draw::map_thread(state, scope).is_some() {
+        return Value::Array(super::dev::map::draw::tools());
+    }
     let board = super::missions::enabled(state).await;
     let mut tools = tool_list(scope, board, super::tool_notes::offered(state, scope));
     if super::missions::truth_ledger::on(state).await {
@@ -895,6 +903,9 @@ pub(crate) async fn self_tool_names(state: &AppState, scope: &SelfScope) -> Vec<
     }
     if super::dev::tickets::tools::brief_thread(state, scope).is_some() {
         return super::dev::tickets::tools::TOOLS.iter().map(|t| t.to_string()).collect();
+    }
+    if super::dev::map::draw::map_thread(state, scope).is_some() {
+        return super::dev::map::draw::TOOLS.iter().map(|t| t.to_string()).collect();
     }
     let board = super::missions::enabled(state).await;
     let mut tools = tool_list(scope, board, super::tool_notes::offered(state, scope));
@@ -1682,6 +1693,11 @@ pub async fn self_endpoint(
                 } else {
                     (super::dev::tickets::tools::REFUSED_TEXT.to_string(), true)
                 };
+                return tool_text(id, text, is_error);
+            }
+            // A Dev mode map drawing: project_map_save runs, nothing else does
+            if let Some(thread) = super::dev::map::draw::map_thread(&state, &scope) {
+                let (text, is_error) = super::dev::map::draw::call(&state, &thread, name, args).await;
                 return tool_text(id, text, is_error);
             }
             // 18a: after the refusal gates (a refused call isn't a failed one, and is never counted),
@@ -3574,6 +3590,7 @@ mod tests {
             sandbox_target: browser.then(|| "t".into()),
             repeats: Default::default(),
             folder_tools: Default::default(),
+            guide_screen: None,
         }
     }
 

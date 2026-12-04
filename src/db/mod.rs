@@ -52,6 +52,7 @@ pub mod routing;
 pub mod smart_results;
 pub mod dev_mode;
 pub mod dev_framework_offers;
+pub mod project_map;
 pub mod dev_ticket_briefs;
 pub mod dev_fix_it;
 pub mod dev_prepush;
@@ -344,6 +345,8 @@ impl Database {
         db.migrate_framework_changes().await?;
         // df7: the Framework offers the person dismissed, per space (add-only, no foreign key)
         db.migrate_dev_framework_offers().await?;
+        // 0.10.9 project-map-server: one project map per repo (add-only, no foreign key)
+        db.migrate_project_maps().await?;
         db.pool.close().await;
 
         // Said out loud rather than left to sqlx's default: every writer, a goal proposal
@@ -564,6 +567,18 @@ impl Database {
             .fetch_optional(&self.pool)
             .await?;
         Ok(row)
+    }
+
+    /// Sets a kwant's `persona_prompt` to `new` only while it is still `old` (pip-smarter P2: Pip
+    /// gets a new version's instructions, never over an edit). Returns whether it changed.
+    pub async fn replace_persona_prompt(&self, id: &str, old: &str, new: &str) -> Result<bool, DbError> {
+        let done = sqlx::query("UPDATE kwants SET persona_prompt = ? WHERE id = ? AND persona_prompt = ?")
+            .bind(new)
+            .bind(id)
+            .bind(old)
+            .execute(&self.pool)
+            .await?;
+        Ok(done.rows_affected() == 1)
     }
 
     /// Updates a kwant's profile. Its past messages follow a rename, since messages store the sender's name.

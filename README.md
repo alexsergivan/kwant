@@ -179,6 +179,7 @@ More in the [quickstart](https://kwant.si/docs/quickstart), [install](https://kw
 - **New in 0.10.5.** Coding teams that wait for your OK on the plan before they build and coding-team leads that post a numbered plan before bigger changes.
 - **New in 0.10.6.** **Pip, your guide to kwant:** every space has Pip, who answers how-to questions from this version's manual, shows you where things are and sets them up after you see the plan; remove Pip and it won't come back.
 - **New in 0.10.7.** The Dev desk's Building tab for coding teams, the OpenSpec Framework for coding teams in Dev mode and the Spec Kit Framework for coding teams in Dev mode.
+- **New in 0.10.8.** The Superpowers Framework for coding teams in Dev mode, a bot that explains a held push instead of going quiet and a Pip that finds more of what you ask.
 
 0.9 added reviews in the Inbox with a second check before you approve, Point in Watch live, a worktree for each bot task, Suggest a team, the perch, Home Assistant, Deny that can say why, Done while you were away, and bots that come alive. Every change is in the [CHANGELOG](CHANGELOG.md).
 
