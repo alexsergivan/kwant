@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 - The Dev desk has a Map tab: a picture of the repo's parts, how they call each other, which ones touch money, production or secrets (and whether a rule or the bot said so), which bots are working where, and the dependencies read from the manifests
+- Add a folder your project uses to the project from the Map tab: the team's bots on Claude Code and Codex can read it in the same turns, it shows as its own region on the map (Redraw the map fills it in), and Remove (with Undo) takes it off again without deleting anything
 
 ## [Mac 0.10.7] - 2026-12-03
 
