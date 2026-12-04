@@ -12,11 +12,15 @@ import { lastRunOf, liveRunOf, subscribeKwant } from '../kwantActivity';
 import { RunsOn, runsOnLabel, EngineInfo } from '../engines';
 import { ActivityStep } from '../activity';
 import {
+  AttemptTag,
   Cell,
   CellKey,
   LiveUsage,
+  NO_USAGE_ENGINES,
+  NUMBER_CELLS,
+  attemptKey,
   barCells,
-  barLabel,
+  barLabelTail,
   contextOf,
   costNote,
   costText,
@@ -26,6 +30,7 @@ import {
   saveOpen,
   speedText,
   subscribeUsage,
+  tagAttempt,
   todayCost,
   toolsByName,
   updateChipText,
@@ -85,8 +90,16 @@ const useNow = (on: boolean): number => {
 /** Re-renders when this bot's run changes (turn_runs_on, a turn ending). */
 function useBotRun(id: string | undefined): RunsOn | null {
   const sub = useCallback((l: () => void) => (id ? subscribeKwant(id, l) : () => undefined), [id]);
-  const live = useSyncExternalStore(sub, () => liveRunOf(id) ?? null, () => liveRunOf(id) ?? null);
-  const last = useSyncExternalStore(sub, () => lastRunOf(id) ?? null, () => lastRunOf(id) ?? null);
+  const live = useSyncExternalStore(
+    sub,
+    () => liveRunOf(id) ?? null,
+    () => liveRunOf(id) ?? null,
+  );
+  const last = useSyncExternalStore(
+    sub,
+    () => lastRunOf(id) ?? null,
+    () => lastRunOf(id) ?? null,
+  );
   return live ?? last;
 }
 
@@ -100,13 +113,19 @@ export const StatusBar: React.FC<Props> = ({ bot, contextId, turn, action, steps
   const running = !!turn;
   const now = useNow(running);
 
+  const ranOn = run ?? bot?.last_ran_on ?? null;
   const stored = usageForContext(contextId);
   // The numbers belong to this chat's running turn, or (resting) its last reply; a turn that sent none shows none.
-  const usage = stored && (!turn || stored.turn_id === turn.turn_id) ? stored : null;
+  const forTurn = stored && (!turn || stored.turn_id === turn.turn_id) ? stored : null;
+  // ...and to the attempt they came from: after a failover the old engine's numbers go (Rigel F1, F2).
+  const tagRef = useRef<AttemptTag>({ usage: null, key: '' });
+  const picked = tagAttempt(tagRef.current, forTurn, attemptKey(ranOn));
+  tagRef.current = picked.tag;
+  const usage = picked.usage;
   const since = turn?.since ? Date.parse(turn.since) : NaN;
-  const elapsedMs = running ? (Number.isFinite(since) ? Math.max(0, now - since) : usage?.elapsed_ms ?? null) : null;
-  const ranOn = run ?? bot?.last_ran_on ?? null;
-  const model = usage?.model_name ?? (ranOn ? runsOnLabel(ranOn, engines) : null);
+  const elapsedMs = running ? (Number.isFinite(since) ? Math.max(0, now - since) : (usage?.elapsed_ms ?? null)) : null;
+  const ranOnLabel = ranOn ? runsOnLabel(ranOn, engines) : null;
+  const model = usage?.model_name ?? ranOnLabel;
 
   const setAndSave = (next: boolean) => {
     setOpen(next);
@@ -133,7 +152,15 @@ export const StatusBar: React.FC<Props> = ({ bot, contextId, turn, action, steps
         <div id={drawerId} role="region" aria-label="Status details" className="kw-sb-drawer border-b border-hairline px-4 py-4">
           {update && <UpdateRow {...update} />}
           {bot && (
-            <Drawer bot={bot} usage={usage} running={running} elapsedMs={elapsedMs} steps={steps} engine={ranOn?.engine ?? null} fallback={ranOn?.picked_by === 'fallback' && running ? model : null} />
+            <Drawer
+              bot={bot}
+              usage={usage}
+              running={running}
+              elapsedMs={elapsedMs}
+              steps={steps}
+              engine={ranOn?.engine ?? null}
+              fallback={ranOn?.picked_by === 'fallback' && running ? ranOnLabel : null}
+            />
           )}
         </div>
       )}
@@ -144,13 +171,15 @@ export const StatusBar: React.FC<Props> = ({ bot, contextId, turn, action, steps
             type="button"
             aria-expanded={open}
             aria-controls={open ? drawerId : undefined}
-            aria-label={barLabel(cells, open)}
             onClick={() => setAndSave(!open)}
             className="kw-sb-line flex h-7 min-w-0 flex-1 items-center gap-4 rounded-md px-1 text-left text-muted hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
           >
-            {cells.map((c) => (
-              <BarCell key={c.key} cell={c} bot={bot} running={running} waiting={waiting} usage={usage} />
+            {/* No aria-label: the name is the cells' own visible text, with hidden commas between them and what Enter
+                does after (WCAG 2.5.3, Rigel F3). A cell hidden at a narrow width drops out of the name with its comma. */}
+            {cells.map((c, n) => (
+              <BarCell key={c.key} cell={c} first={n === 0} bot={bot} running={running} waiting={waiting} usage={usage} />
             ))}
+            <span className="sr-only">{barLabelTail(cells, open, !running)}</span>
           </button>
         ) : (
           <span className="flex-1" />
@@ -161,7 +190,7 @@ export const StatusBar: React.FC<Props> = ({ bot, contextId, turn, action, steps
           tabIndex={-1}
           aria-hidden="true"
           onClick={() => setAndSave(!open)}
-          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted hover:bg-ink/5 hover:text-ink"
+          className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md ${open ? 'bg-accent-tint text-accent-ink' : 'text-muted hover:bg-ink/5 hover:text-ink'}`}
         >
           {open ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
         </button>
@@ -170,13 +199,23 @@ export const StatusBar: React.FC<Props> = ({ bot, contextId, turn, action, steps
   );
 };
 
-export const BarCell: React.FC<{ cell: Cell; bot: StatusBarBot; running: boolean; waiting: boolean; usage: LiveUsage | null }> = ({ cell, bot, running, waiting, usage }) => {
+export const BarCell: React.FC<{
+  cell: Cell;
+  first?: boolean;
+  bot: StatusBarBot;
+  running: boolean;
+  waiting: boolean;
+  usage: LiveUsage | null;
+}> = ({ cell, first, bot, running, waiting, usage }) => {
+  const comma = first ? null : <span className="sr-only">, </span>;
   const narrow = NARROW[cell.key] ?? 'inline-flex';
-  const base = `${narrow} items-center gap-1.5 whitespace-nowrap tabular-nums`;
+  const base = `${narrow} items-center gap-1.5 whitespace-nowrap${NUMBER_CELLS.has(cell.key) ? ' tabular-nums' : ''}`;
   if (cell.key === 'bot')
     return (
-      <span className={`${base} shrink-0 font-medium text-ink`} aria-hidden="true">
-        <ModernAvatar role={bot.avatar_sprite} name={bot.name} kwantId={bot.id} size={16} modelBadge={false} />
+      <span className={`${base} shrink-0 font-medium text-ink`}>
+        <span aria-hidden="true" className="inline-flex">
+          <ModernAvatar role={bot.avatar_sprite} name={bot.name} kwantId={bot.id} size={16} modelBadge={false} />
+        </span>
         {cell.text}
       </span>
     );
@@ -184,7 +223,8 @@ export const BarCell: React.FC<{ cell: Cell; bot: StatusBarBot; running: boolean
     const Icon = !running ? CircleDot : waiting ? Hand : Loader2;
     const tone = !running ? 'text-muted' : waiting ? 'text-warn' : 'text-working';
     return (
-      <span className={`inline-flex min-w-0 shrink items-center gap-1.5 ${tone}`} aria-hidden="true">
+      <span className={`inline-flex min-w-0 shrink items-center gap-1.5 ${tone}`}>
+        {comma}
         <Icon size={12} aria-hidden className={`shrink-0 ${running && !waiting ? 'kw-sb-spin' : ''}`} />
         <span className="truncate">{cell.text}</span>
       </span>
@@ -192,23 +232,48 @@ export const BarCell: React.FC<{ cell: Cell; bot: StatusBarBot; running: boolean
   }
   if (cell.key === 'context')
     return (
-      <span className={`${base} shrink-0`} aria-hidden="true">
-        {cell.text}
-        <span className="kw-sb-meter h-1 w-8 overflow-hidden rounded-full bg-ink/10">
-          <span className="block h-full rounded-full bg-accent" style={{ width: `${Math.min(100, Math.max(0, usage?.context_pct ?? 0))}%` }} />
+      <span className={`${base} shrink-0`}>
+        {comma}
+        <Parts cell={cell} />
+        <span aria-hidden="true" className="kw-sb-meter h-1 w-8 overflow-hidden rounded-full bg-ink/10">
+          <span
+            className="block h-full rounded-full bg-accent"
+            style={{
+              width: `${Math.min(100, Math.max(0, usage?.context_pct ?? 0))}%`,
+            }}
+          />
         </span>
       </span>
     );
   const Icon = ICON[cell.key];
   return (
-    <span className={`${base} shrink-0`} aria-hidden="true">
+    <span className={`${base} shrink-0`}>
+      {comma}
       {Icon && <Icon size={12} aria-hidden className="shrink-0" />}
-      <span className={cell.key === 'model' ? 'text-ink' : ''}>{cell.text}</span>
+      {cell.key === 'model' ? <span className="text-ink">{cell.text}</span> : <Parts cell={cell} />}
     </span>
   );
 };
 
-export const UpdateChip: React.FC<{ view: UpdateViewProps['view']; onOpen: () => void }> = ({ view, onOpen }) => {
+/** Values ink and medium weight, the words around them muted (the line's text colour). */
+const Parts: React.FC<{ cell: Cell }> = ({ cell }) => (
+  <span className="whitespace-pre">
+    {cell.parts.map((p, n) =>
+      p.value ? (
+        <span key={n} className="font-medium text-ink">
+          {p.text}
+        </span>
+      ) : (
+        <React.Fragment key={n}>{p.text}</React.Fragment>
+      ),
+    )}
+  </span>
+);
+
+export const UpdateChip: React.FC<{
+  view: UpdateViewProps['view'];
+  onOpen: () => void;
+}> = ({ view, onOpen }) => {
   const Icon = view.kind === 'error' ? AlertTriangle : view.kind === 'updated' ? CheckCircle2 : view.kind === 'available' ? ArrowUpCircle : Loader2;
   const tone = view.kind === 'error' ? 'bg-warn-soft text-warn' : view.kind === 'updated' ? 'bg-ok-soft text-ok' : 'bg-accent-tint text-accent-ink';
   const t = updateChipText(view);
@@ -234,7 +299,11 @@ const UpdateRow: React.FC<UpdateViewProps> = (p) => (
 
 // ---------------------------------------------------------------- the drawer
 
-const Section: React.FC<{ title: string; aside?: React.ReactNode; children: React.ReactNode }> = ({ title, aside, children }) => (
+const Section: React.FC<{
+  title: string;
+  aside?: React.ReactNode;
+  children: React.ReactNode;
+}> = ({ title, aside, children }) => (
   <section className="min-w-0">
     <h2 className="mb-2 flex items-baseline justify-between gap-2 text-ui font-semibold text-ink">
       {title}
@@ -294,6 +363,8 @@ export const Drawer: React.FC<DrawerProps> = ({ bot, usage, running, elapsedMs, 
   const callCount = usage?.tool_calls ?? tools.reduce((n, t) => n + t.calls, 0);
   const month = budget && (budget.used_usd > 0 || budget.budget_usd > 0) ? formatCost(budget.used_usd) : null;
   const todayText = formatCost(today);
+  // Codex and Grok CLI never send numbers, so the drawer says that instead of promising them (Mira S2).
+  const silent = !usage && engine ? (NO_USAGE_ENGINES[engine] ?? null) : null;
 
   return (
     <div className="grid gap-6 md:grid-cols-2 xl:grid-cols-4">
@@ -314,14 +385,19 @@ export const Drawer: React.FC<DrawerProps> = ({ bot, usage, running, elapsedMs, 
                 .filter(Boolean)
                 .join(' · ')}
             </p>
-            {fallback && <p className="mt-1 text-meta text-muted">Moved to {fallback} for this reply; the counts start again there.</p>}
+            {fallback && <p className="mt-1 text-meta text-muted">Moved to {fallback} for this reply. Tokens and cost count from the move.</p>}
           </>
         ) : (
-          <Quiet>
-            {running
-              ? `This engine reports its numbers when the reply is done.${elapsedMs != null ? ` Running ${formatElapsed(elapsedMs)}.` : ''}`
-              : 'No numbers yet for this chat.'}
-          </Quiet>
+          <>
+            <Quiet>
+              {silent
+                ? `${silent} shares its numbers only when the reply is done. You’ll find them under the reply.${running && elapsedMs != null ? ` Running ${formatElapsed(elapsedMs)}.` : ''}`
+                : running
+                  ? `This engine reports its numbers when the reply is done.${elapsedMs != null ? ` Running ${formatElapsed(elapsedMs)}.` : ''}`
+                  : 'No numbers yet for this chat.'}
+            </Quiet>
+            {fallback && <p className="mt-1 text-meta text-muted">Moved to {fallback} for this reply.</p>}
+          </>
         )}
       </Section>
 
@@ -337,7 +413,7 @@ export const Drawer: React.FC<DrawerProps> = ({ bot, usage, running, elapsedMs, 
             {tools.length > 6 && <Quiet>and {tools.length - 6} more in the reply's steps</Quiet>}
           </dl>
         ) : (
-          <Quiet>{running ? 'No tools used yet.' : 'Tools show here while a reply runs.'}</Quiet>
+          <Quiet>{silent ? `${silent} doesn’t list its tools here.` : running ? 'No tools used yet.' : 'Tools show here while a reply runs.'}</Quiet>
         )}
       </Section>
 
@@ -354,11 +430,18 @@ export const Drawer: React.FC<DrawerProps> = ({ bot, usage, running, elapsedMs, 
               aria-valuetext={`${percentText(usage.context_pct)}${ctx ? `, ${ctx} tokens` : ''}`}
               className="mt-2 h-1.5 overflow-hidden rounded-full bg-ink/10"
             >
-              <div className="kw-sb-fill h-full rounded-full bg-accent" style={{ width: `${Math.min(100, usage.context_pct)}%` }} />
+              <div
+                className="kw-sb-fill h-full w-full rounded-full bg-accent"
+                style={
+                  {
+                    '--p': Math.min(100, Math.max(0, usage.context_pct)) / 100,
+                  } as React.CSSProperties
+                }
+              />
             </div>
           </>
         ) : (
-          <Quiet>{usage ? 'This model’s context size isn’t known.' : 'Shows once the engine reports its numbers.'}</Quiet>
+          <Quiet>{usage ? 'This model’s context size isn’t known.' : silent ? `${silent} doesn’t report its context.` : 'Shows once the engine reports its numbers.'}</Quiet>
         )}
       </Section>
 

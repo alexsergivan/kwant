@@ -105,7 +105,7 @@ export function seedTurnUsage(list: ReadonlyArray<{ live?: unknown; context_id?:
   if (changed) notify();
 }
 
-export const usageForContext = (contextId: string | null | undefined): LiveUsage | null => (contextId ? byContext.get(contextId) ?? null : null);
+export const usageForContext = (contextId: string | null | undefined): LiveUsage | null => (contextId ? (byContext.get(contextId) ?? null) : null);
 export const usageVersion = (): number => version;
 export function subscribeUsage(l: Listener): () => void {
   listeners.add(l);
@@ -133,9 +133,15 @@ export interface BarInput {
 }
 
 export type CellKey = 'bot' | 'model' | 'action' | 'tools' | 'speed' | 'tokens' | 'context' | 'cost' | 'elapsed';
+/** A piece of a cell: values are drawn ink and medium weight, the words around them muted (Mira M1). */
+export interface CellPart {
+  text: string;
+  value?: boolean;
+}
 export interface Cell {
   key: CellKey;
   text: string;
+  parts: CellPart[];
   /** Read by screen readers in the bar's label, in plain words. */
   spoken: string;
 }
@@ -167,31 +173,86 @@ export function contextOf(u: Pick<LiveUsage, 'context_tokens' | 'context_window'
  * and the rest are the last reply's.
  */
 export function barCells(i: BarInput): Cell[] {
-  const out: Cell[] = [{ key: 'bot', text: i.bot, spoken: i.bot }];
-  if (i.model) out.push({ key: 'model', text: i.model, spoken: `on ${i.model}` });
+  const cell = (key: CellKey, parts: CellPart[], spoken: string): Cell => ({
+    key,
+    parts,
+    text: parts.map((p) => p.text).join(''),
+    spoken,
+  });
+  const word = (t: string): CellPart => ({ text: t });
+  const val = (t: string): CellPart => ({ text: t, value: true });
+  const out: Cell[] = [cell('bot', [word(i.bot)], i.bot)];
+  if (i.model) out.push(cell('model', [word(i.model)], `on ${i.model}`));
   const action = i.running ? cap(i.action ?? 'working on it') : 'Standing by';
-  out.push({ key: 'action', text: action, spoken: action });
+  out.push(cell('action', [word(action)], action));
   const u = i.usage;
   if (u) {
-    if (u.tool_calls > 0) out.push({ key: 'tools', text: plural(u.tool_calls, 'tool'), spoken: plural(u.tool_calls, 'tool call') });
-    if (i.running && u.output_tps) out.push({ key: 'speed', text: speedText(u.output_tps), spoken: `${speedText(u.output_tps).replace('tok/s', 'tokens a second')}` });
+    if (u.tool_calls > 0) out.push(cell('tools', [val(String(u.tool_calls)), word(u.tool_calls === 1 ? ' call' : ' calls')], plural(u.tool_calls, 'tool call')));
+    if (i.running && u.output_tps) {
+      const s = speedText(u.output_tps);
+      out.push(cell('speed', [val(s.replace(' tok/s', '')), word(' tok/s')], s.replace('tok/s', 'tokens a second')));
+    }
     if (u.input_tokens > 0 || u.output_tokens > 0)
-      out.push({
-        key: 'tokens',
-        text: `in ${compactTokens(u.input_tokens)} · out ${compactTokens(u.output_tokens)}`,
-        spoken: `${compactTokens(u.input_tokens)} tokens in, ${compactTokens(u.output_tokens)} out`,
-      });
-    if (u.context_pct != null) out.push({ key: 'context', text: `context ${percentText(u.context_pct)}`, spoken: `context ${percentText(u.context_pct)} full` });
+      out.push(
+        cell(
+          'tokens',
+          [word('in '), val(compactTokens(u.input_tokens)), word(' · out '), val(compactTokens(u.output_tokens))],
+          `${compactTokens(u.input_tokens)} tokens in, ${compactTokens(u.output_tokens)} out`,
+        ),
+      );
+    if (u.context_pct != null) out.push(cell('context', [word('context '), val(percentText(u.context_pct))], `context ${percentText(u.context_pct)} full`));
     const cost = costText(u);
-    if (cost) out.push({ key: 'cost', text: cost, spoken: u.cost_basis === 'catalog' ? `about ${cost.slice(2)} at list price` : cost });
+    if (cost) out.push(cell('cost', [val(cost)], u.cost_basis === 'catalog' ? `about ${cost.slice(2)} at list price` : cost));
   }
-  if (i.running && i.elapsedMs != null) out.push({ key: 'elapsed', text: formatClock(i.elapsedMs), spoken: `running ${formatClock(i.elapsedMs)}` });
+  if (i.running && i.elapsedMs != null) out.push(cell('elapsed', [val(formatClock(i.elapsedMs))], `running ${formatClock(i.elapsedMs)}`));
   return out;
 }
 
-/** The bar's accessible name: every cell in words, then what Enter does. */
-export const barLabel = (cells: readonly Cell[], open: boolean): string =>
-  `${cells.map((c) => c.spoken).join(', ')}. ${open ? 'Hide details' : 'Show details'}`;
+/** Cells that hold numbers: only these get tabular figures (a hyphen in a model name widens under tabular-nums). */
+export const NUMBER_CELLS: ReadonlySet<CellKey> = new Set<CellKey>(['tools', 'speed', 'tokens', 'context', 'cost', 'elapsed']);
+
+/** What the bar's name says after its visible cells: that resting numbers are the last reply's, then what Enter does. */
+export const barLabelTail = (cells: readonly Cell[], open: boolean, resting = false): string =>
+  `${resting && cells.some((c) => NUMBER_CELLS.has(c.key)) ? ', last reply' : ''}. ${open ? 'Hide details' : 'Show details'}`;
+
+/**
+ * The bar's accessible name, as the button builds it from its content: the visible text, cell by cell in the same
+ * order with commas between (WCAG 2.5.3, so a speech-control user can say what they see), then barLabelTail.
+ * The button has no aria-label; this is the same string, for tests.
+ */
+export const barLabel = (cells: readonly Cell[], open: boolean, resting = false): string => `${cells.map((c) => c.text).join(', ')}${barLabelTail(cells, open, resting)}`;
+
+// ---------------------------------------------------------------- which attempt the numbers belong to
+
+/**
+ * A failover keeps the turn id but moves the turn to another engine or model, and the new attempt's first
+ * `turn_usage` comes later (or never, for Codex and Grok CLI). So numbers are tied to the run they arrived under:
+ * engine, model and how it was picked. `at` is left out, because the bot list's `last_ran_on` restamps it.
+ */
+export const attemptKey = (r: { engine: string; model?: string | null; picked_by?: string | null } | null | undefined): string => (r ? `${r.engine}|${r.model ?? ''}|${r.picked_by ?? ''}` : '');
+
+export interface AttemptTag {
+  usage: LiveUsage | null;
+  key: string;
+}
+
+/**
+ * Keeps the numbers only while the run they arrived under is still the current one. New numbers take the current
+ * run's key; numbers that arrived before the run was known (a reload mid-turn) adopt the first run that shows up.
+ */
+export function tagAttempt(prev: AttemptTag, stored: LiveUsage | null, runKey: string): { tag: AttemptTag; usage: LiveUsage | null } {
+  let tag = prev;
+  if (stored !== prev.usage) tag = { usage: stored, key: runKey };
+  else if (!prev.key && runKey) tag = { usage: stored, key: runKey };
+  const same = !tag.key || !runKey || tag.key === runKey;
+  return { tag, usage: same ? stored : null };
+}
+
+/** Engines that never send `turn_usage` (model-data impl.md): the drawer says so instead of promising numbers. */
+export const NO_USAGE_ENGINES: Readonly<Record<string, string>> = {
+  codex: 'Codex',
+  grok: 'Grok',
+};
 
 // ---------------------------------------------------------------- the drawer
 

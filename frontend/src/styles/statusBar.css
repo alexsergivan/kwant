@@ -17,7 +17,7 @@
 .kw-sb-spin { animation: kw-sb-spin 1.2s linear infinite; }
 @keyframes kw-sb-spin { to { transform: rotate(360deg); } }
 
-.kw-sb-fill { transition: width 300ms ease-out; }
+.kw-sb-fill { transform: scaleX(var(--p, 0)); transform-origin: left; transition: transform 200ms ease-out; }
 
 [data-motion="reduce"] .kw-sb-drawer,
 [data-motion="reduce"] .kw-sb-spin { animation: none; }

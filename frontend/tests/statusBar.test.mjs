@@ -4,7 +4,11 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { loadBundled } from './bundle.mjs';
 
-globalThis.localStorage ??= { getItem: () => null, setItem: () => {}, removeItem: () => {} };
+globalThis.localStorage ??= {
+  getItem: () => null,
+  setItem: () => {},
+  removeItem: () => {},
+};
 
 const sb = await loadBundled(`export * from './src/statusBar';`);
 const ui = await loadBundled(`
@@ -43,32 +47,113 @@ const usage = (over = {}) =>
 const keys = (cells) => cells.map((c) => c.key);
 
 test('a running turn shows every cell, left to right, as the server sent the numbers', () => {
-  const cells = sb.barCells({ bot: 'Lin', model: 'Sonnet 5.5', action: 'reading fort-collins.csv', running: true, usage: usage(), elapsedMs: 42000 });
+  const cells = sb.barCells({
+    bot: 'Lin',
+    model: 'Sonnet 5.5',
+    action: 'reading fort-collins.csv',
+    running: true,
+    usage: usage(),
+    elapsedMs: 42000,
+  });
   assert.deepEqual(keys(cells), ['bot', 'model', 'action', 'tools', 'speed', 'tokens', 'context', 'cost', 'elapsed']);
   const t = Object.fromEntries(cells.map((c) => [c.key, c.text]));
   assert.equal(t.action, 'Reading fort-collins.csv');
-  assert.equal(t.tools, '4 tools');
+  assert.equal(t.tools, '4 calls');
   assert.equal(t.speed, '62.4 tok/s');
   assert.equal(t.tokens, 'in 18.2k · out 1.4k');
   assert.equal(t.context, 'context 24%');
   assert.equal(t.cost, '$0.08');
   assert.equal(t.elapsed, '0:42');
+  // Mira M1: values are their own parts (drawn ink), the words around them are not.
+  const vals = (k) =>
+    cells
+      .find((c) => c.key === k)
+      .parts.filter((p) => p.value)
+      .map((p) => p.text);
+  assert.deepEqual(vals('tokens'), ['18.2k', '1.4k']);
+  assert.deepEqual(vals('tools'), ['4']);
+  assert.deepEqual(vals('context'), ['24%']);
+  assert.deepEqual(vals('model'), []);
+  // Rigel F3: the button's name starts with the visible text, in the same order.
+  const label = sb.barLabel(cells, false);
+  assert.ok(label.startsWith(cells.map((c) => c.text).join(', ')), label);
+  // Mira M2: tabular figures on number cells only.
+  assert.ok(!sb.NUMBER_CELLS.has('model') && !sb.NUMBER_CELLS.has('bot') && sb.NUMBER_CELLS.has('tokens'));
+});
+
+test('failover: numbers from the attempt we left never show under the new one (Rigel F1, F2)', () => {
+  const claude = sb.attemptKey({
+    engine: 'claude',
+    model: 'claude-sonnet-5-5',
+    picked_by: 'pinned',
+  });
+  const codex = sb.attemptKey({
+    engine: 'codex',
+    model: 'gpt-5.5-codex',
+    picked_by: 'fallback',
+  });
+  const u1 = usage();
+  let r = sb.tagAttempt({ usage: null, key: '' }, u1, claude);
+  assert.equal(r.usage, u1);
+  // turn_runs_on moves the turn; the same numbers are now stale.
+  r = sb.tagAttempt(r.tag, u1, codex);
+  assert.equal(r.usage, null);
+  // and stay hidden at rest, when the bot's last run is still Codex
+  assert.equal(sb.tagAttempt(r.tag, u1, codex).usage, null);
+  // New numbers from the new attempt show.
+  const u2 = usage({ input_tokens: 300 });
+  r = sb.tagAttempt(r.tag, u2, codex);
+  assert.equal(r.usage, u2);
+  // A reload mid-turn: numbers seeded before the run is known adopt the first run that shows up.
+  r = sb.tagAttempt({ usage: null, key: '' }, u1, '');
+  assert.equal(r.usage, u1);
+  r = sb.tagAttempt(r.tag, u1, claude);
+  assert.equal(r.usage, u1);
+  assert.equal(r.tag.key, claude);
 });
 
 test('Codex and Grok CLI (no turn_usage): model, action and elapsed only, never 0 or a dash', () => {
-  const cells = sb.barCells({ bot: 'Vega', model: 'GPT-5.5 Codex', action: 'working on it', running: true, usage: null, elapsedMs: 5000 });
+  const cells = sb.barCells({
+    bot: 'Vega',
+    model: 'GPT-5.5 Codex',
+    action: 'working on it',
+    running: true,
+    usage: null,
+    elapsedMs: 5000,
+  });
   assert.deepEqual(keys(cells), ['bot', 'model', 'action', 'elapsed']);
   for (const c of cells) assert.doesNotMatch(c.text, /^(0|—|-)$/);
 });
 
 test('resting: live figures (speed, elapsed) go, the last reply stays', () => {
-  const cells = sb.barCells({ bot: 'Lin', model: 'Sonnet 5.5', action: null, running: false, usage: usage(), elapsedMs: null });
+  const cells = sb.barCells({
+    bot: 'Lin',
+    model: 'Sonnet 5.5',
+    action: null,
+    running: false,
+    usage: usage(),
+    elapsedMs: null,
+  });
   assert.deepEqual(keys(cells), ['bot', 'model', 'action', 'tools', 'tokens', 'context', 'cost']);
   assert.equal(cells[2].text, 'Standing by');
+  assert.match(sb.barLabel(cells, false, true), /, last reply\. Show details$/);
 });
 
 test('a catalog cost reads as an estimate; empty numbers leave their cell out', () => {
-  const cells = sb.barCells({ bot: 'Lin', model: null, action: null, running: true, usage: usage({ cost_basis: 'catalog', tool_calls: 0, context_pct: null, context_window: null, output_tps: null }), elapsedMs: 1000 });
+  const cells = sb.barCells({
+    bot: 'Lin',
+    model: null,
+    action: null,
+    running: true,
+    usage: usage({
+      cost_basis: 'catalog',
+      tool_calls: 0,
+      context_pct: null,
+      context_window: null,
+      output_tps: null,
+    }),
+    elapsedMs: 1000,
+  });
   assert.deepEqual(keys(cells), ['bot', 'action', 'tokens', 'cost', 'elapsed']);
   assert.equal(cells.find((c) => c.key === 'cost').text, '≈ $0.08');
   assert.match(cells.find((c) => c.key === 'cost').spoken, /about \$0\.08 at list price/);
@@ -78,7 +163,14 @@ test('a catalog cost reads as an estimate; empty numbers leave their cell out', 
 test('parse: needs a bot and a turn; bad numbers become absent, a cost-less basis is dropped', () => {
   assert.equal(sb.parseLiveUsage({ turn_id: 't' }), null);
   assert.equal(sb.parseLiveUsage(null), null);
-  const u = sb.parseLiveUsage({ kwant_id: 'k', turn_id: 't', input_tokens: -5, cost_basis: 'catalog', output_tps: 0, context_window: 0 });
+  const u = sb.parseLiveUsage({
+    kwant_id: 'k',
+    turn_id: 't',
+    input_tokens: -5,
+    cost_basis: 'catalog',
+    output_tps: 0,
+    context_window: 0,
+  });
   assert.equal(u.input_tokens, 0);
   assert.equal(u.cost_usd, null);
   assert.equal(u.cost_basis, null);
@@ -89,18 +181,51 @@ test('parse: needs a bot and a turn; bad numbers become absent, a cost-less basi
 test('store: events by chat, a reload seeds turns[].live without going back in time', () => {
   sb.resetUsage();
   const v0 = sb.usageVersion();
-  sb.noteTurnUsage({ kwant_id: 'k1', turn_id: 't1', context_id: 'c1', output_tokens: 10, elapsed_ms: 9000 });
+  sb.noteTurnUsage({
+    kwant_id: 'k1',
+    turn_id: 't1',
+    context_id: 'c1',
+    output_tokens: 10,
+    elapsed_ms: 9000,
+  });
   assert.ok(sb.usageVersion() > v0);
   assert.equal(sb.usageForContext('c1').output_tokens, 10);
   // An older snapshot of the same turn from GET /api/turns doesn't win over the event.
-  sb.seedTurnUsage([{ context_id: 'c1', live: { kwant_id: 'k1', turn_id: 't1', output_tokens: 4, elapsed_ms: 3000 } }]);
+  sb.seedTurnUsage([
+    {
+      context_id: 'c1',
+      live: {
+        kwant_id: 'k1',
+        turn_id: 't1',
+        output_tokens: 4,
+        elapsed_ms: 3000,
+      },
+    },
+  ]);
   assert.equal(sb.usageForContext('c1').output_tokens, 10);
   // A turn that loads mid-way: its chat comes from the turn row.
-  sb.seedTurnUsage([{ context_id: 'c2', live: { kwant_id: 'k2', turn_id: 't2', output_tokens: 7, elapsed_ms: 1000 } }, { context_id: 'c3' }]);
+  sb.seedTurnUsage([
+    {
+      context_id: 'c2',
+      live: {
+        kwant_id: 'k2',
+        turn_id: 't2',
+        output_tokens: 7,
+        elapsed_ms: 1000,
+      },
+    },
+    { context_id: 'c3' },
+  ]);
   assert.equal(sb.usageForContext('c2').output_tokens, 7);
   assert.equal(sb.usageForContext('c3'), null);
   // Failover: the counts restart for the new attempt and the bar follows the newest event.
-  sb.noteTurnUsage({ kwant_id: 'k1', turn_id: 't1', context_id: 'c1', output_tokens: 2, elapsed_ms: 12000 });
+  sb.noteTurnUsage({
+    kwant_id: 'k1',
+    turn_id: 't1',
+    context_id: 'c1',
+    output_tokens: 2,
+    elapsed_ms: 12000,
+  });
   assert.equal(sb.usageForContext('c1').output_tokens, 2);
   sb.resetUsage();
   assert.equal(sb.usageForContext('c1'), null);
@@ -142,38 +267,108 @@ test('cost words: today is a UTC day, null when nothing reported a cost; monthly
 
 test('open state is remembered per device, and private mode is fine', () => {
   const store = new Map();
-  const s = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) };
+  const s = {
+    getItem: (k) => store.get(k) ?? null,
+    setItem: (k, v) => store.set(k, v),
+  };
   assert.equal(sb.readOpen(s), false);
   sb.saveOpen(true, s);
   assert.equal(sb.readOpen(s), true);
-  const broken = { getItem: () => { throw new Error('denied'); }, setItem: () => { throw new Error('denied'); } };
+  const broken = {
+    getItem: () => {
+      throw new Error('denied');
+    },
+    setItem: () => {
+      throw new Error('denied');
+    },
+  };
   assert.equal(sb.readOpen(broken), false);
   assert.doesNotThrow(() => sb.saveOpen(true, broken));
 });
 
 test('the update chip says where the update is', () => {
   assert.equal(sb.updateChipText({ kind: 'available', version: '0.11.1' }), 'kwant 0.11.1 is ready');
-  assert.equal(sb.updateChipText({ kind: 'downloading', version: '0.11.1', progress: 0.42 }), 'Downloading kwant 0.11.1 42%');
-  assert.equal(sb.updateChipText({ kind: 'downloading', version: '0.11.1', progress: null }), 'Downloading kwant 0.11.1');
+  assert.equal(
+    sb.updateChipText({
+      kind: 'downloading',
+      version: '0.11.1',
+      progress: 0.42,
+    }),
+    'Downloading kwant 0.11.1 42%',
+  );
+  assert.equal(
+    sb.updateChipText({
+      kind: 'downloading',
+      version: '0.11.1',
+      progress: null,
+    }),
+    'Downloading kwant 0.11.1',
+  );
   assert.equal(sb.updateChipText({ kind: 'error', version: '0.11.1' }), 'kwant 0.11.1 didn’t install');
-  const html = ui.chip({ kind: 'available', version: '0.11.1', notes: '', url: '' });
+  const html = ui.chip({
+    kind: 'available',
+    version: '0.11.1',
+    notes: '',
+    url: '',
+  });
   assert.match(html, /data-update-chip="available"/);
   assert.match(html, /aria-label="kwant 0.11.1 is ready. Open the update"/);
 });
 
 test('drawer: four sections, an engine without numbers says so, no 80% summary line', () => {
   const bot = { id: 'k1', name: 'Lin' };
-  const full = ui.drawer({ bot, usage: usage(), running: true, elapsedMs: 42000, steps: [{ kind: 'tool', tool: 'shell', title: 'x' }], engine: 'openai', fallback: null });
+  const full = ui.drawer({
+    bot,
+    usage: usage(),
+    running: true,
+    elapsedMs: 42000,
+    steps: [{ kind: 'tool', tool: 'shell', title: 'x' }],
+    engine: 'openai',
+    fallback: null,
+  });
   for (const h of ['This reply', 'Tools', 'Context', 'Cost']) assert.match(full, new RegExp(`>${h}<`));
   assert.match(full, /240k of 1M/);
   assert.match(full, /role="meter"/);
   assert.match(full, /aria-valuenow="24"/);
   assert.doesNotMatch(full, /80%/);
-  const none = ui.drawer({ bot, usage: null, running: true, elapsedMs: 5000, steps: null, engine: 'codex', fallback: null });
-  assert.match(none, /This engine reports its numbers when the reply is done/);
-  assert.doesNotMatch(none, /tok\/s|\$/);
-  const over = ui.drawer({ bot, usage: usage(), running: true, elapsedMs: 1000, steps: null, engine: 'openai', fallback: 'GPT-5.5' });
-  assert.match(over, /Moved to GPT-5.5 for this reply/);
+  const none = ui.drawer({
+    bot,
+    usage: null,
+    running: true,
+    elapsedMs: 5000,
+    steps: null,
+    engine: 'codex',
+    fallback: null,
+  });
+  // Mira S2: Codex never sends numbers, so the drawer doesn't promise them.
+  assert.match(none, /Codex shares its numbers only when the reply is done\. You’ll find them under the reply\./);
+  assert.match(none, /Codex doesn’t report its context\./);
+  assert.match(none, /Codex doesn’t list its tools here\./);
+  assert.doesNotMatch(none, /No tools used yet|tok\/s|\$/);
+  const api = ui.drawer({
+    bot,
+    usage: null,
+    running: true,
+    elapsedMs: 5000,
+    steps: null,
+    engine: 'openai',
+    fallback: null,
+  });
+  assert.match(api, /This engine reports its numbers when the reply is done/);
+  const over = ui.drawer({
+    bot,
+    usage: usage(),
+    running: true,
+    elapsedMs: 1000,
+    steps: null,
+    engine: 'openai',
+    fallback: 'GPT-5.5',
+  });
+  assert.match(over, /Moved to GPT-5.5 for this reply\. Tokens and cost count from the move\./);
+  // Mira M3: the fill scales (transform), it doesn't animate width.
+  assert.match(full, /--p:0\.24/);
+  assert.doesNotMatch(src('styles/statusBar.css'), /transition: width/);
+  assert.match(src('styles/statusBar.css'), /transition: transform 200ms/);
 });
 
 test('mounted once, desktop only; data never drawn as HTML', () => {
