@@ -34,6 +34,30 @@ const RETENTION_DAYS: i64 = 7;
 
 pub struct Made;
 
+/// pa12 DS8 (made-draft-flood): the key that marks the browser check's own throwaway pocket in its
+/// stored spec (`"check_run": true`). Only [`check`] sets it, through [`super::create_check_pocket`]
+/// and the copy it makes live; [`spec::validate`] refuses it as a key `made/1` doesn't know, so no
+/// bot's spec, draft or import can carry it and hide a real pocket. Marked pockets stay out of the
+/// person's list and the results posts; their guest page keeps working for the check.
+pub const CHECK_RUN: &str = "check_run";
+
+/// The pocket is the browser check's throwaway (a `made` pocket whose stored spec has
+/// [`CHECK_RUN`] set to `true`).
+pub fn is_check_pocket(kit: &str, spec: &Value) -> bool {
+    kit == MADE_ID && spec.get(CHECK_RUN) == Some(&Value::Bool(true))
+}
+
+/// `spec` (stored text) with [`CHECK_RUN`] set; text that isn't a JSON object comes back as it is.
+pub fn mark_check_run(spec: &str) -> String {
+    match serde_json::from_str::<Value>(spec) {
+        Ok(Value::Object(mut o)) => {
+            o.insert(CHECK_RUN.into(), Value::Bool(true));
+            Value::Object(o).to_string()
+        }
+        _ => spec.to_string(),
+    }
+}
+
 /// L2's `put`/`take_back`, then [`actions::GUEST`].
 pub const GUEST_ACTIONS: &[&str] = &["put", "take_back", "answer", "vote"];
 /// L2's `put`, then [`actions::HOST`].
