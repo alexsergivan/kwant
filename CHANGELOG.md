@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Fixed
+- Pocket apps made by a bot: if an app sends its frame to another page, that page is closed before anything it sends reaches the pocket. When an app can't load, guests now see "Couldn't load the app." and a Try again button instead of a blank frame. Another guest on the same phone gets a fresh copy of the app, and the frame of an app imported from a file is named for that file (#1644)
+
 ## [Mac 0.10.9] - 2026-12-04
 
 kwant 0.10.9: the lead's All steps or Fewer steps pick on two-path Frameworks, your own model server with llama.cpp or vLLM, dictation without an OpenAI key, a map of each project on the Dev desk and a Share sheet for pocket apps.
