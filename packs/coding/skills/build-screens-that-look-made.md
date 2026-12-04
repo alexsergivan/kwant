@@ -41,7 +41,7 @@ Steps
 1. Before building, read the nearest existing screens and the repo's tokens. Reuse its components, spacing and colours.
 2. Build the change. Write the empty, loading and error states in the same voice as the rest.
 3. Read your own diff against both lists above. Fix what you find before you commit.
-4. Push as usual. In Dev mode, kwant's pre-push card runs an optional design check on the screen-file lines you added or changed. It checks the screen rules and word rules 1, 5 and 6, and lists what it finds with file, line and a one-line fix. The other word rules are yours to check. It never holds the push.
+4. Push as usual. In Dev mode, kwant's pre-push card runs an optional design check on the screen-file lines you added or changed. It checks screen rules 1 to 3 and 6 to 12, and word rules 1, 5 and 6, and lists what it finds with file, line and a one-line fix. The other word rules are yours to check. It never holds the push.
 5. If the push went with design tells, fix them in your next commit, or say in the pull request why one stays (for example, the repo's own design system uses that pattern on purpose).
 
 Checks

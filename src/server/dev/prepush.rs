@@ -1334,7 +1334,7 @@ pub fn checks(status: &str, card: Option<&Value>) -> Vec<Value> {
         match t["state"].as_str() {
             Some("pass") => row(key, "pass", pass.into()),
             Some("hit") => row(key, "hit", hit.into()),
-            _ => row(key, "error", t["reason"].as_str().map_or_else(|| "Didn't run. Optional, never blocks a push.".to_string(), |r| format!("Didn't run: {r}"))),
+            _ => row(key, "error", t["reason"].as_str().map_or_else(|| "Didn't run".to_string(), |r| format!("Didn't run: {r}"))),
         }
     };
     let error = card["error"].as_str();
