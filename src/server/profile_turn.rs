@@ -318,7 +318,7 @@ pub async fn custom_model(
     let named = |id: &str| ModelChoice {
         id: id.to_string(),
         label: id.to_string(),
-        tier: crate::drivers::engines::tier_from_name(id),
+        tier: crate::drivers::engines::tier_from_size(id),
     };
     if let Some(pin) = pinned.map(str::trim).filter(|m| !m.is_empty()) {
         return Some(named(pin));
