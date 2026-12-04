@@ -3175,6 +3175,9 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             let engine = linked.path().join("engine-core");
             std::fs::create_dir_all(&engine).unwrap();
             let gone = linked.path().join("gone");
+            // project-map-clone: a git repo link's copy kwant made is a linked folder like any other
+            let copy = linked.path().join("data/dev/s1/linked/indicators-1a2b3c4d");
+            std::fs::create_dir_all(&copy).unwrap();
             let body = format!("{RECORD}\necho '{CLAUDE_RESULT}'");
             let with = |dirs: Vec<PathBuf>, kwnt_only: bool| TurnInput {
                 linked_dirs: dirs,
@@ -3185,9 +3188,9 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             let prompt_of = |argv: &[String]| -> String { argv.windows(2).find(|w| w[0] == "--append-system-prompt").map(|w| w[1].clone()).unwrap_or_default() };
 
             let fake = Fake::new("claude", &body);
-            fake.run(with(vec![engine.clone(), gone.clone()], false)).await.unwrap();
+            fake.run(with(vec![engine.clone(), gone.clone(), copy.clone()], false)).await.unwrap();
             let argv = fake.argv();
-            assert_eq!(add_dirs(&argv), vec![engine.display().to_string()], "only the folder that is there: {argv:?}");
+            assert_eq!(add_dirs(&argv), vec![engine.display().to_string(), copy.display().to_string()], "only the folders that are there: {argv:?}");
             let p = prompt_of(&argv);
             assert!(p.contains(&engine.display().to_string()) && p.contains("read-only"), "{p}");
             assert!(!p.contains(&gone.display().to_string()), "{p}");

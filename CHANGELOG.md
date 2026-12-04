@@ -11,6 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 - With Dev mode on, kwant keeps a project map for each watched repo: press Draw and the project's lead bot reads the repo and saves 5-12 plain-words parts and their arrows. kwant checks the map, marks parts that hold sign-in, payment, database or deploy files, and lists the other folders and repos the code depends on, read from its manifests without running anything (server and API; the Map tab comes next) (#1581)
 - A project map can link a local folder your project depends on, such as a library beside it. Only you can link one, and kwant refuses system, home and other spaces' folders. Bots on Claude Code and Codex can then read and search it, but can't change files there yet (server and API; the Map tab comes next) (#1590)
+- A project map can also add a public git repo your project depends on: kwant copies it into a folder of its own, without running anything from it, and links that copy like a local folder, so bots can read it. Removing it deletes the copy (server and API; the Map tab comes next)
 
 ## [Mac 0.10.7] - 2026-12-03
 
