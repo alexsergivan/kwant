@@ -4,6 +4,9 @@
 //! `risk_rule` flag is dropped) and the repo's deps read from its manifests at HEAD; a drawing
 //! that ends without a save keeps the old map and says why. Both routes are the person's.
 //!
+//! project-map-copy-refresh: the person's Redraw fetches each repo copy again before the turn;
+//! one that fails keeps the old copy byte for byte and says so; local folders are never touched.
+//!
 //! No model runs: Draw's turn is held, and the test calls the tool the way the turn would.
 //! The repo is a throwaway `git init` with no remote.
 
@@ -734,7 +737,7 @@ async fn a_git_repo_link_is_copied_linked_read_only_and_removed_with_only_its_co
     let map = &body["map"];
     let f = folder(map, "indicators").expect("a linked row");
     assert_eq!((f["kind"].clone(), f["name"].clone(), f["exists"].clone(), f["added_by"].clone()), (json!("linked"), json!("indicators"), json!(true), json!("person")));
-    assert_eq!(f["repo"], json!({"url": "github.com/you/indicators", "ref": "v0.4"}));
+    assert_eq!(f["repo"], json!({"url": "github.com/you/indicators", "ref": "v0.4", "refreshed_at": f["added_at"]}), "fetched when it was added");
     let l = link(map, "indicators");
     assert_eq!((l["linked"].clone(), l["can_add"].clone(), l["why_not"].clone()), (json!(true), json!(true), Value::Null));
     assert_eq!(w.get().await, body, "GET shows the same");
@@ -893,4 +896,167 @@ fn each_copy_failure_gets_its_line() {
         let l = json!({"id": "lib", "where": {"url": other, "ref": null, "copy_here": false}});
         assert_eq!(linked::clone_of(Path::new("/d"), "s", "k", &l).map(|c| c.url), Err(linked::NOT_AN_ADDRESS.to_string()), "{other}");
     }
+}
+
+// project-map-copy-refresh ------------------------------------------------------------------------
+
+/// Every file under `dir` (`.git` too) with its bytes.
+fn snapshot(dir: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            let p = e.path();
+            if e.file_type().unwrap().is_dir() {
+                todo.push(p);
+            } else {
+                out.insert(p.strip_prefix(dir).unwrap().display().to_string(), std::fs::read(&p).unwrap());
+            }
+        }
+    }
+    out
+}
+
+/// Waits until `n` refreshes of `w`'s copies have ended.
+async fn refreshed(w: &World, n: usize) {
+    for _ in 0..600 {
+        if linked::refreshes_ended(SpaceId::default_space().as_str(), &w.key) >= n {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("refresh {n} of {} never ended", w.key);
+}
+
+/// Ends the drawing that runs now with a saved map.
+async fn finish(w: &World) {
+    let thread = w.thread();
+    let (line, is_error) = draw::call(&w.state, &thread, draw::SAVE_TOOL, &map_args(json!([]))).await;
+    assert!(!is_error, "{line}");
+    draw::after_turn(&w.state, &thread, None).await;
+}
+
+/// The copy's side note.
+fn note(copy: &Path) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(linked::source_file(copy)).unwrap()).unwrap()
+}
+
+/// A new commit in `source` at tag v0.4 (the tag the copy follows), with `readme`.
+fn move_tag(source: &Path, readme: &str) -> String {
+    write(source, "README.md", readme);
+    git(source, &["add", "-A"]);
+    git(source, &["commit", "-q", "-m", readme]);
+    git(source, &["tag", "-f", "v0.4"]);
+    git(source, &["rev-parse", "HEAD"])
+}
+
+#[tokio::test]
+async fn redraw_refreshes_repo_copies_keeps_a_copy_that_fails_and_never_touches_local_folders() {
+    let w = World::new("you/refresh").await;
+    let space = SpaceId::default_space();
+    w.state.db.set_dev_mode(space.as_str(), true, None, None).await.unwrap();
+    let source = upstream(&w.tmp(), "indicators", None, &[]);
+    drawn(&w).await;
+    assert_eq!(linked::refreshes_ended(space.as_str(), &w.key), 0, "a first drawing refreshes nothing");
+
+    // A repo copy at tag v0.4 and the person's own folder beside the project, both linked
+    assert_eq!(w.add(json!({"link_id": "indicators"}), None).await.0, StatusCode::OK);
+    let engine = w.tmp().join("engine-core");
+    write(&engine, "src/lib.rs", "pub fn core() {}\n");
+    assert_eq!(w.add(json!({"link_id": "engine-core"}), None).await.0, StatusCode::OK);
+    let rows = w.state.db.linked_folders(space.as_str(), &w.key).await.unwrap();
+    let copy = std::path::PathBuf::from(&rows.iter().find(|r| r.id == "indicators").unwrap().path);
+    let added_at = rows.iter().find(|r| r.id == "indicators").unwrap().added_at;
+    let old_head = git(&copy, &["rev-parse", "HEAD"]);
+    let local = snapshot(&engine);
+    let local_mtime = std::fs::metadata(engine.join("src/lib.rs")).unwrap().modified().unwrap();
+
+    // The source gets a new commit at the copy's ref; Redraw answers 202 at once, then refreshes
+    let new_head = move_tag(&source, "moved on\n");
+    assert_ne!(new_head, old_head);
+    let (status, body) = w.press().await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["map"]["stale"]["kind"], json!("drawing"));
+    assert_eq!(draw::peek(&w.thread()).unwrap().reason, "by_hand");
+    refreshed(&w, 1).await;
+    assert_eq!(git(&copy, &["rev-parse", "HEAD"]), new_head, "the copy is at the new commit");
+    assert_eq!(std::fs::read_to_string(copy.join("README.md")).unwrap(), "moved on\n");
+    let n = note(&copy);
+    let at = n["refreshed_at"].as_str().expect("refreshed_at in the side note").to_string();
+    assert!(chrono::DateTime::parse_from_rfc3339(&at).unwrap() >= added_at - chrono::Duration::seconds(1), "{at}");
+    assert!(n.get("refresh_failed").is_none(), "{n}");
+    let map = w.get().await["map"].clone();
+    let repo = &folder(&map, "indicators").unwrap()["repo"];
+    assert_eq!((repo["refreshed_at"].clone(), repo.get("stale_line")), (json!(at), None), "{repo}");
+    assert!(folder(&map, "engine-core").unwrap().get("repo").is_none());
+    // The person's folder: not one byte, not one timestamp
+    assert_eq!(snapshot(&engine), local);
+    assert_eq!(std::fs::metadata(engine.join("src/lib.rs")).unwrap().modified().unwrap(), local_mtime);
+
+    // A second Redraw while this drawing runs: 200, nothing refreshed twice
+    let newer = move_tag(&source, "newer still\n");
+    let (status, again) = w.press().await;
+    assert_eq!((status, again["map"]["stale"]["kind"].clone()), (StatusCode::OK, json!("drawing")), "{again}");
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(linked::refreshes_ended(space.as_str(), &w.key), 1);
+    assert_eq!(git(&copy, &["rev-parse", "HEAD"]), new_head);
+    assert_eq!(note(&copy)["refreshed_at"], json!(at));
+    finish(&w).await;
+
+    // The ref is gone from the source: the old copy stays byte for byte, and the map says so
+    git(&source, &["tag", "-d", "v0.4"]);
+    let kept = snapshot(&copy);
+    assert_eq!(w.press().await.0, StatusCode::ACCEPTED);
+    refreshed(&w, 2).await;
+    assert_eq!(snapshot(&copy), kept, "the old copy, byte for byte");
+    let n = note(&copy);
+    assert_eq!(n["refreshed_at"], json!(at), "kept from the last refresh that worked");
+    assert_eq!(n["refresh_failed"]["line"], json!(linked::ref_line("v0.4")));
+    let from = chrono::DateTime::parse_from_rfc3339(&at).unwrap().with_timezone(&chrono::Utc);
+    let map = w.get().await["map"].clone();
+    let repo = &folder(&map, "indicators").unwrap()["repo"];
+    assert_eq!(repo["stale_line"], json!(linked::stale_line(&linked::ref_line("v0.4"), from)));
+    assert_eq!(
+        repo["stale_line"],
+        json!(format!("Couldn't refresh this copy: That repo has no branch, tag or commit called v0.4. The map uses the copy from {}.", from.format("%b %-d, %Y, %H:%M UTC")))
+    );
+    assert_eq!(folder(&map, "indicators").unwrap()["exists"], json!(true));
+    assert_eq!(w.turn_dirs().await.len(), 2, "bots still read the old copy");
+    finish(&w).await;
+
+    // The tag is back: the next Redraw refreshes it and the line goes
+    git(&source, &["tag", "v0.4", &newer]);
+    assert_eq!(w.press().await.0, StatusCode::ACCEPTED);
+    refreshed(&w, 3).await;
+    assert_eq!(git(&copy, &["rev-parse", "HEAD"]), newer);
+    assert!(note(&copy).get("refresh_failed").is_none());
+    assert!(folder(&w.get().await["map"], "indicators").unwrap()["repo"].get("stale_line").is_none());
+    finish(&w).await;
+
+    // The source repo is gone: the old copy stays, one line says why
+    let kept = snapshot(&copy);
+    let at = note(&copy)["refreshed_at"].clone();
+    std::fs::remove_dir_all(&source).unwrap();
+    assert_eq!(w.press().await.0, StatusCode::ACCEPTED);
+    refreshed(&w, 4).await;
+    assert_eq!(snapshot(&copy), kept);
+    assert_eq!(note(&copy)["refreshed_at"], at);
+    let line = folder(&w.get().await["map"], "indicators").unwrap()["repo"]["stale_line"].as_str().unwrap().to_string();
+    assert!(line.starts_with("Couldn't refresh this copy: ") && line.contains(". The map uses the copy from "), "{line}");
+    assert_eq!(snapshot(&engine), local, "the person's folder, still untouched");
+    finish(&w).await;
+
+    // Nothing left half-made beside the copies
+    let root = copy.parent().unwrap();
+    let parts: Vec<_> = std::fs::read_dir(root).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with('.')).collect();
+    assert!(parts.is_empty(), "{parts:?}");
+}
+
+#[test]
+fn a_stale_line_has_one_full_stop_before_its_date() {
+    let from = chrono::DateTime::parse_from_rfc3339("2026-12-04T09:05:00Z").unwrap().with_timezone(&chrono::Utc);
+    assert_eq!(
+        linked::stale_line(linked::UNREACHABLE, from),
+        "Couldn't refresh this copy: kwant couldn't reach that repo's server. Check the address and try again. The map uses the copy from Dec 4, 2026, 09:05 UTC."
+    );
 }
