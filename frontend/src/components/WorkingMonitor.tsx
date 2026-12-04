@@ -27,10 +27,16 @@ export interface WorkingMonitorProps<K extends MonitorBot> {
 
 /** How many faces the pill shows before it lets the count speak. */
 const PILL_FACES = 3;
+/** A Stop whose turn hasn't ended by then (its end was missed, or the cancel didn't take) can be pressed again. */
+export const STOP_RETRY_MS = 10_000;
+/** What a row's Stop is tied to: its turn, so a bot's next turn gets a fresh Stop. */
+const stopKey = (r: { turn: { turn_id: string } | null }) => r.turn?.turn_id ?? '';
 
 export function WorkingMonitor<K extends MonitorBot>({ rows, onOpen, onStop, now = Date.now }: WorkingMonitorProps<K>) {
   const [open, setOpen] = useState(false);
-  const [stopping, setStopping] = useState<Record<string, true>>({});
+  // Bot id -> the turn its Stop was pressed for (Rigel S1): a row whose turn changed is stoppable again.
+  const [stopping, setStopping] = useState<Record<string, string>>({});
+  const retry = useRef(new Map<string, number>());
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [clock, setClock] = useState(now);
   // A bot first seen without a server start time counts from when it showed up here.
@@ -43,13 +49,22 @@ export function WorkingMonitor<K extends MonitorBot>({ rows, onOpen, onStop, now
 
   for (const r of rows) if (!firstSeen.current.has(r.kwant.id)) firstSeen.current.set(r.kwant.id, now());
   const ids = rows.map((r) => r.kwant.id).join(',');
+  // Each row's bot and turn: a Stop is cleared when its bot leaves or moves on to another turn.
+  const keys = rows.map((r) => `${r.kwant.id}:${stopKey(r)}`).join(',');
   useEffect(() => {
     const live = new Set(ids ? ids.split(',') : []);
     for (const id of [...firstSeen.current.keys()]) if (!live.has(id)) firstSeen.current.delete(id);
-    // A stopped bot that is still listed can be stopped again once its row comes back; one that left is forgotten.
-    setStopping((s) => Object.fromEntries(Object.entries(s).filter(([id]) => live.has(id))) as Record<string, true>);
     setErrors((e) => Object.fromEntries(Object.entries(e).filter(([id]) => live.has(id))));
   }, [ids]);
+  useEffect(() => {
+    const current = new Map(rows.map((r) => [r.kwant.id, stopKey(r)]));
+    setStopping((s) => {
+      const kept = Object.fromEntries(Object.entries(s).filter(([id, turn]) => current.get(id) === turn));
+      return Object.keys(kept).length === Object.keys(s).length ? s : kept;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [keys]);
+  useEffect(() => () => retry.current.forEach((t) => window.clearTimeout(t)), []);
 
   const close = (refocus = true) => {
     setOpen(false);
@@ -96,22 +111,30 @@ export function WorkingMonitor<K extends MonitorBot>({ rows, onOpen, onStop, now
     list[next].focus();
   };
 
+  const unstop = (id: string, turn: string) =>
+    setStopping((s) => {
+      if (s[id] !== turn) return s;
+      const { [id]: _, ...rest } = s;
+      return rest;
+    });
   const stop = async (r: MonitorRow<K>) => {
     const id = r.kwant.id;
-    if (stopping[id]) return;
-    setStopping((s) => ({ ...s, [id]: true }));
+    const turn = stopKey(r);
+    if (id in stopping && stopping[id] === turn) return;
+    setStopping((s) => ({ ...s, [id]: turn }));
     setErrors((e) => {
       const { [id]: _, ...rest } = e;
       return rest;
     });
+    window.clearTimeout(retry.current.get(id));
     const err = await onStop(r);
     if (typeof err === 'string' && err) {
-      setStopping((s) => {
-        const { [id]: _, ...rest } = s;
-        return rest;
-      });
+      unstop(id, turn);
       setErrors((e) => ({ ...e, [id]: err }));
+      return;
     }
+    // Still listed on the same turn after a while: the end was missed or the cancel didn't take. Let it be pressed again.
+    retry.current.set(id, window.setTimeout(() => unstop(id, turn), STOP_RETRY_MS));
   };
 
   const faces = rows.slice(0, PILL_FACES);
@@ -132,9 +155,9 @@ export function WorkingMonitor<K extends MonitorBot>({ rows, onOpen, onStop, now
           open ? 'border-sky-300/50 bg-sky-400/20 text-sky-100' : 'border-sky-300/30 bg-sky-400/10 text-sky-200 hover:bg-sky-400/15 hover:text-sky-100'
         }`}
       >
-        <span className="flex -space-x-1.5" aria-hidden="true">
+        <span className="flex gap-0.5" aria-hidden="true">
           {faces.map((r) => (
-            <span key={r.kwant.id} className="inline-flex rounded-md ring-2 ring-surface-main">
+            <span key={r.kwant.id} className="inline-flex rounded-md">
               <ModernAvatar role={r.kwant.avatar_sprite} name={r.kwant.name} size={20} kwantId={r.kwant.id} />
             </span>
           ))}
@@ -166,7 +189,7 @@ export function WorkingMonitor<K extends MonitorBot>({ rows, onOpen, onStop, now
             {rows.map((r) => {
               const id = r.kwant.id;
               const since = r.since ?? firstSeen.current.get(id) ?? clock;
-              const busy = !!stopping[id];
+              const busy = id in stopping && stopping[id] === stopKey(r);
               return (
                 <li key={id} data-monitor-row={id} className="rounded-xl border border-hairline bg-surface-main/60 p-3">
                   <div className="flex items-start gap-2.5">
@@ -179,9 +202,37 @@ export function WorkingMonitor<K extends MonitorBot>({ rows, onOpen, onStop, now
                           {formatElapsed(Math.max(0, clock - since))}
                         </span>
                       </div>
-                      <p className="truncate text-meta text-zinc-300" title={r.title ?? r.line} data-monitor-line="">
-                        {busy ? 'Stopping…' : r.line}
-                      </p>
+                      {/* Mira S1: Open and Stop sit on the busy line, so a row is two lines, not three. */}
+                      <div className="mt-1 flex items-center gap-2">
+                        <p className="min-w-0 flex-1 truncate text-meta text-zinc-300" title={r.title ?? r.line} data-monitor-line="">
+                          {r.line}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            close(false);
+                            onOpen(r);
+                          }}
+                          aria-label={`Open ${r.kwant.name}'s chat`}
+                          data-monitor-open={id}
+                          className="inline-flex h-7 min-w-[24px] shrink-0 items-center gap-1 rounded-lg border border-hairline-strong px-2.5 text-meta font-medium text-zinc-200 hover:bg-ink/[0.06] hover:text-zinc-50 kw-focus"
+                        >
+                          <ArrowUpRight size={12} aria-hidden="true" />
+                          Open
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void stop(r)}
+                          // aria-disabled, not disabled: a disabled button would drop keyboard focus to the page body
+                          aria-disabled={busy || undefined}
+                          aria-label={busy ? `Stopping ${r.kwant.name}` : `Stop ${r.kwant.name}`}
+                          data-monitor-stop={id}
+                          className="inline-flex h-7 min-w-[24px] shrink-0 items-center gap-1 rounded-lg border border-bad/30 bg-bad/10 px-2.5 text-meta font-medium text-bad hover:bg-bad/15 aria-disabled:cursor-default aria-disabled:opacity-60 kw-focus"
+                        >
+                          <Square size={10} className="fill-current" aria-hidden="true" />
+                          {busy ? 'Stopping…' : 'Stop'}
+                        </button>
+                      </div>
                     </div>
                   </div>
                   {errors[id] && (
@@ -189,33 +240,6 @@ export function WorkingMonitor<K extends MonitorBot>({ rows, onOpen, onStop, now
                       {errors[id]}
                     </p>
                   )}
-                  <div className="mt-2.5 flex justify-end gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        close(false);
-                        onOpen(r);
-                      }}
-                      aria-label={`Open ${r.kwant.name}'s chat`}
-                      data-monitor-open={id}
-                      className="inline-flex h-7 min-w-[24px] items-center gap-1 rounded-lg border border-hairline-strong px-2.5 text-meta font-medium text-zinc-200 hover:bg-ink/[0.06] hover:text-zinc-50 kw-focus"
-                    >
-                      <ArrowUpRight size={12} aria-hidden="true" />
-                      Open
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void stop(r)}
-                      // aria-disabled, not disabled: a disabled button would drop keyboard focus to the page body
-                      aria-disabled={busy || undefined}
-                      aria-label={busy ? `Stopping ${r.kwant.name}` : `Stop ${r.kwant.name}`}
-                      data-monitor-stop={id}
-                      className="inline-flex h-7 min-w-[24px] items-center gap-1 rounded-lg border border-bad/30 bg-bad/10 px-2.5 text-meta font-medium text-bad hover:bg-bad/15 aria-disabled:cursor-default aria-disabled:opacity-60 kw-focus"
-                    >
-                      <Square size={10} className="fill-current" aria-hidden="true" />
-                      {busy ? 'Stopping' : 'Stop'}
-                    </button>
-                  </div>
                 </li>
               );
             })}

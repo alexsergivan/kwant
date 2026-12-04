@@ -22,7 +22,7 @@ g.IS_REACT_ACT_ENVIRONMENT = false;
 dom.window.Element.prototype.scrollIntoView = dom.window.Element.prototype.scrollIntoView || function () {};
 
 const m = await loadBundled(`
-  export { WorkingMonitor } from './src/components/WorkingMonitor';
+  export { WorkingMonitor, STOP_RETRY_MS } from './src/components/WorkingMonitor';
   export { monitorRows, monitorPillLabel } from './src/monitor';
   export { workingIds } from './src/chatsTab';
   export { Sidebar } from './src/components/Sidebar';
@@ -89,8 +89,12 @@ test('pill: nothing at 0; "N working · View" with up to 3 faces; a button that 
   assert.equal(b.getAttribute('aria-expanded'), 'false');
   assert.equal(b.getAttribute('aria-haspopup'), 'dialog');
   assert.equal(b.getAttribute('aria-label'), "4 working: Fern, Moss, Pike, Wren. View what's running");
-  assert.equal(b.querySelectorAll('canvas, svg, img, [data-avatar], span.ring-2').length >= 3, true);
-  assert.equal(b.querySelectorAll('span.ring-2').length, 3, 'three faces, then the count speaks');
+  const faces = b.querySelector('span[aria-hidden="true"]');
+  assert.equal(faces.children.length, 3, 'three faces, then the count speaks');
+  // Mira M1: side by side with a 2 px gap, no overlap and no halo, so each face reads
+  assert.match(faces.getAttribute('class'), /\bgap-0\.5\b/);
+  assert.doesNotMatch(faces.getAttribute('class'), /space-x/);
+  assert.equal(b.querySelectorAll('span.ring-2').length, 0);
   assert.match(b.getAttribute('class'), /h-8/, 'at least 24 px tall (axe target-size)');
   assert.equal(three.querySelector('[data-monitor-popover]'), null, 'closed by default');
 });
@@ -146,8 +150,11 @@ test('Stop calls the stop path once, says "Stopping", keeps focus, and shows an 
   assert.equal(stop.getAttribute('aria-disabled'), 'true');
   assert.equal(stop.hasAttribute('disabled'), false, 'aria-disabled keeps focus on it');
   assert.equal(document.activeElement, stop);
-  assert.equal(stop.textContent, 'Stopping');
-  assert.equal(host.querySelector('[data-monitor-line]').textContent, 'Stopping…');
+  assert.equal(stop.textContent, 'Stopping…');
+  // Mira N1: said once, on the button; the line still says what it was doing
+  assert.equal(host.querySelector('[data-monitor-line]').textContent, 'wren is busy');
+  // Mira S1: Open and Stop sit on the busy line
+  assert.equal(stop.parentElement, host.querySelector('[data-monitor-line]').parentElement);
   // The bot stopped: its row (and at 0, the pill) goes
   await act(() => root.render(pill([])));
   assert.equal(host.querySelector('[data-monitor]'), null);
@@ -164,12 +171,52 @@ test('Stop calls the stop path once, says "Stopping", keeps focus, and shows an 
   assert.deepEqual(calls, ['t-wren']);
 });
 
+test('Stop (Rigel S1): a bot with a second turn gets a fresh Stop; a turn that never ends can be stopped again after a while', async () => {
+  const calls = [];
+  const onStop = async (r) => { calls.push(r.turn.turn_id); };
+  const both = [turn('wren', { turn_id: 'direct' }), turn('wren', { turn_id: 'side', thread_id: 'th', state: 'queued' })];
+  const rowsOf = (ts) => m.monitorRows(kwants, { wren: 'wren is busy' }, {}, new Set(), ts);
+  const { host, root } = await mount(pill(rowsOf(both), { onStop }));
+  await act(() => host.querySelector('[data-monitor-pill]').click());
+  await act(() => host.querySelector('[data-monitor-stop="wren"]').click());
+  assert.equal(host.querySelector('[data-monitor-stop="wren"]').getAttribute('aria-disabled'), 'true');
+  // The direct turn ends; the side task is still running, under the same bot
+  await act(() => root.render(pill(rowsOf([both[1]]), { onStop })));
+  const again = host.querySelector('[data-monitor-stop="wren"]');
+  assert.equal(again.getAttribute('aria-disabled'), null, 'the next turn is stoppable');
+  assert.equal(again.textContent, 'Stop');
+  await act(() => again.click());
+  assert.deepEqual(calls, ['direct', 'side']);
+  // The cancel went through but the turn end never arrived: after STOP_RETRY_MS it can be pressed again
+  const real = window.setTimeout;
+  const timers = [];
+  window.setTimeout = (fn, ms) => (ms === m.STOP_RETRY_MS ? (timers.push(fn), timers.length) : real(fn, ms));
+  try {
+    calls.length = 0;
+    await act(() => root.render(pill(rowsOf([turn('wren', { turn_id: 'stuck' })]), { onStop })));
+    await act(() => host.querySelector('[data-monitor-stop="wren"]').click());
+    await act(() => host.querySelector('[data-monitor-stop="wren"]').click());
+    assert.deepEqual(calls, ['stuck'], 'still once while it waits');
+    assert.equal(timers.length, 1);
+    await act(() => timers[0]());
+    assert.equal(host.querySelector('[data-monitor-stop="wren"]').getAttribute('aria-disabled'), null);
+    await act(() => host.querySelector('[data-monitor-stop="wren"]').click());
+    assert.deepEqual(calls, ['stuck', 'stuck']);
+  } finally {
+    window.setTimeout = real;
+  }
+});
+
 test('App wires the pill to the sidebar busy set and the existing stop paths (no new API)', () => {
   const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
   assert.match(app, /monitorRows\(kwants, busyKwants, busyTitles, monitorNeeds, Object\.values\(turns\)\)/);
   assert.match(app, /return handleStopThread\(th\)/, 'a side task stops through the thread Stop');
   assert.match(app, /fetch\('\/api\/chat\/cancel'/);
   assert.match(app, /monitor=\{monitorPill\}/);
+  // Rigel S1/N1: after a direct or channel Stop, the same re-read and composer reset as the composer's own Stop
+  const stopRunning = app.slice(app.indexOf('const stopRunning'), app.indexOf('const monitorPill'));
+  assert.match(stopRunning, /refreshContext\(ctx\)\s*\.then\(\(\) => rereadTurns\(true\)\)/);
+  assert.match(stopRunning, /ctx === streamingContextIdRef\.current/);
 });
 
 // ---- the chat: no strip on desktop, the same strip on the phone; the pill in the header ----
@@ -221,11 +268,14 @@ test('team rollup: its own second line, a tone per part, the full text in its ti
   };
   const { host } = await mount(h(m.Sidebar, props));
   const r = host.querySelector('[data-team-rollup="t1"]');
-  assert.equal(r.textContent, '1 needs you · 1 stuck · 1 finished · 1 working');
-  assert.equal(r.getAttribute('title'), r.textContent);
+  assert.equal(r.textContent, '1 needs you· 1 stuck· 1 finished· 1 working', 'the gap stands in for the space before each ·');
+  assert.equal(r.getAttribute('title'), '1 needs you · 1 stuck · 1 finished · 1 working');
   assert.equal(r.getAttribute('aria-hidden'), 'true');
   assert.match(r.getAttribute('class'), /basis-full/, 'its own line under the name');
-  assert.match(r.getAttribute('class'), /truncate/);
+  // Mira M2: it wraps between parts instead of cutting off; a part never breaks inside
+  assert.doesNotMatch(r.getAttribute('class'), /truncate/);
+  assert.match(r.getAttribute('class'), /\bflex flex-wrap gap-x-1\b/);
+  assert.deepEqual([...r.children].map((c) => c.getAttribute('class')), ['whitespace-nowrap', 'whitespace-nowrap', 'whitespace-nowrap', 'whitespace-nowrap']);
   const tone = (k) => r.querySelector(`[data-rollup-part="${k}"]`).getAttribute('class');
   assert.equal(tone('needs'), 'text-warn');
   assert.equal(tone('stuck'), 'text-bad');

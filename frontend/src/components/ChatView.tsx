@@ -1390,7 +1390,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // Waiting state: the banner says whose move it is, so no strip and no running clock.
   // new-look-monitor B2a (audit C12): desktop has no strip. The header's monitor pill and the bot's own status line
   // carry who is working; the question card in the stream and the approval pill carry "Answer", and the header's
-  // Bot browser button carries "Watch". Phones (< 640 px) keep the strip exactly as before.
+  // Bot browser button carries "Watch". Phones (≤ 767 px) keep the strip exactly as before.
   const workingStrip = askOnly || !phone ? null : (
     <WorkingStrip
       active={isStreaming}

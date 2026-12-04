@@ -4661,6 +4661,22 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     } catch (err) {
       return `Couldn't stop it: ${errText(err)}`;
     }
+    const ctx = t.context_id;
+    // Rigel N1: the open chat's composer goes back to "send", as with its own Stop.
+    if (ctx === streamingContextIdRef.current) {
+      discussionInProgressRef.current = false;
+      setDiscussionState({ inProgress: false });
+      setRoutingState(null);
+      streamingContextIdRef.current = null;
+    }
+    // Rigel S1 (stuck-getting-started, as the composer's Stop): re-read the running turns, so a turn whose end the
+    // app missed leaves the pill, and a bot's next turn shows up with a fresh Stop.
+    refreshContext(ctx)
+      .then(() => rereadTurns(true))
+      .catch(() => undefined)
+      .then(() => {
+        if (turnsIn(turnsRef.current, ctx).length === 0) clearLive(ctx);
+      });
   };
   const monitorPill = <WorkingMonitor rows={runningRows} onOpen={openRunning} onStop={stopRunning} />;
 

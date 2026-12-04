@@ -808,7 +808,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   // new-look-shell B1 (audit.md §4): a team group's rollup in words, "1 needs you · 2 working". No dots, no count
   // pill: the one count is on the Needs you row. Gone when nobody in the team needs anything or works.
   // new-look-monitor (Mira R2-1): its own second line under the name, so it isn't cut off at 216-256 px; each part
-  // in its own tone (needs you warn, stuck bad, the rest zinc-400), and the full text in `title`.
+  // in its own tone (needs you warn, stuck bad, the rest zinc-400), and the full text in `title`. Mira M2: it wraps
+  // between parts (a part never breaks inside), so the default 256 px sidebar shows all of it on at most two lines.
   const teamRollup = (t: Team, open?: () => void) => {
     if (!attention) return null;
     const c = teamCounts(t);
@@ -828,13 +829,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
         title={full}
         // Above the row's covering button so its title shows on hover; a click still opens the team chat.
         onClick={open}
-        className="relative cursor-pointer basis-full order-last min-w-0 truncate pl-[42px] pr-1 -mt-0.5 text-meta leading-4 text-zinc-400"
+        className="relative cursor-pointer basis-full order-last min-w-0 flex flex-wrap gap-x-1 pl-[42px] pr-1 -mt-0.5 text-meta leading-4 text-zinc-400"
       >
         {parts.map((x, i) => (
-          <React.Fragment key={x.k}>
-            {i > 0 && <span className="text-zinc-500"> · </span>}
+          <span key={x.k} className="whitespace-nowrap">
+            {i > 0 && <span className="text-zinc-500">· </span>}
             <span data-rollup-part={x.k} className={x.tone}>{x.text}</span>
-          </React.Fragment>
+          </span>
         ))}
       </span>
     );
