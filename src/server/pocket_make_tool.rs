@@ -902,7 +902,8 @@ pub async fn go_live_after_check(state: &AppState, code: &str, version: i64, tri
 pub fn live_moved_line(version: i64, live: i64) -> String {
     format!(
         "But the live version changed since version {version} was drafted (version {live} is live now, after a roll back or a newer \
-         edit), so nothing went live. Publish it only if the person asks for this change again."
+         edit), so nothing went live. Tell the person in one plain line that version {version} passed its check but isn't live, and \
+         publish it only if they ask for this change again."
     )
 }
 

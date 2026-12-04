@@ -531,7 +531,8 @@ async fn a_passed_check_never_undoes_the_persons_rollback() {
         text,
         format!(
             "Check passed for version {v3}. But the live version changed since version {v3} was drafted (version {v1} is live now, after a \
-             roll back or a newer edit), so nothing went live. Publish it only if the person asks for this change again."
+             roll back or a newer edit), so nothing went live. Tell the person in one plain line that version {v3} passed its check but \
+             isn't live, and publish it only if they ask for this change again."
         )
     );
     assert_eq!(text, format!("Check passed for version {v3}. {}", pocket_make_tool::live_moved_line(v3, v1)));
