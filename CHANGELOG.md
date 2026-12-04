@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Added
+- Pocket apps you make can now count money: a custom app can have money and people fields and a shared-costs list, where guests add what they paid and kwant works out the balances and who pays whom, the same way as the Split kit (behind Make your own) (#1593)
+
 ### Fixed
 
 - Dev desk: the Map tab no longer shows "Say which repo: ?repo=<key>" when Dev mode watches one repo. The map route now uses the space's repo when none is named, as the other Dev desk routes do.
