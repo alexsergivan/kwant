@@ -642,9 +642,15 @@ async fn a_bot_reads_a_linked_folder_but_never_writes_there() {
         ("Write", json!({"file_path": file, "content": "x"})),
         ("Edit", json!({"file_path": file, "old_string": "core", "new_string": "x"})),
         ("Bash", json!({"command": format!("rm -rf {}", engine.display())})),
-        ("Bash", json!({"command": format!("cd {} && git commit -am x && git push", engine.display())})),
     ] {
         assert_eq!(ask(&w, linked_dirs.clone(), tool, input.clone()).await, (false, kwnt::mcp::builtin_tools::LINKED_READ_ONLY.to_string()), "{tool} {input}");
+    }
+    // git never runs there, even to read: it gets its own line that says what to use instead
+    for command in [
+        format!("git -C {} status", engine.display()),
+        format!("cd {} && git commit -am x && git push", engine.display()),
+    ] {
+        assert_eq!(ask(&w, linked_dirs.clone(), "Bash", json!({"command": command})).await, (false, kwnt::mcp::builtin_tools::LINKED_NO_GIT.to_string()), "{command}");
     }
     assert_eq!(std::fs::read_to_string(engine.join("src/lib.rs")).unwrap(), "pub fn core() {}\n");
 }

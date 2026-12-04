@@ -1478,13 +1478,18 @@ async fn decide(session: &PermissionSession, args: &Value, smart: bool, grant: O
                 .unwrap_or((mcp::builtin_tools::BuiltinDecision::Ask { outside_folder: false }, None, mcp::builtin_tools::LinkedCall::None))
             };
             // project-map-linked (B2a): bots only read linked folders, approvals on or off
-            if let mcp::builtin_tools::LinkedCall::Write(at) = linked {
-                tracing::info!(kwant = %session.kwant_id, tool = %tool_name, folder = %at.display(), "refused a call that would change a linked folder");
+            let refused = match linked {
+                mcp::builtin_tools::LinkedCall::Write(at) => Some((at, mcp::builtin_tools::LINKED_READ_ONLY)),
+                mcp::builtin_tools::LinkedCall::Git(at) => Some((at, mcp::builtin_tools::LINKED_NO_GIT)),
+                _ => None,
+            };
+            if let Some((at, line)) = refused {
+                tracing::info!(kwant = %session.kwant_id, tool = %tool_name, folder = %at.display(), "refused a call that would change a linked folder or run git there");
                 let call = mcp::BuiltinCall { cwd: folder.or_else(|| session.cwd.clone()).map(|f| f.display().to_string()), outside_folder: true };
                 let req = noted_request(session, tool_name, "", tool_name, &input, Some(call));
                 session.ctx.approver.note(&req, "denied", None).await;
                 session.ctx.record(json!({"id": tool_use_id, "name": tool_name, "server": "", "tool": tool_name, "arguments": input, "status": "denied"}));
-                return json!({"behavior": "deny", "message": mcp::builtin_tools::LINKED_READ_ONLY});
+                return json!({"behavior": "deny", "message": line});
             }
             match decision {
                 mcp::builtin_tools::BuiltinDecision::Allow => {

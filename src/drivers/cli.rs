@@ -650,7 +650,7 @@ pub(crate) fn linked_block(input: &TurnInput) -> String {
     let list: Vec<String> = dirs.iter().map(|d| d.display().to_string()).collect();
     format!(
         "\n\nThe person linked these folders to your Dev project: {}. Read and search them when the work needs it, \
-but change files only in your own folder: linked folders are read-only for bots, and kwnt refuses writing there.",
+but change files only in your own folder: linked folders are read-only for bots, and kwant refuses any change there.",
         list.join(", ")
     )
 }
