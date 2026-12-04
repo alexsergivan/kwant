@@ -1006,6 +1006,9 @@ async fn a_fifth_socket_for_one_guest_is_refused_and_closing_one_frees_its_place
     let (code, host) = make(&t, json!({ "title": "Tabs" })).await;
     let addr = t.state.pocket.listener.addr().expect("the guest listener runs");
     let (id, key) = joined(&t, &code, "Mia").await;
+    // Ola joins before Mia's tabs open: a join pushes a roster frame to every open socket,
+    // which the tabs would otherwise read in place of the advance below
+    let (_, ola_key) = joined(&t, &code, "Ola").await;
     let mia = (guest::guest_cookie(&code), key.clone());
     let viewer = format!("g:{id}");
     assert_eq!(pocket::sockets::PER_VIEWER, 4);
@@ -1025,7 +1028,6 @@ async fn a_fifth_socket_for_one_guest_is_refused_and_closing_one_frees_its_place
     // Polling still answers her, as the page falls back to it
     assert_eq!(guest_state(&t, &code, &key).await.status, StatusCode::OK);
     // Another guest and the host have their own count
-    let (_, ola_key) = joined(&t, &code, "Ola").await;
     let mut ola = ws_connect(addr, &code, Some((guest::guest_cookie(&code), ola_key)), None, None).await;
     next_state(&mut ola).await;
     let mut hws = ws_connect(addr, &code, None, Some(host.as_str()), Some("host")).await;

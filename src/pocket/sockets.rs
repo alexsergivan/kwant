@@ -117,14 +117,14 @@ mod tests {
     #[test]
     fn an_early_return_or_a_panic_frees_the_slot() {
         let s = Arc::new(Sockets::default());
-        fn serve(slot: Slot, fail_early: bool) -> bool {
+        fn serve(slot: Slot, fail_early: bool) -> Option<()> {
             let _slot = slot;
             if fail_early {
-                return false;
+                return None;
             }
-            true
+            Some(())
         }
-        assert!(!serve(s.take("AB12", "g:mia").unwrap(), true));
+        assert!(serve(s.take("AB12", "g:mia").unwrap(), true).is_none());
         assert_eq!(s.open("AB12", "g:mia"), (0, 0));
         let slot = s.take("AB12", "g:mia").unwrap();
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
