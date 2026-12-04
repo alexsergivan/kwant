@@ -29,13 +29,18 @@ const SERVERS = [
   { id: 'srv_gh', name: 'github', transport: 'http', enabled: true, args: [], env: {}, headers: {}, command: null, url: 'https://x.test', timeout_secs: 30, created_at: null, oauth: { connected: true, expires_at: null } },
   { id: 'srv_old', name: 'old-crm', transport: 'stdio', enabled: false, args: [], env: {}, headers: {}, command: 'crm', url: null, timeout_secs: 30, created_at: null },
 ];
-const api = { servers: SERVERS, ids: ['srv_shop', 'srv_gh'], fail: false, calls: [] };
+// `byKwant` gives another bot its own ids; `gate` holds that bot's ids until released (a slow load).
+const api = { servers: SERVERS, ids: ['srv_shop', 'srv_gh'], fail: false, calls: [], byKwant: {}, gate: null };
 const json = (v, status = 200) => new Response(JSON.stringify(v), { status, headers: { 'Content-Type': 'application/json' } });
 g.fetch = dom.window.fetch = async (url, init = {}) => {
   api.calls.push([String(url), init.method || 'GET']);
   if (api.fail && /mcp/.test(String(url))) return json({ error: 'no' }, 500);
   if (String(url) === '/api/mcp/servers') return json(api.servers);
-  if (/\/api\/kwants\/[^/]+\/mcp-servers$/.test(String(url))) return json({ server_ids: api.ids });
+  const k = String(url).match(/\/api\/kwants\/([^/]+)\/mcp-servers$/);
+  if (k) {
+    if (api.gate && api.gate.kwant === k[1]) await api.gate.p;
+    return json({ server_ids: api.byKwant[k[1]] ?? api.ids });
+  }
   if (String(url) === '/api/settings') return json({});
   return json([]);
 };
@@ -68,7 +73,7 @@ const mount = async (el) => {
   return { host, root, done };
 };
 const click = async (el) => { el.dispatchEvent(new window.MouseEvent('click', { bubbles: true })); await tick(); await tick(); };
-const reset = () => { api.servers = SERVERS; api.ids = ['srv_shop', 'srv_gh']; api.fail = false; api.calls = []; };
+const reset = () => { api.servers = SERVERS; api.ids = ['srv_shop', 'srv_gh']; api.fail = false; api.calls = []; api.byKwant = {}; api.gate = null; };
 
 const toolsProps = (over = {}) => ({
   kwantId: 'k_fay', botName: 'Fay', model: 'auto', approvalsOff: false,
@@ -177,6 +182,59 @@ test('tab: only the newest of two quick saves decides; an older failure does not
   done();
 });
 
+test('tab: an older save accepted, a newer one refused → the switches show what the server holds (QA D3)', async () => {
+  reset();
+  const pending = [];
+  const { host, done } = await mount(h(m.PanelTools, toolsProps({ save: (_id, ids) => new Promise((r) => pending.push({ ids, r })) })));
+  await tick(5);
+  await click(host.querySelector('[data-tool-switch="srv_shop"]'));
+  await click(host.querySelector('[data-tool-switch="srv_gh"]'));
+  assert.deepEqual(pending.map((p) => p.ids), [['srv_gh'], []]);
+  pending[0].r();
+  await tick(); await tick();
+  pending[1].r('HTTP 500');
+  await tick(); await tick();
+  const on = (id) => host.querySelector(`[data-tool-switch="${id}"]`).getAttribute('aria-checked');
+  assert.equal(on('srv_shop'), 'false', 'the older, accepted save switched shop off');
+  assert.equal(on('srv_gh'), 'true', 'the refused newer save goes back to the accepted list, not the first one');
+  assert.match(host.querySelector('[role=status]').textContent, /Couldn’t save, so the switch went back\. HTTP 500/);
+  done();
+});
+
+test('tab: switching bots mid-load never shows or saves the previous bot’s switches under the new name (QA H)', async () => {
+  reset();
+  const pending = [];
+  const save = (id, ids) => new Promise((r) => pending.push({ id, ids, r }));
+  const a = await mount(h(m.PanelTools, toolsProps({ save })));
+  await tick(5);
+  await click(a.host.querySelector('[data-tool-switch="srv_shop"]'));
+  assert.deepEqual(pending.map((p) => [p.id, p.ids]), [['k_fay', ['srv_gh']]], 'a save for Fay is on the way');
+
+  let release;
+  api.byKwant.k_pike = ['srv_shop', 'srv_old'];
+  api.gate = { kwant: 'k_pike', p: new Promise((r) => (release = r)) };
+  await act(() => a.root.render(h(m.PanelTools, toolsProps({ kwantId: 'k_pike', botName: 'Pike', save }))));
+  assert.match(a.host.querySelector('h3').textContent, /Pike’s tools/);
+  assert.equal(a.host.querySelector('[data-tool-switch]'), null, 'no switches until Pike’s own ids arrive');
+  assert.ok(a.host.querySelector('[data-tools-loading]'));
+  assert.doesNotMatch(a.host.querySelector('h3').textContent, /on$/, 'no count from Fay’s list');
+
+  pending[0].r('HTTP 500'); // Fay's save fails after the switch: nothing of it lands on Pike
+  await tick(); await tick();
+  assert.notEqual(a.host.querySelector('[data-tools-save]').getAttribute('data-tools-save'), 'failed');
+
+  release();
+  await tick(5);
+  const on = (id) => a.host.querySelector(`[data-tool-switch="${id}"]`).getAttribute('aria-checked');
+  assert.equal(on('srv_shop'), 'true');
+  assert.equal(on('srv_gh'), 'false', 'Pike’s list, not Fay’s');
+  await click(a.host.querySelector('[data-tool-switch="srv_gh"]'));
+  assert.deepEqual([pending[1].id, pending[1].ids], ['k_pike', ['srv_shop', 'srv_old', 'srv_gh']], 'a flip saves Pike’s own list to Pike');
+  pending[1].r();
+  await tick(); await tick();
+  a.done();
+});
+
 test('tab: built-in Browser and Terminal are read-only rows with the approval wording', async () => {
   reset();
   const html = m.renderToStaticMarkup(h(m.PanelTools, toolsProps({ approvalsOff: true })));
@@ -216,10 +274,23 @@ test('tab: servers list with state and Manage servers; none → "No tool servers
   assert.match(c.host.querySelector('[data-tools-error]').textContent, /Couldn’t load the tool servers\./);
   assert.equal(c.host.querySelector('[data-tool-switch]'), null, 'no switches without this bot’s ids (an empty save would switch all off)');
   api.fail = false;
-  await click([...c.host.querySelectorAll('button')].find((x) => x.textContent === 'Retry'));
+  const retry = [...c.host.querySelectorAll('button')].find((x) => x.textContent === 'Retry');
+  retry.focus();
+  await click(retry);
   await tick(5);
   assert.ok(c.host.querySelector('[data-tool-switch="srv_shop"]'));
+  assert.equal(document.activeElement, c.host.querySelector('[data-tool-switch="srv_shop"]'), 'focus lands on the first switch, not the page (QA G2b)');
   c.done();
+
+  // No servers after a Retry: focus goes to the Servers heading
+  api.fail = true;
+  const e = await mount(h(m.PanelTools, toolsProps()));
+  await tick(5);
+  api.fail = false; api.servers = []; api.ids = [];
+  await click([...e.host.querySelectorAll('button')].find((x) => x.textContent === 'Retry'));
+  await tick(5);
+  assert.match(document.activeElement.textContent, /^Servers/);
+  e.done();
 });
 
 test('tab: a new refreshKey (Edit bot or the servers screen closed) loads the switches again', async () => {
@@ -261,6 +332,11 @@ test('tab log: rows name, args, failed, seconds; 20 then Full log; a click shows
   assert.equal(rows().length, 20);
   assert.match(rows()[0].textContent, /web_search f24\.csvFailed2\.0 s/);
   assert.match(rows()[1].textContent, /read_file f23\.csv2\.0 s/);
+  // WCAG 2.5.3: no aria-label; the name is the visible text first, then the status and time for screen readers
+  assert.equal(rows()[0].getAttribute('aria-label'), null);
+  assert.match(rows()[0].textContent, /^web_search f24\.csvFailed2\.0 s, .+\. Show its reply$/);
+  assert.match(rows()[1].textContent, /^read_file f23\.csv2\.0 s, Done, .+\. Show its reply$/);
+  assert.match(rows()[1].querySelector('.sr-only').textContent, /^, Done, /);
   const fullBtn = host.querySelector('[data-full-log]');
   assert.equal(fullBtn.getAttribute('aria-expanded'), 'false');
   assert.match(fullBtn.textContent, /Full log \(25\)/);

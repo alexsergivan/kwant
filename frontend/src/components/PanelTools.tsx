@@ -2,7 +2,7 @@
 // each server's state with Manage servers, and the tool log built from this chat's loaded `tool_calls`.
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, Ban, CheckCircle2, Globe, Info, Loader2, RotateCw, Server, ShieldCheck, SquareTerminal, Wrench } from 'lucide-react';
-import { EngineKeys, McpServer, humanizeToolName, mcpSupportFor, serverSwitch, toggleServerId } from '../mcp';
+import { EngineKeys, McpServer, mcpSupportFor, serverSwitch, toggleServerId } from '../mcp';
 import { TOOL_LOG_SHOWN, ToolLogEntry, toolArgLine } from '../panel';
 import { timeText } from '../clock';
 import { Button } from './Button';
@@ -35,7 +35,8 @@ export interface PanelToolsProps {
   onJump: (messageId: string) => void;
 }
 
-type Loaded = { servers: McpServer[]; ids: string[] };
+/** `kwantId` is whose lists these are: another bot's lists never show (or save) under this bot's name. */
+type Loaded = { kwantId: string; servers: McpServer[]; ids: string[] };
 type SaveState = { kind: 'idle' } | { kind: 'saving' } | { kind: 'saved' } | { kind: 'failed'; line: string };
 
 const CALL: Record<string, { Icon: typeof CheckCircle2; label: string; cls: string }> = {
@@ -57,7 +58,9 @@ const builtIns = (approvalsOff: boolean) => [
 export const SAVED_CLEAR_MS = 4000;
 
 export const PanelTools: React.FC<PanelToolsProps> = ({ kwantId, botName, avatar, model, approvalsOff, save, onManageServers, onAddServer, refreshKey = 0, log, onJump }) => {
-  const [loaded, setLoaded] = useState<Loaded | null>(null);
+  const [held, setLoaded] = useState<Loaded | null>(null);
+  // Only this bot's lists count: while another bot's are still held (its load is on the way), show Loading
+  const loaded = held && held.kwantId === kwantId ? held : null;
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [keys, setKeys] = useState<EngineKeys>({ anthropic: false, openai: false, xai: false });
@@ -66,6 +69,13 @@ export const PanelTools: React.FC<PanelToolsProps> = ({ kwantId, botName, avatar
   // The list the server last accepted, where a failed switch goes back to; and which save is the newest.
   const savedIds = useRef<string[]>([]);
   const seq = useRef(0);
+  // The bot on screen now, so a save that finishes after a switch to another bot changes nothing here
+  const bot = useRef(kwantId);
+  bot.current = kwantId;
+  // Retry was pressed: when the lists arrive, focus goes to the first switch (or the Servers heading), not to the page
+  const refocus = useRef(false);
+  const toolsList = useRef<HTMLUListElement>(null);
+  const serversHeading = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -79,12 +89,13 @@ export const PanelTools: React.FC<PanelToolsProps> = ({ kwantId, botName, avatar
         if (cancelled) return;
         if (!Array.isArray(servers) || !Array.isArray(d?.server_ids)) throw new Error('shape');
         savedIds.current = d.server_ids;
-        setLoaded({ servers, ids: d.server_ids });
+        setLoaded({ kwantId, servers, ids: d.server_ids });
       })
       .catch(() => {
         if (!cancelled) {
           setLoaded(null);
           setFailed(true);
+          refocus.current = false;
         }
       });
     return () => {
@@ -105,6 +116,12 @@ export const PanelTools: React.FC<PanelToolsProps> = ({ kwantId, botName, avatar
 
   useEffect(() => setSaveState({ kind: 'idle' }), [kwantId]);
 
+  useEffect(() => {
+    if (!loaded || !refocus.current) return;
+    refocus.current = false;
+    (toolsList.current?.querySelector<HTMLElement>('[role=switch]:not([disabled])') ?? serversHeading.current)?.focus();
+  }, [loaded]);
+
   // "Saved" says its piece and goes; saving and failed lines stay until the next switch
   useEffect(() => {
     if (saveState.kind !== 'saved') return;
@@ -116,6 +133,7 @@ export const PanelTools: React.FC<PanelToolsProps> = ({ kwantId, botName, avatar
     async (id: string) => {
       if (!loaded) return;
       const next = toggleServerId(loaded.ids, id);
+      const forBot = kwantId;
       const mine = ++seq.current;
       setLoaded({ ...loaded, ids: next });
       setSaveState({ kind: 'saving' });
@@ -125,7 +143,12 @@ export const PanelTools: React.FC<PanelToolsProps> = ({ kwantId, botName, avatar
       } catch {
         line = 'Couldn’t reach kwant.';
       }
-      if (mine !== seq.current) return; // a newer switch is saving the whole list again
+      if (bot.current !== forBot) return; // another bot is on screen now; its lists came from the server
+      if (mine !== seq.current) {
+        // A newer switch is saving the whole list again; if this one was accepted, that's where a failed newer one goes back to
+        if (!line) savedIds.current = next;
+        return;
+      }
       if (line) {
         setLoaded((l) => (l ? { ...l, ids: savedIds.current } : l));
         const why = line.replace(/^Saved, but /, '');
@@ -164,7 +187,7 @@ export const PanelTools: React.FC<PanelToolsProps> = ({ kwantId, botName, avatar
         </p>
       )}
 
-      <ul className="px-2" aria-label={`${botName}’s tools`}>
+      <ul ref={toolsList} className="px-2" aria-label={`${botName}’s tools`}>
         {builtIns(approvalsOff).map(({ id, name, line, Icon }) => (
           <li key={id} className="flex items-center gap-3 px-2 py-2 border-b border-hairline" data-tool-builtin={id}>
             <Icon size={16} aria-hidden="true" className="shrink-0 text-zinc-400" />
@@ -212,7 +235,7 @@ export const PanelTools: React.FC<PanelToolsProps> = ({ kwantId, botName, avatar
         {saveState.kind === 'failed' && <span className="text-bad">Couldn’t save, so the switch went back. {saveState.line}</span>}
       </p>
 
-      <h3 className={heading}>
+      <h3 ref={serversHeading} tabIndex={-1} className={`${heading} focus:outline-none`}>
         <span>Servers</span>
         {loaded && servers.length > 0 && (
           <Button size="sm" className="ml-auto -mr-2.5" onClick={onManageServers} data-manage-servers="">
@@ -223,7 +246,11 @@ export const PanelTools: React.FC<PanelToolsProps> = ({ kwantId, botName, avatar
       {failed ? (
         <div className="mx-4 flex items-center gap-2 text-meta text-bad" data-tools-error="">
           <span className="flex-1">Couldn’t load the tool servers.</span>
-          <Button size="sm" edge onClick={() => setAttempt((a) => a + 1)}>
+          <Button size="sm" edge onClick={() => {
+              refocus.current = true;
+              setAttempt((a) => a + 1);
+            }}
+          >
             <RotateCw size={13} aria-hidden="true" />
             Retry
           </Button>
@@ -278,13 +305,13 @@ export const PanelTools: React.FC<PanelToolsProps> = ({ kwantId, botName, avatar
             const name = call.server ? `${call.server}.${call.tool ?? call.name}` : call.tool ?? call.name;
             const args = toolArgLine(call.arguments);
             const when = timeText(at);
+            const secs = seconds(call.duration_ms);
             return (
               <li key={key}>
                 <button
                   type="button"
                   onClick={() => onJump(messageId)}
                   title="Show its reply in the chat"
-                  aria-label={`${humanizeToolName(call.tool ?? call.name)}${args ? ` ${args}` : ''}, ${st.label}${when ? `, ${when}` : ''}. Show its reply`}
                   data-tool-log-row={messageId}
                   className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-left cursor-pointer hover:bg-ink/[0.04] focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
                 >
@@ -295,7 +322,9 @@ export const PanelTools: React.FC<PanelToolsProps> = ({ kwantId, botName, avatar
                   </span>
                   {call.status === 'error' && <span className="shrink-0 text-meta text-bad">Failed</span>}
                   {call.status === 'denied' && <span className="shrink-0 text-meta text-zinc-400">Denied</span>}
-                  <span className="shrink-0 font-mono text-meta text-zinc-400 tabular-nums">{seconds(call.duration_ms) || when}</span>
+                  <span className="shrink-0 font-mono text-meta text-zinc-400 tabular-nums">{secs || when}</span>
+                  {/* The name starts with what's on screen (WCAG 2.5.3), then what isn't */}
+                  <span className="sr-only">{`${call.status === 'error' || call.status === 'denied' ? '' : `, ${st.label}`}${secs && when ? `, ${when}` : ''}. Show its reply`}</span>
                 </button>
               </li>
             );
