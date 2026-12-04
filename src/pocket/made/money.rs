@@ -64,7 +64,7 @@ fn marks() -> Vec<(String, Vec<&'static str>)> {
             }
         }
     }
-    m.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+    m.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
     m
 }
 
