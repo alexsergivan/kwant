@@ -157,9 +157,16 @@ async fn the_guest_port_is_closed_with_no_pocket_and_opens_on_create() {
 #[test]
 fn the_off_refusals_name_a_page_that_exists() {
     let page = pocket::SWITCH_PAGE.strip_prefix("Settings › All spaces › ").expect("an All spaces page");
+    // The page names live in nav.ts (APP_SETTINGS_PAGE_LABELS, shared with Pip's screen path);
+    // SpaceSettings.tsx lists each All spaces page by its key there.
+    let nav = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/frontend/src/nav.ts")).unwrap();
+    let start = nav.find("export const APP_SETTINGS_PAGE_LABELS").expect("APP_SETTINGS_PAGE_LABELS");
+    let labels = &nav[start..start + nav[start..].find("};").expect("end of APP_SETTINGS_PAGE_LABELS")];
+    let line = labels.lines().find(|l| l.contains(&format!(": '{page}'"))).unwrap_or_else(|| panic!("{page:?} is not an All spaces page:\n{labels}"));
+    let key = line.trim().split(':').next().unwrap().trim();
     let tsx = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/frontend/src/components/SpaceSettings.tsx")).unwrap();
     let start = tsx.find("export const APP_PAGES").expect("APP_PAGES");
     let pages = &tsx[start..start + tsx[start..].find("];").expect("end of APP_PAGES")];
-    assert!(pages.contains(&format!("label: '{page}'")), "{page:?} is not an All spaces page:\n{pages}");
+    assert!(pages.contains(&format!("label: APP_SETTINGS_PAGE_LABELS.{key}")), "{page:?} ({key}) is not listed under All spaces:\n{pages}");
     assert_eq!(ALL_OFF, format!("Pocket apps are off. Turn them on in {}.", pocket::SWITCH_PAGE));
 }

@@ -1,0 +1,20 @@
+{
+  "version": "0.10.8",
+  "date": "2026-12-04",
+  "highlights": [
+    {
+      "id": "pip-knows-more",
+      "title": "Pip knows more",
+      "text": "Ask Pip what's new across several versions, like \"0.10.1 - 0.10.6\", or what an update fixed. Pip knows everyday words for things, and from the Pip panel it knows which screen you're on.",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": [
+    "With Dev mode on, coding teams can pick the Superpowers Framework: a design and a plan you approve, then tests first and a review per task.",
+    "When the pre-push check holds a push, the bot hears which try it is, and after the last try it tells you what's still open.",
+    "The pre-push card now marks which findings hold the push and says what to do next.",
+    "Pip gets each new version's instructions when kwant starts, unless you edited them yourself.",
+    "kwant answers sooner after it starts: Pip's first check now waits 10 seconds instead of running during startup"
+  ]
+}
