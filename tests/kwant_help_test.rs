@@ -132,3 +132,66 @@ async fn live_never_carries_a_key_an_email_or_an_account_id() {
         assert!(live.contains("Claude account") && live.contains("Codex account"), "{live}");
     }
 }
+
+#[tokio::test]
+async fn versions_screen_and_page_reach_the_bot() {
+    let env = setup().await;
+    turn(&env, "tok", &env.a, true).await;
+    // pip-smarter: Oleks's question gets every version in the range
+    let (a, err) = ask(&env, "tok", json!({"question": "What's is new in kwant 0.10.1 - 0.10.6?"})).await;
+    assert!(!err, "{a}");
+    assert_eq!(a["kind"], "versions", "{a}");
+    assert_eq!(a["versions"].as_array().unwrap().len(), 6, "{a}");
+    // the screen makes "it" mean the screen's own thing; a bad screen is ignored, never an error
+    let (here, err) = ask(&env, "tok", json!({"question": "How do I turn it off?", "screen": {"id": "jar", "path": ["Idea jar"]}})).await;
+    assert!(!err && here["found"] == true, "{here}");
+    let (bad, err) = ask(&env, "tok", json!({"question": "How do I turn it off?", "screen": {"id": "../../etc", "path": "x"}})).await;
+    assert!(!err && bad.is_object(), "{bad}");
+    // tell me more: an id from the answer gives its full text; an unknown id is an error
+    let id = here["matches"][0]["id"].as_str().unwrap().to_string();
+    let (more, err) = ask(&env, "tok", json!({"page": id})).await;
+    assert!(!err, "{more}");
+    assert_eq!((more["kind"].clone(), more["id"].clone()), (json!("page"), json!(id)));
+    assert!(more["more_md"].as_str().is_some_and(|m| !m.is_empty() && m.chars().count() <= 1500), "{more}");
+    let (e, err) = ask(&env, "tok", json!({"page": "no-such-page"})).await;
+    assert!(err, "{e}");
+}
+
+/// pip-smarter P2: in Pip's turn, the screen the person asked from is kwant_help's `screen` when
+/// the bot passes none (or a bad one); a screen the bot passes itself wins. Turns without one
+/// (every other bot's) answer as before.
+#[tokio::test]
+async fn the_turns_screen_is_kwant_helps_default_screen() {
+    let env = setup().await;
+    turn(&env, "tok-plain", &env.a, true).await;
+    let jar = kwnt::kwant_manual::Screen { id: "jar".into(), path: vec!["Idea jar".into()] };
+    env.state.self_tools.lock().await.insert(
+        "tok-pip".into(),
+        SelfScope {
+            kwant_id: env.a.clone(),
+            kwant_name: "Pip".into(),
+            origin: Some(TurnOrigin { direct_kwant_id: Some(env.a.clone()), ..Default::default() }),
+            turn_id: Some("turn-tok-pip".into()),
+            guide_screen: Some(jar),
+            ..Default::default()
+        },
+    );
+    let q = "How do I turn it off?";
+    let (on_jar, _) = ask(&env, "tok-plain", json!({"question": q, "screen": {"id": "jar", "path": ["Idea jar"]}})).await;
+    let (nowhere, _) = ask(&env, "tok-plain", json!({"question": q})).await;
+    assert_ne!(on_jar["matches"][0]["id"], nowhere["matches"][0]["id"], "the screen changes the answer: {on_jar} / {nowhere}");
+
+    // No screen from the bot: the turn's
+    let (pip, err) = ask(&env, "tok-pip", json!({"question": q})).await;
+    assert!(!err);
+    assert_eq!(pip, on_jar);
+    // A bad one from the bot is ignored, so the turn's stands
+    let (pip_bad, err) = ask(&env, "tok-pip", json!({"question": q, "screen": {"id": "../../etc", "path": "x"}})).await;
+    assert!(!err);
+    assert_eq!(pip_bad, on_jar);
+    // The bot's own valid screen wins
+    let apps = json!({"id": "settings/apps", "path": ["Settings", "This space", "Apps & accounts"]});
+    let (pip_apps, _) = ask(&env, "tok-pip", json!({"question": q, "screen": apps})).await;
+    let (plain_apps, _) = ask(&env, "tok-plain", json!({"question": q, "screen": apps})).await;
+    assert_eq!(pip_apps, plain_apps);
+}

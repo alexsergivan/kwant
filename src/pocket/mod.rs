@@ -58,7 +58,7 @@ use tokio::sync::broadcast;
 /// The switch: pocket apps run only while this setting is `on` or names a kit ([`Switch`]).
 pub const SETTING: &str = "pocket_apps";
 /// Where the person turns pocket apps on, as the "Pocket apps are off" refusals name it
-/// (pocket-off-page-name): the "Bots on their own" page under All spaces in SpaceSettings.tsx.
+/// (pocket-off-page-name): the "Bots on their own" page under All spaces (label in frontend/src/nav.ts, listed in SpaceSettings.tsx).
 pub const SWITCH_PAGE: &str = "Settings › All spaces › Bots on their own";
 /// pocket-default-on (0.10.0): what a missing `pocket_apps` means. Only a missing row: a stored
 /// value (`off`, a list, even an empty one) is read as stored, and a failed read is off.

@@ -97,7 +97,8 @@
       "booking desk",
       "book a slot",
       "appointments",
-      "booking"
+      "booking",
+      "front desk"
     ]
   },
   {
@@ -171,7 +172,11 @@
       "codex account",
       "grok account",
       "claude subscription",
-      "connect claude"
+      "connect claude",
+      "openai key",
+      "openai api key",
+      "anthropic api key",
+      "xai api key"
     ]
   },
   {
@@ -299,6 +304,9 @@
     ],
     "tools": [
       "space_docs"
+    ],
+    "screens": [
+      "chat/bot"
     ]
   },
   {
@@ -385,6 +393,24 @@
     ]
   },
   {
+    "id": "bots-on-their-own",
+    "kind": "setting",
+    "title": "Bots on their own",
+    "summary": "Settings › All spaces › Bots on their own holds the switches for what bots do without you: Pocket apps, their own tools, the Mission board, the idea jar, Flight School, learning from earlier work and working ahead while you're away.",
+    "path": [
+      "Settings",
+      "All spaces",
+      "Bots on their own"
+    ],
+    "screen_id": "settings/app/bots",
+    "url": "https://kwant.si/docs/spaces#settings",
+    "keywords": [
+      "bots on their own",
+      "what do bots on their own do",
+      "autonomy settings"
+    ]
+  },
+  {
     "id": "own-tools-switch",
     "kind": "setting",
     "title": "Bots can use their own tools",
@@ -423,6 +449,9 @@
       "task board",
       "show the mission board",
       "missions"
+    ],
+    "screens": [
+      "board"
     ]
   },
   {
@@ -442,7 +471,12 @@
     "keywords": [
       "idea jar",
       "drop an idea",
-      "ideas"
+      "ideas",
+      "turn off the idea jar",
+      "turn on the idea jar"
+    ],
+    "screens": [
+      "jar"
     ]
   },
   {
@@ -562,7 +596,8 @@
       "import bots",
       "export a space",
       "backup",
-      "import & export"
+      "import & export",
+      "back up my data"
     ]
   },
   {
@@ -667,7 +702,8 @@
       "browser",
       "browse the web",
       "open a website",
-      "watch the bot browse"
+      "watch the bot browse",
+      "give a bot a browser"
     ],
     "tools": [
       "browser_open",
@@ -763,6 +799,594 @@
     ],
     "tools": [
       "method_doc"
+    ]
+  },
+  {
+    "id": "about-kwant",
+    "kind": "howto",
+    "title": "What kwant does",
+    "summary": "kwant runs your own team of AI bots. Chat with them in channels, teams and direct chats, give them routines, documents and apps, and they hand work to each other. It's open source (AGPL-3.0); you bring the AI: a Claude, Codex or Grok login or an API key.",
+    "path": [],
+    "url": "https://kwant.si/docs/quickstart",
+    "keywords": [
+      "what can kwant do",
+      "what is kwant",
+      "what does kwant do",
+      "about kwant",
+      "is kwant free",
+      "how much does kwant cost",
+      "kwant price"
+    ]
+  },
+  {
+    "id": "bot-delete",
+    "kind": "howto",
+    "title": "Delete a bot",
+    "summary": "Open the bot's chat and press Edit in its header (or the pencil next to it in the sidebar), then Delete bot. kwant asks “Delete <name>?” first and offers to export the bot.",
+    "path": [
+      "Edit",
+      "Delete bot"
+    ],
+    "screens": [
+      "chat/bot"
+    ],
+    "url": "https://kwant.si/docs/bots-and-teams#edit",
+    "keywords": [
+      "delete a bot",
+      "remove a bot",
+      "delete bot",
+      "get rid of a bot"
+    ]
+  },
+  {
+    "id": "bot-model",
+    "kind": "howto",
+    "title": "Change a bot's model",
+    "summary": "Open the bot's chat, press Edit in its header and, on the Profile tab, pick the AI and the Model (and the Account it uses). Press Save changes.",
+    "path": [
+      "Edit",
+      "Profile",
+      "Model"
+    ],
+    "screens": [
+      "chat/bot"
+    ],
+    "url": "https://kwant.si/docs/bots-and-teams#edit",
+    "keywords": [
+      "change a bot's model",
+      "change model",
+      "switch model",
+      "which model",
+      "change its model",
+      "pick a model"
+    ]
+  },
+  {
+    "id": "bot-good-for",
+    "kind": "howto",
+    "title": "What a bot is good for",
+    "summary": "A bot's Good for list says what to send it and Not for what never to send it; channels read both when they pick who answers. See or change them with Edit in the bot's chat header.",
+    "path": [
+      "Edit",
+      "Good for"
+    ],
+    "screens": [
+      "chat/bot"
+    ],
+    "url": "https://kwant.si/docs/bots-and-teams#good-for",
+    "keywords": [
+      "what can this bot do",
+      "good for",
+      "not for",
+      "what is this bot for",
+      "bot skills"
+    ]
+  },
+  {
+    "id": "channel-make",
+    "kind": "howto",
+    "title": "Make a channel",
+    "summary": "Press New channel in the sidebar under Channels (+ Channel on a wide screen), name it, tick the Bots in this channel and press Create channel. In a channel, kwant picks one of its bots to answer each message.",
+    "path": [
+      "Channels",
+      "New channel"
+    ],
+    "screens": [
+      "chat/general",
+      "chat/channel"
+    ],
+    "url": "https://kwant.si/docs/bots-and-teams#channels-teams",
+    "keywords": [
+      "make a channel",
+      "create a channel",
+      "new channel",
+      "add a channel"
+    ]
+  },
+  {
+    "id": "channel-bots",
+    "kind": "howto",
+    "title": "Bots in a channel",
+    "summary": "You tick a channel's bots when you make it, under Bots in this channel. There's no button to add one later: @mention any bot in a message and it answers there, or make a new channel with the bots you want.",
+    "path": [
+      "Channels",
+      "New channel",
+      "Bots in this channel"
+    ],
+    "screens": [
+      "chat/general",
+      "chat/channel"
+    ],
+    "url": "https://kwant.si/docs/bots-and-teams#channels-teams",
+    "keywords": [
+      "add a bot to this channel",
+      "add a bot to a channel",
+      "bots in this channel",
+      "channel members",
+      "invite a bot to a channel"
+    ]
+  },
+  {
+    "id": "channel-who-answers",
+    "kind": "howto",
+    "title": "Who answers in a channel",
+    "summary": "In a channel such as #general, kwant picks one bot to answer each message, from each bot's title and Good for list, and the line under its name says why. @mention a bot to pick it yourself. In a team's chat the lead answers.",
+    "path": [],
+    "screens": [
+      "chat/general",
+      "chat/channel"
+    ],
+    "url": "https://kwant.si/docs/bots-and-teams#routing",
+    "keywords": [
+      "who answers",
+      "who answers in #general",
+      "who replies",
+      "who answers here"
+    ]
+  },
+  {
+    "id": "ask-one-bot",
+    "kind": "howto",
+    "title": "Ask one bot only",
+    "summary": "Type @ and the bot's name (or press the @ button, Mention a bot) at the start of your message: only that bot answers. Or open the bot's own direct chat under Direct chats.",
+    "path": [],
+    "screens": [
+      "chat/general",
+      "chat/channel",
+      "chat/team"
+    ],
+    "url": "https://kwant.si/docs/bots-and-teams#routing",
+    "keywords": [
+      "ask one bot",
+      "ask one bot only",
+      "mention a bot",
+      "@mention",
+      "ask a specific bot",
+      "talk to one bot"
+    ]
+  },
+  {
+    "id": "channel-pin",
+    "kind": "howto",
+    "title": "Pin instructions for a channel",
+    "summary": "In the channel's header press Pin, write the Channel instructions and press Save. The channel's bots follow them when they answer there. Change them later with Edit pinned instructions.",
+    "path": [
+      "Pin",
+      "Channel instructions"
+    ],
+    "screens": [
+      "chat/channel",
+      "chat/general"
+    ],
+    "url": "https://kwant.si/docs/bots-and-teams#channels-teams",
+    "keywords": [
+      "pin instructions",
+      "channel instructions",
+      "pinned instructions",
+      "pin a message"
+    ]
+  },
+  {
+    "id": "team-add-member",
+    "kind": "howto",
+    "title": "Add a member to a team",
+    "summary": "Under the team in the sidebar, press Add member and pick a bot. Or open the team's chat, press Manage team, change the Team Roster and press Save Changes.",
+    "path": [
+      "Team chats",
+      "Add member"
+    ],
+    "screens": [
+      "chat/team"
+    ],
+    "url": "https://kwant.si/docs/bots-and-teams#channels-teams",
+    "keywords": [
+      "add a member",
+      "add member",
+      "add a bot to a team",
+      "team roster",
+      "team members"
+    ]
+  },
+  {
+    "id": "team-lead",
+    "kind": "howto",
+    "title": "A team's lead",
+    "summary": "Each team has one lead bot, chosen in Manage team. In the team's chat the lead answers, hands parts to members with @mentions and reviews what comes back; for bigger questions it runs a short team discussion and sums it up.",
+    "path": [
+      "Manage team"
+    ],
+    "screens": [
+      "chat/team"
+    ],
+    "url": "https://kwant.si/docs/bots-and-teams#handoffs",
+    "keywords": [
+      "who is the lead",
+      "team lead",
+      "change the lead",
+      "how does a team work",
+      "team works together"
+    ]
+  },
+  {
+    "id": "routine-pause",
+    "kind": "setting",
+    "title": "Pause a routine",
+    "summary": "Open Settings › This space › Routines and use the switch on the routine's row (Turn off); it shows Paused until you turn it on again. The same row has Run now, History, Edit and Delete.",
+    "path": [
+      "Settings",
+      "This space",
+      "Routines"
+    ],
+    "screen_id": "settings/routines",
+    "url": "https://kwant.si/docs/routines#routines",
+    "keywords": [
+      "pause a routine",
+      "stop a routine",
+      "turn off a routine",
+      "disable a routine",
+      "resume a routine"
+    ]
+  },
+  {
+    "id": "routine-away",
+    "kind": "howto",
+    "title": "Routines while you're away",
+    "summary": "Yes. A routine runs on its schedule while kwant is running, even with the app closed in your browser, and posts in its chat. What happened while you were away waits in Inbox. Archiving a space pauses its routines.",
+    "path": [
+      "Settings",
+      "This space",
+      "Routines"
+    ],
+    "screen_id": "settings/routines",
+    "url": "https://kwant.si/docs/routines#routines",
+    "keywords": [
+      "routine while i'm away",
+      "run while i'm away",
+      "routine while away",
+      "runs when i'm away"
+    ]
+  },
+  {
+    "id": "undo",
+    "kind": "howto",
+    "title": "Undo a change",
+    "summary": "A setting has no undo button: set it back the way it was. When a bot or Pip changes something for you, its card has Undo (Pip's plan: Undo all); an import has Undo import, and a deleted routine shows Undo for a moment.",
+    "path": [],
+    "screens": [
+      "settings/*"
+    ],
+    "url": "https://kwant.si/docs/routines#actions",
+    "keywords": [
+      "undo",
+      "undo a change",
+      "revert a change",
+      "take it back",
+      "roll back a change"
+    ]
+  },
+  {
+    "id": "settings-here",
+    "kind": "howto",
+    "title": "What's in Settings",
+    "summary": "Settings has two tabs. This space: General, Apps & accounts, Bots, Teams, Documents, Skills, Routines and Import & export. All spaces: General, Bots on their own, Usage and Notifications. Each row says what it does under its name.",
+    "path": [
+      "Settings"
+    ],
+    "screens": [
+      "settings/*"
+    ],
+    "url": "https://kwant.si/docs/spaces#settings",
+    "keywords": [
+      "what can i change here",
+      "what does this setting do",
+      "settings",
+      "change settings",
+      "what is in settings"
+    ]
+  },
+  {
+    "id": "apps-connect",
+    "kind": "setting",
+    "title": "Connect an app: Gmail, Slack and more",
+    "summary": "Open Settings › This space › Apps & accounts. Under Apps, press Connect on Gmail (read mail, write drafts), Google Calendar, Slack, Notion, Shopify or GitHub, or Find any app under Another app. Then choose which bots use it.",
+    "path": [
+      "Settings",
+      "This space",
+      "Apps & accounts",
+      "Apps"
+    ],
+    "screen_id": "settings/apps",
+    "url": "https://kwant.si/docs/mcp#composio",
+    "keywords": [
+      "connect an app",
+      "connect gmail",
+      "connect slack",
+      "read my email",
+      "gmail",
+      "google calendar",
+      "notion",
+      "composio"
+    ]
+  },
+  {
+    "id": "inbox",
+    "kind": "howto",
+    "title": "Inbox",
+    "summary": "Inbox has two tabs, New and Loose ends. New shows what Needs you (approvals, questions, runs to retry) and what was Done while you were away; Loose ends lists follow-ups bots found unfinished.",
+    "path": [
+      "Inbox"
+    ],
+    "screens": [
+      "inbox"
+    ],
+    "url": "https://kwant.si/docs/routines#away",
+    "keywords": [
+      "inbox",
+      "what lands in inbox",
+      "done while you were away",
+      "loose ends"
+    ]
+  },
+  {
+    "id": "inbox-clear",
+    "kind": "howto",
+    "title": "Clear the Inbox",
+    "summary": "There's no Clear button: opening Inbox marks what's new as seen. Answer each row with Approve, Retry or Hide, or press Approve all; a step you did yourself goes with “Done, clear it from Needs you”.",
+    "path": [
+      "Inbox"
+    ],
+    "screens": [
+      "inbox"
+    ],
+    "url": "https://kwant.si/docs/routines#away",
+    "keywords": [
+      "clear inbox",
+      "clear the inbox",
+      "mark as read",
+      "empty inbox",
+      "clear needs you"
+    ]
+  },
+  {
+    "id": "needs-you",
+    "kind": "howto",
+    "title": "What “Needs you” means",
+    "summary": "Needs you lists what a bot can't finish without you: an approval, a question or a step only you can do. It shows in the sidebar (Needs you · n), on the bot's row, in Inbox and on the Mission board.",
+    "path": [
+      "Inbox",
+      "Needs you"
+    ],
+    "screens": [
+      "inbox",
+      "board"
+    ],
+    "url": "https://kwant.si/docs/mission-board#columns",
+    "keywords": [
+      "needs you",
+      "what does needs you mean",
+      "waiting for me"
+    ]
+  },
+  {
+    "id": "mission-board",
+    "kind": "howto",
+    "title": "The Mission board",
+    "summary": "The Mission board shows the tasks bots work on, as cards in columns: Ready, Working, Needs you, Review and Verified. A card reaches Verified only when a check passed. Open it with More › Mission board.",
+    "path": [
+      "More",
+      "Mission board"
+    ],
+    "screens": [
+      "board"
+    ],
+    "url": "https://kwant.si/docs/mission-board#columns",
+    "keywords": [
+      "what is the mission board",
+      "mission board",
+      "task board",
+      "columns"
+    ]
+  },
+  {
+    "id": "board-add-task",
+    "kind": "howto",
+    "title": "Add a task to the Mission board",
+    "summary": "There's no Add task button: a card appears when you ask a bot or a team for work, when a lead hands work on, and when a routine or goal runs. For work kwant should keep checking, press New goal in the Goals strip.",
+    "path": [
+      "More",
+      "Mission board"
+    ],
+    "screens": [
+      "board"
+    ],
+    "url": "https://kwant.si/docs/mission-board#missions",
+    "keywords": [
+      "add a task",
+      "new task",
+      "create a task",
+      "add a card"
+    ]
+  },
+  {
+    "id": "idea-take-do-it",
+    "kind": "howto",
+    "title": "Turn an idea's take into work",
+    "summary": "On a bot's take in the Idea jar, press Do it: kwant makes a draft mission from it and waits for your OK. Later keeps it for another day, Edit changes your idea and Look again asks for a new take.",
+    "path": [
+      "More",
+      "Idea jar",
+      "Do it"
+    ],
+    "screens": [
+      "jar"
+    ],
+    "url": "https://kwant.si/docs/idea-jar#next",
+    "keywords": [
+      "turn a take into work",
+      "do it",
+      "take into work",
+      "act on an idea"
+    ]
+  },
+  {
+    "id": "pip-hide",
+    "kind": "howto",
+    "title": "Hide Pip",
+    "summary": "Open the Pip menu and choose Hide Pip from the sidebar (on a phone, Hide Pip from here). Show Pip in the sidebar brings it back.",
+    "path": [
+      "Pip menu",
+      "Hide Pip from the sidebar"
+    ],
+    "url": "https://kwant.si/changelog#pip-guide",
+    "keywords": [
+      "hide pip",
+      "remove pip",
+      "turn off pip",
+      "show pip"
+    ]
+  },
+  {
+    "id": "pip",
+    "kind": "howto",
+    "title": "Pip, your guide to kwant",
+    "summary": "Pip lives at the bottom of the sidebar. Ask how to do anything in kwant: Pip answers from this version's manual, shows you where it is, or sets it up for you after you see the plan.",
+    "path": [],
+    "url": "https://kwant.si/changelog#pip-guide",
+    "keywords": [
+      "what can pip do",
+      "who is pip",
+      "pip",
+      "guide"
+    ]
+  },
+  {
+    "id": "self-host",
+    "kind": "howto",
+    "title": "Run kwant on your own server",
+    "summary": "Yes. kwant is one program (kwnt) for your computer or a server: a Linux server in one line, Docker Compose on a VPS, a DigitalOcean Droplet, Railway or a systemd service. Install & run has each way.",
+    "path": [],
+    "url": "https://kwant.si/docs/install#vps",
+    "keywords": [
+      "own server",
+      "self-host",
+      "self host",
+      "vps",
+      "docker",
+      "run on a server",
+      "install on a server"
+    ]
+  },
+  {
+    "id": "dictate",
+    "kind": "howto",
+    "title": "Dictate a message",
+    "summary": "Press the mic (Dictate) in the message box and speak: kwant types what you say, and you send it. It needs an OpenAI API key in Apps & accounts. Bots answer in text.",
+    "path": [],
+    "url": "https://kwant.si/changelog#dictation",
+    "keywords": [
+      "dictate",
+      "voice",
+      "talk by voice",
+      "speak to my bots",
+      "microphone",
+      "voice input"
+    ]
+  },
+  {
+    "id": "task-verified",
+    "kind": "howto",
+    "title": "When a task is Verified",
+    "summary": "A task becomes Verified only when its checks pass: a command that succeeds, a web address that answers, a file that exists, a teammate's review, or you pressing Verify. A bot can't verify its own work.",
+    "path": [
+      "More",
+      "Mission board",
+      "Verified"
+    ],
+    "screens": [
+      "board"
+    ],
+    "url": "https://kwant.si/docs/mission-board#verified",
+    "keywords": [
+      "when is a task verified",
+      "verified",
+      "what does verified mean",
+      "verify a task"
+    ]
+  },
+  {
+    "id": "idea-jar-who",
+    "kind": "howto",
+    "title": "Who reads your ideas",
+    "summary": "Every 10 minutes kwant gives the oldest new idea in each space's jar to the first free bot: the bot named in the idea, then the space's lead, then the rest. Up to 3 takes per space a day by default; change it in Settings.",
+    "path": [
+      "More",
+      "Idea jar"
+    ],
+    "screens": [
+      "jar"
+    ],
+    "url": "https://kwant.si/docs/idea-jar#who",
+    "keywords": [
+      "who reads my ideas",
+      "who looks at my ideas",
+      "how often",
+      "which bot reads ideas"
+    ]
+  },
+  {
+    "id": "bot-stuck",
+    "kind": "howto",
+    "title": "When a bot doesn't answer",
+    "summary": "Look at the dot on the bot's avatar: Working (pulsing) means a turn is running, Needs you (amber) means a question or approval waits for you, Queued means work waits its turn, and Can't run (grey) means no account works here yet.",
+    "path": [],
+    "screens": [
+      "chat/bot"
+    ],
+    "url": "https://kwant.si/docs/bots-and-teams#status-dots",
+    "keywords": [
+      "bot not answering",
+      "bot is stuck",
+      "bot doesn't answer",
+      "bot not responding",
+      "status dots"
+    ]
+  },
+  {
+    "id": "team-vs-channel",
+    "kind": "howto",
+    "title": "Teams and channels",
+    "summary": "A channel (like #general) is a shared chat where kwant picks one of its bots to answer each message. A team (like @Product) is a group of bots with a lead, a mission, pinned team instructions and a workspace folder; in its chat the lead answers and hands parts on.",
+    "path": [],
+    "screens": [
+      "chat/general",
+      "chat/channel",
+      "chat/team"
+    ],
+    "url": "https://kwant.si/docs/bots-and-teams#channels-teams",
+    "keywords": [
+      "difference between a team and a channel",
+      "team or channel",
+      "team vs channel"
     ]
   }
 ]

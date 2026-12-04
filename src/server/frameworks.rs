@@ -275,8 +275,7 @@ mod stage_block_tests {
         assert_eq!(stage_block("taskmaster", "plan", "Lead"), None);
         assert_eq!(stage_block("bmad", "plan", "Lead"), None, "bmad has no plan stage");
         assert_eq!(stage_block("kwant", "deploy", "Lead"), None);
-        // A stub Framework has no stages yet
-        assert_eq!(stage_block("superpowers", "plan", "Lead"), None);
+        assert_eq!(stage_block("superpowers", "deploy", "Lead"), None, "superpowers has no deploy stage");
         assert_eq!(stage_block("openspec", "plan", "Lead"), None, "openspec has no plan stage");
     }
 
