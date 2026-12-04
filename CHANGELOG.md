@@ -8,8 +8,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.10.8] - 2026-12-04
+
+kwant 0.10.8: the Superpowers Framework for coding teams in Dev mode, a bot that explains a held push instead of going quiet and a Pip that finds more of what you ask.
+
 ### Added
-- The kwant server can now give bots email, with nothing extra to install: one mailbox (Gmail, Fastmail, iCloud, Proton Bridge or your own server) gives each bot a new address for every sign-up (iCloud shares one address), and the bot receives only the sign-in code or link, never the email itself. Bots send mail only to the addresses you list, and a waiting question can also reach you by email and be answered by your own reply. Mail with a forged sender, a failed DMARC check or an auto-reply is ignored. For now it's set up through the server's API; the Settings screen comes in a later version. See docs/bot-email.md.
+- With Dev mode on, a coding team can now use the Superpowers Framework, picked in Settings › This space › Frameworks. It suits disciplined build loops: you approve a design and a plan, the team builds tests first with a review after each task, and the work ends in a pull request you merge (Brainstorm, Plan, Build, Code review, Finish). It writes its designs and plans in docs/superpowers/ in your repo. Its step texts are adapted from Superpowers v7.0.2 (MIT, Jesse Vincent); kwant is compatible with Superpowers, runs none of its scripts or installers and makes no network calls for it, and is not affiliated with Jesse Vincent or Prime Radiant (#1554)
+
+### Changed
+- Pip finds more of what you ask. What's new now covers several versions at once (like "0.10.1 - 0.10.6", "since 0.10.3" or "the last 3 updates") and what each one fixed. Pip knows everyday words for things (remove for delete, engine for model) and what "here", "this" and "it" mean on the screen you're on. When no page is a sure answer, Pip gets up to three near pages to judge, and still says so when the manual doesn't cover something (#1569)
+- Pip keeps up with updates: a Pip whose instructions you never edited gets the new version's instructions when kwant starts, and one you edited stays exactly as you wrote it. Pip's new instructions list what's new one line per version with the changelog link, answer "tell me more" from the whole manual page, and use a near page only when it plainly answers. When you ask from the Pip panel, Pip is told which screen you're on (like Settings › All spaces › Bots), so "here" and "it" mean that screen, for that question only; it isn't saved in your message, and no other bot gets it (#1567)
+
+### Fixed
+- When the pre-push check holds a push, the bot now hears which try it is, and that a finding no commit can fix is your call. After the last try it stops committing and tells you in the chat, finding by finding, what it changed, why it's still open and what it recommends (#1571)
+- When the pre-push card needs you, each finding that holds the push is marked and shown open, so the count matches the list, and the card says what to do next: ask the bot to try again, or use Push anyway with your reason (#1572)
+- kwant answers sooner after it starts: Pip's first check now waits 10 seconds instead of running during startup (#1584)
 
 ## [Mac 0.10.7] - 2026-12-03
 

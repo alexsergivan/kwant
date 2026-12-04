@@ -210,6 +210,17 @@ export interface GuideScreen {
   path: string[];
 }
 
+/** The screen as /api/chat/send's `guide_screen` (pip-smarter P2 contract: ≤ 6 labels, each 1–40 characters). A long
+ * channel, team or bot name is cut to 40 with "…" so the server keeps the screen instead of dropping it. */
+export function guideScreenBody(screen: GuideScreen): GuideScreen {
+  const path = screen.path
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .slice(0, 6)
+    .map((l) => ([...l].length > 40 ? `${[...l].slice(0, 39).join('').trimEnd()}…` : l));
+  return { id: screen.id, path };
+}
+
 /** Up to 3 question chips about a screen (A.3, A.9 empty). Plain words; Pip answers them from the manual. */
 export function questionsFor(screen: GuideScreen): string[] {
   const id = screen.id;

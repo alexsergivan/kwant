@@ -523,6 +523,10 @@ pub struct SelfScope {
     /// engine attempt by the chat turn (a failover can move a turn from an API engine to a CLI);
     /// every clone of the turn's scope shares it. Off by default: CLI engines read with their own tools.
     pub folder_tools: Arc<std::sync::atomic::AtomicBool>,
+    /// pip-smarter P2: the screen the person sent this turn's message from (the Pip panel's
+    /// `guide_screen`), set only for a turn of the space's Pip ([`super::guide::turn_screen`]).
+    /// `kwant_help` reads it as its `screen` when the bot passes none.
+    pub guide_screen: Option<crate::kwant_manual::Screen>,
 }
 
 impl SelfScope {
@@ -3578,6 +3582,7 @@ mod tests {
             sandbox_target: browser.then(|| "t".into()),
             repeats: Default::default(),
             folder_tools: Default::default(),
+            guide_screen: None,
         }
     }
 
