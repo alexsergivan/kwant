@@ -765,6 +765,12 @@ pub struct SendChatPayload {
     /// `client_message_id`, so a racing duplicate can answer with it. Set only by the server.
     #[serde(skip)]
     pub message_id: Option<String>,
+    /// df6c: the path a two-path Framework's change takes when this message starts one: "all" or
+    /// "fewer". Absent (or anything else) leaves it to the lead ("Lead picks"). Kept on the saved
+    /// message's `meta.steps_path` for the stage engine; ignored by a one-path Framework and by a
+    /// message in an open change (see `stage_engine::start_path`).
+    #[serde(default)]
+    pub steps_path: Option<String>,
     /// pip-smarter P2: the screen the Pip panel shows, `{id, path[]}`. Kept as `Value` so a bad
     /// one never fails the send: a valid one ([`super::guide::screen_from`]) is saved in the
     /// person's message `meta` (never its text) and only the space's Pip reads it; anything
@@ -5003,6 +5009,10 @@ async fn send_chat_routed(
     merge_meta(&mut user_meta, payload.meta.as_ref());
     if !from_person {
         user_meta.get_or_insert_with(|| json!({}))[SENT_BY_BOT] = json!(true);
+    }
+    // df6c: the person's "Steps for your next message" pick rides on their message to the stage engine
+    if let Some(path) = super::stage_engine::steps_path(payload.steps_path.as_deref()).filter(|_| from_person) {
+        user_meta.get_or_insert_with(|| json!({}))[super::stage_engine::STEPS_PATH_KEY] = json!(path);
     }
     let user_extra = MessageExtra { thread_id: None, meta: user_meta };
     let saved_user_msg = state
