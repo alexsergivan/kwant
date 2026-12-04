@@ -444,3 +444,28 @@ test('F5: numbers, failover to Codex, switching away and back mid-turn shows non
   assert.equal(sb.usageForContext('c2')?.turn_id, 'x1');
   sb.resetUsage();
 });
+
+test('F6: a turn found by the re-read (its start missed) keeps taking its live numbers', () => {
+  sb.resetUsage();
+  sb.noteTurnStartedUsage(onTurn('t1'));
+  sb.noteTurnUsage(raw());
+  sb.seedTurnUsage([{ live: raw({ turn_id: 't2', output_tokens: 500, cost_usd: 0.05, elapsed_ms: 2000 }), context_id: 'c1' }]);
+  assert.equal(sb.usageForContext('c1')?.output_tokens, 500);
+  sb.noteTurnUsage(raw({ turn_id: 't2', output_tokens: 2000, cost_usd: 0.09, elapsed_ms: 3000 }));
+  assert.equal(sb.usageForContext('c1')?.output_tokens, 2000);
+  // t1 is replaced now: a late t1 event stays out.
+  sb.noteTurnUsage(raw({ turn_id: 't1', output_tokens: 1 }));
+  assert.equal(sb.usageForContext('c1')?.output_tokens, 2000);
+  sb.resetUsage();
+});
+
+test('F6: a live turn_usage whose turn_started was missed (no re-read) still shows, and replaces the older turn', () => {
+  sb.resetUsage();
+  sb.noteTurnStartedUsage(onTurn('t1'));
+  sb.noteTurnUsage(raw());
+  sb.noteTurnUsage(raw({ turn_id: 't2', output_tokens: 700 }));
+  assert.equal(sb.usageForContext('c1')?.output_tokens, 700);
+  sb.noteTurnUsage(raw({ turn_id: 't1', output_tokens: 1 }));
+  assert.equal(sb.usageForContext('c1')?.turn_id, 't2');
+  sb.resetUsage();
+});

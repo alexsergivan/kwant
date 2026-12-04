@@ -83,14 +83,28 @@ const keyOf = (u: LiveUsage) => u.context_id ?? u.thread_id ?? u.kwant_id;
 
 /** Per chat: the newest turn seen in it and the run (attempt) it is on, kept for every chat, open or not (Rigel F5). */
 const runOf = new Map<string, { turn: string; key: string }>();
+/** Turns a newer turn has replaced in their chat: their late numbers are ignored. Only ids, kept to the last 500. */
+const replaced = new Set<string>();
+/** The chat's newest turn is now `turn`: the one before it is replaced. True when it changed. */
+function moveTo(ctx: string, turn: string): boolean {
+  const prev = runOf.get(ctx);
+  if (prev?.turn === turn) return false;
+  if (prev) {
+    replaced.add(prev.turn);
+    if (replaced.size > 500) replaced.delete(replaced.values().next().value as string);
+  }
+  runOf.set(ctx, { turn, key: '' });
+  return true;
+}
 const ctxOfEvent = (o: Record<string, unknown>): string | null => text(o.context_id) ?? text(o.thread_id) ?? text(o.kwant_id);
 
 /** A `turn_usage` event came in. A newer turn in the same chat replaces the older one's numbers. */
 export function noteTurnUsage(data: unknown): void {
   const u = parseLiveUsage(data);
   if (!u) return;
-  const run = runOf.get(keyOf(u));
-  if (run && run.turn !== u.turn_id) return; // a late event from a turn that has since been replaced
+  if (replaced.has(u.turn_id)) return; // a late event from a turn that has since been replaced
+  // A turn whose start was missed (Rigel F6): its numbers make it the chat's newest turn.
+  moveTo(keyOf(u), u.turn_id);
   byContext.set(keyOf(u), u);
   notify();
 }
@@ -111,7 +125,7 @@ export function noteTurnStartedUsage(data: unknown): void {
   const ctx = ctxOfEvent(o);
   const turn = text(o.turn_id);
   if (!ctx || !turn) return;
-  if (runOf.get(ctx)?.turn !== turn) runOf.set(ctx, { turn, key: '' });
+  moveTo(ctx, turn);
   dropUnless(ctx, turn, true);
 }
 
@@ -124,9 +138,9 @@ export function noteRunsOnUsage(data: unknown): void {
   const engine = text(o.engine);
   if (!ctx || !turn || !engine) return;
   const key = attemptKey({ engine, model: text(o.model), picked_by: text(o.picked_by) });
-  const prev = runOf.get(ctx);
+  const prev = moveTo(ctx, turn) ? undefined : runOf.get(ctx);
   runOf.set(ctx, { turn, key });
-  dropUnless(ctx, turn, !prev || prev.turn !== turn || !prev.key || prev.key === key);
+  dropUnless(ctx, turn, !prev || !prev.key || prev.key === key);
 }
 
 /** GET /api/turns after a (re)connect: each running turn's newest numbers (`turns[].live`), when it sent any. */
@@ -139,6 +153,8 @@ export function seedTurnUsage(list: ReadonlyArray<{ live?: unknown; context_id?:
     const prev = byContext.get(keyOf(u));
     // The event stream may already have something newer for the same turn.
     if (prev && prev.turn_id === u.turn_id && prev.elapsed_ms > u.elapsed_ms) continue;
+    if (replaced.has(u.turn_id)) continue;
+    moveTo(keyOf(u), u.turn_id); // Rigel F6: the re-read turn is the chat's newest, so its live events count
     byContext.set(keyOf(u), u);
     changed = true;
   }
@@ -155,6 +171,7 @@ export function subscribeUsage(l: Listener): () => void {
 export function resetUsage(): void {
   byContext.clear();
   runOf.clear();
+  replaced.clear();
   notify();
 }
 
