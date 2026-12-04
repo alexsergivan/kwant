@@ -277,7 +277,6 @@ export const Drawer: React.FC<DrawerProps> = ({ bot, usage, running, elapsedMs, 
   const [today, setToday] = useState<number | null>(null);
   // Today's cost for every bot: read when the drawer opens and again when this bot's turn ends.
   useEffect(() => {
-    if (running) return;
     let alive = true;
     modelUsageApi.daily(1).then(
       (r) => alive && setToday(todayCost(r.rows)),
