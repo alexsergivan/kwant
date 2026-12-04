@@ -369,9 +369,13 @@ test('money: Mark paid only on my own lines; it sends settle with the line', asy
   const marks = [...d.root.querySelectorAll('button')].filter((b) => /Mark paid/.test(b.textContent));
   assert.equal(marks.length, 1, "Ben's line to Ana has no button on Mo's phone");
   assert.match(marks[0].getAttribute('aria-label'), /Ana/);
+  document.body.append(d.root);
   marks[0].click();
   await settle();
   assert.deepEqual(d.sent.at(-1), { name: 'settle', body: { from: 'g1', to: 'g2', cents: 1500 } });
+  // The button is replaced once it works, so focus lands on the "Who pays whom" heading, not on body (QA S1).
+  assert.equal(document.activeElement.textContent, 'Who pays whom');
+  d.root.remove();
   // My shares: the dinner, what I owe for it.
   assert.match(d.text, /Dinner at the harbour/);
 });
@@ -434,4 +438,25 @@ test('source: the made chunk keeps the guest rules (text nodes only, no style at
     if (f.endsWith('.css')) assert.doesNotMatch(s, /#[0-9a-fA-F]{3,8}\b/, f);
   }
   assert.ok(Object.keys(madeScenes).length >= 6);
+});
+
+test('a refusal naming a plain field stays under the form, in the box’s words (QA M1)', async () => {
+  // A put form: the box words refusals as "<field>: ...", and text fields draw no line of their own.
+  const d = draw('', 'shelf', { reply: 'title: use other words.' });
+  const form = d.root.querySelector('[data-block=form] form');
+  const key = [...d.root.querySelectorAll('[data-block]')].findIndex((e) => e.dataset.block === 'form');
+  d.ui.drafts.set(`b${key}-title`, 'Ulysses');
+  form.dispatchEvent(new dom.window.Event('submit', { cancelable: true }));
+  await settle();
+  assert.equal(d.ui.errors.get(`b${key}`), 'title: use other words.');
+  assert.equal([...d.ui.errors.keys()].filter((k) => k.includes(':')).length, 0);
+  // The split_add form: "what: ..." is a text field too, so it shows under the form, not swallowed.
+  const e = draw('', 'money-empty', { reply: 'what: use other words.' });
+  e.ui.drafts.set('b0-amount', '5');
+  e.ui.drafts.set('b0-split', 'g1');
+  e.ui.drafts.set('b0-what', 'see evil.com');
+  e.root.querySelector('form').dispatchEvent(new dom.window.Event('submit', { cancelable: true }));
+  await settle();
+  assert.equal(e.ui.errors.get('b0'), 'what: use other words.');
+  assert.equal([...e.ui.errors.keys()].filter((k) => k.includes(':')).length, 0);
 });

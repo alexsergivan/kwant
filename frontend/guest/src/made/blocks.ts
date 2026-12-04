@@ -158,8 +158,9 @@ function form(c: Ctx, b: Extract<Block, { type: 'form' }>, i: number): HTMLEleme
     // split_add takes the cost's fields at the top, and the guest who adds a cost is the one who paid it.
     const body = b.action === 'split_add' ? { ...vals, ...(c.v.me ? { paid_by: c.v.me } : {}) } : { collection: b.into, values: vals };
     void run(c, key, b.action, body, () => b.fields.forEach((f) => c.ui.drafts.delete(`${key}-${f.name}`)), (err) => {
-      // The box's line names its field ("amount: ..."): it goes under that field, else under the form.
-      const f = b.fields.find((x) => err.startsWith(`${x.name}: `));
+      // The box's line names its field ("amount: ..."): it goes under that field if the field draws its own line
+      // (money and people), else under the form as the box wrote it ("title: ...").
+      const f = b.fields.find((x) => (x.type === 'money' || x.type === 'people') && err.startsWith(`${x.name}: `));
       if (!f) return false;
       c.ui.errors.set(`${key}:${f.name}`, err.slice(f.name.length + 2).replace(/^./, (ch) => ch.toUpperCase()));
       return true;
@@ -308,6 +309,9 @@ function money(c: Ctx, b: Extract<Block, { type: 'money' }>, i: number): HTMLEle
     : null;
   if (m.total === 0 && !m.payments.length) return card('money', b.label, total, h('p', { class: 'mempty muted' }, screen ? 'No costs yet.' : 'No costs yet. Add one and the balances show here.'));
   if (screen) return card('money', b.label, total, balances);
+  // Mark paid and Undo are replaced once they work, so focus goes to the "Who pays whom" heading (the redraw keeps it by id).
+  const head = `${key}-pw`;
+  const toHead = () => document.getElementById(head)?.focus();
   const lines = m.settle.length
     ? h('ul', { class: 'mlist msettle', 'aria-label': 'Who pays whom' }, ...m.settle.map((l) => {
         const k = `${key}-s-${l.from}-${l.to}`;
@@ -316,7 +320,7 @@ function money(c: Ctx, b: Extract<Block, { type: 'money' }>, i: number): HTMLEle
           face(c, l.from),
           h('span', { class: 'mtext' }, l.from === c.v.me ? 'You pay ' : `${l.from_name} pays `, l.to === c.v.me ? 'you' : l.to_name),
           h('b', { class: 'tab' }, l.text),
-          mine ? btn(c, k, 'Mark paid', () => void run(c, k, 'settle', { from: l.from, to: l.to, cents: l.cents }), 'gbtn ghost msm', { 'aria-label': `Mark paid: you paid ${l.to_name} ${l.text}`, 'aria-describedby': `${k}-err` }) : null,
+          mine ? btn(c, k, 'Mark paid', () => void run(c, k, 'settle', { from: l.from, to: l.to, cents: l.cents }, toHead), 'gbtn ghost msm', { 'aria-label': `Mark paid: you paid ${l.to_name} ${l.text}`, 'aria-describedby': `${k}-err` }) : null,
           c.ui.errors.has(k) ? errLine(c, k) : null);
       }))
     : h('p', { class: 'mdone' }, 'Everyone is square.');
@@ -330,12 +334,12 @@ function money(c: Ctx, b: Extract<Block, { type: 'money' }>, i: number): HTMLEle
             face(c, p.from),
             h('span', { class: 'mtext' }, `${nameOf(c, p.from)} paid ${p.to === c.v.me ? 'you' : nameOf(c, p.to)}`, by ? h('span', { class: 'muted' }, ` · marked by ${by === 'You' ? 'you' : by}`) : null),
             h('b', { class: 'tab' }, p.text),
-            p.mine && !screen ? btn(c, k, 'Undo', () => void run(c, k, 'undo_paid', { payment_id: p.id }), 'gbtn ghost msm', { 'aria-label': `Undo: ${nameOf(c, p.from)} paid ${nameOf(c, p.to)} ${p.text}`, 'aria-describedby': `${k}-err` }) : null,
+            p.mine && !screen ? btn(c, k, 'Undo', () => void run(c, k, 'undo_paid', { payment_id: p.id }, toHead), 'gbtn ghost msm', { 'aria-label': `Undo: ${nameOf(c, p.from)} paid ${nameOf(c, p.to)} ${p.text}`, 'aria-describedby': `${k}-err` }) : null,
             c.ui.errors.has(k) ? errLine(c, k) : null);
         })),
         m.payments_count > m.payments.length ? h('p', { class: 'small mmore' }, `and ${plural(m.payments_count - m.payments.length, ['payment', 'payments'])} more`) : null)
     : null;
-  return card('money', b.label, total, balances, h('h3', { class: 'mlbl' }, 'Who pays whom'), lines, shares, paid);
+  return card('money', b.label, total, balances, h('h3', { class: 'mlbl', id: head, tabindex: -1 }, 'Who pays whom'), lines, shares, paid);
 }
 
 /** A guest's own share of each of the newest costs (`my_shares`), next to the cost it belongs to. */
