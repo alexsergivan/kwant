@@ -27,6 +27,7 @@
     "fewer": ["story-plan", "build", "review"]
   },
   "detect": ["_bmad/"],
+  "repo_files": ["_bmad/config.toml", "_bmad/custom/.gitignore", "_bmad/render/.gitignore"],
   "files_line": "Writes its files in _bmad-output/ in your repo.",
   "source": {
     "repo": "https://github.com/bmad-code-org/BMAD-METHOD",
