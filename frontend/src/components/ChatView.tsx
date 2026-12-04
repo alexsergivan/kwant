@@ -665,6 +665,11 @@ const MessageRows = React.memo(
   (a, b) => a.draw === b.draw && a.deps.length === b.deps.length && a.deps.every((v, i) => Object.is(v, b.deps[i])),
 );
 
+// Rigel N2: the Solve and page-pick requests the Panel already showed Browser for. Module-wide like the pane's
+// own handledSolve: ChatView remounts (a page like the Mission board and back), and the counters stay up.
+let panelHandledSolve = 0;
+let panelHandledPagePick = 0;
+
 export const ChatView: React.FC<ChatViewProps> = ({
   helpButton,
   monitor,
@@ -829,11 +834,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
   useEffect(() => {
     if (vmOpenedByBot) showBrowser();
   }, [vmOpenedByBot, showBrowser]);
+  // Rigel N2: both are counters that stay up after one request, so a remount alone must not count as a new
+  // one (the pane guards the same way with its handledSolve)
   useEffect(() => {
-    if (vmSolveRequest) showBrowser();
+    if (!vmSolveRequest || vmSolveRequest <= panelHandledSolve) return;
+    panelHandledSolve = vmSolveRequest;
+    showBrowser();
   }, [vmSolveRequest, showBrowser]);
   useEffect(() => {
-    if (vmPagePick) showBrowser();
+    if (!vmPagePick || vmPagePick.n <= panelHandledPagePick) return;
+    panelHandledPagePick = vmPagePick.n;
+    showBrowser();
   }, [vmPagePick, showBrowser]);
 
   const [inputVal, setInputVal] = useState('');

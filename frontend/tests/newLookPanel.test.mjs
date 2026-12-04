@@ -378,3 +378,156 @@ test('carry-overs: Stop in Running now has a steady width; a busy bot with no tu
   assert.doesNotMatch(app, /its reply has already ended/);
   assert.match(app, /if \(!t\) return "Couldn't stop it yet: its reply hasn't started\. Try again in a moment\.";/);
 });
+
+// ---- Rework (Rigel S1, N1, N2): focus never falls to the page when a Panel control removes itself ----
+
+const pointer = (el, type, clientX) => el.dispatchEvent(new window.MouseEvent(type, { bubbles: true, cancelable: true, clientX }));
+
+test('S1 Logins: Enter on Logins puts focus on "← Browser"; back puts it on Logins again; a remembered view does not grab focus', async () => {
+  const PaneHost = ({ logins = false }) => {
+    const [view, setView] = m.useState({ tab: 'browser', logins });
+    return h(m.VirtualMachinePane, { isOpen: true, onClose: noop, teamId: 'k-focus', teamName: 'Wren', embedded: { ...view, onView: setView } });
+  };
+  const { host, done } = await mount(h(PaneHost, {}));
+  const logins = host.querySelector('[data-pane-logins]');
+  logins.focus();
+  await act(() => click(logins));
+  const back = host.querySelector('[aria-label="Back to Browser"]');
+  assert.ok(back, 'the sub-view opened');
+  assert.equal(document.activeElement, back, 'focus on the back button, not BODY');
+  await act(() => click(back));
+  const again = host.querySelector('[data-pane-logins]');
+  assert.ok(again);
+  assert.equal(document.activeElement, again, 'focus back on Logins');
+  done();
+  document.body.focus();
+  const opened = await mount(h(PaneHost, { logins: true }));
+  assert.notEqual(document.activeElement, opened.host.querySelector('[aria-label="Back to Browser"]'), 'opening on Logins leaves focus where it was');
+  opened.done();
+});
+
+test('S1 New side task: stays focusable while "Starting…" (aria-disabled, not disabled) and a second press does nothing', async () => {
+  let finish;
+  let calls = 0;
+  const { host, done } = await mount(h(m.PanelSideTasks, sideProps({ onNewThread: () => { calls++; return new Promise((r) => { finish = r; }); } })));
+  const btn = host.querySelector('[data-side-task-new]');
+  btn.focus();
+  await act(() => click(btn));
+  assert.match(btn.textContent, /Starting…/);
+  assert.equal(btn.hasAttribute('disabled'), false, 'a disabled button would drop focus');
+  assert.equal(btn.getAttribute('aria-disabled'), 'true');
+  assert.equal(document.activeElement, btn);
+  await act(() => click(btn));
+  assert.equal(calls, 1, 'busy: no second thread');
+  await act(() => finish());
+  assert.match(btn.textContent, /New side task/);
+  assert.equal(btn.hasAttribute('aria-disabled'), false);
+  assert.equal(document.activeElement, btn, 'still on the button when it is done');
+  done();
+});
+
+const SideHost = ({ start, fail = false, showArchived = false }) => {
+  const [threads, setThreads] = m.useState(start);
+  return h(m.PanelSideTasks, sideProps({
+    threads, showArchived, openThreadId: null,
+    onArchive: async (t, archived) => {
+      if (fail) return "Couldn't archive it.";
+      setThreads((all) => all.map((x) => (x.id === t.id ? { ...x, archived } : x)));
+    },
+  }));
+};
+const openBtn = (host, id) => host.querySelector(`[data-side-task="${id}"] [data-side-task-open]`);
+const archiveBtn = (host, id) => host.querySelector(`[data-side-task="${id}"] [data-side-task-archive]`);
+
+test('S1 Archive: focus goes to the row that took its place, then the one before it, then the Archived disclosure', async () => {
+  const t = (id, mins) => thread(id, { updated_at: `2026-12-04T09:${mins}:00Z` });
+  const { host, done } = await mount(h(SideHost, { start: [t('a', 30), t('b', 20), t('c', 10)] }));
+  assert.deepEqual([...host.querySelectorAll('[data-side-task]')].map((r) => r.dataset.sideTask), ['a', 'b', 'c']);
+  archiveBtn(host, 'a').focus();
+  await act(() => click(archiveBtn(host, 'a')));
+  assert.equal(host.querySelector('[data-side-task="a"]'), null, 'the row left the list');
+  assert.equal(document.activeElement, openBtn(host, 'b'), 'the next row');
+  archiveBtn(host, 'c').focus();
+  await act(() => click(archiveBtn(host, 'c')));
+  assert.equal(document.activeElement, openBtn(host, 'b'), 'the last row goes: the one before it');
+  archiveBtn(host, 'b').focus();
+  await act(() => click(archiveBtn(host, 'b')));
+  assert.equal(document.activeElement, host.querySelector('[data-side-task-archived]'), 'no rows left: the Archived disclosure');
+  done();
+});
+
+test('S1 Unarchive the last archived row: focus goes to Direct chat; a failed Archive keeps focus on its button', async () => {
+  const { host, done } = await mount(h(SideHost, { start: [thread('z', { archived: true })], showArchived: true }));
+  archiveBtn(host, 'z').focus();
+  await act(() => click(archiveBtn(host, 'z')));
+  assert.equal(host.querySelector('[data-side-task-archived]'), null);
+  assert.ok(openBtn(host, 'z'), 'back in the active list');
+  assert.equal(document.activeElement, host.querySelector('[data-side-task-direct]'), 'Archived is empty and gone: Direct chat');
+  done();
+  const failing = await mount(h(SideHost, { start: [thread('a'), thread('b')], fail: true }));
+  const btn = archiveBtn(failing.host, 'a');
+  btn.focus();
+  await act(() => click(btn));
+  assert.equal(btn.hasAttribute('disabled'), false);
+  assert.equal(document.activeElement, btn, 'the row stayed, and so did focus');
+  assert.match(failing.host.querySelector('[data-side-task="a"] [role="alert"]').textContent, /Couldn't archive it\./);
+  failing.done();
+});
+
+test('S1 Stop: when the work stops and Stop goes away, focus moves to Archive on the same row', async () => {
+  let setRunning;
+  const StopHost = () => {
+    const [running, set] = m.useState(true);
+    setRunning = set;
+    const a = running ? thread('a', { kind: 'delegation', delegation: { id: 'd', status: 'running' } }) : thread('a', { kind: 'delegation', delegation: { id: 'd', status: 'done' } });
+    return h(m.PanelSideTasks, sideProps({ threads: [a], openThreadId: null }));
+  };
+  const { host, done } = await mount(h(StopHost));
+  const stop = host.querySelector('[data-side-task="a"] [data-side-task-stop]');
+  assert.ok(stop);
+  stop.focus();
+  await act(() => click(stop));
+  assert.equal(stop.hasAttribute('disabled'), false);
+  assert.equal(document.activeElement, stop, 'still focused while it stops');
+  await act(() => setRunning(false));
+  assert.equal(host.querySelector('[data-side-task-stop]'), null);
+  assert.equal(document.activeElement, archiveBtn(host, 'a'));
+  done();
+});
+
+test('N1: a plain click on the handle keeps the saved width; a real drag saves it', async () => {
+  localStorage.clear();
+  localStorage.setItem('kwant.panelWidth.spc_t', '864');
+  window.innerWidth = 1000;
+  try {
+    const { host, done } = await mount(h(Host, {}));
+    const sep = host.querySelector('[role="separator"]');
+    assert.equal(sep.getAttribute('aria-valuenow'), '600', 'clamped to 60% of 1000 on screen');
+    await act(() => pointer(sep, 'pointerdown', 500));
+    await act(() => pointer(sep, 'pointerup', 500));
+    assert.equal(localStorage.getItem('kwant.panelWidth.spc_t'), '864', 'a click does not overwrite it with the clamped value');
+    await act(() => pointer(sep, 'pointerdown', 500));
+    await act(() => pointer(sep, 'pointermove', 540));
+    await act(() => pointer(sep, 'pointerup', 540));
+    assert.equal(localStorage.getItem('kwant.panelWidth.spc_t'), '560', 'a drag 40 px right narrows and saves');
+    done();
+  } finally {
+    window.innerWidth = 1440;
+  }
+});
+
+test('N2: a Solve or page pick shows Browser once; a ChatView remount with the same counters keeps the tab the person left', async () => {
+  phoneNow = false;
+  const props = { isVmPaneOpen: true, sideTasks: sideProps(), teamId: 'k-n2', vmSolveRequest: 7, vmPagePick: { page: 'k-n2:p1', n: 3 } };
+  const first = await mount(h(m.ChatView, chatProps(props)));
+  assert.equal(first.host.querySelector('[data-panel]').getAttribute('data-panel-tab'), 'browser', 'a new request shows Browser');
+  await act(() => click(first.host.querySelector('[data-panel-tabbtn="sidetasks"]')));
+  assert.equal(first.host.querySelector('[data-panel]').getAttribute('data-panel-tab'), 'sidetasks');
+  first.done();
+  const again = await mount(h(m.ChatView, chatProps(props)));
+  assert.equal(again.host.querySelector('[data-panel]').getAttribute('data-panel-tab'), 'sidetasks', 'the same requests are not new');
+  again.done();
+  const next = await mount(h(m.ChatView, chatProps({ ...props, vmSolveRequest: 8 })));
+  assert.equal(next.host.querySelector('[data-panel]').getAttribute('data-panel-tab'), 'browser', 'a new Solve still does');
+  next.done();
+});

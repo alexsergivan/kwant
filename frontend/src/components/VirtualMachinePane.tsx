@@ -207,6 +207,19 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
     [embeddedView],
   );
   useEffect(() => rememberPaneTab(teamId, activeTab), [teamId, activeTab]);
+  // Rigel S1: in the Panel, Logins and "← Browser" replace each other, so the pressed one leaves the page.
+  // Focus follows to the control that took its place; only a press asks, not a remembered view on open.
+  const loginsRef = useRef<HTMLButtonElement>(null);
+  const loginsBackRef = useRef<HTMLButtonElement>(null);
+  const loginsFocus = useRef<'back' | 'logins' | null>(null);
+  useEffect(() => {
+    const want = loginsFocus.current;
+    if (!want) return;
+    if (want === 'back' && activeTab === 'vault') loginsBackRef.current?.focus();
+    else if (want === 'logins' && activeTab === 'browser') loginsRef.current?.focus();
+    else return;
+    loginsFocus.current = null;
+  }, [activeTab]);
   // 28r: what was last written into the address field, and for which tab (see `fieldKey` below)
   const [written, setWritten] = useState<{ key: string; url: string } | null>(null);
   // 29f: what the person typed, per tab (same keys), apart from what a stream wrote, so another tab's stream
@@ -747,10 +760,12 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
           <OpenWindowButton api={computer} />
           {embedded && activeTab === 'browser' && (
             <button
+              ref={loginsRef}
               type="button"
               onClick={() => {
                 playSfx('click');
                 touch();
+                loginsFocus.current = 'back';
                 setActiveTab('vault');
               }}
               title="Saved logins for this bot's browser"
@@ -845,10 +860,12 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
       {embedded && activeTab === 'vault' && (
         <div className="h-10 shrink-0 flex items-center gap-1 px-2 border-b border-zinc-800" data-pane-logins-back="">
           <button
+            ref={loginsBackRef}
             type="button"
             onClick={() => {
               playSfx('click');
               touch();
+              loginsFocus.current = 'logins';
               setActiveTab('browser');
             }}
             aria-label="Back to Browser"

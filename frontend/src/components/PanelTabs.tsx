@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Archive, ArchiveRestore, ArrowRightLeft, BookmarkPlus, ChevronRight, Download, FileText, Image as ImageIcon, Loader2, MessageSquare, Plus, RotateCw, Square } from 'lucide-react';
 import { attachmentUrl, formatBytes, isInlineImage } from '../attachments';
 import { timeText } from '../clock';
@@ -26,9 +26,9 @@ const Empty: React.FC<{ glyph: React.ReactNode; title: string; line: string }> =
 
 const heading = 'flex items-center gap-2 px-4 pt-4 pb-2 text-ui font-semibold text-zinc-100';
 const quiet =
-  'inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-meta font-medium text-zinc-200 border border-hairline-strong bg-ink/[0.04] hover:bg-ink/[0.09] transition-colors motion-reduce:transition-none cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 disabled:opacity-60 disabled:cursor-default';
+  'inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-meta font-medium text-zinc-200 border border-hairline-strong bg-ink/[0.04] hover:bg-ink/[0.09] transition-colors motion-reduce:transition-none cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 disabled:opacity-60 disabled:cursor-default aria-disabled:opacity-60 aria-disabled:cursor-default';
 const iconAction =
-  'relative w-8 h-8 shrink-0 inline-flex items-center justify-center rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-ink/[0.06] transition-colors motion-reduce:transition-none cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 disabled:opacity-50 disabled:cursor-default';
+  'relative w-8 h-8 shrink-0 inline-flex items-center justify-center rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-ink/[0.06] transition-colors motion-reduce:transition-none cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 disabled:opacity-50 disabled:cursor-default aria-disabled:opacity-50 aria-disabled:cursor-default';
 
 /* ------------------------------------------------------------------ Files */
 
@@ -98,22 +98,44 @@ export interface PanelSideTasksProps extends ThreadBarProps {
   onArchive: (t: Thread, archived: boolean) => Promise<string | void>;
 }
 
+/** Nothing has focus: the focused control was removed (or never had it). Only then does a row move focus. */
+const focusLost = () => !document.activeElement || document.activeElement === document.body;
+
 const SideTaskRow: React.FC<{
   t: Thread;
   props: PanelSideTasksProps;
-}> = ({ t, props }) => {
+  /** Archive was pressed on this row: the list moves focus once the row leaves it (Rigel S1). */
+  onArchiveStart: (t: Thread) => void;
+  onArchiveFailed: () => void;
+}> = ({ t, props, onArchiveStart, onArchiveFailed }) => {
   const [busy, setBusy] = useState<'stop' | 'archive' | null>(null);
+  const archiveRef = useRef<HTMLButtonElement>(null);
+  const stopPressed = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const isOpen = props.openThreadId === t.id;
   const raw = threadBadge(t, props.turns, props.awaiting);
   const badge = isOpen ? writingBadge(raw, !!props.openWriting) : raw;
   // Same rule as the thread header's Stop
   const running = badge?.kind === 'working' || badge?.kind === 'waiting' || badge?.kind === 'queued';
+  // Stop goes away once the work stops: focus moves on to Archive on the same row, not to the page (Rigel S1)
+  useEffect(() => {
+    if (running || !stopPressed.current) return;
+    stopPressed.current = false;
+    if (focusLost()) archiveRef.current?.focus();
+  }, [running]);
+  // Busy buttons stay focusable (aria-disabled, not disabled), so focus is never dropped while one waits
   const act = async (kind: 'stop' | 'archive', fn: () => Promise<string | void>) => {
+    if (busy) return;
     setBusy(kind);
     setError(null);
+    if (kind === 'stop') stopPressed.current = true;
+    else onArchiveStart(t);
     const err = await fn();
-    if (err) setError(err);
+    if (err) {
+      setError(err);
+      if (kind === 'stop') stopPressed.current = false;
+      else onArchiveFailed();
+    }
     setBusy(null);
   };
   return (
@@ -126,6 +148,7 @@ const SideTaskRow: React.FC<{
           type="button"
           onClick={() => props.onOpenThread(t)}
           aria-current={isOpen ? 'page' : undefined}
+          data-side-task-open=""
           title={t.title}
           className="min-w-0 flex-1 text-left px-2.5 py-2 rounded-lg focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 cursor-pointer"
         >
@@ -150,7 +173,7 @@ const SideTaskRow: React.FC<{
               className={`${iconAction} text-bad hover:text-bad hover:bg-bad/10`}
               aria-label={busy === 'stop' ? `Stopping ${t.title}` : `Stop ${t.title}`}
               title="Stop"
-              disabled={busy !== null}
+              aria-disabled={busy !== null || undefined}
               onClick={() => act('stop', () => props.onStop(t))}
               data-side-task-stop=""
             >
@@ -158,11 +181,12 @@ const SideTaskRow: React.FC<{
             </button>
           )}
           <button
+            ref={archiveRef}
             type="button"
             className={iconAction}
             aria-label={`${t.archived ? 'Unarchive' : 'Archive'} ${t.title}`}
             title={t.archived ? 'Unarchive' : 'Archive'}
-            disabled={busy !== null}
+            aria-disabled={busy !== null || undefined}
             onClick={() => act('archive', () => props.onArchive(t, !t.archived))}
             data-side-task-archive=""
           >
@@ -195,7 +219,34 @@ export const PanelSideTasks: React.FC<PanelSideTasksProps> = (props) => {
   const [createError, setCreateError] = useState<string | null>(null);
   const active = threads ? sortThreads(threads, false) : [];
   const archived = threads ? sortThreads(threads, true).filter((t) => t.archived) : [];
+  // Rigel S1: Archive (or Unarchive) takes the row out of its list. Focus goes to the row that took its place,
+  // else the one before it, else the Archived disclosure, else Direct chat; never to the page.
+  const rootRef = useRef<HTMLDivElement>(null);
+  const leaving = useRef<{ id: string; list: 'active' | 'archived'; index: number } | null>(null);
+  const onArchiveStart = (t: Thread) => {
+    const list = t.archived ? archived : active;
+    leaving.current = { id: t.id, list: t.archived ? 'archived' : 'active', index: list.findIndex((x) => x.id === t.id) };
+  };
+  const onArchiveFailed = () => {
+    leaving.current = null;
+  };
+  useEffect(() => {
+    const was = leaving.current;
+    if (!was) return;
+    const list = was.list === 'active' ? active : archived;
+    if (list.some((x) => x.id === was.id)) return;
+    leaving.current = null;
+    if (!focusLost()) return;
+    const root = rootRef.current;
+    const next = list[was.index] ?? list[was.index - 1];
+    const target =
+      (next && [...(root?.querySelectorAll<HTMLElement>('[data-side-task]') ?? [])].find((r) => r.dataset.sideTask === next.id)?.querySelector<HTMLElement>('[data-side-task-open]')) ||
+      root?.querySelector<HTMLElement>('[data-side-task-archived]') ||
+      root?.querySelector<HTMLElement>('[data-side-task-direct]');
+    target?.focus();
+  });
   const create = async () => {
+    if (creating) return;
     setCreating(true);
     setCreateError(null);
     const err = await onNewThread();
@@ -203,14 +254,14 @@ export const PanelSideTasks: React.FC<PanelSideTasksProps> = (props) => {
     setCreating(false);
   };
   return (
-    <div className="flex-1 min-h-0 overflow-y-auto" data-panel-sidetasks="">
+    <div ref={rootRef} className="flex-1 min-h-0 overflow-y-auto" data-panel-sidetasks="">
       <div className="flex items-start gap-3 px-4 pt-4 pb-3">
         <p className="min-w-0 flex-1 text-meta leading-5 text-zinc-400">Separate conversations with {kwantName} that run next to this one.</p>
         <button
           type="button"
           onClick={create}
-          disabled={creating}
-          className="shrink-0 inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-meta font-semibold text-on-accent bg-accent hover:bg-accent-hover transition-colors motion-reduce:transition-none cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400 disabled:opacity-60 disabled:cursor-default"
+          aria-disabled={creating || undefined}
+          className="shrink-0 inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-meta font-semibold text-on-accent bg-accent hover:bg-accent-hover transition-colors motion-reduce:transition-none cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400 aria-disabled:opacity-60 aria-disabled:cursor-default"
           data-side-task-new=""
         >
           {creating ? <Loader2 size={13} aria-hidden="true" className="animate-spin motion-reduce:animate-none" /> : <Plus size={13} aria-hidden="true" />}
@@ -251,7 +302,7 @@ export const PanelSideTasks: React.FC<PanelSideTasksProps> = (props) => {
           </li>
         )}
         {active.map((t) => (
-          <SideTaskRow key={t.id} t={t} props={props} />
+          <SideTaskRow key={t.id} t={t} props={props} onArchiveStart={onArchiveStart} onArchiveFailed={onArchiveFailed} />
         ))}
       </ul>
       {threads !== undefined && !error && active.length === 0 && archived.length === 0 && (
@@ -273,7 +324,7 @@ export const PanelSideTasks: React.FC<PanelSideTasksProps> = (props) => {
           {showArchived && (
             <ul className="mt-1 flex flex-col gap-2" aria-label="Archived side tasks">
               {archived.map((t) => (
-                <SideTaskRow key={t.id} t={t} props={props} />
+                <SideTaskRow key={t.id} t={t} props={props} onArchiveStart={onArchiveStart} onArchiveFailed={onArchiveFailed} />
               ))}
             </ul>
           )}

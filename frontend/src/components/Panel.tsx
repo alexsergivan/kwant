@@ -54,6 +54,8 @@ export const Panel: React.FC<PanelProps> = ({ space, tabs, tab, onTab, onClose, 
   const width = clampPanelWidth(saved, winW);
   const max = panelMax(winW);
   const [drag, setDrag] = useState<{ x0: number; w0: number } | null>(null);
+  // Rigel N1: a plain click on the handle (no move) keeps what was saved; the shown width may be clamped
+  const dragMoved = useRef(false);
   const [enlarged, setEnlarged] = useState(false);
   const rootRef = useRef<HTMLElement>(null);
   const tabRefs = useRef<Partial<Record<PanelTab, HTMLButtonElement | null>>>({});
@@ -158,13 +160,18 @@ export const Panel: React.FC<PanelProps> = ({ space, tabs, tab, onTab, onClose, 
             e.preventDefault();
             (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
             onTouch?.();
+            dragMoved.current = false;
             setDrag({ x0: e.clientX, w0: width });
           }}
-          onPointerMove={(e) => drag && setWidth(drag.w0 + (drag.x0 - e.clientX), false)}
+          onPointerMove={(e) => {
+            if (!drag || e.clientX === drag.x0) return;
+            dragMoved.current = true;
+            setWidth(drag.w0 + (drag.x0 - e.clientX), false);
+          }}
           onPointerUp={() => {
             if (!drag) return;
             setDrag(null);
-            savePanelWidth(space, width);
+            if (dragMoved.current) savePanelWidth(space, width);
           }}
           onPointerCancel={() => setDrag(null)}
           className="group absolute -left-1.5 top-0 bottom-0 w-3 z-10 cursor-col-resize touch-none focus:outline-none"
