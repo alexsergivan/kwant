@@ -777,7 +777,38 @@ fn the_prelude_buffers_the_last_state_acts_by_message_and_has_no_timer() {
     for banned in ["setTimeout", "setInterval", "requestAnimationFrame", "requestIdleCallback", "fetch(", "XMLHttpRequest", "WebSocket", "</script", "<!--"] {
         assert!(!p.contains(banned), "{banned}");
     }
-    assert_eq!(p.matches("postMessage").count(), 2, "act and the violation report only");
+    assert_eq!(p.matches("postMessage").count(), 3, "act, the violation report and the hello only");
+    // made-frame-guards: the hello is the last statement, before any app code
+    assert!(p.ends_with(&format!("{}}})();", versions::HELLO)));
+}
+
+/// made-frame-guards: a live version whose documents were made before the prelude said hello gets
+/// `"no_hello": true` in every viewer's `view.app`; one made now never has the key.
+#[tokio::test]
+async fn view_app_says_no_hello_only_for_a_document_made_before_the_hello() {
+    let t = setup(true).await;
+    let (code, host) = made(&t, vspec()).await;
+    let (_, key) = joined(&t, &code, "Ann").await;
+    let v1 = live_with(&t, &code, vspec(), "now", true, false).await;
+    let want = json!({ "version": v1, "custom": ["phone"] });
+    assert_eq!(app_for_all(&t, &code, &key, &host).await, [Some(want.clone()), Some(want.clone()), Some(want)], "made now: no key");
+
+    // The same document as an older kwant stored it: no hello in its prelude
+    let (doc, h) = versions::document(versions::Surface::Phone, &screen("old", "phone")).unwrap();
+    let old = doc.replacen(versions::HELLO, "", 1);
+    assert!(!old.contains(versions::HELLO) && old != doc);
+    let spec = vspec().to_string();
+    let hashes = json!({ "phone": h.to_json() }).to_string();
+    let v2 = t
+        .state
+        .db
+        .pocket_app_version_insert(kwnt::db::pocket::NewAppVersion { code: &code, spec: &spec, phone_doc: Some(&old), screen_doc: None, hashes: &hashes, made_by: Some("k_maker"), now: chrono::Utc::now() })
+        .await
+        .unwrap();
+    pass(&t, &code, v2).await;
+    versions::go_live(&t.state, &code, v2).await.unwrap();
+    let want = json!({ "version": v2, "custom": ["phone"], "no_hello": true });
+    assert_eq!(app_for_all(&t, &code, &key, &host).await, [Some(want.clone()), Some(want.clone()), Some(want)], "made before: no_hello");
 }
 
 #[tokio::test]
