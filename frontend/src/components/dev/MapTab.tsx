@@ -194,6 +194,9 @@ interface LinkUi {
   onAdd: (l: MapLink, from: HTMLElement) => void;
   onRemove: (f: MapFolder) => void;
   busy: string | null;
+  /** Mira F2: the not-drawn region's next step, the same drawing as "Draw the map". */
+  onDraw: () => void;
+  drawing: boolean;
 }
 
 export const MapPanel: React.FC<MapPanelProps> = ({ space, repo, repoName, hasRepo, data, bots, phone = false, now, onOpenWorktrees, team = null }) => {
@@ -213,7 +216,6 @@ export const MapPanel: React.FC<MapPanelProps> = ({ space, repo, repoName, hasRe
     const t = window.setTimeout(() => setToast(null), LINK_TOAST_MS);
     return () => window.clearTimeout(t);
   }, [toast]);
-  const teamNames = (team ?? []).map((b) => b.name);
   const fail = (e: unknown, what: string) => setLinkError(e instanceof Error ? e.message : what);
   const unlink = async (f: MapFolder, thenToast: boolean): Promise<void> => {
     setBusy(f.id);
@@ -231,6 +233,7 @@ export const MapPanel: React.FC<MapPanelProps> = ({ space, repo, repoName, hasRe
       if (box) focusSoon(`[data-map-dep="link:${box.id}"] [data-map-dep-main]`);
     } catch (e) {
       fail(e, 'Couldn’t remove it.');
+      void mapStore.load(space, repo);
     } finally {
       setBusy(null);
     }
@@ -251,10 +254,12 @@ export const MapPanel: React.FC<MapPanelProps> = ({ space, repo, repoName, hasRe
       const row = rows.find((f) => !!l.path && f.path === l.path) ?? rows.find((f) => f.name === l.name) ?? null;
       setAdding(null);
       setLinkError(null);
-      setToast({ id: Date.now(), ...addedToast(row?.name ?? l.name, name, teamNames), undo: row ? () => void unlink(row, false) : undefined });
+      setToast({ id: Date.now(), ...addedToast(row?.name ?? l.name, name), undo: row ? () => void unlink(row, false) : undefined });
       if (row) focusSoon(`[data-map-linked-remove="${row.id}"]`);
       return null;
     } catch (e) {
+      // A stale tab (already linked, or gone): re-read so the box stops offering what the server refuses.
+      void mapStore.load(space, repo);
       return e instanceof Error ? e.message : 'Couldn’t add it.';
     }
   };
@@ -265,6 +270,8 @@ export const MapPanel: React.FC<MapPanelProps> = ({ space, repo, repoName, hasRe
     },
     onRemove: (f) => void unlink(f, true),
     busy,
+    onDraw: draw,
+    drawing: data.asked,
   };
   const closeAdd = () => {
     setAdding(null);
@@ -402,10 +409,11 @@ const AddDialog: React.FC<{ link: MapLink; project: string; team: MapBot[]; phon
       <div className="kw-dm-add" data-map-add-dialog={link.id}>
         {phone && <div className="kw-dm-grab" aria-hidden="true" />}
         <h2 id="kw-dm-add-title">
-          Add {link.name} to {project}?
+          Add {link.name} to <span className="whitespace-nowrap">{project}?</span>
         </h2>
         <p id="kw-dm-add-lead" className="kw-dm-add-lead" data-map-add-lead>
-          {names ?? 'The team’s bots'} will be able to <b>read</b> <span className="kw-dm-add-path">{link.path ?? link.name}</span>, in the same turns as {project}.
+          Bots on Claude Code and Codex will be able to <b>read</b> <span className="kw-dm-add-path">{link.path ?? link.name}</span>, in the same turns as{' '}
+          <span className="whitespace-nowrap">{project}</span>.
         </p>
         {team.length > 0 && (
           <div className="kw-dm-add-team" data-map-add-team>
@@ -415,7 +423,7 @@ const AddDialog: React.FC<{ link: MapLink; project: string; team: MapBot[]; phon
               ))}
             </span>
             <span>
-              Every bot on the {project} team gets it: <b>{team.map((b) => b.name).join(', ')}</b>
+              On the {project} team: <b>{names}</b>
             </span>
           </div>
         )}
@@ -492,6 +500,14 @@ const LinkedHead: React.FC<{ folder: MapFolder; empty: boolean; link?: LinkUi; p
         {remove}
       </div>
       {empty && <p data-map-linked-empty>{notDrawnLine(f.name)}</p>}
+      {empty && link && (
+        <div className="kw-dm-lk-act">
+          <button type="button" onClick={link.onDraw} disabled={link.drawing} aria-busy={link.drawing} className={`kw-btn-ghost ${phone ? 'min-h-[44px]' : 'h-8'} ${focusRing}`} data-map-linked-draw={f.id}>
+            <RefreshCw size={14} aria-hidden="true" />
+            {link.drawing ? 'Drawing…' : 'Redraw the map'}
+          </button>
+        </div>
+      )}
     </div>
   );
 };
@@ -1158,6 +1174,12 @@ const Summary: React.FC<{ map: ProjectMap; bots: MapBot[]; shown: Shown; phone: 
   );
 };
 
+/** The linked folder a part lives in (Rigel R16: its detail names it, so its paths don't read as the repo's). */
+const linkedName = (m: ProjectMap, p: MapPart): string | null => {
+  const id = folderOf(m, p);
+  return id === MAIN_FOLDER ? null : linkedFolders(m).find((f) => f.id === id)?.name ?? null;
+};
+
 const linkDetailLine = (l: MapLink): string => {
   const o = linkOffer(l);
   if (o.kind === 'linked') return 'Linked to this project: bots read it in the same turns. Remove it from its region on the map.';
@@ -1273,7 +1295,7 @@ const Detail: React.FC<{ map: ProjectMap; sel: NonNullable<Sel>; workOf: WorkOf;
       )}
       {p.paths.length > 0 && (
         <section>
-          <h4 className="kw-dm-h4">Folders</h4>
+          <h4 className="kw-dm-h4">{linkedName(map, p) ? `Folders in ${linkedName(map, p)}` : 'Folders'}</h4>
           <div className="kw-dm-chips">
             {p.paths.map((x) => (
               <span key={x} className="kw-dm-tag">

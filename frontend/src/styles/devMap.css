@@ -144,19 +144,20 @@
 .kw-dm-linked { color: var(--kw-ok); border: 1px solid color-mix(in srgb, var(--kw-ok) 40%, transparent); background: color-mix(in srgb, var(--kw-ok) 10%, transparent); }
 .kw-dm-missing { color: var(--kw-warn); border: 1px solid color-mix(in srgb, var(--kw-warn) 40%, transparent); background: color-mix(in srgb, var(--kw-warn) 10%, transparent); }
 .kw-dm-part[data-linked] { border-color: color-mix(in srgb, var(--kw-ok) 30%, var(--kw-hairline-strong)); }
+.kw-dm-part[data-linked] .kw-dm-pt > svg:first-child { color: var(--kw-ok); }
 .kw-dm-ok { color: var(--kw-ok); }
 /* A link box is a box holding a select button and, under its lines, Add or the Linked chip (no nested buttons). */
 .kw-dm-dep[data-link] { display: flex; flex-direction: column; padding: 0; }
 .kw-dm-dep-main { display: flex; flex-direction: column; justify-content: flex-start; align-items: stretch; width: 100%; flex: 1 1 auto; min-height: 0; text-align: left; padding: 8px 10px; border-radius: 10px; color: inherit; background: transparent; overflow: hidden; }
 .kw-dm-dep[data-link]:has(.kw-dm-act) .kw-dm-dep-main { flex: 0 1 auto; }
 .kw-dm-dep-main:focus-visible { outline: 2px solid theme('colors.sky.300'); outline-offset: 2px; }
-.kw-dm-dep .kw-dm-act { padding: 0 10px 8px; display: flex; align-items: center; margin-top: auto; }
+.kw-dm-dep .kw-dm-act { padding: 0 10px 8px; display: flex; align-items: center; margin-top: 8px; }
 .kw-dm-grid .kw-dm-dep[data-link] .kw-dm-dep-main { min-height: 44px; }
 /* The Add dialog (520 px; a bottom sheet on a phone, from the shared dialog). */
 .kw-dm-add h2 { font-size: 17px; line-height: 24px; font-weight: 600; color: theme('colors.zinc.100'); margin: 0 0 8px; overflow-wrap: anywhere; }
 .kw-dm-add-lead { font-size: 14px; line-height: 21px; color: theme('colors.zinc.300'); margin: 0 0 12px; overflow-wrap: anywhere; }
 .kw-dm-add-lead b { color: theme('colors.zinc.100'); }
-.kw-dm-add-path { display: inline-block; max-width: 100%; overflow-wrap: anywhere; vertical-align: bottom; font-family: theme('fontFamily.mono'); font-size: 12.5px; padding: 1px 6px; border-radius: 6px; background: var(--kw-surface-raised); color: theme('colors.zinc.100'); }
+.kw-dm-add-path { display: inline; -webkit-box-decoration-break: clone; box-decoration-break: clone; overflow-wrap: anywhere; font-family: theme('fontFamily.mono'); font-size: 12.5px; padding: 1px 6px; border-radius: 6px; background: var(--kw-surface-raised); color: theme('colors.zinc.100'); }
 .kw-dm-add-team { display: flex; align-items: center; gap: 10px; font-size: 13px; line-height: 19px; color: theme('colors.zinc.300'); margin: 0 0 14px; }
 .kw-dm-avs { display: inline-flex; flex: none; }
 .kw-dm-avs > * + * { margin-left: -6px; }

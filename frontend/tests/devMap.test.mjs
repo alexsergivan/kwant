@@ -469,8 +469,9 @@ test('Add opens a dialog that says bots will read the folder; Add posts {link_id
   assert.ok(role, 'role=dialog');
   assert.equal(role.getAttribute('aria-labelledby'), 'kw-dm-add-title');
   assert.equal(text(document.getElementById('kw-dm-add-title')), 'Add engine-core to trading-bot?');
-  assert.equal(text(dlg.querySelector('[data-map-add-lead]')), 'Quant and Bea will be able to read ~/dev/engine-core, in the same turns as trading-bot.');
+  assert.equal(text(dlg.querySelector('[data-map-add-lead]')), 'Bots on Claude Code and Codex will be able to read ~/dev/engine-core, in the same turns as trading-bot.');
   assert.equal(dlg.querySelector('[data-map-add-lead] b').textContent, 'read');
+  assert.equal(text(dlg.querySelector('[data-map-add-team]')), 'On the trading-bot team: Quant and Bea');
   assert.equal(text(dlg.querySelector('h3')), 'Same rules as trading-bot');
   const rules = text(dlg.querySelector('[data-map-add-rules]'));
   assert.match(rules, /They read and search its files/);
@@ -488,9 +489,9 @@ test('Add opens a dialog that says bots will read the folder; Add posts {link_id
   assert.equal(document.querySelector('[data-map-add-dialog]'), null, 'the dialog closes');
   const toast = document.querySelector('[data-map-toast]');
   assert.equal(text(toast.querySelector('b')), 'engine-core added to trading-bot');
-  assert.equal(text(toast.querySelector('small')), 'Quant and Bea can read it now.');
+  assert.equal(text(toast.querySelector('small')), 'Bots on Claude Code and Codex can read it now.');
   assert.equal(text(toast.querySelector('[data-map-toast-undo]')), 'Undo');
-  assert.equal(text(document.querySelector('[data-map-live]')), 'engine-core added to trading-bot. Quant and Bea can read it now.');
+  assert.equal(text(document.querySelector('[data-map-live]')), 'engine-core added to trading-bot. Bots on Claude Code and Codex can read it now.');
   // Undo = DELETE the new folder.
   linkedReply = (method, u) => (method === 'DELETE' && u.includes('/dev/map/linked/engine-core') ? [200, { map: structuredClone(TRADING) }] : [404, {}]);
   await click(toast.querySelector('[data-map-toast-undo]'));
@@ -499,11 +500,11 @@ test('Add opens a dialog that says bots will read the folder; Add posts {link_id
   assert.equal(document.querySelector('[data-map-linked]'), null, 'the region is gone again');
 });
 
-test('Not now closes the dialog without a call; with no known team the copy says "The team’s bots"', async () => {
+test('Not now closes the dialog without a call; with no known team there is no team line', async () => {
   const host = await panel(structuredClone(TRADING));
   const add = host.querySelector('[data-map-add="engine-core"]');
   await click(add);
-  assert.match(text(document.querySelector('[data-map-add-lead]')), /^The team’s bots will be able to read/);
+  assert.match(text(document.querySelector('[data-map-add-lead]')), /^Bots on Claude Code and Codex will be able to read/);
   assert.equal(document.querySelector('[data-map-add-team]'), null);
   await click(document.querySelector('[data-map-add-cancel]'));
   assert.equal(document.querySelector('[data-map-add-dialog]'), null);
@@ -524,6 +525,7 @@ test('a 422 cant_add shows its line in the dialog, with no toast', async () => {
   assert.ok(document.querySelector('[data-map-add-dialog]'), 'the dialog stays open');
   assert.equal(document.querySelector('[data-map-toast]'), null, 'no toast');
   assert.equal(document.querySelector('[data-map-add-confirm]').disabled, false, 'Add can be pressed again');
+  assert.ok(calls.lastIndexOf('GET /api/spaces/sp1/dev/map') > calls.indexOf('POST /api/spaces/sp1/dev/map/linked'), 'a refusal re-reads the map (stale tab)');
 });
 
 test('the linked region renders from project.folders: teal dashed region, name, path, Linked, Remove; its parts sit inside it', async () => {
@@ -562,6 +564,27 @@ test('a linked folder with no parts yet says so until the next drawing', async (
   j.edges = j.edges.filter((e) => !['book', 'pos', 'client'].includes(e.from) && !['book', 'pos', 'client'].includes(e.to));
   const host = await panel(j);
   assert.equal(text(host.querySelector('[data-map-linked-empty]')), map.notDrawnLine('engine-core'));
+  // Mira F2: the region's next step is a drawing; the empty region is tall enough for it.
+  const redraw = host.querySelector('[data-map-linked-draw="engine-core"]');
+  assert.ok(redraw, 'Redraw the map is offered');
+  assert.equal(text(redraw), 'Redraw the map');
+  assert.equal(parseFloat(host.querySelector('.kw-dm-region[data-linked]').style.height), map.L.LINK_EMPTY_H);
+  calls.length = 0;
+  await click(redraw);
+  await settle();
+  assert.ok(calls.some((c) => c.startsWith('POST ') && c.includes('/api/spaces/sp1/dev/map/draw')), calls.join('\n'));
+  // A drawn region has no Redraw button.
+  const drawn = await panel(structuredClone(AFTER_ADD));
+  assert.ok(drawn.querySelector('[data-map-linked="engine-core"]'));
+  assert.equal(drawn.querySelector('[data-map-linked-draw]'), null);
+});
+
+test('a part in a linked folder names the folder in its detail', async () => {
+  const host = await panel(structuredClone(AFTER_ADD));
+  await click(host.querySelector('[data-map-part="book"]'));
+  assert.match(text(document.querySelector('[data-map-detail="book"]')), /Folders in engine-core/);
+  await click(host.querySelector('[data-map-part="engine"]'));
+  assert.doesNotMatch(text(document.querySelector('[data-map-detail="engine"]')), /Folders in/);
 });
 
 test('Remove is one press: DELETE, re-read, toast "The folder stays on your computer." and Undo posts {path}', async () => {

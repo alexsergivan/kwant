@@ -369,9 +369,10 @@ export function linkOffer(l: MapLink): LinkOffer {
 export const namesWords = (xs: string[]): string | null => (xs.length ? listWords(xs) : null);
 
 /** Toast after Add: "engine-core added to trading-bot" + "Quant and Bea can read it now." */
-export const addedToast = (folder: string, project: string, bots: string[]) => ({
+/** Only bots on Claude Code (with kwant's tools) and Codex read a linked folder (Lin's #1590 engines table). */
+export const addedToast = (folder: string, project: string) => ({
   title: `${folder} added to ${project}`,
-  sub: `${namesWords(bots) ?? 'The team’s bots'} can read it now.`,
+  sub: 'Bots on Claude Code and Codex can read it now.',
 });
 export const removedToast = (folder: string, project: string) => ({ title: `${folder} removed from ${project}`, sub: 'The folder stays on your computer.' });
 
@@ -458,7 +459,7 @@ const listWords = (xs: string[]) => (xs.length <= 1 ? xs.join('') : `${xs.slice(
 // Desktop layout (design §1): x = PADX + rank*(BW+CG), y = PADT + order*(BH+RG); outside services in a column at
 // the right edge; wires as cubic paths, right middle to left middle (same column: bottom middle to top middle).
 
-export const L = { PADX: 20, PADT: 46, PADB: 20, BW: 164, BH: 58, CG: 34, RG: 22, GAP: 32, OW: 160, OH: 48, OUT_M: 30, LABEL_MIN: 90, LINK_GAP: 24, LINK_EMPTY_H: 92, LINK_MISSING_H: 124 } as const;
+export const L = { PADX: 20, PADT: 46, PADB: 20, BW: 164, BH: 58, CG: 34, RG: 22, GAP: 32, OW: 160, OH: 48, OUT_M: 30, LABEL_MIN: 90, LINK_GAP: 24, LINK_EMPTY_H: 132, LINK_MISSING_H: 124 } as const;
 
 export interface Box {
   id: string;
