@@ -158,6 +158,16 @@ async function seed() {
     }),
     reply(4, 4, 'So far: **Boulder** has 46 tents (about 19 days), **Denver** has 31 (about 9 days). Denver is the one to watch.'),
   ];
+  // FAILED_TOOL=1: a newest reply with a failed tool, whose list starts open at the default (Mira M1).
+  if (process.env.FAILED_TOOL) {
+    extra.push(reply(5, 3, 'Check Golden too.'));
+    extra.push(reply(6, 2, "I couldn't read Golden's stock file, so Golden isn't counted yet.", {
+      tool_calls: JSON.stringify([
+        { name: 'mcp__shop-admin__read_file', arguments: { path: 'golden.csv' }, result: 'No such file: golden.csv', status: 'error', duration_ms: 300 },
+        { name: 'mcp__shop-admin__list_files', arguments: { dir: '.' }, result: 'boulder.csv, denver.csv', status: 'ok', duration_ms: 400 },
+      ]),
+    }));
+  }
   patch(`/api/channels/${wren}/messages`, (j) => (Array.isArray(j) ? [...j, ...extra] : j && Array.isArray(j.messages) ? { ...j, messages: [...j.messages, ...extra] } : extra));
 }
 const ready = async () => {
@@ -220,12 +230,12 @@ async function states() {
     await openWren();
     if (!(await page.locator('[data-panel]').count())) await page.locator('[data-panel-toggle]').click();
     await page.waitForTimeout(800);
-    console.log(`after reload: Hide chat ${await page.locator('[data-panel-enlarge]').getAttribute('aria-pressed')}`);
+    console.log(`after reload: Hide chat ${await page.locator('[data-panel-enlarge]').getAttribute('data-panel-hide-chat')}`);
     // Esc shows the chat again
     await page.locator('[data-panel-enlarge]').focus();
     await page.keyboard.press('Escape');
     await page.waitForTimeout(400);
-    console.log(`after Esc: Hide chat ${await page.locator('[data-panel-enlarge]').getAttribute('aria-pressed')}, focus ${await page.evaluate(() => document.activeElement?.getAttribute('aria-label'))}`);
+    console.log(`after Esc: Hide chat ${await page.locator('[data-panel-enlarge]').getAttribute('data-panel-hide-chat')}, focus ${await page.evaluate(() => document.activeElement?.getAttribute('aria-label'))}`);
     await page.locator('[data-panel-close]').click();
   }
   // Show more detail on: tool calls and reasoning open by default

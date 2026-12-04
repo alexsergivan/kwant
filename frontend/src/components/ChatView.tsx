@@ -132,7 +132,7 @@ import { IDEA_MAX, isIdeaCommand } from '../ideas';
 import { ideaBlockedLine, ideaLength } from '../ideaShell';
 import { JarIcon } from './JarIcon';
 import { consultedNames, hideStreamingDecisions, messageDecisions, parseWorkAhead } from '../decideFirst';
-import { approvalScrollAction, fullyVisible, holdPlaceBy, inputStopsFollowing, isAtBottom, isNearBottom, lazyRowsHold, nextFollowing, scrollIntent } from '../approvalVisibility';
+import { approvalScrollAction, fullyVisible, streamView, holdPlaceBy, inputStopsFollowing, isAtBottom, isNearBottom, lazyRowsHold, nextFollowing, scrollIntent } from '../approvalVisibility';
 import { approvalPillShows, isBlockedOnPerson, replyPlaceholder, stripStepsAside } from '../askHere';
 import { DecidingLine, DecisionChips, WorkAheadBody } from './Proactive';
 import { RouteChoiceMeta, parseRouteChoiceMeta, questionsOfReplies } from '../routeChoice';
@@ -832,6 +832,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setChatHiddenKept(v);
     saveChatHidden(spaceId, v);
   };
+  // Rigel N1: the Panel closed from outside (a bot's browser closing) clears Hide chat too, as Close does, so the
+  // next Panel open (also one a bot makes) starts beside the chat. Only on open → closed: a reload starts closed.
+  const vmWasOpen = useRef(vmOpen);
+  useEffect(() => {
+    if (vmWasOpen.current && !vmOpen && chatHiddenKept) setChatHidden(false);
+    vmWasOpen.current = vmOpen;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [vmOpen]);
   const panelToggle = useRef<HTMLButtonElement>(null);
   const [panelFocus, setPanelFocus] = useState(0);
   const [panelView, setPanelViewState] = useState<PanelView>(() => chosenPanelView(teamId, chosenPaneTab(teamId)));
@@ -1003,6 +1011,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // so the last message never sits under the card. While the reader follows the bottom, a taller composer (a second
   // line, a reply chip, the Needs-you card) keeps the newest line in view.
   const [composerRoom, setComposerRoom] = useState(0);
+  // Rigel F1: read by the approval check, whose closure can be older than the last measure.
+  const composerRoomRef = useRef(0);
+  composerRoomRef.current = composerRoom;
   useLayoutEffect(() => {
     const wrap = composerWrapRef.current;
     if (!wrap) return;
@@ -1267,6 +1278,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // C1: the composer grew or shrank (its room is the stream's bottom padding): keep following the bottom.
   useLayoutEffect(() => {
     if (scrollRef.current && stickRef.current) pinToBottom(scrollRef.current);
+    checkApprovalVisible();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [composerRoom]);
   // chat-scroll-holds-place: while the person reads (not following), nothing but their own input moves the messages.
@@ -1372,7 +1384,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const checkApprovalVisible = () => {
     const el = scrollRef.current;
     if (!el) return;
-    const view = el.getBoundingClientRect();
+    // Rigel F1: the floating composer covers the last composerRoom px of the stream, so a row in that band is not
+    // on screen (and the "Approval waiting" pointer shows for it).
+    const view = streamView(el.getBoundingClientRect(), composerRoomRef.current);
     const rows = Array.from(el.querySelectorAll<HTMLElement>('[data-approval-actions]'));
     const buttonsVisible = rows.some((r) => fullyVisible(r.getBoundingClientRect(), view));
     const action = approvalScrollAction({ waiting: rows.length, following: stickRef.current, buttonsVisible });
@@ -1505,7 +1519,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   );
   // Cards are last in the stream. While the person follows the chat, keep the bottom pinned when a
   // card grows after it appears (its details arrive from the server) or the composer grows and
-  // shrinks the stream, so Deny / Allow never sit below the composer.
+  // grows (C1: its room is the stream's bottom padding), so Deny / Allow never sit under the composer.
   useEffect(() => {
     const el = scrollRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
@@ -3513,7 +3527,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             ref={scrollRef}
             onScroll={onScroll}
             className={`relative flex-1 overflow-y-auto px-3 py-4 sm:p-6 space-y-5 sm:space-y-6 ${LAZY_ROWS ? '' : 'kw-no-lazy'}`}
-            style={{ paddingBottom: composerRoom + STREAM_CLEAR }}
+            style={{ paddingBottom: composerRoom + STREAM_CLEAR, scrollPaddingBottom: composerRoom + STREAM_CLEAR }}
             data-composer-room={composerRoom}
             {...(chatHidden ? { inert: '', 'aria-hidden': true } : {})}
             role="log"

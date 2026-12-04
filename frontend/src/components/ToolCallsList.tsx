@@ -72,17 +72,31 @@ export const ToolCallsList: React.FC<{ raw: unknown }> = ({ raw }) => {
   const more = useMoreDetail();
   const [startOpen] = React.useState(more);
   if (calls.length === 0) return null;
+  // Mira M1: the list itself folds to its one header line at the default. A failed or denied call is never hidden
+  // behind the fold, so that list starts open.
+  const anyProblem = calls.some((c) => c.status === 'error' || c.status === 'denied');
   return (
-    <div className="mt-2 w-full max-w-2xl rounded-xl border border-zinc-800 bg-zinc-950/50 overflow-hidden">
-      <p className="flex items-center gap-1.5 px-3 pt-2 pb-1 text-meta font-medium text-zinc-500">
-        <Wrench size={11} className="text-sky-400/80" />
-        Used {calls.length} {calls.length === 1 ? 'tool' : 'tools'}
-      </p>
-      <ul className="divide-y divide-zinc-800/70">
+    <details
+      className="group/list mt-2 w-full max-w-2xl rounded-xl border border-zinc-800 bg-zinc-950/50 overflow-hidden"
+      open={startOpen || anyProblem || undefined}
+      data-tool-calls=""
+    >
+      <summary className="flex items-center gap-2 px-3 py-1.5 min-h-11 sm:min-h-0 text-meta text-zinc-400 cursor-pointer list-none hover:bg-zinc-900/60 [&::-webkit-details-marker]:hidden focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-sky-400">
+        <Wrench size={11} className="text-sky-400/80" aria-hidden="true" />
+        <span className="font-medium">
+          Used {calls.length} {calls.length === 1 ? 'tool' : 'tools'}
+        </span>
+        <ChevronRight
+          size={12}
+          aria-hidden="true"
+          className="ml-auto transition-transform duration-150 motion-reduce:transition-none group-open/list:rotate-90"
+        />
+      </summary>
+      <ul className="divide-y divide-zinc-800/70 border-t border-zinc-800/70">
         {calls.map((call, i) => (
           <ToolCallRow key={call.id ?? i} call={call} open={startOpen} />
         ))}
       </ul>
-    </div>
+    </details>
   );
 };

@@ -253,7 +253,6 @@ export const Panel: React.FC<PanelProps> = ({ space, tabs, tab, onTab, onClose, 
           }
           aria-label={enlarged ? 'Show chat' : 'Hide chat'}
           title={enlarged ? 'Show chat beside the Panel' : 'Hide chat: the Panel takes the whole width'}
-          aria-pressed={enlarged}
           data-panel-enlarge=""
           data-panel-hide-chat={enlarged ? 'hidden' : 'shown'}
           onClick={() => {

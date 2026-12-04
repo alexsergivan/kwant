@@ -115,18 +115,62 @@ test('Show more detail on: reasoning and Details start open, and tool-call rows 
   done();
 });
 
-test('ToolCallsList: rows start closed by default, open with Show more detail, and a closed row stays closed', async () => {
-  const off = await mount(h(m.ToolCallsList, { raw: calls }));
-  assert.equal(off.host.querySelector('details').open, false);
+const twoCalls = JSON.stringify([
+  { id: 'c1', name: 'github__search', tool: 'search_code', server: 'github', arguments: { q: 'tent' }, result: 'Found 3', status: 'ok' },
+  { id: 'c2', name: 'files__read', tool: 'read_file', server: 'files', arguments: { path: 'stock.csv' }, result: '12 rows', status: 'ok' },
+]);
+const list = (host) => host.querySelector('details[data-tool-calls]');
+const rows = (host) => [...host.querySelectorAll('details[data-tool-calls] li details')];
+
+test('ToolCallsList (Mira M1): the list folds to its "Used N tools" line by default; rows inside folded too', async () => {
+  const off = await mount(h(m.ToolCallsList, { raw: twoCalls }));
+  assert.equal(list(off.host).open, false, 'the list starts folded');
+  const summary = list(off.host).querySelector(':scope > summary');
+  assert.match(summary.textContent, /^Used 2 tools$/);
+  assert.match(summary.className, /\bmin-h-11 sm:min-h-0\b/);
+  assert.ok(summary.querySelector('svg.group-open\\/list\\:rotate-90'), 'a chevron that turns when open');
+  assert.match(list(off.host).className, /\brounded-xl border\b/, 'folded, it keeps its bordered box');
+  assert.ok(rows(off.host).every((r) => !r.open), 'rows folded');
+  // a hand toggle works both ways
+  list(off.host).open = true;
+  await act(() => off.root.render(h(m.ToolCallsList, { raw: twoCalls })));
+  assert.equal(list(off.host).open, true);
+  list(off.host).open = false;
+  await act(() => off.root.render(h(m.ToolCallsList, { raw: twoCalls })));
+  assert.equal(list(off.host).open, false, 'a re-render keeps the person\'s choice');
   off.done();
+});
+
+test('ToolCallsList: Show more detail opens the list and its rows; a failed or denied call opens the list at the default', async () => {
+  const failed = JSON.stringify([{ id: 'c1', name: 'github__search', tool: 'search_code', server: 'github', arguments: { q: 'x' }, result: 'boom', status: 'error' }, { id: 'c2', name: 'files__read', tool: 'read_file', status: 'ok', arguments: { p: 1 } }]);
+  const bad = await mount(h(m.ToolCallsList, { raw: failed }));
+  assert.equal(list(bad.host).open, true, 'a failed tool is never behind the fold');
+  assert.ok(rows(bad.host).every((r) => !r.open), 'its rows stay as they are (folded)');
+  bad.done();
+  const denied = await mount(h(m.ToolCallsList, { raw: JSON.stringify([{ id: 'd', name: 'mail__send', tool: 'send_mail', status: 'denied' }]) }));
+  assert.equal(list(denied.host).open, true);
+  denied.done();
+
   setMoreDetail(true);
-  const on = await mount(h(m.ToolCallsList, { raw: calls }));
-  const row = on.host.querySelector('details');
-  assert.equal(row.open, true);
-  row.open = false;
-  await act(() => on.root.render(h(m.ToolCallsList, { raw: calls })));
-  assert.equal(on.host.querySelector('details').open, false, 'a re-render keeps the person\'s choice');
+  const on = await mount(h(m.ToolCallsList, { raw: twoCalls }));
+  assert.equal(list(on.host).open, true);
+  assert.ok(rows(on.host).length === 2 && rows(on.host).every((r) => r.open), 'rows open');
+  rows(on.host)[0].open = false;
+  await act(() => on.root.render(h(m.ToolCallsList, { raw: twoCalls })));
+  assert.equal(rows(on.host)[0].open, false, 'a closed row stays closed');
   on.done();
+});
+
+test('Rigel F1: an approval row in the composer band is not on screen, so the pointer shows for it', async () => {
+  const { streamView, fullyVisible } = await loadBundled(`export { streamView, fullyVisible } from './src/approvalVisibility';`);
+  const view = streamView({ top: 60, bottom: 900 }, 155);
+  assert.deepEqual(view, { top: 60, bottom: 745 });
+  assert.equal(fullyVisible({ top: 854, bottom: 890 }, view), false, 'buttons at view.bottom - 10 are under the composer');
+  assert.equal(fullyVisible({ top: 748, bottom: 784 }, view), false, 'Rigel\'s 60 px case');
+  assert.equal(fullyVisible({ top: 688, bottom: 724 }, view), true, 'pinned to the bottom they are above it');
+  const src = readFileSync(new URL('../src/components/ChatView.tsx', import.meta.url), 'utf8');
+  assert.match(src, /streamView\(el\.getBoundingClientRect\(\), composerRoomRef\.current\)/, 'the approval check measures against the band');
+  assert.match(src, /scrollPaddingBottom: composerRoom \+ STREAM_CLEAR/, 'scrollIntoView (Go to the approval, the question card) clears the composer');
 });
 
 test('ReplyMeta: Details starts open with the setting, closed without; the summary line is unchanged', async () => {
@@ -165,7 +209,7 @@ test('ChatView: Hide chat gives the Panel the whole width, keeps the composer fl
   const a = await mount(h(m.ChatView, chatProps(props)));
   const btn = () => a.host.querySelector('[data-panel-enlarge]');
   assert.equal(btn().getAttribute('aria-label'), 'Hide chat');
-  assert.equal(btn().getAttribute('aria-pressed'), 'false');
+  assert.equal(btn().getAttribute('data-panel-hide-chat'), 'shown');
   assert.equal(a.host.querySelector('[data-composer-float]').getAttribute('data-composer-float'), 'stream');
   assert.equal(a.host.querySelector('[data-reply-peek]'), null);
   await act(() => click(btn()));
@@ -185,17 +229,17 @@ test('ChatView: Hide chat gives the Panel the whole width, keeps the composer fl
 
   // the same space opens hidden again; another space doesn't
   const again = await mount(h(m.ChatView, chatProps(props)));
-  assert.equal(again.host.querySelector('[data-panel-enlarge]').getAttribute('aria-pressed'), 'true');
+  assert.equal(again.host.querySelector('[data-panel-enlarge]').getAttribute('data-panel-hide-chat'), 'hidden');
   // the peek brings the chat back
   await act(() => click(again.host.querySelector('[data-reply-peek]')));
-  assert.equal(again.host.querySelector('[data-panel-enlarge]').getAttribute('aria-pressed'), 'false');
+  assert.equal(again.host.querySelector('[data-panel-enlarge]').getAttribute('data-panel-hide-chat'), 'shown');
   assert.doesNotMatch(again.host.querySelector('[data-chat-header]').className, /^hidden /);
   assert.equal(localStorage.getItem('kwant.chatHidden.spc_a'), null);
   again.done();
 
   localStorage.setItem('kwant.chatHidden.spc_a', '1');
   const other = await mount(h(m.ChatView, chatProps({ ...props, spaceId: 'spc_b' })));
-  assert.equal(other.host.querySelector('[data-panel-enlarge]').getAttribute('aria-pressed'), 'false');
+  assert.equal(other.host.querySelector('[data-panel-enlarge]').getAttribute('data-panel-hide-chat'), 'shown');
   other.done();
 });
 
@@ -211,10 +255,10 @@ test('Hide chat: only while the Panel is open; Esc shows the chat first (focus s
   const props = () => chatProps({ isVmPaneOpen: open, onToggleVmPane: () => { open = !open; view.root.render(h(m.ChatView, props())); } });
   view = await mount(h(m.ChatView, props()));
   const btn = view.host.querySelector('[data-panel-enlarge]');
-  assert.equal(btn.getAttribute('aria-pressed'), 'true');
+  assert.equal(btn.getAttribute('data-panel-hide-chat'), 'hidden');
   btn.focus();
   await act(() => key(btn, 'Escape'));
-  assert.equal(view.host.querySelector('[data-panel-enlarge]').getAttribute('aria-pressed'), 'false', 'Esc shows the chat');
+  assert.equal(view.host.querySelector('[data-panel-enlarge]').getAttribute('data-panel-hide-chat'), 'shown', 'Esc shows the chat');
   assert.equal(document.activeElement, view.host.querySelector('[data-panel-enlarge]'));
   // hide again, then Close: the chat is back, nothing stays hidden for the next open, focus on the header's toggle
   await act(() => click(view.host.querySelector('[data-panel-enlarge]')));
@@ -224,6 +268,19 @@ test('Hide chat: only while the Panel is open; Esc shows the chat first (focus s
   assert.equal(localStorage.getItem('kwant.chatHidden.spc_a'), null);
   assert.doesNotMatch(view.host.querySelector('[data-chat-header]').className, /^hidden /);
   assert.equal(document.activeElement?.getAttribute('aria-label'), 'Panel', 'focus back on the Panel toggle');
+  view.done();
+});
+
+test('Rigel N1: the Panel closed from outside (a bot\'s browser closing) clears Hide chat; starting closed keeps it', async () => {
+  localStorage.setItem('kwant.chatHidden.spc_a', '1');
+  const view = await mount(h(m.ChatView, chatProps({ isVmPaneOpen: false })));
+  assert.equal(localStorage.getItem('kwant.chatHidden.spc_a'), '1', 'a reload starts closed: the choice is kept');
+  await act(() => view.root.render(h(m.ChatView, chatProps({ isVmPaneOpen: true }))));
+  assert.equal(view.host.querySelector('[data-panel-enlarge]').getAttribute('data-panel-hide-chat'), 'hidden');
+  await act(() => view.root.render(h(m.ChatView, chatProps({ isVmPaneOpen: false }))));
+  assert.equal(localStorage.getItem('kwant.chatHidden.spc_a'), null, 'closed from outside: cleared');
+  await act(() => view.root.render(h(m.ChatView, chatProps({ isVmPaneOpen: true }))));
+  assert.equal(view.host.querySelector('[data-panel-enlarge]').getAttribute('data-panel-hide-chat'), 'shown', 'the next open is beside the chat');
   view.done();
 });
 
