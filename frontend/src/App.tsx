@@ -25,7 +25,7 @@ import { ChatView, ChatMessage, DiscussionState, RoutingState, QueuedState, Send
 import { DropPillHost } from './components/DropLayer';
 import { ReactResult, Reaction, optimisticReplyRef, reactionOf, saveReaction, senderLabel } from './reactReply';
 import { PhoneTabBar, type PhoneTabItem } from './components/PhoneTabBar';
-import { ThreadBar, ThreadHeader, ThreadPicker, type ThreadBarProps } from './components/ThreadBar';
+import { ThreadHeader, ThreadPicker, type ThreadBarProps } from './components/ThreadBar';
 import { DelegationCard } from './components/DelegationCard';
 import { ApprovalsOffBadge } from './components/ApprovalsSetting';
 import { APPROVALS_CHANGED_EVENT, approvalsOff } from './approvalMode';
@@ -4510,10 +4510,13 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         onRetry: () => loadThreads(currentKwant.id),
       }
     : null;
-  // Phone: the conversations live in the header's second line (ThreadPicker), not in a bar of their own
+  // new-look B2b: on desktop the conversations live in the Panel's Side tasks tab (the thread bar is gone);
+  // on a phone in the header's second line (ThreadPicker) until B3
+  const sideTasks = threadBarProps
+    ? { ...threadBarProps, onStop: (t: Thread) => handleStopThread(t), onArchive: (t: Thread, archived: boolean) => handleArchiveThread(t, archived) }
+    : null;
   const subHeader = currentKwant ? (
     <>
-      {!isPhone && threadBarProps && <ThreadBar {...threadBarProps} />}
       {shownThread && (
         <ThreadHeader
           thread={shownThread}
@@ -4641,7 +4644,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   };
   const stopRunning = async (r: MonitorRow<Kwant>): Promise<string | void> => {
     const t = r.turn;
-    if (!t) return "Couldn't stop it: its reply has already ended.";
+    // B2b (Rigel N3): busy with no turn yet means the reply hasn't started, not that it ended
+    if (!t) return "Couldn't stop it yet: its reply hasn't started. Try again in a moment.";
     // A side task (or delegation): the chat's own thread Stop.
     if (t.thread_id) {
       const th = threadsByKwant[t.kwant_id]?.find((x) => x.id === t.thread_id) ?? ({ id: t.thread_id, delegation: null } as unknown as Thread);
@@ -5164,6 +5168,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           onVmTouch={markPaneTouched}
           onVmUsage={setPaneUsage}
           vmClosing={paneClosing}
+          vmOpenedByBot={paneOpenedBy?.by === 'bot'}
+          sideTasks={sideTasks}
           vmShowOnceBot={currentKwant && !currentTeam ? { id: currentKwant.id, name: currentKwant.name } : undefined}
           pinned={pinned}
           onEditInstructions={

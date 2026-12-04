@@ -121,7 +121,8 @@ test('team header rollup: a line of words under the name (new-look-monitor R2-1)
   const r = d.querySelector('[data-team-rollup="t1"]');
   assert.equal(r.getAttribute('aria-hidden'), 'true', 'the button name carries it');
   assert.match(r.getAttribute('title'), /^2 need you · 1 stuck · 1 finished/);
-  assert.match(r.textContent, /^2 need you· 1 stuck· 1 finished/, 'each part a nowrap span carrying its own "· "');
+  assert.match(r.textContent, /^2 need you ·1 stuck ·1 finished/, 'each part a nowrap span ending in its own " ·" (B2b, Rigel N5)');
+  assert.doesNotMatch(r.lastElementChild.textContent, /·/, 'the last part has no dot after it');
   assert.match(r.querySelector('[data-rollup-part="needs"]').getAttribute('class'), /text-warn/);
   assert.match(r.querySelector('[data-rollup-part="stuck"]').getAttribute('class'), /text-bad/);
   assert.doesNotMatch(r.innerHTML, /tabular-nums|rounded-full/, 'words, no dots');

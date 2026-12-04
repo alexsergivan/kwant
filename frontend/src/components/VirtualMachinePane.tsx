@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import {
   X,
+  ArrowLeft,
   Globe,
   Terminal,
   RefreshCw,
@@ -64,7 +65,7 @@ export const STEP_DONE: Record<Exclude<HumanStepKind, 'captcha'>, string> = {
 };
 
 /** Below 640px taking control opens the page full screen. */
-function useNarrow(): boolean {
+export function useNarrow(): boolean {
   const [narrow, setNarrow] = useState(() => typeof window !== 'undefined' && !!window.matchMedia?.(PHONE_QUERY).matches);
   useEffect(() => {
     const mq = window.matchMedia?.(PHONE_QUERY);
@@ -131,6 +132,11 @@ export interface VirtualMachinePaneProps {
   onUsage?: (u: { control: boolean; pointPending: boolean }) => void;
   /** 0.9.8: playing the close animation (the panel closes itself in a moment). */
   closing?: boolean;
+  /**
+   * new-look B2b: inside the desktop Panel. The Panel owns the frame, the tabs and Close; the pane shows the
+   * tab it is given, and Logins is a sub-view of Browser (a Logins button, a back arrow) instead of a tab.
+   */
+  embedded?: { tab: 'browser' | 'terminal'; logins: boolean; onView: (v: { tab: 'browser' | 'terminal'; logins: boolean }) => void } | null;
 }
 
 type PaneTab = 'browser' | 'terminal' | 'vault';
@@ -187,8 +193,19 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
   onTouch,
   onUsage,
   closing = false,
+  embedded = null,
 }) => {
-  const [activeTab, setActiveTab] = useState<PaneTab>(() => chosenPaneTab(teamId));
+  const [ownTab, setOwnTab] = useState<PaneTab>(() => chosenPaneTab(teamId));
+  // B2b: in the Panel the tab comes from outside; `vault` is Browser's Logins sub-view there
+  const activeTab: PaneTab = embedded ? (embedded.tab === 'browser' && embedded.logins ? 'vault' : embedded.tab) : ownTab;
+  const embeddedView = embedded?.onView;
+  const setActiveTab = useCallback(
+    (t: PaneTab) => {
+      if (embeddedView) embeddedView(t === 'vault' ? { tab: 'browser', logins: true } : { tab: t, logins: false });
+      else setOwnTab(t);
+    },
+    [embeddedView],
+  );
   useEffect(() => rememberPaneTab(teamId, activeTab), [teamId, activeTab]);
   // 28r: what was last written into the address field, and for which tab (see `fieldKey` below)
   const [written, setWritten] = useState<{ key: string; url: string } | null>(null);
@@ -666,12 +683,15 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
     <div
       data-vm-pane=""
       data-pane-closing={closing || undefined}
+      data-vm-embedded={embedded ? '' : undefined}
       role={narrow ? 'dialog' : undefined}
       aria-modal={narrow ? true : undefined}
       aria-label={narrow ? paneTitle : undefined}
       style={dragging ? { transform: `translateY(${dragging}px)`, transition: 'none' } : undefined}
       className={`${
-        narrow
+        embedded
+          ? 'flex-1 min-h-0 w-full'
+          : narrow
           ? `fixed inset-x-0 bottom-0 z-[60] h-[70dvh] rounded-t-[20px] border-t border-zinc-700 bg-canvas shadow-panel pb-[env(safe-area-inset-bottom)] overflow-hidden animate-in slide-in-from-bottom duration-200 ${closing ? 'translate-y-full opacity-0' : ''}`
           : `w-96 border-l border-zinc-800 h-full z-30 bg-zinc-950 shadow-2xl animate-in slide-in-from-right duration-200 ${closing ? 'translate-x-4 opacity-0' : ''}`
       } flex flex-col select-none transition-[transform,opacity] ease-out duration-150 motion-reduce:transition-none motion-reduce:animate-none`}
@@ -725,7 +745,24 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
         <div className="flex items-center gap-1 shrink-0">
           <ComputerModeChip api={computer} />
           <OpenWindowButton api={computer} />
-          <button
+          {embedded && activeTab === 'browser' && (
+            <button
+              type="button"
+              onClick={() => {
+                playSfx('click');
+                touch();
+                setActiveTab('vault');
+              }}
+              title="Saved logins for this bot's browser"
+              data-pane-logins=""
+              className="h-[30px] px-2 inline-flex items-center gap-1.5 rounded-md text-meta font-medium text-zinc-300 hover:text-zinc-100 hover:bg-ink/[0.06] transition-colors motion-reduce:transition-none cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-300"
+            >
+              <Key size={13} aria-hidden="true" />
+              <span>Logins</span>
+              {savedCount > 0 && <span className="px-1 rounded-full bg-ink/[0.08] text-zinc-300 font-mono tabular-nums">{savedCount}</span>}
+            </button>
+          )}
+          {!embedded && <button
             ref={closeButton}
             type="button"
             onClick={close}
@@ -734,7 +771,7 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
             className={`${narrow ? 'w-11 h-11' : 'w-[30px] h-[30px]'} inline-flex items-center justify-center rounded-md text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-300`}
           >
             <X size={narrow ? 18 : 15} aria-hidden="true" />
-          </button>
+          </button>}
         </div>
       </div>
       {switching && narrow && <BrowserSwitcherRow entries={switcher!.entries} current={switcher!.current} onPick={(owner) => { touch(); switcher!.onPick(owner); }} disabled={isControlMode} />}
@@ -745,8 +782,8 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
         </div>
       )}
 
-      {/* Tabs */}
-      <div className={`flex border-b border-zinc-800 bg-zinc-900/30 text-meta font-medium ${narrow ? 'h-10 shrink-0' : ''}`}>
+      {/* Tabs (in the Panel, the Panel's own tab row has them instead) */}
+      {!embedded && <div className={`flex border-b border-zinc-800 bg-zinc-900/30 text-meta font-medium ${narrow ? 'h-10 shrink-0' : ''}`}>
         <button
           type="button"
           onClick={() => {
@@ -803,7 +840,27 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
             </span>
           )}
         </button>
-      </div>
+      </div>}
+
+      {embedded && activeTab === 'vault' && (
+        <div className="h-10 shrink-0 flex items-center gap-1 px-2 border-b border-zinc-800" data-pane-logins-back="">
+          <button
+            type="button"
+            onClick={() => {
+              playSfx('click');
+              touch();
+              setActiveTab('browser');
+            }}
+            aria-label="Back to Browser"
+            className="h-8 px-2 inline-flex items-center gap-1.5 rounded-md text-meta font-medium text-zinc-300 hover:text-zinc-100 hover:bg-ink/[0.06] transition-colors motion-reduce:transition-none cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-300"
+          >
+            <ArrowLeft size={14} aria-hidden="true" />
+            Browser
+          </button>
+          <span className="text-meta text-zinc-500" aria-hidden="true">›</span>
+          <span className="text-meta font-semibold text-zinc-100">Logins</span>
+        </div>
+      )}
 
       {teamId && passwords.pending && <PendingLoginPrompt sandboxId={teamId} pending={passwords.pending} onDone={passwords.reload} />}
 
