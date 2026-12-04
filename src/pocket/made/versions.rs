@@ -68,7 +68,8 @@ pub const POCKET_CSS_SHA256: &str = "wRYGgOsZBVhyqVo9OvtlSLECNiMk7CQ4NF1fPNzeBIc
 ///   (an `<input>` whose type isn't one of lint.rs's M3 types, `autocomplete` other than "" or
 ///   "off", any `contenteditable`) and any `iframe`/`frame`/`object`/`embed` (a fresh realm whose
 ///   untouched DOM methods would get around the rest), and posts `{type:"violation", what:"input"}`
-///   (or `"frame"`). Text typed anywhere but an allowed input or a textarea (a shadow root, CSS-made
+///   (or `"frame"`; a password field, or an `autocomplete` naming a card or a password, posts
+///   `"password"` so the browser check can name it). Text typed anywhere but an allowed input or a textarea (a shadow root, CSS-made
 ///   editing) posts `"input"` too. `attachShadow`, `setHTMLUnsafe`, `parseHTMLUnsafe`,
 ///   `document.open`/`write`/`writeln` and `trustedTypes.createPolicy` throw and post their name; `designMode` stays
 ///   "off". The guard calls only DOM methods it took before any app code ran, so an app that
@@ -85,12 +86,12 @@ for(var i=0;i<fns.length;i++)fns[i](d)});
 w.addEventListener("securitypolicyviolation",function(e){V(String(e.effectiveDirective||""))});
 var O=Object;try{var D=document,E=Element.prototype,U=function(f){return Function.prototype.call.bind(f)},G=function(o,k){return U(O.getOwnPropertyDescriptor(o,k).get)},
 qa=U(Document.prototype.querySelectorAll),nl=G(NodeList.prototype,"length"),it=U(NodeList.prototype.item),ga=U(E.getAttribute),ha=U(E.hasAttribute),rm=U(E.remove),
-ln=G(E,"localName"),ty=G(HTMLInputElement.prototype,"type"),tt=G(HTMLTextAreaElement.prototype,"type"),tg=G(Event.prototype,"target"),pd=U(Event.prototype.preventDefault),lo=U(String.prototype.toLowerCase),tr=U(String.prototype.trim);
+ln=G(E,"localName"),ty=G(HTMLInputElement.prototype,"type"),tt=G(HTMLTextAreaElement.prototype,"type"),tg=G(Event.prototype,"target"),pd=U(Event.prototype.preventDefault),lo=U(String.prototype.toLowerCase),tr=U(String.prototype.trim),ix=U(String.prototype.indexOf);
 function T(e,f){try{return f(e)}catch(x){return""}}
 function okIn(t){return t==="text"||t==="number"||t==="radio"||t==="checkbox"||t==="range"}
-function bad(e){var n=ln(e),a=ga(e,"autocomplete");if(n==="iframe"||n==="frame"||n==="object"||n==="embed")return"frame";
-if(ha(e,"contenteditable")||(a!==null&&(a=lo(tr(a)))!==""&&a!=="off")||(T(e,ty)!==""&&!okIn(T(e,ty))))return"input"}
-function scan(){var q=qa(D,"input,[contenteditable],[autocomplete],iframe,frame,object,embed"),why,b;for(var i=0;i<nl(q);i++)if((b=bad(it(q,i)))){rm(it(q,i));why=why||b}if(why)V(why)}
+function bad(e){var n=ln(e),a=ga(e,"autocomplete"),t=T(e,ty);if(n==="iframe"||n==="frame"||n==="object"||n==="embed")return"frame";if(a!==null)a=lo(tr(a));if(t==="password"||(a!==null&&(ix(a,"cc-")>=0||ix(a,"password")>=0)))return"password";
+if(ha(e,"contenteditable")||(a!==null&&a!==""&&a!=="off")||(t!==""&&!okIn(t)))return"input"}
+function scan(){var q=qa(D,"input,[contenteditable],[autocomplete],iframe,frame,object,embed"),why,b;for(var i=0;i<nl(q);i++)if((b=bad(it(q,i)))){rm(it(q,i));if(!why||b==="password")why=b}if(why)V(why)}
 new MutationObserver(scan).observe(D,{childList:true,subtree:true,attributes:true,attributeFilter:["type","autocomplete","contenteditable"]});
 w.addEventListener("beforeinput",function(e){var t=tg(e);if(!okIn(T(t,ty))&&T(t,tt)!=="textarea"){pd(e);V("input")}},true);
 function no(o,k){if(o)O.defineProperty(o,k,{value:function(){V(k);throw new TypeError(k+" is off in pocket apps")},writable:false,configurable:false})}
@@ -492,14 +493,16 @@ mod tests {
         }
         assert!(PRELUDE.contains("writable:false,configurable:false"));
         // removed and reported as a violation, which the page turns into dropping the frame
-        assert!(PRELUDE.contains("rm(it(q,i));why=why||b}if(why)V(why)"));
+        assert!(PRELUDE.contains("rm(it(q,i));if(!why||b===\"password\")why=b}if(why)V(why)"));
+        // a password or payment-card field is named as such, so the browser check can say so (#1627 CI)
+        assert!(PRELUDE.contains("if(t===\"password\"||(a!==null&&(ix(a,\"cc-\")>=0||ix(a,\"password\")>=0)))return\"password\""));
         assert!(PRELUDE.contains("function V(what){P.postMessage({type:\"violation\",what:what},\"*\")}"));
         // typing outside an allowed input or a textarea is reported too, and it fails closed
         assert!(PRELUDE.contains("w.addEventListener(\"beforeinput\""));
         assert!(PRELUDE.contains("}catch(x){V(\"guard\");return}"));
         // only DOM methods taken before app code: no live `el.remove()`/`.type` calls in the guard
         let g = &PRELUDE[PRELUDE.find("try{var D=document").unwrap()..PRELUDE.find("}catch(x){V(\"guard\")").unwrap()];
-        for live in [".remove(", ".type", ".getAttribute(", ".hasAttribute(", ".querySelectorAll(", ".localName", ".target", ".length", ".item(", ".toLowerCase(", ".trim("] {
+        for live in [".remove(", ".type", ".getAttribute(", ".hasAttribute(", ".querySelectorAll(", ".localName", ".target", ".length", ".item(", ".toLowerCase(", ".trim(", ".indexOf("] {
             assert!(!g.contains(live), "{live}");
         }
     }
