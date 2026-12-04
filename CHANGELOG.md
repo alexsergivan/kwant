@@ -8,6 +8,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Changed
+- **About a quarter fewer tokens in a bot's first message** on API accounts and your own model servers: tools a message doesn't need are listed by name, and the browser's instructions no longer repeat its tools'
+- The date and the notes for one message now go at the end of the request, so engines reuse what they already read. On a local model, a message sent a minute later made it read everything again
+
+### Fixed
+- Bots on API accounts and local models are told how to reach a tool that is only listed by name. A local model asked for a daily reminder looked for that tool in the manual until it ran out of calls
+
 ## [Mac 0.10.9] - 2026-12-04
 
 kwant 0.10.9: the lead's All steps or Fewer steps pick on two-path Frameworks, your own model server with llama.cpp or vLLM, dictation without an OpenAI key, a map of each project on the Dev desk and a Share sheet for pocket apps.
