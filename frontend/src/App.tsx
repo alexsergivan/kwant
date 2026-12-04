@@ -4170,11 +4170,11 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           else if (t.context_id === t.kwant_id) openDirectChat();
           else openTarget({ channel_id: t.context_id, kwant_id: null });
         }}
-        className="inline-flex items-center gap-1.5 min-w-0 max-w-[16rem] sm:max-w-xs px-2 py-0.5 rounded-full border border-sky-500/30 bg-sky-500/10 text-[11px] text-sky-200 hover:bg-sky-500/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
+        className="inline-flex items-center gap-1.5 min-w-0 max-w-[16rem] sm:max-w-xs px-2 py-0.5 rounded-full border border-sky-500/30 bg-sky-500/10 text-meta text-sky-200 hover:bg-sky-500/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
         title={elsewhere.map((t) => (t.audit ? auditTurnLine(t.audit, kwantNames, { subject: false }) : describeContext(t.context_id, t.kwant_id))).join(', ')}
       >
         {awaitingTurns.has(elsewhere[0].turn_id) ? (
-          <HelpCircle size={10} className="shrink-0 text-amber-300" aria-hidden="true" />
+          <HelpCircle size={10} className="shrink-0 text-warn" aria-hidden="true" />
         ) : (
           <Loader2 size={10} className="shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />
         )}
@@ -4198,7 +4198,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       <button
         type="button"
         onClick={() => openAgentSettings(currentKwant, 'skills')}
-        className="inline-flex items-center gap-1 shrink-0 px-2 py-0.5 rounded-full border border-amber-500/30 bg-amber-500/10 text-[11px] text-amber-200 hover:bg-amber-500/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-400"
+        className="inline-flex items-center gap-1 shrink-0 px-2 py-0.5 rounded-full border border-warn/30 bg-warn/10 text-meta text-warn hover:bg-warn/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-warn"
       >
         <ListChecks size={11} aria-hidden="true" />
         {pendingHere === 1 ? '1 skill to review' : `${pendingHere} skills to review`}
@@ -4478,12 +4478,12 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
 
   shownMessagesRef.current = viewingHistory ? historyWindow.messages : messages;
   const errorBar = messagesError ? (
-    <div role="alert" className="px-3 sm:px-6 py-2 border-b border-rose-500/20 bg-rose-500/5 flex items-center gap-2 text-xs text-rose-300">
+    <div role="alert" className="px-3 sm:px-6 py-2 border-b border-bad/20 bg-bad/5 flex items-center gap-2 text-meta text-bad">
       <span>{messagesError}</span>
       <button
         type="button"
         onClick={() => refreshContext(openCtx)}
-        className="px-2 py-0.5 rounded border border-rose-500/30 hover:bg-rose-500/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-rose-500"
+        className="px-2 py-0.5 rounded border border-bad/30 hover:bg-bad/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-bad"
       >
         Retry
       </button>
@@ -5286,7 +5286,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     />
   );
   const mainPane = needsSetup ? setupChecklist : page === 'pocket' ? pocketPage : page === 'parallel' ? parallel : page === 'board' && missionBoard ? missionsPage : page === 'dev' && devOn ? devDeskPage : page === 'jar' ? jarPage : page === 'inbox' ? inbox : !loaded ? (
-    <main className="flex-1 flex items-center justify-center text-xs text-zinc-500">
+    <main className="flex-1 flex items-center justify-center text-meta text-zinc-500">
       <Loader2 size={14} className="mr-2 animate-spin motion-reduce:animate-none" aria-hidden="true" /> Opening {space.name}…
     </main>
   ) : liveGate === 'miss' ? (
@@ -5297,7 +5297,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       onBack={isPhone ? () => { setLiveGate(null); setPhoneView('list'); } : undefined}
     />
   ) : liveGate === 'pending' ? (
-    <main className="flex-1 flex items-center justify-center text-xs text-zinc-500">
+    <main className="flex-1 flex items-center justify-center text-meta text-zinc-500">
       <Loader2 size={14} className="mr-2 animate-spin motion-reduce:animate-none" aria-hidden="true" /> Opening the live page…
     </main>
   ) : chat;
@@ -5564,7 +5564,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           appSettings={(page) => (
             <Suspense
               fallback={
-                <p className="flex items-center gap-2 text-xs text-zinc-400">
+                <p className="flex items-center gap-2 text-meta text-zinc-400">
                   <Loader2 size={13} className="animate-spin motion-reduce:animate-none" /> Loading…
                 </p>
               }

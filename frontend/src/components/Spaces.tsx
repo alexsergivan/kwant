@@ -169,7 +169,7 @@ export const SpaceIconPicker: React.FC<{
   };
   return (
     <fieldset>
-      <legend id={`${id}-legend`} className="text-xs font-medium text-zinc-300 mb-1.5">
+      <legend id={`${id}-legend`} className="text-meta font-medium text-zinc-300 mb-1.5">
         Icon{pickedName && <span className="text-zinc-400 font-normal"> · {iconTitle(pickedName)}</span>}
       </legend>
       <div
@@ -272,7 +272,7 @@ export const SpaceRail: React.FC<RailProps> = ({ spaces, currentId, onSwitch, on
                 onJustEnd={onRailJustEnd}
               />
               {unread > 0 && (
-                <span className="absolute -top-1.5 -right-1.5 min-w-[18px] px-1 py-px rounded-full bg-rose-600 text-white text-[10px] font-semibold text-center border-2 border-zinc-950">
+                <span className="absolute -top-1.5 -right-1.5 min-w-[18px] px-1 py-px rounded-full bg-bad-soft text-bad text-meta font-semibold text-center border-2 border-zinc-950">
                   {badge(unread)}
                 </span>
               )}
@@ -341,7 +341,7 @@ export const SpaceSwitcher: React.FC<SwitcherProps> = ({ spaces, currentId, onSw
     };
   }, [onClose, sheet]);
 
-  const item = 'w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left text-xs transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400';
+  const item = 'w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left text-meta transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400';
   const list = (
     <div ref={ref} role="menu" aria-label="Switch space" className="space-y-0.5">
       {spaces.map((s) => {
@@ -361,10 +361,10 @@ export const SpaceSwitcher: React.FC<SwitcherProps> = ({ spaces, currentId, onSw
             <SpaceTile space={s} size={28} />
             <span className="flex-1 min-w-0">
               <span className="block font-medium truncate">{s.name}</span>
-              <span className="block text-[11px] text-zinc-500 truncate" title={spaceSummaryTitle(s.counts)}>{spaceSummary(s.counts)}</span>
+              <span className="block text-meta text-zinc-500 truncate" title={spaceSummaryTitle(s.counts)}>{spaceSummary(s.counts)}</span>
             </span>
             {!active && (s.counts?.unread ?? 0) > 0 && (
-              <span className="min-w-[18px] px-1.5 py-px rounded-full bg-rose-600 text-white text-[10px] font-semibold text-center">{badge(s.counts.unread)}</span>
+              <span className="min-w-[18px] px-1.5 py-px rounded-full bg-bad-soft text-bad text-meta font-semibold text-center">{badge(s.counts.unread)}</span>
             )}
             {active && <Check size={14} className="text-sky-400" aria-hidden="true" />}
           </button>
@@ -387,10 +387,10 @@ export const SpaceSwitcher: React.FC<SwitcherProps> = ({ spaces, currentId, onSw
 
   if (sheet) {
     return (
-      <div className="fixed inset-0 z-50 bg-black/60 flex items-end" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="fixed inset-0 z-50 bg-scrim flex items-end" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
         <div className="kw-sheet w-full max-h-[80vh] overflow-y-auto rounded-t-2xl bg-zinc-900 border-t border-zinc-800 p-3 pb-6 shadow-2xl">
           <div className="mx-auto mb-2 h-1 w-10 rounded-full bg-zinc-700" aria-hidden="true" />
-          <p className="px-2.5 pb-2 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">Spaces</p>
+          <p className="px-2.5 pb-2 text-meta font-semibold text-zinc-500">Spaces</p>
           {list}
         </div>
       </div>
@@ -415,7 +415,7 @@ const Dialog: React.FC<{
   const rootRef = useRef<HTMLDivElement>(null);
   useEscapeLayer(rootRef, true, onClose, { modal: true, unsaved });
   return (
-    <div className="kw-dialog kw-dialog-bottom fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="kw-dialog kw-dialog-bottom fixed inset-0 z-50 bg-scrim backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div
         ref={rootRef}
         tabIndex={-1}
@@ -426,8 +426,8 @@ const Dialog: React.FC<{
       >
         <div className="flex items-start justify-between gap-3">
           <div>
-            <h2 id={labelId} className="text-sm font-semibold text-zinc-100">{title}</h2>
-            {subtitle && <p className="mt-0.5 text-xs text-zinc-400">{subtitle}</p>}
+            <h2 id={labelId} className="text-ui font-semibold text-zinc-100">{title}</h2>
+            {subtitle && <p className="mt-0.5 text-meta text-zinc-400">{subtitle}</p>}
           </div>
           <button type="button" onClick={onClose} aria-label="Close" className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition-colors">
             <X size={18} />
@@ -489,7 +489,7 @@ export const NewSpaceModal: React.FC<NewSpaceProps> = ({ spaces, onClose, onCrea
         <div className="flex items-center gap-3">
           <SpaceTile space={preview} size={48} foil={picked} just={!!just} onJustEnd={onJustEnd} />
           <div className="flex-1 min-w-0">
-            <label htmlFor="space-name" className="block text-xs font-medium text-zinc-300 mb-1">Name</label>
+            <label htmlFor="space-name" className="block text-meta font-medium text-zinc-300 mb-1">Name</label>
             <input
               id="space-name"
               ref={nameRef}
@@ -500,13 +500,13 @@ export const NewSpaceModal: React.FC<NewSpaceProps> = ({ spaces, onClose, onCrea
               placeholder="Personal"
               aria-invalid={touched && !!nameErr}
               aria-describedby="space-name-error"
-              className={`w-full bg-zinc-950 border rounded-lg px-3 py-2 text-sm text-zinc-100 placeholder-zinc-600 focus:outline-none ${
-                touched && nameErr ? 'border-rose-500/70' : 'border-zinc-800 focus:border-sky-500'
+              className={`w-full bg-zinc-950 border rounded-lg px-3 py-2 text-ui text-zinc-100 placeholder-zinc-600 focus:outline-none ${
+                touched && nameErr ? 'border-bad/70' : 'border-zinc-800 focus:border-sky-500'
               }`}
             />
           </div>
         </div>
-        <p id="space-name-error" className="-mt-2 text-[11px] text-rose-300 min-h-[1em]">{touched ? nameErr : ''}</p>
+        <p id="space-name-error" className="-mt-2 text-meta text-bad min-h-[1em]">{touched ? nameErr : ''}</p>
 
         <SpaceIconPicker
           id="new-space-icon"
@@ -522,7 +522,7 @@ export const NewSpaceModal: React.FC<NewSpaceProps> = ({ spaces, onClose, onCrea
         />
 
         <fieldset>
-          <legend className="text-xs font-medium text-zinc-300 mb-1.5">Colour</legend>
+          <legend className="text-meta font-medium text-zinc-300 mb-1.5">Colour</legend>
           <div className="flex flex-wrap gap-2">
             {SPACE_COLORS.map((c) => (
               <button
@@ -540,8 +540,8 @@ export const NewSpaceModal: React.FC<NewSpaceProps> = ({ spaces, onClose, onCrea
 
         <div className="flex items-start gap-3 bg-zinc-950/60 p-3 rounded-xl border border-zinc-800">
           <div className="flex-1">
-            <p id="space-this-machine" className="text-xs font-medium text-zinc-200">Use This machine</p>
-            <p className="text-[11px] text-zinc-500">
+            <p id="space-this-machine" className="text-meta font-medium text-zinc-200">Use This machine</p>
+            <p className="text-meta text-zinc-500">
               Bots here can use the CLIs signed in on this computer. Turn it off to keep this space on its own accounts only; bots never fall back to it.
             </p>
           </div>
@@ -560,29 +560,29 @@ export const NewSpaceModal: React.FC<NewSpaceProps> = ({ spaces, onClose, onCrea
         <label className="flex items-start gap-3 bg-zinc-950/60 p-3 rounded-xl border border-zinc-800 cursor-pointer">
           <input type="checkbox" checked={addAccounts} onChange={(e) => setAddAccounts(e.target.checked)} className="mt-0.5 accent-sky-500" aria-describedby="space-add-accounts-detail" />
           <span className="flex-1">
-            <span className="flex items-center gap-1.5 text-xs font-medium text-zinc-200">
+            <span className="flex items-center gap-1.5 text-meta font-medium text-zinc-200">
               <KeyRound size={12} className="text-sky-400" aria-hidden="true" /> Add accounts next
             </span>
-            <span id="space-add-accounts-detail" className="block text-[11px] text-zinc-500">
+            <span id="space-add-accounts-detail" className="block text-meta text-zinc-500">
               Sign in to more Claude, Codex or Grok accounts, or add an Anthropic, OpenAI or xAI API key. They stay in this space.
             </span>
           </span>
         </label>
 
         {error && (
-          <div role="alert" className="bg-rose-500/10 border border-rose-500/20 text-rose-300 px-3 py-2 rounded-lg text-xs flex items-center gap-2">
+          <div role="alert" className="bg-bad/10 border border-bad/20 text-bad px-3 py-2 rounded-lg text-meta flex items-center gap-2">
             <AlertTriangle size={14} /> <span>{error}</span>
           </div>
         )}
 
         <div className="flex justify-end gap-2 pt-1">
-          <button type="button" onClick={onClose} className="px-3.5 py-2 rounded-lg text-xs font-medium text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800">
+          <button type="button" onClick={onClose} className="px-3.5 py-2 rounded-lg text-meta font-medium text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800">
             Cancel
           </button>
           <button
             type="submit"
             disabled={saving}
-            className="px-4 py-2 rounded-lg text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 disabled:opacity-50 flex items-center gap-1.5"
+            className="px-4 py-2 rounded-lg text-meta font-medium text-white bg-sky-600 hover:bg-sky-700 disabled:opacity-50 flex items-center gap-1.5"
           >
             {saving && <Loader2 size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />}
             {saving ? 'Creating…' : 'Create space'}
@@ -626,20 +626,20 @@ export const ArchivedSpacesModal: React.FC<{ onClose: () => void; onRestored: (s
 
   return (
     <Dialog title={`Archived spaces${list ? ` (${list.length})` : ''}`} subtitle="Their routines are paused and nothing new runs until you restore them." labelId="archived-title" onClose={onClose}>
-      {error && <p role="alert" className="text-xs text-rose-300">{error}</p>}
+      {error && <p role="alert" className="text-meta text-bad">{error}</p>}
       {!list && !error && (
-        <p className="flex items-center gap-2 text-xs text-zinc-400"><Loader2 size={13} className="animate-spin motion-reduce:animate-none" /> Loading…</p>
+        <p className="flex items-center gap-2 text-meta text-zinc-400"><Loader2 size={13} className="animate-spin motion-reduce:animate-none" /> Loading…</p>
       )}
-      {list?.length === 0 && <p className="text-xs text-zinc-500">No archived spaces.</p>}
+      {list?.length === 0 && <p className="text-meta text-zinc-500">No archived spaces.</p>}
       <ul className="space-y-1.5">
         {list?.map((s) => (
           <li key={s.id} className="flex flex-wrap items-center gap-3 p-2.5 rounded-xl border border-zinc-800 bg-zinc-950/50">
             <SpaceTile space={s} size={32} />
             <div className="flex-1 min-w-0">
-              <p className="text-xs font-medium text-zinc-200 truncate">{s.name}</p>
-              <p className="text-[11px] text-zinc-500">{spaceSummary(s.counts)}</p>
+              <p className="text-meta font-medium text-zinc-200 truncate">{s.name}</p>
+              <p className="text-meta text-zinc-500">{spaceSummary(s.counts)}</p>
               {s.paused_routines ? (
-                <p className="text-[11px] text-amber-300/80">
+                <p className="text-meta text-warn/80">
                   {s.paused_routines} {s.paused_routines === 1 ? 'routine' : 'routines'} paused
                 </p>
               ) : null}
@@ -648,27 +648,27 @@ export const ArchivedSpacesModal: React.FC<{ onClose: () => void; onRestored: (s
               type="button"
               disabled={busy === s.id}
               onClick={() => restore(s)}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-sky-300 border border-sky-500/30 bg-sky-500/10 hover:bg-sky-500/20 disabled:opacity-50"
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-meta font-medium text-sky-300 border border-sky-500/30 bg-sky-500/10 hover:bg-sky-500/20 disabled:opacity-50"
             >
               {busy === s.id ? <Loader2 size={12} className="animate-spin motion-reduce:animate-none" /> : <RotateCcw size={12} />}
               Restore
             </button>
             {risk?.id === s.id && (
-              <div role="group" aria-label={`Restore ${s.name}`} className="basis-full rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 space-y-2" data-restore-accept-risk>
-                <p className="text-[11px] text-amber-100 leading-snug">{risk.count ? acceptRiskText(risk.count) : risk.message}</p>
+              <div role="group" aria-label={`Restore ${s.name}`} className="basis-full rounded-lg border border-warn/40 bg-warn/10 p-2.5 space-y-2" data-restore-accept-risk>
+                <p className="text-meta text-warn leading-snug">{risk.count ? acceptRiskText(risk.count) : risk.message}</p>
                 <div className="flex flex-wrap items-start gap-2">
                   <button
                     type="button"
                     autoFocus
                     disabled={busy === s.id}
                     onClick={() => restore(s, true)}
-                    className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-zinc-950 bg-sky-500 hover:bg-sky-400 disabled:opacity-50"
+                    className="px-2.5 py-1.5 rounded-lg text-meta font-semibold text-zinc-950 bg-sky-500 hover:bg-sky-400 disabled:opacity-50"
                     data-restore-save
                   >
                     {SAVE_FIRST.save}
                   </button>
                   <MoveToBitwardenFirst store={passwords} label={SAVE_FIRST.bitwarden} onMoved={() => restore(s)} />
-                  <button type="button" onClick={() => setRisk(null)} className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800">
+                  <button type="button" onClick={() => setRisk(null)} className="px-2.5 py-1.5 rounded-lg text-meta font-medium text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800">
                     Cancel
                   </button>
                 </div>

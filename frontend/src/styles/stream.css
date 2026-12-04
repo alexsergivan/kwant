@@ -53,7 +53,7 @@
   width: 22px;
   height: 22px;
   border-radius: 9999px;
-  border: 2px solid theme('colors.teal.300');
+  border: 2px solid var(--kw-ok);
   animation: kws-burst-ring 200ms ease-out both;
 }
 .kws-burst-dot {
@@ -63,7 +63,7 @@
   width: 4px;
   height: 4px;
   border-radius: 9999px;
-  background: theme('colors.teal.300');
+  background: var(--kw-ok);
   animation: kws-burst-dot 200ms ease-out both;
 }
 @keyframes kws-burst-ring {
@@ -121,15 +121,15 @@
   height: 20px;
   padding: 0 8px;
   border-radius: 9999px;
-  font-size: 12px;
+  font-size: var(--kw-fs-meta);
   line-height: 16px;
   font-weight: 500;
   white-space: nowrap;
 }
-.kws-chip:focus-visible { outline: 2px solid #b8adff; outline-offset: 2px; }
-.kws-chip-engine { background: #231d4b; box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.07); color: #d9d6f0; }
-.kws-chip-failover { background: #2b2360; box-shadow: inset 0 0 0 1px #46379a; color: #e8e4ff; }
-.kws-chip-learned { background: #231d4b; color: #d3ccff; }
+.kws-chip:focus-visible { outline: 2px solid rgb(var(--kw-accent-ink-rgb)); outline-offset: 2px; }
+.kws-chip-engine { background: rgb(var(--kw-overlay-rgb)); box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.07); color: rgb(var(--kw-ink2-rgb)); }
+.kws-chip-failover { background: rgb(var(--kw-accent-soft-rgb)); box-shadow: inset 0 0 0 1px rgb(var(--kw-sky-800)); color: rgb(var(--kw-sky-100)); }
+.kws-chip-learned { background: rgb(var(--kw-overlay-rgb)); color: rgb(var(--kw-sky-200)); }
 
 /* A styled tooltip from data-tip, on hover and keyboard focus (spec §4). The aria-label carries the same words. */
 .kws-tip { position: relative; }
@@ -144,9 +144,9 @@
   padding: 4px 8px;
   border: 1px solid rgb(255 255 255 / 0.14);
   border-radius: 8px;
-  background: #2c2552;
-  color: #ecebfa;
-  font-size: 12px;
+  background: rgb(var(--kw-zinc-800));
+  color: rgb(var(--kw-sky-100));
+  font-size: var(--kw-fs-meta);
   line-height: 16px;
   font-weight: 400;
   white-space: normal;
@@ -173,13 +173,13 @@
 .kws-heartbeat-tight { display: none; }
 .kws-beats { display: inline-flex; align-items: center; gap: 3px; }
 .kws-beat { width: 6px; height: 6px; border-radius: 1px; flex: none; }
-.kws-beat-ok { background: #5eead4; }
-.kws-beat-fixing { background: #fcd34d; }
-.kws-beat-failing { background: #fb7185; }
-.kws-beat-unknown { box-shadow: inset 0 0 0 1.5px #8f88bb; }
+.kws-beat-ok { background: rgb(var(--kw-ok-rgb)); }
+.kws-beat-fixing { background: rgb(var(--kw-warn-rgb)); }
+.kws-beat-failing { background: rgb(var(--kw-bad-rgb)); }
+.kws-beat-unknown { box-shadow: inset 0 0 0 1.5px rgb(var(--kw-zinc-500)); }
 .kws-beat-newest { outline: 1px solid rgb(255 255 255 / 0.55); outline-offset: 1px; }
-.kws-beat-count { font-size: 12px; line-height: 16px; color: #d9d6f0; font-variant-numeric: tabular-nums; }
-.kws-beat-word { font-size: 12px; line-height: 16px; font-weight: 600; }
+.kws-beat-count { font-size: var(--kw-fs-meta); line-height: 16px; color: rgb(var(--kw-ink2-rgb)); font-variant-numeric: tabular-nums; }
+.kws-beat-word { font-size: var(--kw-fs-meta); line-height: 16px; font-weight: 600; }
 /* Phones: the last 5 squares and the word. */
 @media (max-width: 639px) {
   .kws-beat-desk,
@@ -215,24 +215,24 @@
 /* The bot at work (Mira, autonomy/working-avatar/design.md). Transform and opacity only; one inline SVG; no JS
    timers. The resting state of every element IS the reduced-motion still frame: lines full, paw down, spark hidden. */
 :root {
-  --kw-wa-ground: #261d4a;
-  --kw-wa-lid: #4a3f8a;
-  --kw-wa-rim: #6d5fc0;
-  --kw-wa-screen: #0d0a1f;
-  --kw-wa-type: #b8adff;
-  --kw-wa-deck: #5a5383;
-  --kw-wa-key: #8d87b8;
-  --kw-wa-edge: #3f3868;
-  --kw-wa-spark: #e1d6ff;
-  --kw-wa-spark-core: #ffffff;
-  --kw-wa-text: #9a94c4;
-  --kw-wa-name: #ecebfa;
+  --kw-wa-ground: rgb(var(--kw-overlay-rgb));
+  --kw-wa-lid: rgb(var(--kw-sky-800));
+  --kw-wa-rim: rgb(var(--kw-border-control-rgb));
+  --kw-wa-screen: rgb(var(--kw-canvas-rgb));
+  --kw-wa-type: rgb(var(--kw-accent-ink-rgb));
+  --kw-wa-deck: rgb(var(--kw-zinc-600));
+  --kw-wa-key: rgb(var(--kw-zinc-500));
+  --kw-wa-edge: rgb(var(--kw-zinc-700));
+  --kw-wa-spark: rgb(var(--kw-ink2-rgb));
+  --kw-wa-spark-core: rgb(var(--kw-zinc-50));
+  --kw-wa-text: rgb(var(--kw-zinc-500));
+  --kw-wa-name: rgb(var(--kw-sky-100));
 }
 /* Light (new-look-foundation): Lantern light from look.css. The scene's screen stays a dark screen in both themes. */
 [data-theme="light"] {
   --kw-wa-ground: var(--kw-sunken);
   --kw-wa-rim: var(--kw-accent);
-  --kw-wa-screen: #15112e;
+  --kw-wa-screen: rgb(var(--kw-zinc-50));
   --kw-wa-deck: rgb(var(--kw-zinc-700));
   --kw-wa-key: var(--kw-border-control);
   --kw-wa-edge: rgb(var(--kw-zinc-700));
@@ -266,17 +266,17 @@
 }
 .kw-wa-scene { flex: none; display: block; width: 108px; height: 54px; shape-rendering: crispEdges; image-rendering: pixelated; }
 .kw-wa-now { margin: 0; align-self: end; }
-.kw-wa-meta { align-self: start; font-size: 12px; line-height: 16px; }
+.kw-wa-meta { align-self: start; font-size: var(--kw-fs-meta); line-height: 16px; }
 .kw-wa-card[data-phone] .kw-wa { padding: 12px 12px 4px; column-gap: 12px; row-gap: 4px; }
 .kw-wa-card[data-phone] .kw-wa-stage { grid-row: 1; width: 84px; height: 46px; border-radius: 8px; }
 .kw-wa-card[data-phone] .kw-wa-scene { width: 72px; height: 36px; }
 .kw-wa-card[data-phone] .kw-wa-now { align-self: center; }
-.kw-wa-card[data-phone] .kw-wa-meta { grid-column: 1 / -1; font-size: 13px; line-height: 18px; }
+.kw-wa-card[data-phone] .kw-wa-meta { grid-column: 1 / -1; font-size: var(--kw-fs-ui); line-height: 18px; }
 /* Mira 36d fix 2: the row is the 44 px Steps target's height before the first step too, so the card never grows. */
 .kw-wa-card[data-phone] .kw-wa-meta { min-height: 44px; }
 /* Mira 36d fix 4: the phone meta row is 13 px throughout (Watch only inside the scene). */
 .kw-wa-card[data-phone] .kw-wa-open,
-.kw-wa-card[data-phone] .kw-wa-meta [data-watch-button] { font-size: 13px; line-height: 18px; }
+.kw-wa-card[data-phone] .kw-wa-meta [data-watch-button] { font-size: var(--kw-fs-ui); line-height: 18px; }
 .kw-wa-lead { padding: 0 14px 10px; }
 /* B · writing: the words stream under the scene, behind the hairline; the scene never swaps out (no kw-wa-hold). */
 .kw-wa-words { padding: 12px 14px; }
@@ -286,7 +286,7 @@
   border: 0;
   background: none;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--kw-fs-meta);
   font-weight: 500;
   color: var(--kw-accent-ink);
   text-decoration: underline;

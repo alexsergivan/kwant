@@ -85,14 +85,14 @@ export const RouteChoiceCard: React.FC<RouteChoiceCardProps> = ({ meta, messageI
       </div>
       <div className={`flex-1 min-w-0 max-w-2xl rounded-2xl rounded-tl-sm border bg-zinc-900/60 shadow-sm ${open ? 'border-sky-500/40' : 'border-zinc-800'}`}>
         <div className="px-4 pt-3 pb-2 space-y-1">
-          <span className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-400">
+          <span className="flex items-center gap-1.5 text-meta font-medium text-zinc-400">
             <MessagesSquare size={12} className="text-info" aria-hidden="true" />
             Picking who answers
           </span>
-          <h3 id={headingId} className="text-sm font-semibold text-zinc-100 leading-snug">
+          <h3 id={headingId} className="text-ui font-semibold text-zinc-100 leading-snug">
             Who should answer this?
           </h3>
-          {question && <p className="text-xs text-zinc-400 break-words line-clamp-2">“{question}”</p>}
+          {question && <p className="text-meta text-zinc-400 break-words line-clamp-2">“{question}”</p>}
         </div>
 
         <div role="group" aria-labelledby={headingId} className="px-4 pb-2 grid grid-cols-1 sm:grid-cols-3 gap-2">
@@ -109,7 +109,7 @@ export const RouteChoiceCard: React.FC<RouteChoiceCardProps> = ({ meta, messageI
                 onKeyDown={(e) => onKey(e, i)}
                 className={`flex items-start gap-2 min-h-[44px] px-3 py-2 rounded-xl text-left border transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 ${
                   chosen
-                    ? 'bg-teal-400/15 border-teal-400/40 text-teal-100'
+                    ? 'bg-ok/15 border-ok/40 text-ok'
                     : open
                       ? 'bg-zinc-800/80 border-zinc-700 text-zinc-100 hover:bg-zinc-700 hover:border-zinc-600 active:scale-[0.98] disabled:opacity-60'
                       : 'bg-zinc-900 border-zinc-800 text-zinc-500'
@@ -119,19 +119,19 @@ export const RouteChoiceCard: React.FC<RouteChoiceCardProps> = ({ meta, messageI
                   {busy === o.key ? <Loader2 size={13} className="animate-spin motion-reduce:animate-none" /> : chosen ? <Check size={13} /> : null}
                 </span>
                 <span className="min-w-0">
-                  <span className="block text-sm font-medium break-words">{o.label}</span>
-                  {o.sub && <span className={`block text-[11px] break-words ${chosen ? 'text-teal-200/80' : 'text-zinc-400'}`}>{o.sub}</span>}
+                  <span className="block text-ui font-medium break-words">{o.label}</span>
+                  {o.sub && <span className={`block text-meta break-words ${chosen ? 'text-ok/80' : 'text-zinc-400'}`}>{o.sub}</span>}
                 </span>
               </button>
             );
           })}
         </div>
 
-        <div className="px-4 pb-3 text-[11px]" role="status">
+        <div className="px-4 pb-3 text-meta" role="status">
           {status}
         </div>
         {error && (
-          <p role="alert" className="px-4 pb-3 -mt-1 text-[11px] text-rose-400 break-words">
+          <p role="alert" className="px-4 pb-3 -mt-1 text-meta text-bad break-words">
             {error}
           </p>
         )}

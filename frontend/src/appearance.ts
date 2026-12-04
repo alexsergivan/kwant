@@ -75,6 +75,20 @@ export function resolveAppearance(a: Appearance, env: AppearanceEnv): Resolved {
   };
 }
 
+/** S1 (Mira, new-look-foundation design-check): the "Right now" line under Theme. Null while Light isn't ready (the
+ *  "Light is on its way" line says it). */
+export function themeNowLine(a: Appearance, env: AppearanceEnv): string | null {
+  if (!env.lightReady && !env.override) return null;
+  const now = resolveAppearance(a, env).theme === 'light' ? 'Light' : 'Dark';
+  if (env.override) return `Now ${now}, because this tab's address asks for it.`;
+  if (a.theme === 'system') return `Now ${now}, because your computer is set to ${now.toLowerCase()}.`;
+  return `Now ${now}, because you picked it.`;
+}
+
+/** S2: Text size words; the hint carries the percentages. */
+export const TEXT_SIZE_LABEL: Record<TextSize, string> = { 90: 'Small', 100: 'Default', 115: 'Large' };
+export const TEXT_SIZE_HINT = 'Small 90%, Default 100%, Large 115%.';
+
 const media = (q: string) => {
   try {
     return typeof matchMedia === 'function' && matchMedia(q).matches;

@@ -25,7 +25,7 @@ const CHOICES: Array<{ id: StartChoice; title: string; hint: string; Icon: typeo
 const withCode = (text: string) =>
   text.split(/(`[^`]+`)/).map((part, i) =>
     part.startsWith('`') && part.endsWith('`') ? (
-      <code key={i} className="font-mono text-[10.5px] px-1 py-px rounded bg-zinc-800 text-zinc-200 select-text whitespace-nowrap">
+      <code key={i} className="font-mono text-meta px-1 py-px rounded bg-zinc-800 text-zinc-200 select-text whitespace-nowrap">
         {part.slice(1, -1)}
       </code>
     ) : (
@@ -56,7 +56,7 @@ export const StartPicker: React.FC<{
 
   const body = () => {
     if (choice === 'claude') {
-      if (claude?.enabled === false) return <p className="text-[11px] text-zinc-400">Claude is switched off. Turn it on in its card below.</p>;
+      if (claude?.enabled === false) return <p className="text-meta text-zinc-400">Claude is switched off. Turn it on in its card below.</p>;
       // "Set up Claude" (focusClaudeSignIn) installs without a click when it can, then signs in.
       return (
         <EngineInstall
@@ -77,9 +77,9 @@ export const StartPicker: React.FC<{
     if (choice === 'codex') {
       if (!codex || codex.status === 'not_installed')
         return <EngineInstall item="codex" name="Codex" url={INSTALL_URL.codex} needed onInstalled={onInstalled} />;
-      if (codex.enabled === false) return <p className="text-[11px] text-zinc-400">Codex is switched off. Turn it on in its card below.</p>;
+      if (codex.enabled === false) return <p className="text-meta text-zinc-400">Codex is switched off. Turn it on in its card below.</p>;
       return (
-        <p className="text-[11px] text-zinc-400 leading-snug">
+        <p className="text-meta text-zinc-400 leading-snug">
           {withCode(codex.detail || 'Run `codex login` on this computer and pick “Sign in with ChatGPT”.')} Then press Re-check.
         </p>
       );
@@ -95,7 +95,7 @@ export const StartPicker: React.FC<{
                 role="radio"
                 aria-checked={keyCard === p.card}
                 onClick={() => setKeyCard(p.card)}
-                className={`px-2.5 py-1 rounded-full text-[11px] border transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 ${
+                className={`px-2.5 py-1 rounded-full text-meta bg-raised transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 ${
                   keyCard === p.card ? 'border-sky-500/60 bg-sky-500/15 text-sky-100' : 'border-zinc-800 text-zinc-400 hover:text-zinc-200'
                 }`}
               >
@@ -112,8 +112,8 @@ export const StartPicker: React.FC<{
   return (
     <div data-start-picker="" className="rounded-xl border border-sky-500/25 bg-sky-500/[0.05] p-3 space-y-2.5">
       <div>
-        <h4 className="text-xs font-semibold text-zinc-100">Pick one to start</h4>
-        <p className="text-[11px] text-zinc-400">Your bots answer once one of these works. You can add more later.</p>
+        <h4 className="text-meta font-semibold text-zinc-100">Pick one to start</h4>
+        <p className="text-meta text-zinc-400">Your bots answer once one of these works. You can add more later.</p>
       </div>
       <div role="radiogroup" aria-label="How to start" className="grid grid-cols-1 sm:grid-cols-3 gap-2">
         {CHOICES.map(({ id, title, hint, Icon }) => (
@@ -131,11 +131,11 @@ export const StartPicker: React.FC<{
               choice === id ? 'border-sky-500/60 bg-sky-500/10' : 'border-zinc-800 bg-zinc-900/80 hover:border-zinc-700'
             }`}
           >
-            <span className="flex items-center gap-1.5 text-xs font-medium text-zinc-100">
+            <span className="flex items-center gap-1.5 text-meta font-medium text-zinc-100">
               <Icon size={13} className="text-info" aria-hidden="true" />
               {title}
             </span>
-            <span className="block mt-0.5 text-[11px] text-zinc-500">{hint}</span>
+            <span className="block mt-0.5 text-meta text-zinc-500">{hint}</span>
           </button>
         ))}
       </div>

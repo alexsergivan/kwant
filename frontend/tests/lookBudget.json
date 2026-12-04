@@ -1,17 +1,18 @@
 {
-  "_note": "Look budget (new-look-foundation PR A). Counts may go down, never up: tests/lookBudget.test.mjs. Targets are what the calm pass (A2) aims for.",
+  "_note": "Look budget (new-look-foundation PR A, lowered to the targets by new-look-calm-pass A2). Counts may go down, never up: tests/lookBudget.test.mjs. paletteHex is art, stored data and samples (PALETTE_FILES there); it only ratchets.",
   "target": {
     "rawHex": 0,
     "arbitraryText": 0,
     "uppercaseTrack": 0,
     "outlinePills": 0,
-    "fontSizes": 6
+    "fontSizes": 5
   },
   "counts": {
-    "rawHex": 782,
-    "arbitraryText": 2410,
-    "uppercaseTrack": 73,
-    "outlinePills": 37,
-    "fontSizes": 26
+    "rawHex": 0,
+    "arbitraryText": 0,
+    "uppercaseTrack": 0,
+    "outlinePills": 0,
+    "fontSizes": 5,
+    "paletteHex": 266
   }
 }

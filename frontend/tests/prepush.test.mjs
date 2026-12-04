@@ -210,7 +210,7 @@ test('P4 needs you: amber box with role=alert, retry first, amber-outline Push a
   assert.match(text(box), /Pixel couldn't clear 1 finding after 2 tries\. The push is waiting for you\. It's also in your Inbox\./);
   const btns = [...box.querySelectorAll('button')].map(text);
   assert.deepEqual(btns, ['Ask Pixel to try again', 'Push anyway…']);
-  assert.match(box.querySelectorAll('button')[1].className, /border-amber-400/);
+  assert.match(box.querySelectorAll('button')[1].className, /border-warn/);
   for (const b of box.querySelectorAll('button')) assert.match(b.className, /min-h-11/, '44 px on phone');
   await click(button(host, 'Ask Pixel to try again'));
   assert.deepEqual(calls, [['retry', 'pp_needs']]);
@@ -232,13 +232,13 @@ test('P5 push anyway: required, autofocused, labelled; disabled under 10 charact
   const area = form.querySelector('textarea');
   assert.equal(document.activeElement, area, 'autofocused');
   assert.ok(area.required);
-  assert.match(area.className, /text-base/, 'no iOS zoom');
+  assert.match(area.className, /text-body/, 'no iOS zoom');
   assert.equal(form.querySelector(`label[for="${area.id}"]`).textContent, 'Your reason');
   const hint = document.getElementById(area.getAttribute('aria-describedby'));
   assert.match(hint.textContent, /at least 10 characters\. This push only; next time the checks run again\./);
   assert.doesNotMatch(text(form), /pull request/, 'the reason is not copied into the PR yet (contract q10)');
   const go = [...form.querySelectorAll('button')].find((b) => text(b) === 'Push anyway');
-  assert.match(go.className, /bg-amber-500 text-zinc-950/); // dark ink on amber (26g-2): 8.76:1
+  assert.match(go.className, /bg-warn-soft text-warn/); // A2: the soft warn pair (warn text on warnSoft), like every status button
   assert.equal(go.disabled, true);
   await type(area, '   short   ');
   assert.equal(go.disabled, true, '"short" trimmed is under 10');
@@ -797,9 +797,9 @@ test('review Show: findings that hold the push come first and tagged; the rest u
   assert.match(text(items[0]), /^Holds the push: Live config changed before the review ?docs\/deploy-notes\.md:9/);
   assert.match(text(items[1]), /^Holds the push: Two flags now fail closed/);
   for (const li of items.slice(2)) assert.equal(li.querySelector('[data-holds]'), null, 'a noted finding has no tag');
-  // Mira (design-check #1572): noted titles at zinc-300, no brighter than the rose titles that hold the push.
+  // Mira (design-check #1572): noted titles at zinc-300, no brighter than the bad (rose) titles that hold the push.
   for (const li of items.slice(2)) assert.ok(li.querySelector('span.text-zinc-300'), 'noted title is zinc-300');
-  assert.ok(items[0].querySelector('span.text-rose-300'));
+  assert.ok(items[0].querySelector('span.text-bad'));
   const head = row.querySelector('[data-noted-head]');
   assert.equal(text(head), "Also noted, doesn't hold the push");
   assert.ok(head.compareDocumentPosition(items[2]) & window.Node.DOCUMENT_POSITION_FOLLOWING, 'the heading sits above the noted ones');

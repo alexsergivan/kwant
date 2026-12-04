@@ -59,7 +59,7 @@ test('one real ask turns it amber "Needs you · 1" with the hand; the count is t
   const h = d.querySelector('[data-needs-attention] h2');
   assert.equal(h.textContent, 'Needs you · 1');
   assert.equal(h.getAttribute('aria-label'), 'Needs you, 1');
-  assert.match(h.getAttribute('class'), /text-amber-300/);
+  assert.match(h.getAttribute('class'), /text-warn/);
   assert.ok(h.querySelector('svg.lucide-hand'));
   assert.equal(h.querySelector('svg.lucide-inbox'), null);
   assert.equal(d.querySelectorAll('[data-pin-row]').length, 3, 'all three rows still pinned');

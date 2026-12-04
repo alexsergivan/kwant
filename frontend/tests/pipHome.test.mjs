@@ -330,7 +330,7 @@ test('Remove: says chats are deleted, a real danger button, and Keep Pip returns
   const dlg = r.host.querySelector('[role="alertdialog"]');
   assert.match(dlg.textContent, /It won't come back, and your chats with Pip are deleted too\./);
   assert.doesNotMatch(dlg.textContent, /kept/);
-  assert.match(dlg.querySelector('[data-pip-remove]').className, /bg-rose-600/);
+  assert.match(dlg.querySelector('[data-pip-remove]').className, /bg-bad/);
   assert.equal(document.activeElement, dlg.querySelector('[data-cancel]'));
   m.flushSync(() => dlg.querySelector('[data-cancel]').click());
   await settle(5);

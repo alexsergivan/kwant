@@ -71,7 +71,7 @@ test('Needs you header and lines are amber (warn), never holo, and only when som
   const head = d.querySelector('#chats-needs-head');
   assert.equal(head.textContent, 'Needs you · 3');
   assert.match(head.getAttribute('class'), /!text-warn/);
-  assert.match(head.getAttribute('class'), /!text-\[11px\]/);
+  assert.match(head.getAttribute('class'), /!text-meta/);
   assert.match(head.getAttribute('class'), /tracking-\[0\.06em\]/);
   for (const r of d.querySelectorAll('[data-chat-row="needs"]')) {
     const line = r.querySelector('[data-bot-busy]');
