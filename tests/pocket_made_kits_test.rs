@@ -474,20 +474,24 @@ async fn an_imported_app_tells_guests_it_came_from_a_file_and_never_names_the_fi
     versions::go_live(&t.state, &code, v2).await.unwrap();
     let [g, _, _] = states(&t, &code, &key, &host).await;
     assert_eq!(g.body["view"]["app"], json!({ "version": v2, "custom": ["phone"], "by": "Oleks" }), "{}", g.text);
+    // The bot's own version saves as `mine` while it's live (a rollback below makes it the
+    // person's "no", which can't be saved)
+    let r = send(&t, "POST", "/api/pocket-kits", Some(json!({ "code": code, "version": v2 }))).await;
+    assert_eq!((r.status, r.body["source"].as_str()), (StatusCode::CREATED, Some(kits_api::MINE)), "{}", r.body);
 
     // A rollback to the imported version says "file" again
     assert_eq!(versions::rollback(&t.state, &code, None).await.unwrap(), 1);
     let [g, _, _] = states(&t, &code, &key, &host).await;
     assert_eq!(g.body["view"]["app"], want, "{}", g.text);
     assert!(!g.text.contains("Sarah"), "{}", g.text);
+    let r = send(&t, "POST", "/api/pocket-kits", Some(json!({ "code": code, "version": v2 }))).await;
+    assert_eq!((r.status, r.body["error"].as_str()), (StatusCode::CONFLICT, Some("not_checked")), "{}", r.body);
 
     // Saving the imported version as a kit keeps it `imported` (the label isn't laundered), and a
-    // pocket made from that kit still says "file"; the bot's own version saves as `mine`
+    // pocket made from that kit still says "file"
     let r = send(&t, "POST", "/api/pocket-kits", Some(json!({ "code": code }))).await;
     assert_eq!((r.status, r.body["source"].as_str()), (StatusCode::CREATED, Some(kits_api::IMPORTED)), "{}", r.body);
     let resaved = r.body["id"].as_str().unwrap().to_string();
-    let r = send(&t, "POST", "/api/pocket-kits", Some(json!({ "code": code, "version": v2 }))).await;
-    assert_eq!((r.status, r.body["source"].as_str()), (StatusCode::CREATED, Some(kits_api::MINE)), "{}", r.body);
     let r = send(&t, "POST", &format!("/api/pocket-kits/{resaved}/pocket"), None).await;
     assert_eq!((r.status, &r.body["pocket"]["imported"]), (StatusCode::CREATED, &json!(true)), "{}", r.body);
     let again = r.body["pocket"]["code"].as_str().unwrap().to_string();
