@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Changed
+- **Room to think.** On an API account or your own model server, a bot that plans has at least 10,000 tokens for thinking and its reply, and kwant waits longer for it. Before it had 4,096, and a local model could use them all up thinking and send an empty reply; now it is asked once more to write it. At low effort a reply is no longer cut off at 512 tokens: it has up to 4,096
+
 ## [Mac 0.10.9] - 2026-12-04
 
 kwant 0.10.9: the lead's All steps or Fewer steps pick on two-path Frameworks, your own model server with llama.cpp or vLLM, dictation without an OpenAI key, a map of each project on the Dev desk and a Share sheet for pocket apps.

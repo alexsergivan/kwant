@@ -254,3 +254,24 @@ async fn other_providers_keep_their_ids() {
     let bodies = bodies.lock().unwrap().clone();
     assert_eq!(sent_ids(&bodies[1]).0, ["call_Qx7aB2mN4pLr8sTuVw"]);
 }
+
+/// A model that thought until its room was gone wrote nothing: it is asked once to write, with the
+/// end of its thinking. Doing it again ends the turn as an error, never as an empty reply.
+#[tokio::test]
+async fn a_reply_that_was_all_thinking_is_asked_for_once_more() {
+    fn cut_off() -> Value {
+        json!({"choices": [{"finish_reason": "length", "message": {"role": "assistant", "content": "", "reasoning_content": "Ann writes, Bob counts."}}]})
+    }
+    let (url, bodies) = fake_chat(false, |n, _| if n == 0 { cut_off() } else { reply_text("@Ann write it") }).await;
+    let out = run(url, "some-model").await.unwrap();
+    assert_eq!((out.text.as_str(), out.is_error), ("@Ann write it", false));
+    let bodies = bodies.lock().unwrap().clone();
+    let last: Vec<&Value> = bodies[1]["messages"].as_array().unwrap().iter().rev().take(2).collect();
+    assert!(last[1]["role"] == "assistant" && last[1]["content"].as_str().unwrap().ends_with("Ann writes, Bob counts."), "{last:?}");
+    assert!(last[0]["role"] == "user" && last[0]["content"].as_str().unwrap().contains("write your reply now"), "{last:?}");
+
+    let (url, bodies) = fake_chat(false, |_, _| cut_off()).await;
+    let out = run(url, "some-model").await.unwrap();
+    assert_eq!((out.text.as_str(), out.is_error), (NO_ROOM_LEFT, true));
+    assert_eq!(bodies.lock().unwrap().len(), 2);
+}

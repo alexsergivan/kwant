@@ -131,6 +131,71 @@ fn is_anthropic(url: &str) -> bool {
     url.ends_with("/v1/messages")
 }
 
+/// Room for a reply at `effort`, or the bot's `own` max tokens when that is more: what the model thinks
+/// counts too, and at 4,096 tokens a lead ran out while still thinking about who does what. Sized per
+/// provider: OpenRouter lets a model think for 80% of it, and a server of one's own often has a small
+/// context. Low stays at 4,096 at most, not less: a small local model thinks at low effort too.
+fn reply_room(url: &str, effort: &str, own: i64) -> i64 {
+    let thinking = match provider_name(url).as_str() {
+        "Anthropic" | "OpenAI" | "xAI" => 16_000,
+        "OpenRouter" => 20_000,
+        _ => 10_000,
+    };
+    match effort {
+        "low" => own.min(4096),
+        "high" | "xhigh" => own.max(thinking),
+        _ => own,
+    }
+}
+
+/// A request's room for the reply, until the provider refuses it: then it is sent again with the bot's
+/// own `max_tokens`, for the rest of the turn.
+struct Asked {
+    max_tokens: i64,
+    /// For a model or a context too small for [`reply_room`].
+    own: i64,
+}
+
+impl Asked {
+    /// Whether `body` was refused for its room, and now has less.
+    fn give_way(&mut self, body: &mut Value, why: &ApiError) -> bool {
+        let says = why.message.to_lowercase();
+        let room = ["max_tokens", "max_completion_tokens", "context length", "context size"].iter().any(|w| says.contains(w));
+        if self.max_tokens <= self.own || !matches!(why.status, Some(400 | 422)) || !room {
+            return false;
+        }
+        self.max_tokens = self.own;
+        body["max_tokens"] = json!(self.own);
+        tracing::info!(error = %why, "the model refused the room for its reply; sending with less");
+        true
+    }
+}
+
+/// A request that failed isn't sent again once the turn has waited this long for it.
+const RETRY_FOR: Duration = Duration::from_secs(900);
+
+/// How long to wait for a reply of up to `max_tokens`. A server of one's own writes 10 or so a second and
+/// often takes one request at a time, so there the wait for the others counts too: it gets all of
+/// [`RETRY_FOR`] at once, as starting over would put it at the end of the line again.
+fn reply_timeout(url: &str, max_tokens: i64) -> Duration {
+    let tokens = max_tokens.max(0) as u64;
+    match provider_name(url).as_str() {
+        "Anthropic" | "OpenAI" | "xAI" | "OpenRouter" | "Mistral" => Duration::from_secs((tokens / 20).max(300)),
+        _ => Duration::from_secs(tokens / 10).max(RETRY_FOR),
+    }
+}
+
+/// What a turn ends with when the model thought until its room was gone, twice.
+const NO_ROOM_LEFT: &str =
+    "⚠️ The model used all its room for thinking and wrote no reply. Ask for a smaller piece, or raise this bot's max tokens.";
+
+/// Whether the reply was cut off before it said or called anything.
+fn only_thought(reply: &Value) -> bool {
+    (reply["choices"][0]["finish_reason"] == "length" || reply["stop_reason"] == "max_tokens")
+        && reply_text(reply).is_none_or(|t| t.trim().is_empty())
+        && reply_tool_calls(reply).is_none()
+}
+
 /// Who a model call to `url` goes to, in words a person knows: Anthropic, OpenAI, xAI, Mistral,
 /// OpenRouter, or Ollama on its usual port (11434); else the address's host, with its port when it has one.
 pub(crate) fn provider_name(url: &str) -> String {
@@ -1082,6 +1147,8 @@ struct ChatRequest<'a> {
     model: &'a str,
     temperature: f64,
     max_tokens: i64,
+    /// The bot's own setting, when a provider refuses `max_tokens` (see [`Asked`]).
+    own_max_tokens: i64,
     /// Model calls allowed this turn; each round of MCP tool calls costs one.
     max_calls: usize,
     /// Stream the reply as it is written (rounds without tools only).
@@ -1238,7 +1305,7 @@ impl ApiDriver {
     /// One model call's request to `url`, built but not sent: the key, and OpenRouter's app
     /// attribution when `url` goes there (see [`with_attribution`]).
     fn chat_request(&self, url: &str, api_key: Option<&str>, body: &Value) -> reqwest::RequestBuilder {
-        let mut req = self.client.post(url).json(body).timeout(Duration::from_secs(300));
+        let mut req = self.client.post(url).json(body).timeout(reply_timeout(url, body["max_tokens"].as_i64().unwrap_or(0)));
         if let Some(key) = api_key {
             req = if is_anthropic(url) {
                 req.header("x-api-key", key)
@@ -1307,9 +1374,11 @@ impl ApiDriver {
         Fut: std::future::Future<Output = Result<T, ApiError>>,
     {
         let mut attempt = 0;
+        let start = Instant::now();
         loop {
             match call().await {
                 Ok(v) => return Ok(v),
+                Err(e) if start.elapsed() >= RETRY_FOR => return Err(e),
                 Err(e) => {
                     let class = crate::profiles::classify(e.status, &e.message, chrono::Utc::now())
                         .map(|c| c.0);
@@ -1405,6 +1474,8 @@ impl ApiDriver {
         let mut wire_ids = WireIds::for_request(request.url, request.model);
         let max_calls = request.max_calls.max(1);
         let mut tokens = 0usize;
+        let mut asked = Asked { max_tokens: request.max_tokens, own: request.own_max_tokens };
+        let mut told_to_write = false;
         if request.stream && tools.is_empty() {
             let mut body = if is_anthropic(request.url) {
                 anthropic_body(request.model, &messages, request.max_tokens)
@@ -1417,7 +1488,11 @@ impl ApiDriver {
                 })
             };
             body["stream"] = json!(true);
-            let resp = self.with_retry(|| self.send_chat(request, &body)).await?;
+            let mut sent = self.with_retry(|| self.send_chat(request, &body)).await;
+            while sent.as_ref().is_err_and(|e| asked.give_way(&mut body, e)) {
+                sent = self.with_retry(|| self.send_chat(request, &body)).await;
+            }
+            let resp = sent?;
             let (text, usage) = stream_reply(resp, is_anthropic(request.url), event_tx).await;
             if let Some(u) = usage {
                 u.log(request.model);
@@ -1430,8 +1505,8 @@ impl ApiDriver {
             if trimmed > 0 {
                 tracing::info!("API turn: trimmed {trimmed} older tool results ({saved} bytes) before model call {}", round + 1);
             }
-            let body = if is_anthropic(request.url) {
-                let mut body = anthropic_body(request.model, &messages, request.max_tokens);
+            let mut body = if is_anthropic(request.url) {
+                let mut body = anthropic_body(request.model, &messages, asked.max_tokens);
                 if !tools.is_empty() {
                     body["tools"] = json!(anthropic_tools(tools));
                 }
@@ -1442,7 +1517,7 @@ impl ApiDriver {
                     "messages": messages,
                     "stream": false,
                     "temperature": request.temperature,
-                    "max_tokens": request.max_tokens,
+                    "max_tokens": asked.max_tokens,
                 });
                 if !tools.is_empty() {
                     body["tools"] = json!(tools);
@@ -1452,7 +1527,11 @@ impl ApiDriver {
                 }
                 body
             };
-            let reply = match self.post_with_retry(request, &body).await {
+            let mut sent = self.post_with_retry(request, &body).await;
+            while sent.as_ref().is_err_and(|e| asked.give_way(&mut body, e)) {
+                sent = self.post_with_retry(request, &body).await;
+            }
+            let reply = match sent {
                 Ok(v) => v,
                 Err(e) if round == 0 => return Err(e),
                 Err(e) => {
@@ -1473,8 +1552,21 @@ impl ApiDriver {
             if let Some(fresh) = request.fresh_so_far() {
                 let _ = event_tx.send(RuntimeEvent::UsageSoFar { fresh }).await;
             }
-            if let Some(thinking) = reply_reasoning(&reply) {
-                let _ = event_tx.send(RuntimeEvent::ThinkingDelta(thinking)).await;
+            let thinking = reply_reasoning(&reply);
+            if let Some(thinking) = &thinking {
+                let _ = event_tx.send(RuntimeEvent::ThinkingDelta(thinking.clone())).await;
+            }
+            if only_thought(&reply) {
+                if told_to_write || round + 1 == max_calls {
+                    return Ok((NO_ROOM_LEFT.into(), tokens, false));
+                }
+                told_to_write = true;
+                let so_far: Vec<char> = thinking.unwrap_or_default().chars().collect();
+                let end: String = so_far[so_far.len().saturating_sub(4000)..].iter().collect();
+                messages.push(json!({"role": "assistant", "content": format!("(My thinking so far, not sent to anyone)\n{end}")}));
+                messages.push(json!({"role": "user", "content": "[kwant] You ran out of room while thinking, so nothing was sent. \
+                    Don't think it through again: write your reply now, or make your tool calls."}));
+                continue;
             }
             let content = reply_text(&reply);
             let calls = reply_tool_calls(&reply);
@@ -1595,12 +1687,6 @@ impl Driver for ApiDriver {
             let anthropic = is_anthropic(&url);
             let effort_owned = input.effort_level.clone().unwrap_or_else(|| "medium".into());
             let effort = effort_owned.as_str();
-            let max_tokens = match effort {
-                "low" => 512,
-                "high" => 4096,
-                _ => input.kwant.max_tokens,
-            };
-
             if custom && input.model.is_none() {
                 return Err(DriverError::Execution(
                     "This Custom API account has no model to run: enter a model id for it under Settings › This space › Accounts, or pin one on the bot (\"custom:<model>\").".into(),
@@ -1610,6 +1696,7 @@ impl Driver for ApiDriver {
                 Ok(m) => m,
                 Err(why) => return Err(DriverError::Execution(why)),
             };
+            let max_tokens = reply_room(&url, effort, input.kwant.max_tokens);
             let mut self_failed = false;
             let session = match input.mcp.as_ref() {
                 Some(ctx) => {
@@ -1642,6 +1729,7 @@ impl Driver for ApiDriver {
                 model: &model,
                 temperature: input.kwant.temperature,
                 max_tokens,
+                own_max_tokens: input.kwant.max_tokens,
                 max_calls: mcp.map(|c| c.max_tool_iterations).unwrap_or(1),
                 stream: custom,
                 record: input.store.as_ref().filter(|_| !input.thread_id.is_empty()).map(|db| UsageSink {
@@ -1720,7 +1808,7 @@ impl Driver for ApiDriver {
             // error, so a caller that must not take it for a reply (a hand-off) fails instead
             let (text, tokens, streamed, is_error) = match outcome {
                 Ok((text, tokens, streamed)) => {
-                    let failed = text.starts_with(FAILED_AFTER_TOOLS);
+                    let failed = text.starts_with(FAILED_AFTER_TOOLS) || text == NO_ROOM_LEFT;
                     (text, tokens, streamed, failed)
                 }
                 Err(e) => {
@@ -1996,10 +2084,43 @@ mod tests {
             model: "claude",
             temperature: 0.7,
             max_tokens: 100,
+            own_max_tokens: 100,
             max_calls: 1,
             stream: false,
             record: None,
             turn_usage: Default::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_model_too_small_for_the_room_gets_the_bots_own() {
+        for (why, calls) in [("max_tokens is too large: 10000. This model's maximum context length is 16384 tokens.", 2), ("messages: bad role", 1)] {
+            let (url, seen) = mock(400, json!({"error": {"message": why}})).await;
+            let driver = ApiDriver::new(Some("sk-ant-test-key".into()), Some(url.clone()));
+            let (tx, _rx) = mpsc::channel(8);
+            let caller = Caller { kwant_id: "k".into(), kwant_name: "K".into(), turn_id: "t".into() };
+            let mut request = request(&url, "sk-ant-test-key");
+            request.max_tokens = 10_000;
+            assert!(driver.chat_loop(&request, vec![json!({"role": "user", "content": "a"})], None, &caller, &tx).await.is_err());
+            let sent: Vec<i64> = seen.lock().unwrap().iter().map(|(_, body)| body["max_tokens"].as_i64().unwrap()).collect();
+            assert_eq!(sent, [10_000, 100][..calls], "{why}");
+        }
+        let claude = "https://api.anthropic.com/v1/messages";
+        let local = "http://localhost:8080/v1/chat/completions";
+        for (url, effort, own, want) in [
+            (claude, "high", 4096, 16_000),
+            ("https://openrouter.ai/api/v1/chat/completions", "high", 4096, 20_000),
+            (local, "high", 4096, 10_000),
+            (local, "high", 30_000, 30_000),
+            (local, "medium", 4096, 4096),
+            (claude, "low", 30_000, 4096),
+            (claude, "low", 1000, 1000),
+        ] {
+            assert_eq!(reply_room(url, effort, own), want, "{url} {effort} {own}");
+        }
+        // Ten tokens a second fit in the wait, and behind others' requests it is as long as three tries were
+        for (url, tokens, want) in [(local, 4096, 900), (local, 10_000, 1_000), (claude, 4096, 300), (claude, 16_000, 800)] {
+            assert_eq!(reply_timeout(url, tokens).as_secs(), want, "{url} {tokens}");
         }
     }
 
