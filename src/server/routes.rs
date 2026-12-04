@@ -771,6 +771,12 @@ pub struct SendChatPayload {
     /// message in an open change (see `stage_engine::start_path`).
     #[serde(default)]
     pub steps_path: Option<String>,
+    /// pip-smarter P2: the screen the Pip panel shows, `{id, path[]}`. Kept as `Value` so a bad
+    /// one never fails the send: a valid one ([`super::guide::screen_from`]) is saved in the
+    /// person's message `meta` (never its text) and only the space's Pip reads it; anything
+    /// else is dropped.
+    #[serde(default)]
+    pub guide_screen: Option<serde_json::Value>,
 }
 
 pub(super) async fn get_configured_key(db: &crate::db::Database, target_model: &str) -> Option<String> {
@@ -3314,6 +3320,7 @@ async fn run_kwant_turn_inner(
             sandbox_target: Some(sandbox_target.clone()),
             repeats: Default::default(),
             folder_tools: Default::default(),
+            guide_screen: None,
         };
         // A replay works in its own scratch browser and asks nobody
         let _turn_on_browser = opts.rehearse.is_none().then(|| state.human_steps.track_turn(&sandbox_target, turn_scope.clone()));
@@ -3449,6 +3456,12 @@ async fn run_kwant_turn_inner(
         if let Some(note) = super::reactions::feedback_note(&db, &context_id, &target_kwant.name).await {
             final_prompt.push_str(&note);
         }
+        // pip-smarter P2: Pip's turn knows which screen the person sent it from (the panel's
+        // `guide_screen`); this turn only, never in the saved text, and no other bot gets it
+        let guide_screen = super::guide::turn_screen(state, target_kwant, current_message.as_ref()).await;
+        if let Some(screen) = &guide_screen {
+            final_prompt.push_str(&format!("\n\n[{}]", super::guide::screen_line(screen)));
+        }
 
         // A routed model id like "claude-sonnet" still runs on Claude's accounts, never
         // straight on this machine's login
@@ -3463,7 +3476,9 @@ async fn run_kwant_turn_inner(
         }
         let attempts: Vec<Option<LlmProfile>> = std::mem::take(&mut global.attempts);
         // The agents' own continuity tools, for engines that can call MCP tools
-        let self_scope = (engine.is_some() && !opts.no_tools && super::continuity::agent_tools_enabled(state).await).then(|| turn_scope.clone());
+        // pip-smarter P2: the turn's screen is the default `screen` of its kwant_help calls
+        let self_scope = (engine.is_some() && !opts.no_tools && super::continuity::agent_tools_enabled(state).await)
+            .then(|| super::continuity::SelfScope { guide_screen: guide_screen.clone().map(Into::into), ..turn_scope.clone() });
         let browser_sign_in = self_scope.as_ref().is_some_and(super::continuity::offers_browser_sign_in);
         // space-docs-for-every-bot: the space_docs tool exists only where the own tools do
         let own_tools = self_scope.is_some();
@@ -4611,6 +4626,10 @@ pub async fn send_chat(
         if let Some((id, name)) = super::mcp_suggest::calling_bot(&state, &headers).await {
             merge_meta(&mut payload.meta, Some(&json!({ SENT_BY_BOT_NAME: name, SENT_BY_KWANT_ID: id })));
         }
+    }
+    // pip-smarter P2: the Pip panel's screen rides in the person's message meta, only when valid
+    if let Some(screen) = payload.guide_screen.take().filter(|_| from_person).as_ref().and_then(super::guide::screen_from) {
+        merge_meta(&mut payload.meta, Some(&json!({ super::guide::SCREEN_META_KEY: screen })));
     }
     // The composer's `/idea <text>` goes in the idea jar: no message is saved, no bot sees it
     if let Some(text) = super::idea_jar::slash_idea(&payload.prompt) {
