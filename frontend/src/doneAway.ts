@@ -145,8 +145,9 @@ export function sectionItems(r: Pick<InboxResponse, 'items'>): Sections {
   }
   const keep = (i: InboxItem) => !folded.has(i.id);
   return {
-    needs: [...by.waiting_on_you, ...by.failed_or_stuck],
-    done: [...by.to_review, ...by.finished].filter(keep),
+    // new-look-needs-you (E1): a review waits on you too, so it sits in Needs you; Done is what finished.
+    needs: [...by.waiting_on_you, ...by.failed_or_stuck, ...by.to_review.filter(keep)],
+    done: by.finished.filter(keep),
     runFor,
     handoffFor,
   };

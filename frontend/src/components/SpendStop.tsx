@@ -190,11 +190,15 @@ export const SpendStopNeedsYou: React.FC<{ send?: typeof fetch; onOpenSettings?:
   if (!item) return null;
   return (
     <section ref={box} aria-labelledby="needs-spend-h" data-needs-spend-stop data-needs-you>
-      <h3 id="needs-spend-h" className="mb-2 flex items-center gap-1.5 text-meta font-semibold text-zinc-500">
-        <Gauge size={12} aria-hidden="true" />
-        Needs you
+      {/* E1: a row of the Needs you list, so the heading is for screen readers only. */}
+      <h3 id="needs-spend-h" className="sr-only">
+        Needs you: spending stop
       </h3>
-      <div className="rounded-xl border border-warn/30 bg-warn-soft/20 px-3.5 py-2.5 sm:px-4">
+      <div className="kw-card p-4" data-row-card>
+        <p className="mb-1.5 flex items-start gap-2">
+          <span className="min-w-0 flex-1 text-ui font-semibold text-zinc-100">Spending stop</span>
+          <span className="kw-chip kw-chip-warn shrink-0">Needs you</span>
+        </p>
         <StopBody
           headingId="needs-spend-text"
           text={item.text || 'Today’s spending stop is on.'}

@@ -99,7 +99,7 @@ test('GoalsNeedYou: one plain Needs-you row per goal, marked data-needs-you; tap
   assert.equal(box.querySelector('[data-sticker], .kw-holo, .holo'), null);
   // 44 px target and a visible focus ring.
   assert.match(rows[0].className, /min-h-11/);
-  assert.match(rows[0].className, /focus-visible:ring-2/);
+  assert.match(rows[0].className, /kw-card-interactive/, 'a Lantern card row: its focus ring comes with kw-card-interactive');
   rows[1].click();
   assert.deepEqual(opened, ['g2']);
   assert.equal(reads, 1);

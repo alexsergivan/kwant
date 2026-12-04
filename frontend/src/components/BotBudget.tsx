@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useFocusAfterRender } from '../focusAfterRender';
+import { ModernAvatar } from './ModernAvatar';
 import { Check, Gauge, Loader2, PauseCircle, Play, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import {
   BotBudget,
@@ -236,9 +237,9 @@ export const BudgetNeedsYou: React.FC<{ onRaise?: (kwantId: string) => void; sen
   const allDone = items.every((b) => continued.has(b.kwant_id));
   return (
     <section aria-labelledby="needs-budget-h" data-needs-budget data-needs-you={allDone ? undefined : ''}>
-      <h3 id="needs-budget-h" className="mb-2 flex items-center gap-1.5 text-meta font-semibold text-zinc-500">
-        <Gauge size={12} aria-hidden="true" />
-        Needs you
+      {/* E1: a row of the Needs you list, so the heading is for screen readers only. */}
+      <h3 id="needs-budget-h" className="sr-only">
+        Needs you: budgets
       </h3>
       <ul className="space-y-2">
         {items.map((b) => {
@@ -250,10 +251,13 @@ export const BudgetNeedsYou: React.FC<{ onRaise?: (kwantId: string) => void; sen
             <li
               key={b.kwant_id}
               data-needs-budget-item={done ? 'continued' : b.state}
-              className={`rounded-xl border px-3.5 py-2.5 sm:px-4 ${done ? 'border-zinc-800 bg-zinc-900/40' : 'border-warn/30 bg-warn-soft/20'}`}
+              className={`kw-card p-4 ${done ? 'opacity-80' : ''}`}
             >
               <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                <div className="min-w-0 flex-1 basis-56">
+                <span className="shrink-0 self-start" aria-hidden="true">
+                  <ModernAvatar role={b.kwant_name} name={b.kwant_name} size={32} kwantId={b.kwant_id} mood={done ? undefined : 'needs_you'} />
+                </span>
+                <div className="min-w-0 flex-1 basis-48">
                   {done ? (
                     <p id={id} className="flex items-start gap-2 text-ui text-zinc-300 break-words">
                       <Check size={15} className="mt-0.5 shrink-0 text-ok" aria-hidden="true" />
