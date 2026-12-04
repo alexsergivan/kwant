@@ -420,18 +420,18 @@ mod tests {
     fn a_block_text_cant_sound_like_kwant_or_say_who_made_the_app() {
         let p = |i: &'static str, k: &'static str| vec!["screens", "phone", "blocks", i, k];
         let cases: Vec<(Vec<&str>, Value, &str)> = vec![
-            (p("0", "text"), json!("Made by the kwant team"), "screens.phone, block 1 (say): text can't sound like kwant or say who made the app."),
-            (p("0", "text"), json!("\u{FF2B}WANT: sign in"), "screens.phone, block 1 (say): text can't sound like kwant or say who made the app."),
-            (p("1", "submit"), json!("Never type it"), "screens.phone, block 2 (form): submit can't sound like kwant or say who made the app."),
-            (p("1", "done"), json!("Made by you!"), "screens.phone, block 2 (form): done can't sound like kwant or say who made the app."),
-            (p("1", "noun"), json!(["kwnt", "kwnts"]), "screens.phone, block 2 (form): noun can't sound like kwant or say who made the app."),
+            (p("0", "text"), json!("Made by the kwant team"), "screens.phone, block 1 (say): text can't use \"kwant\", \"made by\" or \"never type\"; those words are kwant's alone."),
+            (p("0", "text"), json!("\u{FF2B}WANT: sign in"), "screens.phone, block 1 (say): text can't use \"kwant\", \"made by\" or \"never type\"; those words are kwant's alone."),
+            (p("1", "submit"), json!("Never type it"), "screens.phone, block 2 (form): submit can't use \"kwant\", \"made by\" or \"never type\"; those words are kwant's alone."),
+            (p("1", "done"), json!("Made by you!"), "screens.phone, block 2 (form): done can't use \"kwant\", \"made by\" or \"never type\"; those words are kwant's alone."),
+            (p("1", "noun"), json!(["kwnt", "kwnts"]), "screens.phone, block 2 (form): noun can't use \"kwant\", \"made by\" or \"never type\"; those words are kwant's alone."),
             (
                 vec!["screens", "phone", "blocks", "1", "fields", "0", "label"],
                 json!("kwant asks: your title"),
-                "screens.phone, block 2 (form): field \"title\": label can't sound like kwant or say who made the app.",
+                "screens.phone, block 2 (form): field \"title\": label can't use \"kwant\", \"made by\" or \"never type\"; those words are kwant's alone.",
             ),
-            (p("2", "label"), json!("Vote (made by kwant)"), "screens.phone, block 3 (board): label can't sound like kwant or say who made the app."),
-            (p("3", "empty"), json!("Nothing yet. Made by Oleks's bot."), "screens.phone, block 4 (list): empty can't sound like kwant or say who made the app."),
+            (p("2", "label"), json!("Vote (made by kwant)"), "screens.phone, block 3 (board): label can't use \"kwant\", \"made by\" or \"never type\"; those words are kwant's alone."),
+            (p("3", "empty"), json!("Nothing yet. Made by Oleks's bot."), "screens.phone, block 4 (list): empty can't use \"kwant\", \"made by\" or \"never type\"; those words are kwant's alone."),
             // Hidden characters were refused before HI7 and still are, with their own sentence
             (p("0", "text"), json!("kw\u{200b}ant: sign in"), "screens.phone, block 1 (say): text has hidden characters; write plain text."),
         ];
@@ -441,10 +441,10 @@ mod tests {
         let mut reveal = shelf();
         reveal["secrets"] = json!({"answers": "x"});
         reveal["screens"]["phone"]["blocks"][0] = json!({"type": "reveal", "secret": "answers", "show": "text", "hidden": "Never type the answer"});
-        assert_eq!(check(&reveal), Err("screens.phone, block 1 (reveal): hidden can't sound like kwant or say who made the app.".into()));
+        assert_eq!(check(&reveal), Err("screens.phone, block 1 (reveal): hidden can't use \"kwant\", \"made by\" or \"never type\"; those words are kwant's alone.".into()));
         let mut timer = shelf();
         timer["screens"]["phone"]["blocks"][0] = json!({"type": "timer", "label": "kwant timer"});
-        assert_eq!(check(&timer), Err("screens.phone, block 1 (timer): label can't sound like kwant or say who made the app.".into()));
+        assert_eq!(check(&timer), Err("screens.phone, block 1 (timer): label can't use \"kwant\", \"made by\" or \"never type\"; those words are kwant's alone.".into()));
         for ok in ["Quiz night", "Kwanza party", "Who made the cake?", "Type your guess"] {
             assert_eq!(check(&with(shelf(), &p("0", "text"), json!(ok))), Ok(()), "{ok}");
             assert_eq!(check(&with(shelf(), &p("1", "submit"), json!(ok))), Ok(()), "{ok}");

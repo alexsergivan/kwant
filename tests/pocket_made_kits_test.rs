@@ -345,9 +345,9 @@ async fn a_bad_import_is_refused_with_one_sentence_and_nothing_is_stored() {
         assert!(sentence.ends_with('.') && !sentence.is_empty(), "one plain sentence: {sentence}");
     }
     let title = import(&t, &with(&|v| v["spec"]["title"] = json!("kwant: sign in"))).await;
-    assert_eq!(title.body["message"], "The title can't sound like kwant or say who made the app.");
+    assert_eq!(title.body["message"], "The title can't use \"kwant\", \"made by\" or \"never type\"; those words are kwant's alone.");
     let word = import(&t, &with(&|v| v["spec"]["words"] = json!({ "join": "Never type your code here" }))).await;
-    assert_eq!(word.body["message"], "Word \"join\" can't sound like kwant or say who made the app.");
+    assert_eq!(word.body["message"], "Word \"join\" can't use \"kwant\", \"made by\" or \"never type\"; those words are kwant's alone.");
     // A key given twice (which one wins differs between parsers)
     let dup = kit_file(spec(), &phone).to_string().replacen("{\"format\":", "{\"format\":\"made-kit/1\",\"format\":", 1);
     let r = send_raw(&t.main, "POST", "/api/pocket-kits/import", Some(dup), None).await;

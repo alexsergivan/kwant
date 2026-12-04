@@ -895,13 +895,13 @@ async fn a_text_that_sounds_like_kwant_is_refused_for_new_specs_but_a_stored_ver
     // A new pocket and a new draft: one plain sentence, nothing stored
     let r = make(&t, old.clone()).await;
     assert_eq!((r.status, r.body["error"].as_str()), (StatusCode::BAD_REQUEST, Some("bad_spec")), "{}", r.body);
-    assert_eq!(r.body["message"], "The title can't sound like kwant or say who made the app.");
+    assert_eq!(r.body["message"], "The title can't use \"kwant\", \"made by\" or \"never type\"; those words are kwant's alone.");
     let (code, host) = made(&t, vspec()).await;
     let e = draft(&t, &code, old.clone(), "new").await.unwrap_err();
-    assert_eq!((e.status, e.code, e.message.as_str()), (StatusCode::BAD_REQUEST, "bad_spec", "The title can't sound like kwant or say who made the app."));
+    assert_eq!((e.status, e.code, e.message.as_str()), (StatusCode::BAD_REQUEST, "bad_spec", "The title can't use \"kwant\", \"made by\" or \"never type\"; those words are kwant's alone."));
     let mut word = vspec();
     word["words"] = json!({ "join": "Never type your code here" });
-    assert_eq!(draft(&t, &code, word, "new").await.unwrap_err().message, "Word \"join\" can't sound like kwant or say who made the app.");
+    assert_eq!(draft(&t, &code, word, "new").await.unwrap_err().message, "Word \"join\" can't use \"kwant\", \"made by\" or \"never type\"; those words are kwant's alone.");
     assert!(t.state.db.pocket_app_versions(&code).await.unwrap().is_empty(), "nothing was stored");
 
     // A version an older build stored and checked: it goes live with no new check

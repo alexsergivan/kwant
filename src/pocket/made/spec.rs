@@ -173,9 +173,11 @@ fn speaks_for_kwant(name: &str) -> bool {
     folded.split(|c: char| !c.is_alphanumeric()).any(|w| NOT_A_PERSON.contains(&w))
 }
 
-/// pa12 HI7: the end of the sentence that refuses a spec text guests read which sounds like
-/// kwant or names who made the app ("The title can't sound like kwant or say who made the app.").
-pub const NOT_KWANT: &str = "can't sound like kwant or say who made the app.";
+/// pa12 HI7: the end of the sentence that refuses a spec text guests read which uses the word
+/// kwant/kwnt or the phrase "made by" or "never type", words that belong to kwant's own maker
+/// strip and warnings (`The title can't use "kwant", "made by" or "never type"; those words are
+/// kwant's alone.`).
+pub const NOT_KWANT: &str = "can't use \"kwant\", \"made by\" or \"never type\"; those words are kwant's alone.";
 
 /// pa12 HI7 (QA should-fix #6): a text from the spec that guests read next to kwant's own
 /// trusted strip ("Made by Oleks's bot.", "From an app file the host added.") must not read
@@ -330,7 +332,7 @@ fn check_field(coll: &str, def: &Value, all: &Map<String, Value>) -> Result<(), 
                 }
                 // HI7: a form shows the options and a list shows the one picked
                 if sounds_like_kwant(s) {
-                    return Err("is a choice with an option that sounds like kwant or says who made the app.".into());
+                    return Err("is a choice with an option that uses \"kwant\", \"made by\" or \"never type\"; those words are kwant's alone.".into());
                 }
                 if seen.contains(&s) {
                     return Err(format!("is a choice that lists {:?} twice.", short(s)));
@@ -499,14 +501,14 @@ mod tests {
         // Where the spec check uses it: the title, each word and each choice option
         let refused = |spec: Value, want: &str| assert_eq!(validate(&spec), Err(want.to_string()));
         for t in ["Made by Oleks's bot", "kwant: sign in", "\u{FF4B}\u{FF57}\u{FF41}\u{FF4E}\u{FF54}", "kw\u{200b}ant"] {
-            refused(with(&["title"], json!(t)), "The title can't sound like kwant or say who made the app.");
+            refused(with(&["title"], json!(t)), "The title can't use \"kwant\", \"made by\" or \"never type\"; those words are kwant's alone.");
         }
-        refused(with(&["words", "join"], json!("Never type your code here")), "Word \"join\" can't sound like kwant or say who made the app.");
+        refused(with(&["words", "join"], json!("Never type your code here")), "Word \"join\" can't use \"kwant\", \"made by\" or \"never type\"; those words are kwant's alone.");
         refused(
             with(&["collections", "shelf", "fields", "genre", "of"], json!(["novel", "Made by kwant"])),
-            "Collection \"shelf\": field \"genre\" is a choice with an option that sounds like kwant or says who made the app.",
+            "Collection \"shelf\": field \"genre\" is a choice with an option that uses \"kwant\", \"made by\" or \"never type\"; those words are kwant's alone.",
         );
-        refused(with(&["steps"], json!([{ "say": "kwant: sign in again" }])), "Step 1: say can't sound like kwant or say who made the app.");
+        refused(with(&["steps"], json!([{ "say": "kwant: sign in again" }])), "Step 1: say can't use \"kwant\", \"made by\" or \"never type\"; those words are kwant's alone.");
         for t in ["Quiz night", "Kwanza party", "Who made the cake?", "Type your guess"] {
             assert_eq!(validate(&with(&["title"], json!(t))), Ok(()), "{t}");
             assert_eq!(validate(&with(&["words", "join"], json!(t))), Ok(()), "{t}");
