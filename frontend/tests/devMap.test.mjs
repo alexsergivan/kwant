@@ -364,6 +364,7 @@ test('the Dev desk shows Map between Building and Worktrees with a New tag; a se
   mapRoute = true;
   getBody = { map: KWANT };
   localStorage.clear();
+  calls.length = 0;
   let host = await desk();
   const tab = host.querySelector('[data-dev-tab="map"]');
   assert.ok(tab);
@@ -371,6 +372,9 @@ test('the Dev desk shows Map between Building and Worktrees with a New tag; a se
   await click(tab);
   assert.equal(tab.getAttribute('aria-selected'), 'true');
   assert.equal(parts(host).length, 16);
+  // One watched repo still names it: the map routes answer 400 "Say which repo" without `?repo=`.
+  const gets = calls.filter((c) => c.startsWith('GET ') && c.includes('/dev/map'));
+  assert.ok(gets.length > 0 && gets.every((c) => /\/dev\/map\?repo=[^&]+/.test(c)), gets.join('\n'));
   assert.equal(tab.querySelector('[data-new-tag="dev-map"]')?.dataset.leaving ?? '', '', 'seen once opened');
   mounted.pop()();
   m.map.mapStore._reset();
