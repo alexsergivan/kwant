@@ -259,6 +259,9 @@ try {
     ['an iframe (fresh realm)', () => { const x = document.createElement('iframe'); document.body.append(x); return 1; }],
     ['attachShadow throws', () => { try { document.body.attachShadow({ mode: 'closed' }); return 'no throw'; } catch { return 'threw'; } }],
     ['typing reported on a non-field (a shadow host or CSS-made editing looks like this)', () => { document.getElementById('tot').dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: 'x' })); return 1; }],
+    // Chromium's Trusted Types already refuse write(); WebKit runs the open steps and erases the
+    // prelude's listeners, so the guard's own error is what's checked here.
+    ['document.write throws', () => { try { document['wri' + 'te'](); return 'no throw'; } catch (e) { return /off in pocket apps/.test(String(e && e.message)) ? 'threw' : 'other: ' + e; } }],
     ['designMode stays off', () => { document.designMode = 'on'; return document.designMode; }],
   ];
   for (const [name, script] of GUARD) {
@@ -267,7 +270,7 @@ try {
     const ret = await f.evaluate(script).catch((e) => `error: ${e.message}`);
     await o.page.waitForSelector('main[data-screen=stopped] [data-stopped]', { timeout: 5000 }).catch(() => {});
     const gone = (await o.page.$('iframe.mapp')) === null && (await o.page.$('[data-stopped]')) !== null;
-    const extra = name === 'attachShadow throws' ? ret === 'threw' : name === 'designMode stays off' ? ret === 'off' : true;
+    const extra = name === 'attachShadow throws' || name === 'document.write throws' ? ret === 'threw' : name === 'designMode stays off' ? ret === 'off' : true;
     ok(`guard: ${name} drops the frame`, gone && extra, `frame gone ${gone}, returned ${JSON.stringify(ret)}`);
     await clean(`guard ${name}`, o);
     await o.ctx.close();

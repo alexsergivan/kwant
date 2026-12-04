@@ -70,7 +70,7 @@ pub const POCKET_CSS_SHA256: &str = "wRYGgOsZBVhyqVo9OvtlSLECNiMk7CQ4NF1fPNzeBIc
 ///   untouched DOM methods would get around the rest), and posts `{type:"violation", what:"input"}`
 ///   (or `"frame"`). Text typed anywhere but an allowed input or a textarea (a shadow root, CSS-made
 ///   editing) posts `"input"` too. `attachShadow`, `setHTMLUnsafe`, `parseHTMLUnsafe`,
-///   `document.open` and `trustedTypes.createPolicy` throw and post their name; `designMode` stays
+///   `document.open`/`write`/`writeln` and `trustedTypes.createPolicy` throw and post their name; `designMode` stays
 ///   "off". The guard calls only DOM methods it took before any app code ran, so an app that
 ///   rewrites a prototype can't blind it. If the guard can't be set up, the prelude posts
 ///   `"guard"` and gives the app no `kwant` (fails closed).
@@ -94,7 +94,7 @@ function scan(){var q=qa(D,"input,[contenteditable],[autocomplete],iframe,frame,
 new MutationObserver(scan).observe(D,{childList:true,subtree:true,attributes:true,attributeFilter:["type","autocomplete","contenteditable"]});
 w.addEventListener("beforeinput",function(e){var t=tg(e);if(!okIn(T(t,ty))&&T(t,tt)!=="textarea"){pd(e);V("input")}},true);
 function no(o,k){if(o)O.defineProperty(o,k,{value:function(){V(k);throw new TypeError(k+" is off in pocket apps")},writable:false,configurable:false})}
-no(E,"attachShadow");no(E,"setHTMLUnsafe");no(w.ShadowRoot&&ShadowRoot.prototype,"setHTMLUnsafe");no(Document,"parseHTMLUnsafe");no(Document.prototype,"open");
+no(E,"attachShadow");no(E,"setHTMLUnsafe");no(w.ShadowRoot&&ShadowRoot.prototype,"setHTMLUnsafe");no(Document,"parseHTMLUnsafe");no(Document.prototype,"open");no(Document.prototype,"write");no(Document.prototype,"writeln");
 no(w.TrustedTypePolicyFactory&&TrustedTypePolicyFactory.prototype,"createPolicy");O.defineProperty(Document.prototype,"designMode",{get:function(){return"off"},set:function(){V("designMode")},configurable:false})
 }catch(x){V("guard");return}
 O.defineProperty(w,"kwant",{value:O.freeze({
@@ -487,7 +487,7 @@ mod tests {
         assert!(PRELUDE.contains("a!==\"off\"") && PRELUDE.contains("ha(e,\"contenteditable\")"));
         // a fresh realm, a shadow root or string-built html would get around it
         assert!(PRELUDE.contains("n===\"iframe\"||n===\"frame\"||n===\"object\"||n===\"embed\""));
-        for k in ["no(E,\"attachShadow\")", "no(E,\"setHTMLUnsafe\")", "no(Document,\"parseHTMLUnsafe\")", "no(Document.prototype,\"open\")", "\"createPolicy\")", "\"designMode\",{get:function(){return\"off\"}"] {
+        for k in ["no(E,\"attachShadow\")", "no(E,\"setHTMLUnsafe\")", "no(Document,\"parseHTMLUnsafe\")", "no(Document.prototype,\"open\")", "no(Document.prototype,\"write\")", "no(Document.prototype,\"writeln\")", "\"createPolicy\")", "\"designMode\",{get:function(){return\"off\"}"] {
             assert!(PRELUDE.contains(k), "{k}");
         }
         assert!(PRELUDE.contains("writable:false,configurable:false"));
