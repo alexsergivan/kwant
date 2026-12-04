@@ -223,7 +223,7 @@ test('phone strip: segmented bar, one line, All steps opens a 44 px list', async
   assert.equal(toggle.getAttribute('aria-expanded'), 'false');
   assert.equal(toggle.getAttribute('aria-controls'), list.id);
   assert.equal(list.hidden, true);
-  assert.match(toggle.className, /min-h-\[44px\]/);
+  assert.match(toggle.className, /kw-button kw-button-quiet/); // .kw-button is 44 px on phone
   await click(toggle);
   assert.equal(toggle.getAttribute('aria-expanded'), 'true');
   assert.equal(list.hidden, false);
@@ -328,11 +328,11 @@ test('a closed change with a waiting step has ended: not counted, no amber, the 
     assert.doesNotMatch(el.outerHTML, /amber/, 'no amber anywhere on an ended card');
     assert.doesNotMatch(text(el), /Waiting for you/);
     assert.equal(el.querySelector('[data-building-open-approval]'), null, 'no primary button');
-    assert.equal(el.querySelector('.kw-btn-primary'), null);
+    assert.equal(el.querySelector('.kw-button-primary'), null);
     const footer = el.querySelector('[data-building-footer="ended"]');
     assert.equal(text(footer.querySelector('p')), 'Ended · the Build wasn’t confirmed');
     const ghost = footer.querySelector('[data-building-open-chat]');
-    assert.match(ghost.className, /kw-btn-ghost/);
+    assert.match(ghost.className, /kw-button-quiet/);
     assert.equal(text(ghost), 'Open the team chat');
     await click(ghost);
     assert.equal(opened.change_id, 'ch-pdf');
