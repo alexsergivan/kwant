@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Fixed
+
+- Pocket apps: live connections are capped, at 4 per guest (or host link) and 490 per pocket, and a send that a phone stops reading is dropped after 10 s, so one stuck phone or one guest with many tabs can't tie up the server. A page that's refused a live connection keeps up by checking every 2 s.
+
 ## [Mac 0.10.9] - 2026-12-04
 
 kwant 0.10.9: the lead's All steps or Fewer steps pick on two-path Frameworks, your own model server with llama.cpp or vLLM, dictation without an OpenAI key, a map of each project on the Dev desk and a Share sheet for pocket apps.
