@@ -21,7 +21,7 @@ const m = await loadBundled(`
   export { default as React } from 'react';
   export { createRoot } from 'react-dom/client';
   export * from './src/pocketGallery';
-  export { PocketGallerySheet, PocketAppsPage, resetPocketSettings } from './src/components/PocketGallery';
+  export { PocketGallerySheet, PocketAppsPage, resetPocketSettings, newPocket } from './src/components/PocketGallery';
   export { ComposerPlusMenu } from './src/components/ComposerPlusMenu';
   export { parseView, viewSegment } from './src/nav';
 `);
@@ -246,8 +246,9 @@ test('santa and split: their own 3 questions; split waits for a trip name', asyn
   assert.deepEqual([...v.host.querySelectorAll('[data-question] > div > span:first-child')].map((s) => s.textContent), ['1. Trip name', '2. Who’s in?', '3. Currency']);
 });
 
-test('Make it: sends the dock text once, shows Making it…, then closes', async () => {
-  fakeSettings(ON);
+test('Make it: sends the dock text once, shows Making it…, then step 3 waits for the new pocket (kg1b)', async () => {
+  const box = { ...ON, __pockets: [{ code: 'OLD1', kit: 'quiz', title: 'Old quiz', state: 'open' }] };
+  fakeSettings(box);
   const sent = [];
   let release;
   let closed = 0;
@@ -264,10 +265,40 @@ test('Make it: sends the dock text once, shows Making it…, then closes', async
   assert.equal(v.host.querySelector('[role="dialog"]').dataset.phase, 'sending');
   await key(v.host.querySelector('[role="dialog"]'), 'Escape');
   assert.equal(closed, 0, 'Esc waits while it sends');
+  box.__pockets = [...box.__pockets, { code: 'NEW1', kit: 'quiz', title: 'Friday quiz', state: 'open', opens_at: null }];
   release(true);
   await settle();
   assert.equal(after, 1);
+  assert.equal(closed, 0, 'the sheet stays open on step 3');
+  assert.equal(v.host.querySelector('[data-steps]').dataset.steps, '3');
+  assert.equal(v.host.querySelector('[data-made-done]').dataset.madeDone, 'ready');
+  assert.match(v.host.querySelector('[data-made-done]').textContent, /Friday quiz/);
+  assert.equal(v.host.querySelector('[data-action="share"]').disabled, false);
+  assert.equal(v.host.querySelector('[data-action="try-as-guest"]').disabled, false);
+  assert.equal(v.host.textContent.includes('carries the QR'), false);
+  await click(v.host.querySelector('[data-action="done"]'));
   assert.equal(closed, 1);
+});
+
+test('step 3: an old pocket never counts as the new one; Share waits until one comes', async () => {
+  m.resetPocketSettings();
+  const now = Date.now();
+  const old = { code: 'OLD1', kit: 'quiz', title: 'Old', state: 'open', created_at: new Date(now - 3600_000).toISOString() };
+  assert.equal(m.newPocket([old], { kit: 'quiz', before: new Set(['OLD1']), startedAt: now }), null);
+  assert.equal(m.newPocket([old], { kit: 'quiz', before: null, startedAt: now }), null, 'made an hour ago: not this one');
+  const fresh = { ...old, code: 'NEW1', created_at: new Date(now + 2000).toISOString() };
+  assert.equal(m.newPocket([old, fresh], { kit: 'quiz', before: null, startedAt: now })?.code, 'NEW1');
+  assert.equal(m.newPocket([fresh], { kit: 'santa', before: new Set(), startedAt: now }), null, 'another kit');
+  assert.equal(m.newPocket([fresh], { kit: null, before: new Set(), startedAt: now })?.code, 'NEW1', 'Describe: any kit');
+
+  fakeSettings(ON);
+  const v = await mount(sheet({ send: async () => true }));
+  await click(v.host.querySelector('[data-use="quiz"]'));
+  await click(v.host.querySelector('[data-make]'));
+  assert.equal(v.host.querySelector('[data-made-done]').dataset.madeDone, 'waiting');
+  assert.match(v.host.querySelector('[data-made-done] [role="status"]').textContent, /Sent to .*shows here when it’s made|Sent to .*shows here when it's made/);
+  assert.equal(v.host.querySelector('[data-action="share"]').disabled, true);
+  assert.equal(v.host.querySelector('[data-action="try-as-guest"]').disabled, true);
 });
 
 test('a failed send shows the plain error chip with Try again and Ask in chat, and keeps the answers', async () => {

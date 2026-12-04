@@ -106,14 +106,17 @@ const engine = (id, over = {}) => ({
   id, name: id, kind: 'cli', status: 'not_installed', detail: null, version: null, models: [], checked_at: null, enabled: true, ready: false, uses: null, ...over,
 });
 
-test('Pick one to start: three choices; Claude opens first when it only needs a sign-in', () => {
+test('Pick one to start: four choices; Claude opens first when it only needs a sign-in', () => {
   const html = m.picker({ engines: [engine('claude', { status: 'signed_out' })], onSignedIn() {}, onKeyAdded() {}, initial: 'claude' });
   assert.match(html, /Pick one to start/);
-  for (const c of ['claude', 'codex', 'key']) assert.match(html, new RegExp(`data-start-choice="${c}"`));
+  for (const c of ['claude', 'codex', 'key', 'local']) assert.match(html, new RegExp(`data-start-choice="${c}"`));
   assert.match(html, /Sign in with ChatGPT/);
   assert.match(html, /Paste an API key/);
   assert.match(html, /data-start-choice="claude"[^>]*aria-checked="true"|aria-checked="true"[^>]*data-start-choice="claude"/);
   assert.match(html, /Sign in with Claude<\/button>/);
+  const local = m.picker({ engines: [], onSignedIn() {}, onKeyAdded() {}, initial: 'local' });
+  assert.match(local, /data-custom-form="new"/, 'no cloud account needed to start');
+  assert.match(local, />llama\.cpp<\/button>/);
 });
 
 test('Pick one to start: an engine that is not installed offers an Install link instead', () => {
