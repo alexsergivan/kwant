@@ -226,11 +226,16 @@ struct Opts<'a> {
     /// review F3). Passing it is [`GitError::RepoTooBig`]. The limit is per file: the pack, its
     /// `.idx` and its `.rev` can each reach it, so one fetch can briefly write about 3× the cap.
     fsize: Option<u64>,
+    /// A linked copy (project-map-clone, Rigel S3): none of the person's own git config, `.netrc`
+    /// or credential helpers apply (`GIT_CONFIG_GLOBAL=/dev/null`, `HOME=/dev/null`, no
+    /// `XDG_CONFIG_HOME`), so a `url.<ssh>.insteadOf` rule can't turn a public https copy into an
+    /// ssh clone with their key. Mirrors keep the person's config.
+    isolated: bool,
 }
 
 impl Opts<'static> {
     fn read() -> Self {
-        Opts { timeout: READ_TIMEOUT, max_out: MAX_OUT, auth: None, file: false, pin: &[], fsize: None }
+        Opts { timeout: READ_TIMEOUT, max_out: MAX_OUT, auth: None, file: false, pin: &[], fsize: None, isolated: false }
     }
 }
 
@@ -373,6 +378,10 @@ async fn run_once(bin: &str, git_dir: Option<&Path>, args: &[&str], o: Opts<'_>,
         None => {
             cmd.env("GIT_CONFIG_COUNT", "0");
         }
+    }
+    if o.isolated {
+        // `HOME` too: git older than 2.32 ignores `GIT_CONFIG_GLOBAL`, and curl reads `~/.netrc`
+        cmd.env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").env("HOME", "/dev/null").env_remove("XDG_CONFIG_HOME");
     }
     cmd.current_dir(git_dir.filter(|d| d.is_dir()).unwrap_or(Path::new("/")));
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
@@ -917,7 +926,8 @@ pub fn ok_clone_ref(r: &str) -> bool {
 /// pass on, or a host on this machine), `Unreachable`, `Auth`, `NotFound` (no such repo or ref),
 /// `RepoTooBig`, `Timeout`.
 pub async fn clone_linked(dest: &Path, url: &str, git_ref: Option<&str>, cap: u64) -> Result<(), GitError> {
-    if remote_url(url).as_deref() != Some(url) || git_ref.is_some_and(|r| !ok_clone_ref(r)) {
+    // https only (Rigel S2): never ssh with the person's keys, never a protocol the pin can't hold
+    if !url.starts_with("https://") || remote_url(url).as_deref() != Some(url) || git_ref.is_some_and(|r| !ok_clone_ref(r)) {
         return Err(GitError::Refused);
     }
     #[cfg(feature = "test-seams")]
@@ -954,12 +964,20 @@ async fn clone_from(dest: &Path, from: &str, git_ref: Option<&str>, pin: &[Strin
 }
 
 async fn fetch_and_checkout(work: &Path, from: &str, git_ref: Option<&str>, pin: &[String], cap: u64, file: bool) -> Result<(), GitError> {
+    fetch_linked(work, from, git_ref, pin, cap, file).await?;
+    tree_fits(work, cap, LINKED_MAX_FILES).await?;
+    checkout_linked(work, cap).await
+}
+
+/// Makes `work` a repo with `from` at `git_ref` fetched to `refs/kwant/linked` (depth 1, no
+/// file past `cap`); nothing checked out yet.
+async fn fetch_linked(work: &Path, from: &str, git_ref: Option<&str>, pin: &[String], cap: u64, file: bool) -> Result<(), GitError> {
     let w = work.to_str().ok_or(GitError::Refused)?;
-    run("git", None, &["init", "--quiet", "--template=", "--", w], Opts::read()).await?;
+    run("git", None, &["init", "--quiet", "--template=", "--", w], Opts { isolated: true, ..Opts::read() }).await?;
     let git_dir = work.join(".git");
     let spec = format!("+{}:refs/kwant/linked", git_ref.unwrap_or("HEAD"));
     let args = ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--depth", "1", "--", from, &spec];
-    let o = Opts { timeout: CLONE_TIMEOUT, max_out: MAX_OUT, auth: None, file, pin, fsize: Some(cap) };
+    let o = Opts { timeout: CLONE_TIMEOUT, max_out: MAX_OUT, auth: None, file, pin, fsize: Some(cap), isolated: true };
     let mut done = run("git", Some(&git_dir), &args, o).await.map(|_| ());
     if done.is_err() && done != Err(GitError::RepoTooBig) {
         // As in `Repo::fetch_capped`: index-pack stopped at the limit leaves a file at the cap
@@ -968,8 +986,49 @@ async fn fetch_and_checkout(work: &Path, from: &str, git_ref: Option<&str>, pin:
             done = Err(GitError::RepoTooBig);
         }
     }
-    done?;
-    checkout_linked(work, cap).await
+    done
+}
+
+/// Most files a linked copy may hold.
+pub const LINKED_MAX_FILES: usize = 100_000;
+
+/// The longest tree listing [`tree_fits`] reads: past it the copy is too big.
+const TREE_LIST_MAX: usize = 32 << 20;
+
+/// Whether the tree just fetched into `work` (`refs/kwant/linked`) fits before a byte of it is
+/// checked out (Rigel S1): what `.git` already takes plus the size of every file the checkout
+/// would write must stay under `cap`, and the files under `max_files`. A blob is written once
+/// per path, so a small repo whose one big blob sits at many paths would otherwise write many
+/// times the cap before [`checkout_linked`]'s own check. Reading stops at the first entry past a
+/// limit, and a listing longer than [`TREE_LIST_MAX`] is too big too. No network: the trees are
+/// already fetched.
+async fn tree_fits(work: &Path, cap: u64, max_files: usize) -> Result<(), GitError> {
+    let git_dir = work.join(".git");
+    let o = Opts { timeout: CLONE_TIMEOUT, max_out: TREE_LIST_MAX, isolated: true, ..Opts::read() };
+    let (list, cut) = run_with("git", Some(&git_dir), &["ls-tree", "-r", "-l", "-z", "--full-tree", "refs/kwant/linked"], o, true).await?;
+    if cut {
+        return Err(GitError::RepoTooBig);
+    }
+    let dir = git_dir.clone();
+    let mut total = tokio::task::spawn_blocking(move || disk_use(&dir)).await.unwrap_or(u64::MAX);
+    let mut files = 0usize;
+    for entry in list.split(|b| *b == 0).filter(|e| !e.is_empty()) {
+        // `<mode> <type> <object> <size, space-padded>\t<path>`
+        let meta = entry.split(|b| *b == b'\t').next().unwrap_or_default();
+        let mut field = meta.split(|b| *b == b' ').filter(|f| !f.is_empty());
+        let (_mode, kind, _id, size) = (field.next(), field.next(), field.next(), field.next());
+        if kind != Some(b"blob".as_slice()) {
+            // A submodule's commit: the checkout writes no file for it
+            continue;
+        }
+        let size = size.and_then(|s| std::str::from_utf8(s).ok()).and_then(|s| s.parse::<u64>().ok()).ok_or(GitError::Failed)?;
+        files += 1;
+        total = total.saturating_add(size);
+        if files > max_files || total > cap {
+            return Err(GitError::RepoTooBig);
+        }
+    }
+    Ok(())
 }
 
 /// Writes the working tree of the copy in `work` at `refs/kwant/linked`: no hook runs (whatever
@@ -995,7 +1054,7 @@ async fn checkout_linked(work: &Path, cap: u64) -> Result<(), GitError> {
         "--detach",
         "refs/kwant/linked",
     ];
-    let o = Opts { timeout: CLONE_TIMEOUT, max_out: MAX_OUT, auth: None, file: false, pin: &[], fsize: Some(cap) };
+    let o = Opts { timeout: CLONE_TIMEOUT, max_out: MAX_OUT, auth: None, file: false, pin: &[], fsize: Some(cap), isolated: true };
     match run("git", Some(&git_dir), &args, o).await {
         Ok(_) => {}
         Err(GitError::RepoTooBig) => return Err(GitError::RepoTooBig),
@@ -1242,7 +1301,7 @@ impl Repo {
         let pin = checked(url).await?;
         let heads = format!("+refs/heads/{branch}:refs/heads/{branch}");
         let args = ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--prune", "--", url, &heads, "+refs/tags/*:refs/tags/*"];
-        self.fetch_capped(&args, Opts { timeout: FETCH_TIMEOUT, max_out: MAX_OUT, auth, file: false, pin: &pin, fsize: None }, crate::server::dev::mirror_cap()).await
+        self.fetch_capped(&args, Opts { timeout: FETCH_TIMEOUT, max_out: MAX_OUT, auth, file: false, pin: &pin, fsize: None, isolated: false }, crate::server::dev::mirror_cap()).await
     }
 
     /// Runs one `git fetch` into this mirror with no file allowed past `cap` bytes, then
@@ -1314,7 +1373,7 @@ impl Repo {
         let pin = checked(url).await?;
         let spec = format!("+{from}:{to}");
         let args = ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--", url, &spec];
-        self.fetch_capped(&args, Opts { timeout: FETCH_TIMEOUT, max_out: MAX_OUT, auth, file: false, pin: &pin, fsize: None }, crate::server::dev::mirror_cap()).await?;
+        self.fetch_capped(&args, Opts { timeout: FETCH_TIMEOUT, max_out: MAX_OUT, auth, file: false, pin: &pin, fsize: None, isolated: false }, crate::server::dev::mirror_cap()).await?;
         self.resolve(to).await
     }
 
@@ -1340,7 +1399,7 @@ impl Repo {
                 return Err(GitError::Refused);
             }
             let pin = checked(url).await?;
-            let out = run("git", Some(&self.dir), &["ls-remote", "--symref", "--", url, "HEAD"], Opts { timeout, max_out: 1 << 16, auth, file: false, pin: &pin, fsize: None }).await?;
+            let out = run("git", Some(&self.dir), &["ls-remote", "--symref", "--", url, "HEAD"], Opts { timeout, max_out: 1 << 16, auth, file: false, pin: &pin, fsize: None, isolated: false }).await?;
             let out = String::from_utf8_lossy(&out).into_owned();
             out.lines().find_map(|l| l.strip_prefix("ref: ").and_then(|r| r.strip_suffix("\tHEAD")).map(str::to_string)).ok_or(GitError::NotFound)?
         };
@@ -1360,7 +1419,7 @@ impl Repo {
             return Err(GitError::Refused);
         }
         let pin = checked(url).await?;
-        let out = run("git", Some(&self.dir), &["ls-remote", "--heads", "--", url, &name], Opts { timeout: REMOTE_TIMEOUT, max_out: 1 << 16, auth, file: false, pin: &pin, fsize: None }).await?;
+        let out = run("git", Some(&self.dir), &["ls-remote", "--heads", "--", url, &name], Opts { timeout: REMOTE_TIMEOUT, max_out: 1 << 16, auth, file: false, pin: &pin, fsize: None, isolated: false }).await?;
         Ok(String::from_utf8_lossy(&out).lines().any(|l| l.split('\t').nth(1) == Some(name.as_str())))
     }
 
@@ -1375,7 +1434,7 @@ impl Repo {
                 return Err(GitError::Refused);
             }
             let pin = checked(url).await?;
-            let out = run("git", Some(&self.dir), &["ls-remote", "--heads", "--", url], Opts { timeout: REMOTE_TIMEOUT, max_out: 1 << 20, auth, file: false, pin: &pin, fsize: None }).await?;
+            let out = run("git", Some(&self.dir), &["ls-remote", "--heads", "--", url], Opts { timeout: REMOTE_TIMEOUT, max_out: 1 << 20, auth, file: false, pin: &pin, fsize: None, isolated: false }).await?;
             String::from_utf8_lossy(&out).into_owned()
         };
         let mut heads: Vec<(String, String)> = out
@@ -1628,7 +1687,7 @@ impl Repo {
         let to = "refs/kwant/suggest";
         let spec = format!("+refs/heads/{branch}:{to}");
         let args = ["fetch", "--quiet", "--depth=1", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--", url, &spec];
-        let o = Opts { timeout, max_out: MAX_OUT, auth, file: false, pin: &pin, fsize: None };
+        let o = Opts { timeout, max_out: MAX_OUT, auth, file: false, pin: &pin, fsize: None, isolated: false };
         self.fetch_capped(&args, o, crate::server::dev::mirror_cap()).await?;
         self.resolve(to).await
     }
@@ -2960,7 +3019,68 @@ mod tests {
         for url in ["https://localhost/you/x", "https://127.0.0.1/you/x", "https://169.254.169.254/latest", "file:///etc", "/srv/x"] {
             assert_eq!(clone_linked(&dest, url, None, MIRROR_CAP).await, Err(GitError::Refused), "{url}");
         }
+        // https only (Rigel S2): never ssh with the person's keys, never git:// or http://
+        for url in ["ssh://git@github.com/you/x", "git://github.com/you/x", "http://github.com/you/x", "git@github.com:you/x"] {
+            assert_eq!(clone_linked(&dest, url, None, MIRROR_CAP).await, Err(GitError::Refused), "{url}");
+        }
         assert_eq!(clone_linked(&dest, "https://example.com/you/x", Some("--upload-pack=touch /tmp/x"), MIRROR_CAP).await, Err(GitError::Refused));
         assert!(!dest.exists() && !dest.parent().unwrap().exists(), "nothing made");
+    }
+
+    /// Rigel S1: one blob at many paths packs to almost nothing but checks out to many times the
+    /// cap. The tree is sized before the checkout, so the copy is refused with nothing written
+    /// past the cap and nothing left behind. Past [`LINKED_MAX_FILES`] files is too big too.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_small_repo_that_would_check_out_past_the_cap_is_refused_before_its_files_are_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        let w = tmp.path().join("amp");
+        std::fs::create_dir_all(&w).unwrap();
+        sh(&w, &["init", "-q"]);
+        let blob = vec![b'a'; 256 << 10];
+        for i in 0..64 {
+            write(&w, &format!("d{i}/same.txt"), &blob);
+        }
+        commit_all(&w, "One blob at 64 paths");
+        let from = w.to_str().unwrap();
+        // The tree is 16 MB; the pack is a few KB
+        let cap: u64 = 1 << 20;
+
+        let root = tmp.path().join("data/dev/s1/linked");
+        let dest = root.join("amp-00000000");
+        assert_eq!(clone_from(&dest, from, None, &[], cap, true).await, Err(GitError::RepoTooBig));
+        assert!(!dest.exists());
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0, "nothing left, not even its .part");
+
+        // Step by step: the fetch fits, the tree check refuses, and the copy never passed the cap
+        let work = tmp.path().join("work-part");
+        fetch_linked(&work, from, None, &[], cap, true).await.unwrap();
+        assert!(disk_use(&work) <= cap, "the fetch is small: {}", disk_use(&work));
+        assert_eq!(tree_fits(&work, cap, LINKED_MAX_FILES).await, Err(GitError::RepoTooBig));
+        assert!(disk_use(&work) <= cap && !work.join("d0").exists(), "no file was checked out");
+        // Under a big enough cap it fits, and the file count is a limit of its own
+        assert_eq!(tree_fits(&work, 64 << 20, LINKED_MAX_FILES).await, Ok(()));
+        assert_eq!(tree_fits(&work, 64 << 20, 64).await, Ok(()));
+        assert_eq!(tree_fits(&work, 64 << 20, 63).await, Err(GitError::RepoTooBig));
+        checkout_linked(&work, 64 << 20).await.unwrap();
+        assert_eq!(std::fs::read(work.join("d63/same.txt")).unwrap().len(), 256 << 10);
+    }
+
+    /// Rigel S3: a linked copy's git reads none of the person's own config, `.netrc` or helpers,
+    /// so an `insteadOf` rule can't turn it into an ssh clone with their key; other calls keep it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_linked_copy_ignores_the_persons_own_git_config() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = tmp.path().join("git");
+        let seen = tmp.path().join("seen");
+        exe(&fake, &format!("#!/bin/sh\nenv | grep -E '^(GIT_CONFIG_GLOBAL|GIT_CONFIG_NOSYSTEM|HOME|XDG_CONFIG_HOME)=' | sort > {}\n", seen.display()));
+        let bin = fake.to_str().unwrap();
+        run(bin, None, &["fetch"], Opts { isolated: true, ..Opts::read() }).await.unwrap();
+        let env = std::fs::read_to_string(&seen).unwrap();
+        assert_eq!(env, "GIT_CONFIG_GLOBAL=/dev/null\nGIT_CONFIG_NOSYSTEM=1\nHOME=/dev/null\n", "only these, no XDG_CONFIG_HOME");
+        run(bin, None, &["fetch"], Opts::read()).await.unwrap();
+        let env = std::fs::read_to_string(&seen).unwrap();
+        assert!(!env.contains("HOME=/dev/null") && !env.contains("GIT_CONFIG_GLOBAL=/dev/null"), "a mirror keeps the person's config: {env}");
     }
 }

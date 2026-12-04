@@ -886,4 +886,11 @@ fn each_copy_failure_gets_its_line() {
     let c = linked::clone_of(Path::new("/d"), "s", "k", &ok).unwrap();
     assert_eq!((c.url.as_str(), c.git_ref.as_deref()), ("https://gitlab.com/team/lib", None));
     assert!(c.dest.starts_with("/d/dev/s/linked") && c.dest.file_name().unwrap().to_str().unwrap().starts_with("lib-"));
+    // Rigel S2: https only, whatever scheme a link carries
+    let https = json!({"id": "lib", "where": {"url": "HTTPS://gitlab.com/team/lib", "ref": null, "copy_here": false}});
+    assert_eq!(linked::clone_of(Path::new("/d"), "s", "k", &https).unwrap().url, "https://gitlab.com/team/lib");
+    for other in ["ssh://git@github.com/you/lib", "git://github.com/you/lib", "http://github.com/you/lib", "file:///etc", "SSH://github.com/you/lib", "git+ssh://github.com/you/lib"] {
+        let l = json!({"id": "lib", "where": {"url": other, "ref": null, "copy_here": false}});
+        assert_eq!(linked::clone_of(Path::new("/d"), "s", "k", &l).map(|c| c.url), Err(linked::NOT_AN_ADDRESS.to_string()), "{other}");
+    }
 }

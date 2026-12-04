@@ -296,12 +296,18 @@ pub fn clone_of(data_dir: &Path, space: &str, key: &str, link: &Value) -> Result
         return Err(COPY_HERE.into());
     }
     let shown = place["url"].as_str().unwrap_or("").trim();
-    // The map keeps the address without its scheme (deps.rs `clean_url`); kwant fetches it over https
-    let full = if shown.contains("://") { shown.to_string() } else { format!("https://{shown}") };
+    // The map keeps the address without its scheme (deps.rs `clean_url`); kwant fetches it over
+    // https only (Rigel S2): any other scheme (ssh://, git://, http://, file://) is refused, so a
+    // copy never uses the person's ssh keys or skips the address pin
+    let full = match shown.split_once("://") {
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("https") => format!("https://{rest}"),
+        Some(_) => return Err(NOT_AN_ADDRESS.into()),
+        None => format!("https://{shown}"),
+    };
     if shown.is_empty() || git::fetch_url(&full).is_none() {
         return Err(NOT_AN_ADDRESS.into());
     }
-    let Some(url) = git::remote_url(&full) else { return Err(ON_THIS_COMPUTER.into()) };
+    let Some(url) = git::remote_url(&full).filter(|u| u.starts_with("https://")) else { return Err(ON_THIS_COMPUTER.into()) };
     let git_ref = place["ref"].as_str().map(str::trim).filter(|r| !r.is_empty()).map(str::to_string);
     if let Some(r) = git_ref.as_deref().filter(|r| !git::ok_clone_ref(r)) {
         return Err(ref_line(r));
