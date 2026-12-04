@@ -401,6 +401,35 @@ fn ph2_refuses_a_disguised_password_field() {
 }
 
 #[test]
+fn ph1_ph2_script_made_fields_spelled_plainly_are_refused() {
+    // pa12 should-fix #8 (K2 qa.md:89): the script half of M2-M4, with J1's own sentence.
+    let cases = [
+        ("var i=document.createElement('input');i.setAttribute('type','password');", "setAttribute('type')"),
+        ("var i=document.createElement('input');i.setAttribute(\"autocomplete\",\"email\");", "setAttribute('autocomplete')"),
+        ("el.setAttribute( `TYPE` ,'password')", "setAttribute('type')"),
+        ("d.setAttribute('contenteditable','true')", "setAttribute('contenteditable')"),
+        ("d.toggleAttribute('contenteditable')", "toggleAttribute('contenteditable')"),
+        ("var d=document.createElement('div');d.contentEditable='true';", "contentEditable"),
+        ("document.designMode='on'", "designMode"),
+    ];
+    for (js, token) in cases {
+        let r = lint(Surface::Phone, "", "", js);
+        assert_refuses(&r, "J1", &format!("Its script used {token}, which pocket apps can't."));
+    }
+}
+
+#[test]
+fn ph1_a_password_type_built_from_pieces_is_left_to_the_prelude() {
+    // `.type =` as plain text has too many false positives to refuse; the prelude's field guard
+    // (versions.rs PRELUDE, MutationObserver) removes the field and drops the frame at run time.
+    let r = lint(Surface::Phone, "", "", "var i=document.createElement('input');i.type='pass'+'word';document.body.append(i);");
+    assert!(r.refusals.is_empty(), "{:?}", r.refusals);
+    // Reading isContentEditable and setting other attributes stay fine.
+    let r = lint(Surface::Phone, "", "", "var b=document.getElementById('b');if(!b.isContentEditable)b.setAttribute('aria-label','Vote');b.setAttribute('data-type','x');");
+    assert!(r.refusals.is_empty(), "{:?}", r.refusals);
+}
+
+#[test]
 fn ph3_warns_on_a_plain_password_label_but_a_leetspeak_label_is_a_known_gap() {
     // the word list is a warning-vs-refusal boundary only in the sense that it's text matching:
     // documented in impl.md as a known, not-chased gap (style-guide.md section 7's own words

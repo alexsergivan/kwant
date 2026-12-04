@@ -3,7 +3,7 @@
 // hash-only policy, from the fake made box (fake/made.mjs, fake/made-app.mjs: kwant's real prelude + Mira's sample app).
 // Fails on: frame attributes other than exactly sandbox="allow-scripts" allow="" referrerpolicy="no-referrer"; the strip
 // not outside and above the frame; a message that should be dropped getting through (5 KB, the 11th in a second, from
-// another window, `act` from the big screen, an ArrayBuffer inside an act); a sparse huge array stalling the page; a violation or a navigation not tearing the frame down; a new version not
+// another window, `act` from the big screen, an ArrayBuffer inside an act); a sparse huge array stalling the page; a violation or a navigation not tearing the frame down; a field the app's script made (password, autofill, contenteditable, a fresh realm, a shadow root) not tearing it down (pa12 should-fix #8); a new version not
 // reloading it; a frame on the host remote; a CSP violation or page error on the page.
 // Usage: PW_CORE=<playwright-core/index.mjs> CHROMIUM=<chrome> node guest/e2e/made-frame.mjs <out dir>
 // Needs the built page in frontend/dist/pocket (npm run build:guest).
@@ -236,6 +236,61 @@ try {
     await sleep(300);
     ok('remote: no frame, no strip', (await o.page.$('iframe')) === null && (await o.page.$('.mstrip')) === null);
     await clean('remote', o);
+    await o.ctx.close();
+  }
+
+  // 11. pa12 should-fix #8 (T8): the prelude's field guard. Typing into the app's own allowed input keeps the frame;
+  // a field the lint would refuse in the html but the script made anyway is removed and the frame is dropped.
+  {
+    const o = await open('custom');
+    const f = await appFrame(o.page);
+    await f.locator('#title').fill('Kindred');
+    await sleep(300);
+    ok('guard: typing into an allowed input keeps the frame', (await o.page.$('iframe.mapp')) !== null && (await o.page.$('[data-stopped]')) === null);
+    await clean('guard allowed', o);
+    await o.ctx.close();
+  }
+  const GUARD = [
+    ['password type built from pieces', () => { const i = document.createElement('input'); i.type = 'pass' + 'word'; document.body.append(i); return document.querySelectorAll('input').length; }],
+    ['setAttribute type password on an existing input', () => { document.getElementById('title').setAttribute('type', 'password'); return 1; }],
+    ['contentEditable div', () => { const d = document.createElement('div'); d.contentEditable = 'true'; document.body.append(d); return 1; }],
+    ['autocomplete email', () => { document.getElementById('author').setAttribute('autocomplete', 'email'); return 1; }],
+    ['a prototype rewritten first', () => { Element.prototype.remove = () => {}; NodeList.prototype.item = () => null; Object.defineProperty(HTMLInputElement.prototype, 'type', { get: () => 'text', set() {} }); const i = document.createElement('input'); i.setAttribute('type', 'password'); document.body.append(i); return 1; }],
+    ['an iframe (fresh realm)', () => { const x = document.createElement('iframe'); document.body.append(x); return 1; }],
+    ['attachShadow throws', () => { try { document.body.attachShadow({ mode: 'closed' }); return 'no throw'; } catch { return 'threw'; } }],
+    ['typing reported on a non-field (a shadow host or CSS-made editing looks like this)', () => { document.getElementById('tot').dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: 'x' })); return 1; }],
+    ['designMode stays off', () => { document.designMode = 'on'; return document.designMode; }],
+  ];
+  for (const [name, script] of GUARD) {
+    const o = await open('custom');
+    const f = await appFrame(o.page);
+    const ret = await f.evaluate(script).catch((e) => `error: ${e.message}`);
+    await o.page.waitForSelector('main[data-screen=stopped] [data-stopped]', { timeout: 5000 }).catch(() => {});
+    const gone = (await o.page.$('iframe.mapp')) === null && (await o.page.$('[data-stopped]')) !== null;
+    const extra = name === 'attachShadow throws' ? ret === 'threw' : name === 'designMode stays off' ? ret === 'off' : true;
+    ok(`guard: ${name} drops the frame`, gone && extra, `frame gone ${gone}, returned ${JSON.stringify(ret)}`);
+    await clean(`guard ${name}`, o);
+    await o.ctx.close();
+  }
+
+  // Editing made by CSS (CSSOM, no attribute for the observer to see): the first keystroke drops the frame.
+  {
+    const o = await open('custom');
+    const f = await appFrame(o.page);
+    const editable = await f.evaluate(() => {
+      const s = document.styleSheets[document.styleSheets.length - 1];
+      s.insertRule('#tot{-webkit-user-modify:read-write}', s.cssRules.length);
+      return document.getElementById('tot').isContentEditable;
+    });
+    if (editable) {
+      await f.locator('#tot').click();
+      await o.page.keyboard.type('x');
+      await o.page.waitForSelector('main[data-screen=stopped] [data-stopped]', { timeout: 5000 }).catch(() => {});
+      ok('guard: typing into CSS-made editing drops the frame', (await o.page.$('iframe.mapp')) === null && (await o.page.$('[data-stopped]')) !== null);
+    } else {
+      passed.push('guard: CSS-made editing (this Chromium has no -webkit-user-modify, nothing to type into)');
+    }
+    await clean('guard css editing', o);
     await o.ctx.close();
   }
 
