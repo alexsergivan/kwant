@@ -23,6 +23,10 @@ import { BuildingPanel, buildingOn, useBuilding } from './dev/BuildingTab';
 import { buildingCounts, buildingStore, type Change } from '../dev/building';
 import { frameworksApi, type Framework } from '../frameworks';
 import { parseRecipients, type DevRecipients } from '../dev/types';
+import { MapPanel, useMap } from './dev/MapTab';
+import { mapStore } from '../dev/map';
+import { NewTag } from './NewTag';
+import { markNewSeen } from '../whatsNew';
 
 /** Fix it "Send to…" (#609): the card's recipients. Module-level, so each card fetches once. */
 const RECIPIENTS = (cardId: string): Promise<DevRecipients> =>
@@ -228,7 +232,7 @@ export const DevDeskRow: React.FC<{ spaceId: string; active: boolean; onOpen: ()
 // ---------------------------------------------------------------------------
 // The page
 
-type Tab = 'landed' | 'reviews' | 'building' | 'tickets' | 'worktrees';
+type Tab = 'landed' | 'reviews' | 'building' | 'map' | 'tickets' | 'worktrees';
 
 export interface DevDeskViewProps {
   spaceId: string;
@@ -286,6 +290,22 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
   useEffect(() => {
     if (tab === 'worktrees' && !worktreesOn) setTab('landed');
   }, [tab, worktreesOn]);
+  // 0.10.9 project-map-tab: Map shows while Dev mode is on and the server has the map route. One map per repo: with
+  // several repos it follows the repo picked above (All reads the first).
+  const watched = (dev?.repos ?? []).filter((r) => r.status !== 'too_many' && r.status !== 'other_host' && r.status !== 'no_git' && r.status !== 'no_repo');
+  const mapRepoRow = (repo ? watched.find((r) => r.key === repo) : null) ?? watched[0] ?? null;
+  // One repo: no ?repo=, like the other tabs; the server maps the space's only repo.
+  const mapRepo = watched.length > 1 ? mapRepoRow?.key ?? null : null;
+  const mapData = useMap(spaceId, mapRepo, !!dev?.on);
+  const mapOn = !!dev?.on && !mapData.missing;
+  const mapHasRepo = !!mapRepoRow || (!!dev?.repo && dev.status !== 'no_repo');
+  const mapRepoName = (mapRepoRow?.repo ?? dev?.repo ?? '').replace(/\/+$/, '').split('/').pop() || null;
+  useEffect(() => {
+    if (tab === 'map' && !mapOn) setTab('landed');
+  }, [tab, mapOn]);
+  useEffect(() => {
+    if (tab === 'map') markNewSeen('dev-map');
+  }, [tab]);
   // df6b: Building shows while Dev mode is on, a coding team exists and the server has /changes.
   const building = useBuilding(spaceId, teams ?? [], !!dev?.on);
   const isBuildingOn = buildingOn(!!dev?.on, teams, building);
@@ -470,6 +490,7 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
     { key: 'landed', label: 'What landed', count: unseen },
     { key: 'reviews', label: 'Reviews', count: open },
     ...(isBuildingOn ? [{ key: 'building' as Tab, label: 'Building', count: bc.open, tone: bc.waiting ? ('needs' as const) : undefined, waiting: bc.waiting }] : []),
+    ...(mapOn ? [{ key: 'map' as Tab, label: 'Map', count: 0 }] : []),
     ...(worktreesOn ? [{ key: 'worktrees' as Tab, label: 'Worktrees', count: worktreeCount(wt.list) }] : []),
     ...(ticketsOn ? [{ key: 'tickets' as Tab, label: 'Tickets', count: jira.needs, tone: 'needs' as const }] : []),
   ];
@@ -512,13 +533,13 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
         )}
         <button
           type="button"
-          onClick={() => void (tab === 'worktrees' ? worktreeStore.load(spaceId) : tab === 'building' ? reloadBuilding() : deskStore.load(spaceId, repo))}
-          disabled={tab === 'worktrees' ? wt.loading : tab === 'building' ? building.loading : desk.loading}
+          onClick={() => void (tab === 'worktrees' ? worktreeStore.load(spaceId) : tab === 'building' ? reloadBuilding() : tab === 'map' ? mapStore.load(spaceId, mapRepo) : deskStore.load(spaceId, repo))}
+          disabled={tab === 'worktrees' ? wt.loading : tab === 'building' ? building.loading : tab === 'map' ? mapData.loading : desk.loading}
           aria-label="Refresh"
           data-dev-refresh
           className="kw-btn-ghost shrink-0 max-sm:w-11 max-sm:h-11 max-sm:px-0 disabled:opacity-60"
         >
-          <RefreshCw size={14} className={(tab === 'worktrees' ? wt.loading : tab === 'building' ? building.loading : desk.loading) ? 'animate-spin motion-reduce:animate-none' : ''} aria-hidden="true" />
+          <RefreshCw size={14} className={(tab === 'worktrees' ? wt.loading : tab === 'building' ? building.loading : tab === 'map' ? mapData.loading : desk.loading) ? 'animate-spin motion-reduce:animate-none' : ''} aria-hidden="true" />
           <span className="hidden sm:inline">Refresh</span>
         </button>
       </div>
@@ -532,7 +553,7 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
       />
 
       <div className="flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-6" aria-busy={desk.loading}>
-        <div className="max-w-[760px] mx-auto space-y-4">
+        <div className={`${tab === 'map' ? 'max-w-[1392px]' : 'max-w-[760px]'} mx-auto space-y-4`}>
           {intro && dev?.on && (
             <DevIntro cmd="kwant dev --on" repo={(dev.status ?? (dev.repo ? 'watching' : 'no_repo')) !== 'watching' ? null : dev.repos.length > 1 ? reposSummary(dev).replace(/^Watching /, '') : dev.repos[0]?.repo ?? dev.repo} onClose={() => setIntro(false)} />
           )}
@@ -555,6 +576,7 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
                   className={`kw-dv-tab ${focusRing}`}
                 >
                   {t.label}
+                  {t.key === 'map' && <NewTag id="dev-map" className="ml-1" />}
                   {t.count > 0 && (
                     <span className="kw-dv-tab-count" data-tone={t.tone}>
                       {t.count}
@@ -574,12 +596,12 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
           </div>
 
           {filters.length > 1 && tab !== 'worktrees' && tab !== 'building' && (
-            <div role="group" aria-label="Show cards from" className="kw-dv-filters" data-dev-repo-filters>
-              {[{ key: null as string | null, label: 'All', repo: 'All repos' }, ...filters].map((f) => (
+            <div role="group" aria-label={tab === 'map' ? 'Show the map of' : 'Show cards from'} className="kw-dv-filters" data-dev-repo-filters>
+              {[...(tab === 'map' ? [] : [{ key: null as string | null, label: 'All', repo: 'All repos' }]), ...filters].map((f) => (
                 <button
                   key={f.key ?? 'all'}
                   type="button"
-                  aria-pressed={repo === f.key}
+                  aria-pressed={tab === 'map' ? mapRepo === f.key : repo === f.key}
                   title={f.key ? f.repo : undefined}
                   onClick={() => setRepoPick(f.key)}
                   data-dev-repo-filter={f.key ?? 'all'}
@@ -591,7 +613,7 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
             </div>
           )}
 
-          {(desk.error || actionError) && tab !== 'worktrees' && tab !== 'building' && (
+          {(desk.error || actionError) && tab !== 'worktrees' && tab !== 'building' && tab !== 'map' && (
             <div role="alert" className="px-3 py-2 rounded-lg border border-rose-400/30 bg-rose-500/10 flex flex-wrap items-center gap-2 text-xs text-rose-100">
               <span className="min-w-0 flex-1">{actionError ?? desk.error}</span>
               {desk.error && !actionError && (
@@ -603,7 +625,19 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
           )}
 
           <div ref={panelRef} role="tabpanel" id={`${tabsId}-panel`} aria-labelledby={`${tabsId}-${tab}`} className="space-y-3">
-            {tab === 'worktrees' && worktreesOn ? (
+            {tab === 'map' && mapOn ? (
+              <MapPanel
+                space={spaceId}
+                repo={mapRepo}
+                repoName={mapRepoName}
+                hasRepo={mapHasRepo}
+                data={mapData}
+                bots={bots ?? []}
+                phone={phone}
+                now={now}
+                onOpenWorktrees={worktreesOn ? () => setTab('worktrees') : undefined}
+              />
+            ) : tab === 'worktrees' && worktreesOn ? (
               <WorktreesPanel space={spaceId} data={wt} bots={bots ?? []} defaultBotId={defaultBotId} onOpenChat={onOpenChat} phone={phone} now={now} />
             ) : tab === 'building' && isBuildingOn ? (
               <BuildingPanel
