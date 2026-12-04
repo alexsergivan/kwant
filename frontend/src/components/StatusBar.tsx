@@ -16,6 +16,7 @@ import {
   Cell,
   CellKey,
   LiveUsage,
+  NO_TAG,
   NO_USAGE_ENGINES,
   NUMBER_CELLS,
   attemptKey,
@@ -116,10 +117,10 @@ export const StatusBar: React.FC<Props> = ({ bot, contextId, turn, action, steps
   const ranOn = run ?? bot?.last_ran_on ?? null;
   const stored = usageForContext(contextId);
   // The numbers belong to this chat's running turn, or (resting) its last reply; a turn that sent none shows none.
-  const forTurn = stored && (!turn || stored.turn_id === turn.turn_id) ? stored : null;
-  // ...and to the attempt they came from: after a failover the old engine's numbers go (Rigel F1, F2).
-  const tagRef = useRef<AttemptTag>({ usage: null, key: '' });
-  const picked = tagAttempt(tagRef.current, forTurn, attemptKey(ranOn));
+  // ...to the newest turn seen running here, and to the attempt they came from: after a failover, or a later turn
+  // that sent none, the old numbers go (Rigel F1, F2, F4).
+  const tagRef = useRef<AttemptTag>(NO_TAG);
+  const picked = tagAttempt(tagRef.current, stored, attemptKey(ranOn), turn?.turn_id ?? null, contextId ?? '');
   tagRef.current = picked.tag;
   const usage = picked.usage;
   const since = turn?.since ? Date.parse(turn.since) : NaN;
@@ -393,7 +394,7 @@ export const Drawer: React.FC<DrawerProps> = ({ bot, usage, running, elapsedMs, 
               {silent
                 ? `${silent} shares its numbers only when the reply is done. You’ll find them under the reply.${running && elapsedMs != null ? ` Running ${formatElapsed(elapsedMs)}.` : ''}`
                 : running
-                  ? `This engine reports its numbers when the reply is done.${elapsedMs != null ? ` Running ${formatElapsed(elapsedMs)}.` : ''}`
+                  ? `Numbers show as soon as the engine sends them.${elapsedMs != null ? ` Running ${formatElapsed(elapsedMs)}.` : ''}`
                   : 'No numbers yet for this chat.'}
             </Quiet>
             {fallback && <p className="mt-1 text-meta text-muted">Moved to {fallback} for this reply.</p>}

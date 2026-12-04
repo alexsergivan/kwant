@@ -93,7 +93,7 @@ test('failover: numbers from the attempt we left never show under the new one (R
     picked_by: 'fallback',
   });
   const u1 = usage();
-  let r = sb.tagAttempt({ usage: null, key: '' }, u1, claude);
+  let r = sb.tagAttempt(sb.NO_TAG, u1, claude);
   assert.equal(r.usage, u1);
   // turn_runs_on moves the turn; the same numbers are now stale.
   r = sb.tagAttempt(r.tag, u1, codex);
@@ -105,7 +105,7 @@ test('failover: numbers from the attempt we left never show under the new one (R
   r = sb.tagAttempt(r.tag, u2, codex);
   assert.equal(r.usage, u2);
   // A reload mid-turn: numbers seeded before the run is known adopt the first run that shows up.
-  r = sb.tagAttempt({ usage: null, key: '' }, u1, '');
+  r = sb.tagAttempt(sb.NO_TAG, u1, '');
   assert.equal(r.usage, u1);
   r = sb.tagAttempt(r.tag, u1, claude);
   assert.equal(r.usage, u1);
@@ -354,7 +354,7 @@ test('drawer: four sections, an engine without numbers says so, no 80% summary l
     engine: 'openai',
     fallback: null,
   });
-  assert.match(api, /This engine reports its numbers when the reply is done/);
+  assert.match(api, /Numbers show as soon as the engine sends them/);
   const over = ui.drawer({
     bot,
     usage: usage(),
@@ -380,4 +380,24 @@ test('mounted once, desktop only; data never drawn as HTML', () => {
   const bar = src('components/StatusBar.tsx');
   assert.doesNotMatch(bar, /dangerouslySetInnerHTML|#[0-9a-fA-F]{3,8}\b/);
   assert.match(src('styles/statusBar.css'), /\[data-motion="reduce"\] \.kw-sb-drawer/);
+});
+
+test('F4: a later turn that sent no numbers keeps the earlier turn’s numbers away, also at rest', () => {
+  const claude = sb.attemptKey({ engine: 'claude', model: 'claude-sonnet-5-5', picked_by: 'pinned' });
+  const codex = sb.attemptKey({ engine: 'codex', model: 'gpt-5.5-codex', picked_by: 'pinned' });
+  const u1 = usage({ turn_id: 't1' });
+  // Claude turn t1 runs and sends numbers, then rests.
+  let r = sb.tagAttempt(sb.NO_TAG, u1, claude, 't1', 'c1');
+  assert.equal(r.usage, u1);
+  r = sb.tagAttempt(r.tag, u1, claude, null, 'c1');
+  assert.equal(r.usage, u1);
+  // Codex turn t2 runs (sends none): nothing shows.
+  r = sb.tagAttempt(r.tag, u1, codex, 't2', 'c1');
+  assert.equal(r.usage, null);
+  // At rest after it: still nothing (this was the bug).
+  r = sb.tagAttempt(r.tag, u1, codex, null, 'c1');
+  assert.equal(r.usage, null);
+  // Opening another chat starts over: its resting numbers show.
+  const u3 = usage({ turn_id: 't9', context_id: 'c2' });
+  assert.equal(sb.tagAttempt(r.tag, u3, claude, null, 'c2').usage, u3);
 });

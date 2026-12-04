@@ -234,18 +234,27 @@ export const attemptKey = (r: { engine: string; model?: string | null; picked_by
 export interface AttemptTag {
   usage: LiveUsage | null;
   key: string;
+  /** The newest turn seen running in this chat: numbers from an older turn never show after it (Rigel F4). */
+  turn: string | null;
+  ctx: string;
 }
 
+export const NO_TAG: AttemptTag = { usage: null, key: '', turn: null, ctx: '' };
+
 /**
- * Keeps the numbers only while the run they arrived under is still the current one. New numbers take the current
- * run's key; numbers that arrived before the run was known (a reload mid-turn) adopt the first run that shows up.
+ * Picks the chat's numbers to show. They must belong to the newest turn seen running here (so a Codex turn that
+ * sent none doesn't bring back the Claude turn's numbers at rest), and to the run they arrived under (so a failover
+ * drops the attempt it left). New numbers take the current run's key; numbers that arrived before the run was
+ * known (a reload mid-turn) adopt the first run that shows up. Another chat starts over.
  */
-export function tagAttempt(prev: AttemptTag, stored: LiveUsage | null, runKey: string): { tag: AttemptTag; usage: LiveUsage | null } {
-  let tag = prev;
-  if (stored !== prev.usage) tag = { usage: stored, key: runKey };
-  else if (!prev.key && runKey) tag = { usage: stored, key: runKey };
+export function tagAttempt(prev: AttemptTag, stored: LiveUsage | null, runKey: string, turnId: string | null = null, ctx = ''): { tag: AttemptTag; usage: LiveUsage | null } {
+  let tag = prev.ctx === ctx ? prev : { ...NO_TAG, ctx };
+  if (turnId && tag.turn !== turnId) tag = { ...tag, turn: turnId };
+  const mine = stored && (!tag.turn || stored.turn_id === tag.turn) ? stored : null;
+  if (mine !== tag.usage) tag = { ...tag, usage: mine, key: runKey };
+  else if (!tag.key && runKey) tag = { ...tag, key: runKey };
   const same = !tag.key || !runKey || tag.key === runKey;
-  return { tag, usage: same ? stored : null };
+  return { tag, usage: same ? mine : null };
 }
 
 /** Engines that never send `turn_usage` (model-data impl.md): the drawer says so instead of promising numbers. */
