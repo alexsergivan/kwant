@@ -496,6 +496,80 @@ fn the_draw_never_gives_anyone_themselves_keeps_pairs_apart_and_shows_each_guest
     assert!(matches!(Made.act(&mut ctx, &mut Made.init(&tight), &Viewer::Host, "draw", &json!({})), Err(KitError::NotNow(m)) if m.contains("Ana")));
 }
 
+/// The giver -> receiver pairs of one draw, by player id.
+fn drawn_pairs(ctx: &KitCtx, st: &Value, ps: &[Player]) -> Vec<(String, String)> {
+    ps.iter().filter_map(|p| Some((p.id.clone(), Made.view(ctx, st, &guest(&p.id))["draw"]["mine"]["id"].as_str()?.to_string()))).collect()
+}
+
+#[test]
+fn apart_holds_for_a_look_alike_name() {
+    // pa12 SE8: apart matches names by the key a pocket's names are unique by (words::name_key),
+    // so full-width, an invisible character, a doubled space or another case is still the same name
+    let spec = spec();
+    assert_eq!(spec["actions"]["draw"]["apart"], json!([["Ana", "Ben"]]));
+    for ana in ["Ａｎａ", "Ana\u{200B}", "\u{FEFF}ANA", "ａｎａ\u{200D}", "Ana\u{00AD}"] {
+        let ps = players(&[ana, "Ben", "Cleo", "Dev", "Eve"]);
+        for _ in 0..200 {
+            let mut st = Made.init(&spec);
+            let mut ctx = KitCtx::new(&spec, &ps, chrono::Utc::now());
+            Made.act(&mut ctx, &mut st, &Viewer::Host, "draw", &json!({})).unwrap();
+            let got = drawn_pairs(&ctx, &st, &ps);
+            assert_eq!(got.len(), 5, "{ana:?}: {got:?}");
+            for (from, to) in &got {
+                assert!(!matches!((from.as_str(), to.as_str()), ("p0", "p1") | ("p1", "p0")), "{ana:?} and Ben apart: {got:?}");
+            }
+        }
+    }
+    // The config's own spelling folds the same way: a pair written full-width, spaced or in caps
+    let mut loose = spec.clone();
+    loose["actions"]["draw"]["apart"] = json!([["  ＡＮＡ ", "b\u{200B}en"], ["Mia  Rose", "Dev"]]);
+    assert_eq!(Made.validate_spec(&loose), Ok(()));
+    let ps = players(&["Ana", "Ben", "Mia Rose", "Dev", "Eve"]);
+    for _ in 0..200 {
+        let mut st = Made.init(&loose);
+        let mut ctx = KitCtx::new(&loose, &ps, chrono::Utc::now());
+        Made.act(&mut ctx, &mut st, &Viewer::Host, "draw", &json!({})).unwrap();
+        let got = drawn_pairs(&ctx, &st, &ps);
+        for (from, to) in &got {
+            assert!(!matches!((from.as_str(), to.as_str()), ("p0", "p1") | ("p1", "p0") | ("p2", "p3") | ("p3", "p2")), "pairs apart: {got:?}");
+        }
+    }
+    // A look-alike who joins after the draw goes into the loop away from Ben too
+    for _ in 0..200 {
+        let six = players(&["Ben", "Cleo", "Dev", "Eve", "Finn", "Ａｎａ"]);
+        let mut st = Made.init(&spec);
+        let mut ctx = KitCtx::new(&spec, &six[..5], chrono::Utc::now());
+        Made.act(&mut ctx, &mut st, &Viewer::Host, "draw", &json!({})).unwrap();
+        let mut ctx = KitCtx::new(&spec, &six, chrono::Utc::now());
+        Made.on_join(&mut ctx, &mut st, &six[5]);
+        let got = drawn_pairs(&ctx, &st, &six);
+        assert_eq!(got.len(), 6, "the late Ａｎａ is in the loop: {got:?}");
+        for (from, to) in &got {
+            assert!(!matches!((from.as_str(), to.as_str()), ("p0", "p5") | ("p5", "p0")), "late Ａｎａ and Ben apart: {got:?}");
+        }
+    }
+    // With only Ａｎａ and Ben left to pair, the draw refuses rather than pair them
+    let mut tight = spec.clone();
+    tight["actions"]["draw"]["apart"] = json!([["Ana", "Ben"], ["Ana", "Cleo"]]);
+    let abc = players(&["Ａｎａ", "Ben", "Cleo"]);
+    let mut ctx = KitCtx::new(&tight, &abc, chrono::Utc::now());
+    assert!(matches!(Made.act(&mut ctx, &mut Made.init(&tight), &Viewer::Host, "draw", &json!({})), Err(KitError::NotNow(m)) if m.contains("Ａｎａ")));
+}
+
+#[test]
+fn an_apart_pair_of_one_name_twice_is_refused() {
+    // pa12 SE8: two spellings of one name aren't a pair; the existing sentence, no new copy
+    for pair in [json!(["Ana", "ANA"]), json!(["Ana", "Ａｎａ"]), json!(["Ana", "Ana\u{200B}"]), json!(["Mia Rose", "mia  rose"]), json!(["Ana", "Ana"])] {
+        let mut s = spec();
+        s["actions"]["draw"]["apart"] = json!([pair.clone()]);
+        let got = Made.validate_spec(&s).expect_err("one name twice");
+        assert!(got.contains("actions.draw: each apart entry is a pair of names, like [\"Ana\", \"Ben\"]."), "{pair}: {got}");
+    }
+    let mut s = spec();
+    s["actions"]["draw"]["apart"] = json!([["Ana", "Anna"], ["José", "Jose"]]);
+    assert_eq!(Made.validate_spec(&s), Ok(()), "different names stay a pair");
+}
+
 #[test]
 fn a_timer_locks_its_collection_through_tick_and_stop_or_unlock_undo_it() {
     let spec = spec();
