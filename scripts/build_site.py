@@ -1161,10 +1161,9 @@ def header(root, active, home_page=False):
     packs = nav_href(root, *NAV_PACKS)
     deploy = f"{root}deploy.html"
 
-    def row(href, art, title, line, cur, arrow=False):
-        tail = '<span class="arr" aria-hidden="true">›</span>' if arrow else ""
+    def row(href, art, title, line, cur):
         return (f'<li><a class="mi" href="{href}"{_cur(cur)}><span class="ico" aria-hidden="true">{art}</span>'
-                f'<span class="mt"><b>{title}</b><span>{line}</span></span>{tail}</a></li>')
+                f'<span class="mt"><b>{title}</b><span>{line}</span></span></a></li>')
 
     reel_ok = (OUT / REEL).exists()
     side_demo = ""
@@ -1175,7 +1174,7 @@ def header(root, active, home_page=False):
                      f'<span class="play">{px_icon(IC["play"])}<span>Watch the demo</span><i>{REEL_LENGTH}</i></span></span>'
                      f'<b>A team of bots, start to finish</b><span>Captions on</span></a></div>')
     prod_menu = (f'<div class="mega px{" two" if side_demo else ""}"><ul>{"".join(row(*i) for i in product)}</ul>{side_demo}'
-                 f'<p class="mega-foot"><span>Open source · AGPL-3.0</span>'
+                 f'<p class="mega-foot"><span>Open source under AGPL-3.0</span>'
                  f'<a href="{root}docs/quickstart.html">Docs: Quickstart</a></p></div>')
     pack_links = [(nav_href(root, f"packs/{k}.html", None), label) for k, label in POPULAR_PACKS]
     if any(h for h, _ in pack_links):
@@ -1203,18 +1202,18 @@ def header(root, active, home_page=False):
     links = "\n      ".join(nl(h, t, a) for h, t, a, _ in flat if h)
     more = "".join(
         f'<li><a class="mi" href="{h}"{_cur(active == a)}><span class="ico" aria-hidden="true">{px_icon(IC[i])}</span>'
-        f'<span class="mt"><b>{t}</b></span><span class="arr" aria-hidden="true">›</span></a></li>' for h, t, a, i in flat if h
+        f'<span class="mt"><b>{t}</b></span></a></li>' for h, t, a, i in flat if h
     ) + (f'<li><a class="mi" href="{GITHUB}" rel="noopener"><span class="ico gh" aria-hidden="true">{GH_ICON}</span>'
-         f'<span class="mt"><b>GitHub · ★ {n}</b></span><span class="arr" aria-hidden="true">›</span></a></li>')
+         f'<span class="mt"><b>GitHub</b><span>{n} stars</span></span></a></li>')
     def group(gid, title, items):
         return (f'<div class="sheet-g" role="group" aria-labelledby="sheet-{gid}"><p class="menu-h" id="sheet-{gid}">{title}</p>'
                 f'<ul>{items}</ul></div>')
     sheet = (f'<div class="sheet" role="group" aria-label="Menu">'
-             + group("who", "Who it’s for", "".join(row(*i, arrow=True) for i in who))
-             + group("product", "Product", "".join(row(*i, arrow=True) for i in product))
+             + group("who", "Who it’s for", "".join(row(*i) for i in who))
+             + group("product", "Product", "".join(row(*i) for i in product))
              + group("more", "More", more)
              + f'<div class="sheet-cta"><a class="btn btn-solid px" href="{deploy}">Download &amp; deploy</a>'
-             f'<p><a class="rw" href="{deploy}#railway">No computer that’s always on? Deploy on Railway <span aria-hidden="true">→</span></a></p></div></div>')
+             f'<p><a class="rw" href="{deploy}#railway">No computer that’s always on? Deploy on Railway</a></p></div></div>')
     return f"""<a class="skip" href="#main">Skip to content</a>
 <header class="topbar">
   <nav class="pill px" aria-label="Main">
@@ -1762,7 +1761,10 @@ def post_meta_line(meta):
     when = f'<time datetime="{meta["date"]}">{human_date(meta["date"])}</time>'
     if meta["updated"] != meta["date"]:
         when += f', updated <time datetime="{meta["updated"]}">{human_date(meta["updated"])}</time>'
-    return f'By {html.escape(meta["author"])}, {when}. A {meta["minutes"]}-minute read.'
+    author = meta["author"]
+    if author.startswith("The "):
+        author = "the " + author[4:]
+    return f'By {html.escape(author)}, {when}. A {meta["minutes"]}-minute read.'
 
 
 def post_card(m, root, level=2):

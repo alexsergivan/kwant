@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## Unreleased
 
 ### Changed
-- kwant.si copy cleanup: cut eyebrow labels, middle-dot strings and decorative arrows across the site, rewrote the two em dashes in the Home Assistant blog post, and reworded the home page's release line
+- kwant.si copy cleanup: cut eyebrow labels, middle-dot strings and decorative arrows across the site (including the mobile menu and deploy page), rewrote all ten em dashes in the Home Assistant blog post, fixed the blog byline and FAQ headings, and reworded the home page's release line
 
 ## [Mac 0.10.9] - 2026-12-04
 

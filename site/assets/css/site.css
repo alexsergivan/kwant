@@ -1076,9 +1076,8 @@ main:has(.jump-bar) .page-head h1 { max-width: 13.5em; text-wrap: wrap; }
 .sheet > ul, .sheet-g > ul { max-width: 640px; margin: 0 auto; }
 .sheet .menu-h { max-width: 640px; margin: 24px auto 6px; font: 600 13px/1.3 var(--sans); color: var(--dim); }
 .sheet .menu-h:first-child, .sheet-g:first-child .menu-h { margin-top: 0; }
-.sheet .mi { display: grid; grid-template-columns: 36px minmax(0, 1fr) 12px; gap: 12px; align-items: center; min-height: 52px; padding: 6px 4px; border-bottom: 1px solid var(--line); color: var(--ink); text-decoration: none; }
+.sheet .mi { display: grid; grid-template-columns: 36px minmax(0, 1fr); gap: 12px; align-items: center; min-height: 52px; padding: 6px 4px; border-bottom: 1px solid var(--line); color: var(--ink); text-decoration: none; }
 .sheet .mi .mt > span { display: block; color: var(--dim); font: 400 13px/1.4 var(--sans); }
-.sheet .mi .arr { color: var(--dim); }
 .sheet .ico { width: 36px; height: 36px; }
 .sheet .ico .pi { width: 16px; height: 16px; }
 .sheet .ico .char-svg { width: 26px; height: 32px; }
