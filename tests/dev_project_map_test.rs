@@ -548,16 +548,28 @@ async fn each_folder_the_checks_refuse_gets_one_line() {
         .create_space(&kwnt::db::spaces::NewSpace { name: "Work".into(), icon: "briefcase".into(), color: None, this_machine_enabled: false })
         .await
         .unwrap();
+    let work = SpaceId::new(&other.id);
+    let ops_lead = NewKwant {
+        name: "Opsie".into(),
+        title: "Ops Lead".into(),
+        persona_prompt: "Works.".into(),
+        soul: String::new(),
+        avatar_sprite: "ben".into(),
+        driver_type: "api".into(),
+        preferred_model: "auto".into(),
+    };
+    // A team's lead must be a bot of its own space.
+    let ops_lead = w.state.db.create_kwant(&work, &ops_lead).await.unwrap();
     let ops = NewTeam {
         name: "Ops".into(),
         description: None,
         icon: None,
-        lead_kwant_id: w.lead.id.clone(),
+        lead_kwant_id: ops_lead.id.clone(),
         member_kwants: vec![],
         workspace_path: Some(tmp.join("other").to_string_lossy().to_string()),
         repo_url: None,
     };
-    w.state.db.create_team(&SpaceId::new(&other.id), &ops).await.unwrap();
+    w.state.db.create_team(&work, &ops).await.unwrap();
 
     let refused = |path: String| {
         let w = &w;
