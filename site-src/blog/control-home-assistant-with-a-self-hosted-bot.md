@@ -14,7 +14,7 @@ draft: no
 
 The short version: enable Home Assistant's Model Context Protocol integration, expose the devices you want the bot to touch, make a long-lived access token, then paste your Home Assistant address and that token into kwant. kwant builds the `/api/mcp` URL and the sign-in header for you. If it can't connect, the sheet says why in plain words.
 
-For House itself, use a **cloud account or a larger local model**. A 7B model (we used Ollama `qwen2.5-home7`, built from `qwen2.5:7b`) is fine for simple, specific asks when you name the room or device — for example "Turn off the living room lamp" or "What is the living room temperature right now?". It struggled with vague asks like "Is anything left on?" or "How warm is it inside?", and once claimed it was unlocking the front door without calling any tool.
+For House itself, use a **cloud account or a larger local model**. A 7B model (we used Ollama `qwen2.5-home7`, built from `qwen2.5:7b`) is fine for simple, specific asks when you name the room or device, for example "Turn off the living room lamp" or "What is the living room temperature right now?". It struggled with vague asks like "Is anything left on?" or "How warm is it inside?", and once claimed it was unlocking the front door without calling any tool.
 
 This was tested against Home Assistant 2026.11.1 and kwant 0.9.21. The devices in the walkthrough are a demo living-room lamp, kitchen and porch lights, a 21.4 °C temperature sensor and a front-door lock; the same steps apply to your own house.
 
@@ -51,7 +51,7 @@ Device-control tools (the same ones Assist uses, including `HassTurnOn`, `HassTu
 
 In Home Assistant, open **Settings → Voice assistants** and use the **Expose** (exposed entities) page. Expose the lights, sensors and other devices you actually want the bot to read or control.
 
-You can leave locks, garage doors, gates and alarms unexposed if you don't want them in the tool list at all. If you do expose them, kwant still always shows an approval card before a bot can unlock, open or disarm them — even with approvals turned off. That card offers no **Always allow**.
+You can leave locks, garage doors, gates and alarms unexposed if you don't want them in the tool list at all. If you do expose them, kwant still always shows an approval card before a bot can unlock, open or disarm them, even with approvals turned off. That card offers no **Always allow**.
 
 If a later prompt fails with "No entities matched", this is the first place to check: the friendly name must be exposed, and the bot must use that name, not the `entity_id` (`light.living_room_lamp` is not the same as `Living room lamp`). A query for the name `temperature` will miss a sensor called **Living room temperature**.
 
