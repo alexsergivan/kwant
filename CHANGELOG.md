@@ -8,6 +8,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.10.9] - 2026-12-04
+
+kwant 0.10.9: the lead's All steps or Fewer steps pick on two-path Frameworks, your own model server with llama.cpp or vLLM, dictation without an OpenAI key, a map of each project on the Dev desk and a Share sheet for pocket apps.
+
+### Added
+- **llama.cpp and vLLM in the server list.** Adding a server now fills in their addresses next to LM Studio's, and "Pick one to start" has "Use your own model server", so kwant can start with no cloud account (#1577)
+- **Dictation without an OpenAI key.** The mic can install Whisper, a small speech model, on kwant’s computer and shows the words while you speak. Install it from the mic or in Settings › This space › Apps & accounts › Dictation; recordings stay on that computer (#1578)
+- **A map of each project on the Dev desk.** With Dev mode on, the new Map tab shows the repo's parts in plain words, how they call each other, which ones touch money, production or secrets (and whether a rule or the bot said so), which bots work where, and the folders and repos the code depends on, read from its manifests. Press Draw the map and the project's lead bot (on Claude or Codex) reads the repo and saves 5-12 parts; kwant checks the map and runs nothing (#1580, #1581)
+- Pocket apps have a Share sheet: the QR, the link and an invite message you can edit and copy, plus Try as a guest to see the guest page yourself without joining (#1582)
+
+### Changed
+- On a Framework with two paths, such as BMad Method, the lead now picks All steps or Fewer steps when a change starts, so a small fix can run only the short path (for BMad Method: Story plan, Build and Code review) instead of every step (#1561)
+
+### Fixed
+- Imported pocket apps now tell guests they came from an app file the host added, instead of naming whoever wrote the file, also after Save as my kit (#1588)
+- The pre-push card now marks a semgrep error that holds the push, instead of saying it doesn't block (#1591)
+
 ## [Mac 0.10.8] - 2026-12-04
 
 kwant 0.10.8: the Superpowers Framework for coding teams in Dev mode, a bot that explains a held push instead of going quiet and a Pip that finds more of what you ask.
