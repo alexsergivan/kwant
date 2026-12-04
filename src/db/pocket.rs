@@ -24,6 +24,9 @@ pub const MAX_LINK_SESSIONS_PER_ROLE: i64 = 5;
 pub const MAX_LINK_TOKENS_PER_ROLE: i64 = 10;
 /// pa12 L5: versions of a bot-made app one pocket keeps; the oldest that isn't live goes first.
 pub const MAX_APP_VERSIONS: i64 = 10;
+/// pa12 DS8 (made-draft-flood): versions of one made pocket that may wait for their check at once
+/// (`draft` or `checking`); the next draft is refused until one check ends.
+pub const MAX_QUEUED_DRAFTS: usize = 3;
 /// pa12 L8: saved kits ("Save as my kit" and imports) the box keeps; the next one is refused.
 pub const MAX_MADE_KITS: i64 = 50;
 
