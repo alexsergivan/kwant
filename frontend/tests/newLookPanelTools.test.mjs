@@ -43,7 +43,7 @@ g.fetch = dom.window.fetch = async (url, init = {}) => {
 const m = await loadBundled(`
   export * as panel from './src/panel';
   export * as mcp from './src/mcp';
-  export { PanelTools } from './src/components/PanelTools';
+  export { PanelTools, SAVED_CLEAR_MS } from './src/components/PanelTools';
   export { KwantToolsPicker } from './src/components/KwantToolsPicker';
   export { ChatView } from './src/components/ChatView';
   export { renderToStaticMarkup } from 'react-dom/server.browser';
@@ -135,6 +135,9 @@ test('tab: switches show the loaded state, the count, a paused server is disable
   await tick(); await tick();
   assert.equal(host.querySelector('[data-tools-save]').textContent, 'Saved');
   assert.match(host.textContent, /Fay’s tools1 on/);
+  await tick(m.SAVED_CLEAR_MS + 100);
+  assert.equal(host.querySelector('[data-tools-save]').getAttribute('data-tools-save'), 'idle', 'Saved goes after 4 s');
+  assert.equal(host.querySelector('[data-tools-save]').textContent, '');
   done();
 });
 
@@ -146,7 +149,7 @@ test('tab: a failed save puts the switch back and says so; a thrown one too', as
   await click(sw);
   await tick();
   assert.equal(sw.getAttribute('aria-checked'), 'true', 'back to on');
-  assert.match(host.querySelector('[role=status]').textContent, /Couldn’t save, so the switch went back\. the tool servers couldn’t be updated \(HTTP 500\)\./);
+  assert.match(host.querySelector('[role=status]').textContent, /Couldn’t save, so the switch went back\. The tool servers couldn’t be updated \(HTTP 500\)\./);
   done();
   const t2 = await mount(h(m.PanelTools, toolsProps({ save: async () => { throw new Error('net'); } })));
   await tick(5);
@@ -266,6 +269,8 @@ test('tab log: rows name, args, failed, seconds; 20 then Full log; a click shows
   await click(rows()[3]);
   assert.deepEqual(jumped, ['m21']);
   done();
+  const denied = m.renderToStaticMarkup(h(m.PanelTools, toolsProps({ log: P.toolLog([msg('d1', [call('run_shell', { cmd: 'rm x' }, 'denied', 0)])]) })));
+  assert.match(denied, /<span class="shrink-0 text-meta text-zinc-400">Denied<\/span>/, 'a denied call says so where Failed goes');
   const empty = m.renderToStaticMarkup(h(m.PanelTools, toolsProps()));
   assert.match(empty, /No tool calls yet/);
   assert.match(empty, /When Fay uses a tool in this chat, it shows up here\./);
@@ -302,4 +307,8 @@ test('Edit bot keeps its tools section: same heading, approvals line, small swit
   const src = readFileSync(new URL('../src/components/KwantToolsPicker.tsx', import.meta.url), 'utf8');
   assert.match(src, /<SwitchTrack on=\{on\} \/>/, 'the small track, as before');
   assert.match(src, /w-8 h-\[18px\] rounded-full transition-colors \$\{on \? 'bg-sky-600' : 'bg-zinc-700'\}/);
+  // Mira M1: the Panel's larger off track meets 3:1 (zinc-600); Edit bot's small one is B2d's
+  assert.match(src, /w-10 h-6 rounded-full[^`]*\$\{on \? 'bg-sky-600' : 'bg-zinc-600'\}/);
+  const tools = readFileSync(new URL('../src/components/PanelTools.tsx', import.meta.url), 'utf8');
+  assert.equal((tools.match(/className="ml-auto -mr-2\.5"/g) || []).length, 2, 'Manage servers and Full log line up with the state column');
 });

@@ -53,6 +53,9 @@ const builtIns = (approvalsOff: boolean) => [
   { id: 'terminal', name: 'Terminal', line: approvalsOff ? 'Runs without asking (approvals off)' : 'Asks you first, every time', Icon: SquareTerminal },
 ];
 
+/** How long the "Saved" line stays. */
+export const SAVED_CLEAR_MS = 4000;
+
 export const PanelTools: React.FC<PanelToolsProps> = ({ kwantId, botName, avatar, model, approvalsOff, save, onManageServers, onAddServer, refreshKey = 0, log, onJump }) => {
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [failed, setFailed] = useState(false);
@@ -102,6 +105,13 @@ export const PanelTools: React.FC<PanelToolsProps> = ({ kwantId, botName, avatar
 
   useEffect(() => setSaveState({ kind: 'idle' }), [kwantId]);
 
+  // "Saved" says its piece and goes; saving and failed lines stay until the next switch
+  useEffect(() => {
+    if (saveState.kind !== 'saved') return;
+    const t = setTimeout(() => setSaveState((st) => (st.kind === 'saved' ? { kind: 'idle' } : st)), SAVED_CLEAR_MS);
+    return () => clearTimeout(t);
+  }, [saveState]);
+
   const flip = useCallback(
     async (id: string) => {
       if (!loaded) return;
@@ -118,7 +128,8 @@ export const PanelTools: React.FC<PanelToolsProps> = ({ kwantId, botName, avatar
       if (mine !== seq.current) return; // a newer switch is saving the whole list again
       if (line) {
         setLoaded((l) => (l ? { ...l, ids: savedIds.current } : l));
-        setSaveState({ kind: 'failed', line: line.replace(/^Saved, but /, '') });
+        const why = line.replace(/^Saved, but /, '');
+        setSaveState({ kind: 'failed', line: why.charAt(0).toUpperCase() + why.slice(1) });
       } else {
         savedIds.current = next;
         setSaveState({ kind: 'saved' });
@@ -204,7 +215,7 @@ export const PanelTools: React.FC<PanelToolsProps> = ({ kwantId, botName, avatar
       <h3 className={heading}>
         <span>Servers</span>
         {loaded && servers.length > 0 && (
-          <Button size="sm" className="ml-auto" onClick={onManageServers} data-manage-servers="">
+          <Button size="sm" className="ml-auto -mr-2.5" onClick={onManageServers} data-manage-servers="">
             Manage servers
           </Button>
         )}
@@ -253,7 +264,7 @@ export const PanelTools: React.FC<PanelToolsProps> = ({ kwantId, botName, avatar
       <h3 className={heading}>
         <span>Tool log</span>
         {log.length > TOOL_LOG_SHOWN && (
-          <Button size="sm" className="ml-auto" aria-expanded={full} onClick={() => setFull((f) => !f)} data-full-log="">
+          <Button size="sm" className="ml-auto -mr-2.5" aria-expanded={full} onClick={() => setFull((f) => !f)} data-full-log="">
             {full ? 'Last 20' : `Full log (${log.length})`}
           </Button>
         )}
@@ -283,6 +294,7 @@ export const PanelTools: React.FC<PanelToolsProps> = ({ kwantId, botName, avatar
                     {args && <span className="text-zinc-400"> {args}</span>}
                   </span>
                   {call.status === 'error' && <span className="shrink-0 text-meta text-bad">Failed</span>}
+                  {call.status === 'denied' && <span className="shrink-0 text-meta text-zinc-400">Denied</span>}
                   <span className="shrink-0 font-mono text-meta text-zinc-400 tabular-nums">{seconds(call.duration_ms) || when}</span>
                 </button>
               </li>

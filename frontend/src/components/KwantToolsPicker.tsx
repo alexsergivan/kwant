@@ -15,7 +15,7 @@ interface KwantToolsPickerProps {
 /** The switch's track and knob, shared with Panel › Tools. `md` is the Panel's larger one. */
 export const SwitchTrack: React.FC<{ on: boolean; size?: 'sm' | 'md' }> = ({ on, size = 'sm' }) =>
   size === 'md' ? (
-    <span aria-hidden="true" data-switch-track={on ? 'on' : 'off'} className={`relative flex-shrink-0 w-10 h-6 rounded-full transition-colors motion-reduce:transition-none ${on ? 'bg-sky-600' : 'bg-zinc-700'}`}>
+    <span aria-hidden="true" data-switch-track={on ? 'on' : 'off'} className={`relative flex-shrink-0 w-10 h-6 rounded-full transition-colors motion-reduce:transition-none ${on ? 'bg-sky-600' : 'bg-zinc-600'}`}>
       <span className={`absolute top-1 w-4 h-4 rounded-full bg-white shadow transition-all motion-reduce:transition-none ${on ? 'left-5' : 'left-1'}`} />
     </span>
   ) : (

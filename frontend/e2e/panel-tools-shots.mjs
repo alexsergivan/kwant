@@ -175,6 +175,16 @@ const openWren = async () => {
   await page.locator('[data-bot-row]').filter({ hasText: 'Wren' }).first().locator('button').first().click({ timeout: 4000 }).catch((e) => console.log(`open wren: ${e.message.split('\n')[0]}`));
   await page.waitForTimeout(1000);
 };
+// Reload, open Wren's chat and its Panel › Tools (the Panel and its tab may be remembered)
+async function reopen(switches = true) {
+  // Another chat and back: the messages load again and Panel › Tools mounts again (its two fetches run anew)
+  await page.locator('[data-bot-row]').filter({ hasText: 'Assistant' }).first().locator('button').first().click({ timeout: 4000 });
+  await page.waitForTimeout(800);
+  await openWren();
+  if (!(await page.locator('[data-panel-tabbtn="tools"]').filter({ visible: true }).count())) await page.locator('[data-panel-toggle]').click();
+  await page.locator('[data-panel-tabbtn="tools"]').click();
+  if (switches) await page.locator('[data-tool-switch]').first().waitFor({ timeout: 8000 });
+}
 async function states() {
   if (WIDTH < 600) {
     const head = page.locator('[data-chat-header]').filter({ visible: true });
@@ -212,6 +222,48 @@ async function states() {
   await page.locator('[data-tool-log-row]').first().click();
   await page.waitForTimeout(700);
   console.log(`log click flashed: ${await page.locator('[data-message-id="fake-4"]').getAttribute('class')}`);
+  // Mira S2: a failed save (the PUT refused), then the long log, an empty Tools, a failed load
+  const putRe = (u) => /\/api\/kwants\/[^/]+\/mcp-servers$/.test(u.pathname);
+  await page.route(putRe, (r) => (r.request().method() === 'PUT' ? (console.log('refused PUT'), r.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"disk full"}' })) : r.fallback()));
+  await page.locator('[data-tool-switch]').filter({ hasText: 'shop-admin' }).click();
+  await page.locator('[data-tools-save="failed"]').waitFor({ timeout: 8000 });
+  console.log(`failed save: switch back to ${await page.locator('[data-tool-switch]').filter({ hasText: 'shop-admin' }).getAttribute('aria-checked')}, line "${await page.locator('[data-tools-save]').textContent()}"`);
+  await shot('panel-tools-save-failed');
+  await page.unroute(putRe);
+  const tools = ['read_file', 'list_orders', 'search_issues', 'update_stock'];
+  const many = Array.from({ length: 25 }, (_, i) => ({
+    name: `mcp__${i % 3 ? 'shop-admin' : 'github'}__${tools[i % 4]}`,
+    arguments: { path: `store-${i + 1}.csv` },
+    status: i === 22 ? 'denied' : i === 19 ? 'error' : 'ok',
+    duration_ms: i === 22 ? 0 : 900 + i * 70,
+  }));
+  const plain = fakes[`/api/channels/${wren}/messages`];
+  patch(`/api/channels/${wren}/messages`, (j) => {
+    const out = plain(j);
+    const list = Array.isArray(out) ? out : out.messages;
+    list.push({ ...list[list.length - 1], id: 'fake-6', text: 'Stock counted in every store.', tool_calls: JSON.stringify(many), created_at: ago(1) });
+    return out;
+  });
+  await reopen();
+  await page.locator('[data-full-log]').click();
+  await page.waitForTimeout(300);
+  console.log(`full log: ${await page.locator('[data-tool-log-row]').count()} rows, ${await page.getByText('Denied', { exact: true }).count()} Denied`);
+  await page.locator('[data-full-log]').scrollIntoViewIfNeeded();
+  await shot('panel-tools-full-log');
+  patch(`/api/channels/${wren}/messages`, (j) => j);
+  const listRe = (u) => u.pathname === '/api/mcp/servers';
+  await page.route(listRe, (r) => (r.request().method() === 'GET' ? r.fulfill({ status: 200, contentType: 'application/json', body: '[]' }) : r.fallback()));
+  await reopen(false);
+  await page.locator('[data-panel-empty="servers"]').waitFor({ timeout: 8000 });
+  await shot('panel-tools-empty');
+  await page.unroute(listRe);
+  await page.route(listRe, (r) => (r.request().method() === 'GET' ? r.fulfill({ status: 500, body: 'boom' }) : r.fallback()));
+  await reopen(false);
+  await page.locator('[data-tools-error]').waitFor({ timeout: 8000 });
+  console.log(`load error: ${await page.locator('[data-tool-switch]').count()} switches shown`);
+  await shot('panel-tools-load-error');
+  await page.unroute(listRe);
+  await reopen();
   // The narrowest Panel (320 px): what the phone sheet will hold in B3
   const handle = page.locator('[data-panel-handle]');
   await handle.focus();
