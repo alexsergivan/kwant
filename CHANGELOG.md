@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Fixed
+- When a bot's change to its own pocket app passes its check after you rolled the app back, or after a newer version went live, it no longer goes live by itself: it waits, and the bot publishes it only if you ask for that change again. Bot-made pocket apps stay switched off by default (#1609)
+
 ## [Mac 0.10.8] - 2026-12-04
 
 kwant 0.10.8: the Superpowers Framework for coding teams in Dev mode, a bot that explains a held push instead of going quiet and a Pip that finds more of what you ask.
