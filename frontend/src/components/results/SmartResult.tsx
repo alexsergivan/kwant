@@ -189,7 +189,7 @@ const CopyData: React.FC<{ block: SmartBlock; messageId: string }> = ({ block, m
               role="menuitem"
               tabIndex={-1}
               onClick={() => copy(f)}
-              className="flex min-h-9 w-full items-center rounded-lg px-2.5 text-left text-ui text-zinc-100 hover:bg-ink/[0.06] focus:bg-ink/[0.06] kw-focus"
+              className="flex min-h-11 w-full sm:min-h-9 items-center rounded-lg px-2.5 text-left text-ui text-zinc-100 hover:bg-ink/[0.06] focus:bg-ink/[0.06] kw-focus"
             >
               {f}
             </button>

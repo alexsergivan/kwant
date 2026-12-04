@@ -131,3 +131,16 @@ test('the restyled renderers use tokens and sentence case: no raw rose/amber/tea
     }
   }
 });
+
+test('Copy data menu rows are 44 px tap targets on a phone and 36 px from sm up (Mira M1)', async () => {
+  const host = await show('metrics');
+  const copy = [...host.querySelectorAll('button')].find((b) => /Copy data/.test(b.textContent));
+  copy.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  await settle();
+  const rows = [...host.querySelectorAll('[role="menuitem"]')];
+  assert.ok(rows.length >= 3, 'menu opened with its formats');
+  for (const r of rows) {
+    assert.match(r.className, /(^|\s)min-h-11(\s|$)/, `${r.textContent}: 44 px on a phone`);
+    assert.match(r.className, /(^|\s)sm:min-h-9(\s|$)/, `${r.textContent}: 36 px from sm`);
+  }
+});
