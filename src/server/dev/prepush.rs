@@ -1334,7 +1334,7 @@ pub fn checks(status: &str, card: Option<&Value>) -> Vec<Value> {
         match t["state"].as_str() {
             Some("pass") => row(key, "pass", pass.into()),
             Some("hit") => row(key, "hit", hit.into()),
-            _ => row(key, "error", t["reason"].as_str().map_or_else(|| "Didn't run".to_string(), |r| format!("Didn't run: {r}"))),
+            _ => row(key, "error", t["reason"].as_str().map_or_else(|| "Didn't run. Optional, never blocks a push.".to_string(), |r| format!("Didn't run: {r}"))),
         }
     };
     let error = card["error"].as_str();
@@ -1384,7 +1384,7 @@ pub fn checks(status: &str, card: Option<&Value>) -> Vec<Value> {
         _ if sg["reason"].as_str().is_some_and(|r| r.contains("isn't installed") || r.contains("no .semgrep")) => {
             row("semgrep", "not_installed", "Not installed. Optional, never blocks a push.".into())
         }
-        _ => row("semgrep", "error", sg["reason"].as_str().map_or_else(|| "Didn't run".to_string(), |r| format!("Didn't run: {r}"))),
+        _ => row("semgrep", "error", sg["reason"].as_str().map_or_else(|| "Didn't run. Optional, never blocks a push.".to_string(), |r| format!("Didn't run: {r}"))),
     });
     out.push(design_row(&sec["design"], open("design"), findings.iter().filter(|f| f["source"] == "design").count()));
     out
@@ -1407,8 +1407,8 @@ fn design_row(tile: &Value, open: usize, on_card: usize) -> Value {
             row("not_installed", "Needs Node 22 or newer on the server. Optional, never blocks a push.".into())
         }
         _ if reason == Some(super::design::NO_SCREENS) => row("not_installed", "No screen files in this push.".into()),
-        _ if reason == Some(super::design::MCP_WRITE) => row("not_installed", "Not run for a GitHub tool's write: it sends whole files, not changed lines.".into()),
-        _ => row("error", reason.map_or_else(|| "Didn't run".to_string(), |r| format!("Didn't run: {r}. Optional, never blocks a push."))),
+        _ if reason == Some(super::design::MCP_WRITE) => row("not_installed", "Not run for a GitHub tool's write: it sends whole files, so kwant can't see which lines changed.".into()),
+        _ => row("error", reason.map_or_else(|| "Didn't run. Optional, never blocks a push.".to_string(), |r| format!("Didn't run: {r}. Optional, never blocks a push."))),
     }
 }
 

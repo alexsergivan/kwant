@@ -222,11 +222,11 @@ export const PP_PUSHED = { ...PP_OVERRIDDEN_GRANT, status: 'pushed', updated_at:
 const DESIGN_TELLS = [
   {
     id: 'd1', source: 'design', severity: 'low', title: 'An eyebrow label over a heading', file: 'frontend/src/components/InboxEmpty.tsx', line: 14,
-    detail: 'Open the section another way: the heading alone is enough. (Hallmark gate 54; optional, it never holds a push.)', state: 'open',
+    detail: 'Open the section another way: the heading alone is enough. (Hallmark gate 54)', state: 'open',
   },
   {
     id: 'd2', source: 'design', severity: 'low', title: 'A transition on all properties, or an animated width, height, top or left', file: 'frontend/src/components/InboxEmpty.tsx', line: 22,
-    detail: 'Name the properties you animate, and move things with transform and opacity. (Hallmark gate 10a; optional, it never holds a push.)', state: 'open',
+    detail: 'Name the properties you animate, and move things with transform and opacity. (Hallmark gate 10a)', state: 'open',
   },
 ];
 export const PP_DESIGN = {
