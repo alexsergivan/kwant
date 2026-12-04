@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Fixed
+- A bot-made pocket app whose secret is only 2 characters (like 42 or No) now fails its check when it shows that secret as a word on a guest's screen or writes it to the console before the reveal; secrets of 1 character (a choice letter, a single digit) are still not looked for (#1611)
+
 ## [Mac 0.10.8] - 2026-12-04
 
 kwant 0.10.8: the Superpowers Framework for coding teams in Dev mode, a bot that explains a held push instead of going quiet and a Pip that finds more of what you ask.
