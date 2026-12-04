@@ -237,6 +237,11 @@ impl McpToolSession {
         }
     }
 
+    /// The turn's guard against repeats, for an API turn's own lookups and the end of its steps.
+    pub fn repeats(&self) -> &super::repeat_guard::RepeatGuard {
+        &self.repeats
+    }
+
     /// Whether the offered tool `name` (`mcp__<server>__<tool>`) says it is read-only; `None`
     /// for a tool this session doesn't offer.
     pub fn read_only(&self, name: &str) -> Option<bool> {
@@ -289,6 +294,7 @@ impl McpToolSession {
             });
             let remind = !self.ctx.had_miss();
             self.ctx.record(record.clone());
+            self.repeats.result(name, &arguments, false, "error", &stopped.text);
             return CallOutcome {
                 text: stopped.text,
                 status: "error",
@@ -362,10 +368,12 @@ impl McpToolSession {
         };
         let text = redact(&text, &self.secrets);
         self.repeats.after(&repeat_key, status, &text);
+        let reads = offered.is_some_and(|t| t.tool.read_only) || crate::server::restart_resume::read_only(name);
+        self.repeats.result(name, &arguments, reads, status, &text);
         // 22t: a call that worked and may have changed something gives the stopped calls their
         // tries again. Read-only by the server's own claim (readOnlyHint) or by its name (the
         // restart classifier's list) changes nothing.
-        if status == "ok" && offered.is_some_and(|t| !t.tool.read_only) && !crate::server::restart_resume::read_only(name) {
+        if status == "ok" && offered.is_some() && !reads {
             self.repeats.changed();
         }
         // 26b: the turn's first call that failed or went unanswered carries the one reminder

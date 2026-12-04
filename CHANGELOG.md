@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Changed
+- **A bot that goes round in circles is stopped.** On an API account or your own model server, a bot whose last 3 steps brought nothing new is told to try another way, and after 6 it has to say what it did and what is missing, and its reply says it was stopped. Before, it went on up to its limit of calls
+
 ## [Mac 0.10.9] - 2026-12-04
 
 kwant 0.10.9: the lead's All steps or Fewer steps pick on two-path Frameworks, your own model server with llama.cpp or vLLM, dictation without an OpenAI key, a map of each project on the Dev desk and a Share sheet for pocket apps.
