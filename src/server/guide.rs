@@ -399,11 +399,24 @@ pub async fn get_guide(Ax(app): Ax<AppState>, super::spaces::Scope(space): super
     })
 }
 
-/// Makes Pip in every space it is due in, at start (upgrades get it here) and then every minute
-/// (a fresh install gets it within a minute of its first account working).
+/// How long after start the first sweep waits. Making Pip looks for the AI CLIs (a process per
+/// engine), creates a bot and writes its welcome: run while kwant starts, that held its first
+/// answer back by 20-50 ms on CI's 4-core runners (cold-start-ratio-red). Nothing waits on it:
+/// the app's `GET /api/guide` makes Pip at once when it is due.
+pub const FIRST_SWEEP_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Makes Pip in every space it is due in, [`FIRST_SWEEP_AFTER`] after start (upgrades get it
+/// here) and then every minute (a fresh install gets it within a minute of its first account
+/// working).
 pub fn spawn_sweep(app: AppState, cancel: tokio_util::sync::CancellationToken) {
+    spawn_sweep_after(app, cancel, FIRST_SWEEP_AFTER);
+}
+
+/// [`spawn_sweep`] with its first sweep `first` after now (tests use a short one).
+pub fn spawn_sweep_after(app: AppState, cancel: tokio_util::sync::CancellationToken, first: std::time::Duration) {
     tokio::spawn(async move {
-        let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+        let every = std::time::Duration::from_secs(60);
+        let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + first, every);
         loop {
             tokio::select! {
                 _ = cancel.cancelled() => break,
