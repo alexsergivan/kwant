@@ -294,8 +294,8 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
   // several repos it follows the repo picked above (All reads the first).
   const watched = (dev?.repos ?? []).filter((r) => r.status !== 'too_many' && r.status !== 'other_host' && r.status !== 'no_git' && r.status !== 'no_repo');
   const mapRepoRow = (repo ? watched.find((r) => r.key === repo) : null) ?? watched[0] ?? null;
-  // One repo: no ?repo=, like the other tabs; the server maps the space's only repo.
-  const mapRepo = watched.length > 1 ? mapRepoRow?.key ?? null : null;
+  // The map routes always need `?repo=` (the server answers 400 without it), so even a space's only repo is named.
+  const mapRepo = mapRepoRow?.key ?? null;
   const mapData = useMap(spaceId, mapRepo, !!dev?.on);
   const mapOn = !!dev?.on && !mapData.missing;
   const mapHasRepo = !!mapRepoRow || (!!dev?.repo && dev.status !== 'no_repo');
