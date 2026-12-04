@@ -15,7 +15,7 @@ export function useAppUpdate(ctrl: UpdateController = appUpdateController()) {
   return { model, ctrl };
 }
 
-interface ViewProps {
+export interface ViewProps {
   view: BannerView;
   onUpdate: () => void;
   onDismiss: () => void;
@@ -144,9 +144,10 @@ export const AppUpdateBannerView: React.FC<ViewProps> = ({ view, onUpdate, onDis
   );
 };
 
-/** "kwant X.Y.Z is ready" across the top of the Mac app. Renders nothing off the Mac app and on
- * phone-sized screens (the update runs on the Mac, so a phone gets the kwant card in Settings only). */
-export const AppUpdateBanner: React.FC = () => {
+/** The update's state for the status bar's chip (new-look-statusbar C2 moved it there from a bar across the top of the
+ * Mac app). null off the Mac app and on phone-sized screens (the update runs on the Mac, so a phone gets the kwant
+ * card in Settings only). "Updated to" goes away by itself after a few seconds. */
+export function useUpdateView(): ViewProps | null {
   const { model, ctrl } = useAppUpdate();
   const [dismissed, setDismissed] = useState(dismissedVersion);
   const [phone, setPhone] = useState(() => !!window.matchMedia?.(PHONE_QUERY).matches);
@@ -167,17 +168,14 @@ export const AppUpdateBanner: React.FC = () => {
 
   const view = bannerView(model, dismissed);
   if (!view || phone) return null;
-  return (
-    <AppUpdateBannerView
-      key={`${view.kind}-${view.version}`}
-      view={view}
-      onUpdate={() => void ctrl.install()}
-      onWhatsNew={view.kind === 'updated' && hasWhatsNew(view.version) ? () => openWhatsNew(view.version) : undefined}
-      onDismiss={() => {
-        if (view.kind === 'updated') return ctrl.clearUpdated();
-        dismissVersion(view.version);
-        setDismissed(view.version);
-      }}
-    />
-  );
-};
+  return {
+    view,
+    onUpdate: () => void ctrl.install(),
+    onWhatsNew: view.kind === 'updated' && hasWhatsNew(view.version) ? () => openWhatsNew(view.version) : undefined,
+    onDismiss: () => {
+      if (view.kind === 'updated') return ctrl.clearUpdated();
+      dismissVersion(view.version);
+      setDismissed(view.version);
+    },
+  };
+}

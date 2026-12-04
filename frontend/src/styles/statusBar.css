@@ -1,0 +1,24 @@
+/* new-look-statusbar (C2): the bottom bar and its drawer (components/StatusBar.tsx). Sizes come from the five
+   --kw-fs-* steps through Tailwind classes; this file only adds motion, and every bit of it stops under Reduce
+   motion (data-motion="reduce", which Appearance sets from its own switch or the OS setting). Solid surfaces, no blur, so the contrast guard
+   has nothing to correct. */
+
+.kw-sb { position: relative; z-index: 5; }
+
+.kw-sb-drawer {
+  max-height: min(60vh, 420px);
+  overflow-y: auto;
+  animation: kw-sb-open 160ms ease-out;
+}
+@keyframes kw-sb-open {
+  from { opacity: 0; transform: translateY(6px); }
+}
+
+.kw-sb-spin { animation: kw-sb-spin 1.2s linear infinite; }
+@keyframes kw-sb-spin { to { transform: rotate(360deg); } }
+
+.kw-sb-fill { transition: width 300ms ease-out; }
+
+[data-motion="reduce"] .kw-sb-drawer,
+[data-motion="reduce"] .kw-sb-spin { animation: none; }
+[data-motion="reduce"] .kw-sb-fill { transition: none; }

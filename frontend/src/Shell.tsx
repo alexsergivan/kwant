@@ -8,7 +8,6 @@ import { SpaceView, sameView, viewAfterSpaceSwitch } from './nav';
 import { ArchivedSpacesModal, NewSpaceModal, SpaceRail } from './components/Spaces';
 import { Toasts, Toast } from './components/Toasts';
 import { InstallHint } from './components/InstallHint';
-import { AppUpdateBanner } from './components/AppUpdateBanner';
 import { AppErrorBoundary } from './components/AppErrorBoundary';
 import { playSfx } from './audio/chiptune';
 import {
@@ -316,7 +315,6 @@ export const App: React.FC = () => {
       >
         Skip to conversation
       </a>
-      <AppUpdateBanner />
       <div className="flex-1 min-h-0 flex">
         <SpaceRail spaces={spaces} currentId={current.id} onSwitch={switchTo} onCreate={openCreate} onOpenAppSettings={() => requestView({ kind: 'settings', scope: 'app' })} />
         {/* #1301: a crash inside the space shows a line and Reload here; the rail still switches spaces. */}

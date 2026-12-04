@@ -21,6 +21,7 @@ import './styles/showOnce.css';
 import './styles/placeChip.css';
 import './styles/gettingStarted.css';
 import './styles/dropLayer.css';
+import './styles/statusBar.css';
 
 watchAppearance();
 registerServiceWorker();

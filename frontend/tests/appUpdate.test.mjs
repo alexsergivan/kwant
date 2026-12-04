@@ -555,8 +555,13 @@ test('opening Settings checks again when the last answer is over an hour old, qu
   assert.equal(h.ctrl.get().actionError, null, 'a refused quiet check says nothing');
 });
 
-test('wired once: the banner in the shell, the kwant card in App settings, hidden on phones', () => {
-  assert.match(src('Shell.tsx'), /<AppUpdateBanner \/>/);
+test('wired once: the update chip in the status bar (not the top of the shell), the kwant card in App settings, hidden on phones', () => {
+  // new-look-statusbar: "Update available" moved into the bottom bar's right-hand chip.
+  assert.doesNotMatch(src('Shell.tsx'), /AppUpdateBanner/);
+  const bar = src('components/StatusBar.tsx');
+  assert.equal(bar.match(/useUpdateView\(\)/g)?.length, 1);
+  assert.match(bar, /<UpdateChip /);
+  assert.match(src('App.tsx'), /\{!isPhone && <StatusBar /);
   const settings = src('components/SettingsModal.tsx');
   assert.equal(settings.match(/<VersionCard \/>/g)?.length, 1);
   assert.doesNotMatch(settings, /AppUpdateAbout|WhatsNewAbout/);

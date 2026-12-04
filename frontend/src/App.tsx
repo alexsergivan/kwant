@@ -34,7 +34,9 @@ import { HumanStepCard } from './components/HumanStepCard';
 import { StarAsk } from './components/StarAsk';
 import { starAskStore } from './starAsk';
 import { LiveActivity, appendThinking, applyActivity, parseStep, seedActivity } from './activity';
-import { liveNamingOrder, namesToFill } from './workingStrip';
+import { liveNamingOrder, namesToFill, workingLabel } from './workingStrip';
+import { StatusBar } from './components/StatusBar';
+import { noteTurnUsage, seedTurnUsage } from './statusBar';
 import { doneLines, stepWaitFlags } from './waitingState';
 import { botOf } from './sharedFiles';
 import {
@@ -1273,6 +1275,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     const { turns: list } = await threadsApi.turns();
     if (fresh && turnEventsRef.current !== seen) return;
     const map = hydrateTurns(list);
+    seedTurnUsage(list);
     setDeciding(hydrateDeciding(list));
     for (const t of Object.values(map)) if (t.thread_id) knownThreadsRef.current.add(t.thread_id);
     turnsRef.current = map;
@@ -1637,6 +1640,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
             }
             break;
           }
+          case 'turn_usage':
+            // new-look-statusbar: the running turn's tokens, cost and speed (per attempt; restarts on failover).
+            noteTurnUsage(event.data);
+            break;
           case 'turn_runs_on':
             // The engine and model a turn runs on: at its start, and again when it fails over (model badge).
             if (event.data?.kwant_id) turnRunsOn(event.data.kwant_id, event.data);
@@ -4130,6 +4137,12 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     turnId: t.turn_id,
   });
   const queuedHere: QueuedState | null = chatQueue.alone ? asQueued(chatQueue.alone) : null;
+  // new-look-statusbar: the bottom bar follows the open chat's running turn, else the chat's own bot.
+  const barTurn = openTurns.find((t) => t.state === 'running') ?? null;
+  const barBot = (barTurn ? kwants.find((k) => k.id === barTurn.kwant_id) : null) ?? currentKwant ?? null;
+  const barAction = barTurn
+    ? workingLabel({ live: activityHere, queued: !!queuedHere, awaitingAnswer: awaitingHere, awaitingBrowser: awaitingBrowserHere, awaitingTools: awaitingToolsHere })
+    : null;
   // P6: a turn waiting behind the reply that runs here shows under it, not hidden until it starts.
   const queuedBeside: QueuedState[] = chatQueue.beside.map((t) => ({ ...asQueued(t), named: waitsForOtherBot(turns, openCtx, t) }));
 
@@ -5417,6 +5430,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           </>
         )}
       </div>
+      {!isPhone && <StatusBar bot={barBot} contextId={openCtx || null} turn={barTurn} action={barAction} steps={barTurn ? activityHere?.steps ?? null : null} engines={engines.engines} />}
 
       {/* New bot */}
       <Suspense fallback={null}>
