@@ -394,6 +394,8 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/spaces/:id/dev/map/draw", post(dev::map::draw::draw))
         .route("/api/spaces/:id/dev/framework-offers/dismiss", post(dev::framework_offers::dismiss))
         .route("/api/spaces/:id/dev/framework-offers/use", post(dev::framework_offers::use_offer))
+        .route("/api/spaces/:id/dev/framework-files/add", post(dev::framework_files::add))
+        .route("/api/spaces/:id/dev/framework-files/dismiss", post(dev::framework_files::dismiss))
         .route("/api/spaces/:id/dev/worktrees", get(dev::worktrees::list).post(dev::worktrees::create_route))
         .route("/api/dev/worktrees/:id", delete(dev::worktrees::remove_route))
         .route("/api/dev/worktrees/:id/done", post(dev::worktrees::done_route))
