@@ -109,8 +109,17 @@ impl Tier {
     pub fn from_effort(effort: &str) -> Self {
         match effort {
             "low" => Tier::Fast,
-            "high" => Tier::Deep,
+            "high" | "xhigh" => Tier::Deep,
             _ => Tier::Balanced,
+        }
+    }
+
+    /// The effort that picks this tier, [`Tier::from_effort`] the other way round.
+    pub fn as_effort(self) -> &'static str {
+        match self {
+            Tier::Fast => "low",
+            Tier::Balanced => "medium",
+            Tier::Deep => "high",
         }
     }
 
@@ -121,6 +130,36 @@ impl Tier {
             Tier::Deep => "deep",
         }
     }
+}
+
+/// `effort` as `model` takes it: "low", "medium", "high", or "xhigh" where its maker documents it
+/// (Claude from Opus 4.7, Sonnet 5 and Haiku 5.5, GPT from 5.2, Grok from 4.6). Elsewhere that is "high".
+pub fn effort_for_model(effort: &str, model: Option<&str>) -> &'static str {
+    let takes_xhigh = || {
+        let id = model.unwrap_or_default().to_lowercase();
+        // Claude Code's aliases are always the latest
+        ["opus", "sonnet", "haiku", "fable"].contains(&id.as_str())
+            || version(&id, "gpt-").is_some_and(|v| v >= (5, 2))
+            || version(&id, "grok-").is_some_and(|v| ((4, 6)..(4, 20)).contains(&v))
+            || version(&id, "claude-opus-").is_some_and(|v| v >= (4, 7))
+            || ["claude-sonnet-", "claude-fable-"].iter().any(|f| version(&id, f).is_some_and(|v| v >= (5, 0)))
+            || version(&id, "claude-haiku-").is_some_and(|v| v >= (5, 5))
+    };
+    match effort {
+        "low" => "low",
+        "xhigh" if takes_xhigh() => "xhigh",
+        "high" | "xhigh" => "high",
+        _ => "medium",
+    }
+}
+
+/// The version right after `family` in a model id: "gpt-6.1-sol" is (6, 1), "claude-opus-4-7" (4, 7),
+/// "claude-sonnet-5" (5, 0). A date ("claude-opus-4-20250514") is no minor version.
+pub fn version(id: &str, family: &str) -> Option<(u32, u32)> {
+    let mut parts = id.strip_prefix(family)?.split(['.', '-']);
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next().filter(|p| p.len() <= 2).and_then(|p| p.parse().ok()).unwrap_or(0);
+    Some((major, minor))
 }
 
 /// A model's tier from the words in its id: "claude-haiku-4-5" and "o4-mini" are fast,
@@ -688,20 +727,18 @@ pub const MISTRAL_TIER_MODELS: [(Tier, &str, &str); 3] = [
     (Tier::Deep, "mistral-large-latest", "Mistral Large (latest)"),
 ];
 
-/// A Mistral model's tier: kwant's usual words first, else Mistral's sizes (small, tiny and
-/// ministral are fast, medium balanced, large deep).
-fn mistral_tier(id: &str) -> Option<Tier> {
-    if let Some(t) = MISTRAL_TIER_MODELS.iter().find(|(_, m, _)| *m == id).map(|(t, _, _)| *t) {
-        return Some(t);
-    }
+/// A model's tier from its maker's sizes, else from kwant's usual words ([`tier_from_name`]): Mistral's
+/// small, medium and large, Qwen's plus and max, GLM's air, DeepSeek's reasoner, Nemotron's ultra.
+/// For Mistral and Custom API accounts, whose servers list models of any maker.
+pub fn tier_from_size(id: &str) -> Option<Tier> {
     let lower = id.to_lowercase();
     let words: Vec<&str> = lower.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect();
     let has = |names: &[&str]| words.iter().any(|w| names.contains(w));
-    if has(&["small", "tiny", "ministral"]) {
+    if has(&["small", "tiny", "ministral", "air"]) {
         Some(Tier::Fast)
-    } else if has(&["medium"]) {
+    } else if has(&["medium", "plus"]) {
         Some(Tier::Balanced)
-    } else if has(&["large"]) {
+    } else if has(&["large", "max", "ultra", "reasoner"]) {
         Some(Tier::Deep)
     } else {
         tier_from_name(id)
@@ -751,7 +788,7 @@ pub fn parse_mistral_models(body: &Value) -> Vec<EngineModel> {
         .enumerate()
         .map(|(i, (id, label))| {
             let default = if has_default { id == default_id } else { i == 0 };
-            let tier = mistral_tier(&id);
+            let tier = tier_from_size(&id);
             EngineModel::new(id, label, default, tier)
         })
         .collect()
@@ -812,8 +849,18 @@ pub fn api_refusal(status: u16, body: &str) -> Probe {
     }
 }
 
+/// The model named in `OLLAMA_MODEL_FAST` or `OLLAMA_MODEL_DEEP`, for low and high effort turns.
+/// Unset by default: swapping local models costs seconds of loading, so only the person asks for it.
+fn ollama_tiers() -> Vec<(Tier, String)> {
+    [(Tier::Fast, "OLLAMA_MODEL_FAST"), (Tier::Deep, "OLLAMA_MODEL_DEEP")]
+        .into_iter()
+        .filter_map(|(t, var)| Some((t, std::env::var(var).ok()?.trim().to_string())))
+        .collect()
+}
+
 /// Model names in Ollama's `/api/tags` reply; `OLLAMA_MODEL` (or else the first) is the default.
-pub fn parse_ollama_models(body: &Value, preferred: Option<&str>) -> Vec<EngineModel> {
+/// Only the models in `tiers` have a tier: effort never swaps the others.
+pub fn parse_ollama_models(body: &Value, preferred: Option<&str>, tiers: &[(Tier, String)]) -> Vec<EngineModel> {
     let names: Vec<String> = body["models"]
         .as_array()
         .into_iter()
@@ -824,8 +871,10 @@ pub fn parse_ollama_models(body: &Value, preferred: Option<&str>) -> Vec<EngineM
     names
         .iter()
         .enumerate()
-        // Local models have no tiers: Laya's effort never swaps them
-        .map(|(i, n)| EngineModel::new(n.clone(), n.clone(), preferred.map_or(i == 0, |p| p == n), None))
+        .map(|(i, n)| {
+            let tier = tiers.iter().find(|(_, m)| m == n).map(|(t, _)| *t);
+            EngineModel::new(n.clone(), n.clone(), preferred.map_or(i == 0, |p| p == n), tier)
+        })
         .collect()
 }
 
@@ -847,7 +896,7 @@ async fn probe_ollama(env: &ProbeEnv) -> Probe {
         Err(_) => None,
     };
     let preferred = std::env::var("OLLAMA_MODEL").ok();
-    let models = parse_ollama_models(&tags, preferred.as_deref().map(str::trim));
+    let models = parse_ollama_models(&tags, preferred.as_deref().map(str::trim), &ollama_tiers());
     let probe = if models.is_empty() {
         Probe::error("No models pulled: run `ollama pull llama3.2`")
     } else {
@@ -1405,9 +1454,9 @@ mod tests {
     #[test]
     fn ollama_default_is_the_configured_model() {
         let tags = serde_json::json!({"models":[{"name":"llama3.2"},{"name":"qwen3"}]});
-        let m = parse_ollama_models(&tags, Some("qwen3"));
+        let m = parse_ollama_models(&tags, Some("qwen3"), &[]);
         assert!(!m[0].default && m[1].default);
-        assert!(parse_ollama_models(&tags, Some("missing"))[0].default);
+        assert!(parse_ollama_models(&tags, Some("missing"), &[])[0].default);
     }
 
     #[test]
@@ -1533,11 +1582,43 @@ mod tests {
         assert_eq!(tiers(&parse_api_models(EngineId::OpenaiApi, &openai)), [("gpt-6-luna", Some(Tier::Fast)), ("o4-mini", Some(Tier::Fast)), ("gpt-5.5", None)]);
 
         let ollama = serde_json::json!({"models":[{"name":"llama3.2:latest"},{"name":"qwen3-mini:8b"}]});
-        assert!(parse_ollama_models(&ollama, None).iter().all(|m| m.tier.is_none()), "Ollama models have no tier");
+        assert!(parse_ollama_models(&ollama, None, &[]).iter().all(|m| m.tier.is_none()), "Ollama models have no tier");
+        // ...unless the person names one: only that effort swaps to it
+        let named = parse_ollama_models(&ollama, None, &[(Tier::Deep, "qwen3-mini:8b".into())]);
+        let runs = |t| choose_model(&named, None, t).map(|c| c.id).unwrap_or_default();
+        assert_eq!([runs(Tier::Fast), runs(Tier::Balanced), runs(Tier::Deep)], ["llama3.2:latest", "llama3.2:latest", "qwen3-mini:8b"]);
+    }
+
+    #[test]
+    fn sizes_of_other_makers_have_a_tier() {
+        for (id, want) in [
+            ("qwen/qwen3-max", Some(Tier::Deep)),
+            ("qwen-plus", Some(Tier::Balanced)),
+            ("z-ai/glm-4.5-air", Some(Tier::Fast)),
+            ("deepseek/deepseek-v4-flash", Some(Tier::Fast)),
+            ("deepseek/deepseek-v4-pro", Some(Tier::Deep)),
+            ("deepseek-reasoner", Some(Tier::Deep)),
+            ("mistralai/mistral-small-2603", Some(Tier::Fast)),
+            ("moonshotai/kimi-k2", None),
+        ] {
+            assert_eq!(tier_from_size(id), want, "{id}");
+        }
+    }
+
+    #[test]
+    fn xhigh_only_where_the_model_takes_it() {
+        for id in ["opus", "haiku", "claude-opus-4-7", "claude-sonnet-5", "claude-haiku-5-5", "gpt-5.2", "gpt-6-astra", "grok-4.6"] {
+            assert_eq!(effort_for_model("xhigh", Some(id)), "xhigh", "{id}");
+        }
+        for id in ["claude-opus-4-6", "claude-opus-4-20250514", "claude-haiku-4-5", "gpt-5.1-codex", "grok-4.5", "grok-4.20", "o4-mini", "default"] {
+            assert_eq!(effort_for_model("xhigh", Some(id)), "high", "{id}");
+        }
+        assert_eq!((effort_for_model("xhigh", None), effort_for_model("", None)), ("high", "medium"));
     }
 
     #[test]
     fn effort_maps_to_tier() {
+        assert_eq!(Tier::from_effort("xhigh"), Tier::Deep);
         assert_eq!(Tier::from_effort("low"), Tier::Fast);
         assert_eq!(Tier::from_effort("medium"), Tier::Balanced);
         assert_eq!(Tier::from_effort("high"), Tier::Deep);

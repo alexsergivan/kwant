@@ -16,7 +16,7 @@
 //! really answering). It also feeds the router: a plan with an image, a link or a change never
 //! runs on the fast tier ([`effort_floor`]).
 
-use super::delivery::{Deliverable, DeliveryPlan, PlanSource, Show};
+use super::delivery::{keyword_plan, Deliverable, DeliveryPlan, PlanSource, Show};
 use serde::Deserialize;
 use std::time::Duration;
 
@@ -448,6 +448,27 @@ pub fn needs_balanced(plan: &DeliveryPlan) -> bool {
 pub fn effort_floor(plan: &DeliveryPlan, effort: &str) -> Option<&'static str> {
     let low = matches!(effort.trim().to_ascii_lowercase().as_str(), "" | "low" | "minimal" | "none");
     (needs_balanced(plan) && low).then_some("medium")
+}
+
+/// The effort for `bot` when it plans the work for others, one step above `effort`: "high", or
+/// "xhigh" for a request that is hard itself. Both run on the deepest model; the others do their
+/// parts on what it says ([`super::runs_on`]). The analyzer's `plan` says who does what. Without one
+/// (it needs a Claude API key) it is a team's lead with more than a short `message` that isn't a
+/// question. `None` for a "low" message: a greeting needs no plan.
+pub fn planning_effort(plan: Option<&DeliveryPlan>, bot: &str, leads: bool, message: &str, effort: &str) -> Option<&'static str> {
+    let raised = match effort {
+        "medium" => "high",
+        "high" => "xhigh",
+        _ => return None,
+    };
+    let plans = match plan.filter(|p| p.source == PlanSource::Analyzer) {
+        Some(plan) => matches!(role_of(plan, bot), Role::Replier { helpers, .. } if !helpers.is_empty()),
+        None => {
+            let own = crate::drivers::own_text(message);
+            leads && !super::fallback::is_short(own) && keyword_plan(own, &[]).kind != Deliverable::Explain
+        }
+    };
+    plans.then_some(raised)
 }
 
 /// Makes `answering` (the bot the chat really routed this message to) the first in `who`, the

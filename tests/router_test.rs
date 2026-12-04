@@ -843,6 +843,78 @@ fn a_bot_named_art_doesnt_get_design_work_by_its_name() {
 }
 
 #[test]
+fn effort_reads_italian_and_german() {
+    use kwnt::router::fallback::{blend_effort, follow_up_effort, heuristic_effort};
+    for prompt in [
+        "Progetta l'architettura del nuovo servizio di pagamento",
+        "Trova la causa principale degli errori di ieri sul server",
+        "Entwirf die Architektur für den neuen Zahlungsdienst",
+        "Finde eine Sicherheitslücke im Login und erkläre sie",
+        // Not the Italian "non"
+        "Design a non-trivial architecture for the new payment service",
+    ] {
+        assert_eq!(heuristic_effort(prompt, "chat"), "high", "{prompt}");
+        assert_eq!(blend_effort(prompt, "medium"), "high", "{prompt}");
+    }
+    for prompt in [
+        "Non voglio una migrazione adesso, cambia solo il titolo della pagina",
+        "Nel complesso mi piace, cambia il colore del pulsante in blu",
+        "Das wird mit Sicherheit gut, ändere bitte noch den Titel der Seite",
+        "Bitte keine Optimierung, ändere nur den Titel der Seite auf Blau",
+    ] {
+        assert_eq!(heuristic_effort(prompt, "chat"), "medium", "{prompt}");
+    }
+    assert_eq!(blend_effort("Ciao, tutto bene oggi?", "medium"), "low");
+    assert_eq!(blend_effort("Hallo, wie geht es dir?", "medium"), "low");
+    assert_eq!(follow_up_effort("mandami lo screenshot", "low", None), Some("medium"));
+    assert_eq!(follow_up_effort("mach weiter", "low", None), Some("medium"));
+}
+
+#[test]
+fn a_paragraph_alone_is_not_deep_work() {
+    use kwnt::router::fallback::heuristic_effort;
+    let words = |n: usize| vec!["word"; n].join(" ");
+    assert_eq!(heuristic_effort(&words(40), "chat"), "medium");
+    assert_eq!(heuristic_effort(&words(130), "chat"), "high");
+}
+
+/// The lead plans on the deepest model, and the bots that do a part it planned on the balanced one.
+#[test]
+fn planning_is_deep_work_and_a_planned_part_is_not() {
+    use kwnt::router::{analyzer::planning_effort, delivery::{keyword_plan, PlanSource}, depends::handoff_dependencies, runs_on::RunsOn};
+    use kwnt::drivers::engines::Tier;
+    // The analyzer said who does what
+    let ask = "Build the pricing page with three plans, a monthly and yearly switch and a list of questions";
+    let mut plan = keyword_plan(ask, &[]);
+    plan.source = PlanSource::Analyzer;
+    assert_eq!(planning_effort(Some(&plan), "lead", true, ask, "medium"), None, "no teammates: one bot does it all");
+    plan.who = vec![("lead".into(), "plan it".into()), ("dev".into(), "build it".into())];
+    assert_eq!(planning_effort(Some(&plan), "lead", false, ask, "medium"), Some("high"));
+    assert_eq!(planning_effort(Some(&plan), "lead", false, ask, "high"), Some("xhigh"), "hard work to plan");
+    assert_eq!(planning_effort(Some(&plan), "lead", false, ask, "low"), None);
+    assert_eq!(planning_effort(Some(&plan), "dev", false, ask, "medium"), None);
+    // It didn't run: the team's lead plans, for real work only
+    let leads = |message: &str| planning_effort(Some(&keyword_plan(message, &[])), "lead", true, message, "medium").is_some();
+    assert!(leads(ask) && leads("Prepara la pagina dei prezzi con tre piani, il cambio mensile o annuale e le domande"));
+    assert!(!leads("send me the screenshot"), "a short follow-up");
+    assert!(!leads("What did the team finish yesterday, and which of the open tasks is still waiting for me?"));
+    assert_eq!(planning_effort(None, "dev", false, ask, "medium"), None, "not the lead");
+
+    // Only the teammate's own line counts, not the person's request kwant quotes before it
+    let task = "The user asked in the team channel:\nRefactor the whole architecture\n\nLead mentioned you:\n\
+        I'll investigate the root cause.\n@Dev rename the button to Buy";
+    let part = |task: &str| RunsOn::of_part(&kwnt::server::routes::repeat_key(task, "Dev"), "Dev");
+    assert_eq!(part(task), RunsOn { tier: Tier::Balanced, effort: "medium" });
+    assert_eq!(part("@dev do a security review of the login"), RunsOn { tier: Tier::Deep, effort: "low" });
+
+    // What the lead wrote after the name wins. It is no part of the title, and "once @…" still waits
+    let said = "@Dev (fast, high): rename the button to Buy, once @Ann (balanced, medium) has the new text";
+    assert_eq!(part(&task.replace("@Dev rename the button to Buy", said)), RunsOn { tier: Tier::Fast, effort: "high" });
+    assert_eq!(kwnt::server::routes::handoff_title("@Dev (fast, high): rename the button", "Dev").as_deref(), Some("Rename the button"));
+    assert_eq!(handoff_dependencies(said, &["Dev", "Ann"]), [(0, 1)]);
+}
+
+#[test]
 fn a_negation_reaches_to_the_end_of_its_clause() {
     use kwnt::router::fallback::{blend_effort, heuristic_effort};
     let prompt = "Don't worry about the refactor, just rename this variable";

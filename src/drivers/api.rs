@@ -131,6 +131,28 @@ fn is_anthropic(url: &str) -> bool {
     url.ends_with("/v1/messages")
 }
 
+/// How `url`'s provider is told the effort, as a field of the request, for the providers whose docs
+/// say how. `None` for the rest (Mistral, Ollama, other servers) and for models known to refuse it:
+/// those run at their own default.
+fn effort_field(url: &str, model: &str, effort: &str) -> Option<(&'static str, Value)> {
+    use super::engines::{effort_for_model, version};
+    let known = effort_for_model(effort, Some(model));
+    match provider_name(url).as_str() {
+        "Anthropic" => {
+            let takes_it = version(model, "claude-opus-").is_some_and(|v| v >= (4, 5))
+                || version(model, "claude-sonnet-").is_some_and(|v| v >= (4, 6))
+                || ["claude-haiku-", "claude-fable-"].iter().any(|f| version(model, f).is_some_and(|v| v >= (5, 0)));
+            takes_it.then(|| ("output_config", json!({"effort": known})))
+        }
+        "OpenAI" => version(model, "gpt-").is_some_and(|v| v >= (5, 0)).then(|| ("reasoning_effort", json!(known))),
+        "xAI" => version(model, "grok-").is_some_and(|v| ((4, 5)..(4, 20)).contains(&v)).then(|| ("reasoning_effort", json!(known))),
+        // It brings a level the model doesn't have to the nearest one. "medium" would turn reasoning on
+        // for models that don't reason unless asked, so there the model keeps its default
+        "OpenRouter" => ["low", "high", "xhigh"].contains(&effort).then(|| ("reasoning", json!({"effort": effort}))),
+        _ => None,
+    }
+}
+
 /// Room for a reply at `effort`, or the bot's `own` max tokens when that is more: what the model thinks
 /// counts too, and at 4,096 tokens a lead ran out while still thinking about who does what. Sized per
 /// provider: OpenRouter lets a model think for 80% of it, and a server of one's own often has a small
@@ -148,25 +170,31 @@ fn reply_room(url: &str, effort: &str, own: i64) -> i64 {
     }
 }
 
-/// A request's room for the reply, until the provider refuses it: then it is sent again with the bot's
-/// own `max_tokens`, for the rest of the turn.
+/// A request's effort and room for the reply, until the provider refuses one: then it is sent again
+/// with less, for the rest of the turn.
 struct Asked {
+    effort: Option<(&'static str, Value)>,
     max_tokens: i64,
-    /// For a model or a context too small for [`reply_room`].
+    /// The bot's own `max_tokens`, for a model or a context too small for [`reply_room`].
     own: i64,
 }
 
 impl Asked {
-    /// Whether `body` was refused for its room, and now has less.
+    /// Whether `body` was refused for something it can go without, and now does.
     fn give_way(&mut self, body: &mut Value, why: &ApiError) -> bool {
         let says = why.message.to_lowercase();
-        let room = ["max_tokens", "max_completion_tokens", "context length", "context size"].iter().any(|w| says.contains(w));
-        if self.max_tokens <= self.own || !matches!(why.status, Some(400 | 422)) || !room {
+        let about = |words: &[&str]| matches!(why.status, Some(400 | 422)) && words.iter().any(|w| says.contains(w));
+        if self.effort.is_some() && about(&["effort", "reasoning", "output_config"]) {
+            if let (Some((field, _)), Some(body)) = (self.effort.take(), body.as_object_mut()) {
+                body.remove(field);
+            }
+        } else if self.max_tokens > self.own && about(&["max_tokens", "max_completion_tokens", "context length", "context size"]) {
+            self.max_tokens = self.own;
+            body["max_tokens"] = json!(self.own);
+        } else {
             return false;
         }
-        self.max_tokens = self.own;
-        body["max_tokens"] = json!(self.own);
-        tracing::info!(error = %why, "the model refused the room for its reply; sending with less");
+        tracing::info!(error = %why, "the model refused the effort or the room; sending with less");
         true
     }
 }
@@ -1149,6 +1177,8 @@ struct ChatRequest<'a> {
     max_tokens: i64,
     /// The bot's own setting, when a provider refuses `max_tokens` (see [`Asked`]).
     own_max_tokens: i64,
+    /// The effort as this provider takes it (see [`effort_field`]).
+    effort: Option<(&'static str, Value)>,
     /// Model calls allowed this turn; each round of MCP tool calls costs one.
     max_calls: usize,
     /// Stream the reply as it is written (rounds without tools only).
@@ -1474,7 +1504,7 @@ impl ApiDriver {
         let mut wire_ids = WireIds::for_request(request.url, request.model);
         let max_calls = request.max_calls.max(1);
         let mut tokens = 0usize;
-        let mut asked = Asked { max_tokens: request.max_tokens, own: request.own_max_tokens };
+        let mut asked = Asked { effort: request.effort.clone(), max_tokens: request.max_tokens, own: request.own_max_tokens };
         let mut told_to_write = false;
         if request.stream && tools.is_empty() {
             let mut body = if is_anthropic(request.url) {
@@ -1488,6 +1518,9 @@ impl ApiDriver {
                 })
             };
             body["stream"] = json!(true);
+            if let Some((field, value)) = &asked.effort {
+                body[*field] = value.clone();
+            }
             let mut sent = self.with_retry(|| self.send_chat(request, &body)).await;
             while sent.as_ref().is_err_and(|e| asked.give_way(&mut body, e)) {
                 sent = self.with_retry(|| self.send_chat(request, &body)).await;
@@ -1527,6 +1560,9 @@ impl ApiDriver {
                 }
                 body
             };
+            if let Some((field, value)) = &asked.effort {
+                body[*field] = value.clone();
+            }
             let mut sent = self.post_with_retry(request, &body).await;
             while sent.as_ref().is_err_and(|e| asked.give_way(&mut body, e)) {
                 sent = self.post_with_retry(request, &body).await;
@@ -1696,6 +1732,7 @@ impl Driver for ApiDriver {
                 Ok(m) => m,
                 Err(why) => return Err(DriverError::Execution(why)),
             };
+            let effort_field = effort_field(&url, &model, effort);
             let max_tokens = reply_room(&url, effort, input.kwant.max_tokens);
             let mut self_failed = false;
             let session = match input.mcp.as_ref() {
@@ -1730,6 +1767,7 @@ impl Driver for ApiDriver {
                 temperature: input.kwant.temperature,
                 max_tokens,
                 own_max_tokens: input.kwant.max_tokens,
+                effort: effort_field,
                 max_calls: mcp.map(|c| c.max_tool_iterations).unwrap_or(1),
                 stream: custom,
                 record: input.store.as_ref().filter(|_| !input.thread_id.is_empty()).map(|db| UsageSink {
@@ -2085,10 +2123,56 @@ mod tests {
             temperature: 0.7,
             max_tokens: 100,
             own_max_tokens: 100,
+            effort: None,
             max_calls: 1,
             stream: false,
             record: None,
             turn_usage: Default::default(),
+        }
+    }
+
+    #[test]
+    fn each_provider_is_told_the_effort_its_own_way() {
+        let claude = "https://api.anthropic.com/v1/messages";
+        let openai = "https://api.openai.com/v1/chat/completions";
+        let xai = "https://api.x.ai/v1/chat/completions";
+        let router = "https://openrouter.ai/api/v1/chat/completions";
+        for (url, model, effort, want) in [
+            (claude, "claude-opus-5-5", "xhigh", Some(("output_config", json!({"effort": "xhigh"})))),
+            (claude, "claude-haiku-5-5", "high", Some(("output_config", json!({"effort": "high"})))),
+            (claude, "claude-opus-4-6", "xhigh", Some(("output_config", json!({"effort": "high"})))),
+            (claude, "claude-haiku-4-5", "high", None),
+            (claude, "claude-sonnet-4-5-20250929", "low", None),
+            (openai, "gpt-6.1-sol", "xhigh", Some(("reasoning_effort", json!("xhigh")))),
+            (openai, "gpt-5.1", "xhigh", Some(("reasoning_effort", json!("high")))),
+            (openai, "gpt-4.1", "high", None),
+            (xai, "grok-4.6", "xhigh", Some(("reasoning_effort", json!("xhigh")))),
+            (xai, "grok-4.5", "xhigh", Some(("reasoning_effort", json!("high")))),
+            (xai, "grok-4.20-multi-agent", "high", None),
+            (router, "deepseek/deepseek-v4-pro", "high", Some(("reasoning", json!({"effort": "high"})))),
+            (router, "qwen/qwen3-max", "medium", None),
+            ("https://api.mistral.ai/v1/chat/completions", "mistral-large-latest", "high", None),
+            ("http://localhost:8080/v1/chat/completions", "ornith", "high", None),
+        ] {
+            assert_eq!(effort_field(url, model, effort), want, "{model} {effort}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_effort_is_sent_again_without_it() {
+        for (why, calls) in [("This model does not support the effort parameter.", 2), ("messages: too long", 1)] {
+            let (url, seen) = mock(400, json!({"error": {"message": why}})).await;
+            let driver = ApiDriver::new(Some("sk-ant-test-key".into()), Some(url.clone()));
+            let (tx, _rx) = mpsc::channel(8);
+            let caller = Caller { kwant_id: "k".into(), kwant_name: "K".into(), turn_id: "t".into() };
+            let mut request = request(&url, "sk-ant-test-key");
+            request.effort = Some(("output_config", json!({"effort": "high"})));
+            let sent = driver.chat_loop(&request, vec![json!({"role": "user", "content": "a"})], None, &caller, &tx).await;
+            assert!(sent.is_err());
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen.len(), calls, "{why}");
+            assert_eq!(seen[0].1["output_config"]["effort"], "high");
+            assert!(seen.get(1).is_none_or(|(_, body)| body.get("output_config").is_none()));
         }
     }
 
