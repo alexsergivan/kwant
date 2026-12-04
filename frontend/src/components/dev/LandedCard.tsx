@@ -1,7 +1,6 @@
 import React from 'react';
 import { AlertTriangle, ChevronRight, FileText, FlaskConical, GitCommitHorizontal, GitMerge, ShieldCheck } from 'lucide-react';
 import { Sticker } from '../Sticker';
-import { buttonClass } from '../Button';
 import type { Forge, LandedCard as Landed, LandedListProps, ReviewCard } from '../../dev/types';
 import { byDay, clock, forgeOpen, prName, prRef, landedNode, openFindings, riskReasons, showVerified, testsWords } from '../../dev/logic';
 import { DiffStat, Led, OutLink, RiskChip, Sha, Who, personText } from './parts';
@@ -77,7 +76,7 @@ export const LandedCard: React.FC<{ card: Landed; reviews?: ReviewCard[]; onOpen
         {verified && (
           // new-look-devdesk (direction.md:404): "Tested" on a merged card is the Dev desk's one earned holo. Same rule as
           // before (showVerified: CI green, reviewed by someone other than the author, nothing left open).
-          <Sticker tone="holo" icon={<ShieldCheck aria-hidden="true" />} className="ml-auto" ariaLabel="Tested: CI is green and someone other than the author reviewed it" title="CI green and reviewed by someone other than the author">
+          <Sticker tone="holo" icon={<ShieldCheck aria-hidden="true" />} className="ml-auto max-sm:ml-0" ariaLabel="Tested: CI is green and someone other than the author reviewed it" title="CI green and reviewed by someone other than the author">
             Tested
           </Sticker>
         )}
@@ -211,19 +210,14 @@ export const LandedCard: React.FC<{ card: Landed; reviews?: ReviewCard[]; onOpen
               {findingsOpen} {findingsOpen === 1 ? 'finding' : 'findings'} open
             </span>
             <span className="text-zinc-400">in the review</span>
-            {onOpenReview && pr !== null && (
-              <>
-                <span aria-hidden="true" className="text-zinc-400">
-                  ·
-                </span>
-                <button type="button" onClick={() => onOpenReview(pr, card.repo)} className={buttonClass({ variant: 'quiet', size: 'sm' })}>
-                  Open review
-                </button>
-              </>
-            )}
           </span>
         )}
         <span className="flex items-center gap-3 sm:ml-auto">
+          {findingsOpen > 0 && onOpenReview && pr !== null && (
+            <button type="button" onClick={() => onOpenReview(pr, card.repo)} className="kw-focus kw-hit inline-flex min-h-[44px] items-center rounded text-sky-300 hover:text-sky-200 sm:min-h-0" data-open-review>
+              Open review
+            </button>
+          )}
           {!gitOnly && diff && diff !== github && (
             <a href={diff} target="_blank" rel="noreferrer noopener" className="kw-focus kw-hit inline-flex min-h-[44px] items-center rounded text-sky-300 hover:text-sky-200 sm:min-h-0">
               Diff

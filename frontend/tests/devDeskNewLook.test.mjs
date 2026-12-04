@@ -80,12 +80,12 @@ const data = (changes, extra = {}) => ({ changes, loading: false, error: null, m
 const panel = (changes, props = {}) =>
   render(h(m.BuildingPanel, { data: data(changes), teams: [fx.TEAM], frameworks: fx.FRAMEWORKS, phone: false, now: fx.NOW, onRetry() {}, onOpenApproval() {}, ...props }));
 
-const desk = async (teams) => {
+const desk = async (teams, extra = {}) => {
   m.deskStore._reset();
   m.worktreeStore._reset();
   b.buildingStore._reset();
   localStorage.setItem('kwnt.dev.intro.sp1', '1');
-  m.devStore.set('sp1', m.parseDevMode({ on: true, repo: 'acme/web', branch: 'main' }));
+  m.devStore.set('sp1', m.parseDevMode({ on: true, repo: 'acme/web', branch: 'main', ...extra }));
   return render(h(m.DevDeskView, { spaceId: 'sp1', spaceName: 'Web', now: fx.NOW, teams }));
 };
 
@@ -155,8 +155,23 @@ test('the tab row is a segmented control in sentence case with plain counts', as
 });
 
 test('the header is one quiet line and Refresh is an A2 quiet button', async () => {
-  const host = await desk([fx.TEAM]);
+  const old = await desk([fx.TEAM]);
+  assert.equal(old.querySelectorAll('[data-dev-desk-sub][data-dev-desk-line]').length, 1, 'an older server: one Watching line in the header');
+  mounted.pop()();
+  const host = await desk([fx.TEAM], { status: 'watching' });
   const refresh = host.querySelector('[data-dev-refresh]');
   assert.ok(refresh.classList.contains('kw-button') && refresh.classList.contains('kw-button-quiet'));
-  assert.equal(host.querySelectorAll('[data-dev-desk-sub]').length, 1);
+  // M1a (Mira, #1638): a server with a status line gets no header subtitle; the status line is the one line.
+  assert.equal(host.querySelectorAll('[data-dev-desk-sub]').length, 0, 'no [data-dev-desk-sub] when dev.status is set');
+  assert.equal(host.querySelectorAll('[data-dv-status-text]').length, 1);
+});
+
+test('M1b: on a phone the status row stays one line unless an action shows', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const css = await readFile(new URL('../src/styles/devStatus.css', import.meta.url), 'utf8');
+  const phone = css.slice(css.indexOf('@media (max-width: 639px)'), css.indexOf('}\n', css.indexOf('[data-dv-repo-forge=')) + 1);
+  assert.match(phone, /\.kw-dv-statusline \.txt \{ flex-wrap: nowrap; min-width: 0; \}/);
+  assert.match(phone, /\.dv-led \+ span \{ overflow: hidden; text-overflow: ellipsis; white-space: nowrap; \}/);
+  assert.match(phone, /:not\(:has\(\.act\)\) \.checked \{ flex: none; white-space: nowrap; margin-left: auto; \}/);
+  assert.match(phone, /\[data-dv-repo-forge='line'\] \{ display: none; \}/);
 });

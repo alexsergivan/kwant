@@ -10,6 +10,16 @@
   .kw-dv-statusline { padding-left: 12px; padding-right: 12px; }
   .kw-dv-statusline .act { min-height: 44px; padding: 0 12px; }
   .kw-dv-statusline .checked { margin-left: 0; }
+  /* new-look-devdesk M1b: with nothing to act on, the row is one line: the repo ellipsizes, Checked
+     stays whole on the right, and the forge chip (it names GitHub, already in the address) steps aside.
+     When Connect GitHub or Link a repo shows, the action wins and Checked may wrap under it. */
+  .kw-dv-statusline .txt { flex-wrap: nowrap; min-width: 0; }
+  .kw-dv-statusline:not(:has(.act)) { flex-wrap: nowrap; }
+  .kw-dv-statusline:not(:has(.act)) .txt { flex: 1 1 0; }
+  .kw-dv-statusline .txt > .dv-led + span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .kw-dv-statusline .txt > .dv-led + span b { word-break: normal; }
+  .kw-dv-statusline:not(:has(.act)) .checked { flex: none; white-space: nowrap; margin-left: auto; }
+  .kw-dv-statusline [data-dv-repo-forge='line'] { display: none; }
 }
 .kw-dv-statusline .act:hover { background: rgb(157 143 255 / 0.1); }
 .kw-dv-statusline .act[aria-expanded='true'] { background: rgb(157 143 255 / 0.14); }

@@ -517,11 +517,7 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
                 </>
               )}
             </p>
-          ) : (
-            <p className="hidden sm:block text-meta text-zinc-400 truncate" data-dev-desk-sub>
-              What landed and what needs a look
-            </p>
-          )}
+          ) : null}
         </div>
         <button
           type="button"
