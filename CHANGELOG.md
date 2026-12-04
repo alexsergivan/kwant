@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 - kwant answers sooner after it starts: Pip's first check now waits 10 seconds instead of running during startup (#1584)
+- The pre-push card now marks a semgrep error that holds the push, instead of saying it doesn't block
 
 ## [Mac 0.10.7] - 2026-12-03
 

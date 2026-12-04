@@ -120,6 +120,29 @@ export const PP_NEEDS_YOU_REVIEW = {
 };
 
 /**
+ * prepush-semgrep-holds (Rigel, prepush-last-try qa.md:15): P4 at tries 2 whose only finding that holds the push
+ * is a semgrep ERROR from the repo's own .semgrep.yml. The server maps ERROR to high and lists it in `blockers`,
+ * so the semgrep row holds. A WARNING from the same run (medium) is only noted.
+ */
+const SG_ERROR = {
+  id: 's1', source: 'semgrep', severity: 'high', title: 'Semgrep rule no-inner-html', file: 'frontend/src/components/InboxPage.tsx', line: 120,
+  detail: 'innerHTML is set from a variable. Use text content or a sanitised node instead.', state: 'open',
+};
+export const PP_NEEDS_YOU_SEMGREP = {
+  ...base, id: 'pp_needs_semgrep', status: 'blocked', tries: 2, needs_you: true, created_at: PP_T0 + 6 * min, updated_at: PP_T0 + 8 * min,
+  checks: [...ALL_PASS.slice(0, 5), row('semgrep', 'hit', '2 matches')],
+  blockers: [{ source: 'semgrep', severity: 'high', title: SG_ERROR.title, file: SG_ERROR.file, line: SG_ERROR.line }],
+  card: inner(
+    [
+      SG_ERROR,
+      { id: 's2', source: 'semgrep', severity: 'medium', title: 'Semgrep rule no-console-log', file: 'frontend/src/inbox.ts', line: 18, detail: 'A console.log is left in.', state: 'open' },
+      NIT,
+    ],
+    { security: { secrets: { state: 'pass', count: 0 }, packages: { state: 'pass', count: 0 }, semgrep: { state: 'hit', count: 2 } } },
+  ),
+};
+
+/**
  * prepush-last-try F (Ada, Dec 3): P4 with a gitleaks blocker and a review blocker, plus a tamper row that
  * only notes (medium, not in `blockers`). Both holding rows start open; the tests row stays closed.
  */
