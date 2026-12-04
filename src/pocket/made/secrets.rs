@@ -12,9 +12,16 @@
 //! - [`spec_leaks`] runs the scan over every public string of the spec (everything outside
 //!   `secrets`, object keys included), for `actions::check_spec` (SE2).
 //!
-//! Secrets shorter than 3 folded characters are not scanned here (too many false hits); they are
-//! still redacted, and K3's render-time scan looks for them as whole words. The static scan is a
-//! first pass only: a script can build a secret at run time (`"Call "+"me"`), which K3 catches.
+//! - [`short_secrets_in`] finds the secrets of exactly 2 folded characters (`42`, `No`) as whole
+//!   words only, plain only, for the browser check's render-time scan (K3's `judge`) of what an app
+//!   shows and logs: `<p>42</p>` and `Answer: 42!` hold `42`; `142`, `420` and `4 2` don't.
+//!
+//! Secrets shorter than 3 folded characters are not in [`secrets_in`] or [`spec_leaks`] (inside
+//! other words and encodings they would hit nearly everything); they are still redacted. Those of 2
+//! are scanned as whole words on the checked screens and console lines; those of 1 (a choice
+//! letter, a single digit) are scanned nowhere, since one shows on ordinary screens ("Option B",
+//! "Round 1"). The static scan is a first pass only: a script can build a secret at run time
+//! (`"Call "+"me"`), which the render-time scan catches.
 
 use super::super::toolkit::normalise;
 use base64::engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD};
@@ -242,6 +249,45 @@ impl Scanner {
 /// nothing is found or the spec has no secret of 3 or more folded characters.
 pub fn secrets_in(text: &str, spec: &Value) -> Vec<Leak> {
     Scanner::new(spec).scan(text)
+}
+
+/// The folded length of the secrets [`short_secrets_in`] looks for.
+pub const SHORT_SCAN: usize = 2;
+
+/// Each run of letters and digits in an already [`normalise`]d text.
+fn runs(n: &str) -> Vec<String> {
+    n.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect()
+}
+
+/// The words of the text being searched: [`normalise`]d with a leading article kept (as in
+/// [`fold_text`]), then each run of letters and digits. "Answer: 42!" is `answer`, `42`.
+fn text_words(text: &str) -> Vec<String> {
+    let mut w = runs(&normalise(&format!("x {text}")));
+    // the "x" put in front to keep a leading article
+    w.remove(0);
+    w
+}
+
+/// The spec's secrets of exactly [`SHORT_SCAN`] folded characters found in `text` as a whole word
+/// (`B-2` as `b2`, or as its own words in a row: `B 2`), one
+/// [`Form::Plain`] [`Leak`] per item, in spec order. `142`, `420` and `4 2` don't hold `42`.
+/// Secrets of 1 folded character are never looked for, and longer ones are [`secrets_in`]'s.
+pub fn short_secrets_in(text: &str, spec: &Value) -> Vec<Leak> {
+    let short: Vec<(String, String, Vec<String>)> = spellings(spec)
+        .into_iter()
+        .filter(|sp| fold(&sp.text).chars().count() == SHORT_SCAN)
+        // The fold, and the secret's own words as its fold reads them (its leading article dropped)
+        .map(|sp| (sp.name, fold(&sp.text), runs(&normalise(&sp.text))))
+        .collect();
+    if short.is_empty() {
+        return vec![];
+    }
+    let hay = text_words(text);
+    short
+        .into_iter()
+        .filter(|(_, f, w)| hay.contains(f) || hay.windows(w.len()).any(|run| run == &w[..]))
+        .map(|(item, _, _)| Leak { item, form: Form::Plain })
+        .collect()
 }
 
 /// A copy of the spec for the model that writes the screens: each secret item is `‹secret N›`
@@ -472,9 +518,74 @@ mod tests {
     #[test]
     fn a_short_secret_is_not_scanned_but_is_redacted() {
         assert!(secrets_in("7 7 7 seven 37", &spec()).is_empty());
+        // A 1-character secret is not even looked for as a whole word
+        assert!(short_secrets_in("7 7 7 seven 37", &spec()).is_empty());
         let red = spec_for_builder(&spec()).to_string();
         assert_eq!(spec_for_builder(&spec())["secrets"]["answers"][2], "‹secret 3›");
         assert!(!red.contains("\"7\""), "{red}");
+    }
+
+    fn short_spec() -> Value {
+        json!({
+            "secrets": {
+                "answers": [ { "text": "Forty-two", "accept": ["42"] } ],
+                "num": "42",
+                "letter": ["B"],
+                "code": "B-2"
+            }
+        })
+    }
+
+    fn short_items(text: &str) -> Vec<String> {
+        short_secrets_in(text, &short_spec()).iter().map(|l| (assert_eq!(l.form, Form::Plain), l.item.clone()).1).collect()
+    }
+
+    #[test]
+    fn a_two_character_secret_is_found_as_a_whole_word() {
+        // The text read off a screen holding <p>42</p> is "42"
+        for text in ["42", "Answer: 42!", "<p>42</p>", "console: score 42", "4.2", "(42)"] {
+            assert_eq!(short_items(text), vec!["secrets.answers[0].accept[0]", "secrets.num"], "{text:?}");
+        }
+        // As a spelling and as a plain item, each named by its place
+        let accept_only = json!({ "secrets": { "a": { "text": "Forty-two", "accept": ["42"] } } });
+        assert_eq!(items(&short_secrets_in("it was 42", &accept_only)), vec![("secrets.a.accept[0]".to_string(), Form::Plain)]);
+        // Case, accents and a leading article in the text don't hide it
+        let no = json!({ "secrets": { "w": "Nó" } });
+        for text in ["NO", "no!", "The answer is no", "No way", "Nò"] {
+            assert_eq!(short_secrets_in(text, &no).len(), 1, "{text:?}");
+        }
+        // A secret written as two words is found as those words in a row, or as one word
+        for text in ["seat B-2", "b 2", "B2 is taken"] {
+            assert!(short_items(text).contains(&"secrets.code".to_string()), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_two_character_secret_inside_a_longer_word_or_split_up_is_not_found() {
+        for text in ["142", "420", "4 2", "4-2", "x42", "42nd", "Forty-two", "", "Option B"] {
+            assert!(short_items(text).iter().all(|i| i != "secrets.num" && i != "secrets.answers[0].accept[0]"), "{text:?}");
+        }
+        for text in ["nothing", "noon", "nope", "N O"] {
+            assert!(short_secrets_in(text, &json!({ "secrets": { "w": "No" } })).is_empty(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_one_character_secret_is_never_scanned_and_long_ones_are_left_to_secrets_in() {
+        // B is a 1-character secret: a choice letter shows on ordinary screens
+        for text in ["Option B", "B", "b!", "<p>B</p>"] {
+            assert!(!short_items(text).contains(&"secrets.letter[0]".to_string()), "{text:?}");
+            assert!(secrets_in(text, &short_spec()).iter().all(|l| l.item != "secrets.letter[0]"), "{text:?}");
+        }
+        // Forty-two folds to 8 characters: secrets_in finds it, short_secrets_in doesn't look
+        assert!(short_items("Forty-two").is_empty());
+        assert!(short_items("B 22, 2B, b2b, B-23").is_empty(), "B-2 split up or inside a longer word");
+        assert!(secrets_in("forty two", &short_spec()).iter().any(|l| l.item == "secrets.answers[0]"));
+        // And secrets_in still ignores the 2-character ones, inside words or not
+        assert!(secrets_in("42 142", &short_spec()).iter().all(|l| l.item != "secrets.num"));
+        for s in [json!({}), json!({ "secrets": {} }), json!(null), json!({ "secrets": 3 }), json!({ "secrets": { "a": ["7", "", "?!"] } })] {
+            assert!(short_secrets_in("42 no 7 a1", &s).is_empty(), "{s}");
+        }
     }
 
     #[test]
