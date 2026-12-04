@@ -246,7 +246,7 @@ const Section: React.FC<{ title: string; aside?: React.ReactNode; children: Reac
 
 const Figure: React.FC<{ value: string; unit: string }> = ({ value, unit }) => (
   <div className="min-w-0">
-    <div className="text-title font-semibold text-ink tabular-nums">{value}</div>
+    <div className="text-body font-semibold text-ink tabular-nums">{value}</div>
     <div className="text-meta text-muted">{unit}</div>
   </div>
 );
@@ -344,7 +344,7 @@ export const Drawer: React.FC<DrawerProps> = ({ bot, usage, running, elapsedMs, 
       <Section title="Context" aside={ctx ?? undefined}>
         {usage?.context_pct != null ? (
           <>
-            <div className="text-title font-semibold text-ink tabular-nums">{percentText(usage.context_pct)}</div>
+            <div className="text-body font-semibold text-ink tabular-nums">{percentText(usage.context_pct)}</div>
             <div
               role="meter"
               aria-label="Context used"
@@ -363,7 +363,7 @@ export const Drawer: React.FC<DrawerProps> = ({ bot, usage, running, elapsedMs, 
       </Section>
 
       <Section title="Cost" aside={cost ? (running ? 'this reply' : 'last reply') : undefined}>
-        {cost && <div className="text-title font-semibold text-ink tabular-nums">{cost}</div>}
+        {cost && <div className="text-body font-semibold text-ink tabular-nums">{cost}</div>}
         {note && <Quiet>{note}</Quiet>}
         <dl className={`space-y-1 ${cost || note ? 'mt-2' : ''}`}>
           {todayText && <Row label="Today, all bots" value={todayText} />}
