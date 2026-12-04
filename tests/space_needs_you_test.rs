@@ -26,6 +26,7 @@ use kwnt::{
 };
 use serde_json::{json, Value};
 use tempfile::{tempdir, TempDir};
+use tokio::sync::oneshot;
 use tower::ServiceExt;
 
 async fn setup() -> (Router, AppState, TempDir) {
@@ -94,8 +95,10 @@ async fn question(state: &AppState, kwant: &Kwant, text: &str) -> String {
     state.db.create_question(&place, text, &["Yes".into(), "No".into()]).await.unwrap().id
 }
 
-/// An approval the broker still waits on (a live card), as a permission prompt leaves it.
-async fn live_approval(state: &AppState, kwant: &Kwant, tool: &str) -> String {
+/// An approval the broker still waits on (a live card), as a permission prompt leaves it, and
+/// the receiver its tool call waits on. Keep the receiver while the card should be live:
+/// `resolve` is true only when a waiter hears the decision, so a dropped one makes it false.
+async fn live_approval(state: &AppState, kwant: &Kwant, tool: &str) -> (String, oneshot::Receiver<ApprovalDecision>) {
     let a = state
         .db
         .save_approval(&NewApproval {
@@ -106,9 +109,8 @@ async fn live_approval(state: &AppState, kwant: &Kwant, tool: &str) -> String {
         })
         .await
         .unwrap();
-    // The receiver is dropped: resolving later still clears the live card
-    let _rx = state.broker.request_approval(ApprovalRequest { id: a.id.clone(), kwant_id: kwant.id.clone(), tool_name: a.tool_name.clone(), details: json!({}) }).await;
-    a.id
+    let rx = state.broker.request_approval(ApprovalRequest { id: a.id.clone(), kwant_id: kwant.id.clone(), tool_name: a.tool_name.clone(), details: json!({}) }).await;
+    (a.id, rx)
 }
 
 /// A hand-off from `lead` to `spec` that finished with a result: one unseen finished item.
@@ -224,7 +226,7 @@ async fn needs_you_counts_the_asks_not_the_unread_items_and_stays_in_its_space()
     }
 
     let q = question(&state, &spec, "Ship tonight?").await;
-    let approval = live_approval(&state, &lead, "send").await;
+    let (approval, approval_rx) = live_approval(&state, &lead, "send").await;
     for title in ["Write the brief", "Draft the email", "Sort the list"] {
         finished(&state, &lead.id, &spec.id, title).await;
     }
@@ -239,7 +241,7 @@ async fn needs_you_counts_the_asks_not_the_unread_items_and_stays_in_its_space()
 
     // Another space's asks stay there
     let side_q = question(&state, &side_bot, "Which logo?").await;
-    let side_approval = live_approval(&state, &side_bot, "delete").await;
+    let (side_approval, side_rx) = live_approval(&state, &side_bot, "delete").await;
     assert_eq!(needs_you(&counts(&app, &side).await), 2);
     assert_eq!(needs_you(&counts(&app, &home).await), 2, "unchanged by the side space's asks");
     let side_inbox = get(&app, &format!("/api/inbox?space={}", side.as_str())).await;
@@ -249,7 +251,8 @@ async fn needs_you_counts_the_asks_not_the_unread_items_and_stays_in_its_space()
     assert!(state.db.close_question(&q, "answered", Some("Yes")).await.unwrap());
     let c = counts(&app, &home).await;
     assert_eq!(needs_you(&c), 1, "{c}");
-    assert!(state.broker.resolve(&approval, ApprovalDecision::AllowOnce).await);
+    assert!(state.broker.resolve(&approval, ApprovalDecision::AllowOnce).await, "the waiting call hears it");
+    assert_eq!(approval_rx.await.unwrap(), ApprovalDecision::AllowOnce);
     let c = counts(&app, &home).await;
     assert_eq!(needs_you(&c), 0, "{c}");
     assert_eq!(c["unread"], 3, "the finished items are still unread: {c}");
@@ -257,7 +260,8 @@ async fn needs_you_counts_the_asks_not_the_unread_items_and_stays_in_its_space()
     // The side space keeps its own
     assert_eq!(needs_you(&counts(&app, &side).await), 2);
     assert!(state.db.close_question(&side_q, "answered", Some("Yes")).await.unwrap());
-    assert!(state.broker.resolve(&side_approval, ApprovalDecision::AllowOnce).await);
+    assert!(state.broker.resolve(&side_approval, ApprovalDecision::AllowOnce).await, "the waiting call hears it");
+    assert_eq!(side_rx.await.unwrap(), ApprovalDecision::AllowOnce);
     assert_eq!(needs_you(&counts(&app, &side).await), 0);
 }
 
