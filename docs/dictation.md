@@ -4,6 +4,28 @@ The message box's mic button records the person's voice and turns it into text i
 where they read and edit it. Nothing reaches a bot before they press Send, and nothing is stored:
 the recording stays in memory for the one call, with no attachment, file, chat message or memory.
 
+## On this computer
+
+Settings › This space › Apps & accounts › Dictation, or the mic itself while dictation isn't set up,
+offers to install a small speech model on the computer kwant runs on (`kwnt setup --only dictation`
+does the same). It never installs by itself. Once it's there every space's mic uses it, before any
+OpenAI key, and a recording goes nowhere else. A phone uses it too: it sends the sound to your kwant.
+**Remove** in Settings goes back to the OpenAI key.
+
+- It is [whisper.cpp](https://github.com/ggml-org/whisper.cpp)'s `whisper-cli` and the multilingual
+  Whisper base model (57 MB), both pinned and checked by SHA-256, in `<data>/dictation`. Before the mic
+  uses them kwant tries them on a second of silence (`src/whisper.rs`).
+- Linux (x64, arm64) and Windows (x64) get whisper.cpp's own build. whisper.cpp publishes none for a
+  Mac, so there kwant installs `whisper-cpp` with Homebrew; without Homebrew, install that first. Any
+  `whisper-cli` already on the PATH is used as is. It isn't in the Docker image yet.
+- The page sends 16 kHz mono WAV (`audio/wav`; anything else gets 415 `bad_audio_type`). While the
+  person speaks it also sends the last 15 seconds again and again and shows the words above the box.
+  The text that lands in the box is the whole recording's, made once they stop.
+- `lang` is the browser's language. A code Whisper doesn't know is left to its own detection.
+- Each recording runs one process, stopped after 5 minutes; nothing stays in memory in between.
+
+## With an OpenAI key
+
 The words come from the space's own OpenAI account, in this order (hybrid recall's embeddings use
 the same one, from the same code, `src/server/openai_key.rs`; recall then falls back to Ollama,
 which has no speech-to-text):
@@ -14,11 +36,12 @@ which has no speech-to-text):
 
 Neither is used while the OpenAI API engine is turned off. OpenAI's
 `POST /v1/audio/transcriptions` gets the recording with the model `gpt-4o-mini-transcribe`, and
-`whisper-1` if OpenAI says the first doesn't exist for the key. Local Whisper isn't supported yet.
+`whisper-1` if OpenAI says the first doesn't exist for the key.
 
 ## `GET /api/spaces/:id/transcribe`
 
-Whether the mic button can work in this space. Reads only the database: no network call.
+Whether the mic button can work in this space. Reads only the database and the data folder:
+no network call. `source` is `local` (Whisper on this computer) or `openai`.
 
 ```json
 {"available": true, "source": "openai", "why": null}
@@ -73,7 +96,7 @@ Every refusal is `{"error": "<a sentence for the person>", "code": "<code>"}`; 4
 | 404 | `not_found` | `no such space` |
 | 409 | `archived` | `this space is archived; restore it first` |
 | 413 | `too_large` | `The recording is over 25 MB. Record a shorter message.` (a declared `Content-Length` over 25 MB, before any byte is read) |
-| 415 | `bad_audio_type` | `Send the recording as audio/webm, audio/mp4, audio/mpeg, audio/wav or audio/ogg.` |
+| 415 | `bad_audio_type` | `Send the recording as audio/webm, audio/mp4, audio/mpeg, audio/wav or audio/ogg.` (on this computer: `Dictation changed since this page opened. Reload the page, then try again.`) |
 | 400 | `bad_lang` | `lang must be a two-letter language code such as en.` |
 | 409 | `no_transcriber` | the `why` from GET, also as `why` |
 | 429 | `busy` | `Other recordings are being turned into text. Try again in a moment.` (no slot within 30 s; the body isn't read) |
@@ -82,7 +105,8 @@ Every refusal is `{"error": "<a sentence for the person>", "code": "<code>"}`; 4
 | 400 | `empty_audio` | `The recording is empty.` |
 | 502 | `transcriber_failed` | one of the reasons below |
 
-502 reasons (OpenAI's own error text is never passed on, since its 401 quotes part of the key):
+On this computer the one 502 reason is `kwant's computer couldn't turn the recording into text.`; the log says
+why. With an OpenAI key, the 502 reasons are (OpenAI's own error text is never passed on, since its 401 quotes part of the key):
 
 - `The OpenAI key was refused.` (401, 403)
 - `OpenAI is limiting this key, or its quota is used up. Try again in a minute.` (429)
