@@ -1259,6 +1259,9 @@ pub async fn prepare_turn_with_opts(
     } else if opts.purpose.as_deref() == Some(super::dev::tickets::BRIEF_PURPOSE) {
         // A Dev mode brief only reads, whatever the ticket says (J7)
         Arc::new(super::dev::tickets::tools::BriefApprover { inner: broker_approver })
+    } else if opts.purpose.as_deref() == Some(super::dev::map::draw::MAP_PURPOSE) {
+        // A project map drawing only reads and saves the map, whatever the repo's files say
+        Arc::new(super::dev::map::draw::MapApprover { inner: broker_approver })
     } else if super::santa_desk::is_maker(opts.purpose.as_deref()) {
         // santa-public: a Santa desk's guest turn makes a Secret Santa and nothing else; the
         // owner is never asked (a stranger's words can't raise a card)
@@ -1288,7 +1291,7 @@ pub async fn prepare_turn_with_opts(
         max_tool_iterations: max_tool_iterations(setting),
         approvals: {
             let mode = state.db.kwant_approvals(&kwant.id).await.map(|m| Approvals::from_mode(&m.effective)).unwrap_or_default();
-            if opts.every_call || (opts.always_ask && opts.strict_ask) || opts.purpose.as_deref() == Some(super::dev::tickets::BRIEF_PURPOSE) {
+            if opts.every_call || (opts.always_ask && opts.strict_ask) || super::dev::reading_purpose(opts.purpose.as_deref()) {
                 // A strict turn asks whatever the setting says, and a Dev mode brief only reads: never tell either to just go ahead
                 Approvals::Ask
             } else if opts.always_ask && mode != Approvals::Off {
