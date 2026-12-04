@@ -2,7 +2,7 @@
 // absolutely placed buttons on the rank/order grid with one SVG for the wires: no graph library, no mermaid.
 // Live-wire marks follow where the flag came from: solid hatch for a rule, half for the bot's own read.
 
-import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -91,11 +91,10 @@ import { SpaceGlyph } from '../Spaces';
 import { SPACE_PIXEL_ICONS } from '../../spaceIcons';
 import { Dialog } from './WorktreesTab';
 import { useFocusAfterRender } from '../../focusAfterRender';
+import type { MapBot } from '../../dev/useMap';
 
-/** App re-sends the `dev_card` SSE as this window event (DevDesk's DEV_CARD_EVENT; repeated to keep the import one-way). */
-const DEV_CARD_EVENT = 'kwant:dev-card';
-/** While a map is being drawn, read it again this often, on top of every dev card event (no tight loop). */
-export const DRAWING_REREAD_MS = 20_000;
+export { DRAWING_REREAD_MS, useMap, type MapBot } from '../../dev/useMap';
+
 
 const focusRing = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400';
 
@@ -131,36 +130,6 @@ const PartIcon: React.FC<{ name: string; size?: number }> = ({ name, size = 14 }
 };
 
 const STAR = Object.values(SPACE_PIXEL_ICONS).find((i) => i.name === 'star');
-
-export interface MapBot {
-  id: string;
-  name: string;
-  role?: string | null;
-}
-
-/** The map of one repo; reads again on dev card events and, while drawing, every 20 s. */
-export function useMap(space: string, repo: string | null, on: boolean): MapData {
-  const data = useSyncExternalStore(mapStore.subscribe, () => mapStore.get(space, repo), () => mapStore.get(space, repo));
-  useEffect(() => {
-    if (on) void mapStore.load(space, repo);
-  }, [space, repo, on]);
-  useEffect(() => {
-    if (!on) return undefined;
-    const onCard = (e: Event) => {
-      const id = (e as CustomEvent<{ space_id?: string } | undefined>).detail?.space_id;
-      if (!id || id === space) void mapStore.load(space, repo);
-    };
-    window.addEventListener(DEV_CARD_EVENT, onCard);
-    return () => window.removeEventListener(DEV_CARD_EVENT, onCard);
-  }, [space, repo, on]);
-  const drawing = data.asked || data.map?.stale?.kind === 'drawing';
-  useEffect(() => {
-    if (!on || !drawing) return undefined;
-    const t = window.setInterval(() => void mapStore.load(space, repo), DRAWING_REREAD_MS);
-    return () => window.clearInterval(t);
-  }, [space, repo, on, drawing]);
-  return data;
-}
 
 export interface MapPanelProps {
   space: string;

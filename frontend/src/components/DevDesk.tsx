@@ -2,7 +2,7 @@
 // What landed and Reviews. The page fetches plan §3.2's routes, updates live on the `dev_card`
 // SSE (App re-sends it as DEV_CARD_EVENT) and mounts Iris's cards (#314) through DevDeskSlots.
 
-import React, { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ChevronLeft, Code, RefreshCw } from 'lucide-react';
 import { DEV_FEATURES, DEV_OFF, DevModeState, checkedLabel, DevTeamRef, cardRepoLabel, cardsOfRepo, gitOnlyRepo, devApi, devStore, deskStatus, firstRun, freshReviewsLine, repoFilters, reposSummary, statusLine } from '../devMode';
 import { FindingAction, LandedPage, ShellCard, asCard, parseCards, parseLandedPage } from '../dev/shellTypes';
@@ -23,10 +23,13 @@ import { BuildingPanel, buildingOn, useBuilding } from './dev/BuildingTab';
 import { buildingCounts, buildingStore, type Change } from '../dev/building';
 import { frameworksApi, type Framework } from '../frameworks';
 import { parseRecipients, type DevRecipients } from '../dev/types';
-import { MapPanel, useMap } from './dev/MapTab';
+import { useMap } from '../dev/useMap';
 import { mapStore } from '../dev/map';
 import { NewTag } from './NewTag';
 import { markNewSeen } from '../whatsNew';
+
+// The Map tab's UI loads with the tab, not in the app's first load (ui-perf budget, #1595).
+const MapPanel = lazy(() => import('./dev/MapTab').then((m) => ({ default: m.MapPanel })));
 
 /** Fix it "Send to…" (#609): the card's recipients. Module-level, so each card fetches once. */
 const RECIPIENTS = (cardId: string): Promise<DevRecipients> =>
@@ -633,6 +636,7 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
 
           <div ref={panelRef} role="tabpanel" id={`${tabsId}-panel`} aria-labelledby={`${tabsId}-${tab}`} className="space-y-3">
             {tab === 'map' && mapOn ? (
+              <Suspense fallback={<p role="status" className="text-sm text-zinc-400 py-6 text-center">Loading the map…</p>}>
               <MapPanel
                 space={spaceId}
                 repo={mapRepo}
@@ -645,6 +649,7 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
                 onOpenWorktrees={worktreesOn ? () => setTab('worktrees') : undefined}
                 team={mapTeam}
               />
+              </Suspense>
             ) : tab === 'worktrees' && worktreesOn ? (
               <WorktreesPanel space={spaceId} data={wt} bots={bots ?? []} defaultBotId={defaultBotId} onOpenChat={onOpenChat} phone={phone} now={now} />
             ) : tab === 'building' && isBuildingOn ? (
