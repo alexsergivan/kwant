@@ -1208,7 +1208,7 @@ export const InboxNew: React.FC<InboxNewProps> = ({
         type="button"
         onClick={() => void loadInbox()}
         disabled={loading}
-        className="kw-focus inline-flex items-center gap-1.5 px-2.5 py-1 min-h-[32px] rounded-lg text-meta text-zinc-300 border border-zinc-700/60 hover:bg-zinc-800 disabled:opacity-60"
+        className={`shrink-0 ${buttonClass({ variant: 'quiet', size: 'sm', edge: true })}`}
       >
         <RefreshCw size={12} className={loading ? 'animate-spin motion-reduce:animate-none' : ''} aria-hidden="true" />
         Refresh

@@ -17,9 +17,9 @@ import {
 type ContinueState = 'idle' | 'sending' | 'done' | 'error';
 
 const btnAmber =
-  'shrink-0 inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-lg text-meta font-medium border transition-colors cursor-pointer disabled:cursor-default text-warn bg-warn/15 border-warn/40 hover:bg-warn/25 disabled:opacity-70 disabled:hover:bg-warn/15 focus-visible:outline focus-visible:outline-2 focus-visible:outline-warn';
+  'shrink-0 inline-flex items-center justify-center gap-1.5 min-h-[36px] max-sm:min-h-11 px-3 py-1.5 rounded-lg text-meta font-medium border transition-colors cursor-pointer disabled:cursor-default text-warn bg-warn/15 border-warn/40 hover:bg-warn/25 disabled:opacity-70 disabled:hover:bg-warn/15 focus-visible:outline focus-visible:outline-2 focus-visible:outline-warn';
 const btnQuiet =
-  'shrink-0 inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-lg text-meta font-medium border border-zinc-700 text-zinc-300 hover:bg-zinc-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
+  'shrink-0 inline-flex items-center justify-center gap-1.5 min-h-[36px] max-sm:min-h-11 px-3 py-1.5 rounded-lg text-meta font-medium border border-zinc-700 text-zinc-300 hover:bg-zinc-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
 
 /** Continue today, once: a second click before the re-render can't post twice. */
 function useContinueToday(onContinue: () => Promise<unknown>, initial: ContinueState = 'idle') {

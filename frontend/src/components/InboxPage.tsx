@@ -2,6 +2,7 @@
 // you plus what finished while you were away; "Loose ends" is the Loose ends page, unchanged. Segmented tabs sit above.
 import React from 'react';
 import { ChevronLeft } from 'lucide-react';
+import { buttonClass } from './Button';
 import type { InboxTab } from '../nav';
 import { playSfx } from '../audio/chiptune';
 import { badgeText } from '../away';
@@ -31,7 +32,7 @@ export const InboxPage: React.FC<{
           type="button"
           onClick={onBack}
           aria-label="Back to chats"
-          className="shrink-0 p-2 -ml-0.5 rounded-lg text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800 kw-focus"
+          className={`shrink-0 -ml-0.5 ${buttonClass({ variant: 'quiet', icon: true })}`}
         >
           <ChevronLeft size={18} />
         </button>
