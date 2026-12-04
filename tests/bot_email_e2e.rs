@@ -567,6 +567,7 @@ async fn bot_email_end_to_end_against_a_fake_mail_server() {
         sandbox_target: None,
         repeats: Default::default(),
         folder_tools: Default::default(),
+        guide_screen: None,
     };
     let (out, err) = bot_email::call(
         &env.state,
@@ -1190,6 +1191,7 @@ async fn an_assigning_provider_runs_the_same_server_path() {
         sandbox_target: None,
         repeats: Default::default(),
         folder_tools: Default::default(),
+        guide_screen: None,
     };
     let (out, err) = bot_email::call(&env.state, &scope, "mail_address", &json!({"site": "tiktok.com"})).await;
     assert!(!err, "{out}");
