@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Fixed
+- Making your own pocket app while pocket apps are on but Make your own is off now says "Make your own is off" instead of "Pocket apps are off". Guests still see a made app that's turned off as a code that doesn't exist
+
 ## [Mac 0.10.9] - 2026-12-04
 
 kwant 0.10.9: the lead's All steps or Fewer steps pick on two-path Frameworks, your own model server with llama.cpp or vLLM, dictation without an OpenAI key, a map of each project on the Dev desk and a Share sheet for pocket apps.

@@ -4,7 +4,9 @@
 //! unreadable or mistyped `pocket_make` is off. While `made` is off the guest port answers a made
 //! pocket like a code that doesn't exist, and turning it off again hides existing made pockets.
 //! The made pockets here are rows put in directly, so the gate is tested apart from the kit (pa12 L2
-//! registered it; tests/pocket_made_collections_test.rs makes them through the API).
+//! registered it; tests/pocket_made_collections_test.rs makes them through the API). While pocket
+//! apps are on and only `pocket_make` is off, making a made pocket answers 404 `pocket_make_off`
+//! (should-fix #16); `pocket_apps_off` stays for pocket apps themselves off.
 
 use axum::{
     body::{to_bytes, Body},
@@ -322,4 +324,68 @@ async fn the_guest_port_hides_made_pockets_while_made_is_off() {
     answers_like_missing(&t, &made, &missing, "after pocket_make went off").await;
     assert!(pocket::hidden(&t.state, &made).await);
     assert!(!pocket::hidden(&t.state, &other).await);
+}
+
+/// pa12 should-fix #16: what the person's main port answers when making a made pocket, as
+/// `(status, error, message)`: straight (`POST /api/pockets`) and from a saved kit (`POST
+/// /api/pocket-kits/:id/pocket`; the switch is checked before the kit is looked up, so no kit is
+/// stored here and a passed switch shows as `no_such_kit`).
+async fn make_answers(t: &T) -> [(StatusCode, Value, Value); 2] {
+    let kit = "0123456789abcdef0123456789abcdef";
+    let made = json!({ "kit": MADE_ID, "spec": {} });
+    let (a, ab) = send(&t.main, true, "POST", "/api/pockets", Some(made)).await;
+    let (b, bb) = send(&t.main, true, "POST", &format!("/api/pocket-kits/{kit}/pocket"), None).await;
+    [(a, ab["error"].clone(), ab["message"].clone()), (b, bb["error"].clone(), bb["message"].clone())]
+}
+
+#[tokio::test]
+async fn a_made_pocket_refused_only_by_make_your_own_says_make_your_own_is_off() {
+    let t = setup().await;
+    let make_off = (StatusCode::NOT_FOUND, json!("pocket_make_off"), json!(format!("Make your own is off. Turn it on in {}.", pocket::SWITCH_PAGE)));
+    let apps_off = (StatusCode::NOT_FOUND, json!("pocket_apps_off"), json!(format!("Pocket apps are off. Turn them on in {}.", pocket::SWITCH_PAGE)));
+    let made = put_pocket(&t, MADE_ID).await;
+    let missing = keys::new_code();
+    // (pocket_apps, pocket_make, the answer to both). `None` (never set) cases come first.
+    for (apps, make, want) in [
+        // Pocket apps on, Make your own off (never set, off, or anything but `on`): pocket_make_off
+        ("on", None, &make_off),
+        ("on", Some("off"), &make_off),
+        ("on", Some("yes"), &make_off),
+        ("santa,made", Some("off"), &make_off),
+        // Pocket apps themselves off: pocket_apps_off as before, whatever pocket_make says
+        ("off", Some("off"), &apps_off),
+        ("off", Some("on"), &apps_off),
+        ("", Some("on"), &apps_off),
+        // Only `made` named and Make your own off: no kit is on, so pocket apps are off
+        ("made", Some("off"), &apps_off),
+        // A list without `made`: turning Make your own on wouldn't help, so pocket_apps_off
+        ("santa", Some("off"), &apps_off),
+        ("santa", Some("on"), &apps_off),
+    ] {
+        switches(&t, apps, make).await;
+        for (i, got) in make_answers(&t).await.iter().enumerate() {
+            assert_eq!(got, want, "{apps:?} + {make:?}: {}", ["POST /api/pockets", "POST /api/pocket-kits/:id/pocket"][i]);
+        }
+        // The guest port still answers the made pocket like a code that doesn't exist: no new
+        // wording reaches guests
+        if apps == "on" || apps == "santa,made" {
+            answers_like_missing(&t, &made, &missing, &format!("{apps:?} + {make:?}")).await;
+            let (s, b) = send(&t.guest, false, "GET", &format!("/api/pocket/{made}/info"), None).await;
+            assert_eq!((s, b["error"].clone()), (StatusCode::NOT_FOUND, json!("not_found")), "{b}");
+            assert!(!b.to_string().contains("Make your own"), "{b}");
+        }
+    }
+
+    // Other kits keep pocket_apps_off when the list leaves them out
+    switches(&t, "santa", Some("off")).await;
+    let (s, b) = send(&t.main, true, "POST", "/api/pockets", Some(json!({ "kit": "quiz", "spec": {} }))).await;
+    assert_eq!((s, b["error"].clone()), (StatusCode::NOT_FOUND, json!("pocket_apps_off")), "{b}");
+
+    // Both on: the switch lets both through (the empty spec and the missing kit are refused by
+    // their own checks, never as off)
+    switches(&t, "on", Some("on")).await;
+    for (s, code, _) in make_answers(&t).await {
+        assert!(code != json!("pocket_make_off") && code != json!("pocket_apps_off"), "{s} {code}");
+    }
+    assert_eq!(make_answers(&t).await[1].1, json!("no_such_kit"));
 }
