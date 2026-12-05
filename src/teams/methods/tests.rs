@@ -636,6 +636,154 @@ fn kwnt_pack_check_reports_a_broken_framework_folder() {
     assert_eq!(lines.last().unwrap(), "1 problem; the Framework can't be used until they are fixed");
 }
 
+// df7b: repo_files, the Framework's own files a repo can get as a PR.
+
+fn with_repo_files(m: &mut Value, f: &mut BTreeMap<String, Vec<u8>>) {
+    m["repo_files"] = json!(["docs/config.toml", "docs/custom/.gitignore"]);
+    f.insert("repo/docs/config.toml".into(), b"[core]\n".to_vec());
+    f.insert("repo/docs/custom/.gitignore".into(), b"*.user.toml\n".to_vec());
+}
+
+#[test]
+fn repo_files_under_a_marker_and_present_pass() {
+    let (mut m, mut f) = good();
+    with_repo_files(&mut m, &mut f);
+    let method = check(&m, &f).unwrap();
+    assert_eq!(method.repo_files, ["docs/config.toml", "docs/custom/.gitignore"]);
+    // None is the default.
+    let (m, f) = good();
+    assert!(check(&m, &f).unwrap().repo_files.is_empty());
+}
+
+#[test]
+fn refuses_a_repo_file_outside_the_markers() {
+    refused(
+        |m, f| {
+            with_repo_files(m, f);
+            m["repo_files"] = json!(["docs/config.toml", "src/main.rs"]);
+            f.insert("repo/src/main.rs".into(), b"fn main() {}".to_vec());
+            f.remove("repo/docs/custom/.gitignore");
+        },
+        "repo_files src/main.rs isn't under one of the Framework's detect markers (docs/)",
+    );
+    // A marker is a folder, not a name prefix: docsx/ isn't under docs/.
+    refused(
+        |m, f| {
+            with_repo_files(m, f);
+            m["repo_files"] = json!(["docsx/a.md"]);
+            f.retain(|k, _| !k.starts_with("repo/"));
+            f.insert("repo/docsx/a.md".into(), b"x".to_vec());
+        },
+        "repo_files docsx/a.md isn't under one of the Framework's detect markers",
+    );
+    assert!(under_marker("_bmad/config.toml", "_bmad/") && under_marker("_bmad", "_bmad/") && !under_marker("_bmadx/a", "_bmad/"));
+    assert!(!under_marker("a", "") && !under_marker("a", "/"));
+}
+
+#[test]
+fn refuses_a_repo_file_missing_under_repo() {
+    refused(
+        |m, f| {
+            with_repo_files(m, f);
+            f.remove("repo/docs/config.toml");
+        },
+        "repo_files docs/config.toml is missing: add it as repo/docs/config.toml",
+    );
+}
+
+#[test]
+fn refuses_repo_files_that_arent_plain_or_are_listed_twice_or_left_out() {
+    for bad in ["../docs/x", "docs/../x", "/docs/x", "docs\\x", "C:docs/x", "docs/", "", "docs/./x"] {
+        refused(
+            |m, f| {
+                with_repo_files(m, f);
+                m["repo_files"] = json!([bad]);
+                f.retain(|k, _| !k.starts_with("repo/"));
+            },
+            "must be a relative file path in the repo, without ..",
+        );
+    }
+    refused(
+        |m, f| {
+            with_repo_files(m, f);
+            m["repo_files"] = json!(["docs/config.toml", "docs/config.toml", "docs/custom/.gitignore"]);
+        },
+        "repo_files names docs/config.toml twice",
+    );
+    refused(
+        |m, f| {
+            with_repo_files(m, f);
+            f.insert("repo/docs/extra.md".into(), b"x".to_vec());
+        },
+        "repo/docs/extra.md isn't listed in repo_files",
+    );
+    refused(
+        |m, f| {
+            with_repo_files(m, f);
+            f.insert("repo/docs/config.toml".into(), vec![0xff, 0xfe]);
+        },
+        "repo/docs/config.toml is not UTF-8 text",
+    );
+}
+
+#[test]
+fn refuses_repo_files_over_32_kb() {
+    refused(
+        |m, f| {
+            with_repo_files(m, f);
+            f.insert("repo/docs/config.toml".into(), vec![b'#'; MAX_REPO_FILES_BYTES]);
+        },
+        "together they must fit 32 KB",
+    );
+}
+
+#[test]
+fn bmad_ships_its_repo_files_and_only_bmad_does() {
+    let bmad = get("bmad").unwrap();
+    assert_eq!(bmad.repo_files, ["_bmad/config.toml", "_bmad/custom/.gitignore", "_bmad/render/.gitignore"]);
+    let (_, files) = BUILTIN_METHODS.iter().find(|(id, _)| *id == "bmad").unwrap();
+    let bytes = |p: &str| files.iter().find(|(f, _)| *f == format!("repo/{p}")).map(|(_, b)| *b).unwrap();
+    assert_eq!(bytes("_bmad/custom/.gitignore"), b"*.user.toml\n");
+    assert_eq!(bytes("_bmad/render/.gitignore"), b"*\n!.gitignore\n");
+    assert_eq!(
+        std::str::from_utf8(bytes("_bmad/config.toml")).unwrap(),
+        "[core]\noutput_folder = \"{project-root}/_bmad-output\"\n\n[modules.core-tools]\ndesign_system = \"\"\n\n[modules.method]\nrepo_topology = \"monorepo\"\n"
+    );
+    let total: usize = bmad.repo_files.iter().map(|p| bytes(p).len()).sum();
+    assert_eq!(total, 165);
+    for id in ["kwant", "openspec", "spec-kit", "superpowers"] {
+        assert!(get(id).unwrap().repo_files.is_empty(), "{id}");
+    }
+}
+
+#[test]
+fn kwnt_pack_check_reads_hidden_repo_files_but_no_other_hidden_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut m, mut f) = good();
+    with_repo_files(&mut m, &mut f);
+    for (path, bytes) in &f {
+        let p = dir.path().join(path);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, bytes).unwrap();
+    }
+    std::fs::write(dir.path().join(METHOD_FILE), serde_json::to_vec(&m).unwrap()).unwrap();
+    // A hidden file outside repo/ stays skipped, as before.
+    std::fs::write(dir.path().join(".DS_Store"), [0u8, 1, 2]).unwrap();
+    let (lines, ok) = packs::check_report(dir.path());
+    assert!(ok, "{lines:?}");
+    // A hidden file under repo/ that isn't listed is refused, like any other.
+    std::fs::write(dir.path().join("repo/docs/.env"), b"X=1").unwrap();
+    let (lines, ok) = packs::check_report(dir.path());
+    assert!(!ok && lines[0] == "problem: repo/docs/.env isn't listed in repo_files; list it or take it out", "{lines:?}");
+    std::fs::remove_file(dir.path().join("repo/docs/.env")).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("/etc/passwd", dir.path().join("repo/docs/.link")).unwrap();
+        let (lines, ok) = packs::check_report(dir.path());
+        assert!(!ok && lines[0] == "problem: repo/docs/.link is a link; a Framework holds only plain files", "{lines:?}");
+    }
+}
+
 #[test]
 fn refuse_id_and_stop_mode_say_why_plainly() {
     assert_eq!(refuse_id("kwant"), None);
