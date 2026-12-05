@@ -133,7 +133,7 @@ test('a still-open card keeps its note and puts Allow and continue on the first 
 
 test('the header shows when the bot asked, when known', () => {
   const html = m.card({ approval: pr({ asked_at: new Date().toISOString() }), onResolve: noop, phone: true });
-  assert.match(html, /<time[^>]*text-\[#a39dcc\][^>]*>[^<]+<\/time>/);
+  assert.match(html, /<time[^>]*text-muted[^>]*>[^<]+<\/time>/);
   assert.doesNotMatch(m.card({ approval: pr(), onResolve: noop, phone: true }), /<time/);
 });
 
@@ -282,7 +282,7 @@ test('question card: a short placeholder on one line, a 16 px field and 44 px ta
   const skip = b.find((x) => x.label === 'Skip question');
   assert.match(skip.attrs, /min-h-\[44px\]/);
   assert.match(skip.attrs, /text-sm/);
-  assert.match(skip.attrs, /text-\[#a39dcc\]/);
+  assert.match(skip.attrs, /text-muted/);
   assert.match(html, /w-11 h-11/, 'a 44 px send button');
   // The strip already says the bot waits: on a phone the card does not say it again (C2: at most twice).
   assert.match(html, /<span class="[^"]*max-md:hidden[^"]*" data-question-waiting="">/);

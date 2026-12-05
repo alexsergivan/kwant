@@ -636,6 +636,27 @@ pub fn turn(ctx: &mut KitCtx, state: &mut Value, body: &Value, skip: bool) -> Re
     Ok(())
 }
 
+/// SC5 (pa12 should-fix #13): what a guest hears when they play out of turn in a gated app.
+pub const NOT_YOUR_TURN: &str = "It's not your turn yet.";
+/// The guest actions `"turns": {"gate": true}` keeps to the player whose turn it is.
+pub const TURN_GATED: &[&str] = &["put", "take_back", "answer", "vote"];
+
+/// With `"turns": {"gate": true}` and a turn under way, a guest who isn't the current player
+/// can't `put`, `take_back`, `answer` or `vote`: a 409 `not_your_turn`, and nothing is kept. The
+/// host is never held. Before the first `turn_next` (no current player) everyone plays, as
+/// without the gate. A current player who left holds everyone until the host's next `turn_next`
+/// (the turn view shows nobody then). Without `gate`, or with `false`, nothing changes.
+pub fn turn_gate(spec: &Value, state: &Value, actor: &Viewer, name: &str) -> Result<(), KitError> {
+    let Viewer::Guest(me) = actor else { return Ok(()) };
+    if !TURN_GATED.contains(&name) || config(spec, "turns").and_then(|t| t["gate"].as_bool()) != Some(true) {
+        return Ok(());
+    }
+    match state["turn"]["current"].as_str() {
+        Some(current) if current != me => Err(KitError::Coded { status: 409, code: "not_your_turn", message: NOT_YOUR_TURN.into(), extra: json!({}) }),
+        _ => Ok(()),
+    }
+}
+
 fn turn_view(state: &Value, players: &[Player]) -> Value {
     if !state["turn"]["order"].is_array() {
         return Value::Null;
@@ -986,9 +1007,12 @@ fn check_simple(spec: &Value) -> Result<(), String> {
         }
     }
     if let Some(t) = config(spec, "turns") {
-        keys_only(t, &["order"], "actions.turns")?;
+        keys_only(t, &["order", "gate"], "actions.turns")?;
         if !matches!(t.get("order"), None | Some(Value::Null)) && !matches!(t["order"].as_str(), Some("join" | "shuffled")) {
             return Err("actions.turns: order must be join or shuffled.".into());
+        }
+        if !matches!(t.get("gate"), None | Some(Value::Bool(_))) {
+            return Err("actions.turns: gate must be true or false.".into());
         }
     }
     if let Some(r) = config(spec, "reveal") {

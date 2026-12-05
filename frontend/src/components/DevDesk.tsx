@@ -180,7 +180,7 @@ export const DevDeskRow: React.FC<{ spaceId: string; active: boolean; onOpen: ()
       data-dev-row-fresh={fresh || undefined}
       className={`${
         className ??
-        `w-full flex items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left ${focusRing} ${active ? 'bg-accent-soft text-zinc-50' : 'text-zinc-300 hover:bg-white/[0.05] hover:text-zinc-50'}`
+        `w-full flex items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left ${focusRing} ${active ? 'bg-accent-soft text-zinc-50' : 'text-zinc-300 hover:bg-ink/[0.05] hover:text-zinc-50'}`
       }${fresh ? ' kw-dv-row-fresh' : ''}`}
     >
       <span className="w-7 h-7 shrink-0 rounded-lg bg-accent-soft text-sky-300 flex items-center justify-center" aria-hidden="true">
@@ -521,7 +521,7 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
           </p>
         </div>
         {dev?.repo && !dev.status && (
-          <span className="hidden sm:inline-flex shrink-0 font-mono text-[11px] text-zinc-300 px-2 py-0.5 rounded-md bg-white/[0.04] border border-zinc-700/60" data-dev-repo-chip>
+          <span className="hidden sm:inline-flex shrink-0 font-mono text-[11px] text-zinc-300 px-2 py-0.5 rounded-md bg-ink/[0.04] border border-zinc-700/60" data-dev-repo-chip>
             {dev.repo} · {dev.branch || 'main'}
           </span>
         )}

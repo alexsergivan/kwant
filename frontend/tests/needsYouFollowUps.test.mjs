@@ -49,7 +49,7 @@ test('(a) Inbox pill: neutral with only rank 3–4 rows (one finished routine ru
     assert.ok(p, 'the count still shows');
     assert.equal(p.textContent, '1 new');
     assert.doesNotMatch(p.getAttribute('class'), /amber/, 'no amber when nothing needs you');
-    assert.match(p.getAttribute('class'), /bg-white\/10 text-zinc-200/);
+    assert.match(p.getAttribute('class'), /bg-ink\/10 text-zinc-200/);
     assert.equal(p.getAttribute('data-inbox-pill'), 'calm');
   }
   for (const attention of [[ask, review], [failed]]) {

@@ -224,7 +224,7 @@ test('phone layout: short text below sm, buttons right-aligned on the rail row, 
   assert.equal(html.match(/max-sm:min-h-\[44px\]/g).length, 2);
   const stop = /<button[^>]*data-waiting-stop=""[^>]*>/.exec(html)[0];
   assert.doesNotMatch(stop, /border/, 'a ghost: no border');
-  assert.match(stop, /text-zinc-300 hover:text-zinc-100 hover:bg-white\/5/);
+  assert.match(stop, /text-zinc-300 hover:text-zinc-100 hover:bg-ink\/5/);
   assert.match(stop, /outline-rose-400/);
   const solo = ui.banner({ lines: [{ kind: 'answer', bot: 'Ann' }], stopLabel: 'Stop', onStop: () => {}, onShow: () => {} });
   assert.doesNotMatch(solo, /row-span-2|data-waiting-rail/);

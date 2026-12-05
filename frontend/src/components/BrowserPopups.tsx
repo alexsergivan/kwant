@@ -183,11 +183,11 @@ export function SelectPopover({
     >
       <div
         data-select-popover
-        className="absolute flex flex-col rounded-[10px] border border-white/[0.14] bg-[#231d4b] shadow-[0_12px_32px_rgb(0_0_0/0.45)] overflow-hidden kw-pop-in"
+        className="absolute flex flex-col rounded-[10px] border border-ink/[0.14] bg-[#231d4b] shadow-[0_12px_32px_rgb(0_0_0/0.45)] overflow-hidden kw-pop-in"
         style={place ? { left: place.left, top: place.top, width: place.width, maxHeight: place.maxHeight } : undefined}
       >
         {list}
-        <div className="shrink-0 hidden lg:flex items-center gap-2 px-2.5 h-[30px] border-t border-white/[0.07] text-[11px] text-zinc-400">
+        <div className="shrink-0 hidden lg:flex items-center gap-2 px-2.5 h-[30px] border-t border-ink/[0.07] text-[11px] text-zinc-400">
           <span className="flex-1 truncate">
             <Kbd>↑↓</Kbd> move · <Kbd>Enter</Kbd> {multiple ? 'done' : 'pick'} · <Kbd>Esc</Kbd> close
           </span>
@@ -198,7 +198,7 @@ export function SelectPopover({
           )}
         </div>
         {multiple && (
-          <div className="shrink-0 lg:hidden flex justify-end p-1.5 border-t border-white/[0.07]">
+          <div className="shrink-0 lg:hidden flex justify-end p-1.5 border-t border-ink/[0.07]">
             <button type="button" onClick={() => onPick([...chosen].sort((a, b) => a - b))} className={`h-8 px-3 rounded-[10px] text-sm ${PRIMARY_BUTTON}`}>
               Done
             </button>
@@ -222,7 +222,7 @@ function SheetBody({ title, onClose, children }: { title: string; onClose: () =>
       role="dialog"
       aria-label={title}
       data-select-sheet
-      className="kw-sheet w-full max-h-[60vh] flex flex-col rounded-t-2xl bg-[#1a1538] border-t border-white/[0.14] shadow-2xl"
+      className="kw-sheet w-full max-h-[60vh] flex flex-col rounded-t-2xl bg-[#1a1538] border-t border-ink/[0.14] shadow-2xl"
       style={{ transform: drag ? `translateY(${drag}px)` : undefined }}
     >
       <div
@@ -243,7 +243,7 @@ function SheetBody({ title, onClose, children }: { title: string; onClose: () =>
         }}
       >
         <div className="mx-auto w-9 h-1 rounded-full bg-[#3f3868]" aria-hidden="true" />
-        <p className="px-4 pt-2.5 pb-1 text-[13px] text-[#a39dcc] truncate">{title}</p>
+        <p className="px-4 pt-2.5 pb-1 text-[13px] text-muted truncate">{title}</p>
       </div>
       {children}
     </div>
@@ -293,9 +293,9 @@ export function PageDialogModal({ dialog, host, onAnswer, compact = false }: { d
             onAnswer(!cancellable);
           }
         }}
-        className="w-full sm:w-[420px] rounded-[14px] border border-white/[0.14] bg-[#1a1538] p-4 shadow-[0_24px_64px_rgb(0_0_0/0.55)] text-zinc-100 kw-pop-in"
+        className="w-full sm:w-[420px] rounded-[14px] border border-ink/[0.14] bg-[#1a1538] p-4 shadow-[0_24px_64px_rgb(0_0_0/0.55)] text-zinc-100 kw-pop-in"
       >
-        <p id={titleId} className="flex items-center gap-1.5 text-xs text-[#a39dcc] min-w-0">
+        <p id={titleId} className="flex items-center gap-1.5 text-xs text-muted min-w-0">
           <Globe size={14} className="shrink-0" aria-hidden="true" />
           <span className="truncate">
             <span className="font-semibold text-zinc-100">{host}</span> {leave ? 'asks if you want to leave' : 'asks'}
@@ -313,7 +313,7 @@ export function PageDialogModal({ dialog, host, onAnswer, compact = false }: { d
             value={text}
             onChange={(e) => setText(e.target.value)}
             aria-label="Answer"
-            className="mt-3 w-full h-9 px-3 rounded-[10px] bg-[#120e26] border border-white/[0.14] text-sm focus:outline-none focus:ring-2 focus:ring-sky-300"
+            className="mt-3 w-full h-9 px-3 rounded-[10px] bg-[#120e26] border border-ink/[0.14] text-sm focus:outline-none focus:ring-2 focus:ring-sky-300"
           />
         )}
         <div className="mt-4 flex flex-wrap items-center gap-2">
@@ -479,7 +479,7 @@ export function FileChooserModal({
           }
         }}
         className={`w-full sm:w-[420px] rounded-[14px] border p-4 shadow-[0_24px_64px_rgb(0_0_0/0.55)] text-zinc-100 kw-pop-in focus:outline-none ${
-          dragging ? 'border-[#9d8fff] bg-[#201a44]' : 'border-white/[0.14] bg-[#1a1538]'
+          dragging ? 'border-[#9d8fff] bg-[#201a44]' : 'border-ink/[0.14] bg-[#1a1538]'
         }`}
       >
         <p id={titleId} className="text-[15px] font-semibold text-zinc-100">
@@ -590,7 +590,7 @@ export function FileChooserToast({ names, onDone, style }: { names: string[]; on
       data-browser-popup
       title={text}
       style={style}
-      className={`absolute left-1/2 z-50 max-w-[calc(100%-24px)] truncate -translate-x-1/2 rounded-[10px] border border-[rgb(94_234_212/0.2)] bg-[#1a1538] px-3 py-1.5 text-xs text-[#5eead4] shadow-[0_12px_32px_rgb(0_0_0/0.45)] kw-pop-in ${style ? '' : 'top-3'}`}
+      className={`absolute left-1/2 z-50 max-w-[calc(100%-24px)] truncate -translate-x-1/2 rounded-[10px] border border-[rgb(94_234_212/0.2)] bg-[#1a1538] px-3 py-1.5 text-xs text-teal-300 shadow-[0_12px_32px_rgb(0_0_0/0.45)] kw-pop-in ${style ? '' : 'top-3'}`}
     >
       {text}
     </div>

@@ -635,7 +635,7 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
           setPointing((p) => !p);
         }}
         className={`${narrow ? 'h-11 flex-1 justify-center' : 'h-8'} px-3 rounded-[10px] inline-flex items-center gap-1.5 text-[13px] font-semibold whitespace-nowrap cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 border ${
-          pointOn ? 'bg-sky-600 border-sky-400 text-white ring-[3px] ring-sky-500/25' : 'border-[#3f3868] text-zinc-200 hover:bg-white/5'
+          pointOn ? 'bg-sky-600 border-sky-400 text-white ring-[3px] ring-sky-500/25' : 'border-[#3f3868] text-zinc-200 hover:bg-ink/5'
         }`}
       >
         <Crosshair size={14} aria-hidden="true" />
@@ -926,9 +926,9 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
             {waitBot && !isControlMode && (
               <div role="status" aria-live="polite" data-takeover-wait className="flex items-start gap-2.5 px-3 py-2.5 rounded-xl border border-[rgb(157_143_255/0.35)] bg-[#1a1538]">
                 {waitBot.gaveUp ? (
-                  <Hand size={16} className="shrink-0 mt-0.5 text-[#9d8fff]" aria-hidden="true" />
+                  <Hand size={16} className="shrink-0 mt-0.5 text-accent-ink" aria-hidden="true" />
                 ) : (
-                  <Loader2 size={16} className="shrink-0 mt-0.5 text-[#9d8fff] animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                  <Loader2 size={16} className="shrink-0 mt-0.5 text-accent-ink animate-spin motion-reduce:animate-none" aria-hidden="true" />
                 )}
                 <div className="flex-1 min-w-0">
                   {waitBot.gaveUp ? (
@@ -938,7 +938,7 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
                       <p className="text-[13px] leading-[18px] text-zinc-100">
                         <span className="font-semibold">@{pageBot} is finishing a step.</span> Taking over as soon as it’s done.
                       </p>
-                      <p className="mt-0.5 text-xs text-[#a39dcc]">Trying every second for 10 seconds.</p>
+                      <p className="mt-0.5 text-xs text-muted">Trying every second for 10 seconds.</p>
                     </>
                   )}
                 </div>
@@ -949,7 +949,7 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
                     stream.clearError();
                   }}
                   aria-label="Close"
-                  className="shrink-0 -mr-1 -mt-0.5 w-6 h-6 inline-flex items-center justify-center rounded-md text-[#a39dcc] hover:text-zinc-100 hover:bg-white/[0.06]"
+                  className="shrink-0 -mr-1 -mt-0.5 w-6 h-6 inline-flex items-center justify-center rounded-md text-muted hover:text-zinc-100 hover:bg-ink/[0.06]"
                 >
                   <X size={14} aria-hidden="true" />
                 </button>
@@ -959,13 +959,13 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
             {/* The person already has this browser in another window: a static note, no spinner, no retry */}
             {heldElsewhere && !isControlMode && (
               <div role="status" aria-live="polite" data-takeover-wait data-takeover-held className="flex items-start gap-2.5 px-3 py-2.5 rounded-xl border border-[rgb(157_143_255/0.35)] bg-[#1a1538]">
-                <Hand size={16} className="shrink-0 mt-0.5 text-[#9d8fff]" aria-hidden="true" />
+                <Hand size={16} className="shrink-0 mt-0.5 text-accent-ink" aria-hidden="true" />
                 <p className="flex-1 min-w-0 text-[13px] leading-[18px] text-zinc-100">{HELD_BY_PERSON_TEXT}</p>
                 <button
                   type="button"
                   onClick={() => stream.clearError()}
                   aria-label="Close"
-                  className="shrink-0 -mr-1 -mt-0.5 w-6 h-6 inline-flex items-center justify-center rounded-md text-[#a39dcc] hover:text-zinc-100 hover:bg-white/[0.06]"
+                  className="shrink-0 -mr-1 -mt-0.5 w-6 h-6 inline-flex items-center justify-center rounded-md text-muted hover:text-zinc-100 hover:bg-ink/[0.06]"
                 >
                   <X size={14} aria-hidden="true" />
                 </button>
@@ -981,18 +981,18 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
             <div
               data-browser-watch
               data-watch-state={takeover ? 'stage' : waitingForBot ? 'busy' : needsYou ? 'needs-you' : 'watching'}
-              className="group relative w-full aspect-[16/10] shrink-0 border border-white/[0.07] rounded-xl bg-[#0a0719] overflow-hidden flex items-center justify-center"
+              className="group relative w-full aspect-[16/10] shrink-0 border border-ink/[0.07] rounded-xl bg-[#0a0719] overflow-hidden flex items-center justify-center"
             >
               {/* Relaying: a discrete action (a navigate from the address bar) */}
               {isInteracting && !takeover && (
-                <div className="absolute top-2 right-2 h-6 px-2.5 rounded-full bg-[rgb(14_10_33/0.9)] border border-white/[0.14] text-zinc-200 text-xs flex items-center gap-1.5 z-20 pointer-events-none">
-                  <Loader2 size={12} className="animate-spin motion-reduce:animate-none text-[#9d8fff]" aria-hidden="true" />
+                <div className="absolute top-2 right-2 h-6 px-2.5 rounded-full bg-[rgb(14_10_33/0.9)] border border-ink/[0.14] text-zinc-200 text-xs flex items-center gap-1.5 z-20 pointer-events-none">
+                  <Loader2 size={12} className="animate-spin motion-reduce:animate-none text-accent-ink" aria-hidden="true" />
                   <span>Relaying…</span>
                 </div>
               )}
 
               {takeover ? (
-                <div className="text-center p-6 text-[#a39dcc] text-xs space-y-2">
+                <div className="text-center p-6 text-muted text-xs space-y-2">
                   <p>{showFullScreen ? 'Showing full screen' : isControlMode ? 'You’re in control in the large view' : 'Taking control…'}</p>
                   <button type="button" onClick={handBack} className="px-2.5 h-8 rounded-[10px] border border-[#3f3868] bg-[rgb(44_37_82/0.8)] text-zinc-100 hover:bg-[#2c2552]">
                     Hand back
@@ -1046,7 +1046,7 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
                       }`}
                     >
                       {needsYou && !waitingForBot && (
-                        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#fcd34d]">
+                        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-300">
                           <Hand size={14} aria-hidden="true" /> @{pageBot} {needsYou}
                         </span>
                       )}
@@ -1077,7 +1077,7 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
                         touch();
                         setEnlarged(true);
                       }}
-                      className="absolute top-2 right-2 z-10 w-7 h-7 inline-flex items-center justify-center rounded-lg bg-[rgb(14_10_33/0.88)] text-zinc-200 hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-300"
+                      className="absolute top-2 right-2 z-10 w-7 h-7 inline-flex items-center justify-center rounded-lg bg-[rgb(14_10_33/0.88)] text-zinc-200 hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-300"
                     >
                       <Maximize2 size={14} aria-hidden="true" />
                     </button>
@@ -1112,7 +1112,7 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
                   title={isControlMode ? 'Hand the browser back to the bot' : `Take over ${whose} browser`}
                   data-takeover-button
                   className={`${narrow ? 'h-11 flex-1 justify-center' : 'h-8'} px-3 rounded-[10px] inline-flex items-center gap-1.5 text-[13px] font-semibold whitespace-nowrap cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 border border-[#3f3868] ${
-                    isControlMode ? 'bg-[rgb(44_37_82/0.8)] text-zinc-100' : 'text-zinc-200 hover:bg-white/5'
+                    isControlMode ? 'bg-[rgb(44_37_82/0.8)] text-zinc-100' : 'text-zinc-200 hover:bg-ink/5'
                   }`}
                 >
                   {isControlMode ? <Hand size={14} aria-hidden="true" /> : <MousePointerClick size={14} aria-hidden="true" />}
@@ -1138,7 +1138,7 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
                           rel="noopener noreferrer"
                           onClick={touch}
                           title={p.url}
-                          className={`grid grid-cols-[44px_1fr_auto] items-center gap-2.5 px-2.5 py-2 ${narrow ? 'min-h-11' : 'min-h-12'} hover:bg-white/[0.04] focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sky-300 ${now ? 'bg-teal-400/5' : ''}`}
+                          className={`grid grid-cols-[44px_1fr_auto] items-center gap-2.5 px-2.5 py-2 ${narrow ? 'min-h-11' : 'min-h-12'} hover:bg-ink/[0.04] focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sky-300 ${now ? 'bg-teal-400/5' : ''}`}
                         >
                           <span className="text-xs text-zinc-400 tabular-nums">{trailTime(p.at)}</span>
                           <span className="min-w-0">
@@ -1219,13 +1219,13 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
           onClick={() => setEnlarged(false)}
         >
           <div className="relative max-w-[1024px] w-[calc(100vw-48px)]" onClick={(e) => e.stopPropagation()}>
-            <img src={frameSrc} alt={`${paneTitle}, enlarged`} draggable={false} className={`w-full h-auto rounded-xl border border-white/10 ${finished ? 'saturate-[.6] brightness-[.82]' : ''}`} />
+            <img src={frameSrc} alt={`${paneTitle}, enlarged`} draggable={false} className={`w-full h-auto rounded-xl border border-ink/10 ${finished ? 'saturate-[.6] brightness-[.82]' : ''}`} />
             <button
               ref={enlargeClose}
               type="button"
               aria-label="Close"
               onClick={() => setEnlarged(false)}
-              className="absolute top-2 right-2 w-9 h-9 inline-flex items-center justify-center rounded-lg bg-[rgb(14_10_33/0.88)] text-zinc-200 hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-300"
+              className="absolute top-2 right-2 w-9 h-9 inline-flex items-center justify-center rounded-lg bg-[rgb(14_10_33/0.88)] text-zinc-200 hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-300"
             >
               <X size={16} aria-hidden="true" />
             </button>

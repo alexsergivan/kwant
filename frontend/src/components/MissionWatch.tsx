@@ -46,9 +46,9 @@ import { inlineCodeClass } from './markdownInline';
 import { OwnerAvatar, UndoToast } from './MissionBoardView';
 
 const ring = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#9d8fff]';
-const ghostBtn = `inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[32px] px-3 rounded-lg border border-white/10 bg-white/[.03] text-[12.5px] font-medium text-zinc-100 hover:bg-white/[.07] disabled:opacity-50 ${ring}`;
+const ghostBtn = `inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[32px] px-3 rounded-lg border border-ink/10 bg-ink/[.03] text-[12.5px] font-medium text-zinc-100 hover:bg-ink/[.07] disabled:opacity-50 ${ring}`;
 const primaryBtn = `inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[32px] px-3.5 rounded-lg bg-[#6f5ce6] text-[12.5px] font-semibold text-white hover:bg-[#7d6bf0] disabled:opacity-50 ${ring}`;
-const linkBtn = `text-[12.5px] font-medium text-[#b9adff] hover:text-[#d3ccff] underline-offset-2 hover:underline rounded ${ring}`;
+const linkBtn = `text-[12.5px] font-medium text-accent-ink hover:text-accent-ink underline-offset-2 hover:underline rounded ${ring}`;
 
 /** "Ran `npm test`" with the code in code spans; text nodes only. */
 const CodeText: React.FC<{ text: string }> = ({ text }) => (
@@ -117,7 +117,7 @@ const CandidateRow: React.FC<{ c: WatchCandidate; picked: boolean; phone: boolea
     data-watch-candidate={c.kwant_id}
     className={`flex items-center gap-2.5 rounded-[10px] border px-2.5 ${phone ? 'min-h-[48px] text-[14px]' : 'min-h-[36px] text-[13px]'} ${
       picked ? 'border-[#9d8fff] bg-[#8270f5]/12' : 'border-transparent'
-    } ${c.can_run ? 'cursor-pointer hover:bg-white/[.04]' : 'opacity-50 cursor-not-allowed'}`}
+    } ${c.can_run ? 'cursor-pointer hover:bg-ink/[.04]' : 'opacity-50 cursor-not-allowed'}`}
   >
     <input
       type="radio"
@@ -198,8 +198,8 @@ export const WatchSetup: React.FC<{
 
   const watcher = watch?.kwant_name ?? picked?.name ?? 'the watcher';
   const shell = phone
-    ? 'fixed inset-x-0 bottom-0 z-50 max-h-[85vh] overflow-y-auto rounded-t-[18px] border-t border-white/10 bg-surface-overlay px-4 pt-2 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-2xl'
-    : 'absolute right-0 top-full z-40 mt-2 w-[380px] max-w-[calc(100vw-2rem)] rounded-[14px] border border-white/10 bg-surface-overlay p-4 shadow-2xl';
+    ? 'fixed inset-x-0 bottom-0 z-50 max-h-[85vh] overflow-y-auto rounded-t-[18px] border-t border-ink/10 bg-surface-overlay px-4 pt-2 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-2xl'
+    : 'absolute right-0 top-full z-40 mt-2 w-[380px] max-w-[calc(100vw-2rem)] rounded-[14px] border border-ink/10 bg-surface-overlay p-4 shadow-2xl';
 
   let body: React.ReactNode;
   if (confirmStop) {
@@ -288,7 +288,7 @@ export const WatchSetup: React.FC<{
             cs.map((c) => <CandidateRow key={c.kwant_id} c={c} picked={c.kwant_id === pick} phone={phone} name={radioName} onPick={() => setPick(c.kwant_id)} />)
           )}
         </fieldset>
-        <p className="flex gap-2 rounded-[10px] border border-white/[.06] bg-white/[.03] px-3 py-2 text-[12.5px] text-zinc-300">
+        <p className="flex gap-2 rounded-[10px] border border-ink/[.06] bg-ink/[.03] px-3 py-2 text-[12.5px] text-zinc-300">
           <ShieldCheck size={14} aria-hidden="true" className="mt-0.5 shrink-0" />
           <span>{guardText(who)}</span>
         </p>
@@ -314,7 +314,7 @@ export const WatchSetup: React.FC<{
     <>
       {phone && <div aria-hidden="true" className="fixed inset-0 z-40 bg-black/50" onClick={onClose} data-watch-backdrop />}
       <div ref={box} id={id} role="dialog" aria-modal={phone ? true : undefined} aria-labelledby={titleId} onKeyDown={onKeyDown} className={shell} data-watch-setup={phone ? 'sheet' : 'popover'} data-mission-id={mission.id}>
-        {phone && <div aria-hidden="true" className="mx-auto mb-3 h-1 w-10 rounded-full bg-white/15" />}
+        {phone && <div aria-hidden="true" className="mx-auto mb-3 h-1 w-10 rounded-full bg-ink/15" />}
         <h4 id={titleId} className={`mb-2 flex items-center gap-2 font-[650] text-zinc-100 ${phone ? 'text-[17px]' : 'text-[14px]'}`}>
           <Eye size={16} aria-hidden="true" />
           Watch this mission
@@ -347,7 +347,7 @@ const VerdictText: React.FC<{ v: Verdict }> = ({ v }) => {
 const CHIP_LOOK = {
   rose: 'border-rose-300/40 bg-rose-300/8 text-rose-300',
   amber: 'border-amber-300/40 bg-amber-300/8 text-amber-300',
-  zinc: 'border-white/10 bg-white/[.03] text-zinc-300',
+  zinc: 'border-ink/10 bg-ink/[.03] text-zinc-300',
   teal: 'border-teal-400/35 bg-teal-400/8 text-teal-300',
 };
 const TINT = { rose: 'bg-rose-300/5', amber: 'bg-amber-400/5' };
@@ -493,7 +493,7 @@ export const WatchReportBlock: React.FC<{
       data-watch-report={r.id}
     >
       {checking && (
-        <p role="status" className="absolute inset-x-0 top-10 z-10 mx-auto w-fit rounded-full border border-white/10 bg-surface-overlay px-3 py-1 text-[12.5px] text-zinc-200 shadow" data-checking-again>
+        <p role="status" className="absolute inset-x-0 top-10 z-10 mx-auto w-fit rounded-full border border-ink/10 bg-surface-overlay px-3 py-1 text-[12.5px] text-zinc-200 shadow" data-checking-again>
           Checking again…
         </p>
       )}
@@ -912,12 +912,12 @@ export const WatchChatMessage: React.FC<{
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-2 text-[13px]">
           <span className="font-semibold text-zinc-100">{name}</span>
-          <span className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-white/[.03] px-2 py-px text-[11px] text-zinc-300" data-watch-tag>
+          <span className="inline-flex items-center gap-1 rounded-full border border-ink/10 bg-ink/[.03] px-2 py-px text-[11px] text-zinc-300" data-watch-tag>
             <Eye size={11} aria-hidden="true" /> Watch
           </span>
           {at && <span className="text-[12px] text-zinc-500">{hm(at, timeZone)}</span>}
         </div>
-        <div className="mt-1.5 rounded-2xl border border-white/[.08] bg-white/[.03] px-4 py-2.5 text-[13.5px] leading-relaxed text-zinc-100 break-words">
+        <div className="mt-1.5 rounded-2xl border border-ink/[.08] bg-ink/[.03] px-4 py-2.5 text-[13.5px] leading-relaxed text-zinc-100 break-words">
           {parts.length ? (
             <>
               {parts.map((p, i) =>

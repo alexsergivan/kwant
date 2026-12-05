@@ -418,7 +418,7 @@ export const SaveFirst: React.FC<{
   };
 
   return (
-    <div ref={box} role="group" aria-labelledby={`${id}-t`} className={`sm:col-span-2 rounded-xl border p-3 space-y-2 ${step ? 'border-white/10 bg-white/[0.03]' : 'border-amber-500/40 bg-amber-500/10'}`} data-save-first={gate} data-save-first-step={step || undefined}>
+    <div ref={box} role="group" aria-labelledby={`${id}-t`} className={`sm:col-span-2 rounded-xl border p-3 space-y-2 ${step ? 'border-ink/10 bg-ink/[0.03]' : 'border-amber-500/40 bg-amber-500/10'}`} data-save-first={gate} data-save-first-step={step || undefined}>
       <p id={`${id}-t`} className="flex items-start gap-1.5 text-xs font-medium text-amber-100">
         {!step && <AlertTriangle size={13} className="mt-px shrink-0" aria-hidden="true" />}
         {locked ? SAVE_FIRST.lockedTitle : SAVE_FIRST.title}
