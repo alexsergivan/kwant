@@ -1963,6 +1963,26 @@ mod tests {
         assert_eq!(rows.iter().find(|r| r["key"] == "design").unwrap()["text"], "1 AI-design tell to look at");
     }
 
+    /// Semgrep is optional too: an open semgrep finding never holds a push, whatever severity
+    /// `parse_semgrep` gave it (ERROR maps to high), while the same finding from the review still
+    /// blocks. The row says "Optional, never blocks a push", so the blockers have to agree.
+    #[test]
+    fn semgrep_findings_never_block_but_review_findings_still_do() {
+        let semgrep = |sev: &str| json!({"source": "semgrep", "severity": sev, "title": "python.lang.security.audit.eval", "file": "app/a.py", "line": 7, "state": "open"});
+        let mut sec = pass();
+        sec["semgrep"] = json!({"state": "hit", "count": 2});
+        let c = card(json!([semgrep("high"), semgrep("critical")]), sec.clone());
+        assert!(blockers(&c, false).is_empty(), "{c}");
+        let rows = checks(CLEAR, Some(&c));
+        let row = rows.iter().find(|r| r["key"] == "semgrep").unwrap();
+        assert_eq!((row["state"].as_str(), row["required"].as_bool()), (Some("hit"), Some(false)));
+        // A required source with the same finding still blocks, alone
+        let review = json!({"source": "review", "severity": "critical", "title": "eval of user input", "file": "app/a.py", "line": 7, "state": "open"});
+        let b = blockers(&card(json!([semgrep("critical"), review]), sec), false);
+        assert_eq!(b.len(), 1, "{b:?}");
+        assert_eq!((b[0]["source"].as_str(), b[0]["severity"].as_str()), (Some("review"), Some("critical")));
+    }
+
     /// (c) at card level: no node, or a node too old, is "not installed", never a blocker.
     #[test]
     fn no_node_is_not_installed_and_never_blocks() {
