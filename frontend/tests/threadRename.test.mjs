@@ -1,0 +1,174 @@
+// thread-rename (brief: autonomy/thread-rename/brief.md, 0.11.1): people couldn't rename a conversation. PATCH
+// /api/threads/{id} and threadsApi.patch({ title }) already existed, but ThreadHeader only had Stop and Archive.
+// Now a Rename (pencil) next to the title swaps it for an input: Enter or blur saves the trimmed title, Escape
+// cancels, and a blank or unchanged title saves nothing (no 400 round trip). A failure shows in the alert line.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { readFileSync } from 'node:fs';
+import { JSDOM } from 'jsdom';
+import { loadBundled } from './bundle.mjs';
+
+const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/', pretendToBeVisual: true });
+const g = globalThis;
+for (const k of ['window', 'document', 'navigator', 'HTMLElement', 'HTMLInputElement', 'HTMLTextAreaElement', 'HTMLSelectElement', 'Node', 'Event', 'KeyboardEvent', 'FocusEvent', 'localStorage', 'getComputedStyle', 'requestAnimationFrame', 'cancelAnimationFrame', 'MutationObserver']) {
+  if (k in dom.window) Object.defineProperty(g, k, { value: dom.window[k], configurable: true, writable: true });
+}
+g.IS_REACT_ACT_ENVIRONMENT = false;
+dom.window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
+if (!('ResizeObserver' in dom.window)) dom.window.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+g.ResizeObserver = dom.window.ResizeObserver;
+
+const m = await loadBundled(`
+  export { default as React } from 'react';
+  export { createRoot } from 'react-dom/client';
+  export { flushSync } from 'react-dom';
+  export { ThreadHeader, THREAD_TITLE_MAX } from './src/components/ThreadBar';
+`);
+
+const tick = (ms = 10) => new Promise((r) => setTimeout(r, ms));
+const thread = (extra = {}) => ({ id: 't1', kwant_id: 'k', kind: 'user', title: 'Plan the launch', archived: false, delegation: null, created_at: '2026-12-05T12:00:00Z', updated_at: '2026-12-05T12:00:00Z', ...extra });
+
+function mount({ th = thread(), badge = null, onRename } = {}) {
+  const calls = [];
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const root = m.createRoot(host);
+  const rename = onRename ?? (async (title) => { calls.push(title); });
+  const render = (t = th) => m.flushSync(() => root.render(m.React.createElement(m.ThreadHeader, {
+    thread: t, badge, onBack() {}, onStop: async () => {}, onArchive: async () => {},
+    onRename: async (title) => { if (onRename) calls.push(title); return rename(title); },
+  })));
+  render();
+  const q = (sel) => host.querySelector(sel);
+  const renameBtn = () => q('button[aria-label="Rename"]');
+  const input = () => q('input[aria-label="Conversation name"]');
+  const open = () => { m.flushSync(() => renameBtn().click()); return input(); };
+  const type = (v) => {
+    const el = input();
+    const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set;
+    setter.call(el, v);
+    m.flushSync(() => el.dispatchEvent(new dom.window.Event('input', { bubbles: true })));
+  };
+  const key = (k) => m.flushSync(() => input().dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true })));
+  const blur = () => m.flushSync(() => input().dispatchEvent(new dom.window.FocusEvent('focusout', { bubbles: true })));
+  const title = () => q('h3')?.textContent;
+  return { host, calls, render, renameBtn, input, open, type, key, blur, title, done: () => { root.unmount(); host.remove(); } };
+}
+
+test('the header shows a Rename button next to the title', () => {
+  const h = mount();
+  assert.ok(h.renameBtn(), 'a button whose accessible name is Rename');
+  assert.equal(h.title(), 'Plan the launch');
+  assert.equal(h.input(), null, 'no input until Rename is pressed');
+  h.done();
+});
+
+test('Rename opens an input prefilled with the title, focused', () => {
+  const h = mount();
+  const el = h.open();
+  assert.ok(el, 'the input replaces the title');
+  assert.equal(el.value, 'Plan the launch');
+  assert.equal(document.activeElement, el, 'focused, so typing replaces the selected title');
+  assert.equal(h.host.querySelector('h3'), null);
+  assert.equal(el.maxLength, m.THREAD_TITLE_MAX);
+  h.done();
+});
+
+test('Enter saves the trimmed title once (the blur that follows does not save again)', async () => {
+  const h = mount();
+  h.open();
+  h.type('   Launch plan v2  ');
+  h.key('Enter');
+  assert.equal(h.input(), null, 'the edit closes');
+  await tick();
+  assert.deepEqual(h.calls, ['Launch plan v2']);
+  h.done();
+});
+
+test('blur saves the trimmed title', async () => {
+  const h = mount();
+  h.open();
+  h.type('Launch plan v3');
+  h.blur();
+  await tick();
+  assert.deepEqual(h.calls, ['Launch plan v3']);
+  h.done();
+});
+
+test('Escape cancels: nothing is saved and the old title comes back', async () => {
+  const h = mount();
+  h.open();
+  h.type('Something else');
+  h.key('Escape');
+  await tick();
+  assert.equal(h.input(), null);
+  assert.equal(h.title(), 'Plan the launch');
+  assert.deepEqual(h.calls, []);
+  h.done();
+});
+
+test('a blank or unchanged title saves nothing and closes the edit', async () => {
+  const h = mount();
+  for (const v of ['', '    ', 'Plan the launch', '  Plan the launch ']) {
+    h.open();
+    h.type(v);
+    h.key('Enter');
+    assert.equal(h.input(), null, `closed for ${JSON.stringify(v)}`);
+  }
+  h.open();
+  h.type('  ');
+  h.blur();
+  await tick();
+  assert.deepEqual(h.calls, []);
+  assert.equal(h.title(), 'Plan the launch');
+  h.done();
+});
+
+test('the new title shows while it saves, and an error from onRename shows in the alert line', async () => {
+  let fail;
+  const h = mount({ onRename: () => new Promise((r) => { fail = r; }) });
+  h.open();
+  h.type('Launch plan');
+  h.key('Enter');
+  await tick();
+  assert.equal(h.title(), 'Launch plan', 'shown while the save is in flight');
+  assert.ok(h.renameBtn().disabled, 'Rename waits for the save');
+  fail("Couldn't rename it: network down");
+  await tick();
+  const alert = h.host.querySelector('[role="alert"]');
+  assert.equal(alert?.textContent, "Couldn't rename it: network down");
+  assert.equal(h.title(), 'Plan the launch', 'the old title stays when the save fails');
+  assert.ok(!h.renameBtn().disabled);
+  h.done();
+});
+
+test('works on an archived thread and while it runs', async () => {
+  const h = mount({ th: thread({ archived: true }), badge: { kind: 'working', label: 'Working' } });
+  assert.ok(h.host.textContent.includes('Archived'));
+  assert.ok([...h.host.querySelectorAll('button')].some((b) => b.textContent.includes('Stop')));
+  h.open();
+  h.type('Old launch plan');
+  h.key('Enter');
+  await tick();
+  assert.deepEqual(h.calls, ['Old launch plan']);
+  h.done();
+});
+
+test('opening another conversation drops a half-typed title without saving it', async () => {
+  const h = mount();
+  h.open();
+  h.type('half typed');
+  h.render(thread({ id: 't2', title: 'Other chat' }));
+  await tick();
+  assert.equal(h.input(), null);
+  assert.equal(h.title(), 'Other chat');
+  assert.deepEqual(h.calls, [], 'not saved onto the newly opened conversation');
+  h.done();
+});
+
+test('App wires onRename to threadsApi.patch with only the title', () => {
+  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  assert.match(app, /const handleRenameThread = async \(t: Thread, title: string\)[\s\S]{0,200}threadsApi\.patch\(t\.id, \{ title \}\)/);
+  assert.match(app, /Couldn't rename it: \$\{errText\(err\)\}/);
+  assert.match(app, /onRename=\{\(title\) => handleRenameThread\(shownThread, title\)\}/);
+});
