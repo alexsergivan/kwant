@@ -63,7 +63,7 @@ impl RiskKey {
     pub fn label(&self) -> String {
         match self.kind {
             "host" => format!("going online to {}", self.target),
-            "program" => format!("running `{}`", self.target),
+            "program" => format!("running {}", self.target),
             _ => match app_tool_words(&self.target) {
                 Some(words) => format!("using {words}"),
                 None => format!("using {}", self.target),
@@ -251,7 +251,7 @@ mod tests {
         let host = RiskKey { kind: "host", target: "api.brightsky.dev".into() };
         assert_eq!(host.details(), json!({"kind": "host", "target": "api.brightsky.dev", "label": "going online to api.brightsky.dev"}));
         let program = RiskKey { kind: "program", target: "docker ps".into() };
-        assert_eq!(program.label(), "running `docker ps`");
+        assert_eq!(program.label(), "running docker ps");
         let app = RiskKey { kind: "app_tool", target: "mcp__notion__search_pages".into() };
         assert_eq!(app.label(), "using Notion: search pages");
         let gh = RiskKey { kind: "app_tool", target: "mcp__github__create_issue".into() };

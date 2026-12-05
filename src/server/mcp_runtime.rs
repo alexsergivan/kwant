@@ -2757,7 +2757,7 @@ If what they said points to another way, you may try that; it will ask them agai
         let id = card.expect("a card");
         let approval = e.state.db.get_approval(&id).await.unwrap().expect("stored");
         let details: Value = serde_json::from_str(&approval.parameters).unwrap();
-        assert_eq!(details["grant"], json!({"kind": "program", "target": "git push", "label": "running `git push`"}), "{details}");
+        assert_eq!(details["grant"], json!({"kind": "program", "target": "git push", "label": "running git push"}), "{details}");
         assert!(details.get("always_allow").is_none(), "{details}");
     }
 
