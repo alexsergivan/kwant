@@ -239,11 +239,12 @@ fn push_args(args: &[&str]) -> Result<Vec<(String, Option<String>)>, String> {
 
 /// The card's `blockers`: what must be fixed (or overridden) before the push goes, each
 /// `{source, severity, title, file, line}`. `review_failed`: the reviewer turn didn't answer.
-/// Design findings ([`super::design`]) never block, whatever severity they carry.
+/// Findings from an optional check ([`OPTIONAL_CHECKS`]: semgrep, and design ([`super::design`]))
+/// never block, whatever severity they carry.
 pub fn blockers(card: &Value, review_failed: bool) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
     let findings = card["findings"].as_array().cloned().unwrap_or_default();
-    for f in findings.iter().filter(|f| f["state"].as_str().unwrap_or("open") == "open" && f["source"] != "design") {
+    for f in findings.iter().filter(|f| f["state"].as_str().unwrap_or("open") == "open" && !OPTIONAL_CHECKS.contains(&f["source"].as_str().unwrap_or(""))) {
         if matches!(f["severity"].as_str(), Some("critical" | "high")) {
             out.push(json!({"source": f["source"], "severity": f["severity"], "title": f["title"], "file": f["file"], "line": f["line"]}));
         }
