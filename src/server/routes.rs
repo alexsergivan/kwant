@@ -7961,7 +7961,12 @@ pub async fn execute_tool(
         }
         let mut args = args.clone();
         args["command"] = serde_json::Value::String(command);
-        return crate::tools::shell::execute_shell(&workspace, &args).await;
+        let mut out = crate::tools::shell::execute_shell(&workspace, &args).await?;
+        // 0.11: the push went with design findings on its card: the bot hears about them once
+        if let Some(note) = pass.note.as_ref().filter(|_| out["success"] == serde_json::json!(true)).and_then(super::dev::prepush::deliver_note) {
+            out["kwant_note"] = serde_json::Value::String(note);
+        }
+        return Ok(out);
     }
     if tool_name == "execute_shell" {
         // VM mode: commands only ever run inside the bot's or team's sandbox. With no known

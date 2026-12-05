@@ -75,6 +75,7 @@ pub mod verifier;
 pub mod last_ran_on;
 pub mod framework_changes;
 pub mod frameworks;
+pub mod bot_email;
 
 /// What a space's #general says about itself. New channels only: stored descriptions keep their text.
 pub const GENERAL_DESCRIPTION: &str = "Everyone in this space. The best fit answers.";
@@ -352,6 +353,8 @@ impl Database {
         db.migrate_project_maps().await?;
         // project-map-linked (B2a): the folders linked to a project (add-only, no foreign key)
         db.migrate_linked_folders().await?;
+        // bot-email-phase1: bot email (add-only, no foreign key; down: `bot_email::BOT_EMAIL_DOWN`)
+        db.migrate_bot_email().await?;
         db.pool.close().await;
 
         // Said out loud rather than left to sqlx's default: every writer, a goal proposal
