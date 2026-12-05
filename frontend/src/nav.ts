@@ -16,6 +16,35 @@ export type SettingsScope = 'space' | 'app';
 export const APP_SETTINGS_PAGES = ['general', 'appearance', 'bots', 'usage', 'notifications'] as const;
 export type AppSettingsPage = (typeof APP_SETTINGS_PAGES)[number];
 
+/** What each Settings tab, page and scope says on screen. SpaceSettings renders these, and Pip is
+ *  told the same words (settingsScreen), so "as you see it" is what the person sees. */
+export const SETTINGS_SCOPE_LABELS: Record<SettingsScope, string> = { space: 'This space', app: 'All spaces' };
+export const SPACE_SETTINGS_TAB_LABELS: Record<SpaceSettingsTab, string> = {
+  general: 'General',
+  apps: 'Apps & accounts',
+  bots: 'Bots',
+  teams: 'Teams',
+  docs: 'Documents',
+  skills: 'Skills',
+  routines: 'Routines',
+  import: 'Import & export',
+};
+export const APP_SETTINGS_PAGE_LABELS: Record<AppSettingsPage, string> = {
+  general: 'General',
+  appearance: 'Appearance',
+  bots: 'Bots on their own',
+  usage: 'Usage',
+  notifications: 'Notifications',
+};
+
+/** The Settings screen Pip is asked about: its screen_id and the path as the person sees it. */
+export function settingsScreen(scope: SettingsScope, tab: SpaceSettingsTab, page: AppSettingsPage): { id: string; path: string[] } {
+  if (scope === 'app') {
+    return { id: page === 'general' ? 'settings/app' : `settings/app/${page}`, path: ['Settings', SETTINGS_SCOPE_LABELS.app, APP_SETTINGS_PAGE_LABELS[page]] };
+  }
+  return { id: `settings/${tab}`, path: ['Settings', SETTINGS_SCOPE_LABELS.space, SPACE_SETTINGS_TAB_LABELS[tab]] };
+}
+
 /** The All spaces page that holds a focusRow target, so a deep link opens that page first. */
 const ROW_PAGES: Record<string, AppSettingsPage> = {
   'idea-jar': 'bots',
