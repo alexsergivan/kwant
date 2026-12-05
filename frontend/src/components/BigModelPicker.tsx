@@ -4,7 +4,7 @@
 // Picking does what ModelPicker does: the bot's preferred_model (and, for Custom API, its account).
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Brain, Cloud, Eye, Laptop, Search, Sparkles, Wrench, X } from 'lucide-react';
+import { Brain, Check, Cloud, Eye, Laptop, Search, Sparkles, Wrench, X } from 'lucide-react';
 import { useEscapeLayer } from '../escape';
 import { useFocusAfterRender } from '../focusAfterRender';
 import { Button } from './Button';
@@ -205,7 +205,9 @@ export const BigModelPicker: React.FC<BigModelPickerProps> = ({ open, botName, v
               className="w-full h-9 rounded-xl bg-sunken border border-control-edge pl-9 pr-3 text-ui text-ink placeholder:text-muted focus:outline focus:outline-2 focus:outline-focus"
             />
           </label>
-          <div role="radiogroup" aria-label="Where it runs" className="flex rounded-xl bg-sunken p-0.5">
+          {/* Phone (Mira 3): the where-radios and ability chips share one row that scrolls sideways. */}
+          <div className={phone ? 'w-full flex flex-nowrap items-center gap-2 overflow-x-auto py-1' : 'contents'} data-picker-filters="">
+          <div role="radiogroup" aria-label="Where it runs" className="flex shrink-0 rounded-xl bg-sunken p-0.5">
             {(['all', 'cloud', 'local'] as const).map((w) => (
               <button
                 key={w}
@@ -213,7 +215,7 @@ export const BigModelPicker: React.FC<BigModelPickerProps> = ({ open, botName, v
                 role="radio"
                 aria-checked={filters.where === w}
                 onClick={() => setFilters((f) => ({ ...f, where: w }))}
-                className={`h-8 px-3 rounded-lg text-meta inline-flex items-center gap-1.5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus ${
+                className={`${phone ? 'kws-hit ' : ''}h-8 px-3 rounded-lg text-meta inline-flex items-center gap-1.5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus ${
                   filters.where === w ? 'bg-raised text-ink' : 'text-muted hover:text-ink'
                 }`}
               >
@@ -230,12 +232,13 @@ export const BigModelPicker: React.FC<BigModelPickerProps> = ({ open, botName, v
                 type="button"
                 aria-pressed={filters[c.key]}
                 onClick={() => toggle(c.key)}
-                className={`kw-chip cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus ${filters[c.key] ? 'kw-chip-accent' : ''}`}
+                className={`kw-chip shrink-0 cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus ${phone ? 'kws-hit h-8' : ''} ${filters[c.key] ? 'kw-chip-accent' : ''}`}
               >
                 {c.icon}
                 {c.label}
               </button>
             ))}
+          </div>
         </div>
 
         <div className="flex-1 min-h-0 flex border-t border-hairline">
@@ -301,7 +304,10 @@ export const BigModelPicker: React.FC<BigModelPickerProps> = ({ open, botName, v
                           </span>
                         </span>
                         {phone ? (
-                          <WhereCell where={r.where} />
+                          <span className="flex items-center gap-2 shrink-0">
+                            <WhereCell where={r.where} />
+                            {on && <Check size={16} className="text-accent-ink" aria-hidden="true" />}
+                          </span>
                         ) : (
                           <>
                             <span className="text-ui text-ink2 tabular-nums">{priceCell(r)}</span>
@@ -335,7 +341,9 @@ export const BigModelPicker: React.FC<BigModelPickerProps> = ({ open, botName, v
         <footer className="flex flex-wrap items-center gap-3 px-5 py-3 border-t border-hairline">
           <p className="flex-1 min-w-[14rem] text-meta text-muted">
             {hasCatalog
-              ? 'Prices in US dollars per 1M tokens. A blank cell means there is no data for that model; nothing is guessed. Speed is measured on this server.'
+              ? phone
+                ? 'Per 1M tokens, in / out. Blank means no data.'
+                : 'Prices in US dollars per 1M tokens. A blank cell means there is no data for that model; nothing is guessed. Speed is measured on this server.'
               : 'This server has no model facts yet, so prices, context and speed stay blank rather than guessed.'}
           </p>
           {!phone && <Button onClick={onClose}>Cancel</Button>}

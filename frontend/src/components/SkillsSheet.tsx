@@ -5,7 +5,7 @@
 // goes into the message, which waits for the bot like any other ("Use next").
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Layers, Search, Settings2, Plus, Sparkles, Star, User, Users, X, MousePointerClick } from 'lucide-react';
+import { Layers, Search, Settings2, Sparkles, Star, User, Users, X, MousePointerClick } from 'lucide-react';
 import { useEscapeLayer } from '../escape';
 import { useFocusAfterRender } from '../focusAfterRender';
 import { onContinuity } from '../continuity';
@@ -232,19 +232,7 @@ export const SkillsSheet: React.FC<SkillsSheetProps> = ({ open, kwantId, botName
             onManage();
             onClose();
           }}
-          className="flex items-center gap-2 h-9 px-2 rounded-lg text-ui text-ink2 hover:text-ink hover:bg-ink/[0.05] focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus"
-        >
-          <Plus size={15} aria-hidden="true" /> New skill
-        </button>
-      )}
-      {onManage && (
-        <button
-          type="button"
-          onClick={() => {
-            onManage();
-            onClose();
-          }}
-          className="flex items-center gap-2 h-9 px-2 rounded-lg text-ui text-ink2 hover:text-ink hover:bg-ink/[0.05] focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus"
+          className={`flex items-center gap-2 ${phone ? 'h-11' : 'h-9'} px-2 rounded-lg text-ui text-ink2 hover:text-ink hover:bg-ink/[0.05] focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus`}
         >
           <Settings2 size={15} aria-hidden="true" /> Manage skills
         </button>

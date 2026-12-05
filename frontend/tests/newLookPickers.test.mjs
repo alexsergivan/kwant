@@ -309,3 +309,23 @@ test('App saves the pick with the fields PUT /api/kwants/:id requires, keeping t
     assert.ok(fn.includes(f), f);
   assert.match(fn, /pushToast\("Couldn't change the model"/);
 });
+
+test('phone touch targets (Mira 1-4, 6, 7): 44 px filters in one scrolling row, h-11 footer, short footnote, a check on the pick, no New skill', async () => {
+  const { done } = await mount(h(m.BigModelPicker, pickerProps({ phone: true })));
+  const dlg = document.querySelector('[data-name="big-model-picker"]');
+  const row = dlg.querySelector('[data-picker-filters]');
+  assert.match(row.className, /flex-nowrap/);
+  assert.match(row.className, /overflow-x-auto/);
+  for (const b of row.querySelectorAll('[role="radio"], button[aria-pressed]')) assert.match(b.className, /kws-hit/);
+  assert.match(dlg.textContent, /Per 1M tokens, in \/ out\. Blank means no data\./);
+  assert.ok(dlg.querySelector('[data-model-row="claude:opus"] svg.lucide-check'));
+  done();
+  routes = { '/api/skills': list };
+  const s = await mount(h(m.sk.SkillsSheet, sheetProps({ phone: true })));
+  await act(() => {});
+  const sheet = document.querySelector('[data-name="skills-sheet"]');
+  const manage = [...sheet.querySelectorAll('button')].find((b) => /Manage skills/.test(b.textContent));
+  assert.match(manage.className, /h-11/);
+  assert.doesNotMatch(sheet.textContent, /New skill/);
+  s.done();
+});
