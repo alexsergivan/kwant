@@ -172,3 +172,46 @@ test('App wires onRename to threadsApi.patch with only the title', () => {
   assert.match(app, /Couldn't rename it: \$\{errText\(err\)\}/);
   assert.match(app, /onRename=\{\(title\) => handleRenameThread\(shownThread, title\)\}/);
 });
+
+// Mira's design check at 2eb27d6a: on a phone the keyboard hid the header (hidden={keyboardUp}), so the rename
+// field blurred and closed as soon as it got focus. The header now stays while its own field is open.
+test('on a phone the keyboard keeps the header while its Rename field is open, and hides it otherwise', async () => {
+  const w = dom.window;
+  const oldMatch = w.matchMedia;
+  const size = (width, height) => {
+    Object.defineProperty(w, 'innerWidth', { value: width, configurable: true, writable: true });
+    Object.defineProperty(w, 'innerHeight', { value: height, configurable: true, writable: true });
+    m.flushSync(() => w.dispatchEvent(new w.Event('resize')));
+  };
+  w.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
+  Object.defineProperty(w, 'innerWidth', { value: 390, configurable: true, writable: true });
+  Object.defineProperty(w, 'innerHeight', { value: 844, configurable: true, writable: true });
+  try {
+    const h = mount();
+    const header = () => h.host.querySelector('[data-thread-header]');
+    const el = h.open();
+    el.focus();
+    size(390, 480); // Android shrinks the page when the keyboard opens
+    await tick();
+    assert.equal(header().hidden, false, 'the header stays while its own field is open');
+    assert.match(header().className, /\bflex\b/);
+    assert.ok(h.input(), 'the input is still mounted');
+    assert.equal(document.activeElement, h.input(), 'and still focused, so typing goes into it');
+    h.type('Spring sale');
+    h.key('Enter');
+    await tick();
+    assert.deepEqual(h.calls, ['Spring sale']);
+    // With the edit closed, another field with the keyboard up hides the header as before.
+    const other = document.createElement('input');
+    document.body.appendChild(other);
+    other.focus();
+    size(390, 470);
+    await tick();
+    assert.equal(header().hidden, true, 'the keyboard hides the header when no rename is open');
+    other.remove();
+    h.done();
+  } finally {
+    w.matchMedia = oldMatch;
+    size(1024, 768);
+  }
+});

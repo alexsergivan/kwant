@@ -442,11 +442,15 @@ export const ThreadHeader: React.FC<ThreadHeaderProps> = ({ thread, badge, deleg
     void act('rename', () => onRename(next)).finally(() => setSaving(null));
   };
 
+  // The phone keyboard hides the header, except while its own Rename field is open: that field is what the keyboard
+  // is for, and hiding it would blur it and close the edit as soon as it opened.
+  const hideForKeyboard = keyboardUp && draft === null;
+
   return (
     <div
-      hidden={keyboardUp}
+      hidden={hideForKeyboard}
       data-thread-header
-      className={`${keyboardUp ? 'hidden' : 'flex'} px-3 sm:px-6 py-2 border-b border-zinc-800/80 bg-zinc-900/20 flex-wrap items-center gap-x-3 gap-y-1.5 text-meta`}
+      className={`${hideForKeyboard ? 'hidden' : 'flex'} px-3 sm:px-6 py-2 border-b border-zinc-800/80 bg-zinc-900/20 flex-wrap items-center gap-x-3 gap-y-1.5 text-meta`}
     >
       <button
         type="button"
@@ -477,7 +481,7 @@ export const ThreadHeader: React.FC<ThreadHeaderProps> = ({ thread, badge, deleg
               }
             }}
             onBlur={() => finishRename(true)}
-            className="min-w-0 flex-1 max-w-md -my-px px-1.5 py-0 rounded-md bg-zinc-950/60 border border-sky-500/60 text-zinc-100 font-medium leading-[inherit] outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40"
+            className="min-w-0 flex-1 max-w-xs -my-px px-1.5 py-0 rounded-md bg-zinc-950/60 border border-sky-500/60 text-zinc-100 font-medium leading-[inherit] outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40"
           />
         ) : (
           <>
@@ -491,7 +495,7 @@ export const ThreadHeader: React.FC<ThreadHeaderProps> = ({ thread, badge, deleg
                 disabled={busy !== null}
                 aria-label="Rename"
                 title="Rename"
-                className="shrink-0 inline-flex items-center justify-center w-6 h-6 -my-1 rounded-md text-zinc-500 hover:text-zinc-100 hover:bg-zinc-800/80 disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
+                className="relative before:absolute before:-inset-2.5 before:content-[''] shrink-0 inline-flex items-center justify-center w-6 h-6 -my-1 rounded-md text-zinc-500 hover:text-zinc-100 hover:bg-zinc-800/80 disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
               >
                 <Pencil size={12} aria-hidden="true" />
               </button>
