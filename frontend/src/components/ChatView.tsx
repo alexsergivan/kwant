@@ -3061,8 +3061,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
   const layerPhase: DropPhase | null = livePhase ?? exiting;
   const composerLit = livePhase === 'over';
-  const toolDesk = 'w-11 h-11 sm:w-9 sm:h-9 text-zinc-300 hover:text-zinc-50 hover:bg-white/[0.08] focus-visible:outline-sky-400';
-  const toolPhone = 'w-11 h-11 text-[#a39dcc] hover:text-zinc-100 hover:bg-white/[0.06] active:bg-white/[0.06] focus-visible:outline-[#b8adff]';
+  const toolDesk = 'w-11 h-11 sm:w-9 sm:h-9 text-zinc-300 hover:text-zinc-50 hover:bg-ink/[0.08] focus-visible:outline-sky-400';
+  const toolPhone = 'w-11 h-11 text-muted hover:text-zinc-100 hover:bg-ink/[0.06] active:bg-ink/[0.06] focus-visible:outline-[#b8adff]';
   // Phone hint row (spec A2): no "@ mention · attach files" on touch, and "Answers:" only where it isn't
   // obvious (channels and team chats, or a direct chat with an @mention typed).
   const showAnswers = !ideaMode && (!phone || home?.kind !== 'bot' || target.kind === 'mention');
@@ -3262,7 +3262,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 <button
                   type="button"
                   onClick={onManageTeam}
-                  className={`kw-head-btn ${headPhone} flex items-center justify-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium text-zinc-200 bg-white/[0.04] hover:bg-white/[0.09] hover:text-zinc-50 border border-hairline-strong transition-colors cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400`}
+                  className={`kw-head-btn ${headPhone} flex items-center justify-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium text-zinc-200 bg-ink/[0.04] hover:bg-ink/[0.09] hover:text-zinc-50 border border-hairline-strong transition-colors cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400`}
                   title="Team members and settings"
                   aria-label="Manage team"
                 >
@@ -3277,7 +3277,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             <button
               type="button"
               onClick={onEditInstructions}
-              className={`kw-head-btn ${headPhone} flex items-center justify-center gap-1.5 max-md:min-w-11 px-2.5 py-1 rounded-lg text-xs font-medium text-zinc-200 bg-white/[0.04] hover:bg-white/[0.09] hover:text-zinc-50 border border-hairline-strong transition-colors cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400`}
+              className={`kw-head-btn ${headPhone} flex items-center justify-center gap-1.5 max-md:min-w-11 px-2.5 py-1 rounded-lg text-xs font-medium text-zinc-200 bg-ink/[0.04] hover:bg-ink/[0.09] hover:text-zinc-50 border border-hairline-strong transition-colors cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400`}
               title="Pin instructions every bot reads in this channel"
               aria-label="Pin instructions"
             >
@@ -3290,7 +3290,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             <button
               type="button"
               onClick={onEditKwant}
-              className={`kw-head-btn ${headPhone} flex items-center justify-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium text-zinc-200 bg-white/[0.04] hover:bg-white/[0.09] hover:text-zinc-50 border border-hairline-strong transition-colors cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400`}
+              className={`kw-head-btn ${headPhone} flex items-center justify-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium text-zinc-200 bg-ink/[0.04] hover:bg-ink/[0.09] hover:text-zinc-50 border border-hairline-strong transition-colors cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400`}
               title={`Edit ${title}'s name, avatar, model and persona`}
               aria-label={`Edit ${title}`}
             >
@@ -3310,7 +3310,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             className={`kw-head-btn ${headPhone} max-sm:rounded-lg flex items-center justify-center gap-1.5 max-md:min-w-11 px-2.5 py-1 rounded-full text-xs font-medium transition-colors border cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 ${
               vmOpen
                 ? 'text-sky-200 bg-sky-400/15 border-sky-300/40'
-                : 'text-zinc-200 bg-white/[0.04] hover:bg-white/[0.09] border-hairline-strong hover:text-zinc-50'
+                : 'text-zinc-200 bg-ink/[0.04] hover:bg-ink/[0.09] border-hairline-strong hover:text-zinc-50'
             }`}
             title="Show or hide the bot's browser"
             aria-label="Bot browser"
@@ -3685,8 +3685,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
           data-composer-form
           data-stacked={phone ? String(stacked) : undefined}
           className={`relative max-w-4xl mx-auto flex flex-wrap items-end ${stacked ? 'gap-x-1.5 gap-y-1' : 'gap-1.5'} border rounded-2xl p-2 transition-colors ${
-            phone ? 'bg-[#1a1538]' : 'bg-surface-raised shadow-raised'
-          } ${phone ? 'border-white/10 focus-within:border-[#6c58e0]/70' : 'border-hairline-strong focus-within:border-sky-400/50'}${
+            phone ? 'bg-surface-raised' : 'bg-surface-raised shadow-raised'
+          } ${phone ? 'border-ink/10 focus-within:border-accent/70' : 'border-hairline-strong focus-within:border-sky-400/50'}${
             layerPhase ? ' kw-dd-raised' : ''
           }${composerLit ? ' kw-dd-lit' : ''}`}
           data-drop-lit={composerLit ? 'true' : undefined}
@@ -3750,7 +3750,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 aria-selected="true"
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={completeIdea}
-                className="w-full flex items-center gap-2.5 px-2.5 min-h-11 sm:min-h-9 rounded-lg bg-white/[0.06] text-left text-sm text-zinc-100 hover:bg-white/[0.08]"
+                className="w-full flex items-center gap-2.5 px-2.5 min-h-11 sm:min-h-9 rounded-lg bg-ink/[0.06] text-left text-sm text-zinc-100 hover:bg-ink/[0.08]"
               >
                 <JarIcon size={15} className="text-info shrink-0" />
                 <span className="font-semibold text-info">/idea</span>
@@ -3814,7 +3814,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
             className={
               phone
-                ? `${stacked ? 'basis-full w-full py-2' : 'flex-1 py-2.5'} min-w-0 bg-transparent px-3 text-base leading-6 text-zinc-50 placeholder:text-[#8f88bb] placeholder:whitespace-nowrap placeholder:overflow-hidden placeholder:text-ellipsis focus:outline-none resize-none max-h-40 font-sans`
+                ? `${stacked ? 'basis-full w-full py-2' : 'flex-1 py-2.5'} min-w-0 bg-transparent px-3 text-base leading-6 text-zinc-50 placeholder:text-muted placeholder:whitespace-nowrap placeholder:overflow-hidden placeholder:text-ellipsis focus:outline-none resize-none max-h-40 font-sans`
                 : 'flex-1 min-w-0 bg-transparent px-3 py-1.5 text-body text-zinc-50 placeholder-zinc-400 focus:outline-none resize-none max-h-40 font-sans'
             }
           />
@@ -3862,7 +3862,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             }}
             title="Mention a bot: it answers instead of the default"
             aria-label="Mention a bot"
-            className={`relative ${phone ? toolPhone : 'w-11 h-11 sm:w-9 sm:h-9 text-zinc-300 hover:text-zinc-50 hover:bg-white/[0.08] focus-visible:outline-sky-400'} rounded-xl flex items-center justify-center flex-shrink-0 transition-colors focus-visible:outline focus-visible:outline-2`}
+            className={`relative ${phone ? toolPhone : 'w-11 h-11 sm:w-9 sm:h-9 text-zinc-300 hover:text-zinc-50 hover:bg-ink/[0.08] focus-visible:outline-sky-400'} rounded-xl flex items-center justify-center flex-shrink-0 transition-colors focus-visible:outline focus-visible:outline-2`}
           >
             <AtSign size={phone ? 18 : 17} aria-hidden="true" />
             {/* Phone (spec A5): "New" anchors to the @ button's column, centred over the "@", never on an Ask chip.
