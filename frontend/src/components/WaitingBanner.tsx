@@ -50,7 +50,7 @@ export function WaitingBanner({
               type="button"
               onClick={onShow}
               aria-label={`Go to ${bot}'s question`}
-              className="min-h-[32px] max-sm:min-h-[44px] inline-flex items-center gap-1 px-2.5 rounded-lg text-warn hover:bg-white/5 cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-300"
+              className="min-h-[32px] max-sm:min-h-[44px] inline-flex items-center gap-1 px-2.5 rounded-lg text-warn hover:bg-ink/5 cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-300"
             >
               <ArrowUp size={12} aria-hidden="true" /> Answer
             </button>
@@ -60,7 +60,7 @@ export function WaitingBanner({
               type="button"
               onClick={onStop}
               data-waiting-stop=""
-              className="min-h-[32px] max-sm:min-h-[44px] inline-flex items-center gap-1 px-2.5 rounded-lg text-zinc-300 hover:text-zinc-100 hover:bg-white/5 cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-rose-400"
+              className="min-h-[32px] max-sm:min-h-[44px] inline-flex items-center gap-1 px-2.5 rounded-lg text-zinc-300 hover:text-zinc-100 hover:bg-ink/5 cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-rose-400"
             >
               <Square size={10} className="fill-current" aria-hidden="true" />
               {stopLabel}

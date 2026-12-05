@@ -38,6 +38,7 @@ import { ClaudeIsolationRow } from './ClaudeIsolationRow';
 import { LayaStatusRow } from './LayaStatus';
 import { useAppUpdate } from './AppUpdateBanner';
 import { VersionCard } from './VersionCard';
+import { AppearanceSettings } from './AppearanceSettings';
 import { StarAskSettingsLink } from './StarAsk';
 import { ProactiveSettings, WORK_AHEAD_CAP_MAX, WORK_AHEAD_CAP_MIN, parseProactiveSettings } from '../decideFirst';
 import { IDEA_CAP_DEFAULT, IDEA_CAP_MAX, IDEA_CAP_MIN, ideaCapForSwitch, lastIdeaCap, parseIdeaCap, rememberIdeaCap } from '../ideaShell';
@@ -1216,6 +1217,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
             </fieldset>
           </div>
 
+          <div hidden={!show('appearance')} data-settings-page="appearance">
+            <AppearanceSettings legendClass={pageLegend('appearance')} topClass={pageTop} />
+          </div>
+
           <div hidden={!show('notifications')} data-settings-page="notifications">
             <fieldset className={`space-y-3 ${pageTop}`} data-settings-section>
               <legend className={pageLegend('notifications')}>
@@ -1373,7 +1378,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
             </div>
           )}
 
-          <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-zinc-800">
+          <div
+            className={`${paged && !finding && page === 'appearance' && !authRequired ? 'hidden' : 'flex'} items-center justify-end gap-2.5 pt-2 border-t border-zinc-800`}
+          >
             {authRequired && (
               <button
                 type="button"
@@ -1387,6 +1394,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
                 <LogOut size={13} /> Sign out
               </button>
             )}
+            {/* Appearance saves each control at once, so Cancel/Save would only mislead there. */}
+            {!(paged && !finding && page === 'appearance') && (
+            <>
             <button
               type="button"
               onClick={() => {
@@ -1405,6 +1415,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
             >
               {saving ? 'Saving…' : 'Save'}
             </button>
+            </>
+            )}
           </div>
         </div>
     </>,

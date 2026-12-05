@@ -242,11 +242,17 @@ const src = (f) => readFileSync(new URL(`../src/components/${f}`, import.meta.ur
 
 test('holo v2: a two-cycle 105deg linear foil at .8 slid by transform, a glint band on --mx; no conic', () => {
   const before = [...css.matchAll(/\.kw-sticker-holo::before \{[^}]*\}/g)].map((x) => x[0]).find((b) => b.includes('background'));
-  assert.match(before, /linear-gradient\(105deg/);
-  assert.match(before, /opacity: 0\.8;/);
+  // new-look-foundation: the foil and its per-theme opacity are look.json tokens (generated/look.css).
+  assert.match(before, /background: var\(--kw-holo-foil\)/);
+  assert.match(before, /opacity: var\(--kw-holo-foil-opacity\)/);
+  const look = readFileSync(new URL('../src/styles/generated/look.css', import.meta.url), 'utf8');
+  assert.match(look, /--kw-holo-foil:linear-gradient\(105deg, #ff6ec7 0%/);
+  assert.match(look, /\[data-theme="light"\]\{[^}]*--kw-holo-foil-opacity:0\.8;/);
   assert.match(before, /transform: translateX\(calc\(\(50% - var\(--mx\)\) \/ 4\)\)/);
   assert.doesNotMatch(css, /conic-gradient/);
-  assert.match([...css.matchAll(/\.kw-sticker-holo::after \{[^}]*\}/g)].at(-1)[0], /rgb\(255 255 255 \/ 0\.7\) var\(--mx\)/);
+  assert.match(css.match(/\n\.kw-sticker-holo::after \{\s*inset[^}]*\}/)[0], /var\(--kw-holo-glint\) var\(--mx\)/);
+  assert.match(look, /--kw-holo-glint:rgba\(255,255,255,0\.7\);/);
+  assert.match(css, /\[data-shine="off"\] \.kw-sticker-holo::after \{ background: none; \}/, 'Shine off: no glint');
   assert.match(css, /@keyframes kw-sticker-drift \{\s*from \{ transform: translateX\(calc\(\(50% - var\(--mx\)\) \/ 4 - 8%\)\); \}/);
 });
 
@@ -272,8 +278,8 @@ test('sidebar heads say "+ Team" / "+ Bot" / "+ Channel" with the full phrase as
   assert.match(s, /min-h-11 px-3 shrink-0 whitespace-nowrap/);
   assert.match(s, /whitespace-nowrap shrink-0">Bots \(/);
   // Working in the busy line is violet, like the avatar dot; never teal
-  assert.match(s, /'text-\[#b8adff\]'/);
-  assert.match(s, /'bg-\[#9d8fff\] kw-pulse'/);
+  assert.match(s, /'text-accent-ink'/);
+  assert.match(s, /'bg-accent kw-pulse'/);
 });
 
 test('composer: 44 px buttons on phones; "New" on @ clears when the picker opens and hides under it', () => {

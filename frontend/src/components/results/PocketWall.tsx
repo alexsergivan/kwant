@@ -626,7 +626,7 @@ const DownloadAll: React.FC<{ code: string; label: string; waiting: number; prim
       </button>
       {open && (
         <div id={menuId} className="kw-fade-in absolute left-0 top-full z-10 mt-1 min-w-full rounded-xl border border-hairline-strong bg-surface-raised p-1 shadow-card">
-          <a href={wallZipUrl(code, 'all')} download={`wall-${code}.zip`} onClick={() => setOpen(false)} className={`flex items-center gap-2 rounded-lg px-3 text-zinc-100 hover:bg-white/[0.05] kw-focus ${BTN}`} data-action="download-with-waiting">
+          <a href={wallZipUrl(code, 'all')} download={`wall-${code}.zip`} onClick={() => setOpen(false)} className={`flex items-center gap-2 rounded-lg px-3 text-zinc-100 hover:bg-ink/[0.05] kw-focus ${BTN}`} data-action="download-with-waiting">
             <Download size={14} aria-hidden="true" />
             Include the {num(waiting)} waiting
           </a>
@@ -731,7 +731,7 @@ const WallActions: React.FC<{
     <button
       type="button"
       onClick={() => onConfirm('delete')}
-      className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-3 font-medium text-zinc-300 hover:bg-white/[0.04] hover:text-zinc-100 kw-focus ${BTN} col-span-2 sm:ml-auto`}
+      className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-3 font-medium text-zinc-300 hover:bg-ink/[0.04] hover:text-zinc-100 kw-focus ${BTN} col-span-2 sm:ml-auto`}
       data-action="delete"
     >
       <Trash2 size={14} aria-hidden="true" />

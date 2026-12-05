@@ -822,10 +822,8 @@ test('TV used link (tv-link-used-copy): already used, one screen per link, Big s
 
 const tokens = (s) => Object.fromEntries([...s.matchAll(/--([a-z0-9-]+):\s*([^;]+);/g)].map((x) => [x[1], x[2].trim()]));
 const modern = readFileSync(new URL('../src/styles/modern.css', import.meta.url), 'utf8');
-const holo = () => {
-  const foil = modern.slice(modern.indexOf('.kw-sticker-holo::before {'));
-  return [...foil.slice(0, foil.indexOf('}')).matchAll(/#[0-9a-f]{6}/g)].map((x) => x[0]).slice(0, 5);
-};
+const look = JSON.parse(readFileSync(new URL('../src/styles/look.json', import.meta.url), 'utf8'));
+const holo = () => look.holo.foil.stops;
 
 test('wall.css: hex only in its token block, holo stops and plate match modern.css, the bar is static under reduced motion', () => {
   const s = css('wall/wall.css');
@@ -833,7 +831,8 @@ test('wall.css: hex only in its token block, holo stops and plate match modern.c
   assert.doesNotMatch(body, /#[0-9a-fA-F]{3,8}\b/);
   const v = tokens(s);
   assert.deepEqual([1, 2, 3, 4, 5].map((i) => v[`holo-${i}`]), holo());
-  assert.match(modern, new RegExp(`background: ${v['sticker-plate']};`));
+  assert.equal(v['sticker-plate'], look.holo.plate.dark);
+  assert.match(modern, /\.kw-sticker \{[^}]*background: var\(--kw-holo-plate\)/);
   const reduced = s.slice(s.lastIndexOf('prefers-reduced-motion'));
   assert.match(reduced, /\.bar2 i \{ transition: none; \}/);
   // Every tap target is at least 44 px.

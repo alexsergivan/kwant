@@ -199,7 +199,7 @@ export function statusDot(badge: Badge | null): { tone: 'working' | 'waiting' | 
 }
 
 const sheetRow =
-  'w-full min-h-[52px] flex items-center gap-3 px-4 text-left text-[15px] leading-5 text-zinc-100 hover:bg-white/[0.06] active:bg-white/[0.06] focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#b8adff]';
+  'w-full min-h-[52px] flex items-center gap-3 px-4 text-left text-[15px] leading-5 text-zinc-100 hover:bg-ink/[0.06] active:bg-ink/[0.06] focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#b8adff]';
 
 /**
  * Phone (spec A2): the bot's conversations folded into the header. Line 2 shows the open one
@@ -279,7 +279,7 @@ export const ThreadPicker: React.FC<ThreadBarProps> = ({
         aria-expanded={open}
         aria-label={`${label}${dot ? `, ${dot.label}` : ''}. Switch conversation with ${kwantName}`}
         // The line is 16 px; the ::after reaches up over the name and down to the header's edge for a thumb-sized target
-        className="relative flex items-center gap-1.5 min-w-0 max-w-full text-[13px] leading-4 text-[#a39dcc] hover:text-zinc-100 rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#b8adff] after:absolute after:-inset-x-1 after:-top-6 after:-bottom-3 after:content-['']"
+        className="relative flex items-center gap-1.5 min-w-0 max-w-full text-[13px] leading-4 text-muted hover:text-zinc-100 rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#b8adff] after:absolute after:-inset-x-1 after:-top-6 after:-bottom-3 after:content-['']"
       >
         {dot && (
           <span
@@ -300,14 +300,14 @@ export const ThreadPicker: React.FC<ThreadBarProps> = ({
               role="dialog"
               aria-modal="true"
               aria-label={`Conversations with ${kwantName}`}
-              className="kw-sheet relative max-h-[70vh] flex flex-col rounded-t-2xl bg-[#1a1538] border-t border-white/10 pb-[env(safe-area-inset-bottom)] shadow-2xl"
+              className="kw-sheet relative max-h-[70vh] flex flex-col rounded-t-2xl bg-[#1a1538] border-t border-ink/10 pb-[env(safe-area-inset-bottom)] shadow-2xl"
             >
               <div className="shrink-0 flex justify-center pt-2 pb-1" aria-hidden="true">
                 <span className="w-9 h-1 rounded-sm bg-[#3f3868]" />
               </div>
               <ul className="overflow-y-auto py-1" role="list">
                 <li>
-                  <button type="button" onClick={create} disabled={creating} className={`${sheetRow} text-[#b8adff] disabled:opacity-60`}>
+                  <button type="button" onClick={create} disabled={creating} className={`${sheetRow} text-accent-ink disabled:opacity-60`}>
                     {creating ? <Loader2 size={16} aria-hidden="true" className="animate-spin motion-reduce:animate-none" /> : <Plus size={16} aria-hidden="true" />}
                     <span>{creating ? 'Starting…' : 'New thread'}</span>
                   </button>
@@ -319,14 +319,14 @@ export const ThreadPicker: React.FC<ThreadBarProps> = ({
                 </li>
                 <li>
                   <button type="button" onClick={() => pick(onOpenDirect)} aria-current={!openThreadId ? 'page' : undefined} className={sheetRow}>
-                    <MessageSquare size={16} aria-hidden="true" className="shrink-0 text-[#a39dcc]" />
+                    <MessageSquare size={16} aria-hidden="true" className="shrink-0 text-muted" />
                     <span className="min-w-0 flex-1 truncate">Direct chat</span>
                     {directBadge && <StatusBadge badge={directBadge} />}
-                    {!openThreadId && <Check size={16} aria-hidden="true" className="shrink-0 text-[#b8adff]" />}
+                    {!openThreadId && <Check size={16} aria-hidden="true" className="shrink-0 text-accent-ink" />}
                   </button>
                 </li>
                 {threads === undefined && !error && (
-                  <li className="flex items-center gap-2 px-4 min-h-[52px] text-[13px] text-[#a39dcc]" aria-live="polite">
+                  <li className="flex items-center gap-2 px-4 min-h-[52px] text-[13px] text-muted" aria-live="polite">
                     <Loader2 size={14} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
                     Loading conversations…
                   </li>
@@ -354,7 +354,7 @@ export const ThreadPicker: React.FC<ThreadBarProps> = ({
                         {delegated ? (
                           <ArrowRightLeft size={16} aria-hidden="true" className="shrink-0 text-amber-300/90" />
                         ) : (
-                          <MessageSquare size={16} aria-hidden="true" className="shrink-0 text-[#a39dcc]" />
+                          <MessageSquare size={16} aria-hidden="true" className="shrink-0 text-muted" />
                         )}
                         <span className="min-w-0 flex-1 truncate">
                           <span className="sr-only">{delegated ? 'Delegated: ' : 'Conversation: '}</span>
@@ -362,14 +362,14 @@ export const ThreadPicker: React.FC<ThreadBarProps> = ({
                           {t.archived && <span className="sr-only"> (archived)</span>}
                         </span>
                         {b && <StatusBadge badge={b} />}
-                        {isOpen && <Check size={16} aria-hidden="true" className="shrink-0 text-[#b8adff]" />}
+                        {isOpen && <Check size={16} aria-hidden="true" className="shrink-0 text-accent-ink" />}
                       </button>
                     </li>
                   );
                 })}
                 {archivedCount > 0 && (
                   <li>
-                    <button type="button" onClick={onToggleArchived} aria-pressed={showArchived} className={`${sheetRow} text-[#a39dcc]`}>
+                    <button type="button" onClick={onToggleArchived} aria-pressed={showArchived} className={`${sheetRow} text-muted`}>
                       <Archive size={16} aria-hidden="true" />
                       <span>{showArchived ? 'Hide archived' : `Archived (${archivedCount})`}</span>
                     </button>

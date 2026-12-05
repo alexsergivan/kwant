@@ -62,7 +62,7 @@ export const IdeaDropToast: React.FC<{
         onBlur={() => (held.current = false)}
         className="pointer-events-auto flex items-center gap-2 max-w-md w-full sm:w-auto pl-4 pr-2 py-2 rounded-xl border border-[#2c2552] bg-[#1a1538] shadow-2xl shadow-black/50"
       >
-        <span className={`min-w-0 flex-1 text-xs break-words ${state === 'undo_failed' ? 'text-rose-300' : 'text-[#ecebfa]'}`}>{text}</span>
+        <span className={`min-w-0 flex-1 text-xs break-words ${state === 'undo_failed' ? 'text-rose-300' : 'text-ink'}`}>{text}</span>
         {(state === 'dropped' || state === 'undoing') && (
           <button
             type="button"
@@ -80,13 +80,13 @@ export const IdeaDropToast: React.FC<{
           <button
             type="button"
             onClick={onOpenJar}
-            className={`shrink-0 min-h-[44px] sm:min-h-[36px] px-3 rounded-lg text-xs font-semibold text-[#b8adff] hover:bg-sky-500/10 ${focusRing}`}
+            className={`shrink-0 min-h-[44px] sm:min-h-[36px] px-3 rounded-lg text-xs font-semibold text-accent-ink hover:bg-sky-500/10 ${focusRing}`}
             data-idea-open-jar
           >
             Open jar
           </button>
         )}
-        <button type="button" onClick={close} aria-label="Close" className={`shrink-0 grid place-items-center min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 p-1.5 rounded-lg text-[#a39dcc] hover:text-white hover:bg-white/5 ${focusRing}`}>
+        <button type="button" onClick={close} aria-label="Close" className={`shrink-0 grid place-items-center min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 p-1.5 rounded-lg text-muted hover:text-ink hover:bg-ink/5 ${focusRing}`}>
           <X size={14} aria-hidden="true" />
         </button>
       </div>
