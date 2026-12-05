@@ -1,4 +1,4 @@
-//! `kwnt setup` and the app's Setup checklist: installs what kwant needs on a Mac or a Linux
+//! `kwnt setup` and the app's Setup checklist: installs what kwant needs on a Mac, Linux, or Windows
 //! machine. Everything it runs itself goes into the person's own folders (Laya in the kwant data
 //! folder, CLIs in `~/.local` or their installers' own folders, a private Chromium in the
 //! Playwright cache). Anything that needs admin rights (apt, dnf, Docker on Linux) is only shown,
