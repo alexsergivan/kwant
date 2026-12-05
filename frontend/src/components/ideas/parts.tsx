@@ -4,20 +4,20 @@ import { OwnerAvatar } from '../MissionBoardView';
 import { EFFORT_PIPS, EFFORT_WORD, IDEA_MAX, type IdeaEffort, type IdeaVerdict, VERDICT_WORD } from '../../ideas';
 
 export const focusRing = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 focus-visible:outline-offset-2';
-const btnBase = `inline-flex items-center justify-center gap-1.5 rounded-lg text-[13px] font-medium disabled:opacity-50 disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:cursor-not-allowed ${focusRing}`;
+const btnBase = `inline-flex items-center justify-center gap-1.5 rounded-lg text-ui font-medium disabled:opacity-50 disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:cursor-not-allowed ${focusRing}`;
 /** Phone targets are 44 px; desktop buttons 32 px (pointer). */
 export const btn = {
   primary: `${btnBase} kw-btn-primary min-h-[44px] sm:min-h-[32px] px-3.5`,
-  secondary: `${btnBase} min-h-[44px] sm:min-h-[32px] px-3 border border-white/[0.14] bg-white/[0.03] text-[#ecebfa] hover:bg-white/[0.07]`,
-  quiet: `${btnBase} min-h-[44px] sm:min-h-[32px] px-2.5 text-[#bcb7de] hover:text-[#f7f6ff] hover:bg-white/[0.06]`,
+  secondary: `${btnBase} min-h-[44px] sm:min-h-[32px] px-3 border border-ink/[0.14] bg-ink/[0.03] text-ink hover:bg-ink/[0.07]`,
+  quiet: `${btnBase} min-h-[44px] sm:min-h-[32px] px-2.5 text-muted hover:text-ink hover:bg-ink/[0.06]`,
 };
 
 /** A busy icon: spins, except under reduced motion (spec §7). */
 export const Spinner: React.FC<{ size?: number }> = ({ size = 14 }) => <Loader2 size={size} aria-hidden="true" className="animate-spin motion-reduce:animate-none" />;
 
 const VERDICT_STYLE: Record<IdeaVerdict, { cls: string; Icon: typeof ThumbsUp }> = {
-  worth_it: { cls: 'text-teal-300 border-teal-400/30 bg-teal-400/10', Icon: ThumbsUp },
-  maybe: { cls: 'text-amber-300 border-amber-300/35 bg-amber-300/10', Icon: CircleHelp },
+  worth_it: { cls: 'text-ok border-ok/30 bg-ok/10', Icon: ThumbsUp },
+  maybe: { cls: 'text-warn border-warn/35 bg-warn/10', Icon: CircleHelp },
   not_now: { cls: 'text-zinc-300 border-zinc-700 bg-zinc-800', Icon: CirclePause },
 };
 
@@ -28,7 +28,7 @@ export const VerdictPill: React.FC<{ verdict: IdeaVerdict; small?: boolean }> = 
     <span
       aria-label={`Verdict: ${VERDICT_WORD[verdict]}`}
       data-verdict={verdict}
-      className={`inline-flex items-center gap-1.5 shrink-0 rounded-lg border font-semibold ${small ? 'h-6 px-2 text-[12px]' : 'h-7 px-2.5 text-[13px]'} ${cls}`}
+      className={`inline-flex items-center gap-1.5 shrink-0 rounded-lg border font-semibold ${small ? 'h-6 px-2 text-meta' : 'h-7 px-2.5 text-ui'} ${cls}`}
     >
       <Icon size={small ? 13 : 14} aria-hidden="true" />
       <span aria-hidden="true">{VERDICT_WORD[verdict]}</span>
@@ -38,15 +38,15 @@ export const VerdictPill: React.FC<{ verdict: IdeaVerdict; small?: boolean }> = 
 
 /** "Effort ▮▮▮ L · large"; the pips are decoration, "Effort: large" is what's read. */
 export const Effort: React.FC<{ effort: IdeaEffort; label?: boolean; word?: boolean }> = ({ effort, label = true, word = true }) => (
-  <span className="inline-flex items-center gap-1.5 text-[12px] text-[#a39dcc] shrink-0" data-effort={effort}>
+  <span className="inline-flex items-center gap-1.5 text-meta text-muted shrink-0" data-effort={effort}>
     <span className="sr-only">Effort: {EFFORT_WORD[effort]}</span>
     {label && <span aria-hidden="true">Effort</span>}
     <span aria-hidden="true" className="inline-flex gap-[2px]">
       {[1, 2, 3].map((p) => (
-        <span key={p} className="inline-block w-[6px] h-[10px] rounded-[1px]" style={{ background: p <= EFFORT_PIPS[effort] ? '#b8adff' : '#3a3366' }} />
+        <span key={p} className="inline-block w-[6px] h-[10px] rounded-[1px]" style={{ background: p <= EFFORT_PIPS[effort] ? 'rgb(var(--kw-sky-300))' : 'rgb(var(--kw-zinc-700))' }} />
       ))}
     </span>
-    <span aria-hidden="true" className="font-semibold text-[#ecebfa]">
+    <span aria-hidden="true" className="font-semibold text-ink">
       {effort}
     </span>
     {word && <span aria-hidden="true">· {EFFORT_WORD[effort]}</span>}
@@ -57,7 +57,7 @@ export const Effort: React.FC<{ effort: IdeaEffort; label?: boolean; word?: bool
 export const BotFace: React.FC<{ kwantId: string | null; name: string; size?: number; peeking?: boolean }> = ({ kwantId, name, size = 20, peeking = false }) => (
   <span className="relative inline-flex shrink-0" data-peeking={peeking || undefined}>
     <OwnerAvatar kwantId={kwantId} name={name} size={size} />
-    {peeking && <span aria-hidden="true" className="absolute -inset-[3px] rounded-[9px] pointer-events-none" style={{ boxShadow: '0 0 0 2px #9d8fff, 0 0 8px rgb(157 143 255 / .55)' }} />}
+    {peeking && <span aria-hidden="true" className="absolute -inset-[3px] rounded-[9px] pointer-events-none" style={{ boxShadow: '0 0 0 2px rgb(var(--kw-accent-rgb)), 0 0 8px rgb(157 143 255 / .55)' }} />}
   </span>
 );
 
@@ -85,7 +85,7 @@ export const IdeaText: React.FC<{ text: string; botNames: string[]; lines?: numb
       >
         {parts.map((p, i) =>
           p.mention ? (
-            <span key={i} className="text-[#b8adff] font-medium" data-mention>
+            <span key={i} className="text-accent-ink font-medium" data-mention>
               {p.text}
             </span>
           ) : (
@@ -94,7 +94,7 @@ export const IdeaText: React.FC<{ text: string; botNames: string[]; lines?: numb
         )}
       </p>
       {(clamped || open) && (
-        <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} className={`mt-0.5 text-[12px] text-[#b8adff] hover:underline rounded ${focusRing}`}>
+        <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} className={`mt-0.5 text-meta text-accent-ink hover:underline rounded ${focusRing}`}>
           {open ? 'less' : 'more'}
         </button>
       )}
@@ -127,12 +127,12 @@ export const InfoLine: React.FC<{ tone: 'sky' | 'zinc' | 'rose'; children: React
     tone === 'sky'
       ? 'border-sky-300/30 bg-sky-300/10 text-sky-100'
       : tone === 'rose'
-        ? 'border-rose-300/35 bg-rose-300/[0.12] text-rose-100'
-        : 'border-white/[0.14] bg-white/[0.03] text-[#bcb7de]';
+        ? 'border-bad/35 bg-bad/[0.12] text-bad'
+        : 'border-ink/[0.14] bg-ink/[0.03] text-muted';
   const Icon = tone === 'rose' ? TriangleAlert : Info;
   return (
-    <div role={tone === 'rose' ? 'alert' : 'status'} className={`flex items-start gap-2 px-3 py-2 rounded-lg border text-[13px] leading-5 ${cls} ${className}`} data-info={tone}>
-      <Icon size={14} aria-hidden="true" className={`mt-[3px] shrink-0 ${tone === 'sky' ? 'text-sky-300' : tone === 'rose' ? 'text-rose-300' : 'text-zinc-400'}`} />
+    <div role={tone === 'rose' ? 'alert' : 'status'} className={`flex items-start gap-2 px-3 py-2 rounded-lg border text-ui leading-5 ${cls} ${className}`} data-info={tone}>
+      <Icon size={14} aria-hidden="true" className={`mt-[3px] shrink-0 ${tone === 'sky' ? 'text-sky-300' : tone === 'rose' ? 'text-bad' : 'text-zinc-400'}`} />
       <span className="min-w-0 flex-1 break-words">{children}</span>
       {action}
     </div>
@@ -185,7 +185,7 @@ export const IdeaMenu: React.FC<{ label: string; items: { key: string; label: st
         onClick={() => {
           if (!disabled) setOpen((v) => !v);
         }}
-        className={`grid place-items-center w-11 h-11 sm:w-8 sm:h-8 rounded-lg text-[#a39dcc] hover:text-[#f7f6ff] hover:bg-white/[0.06] aria-disabled:opacity-50 aria-disabled:cursor-not-allowed ${focusRing}`}
+        className={`grid place-items-center w-11 h-11 sm:w-8 sm:h-8 rounded-lg text-muted hover:text-ink hover:bg-ink/[0.06] aria-disabled:opacity-50 aria-disabled:cursor-not-allowed ${focusRing}`}
         data-idea-menu
       >
         <MoreHorizontal size={16} aria-hidden="true" />
@@ -203,7 +203,7 @@ export const IdeaMenu: React.FC<{ label: string; items: { key: string; label: st
               btnRef.current?.focus();
             }
           }}
-          className="absolute right-0 top-full mt-1 z-20 min-w-[140px] p-1 rounded-xl border border-white/[0.14] bg-[#231d4b] shadow-2xl shadow-black/50"
+          className="absolute right-0 top-full mt-1 z-20 min-w-[140px] p-1 rounded-xl border border-ink/[0.14] bg-overlay shadow-2xl shadow-black/50"
         >
           {items.map((it) => (
             <button
@@ -213,7 +213,7 @@ export const IdeaMenu: React.FC<{ label: string; items: { key: string; label: st
                 setOpen(false);
                 it.onSelect();
               }}
-              className={`w-full text-left px-3 min-h-[44px] sm:min-h-[32px] rounded-lg text-[13px] ${it.danger ? 'text-rose-300 hover:bg-rose-400/10' : 'text-[#ecebfa] hover:bg-white/[0.07]'} ${focusRing}`}
+              className={`w-full text-left px-3 min-h-[44px] sm:min-h-[32px] rounded-lg text-ui ${it.danger ? 'text-bad hover:bg-bad/10' : 'text-ink hover:bg-ink/[0.07]'} ${focusRing}`}
               data-menu-item={it.key}
             >
               {it.label}
@@ -271,14 +271,14 @@ export const EditIdea: React.FC<{ initial: string; hasTake: boolean; busy: boole
             onCancel();
           }
         }}
-        className="w-full rounded-xl border border-[#7c6cf0] bg-[#0f0b22] px-3 py-2 text-[15px] leading-[22px] text-[#f7f6ff] focus:outline-none focus:ring-1 focus:ring-[#7c6cf0] resize-y"
+        className="w-full rounded-xl border border-sky-500 bg-sunken px-3 py-2 text-body leading-[22px] text-zinc-50 focus:outline-none focus:ring-1 focus:ring-sky-500 resize-y"
       />
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <span className={`text-[12px] tabular-nums ${over ? 'text-rose-300' : 'text-[#8d87b8]'}`} data-counter>
+        <span className={`text-meta tabular-nums ${over ? 'text-bad' : 'text-muted'}`} data-counter>
           {len.toLocaleString('en-US')} / {IDEA_MAX.toLocaleString('en-US')}
           {over ? ' · too long for the jar' : ''}
         </span>
-        <span className="text-[12px] text-[#a39dcc] flex-1 min-w-[180px]">{hasTake ? 'Saving clears this take, and a free bot looks again.' : 'Saving puts it back in the jar.'}</span>
+        <span className="text-meta text-muted flex-1 min-w-[180px]">{hasTake ? 'Saving clears this take, and a free bot looks again.' : 'Saving puts it back in the jar.'}</span>
         <button type="button" onClick={onCancel} className={btn.quiet}>
           Cancel
         </button>

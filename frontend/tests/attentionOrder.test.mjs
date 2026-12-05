@@ -94,7 +94,7 @@ test('desktop: pinned "Needs you · 3" (asks only) above Channels, copies with "
   assert.ok(block);
   assert.equal(block.querySelector('h2').getAttribute('aria-label'), 'Needs you, 3', '30z: only the asks (ranks 1–2) count');
   assert.match(block.querySelector('h2').textContent, /Needs you · 3/);
-  assert.match(block.querySelector('h2').getAttribute('class'), /text-amber-300/);
+  assert.match(block.querySelector('h2').getAttribute('class'), /text-warn/);
   const pins = [...block.querySelectorAll('[data-pin-row]')];
   assert.deepEqual(pins.map((p) => p.getAttribute('data-pin-row')), ['lin', 'pix', 'jun', 'iri']);
   // The block sits before Channels, and the team list still has every bot
@@ -150,7 +150,7 @@ test('phone Chats tab: Needs you, Stuck, Finished, Working, Waiting, then channe
   const head = (k) => d.querySelector(`#chats-${k}-head`).textContent;
   assert.deepEqual(['needs', 'stuck', 'finished', 'working', 'waiting'].map(head), ['Needs you · 2', 'Stuck · 1', 'Finished · 1', 'Working · 2', 'Waiting · 1']);
   assert.match(d.querySelector('#chats-needs-head').getAttribute('class'), /!text-warn/);
-  assert.match(d.querySelector('#chats-stuck-head').getAttribute('class'), /!text-rose-300/);
+  assert.match(d.querySelector('#chats-stuck-head').getAttribute('class'), /!text-bad/);
   const names = (k) => [...d.querySelectorAll(`[data-chats-section="${k}"] [data-bot-name]`)].map((n) => n.textContent);
   assert.deepEqual(names('working'), ['Rigel', 'Vega']);
   assert.deepEqual(names('direct'), ['Ada']);

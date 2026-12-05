@@ -93,9 +93,9 @@ test('(4) Inbox page "New" count: neutral for a finished routine run, amber only
     const c = newCount(inboxPage(props));
     assert.equal(c.textContent, '1 new');
     assert.doesNotMatch(c.getAttribute('class'), /amber/);
-    assert.match(c.getAttribute('class'), /bg-white\/10 text-zinc-200/);
+    assert.match(c.getAttribute('class'), /bg-ink\/10 text-zinc-200/);
   }
-  assert.match(newCount(inboxPage({ ask: true })).getAttribute('class'), /bg-amber-500 text-zinc-950/);
+  assert.match(newCount(inboxPage({ ask: true })).getAttribute('class'), /bg-warn-soft text-warn/);
   const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
   const at = (re) => app.search(re);
   assert.ok(at(/const inboxAsk = realAskCount\(attention\) > 0;/) > 0);

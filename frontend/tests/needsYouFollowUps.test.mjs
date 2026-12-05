@@ -48,13 +48,13 @@ test('(a) Inbox pill: neutral with only rank 3–4 rows (one finished routine ru
     const p = pill(doc({ attention }));
     assert.ok(p, 'the count still shows');
     assert.equal(p.textContent, '1 new');
-    assert.doesNotMatch(p.getAttribute('class'), /amber/, 'no amber when nothing needs you');
-    assert.match(p.getAttribute('class'), /bg-white\/10 text-zinc-200/);
+    assert.doesNotMatch(p.getAttribute('class'), /amber|warn/, 'no amber when nothing needs you');
+    assert.match(p.getAttribute('class'), /bg-ink\/10 text-zinc-200/);
     assert.equal(p.getAttribute('data-inbox-pill'), 'calm');
   }
   for (const attention of [[ask, review], [failed]]) {
     const p = pill(doc({ attention }));
-    assert.match(p.getAttribute('class'), /bg-amber-500 text-zinc-950/);
+    assert.match(p.getAttribute('class'), /bg-warn-soft text-warn/);
     assert.equal(p.getAttribute('data-inbox-pill'), 'ask');
   }
 });
@@ -68,9 +68,9 @@ const tabs = (tone) => tabBar(tone).querySelector('[data-tab="inbox"] [data-tab-
 test('(a) phone: the Inbox tab badge has a neutral tone (not amber) and App picks it by the same rank 1–2 rule', () => {
   const calm = tabs('neutral');
   assert.equal(calm.getAttribute('data-tone'), 'neutral');
-  assert.doesNotMatch(calm.getAttribute('class'), /fcd34d/);
+  assert.doesNotMatch(calm.getAttribute('class'), /\bbg-warn\b/);
   assert.equal(tabs('amber').getAttribute('data-tone'), 'amber');
-  assert.match(tabs('amber').getAttribute('class'), /fcd34d/);
+  assert.match(tabs('amber').getAttribute('class'), /\bbg-warn text-raised\b/);
   const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
   // Neutral reads "Inbox, 1 new" (Mira, design-check.md fix 1), like the desktop pill; amber keeps "waiting"
   assert.equal(tabBar('neutral', 'new').querySelector('[data-tab="inbox"]').getAttribute('aria-label'), 'Inbox, 1 new');

@@ -43,11 +43,11 @@ import { PHONE_QUERY } from '../layout';
 import { FolderStep, FoundChooseRow, FoundStep, GithubSourceBlock, GithubStep, type LocalState, foundPrimaryLabel } from './ImportSources';
 
 const btn =
-  'flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium text-zinc-300 border border-zinc-700/60 bg-zinc-800/60 hover:bg-zinc-700/70 hover:text-zinc-100 transition-colors disabled:opacity-50';
+  'flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-meta font-medium text-zinc-300 border border-zinc-700/60 bg-zinc-800/60 hover:bg-zinc-700/70 hover:text-zinc-100 transition-colors disabled:opacity-50';
 const primary =
-  'flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 transition-colors disabled:opacity-50';
+  'flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-meta font-medium text-white bg-sky-600 hover:bg-sky-700 transition-colors disabled:opacity-50';
 const danger =
-  'flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium text-white bg-rose-600 hover:bg-rose-700 transition-colors disabled:opacity-50';
+  'flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-meta font-medium text-bad bg-bad-soft hover:bg-bad/25 transition-colors disabled:opacity-50';
 const card = 'rounded-xl border border-zinc-800 bg-zinc-950/60';
 
 /** One line under each source in "Bring a bot from…". */
@@ -62,13 +62,13 @@ export const ErrorBox: React.FC<{ error: unknown; children?: React.ReactNode }> 
   const { title, detail } = importErrorText(error);
   const problems = error instanceof ImportError ? error.problems : [];
   return (
-    <div role="alert" className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 space-y-1.5">
-      <p className="flex items-center gap-2 text-xs font-medium text-rose-200">
+    <div role="alert" className="rounded-lg border border-bad/40 bg-bad/10 p-3 space-y-1.5">
+      <p className="flex items-center gap-2 text-meta font-medium text-bad">
         <AlertTriangle size={14} aria-hidden="true" /> {title}
       </p>
-      {detail && <p className="text-xs text-rose-100/80">{detail}</p>}
+      {detail && <p className="text-meta text-bad/80">{detail}</p>}
       {problems.length > 0 && (
-        <ul className="list-disc pl-5 text-xs text-rose-100/80">
+        <ul className="list-disc pl-5 text-meta text-bad/80">
           {problems.map((n, i) => <li key={i}>{n.message}</li>)}
         </ul>
       )}
@@ -93,17 +93,17 @@ export const SourceList: React.FC<{
   onGithub?: () => void;
 }> = ({ prompts, error, onPick, onUpload, onRetry, local = { kind: 'off' }, onFound, onFolder = null, onGithub }) => (
   <div className="space-y-3">
-    <p className="text-xs text-zinc-400">
+    <p className="text-meta text-zinc-400">
       Pick where your bot lives now. Nothing is created until you check a preview and press Import.
     </p>
     {onFound && <FoundChooseRow state={local} onOpen={onFound} card={card} />}
-    <h3 className="text-xs font-semibold text-zinc-300">Bring a bot from…</h3>
+    <h3 className="text-meta font-semibold text-zinc-300">Bring a bot from…</h3>
     {error ? (
       <ErrorBox error={error}>
         <button type="button" onClick={onRetry} className={btn}>Try again</button>
       </ErrorBox>
     ) : !prompts ? (
-      <p className="flex items-center gap-2 text-xs text-zinc-500" role="status">
+      <p className="flex items-center gap-2 text-meta text-zinc-500" role="status">
         <Loader2 size={13} className="animate-spin motion-reduce:animate-none" /> Loading…
       </p>
     ) : (
@@ -112,8 +112,8 @@ export const SourceList: React.FC<{
           <li key={p.id}>
             <button type="button" onClick={() => onPick(p)} className={row}>
               <span className="flex-1 min-w-0">
-                <span className="block text-sm font-medium text-zinc-100">{p.label}</span>
-                <span className="block text-[11px] text-zinc-500">{SOURCE_HINT[p.id] ?? 'Copy a message, paste the reply'}</span>
+                <span className="block text-ui font-medium text-zinc-100">{p.label}</span>
+                <span className="block text-meta text-zinc-500">{SOURCE_HINT[p.id] ?? 'Copy a message, paste the reply'}</span>
               </span>
               <ChevronRight size={16} className="text-zinc-500 shrink-0" aria-hidden="true" />
             </button>
@@ -121,14 +121,14 @@ export const SourceList: React.FC<{
         ))}
       </ul>
     )}
-    <h3 className="text-xs font-semibold text-zinc-300">Or bring files</h3>
+    <h3 className="text-meta font-semibold text-zinc-300">Or bring files</h3>
     <ul className="space-y-1.5">
       <li>
         <button type="button" onClick={onUpload} className={row}>
           <FileUp size={18} className="text-zinc-400 shrink-0" aria-hidden="true" />
           <span className="flex-1 min-w-0">
-            <span className="block text-sm font-medium text-zinc-100">Upload a file</span>
-            <span className="block text-[11px] text-zinc-500">One or several files: Claude Code subagents or SKILL.md, character cards, or Grok Bot, OpenMausBot or .kwant.json exports</span>
+            <span className="block text-ui font-medium text-zinc-100">Upload a file</span>
+            <span className="block text-meta text-zinc-500">One or several files: Claude Code subagents or SKILL.md, character cards, or Grok Bot, OpenMausBot or .kwant.json exports</span>
           </span>
           <ChevronRight size={16} className="text-zinc-500 shrink-0" aria-hidden="true" />
         </button>
@@ -138,8 +138,8 @@ export const SourceList: React.FC<{
           <button type="button" onClick={onFolder} className={row} data-folder-row>
             <Folder size={18} className="text-zinc-400 shrink-0" aria-hidden="true" />
             <span className="flex-1 min-w-0">
-              <span className="block text-sm font-medium text-zinc-100">Folder</span>
-              <span className="block text-[11px] text-zinc-500">A skills folder, or an OpenClaw, Hermes or Codex workspace</span>
+              <span className="block text-ui font-medium text-zinc-100">Folder</span>
+              <span className="block text-meta text-zinc-500">A skills folder, or an OpenClaw, Hermes or Codex workspace</span>
             </span>
             <ChevronRight size={16} className="text-zinc-500 shrink-0" aria-hidden="true" />
           </button>
@@ -150,8 +150,8 @@ export const SourceList: React.FC<{
           <button type="button" onClick={onGithub} className={row} data-github-row>
             <LinkIcon size={18} className="text-zinc-400 shrink-0" aria-hidden="true" />
             <span className="flex-1 min-w-0">
-              <span className="block text-sm font-medium text-zinc-100">GitHub link</span>
-              <span className="block text-[11px] text-zinc-500">A public repo of bots or skills. You see its licence first</span>
+              <span className="block text-ui font-medium text-zinc-100">GitHub link</span>
+              <span className="block text-meta text-zinc-500">A public repo of bots or skills. You see its licence first</span>
             </span>
             <ChevronRight size={16} className="text-zinc-500 shrink-0" aria-hidden="true" />
           </button>
@@ -170,14 +170,14 @@ export const PromptStep: React.FC<{
   onCopy: () => void;
 }> = ({ prompt, reply, onReply, copied, onCopy }) => (
   <div className="space-y-4">
-    <ol className="space-y-1.5 text-xs text-zinc-300 list-decimal pl-5">
+    <ol className="space-y-1.5 text-meta text-zinc-300 list-decimal pl-5">
       <li>{prompt.where_to_send}</li>
       <li>Copy the message below and send it to your bot.</li>
       <li>Copy everything your bot replies and paste it in the box at the bottom.</li>
     </ol>
     <div className={`${card} p-3 space-y-2`}>
       <div className="flex items-center justify-between gap-2">
-        <p className="text-xs font-medium text-zinc-300" id="import-prompt-label">Message for your bot</p>
+        <p className="text-meta font-medium text-zinc-300" id="import-prompt-label">Message for your bot</p>
         <button type="button" onClick={onCopy} className={copied ? `${btn} text-ok` : btn}>
           {copied ? <Check size={13} /> : <ClipboardCopy size={13} />} {copied ? 'Copied' : 'Copy'}
         </button>
@@ -185,13 +185,13 @@ export const PromptStep: React.FC<{
       <pre
         aria-labelledby="import-prompt-label"
         tabIndex={0}
-        className="max-h-40 overflow-y-auto whitespace-pre-wrap break-words text-[11px] leading-relaxed text-zinc-400 font-mono bg-zinc-900/60 rounded-lg p-2.5 select-text"
+        className="max-h-40 overflow-y-auto whitespace-pre-wrap break-words text-meta leading-relaxed text-zinc-400 font-mono bg-zinc-900/60 rounded-lg p-2.5 select-text"
       >
         {prompt.prompt}
       </pre>
     </div>
     <div>
-      <label htmlFor="import-reply" className="block text-xs font-medium text-zinc-300 mb-1">
+      <label htmlFor="import-reply" className="block text-meta font-medium text-zinc-300 mb-1">
         Your bot’s reply
       </label>
       <textarea
@@ -200,9 +200,9 @@ export const PromptStep: React.FC<{
         onChange={(e) => onReply(e.target.value)}
         rows={6}
         placeholder="Paste the whole reply here"
-        className="w-full bg-zinc-950 border border-zinc-800 focus:border-sky-500 rounded-lg px-3 py-2 text-xs text-zinc-100 font-mono focus:outline-none"
+        className="w-full bg-zinc-950 border border-zinc-800 focus:border-sky-500 rounded-lg px-3 py-2 text-meta text-zinc-100 font-mono focus:outline-none"
       />
-      {textTooLong(reply) && <p className="mt-1 text-[11px] text-rose-300">That’s longer than 256 KB. Paste only your bot’s reply.</p>}
+      {textTooLong(reply) && <p className="mt-1 text-meta text-bad">That’s longer than 256 KB. Paste only your bot’s reply.</p>}
     </div>
   </div>
 );
@@ -238,19 +238,19 @@ export const UploadStep: React.FC<{ files: File[]; onFiles: (f: File[]) => void;
         className={`rounded-xl border-2 border-dashed p-6 text-center space-y-2 ${over ? 'border-sky-500 bg-sky-500/5' : 'border-zinc-700'}`}
       >
         <Upload size={22} className="mx-auto text-zinc-500" aria-hidden="true" />
-        <p className="text-xs text-zinc-300 break-words" data-picked>{files.length ? pickedLabel(files) : 'Drop one or more files here, or'}</p>
+        <p className="text-meta text-zinc-300 break-words" data-picked>{files.length ? pickedLabel(files) : 'Drop one or more files here, or'}</p>
         <label className={`${btn} inline-flex cursor-pointer`}>
           {files.length ? 'Choose other files' : 'Choose files'}
           <input ref={inputRef} type="file" multiple accept={IMPORT_ACCEPT} className="sr-only" onChange={(e) => onFiles([...(e.target.files ?? [])])} />
         </label>
-        {one && fileTooBig(one.size) && <p className="text-[11px] text-rose-300">That file is over 20 MB, so it can’t be imported.</p>}
+        {one && fileTooBig(one.size) && <p className="text-meta text-bad">That file is over 20 MB, so it can’t be imported.</p>}
         {problem && (
-          <p className="text-[11px] text-rose-300" role="alert">
+          <p className="text-meta text-bad" role="alert">
             {problem}
           </p>
         )}
       </div>
-      <ul className="text-[11px] text-zinc-500 space-y-0.5 list-disc pl-5">
+      <ul className="text-meta text-zinc-500 space-y-0.5 list-disc pl-5">
         <li>Claude Code subagent (.md) or a SKILL.md</li>
         <li>Character card (.json or .png)</li>
         <li>Grok Bot or OpenMausBot export (.json)</li>
@@ -285,7 +285,7 @@ const ToolNoteItem: React.FC<{ note: ToolNote }> = ({ note }) => {
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
         aria-controls={listId}
-        className="underline underline-offset-2 text-amber-200 hover:text-amber-100 rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
+        className="underline underline-offset-2 text-warn hover:text-warn rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
       >
         {open ? 'Show less' : hidden > 0 ? 'Show all' : 'Show tool names'}
       </button>
@@ -293,7 +293,7 @@ const ToolNoteItem: React.FC<{ note: ToolNote }> = ({ note }) => {
         <ul id={listId} className="mt-1 space-y-0.5 pl-1 list-none">
           {note.apps.map((a) => (
             <li key={a.name} className="break-words">
-              <span className="text-amber-100">{a.name}</span>
+              <span className="text-warn">{a.name}</span>
               {a.tools.length > 1 || a.tools[0] !== a.name ? <span className="text-zinc-400">: {a.tools.join(', ')}</span> : null}
             </li>
           ))}
@@ -306,8 +306,8 @@ const ToolNoteItem: React.FC<{ note: ToolNote }> = ({ note }) => {
 const Notes: React.FC<{ items: string[]; tone: 'warn' | 'drop' | 'problem'; label: string }> = ({ items, tone, label }) =>
   items.length === 0 ? null : (
     <div>
-      <p className={`text-[11px] font-medium ${tone === 'problem' ? 'text-rose-300' : tone === 'warn' ? 'text-amber-300' : 'text-zinc-400'}`}>{label}</p>
-      <ul className={`list-disc pl-5 text-[11px] break-words ${tone === 'problem' ? 'text-rose-200/90' : tone === 'warn' ? 'text-amber-100/80' : 'text-zinc-500'}`}>
+      <p className={`text-meta font-medium ${tone === 'problem' ? 'text-bad' : tone === 'warn' ? 'text-warn' : 'text-zinc-400'}`}>{label}</p>
+      <ul className={`list-disc pl-5 text-meta break-words ${tone === 'problem' ? 'text-bad/90' : tone === 'warn' ? 'text-warn/80' : 'text-zinc-500'}`}>
         {items.map((m, i) => {
           const tools = tone === 'warn' ? toolNote(m) : null;
           return tools ? <ToolNoteItem key={i} note={tools} /> : <li key={i}>{m}</li>;
@@ -356,15 +356,15 @@ export const PreviewView: React.FC<{
     <div className="space-y-3">
       {github && <GithubSourceBlock github={github} />}
       {skillsOnly ? (
-        <p className="text-xs text-zinc-300">
+        <p className="text-meta text-zinc-300">
           No bots in this one. <strong className="font-semibold text-zinc-100">{plural(shared.length, 'skill')}</strong> will be added to {spaceName}.
         </p>
       ) : bots.length > 0 ? (
-        <p className="text-xs text-zinc-300">
+        <p className="text-meta text-zinc-300">
           {plural(kept, 'bot')} will be created{from ? ` from ${from}` : ''}. Untick any you don’t want.
         </p>
       ) : (
-        <p className="text-xs text-zinc-300" data-preview-empty>
+        <p className="text-meta text-zinc-300" data-preview-empty>
           Nothing here can be brought in: no bots and no skills.
         </p>
       )}
@@ -372,9 +372,9 @@ export const PreviewView: React.FC<{
         <div className={`${card} p-3`}>
           <ul className="flex flex-wrap items-center gap-1.5" aria-label="Skills">
             {shared.slice(0, SHOWN).map((k, i) => (
-              <li key={`${k.name}-${i}`} className="font-mono text-[11px] text-zinc-300 border border-zinc-700 rounded-full px-2 py-0.5">{k.name}</li>
+              <li key={`${k.name}-${i}`} className="font-mono text-meta text-zinc-300 bg-raised border-zinc-700 rounded-full px-2 py-0.5">{k.name}</li>
             ))}
-            {shared.length > SHOWN && <li className="text-[11px] text-zinc-500">and {shared.length - SHOWN} more</li>}
+            {shared.length > SHOWN && <li className="text-meta text-zinc-500">and {shared.length - SHOWN} more</li>}
           </ul>
         </div>
       )}
@@ -387,22 +387,22 @@ export const PreviewView: React.FC<{
               <label className="flex items-start gap-2.5 cursor-pointer max-md:min-h-11" data-bot-tick>
                 <input type="checkbox" checked={!off} onChange={() => onToggle(b.ref)} className="mt-0.5 accent-sky-500" aria-label={`Import ${b.name}`} />
                 <span className="flex-1 min-w-0">
-                  <span className="block text-sm font-medium text-zinc-100 break-words">{b.name}</span>
+                  <span className="block text-ui font-medium text-zinc-100 break-words">{b.name}</span>
                   {b.renamedFrom && (
-                    <span className="block text-[11px] text-amber-300">
+                    <span className="block text-meta text-warn">
                       Renamed from {b.renamedFrom}: that name is already taken here.
                     </span>
                   )}
-                  {b.title && <span className="block text-[11px] text-zinc-500">{b.title}</span>}
+                  {b.title && <span className="block text-meta text-zinc-500">{b.title}</span>}
                   {botFrom && (
-                    <span className="block text-[11px] text-zinc-500 break-all">
+                    <span className="block text-meta text-zinc-500 break-all">
                       From {botFrom.label} · <span className="font-mono">{botFrom.path}</span>
                     </span>
                   )}
                 </span>
               </label>
-              {b.excerpt && <p className="text-[11px] text-zinc-400 italic break-words">“{b.excerpt}”</p>}
-              <p className="text-[11px] text-zinc-500">
+              {b.excerpt && <p className="text-meta text-zinc-400 italic break-words">“{b.excerpt}”</p>}
+              <p className="text-meta text-zinc-500">
                 {plural(b.memories, 'memory', 'memories')} · {plural(b.skills, 'skill')} · {plural(b.routines, 'routine')}
               </p>
               <Notes items={b.problems} tone="problem" label="Must be fixed before importing" />
@@ -413,11 +413,11 @@ export const PreviewView: React.FC<{
         })}
       </ul>
       {!skillsOnly && skillFrom && teams.length === 0 && shared.length > 0 ? (
-        <p className="text-[11px] text-zinc-400">
+        <p className="text-meta text-zinc-400">
           Also: {plural(shared.length, 'shared skill')} from <span className="font-mono">{skillFrom.path}</span>.
         </p>
       ) : !skillsOnly && (teams.length > 0 || shared.length > 0) && (
-        <p className="text-[11px] text-zinc-400">
+        <p className="text-meta text-zinc-400">
           Also: {[teams.length ? plural(teams.length, 'team') : '', shared.length ? plural(shared.length, 'shared skill') : ''].filter(Boolean).join(' and ')}
           {teams.length ? ` (${teams.map((t) => t.name).join(', ')})` : ''}.
         </p>
@@ -425,7 +425,7 @@ export const PreviewView: React.FC<{
       <Notes items={general.warnings} tone="warn" label="Worth a look" />
       <Notes items={[...general.dropped, ...omitted]} tone="drop" label="Not brought over" />
       {(bots.length > 0 || shared.length > 0) && (
-        <p className="flex gap-2 text-[11px] text-zinc-400 rounded-lg bg-zinc-900/60 p-2.5">
+        <p className="flex gap-2 text-meta text-zinc-400 rounded-lg bg-zinc-900/60 p-2.5">
           <Info size={13} className="shrink-0 mt-px text-sky-400" aria-hidden="true" />
           <span>To keep you safe, imported bots start with no tools, their skills wait for your OK, and routines start paused. Keys are removed.</span>
         </p>
@@ -456,10 +456,10 @@ export const DoneView: React.FC<{ applied: Applied; undo: UndoState; onUndo: (fo
   if (undo.kind === 'undone') {
     return (
       <div className="space-y-2" role="status">
-        <p className="flex items-center gap-2 text-sm text-zinc-100">
+        <p className="flex items-center gap-2 text-ui text-zinc-100">
           <Undo2 size={16} className="text-sky-400" /> Import undone
         </p>
-        <p className="text-xs text-zinc-400">{names.length ? `${names.join(', ')} ${names.length === 1 ? 'was' : 'were'} removed.` : 'Everything it made was removed.'}</p>
+        <p className="text-meta text-zinc-400">{names.length ? `${names.join(', ')} ${names.length === 1 ? 'was' : 'were'} removed.` : 'Everything it made was removed.'}</p>
       </div>
     );
   }
@@ -472,29 +472,29 @@ export const DoneView: React.FC<{ applied: Applied; undo: UndoState; onUndo: (fo
   return (
     <div className="space-y-3">
       <div role="status" className="space-y-1">
-        <p className="flex items-center gap-2 text-sm text-zinc-100">
+        <p className="flex items-center gap-2 text-ui text-zinc-100">
           <Check size={16} className="text-ok" /> Imported {skillsOnly ? plural(c.skills.length, 'skill') : plural(names.length, 'bot')}
         </p>
         {github && (
-          <p className="text-[11px] text-zinc-400 break-words" data-github-done>
+          <p className="text-meta text-zinc-400 break-words" data-github-done>
             {githubFromLine(github)}
             {skillsOnly ? ' They wait for your OK in Settings › This space › Skills.' : ''}
           </p>
         )}
-        {names.length > 0 && <p className="text-xs text-zinc-300 break-words">{names.join(', ')}</p>}
-        {extras.length > 0 && <p className="text-[11px] text-zinc-500">Also {extras.join(', ')}.</p>}
+        {names.length > 0 && <p className="text-meta text-zinc-300 break-words">{names.join(', ')}</p>}
+        {extras.length > 0 && <p className="text-meta text-zinc-500">Also {extras.join(', ')}.</p>}
       </div>
       <Notes items={applied.warnings.map((n) => n.message)} tone="warn" label="Worth a look" />
       {!skillsOnly && (
         <>
-          <p className="text-[11px] text-zinc-400">Give them an account and tools in Settings › This space when you’re ready. Skills and routines are there to review.</p>
-          <p className="text-[11px] text-zinc-400">Tools you add to this space later will be on for these bots too.</p>
+          <p className="text-meta text-zinc-400">Give them an account and tools in Settings › This space when you’re ready. Skills and routines are there to review.</p>
+          <p className="text-meta text-zinc-400">Tools you add to this space later will be on for these bots too.</p>
         </>
       )}
-      {skillsOnly && !github && <p className="text-[11px] text-zinc-400">They wait for your OK in Settings › This space › Skills.</p>}
+      {skillsOnly && !github && <p className="text-meta text-zinc-400">They wait for your OK in Settings › This space › Skills.</p>}
       {undo.kind === 'confirm_edited' && (
-        <div role="alert" className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 space-y-2">
-          <p className="text-xs text-amber-100">
+        <div role="alert" className="rounded-lg border border-warn/40 bg-warn/10 p-3 space-y-2">
+          <p className="text-meta text-warn">
             {undo.names.join(', ')} changed since the import. Undo anyway removes {undo.names.length === 1 ? 'it' : 'them'} with your changes.
           </p>
           <div className="flex flex-wrap gap-2">
@@ -505,7 +505,7 @@ export const DoneView: React.FC<{ applied: Applied; undo: UndoState; onUndo: (fo
       )}
       {undo.kind === 'in_use' && (
         <div role="alert" className="rounded-lg border border-zinc-700 bg-zinc-900 p-3">
-          <p className="text-xs text-zinc-300">
+          <p className="text-meta text-zinc-300">
             {undo.names.length ? `${undo.names.join(', ')} ${undo.names.length === 1 ? 'has' : 'have'}` : 'Something it made has'} already been used, so this import can’t be undone in one step. Delete those bots yourself in Settings › This space › Bots.
           </p>
         </div>
@@ -791,7 +791,7 @@ export const ImportDialog: React.FC<Props> = ({ spaceName, onClose, onChanged, l
   };
   const title = step.kind === 'prompt' ? `Bring a bot from ${step.prompt.label}` : TITLES[step.kind] ?? `Import bots into ${spaceName}`;
 
-  const fb = phone ? 'flex-1 min-h-11 text-sm justify-center' : '';
+  const fb = phone ? 'flex-1 min-h-11 text-ui justify-center' : '';
   const cancel = (
     <button type="button" onClick={onClose} className={`${btn} ${fb}`}>
       Cancel
@@ -886,7 +886,7 @@ export const ImportDialog: React.FC<Props> = ({ spaceName, onClose, onChanged, l
 
   const iconBtn = phone ? 'w-11 h-11 flex items-center justify-center' : 'p-1.5';
   return (
-    <div className="kw-dialog fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex sm:items-center justify-center sm:p-4" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="kw-dialog fixed inset-0 z-50 bg-scrim backdrop-blur-sm flex sm:items-center justify-center sm:p-4" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div
         ref={dialogRef}
         onKeyDown={onTrapKey}
@@ -901,7 +901,7 @@ export const ImportDialog: React.FC<Props> = ({ spaceName, onClose, onChanged, l
               <ArrowLeft size={17} />
             </button>
           )}
-          <h2 id="import-title" className={`flex-1 min-w-0 text-sm font-semibold truncate ${phone && (step.kind === 'choose' || step.kind === 'done') ? 'pl-2' : ''}`}>{title}</h2>
+          <h2 id="import-title" className={`flex-1 min-w-0 text-ui font-semibold truncate ${phone && (step.kind === 'choose' || step.kind === 'done') ? 'pl-2' : ''}`}>{title}</h2>
           <button type="button" onClick={onClose} aria-label="Close" className={`${iconBtn} rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800`}>
             <X size={18} />
           </button>
@@ -996,7 +996,7 @@ export const ImportDialog: React.FC<Props> = ({ spaceName, onClose, onChanged, l
 
 /** Recent imports in this space, each with Undo while it still applies. */
 export const RecentImports: React.FC<{ records: ImportRecord[]; onUndo: (r: ImportRecord) => void; busyId: string | null }> = ({ records, onUndo, busyId }) => {
-  if (records.length === 0) return <p className="text-[11px] text-zinc-500">No imports yet.</p>;
+  if (records.length === 0) return <p className="text-meta text-zinc-500">No imports yet.</p>;
   return (
     <ul className="space-y-1.5">
       {records.slice(0, 10).map((r) => {
@@ -1004,8 +1004,8 @@ export const RecentImports: React.FC<{ records: ImportRecord[]; onUndo: (r: Impo
         return (
           <li key={r.id} className={`${card} flex items-center gap-3 p-2.5`}>
             <div className="flex-1 min-w-0">
-              <p className="text-xs text-zinc-200 truncate">{names.length ? names.join(', ') : 'Skills only'}</p>
-              <p className="text-[11px] text-zinc-500">
+              <p className="text-meta text-zinc-200 truncate">{names.length ? names.join(', ') : 'Skills only'}</p>
+              <p className="text-meta text-zinc-500">
                 {stampClock(r.created_at) ?? r.created_at}
                 {r.status === 'undone' ? ' · undone' : ''}
               </p>

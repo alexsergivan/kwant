@@ -266,3 +266,50 @@ test('the guard itself catches what it should and lets kwant tokens through', ()
   // (e) the retired stop, any case; the rgb tint is fine
   assert.equal(retired('x', 'from-[#7A62F0] #7a62f0 #745bef rgb(122 98 240 / 0.2)').length, 2);
 });
+
+// ---------------------------------------------------------------------------------------------------- both themes
+// new-look-foundation (PR A, plan.md D7): the Lantern tokens in src/styles/look.json, checked in both themes. Text
+// pairs need 4.5:1 (WCAG AA), control edges, the accent fill and the focus ring 3:1 against what they sit on.
+const look = JSON.parse(readFileSync(join(src, 'styles/look.json'), 'utf8'));
+const lum = (hex) => {
+  const [r, g, b] = rgbOf(hex).map((v) => {
+    const c = v / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+const ratio = (a, b) => {
+  const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p);
+  return (x + 0.05) / (y + 0.05);
+};
+
+for (const theme of ['dark', 'light']) {
+  test(`Lantern ${theme}: text, status, accent and focus clear WCAG AA on every surface`, () => {
+    const c = look.color[theme];
+    const r = look.ramps[theme];
+    const bad = [];
+    const need = (fg, bg, min, label) => {
+      const v = ratio(fg, bg);
+      if (v < min) bad.push(`${label}: ${v.toFixed(2)} < ${min}`);
+    };
+    for (const s of ['canvas', 'panel', 'raised', 'sunken', 'overlay']) {
+      for (const t of ['ink', 'ink2', 'muted', 'accentInk', 'ok', 'working', 'warn', 'bad']) need(c[t], c[s], 4.5, `${t} on ${s}`);
+      for (const t of ['borderControl', 'focus']) need(c[t], c[s], 3, `${t} on ${s}`);
+    }
+    need(c.onAccent, c.accent, 4.5, 'onAccent on accent');
+    need(c.onAccent, c.accentHover, 4.5, 'onAccent on accentHover');
+    for (const [t, s] of [['ok', 'okSoft'], ['working', 'workingSoft'], ['warn', 'warnSoft'], ['bad', 'badSoft'], ['accentInk', 'accentSoft']]) need(c[t], c[s], 4.5, `${t} on ${s}`);
+    // The ramp shades most text sits in today (A2 moves the rest onto ink/ink2/muted).
+    for (const sh of ['50', '100', '200', '300', '400']) need(r.zinc[sh], c.panel, 4.5, `zinc-${sh} on panel`);
+    for (const fam of ['sky', 'rose', 'amber', 'teal']) need(r[fam]['300'], c.panel, 4.5, `${fam}-300 on panel`);
+    need('#ffffff', r.sky['600'], 4.5, 'white on sky-600');
+    need('#ffffff', r.sky['700'], 4.5, 'white on sky-700');
+    assert.deepEqual(bad, []);
+  });
+}
+
+test('both themes name the same tokens and every ramp has all 11 shades', () => {
+  assert.deepEqual(Object.keys(look.color.light).sort(), Object.keys(look.color.dark).sort());
+  for (const theme of ['dark', 'light'])
+    for (const fam of ['zinc', 'sky', 'rose', 'amber', 'teal']) assert.deepEqual(Object.keys(look.ramps[theme][fam]), SHADES, `${theme} ${fam}`);
+});

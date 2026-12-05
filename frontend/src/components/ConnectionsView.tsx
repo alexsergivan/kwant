@@ -37,9 +37,9 @@ import { usePhoneLayout } from '../usePhoneLayout';
 import { ComposioTile, ComposioTileApi } from './ComposioTile';
 
 const TONES: Record<Tone, string> = {
-  amber: 'border-amber-500/30 bg-amber-500/10 text-amber-200',
-  emerald: 'border-teal-400/30 bg-teal-400/10 text-teal-200',
-  rose: 'border-rose-500/30 bg-rose-500/10 text-rose-200',
+  amber: 'border-warn/30 bg-warn/10 text-warn',
+  emerald: 'border-ok/30 bg-ok/10 text-ok',
+  rose: 'border-bad/30 bg-bad/10 text-bad',
   zinc: 'border-zinc-700 bg-zinc-800 text-zinc-300',
 };
 
@@ -52,17 +52,17 @@ const KIND_ICON: Record<string, React.ReactNode> = {
 };
 
 const actionBtn =
-  'inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[30px] px-3 py-1 rounded-lg text-xs font-medium transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
+  'inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[30px] px-3 py-1 rounded-lg text-meta font-medium transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
 const quietBtn = `${actionBtn} border border-zinc-700 bg-zinc-800/80 text-zinc-100 hover:bg-zinc-700 hover:border-zinc-600`;
 /** 34h: the row's one way back in, the same amber as a bot's suggestion card's "Sign in". */
 const signInBtn =
-  'inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-[32px] px-3 py-1 rounded-lg text-xs font-semibold bg-amber-500 text-zinc-950 hover:bg-amber-400 transition-colors disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500';
+  'inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-[32px] px-3 py-1 rounded-lg text-meta font-semibold bg-warn-soft text-warn hover:bg-warn/25 transition-colors disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500';
 
 /** 34h: a URL tool server kwnt can sign in to from its row (not Composio, which keeps its own sign-ins). */
 export const canSignInAgain = (c: Pick<Connection, 'id' | 'kind' | 'status' | 'logins_stored'>): boolean =>
   c.kind === 'mcp' && c.status === 'needs_sign_in' && c.logins_stored !== 'composio' && !!mcpServerId(c);
 const field =
-  'w-full min-h-[36px] px-2.5 py-1.5 bg-zinc-950 border border-zinc-800 rounded-lg text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-sky-500';
+  'w-full min-h-[36px] px-2.5 py-1.5 bg-zinc-950 border border-zinc-800 rounded-lg text-meta text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-sky-500';
 
 /** Where each kind is changed in the app. */
 export interface ManageLinks {
@@ -123,14 +123,14 @@ export const ConnectionRow: React.FC<ConnectionRowProps> = ({ c, now = Date.now(
         <span className="mt-0.5 shrink-0 text-zinc-400">{KIND_ICON[c.kind] ?? <Plug size={14} aria-hidden="true" />}</span>
         <div className="min-w-0 flex-1 basis-48">
           <div className="flex flex-wrap items-center gap-2">
-            <h4 id={`${id}-n`} className="text-sm font-medium text-zinc-100 break-all">
+            <h4 id={`${id}-n`} className="text-ui font-medium text-zinc-100 break-all">
               {c.name}
             </h4>
-            <span className={`inline-flex items-center px-1.5 py-px rounded border text-[11px] font-medium ${TONES[badge.tone]}`} data-status={c.status}>
+            <span className={`inline-flex items-center px-1.5 py-px rounded border text-meta font-medium ${TONES[badge.tone]}`} data-status={c.status}>
               {badge.label}
             </span>
             {c.production && (
-              <span className="inline-flex items-center px-1.5 py-px rounded border border-amber-400/40 bg-amber-500/10 text-[11px] font-medium text-amber-200" data-production-badge>
+              <span className="inline-flex items-center px-1.5 py-px rounded border border-warn/40 bg-warn/10 text-meta font-medium text-warn" data-production-badge>
                 Production
               </span>
             )}
@@ -140,8 +140,8 @@ export const ConnectionRow: React.FC<ConnectionRowProps> = ({ c, now = Date.now(
                 onClick={() => onNotes?.(c.name)}
                 disabled={!onNotes}
                 aria-label={`${notesChipText(c.notes.open)} about ${c.name}${c.notes.broke ? `, ${c.notes.broke} didn’t work` : ''}: show them`}
-                className={`inline-flex items-center gap-1 px-1.5 py-px rounded-md border text-[11px] font-medium hover:bg-zinc-800 disabled:hover:bg-transparent focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 ${
-                  c.notes.broke > 0 ? 'border-rose-300/40 text-rose-200' : 'border-zinc-700 text-zinc-300'
+                className={`inline-flex items-center gap-1 px-1.5 py-px rounded-md border text-meta font-medium hover:bg-zinc-800 disabled:hover:bg-transparent focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 ${
+                  c.notes.broke > 0 ? 'border-bad/40 text-bad' : 'border-zinc-700 text-zinc-300'
                 }`}
                 data-notes-chip={c.notes.broke > 0 ? 'broke' : 'open'}
               >
@@ -153,18 +153,18 @@ export const ConnectionRow: React.FC<ConnectionRowProps> = ({ c, now = Date.now(
           {c.detail &&
             (isRawCommand(c) ? (
               // A command or path says little to most people: it waits behind Details.
-              <details className="mt-0.5 text-xs text-zinc-400 group">
-                <summary className="inline-flex items-center gap-1 cursor-pointer select-none text-[11px] text-zinc-500 hover:text-zinc-300 list-none [&::-webkit-details-marker]:hidden">
+              <details className="mt-0.5 text-meta text-zinc-400 group">
+                <summary className="inline-flex items-center gap-1 cursor-pointer select-none text-meta text-zinc-500 hover:text-zinc-300 list-none [&::-webkit-details-marker]:hidden">
                   <ChevronRight size={11} className="transition-transform group-open:rotate-90 motion-reduce:transition-none" aria-hidden="true" />
                   Details
                 </summary>
-                <code className="mt-1 block font-mono text-[11px] text-zinc-400 break-all">{c.detail}</code>
+                <code className="mt-1 block font-mono text-meta text-zinc-400 break-all">{c.detail}</code>
               </details>
             ) : (
-              <p className="mt-0.5 text-xs text-zinc-400 break-all">{c.detail}</p>
+              <p className="mt-0.5 text-meta text-zinc-400 break-all">{c.detail}</p>
             ))}
-          {status && <p className={`mt-1 text-xs ${c.status === 'error' ? 'text-rose-300' : 'text-amber-200'} break-words`}>{status}</p>}
-          <dl className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-zinc-400">
+          {status && <p className={`mt-1 text-meta ${c.status === 'error' ? 'text-bad' : 'text-warn'} break-words`}>{status}</p>}
+          <dl className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-meta text-zinc-400">
             <div className="flex items-center gap-1">
               <dt className="sr-only">Used by</dt>
               <Bot size={11} aria-hidden="true" />
@@ -174,7 +174,7 @@ export const ConnectionRow: React.FC<ConnectionRowProps> = ({ c, now = Date.now(
               <dt className="sr-only">Last check</dt>
               <dd>{c.last_check ? `Checked ${relativeTime(c.last_check, now)}` : 'Never checked'}</dd>
             </div>
-            <div className={composio ? 'text-amber-200' : undefined}>
+            <div className={composio ? 'text-warn' : undefined}>
               <dt className="sr-only">Where the login is stored</dt>
               <dd className="flex items-center gap-1">
                 {composio ? <AlertTriangle size={11} aria-hidden="true" /> : <Lock size={11} aria-hidden="true" />}
@@ -196,7 +196,7 @@ export const ConnectionRow: React.FC<ConnectionRowProps> = ({ c, now = Date.now(
               <label className={`${quietBtn} cursor-pointer has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-sky-500`} title="Steps that use a production connection always ask you while Dev mode is on.">
                 <input
                   type="checkbox"
-                  className="accent-amber-400"
+                  className="accent-warn"
                   checked={!!c.production}
                   disabled={markingProduction}
                   onChange={(e) => onProduction(c, e.target.checked)}
@@ -290,7 +290,7 @@ export const ComposioAppSearch: React.FC<{
 
   if (!entry.can_search) {
     return (
-      <p className="text-[11px] text-zinc-400" data-composio-search="needs-key">
+      <p className="text-meta text-zinc-400" data-composio-search="needs-key">
         To search apps here, add your Composio API key to the Composio server under Advanced › Manage tools (as the header <code className="text-zinc-300">x-api-key</code>).
       </p>
     );
@@ -358,30 +358,30 @@ export const ComposioAppSearch: React.FC<{
         </button>
       </form>
       {!canConnect && !onPick && (
-        <p className="text-[11px] text-zinc-400">
+        <p className="text-meta text-zinc-400">
           Your Composio URL has no <code className="text-zinc-300">user_id</code>, so connect apps on composio.dev. If your Composio server lists fixed apps, add the app to it there too.
         </p>
       )}
       <div role="status" aria-live="polite">
-        {error && <p className="px-3 py-2 rounded-lg border border-rose-500/20 bg-rose-500/5 text-xs text-rose-300">{error}</p>}
+        {error && <p className="px-3 py-2 rounded-lg border border-bad/20 bg-bad/5 text-meta text-bad">{error}</p>}
         {opened && (
-          <p className="text-xs text-teal-200">
+          <p className="text-meta text-ok">
             Opened {opened}’s sign-in on Composio in {inDesktopApp() ? 'your browser' : 'a new tab'}. Its tools reach your bots through the Composio server once you finish there.
           </p>
         )}
-        {apps && apps.length === 0 && <p className="text-xs text-zinc-400" data-composio-search="none">{hint ?? 'No Composio apps match.'}</p>}
+        {apps && apps.length === 0 && <p className="text-meta text-zinc-400" data-composio-search="none">{hint ?? 'No Composio apps match.'}</p>}
       </div>
       {apps && apps.length > 0 && (
         <ul className="divide-y divide-zinc-800 rounded-lg border border-zinc-800" aria-label="Composio apps">
           {apps.map((a) => (
             <li key={a.slug} className="flex flex-wrap items-center gap-2 px-3 py-2" data-composio-app={a.slug}>
               <div className="min-w-0 flex-1 basis-48">
-                <p className="text-xs font-medium text-zinc-100">
+                <p className="text-meta font-medium text-zinc-100">
                   {a.name}
                   <span className="ml-1.5 font-normal text-zinc-500">{a.slug}</span>
                 </p>
-                {a.description && <p className="text-[11px] text-zinc-400 line-clamp-2">{a.description}</p>}
-                <p className="text-[11px] text-zinc-500">
+                {a.description && <p className="text-meta text-zinc-400 line-clamp-2">{a.description}</p>}
+                <p className="text-meta text-zinc-500">
                   {a.tools_count != null && `${a.tools_count} tools · `}
                   {a.no_auth ? 'No sign-in needed' : 'Sign-in kept on Composio'}
                 </p>
@@ -456,15 +456,15 @@ export const ComposioCard: React.FC<ComposioCardProps> = ({ entry, initialOpen =
       <div className="flex flex-wrap items-start gap-3">
         <div className="min-w-0 flex-1 basis-56">
           <div className="flex flex-wrap items-center gap-2">
-            <h4 id={`${id}-n`} className="text-sm font-medium text-zinc-100">
+            <h4 id={`${id}-n`} className="text-ui font-medium text-zinc-100">
               {entry.name}
             </h4>
-            <span className={`px-1.5 py-px rounded border text-[11px] ${TONES.zinc}`}>Optional</span>
+            <span className={`px-1.5 py-px rounded border text-meta ${TONES.zinc}`}>Optional</span>
             {entry.added && (
-              <span className={`px-1.5 py-px rounded border text-[11px] ${entry.enabled ? TONES.emerald : TONES.zinc}`}>{entry.enabled ? 'Added · on' : 'Added · off'}</span>
+              <span className={`px-1.5 py-px rounded border text-meta ${entry.enabled ? TONES.emerald : TONES.zinc}`}>{entry.enabled ? 'Added · on' : 'Added · off'}</span>
             )}
           </div>
-          <p className="mt-1 text-xs text-zinc-400">{entry.description}</p>
+          <p className="mt-1 text-meta text-zinc-400">{entry.description}</p>
         </div>
         {!entry.added && !open && (
           <button type="button" className={quietBtn} onClick={() => setOpen(true)} aria-expanded={false}>
@@ -483,8 +483,8 @@ export const ComposioCard: React.FC<ComposioCardProps> = ({ entry, initialOpen =
         )}
       </div>
 
-      <p className="flex items-start gap-2 px-3 py-2 rounded-lg border border-amber-500/30 bg-amber-500/10 text-xs text-amber-100" data-warning>
-        <AlertTriangle size={14} className="mt-px shrink-0 text-amber-300" aria-hidden="true" />
+      <p className="flex items-start gap-2 px-3 py-2 rounded-lg border border-warn/30 bg-warn/10 text-meta text-warn" data-warning>
+        <AlertTriangle size={14} className="mt-px shrink-0 text-warn" aria-hidden="true" />
         <span>{entry.warning}</span>
       </p>
 
@@ -493,7 +493,7 @@ export const ComposioCard: React.FC<ComposioCardProps> = ({ entry, initialOpen =
       {open && !entry.added && (
         <form onSubmit={submit} {...editorProps(!!(url.trim() || key.trim() || enabled))} className="space-y-3" aria-label={`Add ${entry.name}`} noValidate>
           <div className="space-y-1">
-            <label htmlFor={`${id}-url`} className="block text-xs font-medium text-zinc-200">
+            <label htmlFor={`${id}-url`} className="block text-meta font-medium text-zinc-200">
               MCP URL
             </label>
             <input
@@ -510,28 +510,28 @@ export const ComposioCard: React.FC<ComposioCardProps> = ({ entry, initialOpen =
               aria-invalid={error ? true : undefined}
               autoFocus
             />
-            <p id={`${id}-url-h`} className="text-[11px] text-zinc-400">
+            <p id={`${id}-url-h`} className="text-meta text-zinc-400">
               From your Composio dashboard. It has to be an https address on composio.dev.
             </p>
           </div>
           <div className="space-y-1">
-            <label htmlFor={`${id}-key`} className="block text-xs font-medium text-zinc-200">
+            <label htmlFor={`${id}-key`} className="block text-meta font-medium text-zinc-200">
               API key <span className="font-normal text-zinc-400">(optional)</span>
             </label>
             <input id={`${id}-key`} className={field} type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} aria-describedby={`${id}-key-h`} />
-            <p id={`${id}-key-h`} className="text-[11px] text-zinc-400">
+            <p id={`${id}-key-h`} className="text-meta text-zinc-400">
               Stored like any tool-server header and never shown again.
             </p>
           </div>
-          <label className="flex items-start gap-2 text-xs text-zinc-200">
+          <label className="flex items-start gap-2 text-meta text-zinc-200">
             <input type="checkbox" className="mt-0.5 accent-sky-500" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
             <span>
               Turn it on for my bots now
-              <span className="block text-[11px] text-zinc-400">Off by default. Until it’s on, no bot can use it.</span>
+              <span className="block text-meta text-zinc-400">Off by default. Until it’s on, no bot can use it.</span>
             </span>
           </label>
           <div role="status" aria-live="polite">
-            {error && <p className="px-3 py-2 rounded-lg border border-rose-500/20 bg-rose-500/5 text-xs text-rose-300">{error}</p>}
+            {error && <p className="px-3 py-2 rounded-lg border border-bad/20 bg-bad/5 text-meta text-bad">{error}</p>}
           </div>
           <div className="flex flex-wrap gap-2">
             <button type="submit" disabled={saving} className={`${actionBtn} bg-sky-500 text-zinc-950 hover:bg-sky-400`}>
@@ -611,7 +611,7 @@ export const AddConnectionMenu: React.FC<{ choices: AddChoice[]; disabled?: bool
         disabled={disabled}
         aria-expanded={open}
         aria-controls={`${id}-list`}
-        className="inline-flex items-center gap-1.5 min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 disabled:opacity-60 shadow-sm whitespace-nowrap focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500"
+        className="inline-flex items-center gap-1.5 min-h-[32px] px-2.5 py-1 rounded-lg text-meta font-medium text-white bg-sky-600 hover:bg-sky-700 disabled:opacity-60 shadow-sm whitespace-nowrap focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500"
       >
         <Plus size={14} aria-hidden="true" />
         Add connection
@@ -637,8 +637,8 @@ export const AddConnectionMenu: React.FC<{ choices: AddChoice[]; disabled?: bool
                 >
                   <span className="mt-0.5 shrink-0 text-zinc-400">{ADD_ICON[c.key]}</span>
                   <span className="min-w-0">
-                    <span className="block text-xs font-medium text-zinc-100">{c.label}</span>
-                    <span className="block text-[11px] text-zinc-400">{c.hint}</span>
+                    <span className="block text-meta font-medium text-zinc-100">{c.label}</span>
+                    <span className="block text-meta text-zinc-400">{c.hint}</span>
                   </span>
                 </button>
               </li>
@@ -771,15 +771,15 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
           </button>
         )}
         <div className="min-w-0 flex-1">
-          {!embedded && <h2 className="text-sm font-semibold text-zinc-100 truncate">Connections</h2>}
-          <p className={`text-[11px] text-zinc-400 truncate ${embedded ? '' : 'mt-0.5'}`}>{data ? countsLine(data.connections) : 'Everything your bots reach outside the app'}</p>
+          {!embedded && <h2 className="text-ui font-semibold text-zinc-100 truncate">Connections</h2>}
+          <p className={`text-meta text-zinc-400 truncate ${embedded ? '' : 'mt-0.5'}`}>{data ? countsLine(data.connections) : 'Everything your bots reach outside the app'}</p>
         </div>
         <button
           type="button"
           onClick={onRefresh}
           disabled={loading || needsToken}
           aria-label="Refresh"
-          className="shrink-0 inline-flex items-center gap-1.5 min-h-[32px] px-2.5 py-1 rounded-lg text-xs text-zinc-300 border border-zinc-700/60 hover:bg-zinc-800 disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
+          className="shrink-0 inline-flex items-center gap-1.5 min-h-[32px] px-2.5 py-1 rounded-lg text-meta text-zinc-300 border border-zinc-700/60 hover:bg-zinc-800 disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
         >
           <RefreshCw size={12} className={loading ? 'animate-spin motion-reduce:animate-none' : ''} aria-hidden="true" />
           <span className="hidden sm:inline">Refresh</span>
@@ -789,21 +789,21 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
 
       <div className={embedded ? '' : 'flex-1 overflow-y-auto p-4 sm:p-6'} aria-busy={loading}>
         <div className={embedded ? 'space-y-5' : 'max-w-3xl mx-auto space-y-5'}>
-          <p className="text-[11px] text-zinc-400">Tool servers, accounts and logins your bots use. Logins stay in your own vault on this computer unless a row says otherwise. Nothing secret is shown here.</p>
+          <p className="text-meta text-zinc-400">Tool servers, accounts and logins your bots use. Logins stay in your own vault on this computer unless a row says otherwise. Nothing secret is shown here.</p>
 
           {needsToken && (
-            <div role="alert" className="px-3 py-2 rounded-lg border border-amber-500/30 bg-amber-500/10 flex flex-wrap items-center gap-2 text-xs text-amber-100">
+            <div role="alert" className="px-3 py-2 rounded-lg border border-warn/30 bg-warn/10 flex flex-wrap items-center gap-2 text-meta text-warn">
               <span>Only you can see connections. Confirm it’s you to open them.</span>
-              <button type="button" onClick={requestPersonToken} className="ml-auto px-2 py-0.5 rounded border border-amber-500/40 hover:bg-amber-500/10">
+              <button type="button" onClick={requestPersonToken} className="ml-auto px-2 py-0.5 rounded border border-warn/40 hover:bg-warn/10">
                 Confirm it’s you
               </button>
             </div>
           )}
 
           {error && !needsToken && (
-            <div role="alert" className="px-3 py-2 rounded-lg border border-rose-500/20 bg-rose-500/5 flex items-center gap-2 text-xs text-rose-300">
+            <div role="alert" className="px-3 py-2 rounded-lg border border-bad/20 bg-bad/5 flex items-center gap-2 text-meta text-bad">
               <span>Couldn’t load connections: {error}</span>
-              <button type="button" onClick={onRefresh} className="ml-auto px-2 py-0.5 rounded border border-rose-500/30 hover:bg-rose-500/10">
+              <button type="button" onClick={onRefresh} className="ml-auto px-2 py-0.5 rounded border border-bad/30 hover:bg-bad/10">
                 Retry
               </button>
             </div>
@@ -811,24 +811,24 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
 
           <div role="status" aria-live="polite">
             {notice && (
-              <p className={`px-3 py-2 rounded-lg border text-xs ${notice.error ? 'border-amber-500/30 bg-amber-500/10 text-amber-200' : 'border-teal-400/30 bg-teal-400/10 text-teal-200'}`}>
+              <p className={`px-3 py-2 rounded-lg border text-meta ${notice.error ? 'border-warn/30 bg-warn/10 text-warn' : 'border-ok/30 bg-ok/10 text-ok'}`}>
                 {notice.text}
               </p>
             )}
           </div>
 
           {!data && loading && (
-            <p className="flex items-center gap-2 text-xs text-zinc-400">
+            <p className="flex items-center gap-2 text-meta text-zinc-400">
               <Loader2 size={14} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> Loading…
             </p>
           )}
 
           {vault && vault.status !== 'ok' && (
-            <div className="px-3 py-2 rounded-lg border border-amber-500/30 bg-amber-500/10 flex flex-wrap items-center gap-2 text-xs text-amber-100" data-vault={vault.status}>
+            <div className="px-3 py-2 rounded-lg border border-warn/30 bg-warn/10 flex flex-wrap items-center gap-2 text-meta text-warn" data-vault={vault.status}>
               <Lock size={13} aria-hidden="true" />
               <span>{vault.status === 'locked' ? 'Unlock Bitwarden to list saved logins.' : 'Saved logins can’t be read right now, so they aren’t listed.'}</span>
               {vault.status === 'locked' && onUnlockVault && (
-                <button type="button" onClick={onUnlockVault} className="ml-auto px-2 py-0.5 rounded border border-amber-500/40 hover:bg-amber-500/10">
+                <button type="button" onClick={onUnlockVault} className="ml-auto px-2 py-0.5 rounded border border-warn/40 hover:bg-warn/10">
                   Unlock Bitwarden
                 </button>
               )}
@@ -856,7 +856,7 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
               const lockedLogins = g.key === 'browser_login' && vault && vault.status !== 'ok';
               return (
                 <section key={g.key} aria-labelledby={`conn-${g.key}`} className="space-y-2">
-                  <h3 id={`conn-${g.key}`} className="text-xs font-semibold text-zinc-300 uppercase tracking-wider">
+                  <h3 id={`conn-${g.key}`} className="text-meta font-semibold text-zinc-300">
                     {g.label} <span className="tabular-nums font-normal text-zinc-400">{g.items.length}</span>
                   </h3>
                   {g.items.length > 0 ? (
@@ -879,7 +879,7 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
                       ))}
                     </ul>
                   ) : (
-                    <p className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-3 rounded-xl border border-dashed border-zinc-800 text-xs text-zinc-400" data-empty={g.key}>
+                    <p className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-3 rounded-xl border border-dashed border-zinc-800 text-meta text-zinc-400" data-empty={g.key}>
                       <span>{lockedLogins ? 'Hidden while Bitwarden is locked.' : g.empty}</span>
                       {!lockedLogins && emptyAdd[g.key] && (
                         <button
@@ -901,7 +901,7 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
 
           {data && (
             <section aria-labelledby="conn-catalog" className="space-y-2">
-              <h3 id="conn-catalog" className="text-xs font-semibold text-zinc-300 uppercase tracking-wider">
+              <h3 id="conn-catalog" className="text-meta font-semibold text-zinc-300">
                 Optional connectors
               </h3>
               <ul className="space-y-2">

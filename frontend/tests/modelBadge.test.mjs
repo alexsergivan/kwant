@@ -289,7 +289,7 @@ test('can\'t run: the badge is greyed out', () => {
   m.setBadgeBots([{ id: 'k1', preferred_model: 'claude/sonnet', last_ran_on: null }]);
   drawBadge();
   assert.equal(badge().getAttribute('data-badge-cant-run'), 'signed_out');
-  assert.ok(host.querySelector('[data-model-badge] .text-zinc-600'));
+  assert.ok(host.querySelector('[data-model-badge] .text-zinc-500'));
   assert.ok(badge().classList.contains('bg-zinc-950'), 'darker than the resting badge');
   assert.equal(badge().getAttribute('title'), 'Runs on Claude · Sonnet · signed out');
   flushSync(() => m.setBadgeEngines(ENGINES));

@@ -112,9 +112,10 @@ test('working blinks with lids only while working', () => {
 
 test('ring CSS: 1.5 px outlines with a 2 px gap (working, warn), done wears the holo foil; light variants', () => {
   const css = read('src/styles/modern.css');
-  assert.match(css, /\.kw-bd\[data-state='waiting'\] \{ outline: 1\.5px solid var\(--kw-working, #94b5ff\); outline-offset: var\(--kw-holo-ring-gap, 2px\); \}/);
-  assert.match(css, /\.kw-bd\[data-state='waiting'\] \{ outline-color: var\(--kw-warn, #f6c860\); \}/);
-  assert.match(css, /:root\[data-theme='light'\] \.kw-bd\[data-state='waiting'\] \{ outline-color: var\(--kw-warn, #985000\); \}/);
+  // After A2 the fallbacks are the theme's own token (calmPass hex pass); the colour comes from --kw-working / --kw-warn per theme
+  assert.match(css, /\.kw-bd\[data-state='waiting'\] \{ outline: 1\.5px solid var\(--kw-working, rgb\(var\(--kw-working-rgb\)\)\); outline-offset: var\(--kw-holo-ring-gap, 2px\); \}/);
+  assert.match(css, /\.kw-bd\[data-state='waiting'\] \{ outline-color: var\(--kw-warn, rgb\(var\(--kw-warn-rgb\)\)\); \}/);
+  assert.match(css, /:root\[data-theme='light'\] \.kw-bd\[data-state='waiting'\] \{ outline-color: var\(--kw-warn, rgb\(var\(--kw-warn-rgb\)\)\); \}/);
   assert.match(css, /\.kw-bd\[data-state='done'\]::after \{[^}]*var\(--kw-holo-foil/);
   assert.match(css, /\.kw-bd\[data-state='done'\]::after \{[^}]*padding: var\(--kw-bd-rw, 2px\)/);
   assert.match(css, /:root\[data-theme='light'\] \.kw-bd\[data-tile\] \{ background: color-mix\(in srgb, var\(--kw-bd-body\) 26%, var\(--kw-panel/);

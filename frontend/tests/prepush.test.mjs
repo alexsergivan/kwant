@@ -86,7 +86,7 @@ const type = async (el, value) => {
 
 test('every fixture parses and maps to Mira\'s phase', () => {
   const want = {
-    PP_CHECKING: 'P1', PP_NO_CHANGE: 'P0', PP_CLEAR: 'P2', PP_BLOCKED: 'P3', PP_NEEDS_YOU: 'P4', PP_MANY: 'P3',
+    PP_CHECKING: 'P1', PP_NO_CHANGE: 'P0', PP_CLEAR: 'P2', PP_BLOCKED: 'P3', PP_NEEDS_YOU: 'P4', PP_MANY: 'P3', PP_NEEDS_YOU_SEMGREP: 'P4',
     PP_FAILED: 'P7', PP_REVIEW_ERROR: 'P7', PP_FAILED_NEEDS_YOU: 'P4', PP_OVERRIDDEN: 'P6', PP_RETRIED: 'RT',
   };
   for (const [k, phase] of Object.entries(want)) assert.equal(m.phaseOf(card(fx[k])), phase, k);
@@ -210,7 +210,7 @@ test('P4 needs you: amber box with role=alert, retry first, amber-outline Push a
   assert.match(text(box), /Pixel couldn't clear 1 finding after 2 tries\. The push is waiting for you\. It's also in your Inbox\./);
   const btns = [...box.querySelectorAll('button')].map(text);
   assert.deepEqual(btns, ['Ask Pixel to try again', 'Push anyway…']);
-  assert.match(box.querySelectorAll('button')[1].className, /border-amber-400/);
+  assert.match(box.querySelectorAll('button')[1].className, /border-warn/);
   for (const b of box.querySelectorAll('button')) assert.match(b.className, /min-h-11/, '44 px on phone');
   await click(button(host, 'Ask Pixel to try again'));
   assert.deepEqual(calls, [['retry', 'pp_needs']]);
@@ -232,13 +232,13 @@ test('P5 push anyway: required, autofocused, labelled; disabled under 10 charact
   const area = form.querySelector('textarea');
   assert.equal(document.activeElement, area, 'autofocused');
   assert.ok(area.required);
-  assert.match(area.className, /text-base/, 'no iOS zoom');
+  assert.match(area.className, /text-body/, 'no iOS zoom');
   assert.equal(form.querySelector(`label[for="${area.id}"]`).textContent, 'Your reason');
   const hint = document.getElementById(area.getAttribute('aria-describedby'));
   assert.match(hint.textContent, /at least 10 characters\. This push only; next time the checks run again\./);
   assert.doesNotMatch(text(form), /pull request/, 'the reason is not copied into the PR yet (contract q10)');
   const go = [...form.querySelectorAll('button')].find((b) => text(b) === 'Push anyway');
-  assert.match(go.className, /bg-amber-500 text-zinc-950/); // dark ink on amber (26g-2): 8.76:1
+  assert.match(go.className, /bg-warn-soft text-warn/); // A2: the soft warn pair (warn text on warnSoft), like every status button
   assert.equal(go.disabled, true);
   await type(area, '   short   ');
   assert.equal(go.disabled, true, '"short" trimmed is under 10');
@@ -789,7 +789,9 @@ test('review Show: findings that hold the push come first and tagged; the rest u
   const moved = card({ ...fx.PP_NEEDS_YOU_REVIEW, blockers: [{ ...fx.PP_NEEDS_YOU_REVIEW.blockers[0], line: 10 }] });
   assert.equal(m.findingHolds(moved, 'review', { ...g.holds[0], severity: 'medium' }), false, 'another line is another finding');
   assert.equal(m.findingHolds(c, 'review', { ...g.holds[0], severity: 'medium' }), true, 'in blockers holds whatever the severity');
-  assert.equal(m.findingHolds(c, 'semgrep', { ...g.holds[0], source: 'semgrep' }), false, 'semgrep never holds');
+  assert.equal(m.findingHolds(c, 'semgrep', { ...g.holds[0], source: 'semgrep' }), true, 'an open high semgrep finding holds, like the server');
+  assert.equal(m.findingHolds(c, 'semgrep', { ...g.holds[0], source: 'semgrep', severity: 'low' }), false, 'a low one not in blockers does not');
+  assert.equal(m.findingHolds(c, 'risk', g.holds[0]), false, 'risk never holds');
   const { host } = await mount(m.PrepushCard, { card: c, bot: 'Quant', onRetry: async () => {}, onOverride: async () => {} });
   const row = host.querySelector('[data-check="review"]');
   const items = [...row.querySelectorAll('[data-finding]')];
@@ -797,9 +799,9 @@ test('review Show: findings that hold the push come first and tagged; the rest u
   assert.match(text(items[0]), /^Holds the push: Live config changed before the review ?docs\/deploy-notes\.md:9/);
   assert.match(text(items[1]), /^Holds the push: Two flags now fail closed/);
   for (const li of items.slice(2)) assert.equal(li.querySelector('[data-holds]'), null, 'a noted finding has no tag');
-  // Mira (design-check #1572): noted titles at zinc-300, no brighter than the rose titles that hold the push.
+  // Mira (design-check #1572): noted titles at zinc-300, no brighter than the bad (rose) titles that hold the push.
   for (const li of items.slice(2)) assert.ok(li.querySelector('span.text-zinc-300'), 'noted title is zinc-300');
-  assert.ok(items[0].querySelector('span.text-rose-300'));
+  assert.ok(items[0].querySelector('span.text-bad'));
   const head = row.querySelector('[data-noted-head]');
   assert.equal(text(head), "Also noted, doesn't hold the push");
   assert.ok(head.compareDocumentPosition(items[2]) & window.Node.DOCUMENT_POSITION_FOLLOWING, 'the heading sits above the noted ones');
@@ -893,4 +895,51 @@ test('not P4: nothing starts open; the move into P4 opens the holding rows only'
   assert.equal(expanded(host, 'secrets'), 'true');
   assert.equal(expanded(host, 'review'), 'true');
   assert.equal(expanded(host, 'tests'), 'false');
+});
+
+// prepush-semgrep-holds (Rigel, prepush-last-try qa.md:15; Ada: the card follows the server). blockers() has no
+// source filter and parse_semgrep maps ERROR to high, so an open semgrep ERROR holds the push. The card says so.
+test('a semgrep error the server lists in blockers holds the push: the row blocks and has no "doesn\'t block"', async () => {
+  const c = card(fx.PP_NEEDS_YOU_SEMGREP);
+  assert.equal(m.rowBlocks(c, 'semgrep'), true);
+  const { host } = await mount(m.PrepushCard, { card: c, bot: 'Quant', onRetry: async () => {}, onOverride: async () => {} });
+  const row = host.querySelector('[data-check="semgrep"]');
+  assert.equal(row.querySelector('[data-soft]'), null, 'no "doesn\'t block"');
+  assert.doesNotMatch(text(row), /doesn't block/);
+  assert.ok(row.querySelector('p.text-bad, .text-bad'), 'the row text takes the hit tone');
+  assert.equal(row.querySelector('button').getAttribute('aria-expanded'), 'true', 'Show starts open when the card needs the person');
+});
+
+test('the semgrep error sits under the holds group with its "Holds the push" tag; the warning is only noted', async () => {
+  const c = card(fx.PP_NEEDS_YOU_SEMGREP);
+  const g = m.rowFindingGroups(c, 'semgrep');
+  assert.deepEqual(g.holds.map((f) => f.id), ['s1']);
+  assert.deepEqual(g.noted.map((f) => f.id), ['s2']);
+  const { host } = await mount(m.PrepushCard, { card: c, bot: 'Quant', onRetry: async () => {}, onOverride: async () => {} });
+  const row = host.querySelector('[data-check="semgrep"]');
+  const items = [...row.querySelectorAll('[data-finding]')];
+  assert.deepEqual(items.map((li) => li.dataset.finding), ['holds', 'noted']);
+  assert.match(text(items[0]), /^Holds the push: Semgrep rule no-inner-html ?frontend\/src\/components\/InboxPage\.tsx:120/);
+  assert.equal(items[1].querySelector('[data-holds]'), null);
+  assert.equal(text(row.querySelector('[data-noted-head]')), "Also noted, doesn't hold the push");
+  assert.equal(host.querySelectorAll('[data-holds]').length, m.openCount(c), 'tags match the open count the lead uses');
+});
+
+test('a semgrep low finding not in blockers stays noted and the row keeps "doesn\'t block"', async () => {
+  const c = card(fx.PP_MANY);
+  assert.equal(m.rowBlocks(c, 'semgrep'), false);
+  assert.deepEqual(m.rowFindingGroups(c, 'semgrep').holds, []);
+  assert.deepEqual(m.rowFindingGroups(c, 'semgrep').noted.map((f) => f.id), ['s1']);
+  const { host } = await mount(m.PrepushCard, { card: c, bot: 'Pixel' });
+  const row = host.querySelector('[data-check="semgrep"]');
+  assert.ok(row.querySelector('[data-soft]'));
+  assert.match(text(row), /doesn't block/);
+  await click(row.querySelector('button'));
+  assert.equal(row.querySelectorAll('[data-holds]').length, 0);
+});
+
+test('semgrep is still never a required check, even when its error holds the push', () => {
+  const c = card(fx.PP_NEEDS_YOU_SEMGREP);
+  assert.equal(c.checks.find((k) => k.key === 'semgrep').required, false);
+  assert.equal(m.requiredPassed(c), 5);
 });

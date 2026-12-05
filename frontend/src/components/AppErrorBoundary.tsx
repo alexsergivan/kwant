@@ -40,16 +40,16 @@ export class AppErrorBoundary extends React.Component<Props, { failed: boolean; 
       >
         <div className="flex flex-col items-center gap-3 text-center">
           <div className="flex flex-col items-center">
-            <p className="flex items-center gap-2 text-sm text-zinc-200">
-              <AlertTriangle size={14} className="shrink-0 text-amber-300" aria-hidden="true" />
+            <p className="flex items-center gap-2 text-ui text-zinc-200">
+              <AlertTriangle size={14} className="shrink-0 text-warn" aria-hidden="true" />
               {APP_CRASH_LINE}
             </p>
-            <p className="mt-1 max-w-[18rem] text-xs text-zinc-400">{APP_CRASH_NOTE}</p>
+            <p className="mt-1 max-w-[18rem] text-meta text-zinc-400">{APP_CRASH_NOTE}</p>
           </div>
           <button
             type="button"
             onClick={() => window.location.reload()}
-            className="kw-btn-primary kw-focus inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] max-sm:min-h-[44px] rounded-lg text-xs"
+            className="kw-btn-primary kw-focus inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] max-sm:min-h-[44px] rounded-lg text-meta"
           >
             <RotateCw size={13} aria-hidden="true" />
             Reload
