@@ -1133,7 +1133,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div className={`flex-1 overflow-y-auto p-2 space-y-4 ${pipPad && phone ? 'pb-[64px]' : ''}`}>
         {/* new-look-phone-tabs: Chats opens with who waits for you, by name; the number is on the Needs you tab only */}
         {chatsTab && phoneTop && waitingNames.length > 0 && (
-          <button type="button" onClick={onOpenInbox} data-who-waits className="w-full min-h-11 flex items-center gap-2.5 px-3 py-2 rounded-xl bg-warn/10 text-ui font-medium text-zinc-100 text-left kw-focus">
+          <button type="button" onClick={onOpenInbox} data-who-waits className="w-full min-h-11 flex items-center gap-2.5 px-3 py-2 rounded-xl bg-warn-soft text-ui font-medium text-zinc-100 text-left kw-focus">
             <Hand size={16} className="shrink-0 text-warn" aria-hidden="true" />
             <span className="flex-1 min-w-0">{waitLine(waitingNames.map((k) => k.name))}</span>
             <span className="shrink-0 flex -space-x-1.5" aria-hidden="true">
@@ -1233,7 +1233,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
 
         {/* H5 phone Chats tab: Needs you, Stuck, Finished, Working, Waiting; an empty section is not drawn */}
-        {phoneSections.map(
+        {/* Phone tabs: the who-waits line already names who needs you, so its section isn't repeated (Mira #1690 item 5) */}
+        {phoneSections.filter((sec) => !(phoneTop && waitingNames.length > 0 && sec.key === 'needs')).map(
           (sec) =>
             sec.rows.length > 0 && (
               <section key={sec.key} data-chats-section={sec.key} aria-labelledby={`chats-${sec.key}-head`}>
@@ -1246,7 +1247,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             ),
         )}
         {/* Phones' Chats tab: who needs you, then who is working, above the channels */}
-        {!attOn && needsRows.length > 0 && (
+        {!attOn && needsRows.length > 0 && !(phoneTop && waitingNames.length > 0) && (
           <section data-chats-section="needs" aria-labelledby="chats-needs-head">
             <h2 id="chats-needs-head" className={`${sectionHead} !text-meta !leading-4 !tracking-[0.06em] !text-warn`}>
               {NEEDS_YOU_LABEL}

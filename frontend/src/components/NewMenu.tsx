@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Hash, LayoutTemplate, Plus, UserPlus, Users, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Hash, LayoutTemplate, Plus, UserPlus, Users, X } from 'lucide-react';
 import { useReadyTeams } from './ReadyTeams';
 import { ModernAvatar } from './ModernAvatar';
 
@@ -30,6 +30,8 @@ const MENU_MIN_W = 176;
 
 export const NewMenu: React.FC<NewMenuProps> = ({ section, phone = false, onBot, onTeam, onChannel, sheet = false }) => {
   const [open, setOpen] = useState(false);
+  // Sheet only: the four rows first; "Team from template" swaps the body to the list (Mira, #1690 item 1)
+  const [step, setStep] = useState<'main' | 'templates'>('main');
   // Near the bottom of the window the menu opens upward, so the sidebar's scroll area never cuts it off
   const [up, setUp] = useState(false);
   // In a short window neither side may fit the whole menu: it is capped to the room on its side and scrolls inside
@@ -46,6 +48,12 @@ export const NewMenu: React.FC<NewMenuProps> = ({ section, phone = false, onBot,
     setOpen(false);
     if (refocus) btn.current?.focus();
   };
+  useEffect(() => {
+    if (!open) setStep('main');
+  }, [open]);
+  useEffect(() => {
+    if (open && sheet) items()[0]?.focus({ preventScroll: true });
+  }, [step]);
   useEffect(() => {
     if (!open) return;
     // preventScroll: focusing the first item must not scroll the sidebar and push the + out of view (Rigel S1)
@@ -111,6 +119,7 @@ export const NewMenu: React.FC<NewMenuProps> = ({ section, phone = false, onBot,
     ) : (
       name
     );
+  const chev = sheet ? <ChevronRight size={16} className="shrink-0 text-zinc-500" aria-hidden="true" /> : null;
   const icon = (I: typeof Users) =>
     sheet ? (
       <span className="w-9 h-9 shrink-0 rounded-xl bg-accent-soft text-sky-300 flex items-center justify-center" aria-hidden="true">
@@ -169,20 +178,67 @@ export const NewMenu: React.FC<NewMenuProps> = ({ section, phone = false, onBot,
               </div>
             </>
           )}
+          {sheet && step === 'templates' ? (
+            <>
+              <button type="button" role="menuitem" data-new-back onClick={() => setStep('main')} className={`${row} font-medium`}>
+                <ChevronLeft size={18} className="shrink-0 text-zinc-400" aria-hidden="true" />
+                Team from template
+              </button>
+              {templates.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  role="menuitem"
+                  data-new-item={`template:${t.id}`}
+                  title={t.card_line}
+                  onClick={pick(() => rt!.open({ kind: 'template', templateId: t.id }))}
+                  className={row}
+                >
+                  <span className="flex w-9 shrink-0 justify-center -space-x-[5px]" aria-hidden="true">
+                    {(t.bots ?? []).slice(0, 3).map((b) => (
+                      <span key={b.key} className="rounded-full ring-2 ring-surface-raised">
+                        <ModernAvatar role={b.avatar_sprite} name={b.name} size={16} />
+                      </span>
+                    ))}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate">{t.label} team</span>
+                  {chev}
+                </button>
+              ))}
+            </>
+          ) : (
+          <>
           <button type="button" role="menuitem" data-new-item="bot" onClick={pick(onBot)} className={row}>
             {icon(UserPlus)}
             {say('Bot', 'One helper with its own job')}
+            {chev}
           </button>
           <button type="button" role="menuitem" data-new-item="team" onClick={pick(onTeam)} className={row}>
             {icon(Users)}
             {say('Team', 'A few bots with a lead, working together')}
+            {chev}
           </button>
           {onChannel && (
             <button type="button" role="menuitem" data-new-item="channel" onClick={pick(onChannel)} className={row}>
               {icon(Hash)}
               {say('Channel', 'A shared chat; the bot that fits best answers')}
+              {chev}
             </button>
           )}
+          {sheet ? (
+            <button
+              type="button"
+              role="menuitem"
+              data-new-item="template"
+              onClick={templates.length > 0 ? () => setStep('templates') : pick(onTeam)}
+              className={row}
+            >
+              {icon(LayoutTemplate)}
+              {say('Team from template', 'A ready-made team you can change')}
+              {chev}
+            </button>
+          ) : (
+          <>
           {/* Team from a template: each ready-made team opens its preview sheet. With none loaded (an older server,
               or still loading), the one item opens the New team form, which shows the same templates. */}
           <div role="separator" className="my-1 h-px bg-hairline" />
@@ -218,6 +274,10 @@ export const NewMenu: React.FC<NewMenuProps> = ({ section, phone = false, onBot,
               {icon(LayoutTemplate)}
               {say('Team from a template', 'A ready-made team you can change')}
             </button>
+          )}
+          </>
+          )}
+          </>
           )}
         </div>,
       )}

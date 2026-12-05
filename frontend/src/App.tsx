@@ -5401,7 +5401,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       id: 'pinned',
       label: 'Pinned',
       icon: (
-        <span key={jarWobble} className={`inline-flex ${jarWobble ? 'kw-jar-wobble' : ''}`}>
+        <span key={jarWobble} className={`flex h-5 w-5 items-center justify-center ${jarWobble ? 'kw-jar-wobble' : ''}`}>
           <Pin size={20} aria-hidden="true" />
         </span>
       ),

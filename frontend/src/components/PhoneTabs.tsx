@@ -1,6 +1,7 @@
 import React from 'react';
-import { Boxes, CalendarClock, ChevronRight, Compass, KanbanSquare, Lightbulb, Bell, Palette, Gauge, SlidersHorizontal, Settings2, Smartphone, Split } from 'lucide-react';
-import { DevDeskRow } from './DevDesk';
+import { Boxes, Code, CalendarClock, ChevronRight, Compass, KanbanSquare, Lightbulb, Bell, Palette, Gauge, SlidersHorizontal, Settings2, Smartphone, Split } from 'lucide-react';
+import { useDevBuildingCount } from './DevDesk';
+import { readAppearance } from '../appearance';
 import { ModernAvatar } from './ModernAvatar';
 import type { DevTeamRef } from '../devMode';
 
@@ -24,6 +25,11 @@ const Tile: React.FC<{ icon: React.ReactNode; name: string; line?: string; onOpe
   </button>
 );
 
+const DevTile: React.FC<{ spaceId: string; teams: DevTeamRef[]; onOpen: () => void }> = ({ spaceId, teams, onOpen }) => {
+  const n = useDevBuildingCount(spaceId, teams);
+  return <Tile data="dev" icon={<Code size={18} />} name="Dev desk" line={n > 0 ? `${n} building` : 'Nothing building'} onOpen={onOpen} />;
+};
+
 export interface PhonePinnedProps {
   spaceId: string;
   ideaJarCount: number;
@@ -45,11 +51,9 @@ export const PhonePinned: React.FC<PhonePinnedProps> = (p) => (
     <div className="grid grid-cols-2 gap-2.5">
       <Tile data="jar" icon={<Lightbulb size={18} />} name="Idea jar" line={p.ideaJarCount > 0 ? (p.ideaJarCount === 1 ? '1 take ready' : `${p.ideaJarCount} takes ready`) : 'Drop an idea'} onOpen={p.onOpenIdeaJar} />
       {p.devOn && (
-        <div data-pinned-tile="dev">
-          <DevDeskRow spaceId={p.spaceId} active={false} onOpen={p.onOpenDevDesk} teams={p.devTeams} noBadge className={tile} />
-        </div>
+        <DevTile spaceId={p.spaceId} teams={p.devTeams} onOpen={p.onOpenDevDesk} />
       )}
-      <Tile data="pocket" icon={<Boxes size={18} />} name="Pocket apps" line="Small apps your bots made" onOpen={p.onOpenPocketApps} />
+      <Tile data="pocket" icon={<Boxes size={18} />} name="Pocket apps" line="Apps your bots made" onOpen={p.onOpenPocketApps} />
       <Tile data="routines" icon={<CalendarClock size={18} />} name="Routines" line="What runs on its own" onOpen={p.onOpenRoutines} />
       {p.onOpenMissions && <Tile data="missions" icon={<KanbanSquare size={18} />} name="Mission board" onOpen={p.onOpenMissions} />}
       {p.onOpenParallel && <Tile data="parallel" icon={<Split size={18} />} name="Parallel Universe" onOpen={p.onOpenParallel} />}
@@ -59,7 +63,7 @@ export const PhonePinned: React.FC<PhonePinnedProps> = (p) => (
 );
 
 const Row: React.FC<{ icon: React.ReactNode; name: string; value?: string; onOpen: () => void; data: string }> = ({ icon, name, value, onOpen, data }) => (
-  <button type="button" onClick={onOpen} data-more-row={data} className="w-full min-h-11 flex items-center gap-3 px-3 py-2 rounded-xl text-ui text-zinc-100 text-left hover:bg-ink/[0.05] kw-focus">
+  <button type="button" onClick={onOpen} data-more-row={data} className="w-full min-h-14 flex items-center gap-3 px-3 py-3 rounded-xl text-ui text-zinc-100 text-left hover:bg-ink/[0.05] kw-focus">
     <span className="w-6 shrink-0 flex justify-center text-zinc-400" aria-hidden="true">
       {icon}
     </span>
@@ -95,7 +99,7 @@ export const PhoneMore: React.FC<PhoneMoreProps> = (p) => (
     <section aria-labelledby="kw-more-app">
       <Head id="kw-more-app">App</Head>
       <Row data="settings" icon={<Settings2 size={18} />} name="Settings" onOpen={() => p.onOpenAppSettings('general')} />
-      <Row data="appearance" icon={<Palette size={18} />} name="Appearance" onOpen={() => p.onOpenAppSettings('appearance')} />
+      <Row data="appearance" icon={<Palette size={18} />} name="Appearance" value={{ system: 'System', light: 'Light', dark: 'Dark' }[readAppearance().theme]} onOpen={() => p.onOpenAppSettings('appearance')} />
       <Row data="usage" icon={<Gauge size={18} />} name="Usage" onOpen={() => p.onOpenAppSettings('usage')} />
       <Row data="notifications" icon={<Bell size={18} />} name="Notifications" onOpen={() => p.onOpenAppSettings('notifications')} />
     </section>

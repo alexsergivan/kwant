@@ -141,7 +141,14 @@ export const firstPolling = (dev: DevModeState | null, landedCount: number): boo
 // ---------------------------------------------------------------------------
 // The sidebar row
 
-export const DevDeskRow: React.FC<{ spaceId: string; active: boolean; onOpen: () => void; className?: string; teams?: DevTeamRef[]; noBadge?: boolean }> = ({ spaceId, active, onOpen, className, teams, noBadge }) => {
+// new-look-phone-tabs: the phone Pinned tile's one line ("N building"), no other counts (Mira #1690 item 2)
+export const useDevBuildingCount = (spaceId: string, teams: DevTeamRef[]): number => {
+  const dev = useDevMode(spaceId);
+  const building = useBuilding(spaceId, teams, !!dev?.on);
+  return buildingOn(!!dev?.on, teams, building) ? buildingCounts(building.changes).open : 0;
+};
+
+export const DevDeskRow: React.FC<{ spaceId: string; active: boolean; onOpen: () => void; className?: string; teams?: DevTeamRef[] }> = ({ spaceId, active, onOpen, className, teams }) => {
   const desk = useDesk(spaceId, true);
   const dev = useDevMode(spaceId);
   const landed = desk.landed?.rollup?.count ?? 0;
@@ -213,7 +220,7 @@ export const DevDeskRow: React.FC<{ spaceId: string; active: boolean; onOpen: ()
           {desk.landed || desk.reviews ? deskStatus(landed, reviews) : desk.error ? 'Couldn’t load' : 'Loading…'}
         </span>
       </span>
-      {count > 0 && !noBadge && (
+      {count > 0 && (
         <span
           key={pop}
           className={`kw-dv-row-badge shrink-0${badge.tone === 'needs' ? ' kw-dv-row-badge-needs' : ''}${pop ? ' kw-dv-row-badge-pop' : ''}`}
