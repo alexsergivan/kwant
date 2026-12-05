@@ -111,6 +111,11 @@ fn the_runtime_is_offered_only_when_all_three_parts_are_installed() {
         std::fs::create_dir_all(base.join(f).parent().unwrap()).unwrap();
         std::fs::write(base.join(f), "x").unwrap();
     }
+    if cfg!(windows) {
+        // the tool is off on Windows: never offered, even with all three there
+        assert!(runtime(d.path()).is_none(), "off on Windows");
+        return;
+    }
     let rt = runtime(d.path()).expect("all three there");
     assert!(rt.chrome.ends_with("chrome/chrome-headless-shell"));
 }
@@ -131,7 +136,12 @@ fn a_render_gets_only_its_own_environment_with_the_network_cut() {
     let tools = video::Tools { ffmpeg: "/k/ffmpeg".into(), ffprobe: "/k/ffprobe".into() };
     let env = render_env(&rt(), Path::new("/job"), &tools);
     let get = |k: &str| env.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string_lossy().into_owned());
-    assert_eq!(get("NODE_OPTIONS").as_deref(), Some("--require \"/job/jail.cjs\""));
+    // the jail is the job's own copy, quoted (Windows joins it with `\`; the tool is off there)
+    let jail = node_options(&Path::new("/job").join("jail.cjs")).to_string_lossy().into_owned();
+    assert_eq!(get("NODE_OPTIONS"), Some(jail));
+    if cfg!(unix) {
+        assert_eq!(get("NODE_OPTIONS").as_deref(), Some("--require \"/job/jail.cjs\""));
+    }
     assert_eq!(get("PRODUCER_RESTRICT_PAGE_NETWORK").as_deref(), Some("true"));
     for off in ["HYPERFRAMES_NO_TELEMETRY", "DO_NOT_TRACK", "HYPERFRAMES_NO_UPDATE_CHECK", "HYPERFRAMES_SKIP_SKILLS", "HYPERFRAMES_NO_AUTO_INSTALL", "HYPERFRAMES_NO_OPTIONAL_INSTALL", "HYPERFRAMES_NO_CAPTURE_DOTENV"] {
         assert_eq!(get(off).as_deref(), Some("1"), "{off}");
@@ -142,7 +152,8 @@ fn a_render_gets_only_its_own_environment_with_the_network_cut() {
     assert_eq!(get("NO_PROXY").as_deref(), Some(""));
     // home, temp (Chrome's profile) and HyperFrames' own folders are inside the job
     for k in ["HOME", "TMPDIR", "HYPERFRAMES_CONFIG_DIR", "HYPERFRAMES_CACHE_DIR", "XDG_CACHE_HOME"] {
-        assert!(get(k).unwrap().starts_with("/job/"), "{k}");
+        let v = get(k).unwrap();
+        assert!(Path::new(&v).starts_with("/job") && v.len() > "/job/".len(), "{k}: {v}");
     }
     assert_eq!(get("PRODUCER_HEADLESS_SHELL_PATH").as_deref(), Some("/vm/chrome/chrome-headless-shell"));
     assert_eq!(get("HYPERFRAMES_FFMPEG_PATH").as_deref(), Some("/k/ffmpeg"));
@@ -204,9 +215,10 @@ fn frames_are_all_there_named_in_order_and_nothing_else() {
 
 #[test]
 fn an_error_shows_the_last_lines_without_kwants_paths() {
-    let out = "a\nb\n\nc\nd\ne\nf\n@hf-result {}\nError at /data/tmp/make-video-1/comp/index.html: bad\n";
+    // the last 6 lines that say something: blanks and the result line don't count, CRLF is a line end
+    let out = "a\nb\n\nc\r\nd\ne\nf\n@hf-result {}\nError at /data/tmp/make-video-1/comp/index.html: bad\r\n";
     let lines = error_lines(out, Path::new("/data/tmp/make-video-1"));
-    assert_eq!(lines, "c\nd\ne\nf\nError at ./comp/index.html: bad");
+    assert_eq!(lines, "b\nc\nd\ne\nf\nError at ./comp/index.html: bad");
 }
 
 #[cfg(unix)]
