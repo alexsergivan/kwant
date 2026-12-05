@@ -43,6 +43,7 @@ const LEGACY_BODY = args.includes('--legacy-body') || /['"]2xs['"]\s*:/.test(tw)
 // Art palettes, brand marks and stored user data: their hexes are content, not UI colour (impl.md "rawHex").
 export const KEEP_HEX = new Set([
   'components/ModernAvatar.tsx', // pixel-art creature palette (Iris owns the avatar, #1587 redraws it)
+  'buddies.ts', // the 12x12 buddy art palette (new look D, mockup-kit/v2/buddies.py)
   'avatarFaces.ts', // creature face palette (same)
   'components/AvatarMood.tsx', // creature mood palette (same)
   'components/ideas/JarArt.tsx', // the idea-jar illustration

@@ -7,7 +7,9 @@ import { ModernAvatar, modelBadgeSnapshot, useModelBadge } from './ModernAvatar'
 import { playSfx } from '../audio/chiptune';
 import { badgeText } from '../away';
 import { canRunNow, engineTip, isUsable, pinnedCantRun, type RunsOn } from '../engines';
-import { statusOf, statusText, type BotStatus } from '../botStatus';
+import { statusOf, type BotStatus } from '../botStatus';
+import { rowLabelText, rowStatus, statusLineText } from '../statusLine';
+import { StatusLine } from './StatusLine';
 import { EnginesApi, useEngines } from '../useEngines';
 import { claudeNeedsSignIn } from '../claudeLogin';
 import { Space } from '../spaces';
@@ -528,12 +530,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
     // One bot can be in two teams, so its row (and tooltip) is keyed by both
     const rowKey = `${pin ? 'pin' : chat ? 'chat' : team?.id ?? 'none'}:${k.id}`;
     const asked = chat?.needs ?? (att?.rank === 1 ? att.needs : undefined);
-    // H5 ranks 2–4 say what broke, what waits for review (0.9 V1) or what finished, in rose, lavender (info) or
-    // zinc-200; a review that needs you says so in amber. Review's dot is a hollow lavender ring, so it never
-    // reads as working's filled, pulsing lavender dot.
+    // H5 ranks 2–4 say what broke (Stuck), what waits for review (Waiting for you, 0.9 V1) or what finished (Done);
+    // a review that needs you is Waiting for you too (statusLine.ts rowStatus).
     const attLine = att && (att.rank === 2 || att.rank === 3 || att.rank === 4 || (att.rank === 1 && att.review)) ? att.line : undefined;
-    const attTone = !att ? '' : att.rank === 1 ? 'text-warn' : att.rank === 2 ? 'text-bad' : att.rank === 3 ? 'text-info' : 'text-zinc-200';
-    const attDot = !att ? '' : att.rank === 1 ? 'kw-status-warn' : att.rank === 2 ? 'bg-bad' : att.rank === 3 ? 'border-[1.5px] border-sky-300 bg-transparent' : 'kw-status-ok';
     // Pinned to an engine that can't run, with failover off: its turn would fail, so no green dot
     const pinnedTip = pinnedCantRun(k, engines.engines);
     const status = asked ? 'needs_you' : statusOf(k.id, botStatus, pinnedTip ? false : canRun);
@@ -610,18 +609,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
     // dropped what those conveyed too (needs-you count, lead, the approvals mark). Both are rebuilt here
     // from the same pieces, via modelBadgeSnapshot (a plain read, not useModelBadge: botRow runs a variable
     // number of times per render across several .map()s, so a real hook can't be called in it).
-    const avatarStatusTitle = status === 'cant_run' ? pinnedTip ?? "Can't run yet: no account works here" : statusText(k.name, status);
+    const sl = rowStatus({ busyLine, warn, asked: !!asked, attRank: att?.rank, attLine: !!attLine && busyLine === attLine, status, doneLine, title: k.title });
+    // Rigel S2: the avatar's tooltip says the same five words as the row's StatusLine, never the old dot labels.
+    const avatarStatusTitle = status === 'cant_run' ? pinnedTip ?? "Can't run yet: no account works here" : `${k.name} · ${statusLineText(sl)}`;
     const busyTitle = busyLine ? (fullLine ? undefined : busyLine === busyKwants[k.id] ? busyTitles?.[k.id] ?? busyLine : busyLine) : doneLine;
     const needsLabel = needs > 0 && !asked ? `Needs you (${needs})` : undefined;
     const leadLabel = isLead ? `Leads @${team!.name}` : undefined;
     const approvalsLabel = approvalsDiffers(k, space.approvals) ? (approvalsOff(k) ? 'Approvals off' : 'Asks before acting') : undefined;
-    const rowLabel = [k.name, leadLabel, needsLabel, approvalsLabel, busyLine ?? doneLine ?? k.title].filter(Boolean).join(', ');
+    // Rigel S4: the button's name says the same five words the row shows ("Lin, Waiting for you · asked a question"),
+    // never the old ones ("Asked you a question", "Failed:", "Finished:").
+    const rowLabel = rowLabelText(k.name, sl, [leadLabel, needsLabel, approvalsLabel]);
     const rowTitle = tipId
       ? undefined
       : [`${k.name} · ${modelBadgeSnapshot(k.id)?.label ?? engineTip(k.preferred_model)}`, leadLabel, avatarStatusTitle, busyTitle, needsLabel ? needsTip : undefined]
           .filter(Boolean)
           .join('\n');
     const rowDescribedBy = [tipId, pin?.alsoIn ? `pin-also-${k.id}` : null].filter(Boolean).join(' ') || undefined;
+    // Mira F4: holo never sits inside the Needs you box (D6); a Done row there keeps the green word, without the foil.
+    const ringKind = pin && pin.att.rank <= PINNED_RANK && sl.kind === 'done' ? 'none' : sl.kind;
     return (
       <div
         key={rowKey}
@@ -652,7 +657,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           className="absolute inset-0 rounded-xl cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 data-[arrived]:outline data-[arrived]:outline-2 data-[arrived]:outline-sky-400"
         />
         <span className="shrink-0" title={avatarStatusTitle}>
-          <ModernAvatar role={k.avatar_sprite} name={k.name} size={chat ? 32 : 28} status={status} kwantId={k.id} life="list" />
+          <ModernAvatar role={k.avatar_sprite} name={k.name} size={32} status={warn ? 'needs_you' : status} kwantId={k.id} life="list" lineKind={ringKind} />
         </span>
         <div className="flex-1 min-w-0">
           {/* The name line never changes on hover: padding it here made the name wrap and the row jump */}
@@ -740,31 +745,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
               Also listed in @{pin.alsoIn}
             </span>
           )}
-          {busyLine ? (
-            <p
-              className={`flex items-center gap-1.5 text-meta truncate${actionRoom} ${
-                warn || asked ? 'text-warn' : attLine ? attTone : status === 'queued' ? 'text-zinc-300' : 'text-accent-ink'
-              }`}
-              title={busyTitle}
-              data-bot-busy
-            >
-              <span
-                className={`kw-status-dot !h-1.5 !w-1.5 ${
-                  warn || asked ? 'kw-status-warn' : attLine ? attDot : status === 'queued' ? 'kw-status-idle' : 'bg-accent kw-pulse'
-                }`}
-                aria-hidden="true"
-              />
-              <span className={chat && (asked || attLine) ? 'line-clamp-2 whitespace-normal' : 'truncate'}>{busyLine}</span>
-            </p>
-          ) : doneLine ? (
-            <p className={`flex items-center gap-1.5 text-meta text-zinc-400 truncate${actionRoom}`} title={doneLine} data-bot-done="">
-              <span className="kw-status-dot !h-1.5 !w-1.5 kw-status-ok" aria-hidden="true" />
-              <span className="truncate">{doneLine}</span>
-            </p>
-          ) : (
-            // Keeps its one line even with no title, so Edit and Remove sit under the name, never on it (#290 N1)
-            <p className={`text-meta text-zinc-400 truncate${actionRoom}${!phone && hasRowActions ? ' min-h-[1.125rem]' : ''}`}>{k.title}</p>
-          )}
+          {/* new look D: one <StatusLine> per row (the coloured word, then the detail); "Waiting for you" replaces the
+              avatar's "!" and the amber dot. An idle row says "Standing by · <title>". */}
+          <StatusLine
+            {...sl}
+            wrap={!!((chat || pin) && (asked || attLine))}
+            className={`${actionRoom}${!phone && hasRowActions ? ' min-h-[1.125rem]' : ''}`}
+            title={busyLine ? busyTitle ?? null : doneLine ?? k.title ?? null}
+            data={busyLine ? { 'data-bot-busy': '' } : doneLine ? { 'data-bot-done': '' } : undefined}
+          />
         </div>
         {/* Phones' Bots tab: the same ⋯ at every row's end (B4), 44×44; it opens the bot's actions,
             with Edit, and Remove when it is in a team. The Chats tab's rows have no actions. */}

@@ -11,7 +11,7 @@ import { SpaceSettings, SpaceSettingsTab } from './components/SpaceSettings';
 import { OPEN_SPACE_DOCS_EVENT } from './keepFile';
 import { InboxPage } from './components/InboxPage';
 import type { MessageTarget } from './components/DoneDetail';
-import { AppSettingsPage, AppsSection, InboxTab, SettingsScope, SpaceView, appSettingsPageForRow, viewSegment } from './nav';
+import { AppSettingsPage, AppsSection, InboxTab, SettingsScope, SpaceView, appSettingsPageForRow, settingsScreen, viewSegment } from './nav';
 import { PHONE_QUERY } from './layout';
 import { useSettingsCover } from './settingsFocus';
 import { WhatsNewHost } from './components/WhatsNewSheet';
@@ -228,6 +228,8 @@ import { type GuideInfo, type GuideScreen, NO_GUIDE, fetchGuide, screenTarget, s
 import { latestWhatsNew } from './whatsNewContent';
 import { openWhatsNew, otherDialogOpen } from './whatsNewSheet';
 import type { FloorResolveOpts } from './dev/types';
+import type { FrameworkTeam } from './components/FrameworkSettings';
+import { stepsBody } from './stepsPath';
 
 // Kwant and Tools editors are their own chunks. They stay mounted (rendering nothing while closed),
 // so both load right after start-up and opening them never waits.
@@ -667,11 +669,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const whatsNewLatest = latestWhatsNew();
   // The screen Pip is asked about: a manual screen_id plus its real labels.
   const guideScreen: GuideScreen = (() => {
-    const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
-    if (spaceSettingsTab) {
-      if (settingsScope === 'app') return { id: appSettingsPage === 'general' ? 'settings/app' : `settings/app/${appSettingsPage}`, path: ['Settings', 'All spaces', cap(appSettingsPage)] };
-      return { id: `settings/${spaceSettingsTab}`, path: ['Settings', 'This space', cap(spaceSettingsTab)] };
-    }
+    if (spaceSettingsTab) return settingsScreen(settingsScope, spaceSettingsTab, appSettingsPage);
     if (page === 'inbox') return { id: 'inbox', path: ['Inbox'] };
     if (page === 'board') return { id: 'board', path: ['Mission board'] };
     if (page === 'jar') return { id: 'jar', path: ['Idea jar'] };
@@ -2331,7 +2329,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(
           threadId
-            ? { thread_id: threadId, prompt: text, sender_id: 'PlayerHero', attachment_ids, ...(reply_to_message_id ? { reply_to_message_id } : {}) }
+            ? { thread_id: threadId, prompt: text, sender_id: 'PlayerHero', attachment_ids, ...(reply_to_message_id ? { reply_to_message_id } : {}), ...stepsBody(opts.stepsPath) }
             : {
                 channel_id: isTargetChannel ? targetId : null,
                 kwant_id: !isTargetChannel ? targetId : null,
@@ -2340,6 +2338,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
                 sender_id: 'PlayerHero',
                 attachment_ids,
                 ...(reply_to_message_id ? { reply_to_message_id } : {}),
+                // steps-path-chip: "all" | "fewer" only when the person picked one; Lead picks sends nothing.
+                ...stepsBody(opts.stepsPath),
               },
         ),
       });
@@ -5062,6 +5062,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           onCancelDiscussion={handleCancelDiscussion}
           teamMembers={currentTeamMembers}
           teamLeadId={currentTeam?.lead_kwant_id ?? null}
+          frameworkTeam={currentTeam ? (currentTeam as FrameworkTeam) : null}
           teamId={activeSandboxId}
           teamName={activeSandboxName}
           workspacePath={currentTeam?.workspace_path}

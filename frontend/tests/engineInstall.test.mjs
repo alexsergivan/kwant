@@ -150,6 +150,17 @@ test('not installable here: the link and Re-check, as before', async () => {
   assert.equal(host2.querySelector('[data-engine-install]').getAttribute('data-engine-install'), 'manual');
 });
 
+test('a host with its own words (dictation): no lead line, its button classes, and its by-hand line', async () => {
+  const host = await mount(h(m.EngineInstall, { item: 'claude', name: 'Whisper', url: 'https://docs.example.com/w', needed: true, api: fakeApi(), sleep: noWait, hideLead: true, buttonClass: 'pop-btn' }));
+  assert.doesNotMatch(host.textContent, /isn’t on this computer|can install it for you/);
+  assert.equal(host.querySelector('button').className, 'pop-btn');
+  assert.equal(host.querySelector('button').textContent, 'Install Whisper');
+  const api = fakeApi({ list: items({ can_install: false }) });
+  const manual = await mount(h(m.EngineInstall, { item: 'claude', name: 'Whisper', url: 'https://docs.example.com/w', needed: true, api, sleep: noWait, manualName: 'whisper.cpp', manualLead: 'kwant can’t install Whisper on its computer by itself.', manualThen: ', then open the mic again.' }));
+  assert.match(manual.textContent, /^kwant can’t install Whisper on its computer by itself\. Install whisper\.cpp ?, then open the mic again\.$/);
+  assert.doesNotMatch(manual.textContent, /Re-check/);
+});
+
 test('another install running (409): waits and tries again', async () => {
   const api = fakeApi({ busy: 2 });
   const r = await m.runInstall(api, 'grok', { sleep: noWait });
