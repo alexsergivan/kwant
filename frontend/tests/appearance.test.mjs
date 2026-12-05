@@ -221,7 +221,10 @@ test('clicking the Theme option that is already checked picks it (ends the overr
   const before = Object.fromEntries(keys.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
   for (const k of keys) Object.defineProperty(globalThis, k, { value: dom.window[k], configurable: true, writable: true });
   const prevAct = globalThis.IS_REACT_ACT_ENVIRONMENT;
+  const prevMedia = globalThis.matchMedia;
   globalThis.IS_REACT_ACT_ENVIRONMENT = false;
+  // Every browser has matchMedia; the page only follows saves (and the "Right now" line) when it does.
+  globalThis.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
   let root;
   try {
     localStorage.setItem('kwant:appearance', '{"theme":"dark"}');
@@ -257,6 +260,7 @@ test('clicking the Theme option that is already checked picks it (ends the overr
   } finally {
     root?.unmount();
     globalThis.IS_REACT_ACT_ENVIRONMENT = prevAct;
+    globalThis.matchMedia = prevMedia;
     for (const k of keys) {
       if (before[k]) Object.defineProperty(globalThis, k, before[k]);
       else delete globalThis[k];
