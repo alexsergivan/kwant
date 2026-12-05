@@ -857,6 +857,122 @@ async fn a_task_parked_behind_a_hand_off_whose_bot_is_gone_ends_at_restart() {
     assert_eq!(openings.len(), 1, "the lead is resumed once: {openings:?}");
 }
 
+// ---- Rigel QA probe for restart-release-dependents (#1680): not for merge ----
+
+fn rqa_handoff(lead: &str, to: &str, title: &str) -> kwnt::db::threads::NewDelegation {
+    kwnt::db::threads::NewDelegation {
+        lead_kwant_id: lead.to_string(),
+        specialist_kwant_id: to.to_string(),
+        origin_channel_id: None,
+        origin_kwant_id: Some(lead.to_string()),
+        origin_thread_id: None,
+        team_id: None,
+        task: "t REPLYTAG:never".into(),
+        title: title.into(),
+        continue_lead: true,
+        depth: 1,
+        follow_up_at: None,
+    }
+}
+
+async fn rqa_resumed_once(marker: &str) {
+    wait_for("the lead's turn", || async { !resumes(marker).is_empty() }).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let r = resumes(marker);
+    assert_eq!(r.len(), 1, "the lead is resumed once: {:?}", r.iter().map(|p| p.lines().next().unwrap_or("").to_string()).collect::<Vec<_>>());
+}
+
+/// RQA 1: boot, bot gone, two tasks parked in a chain (B behind A, C behind B).
+#[tokio::test]
+async fn rqa1_chain_of_two_parked_tasks_ends_at_restart() {
+    let env = setup().await;
+    let gone = add_bot(&env, "RqaGone1").await;
+    let third = add_bot(&env, "RqaThird1").await;
+    let (_, a) = env.state.db.create_delegation(&rqa_handoff(&env.lead, &gone, "RQA1 first")).await.unwrap();
+    let (_, b) = env.state.db.create_delegation(&rqa_handoff(&env.lead, &env.specialist, "RQA1 second")).await.unwrap();
+    let (_, c) = env.state.db.create_delegation(&rqa_handoff(&env.lead, &third, "RQA1 third")).await.unwrap();
+    env.state.db.set_delegation_after(&b.id, &a.id).await.unwrap();
+    env.state.db.set_delegation_after(&c.id, &b.id).await.unwrap();
+    assert!(env.state.db.delete_unused_kwant(&gone).await.unwrap());
+    delegation::interrupt_open(&env.state).await;
+    for (id, what) in [(&a.id, "A"), (&b.id, "B"), (&c.id, "C")] {
+        let d = env.state.db.get_delegation(id).await.unwrap().unwrap();
+        assert_eq!(d.status, "failed", "{what}: {:?}", d.error);
+    }
+    let b = env.state.db.get_delegation(&b.id).await.unwrap().unwrap();
+    let c = env.state.db.get_delegation(&c.id).await.unwrap().unwrap();
+    assert!(b.error.as_deref().unwrap_or("").contains("task was failed"), "{:?}", b.error);
+    assert!(c.error.as_deref().unwrap_or("").contains("task was failed"), "{:?}", c.error);
+    let chat = env.state.db.list_messages(&env.lead, 40).await.unwrap();
+    assert!(chat.iter().any(|m| m.text.contains("didn't start “RQA1 second”")));
+    assert!(chat.iter().any(|m| m.text.contains("didn't start “RQA1 third”")));
+    rqa_resumed_once("RQA1").await;
+    let r = resumes("RQA1");
+    assert!(r[0].contains("RQA1 first") && r[0].contains("RQA1 second") && r[0].contains("RQA1 third"), "one turn has all three: {}", r[0]);
+}
+
+/// RQA 2: the usage-limit retry (`retry_parked_for`) after the bot was deleted, both reasons.
+#[tokio::test]
+async fn rqa2_retry_parked_for_with_the_bot_gone_releases_parked() {
+    let env = setup().await;
+    for (marker, budget) in [("RQA2", false), ("RQA3", true)] {
+        let gone = add_bot(&env, &format!("Rqa{marker}Gone")).await;
+        let (_, a) = env.state.db.create_delegation(&rqa_handoff(&env.lead, &gone, &format!("{marker} first"))).await.unwrap();
+        let (_, b) = env.state.db.create_delegation(&rqa_handoff(&env.lead, &env.specialist, &format!("{marker} second"))).await.unwrap();
+        env.state.db.set_delegation_after(&b.id, &a.id).await.unwrap();
+        assert!(env.state.db.delete_unused_kwant(&gone).await.unwrap());
+        assert!(!delegation::retry_parked_for(&env.state, &a.id, budget).await, "{marker}: nothing restarted");
+        let a2 = env.state.db.get_delegation(&a.id).await.unwrap().unwrap();
+        assert_eq!((a2.status.as_str(), a2.error.as_deref()), ("failed", Some("the bot no longer exists")), "{marker}");
+        let b2 = env.state.db.get_delegation(&b.id).await.unwrap().unwrap();
+        assert_eq!(b2.status, "failed", "{marker}: parked task ends: {:?}", b2.error);
+        let chat = env.state.db.list_messages(&env.lead, 60).await.unwrap();
+        assert!(chat.iter().any(|m| m.text.contains(&format!("didn't start “{marker} second”"))), "{marker}");
+        // A second retry of an ended hand-off does nothing (no double report)
+        assert!(!delegation::retry_parked_for(&env.state, &a.id, budget).await);
+        rqa_resumed_once(marker).await;
+    }
+}
+
+/// RQA 3: the deleted bot is the LEAD of both A and B (the known limit in impl.md): what happens to B?
+#[tokio::test]
+async fn rqa3_shared_lead_gone() {
+    let env = setup().await;
+    let lead2 = add_bot(&env, "RqaLead4").await;
+    let (_, a) = env.state.db.create_delegation(&rqa_handoff(&lead2, &env.specialist, "RQA4 first")).await.unwrap();
+    let (_, b) = env.state.db.create_delegation(&rqa_handoff(&lead2, &env.specialist, "RQA4 second")).await.unwrap();
+    env.state.db.set_delegation_after(&b.id, &a.id).await.unwrap();
+    assert!(env.state.db.delete_unused_kwant(&lead2).await.unwrap());
+    delegation::interrupt_open(&env.state).await;
+    let a = env.state.db.get_delegation(&a.id).await.unwrap().unwrap();
+    assert_eq!((a.status.as_str(), a.error.as_deref()), ("failed", Some("the bot no longer exists")));
+    let b = env.state.db.get_delegation(&b.id).await.unwrap().unwrap();
+    assert_eq!(b.status, "failed", "B (same deleted lead) stays {}: {:?}", b.status, b.error);
+}
+
+/// RQA 4: a normal restart still retries A (bots exist); B, parked behind it, then starts with A's result.
+#[tokio::test]
+async fn rqa4_normal_restart_still_retries_and_releases_parked_normally() {
+    let env = setup().await;
+    let mut ha = rqa_handoff(&env.lead, &env.specialist, "RQA5 first");
+    ha.task = "t REPLYTAG:rqafirst".into();
+    ha.continue_lead = false;
+    let mut hb = rqa_handoff(&env.lead, &env.specialist, "RQA5 second");
+    hb.task = "t REPLYTAG:rqasecond".into();
+    hb.continue_lead = false;
+    let (_, a) = env.state.db.create_delegation(&ha).await.unwrap();
+    let (_, b) = env.state.db.create_delegation(&hb).await.unwrap();
+    env.state.db.set_delegation_after(&b.id, &a.id).await.unwrap();
+    delegation::interrupt_open(&env.state).await;
+    wait_for("A and B to complete", || async { delegation_status(&env, &a.id).await == "completed" && delegation_status(&env, &b.id).await == "completed" }).await;
+    let rerun = prompts_with("Task: RQA5 first");
+    assert!(!rerun.is_empty() && rerun.iter().all(|p| p.contains(delegation::RESTARTED_NOTE)), "A was retried with the restart note");
+    let second = prompts_with("Task: RQA5 second");
+    assert!(second.iter().any(|p| p.contains("which this task waited for") && p.contains("answer rqafirst")), "B started with A's result: {second:?}");
+    let chat = env.state.db.list_messages(&env.lead, 60).await.unwrap();
+    assert!(!chat.iter().any(|m| m.text.contains("the bot no longer exists")), "no bot-gone note");
+}
+
 /// The new columns and tables are additive: rows written the old way still load, and init twice
 /// is a no-op.
 #[tokio::test]
