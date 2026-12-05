@@ -19,7 +19,7 @@
 .kw-nudge {
   --kw-n-bg: #231d4b; --kw-n-edge: rgb(255 255 255 / .10);
   --kw-n-t1: #f7f6ff; --kw-n-t2: #bcb7de; --kw-n-chev: #9a94c4;
-  --kw-n-shadow: 0 10px 28px rgb(0 0 0 / .45), 0 1px 3px rgb(0 0 0 / .35);
+  --kw-n-shadow: 0 10px 28px rgb(var(--kw-black) / .45), 0 1px 3px rgb(var(--kw-black) / .35);
   pointer-events: auto;
   position: relative; box-sizing: border-box;
   display: flex; align-items: center; gap: 10px;

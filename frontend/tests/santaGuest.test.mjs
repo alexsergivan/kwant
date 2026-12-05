@@ -444,7 +444,7 @@ test('notices: a wrong-PIN try on this seat shows once and is cleared', async ()
   t.app.stop();
 });
 
-test('css: lid and card motion as specified, static under reduced motion; sticker tokens match modern.css', () => {
+test('css: lid and card motion as specified, static under reduced motion; sticker tokens match modern.css and look.json', () => {
   const css = readFileSync(new URL('../guest/src/guest.css', import.meta.url), 'utf8');
   // santa-public v2: the Santa page's own rules ship in its lazy chunk (santa/santa.css).
   const sa = readFileSync(new URL('../guest/src/santa/santa.css', import.meta.url), 'utf8');
@@ -458,8 +458,12 @@ test('css: lid and card motion as specified, static under reduced motion; sticke
   const modern = readFileSync(new URL('../src/styles/modern.css', import.meta.url), 'utf8');
   const v = (k) => css.match(new RegExp(`--${k}:\\s*([^;]+);`))[1].trim();
   const sticker = modern.slice(modern.indexOf('.kw-sticker {'), modern.indexOf('}', modern.indexOf('.kw-sticker {')));
-  assert.equal(v('sticker-edge'), sticker.match(/border: 2px solid (#[0-9a-f]+)/)[1]);
-  assert.equal(v('sticker-text'), sticker.match(/color: (#[0-9a-f]+)/)[1]);
+  const look = JSON.parse(readFileSync(new URL('../src/styles/look.json', import.meta.url), 'utf8'));
+  const hex6 = (h) => (h.length === 4 ? `#${[...h.slice(1)].map((d) => d + d).join('')}` : h).toLowerCase();
+  assert.match(sticker, /border: var\(--kw-holo-edge-width\) solid var\(--kw-holo-edge\)/);
+  assert.match(sticker, /color: var\(--kw-holo-ink\)/);
+  assert.equal(hex6(v('sticker-edge')), hex6(look.holo.plate.edge));
+  assert.equal(v('sticker-text'), look.holo.plate.ink);
   assert.equal(v('sticker-ink'), modern.match(/\.kw-sticker-ink \{ background: (#[0-9a-f]+); \}/)[1]);
 });
 
