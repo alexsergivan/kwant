@@ -93,13 +93,16 @@ const SYNONYMS: &[&[&str]] = &[
     &["backup", "export"],                          // How do I back up my data?
 ];
 
-/// Lower-case words of `s` (a version like `0.10.1` stays one word), `'s` dropped, not stemmed.
+/// Lower-case words of `s` (a version like `0.10.1` or `v0.10.1` stays one word, without the `v`),
+/// `'s` dropped, not stemmed.
 fn raw_words(s: &str) -> Vec<String> {
     let lower = s.to_lowercase().replace(['’', '‘'], "'");
     lower
         .split(|c: char| !(c.is_alphanumeric() || c == '.' || c == '\''))
         .map(|w| w.trim_matches(|c| c == '.' || c == '\''))
         .map(|w| w.strip_suffix("'s").unwrap_or(w))
+        // "v0.10.5" (as tags and release notes write it) is the version 0.10.5
+        .map(|w| w.strip_prefix('v').filter(|rest| is_version(rest)).unwrap_or(w))
         .filter(|w| !w.is_empty())
         .map(str::to_string)
         .collect()
