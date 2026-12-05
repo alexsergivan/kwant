@@ -347,6 +347,9 @@ pub fn error_lines(out: &str, job: &Path) -> String {
 /// the deadline, nice 10, no core files, `fsize` per written file, and on Linux `address_space`
 /// when given (not for Chrome, which reserves far more than it uses).
 async fn run(bin: &Path, args: &[OsString], env: &[(&'static str, OsString)], cwd: &Path, until: Instant, fsize: u64, address_space: Option<u64>) -> Result<(), RunError> {
+    // the limits are set in the unix pre_exec block only
+    #[cfg(not(unix))]
+    let _ = (fsize, address_space);
     let left = until.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()).ok_or(RunError::Timeout)?;
     let mut cmd = tokio::process::Command::new(bin);
     cmd.args(args)
