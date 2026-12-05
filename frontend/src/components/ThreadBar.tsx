@@ -396,7 +396,7 @@ export interface ThreadHeaderProps {
   onRename?: (title: string) => Promise<string | void>;
 }
 
-/** Longest title the Rename input takes. The server has no cap; this keeps a pasted paragraph out of the header. */
+/** Longest title the Rename input takes: the same 120 the server's clean_title (src/db/threads.rs) cuts to. */
 export const THREAD_TITLE_MAX = 120;
 
 /** Above an open thread: what it is, its status, Rename, Stop while it runs, and Archive. On a phone it steps aside
@@ -407,8 +407,12 @@ export const ThreadHeader: React.FC<ThreadHeaderProps> = ({ thread, badge, deleg
   const [busy, setBusy] = useState<'stop' | 'archive' | 'rename' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [draft, setDraft] = useState<string | null>(null);
-  // The title being saved, shown in place of the old one until the server answers.
-  const [saving, setSaving] = useState<string | null>(null);
+  // The title being saved, shown in place of the old one until the server answers (only on the thread it is for).
+  const [savingFor, setSavingFor] = useState<{ id: string; title: string } | null>(null);
+  const saving = savingFor?.id === thread.id ? savingFor.title : null;
+  // After Enter or Escape the input unmounts; focus goes back to the pencil so keyboard users keep their place.
+  const renameBtn = useRef<HTMLButtonElement>(null);
+  const refocus = useRef(false);
   // Set once Enter, Escape or blur has closed this edit, so the blur that follows Enter/Escape doesn't save again.
   const closed = useRef(false);
   const running = badge?.kind === 'working' || badge?.kind === 'waiting' || badge?.kind === 'queued';
@@ -416,8 +420,16 @@ export const ThreadHeader: React.FC<ThreadHeaderProps> = ({ thread, badge, deleg
   // Opening another conversation drops a half-typed title without saving it (to either conversation).
   useEffect(() => {
     closed.current = true;
+    refocus.current = false;
     setDraft(null);
   }, [thread.id]);
+
+  useEffect(() => {
+    if (draft === null && refocus.current) {
+      refocus.current = false;
+      renameBtn.current?.focus();
+    }
+  }, [draft]);
 
   const act = async (kind: 'stop' | 'archive' | 'rename', fn: () => Promise<string | void>) => {
     setBusy(kind);
@@ -432,14 +444,16 @@ export const ThreadHeader: React.FC<ThreadHeaderProps> = ({ thread, badge, deleg
     setError(null);
     setDraft(thread.title);
   };
-  const finishRename = (save: boolean) => {
+  const finishRename = (save: boolean, returnFocus = false) => {
     if (closed.current || draft === null) return;
     closed.current = true;
+    refocus.current = returnFocus;
     const next = draft.trim().slice(0, THREAD_TITLE_MAX);
     setDraft(null);
     if (!save || !onRename || !next || next === thread.title) return;
-    setSaving(next);
-    void act('rename', () => onRename(next)).finally(() => setSaving(null));
+    const id = thread.id;
+    setSavingFor({ id, title: next });
+    void act('rename', () => onRename(next)).finally(() => setSavingFor((s) => (s?.id === id ? null : s)));
   };
 
   // The phone keyboard hides the header, except while its own Rename field is open: that field is what the keyboard
@@ -471,13 +485,14 @@ export const ThreadHeader: React.FC<ThreadHeaderProps> = ({ thread, badge, deleg
             onFocus={(e) => e.currentTarget.select()}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') {
+              // Enter that confirms an IME candidate (Japanese, Chinese, Korean) isn't a save.
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                 e.preventDefault();
-                finishRename(true);
+                finishRename(true, true);
               } else if (e.key === 'Escape') {
                 e.preventDefault();
                 e.stopPropagation();
-                finishRename(false);
+                finishRename(false, true);
               }
             }}
             onBlur={() => finishRename(true)}
@@ -491,11 +506,14 @@ export const ThreadHeader: React.FC<ThreadHeaderProps> = ({ thread, badge, deleg
             {onRename && (
               <button
                 type="button"
-                onClick={startRename}
-                disabled={busy !== null}
+                ref={renameBtn}
+                // While its own save runs it stays focusable (Enter/Escape just put focus here) but does nothing.
+                onClick={() => busy !== 'rename' && startRename()}
+                disabled={busy !== null && busy !== 'rename'}
+                aria-disabled={busy === 'rename' || undefined}
                 aria-label="Rename"
                 title="Rename"
-                className="relative before:absolute before:-inset-2.5 before:content-[''] shrink-0 inline-flex items-center justify-center w-6 h-6 -my-1 rounded-md text-zinc-500 hover:text-zinc-100 hover:bg-zinc-800/80 disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
+                className="relative before:absolute before:-inset-2.5 before:content-[''] shrink-0 inline-flex items-center justify-center w-6 h-6 -my-1 rounded-md text-zinc-500 hover:text-zinc-100 hover:bg-zinc-800/80 disabled:opacity-50 aria-disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
               >
                 <Pencil size={12} aria-hidden="true" />
               </button>
@@ -513,7 +531,7 @@ export const ThreadHeader: React.FC<ThreadHeaderProps> = ({ thread, badge, deleg
           <button
             type="button"
             onClick={() => act('stop', onStop)}
-            disabled={busy !== null}
+            disabled={busy !== null && busy !== 'rename'}
             className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium text-bad bg-bad/10 border border-bad/30 hover:bg-bad/20 disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-bad"
           >
             <Square size={10} fill="currentColor" aria-hidden="true" />
@@ -523,7 +541,7 @@ export const ThreadHeader: React.FC<ThreadHeaderProps> = ({ thread, badge, deleg
         <button
           type="button"
           onClick={() => act('archive', () => onArchive(!thread.archived))}
-          disabled={busy !== null}
+          disabled={busy !== null && busy !== 'rename'}
           className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium text-zinc-300 bg-zinc-800/80 border border-zinc-700/60 hover:bg-zinc-700/80 disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
         >
           {thread.archived ? <ArchiveRestore size={12} aria-hidden="true" /> : <Archive size={12} aria-hidden="true" />}

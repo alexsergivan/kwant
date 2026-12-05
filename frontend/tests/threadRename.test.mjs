@@ -132,7 +132,7 @@ test('the new title shows while it saves, and an error from onRename shows in th
   h.key('Enter');
   await tick();
   assert.equal(h.title(), 'Launch plan', 'shown while the save is in flight');
-  assert.ok(h.renameBtn().disabled, 'Rename waits for the save');
+  assert.equal(h.renameBtn().getAttribute('aria-disabled'), 'true', 'Rename waits for the save');
   fail("Couldn't rename it: network down");
   await tick();
   const alert = h.host.querySelector('[role="alert"]');
@@ -214,4 +214,69 @@ test('on a phone the keyboard keeps the header while its Rename field is open, a
     w.matchMedia = oldMatch;
     size(1024, 768);
   }
+});
+
+// Rigel's QA at 2eb27d6a, should-fix 2-3 and smaller 4-5.
+test('after Enter or Escape focus goes back to the Rename button, not <body>', async () => {
+  const h = mount();
+  h.open();
+  h.type('Kept place');
+  h.key('Enter');
+  await tick();
+  assert.ok(document.activeElement === h.renameBtn(), `Enter returns focus to Rename (got ${document.activeElement?.tagName}:${document.activeElement?.getAttribute('aria-label')})`);
+  h.open();
+  h.key('Escape');
+  await tick();
+  assert.ok(document.activeElement === h.renameBtn(), `Escape returns focus to Rename (got ${document.activeElement?.tagName}:${document.activeElement?.getAttribute('aria-label')})`);
+  h.done();
+});
+
+test('Enter that confirms an IME candidate does not save', async () => {
+  const h = mount();
+  h.open();
+  h.type('にほ');
+  m.flushSync(() => h.input().dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', isComposing: true, keyCode: 229, bubbles: true, cancelable: true })));
+  await tick();
+  assert.ok(h.input(), 'still editing');
+  assert.deepEqual(h.calls, []);
+  h.type('日本');
+  h.key('Enter');
+  await tick();
+  assert.deepEqual(h.calls, ['日本'], 'a plain Enter after the composition saves');
+  h.done();
+});
+
+test('a rename that is saving does not disable Stop or Archive (their click would be swallowed)', async () => {
+  let release;
+  const h = mount({ badge: { kind: 'working', label: 'Working' }, onRename: () => new Promise((r) => { release = r; }) });
+  h.open();
+  h.type('Saving slowly');
+  h.blur();
+  await tick();
+  const btn = (name) => [...h.host.querySelectorAll('button')].find((b) => b.textContent.trim() === name);
+  assert.equal(h.renameBtn().getAttribute('aria-disabled'), 'true', 'a second rename waits');
+  m.flushSync(() => h.renameBtn().click());
+  assert.equal(h.input(), null, 'and a click on it does nothing');
+  assert.equal(btn('Stop').disabled, false, 'Stop still works');
+  assert.equal(btn('Archive').disabled, false, 'Archive still works');
+  release();
+  await tick();
+  h.done();
+});
+
+test('a save still in flight does not show its title on the next conversation', async () => {
+  let release;
+  const h = mount({ onRename: () => new Promise((r) => { release = r; }) });
+  h.open();
+  h.type('Title for t1');
+  h.key('Enter');
+  await tick();
+  assert.equal(h.title(), 'Title for t1');
+  h.render(thread({ id: 't2', title: 'Other chat' }));
+  await tick();
+  assert.equal(h.title(), 'Other chat', 'the other thread keeps its own title');
+  release();
+  await tick();
+  assert.equal(h.title(), 'Other chat');
+  h.done();
 });
