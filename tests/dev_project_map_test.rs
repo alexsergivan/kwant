@@ -3,6 +3,7 @@
 //! refuses a bad map with one line, stores a good one with kwant's own flags (a bot's
 //! `risk_rule` flag is dropped) and the repo's deps read from its manifests at HEAD; a drawing
 //! that ends without a save keeps the old map and says why. Both routes are the person's.
+//! With no `?repo=` the routes use the space's repo, and say `no_repo` when it watches none.
 //!
 //! No model runs: Draw's turn is held, and the test calls the tool the way the turn would.
 //! The repo is a throwaway `git init` with no remote.
@@ -239,7 +240,8 @@ async fn get_is_null_until_a_drawing_saves_and_draw_runs_once_at_a_time() {
 
     // Nothing drawn yet
     assert_eq!(w.get().await, json!({"map": null}));
-    assert_eq!(call(app, "GET", &uri("dev/map"), None).await.0, StatusCode::BAD_REQUEST);
+    // No ?repo=: the space's only repo (the Map tab sends none with one repo)
+    assert_eq!(call(app, "GET", &uri("dev/map"), None).await, (StatusCode::OK, json!({"map": null})));
     assert_eq!(call(app, "GET", &uri("dev/map?repo=nobody%2Fnothing"), None).await.0, StatusCode::NOT_FOUND);
     // The person's routes: a bot's turn token gets neither
     let bearer = turn_token(state, lead).await;
@@ -385,4 +387,14 @@ async fn a_first_drawing_that_ends_without_a_save_leaves_the_placeholder_failed(
     assert_eq!(again["map"]["stale"]["kind"], json!("drawing"));
     assert_eq!(again["map"]["drawn"], Value::Null);
     assert_eq!(draw::peek(&w.thread()).unwrap().reason, "first");
+}
+
+#[tokio::test]
+async fn no_repo_named_and_none_watched_is_409_no_repo() {
+    let (app, _state, _tmp) = setup().await;
+    for (method, tail) in [("GET", "dev/map"), ("POST", "dev/map/draw")] {
+        let (status, body) = call(&app, method, &uri(tail), None).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{method} {tail}: {body}");
+        assert_eq!(body["code"], json!("no_repo"), "{method} {tail}: {body}");
+    }
 }
