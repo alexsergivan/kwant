@@ -869,6 +869,26 @@ mod tests {
     }
 
     #[test]
+    fn a_v_before_a_version_is_that_version() {
+        // Rigel's pip-smarter QA D1: "v0.10.5" was one word that is_version rejects, so Pip
+        // answered about the running version instead
+        assert_eq!(listed(&versions("what's new in v0.10.5")), ["0.10.5"]);
+        assert_eq!(listed(&versions("What's new in kwant V0.10.5?")), ["0.10.5"]);
+        assert_eq!(versions("what's new in v0.10.4").single.map(|e| e.version), Some(Some("0.10.4")));
+        for (q, bare) in [
+            ("what's new since v0.10.3", "what's new since 0.10.3"),
+            ("what's new between v0.10.2 and v0.10.4", "what's new between 0.10.2 and 0.10.4"),
+            ("what changed from v0.10.4", "what changed from 0.10.4"),
+            ("what was fixed in v0.10.5", "what was fixed in 0.10.5"),
+        ] {
+            assert_eq!(listed(&versions(q)), listed(&versions(bare)), "{q}");
+        }
+        // no stripping without a full version after the v
+        assert_eq!(raw_words("v vision v1 v.2 v0. vv0.1"), ["v", "vision", "v1", "v.2", "v0", "vv0.1"]);
+        assert_eq!(raw_words("v0.10.5's notes"), ["0.10.5", "notes"]);
+    }
+
+    #[test]
     fn several_matches_and_maybe() {
         match find("How do I delete a bot?", None, |_| true) {
             Answer::Found(m) => {
