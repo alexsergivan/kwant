@@ -2228,13 +2228,19 @@ fn light_path(word: &Word, ctx: &Ctx, places: &Places) -> Verdict {
     if !word.glob {
         return places.judge(&path, ctx.reading);
     }
-    let shown = path.to_string_lossy().into_owned();
-    let dir = glob_dir(&shown);
-    let after = &shown[dir.len().min(shown.len())..];
+    // The wildcard's folder from the word as written, then placed like the path: the joined
+    // path's text can hold a `?` of its own before the wildcard (Windows' `\\?\C:\` prefix,
+    // or a folder named `a?b`), and a folder of "." would be judged from kwnt's own folder
+    let dir_text = glob_dir(candidate);
+    let after = &candidate[dir_text.len().min(candidate.len())..];
     if after.starts_with('.') || after.split('/').any(|p| p == ".." || p.starts_with('.')) {
         return Err("its wildcard could match hidden files, which can hold passwords or keys".into());
     }
-    let dir = Path::new(dir);
+    let dir = match word.tilde {
+        true => expand_home(dir_text).ok_or("kwnt can't tell where a `~` path points")?,
+        false => ctx.cwd.join(dir_text),
+    };
+    let dir = dir.as_path();
     places.judge(dir, ctx.reading)?;
     // What the wildcard could match: no secret file, and no symlink out to somewhere it can't go
     if let Ok(entries) = std::fs::read_dir(dir) {

@@ -456,8 +456,8 @@ fn name_words(name: &str) -> Vec<String> {
 /// lighter-approvals (rule 7): "Ask only when risky" for an app's tool. It runs when the server
 /// marks it read-only (`readOnlyHint: true`), or when its name starts with a lookup verb (get,
 /// list, search, read, fetch, find, query) and has no word that changes, sends or pays. A web
-/// address in its arguments that reaches the local network or this computer still asks, as
-/// claude's WebFetch does. Everything else asks.
+/// address in its arguments that reaches the local network or this computer still asks, on any
+/// port ([`local_address`]). Everything else asks.
 pub fn app_tool_verdict(read_only: bool, tool: &str, arguments: &serde_json::Value) -> super::SmartVerdict {
     if let Some(why) = local_address(arguments) {
         return super::SmartVerdict::Ask(why);
@@ -474,21 +474,29 @@ pub fn app_tool_verdict(read_only: bool, tool: &str, arguments: &serde_json::Val
 }
 
 /// Why an app tool call asks for a web address in its arguments that reaches the local network
-/// or this computer ([`super::fetch_risk::fetch_risk`]), or `None`. Looks two levels deep.
+/// or this computer, or `None`. Looks two levels deep. Rule 7: any address on this computer asks,
+/// whatever its port, so this is [`super::fetch_risk::public_only`] and not `fetch_risk`, whose
+/// dev-server exemption lets a loopback port that isn't kwnt's through (and so depended on which
+/// port kwnt serves on).
 fn local_address(arguments: &serde_json::Value) -> Option<String> {
-    fn walk(v: &serde_json::Value, depth: u8) -> Option<String> {
+    local_address_with(arguments, &super::fetch_risk::system_resolve)
+}
+
+/// [`local_address`] with the name lookup supplied (tests).
+fn local_address_with(arguments: &serde_json::Value, resolve: &dyn Fn(&str, u16) -> Option<Vec<std::net::IpAddr>>) -> Option<String> {
+    fn walk(v: &serde_json::Value, depth: u8, resolve: &dyn Fn(&str, u16) -> Option<Vec<std::net::IpAddr>>) -> Option<String> {
         match v {
             serde_json::Value::String(s) => {
                 let t = s.trim();
                 let lower = t.to_ascii_lowercase();
-                (lower.starts_with("http://") || lower.starts_with("https://")).then(|| super::fetch_risk::fetch_risk(t)).flatten()
+                (lower.starts_with("http://") || lower.starts_with("https://")).then(|| super::fetch_risk::public_only_with(t, resolve).err()).flatten()
             }
-            serde_json::Value::Object(m) if depth < 2 => m.values().find_map(|v| walk(v, depth + 1)),
-            serde_json::Value::Array(a) if depth < 2 => a.iter().find_map(|v| walk(v, depth + 1)),
+            serde_json::Value::Object(m) if depth < 2 => m.values().find_map(|v| walk(v, depth + 1, resolve)),
+            serde_json::Value::Array(a) if depth < 2 => a.iter().find_map(|v| walk(v, depth + 1, resolve)),
             _ => None,
         }
     }
-    walk(arguments, 0)
+    walk(arguments, 0, resolve)
 }
 
 #[cfg(test)]
@@ -511,6 +519,39 @@ mod tests {
         assert!(!app_tool_verdict(true, "fetch", &local).is_allowed(), "this computer keeps asking");
         let nested = serde_json::json!({"req": {"url": "http://localhost/"}});
         assert!(!app_tool_verdict(false, "get_page", &nested).is_allowed());
+    }
+
+    /// Rule 7: an address on this computer asks for an app tool on any port. Before, the
+    /// WebFetch dev-server exemption let a loopback port through unless it was kwnt's own, so
+    /// the answer for `127.0.0.1:8080` hung on which port kwnt served on (Windows CI, #1712).
+    /// No lookup: every case here is an IP or answered by `offline`.
+    #[test]
+    fn app_tool_local_addresses_ask_on_any_port() {
+        let offline = |name: &str, _port: u16| -> Option<Vec<std::net::IpAddr>> {
+            match name {
+                "localhost" => Some(vec!["127.0.0.1".parse().unwrap()]),
+                "api.example.com" => Some(vec!["93.184.216.34".parse().unwrap()]),
+                _ => None,
+            }
+        };
+        for url in [
+            "http://127.0.0.1:5173/",
+            "http://127.0.0.1:3000/admin",
+            "http://localhost:5173/",
+            "http://[::1]:8000/",
+            "http://0.0.0.0:9000/",
+            "http://2130706433:4000/",
+            "http://192.168.1.1/",
+            "http://169.254.169.254/latest/meta-data",
+            "http://127.0.0.1:8799/api/settings",
+        ] {
+            let args = serde_json::json!({ "url": url });
+            assert!(local_address_with(&args, &offline).is_some(), "{url}");
+        }
+        for url in ["https://93.184.216.34/weather", "https://api.example.com/v1/x"] {
+            let args = serde_json::json!({ "url": url });
+            assert_eq!(local_address_with(&args, &offline), None, "{url}");
+        }
     }
 
     #[test]
