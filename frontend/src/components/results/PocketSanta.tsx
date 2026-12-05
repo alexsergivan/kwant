@@ -663,7 +663,7 @@ const CodeBox: React.FC<{ name: string; code: ResetCode; onDone: () => void }> =
           {copied === 'yes' ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
           <span aria-live="polite">{copied === 'yes' ? 'Copied' : copied === 'failed' ? "Couldn't copy" : 'Copy code'}</span>
         </button>
-        <button ref={done} type="button" onClick={onDone} className={`inline-flex items-center justify-center rounded-xl px-3 font-semibold text-sky-300 hover:bg-white/[0.04] kw-focus ${BTN}`} data-action="code-done">
+        <button ref={done} type="button" onClick={onDone} className={`inline-flex items-center justify-center rounded-xl px-3 font-semibold text-sky-300 hover:bg-ink/[0.04] kw-focus ${BTN}`} data-action="code-done">
           Done
         </button>
       </div>
@@ -808,7 +808,7 @@ export const PeoplePanel: React.FC<{
           {people.map((p) => {
             const open = step?.id === p.id;
             return (
-              <li key={p.id} className={`border-b border-hairline last:rounded-b-2xl last:border-b-0 ${open ? 'bg-white/[0.03]' : ''}`} data-person={p.name}>
+              <li key={p.id} className={`border-b border-hairline last:rounded-b-2xl last:border-b-0 ${open ? 'bg-ink/[0.03]' : ''}`} data-person={p.name}>
                 <div className="relative flex min-h-[56px] items-center gap-3 px-3.5 sm:min-h-[48px]">
                   <GuestCreature avatar={p.avatar} size={24} />
                   {/* Phone: the status sits under the name, so a long status never squeezes the name out. */}
@@ -825,7 +825,7 @@ export const PeoplePanel: React.FC<{
                     aria-expanded={open && step?.kind === 'menu'}
                     data-person-menu={p.id}
                     onClick={() => setStep(open && step?.kind === 'menu' ? null : { id: p.id, kind: 'menu' })}
-                    className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-zinc-300 hover:bg-white/[0.05] kw-focus sm:h-9 sm:w-9 ${open ? 'border border-hairline-strong' : ''}`}
+                    className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-zinc-300 hover:bg-ink/[0.05] kw-focus sm:h-9 sm:w-9 ${open ? 'border border-hairline-strong' : ''}`}
                   >
                     <Ellipsis size={16} aria-hidden="true" />
                   </button>
@@ -837,7 +837,7 @@ export const PeoplePanel: React.FC<{
                       onKeyDown={(e) => menuKeys(e, p.id)}
                       className="kw-fade-in absolute right-3 top-[calc(100%-4px)] z-10 flex min-w-[180px] flex-col rounded-xl border border-hairline-strong bg-surface-raised p-1 shadow-card"
                     >
-                      <button type="button" role="menuitem" onClick={() => setStep({ id: p.id, kind: 'reset' })} className="flex min-h-[44px] items-center gap-2 rounded-lg px-3 text-left text-[15px] text-zinc-100 hover:bg-white/[0.05] kw-focus sm:min-h-[36px] sm:text-meta">
+                      <button type="button" role="menuitem" onClick={() => setStep({ id: p.id, kind: 'reset' })} className="flex min-h-[44px] items-center gap-2 rounded-lg px-3 text-left text-[15px] text-zinc-100 hover:bg-ink/[0.05] kw-focus sm:min-h-[36px] sm:text-meta">
                         <KeyRound size={14} aria-hidden="true" />
                         Reset PIN
                       </button>
@@ -936,7 +936,7 @@ const SantaBody: React.FC<{ block: PocketBlock; s: SantaInfo; ask: (t: string) =
                 <button
                   type="button"
                   onClick={() => ask(`In ${block.name}, keep  and  apart in the draw`)}
-                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg px-2 text-[15px] font-semibold text-sky-300 hover:bg-white/[0.04] kw-focus sm:min-h-[28px] sm:text-meta"
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg px-2 text-[15px] font-semibold text-sky-300 hover:bg-ink/[0.04] kw-focus sm:min-h-[28px] sm:text-meta"
                   data-action="add-pair"
                 >
                   <Plus size={14} aria-hidden="true" />
@@ -1247,7 +1247,7 @@ const SantaActions: React.FC<{
           <button
             type="button"
             onClick={() => onConfirm('delete')}
-            className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-3 font-medium text-zinc-300 hover:bg-white/[0.04] hover:text-zinc-100 kw-focus ${BTN} col-span-2 sm:ml-auto`}
+            className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-3 font-medium text-zinc-300 hover:bg-ink/[0.04] hover:text-zinc-100 kw-focus ${BTN} col-span-2 sm:ml-auto`}
             data-action="delete"
           >
             <Trash2 size={14} aria-hidden="true" />

@@ -106,7 +106,7 @@ for (const wide of [true, false]) {
 test('29q: Say why looks open while its field is open, and quiet again once closed', async () => {
   const row = await mountInbox(true);
   const btn = row.querySelector('[data-approval-say-why]');
-  const look = () => ({ open: btn.classList.contains('text-zinc-100'), quiet: btn.classList.contains('text-[#a39dcc]'), expanded: btn.getAttribute('aria-expanded') });
+  const look = () => ({ open: btn.classList.contains('text-zinc-100'), quiet: btn.classList.contains('text-muted'), expanded: btn.getAttribute('aria-expanded') });
   assert.deepEqual(look(), { open: false, quiet: true, expanded: 'false' });
   await click(btn);
   assert.deepEqual(look(), { open: true, quiet: false, expanded: 'true' });

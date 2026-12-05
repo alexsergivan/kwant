@@ -240,7 +240,15 @@ fn section3_csp(prelude: &str, js: &str, pocket_css: &str, css: &str) -> String 
     )
 }
 
-const PERMISSIONS: &str = "camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), bluetooth=(), hid=(), publickey-credentials-get=(), publickey-credentials-create=(), clipboard-read=(), display-capture=(), screen-wake-lock=(), web-share=(), fullscreen=()";
+const PERMISSIONS: &str = "camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), bluetooth=(), hid=(), publickey-credentials-get=(), publickey-credentials-create=(), clipboard-read=(), clipboard-write=(), display-capture=(), screen-wake-lock=(), web-share=(), fullscreen=()";
+
+#[test]
+fn the_permissions_policy_turns_off_clipboard_write_as_well_as_read() {
+    // pa12 R2 should-fix #9 (PH5): without clipboard-write=() only lint J1 stood between a made app
+    // and navigator.clipboard.writeText. check_document compares the served header to PERMISSIONS.
+    assert_eq!(versions::PERMISSIONS_POLICY, PERMISSIONS);
+    assert!(PERMISSIONS.contains("clipboard-read=(), clipboard-write=(),"));
+}
 
 /// Checks one served document: section 3's headers byte for byte (and nothing else but a length),
 /// the body order, and every inline body's sha256 against the CSP.

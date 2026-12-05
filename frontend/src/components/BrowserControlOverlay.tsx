@@ -472,7 +472,7 @@ export const BrowserControlOverlay: React.FC<BrowserControlOverlayProps> = ({
       className="fixed inset-0 z-[70] flex flex-col bg-[#0a0719] text-zinc-100"
       style={{ paddingLeft: 'env(safe-area-inset-left)', paddingRight: 'env(safe-area-inset-right)' }}
     >
-      <div ref={barRef} className="shrink-0 bg-[#0e0a21] border-b border-white/[0.07]" style={{ paddingTop: 'env(safe-area-inset-top)' }}>
+      <div ref={barRef} className="shrink-0 bg-[#0e0a21] border-b border-ink/[0.07]" style={{ paddingTop: 'env(safe-area-inset-top)' }}>
         <div className="h-12 px-2 flex items-center gap-2">
           <span className={`shrink-0 w-2 h-2 rounded-full bg-control ${busy ? 'animate-pulse motion-reduce:animate-none' : ''}`} aria-hidden="true" />
           <span className="flex-1 min-w-0 truncate font-mono text-xs text-zinc-300" title={pageUrl}>
@@ -483,7 +483,7 @@ export const BrowserControlOverlay: React.FC<BrowserControlOverlayProps> = ({
             onClick={openKeyboard}
             aria-pressed={keyboard}
             aria-label="Keyboard"
-            className="shrink-0 inline-flex items-center justify-center w-11 h-11 rounded-lg text-zinc-200 hover:bg-white/[0.06] focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-300"
+            className="shrink-0 inline-flex items-center justify-center w-11 h-11 rounded-lg text-zinc-200 hover:bg-ink/[0.06] focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-300"
           >
             <Keyboard size={18} aria-hidden="true" />
           </button>
@@ -505,7 +505,7 @@ export const BrowserControlOverlay: React.FC<BrowserControlOverlayProps> = ({
           <p
             role="status"
             aria-live="polite"
-            className={`px-3 pb-2 text-[13px] leading-[18px] ${solved ? 'text-[#5eead4]' : error || stepError ? 'text-rose-300' : 'text-[#fcd34d]'}`}
+            className={`px-3 pb-2 text-[13px] leading-[18px] ${solved ? 'text-teal-300' : error || stepError ? 'text-rose-300' : 'text-amber-300'}`}
           >
             {solved ? (
               <span className="inline-flex items-center gap-1.5">
@@ -519,7 +519,7 @@ export const BrowserControlOverlay: React.FC<BrowserControlOverlayProps> = ({
           </p>
         ) : step ? (
           <div className="min-h-[52px] pl-3 pr-2 pb-2 flex items-center gap-2 text-[13px] leading-[18px]">
-            <span role="status" aria-live="polite" className="flex-1 min-w-0 truncate font-semibold text-[#fcd34d]">
+            <span role="status" aria-live="polite" className="flex-1 min-w-0 truncate font-semibold text-amber-300">
               @{botName} {step.need}
             </span>
             <button

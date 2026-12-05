@@ -183,7 +183,7 @@ export const DevModeSettings: React.FC<{ spaceId: string; spaceName: string; app
       {error}
     </p>
   );
-  const tile = accent ? 'bg-sky-500/15 text-sky-300' : state.on ? 'bg-white/[.04] text-sky-300' : 'bg-white/[.04] text-zinc-400';
+  const tile = accent ? 'bg-sky-500/15 text-sky-300' : state.on ? 'bg-ink/[.04] text-sky-300' : 'bg-ink/[.04] text-zinc-400';
 
   return (
     <>
@@ -259,7 +259,7 @@ export const DevModeSettings: React.FC<{ spaceId: string; spaceName: string; app
             <span className="md:ml-auto max-md:w-full text-[11px] text-zinc-500">You can turn it off any time.</span>
           </div>
           {details && (
-            <div id="dv-details" className="mt-3 pt-3 border-t border-white/[.08] space-y-3">
+            <div id="dv-details" className="mt-3 pt-3 border-t border-ink/[.08] space-y-3">
               {accent && repoField}
               {branchField}
               {backupField}

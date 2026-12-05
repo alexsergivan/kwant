@@ -224,7 +224,7 @@ pub fn csp(h: &Hashes) -> String {
 
 /// security-review.md section 3's Permissions-Policy.
 pub const PERMISSIONS_POLICY: &str = "camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), bluetooth=(), hid=(), \
-     publickey-credentials-get=(), publickey-credentials-create=(), clipboard-read=(), display-capture=(), screen-wake-lock=(), \
+     publickey-credentials-get=(), publickey-credentials-create=(), clipboard-read=(), clipboard-write=(), display-capture=(), screen-wake-lock=(), \
      web-share=(), fullscreen=()";
 
 /// The additive rule (plan.md section 4). `live` is the pocket's spec now, `next` the version about
