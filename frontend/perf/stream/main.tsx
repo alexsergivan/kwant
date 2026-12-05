@@ -4,6 +4,7 @@
 import { FIXTURES } from '../../src/components/results/fixtures';
 // The app's own stylesheets, as main.tsx loads them.
 import '../../src/styles/fonts.css';
+import '../../src/styles/generated/look.css';
 import '../../src/styles/modern.css';
 import '../../src/styles/stream.css';
 import '../../src/styles/needsYou.css';

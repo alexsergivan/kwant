@@ -614,13 +614,13 @@ export function MicButton({ d, phone }: { d: Dictation; phone: boolean }) {
         ? 'text-info cursor-default'
         : state === 'muted'
           ? d.popOpen
-            ? 'bg-white/[0.06] text-zinc-300'
+            ? 'bg-ink/[0.06] text-zinc-300'
             : phone
-              ? 'text-[#6e6896] hover:bg-white/[0.06]'
-              : 'text-zinc-500 hover:text-zinc-300 hover:bg-white/[0.08]'
+              ? 'text-[#6e6896] hover:bg-ink/[0.06]'
+              : 'text-zinc-500 hover:text-zinc-300 hover:bg-ink/[0.08]'
           : phone
-            ? 'text-[#a39dcc] hover:text-zinc-100 hover:bg-white/[0.06] active:bg-white/[0.06]'
-            : 'text-zinc-300 hover:text-zinc-50 hover:bg-white/[0.08]';
+            ? 'text-muted hover:text-zinc-100 hover:bg-ink/[0.06] active:bg-ink/[0.06]'
+            : 'text-zinc-300 hover:text-zinc-50 hover:bg-ink/[0.08]';
   const icon = phone ? 18 : 17;
   return (
     <button
@@ -666,7 +666,7 @@ function LineButton({ phone, onClick, children, label }: { phone: boolean; onCli
       type="button"
       onClick={onClick}
       aria-label={label}
-      className={`inline-flex items-center gap-1.5 flex-none rounded-[10px] border border-hairline-strong bg-white/[0.03] text-zinc-200 font-medium hover:bg-white/[0.08] hover:text-zinc-50 focus-visible:outline focus-visible:outline-2 ${
+      className={`inline-flex items-center gap-1.5 flex-none rounded-[10px] border border-hairline-strong bg-ink/[0.03] text-zinc-200 font-medium hover:bg-ink/[0.08] hover:text-zinc-50 focus-visible:outline focus-visible:outline-2 ${
         phone ? 'min-h-11 px-3 text-[13px] focus-visible:outline-[#b8adff]' : 'min-h-7 px-2.5 text-[12px] focus-visible:outline-sky-400'
       }`}
     >
@@ -681,7 +681,7 @@ function CloseButton({ phone, onClick }: { phone: boolean; onClick: () => void }
       type="button"
       onClick={onClick}
       aria-label="Dismiss"
-      className={`${phone ? 'w-11 h-11 focus-visible:outline-[#b8adff]' : 'w-7 h-7 focus-visible:outline-sky-400'} flex-none rounded-lg grid place-items-center text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.06] focus-visible:outline focus-visible:outline-2`}
+      className={`${phone ? 'w-11 h-11 focus-visible:outline-[#b8adff]' : 'w-7 h-7 focus-visible:outline-sky-400'} flex-none rounded-lg grid place-items-center text-zinc-400 hover:text-zinc-200 hover:bg-ink/[0.06] focus-visible:outline focus-visible:outline-2`}
     >
       <X size={14} aria-hidden="true" />
     </button>
@@ -697,7 +697,7 @@ function Elapsed({ startedAt }: { startedAt: number }) {
   const s = (Date.now() - startedAt) / 1000;
   if (s >= WARN_SECONDS)
     return (
-      <span data-dictation-time className="tabular-nums text-[#fcd34d] flex-none" aria-hidden="true">
+      <span data-dictation-time className="tabular-nums text-amber-300 flex-none" aria-hidden="true">
         {clock(MAX_SECONDS - s)} left
       </span>
     );
@@ -766,7 +766,7 @@ export function DictationLine({ d, phone, botName, reduced }: { d: Dictation; ph
           <Elapsed startedAt={d.startedAt} />
           {!reduced && <Level levelRef={d.levelRef} />}
           {d.silent ? (
-            <span data-dictation-silent className="text-[#fcd34d] truncate min-w-0">
+            <span data-dictation-silent className="text-amber-300 truncate min-w-0">
               Can’t hear anything. Check the microphone.
             </span>
           ) : (
@@ -788,7 +788,7 @@ export function DictationLine({ d, phone, botName, reduced }: { d: Dictation; ph
     return (
       <div data-dictation-line="transcribing" className={box}>
         <span className={lead}>
-          <Loader2 size={14} className="kw-dict-spin text-[#b8adff] flex-none" aria-hidden="true" />
+          <Loader2 size={14} className="kw-dict-spin text-accent-ink flex-none" aria-hidden="true" />
           <b className="font-semibold text-zinc-100 min-w-0">Turning speech into text…</b>
           <span className="tabular-nums text-zinc-400 flex-none whitespace-nowrap">{clock(l.seconds)} recorded</span>
         </span>
@@ -801,7 +801,7 @@ export function DictationLine({ d, phone, botName, reduced }: { d: Dictation; ph
     return (
       <div data-dictation-line="added" className={box}>
         <span className={lead}>
-          <Check size={14} className="text-[#5eead4] flex-none" aria-hidden="true" />
+          <Check size={14} className="text-teal-300 flex-none" aria-hidden="true" />
           <span className="text-zinc-200 min-w-0">Added {wordsLabel(l.words)}. Read them over, then press Send.</span>
         </span>
         {d.canUndo && (
@@ -831,8 +831,8 @@ export function DictationLine({ d, phone, botName, reduced }: { d: Dictation; ph
   return (
     <div data-dictation-line="warn" role="alert" className={box}>
       <span className={lead}>
-        <MicOff size={14} className={`text-[#fcd34d] flex-none ${phone ? 'mt-0.5' : 'mt-[7px]'}`} aria-hidden="true" />
-        <span className={`text-[#fde68a] min-w-0 break-words ${phone ? '' : 'pt-[5px]'}`}>{l.text}</span>
+        <MicOff size={14} className={`text-amber-300 flex-none ${phone ? 'mt-0.5' : 'mt-[7px]'}`} aria-hidden="true" />
+        <span className={`text-amber-200 min-w-0 break-words ${phone ? '' : 'pt-[5px]'}`}>{l.text}</span>
       </span>
       <CloseButton phone={phone} onClick={d.dismiss} />
     </div>
@@ -885,7 +885,7 @@ export function DictationSetupPopover({ d, phone, onOpenAccounts }: { d: Dictati
         <button
           type="button"
           onClick={d.hideMic}
-          className={`${btn} inline-flex items-center rounded-[10px] border border-hairline-strong bg-white/[0.03] text-zinc-200 font-medium hover:bg-white/[0.08] focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400`}
+          className={`${btn} inline-flex items-center rounded-[10px] border border-hairline-strong bg-ink/[0.03] text-zinc-200 font-medium hover:bg-ink/[0.08] focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400`}
         >
           Hide the mic
         </button>

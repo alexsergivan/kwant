@@ -309,7 +309,7 @@ export const DevFlipNote: React.FC<{ on: boolean; space?: string; approvals?: st
       onBlur={(e) => {
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setHeld(false);
       }}
-      className="kw-dv-note mt-1.5 flex items-start gap-2 rounded-xl border border-white/14 bg-surface-overlay px-2.5 py-2 text-meta text-zinc-200 shadow-raised"
+      className="kw-dv-note mt-1.5 flex items-start gap-2 rounded-xl border border-ink/14 bg-surface-overlay px-2.5 py-2 text-meta text-zinc-200 shadow-raised"
     >
       <div className="min-w-0 flex-1 leading-snug">
         <p>

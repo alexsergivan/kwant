@@ -17,6 +17,7 @@ import {
   Pencil,
   Plus,
   Search,
+  Palette,
   Settings2,
   Sparkles,
   Users,
@@ -57,9 +58,10 @@ import { railJust } from '../railJust';
 
 export type { AppSettingsPage, SettingsScope, SpaceSettingsTab };
 
-/** 36e: Settings › All spaces as four short pages under the same left nav as This space. */
+/** 36e: Settings › All spaces as short pages under the same left nav as This space. */
 export const APP_PAGES: Array<{ id: AppSettingsPage; label: string; icon: React.ReactNode }> = [
   { id: 'general', label: APP_SETTINGS_PAGE_LABELS.general, icon: <Settings2 size={15} /> },
+  { id: 'appearance', label: APP_SETTINGS_PAGE_LABELS.appearance, icon: <Palette size={15} /> },
   { id: 'bots', label: APP_SETTINGS_PAGE_LABELS.bots, icon: <Sparkles size={15} /> },
   { id: 'usage', label: APP_SETTINGS_PAGE_LABELS.usage, icon: <Gauge size={15} /> },
   { id: 'notifications', label: APP_SETTINGS_PAGE_LABELS.notifications, icon: <Bell size={15} /> },

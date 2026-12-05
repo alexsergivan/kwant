@@ -403,7 +403,7 @@ export const PointLayer: React.FC<PointLayerProps> = ({ request, page, frameId, 
           role="alert"
           data-point-bar={bar.kind}
           className={`absolute bottom-2 inset-x-2 px-2.5 py-1.5 rounded-lg text-xs pointer-events-none ${
-            bar.kind === 'fail' ? 'border border-rose-500/40 bg-rose-950/90 text-rose-200' : 'border border-white/15 bg-[rgb(14_10_33/0.92)] text-zinc-200'
+            bar.kind === 'fail' ? 'border border-rose-500/40 bg-rose-950/90 text-rose-200' : 'border border-ink/15 bg-[rgb(14_10_33/0.92)] text-zinc-200'
           }`}
         >
           {bar.text}

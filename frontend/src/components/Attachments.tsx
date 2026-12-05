@@ -342,7 +342,7 @@ export const ImageViewer: React.FC<{
           href={url}
           target="_blank"
           rel="noopener"
-          className="inline-flex items-center gap-1.5 shrink-0 min-h-[44px] px-3 rounded-lg text-xs font-medium text-sky-300 hover:bg-white/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
+          className="inline-flex items-center gap-1.5 shrink-0 min-h-[44px] px-3 rounded-lg text-xs font-medium text-sky-300 hover:bg-ink/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
         >
           <ExternalLink size={14} aria-hidden="true" />
           Open original
@@ -511,7 +511,7 @@ export const UploadChip: React.FC<{ item: PendingUpload; onRemove: () => void; o
           type="button"
           onClick={onRetry}
           aria-label={`Retry ${item.name}`}
-          className="p-1 rounded text-zinc-300 hover:text-white hover:bg-zinc-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
+          className="p-1 rounded text-zinc-300 hover:text-ink hover:bg-zinc-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
         >
           <RotateCw size={12} aria-hidden="true" />
         </button>
@@ -520,7 +520,7 @@ export const UploadChip: React.FC<{ item: PendingUpload; onRemove: () => void; o
         type="button"
         onClick={onRemove}
         aria-label={item.state === 'uploading' ? `Cancel uploading ${item.name}` : `Remove ${item.name}`}
-        className="p-1 rounded text-zinc-400 hover:text-white hover:bg-zinc-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
+        className="p-1 rounded text-zinc-400 hover:text-ink hover:bg-zinc-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
       >
         <X size={12} aria-hidden="true" />
       </button>
@@ -558,12 +558,12 @@ export const PointRow: React.FC<{ file: AttachmentRef; sharedBy?: string; at?: s
           type="button"
           onClick={() => setOpen(true)}
           aria-label={`Open the picture of ${name}`}
-          className="shrink-0 w-16 h-[42px] rounded-md overflow-hidden border border-white/10 bg-[#0a0719] focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+          className="shrink-0 w-16 h-[42px] rounded-md overflow-hidden border border-ink/10 bg-[#0a0719] focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
         >
           <img src={attachmentUrl(file.id)} alt="" loading="lazy" onError={() => setBroken(true)} className="w-full h-full object-contain" />
         </button>
       ) : (
-        <span className="shrink-0 w-16 h-[42px] rounded-md border border-white/10 bg-[#0a0719] inline-flex items-center justify-center text-zinc-500" aria-hidden="true">
+        <span className="shrink-0 w-16 h-[42px] rounded-md border border-ink/10 bg-[#0a0719] inline-flex items-center justify-center text-zinc-500" aria-hidden="true">
           <ImageIcon size={16} />
         </span>
       )}
@@ -598,9 +598,9 @@ export const PointChip: React.FC<{ item: PendingUpload; onRemove: () => void }> 
       {capturing ? (
         <span className="shrink-0 w-11 h-[30px] rounded-md bg-sky-400/20 motion-safe:animate-pulse" aria-hidden="true" />
       ) : thumb ? (
-        <img src={thumb} alt="" className="shrink-0 w-11 h-[30px] rounded-md object-contain bg-[#0a0719] border border-white/10" />
+        <img src={thumb} alt="" className="shrink-0 w-11 h-[30px] rounded-md object-contain bg-[#0a0719] border border-ink/10" />
       ) : (
-        <span className={`shrink-0 w-11 h-[30px] rounded-md border inline-flex items-center justify-center ${warn ? 'border-amber-400/40 text-amber-300' : 'border-white/10 text-zinc-400'}`} aria-hidden="true">
+        <span className={`shrink-0 w-11 h-[30px] rounded-md border inline-flex items-center justify-center ${warn ? 'border-amber-400/40 text-amber-300' : 'border-ink/10 text-zinc-400'}`} aria-hidden="true">
           <ImageIcon size={14} />
         </span>
       )}
@@ -616,7 +616,7 @@ export const PointChip: React.FC<{ item: PendingUpload; onRemove: () => void }> 
         type="button"
         onClick={onRemove}
         aria-label={removeText(name)}
-        className="relative shrink-0 w-6 h-6 inline-flex items-center justify-center rounded text-zinc-400 hover:text-white hover:bg-white/10 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 before:absolute before:-inset-[10px] before:content-['']"
+        className="relative shrink-0 w-6 h-6 inline-flex items-center justify-center rounded text-zinc-400 hover:text-ink hover:bg-ink/10 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 before:absolute before:-inset-[10px] before:content-['']"
       >
         <X size={12} aria-hidden="true" />
       </button>

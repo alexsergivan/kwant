@@ -80,8 +80,8 @@ export const MentionPopover: React.FC<MentionPopoverProps> = ({
                 }}
                 className={`w-full flex items-center justify-between gap-3 px-2.5 py-2 min-h-[44px] sm:min-h-0 sm:py-1.5 rounded-lg text-left transition-colors text-xs focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 ${
                   isSelected
-                    ? 'bg-white/[0.1] text-zinc-50 ring-1 ring-inset ring-sky-400/40'
-                    : 'text-zinc-200 hover:bg-white/[0.06] hover:text-zinc-50'
+                    ? 'bg-ink/[0.1] text-zinc-50 ring-1 ring-inset ring-sky-400/40'
+                    : 'text-zinc-200 hover:bg-ink/[0.06] hover:text-zinc-50'
                 }`}
               >
                 <div className="flex items-center gap-2.5 min-w-0">
