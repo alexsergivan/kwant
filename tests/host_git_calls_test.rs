@@ -45,6 +45,7 @@ const DYNAMIC_OK: &[(&str, &str, &str)] = &[
     ("server/engine_login.rs", "&bin", "the AI CLI's own sign-in command"),
     ("server/dev/scan/gitleaks.rs", "bin", "gitleaks (reads files; never runs git)"),
     ("server/dev/prepush.rs", "bin", "semgrep, found on PATH by which(\"semgrep\"); scans a temp copy of the pushed files, never runs git (0.8.0 B2)"),
+    ("server/dev/design.rs", "node", "node 22+, found on PATH by design::pick_node, running the embedded, sha256-pinned Hallmark sloplint under --permission with reads of its temp folder only (no child processes); never git (0.11 prepush-design-check)"),
     ("sandbox/computer.rs", "chrome", "the local Chrome binary"),
     ("sandbox/computer.rs", "&chrome", "the local Chrome binary"),
     ("sandbox/chrome_download.rs", "bin", "the downloaded Chrome, checked with --version"),
