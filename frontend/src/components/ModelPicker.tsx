@@ -35,7 +35,7 @@ interface ModelPickerProps {
 }
 
 /** A ready Custom API account's models, with its own model first when its server doesn't list it. */
-const customModels = (p: Profile): EngineModel[] => {
+export const customModels = (p: Profile): EngineModel[] => {
   const listed: EngineModel[] = (p.custom?.models ?? []).map((m) => ({ id: m.id, label: m.label, tier: m.tier, default: m.default }));
   const own = p.custom?.model;
   return own && !listed.some((m) => m.id === own) ? [{ id: own, label: own, default: true }, ...listed] : listed;

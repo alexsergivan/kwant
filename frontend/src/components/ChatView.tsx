@@ -146,7 +146,13 @@ import { ReactionButtons, ReplyButton, ReplyChip, ReplyQuote } from './MessageRe
 import { DictationAnnouncer, DictationLine, DictationSetupPopover, MicButton, useDictation } from './DictationMic';
 import { ReactResult, Reaction, ReplyRef, botNameOf, excerptOf, questionMessageId, reactionOf, replyRefOf } from '../reactReply';
 import type { FloorResolveOpts } from '../dev/types';
-import { useAfterRender } from '../focusAfterRender';
+import { useAfterRender, useFocusAfterRender } from '../focusAfterRender';
+import { BigModelPicker } from './BigModelPicker';
+import { SkillsSheet } from './SkillsSheet';
+import { customModels } from './ModelPicker';
+import { loadCatalog, rowFor, rowsFromCatalog, rowsFromEngines, type Catalog } from '../modelCatalog';
+import { familyLabel, type EngineInfo } from '../engines';
+import { readyCustomAccounts, type Profile } from '../profiles';
 
 // chat-scroll-holds-place: 33q's lazy rows only where they hold still (not WebKit, see lazyRowsHold).
 const LAZY_ROWS = typeof navigator === 'undefined' || lazyRowsHold(navigator.userAgent);
@@ -321,7 +327,12 @@ export interface ChatViewProps {
   /** Saves the person's thumbs on a bot reply; absent hides the thumbs. */
   onReact?: (msg: ChatMessage, reaction: Reaction | null) => Promise<ReactResult> | void;
   onResolveApproval: (id: string, decision: 'allow_once' | 'always_allow' | 'deny', opts?: FloorResolveOpts) => void;
-  kwants?: Array<{ id: string; name: string; title: string; avatar_sprite: string; preferred_model?: string }>;
+  kwants?: Array<{ id: string; name: string; title: string; avatar_sprite: string; preferred_model?: string; profile_id?: string | null }>;
+  /** new-look-pickers (F): what can run, for the Model chip and the big model picker. Absent hides the Model chip. */
+  engines?: EngineInfo[] | null;
+  profiles?: Profile[];
+  /** Saves a bot's model the way Edit bot does (preferred_model, and the account for a Custom API pick). */
+  onSetBotModel?: (kwantId: string, value: string, accountId?: string) => void;
   teams?: Array<{ id: string; name: string; description?: string; member_kwants?: string[] }>;
   /** Prompts offered above an empty chat, made from who is in it; none hides the bar. */
   suggestions?: string[];
@@ -718,6 +729,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onManageTeam,
   onEditKwant,
   onOpenSkills,
+  engines: enginesProp,
+  profiles: profilesProp,
+  onSetBotModel,
   isVmPaneOpen,
   onToggleVmPane,
   activeUrl,
@@ -877,6 +891,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
   }, [vmPagePick, showBrowser]);
 
   const [inputVal, setInputVal] = useState('');
+  const [modelOpen, setModelOpen] = useState(false);
+  const [skillsOpen, setSkillsOpen] = useState(false);
+  const [catalog, setCatalog] = useState<Catalog | null>(null);
+  const [catalogTried, setCatalogTried] = useState(false);
+  const focusAfterRender = useFocusAfterRender();
   // Phone (spec A1): keyboard mode while the composer has focus on a touch screen; the composer is two
   // rows while in use. Desktop never changes.
   const phone = useMedia(PHONE_QUERY);
@@ -1056,7 +1075,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   });
 
   // Fallback to fetch kwants and teams if not provided as props
-  const [internalKwants, setInternalKwants] = useState<Array<{ id: string; name: string; title: string; avatar_sprite: string; preferred_model?: string }>>([]);
+  const [internalKwants, setInternalKwants] = useState<Array<{ id: string; name: string; title: string; avatar_sprite: string; preferred_model?: string; profile_id?: string | null }>>([]);
   const [internalTeams, setInternalTeams] = useState<Array<{ id: string; name: string; description?: string; member_kwants?: string[] }>>([]);
 
   useEffect(() => {
@@ -3192,6 +3211,31 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // composer-diet a: the lead's face and name ride in the Answers chip while the team answers (not after an @mention).
   const lead = target.kind === 'team' && teamLeadId ? teamMembers?.find((m) => m.id === teamLeadId) ?? null : null;
   const chip = answersChip({ who: target.kind === 'laya' ? target.label : target.label.replace(/^@/, ''), lead: lead?.name });
+  // new-look-pickers (F): the Model and Skills chips, when one bot is who answers (its own chat, or an @mention).
+  const chipBot = mentionedBot ?? (home?.kind === 'bot' && home.bot ? activeKwants.find((k) => k.id === home.bot?.id) : undefined);
+  const customAccounts = readyCustomAccounts(profilesProp);
+  const fallbackRows = enginesProp ? rowsFromEngines(enginesProp, customAccounts.map((p) => ({ id: p.id, name: p.name, models: customModels(p) }))) : null;
+  const pickerRows = catalog ? rowsFromCatalog(catalog) : catalogTried ? fallbackRows : null;
+  const botModel = chipBot?.preferred_model || 'auto';
+  const botModelPick = parsePick(botModel);
+  const modelChipLabel =
+    botModel === 'auto'
+      ? 'Auto'
+      : rowFor(pickerRows ?? fallbackRows ?? [], botModel, chipBot?.profile_id)?.name ?? botModelPick.model ?? (botModelPick.family && botModelPick.family !== 'auto' ? familyLabel(botModelPick.family) : botModel);
+  const showModelChip = !!chipBot && !!onSetBotModel && enginesProp !== undefined && !ideaMode;
+  const showSkillsChip = !!chipBot && !ideaMode;
+  const openModelPicker = () => {
+    setModelOpen(true);
+    if (!catalogTried) loadCatalog().then((c) => { setCatalog(c); setCatalogTried(true); });
+  };
+  const insertSkill = (text: string) => {
+    setInputVal((v) => (v.trim() ? `${v.replace(/\s*$/, ' ')}${text}` : text));
+    focusAfterRender(() => {
+      const ta = textareaRef.current;
+      ta?.setSelectionRange(ta.value.length, ta.value.length);
+      return ta;
+    });
+  };
   const measure16 = (t: string) => measureText16(t, textareaRef.current ? getComputedStyle(textareaRef.current).fontFamily : '');
   // bot-remembers-minors d: a bot here blocked on the person's answer ("Blocked: your opening hours") asks for it.
   const blockedOn = React.isValidElement<NeedsYouStripProps>(needsYouStrip) ? needsYouStrip.props.asks?.find(isBlockedOnPerson)?.kwant_name ?? null : null;
@@ -3819,6 +3863,32 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </span>
           </button>
         )}
+        {/* new-look-pickers (F): the Skills sheet and the big model picker open above the box. */}
+        {chipBot && (
+          <SkillsSheet
+            open={skillsOpen}
+            kwantId={chipBot.id}
+            botName={chipBot.name}
+            busy={isStreaming}
+            phone={phone}
+            onUse={insertSkill}
+            onManage={onOpenSkills ? () => onOpenSkills(chipBot.id) : undefined}
+            onClose={() => setSkillsOpen(false)}
+          />
+        )}
+        {chipBot && onSetBotModel && (
+          <BigModelPicker
+            open={modelOpen}
+            botName={chipBot.name}
+            value={botModel}
+            profileId={chipBot.profile_id}
+            rows={pickerRows}
+            hasCatalog={!!catalog}
+            phone={phone}
+            onPick={(value, accountId) => onSetBotModel(chipBot.id, value, accountId)}
+            onClose={() => setModelOpen(false)}
+          />
+        )}
         {/* Phone and desktop (0.8.1 F4): the quiet line sits inside the composer section, right above the box. */}
         {budgetBanner}
         {workingStrip}
@@ -4122,7 +4192,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         )}
         {/* Under the field: who will answer, and what the field understands */}
         <div
-          className={`${chatHidden ? 'max-w-3xl' : 'max-w-4xl'} mx-auto mt-1.5 px-1 flex items-center justify-between gap-3 text-meta text-zinc-400${kbd || (!showAnswers && (!showHintText || chatHidden)) ? ' hidden' : ''}`}
+          className={`${chatHidden ? 'max-w-3xl' : 'max-w-4xl'} mx-auto mt-1.5 px-1 flex items-center justify-between gap-3 text-meta text-zinc-400${kbd || (!showAnswers && !showModelChip && !showSkillsChip && (!showHintText || chatHidden)) ? ' hidden' : ''}`}
           data-composer-hints
         >
           {showAnswers && (
@@ -4157,6 +4227,38 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 aria-hidden="true"
               />
             </button>
+          )}
+          {(showModelChip || showSkillsChip) && chipBot && (
+            <span className="flex items-center gap-1.5 shrink-0" data-picker-chips="">
+              {showSkillsChip && (
+                <button
+                  type="button"
+                  onClick={() => setSkillsOpen((o) => !o)}
+                  aria-haspopup="dialog"
+                  aria-expanded={skillsOpen}
+                  title={`${chipBot.name}’s skills`}
+                  className={`kw-chip ${phone ? 'kws-hit h-8' : ''} cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus`}
+                  data-skills-chip=""
+                >
+                  <Sparkles size={12} className="shrink-0" aria-hidden="true" />
+                  Skills
+                </button>
+              )}
+              {showModelChip && (
+                <button
+                  type="button"
+                  onClick={openModelPicker}
+                  aria-haspopup="dialog"
+                  aria-expanded={modelOpen}
+                  aria-label={`Model: ${modelChipLabel}. Change ${chipBot.name}’s model`}
+                  className={`kw-chip min-w-0 max-w-[12rem] ${phone ? 'kws-hit h-8' : ''} cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus`}
+                  data-model-chip=""
+                >
+                  <span className="truncate">{modelChipLabel}</span>
+                  <ChevronDown size={12} className="shrink-0" aria-hidden="true" />
+                </button>
+              )}
+            </span>
           )}
           {showHintText && !chatHidden && (
             <span className="min-w-0 truncate text-right">

@@ -1,0 +1,311 @@
+// new-look-pickers F (autonomy/new-look-pickers/brief.md): the big model picker (catalog facts only, blank when
+// missing, D9/D13/M3) and the Skills sheet (categories, Favourites in kwant.skillFavs, "/" search, usable while busy).
+import assert from 'node:assert/strict';
+import test, { after, beforeEach } from 'node:test';
+import { JSDOM } from 'jsdom';
+import { loadBundled } from './bundle.mjs';
+
+const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/', pretendToBeVisual: true });
+const g = globalThis;
+for (const k of ['window', 'document', 'navigator', 'HTMLElement', 'HTMLInputElement', 'HTMLTextAreaElement', 'Element', 'Node', 'Event', 'MouseEvent', 'KeyboardEvent', 'PointerEvent', 'DOMParser', 'requestAnimationFrame', 'cancelAnimationFrame', 'getComputedStyle', 'localStorage', 'sessionStorage']) {
+  if (!(k in dom.window)) continue;
+  Object.defineProperty(g, k, { value: dom.window[k], configurable: true, writable: true });
+}
+g.window.matchMedia = (q) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
+g.matchMedia = g.window.matchMedia;
+let routes = {};
+g.fetch = dom.window.fetch = async (url) => {
+  const u = String(url).replace(/^https?:\/\/[^/]+/, '');
+  const hit = Object.keys(routes).find((p) => u.startsWith(p));
+  if (!hit) return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } });
+  const r = routes[hit];
+  return r === 404 ? new Response('not found', { status: 404 }) : new Response(JSON.stringify(r), { status: 200, headers: { 'Content-Type': 'application/json' } });
+};
+g.EventSource = class { addEventListener() {} removeEventListener() {} close() {} };
+g.IS_REACT_ACT_ENVIRONMENT = false;
+dom.window.Element.prototype.scrollIntoView = dom.window.Element.prototype.scrollIntoView || function () {};
+g.ResizeObserver = g.window.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+g.WebSocket = g.window.WebSocket = class { static OPEN = 1; constructor() { this.readyState = 0; } send() {} close() {} };
+
+const m = await loadBundled(`
+  export * as cat from './src/modelCatalog';
+  export * as sk from './src/components/SkillsSheet';
+  export { BigModelPicker } from './src/components/BigModelPicker';
+  export { ChatView } from './src/components/ChatView';
+  export { createRoot } from 'react-dom/client';
+  export { flushSync } from 'react-dom';
+  export { createElement } from 'react';
+`);
+const h = m.createElement;
+const noop = () => {};
+const mounted = new Set();
+after(() => { for (const d of mounted) d(); dom.window.close(); });
+beforeEach(() => { for (const d of [...mounted]) d(); localStorage.clear(); routes = {}; });
+const tick = () => new Promise((r) => setTimeout(r, 0));
+const act = async (fn) => { m.flushSync(fn); await tick(); await tick(); };
+const mount = async (el) => {
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = m.createRoot(host);
+  await act(() => root.render(el));
+  const done = () => { if (!mounted.delete(done)) return; root.unmount(); host.remove(); };
+  mounted.add(done);
+  return { host, root, done };
+};
+const click = (el) => el.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+
+const opus = {
+  engine: 'claude', engine_kind: 'cli', ready: true, id: 'opus', label: 'Claude Opus (latest)', default: true, known: true, provider: 'anthropic', name: 'Claude Opus 5.5',
+  where: 'cloud', context_window: 1000000, max_output: 128000, price_in: 4, price_out: 20, basis: 'list',
+  abilities: { vision: true, tools: true, reasoning: true, web: true }, sources: ['https://platform.claude.com/docs/en/about-claude/pricing.md'], checked_on: '2026-12-03', speed_tps: 61.5,
+};
+const opusApi = { ...opus, engine: 'anthropic_api', engine_kind: 'api', speed_tps: 61.5 };
+const haiku = { ...opus, id: 'haiku', label: 'Haiku', name: 'Claude Haiku 5.5', default: false, speed_tps: null, context_window: 200000, price_in: 1, price_out: 5, abilities: { vision: true, tools: true, reasoning: false, web: null } };
+const lm = {
+  engine: 'custom_api', engine_kind: 'api', ready: true, account_id: 'p_lm', account: 'LM Studio', id: 'shop-tuned-7b', label: 'shop-tuned-7b', default: true, known: false,
+  provider: null, name: null, where: 'local', context_window: null, max_output: null, price_in: 0, price_out: 0, basis: 'local',
+  abilities: { vision: null, tools: null, reasoning: null, web: null }, sources: [], checked_on: null, unknown_reason: 'local_model', speed_tps: null,
+};
+const catalog = { checked_on: '2026-12-03', models: [opus, opusApi, haiku, lm] };
+
+// ---- the rows ----
+
+test('catalog rows: one per family and model (the first engine wins), Custom API kept per account, unknown facts stay null', () => {
+  const rows = m.cat.rowsFromCatalog(catalog);
+  assert.deepEqual(rows.map((r) => r.key), ['claude:opus', 'claude:haiku', 'custom:p_lm:shop-tuned-7b']);
+  assert.equal(rows[0].value, 'claude/opus');
+  assert.equal(rows[0].group, 'Anthropic');
+  assert.equal(rows[0].viaCli, true, 'the CLI is first, so the detail says API price');
+  const local = rows[2];
+  assert.equal(local.group, m.cat.LOCAL_GROUP);
+  assert.equal(local.accountId, 'p_lm');
+  assert.equal(local.line, 'LM Studio · no catalog data');
+  assert.equal(local.context, null);
+  assert.equal(local.speed, null);
+});
+
+test('cells: a null is a blank, never a number; speed under 5 runs (null) is blank; local is Free', () => {
+  const [o, hk, local] = m.cat.rowsFromCatalog(catalog);
+  assert.equal(m.cat.priceCell(o), '$4 / $20');
+  assert.equal(m.cat.tokensShort(o.context), '1M');
+  assert.equal(m.cat.speedCell(o.speed), '62 tok/s');
+  assert.equal(m.cat.speedDetail(o.speed), '62 tok/s on this server');
+  assert.equal(m.cat.speedCell(hk.speed), '');
+  assert.equal(m.cat.priceCell(local), 'Free');
+  assert.equal(m.cat.tokensShort(local.context), '');
+  assert.equal(m.cat.priceCell({ priceIn: null, priceOut: null, basis: null, where: 'cloud' }), '');
+  assert.equal(m.cat.priceCell({ priceIn: 0.25, priceOut: 2, basis: 'list', where: 'cloud' }), '$0.25 / $2');
+  assert.equal(m.cat.contextPages(1000000), 'about 2,500 pages');
+});
+
+test('fallback rows (no catalog): what /api/engines offers, every fact blank', () => {
+  const engines = [{ id: 'claude', name: 'Claude Code', kind: 'cli', status: 'ready', detail: null, version: null, checked_at: null, models: [{ id: 'opus', label: 'Claude Opus (latest)', default: true }] }];
+  const rows = m.cat.rowsFromEngines(engines, [{ id: 'p_lm', name: 'LM Studio', models: [{ id: 'qwen', label: 'qwen', default: true }] }]);
+  assert.deepEqual(rows.map((r) => r.value), ['claude/opus', 'custom:qwen']);
+  for (const r of rows) {
+    assert.equal(m.cat.priceCell(r), '');
+    assert.equal(m.cat.speedCell(r.speed), '');
+    assert.equal(r.context, null);
+  }
+  assert.equal(rows[1].accountId, 'p_lm');
+});
+
+test('loadCatalog: 404, a network error or a wrong shape mean no catalog', async () => {
+  routes = { '/api/models/catalog': 404 };
+  assert.equal(await m.cat.loadCatalog(), null);
+  routes = { '/api/models/catalog': { nope: 1 } };
+  assert.equal(await m.cat.loadCatalog(), null);
+  assert.equal(await m.cat.loadCatalog(async () => { throw new Error('offline'); }), null);
+  routes = { '/api/models/catalog': catalog };
+  assert.equal((await m.cat.loadCatalog()).models.length, 4);
+});
+
+test('filters: Local, and an ability chip keeps only a known yes', () => {
+  const rows = m.cat.rowsFromCatalog(catalog);
+  assert.deepEqual(m.cat.filterRows(rows, '', { ...m.cat.NO_FILTERS, where: 'local' }).map((r) => r.modelId), ['shop-tuned-7b']);
+  assert.deepEqual(m.cat.filterRows(rows, '', { ...m.cat.NO_FILTERS, reasoning: true }).map((r) => r.modelId), ['opus']);
+  assert.deepEqual(m.cat.filterRows(rows, 'studio', m.cat.NO_FILTERS).map((r) => r.modelId), ['shop-tuned-7b']);
+  assert.deepEqual(m.cat.groupRows(rows).map((g) => g.name), ['Anthropic', 'On this machine']);
+});
+
+// ---- the picker ----
+
+const pickerProps = (over = {}) => ({ open: true, botName: 'Fay', value: 'claude/opus', profileId: null, rows: m.cat.rowsFromCatalog(catalog), hasCatalog: true, phone: false, onPick: noop, onClose: noop, ...over });
+
+test('picker: Auto on top, groups, the picked row, Close is labelled, no "sample" wording', async () => {
+  const { done } = await mount(h(m.BigModelPicker, pickerProps()));
+  const dlg = document.querySelector('[data-name="big-model-picker"]');
+  assert.ok(dlg);
+  assert.equal(dlg.getAttribute('role'), 'dialog');
+  const radios = [...dlg.querySelectorAll('[aria-label="Models"] [role="radio"]')];
+  assert.match(radios[0].textContent, /Auto/);
+  assert.equal(dlg.querySelector('[data-model-row="claude:opus"]').getAttribute('aria-checked'), 'true');
+  assert.ok(dlg.querySelector('button[aria-label="Close"]'));
+  assert.doesNotMatch(dlg.textContent, /sample/i);
+  assert.match(dlg.textContent, /62 tok\/s on this server/);
+  assert.match(dlg.querySelector('[data-model-row="custom:p_lm:shop-tuned-7b"]').textContent, /no catalog data/);
+  done();
+});
+
+test('picker: choosing a row and Use calls onPick like ModelPicker (value, and the account for Custom API)', async () => {
+  const picks = [];
+  const { done } = await mount(h(m.BigModelPicker, pickerProps({ onPick: (v, a) => picks.push([v, a]) })));
+  const dlg = document.querySelector('[data-name="big-model-picker"]');
+  const use = () => [...dlg.querySelectorAll('footer button')].find((b) => /^Us/.test(b.textContent));
+  assert.equal(use().disabled, true, 'the current model: nothing to change');
+  await act(() => click(dlg.querySelector('[data-model-row="custom:p_lm:shop-tuned-7b"]')));
+  assert.equal(use().textContent, 'Use shop-tuned-7b');
+  await act(() => click(use()));
+  assert.deepEqual(picks, [['custom:shop-tuned-7b', 'p_lm']]);
+  done();
+});
+
+test('picker: rows that arrive after opening still select the bot\'s model, until the person picks', async () => {
+  const { root, done } = await mount(h(m.BigModelPicker, pickerProps({ rows: null })));
+  await act(() => root.render(h(m.BigModelPicker, pickerProps())));
+  const dlg = document.querySelector('[data-name="big-model-picker"]');
+  assert.equal(dlg.querySelector('[data-model-row="claude:opus"]').getAttribute('aria-checked'), 'true');
+  await act(() => click(dlg.querySelector('[data-model-row="claude:haiku"]')));
+  await act(() => root.render(h(m.BigModelPicker, pickerProps({ rows: [...m.cat.rowsFromCatalog(catalog)] }))));
+  assert.equal(dlg.querySelector('[data-model-row="claude:haiku"]').getAttribute('aria-checked'), 'true');
+  done();
+});
+
+test('picker without a catalog: blank columns, no ability chips, and it says why', async () => {
+  const engines = [{ id: 'claude', name: 'Claude Code', kind: 'cli', status: 'ready', detail: null, version: null, checked_at: null, models: [{ id: 'opus', label: 'Claude Opus (latest)', default: true }] }];
+  const { done } = await mount(h(m.BigModelPicker, pickerProps({ rows: m.cat.rowsFromEngines(engines, []), hasCatalog: false })));
+  const dlg = document.querySelector('[data-name="big-model-picker"]');
+  assert.doesNotMatch(dlg.textContent, /\$|tok\/s/);
+  assert.equal(dlg.querySelector('[aria-pressed]'), null);
+  assert.match(dlg.textContent, /no model facts yet/);
+  done();
+});
+
+// ---- skills ----
+
+const skill = (id, name, over = {}) => ({ id, kwant_id: 'k_fay', name, description: `${name} steps`, body: '', status: 'enabled', source: 'user', proposed_by: null, replaces_id: null, created_at: '', updated_at: '', reviewed_at: null, ...over });
+const list = [skill('s1', 'reorder-report'), skill('s2', 'weekly-summary', { kwant_id: null }), skill('s3', 'old-one', { status: 'pending' }), skill('s4', 'tidy-copy', { source: 'shown' })];
+
+test('skills: categories with counts, only approved skills, favourites kept in kwant.skillFavs', () => {
+  const usable = m.sk.usableSkills(list);
+  assert.deepEqual(usable.map((s) => s.name), ['reorder-report', 'tidy-copy', 'weekly-summary']);
+  const favs = new Set(['s2']);
+  m.sk.writeFavs(favs);
+  assert.equal(localStorage.getItem('kwant.skillFavs'), '["s2"]');
+  assert.deepEqual([...m.sk.readFavs()], ['s2']);
+  localStorage.setItem('kwant.skillFavs', '{bad');
+  assert.equal(m.sk.readFavs().size, 0);
+  const cats = m.sk.skillCategories(usable, favs, 'Fay');
+  assert.deepEqual(cats.map((c) => [c.id, c.count]), [['all', 3], ['favs', 1], ['own', 2], ['shared', 1], ['shown', 1]]);
+});
+
+const sheetProps = (over = {}) => ({ open: true, kwantId: 'k_fay', botName: 'Fay', busy: false, phone: false, onUse: noop, onManage: noop, onClose: noop, ...over });
+
+test('sheet: lists skills, "/" focuses search, star saves a favourite, Use puts the ask in the message', async () => {
+  routes = { '/api/skills': list };
+  const used = [];
+  const { host, done } = await mount(h(m.sk.SkillsSheet, sheetProps({ onUse: (t) => used.push(t) })));
+  await act(() => {});
+  assert.equal(host.querySelectorAll('[data-skill-row]').length, 3);
+  document.body.focus();
+  window.dispatchEvent(new window.KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true }));
+  assert.equal(document.activeElement, host.querySelector('input[type="search"]'));
+  await act(() => click(host.querySelector('[data-skill-row="tidy-copy"] button[aria-pressed]')));
+  assert.deepEqual(JSON.parse(localStorage.getItem('kwant.skillFavs')), ['s4']);
+  assert.match(host.textContent, /Favourites\s*1/);
+  await act(() => click(host.querySelector('[data-skill-row="weekly-summary"] button[aria-label^="Use"]')));
+  assert.deepEqual(used, ['Use the weekly-summary skill: ']);
+  done();
+});
+
+test('sheet while a reply runs: still usable, buttons say Use next, a working note explains', async () => {
+  routes = { '/api/skills': list };
+  const { host, done } = await mount(h(m.sk.SkillsSheet, sheetProps({ busy: true })));
+  await act(() => {});
+  const btn = host.querySelector('[data-skill-row="reorder-report"] button[aria-label^="Use next"]');
+  assert.ok(btn);
+  assert.equal(btn.disabled, false);
+  assert.match(host.textContent, /You can still pick a skill/);
+  done();
+});
+
+test('sheet on the phone: a modal sheet with a labelled Close', async () => {
+  routes = { '/api/skills': [] };
+  const { done } = await mount(h(m.sk.SkillsSheet, sheetProps({ phone: true })));
+  await act(() => {});
+  const dlg = document.querySelector('[data-name="skills-sheet"]');
+  assert.equal(dlg.getAttribute('aria-modal'), 'true');
+  assert.ok(dlg.querySelector('button[aria-label="Close"]'));
+  assert.match(dlg.textContent, /Fay has no skills yet/);
+  done();
+});
+
+test('sheet on the phone: the whole row uses the skill (one 44 px target), the star stays separate', async () => {
+  routes = { '/api/skills': list };
+  const used = [];
+  const { done } = await mount(h(m.sk.SkillsSheet, sheetProps({ phone: true, onUse: (t) => used.push(t) })));
+  await act(() => {});
+  const dlg = document.querySelector('[data-name="skills-sheet"]');
+  const rowBtn = dlg.querySelector('[data-skill-row="weekly-summary"] button[aria-label="Use: weekly-summary"]');
+  assert.match(rowBtn.className, /min-h-\[44px\]/);
+  assert.match(rowBtn.textContent, /weekly-summary/);
+  assert.equal(dlg.querySelectorAll('[data-skill-row="weekly-summary"] .kw-button').length, 0);
+  await act(() => click(rowBtn));
+  assert.deepEqual(used, ['Use the weekly-summary skill: ']);
+  done();
+});
+
+// ---- the chips in the composer ----
+
+const fay = { id: 'k_fay', name: 'Fay', title: 'Buyer', avatar_sprite: 'fay', is_active: true, preferred_model: 'claude/opus' };
+const engines = [{ id: 'claude', name: 'Claude Code', kind: 'cli', status: 'ready', detail: null, version: null, checked_at: null, models: [{ id: 'opus', label: 'Claude Opus (latest)', default: true }] }];
+const chatProps = (over = {}) =>
+  new Proxy(
+    { title: 'Fay', subtitle: '', messages: [], pendingApprovals: [], isStreaming: false, kwants: [fay], teams: [], canRun: true, teamId: 'k-chat', spaceId: 'spc_a', home: { kind: 'bot', bot: fay }, engines, profiles: [], ...over },
+    { get: (t, k) => (k in t ? t[k] : typeof k === 'string' && k.startsWith('on') ? noop : undefined) },
+  );
+
+test('composer: a bot chat shows Skills and Model chips; the Model chip opens the picker and saves through onSetBotModel', async () => {
+  routes = { '/api/models/catalog': catalog };
+  const saved = [];
+  const { host, done } = await mount(h(m.ChatView, chatProps({ onSetBotModel: (id, v, a) => saved.push([id, v, a]) })));
+  const modelChip = host.querySelector('[data-model-chip]');
+  assert.ok(host.querySelector('[data-skills-chip]'));
+  assert.ok(modelChip);
+  assert.match(modelChip.textContent, /Claude Opus/);
+  await act(() => click(modelChip));
+  await act(() => {});
+  const dlg = document.querySelector('[data-name="big-model-picker"]');
+  assert.ok(dlg);
+  await act(() => click(dlg.querySelector('[data-model-row="claude:haiku"]')));
+  await act(() => click([...dlg.querySelectorAll('footer button')].find((b) => /^Use/.test(b.textContent))));
+  assert.deepEqual(saved, [['k_fay', 'claude/haiku', undefined]]);
+  done();
+});
+
+test('composer: the catalog route missing (404) still opens the picker, with blank columns', async () => {
+  routes = { '/api/models/catalog': 404 };
+  const { host, done } = await mount(h(m.ChatView, chatProps({ onSetBotModel: noop })));
+  await act(() => click(host.querySelector('[data-model-chip]')));
+  await act(() => {});
+  const dlg = document.querySelector('[data-name="big-model-picker"]');
+  assert.ok(dlg.querySelector('[data-model-row="claude:opus"]'));
+  assert.doesNotMatch(dlg.textContent, /\$\d/);
+  done();
+});
+
+test('composer: no chips in a team chat without an @mention', async () => {
+  const { host, done } = await mount(h(m.ChatView, chatProps({ home: { kind: 'team' }, onSetBotModel: noop })));
+  assert.equal(host.querySelector('[data-model-chip]'), null);
+  assert.equal(host.querySelector('[data-skills-chip]'), null);
+  done();
+});
+
+test('App saves the pick with the fields PUT /api/kwants/:id requires, keeping the soul', async () => {
+  const { readFileSync } = await import('node:fs');
+  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  const fn = app.slice(app.indexOf('const setBotModel'), app.indexOf('const handleCreateAgent'));
+  for (const f of ['name: k.name', "persona_prompt: k.persona_prompt ?? ''", "soul: k.soul ?? ''", 'avatar_sprite: k.avatar_sprite', 'preferred_model: value'])
+    assert.ok(fn.includes(f), f);
+  assert.match(fn, /pushToast\("Couldn't change the model"/);
+});
