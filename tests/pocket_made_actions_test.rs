@@ -607,6 +607,167 @@ fn turns_rotate_in_join_order_skip_and_follow_who_is_in() {
     assert!(matches!(Made.act(&mut ctx, &mut Made.init(&spec), &Viewer::Host, "turn_next", &json!({})), Err(KitError::NotNow(_))));
 }
 
+// ---- SC5 (pa12 should-fix #13): `"turns": {"gate": true}` ----
+
+fn gated() -> Value {
+    let mut spec = spec();
+    spec["actions"]["turns"]["gate"] = json!(true);
+    spec
+}
+
+/// A guest's put into `shelf` from player `who`: its row id, if one was kept.
+fn shelf_put(ctx: &mut KitCtx, st: &mut Value, who: &str, title: &str) -> Result<(), KitError> {
+    Made.act(ctx, st, &guest(who), "put", &json!({ "collection": "shelf", "values": { "title": title } }))
+}
+
+fn own_row(st: &Value, coll: &str, who: &str) -> String {
+    st["rows"][coll].as_array().unwrap().iter().rev().find(|r| r["owner"] == who).unwrap()["id"].as_str().unwrap().to_string()
+}
+
+fn not_your_turn(r: Result<(), KitError>, what: &str) {
+    match r {
+        Err(KitError::Coded { status: 409, code: "not_your_turn", message, .. }) => assert_eq!(message, "It's not your turn yet.", "{what}"),
+        other => panic!("{what}: want 409 not_your_turn, got {other:?}"),
+    }
+}
+
+#[test]
+fn gated_turns_let_only_the_current_player_put_answer_or_vote() {
+    let spec = gated();
+    assert_eq!(Made.validate_spec(&spec), Ok(()));
+    let ps = players(&["Ana", "Ben", "Cleo"]);
+    let mut st = Made.init(&spec);
+    let mut ctx = KitCtx::new(&spec, &ps, chrono::Utc::now());
+    // Before the first turn_next nobody's turn has started: everyone plays, as without the gate
+    for (who, title) in [("p0", "Dune"), ("p1", "Emma"), ("p2", "Ulysses")] {
+        shelf_put(&mut ctx, &mut st, who, title).unwrap();
+    }
+    Made.act(&mut ctx, &mut st, &guest("p2"), "answer", &json!({ "q": 0, "text": "early" })).unwrap();
+    let dune = own_row(&st, "shelf", "p0");
+    Made.act(&mut ctx, &mut st, &guest("p1"), "vote", &json!({ "pick": dune })).unwrap();
+    assert_eq!(turn(&mut ctx, &mut st, "turn_next"), ("Ana".into(), 1, None));
+    // Ana's turn: her put, answer and vote go through
+    shelf_put(&mut ctx, &mut st, "p0", "Beloved").unwrap();
+    Made.act(&mut ctx, &mut st, &guest("p0"), "answer", &json!({ "q": 1, "text": "a guess" })).unwrap();
+    Made.act(&mut ctx, &mut st, &guest("p0"), "vote", &json!({ "pick": dune })).unwrap();
+    // Ben and Cleo: put, answer, vote and take_back are refused, and nothing is kept
+    for who in ["p1", "p2"] {
+        let mine = own_row(&st, "shelf", who);
+        let before = st.clone();
+        not_your_turn(shelf_put(&mut ctx, &mut st, who, "Out of turn"), &format!("{who} put"));
+        not_your_turn(Made.act(&mut ctx, &mut st, &guest(who), "answer", &json!({ "q": 0, "text": "late" })), &format!("{who} answer"));
+        not_your_turn(Made.act(&mut ctx, &mut st, &guest(who), "vote", &json!({ "pick": dune })), &format!("{who} vote"));
+        not_your_turn(Made.act(&mut ctx, &mut st, &guest(who), "take_back", &json!({ "collection": "shelf", "id": mine })), &format!("{who} take_back"));
+        assert_eq!(st, before, "{who}: a refused action keeps nothing");
+    }
+    // The host is never held
+    Made.act(&mut ctx, &mut st, &Viewer::Host, "put", &json!({ "collection": "shelf", "values": { "title": "Host pick" } })).unwrap();
+    // Next turn: Ben plays, Ana doesn't any more
+    assert_eq!(turn(&mut ctx, &mut st, "turn_next"), ("Ben".into(), 1, None));
+    shelf_put(&mut ctx, &mut st, "p1", "Middlemarch").unwrap();
+    let bens = own_row(&st, "shelf", "p1");
+    Made.act(&mut ctx, &mut st, &guest("p1"), "take_back", &json!({ "collection": "shelf", "id": bens })).unwrap();
+    not_your_turn(shelf_put(&mut ctx, &mut st, "p0", "Again"), "Ana after her turn");
+    not_your_turn(Made.act(&mut ctx, &mut st, &guest("p0"), "answer", &json!({ "q": 0, "text": "again" })), "Ana's answer after her turn");
+    // A skip moves the gate with the turn: Cleo is passed over, so it's Ana's again
+    assert_eq!(turn(&mut ctx, &mut st, "turn_skip"), ("Ana".into(), 2, Some("Cleo".into())));
+    not_your_turn(shelf_put(&mut ctx, &mut st, "p2", "Skipped"), "Cleo was skipped");
+    // (Ana's two shelf rows are her max_per_guest, so she answers this time)
+    Made.act(&mut ctx, &mut st, &guest("p0"), "answer", &json!({ "q": 0, "text": "back to Ana" })).unwrap();
+}
+
+#[test]
+fn without_a_gate_anyone_plays_at_any_time() {
+    let mut off = gated();
+    off["actions"]["turns"]["gate"] = json!(false);
+    let mut absent = gated();
+    absent["actions"]["turns"].as_object_mut().unwrap().remove("gate");
+    for spec in [off, absent, spec()] {
+        assert_eq!(Made.validate_spec(&spec), Ok(()));
+        let ps = players(&["Ana", "Ben", "Cleo"]);
+        let mut st = Made.init(&spec);
+        let mut ctx = KitCtx::new(&spec, &ps, chrono::Utc::now());
+        turn(&mut ctx, &mut st, "turn_next");
+        for who in ["p0", "p1", "p2"] {
+            shelf_put(&mut ctx, &mut st, who, "Any time").unwrap();
+            Made.act(&mut ctx, &mut st, &guest(who), "answer", &json!({ "q": 0, "text": "any" })).unwrap();
+        }
+        let dune = own_row(&st, "shelf", "p0");
+        for who in ["p1", "p2"] {
+            Made.act(&mut ctx, &mut st, &guest(who), "vote", &json!({ "pick": dune })).unwrap();
+            let mine = own_row(&st, "shelf", who);
+            Made.act(&mut ctx, &mut st, &guest(who), "take_back", &json!({ "collection": "shelf", "id": mine })).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_gated_turn_whose_player_left_moves_on_at_the_next_turn_next() {
+    let spec = gated();
+    let ps = players(&["Ana", "Ben", "Cleo"]);
+    let mut st = Made.init(&spec);
+    let mut ctx = KitCtx::new(&spec, &ps, chrono::Utc::now());
+    turn(&mut ctx, &mut st, "turn_next");
+    assert_eq!(turn(&mut ctx, &mut st, "turn_next"), ("Ben".into(), 1, None));
+    // Ben leaves on his turn: the turn view shows nobody, and the others wait for the host
+    let no_ben: Vec<Player> = ps.iter().filter(|p| p.name != "Ben").cloned().collect();
+    Made.on_remove(&mut KitCtx::new(&spec, &no_ben, chrono::Utc::now()), &mut st, "p1");
+    let mut ctx = KitCtx::new(&spec, &no_ben, chrono::Utc::now());
+    assert_eq!(Made.view(&ctx, &st, &Viewer::BigScreen)["turn"]["current"], Value::Null);
+    not_your_turn(shelf_put(&mut ctx, &mut st, "p0", "Waiting"), "Ana while the gone Ben's turn stands");
+    // The host's next turn_next goes to the one who slid into his place, and the game goes on
+    assert_eq!(turn(&mut ctx, &mut st, "turn_next"), ("Cleo".into(), 1, None));
+    shelf_put(&mut ctx, &mut st, "p2", "Cleo plays").unwrap();
+    not_your_turn(shelf_put(&mut ctx, &mut st, "p0", "Not yet"), "Ana");
+    assert_eq!(turn(&mut ctx, &mut st, "turn_next"), ("Ana".into(), 2, None));
+    shelf_put(&mut ctx, &mut st, "p0", "Ana plays").unwrap();
+}
+
+#[tokio::test]
+async fn a_guest_out_of_turn_gets_409_not_your_turn_over_http() {
+    let t = setup(true).await;
+    let (code, host) = made(&t, gated()).await;
+    let (_, ana) = joined(&t, &code, "Ana").await;
+    let (_, ben) = joined(&t, &code, "Ben").await;
+    assert_eq!(put(&t, &code, &ben, "shelf", json!({ "title": "Before the turns" })).await.status, StatusCode::OK);
+    let r = host_act(&t, &code, &host, "turn_next", json!({})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let r = put(&t, &code, &ben, "shelf", json!({ "title": "Out of turn" })).await;
+    assert_eq!((r.status, r.body["error"].as_str(), r.body["message"].as_str()), (StatusCode::CONFLICT, Some("not_your_turn"), Some("It's not your turn yet.")), "{}", r.body);
+    let r = act(&t, &code, &ben, "answer", json!({ "q": 0, "text": "late" })).await;
+    assert_eq!((r.status, r.body["error"].as_str()), (StatusCode::CONFLICT, Some("not_your_turn")), "{}", r.body);
+    assert_eq!(put(&t, &code, &ana, "shelf", json!({ "title": "Ana's turn" })).await.status, StatusCode::OK);
+    let s = send(&t.guest, "GET", &format!("/api/pocket/{code}/state"), None, &guest_req(&code, &ben)).await;
+    let titles: Vec<&str> = s.body["view"]["collections"]["shelf"]["rows"].as_array().unwrap().iter().filter_map(|r| r["values"]["title"].as_str()).collect();
+    assert!(titles.contains(&"Ana's turn") && !titles.contains(&"Out of turn"), "{titles:?}");
+}
+
+/// A small gated app the dry run can play through: one guest list and the turns.
+fn small(gate: Option<bool>) -> Value {
+    let mut turns = json!({ "order": "join" });
+    if let Some(g) = gate {
+        turns["gate"] = json!(g);
+    }
+    json!({
+        "format": "made/1",
+        "title": "Story circle",
+        "collections": { "lines": { "read": "everyone", "write": "guest_many", "max_per_guest": 5, "fields": { "line": { "type": "text", "max": 80 } } } },
+        "actions": { "turns": turns }
+    })
+}
+
+#[tokio::test]
+async fn the_dry_run_plays_a_gated_app_and_proves_an_out_of_turn_guest_is_refused() {
+    let t = setup(true).await;
+    let done = kwnt::pocket::made::dry_run::run(&t.state, &small(Some(true))).await.unwrap();
+    assert!(done.iter().any(|d| d == "out of turn refused"), "{done:?}");
+    assert!(["join", "put", "take_back", "turn_next"].iter().all(|a| done.iter().any(|d| d == a)), "{done:?}");
+    for spec in [small(None), small(Some(false))] {
+        let done = kwnt::pocket::made::dry_run::run(&t.state, &spec).await.unwrap();
+        assert!(!done.iter().any(|d| d == "out of turn refused"), "no gate, no out-of-turn step: {done:?}");
+    }
+}
+
 #[test]
 fn reveal_at_flips_the_reveal_publishes_its_secrets_and_scores_follow() {
     let reveal_at = chrono::Utc::now() + chrono::Duration::days(3);
@@ -749,6 +910,9 @@ fn the_spec_checks_actions_secrets_and_steps_in_plain_sentences() {
         (with(&["actions", "draw", "apart"], json!([["Ana"]])), "each apart entry is a pair of names"),
         (with(&["actions", "timer", "seconds"], json!(2)), "seconds must be a whole number from 5 to 3600."),
         (with(&["actions", "turns", "order"], json!("age")), "order must be join or shuffled."),
+        (with(&["actions", "turns", "gate"], json!("yes")), "actions.turns: gate must be true or false."),
+        (with(&["actions", "turns", "gate"], json!(1)), "actions.turns: gate must be true or false."),
+        (with(&["actions", "turns", "until"], json!(3)), "actions.turns doesn't take \"until\". It takes order, gate."),
         (with(&["actions", "reveal", "collections"], json!(["shelf"])), "\"shelf\" isn't an after_reveal collection."),
         (with(&["secrets", "answers"], json!([3])), "secrets.answers must be a text or"),
         (with(&["secrets", "Bad"], json!("x")), "Secret group \"Bad\": a name is lower-case"),
