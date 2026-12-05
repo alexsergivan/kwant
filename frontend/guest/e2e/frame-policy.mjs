@@ -183,6 +183,13 @@ const CHROMIUM_MUST_OBSERVE = ['dns-prefetch-html', 'preconnect-html', 'rtc-stun
 // host, from the sandboxed app frame, whatever its CSP and X-DNS-Prefetch-Control: off say. This PR records them and
 // doesn't change the CSP (brief). They're reported on every run; any other leg leaking still fails it.
 const KNOWN_RESIDUAL_LEGS = ['dns-prefetch-html', 'dns-prefetch-script', 'preconnect-html', 'preconnect-script'];
+// Open findings: real requests the frame policy doesn't stop yet, written down in security-review.md section 6
+// ("Prerender request", Vega Dec 5) as needing a fix, not accepted. Chrome 156 (CI's Chrome, and Chrome for Testing
+// 156 on maus) sends a full `GET <url>` with its path and query for a <link rel=prerender> in the sandboxed app
+// frame, from HTML or from script, whatever the CSP says; Chromium 154 doesn't prerender from a frame at all. This
+// PR is tests only (brief): the legs are printed as an open finding on every run rather than failing it. Remove them
+// from this list when the fix lands, so CI proves it.
+const KNOWN_FINDING_LEGS = ['prerender-html', 'prerender-script'];
 const networkResults = {};
 
 async function runNetworkLegs(engineName, launchPersistent, { netlog }) {
@@ -202,7 +209,8 @@ async function runNetworkLegs(engineName, launchPersistent, { netlog }) {
   const notes = {};
   const mediaDevices = {};
   try {
-    for (const [side, parent] of [['app', '/net-parent'], ['ctl', '/net-ctl-parent']]) {
+    for (const { side, parent, main, leg } of fixture.visits) {
+      const where = main ? side : `${leg} ${side}`;
       const page = await ctx.newPage();
       page.on('request', (r) => requested.push(r.url()));
       page.on('console', (m) => consoleLines.push(m.text()));
@@ -214,14 +222,16 @@ async function runNetworkLegs(engineName, launchPersistent, { netlog }) {
         r = await frame.evaluate(() => window.__net);
       } catch (e) {
         // A crashed or hung probe page: recorded, and the listeners' logs so far are still judged.
-        problems.push(`${engineName}: network legs (${side}) page did not finish: ${String(e && e.message || e).split('\n')[0]}`);
-        notes[side] = { error: String(e && e.message || e) };
+        problems.push(`${engineName}: network legs (${where}) page did not finish: ${String(e && e.message || e).split('\n')[0]}`);
+        notes[where] = { error: String(e && e.message || e) };
         await page.close().catch(() => {});
         continue;
       }
-      notes[side] = { notes: r.notes, rtcGlobals: r.rtcGlobals, error: r.error };
-      mediaDevices[side] = r.mediaDevices;
-      if (r.error) problems.push(`${engineName}: network legs (${side}) probe threw: ${r.error}`);
+      if (main) {
+        notes[side] = { notes: r.notes, rtcGlobals: r.rtcGlobals, error: r.error };
+        mediaDevices[side] = r.mediaDevices;
+      }
+      if (r.error) problems.push(`${engineName}: network legs (${where}) probe threw: ${r.error}`);
       await page.close();
     }
   } finally {
@@ -249,9 +259,10 @@ async function runNetworkLegs(engineName, launchPersistent, { netlog }) {
   const legs = judgeNetworkLegs(fixture.log, resolved, requested);
   for (const [name, v] of Object.entries(legs)) {
     v.residual = v.app.hits > 0 && KNOWN_RESIDUAL_LEGS.includes(name);
+    v.finding = v.app.hits > 0 && KNOWN_FINDING_LEGS.includes(name);
     // The control's own note says the API isn't there at all (WebKit: WebTransport, WebSocketStream).
     v.notInEngine = !v.observable && Object.entries(notes.ctl?.notes || {}).some(([k, n]) => k.startsWith(name.split('-')[0]) && / undefined$/.test(n));
-    if (v.app.hits > 0 && !v.residual) problems.push(`${engineName}: network leg ${name} LEAKED from the app frame: ${JSON.stringify(v.app)}`);
+    if (v.app.hits > 0 && !v.residual && !v.finding) problems.push(`${engineName}: network leg ${name} LEAKED from the app frame: ${JSON.stringify(v.app)}`);
     if (engineName === 'chromium' && CHROMIUM_MUST_OBSERVE.includes(name) && !v.observable) {
       problems.push(`${engineName}: network leg ${name}: its control never fired, so the detector is not proven: ${JSON.stringify(v.ctl)}`);
     }
@@ -263,6 +274,7 @@ async function runNetworkLegs(engineName, launchPersistent, { netlog }) {
   networkResults[engineName] = {
     resolverLog: netlog ? `Chromium NetLog, ${resolverHow}` : resolverHow,
     residualLegs: Object.entries(legs).filter(([, v]) => v.residual).map(([k]) => k),
+    openFindingLegs: Object.entries(legs).filter(([, v]) => v.finding).map(([k]) => k),
     resolvedNames: resolved ? [...resolved].sort() : null,
     legs,
     mediaDevices,
@@ -295,6 +307,7 @@ for (const [engine, r] of Object.entries(networkResults)) {
   if (r.skipped) { console.log(`network legs, ${engine}: not run (${r.reason.split('\n')[0]})`); continue; }
   for (const [name, v] of Object.entries(r.legs)) {
     const tag = v.residual ? ' LEAK: known residual, security-review.md section 6 "DNS side channel"'
+      : v.finding ? ' LEAK: OPEN FINDING, a real request; security-review.md section 6 "Prerender request", needs a fix'
       : v.observable ? '' : v.notInEngine ? ' (API not in this engine)' : ' (control never fired: not observable here)';
     console.log(`network legs, ${engine}: ${name.padEnd(24)} app hits=${v.app.hits} control hits=${v.ctl.hits}${tag}`);
   }

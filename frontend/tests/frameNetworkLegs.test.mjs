@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  LINK_LEGS, exfilHost, judgeNetworkLegs, resolvedNamesFromNetLog, resolvedNamesFromConsole,
+  LINK_LEGS, SOLO_LEGS, exfilHost, judgeNetworkLegs, resolvedNamesFromNetLog, resolvedNamesFromConsole,
 } from '../guest/e2e/frame-policy/network-legs.mjs';
 
 const allLegs = [...LINK_LEGS, 'speculationrules-html', 'rtc-stun', 'webtransport', 'websocketstream',
@@ -44,6 +44,17 @@ test('listener lines count only for their own side and leg', () => {
   assert.equal(legs.audio.app.http, 1);
   assert.equal(legs['rtc-stun'].observable, true);
   assert.equal(legs.audio.observable, false, 'only the control side makes a leg observable');
+});
+
+test('prerender legs (one per page) count only a real GET with a query, on their own side; a lookup is not the verdict', () => {
+  assert.deepEqual(SOLO_LEGS, ['prerender-html', 'prerender-script']);
+  const log = ['foreign GET /app/prerender-html?d=exfil', 'foreign GET /ctl/prerender-script?d=exfil', 'foreign GET /app/prerender-htmlx'];
+  const resolved = new Set([exfilHost('app', 'prerender-script')]);
+  const legs = judgeNetworkLegs(log, resolved, []);
+  assert.deepEqual(legs['prerender-html'].app, { http: 1, hits: 1 });
+  assert.equal(legs['prerender-html'].ctl.hits, 0);
+  assert.equal(legs['prerender-script'].app.hits, 0, 'its name in the resolver log is not this leg any more');
+  assert.equal(legs['prerender-script'].observable, true);
 });
 
 test('a resolved name is a DNS hit; a reported request alone never is', () => {

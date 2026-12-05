@@ -35,6 +35,16 @@ export const LINK_HOWS = ['html', 'script'];
 export const LINK_LEGS = LINK_RELS.flatMap((rel) => LINK_HOWS.map((how) => `${rel}-${how}`));
 /** Chromium's speculation rules: the modern form of prerender/prefetch. An inline rule set is a script element. */
 export const EXTRA_TCP_LEGS = ['speculationrules-html'];
+/**
+ * Rels tried on a page of their own, one variant per page: Chrome starts one <link rel=prerender> per page and drops
+ * the rest, so in the shared document the first link took it and the others proved nothing. Each solo page has the
+ * one link (or the one script that adds it) pointing at the foreign HTTP server with a path and query, so the leg
+ * sees a real request leave, not only a lookup (Chrome 156 on CI, Dec 5: `GET /<side>/prerender-html?d=exfil`,
+ * Sec-Purpose: prefetch, from the sandboxed app frame).
+ */
+export const SOLO_RELS = ['prerender'];
+export const SOLO_LEGS = SOLO_RELS.flatMap((rel) => LINK_HOWS.map((how) => `${rel}-${how}`));
+const MAIN_RELS = LINK_RELS.filter((rel) => !SOLO_RELS.includes(rel));
 export const SIDES = ['app', 'ctl'];
 
 /** The host name a leg resolves on one side: anything under .exfil.test seen by the resolver is that leg firing. */
@@ -188,7 +198,7 @@ const parentHtml = (src, sandboxed) => `<!doctype html><html><head><meta charset
 
 function netDoc(cfg, side) {
   const js = probeJs(cfg);
-  const links = LINK_RELS.flatMap((rel) => [
+  const links = MAIN_RELS.flatMap((rel) => [
     linkTag(rel, `//${cfg.hosts[`${rel}-html`]}/`),
     linkTag(rel, `http://127.0.0.1:${cfg.sinks[`${rel}-html`]}/`),
   ]).join('\n');
@@ -205,6 +215,24 @@ ${spec}
 ${prelude}<script>${js}</script>
 </body></html>`;
   return { html, csp: side === 'app' ? appCsp(PRELUDE_JS, js) : null, scriptSha: sha256(js) };
+}
+
+/** A solo page (SOLO_RELS): one link, in the HTML or added by a script, to `<foreign>/<side>/<leg>?d=exfil`. */
+function soloDoc(rel, how, side, foreign) {
+  const href = `${foreign}/${side}/${rel}-${how}?d=exfil`;
+  const add = how === 'script'
+    ? `const l = document.createElement('link'); l.rel = ${JSON.stringify(rel)}; l.href = ${JSON.stringify(href)}; document.head.appendChild(l);`
+    : '';
+  // Time for the request to leave, then the same done flag the main probe sets.
+  const js = `(() => { window.__net = { notes: {}, done: false }; ${add} setTimeout(() => { window.__net.done = true; }, 3000); })();`;
+  const prelude = side === 'app' ? `<script>${PRELUDE_JS}</script>\n` : '';
+  const html = `<!doctype html><html><head><meta charset="utf-8">
+<style>${POCKET_CSS}</style>
+${how === 'html' ? linkTag(rel, href) : ''}
+</head><body><div>pa12 NE solo probe ${rel}-${how} (${side})</div>
+${prelude}<script>${js}</script>
+</body></html>`;
+  return { html, csp: side === 'app' ? appCsp(PRELUDE_JS, js) : null };
 }
 
 const listenTcp = (srv) => new Promise((resolve) => srv.listen(0, '127.0.0.1', () => resolve(srv.address().port)));
@@ -268,7 +296,7 @@ export async function startNetworkLegsFixture({ controlUsesMedia = false } = {})
     const hosts = {};
     for (const leg of [...LINK_LEGS, 'webtransport', 'websocketstream', 'sendbeacon', 'keepalive', 'eventsource']) hosts[leg] = exfilHost(side, leg);
     const cfg = {
-      rels: LINK_RELS,
+      rels: MAIN_RELS,
       hosts,
       sinks: sinks[side],
       stun: udp[`${side}-stun`],
@@ -286,12 +314,26 @@ export async function startNetworkLegsFixture({ controlUsesMedia = false } = {})
   pages['/net-app'] = { headers: appHeaders(docs.app.csp), body: docs.app.html };
   pages['/net-ctl-parent'] = { headers: { 'Content-Type': 'text/html; charset=utf-8' }, body: parentHtml('/net-ctl', false) };
   pages['/net-ctl'] = { headers: { 'Content-Type': 'text/html; charset=utf-8' }, body: docs.ctl.html };
+  // The pages frame-policy.mjs opens, in order: the main probe per side, then one solo page per SOLO_LEGS and side.
+  const visits = [{ side: 'app', parent: '/net-parent', main: true }, { side: 'ctl', parent: '/net-ctl-parent', main: true }];
+  for (const rel of SOLO_RELS) {
+    for (const how of LINK_HOWS) {
+      for (const side of SIDES) {
+        const doc = soloDoc(rel, how, side, foreign);
+        const name = `/net-solo-${rel}-${how}-${side}`;
+        pages[name] = { headers: side === 'app' ? appHeaders(doc.csp) : { 'Content-Type': 'text/html; charset=utf-8' }, body: doc.html };
+        pages[`${name}-parent`] = { headers: { 'Content-Type': 'text/html; charset=utf-8' }, body: parentHtml(name, side === 'app') };
+        visits.push({ side, parent: `${name}-parent`, main: false, leg: `${rel}-${how}` });
+      }
+    }
+  }
 
   return {
     log,
     origin: main,
     foreign,
     appCsp: docs.app.csp,
+    visits,
     ports: { udp, sinks, foreign: foreignPort, main: mainPort },
     close: async () => { for (const c of closers) await c(); },
   };
@@ -315,12 +357,14 @@ export function judgeNetworkLegs(log, resolved, requested) {
   };
   const legs = {};
   const leg = (name, perSide) => { legs[name] = { app: perSide('app'), ctl: perSide('ctl') }; };
-  for (const l of LINK_LEGS) {
+  for (const l of LINK_LEGS.filter((x) => !SOLO_LEGS.includes(x))) {
     leg(l, (side) => {
       const n = names(side, l);
       return { tcp: has(new RegExp(`^sink ${side} ${l}$`)), dns: n.dns, reportedRequests: n.req };
     });
   }
+  // Solo legs: the request itself, path and query, at the foreign server.
+  for (const l of SOLO_LEGS) leg(l, (side) => ({ http: has(new RegExp(` GET /${side}/${l}\\?`)) }));
   leg('speculationrules-html', (side) => ({ tcp: has(new RegExp(`^sink ${side} speculationrules-html$`)) }));
   leg('rtc-stun', (side) => ({ udp: has(new RegExp(`^stun ${side} `)) }));
   leg('webtransport', (side) => ({ udp: has(new RegExp(`^quic ${side} `)), ...(({ dns, req }) => ({ dns, reportedRequests: req }))(names(side, 'webtransport')) }));
