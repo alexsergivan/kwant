@@ -205,7 +205,7 @@ pub fn path_note(method: &Method) -> Option<String> {
 /// The path a reply's own `Path:` line names: "fewer" for `Path: Fewer steps`, "all" for
 /// `Path: All steps` (markdown decoration and case aside); the first such line counts.
 pub fn path_line(reply: &str) -> Option<&'static str> {
-    const DECO: [char; 6] = ['*', '_', '-', '>', '`', ' '];
+    const DECO: [char; 7] = ['*', '_', '-', '>', '`', '#', ' '];
     reply.lines().find_map(|line| {
         let bare = line.trim().trim_start_matches(DECO);
         let rest = bare.get(..5).filter(|h| h.eq_ignore_ascii_case("path:")).map(|_| &bare[5..])?;
