@@ -329,3 +329,41 @@ test('phone touch targets (Mira 1-4, 6, 7): 44 px filters in one scrolling row, 
   assert.doesNotMatch(sheet.textContent, /New skill/);
   s.done();
 });
+
+test('D1: a pinned account is kept by a same-family pick, mistral and custom included, and dropped by another family', () => {
+  const pin = m.cat.pinAfterPick;
+  // Rigel's D1: a profile's engine is a family id, so mistral and custom must not fall through to "cleared".
+  assert.equal(pin('mistral', 'mistral/mistral-large-latest'), undefined);
+  assert.equal(pin('mistral', 'mistral-large-latest'), undefined);
+  assert.equal(pin('custom', 'custom:llama-3.3-70b'), undefined);
+  assert.equal(pin('custom', 'custom/llama-3.3-70b'), undefined);
+  assert.equal(pin('claude', 'claude/sonnet'), undefined);
+  assert.equal(pin('codex', 'codex/gpt-5.5'), undefined);
+  assert.equal(pin('grok', 'grok/grok-5'), undefined);
+  // Another family, or Ollama, drops the pin; Auto keeps it; no pin sends nothing; a Custom API row pins its account.
+  assert.equal(pin('mistral', 'claude/sonnet'), null);
+  assert.equal(pin('custom', 'mistral/mistral-large-latest'), null);
+  assert.equal(pin('claude', 'local_ollama'), null);
+  assert.equal(pin('mistral', 'auto'), undefined);
+  assert.equal(pin(undefined, 'claude/sonnet'), undefined);
+  assert.equal(pin('claude', 'custom:llama-3.3-70b', 'acct-1'), 'acct-1');
+});
+
+test('D1: App sends the pin from pinAfterPick, never a FAMILY_OF lookup of a profile engine', async () => {
+  const { readFileSync } = await import('node:fs');
+  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  const fn = app.slice(app.indexOf('const setBotModel'), app.indexOf('const handleCreateAgent'));
+  assert.match(fn, /pinAfterPick\(pinned\?\.engine, value, accountId\)/);
+  assert.doesNotMatch(fn, /FAMILY_OF/);
+});
+
+test('Mira 8: the phone Skills category row keeps the chips 44 px (no vertical clip of kws-hit)', async () => {
+  routes = { '/api/skills': [] };
+  const s = await mount(h(m.sk.SkillsSheet, sheetProps({ phone: true })));
+  await act(() => {});
+  const row = document.querySelector('[data-name="skills-sheet"] [role="radiogroup"][aria-label="Categories"]');
+  assert.ok(row);
+  for (const c of ['overflow-x-auto', 'overflow-y-hidden', 'py-1.5']) assert.ok(row.classList.contains(c), c);
+  assert.ok(!row.classList.contains('pb-1'));
+  s.done();
+});

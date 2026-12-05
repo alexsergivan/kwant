@@ -2,6 +2,7 @@
 // (new-look-model-data, #1585). When that route is missing (404, an older server) or fails, the rows come
 // from /api/engines and the Custom API accounts, as ModelPicker's do, with every fact blank (D9, D13):
 // kwant never shows a number it doesn't have.
+import type { Engine } from './profiles';
 import { FAMILY_OF, encodePick, familyLabel, familyOptions, parsePick, type CustomSource, type EngineId, type EngineInfo, type EngineModel, type Family } from './engines';
 
 export interface CatalogAbilities {
@@ -256,4 +257,18 @@ export function sourceHost(url: string | null): string {
   } catch {
     return '';
   }
+}
+
+/**
+ * The profile_id to send with a model pick: the picked account (Custom API), null to drop a pinned account that
+ * belongs to another family, or undefined to leave the pin as it is. A profile's engine (claude, codex, grok,
+ * mistral, custom) is already a family id, so it is compared as is, never looked up in FAMILY_OF (keyed by engine
+ * ids such as mistral_api). Auto keeps the pin; Ollama, having no accounts, drops it.
+ */
+export function pinAfterPick(pinnedEngine: Engine | null | undefined, value: string, accountId?: string): string | null | undefined {
+  if (accountId) return accountId;
+  if (!pinnedEngine) return undefined;
+  const family = parsePick(value).family;
+  if (!family || family === 'auto') return undefined;
+  return family === pinnedEngine ? undefined : null;
 }

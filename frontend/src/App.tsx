@@ -187,7 +187,8 @@ import { needsYouRows, attentionRows } from './chatsTab';
 import { monitorRows, type MonitorRow } from './monitor';
 import { WorkingMonitor } from './components/WorkingMonitor';
 import { Space, eventsUrl, getCurrentSpace, pickInitialChat } from './spaces';
-import { FAMILY_OF, canRunNow, isUsable, parsePick, type EngineId } from './engines';
+import { canRunNow, isUsable } from './engines';
+import { pinAfterPick } from './modelCatalog';
 import { useEngines } from './useEngines';
 import { canInstall, setupApi } from './setupInstall';
 import { claudeNeedsSignIn } from './claudeLogin';
@@ -3494,8 +3495,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     const k = kwants.find((x) => x.id === kwantId);
     if (!k) return;
     const pinned = k.profile_id ? profiles.find((p) => p.id === k.profile_id) : undefined;
-    const family = parsePick(value).family;
-    const profile_id = accountId ?? (pinned && family && family !== 'auto' && FAMILY_OF[pinned.engine as EngineId] !== family ? null : undefined);
+    const profile_id = pinAfterPick(pinned?.engine, value, accountId);
     try {
       const res = await fetch(`/api/kwants/${kwantId}`, {
         method: 'PUT',

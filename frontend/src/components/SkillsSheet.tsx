@@ -311,7 +311,7 @@ export const SkillsSheet: React.FC<SkillsSheetProps> = ({ open, kwantId, botName
               )}
             </label>
             {phone && (
-              <div role="radiogroup" aria-label="Categories" className="flex gap-1.5 overflow-x-auto pb-1">
+              <div role="radiogroup" aria-label="Categories" className="flex gap-1.5 overflow-x-auto overflow-y-hidden py-1.5">
                 {cats.map((c) => (
                   <button
                     key={c.id}
