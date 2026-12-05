@@ -887,19 +887,46 @@ mod tests {
         }
     }
 
-    /// Rule 1's secret places keep asking: kwnt's own data and `.env` files.
+    /// Rule 1's secret places keep asking: kwnt's own data and `.env` files. Each path is
+    /// written both bare and quoted: on Windows the root is `\\?\C:\...` joined with `/`, which
+    /// only a quoted word keeps whole (bare, the shell reads each `\` as an escape), and it
+    /// still has to count as the data folder.
     #[test]
     fn lighter_shell_reads_of_secret_places_still_ask() {
         let (_tmp, ws, root) = space();
         for command in [
             format!("cat {}/kwnt.db", root.display()),
+            format!("cat '{}/kwnt.db'", root.display()),
             format!("cat {}/workspace/.env", root.display()),
+            format!("cat '{}/workspace/.env'", root.display()),
             "cat ~/.ssh/id_ed25519".to_string(),
             "cat /etc/shadow".to_string(),
             "cat /proc/self/environ".to_string(),
         ] {
             assert!(!bash_runs(&command, &ws), "{command}");
         }
+    }
+
+    /// A wildcard's folder comes from the word as written: a `?` in the space's own path (every
+    /// Windows path kwnt canonicalises starts `\\?\`) isn't where the wildcard starts. Before,
+    /// `link/kwnt*` from a space under `q?` was judged from the folder above `q?` and ran.
+    #[cfg(unix)]
+    #[test]
+    fn lighter_wildcards_are_judged_from_their_own_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap().join("q?").join("space");
+        let ws = root.join("bot-workspaces/b1");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(root.join("workspace")).unwrap();
+        std::fs::write(root.join("kwnt.db"), "").unwrap();
+        std::os::unix::fs::symlink(&root, ws.join("link")).unwrap();
+        for command in ["cat link/kwnt*", "cat link/kwnt.d?", "ls link/*"] {
+            assert!(!bash_runs(command, &ws), "{command}");
+        }
+        // A wildcard in a folder of the bot's own still runs
+        std::fs::create_dir_all(ws.join("notes")).unwrap();
+        std::fs::write(ws.join("notes/a.md"), "").unwrap();
+        assert!(bash_runs("cat notes/*.md", &ws));
     }
 
     /// plan.md: a curl GET of a public weather API at 06:30 expired. (A public IP, so the test
