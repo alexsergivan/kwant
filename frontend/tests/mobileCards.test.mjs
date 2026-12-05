@@ -165,7 +165,7 @@ test('on a phone the strip is one quiet line: no card, 28 px, 12 px text, 16 px 
   // No card: no border, background, shadow or rounding on the phone.
   assert.doesNotMatch(wrap + ' ' + line, /\bborder\b|\bbg-|shadow|rounded|min-h-\[44px\]/);
   assert.doesNotMatch(html, /text-ui/);
-  assert.match(html, /style="width:16px;height:16px"/);
+  assert.match(html, /style="width:16px;height:16px;/, '16 px (new look D adds the buddy vars after the size)');
   assert.match(html, /class="min-w-0 flex-1 truncate text-meta leading-4 text-zinc-400" role="status" aria-live="polite"/);
   assert.match(html, /<span class="font-medium text-zinc-300">Architect<\/span>/);
   assert.match(html, /class="shrink-0 inline-flex "/, 'waiting: no working pulse');
@@ -222,7 +222,7 @@ test('desktop strip is the composer status line: no card, 28 px, 20 px avatar, e
   // 9 px = border + padding up to the Stop square; 8 px to the box below.
   for (const c of ['kws-strip-line', 'mx-auto', 'max-w-4xl', 'h-7', 'gap-2', 'pl-[21px]', 'pr-[9px]', 'mb-2']) assert.ok(wrap.includes(c), c);
   assert.doesNotMatch(html, /rounded-xl|border-zinc-700|bg-zinc-900|kws-shadow|kws-strip-phone|kws-hit|data-compact/);
-  assert.match(html, /style="width:20px;height:20px"/);
+  assert.match(html, /style="width:20px;height:20px;/);
   assert.match(html, /role="status" aria-live="polite"/);
   assert.match(html, /<span class="font-medium text-zinc-200">Architect<\/span> is/);
   // Answer is the one thing on the right: no clock, no Watch behind it (Watch is in the scene, 36d).

@@ -155,7 +155,7 @@ test('ask card: amber border, asked N min ago, no spinner, choices at least 44 p
 test('the sidebar draws Done lines quietly, and never over a busy or needs-you line', () => {
   const src = readFileSync(new URL('../src/components/Sidebar.tsx', import.meta.url), 'utf8');
   assert.match(src, /const doneLine = !busyLine && !warn \? doneKwants\[k\.id\] : undefined;/);
-  assert.match(src, /data-bot-done=""/);
+  assert.match(src, /'data-bot-done': ''/, 'new look D: the Done line is a <StatusLine kind="done"> carrying data-bot-done');
   const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
   assert.match(app, /doneKwants=\{doneKwants\}/);
   assert.match(app, /awaitingBot=\{awaitingBotHere\}/);

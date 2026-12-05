@@ -15,7 +15,9 @@ import { onContinuity } from '../continuity';
 import { TrialWaitsCard } from './SkillsPanel';
 import { agentSenderLabel, messageAbout, otherSenderLabel, senderLetter } from '../agentConnections';
 import { ArrowDown, ArrowUp, AtSign, Paperclip, Sparkles, ChevronDown, ChevronRight, Check, ChevronLeft, User, Users, Square, Settings2, Folder, GitBranch, Pencil, Pin, Monitor, CircleSlash, PanelRight } from 'lucide-react';
-import { ModernAvatar, creatureFor } from './ModernAvatar';
+import { ModernAvatar, creatureFor, useKwantWorking, useModelBadge } from './ModernAvatar';
+import { StatusLine } from './StatusLine';
+import { statusLineText, type StatusLineValue } from '../statusLine';
 import { replyThreadStyle } from './replyThread';
 import { botLooksRev, subscribeBotLooks } from '../botLooks';
 import { WorkingAvatar } from './WorkingAvatar';
@@ -147,6 +149,9 @@ import { DictationAnnouncer, DictationLine, DictationSetupPopover, MicButton, us
 import { ReactResult, Reaction, ReplyRef, botNameOf, excerptOf, questionMessageId, reactionOf, replyRefOf } from '../reactReply';
 import type { FloorResolveOpts } from '../dev/types';
 import { useAfterRender } from '../focusAfterRender';
+import { StepsPathChip } from './StepsPathChip';
+import type { FrameworkTeam } from './FrameworkSettings';
+import { StepsPath } from '../stepsPath';
 
 // chat-scroll-holds-place: 33q's lazy rows only where they hold still (not WebKit, see lazyRowsHold).
 const LAZY_ROWS = typeof navigator === 'undefined' || lazyRowsHold(navigator.userAgent);
@@ -182,6 +187,8 @@ export interface ChatMessage {
 export interface SendOptions {
   /** The bot message this one replies to. */
   replyTo?: ChatMessage;
+  /** steps-path-chip: the steps the person picked for this message; absent when the lead picks. */
+  stepsPath?: 'all' | 'fewer';
 }
 
 /** The open chat's turn is waiting for a free slot. */
@@ -333,6 +340,8 @@ export interface ChatViewProps {
   teamMembers?: Array<{ id: string; name: string; title: string; avatar_sprite: string }>;
   /** The team's lead, for the Answers chip's "<lead> leads" (composer-diet a). */
   teamLeadId?: string | null;
+  /** steps-path-chip: the open team with its Framework fields; the chip shows when that Framework has two paths. */
+  frameworkTeam?: FrameworkTeam | null;
   teamId?: string;
   teamName?: string;
   workspacePath?: string;
@@ -711,6 +720,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onCancelDiscussion,
   teamMembers,
   teamLeadId,
+  frameworkTeam,
   teamId,
   teamName,
   workspacePath,
@@ -1421,6 +1431,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
   // Phone (0.6.13 spec A3/C2): the working strip is the one live line, so the stream drops what repeats it.
   // (`phone` is the A1 PHONE_QUERY flag above).
+  // new look D: the bot chat's header says the bot's state in one <StatusLine>; the model it runs on (which left the
+  // avatar tile) is in that line's tooltip.
+  const headBotId = home?.kind === 'bot' ? home.bot?.id : undefined;
+  const headWorking = useKwantWorking(headBotId);
+  const headBadge = useModelBadge(headBotId);
+  const headWaits = !!headBotId && isStreaming && (!!awaitingAnswer || !!awaitingBrowser);
+  const headLine: StatusLineValue = headWaits
+    ? { kind: 'waiting', detail: awaitingBrowser ? (awaitingTools ? 'in Tools' : 'in the browser') : 'answer the question below' }
+    : headWorking
+      ? { kind: 'working', detail: subtitle || undefined }
+      : { kind: 'standing', detail: subtitle || undefined };
   const stripWaitsOn = isStreaming ? waitingOn({ live: liveActivity, queued: !!queued, awaitingAnswer: !!awaitingAnswer, awaitingBrowser: !!awaitingBrowser }) : null;
   // #1278: when the live turn started, for the time on its name line. Taken once, when the row stops waiting in line,
   // so it never ticks or moves; a step that started well before that (the chat was reopened mid-turn) moves it back.
@@ -1819,6 +1840,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   // Reply: the bot message the next send answers. Cleared on send and when the chat changes.
   const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
+  // steps-path-chip: the steps picked for the next message only. Another team, or a send, puts it back to Lead picks.
+  const [stepsPath, setStepsPath] = useState<StepsPath>('lead');
+  const frameworkTeamId = frameworkTeam?.id ?? null;
+  useEffect(() => setStepsPath('lead'), [frameworkTeamId]);
   useEffect(() => {
     setReplyTo(null);
   }, [contextKey]);
@@ -2142,7 +2167,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
     stickRef.current = true;
     const replying = replyTo;
     const refs = readyAttachments(uploads);
-    const sent = onSendMessage(inputVal.trim(), refs, replying ? { replyTo: replying } : undefined);
+    const steps = frameworkTeam && stepsPath !== 'lead' ? stepsPath : undefined;
+    const sent = onSendMessage(inputVal.trim(), refs, replying || steps ? { ...(replying ? { replyTo: replying } : {}), ...(steps ? { stepsPath: steps } : {}) } : undefined);
+    if (steps) setStepsPath('lead');
     if (!hintDone) {
       markHintLearned();
       setHintDone(true);
@@ -3333,7 +3360,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </button>
         )}
         {home?.kind === 'bot' && home.bot && (
-          <ModernAvatar role={home.bot.avatar_sprite} name={home.bot.name} size={phone ? (kbd ? 28 : 32) : 34} kwantId={home.bot.id} className="rounded-xl" life="header" />
+          <ModernAvatar role={home.bot.avatar_sprite} name={home.bot.name} size={32} kwantId={home.bot.id} status={headWaits ? 'needs_you' : undefined} life="header" lineKind={headLine.kind} />
         )}
         <div className="min-w-0 flex-1">
           <h2
@@ -3344,6 +3371,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </h2>
           {kbd ? null : phone && threadLine ? (
             <div className="flex min-w-0 mt-0.5">{threadLine}</div>
+          ) : headBotId ? (
+            <StatusLine
+              {...headLine}
+              className={`${phone ? 'mt-0.5' : ''} max-w-lg`}
+              title={[statusLineText(headLine), headBadge?.label].filter(Boolean).join('\n')}
+              data={{ 'data-head-status': headLine.kind }}
+            />
           ) : (
             <p className={`${phone ? 'text-ui leading-4 mt-0.5' : 'text-meta'} text-zinc-400 truncate max-w-lg`}>{subtitle}</p>
           )}
@@ -4122,7 +4156,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         )}
         {/* Under the field: who will answer, and what the field understands */}
         <div
-          className={`${chatHidden ? 'max-w-3xl' : 'max-w-4xl'} mx-auto mt-1.5 px-1 flex items-center justify-between gap-3 text-meta text-zinc-400${kbd || (!showAnswers && (!showHintText || chatHidden)) ? ' hidden' : ''}`}
+          className={`${chatHidden ? 'max-w-3xl' : 'max-w-4xl'} mx-auto mt-1.5 px-1 flex items-center justify-start gap-3 text-meta text-zinc-400${kbd || (!showAnswers && (!showHintText || chatHidden)) ? ' hidden' : ''}`}
           data-composer-hints
         >
           {showAnswers && (
@@ -4158,8 +4192,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
               />
             </button>
           )}
+          {frameworkTeam && !ideaMode && (
+            // steps-path-chip (design.md §6): "{Framework} · Lead picks ▾", only for a Framework with two paths.
+            <StepsPathChip
+              team={frameworkTeam}
+              bots={teamMembers ?? []}
+              leadName={teamMembers?.find((m) => m.id === teamLeadId)?.name ?? null}
+              path={stepsPath}
+              onPick={setStepsPath}
+              phone={phone}
+            />
+          )}
           {showHintText && !chatHidden && (
-            <span className="min-w-0 truncate text-right">
+            // ml-auto: the chips pack left, the hint stays right.
+            <span className="min-w-0 truncate text-right ml-auto">
               <span className="sm:hidden">@ mention · attach files</span>
               <span className="hidden sm:inline">
                 <kbd className="font-sans text-zinc-300">@</kbd> mention a bot · <kbd className="font-sans text-zinc-300">Enter</kbd> send · <kbd className="font-sans text-zinc-300">Shift+Enter</kbd> new line · drop or paste files

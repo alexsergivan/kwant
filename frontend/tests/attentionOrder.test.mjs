@@ -96,10 +96,11 @@ test('desktop: no pinned copies; each bot row carries its own attention line in 
   assert.equal(d.querySelectorAll('[data-pin-row]').length, 0);
   assert.equal(d.querySelectorAll('[data-team-group] [data-bot-row]').length, kwants.length, 'every bot once, in its team');
   const line = (id) => d.querySelector(`[data-bot-row="${id}"] [data-bot-busy]`);
-  assert.match(line('lin').getAttribute('class'), /text-warn/);
-  assert.match(line('jun').getAttribute('class'), /text-bad/);
-  assert.match(line('iri').getAttribute('class'), /text-zinc-200/);
-  assert.match(line('iri').textContent, /Finished: legend under the plot/);
+  // new look D: the line is a <StatusLine>; its kind carries the tone (waiting warn, stuck bad, done ok)
+  assert.equal(line('lin').getAttribute('data-kind'), 'waiting');
+  assert.equal(line('jun').getAttribute('data-kind'), 'stuck');
+  assert.equal(line('iri').getAttribute('data-kind'), 'done');
+  assert.match(line('iri').textContent, /Done · legend under the plot/);
   assert.equal(d.querySelectorAll('.bg-accent-soft[data-bot-row]').length, 1, 'Iris is lit in one place');
   assert.match(d.querySelector('[data-bot-row="iri"]').getAttribute('class'), /bg-accent-soft/);
 });
@@ -108,7 +109,7 @@ test('desktop: many asks add no rows; calm or before the first fetch, the rows r
   const many = kwants.map((k, i) => item('question', k.id, { timestamp: at(60 - i) }));
   const d = doc(render({ attention: rows({ needs: m.needsYouRows(many, {}, new Set(kwants.map((k) => k.id))) }) }));
   assert.equal(d.querySelectorAll('[data-bot-row]').length, kwants.length);
-  for (const k of kwants) assert.match(d.querySelector(`[data-bot-row="${k.id}"] [data-bot-busy]`).getAttribute('class'), /text-warn/, k.name);
+  for (const k of kwants) assert.equal(d.querySelector(`[data-bot-row="${k.id}"] [data-bot-busy]`).getAttribute('data-kind'), 'waiting', k.name);
   for (const a of [rows({ needs: [], failed: [], finished: [] }), undefined]) {
     const calm = doc(render({ attention: a }));
     assert.equal(calm.querySelector('[data-needs-attention]'), null);
