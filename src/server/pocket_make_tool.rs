@@ -202,7 +202,7 @@ or bool fields. An answer form has \"action\": \"answer\", goes on the phone, fi
 the options and the votes.
   timer {\"type\": \"timer\"}, scores {\"type\": \"scores\", \"top\": 10}, turn {\"type\": \"turn\"}, reveal {\"type\": \"reveal\", \
 \"secret\": <group>, \"show\": \"text\", \"hidden\": \"<line until then>\"}
-  Every text is plain words: no links, no code.
+  Every text is plain words: no links, no code, and never \"kwant\", \"made by\" or \"never type\" (kwant shows who made the app itself).
 Example, \"a shelf where everyone adds a book and votes for the next read\":
 {\"format\": \"made/1\", \"title\": \"Book swap shelf\", \"collections\": {\"shelf\": {\"read\": \"everyone\", \"write\": \
 \"guest_many\", \"max_per_guest\": 3, \"fields\": {\"title\": {\"type\": \"text\", \"max\": 80}}}}, \"actions\": {\"vote\": \
