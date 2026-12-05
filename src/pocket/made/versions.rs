@@ -63,6 +63,7 @@ pub const POCKET_CSS_SHA256: &str = "wRYGgOsZBVhyqVo9OvtlSLECNiMk7CQ4NF1fPNzeBIc
 ///   listener gets each later state once.
 /// - `kwant.act(name, body)` posts `{type:"act", name, body}` to the parent.
 /// - A CSP violation posts `{type:"violation", what}`, so the page can drop the frame.
+/// - Its last statement posts `{type:"hello"}` ([`HELLO`]).
 ///
 /// There is no timer and nothing is posted again: the page posts each state once.
 pub const PRELUDE: &str = r#"(function(){"use strict";var w=window,P=w.parent,last,has=false,fns=[];
@@ -74,7 +75,13 @@ w.addEventListener("securitypolicyviolation",function(e){P.postMessage({type:"vi
 Object.defineProperty(w,"kwant",{value:Object.freeze({
 onState:function(fn){if(typeof fn!=="function")return;fns.push(fn);if(has)fn(last)},
 act:function(name,body){P.postMessage({type:"act",name:String(name),body:body===undefined?null:body},"*")}})});
-})();"#;
+P.postMessage({type:"hello"},"*")})();"#;
+
+/// What the prelude posts last, before any app code runs (pa12 should-fix #7, made-frame-guards):
+/// one per document, so the page can tell a document the frame navigated to from the first one,
+/// and an app that never says it is a document that didn't load. Versions made before it never
+/// say it: their `view.app` has `"no_hello": true` (`crate::pocket::app_json`).
+pub const HELLO: &str = r#"P.postMessage({type:"hello"},"*")"#;
 
 /// Where an app document is shown: a guest's phone or the big screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -449,6 +456,10 @@ mod tests {
         assert!(PRELUDE.contains("d.type!==\"state\"") && PRELUDE.contains("e.source!==P"));
         assert!(PRELUDE.contains("{type:\"act\",name:String(name)"));
         assert!(PRELUDE.contains("delete w[k]") && PRELUDE.contains("\"RTCPeerConnection\""));
+        // (c) the hello is the prelude's last statement, so it comes before anything the app's own script posts
+        assert!(PRELUDE.ends_with(&format!("{HELLO}}})();")), "{PRELUDE}");
+        // (d) the live-version query looks for it in the first 4096 characters of a document
+        assert!(PRELUDE.len() + 120 < 4096);
     }
 
     fn screen() -> Screen {
@@ -460,6 +471,8 @@ mod tests {
         let (doc, h) = document(Surface::Screen, &screen()).unwrap();
         assert!(doc.starts_with("<!doctype html><html data-surface=\"screen\"><head><meta charset=\"utf-8\"><script>"));
         let at = |part: &str| doc.find(part).unwrap();
+        // The db reads the hello from the first 4096 characters (pocket_app_live_surfaces' no_hello).
+        assert!(at(HELLO) + HELLO.len() <= 4096);
         assert!(at(PRELUDE) < at(POCKET_CSS) && at(POCKET_CSS) < at(".x{color:red}") && at(".x{color:red}") < at("<main") && at("<main") < at("kwant.onState(function(s)"));
         assert_eq!(h.app_js, sha256_b64("kwant.onState(function(s){})"));
         assert_eq!(h.pocket_css, POCKET_CSS_SHA256);
