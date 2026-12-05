@@ -444,6 +444,8 @@ async fn different_counts_pause_nothing_and_the_half_copy_can_be_deleted() {
     let (mac, server) = (setup().await, setup().await);
     let s = seed(&mac).await;
     let bytes = archive(&mac, &s.space).await;
+    // A fresh server already has its own starter bots; they must stay
+    let server_bots: i64 = count(&server, "SELECT COUNT(*) FROM kwants").await;
     let (st, got) = import(&server, &bytes, "").await;
     assert_eq!(st, StatusCode::CREATED, "{got}");
     let mut short = got["counts"].clone();
@@ -469,8 +471,10 @@ async fn different_counts_pause_nothing_and_the_half_copy_can_be_deleted() {
     assert_eq!(st, StatusCode::OK, "{body}");
     assert!(server.state.db.get_space(&SpaceId::new(new_id)).await.unwrap().is_none());
     assert!(!dir.exists());
-    let n = count(&server, "SELECT COUNT(*) FROM kwants").await;
+    let n = count(&server, &format!("SELECT COUNT(*) FROM kwants WHERE space_id = '{new_id}'")).await;
     assert_eq!(n, 0, "the moved bots went with it");
+    let n = count(&server, "SELECT COUNT(*) FROM kwants").await;
+    assert_eq!(n, server_bots, "only the moved bots went: the server's own bots stay");
     let (st, body) = call(&mac, "DELETE", &format!("/api/spaces/{}/move", s.space.as_str()), Value::Null).await;
     assert_eq!((st, body["code"].as_str()), (StatusCode::CONFLICT, Some("not_moved_in")));
 

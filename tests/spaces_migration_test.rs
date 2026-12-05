@@ -64,12 +64,12 @@ async fn legacy(dir: &Path) -> SqlitePool {
 
 /// Every row of every table except `spaces` and `llm_profile_endpoints` (both new, the second
 /// from the Custom API change), `team_creations` (new with ready-made teams), `space_frameworks`
-/// (new with df2 Frameworks), `bot_plans` (new with guide plans) and the Truth Ledger's backfill (checked on its own), without
+/// (new with df2 Frameworks), `bot_plans` (new with guide plans), `space_moves` (new with moving a space) and the Truth Ledger's backfill (checked on its own), without
 /// `space_id` and the teams' `framework_id`/`stop_mode` (added after the spaces step; checked in
 /// `frameworks_arrive_with_spaces`), as quoted text.
 async fn snapshot(pool: &SqlitePool) -> BTreeMap<String, Vec<String>> {
     let tables: Vec<(String,)> = sqlx::query_as(
-        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('spaces', 'llm_profile_endpoints', 'mcp_suggestions', 'bot_actions', 'hire_proposals', 'hire_policies', 'imports', 'approval_modes', 'knowledge_facts', 'fact_events', 'team_creations', 'space_frameworks', 'bot_plans') ORDER BY name",
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('spaces', 'llm_profile_endpoints', 'mcp_suggestions', 'bot_actions', 'hire_proposals', 'hire_policies', 'imports', 'approval_modes', 'knowledge_facts', 'fact_events', 'team_creations', 'space_frameworks', 'bot_plans', 'space_moves') ORDER BY name",
     )
     .fetch_all(pool)
     .await
