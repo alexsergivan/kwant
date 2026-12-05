@@ -21,6 +21,9 @@ const GUEST_ACTIONS: &[&str] = &["answer", "team"];
 const HOST_ACTIONS: &[&str] = &["start", "next", "pause", "resume", "end", "judge", "adjust", "remove"];
 /// The chat's results card takes at most this many lines.
 const MAX_RESULT_LINES: usize = 12;
+/// Names a team line lists at most (the card's own limit, `check_pocket_results`); `players` keeps
+/// the real count.
+const MAX_TEAM_MEMBERS: usize = 12;
 /// What a class quiz says before anyone types (plan rules 9 and 11; Mira checks the copy).
 pub const CLASS_NOTICE: &str = "First names or nicknames only. Everything about players is deleted when the quiz ends. Nothing is shared.";
 
@@ -197,7 +200,8 @@ impl Kit for QuizPocket {
     }
 
     /// Teams mode: one line per team (its name). Solo: one line per player, labelled "Player N"
-    /// with the guest's name only in `members` (blanked when the data goes). Best first, at most 12.
+    /// with the guest's name only in `members` (blanked when the data goes). Best first, at most 12
+    /// lines, each naming at most 12 players.
     fn results(&self, ctx: &KitCtx, state: &Value) -> Value {
         let Some(g) = restore(ctx.spec, state) else { return Value::Null };
         let board = g.leaderboard();
@@ -205,7 +209,7 @@ impl Kit for QuizPocket {
             g.team_board()
                 .into_iter()
                 .map(|t| {
-                    let members = board.iter().filter(|r| r.team.as_deref() == Some(t.team.as_str())).map(|r| r.name.clone()).collect();
+                    let members = board.iter().filter(|r| r.team.as_deref() == Some(t.team.as_str())).map(|r| r.name.clone()).take(MAX_TEAM_MEMBERS).collect();
                     (t.team, t.members, t.score, members)
                 })
                 .collect()
