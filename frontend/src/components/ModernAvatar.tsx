@@ -108,7 +108,7 @@ const prefersReducedMotion = () => typeof window !== 'undefined' && !!window.mat
 
 const BadgeFace: React.FC<{ badge: ModelBadge; glyph: number; className?: string }> = ({ badge, glyph, className = '' }) => (
   <span
-    className={`kw-mb-layer ${badge.cantRun ? 'text-zinc-600' : badge.mark === 'laya' ? 'text-info' : 'text-zinc-100'} ${className}`}
+    className={`kw-mb-layer ${badge.cantRun ? 'text-zinc-500' : badge.mark === 'laya' ? 'text-info' : 'text-zinc-100'} ${className}`}
     style={badge.resting ? { opacity: 0.6 } : undefined}
   >
     <EngineMark mark={badge.mark} size={glyph} />
@@ -157,7 +157,7 @@ export const AvatarModelBadge: React.FC<{ kwantId: string; size: number }> = ({ 
       <BadgeFace key={badge.key} badge={badge} glyph={glyph} className={leaving ? 'kw-mb-in' : ''} />
       {usage?.low && (
         <span
-          className="absolute -top-px -right-px rounded-full bg-amber-400 ring-1 ring-zinc-950"
+          className="absolute -top-px -right-px rounded-full bg-warn ring-1 ring-zinc-950"
           style={{ width: Math.max(4, Math.round(d * 0.36)), height: Math.max(4, Math.round(d * 0.36)) }}
           aria-hidden="true"
           data-badge-low

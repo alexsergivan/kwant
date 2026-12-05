@@ -117,7 +117,7 @@ test('every browser view gets its picture through the steady frame, on the dark 
   assert.match(src, /paneFrameId\.current = steady\.frame\?\.id/);
   assert.doesNotMatch(src, /stream\.frame\?\.image/, 'no view reads the raw frame picture');
   const watch = src.slice(src.indexOf('data-browser-watch'), src.indexOf('data-browser-watch') + 400);
-  assert.match(watch, /bg-\[#0a0719\]/, 'the pane behind the picture stays dark');
+  assert.match(watch, /\bbg-canvas\b/, 'the pane behind the picture is the canvas (dark in dark; the calm pass took the hex out)');
   assert.doesNotMatch(watch, /bg-(white|zinc-[1-4]00|gray-|neutral-[1-4])/);
 });
 

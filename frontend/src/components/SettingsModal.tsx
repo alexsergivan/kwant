@@ -82,8 +82,8 @@ const SwitchRow: React.FC<{
 }> = ({ id, label, hint, checked, onToggle, children, describedBy }) => (
   <div className="flex items-start gap-3 bg-zinc-950/60 p-3 rounded-xl border border-zinc-800" data-control-id={id}>
     <div className="flex-1 min-w-0">
-      <p id={`${id}-label`} className="text-xs font-medium text-zinc-200">{label}</p>
-      <p id={`${id}-hint`} className="text-[11px] text-zinc-500">{hint}</p>
+      <p id={`${id}-label`} className="text-meta font-medium text-zinc-200">{label}</p>
+      <p id={`${id}-hint`} className="text-meta text-zinc-500">{hint}</p>
       {children}
     </div>
     <button
@@ -181,18 +181,18 @@ export const PocketAppsSetting: React.FC<{ value: string; kits: string[] }> = ({
             playSfx('click');
             void save('on');
           }}
-          className="-mb-3 sm:mb-0 sm:mt-1 inline-flex items-center min-h-[44px] sm:min-h-0 text-[11px] font-medium text-sky-300 hover:text-sky-200 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 rounded"
+          className="-mb-3 sm:mb-0 sm:mt-1 inline-flex items-center min-h-[44px] sm:min-h-0 text-meta font-medium text-sky-300 hover:text-sky-200 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 rounded"
         >
           Turn all on
         </button>
       )}
       {warning && (
-        <p id="pocket-apps-warn" role="status" className="mt-1 text-[11px] text-amber-300">
+        <p id="pocket-apps-warn" role="status" className="mt-1 text-meta text-warn">
           {warning}
         </p>
       )}
       {error && (
-        <p id="pocket-apps-error" role="alert" className="mt-1 text-[11px] text-rose-300">
+        <p id="pocket-apps-error" role="alert" className="mt-1 text-meta text-bad">
           {error}
         </p>
       )}
@@ -211,18 +211,18 @@ export const FlightSchoolSetting: React.FC<{ value: FlightSchoolSettings; onChan
   >
     {value.flight_school && (
       <div className="mt-2 space-y-2" data-testid="flight-school-options">
-        <p className="text-[11px] text-zinc-300">
+        <p className="text-meta text-zinc-300">
           Bots you already have stay at Act, so nothing changes until you lower one in its settings.
         </p>
         <div className="flex flex-wrap items-center gap-2">
-          <label htmlFor="flight-school-new-bot" className="text-[11px] text-zinc-300">
+          <label htmlFor="flight-school-new-bot" className="text-meta text-zinc-300">
             Bots you add from now on start at
           </label>
           <select
             id="flight-school-new-bot"
             value={value.flight_school_new_bot_tier}
             onChange={(e) => onChange({ ...value, flight_school_new_bot_tier: e.target.value as Tier })}
-            className="bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1.5 text-xs text-zinc-100 focus:border-sky-500 focus:outline-none"
+            className="bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1.5 text-meta text-zinc-100 focus:border-sky-500 focus:outline-none"
           >
             {TIERS.map((t) => (
               <option key={t} value={t}>
@@ -231,7 +231,7 @@ export const FlightSchoolSetting: React.FC<{ value: FlightSchoolSettings; onChan
             ))}
           </select>
         </div>
-        <p className="text-[11px] text-zinc-500">{TIER_HINTS[value.flight_school_new_bot_tier]}</p>
+        <p className="text-meta text-zinc-500">{TIER_HINTS[value.flight_school_new_bot_tier]}</p>
       </div>
     )}
   </SwitchRow>
@@ -289,7 +289,7 @@ const DefaultLimitField: React.FC<{ id: string; label: string; scope: LimitScope
   const choice = custom ? 'custom' : String(n ?? NO_LIMIT);
   return (
     <div className="space-y-1">
-      <label htmlFor={id} className="block text-[11px] font-medium text-zinc-300">
+      <label htmlFor={id} className="block text-meta font-medium text-zinc-300">
         {label}
       </label>
       <div className="flex flex-wrap gap-2">
@@ -305,7 +305,7 @@ const DefaultLimitField: React.FC<{ id: string; label: string; scope: LimitScope
               onChange(e.target.value);
             }
           }}
-          className="bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 min-h-[40px] sm:min-h-[36px] text-xs text-zinc-100 focus:outline-none focus:border-sky-500"
+          className="bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 min-h-[40px] sm:min-h-[36px] text-meta text-zinc-100 focus:outline-none focus:border-sky-500"
         >
           <option value={String(NO_LIMIT)}>No limit</option>
           {LIMIT_PICKS.map((p) => (
@@ -326,12 +326,12 @@ const DefaultLimitField: React.FC<{ id: string; label: string; scope: LimitScope
             onChange={(e) => onChange(e.target.value)}
             aria-invalid={!!err}
             aria-describedby={`${id}-err`}
-            className={`w-32 bg-zinc-950 border rounded-lg px-3 py-2 text-xs text-zinc-100 focus:outline-none ${err ? 'border-rose-500/60 focus:border-rose-400' : 'border-zinc-800 focus:border-sky-500'}`}
+            className={`w-32 bg-zinc-950 border rounded-lg px-3 py-2 text-meta text-zinc-100 focus:outline-none ${err ? 'border-bad/60 focus:border-bad' : 'border-zinc-800 focus:border-sky-500'}`}
           />
         )}
       </div>
       {custom && (
-        <p id={`${id}-err`} className={`text-[11px] ${err ? 'text-rose-300' : 'text-zinc-500'}`}>
+        <p id={`${id}-err`} className={`text-meta ${err ? 'text-bad' : 'text-zinc-500'}`}>
           {err ?? 'Tokens, like 300k or 2M.'}
         </p>
       )}
@@ -391,7 +391,7 @@ const DiscoverySetting: React.FC<{ value: DiscoverySettings; onChange: (v: Disco
     >
       {on && (
         <div className="mt-2 flex flex-wrap items-center gap-2" data-testid="automation-discovery-options">
-          <label htmlFor="automation-discovery-cap" className="text-[11px] text-zinc-300">
+          <label htmlFor="automation-discovery-cap" className="text-meta text-zinc-300">
             At most
           </label>
           <select
@@ -399,7 +399,7 @@ const DiscoverySetting: React.FC<{ value: DiscoverySettings; onChange: (v: Disco
             value={cap}
             onChange={(e) => onChange({ ...value, automation_discovery_daily_cap: Number(e.target.value) })}
             aria-describedby="automation-discovery-cap-hint"
-            className="bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1.5 text-xs text-zinc-100 focus:border-sky-500 focus:outline-none"
+            className="bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1.5 text-meta text-zinc-100 focus:border-sky-500 focus:outline-none"
           >
             {DISCOVERY_CAPS.map((n) => (
               <option key={n} value={n}>
@@ -407,8 +407,8 @@ const DiscoverySetting: React.FC<{ value: DiscoverySettings; onChange: (v: Disco
               </option>
             ))}
           </select>
-          <span className="text-[11px] text-zinc-300">new {cap === 1 ? 'suggestion' : 'suggestions'} a day</span>
-          <p id="automation-discovery-cap-hint" className="basis-full text-[11px] text-zinc-500">
+          <span className="text-meta text-zinc-300">new {cap === 1 ? 'suggestion' : 'suggestions'} a day</span>
+          <p id="automation-discovery-cap-hint" className="basis-full text-meta text-zinc-500">
             {cap === 0 ? 'With 0, it still looks but suggests nothing new; Scan now in Routines shows what it found.' : 'More waiting suggestions come on later days.'}
           </p>
         </div>
@@ -423,7 +423,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
   const finding = page === null;
   const show = (x: AppSettingsPage) => !paged || finding || page === x;
   // A section named like its page: the page's own heading says it, so its legend is for screen readers only.
-  const pageLegend = (x: AppSettingsPage) => (paged && !finding && page === x ? 'sr-only' : 'flex items-center gap-2 text-xs font-medium text-zinc-300 pt-3');
+  const pageLegend = (x: AppSettingsPage) => (paged && !finding && page === x ? 'sr-only' : 'flex items-center gap-2 text-meta font-medium text-zinc-300 pt-3');
   const pageTop = paged && !finding ? '' : 'pt-2 border-t border-zinc-800';
   const { authRequired, deviceLogin, signOut } = useAuth();
   const computer = useComputerMode(isOpen);
@@ -672,7 +672,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
         {children}
       </div>
     ) : (
-      <div className="kw-dialog fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4 select-none">
+      <div className="kw-dialog fixed inset-0 z-50 bg-scrim backdrop-blur-sm flex items-center justify-center p-4 select-none">
         <div role="dialog" aria-modal="true" aria-labelledby="settings-title" className="kw-dialog-panel bg-zinc-900 border border-zinc-800 rounded-2xl max-w-lg sm:max-w-2xl w-full max-h-[92vh] overflow-y-auto p-4 sm:p-6 text-zinc-100 shadow-2xl space-y-6">
           {children}
         </div>
@@ -689,8 +689,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
               <Settings size={17} />
             </div>
             <div>
-              <h2 id="settings-title" className="text-sm font-semibold text-zinc-100">App settings</h2>
-              <p className="text-xs text-zinc-400">Shared by every space. Accounts, bots and tools are in each space’s settings.</p>
+              <h2 id="settings-title" className="text-ui font-semibold text-zinc-100">App settings</h2>
+              <p className="text-meta text-zinc-400">Shared by every space. Accounts, bots and tools are in each space’s settings.</p>
             </div>
           </div>
 
@@ -710,7 +710,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
         <div hidden={!show('general')} data-settings-page="general" className="space-y-6">
         <div className={`grid grid-cols-1 ${hapticsAvailable() ? 'sm:grid-cols-2' : ''} gap-3`} data-settings-section>
           <div className="flex items-center gap-3 bg-zinc-950/60 p-3 rounded-xl border border-zinc-800" data-setting-row>
-            <span className="flex-1 text-xs font-medium text-zinc-200 flex items-center gap-2">
+            <span className="flex-1 text-meta font-medium text-zinc-200 flex items-center gap-2">
               {sfxMuted ? <VolumeX size={15} className="text-zinc-500" aria-hidden="true" /> : <Volume2 size={15} className="text-sky-400" aria-hidden="true" />}
               <span id="sfx-label">UI sounds</span>
             </span>
@@ -729,7 +729,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
           </div>
           {hapticsAvailable() && (
             <div className="flex items-center gap-3 bg-zinc-950/60 p-3 rounded-xl border border-zinc-800" data-setting-row>
-              <span className="flex-1 text-xs font-medium text-zinc-200 flex items-center gap-2">
+              <span className="flex-1 text-meta font-medium text-zinc-200 flex items-center gap-2">
                 {vibration ? <Vibrate size={15} className="text-sky-400" aria-hidden="true" /> : <VibrateOff size={15} className="text-zinc-500" aria-hidden="true" />}
                 <span id="vibration-label">Vibration</span>
               </span>
@@ -770,11 +770,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
         {computer.state.settings && (
           <div data-computer-card data-setting-row tabIndex={-1} className="bg-zinc-950/60 p-4 rounded-xl border border-zinc-800 space-y-3 focus:outline-none">
             <div>
-              <p id="computer-mode-label" className="flex items-center gap-2 text-xs font-medium text-zinc-300">
+              <p id="computer-mode-label" className="flex items-center gap-2 text-meta font-medium text-zinc-300">
                 <Monitor size={15} className="text-sky-400" aria-hidden="true" />
                 <span>Computer for browsing and commands</span>
               </p>
-              <p className="mt-1 text-[11px] text-zinc-500">Switches right away, no need to save.</p>
+              <p className="mt-1 text-meta text-zinc-500">Switches right away, no need to save.</p>
             </div>
             <ComputerModeControl api={computer} />
             <ClaudeIsolationRow api={computer} />
@@ -799,21 +799,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
               >
                 <Key size={14} className="text-sky-400" aria-hidden="true" />
                 <span className="flex-1">
-                  <span className="block text-xs font-medium text-zinc-200">API keys and Ollama</span>
-                  <span className="block text-[11px] text-zinc-500">Now in Settings › This space › Apps & accounts, next to the accounts that use them.</span>
+                  <span className="block text-meta font-medium text-zinc-200">API keys and Ollama</span>
+                  <span className="block text-meta text-zinc-500">Now in Settings › This space › Apps & accounts, next to the accounts that use them.</span>
                 </span>
                 <ChevronRight size={15} className="text-zinc-500" aria-hidden="true" />
               </button>
             )}
             {place && (
               <fieldset className="space-y-3 pt-2 border-t border-zinc-800" data-setting-row>
-                <legend className="flex items-center gap-2 text-xs font-medium text-zinc-300 pt-3">
+                <legend className="flex items-center gap-2 text-meta font-medium text-zinc-300 pt-3">
                   <MapPin size={14} className="text-sky-300" aria-hidden="true" />
                   <span>Where you are</span>
                 </legend>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="space-y-1">
-                    <label htmlFor="settings-timezone" className="block text-[11px] font-medium text-zinc-300">
+                    <label htmlFor="settings-timezone" className="block text-meta font-medium text-zinc-300">
                       Time zone
                     </label>
                     <input
@@ -825,19 +825,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
                       autoCapitalize="off"
                       autoComplete="off"
                       aria-describedby="settings-timezone-hint"
-                      className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-zinc-100 focus:border-sky-500 focus:outline-none transition-colors"
+                      className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-meta text-zinc-100 focus:border-sky-500 focus:outline-none transition-colors"
                     />
                     <datalist id="settings-timezones">
                       {timeZoneOptions(place.timezone).map((z) => (
                         <option key={z} value={z} />
                       ))}
                     </datalist>
-                    <p id="settings-timezone-hint" className="text-[11px] text-zinc-500">
+                    <p id="settings-timezone-hint" className="text-meta text-zinc-500">
                       Bots tell the time and schedule routines in this zone. This device says {defaultTimeZone()}.
                     </p>
                   </div>
                   <div className="space-y-1">
-                    <label htmlFor="settings-location" className="block text-[11px] font-medium text-zinc-300">
+                    <label htmlFor="settings-location" className="block text-meta font-medium text-zinc-300">
                       City <span className="font-normal text-zinc-500">(optional)</span>
                     </label>
                     <input
@@ -848,9 +848,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
                       placeholder="e.g. Ljubljana"
                       autoComplete="address-level2"
                       aria-describedby="settings-location-hint"
-                      className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-zinc-100 placeholder-zinc-600 focus:border-sky-500 focus:outline-none transition-colors"
+                      className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-meta text-zinc-100 placeholder-zinc-600 focus:border-sky-500 focus:outline-none transition-colors"
                     />
-                    <p id="settings-location-hint" className="text-[11px] text-zinc-500">
+                    <p id="settings-location-hint" className="text-meta text-zinc-500">
                       For weather and local tips. Bots only get what you type here, never your GPS location.
                     </p>
                   </div>
@@ -868,8 +868,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
             {agentTools !== null && (
               <div className="flex items-start gap-3 bg-zinc-950/60 p-3 rounded-xl border border-zinc-800" data-setting-row>
                 <div className="flex-1">
-                  <p id="agent-tools-label" className="text-xs font-medium text-zinc-200">Bots can use their own tools</p>
-                  <p id="agent-tools-hint" className="text-[11px] text-zinc-500">
+                  <p id="agent-tools-label" className="text-meta font-medium text-zinc-200">Bots can use their own tools</p>
+                  <p id="agent-tools-hint" className="text-meta text-zinc-500">
                     Delegating to each other, asking you questions, sharing files, skills, searching earlier chats and keeping notes. Off, bots just reply.
                   </p>
                 </div>
@@ -923,7 +923,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
                   onToggle={() => setProactive((p) => (p ? { ...p, work_ahead: !p.work_ahead } : p))}
                 >
                   <div className="mt-2 flex items-center gap-2">
-                    <label htmlFor="work-ahead-cap" className={`text-[11px] ${proactive.work_ahead ? 'text-zinc-300' : 'text-zinc-500'}`}>
+                    <label htmlFor="work-ahead-cap" className={`text-meta ${proactive.work_ahead ? 'text-zinc-300' : 'text-zinc-500'}`}>
                       At most
                     </label>
                     <select
@@ -931,7 +931,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
                       value={proactive.work_ahead_daily_cap}
                       disabled={!proactive.work_ahead}
                       onChange={(e) => setProactive((p) => (p ? { ...p, work_ahead_daily_cap: Number(e.target.value) } : p))}
-                      className="bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1.5 text-xs text-zinc-100 focus:border-sky-500 focus:outline-none disabled:opacity-50"
+                      className="bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1.5 text-meta text-zinc-100 focus:border-sky-500 focus:outline-none disabled:opacity-50"
                     >
                       {Array.from({ length: WORK_AHEAD_CAP_MAX - WORK_AHEAD_CAP_MIN + 1 }, (_, i) => i + WORK_AHEAD_CAP_MIN).map((n) => (
                         <option key={n} value={n}>
@@ -939,7 +939,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
                         </option>
                       ))}
                     </select>
-                    <span className={`text-[11px] ${proactive.work_ahead ? 'text-zinc-300' : 'text-zinc-500'}`}>
+                    <span className={`text-meta ${proactive.work_ahead ? 'text-zinc-300' : 'text-zinc-500'}`}>
                       {proactive.work_ahead_daily_cap === 1 ? 'time' : 'times'} a day in each space
                     </span>
                   </div>
@@ -961,7 +961,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
                     }
                   >
                     <div className="mt-2 flex items-center gap-2">
-                      <label htmlFor="idea-jar-cap" className={`text-[11px] ${ideaCap > 0 ? 'text-zinc-300' : 'text-zinc-500'}`}>
+                      <label htmlFor="idea-jar-cap" className={`text-meta ${ideaCap > 0 ? 'text-zinc-300' : 'text-zinc-500'}`}>
                         At most
                       </label>
                       <select
@@ -973,7 +973,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
                           rememberIdeaCap(n);
                           setIdeaCap(n);
                         }}
-                        className="bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1.5 text-xs text-zinc-100 focus:border-sky-500 focus:outline-none disabled:opacity-50"
+                        className="bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1.5 text-meta text-zinc-100 focus:border-sky-500 focus:outline-none disabled:opacity-50"
                       >
                         {Array.from({ length: IDEA_CAP_MAX - IDEA_CAP_MIN + 1 }, (_, i) => i + IDEA_CAP_MIN).map((n) => (
                           <option key={n} value={n}>
@@ -981,7 +981,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
                           </option>
                         ))}
                       </select>
-                      <span className={`text-[11px] ${ideaCap > 0 ? 'text-zinc-300' : 'text-zinc-500'}`}>
+                      <span className={`text-meta ${ideaCap > 0 ? 'text-zinc-300' : 'text-zinc-500'}`}>
                         {(ideaCap > 0 ? ideaCap : lastIdeaCap() ?? IDEA_CAP_DEFAULT) === 1 ? 'take' : 'takes'} a day in each space
                       </span>
                     </div>
@@ -992,7 +992,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
 
             {missionBoard !== null && (
               <fieldset className="space-y-3 pt-2 border-t border-zinc-800" data-testid="mission-board-settings" data-settings-section>
-                <legend className="flex items-center gap-2 text-xs font-medium text-zinc-300 pt-3">
+                <legend className="flex items-center gap-2 text-meta font-medium text-zinc-300 pt-3">
                   <KanbanSquare size={14} className="text-sky-400" aria-hidden="true" />
                   <span>Mission board</span>
                 </legend>
@@ -1015,7 +1015,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
                       <div className="mt-2 space-y-2" data-testid="autofix-options">
                         <div role="radiogroup" aria-label="How AutoFix retries" className="space-y-1">
                           {AUTOFIX_MODES.filter((m) => m.value !== 'off').map((m) => (
-                            <label key={m.value} className="flex items-start gap-2 min-h-[32px] cursor-pointer text-[11px]">
+                            <label key={m.value} className="flex items-start gap-2 min-h-[32px] cursor-pointer text-meta">
                               <input
                                 type="radio"
                                 name="autofix-mode"
@@ -1032,14 +1032,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
                           ))}
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
-                          <label htmlFor="recovery-pct" className="text-[11px] text-zinc-300">
+                          <label htmlFor="recovery-pct" className="text-meta text-zinc-300">
                             Retries may spend up to
                           </label>
                           <select
                             id="recovery-pct"
                             value={autofix.recovery_budget_pct}
                             onChange={(e) => setAutofix((a) => (a ? { ...a, recovery_budget_pct: Number(e.target.value) } : a))}
-                            className="bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1.5 text-xs text-zinc-100 focus:border-sky-500 focus:outline-none"
+                            className="bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1.5 text-meta text-zinc-100 focus:border-sky-500 focus:outline-none"
                           >
                             {[...new Set([...RECOVERY_PCTS, autofix.recovery_budget_pct])]
                               .sort((x, y) => x - y)
@@ -1049,7 +1049,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
                                 </option>
                               ))}
                           </select>
-                          <span className="text-[11px] text-zinc-300">of each task’s budget</span>
+                          <span className="text-meta text-zinc-300">of each task’s budget</span>
                         </div>
                       </div>
                     )}
@@ -1075,14 +1075,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
                   >
                     {auditor.auditor === 'on' && (
                       <div className="mt-2 flex flex-wrap items-center gap-2" data-testid="auditor-options">
-                        <label htmlFor="auditor-cap" className="text-[11px] text-zinc-300">
+                        <label htmlFor="auditor-cap" className="text-meta text-zinc-300">
                           At most
                         </label>
                         <select
                           id="auditor-cap"
                           value={auditor.auditor_daily_cap}
                           onChange={(e) => setAuditor((a) => (a ? { ...a, auditor_daily_cap: Number(e.target.value) } : a))}
-                          className="bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1.5 text-xs text-zinc-100 focus:border-sky-500 focus:outline-none"
+                          className="bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1.5 text-meta text-zinc-100 focus:border-sky-500 focus:outline-none"
                         >
                           {[...new Set([...DAILY_CAPS, auditor.auditor_daily_cap])]
                             .sort((x, y) => x - y)
@@ -1092,7 +1092,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
                               </option>
                             ))}
                         </select>
-                        <span className="text-[11px] text-zinc-300">{auditor.auditor_daily_cap === 1 ? 'audit' : 'audits'} a day</span>
+                        <span className="text-meta text-zinc-300">{auditor.auditor_daily_cap === 1 ? 'audit' : 'audits'} a day</span>
                       </div>
                     )}
                     {(auditor.auditor === 'on' || modelError) && auditor.auditor_model !== undefined && (
@@ -1112,7 +1112,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
             )}
             {limits && (
               <fieldset className="space-y-3 pt-2 border-t border-zinc-800" data-setting-row>
-                <legend className="flex items-center gap-2 text-xs font-medium text-zinc-300 pt-3">
+                <legend className="flex items-center gap-2 text-meta font-medium text-zinc-300 pt-3">
                   <Layers size={14} className="text-sky-300" aria-hidden="true" />
                   <span>Parallel work</span>
                 </legend>
@@ -1122,7 +1122,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
                     const { min, max } = TURN_LIMITS[key];
                     return (
                       <div key={key} className="space-y-1">
-                        <label htmlFor={`limit-${key}`} className="block text-[11px] font-medium text-zinc-300">
+                        <label htmlFor={`limit-${key}`} className="block text-meta font-medium text-zinc-300">
                           {label}
                         </label>
                         <input
@@ -1136,11 +1136,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
                           onChange={(e) => setLimits((prev) => (prev ? { ...prev, [key]: e.target.value } : prev))}
                           aria-invalid={!!err}
                           aria-describedby={`limit-${key}-hint`}
-                          className={`w-full bg-zinc-950 border rounded-lg px-3 py-2 text-xs text-zinc-100 focus:outline-none transition-colors ${
-                            err ? 'border-rose-500/60 focus:border-rose-400' : 'border-zinc-800 focus:border-sky-500'
+                          className={`w-full bg-zinc-950 border rounded-lg px-3 py-2 text-meta text-zinc-100 focus:outline-none transition-colors ${
+                            err ? 'border-bad/60 focus:border-bad' : 'border-zinc-800 focus:border-sky-500'
                           }`}
                         />
-                        <p id={`limit-${key}-hint`} className={`text-[11px] ${err ? 'text-rose-300' : 'text-zinc-500'}`}>
+                        <p id={`limit-${key}-hint`} className={`text-meta ${err ? 'text-bad' : 'text-zinc-500'}`}>
                           {err ?? `${hint} (${min}–${max})`}
                         </p>
                       </div>
@@ -1148,7 +1148,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
                   })}
                 </div>
                 {perAgentOverGlobal && (
-                  <p className="text-[11px] text-amber-300" role="status">
+                  <p className="text-meta text-warn" role="status">
                     The total is lower than the per-bot limit, so a bot never gets more than {limits.max_turns_global} at once.
                   </p>
                 )}
@@ -1164,16 +1164,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
               </legend>
               <div className="flex items-center gap-3 bg-zinc-950/60 p-3 rounded-xl border border-zinc-800" data-setting-row>
                 <Gauge size={15} className="text-zinc-500" aria-hidden="true" />
-                <span className="flex-1 text-xs font-medium text-zinc-200">AI use in this chat</span>
-                <span className="font-mono text-xs text-zinc-300">{tokensUsed} tokens</span>
+                <span className="flex-1 text-meta font-medium text-zinc-200">AI use in this chat</span>
+                <span className="font-mono text-meta text-zinc-300">{tokensUsed} tokens</span>
               </div>
               {tokenLimits !== null && (
                 <div className="space-y-2" role="group" aria-labelledby="token-limits-h" data-token-limits data-setting-row>
                   <div>
-                    <p id="token-limits-h" className="text-[11px] font-semibold text-zinc-200">
+                    <p id="token-limits-h" className="text-meta font-semibold text-zinc-200">
                       Token limits
                     </p>
-                    <p className="text-[11px] text-zinc-500">Bots can use as much AI as they need. Set a limit to cap spending per task.</p>
+                    <p className="text-meta text-zinc-500">Bots can use as much AI as they need. Set a limit to cap spending per task.</p>
                   </div>
                   <div className="grid gap-3 sm:grid-cols-2">
                     <DefaultLimitField
@@ -1191,13 +1191,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
                       onChange={(v) => setTokenLimits((p) => (p ? { ...p, mission: v } : p))}
                     />
                   </div>
-                  <p className="text-[11px] text-zinc-500">You can still set or remove a limit on any task or mission from the board.</p>
+                  <p className="text-meta text-zinc-500">You can still set or remove a limit on any task or mission from the board.</p>
                 </div>
               )}
               {chainBudget !== null && (
                 <div className="space-y-1" data-chain-token-budget data-setting-row>
                   <DefaultLimitField id="chain-token-budget" label="Hand-offs per request" scope="request" value={chainBudget} onChange={setChainBudget} />
-                  <p className="text-[11px] text-zinc-500">
+                  <p className="text-meta text-zinc-500">
                     With no limit, bots hand work to each other until they're done. Set one and they pause and ask you before going over it for one of
                     your messages.
                   </p>
@@ -1224,12 +1224,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
           <div hidden={!show('notifications')} data-settings-page="notifications">
             <fieldset className={`space-y-3 ${pageTop}`} data-settings-section>
               <legend className={pageLegend('notifications')}>
-                <Bell size={14} className="text-amber-300" aria-hidden="true" />
+                <Bell size={14} className="text-warn" aria-hidden="true" />
                 <span>Notifications</span>
               </legend>
               <div className="flex items-center gap-3 bg-zinc-950/60 p-3 rounded-xl border border-zinc-800" data-setting-row>
-                <span className="flex-1 text-xs font-medium text-zinc-200 flex items-center gap-2">
-                  <BellRing size={15} className={nudges ? 'text-amber-400' : 'text-zinc-500'} aria-hidden="true" />
+                <span className="flex-1 text-meta font-medium text-zinc-200 flex items-center gap-2">
+                  <BellRing size={15} className={nudges ? 'text-warn' : 'text-zinc-500'} aria-hidden="true" />
                   <span id="nudges-label">Show nudges</span>
                 </span>
                 <button
@@ -1256,12 +1256,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
 
               <div className="flex items-start gap-3 bg-zinc-950/60 p-3 rounded-xl border border-zinc-800" data-testid="device-notify" data-setting-row>
                 <div className="flex-1 min-w-0">
-                  <p id="browser-notify-label" className="text-xs font-medium text-zinc-200">Notify me on this device</p>
-                  <p id="browser-notify-hint" className={`text-[11px] ${notifyHint.warn ? 'text-amber-300' : 'text-zinc-500'}`}>
+                  <p id="browser-notify-label" className="text-meta font-medium text-zinc-200">Notify me on this device</p>
+                  <p id="browser-notify-hint" className={`text-meta ${notifyHint.warn ? 'text-warn' : 'text-zinc-500'}`}>
                     {notifyHint.text}
                   </p>
                   {notifyError && (
-                    <p className="mt-1 text-[11px] text-rose-400" role="alert">
+                    <p className="mt-1 text-meta text-bad" role="alert">
                       {notifyError}
                     </p>
                   )}
@@ -1287,7 +1287,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
               </div>
 
               <div data-setting-row>
-                <label htmlFor="notify-webhook" className="block text-xs font-medium text-zinc-400 mb-1">
+                <label htmlFor="notify-webhook" className="block text-meta font-medium text-zinc-400 mb-1">
                   Phone webhook (optional)
                 </label>
                 <div className="flex gap-1.5">
@@ -1303,21 +1303,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
                     aria-describedby="notify-webhook-hint"
                     autoComplete="off"
                     spellCheck={false}
-                    className={`flex-1 min-w-0 bg-zinc-950 border rounded-lg px-3 py-2 text-xs text-zinc-100 placeholder-zinc-600 focus:outline-none transition-colors ${
-                      webhookError ? 'border-rose-500/70' : 'border-zinc-800 focus:border-sky-500'
+                    className={`flex-1 min-w-0 bg-zinc-950 border rounded-lg px-3 py-2 text-meta text-zinc-100 placeholder-zinc-600 focus:outline-none transition-colors ${
+                      webhookError ? 'border-bad/70' : 'border-zinc-800 focus:border-sky-500'
                     }`}
                   />
                   {settings?.notify_webhook_url === MASK && (
                     <button
                       type="button"
                       onClick={() => setWebhookUrl('')}
-                      className="px-2.5 rounded-lg text-[11px] font-medium text-zinc-300 border border-zinc-800 hover:text-rose-200 hover:bg-zinc-800 transition-colors"
+                      className="px-2.5 rounded-lg text-meta font-medium text-zinc-300 border border-zinc-800 hover:text-bad hover:bg-zinc-800 transition-colors"
                     >
                       Remove
                     </button>
                   )}
                 </div>
-                <p id="notify-webhook-hint" className={`mt-1 text-[11px] ${webhookError ? 'text-rose-400' : 'text-zinc-500'}`}>
+                <p id="notify-webhook-hint" className={`mt-1 text-meta ${webhookError ? 'text-bad' : 'text-zinc-500'}`}>
                   {webhookError ??
                     (webhookUrl === MASK
                       ? 'A webhook is saved. Type a new URL to replace it.'
@@ -1328,9 +1328,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
               </div>
 
               <div className="space-y-1.5" role="group" aria-labelledby="notify-kinds-label" data-setting-row>
-                <p id="notify-kinds-label" className="text-xs font-medium text-zinc-400">Tell me when</p>
+                <p id="notify-kinds-label" className="text-meta font-medium text-zinc-400">Tell me when</p>
                 {notifyKindsFor(appUpdates, !!proactive, !!discovery, !!flightSchool?.flight_school, spendStop !== null).map((k) => (
-                  <label key={k.id} className="flex items-center gap-2 text-[11px] text-zinc-300">
+                  <label key={k.id} className="flex items-center gap-2 text-meta text-zinc-300">
                     <input
                       type="checkbox"
                       className="accent-sky-500"
@@ -1348,7 +1348,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
         {/* Shell-level details most people never need: closed until opened. CodingAgents saves at once and has
             its own Create form, so it sits outside the Settings form. */}
         <details hidden={!show('general')} data-settings-page="general" data-settings-section data-for-developers className="group rounded-xl border border-zinc-800 bg-zinc-950/40">
-          <summary className="flex items-center gap-2 px-3 py-2.5 min-h-[44px] cursor-pointer list-none rounded-xl text-xs font-medium text-zinc-300 hover:text-zinc-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 [&::-webkit-details-marker]:hidden">
+          <summary className="flex items-center gap-2 px-3 py-2.5 min-h-[44px] cursor-pointer list-none rounded-xl text-meta font-medium text-zinc-300 hover:text-zinc-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 [&::-webkit-details-marker]:hidden">
             <ChevronRight size={14} className="text-zinc-500 transition-transform motion-reduce:transition-none group-open:rotate-90" aria-hidden="true" />
             For developers
           </summary>
@@ -1365,14 +1365,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
         {/* One Save for every page: it submits the form above, wherever it sits. */}
         <div className="space-y-3" data-settings-save>
           {saveError && (
-            <div className="bg-rose-500/10 border border-rose-500/20 text-rose-300 px-3 py-2 rounded-lg text-xs flex items-center gap-2" role="alert">
+            <div className="bg-bad/10 border border-bad/20 text-bad px-3 py-2 rounded-lg text-meta flex items-center gap-2" role="alert">
               <AlertTriangle size={14} />
               <span>{saveError}</span>
             </div>
           )}
 
           {saveSuccess && (
-            <div className="bg-teal-400/10 border border-teal-400/20 text-ok px-3 py-2 rounded-lg text-xs flex items-center gap-2">
+            <div className="bg-ok/10 border border-ok/20 text-ok px-3 py-2 rounded-lg text-meta flex items-center gap-2">
               <Check size={14} />
               <span>Saved for every space</span>
             </div>
@@ -1389,7 +1389,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
                   signOut();
                 }}
                 title="Forget the access token in this browser"
-                className="mr-auto flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium text-zinc-400 hover:text-rose-200 hover:bg-zinc-800 transition-colors"
+                className="mr-auto flex items-center gap-1.5 px-3 py-2 rounded-lg text-meta font-medium text-zinc-400 hover:text-bad hover:bg-zinc-800 transition-colors"
               >
                 <LogOut size={13} /> Sign out
               </button>
@@ -1403,7 +1403,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
                 playSfx('click');
                 onClose();
               }}
-              className="px-3.5 py-2 rounded-lg text-xs font-medium text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800 transition-colors"
+              className="px-3.5 py-2 rounded-lg text-meta font-medium text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800 transition-colors"
             >
               Cancel
             </button>
@@ -1411,7 +1411,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
               type="submit"
               form="kw-app-settings-form"
               disabled={saving || !!webhookError || limitsInvalid || tokenLimitsInvalid || spendStopInvalid}
-              className="px-4 py-2 rounded-lg text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 transition-colors shadow-sm disabled:opacity-50"
+              className="px-4 py-2 rounded-lg text-meta font-medium text-white bg-sky-600 hover:bg-sky-700 transition-colors shadow-sm disabled:opacity-50"
             >
               {saving ? 'Saving…' : 'Save'}
             </button>

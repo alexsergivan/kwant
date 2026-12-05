@@ -221,7 +221,7 @@ export const approvalsDiffers = (k: { approvals_effective?: string | null }, spa
 const NAME_WRAP = 'line-clamp-2 [overflow-wrap:normal] [word-break:normal] text-ellipsis';
 
 const navRow = (active: boolean) =>
-  `w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-body font-medium transition-colors text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 ${
+  `w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-ui font-medium transition-colors text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 ${
     active ? 'bg-accent-soft text-zinc-50 shadow-card border border-sky-300/25' : 'text-zinc-300 hover:text-zinc-50 hover:bg-ink/[0.05] border border-transparent'
   }`;
 
@@ -258,7 +258,7 @@ export const PINNED_MAX = 5;
 export const realAskCount = (rows?: AttentionRow<Kwant>[]): number => (rows ?? []).filter((a) => a.rank <= 2).length;
 
 /** 31c: the Inbox count pill: amber when something really needs you, else a calm neutral count. */
-export const inboxPillClass = (ask: boolean) => (ask ? 'bg-amber-500 text-zinc-950' : 'bg-ink/10 text-zinc-200');
+export const inboxPillClass = (ask: boolean) => (ask ? 'bg-warn-soft text-warn' : 'bg-ink/10 text-zinc-200');
 
 /**
  * H5 desktop: ranks 1–4 pinned above Channels. Gone when empty. 30z: the heading says "Needs you · n" (14c: the phone's
@@ -289,7 +289,7 @@ const NeedsAttention: React.FC<{ rows: AttentionRow<Kwant>[]; row: (a: Attention
       <h2
         id="needs-attention-head"
         data-needs-attention-head={asks > 0 ? 'asks' : 'new'}
-        className={`px-2 pt-1.5 pb-1 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.06em] ${asks > 0 ? 'text-amber-300' : 'text-zinc-400'}`}
+        className={`px-2 pt-1.5 pb-1 flex items-center gap-1.5 text-meta font-semibold ${asks > 0 ? 'text-warn' : 'text-zinc-400'}`}
         aria-label={words}
       >
         {asks > 0 ? <Hand size={12} aria-hidden="true" /> : <Inbox size={12} aria-hidden="true" />}
@@ -311,7 +311,7 @@ const NeedsAttention: React.FC<{ rows: AttentionRow<Kwant>[]; row: (a: Attention
           data-needs-attention-more
           onClick={onOpenInbox}
           disabled={!onOpenInbox}
-          className="ml-2 mt-0.5 px-1 rounded text-[12px] text-sky-300 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
+          className="ml-2 mt-0.5 px-1 rounded text-meta text-sky-300 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
         >
           and {more} more in Inbox
         </button>
@@ -347,7 +347,7 @@ const WorkingNow: React.FC<{ rows: AttentionRow<Kwant>[]; row: (a: AttentionRow<
   };
   return (
     <section ref={box} data-working-now aria-labelledby="working-now-head" className="rounded-xl border border-hairline bg-ink/[0.015] my-1.5 pb-1.5">
-      <h2 id="working-now-head" className="px-2 pt-1.5 pb-1 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.06em] text-zinc-400" aria-label={`Working, ${n}`}>
+      <h2 id="working-now-head" className="px-2 pt-1.5 pb-1 flex items-center gap-1.5 text-meta font-semibold text-zinc-400" aria-label={`Working, ${n}`}>
         <span aria-hidden="true">Working · {n}</span>
       </h2>
       <div className="space-y-0.5 px-0.5">
@@ -360,7 +360,7 @@ const WorkingNow: React.FC<{ rows: AttentionRow<Kwant>[]; row: (a: AttentionRow<
           type="button"
           data-working-more
           onClick={showFirst}
-          className="ml-2 mt-0.5 px-1 rounded text-[12px] text-sky-300 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
+          className="ml-2 mt-0.5 px-1 rounded text-meta text-sky-300 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
         >
           and {more} more below
         </button>
@@ -488,8 +488,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const byRank = (r: number) => (chatsTab && attention ? attention.filter((a) => a.rank === r) : []);
   const phoneSections = chatsTab && attention
     ? ([
-        { key: 'needs', head: NEEDS_YOU_LABEL, tone: '!text-[11px] !leading-4 !tracking-[0.06em] !text-warn', rows: byRank(1) },
-        { key: 'stuck', head: 'Stuck', tone: '!text-rose-300', rows: byRank(2) },
+        { key: 'needs', head: NEEDS_YOU_LABEL, tone: '!text-meta !leading-4 !tracking-[0.06em] !text-warn', rows: byRank(1) },
+        { key: 'stuck', head: 'Stuck', tone: '!text-bad', rows: byRank(2) },
         { key: 'review', head: 'To review', tone: '!text-sky-300', rows: byRank(3) },
         { key: 'finished', head: 'Finished', tone: '', rows: byRank(4) },
         { key: 'working', head: 'Working', tone: '', rows: byRank(5) },
@@ -593,7 +593,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </button>
     );
   // Phones: section titles stay pinned while their list scrolls, so they are never cut off
-  const sectionHead = `px-2 py-1 min-w-0 flex items-center justify-between gap-2 text-2xs font-semibold text-zinc-400 uppercase tracking-wider${
+  const sectionHead = `px-2 py-1 min-w-0 flex items-center justify-between gap-2 text-meta font-semibold text-zinc-400 tracking-wider${
     phone ? ' kw-sticky-head sticky top-0 z-10' : ''
   }`;
   // Phones: "+ Team" / "+ Bot" as plain text buttons, at least 44x44 to tap
@@ -645,8 +645,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
     // zinc-200; a review that needs you says so in amber. Review's dot is a hollow lavender ring, so it never
     // reads as working's filled, pulsing lavender dot.
     const attLine = att && (att.rank === 2 || att.rank === 3 || att.rank === 4 || (att.rank === 1 && att.review)) ? att.line : undefined;
-    const attTone = !att ? '' : att.rank === 1 ? 'text-warn' : att.rank === 2 ? 'text-rose-300' : att.rank === 3 ? 'text-info' : 'text-zinc-200';
-    const attDot = !att ? '' : att.rank === 1 ? 'kw-status-warn' : att.rank === 2 ? 'bg-rose-400' : att.rank === 3 ? 'border-[1.5px] border-sky-300 bg-transparent' : 'kw-status-ok';
+    const attTone = !att ? '' : att.rank === 1 ? 'text-warn' : att.rank === 2 ? 'text-bad' : att.rank === 3 ? 'text-info' : 'text-zinc-200';
+    const attDot = !att ? '' : att.rank === 1 ? 'kw-status-warn' : att.rank === 2 ? 'bg-bad' : att.rank === 3 ? 'border-[1.5px] border-sky-300 bg-transparent' : 'kw-status-ok';
     // Pinned to an engine that can't run, with failover off: its turn would fail, so no green dot
     const pinnedTip = pinnedCantRun(k, engines.engines);
     const status = asked ? 'needs_you' : statusOf(k.id, botStatus, pinnedTip ? false : canRun);
@@ -773,34 +773,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {/* The full name, on up to two lines (QA a), wrapping only between words or after a hyphen:
                 never inside a word ("Researche / r"). A word too long for the line ends in "…"; the
                 whole name and what it runs on are in the tooltip */}
-            <BotName kwant={k} className={`min-w-0 text-body font-semibold leading-5 text-zinc-100 ${NAME_WRAP}`} />
+            <BotName kwant={k} className={`min-w-0 text-ui font-semibold leading-5 text-zinc-100 ${NAME_WRAP}`} />
             {isLead && (
-              <span className="shrink-0 flex items-center gap-0.5 h-5 text-2xs uppercase tracking-wide text-amber-300" title={`Leads @${team!.name}`}>
+              <span className="shrink-0 flex items-center gap-0.5 h-5 text-meta text-warn" title={`Leads @${team!.name}`}>
                 <Crown size={10} aria-hidden="true" />
                 lead
               </span>
             )}
-            {/* Compact on the name line (the hand, and a count past one), so it never squeezes the name;
-                the words "Needs you in the browser" are on the status line below */}
-            {needs > 0 && !asked && (
-              <span
-                data-bot-needs-you={needs}
-                role="img"
-                // Mira's compact pill: 20 px high, hand 14 px, count 12 px/600 in tabular figures; flat amber, never holographic
-                className="shrink-0 inline-flex items-center gap-1 h-5 px-1.5 rounded-full text-[12px] font-semibold tabular-nums leading-none text-amber-400 bg-[rgba(251,191,36,0.12)] border border-[rgba(251,191,36,0.35)]"
-                title={needsTip}
-                aria-label={`Needs you (${needs})`}
-              >
-                <Hand size={14} aria-hidden="true" />
-                <span aria-hidden="true">{needs}</span>
-              </span>
-            )}
+            {/* new-look-calm-pass (A2, Mira's N1): no ✋ count chip on the name line. The status line below says
+                "Needs you in the browser" in words, and the one count lives on the Needs you row. */}
             {/* The space header already says when approvals are off for everyone: a bot only gets its own mark when it differs */}
             {approvalsDiffers(k, space.approvals) &&
               (approvalsOff(k) ? (
                 <ApprovalsOffBadge compact title={`${k.name} acts without asking. Payments still ask you.`} />
               ) : (
-                <span className="shrink-0 inline-flex items-center text-teal-300" title={`${k.name} still asks before acting, unlike the rest of ${space.name}.`}>
+                <span className="shrink-0 inline-flex items-center text-ok" title={`${k.name} still asks before acting, unlike the rest of ${space.name}.`}>
                   <ShieldCheck size={12} aria-hidden="true" />
                   <span className="sr-only">Asks before acting</span>
                 </span>
@@ -837,7 +824,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       // Asks first, like the phone sheet: a stray click can't take a bot out of its team.
                       setMemberMenu({ team: team!, kwant: k, confirmRemove: true });
                     }}
-                    className="opacity-0 group-hover/fleet:opacity-100 group-focus-within/fleet:opacity-100 focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 p-0.5 rounded text-zinc-500 hover:text-rose-300 hover:bg-rose-500/10 transition-all motion-reduce:transition-none"
+                    className="opacity-0 group-hover/fleet:opacity-100 group-focus-within/fleet:opacity-100 focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 p-0.5 rounded text-zinc-500 hover:text-bad hover:bg-bad/10 transition-all motion-reduce:transition-none"
                     title={`Remove ${k.name} from @${team!.name}`}
                     aria-label={`Remove ${k.name} from @${team!.name}`}
                   >
@@ -854,7 +841,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               data-pin-tip={k.id}
               hidden={!tipOpen}
               style={tipOpen ? { top: rowTip!.top, left: rowTip!.left } : undefined}
-              className="fixed z-50 max-w-[320px] rounded-lg border border-hairline-strong bg-surface-overlay px-2.5 py-2 text-meta shadow-[0_8px_24px_rgb(0_0_0/0.5)] pointer-events-none"
+              className="fixed z-50 max-w-[320px] rounded-lg border border-hairline-strong bg-surface-overlay px-2.5 py-2 text-meta shadow-float pointer-events-none"
             >
               <span className="block text-zinc-400">{tipHead}</span>
               <span className="block text-zinc-100 break-words whitespace-normal">{fullLine}</span>
@@ -935,9 +922,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
     if (!attention) return null;
     const c = teamCounts(t);
     const dots: Array<[number, string]> = c.needs || c.stuck || c.review || c.finished
-      ? ([[c.needs, 'bg-amber-400'], [c.stuck, 'bg-rose-400'], [c.review, 'border-[1.5px] border-sky-300 bg-transparent'], [c.finished, 'kw-status-ok']] as Array<[number, string]>).filter(([n]) => n > 0)
+      ? ([[c.needs, 'bg-warn'], [c.stuck, 'bg-bad'], [c.review, 'border-[1.5px] border-sky-300 bg-transparent'], [c.finished, 'kw-status-ok']] as Array<[number, string]>).filter(([n]) => n > 0)
       : c.working
-        ? [[c.working, 'bg-[#9d8fff]']]
+        ? [[c.working, 'bg-accent']]
         : [];
     if (!dots.length) return null;
     return (
@@ -945,7 +932,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {dots.map(([n, dot]) => (
           <span key={dot} className="flex items-center gap-1" aria-hidden="true">
             <span className={`h-1.5 w-1.5 rounded-full ${dot}`} />
-            <span className="text-[11px] tabular-nums text-zinc-400">{n}</span>
+            <span className="text-meta tabular-nums text-zinc-400">{n}</span>
           </span>
         ))}
       </span>
@@ -967,7 +954,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div
         data-team-row={t.id}
         title={`Open the @${teamNamed(t.name)} chat`}
-        className={`relative w-full flex items-center justify-between px-1.5 py-1.5 rounded-lg text-body font-medium transition-colors text-left group ${
+        className={`relative w-full flex items-center justify-between px-1.5 py-1.5 rounded-lg text-ui font-medium transition-colors text-left group ${
           active ? 'bg-accent-soft text-zinc-50 shadow-card border border-sky-300/25' : 'text-zinc-300 hover:text-zinc-50 hover:bg-ink/[0.05] border border-transparent'
         }`}
       >
@@ -1010,7 +997,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div className="flex items-center gap-1 flex-shrink-0">
           {withMembers && !phone && teamRollup(t)}
           {(!expanded || !withMembers) && (
-            <span className="text-2xs px-1.5 py-0.5 rounded-full tabular-nums bg-ink/[0.05] text-zinc-300 border border-hairline" title={`${count} ${count === 1 ? 'member' : 'members'}`}>
+            <span className="text-meta px-1.5 py-0.5 rounded-full tabular-nums bg-ink/[0.05] text-zinc-300 border border-hairline" title={`${count} ${count === 1 ? 'member' : 'members'}`}>
               {count}
             </span>
           )}
@@ -1050,7 +1037,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             setAddingTo(t.id);
             playSfx('click');
           }}
-          className="w-full flex items-center gap-2 px-2 py-1 rounded-md text-[11px] text-sky-400/90 hover:text-sky-300 hover:bg-sky-500/10 transition-colors"
+          className="w-full flex items-center gap-2 px-2 py-1 rounded-md text-meta text-sky-400/90 hover:text-sky-300 hover:bg-sky-500/10 transition-colors"
         >
           <span className="w-[18px] h-[18px] flex items-center justify-center rounded border border-dashed border-sky-500/40">
             <Plus size={11} />
@@ -1061,7 +1048,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     }
     return (
       <div className="rounded-lg border border-zinc-700/60 bg-zinc-900/90 p-1 space-y-0.5">
-        <div className="flex items-center justify-between px-1.5 pt-0.5 pb-1 text-[10px] uppercase tracking-wider text-zinc-500">
+        <div className="flex items-center justify-between px-1.5 pt-0.5 pb-1 text-meta text-zinc-500">
           <span>Add to @{t.name}</span>
           <button type="button" onClick={() => setAddingTo(null)} className="p-0.5 rounded hover:text-zinc-200 hover:bg-zinc-700/60" title="Cancel" aria-label="Cancel">
             <X size={11} />
@@ -1075,21 +1062,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
               onUpdateTeamMembers(t, [...memberIds, k.id]);
               setAddingTo(null);
             }}
-            className="w-full flex items-center gap-2 px-1.5 py-1 rounded-md text-[11px] text-zinc-300 hover:bg-sky-500/10 hover:text-zinc-100 text-left"
+            className="w-full flex items-center gap-2 px-1.5 py-1 rounded-md text-meta text-zinc-300 hover:bg-sky-500/10 hover:text-zinc-100 text-left"
           >
             <ModernAvatar role={k.avatar_sprite} name={k.name} size={18} kwantId={k.id} />
             <span data-pick-name className={`flex-1 min-w-0 ${NAME_WRAP}`} title={k.name}>{k.name}</span>
-            <span className="shrink-0 text-[10px] text-zinc-500 truncate max-w-[80px]">{k.title}</span>
+            <span className="shrink-0 text-meta text-zinc-500 truncate max-w-[80px]">{k.title}</span>
           </button>
         ))}
-        {candidates.length === 0 && <div className="px-1.5 py-1 text-[11px] text-zinc-500">Every bot is already in this team.</div>}
+        {candidates.length === 0 && <div className="px-1.5 py-1 text-meta text-zinc-500">Every bot is already in this team.</div>}
         <button
           type="button"
           onClick={() => {
             setAddingTo(null);
             onSummonKwant(t);
           }}
-          className="w-full flex items-center gap-2 px-1.5 py-1 rounded-md text-[11px] text-sky-400 hover:bg-sky-500/10 border-t border-zinc-800 mt-0.5 pt-1.5"
+          className="w-full flex items-center gap-2 px-1.5 py-1 rounded-md text-meta text-sky-400 hover:bg-sky-500/10 border-t border-zinc-800 mt-0.5 pt-1.5"
         >
           <UserPlus size={13} />
           <span>Create a new bot…</span>
@@ -1111,7 +1098,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         type="button"
         onClick={onClick}
         aria-label={label}
-        className="shrink-0 whitespace-nowrap flex items-center gap-1 text-2xs font-medium text-sky-300 hover:text-sky-200 hover:bg-sky-500/10 px-2 py-0.5 rounded-full border border-sky-400/25 transition-all motion-reduce:transition-none normal-case tracking-normal focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
+        className="shrink-0 whitespace-nowrap flex items-center gap-1 text-meta font-medium text-sky-300 hover:text-sky-200 hover:bg-sky-500/10 px-2 py-0.5 rounded-full border border-sky-400/25 transition-all motion-reduce:transition-none normal-case tracking-normal focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
         title={title}
       >
         <Plus size={11} aria-hidden="true" />
@@ -1146,7 +1133,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           >
             <SpaceTile space={space} size={32} dev={false} />
             <span className="flex-1 min-w-0">
-              <span className="block text-body font-semibold text-zinc-50 truncate">{space.name}</span>
+              <span className="block text-ui font-semibold text-zinc-50 truncate">{space.name}</span>
               <SpaceSubline counts={countsWithoutGuide(space.counts, guideId, kwants.map((k) => k.id))} devOn={devOn} approvals={space.approvals} />
             </span>
             <ChevronDown size={14} className={`shrink-0 text-zinc-500 transition-transform motion-reduce:transition-none ${switcherOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
@@ -1156,7 +1143,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="flex items-center gap-2.5 px-1.5 py-1.5" data-space-header>
             <SpaceTile space={space} size={32} dev={false} />
             <span className="flex-1 min-w-0">
-              <h1 className="text-body font-semibold text-zinc-50 truncate">{space.name}</h1>
+              <h1 className="text-ui font-semibold text-zinc-50 truncate">{space.name}</h1>
               <SpaceSubline counts={countsWithoutGuide(space.counts, guideId, kwants.map((k) => k.id))} devOn={devOn} approvals={space.approvals} />
             </span>
             <button
@@ -1194,7 +1181,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <button type="button" onClick={onOpenSearch} className={navRow(false)}>
             <Search size={15} className="text-zinc-500" aria-hidden="true" />
             <span className="truncate flex-1">Search {space.name}</span>
-            {!phone && <kbd className="shrink-0 rounded border border-hairline-strong px-1 text-2xs font-sans text-zinc-400">{isMac ? '⌘K' : 'Ctrl K'}</kbd>}
+            {!phone && <kbd className="shrink-0 rounded border border-hairline-strong px-1 text-meta font-sans text-zinc-400">{isMac ? '⌘K' : 'Ctrl K'}</kbd>}
           </button>
           {/* Phones have Inbox as a tab */}
           {onOpenInbox && !phone && (
@@ -1207,7 +1194,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <Inbox size={15} className={inboxActive ? 'text-sky-400' : 'text-zinc-500'} aria-hidden="true" />
             <span className="truncate flex-1">Inbox</span>
             {inboxCount > 0 && (
-              <span data-inbox-pill={inboxAsk ? 'ask' : 'calm'} className={`shrink-0 min-w-[18px] px-1.5 py-px rounded-full ${inboxPillClass(inboxAsk)} text-[10px] font-semibold text-center`}>
+              <span data-inbox-pill={inboxAsk ? 'ask' : 'calm'} className={`shrink-0 min-w-[18px] px-1.5 py-px rounded-full ${inboxPillClass(inboxAsk)} text-meta font-semibold text-center`}>
                 {badgeText(inboxCount)}
                 <span className="sr-only"> new</span>
               </span>
@@ -1277,7 +1264,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {/* Phones' Chats tab: who needs you, then who is working, above the channels */}
         {!attOn && needsRows.length > 0 && (
           <section data-chats-section="needs" aria-labelledby="chats-needs-head">
-            <h2 id="chats-needs-head" className={`${sectionHead} !text-[11px] !leading-4 !tracking-[0.06em] !text-warn`}>
+            <h2 id="chats-needs-head" className={`${sectionHead} !text-meta !leading-4 !tracking-[0.06em] !text-warn`}>
               {NEEDS_YOU_LABEL} · {needsRows.length}
             </h2>
             <div className="mt-1 space-y-0.5">
@@ -1320,7 +1307,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   aria-current={active ? 'page' : undefined}
                   // The channel's header says it too; no pill on every row
                   title={layaRoutes(c, kwants.length) ? 'The best fit answers here' : undefined}
-                  className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-body font-medium transition-colors text-left ${
+                  className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-ui font-medium transition-colors text-left ${
                     active
                       ? 'bg-zinc-800 text-zinc-100 shadow-sm border border-zinc-700/50'
                       : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50 border border-transparent'
@@ -1334,7 +1321,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               );
             })}
             {displayChannels.length === 0 && (
-              <div className="px-2.5 py-1.5 text-[11px] text-zinc-500">#general opens once {space.name} has a bot.</div>
+              <div className="px-2.5 py-1.5 text-meta text-zinc-500">#general opens once {space.name} has a bot.</div>
             )}
           </div>
         </div>
@@ -1374,7 +1361,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
           <div className="mt-1 space-y-2">
             {ownBots.length === 0 && teams.length === 0 && (
-              <div className="px-2.5 py-1.5 text-[11px] text-zinc-500">No bots in {space.name} yet.</div>
+              <div className="px-2.5 py-1.5 text-meta text-zinc-500">No bots in {space.name} yet.</div>
             )}
             {groups.map((g) =>
               g.team ? (
@@ -1391,7 +1378,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 g.bots.length > 0 && (
                   <div key="no-team" data-team-group="none">
                     {teams.length > 0 && (
-                      <div className="px-2 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">No team</div>
+                      <div className="px-2 pt-1 pb-0.5 text-meta font-semibold text-zinc-500">No team</div>
                     )}
                     <div className="space-y-0.5">{g.bots.map((k) => botRow(k))}</div>
                   </div>
@@ -1507,10 +1494,10 @@ const MemberSheet: React.FC<{
       items[to]?.focus();
     }
   };
-  const item = 'w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-left text-sm transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400';
+  const item = 'w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-left text-ui transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400';
   const titleId = `member-sheet-${kwant.id}`;
   return (
-    <div className="fixed inset-0 z-50 bg-black/60 flex items-end md:items-center md:justify-center md:p-4" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="fixed inset-0 z-50 bg-scrim flex items-end md:items-center md:justify-center md:p-4" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div
         ref={ref}
         role="dialog"
@@ -1523,22 +1510,22 @@ const MemberSheet: React.FC<{
         <div className="flex items-center gap-3 px-3 pb-3">
           <ModernAvatar role={kwant.avatar_sprite} name={kwant.name} size={32} kwantId={kwant.id} />
           <div className="min-w-0">
-            <p id={titleId} className="text-sm font-semibold text-zinc-100 truncate">{kwant.name}</p>
-            <p className="text-xs text-zinc-500 truncate">
+            <p id={titleId} className="text-ui font-semibold text-zinc-100 truncate">{kwant.name}</p>
+            <p className="text-meta text-zinc-500 truncate">
               {team ? `${isLead ? 'Leads' : 'In'} @${team.name}${kwant.title ? ` · ${kwant.title}` : ''}` : kwant.title || 'No team'}
             </p>
           </div>
         </div>
         {confirmRemove && onRemove && team ? (
           <div className="px-3 pb-1 space-y-3">
-            <p className="text-sm text-zinc-300">
+            <p className="text-ui text-zinc-300">
               Remove {kwant.name} from @{team.name}? The bot stays in this space and keeps its chats.
             </p>
             <div className="grid grid-cols-2 gap-2">
-              <button type="button" onClick={onClose} className="rounded-lg border border-zinc-700 px-3 py-2 text-sm text-zinc-200 hover:bg-zinc-800">
+              <button type="button" onClick={onClose} className="rounded-lg border border-zinc-700 px-3 py-2 text-ui text-zinc-200 hover:bg-zinc-800">
                 Cancel
               </button>
-              <button type="button" onClick={onRemove} className="rounded-lg bg-rose-600 px-3 py-2 text-sm font-medium text-white hover:bg-rose-700">
+              <button type="button" onClick={onRemove} className="rounded-lg bg-bad-soft px-3 py-2 text-ui font-medium text-bad hover:bg-bad/25">
                 Remove
               </button>
             </div>
@@ -1556,13 +1543,13 @@ const MemberSheet: React.FC<{
             {team && onAskRemove && !isLead && (
               <>
                 <div className="my-1 border-t border-zinc-800" />
-                <button type="button" onClick={onAskRemove} className={`${item} text-rose-300 hover:bg-rose-500/10`}>
+                <button type="button" onClick={onAskRemove} className={`${item} text-bad hover:bg-bad/10`}>
                   <UserMinus size={16} aria-hidden="true" /> Remove from @{team.name}
                 </button>
               </>
             )}
             {isLead && (
-              <p className="px-3 pt-1 text-xs text-zinc-500">The lead can&apos;t be removed. Pick another lead in team settings first.</p>
+              <p className="px-3 pt-1 text-meta text-zinc-500">The lead can&apos;t be removed. Pick another lead in team settings first.</p>
             )}
           </div>
         )}

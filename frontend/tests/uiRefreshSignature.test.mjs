@@ -265,7 +265,7 @@ test('bot home glow: still at .35 when idle, breathes in violet only while worki
   m.moodTurnStarted('glow-busy');
   m.moodOutput('glow-busy');
   const busy = m.botHome({ home: { kind: 'bot', bot: { id: 'glow-busy', name: 'Bo', title: 'Writer', avatar_sprite: 'x' } }, prompts: [], onPick: () => {} });
-  assert.match(busy, /kw-glow bg-\[#9d8fff\]/);
+  assert.match(busy, /kw-glow bg-accent\b/);
   assert.match(busy, /motion-reduce:opacity-50/);
   m.clearAllTurns();
   m.clearMoods();
@@ -274,7 +274,7 @@ test('bot home glow: still at .35 when idle, breathes in violet only while worki
 test('sidebar heads say "+ Team" / "+ Bot" / "+ Channel" with the full phrase as the label, and never wrap', () => {
   const s = src('Sidebar.tsx');
   for (const [w, l] of [['Team', 'New team'], ['Bot', 'New bot'], ['Channel', 'New channel']]) assert.ok(s.includes(`headButton('${w}', '${l}'`), w);
-  assert.match(s, /className="shrink-0 whitespace-nowrap flex items-center gap-1 text-2xs/);
+  assert.match(s, /className="shrink-0 whitespace-nowrap flex items-center gap-1 text-meta/);
   assert.match(s, /min-h-11 px-3 shrink-0 whitespace-nowrap/);
   assert.match(s, /whitespace-nowrap shrink-0">Bots \(/);
   // Working in the busy line is violet, like the avatar dot; never teal

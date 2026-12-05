@@ -28,7 +28,7 @@ import type { Channel, Kwant } from './Sidebar';
 import { playSfx } from '../audio/chiptune';
 
 const smallBtn =
-  'inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
+  'inline-flex items-center gap-1 px-2 py-1 rounded-md text-meta font-medium border transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
 const quietBtn = `${smallBtn} border-zinc-700/70 bg-zinc-800/70 text-zinc-200 hover:bg-zinc-700`;
 const primaryBtn = `${smallBtn} border-sky-500/50 bg-sky-600 text-white hover:bg-sky-700`;
 
@@ -56,7 +56,7 @@ const Disclosure: React.FC<{ label: string; children: React.ReactNode; defaultOp
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
         aria-controls={id}
-        className="inline-flex items-center gap-1 text-[11px] font-medium text-zinc-300 hover:text-zinc-100 rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
+        className="inline-flex items-center gap-1 text-meta font-medium text-zinc-300 hover:text-zinc-100 rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
       >
         {open ? <ChevronDown size={11} aria-hidden="true" /> : <ChevronRight size={11} aria-hidden="true" />}
         {label}
@@ -75,9 +75,9 @@ const KeepChecks: React.FC<{ suggestion: Suggestion; keep: boolean[]; onChange: 
   if (suggestion.checks.length === 0) return null;
   return (
     <fieldset className="space-y-1">
-      <legend className="block text-xs font-medium text-zinc-400 mb-1">Checks after each run</legend>
+      <legend className="block text-meta font-medium text-zinc-400 mb-1">Checks after each run</legend>
       {suggestion.checks.map((c, i) => (
-        <label key={i} className="flex items-start gap-2 min-h-[28px] text-[11px] text-zinc-300 cursor-pointer">
+        <label key={i} className="flex items-start gap-2 min-h-[28px] text-meta text-zinc-300 cursor-pointer">
           <input
             type="checkbox"
             checked={keep[i] ?? true}
@@ -90,7 +90,7 @@ const KeepChecks: React.FC<{ suggestion: Suggestion; keep: boolean[]; onChange: 
           </span>
         </label>
       ))}
-      <p className="text-[11px] text-zinc-500">Untick a check to leave it out. Checks can’t be changed here; edit the routine later for that.</p>
+      <p className="text-meta text-zinc-500">Untick a check to leave it out. Checks can’t be changed here; edit the routine later for that.</p>
     </fieldset>
   );
 };
@@ -191,21 +191,21 @@ export const SuggestionCard: React.FC<{
           <span className="w-7 h-7 rounded-full bg-zinc-800 shrink-0" aria-hidden="true" />
         )}
         <div className="flex-1 min-w-0">
-          <h4 id={titleId} className="text-xs font-medium text-zinc-100 break-words">
+          <h4 id={titleId} className="text-meta font-medium text-zinc-100 break-words">
             {s.name}
           </h4>
-          <p className="text-[11px] text-zinc-400 break-words">
+          <p className="text-meta text-zinc-400 break-words">
             {botName} · {placeText(s, channels)} · <span title={s.schedule_text || undefined}>{scheduleWords(s.schedule, s.schedule_text)}</span>
           </p>
           {s.first_run_text && (
-            <p className="text-[11px] text-zinc-400">
+            <p className="text-meta text-zinc-400">
               First run: <span className="text-zinc-200">{s.first_run_text}</span>
             </p>
           )}
         </div>
       </div>
 
-      <div className="pl-[38px] space-y-2 text-[11px] text-zinc-400">
+      <div className="pl-[38px] space-y-2 text-meta text-zinc-400">
         <div>
           <p className="text-zinc-300">{habitLine(e)}</p>
           {e && e.settled > 0 && (
@@ -242,7 +242,7 @@ export const SuggestionCard: React.FC<{
 
         {p && (
           <div className="flex items-start gap-1.5" data-testid="permissions-preview">
-            <ShieldCheck size={12} className="mt-0.5 shrink-0 text-teal-300/80" aria-hidden="true" />
+            <ShieldCheck size={12} className="mt-0.5 shrink-0 text-ok/80" aria-hidden="true" />
             <p>
               <span className="text-zinc-300">{p.flight_school ? p.tier_label : 'Works as this bot does today'}.</span> {approvalText(p.approval_mode)}. Payments always ask you.{' '}
               {pastText(p.past)}
@@ -300,10 +300,10 @@ export const SuggestionCard: React.FC<{
         <button type="button" disabled={busy} onClick={dismiss} aria-label={`Dismiss ${s.name}`} className={quietBtn}>
           {busy ? <Loader2 size={11} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <X size={11} aria-hidden="true" />} Dismiss
         </button>
-        {!kwant && <span className="text-[11px] text-amber-200">Its bot is gone, so it can only be dismissed.</span>}
+        {!kwant && <span className="text-meta text-warn">Its bot is gone, so it can only be dismissed.</span>}
       </div>
       {error && (
-        <p className="pl-[38px] text-[11px] text-rose-400 flex items-center gap-1.5" role="alert">
+        <p className="pl-[38px] text-meta text-bad flex items-center gap-1.5" role="alert">
           <AlertTriangle size={12} aria-hidden="true" /> {error}
         </p>
       )}
@@ -322,7 +322,7 @@ const ScanReport: React.FC<{ result: ScanResult; onClose: () => void }> = ({ res
       ? 'Looked just now: nothing new to suggest.'
       : `Looked just now: ${n === 1 ? '1 new suggestion' : `${n} new suggestions`}.`;
   return (
-    <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-3 space-y-2 text-[11px] text-zinc-400" data-testid="scan-report">
+    <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-3 space-y-2 text-meta text-zinc-400" data-testid="scan-report">
       <div className="flex items-start justify-between gap-2">
         <p className="text-zinc-200" role="status">
           {head}
@@ -459,10 +459,10 @@ export const SuggestedRoutines: React.FC<{
   return (
     <section aria-labelledby={headingId} className="space-y-2" data-testid="suggested-routines">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 id={headingId} className="flex items-center gap-1.5 text-xs font-semibold text-zinc-200">
+        <h3 id={headingId} className="flex items-center gap-1.5 text-meta font-semibold text-zinc-200">
           <Sparkles size={13} className="text-info" aria-hidden="true" />
           Suggested routines
-          {offers.length > 0 && <span className="px-1.5 rounded-full bg-sky-500/15 text-sky-200 text-[10px] font-medium">{offers.length}</span>}
+          {offers.length > 0 && <span className="px-1.5 rounded-full bg-sky-500/15 text-sky-200 text-meta font-medium">{offers.length}</span>}
         </h3>
         {list && blocked.length === 0 && (
           <div className="flex items-center gap-1.5">
@@ -477,13 +477,13 @@ export const SuggestedRoutines: React.FC<{
       </div>
 
       {!list && !loadError && (
-        <p className="flex items-center gap-2 text-[11px] text-zinc-400" role="status">
+        <p className="flex items-center gap-2 text-meta text-zinc-400" role="status">
           <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> Checking for suggestions…
         </p>
       )}
 
       {loadError && (
-        <div className="flex items-center justify-between gap-2 bg-rose-500/10 border border-rose-500/20 text-rose-300 px-3 py-2 rounded-lg text-[11px]" role="alert">
+        <div className="flex items-center justify-between gap-2 bg-bad/10 border border-bad/20 text-bad px-3 py-2 rounded-lg text-meta" role="alert">
           <span>{loadError}</span>
           <button type="button" onClick={reload} className={quietBtn}>
             <RefreshCw size={11} aria-hidden="true" /> Retry
@@ -492,7 +492,7 @@ export const SuggestedRoutines: React.FC<{
       )}
 
       {list && onlyOff && (
-        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-400 border border-dashed border-zinc-800 rounded-lg px-3 py-2" data-testid="discovery-blocked">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-meta text-zinc-400 border border-dashed border-zinc-800 rounded-lg px-3 py-2" data-testid="discovery-blocked">
           <p>
             You can get a suggested routine when you ask for the same board task on a regular rhythm. {blockText('off').title} {blockText('off').fix}
           </p>
@@ -501,12 +501,12 @@ export const SuggestedRoutines: React.FC<{
       )}
 
       {list && blocked.length > 0 && !onlyOff && (
-        <div className="text-[11px] text-amber-100 bg-amber-500/10 border border-amber-500/20 rounded-lg px-3 py-2 space-y-1.5" role="status" data-testid="discovery-blocked">
+        <div className="text-meta text-warn bg-warn/10 border border-warn/20 rounded-lg px-3 py-2 space-y-1.5" role="status" data-testid="discovery-blocked">
           <p className="font-medium">Suggestions are paused:</p>
           <ul className="space-y-1">
             {blocked.map((b) => (
               <li key={b}>
-                {blockText(b).title} <span className="text-amber-200/80">{blockText(b).fix}</span>
+                {blockText(b).title} <span className="text-warn/80">{blockText(b).fix}</span>
               </li>
             ))}
           </ul>
@@ -520,12 +520,12 @@ export const SuggestedRoutines: React.FC<{
       )}
 
       {notice && (
-        <p className="text-[11px] text-sky-100 bg-sky-500/10 border border-sky-500/20 rounded-lg px-3 py-2" role="status">
+        <p className="text-meta text-sky-100 bg-sky-500/10 border border-sky-500/20 rounded-lg px-3 py-2" role="status">
           {notice}
         </p>
       )}
       {scanError && (
-        <p className="text-[11px] text-rose-300 flex items-center gap-1.5" role="alert">
+        <p className="text-meta text-bad flex items-center gap-1.5" role="alert">
           <AlertTriangle size={12} aria-hidden="true" /> {scanError}
         </p>
       )}
@@ -538,7 +538,7 @@ export const SuggestedRoutines: React.FC<{
               key={d.id}
               ref={i === done.length - 1 ? doneRef : undefined}
               tabIndex={-1}
-              className="flex items-start gap-1.5 text-[11px] text-teal-200 bg-teal-400/10 border border-teal-400/20 rounded-lg px-3 py-2 focus:outline-none focus-visible:ring-1 focus-visible:ring-teal-400/50"
+              className="flex items-start gap-1.5 text-meta text-ok bg-ok/10 border border-ok/20 rounded-lg px-3 py-2 focus:outline-none focus-visible:ring-1 focus-visible:ring-ok/50"
             >
               <Check size={12} className="mt-0.5 shrink-0" aria-hidden="true" /> {d.text}
             </p>
@@ -547,7 +547,7 @@ export const SuggestedRoutines: React.FC<{
       )}
 
       {list && blocked.length === 0 && offers.length === 0 && (
-        <p className="text-[11px] text-zinc-400" data-testid="discovery-empty">
+        <p className="text-meta text-zinc-400" data-testid="discovery-empty">
           {list.daily_cap === 0
             ? 'No suggestions. The daily limit in Settings is 0, so nothing new is suggested; Preview shows what it would suggest.'
             : `None right now. When you ask a bot for the same thing on a regular rhythm, a suggestion shows up here (at most ${list.daily_cap} a day).`}
@@ -564,7 +564,7 @@ export const SuggestedRoutines: React.FC<{
 
       {/* Routines setup B3: nothing has happened yet (all zero, never looked), so the line would only add noise. */}
       {list && (list.setting === 'on' || list.stats.offered_30d > 0) && !statsAllZero(list) && (
-        <p className="text-[11px] text-zinc-500" data-testid="discovery-stats">
+        <p className="text-meta text-zinc-500" data-testid="discovery-stats">
           {statsLine(list.stats)} {list.last_scan_at ? `Last looked ${formatWhen(list.last_scan_at)}.` : list.setting === 'on' ? 'Hasn’t looked yet.' : ''}
         </p>
       )}

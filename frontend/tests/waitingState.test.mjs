@@ -34,13 +34,13 @@ test('only an ask is open: a running turn paused on a question, nothing else goi
 });
 
 test('banner text names the bot and never says anyone is summarizing or speaking', () => {
-  assert.equal(w.waitingBannerText({ kind: 'answer', bot: 'Ann' }), 'Waiting for you: Ann needs one answer to finish');
-  assert.equal(w.waitingBannerText({ kind: 'answer', bot: '  ' }), 'Waiting for you: A bot needs one answer to finish');
+  assert.equal(w.waitingBannerText({ kind: 'answer', bot: 'Ann' }), 'Ann needs one answer to finish');
+  assert.equal(w.waitingBannerText({ kind: 'answer', bot: '  ' }), 'A bot needs one answer to finish');
   assert.equal(w.waitingStopLabel(true), 'Stop team');
   assert.equal(w.waitingStopLabel(false), 'Stop');
   const html = ui.banner({ lines: [{ kind: 'answer', bot: 'Ann' }], stopLabel: 'Stop team', onStop: () => {}, onShow: () => {} });
   assert.match(html, /role="status"/);
-  assert.match(html, /Waiting for you: Ann needs one answer to finish/);
+  assert.match(html, /Ann needs one answer to finish/);
   assert.match(html, /data-waiting-stop=""[^>]*>.*Stop team<\/button>/);
   assert.doesNotMatch(html, /summariz|speaking|animate-spin|bg-red/);
   // Several lines fit (a waiting check can join later); none renders nothing.
@@ -101,7 +101,7 @@ const submit = (html) => /<button[^>]*type="submit"[^>]*>/.exec(html)?.[0];
 test('team turn waiting on an answer: amber banner, no summarizing, no working card, Send stays', () => {
   const html = chat(chatProps());
   assert.match(html, /data-waiting-banner/);
-  assert.match(html, /Waiting for you: Ann needs one answer to finish/);
+  assert.match(html, /Ann needs one answer to finish/);
   assert.doesNotMatch(html, /summarizing/, 'nobody is summarizing while the turn waits');
   assert.doesNotMatch(html, /Paused on the question above/);
   assert.doesNotMatch(html, /Waiting for your answer/, 'the live block with its label is gone');
@@ -117,7 +117,7 @@ function chat(props) {
 
 test('single bot waiting on an answer: banner Stop, no team words', () => {
   const html = chat(chatProps({ title: 'Ann', discussionState: null, home: { kind: 'bot', bot: { id: 'k-ann', name: 'Ann' } }, messages: msgs.slice(0, 1) }));
-  assert.match(html, /Waiting for you: Ann needs one answer to finish/);
+  assert.match(html, /Ann needs one answer to finish/);
   assert.match(html, /data-waiting-stop=""[^>]*>.*>Stop<\/button>/);
   assert.doesNotMatch(html, /Stop team|data-waiting-rail/);
   assert.ok(submit(html), 'Send is there');
@@ -141,7 +141,7 @@ const meta = { kind: 'question', question_id: 'q1', question: 'Which spring offe
 test('ask card: amber border, asked N min ago, no spinner, choices at least 44 px everywhere', () => {
   const live = { id: 'q1', kwant_id: 'k-ann', question: meta.question, choices: meta.choices, status: 'open', created_at: new Date(Date.now() - 3 * 60000).toISOString(), turn_id: 't1' };
   const html = ui.question({ meta, live, messageId: 'm1', kwantName: 'Ann', waiting: true, onAnswer: async () => {}, onDismiss: async () => {} });
-  assert.match(html, /border-amber-400\/60/);
+  assert.match(html, /border-warn\/60/);
   assert.match(html, /data-asked-ago="">.*asked 3 min ago/);
   assert.doesNotMatch(html, /animate-spin/);
   const choices = [...html.matchAll(/<button([^>]*aria-pressed[^>]*)>/g)].map((x) => x[1]);
@@ -208,16 +208,16 @@ test('screen readers: only the lines are a live region; the box is a labelled gr
   assert.match(html, /role="group" aria-label="Waiting for you"/);
   assert.equal(html.match(/role="status"/g).length, 1);
   const status = /<div role="status"[^>]*>([\s\S]*?)<\/div>/.exec(html)[1];
-  assert.match(status, /Waiting for you: Ann needs one answer/);
+  assert.match(status, /Ann needs one answer/);
   assert.doesNotMatch(status, /<button|<ol|Replied|Stop team/, 'rail and buttons sit outside the live region');
   assert.match(html, /aria-label="Go to Ann&#x27;s question"[^>]*>.*Answer<\/button>/);
 });
 
 test('phone layout: short text below sm, buttons right-aligned on the rail row, 44 px targets; Stop is a ghost', () => {
-  assert.equal(w.waitingBannerShortText({ kind: 'answer', bot: 'Ann' }), 'Waiting for you: Ann needs one answer');
+  assert.equal(w.waitingBannerShortText({ kind: 'answer', bot: 'Ann' }), 'Ann needs one answer');
   const html = ui.banner({ lines: [{ kind: 'answer', bot: 'Ann' }], rail: [{ name: 'Ben', state: 'done' }], stopLabel: 'Stop team', onStop: () => {}, onShow: () => {} });
-  assert.match(html, /class="min-w-0 max-sm:hidden">Waiting for you: Ann needs one answer to finish</);
-  assert.match(html, /class="min-w-0 sm:hidden">Waiting for you: Ann needs one answer</);
+  assert.match(html, /class="min-w-0 max-sm:hidden">Ann needs one answer to finish</);
+  assert.match(html, /class="min-w-0 sm:hidden">Ann needs one answer</);
   assert.match(html, /role="status" class="basis-full/, 'the text takes the whole first row on a phone');
   assert.match(html, /<ol[^>]*class="flex-1/, 'the rail fills the second row and wraps');
   assert.match(html, /class="ml-auto[^"]*sm:row-span-2/, 'buttons right-aligned');
@@ -225,7 +225,7 @@ test('phone layout: short text below sm, buttons right-aligned on the rail row, 
   const stop = /<button[^>]*data-waiting-stop=""[^>]*>/.exec(html)[0];
   assert.doesNotMatch(stop, /border/, 'a ghost: no border');
   assert.match(stop, /text-zinc-300 hover:text-zinc-100 hover:bg-ink\/5/);
-  assert.match(stop, /outline-rose-400/);
+  assert.match(stop, /outline-bad/);
   const solo = ui.banner({ lines: [{ kind: 'answer', bot: 'Ann' }], stopLabel: 'Stop', onStop: () => {}, onShow: () => {} });
   assert.doesNotMatch(solo, /row-span-2|data-waiting-rail/);
 });
@@ -244,7 +244,7 @@ test('a single bot asking in a channel: "Stop", no rail; a team turn keeps the t
   assert.equal(w.isTeamTurn('team', false), true);
   assert.equal(w.isTeamTurn('channel', true), true, 'a discussion running in a channel');
   const html = chat(chatProps({ title: 'general', discussionState: null, home: { kind: 'channel' } }));
-  assert.match(html, /Waiting for you: Ann needs one answer to finish/);
+  assert.match(html, /Ann needs one answer to finish/);
   assert.match(html, /data-waiting-stop=""[^>]*>.*>Stop<\/button>/);
   assert.doesNotMatch(html, /Stop team|data-waiting-rail/);
   const team = chat(chatProps({ title: 'spring-launch', discussionState: null, home: { kind: 'team' } }));

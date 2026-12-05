@@ -71,9 +71,9 @@ import {
 } from '../looseEnds';
 
 const TONES: Record<Tone, string> = {
-  amber: 'border-amber-500/30 bg-amber-500/10 text-amber-200',
-  emerald: 'border-teal-400/30 bg-teal-400/10 text-teal-200',
-  rose: 'border-rose-500/30 bg-rose-500/10 text-rose-200',
+  amber: 'border-warn/30 bg-warn/10 text-warn',
+  emerald: 'border-ok/30 bg-ok/10 text-ok',
+  rose: 'border-bad/30 bg-bad/10 text-bad',
   sky: 'border-sky-500/30 bg-sky-500/10 text-sky-200',
   zinc: 'border-zinc-700 bg-zinc-800 text-zinc-300',
 };
@@ -87,10 +87,10 @@ const SOURCE_ICON: Record<string, React.ReactNode> = {
 };
 
 const actionBtn =
-  'inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[30px] px-3 py-1 rounded-lg text-xs font-medium transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
+  'inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[30px] px-3 py-1 rounded-lg text-meta font-medium transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
 const quietBtn = `${actionBtn} border border-zinc-700 bg-zinc-800/80 text-zinc-100 hover:bg-zinc-700 hover:border-zinc-600`;
 const field =
-  'w-full min-h-[36px] px-2.5 py-1.5 bg-zinc-950 border border-zinc-800 rounded-lg text-xs text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-sky-500';
+  'w-full min-h-[36px] px-2.5 py-1.5 bg-zinc-950 border border-zinc-800 rounded-lg text-meta text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-sky-500';
 
 const NOTHING_SENT = 'Draft only — copy it and send it yourself. Nothing here is ever sent for you.';
 
@@ -150,38 +150,38 @@ export const LooseCaseCard: React.FC<LooseCaseCardProps> = ({ c, busy, now = Dat
   return (
     <li className="rounded-xl border border-zinc-800 bg-zinc-900/60" aria-labelledby={`${id}-t`} data-case={c.id}>
       <div className="p-3 sm:p-4 space-y-3">
-        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+        <div className="flex flex-wrap items-center gap-1.5 text-meta">
           <span className="inline-flex items-center gap-1 px-1.5 py-px rounded-full border border-zinc-700 bg-zinc-800 text-zinc-300">
             {SOURCE_ICON[c.source] ?? <Search size={12} aria-hidden="true" />}
             {sourceLabel(c.source)}
           </span>
-          <span className={`px-1.5 py-px rounded-full border ${TONES[kind.tone]}`}>{kind.label}</span>
-          {c.status === 'snoozed' && c.snoozed_until && <span className={`px-1.5 py-px rounded-full border ${TONES.zinc}`}>Snoozed until {shortDate(c.snoozed_until)}</span>}
-          {c.status === 'waiting_reply' && <span className={`px-1.5 py-px rounded-full border ${TONES.sky}`}>You followed up</span>}
-          {c.status === 'closed' && <span className={`px-1.5 py-px rounded-full border ${TONES.emerald}`}>Done</span>}
-          {c.status === 'dismissed' && <span className={`px-1.5 py-px rounded-full border ${TONES.zinc}`}>Dismissed</span>}
+          <span className={`px-1.5 py-px rounded-full bg-raised ${TONES[kind.tone]}`}>{kind.label}</span>
+          {c.status === 'snoozed' && c.snoozed_until && <span className={`px-1.5 py-px rounded-full bg-raised ${TONES.zinc}`}>Snoozed until {shortDate(c.snoozed_until)}</span>}
+          {c.status === 'waiting_reply' && <span className={`px-1.5 py-px rounded-full bg-raised ${TONES.sky}`}>You followed up</span>}
+          {c.status === 'closed' && <span className={`px-1.5 py-px rounded-full bg-raised ${TONES.emerald}`}>Done</span>}
+          {c.status === 'dismissed' && <span className={`px-1.5 py-px rounded-full bg-raised ${TONES.zinc}`}>Dismissed</span>}
           <time dateTime={c.last_activity_at} title={new Date(c.last_activity_at).toLocaleString()} className="ml-auto shrink-0 text-zinc-500">
             {ageText(c.age_days)}
           </time>
         </div>
 
         <div className="min-w-0">
-          <h4 id={`${id}-t`} className="text-sm font-medium text-zinc-100 break-words">
+          <h4 id={`${id}-t`} className="text-ui font-medium text-zinc-100 break-words">
             {c.title}
           </h4>
           {who && (
-            <p className="text-xs text-zinc-400 break-words">
+            <p className="text-meta text-zinc-400 break-words">
               With {c.counterpart_name && c.counterpart && c.counterpart_name !== c.counterpart ? `${c.counterpart_name} (${c.counterpart})` : who}
             </p>
           )}
         </div>
 
-        <p className="text-xs text-zinc-300 break-words">{c.why}</p>
+        <p className="text-meta text-zinc-300 break-words">{c.why}</p>
 
         {(due || c.reference) && (
-          <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px]">
+          <div className="flex flex-wrap gap-x-4 gap-y-1 text-meta">
             {due && (
-              <span className={`inline-flex items-center gap-1 ${due.passed ? 'text-rose-300' : 'text-zinc-300'}`}>
+              <span className={`inline-flex items-center gap-1 ${due.passed ? 'text-bad' : 'text-zinc-300'}`}>
                 <CalendarClock size={12} aria-hidden="true" /> {due.text}
               </span>
             )}
@@ -191,20 +191,20 @@ export const LooseCaseCard: React.FC<LooseCaseCardProps> = ({ c, busy, now = Dat
 
         {c.evidence.length > 0 && (
           <div className="space-y-1.5">
-            <p className="text-[11px] font-semibold text-zinc-500 uppercase tracking-wider">Evidence</p>
+            <p className="text-meta font-semibold text-zinc-500">Evidence</p>
             {c.evidence.map((e, i) => (
               <figure key={i} className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2">
-                <blockquote className="flex gap-2 text-xs text-zinc-200 whitespace-pre-wrap break-words">
-                  <Quote size={12} className="mt-0.5 shrink-0 text-zinc-600" aria-hidden="true" />
+                <blockquote className="flex gap-2 text-meta text-zinc-200 whitespace-pre-wrap break-words">
+                  <Quote size={12} className="mt-0.5 shrink-0 text-zinc-500" aria-hidden="true" />
                   <span>{e.quote}</span>
                 </blockquote>
-                <figcaption className="mt-1 text-[11px] text-zinc-500 break-words">
+                <figcaption className="mt-1 text-meta text-zinc-500 break-words">
                   {e.outbound ? 'You' : e.from}, <time dateTime={e.at}>{shortDate(e.at)}</time>
                 </figcaption>
               </figure>
             ))}
             {link && (
-              <a href={link} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-[11px] text-sky-300 hover:text-sky-200 underline-offset-2 hover:underline">
+              <a href={link} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-meta text-sky-300 hover:text-sky-200 underline-offset-2 hover:underline">
                 <ExternalLink size={12} aria-hidden="true" /> Open the original
               </a>
             )}
@@ -221,7 +221,7 @@ export const LooseCaseCard: React.FC<LooseCaseCardProps> = ({ c, busy, now = Dat
           <button
             type="button"
             onClick={() => onOpenChat?.(chat.kwantId, chat.threadId)}
-            className="inline-flex min-h-[32px] items-center gap-1 text-[11px] text-sky-300 hover:text-sky-200 underline-offset-2 hover:underline"
+            className="inline-flex min-h-[32px] items-center gap-1 text-meta text-sky-300 hover:text-sky-200 underline-offset-2 hover:underline"
           >
             <MessageSquare size={12} aria-hidden="true" /> Open chat
           </button>
@@ -230,16 +230,16 @@ export const LooseCaseCard: React.FC<LooseCaseCardProps> = ({ c, busy, now = Dat
         {c.draft && (c.status === 'open' || c.status === 'waiting_reply') && (
           <div className="rounded-lg border border-sky-500/20 bg-sky-500/5 p-3 space-y-2">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <p className="text-[11px] font-semibold text-sky-200">
+              <p className="text-meta font-semibold text-sky-200">
                 Draft {c.draft.to ? `to ${c.draft.to}` : ''}
                 {c.draft.generated_by === 'model' && <span className="ml-1 font-normal text-zinc-500">(written by a model)</span>}
               </p>
             </div>
-            <p className="text-[11px] text-amber-200" data-nothing-sent>
+            <p className="text-meta text-warn" data-nothing-sent>
               {NOTHING_SENT}
             </p>
-            {c.draft.subject && <p className="text-xs text-zinc-300 break-words">Subject: {c.draft.subject}</p>}
-            <pre className="max-h-48 overflow-y-auto whitespace-pre-wrap break-words font-sans text-xs text-zinc-100 bg-zinc-950/60 border border-zinc-800 rounded-lg p-2.5 select-text">
+            {c.draft.subject && <p className="text-meta text-zinc-300 break-words">Subject: {c.draft.subject}</p>}
+            <pre className="max-h-48 overflow-y-auto whitespace-pre-wrap break-words font-sans text-meta text-zinc-100 bg-zinc-950/60 border border-zinc-800 rounded-lg p-2.5 select-text">
               {c.draft.body}
             </pre>
             <div className="flex flex-wrap items-center gap-2">
@@ -252,7 +252,7 @@ export const LooseCaseCard: React.FC<LooseCaseCardProps> = ({ c, busy, now = Dat
                   <ExternalLink size={13} aria-hidden="true" /> {open.label}
                 </a>
               )}
-              <span role="status" className="text-[11px] text-zinc-400">
+              <span role="status" className="text-meta text-zinc-400">
                 {copied === 'failed' ? 'Couldn’t copy here: select the text above and copy it.' : ''}
               </span>
             </div>
@@ -267,7 +267,7 @@ export const LooseCaseCard: React.FC<LooseCaseCardProps> = ({ c, busy, now = Dat
               disabled={busy}
               aria-expanded={a === 'snooze' || a === 'dismiss' ? choice === a : undefined}
               onClick={() => press(a)}
-              className={a === 'done' ? `${actionBtn} bg-teal-300 text-zinc-950 font-semibold hover:bg-teal-200` : quietBtn}
+              className={a === 'done' ? `${actionBtn} bg-ok-soft text-ok font-semibold hover:bg-ok/25` : quietBtn}
             >
               {a === 'done' && <CheckCircle2 size={13} aria-hidden="true" />}
               {a === 'draft' && <RefreshCw size={13} aria-hidden="true" />}
@@ -275,14 +275,14 @@ export const LooseCaseCard: React.FC<LooseCaseCardProps> = ({ c, busy, now = Dat
             </button>
           ))}
           {busy && (
-            <span className="inline-flex items-center gap-1.5 text-[11px] text-zinc-400">
+            <span className="inline-flex items-center gap-1.5 text-meta text-zinc-400">
               <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> Saving…
             </span>
           )}
         </div>
 
         {choice === 'snooze' && (
-          <div role="group" aria-label="Snooze for" className="flex flex-wrap items-center gap-2 text-xs">
+          <div role="group" aria-label="Snooze for" className="flex flex-wrap items-center gap-2 text-meta">
             <span className="text-zinc-400">Bring it back in</span>
             {SNOOZES.map((s) => (
               <button key={s.days} type="button" disabled={busy} className={quietBtn} onClick={() => (setChoice(null), onAction(c, 'snooze', { days: s.days }))}>
@@ -292,7 +292,7 @@ export const LooseCaseCard: React.FC<LooseCaseCardProps> = ({ c, busy, now = Dat
           </div>
         )}
         {choice === 'dismiss' && (
-          <div role="group" aria-label="Dismiss" className="flex flex-wrap items-center gap-2 text-xs">
+          <div role="group" aria-label="Dismiss" className="flex flex-wrap items-center gap-2 text-meta">
             <button type="button" disabled={busy} className={quietBtn} onClick={() => (setChoice(null), onAction(c, 'dismiss', { scope: 'thread' }))}>
               Just this one
             </button>
@@ -338,9 +338,9 @@ export const NeedsBitwarden: React.FC<{
   };
 
   return (
-    <div role="alert" className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 space-y-2" data-needs-bitwarden>
-      <p className="text-xs text-amber-100">{locked ? 'Bitwarden is locked. Unlock it to save this login there.' : message}</p>
-      <p className="text-[11px] text-amber-100/80">Your login stays in this form until it’s saved. Nothing was saved yet.</p>
+    <div role="alert" className="rounded-xl border border-warn/40 bg-warn/10 p-3 space-y-2" data-needs-bitwarden>
+      <p className="text-meta text-warn">{locked ? 'Bitwarden is locked. Unlock it to save this login there.' : message}</p>
+      <p className="text-meta text-warn/80">Your login stays in this form until it’s saved. Nothing was saved yet.</p>
       {!step ? (
         <div className="flex flex-wrap gap-2">
           {canAccept && !locked && (
@@ -369,7 +369,7 @@ export const NeedsBitwarden: React.FC<{
           />
         )
       )}
-      {error && <p className="text-[11px] text-rose-300">{error}</p>}
+      {error && <p className="text-meta text-bad">{error}</p>}
     </div>
   );
 };
@@ -418,12 +418,12 @@ export const SaveFirst: React.FC<{
   };
 
   return (
-    <div ref={box} role="group" aria-labelledby={`${id}-t`} className={`sm:col-span-2 rounded-xl border p-3 space-y-2 ${step ? 'border-ink/10 bg-ink/[0.03]' : 'border-amber-500/40 bg-amber-500/10'}`} data-save-first={gate} data-save-first-step={step || undefined}>
-      <p id={`${id}-t`} className="flex items-start gap-1.5 text-xs font-medium text-amber-100">
+    <div ref={box} role="group" aria-labelledby={`${id}-t`} className={`sm:col-span-2 rounded-xl border p-3 space-y-2 ${step ? 'border-ink/10 bg-ink/[0.03]' : 'border-warn/40 bg-warn/10'}`} data-save-first={gate} data-save-first-step={step || undefined}>
+      <p id={`${id}-t`} className="flex items-start gap-1.5 text-meta font-medium text-warn">
         {!step && <AlertTriangle size={13} className="mt-px shrink-0" aria-hidden="true" />}
         {locked ? SAVE_FIRST.lockedTitle : SAVE_FIRST.title}
       </p>
-      {!locked && <p className="text-[11px] text-amber-100/80 leading-snug" data-save-first-why>{why ?? SAVE_FIRST.why}</p>}
+      {!locked && <p className="text-meta text-warn/80 leading-snug" data-save-first-why>{why ?? SAVE_FIRST.why}</p>}
       {!step ? (
         <div className="flex flex-wrap gap-2">
           {!locked && (
@@ -448,7 +448,7 @@ export const SaveFirst: React.FC<{
             </button>
           )}
           {!locked && (
-            <p id={`${id}-scope`} className="basis-full text-[11px] text-zinc-400" data-save-first-scope>
+            <p id={`${id}-scope`} className="basis-full text-meta text-zinc-400" data-save-first-scope>
               {SAVE_FIRST.askScope}
             </p>
           )}
@@ -473,7 +473,7 @@ export const SaveFirst: React.FC<{
           />
         )
       )}
-      {error && <p role="alert" className="text-[11px] text-rose-300">{error}</p>}
+      {error && <p role="alert" className="text-meta text-bad">{error}</p>}
     </div>
   );
 };
@@ -658,7 +658,7 @@ export const GitHubConnectForm: React.FC<{
   return (
     <form ref={formRef} onSubmit={submit} className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-3 sm:p-4 space-y-3 scroll-mt-4" aria-labelledby={`${id}-h`} data-add-source={isForge ? 'forge' : 'github'} data-github-connect={isForge ? undefined : true} data-forge-connect={isForge || undefined}>
       <div className="flex items-center justify-between gap-2">
-        <h4 id={`${id}-h`} className="text-xs font-semibold text-zinc-200">
+        <h4 id={`${id}-h`} className="text-meta font-semibold text-zinc-200">
           {heading}
         </h4>
         <button type="button" onClick={onCancel} aria-label="Close" className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800">
@@ -667,7 +667,7 @@ export const GitHubConnectForm: React.FC<{
       </div>
       {above}
       {gate === 'checking' ? (
-        <p className="flex items-center gap-2 text-xs text-zinc-400" data-save-checking>
+        <p className="flex items-center gap-2 text-meta text-zinc-400" data-save-checking>
           <Loader2 size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> Checking where the token goes…
         </p>
       ) : gate !== 'open' ? (
@@ -682,13 +682,13 @@ export const GitHubConnectForm: React.FC<{
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           {ready && (
-            <p role="status" className="sm:col-span-2 text-xs text-ok" data-save-ready>
+            <p role="status" className="sm:col-span-2 text-meta text-ok" data-save-ready>
               {ready}
             </p>
           )}
           {isForge && (
             <div className="sm:col-span-2">
-              <label htmlFor={`${id}-url`} className="block text-[11px] text-zinc-400 mb-1">
+              <label htmlFor={`${id}-url`} className="block text-meta text-zinc-400 mb-1">
                 Server address
               </label>
               <input
@@ -705,15 +705,15 @@ export const GitHubConnectForm: React.FC<{
             </div>
           )}
           <div className="sm:col-span-2">
-            <label htmlFor={`${id}-tok`} className="block text-[11px] text-zinc-400 mb-1">
+            <label htmlFor={`${id}-tok`} className="block text-meta text-zinc-400 mb-1">
               Token
             </label>
             <input id={`${id}-tok`} ref={secretRef} type="password" className={field} autoComplete="new-password" aria-describedby={`${id}-tok-hint`} data-github-token={isForge ? undefined : true} data-forge-token={isForge || undefined} />
-            <p id={`${id}-tok-hint`} className="mt-1 text-[11px] text-zinc-400">
+            <p id={`${id}-tok-hint`} className="mt-1 text-meta text-zinc-400">
               {isForge ? FORGE_TOKEN_HINT : GITHUB_TOKEN_HINT}
             </p>
             {ghBase.trim() && (
-              <p className="mt-1 text-[11px] text-zinc-400" data-ghe-token-hint>
+              <p className="mt-1 text-meta text-zinc-400" data-ghe-token-hint>
                 Make the token on your Enterprise server: Settings → Developer settings → Personal access tokens.
               </p>
             )}
@@ -721,17 +721,17 @@ export const GitHubConnectForm: React.FC<{
           {isForge && (
             <div className="sm:col-span-2" ref={choiceRef} data-forge-choice={choiceOpen ? 'open' : 'closed'}>
               {cantTell && (
-                <p role="alert" className="mb-2 flex items-start gap-1.5 text-xs text-amber-200 break-words" data-forge-cant-tell>
+                <p role="alert" className="mb-2 flex items-start gap-1.5 text-meta text-warn break-words" data-forge-cant-tell>
                   <AlertTriangle size={13} className="mt-px shrink-0" aria-hidden="true" /> {cantTell} Pick which it is, then try again.
                 </p>
               )}
               {!choiceOpen ? (
-                <button type="button" onClick={() => setChoiceOpen(true)} aria-expanded={false} className="text-[11px] text-sky-300 hover:text-sky-200 underline-offset-2 hover:underline" data-forge-choice-open>
+                <button type="button" onClick={() => setChoiceOpen(true)} aria-expanded={false} className="text-meta text-sky-300 hover:text-sky-200 underline-offset-2 hover:underline" data-forge-choice-open>
                   {choice ? `${FORGE_CHOICES.find((c) => c.value === choice)?.label}. Change` : 'Which is it? (optional)'}
                 </button>
               ) : (
                 <>
-                  <p id={`${id}-which`} className="block text-[11px] text-zinc-400 mb-1">
+                  <p id={`${id}-which`} className="block text-meta text-zinc-400 mb-1">
                     Which is it?{cantTell ? '' : ' (optional)'}
                   </p>
                   <div role="radiogroup" aria-labelledby={`${id}-which`} className="grid grid-cols-3 gap-2">
@@ -756,14 +756,14 @@ export const GitHubConnectForm: React.FC<{
             </div>
           )}
           <div className={isForge ? 'sm:col-span-2' : undefined}>
-            <label htmlFor={`${id}-glabel`} className="block text-[11px] text-zinc-400 mb-1">
+            <label htmlFor={`${id}-glabel`} className="block text-meta text-zinc-400 mb-1">
               Name (optional)
             </label>
             <input id={`${id}-glabel`} className={field} value={ghLabel} onChange={(e) => setGhLabel(e.target.value)} placeholder={isForge ? forgeHost(/^[a-z]+:\/\//i.test(address.trim()) ? address : `https://${address.trim()}`) || 'Our GitLab' : 'GitHub'} />
           </div>
           {!isForge && (
           <div>
-            <label htmlFor={`${id}-base`} className="block text-[11px] text-zinc-400 mb-1">
+            <label htmlFor={`${id}-base`} className="block text-meta text-zinc-400 mb-1">
               GitHub Enterprise address (leave empty for github.com)
             </label>
             <input id={`${id}-base`} className={field} value={ghBase} onChange={(e) => setGhBase(e.target.value)} placeholder="https://github.yourcompany.com" spellCheck={false} />
@@ -772,11 +772,11 @@ export const GitHubConnectForm: React.FC<{
         </div>
       )}
 
-      <p className="text-[11px] text-zinc-500">{note ?? (isForge ? FORGE_NOTE : 'Loose ends and Dev mode share this login. It’s tested first, and nothing is saved if the test fails.')}</p>
+      <p className="text-meta text-zinc-500">{note ?? (isForge ? FORGE_NOTE : 'Loose ends and Dev mode share this login. It’s tested first, and nothing is saved if the test fails.')}</p>
 
       {vault && <NeedsBitwarden message={vault.message} locked={vault.locked} canAccept={vault.canAccept} onReady={(accept) => submit(undefined, accept || acceptRisk.current)} onCancel={() => setVault(null)} />}
       {error && (
-        <p role="alert" className="flex items-start gap-1.5 text-xs text-rose-300 break-words">
+        <p role="alert" className="flex items-start gap-1.5 text-meta text-bad break-words">
           <AlertTriangle size={13} className="mt-px shrink-0" aria-hidden="true" /> {error}
         </p>
       )}
@@ -851,7 +851,7 @@ const ImapSourceForm: React.FC<{ picker: React.ReactNode; onAdded: (s: LooseSour
 
   const set = <K extends keyof ImapFields>(k: K, v: ImapFields[K]) => setImap((f) => ({ ...f, [k]: v }));
   const label = (htmlFor: string, text: string) => (
-    <label htmlFor={htmlFor} className="block text-[11px] text-zinc-400 mb-1">
+    <label htmlFor={htmlFor} className="block text-meta text-zinc-400 mb-1">
       {text}
     </label>
   );
@@ -859,7 +859,7 @@ const ImapSourceForm: React.FC<{ picker: React.ReactNode; onAdded: (s: LooseSour
   return (
     <form onSubmit={submit} className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-3 sm:p-4 space-y-3 scroll-mt-4" aria-labelledby={`${id}-h`} data-add-source="imap">
       <div className="flex items-center justify-between gap-2">
-        <h4 id={`${id}-h`} className="text-xs font-semibold text-zinc-200">
+        <h4 id={`${id}-h`} className="text-meta font-semibold text-zinc-200">
           Add a source
         </h4>
         <button type="button" onClick={onCancel} aria-label="Close" className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800">
@@ -903,18 +903,18 @@ const ImapSourceForm: React.FC<{ picker: React.ReactNode; onAdded: (s: LooseSour
             <input id={`${id}-folders`} className={field} value={imap.folders} onChange={(e) => set('folders', e.target.value)} placeholder="INBOX, Sent" />
           </div>
           {local && (
-            <label className="sm:col-span-2 flex items-center gap-2 text-[11px] text-zinc-300">
+            <label className="sm:col-span-2 flex items-center gap-2 text-meta text-zinc-300">
               <input type="checkbox" checked={imap.accept_invalid_certs} onChange={(e) => set('accept_invalid_certs', e.target.checked)} />
               Accept this computer’s own certificate (Proton Bridge)
             </label>
           )}
         </div>
 
-      <p className="text-[11px] text-zinc-500">Loose ends only reads this source. It tests the connection first and saves nothing if the test fails. The login goes to your password vault.</p>
+      <p className="text-meta text-zinc-500">Loose ends only reads this source. It tests the connection first and saves nothing if the test fails. The login goes to your password vault.</p>
 
       {vault && <NeedsBitwarden message={vault.message} locked={vault.locked} canAccept={vault.canAccept} onReady={(accept) => submit(undefined, accept)} onCancel={() => setVault(null)} />}
       {error && (
-        <p role="alert" className="flex items-start gap-1.5 text-xs text-rose-300 break-words">
+        <p role="alert" className="flex items-start gap-1.5 text-meta text-bad break-words">
           <AlertTriangle size={13} className="mt-px shrink-0" aria-hidden="true" /> {error}
         </p>
       )}
@@ -976,7 +976,7 @@ export const LooseSources: React.FC<{
   return (
     <section aria-labelledby="loose-sources" className="space-y-2">
       <div className="flex items-center justify-between gap-2">
-        <h3 id="loose-sources" className="text-[11px] font-semibold text-zinc-500 uppercase tracking-wider">
+        <h3 id="loose-sources" className="text-meta font-semibold text-zinc-500">
           Where to look
         </h3>
         {!adding && (
@@ -985,9 +985,9 @@ export const LooseSources: React.FC<{
           </button>
         )}
       </div>
-      {error && <p className="text-xs text-rose-300">{error}</p>}
+      {error && <p className="text-meta text-bad">{error}</p>}
       <div role="status" aria-live="polite">
-        {note && <p className={`text-xs ${note.error ? 'text-rose-300' : 'text-ok'}`}>{note.text}</p>}
+        {note && <p className={`text-meta ${note.error ? 'text-bad' : 'text-ok'}`}>{note.text}</p>}
       </div>
       {adding && (
         <AddSourceForm
@@ -1012,8 +1012,8 @@ export const LooseSources: React.FC<{
                 <div className="flex items-start gap-2 min-w-0">
                   <span className="mt-0.5 text-zinc-400">{SOURCE_ICON[s.kind] ?? <Search size={12} aria-hidden="true" />}</span>
                   <div className="min-w-0 flex-1">
-                    <p className="text-xs font-medium text-zinc-100 break-words">{s.builtin ? 'Your bot chats, tasks and questions' : s.label}</p>
-                    <p className={`text-[11px] break-words ${st.error ? 'text-rose-300' : 'text-zinc-500'}`}>
+                    <p className="text-meta font-medium text-zinc-100 break-words">{s.builtin ? 'Your bot chats, tasks and questions' : s.label}</p>
+                    <p className={`text-meta break-words ${st.error ? 'text-bad' : 'text-zinc-500'}`}>
                       {sourceKindText(s)}
                       {s.builtin ? ' · built in' : ''} · {st.text}
                       {(s.kind === 'github' || s.kind === 'forge') && <span data-github-also-dev> · {s.kind === 'forge' ? 'Used by Dev mode' : GITHUB_ALSO_DEV}</span>}
@@ -1030,7 +1030,7 @@ export const LooseSources: React.FC<{
                     </button>
                     {confirmRemove === s.id ? (
                       <>
-                        <button type="button" disabled={busy !== null} onClick={() => run(s, 'remove')} className={`${actionBtn} bg-rose-600 hover:bg-rose-700 text-white`}>
+                        <button type="button" disabled={busy !== null} onClick={() => run(s, 'remove')} className={`${actionBtn} bg-bad-soft hover:bg-bad/25 text-bad`}>
                           <Trash2 size={13} aria-hidden="true" /> Remove it and its cases
                         </button>
                         <button type="button" onClick={() => setConfirmRemove(null)} className={quietBtn}>
@@ -1038,7 +1038,7 @@ export const LooseSources: React.FC<{
                         </button>
                       </>
                     ) : (
-                      <button type="button" disabled={busy !== null} onClick={() => setConfirmRemove(s.id)} className={`${actionBtn} text-rose-300 hover:bg-rose-500/10`}>
+                      <button type="button" disabled={busy !== null} onClick={() => setConfirmRemove(s.id)} className={`${actionBtn} text-bad hover:bg-bad/10`}>
                         <Trash2 size={13} aria-hidden="true" /> Remove
                       </button>
                     )}
@@ -1065,20 +1065,20 @@ export const LooseOwnerView: React.FC<{
   const lead = owner && !owner.kwant_id ? owner.owner : null;
   return (
     <section aria-labelledby={`${id}-h`} className="space-y-2">
-      <h3 id={`${id}-h`} className="text-[11px] font-semibold text-zinc-500 uppercase tracking-wider">
+      <h3 id={`${id}-h`} className="text-meta font-semibold text-zinc-500">
         Who prepares drafts
       </h3>
       {!owner ? (
         error ? (
-          <p className="text-xs text-rose-300">Couldn’t load this setting: {error}</p>
+          <p className="text-meta text-bad">Couldn’t load this setting: {error}</p>
         ) : (
-          <p className="flex items-center gap-2 text-xs text-zinc-400">
+          <p className="flex items-center gap-2 text-meta text-zinc-400">
             <Loader2 size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> Loading…
           </p>
         )
       ) : (
         <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-3 space-y-3" aria-busy={busy}>
-          <label className="flex items-start gap-2.5 text-xs text-zinc-200 cursor-pointer">
+          <label className="flex items-start gap-2.5 text-meta text-zinc-200 cursor-pointer">
             <input
               type="checkbox"
               checked={owner.enabled}
@@ -1090,7 +1090,7 @@ export const LooseOwnerView: React.FC<{
           </label>
           <div className="flex flex-wrap items-center gap-2 sm:pl-6">
             <Bot size={14} className="text-sky-400 shrink-0" aria-hidden="true" />
-            <label htmlFor={`${id}-bot`} className="text-xs text-zinc-400">
+            <label htmlFor={`${id}-bot`} className="text-meta text-zinc-400">
               Bot
             </label>
             <select
@@ -1109,11 +1109,11 @@ export const LooseOwnerView: React.FC<{
             </select>
             {busy && <Loader2 size={13} className="animate-spin motion-reduce:animate-none text-zinc-400" aria-label="Saving" />}
           </div>
-          <p className={`text-[11px] sm:pl-6 ${owner.enabled ? 'text-zinc-400' : 'text-zinc-500'}`} data-owner-summary>
+          <p className={`text-meta sm:pl-6 ${owner.enabled ? 'text-zinc-400' : 'text-zinc-500'}`} data-owner-summary>
             {ownerSummary(owner)}
           </p>
           <div role="status" aria-live="polite">
-            {error && <p className="text-xs text-rose-300 sm:pl-6">Couldn’t save: {error}</p>}
+            {error && <p className="text-meta text-bad sm:pl-6">Couldn’t save: {error}</p>}
           </div>
         </div>
       )}
@@ -1223,8 +1223,8 @@ export const LooseEndsView: React.FC<LooseEndsViewProps> = ({
           </button>
         )}
         <div className="min-w-0 flex-1">
-          <h2 className="text-sm font-semibold text-zinc-100 truncate">Loose ends</h2>
-          <p className="text-[11px] text-zinc-400 truncate mt-0.5">
+          <h2 className="text-ui font-semibold text-zinc-100 truncate">Loose ends</h2>
+          <p className="text-meta text-zinc-400 truncate mt-0.5">
             {running ? 'Looking for loose ends…' : nextReviewAt ? `Next weekly review ${shortDate(nextReviewAt)}` : 'Things you started and never finished'}
           </p>
         </div>
@@ -1232,7 +1232,7 @@ export const LooseEndsView: React.FC<LooseEndsViewProps> = ({
           type="button"
           onClick={onScan}
           disabled={running || loading || needsToken}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs text-zinc-300 border border-zinc-700/60 hover:bg-zinc-800 disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
+          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-meta text-zinc-300 border border-zinc-700/60 hover:bg-zinc-800 disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
         >
           <RefreshCw size={12} className={running ? 'animate-spin motion-reduce:animate-none' : ''} aria-hidden="true" />
           {running ? 'Scanning…' : 'Scan now'}
@@ -1241,21 +1241,21 @@ export const LooseEndsView: React.FC<LooseEndsViewProps> = ({
 
       <div className="flex-1 overflow-y-auto p-4 sm:p-6" aria-busy={loading || running}>
         <div className="max-w-3xl mx-auto space-y-5">
-          <p className="text-[11px] text-zinc-500">Your bots read your conversations without changing them and never send anything. Each loose end comes with a draft you send yourself.</p>
+          <p className="text-meta text-zinc-500">Your bots read your conversations without changing them and never send anything. Each loose end comes with a draft you send yourself.</p>
 
           {needsToken && (
-            <div role="alert" className="px-3 py-2 rounded-lg border border-amber-500/30 bg-amber-500/10 flex flex-wrap items-center gap-2 text-xs text-amber-100">
+            <div role="alert" className="px-3 py-2 rounded-lg border border-warn/30 bg-warn/10 flex flex-wrap items-center gap-2 text-meta text-warn">
               <span>Only you can see loose ends. Confirm it’s you to open them.</span>
-              <button type="button" onClick={requestPersonToken} className="ml-auto px-2 py-0.5 rounded border border-amber-500/40 hover:bg-amber-500/10">
+              <button type="button" onClick={requestPersonToken} className="ml-auto px-2 py-0.5 rounded border border-warn/40 hover:bg-warn/10">
                 Confirm it’s you
               </button>
             </div>
           )}
 
           {error && !needsToken && (
-            <div role="alert" className="px-3 py-2 rounded-lg border border-rose-500/20 bg-rose-500/5 flex items-center gap-2 text-xs text-rose-300">
+            <div role="alert" className="px-3 py-2 rounded-lg border border-bad/20 bg-bad/5 flex items-center gap-2 text-meta text-bad">
               <span>Couldn’t load loose ends: {error}</span>
-              <button type="button" onClick={onRefresh} className="ml-auto px-2 py-0.5 rounded border border-rose-500/30 hover:bg-rose-500/10">
+              <button type="button" onClick={onRefresh} className="ml-auto px-2 py-0.5 rounded border border-bad/30 hover:bg-bad/10">
                 Retry
               </button>
             </div>
@@ -1263,14 +1263,14 @@ export const LooseEndsView: React.FC<LooseEndsViewProps> = ({
 
           <div role="status" aria-live="polite">
             {notice && (
-              <p className={`px-3 py-2 rounded-lg border text-xs ${notice.error ? 'border-amber-500/30 bg-amber-500/10 text-amber-200' : 'border-teal-400/30 bg-teal-400/10 text-teal-200'}`}>
+              <p className={`px-3 py-2 rounded-lg border text-meta ${notice.error ? 'border-warn/30 bg-warn/10 text-warn' : 'border-ok/30 bg-ok/10 text-ok'}`}>
                 {notice.text}
               </p>
             )}
           </div>
 
           {!cases && loading && (
-            <p className="flex items-center gap-2 text-xs text-zinc-400">
+            <p className="flex items-center gap-2 text-meta text-zinc-400">
               <Loader2 size={14} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> Loading…
             </p>
           )}
@@ -1287,7 +1287,7 @@ export const LooseEndsView: React.FC<LooseEndsViewProps> = ({
                     role="tab"
                     aria-selected={tab === t.key}
                     onClick={() => onTab(t.key)}
-                    className={`shrink-0 min-h-[36px] sm:min-h-[30px] px-3 rounded-lg text-xs font-medium border ${
+                    className={`shrink-0 min-h-[36px] sm:min-h-[30px] px-3 rounded-lg text-meta font-medium border ${
                       tab === t.key ? 'border-sky-500/40 bg-sky-500/10 text-sky-200' : 'border-transparent text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800'
                     }`}
                   >
@@ -1300,8 +1300,8 @@ export const LooseEndsView: React.FC<LooseEndsViewProps> = ({
                 {shown.length === 0 ? (
                   <div className="py-12 flex flex-col items-center text-center gap-2" data-empty>
                     <CheckCircle2 size={28} className="text-ok" aria-hidden="true" />
-                    <p className="text-sm font-medium text-zinc-200">{tab === 'open' ? 'No loose ends' : `Nothing ${current.label.toLowerCase()}`}</p>
-                    <p className="text-xs text-zinc-500 max-w-xs">{current.empty}</p>
+                    <p className="text-ui font-medium text-zinc-200">{tab === 'open' ? 'No loose ends' : `Nothing ${current.label.toLowerCase()}`}</p>
+                    <p className="text-meta text-zinc-500 max-w-xs">{current.empty}</p>
                   </div>
                 ) : (
                   <ul className="space-y-3">
@@ -1327,7 +1327,7 @@ export const AddLetterButton: React.FC<{ onClick: () => void }> = ({ onClick }) 
     <button type="button" onClick={onClick} className={`${actionBtn} bg-sky-500 hover:bg-sky-400 text-zinc-950 font-semibold`} data-add-letter-button>
       <FileText size={13} aria-hidden="true" /> Add a letter
     </button>
-    <p className="text-[11px] text-zinc-500 min-w-0 flex-1">Photograph or upload a bill or form to get its deadline and a reply draft. Nothing is sent.</p>
+    <p className="text-meta text-zinc-500 min-w-0 flex-1">Photograph or upload a bill or form to get its deadline and a reply draft. Nothing is sent.</p>
   </div>
 );
 
