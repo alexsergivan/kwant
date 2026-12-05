@@ -1135,6 +1135,33 @@ async fn a_blocked_bot_is_shown_until_the_person_writes_again() {
     wait_for("cleared", || async { status(&env).await.get("error").is_none() }).await;
 }
 
+// "Blocked" is about the paired person's chat: once they unpair, a "Not paired" card never says it,
+// also when Unpair's edit of a card already in the chat gets Telegram's 403 afterwards
+#[tokio::test]
+async fn unpairing_clears_a_blocked_warning() {
+    let env = setup().await;
+    let tg = mock_telegram::shared();
+    let bot = paired(&env, tg, 56).await;
+    let q = ask(&env, "Blocked question?", &["Yes", "No"]).await;
+    let qmsg = tg.wait_send(&bot, |c| c.text().contains("Blocked question?")).await;
+    wait_for("the card's id stored", || async { asks_of(&env, "question", &q.id).await.iter().all(|a| a.message_id.is_some()) }).await;
+    tg.fault(&bot, "sendMessage", 403, 1);
+    let (s, v) = call(&env.app, "POST", &format!("{BASE}/test"), None).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{v}");
+    wait_for("blocked", || async { status(&env).await["error"] == "blocked" }).await;
+
+    tg.fault(&bot, "editMessageText", 403, 1);
+    let (s, v) = call(&env.app, "POST", &format!("{BASE}/unpair"), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    tg.wait_edit(&bot, |c| c.message_id() == qmsg.message_id()).await;
+    let polls = tg.calls_of(&bot, "getUpdates").len();
+    wait_for("empty polls", || async { tg.calls_of(&bot, "getUpdates").len() > polls + 1 }).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let st = status(&env).await;
+    assert_eq!(st["state"], "token_saved", "{st}");
+    assert!(st.get("error").is_none(), "a Not paired card doesn't say the bot is blocked: {st}");
+}
+
 #[tokio::test]
 async fn long_bot_replies_are_split_for_telegram() {
     let env = setup().await;
