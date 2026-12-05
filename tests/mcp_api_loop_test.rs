@@ -224,11 +224,14 @@ async fn server_crash_mid_call_is_an_error_and_the_next_call_restarts_it() {
 async fn a_server_that_keeps_crashing_stops_being_restarted_and_fails_fast() {
     // Every crash call kills the process it reached; c2..c4 each restart it first (3 restarts,
     // the per-client cap). c5 finds it dead with no restarts left, so even a plain echo fails.
+    // Each crash call has its own arguments: the turn's repeat guard (15c) doesn't send a 4th call
+    // that failed 3 times the same way, and with identical calls c4 never reached the server, so
+    // c5 got the 3rd restart and an answer. The echo server ignores the arguments.
     let (url, mock) = start_mock(vec![
-        tool_call("c1", "mcp__echo__crash", json!({})),
-        tool_call("c2", "mcp__echo__crash", json!({})),
-        tool_call("c3", "mcp__echo__crash", json!({})),
-        tool_call("c4", "mcp__echo__crash", json!({})),
+        tool_call("c1", "mcp__echo__crash", json!({"try": 1})),
+        tool_call("c2", "mcp__echo__crash", json!({"try": 2})),
+        tool_call("c3", "mcp__echo__crash", json!({"try": 3})),
+        tool_call("c4", "mcp__echo__crash", json!({"try": 4})),
         tool_call("c5", "mcp__echo__echo", json!({"text": "after the cap"})),
         answer("server is gone"),
     ])
@@ -242,6 +245,7 @@ async fn a_server_that_keeps_crashing_stops_being_restarted_and_fails_fast() {
     let records = c.take_records();
     assert_eq!(records.len(), 5);
     for (i, r) in records.iter().enumerate() {
+        assert!(r.get("repeat_stopped").is_none(), "call {} was sent to the server: {r}", i + 1);
         assert_eq!(r["status"], "error", "call {} after 3 restarts: {r}", i + 1);
     }
 }
