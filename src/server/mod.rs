@@ -42,6 +42,8 @@ pub mod point;
 pub mod delivery_check;
 pub mod video;
 pub mod watch_video;
+// video-tools brief B: a bot makes a short video from one HTML page (prototype)
+pub mod make_video;
 pub mod questions;
 pub mod activity;
 pub mod bot_status;

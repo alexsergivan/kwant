@@ -42,6 +42,8 @@ const DYNAMIC_OK: &[(&str, &str, &str)] = &[
     ("setup.rs", "&cmd.argv[_]", "an install command from setup's fixed recipes"),
     ("setup.rs", "npm", "npm, to find its global prefix"),
     ("server/video.rs", "bin", "ffmpeg/ffprobe"),
+    ("server/make_video/mod.rs", "bin", "run(): kwant's own node at <data>/video-maker/node/bin/node (make_video::runtime, a fixed path, not chosen by the bot) running the pinned HyperFrames CLI, or video::tools()'s ffmpeg encoding the frames; cleared env, cwd a fresh job folder under kwant's attachments tmp (not a repo); never git (0.11.x make_video)"),
+    ("server/make_video/mod.rs", "&tools.ffmpeg", "video::tools()'s ffmpeg (bundled, else PATH), asked for -encoders to find libvpx-vp9; never git (0.11.x make_video)"),
     ("server/engine_login.rs", "&bin", "the AI CLI's own sign-in command"),
     ("server/dev/scan/gitleaks.rs", "bin", "gitleaks (reads files; never runs git)"),
     ("server/dev/prepush.rs", "bin", "semgrep, found on PATH by which(\"semgrep\"); scans a temp copy of the pushed files, never runs git (0.8.0 B2)"),
