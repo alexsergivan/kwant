@@ -23,6 +23,8 @@ struct Word {
     glob: bool,
     /// Has an unquoted `~` the shell would expand (at the start, or after `=` or `:`).
     tilde: bool,
+    /// Has an unquoted `\`, which bash reads as an escape but Windows as a folder separator.
+    escaped: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -83,6 +85,7 @@ fn lex(command: &str) -> Result<Vec<Tok>, String> {
             }
             '\\' => {
                 started = true;
+                word.escaped = true;
                 match chars.get(i + 1) {
                     Some('\n') | None => return Err("it continues on another line".into()),
                     Some(&next) => word.text.push(next),
@@ -2217,6 +2220,9 @@ fn light_path(word: &Word, ctx: &Ctx, places: &Places) -> Verdict {
     if candidate.is_empty() || SAFE_DEVICES.contains(&candidate) {
         return Ok(());
     }
+    if escape_hides_the_path(word, cfg!(windows)) {
+        return Err("kwnt can't tell where a path with `\\` points on Windows".into());
+    }
     let path = if word.tilde {
         match candidate.starts_with('~').then(|| expand_home(candidate)).flatten() {
             Some(p) => p,
@@ -2255,6 +2261,15 @@ fn light_path(word: &Word, ctx: &Ctx, places: &Places) -> Verdict {
         }
     }
     Ok(())
+}
+
+/// lighter-approvals: on Windows an unquoted `\` in a path is both a folder separator (to
+/// PowerShell and cmd) and an escape (to bash, and to [`lex`], which drops it). Bare
+/// `\\?\C:\…\kwnt.db` reads as an odd name inside the bot's folder after the escapes are
+/// taken out, so such a word asks there instead of being judged from either spelling. Quoted
+/// paths and `/` paths are judged as usual.
+fn escape_hides_the_path(word: &Word, windows: bool) -> bool {
+    windows && word.escaped
 }
 
 /// Words that ask in a command kwnt can't fully read, or in inline code: programs and modules
@@ -2375,6 +2390,29 @@ fn secret_variable(piece: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn first_path_word(command: &str) -> Word {
+        let mut words = lex(command).unwrap().into_iter().filter_map(|t| match t {
+            Tok::Word(w) => Some(w),
+            _ => None,
+        });
+        words.nth(1).unwrap()
+    }
+
+    /// A bare word with a `\` asks on Windows: bash drops each `\`, so the bare
+    /// `\\?\C:\…/kwnt.db` named an odd file in the bot's folder and ran (rust (windows) at
+    /// f2a4a446). Quoted and `/` spellings don't hide the path, and other systems are unchanged.
+    #[test]
+    fn lighter_bare_backslash_paths_ask_on_windows() {
+        let bare = first_path_word(r"cat \\?\C:\Users\r\Temp\.tmpwr5iHA/kwnt.db");
+        assert_eq!(bare.text, r"\?C:UsersrTemp.tmpwr5iHA/kwnt.db");
+        assert!(escape_hides_the_path(&bare, true));
+        assert!(!escape_hides_the_path(&bare, false));
+        for kept in [r"cat '\\?\C:\x/kwnt.db'", r#"cat "C:\x\notes.md""#, "cat notes/a.md", "cat a.md"] {
+            assert!(!escape_hides_the_path(&first_path_word(kept), true), "{kept}");
+        }
+        assert!(escape_hides_the_path(&first_path_word(r"cat notes\\a.md"), true));
+    }
 
     fn folder() -> (tempfile::TempDir, PathBuf) {
         let tmp = tempfile::tempdir().unwrap();

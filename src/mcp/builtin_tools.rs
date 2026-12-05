@@ -1054,8 +1054,9 @@ mod tests {
 
     /// Rule 1's secret places keep asking: kwnt's own data and `.env` files. Each path is
     /// written both bare and quoted: on Windows the root is `\\?\C:\...` joined with `/`, which
-    /// only a quoted word keeps whole (bare, the shell reads each `\` as an escape), and it
-    /// still has to count as the data folder ([`plain`]).
+    /// only a quoted word keeps whole, and it still has to count as the data folder ([`plain`]).
+    /// Bare, the shell reads each `\` as an escape and the word names an odd file in the bot's
+    /// folder, so on Windows a bare word with a `\` asks (`escape_hides_the_path` in shell_risk).
     #[test]
     fn lighter_shell_reads_of_secret_places_still_ask() {
         let (_tmp, ws, root) = space();
