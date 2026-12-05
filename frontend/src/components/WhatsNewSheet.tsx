@@ -86,14 +86,14 @@ export const WhatsNewSheetView: React.FC<SheetProps> = ({ entry, changelog, phon
   const img = (name: string) => `/whatsnew/${entry.version}/${name}`;
 
   const btnH = phone ? 'h-12' : 'h-10';
-  const ghost = `inline-flex ${btnH} items-center justify-center gap-1.5 rounded-xl border border-white/[0.14] bg-white/[0.03] px-3.5 text-[13px] font-medium text-zinc-200 hover:bg-white/[0.08] hover:text-zinc-50 ${focus}`;
+  const ghost = `inline-flex ${btnH} items-center justify-center gap-1.5 rounded-xl border border-ink/[0.14] bg-ink/[0.03] px-3.5 text-[13px] font-medium text-zinc-200 hover:bg-ink/[0.08] hover:text-zinc-50 ${focus}`;
   const primary = `inline-flex ${btnH} min-w-[120px] items-center justify-center rounded-xl bg-accent-gradient kw-hover-deepen px-5 text-sm font-semibold text-white shadow-card ${phone ? 'flex-1' : ''} ${focus}`;
   const close = (
     <button
       type="button"
       onClick={onClose}
       aria-label="Close"
-      className={`absolute ${phone ? 'right-2 top-3.5 h-11 w-11' : 'right-3 top-3 h-8 w-8'} grid place-items-center rounded-lg text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100 ${focus}`}
+      className={`absolute ${phone ? 'right-2 top-3.5 h-11 w-11' : 'right-3 top-3 h-8 w-8'} grid place-items-center rounded-lg text-zinc-400 hover:bg-ink/[0.06] hover:text-zinc-100 ${focus}`}
     >
       <X size={15} aria-hidden="true" />
     </button>
@@ -152,7 +152,7 @@ export const WhatsNewSheetView: React.FC<SheetProps> = ({ entry, changelog, phon
               </div>
             );
             return (
-              <li key={h.id} className={`border-t border-white/[0.07] ${i === 0 ? 'border-t-0 pb-3 pt-1' : 'py-3'}`} data-highlight={h.id}>
+              <li key={h.id} className={`border-t border-ink/[0.07] ${i === 0 ? 'border-t-0 pb-3 pt-1' : 'py-3'}`} data-highlight={h.id}>
                 {lead ? (
                   <>
                     <img src={img(h.image!)} alt="" className="mb-3 block aspect-[2/1] w-full rounded-[10px] bg-[#0f0b22] object-cover shadow-[inset_0_0_0_1px_rgb(255_255_255/.14)]" />
@@ -175,7 +175,7 @@ export const WhatsNewSheetView: React.FC<SheetProps> = ({ entry, changelog, phon
           })}
         </ul>
         {entry.fixes.length > 0 && (
-          <section aria-labelledby={fixesId} className={`mt-1.5 rounded-xl bg-white/[0.03] shadow-[inset_0_0_0_1px_rgb(255_255_255/.07)] ${phone ? 'px-3.5 py-3' : 'px-4 pb-3.5 pt-3'}`}>
+          <section aria-labelledby={fixesId} className={`mt-1.5 rounded-xl bg-ink/[0.03] shadow-[inset_0_0_0_1px_rgb(255_255_255/.07)] ${phone ? 'px-3.5 py-3' : 'px-4 pb-3.5 pt-3'}`}>
             <h4 id={fixesId} className="m-0 mb-1.5 text-[13px] font-semibold leading-5 text-zinc-300">
               Smaller changes and fixes: {entry.fixes.length}
             </h4>
@@ -200,7 +200,7 @@ export const WhatsNewSheetView: React.FC<SheetProps> = ({ entry, changelog, phon
           </section>
         )}
       </div>
-      <div className={`relative flex shrink-0 items-center gap-2.5 border-t border-white/[0.07] bg-surface-raised ${phone ? 'px-4 pb-[calc(14px+env(safe-area-inset-bottom))] pt-3' : 'px-6 pb-[18px] pt-3.5'}`}>
+      <div className={`relative flex shrink-0 items-center gap-2.5 border-t border-ink/[0.07] bg-surface-raised ${phone ? 'px-4 pb-[calc(14px+env(safe-area-inset-bottom))] pt-3' : 'px-6 pb-[18px] pt-3.5'}`}>
         <span aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-full h-6 bg-gradient-to-t from-[var(--kw-surface-raised)] to-transparent" />
         {changelog && (
           <button type="button" onClick={() => setPage('all')} className={ghost}>
@@ -224,7 +224,7 @@ export const WhatsNewSheetView: React.FC<SheetProps> = ({ entry, changelog, phon
         <button
           type="button"
           onClick={() => setPage('main')}
-          className={`-ml-1 inline-flex items-center gap-1 rounded-lg pl-1 pr-2 text-[13px] font-medium text-zinc-300 hover:bg-white/[0.06] hover:text-zinc-100 ${phone ? 'h-11' : 'h-8'} ${focus}`}
+          className={`-ml-1 inline-flex items-center gap-1 rounded-lg pl-1 pr-2 text-[13px] font-medium text-zinc-300 hover:bg-ink/[0.06] hover:text-zinc-100 ${phone ? 'h-11' : 'h-8'} ${focus}`}
         >
           <ChevronLeft size={15} aria-hidden="true" /> What’s new
         </button>
@@ -237,7 +237,7 @@ export const WhatsNewSheetView: React.FC<SheetProps> = ({ entry, changelog, phon
       <div ref={bodyRef} className={`min-h-0 flex-1 overflow-y-auto overscroll-contain select-text text-[13.5px] text-zinc-300 ${phone ? 'px-[18px] pb-4' : 'px-6 pb-[18px]'}`} data-whats-new-all>
         <MarkdownRenderer content={changelog ?? ''} />
       </div>
-      <div className={`flex shrink-0 items-center gap-2.5 border-t border-white/[0.07] bg-surface-raised ${phone ? 'px-4 pb-[calc(14px+env(safe-area-inset-bottom))] pt-3' : 'px-6 pb-[18px] pt-3.5'}`}>
+      <div className={`flex shrink-0 items-center gap-2.5 border-t border-ink/[0.07] bg-surface-raised ${phone ? 'px-4 pb-[calc(14px+env(safe-area-inset-bottom))] pt-3' : 'px-6 pb-[18px] pt-3.5'}`}>
         <a href={releaseUrl(entry.version)} target="_blank" rel="noreferrer" className={ghost}>
           <ExternalLink size={15} aria-hidden="true" /> On GitHub
         </a>
@@ -262,8 +262,8 @@ export const WhatsNewSheetView: React.FC<SheetProps> = ({ entry, changelog, phon
         onClick={(e) => e.stopPropagation()}
         className={
           phone
-            ? 'relative flex max-h-[88vh] w-full flex-col overflow-hidden rounded-t-[20px] border border-b-0 border-white/[0.14] bg-surface-raised outline-none animate-[t-sheet_200ms_ease-out] motion-reduce:animate-none'
-            : 'relative flex max-h-[min(760px,calc(100vh-80px))] w-[560px] max-w-[calc(100vw-32px)] flex-col overflow-hidden rounded-2xl border border-white/[0.14] bg-surface-raised shadow-[inset_0_1px_0_0_rgb(255_255_255/.05),0_24px_64px_-16px_rgb(6_3_20/.85)] outline-none animate-[t-rise_180ms_ease-out] motion-reduce:animate-none'
+            ? 'relative flex max-h-[88vh] w-full flex-col overflow-hidden rounded-t-[20px] border border-b-0 border-ink/[0.14] bg-surface-raised outline-none animate-[t-sheet_200ms_ease-out] motion-reduce:animate-none'
+            : 'relative flex max-h-[min(760px,calc(100vh-80px))] w-[560px] max-w-[calc(100vw-32px)] flex-col overflow-hidden rounded-2xl border border-ink/[0.14] bg-surface-raised shadow-[inset_0_1px_0_0_rgb(255_255_255/.05),0_24px_64px_-16px_rgb(6_3_20/.85)] outline-none animate-[t-rise_180ms_ease-out] motion-reduce:animate-none'
         }
       >
         {phone && <span aria-hidden="true" className="mx-auto mt-2 block h-1 w-9 shrink-0 rounded bg-zinc-700" />}

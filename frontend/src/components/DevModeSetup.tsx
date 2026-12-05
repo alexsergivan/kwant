@@ -102,7 +102,7 @@ export const DevModeSetup: React.FC<DevModeSetupProps> = ({ space, initial, onCa
         aria-modal="true"
         aria-labelledby="dv-setup-title"
         onKeyDown={onKey}
-        className="kw-dv-sheet w-full sm:w-[540px] max-h-[92dvh] overflow-y-auto rounded-t-3xl sm:rounded-3xl border border-white/14 bg-surface-raised px-6 pt-6 flex flex-col gap-[18px] text-left"
+        className="kw-dv-sheet w-full sm:w-[540px] max-h-[92dvh] overflow-y-auto rounded-t-3xl sm:rounded-3xl border border-ink/14 bg-surface-raised px-6 pt-6 flex flex-col gap-[18px] text-left"
       >
         <header>
           <h2 id="dv-setup-title" className="text-lg font-semibold text-zinc-50">
@@ -220,7 +220,7 @@ export const DevModeSetup: React.FC<DevModeSetupProps> = ({ space, initial, onCa
           </p>
         )}
 
-        <footer className="sticky bottom-0 -mx-6 px-6 bg-[#120e26] border-t border-white/[0.07] pt-3 pb-[max(16px,env(safe-area-inset-bottom))] flex flex-col sm:flex-row sm:items-center gap-3" data-dv-setup-footer>
+        <footer className="sticky bottom-0 -mx-6 px-6 bg-[#120e26] border-t border-ink/[0.07] pt-3 pb-[max(16px,env(safe-area-inset-bottom))] flex flex-col sm:flex-row sm:items-center gap-3" data-dv-setup-footer>
           <p className="flex-1 flex items-start gap-1.5 text-meta text-zinc-500">
             <Lock size={12} className="mt-0.5 shrink-0" aria-hidden="true" />
             Only you can turn this on or off. Nothing is posted to GitHub unless you press Post.

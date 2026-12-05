@@ -80,7 +80,7 @@ export const IdeaJarRow: React.FC<{
           className={`absolute right-0 inset-y-0 w-9 flex items-center justify-center rounded-xl text-zinc-400 hover:text-zinc-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 ${open ? 'opacity-100' : `opacity-0 ${reveal}`}`}
           data-jar-add
         >
-          <span className="w-6 h-6 rounded-md flex items-center justify-center bg-white/[0.06] border border-white/10">
+          <span className="w-6 h-6 rounded-md flex items-center justify-center bg-ink/[0.06] border border-ink/10">
             <Plus size={14} aria-hidden="true" />
           </span>
         </button>
@@ -113,7 +113,7 @@ export const IdeaJarRow: React.FC<{
               placeholder="Drop an idea…"
               aria-invalid={!!error || tooLong || undefined}
               aria-describedby={error || tooLong ? `${id}-err` : undefined}
-              className="min-w-0 flex-1 bg-transparent text-xs text-zinc-100 placeholder:text-[#8d87b8] outline-none"
+              className="min-w-0 flex-1 bg-transparent text-xs text-zinc-100 placeholder:text-muted outline-none"
               data-jar-quick-input
             />
             <kbd aria-hidden="true" className="shrink-0 rounded border border-hairline-strong px-1 text-2xs font-sans text-zinc-400">

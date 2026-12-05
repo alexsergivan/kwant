@@ -899,7 +899,7 @@ export const PeoplePaidPanel: React.FC<{ block: PocketBlock; g: GatherInfo; setP
                     aria-busy={busy === p.id || undefined}
                     onClick={() => tick(p)}
                     className={`inline-flex min-h-[44px] min-w-[96px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 text-[13px] font-semibold kw-focus sm:min-h-[32px] sm:text-[12.5px] ${
-                      on ? 'border-teal-300/35 text-ok' : 'border-hairline-strong text-zinc-300 hover:bg-white/[0.04]'
+                      on ? 'border-teal-300/35 text-ok' : 'border-hairline-strong text-zinc-300 hover:bg-ink/[0.04]'
                     }`}
                     data-paid={on}
                   >
@@ -917,7 +917,7 @@ export const PeoplePaidPanel: React.FC<{ block: PocketBlock; g: GatherInfo; setP
         </ul>
       )}
       {!all && g.people.length > SHOW_FIRST && (
-        <button type="button" onClick={() => setAll(true)} className="flex min-h-[44px] w-full items-center rounded-b-2xl border-t border-hairline px-3.5 text-[13px] font-semibold text-sky-300 hover:bg-white/[0.03] kw-focus sm:min-h-[36px] sm:text-[12.5px]" data-action="show-all">
+        <button type="button" onClick={() => setAll(true)} className="flex min-h-[44px] w-full items-center rounded-b-2xl border-t border-hairline px-3.5 text-[13px] font-semibold text-sky-300 hover:bg-ink/[0.03] kw-focus sm:min-h-[36px] sm:text-[12.5px]" data-action="show-all">
           Show all {num(total)}
         </button>
       )}
@@ -1864,7 +1864,7 @@ export const GatherDoneRow: React.FC<{ g: GatherInfo; onOpen?: () => void }> = (
         Picked
       </Sticker>
     ) : onOpen ? (
-      <button type="button" onClick={onOpen} className="min-h-[44px] rounded-lg px-2 text-[13px] font-medium text-zinc-300 hover:bg-white/[0.04] kw-focus sm:min-h-[32px] sm:text-2xs">
+      <button type="button" onClick={onOpen} className="min-h-[44px] rounded-lg px-2 text-[13px] font-medium text-zinc-300 hover:bg-ink/[0.04] kw-focus sm:min-h-[32px] sm:text-2xs">
         Open
       </button>
     ) : (

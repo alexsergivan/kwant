@@ -51,12 +51,12 @@ export const JiraHint: React.FC<{
   );
   if (hidden) return live;
   return (
-    <p className="mt-4 pt-3 border-t border-white/[0.06] flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px] leading-[18px] text-zinc-400" data-jira-hint>
+    <p className="mt-4 pt-3 border-t border-ink/[0.06] flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px] leading-[18px] text-zinc-400" data-jira-hint>
       <span>{JIRA_COPY.hint}</span>
       <button
         type="button"
         onClick={(e) => openJiraSetup({ space, anchor: e.currentTarget, teams })}
-        className={`inline-flex items-center gap-1.5 font-semibold text-[#b4a9ff] hover:text-zinc-50 rounded ${phone ? 'py-3 -my-3' : ''} ${focusRing}`}
+        className={`inline-flex items-center gap-1.5 font-semibold text-accent-ink hover:text-zinc-50 rounded ${phone ? 'py-3 -my-3' : ''} ${focusRing}`}
         data-jira-hint-open
       >
         <TicketIcon size={13} aria-hidden="true" />
@@ -220,7 +220,7 @@ export const JiraSettings: React.FC<{
   return (
     <div className={`${box} space-y-3`} data-jira-settings="on">
       <p className="flex items-center gap-2 text-xs font-medium text-zinc-200">
-        <TicketIcon size={14} className="text-[#b4a9ff]" aria-hidden="true" /> Work from Jira
+        <TicketIcon size={14} className="text-accent-ink" aria-hidden="true" /> Work from Jira
         <span className={`kw-chip ${site.on ? 'kw-chip-ok' : ''}`}>{site.on ? 'On' : 'Paused'}</span>
       </p>
       <p className={`flex items-start gap-2 text-[11px] ${rejected ? 'text-rose-300' : 'text-zinc-400'}`} data-jira-status>

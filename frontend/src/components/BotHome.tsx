@@ -41,7 +41,7 @@ export const AccountCard: React.FC<{ onOpenAccounts?: () => void }> = ({ onOpenA
         <p className="mt-1 text-[14px] leading-[21px] text-zinc-300">Your bots think with an AI account you already have. Any one of these works:</p>
         <ul className="mt-2.5 flex flex-wrap gap-1.5" aria-label="Accounts that work">
           {ACCOUNT_WAYS.map((w) => (
-            <li key={w.name} className="rounded-full border border-white/[0.14] px-2.5 py-0.5 text-[12px] text-zinc-100">
+            <li key={w.name} className="rounded-full border border-ink/[0.14] px-2.5 py-0.5 text-[12px] text-zinc-100">
               {w.name}
               {w.plan && <span className="text-zinc-400"> {w.plan}</span>}
             </li>
@@ -186,7 +186,7 @@ export const BotHome: React.FC<BotHomeProps> = ({ home, team = [], prompts, canR
                   }}
                   disabled={canRun === false}
                   title={canRun === false ? 'Add an account first' : 'Fills the message box so you can edit it before sending'}
-                  className="kw-card-interactive group flex min-h-14 items-start gap-3 p-3.5 hover:border-white/[0.14] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 focus-visible:ring-offset-2 focus-visible:ring-offset-[#120e26] sm:min-h-[72px]"
+                  className="kw-card-interactive group flex min-h-14 items-start gap-3 p-3.5 hover:border-ink/[0.14] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 focus-visible:ring-offset-2 focus-visible:ring-offset-[#120e26] sm:min-h-[72px]"
                 >
                   <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-sky-200">
                     <Icon size={16} aria-hidden="true" />
