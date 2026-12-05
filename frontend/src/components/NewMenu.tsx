@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Hash, LayoutTemplate, Plus, UserPlus, Users } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { Hash, LayoutTemplate, Plus, UserPlus, Users, X } from 'lucide-react';
 import { useReadyTeams } from './ReadyTeams';
 import { ModernAvatar } from './ModernAvatar';
 
@@ -15,6 +16,8 @@ export interface NewMenuProps {
   onTeam: () => void;
   /** Absent, or no bot yet: the Channel item is not offered (a channel needs a bot to answer). */
   onChannel?: () => void;
+  /** new-look-phone-tabs: the phone top bar's "+ New". The menu opens as one bottom sheet over the tab bar. */
+  sheet?: boolean;
 }
 
 /** The menu's most height (max-h-[22rem], 352 px) plus its gap. */
@@ -25,7 +28,7 @@ const MENU_MIN = 120;
 const MENU_W = 240;
 const MENU_MIN_W = 176;
 
-export const NewMenu: React.FC<NewMenuProps> = ({ section, phone = false, onBot, onTeam, onChannel }) => {
+export const NewMenu: React.FC<NewMenuProps> = ({ section, phone = false, onBot, onTeam, onChannel, sheet = false }) => {
   const [open, setOpen] = useState(false);
   // Near the bottom of the window the menu opens upward, so the sidebar's scroll area never cuts it off
   const [up, setUp] = useState(false);
@@ -73,7 +76,7 @@ export const NewMenu: React.FC<NewMenuProps> = ({ section, phone = false, onBot,
     }
   };
   const toggle = (next: boolean) => {
-    if (next) {
+    if (next && !sheet) {
       const r = btn.current?.getBoundingClientRect();
       // The room that counts is the sidebar's scroll area (it clips the menu), else the window
       let box: Element | null = btn.current?.parentElement ?? null;
@@ -97,7 +100,25 @@ export const NewMenu: React.FC<NewMenuProps> = ({ section, phone = false, onBot,
   const row = `flex w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-ui text-zinc-100 hover:bg-ink/[0.06] kw-focus ${
     phone ? 'min-h-11' : 'min-h-9'
   }`;
-  const label = `New in ${section}: bot, team or channel`;
+  const label = sheet ? 'New bot, team or channel' : `New in ${section}: bot, team or channel`;
+  // In the sheet each item says what it makes, under its name
+  const say = (name: string, line: string) =>
+    sheet ? (
+      <span className="min-w-0 flex-1 py-1.5">
+        <span className="block font-medium">{name}</span>
+        <span className="block text-meta text-zinc-400">{line}</span>
+      </span>
+    ) : (
+      name
+    );
+  const icon = (I: typeof Users) =>
+    sheet ? (
+      <span className="w-9 h-9 shrink-0 rounded-xl bg-accent-soft text-sky-300 flex items-center justify-center" aria-hidden="true">
+        <I size={18} />
+      </span>
+    ) : (
+      <I size={16} className="shrink-0 text-zinc-400" aria-hidden="true" />
+    );
   return (
     <span className="relative shrink-0">
       <button
@@ -116,12 +137,13 @@ export const NewMenu: React.FC<NewMenuProps> = ({ section, phone = false, onBot,
           }
         }}
         className={`inline-flex items-center justify-center rounded-lg text-zinc-400 hover:text-zinc-50 hover:bg-ink/[0.06] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 ${
-          phone ? 'h-11 w-11 -mr-2 -my-2.5' : 'h-6 w-6'
+          sheet ? 'h-11 w-11' : phone ? 'h-11 w-11 -mr-2 -my-2.5' : 'h-6 w-6'
         } ${open ? 'bg-ink/[0.08] text-zinc-50' : ''}`}
       >
-        <Plus size={phone ? 18 : 14} aria-hidden="true" />
+        <Plus size={sheet ? 20 : phone ? 18 : 14} aria-hidden="true" />
       </button>
-      {open && (
+      {open && sheet && createPortal(<div aria-hidden="true" data-new-sheet-scrim className="fixed inset-0 z-[60] bg-canvas/70 backdrop-blur-sm" />, document.body)}
+      {open && (sheet ? (m: React.ReactNode) => createPortal(m, document.body) : (m: React.ReactNode) => m)(
         <div
           ref={menu}
           role="menu"
@@ -129,20 +151,36 @@ export const NewMenu: React.FC<NewMenuProps> = ({ section, phone = false, onBot,
           data-new-menu
           onKeyDown={onKey}
           style={cap || wcap ? { ...(cap ? { maxHeight: cap } : {}), ...(wcap ? { width: wcap } : {}) } : undefined}
-          className={`absolute right-0 ${up ? 'bottom-full mb-1.5' : 'top-full mt-1.5'} z-50 w-60 max-h-[22rem] overflow-y-auto overscroll-contain rounded-xl border border-hairline-strong bg-surface-raised p-1.5 shadow-float normal-case tracking-normal font-normal animate-[t-rise_140ms_ease-out] motion-reduce:animate-none`}
+          data-new-sheet={sheet || undefined}
+          className={
+            sheet
+              ? 'fixed inset-x-0 bottom-0 z-[61] max-h-[85dvh] overflow-y-auto overscroll-contain rounded-t-2xl border-t border-hairline-strong bg-surface-raised px-3 pt-2 pb-[max(env(safe-area-inset-bottom),12px)] shadow-float animate-[t-rise_140ms_ease-out] motion-reduce:animate-none'
+              : `absolute right-0 ${up ? 'bottom-full mb-1.5' : 'top-full mt-1.5'} z-50 w-60 max-h-[22rem] overflow-y-auto overscroll-contain rounded-xl border border-hairline-strong bg-surface-raised p-1.5 shadow-float normal-case tracking-normal font-normal animate-[t-rise_140ms_ease-out] motion-reduce:animate-none`
+          }
         >
+          {sheet && (
+            <>
+              <div aria-hidden="true" className="mx-auto mb-1 h-1 w-10 rounded-full bg-zinc-600" />
+              <div className="flex items-center justify-between pl-1">
+                <h2 className="text-title font-semibold text-zinc-50">New</h2>
+                <button type="button" aria-label="Close" onClick={() => close()} className="h-11 w-11 inline-flex items-center justify-center rounded-lg text-zinc-400 hover:text-zinc-50 hover:bg-ink/[0.06] kw-focus">
+                  <X size={18} aria-hidden="true" />
+                </button>
+              </div>
+            </>
+          )}
           <button type="button" role="menuitem" data-new-item="bot" onClick={pick(onBot)} className={row}>
-            <UserPlus size={16} className="shrink-0 text-zinc-400" aria-hidden="true" />
-            Bot
+            {icon(UserPlus)}
+            {say('Bot', 'One helper with its own job')}
           </button>
           <button type="button" role="menuitem" data-new-item="team" onClick={pick(onTeam)} className={row}>
-            <Users size={16} className="shrink-0 text-zinc-400" aria-hidden="true" />
-            Team
+            {icon(Users)}
+            {say('Team', 'A few bots with a lead, working together')}
           </button>
           {onChannel && (
             <button type="button" role="menuitem" data-new-item="channel" onClick={pick(onChannel)} className={row}>
-              <Hash size={16} className="shrink-0 text-zinc-400" aria-hidden="true" />
-              Channel
+              {icon(Hash)}
+              {say('Channel', 'A shared chat; the bot that fits best answers')}
             </button>
           )}
           {/* Team from a template: each ready-made team opens its preview sheet. With none loaded (an older server,
@@ -177,11 +215,11 @@ export const NewMenu: React.FC<NewMenuProps> = ({ section, phone = false, onBot,
             </div>
           ) : (
             <button type="button" role="menuitem" data-new-item="template" onClick={pick(onTeam)} className={row}>
-              <LayoutTemplate size={16} className="shrink-0 text-zinc-400" aria-hidden="true" />
-              Team from a template
+              {icon(LayoutTemplate)}
+              {say('Team from a template', 'A ready-made team you can change')}
             </button>
           )}
-        </div>
+        </div>,
       )}
     </span>
   );

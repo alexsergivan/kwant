@@ -141,7 +141,7 @@ export const firstPolling = (dev: DevModeState | null, landedCount: number): boo
 // ---------------------------------------------------------------------------
 // The sidebar row
 
-export const DevDeskRow: React.FC<{ spaceId: string; active: boolean; onOpen: () => void; className?: string; teams?: DevTeamRef[] }> = ({ spaceId, active, onOpen, className, teams }) => {
+export const DevDeskRow: React.FC<{ spaceId: string; active: boolean; onOpen: () => void; className?: string; teams?: DevTeamRef[]; noBadge?: boolean }> = ({ spaceId, active, onOpen, className, teams, noBadge }) => {
   const desk = useDesk(spaceId, true);
   const dev = useDevMode(spaceId);
   const landed = desk.landed?.rollup?.count ?? 0;
@@ -213,7 +213,7 @@ export const DevDeskRow: React.FC<{ spaceId: string; active: boolean; onOpen: ()
           {desk.landed || desk.reviews ? deskStatus(landed, reviews) : desk.error ? 'Couldn’t load' : 'Loading…'}
         </span>
       </span>
-      {count > 0 && (
+      {count > 0 && !noBadge && (
         <span
           key={pop}
           className={`kw-dv-row-badge shrink-0${badge.tone === 'needs' ? ' kw-dv-row-badge-needs' : ''}${pop ? ' kw-dv-row-badge-pop' : ''}`}
