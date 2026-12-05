@@ -188,7 +188,7 @@ import { monitorRows, type MonitorRow } from './monitor';
 import { WorkingMonitor } from './components/WorkingMonitor';
 import { Space, eventsUrl, getCurrentSpace, pickInitialChat } from './spaces';
 import { canRunNow, isUsable } from './engines';
-import { pinAfterPick } from './modelCatalog';
+import { pinAfterPick } from './modelPick';
 import { useEngines } from './useEngines';
 import { canInstall, setupApi } from './setupInstall';
 import { claudeNeedsSignIn } from './claudeLogin';

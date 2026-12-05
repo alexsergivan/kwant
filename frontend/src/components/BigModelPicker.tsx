@@ -10,6 +10,8 @@ import { useFocusAfterRender } from '../focusAfterRender';
 import { Button } from './Button';
 import {
   NO_FILTERS,
+  loadCatalog,
+  rowsFromCatalog,
   contextPages,
   filterRows,
   groupRows,
@@ -19,6 +21,7 @@ import {
   speedCell,
   speedDetail,
   tokensShort,
+  type Catalog,
   type Filters,
   type PickerRow,
 } from '../modelCatalog';
@@ -355,4 +358,36 @@ export const BigModelPicker: React.FC<BigModelPickerProps> = ({ open, botName, v
     </div>,
     document.body,
   );
+};
+
+export type ModelPickerPanelProps = Omit<BigModelPickerProps, 'rows' | 'hasCatalog'> & {
+  /** Rows from /api/engines, shown when the server has no catalog. */
+  fallbackRows: PickerRow[] | null;
+  /** The catalog's rows once they arrive, so the Model chip can use the catalog's name. */
+  onCatalogRows?: (rows: PickerRow[]) => void;
+};
+
+/**
+ * What ChatView lazy-loads on the first open (ui-perf budget): reads GET /api/models/catalog once, the first time
+ * it opens, and shows the engine rows (every fact blank) when there is none. Stays mounted afterwards, so the
+ * catalog is read once per chat view, as before.
+ */
+export const ModelPickerPanel: React.FC<ModelPickerPanelProps> = ({ fallbackRows, onCatalogRows, ...props }) => {
+  const [catalog, setCatalog] = useState<Catalog | null>(null);
+  const [tried, setTried] = useState(false);
+  const asked = useRef(false);
+  useEffect(() => {
+    if (!props.open || asked.current) return;
+    asked.current = true;
+    loadCatalog().then((c) => {
+      setCatalog(c);
+      setTried(true);
+    });
+  }, [props.open]);
+  const catalogRows = useMemo(() => (catalog ? rowsFromCatalog(catalog) : null), [catalog]);
+  useEffect(() => {
+    if (catalogRows) onCatalogRows?.(catalogRows);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [catalogRows]);
+  return <BigModelPicker {...props} rows={catalogRows ?? (tried ? fallbackRows : null)} hasCatalog={!!catalog} />;
 };

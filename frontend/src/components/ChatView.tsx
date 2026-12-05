@@ -1,4 +1,4 @@
-import React, { Fragment, useState, useRef, useEffect, useLayoutEffect, useMemo, useCallback, useSyncExternalStore } from 'react';
+import React, { Fragment, Suspense, lazy, useState, useRef, useEffect, useLayoutEffect, useMemo, useCallback, useSyncExternalStore } from 'react';
 import { parseWatchMeta, type WatchMeta } from '../missionWatch';
 import { flushSync } from 'react-dom';
 import { createStreamText, useStreamPart, useStreamThinking, useStreamWriting, type StreamText, type StreamView } from '../streamText';
@@ -147,12 +147,15 @@ import { DictationAnnouncer, DictationLine, DictationSetupPopover, MicButton, us
 import { ReactResult, Reaction, ReplyRef, botNameOf, excerptOf, questionMessageId, reactionOf, replyRefOf } from '../reactReply';
 import type { FloorResolveOpts } from '../dev/types';
 import { useAfterRender, useFocusAfterRender } from '../focusAfterRender';
-import { BigModelPicker } from './BigModelPicker';
-import { SkillsSheet } from './SkillsSheet';
-import { customModels } from './ModelPicker';
-import { loadCatalog, rowFor, rowsFromCatalog, rowsFromEngines, type Catalog } from '../modelCatalog';
+import { customModels, rowFor, rowsFromEngines, type PickerRow } from '../modelPick';
 import { familyLabel, type EngineInfo } from '../engines';
 import { readyCustomAccounts, type Profile } from '../profiles';
+
+// new-look-pickers (F, ui-perf budget): the big model picker (with the catalog) and the Skills sheet load on first
+// open, in one chunk, which starts loading when the pointer or focus reaches a chip; the chips stay in the first load.
+const loadPickers = () => import('./composerPickers');
+const ModelPickerPanel = lazy(() => loadPickers().then((m) => ({ default: m.ModelPickerPanel })));
+const SkillsSheet = lazy(() => loadPickers().then((m) => ({ default: m.SkillsSheet })));
 
 // chat-scroll-holds-place: 33q's lazy rows only where they hold still (not WebKit, see lazyRowsHold).
 const LAZY_ROWS = typeof navigator === 'undefined' || lazyRowsHold(navigator.userAgent);
@@ -893,8 +896,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [inputVal, setInputVal] = useState('');
   const [modelOpen, setModelOpen] = useState(false);
   const [skillsOpen, setSkillsOpen] = useState(false);
-  const [catalog, setCatalog] = useState<Catalog | null>(null);
-  const [catalogTried, setCatalogTried] = useState(false);
+  // Once opened, each stays mounted (closed), so it keeps its state and the catalog is read once.
+  const [modelSeen, setModelSeen] = useState(false);
+  const [skillsSeen, setSkillsSeen] = useState(false);
+  const [catalogRows, setCatalogRows] = useState<PickerRow[] | null>(null);
   const focusAfterRender = useFocusAfterRender();
   // Phone (spec A1): keyboard mode while the composer has focus on a touch screen; the composer is two
   // rows while in use. Desktop never changes.
@@ -3215,18 +3220,21 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const chipBot = mentionedBot ?? (home?.kind === 'bot' && home.bot ? activeKwants.find((k) => k.id === home.bot?.id) : undefined);
   const customAccounts = readyCustomAccounts(profilesProp);
   const fallbackRows = enginesProp ? rowsFromEngines(enginesProp, customAccounts.map((p) => ({ id: p.id, name: p.name, models: customModels(p) }))) : null;
-  const pickerRows = catalog ? rowsFromCatalog(catalog) : catalogTried ? fallbackRows : null;
   const botModel = chipBot?.preferred_model || 'auto';
   const botModelPick = parsePick(botModel);
   const modelChipLabel =
     botModel === 'auto'
       ? 'Auto'
-      : rowFor(pickerRows ?? fallbackRows ?? [], botModel, chipBot?.profile_id)?.name ?? botModelPick.model ?? (botModelPick.family && botModelPick.family !== 'auto' ? familyLabel(botModelPick.family) : botModel);
+      : rowFor(catalogRows ?? fallbackRows ?? [], botModel, chipBot?.profile_id)?.name ?? botModelPick.model ?? (botModelPick.family && botModelPick.family !== 'auto' ? familyLabel(botModelPick.family) : botModel);
   const showModelChip = !!chipBot && !!onSetBotModel && enginesProp !== undefined && !ideaMode;
   const showSkillsChip = !!chipBot && !ideaMode;
   const openModelPicker = () => {
     setModelOpen(true);
-    if (!catalogTried) loadCatalog().then((c) => { setCatalog(c); setCatalogTried(true); });
+    setModelSeen(true);
+  };
+  const toggleSkills = () => {
+    setSkillsOpen((o) => !o);
+    setSkillsSeen(true);
   };
   const insertSkill = (text: string) => {
     setInputVal((v) => (v.trim() ? `${v.replace(/\s*$/, ' ')}${text}` : text));
@@ -3864,7 +3872,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </button>
         )}
         {/* new-look-pickers (F): the Skills sheet and the big model picker open above the box. */}
-        {chipBot && (
+        <Suspense fallback={null}>
+        {chipBot && (skillsOpen || skillsSeen) && (
           <SkillsSheet
             open={skillsOpen}
             kwantId={chipBot.id}
@@ -3876,19 +3885,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
             onClose={() => setSkillsOpen(false)}
           />
         )}
-        {chipBot && onSetBotModel && (
-          <BigModelPicker
+        {chipBot && onSetBotModel && (modelOpen || modelSeen) && (
+          <ModelPickerPanel
             open={modelOpen}
             botName={chipBot.name}
             value={botModel}
             profileId={chipBot.profile_id}
-            rows={pickerRows}
-            hasCatalog={!!catalog}
+            fallbackRows={fallbackRows}
+            onCatalogRows={setCatalogRows}
             phone={phone}
             onPick={(value, accountId) => onSetBotModel(chipBot.id, value, accountId)}
             onClose={() => setModelOpen(false)}
           />
         )}
+        </Suspense>
         {/* Phone and desktop (0.8.1 F4): the quiet line sits inside the composer section, right above the box. */}
         {budgetBanner}
         {workingStrip}
@@ -4233,7 +4243,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
               {showSkillsChip && (
                 <button
                   type="button"
-                  onClick={() => setSkillsOpen((o) => !o)}
+                  onClick={toggleSkills}
+                  onPointerEnter={loadPickers}
+                  onFocus={loadPickers}
                   aria-haspopup="dialog"
                   aria-expanded={skillsOpen}
                   title={`${chipBot.name}’s skills`}
@@ -4248,6 +4260,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 <button
                   type="button"
                   onClick={openModelPicker}
+                  onPointerEnter={loadPickers}
+                  onFocus={loadPickers}
                   aria-haspopup="dialog"
                   aria-expanded={modelOpen}
                   aria-label={`Model: ${modelChipLabel}. Change ${chipBot.name}’s model`}

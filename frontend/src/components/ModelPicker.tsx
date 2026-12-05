@@ -2,10 +2,10 @@ import React, { useId } from 'react';
 import { AlertTriangle, ChevronRight, Loader2 } from 'lucide-react';
 import { claudeNeedsSignIn } from '../claudeLogin';
 import { Profile, readyCustomAccounts } from '../profiles';
+import { customModels } from '../modelPick';
 import {
   CustomSource,
   EngineInfo,
-  EngineModel,
   FAMILIES,
   Family,
   FamilyOption,
@@ -33,13 +33,6 @@ interface ModelPickerProps {
   profileId?: string | null;
   onPickAccount?: (profileId: string | null) => void;
 }
-
-/** A ready Custom API account's models, with its own model first when its server doesn't list it. */
-export const customModels = (p: Profile): EngineModel[] => {
-  const listed: EngineModel[] = (p.custom?.models ?? []).map((m) => ({ id: m.id, label: m.label, tier: m.tier, default: m.default }));
-  const own = p.custom?.model;
-  return own && !listed.some((m) => m.id === own) ? [{ id: own, label: own, default: true }, ...listed] : listed;
-};
 
 /** A Custom API option's value: the account and the model, so the same model on two servers stays apart. */
 const SEP = '\n';

@@ -2,15 +2,10 @@
 // (new-look-model-data, #1585). When that route is missing (404, an older server) or fails, the rows come
 // from /api/engines and the Custom API accounts, as ModelPicker's do, with every fact blank (D9, D13):
 // kwant never shows a number it doesn't have.
-import type { Engine } from './profiles';
-import { FAMILY_OF, encodePick, familyLabel, familyOptions, parsePick, type CustomSource, type EngineId, type EngineInfo, type EngineModel, type Family } from './engines';
+import { FAMILY_OF, encodePick, familyLabel, type EngineId } from './engines';
+import { LOCAL_GROUP, NO_ABILITIES, type CatalogAbilities, type PickerRow } from './modelPick';
 
-export interface CatalogAbilities {
-  vision: boolean | null;
-  tools: boolean | null;
-  reasoning: boolean | null;
-  web: boolean | null;
-}
+export * from './modelPick';
 
 /** One `models[]` entry of GET /api/models/catalog (new-look-model-data impl.md §3). */
 export interface CatalogModel {
@@ -55,35 +50,6 @@ export async function loadCatalog(fetcher: typeof fetch = fetch): Promise<Catalo
   }
 }
 
-export interface PickerRow {
-  /** Unique in the list. */
-  key: string;
-  /** What preferred_model becomes: the same value ModelPicker writes. */
-  value: string;
-  /** Custom API: the account the pick pins (ModelPicker's onPickAccount). */
-  accountId?: string;
-  family: Family;
-  modelId: string;
-  name: string;
-  /** The small line: "Anthropic · Claude Code", "LM Studio · no catalog data". */
-  line: string;
-  group: string;
-  where: 'cloud' | 'local' | null;
-  priceIn: number | null;
-  priceOut: number | null;
-  /** "list" prices are API prices; a CLI on a subscription pays them only on the API. */
-  basis: 'list' | 'local' | null;
-  viaCli: boolean;
-  context: number | null;
-  maxOutput: number | null;
-  speed: number | null;
-  abilities: CatalogAbilities;
-  ready: boolean;
-  isDefault: boolean;
-  source: string | null;
-  checkedOn: string | null;
-}
-
 const PROVIDERS: Record<string, string> = {
   anthropic: 'Anthropic',
   openai: 'OpenAI',
@@ -95,7 +61,6 @@ const PROVIDERS: Record<string, string> = {
   qwen: 'Qwen',
   alibaba: 'Alibaba',
 };
-export const LOCAL_GROUP = 'On this machine';
 
 const ENGINE_NAMES: Partial<Record<EngineId, string>> = {
   claude: 'Claude Code',
@@ -109,7 +74,6 @@ const ENGINE_NAMES: Partial<Record<EngineId, string>> = {
 };
 
 const providerName = (p: string) => PROVIDERS[p.toLowerCase()] ?? p.charAt(0).toUpperCase() + p.slice(1);
-const NO_ABILITIES: CatalogAbilities = { vision: null, tools: null, reasoning: null, web: null };
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
 /** Rows from the catalog: one per model a family (or a Custom API account) offers; the first engine wins. */
@@ -154,41 +118,6 @@ export function rowsFromCatalog(catalog: Catalog): PickerRow[] {
   return out;
 }
 
-/** Rows without a catalog: what /api/engines offers, every fact blank. */
-export function rowsFromEngines(engines: EngineInfo[], custom: Array<CustomSource & { id: string }>): PickerRow[] {
-  const blank = (family: Family, m: EngineModel, group: string, line: string, accountId?: string): PickerRow => ({
-    key: accountId ? `custom:${accountId}:${m.id}` : `${family}:${m.id}`,
-    value: encodePick(family, m.id),
-    accountId,
-    family,
-    modelId: m.id,
-    name: m.label || m.id,
-    line,
-    group,
-    where: family === 'ollama' ? 'local' : null,
-    priceIn: null,
-    priceOut: null,
-    basis: null,
-    viaCli: false,
-    context: null,
-    maxOutput: null,
-    speed: null,
-    abilities: NO_ABILITIES,
-    ready: true,
-    isDefault: m.default,
-    source: null,
-    checkedOn: null,
-  });
-  const out: PickerRow[] = [];
-  for (const o of familyOptions(engines, custom)) {
-    if (o.id === 'custom') continue;
-    const group = o.id === 'ollama' ? LOCAL_GROUP : o.label;
-    for (const m of o.models) out.push(blank(o.id, m, group, o.via.join(', ')));
-  }
-  for (const a of custom) for (const m of a.models) out.push(blank('custom', m, a.name, a.name, a.id));
-  return out;
-}
-
 export interface Filters {
   where: 'all' | 'cloud' | 'local';
   vision: boolean;
@@ -215,14 +144,6 @@ export function groupRows(rows: PickerRow[]): Array<{ name: string; rows: Picker
   const groups = new Map<string, PickerRow[]>();
   for (const r of rows) groups.set(r.group, [...(groups.get(r.group) ?? []), r]);
   return [...groups.entries()].map(([name, list]) => ({ name, rows: list })).sort((a, b) => Number(a.name === LOCAL_GROUP) - Number(b.name === LOCAL_GROUP));
-}
-
-/** The row a bot's preferred_model (and pinned account) points at, if it's offered. */
-export function rowFor(rows: PickerRow[], value: string, profileId?: string | null): PickerRow | undefined {
-  const pick = parsePick(value);
-  if (!pick.family || pick.family === 'auto' || !pick.model) return undefined;
-  const same = rows.filter((r) => r.family === pick.family && r.modelId === pick.model);
-  return same.find((r) => !r.accountId || r.accountId === profileId) ?? same[0];
 }
 
 // ---------- formatting: a null is a blank cell, never a guess ----------
@@ -257,18 +178,4 @@ export function sourceHost(url: string | null): string {
   } catch {
     return '';
   }
-}
-
-/**
- * The profile_id to send with a model pick: the picked account (Custom API), null to drop a pinned account that
- * belongs to another family, or undefined to leave the pin as it is. A profile's engine (claude, codex, grok,
- * mistral, custom) is already a family id, so it is compared as is, never looked up in FAMILY_OF (keyed by engine
- * ids such as mistral_api). Auto keeps the pin; Ollama, having no accounts, drops it.
- */
-export function pinAfterPick(pinnedEngine: Engine | null | undefined, value: string, accountId?: string): string | null | undefined {
-  if (accountId) return accountId;
-  if (!pinnedEngine) return undefined;
-  const family = parsePick(value).family;
-  if (!family || family === 'auto') return undefined;
-  return family === pinnedEngine ? undefined : null;
 }

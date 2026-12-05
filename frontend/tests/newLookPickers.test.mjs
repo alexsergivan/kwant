@@ -367,3 +367,13 @@ test('Mira 8: the phone Skills category row keeps the chips 44 px (no vertical c
   assert.ok(!row.classList.contains('pb-1'));
   s.done();
 });
+
+test('ui-perf: the picker, the Skills sheet, the catalog and ModelPicker stay out of the first load', async () => {
+  const { readFileSync } = await import('node:fs');
+  const chat = readFileSync(new URL('../src/components/ChatView.tsx', import.meta.url), 'utf8');
+  for (const mod of ['./BigModelPicker', './SkillsSheet', '../modelCatalog', './ModelPicker', './composerPickers'])
+    assert.doesNotMatch(chat, new RegExp(`^import [^;]*from '${mod.replace(/[./]/g, '\\$&')}'`, 'm'), mod);
+  assert.match(chat, /lazy\(\(\) => loadPickers\(\)/);
+  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  assert.doesNotMatch(app, /from '\.\/modelCatalog'/);
+});
