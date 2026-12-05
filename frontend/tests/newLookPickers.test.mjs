@@ -388,3 +388,22 @@ test('ui-perf: the picker, the Skills sheet, the catalog and ModelPicker stay ou
   const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
   assert.doesNotMatch(app, /from '\.\/modelCatalog'/);
 });
+
+test('Mira 10: on phone the composer hints row wraps (Answers, Skills, Model, Steps) with a 16 px row gap; desktop stays one row', async () => {
+  const orig = g.window.matchMedia;
+  const phoneMM = (q) => ({ ...orig(q), matches: /max-width/.test(q) });
+  try {
+    g.window.matchMedia = g.matchMedia = phoneMM;
+    const p = await mount(h(m.ChatView, chatProps({ onSetBotModel: noop })));
+    const row = p.host.querySelector('[data-composer-hints]');
+    assert.match(row.className, /flex-wrap/);
+    assert.match(row.className, /gap-y-4/);
+    p.done();
+  } finally {
+    g.window.matchMedia = g.matchMedia = orig;
+  }
+  const d = await mount(h(m.ChatView, chatProps({ onSetBotModel: noop })));
+  const row = d.host.querySelector('[data-composer-hints]');
+  assert.doesNotMatch(row.className, /flex-wrap|gap-y-4/);
+  d.done();
+});

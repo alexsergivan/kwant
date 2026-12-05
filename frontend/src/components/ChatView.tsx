@@ -4234,9 +4234,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
             {ideaLine}
           </p>
         )}
-        {/* Under the field: who will answer, and what the field understands */}
+        {/* Under the field: who will answer, and what the field understands. Phone (Mira 10): up to four chips
+            (Answers, Skills, Model, Steps) wrap, and gap-y-4 keeps their 44 px hit areas apart. */}
         <div
-          className={`${chatHidden ? 'max-w-3xl' : 'max-w-4xl'} mx-auto mt-1.5 px-1 flex items-center justify-start gap-3 text-meta text-zinc-400${kbd || (!showAnswers && !showModelChip && !showSkillsChip && (!showHintText || chatHidden)) ? ' hidden' : ''}`}
+          className={`${chatHidden ? 'max-w-3xl' : 'max-w-4xl'} mx-auto mt-1.5 px-1 flex items-center justify-start gap-3${phone ? ' flex-wrap gap-y-4' : ''} text-meta text-zinc-400${kbd || (!showAnswers && !showModelChip && !showSkillsChip && (!showHintText || chatHidden)) ? ' hidden' : ''}`}
           data-composer-hints
         >
           {showAnswers && (
