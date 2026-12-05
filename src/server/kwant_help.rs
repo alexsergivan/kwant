@@ -288,7 +288,8 @@ pub async fn tool_call(state: &AppState, scope: &super::continuity::SelfScope, a
     if question.is_empty() {
         return ("question is required: the person's question about kwant".into(), true);
     }
-    let screen = screen_arg(&args["screen"]);
+    // The bot's own `screen` wins; without a valid one, the screen the person asked from (Pip's turn)
+    let screen = screen_arg(&args["screen"]).or_else(|| scope.guide_screen.clone());
     (answer_on(question, screen.as_ref(), live(state, &scope.kwant_id).await, kit_registered).to_string(), false)
 }
 

@@ -7,7 +7,8 @@
 //!   newest first, without the spec or the screens
 //! - `POST   /api/pocket-kits`              `{code, version?}` → 201 `{id, title, version, source: "mine", created_at}`:
 //!   a copy of that version (or the live one) of a made pocket. 409 `not_checked` for a version
-//!   that didn't pass its check, 409 `too_many_kits` past [`MAX_MADE_KITS`]
+//!   that didn't pass its check, 409 `too_many_kits` past [`MAX_MADE_KITS`]. pa12 IM8: a version
+//!   copied from an imported kit saves as `source: "imported"`, so the label isn't laundered
 //! - `POST   /api/pocket-kits/import`       a kit file (below, at most 512 KB) → 201 the same, `source: "imported"`
 //! - `DELETE /api/pocket-kits/:id`          204; pockets made from it keep their own copy
 //! - `GET    /api/pocket-kits/:id/file`     the kit file, as a download
@@ -156,7 +157,9 @@ async fn save(State(state): State<AppState>, Json(req): Json<SaveRequest>) -> PR
             spec: row.spec,
             docs: docs.to_string(),
             hashes: row.hashes,
-            source: MINE.into(),
+            // pa12 IM8: a version copied from an imported kit stays `imported` when saved, so a
+            // pocket made from the saved kit still tells guests it came from a file
+            source: if row.made_by.as_deref() == Some(IMPORTED_BY) { IMPORTED } else { MINE }.into(),
             created_at: Utc::now(),
         },
     )

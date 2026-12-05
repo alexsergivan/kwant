@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
-import { Boxes, Check, ChevronLeft, ChevronRight, Loader2, MessageSquare, Plus, Power, QrCode, WandSparkles, X } from 'lucide-react';
+import { Boxes, Check, ChevronLeft, ChevronRight, Eye, Loader2, MessageSquare, Plus, Power, QrCode, Share2, WandSparkles, X } from 'lucide-react';
 import { ModernAvatar } from './ModernAvatar';
 import { useEscapeLayer } from '../escape';
 import { askAbout } from './results/SmartResult';
@@ -7,6 +7,7 @@ import { pocketApi, type PocketCard } from '../pocketApi';
 import { pocketEnded } from '../deskThread';
 import { pocketSaveError } from '../pocketSetting';
 import { MadeCard, MyKits } from './PocketKits';
+import { PocketGuestPreview, PocketShareSheet } from './PocketShareSheet';
 import {
   MAKING,
   NOT_SENT,
@@ -47,8 +48,9 @@ import {
 } from '../pocketGallery';
 
 // kg1 pocket-gallery (design.md B.1-B.4, B.7). The gallery (step 1), at most 3 questions (step 2) and Make it,
-// which sends one prefilled message to the chat's bot through the composer's own send path. The share sheet
-// (step 3) is kg1b; until then the bot's pocket card in the chat carries the QR.
+// which sends one prefilled message to the chat's bot through the composer's own send path. Step 3 (kg1b): the sheet
+// stays open on a done state that waits for the new pocket app on the box, then offers Share (the QR, PocketShareSheet)
+// and Try as a guest, timed from the Make it tap.
 
 // ---------------------------------------------------------------------------------------------------------------
 // `pocket_apps`, `pocket_kits` and `pocket_make` from GET /api/settings, shared by the sheet and the page.
@@ -118,7 +120,7 @@ export const KitCreature: React.FC<{ kit: GalleryKit; size: number }> = ({ kit, 
 );
 
 /** 3 dashes (24×3, active sky-400) and "n of 3". */
-const Steps: React.FC<{ at: 1 | 2 }> = ({ at }) => (
+const Steps: React.FC<{ at: 1 | 2 | 3 }> = ({ at }) => (
   <span className="flex shrink-0 items-center gap-1.5 text-meta text-zinc-400" aria-label={`Step ${at} of 3`} data-steps={at}>
     {[1, 2, 3].map((n) => (
       <span key={n} aria-hidden="true" className={`h-[3px] w-6 rounded-full ${n <= at ? 'bg-sky-400' : 'bg-zinc-700'}`} />
@@ -623,7 +625,100 @@ export interface PocketGallerySheetProps {
   now?: Date;
 }
 
-type Step = { at: 'gallery' } | { at: 'describe'; text: string } | { at: 'kit'; x: Answers };
+/** Step 3: Make it went through. `kit` null for Describe (any new pocket counts); `before` the codes already there. */
+type MadeStep = { at: 'made'; kit: string | null; before: Set<string> | null; startedAt: number };
+type Step = { at: 'gallery' } | { at: 'describe'; text: string } | { at: 'kit'; x: Answers } | MadeStep;
+
+/** How often the done state asks the box for the new pocket, and when it stops waiting. */
+export const MADE_POLL_MS = 3000;
+export const MADE_WAIT_MS = 3 * 60_000;
+/** A quiz is still writing or checking: its QR comes after the checks. */
+const NOT_READY = new Set(['writing', 'checking', 'dry_run_stopped']);
+
+/** The new pocket on the box: not in `before`, the kit asked for (any kit for Describe), made since the tap. */
+export function newPocket(list: PocketCard[], step: Pick<MadeStep, 'kit' | 'before' | 'startedAt'>): PocketCard | null {
+  const since = step.startedAt - 5000;
+  const fresh = list.filter((p) => {
+    if (step.before ? step.before.has(p.code) : p.created_at ? Date.parse(p.created_at) < since : true) return false;
+    return step.kit === null || p.kit === step.kit;
+  });
+  return fresh[0] ?? null;
+}
+
+/** Step 3: waits for the pocket, then Share and Try as a guest. */
+const MadeDone: React.FC<{ step: MadeStep; botName: string; onClose: () => void }> = ({ step, botName, onClose }) => {
+  const [found, setFound] = useState<PocketCard | null>(null);
+  const [late, setLate] = useState(false);
+  const [open, setOpen] = useState<'share' | 'guest' | null>(null);
+  const ready = found !== null && !NOT_READY.has(found.state);
+  useEffect(() => {
+    if (ready) return;
+    let on = true;
+    let timer: number | undefined;
+    const tick = async () => {
+      try {
+        const l = await pocketApi.list();
+        if (!on) return;
+        const p = newPocket(l.pockets ?? [], step);
+        if (p) setFound(p);
+        if (p && !NOT_READY.has(p.state)) return;
+      } catch {
+        /* a missed read: ask again */
+      }
+      if (!on) return;
+      if (Date.now() - step.startedAt > MADE_WAIT_MS) setLate(true);
+      timer = window.setTimeout(tick, MADE_POLL_MS);
+    };
+    void tick();
+    return () => {
+      on = false;
+      window.clearTimeout(timer);
+    };
+  }, [step, ready]);
+  const share = found && { code: found.code, title: found.title, kit: found.kit, opens_at: found.opens_at };
+  return (
+    <div className="space-y-4" data-made-done={ready ? 'ready' : found ? 'checking' : 'waiting'}>
+      {ready && found ? (
+        <div className="flex items-center gap-3 rounded-2xl border border-hairline-strong bg-surface-raised px-4 py-3.5">
+          <KitCreature kit={galleryKit(found.kit)} size={32} />
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-body font-bold text-zinc-50 sm:text-body">{found.title}</p>
+            <p className="flex items-center gap-1.5 text-ui text-ok sm:text-ui" role="status">
+              <Check size={14} aria-hidden="true" />
+              Made. Guests can join now.
+            </p>
+          </div>
+        </div>
+      ) : (
+        <p role="status" className="flex items-start gap-2.5 rounded-2xl border border-hairline-strong bg-surface-raised px-4 py-3.5 text-body leading-[22px] text-zinc-200 sm:text-ui sm:leading-5">
+          <Loader2 size={16} className="mt-0.5 shrink-0 text-sky-300 motion-safe:animate-spin" aria-hidden="true" />
+          <span className="min-w-0">
+            {found
+              ? `${found.title}: checking it before guests can join. Share turns on when it's ready.`
+              : late
+                ? `${botName} is taking a while. Its card in your chat shows the QR when it's ready.`
+                : `Sent to ${botName}. Your pocket app shows here when it's made.`}
+          </span>
+        </p>
+      )}
+      <div className="flex flex-col gap-2 sm:flex-row">
+        <button type="button" disabled={!ready} onClick={() => setOpen('share')} className={`${btnPrimary} min-h-[52px] flex-1 text-body sm:min-h-11 sm:text-body`} data-action="share">
+          <Share2 size={18} aria-hidden="true" />
+          Share
+        </button>
+        <button type="button" disabled={!ready} onClick={() => setOpen('guest')} className={`${btnQuiet} min-h-[52px] px-4 text-body sm:min-h-11 sm:text-ui`} data-action="try-as-guest">
+          <Eye size={16} aria-hidden="true" />
+          Try as a guest
+        </button>
+        <button type="button" onClick={onClose} className={`${btnQuiet} min-h-[52px] px-4 text-body sm:min-h-11 sm:text-ui`} data-action="done">
+          Done
+        </button>
+      </div>
+      {open === 'share' && share && <PocketShareSheet pocket={share} startedAt={step.startedAt} onClose={() => setOpen(null)} />}
+      {open === 'guest' && share && <PocketGuestPreview pocket={share} onClose={() => setOpen(null)} />}
+    </div>
+  );
+};
 
 export const PocketGallerySheet: React.FC<PocketGallerySheetProps> = ({ botName, channel, phone, startKit, startDescribe, send, onClose, onSent, now: fixedNow }) => {
   const s = usePocketSettings();
@@ -671,6 +766,13 @@ export const PocketGallerySheet: React.FC<PocketGallerySheetProps> = ({ botName,
 
   const make = async () => {
     if (!ready || sending || !kitOn) return;
+    const startedAt = Date.now();
+    const madeKit = step.at === 'kit' ? step.x.kit : null;
+    // What's on the box before the send, so step 3 knows the new one (a failed read falls back to the made-at time).
+    const before = pocketApi.list().then(
+      (l) => new Set((l.pockets ?? []).map((p) => p.code)),
+      () => null,
+    );
     setPhase({ s: 'sending', slow: false });
     const t = window.setTimeout(() => setPhase((p) => (p.s === 'sending' ? { s: 'sending', slow: true } : p)), SLOW_MS);
     let r: SendResult;
@@ -685,16 +787,38 @@ export const PocketGallerySheet: React.FC<PocketGallerySheetProps> = ({ botName,
       return;
     }
     onSent?.();
-    onClose();
+    setPhase({ s: 'edit' });
+    setStep({ at: 'made', kit: madeKit, before: await before, startedAt });
   };
   const askInChat = () => {
     askAbout(text);
     onClose();
   };
 
-  const kit = step.at === 'kit' ? galleryKit(step.x.kit) : null;
+  const kit = step.at === 'kit' ? galleryKit(step.x.kit) : step.at === 'made' && step.kit ? galleryKit(step.kit) : null;
   const header =
-    step.at === 'gallery' ? (
+    step.at === 'made' ? (
+      <div className="flex items-start gap-3">
+        {kit ? (
+          <KitCreature kit={kit} size={40} />
+        ) : (
+          <span className="grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-sky-500/25 text-sky-200" aria-hidden="true">
+            <WandSparkles size={22} />
+          </span>
+        )}
+        <div className="min-w-0 flex-1">
+          <h2 id={titleId} className="text-title font-bold leading-7 text-zinc-50 sm:text-body">
+            {kit ? `Your ${kit.name.toLowerCase()}` : 'Your pocket app'}
+          </h2>
+          <div className="mt-1">
+            <Steps at={3} />
+          </div>
+        </div>
+        <button type="button" aria-label="Close" onClick={onClose} className="-mr-1 grid h-11 w-11 shrink-0 place-items-center rounded-xl text-zinc-300 hover:bg-surface-overlay hover:text-zinc-50 kw-focus">
+          <X size={20} aria-hidden="true" />
+        </button>
+      </div>
+    ) : step.at === 'gallery' ? (
       <div className="flex items-start gap-3">
         <div className="min-w-0 flex-1">
           <h2 id={titleId} className="text-title font-bold leading-7 text-zinc-50 sm:text-body">
@@ -742,7 +866,9 @@ export const PocketGallerySheet: React.FC<PocketGallerySheetProps> = ({ botName,
     );
 
   const body =
-    step.at === 'gallery' ? (
+    step.at === 'made' ? (
+      <MadeDone step={step} botName={botName} onClose={onClose} />
+    ) : step.at === 'gallery' ? (
       <div className="space-y-3">
         <OffBar s={s} justOn={justOn} onTurnedOn={setJustOn} />
         {s.failed && <p className="text-ui text-zinc-400">Couldn’t read which pocket apps are on. Showing what this kwant can make.</p>}
@@ -771,7 +897,7 @@ export const PocketGallerySheet: React.FC<PocketGallerySheetProps> = ({ botName,
     );
 
   const dock =
-    step.at === 'gallery' ? null : (
+    step.at === 'gallery' || step.at === 'made' ? null : (
       <div className="border-t border-hairline bg-surface-side px-4 pb-[max(12px,env(safe-area-inset-bottom))] pt-3 sm:rounded-b-2xl sm:px-5" data-dock>
         <p className="mb-2 flex items-start gap-2 text-ui leading-5 text-zinc-300 sm:text-meta" data-sends>
           <MessageSquare size={16} className="mt-0.5 shrink-0 text-zinc-400" aria-hidden="true" />

@@ -765,6 +765,18 @@ pub struct SendChatPayload {
     /// `client_message_id`, so a racing duplicate can answer with it. Set only by the server.
     #[serde(skip)]
     pub message_id: Option<String>,
+    /// df6c: the path a two-path Framework's change takes when this message starts one: "all" or
+    /// "fewer". Absent (or anything else) leaves it to the lead ("Lead picks"). Kept on the saved
+    /// message's `meta.steps_path` for the stage engine; ignored by a one-path Framework and by a
+    /// message in an open change (see `stage_engine::start_path`).
+    #[serde(default)]
+    pub steps_path: Option<String>,
+    /// pip-smarter P2: the screen the Pip panel shows, `{id, path[]}`. Kept as `Value` so a bad
+    /// one never fails the send: a valid one ([`super::guide::screen_from`]) is saved in the
+    /// person's message `meta` (never its text) and only the space's Pip reads it; anything
+    /// else is dropped.
+    #[serde(default)]
+    pub guide_screen: Option<serde_json::Value>,
 }
 
 pub(super) async fn get_configured_key(db: &crate::db::Database, target_model: &str) -> Option<String> {
@@ -2364,7 +2376,7 @@ impl TurnOpts {
     }
 
     pub(super) fn no_park(&self) -> bool {
-        self.retried || self.discussion.is_some() || self.no_tools || self.fresh_eyes || self.purpose.as_deref() == Some(super::dev::tickets::BRIEF_PURPOSE)
+        self.retried || self.discussion.is_some() || self.no_tools || self.fresh_eyes || super::dev::reading_purpose(self.purpose.as_deref())
     }
 
     /// The link to open in the bot browser before the turn: only a full link in the person's own
@@ -2487,7 +2499,7 @@ fn turn_plan(opts: &TurnOpts, current: Option<&Message>, recent: &[&str], git_re
     let person = current.filter(|m| opts.nav_prompt.is_some() && is_persons(m));
     crate::router::delivery::plan_for_turn(crate::router::delivery::TurnPlanInput {
         no_tools: opts.no_tools,
-        read_only: opts.purpose.as_deref() == Some(super::dev::tickets::BRIEF_PURPOSE),
+        read_only: super::dev::reading_purpose(opts.purpose.as_deref()),
         fresh_eyes: opts.fresh_eyes,
         carried: opts
             .delivery
@@ -3207,7 +3219,7 @@ async fn run_kwant_turn_inner(
         // tier. Its plan by `delivery::plan_for_turn`'s rules: the carried one, else the job's plan
         // for the person's message this turn answers, else that message's words. A prompt kwant or a
         // bot wrote (hand-off, routine, mission, decide round) answers no message: no plan, no floor
-        let read_only = opts.purpose.as_deref() == Some(super::dev::tickets::BRIEF_PURPOSE);
+        let read_only = super::dev::reading_purpose(opts.purpose.as_deref());
         let newest = if opts.fresh_eyes { Vec::new() } else { db.list_messages(&tag.context_id, 1).await.unwrap_or_default() };
         let answered = super::delivery_plan::answered_message(newest.last(), &prompt);
         let job_plan = super::delivery_plan::plan_for_answer(&scope.job_id, answered.map(|m| m.id.as_str()));
@@ -3308,6 +3320,7 @@ async fn run_kwant_turn_inner(
             sandbox_target: Some(sandbox_target.clone()),
             repeats: Default::default(),
             folder_tools: Default::default(),
+            guide_screen: None,
         };
         // A replay works in its own scratch browser and asks nobody
         let _turn_on_browser = opts.rehearse.is_none().then(|| state.human_steps.track_turn(&sandbox_target, turn_scope.clone()));
@@ -3443,6 +3456,12 @@ async fn run_kwant_turn_inner(
         if let Some(note) = super::reactions::feedback_note(&db, &context_id, &target_kwant.name).await {
             final_prompt.push_str(&note);
         }
+        // pip-smarter P2: Pip's turn knows which screen the person sent it from (the panel's
+        // `guide_screen`); this turn only, never in the saved text, and no other bot gets it
+        let guide_screen = super::guide::turn_screen(state, target_kwant, current_message.as_ref()).await;
+        if let Some(screen) = &guide_screen {
+            final_prompt.push_str(&format!("\n\n[{}]", super::guide::screen_line(screen)));
+        }
 
         // A routed model id like "claude-sonnet" still runs on Claude's accounts, never
         // straight on this machine's login
@@ -3457,7 +3476,9 @@ async fn run_kwant_turn_inner(
         }
         let attempts: Vec<Option<LlmProfile>> = std::mem::take(&mut global.attempts);
         // The agents' own continuity tools, for engines that can call MCP tools
-        let self_scope = (engine.is_some() && !opts.no_tools && super::continuity::agent_tools_enabled(state).await).then(|| turn_scope.clone());
+        // pip-smarter P2: the turn's screen is the default `screen` of its kwant_help calls
+        let self_scope = (engine.is_some() && !opts.no_tools && super::continuity::agent_tools_enabled(state).await)
+            .then(|| super::continuity::SelfScope { guide_screen: guide_screen.clone().map(Into::into), ..turn_scope.clone() });
         let browser_sign_in = self_scope.as_ref().is_some_and(super::continuity::offers_browser_sign_in);
         // space-docs-for-every-bot: the space_docs tool exists only where the own tools do
         let own_tools = self_scope.is_some();
@@ -3647,7 +3668,8 @@ async fn run_kwant_turn_inner(
         // Dev mode brief (J7) runs on Claude, whose hook holds every call to reading, or on Codex,
         // in its own read-only sandbox with the gateway's calls held the same way; never on an
         // engine that can be neither gated nor sandboxed, and never retried on one
-        let brief_turn = opts.purpose.as_deref() == Some(super::dev::tickets::BRIEF_PURPOSE);
+        // A project map drawing is held the same way
+        let brief_turn = super::dev::reading_purpose(opts.purpose.as_deref());
         let rehearse_blocked = if brief_turn {
             !engine.is_some_and(super::dev::tickets::brief_engine) || mcp_turn.is_none()
         } else {
@@ -3683,7 +3705,11 @@ async fn run_kwant_turn_inner(
             gave_up = Some(text);
         } else if attempts.is_empty() {
             let text = if brief_turn && (rehearse_blocked || had_attempts) {
-                super::dev::tickets::engine_refused_line(&target_kwant.name)
+                if opts.purpose.as_deref() == Some(super::dev::map::draw::MAP_PURPOSE) {
+                    super::dev::map::draw::engine_refused_line(&target_kwant.name)
+                } else {
+                    super::dev::tickets::engine_refused_line(&target_kwant.name)
+                }
             } else if rehearse_blocked {
                 format!("⚠️ [{}] A skill replay runs only on Claude, with kwant's tool checks on.", target_kwant.name)
             } else {
@@ -4606,6 +4632,10 @@ pub async fn send_chat(
             merge_meta(&mut payload.meta, Some(&json!({ SENT_BY_BOT_NAME: name, SENT_BY_KWANT_ID: id })));
         }
     }
+    // pip-smarter P2: the Pip panel's screen rides in the person's message meta, only when valid
+    if let Some(screen) = payload.guide_screen.take().filter(|_| from_person).as_ref().and_then(super::guide::screen_from) {
+        merge_meta(&mut payload.meta, Some(&json!({ super::guide::SCREEN_META_KEY: screen })));
+    }
     // The composer's `/idea <text>` goes in the idea jar: no message is saved, no bot sees it
     if let Some(text) = super::idea_jar::slash_idea(&payload.prompt) {
         return idea_from_chat(&state, &headers, &payload, text, from_person).await;
@@ -4973,6 +5003,10 @@ async fn send_chat_routed(
     merge_meta(&mut user_meta, payload.meta.as_ref());
     if !from_person {
         user_meta.get_or_insert_with(|| json!({}))[SENT_BY_BOT] = json!(true);
+    }
+    // df6c: the person's "Steps for your next message" pick rides on their message to the stage engine
+    if let Some(path) = super::stage_engine::steps_path(payload.steps_path.as_deref()).filter(|_| from_person) {
+        user_meta.get_or_insert_with(|| json!({}))[super::stage_engine::STEPS_PATH_KEY] = json!(path);
     }
     let user_extra = MessageExtra { thread_id: None, meta: user_meta };
     let saved_user_msg = state
