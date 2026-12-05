@@ -89,7 +89,7 @@ import { IdeaDropToast, type IdeaDropToastState } from './components/IdeaDropToa
 import { JAR_DROPPED, JAR_SEND_FAILED, ideaSendOutcome, useJarWobble, wobbleJar } from './ideaShell';
 import { Bot, HelpCircle, Inbox, ListChecks, Loader2, MessageSquare, Settings } from 'lucide-react';
 import { TG_EVENT, TelegramEventDetail, forThisSpace } from './telegram';
-import { approvalAction } from './components/ModernApprovalCard';
+import { approvalAction, grantOf } from './components/ModernApprovalCard';
 import { ChatApproval, OpenChat, addSettled, keepAllowedOnce, keepDenied, refusedFromRecords, settledByTime, settledFromRecords, withdrawApproval, approvalFromEvent, lateAnswerText, markApprovalWaiting, approvalsForChat, approvalsFromAway, awayTitle, syncApprovals, upsertApproval, withoutApproval } from './approvals';
 import type { AgentFormData } from './components/NewAgentModal';
 import { NewTeamModal } from './components/NewTeamModal';
@@ -2490,7 +2490,9 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         else if (decision !== 'deny') {
           // A late Allow resumes the bot; an Always allow on a card with a grant saved it bot-wide (lighter approvals part 2).
           const bot = typeof card?.details.kwant_name === 'string' ? card.details.kwant_name : null;
-          const text = lateAnswerText(await res.json().catch(() => null), bot);
+          // #1712: the reply has no grant_saved; the card's own always_allow says what was saved.
+          const saved = decision === 'always_allow' && card ? grantOf(card) : null;
+          const text = lateAnswerText(await res.json().catch(() => null), bot, saved);
           if (text) pushToast(card?.waiting ? 'Card answered' : 'Always allowed', text);
         }
         refreshAwayCount(300);

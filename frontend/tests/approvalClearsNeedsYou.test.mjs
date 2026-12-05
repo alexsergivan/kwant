@@ -26,6 +26,7 @@ const m = await loadBundled(`
   export { needsYouRows } from './src/chatsTab';
   export { NeedsYouStrip } from './src/components/NeedsYouStrip';
   export { keepAllowedOnce, keepDenied } from './src/approvals';
+  export { grantOf } from './src/components/ModernApprovalCard';
 `);
 
 // App.tsx's handleResolveApproval, as written, made callable with App's pieces passed in.
@@ -34,7 +35,7 @@ const start = app.indexOf('const handleResolveApproval = async (');
 assert.ok(start > 0, 'App.tsx has handleResolveApproval');
 const end = app.indexOf('\n  };\n', start) + '\n  };\n'.length;
 const { code: handlerJs } = await transform(`${app.slice(start, end)}\n`, { loader: 'ts' });
-const DEPS = ['haptic', 'fetch', 'resolveBody', 'pushToast', 'pendingApprovals', 'dropApproval', 'lateAnswerText', 'refreshAwayCount', 'setClearedAsks', 'clearAnswered', 'console', 'setSettledApprovals', 'keepAllowedOnce', 'keepDenied', 'noteAllowed'];
+const DEPS = ['haptic', 'fetch', 'resolveBody', 'pushToast', 'pendingApprovals', 'dropApproval', 'lateAnswerText', 'refreshAwayCount', 'setClearedAsks', 'clearAnswered', 'console', 'setSettledApprovals', 'keepAllowedOnce', 'keepDenied', 'noteAllowed', 'grantOf'];
 const makeHandler = new Function(...DEPS, `${handlerJs}\nreturn handleResolveApproval;`);
 
 const NOW = Date.parse('2026-11-21T03:30:00Z');
@@ -55,7 +56,7 @@ function rig(awayList, respond) {
   const fetch = async () => respond();
   const handler = makeHandler(() => {}, fetch, m.away.resolveBody, (t, b) => s.toasts.push([t, b]), s.cards,
     (id) => { s.cards = s.cards.filter((c) => c.id !== id); }, () => null, (ms) => s.refetches.push(ms), setClearedAsks, m.away.clearAnswered,
-    { error: () => {} }, setSettledApprovals, m.keepAllowedOnce, m.keepDenied, () => { s.allowsNoted++; });
+    { error: () => {} }, setSettledApprovals, m.keepAllowedOnce, m.keepDenied, () => { s.allowsNoted++; }, m.grantOf);
   // App.tsx: awayItems = awayList minus clearedAsks; the strip is asksHere(awayItems, here); the sidebar rows needsYouRows(awayItems, ...).
   const items = () => s.awayList.filter((i) => !s.cleared.has(i.id));
   s.asks = () => m.asksHere(items(), HERE);

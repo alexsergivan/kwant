@@ -4,6 +4,7 @@
 
 import { approvalAction, homeView, type PendingApproval } from './components/ModernApprovalCard';
 import type { AwayItem, AwayLink } from './away';
+import { grantParts, grantText } from './alwaysAllowed';
 
 /** A card plus where it belongs: the asking bot and, when the server knows it, the conversation. */
 export interface ChatApproval extends PendingApproval {
@@ -75,15 +76,17 @@ export function approvalLine(item: AwayItem): string | null {
 
 /**
  * What to tell the person after they answered a card. A late Allow on a still-open card starts
- * the bot again (`resumed: "new_turn"`); otherwise null (nothing worth saying).
+ * the bot again (`resumed: "new_turn"`); an Always allow on a card with a grant saved it for the bot in every chat and
+ * routine: `saved` is that card's `always_allow` (the reply no longer carries `grant_saved`, #1712, but one that does
+ * still counts). Otherwise null (nothing worth saying).
  */
-export function lateAnswerText(reply: unknown, bot: string | null): string | null {
-  if (!reply || typeof reply !== 'object') return null;
-  const r = reply as { resumed?: unknown; reason?: unknown; grant_saved?: unknown };
+export function lateAnswerText(reply: unknown, bot: string | null, saved?: { kind?: string; value?: string; label?: string | null } | null): string | null {
+  const r = (reply && typeof reply === 'object' ? reply : {}) as { resumed?: unknown; reason?: unknown; grant_saved?: unknown };
+  if (!reply && !saved) return null;
   const who = bot ?? 'The bot';
-  // Lighter approvals part 2: Always allow on a card with a grant saved it for this bot in every chat.
-  const g = r.grant_saved && typeof r.grant_saved === 'object' ? (r.grant_saved as { label?: unknown }) : null;
-  const what = g && typeof g.label === 'string' && g.label.trim() ? g.label.trim() : null;
+  const g = r.grant_saved && typeof r.grant_saved === 'object' ? (r.grant_saved as { kind?: unknown; value?: unknown; label?: unknown }) : saved ?? null;
+  const str = (x: unknown) => (typeof x === 'string' ? x : null);
+  const what = g ? grantText(grantParts(str(g.kind), str(g.value), str(g.label))) || null : null;
   if (what && r.resumed === 'new_turn') return `Allowed. ${who} is picking the work back up and won’t ask again before ${what}.`;
   if (what) return `${who} won’t ask again before ${what}, in any chat or routine. You can take it back in ${bot ? `${bot}’s` : 'the bot’s'} settings.`;
   if (r.resumed === 'new_turn') return `Allowed. ${who} is picking the work back up.`;

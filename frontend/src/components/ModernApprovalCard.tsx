@@ -10,6 +10,8 @@ import { parseProdFloor, type BackupResult, type FloorBackup, type FloorResolveO
 import { ProdFloorCard } from './dev/ProdFloorCard';
 import { DENY_REASON_MAX } from '../away';
 import { plainPath } from '../paths';
+import { GRANT_KINDS, grantParts, grantText, type GrantKind, type GrantPart } from '../alwaysAllowed';
+import { GrantWords } from './GrantWords';
 
 export interface PendingApproval {
   id: string;
@@ -29,35 +31,32 @@ export interface PendingApproval {
   expires_at?: string;
 }
 
-/** Lighter approvals part 2: what an "Always allow" on this card saves for the bot in every chat (juno-impl.md). */
+/** Lighter approvals part 2: what an "Always allow" on this card saves for the bot in every chat and routine (`details.always_allow`, #1712). */
 export interface CardGrant {
-  kind: 'host' | 'program' | 'app_tool' | 'path';
-  target: string;
-  /** Words that fit after "without asking before": "going online to api.brightsky.dev". */
+  kind: GrantKind;
+  value: string;
+  /** The server's words ("api.example.com in every chat"); the card says it in its own words from kind and value. */
   label: string;
 }
-const GRANT_KINDS: CardGrant['kind'][] = ['host', 'program', 'app_tool', 'path'];
 
-/** A long path or host in a grant's label, cut in the middle: "/Users/oleks/…/Desktop". */
-export function shortGrantLabel(g: CardGrant, max = 32): string {
-  const t = g.target;
-  if (t.length <= max || !g.label.includes(t)) return g.label;
-  const keep = Math.floor((max - 1) / 2);
-  return g.label.replace(t, `${t.slice(0, keep)}…${t.slice(t.length - keep)}`);
-}
+/** The grant in words for the visible line, a long host or command cut in the middle: "going online to eu-west-3.stora…rts.example.com". */
+export const shortGrantParts = (g: CardGrant, max = 32): GrantPart[] => grantParts(g.kind, g.value, g.label, max) ?? [];
+export const shortGrantLabel = (g: CardGrant, max = 32): string => grantText(shortGrantParts(g, max));
 
-/** The visible line under a card with a grant (Mira, Dec 5). */
+/** The visible line under a card with a grant (Mira, Dec 5), as plain text. */
 export const alwaysAllowLine = (bot: string | null, g: CardGrant) => `Always allow: ${bot ?? 'This bot'} won’t ask again before ${shortGrantLabel(g)}.`;
 /** The full sentence, on the button and the line's title. */
-export const alwaysAllowTitle = (bot: string | null, g: CardGrant) => `${bot ?? 'This bot'} won’t ask again before ${g.label}, in any chat or routine.`;
+export const alwaysAllowTitle = (bot: string | null, g: CardGrant) =>
+  `${bot ?? 'This bot'} won’t ask again before ${grantText(grantParts(g.kind, g.value, g.label))}, in any chat or routine.`;
 
-/** The card's `details.grant`, or null when it has none (an older server, or a risk with no single key). */
+/** The card's `details.always_allow`, or null when it has none (an older server, a floor, or a risk with no single key). */
 export function grantOf(approval: PendingApproval): CardGrant | null {
-  const g = approval.details?.grant;
+  const g = approval.details?.always_allow;
   if (!g || typeof g !== 'object' || Array.isArray(g)) return null;
-  const { kind, target, label } = g as Record<string, unknown>;
-  if (!GRANT_KINDS.includes(kind as CardGrant['kind']) || typeof target !== 'string' || !target.trim() || typeof label !== 'string' || !label.trim()) return null;
-  return { kind: kind as CardGrant['kind'], target: target.trim(), label: label.trim() };
+  const { kind, value, label } = g as Record<string, unknown>;
+  if (!GRANT_KINDS.includes(kind as GrantKind) || typeof value !== 'string' || !value.trim()) return null;
+  const v = value.trim();
+  return { kind: kind as GrantKind, value: v, label: typeof label === 'string' && label.trim() ? label.trim() : `${v} in every chat` };
 }
 
 interface ModernApprovalCardProps {
@@ -742,7 +741,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
           title={alwaysAllowTitle(botName, grant)}
           data-approval-always-line=""
         >
-          {alwaysAllowLine(botName, grant)}
+          Always allow: {botName ?? 'This bot'} won’t ask again before <GrantWords parts={shortGrantParts(grant)} />.
         </p>
       )}
 
