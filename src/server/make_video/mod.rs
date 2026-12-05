@@ -211,6 +211,14 @@ pub fn offered(state: &AppState) -> bool {
     runtime(&state.config.data_dir).is_some()
 }
 
+/// `NODE_OPTIONS` that preloads `jail`, quoted so a data folder with a space or a quote still
+/// loads it (Node splits NODE_OPTIONS on spaces outside double quotes, `\` escapes). A path that
+/// isn't UTF-8 comes out wrong and Node refuses to start: no render, so it fails closed.
+pub fn node_options(jail: &Path) -> OsString {
+    let path = jail.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
+    format!("--require \"{path}\"").into()
+}
+
 /// The environment of a render: nothing from kwant's own, the HyperFrames opt-outs, the network
 /// cut, and a home and temp folder inside the job.
 pub fn render_env(rt: &Runtime, job: &Path, tools: &video::Tools) -> Vec<(&'static str, OsString)> {
@@ -218,8 +226,7 @@ pub fn render_env(rt: &Runtime, job: &Path, tools: &video::Tools) -> Vec<(&'stat
     let mut path = node_bin.into_os_string();
     path.push(":/usr/bin:/bin");
     let at = |p: &str| job.join(p).into_os_string();
-    let mut preload = OsString::from("--require ");
-    preload.push(job.join("jail.cjs"));
+    let preload = node_options(&job.join("jail.cjs"));
     let closed = || OsString::from("http://127.0.0.1:9");
     let on = || OsString::from("1");
     vec![

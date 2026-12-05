@@ -115,6 +115,13 @@ fn the_runtime_is_offered_only_when_all_three_parts_are_installed() {
     assert!(rt.chrome.ends_with("chrome/chrome-headless-shell"));
 }
 
+#[test]
+fn the_jail_path_is_quoted_for_node_options() {
+    let at = |p: &str| node_options(Path::new(p)).to_string_lossy().into_owned();
+    assert_eq!(at("/Users/a b/Application Support/kwnt/jail.cjs"), r#"--require "/Users/a b/Application Support/kwnt/jail.cjs""#);
+    assert_eq!(at(r#"/odd"dir\x/jail.cjs"#), r#"--require "/odd\"dir\\x/jail.cjs""#);
+}
+
 fn rt() -> Runtime {
     Runtime { node: "/vm/node/bin/node".into(), cli: "/vm/hf/cli.js".into(), chrome: "/vm/chrome/chrome-headless-shell".into() }
 }
@@ -124,7 +131,7 @@ fn a_render_gets_only_its_own_environment_with_the_network_cut() {
     let tools = video::Tools { ffmpeg: "/k/ffmpeg".into(), ffprobe: "/k/ffprobe".into() };
     let env = render_env(&rt(), Path::new("/job"), &tools);
     let get = |k: &str| env.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string_lossy().into_owned());
-    assert_eq!(get("NODE_OPTIONS").as_deref(), Some("--require /job/jail.cjs"));
+    assert_eq!(get("NODE_OPTIONS").as_deref(), Some("--require \"/job/jail.cjs\""));
     assert_eq!(get("PRODUCER_RESTRICT_PAGE_NETWORK").as_deref(), Some("true"));
     for off in ["HYPERFRAMES_NO_TELEMETRY", "DO_NOT_TRACK", "HYPERFRAMES_NO_UPDATE_CHECK", "HYPERFRAMES_SKIP_SKILLS", "HYPERFRAMES_NO_AUTO_INSTALL", "HYPERFRAMES_NO_OPTIONAL_INSTALL", "HYPERFRAMES_NO_CAPTURE_DOTENV"] {
         assert_eq!(get(off).as_deref(), Some("1"), "{off}");
@@ -238,6 +245,7 @@ async fn a_run_cannot_write_a_file_past_its_cap() {
 }
 
 /// A Node on this machine, for the jail test (CI's runner may have none: then it is skipped).
+#[cfg(unix)]
 fn node() -> Option<PathBuf> {
     std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join("node")).find(|n| n.is_file()))
 }
@@ -249,8 +257,11 @@ async fn the_jail_lets_node_reach_loopback_only() {
         crate::test_skip::skip_or_fail("node (Node.js 22 or newer) on PATH", "install Node.js 22, as CI's rust job does with actions/setup-node");
         return;
     };
+    // loaded the way a render loads it: NODE_OPTIONS, from a folder with a space in its path
     let d = tempfile::tempdir().unwrap();
-    std::fs::write(d.path().join("jail.cjs"), JAIL).unwrap();
+    let dir = d.path().join("Application Support");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("jail.cjs"), JAIL).unwrap();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
@@ -271,17 +282,23 @@ async fn the_jail_lets_node_reach_loopback_only() {
            t('v6', fetch('http://[2606:2800:21f:cb07:6820:80da:af6b:8b2c]/')),\
            t('dns', require('dns').promises.resolve4('example.com')),\
            t('loop', fetch('http://127.0.0.1:{port}/')),\
+           t('prefix', new Promise((ok, no) => {{\
+             const lookup = (h, o, cb) => o && o.all ? cb(null, [{{address: '127.0.0.1', family: 4}}]) : cb(null, '127.0.0.1', 4);\
+             const s = require('net').connect({{host: '127.example.com', port: {port}, lookup}}, () => {{ s.destroy(); ok(); }});\
+             s.on('error', no);\
+           }})),\
          ]).then(() => console.log(r.join(' ')));"
     );
     let out = tokio::process::Command::new(node)
-        .args(["--require", "./jail.cjs", "-e", &js])
+        .args(["-e", &js])
         .current_dir(d.path())
         .env_clear()
+        .env("NODE_OPTIONS", node_options(&dir.join("jail.cjs")))
         .output()
         .await
         .unwrap();
     let said = String::from_utf8_lossy(&out.stdout);
-    for line in ["name:refused", "ip:refused", "v6:refused", "dns:refused", "loop:out"] {
+    for line in ["name:refused", "ip:refused", "v6:refused", "dns:refused", "loop:out", "prefix:refused"] {
         assert!(said.contains(line), "{line} in {said} / {}", String::from_utf8_lossy(&out.stderr));
     }
 }

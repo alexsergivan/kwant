@@ -6,7 +6,8 @@
 'use strict';
 const net = require('net');
 const dns = require('dns');
-const ok = (h) => h === undefined || h === 'localhost' || h === '::1' || /^127\./.test(String(h));
+// exact: a name that only starts with "127." (127.x.nip.io) is not loopback
+const ok = (h) => h === undefined || h === 'localhost' || h === '::1' || /^127(\.\d{1,3}){3}$/.test(String(h));
 const refuse = (h) => Object.assign(new Error(`kwant: the network is off while a video renders (${h})`), { code: 'ECONNREFUSED' });
 const connect = net.Socket.prototype.connect;
 net.Socket.prototype.connect = function (...a) {
