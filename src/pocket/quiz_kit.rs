@@ -323,6 +323,47 @@ mod tests {
         assert!(names.contains(&"Ann") && names.contains(&"Bob"), "{r}");
     }
 
+    /// quiz-team-members-cap (Rigel's quiz-card-and-results QA F1): a team with no size set can
+    /// grow past 12. Its results name the first 12 (the card's own limit, `check_pocket_results`)
+    /// and keep the real head count, so the kit's results pass the card's checks as they are.
+    #[test]
+    fn a_team_of_13_lists_12_names_and_counts_13_players() {
+        let mut spec = spec();
+        spec["teams"] = json!({ "mode": "teams" });
+        assert_eq!(QuizPocket.validate_spec(&spec), Ok(()));
+        let mut state = QuizPocket.init(&spec);
+        let players: Vec<Player> =
+            (1..=13).map(|i| Player { team: Some("Bears".into()), ..player(&i.to_string(), &format!("Kid {i}")) }).collect();
+        let mut ctx = KitCtx::new(&spec, &players, Utc::now());
+        for p in &players {
+            QuizPocket.on_join(&mut ctx, &mut state, p);
+        }
+        QuizPocket.act(&mut ctx, &mut state, &Viewer::Host, "start", &json!({})).unwrap();
+        QuizPocket.act(&mut ctx, &mut state, &Viewer::Host, "end", &json!({})).unwrap();
+        let r = QuizPocket.results(&ctx, &state);
+        let teams = r["teams"].as_array().unwrap();
+        assert_eq!(teams.len(), 1, "{r}");
+        assert_eq!(teams[0]["name"], json!("Bears"));
+        assert_eq!(teams[0]["players"], json!(13), "the real head count");
+        let members: Vec<&str> = teams[0]["members"].as_array().unwrap().iter().map(|m| m.as_str().unwrap()).collect();
+        assert_eq!(members.len(), 12, "{r}");
+        assert!(members.iter().all(|m| m.starts_with("Kid ")), "{r}");
+        // The kit's results as the card's server checks see them, before any trimming on read
+        let mut block = json!({
+            "id": "b0", "type": "pocket", "title": null, "source": { "kind": "slot" },
+            "provenance": { "kind": "kwant_data", "ref": "pocket:PQ7XK2" },
+            "code": "PQ7XK2", "kit": "quiz", "name": "Class quiz", "when": null, "state": "ended",
+            "progress": null, "rounds": [], "checks": null, "dry_run": null, "eta": null, "opens_line": null,
+            "live": null, "join": null, "ended": null, "budget": null,
+        });
+        block["results"] = r.clone();
+        let set = crate::server::smart_results::ResultSet {
+            version: crate::server::smart_results::VERSION,
+            blocks: vec![serde_json::from_value(block).expect("a pocket block")],
+        };
+        assert_eq!(crate::server::smart_results::validate(&set, None), Ok(()));
+    }
+
     /// What the big screen draws each guest as: (name, creature) from its `lobby` rows.
     fn screen_creatures(ctx: &KitCtx, state: &Value) -> Vec<(String, Value)> {
         let v = QuizPocket.view(ctx, state, &Viewer::BigScreen);
