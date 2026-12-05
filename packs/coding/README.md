@@ -20,3 +20,12 @@ Builds changes in one repo: the lead plans and splits the work, engineers build 
 - Merges, pushes to main or tags a release. You merge.
 - Changes CI, deploy settings or secrets.
 - Puts tokens or keys in code, commits or chat.
+
+## Credits
+
+The skill "Build screens that look made" adapts two MIT-licensed projects, in kwant's own words:
+
+- Hallmark's Floor (the design rules its linter checks): https://github.com/Nutlope/hallmark at commit 04977e15f3dfd6ee4b74c887dac3eb52665d6c92, MIT. Dev mode's optional design check runs Hallmark's sloplint from the same commit.
+- taste-skill's copy rules: https://github.com/Leonxlnx/taste-skill at commit 952435f63acece7d2fcb4b4d3c1786c1c43603e0, MIT.
+
+kwant is not affiliated with Together AI, Hallmark or taste-skill.
