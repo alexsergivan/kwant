@@ -52,7 +52,7 @@ export const IdeaSlip: React.FC<IdeaSlipProps> = ({ idea, botName, botNames, now
       ) : (
         <div className="flex items-start gap-2 pr-3">
           <div className="flex-1 min-w-0">
-            <IdeaText id={textId} text={idea.text} botNames={botNames} className={`text-[15px] leading-[22px] sm:text-[14px] sm:leading-5 ${later ? 'text-[#bcb7de]' : 'text-[#f7f6ff]'}`} />
+            <IdeaText id={textId} text={idea.text} botNames={botNames} className={`text-[15px] leading-[22px] sm:text-[14px] sm:leading-5 ${later ? 'text-muted' : 'text-ink'}`} />
           </div>
           {!peeking && (
             <IdeaMenu
@@ -68,7 +68,7 @@ export const IdeaSlip: React.FC<IdeaSlipProps> = ({ idea, botName, botNames, now
         </div>
       )}
       {!editing && (
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-2 text-[12px] leading-4 text-[#8d87b8]">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-2 text-[12px] leading-4 text-muted">
           {peeking ? (
             <>
               <BotFace kwantId={idea.kwant_id} name={botName ?? 'Bot'} size={20} peeking />
@@ -110,7 +110,7 @@ export const IdeaSlip: React.FC<IdeaSlipProps> = ({ idea, botName, botNames, now
         </div>
       )}
       {failed && !editing && (
-        <p className="text-[12px] leading-4 text-[#a39dcc]" data-failed-line>
+        <p className="text-[12px] leading-4 text-muted" data-failed-line>
           {failedLine(botName)}
         </p>
       )}

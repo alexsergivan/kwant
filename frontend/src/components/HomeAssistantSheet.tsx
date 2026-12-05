@@ -305,7 +305,7 @@ export const HomeAssistantSheet: React.FC<HomeAssistantSheetProps> = ({ req, onC
               aria-label="Close"
               onClick={close}
               disabled={testing}
-              className={`${phone ? 'w-11 h-11' : 'w-8 h-8'} shrink-0 grid place-items-center rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-white/5 disabled:opacity-40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400`}
+              className={`${phone ? 'w-11 h-11' : 'w-8 h-8'} shrink-0 grid place-items-center rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-ink/5 disabled:opacity-40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400`}
             >
               <X size={16} aria-hidden="true" />
             </button>

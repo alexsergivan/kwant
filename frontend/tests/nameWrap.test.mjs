@@ -70,7 +70,7 @@ for (const phone of [false, true]) {
       assert.doesNotMatch(p.textContent, /Needs you/, 'no words on the name line');
       assert.equal(p.textContent, String(n), 'the hand and its count');
       assert.match(p.getAttribute('class'), /\bshrink-0\b/);
-      for (const c of ['h-5', 'px-1.5', 'gap-1', 'rounded-full', 'text-[12px]', 'font-semibold', 'tabular-nums', 'text-[#fbbf24]', 'bg-[rgba(251,191,36,0.12)]', 'border-[rgba(251,191,36,0.35)]'])
+      for (const c of ['h-5', 'px-1.5', 'gap-1', 'rounded-full', 'text-[12px]', 'font-semibold', 'tabular-nums', 'text-amber-400', 'bg-[rgba(251,191,36,0.12)]', 'border-[rgba(251,191,36,0.35)]'])
         assert.ok(p.getAttribute('class').split(' ').includes(c), `pill spec: ${c}`);
       assert.doesNotMatch(p.getAttribute('class'), /holo/, 'never holographic');
       assert.match(p.innerHTML, /width="14"/, 'hand 14 px');

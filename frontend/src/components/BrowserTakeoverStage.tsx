@@ -462,7 +462,7 @@ export const BrowserTakeoverStage: React.FC<BrowserTakeoverStageProps> = ({ botN
   const switchHintId = useId();
 
   const coarse = '[@media(pointer:coarse)]:h-11';
-  const navButton = `shrink-0 inline-flex items-center justify-center w-8 h-8 [@media(pointer:coarse)]:w-11 ${coarse} rounded-lg text-zinc-200 hover:bg-white/[0.06] aria-disabled:text-[#5a5383] aria-disabled:hover:bg-transparent aria-disabled:cursor-default focus:outline-none focus-visible:ring-2 focus-visible:ring-[#b8adff]`;
+  const navButton = `shrink-0 inline-flex items-center justify-center w-8 h-8 [@media(pointer:coarse)]:w-11 ${coarse} rounded-lg text-zinc-200 hover:bg-ink/[0.06] aria-disabled:text-[#5a5383] aria-disabled:hover:bg-transparent aria-disabled:cursor-default focus:outline-none focus-visible:ring-2 focus-visible:ring-[#b8adff]`;
   const actionButton = `shrink-0 inline-flex items-center gap-1.5 h-8 ${coarse} px-3 rounded-[10px] text-[13px] font-semibold disabled:opacity-60`;
 
   const who = (
@@ -471,7 +471,7 @@ export const BrowserTakeoverStage: React.FC<BrowserTakeoverStageProps> = ({ botN
         <ModernAvatar role={avatarRole || botName} name={botName} size={28} />
         {controlling && (
           // The bot waits: its Thinking dots, held still
-          <span aria-hidden="true" className="absolute -top-1 -right-1.5 flex gap-[2px] px-[3px] py-[2px] rounded-full bg-[#0e0a21] border border-white/[0.14]">
+          <span aria-hidden="true" className="absolute -top-1 -right-1.5 flex gap-[2px] px-[3px] py-[2px] rounded-full bg-[#0e0a21] border border-ink/[0.14]">
             {[0, 1, 2].map((i) => (
               <span key={i} className="w-[3px] h-[3px] rounded-full bg-zinc-100" />
             ))}
@@ -485,12 +485,12 @@ export const BrowserTakeoverStage: React.FC<BrowserTakeoverStageProps> = ({ botN
             <>
               <span className="shrink-0 w-2 h-2 rounded-full bg-control" aria-hidden="true" />
               <span className="shrink-0 font-semibold text-control">You’re in control</span>
-              <span className="min-w-0 truncate text-[#a39dcc]">· @{botName} waits</span>
+              <span className="min-w-0 truncate text-muted">· @{botName} waits</span>
             </>
           ) : (
             <>
-              <Loader2 size={12} className="shrink-0 text-[#9d8fff] animate-spin motion-reduce:animate-none" aria-hidden="true" />
-              <span className="text-[#a39dcc]">Taking control…</span>
+              <Loader2 size={12} className="shrink-0 text-accent-ink animate-spin motion-reduce:animate-none" aria-hidden="true" />
+              <span className="text-muted">Taking control…</span>
             </>
           )}
         </div>
@@ -524,10 +524,10 @@ export const BrowserTakeoverStage: React.FC<BrowserTakeoverStageProps> = ({ botN
 
   const urlField = (
     <div
-      className={`relative flex-1 min-w-0 ${wide ? 'max-w-[760px]' : ''} h-9 [@media(pointer:coarse)]:h-10 flex items-center gap-2 px-3 rounded-[10px] bg-[#120e26] border border-white/[0.14] focus-within:border-transparent focus-within:ring-2 focus-within:ring-[#b8adff]`}
+      className={`relative flex-1 min-w-0 ${wide ? 'max-w-[760px]' : ''} h-9 [@media(pointer:coarse)]:h-10 flex items-center gap-2 px-3 rounded-[10px] bg-[#120e26] border border-ink/[0.14] focus-within:border-transparent focus-within:ring-2 focus-within:ring-[#b8adff]`}
       data-stage-url
     >
-      {address.secure ? <Lock size={13} className="shrink-0 text-[#8d87b8]" aria-hidden="true" /> : <Globe size={13} className="shrink-0 text-[#8d87b8]" aria-hidden="true" />}
+      {address.secure ? <Lock size={13} className="shrink-0 text-muted" aria-hidden="true" /> : <Globe size={13} className="shrink-0 text-muted" aria-hidden="true" />}
       <div className="relative flex-1 min-w-0 h-full">
         <input
           ref={urlRef}
@@ -560,7 +560,7 @@ export const BrowserTakeoverStage: React.FC<BrowserTakeoverStageProps> = ({ botN
         {!urlEditing && (
           <span aria-hidden="true" className="absolute inset-0 flex items-center font-mono text-[13px] whitespace-nowrap overflow-hidden pointer-events-none">
             <span className="shrink-0 text-zinc-100">{address.host}</span>
-            <span className="min-w-0 truncate text-[#8d87b8]">{address.rest}</span>
+            <span className="min-w-0 truncate text-muted">{address.rest}</span>
           </span>
         )}
       </div>
@@ -619,7 +619,7 @@ export const BrowserTakeoverStage: React.FC<BrowserTakeoverStageProps> = ({ botN
           Press F6 to reach Hand back.
         </p>
         <div
-          className={`shrink-0 bg-[#0e0a21] border-b border-white/[0.07] ${wide ? 'h-14 pl-[14px] pr-3 flex items-center gap-3' : 'px-3 py-2 flex flex-col gap-2'}`}
+          className={`shrink-0 bg-[#0e0a21] border-b border-ink/[0.07] ${wide ? 'h-14 pl-[14px] pr-3 flex items-center gap-3' : 'px-3 py-2 flex flex-col gap-2'}`}
           data-stage-bar
         >
           {wide ? (
@@ -649,7 +649,7 @@ export const BrowserTakeoverStage: React.FC<BrowserTakeoverStageProps> = ({ botN
             role="status"
             aria-live="polite"
             className={`shrink-0 px-3 py-1.5 text-xs border-b ${
-              notice.tone === 'success' ? 'border-[rgb(94_234_212/0.2)] bg-[rgb(94_234_212/0.08)] text-[#5eead4]' : 'border-[rgb(252_211_77/0.2)] bg-[rgb(252_211_77/0.08)] text-[#fcd34d]'
+              notice.tone === 'success' ? 'border-[rgb(94_234_212/0.2)] bg-[rgb(94_234_212/0.08)] text-teal-300' : 'border-[rgb(252_211_77/0.2)] bg-[rgb(252_211_77/0.08)] text-amber-300'
             }`}
           >
             {notice.text}
@@ -707,7 +707,7 @@ export const BrowserTakeoverStage: React.FC<BrowserTakeoverStageProps> = ({ botN
               style={{ left: layout.left, top: layout.top, width: layout.width, height: layout.height }}
             />
           ) : (
-            <div className="absolute inset-0 flex items-center justify-center text-[#a39dcc]">
+            <div className="absolute inset-0 flex items-center justify-center text-muted">
               <Loader2 size={20} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
               <span className="sr-only">Waiting for the browser</span>
             </div>
@@ -717,7 +717,7 @@ export const BrowserTakeoverStage: React.FC<BrowserTakeoverStageProps> = ({ botN
             <>
               <div className="absolute inset-0 bg-[rgb(10_7_25/0.18)] pointer-events-none" aria-hidden="true" />
               <div
-                className="absolute top-3 left-1/2 -translate-x-1/2 h-7 px-3 inline-flex items-center gap-1.5 rounded-full bg-[rgb(14_10_33/0.92)] border border-white/[0.14] text-xs text-zinc-100 whitespace-nowrap pointer-events-none"
+                className="absolute top-3 left-1/2 -translate-x-1/2 h-7 px-3 inline-flex items-center gap-1.5 rounded-full bg-[rgb(14_10_33/0.92)] border border-ink/[0.14] text-xs text-zinc-100 whitespace-nowrap pointer-events-none"
                 data-focus-hint
               >
                 <Keyboard size={13} aria-hidden="true" /> Click the page to type into it
@@ -726,22 +726,22 @@ export const BrowserTakeoverStage: React.FC<BrowserTakeoverStageProps> = ({ botN
           )}
 
           {relaying && (
-            <div className="absolute top-3 right-3 h-6 px-2.5 inline-flex items-center gap-1.5 rounded-full bg-[rgb(14_10_33/0.9)] border border-white/[0.14] text-xs text-zinc-200 pointer-events-none" data-relaying>
-              <Loader2 size={12} className="text-[#9d8fff] animate-spin motion-reduce:animate-none" aria-hidden="true" />
+            <div className="absolute top-3 right-3 h-6 px-2.5 inline-flex items-center gap-1.5 rounded-full bg-[rgb(14_10_33/0.9)] border border-ink/[0.14] text-xs text-zinc-200 pointer-events-none" data-relaying>
+              <Loader2 size={12} className="text-accent-ink animate-spin motion-reduce:animate-none" aria-hidden="true" />
               Relaying…
             </div>
           )}
 
           {!controlling && (
             <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-              <span className="inline-flex items-center gap-2 px-4 h-10 rounded-full bg-[rgb(14_10_33/0.92)] border border-white/[0.14] text-sm">
+              <span className="inline-flex items-center gap-2 px-4 h-10 rounded-full bg-[rgb(14_10_33/0.92)] border border-ink/[0.14] text-sm">
                 {error === BOT_BUSY_TEXT ? (
                   <>
                     <MousePointerClick size={15} aria-hidden="true" /> Click to try again
                   </>
                 ) : (
                   <>
-                    <Loader2 size={15} className="text-[#9d8fff] animate-spin motion-reduce:animate-none" aria-hidden="true" /> Taking control…
+                    <Loader2 size={15} className="text-accent-ink animate-spin motion-reduce:animate-none" aria-hidden="true" /> Taking control…
                   </>
                 )}
               </span>

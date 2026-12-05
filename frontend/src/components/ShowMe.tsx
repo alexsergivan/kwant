@@ -131,7 +131,7 @@ export function ShowMeLayer({ phone, navigate, guideName, guideId }: ShowMeLayer
         </div>
         <div className="mt-3 flex items-center gap-2">
           <span className="flex-1 text-[12px] text-zinc-400">{screenOnly && n === 1 ? '' : `Step ${i + 1} of ${n}`}</span>
-          {screenOnly && n === 1 ? null : <button type="button" data-skip onClick={endShowMe} className={`rounded-lg px-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-300 text-[13px] text-zinc-300 hover:bg-white/5 ${phone ? 'min-h-[44px]' : 'h-8'}`}>
+          {screenOnly && n === 1 ? null : <button type="button" data-skip onClick={endShowMe} className={`rounded-lg px-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-300 text-[13px] text-zinc-300 hover:bg-ink/5 ${phone ? 'min-h-[44px]' : 'h-8'}`}>
             Skip
           </button>}
           <button type="button" data-got-it onClick={next} className={`rounded-lg focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-300 bg-sky-700 px-3 text-[13px] font-medium text-zinc-50 hover:bg-sky-600 ${phone ? 'min-h-[44px]' : 'h-8'}`}>

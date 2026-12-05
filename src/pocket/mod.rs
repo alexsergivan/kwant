@@ -32,6 +32,7 @@ pub mod queue;
 pub mod quiz_kit;
 pub mod santa;
 pub mod schedule;
+pub mod sockets;
 pub mod split;
 pub mod toolkit;
 pub mod tunnel;
@@ -425,6 +426,8 @@ pub struct Hub {
     snapshots: Mutex<HashMap<String, Arc<Snapshot>>>,
     active: Mutex<HashMap<String, Instant>>,
     pub limits: limits::Limits,
+    /// pa12 #14: open live connections per pocket and per viewer, and their caps.
+    pub sockets: Arc<sockets::Sockets>,
     /// Mirrors the switch for the guest listener's requests (set by [`listener::reconcile`]).
     pub on: AtomicBool,
     pub listener: listener::ListenerSlot,

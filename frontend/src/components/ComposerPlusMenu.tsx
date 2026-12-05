@@ -77,7 +77,7 @@ export const ComposerPlusMenu: React.FC<{
           }
         }}
         data-composer-plus
-        className={`${toolClass} rounded-xl flex items-center justify-center flex-shrink-0 transition-colors focus-visible:outline focus-visible:outline-2 ${open ? 'bg-white/[0.08] text-zinc-50' : ''}`}
+        className={`${toolClass} rounded-xl flex items-center justify-center flex-shrink-0 transition-colors focus-visible:outline focus-visible:outline-2 ${open ? 'bg-ink/[0.08] text-zinc-50' : ''}`}
       >
         <Plus size={phone ? 20 : 18} aria-hidden="true" className={`transition-transform motion-reduce:transition-none ${open ? 'rotate-45' : ''}`} />
       </button>

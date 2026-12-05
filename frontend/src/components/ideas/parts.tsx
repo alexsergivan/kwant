@@ -8,8 +8,8 @@ const btnBase = `inline-flex items-center justify-center gap-1.5 rounded-lg text
 /** Phone targets are 44 px; desktop buttons 32 px (pointer). */
 export const btn = {
   primary: `${btnBase} kw-btn-primary min-h-[44px] sm:min-h-[32px] px-3.5`,
-  secondary: `${btnBase} min-h-[44px] sm:min-h-[32px] px-3 border border-white/[0.14] bg-white/[0.03] text-[#ecebfa] hover:bg-white/[0.07]`,
-  quiet: `${btnBase} min-h-[44px] sm:min-h-[32px] px-2.5 text-[#bcb7de] hover:text-[#f7f6ff] hover:bg-white/[0.06]`,
+  secondary: `${btnBase} min-h-[44px] sm:min-h-[32px] px-3 border border-ink/[0.14] bg-ink/[0.03] text-ink hover:bg-ink/[0.07]`,
+  quiet: `${btnBase} min-h-[44px] sm:min-h-[32px] px-2.5 text-muted hover:text-ink hover:bg-ink/[0.06]`,
 };
 
 /** A busy icon: spins, except under reduced motion (spec §7). */
@@ -38,7 +38,7 @@ export const VerdictPill: React.FC<{ verdict: IdeaVerdict; small?: boolean }> = 
 
 /** "Effort ▮▮▮ L · large"; the pips are decoration, "Effort: large" is what's read. */
 export const Effort: React.FC<{ effort: IdeaEffort; label?: boolean; word?: boolean }> = ({ effort, label = true, word = true }) => (
-  <span className="inline-flex items-center gap-1.5 text-[12px] text-[#a39dcc] shrink-0" data-effort={effort}>
+  <span className="inline-flex items-center gap-1.5 text-[12px] text-muted shrink-0" data-effort={effort}>
     <span className="sr-only">Effort: {EFFORT_WORD[effort]}</span>
     {label && <span aria-hidden="true">Effort</span>}
     <span aria-hidden="true" className="inline-flex gap-[2px]">
@@ -46,7 +46,7 @@ export const Effort: React.FC<{ effort: IdeaEffort; label?: boolean; word?: bool
         <span key={p} className="inline-block w-[6px] h-[10px] rounded-[1px]" style={{ background: p <= EFFORT_PIPS[effort] ? '#b8adff' : '#3a3366' }} />
       ))}
     </span>
-    <span aria-hidden="true" className="font-semibold text-[#ecebfa]">
+    <span aria-hidden="true" className="font-semibold text-ink">
       {effort}
     </span>
     {word && <span aria-hidden="true">· {EFFORT_WORD[effort]}</span>}
@@ -85,7 +85,7 @@ export const IdeaText: React.FC<{ text: string; botNames: string[]; lines?: numb
       >
         {parts.map((p, i) =>
           p.mention ? (
-            <span key={i} className="text-[#b8adff] font-medium" data-mention>
+            <span key={i} className="text-accent-ink font-medium" data-mention>
               {p.text}
             </span>
           ) : (
@@ -94,7 +94,7 @@ export const IdeaText: React.FC<{ text: string; botNames: string[]; lines?: numb
         )}
       </p>
       {(clamped || open) && (
-        <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} className={`mt-0.5 text-[12px] text-[#b8adff] hover:underline rounded ${focusRing}`}>
+        <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} className={`mt-0.5 text-[12px] text-accent-ink hover:underline rounded ${focusRing}`}>
           {open ? 'less' : 'more'}
         </button>
       )}
@@ -128,7 +128,7 @@ export const InfoLine: React.FC<{ tone: 'sky' | 'zinc' | 'rose'; children: React
       ? 'border-sky-300/30 bg-sky-300/10 text-sky-100'
       : tone === 'rose'
         ? 'border-rose-300/35 bg-rose-300/[0.12] text-rose-100'
-        : 'border-white/[0.14] bg-white/[0.03] text-[#bcb7de]';
+        : 'border-ink/[0.14] bg-ink/[0.03] text-muted';
   const Icon = tone === 'rose' ? TriangleAlert : Info;
   return (
     <div role={tone === 'rose' ? 'alert' : 'status'} className={`flex items-start gap-2 px-3 py-2 rounded-lg border text-[13px] leading-5 ${cls} ${className}`} data-info={tone}>
@@ -185,7 +185,7 @@ export const IdeaMenu: React.FC<{ label: string; items: { key: string; label: st
         onClick={() => {
           if (!disabled) setOpen((v) => !v);
         }}
-        className={`grid place-items-center w-11 h-11 sm:w-8 sm:h-8 rounded-lg text-[#a39dcc] hover:text-[#f7f6ff] hover:bg-white/[0.06] aria-disabled:opacity-50 aria-disabled:cursor-not-allowed ${focusRing}`}
+        className={`grid place-items-center w-11 h-11 sm:w-8 sm:h-8 rounded-lg text-muted hover:text-ink hover:bg-ink/[0.06] aria-disabled:opacity-50 aria-disabled:cursor-not-allowed ${focusRing}`}
         data-idea-menu
       >
         <MoreHorizontal size={16} aria-hidden="true" />
@@ -203,7 +203,7 @@ export const IdeaMenu: React.FC<{ label: string; items: { key: string; label: st
               btnRef.current?.focus();
             }
           }}
-          className="absolute right-0 top-full mt-1 z-20 min-w-[140px] p-1 rounded-xl border border-white/[0.14] bg-[#231d4b] shadow-2xl shadow-black/50"
+          className="absolute right-0 top-full mt-1 z-20 min-w-[140px] p-1 rounded-xl border border-ink/[0.14] bg-[#231d4b] shadow-2xl shadow-black/50"
         >
           {items.map((it) => (
             <button
@@ -213,7 +213,7 @@ export const IdeaMenu: React.FC<{ label: string; items: { key: string; label: st
                 setOpen(false);
                 it.onSelect();
               }}
-              className={`w-full text-left px-3 min-h-[44px] sm:min-h-[32px] rounded-lg text-[13px] ${it.danger ? 'text-rose-300 hover:bg-rose-400/10' : 'text-[#ecebfa] hover:bg-white/[0.07]'} ${focusRing}`}
+              className={`w-full text-left px-3 min-h-[44px] sm:min-h-[32px] rounded-lg text-[13px] ${it.danger ? 'text-rose-300 hover:bg-rose-400/10' : 'text-ink hover:bg-ink/[0.07]'} ${focusRing}`}
               data-menu-item={it.key}
             >
               {it.label}
@@ -274,11 +274,11 @@ export const EditIdea: React.FC<{ initial: string; hasTake: boolean; busy: boole
         className="w-full rounded-xl border border-[#7c6cf0] bg-[#0f0b22] px-3 py-2 text-[15px] leading-[22px] text-[#f7f6ff] focus:outline-none focus:ring-1 focus:ring-[#7c6cf0] resize-y"
       />
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <span className={`text-[12px] tabular-nums ${over ? 'text-rose-300' : 'text-[#8d87b8]'}`} data-counter>
+        <span className={`text-[12px] tabular-nums ${over ? 'text-rose-300' : 'text-muted'}`} data-counter>
           {len.toLocaleString('en-US')} / {IDEA_MAX.toLocaleString('en-US')}
           {over ? ' · too long for the jar' : ''}
         </span>
-        <span className="text-[12px] text-[#a39dcc] flex-1 min-w-[180px]">{hasTake ? 'Saving clears this take, and a free bot looks again.' : 'Saving puts it back in the jar.'}</span>
+        <span className="text-[12px] text-muted flex-1 min-w-[180px]">{hasTake ? 'Saving clears this take, and a free bot looks again.' : 'Saving puts it back in the jar.'}</span>
         <button type="button" onClick={onCancel} className={btn.quiet}>
           Cancel
         </button>

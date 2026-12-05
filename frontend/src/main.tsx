@@ -6,7 +6,9 @@ import { AuthGate } from './components/AuthGate';
 import { AppErrorBoundary } from './components/AppErrorBoundary';
 import { installFileDropGuard } from './dragPreview';
 import { captureInstallPrompt, registerServiceWorker, trackAppHeight } from './pwa';
+import { watchAppearance } from './appearance';
 import './styles/fonts.css';
+import './styles/generated/look.css';
 import './styles/modern.css';
 import './styles/stream.css';
 import './styles/needsYou.css';
@@ -21,6 +23,7 @@ import './styles/placeChip.css';
 import './styles/gettingStarted.css';
 import './styles/dropLayer.css';
 
+watchAppearance();
 registerServiceWorker();
 captureInstallPrompt();
 trackAppHeight();
