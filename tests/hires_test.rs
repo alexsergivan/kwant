@@ -738,3 +738,76 @@ async fn simultaneous_hires_cannot_pass_the_daily_cap() {
     let (_, p) = call(&e.app, "GET", "/api/spaces/spc_default/hire-policy", None, None).await;
     assert_eq!(p["auto_hires_last_24h"], 3, "{p}");
 }
+
+// ---- Rigel QA probes for #1688 (tests only, never merge) ----
+
+/// The lead has spoken in the team's channel (a chat reply): Undo keeps it, in the existing words.
+#[tokio::test]
+async fn rqa_undo_keeps_a_lead_that_spoke_in_its_team_channel() {
+    let e = setup().await;
+    let (action, ids, team, channel) = approved_team(&e, "trading", "t-rqa1").await;
+    let m = NewMessage {
+        channel_id: Some(channel.clone()),
+        direct_kwant_id: None,
+        sender_role: "kwant".into(),
+        sender_id: "Quant".into(),
+        text: "Morning. Fills look fine.".into(),
+        reasoning_content: None,
+        tool_calls: None,
+        tokens_used: 0,
+    };
+    e.state.db.insert_message(&m).await.unwrap();
+    refused_whole(&e, undo(&e, &action).await, "Quant can't be removed: it already has chat history", &ids, &team, &channel).await;
+}
+
+/// A member (not the lead) has a thread: refused naming the member, and the lead isn't removed either.
+#[tokio::test]
+async fn rqa_undo_keeps_everything_when_only_a_member_is_busy() {
+    let e = setup().await;
+    let (action, ids, team, channel) = approved_team(&e, "trading", "t-rqa2").await;
+    e.state.db.create_thread(&ids[2], "Backtest review", "chat", None, "user").await.unwrap();
+    refused_whole(&e, undo(&e, &action).await, "Tester can't be removed: it already has threads", &ids, &team, &channel).await;
+}
+
+/// Refused, then the thread goes away: a second Undo removes everything (the refusal left no half state).
+#[tokio::test]
+async fn rqa_undo_works_after_a_refusal_once_the_work_is_gone() {
+    let e = setup().await;
+    let (action, ids, team, channel) = approved_team(&e, "trading", "t-rqa3").await;
+    let thread = e.state.db.create_thread(&ids[0], "Spread ideas", "chat", None, "user").await.unwrap();
+    refused_whole(&e, undo(&e, &action).await, "Quant can't be removed: it already has threads", &ids, &team, &channel).await;
+    assert!(e.state.db.delete_thread_with_messages(&thread.id).await.unwrap());
+    let (status, v) = undo(&e, &action).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    for id in &ids {
+        assert!(e.state.db.get_kwant(id).await.unwrap().is_none(), "bot {id} removed");
+    }
+    assert!(e.state.db.get_team(&team).await.unwrap().is_none());
+    let space = SpaceId::default_space();
+    assert!(!e.state.db.list_channels(&space).await.unwrap().iter().any(|c| c.id == channel));
+}
+
+/// The lead also leads a different CHANNEL (not a team): refused, and that channel keeps its lead.
+#[tokio::test]
+async fn rqa_undo_keeps_a_lead_that_leads_another_channel() {
+    let e = setup().await;
+    let (action, ids, team, channel) = approved_team(&e, "trading", "t-rqa4").await;
+    let space = SpaceId::default_space();
+    let other = e
+        .state
+        .db
+        .create_channel(
+            &space,
+            &kwnt::db::models::NewChannel {
+                name: "desk".into(),
+                description: None,
+                lead_kwant_id: ids[0].clone(),
+                member_kwants: vec![ids[0].clone()],
+                routing_mode: "auto".into(),
+            },
+        )
+        .await
+        .unwrap();
+    refused_whole(&e, undo(&e, &action).await, "Quant can't be removed: it leads a channel", &ids, &team, &channel).await;
+    assert!(e.state.db.list_channels(&space).await.unwrap().iter().any(|c| c.id == other.id));
+}
