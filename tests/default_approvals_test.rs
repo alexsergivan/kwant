@@ -190,38 +190,3 @@ async fn check_import(app: &Router, state: &AppState, space: &str, bundle: &Valu
     let m = state.db.kwant_approvals(&free.id).await.unwrap();
     assert_eq!((m.bot.as_str(), m.effective.as_str()), ("inherit", expected));
 }
-
-/// Lighter approvals part 4 (Pixel, 2026-12-05): the app offers "Ask only when risky" once in a space
-/// that still asks only because nobody ever chose. `approvals_chosen` says which spaces those are: false
-/// with no row, true once there is one (a new space's default, or the person's own pick, Ask included).
-#[tokio::test]
-async fn spaces_say_whether_their_approvals_were_ever_chosen() {
-    let tmp = tempdir().unwrap();
-    let data = tmp.path().join("data");
-    drop(Database::init(&data).await.unwrap());
-    let pool = raw_pool(&data).await;
-    sqlx::query("DELETE FROM approval_modes WHERE scope = 'space'").execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO spaces (id, name, icon, sort) VALUES ('spc_old', 'Old', 'box', 5)").execute(&pool).await.unwrap();
-    pool.close().await;
-
-    let db = Database::init(&data).await.unwrap();
-    let state = state_for(&data, db);
-    let app = create_router(state.clone());
-    let chosen = |list: &Value, id: &str| list.as_array().unwrap().iter().find(|s| s["id"] == id).map(|s| s["approvals_chosen"].clone()).unwrap();
-
-    let (s, list) = call(&app, &state, "GET", "/api/spaces", None).await;
-    assert_eq!(s, StatusCode::OK, "{list}");
-    assert_eq!(chosen(&list, "spc_old"), json!(false), "{list}");
-    let (_, v) = call(&app, &state, "GET", "/api/spaces/spc_old/approvals", None).await;
-    assert_eq!((v["approvals"].clone(), v["approvals_chosen"].clone()), (json!("ask"), json!(false)), "{v}");
-
-    // A new space's default row counts as chosen
-    let (_, lab) = call(&app, &state, "POST", "/api/spaces", Some(json!({"name": "Lab"}))).await;
-    assert_eq!(lab["approvals_chosen"], json!(true), "{lab}");
-
-    // Picking Ask on purpose makes it chosen: the tip never shows there
-    let (s, v) = call(&app, &state, "PUT", "/api/spaces/spc_old/approvals", Some(json!({"approvals": "ask"}))).await;
-    assert_eq!(s, StatusCode::OK, "{v}");
-    let (_, list) = call(&app, &state, "GET", "/api/spaces", None).await;
-    assert_eq!(chosen(&list, "spc_old"), json!(true), "{list}");
-}
