@@ -26,11 +26,11 @@ export const TemplateWelcome: React.FC<{ templates: TeamTemplate[]; onPick: (id:
   return (
     <section aria-labelledby="t-welcome-h" className="w-full max-w-[752px] xl:max-w-[960px] mx-auto mt-8 px-4" data-template-welcome>
       <div className="flex items-center gap-3">
-        <span className="flex-1 h-px bg-white/10" aria-hidden="true" />
+        <span className="flex-1 h-px bg-ink/10" aria-hidden="true" />
         <h3 id="t-welcome-h" className="text-[11px] leading-4 font-semibold uppercase tracking-[.08em] text-zinc-400">
           Or start with a team
         </h3>
-        <span className="flex-1 h-px bg-white/10" aria-hidden="true" />
+        <span className="flex-1 h-px bg-ink/10" aria-hidden="true" />
       </div>
       <p className="mt-2 mb-3 text-[13px] text-zinc-400 text-center">A lead, helpers, instructions and skills for one job. You can add the account after.</p>
       <ul className={phone ? 'flex flex-col gap-2' : 'grid grid-cols-2 xl:grid-cols-4 gap-3'}>
@@ -43,8 +43,8 @@ export const TemplateWelcome: React.FC<{ templates: TeamTemplate[]; onPick: (id:
               aria-label={`${t.label} team: ${t.card_line} ${plural(t.bots.length, 'bot')}. Preview`}
               className={
                 phone
-                  ? `w-full flex items-center gap-3 p-3 rounded-xl border border-white/10 bg-zinc-900/60 text-left ${FOCUS}`
-                  : `w-full h-full flex flex-col gap-2 p-3.5 min-h-[152px] rounded-xl border border-white/10 bg-zinc-900/60 shadow-sm text-left hover:-translate-y-px hover:border-sky-300/45 transition motion-reduce:transition-none motion-reduce:hover:translate-y-0 ${FOCUS}`
+                  ? `w-full flex items-center gap-3 p-3 rounded-xl border border-ink/10 bg-zinc-900/60 text-left ${FOCUS}`
+                  : `w-full h-full flex flex-col gap-2 p-3.5 min-h-[152px] rounded-xl border border-ink/10 bg-zinc-900/60 shadow-sm text-left hover:-translate-y-px hover:border-sky-300/45 transition motion-reduce:transition-none motion-reduce:hover:translate-y-0 ${FOCUS}`
               }
             >
               {phone ? (
@@ -104,7 +104,7 @@ export const TemplateTiles: React.FC<{ templates: TeamTemplate[]; onPick: (id: s
             data-template={t.id}
             onClick={() => pickTemplate(onPick, t.id)}
             aria-label={`${t.label} template, ${plural(t.bots.length, 'bot')}. Preview`}
-            className={`flex flex-col items-start gap-1.5 p-2.5 min-h-[76px] rounded-[10px] border border-white/10 bg-zinc-900/60 text-left hover:border-sky-300/45 transition-colors ${FOCUS}`}
+            className={`flex flex-col items-start gap-1.5 p-2.5 min-h-[76px] rounded-[10px] border border-ink/10 bg-zinc-900/60 text-left hover:border-sky-300/45 transition-colors ${FOCUS}`}
           >
             <span className="w-full flex items-start justify-between gap-1">
               <TemplateGlyph icon={t.icon} size={14} box="w-[26px] h-[26px] rounded-[7px]" />
@@ -116,9 +116,9 @@ export const TemplateTiles: React.FC<{ templates: TeamTemplate[]; onPick: (id: s
         ))}
       </div>
       <div className="flex items-center gap-3 my-4" aria-hidden="true">
-        <span className="flex-1 h-px bg-white/10" />
+        <span className="flex-1 h-px bg-ink/10" />
         <span className="text-[11px] uppercase tracking-[.08em] text-zinc-500">or start blank</span>
-        <span className="flex-1 h-px bg-white/10" />
+        <span className="flex-1 h-px bg-ink/10" />
       </div>
     </div>
   );
@@ -129,7 +129,7 @@ export const TemplateSidebarBox: React.FC<{ templates: TeamTemplate[]; onPick: (
   const phone = useMedia(PHONE_QUERY);
   if (!templates.length) return null;
   return (
-    <div className="relative mx-1 mt-2 p-2.5 rounded-[10px] border border-dashed border-white/10" data-template-sidebar>
+    <div className="relative mx-1 mt-2 p-2.5 rounded-[10px] border border-dashed border-ink/10" data-template-sidebar>
       <div className={phone ? 'pr-11' : 'pr-7'}>
         <p className="text-[12.5px] leading-[18px] font-semibold text-zinc-200">Start a ready-made team</p>
         <p className="text-[11px] leading-4 text-zinc-400">Bots, instructions and skills in one step.</p>
@@ -156,7 +156,7 @@ export const TemplateSidebarBox: React.FC<{ templates: TeamTemplate[]; onPick: (
               data-template={t.id}
               onClick={() => pickTemplate(onPick, t.id)}
               aria-label={`${t.label} team. Preview`}
-              className={`inline-flex items-center gap-[5px] ${phone ? 'h-11 px-3.5' : 'h-[26px] px-[9px]'} rounded-full border border-white/10 bg-zinc-900/60 text-xs font-medium text-zinc-200 hover:border-sky-300/45 ${FOCUS}`}
+              className={`inline-flex items-center gap-[5px] ${phone ? 'h-11 px-3.5' : 'h-[26px] px-[9px]'} rounded-full border border-ink/10 bg-zinc-900/60 text-xs font-medium text-zinc-200 hover:border-sky-300/45 ${FOCUS}`}
             >
               {Icon && <Icon size={12} className="text-sky-300" aria-hidden="true" />}
               {t.label}
@@ -170,7 +170,7 @@ export const TemplateSidebarBox: React.FC<{ templates: TeamTemplate[]; onPick: (
         aria-label="Hide ready-made teams"
         title="Hide ready-made teams"
         onClick={onHide}
-        className={`absolute top-1 right-1 ${phone ? 'w-11 h-11' : 'w-6 h-6'} grid place-items-center rounded-md text-zinc-400 hover:text-zinc-100 hover:bg-white/5 ${FOCUS}`}
+        className={`absolute top-1 right-1 ${phone ? 'w-11 h-11' : 'w-6 h-6'} grid place-items-center rounded-md text-zinc-400 hover:text-zinc-100 hover:bg-ink/5 ${FOCUS}`}
       >
         <X size={13} aria-hidden="true" />
       </button>

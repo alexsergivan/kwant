@@ -790,7 +790,7 @@ export const CapBar: React.FC<{ d: DeskInfo; full: boolean }> = ({ d, full }) =>
 /** For Pixel 4: 10-200 in steps of 10; 44 px sides on a phone (`.phone .mini`). */
 export const CapStepper: React.FC<{ value: number; onChange: (n: number) => void; label?: string }> = ({ value, onChange, label = 'Replies a day' }) => {
   const set = (n: number) => onChange(Math.min(DESK_CAP_MAX, Math.max(DESK_CAP_MIN, n)));
-  const SIDE = 'flex h-full w-11 items-center justify-center text-zinc-200 hover:bg-white/[0.05] disabled:cursor-not-allowed disabled:text-zinc-600 kw-focus sm:w-9';
+  const SIDE = 'flex h-full w-11 items-center justify-center text-zinc-200 hover:bg-ink/[0.05] disabled:cursor-not-allowed disabled:text-zinc-600 kw-focus sm:w-9';
   return (
     <div className="inline-grid h-[46px] shrink-0 grid-cols-[auto_64px_auto] items-center overflow-hidden rounded-[10px] border border-hairline-strong sm:h-9" role="group" aria-label={label} data-stepper>
       <button type="button" className={SIDE} aria-label={`Fewer: ${value - DESK_CAP_STEP}`} disabled={value <= DESK_CAP_MIN} onClick={() => set(value - DESK_CAP_STEP)} data-step="down">
@@ -968,7 +968,7 @@ const GuestRow: React.FC<{ g: DeskGuest; bot: string; onOpen: (id: string) => vo
       <button
         type="button"
         onClick={() => onOpen(g.id)}
-        className={`grid min-h-[64px] w-full grid-cols-[30px_minmax(0,1fr)_auto] items-center gap-2.5 px-3 py-2 text-left hover:bg-white/[0.03] kw-focus ${g.waiting ? 'bg-sky-500/[0.08]' : ''}`}
+        className={`grid min-h-[64px] w-full grid-cols-[30px_minmax(0,1fr)_auto] items-center gap-2.5 px-3 py-2 text-left hover:bg-ink/[0.03] kw-focus ${g.waiting ? 'bg-sky-500/[0.08]' : ''}`}
         data-guest={g.id}
         data-waiting={g.waiting || undefined}
         aria-label={`${g.name}${g.waiting ? ', needs you' : ''}: open the chat`}
@@ -1050,7 +1050,7 @@ const DeskAnswered: React.FC<{ k: string; a: DeskAnswer; name: string }> = ({ k,
             : `Sent to ${name}`}
       {a.phase === 'holding' && <span aria-hidden="true">·</span>}
       {a.phase === 'holding' && (
-        <button type="button" onClick={() => deskAnswers.undo(k)} className="inline-flex min-h-[44px] items-center gap-1 rounded-lg px-2 font-semibold text-zinc-100 hover:bg-white/[0.05] kw-focus sm:min-h-[28px]" data-action="undo">
+        <button type="button" onClick={() => deskAnswers.undo(k)} className="inline-flex min-h-[44px] items-center gap-1 rounded-lg px-2 font-semibold text-zinc-100 hover:bg-ink/[0.05] kw-focus sm:min-h-[28px]" data-action="undo">
           <Undo2 size={13} aria-hidden="true" />
           Undo
         </button>
@@ -1160,7 +1160,7 @@ export const AllowCard: React.FC<{
             <Reply size={14} aria-hidden="true" />
             Write a reply
           </button>
-          <button type="button" onClick={() => void deskAnswers.now(code, guest, 'resolve', null)} className="min-h-[44px] rounded-xl px-3 text-[14px] font-medium text-zinc-300 hover:bg-white/[0.04] kw-focus sm:min-h-[36px] sm:text-meta" data-action="resolve">
+          <button type="button" onClick={() => void deskAnswers.now(code, guest, 'resolve', null)} className="min-h-[44px] rounded-xl px-3 text-[14px] font-medium text-zinc-300 hover:bg-ink/[0.04] kw-focus sm:min-h-[36px] sm:text-meta" data-action="resolve">
             No reply needed
           </button>
         </div>
@@ -1273,7 +1273,7 @@ const Conversation: React.FC<{ code: string; d: DeskInfo; guestId: string; onBac
   return (
     <section className="overflow-hidden rounded-xl border border-hairline-strong bg-surface-main" aria-label={guest ? `Chat with ${guest.name}` : 'Chat'} data-conversation={guestId}>
       <header className="flex min-h-[48px] items-center gap-2.5 border-b border-hairline px-2 py-1.5 text-[13px] text-zinc-300">
-        <button ref={back} type="button" onClick={onBack} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-zinc-300 hover:bg-white/[0.05] kw-focus sm:h-8 sm:w-8" aria-label="All guests" data-action="back">
+        <button ref={back} type="button" onClick={onBack} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-zinc-300 hover:bg-ink/[0.05] kw-focus sm:h-8 sm:w-8" aria-label="All guests" data-action="back">
           <ChevronLeft size={16} aria-hidden="true" />
         </button>
         {guest && <GuestCreature avatar={guest.creature} size={24} />}
@@ -1290,7 +1290,7 @@ const Conversation: React.FC<{ code: string; d: DeskInfo; guestId: string; onBac
           <p role="alert" className="flex items-center gap-2 text-[13px] text-bad sm:text-2xs">
             <AlertTriangle size={13} aria-hidden="true" />
             {conv.text}
-            <button type="button" onClick={load} className="ml-1 inline-flex min-h-[44px] items-center gap-1 rounded-lg px-2 font-semibold text-zinc-100 hover:bg-white/[0.05] kw-focus sm:min-h-[28px]">
+            <button type="button" onClick={load} className="ml-1 inline-flex min-h-[44px] items-center gap-1 rounded-lg px-2 font-semibold text-zinc-100 hover:bg-ink/[0.05] kw-focus sm:min-h-[28px]">
               <RotateCcw size={12} aria-hidden="true" />
               Try again
             </button>
@@ -1949,7 +1949,7 @@ const SetupParts: React.FC<{ d: DeskInfo; cap: number; setCap: (n: number) => vo
             <b className="font-semibold text-zinc-50">{d.bot.name}</b>
             <small className="block text-2xs text-zinc-400">Answers only from this guide</small>
           </span>
-          <button type="button" onClick={() => ask(`Change which bot answers guests on ${d.title}.`)} className="min-h-[44px] rounded-lg px-2 text-[14px] font-semibold text-sky-200 hover:bg-white/[0.04] kw-focus sm:min-h-[32px] sm:text-meta" data-action="change-bot">
+          <button type="button" onClick={() => ask(`Change which bot answers guests on ${d.title}.`)} className="min-h-[44px] rounded-lg px-2 text-[14px] font-semibold text-sky-200 hover:bg-ink/[0.04] kw-focus sm:min-h-[32px] sm:text-meta" data-action="change-bot">
             Change
           </button>
         </div>
@@ -2082,7 +2082,7 @@ const CapCard: React.FC<{ item: DeskItem }> = ({ item }) => {
             <Reply size={14} aria-hidden="true" />
             Write a reply
           </button>
-          <button type="button" onClick={() => void deskAnswers.now(code, guest, 'resolve', null)} className="min-h-[44px] rounded-xl px-3 text-[14px] font-medium text-zinc-300 hover:bg-white/[0.04] kw-focus sm:min-h-[36px] sm:text-meta" data-action="resolve">
+          <button type="button" onClick={() => void deskAnswers.now(code, guest, 'resolve', null)} className="min-h-[44px] rounded-xl px-3 text-[14px] font-medium text-zinc-300 hover:bg-ink/[0.04] kw-focus sm:min-h-[36px] sm:text-meta" data-action="resolve">
             No reply needed
           </button>
         </div>
@@ -2181,7 +2181,7 @@ export const DeskDoneRow: React.FC<{ d: DeskInfo; onOpen?: () => void }> = ({ d,
       <div className="truncate text-[13px] text-zinc-400 sm:text-2xs">{deskDoneLine(d)}</div>
     </div>
     {onOpen ? (
-      <button type="button" onClick={onOpen} className="min-h-[44px] rounded-lg px-2 text-[13px] font-medium text-zinc-300 hover:bg-white/[0.04] kw-focus sm:min-h-[32px] sm:text-2xs">
+      <button type="button" onClick={onOpen} className="min-h-[44px] rounded-lg px-2 text-[13px] font-medium text-zinc-300 hover:bg-ink/[0.04] kw-focus sm:min-h-[32px] sm:text-2xs">
         Open
       </button>
     ) : (

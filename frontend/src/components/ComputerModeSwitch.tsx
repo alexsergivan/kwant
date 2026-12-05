@@ -306,7 +306,7 @@ export const SignInLine: React.FC<{ signIn: { text: string; action: string | nul
           onClick={() => api.setWindow(true, true)}
           disabled={api.windowPending}
           aria-busy={api.windowPending || undefined}
-          className="inline-flex items-center gap-1 font-semibold underline underline-offset-2 text-amber-100 enabled:hover:text-white disabled:opacity-60"
+          className="inline-flex items-center gap-1 font-semibold underline underline-offset-2 text-amber-100 enabled:hover:text-ink disabled:opacity-60"
         >
           {api.windowPending ? <Loader2 size={12} className="animate-spin" aria-hidden="true" /> : <AppWindow size={12} aria-hidden="true" />}
           {signIn.action}

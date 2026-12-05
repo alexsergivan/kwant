@@ -222,7 +222,7 @@ const NAME_WRAP = 'line-clamp-2 [overflow-wrap:normal] [word-break:normal] text-
 
 const navRow = (active: boolean) =>
   `w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-body font-medium transition-colors text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 ${
-    active ? 'bg-accent-soft text-zinc-50 shadow-card border border-sky-300/25' : 'text-zinc-300 hover:text-zinc-50 hover:bg-white/[0.05] border border-transparent'
+    active ? 'bg-accent-soft text-zinc-50 shadow-card border border-sky-300/25' : 'text-zinc-300 hover:text-zinc-50 hover:bg-ink/[0.05] border border-transparent'
   }`;
 
 export const memberIdsOf = (t: Team): string[] =>
@@ -258,7 +258,7 @@ export const PINNED_MAX = 5;
 export const realAskCount = (rows?: AttentionRow<Kwant>[]): number => (rows ?? []).filter((a) => a.rank <= 2).length;
 
 /** 31c: the Inbox count pill: amber when something really needs you, else a calm neutral count. */
-export const inboxPillClass = (ask: boolean) => (ask ? 'bg-amber-500 text-zinc-950' : 'bg-white/10 text-zinc-200');
+export const inboxPillClass = (ask: boolean) => (ask ? 'bg-amber-500 text-zinc-950' : 'bg-ink/10 text-zinc-200');
 
 /**
  * H5 desktop: ranks 1–4 pinned above Channels. Gone when empty. 30z: the heading says "Needs you · n" (14c: the phone's
@@ -285,7 +285,7 @@ const NeedsAttention: React.FC<{ rows: AttentionRow<Kwant>[]; row: (a: Attention
   }, [words, said]);
   const more = n - PINNED_MAX;
   return (
-    <section data-needs-attention aria-labelledby="needs-attention-head" className="rounded-xl border border-hairline bg-white/[0.015] my-1.5 pb-1.5">
+    <section data-needs-attention aria-labelledby="needs-attention-head" className="rounded-xl border border-hairline bg-ink/[0.015] my-1.5 pb-1.5">
       <h2
         id="needs-attention-head"
         data-needs-attention-head={asks > 0 ? 'asks' : 'new'}
@@ -346,7 +346,7 @@ const WorkingNow: React.FC<{ rows: AttentionRow<Kwant>[]; row: (a: AttentionRow<
     first.focus({ preventScroll: true });
   };
   return (
-    <section ref={box} data-working-now aria-labelledby="working-now-head" className="rounded-xl border border-hairline bg-white/[0.015] my-1.5 pb-1.5">
+    <section ref={box} data-working-now aria-labelledby="working-now-head" className="rounded-xl border border-hairline bg-ink/[0.015] my-1.5 pb-1.5">
       <h2 id="working-now-head" className="px-2 pt-1.5 pb-1 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.06em] text-zinc-400" aria-label={`Working, ${n}`}>
         <span aria-hidden="true">Working · {n}</span>
       </h2>
@@ -749,7 +749,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         // Living avatars: blinks only in the list; hovering the row makes its avatar glance
         data-life-row=""
         className={`group/fleet relative w-full flex items-center gap-2.5 px-2 ${chat ? 'min-h-14 py-2' : 'py-1.5'} rounded-xl text-left transition-colors ${
-          active ? 'bg-accent-soft text-zinc-50 shadow-card border border-sky-300/25' : 'text-zinc-300 hover:text-zinc-50 hover:bg-white/[0.05] border border-transparent'
+          active ? 'bg-accent-soft text-zinc-50 shadow-card border border-sky-300/25' : 'text-zinc-300 hover:text-zinc-50 hover:bg-ink/[0.05] border border-transparent'
         }`}
       >
         <button
@@ -787,7 +787,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 data-bot-needs-you={needs}
                 role="img"
                 // Mira's compact pill: 20 px high, hand 14 px, count 12 px/600 in tabular figures; flat amber, never holographic
-                className="shrink-0 inline-flex items-center gap-1 h-5 px-1.5 rounded-full text-[12px] font-semibold tabular-nums leading-none text-[#fbbf24] bg-[rgba(251,191,36,0.12)] border border-[rgba(251,191,36,0.35)]"
+                className="shrink-0 inline-flex items-center gap-1 h-5 px-1.5 rounded-full text-[12px] font-semibold tabular-nums leading-none text-amber-400 bg-[rgba(251,191,36,0.12)] border border-[rgba(251,191,36,0.35)]"
                 title={needsTip}
                 aria-label={`Needs you (${needs})`}
               >
@@ -868,14 +868,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
           {busyLine ? (
             <p
               className={`flex items-center gap-1.5 text-meta truncate${actionRoom} ${
-                warn || asked ? 'text-warn' : attLine ? attTone : status === 'queued' ? 'text-zinc-300' : 'text-[#b8adff]'
+                warn || asked ? 'text-warn' : attLine ? attTone : status === 'queued' ? 'text-zinc-300' : 'text-accent-ink'
               }`}
               title={busyTitle}
               data-bot-busy
             >
               <span
                 className={`kw-status-dot !h-1.5 !w-1.5 ${
-                  warn || asked ? 'kw-status-warn' : attLine ? attDot : status === 'queued' ? 'kw-status-idle' : 'bg-[#9d8fff] kw-pulse'
+                  warn || asked ? 'kw-status-warn' : attLine ? attDot : status === 'queued' ? 'kw-status-idle' : 'bg-accent kw-pulse'
                 }`}
                 aria-hidden="true"
               />
@@ -906,7 +906,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             aria-haspopup="dialog"
             aria-label={`More for ${k.name}`}
             title={`More for ${k.name}`}
-            className="relative -mr-1.5 -my-1 w-11 h-11 shrink-0 inline-flex items-center justify-center rounded-lg text-[#a39dcc] hover:text-zinc-100 hover:bg-white/[0.06] active:bg-white/[0.08] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
+            className="relative -mr-1.5 -my-1 w-11 h-11 shrink-0 inline-flex items-center justify-center rounded-lg text-muted hover:text-zinc-100 hover:bg-ink/[0.06] active:bg-ink/[0.08] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
           >
             <MoreHorizontal size={16} aria-hidden="true" />
           </button>
@@ -968,7 +968,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         data-team-row={t.id}
         title={`Open the @${teamNamed(t.name)} chat`}
         className={`relative w-full flex items-center justify-between px-1.5 py-1.5 rounded-lg text-body font-medium transition-colors text-left group ${
-          active ? 'bg-accent-soft text-zinc-50 shadow-card border border-sky-300/25' : 'text-zinc-300 hover:text-zinc-50 hover:bg-white/[0.05] border border-transparent'
+          active ? 'bg-accent-soft text-zinc-50 shadow-card border border-sky-300/25' : 'text-zinc-300 hover:text-zinc-50 hover:bg-ink/[0.05] border border-transparent'
         }`}
       >
         {/* One real button opens the row; the expand toggle, Team settings and the globe are its
@@ -1010,7 +1010,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div className="flex items-center gap-1 flex-shrink-0">
           {withMembers && !phone && teamRollup(t)}
           {(!expanded || !withMembers) && (
-            <span className="text-2xs px-1.5 py-0.5 rounded-full tabular-nums bg-white/[0.05] text-zinc-300 border border-hairline" title={`${count} ${count === 1 ? 'member' : 'members'}`}>
+            <span className="text-2xs px-1.5 py-0.5 rounded-full tabular-nums bg-ink/[0.05] text-zinc-300 border border-hairline" title={`${count} ${count === 1 ? 'member' : 'members'}`}>
               {count}
             </span>
           )}

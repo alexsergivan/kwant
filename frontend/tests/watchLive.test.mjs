@@ -157,7 +157,7 @@ test('globe: 12 px violet Globe, labelled with the host; a 12 px box whose hit a
   assert.match(desk, /\bh-3 w-3\b/, 'the box is the icon: the row keeps its height (Mira 1)');
   assert.match(desk, /after:-inset-1\.5/, '12 + 2×6 = 24 px hit area');
   assert.match(desk, /kw-globe-in/);
-  assert.match(desk, /text-\[#9d8fff\]/);
+  assert.match(desk, /text-accent-ink/);
   assert.match(desk, /width="12"/);
   const phone = m.globe({ name: 'Rook', host: 'x', phone: true, onWatch() {} });
   assert.match(phone, /after:-inset-4/, '12 + 2×16 = 44 px hit area');
@@ -317,7 +317,7 @@ test('Mira 5: a chat that needs you says so: "Needs you" in amber on desk, an am
   const tag = rows[0].querySelector('[data-switch-needs-you]');
   assert.equal(tag.textContent, 'Needs you');
   assert.match(tag.className, /text-\[11px\]/);
-  assert.match(tag.className, /text-\[#fcd34d\]/);
+  assert.match(tag.className, /text-amber-300/);
   assert.doesNotMatch(rows[0].textContent, /git\.example\.com/, 'it replaces the host');
   assert.match(rows[1].textContent, /shop\.example\.com/);
   v.unmount();
@@ -332,7 +332,7 @@ test('Mira 6: the disabled phone row says "Hand back first to switch", tied to e
   const hint = v.host.querySelector('[data-switch-hint]');
   assert.equal(hint.textContent, 'Hand back first to switch');
   assert.match(hint.className, /text-\[11px\]/);
-  assert.match(hint.className, /text-\[#9a94c4\]/);
+  assert.match(hint.className, /text-muted/);
   for (const b of v.host.querySelectorAll('[data-switch-owner]')) {
     assert.equal(b.getAttribute('aria-disabled'), 'true');
     assert.equal(b.getAttribute('aria-describedby'), hint.id);

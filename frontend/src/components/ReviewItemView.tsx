@@ -130,7 +130,7 @@ const BACK_LABEL: Record<ReviewEntry, string | null> = { inbox: null, board: 'Ba
 const btnBase =
   'inline-flex items-center justify-center gap-1.5 rounded-xl px-3.5 min-h-[36px] max-md:min-h-[44px] text-meta font-semibold transition-colors kw-focus disabled:cursor-not-allowed';
 const btnApprove = `${btnBase} bg-accent-gradient kw-hover-deepen text-white aria-disabled:opacity-[.42] aria-disabled:cursor-not-allowed`;
-const btnQuiet = `${btnBase} border border-hairline-strong bg-white/[0.03] text-zinc-200 hover:bg-white/[0.08] disabled:opacity-50`;
+const btnQuiet = `${btnBase} border border-hairline-strong bg-ink/[0.03] text-zinc-200 hover:bg-ink/[0.08] disabled:opacity-50`;
 const btnRose = `${btnBase} border border-rose-400/40 bg-rose-500/[0.06] text-rose-200 hover:bg-rose-500/[0.12] disabled:opacity-50`;
 const btnRoseFill = `${btnBase} bg-rose-600 text-white hover:bg-rose-700 disabled:opacity-50`;
 const btnAllow = `${btnBase} bg-teal-300 text-zinc-950 font-semibold hover:bg-teal-200 disabled:opacity-50`;
@@ -563,7 +563,7 @@ const ReviewBody: React.FC<ReviewItemViewProps & { item: ReviewItem }> = ({
         {notice && (
           <p
             className={`rounded-xl border px-3 py-2 text-body break-words ${
-              notice.tone === 'bad' ? 'border-rose-400/30 bg-rose-500/[0.06] text-rose-200' : notice.tone === 'ok' ? 'border-teal-400/25 bg-teal-400/[0.05] text-zinc-100' : 'border-hairline-strong bg-white/[0.03] text-zinc-200'
+              notice.tone === 'bad' ? 'border-rose-400/30 bg-rose-500/[0.06] text-rose-200' : notice.tone === 'ok' ? 'border-teal-400/25 bg-teal-400/[0.05] text-zinc-100' : 'border-hairline-strong bg-ink/[0.03] text-zinc-200'
             }`}
             data-notice={notice.tone}
           >
@@ -641,7 +641,7 @@ const ReviewBody: React.FC<ReviewItemViewProps & { item: ReviewItem }> = ({
           <Fold id={`${uid}-dec`} icon={GitBranch} label="Decisions" summary={decisionsSummaryText(item.decisions)} open={folds.decisions} onToggle={() => toggleFold('decisions')}>
             <ul className="space-y-2">
               {item.decisions.top.map((d) => (
-                <li key={d.index} className="rounded-xl border border-hairline bg-white/[0.02] px-3 py-2 flex items-start gap-3" data-decision={d.index}>
+                <li key={d.index} className="rounded-xl border border-hairline bg-ink/[0.02] px-3 py-2 flex items-start gap-3" data-decision={d.index}>
                   <div className="min-w-0 flex-1 text-body">
                     <p className="font-semibold text-zinc-100 break-words">{d.question}</p>
                     <p className="text-zinc-300 break-words">
@@ -716,13 +716,13 @@ const ReviewBody: React.FC<ReviewItemViewProps & { item: ReviewItem }> = ({
 };
 
 /** D7 "Being checked": neutral, a still icon (nothing spins, so reduced motion needs nothing). */
-const BEING_CHECKED_TONE = { icon: Eye, text: 'text-zinc-200', box: 'border-hairline-strong bg-white/[0.02]' } as const;
+const BEING_CHECKED_TONE = { icon: Eye, text: 'text-zinc-200', box: 'border-hairline-strong bg-ink/[0.02]' } as const;
 
 const VERDICT_TONE = {
   pass: { icon: CheckCircle2, text: 'text-ok', box: 'border-teal-400/25 bg-teal-400/[0.05]' },
   fail: { icon: XCircle, text: 'text-bad', box: 'border-rose-400/30 bg-rose-500/[0.06]' },
   needs_you: { icon: Hand, text: 'text-warn', box: 'border-amber-500/[0.32] bg-amber-950/[0.24]' },
-  none: { icon: MinusCircle, text: 'text-zinc-400', box: 'border-hairline-strong bg-white/[0.02]' },
+  none: { icon: MinusCircle, text: 'text-zinc-400', box: 'border-hairline-strong bg-ink/[0.02]' },
 } as const;
 
 const BlockedLine: React.FC<{ id: string; text: string; className?: string }> = ({ id, text, className = '' }) => (
@@ -747,7 +747,7 @@ const HeldBox: React.FC<{
       ? 'border-teal-400/30 bg-teal-400/[0.05]'
       : st.state === 'open'
         ? 'border-amber-500/[0.32] bg-amber-950/[0.24]'
-        : 'border-hairline-strong bg-white/[0.02]';
+        : 'border-hairline-strong bg-ink/[0.02]';
   const head =
     st.state === 'allowed' ? (
       <span className="text-ok">
@@ -889,7 +889,7 @@ const RoundBox: React.FC<{ item: ReviewItem }> = ({ item }) => {
         <RotateCcw size={14} aria-hidden="true" /> Round {item.round.n} · what changed since round {item.round.n - 1}
       </h3>
       <p className="text-meta text-zinc-400">You sent it back{at ? ` ${at}` : ''}:</p>
-      <blockquote className="border-l-2 border-sky-400/60 bg-white/[0.03] px-3 py-2 text-body text-zinc-100 break-words whitespace-pre-wrap">{p.note}</blockquote>
+      <blockquote className="border-l-2 border-sky-400/60 bg-ink/[0.03] px-3 py-2 text-body text-zinc-100 break-words whitespace-pre-wrap">{p.note}</blockquote>
       <ul className="list-disc pl-5 space-y-0.5 text-meta text-zinc-300">
         {mine && (
           <li>
@@ -1033,7 +1033,7 @@ const Evidence: React.FC<{ item: ReviewItem }> = ({ item }) => {
           href={e.pr.url}
           target="_blank"
           rel="noopener noreferrer"
-          className="flex items-center gap-3 rounded-xl border border-hairline bg-white/[0.02] px-3 py-2 hover:bg-white/[0.05] kw-focus"
+          className="flex items-center gap-3 rounded-xl border border-hairline bg-ink/[0.02] px-3 py-2 hover:bg-ink/[0.05] kw-focus"
           data-pr-card
         >
           <GitPullRequest size={16} className="shrink-0 text-info" aria-hidden="true" />
@@ -1140,7 +1140,7 @@ const Modal: React.FC<{ title: string; titleIcon?: React.ReactNode; phone: boole
             {title}
           </h2>
           {!phone && (
-            <button type="button" onClick={onClose} aria-label="Close" className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-zinc-400 hover:bg-white/[0.06] kw-focus">
+            <button type="button" onClick={onClose} aria-label="Close" className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-zinc-400 hover:bg-ink/[0.06] kw-focus">
               <X size={16} aria-hidden="true" />
             </button>
           )}
@@ -1363,7 +1363,7 @@ const RollBackDialog: React.FC<{
                 )}
               </section>
             ) : (
-              <p className="flex items-center gap-1.5 rounded-xl border border-hairline bg-white/[0.02] px-3 py-2 text-meta text-zinc-400" data-not-undone="none">
+              <p className="flex items-center gap-1.5 rounded-xl border border-hairline bg-ink/[0.02] px-3 py-2 text-meta text-zinc-400" data-not-undone="none">
                 <ShieldCheck size={13} aria-hidden="true" /> Nothing left this computer. Everything this task did is undone.
               </p>
             )}
