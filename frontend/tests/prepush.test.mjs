@@ -149,7 +149,7 @@ test('a check that could not run never reads as passed', () => {
   }
   const out = html(m.PrepushCard, { card: card(fx.PP_FAILED), bot: 'Pixel' });
   assert.doesNotMatch(out, /data-state="pass"/);
-  assert.equal((out.match(/could not run:/g) || []).length, 6);
+  assert.equal((out.match(/could not run:/g) || []).length, 7);
 });
 
 // ---------------------------------------------------------------------------------------------------
@@ -166,7 +166,7 @@ test('P0 nothing to push: one grey status line, no checks', () => {
 test('P1 running: every row runs with a static LED, the chip alone is live', () => {
   const out = html(m.PrepushCard, { card: card(fx.PP_CHECKING), bot: 'Pixel' });
   assert.match(out, /Before Pixel pushes/);
-  assert.equal((out.match(/data-state="running"/g) || []).length, 6);
+  assert.equal((out.match(/data-state="running"/g) || []).length, 7);
   assert.equal((out.match(/aria-live="polite"/g) || []).length, 1, 'only the status chip is live');
   assert.match(out, /data-prepush-chip[^>]*aria-live="polite"/);
   assert.match(out, /dv-led dv-led-still/);
@@ -188,7 +188,7 @@ test('P2 clear: a card seen live shows Clear, then folds to P2b after about 2 s;
   assert.match(text(hist.host), /Cleared to push pixel\/inbox-empty-state after 5 checks passed · 2:02\u00a0PM/);
   await click(button(hist.host, 'Show checks'));
   assert.equal(hist.host.querySelector('[data-prepush-phase]').dataset.prepushPhase, 'P2');
-  assert.equal(hist.host.querySelectorAll('[data-check]').length, 6);
+  assert.equal(hist.host.querySelectorAll('[data-check]').length, 7);
 });
 
 test('P3 blocked: rose chip, the bot is fixing, a plain Push anyway, no amber', () => {
@@ -942,4 +942,44 @@ test('semgrep is still never a required check, even when its error holds the pus
   const c = card(fx.PP_NEEDS_YOU_SEMGREP);
   assert.equal(c.checks.find((k) => k.key === 'semgrep').required, false);
   assert.equal(m.requiredPassed(c), 5);
+});
+
+// 0.11 prepush-design-check (Juno): the optional design row, from Hallmark's sloplint on the changed lines.
+test('design row: optional, says it never blocks, Show lists the tells with their fix, the card stays clear', async () => {
+  const c = card(fx.PP_DESIGN);
+  assert.equal(c.status, 'clear');
+  const row = c.checks.find((k) => k.key === 'design');
+  assert.equal(row.required, false, 'design never counts as required');
+  assert.equal(card({ ...fx.PP_DESIGN, checks: fx.PP_DESIGN.checks.map((k) => (k.key === 'design' ? { ...k, required: true } : k)) }).checks.find((k) => k.key === 'design').required, false, 'even when a server says so');
+  assert.equal(m.requiredPassed(c), 5, 'the design row is never one of the passed checks');
+  assert.equal(m.rowBlocks(c, 'design'), false);
+  assert.deepEqual(m.rowFindings(c, 'design').map((f) => [f.source, f.line]), [['design', 14], ['design', 22]]);
+  const g = m.rowFindingGroups(c, 'design');
+  assert.equal(g.holds.length, 0, 'a design tell never holds the push');
+  assert.equal(m.findingHolds(c, 'design', { ...g.noted[0], severity: 'high' }), false, 'not even one sent as high');
+  assert.equal(m.CHECK_NAME.design, 'Screen design');
+  assert.equal(m.toolLine('design', c), 'Hallmark sloplint · optional');
+  assert.equal(m.FOLD_TOOL.design, 'design');
+  const { host } = await mount(m.PrepushCard, { card: c, bot: 'Pixel' });
+  assert.match(text(host), /Cleared to push pixel\/inbox-empty-state after 5 checks passed/, 'a clear card folds as before');
+  await click(button(host, 'Show checks'));
+  const el = host.querySelector('[data-check="design"]');
+  assert.equal(el.dataset.state, 'hit');
+  assert.match(text(el), /Screen design.*Hallmark sloplint · optional.*2 AI-design tells to look at · doesn't block/);
+  await click(el.querySelector('button'));
+  assert.match(text(el), /An eyebrow label over a heading/);
+  assert.match(text(el), /Name the properties you animate/);
+  assert.match(text(el), /InboxEmpty\.tsx:22/);
+  assert.doesNotMatch(text(el), /Holds the push/);
+});
+
+test('design row: no screen files or no node is dim and hidden on phone; an old card without it still reads', async () => {
+  const { host } = await mount(m.PrepushCard, { card: card(fx.PP_CLEAR), bot: 'Pixel' });
+  await click(button(host, 'Show checks'));
+  const el = host.querySelector('[data-check="design"]');
+  assert.equal(el.dataset.state, 'not_installed');
+  assert.match(el.className, /max-sm:hidden/);
+  const old = card({ ...fx.PP_CLEAR, checks: fx.PP_CLEAR.checks.filter((k) => k.key !== 'design') });
+  assert.ok(old, 'a card from before 0.11 has no design row and still parses');
+  assert.equal(old.checks.some((k) => k.key === 'design'), false);
 });
