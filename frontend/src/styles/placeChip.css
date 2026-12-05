@@ -1,5 +1,5 @@
-/* Place chip (desktop-island/design.md 9.1) and the Settings "Perch" section (8). The app is dark;
-   [data-theme="light"] holds the light values from 4.2 for when it gets a light theme. */
+/* Place chip (desktop-island/design.md 9.1) and the Settings "Perch" section (8). [data-theme="light"] uses
+   Lantern light (look.css, new-look-foundation). */
 .kw-place {
   --pc-row: var(--kw-surface-side, #120e26);
   --pc-bg: var(--kw-surface-raised, #1a1538);
@@ -18,19 +18,19 @@
   --pc-dot-fail: #fda4af;
 }
 [data-theme="light"] .kw-place {
-  --pc-row: #ffffff;
-  --pc-bg: #ece9ff;
-  --pc-ring: rgb(29 24 64 / .14);
-  --pc-hover: #e2ddff;
-  --pc-text: #1d1840;
-  --pc-text-hi: #1d1840;
-  --pc-glyph: #5845bd;
-  --pc-chev: #5a5383;
-  --pc-amber-rim: #1b1033;
-  --pc-focus: #6c58e0;
-  --pc-line: rgb(29 24 64 / .14);
-  --pc-dot-start: #8f5600;
-  --pc-dot-fail: #be123c;
+  --pc-row: var(--kw-panel);
+  --pc-bg: var(--kw-accent-soft);
+  --pc-ring: var(--kw-hairline-strong);
+  --pc-hover: rgb(var(--kw-sky-900));
+  --pc-text: var(--kw-ink);
+  --pc-text-hi: var(--kw-ink);
+  --pc-glyph: var(--kw-accent-ink);
+  --pc-chev: var(--kw-muted);
+  --pc-amber-rim: var(--kw-holo-ink);
+  --pc-focus: var(--kw-focus);
+  --pc-line: var(--kw-hairline-strong);
+  --pc-dot-start: var(--kw-warn);
+  --pc-dot-fail: var(--kw-bad);
 }
 .kw-place-row {
   display: flex; align-items: center; height: 44px; padding: 0 8px; flex: none;
@@ -72,9 +72,9 @@
   --pp-icon: #b8adff; --pp-focus: #8270f5;
 }
 [data-theme="light"] .kw-perch {
-  --pp-card: #ffffff; --pp-border: rgb(29 24 64 / .14); --pp-t1: #1d1840; --pp-t2: #5a5383; --pp-t3: #6b6494;
-  --pp-seg: #f3f1ff; --pp-mark: #8f5600; --pp-note: #f3f1ff;
-  --pp-icon: #5845bd; --pp-focus: #6c58e0;
+  --pp-card: var(--kw-panel); --pp-border: var(--kw-hairline-strong); --pp-t1: var(--kw-ink); --pp-t2: var(--kw-muted); --pp-t3: rgb(var(--kw-zinc-500));
+  --pp-seg: var(--kw-sunken); --pp-mark: var(--kw-warn); --pp-note: var(--kw-sunken);
+  --pp-icon: var(--kw-accent-ink); --pp-focus: var(--kw-focus);
 }
 .kw-perch { background: var(--pp-card); border: 1px solid var(--pp-border); border-radius: 12px; padding: 16px; }
 .kw-perch-title { display: flex; gap: 8px; align-items: flex-start; }

@@ -231,7 +231,7 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({ meta, messageId, kwa
               type="button"
               onClick={dismiss}
               disabled={busy !== null}
-              className="ml-auto inline-flex items-center min-h-[44px] sm:min-h-0 px-2 -mr-2 sm:px-0 sm:mr-0 text-sm sm:text-[11px] text-[#a39dcc] sm:text-zinc-500 hover:text-zinc-300 underline-offset-2 hover:underline disabled:opacity-50 rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-zinc-500"
+              className="ml-auto inline-flex items-center min-h-[44px] sm:min-h-0 px-2 -mr-2 sm:px-0 sm:mr-0 text-sm sm:text-[11px] text-muted sm:text-zinc-500 hover:text-zinc-300 underline-offset-2 hover:underline disabled:opacity-50 rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-zinc-500"
             >
               {busy === 'dismiss' ? 'Skipping…' : 'Skip question'}
             </button>

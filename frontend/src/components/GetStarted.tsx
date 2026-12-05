@@ -115,7 +115,7 @@ export const Btn: React.FC<React.ButtonHTMLAttributes<HTMLButtonElement> & { kin
     kind === 'primary'
       ? `${phone ? 'h-11' : 'h-9'} px-3.5 rounded-lg bg-accent-gradient kw-hover-deepen text-[13px] font-semibold text-white disabled:opacity-45 disabled:cursor-not-allowed`
       : kind === 'secondary'
-        ? `${phone ? 'h-11' : 'h-9'} px-3 rounded-lg border border-white/[.14] bg-white/[.04] text-xs text-zinc-200 hover:bg-white/[.08]`
+        ? `${phone ? 'h-11' : 'h-9'} px-3 rounded-lg border border-ink/[.14] bg-ink/[.04] text-xs text-zinc-200 hover:bg-ink/[.08]`
         : `${phone ? 'min-h-11' : 'min-h-8'} px-1 text-xs text-sky-300 hover:text-sky-200`;
   return <button type="button" {...rest} className={`inline-flex items-center justify-center gap-1.5 ${base} ${FOCUS} ${className}`} />;
 };
@@ -1142,7 +1142,7 @@ export const GetStarted: React.FC<GetStartedProps> = ({ space, bots, engines, re
         </h2>
         <p className="mt-1 text-sm text-zinc-400">{hero.sub}</p>
         {host ? (
-          <span className="mt-3 inline-flex items-center gap-1.5 h-7 px-3 rounded-full border border-white/[.14] bg-white/[.04] text-xs text-zinc-200" data-host-chip>
+          <span className="mt-3 inline-flex items-center gap-1.5 h-7 px-3 rounded-full border border-ink/[.14] bg-ink/[.04] text-xs text-zinc-200" data-host-chip>
             <span className="w-1.5 h-1.5 rounded-full bg-teal-300" aria-hidden="true" />
             <Server size={12} className="text-zinc-400" aria-hidden="true" />
             Setting up on {host}
@@ -1177,7 +1177,7 @@ export const GetStarted: React.FC<GetStartedProps> = ({ space, bots, engines, re
             </div>
           ) : null}
         </div>
-        <div className={`${row} border-t border-white/[.07]`} data-step="2">
+        <div className={`${row} border-t border-ink/[.07]`} data-step="2">
           {head(
             2,
             stepTitle2,
@@ -1191,7 +1191,7 @@ export const GetStarted: React.FC<GetStartedProps> = ({ space, bots, engines, re
           )}
           {v.open === 2 ? <div className={`${body} gs-open`}>{step2Body}</div> : null}
         </div>
-        <div className={`${row} border-t border-white/[.07]`} data-step="3">
+        <div className={`${row} border-t border-ink/[.07]`} data-step="3">
           {head(
             3,
             teamView.title,

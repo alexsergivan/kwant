@@ -182,7 +182,7 @@ function PipPeek({ guide, phone, latest, latestLine, busy, emptyScreen, onWhatsN
     >
       <div className="flex items-start gap-2">
         <p className="flex-1 text-[13px] leading-5 text-zinc-100">{line}</p>
-        <button type="button" aria-label="Dismiss" onClick={done} className="-m-1 grid h-8 w-8 shrink-0 place-items-center rounded-lg text-zinc-400 hover:bg-white/5 hover:text-zinc-100">
+        <button type="button" aria-label="Dismiss" onClick={done} className="-m-1 grid h-8 w-8 shrink-0 place-items-center rounded-lg text-zinc-400 hover:bg-ink/5 hover:text-zinc-100">
           <X size={16} aria-hidden="true" />
         </button>
       </div>
@@ -193,7 +193,7 @@ function PipPeek({ guide, phone, latest, latestLine, busy, emptyScreen, onWhatsN
           </button>
         )}
         {(!phone || peek.kind === 'empty') && (
-          <button type="button" className={`${btn} text-zinc-200 hover:bg-white/5`} onClick={() => { done(); openGuidePanel('nook'); }}>
+          <button type="button" className={`${btn} text-zinc-200 hover:bg-ink/5`} onClick={() => { done(); openGuidePanel('nook'); }}>
             Ask Pip
           </button>
         )}
@@ -230,7 +230,7 @@ function PipMenu({ phone, onOpenChat, onClose, className = '' }: { phone: boolea
     const i = items.indexOf(document.activeElement as HTMLElement);
     items[(i + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length]?.focus();
   };
-  const item = `flex w-full flex-col items-start justify-center rounded-lg px-3 text-left hover:bg-white/5 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-sky-300 ${phone ? 'min-h-[44px] py-1.5' : 'min-h-[36px] py-1'}`;
+  const item = `flex w-full flex-col items-start justify-center rounded-lg px-3 text-left hover:bg-ink/5 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-sky-300 ${phone ? 'min-h-[44px] py-1.5' : 'min-h-[36px] py-1'}`;
   const sub = 'text-[12px] leading-4 text-zinc-400';
   return (
     <div ref={ref} role="menu" aria-label="Pip" onKeyDown={onKey} data-pip-menu className={`z-40 w-[292px] max-w-[calc(100vw-24px)] rounded-[14px] border border-hairline-strong bg-surface-overlay p-1.5 shadow-raised ${className}`}>
@@ -320,7 +320,7 @@ export function PipNook(props: PipHomeProps) {
           aria-expanded={menu === 'nook'}
           data-pip-menu-button
           onClick={() => setUi({ menu: menu === 'nook' ? null : 'nook' })}
-          className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-zinc-400 hover:bg-white/5 hover:text-zinc-100"
+          className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-zinc-400 hover:bg-ink/5 hover:text-zinc-100"
         >
           <MoreHorizontal size={18} aria-hidden="true" />
         </button>
@@ -560,13 +560,13 @@ function GuidePanel({ guide, phone, screen, version, onOpenChat, from }: GuideLa
           aria-expanded={menu === 'panel'}
           data-pip-menu-button
           onClick={() => setUi({ menu: menu === 'panel' ? null : 'panel' })}
-          className={`grid place-items-center rounded-lg text-zinc-400 hover:bg-white/5 hover:text-zinc-100 ${phone ? 'h-11 w-11' : 'h-8 w-8'}`}
+          className={`grid place-items-center rounded-lg text-zinc-400 hover:bg-ink/5 hover:text-zinc-100 ${phone ? 'h-11 w-11' : 'h-8 w-8'}`}
         >
           <MoreHorizontal size={18} aria-hidden="true" />
         </button>
         {menu === 'panel' && <PipMenu phone={phone} onOpenChat={() => { closeGuidePanel(); onOpenChat(); }} onClose={() => setUi({ menu: null })} className="absolute right-0 top-[calc(100%+8px)]" />}
       </div>
-      <button type="button" aria-label="Close" onClick={closeGuidePanel} className={`grid place-items-center rounded-lg text-zinc-400 hover:bg-white/5 hover:text-zinc-100 ${phone ? 'h-11 w-11' : 'h-8 w-8'}`}>
+      <button type="button" aria-label="Close" onClick={closeGuidePanel} className={`grid place-items-center rounded-lg text-zinc-400 hover:bg-ink/5 hover:text-zinc-100 ${phone ? 'h-11 w-11' : 'h-8 w-8'}`}>
         <X size={18} aria-hidden="true" />
       </button>
     </div>
@@ -626,7 +626,7 @@ function RemovePipDialog({ name, onRemove }: { name: string; onRemove: () => Pro
         <p id="pip-remove-text" className="mt-1.5 text-[14px] leading-5 text-zinc-300">It won't come back, and your chats with {name} are deleted too.</p>
         {error && <p role="alert" className="mt-2 text-[13px] text-bad">{error}</p>}
         <div className="mt-4 flex justify-end gap-2">
-          <button type="button" data-cancel onClick={close} className={`${DIALOG_BTN} border border-hairline-strong text-zinc-100 hover:bg-white/5`}>Keep {name}</button>
+          <button type="button" data-cancel onClick={close} className={`${DIALOG_BTN} border border-hairline-strong text-zinc-100 hover:bg-ink/5`}>Keep {name}</button>
           <button type="button" disabled={busy} onClick={() => void go()} className={`${DIALOG_BTN} bg-rose-600 font-medium text-white hover:bg-rose-700 disabled:opacity-60`} data-pip-remove>
             {busy ? 'Removing…' : `Remove ${name}`}
           </button>

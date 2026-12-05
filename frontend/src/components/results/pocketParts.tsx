@@ -19,7 +19,7 @@ export const Row: React.FC<{ icon: React.ReactNode; children: React.ReactNode; a
 /** `warn` is a text colour only in tailwind.config, so the fill reads the token directly. */
 export const WARN_FILL = 'bg-[color:var(--kw-warn)]';
 export const Bar: React.FC<{ value: number; label: string; tone?: 'accent' | 'warn' }> = ({ value, label, tone = 'accent' }) => (
-  <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.06]" role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(value * 100)}>
+  <div className="h-1.5 w-full overflow-hidden rounded-full bg-ink/[0.06]" role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(value * 100)}>
     <div
       className={`h-full w-full origin-left rounded-full ${tone === 'warn' ? WARN_FILL : 'bg-sky-400'}`}
       data-tone={tone}
@@ -45,7 +45,7 @@ export const HALF = '[&>svg]:shrink-0 min-h-[44px] sm:min-h-[36px] whitespace-no
 export const PRIMARY = `kw-btn-primary kw-hover-deepen ${BTN}`;
 export const GHOST = `kw-btn-ghost ${BTN}`;
 export const STOP = `inline-flex items-center justify-center gap-1.5 rounded-xl px-3 font-medium text-bad hover:bg-rose-300/10 kw-focus ${BTN}`;
-export const LATER_CLS = 'aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:hover:bg-white/[0.03] aria-disabled:hover:text-zinc-200';
+export const LATER_CLS = 'aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:hover:bg-ink/[0.03] aria-disabled:hover:text-zinc-200';
 
 /** A button whose route comes later: focusable, says why on hover and to a screen reader, does nothing. */
 export const LaterButton: React.FC<{ icon: React.ReactNode; why: string; half?: boolean; className?: string; children: React.ReactNode }> = ({ icon, why, half, className = '', children }) => (

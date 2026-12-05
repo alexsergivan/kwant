@@ -120,7 +120,7 @@ export const TeamNeedsCard: React.FC<TeamNeedsCardProps> = ({ template: t, handl
       <div role="status" data-needs-card="collapsed" className="kw-card flex items-center gap-2.5 px-4 py-2.5 text-[13px] text-zinc-200">
         <CheckCircle2 size={16} style={{ color: 'var(--kw-ok)' }} aria-hidden="true" />
         <span className="flex-1 min-w-0">The {t.label} team has what it needs.</span>
-        <button type="button" onClick={() => setCollapsed(false)} className={`${phone ? 'min-h-11' : 'min-h-7'} px-2 rounded-md text-[12.5px] font-medium text-sky-300 hover:bg-white/5 ${FOCUS}`}>
+        <button type="button" onClick={() => setCollapsed(false)} className={`${phone ? 'min-h-11' : 'min-h-7'} px-2 rounded-md text-[12.5px] font-medium text-sky-300 hover:bg-ink/5 ${FOCUS}`}>
           Show
         </button>
       </div>
@@ -128,15 +128,15 @@ export const TeamNeedsCard: React.FC<TeamNeedsCardProps> = ({ template: t, handl
 
   const firstReq = !ctx.canRun ? '__account' : views.find(({ n, v }) => n.required && v.state !== 'done' && v.state !== 'checking')?.n.id;
   const btn = (primary: boolean) =>
-    `${phone ? 'h-11 w-full mt-2' : 'h-8'} shrink-0 px-3 rounded-lg text-[13px] font-medium disabled:opacity-50 ${primary ? 'bg-sky-600 hover:bg-sky-700 text-white' : 'border border-zinc-700 text-zinc-100 hover:bg-white/5'} ${FOCUS}`;
+    `${phone ? 'h-11 w-full mt-2' : 'h-8'} shrink-0 px-3 rounded-lg text-[13px] font-medium disabled:opacity-50 ${primary ? 'bg-sky-600 hover:bg-sky-700 text-white' : 'border border-zinc-700 text-zinc-100 hover:bg-ink/5'} ${FOCUS}`;
 
   const row = (key: string, s: NeedState, label: string, text: string, optional: boolean, action: React.ReactNode, earned?: React.ReactNode) => (
-    <li key={key} data-need={key} data-s={s} className={`flex ${phone ? 'flex-wrap' : 'items-center'} gap-3 min-h-[52px] p-2 border-t border-white/5 first:border-t-0`}>
+    <li key={key} data-need={key} data-s={s} className={`flex ${phone ? 'flex-wrap' : 'items-center'} gap-3 min-h-[52px] p-2 border-t border-ink/5 first:border-t-0`}>
       <Circle s={s} />
       <div className={`${phone ? 'flex-1 min-w-0 basis-[calc(100%-44px)]' : 'flex-1 min-w-0'}`}>
         <p className={`text-[13.5px] leading-[18px] font-medium ${s === 'done' ? 'text-zinc-300' : 'text-zinc-50'}`}>
           {label}
-          {optional && s !== 'done' && <span className="ml-2 inline-flex items-center h-[18px] px-1.5 rounded-[5px] text-[10.5px] font-medium text-zinc-300 bg-white/[.06] align-middle">Optional</span>}
+          {optional && s !== 'done' && <span className="ml-2 inline-flex items-center h-[18px] px-1.5 rounded-[5px] text-[10.5px] font-medium text-zinc-300 bg-ink/[.06] align-middle">Optional</span>}
           <span className="sr-only">, {STATUS_WORD[s]}</span>
         </p>
         <p className="text-xs leading-[17px]" style={{ color: s === 'done' ? 'var(--kw-ok)' : s === 'bad' ? 'var(--kw-bad)' : 'var(--t4)' }}>
@@ -201,7 +201,7 @@ export const TeamNeedsCard: React.FC<TeamNeedsCardProps> = ({ template: t, handl
         )}
       </ul>
       {t.first_prompts.length > 0 && (
-        <div className="px-4 pt-2.5 pb-1 border-t border-white/5">
+        <div className="px-4 pt-2.5 pb-1 border-t border-ink/5">
           <p className="text-xs text-zinc-400 mb-1.5">Try asking</p>
           <div className="flex flex-wrap gap-1.5">
             {t.first_prompts.map((p) => (
@@ -209,7 +209,7 @@ export const TeamNeedsCard: React.FC<TeamNeedsCardProps> = ({ template: t, handl
                 key={p}
                 type="button"
                 onClick={() => onFill(p)}
-                className={`inline-flex items-center ${phone ? 'h-11' : 'h-[30px]'} px-3 rounded-full border border-white/10 bg-white/[.03] text-[12.5px] text-zinc-200 hover:bg-white/[.06] ${FOCUS}`}
+                className={`inline-flex items-center ${phone ? 'h-11' : 'h-[30px]'} px-3 rounded-full border border-ink/10 bg-ink/[.03] text-[12.5px] text-zinc-200 hover:bg-ink/[.06] ${FOCUS}`}
               >
                 {chipText(p)}
               </button>
@@ -220,7 +220,7 @@ export const TeamNeedsCard: React.FC<TeamNeedsCardProps> = ({ template: t, handl
       <footer className="flex items-center gap-2 px-4 pt-2.5 pb-3">
         <span className="flex-1 text-xs text-zinc-400">Created {relTime(createdAt, at)}</span>
         {canUndo && (
-          <button type="button" onClick={onUndo} className={`inline-flex items-center gap-1.5 ${phone ? 'min-h-11' : 'min-h-7'} px-2 rounded-md text-[12.5px] font-medium text-sky-300 hover:bg-white/5 ${FOCUS}`} aria-label={`Undo team @${handle}`}>
+          <button type="button" onClick={onUndo} className={`inline-flex items-center gap-1.5 ${phone ? 'min-h-11' : 'min-h-7'} px-2 rounded-md text-[12.5px] font-medium text-sky-300 hover:bg-ink/5 ${FOCUS}`} aria-label={`Undo team @${handle}`}>
             <Undo2 size={13} aria-hidden="true" /> Undo team
           </button>
         )}
@@ -388,7 +388,7 @@ export const UndoTeamConfirm: React.FC<{
           )}
         </div>
         <div className="mt-4 flex justify-end gap-2">
-          <button ref={keep} type="button" onClick={onKeep} disabled={busy} className={`${b} px-3.5 rounded-lg border border-zinc-700 text-sm text-zinc-100 hover:bg-white/5 ${FOCUS}`}>
+          <button ref={keep} type="button" onClick={onKeep} disabled={busy} className={`${b} px-3.5 rounded-lg border border-zinc-700 text-sm text-zinc-100 hover:bg-ink/5 ${FOCUS}`}>
             Keep the team
           </button>
           <button type="button" onClick={onUndo} disabled={busy} className={`${b} inline-flex items-center justify-center gap-2 px-3.5 rounded-lg bg-[#be123c] hover:bg-rose-800 text-white text-sm font-medium disabled:opacity-60 ${FOCUS}`}>

@@ -32,7 +32,7 @@
   border-radius: 20px;
   background: #231b4d;
   border: 1px solid rgb(157 143 255 / 0.35);
-  box-shadow: 0 24px 64px rgb(0 0 0 / 0.55), 0 0 0 6px rgb(130 112 245 / 0.08);
+  box-shadow: 0 24px 64px rgb(var(--kw-black) / 0.55), 0 0 0 6px rgb(130 112 245 / 0.08);
   text-align: center;
   transition: transform 160ms var(--kw-ease), opacity 160ms var(--kw-ease), border-color 160ms var(--kw-ease);
 }
@@ -61,7 +61,7 @@
 .kw-dd[data-phase='armed'] .kw-dd-veil { background: rgb(18 14 38 / 0.55); }
 .kw-dd[data-phase='armed'] .kw-dd-frame { box-shadow: inset 0 0 0 1.5px rgb(157 143 255 / 0.3); transition-duration: 120ms; }
 .kw-dd[data-phase='armed'] .kw-dd-corner { fill: #6c58e0; }
-.kw-dd[data-phase='armed'] .kw-dd-card { transform: scale(0.96); opacity: 0.94; border-color: rgb(157 143 255 / 0.2); box-shadow: 0 24px 64px rgb(0 0 0 / 0.45); transition-duration: 120ms; }
+.kw-dd[data-phase='armed'] .kw-dd-card { transform: scale(0.96); opacity: 0.94; border-color: rgb(157 143 255 / 0.2); box-shadow: 0 24px 64px rgb(var(--kw-black) / 0.45); transition-duration: 120ms; }
 .kw-dd[data-phase='armed'] .kw-dd-one { box-shadow: 0 0 0 2px #231b4d, 0 0 0 4px rgb(157 143 255 / 0.35); }
 .kw-dd[data-phase='armed'] .kw-dd-count { animation: none; }
 /* A -> B: the avatar hops and the badge pops */
@@ -71,7 +71,7 @@
 /* D. nothing will go: neutral, never violet */
 .kw-dd[data-refused='true'] .kw-dd-frame { box-shadow: inset 0 0 0 1.5px rgb(141 135 184 / 0.35); }
 .kw-dd[data-refused='true'] .kw-dd-corner { fill: #5a5383; }
-.kw-dd[data-refused='true'] .kw-dd-card { border-color: #3f3868; box-shadow: 0 24px 64px rgb(0 0 0 / 0.55); }
+.kw-dd[data-refused='true'] .kw-dd-card { border-color: #3f3868; box-shadow: 0 24px 64px rgb(var(--kw-black) / 0.55); }
 .kw-dd[data-refused='true'] .kw-dd-one { box-shadow: 0 0 0 2px #231b4d, 0 0 0 4px #3f3868; opacity: 0.6; }
 .kw-dd[data-refused='true'] .kw-dd-heading { color: #ecebf7; }
 
@@ -104,7 +104,7 @@
 .kw-dd-pill {
   position: absolute; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 50;
   display: inline-flex; align-items: center; gap: 8px; padding: 10px 16px; border-radius: 999px;
-  background: #231b4d; border: 1px solid rgb(255 255 255 / 0.14); box-shadow: 0 12px 32px rgb(0 0 0 / 0.5);
+  background: #231b4d; border: 1px solid rgb(255 255 255 / 0.14); box-shadow: 0 12px 32px rgb(var(--kw-black) / 0.5);
   font-size: 13px; line-height: 18px; color: #f5f4fb; white-space: nowrap; pointer-events: none;
   animation: kw-dd-in 120ms var(--kw-ease) both;
 }

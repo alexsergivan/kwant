@@ -351,7 +351,7 @@ const QuestionRow: React.FC<{ q: DraftQuestion; changed: boolean; readOnly: bool
       <span className="flex items-start gap-1.5">
         <StatusChip q={q} />
         {!readOnly && (
-          <button type="button" disabled={disabled} onClick={onEdit} aria-label={`Edit Q${q.n}`} className="kw-focus inline-flex h-8 w-8 items-center justify-center rounded-lg text-sky-300 hover:bg-white/[0.05] disabled:opacity-50" data-edit={q.n}>
+          <button type="button" disabled={disabled} onClick={onEdit} aria-label={`Edit Q${q.n}`} className="kw-focus inline-flex h-8 w-8 items-center justify-center rounded-lg text-sky-300 hover:bg-ink/[0.05] disabled:opacity-50" data-edit={q.n}>
             <Pencil size={15} aria-hidden="true" />
           </button>
         )}
@@ -754,7 +754,7 @@ export const EditPanel: React.FC<EditPanelProps> = ({ draftId, name, phone, read
                   aria-current={r.n === round ? 'true' : undefined}
                   onClick={() => setRound(r.n)}
                   className={`kw-focus flex min-h-[38px] items-center justify-between gap-2 rounded-xl border px-3 text-left text-[14px] ${
-                    r.n === round ? 'border-sky-700 bg-sky-500/15 text-zinc-50' : 'border-transparent text-zinc-300 hover:bg-white/[0.04]'
+                    r.n === round ? 'border-sky-700 bg-sky-500/15 text-zinc-50' : 'border-transparent text-zinc-300 hover:bg-ink/[0.04]'
                   }`}
                 >
                   <span className="min-w-0 truncate">{roundLabel(r)}</span>
