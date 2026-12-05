@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Fixed
+
+- Framework teams: when a message fails to send, your Fewer steps / All steps pick stays on, like a reply does.
+
 ## [Mac 0.11.0] - 2026-12-05
 
 kwant 0.11.0: a new look with a Light theme, a pixel buddy for every bot, a tidier sidebar, a pill that shows who's working and a Panel beside each chat.
