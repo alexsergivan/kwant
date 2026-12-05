@@ -160,7 +160,7 @@ fn embedded_v4(ip: Ipv6Addr) -> Option<Ipv4Addr> {
 
 /// The system's answer for `name`, or `None` when it fails or takes longer than
 /// [`RESOLVE_TIMEOUT`].
-fn system_resolve(name: &str, port: u16) -> Option<Vec<IpAddr>> {
+pub(crate) fn system_resolve(name: &str, port: u16) -> Option<Vec<IpAddr>> {
     let (tx, rx) = std::sync::mpsc::channel();
     let target = format!("{name}:{port}");
     std::thread::spawn(move || {

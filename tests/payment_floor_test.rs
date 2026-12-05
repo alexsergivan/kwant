@@ -173,6 +173,7 @@ fn approver(e: &Env, timeout: Duration) -> mcp_runtime::BrokerApprover {
         always_ask: false,
         strict_ask: false,
         started_by: None,
+        steps: Default::default(),
     }
 }
 

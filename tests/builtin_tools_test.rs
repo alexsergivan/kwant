@@ -213,13 +213,15 @@ async fn always_this_session_lasts_for_one_conversation() {
     let mut events = state.event_sender.subscribe();
     let bash = |cmd: &str| json!({"command": cmd, "description": "Run it"});
 
-    // Chat A: "Always this session" for Bash
+    // Chat A: "Always this session" for Bash. lighter-approvals: a compound command has no
+    // bot-wide key (one program, one site), so its "Always allow" stays in this chat.
     let a1 = turn_in_thread(&state, &bot, "turn-a1", "chat-a").await;
     let ask = tokio::spawn({
         let (app, token) = (app.clone(), a1.clone());
-        async move { claude_asks(&app, &token, "Bash", json!({"command": "touch x", "description": "Run it"})).await }
+        async move { claude_asks(&app, &token, "Bash", json!({"command": "touch x && touch x2", "description": "Run it"})).await }
     });
-    let (id, _) = next_card(&mut events).await;
+    let (id, details) = next_card(&mut events).await;
+    assert!(details.get("always_allow").is_none(), "{details}");
     person_post(&app, &state, &format!("/api/approvals/{id}/resolve"), json!({"decision": "always_allow"})).await;
     assert_eq!(ask.await.unwrap()["behavior"], "allow");
     mcp_runtime::finish_turn(&state, &a1).await;

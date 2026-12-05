@@ -609,6 +609,15 @@ macro_rules! do_dont_offer {
 /// [`do_dont_offer!`] as a value, for tests.
 pub const DO_DONT_OFFER: &str = do_dont_offer!();
 
+/// lighter-approvals: what a bot does when a card waits 2 minutes with no answer
+/// (`crate::mcp::UNANSWERED_TEXT` says the same in the refusal).
+macro_rules! waiting_note {
+    () => {
+        "If no one answers a card within 2 minutes, you're told the step is waiting: carry on with the rest of the work, \
+        and end your result with \"Waiting for your OK: \" and the step. The person can still allow it later, and then it runs."
+    };
+}
+
 /// How the turn's approvals work and what that means for the bot, for every engine (claude,
 /// codex, grok and the API). Off must never read as "ask first".
 pub fn approvals_block(approvals: crate::mcp::Approvals) -> &'static str {
@@ -627,11 +636,15 @@ pub fn approvals_block(approvals: crate::mcp::Approvals) -> &'static str {
             Ordinary work runs without a card; a risky step shows the person an approval card first. For everything that \
             runs without a card: ",
             do_dont_offer!(),
-            " For a risky step, make the call and let the card ask: don't ask in words first, and wait for their answer."
+            " For a risky step, make the call and let the card ask: don't ask in words first, and wait for their answer. ",
+            waiting_note!()
         ),
-        Approvals::Ask => "\n\n[Approvals: on]\n\
+        Approvals::Ask => concat!(
+            "\n\n[Approvals: on]\n\
             The person approves your steps: a tool call that changes things shows them an approval card first. Make the call \
-            and let the card ask instead of asking in words first, and wait for their answer instead of giving up.",
+            and let the card ask instead of asking in words first, and wait for their answer instead of giving up. ",
+            waiting_note!()
+        ),
     }
 }
 

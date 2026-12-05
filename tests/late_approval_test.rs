@@ -23,6 +23,7 @@ fn approver(env: &Env, timeout: Duration) -> Arc<BrokerApprover> {
         always_ask: false,
         strict_ask: false,
         started_by: None,
+        steps: Default::default(),
     })
 }
 
@@ -107,6 +108,7 @@ async fn a_grant_runs_once_only_in_its_own_conversation() {
         always_ask: false,
         strict_ask: false,
         started_by: None,
+        steps: Default::default(),
     };
     assert_eq!(elsewhere.decide(request(&env, args.clone())).await, ApprovalOutcome::Unanswered);
     // Its own conversation can, once (a new description is fine), and only that call
@@ -208,6 +210,7 @@ async fn a_late_allow_on_an_audit_card_runs_nothing() {
             always_ask: true,
             strict_ask: false,
             started_by: None,
+            steps: Default::default(),
         });
         let mut req = request(&env, json!({"command": "ls AUDIT_LATE_MARK", "description": "list"}));
         (req.tool_name, req.tool) = (tool.into(), tool.into());

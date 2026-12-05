@@ -619,6 +619,28 @@ pub(crate) const READ_ONLY_SELF_TOOLS: &[&str] = &[
     crate::pocket::wall_pick::TOOL_PHOTOS,
 ];
 
+/// lighter-approvals (rule 6): kwant's own tools that only record something inside kwant for the
+/// person to see, answer or close (an audit challenge, a fact or skill proposal, a memory, a
+/// question), and change nothing outside it: free in a turn kwant started on its own too, unless
+/// it is strict. kwant's tools that send, post, delete, click on a page or change the bot's or
+/// space's settings, bots or routines keep asking there.
+pub(crate) const KWANT_RECORD_TOOLS: &[&str] = &[
+    "audit_challenge",
+    "audit_rebut",
+    "ask_user",
+    "fact_propose",
+    "skill_propose",
+    "memory_add",
+    "memory_update",
+    "task_cite_fact",
+    "mcp_suggest",
+    "propose_hire",
+    "get_reply",
+    "list_bots",
+    "list_threads",
+    "browser_page",
+];
+
 #[async_trait]
 impl ToolApprover for SelfToolsApprover {
     async fn approve(&self, req: ToolApprovalRequest) -> bool {
@@ -653,6 +675,10 @@ impl ToolApprover for SelfToolsApprover {
         // for one challenge (see `auditor::take_retry`)
         let free = !self.always_ask
             || READ_ONLY_SELF_TOOLS.contains(&req.tool.as_str())
+            // lighter-approvals (rule 6): in a turn kwant started on its own, kwant's own tools
+            // that only record something in kwant for the person, or wait for them, don't ask for
+            // being kwant's tools. A strict turn still asks.
+            || (KWANT_RECORD_TOOLS.contains(&req.tool.as_str()) && !self.inner.strict_turn())
             // P5: a note changes nothing outside kwant and the person checks every one
             || req.tool == super::tool_notes::TOOL
             // bot-drops-idea: a note in the Idea jar only waits there; the person decides with Do it / Not now
@@ -675,6 +701,10 @@ impl ToolApprover for SelfToolsApprover {
 
     async fn note(&self, req: &ToolApprovalRequest, decision: &'static str, approval_id: Option<&str>) {
         self.inner.note(req, decision, approval_id).await
+    }
+
+    fn strict_turn(&self) -> bool {
+        self.inner.strict_turn()
     }
 
     async fn tier_gate(&self, req: &ToolApprovalRequest) -> Option<String> {

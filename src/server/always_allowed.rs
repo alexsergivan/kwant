@@ -7,6 +7,12 @@
 //! - `DELETE /api/kwants/:id/always-allowed` with `{conversation, tool_name}` takes back that one,
 //!   with `{}` all of them → `{revoked: <count>, always_allowed: [...what is left]}`. The very
 //!   next call asks again, no restart needed.
+//!
+//! lighter-approvals: every row has `scope`. `"conversation"` rows are the ones above. `"bot"`
+//! rows are bot-wide grants keyed to what a card said was risky: `{scope: "bot", kind: "host" |
+//! "program" | "app_tool", value, label, tool_name, conversation: null, conversation_kind: "bot",
+//! conversation_label: "every chat", created_at}`. `DELETE` with `{kind, value}` takes back one of
+//! those; `{}` takes back both kinds.
 
 use super::AppState;
 use axum::{
@@ -30,6 +36,8 @@ fn error(status: StatusCode, message: &str) -> Response {
 struct RevokeBody {
     conversation: Option<String>,
     tool_name: Option<String>,
+    kind: Option<String>,
+    value: Option<String>,
 }
 
 #[allow(clippy::result_large_err)]
@@ -46,7 +54,32 @@ async fn known_bot(state: &AppState, id: &str) -> Result<(), Response> {
 
 #[allow(clippy::result_large_err)]
 async fn listed(state: &AppState, id: &str) -> Result<Value, Response> {
-    match state.db.list_always_allowed(id).await {
+    let rows = async {
+        let mut out: Vec<Value> = Vec::new();
+        for row in state.db.list_bot_wide_allowed(id).await? {
+            let key = crate::mcp::risk_key::RiskKey::from_details(&json!({"kind": row.kind, "value": row.value}));
+            out.push(json!({
+                "scope": "bot",
+                "kind": row.kind,
+                "value": row.value,
+                "label": key.map(|k| k.label()).unwrap_or_else(|| row.value.clone()),
+                "tool_name": row.tool_name,
+                "conversation": null,
+                "conversation_kind": "bot",
+                "conversation_label": "every chat",
+                "created_at": row.created_at,
+            }));
+        }
+        for row in state.db.list_always_allowed(id).await? {
+            let mut v = json!(row);
+            v["scope"] = json!("conversation");
+            out.push(v);
+        }
+        // Newest first across both kinds (RFC 3339 times sort as text)
+        out.sort_by(|a, b| b["created_at"].as_str().cmp(&a["created_at"].as_str()));
+        Ok::<_, crate::db::DbError>(out)
+    };
+    match rows.await {
         Ok(rows) => Ok(json!(rows)),
         Err(e) => {
             tracing::warn!(kwant = %id, error = %e, "could not list a bot's \"always allow\" answers");
@@ -77,15 +110,23 @@ pub async fn revoke(State(state): State<AppState>, headers: HeaderMap, Path(id):
     // An empty body is not "all of them": the caller says so with `{}`
     let body: RevokeBody = match serde_json::from_slice(&body) {
         Ok(b) => b,
-        Err(_) => return error(StatusCode::BAD_REQUEST, "send {\"conversation\", \"tool_name\"} for one, or {} for all of them"),
+        Err(_) => return error(StatusCode::BAD_REQUEST, "send {\"conversation\", \"tool_name\"} or {\"kind\", \"value\"} for one, or {} for all of them"),
     };
     if let Err(r) = known_bot(&state, &id).await {
         return r;
     }
-    let revoked = match (body.conversation.as_deref(), body.tool_name.as_deref()) {
-        (Some(conversation), Some(tool_name)) => state.broker.revoke(&id, conversation, tool_name).await.map(u64::from),
-        (None, None) => state.broker.revoke_all(&id).await,
-        _ => return error(StatusCode::BAD_REQUEST, "conversation and tool_name go together; send {} for all of them"),
+    let revoked = match (body.conversation.as_deref(), body.tool_name.as_deref(), body.kind.as_deref(), body.value.as_deref()) {
+        (Some(conversation), Some(tool_name), None, None) => state.broker.revoke(&id, conversation, tool_name).await.map(u64::from),
+        (None, None, Some(kind), Some(value)) if crate::mcp::risk_key::KINDS.contains(&kind) => {
+            state.broker.revoke_bot_wide(&id, kind, value).await.map(u64::from)
+        }
+        (None, None, None, None) => state.broker.revoke_all(&id).await,
+        _ => {
+            return error(
+                StatusCode::BAD_REQUEST,
+                "send {\"conversation\", \"tool_name\"} or {\"kind\", \"value\"} (kind is host, program or app_tool) for one, or {} for all of them",
+            )
+        }
     };
     let revoked = match revoked {
         Ok(n) => n,
@@ -95,7 +136,7 @@ pub async fn revoke(State(state): State<AppState>, headers: HeaderMap, Path(id):
             return error(StatusCode::INTERNAL_SERVER_ERROR, "it asks again now, but couldn't be removed for good: try again");
         }
     };
-    tracing::info!(kwant = %id, revoked, one = body.tool_name.is_some(), "the person took back \"always allow\" answers");
+    tracing::info!(kwant = %id, revoked, one = body.tool_name.is_some() || body.kind.is_some(), "the person took back \"always allow\" answers");
     match listed(&state, &id).await {
         Ok(left) => Json(json!({"revoked": revoked, "always_allowed": left})).into_response(),
         Err(r) => r,
