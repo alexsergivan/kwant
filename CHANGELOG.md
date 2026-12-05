@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## Unreleased (0.11.1)
 
 ### Changed
-- Routines when your computer was off or asleep: a routine missed in the last 12 hours runs once when kwant is back, and its History says "Ran late: kwant wasn't running at 9:00". A time missed longer ago gets a Skipped row with the reason instead of vanishing. A run that starts late because the computer slept says so. On a Mac, kwant keeps it from sleeping on its own while a bot works or a routine runs (closing the lid still sleeps it). Every… routines carry on from now, as before
+- Routines when your computer was off or asleep: a routine missed in the last 12 hours runs once when kwant is back, and its History says "Ran late: kwant wasn't running at 9:00". A time missed longer ago gets a Skipped row with the reason instead of vanishing. A run that starts late because the computer slept says so. On a Mac, kwant keeps it from sleeping on its own while a bot works or a routine runs (closing the lid still sleeps it). Routines set to Every… carry on from now, as before.
 
 ## Unreleased
 

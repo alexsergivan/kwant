@@ -1244,13 +1244,13 @@ fn missed_plan(schedule: &Schedule, first: DateTime<Utc>, now: DateTime<Utc>, ne
     let slots = missed_in_window(schedule, first, now);
     if slots.is_empty() {
         return Missed::Skip(format!(
-            "Skipped: kwant wasn't running at {} {OFF_WHY}. That was over 12 hours ago, so it didn't run.",
+            "Skipped: kwant wasn't running at {} {OFF_WHY}. More than 12 hours had passed, so it didn't run.",
             slot_text(first, now, tz)
         ));
     }
     match next.filter(|n| *n - now <= NEXT_RUN_SOON) {
         Some(soon) => Missed::Skip(format!(
-            "Skipped: kwant wasn't running at {} {OFF_WHY}. The next run, at {}, is less than an hour away.",
+            "Skipped: kwant wasn't running at {} {OFF_WHY}. The next run, at {}, was less than an hour away.",
             slots_text(&slots, now, tz),
             slot_text(soon, now, tz)
         )),
@@ -1934,13 +1934,15 @@ mod late_run_tests {
     }
 
     #[test]
-    fn a_minutely_cron_off_for_a_day_counts_its_missed_times_in_the_window_only() {
-        let s = Schedule::Cron { expression: "* * * * *".into(), tz: "UTC".into() };
+    fn the_most_frequent_cron_off_for_a_day_counts_its_missed_times_in_the_window_only() {
+        // Every 5 minutes is as often as a cron routine may run ("* * * * *" doesn't parse)
+        let s = Schedule::Cron { expression: "*/5 * * * *".into(), tz: "UTC".into() };
+        assert!(Schedule::Cron { expression: "* * * * *".into(), tz: "UTC".into() }.validate().is_err());
         let slots = missed_in_window(&s, mar18(0, 0) - chrono::TimeDelta::days(1), mar18(12, 0));
-        assert_eq!(slots.len(), 720);
-        assert_eq!(slots.first(), Some(&mar18(0, 1)));
+        assert_eq!(slots.len(), 144);
+        assert_eq!(slots.first(), Some(&mar18(0, 5)));
         assert_eq!(slots.last(), Some(&mar18(12, 0)));
-        assert_eq!(slots_text(&slots, mar18(12, 0), "UTC"), "0:01 and 719 later times");
+        assert_eq!(slots_text(&slots, mar18(12, 0), "UTC"), "0:05 and 143 later times");
     }
 
     #[test]

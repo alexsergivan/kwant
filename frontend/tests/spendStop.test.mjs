@@ -276,7 +276,7 @@ test('keep-working P0: why a run was late or skipped shows in History, in grey',
   assert.deepEqual(m.routineRunNote({ status: 'ok', error: null, note: late }), { text: late, quiet: true });
   const asleep = 'Ran late: this computer was asleep at 9:00.';
   assert.deepEqual(m.routineRunNote({ status: 'running', error: null, note: asleep }), { text: asleep, quiet: true });
-  const skip = "Skipped: kwant wasn't running at 9:00 (this computer was off or kwant was closed). That was over 12 hours ago, so it didn't run.";
+  const skip = "Skipped: kwant wasn't running at 9:00 (this computer was off or kwant was closed). More than 12 hours had passed, so it didn't run.";
   assert.deepEqual(m.routineRunNote({ status: 'skipped', error: null, note: skip }), { text: skip, quiet: true });
   // a late run that then failed keeps the failure's tone, with the reason it was late first
   assert.deepEqual(m.routineRunNote({ status: 'error', error: 'boom', note: asleep }), { text: `${asleep} boom`, quiet: false });

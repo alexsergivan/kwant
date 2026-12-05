@@ -1759,7 +1759,7 @@ async fn a_routine_missed_over_12_hours_ago_gets_one_skipped_row_and_no_run() {
     assert_eq!(runs[0].status, "skipped");
     assert_eq!(
         runs[0].note.as_deref(),
-        Some(format!("Skipped: kwant wasn't running at 9:00 {OFF}. That was over 12 hours ago, so it didn't run.").as_str())
+        Some(format!("Skipped: kwant wasn't running at 9:00 {OFF}. More than 12 hours had passed, so it didn't run.").as_str())
     );
     let r = state.db.get_routine(&daily).await.unwrap().unwrap();
     assert_eq!(r.next_run_at, Some(mar18(9, 0) + Duration::days(1)));
@@ -1772,7 +1772,7 @@ async fn a_routine_missed_over_12_hours_ago_gets_one_skipped_row_and_no_run() {
     assert_eq!(runs.len(), 1, "{runs:?}");
     assert_eq!(
         runs[0].note.as_deref(),
-        Some(format!("Skipped: kwant wasn't running at 8:30 on Sun 15 Mar {OFF}. That was over 12 hours ago, so it didn't run.").as_str())
+        Some(format!("Skipped: kwant wasn't running at 8:30 on Sun 15 Mar {OFF}. More than 12 hours had passed, so it didn't run.").as_str())
     );
     // The first routine got no second row
     assert_eq!(scheduled_runs(&state, &daily).await.len(), 1);
@@ -1804,7 +1804,7 @@ async fn a_missed_time_with_the_next_one_under_an_hour_away_is_skipped() {
     assert_eq!(runs[0].status, "skipped");
     assert_eq!(
         runs[0].note.as_deref(),
-        Some(format!("Skipped: kwant wasn't running at 10:00 {OFF}. The next run, at 12:00, is less than an hour away.").as_str())
+        Some(format!("Skipped: kwant wasn't running at 10:00 {OFF}. The next run, at 12:00, was less than an hour away.").as_str())
     );
     let r = state.db.get_routine(&cron).await.unwrap().unwrap();
     assert_eq!(r.next_run_at, Some(mar18(12, 0)));
