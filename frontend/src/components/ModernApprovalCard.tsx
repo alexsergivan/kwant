@@ -49,14 +49,19 @@ export const alwaysAllowLine = (bot: string | null, g: CardGrant) => `Always all
 export const alwaysAllowTitle = (bot: string | null, g: CardGrant) =>
   `${bot ?? 'This bot'} won’t ask again before ${grantText(grantParts(g.kind, g.value, g.label))}, in any chat or routine.`;
 
-/** The card's `details.always_allow`, or null when it has none (an older server, a floor, or a risk with no single key). */
-export function grantOf(approval: PendingApproval): CardGrant | null {
-  const g = approval.details?.always_allow;
+/** Reads one grant object: #1712's `{kind, target, label}` (contract.md), or the earlier `{kind, value, label}`. Null when it can't be named. */
+export function readGrant(g: unknown): CardGrant | null {
   if (!g || typeof g !== 'object' || Array.isArray(g)) return null;
-  const { kind, value, label } = g as Record<string, unknown>;
-  if (!GRANT_KINDS.includes(kind as GrantKind) || typeof value !== 'string' || !value.trim()) return null;
-  const v = value.trim();
+  const { kind, target, value, label } = g as Record<string, unknown>;
+  const raw = typeof target === 'string' && target.trim() ? target : value;
+  if (!GRANT_KINDS.includes(kind as GrantKind) || typeof raw !== 'string' || !raw.trim()) return null;
+  const v = raw.trim();
   return { kind: kind as GrantKind, value: v, label: typeof label === 'string' && label.trim() ? label.trim() : `${v} in every chat` };
+}
+
+/** The card's grant: `details.grant` (contract.md, #1712) first, then `details.always_allow`; null when it has none (an older server, a floor, or a risk with no single key). */
+export function grantOf(approval: PendingApproval): CardGrant | null {
+  return readGrant(approval.details?.grant) ?? readGrant(approval.details?.always_allow);
 }
 
 interface ModernApprovalCardProps {

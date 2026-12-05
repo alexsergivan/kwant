@@ -41,11 +41,33 @@ test('grantOf reads the card’s always_allow and ignores anything it can’t na
   assert.deepEqual(m.grantOf(bashCard({ always_allow: host })), host);
   for (const g of [prog, app]) assert.deepEqual(m.grantOf(bashCard({ always_allow: g })), g);
   assert.deepEqual(m.grantOf(bashCard({ always_allow: { kind: 'host', value: 'a.dev' } })), { kind: 'host', value: 'a.dev', label: 'a.dev in every chat' }, 'no label: ours');
-  for (const bad of [null, 'x', { ...host, kind: 'tool' }, { ...host, kind: 'path' }, { ...host, value: '' }, { ...host, value: 3 }, { kind: 'host', target: 'a', label: 'x' }])
+  for (const bad of [null, 'x', { ...host, kind: 'tool' }, { ...host, kind: 'path' }, { ...host, value: '' }, { ...host, value: 3 }, { kind: 'host', target: '', label: 'x' }])
     assert.equal(m.grantOf(bashCard({ always_allow: bad })), null, JSON.stringify(bad));
   assert.equal(m.grantOf(bashCard()), null);
-  // #1707's first draft read `details.grant`; the server never sends it, so it no longer counts.
-  assert.equal(m.grantOf(bashCard({ grant: { kind: 'host', target: 'a.dev', label: 'going online to a.dev' } })), null);
+});
+
+// Rigel B2: contract.md and #1712 send `details.grant {kind, target, label}` and `grant_saved {kind, target, label}`, never always_allow.
+const g1712 = { kind: 'host', target: 'api.brightsky.dev', label: 'going online to api.brightsky.dev' };
+test('the #1712 shape: details.grant {kind, target} gives the card its Always allow line and button, and grant_saved.target its toast (Rigel B2)', () => {
+  assert.deepEqual(m.grantOf(bashCard({ grant: g1712 })), { kind: 'host', value: 'api.brightsky.dev', label: 'going online to api.brightsky.dev' });
+  assert.deepEqual(m.grantOf(bashCard({ grant: { kind: 'program', target: 'docker ps', label: 'running `docker ps`' } }))?.value, 'docker ps');
+  assert.equal(m.grantOf(bashCard({ grant: { kind: 'host', value: 'a.dev' } }))?.value, 'a.dev', 'value still read as a fallback');
+  assert.equal(m.grantOf(bashCard({ grant: { kind: 'nope', target: 'a.dev' } })), null);
+  assert.equal(m.grantOf(bashCard({ grant: g1712, always_allow: prog }))?.kind, 'host', 'details.grant wins');
+  const html = m.card(bashCard({ grant: g1712 }), { botName: 'Mia' });
+  const t = text(html);
+  assert.match(t, /Always allow: Mia won’t ask again before going online to api\.brightsky\.dev\./);
+  assert.match(html, /data-approval-always-bot=""/);
+  assert.match(html, /aria-label="Always allow for Mia"/);
+  assert.doesNotMatch(t, /Always this session/);
+  const said = 'Mia won’t ask again before going online to api.brightsky.dev, in any chat or routine. You can take it back in Mia’s settings.';
+  assert.equal(m.lateAnswerText({ ok: true, grant_saved: g1712 }, 'Mia'), said);
+  assert.equal(m.lateAnswerText({ ok: true, grant_saved: { kind: 'program', target: 'docker ps', label: 'running `docker ps`' } }, 'Mia'), 'Mia won’t ask again before running docker ps, in any chat or routine. You can take it back in Mia’s settings.');
+  assert.equal(m.lateAnswerText({ ok: true }, 'Mia', m.grantOf(bashCard({ grant: g1712 }))), said, 'no grant_saved: the card-built toast');
+  // List rows (contract item 6): {id, kind, target, label}.
+  const rows = m.parseAlwaysAllowed([{ id: 'bot:host:api.brightsky.dev', scope: 'bot', kind: 'host', target: 'api.brightsky.dev', label: 'going online to api.brightsky.dev', tool_name: 'WebFetch', conversation: null, conversation_kind: 'bot', conversation_label: 'every chat', created_at: '2026-12-05T11:00:00Z' }]);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].value, 'api.brightsky.dev');
 });
 
 test('the card says what a grant allows in words, never the server’s "in every chat" twice, and a command in mono', () => {

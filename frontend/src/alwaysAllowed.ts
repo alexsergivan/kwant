@@ -76,7 +76,8 @@ export function parseAlwaysAllowed(body: unknown): AlwaysAllowed[] | null {
     if (typeof x.tool_name !== 'string' || (scope === 'conversation' && typeof x.conversation !== 'string')) continue;
     // A bot row is taken back by {kind, value}: one without them can't be, so it isn't shown.
     const grantKind = GRANT_KINDS.includes(x.kind as GrantKind) ? (x.kind as GrantKind) : undefined;
-    const value = typeof x.value === 'string' ? x.value.trim() : '';
+    // #1712 rows say `target` (contract.md item 6); `value` is the earlier name.
+    const value = typeof x.target === 'string' && x.target.trim() ? x.target.trim() : typeof x.value === 'string' ? x.value.trim() : '';
     if (scope === 'bot' && (!grantKind || !value)) continue;
     const kind = KINDS.includes(x.conversation_kind as ConversationKind) ? (x.conversation_kind as ConversationKind) : 'unknown';
     out.push({
