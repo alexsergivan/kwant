@@ -262,6 +262,22 @@ pub(crate) fn start(bin: &Path, dir: &Path, port: u16, models: &str) -> Result<C
     cmd.spawn().map_err(|e| e.to_string())
 }
 
+/// Where kwant's own Laya goes when another program (vLLM, by default) already has Laya's default
+/// port: the same address on a free port. `None` keeps `url`: the port is free, Laya itself answers
+/// there, or the person chose the address.
+pub async fn free_url(url: &str) -> Option<String> {
+    let port = local_port(url)?;
+    if url != crate::config::DEFAULT_LAYA_URL || !taken_by_another(url, port).await {
+        return None;
+    }
+    let free = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).ok()?.port();
+    Some(format!("http://127.0.0.1:{free}"))
+}
+
+async fn taken_by_another(url: &str, port: u16) -> bool {
+    tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok() && !LayaRouter::new(url.into()).is_reachable().await
+}
+
 /// Port of a loopback URL (`http://127.0.0.1:8000`), or `None` for remote hosts.
 pub fn local_port(url: &str) -> Option<u16> {
     let rest = url.split("://").nth(1).unwrap_or(url);
@@ -317,3 +333,30 @@ fn venv_bin(venv: &Path, name: &str) -> PathBuf {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{routing::get, Json, Router};
+    use serde_json::json;
+
+    async fn health(body: serde_json::Value) -> (String, u16) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let app = Router::new().route("/health", get(move || async move { Json(body) }));
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (format!("http://127.0.0.1:{port}"), port)
+    }
+
+    #[tokio::test]
+    async fn a_model_server_on_layas_port_is_not_laya() {
+        // llama-server's own answer, and Laya 0.4.8's
+        let (url, port) = health(json!({"status": "ok"})).await;
+        assert!(!LayaRouter::new(url.clone()).is_reachable().await);
+        assert!(taken_by_another(&url, port).await);
+        let (url, port) = health(json!({"status": "ok", "loaded": ["english"], "device": "cpu"})).await;
+        assert!(LayaRouter::new(url.clone()).is_reachable().await);
+        assert!(!taken_by_another(&url, port).await);
+        assert_eq!(free_url(&url).await, None, "an address the person chose stays");
+    }
+}

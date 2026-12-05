@@ -1141,6 +1141,7 @@ mod tests {
             sandbox_target: Some("team".into()),
             repeats: Default::default(),
             folder_tools: Default::default(),
+            guide_screen: None,
         }
     }
 
