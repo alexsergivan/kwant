@@ -6,6 +6,12 @@ app ship from `main`, so changes under **Unreleased** are already on `main` but 
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased (0.11.1)
+
+### Fixed
+- Telegram setup says what to do when the token check fails: how many seconds Telegram asks you to wait, to copy the whole token again from BotFather, or to check this computer's connection. When Telegram itself answers with an error, it no longer says your connection is the problem
+- When you've blocked your kwant bot in Telegram, the Telegram card now says so, and how to fix it: open the bot and tap Restart
+
 ## Unreleased
 
 ### Added
@@ -13,10 +19,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 - A calmer look: five text sizes, one button style (primary, quiet or danger), sentence-case labels and status colours that mean the same thing everywhere. Light theme is now on: pick it, or let System follow your computer, in Settings › All spaces › Appearance. A bot that needs you says it once, in words, instead of a ✋ count
-
-### Fixed
-- Telegram setup says what to do when the token check fails: how many seconds Telegram asks you to wait, to copy the whole token again from BotFather, or to check this computer's connection. When Telegram itself answers with an error, it no longer says your connection is the problem
-- When you've blocked your kwant bot in Telegram, the Telegram card now says so, and how to fix it: open the bot and tap Restart
 
 ## [Mac 0.10.10] - 2026-12-05
 
