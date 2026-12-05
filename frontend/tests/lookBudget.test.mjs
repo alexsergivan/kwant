@@ -27,6 +27,7 @@ const SKIP_FILES = new Set(['styles/look.json', 'appearance.ts']);
 // Keep in step with KEEP_HEX in scripts/calmPass.mjs; new-look-calm-pass/impl.md says why each one is here.
 export const PALETTE_FILES = new Set([
   'components/ModernAvatar.tsx',
+  'buddies.ts',
   'avatarFaces.ts',
   'components/AvatarMood.tsx',
   'components/ideas/JarArt.tsx',

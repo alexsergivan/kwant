@@ -180,7 +180,7 @@ test('sidebar: no globe while the row needs you in the browser, and none without
   const b = m.noteBrowser({}, 'k_rook', 'https://shop.example.com', 1);
   const needs = m.sidebar({ kwants: [rook], browsingOwners: b, needsYou: { k_rook: 1 }, onWatchBrowser() {} });
   assert.doesNotMatch(needs, /data-watch-globe/);
-  assert.match(text(needs), /Needs you in the browser/);
+  assert.match(text(needs), /Waiting for you · in the browser/);
   assert.doesNotMatch(m.sidebar({ kwants: [rook], browsingOwners: b }), /data-watch-globe/);
   const teamNeeds = m.sidebar({ kwants: [rook], teams: [team], browsingOwners: m.noteBrowser({}, 't_shop', 'https://x.example.com', 1), browserNeedsYou: new Set(['t_shop']), onWatchBrowser() {} });
   assert.doesNotMatch(teamNeeds, /data-watch-globe/);
