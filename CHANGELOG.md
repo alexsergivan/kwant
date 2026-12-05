@@ -8,8 +8,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.10.10] - 2026-12-05
+
+kwant 0.10.10: the message box's steps chip for two-path Frameworks and the Dev desk's Map tab working again with one repo.
+
+### Added
+- kwant can add BMad Method's own files to a team's repo as a pull request you merge (#1553)
+- With Dev mode on, a team chat whose Framework has two paths, such as BMad Method, has a chip next to Answers: pick Lead picks, All steps or Fewer steps for your next message (#1560)
+
 ### Fixed
-- Making your own pocket app while pocket apps are on but Make your own is off now says that Make your own is off, instead of "Pocket apps are off". Guests still see a made app that's turned off as a code that doesn't exist
+- The Dev desk's Map tab works again when Dev mode watches a single repo: it no longer asks "Say which repo: ?repo=<key>" (#1632)
 
 ## [Mac 0.10.9] - 2026-12-04
 
