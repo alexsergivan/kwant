@@ -47,6 +47,26 @@ export function savePanelWidth(space: string | undefined, width: number): void {
   }
 }
 
+const hideKey = (space: string | undefined) => `kwant.chatHidden.${space || 'default'}`;
+
+/** new-look-composer C1: whether this space's chat was left hidden behind a full-width Panel (Hide chat). */
+export function savedChatHidden(space: string | undefined): boolean {
+  try {
+    return window.localStorage.getItem(hideKey(space)) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function saveChatHidden(space: string | undefined, hidden: boolean): void {
+  try {
+    if (hidden) window.localStorage.setItem(hideKey(space), '1');
+    else window.localStorage.removeItem(hideKey(space));
+  } catch {
+    // Private mode or a full store: it just isn't kept.
+  }
+}
+
 // Per bot, team or channel (like the pane's own chosenPaneTab): the chat remounts, the choice stays.
 const chosenViews = new Map<string, PanelView>();
 

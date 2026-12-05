@@ -42,11 +42,13 @@ import { mentionHandle } from '../mentionHandle';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { StreamMarkdown } from './StreamMarkdown';
 import { ToolCallsList } from './ToolCallsList';
+import { useMoreDetail } from '../moreDetail';
+import { localClock } from '../clock';
 import { VirtualMachinePane, TerminalLogEntry, chosenPaneTab, useNarrow as usePaneNarrow } from './VirtualMachinePane';
 import { Panel } from './Panel';
 import { PanelFiles, PanelSideTasks, type PanelSideTasksProps } from './PanelTabs';
 import { PanelTools, type PanelToolsProps } from './PanelTools';
-import { PanelTab, PanelView, chatFiles, chosenPanelView, rememberPanelView, shownTab, toolLog } from '../panel';
+import { PanelTab, PanelView, chatFiles, chosenPanelView, rememberPanelView, saveChatHidden, savedChatHidden, shownTab, toolLog } from '../panel';
 import { playSfx } from '../audio/chiptune';
 import { groupDiscussionThreads, stripDiscussionMarkers } from '../discussionThreads';
 import { PinnedInstructions, PinnedItem } from './Instructions';
@@ -132,7 +134,7 @@ import { IDEA_MAX, isIdeaCommand } from '../ideas';
 import { ideaBlockedLine, ideaLength } from '../ideaShell';
 import { JarIcon } from './JarIcon';
 import { consultedNames, hideStreamingDecisions, messageDecisions, parseWorkAhead } from '../decideFirst';
-import { approvalScrollAction, fullyVisible, holdPlaceBy, inputStopsFollowing, isAtBottom, isNearBottom, lazyRowsHold, nextFollowing, scrollIntent } from '../approvalVisibility';
+import { approvalScrollAction, fullyVisible, streamView, holdPlaceBy, inputStopsFollowing, isAtBottom, isNearBottom, lazyRowsHold, nextFollowing, scrollIntent } from '../approvalVisibility';
 import { approvalPillShows, isBlockedOnPerson, replyPlaceholder, stripStepsAside } from '../askHere';
 import { DecidingLine, DecisionChips, WorkAheadBody } from './Proactive';
 import { RouteChoiceMeta, parseRouteChoiceMeta, questionsOfReplies } from '../routeChoice';
@@ -156,6 +158,8 @@ const LAZY_ROWS = typeof navigator === 'undefined' || lazyRowsHold(navigator.use
 
 /** 31q: px the desktop mention tag keeps clear below the composer's top hairline. */
 const NEW_TAG_CLEAR = 4;
+/** new-look-composer C1: the gap between the last message and the floating composer's top edge. */
+const STREAM_CLEAR = 16;
 
 export interface ChatMessage {
   id: string;
@@ -830,6 +834,22 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // new-look B2b: on desktop the bot computer pane is the right Panel (tabs, width per space). Below 640 px the
   // pane stays the bottom sheet it is today until B3.
   const paneNarrow = usePaneNarrow();
+  // new-look-composer C1: Hide chat gives the open Panel the whole width; the composer floats over it. Kept per space.
+  const [chatHiddenKept, setChatHiddenKept] = useState(() => savedChatHidden(spaceId));
+  useEffect(() => setChatHiddenKept(savedChatHidden(spaceId)), [spaceId]);
+  const chatHidden = chatHiddenKept && !paneNarrow && vmOpen;
+  const setChatHidden = (v: boolean) => {
+    setChatHiddenKept(v);
+    saveChatHidden(spaceId, v);
+  };
+  // Rigel N1: the Panel closed from outside (a bot's browser closing) clears Hide chat too, as Close does, so the
+  // next Panel open (also one a bot makes) starts beside the chat. Only on open → closed: a reload starts closed.
+  const vmWasOpen = useRef(vmOpen);
+  useEffect(() => {
+    if (vmWasOpen.current && !vmOpen && chatHiddenKept) setChatHidden(false);
+    vmWasOpen.current = vmOpen;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [vmOpen]);
   const panelToggle = useRef<HTMLButtonElement>(null);
   const [panelFocus, setPanelFocus] = useState(0);
   const [panelView, setPanelViewState] = useState<PanelView>(() => chosenPanelView(teamId, chosenPaneTab(teamId)));
@@ -997,6 +1017,26 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (form) ro.observe(form);
     return () => ro.disconnect();
   }, [phone, isStreaming, budgetPaused, mentionNew, stacked]);
+  // new-look-composer C1: the floating composer's height, measured; the stream is padded by it (plus STREAM_CLEAR),
+  // so the last message never sits under the card. While the reader follows the bottom, a taller composer (a second
+  // line, a reply chip, the Needs-you card) keeps the newest line in view.
+  const [composerRoom, setComposerRoom] = useState(0);
+  // Rigel F1: read by the approval check, whose closure can be older than the last measure.
+  const composerRoomRef = useRef(0);
+  composerRoomRef.current = composerRoom;
+  useLayoutEffect(() => {
+    const wrap = composerWrapRef.current;
+    if (!wrap) return;
+    const measure = () => {
+      const h = Math.ceil(wrap.offsetHeight);
+      setComposerRoom((was) => (Math.abs(was - h) >= 1 ? h : was));
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(wrap);
+    return () => ro.disconnect();
+  }, []);
   const rootRef = useRef<HTMLDivElement>(null);
   // Chips that came with the drop that just landed, by key, with their place in it (for the stagger).
   const [freshChips, setFreshChips] = useState<Record<string, number>>({});
@@ -1245,6 +1285,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
     el.scrollTop = homeShowingRef.current ? 0 : el.scrollHeight;
     lastScrollTopRef.current = el.scrollTop;
   };
+  // C1: the composer grew or shrank (its room is the stream's bottom padding): keep following the bottom.
+  useLayoutEffect(() => {
+    if (scrollRef.current && stickRef.current) pinToBottom(scrollRef.current);
+    checkApprovalVisible();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [composerRoom]);
   // chat-scroll-holds-place: while the person reads (not following), nothing but their own input moves the messages.
   // `userScrollAtRef`: when their last scrolling input came (wheel, touch, a scrolling key, a scrollbar drag); a scroll
   // event soon after it is theirs. `placeRef`: the message they're looking at (nearest the middle) and its offset.
@@ -1348,7 +1394,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const checkApprovalVisible = () => {
     const el = scrollRef.current;
     if (!el) return;
-    const view = el.getBoundingClientRect();
+    // Rigel F1: the floating composer covers the last composerRoom px of the stream, so a row in that band is not
+    // on screen (and the "Approval waiting" pointer shows for it).
+    const view = streamView(el.getBoundingClientRect(), composerRoomRef.current);
     const rows = Array.from(el.querySelectorAll<HTMLElement>('[data-approval-actions]'));
     const buttonsVisible = rows.some((r) => fullyVisible(r.getBoundingClientRect(), view));
     const action = approvalScrollAction({ waiting: rows.length, following: stickRef.current, buttonsVisible });
@@ -1492,7 +1540,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   );
   // Cards are last in the stream. While the person follows the chat, keep the bottom pinned when a
   // card grows after it appears (its details arrive from the server) or the composer grows and
-  // shrinks the stream, so Deny / Allow never sit below the composer.
+  // grows (C1: its room is the stream's bottom padding), so Deny / Allow never sit under the composer.
   useEffect(() => {
     const el = scrollRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
@@ -1867,6 +1915,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const replyBotName = (msg: ChatMessage) => {
     return botDisplayName(msg.sender_id, knownBots);
   };
+  // C1: the newest bot reply, for the peek above the composer while the chat is hidden.
+  const peek = useMemo(() => {
+    if (!chatHidden) return null;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      if (m.sender_role !== 'kwant' || !m.text?.trim()) continue;
+      const bot = botOf(m.sender_id, knownBots);
+      return { id: m.id, name: botDisplayName(m.sender_id, knownBots), kwantId: bot?.id, at: localClock(m.created_at), text: excerptOf(m.text, 140) };
+    }
+    return null;
+  }, [chatHidden, messages, knownBots]);
   const cancelReply = () => {
     setReplyTo(null);
     setChangeFor(null);
@@ -1942,8 +2001,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // 26d: the line under a reply opens its Details at the step that failed or didn't run (a nonce per message).
   const [detailsAsk, setDetailsAsk] = useState<Record<string, number>>({});
   const askDetails = (id: string) => setDetailsAsk((m) => ({ ...m, [id]: (m[id] ?? 0) + 1 }));
+  // new-look-composer C1: with Show more detail on, reasoning starts open; a toggle by hand is kept per message.
+  const moreDetail = useMoreDetail();
   const toggleThought = (id: string) => {
-    setOpenThoughts((prev) => ({ ...prev, [id]: !prev[id] }));
+    setOpenThoughts((prev) => ({ ...prev, [id]: !(prev[id] ?? moreDetail) }));
   };
 
   // 31u: one 2 s Copied window for the list. A click on any reply restarts it, and unmount clears it.
@@ -2528,7 +2589,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const files = msg.meta ? parseAttachments(msg.meta) : [];
     // A bot's share_file note: the file tiles say it all.
     const filesOnly = files.length > 0 && isSharedFileMessage(msg.meta);
-    const isThoughtOpen = !!openThoughts[msg.id];
+    const isThoughtOpen = openThoughts[msg.id] ?? moreDetail;
     const savedActivity = !isUser && msg.meta ? parseActivityMeta(msg.meta) : null;
     const outcome = replyOutcome(savedActivity?.steps);
     const ranOn = isUser ? null : ranOnLabel(msg.meta);
@@ -2680,7 +2741,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             >
               {/* What the reply did: "12 steps · 41s", opening to the steps (tool calls go inside) */}
               {savedActivity && (
-                <SavedActivityList activity={savedActivity} idBase={`act-${msg.id}`} openRequest={detailsAsk[msg.id]} focusStep={outcome?.stepId ?? null} who={displayName}>
+                <SavedActivityList activity={savedActivity} idBase={`act-${msg.id}`} defaultOpen={moreDetail} openRequest={detailsAsk[msg.id]} focusStep={outcome?.stepId ?? null} who={displayName}>
                   {msg.tool_calls && (
                     <div className="border-t border-zinc-800/60 p-2">
                       <ToolCallsList raw={msg.tool_calls} />
@@ -2696,6 +2757,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   <button
                     type="button"
                     onClick={() => toggleThought(msg.id)}
+                    aria-expanded={isThoughtOpen}
+                    data-reasoning-toggle=""
                     className="max-w-full min-w-0 flex items-center gap-2 px-3 py-1.5 rounded-xl text-meta text-zinc-400 hover:text-zinc-200 bg-zinc-900/80 hover:bg-zinc-900 border border-zinc-800 hover:border-zinc-700/80 transition-all motion-reduce:transition-none cursor-pointer shadow-sm group"
                   >
                     <Sparkles size={13} className="text-sky-400 group-hover:rotate-12 transition-transform flex-shrink-0" />
@@ -3284,7 +3347,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       <div
         ref={headerRef}
         data-chat-header
-        className={`${kbd ? 'h-12' : 'h-14'} relative z-20 shrink-0 border-b border-hairline px-2 sm:px-6 gap-2 flex items-center justify-between bg-surface-main/80 backdrop-blur-md select-none`}
+        className={`${chatHidden ? 'hidden ' : ''}${kbd ? 'h-12' : 'h-14'} relative z-20 shrink-0 border-b border-hairline px-2 sm:px-6 gap-2 flex items-center justify-between bg-surface-main/80 backdrop-blur-md select-none`}
       >
         {onBack && (
           <button
@@ -3424,12 +3487,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
       </div>
 
       {/* In keyboard mode the thread controls and pinned instructions step aside (display: none) */}
-      <div data-thread-bar className={kbd ? 'hidden' : 'contents'}>
+      <div data-thread-bar className={kbd || chatHidden ? 'hidden' : 'contents'}>
         {subHeader}
       </div>
       {!(welcome && messages.length === 0) && notice}
 
-      <div className={kbd ? 'hidden' : 'contents'}>
+      <div className={kbd || chatHidden ? 'hidden' : 'contents'}>
         <PinnedInstructions items={pinned} onEdit={onEditInstructions} />
       </div>
 
@@ -3490,12 +3553,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
       {/* Main Split Layout: Messages/Input on Left + Virtual Machine Side Drawer on Right */}
       <div className="relative flex-1 flex overflow-hidden min-h-0">
-        <div ref={columnRef} className="flex-1 flex flex-col h-full overflow-hidden min-w-0">
-          {/* Messages Stream */}
+        {/* new-look-composer C1: relative, so the composer floats over the end of the stream (data-composer-float) */}
+        <div ref={columnRef} className="relative flex-1 flex flex-col h-full overflow-hidden min-w-0">
+          {/* Messages Stream. Its bottom padding is the floating composer's measured height, so the last message
+              never sits under it. Behind a hidden chat (Hide chat) it is inert. */}
           <div
             ref={scrollRef}
             onScroll={onScroll}
             className={`relative flex-1 overflow-y-auto px-3 py-4 sm:p-6 space-y-5 sm:space-y-6 ${LAZY_ROWS ? '' : 'kw-no-lazy'}`}
+            style={{ paddingBottom: composerRoom + STREAM_CLEAR, scrollPaddingBottom: composerRoom + STREAM_CLEAR }}
+            data-composer-room={composerRoom}
+            {...(chatHidden ? { inert: '', 'aria-hidden': true } : {})}
             role="log"
             aria-label={`Messages in ${title}`}
             aria-busy={isStreaming}
@@ -3693,33 +3761,38 @@ export const ChatView: React.FC<ChatViewProps> = ({
         ))}
       </div>
 
-      {/* Suggested prompts for who is in this chat: one swipeable row on phones */}
-      {/* O2 §6: hidden while nothing can run, instead of shown disabled. composer-diet c: and while a reply streams */}
-      {suggestedShows({ messages: messages.length, suggestions: suggestions.length, showHome, canRun, streaming: isStreaming }) && (
-        <ScrollRow
-          className="kw-scroll-row px-3 sm:px-6 py-2 flex flex-nowrap sm:flex-wrap items-center gap-2 overflow-x-auto sm:overflow-visible select-none"
-          role="group"
-          aria-label="Suggested prompts"
-        >
-          <span className="shrink-0 text-meta font-medium text-zinc-500">Suggested:</span>
-          {suggestions.map((prompt) => (
-            <button
-              key={prompt}
-              type="button"
-              onClick={() => handlePromptSuggestion(prompt)}
-              className="shrink-0 whitespace-nowrap px-2.5 py-1 rounded-full text-meta text-zinc-400 bg-zinc-900 border border-zinc-800 hover:border-zinc-700 hover:text-zinc-200 transition-all shadow-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
-            >
-              {prompt}
-            </button>
-          ))}
-        </ScrollRow>
-      )}
-
       {/* Modern Composer Input Bar */}
+      {/* new-look-composer C1: it floats over the end of the stream (and over the Panel when
+          the chat is hidden). The wrap itself lets clicks through to what is under it; its children take them. A soft
+          fade of the main surface under it keeps the stream's last lines from reading through the chips and hints. */}
       <div
         ref={composerWrapRef}
-        className={`px-3 ${phone ? 'pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]' : 'pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]'} sm:p-4 border-t border-hairline bg-surface-side/60`}
+        data-composer-float={chatHidden ? 'over-panel' : 'stream'}
+        className={`kw-composer-float absolute inset-x-0 bottom-0 z-40 pointer-events-none [&>*]:pointer-events-auto px-3 ${phone ? 'pt-6 pb-[max(0.5rem,env(safe-area-inset-bottom))]' : 'pt-6 pb-[max(0.75rem,env(safe-area-inset-bottom))]'} sm:px-6 sm:pb-4${
+          chatHidden ? ' kw-composer-over' : ''
+        }`}
       >
+        {/* Suggested prompts for who is in this chat: one swipeable row on phones */}
+        {/* O2 §6: hidden while nothing can run, instead of shown disabled. composer-diet c: and while a reply streams */}
+        {suggestedShows({ messages: messages.length, suggestions: suggestions.length, showHome, canRun, streaming: isStreaming }) && (
+          <ScrollRow
+            className="kw-scroll-row max-w-4xl mx-auto pb-2 flex flex-nowrap sm:flex-wrap items-center gap-2 overflow-x-auto sm:overflow-visible select-none"
+            role="group"
+            aria-label="Suggested prompts"
+          >
+            <span className="shrink-0 text-meta font-medium text-zinc-500">Suggested:</span>
+            {suggestions.map((prompt) => (
+              <button
+                key={prompt}
+                type="button"
+                onClick={() => handlePromptSuggestion(prompt)}
+                className="shrink-0 whitespace-nowrap px-2.5 py-1 rounded-full text-meta text-zinc-400 bg-zinc-900 border border-zinc-800 hover:border-zinc-700 hover:text-zinc-200 transition-all shadow-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
+              >
+                {prompt}
+              </button>
+            ))}
+          </ScrollRow>
+        )}
         {/* composer-diet a: the Ask row is gone; the Answers chip under the field opens the member list. */}
 
         {/* On a phone the strip's "Answer ↑" stands in for this pill while the bot waits on the card. */}
@@ -3756,6 +3829,30 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </div>
         )}
 
+        {/* C1: with the chat hidden, the newest reply peeks above the composer (above the working and
+            Needs-you lines, which stay right above the box); it (or the Panel's Show chat) brings
+            the chat back. Its name is its visible text. */}
+        {chatHidden && peek && (
+          <button
+            type="button"
+            data-reply-peek={peek.id}
+            onClick={() => {
+              playSfx('click');
+              setChatHidden(false);
+            }}
+            className="kw-pop-in w-full max-w-xl mx-auto mb-2 flex items-center gap-2.5 min-h-11 px-3 py-2 rounded-xl border border-hairline-strong bg-glass shadow-float text-left cursor-pointer hover:border-sky-400/50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400"
+          >
+            <ModernAvatar role={peek.name} name={peek.name} size={24} kwantId={peek.kwantId} modelBadge={false} face="mood" />
+            <span className="min-w-0 flex-1">
+              <span className="flex items-center gap-1.5 text-meta">
+                <span className="font-semibold text-zinc-100 truncate">{peek.name}</span>
+                {peek.at && <span className="shrink-0 text-zinc-400">{peek.at}</span>}
+                <span className="ml-auto shrink-0 font-medium text-sky-300">Show chat</span>
+              </span>
+              <span className="block truncate text-ui text-zinc-200">{peek.text}</span>
+            </span>
+          </button>
+        )}
         {/* Phone and desktop (0.8.1 F4): the quiet line sits inside the composer section, right above the box. */}
         {budgetBanner}
         {workingStrip}
@@ -3784,9 +3881,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
           aria-label={`Message ${title}`}
           data-composer-form
           data-stacked={phone ? String(stacked) : undefined}
-          className={`relative max-w-4xl mx-auto flex flex-wrap items-end ${stacked ? 'gap-x-1.5 gap-y-1' : 'gap-1.5'} border rounded-2xl p-2 transition-colors ${
-            phone ? 'bg-surface-raised' : 'bg-surface-raised shadow-raised'
-          } ${phone ? 'border-ink/10 focus-within:border-accent/70' : 'border-hairline-strong focus-within:border-sky-400/50'}${
+          // new-look-composer C1: one floating frosted card (bg-glass + the glass backdrop; with blur off it is the
+          // opaque overlay surface). kw-composer: the pop easing on focus only, none with reduce motion.
+          className={`kw-composer relative ${chatHidden ? 'max-w-3xl' : 'max-w-4xl'} mx-auto flex flex-wrap items-end ${stacked ? 'gap-x-1.5 gap-y-1' : 'gap-1.5'} border rounded-2xl p-2 bg-glass shadow-float ${
+            phone ? 'border-ink/10 focus-within:border-accent/70' : 'border-hairline-strong focus-within:border-sky-400/50'
+          }${
             layerPhase ? ' kw-dd-raised' : ''
           }${composerLit ? ' kw-dd-lit' : ''}`}
           data-drop-lit={composerLit ? 'true' : undefined}
@@ -3915,7 +4014,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             className={
               phone
                 ? `${stacked ? 'basis-full w-full py-2' : 'flex-1 py-2.5'} min-w-0 bg-transparent px-3 text-body leading-6 text-zinc-50 placeholder:text-muted placeholder:whitespace-nowrap placeholder:overflow-hidden placeholder:text-ellipsis focus:outline-none resize-none max-h-40 font-sans`
-                : 'flex-1 min-w-0 bg-transparent px-3 py-1.5 text-ui text-zinc-50 placeholder-zinc-400 focus:outline-none resize-none max-h-40 font-sans'
+                : 'flex-1 min-w-0 bg-transparent px-3 py-1.5 text-body text-zinc-50 placeholder-zinc-400 focus:outline-none resize-none max-h-40 font-sans'
             }
           />
           <input
@@ -4051,13 +4150,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </div>
         </form>
         {ideaLine && (
-          <p id="kw-idea-line" role="alert" data-idea-line className="max-w-4xl mx-auto mt-1.5 px-1 text-meta text-bad">
+          <p id="kw-idea-line" role="alert" data-idea-line className={`${chatHidden ? 'max-w-3xl' : 'max-w-4xl'} mx-auto mt-1.5 px-1 text-meta text-bad`}>
             {ideaLine}
           </p>
         )}
         {/* Under the field: who will answer, and what the field understands */}
         <div
-          className={`max-w-4xl mx-auto mt-1.5 px-1 flex items-center justify-start gap-3 text-meta text-zinc-400${kbd || (!showAnswers && !showHintText) ? ' hidden' : ''}`}
+          className={`${chatHidden ? 'max-w-3xl' : 'max-w-4xl'} mx-auto mt-1.5 px-1 flex items-center justify-start gap-3 text-meta text-zinc-400${kbd || (!showAnswers && (!showHintText || chatHidden)) ? ' hidden' : ''}`}
           data-composer-hints
         >
           {showAnswers && (
@@ -4104,7 +4203,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               phone={phone}
             />
           )}
-          {showHintText && (
+          {showHintText && !chatHidden && (
             // ml-auto: the chips pack left, the hint stays right.
             <span className="min-w-0 truncate text-right ml-auto">
               <span className="sm:hidden">@ mention · attach files</span>
@@ -4174,11 +4273,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
         onClose={() => {
           if (onToggleVmPane) onToggleVmPane();
           else setInternalIsVmPaneOpen(false);
+          // C1: with the chat hidden the header's toggle was display:none; focus it once the chat is back.
+          if (chatHidden) afterRender(() => panelToggle.current?.focus());
         }}
         toggleRef={panelToggle}
         focusRequest={panelFocus}
         onTouch={onVmTouch}
         closing={vmClosing}
+        chatHidden={chatHidden}
+        onChatHidden={setChatHidden}
+        bottomRoom={chatHidden ? composerRoom : 0}
       >
           <VirtualMachinePane
             key={teamId}
