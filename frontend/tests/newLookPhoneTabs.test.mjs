@@ -135,9 +135,9 @@ test('B3: + New opens one sheet with Bot, Team, Channel and Team from a template
   assert.match(sheet.className, /\bfixed\b/);
   assert.match(sheet.className, /z-\[61\]/);
   const items = [...sheet.querySelectorAll('[role="menuitem"]')].map((b) => b.getAttribute('data-new-item'));
-  assert.deepEqual(items.slice(0, 3), ['bot', 'team', 'channel']);
-  assert.equal(items.some((i) => i.startsWith('template')), true);
+  assert.deepEqual(items, ['bot', 'team', 'channel', 'template'], 'four rows; templates wait for the second step (Mira #1690 item 1)');
   for (const b of sheet.querySelectorAll('[role="menuitem"]')) assert.match(b.className, /\bmin-h-11\b/, '44 px rows');
+  assert.equal(sheet.querySelectorAll('[role="menuitem"] svg.lucide-chevron-right').length, 4, 'each row has a chevron');
   await click(sheet.querySelector('button[aria-label="Close"]'));
   assert.equal(!!document.body.querySelector('[data-new-sheet]'), false, 'Close shuts it');
 });
@@ -162,7 +162,7 @@ test('B3: More holds Space settings, Settings, Appearance, Usage, Notifications,
   await click(tab(host, 'more'));
   const rows = [...host.querySelectorAll('[data-more-row]')].map((r) => r.getAttribute('data-more-row'));
   for (const r of ['space-settings', 'settings', 'appearance', 'usage', 'notifications', 'show-me-around', 'this-phone']) assert.equal(rows.includes(r), true, r);
-  for (const r of host.querySelectorAll('[data-more-row]')) assert.match(r.className, /\bmin-h-11\b/, '44 px rows');
+  for (const r of host.querySelectorAll('[data-more-row]')) assert.match(r.className, /\bmin-h-14\b/, '56 px rows (M4)');
 });
 
 test('B3: Needs you opens today’s Inbox page over the list', async () => {

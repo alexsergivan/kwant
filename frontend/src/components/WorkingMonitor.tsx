@@ -164,7 +164,7 @@ export function WorkingMonitor<K extends MonitorBot>({ rows, onOpen, onStop, now
         </span>
         <span className="whitespace-nowrap">
           {monitorPillLabel(n)}
-          <span className="text-sky-300/80"> · View</span>
+          <span className="text-sky-300/80 [@media(max-width:767px)]:hidden"> · View</span>
         </span>
         <ChevronDown size={12} aria-hidden="true" className={`transition-transform motion-reduce:transition-none ${open ? 'rotate-180' : ''}`} />
       </button>
