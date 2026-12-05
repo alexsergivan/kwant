@@ -285,8 +285,10 @@ jobs:
           key: perf-release
       - name: Build the base kwnt (release), to start next to this build
         if: steps.gate.outputs.run == 'true' && github.event_name == 'pull_request'
-        # Built first and copied out: the build below then puts this change's kwnt at target/release/kwnt. The same
-        # target folder, so the dependencies are compiled once.
+        # Built first and copied out, in the same target folder so the dependencies are compiled once. Then kwnt's own
+        # output is removed: the base package has the same name and fingerprint, and its worktree files are newer than
+        # this checkout's, so without the clean Cargo calls target/release/kwnt fresh and the step below measures the
+        # base twice (#1646 QA B1: "Finished in 0.15s", no "Compiling kwnt").
         run: |
           if git worktree add --detach "$RUNNER_TEMP/base" HEAD^1 && cp -R frontend/dist "$RUNNER_TEMP/base/frontend/dist" \
               && cargo build --release --locked --bin kwnt --manifest-path "$RUNNER_TEMP/base/Cargo.toml" --target-dir target; then
@@ -295,9 +297,15 @@ jobs:
           else
             echo "::warning::the base ($(git rev-parse --short HEAD^1)) did not build: cold start is judged on the yardstick ratio alone"
           fi
+          cargo clean --release -p kwnt
       - name: Build kwnt (release)
         if: steps.gate.outputs.run == 'true'
-        run: cargo build --release --locked --bin kwnt
+        run: |
+          cargo build --release --locked --bin kwnt
+          # Two files from two compiles. Identical bytes are expected only when the PR changes nothing in the binary.
+          for f in target/release/kwnt "$RUNNER_TEMP/kwnt-base"; do
+            if [ -f "$f" ]; then echo "binary: $(sha256sum "$f" | cut -c1-16)  $(stat -c %s "$f") bytes  $f" | tee -a "$GITHUB_STEP_SUMMARY"; fi
+          done
       - name: Performance budget (release)
         if: steps.gate.outputs.run == 'true'
         timeout-minutes: 20
