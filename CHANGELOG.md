@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Fixed
+- An MCP server that restarted no longer leaves its tools failing until kwant restarts; kwant opens a new session and tries once more
+
 ## [Mac 0.10.10] - 2026-12-05
 
 kwant 0.10.10: the message box's steps chip for two-path Frameworks and the Dev desk's Map tab working again with one repo.

@@ -120,6 +120,33 @@ struct HttpTransport {
     key: bool,
     session_id: StdMutex<Option<String>>,
     protocol_version: StdMutex<Option<String>>,
+    /// Held while a new session is started after a 404, so calls that got the same 404 wait for
+    /// it and then use the new id instead of starting one each.
+    restart: Mutex<()>,
+}
+
+/// Why one HTTP POST failed. `SessionGone`: the server answered 404 to a message that carried our
+/// session id `sent`, so it no longer knows that session (it restarted); the MCP spec says the
+/// client starts a new one.
+enum PostFail {
+    SessionGone { sent: String },
+    Error(McpError),
+}
+
+impl From<McpError> for PostFail {
+    fn from(e: McpError) -> Self {
+        PostFail::Error(e)
+    }
+}
+
+impl PostFail {
+    /// The error a caller sees: a 404 reads as it always did.
+    fn into_error(self) -> McpError {
+        match self {
+            PostFail::SessionGone { .. } => McpError::Transport(format!("HTTP {}", reqwest::StatusCode::NOT_FOUND)),
+            PostFail::Error(e) => e,
+        }
+    }
 }
 
 enum Transport {
@@ -324,20 +351,20 @@ impl McpClient {
             headers,
             session_id: StdMutex::new(None),
             protocol_version: StdMutex::new(None),
+            restart: Mutex::new(()),
+        })
+    }
+
+    fn initialize_params() -> Value {
+        json!({
+            "protocolVersion": PROTOCOL_VERSION,
+            "capabilities": {},
+            "clientInfo": {"name": "kwnt", "version": env!("CARGO_PKG_VERSION")},
         })
     }
 
     async fn handshake(&mut self) -> Result<(), McpError> {
-        let result = self
-            .request(
-                "initialize",
-                json!({
-                    "protocolVersion": PROTOCOL_VERSION,
-                    "capabilities": {},
-                    "clientInfo": {"name": "kwnt", "version": env!("CARGO_PKG_VERSION")},
-                }),
-            )
-            .await?;
+        let result = self.request("initialize", Self::initialize_params()).await?;
         self.server_info = result.get("serverInfo").cloned().unwrap_or(Value::Null);
         // 26f: what the server says it is decides whether its locks always ask
         super::home_floor::note_server_info(&self.server_id, &self.server_info);
@@ -442,17 +469,62 @@ impl McpClient {
     }
 
     /// POSTs one message. For requests, returns the matching response from a JSON or SSE body.
+    /// When the server answers 404 to our session id (it restarted and forgot it), starts a new
+    /// session and sends the message once more (MCP spec, Streamable HTTP session management).
     async fn http_post(&self, h: &HttpTransport, msg: &Value, id: Option<i64>) -> Result<Option<Value>, McpError> {
+        let gone = match self.http_post_once(h, msg, id).await {
+            Err(PostFail::SessionGone { sent }) => sent,
+            other => return other.map_err(PostFail::into_error),
+        };
+        tracing::info!(server = %self.server_name, "MCP server no longer knows our session (HTTP 404); starting a new one");
+        self.restart_session(h, &gone).await?;
+        self.http_post_once(h, msg, id).await.map_err(PostFail::into_error)
+    }
+
+    /// Starts a new HTTP session after the server said 404 to session `gone`: `initialize` without
+    /// a session id, then `notifications/initialized`. When another call already replaced `gone`,
+    /// it does nothing and the caller uses that new session. On failure the old id stays, so the
+    /// next call gets the 404 again and tries again.
+    async fn restart_session(&self, h: &HttpTransport, gone: &str) -> Result<(), McpError> {
+        let _one_at_a_time = h.restart.lock().await;
+        if h.session_id.lock().unwrap().as_deref() != Some(gone) {
+            return Ok(());
+        }
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let init = json!({"jsonrpc": "2.0", "id": id, "method": "initialize", "params": Self::initialize_params()});
+        let response = self
+            .http_post_once(h, &init, Some(id))
+            .await
+            .map_err(PostFail::into_error)?
+            .ok_or_else(|| McpError::Protocol("no response to initialize".into()))?;
+        if let Some(err) = response.get("error") {
+            return Err(McpError::Rpc {
+                code: err["code"].as_i64().unwrap_or(0),
+                message: err["message"].as_str().unwrap_or("unknown error").to_string(),
+            });
+        }
+        let version = response["result"]["protocolVersion"].as_str().unwrap_or(PROTOCOL_VERSION).to_string();
+        *h.protocol_version.lock().unwrap() = Some(version);
+        let initialized = json!({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}});
+        self.http_post_once(h, &initialized, None).await.map_err(PostFail::into_error)?;
+        Ok(())
+    }
+
+    /// One POST, no retry. `initialize` goes without a session id or protocol version (it opens a
+    /// session), and its answer sets the session id, or clears it when the server sends none.
+    async fn http_post_once(&self, h: &HttpTransport, msg: &Value, id: Option<i64>) -> Result<Option<Value>, PostFail> {
+        let initialize = msg["method"] == "initialize";
         let mut req = h
             .client
             .post(&h.url)
             .headers(h.headers.clone())
             .header("Accept", "application/json, text/event-stream")
             .json(msg);
-        if let Some(sid) = h.session_id.lock().unwrap().clone() {
+        let sent = if initialize { None } else { h.session_id.lock().unwrap().clone() };
+        if let Some(sid) = sent.clone() {
             req = req.header("Mcp-Session-Id", sid);
         }
-        if let Some(v) = h.protocol_version.lock().unwrap().clone() {
+        if let Some(v) = h.protocol_version.lock().unwrap().clone().filter(|_| !initialize) {
             req = req.header("MCP-Protocol-Version", v);
         }
         let resp = req.send().await.map_err(|e| McpError::Transport(e.without_url().to_string()))?;
@@ -463,13 +535,19 @@ impl McpClient {
                 .get(reqwest::header::WWW_AUTHENTICATE)
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_string);
-            return Err(McpError::Unauthorized { www_authenticate, key: h.key });
+            return Err(McpError::Unauthorized { www_authenticate, key: h.key }.into());
+        }
+        if status == reqwest::StatusCode::NOT_FOUND {
+            if let Some(sent) = sent {
+                return Err(PostFail::SessionGone { sent });
+            }
         }
         if !status.is_success() {
-            return Err(McpError::Transport(format!("HTTP {status}")));
+            return Err(McpError::Transport(format!("HTTP {status}")).into());
         }
-        if let Some(sid) = resp.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()) {
-            *h.session_id.lock().unwrap() = Some(sid.to_string());
+        let sid = resp.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()).map(str::to_string);
+        if sid.is_some() || initialize {
+            *h.session_id.lock().unwrap() = sid;
         }
         let Some(id) = id else {
             return Ok(None);
@@ -502,7 +580,7 @@ impl McpClient {
                     }
                 }
             }
-            return Err(McpError::Protocol("event stream ended before the response".into()));
+            return Err(McpError::Protocol("event stream ended before the response".into()).into());
         }
 
         let body: Value = resp.json().await.map_err(|e| McpError::Protocol(e.without_url().to_string()))?;
@@ -510,7 +588,7 @@ impl McpClient {
             Value::Array(items) => items.into_iter().find(|m| response_id(m) == Some(id)),
             single => (response_id(&single) == Some(id)).then_some(single),
         };
-        found.map(Some).ok_or_else(|| McpError::Protocol("response id does not match".into()))
+        found.map(Some).ok_or_else(|| McpError::Protocol("response id does not match".into()).into())
     }
 
     /// Ends the session: closes stdin and waits briefly, then kills the process (stdio), or
@@ -637,6 +715,159 @@ mod tests {
             assert!(matches!(e, McpError::Unauthorized { key: false, .. }), "{e:?}");
             assert_eq!(e.to_string(), "transport error: HTTP 401 Unauthorized (sign in to this server from the Tools screen)");
         }
+    }
+
+    /// What the fake session server saw: (method, the `Mcp-Session-Id` it carried).
+    type Seen = Arc<StdMutex<Vec<(String, Option<String>)>>>;
+
+    /// A Streamable-HTTP MCP server that hands out sessions `s1`, `s2`… on `initialize` (or none
+    /// when `give_ids` is false) and answers `tools/call` with 404 when `gone(session)` says it no
+    /// longer knows that session, as after a restart. Those 404s wait until `hold` of them are in
+    /// flight, so concurrent calls all get one.
+    async fn session_server(give_ids: bool, gone: fn(Option<&str>) -> bool, hold: usize) -> (String, Seen) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen: Seen = Arc::default();
+        let barrier = Arc::new(tokio::sync::Barrier::new(hold));
+        let log = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let (log, barrier) = (log.clone(), barrier.clone());
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    let (head, body) = loop {
+                        let n = sock.read(&mut chunk).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                        let text = String::from_utf8_lossy(&buf).to_string();
+                        if let Some(end) = text.find("\r\n\r\n") {
+                            let head = text[..end].to_ascii_lowercase();
+                            let len = head
+                                .lines()
+                                .find_map(|l| l.strip_prefix("content-length:"))
+                                .and_then(|v| v.trim().parse::<usize>().ok())
+                                .unwrap_or(0);
+                            if buf.len() >= end + 4 + len {
+                                break (head, buf[end + 4..end + 4 + len].to_vec());
+                            }
+                        }
+                    };
+                    let msg: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                    let method = msg["method"].as_str().unwrap_or("").to_string();
+                    let sid = head.lines().find_map(|l| l.strip_prefix("mcp-session-id:")).map(|v| v.trim().to_string());
+                    let (status, header, reply) = {
+                        let mut log = log.lock().unwrap();
+                        log.push((method.clone(), sid.clone()));
+                        let inits = log.iter().filter(|(m, _)| m == "initialize").count();
+                        match method.as_str() {
+                            "initialize" => (
+                                "200 OK",
+                                if give_ids { format!("Mcp-Session-Id: s{inits}\r\n") } else { String::new() },
+                                json!({"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": PROTOCOL_VERSION,
+                                    "capabilities": {}, "serverInfo": {"name": "fake"}}})
+                                .to_string(),
+                            ),
+                            "tools/call" if gone(sid.as_deref()) => ("404 Not Found", String::new(), String::new()),
+                            "tools/call" => (
+                                "200 OK",
+                                String::new(),
+                                json!({"jsonrpc": "2.0", "id": msg["id"], "result": {"content": [{"type": "text",
+                                    "text": format!("ok via {}", sid.as_deref().unwrap_or("none"))}]}})
+                                .to_string(),
+                            ),
+                            _ => ("202 Accepted", String::new(), String::new()),
+                        }
+                    };
+                    if status.starts_with("404") {
+                        barrier.wait().await;
+                    }
+                    let out = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{header}Content-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                        reply.len()
+                    );
+                    let _ = sock.write_all(out.as_bytes()).await;
+                });
+            }
+        });
+        (format!("http://{addr}/mcp"), seen)
+    }
+
+    fn seen_after_connect(seen: &Seen) -> Vec<(String, Option<String>)> {
+        let all = seen.lock().unwrap().clone();
+        all[2..].to_vec()
+    }
+
+    fn step(method: &str, sid: Option<&str>) -> (String, Option<String>) {
+        (method.to_string(), sid.map(str::to_string))
+    }
+
+    /// mcp-session-restart: a server that restarted answers 404 to our old session id. kwnt opens
+    /// a new session (initialize without an id, then initialized) and sends the call once more.
+    #[tokio::test]
+    async fn a_server_that_forgot_our_session_gets_a_new_one_and_the_call_goes_through() {
+        let (url, seen) = session_server(true, |sid| sid == Some("s1"), 1).await;
+        let client = McpClient::connect(&http_server(&url, &[]), None).await.unwrap();
+        let result = client.call_tool("lights", json!({})).await.unwrap();
+        assert_eq!(result.text, "ok via s2");
+        assert_eq!(
+            seen.lock().unwrap().clone(),
+            vec![
+                step("initialize", None),
+                step("notifications/initialized", Some("s1")),
+                step("tools/call", Some("s1")),
+                step("initialize", None),
+                step("notifications/initialized", Some("s2")),
+                step("tools/call", Some("s2")),
+            ]
+        );
+        // Later calls keep the new session
+        assert_eq!(client.call_tool("lights", json!({})).await.unwrap().text, "ok via s2");
+    }
+
+    /// A 404 when kwnt never had a session id is not a forgotten session: the error comes back
+    /// as before, with no new initialize.
+    #[tokio::test]
+    async fn a_404_without_a_session_id_is_an_error_and_starts_nothing() {
+        let (url, seen) = session_server(false, |_| true, 1).await;
+        let client = McpClient::connect(&http_server(&url, &[]), None).await.unwrap();
+        let Err(e) = client.call_tool("lights", json!({})).await else { panic!("a 404 succeeded") };
+        assert!(matches!(&e, McpError::Transport(t) if t == "HTTP 404 Not Found"), "{e:?}");
+        assert_eq!(seen_after_connect(&seen), vec![step("tools/call", None)]);
+    }
+
+    /// When the new session gets a 404 too, that error comes back: one retry, never a loop.
+    #[tokio::test]
+    async fn a_404_on_the_new_session_too_is_returned_after_one_retry() {
+        let (url, seen) = session_server(true, |_| true, 1).await;
+        let client = McpClient::connect(&http_server(&url, &[]), None).await.unwrap();
+        let Err(e) = client.call_tool("lights", json!({})).await else { panic!("a 404 succeeded") };
+        assert!(matches!(&e, McpError::Transport(t) if t == "HTTP 404 Not Found"), "{e:?}");
+        assert_eq!(
+            seen_after_connect(&seen),
+            vec![
+                step("tools/call", Some("s1")),
+                step("initialize", None),
+                step("notifications/initialized", Some("s2")),
+                step("tools/call", Some("s2")),
+            ]
+        );
+    }
+
+    /// Two calls that both get the 404 for `s1` start one new session between them: the second
+    /// sees the id already replaced and retries with `s2` (compare before replacing).
+    #[tokio::test]
+    async fn calls_that_hit_the_same_404_start_one_new_session() {
+        let (url, seen) = session_server(true, |sid| sid == Some("s1"), 2).await;
+        let client = McpClient::connect(&http_server(&url, &[]), None).await.unwrap();
+        let (a, b) = tokio::join!(client.call_tool("a", json!({})), client.call_tool("b", json!({})));
+        assert_eq!(a.unwrap().text, "ok via s2");
+        assert_eq!(b.unwrap().text, "ok via s2");
+        let seen = seen.lock().unwrap().clone();
+        assert_eq!(seen.iter().filter(|(m, _)| m == "initialize").count(), 2, "{seen:?}");
+        assert_eq!(seen.iter().filter(|s| *s == &step("tools/call", Some("s1"))).count(), 2, "{seen:?}");
     }
 
     #[test]
