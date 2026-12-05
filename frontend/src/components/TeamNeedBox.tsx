@@ -208,7 +208,7 @@ export const TeamNeedBox: React.FC<TeamNeedBoxProps> = ({ label, register, autoF
           )}
         </button>
         {busy && (
-          <button type="button" onClick={cancel} className={`${btnH} px-3.5 rounded-lg text-sm text-zinc-200 hover:bg-white/5 ${FOCUS}`}>
+          <button type="button" onClick={cancel} className={`${btnH} px-3.5 rounded-lg text-sm text-zinc-200 hover:bg-ink/5 ${FOCUS}`}>
             Cancel
           </button>
         )}

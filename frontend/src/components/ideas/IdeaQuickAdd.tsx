@@ -74,7 +74,7 @@ export const IdeaQuickAdd = forwardRef<IdeaQuickAddHandle, IdeaQuickAddProps>(({
       </label>
       <div
         className={`flex items-center gap-2 rounded-[14px] border bg-[#0f0b22] focus-within:border-[#7c6cf0] focus-within:ring-1 focus-within:ring-[#7c6cf0] ${
-          over ? 'border-rose-300/50' : 'border-white/[0.14]'
+          over ? 'border-rose-300/50' : 'border-ink/[0.14]'
         } ${sidebar ? 'min-h-[34px] pl-2.5 pr-1.5 py-1 rounded-[10px]' : phone ? 'min-h-[52px] pl-3.5 pr-1.5 py-1.5' : 'min-h-[48px] pl-3.5 pr-1.5 py-1.5'}`}
       >
         <input
@@ -99,16 +99,16 @@ export const IdeaQuickAdd = forwardRef<IdeaQuickAddHandle, IdeaQuickAddProps>(({
           }}
           aria-invalid={over || undefined}
           aria-describedby={error ? `${id}-err` : undefined}
-          className={`min-w-0 flex-1 bg-transparent text-[#f7f6ff] placeholder:text-[#8d87b8] focus:outline-none ${sidebar ? 'text-[13px]' : phone ? 'text-[15px]' : 'text-[14px]'}`}
+          className={`min-w-0 flex-1 bg-transparent text-ink placeholder:text-muted focus:outline-none ${sidebar ? 'text-[13px]' : phone ? 'text-[15px]' : 'text-[14px]'}`}
           enterKeyHint="send"
         />
         {!empty && (
-          <span className={`shrink-0 text-[11px] tabular-nums ${over ? 'text-rose-300' : 'text-[#8d87b8]'}`} data-counter aria-live="off">
+          <span className={`shrink-0 text-[11px] tabular-nums ${over ? 'text-rose-300' : 'text-muted'}`} data-counter aria-live="off">
             {len.toLocaleString('en-US')} / {IDEA_MAX.toLocaleString('en-US')}
           </span>
         )}
         {sidebar ? (
-          <button type="submit" disabled={empty || over || busy} aria-label="Drop in" className={`shrink-0 grid place-items-center w-7 h-7 rounded-md text-[#a39dcc] hover:text-[#f7f6ff] disabled:opacity-60 ${focusRing}`}>
+          <button type="submit" disabled={empty || over || busy} aria-label="Drop in" className={`shrink-0 grid place-items-center w-7 h-7 rounded-md text-muted hover:text-ink disabled:opacity-60 ${focusRing}`}>
             {busy ? <Spinner size={12} /> : <CornerDownLeft size={12} aria-hidden="true" />}
           </button>
         ) : phone ? (

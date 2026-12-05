@@ -61,7 +61,7 @@ export const WatchGlobe: React.FC<{ name: string; host: string; phone?: boolean;
       onKeyDown={(e) => e.stopPropagation()}
       aria-label={label}
       title={label}
-      className={`${leaving ? 'kw-globe-out pointer-events-none' : 'kw-globe-in'} relative shrink-0 inline-flex h-3 w-3 items-center justify-center rounded-sm text-[#9d8fff] after:absolute after:content-[''] after:rounded-md hover:after:bg-[rgb(157_143_255/.10)] ${phone ? 'after:-inset-4' : 'after:-inset-1.5'} ${FOCUS} ${className}`}
+      className={`${leaving ? 'kw-globe-out pointer-events-none' : 'kw-globe-in'} relative shrink-0 inline-flex h-3 w-3 items-center justify-center rounded-sm text-accent-ink after:absolute after:content-[''] after:rounded-md hover:after:bg-[rgb(157_143_255/.10)] ${phone ? 'after:-inset-4' : 'after:-inset-1.5'} ${FOCUS} ${className}`}
     >
       <Globe size={12} aria-hidden="true" />
     </button>
@@ -114,8 +114,8 @@ export const WatchButton: React.FC<{ name: string; phone?: boolean; line?: boole
       phone
         ? `textbtn kws-hit -mr-2 shrink-0 inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200 ${FOCUS}`
         : line
-          ? `textbtn -mr-2 shrink-0 inline-flex h-7 items-center gap-1 rounded-md px-2 font-medium text-[#b8adff] hover:bg-[rgb(157_143_255/.10)] text-xs ${FOCUS}`
-          : `textbtn shrink-0 inline-flex items-center gap-1 rounded-lg px-2 font-medium text-[#b8adff] hover:bg-[rgb(157_143_255/.10)] min-h-8 text-xs ${FOCUS}`
+          ? `textbtn -mr-2 shrink-0 inline-flex h-7 items-center gap-1 rounded-md px-2 font-medium text-accent-ink hover:bg-[rgb(157_143_255/.10)] text-xs ${FOCUS}`
+          : `textbtn shrink-0 inline-flex items-center gap-1 rounded-lg px-2 font-medium text-accent-ink hover:bg-[rgb(157_143_255/.10)] min-h-8 text-xs ${FOCUS}`
     }
   >
     <Eye size={phone ? 12 : 13} aria-hidden="true" />
@@ -194,7 +194,7 @@ export const BrowserSwitcherMenu: React.FC<SwitcherProps & { title: string; sub?
         aria-disabled={disabled || undefined}
         title={disabled ? 'Hand back first' : `Switch browser: ${entries.length} chats are browsing`}
         onClick={() => !disabled && setOpen((o) => !o)}
-        className={`flex items-center gap-1 min-w-0 max-w-full rounded-md -mx-1 px-1 text-xs font-semibold text-zinc-100 ${disabled ? 'cursor-not-allowed opacity-60' : 'hover:bg-white/[0.06]'} ${FOCUS}`}
+        className={`flex items-center gap-1 min-w-0 max-w-full rounded-md -mx-1 px-1 text-xs font-semibold text-zinc-100 ${disabled ? 'cursor-not-allowed opacity-60' : 'hover:bg-ink/[0.06]'} ${FOCUS}`}
       >
         <span className="truncate">{title}</span>
         <ChevronDown size={12} className="shrink-0 text-zinc-400" aria-hidden="true" />
@@ -207,7 +207,7 @@ export const BrowserSwitcherMenu: React.FC<SwitcherProps & { title: string; sub?
           role="menu"
           aria-label="Browsers in use"
           onKeyDown={onKey}
-          className="absolute left-0 top-[calc(100%+4px)] z-40 min-w-[240px] max-w-[320px] rounded-[10px] border border-white/10 bg-[#231d4b] p-1 shadow-xl"
+          className="absolute left-0 top-[calc(100%+4px)] z-40 min-w-[240px] max-w-[320px] rounded-[10px] border border-ink/10 bg-[#231d4b] p-1 shadow-xl"
         >
           {entries.map((e) => {
             const here = e.owner === current;
@@ -222,21 +222,21 @@ export const BrowserSwitcherMenu: React.FC<SwitcherProps & { title: string; sub?
                   setOpen(false);
                   if (!here) onPick(e.owner);
                 }}
-                className={`w-full flex items-center gap-2 min-h-9 px-2 rounded-md text-left hover:bg-white/[0.06] focus-visible:bg-white/[0.08] focus-visible:outline-none`}
+                className={`w-full flex items-center gap-2 min-h-9 px-2 rounded-md text-left hover:bg-ink/[0.06] focus-visible:bg-ink/[0.08] focus-visible:outline-none`}
               >
                 <EntryIcon e={e} size={20} />
                 <span className="min-w-0 flex-1 flex items-center gap-3">
                   <span className="min-w-0 flex-1 truncate text-[13px] text-zinc-100">{shown(e)}</span>
                   {/* Sorted first because it needs you: the row says so where the host would be */}
                   {e.needsYou ? (
-                    <span data-switch-needs-you="" className="shrink-0 text-[11px] font-medium text-[#fcd34d]">
+                    <span data-switch-needs-you="" className="shrink-0 text-[11px] font-medium text-amber-300">
                       Needs you
                     </span>
                   ) : (
                     <span className="shrink-0 max-w-[120px] truncate font-mono text-[11px] text-zinc-400">{e.host}</span>
                   )}
                 </span>
-                <Check size={14} className={`shrink-0 ${here ? 'text-[#b8adff]' : 'invisible'}`} aria-hidden="true" />
+                <Check size={14} className={`shrink-0 ${here ? 'text-accent-ink' : 'invisible'}`} aria-hidden="true" />
               </button>
             );
           })}
@@ -280,7 +280,7 @@ export const BrowserSwitcherRow: React.FC<SwitcherProps> = ({ entries, current, 
         })}
       </div>
       {disabled && (
-        <span id={hintId} data-switch-hint="" className="ml-auto shrink-0 text-[11px] text-[#9a94c4]">
+        <span id={hintId} data-switch-hint="" className="ml-auto shrink-0 text-[11px] text-muted">
           Hand back first to switch
         </span>
       )}
@@ -305,11 +305,11 @@ export const LiveMissPage: React.FC<{
   useEffect(() => btn.current?.focus(), []);
   return (
     <main data-live-miss="" className="flex-1 flex flex-col items-center justify-center gap-3 px-6 text-center">
-      <span className="inline-flex h-11 w-11 items-center justify-center rounded-full bg-white/[0.05] text-[#9a94c4]" aria-hidden="true">
+      <span className="inline-flex h-11 w-11 items-center justify-center rounded-full bg-ink/[0.05] text-muted" aria-hidden="true">
         <Globe size={20} />
       </span>
       <h1 className="text-[15px] font-semibold text-zinc-100">{kind === 'place' ? 'No bot is browsing here now' : 'This bot isn’t browsing now'}</h1>
-      <p className="max-w-[320px] text-[13px] leading-5 text-[#a39dcc]">
+      <p className="max-w-[320px] text-[13px] leading-5 text-muted">
         {kind === 'place' ? 'When a bot opens a page here, this link shows it live.' : 'When it opens a page, this link shows it live.'}
       </p>
       <button
@@ -321,7 +321,7 @@ export const LiveMissPage: React.FC<{
         {label ? `Open ${label}` : 'Open the chat'}
       </button>
       {onBack && (
-        <button type="button" onClick={onBack} className={`textbtn min-h-11 px-3 text-[13px] text-[#a39dcc] hover:text-zinc-100 rounded-lg ${FOCUS}`}>
+        <button type="button" onClick={onBack} className={`textbtn min-h-11 px-3 text-[13px] text-muted hover:text-zinc-100 rounded-lg ${FOCUS}`}>
           All chats
         </button>
       )}

@@ -316,7 +316,7 @@ const Tiles: React.FC<{ q: QueueInfo }> = ({ q }) => {
 
 const CallStepper: React.FC<{ value: number; onChange: (n: number) => void }> = ({ value, onChange }) => {
   const set = (n: number) => onChange(Math.min(CALL_MAX, Math.max(CALL_MIN, n)));
-  const SIDE = 'flex h-full w-11 items-center justify-center text-zinc-200 hover:bg-white/[0.05] disabled:cursor-not-allowed disabled:text-zinc-600 kw-focus sm:w-9';
+  const SIDE = 'flex h-full w-11 items-center justify-center text-zinc-200 hover:bg-ink/[0.05] disabled:cursor-not-allowed disabled:text-zinc-600 kw-focus sm:w-9';
   return (
     <div className="inline-grid h-[46px] shrink-0 grid-cols-[auto_72px_auto] items-center overflow-hidden rounded-[10px] border border-hairline-strong sm:h-9" role="group" aria-label="Call time in minutes" data-stepper>
       <button type="button" className={SIDE} aria-label={`Shorter: ${value - 1} min`} disabled={value <= CALL_MIN} onClick={() => set(value - 1)} data-step="down">
@@ -352,7 +352,7 @@ const Switch: React.FC<{ id: string; on: boolean; set: (b: boolean) => void; lab
 
 /** "Open until [1:00 PM]" or "Until I close it": two 44 px choices and a time field. */
 const HoursPick: React.FC<{ until: string | null; set: (u: string | null) => void; last: React.MutableRefObject<string> }> = ({ until, set, last }) => {
-  const opt = (on: boolean) => `inline-flex min-h-[44px] items-center gap-2 rounded-[10px] border px-3 text-[15px] kw-focus sm:min-h-[36px] sm:text-meta ${on ? 'border-sky-500 bg-sky-950 text-sky-100' : 'border-hairline-strong text-zinc-200 hover:bg-white/[0.04]'}`;
+  const opt = (on: boolean) => `inline-flex min-h-[44px] items-center gap-2 rounded-[10px] border px-3 text-[15px] kw-focus sm:min-h-[36px] sm:text-meta ${on ? 'border-sky-500 bg-sky-950 text-sky-100' : 'border-hairline-strong text-zinc-200 hover:bg-ink/[0.04]'}`;
   return (
     <div className="flex flex-wrap items-center gap-2" role="radiogroup" aria-label="Open until">
       <label className={opt(until !== null)}>
@@ -825,7 +825,7 @@ export const QueueCard: React.FC<{ block: PocketBlock; ask: (t: string) => void 
               <button
                 type="button"
                 onClick={() => remove(t.number)}
-                className="-mr-1.5 flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-zinc-400 hover:bg-white/[0.05] hover:text-zinc-100 kw-focus sm:h-8 sm:w-8"
+                className="-mr-1.5 flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-zinc-400 hover:bg-ink/[0.05] hover:text-zinc-100 kw-focus sm:h-8 sm:w-8"
                 aria-label={`Remove #${t.number} from the queue`}
                 data-action="remove"
               >
@@ -849,7 +849,7 @@ export const QueueCard: React.FC<{ block: PocketBlock; ask: (t: string) => void 
       <div className="flex items-center gap-3 rounded-xl border border-hairline-strong bg-surface-rail/80 px-3 py-1.5" role="status" data-undo={undo}>
         <Trash2 size={14} className="shrink-0 text-zinc-400" aria-hidden="true" />
         <span className={`${P} flex-1`}>#{undo} removed from the queue.</span>
-        <button type="button" onClick={undoRemove} className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg px-2.5 text-[15px] font-semibold text-sky-200 hover:bg-white/[0.04] kw-focus sm:min-h-[32px] sm:text-meta" data-action="undo">
+        <button type="button" onClick={undoRemove} className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg px-2.5 text-[15px] font-semibold text-sky-200 hover:bg-ink/[0.04] kw-focus sm:min-h-[32px] sm:text-meta" data-action="undo">
           <Undo2 size={14} aria-hidden="true" />
           Undo
         </button>
@@ -960,7 +960,7 @@ export const QueueCard: React.FC<{ block: PocketBlock; ask: (t: string) => void 
     await act('pause', { text: oneLine(text) });
   };
   const presetCls = (on: boolean) =>
-    `inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-[10px] border px-3 text-[15px] kw-focus sm:min-h-[34px] sm:text-meta ${on ? 'border-amber-300/60 bg-amber-300/[0.08] font-semibold text-zinc-50' : 'border-hairline-strong text-zinc-200 hover:bg-white/[0.04]'}`;
+    `inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-[10px] border px-3 text-[15px] kw-focus sm:min-h-[34px] sm:text-meta ${on ? 'border-amber-300/60 bg-amber-300/[0.08] font-semibold text-zinc-50' : 'border-hairline-strong text-zinc-200 hover:bg-ink/[0.04]'}`;
   const presets = (
     <div className="flex flex-col gap-2" data-presets>
       <div className="grid grid-cols-1 gap-2 sm:flex sm:flex-wrap" role="group" aria-label="What customers read while you're paused">

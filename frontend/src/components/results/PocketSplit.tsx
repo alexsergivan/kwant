@@ -715,7 +715,7 @@ const PeoplePanel: React.FC<{ block: PocketBlock; s: SplitInfo; onRead: (r: unkn
               <>
                 <button
                   type="button"
-                  className="inline-flex h-11 w-11 items-center justify-center rounded-lg text-zinc-300 hover:bg-white/[0.05] hover:text-zinc-100 kw-focus sm:h-8 sm:w-8"
+                  className="inline-flex h-11 w-11 items-center justify-center rounded-lg text-zinc-300 hover:bg-ink/[0.05] hover:text-zinc-100 kw-focus sm:h-8 sm:w-8"
                   aria-label={`More for ${m.name}`}
                   aria-haspopup="menu"
                   aria-expanded={menu === m.id}
@@ -732,7 +732,7 @@ const PeoplePanel: React.FC<{ block: PocketBlock; s: SplitInfo; onRead: (r: unkn
                       type="button"
                       autoFocus
                       onClick={() => void remove(m)}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[15px] text-zinc-200 hover:bg-white/[0.05] kw-focus sm:text-[13px]"
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[15px] text-zinc-200 hover:bg-ink/[0.05] kw-focus sm:text-[13px]"
                       data-action="remove"
                     >
                       <UserMinus size={14} aria-hidden="true" />
@@ -980,7 +980,7 @@ const SplitActions: React.FC<{
           <button
             type="button"
             onClick={() => onConfirm('delete')}
-            className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-3 font-medium text-zinc-300 hover:bg-white/[0.04] hover:text-zinc-100 kw-focus ${BTN} col-span-1 sm:ml-auto`}
+            className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-3 font-medium text-zinc-300 hover:bg-ink/[0.04] hover:text-zinc-100 kw-focus ${BTN} col-span-1 sm:ml-auto`}
             data-action="delete"
           >
             <Trash2 size={14} aria-hidden="true" />

@@ -215,7 +215,7 @@ a.tk-src:hover { border-color: rgb(157 143 255 / .5); color: var(--t1); }
 /* ---------- earned sticker: at most one per card ---------- */
 .tk-holo { position: absolute; top: 14px; right: 16px; transform: rotate(4deg); display: inline-flex; flex-direction: column; align-items: center; padding: 6px 10px 5px; border-radius: 9px; z-index: 1;
   background: conic-gradient(from 210deg at 50% 50%, #a5f3fc, #c4b5fd, #f9a8d4, #fde68a, #86efac, #a5f3fc); color: #120e26;
-  box-shadow: 0 1px 0 rgb(0 0 0 / .3), 0 6px 14px rgb(0 0 0 / .35), inset 0 0 0 1.5px rgb(255 255 255 / .6); }
+  box-shadow: 0 1px 0 rgb(var(--kw-black) / .3), 0 6px 14px rgb(var(--kw-black) / .35), inset 0 0 0 1.5px rgb(255 255 255 / .6); }
 .tk-holo b { font: 800 11.5px/1 'JetBrains Mono', monospace; letter-spacing: .08em; }
 .tk-holo span { font: 600 9px/1 'JetBrains Mono', monospace; letter-spacing: .06em; margin-top: 3px; text-transform: uppercase; }
 .tk:has(.tk-holo) .tk-t { padding-right: 92px; }
