@@ -694,7 +694,7 @@ async fn team_names(state: &AppState, space: &SpaceId) -> HashMap<String, String
 }
 
 /// The first watched repo in the API's order, for the defaults of the deprecated one-repo fields.
-async fn first_repo(state: &AppState, space: &SpaceId) -> Option<DevRepoRow> {
+pub(crate) async fn first_repo(state: &AppState, space: &SpaceId) -> Option<DevRepoRow> {
     let rows = state.db.dev_repos(space.as_str()).await.ok()?;
     let sources = repo::detect(state, space).await;
     ordered_rows(&rows, &sources).into_iter().next()
