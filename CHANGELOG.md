@@ -15,6 +15,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 - Bots on API accounts and local models are told how to reach a tool that is only listed by name. A local model asked for a daily reminder looked for that tool in the manual until it ran out of calls
 
+## [Mac 0.10.10] - 2026-12-05
+
+kwant 0.10.10: the message box's steps chip for two-path Frameworks and the Dev desk's Map tab working again with one repo.
+
+### Added
+- kwant can add BMad Method's own files to a team's repo as a pull request you merge (#1553)
+- With Dev mode on, a team chat whose Framework has two paths, such as BMad Method, has a chip next to Answers: pick Lead picks, All steps or Fewer steps for your next message (#1560)
+
+### Fixed
+- The Dev desk's Map tab works again when Dev mode watches a single repo: it no longer asks "Say which repo: ?repo=<key>" (#1632)
+
 ## [Mac 0.10.9] - 2026-12-04
 
 kwant 0.10.9: the lead's All steps or Fewer steps pick on two-path Frameworks, your own model server with llama.cpp or vLLM, dictation without an OpenAI key, a map of each project on the Dev desk and a Share sheet for pocket apps.
