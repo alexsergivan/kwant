@@ -83,7 +83,7 @@ export const WorkingStrip: React.FC<WorkingStripProps> = ({ active, name, title,
               onClick={audit.onOpenTask}
               data-open-audited-task=""
               data-compact=""
-              className="kws-hit -mr-1 shrink-0 inline-flex h-7 items-center rounded-md px-1.5 text-xs font-medium text-[#b8adff] underline underline-offset-2 hover:text-[#d6d0ff] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#b8adff]"
+              className="kws-hit -mr-1 shrink-0 inline-flex h-7 items-center rounded-md px-1.5 text-xs font-medium text-accent-ink underline underline-offset-2 hover:text-accent-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#b8adff]"
             >
               Open the task
             </button>

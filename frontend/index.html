@@ -5,7 +5,7 @@
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
     <meta name="description" content="Your team of AI bots" />
-    <meta name="theme-color" content="#120e26" />
+    <meta name="theme-color" content="#0c0a1c" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -13,6 +13,36 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="kwant" />
     <title>kwant: your team of AI bots</title>
+    <!-- Appearance before the first paint (new-look-foundation; the same rule as src/appearance.ts resolveAppearance,
+         tests/appearance.test.mjs checks they agree). data-light-ready is plan.md D7: "1" once the light coverage check
+         (e2e/light-check.mjs) passes on all 5 core screens; until then Light is hidden and System is dark. -->
+    <script>
+      (function () {
+        var d = document.documentElement, LIGHT_READY = false, a = {}, o = null;
+        var mm = function (q) { try { return window.matchMedia(q).matches; } catch (e) { return false; } };
+        try { a = JSON.parse(localStorage.getItem('kwant:appearance') || '{}') || {}; } catch (e) {}
+        try {
+          var m = /[?&]theme=(light|dark|system)(?:&|$)/.exec(location.search);
+          if (m && m[1] === 'system') sessionStorage.removeItem('kwant:theme-override');
+          else if (m) sessionStorage.setItem('kwant:theme-override', m[1]);
+          o = sessionStorage.getItem('kwant:theme-override');
+        } catch (e) {}
+        var t = o === 'light' || o === 'dark' ? o
+          : !LIGHT_READY ? 'dark'
+          : a.theme === 'light' || a.theme === 'dark' ? a.theme
+          : mm('(prefers-color-scheme: light)') ? 'light' : 'dark';
+        var size = a.textSize === 90 || a.textSize === 115 ? a.textSize : 100;
+        d.setAttribute('data-light-ready', LIGHT_READY ? '1' : '0');
+        d.setAttribute('data-theme', t);
+        d.setAttribute('data-motion', a.reduceMotion === true || mm('(prefers-reduced-motion: reduce)') ? 'reduce' : 'full');
+        d.setAttribute('data-blur', a.blur !== false && !mm('(prefers-reduced-transparency: reduce)') ? 'on' : 'off');
+        d.setAttribute('data-shine', a.shine !== false ? 'on' : 'off');
+        d.setAttribute('data-text-size', String(size));
+        d.setAttribute('data-detail', a.moreDetail === true ? 'more' : 'less');
+        var c = document.querySelector('meta[name="theme-color"]');
+        if (c) c.setAttribute('content', t === 'light' ? '#f3f1f9' : '#0c0a1c');
+      })();
+    </script>
   </head>
   <body class="bg-zinc-950 text-zinc-100 antialiased overflow-hidden font-sans">
     <div id="root"></div>

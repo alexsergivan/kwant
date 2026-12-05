@@ -386,7 +386,7 @@ const IconBtn: React.FC<{ label: string; title?: string; disabled?: boolean; des
         aria-describedby={describe ? descId : undefined}
         onClick={(e) => (disabled ? e.preventDefault() : onClick(e))}
         data-wt-act={data}
-        className={`w-[30px] h-[30px] inline-flex items-center justify-center rounded-lg text-zinc-400 ${disabled ? 'opacity-40 cursor-not-allowed' : 'hover:text-zinc-100 hover:bg-white/[0.06]'} ${ring}`}
+        className={`w-[30px] h-[30px] inline-flex items-center justify-center rounded-lg text-zinc-400 ${disabled ? 'opacity-40 cursor-not-allowed' : 'hover:text-zinc-100 hover:bg-ink/[0.06]'} ${ring}`}
       >
         {children}
       </button>
@@ -496,7 +496,7 @@ const WorktreeRow: React.FC<RowProps> = ({ w, repo, now, home, phone, botName, b
         )}
       </div>
       {phone ? (
-        <button type="button" aria-label={`More for ${bot ? `${bot}’s` : 'this'} worktree`} aria-haspopup="dialog" onClick={(e) => openMenu(w, e.currentTarget)} className={`w-11 h-11 -mr-1.5 inline-flex items-center justify-center rounded-lg text-zinc-300 hover:bg-white/[0.06] ${ring}`} data-wt-more>
+        <button type="button" aria-label={`More for ${bot ? `${bot}’s` : 'this'} worktree`} aria-haspopup="dialog" onClick={(e) => openMenu(w, e.currentTarget)} className={`w-11 h-11 -mr-1.5 inline-flex items-center justify-center rounded-lg text-zinc-300 hover:bg-ink/[0.06] ${ring}`} data-wt-more>
           <MoreHorizontal size={18} aria-hidden="true" />
         </button>
       ) : (
@@ -554,7 +554,7 @@ const P3Line: React.FC<{ p: P3; w: Worktree; busy: boolean; keep: (w: Worktree, 
   const notes = p.kind === 'cleaned' ? keptNotes(w) : [];
   const Icon = p.kind === 'due' || p.kind === 'kept' ? Clock : p.kind === 'cleaning' ? Loader2 : p.kind === 'cleaned' ? Eraser : AlertTriangle;
   return (
-    <p className="mt-2 inline-flex max-w-full items-start gap-1.5 rounded-md border border-hairline bg-white/[.03] px-2 py-[3px] text-[11.5px] leading-[18px] text-zinc-400" data-wt-p3={p.kind}>
+    <p className="mt-2 inline-flex max-w-full items-start gap-1.5 rounded-md border border-hairline bg-ink/[.03] px-2 py-[3px] text-[11.5px] leading-[18px] text-zinc-400" data-wt-p3={p.kind}>
       <Icon size={12} className={`mt-[3px] shrink-0 ${p.kind === 'cleaning' ? 'animate-spin motion-reduce:animate-none' : ''}`} aria-hidden="true" />
       <span className="min-w-0">
         {p.kind === 'due' && (
@@ -756,7 +756,7 @@ const CreateDialog: React.FC<{
   };
 
   const field = 'w-full h-10 rounded-lg border bg-black/30 px-3 text-[13.5px] text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-300';
-  const seg = (on: boolean) => `text-left rounded-xl border px-3 py-2 ${on ? 'border-sky-400/70 bg-sky-500/15' : 'border-hairline-strong hover:bg-white/[0.04]'} ${ring}`;
+  const seg = (on: boolean) => `text-left rounded-xl border px-3 py-2 ${on ? 'border-sky-400/70 bg-sky-500/15' : 'border-hairline-strong hover:bg-ink/[0.04]'} ${ring}`;
   const localBranches = branches?.filter((b) => !b.remote) ?? [];
 
   return (
@@ -1004,7 +1004,7 @@ const RowSheet: React.FC<{
   const title = useId();
   const first = useRef<HTMLButtonElement>(null);
   useEffect(() => first.current?.focus(), []);
-  const item = 'w-full flex items-center gap-3 rounded-xl px-3 min-h-[48px] text-left text-[15px] text-zinc-100 hover:bg-white/[0.05] disabled:opacity-40';
+  const item = 'w-full flex items-center gap-3 rounded-xl px-3 min-h-[48px] text-left text-[15px] text-zinc-100 hover:bg-ink/[0.05] disabled:opacity-40';
   const p3 = p3State(w);
   const who = bot ?? 'You';
   const act = (f: () => void) => () => {

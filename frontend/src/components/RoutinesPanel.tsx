@@ -354,7 +354,7 @@ export const RoutineForm: React.FC<{
                 );
               })}
             </div>
-            <span className="hidden sm:block w-px h-[18px] mx-1 bg-white/[0.14]" aria-hidden="true" />
+            <span className="hidden sm:block w-px h-[18px] mx-1 bg-ink/[0.14]" aria-hidden="true" />
             {(() => {
               const on = sameDays(s.weekdays, WORK_WEEK);
               return (
@@ -904,7 +904,7 @@ export const RoutinesPanel: React.FC<{
         </p>
       )}
       {empty && editing !== 'new' && (
-        <div className="rounded-2xl border border-dashed border-white/[0.12] px-6 py-7 flex flex-col items-center text-center gap-3" data-routines-empty>
+        <div className="rounded-2xl border border-dashed border-ink/[0.12] px-6 py-7 flex flex-col items-center text-center gap-3" data-routines-empty>
           <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-accent-soft text-sky-200" aria-hidden="true">
             <CalendarClock size={20} />
           </span>

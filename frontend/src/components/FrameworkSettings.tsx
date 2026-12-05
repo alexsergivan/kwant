@@ -89,7 +89,7 @@ export function useFrameworks() {
 // Shared bits
 
 const ghostBtn =
-  'inline-flex items-center justify-center gap-1.5 h-9 max-md:h-11 px-3 rounded-lg text-xs font-medium text-zinc-200 border border-zinc-700/60 bg-transparent hover:bg-white/[.06] transition-colors disabled:opacity-50 disabled:cursor-not-allowed kw-focus';
+  'inline-flex items-center justify-center gap-1.5 h-9 max-md:h-11 px-3 rounded-lg text-xs font-medium text-zinc-200 border border-zinc-700/60 bg-transparent hover:bg-ink/[.06] transition-colors disabled:opacity-50 disabled:cursor-not-allowed kw-focus';
 const primaryBtn =
   'inline-flex items-center justify-center gap-1.5 h-9 max-md:h-11 px-3.5 rounded-lg text-[13px] font-semibold text-white bg-sky-600 hover:bg-sky-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed kw-focus';
 
@@ -266,7 +266,7 @@ export const FrameworkSheet: React.FC<{
                 </h2>
                 <p className="mt-1 text-xs leading-5 text-zinc-300">How this team builds: who does what, in which steps, and where it stops for your OK.</p>
               </div>
-              <button type="button" aria-label="Close" onClick={onClose} disabled={busy} className="w-9 h-9 max-md:w-11 max-md:h-11 -mr-2 shrink-0 grid place-items-center rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-white/[.06] kw-focus">
+              <button type="button" aria-label="Close" onClick={onClose} disabled={busy} className="w-9 h-9 max-md:w-11 max-md:h-11 -mr-2 shrink-0 grid place-items-center rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-ink/[.06] kw-focus">
                 <X size={17} aria-hidden="true" />
               </button>
             </div>
@@ -356,7 +356,7 @@ const card = 'rounded-xl border border-zinc-800 bg-zinc-950/60 p-4';
 const CardHead: React.FC = () => (
   <>
     <div className="flex items-center gap-2.5">
-      <span className="w-8 h-8 shrink-0 rounded-lg grid place-items-center bg-white/[.04] text-sky-300">
+      <span className="w-8 h-8 shrink-0 rounded-lg grid place-items-center bg-ink/[.04] text-sky-300">
         <Layers size={16} aria-hidden="true" />
       </span>
       <h3 id="fw-title" className="text-sm font-semibold text-zinc-100">
@@ -412,7 +412,7 @@ const DefaultSelect: React.FC<{ spaceId: string; frameworks: Framework[] }> = ({
     );
   };
   return (
-    <div className="pt-3 mt-1 border-t border-white/[.06]">
+    <div className="pt-3 mt-1 border-t border-ink/[.06]">
       <div className="flex items-center gap-3 max-md:flex-wrap">
         <label htmlFor="fw-default" className="flex-1 text-xs font-medium text-zinc-300">
           New coding teams start with
@@ -510,7 +510,7 @@ export const FrameworkSettings: React.FC<{
   } else {
     body = (
       <>
-        <ul className="mt-2 divide-y divide-white/[.06]">
+        <ul className="mt-2 divide-y divide-ink/[.06]">
           {coding.map((t) => (
             <TeamRow key={t.id} team={t} frameworks={list} bots={byId} onChange={() => openSheet(t)} />
           ))}

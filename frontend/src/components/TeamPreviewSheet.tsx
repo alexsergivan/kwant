@@ -98,7 +98,7 @@ const FOCUS = 'focus-visible:outline focus-visible:outline-2 focus-visible:outli
 const SEC = 'py-4 border-t border-zinc-800 first:border-t-0';
 const H = 'mb-2.5 flex items-baseline gap-2 text-[11px] leading-4 font-semibold uppercase tracking-[.08em] text-zinc-400';
 const CNT = 'ml-auto normal-case tracking-normal font-normal text-[11px]';
-const CODE = 'px-1 py-px rounded bg-black/30 border border-white/5 font-mono text-[11.5px] whitespace-nowrap text-zinc-200';
+const CODE = 'px-1 py-px rounded bg-black/30 border border-ink/5 font-mono text-[11.5px] whitespace-nowrap text-zinc-200';
 
 export const LeadsBadge = () => (
   <span className="inline-flex items-center gap-[3px] h-[18px] px-1.5 rounded-[5px] text-[10.5px] font-semibold text-amber-300 bg-amber-300/10">
@@ -140,11 +140,11 @@ const Skeleton: React.FC<{ rows?: number; tick?: boolean }> = ({ rows = 3, tick 
   <div aria-hidden="true" className="py-4 space-y-4">
     {Array.from({ length: rows }, (_, i) => (
       <div key={i} className="flex items-center gap-3">
-        {tick && <span className="w-5 h-5 rounded-md bg-white/[.06]" />}
-        <span className="w-9 h-9 rounded-lg bg-white/[.06]" />
+        {tick && <span className="w-5 h-5 rounded-md bg-ink/[.06]" />}
+        <span className="w-9 h-9 rounded-lg bg-ink/[.06]" />
         <span className="flex-1 space-y-1.5">
-          <span className="block h-3 w-1/3 rounded-md bg-white/[.06]" />
-          <span className="block h-3 w-2/3 rounded-md bg-white/[.06]" />
+          <span className="block h-3 w-1/3 rounded-md bg-ink/[.06]" />
+          <span className="block h-3 w-2/3 rounded-md bg-ink/[.06]" />
         </span>
       </div>
     ))}
@@ -648,7 +648,7 @@ const Sheet: React.FC<TeamPreviewSheetProps> = ({
     }
   }
 
-  const iconBtn = `${phone ? 'w-11 h-11' : 'w-8 h-8'} shrink-0 grid place-items-center rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-white/5 ${FOCUS}`;
+  const iconBtn = `${phone ? 'w-11 h-11' : 'w-8 h-8'} shrink-0 grid place-items-center rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-ink/5 ${FOCUS}`;
 
   // ---- sections
   const renameField = (key: string, title: string) => {
@@ -691,7 +691,7 @@ const Sheet: React.FC<TeamPreviewSheetProps> = ({
       </h4>
       <ul>
         {tBots.map((b) => (
-          <li key={b.key} data-bot={b.key} className={`flex items-start gap-3 p-2 -mx-2 rounded-[10px] ${renaming === b.key ? 'bg-white/[.03]' : ''}`}>
+          <li key={b.key} data-bot={b.key} className={`flex items-start gap-3 p-2 -mx-2 rounded-[10px] ${renaming === b.key ? 'bg-ink/[.03]' : ''}`}>
             <ModernAvatar role={b.avatar_sprite} name={names[b.key]} size={36} />
             <div className="flex-1 min-w-0">
               {renaming === b.key ? (
@@ -825,14 +825,14 @@ const Sheet: React.FC<TeamPreviewSheetProps> = ({
                   aria-controls={`${titleId}-sk-${i}`}
                   aria-label={`${open ? 'Hide' : 'Read'} ${s.name}`}
                   onClick={() => setReading((r) => (r.has(i) ? new Set([...r].filter((x) => x !== i)) : new Set([...r, i])))}
-                  className={`${phone ? 'min-h-11 px-3' : 'min-h-7 px-1.5'} rounded-md text-[12.5px] font-medium text-sky-300 hover:bg-white/5 ${FOCUS}`}
+                  className={`${phone ? 'min-h-11 px-3' : 'min-h-7 px-1.5'} rounded-md text-[12.5px] font-medium text-sky-300 hover:bg-ink/5 ${FOCUS}`}
                 >
                   {open ? 'Hide' : 'Read'}
                 </button>
               </div>
               {open && (
                 <div id={`${titleId}-sk-${i}`} className="relative mt-2 ml-6">
-                  <pre className="max-h-[180px] overflow-auto whitespace-pre-wrap p-3 rounded-lg bg-black/30 border border-white/5 text-xs leading-[18px] text-zinc-300 font-sans">{s.body}</pre>
+                  <pre className="max-h-[180px] overflow-auto whitespace-pre-wrap p-3 rounded-lg bg-black/30 border border-ink/5 text-xs leading-[18px] text-zinc-300 font-sans">{s.body}</pre>
                 </div>
               )}
             </li>
@@ -844,7 +844,7 @@ const Sheet: React.FC<TeamPreviewSheetProps> = ({
             <div className="min-w-0">
               <p className="flex flex-wrap items-center gap-2 text-[13px] leading-[18px]">
                 <span className="font-semibold text-zinc-50">{t.routine.name}</span>
-                <span className="inline-flex items-center h-[18px] px-1.5 rounded-[5px] text-[10.5px] font-medium text-zinc-300 bg-white/[.06]">Off</span>
+                <span className="inline-flex items-center h-[18px] px-1.5 rounded-[5px] text-[10.5px] font-medium text-zinc-300 bg-ink/[.06]">Off</span>
               </p>
               <p className="text-xs text-zinc-400">
                 {t.routine.when} · {botNameByKey(t, names, t.routine.bot)}. Turn it on in Routines when you want it.
@@ -894,7 +894,7 @@ const Sheet: React.FC<TeamPreviewSheetProps> = ({
       </>
     );
     return (
-      <li key={b.key} data-row={b.key} className={`flex items-start ${phone ? 'flex-wrap gap-x-3 gap-y-0' : 'gap-3'} py-3 border-t border-white/5 first:border-t-0 ${renaming === b.key ? 'bg-white/[.03] -mx-2 px-2 rounded-[10px]' : ''}`}>
+      <li key={b.key} data-row={b.key} className={`flex items-start ${phone ? 'flex-wrap gap-x-3 gap-y-0' : 'gap-3'} py-3 border-t border-ink/5 first:border-t-0 ${renaming === b.key ? 'bg-ink/[.03] -mx-2 px-2 rounded-[10px]' : ''}`}>
         {b.lead ? (
           <span role="checkbox" aria-checked="true" aria-disabled="true" aria-label={`${e.name} leads and stays in the team`} className={`${phone ? 'w-6 h-6' : 'w-5 h-5'} mt-2 shrink-0 grid place-items-center rounded-md bg-[#3f3868] text-white/80`}>
             <Check size={12} strokeWidth={3} aria-hidden="true" />
@@ -942,14 +942,14 @@ const Sheet: React.FC<TeamPreviewSheetProps> = ({
                   aria-expanded={instrOpen}
                   aria-controls={instrId}
                   onClick={() => setOpenInstr((r) => (r.has(b.key) ? new Set([...r].filter((x) => x !== b.key)) : new Set([...r, b.key])))}
-                  className={`inline-flex items-center gap-1 ${phone ? 'min-h-11' : 'min-h-7'} -ml-1 px-1 rounded-md text-[12.5px] font-medium text-sky-300 hover:bg-white/5 ${FOCUS}`}
+                  className={`inline-flex items-center gap-1 ${phone ? 'min-h-11' : 'min-h-7'} -ml-1 px-1 rounded-md text-[12.5px] font-medium text-sky-300 hover:bg-ink/5 ${FOCUS}`}
                 >
                   <ChevronDown size={12} aria-hidden="true" className={`transition-transform motion-reduce:transition-none ${instrOpen ? 'rotate-180' : ''}`} />
                   Instructions<span className="sr-only"> for {e.name}</span>
                 </button>
                 {instrOpen && (
                   <div id={instrId} className="mt-1">
-                    <pre className="max-h-[180px] overflow-auto whitespace-pre-wrap break-words p-3 rounded-lg bg-black/30 border border-white/5 text-xs leading-[18px] text-zinc-300 font-sans">{b.instructions}</pre>
+                    <pre className="max-h-[180px] overflow-auto whitespace-pre-wrap break-words p-3 rounded-lg bg-black/30 border border-ink/5 text-xs leading-[18px] text-zinc-300 font-sans">{b.instructions}</pre>
                     <p className="mt-1 text-[11.5px] text-zinc-400">You can change these in the bot’s settings after you create it.</p>
                   </div>
                 )}
@@ -1006,7 +1006,7 @@ const Sheet: React.FC<TeamPreviewSheetProps> = ({
       <h4 className={H} id={`${titleId}-asked`}>
         You asked
       </h4>
-      <p data-asked className="max-h-[96px] overflow-auto whitespace-pre-wrap break-words p-2.5 rounded-lg bg-black/30 border border-white/5 text-[13px] leading-[18px] text-zinc-200">
+      <p data-asked className="max-h-[96px] overflow-auto whitespace-pre-wrap break-words p-2.5 rounded-lg bg-black/30 border border-ink/5 text-[13px] leading-[18px] text-zinc-200">
         {need.trim()}
       </p>
     </section>
@@ -1070,7 +1070,7 @@ const Sheet: React.FC<TeamPreviewSheetProps> = ({
             </span>
             <p className="mt-3 text-sm font-semibold text-zinc-50">Reading the project</p>
             <p className="mt-1 font-mono text-xs leading-[18px] text-zinc-300">{near ? 'Still reading file names and manifests' : 'Reading file names and manifests'}</p>
-            <span className="mt-3 block w-[240px] max-w-full h-1 rounded-full bg-white/[.07] overflow-hidden" role="progressbar" aria-label="Time used of the 10-second limit" aria-valuemin={0} aria-valuemax={10} aria-valuenow={Math.round(elapsed / 1000)}>
+            <span className="mt-3 block w-[240px] max-w-full h-1 rounded-full bg-ink/[.07] overflow-hidden" role="progressbar" aria-label="Time used of the 10-second limit" aria-valuemin={0} aria-valuemax={10} aria-valuenow={Math.round(elapsed / 1000)}>
               <span className="block h-full bg-sky-400 transition-[width] duration-200 motion-reduce:transition-none" style={{ width: `${(elapsed / 10_000) * 100}%` }} />
             </span>
             <p className="mt-3 text-xs text-zinc-400">{near ? 'Almost at the 10-second limit. It will suggest from what it has read.' : 'File names and manifests only. No model, up to 10 seconds.'}</p>
@@ -1098,7 +1098,7 @@ const Sheet: React.FC<TeamPreviewSheetProps> = ({
               </button>
             )}
             {onPickFolder && (
-              <button type="button" onClick={onPickFolder} className={`${phone ? 'h-11' : 'h-9'} px-4 rounded-lg border border-zinc-700 text-zinc-200 text-sm hover:bg-white/5 ${FOCUS}`}>
+              <button type="button" onClick={onPickFolder} className={`${phone ? 'h-11' : 'h-9'} px-4 rounded-lg border border-zinc-700 text-zinc-200 text-sm hover:bg-ink/5 ${FOCUS}`}>
                 Pick a local folder instead
               </button>
             )}
@@ -1146,7 +1146,7 @@ const Sheet: React.FC<TeamPreviewSheetProps> = ({
             </h4>
             <div className="flex flex-wrap gap-1.5">
               {sug.facts.map((f) => (
-                <span key={f.name + f.detail} className="inline-flex items-center gap-1.5 h-6 px-2 rounded-md bg-black/30 border border-white/5 font-mono text-[11.5px] text-zinc-200">
+                <span key={f.name + f.detail} className="inline-flex items-center gap-1.5 h-6 px-2 rounded-md bg-black/30 border border-ink/5 font-mono text-[11.5px] text-zinc-200">
                   {f.name}
                   {f.detail && <small className="text-[11.5px] text-zinc-400">{f.detail}</small>}
                 </span>
@@ -1174,7 +1174,7 @@ const Sheet: React.FC<TeamPreviewSheetProps> = ({
             <ul>{sug.bots.map((b) => sgRow(b, false))}</ul>
           )}
           {also.length > 0 && (
-            <details open={also.length <= 3} className="mt-2 pt-2 border-t border-dashed border-white/10">
+            <details open={also.length <= 3} className="mt-2 pt-2 border-t border-dashed border-ink/10">
               <summary className={`cursor-pointer list-none ${phone ? 'min-h-11' : 'min-h-8'} flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[.08em] text-zinc-400 rounded ${FOCUS}`} role="button">
                 <ChevronDown size={12} aria-hidden="true" /> Also possible · {also.length}
               </summary>
@@ -1185,7 +1185,7 @@ const Sheet: React.FC<TeamPreviewSheetProps> = ({
         {sug.stack_line && !reasonUnknown && (
           <section className={SEC}>
             <h4 className={H}>In every persona</h4>
-            <p className="p-2.5 rounded-lg bg-black/30 border border-white/5 font-mono text-xs leading-[18px] text-zinc-300">
+            <p className="p-2.5 rounded-lg bg-black/30 border border-ink/5 font-mono text-xs leading-[18px] text-zinc-300">
               This team’s code: <strong className="text-zinc-100 font-semibold">{sug.stack_line}</strong>
             </p>
             <p className="mt-1.5 text-xs text-zinc-400">Plus the folders each bot owns. Only names kwant knows and folder names go in, never text from the repo.</p>
@@ -1325,7 +1325,7 @@ const Sheet: React.FC<TeamPreviewSheetProps> = ({
           {!fallbackFooter && !sNote && footNote && <Undo2 size={13} aria-hidden="true" />}
           {fallbackFooter ? null : footNote}
         </p>
-        <button type="button" onClick={close} disabled={creating} className={`${btnH} ${phoneN ? 'flex-1 border border-transparent' : ''} px-3.5 rounded-lg text-sm text-zinc-200 hover:bg-white/5 disabled:opacity-50 ${FOCUS}`}>
+        <button type="button" onClick={close} disabled={creating} className={`${btnH} ${phoneN ? 'flex-1 border border-transparent' : ''} px-3.5 rounded-lg text-sm text-zinc-200 hover:bg-ink/5 disabled:opacity-50 ${FOCUS}`}>
           Cancel
         </button>
         {isN && dPhase === 'ready' && (
@@ -1336,14 +1336,14 @@ const Sheet: React.FC<TeamPreviewSheetProps> = ({
               void read();
             }}
             disabled={creating || !online}
-            className={`${btnH} ${phoneN ? 'flex-1' : ''} whitespace-nowrap inline-flex items-center justify-center gap-1.5 px-3.5 rounded-lg border border-zinc-700 text-sm text-zinc-100 hover:bg-white/5 disabled:opacity-50 ${FOCUS}`}
+            className={`${btnH} ${phoneN ? 'flex-1' : ''} whitespace-nowrap inline-flex items-center justify-center gap-1.5 px-3.5 rounded-lg border border-zinc-700 text-sm text-zinc-100 hover:bg-ink/5 disabled:opacity-50 ${FOCUS}`}
           >
             <RefreshCw size={14} aria-hidden="true" />
             Try again
           </button>
         )}
         {fallbackFooter && onUseCoding && !isN && (
-          <button type="button" onClick={onUseCoding} className={`${btnH} px-3.5 rounded-lg border border-zinc-700 text-sm text-zinc-100 hover:bg-white/5 ${FOCUS}`}>
+          <button type="button" onClick={onUseCoding} className={`${btnH} px-3.5 rounded-lg border border-zinc-700 text-sm text-zinc-100 hover:bg-ink/5 ${FOCUS}`}>
             Use the Coding roster
           </button>
         )}
@@ -1410,7 +1410,7 @@ const RoleSelect: React.FC<{ phone: boolean; name: string; value: string; disabl
         aria-label={`Role: ${cur?.label ?? value}. Change`}
         disabled={disabled}
         onClick={() => (open ? setOpen(false) : show())}
-        className={`${phone ? 'h-11' : 'h-7'} inline-flex items-center gap-1 px-2 rounded-md border border-white/10 bg-white/[.03] text-xs text-zinc-200 hover:bg-white/[.06] disabled:opacity-40 ${FOCUS}`}
+        className={`${phone ? 'h-11' : 'h-7'} inline-flex items-center gap-1 px-2 rounded-md border border-ink/10 bg-ink/[.03] text-xs text-zinc-200 hover:bg-ink/[.06] disabled:opacity-40 ${FOCUS}`}
       >
         {cur?.label ?? value}
         <ChevronDown size={12} aria-hidden="true" />
@@ -1443,7 +1443,7 @@ const RoleSelect: React.FC<{ phone: boolean; name: string; value: string; disabl
               btn.current?.focus();
             }
           }}
-          className={`absolute right-0 z-10 w-[200px] p-1 rounded-[10px] bg-[#231d4b] border border-white/10 shadow-xl outline-none animate-[t-rise_120ms_ease-out] motion-reduce:animate-none ${up ? 'bottom-full mb-1' : 'top-full mt-1'}`}
+          className={`absolute right-0 z-10 w-[200px] p-1 rounded-[10px] bg-[#231d4b] border border-ink/10 shadow-xl outline-none animate-[t-rise_120ms_ease-out] motion-reduce:animate-none ${up ? 'bottom-full mb-1' : 'top-full mt-1'}`}
         >
           {ROLE_OPTIONS.map((o, i) => (
             <li
@@ -1453,7 +1453,7 @@ const RoleSelect: React.FC<{ phone: boolean; name: string; value: string; disabl
               aria-selected={o.preset === value}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => pick(i)}
-              className={`flex items-center gap-2 h-[34px] px-2 rounded-md text-[13px] cursor-pointer ${i === active ? 'bg-white/[.06]' : ''} text-zinc-100`}
+              className={`flex items-center gap-2 h-[34px] px-2 rounded-md text-[13px] cursor-pointer ${i === active ? 'bg-ink/[.06]' : ''} text-zinc-100`}
             >
               <ModernAvatar role={o.sprite} name={o.name} size={22} />
               {o.label}
@@ -1476,9 +1476,9 @@ const Choice: React.FC<{ phone: boolean; existingName: string; existingRole: str
     onChange(next);
     refs[opts.indexOf(next)].current?.focus();
   };
-  const cls = (on: boolean) => `${phone ? 'min-h-11 w-full justify-start text-left gap-2 px-3 text-[13px] whitespace-nowrap' : 'h-7 gap-1.5 px-2 text-xs'} inline-flex items-center rounded-md ${on ? 'bg-[#2c2552] text-zinc-50' : 'text-zinc-300 hover:bg-white/5'} ${FOCUS}`;
+  const cls = (on: boolean) => `${phone ? 'min-h-11 w-full justify-start text-left gap-2 px-3 text-[13px] whitespace-nowrap' : 'h-7 gap-1.5 px-2 text-xs'} inline-flex items-center rounded-md ${on ? 'bg-[#2c2552] text-zinc-50' : 'text-zinc-300 hover:bg-ink/5'} ${FOCUS}`;
   return (
-    <div role="radiogroup" aria-label={`${existingName} for this team`} onKeyDown={onKey} className={`mt-2 ${phone ? 'flex flex-col w-full' : 'inline-flex'} gap-1 p-0.5 rounded-lg border border-white/10`}>
+    <div role="radiogroup" aria-label={`${existingName} for this team`} onKeyDown={onKey} className={`mt-2 ${phone ? 'flex flex-col w-full' : 'inline-flex'} gap-1 p-0.5 rounded-lg border border-ink/10`}>
       <button ref={refs[0]} type="button" role="radio" aria-checked={value === 'existing'} tabIndex={value === 'existing' ? 0 : -1} onClick={() => onChange('existing')} className={cls(value === 'existing')}>
         <ModernAvatar role={existingRole} name={existingName} size={22} />
         Add {existingName} (already in this space)
