@@ -1,5 +1,5 @@
 {
-  "_note": "Look budget (new-look-foundation PR A). Counts may go down, never up: tests/lookBudget.test.mjs. Targets are what the calm pass (A2) aims for.",
+  "_note": "Look budget (new-look-foundation PR A). Counts may go down, never up: tests/lookBudget.test.mjs. Targets are what the calm pass (A2) aims for. Raised once on Dec 5 when main 2ec47db (0.10.9 + 0.10.10 features) was merged into A; A2's codemod lowers it again.",
   "target": {
     "rawHex": 0,
     "arbitraryText": 0,
@@ -9,9 +9,9 @@
   },
   "counts": {
     "rawHex": 782,
-    "arbitraryText": 2410,
-    "uppercaseTrack": 73,
+    "arbitraryText": 2478,
+    "uppercaseTrack": 74,
     "outlinePills": 37,
-    "fontSizes": 26
+    "fontSizes": 27
   }
 }

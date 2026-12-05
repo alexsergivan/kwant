@@ -1,7 +1,6 @@
 // Dev mode Frameworks (df6a, Pixel): the Frameworks card in Settings › This space (design.md §1), the picker
 // sheet with "When should the team stop for your OK?" (§2), and the team-settings row ("Other places").
-// Data: Lin's df2 routes (#1487), client in ../frameworks. Not here: the composer chip (§6, needs df3) and
-// the Building tab (Iris, after df3).
+// Data: Lin's df2 routes (#1487), client in ../frameworks. The composer chip (§6) is StepsPathChip.tsx.
 
 import React, { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
@@ -62,13 +61,13 @@ function remember(teamId: string, fields: TeamFrameworkFields) {
   version++;
   listeners.forEach((fn) => fn());
 }
-function useTeamView<T extends FrameworkTeam>(team: T): T {
+export function useTeamView<T extends FrameworkTeam>(team: T): T {
   useSyncExternalStore(subscribe, () => version, () => 0);
   const s = saved.get(team.id);
   return s ? { ...team, ...s } : team;
 }
 
-function useFrameworks() {
+export function useFrameworks() {
   const [list, setList] = useState<Framework[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [seq, setSeq] = useState(0);

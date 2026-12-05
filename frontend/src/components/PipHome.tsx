@@ -12,6 +12,7 @@ import { useEscapeLayer } from '../escape';
 import {
   type GuideInfo,
   type GuideScreen,
+  guideScreenBody,
   type PipState,
   type PlanProgress,
   isPipHidden,
@@ -429,7 +430,17 @@ function GuideConversation({ guide, screen, phone, version }: { guide: GuideInfo
       const res = await fetch('/api/chat/send', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ kwant_id: id, channel_id: null, team_id: null, prompt: q, sender_id: 'PlayerHero', attachment_ids: [] }),
+        // The screen the panel is about, so Pip can answer "Who answers here?" for it (pip-smarter P3).
+        // The server reads it only for a turn to the space's Pip and never saves it into the message.
+        body: JSON.stringify({
+          kwant_id: id,
+          channel_id: null,
+          team_id: null,
+          prompt: q,
+          sender_id: 'PlayerHero',
+          attachment_ids: [],
+          guide_screen: guideScreenBody(screen),
+        }),
       });
       if (!res.ok) throw new Error(String(res.status));
       setText('');

@@ -39,6 +39,8 @@ import { MAX_TEXT, inRange, isHttpUrl, isIndex, isNum, isObj, isText, optText, p
 import { Sticker } from '../Sticker';
 import { QrImage } from '../DeviceSignIn';
 import { BTN, Bar, Callout, GHOST, HALF, ICON, LATER_CLS, LaterButton, LinkField, NoLinkYet, ONLY_THIS_COMPUTER_LINE, PRIMARY, Qr, Row, STOP, THIS_COMPUTER_ONLY, WARN_FILL } from './pocketParts';
+import { ShareButtons } from '../PocketShareSheet';
+import { cardWhen } from '../../pocketShare';
 import { TEAM_PALETTES, isPalette, paletteCreature, renderCreature } from '../ModernAvatar';
 import { linkUrl, pocketApi, PocketApiError, validPocketCode } from '../../pocketApi';
 import { useMedia } from '../../useMedia';
@@ -625,6 +627,10 @@ const JoinBox: React.FC<{ block: PocketBlock; mode: PocketJoinMode; setMode: (m:
             {url ? <LinkField url={url} /> : <NoUrl join={join} mode={mode} phoneLink={phoneLink} />}
           </>
         )}
+        {/* kg1b: the Share sheet and the guest preview; only these two buttons are added here (Iris owns the card's look). */}
+        <div className="flex flex-wrap gap-2" data-share-entry>
+          <ShareButtons pocket={{ code: block.code, title: block.name, kit: block.kit, when: cardWhen(block.when), join: join ?? undefined }} className={`${GHOST} min-w-0`} />
+        </div>
       </div>
     </div>
   );
