@@ -715,7 +715,7 @@ impl Database {
     async fn delete_dev_rows(&self, space_id: &str) -> Result<(), DbError> {
         let mut tx = self.pool.begin().await?;
         let tables = ["dev_mode_spaces", "dev_repos", "dev_cards", "dev_backups", "dev_model_calls", "dev_prod_connections"];
-        for t in tables.into_iter().chain(super::dev_ticket_briefs::BRIEF_TABLES).chain(super::dev_prepush::PREPUSH_TABLES).chain(super::dev_fix_it::FIX_TABLES).chain(super::dev_line_notes::LINE_NOTE_TABLES).chain(super::dev_worktrees::WORKTREE_TABLES) {
+        for t in tables.into_iter().chain(super::dev_ticket_briefs::BRIEF_TABLES).chain(super::dev_prepush::PREPUSH_TABLES).chain(super::dev_fix_it::FIX_TABLES).chain(super::dev_line_notes::LINE_NOTE_TABLES).chain(super::dev_worktrees::WORKTREE_TABLES).chain(super::project_map::PROJECT_MAP_TABLES) {
             sqlx::query(&format!("DELETE FROM {t} WHERE space_id = ?")).bind(space_id).execute(&mut *tx).await?;
         }
         tx.commit().await?;

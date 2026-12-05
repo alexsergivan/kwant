@@ -297,7 +297,7 @@ test('Building sits after Reviews with its open count, amber when one waits; Ref
   changesBody = fx.ALL;
   asked.length = 0;
   const host = await desk([fx.TEAM, fx.SALES]);
-  assert.deepEqual([...host.querySelectorAll('[data-dev-tab]')].map((t) => t.dataset.devTab), ['landed', 'reviews', 'building']);
+  assert.deepEqual([...host.querySelectorAll('[data-dev-tab]')].map((t) => t.dataset.devTab), ['landed', 'reviews', 'building', 'map']);
   assert.deepEqual([...new Set(asked)], ['t-web'], 'only coding teams are read');
   const tab = host.querySelector('[data-dev-tab="building"]');
   const count = tab.querySelector('.kw-dv-tab-count');
@@ -402,11 +402,11 @@ test('no count tone when nothing waits', async () => {
 test('no tab on a server without /changes, nor with no coding team', async () => {
   changesStatus = 404;
   let host = await desk([fx.TEAM]);
-  assert.deepEqual([...host.querySelectorAll('[data-dev-tab]')].map((t) => t.dataset.devTab), ['landed', 'reviews']);
+  assert.deepEqual([...host.querySelectorAll('[data-dev-tab]')].map((t) => t.dataset.devTab), ['landed', 'reviews', 'map']);
   changesStatus = 200;
   asked.length = 0;
   host = await desk([fx.SALES]);
-  assert.deepEqual([...host.querySelectorAll('[data-dev-tab]')].map((t) => t.dataset.devTab), ['landed', 'reviews']);
+  assert.deepEqual([...host.querySelectorAll('[data-dev-tab]')].map((t) => t.dataset.devTab), ['landed', 'reviews', 'map']);
   assert.equal(asked.length, 0);
 });
 

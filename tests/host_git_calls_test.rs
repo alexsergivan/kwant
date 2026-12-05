@@ -56,6 +56,7 @@ const DYNAMIC_OK: &[(&str, &str, &str)] = &[
     ("pocket/tunnel.rs", "&bin", "that same checked cloudflared, running the quick tunnel to the guest port (pa6); never git"),
     ("pocket/made/check.rs", "chrome", "Chrome/Chromium for the pocket-app browser check (pa12 K3), found by sandbox::computer::local_chrome_path (KWNT_CHROME_PATH, the usual install paths, then PATH) and launched with check_args only; never git"),
     ("pocket/tunnel.rs", "awake_bin", "/usr/bin/caffeinate from keep_awake_command, macOS only, holding the Mac awake while pockets are live (pa6); never git"),
+    ("whisper.rs", "cli", "whisper-cli, the whisper.cpp program kwant installed in its data dir for local dictation (whisper::cli(data_dir)); never git"),
 ];
 
 /// Shells started by name, with what they run. A shell can run git, so each is listed.
@@ -87,6 +88,8 @@ const CALLS_OK: &[(&str, &str)] = &[
     ("server/dev/git.rs", "run"),
     ("server/dev/git.rs", "run_with"),
     ("server/dev/git.rs", "version"),
+    // kv reads a manifest key named git (Cargo/pyproject), never starts git
+    ("server/dev/map/deps.rs", "kv"),
 ];
 
 const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "fish", "cmd", "powershell", "pwsh"];

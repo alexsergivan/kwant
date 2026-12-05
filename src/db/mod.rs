@@ -51,7 +51,9 @@ pub mod reactions;
 pub mod routing;
 pub mod smart_results;
 pub mod dev_mode;
+pub mod dev_framework_files;
 pub mod dev_framework_offers;
+pub mod project_map;
 pub mod dev_ticket_briefs;
 pub mod dev_fix_it;
 pub mod dev_prepush;
@@ -344,6 +346,10 @@ impl Database {
         db.migrate_framework_changes().await?;
         // df7: the Framework offers the person dismissed, per space (add-only, no foreign key)
         db.migrate_dev_framework_offers().await?;
+        // df7b: the "Add {Framework} files" chats the person started (add-only, no foreign key)
+        db.migrate_dev_framework_files().await?;
+        // 0.10.9 project-map-server: one project map per repo (add-only, no foreign key)
+        db.migrate_project_maps().await?;
         db.pool.close().await;
 
         // Said out loud rather than left to sqlx's default: every writer, a goal proposal

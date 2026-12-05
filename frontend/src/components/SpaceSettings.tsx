@@ -30,6 +30,7 @@ import type { ProfilesState } from '../useProfiles';
 import type { Profile } from '../profiles';
 import { EnginesPanel } from './EnginesPanel';
 import { ApiKeysPanel } from './ApiKeysPanel';
+import { LocalDictationSetting } from './LocalDictation';
 import { RoutinesPanel, type RoutineFocus } from './RoutinesPanel';
 import type { MessageTarget } from './DoneDetail';
 import { HirePolicyPanel } from './HirePolicyPanel';
@@ -376,6 +377,7 @@ export const SpaceSettings: React.FC<Props> = (p) => {
                   advanced={p.connections}
                 />
               )}
+              {tab === 'apps' && <LocalDictationSetting key={space.id} spaceId={space.id} />}
               {tab === 'bots' && <BotsTab {...tp} />}
               {tab === 'teams' && <TeamsTab {...p} />}
               {tab === 'docs' && <SpaceDocsTab key={space.id} spaceId={space.id} spaceName={space.name} isPhone={p.isPhone} focusAdd={p.docsFocusAdd} />}

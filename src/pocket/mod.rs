@@ -696,14 +696,20 @@ pub fn view_json(s: &Snapshot, viewer: &Viewer, now: DateTime<Utc>) -> Value {
     })
 }
 
-/// pa12 P1s (P1/impl.md "What the page reads"): `{version, custom, by?}`, the same for every
-/// viewer. `custom` lists the surfaces the live version has a document for, phone then screen (the
-/// rule `made::versions::live_document` serves by); `by` is the host's first name from the live
-/// spec, left out when there is none. `from` is left out until imports exist (the page says "bot").
+/// pa12 P1s (P1/impl.md "What the page reads"): `{version, custom, by?, from?}`, the same for
+/// every viewer. `custom` lists the surfaces the live version has a document for, phone then screen
+/// (the rule `made::versions::live_document` serves by).
+/// - A version the host's own bot made: `by` is the host's first name from the live spec, left out
+///   when there is none, and there is no `from` (the page says "Made by <by>'s bot.").
+/// - pa12 IM8: a version copied from an imported kit file: `"from": "file"` and never `by`, because
+///   that spec's `host_name` was chosen by whoever wrote the file, not by the host (the page says
+///   "From an app file the host added.").
 pub fn app_json(app: crate::db::pocket::LiveAppRow, spec: &Value) -> Value {
     let custom: Vec<&str> = [(app.phone, "phone"), (app.screen, "screen")].into_iter().filter(|(has, _)| *has).map(|(_, s)| s).collect();
     let mut out = json!({ "version": app.version, "custom": custom });
-    if let Some(by) = made::spec::host_name(spec) {
+    if app.imported {
+        out["from"] = json!("file");
+    } else if let Some(by) = made::spec::host_name(spec) {
         out["by"] = json!(by);
     }
     out

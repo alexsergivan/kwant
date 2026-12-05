@@ -1,0 +1,552 @@
+{
+  "version": 1,
+  "project": {
+    "id": "kwant",
+    "name": "kwant",
+    "repo": "alexsergivan/kwant",
+    "branch": "main",
+    "folders": [
+      {
+        "id": "main",
+        "name": "kwant",
+        "path": "~/dev/kwant",
+        "kind": "main"
+      }
+    ]
+  },
+  "drawn": {
+    "at": "2026-12-03T09:31:00Z",
+    "sha": "43149e37",
+    "by_bot_id": "ada",
+    "reason": "first",
+    "after_changes": [],
+    "from": [
+      "folders",
+      "entry points",
+      "imports",
+      "Cargo.toml",
+      "package.json",
+      "docker-compose.yml",
+      "README.md"
+    ]
+  },
+  "stale": null,
+  "updates": [],
+  "summary": "kwant is one Rust program that serves a React app. People talk to bots in the app, on the Mac app or in Telegram and Slack; the server routes each message to a bot, and the bot runs on an AI engine with tools, a sandboxed computer and a browser. Everything is kept in one SQLite file.",
+  "parts": [
+    {
+      "id": "web",
+      "name": "Web app",
+      "does": "The screens people use",
+      "icon": "monitor",
+      "where": "inside",
+      "folder_id": "main",
+      "rank": 0,
+      "order": 0,
+      "paths": [
+        "frontend/"
+      ],
+      "key_files": [
+        {
+          "path": "frontend/src/App.tsx",
+          "why": "the app shell"
+        },
+        {
+          "path": "frontend/src/components/DevDesk.tsx",
+          "why": "Dev mode"
+        }
+      ],
+      "flags": []
+    },
+    {
+      "id": "mac",
+      "name": "Mac app",
+      "does": "kwant in a Mac window",
+      "icon": "laptop",
+      "where": "inside",
+      "folder_id": "main",
+      "rank": 0,
+      "order": 1,
+      "paths": [
+        "apps/mac/"
+      ],
+      "key_files": [
+        {
+          "path": "apps/mac/src/main.rs",
+          "why": "starts the server and the window"
+        }
+      ],
+      "flags": []
+    },
+    {
+      "id": "chat",
+      "name": "Chat apps",
+      "does": "Telegram, Slack bridges",
+      "icon": "message-circle",
+      "where": "inside",
+      "folder_id": "main",
+      "rank": 0,
+      "order": 2,
+      "paths": [
+        "src/server/telegram*.rs",
+        "src/server/slack*.rs"
+      ],
+      "key_files": [
+        {
+          "path": "src/db/telegram_customers.rs",
+          "why": "who wrote in"
+        }
+      ],
+      "flags": [
+        {
+          "kind": "customer_data",
+          "why": "Keeps messages from people outside the team",
+          "source": "bot_read"
+        }
+      ]
+    },
+    {
+      "id": "site",
+      "name": "Website",
+      "does": "kwant.si pages, docs",
+      "icon": "globe",
+      "where": "inside",
+      "folder_id": "main",
+      "rank": 0,
+      "order": 3,
+      "paths": [
+        "site-src/",
+        "site/"
+      ],
+      "key_files": [
+        {
+          "path": "scripts/build_site.py",
+          "why": "builds the site"
+        }
+      ],
+      "flags": [
+        {
+          "kind": "production",
+          "why": "Deploys to kwant.si",
+          "source": "prod_floor"
+        }
+      ]
+    },
+    {
+      "id": "server",
+      "name": "Server",
+      "does": "Sign-in, API, live updates",
+      "icon": "server",
+      "where": "inside",
+      "folder_id": "main",
+      "rank": 1,
+      "order": 0,
+      "paths": [
+        "src/server/",
+        "src/serve.rs"
+      ],
+      "key_files": [
+        {
+          "path": "src/serve.rs",
+          "why": "starts everything"
+        },
+        {
+          "path": "src/server/auth.rs",
+          "why": "sign-in"
+        }
+      ],
+      "flags": [
+        {
+          "kind": "secrets",
+          "why": "Holds sign-in tokens",
+          "source": "risk_rule"
+        }
+      ]
+    },
+    {
+      "id": "router",
+      "name": "Bot router",
+      "does": "Picks who answers",
+      "icon": "git-branch",
+      "where": "inside",
+      "folder_id": "main",
+      "rank": 2,
+      "order": 0,
+      "paths": [
+        "src/router/",
+        "src/teams/"
+      ],
+      "key_files": [
+        {
+          "path": "src/router/mod.rs",
+          "why": "who answers"
+        },
+        {
+          "path": "src/router/team.rs",
+          "why": "teams and Chiefs"
+        }
+      ],
+      "flags": []
+    },
+    {
+      "id": "tools",
+      "name": "Tools & MCP",
+      "does": "What bots can call",
+      "icon": "blocks",
+      "where": "inside",
+      "folder_id": "main",
+      "rank": 2,
+      "order": 1,
+      "paths": [
+        "src/tools/",
+        "src/mcp/"
+      ],
+      "key_files": [
+        {
+          "path": "src/tools/mod.rs",
+          "why": "the tool list"
+        }
+      ],
+      "flags": []
+    },
+    {
+      "id": "packs",
+      "name": "Packs",
+      "does": "Ready-made teams",
+      "icon": "package",
+      "where": "inside",
+      "folder_id": "main",
+      "rank": 1,
+      "order": 2,
+      "paths": [
+        "packs/"
+      ],
+      "key_files": [
+        {
+          "path": "packs/index.json",
+          "why": "every pack"
+        }
+      ],
+      "flags": []
+    },
+    {
+      "id": "engines",
+      "name": "Engines",
+      "does": "Runs the AI turns",
+      "icon": "cpu",
+      "where": "inside",
+      "folder_id": "main",
+      "rank": 3,
+      "order": 0,
+      "paths": [
+        "src/drivers/"
+      ],
+      "key_files": [
+        {
+          "path": "src/drivers/engines.rs",
+          "why": "which engine runs a turn"
+        },
+        {
+          "path": "src/drivers/cli.rs",
+          "why": "Claude Code and Codex"
+        },
+        {
+          "path": "src/drivers/api.rs",
+          "why": "API models"
+        },
+        {
+          "path": "src/drivers/events.rs",
+          "why": "turns engine output into messages"
+        }
+      ],
+      "flags": [
+        {
+          "kind": "secrets",
+          "why": "Reads AI provider keys",
+          "source": "risk_rule"
+        }
+      ]
+    },
+    {
+      "id": "sandbox",
+      "name": "Sandbox",
+      "does": "Computer, browser, vault",
+      "icon": "lock",
+      "where": "inside",
+      "folder_id": "main",
+      "rank": 3,
+      "order": 1,
+      "paths": [
+        "src/sandbox/",
+        "src/broker/"
+      ],
+      "key_files": [
+        {
+          "path": "src/sandbox/vault.rs",
+          "why": "saved logins"
+        }
+      ],
+      "flags": [
+        {
+          "kind": "secrets",
+          "why": "Keeps saved logins and keys",
+          "source": "risk_rule"
+        }
+      ]
+    },
+    {
+      "id": "db",
+      "name": "Database",
+      "does": "One SQLite file",
+      "icon": "database",
+      "where": "inside",
+      "folder_id": "main",
+      "rank": 1,
+      "order": 1,
+      "paths": [
+        "src/db/"
+      ],
+      "key_files": [
+        {
+          "path": "src/db/schema.sql",
+          "why": "all tables"
+        }
+      ],
+      "flags": [
+        {
+          "kind": "customer_data",
+          "why": "Chats, files and people",
+          "source": "bot_read"
+        }
+      ]
+    },
+    {
+      "id": "release",
+      "name": "Release",
+      "does": "Builds, tags, deploys",
+      "icon": "rocket",
+      "where": "inside",
+      "folder_id": "main",
+      "rank": 3,
+      "order": 3,
+      "paths": [
+        "deploy/",
+        "docker/",
+        "packaging/",
+        ".github/workflows/"
+      ],
+      "key_files": [
+        {
+          "path": "deploy/",
+          "why": "server deploy"
+        },
+        {
+          "path": "Makefile",
+          "why": "release targets"
+        }
+      ],
+      "flags": [
+        {
+          "kind": "production",
+          "why": "Ships to every install",
+          "source": "prod_floor"
+        }
+      ]
+    },
+    {
+      "id": "ai",
+      "name": "AI models",
+      "does": "Anthropic, OpenAI, xAI",
+      "icon": "cloud",
+      "where": "outside",
+      "folder_id": null,
+      "rank": 0,
+      "order": 0,
+      "paths": [],
+      "key_files": [],
+      "flags": []
+    },
+    {
+      "id": "tg",
+      "name": "Telegram, Slack",
+      "does": "Their APIs",
+      "icon": "cloud",
+      "where": "outside",
+      "folder_id": null,
+      "rank": 0,
+      "order": 1,
+      "paths": [],
+      "key_files": [],
+      "flags": []
+    },
+    {
+      "id": "apps",
+      "name": "Connected apps",
+      "does": "Gmail, Notion, \u2026",
+      "icon": "cloud",
+      "where": "outside",
+      "folder_id": null,
+      "rank": 0,
+      "order": 2,
+      "paths": [],
+      "key_files": [],
+      "flags": []
+    },
+    {
+      "id": "gh",
+      "name": "GitHub",
+      "does": "Repos, releases",
+      "icon": "cloud",
+      "where": "outside",
+      "folder_id": null,
+      "rank": 0,
+      "order": 3,
+      "paths": [],
+      "key_files": [],
+      "flags": []
+    }
+  ],
+  "edges": [
+    {
+      "from": "web",
+      "to": "server",
+      "label": "API",
+      "kind": "calls"
+    },
+    {
+      "from": "mac",
+      "to": "server",
+      "label": null,
+      "kind": "calls"
+    },
+    {
+      "from": "chat",
+      "to": "server",
+      "label": null,
+      "kind": "calls"
+    },
+    {
+      "from": "server",
+      "to": "router",
+      "label": null,
+      "kind": "calls"
+    },
+    {
+      "from": "server",
+      "to": "db",
+      "label": null,
+      "kind": "calls"
+    },
+    {
+      "from": "router",
+      "to": "engines",
+      "label": null,
+      "kind": "calls"
+    },
+    {
+      "from": "router",
+      "to": "tools",
+      "label": null,
+      "kind": "calls"
+    },
+    {
+      "from": "packs",
+      "to": "router",
+      "label": null,
+      "kind": "calls"
+    },
+    {
+      "from": "engines",
+      "to": "sandbox",
+      "label": null,
+      "kind": "calls"
+    },
+    {
+      "from": "engines",
+      "to": "ai",
+      "label": null,
+      "kind": "calls"
+    },
+    {
+      "from": "chat",
+      "to": "tg",
+      "label": null,
+      "kind": "calls"
+    },
+    {
+      "from": "tools",
+      "to": "apps",
+      "label": null,
+      "kind": "calls"
+    },
+    {
+      "from": "release",
+      "to": "gh",
+      "label": "releases",
+      "kind": "calls"
+    },
+    {
+      "from": "site",
+      "to": "release",
+      "label": null,
+      "kind": "feeds"
+    }
+  ],
+  "deps": {
+    "registries": [
+      {
+        "ecosystem": "cargo",
+        "label": "Rust crates",
+        "count": 47,
+        "registry": "crates.io",
+        "manifests": [
+          "Cargo.toml",
+          "apps/mac/Cargo.toml"
+        ]
+      },
+      {
+        "ecosystem": "npm",
+        "label": "npm packages",
+        "count": 17,
+        "registry": "npmjs.com",
+        "manifests": [
+          "frontend/package.json"
+        ]
+      }
+    ],
+    "links": [],
+    "inside_links": [
+      {
+        "from": "apps/mac/Cargo.toml",
+        "text": "kwnt = { path = \"../..\" }",
+        "note": "inside this repo: drawn as Mac app \u2192 Server"
+      }
+    ]
+  },
+  "work": [
+    {
+      "part_id": "web",
+      "bot_id": "pixel",
+      "what": "Map tab",
+      "ticket": "project-map",
+      "worktree": "pixel/project-map",
+      "change_id": "chg_41"
+    },
+    {
+      "part_id": "engines",
+      "bot_id": "lin",
+      "what": "Linked folders",
+      "ticket": "project-map B2",
+      "worktree": "lin/linked-folders",
+      "change_id": "chg_42"
+    },
+    {
+      "part_id": "tools",
+      "bot_id": "vega",
+      "what": "Pip finds more answers",
+      "ticket": "pip-smarter P1",
+      "worktree": "vega/pip-smarter-search",
+      "change_id": "chg_39"
+    }
+  ]
+}
