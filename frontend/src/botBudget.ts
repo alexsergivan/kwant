@@ -73,6 +73,10 @@ export const meterPercent = (b: Pick<BotBudget, 'percent'>): number => Math.max(
 export const PAUSED_LINE = 'Paused: monthly budget reached';
 /** The sidebar row's short form; the bar, Inbox and settings keep the full line (#536 Mira F6). */
 export const PAUSED_ROW_LINE = 'Paused: budget reached';
+/** new-look-needs-you-2 (E2-b): the Needs you row's status line, under the bot's name line. */
+export const PAUSED_STATUS = 'Paused · monthly budget';
+/** The 80% row's status line: "84% of monthly budget". */
+export const warnStatus = (b: Pick<BotBudget, 'percent'>): string => `${meterPercent(b)}% of monthly budget`;
 
 function monthName(month: string): string {
   const m = /^(\d{4})-(\d{2})$/.exec(month);
