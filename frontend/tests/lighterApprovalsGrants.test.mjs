@@ -61,6 +61,18 @@ test('the card says what a grant allows in words, never the server’s "in every
   assert.match(html, /title="Mia won’t ask again before running docker ps, in any chat or routine\."/);
 });
 
+test('the period sits right after the mono chip: no space, no text node, no right padding between (Mira, 5abed499 fix 1)', () => {
+  const line = (g) => m.card(bashCard({ always_allow: g })).match(/<p[^>]*data-approval-always-line[^>]*>([\s\S]*?)<\/p>/)[1];
+  const p = line(prog);
+  assert.match(p, /<span class="whitespace-nowrap" data-grant-end=""><code class="[^"]*">docker ps<\/code>\.<\/span>$/, 'chip and period are one unbreakable unit, period last');
+  const chip = p.match(/<code class="([^"]*)">docker ps/)[1].split(' ');
+  assert.ok(!chip.includes('px-1') && !chip.includes('pr-1'), `no full right padding before the period: ${chip}`);
+  assert.doesNotMatch(p, /<\/code>\s+\./);
+  // Words end with the period in the same text: "on GitHub." and the host.
+  assert.match(line(app), /opening an issue on GitHub\.$/);
+  assert.match(line(host), /going online to api\.brightsky\.dev\.$/);
+});
+
 test('a card with a grant offers "Always allow for <bot>" and says what it lets the bot do, in words a phone can see', () => {
   const html = m.card(bashCard({ always_allow: host }));
   const t = text(html);
@@ -116,6 +128,11 @@ const botRow = { scope: 'bot', kind: 'host', value: 'api.brightsky.dev', label: 
   conversation: null, conversation_kind: 'bot', conversation_label: 'every chat', created_at: '2026-12-05T11:00:00Z' };
 const progRow = { ...botRow, kind: 'program', value: 'docker ps', label: '`docker ps` in every chat', tool_name: 'Bash', created_at: '2026-12-05T10:30:00Z' };
 const convRow = { scope: 'conversation', tool_name: 'mcp__github__create_issue', conversation: 't1', conversation_kind: 'thread', conversation_label: 'Weekly report', created_at: '2026-12-05T10:00:00Z' };
+
+test('a per-chat row for an app tool reads in the card’s words, not the raw name (Mira, 5abed499 fix 3)', () => {
+  assert.equal(m.grantName({ tool_name: 'mcp__notion__create_page' }), 'Create a page on Notion');
+  assert.equal(m.grantName({ tool_name: 'mcp__github__create_issue' }), 'Open an issue on GitHub');
+});
 
 test('parseAlwaysAllowed keeps bot-wide rows (no conversation, no id) with their kind and value', () => {
   const rows = m.parseAlwaysAllowed([botRow, progRow, convRow]);

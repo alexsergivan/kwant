@@ -741,7 +741,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
           title={alwaysAllowTitle(botName, grant)}
           data-approval-always-line=""
         >
-          Always allow: {botName ?? 'This bot'} won’t ask again before <GrantWords parts={shortGrantParts(grant)} />.
+          Always allow: {botName ?? 'This bot'} won’t ask again before <GrantWords parts={shortGrantParts(grant)} end="." />
         </p>
       )}
 
