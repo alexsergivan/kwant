@@ -11,6 +11,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 - Settings › All spaces › Appearance: Theme, Text size (90, 100 or 115%), Reduce motion, Blur, Shine and Show more detail, saved on this device. kwant's dark look moves to the new Lantern colours, and a light theme is on its way (try it with ?theme=light) (#1586)
 
+### Fixed
+- Linux app: dictation can use the microphone, for the kwant on this computer
+- Linux app: the AppImage plays sounds, and no longer prints GStreamer errors
+- Linux app: with an NVIDIA card on Wayland, the app no longer closes at start on a recent WebKitGTK ("Error 71")
+
 ## [Mac 0.10.10] - 2026-12-05
 
 kwant 0.10.10: the message box's steps chip for two-path Frameworks and the Dev desk's Map tab working again with one repo.
