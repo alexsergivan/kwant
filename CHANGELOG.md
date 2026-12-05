@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Fixed
+- A goal that stopped holding always reaches its bot's lessons. It was missed when its task had finished in the last half millisecond of a second and the goal broke within the next second.
+
 ## [Mac 0.11.0] - 2026-12-05
 
 kwant 0.11.0: a new look with a Light theme, a pixel buddy for every bot, a tidier sidebar, a pill that shows who's working and a Panel beside each chat.
