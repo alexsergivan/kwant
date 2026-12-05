@@ -2516,3 +2516,90 @@ async fn a_greeting_to_the_team_gets_one_reply_and_no_hand_offs() {
         .await;
     }
 }
+
+// --- Rigel's QA probes for release-dependents-lead-gone (tests only, never merge) ---
+
+/// rdlg1: one parked task, its own lead gone (no chain). A fails at restart; B ends, once.
+#[tokio::test]
+async fn rdlg1_one_parked_task_with_the_lead_gone_ends() {
+    let env = setup().await;
+    let lead = add_bot(&env, "RdlgLead1").await;
+    let (_, a) = env.state.db.create_delegation(&handoff_from(&lead, &env.specialist, "RDLG1 first")).await.unwrap();
+    let (_, b) = env.state.db.create_delegation(&handoff_from(&lead, &env.specialist, "RDLG1 second")).await.unwrap();
+    env.state.db.set_delegation_after(&b.id, &a.id).await.unwrap();
+    assert!(env.state.db.delete_unused_kwant(&lead).await.unwrap());
+    delegation::interrupt_open(&env.state).await;
+    let b = env.state.db.get_delegation(&b.id).await.unwrap().unwrap();
+    assert_eq!((b.status.as_str(), b.error.as_deref()), ("failed", Some("not started: a bot it needed no longer exists")));
+    let chat = env.state.db.list_messages(&lead, 40).await.unwrap();
+    let line = "didn't start “RDLG1 second”: a bot it needed no longer exists.";
+    assert_eq!(chat.iter().filter(|m| m.text.contains(line)).count(), 1, "once");
+    // a second sweep is a no-op: nothing is posted twice
+    delegation::interrupt_open(&env.state).await;
+    let chat = env.state.db.list_messages(&lead, 40).await.unwrap();
+    assert_eq!(chat.iter().filter(|m| m.text.contains(line)).count(), 1, "still once after a second sweep");
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert!(resumes("RDLG1").is_empty(), "no lead to resume");
+}
+
+/// rdlg2: the person stops A; B (parked behind it, every bot alive) is still "cancelled", saying
+/// the task it waited for was stopped. Unchanged by the fix.
+#[tokio::test]
+async fn rdlg2_a_stop_on_a_leaves_b_cancelled_not_failed() {
+    let env = setup().await;
+    let (_, a) = env.state.db.create_delegation(&handoff_from(&env.lead, &env.specialist, "RDLG2 first")).await.unwrap();
+    let (_, b) = env.state.db.create_delegation(&handoff_from(&env.lead, &env.specialist, "RDLG2 second")).await.unwrap();
+    let (_, c) = env.state.db.create_delegation(&handoff_from(&env.lead, &env.specialist, "RDLG2 third")).await.unwrap();
+    env.state.db.set_delegation_after(&b.id, &a.id).await.unwrap();
+    env.state.db.set_delegation_after(&c.id, &b.id).await.unwrap();
+    assert!(delegation::cancel(&env.state, &a.id).await.is_some());
+    let b = env.state.db.get_delegation(&b.id).await.unwrap().unwrap();
+    assert_eq!(b.status, "cancelled", "{:?}", b.error);
+    assert!(b.error.as_deref().unwrap_or("").starts_with("not started: ") && b.error.as_deref().unwrap_or("").contains("task was stopped"), "{:?}", b.error);
+    let c = env.state.db.get_delegation(&c.id).await.unwrap().unwrap();
+    assert!(c.status == "cancelled" || c.status == "failed", "C ended: {} {:?}", c.status, c.error);
+    let chat = env.state.db.list_messages(&env.lead, 60).await.unwrap();
+    assert!(chat.iter().any(|m| m.text.contains("didn't start “RDLG2 second”") && m.text.contains("stopped")), "the chat says it was stopped");
+    assert!(!chat.iter().any(|m| m.text.contains("a bot it needed no longer exists")), "no bot-gone line when every bot exists");
+}
+
+/// rdlg3: a normal release. A completes, B (every bot alive) starts with A's result in its task.
+#[tokio::test]
+async fn rdlg3_a_normal_release_still_starts_b_with_the_result() {
+    let env = setup().await;
+    let mut first = handoff_from(&env.lead, &env.specialist, "RDLG3 first");
+    first.task = "t REPLYTAG:rdlgafirst".into();
+    let mut second = handoff_from(&env.lead, &env.specialist, "RDLG3 second");
+    second.task = "t REPLYTAG:rdlgbsecond".into();
+    let (_, a) = env.state.db.create_delegation(&first).await.unwrap();
+    let (_, b) = env.state.db.create_delegation(&second).await.unwrap();
+    env.state.db.set_delegation_after(&b.id, &a.id).await.unwrap();
+    delegation::interrupt_open(&env.state).await;
+    wait_for("A and B completed", || async {
+        delegation_status(&env, &a.id).await == "completed" && delegation_status(&env, &b.id).await == "completed"
+    })
+    .await;
+    let ps: Vec<String> = prompts_with("REPLYTAG:rdlgbsecond").into_iter().filter(|p| p.contains("which this task waited for")).collect();
+    assert_eq!(ps.len(), 1, "B started once, with A's result: {ps:?}");
+    assert!(ps[0].contains("answer rdlgafirst"), "A's result is in B's prompt: {}", ps[0]);
+    let chat = env.state.db.list_messages(&env.lead, 60).await.unwrap();
+    assert!(chat.iter().any(|m| m.text.contains("starts on “RDLG3 second” now")), "the chat says B starts");
+    assert!(!chat.iter().any(|m| m.text.contains("didn't start")), "nothing ended as not started");
+}
+
+/// rdlg4: the person stops A while B's specialist is gone. The bot-gone check runs before the
+/// status match, so B ends "failed" (not "cancelled"). Records today's behaviour of the edge.
+#[tokio::test]
+async fn rdlg4_a_stop_on_a_with_b_specialist_gone_ends_b() {
+    let env = setup().await;
+    let gone = add_bot(&env, "RdlgSpec4").await;
+    let (_, a) = env.state.db.create_delegation(&handoff_from(&env.lead, &env.specialist, "RDLG4 first")).await.unwrap();
+    let (_, b) = env.state.db.create_delegation(&handoff_from(&env.lead, &gone, "RDLG4 second")).await.unwrap();
+    env.state.db.set_delegation_after(&b.id, &a.id).await.unwrap();
+    assert!(env.state.db.delete_unused_kwant(&gone).await.unwrap());
+    assert!(delegation::cancel(&env.state, &a.id).await.is_some());
+    let b = env.state.db.get_delegation(&b.id).await.unwrap().unwrap();
+    assert_eq!((b.status.as_str(), b.error.as_deref()), ("failed", Some("not started: a bot it needed no longer exists")), "edge: status is failed, not cancelled");
+    let chat = env.state.db.list_messages(&env.lead, 60).await.unwrap();
+    assert_eq!(chat.iter().filter(|m| m.text.contains("didn't start “RDLG4 second”")).count(), 1);
+}
