@@ -18,6 +18,13 @@
 //!   ([`ask_gate`]); a hand-off to a bot of a later step is refused while it waits ([`hold_handoff`]),
 //!   and the person answers on the card or with `POST …/gate` ([`gate`]).
 //! - A step without its file or proof when the chain ends is "waiting" too, which only shows.
+//! - **Two paths (df6c).** A Framework with `tracks.fewer` (BMad Method) runs a change on "all"
+//!   or "fewer" steps. The person's message that starts the change picks it (`steps_path` on
+//!   `POST /api/chat/send`, kept on the message as `meta.steps_path`, [`start_path`]). Without a
+//!   pick the lead picks: the change starts on "all", the lead's block asks for a `Path: All steps`
+//!   or `Path: Fewer steps` line ([`path_note`]), and the lead's first reply settles it, while no
+//!   step has moved yet ([`lead_pick`]). After that the path never changes. A one-path Framework
+//!   always runs "all".
 //! - **Can't run it.** A Framework this build doesn't have, or one that isn't available, runs kwant
 //!   default for that change, with a one-line reason on the change.
 //! - **Pack rules stay.** The Coding pack's "Never without you" lines are in every step's prompt:
@@ -28,7 +35,7 @@
 
 use super::routes::TurnScope;
 use super::AppState;
-use crate::db::framework_changes::{Change, Gate, NewChange, StepState};
+use crate::db::framework_changes::{Change, Gate, NewChange, StepState, PATH_BY_LEAD, PATH_BY_LEAD_PICKED, PATH_BY_PERSON};
 use crate::db::models::{Kwant, Message, Team};
 use crate::db::questions::{QuestionPlace, QuestionReason};
 use crate::db::waiting::NewWaitingItem;
@@ -125,11 +132,17 @@ fn stage<'a>(method: &'a Method, step_id: &str) -> Option<&'a Stage> {
     method.stages.iter().find(|s| s.id == step_id)
 }
 
-/// The steps a change walks, the first one "now".
-fn first_steps(method: &Method) -> Vec<StepState> {
-    method
-        .tracks
-        .all
+/// The step ids of `method`'s `path`: `tracks.fewer` for "fewer" when the Framework has it, else `tracks.all`.
+fn track<'a>(method: &'a Method, path: &str) -> &'a [String] {
+    match (&method.tracks.fewer, path) {
+        (Some(fewer), "fewer") if !fewer.is_empty() => fewer,
+        _ => &method.tracks.all,
+    }
+}
+
+/// The steps a change on `path` walks, the first one "now".
+fn first_steps(method: &Method, path: &str) -> Vec<StepState> {
+    track(method, path)
         .iter()
         .enumerate()
         .filter_map(|(i, id)| {
@@ -137,6 +150,103 @@ fn first_steps(method: &Method) -> Vec<StepState> {
             Some(StepState { id: s.id.clone(), status: if i == 0 { "now" } else { "upcoming" }.into(), file_path: s.artifact_path.clone() })
         })
         .collect()
+}
+
+// ── Two paths (df6c) ────────────────────────────────────────────────────────────────────────
+
+/// The person's message's `meta` key that carries their path pick (`steps_path` on the send).
+pub const STEPS_PATH_KEY: &str = "steps_path";
+
+/// A `steps_path` the person sent: "all" or "fewer"; anything else (or nothing) is no pick.
+pub fn steps_path(sent: Option<&str>) -> Option<&'static str> {
+    match sent.map(str::trim) {
+        Some("all") => Some("all"),
+        Some("fewer") => Some("fewer"),
+        _ => None,
+    }
+}
+
+/// The path pick a person's message carries ([`STEPS_PATH_KEY`] in its `meta`).
+fn picked_path(msg: &Message) -> Option<&'static str> {
+    let meta: serde_json::Value = msg.meta.as_deref().and_then(|m| serde_json::from_str(m).ok())?;
+    steps_path(meta.get(STEPS_PATH_KEY)?.as_str())
+}
+
+/// The path a new change of `method` starts on, and who set it, for the person's `picked` path: a
+/// one-path Framework always runs "all"; a two-path one runs the person's pick, or "all" until the
+/// lead picks ([`PATH_BY_LEAD`]).
+pub fn start_path(method: &Method, picked: Option<&str>) -> (&'static str, &'static str) {
+    if method.tracks.fewer.as_ref().is_none_or(Vec::is_empty) {
+        return ("all", PATH_BY_PERSON);
+    }
+    match steps_path(picked) {
+        Some(p) => (p, PATH_BY_PERSON),
+        None => ("all", PATH_BY_LEAD),
+    }
+}
+
+/// The step labels of `method`'s `path`, joined: "Story plan, Build, Code review".
+fn track_labels(method: &Method, path: &str) -> String {
+    track(method, path).iter().map(|id| stage(method, id).map_or(id.as_str(), |s| s.label.as_str())).collect::<Vec<_>>().join(", ")
+}
+
+/// What the lead's block says while the lead picks the path (df6c). `None` for a one-path Framework.
+pub fn path_note(method: &Method) -> Option<String> {
+    method.tracks.fewer.as_ref().filter(|f| !f.is_empty())?;
+    Some(format!(
+        "Pick the path by the size of the change and say it in your plan on its own line: `Path: All steps` ({}) or \
+         `Path: Fewer steps` ({}, for small fixes). Say it in this reply, before you hand any step on: once a step \
+         has moved, the path stays as it is.",
+        track_labels(method, "all"),
+        track_labels(method, "fewer")
+    ))
+}
+
+/// The path a reply's own `Path:` line names: "fewer" for `Path: Fewer steps`, "all" for
+/// `Path: All steps` (markdown decoration and case aside); the first such line counts.
+pub fn path_line(reply: &str) -> Option<&'static str> {
+    const DECO: [char; 6] = ['*', '_', '-', '>', '`', ' '];
+    reply.lines().find_map(|line| {
+        let bare = line.trim().trim_start_matches(DECO);
+        let rest = bare.get(..5).filter(|h| h.eq_ignore_ascii_case("path:")).map(|_| &bare[5..])?;
+        let what = rest.trim_matches(DECO).trim().to_lowercase();
+        if what.starts_with("fewer") {
+            Some("fewer")
+        } else if what.starts_with("all") {
+            Some("all")
+        } else {
+            None
+        }
+    })
+}
+
+/// Whether no step of `c` has moved yet: the first is "now", the rest "upcoming", none waits.
+fn untouched(c: &Change) -> bool {
+    c.gate.is_none() && c.steps.iter().enumerate().all(|(i, s)| s.status == if i == 0 { "now" } else { "upcoming" })
+}
+
+/// df6c: whether `bot_id`'s turn moves `c` on to a later step it wears. Not the lead's turn while
+/// no step has moved: taking the person's request isn't starting a later step. On fewer steps a
+/// lead that wears only Code review (no QA bot) would else hold the Story plan for approval
+/// before its bot wrote it.
+fn moves_on(c: &Change, bot_id: &str) -> bool {
+    !(bot_id == c.lead_bot_id && untouched(c))
+}
+
+/// The lead's reply settles a change whose lead picks the path: `Path: Fewer steps` while no step
+/// has moved starts it again on `tracks.fewer`, the first of those steps "now"; anything else keeps
+/// "all". Either way the path is settled ([`PATH_BY_LEAD_PICKED`]) and never changes again.
+/// Whether anything changed.
+fn lead_pick(c: &mut Change, method: &Method, said: Option<&str>) -> bool {
+    if c.path_by != PATH_BY_LEAD {
+        return false;
+    }
+    if said == Some("fewer") && untouched(c) && start_path(method, Some("fewer")).0 == "fewer" {
+        c.path = "fewer".into();
+        c.steps = first_steps(method, "fewer");
+    }
+    c.path_by = PATH_BY_LEAD_PICKED.into();
+    true
 }
 
 /// The first line with words, without the bots it's addressed to: "@TL1 fix the login button" is
@@ -683,6 +793,10 @@ fn hats_of(method: &Method, c: &Change, members: &[(String, String)]) -> Vec<Hat
 
 async fn save(state: &AppState, c: &mut Change) {
     c.updated_at = chrono::Utc::now();
+    // df6c: once a step has moved, a lead's later `Path:` line can't change the path
+    if c.path_by == PATH_BY_LEAD && !untouched(c) {
+        c.path_by = PATH_BY_LEAD_PICKED.into();
+    }
     if c.closed_at.is_none() && c.finished() {
         c.closed_at = Some(c.updated_at);
     }
@@ -712,6 +826,8 @@ pub(super) async fn before_turn(scope: &TurnScope, kwant: &Kwant, person: Option
         }
         if open.is_none() && asks_change {
             let (method, fallback_reason) = resolve(&tt.framework_id);
+            // df6c: the person's pick for this change, else the lead picks (two paths only)
+            let (path, path_by) = start_path(method, picked_path(msg));
             let new = NewChange {
                 team_id: tt.team.id.clone(),
                 lead_bot_id: tt.team.lead_kwant_id.clone(),
@@ -720,9 +836,10 @@ pub(super) async fn before_turn(scope: &TurnScope, kwant: &Kwant, person: Option
                 title: title_of(&msg.text),
                 framework_id: method.id.clone(),
                 stop_mode: tt.stop_mode.clone(),
-                path: "all".into(),
+                path: path.into(),
+                path_by: path_by.into(),
                 fallback_reason,
-                steps: first_steps(method),
+                steps: first_steps(method, path),
             };
             open = state.db.create_framework_change(&new).await.ok();
         }
@@ -747,7 +864,7 @@ pub(super) async fn before_turn(scope: &TurnScope, kwant: &Kwant, person: Option
     // A bot that wears a later step starts work on it (a hand-off, or the person asking it): the
     // steps before it are done, as long as none of them still has a file to make; a step the
     // change stops after waits for the person instead
-    if let Some(now) = c.now_index() {
+    if let Some(now) = c.now_index().filter(|_| moves_on(&c, &kwant.id)) {
         if !wears(method, &hats, &kwant.id, &c.steps[now].id) {
             let later = (now + 1..c.steps.len()).find(|&i| c.steps[i].status == "upcoming" && wears(method, &hats, &kwant.id, &c.steps[i].id));
             if let Some(later) = later {
@@ -768,12 +885,14 @@ pub(super) async fn before_turn(scope: &TurnScope, kwant: &Kwant, person: Option
         let involved = kwant.id == c.lead_bot_id || (g..c.steps.len()).any(|i| wears(method, &hats, &kwant.id, &c.steps[i].id));
         return if involved { hold_block(method, &c, g) } else { String::new() };
     }
+    // df6c: while the lead picks the path, the lead's turn says how, whichever step is now
+    let pick = path_note(method).filter(|_| c.path_by == PATH_BY_LEAD && kwant.id == c.lead_bot_id && untouched(&c));
     let Some(now) = c.now_index() else {
         return String::new();
     };
     let step_id = &c.steps[now].id;
     if !wears(method, &hats, &kwant.id, step_id) {
-        return String::new();
+        return pick.map(|p| format!("\n\n[Framework step]\n{p}")).unwrap_or_default();
     }
     let hat = stage(method, step_id).map_or("", |s| role_label(method, &s.role_id));
     let last = now + 1 == c.steps.len();
@@ -784,6 +903,9 @@ pub(super) async fn before_turn(scope: &TurnScope, kwant: &Kwant, person: Option
         block.push_str(&format!(
             "\n\nThe person asked for changes to this step: “{note}”. Rewrite it with that, post it again and end your reply with `Done:`."
         ));
+    }
+    if let Some(p) = pick.filter(|_| !block.is_empty()) {
+        block.push_str(&format!("\n\n{p}"));
     }
     block
 }
@@ -814,7 +936,9 @@ pub(super) async fn after_turn(scope: &TurnScope, kwant: &Kwant, reply: &str) {
     };
     let (method, _) = resolve(&c.framework_id);
     let hats = hats_of(method, &c, &tt.members);
-    let mut moved = settle(state, &mut c).await;
+    // df6c: the lead's reply settles the path it was left to pick, before its `Done:` is read
+    let mut moved = kwant.id == c.lead_bot_id && lead_pick(&mut c, method, path_line(reply));
+    moved |= settle(state, &mut c).await;
     moved |= refresh(&mut c, method, folder).await;
     let done = super::keep_going::done_line(reply).is_some();
     let shown = proof(reply, folder);
@@ -978,7 +1102,12 @@ pub struct ChangeView {
     pub framework_id: String,
     /// df3b: the stop choice the change started with (its gates read this one).
     pub stop_mode: String,
+    /// "all" or "fewer" (df6c: "fewer" walks the Framework's `tracks.fewer`).
     pub path: String,
+    /// df6c: who set `path`: "person" (the person's pick, a one-path Framework or a change from
+    /// before df6c), "lead" (the lead still picks; the change runs "all" until it does) or
+    /// "lead_picked" (the lead picked, or a step moved first; it stays).
+    pub path_by: String,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub pr_number: Option<i64>,
     pub tests_passed: Option<bool>,
@@ -1055,6 +1184,7 @@ async fn view(state: &AppState, c: Change, team: &Team) -> ChangeView {
         framework_id: c.framework_id,
         stop_mode: c.stop_mode,
         path: c.path,
+        path_by: c.path_by,
         created_at: c.created_at,
         pr_number: c.pr_number,
         tests_passed: c.tests_passed,
@@ -1262,7 +1392,7 @@ mod tests {
 
     #[test]
     fn kwant_default_starts_on_plan_then_build() {
-        let steps = first_steps(kwant());
+        let steps = first_steps(kwant(), "all");
         let got: Vec<(&str, &str)> = steps.iter().map(|s| (s.id.as_str(), s.status.as_str())).collect();
         assert_eq!(got, [("plan", "now"), ("build", "upcoming")]);
     }
@@ -1360,6 +1490,7 @@ mod tests {
             framework_id: "kwant".into(),
             stop_mode: "before_build".into(),
             path: "all".into(),
+            path_by: PATH_BY_PERSON.into(),
             fallback_reason: None,
             steps: statuses.iter().enumerate().map(|(i, s)| StepState { id: format!("s{i}"), status: (*s).into(), file_path: None }).collect(),
             branch: None,
@@ -1450,7 +1581,7 @@ mod tests {
     }
 
     fn steps_of(m: &Method) -> Vec<StepState> {
-        first_steps(m)
+        first_steps(m, "all")
     }
 
     #[test]
@@ -1567,6 +1698,143 @@ mod tests {
         assert_eq!(card_time(at("2026-12-01T09:12:41Z")), "09:12");
         assert_eq!(card_time(at("2026-12-01T23:59:00-05:00")), "04:59");
         assert_eq!(card_time(at("2026-12-01T00:30:00+02:00")), "22:30");
+    }
+
+    // ── df6c: two paths ──
+
+    fn bmad() -> &'static Method {
+        methods::get("bmad").unwrap()
+    }
+
+    fn ids(steps: &[StepState]) -> Vec<(&str, &str)> {
+        steps.iter().map(|s| (s.id.as_str(), s.status.as_str())).collect()
+    }
+
+    /// A BMad change: the person's pick runs it, no pick leaves it to the lead on "all"; kwant
+    /// default (one path) ignores a pick.
+    #[test]
+    fn a_change_starts_on_the_persons_path_or_the_lead_picks() {
+        assert_eq!(start_path(bmad(), Some("fewer")), ("fewer", PATH_BY_PERSON));
+        assert_eq!(start_path(bmad(), Some("all")), ("all", PATH_BY_PERSON));
+        assert_eq!(start_path(bmad(), None), ("all", PATH_BY_LEAD));
+        for odd in ["", "Fewer", "fast", "some"] {
+            assert_eq!(start_path(bmad(), Some(odd)), ("all", PATH_BY_LEAD), "{odd:?} is no pick");
+        }
+        for picked in [Some("fewer"), Some("all"), None] {
+            assert_eq!(start_path(kwant(), picked), ("all", PATH_BY_PERSON), "one path: {picked:?}");
+        }
+        let fewer = first_steps(bmad(), "fewer");
+        assert_eq!(ids(&fewer), [("story-plan", "now"), ("build", "upcoming"), ("review", "upcoming")]);
+        assert_eq!(fewer[0].file_path, None);
+        let all = first_steps(bmad(), "all");
+        assert_eq!(all.len(), bmad().tracks.all.len());
+        assert_eq!(ids(&all)[0], ("brief", "now"));
+        assert_eq!(ids(&first_steps(kwant(), "fewer")), [("plan", "now"), ("build", "upcoming")], "one path: all");
+    }
+
+    #[test]
+    fn the_send_value_and_the_messages_meta_carry_only_all_or_fewer() {
+        assert_eq!(steps_path(Some("fewer")), Some("fewer"));
+        assert_eq!(steps_path(Some(" all ")), Some("all"));
+        assert_eq!(steps_path(Some("lead")), None);
+        assert_eq!(steps_path(None), None);
+        let msg = |meta: Option<&str>| -> Message {
+            serde_json::from_value(json!({
+                "id": "m", "channel_id": "ch", "direct_kwant_id": null, "sender_role": "user", "sender_id": "user",
+                "text": "fix it", "reasoning_content": null, "tool_calls": null, "tokens_used": 1, "created_at": null, "meta": meta,
+            }))
+            .unwrap()
+        };
+        assert_eq!(picked_path(&msg(Some(r#"{"steps_path":"fewer"}"#))), Some("fewer"));
+        assert_eq!(picked_path(&msg(Some(r#"{"steps_path":"all","source":"x"}"#))), Some("all"));
+        assert_eq!(picked_path(&msg(Some(r#"{"steps_path":"quick"}"#))), None);
+        assert_eq!(picked_path(&msg(Some("not json"))), None);
+        assert_eq!(picked_path(&msg(None)), None);
+    }
+
+    #[test]
+    fn the_leads_path_line_is_read_on_its_own_line() {
+        assert_eq!(path_line("Plan: a one-line fix.\nPath: Fewer steps\nDone: planned."), Some("fewer"));
+        assert_eq!(path_line("**Path:** Fewer steps (a typo)"), Some("fewer"));
+        assert_eq!(path_line("- path: all steps"), Some("all"));
+        assert_eq!(path_line("`Path: All steps`"), Some("all"));
+        assert_eq!(path_line("Path: All steps\nPath: Fewer steps"), Some("all"), "the first line counts");
+        assert_eq!(path_line("I'd pick Path: Fewer steps here."), None, "not on its own line");
+        assert_eq!(path_line("Path: not sure yet"), None);
+        assert_eq!(path_line("The path is long."), None);
+    }
+
+    #[test]
+    fn the_leads_note_names_both_paths_and_one_path_has_none() {
+        let note = path_note(bmad()).unwrap();
+        assert!(note.contains("`Path: All steps` (Brief, Requirements, UX design,"), "{note}");
+        assert!(note.contains("`Path: Fewer steps` (Story plan, Build, Code review, for small fixes)"), "{note}");
+        for banned in ["Fast Lane", "Full Depth", "fast lane", "full depth"] {
+            assert!(!note.contains(banned), "{note}");
+        }
+        assert_eq!(path_note(kwant()), None);
+    }
+
+    fn bmad_change(path_by: &str) -> Change {
+        let mut c = change(&[]);
+        c.framework_id = "bmad".into();
+        c.path_by = path_by.into();
+        c.steps = first_steps(bmad(), "all");
+        c
+    }
+
+    /// The lead's first reply settles the path: `Path: Fewer steps` before any step moved switches
+    /// to fewer; after a step moved it doesn't; a later line is ignored; no line or "all" keeps all.
+    #[test]
+    fn the_leads_pick_switches_only_before_a_step_moved_and_only_once() {
+        let mut c = bmad_change(PATH_BY_LEAD);
+        assert!(lead_pick(&mut c, bmad(), Some("fewer")));
+        assert_eq!((c.path.as_str(), c.path_by.as_str()), ("fewer", PATH_BY_LEAD_PICKED));
+        assert_eq!(ids(&c.steps), [("story-plan", "now"), ("build", "upcoming"), ("review", "upcoming")]);
+        // A second line later changes nothing
+        assert!(!lead_pick(&mut c, bmad(), Some("all")));
+        assert_eq!(c.path, "fewer");
+
+        let mut c = bmad_change(PATH_BY_LEAD);
+        complete(&mut c, 0);
+        assert!(lead_pick(&mut c, bmad(), Some("fewer")));
+        assert_eq!((c.path.as_str(), c.path_by.as_str()), ("all", PATH_BY_LEAD_PICKED), "a step is done: it stays");
+        assert_eq!(c.steps.len(), bmad().tracks.all.len());
+
+        let mut c = bmad_change(PATH_BY_LEAD);
+        hold(&mut c, 0);
+        lead_pick(&mut c, bmad(), Some("fewer"));
+        assert_eq!(c.path, "all", "a step waits for the person: it stays");
+
+        for said in [Some("all"), None] {
+            let mut c = bmad_change(PATH_BY_LEAD);
+            assert!(lead_pick(&mut c, bmad(), said));
+            assert_eq!((c.path.as_str(), c.path_by.as_str()), ("all", PATH_BY_LEAD_PICKED), "{said:?}");
+            assert!(untouched(&c));
+            assert!(!lead_pick(&mut c, bmad(), Some("fewer")), "settled by the first reply");
+            assert_eq!(c.path, "all");
+        }
+
+        // The person picked: the lead's line changes nothing
+        let mut c = bmad_change(PATH_BY_PERSON);
+        assert!(!lead_pick(&mut c, bmad(), Some("fewer")));
+        assert_eq!((c.path.as_str(), c.steps.len()), ("all", bmad().tracks.all.len()));
+    }
+
+    /// df6c: the lead's turn doesn't move a change no step of which has moved (fewer steps start
+    /// on the Builder's Story plan, and the lead may wear Code review); anyone else's does, and
+    /// the lead's does once a step moved.
+    #[test]
+    fn the_leads_turn_moves_a_change_on_only_after_a_step_moved() {
+        let mut c = bmad_change(PATH_BY_PERSON);
+        c.steps = first_steps(bmad(), "fewer");
+        assert!(!moves_on(&c, "l"), "the lead takes the request: Story plan stays now");
+        assert!(moves_on(&c, "b"), "another bot wearing a later step still moves it on");
+        complete(&mut c, 0);
+        assert!(moves_on(&c, "l"), "a step moved: the lead's turn moves it on as before");
+        let mut c = bmad_change(PATH_BY_PERSON);
+        hold(&mut c, 0);
+        assert!(moves_on(&c, "l"), "a step waits for the person: not untouched");
     }
 
     #[test]

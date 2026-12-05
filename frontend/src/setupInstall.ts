@@ -5,7 +5,7 @@
 import { personFetch } from './auth';
 
 /** Setup items the server can install (src/setup.rs ItemId). */
-export type SetupItemId = 'laya' | 'browser' | 'claude' | 'codex' | 'grok' | 'docker';
+export type SetupItemId = 'laya' | 'browser' | 'claude' | 'codex' | 'grok' | 'docker' | 'dictation';
 
 export interface SetupItem {
   id: SetupItemId;
