@@ -28,7 +28,9 @@ import { PhoneTabBar, type PhoneTabItem } from './components/PhoneTabBar';
 import { ThreadHeader, ThreadPicker, type ThreadBarProps } from './components/ThreadBar';
 import { DelegationCard } from './components/DelegationCard';
 import { ApprovalsOffBadge } from './components/ApprovalsSetting';
-import { APPROVALS_CHANGED_EVENT, approvalsOff } from './approvalMode';
+import { APPROVALS_CHANGED_EVENT, approvalModeApi, approvalsOff } from './approvalMode';
+import { closeTip, recordAllow, tipDue } from './approvalsTip';
+import { ApprovalsTip, TIP_DONE } from './components/ApprovalsTip';
 import { QuestionCard } from './components/QuestionCard';
 import { HumanStepCard } from './components/HumanStepCard';
 import { StarAsk } from './components/StarAsk';
@@ -2419,6 +2421,31 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     if (prompt && !(await handleSendMessage(prompt))) return 'Your choice is saved, but the bot wasn’t told. Ask it in this chat to redo it with your choice.';
   };
 
+  // Lighter approvals part 4: the one-time "Ask only when risky" offer after the 3rd allow today here.
+  const [approvalsTip, setApprovalsTip] = useState<{ allows: number; busy: boolean; error: string | null } | null>(null);
+  const noteAllowed = () => {
+    const allows = recordAllow(space.id);
+    if (tipDue(space)) setApprovalsTip((t) => t ?? { allows, busy: false, error: null });
+  };
+  const acceptApprovalsTip = async () => {
+    setApprovalsTip((t) => (t ? { ...t, busy: true, error: null } : t));
+    try {
+      await approvalModeApi.setSpace(space.id, 'smart');
+      closeTip(space.id);
+      setApprovalsTip(null);
+      pushToast('Ask only when risky', TIP_DONE);
+      window.dispatchEvent(new Event(APPROVALS_CHANGED_EVENT));
+      onSpacesChanged();
+    } catch (err) {
+      const error = err instanceof Error ? err.message : 'Couldn’t change approvals. Try again.';
+      setApprovalsTip((t) => (t ? { ...t, busy: false, error } : t));
+    }
+  };
+  const dismissApprovalsTip = () => {
+    closeTip(space.id);
+    setApprovalsTip(null);
+  };
+
   const handleResolveApproval = async (
     ticketId: string,
     decision: 'allow_once' | 'always_allow' | 'deny',
@@ -2454,6 +2481,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         // 33a: Allow once leaves "✓ You allowed once" in the chat, as Telegram's Allow once does.
         // deny-row-stays: a Deny leaves "✕ You said no", with the Say-why words that were sent.
         if (res.ok) setSettledApprovals((prev) => keepDenied(keepAllowedOnce(prev, card, decision), card, decision, resolveBody(decision, opts).reason));
+        if (res.ok && decision !== 'deny') noteAllowed();
         if (!res.ok) pushToast('This request expired', 'The bot is no longer waiting for this answer.');
         else if (card?.waiting && decision !== 'deny') {
           const bot = typeof card.details.kwant_name === 'string' ? card.details.kwant_name : null;
@@ -5135,6 +5163,18 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           pocketTeaser={kitsTeaser(galleryKits(pocketSettings.kits))}
           onReact={handleReact}
           onResolveApproval={handleResolveApproval}
+          approvalsTip={
+            approvalsTip ? (
+              <ApprovalsTip
+                spaceName={space.name}
+                allows={approvalsTip.allows}
+                busy={approvalsTip.busy}
+                error={approvalsTip.error}
+                onAccept={acceptApprovalsTip}
+                onDismiss={dismissApprovalsTip}
+              />
+            ) : undefined
+          }
           kwants={kwants}
           teams={teams}
           suggestions={chatSuggestions}

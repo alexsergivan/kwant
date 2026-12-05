@@ -6,6 +6,12 @@ app ship from `main`, so changes under **Unreleased** are already on `main` but 
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased (0.11.1)
+
+### Changed
+- Approvals are less strict. **Ask only when risky** now says that reading, looking things up online and everyday work in the space run on their own, and lists what still asks you: sending or posting to people, publishing, pushing code, payments, signing in, changes outside the space, system installs and secrets.
+- A space made before **Ask only when risky** became the default still asks before every step. After you allow 3 cards there in one day, the chat offers **Ask only when risky** once, with **Not now**. The space list now says whether a space's approvals were ever chosen (`approvals_chosen`).
+
 ## Unreleased
 
 ### Added

@@ -52,6 +52,7 @@ pub fn mode_json(m: &ApprovalMode) -> Value {
 #[allow(clippy::result_large_err)]
 async fn space_json(state: &AppState, space: &SpaceId) -> Result<Value, Response> {
     let mode = state.db.space_approvals(space).await.map_err(|_| internal())?;
+    let chosen = state.db.space_approvals_chosen(space).await.map_err(|_| internal())?;
     let kwants = state.db.list_kwants(space).await.map_err(|_| internal())?;
     let mut bots = Vec::with_capacity(kwants.len());
     for k in kwants {
@@ -60,10 +61,10 @@ async fn space_json(state: &AppState, space: &SpaceId) -> Result<Value, Response
         item["kwant_id"] = json!(k.id);
         bots.push(item);
     }
-    Ok(json!({"space_id": space.as_str(), "approvals": mode, "bots": bots}))
+    Ok(json!({"space_id": space.as_str(), "approvals": mode, "approvals_chosen": chosen, "bots": bots}))
 }
 
-/// `GET /api/spaces/:id/approvals`: `{space_id, approvals: "ask"|"smart"|"off", bots: [{kwant_id,
+/// `GET /api/spaces/:id/approvals`: `{space_id, approvals: "ask"|"smart"|"off", approvals_chosen, bots: [{kwant_id,
 /// approvals: "inherit"|"ask"|"smart"|"off", approvals_effective: "ask"|"smart"|"off"}]}`.
 pub async fn get_space(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     let space = SpaceId::new(&id);

@@ -229,6 +229,21 @@ export const SpaceApprovalsSetting: React.FC<{
                 {o.value === 'smart' && <span className="ml-1 text-zinc-500 font-normal">(default)</span>}
               </span>
               <span className="block text-meta text-zinc-500">{o.hint}</span>
+              {o.stillAsks && (
+                <span className="block mt-1.5" data-still-asks="">
+                  <span className="block text-meta font-medium text-zinc-400" aria-hidden="true">
+                    Still asks you:
+                  </span>
+                  {/* Inside the option's <label>, so phrasing content only: spans with list roles. */}
+                  <span role="list" aria-label="Still asks you" className="mt-1 flex flex-wrap gap-1">
+                    {o.stillAsks.map((s) => (
+                      <span role="listitem" key={s} className="px-1.5 py-0.5 rounded-md border border-hairline bg-ink/[.04] text-meta text-zinc-300">
+                        {s}
+                      </span>
+                    ))}
+                  </span>
+                </span>
+              )}
             </span>
           </label>
         ))}
