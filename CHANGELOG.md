@@ -18,6 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 - Pocket apps › Try as a guest: Tab now stays inside the preview instead of moving to the page behind it. The same fix applies to every dialog with a form disabled as a whole.
+- Create New Team now works like every other dialog from the keyboard: focus moves into it, Tab stays inside, and Escape closes it. A dialog that is busy (every button disabled) also keeps focus.
 
 ## [Mac 0.10.10] - 2026-12-05
 
