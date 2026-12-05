@@ -780,10 +780,19 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
                   : perSession ? 'Allow this tool for this bot in this conversation' : mcp ? 'Allow this tool for this bot in this conversation, also after kwant restarts' : undefined
               }
               data-approval-always-bot={grant ? '' : undefined}
-              className={`${SECONDARY} ${ROW_FIT}`}
+              aria-label={grant ? `Always allow for ${botName ?? 'this bot'}` : undefined}
+              // B1: a long bot name ("Find SEO Growth Opportunities") must not push the button past the card. A flex item's
+              // automatic minimum is its label's width capped by its max width, so with max-w-full it still drops to its own
+              // line beside Deny when it doesn't fit, then stops at the row and the label ends in an ellipsis (whole name in
+              // aria-label and the title).
+              className={`${SECONDARY} ${ROW_FIT}${grant ? ' max-w-full' : ''}`}
             >
-              <CheckCheck size={14} aria-hidden="true" />
-              <span className="whitespace-nowrap">{grant ? `Always allow for ${botName ?? 'this bot'}` : perSession ? 'Always this session' : 'Always allow'}</span>
+              <CheckCheck size={14} aria-hidden="true" className="shrink-0" />
+              {grant ? (
+                <span className="truncate min-w-0">{`Always allow for ${botName ?? 'this bot'}`}</span>
+              ) : (
+                <span className="whitespace-nowrap">{perSession ? 'Always this session' : 'Always allow'}</span>
+              )}
             </button>
           )}
         </div>

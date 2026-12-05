@@ -66,9 +66,16 @@ test('no grant keeps today’s buttons; a payment or an always-ask card never ge
   assert.doesNotMatch(text(m.card(bashCard({ grant: host, always_ask: true }))), /Always allow/);
 });
 
-test('a long bot name never breaks the button label', () => {
-  const html = m.card(bashCard({ grant: host, kwant_name: 'Weekly Weather Reporter' }));
-  assert.match(html, /<span class="whitespace-nowrap">Always allow for Weekly Weather Reporter<\/span>/);
+test('a long bot name never breaks the button label, and never pushes the button past the card (Rigel B1)', () => {
+  const name = 'Low content book trending and low competetive idea finder';
+  const html = m.card(bashCard({ grant: host, kwant_name: name }));
+  // One line that shortens with an ellipsis; the button may be no wider than its row but keeps its label's width
+  // while that fits, so a short name still sits beside Deny and a long one drops to its own line.
+  assert.match(html, new RegExp(`<span class="[^"]*\\btruncate\\b[^"]*\\bmin-w-0\\b[^"]*">Always allow for ${name}</span>`));
+  const btn = html.match(/<button[^>]*data-approval-always-bot=""[^>]*>/)?.[0] ?? '';
+  assert.match(btn, /\bmax-w-full\b/);
+  assert.doesNotMatch(btn, /\bmin-w-(0|fit)\b/, 'the automatic minimum (label width, capped at the row) keeps the wrap');
+  assert.match(btn, new RegExp(`aria-label="Always allow for ${name}"`), 'a screen reader hears the whole name');
 });
 
 test('after Always allow, the reply’s grant_saved is said in words', () => {
