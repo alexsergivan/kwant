@@ -413,7 +413,7 @@ fn hex(bytes: &[u8]) -> String {
 /// Stores a file from disk (an agent's `share_file`).
 /// Stores an already opened file: never reopened by path (S-8). The sink's caps count the bytes
 /// actually read, so a file that grows after it was opened is still refused.
-async fn store_file(root: &FsPath, file: std::fs::File, name: &str) -> Result<Stored, StoreError> {
+pub(crate) async fn store_file(root: &FsPath, file: std::fs::File, name: &str) -> Result<Stored, StoreError> {
     let mut file = tokio::fs::File::from_std(file);
     let mut sink = Sink::new(root, name).await?;
     let mut buf = vec![0u8; 64 * 1024];
