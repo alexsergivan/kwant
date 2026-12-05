@@ -15,6 +15,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A calmer look: five text sizes, one button style (primary, quiet or danger), sentence-case labels and status colours that mean the same thing everywhere. Light theme is now on: pick it, or let System follow your computer, in Settings › All spaces › Appearance. A bot that needs you says it once, in words, instead of a ✋ count
 - Bots have a new look: each one is a small pixel buddy on a softly tinted tile, with a ring that shows what it's doing (working, waiting for you, or a holographic ring when it's done) and one plain status line beside it in the bot list, the chat header and on team cards that says Working, Waiting for you, Standing by, Done or Stuck. The AI a bot runs on moved from the corner of its picture into its tooltip (#1587)
 
+### Fixed
+- A task waiting on another hand-off no longer stays queued when kwnt restarts and that hand-off's bot was deleted: it ends and says why
+
 ## [Mac 0.10.10] - 2026-12-05
 
 kwant 0.10.10: the message box's steps chip for two-path Frameworks and the Dev desk's Map tab working again with one repo.
