@@ -228,18 +228,18 @@
   --kw-wa-text: #9a94c4;
   --kw-wa-name: #ecebfa;
 }
-/* Light values, for when the app gets a light theme (it is dark only today). */
+/* Light (new-look-foundation): Lantern light from look.css. The scene's screen stays a dark screen in both themes. */
 [data-theme="light"] {
-  --kw-wa-ground: #e3e0f5;
-  --kw-wa-rim: #6d5fc0;
+  --kw-wa-ground: var(--kw-sunken);
+  --kw-wa-rim: var(--kw-accent);
   --kw-wa-screen: #15112e;
-  --kw-wa-deck: #bcb7de;
-  --kw-wa-key: #8d87b8;
-  --kw-wa-edge: #9a94c4;
-  --kw-wa-spark: #9d8fff;
-  --kw-wa-spark-core: #6c58e0;
-  --kw-wa-text: #5a5383;
-  --kw-wa-name: #1d1840;
+  --kw-wa-deck: rgb(var(--kw-zinc-700));
+  --kw-wa-key: var(--kw-border-control);
+  --kw-wa-edge: rgb(var(--kw-zinc-700));
+  --kw-wa-spark: var(--kw-accent);
+  --kw-wa-spark-core: var(--kw-accent-hover);
+  --kw-wa-text: var(--kw-muted);
+  --kw-wa-name: var(--kw-ink);
 }
 
 /* 36d (working-scene/design.md §2): the scene is the one working status. The bubble is the card; the bot sits
@@ -288,15 +288,14 @@
   font: inherit;
   font-size: 12px;
   font-weight: 500;
-  color: #b8adff;
+  color: var(--kw-accent-ink);
   text-decoration: underline;
   text-underline-offset: 2px;
   cursor: pointer;
   border-radius: 4px;
 }
-.kw-wa-open:hover { color: #d6d0ff; }
-.kw-wa-open:focus-visible { outline: 2px solid #b8adff; outline-offset: 2px; }
-[data-theme="light"] .kw-wa-open { color: #5b4bc4; }
+.kw-wa-open:hover { color: var(--kw-accent-hover); }
+.kw-wa-open:focus-visible { outline: 2px solid var(--kw-focus); outline-offset: 2px; }
 
 /* 32e: the live bubble fades in as one piece with what is inside it, so its frame never shows empty. */
 @keyframes kw-wa-in { from { opacity: 0; } to { opacity: 1; } }

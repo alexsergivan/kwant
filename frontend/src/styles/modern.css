@@ -41,30 +41,17 @@
 /* Design tokens (UI refresh, 0.6.9). Surfaces get lighter as they rise; hairlines are white at low
    alpha so they work on every surface. Tailwind names for these: bg-surface-*, border-hairline,
    text-ok / warn / bad / info / muted, bg-accent-gradient, shadow-card / raised / glow. */
-:root {
-  --kw-surface-rail: #0a0719;
-  --kw-surface-side: #0e0a21;
-  --kw-surface-main: #120e26;
-  --kw-surface-raised: #1a1538;
-  --kw-surface-overlay: #231d4b;
-  --kw-hairline: rgb(255 255 255 / 0.07);
-  --kw-hairline-strong: rgb(255 255 255 / 0.14);
-  --kw-ok: #5eead4;
-  --kw-warn: #fcd34d;
-  --kw-bad: #fda4af;
-  --kw-info: #b8adff;
-  --kw-muted: #a39dcc;
-  --kw-ease: cubic-bezier(0.2, 0.7, 0.2, 1);
-}
+/* The values live in generated/look.css (built from look.json): per theme on <html data-theme>, plus the
+   Lantern semantic names (canvas, panel, ink, accent, the status pairs). impl.md §Names lists them all. */
 
 @layer base {
   * {
-    border-color: theme('colors.zinc.800');
+    border-color: rgb(var(--kw-zinc-800));
   }
 
   body {
     background-color: var(--kw-surface-main);
-    color: theme('colors.zinc.100');
+    color: rgb(var(--kw-zinc-100));
     font-family: theme('fontFamily.sans');
   }
 }
@@ -517,17 +504,17 @@ body:not(:has([data-main-pane])) [data-skip-link] {
   height: 24px;
   max-width: 100%;
   padding: 0 10px;
-  border: 2px solid #fff;
-  border-radius: 11px 7px 11px 7px;
-  background: #f4f1ff;
-  color: #1b1033;
+  border: var(--kw-holo-edge-width) solid var(--kw-holo-edge);
+  border-radius: var(--kw-holo-radius);
+  background: var(--kw-holo-plate);
+  color: var(--kw-holo-ink);
   font: 700 12px/16px theme('fontFamily.sans');
   letter-spacing: 0.01em;
   white-space: nowrap;
   vertical-align: middle;
   isolation: isolate;
   overflow: hidden;
-  box-shadow: 0 1px 0 rgb(0 0 0 / 0.3), 0 5px 12px rgb(0 0 0 / 0.35);
+  box-shadow: var(--kw-holo-sticker-shadow);
   transform: rotate(var(--kw-tilt));
   transition: transform 160ms cubic-bezier(.2,.7,.2,1), box-shadow 160ms cubic-bezier(.2,.7,.2,1), --mx 120ms linear, --my 120ms linear;
 }
@@ -536,9 +523,9 @@ body:not(:has([data-main-pane])) [data-skip-link] {
   height: 18px;
   padding: 0 6px;
   gap: 3px;
-  border-radius: 8px 5px 8px 5px;
+  border-radius: var(--kw-holo-radius-sm);
   font: 700 11px/14px theme('fontFamily.sans');
-  box-shadow: 0 1px 0 rgb(0 0 0 / 0.3), 0 3px 8px rgb(0 0 0 / 0.35);
+  box-shadow: var(--kw-holo-sticker-shadow);
 }
 .kw-sticker-sm svg { width: 10px; height: 10px; }
 .kw-sticker > * { position: relative; z-index: 2; }
@@ -556,9 +543,9 @@ body:not(:has([data-main-pane])) [data-skip-link] {
 }
 .kw-sticker-hit:focus { outline: none; }
 .kw-sticker-hit:focus-visible > .kw-sticker,
-a.kw-sticker:focus-visible { outline: 2px solid #b8adff; outline-offset: 3px; }
+a.kw-sticker:focus-visible { outline: 2px solid var(--kw-focus); outline-offset: 3px; }
 .kw-sticker-hit:hover > .kw-sticker,
-a.kw-sticker:hover { transform: rotate(var(--kw-tilt)) scale(1.04); box-shadow: 0 1px 0 rgb(0 0 0 / 0.3), 0 8px 16px rgb(0 0 0 / 0.4); }
+a.kw-sticker:hover { transform: rotate(var(--kw-tilt)) scale(1.04); box-shadow: var(--kw-holo-sticker-shadow), 0 8px 16px rgb(var(--kw-black) / 0.2); }
 .kw-sticker-holo::before,
 .kw-sticker-holo::after {
   content: '';
@@ -570,11 +557,9 @@ a.kw-sticker:hover { transform: rotate(var(--kw-tilt)) scale(1.04); box-shadow: 
 .kw-sticker-holo::before {
   inset: 0 -50%;
   z-index: 0;
-  background: linear-gradient(105deg,
-    #ff6ec7 0%, #ffd36e 10%, #7dffb0 20%, #5ee0ff 30%, #9b7bff 40%,
-    #ff6ec7 50%, #ffd36e 60%, #7dffb0 70%, #5ee0ff 80%, #9b7bff 90%, #ff6ec7 100%);
+  background: var(--kw-holo-foil);
   mix-blend-mode: multiply;
-  opacity: 0.8;
+  opacity: var(--kw-holo-foil-opacity);
   transform: translateX(calc((50% - var(--mx)) / 4));
 }
 /* A glint band that follows --mx, plus a fine foil grain. Soft-light white only lightens. */
@@ -582,8 +567,8 @@ a.kw-sticker:hover { transform: rotate(var(--kw-tilt)) scale(1.04); box-shadow: 
   inset: 0;
   z-index: 1;
   background:
-    linear-gradient(105deg, transparent calc(var(--mx) - 14%), rgb(255 255 255 / 0.7) var(--mx), transparent calc(var(--mx) + 14%)),
-    repeating-linear-gradient(115deg, transparent 0 3px, rgb(255 255 255 / 0.22) 3px 4px);
+    linear-gradient(105deg, transparent calc(var(--mx) - 14%), var(--kw-holo-glint) var(--mx), transparent calc(var(--mx) + 14%)),
+    var(--kw-holo-grain);
   mix-blend-mode: soft-light;
 }
 .kw-sticker-ink { background: #e9e4ff; }
@@ -644,6 +629,17 @@ a.kw-sticker:hover { transform: rotate(var(--kw-tilt)) scale(1.04); box-shadow: 
   .kw-just,
   .kw-just > .kw-foil-ring::before { animation: none; }
 }
+/* Appearance (new-look-foundation): the in-app Reduce motion does what the system setting does above, and Shine off
+   keeps the foil's colour as a quiet static gradient (--kw-holo-foil, look.css) with no glint and no slide. */
+[data-motion="reduce"] .kw-sticker { --mx: 30% !important; --my: 20% !important; transition: none; }
+[data-motion="reduce"] .kw-sticker-holo::before,
+[data-motion="reduce"] .kw-sticker-press,
+[data-motion="reduce"] .kw-just,
+[data-motion="reduce"] .kw-just > .kw-foil-ring::before { animation: none; }
+[data-motion="reduce"] .kw-sticker-hit:hover > .kw-sticker,
+[data-motion="reduce"] a.kw-sticker:hover { transform: rotate(var(--kw-tilt)); }
+[data-shine="off"] .kw-sticker-holo::before { transform: none; animation: none; }
+[data-shine="off"] .kw-sticker-holo::after { background: none; }
 
 /* ---------------------------------------------------------------------------------------------
    Avatar moods (AvatarMood / ModernAvatar). Opacity and transform only, 120-200ms or a slow loop;
@@ -861,7 +857,7 @@ a.kw-sticker:hover { transform: rotate(var(--kw-tilt)) scale(1.04); box-shadow: 
 /* The explainer (spec §4): a popover beside the sidebar on desktop, a bottom sheet on phones. */
 .kw-dvx {
   background: #231d4b; border: 1px solid rgb(255 255 255 / 0.14); color: theme('colors.zinc.300');
-  box-shadow: 0 18px 48px -12px rgb(6 3 20 / 0.85), inset 0 1px 0 rgb(255 255 255 / 0.05);
+  box-shadow: 0 18px 48px -12px rgb(var(--kw-black) / 0.85), inset 0 1px 0 rgb(255 255 255 / 0.05);
 }
 .kw-dvx-pop { position: fixed; z-index: 60; width: 368px; border-radius: 16px; padding: 16px 16px 14px; animation: kw-dvx-in 160ms var(--kw-ease) both; }
 @keyframes kw-dvx-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
@@ -1039,6 +1035,27 @@ a.kw-sticker:hover { transform: rotate(var(--kw-tilt)) scale(1.04); box-shadow: 
   --dv-ok-bd: rgb(94 234 212 / .30); --dv-ok-bg: rgb(94 234 212 / .08);
   --dv-floor-bd: rgb(245 158 11 / .30); --dv-floor-bg: rgb(69 26 3 / .20);
   --dv-allow: #d97706;
+}
+
+/* new-look-foundation (PR A): the same aliases in Lantern light, from the --kw-* tokens (look.css). The dark block
+   above stays as it is; this one only applies under [data-theme="light"]. */
+[data-theme="light"] {
+  --t1: var(--kw-ink); --t2: var(--kw-ink2); --t3: var(--kw-muted); --t4: var(--kw-muted); --t5: rgb(var(--kw-zinc-500));
+  --accent: var(--kw-accent-ink); --accent-strong: var(--kw-accent); --accent-fill: var(--kw-accent);
+  --dv-code-bg: var(--kw-sunken);
+  --dv-add: rgb(var(--kw-teal-300)); --dv-add-bg: rgb(var(--kw-teal-300) / .10);
+  --dv-del: rgb(var(--kw-rose-300)); --dv-del-bg: rgb(var(--kw-rose-300) / .10);
+  --dv-led-ok: rgb(var(--kw-teal-300)); --dv-led-run: var(--kw-accent); --dv-led-warn: rgb(var(--kw-amber-300));
+  --dv-led-bad: rgb(var(--kw-rose-300)); --dv-led-off: rgb(var(--kw-zinc-500));
+  --dv-rail: rgb(var(--kw-accent-rgb) / .38);
+  --dv-hazard: rgb(var(--kw-amber-400)); --dv-stamp: rgb(var(--kw-teal-300));
+  --dv-kbd-bg: var(--kw-sunken); --dv-kbd-bd: var(--kw-hairline-strong);
+  --dv-caret: var(--kw-accent-ink); --dv-armed: rgb(var(--kw-amber-300));
+  --dv-warn-bd: rgb(var(--kw-amber-300) / .35); --dv-warn-bg: var(--kw-warn-soft);
+  --dv-bad-bd: rgb(var(--kw-rose-300) / .35); --dv-bad-bg: var(--kw-bad-soft);
+  --dv-ok-bd: rgb(var(--kw-teal-300) / .30); --dv-ok-bg: var(--kw-ok-soft);
+  --dv-floor-bd: rgb(var(--kw-amber-400) / .30); --dv-floor-bg: rgb(var(--kw-amber-300) / .08);
+  --dv-allow: rgb(var(--kw-amber-400));
 }
 
 /* §2.1 LED: an 8 px dot with a crisp 2 px ring in its own colour at 28 %. Never a glow blob.

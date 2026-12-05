@@ -992,25 +992,34 @@ test('source: never HTML from data, no style attributes, no third-party URLs, no
   assert.doesNotMatch(readFileSync(new URL('../guest/index.html', import.meta.url), 'utf8'), /style=|<style/);
 });
 
-test('tokens: guest.css matches tailwind.config.js and modern.css', () => {
+test('tokens: guest.css matches Lantern dark (look.json)', () => {
   const css = readFileSync(new URL('guest.css', guestSrc), 'utf8');
-  const tw = readFileSync(new URL('../tailwind.config.js', import.meta.url), 'utf8');
-  const modern = readFileSync(new URL('../src/styles/modern.css', import.meta.url), 'utf8');
+  const look = JSON.parse(readFileSync(new URL('../src/styles/look.json', import.meta.url), 'utf8'));
+  const c = look.color.dark;
+  const x = look.extra.dark;
   const vars = Object.fromEntries([...css.matchAll(/--([a-z0-9-]+):\s*([^;]+);/g)].map((x) => [x[1], x[2].trim()]));
   let checked = 0;
   for (const scale of ['zinc', 'sky']) {
-    const block = tw.slice(tw.indexOf(`${scale}: {`), tw.indexOf('}', tw.indexOf(`${scale}: {`)));
-    for (const [, step, hex] of block.matchAll(/(\d+): '(#[0-9a-f]{6})'/g)) {
+    for (const [step, hex] of Object.entries(look.ramps.dark[scale])) {
       if (!vars[`${scale}-${step}`]) continue;
       assert.equal(vars[`${scale}-${step}`], hex, `${scale}-${step}`);
       checked++;
     }
   }
-  const norm = (s) => s.replace(/\s+/g, '').replace(/0\.(\d)/g, '.$1');
+  const rgb = (s) => (s.startsWith('rgb') ? (s.match(/[\d.]+/g) ?? []).map(Number).join(',') : s.replace(/\s+/g, ''));
+  const want = {
+    'kw-hairline': c.hairline,
+    'kw-hairline-strong': x.hairlineStrong,
+    'kw-ok': c.ok,
+    'kw-warn': c.warn,
+    'kw-bad': c.bad,
+    'kw-info': c.accentInk,
+    'kw-ease': look.motion.easing.out,
+  };
+  for (const s of ['Rail', 'Side', 'Main', 'Raised', 'Overlay']) want[`kw-surface-${s.toLowerCase()}`] = c[x[`surface${s}`]];
   for (const [k, v] of Object.entries(vars).filter(([k]) => k.startsWith('kw-'))) {
-    const mm = modern.match(new RegExp(`--${k}:\\s*([^;]+);`));
-    assert.ok(mm, `--${k} in modern.css`);
-    assert.equal(norm(v), norm(mm[1]), `--${k}`);
+    assert.ok(k in want, `--${k} has a Lantern source`);
+    assert.equal(rgb(v), rgb(want[k]), `--${k}`);
     checked++;
   }
   assert.ok(checked >= 29, `checked ${checked}`);
