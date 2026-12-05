@@ -1758,6 +1758,8 @@ mod tests {
         assert_eq!(path_line("**Path:** Fewer steps (a typo)"), Some("fewer"));
         assert_eq!(path_line("- path: all steps"), Some("all"));
         assert_eq!(path_line("`Path: All steps`"), Some("all"));
+        assert_eq!(path_line("## Path: Fewer steps"), Some("fewer"), "a markdown heading");
+        assert_eq!(path_line("Plan: a small fix.\n### path: all steps"), Some("all"), "a markdown heading");
         assert_eq!(path_line("Path: All steps\nPath: Fewer steps"), Some("all"), "the first line counts");
         assert_eq!(path_line("I'd pick Path: Fewer steps here."), None, "not on its own line");
         assert_eq!(path_line("Path: not sure yet"), None);
