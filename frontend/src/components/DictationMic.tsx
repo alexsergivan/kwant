@@ -498,7 +498,7 @@ export function useDictation(o: DictationOptions): Dictation {
     if (phase !== 'recording') return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented) return;
-      if (document.querySelector('[aria-modal="true"], #kw-mention-list, [data-slash-popover]')) return;
+      if (document.querySelector('[aria-modal="true"], #kw-mention-list, [data-slash-popover], [data-steps-menu]')) return;
       e.preventDefault();
       e.stopPropagation();
       stopRec(true);

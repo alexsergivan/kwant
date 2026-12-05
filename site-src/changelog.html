@@ -28,6 +28,18 @@ card_art: team
   </div>
 </nav>
 
+<section id="new-01010" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.10.10</p>
+      <h2>BMad Method's own files added to a team's repo as a pull request you merge, and Pick All steps or Fewer steps for a change, right from the message box</h2>
+    </div>
+    <ul class="flist">
+      <li id="fixes-01010" class="span3"><h3>Smaller changes in 0.10.10</h3><p>With Dev mode on, a team chat on a two-path Framework (such as BMad Method) has a chip next to Answers to pick Lead picks, All steps or Fewer steps for the next message. The Dev desk's Map tab works again when Dev mode watches a single repo, instead of asking which repo to show.</p></li>
+    </ul>
+  </div>
+</section>
+
 <section id="new-0109" class="fgroup">
   <div class="wrap">
     <div class="section-head">
@@ -35,10 +47,28 @@ card_art: team
       <h2>A Framework team's lead picks All steps or Fewer steps for each change, and run kwant on your own model server</h2>
       <p>kwant can start on your own model server: llama.cpp and vLLM are filled in next to LM Studio, with no cloud account needed. The mic can install Whisper, a small speech model, on kwant’s computer, so dictation works without an OpenAI key and recordings stay there. With Dev mode on, a new Map tab shows each project as plain-words parts, marks the ones that touch money, production or secrets, and shows which bots work where. Pocket apps have a Share sheet with the QR code, the join link and an invite message to copy, and Try as a guest shows you the guest page without joining.</p>
     </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="own-model-server">Your own model server</h3>
+        <p><strong>Pick one to start</strong> has <strong>Use your own model server</strong>: llama.cpp, vLLM, LM Studio or similar. Adding a server fills in llama.cpp's and vLLM's usual addresses next to LM Studio's, so kwant can start with no cloud account.</p>
+      </div>
+      <div class="frame">{{shot:v0109-own-model-server|Settings, Apps & accounts, in a space where nothing can answer yet. A "Pick one to start" box offers four ways: Sign in with Claude (Claude Pro or Max plan), Sign in with ChatGPT (through Codex), Paste an API key (Anthropic, OpenAI, xAI or Mistral) and Use your own model server (llama.cpp, vLLM, LM Studio or similar). Below are the Anthropic, OpenAI and xAI API rows with no key yet, and a Custom API row for adding a server.}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="dictation-local">Dictation without an OpenAI key</h3>
+        <p>The mic can install <strong>Whisper</strong>, a small speech model, on the computer kwant runs on. You see the words while you speak, and recordings never leave that computer. Install it from the mic or in <strong>Settings › This space › Apps &amp; accounts › Dictation</strong>; <strong>Remove</strong> takes it off again.</p>
+      </div>
+      <div class="frame">{{shot:v0109-dictation-local|Ben's direct chat in Trailhead Outfitters with the mic popover open. It reads "Dictation isn't set up in this space. Add an OpenAI API key in Apps & accounts to dictate. No key? Whisper is a small speech model you can install on the computer kwant runs on. It sends nothing to a cloud service and shows the words while you speak." Below are an Install Whisper button, then Open Apps & accounts and Hide the mic, and a note that the words land in the message box and nothing goes to a bot until you press Send.}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="dev-map">A map of each project</h3>
+        <p>With Dev mode on, the Dev desk has a <strong>Map</strong> tab: the repo's parts in plain words, how they call each other, which ones touch money, production or secrets, which bots work where, and the folders and repos the code depends on. Press <strong>Draw the map</strong> and the project's lead bot reads the repo; nothing is run.</p>
+      </div>
+      <div class="frame">{{shot:v0109-dev-map|The Dev desk in Trailhead Outfitters watching demo-org/demo-app on main, with the Map tab open and a note that Ann drew it from main at 4f1c2a9, 12 minutes ago. The map shows the repo's parts: Storefront, Catalog, Size guide, Checkout, Returns, Orders API and Shop settings, joined by arrows, with Payments, Email and Hosting as outside services. Checkout, Returns, Orders API, Shop settings, Payments and Hosting carry live-wire marks, and Ann and Ben's avatars sit on Returns and Orders API. Below the map, Dependencies read from the manifests: 38 npm packages and 1 Docker image. A side panel explains what demo-app is, lists six live wires (money, customer data, production, live system) and shows Ann working on Returns and Ben on Orders API.}}</div>
+    </div>
     <ul class="flist">
-      <li id="own-model-server" class="span3"><h3>Your own model server</h3><p><strong>Pick one to start</strong> has <strong>Use your own model server</strong>: llama.cpp, vLLM, LM Studio or similar. Adding a server fills in llama.cpp's and vLLM's usual addresses next to LM Studio's, so kwant can start with no cloud account.</p></li>
-      <li id="dictation-local" class="span3"><h3>Dictation without an OpenAI key</h3><p>The mic can install <strong>Whisper</strong>, a small speech model, on the computer kwant runs on. You see the words while you speak, and recordings never leave that computer. Install it from the mic or in <strong>Settings › This space › Apps &amp; accounts › Dictation</strong>; <strong>Remove</strong> takes it off again.</p></li>
-      <li id="dev-map" class="span3"><h3>A map of each project</h3><p>With Dev mode on, the Dev desk has a <strong>Map</strong> tab: the repo's parts in plain words, how they call each other, which ones touch money, production or secrets, which bots work where, and the folders and repos the code depends on. Press <strong>Draw the map</strong> and the project's lead bot reads the repo; nothing is run.</p></li>
       <li id="pocket-share" class="span3"><h3>Share a pocket app</h3><p><strong>Share</strong> on a pocket app’s card opens its QR code, the join link and an invite message you can edit and copy. <strong>Try as a guest</strong> shows you the guest page the way guests see it, without joining, and nothing you do there counts. After <strong>Make it</strong>, both turn on as soon as the new pocket app is ready.</p></li>
       <li id="fixes-0109" class="span3"><h3>Smaller changes in 0.10.9</h3><p>With Dev mode on, a Framework team with two paths (such as BMad Method) no longer always runs every step: when a change starts, the lead picks All steps or Fewer steps, and a small fix can take the shorter path. A model server on port 8000, such as vLLM, no longer stops Laya routing: kwant’s own Laya moves to a free port. Imported pocket apps now tell guests they came from an app file the host added, instead of naming whoever wrote the file. The pre-push card now marks a semgrep error that holds the push, instead of saying it doesn't block; semgrep warnings still don't block.</p></li>
     </ul>
