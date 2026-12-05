@@ -11,6 +11,7 @@ import { UndoNotice } from './UndoNotice';
 import { useUndoableDelete } from '../undoDelete';
 import { KIT_TOO_BIG, MAX_KIT_FILE_BYTES, PocketApiError, kitApi, pocketApi, type PocketCard, type SavedKit, type SavedKits } from '../pocketApi';
 import { MadeChips, MadeSection, madeView, useMadeApp } from './results/PocketMade';
+import { ShareButtons } from './PocketShareSheet';
 
 const btnBase =
   'inline-flex items-center justify-center gap-1.5 rounded-xl font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-300';
@@ -55,6 +56,12 @@ export const MadeCard: React.FC<{ pocket: PocketCard }> = ({ pocket }) => {
         {app.versions && <MadeChips view={madeView(app.versions)} />}
       </header>
       <MadeSection code={pocket.code} app={app} joinUrl={join} />
+      {/* kg1b: Share and Try as a guest once a version is live; only these buttons are added (Iris owns the card's look). */}
+      {live !== null && (
+        <div className="flex flex-wrap gap-2" data-share-entry>
+          <ShareButtons pocket={{ code: pocket.code, title: pocket.title, kit: pocket.kit, opens_at: pocket.opens_at }} className={btnSmall} />
+        </div>
+      )}
     </section>
   );
 };

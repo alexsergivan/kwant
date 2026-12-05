@@ -389,3 +389,51 @@ test('Take me there on a phone page with no perch, "?" or composer (Inbox, Missi
   assert.equal(document.activeElement, r.host.querySelector('#main-pane'));
   r.done();
 });
+
+test('pip-smarter P3: a chip and a typed question both tell Pip which screen the panel is about (guide_screen)', async () => {
+  localStorage.clear();
+  const sent = [];
+  const before = g.fetch;
+  g.fetch = g.window.fetch = async (url, init) => {
+    if (url === '/api/chat/send') sent.push(JSON.parse(init.body));
+    return { ok: true, json: async () => [] };
+  };
+  const screen = { id: 'chat/channel', path: ['#general'] };
+  const r = mount();
+  m.flushSync(() => r.root.render(h('div', null, h(m.GuideHelpButton, { guide, phone: false }), h(m.GuideLayer, { guide, phone: false, screen, version: '0.10.7', onOpenChat() {}, onRemove: async () => null }))));
+  m.flushSync(() => r.host.querySelector('[data-guide-help]').click());
+  await settle(5);
+  assert.match(r.host.querySelector('[data-guide-panel]').textContent, /About: #general/);
+  const chip = [...r.host.querySelectorAll('[data-guide-chips] button')].find((b) => b.textContent === 'Who answers here?');
+  m.flushSync(() => chip.click());
+  await settle(5);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].kwant_id, 'pip1');
+  assert.equal(sent[0].prompt, 'Who answers here?');
+  assert.deepEqual(sent[0].guide_screen, { id: 'chat/channel', path: ['#general'] });
+  // A typed question carries the same screen; the prompt stays only what the person wrote.
+  const field = r.host.querySelector('[aria-label="Ask Pip"]');
+  const setValue = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+  m.flushSync(() => {
+    setValue.call(field, 'How do I clear it?');
+    field.dispatchEvent(new window.Event('input', { bubbles: true }));
+  });
+  m.flushSync(() => r.host.querySelector('[data-guide-panel] form').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })));
+  await settle(5);
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].prompt, 'How do I clear it?');
+  assert.deepEqual(sent[1].guide_screen, { id: 'chat/channel', path: ['#general'] });
+  m.flushSync(() => m.closeGuidePanel());
+  r.done();
+  g.fetch = g.window.fetch = before;
+});
+
+test('pip-smarter P3: guide_screen fits the server contract, so a long channel name never drops the screen', () => {
+  const long = '#' + 'a'.repeat(60);
+  const out = m.guideScreenBody({ id: 'chat/channel', path: [long] });
+  assert.equal(out.id, 'chat/channel');
+  assert.equal([...out.path[0]].length, 40);
+  assert.ok(out.path[0].endsWith('…'));
+  assert.deepEqual(m.guideScreenBody({ id: 'settings/app/bots', path: ['Settings', 'All spaces', 'Bots'] }), { id: 'settings/app/bots', path: ['Settings', 'All spaces', 'Bots'] });
+  assert.deepEqual(m.guideScreenBody({ id: 'x', path: [' ', 'a', 'b', 'c', 'd', 'e', 'f', 'g'] }).path, ['a', 'b', 'c', 'd', 'e', 'f']);
+});

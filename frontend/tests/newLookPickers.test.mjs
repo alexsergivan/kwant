@@ -43,6 +43,17 @@ after(() => { for (const d of mounted) d(); dom.window.close(); });
 beforeEach(() => { for (const d of [...mounted]) d(); localStorage.clear(); routes = {}; });
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const act = async (fn) => { m.flushSync(fn); await tick(); await tick(); };
+// The picker and Skills sheet are a lazy chunk (ui-perf), so under a busy full run
+// they can take more than a tick to appear: wait for the element, up to ~2 s.
+const waitFor = async (sel) => {
+  for (let i = 0; i < 200; i++) {
+    const el = document.querySelector(sel);
+    if (el) return el;
+    await act(() => {});
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  return null;
+};
 const mount = async (el) => {
   const host = document.createElement('div');
   document.body.append(host);
@@ -274,7 +285,7 @@ test('composer: a bot chat shows Skills and Model chips; the Model chip opens th
   assert.ok(modelChip);
   assert.match(modelChip.textContent, /Claude Opus/);
   await act(() => click(modelChip));
-  await act(() => {});
+  await waitFor('[data-model-row="claude:haiku"]');
   const dlg = document.querySelector('[data-name="big-model-picker"]');
   assert.ok(dlg);
   await act(() => click(dlg.querySelector('[data-model-row="claude:haiku"]')));
@@ -287,7 +298,7 @@ test('composer: the catalog route missing (404) still opens the picker, with bla
   routes = { '/api/models/catalog': 404 };
   const { host, done } = await mount(h(m.ChatView, chatProps({ onSetBotModel: noop })));
   await act(() => click(host.querySelector('[data-model-chip]')));
-  await act(() => {});
+  await waitFor('[data-model-row="claude:opus"]');
   const dlg = document.querySelector('[data-name="big-model-picker"]');
   assert.ok(dlg.querySelector('[data-model-row="claude:opus"]'));
   assert.doesNotMatch(dlg.textContent, /\$\d/);

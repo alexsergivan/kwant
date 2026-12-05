@@ -1,28 +1,30 @@
+import type { StatusKind } from '../statusLine';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { HardHat, useDevModeOn } from './DevModeSwitch';
 import { isKwantWorking, lastRunOf, liveRunOf, subscribeKwant } from '../kwantActivity';
 import { badgeUsageFor, modelBadgeFor, modelBadgeSize, type ModelBadge } from '../engines';
 import { badgeBotOf, badgeEngines, badgeProfiles, subscribeBadgeData } from '../modelBadgeData';
 import { EngineMark } from './EngineMark';
-import { AvatarMoodMark, useKwantMood, useKwantNotices } from './AvatarMood';
+import { useKwantMood, useKwantNotices } from './AvatarMood';
 import { smallMark } from '../avatarMarks';
 import { moodLabel, restingUntilOf, type Mood } from '../kwantMood';
-import { STATUS_DOT, STATUS_PRIORITY, statusText, type BotStatus } from '../botStatus';
+import { STATUS_PRIORITY, statusText, type BotStatus } from '../botStatus';
 import { avatarStyleFor, botLooksRev, subscribeBotLooks } from '../botLooks';
 import { MOOD_FACE, cellFill, eyeCells, faceMood, mouthCells, twitchFor, type Cell, type Eyes, type Mouth } from '../avatarFaces';
 import { landAvatar, lifeMood, registerLife, type LifeQuirk, type LifeZone } from '../avatarLife';
+import { buddyEyeCells, buddyFace, buddyLayers, buddyMouthCells, buddyTwitch, fillOf as buddyFill, type BuddyCell } from '../buddies';
 
 interface ModernAvatarProps {
   /** The bot's avatar style, or a title or name hint; a known bot's saved style wins over a hint. */
   role?: string;
   name?: string;
   size?: number; // pixel diameter
-  /** Draws the status dot; a bot with a running turn shows Working even if this lags behind. */
+  /** The bot's status: needs you shows the waiting ring; a running turn shows Working even if this lags behind. */
   status?: BotStatus;
   className?: string;
   /** The kwant this avatar shows; it animates while that kwant is working on a turn. */
   kwantId?: string;
-  /** The AI model badge (bottom-left) on avatars of 24 px and up; off for reply avatars in the chat. */
+  /** Names the AI model in the avatar's tooltip (the badge left the tile in the new look); off for reply avatars. */
   modelBadge?: boolean;
   /** Eyes shut and still: the empty chat while nothing can run yet (first-screen E). */
   asleep?: boolean;
@@ -49,6 +51,13 @@ interface ModernAvatarProps {
    * only when the face is "finished" (a failed or stopped reply stays still). Fires once per mount.
    */
   land?: number;
+  /** A finished piece of work the person hasn't seen yet: the tile wears the holo ring (earned). */
+  done?: boolean;
+  /**
+   * The kind of the <StatusLine> shown next to this avatar. When set, the ring follows it and nothing else, so the ring
+   * and the word always say the same state (working and waiting rings, holo only on Done). 'none' keeps the tile bare.
+   */
+  lineKind?: StatusKind | 'none';
 }
 
 const noopUnsubscribe = () => undefined;
@@ -186,9 +195,6 @@ export interface Creature {
   accessory: Accessory;
 }
 
-const FRAME = '#4a3f8a';
-const PANEL = '#15112e';
-const SCAN = '#0d0a1f';
 const INK = '#1b1033';
 const BLUSH = '#ff6b81';
 
@@ -360,14 +366,6 @@ function pickCreature(role: string, name: string): Creature {
 const px = (x: number, y: number, w: number, h: number, fill: string, key?: string) => (
   <rect key={key ?? `${x}-${y}-${w}-${h}-${fill}`} x={x} y={y} width={w} height={h} fill={fill} />
 );
-
-// Stepped octagon frame, as unions of rects
-const FRAME_FILL: Array<[number, number, number, number]> = [
-  [6, 2, 14, 22],
-  [4, 3, 18, 20],
-  [3, 4, 20, 18],
-  [2, 6, 22, 14],
-];
 
 // The top hat's side shade: sprite art, a step below the violet palette's light (#e1d6ff).
 const HAT_SHADE = '#c9b8f7';
@@ -751,10 +749,66 @@ export const guestCreature = (id: string | null | undefined): Creature => {
 };
 
 
+/** Lantern ring sizes (tokens.json > avatar.ring): the holo ring is 1.5 / 2 / 2.5 px at 24 / 32 / 48+ px. */
+export const holoRingWidth = (size: number): number => (size >= 48 ? 2.5 : size >= 32 ? 2 : 1.5);
+/** The buddy art is a whole number of px per cell: 12, 24, 36, 48 ... (below 24 px the art is the avatar). */
+/** Rigel S3: a tile is 24, 32, 48 or 96 px (tokens.json > avatar.sizes). Any other size from 24 up snaps to the
+ *  nearest of those, a tie going to the larger one (28 is 32, so the dev hat's 28 px rule still holds). Under 24 px
+ *  the plain face keeps its own size. */
+export const AVATAR_SIZES = [24, 32, 48, 96] as const;
+export const snapAvatarSize = (size: number): number =>
+  size < 24 ? size : AVATAR_SIZES.reduce((best, s) => (Math.abs(s - size) <= Math.abs(best - size) ? s : best), AVATAR_SIZES[0]);
+export const buddyArtSize = (size: number): number => (size < 24 ? size : Math.max(12, Math.floor(size / 12) * 12));
+export type AvatarRing = 'working' | 'waiting' | 'done';
+/** A status line's kind as the avatar's ring: Stuck and Standing by wear none. */
+const LINE_RING: Record<StatusKind | 'none', AvatarRing | undefined> = { working: 'working', waiting: 'waiting', done: 'done', stuck: undefined, standing: undefined, none: undefined };
+
+const cellKey = ([x, y, w, h]: BuddyCell, i: number, prefix: string) => `${prefix}${x}-${y}-${w}-${h}-${i}`;
+const rect = (c: Creature, cell: BuddyCell, key: string, className?: string) => (
+  <rect key={key} x={cell[0]} y={cell[1]} width={cell[2]} height={cell[3]} fill={buddyFill(c, cell[4])} className={className} />
+);
+const rects = (c: Creature, cells: BuddyCell[], prefix: string) => cells.map((cell, i) => rect(c, cell, cellKey(cell, i, prefix)));
+
+/**
+ * The buddy on its 12-grid, with a mood's face. With `life`, the hidden frames the shared clock switches (closed, glances,
+ * perk, happy) and the twitch frame are drawn too, as on the 26-grid art.
+ */
+export function renderBuddy(c: Creature, o: FaceOptions = {}) {
+  const { base, front } = buddyLayers(c);
+  const f = MOOD_FACE[faceMood(o.mood)];
+  const tw = o.life ? buddyTwitch(c) : null;
+  const hidden = (cell: BuddyCell) => !!tw?.hide.some(([x, y, w, h]) => cell[0] === x && cell[1] === y && cell[2] === w && cell[3] === h);
+  const draw = (cells: BuddyCell[], prefix: string) =>
+    cells.map((cell, i) => rect(c, cell, cellKey(cell, i, prefix), tw && hidden(cell) ? 'kw-tw-hide' : undefined));
+  const face = (e: Eyes, m: Mouth | null, k: string) => (
+    <g key={k} className={`kw-life kw-life-${k}`}>
+      {rects(c, buddyEyeCells(c, e), `${k}e`)}
+      {m && rects(c, buddyMouthCells(c, m), `${k}m`)}
+    </g>
+  );
+  const out: React.ReactElement[] = [...draw(base, 'b')];
+  if (o.life) {
+    out.push(
+      <g key="face-eyes" className="kw-face-eyes">{rects(c, buddyEyeCells(c, f.eyes), 'fe')}</g>,
+      <g key="face-mouth" className="kw-face-mouth">{rects(c, buddyMouthCells(c, f.mouth), 'fm')}</g>,
+      face('closed', null, 'closed'),
+      face('glanceL', null, 'glanceL'),
+      face('glanceR', null, 'glanceR'),
+      face('wide', 'o', 'perk'),
+      face('happy', 'grin', 'happy'),
+    );
+  } else {
+    out.push(...rects(c, buddyFace(c, f), 'f'));
+  }
+  out.push(...draw(front, 'a'));
+  if (tw) out.push(<g key="twitch" className="kw-life kw-life-twitch">{rects(c, tw.add, 'tw')}</g>);
+  return out;
+}
+
 export const ModernAvatar: React.FC<ModernAvatarProps> = ({
   role,
   name = '',
-  size = 36,
+  size: asked = 32,
   status,
   className = '',
   kwantId,
@@ -765,35 +819,53 @@ export const ModernAvatar: React.FC<ModernAvatarProps> = ({
   face = 'mood',
   life,
   land,
+  done = false,
+  lineKind,
 }) => {
+  const size = snapAvatarSize(asked);
   const turnWorking = useKwantWorking(kwantId);
   const working = moodOverride ? moodOverride === 'working' : turnWorking;
   // Never green (or idle grey) while a turn runs: the turn stream wins over a stale status.
   const shown = status && working && STATUS_PRIORITY.indexOf(status) > STATUS_PRIORITY.indexOf('working') ? 'working' : status;
-  // The mood (thinking, finished, failed, needs you, resting) adds a pixel mark and its own words.
   const kwantMood = useKwantMood(kwantId);
   const mood: Mood = moodOverride ?? kwantMood;
   const notices = useKwantNotices(kwantId);
-  // An older reply row (face="plain") shows no live mood: no plate, no ring, no resting tint, no mood words. Only each
-  // bot's newest reply row carries the mood (Mira, 0.9.57 media: older rows kept the live mood mark).
+  // An older reply row (face="plain") shows no live mood: no ring, no resting tint, no mood words. Only each bot's newest
+  // reply row carries the mood.
   const plain = face === 'plain';
   const shownMood: Mood = plain ? 'idle' : mood;
   const ringOn = working && !plain;
   const moodText = moodTextOverride ?? moodLabel(shownMood, name, restingUntilOf(kwantId));
-  const label = moodText ?? (shown ? statusText(name, shown) : name ? (ringOn ? `${name} is working…` : name) : undefined);
+  // Rigel S2: with a StatusLine beside it the avatar names only the bot; the line says the state, in the five words.
+  const label = lineKind !== undefined
+    ? (moodTextOverride ?? name)
+    : (moodText ?? (shown ? statusText(name, shown) : name ? (ringOn ? `${name} is working…` : name) : undefined));
+  // Provider and model left the tile (new look D): the avatar's tooltip still names them.
+  const badge = useModelBadge(modelBadge ? kwantId : undefined);
+  const tip = badge && label ? `${label}\n${badge.label}` : (label ?? badge?.label);
   // Same bot, same look in every place: re-reads when the app's bot list changes.
   useSyncExternalStore(subscribeBotLooks, botLooksRev, botLooksRev);
   const creature = creatureFor(role, name, kwantId);
-  // Dev mode: every bot avatar of 28 px and up wears the hard hat (top-left, clear of the status dot).
+  // Dev mode: every bot avatar of 28 px and up wears the hard hat (top-left).
   const devOn = useDevModeOn();
   const hat = devOn && !!kwantId && size >= 28;
-  // At tiny sizes the frame would dominate, so zoom in on the creature alone
-  const framed = size > 20;
-  // Small framed avatars enlarge the creature so it stays readable
-  const compact = framed && size < 48;
+  // The tinted squircle from 24 px (tokens.json > avatar.sizes); smaller avatars are the buddy alone.
+  const tiled = size >= 24;
+  // One ring at a time: waiting for you beats working beats done. None under 24 px or on an older reply row.
+  const ring: AvatarRing | undefined = !tiled || plain
+    ? undefined
+    : lineKind !== undefined
+      ? LINE_RING[lineKind]
+    : shownMood === 'needs_you' || shown === 'needs_you'
+      ? 'waiting'
+      : ringOn || shown === 'working'
+        ? 'working'
+        : done || shownMood === 'finished'
+          ? 'done'
+          : undefined;
   // Living avatars: the face follows the mood (a plain face on the chat's older reply rows); life only from 24 px.
   const faced = faceMood(shownMood);
-  const lifeOn = !!life && framed && size >= 24 && !asleep;
+  const lifeOn = !!life && tiled && !asleep;
   const rootRef = useRef<HTMLDivElement>(null);
   const quirk = quirkOf(creature);
   useEffect(() => {
@@ -813,62 +885,58 @@ export const ModernAvatar: React.FC<ModernAvatarProps> = ({
     if (lifeOn && rootRef.current) lifeMood(rootRef.current, faced);
   }, [faced, lifeOn]);
   // The eyes a blink or sleep covers: whatever eyes the face draws now.
-  const shownEyes = eyeCells(creature, MOOD_FACE[faced].eyes);
+  const shownEyes = buddyEyeCells(creature, MOOD_FACE[faced].eyes);
   const lids = (prefix: string) => [
-    ...shownEyes.map(([x, y, w, h], i) => px(x, y, w, h, creature.body, `${prefix}c${i}`)),
-    ...eyeCells(creature, 'closed').map(([x, y, w, h], i) => px(x, y, w, h, creature.shade, `${prefix}l${i}`)),
+    ...shownEyes.map((cell, i) => rect(creature, [cell[0], cell[1], cell[2], cell[3], 'body'], `${prefix}c${i}`)),
+    ...rects(creature, buddyEyeCells(creature, 'closed'), `${prefix}l`),
   ];
+  const art = buddyArtSize(size);
+  const style = {
+    width: size,
+    height: size,
+    '--kw-bd-body': buddyFill(creature, 'body'),
+    '--kw-bd-rw': `${holoRingWidth(size)}px`,
+  } as React.CSSProperties;
 
   return (
     <div
       ref={rootRef}
       data-life-zone={lifeOn ? life : undefined}
-      className={`kw-avatar relative inline-flex flex-shrink-0 select-none ${size < 36 ? 'kw-avatar-sm' : ''} ${ringOn ? 'kw-avatar-working' : ''} ${shownMood === 'resting' ? 'kw-avatar-resting' : ''} ${className}`}
-      style={{ width: size, height: size }}
-      title={label}
+      className={`kw-avatar kw-bd relative inline-grid place-items-center flex-shrink-0 select-none ${size < 36 ? 'kw-avatar-sm' : ''} ${ring === 'working' ? 'kw-avatar-working' : ''} ${shownMood === 'resting' ? 'kw-avatar-resting' : ''} ${className}`}
+      style={style}
+      title={tip}
       role={moodTextOverride ? 'img' : undefined}
       aria-label={moodTextOverride}
+      data-tile={tiled ? '' : undefined}
+      data-state={ring}
       data-working={ringOn || undefined}
       data-status={shown}
       data-mood={shownMood === 'idle' ? undefined : shownMood}
     >
-      {ringOn && <span className="kw-avatar-ring" aria-hidden="true" />}
       <svg
-        viewBox={framed ? '0 0 26 26' : '5 2.5 16 17'}
-        className="w-full h-full"
+        viewBox="0 0 12 12"
+        width={art}
+        height={art}
+        className="kw-bd-art block"
         style={{ imageRendering: 'pixelated', shapeRendering: 'crispEdges' }}
         aria-hidden="true"
       >
-        {framed && FRAME_FILL.map(([x, y, w, h]) => px(x - 1, y - 1, w + 2, h + 2, FRAME, `fo-${x}-${y}`))}
-        {framed && FRAME_FILL.map(([x, y, w, h]) => px(x, y, w, h, PANEL, `fi-${x}-${y}`))}
-        {/* Hide scanlines at small sizes, where they'd just muddy the colors */}
-        {size >= 28 &&
-          Array.from({ length: 16 }, (_, i) => (
-            <rect key={`scan-${i}`} x={3.5} y={4.5 + i} width={19} height={0.25} fill={SCAN} />
-          ))}
-        <g transform={compact ? 'translate(13 13.2) scale(1.2) translate(-13 -12)' : undefined}>
-          <g className="kw-avatar-body">
-            {renderCreature(creature, { mood: faced, life: lifeOn }).filter((r) => framed && !compact || r.key !== 'shadow')}
-            {asleep && <g data-asleep>{lids('sl')}</g>}
-            {/* One blink when the person sends this bot a message: the eyes close for 160 ms. */}
-            {!asleep && notices > 0 && (
-              <g key={notices} className="kw-avatar-blink">
-                {lids('bl')}
-              </g>
-            )}
-          </g>
+        <g className="kw-avatar-body">
+          {renderBuddy(creature, { mood: faced, life: lifeOn })}
+          {/* Working blinks about every 5 s (CSS); never under reduced motion. */}
+          {ring === 'working' && !asleep && <g className="kw-bd-lids">{lids('wl')}</g>}
+          {asleep && <g data-asleep>{lids('sl')}</g>}
+          {/* One blink when the person sends this bot a message: the eyes close for 160 ms. */}
+          {!asleep && notices > 0 && (
+            <g key={notices} className="kw-avatar-blink">
+              {lids('bl')}
+            </g>
+          )}
         </g>
       </svg>
-      <AvatarMoodMark mood={shownMood} size={size} />
       {hat && <HardHat />}
-      {modelBadge && kwantId && modelBadgeSize(size) !== null && <AvatarModelBadge kwantId={kwantId} size={size} />}
-      {/* No status dot under 24 px: no caller passes one today, and on a 20 px face it would cover the mouth. */}
-      {shown && (
-        <>
-          {size >= 24 && <span className={`absolute rounded-full ring-2 ring-zinc-950 ${smallMark(size, 'status') ? 'w-2 h-2 -bottom-px -right-px' : 'bottom-0 right-0 w-2.5 h-2.5'} ${STATUS_DOT[shown]}`} aria-hidden="true" />}
-          <span className="sr-only">{label}</span>
-        </>
-      )}
+      {/* The ring is told in words by the StatusLine beside the avatar; only a given status reads out here (as before). */}
+      {shown && label && <span className="sr-only">{label}</span>}
     </div>
   );
 };

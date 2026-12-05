@@ -6,6 +6,9 @@
 //! df3b adds two nullable columns, `gate` (the person's approval a step waits for) and
 //! `gate_note` (what the person asked to change); [`FRAMEWORK_CHANGES_GATE_DOWN`] drops them.
 //!
+//! df6c adds one nullable column, `path_by` (who set the change's path, see [`Change::path_by`]);
+//! [`FRAMEWORK_CHANGES_PATH_BY_DOWN`] drops it. A row without it reads as [`PATH_BY_PERSON`].
+//!
 //! A change is written by `crate::server::stage_engine` only. Changing a team's Framework later
 //! never touches a change already started: the change keeps the `framework_id` it started with.
 
@@ -21,6 +24,19 @@ pub const FRAMEWORK_CHANGES_DOWN: &str = "DROP INDEX IF EXISTS idx_framework_cha
 /// Undoes df3b's two gate columns (SQLite 3.35+ `DROP COLUMN`); the rest of the table stays.
 pub const FRAMEWORK_CHANGES_GATE_DOWN: &str = "ALTER TABLE framework_changes DROP COLUMN gate; \
     ALTER TABLE framework_changes DROP COLUMN gate_note;";
+
+/// Undoes df6c's `path_by` column; the rest of the table stays.
+pub const FRAMEWORK_CHANGES_PATH_BY_DOWN: &str = "ALTER TABLE framework_changes DROP COLUMN path_by;";
+
+/// df6c, [`Change::path_by`]: the path was set when the change started (the person picked it on
+/// the composer, or the Framework has one path). Also what a row from before df6c reads as.
+pub const PATH_BY_PERSON: &str = "person";
+/// df6c: the person left the path to the lead ("Lead picks"); the change runs "all" until the
+/// lead's first reply says `Path: Fewer steps` or `Path: All steps`.
+pub const PATH_BY_LEAD: &str = "lead";
+/// df6c: the lead had its say (its first reply, with or without a `Path:` line) or a step moved
+/// first; the path never changes again.
+pub const PATH_BY_LEAD_PICKED: &str = "lead_picked";
 
 /// df3b: the person's approval a step waits for. While it is set, that step is "waiting" and the
 /// steps after it don't start.
@@ -61,6 +77,9 @@ pub struct Change {
     pub stop_mode: String,
     /// "all" or "fewer".
     pub path: String,
+    /// df6c: who set `path`: [`PATH_BY_PERSON`], [`PATH_BY_LEAD`] (the lead still picks) or
+    /// [`PATH_BY_LEAD_PICKED`].
+    pub path_by: String,
     /// One line on why it runs kwant default instead of the team's Framework.
     pub fallback_reason: Option<String>,
     pub steps: Vec<StepState>,
@@ -100,6 +119,8 @@ pub struct NewChange {
     pub framework_id: String,
     pub stop_mode: String,
     pub path: String,
+    /// df6c: [`PATH_BY_PERSON`] or [`PATH_BY_LEAD`].
+    pub path_by: String,
     pub fallback_reason: Option<String>,
     pub steps: Vec<StepState>,
 }
@@ -125,10 +146,11 @@ struct Row {
     updated_at: DateTime<Utc>,
     gate: Option<String>,
     gate_note: Option<String>,
+    path_by: Option<String>,
 }
 
 const COLUMNS: &str = "change_id, team_id, lead_bot_id, context_id, message_id, title, framework_id, stop_mode, path, \
-    fallback_reason, steps, branch, pr_number, tests_passed, closed_at, created_at, updated_at, gate, gate_note";
+    fallback_reason, steps, branch, pr_number, tests_passed, closed_at, created_at, updated_at, gate, gate_note, path_by";
 
 fn from_row(r: Row) -> Change {
     Change {
@@ -141,6 +163,7 @@ fn from_row(r: Row) -> Change {
         framework_id: r.framework_id,
         stop_mode: r.stop_mode,
         path: r.path,
+        path_by: r.path_by.unwrap_or_else(|| PATH_BY_PERSON.into()),
         fallback_reason: r.fallback_reason,
         steps: serde_json::from_str(&r.steps).unwrap_or_default(),
         branch: r.branch,
@@ -182,7 +205,8 @@ impl Database {
         .execute(&self.pool)
         .await?;
         // df3b: two nullable columns, added once (a df3a database has the table without them)
-        for col in ["gate", "gate_note"] {
+        // df6c: `path_by`, the same way
+        for col in ["gate", "gate_note", "path_by"] {
             let have: Option<(String,)> = sqlx::query_as("SELECT name FROM pragma_table_info('framework_changes') WHERE name = ?")
                 .bind(col)
                 .fetch_optional(&self.pool)
@@ -207,6 +231,7 @@ impl Database {
             framework_id: new.framework_id.clone(),
             stop_mode: new.stop_mode.clone(),
             path: new.path.clone(),
+            path_by: new.path_by.clone(),
             fallback_reason: new.fallback_reason.clone(),
             steps: new.steps.clone(),
             branch: None,
@@ -218,7 +243,7 @@ impl Database {
             gate: None,
             gate_note: None,
         };
-        sqlx::query(&format!("INSERT INTO framework_changes ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"))
+        sqlx::query(&format!("INSERT INTO framework_changes ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"))
             .bind(&change.change_id)
             .bind(&change.team_id)
             .bind(&change.lead_bot_id)
@@ -238,6 +263,7 @@ impl Database {
             .bind(change.updated_at)
             .bind(gate_json(&change.gate))
             .bind(&change.gate_note)
+            .bind(&change.path_by)
             .execute(&self.pool)
             .await?;
         Ok(change)
@@ -274,12 +300,13 @@ impl Database {
         Ok(rows.into_iter().map(from_row).collect())
     }
 
-    /// Writes what moves on a change: its steps, branch, pull request, test result, gate and end.
-    /// The Framework, stop choice and path it started with are never rewritten.
+    /// Writes what moves on a change: its steps, branch, pull request, test result, gate and end,
+    /// and (df6c) its path and who set it, which only the lead's pick moves. The Framework and
+    /// stop choice it started with are never rewritten.
     pub async fn update_framework_change(&self, c: &Change) -> Result<(), DbError> {
         sqlx::query(
             "UPDATE framework_changes SET steps = ?, branch = ?, pr_number = ?, tests_passed = ?, closed_at = ?, updated_at = ?, \
-             gate = ?, gate_note = ? WHERE change_id = ?",
+             gate = ?, gate_note = ?, path = ?, path_by = ? WHERE change_id = ?",
         )
         .bind(serde_json::to_string(&c.steps).unwrap_or_else(|_| "[]".into()))
         .bind(&c.branch)
@@ -289,6 +316,8 @@ impl Database {
         .bind(c.updated_at)
         .bind(gate_json(&c.gate))
         .bind(&c.gate_note)
+        .bind(&c.path)
+        .bind(&c.path_by)
         .bind(&c.change_id)
         .execute(&self.pool)
         .await?;
@@ -335,6 +364,7 @@ mod tests {
             framework_id: "kwant".into(),
             stop_mode: "before_build".into(),
             path: "all".into(),
+            path_by: PATH_BY_PERSON.into(),
             fallback_reason: None,
             steps: vec![step("plan", "now"), step("build", "upcoming")],
         }
@@ -466,6 +496,61 @@ mod tests {
         assert!(cols(&db).await.is_empty());
         let n: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM framework_changes").fetch_one(&db.pool).await.unwrap();
         assert_eq!(n.0, 2, "the down migration keeps the changes");
+    }
+
+    /// df6c: `path_by` is added to an older table, nullable; a row from before it reads as
+    /// "person"; the lead's pick (path and who set it) is written and read back; its down migration
+    /// drops only it.
+    #[tokio::test]
+    async fn the_path_by_column_is_added_to_an_older_table_and_the_leads_pick_is_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        sqlx::raw_sql(FRAMEWORK_CHANGES_PATH_BY_DOWN).execute(&db.pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO framework_changes (change_id, team_id, lead_bot_id, context_id, title, framework_id, stop_mode, steps, created_at, updated_at) \
+             VALUES ('old', 't1', 'lead', 'ch9', 'Old', 'bmad', 'before_build', '[]', '2026-12-01T10:00:00Z', '2026-12-01T10:00:00Z')",
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let col = |db: &Database| {
+            let pool = db.pool.clone();
+            async move {
+                let rows: Vec<(String, i64)> =
+                    sqlx::query_as("SELECT name, \"notnull\" FROM pragma_table_info('framework_changes') WHERE name = 'path_by'").fetch_all(&pool).await.unwrap();
+                rows
+            }
+        };
+        assert!(col(&db).await.is_empty());
+        db.migrate_framework_changes().await.unwrap();
+        db.migrate_framework_changes().await.unwrap();
+        assert_eq!(col(&db).await, [("path_by".to_string(), 0)], "added once, nullable");
+        let old = db.framework_change("old").await.unwrap().unwrap();
+        assert_eq!((old.path.as_str(), old.path_by.as_str()), ("all", PATH_BY_PERSON), "an older change reads as the person's path");
+
+        let mut new = new_change("t1", "ch1");
+        new.framework_id = "bmad".into();
+        new.path_by = PATH_BY_LEAD.into();
+        let mut c = db.create_framework_change(&new).await.unwrap();
+        assert_eq!(db.framework_change(&c.change_id).await.unwrap().unwrap().path_by, PATH_BY_LEAD);
+        c.path = "fewer".into();
+        c.path_by = PATH_BY_LEAD_PICKED.into();
+        c.steps = vec![step("build", "now")];
+        db.update_framework_change(&c).await.unwrap();
+        let back = db.framework_change(&c.change_id).await.unwrap().unwrap();
+        assert_eq!((back.path.as_str(), back.path_by.as_str()), ("fewer", PATH_BY_LEAD_PICKED));
+        assert_eq!(back.steps, c.steps);
+        // The CHECK still holds: no third path
+        c.path = "some".into();
+        assert!(db.update_framework_change(&c).await.is_err());
+
+        sqlx::raw_sql(FRAMEWORK_CHANGES_PATH_BY_DOWN).execute(&db.pool).await.unwrap();
+        assert!(col(&db).await.is_empty());
+        let n: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM framework_changes").fetch_one(&db.pool).await.unwrap();
+        assert_eq!(n.0, 2, "the down migration keeps the changes");
+        let gate: Vec<(String,)> =
+            sqlx::query_as("SELECT name FROM pragma_table_info('framework_changes') WHERE name IN ('gate', 'gate_note')").fetch_all(&db.pool).await.unwrap();
+        assert_eq!(gate.len(), 2, "df3b's columns stay");
     }
 
     #[tokio::test]

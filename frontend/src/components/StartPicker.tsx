@@ -1,12 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { Key, LogIn } from 'lucide-react';
+import { Key, LogIn, Server } from 'lucide-react';
 import { EngineInfo, INSTALL_URL } from '../engines';
 import { playSfx } from '../audio/chiptune';
 import { ClaudeSignIn } from './ClaudeSignIn';
 import { EngineInstall } from './EngineInstall';
-import { NewKeyAccountForm } from './EngineAccounts';
+import { CustomServerForm, NewKeyAccountForm } from './EngineAccounts';
 
-export type StartChoice = 'claude' | 'codex' | 'key';
+export type StartChoice = 'claude' | 'codex' | 'key' | 'local';
 
 const KEY_PROVIDERS = [
   { card: 'anthropic_api', label: 'Anthropic' },
@@ -19,6 +19,7 @@ const CHOICES: Array<{ id: StartChoice; title: string; hint: string; Icon: typeo
   { id: 'claude', title: 'Sign in with Claude', hint: 'Uses your Claude Pro or Max plan', Icon: LogIn },
   { id: 'codex', title: 'Sign in with ChatGPT', hint: 'Through Codex, with your ChatGPT plan', Icon: LogIn },
   { id: 'key', title: 'Paste an API key', hint: 'Anthropic, OpenAI, xAI or Mistral', Icon: Key },
+  { id: 'local', title: 'Use your own model server', hint: 'llama.cpp, vLLM, LM Studio or similar', Icon: Server },
 ];
 
 /** Inline `code` in an engine's hint like "Not signed in: run `codex login`". */
@@ -33,7 +34,7 @@ const withCode = (text: string) =>
     ),
   );
 
-/** Settings when nothing can run yet: three ways to start, one opened at a time. */
+/** Settings when nothing can run yet: four ways to start, one opened at a time. */
 export const StartPicker: React.FC<{
   engines: EngineInfo[];
   onSignedIn: () => void;
@@ -106,6 +107,7 @@ export const StartPicker: React.FC<{
           <NewKeyAccountForm card={keyCard} onCancel={() => setChoice(null)} onCreated={onKeyAdded} />
         </div>
       );
+    if (choice === 'local') return <CustomServerForm onCancel={() => setChoice(null)} onSaved={onKeyAdded} />;
     return null;
   };
 
@@ -115,7 +117,7 @@ export const StartPicker: React.FC<{
         <h4 className="text-meta font-semibold text-zinc-100">Pick one to start</h4>
         <p className="text-meta text-zinc-400">Your bots answer once one of these works. You can add more later.</p>
       </div>
-      <div role="radiogroup" aria-label="How to start" className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+      <div role="radiogroup" aria-label="How to start" className="grid grid-cols-1 sm:grid-cols-2 gap-2">
         {CHOICES.map(({ id, title, hint, Icon }) => (
           <button
             key={id}
