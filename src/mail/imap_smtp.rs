@@ -150,11 +150,14 @@ impl ImapSmtp {
 
     fn transport(&self) -> Result<AsyncSmtpTransport<Tokio1Executor>, MailError> {
         let host = self.cfg.smtp.host.trim();
+        // A server on this computer with its own certificate (Proton Bridge) is accepted
+        // whole, as src/zombie/imap.rs does for reading: its certificate rarely names
+        // 127.0.0.1. Any other host keeps full certificate and name checks.
+        let own_cert = self.cfg.accept_invalid_certs && crate::zombie::imap::is_loopback(host);
         let tls = || {
             TlsParameters::builder(host.to_string())
-                .dangerous_accept_invalid_certs(
-                    self.cfg.accept_invalid_certs && crate::zombie::imap::is_loopback(host),
-                )
+                .dangerous_accept_invalid_certs(own_cert)
+                .dangerous_accept_invalid_hostnames(own_cert)
                 .build_rustls()
                 .map_err(|e| MailError::new("config", format!("TLS setup failed: {e}")))
         };

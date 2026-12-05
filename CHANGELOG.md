@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Fixed
+- Bot email: Proton Bridge and other mail servers on this computer with their own certificate can now send, not only read.
+
 ## [Mac 0.11.0] - 2026-12-05
 
 kwant 0.11.0: a new look with a Light theme, a pixel buddy for every bot, a tidier sidebar, a pill that shows who's working and a Panel beside each chat.
