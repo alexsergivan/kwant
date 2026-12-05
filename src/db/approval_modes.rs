@@ -119,13 +119,6 @@ impl Database {
         Ok(self.approval_mode_row("space", space.as_str()).await?.unwrap_or_else(|| ASK.into()))
     }
 
-    /// True once the space has an approvals row: a new space's default or the person's own pick. False
-    /// for a space from before [`NEW_SPACE`], which asks only because nobody chose (the app offers
-    /// "Ask only when risky" there once).
-    pub async fn space_approvals_chosen(&self, space: &SpaceId) -> Result<bool, DbError> {
-        Ok(self.approval_mode_row("space", space.as_str()).await?.is_some())
-    }
-
     pub async fn set_space_approvals(&self, space: &SpaceId, mode: &str) -> Result<(), DbError> {
         sqlx::query(
             "INSERT INTO approval_modes (scope, id, mode, updated_at) VALUES ('space', ?, ?, ?)

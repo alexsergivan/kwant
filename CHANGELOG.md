@@ -10,7 +10,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 - Approvals are less strict. **Ask only when risky** now says that reading, looking things up online and everyday work in the space run on their own, and lists what still asks you: sending or posting to people, publishing, pushing code, payments, signing in, changes outside the space, system installs and secrets.
-- A space made before **Ask only when risky** became the default still asks before every step. After you allow 3 cards there in one day, the chat offers **Ask only when risky** once, with **Not now**. The space list now says whether a space's approvals were ever chosen (`approvals_chosen`).
+- A space made before **Ask only when risky** became the default still asks before every step. After you allow 3 cards there in one day, the chat offers **Ask only when risky** once, with **Not now**. It shows only with a server that says whether a space's approvals were ever chosen (`approvals_chosen`).
+- **Always allow for <bot>** on a card that names its risk saves it for that bot in every chat, for that one kind of step (going online to one site, running one program, one app action, one folder). The bot's settings list these by what they allow ("Going online to api.brightsky.dev · in every chat"), and Take back removes one at a time. Cards from an older server keep today's per-conversation Always allow.
+- When a bot carries on past a card nobody answered, the card becomes a compact **Waiting for your OK** row with **Allow** and **Don’t**, answerable until it expires (24 h). Allow runs the step then.
 
 ## Unreleased
 

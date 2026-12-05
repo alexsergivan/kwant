@@ -1,16 +1,29 @@
 // A bot's "Always allow" answers (25e): which tool runs without a card in which conversation,
 // kept across restarts, and taking one or all of them back. Lin's person-only routes:
 // GET and DELETE /api/kwants/:id/always-allowed.
+// Lighter approvals part 2 (juno-impl.md "## API for Pixel"): a newer server adds bot-wide rows (`scope: "bot"`,
+// no conversation) named by what they allow (`label`), and an `id` on every row for Take back.
 import { toolAction } from './toolLabel';
 
 export type ConversationKind = 'thread' | 'channel' | 'direct' | 'unknown';
 
+export type GrantScope = 'bot' | 'conversation';
+
 export interface AlwaysAllowed {
   tool_name: string;
-  conversation: string;
+  /** Null on a bot-wide row. */
+  conversation: string | null;
   conversation_kind: ConversationKind;
   conversation_label: string;
   created_at: string;
+  /** Newer servers: the row's own id for Take back; left out by older ones. */
+  id?: string;
+  /** "bot": every chat of this bot; "conversation" (also every row of an older server): that conversation only. */
+  scope: GrantScope;
+  /** What it allows, in words after "without asking before" ("going online to api.brightsky.dev"); null when unknown. */
+  label?: string | null;
+  kind?: string;
+  target?: string;
 }
 
 const KINDS: ConversationKind[] = ['thread', 'channel', 'direct', 'unknown'];
@@ -22,14 +35,20 @@ export function parseAlwaysAllowed(body: unknown): AlwaysAllowed[] | null {
   for (const r of body) {
     if (!r || typeof r !== 'object') continue;
     const x = r as Record<string, unknown>;
-    if (typeof x.tool_name !== 'string' || typeof x.conversation !== 'string') continue;
+    const scope: GrantScope = x.scope === 'bot' ? 'bot' : 'conversation';
+    if (typeof x.tool_name !== 'string' || (scope === 'conversation' && typeof x.conversation !== 'string')) continue;
     const kind = KINDS.includes(x.conversation_kind as ConversationKind) ? (x.conversation_kind as ConversationKind) : 'unknown';
     out.push({
       tool_name: x.tool_name,
-      conversation: x.conversation,
+      conversation: typeof x.conversation === 'string' ? x.conversation : null,
       conversation_kind: kind,
       conversation_label: typeof x.conversation_label === 'string' ? x.conversation_label : '',
       created_at: typeof x.created_at === 'string' ? x.created_at : '',
+      scope,
+      ...(typeof x.id === 'string' && x.id ? { id: x.id } : {}),
+      ...(typeof x.label === 'string' && x.label.trim() ? { label: x.label.trim() } : {}),
+      ...(typeof x.kind === 'string' ? { kind: x.kind } : {}),
+      ...(typeof x.target === 'string' ? { target: x.target } : {}),
     });
   }
   return out;
@@ -48,8 +67,12 @@ const BUILTIN: Record<string, string> = {
 /** The tool as the card names it: "Open a pull request on GitHub", "Run a command". */
 export const grantTool = (name: string): string => cap(BUILTIN[name.toLowerCase()] ?? toolAction(name));
 
-/** Where it applies: "in Weekly report", "in #general", "in your chat". */
-export function grantWhere(g: AlwaysAllowed): string {
+/** A row by what it allows: "Going online to api.brightsky.dev"; a row without words by its tool, as the card names it. */
+export const grantName = (g: Pick<AlwaysAllowed, 'tool_name' | 'label'>): string => (g.label ? cap(g.label) : grantTool(g.tool_name));
+
+/** Where it applies: "in every chat", "in Weekly report", "in #general", "in your chat". */
+export function grantWhere(g: Pick<AlwaysAllowed, 'conversation_kind' | 'conversation_label'> & { scope?: GrantScope }): string {
+  if (g.scope === 'bot') return 'in every chat';
   switch (g.conversation_kind) {
     case 'direct':
       return 'in your chat';
@@ -89,14 +112,14 @@ export const alwaysAllowedApi = {
     if (!rows) throw new Error('The server sent an answer the app can’t read. Reload and try again.');
     return rows;
   },
-  /** Takes back one grant, or all of them without one; resolves to what is left. */
-  revoke: async (kwantId: string, one?: Pick<AlwaysAllowed, 'conversation' | 'tool_name'>): Promise<AlwaysAllowed[]> => {
+  /** Takes back one grant (by its id when the server gave one), or all of them without one; resolves to what is left. */
+  revoke: async (kwantId: string, one?: Pick<AlwaysAllowed, 'conversation' | 'tool_name'> & { id?: string }): Promise<AlwaysAllowed[]> => {
     let res: Response;
     try {
       res = await fetch(url(kwantId), {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(one ? { conversation: one.conversation, tool_name: one.tool_name } : {}),
+        body: JSON.stringify(!one ? {} : one.id ? { id: one.id } : { conversation: one.conversation, tool_name: one.tool_name }),
       });
     } catch {
       throw new Error('Couldn’t reach the server, so nothing was taken back. Try again.');

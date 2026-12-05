@@ -22,6 +22,29 @@ export interface PendingApproval {
   waiting?: boolean;
   /** When the bot asked (ISO time), for the card's header; left out when unknown. */
   asked_at?: string;
+  /**
+   * Lighter approvals part 3 (newer servers): until when a `waiting` card can still be answered. With it, the bot
+   * carried on past the card, which shows as the compact "Waiting for your OK" row; without it, today's "Still open" card.
+   */
+  expires_at?: string;
+}
+
+/** Lighter approvals part 2: what an "Always allow" on this card saves for the bot in every chat (juno-impl.md). */
+export interface CardGrant {
+  kind: 'host' | 'program' | 'app_tool' | 'path';
+  target: string;
+  /** Words that fit after "without asking before": "going online to api.brightsky.dev". */
+  label: string;
+}
+const GRANT_KINDS: CardGrant['kind'][] = ['host', 'program', 'app_tool', 'path'];
+
+/** The card's `details.grant`, or null when it has none (an older server, or a risk with no single key). */
+export function grantOf(approval: PendingApproval): CardGrant | null {
+  const g = approval.details?.grant;
+  if (!g || typeof g !== 'object' || Array.isArray(g)) return null;
+  const { kind, target, label } = g as Record<string, unknown>;
+  if (!GRANT_KINDS.includes(kind as CardGrant['kind']) || typeof target !== 'string' || !target.trim() || typeof label !== 'string' || !label.trim()) return null;
+  return { kind: kind as CardGrant['kind'], target: target.trim(), label: label.trim() };
 }
 
 interface ModernApprovalCardProps {
@@ -440,7 +463,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
   const name = builtin?.kwant ?? summary?.kwant;
   const perSession = !!builtin || !!summary?.builtin;
   const waiting = approval.waiting === true;
-  const botName = name ?? mcp?.kwant ?? null;
+  const botName = name ?? mcp?.kwant ?? s(approval.details?.kwant_name);
   const payment = paymentReason(approval);
   const credits = payment ? paymentCredits(approval) : null;
   const tier = payment ? null : tierReason(approval.details);
@@ -451,7 +474,10 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
   const alwaysAsk = approval.details?.always_ask === true;
   // 26f: a lock, door, garage door, gate or alarm call always asks; its own field, not `always_ask`.
   const homeAlwaysAsk = approval.details?.home_always_ask === true;
-  const offerAlways = !shell && !waiting && !payment && !alwaysAsk && !homeAlwaysAsk;
+  // Lighter approvals part 2: a card that names its risk saves "Always allow" for this bot in every chat, a command
+  // on your computer too (the server keeps it now); without a grant, today's rules.
+  const grant = grantOf(approval);
+  const offerAlways = (!shell || !!grant) && !waiting && !payment && !alwaysAsk && !homeAlwaysAsk;
   // 29p: a `waiting` card's turn has stopped, so nobody would hear the reason; plain Deny only there.
   const offerWhy = !waiting;
 
@@ -476,6 +502,67 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
       {action.slice(0, action.length - click.page.length - 4)} on <strong className="font-semibold text-zinc-50">{click.page}</strong>
     </>
   ) : click ? action : on ? <>{action.slice(0, on.index)} on <strong className="font-semibold text-zinc-50">{on[1]}</strong></> : action;
+
+  // Lighter approvals part 3: the bot carried on without this step and the card stays answerable until expires_at.
+  if (waiting && approval.expires_at) {
+    const until = localClock(approval.expires_at);
+    const command = shell ? shell.command : builtin?.kind === 'shell' ? builtin.command : '';
+    return (
+      <div
+        data-approval-card={approval.id}
+        data-approval-waiting-row=""
+        role="group"
+        aria-labelledby={`apc-${approval.id}-h apc-${approval.id}-s`}
+        tabIndex={-1}
+        className="kw-focus my-3 max-w-2xl rounded-xl border border-sky-500/30 bg-sky-950/20 p-3 text-zinc-100"
+      >
+        <div className="flex items-start gap-2.5">
+          <span className="mt-0.5 shrink-0 inline-flex h-7 w-7 items-center justify-center rounded-full bg-sky-500/15 text-sky-300" aria-hidden="true">
+            <Clock size={15} />
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-baseline gap-2">
+              <h3 id={`apc-${approval.id}-h`} className="min-w-0 flex-1 text-ui font-semibold text-zinc-50">
+                Waiting for your OK
+              </h3>
+              {time && (
+                <time dateTime={approval.asked_at} className="shrink-0 text-meta text-muted tabular-nums">
+                  {time}
+                </time>
+              )}
+            </div>
+            <p id={`apc-${approval.id}-s`} className="mt-0.5 text-ui leading-5 text-zinc-200 break-words" data-approval-summary="">
+              {bot} wants to {what}
+            </p>
+            {command && (
+              <p className="mt-1 font-mono text-meta leading-[18px] text-zinc-400 truncate" title={command}>
+                {command}
+              </p>
+            )}
+            <p className="mt-1 text-meta leading-[18px] text-zinc-400">
+              {botName ?? 'The bot'} carried on without this step.{until ? ` You can answer until ${until}.` : ''} Allow runs it now.
+            </p>
+          </div>
+        </div>
+        <div className="mt-2.5 flex gap-2 sm:justify-end">
+          <button type="button" disabled={disabled} onClick={() => handleDecision('deny')} className={`${SECONDARY} flex-1 sm:flex-none`}>
+            <X size={14} aria-hidden="true" />
+            <span className="whitespace-nowrap">Don’t</span>
+          </button>
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => handleDecision('allow_once')}
+            data-approval-allow=""
+            className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] px-4 rounded-lg bg-ok-soft hover:bg-ok/25 text-ui font-semibold text-ok transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-ink disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            <Check size={15} aria-hidden="true" />
+            <span className="whitespace-nowrap">Allow</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const facts: Array<[string, string]> = home
     ? homeFacts(mcp?.raw)
@@ -663,11 +750,16 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
               type="button"
               disabled={disabled}
               onClick={() => handleDecision('always_allow')}
-              title={perSession ? 'Allow this tool for this bot in this conversation' : mcp ? 'Allow this tool for this bot in this conversation, also after kwant restarts' : undefined}
+              title={
+                grant
+                  ? `${botName ?? 'This bot'} won’t ask before ${grant.label} again, in any chat.`
+                  : perSession ? 'Allow this tool for this bot in this conversation' : mcp ? 'Allow this tool for this bot in this conversation, also after kwant restarts' : undefined
+              }
+              data-approval-always-bot={grant ? '' : undefined}
               className={`${SECONDARY} ${ROW_FIT}`}
             >
               <CheckCheck size={14} aria-hidden="true" />
-              <span className="whitespace-nowrap">{perSession ? 'Always this session' : 'Always allow'}</span>
+              <span className="whitespace-nowrap">{grant ? `Always allow for ${botName ?? 'this bot'}` : perSession ? 'Always this session' : 'Always allow'}</span>
             </button>
           )}
         </div>

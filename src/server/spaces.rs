@@ -226,7 +226,6 @@ pub async fn view(state: &AppState, s: Space) -> Result<Value, DbError> {
     let unread = super::away::unread_total(state, &id).await?;
     let general = state.db.general_channel(&id).await?.map(|c| c.id);
     let approvals = state.db.space_approvals(&id).await?;
-    let approvals_chosen = state.db.space_approvals_chosen(&id).await?;
     Ok(json!({
         "id": s.id,
         "name": s.name,
@@ -240,7 +239,6 @@ pub async fn view(state: &AppState, s: Space) -> Result<Value, DbError> {
         "counts": { "bots": bots, "ready_accounts": ready, "unread": unread },
         "paused_routines": paused,
         "approvals": approvals,
-        "approvals_chosen": approvals_chosen,
     }))
 }
 

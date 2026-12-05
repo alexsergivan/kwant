@@ -90,7 +90,7 @@ import { JAR_DROPPED, JAR_SEND_FAILED, ideaSendOutcome, useJarWobble, wobbleJar 
 import { Bot, HelpCircle, Inbox, ListChecks, Loader2, MessageSquare, Settings } from 'lucide-react';
 import { TG_EVENT, TelegramEventDetail, forThisSpace } from './telegram';
 import { approvalAction } from './components/ModernApprovalCard';
-import { ChatApproval, OpenChat, addSettled, keepAllowedOnce, keepDenied, refusedFromRecords, settledByTime, settledFromRecords, withdrawApproval, approvalFromEvent, lateAnswerText, approvalsForChat, approvalsFromAway, awayTitle, syncApprovals, upsertApproval, withoutApproval } from './approvals';
+import { ChatApproval, OpenChat, addSettled, keepAllowedOnce, keepDenied, refusedFromRecords, settledByTime, settledFromRecords, withdrawApproval, approvalFromEvent, lateAnswerText, markApprovalWaiting, approvalsForChat, approvalsFromAway, awayTitle, syncApprovals, upsertApproval, withoutApproval } from './approvals';
 import type { AgentFormData } from './components/NewAgentModal';
 import { NewTeamModal } from './components/NewTeamModal';
 import { ReadyTeamsProvider, TeamNeedsTop, type ReadyTeam } from './components/ReadyTeams';
@@ -1979,6 +1979,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
             playSfx('alert');
             break;
           }
+          case 'ApprovalWaiting':
+            // Lighter approvals part 3: the bot carried on without this step; its card becomes "Waiting for your OK".
+            setPendingApprovals((prev) => markApprovalWaiting(prev, event.data));
+            break;
           case 'ApprovalWithdrawn': {
             // Answered in Telegram (when the server says so): kept in the chat as a resolved row (G4).
             // Allowed in Telegram: the card stays as one line. Old {id}-only events just close it.
@@ -2483,10 +2487,11 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         if (res.ok) setSettledApprovals((prev) => keepDenied(keepAllowedOnce(prev, card, decision), card, decision, resolveBody(decision, opts).reason));
         if (res.ok && decision !== 'deny') noteAllowed();
         if (!res.ok) pushToast('This request expired', 'The bot is no longer waiting for this answer.');
-        else if (card?.waiting && decision !== 'deny') {
-          const bot = typeof card.details.kwant_name === 'string' ? card.details.kwant_name : null;
+        else if (decision !== 'deny') {
+          // A late Allow resumes the bot; an Always allow on a card with a grant saved it bot-wide (lighter approvals part 2).
+          const bot = typeof card?.details.kwant_name === 'string' ? card.details.kwant_name : null;
           const text = lateAnswerText(await res.json().catch(() => null), bot);
-          if (text) pushToast('Card answered', text);
+          if (text) pushToast(card?.waiting ? 'Card answered' : 'Always allowed', text);
         }
         refreshAwayCount(300);
       } else if (res.status === 401) {

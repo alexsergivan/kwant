@@ -4,7 +4,7 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useFocusAfterRender } from '../focusAfterRender';
 import { AlertTriangle, CheckCheck, Loader2, RotateCcw, ShieldCheck, ShieldOff, Undo2 } from 'lucide-react';
-import { AlwaysAllowed, alwaysAllowedApi, grantTool, grantWhere } from '../alwaysAllowed';
+import { AlwaysAllowed, alwaysAllowedApi, grantName, grantWhere } from '../alwaysAllowed';
 import { relativeTime } from '../away';
 import {
   BotApprovals,
@@ -275,7 +275,7 @@ export const SpaceApprovalsSetting: React.FC<{
 const takeBackCls =
   'shrink-0 inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] px-3 rounded-lg text-meta font-medium text-zinc-200 border border-zinc-700/60 bg-zinc-800/60 hover:bg-zinc-700/70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400 disabled:opacity-50 disabled:cursor-not-allowed';
 
-const grantKey = (g: Pick<AlwaysAllowed, 'conversation' | 'tool_name'>) => `${g.conversation}\u0000${g.tool_name}`;
+const grantKey = (g: Pick<AlwaysAllowed, 'conversation' | 'tool_name' | 'id'>) => g.id ?? `${g.conversation}\u0000${g.tool_name}`;
 
 /**
  * "Allowed without asking" (25e): each "Always allow" this bot was given, kept across restarts,
@@ -334,7 +334,9 @@ export const AlwaysAllowedList: React.FC<{
       setRows(left);
       setDone(
         one
-          ? `Taken back. ${kwantName} asks again before it can ${grantTool(one.tool_name).toLowerCase()} ${grantWhere(one)}.`
+          ? one.label
+            ? `Taken back. ${kwantName} asks again before ${one.label} ${grantWhere(one)}.`
+            : `Taken back. ${kwantName} asks again before it can ${grantName(one).toLowerCase()} ${grantWhere(one)}.`
           : `All ${n} taken back. ${kwantName} asks again before using any of them.`,
       );
       // Keep the keyboard in the list: the next row's Take back, else the heading
@@ -395,19 +397,21 @@ export const AlwaysAllowedList: React.FC<{
         )}
       </div>
       <p className="text-meta text-zinc-500">
-        You answered Always allow on these. Each one runs without a card in that conversation only, also after kwant restarts.
+        {list.some((g) => g.scope === 'bot')
+          ? 'You answered Always allow on these. Each one runs without a card where it says, also after kwant restarts.'
+          : 'You answered Always allow on these. Each one runs without a card in that conversation only, also after kwant restarts.'}
       </p>
       <ul ref={listRef} className="rounded-lg border border-zinc-800 divide-y divide-zinc-800 bg-zinc-950/60">
         {list.map((g) => {
           const key = grantKey(g);
-          const tool = grantTool(g.tool_name);
+          const tool = grantName(g);
           const where = grantWhere(g);
           const when = g.created_at ? relativeTime(g.created_at, now) : '';
           const full = g.created_at && !Number.isNaN(Date.parse(g.created_at)) ? new Date(g.created_at).toLocaleString() : undefined;
           return (
             <li key={key} className="flex items-center justify-between gap-3 p-2.5" data-always-allowed-row>
               <div className="min-w-0">
-                <p className="text-meta font-medium text-zinc-100 break-words" title={g.tool_name}>
+                <p className="text-meta font-medium text-zinc-100 break-words" title={g.label ? undefined : g.tool_name}>
                   {tool}
                 </p>
                 <p className="text-meta text-zinc-500 break-words">
