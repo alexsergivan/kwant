@@ -142,6 +142,25 @@ test('B3: + New opens one sheet with Bot, Team, Channel and Team from a template
   assert.equal(!!document.body.querySelector('[data-new-sheet]'), false, 'Close shuts it');
 });
 
+test('B3: a tap on the dimmed area behind + New closes the sheet and goes no further (Rigel #1690 round 2)', async () => {
+  const host = await open(undefined);
+  const path = window.location.pathname;
+  await click(host.querySelector('[data-phone-top] [data-new-menu-opener]'));
+  const scrim = document.body.querySelector('[data-new-sheet-scrim]');
+  assert.equal(!!scrim, true, 'the scrim is there');
+  // A real tap is pointerdown, then click on whatever is under the finger. pointerdown must not unmount the scrim,
+  // or the click lands on the chat row under it.
+  scrim.dispatchEvent(new window.Event('pointerdown', { bubbles: true }));
+  await settle();
+  assert.equal(!!document.body.querySelector('[data-new-sheet-scrim]'), true, 'pointerdown alone leaves the scrim to take the click');
+  await click(document.body.querySelector('[data-new-sheet-scrim]'));
+  assert.equal(!!document.body.querySelector('[data-new-sheet]'), false, 'the sheet is gone');
+  assert.equal(!!document.body.querySelector('[data-new-sheet-scrim]'), false, 'the scrim is gone');
+  assert.equal(window.location.pathname, path, 'the route is unchanged');
+  assert.equal(pane(host), false, 'no chat opened');
+  assert.equal(tabBar(host), true, 'still on the list with its tab bar');
+});
+
 test('B3: Pinned holds the Idea jar, Pocket apps, Routines and the pages; the jar opens with the tab bar under it', async () => {
   const host = await open(undefined);
   await click(tab(host, 'pinned'));

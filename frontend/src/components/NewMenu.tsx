@@ -59,6 +59,7 @@ export const NewMenu: React.FC<NewMenuProps> = ({ section, phone = false, onBot,
     // preventScroll: focusing the first item must not scroll the sidebar and push the + out of view (Rigel S1)
     items()[0]?.focus({ preventScroll: true });
     const away = (e: PointerEvent) => {
+      if (sheet) return; // the sheet's scrim closes it on click, so the closing tap never lands on what is under it
       const t = e.target as Node;
       if (!menu.current?.contains(t) && !btn.current?.contains(t)) setOpen(false);
     };
@@ -151,7 +152,7 @@ export const NewMenu: React.FC<NewMenuProps> = ({ section, phone = false, onBot,
       >
         <Plus size={sheet ? 20 : phone ? 18 : 14} aria-hidden="true" />
       </button>
-      {open && sheet && createPortal(<div aria-hidden="true" data-new-sheet-scrim className="fixed inset-0 z-[60] bg-canvas/70 backdrop-blur-sm" />, document.body)}
+      {open && sheet && createPortal(<div aria-hidden="true" data-new-sheet-scrim onClick={() => close(false)} className="fixed inset-0 z-[60] bg-canvas/70 backdrop-blur-sm" />, document.body)}
       {open && (sheet ? (m: React.ReactNode) => createPortal(m, document.body) : (m: React.ReactNode) => m)(
         <div
           ref={menu}
