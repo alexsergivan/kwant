@@ -2743,4 +2743,50 @@ If what they said points to another way, you may try that; it will ask them agai
             assert!(!matches!(ev, RuntimeEvent::ApprovalRequired { .. }), "no card");
         }
     }
+
+    // lighter-approvals contract.md (Dec 5): what #1707's app reads from a card
+
+    /// Contract items 1-2: a card that offers a bot-wide "Always allow" says what it covers as
+    /// `details.grant {kind, target, label}` (no `always_allow`); the label has no scope words.
+    #[tokio::test]
+    async fn a_card_offers_its_grant_as_kind_target_and_label() {
+        let e = setup().await;
+        let a = approver(&e, &e.general, Duration::from_millis(200));
+        let (outcome, card) = ask(&e, &a, bash(&e.bot, "git push origin main"), Answer::Nothing).await;
+        assert_eq!(outcome, ApprovalOutcome::Unanswered);
+        let id = card.expect("a card");
+        let approval = e.state.db.get_approval(&id).await.unwrap().expect("stored");
+        let details: Value = serde_json::from_str(&approval.parameters).unwrap();
+        assert_eq!(details["grant"], json!({"kind": "program", "target": "git push", "label": "running `git push`"}), "{details}");
+        assert!(details.get("always_allow").is_none(), "{details}");
+    }
+
+    /// Contract item 4: a card that passes its wait unanswered emits `ApprovalWaiting {id,
+    /// kwant_id, expires_at}` on the card's stream, `expires_at` being asked + 24 h (RFC 3339).
+    #[tokio::test]
+    async fn an_unanswered_card_says_until_when_it_can_be_answered() {
+        let e = setup().await;
+        let mut events = e.state.event_sender.subscribe();
+        let a = approver(&e, &e.general, Duration::from_millis(200));
+        let (outcome, card) = ask(&e, &a, bash(&e.bot, "git push origin main"), Answer::Nothing).await;
+        assert_eq!(outcome, ApprovalOutcome::Unanswered);
+        let id = card.expect("a card");
+        let asked = e.state.db.get_approval(&id).await.unwrap().and_then(|a| a.created_at).expect("asked at");
+        let mut waiting = None;
+        while let Ok(ev) = events.try_recv() {
+            let ev = match ev {
+                RuntimeEvent::Scoped { event, .. } => *event,
+                ev => ev,
+            };
+            let v = serde_json::to_value(&ev).unwrap();
+            if v["type"] == "ApprovalWaiting" {
+                waiting = Some(v);
+            }
+        }
+        let waiting = waiting.expect("an ApprovalWaiting event");
+        assert_eq!(waiting["data"]["id"], id.as_str(), "{waiting}");
+        assert_eq!(waiting["data"]["kwant_id"], e.bot.id.as_str(), "{waiting}");
+        let expires = chrono::DateTime::parse_from_rfc3339(waiting["data"]["expires_at"].as_str().expect("expires_at")).expect("RFC 3339");
+        assert_eq!(expires.timestamp(), (asked + chrono::Duration::hours(24)).timestamp(), "{waiting}");
+    }
 }

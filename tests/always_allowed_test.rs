@@ -515,32 +515,15 @@ async fn always_allow_is_bot_wide_for_what_the_card_said_was_risky() {
     assert_eq!(stored_wide(&env).await, 0);
 }
 
-/// lighter-approvals, contract item 5: the space JSON carries `approvals_chosen`, false until the
-/// person changes the space's approvals (the app's one-time tip), true after; a space from before
-/// the column starts false.
+/// lighter-approvals, contract item 5: a space from before the `approvals_chosen` column starts
+/// false and keeps its mode; the person's choice still marks it (the routes are in
+/// lighter_approvals_contract_test.rs).
 #[tokio::test]
-async fn approvals_chosen_is_false_until_the_person_sets_the_spaces_approvals() {
+async fn a_space_from_before_approvals_chosen_starts_false() {
     let env = setup().await;
     let space = SpaceId::default_space();
-    let uri_space = format!("/api/spaces/{}", space.as_str());
-    let uri_modes = format!("/api/spaces/{}/approvals", space.as_str());
-    let (s, v) = call(&env.app, "GET", &uri_space, None).await;
-    assert_eq!(s.as_u16(), 200, "{v}");
-    assert_eq!(v["approvals_chosen"], false, "{v}");
-    assert_eq!(call(&env.app, "GET", &uri_modes, None).await.1["approvals_chosen"], false);
-    // A bot's own setting isn't the space's
-    env.state.db.set_kwant_approvals(&env.a, "ask").await.unwrap();
-    assert_eq!(call(&env.app, "GET", &uri_space, None).await.1["approvals_chosen"], false);
-
-    let (s, v) = call(&env.app, "PUT", &uri_modes, Some(json!({"approvals": "ask"}))).await;
-    assert_eq!(s.as_u16(), 200, "{v}");
-    assert_eq!(v["approvals_chosen"], true, "{v}");
-    let (_, v) = call(&env.app, "GET", &uri_space, None).await;
-    assert_eq!(v["approvals_chosen"], true, "{v}");
-    let (_, list) = call(&env.app, "GET", "/api/spaces", None).await;
-    let listed = list.as_array().or_else(|| list["spaces"].as_array()).expect("spaces").iter().find(|s| s["id"] == space.as_str()).cloned().expect("listed");
-    assert_eq!(listed["approvals_chosen"], true, "{listed}");
-
+    env.state.db.set_space_approvals(&space, "ask").await.unwrap();
+    assert!(env.state.db.space_approvals_chosen(&space).await.unwrap());
     // A table from before the column: its rows start false, and choosing still works
     let data = env.state.config.data_dir.clone();
     let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", data.join("kwnt.db").display())).await.unwrap();
