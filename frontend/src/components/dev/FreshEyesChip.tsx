@@ -86,7 +86,7 @@ export const FreshEyesChip: React.FC<FreshEyesChipProps> = ({ label, reviewer, a
         aria-controls={id}
         onClick={() => setOpen((o) => !o)}
         onBlur={onBlur}
-        className="kw-chip fe-chip cursor-pointer outline-none hover:bg-white/[0.07] focus-visible:ring-2 focus-visible:ring-sky-400 focus-visible:ring-offset-2 focus-visible:ring-offset-zinc-900"
+        className="kw-chip fe-chip cursor-pointer outline-none hover:bg-ink/[0.07] focus-visible:ring-2 focus-visible:ring-sky-400 focus-visible:ring-offset-2 focus-visible:ring-offset-zinc-900"
       >
         <Eye size={12} className="text-sky-300" aria-hidden="true" />
         Checked with fresh eyes

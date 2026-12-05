@@ -178,7 +178,7 @@ test('the status line under the bar is 13/18 and keeps its colour', async () => 
   const o = await renderOverlay({ captcha: { target: null } });
   const line = document.querySelector('[data-browser-fullscreen] p[role="status"]');
   assert.match(line.className, /text-\[13px\] leading-\[18px\]/);
-  assert.match(line.className, /text-\[#fcd34d\]/);
+  assert.match(line.className, /text-amber-300/);
   assert.doesNotMatch(line.className, /text-xs/);
   await o.unmount();
 });

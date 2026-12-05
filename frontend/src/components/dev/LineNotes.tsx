@@ -62,7 +62,7 @@ const RESOLVED_FOLDS_MS = 3000;
 
 const RING = 'outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sky-300';
 const HEAD = 'text-[11px] font-bold uppercase tracking-[.06em] text-zinc-400';
-const ICON_BTN = `inline-flex h-6 w-6 items-center justify-center rounded-md text-zinc-400 hover:bg-white/[.06] hover:text-zinc-100 max-sm:h-11 max-sm:w-11 ${RING}`;
+const ICON_BTN = `inline-flex h-6 w-6 items-center justify-center rounded-md text-zinc-400 hover:bg-ink/[.06] hover:text-zinc-100 max-sm:h-11 max-sm:w-11 ${RING}`;
 
 export interface ChangesSectionProps {
   cardId: string;
@@ -500,7 +500,7 @@ export const ChangesSection: React.FC<ChangesSectionProps> = ({ cardId, api, sta
 
         {/* Phone: a range is chosen by tapping its last line. */}
         {open && phone && rangeMode && sel && (
-          <div data-ln-range-bar className="fixed inset-x-0 bottom-0 z-40 flex items-center gap-3 border-t border-white/10 bg-[#1a1538]/95 px-4 py-2.5 backdrop-blur pb-[max(.625rem,env(safe-area-inset-bottom))]">
+          <div data-ln-range-bar className="fixed inset-x-0 bottom-0 z-40 flex items-center gap-3 border-t border-ink/10 bg-[#1a1538]/95 px-4 py-2.5 backdrop-blur pb-[max(.625rem,env(safe-area-inset-bottom))]">
             <span className="min-w-0 flex-1 text-[15px] text-zinc-200">Line {lineAt(changes, sel)} · tap the last line</span>
             <button
               type="button"
@@ -738,7 +738,7 @@ const FileBlock: React.FC<FileBlockProps> = (p) => {
   return (
     <div ref={wrap} data-ln-file={f.path}>
       <div
-        className={`flex flex-wrap items-center gap-x-2 gap-y-1 border border-hairline bg-white/[.02] px-2.5 py-[7px] font-mono text-[12px] text-zinc-200 ${hasBody && p.open ? 'rounded-t-[10px] border-b-0' : 'rounded-[10px]'}`}
+        className={`flex flex-wrap items-center gap-x-2 gap-y-1 border border-hairline bg-ink/[.02] px-2.5 py-[7px] font-mono text-[12px] text-zinc-200 ${hasBody && p.open ? 'rounded-t-[10px] border-b-0' : 'rounded-[10px]'}`}
       >
         {hasBody ? (
           <button
@@ -987,10 +987,10 @@ Row.displayName = 'Row';
 // Notes
 
 const STATE_BAR: Record<Note['state'], string> = {
-  draft: 'border-white/10',
-  sent: 'border-white/10 shadow-[inset_3px_0_0_theme(colors.sky.400)]',
-  resolved: 'border-white/10 bg-teal-400/[.04] shadow-[inset_3px_0_0_var(--ok,theme(colors.teal.300))]',
-  open: 'border-white/10 shadow-[inset_3px_0_0_theme(colors.zinc.500)]',
+  draft: 'border-ink/10',
+  sent: 'border-ink/10 shadow-[inset_3px_0_0_theme(colors.sky.400)]',
+  resolved: 'border-ink/10 bg-teal-400/[.04] shadow-[inset_3px_0_0_var(--ok,theme(colors.teal.300))]',
+  open: 'border-ink/10 shadow-[inset_3px_0_0_theme(colors.zinc.500)]',
 };
 
 interface NoteBoxProps {
@@ -1208,9 +1208,9 @@ const NoteSheet: React.FC<{ writing: Writing; setWriting: ComposerProps['setWrit
         aria-labelledby={title}
         data-ln-sheet
         onKeyDown={(e) => e.key === 'Escape' && !w.text.trim() && onCancel()}
-        className="max-h-[85vh] overflow-y-auto rounded-t-2xl border-t border-white/10 bg-surface-raised px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-2.5"
+        className="max-h-[85vh] overflow-y-auto rounded-t-2xl border-t border-ink/10 bg-surface-raised px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-2.5"
       >
-        <div aria-hidden="true" className="mx-auto mb-3 h-1 w-9 rounded-full bg-white/20" />
+        <div aria-hidden="true" className="mx-auto mb-3 h-1 w-9 rounded-full bg-ink/20" />
         <h2 id={title} className="flex flex-wrap items-baseline gap-x-2 text-[15px] font-semibold text-zinc-50">
           {w.editing ? 'Edit note' : bot ? `Note for ${bot}` : 'Note'}
           <span className="text-[13px] font-normal text-zinc-400 [overflow-wrap:anywhere]">
@@ -1317,7 +1317,7 @@ const SendBar: React.FC<SendBarProps> = ({ bar, setBar, drafts, bot, phone, send
       data-ln-bar={bar.s}
       role="region"
       aria-label="Notes to send"
-      className={`${where} flex flex-wrap items-center gap-x-3 gap-y-2 border-t py-2.5 backdrop-blur ${failed ? 'border-rose-300/35 bg-[#1a1538]/95' : 'border-white/10 bg-[#1a1538]/95'}`}
+      className={`${where} flex flex-wrap items-center gap-x-3 gap-y-2 border-t py-2.5 backdrop-blur ${failed ? 'border-rose-300/35 bg-[#1a1538]/95' : 'border-ink/10 bg-[#1a1538]/95'}`}
     >
       {bar.s === 'sent' ? (
         <>
@@ -1386,12 +1386,12 @@ const SendBar: React.FC<SendBarProps> = ({ bar, setBar, drafts, bot, phone, send
                 aria-haspopup="menu"
                 aria-expanded={menu}
                 onClick={() => setMenu((m) => !m)}
-                className={`inline-flex h-11 w-11 items-center justify-center rounded-xl text-zinc-300 hover:bg-white/[.06] ${RING}`}
+                className={`inline-flex h-11 w-11 items-center justify-center rounded-xl text-zinc-300 hover:bg-ink/[.06] ${RING}`}
               >
                 <MoreHorizontal size={18} aria-hidden="true" />
               </button>
               {menu && (
-                <span role="menu" className="absolute bottom-12 right-0 min-w-[10rem] rounded-xl border border-white/10 bg-surface-raised p-1 shadow-card">
+                <span role="menu" className="absolute bottom-12 right-0 min-w-[10rem] rounded-xl border border-ink/10 bg-surface-raised p-1 shadow-card">
                   <button
                     type="button"
                     role="menuitem"
@@ -1400,7 +1400,7 @@ const SendBar: React.FC<SendBarProps> = ({ bar, setBar, drafts, bot, phone, send
                       setMenu(false);
                       setBar({ s: 'confirm' });
                     }}
-                    className={`flex min-h-11 w-full items-center rounded-lg px-3 text-left text-[15px] text-zinc-200 hover:bg-white/[.06] ${RING}`}
+                    className={`flex min-h-11 w-full items-center rounded-lg px-3 text-left text-[15px] text-zinc-200 hover:bg-ink/[.06] ${RING}`}
                   >
                     Discard all
                   </button>

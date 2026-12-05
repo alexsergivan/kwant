@@ -31,7 +31,7 @@ export const VERDICT_STYLE = {
   pass: { icon: CheckCircle2, text: 'text-teal-300', box: 'border-teal-400/25 bg-teal-400/5' },
   fail: { icon: XCircle, text: 'text-rose-300', box: 'border-rose-400/30 bg-rose-400/[.06]' },
   needs_you: { icon: Hand, text: 'text-amber-300', box: 'border-amber-500/30 bg-amber-950/25' },
-  none: { icon: MinusCircle, text: 'text-zinc-400', box: 'border-zinc-700 bg-white/[.02]' },
+  none: { icon: MinusCircle, text: 'text-zinc-400', box: 'border-zinc-700 bg-ink/[.02]' },
 } as const;
 
 export const ReviewItemStub: React.FC<ReviewItemViewProps> = ({ item, onApprove, busy = false }) => {

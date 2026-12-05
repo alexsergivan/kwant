@@ -37,22 +37,22 @@ export interface TakeCardProps {
 }
 
 const Label: React.FC<{ children: React.ReactNode; id?: string }> = ({ children, id }) => (
-  <h4 id={id} className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#8d87b8]">
+  <h4 id={id} className="text-[11px] font-semibold uppercase tracking-[0.06em] text-muted">
     {children}
   </h4>
 );
 
-const None = () => <p className="text-[13px] text-[#8d87b8]">None spotted</p>;
+const None = () => <p className="text-[13px] text-muted">None spotted</p>;
 
 const ListBlock: React.FC<{ title: string; items: string[]; icon: 'risk' | 'question'; phone: boolean }> = ({ title, items, icon, phone }) => {
   const list = items.length ? (
     <ul className="flex flex-col gap-1.5">
       {items.map((t, i) => (
-        <li key={i} className="flex gap-2 text-[13px] leading-5 text-[#ecebfa] min-w-0">
+        <li key={i} className="flex gap-2 text-[13px] leading-5 text-ink min-w-0">
           {icon === 'risk' ? (
             <TriangleAlert size={14} aria-hidden="true" className="mt-[3px] shrink-0 text-amber-300" />
           ) : (
-            <span aria-hidden="true" className="mt-[1px] shrink-0 w-[14px] text-center font-semibold text-[#b8adff]">
+            <span aria-hidden="true" className="mt-[1px] shrink-0 w-[14px] text-center font-semibold text-accent-ink">
               ?
             </span>
           )}
@@ -66,9 +66,9 @@ const ListBlock: React.FC<{ title: string; items: string[]; icon: 'risk' | 'ques
   const head = `${title} · ${items.length}`;
   if (phone)
     return (
-      <details className="rounded-lg border border-white/[0.08] bg-white/[0.02]" data-fold={icon}>
-        <summary className={`min-h-[44px] flex items-center gap-2 px-3 cursor-pointer text-[13px] font-medium text-[#ecebfa] ${focusRing}`}>
-          <ChevronRight size={14} aria-hidden="true" className="kw-details-chevron shrink-0 text-[#8d87b8]" />
+      <details className="rounded-lg border border-ink/[0.08] bg-ink/[0.02]" data-fold={icon}>
+        <summary className={`min-h-[44px] flex items-center gap-2 px-3 cursor-pointer text-[13px] font-medium text-ink ${focusRing}`}>
+          <ChevronRight size={14} aria-hidden="true" className="kw-details-chevron shrink-0 text-muted" />
           {head}
         </summary>
         <div className="px-3 pb-3">{list}</div>
@@ -84,12 +84,12 @@ const ListBlock: React.FC<{ title: string; items: string[]; icon: 'risk' | 'ques
 
 /** The done panel after Do it: never a "started" state (spec §4.2). */
 const PickedPanel: React.FC<{ result: PickResult; bot: string | null; onOpen: () => void; openRef?: React.Ref<HTMLButtonElement> }> = ({ result, bot, onOpen, openRef }) => (
-  <div className="flex flex-col gap-2 px-4 py-3 border-t border-white/[0.08] bg-[rgb(10_7_25/.35)]" data-picked-panel>
+  <div className="flex flex-col gap-2 px-4 py-3 border-t border-ink/[0.08] bg-[rgb(10_7_25/.35)]" data-picked-panel>
     <div className="flex flex-wrap items-center gap-2">
       <Sticker tone="holo" size="sm" icon={<Check aria-hidden="true" />}>
         Picked
       </Sticker>
-      <span className="text-[13px] text-[#ecebfa] min-w-0">
+      <span className="text-[13px] text-ink min-w-0">
         {bot ? `Draft mission made for ${bot}` : 'Draft mission made'}
         {result.tasks !== null ? ` · ${result.tasks} ${result.tasks === 1 ? 'task' : 'tasks'}.` : '.'}
       </span>
@@ -103,7 +103,7 @@ const PickedPanel: React.FC<{ result: PickResult; bot: string | null; onOpen: ()
         <ArrowRight size={14} aria-hidden="true" />
       </button>
     </div>
-    <p className="text-[12px] text-[#a39dcc]">Approve it on the board to start. Until then nothing runs.</p>
+    <p className="text-[12px] text-muted">Approve it on the board to start. Until then nothing runs.</p>
   </div>
 );
 
@@ -126,10 +126,10 @@ export const TakeCard: React.FC<TakeCardProps> = (p) => {
       <div className="flex flex-col gap-3 px-4 pt-4 pb-3">
         <div className="flex items-start gap-2">
           <div className="min-w-0 flex-1 flex flex-col gap-1">
-            <span id={titleId} className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#8d87b8]">
+            <span id={titleId} className="text-[11px] font-semibold uppercase tracking-[0.06em] text-muted">
               Your idea
             </span>
-            {!editing && <IdeaText text={idea.text} botNames={botNames} className="text-[15px] leading-[22px] font-medium text-[#f7f6ff]" />}
+            {!editing && <IdeaText text={idea.text} botNames={botNames} className="text-[15px] leading-[22px] font-medium text-ink" />}
           </div>
           {!editing && !done && (
             <IdeaMenu
@@ -146,7 +146,7 @@ export const TakeCard: React.FC<TakeCardProps> = (p) => {
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
           <VerdictPill verdict={take.verdict} />
           <Effort effort={take.effort} />
-          <span className="flex items-center gap-1.5 text-[12px] text-[#8d87b8] sm:ml-auto min-w-0">
+          <span className="flex items-center gap-1.5 text-[12px] text-muted sm:ml-auto min-w-0">
             {idea.kwant_id && <OwnerAvatar kwantId={idea.kwant_id} name={authorName ?? 'Bot'} size={20} />}
             <span className="min-w-0 truncate">
               {idea.kwant_id && authorName ? `${authorName}’s take` : 'The take'}
@@ -154,13 +154,13 @@ export const TakeCard: React.FC<TakeCardProps> = (p) => {
             </span>
           </span>
         </div>
-        {take.title && <h3 className="text-[14px] leading-5 font-semibold text-[#ecebfa] break-words">{take.title}</h3>}
+        {take.title && <h3 className="text-[14px] leading-5 font-semibold text-ink break-words">{take.title}</h3>}
       </div>
       <div className={`grid gap-4 px-4 pb-4 ${phone ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-[1.25fr_1fr] md:gap-0'}`}>
         <div className={`flex flex-col gap-4 min-w-0 ${phone ? '' : 'md:pr-5'}`}>
           <section className="flex flex-col gap-1.5">
             <Label>Why it matters</Label>
-            {take.why ? <p className="text-[13px] leading-5 text-[#ecebfa] break-words whitespace-pre-line">{take.why}</p> : <None />}
+            {take.why ? <p className="text-[13px] leading-5 text-ink break-words whitespace-pre-line">{take.why}</p> : <None />}
           </section>
           <section className="flex flex-col gap-2" data-plan>
             <Label>The plan · {steps.length} {steps.length === 1 ? 'step' : 'steps'}</Label>
@@ -172,9 +172,9 @@ export const TakeCard: React.FC<TakeCardProps> = (p) => {
                       {i + 1}
                     </span>
                     <div className="min-w-0 flex flex-col gap-0.5">
-                      <span className="text-[13px] leading-5 text-[#f7f6ff] break-words">{s.title}</span>
+                      <span className="text-[13px] leading-5 text-ink break-words">{s.title}</span>
                       {s.done_when && (
-                        <span className="text-[12px] leading-4 text-[#a39dcc] break-words" data-done-when>
+                        <span className="text-[12px] leading-4 text-muted break-words" data-done-when>
                           Done when: {s.done_when}
                         </span>
                       )}
@@ -187,21 +187,21 @@ export const TakeCard: React.FC<TakeCardProps> = (p) => {
             )}
           </section>
         </div>
-        <div className={`flex flex-col gap-4 min-w-0 ${phone ? '' : 'md:pl-5 md:border-l md:border-white/[0.08]'}`}>
+        <div className={`flex flex-col gap-4 min-w-0 ${phone ? '' : 'md:pl-5 md:border-l md:border-ink/[0.08]'}`}>
           <ListBlock title="Risks" items={take.risks} icon="risk" phone={phone} />
           <ListBlock title="Open questions" items={take.questions} icon="question" phone={phone} />
           <section className="flex flex-col gap-2" data-who>
             <Label>Who should do it</Label>
             {take.bot_id || take.bot ? (
-              <div className="flex items-center gap-2.5 rounded-lg border border-white/[0.08] bg-white/[0.03] px-3 py-2 min-w-0">
+              <div className="flex items-center gap-2.5 rounded-lg border border-ink/[0.08] bg-ink/[0.03] px-3 py-2 min-w-0">
                 <OwnerAvatar kwantId={take.bot_id} name={take.bot ?? 'Bot'} size={32} />
                 <div className="min-w-0 flex flex-col">
-                  <span className="text-[13px] font-medium text-[#f7f6ff] truncate">{take.bot ?? 'A bot'}</span>
-                  {suggestedRole && <span className="text-[12px] text-[#a39dcc] truncate">{suggestedRole}</span>}
+                  <span className="text-[13px] font-medium text-ink truncate">{take.bot ?? 'A bot'}</span>
+                  {suggestedRole && <span className="text-[12px] text-muted truncate">{suggestedRole}</span>}
                 </div>
               </div>
             ) : (
-              <p className="text-[13px] text-[#8d87b8]">No bot suggested. You’ll pick one on the board.</p>
+              <p className="text-[13px] text-muted">No bot suggested. You’ll pick one on the board.</p>
             )}
           </section>
         </div>
@@ -216,7 +216,7 @@ export const TakeCard: React.FC<TakeCardProps> = (p) => {
       {done ? (
         <PickedPanel result={done} bot={take.bot} onOpen={() => p.onOpenMission?.(done.mission_id)} openRef={p.openRef} />
       ) : (
-        <div className={`flex flex-col gap-2 px-4 py-3 border-t border-white/[0.08] ${phone ? 'sticky bottom-0 z-10 bg-[#130f2a]' : 'bg-[rgb(10_7_25/.35)]'}`} data-action-bar>
+        <div className={`flex flex-col gap-2 px-4 py-3 border-t border-ink/[0.08] ${phone ? 'sticky bottom-0 z-10 bg-[#130f2a]' : 'bg-[rgb(10_7_25/.35)]'}`} data-action-bar>
           {pick?.kind === 'error' && idea.status === 'ready' && <InfoLine tone="rose">Couldn’t make the draft. Nothing was created. Try again.</InfoLine>}
           <div className={phone ? 'flex flex-col gap-2' : 'flex flex-wrap items-center gap-2'}>
             <button ref={p.firstRef} type="button" onClick={guard(p.onDoIt)} aria-disabled={locked || undefined} className={`${btn.primary} ${phone ? '!min-h-[48px] w-full text-[14px]' : ''}`} data-action="do-it">
@@ -225,12 +225,12 @@ export const TakeCard: React.FC<TakeCardProps> = (p) => {
               {!picking && <ArrowRight size={14} aria-hidden="true" />}
             </button>
             {phone ? (
-              <p className="text-center text-[12px] text-[#a39dcc]">Goes to the Mission board for your OK. Nothing starts yet.</p>
+              <p className="text-center text-[12px] text-muted">Goes to the Mission board for your OK. Nothing starts yet.</p>
             ) : (
-              <p className="flex items-center gap-1.5 text-[12px] text-[#a39dcc] min-w-0 flex-1" data-do-it-hint>
+              <p className="flex items-center gap-1.5 text-[12px] text-muted min-w-0 flex-1" data-do-it-hint>
                 <SquareKanban size={13} aria-hidden="true" className="shrink-0" />
                 <span className="min-w-0">
-                  Makes a <strong className="font-semibold text-[#ecebfa]">draft</strong> mission{doItHint(take.bot).startsWith('.') ? '' : ' '}
+                  Makes a <strong className="font-semibold text-ink">draft</strong> mission{doItHint(take.bot).startsWith('.') ? '' : ' '}
                   {doItHint(take.bot)}
                 </span>
               </p>
@@ -252,7 +252,7 @@ export const TakeCard: React.FC<TakeCardProps> = (p) => {
           </div>
         </div>
       )}
-      <p className="flex items-center gap-1.5 px-4 py-2 border-t border-white/[0.06] text-[11px] text-[#8d87b8]" data-read-only>
+      <p className="flex items-center gap-1.5 px-4 py-2 border-t border-ink/[0.06] text-[11px] text-muted" data-read-only>
         <ShieldCheck size={12} aria-hidden="true" className="shrink-0" />
         {readOnlyLine(authorName)}
       </p>
@@ -271,8 +271,8 @@ export const TakeRow: React.FC<{ idea: Idea & { take: IdeaTake }; isNew: boolean
   <div className="kw-slip flex items-center gap-2.5 rounded-xl border border-[rgb(157_143_255/.28)] bg-[#1d1840] pl-3 pr-2 py-2 min-w-0 kw-jar-arrive" data-take-row={idea.id}>
     <VerdictPill verdict={idea.take.verdict} small />
     <span className="min-w-0 flex-1 flex flex-col">
-      <span className="text-[14px] leading-5 text-[#f7f6ff] truncate">{idea.take.title || idea.text}</span>
-      <span className="text-[12px] leading-4 text-[#8d87b8] truncate">
+      <span className="text-[14px] leading-5 text-ink truncate">{idea.take.title || idea.text}</span>
+      <span className="text-[12px] leading-4 text-muted truncate">
         <span className="inline-flex items-center gap-1.5 align-middle">
           {idea.kwant_id && <BotFace kwantId={idea.kwant_id} name={authorName ?? 'Bot'} size={14} />}
           {authorName ? `${authorName}’s take` : 'A take'}
@@ -281,7 +281,7 @@ export const TakeRow: React.FC<{ idea: Idea & { take: IdeaTake }; isNew: boolean
       </span>
     </span>
     {isNew && (
-      <span className="kw-chip !text-[11px] text-[#d6d0ff] border-[rgb(157_143_255/.45)] bg-[rgb(157_143_255/.14)]" data-new-chip>
+      <span className="kw-chip !text-[11px] text-accent-ink border-[rgb(157_143_255/.45)] bg-[rgb(157_143_255/.14)]" data-new-chip>
         New
       </span>
     )}

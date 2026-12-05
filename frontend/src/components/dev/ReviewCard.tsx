@@ -308,7 +308,7 @@ const PostFooter: React.FC<{
       title={title}
       data-post-disabled
       onClick={(e) => e.preventDefault()}
-      className={`kw-btn-ghost ${btn} cursor-not-allowed opacity-60 hover:bg-white/[0.03] hover:text-zinc-200`}
+      className={`kw-btn-ghost ${btn} cursor-not-allowed opacity-60 hover:bg-ink/[0.03] hover:text-zinc-200`}
     >
       {label}
     </button>

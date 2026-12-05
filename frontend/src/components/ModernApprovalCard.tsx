@@ -276,7 +276,7 @@ const ApprovalDetails: React.FC<{ phone?: boolean; children: React.ReactNode }> 
         aria-controls={id}
         onClick={() => setOpen((o) => !o)}
         data-approval-details-toggle=""
-        className="-ml-2 inline-flex items-center gap-1 min-h-[44px] sm:min-h-[32px] px-2 rounded-lg text-sm text-[#a39dcc] hover:text-zinc-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#b8adff]"
+        className="-ml-2 inline-flex items-center gap-1 min-h-[44px] sm:min-h-[32px] px-2 rounded-lg text-sm text-muted hover:text-zinc-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#b8adff]"
       >
         {open ? 'Hide details' : 'Show details'}
         <ChevronDown size={14} aria-hidden="true" className={`transition-transform motion-reduce:transition-none ${open ? 'rotate-180' : ''}`} />
@@ -327,7 +327,7 @@ const SayWhy: React.FC<{ botName: string | null; disabled: boolean; stack?: bool
         aria-controls={id}
         onClick={() => setWhy((w) => (w === null ? '' : null))}
         data-approval-say-why=""
-        className={`self-start sm:self-auto sm:mr-auto -ml-2 sm:ml-0 inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-[32px] px-2 rounded-lg text-sm ${why === null ? 'text-[#a39dcc]' : 'text-zinc-100'} hover:text-zinc-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#b8adff] disabled:opacity-50 disabled:cursor-not-allowed`}
+        className={`self-start sm:self-auto sm:mr-auto -ml-2 sm:ml-0 inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-[32px] px-2 rounded-lg text-sm ${why === null ? 'text-muted' : 'text-zinc-100'} hover:text-zinc-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#b8adff] disabled:opacity-50 disabled:cursor-not-allowed`}
       >
         <MessageSquare size={14} aria-hidden="true" />
         <span>Say why</span>
@@ -368,7 +368,7 @@ const SayWhy: React.FC<{ botName: string | null; disabled: boolean; stack?: bool
             enterKeyHint="send"
             autoComplete="off"
             data-approval-why-text=""
-            className={`block resize-none overflow-y-auto min-w-0 w-full ${stack ? 'sm:max-h-[96px]' : 'sm:flex-1 sm:max-h-[56px]'} min-h-[44px] max-h-[116px] sm:min-h-[36px] px-3 py-[9px] sm:py-[7px] leading-6 sm:leading-5 rounded-lg border border-[#3f3868] bg-zinc-950/70 text-base sm:text-sm text-[#ecebfa] placeholder:text-[#a39dcc] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#b8adff] disabled:opacity-50`}
+            className={`block resize-none overflow-y-auto min-w-0 w-full ${stack ? 'sm:max-h-[96px]' : 'sm:flex-1 sm:max-h-[56px]'} min-h-[44px] max-h-[116px] sm:min-h-[36px] px-3 py-[9px] sm:py-[7px] leading-6 sm:leading-5 rounded-lg border border-[#3f3868] bg-zinc-950/70 text-base sm:text-sm text-ink placeholder:text-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#b8adff] disabled:opacity-50`}
           />
           <button type="submit" disabled={disabled} data-approval-deny-why="" className={`${SECONDARY} w-full ${stack ? '' : 'sm:w-auto sm:max-w-[50%]'} min-w-0`}>
             <X size={14} aria-hidden="true" className="shrink-0" />
@@ -490,7 +490,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
   // What the details disclosure holds: the raw call, for the person who wants to check it.
   const details: React.ReactNode = shell ? (
     shell.cwd ? (
-      <p className="text-xs leading-[18px] text-[#a39dcc] break-words [overflow-wrap:anywhere]">
+      <p className="text-xs leading-[18px] text-muted break-words [overflow-wrap:anywhere]">
         In folder: <Folder path={shell.cwd} />
       </p>
     ) : null
@@ -498,7 +498,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
     summary.summary ? <p className="text-xs leading-[18px] text-zinc-300 break-words">{summary.summary}</p> : null
   ) : builtin?.kind === 'shell' ? (
     builtin.cwd ? (
-      <p className="text-xs leading-[18px] text-[#a39dcc] break-words [overflow-wrap:anywhere]">
+      <p className="text-xs leading-[18px] text-muted break-words [overflow-wrap:anywhere]">
         In folder: <Folder path={builtin.cwd} />
       </p>
     ) : null
@@ -508,7 +508,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
       {builtin.cwd && (
         <>
           {' · '}
-          <span className="text-[#a39dcc]">Its folder:</span> <Folder path={builtin.cwd} className="[overflow-wrap:anywhere]" />
+          <span className="text-muted">Its folder:</span> <Folder path={builtin.cwd} className="[overflow-wrap:anywhere]" />
         </>
       )}
     </p>
@@ -550,7 +550,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
         </span>
         <h3 id={`apc-${approval.id}-h`} className="min-w-0 flex-1 text-[15px] leading-5 font-semibold text-zinc-50">{waiting ? 'Still open: you can still allow' : 'Approval needed'}</h3>
         {time && (
-          <time dateTime={approval.asked_at} className="shrink-0 text-xs leading-4 text-[#a39dcc] tabular-nums">
+          <time dateTime={approval.asked_at} className="shrink-0 text-xs leading-4 text-muted tabular-nums">
             {time}
           </time>
         )}
@@ -579,11 +579,11 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
         <dl className="mt-2 space-y-1" data-approval-facts="">
           {facts.map(([k, v]) => (
             <div key={k} className="flex gap-2 text-sm leading-5 min-w-0">
-              <dt className="shrink-0 text-[#a39dcc]">
+              <dt className="shrink-0 text-muted">
                 {builtin?.kind === 'file' && <FileText size={12} className="inline mr-1 -mt-0.5" aria-hidden="true" />}
                 {k}
               </dt>
-              <dd className="min-w-0 text-[#ecebfa] break-words [overflow-wrap:anywhere] line-clamp-2" title={v}>
+              <dd className="min-w-0 text-ink break-words [overflow-wrap:anywhere] line-clamp-2" title={v}>
                 {v}
               </dd>
             </div>

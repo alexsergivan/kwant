@@ -121,7 +121,7 @@ textarea.so-input { height: auto; padding: 8px 10px; line-height: 20px; resize: 
 .so-pop {
   position: absolute; z-index: 5; top: 44px; right: 84px; width: 340px; max-width: calc(100vw - 24px); padding: 14px;
   border-radius: 12px; background: var(--kw-surface-overlay); border: 1px solid #3f3868;
-  box-shadow: 0 18px 40px -12px rgb(0 0 0 / 0.7); color: var(--so-t2); animation: so-rise 160ms var(--kw-ease) both;
+  box-shadow: 0 18px 40px -12px rgb(var(--kw-black) / 0.7); color: var(--so-t2); animation: so-rise 160ms var(--kw-ease) both;
 }
 .so-bar.ph .so-pop { top: auto; bottom: calc(100% - 4px); right: 12px; left: 12px; width: auto; }
 .so-pop .so-lbl { margin: 0 0 6px; }
@@ -133,7 +133,7 @@ textarea.so-input { height: auto; padding: 8px 10px; line-height: 20px; resize: 
 .so-sheet-wrap { position: fixed; inset: 0; z-index: 80; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgb(5 3 15 / 0.6); }
 .so-rv {
   width: 100%; max-width: 600px; max-height: min(86vh, 760px); display: flex; flex-direction: column; border-radius: 16px;
-  background: var(--kw-surface-raised); border: 1px solid #3f3868; box-shadow: 0 24px 60px -20px rgb(0 0 0 / 0.8); color: var(--so-t2);
+  background: var(--kw-surface-raised); border: 1px solid #3f3868; box-shadow: 0 24px 60px -20px rgb(var(--kw-black) / 0.8); color: var(--so-t2);
   animation: so-rise 180ms var(--kw-ease) both;
 }
 .so-rv-head { display: flex; align-items: flex-start; gap: 12px; padding: 16px 16px 0 20px; }
@@ -166,7 +166,7 @@ textarea.so-input { height: auto; padding: 8px 10px; line-height: 20px; resize: 
 .so-step:hover .so-tools, .so-step:focus-within .so-tools { opacity: 1; }
 .so-tools .so-del:hover { color: #fda4af; }
 .so-more { display: none !important; }
-.so-menu { position: absolute; z-index: 3; right: 8px; top: calc(100% - 4px); min-width: 200px; padding: 4px; border-radius: 10px; background: var(--kw-surface-overlay); border: 1px solid #3f3868; box-shadow: 0 14px 30px -10px rgb(0 0 0 / 0.7); animation: so-rise 160ms var(--kw-ease) both; }
+.so-menu { position: absolute; z-index: 3; right: 8px; top: calc(100% - 4px); min-width: 200px; padding: 4px; border-radius: 10px; background: var(--kw-surface-overlay); border: 1px solid #3f3868; box-shadow: 0 14px 30px -10px rgb(var(--kw-black) / 0.7); animation: so-rise 160ms var(--kw-ease) both; }
 .so-menu button { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 44px; padding: 0 12px; border-radius: 8px; font-size: 14px; color: var(--so-t2); text-align: left; }
 .so-menu button:hover, .so-menu button:focus-visible { background: rgb(255 255 255 / 0.06); outline: none; }
 .so-menu button.bad { color: #fda4af; }

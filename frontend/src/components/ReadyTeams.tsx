@@ -462,7 +462,7 @@ const NeedSheet: React.FC<{ onClose: () => void; onHide: () => void; onShow: () 
             type="button"
             aria-label="Close"
             onClick={onClose}
-            className={`${phone ? 'w-11 h-11' : 'w-8 h-8'} shrink-0 grid place-items-center rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-white/5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400`}
+            className={`${phone ? 'w-11 h-11' : 'w-8 h-8'} shrink-0 grid place-items-center rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-ink/5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400`}
           >
             <X size={16} aria-hidden="true" />
           </button>

@@ -66,8 +66,8 @@ const LEAD: Record<RowTone, string> = { ok: 'text-ok', warn: 'text-warn', bad: '
 const BTN = 'flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors min-h-[44px] sm:min-h-0 max-sm:w-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400 disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:opacity-50 aria-disabled:cursor-not-allowed';
 const AMBER = `${BTN} bg-amber-500 text-zinc-950 shadow-sm hover:bg-amber-400`;
 const PLAIN = `${BTN} bg-zinc-800 text-zinc-300 hover:bg-zinc-700`;
-const QUIET = `${BTN} text-zinc-300 hover:bg-white/[.06] hover:text-zinc-100`;
-const FIELD = 'w-full rounded-lg border border-white/[0.14] bg-zinc-950/60 px-2.5 py-2 font-mono text-[12px] text-zinc-100 placeholder:text-zinc-500 focus:border-sky-400/60 focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sky-400 max-sm:text-[16px]';
+const QUIET = `${BTN} text-zinc-300 hover:bg-ink/[.06] hover:text-zinc-100`;
+const FIELD = 'w-full rounded-lg border border-ink/[0.14] bg-zinc-950/60 px-2.5 py-2 font-mono text-[12px] text-zinc-100 placeholder:text-zinc-500 focus:border-sky-400/60 focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sky-400 max-sm:text-[16px]';
 
 /** "kwant.jumpin.games · production": the place, then a warn chip for the word "production". */
 const BlastValue: React.FC<{ label: string; value: string }> = ({ label, value }) => {
@@ -303,12 +303,12 @@ export const ProdFloorCard: React.FC<ProdFloorCardProps> = ({
       </div>
 
       {floor.blast.length > 0 && (
-        <section aria-label="Blast radius" className="mb-3 overflow-hidden rounded-xl border border-white/[0.14]">
-          <h4 className="flex items-center gap-1.5 border-b border-white/[0.14] bg-zinc-950/30 px-3 py-1.5 text-2xs font-semibold uppercase tracking-wider text-zinc-400">
+        <section aria-label="Blast radius" className="mb-3 overflow-hidden rounded-xl border border-ink/[0.14]">
+          <h4 className="flex items-center gap-1.5 border-b border-ink/[0.14] bg-zinc-950/30 px-3 py-1.5 text-2xs font-semibold uppercase tracking-wider text-zinc-400">
             <Target size={12} aria-hidden="true" />
             Blast radius
           </h4>
-          <dl className="divide-y divide-white/[0.08] text-xs">
+          <dl className="divide-y divide-ink/[0.08] text-xs">
             {floor.blast.map(([label, value]) => (
               <div key={label} className="grid grid-cols-1 gap-0.5 px-3 py-2 sm:grid-cols-[120px_1fr] sm:gap-3">
                 <dt className="text-zinc-400">{label}</dt>
@@ -336,7 +336,7 @@ export const ProdFloorCard: React.FC<ProdFloorCardProps> = ({
       </div>
 
       {showCmd && (
-        <form data-floor-command onSubmit={(e) => void saveCommand(e)} className="mb-3 rounded-lg border border-white/[0.14] bg-zinc-950/40 p-3">
+        <form data-floor-command onSubmit={(e) => void saveCommand(e)} className="mb-3 rounded-lg border border-ink/[0.14] bg-zinc-950/40 p-3">
           <label htmlFor={cmdId} className="mb-1 block text-xs font-medium text-zinc-200">
             Backup command
           </label>
