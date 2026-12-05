@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 - An MCP server that restarted no longer leaves its tools failing until kwant restarts; kwant opens a new session and tries once more (#1653)
+- A local MCP server that crashed is started again on the next tool call, instead of its tools failing until the turn ends (#1657)
 
 ## [Mac 0.10.10] - 2026-12-05
 
