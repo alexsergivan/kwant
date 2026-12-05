@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 - Settings › All spaces › Appearance: Theme, Text size (90, 100 or 115%), Reduce motion, Blur, Shine and Show more detail, saved on this device. kwant's dark look moves to the new Lantern colours, and a light theme is on its way (try it with ?theme=light) (#1586)
+- A project map can link a local folder your project depends on, such as a library beside it. Only you can link one, and kwant refuses system, home and other spaces' folders. Bots on Claude Code and Codex can then read and search it, but can't change files there yet (server and API; the Map tab comes next) (#1590)
 
 ## [Mac 0.10.10] - 2026-12-05
 

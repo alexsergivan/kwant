@@ -626,7 +626,33 @@ pub(crate) fn claude_system_prompt(system_prompt: &str, input: &TurnInput) -> St
         Some(ctx) => crate::mcp::builtin_tools::prompt_block(folder, ctx.approvals),
         None => String::new(),
     };
-    format!("{system_prompt}{tools_block}")
+    format!("{system_prompt}{tools_block}{}", linked_block(input))
+}
+
+/// project-map-linked (B2a): the folders the person linked to this team's Dev projects that are
+/// still there. Only a turn kwant checks gets any (`routes.rs` fills them).
+fn linked_here(input: &TurnInput) -> Vec<&std::path::Path> {
+    input.linked_dirs.iter().map(|d| d.as_path()).filter(|d| d.is_dir()).collect()
+}
+
+/// claude's `--add-dir` for each linked folder: its own tools may read there, and every call still
+/// goes through kwnt's checks, which refuse writing (`builtin_tools::linked_call`).
+pub(crate) fn linked_dir_args(input: &TurnInput) -> Vec<std::ffi::OsString> {
+    linked_here(input).into_iter().flat_map(|d| [std::ffi::OsString::from("--add-dir"), d.as_os_str().to_os_string()]).collect()
+}
+
+/// The prompt's line on linked folders: read them, never change them (B2a).
+pub(crate) fn linked_block(input: &TurnInput) -> String {
+    let dirs = linked_here(input);
+    if dirs.is_empty() {
+        return String::new();
+    }
+    let list: Vec<String> = dirs.iter().map(|d| d.display().to_string()).collect();
+    format!(
+        "\n\nThe person linked these folders to your Dev project: {}. Read and search them when the work needs it, \
+but change files only in your own folder: linked folders are read-only for bots, and kwant refuses any change there.",
+        list.join(", ")
+    )
 }
 
 pub fn build_cli_prompt(input: &TurnInput) -> String {
@@ -1670,7 +1696,8 @@ impl Driver for CliDriver {
         match self.tool_kind.as_str() {
             "codex" => {
                 let out_file = format!("/tmp/kwnt_codex_{}.txt", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
-                let full_prompt = format!("[System Context: {}]\n\n{}", system_prompt, effective_prompt);
+                // B2a: codex's sandbox keeps writes in its own folder; linked ones are named, read only
+                let full_prompt = format!("[System Context: {}{}]\n\n{}", system_prompt, linked_block(&input), effective_prompt);
                 // Fail closed: without the names, the user's own servers would run with no
                 // approval card (and despite a per-kwant opt-out). Same for a user server named
                 // like the gateway, which can't be switched off while the gateway uses its name.
@@ -1908,6 +1935,10 @@ impl Driver for CliDriver {
                                 && ctx.servers.iter().any(|s| crate::mcp::cli_hooks::saves_media_for(&s.name));
                             media_hook = media;
                             builtins_hook = builtins;
+                            // B2a: linked folders, on this computer only (a VM turn can't see them)
+                            if file.is_some() && builtins {
+                                cmd.args(linked_dir_args(&input));
+                            }
                             if let (true, true, Some(url)) = (file.is_some(), builtins || media, ctx.permission_url.as_deref()) {
                                 match crate::mcp::cli_hooks::write_curl_config(&ctx.config_dir, url) {
                                     Ok(f) => repeat_hook = Some(f),
@@ -2738,6 +2769,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             created_at: None,
         };
         let input = TurnInput {
+            linked_dirs: Vec::new(),
             continuity: String::new(),
             skills: String::new(),
             person: Default::default(),
@@ -2872,6 +2904,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             created_at: None,
         };
         let input = TurnInput {
+            linked_dirs: Vec::new(),
             continuity: String::new(),
             skills: String::new(),
             person: Default::default(),
@@ -2908,6 +2941,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
 
         fn turn(no_tools: bool) -> TurnInput {
             TurnInput {
+                linked_dirs: Vec::new(),
                 continuity: String::new(),
                 skills: String::new(),
                 person: Default::default(),
@@ -3129,6 +3163,46 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             let argv = fake.argv();
             assert!(argv.iter().all(|a| !a.contains("PreToolUse")), "{argv:?}");
             assert_eq!(std::fs::read_to_string(fake.path("curl")).unwrap_or_default(), "", "no hook config");
+        }
+
+        /// project-map-linked (B2a): a claude turn kwnt checks gets `--add-dir` for each linked folder
+        /// still there and a prompt line saying they're read-only; a removed (or gone) one gets
+        /// neither, and a customer's turn (no built-in tools) gets no `--add-dir`.
+        #[tokio::test]
+        async fn a_linked_folder_reaches_claude_as_add_dir_and_a_removed_one_does_not() {
+            let cfg = tempfile::tempdir().unwrap();
+            let linked = tempfile::tempdir().unwrap();
+            let engine = linked.path().join("engine-core");
+            std::fs::create_dir_all(&engine).unwrap();
+            let gone = linked.path().join("gone");
+            let body = format!("{RECORD}\necho '{CLAUDE_RESULT}'");
+            let with = |dirs: Vec<PathBuf>, kwnt_only: bool| TurnInput {
+                linked_dirs: dirs,
+                mcp: Some(crate::mcp::McpTurnContext { kwnt_only, ..mcp_context(cfg.path()) }),
+                ..turn(false)
+            };
+            let add_dirs = |argv: &[String]| -> Vec<String> { argv.windows(2).filter(|w| w[0] == "--add-dir").map(|w| w[1].clone()).collect() };
+            let prompt_of = |argv: &[String]| -> String { argv.windows(2).find(|w| w[0] == "--append-system-prompt").map(|w| w[1].clone()).unwrap_or_default() };
+
+            let fake = Fake::new("claude", &body);
+            fake.run(with(vec![engine.clone(), gone.clone()], false)).await.unwrap();
+            let argv = fake.argv();
+            assert_eq!(add_dirs(&argv), vec![engine.display().to_string()], "only the folder that is there: {argv:?}");
+            let p = prompt_of(&argv);
+            assert!(p.contains(&engine.display().to_string()) && p.contains("read-only"), "{p}");
+            assert!(!p.contains(&gone.display().to_string()), "{p}");
+
+            // Removed: the next turn's list no longer has it
+            let fake = Fake::new("claude", &body);
+            fake.run(with(vec![], false)).await.unwrap();
+            let argv = fake.argv();
+            assert!(add_dirs(&argv).is_empty(), "{argv:?}");
+            assert!(!prompt_of(&argv).contains("linked"), "{argv:?}");
+
+            // A customer's turn has no built-in tools to read with
+            let fake = Fake::new("claude", &body);
+            fake.run(with(vec![engine.clone()], true)).await.unwrap();
+            assert!(add_dirs(&fake.argv()).is_empty());
         }
 
         const CLAUDE_INIT_EMPTY: &str = r#"{"type":"system","subtype":"init","tools":[],"mcp_servers":[],"skills":[],"slash_commands":[]}"#;
