@@ -471,6 +471,8 @@ mod tests {
         let (doc, h) = document(Surface::Screen, &screen()).unwrap();
         assert!(doc.starts_with("<!doctype html><html data-surface=\"screen\"><head><meta charset=\"utf-8\"><script>"));
         let at = |part: &str| doc.find(part).unwrap();
+        // The db reads the hello from the first 4096 characters (pocket_app_live_surfaces' no_hello).
+        assert!(at(HELLO) + HELLO.len() <= 4096);
         assert!(at(PRELUDE) < at(POCKET_CSS) && at(POCKET_CSS) < at(".x{color:red}") && at(".x{color:red}") < at("<main") && at("<main") < at("kwant.onState(function(s)"));
         assert_eq!(h.app_js, sha256_b64("kwant.onState(function(s){})"));
         assert_eq!(h.pocket_css, POCKET_CSS_SHA256);

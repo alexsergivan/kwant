@@ -44,8 +44,10 @@ export function appDocument(surface, app = APP, { old = false, js: before = '' }
 }
 
 /** guest.rs `app_document_inner`: an iframe's request for the live version and a surface it has, else the guest 404. */
-export function serveApp(box, version, surface, dest) {
-  if (dest !== 'iframe') return null;
+export function serveApp(box, version, surface, dest, site) {
+  // Only a frame the guest page built (S1): a navigation the sandboxed document starts arrives cross-site. `anySite`
+  // switches that off so the e2e can test the frame's own hello guard behind it.
+  if (dest !== 'iframe' || (site !== 'same-origin' && !box?.appLive?.anySite)) return null;
   if (!/^[1-9][0-9]{0,8}$/.test(version) || !['phone', 'screen'].includes(surface)) return null;
   if (!box?.appLive || String(box.appLive.version) !== version || !box.appLive.custom.includes(surface)) return null;
   // made-frame-guards: `broken` answers the guest 404 (as a 500, a lost network or an old Safari would leave the frame).

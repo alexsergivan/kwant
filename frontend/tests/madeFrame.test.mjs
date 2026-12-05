@@ -109,11 +109,13 @@ test('fake app document: versions.rs prelude and hash-only policy; only for an i
   assert.ok(csp.includes(`'sha256-${sha}'`));
   assert.ok(!/unsafe|\*/.test(csp));
   const box = { appLive: { version: 3, custom: ['phone'] } };
-  assert.ok(serveApp(box, '3', 'phone', 'iframe'));
-  assert.equal(serveApp(box, '3', 'phone', 'document'), null);
-  assert.equal(serveApp(box, '2', 'phone', 'iframe'), null);
-  assert.equal(serveApp(box, '3', 'screen', 'iframe'), null);
-  assert.equal(serveApp(box, '03', 'phone', 'iframe'), null);
+  assert.ok(serveApp(box, '3', 'phone', 'iframe', 'same-origin'));
+  assert.equal(serveApp(box, '3', 'phone', 'iframe', 'cross-site'), null, 'a navigation the frame started (S1)');
+  assert.equal(serveApp(box, '3', 'phone', 'iframe'), null);
+  assert.equal(serveApp(box, '3', 'phone', 'document', 'same-origin'), null);
+  assert.equal(serveApp(box, '2', 'phone', 'iframe', 'same-origin'), null);
+  assert.equal(serveApp(box, '3', 'screen', 'iframe', 'same-origin'), null);
+  assert.equal(serveApp(box, '03', 'phone', 'iframe', 'same-origin'), null);
 });
 
 // made-frame-guards (pa12 should-fix #7, #12, #15 and IM8 note 3).
@@ -202,12 +204,12 @@ test('load failure: the panel words, its role and the button; the back-off', () 
   let taps = 0;
   const p = m.failedPanel(5, () => taps++);
   assert.equal(p.getAttribute('role'), 'alert');
-  assert.equal(p.textContent, "Couldn't load the app.Trying again in 5 s.Try again");
+  assert.equal(p.textContent, "Couldn't load the app.Trying again in 5 s.Try now");
   const b = p.querySelector('button');
   assert.equal(b.getAttribute('type'), 'button');
   b.click();
   assert.equal(taps, 1);
-  assert.equal(m.failedPanel(null, () => {}).textContent, "Couldn't load the app.Try again", 'after the last automatic try');
+  assert.equal(m.failedPanel(null, () => {}).textContent, "Couldn't load the app.Check your signal and try again. If it still won't open, tell the host.Try again", 'after the last automatic try');
   assert.equal(p.querySelector('svg').getAttribute('aria-hidden'), 'true');
 });
 

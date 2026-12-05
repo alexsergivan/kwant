@@ -129,7 +129,7 @@ html.mtvpage, html.mtvpage body { height: 100%; overflow: hidden; background: va
 .g .mstopped .lead { margin: 0; font-size: 15px; line-height: 22px; color: var(--zinc-300); max-width: 320px; }
 /* made-frame-guards: "Couldn't load the app." The stopped panel's layout; a calm icon (nothing broke a rule) and Try again. */
 .mfailed .mstopicon { color: var(--zinc-300); }
-.g .mfailed .gbtn.mretry { width: auto; min-width: 160px; min-height: 48px; margin-top: 8px; padding: 0 24px; }
+.g .mfailed .gbtn.mretry { width: auto; min-width: 160px; margin-top: 8px; padding: 0 24px; }
 .m-screen .mstopped { padding: 4vw; gap: 1.2vw; }
 .m-screen .mstopped .mstopicon { width: 7vw; height: 7vw; border-radius: 2vw; }
 .m-screen .mstopped .mstopicon .pi { width: 3vw; height: 3vw; }

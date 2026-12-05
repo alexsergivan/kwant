@@ -270,7 +270,9 @@ export const failedPanel = (again: number | null, retry: () => void): HTMLElemen
   h('div', { class: 'mstopped mfailed', role: 'alert', 'data-failed': '' },
     h('span', { class: 'mstopicon' }, svg('0 0 7 7', PLUG, 'pi')),
     h('h2', null, "Couldn't load the app."),
-    again !== null ? h('p', { class: 'lead' }, `Trying again in ${again} s.`) : null,
-    h('button', { type: 'button', class: 'gbtn ghost mretry', onclick: retry }, 'Try again'));
+    // While kwant still tries by itself the button only skips the wait ("Try now", as on the Away screen); once it
+    // stopped, the guest gets a next step and the button is theirs.
+    h('p', { class: 'lead' }, again !== null ? `Trying again in ${again} s.` : "Check your signal and try again. If it still won't open, tell the host."),
+    h('button', { type: 'button', class: 'gbtn ghost mretry', onclick: retry }, again !== null ? 'Try now' : 'Try again'));
 
 export const updatedLine = (by: string | null): string => `${by ? `${by}'s` : "The host's"} bot updated this app.`;

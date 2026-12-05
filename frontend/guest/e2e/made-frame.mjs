@@ -243,19 +243,23 @@ try {
   }
 
   // 11. made-frame-guards FR1/FR4: the frame navigates itself to `?again`, and the new document's script acts as soon as
-  // it runs, before its load. Its prelude's hello comes first, so the frame is gone before the act is heard.
-  for (const scene of ['custom-nav', 'custom-nav-old']) {
+  // it runs, before its load. The server refuses it (the navigation is cross-site, S1); with that switched off
+  // (`anySite`), the prelude's hello comes first, so the frame is gone before the act is heard.
+  for (const [scene, anySite] of [['custom-nav', false], ['custom-nav-old', false], ['custom-nav', true], ['custom-nav-old', true]]) {
     const o = await open(scene);
     const p = o.page;
     const f = await appFrame(p);
+    fake.box(o.code).appLive.anySite = anySite;
     const base = actions(o.code).length;
     await f.evaluate(() => { location.href = `${location.pathname}?again`; });
     await p.waitForSelector('[data-stopped]', { timeout: 5000 }).catch(() => {});
     await sleep(400);
     const through = actions(o.code).length - base;
-    if (scene === 'custom-nav') ok('navigate: an act the navigated document sends before its load never reaches the box', through === 0 && (await p.$('iframe.mapp')) === null && (await p.$('[data-stopped]')) !== null, `${through} through`);
-    // A version from before the hello keeps the old rule (torn down on the second load); the act is the residual.
-    else ok('navigate (version from before the hello): still torn down on the second load', (await p.$('iframe.mapp')) === null && (await p.$('[data-stopped]')) !== null, `${through} through`);
+    const gone = (await p.$('iframe.mapp')) === null && (await p.$('[data-stopped]')) !== null;
+    if (!anySite) ok(`navigate (${scene}): the server refuses the frame's own navigation, nothing reaches the box`, through === 0 && gone, `${through} through`);
+    else if (scene === 'custom-nav') ok('navigate (hello guard alone): an act the navigated document sends before its load never reaches the box', through === 0 && gone, `${through} through`);
+    // Behind the server's rule, a version from before the hello keeps the old frame rule (torn down on the second load).
+    else ok('navigate (hello guard alone, version from before the hello): still torn down on the second load', gone, `${through} through`);
     await clean(scene, o);
     await o.ctx.close();
   }
@@ -284,19 +288,29 @@ try {
       const el = document.querySelector('[data-failed]');
       return { text: el?.textContent, role: el?.getAttribute('role'), frames: document.querySelectorAll('iframe.mapp').length, strip: !!document.querySelector('.mstrip'), sideways: document.documentElement.scrollWidth > innerWidth, opening: !!document.querySelector('.mopening') };
     });
-    ok(`load failure (${scheme}): the panel in the frame's place, strip kept, no frame`, panel.text === "Couldn't load the app.Trying again in 2 s.Try again" && panel.role === 'alert' && panel.frames === 0 && panel.strip && !panel.sideways && !panel.opening, JSON.stringify(panel));
+    ok(`load failure (${scheme}): the panel in the frame's place, strip kept, no frame`, panel.text === "Couldn't load the app.Trying again in 2 s.Try now" && panel.role === 'alert' && panel.frames === 0 && panel.strip && !panel.sideways && !panel.opening, JSON.stringify(panel));
     await p.screenshot({ path: path.join(out, `made-frame-failed-390-${scheme}.png`) });
+    if (scheme === 'dark') {
+      // After the third automatic try fails (2, 5, 15 s, each with its 8 s), kwant stops: a next step and Try again.
+      const last = "Couldn't load the app.Check your signal and try again. If it still won't open, tell the host.Try again";
+      await p.waitForFunction((t) => document.querySelector('[data-failed]')?.textContent === t, last, { timeout: 75000 }).catch(() => {});
+      const stopped = await p.evaluate(() => ({ text: document.querySelector('[data-failed]')?.textContent, sideways: document.documentElement.scrollWidth > innerWidth }));
+      ok('load failure: after the last automatic try, a next step and Try again', stopped.text === last && !stopped.sideways, JSON.stringify(stopped));
+      await p.screenshot({ path: path.join(out, 'made-frame-failed-390-stopped.png') });
+      await sleep(16000);
+      ok('load failure: no more automatic tries once stopped', fake.log.filter((l) => l.includes(`/p/${o.code}/app/`)).length <= 4, String(fake.log.filter((l) => l.includes(`/p/${o.code}/app/`)).length));
+    }
     if (scheme === 'light') {
       // The automatic try comes 2 s later (still broken: the next one says 5 s).
       await p.waitForFunction(() => /Trying again in 5 s\./.test(document.querySelector('[data-failed]')?.textContent ?? ''), null, { timeout: 12000 }).catch(() => {});
       ok('load failure: tries again by itself, then waits longer', /Trying again in 5 s\./.test((await p.$eval('[data-failed]', (e) => e.textContent).catch(() => '')) ?? ''));
-      // The box serves it again; a tap on Try again opens it at once.
+      // The box serves it again; Try now opens it at once.
       fake.box(o.code).appLive.broken = false;
-      await p.getByRole('button', { name: 'Try again' }).focus();
+      await p.getByRole('button', { name: 'Try now' }).focus();
       await p.keyboard.press('Enter');
       const f = await appFrame(p).catch((e) => e);
       const st = await p.evaluate(() => ({ screen: document.querySelector('main')?.dataset.screen, failed: document.querySelector('[data-failed]')?.textContent ?? null, frames: [...document.querySelectorAll('iframe')].map((x) => x.src) }));
-      ok('load failure: Try again (keyboard) builds the frame and the app draws', !(f instanceof Error) && st.failed === null, `${f instanceof Error ? f.message : ''} ${JSON.stringify(st)} ${p.frames().map((x) => x.url()).join(' ')}`);
+      ok('load failure: Try now (keyboard) builds the frame and the app draws', !(f instanceof Error) && st.failed === null, `${f instanceof Error ? f.message : ''} ${JSON.stringify(st)} ${p.frames().map((x) => x.url()).join(' ')}`);
     }
     await clean(`broken ${scheme}`, o);
     await o.ctx.close();
