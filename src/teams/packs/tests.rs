@@ -117,13 +117,38 @@ fn as_09_text(ts: &[Template]) -> String {
     String::from_utf8(out).unwrap() + "\n"
 }
 
+/// Skills added to the five 0.9 templates after 0.9, as (template id, skill name). The 0.9
+/// contract below is checked without them, so a new skill doesn't mean a new 0.9 fixture; each
+/// one added here is named on purpose.
+const SKILLS_AFTER_09: &[(&str, &str)] = &[
+    // 0.11 prepush-design-check: the Coding team's Frontend gets the anti-slop screen skill
+    ("coding", "Build screens that look made"),
+];
+
+/// The template as 0.9 knew it: the skills in `SKILLS_AFTER_09` left out.
+fn as_of_09(t: &Template) -> Template {
+    let mut t = t.clone();
+    t.skills.retain(|s| !SKILLS_AFTER_09.contains(&(t.id.as_str(), s.name.as_str())));
+    t
+}
+
+/// Every name in `SKILLS_AFTER_09` is a real skill of that template, so the list can't hide a
+/// typo or outlive the skill.
+#[test]
+fn skills_after_09_are_real_skills() {
+    for (id, name) in SKILLS_AFTER_09 {
+        let t = templates::get(id).unwrap_or_else(|| panic!("no template {id}"));
+        assert!(t.skills.iter().any(|s| s.name == *name), "{id} has no skill {name:?}");
+    }
+}
+
 /// 34l: the five 0.9 templates are now packs, and the packs (with no answers) give main's
-/// `templates.json` back byte for byte.
+/// `templates.json` back byte for byte (skills added since are left out by `SKILLS_AFTER_09`).
 #[test]
 fn builtin_packs_with_no_answers_are_the_09_templates_byte_for_byte() {
     let ids: Vec<&str> = templates::all().iter().map(|t| t.id.as_str()).collect();
     assert_eq!(ids, ["helpers", "inbox", "sales", "coding", "home", "local-services", "real-estate", "recruiting", "online-shop", "agency", "content-creator"]);
-    let old: Vec<Template> = templates::all()[..5].iter().map(|t| t.filled(&HashMap::new())).collect();
+    let old: Vec<Template> = templates::all()[..5].iter().map(|t| as_of_09(&t.filled(&HashMap::new()))).collect();
     let text = as_09_text(&old);
     if text != TEMPLATES_09 {
         let at = text.bytes().zip(TEMPLATES_09.bytes()).position(|(a, b)| a != b).unwrap_or(text.len().min(TEMPLATES_09.len()));
@@ -161,7 +186,7 @@ fn catalogue_is_the_09_catalogue_for_the_first_five() {
             r.remove("cron");
             r.remove("prompt");
         }
-        assert_eq!(serde_json::to_value(t.catalogue()).unwrap(), want, "{}", t.id);
+        assert_eq!(serde_json::to_value(as_of_09(t).catalogue()).unwrap(), want, "{}", t.id);
     }
 }
 
