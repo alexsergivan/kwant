@@ -47,7 +47,8 @@ async fn handle(state: &AppState, ev: RuntimeEvent) {
         RuntimeEvent::QuestionUpdated { .. }
         | RuntimeEvent::HumanStepUpdated { .. }
         | RuntimeEvent::ApprovalRequired { .. }
-        | RuntimeEvent::ApprovalWithdrawn { .. } => refresh_needs_you(state).await,
+        | RuntimeEvent::ApprovalWithdrawn { .. }
+        | RuntimeEvent::ApprovalWaiting { .. } => refresh_needs_you(state).await,
         _ => {}
     }
 }

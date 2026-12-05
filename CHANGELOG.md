@@ -6,10 +6,10 @@ app ship from `main`, so changes under **Unreleased** are already on `main` but 
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## Unreleased
+## Unreleased (0.11.1)
 
 ### Changed
-- Ask only when risky asks less: a card comes only for steps that act in your name toward others, cost money or can't be undone. Reading (except secret places such as SSH keys, .env files and kwant's own data), web pages and downloads, any work inside the space, project installs, git clone, fetch and pull, kwant's own tools and connected apps' look-up tools run without one. An OK covers the same step for the rest of that turn; a card nobody answers in 2 minutes lets the bot carry on and end with "Waiting for your OK", and Allow still runs it for 24 hours. "Always allow" on a site, a program or an app's tool now counts in every chat with that bot, and Bot settings › Always allowed takes it back
+- Ask only when risky asks less: a card comes only for steps that act in your name toward others, cost money or can't be undone. Reading (except secret places such as SSH keys, .env files and kwant's own data), web pages and downloads, any work inside the space, project installs, git clone, fetch and pull, kwant's own tools and connected apps' look-up tools run without one. An OK covers the same step for the rest of that turn; a card nobody answers in 2 minutes lets the bot carry on and end with "Waiting for your OK", and Allow still runs it for 24 hours. "Always allow" on a site, a program or an app's tool now counts in every chat and routine with that bot, and Bot settings › Always allowed takes it back
 
 ## [Mac 0.11.0] - 2026-12-05
 

@@ -280,16 +280,16 @@ impl PermissionBroker {
     pub async fn allow_bot_wide(&self, kwant_id: &str, key: &crate::mcp::risk_key::RiskKey, tool_name: &str) {
         self.load_saved().await;
         if let Some(db) = self.store.get() {
-            if let Err(e) = db.save_bot_wide_allowed(kwant_id, key.kind, &key.value, tool_name).await {
+            if let Err(e) = db.save_bot_wide_allowed(kwant_id, key.kind, &key.target, tool_name).await {
                 tracing::warn!(kwant = %kwant_id, kind = key.kind, error = %e, "could not store a bot-wide \"always allow\": it lasts until kwnt restarts");
             }
         }
-        self.bot_wide.lock().await.insert((kwant_id.to_string(), key.kind.to_string(), key.value.clone()));
+        self.bot_wide.lock().await.insert((kwant_id.to_string(), key.kind.to_string(), key.target.clone()));
     }
 
     pub async fn is_allowed_bot_wide(&self, kwant_id: &str, key: &crate::mcp::risk_key::RiskKey) -> bool {
         self.load_saved().await;
-        self.bot_wide.lock().await.contains(&(kwant_id.to_string(), key.kind.to_string(), key.value.clone()))
+        self.bot_wide.lock().await.contains(&(kwant_id.to_string(), key.kind.to_string(), key.target.clone()))
     }
 
     /// The person takes back one bot-wide "Always allow"; true when it was there.

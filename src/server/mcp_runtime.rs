@@ -536,7 +536,7 @@ impl BrokerApprover {
             })
             .flatten();
         if let Some(key) = &bot_wide {
-            details["always_allow"] = key.details();
+            details["grant"] = key.details();
         }
         let record = NewApproval {
             turn_id: req.turn_id.clone(),
@@ -716,7 +716,16 @@ impl BrokerApprover {
                     ApprovalOutcome::Denied
                 } else {
                     match self.db.park_approval(&ticket, &chat).await {
-                        Ok(true) => ApprovalOutcome::Unanswered,
+                        Ok(true) => {
+                            // lighter-approvals: the app marks the card "Waiting for your OK"
+                            let asked = self.db.get_approval(&ticket).await.ok().flatten().and_then(|a| a.created_at);
+                            let _ = self.events.send(RuntimeEvent::ApprovalWaiting {
+                                id: ticket.clone(),
+                                kwant_id: req.kwant_id.clone(),
+                                expires_at: crate::db::approval_modes::waiting_expires_at(asked.unwrap_or_else(chrono::Utc::now)),
+                            });
+                            ApprovalOutcome::Unanswered
+                        }
                         _ => {
                             let _ = self.db.update_approval_status(&ticket, "expired").await;
                             let _ = self.events.send(RuntimeEvent::approval_withdrawn(
@@ -954,6 +963,7 @@ pub async fn resume_late_approval(state: &AppState, ticket_id: &str, decision: A
     let channel_id = chat["channel_id"].as_str().map(str::to_string);
     let conversation = thread_id.clone().or_else(|| channel_id.clone()).or_else(|| chat["direct_kwant_id"].as_str().map(str::to_string)).unwrap_or_else(|| kwant.id.clone());
     state.broker.grant_once(&kwant.id, &conversation, &approval.tool_name, &arguments).await;
+    let mut grant_saved: Option<Value> = None;
     // A payment's "always allow" covers the one call (the payment floor, D8). So does a production step's (plan §3.5)
     if decision == ApprovalDecision::AlwaysAllowSession
         && details.get("payment_reason").is_none()
@@ -961,11 +971,22 @@ pub async fn resume_late_approval(state: &AppState, ticket_id: &str, decision: A
         && details.get("home_always_ask").is_none()
     {
         // lighter-approvals: bot-wide for what the card said was risky, else that tool in this chat
-        match details.get("always_allow").and_then(crate::mcp::risk_key::RiskKey::from_details) {
-            Some(key) => state.broker.allow_bot_wide(&kwant.id, &key, &approval.tool_name).await,
+        match card_grant(&details) {
+            Some(key) => {
+                state.broker.allow_bot_wide(&kwant.id, &key, &approval.tool_name).await;
+                grant_saved = Some(key.details());
+            }
             None => state.broker.allow_for_session(&kwant.id, &conversation, &approval.tool_name).await,
         }
     }
+    let with_grant = |reply: Option<Value>| {
+        reply.map(|mut r| {
+            if let Some(saved) = &grant_saved {
+                r["grant_saved"] = saved.clone();
+            }
+            r
+        })
+    };
     let depth = match &thread_id {
         Some(t) => state.db.delegation_for_thread(t).await.ok().flatten().map(|d| d.depth).unwrap_or(0),
         None => 0,
@@ -973,7 +994,7 @@ pub async fn resume_late_approval(state: &AppState, ticket_id: &str, decision: A
     let job = state.turns.start_job([conversation.clone(), ticket_id.to_string()]);
     let scope = match super::routes::scope_for(state, &kwant, channel_id, thread_id, &job, depth).await {
         Ok(s) => s,
-        Err(why) => return not_resumed(&why),
+        Err(why) => return with_grant(not_resumed(&why)),
     };
     let prompt = late_approval_prompt(&approval.tool_name, &arguments);
     let target = kwant.clone();
@@ -990,7 +1011,16 @@ pub async fn resume_late_approval(state: &AppState, ticket_id: &str, decision: A
             tracing::info!(kwant = %target.id, tool = %tool_name, "dropped a late-Allow grant the resumed turn didn't use");
         }
     });
-    Some(json!({"ticket_id": ticket_id, "resolved": true, "status": status, "resumed": "new_turn"}))
+    with_grant(Some(json!({"ticket_id": ticket_id, "resolved": true, "status": status, "resumed": "new_turn"})))
+}
+
+/// lighter-approvals: the bot-wide grant a card offered (`details.grant`), never at the floors
+/// (a payment, a production step, a lock: their "always allow" covers the one call).
+pub(crate) fn card_grant(details: &Value) -> Option<crate::mcp::risk_key::RiskKey> {
+    if details.get("payment_reason").is_some() || details.get("prod_floor").is_some() || details.get("home_always_ask").is_some() {
+        return None;
+    }
+    details.get("grant").and_then(crate::mcp::risk_key::RiskKey::from_details)
 }
 
 /// Cards nobody answered within [`crate::db::approval_modes::WAITING_APPROVAL_HOURS`] expire

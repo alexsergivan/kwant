@@ -221,7 +221,7 @@ async fn always_this_session_lasts_for_one_conversation() {
         async move { claude_asks(&app, &token, "Bash", json!({"command": "touch x && touch x2", "description": "Run it"})).await }
     });
     let (id, details) = next_card(&mut events).await;
-    assert!(details.get("always_allow").is_none(), "{details}");
+    assert!(details.get("grant").is_none(), "{details}");
     person_post(&app, &state, &format!("/api/approvals/{id}/resolve"), json!({"decision": "always_allow"})).await;
     assert_eq!(ask.await.unwrap()["behavior"], "allow");
     mcp_runtime::finish_turn(&state, &a1).await;

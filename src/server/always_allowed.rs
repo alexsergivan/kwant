@@ -9,10 +9,12 @@
 //!   next call asks again, no restart needed.
 //!
 //! lighter-approvals: every row has `scope`. `"conversation"` rows are the ones above. `"bot"`
-//! rows are bot-wide grants keyed to what a card said was risky: `{scope: "bot", kind: "host" |
-//! "program" | "app_tool", value, label, tool_name, conversation: null, conversation_kind: "bot",
-//! conversation_label: "every chat", created_at}`. `DELETE` with `{kind, value}` takes back one of
-//! those; `{}` takes back both kinds.
+//! rows are bot-wide grants keyed to what a card said was risky: `{id, scope: "bot", kind: "host"
+//! | "program" | "app_tool", target, label, tool_name, conversation: null, conversation_kind:
+//! "bot", conversation_label: "every chat and routine", created_at}` (`value` repeats `target` for
+//! older apps). `id` is a string (`bot:<kind>:<target>`); `label` finishes "won't ask again
+//! before …". `DELETE` with `{id}` takes back that row (also `{kind, value}`); `{}` takes back both
+//! kinds.
 
 use super::AppState;
 use axum::{
@@ -25,6 +27,8 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+const ONE_OR_ALL: &str = "send {\"id\"} (a row's id from the list), {\"conversation\", \"tool_name\"} or {\"kind\", \"value\"} (kind is host, program or app_tool) for one, or {} for all of them";
+
 const REFUSAL: &str = "only the person sees and takes back \"always allow\" answers";
 
 fn error(status: StatusCode, message: &str) -> Response {
@@ -34,6 +38,7 @@ fn error(status: StatusCode, message: &str) -> Response {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RevokeBody {
+    id: Option<String>,
     conversation: Option<String>,
     tool_name: Option<String>,
     kind: Option<String>,
@@ -52,21 +57,34 @@ async fn known_bot(state: &AppState, id: &str) -> Result<(), Response> {
     }
 }
 
+/// A bot-wide row's id: `bot:<kind>:<target>` (kind and target are its key, so no new column).
+fn bot_row_id(kind: &str, target: &str) -> String {
+    format!("bot:{kind}:{target}")
+}
+
+/// The kind and target a bot-wide row's id names; none for any other id.
+fn parse_bot_row_id(id: &str) -> Option<(&str, &str)> {
+    let (kind, target) = id.strip_prefix("bot:")?.split_once(':')?;
+    (crate::mcp::risk_key::KINDS.contains(&kind) && !target.is_empty()).then_some((kind, target))
+}
+
 #[allow(clippy::result_large_err)]
 async fn listed(state: &AppState, id: &str) -> Result<Value, Response> {
     let rows = async {
         let mut out: Vec<Value> = Vec::new();
         for row in state.db.list_bot_wide_allowed(id).await? {
-            let key = crate::mcp::risk_key::RiskKey::from_details(&json!({"kind": row.kind, "value": row.value}));
+            let key = crate::mcp::risk_key::RiskKey::new(&row.kind, &row.value);
             out.push(json!({
+                "id": bot_row_id(&row.kind, &row.value),
                 "scope": "bot",
                 "kind": row.kind,
+                "target": row.value,
                 "value": row.value,
                 "label": key.map(|k| k.label()).unwrap_or_else(|| row.value.clone()),
                 "tool_name": row.tool_name,
                 "conversation": null,
                 "conversation_kind": "bot",
-                "conversation_label": "every chat",
+                "conversation_label": "every chat and routine",
                 "created_at": row.created_at,
             }));
         }
@@ -110,23 +128,27 @@ pub async fn revoke(State(state): State<AppState>, headers: HeaderMap, Path(id):
     // An empty body is not "all of them": the caller says so with `{}`
     let body: RevokeBody = match serde_json::from_slice(&body) {
         Ok(b) => b,
-        Err(_) => return error(StatusCode::BAD_REQUEST, "send {\"conversation\", \"tool_name\"} or {\"kind\", \"value\"} for one, or {} for all of them"),
+        Err(_) => return error(StatusCode::BAD_REQUEST, ONE_OR_ALL),
     };
     if let Err(r) = known_bot(&state, &id).await {
         return r;
     }
-    let revoked = match (body.conversation.as_deref(), body.tool_name.as_deref(), body.kind.as_deref(), body.value.as_deref()) {
-        (Some(conversation), Some(tool_name), None, None) => state.broker.revoke(&id, conversation, tool_name).await.map(u64::from),
-        (None, None, Some(kind), Some(value)) if crate::mcp::risk_key::KINDS.contains(&kind) => {
+    // `{id}` names a bot-wide row by the id the list gave it
+    let by_id = match body.id.as_deref() {
+        Some(row) => match parse_bot_row_id(row) {
+            Some(key) if body.conversation.is_none() && body.tool_name.is_none() && body.kind.is_none() && body.value.is_none() => Some(key),
+            _ => return error(StatusCode::BAD_REQUEST, ONE_OR_ALL),
+        },
+        None => None,
+    };
+    let revoked = match (by_id, body.conversation.as_deref(), body.tool_name.as_deref(), body.kind.as_deref(), body.value.as_deref()) {
+        (Some((kind, target)), ..) => state.broker.revoke_bot_wide(&id, kind, target).await.map(u64::from),
+        (None, Some(conversation), Some(tool_name), None, None) => state.broker.revoke(&id, conversation, tool_name).await.map(u64::from),
+        (None, None, None, Some(kind), Some(value)) if crate::mcp::risk_key::KINDS.contains(&kind) => {
             state.broker.revoke_bot_wide(&id, kind, value).await.map(u64::from)
         }
-        (None, None, None, None) => state.broker.revoke_all(&id).await,
-        _ => {
-            return error(
-                StatusCode::BAD_REQUEST,
-                "send {\"conversation\", \"tool_name\"} or {\"kind\", \"value\"} (kind is host, program or app_tool) for one, or {} for all of them",
-            )
-        }
+        (None, None, None, None, None) => state.broker.revoke_all(&id).await,
+        _ => return error(StatusCode::BAD_REQUEST, ONE_OR_ALL),
     };
     let revoked = match revoked {
         Ok(n) => n,
@@ -136,9 +158,25 @@ pub async fn revoke(State(state): State<AppState>, headers: HeaderMap, Path(id):
             return error(StatusCode::INTERNAL_SERVER_ERROR, "it asks again now, but couldn't be removed for good: try again");
         }
     };
-    tracing::info!(kwant = %id, revoked, one = body.tool_name.is_some() || body.kind.is_some(), "the person took back \"always allow\" answers");
+    tracing::info!(kwant = %id, revoked, one = body.id.is_some() || body.tool_name.is_some() || body.kind.is_some(), "the person took back \"always allow\" answers");
     match listed(&state, &id).await {
         Ok(left) => Json(json!({"revoked": revoked, "always_allowed": left})).into_response(),
         Err(r) => r,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bot_wide_rows_id_names_its_kind_and_target() {
+        let id = bot_row_id("program", "docker ps");
+        assert_eq!(id, "bot:program:docker ps");
+        assert_eq!(parse_bot_row_id(&id), Some(("program", "docker ps")));
+        assert_eq!(parse_bot_row_id("bot:app_tool:mcp__notion__search_pages"), Some(("app_tool", "mcp__notion__search_pages")));
+        for bad in ["", "bot:", "bot:host:", "bot:email:a@b.c", "conv:x", "program:docker ps"] {
+            assert_eq!(parse_bot_row_id(bad), None, "{bad}");
+        }
     }
 }

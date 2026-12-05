@@ -18,6 +18,8 @@ use std::{sync::Arc, time::Duration};
 
 const STRIPE_POST: &str = "curl -X POST https://api.stripe.com/v1/charges -u sk_test_x: -d amount=100 -d currency=usd";
 const TOOL: &str = "mcp__notes__write_note";
+/// The words that finish "A won't ask again before …" for [`TOOL`] (contract item 2).
+const TOOL_LABEL: &str = "using Notes: write note";
 
 fn approver(db: &Database, broker: &PermissionBroker, env: &Env, conversation: &str, timeout: Duration) -> BrokerApprover {
     BrokerApprover {
@@ -205,7 +207,7 @@ async fn deleting_the_bot_thread_or_channel_removes_its_rows() {
     }
     b.allow_for_session(&env.b, &env.b, TOOL).await;
     assert_eq!(stored(&env).await, 4);
-    let key = kwnt::mcp::risk_key::RiskKey { kind: "app_tool", value: TOOL.into() };
+    let key = kwnt::mcp::risk_key::RiskKey { kind: "app_tool", target: TOOL.into() };
     b.allow_bot_wide(&env.a, &key, TOOL).await;
     assert_eq!(stored_wide(&env).await, 1);
 
@@ -375,17 +377,51 @@ async fn an_upgrade_from_a_database_without_the_table_works() {
 async fn a_late_always_allow_is_kept_too() {
     let env = setup().await;
     ask_mode(&env).await;
+    let mut events = env.state.event_sender.subscribe();
     let a = BrokerApprover { chat: Some(json!({"direct_kwant_id": env.a})), ..approver(&env.state.db, &env.state.broker, &env, &env.a, Duration::from_millis(200)) };
     assert_eq!(a.decide(mcp_call(&env, TOOL)).await, ApprovalOutcome::Unanswered);
     let rows = env.state.db.list_approvals(&SpaceId::default_space(), Some("waiting"), Some(&env.a)).await.unwrap();
-    let ticket = rows.iter().find(|r| r.tool_name == TOOL).expect("a waiting card").id.clone();
+    let card = rows.iter().find(|r| r.tool_name == TOOL).expect("a waiting card").clone();
+    let ticket = card.id.clone();
+    let asked = card.created_at.expect("asked at");
+
+    // Contract item 4: `ApprovalWaiting {id, kwant_id, expires_at}` on the same stream as
+    // `ApprovalRequired`, and /api/away lists the card as `status: "waiting"` with `expires_at`
+    let mut waiting = None;
+    while let Ok(ev) = events.try_recv() {
+        let ev = match ev {
+            RuntimeEvent::Scoped { event, .. } => *event,
+            ev => ev,
+        };
+        if let RuntimeEvent::ApprovalWaiting { .. } = &ev {
+            waiting = Some(serde_json::to_value(&ev).unwrap());
+        }
+    }
+    let waiting = waiting.expect("an ApprovalWaiting event");
+    assert_eq!(waiting["type"], "ApprovalWaiting", "{waiting}");
+    let data = &waiting["data"];
+    assert_eq!(data["id"], ticket.as_str(), "{waiting}");
+    assert_eq!(data["kwant_id"], env.a.as_str(), "{waiting}");
+    let expires = chrono::DateTime::parse_from_rfc3339(data["expires_at"].as_str().expect("expires_at")).expect("RFC 3339");
+    assert_eq!(expires.with_timezone(&chrono::Utc).timestamp(), (asked + chrono::Duration::hours(24)).timestamp(), "asked + 24 h: {waiting}");
+    let (s, away) = call(&env.app, "GET", "/api/away", None).await;
+    assert_eq!(s.as_u16(), 200, "{away}");
+    let item = away["waiting"].as_array().unwrap().iter().find(|i| i["id"] == ticket.as_str()).cloned().expect("the card is listed");
+    assert_eq!(item["kind"], "approval", "{item}");
+    assert_eq!(item["status"], "waiting", "{item}");
+    assert_eq!(item["expires_at"], data["expires_at"], "{item}");
+    assert_eq!(item["details"]["grant"]["target"], TOOL, "{item}");
+
+    // Contract item 3: the late "always allow" says what it saved, and still starts a new turn
     let (s, v) = call(&env.app, "POST", &format!("/api/approvals/{ticket}/resolve"), Some(json!({"decision": "always_allow"}))).await;
     assert_eq!(s.as_u16(), 200, "{v}");
+    assert_eq!(v["grant_saved"], json!({"kind": "app_tool", "target": TOOL, "label": TOOL_LABEL}), "{v}");
+    assert_eq!(v["resumed"], "new_turn", "{v}");
     let listed: Value = call(&env.app, "GET", &uri(&env), None).await.1;
     assert_eq!(listed.as_array().map(Vec::len), Some(1), "{listed}");
     assert_eq!(listed[0]["scope"], "bot", "{listed}");
     assert_eq!(listed[0]["kind"], "app_tool", "{listed}");
-    assert_eq!(listed[0]["value"], TOOL, "{listed}");
+    assert_eq!(listed[0]["target"], TOOL, "{listed}");
 }
 
 /// lighter-approvals: "Always allow" on a card is bot-wide, keyed to what the card said was
@@ -408,10 +444,15 @@ async fn always_allow_is_bot_wide_for_what_the_card_said_was_risky() {
             break (id, details);
         }
     };
-    assert_eq!(details["always_allow"]["kind"], "app_tool", "{details}");
-    assert_eq!(details["always_allow"]["value"], TOOL, "{details}");
-    assert!(details["always_allow"]["label"].as_str().is_some_and(|l| l.contains("every chat")), "{details}");
-    assert!(env.state.broker.resolve(&id, ApprovalDecision::AlwaysAllowSession).await);
+    // Contract items 1-2: `details.grant {kind, target, label}`, no `always_allow`, and a label
+    // with no scope words (the app adds "in any chat or routine")
+    assert_eq!(details["grant"], json!({"kind": "app_tool", "target": TOOL, "label": TOOL_LABEL}), "{details}");
+    assert!(details.get("always_allow").is_none(), "{details}");
+    // Contract item 3: the live "always allow" reply says what it saved
+    let (s, v) = call(&env.app, "POST", &format!("/api/approvals/{id}/resolve"), Some(json!({"decision": "always_allow"}))).await;
+    assert_eq!(s.as_u16(), 200, "{v}");
+    assert_eq!(v["grant_saved"], json!({"kind": "app_tool", "target": TOOL, "label": TOOL_LABEL}), "{v}");
+    assert_eq!(v["status"], "always_allowed", "{v}");
     assert_eq!(pending.await.unwrap(), ApprovalOutcome::Allowed);
     assert_eq!((stored(&env).await, stored_wide(&env).await), (0, 1));
 
@@ -438,17 +479,76 @@ async fn always_allow_is_bot_wide_for_what_the_card_said_was_risky() {
     assert_eq!(fresh.load_saved().await, 1);
     assert!(!asks(&env, &db, &fresh, &t2, mcp_call(&env, TOOL)).await, "the grant came back");
 
-    // The person's list shows it, and takes it back by its key
+    // Contract item 6: the person's list shows it with `id`, `kind`, `target` and `label`, and
+    // takes it back by that id
     let (_, v) = call(&env.app, "GET", &uri(&env), None).await;
     let row = v.as_array().unwrap().iter().find(|r| r["scope"] == "bot").cloned().expect("a bot-wide row");
-    assert_eq!((row["kind"].as_str(), row["value"].as_str(), row["conversation_label"].as_str()), (Some("app_tool"), Some(TOOL), Some("every chat")), "{row}");
-    for body in [json!({"kind": "app_tool"}), json!({"kind": "anything", "value": TOOL}), json!({"kind": "app_tool", "value": TOOL, "conversation": t1})] {
+    let row_id = row["id"].as_str().expect("a string id").to_string();
+    assert_eq!(row["kind"], "app_tool", "{row}");
+    assert_eq!(row["target"], TOOL, "{row}");
+    assert_eq!(row["label"], TOOL_LABEL, "{row}");
+    assert_eq!(row["conversation_label"], "every chat and routine", "{row}");
+    for body in [
+        json!({"kind": "app_tool"}),
+        json!({"kind": "anything", "value": TOOL}),
+        json!({"kind": "app_tool", "value": TOOL, "conversation": t1}),
+        json!({"id": "bot:email:anna@example.com"}),
+        json!({"id": "nothing"}),
+        json!({"id": row_id, "kind": "app_tool", "value": TOOL}),
+    ] {
         let (s, v) = call(&env.app, "DELETE", &uri(&env), Some(body.clone())).await;
         assert_eq!(s.as_u16(), 400, "{body}: {v}");
     }
+    let (s, v) = call(&env.app, "DELETE", &uri(&env), Some(json!({"id": row_id}))).await;
+    assert_eq!(s.as_u16(), 200, "{v}");
+    assert_eq!(v["revoked"], 1, "{v}");
+    assert!(v["always_allowed"].as_array().unwrap().iter().all(|r| r["scope"] != "bot"), "{v}");
+    assert!(asks(&env, &env.state.db, b, &t1, mcp_call(&env, TOOL)).await, "taken back: asks at once");
+    assert_eq!(stored_wide(&env).await, 0);
+
+    // `{kind, value}` still takes one back too
+    let key = kwnt::mcp::risk_key::RiskKey { kind: "app_tool", target: TOOL.into() };
+    b.allow_bot_wide(&env.a, &key, TOOL).await;
     let (s, v) = call(&env.app, "DELETE", &uri(&env), Some(json!({"kind": "app_tool", "value": TOOL}))).await;
     assert_eq!(s.as_u16(), 200, "{v}");
     assert_eq!(v["revoked"], 1, "{v}");
-    assert!(asks(&env, &env.state.db, b, &t1, mcp_call(&env, TOOL)).await, "taken back: asks at once");
     assert_eq!(stored_wide(&env).await, 0);
+}
+
+/// lighter-approvals, contract item 5: the space JSON carries `approvals_chosen`, false until the
+/// person changes the space's approvals (the app's one-time tip), true after; a space from before
+/// the column starts false.
+#[tokio::test]
+async fn approvals_chosen_is_false_until_the_person_sets_the_spaces_approvals() {
+    let env = setup().await;
+    let space = SpaceId::default_space();
+    let uri_space = format!("/api/spaces/{}", space.as_str());
+    let uri_modes = format!("/api/spaces/{}/approvals", space.as_str());
+    let (s, v) = call(&env.app, "GET", &uri_space, None).await;
+    assert_eq!(s.as_u16(), 200, "{v}");
+    assert_eq!(v["approvals_chosen"], false, "{v}");
+    assert_eq!(call(&env.app, "GET", &uri_modes, None).await.1["approvals_chosen"], false);
+    // A bot's own setting isn't the space's
+    env.state.db.set_kwant_approvals(&env.a, "ask").await.unwrap();
+    assert_eq!(call(&env.app, "GET", &uri_space, None).await.1["approvals_chosen"], false);
+
+    let (s, v) = call(&env.app, "PUT", &uri_modes, Some(json!({"approvals": "ask"}))).await;
+    assert_eq!(s.as_u16(), 200, "{v}");
+    assert_eq!(v["approvals_chosen"], true, "{v}");
+    let (_, v) = call(&env.app, "GET", &uri_space, None).await;
+    assert_eq!(v["approvals_chosen"], true, "{v}");
+    let (_, list) = call(&env.app, "GET", "/api/spaces", None).await;
+    let listed = list.as_array().or_else(|| list["spaces"].as_array()).expect("spaces").iter().find(|s| s["id"] == space.as_str()).cloned().expect("listed");
+    assert_eq!(listed["approvals_chosen"], true, "{listed}");
+
+    // A table from before the column: its rows start false, and choosing still works
+    let data = env.state.config.data_dir.clone();
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", data.join("kwnt.db").display())).await.unwrap();
+    sqlx::query("ALTER TABLE approval_modes DROP COLUMN chosen").execute(&pool).await.unwrap();
+    pool.close().await;
+    let db = Database::init(&data).await.unwrap();
+    assert!(!db.space_approvals_chosen(&space).await.unwrap());
+    assert_eq!(db.space_approvals(&space).await.unwrap(), "ask", "the mode is kept");
+    db.set_space_approvals(&space, "smart").await.unwrap();
+    assert!(db.space_approvals_chosen(&space).await.unwrap());
 }
