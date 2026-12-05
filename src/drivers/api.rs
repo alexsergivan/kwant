@@ -2141,7 +2141,8 @@ mod tests {
 
     /// Roles after the one leading system message, checked to alternate user/assistant and to
     /// start with the user; a `tool` message may only follow an assistant's `tool_calls` or
-    /// another `tool` message, and the assistant may speak again after it.
+    /// another `tool` message, and the assistant may speak again after it. A plain assistant
+    /// message may be followed by an assistant `tool_calls` message, which is never merged.
     fn assert_strict(messages: &[Value]) -> Vec<String> {
         let roles: Vec<String> = messages.iter().map(|m| m["role"].as_str().unwrap().to_string()).collect();
         let first = usize::from(roles.first().is_some_and(|r| r == "system"));
@@ -2151,6 +2152,7 @@ mod tests {
             let ok = match (roles[i - 1].as_str(), roles[i].as_str()) {
                 ("user", "assistant") | ("assistant", "user") => true,
                 ("assistant", "tool") => messages[i - 1]["tool_calls"].is_array(),
+                ("assistant", "assistant") => messages[i]["tool_calls"].is_array(),
                 ("tool", _) => true,
                 _ => false,
             };
