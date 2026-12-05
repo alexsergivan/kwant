@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 - Stopping a turn now tells each tool server which calls to cancel before kwant closes it
+- Stopping a turn of an API bot now also tells its tool servers which calls to cancel
 
 ## [Mac 0.10.10] - 2026-12-05
 
