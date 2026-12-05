@@ -14,7 +14,7 @@ for (const k of ['window', 'document', 'navigator', 'HTMLElement', 'Node', 'DOMP
 const m = await loadBundled(`
   export { default as React } from 'react';
   export { renderToStaticMarkup } from 'react-dom/server.browser';
-  export { Sidebar, PINNED_MAX } from './src/components/Sidebar';
+  export { Sidebar } from './src/components/Sidebar';
   export { needsYouRows, attentionRows, attentionRank, attentionSort, rollupLabel, stuckLine, NEEDS_YOU_LABEL } from './src/chatsTab';
   export { AWAY_SECTIONS, AWAY_SORT_HINT, sortAwaySection } from './src/away';
   export { AwayView } from './src/components/AwayView';
@@ -88,57 +88,46 @@ const render = (over = {}) => m.renderToStaticMarkup(React.createElement(m.Sideb
 }));
 const doc = (html) => new DOMParser().parseFromString(`<body>${html}</body>`, 'text/html');
 
-test('desktop: pinned "Needs you · 3" (asks only) above Channels, copies with "Also listed in @core"', () => {
+// new-look-shell B1: no pinned copies on desktop. The Needs you row holds the one count; each bot's own row (in its
+// team or under Direct) carries its attention line in the rank's tone and opens the card, so nothing costs a click more.
+test('desktop: no pinned copies; each bot row carries its own attention line in its tone, the open chat lit once', () => {
   const d = doc(render());
-  const block = d.querySelector('[data-needs-attention]');
-  assert.ok(block);
-  assert.equal(block.querySelector('h2').getAttribute('aria-label'), 'Needs you, 3', '30z: only the asks (ranks 1–2) count');
-  assert.match(block.querySelector('h2').textContent, /Needs you · 3/);
-  assert.match(block.querySelector('h2').getAttribute('class'), /text-warn/);
-  const pins = [...block.querySelectorAll('[data-pin-row]')];
-  assert.deepEqual(pins.map((p) => p.getAttribute('data-pin-row')), ['lin', 'pix', 'jun', 'iri']);
-  // The block sits before Channels, and the team list still has every bot
-  const html = d.body.innerHTML;
-  assert.ok(html.indexOf('data-needs-attention') < html.indexOf('data-chats-section="channels"'));
-  assert.equal(d.querySelectorAll('[data-team-group] [data-bot-row]').length, kwants.length);
-  // Copies hold one real button that points at their team; the pinned copy carries no data-bot-row
-  for (const p of pins) {
-    assert.ok(p.querySelector('button'));
-    assert.equal(p.hasAttribute('data-bot-row'), false);
-    // 22i: described by its tooltip (the whole ask) and by where else it is listed; that attribute lives
-    // on the row's one real button, not the div around it (Pixel's FIX on #1186: no duplicate)
-    const also = p.querySelector('button').getAttribute('aria-describedby').split(' ').find((id) => id.startsWith('pin-also-'));
-    assert.equal(d.getElementById(also).textContent, 'Also listed in @core');
-  }
-  // Line kinds (new look D StatusLine): waiting (warn), stuck (bad), done (ok)
-  const tone = (id) => block.querySelector(`[data-pin-row="${id}"] [data-bot-busy]`).getAttribute('data-kind');
-  assert.equal(tone('lin'), 'waiting');
-  assert.equal(tone('jun'), 'stuck');
-  assert.equal(tone('iri'), 'done');
-  assert.match(block.querySelector('[data-pin-row="iri"] [data-bot-busy]').textContent, /Done · legend under the plot/);
-  // The open chat (Iris) is lit in both places
-  assert.match(block.querySelector('[data-pin-row="iri"]').getAttribute('class'), /bg-accent-soft/);
+  assert.equal(d.querySelector('[data-needs-attention]'), null);
+  assert.equal(d.querySelectorAll('[data-pin-row]').length, 0);
+  assert.equal(d.querySelectorAll('[data-team-group] [data-bot-row]').length, kwants.length, 'every bot once, in its team');
+  const line = (id) => d.querySelector(`[data-bot-row="${id}"] [data-bot-busy]`);
+  // new look D: the line is a <StatusLine>; its kind carries the tone (waiting warn, stuck bad, done ok)
+  assert.equal(line('lin').getAttribute('data-kind'), 'waiting');
+  assert.equal(line('jun').getAttribute('data-kind'), 'stuck');
+  assert.equal(line('iri').getAttribute('data-kind'), 'done');
+  assert.match(line('iri').textContent, /Done · legend under the plot/);
+  assert.equal(d.querySelectorAll('.bg-accent-soft[data-bot-row]').length, 1, 'Iris is lit in one place');
   assert.match(d.querySelector('[data-bot-row="iri"]').getAttribute('class'), /bg-accent-soft/);
 });
 
-test('desktop: more than 5 shows 5 rows and "and n more in Inbox"; none, or before the first fetch, shows nothing', () => {
+test('desktop: many asks add no rows; calm or before the first fetch, the rows read as before', () => {
   const many = kwants.map((k, i) => item('question', k.id, { timestamp: at(60 - i) }));
   const d = doc(render({ attention: rows({ needs: m.needsYouRows(many, {}, new Set(kwants.map((k) => k.id))) }) }));
-  assert.equal(d.querySelectorAll('[data-pin-row]').length, m.PINNED_MAX);
-  assert.equal(d.querySelector('[data-needs-attention-more]').textContent, 'and 3 more in Inbox');
-  assert.equal(d.querySelector('[data-needs-attention] h2').getAttribute('aria-label'), 'Needs you, 8');
-  const calm = rows({ needs: [], failed: [], finished: [] });
-  assert.equal(doc(render({ attention: calm })).querySelector('[data-needs-attention]'), null);
-  assert.equal(doc(render({ attention: undefined })).querySelector('[data-needs-attention]'), null);
+  assert.equal(d.querySelectorAll('[data-bot-row]').length, kwants.length);
+  for (const k of kwants) assert.equal(d.querySelector(`[data-bot-row="${k.id}"] [data-bot-busy]`).getAttribute('data-kind'), 'waiting', k.name);
+  for (const a of [rows({ needs: [], failed: [], finished: [] }), undefined]) {
+    const calm = doc(render({ attention: a }));
+    assert.equal(calm.querySelector('[data-needs-attention]'), null);
+    assert.equal(calm.querySelectorAll('[data-bot-row]').length, kwants.length);
+  }
 });
 
-test('team header rollup: dots for ranks 1–3 with words for screen readers; working count when calm', () => {
+test('team header rollup: one line of words next to the name; the team button says the same', () => {
   const d = doc(render());
   const r = d.querySelector('[data-team-rollup="t1"]');
-  assert.equal(r.getAttribute('aria-label'), '2 need you, 1 stuck, 1 finished');
-  assert.deepEqual([...r.querySelectorAll('.tabular-nums')].map((n) => n.textContent), ['2', '1', '1']);
+  assert.equal(r.getAttribute('aria-hidden'), 'true', 'the button name carries it');
+  assert.match(r.textContent, /^2 need you · 1 stuck · 1 finished/);
+  assert.match(r.getAttribute('class'), /text-warn/);
+  assert.doesNotMatch(r.innerHTML, /tabular-nums|rounded-full/, 'words, no dots');
+  assert.match(d.querySelector('[data-team-group] button[aria-label^="Open the @"]').getAttribute('aria-label'), /2 need you, 1 stuck, 1 finished/);
   const calm = doc(render({ attention: rows({ needs: [], failed: [], finished: [] }) }));
-  assert.equal(calm.querySelector('[data-team-rollup="t1"]').getAttribute('aria-label'), '3 working', 'Lin is still busy');
+  assert.equal(calm.querySelector('[data-team-rollup="t1"]').textContent, '3 working', 'Lin is still busy');
+  assert.match(calm.querySelector('[data-team-rollup="t1"]').getAttribute('class'), /text-zinc-400/);
   const idle = doc(render({ attention: rows({ needs: [], failed: [], finished: [], busy: {} }) }));
   assert.equal(idle.querySelector('[data-team-rollup]'), null);
 });
@@ -180,10 +169,10 @@ test('Inbox: Waiting on you, Failed or stuck, Finished; oldest first, finished u
   assert.ok(html.indexOf('id="away-waiting"') < html.indexOf('id="away-failed"') && html.indexOf('id="away-failed"') < html.indexOf('id="away-finished"'));
 });
 
-test('14c one name: the desktop block and the phone section both say NEEDS_YOU_LABEL; "To review" only means review', () => {
+test('14c one name: the desktop Needs you row and the phone section both say NEEDS_YOU_LABEL; "To review" only means review', () => {
   assert.equal(m.NEEDS_YOU_LABEL, 'Needs you');
   const desk = doc(render());
-  assert.match(desk.querySelector('[data-needs-attention] h2').textContent, new RegExp(`^${m.NEEDS_YOU_LABEL} · `));
+  assert.match(desk.querySelector('[data-needs-you-row]').textContent, new RegExp(`^${m.NEEDS_YOU_LABEL}`), 'new-look-shell B1: the desktop Needs you row');
   assert.doesNotMatch(desk.body.textContent, /Needs attention/);
   const phone = doc(render({ phone: true, section: 'chats' }));
   assert.doesNotMatch(phone.body.textContent, /Needs attention/);

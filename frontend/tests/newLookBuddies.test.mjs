@@ -218,8 +218,10 @@ test('an ask reads "asked a question" in the Needs you box and on the team row a
 
 test('Sidebar: team rows take the bot own stuck/done item; the ring comes from the row line; no holo in Needs you', () => {
   const src = read('src/components/Sidebar.tsx');
-  assert.match(src, /const ownAtt = !pin && !chat \? attention\?\.find\(\(a\) => a\.kwant\.id === k\.id && \(a\.rank === 2 \|\| a\.rank === 4\)\)/);
-  assert.match(src, /const att = pin\?\.att \?\? chat\?\.att \?\? ownAtt;/);
+  // After B (shell): no pinned copies on desktop, so every list row takes its bot's own attention item, ranks 1-4
+  // (stuck 2 and done 4 included) from attOf.
+  assert.match(src, /const listAtt = !pin && !chat \? attOf\.get\(k\.id\) : undefined;/);
+  assert.match(src, /const att = pin\?\.att \?\? chat\?\.att \?\? listAtt;/);
   assert.match(src, /lineKind=\{ringKind\}/);
   assert.match(src, /pin && pin\.att\.rank <= PINNED_RANK && sl\.kind === 'done' \? 'none' : sl\.kind/);
   assert.match(src, /wrap=\{!!\(\(chat \|\| pin\) && \(asked \|\| attLine\)\)\}/);
