@@ -4,7 +4,7 @@ import { playSfx } from '../audio/chiptune';
 import { formatArgs, parseMcpToolName } from '../mcp';
 import { tierReason } from '../flightSchool';
 import { toolAction, homeAction, homePhrase, type HomeAction } from '../toolLabel';
-import { localClock } from '../clock';
+import { localClock, untilClock } from '../clock';
 import { isPhoneLayout } from '../layout';
 import { parseProdFloor, type BackupResult, type FloorBackup, type FloorResolveOpts } from '../dev/types';
 import { ProdFloorCard } from './dev/ProdFloorCard';
@@ -37,6 +37,19 @@ export interface CardGrant {
   label: string;
 }
 const GRANT_KINDS: CardGrant['kind'][] = ['host', 'program', 'app_tool', 'path'];
+
+/** A long path or host in a grant's label, cut in the middle: "/Users/oleks/…/Desktop". */
+export function shortGrantLabel(g: CardGrant, max = 32): string {
+  const t = g.target;
+  if (t.length <= max || !g.label.includes(t)) return g.label;
+  const keep = Math.floor((max - 1) / 2);
+  return g.label.replace(t, `${t.slice(0, keep)}…${t.slice(t.length - keep)}`);
+}
+
+/** The visible line under a card with a grant (Mira, Dec 5). */
+export const alwaysAllowLine = (bot: string | null, g: CardGrant) => `Always allow: ${bot ?? 'This bot'} won’t ask again before ${shortGrantLabel(g)}.`;
+/** The full sentence, on the button and the line's title. */
+export const alwaysAllowTitle = (bot: string | null, g: CardGrant) => `${bot ?? 'This bot'} won’t ask again before ${g.label}, in any chat or routine.`;
 
 /** The card's `details.grant`, or null when it has none (an older server, or a risk with no single key). */
 export function grantOf(approval: PendingApproval): CardGrant | null {
@@ -505,7 +518,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
 
   // Lighter approvals part 3: the bot carried on without this step and the card stays answerable until expires_at.
   if (waiting && approval.expires_at) {
-    const until = localClock(approval.expires_at);
+    const until = untilClock(approval.expires_at);
     const command = shell ? shell.command : builtin?.kind === 'shell' ? builtin.command : '';
     return (
       <div
@@ -535,7 +548,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
               {bot} wants to {what}
             </p>
             {command && (
-              <p className="mt-1 font-mono text-meta leading-[18px] text-zinc-400 truncate" title={command}>
+              <p className="mt-1.5 rounded-md bg-ink/[.04] px-2 py-1 font-mono text-meta leading-[18px] text-zinc-300 truncate" title={command} data-approval-waiting-command="">
                 {command}
               </p>
             )}
@@ -545,9 +558,9 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
           </div>
         </div>
         <div className="mt-2.5 flex gap-2 sm:justify-end">
-          <button type="button" disabled={disabled} onClick={() => handleDecision('deny')} className={`${SECONDARY} flex-1 sm:flex-none`}>
+          <button type="button" disabled={disabled} onClick={() => handleDecision('deny')} aria-label="Skip this step" className={`${SECONDARY} flex-1 sm:flex-none`}>
             <X size={14} aria-hidden="true" />
-            <span className="whitespace-nowrap">Don’t</span>
+            <span className="whitespace-nowrap">Skip</span>
           </button>
           <button
             type="button"
@@ -722,6 +735,17 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
 
       {details && <ApprovalDetails phone={phone}>{details}</ApprovalDetails>}
 
+      {/* Lighter approvals part 2: what Always allow covers, said out loud (a phone has no hover for the title). */}
+      {offerAlways && grant && (
+        <p
+          className="mt-2 text-meta leading-[18px] text-zinc-400 break-words line-clamp-2"
+          title={alwaysAllowTitle(botName, grant)}
+          data-approval-always-line=""
+        >
+          {alwaysAllowLine(botName, grant)}
+        </p>
+      )}
+
       {/* Allow on a row of its own, first; Deny and Always allow share the row under it. On a wider
           screen they sit in one row, right-aligned, with Allow last. Local shell approvals are never
           remembered, a late answer only lets that one call run, and a payment or a turn kwant
@@ -752,7 +776,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
               onClick={() => handleDecision('always_allow')}
               title={
                 grant
-                  ? `${botName ?? 'This bot'} won’t ask before ${grant.label} again, in any chat.`
+                  ? alwaysAllowTitle(botName, grant)
                   : perSession ? 'Allow this tool for this bot in this conversation' : mcp ? 'Allow this tool for this bot in this conversation, also after kwant restarts' : undefined
               }
               data-approval-always-bot={grant ? '' : undefined}

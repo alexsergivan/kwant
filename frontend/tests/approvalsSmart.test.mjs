@@ -40,7 +40,7 @@ test('the space control offers "Ask only when risky" between Ask and Don\'t ask,
   const t = text(html);
   // Lighter approvals (2026-12-05): reading and everyday work run; the list of what still asks follows.
   assert.match(t, /Ask only when risky (?:\(default\) )?Reading, looking things up online and everyday work in the space run on their own\./);
-  assert.match(t, /It isn't a locked box: a program a bot runs can still do anything you can\./, 'the honest limit of "smart" stays said');
+  assert.match(t, /It isn't a locked box: programs a bot runs can still do anything you can\./, 'the honest limit of "smart" stays said');
   // 29v: a new space starts on smart (src/db/approval_modes.rs NEW_SPACE = SMART), so the mark sits there.
   assert.match(t, /Ask only when risky \(default\)/, '"(default)" sits on Ask only when risky, what a new space starts on');
   assert.doesNotMatch(t, /Ask before running commands \(default\)/, 'not on Ask');

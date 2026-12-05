@@ -44,14 +44,15 @@ test('the setting lists what still asks under "Ask only when risky", in the plan
     'Signing in',
     'Changes outside the space',
     'System installs',
-    'Secrets',
+    'Secret files',
   ]);
   const t = text(m.spaceSetting({}));
-  assert.match(t, /Still asks you: Sending or posting to people Publishing Pushing code Payments Signing in Changes outside the space System installs Secrets/);
+  assert.match(t, /Still asks you: Sending or posting to people Publishing Pushing code Payments Signing in Changes outside the space System installs Secret files/);
   const html = m.spaceSetting({});
   assert.equal((html.match(/data-still-asks=""/g) || []).length, 1, 'one list, on the smart option only');
   assert.match(html, /role="list" aria-label="Still asks you"/, 'a list for screen readers (spans: it sits inside the option label)');
   assert.equal((html.match(/role="listitem"/g) || []).length, 8);
+  assert.doesNotMatch(html, /role="listitem"[^>]*border/, 'plain tags, not buttons (Mira, Dec 5)');
 });
 
 test('Ask and Don’t ask keep no "still asks" list', () => {
@@ -115,7 +116,7 @@ test('the tip names the space, the count and what still asks, with the switch an
   const t = text(html);
   assert.match(html, /^<aside[^>]*aria-labelledby="/, 'an offer, not news: never announced on load');
   assert.match(t, /You allowed 3 steps in Work today/);
-  assert.match(t, /Sending, publishing, payments and signing in still ask/);
+  assert.match(t, /Sending, publishing, pushing code, payments and signing in still ask you\./);
   assert.match(html, /data-approvals-tip-accept=""[^>]*>[^]*Ask only when risky/);
   assert.match(html, /data-approvals-tip-dismiss=""[^>]*>[^]*Not now/);
   assert.doesNotMatch(html, /#[0-9a-f]{6}/i, 'no hard-coded colours');

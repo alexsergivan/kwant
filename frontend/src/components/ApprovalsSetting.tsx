@@ -237,7 +237,7 @@ export const SpaceApprovalsSetting: React.FC<{
                   {/* Inside the option's <label>, so phrasing content only: spans with list roles. */}
                   <span role="list" aria-label="Still asks you" className="mt-1 flex flex-wrap gap-1">
                     {o.stillAsks.map((s) => (
-                      <span role="listitem" key={s} className="px-1.5 py-0.5 rounded-md border border-hairline bg-ink/[.04] text-meta text-zinc-300">
+                      <span role="listitem" key={s} className="px-1.5 py-0.5 rounded-md bg-ink/[.04] text-meta text-zinc-300">
                         {s}
                       </span>
                     ))}
@@ -419,7 +419,7 @@ export const AlwaysAllowedList: React.FC<{
                   {when && (
                     <>
                       {' · '}
-                      <time dateTime={g.created_at} title={full ? `Allowed ${full}` : undefined}>
+                      <time dateTime={g.created_at} title={full ? `Allowed ${full}` : undefined} className="whitespace-nowrap">
                         allowed {when}
                       </time>
                     </>

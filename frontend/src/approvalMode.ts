@@ -52,7 +52,7 @@ export const STILL_ASKS = [
   'Signing in',
   'Changes outside the space',
   'System installs',
-  'Secrets',
+  'Secret files',
 ];
 
 export const SPACE_OPTIONS: Array<{ value: SpaceApprovals; label: string; hint: string; stillAsks?: string[] }> = [
@@ -60,7 +60,7 @@ export const SPACE_OPTIONS: Array<{ value: SpaceApprovals; label: string; hint: 
   {
     value: 'smart',
     label: 'Ask only when risky',
-    hint: 'Reading, looking things up online and everyday work in the space run on their own. It isn’t a locked box: a program a bot runs can still do anything you can.',
+    hint: 'Reading, looking things up online and everyday work in the space run on their own. It isn’t a locked box: programs a bot runs can still do anything you can.',
     stillAsks: STILL_ASKS,
   },
   { value: 'off', label: 'Don’t ask', hint: 'Bots act without asking, including sending, deleting, publishing and signing in. Payments still ask you.' },

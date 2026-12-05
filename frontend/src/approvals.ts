@@ -84,8 +84,8 @@ export function lateAnswerText(reply: unknown, bot: string | null): string | nul
   // Lighter approvals part 2: Always allow on a card with a grant saved it for this bot in every chat.
   const g = r.grant_saved && typeof r.grant_saved === 'object' ? (r.grant_saved as { label?: unknown }) : null;
   const what = g && typeof g.label === 'string' && g.label.trim() ? g.label.trim() : null;
-  if (what && r.resumed === 'new_turn') return `Allowed. ${who} is picking the work back up and won’t ask before ${what} again.`;
-  if (what) return `${who} won’t ask before ${what} again, in any chat. You can take it back in ${bot ? `${bot}’s` : 'the bot’s'} settings.`;
+  if (what && r.resumed === 'new_turn') return `Allowed. ${who} is picking the work back up and won’t ask again before ${what}.`;
+  if (what) return `${who} won’t ask again before ${what}, in any chat or routine. You can take it back in ${bot ? `${bot}’s` : 'the bot’s'} settings.`;
   if (r.resumed === 'new_turn') return `Allowed. ${who} is picking the work back up.`;
   if (typeof r.reason === 'string' && r.reason) return `Allowed, but ${who} couldn't continue: ${r.reason}.`;
   return null;

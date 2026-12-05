@@ -70,9 +70,9 @@ export const grantTool = (name: string): string => cap(BUILTIN[name.toLowerCase(
 /** A row by what it allows: "Going online to api.brightsky.dev"; a row without words by its tool, as the card names it. */
 export const grantName = (g: Pick<AlwaysAllowed, 'tool_name' | 'label'>): string => (g.label ? cap(g.label) : grantTool(g.tool_name));
 
-/** Where it applies: "in every chat", "in Weekly report", "in #general", "in your chat". */
+/** Where it applies: "in every chat and routine", "in Weekly report", "in #general", "in your chat". */
 export function grantWhere(g: Pick<AlwaysAllowed, 'conversation_kind' | 'conversation_label'> & { scope?: GrantScope }): string {
-  if (g.scope === 'bot') return 'in every chat';
+  if (g.scope === 'bot') return 'in every chat and routine';
   switch (g.conversation_kind) {
     case 'direct':
       return 'in your chat';

@@ -12,8 +12,8 @@ import { Btn } from './GetStarted';
 /** Mira writes the final words (copy check pending). */
 export const TIP_TITLE = 'Fewer cards here?';
 export const tipBody = (spaceName: string, allows: number) =>
-  `You allowed ${allows} steps in ${spaceName} today. With Ask only when risky, reading, looking things up and everyday work run on their own. Sending, publishing, payments and signing in still ask.`;
-export const TIP_DONE = 'Switched. You can change it in Settings › This space.';
+  `You allowed ${allows} steps in ${spaceName} today. With Ask only when risky, reading, looking things up and everyday work run on their own. Sending, publishing, pushing code, payments and signing in still ask you.`;
+export const TIP_DONE = 'Switched to Ask only when risky. You can change it in Settings › This space.';
 
 export const ApprovalsTip: React.FC<{
   spaceName: string;

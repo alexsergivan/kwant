@@ -14,7 +14,8 @@ const m = await loadBundled(`
   import { renderToStaticMarkup } from 'react-dom/server.browser';
   import { ModernApprovalCard } from './src/components/ModernApprovalCard';
   import { AlwaysAllowedList } from './src/components/ApprovalsSetting';
-  export { grantOf } from './src/components/ModernApprovalCard';
+  export { grantOf, shortGrantLabel } from './src/components/ModernApprovalCard';
+  export { untilClock } from './src/clock';
   export * from './src/alwaysAllowed';
   export { approvalFromAway, upsertApproval, markApprovalWaiting, lateAnswerText } from './src/approvals';
   export { affectsAway } from './src/away';
@@ -41,13 +42,15 @@ test('grantOf reads the card’s grant and ignores anything it can’t name', ()
   assert.equal(m.grantOf(bashCard()), null);
 });
 
-test('a card with a grant offers "Always allow for <bot>" and says what it lets the bot do, in every chat', () => {
+test('a card with a grant offers "Always allow for <bot>" and says what it lets the bot do, in words a phone can see', () => {
   const html = m.card(bashCard({ grant: host }));
   const t = text(html);
   assert.match(t, /Always allow for Mia/);
   assert.doesNotMatch(t, /Always this session/);
   assert.match(html, /data-approval-always-bot=""/);
-  assert.match(html, /title="Mia won’t ask before going online to api\.brightsky\.dev again, in any chat\."/);
+  assert.match(html, /title="Mia won’t ask again before going online to api\.brightsky\.dev, in any chat or routine\."/);
+  assert.match(html, /data-approval-always-line=""/);
+  assert.match(t, /Always allow: Mia won’t ask again before going online to api\.brightsky\.dev\./);
 });
 
 test('a grant brings "Always allow for <bot>" to a command on your computer too (the server saves it now)', () => {
@@ -70,8 +73,8 @@ test('a long bot name never breaks the button label', () => {
 
 test('after Always allow, the reply’s grant_saved is said in words', () => {
   const saved = { grant_saved: { id: 'bot:1', scope: 'bot', kind: 'host', target: 'api.brightsky.dev', label: 'going online to api.brightsky.dev' } };
-  assert.equal(m.lateAnswerText(saved, 'Mia'), 'Mia won’t ask before going online to api.brightsky.dev again, in any chat. You can take it back in Mia’s settings.');
-  assert.equal(m.lateAnswerText({ ...saved, resumed: 'new_turn' }, 'Mia'), 'Allowed. Mia is picking the work back up and won’t ask before going online to api.brightsky.dev again.');
+  assert.equal(m.lateAnswerText(saved, 'Mia'), 'Mia won’t ask again before going online to api.brightsky.dev, in any chat or routine. You can take it back in Mia’s settings.');
+  assert.equal(m.lateAnswerText({ ...saved, resumed: 'new_turn' }, 'Mia'), 'Allowed. Mia is picking the work back up and won’t ask again before going online to api.brightsky.dev.');
   assert.equal(m.lateAnswerText({ ok: true }, 'Mia'), null, 'a plain answer says nothing');
 });
 
@@ -95,13 +98,13 @@ test('parseAlwaysAllowed keeps bot-wide rows (no conversation) and the new field
   assert.equal(old[0].id, undefined);
 });
 
-test('the list names a bot-wide grant by what it allows, "in every chat", not by its tool', () => {
+test('the list names a bot-wide grant by what it allows, "in every chat and routine", not by its tool', () => {
   const html = m.list(m.parseAlwaysAllowed([botRow, convRow]));
   const t = text(html);
-  assert.match(t, /Going online to api\.brightsky\.dev in every chat/);
+  assert.match(t, /Going online to api\.brightsky\.dev in every chat and routine/);
   assert.doesNotMatch(t, /\bBash\b/);
   assert.match(t, /in Weekly report/, 'an old row reads as today');
-  assert.match(html, /aria-label="Take back: Going online to api\.brightsky\.dev in every chat"/);
+  assert.match(html, /aria-label="Take back: Going online to api\.brightsky\.dev in every chat and routine"/);
 });
 
 test('Take back sends the row’s id when it has one, else the old conversation and tool', async () => {
@@ -140,7 +143,7 @@ test('an away row carries expires_at; the live ApprovalWaiting event marks a car
   assert.equal(m.affectsAway('ApprovalWaiting'), true);
 });
 
-test('a card the bot carried on past is a compact "Waiting for your OK" row with Allow and Don’t', () => {
+test('a card the bot carried on past is a compact "Waiting for your OK" row with Allow and Skip', () => {
   const html = m.card({ ...bashCard({ grant: host }), waiting: true, asked_at: asked, expires_at: expires });
   const t = text(html);
   assert.match(html, /data-approval-waiting-row=""/);
@@ -149,7 +152,10 @@ test('a card the bot carried on past is a compact "Waiting for your OK" row with
   assert.match(t, /Mia wants to run a command/);
   assert.match(t, /You can answer until /);
   assert.match(html, /data-approval-allow=""[^>]*>[^]*?Allow</);
-  assert.match(t, /Don’t/);
+  assert.match(t, /Skip/);
+  assert.match(html, /aria-label="Skip this step"/);
+  assert.doesNotMatch(t, /Don’t/);
+  assert.match(html, /data-approval-waiting-command=""[^>]*>curl https:\/\/api\.brightsky\.dev\/weather</);
   assert.doesNotMatch(t, /Always allow|Say why|Still open/, 'two answers only');
   assert.doesNotMatch(html, /#[0-9a-f]{6}/i);
 });
@@ -158,4 +164,29 @@ test('a waiting card from an older server (no expires_at) keeps today’s "Still
   const t = text(m.card({ ...bashCard(), waiting: true, asked_at: asked }));
   assert.match(t, /Still open: you can still allow/);
   assert.doesNotMatch(t, /Waiting for your OK/);
+});
+
+// ---- Mira's copy check (Dec 5) -------------------------------------------------------------------
+
+test('no grant, a payment or an always-ask card: no Always allow line', () => {
+  assert.doesNotMatch(m.card(bashCard()), /data-approval-always-line/);
+  assert.doesNotMatch(m.card(bashCard({ grant: host, payment_reason: 'pays $5 on stripe.com' })), /data-approval-always-line/);
+  assert.doesNotMatch(m.card(bashCard({ grant: host, always_ask: true })), /data-approval-always-line/);
+});
+
+test('a long path in the line is cut in the middle; the title keeps it whole', () => {
+  const path = { kind: 'path', target: '/Users/oleks/Documents/Projects/weekly-weather/Desktop', label: 'changing files in /Users/oleks/Documents/Projects/weekly-weather/Desktop' };
+  assert.equal(m.shortGrantLabel(path), 'changing files in /Users/oleks/Do…weather/Desktop');
+  assert.equal(m.shortGrantLabel(host), host.label, 'short enough: as written');
+  const html = m.card(bashCard({ grant: path }));
+  assert.match(text(html), /Always allow: Mia won’t ask again before changing files in \/Users\/oleks\/Do…weather\/Desktop\./);
+  assert.match(html, /title="Mia won’t ask again before changing files in \/Users\/oleks\/Documents\/Projects\/weekly-weather\/Desktop, in any chat or routine\."/);
+});
+
+test('the answer-until time says "tomorrow" on the next local day', () => {
+  const now = new Date(2026, 11, 5, 19, 22).getTime();
+  assert.equal(m.untilClock(new Date(2026, 11, 6, 19, 22), now, 'en-GB'), 'tomorrow, 19:22');
+  assert.equal(m.untilClock(new Date(2026, 11, 5, 21, 0), now, 'en-GB'), '21:00');
+  assert.equal(m.untilClock(new Date(2026, 11, 7, 9, 5), now, 'en-GB'), '7 Dec, 09:05');
+  assert.equal(m.untilClock(null, now), null);
 });
