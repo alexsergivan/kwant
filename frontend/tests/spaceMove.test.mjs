@@ -351,6 +351,8 @@ test('dialog: a spent link says so inline, Continue stays put', async () => {
   assert.ok(err);
   assert.equal(err.getAttribute('role'), 'alert');
   assert.match(err.textContent, /kwnt signin-link/);
+  assert.doesNotMatch(err.textContent, /`/);
+  assert.equal(err.querySelector('code')?.textContent, 'kwnt signin-link');
   assert.equal(host.querySelector('[data-move-step]').getAttribute('data-move-step'), '1');
   unmount();
 });

@@ -78,6 +78,21 @@ interface Props {
 
 const reduceMotion = () => typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
+/** A copy line whose `backticked` parts are commands: shown as the same code chips as the help line, never raw backticks. */
+const WithCode: React.FC<{ text: string }> = ({ text }) => (
+  <>
+    {text.split('`').map((part, i) =>
+      i % 2 ? (
+        <code key={i} className="rounded bg-sunken px-1.5 py-0.5 font-mono text-meta text-ink2">
+          {part}
+        </code>
+      ) : (
+        part
+      ),
+    )}
+  </>
+);
+
 export const MoveSpaceDialog: React.FC<Props> = ({ space, kwants, onClose, onMoved }) => {
   const [step, setStep] = useState<MoveStep | 'loading'>('loading');
   const [status, setStatus] = useState<MoveStatus | null>(null);
@@ -542,7 +557,7 @@ const StepServer: React.FC<{
               />
               {linkError && (
                 <p id="move-link-error" role="alert" className="text-meta text-bad" data-move-link-error>
-                  {linkError}
+                  <WithCode text={linkError} />
                 </p>
               )}
               <p id="move-link-hint" className="text-meta text-muted">
