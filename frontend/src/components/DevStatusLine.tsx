@@ -239,7 +239,7 @@ export const DevStatusLine: React.FC<DevStatusLineProps> = ({ spaceId, state, te
                   {p.text}
                 </code>
               ) : p.mono ? (
-                <b key={i} className="font-mono text-[12px] break-all">
+                <b key={i} className="font-mono text-meta break-all">
                   {p.text}
                 </b>
               ) : (
@@ -489,10 +489,10 @@ const LinkForm: React.FC<{ team: DevTeamRef | null; pick?: DevTeamRef[]; onSubmi
           aria-describedby={`${id}-help ${id}-err`}
           className="kw-dv-picker-input"
         />
-        <button type="submit" disabled={!ok || busy} className={`kw-dv-status-btn kw-dv-status-btn-primary ${focusRing}`}>
+        <button type="submit" disabled={!ok || busy} className={`kw-button kw-button-primary ${focusRing}`}>
           {busy ? 'Saving…' : 'Save'}
         </button>
-        <button type="button" onClick={onCancel} className={`kw-dv-status-btn ${focusRing}`}>
+        <button type="button" onClick={onCancel} className={`kw-button kw-button-quiet kw-button-edge ${focusRing}`}>
           Cancel
         </button>
       </div>

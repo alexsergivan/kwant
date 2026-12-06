@@ -91,7 +91,7 @@ export const Cell: React.FC<{ text: string }> = ({ text }) =>
 
 const TablePreview: React.FC<{ columns: string[]; rows: string[][] }> = ({ columns, rows }) => (
   <div className="mt-2 min-w-0 max-w-full overflow-x-auto rounded-lg border border-zinc-800">
-    <table className="w-full min-w-max border-collapse text-left text-[11px]">
+    <table className="w-full min-w-max border-collapse text-left text-meta">
       <thead>
         <tr className="border-b border-zinc-800 bg-zinc-900/60">
           {columns.map((c, i) => (
@@ -120,7 +120,7 @@ const TablePreview: React.FC<{ columns: string[]; rows: string[][] }> = ({ colum
 const CutNote: React.FC<{ preview: FilePreview }> = ({ preview }) => {
   const note = previewNote(preview);
   return note ? (
-    <p className="mt-1 text-[11px] text-zinc-400" data-preview-note>
+    <p className="mt-1 text-meta text-zinc-400" data-preview-note>
       {note}
     </p>
   ) : null;
@@ -139,7 +139,7 @@ const FilePreviewView: React.FC<{ item: FileItem }> = ({ item }) => {
   if (preview.kind === 'text') {
     return (
       <>
-        <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap rounded-lg border border-zinc-800 bg-zinc-900/60 p-2 font-mono text-[11px] leading-relaxed text-zinc-300">
+        <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap rounded-lg border border-zinc-800 bg-zinc-900/60 p-2 font-mono text-meta leading-relaxed text-zinc-300">
           {preview.excerpt}
         </pre>
         <CutNote preview={preview} />
@@ -149,7 +149,7 @@ const FilePreviewView: React.FC<{ item: FileItem }> = ({ item }) => {
   // image previews have no renderable source in this contract yet; show a labelled placeholder
   // rather than guessing at a URL (the attachment route isn't built — see the PR notes).
   return (
-    <div className="mt-2 flex items-center gap-2 rounded-lg border border-dashed border-zinc-800 bg-zinc-900/40 px-3 py-4 text-[11px] text-zinc-400">
+    <div className="mt-2 flex items-center gap-2 rounded-lg border border-dashed border-zinc-800 bg-zinc-900/40 px-3 py-4 text-meta text-zinc-400">
       <ImageIcon size={14} aria-hidden="true" />
       Image preview not available yet
     </div>
@@ -173,7 +173,7 @@ export const Files: React.FC<RendererProps<FilesBlock>> = ({ block }) => {
         <ul role="list" className="mt-2 min-w-0 max-w-full space-y-2">
           {shown.map((item) => (
             <li key={item.id} aria-label={`Preview of ${item.name}`} className="min-w-0">
-              <div className="truncate text-[11px] text-zinc-400" title={item.name}>
+              <div className="truncate text-meta text-zinc-400" title={item.name}>
                 Preview of {item.name}
               </div>
               <FilePreviewView item={item} />
@@ -191,10 +191,10 @@ export const Files: React.FC<RendererProps<FilesBlock>> = ({ block }) => {
             <div className="flex items-start gap-2">
               <FileIcon size={14} className="mt-0.5 shrink-0 text-zinc-400" aria-hidden="true" />
               <div className="min-w-0 flex-1">
-                <div className="truncate text-xs font-medium text-zinc-200" title={item.name}>
+                <div className="truncate text-meta font-medium text-zinc-200" title={item.name}>
                   {item.name}
                 </div>
-                <div className="mt-0.5 text-[11px] text-zinc-400">
+                <div className="mt-0.5 text-meta text-zinc-400">
                   {item.mime} · {humanSize(item.size_bytes)}
                 </div>
                 <FilePreviewView item={item} />

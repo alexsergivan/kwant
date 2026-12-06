@@ -195,6 +195,7 @@ async fn steps(state: &AppState, tw_code: &str, row: &AppVersionRow, spec: &Valu
             hashes: &row.hashes,
             made_by: None,
             now: Utc::now(),
+            based_on: None,
         })
         .await
         .map_err(|e| format!("Browser check: couldn't copy the version to check: {e}"))?;

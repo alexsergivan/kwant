@@ -358,6 +358,80 @@ fn wk4_custom_scheme_link_is_refused_because_a_is_not_an_allowed_element() {
     assert_refuses(&r, "M1", "It used a <a>, and pocket apps can't use that.");
 }
 
+// -------------------------------------------------------------------------------------------
+// M8 (pa12 R2 should-fix #10, Rigel's WK4): a literal that opens a phone, text or email app.
+// -------------------------------------------------------------------------------------------
+
+const M8: &str = "It tried to open a phone, text or email app.";
+
+#[test]
+fn wk4_a_scripted_sms_link_is_refused_with_m8() {
+    let js = "var a=document.createElement('a');a.href='sms:+15550100';document.body.append(a);a.click()";
+    let r = lint(Surface::Phone, "", "", js);
+    assert_refuses(&r, "M8", M8);
+}
+
+#[test]
+fn m8_refuses_tel_mailto_and_a_template_sms_literal() {
+    for js in ["var x = 'tel:+1555';", r#"var x = "mailto:a@b.test";"#, "var x = `sms:1`;"] {
+        let r = lint(Surface::Phone, "", "", js);
+        assert_refuses(&r, "M8", M8);
+    }
+}
+
+#[test]
+fn m8_refuses_the_other_app_schemes_in_any_case_and_behind_spaces_or_escapes() {
+    for js in [
+        "var x = 'facetime:a@b.test';",
+        "var x = 'facetime-audio:+1555';",
+        "var x = 'intent://scan/#Intent;scheme=zxing;end';",
+        "var x = '  TEL:+1555';",
+        "var x = 'Sms:1';",
+        "var x = 'te\tl:1';",
+        r"var x = 's\x6ds:1';",
+        r"var x = 'tel:1';",
+        r"var x = 'mail\u{74}o:a@b.test';",
+        r"var x = 't\el:1';",
+        "var x = `sms:${n}`;",
+    ] {
+        let r = lint(Surface::Phone, "", "", js);
+        assert_refuses(&r, "M8", M8);
+    }
+}
+
+#[test]
+fn m8_does_not_refuse_a_literal_that_only_mentions_the_word() {
+    for js in [
+        "var x = 'Call us: tel 555';",
+        "var x = 'my sms: later';",
+        "var x = 'email me';",
+        "var x = 'hotel:5';",
+        "var x = 'intents';",
+        r"var x = 'bad \x escape \u{zz} kept';",
+    ] {
+        let r = lint(Surface::Phone, "", "", js);
+        assert!(r.refusals.is_empty(), "{js} should pass, got {:?}", r.refusals);
+    }
+}
+
+#[test]
+fn m8_refuses_an_app_scheme_in_markup_attributes_and_css() {
+    let r = lint(Surface::Phone, r#"<input type="text" value="tel:+1555">"#, "", "");
+    assert_refuses(&r, "M8", M8);
+    let r = lint(Surface::Phone, "", ".a { background: url('mailto:a@b.test'); }", "");
+    assert_refuses(&r, "M8", M8);
+    let r = lint(Surface::Phone, "", r#".a::after { content: "sms:1"; }"#, "");
+    assert_refuses(&r, "M8", M8);
+}
+
+#[test]
+fn m6_reads_a_js_literal_with_its_escapes_resolved() {
+    let r = lint(Surface::Phone, "", "", r"var x = 'h\x74tps://evil.test/x';");
+    assert_refuses(&r, "M6", "It tried to load something from the web.");
+    let r = lint(Surface::Phone, "", "", r"var x = '\/\/evil.test/x';");
+    assert_refuses(&r, "M6", "It tried to load something from the web.");
+}
+
 #[test]
 fn ne3_refuses_formaction_without_a_form_element() {
     let r = lint(Surface::Phone, r#"<button formaction="https://evil.test/x">Go</button>"#, "", "");

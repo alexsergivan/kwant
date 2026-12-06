@@ -96,7 +96,7 @@ const RangeSwitch: React.FC<{ range: Range; onRange?: (r: Range) => void }> = ({
         disabled={!onRange}
         onClick={() => onRange?.(r)}
         data-usage-range={r}
-        className={`px-2.5 min-h-[36px] sm:min-h-[28px] rounded-full border text-[11px] ${focusRing} ${
+        className={`px-2.5 min-h-[36px] sm:min-h-[28px] rounded-full bg-raised text-meta ${focusRing} ${
           range === r ? 'border-sky-500/60 bg-sky-500/15 text-sky-100' : 'border-zinc-700 text-zinc-400 hover:text-zinc-200'
         }`}
       >
@@ -161,7 +161,7 @@ const Trend: React.FC<{ days: TrendDay[]; metric: Metric; now?: Date }> = ({ day
           );
         })}
       </ul>
-      <div className="mt-1 flex items-center gap-2 text-[11px] text-zinc-500 tabular-nums" aria-hidden="true">
+      <div className="mt-1 flex items-center gap-2 text-meta text-zinc-500 tabular-nums" aria-hidden="true">
         <span className="flex-1 truncate">{dayLabel(days[0].day, now)}</span>
         <span className="text-zinc-300 truncate" data-usage-readout>
           {at ? label(at) : ''}
@@ -177,22 +177,22 @@ const ByModel: React.FC<{ models: ModelTotals[]; metric: Metric; engines?: Engin
   if (!rows.length) return null;
   return (
     <div className="space-y-1.5">
-      <h4 className="text-[11px] font-medium text-zinc-400">By model</h4>
+      <h4 className="text-meta font-medium text-zinc-400">By model</h4>
       <ul className="space-y-1.5" aria-label="Use by model" data-usage-models>
         {rows.map((r) => {
           const name = usageModelLabel(r.model, engines ?? null);
           return (
             <li key={r.model} className="space-y-1" data-model={r.model}>
               <div className="flex items-center gap-2">
-                <span className="flex-1 min-w-0 truncate text-[11px] text-zinc-300" title={r.model}>
+                <span className="flex-1 min-w-0 truncate text-meta text-zinc-300" title={r.model}>
                   {name}
                 </span>
                 {metric === 'cost' && r.value === 0 ? (
-                  <span className="shrink-0 text-[11px] text-zinc-500">No cost reported</span>
+                  <span className="shrink-0 text-meta text-zinc-500">No cost reported</span>
                 ) : (
-                  <span className="shrink-0 font-mono text-[11px] tabular-nums text-zinc-400">
+                  <span className="shrink-0 font-mono text-meta tabular-nums text-zinc-400">
                     {metricText(metric, r.value)}
-                    <span className="text-zinc-600"> · </span>
+                    <span className="text-zinc-500"> · </span>
                     <span className="text-zinc-200">{r.share}%</span>
                   </span>
                 )}
@@ -212,15 +212,15 @@ const ByModel: React.FC<{ models: ModelTotals[]; metric: Metric; engines?: Engin
 };
 
 const Numbers: React.FC<{ fresh: number; cached: number; cost: number | null; strong?: boolean }> = ({ fresh, cached, cost, strong }) => (
-  <span className={`shrink-0 font-mono text-[11px] tabular-nums ${strong ? 'text-zinc-200' : 'text-zinc-400'}`}>
+  <span className={`shrink-0 font-mono text-meta tabular-nums ${strong ? 'text-zinc-200' : 'text-zinc-400'}`}>
     <span title={`${fresh.toLocaleString('en-US')} tokens`}>{compactTokens(fresh)}</span>
-    <span className="text-zinc-600"> · </span>
+    <span className="text-zinc-500"> · </span>
     <span className="text-zinc-500" title={`${cached.toLocaleString('en-US')} read from cache`}>
       {compactTokens(cached)}
     </span>
     {formatCost(cost) && (
       <>
-        <span className="text-zinc-600"> · </span>
+        <span className="text-zinc-500"> · </span>
         <span>{formatCost(cost)}</span>
       </>
     )}
@@ -240,7 +240,7 @@ export const DailyUsageView: React.FC<{
 }> = ({ rows, models, range = 7, onRange, engines, error, onReload, now }) => {
   const head = (
     <div className="flex flex-wrap items-center gap-2">
-      <h4 className="flex-1 text-[11px] font-semibold text-zinc-200">AI use</h4>
+      <h4 className="flex-1 text-meta font-semibold text-zinc-200">AI use</h4>
       <RangeSwitch range={range} onRange={onRange} />
     </div>
   );
@@ -248,7 +248,7 @@ export const DailyUsageView: React.FC<{
     return (
       <div className="space-y-2" data-usage-history>
         {head}
-        <p role="alert" className="flex items-center gap-2 text-[11px] text-rose-300">
+        <p role="alert" className="flex items-center gap-2 text-meta text-bad">
           <span className="flex-1">{error}</span>
           {onReload && (
             <button type="button" onClick={onReload} className="inline-flex items-center gap-1 text-zinc-300 hover:text-zinc-100 underline underline-offset-2">
@@ -262,7 +262,7 @@ export const DailyUsageView: React.FC<{
     return (
       <div className="space-y-2" data-usage-history>
         {head}
-        <p className="flex items-center gap-2 text-[11px] text-zinc-500" role="status">
+        <p className="flex items-center gap-2 text-meta text-zinc-500" role="status">
           <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> Loading usage…
         </p>
       </div>
@@ -271,7 +271,7 @@ export const DailyUsageView: React.FC<{
     return (
       <div className="space-y-2" data-usage-history>
         {head}
-        <p className="text-[11px] text-zinc-500" data-usage-empty>
+        <p className="text-meta text-zinc-500" data-usage-empty>
           No AI use in the last {range} days.
         </p>
       </div>
@@ -281,7 +281,7 @@ export const DailyUsageView: React.FC<{
     <div className="space-y-3" data-usage-history>
       {head}
       <div className="space-y-2">
-        <p className="text-[13px] text-zinc-100" data-usage-total>
+        <p className="text-ui text-zinc-100" data-usage-total>
           <span className="font-medium tabular-nums">{metricText(trend.metric, trend.total)}</span>
           <span className="text-zinc-400"> in the last {range} days</span>
         </p>
@@ -289,8 +289,8 @@ export const DailyUsageView: React.FC<{
       </div>
       {models && <ByModel models={models} metric={trend.metric} engines={engines} />}
       <div className="space-y-2">
-        <h4 className="text-[11px] font-medium text-zinc-400">By day</h4>
-        <p className="text-[11px] text-zinc-500">
+        <h4 className="text-meta font-medium text-zinc-400">By day</h4>
+        <p className="text-meta text-zinc-500">
           Fresh tokens · read from cache · cost where the AI reports it. Fresh is new input, cache writes and output: what makes a
           reply heavy.
         </p>
@@ -298,13 +298,13 @@ export const DailyUsageView: React.FC<{
           {groupDays(rows).map((d) => (
             <li key={d.day} className="rounded-lg border border-zinc-800 bg-zinc-950/60">
               <div className="flex items-center gap-2 px-3 py-1.5 border-b border-zinc-800/80">
-                <span className="flex-1 min-w-0 truncate text-[11px] font-medium text-zinc-200">{dayLabel(d.day, now)}</span>
+                <span className="flex-1 min-w-0 truncate text-meta font-medium text-zinc-200">{dayLabel(d.day, now)}</span>
                 <Numbers fresh={d.fresh} cached={d.cached} cost={d.cost} strong />
               </div>
               <ul className="px-3 py-1">
                 {d.bots.map((b) => (
                   <li key={b.kwant_id} className="flex items-center gap-2 py-0.5">
-                    <span className="flex-1 min-w-0 truncate text-[11px] text-zinc-400">{b.kwant_name ?? 'Deleted bot'}</span>
+                    <span className="flex-1 min-w-0 truncate text-meta text-zinc-400">{b.kwant_name ?? 'Deleted bot'}</span>
                     <Numbers fresh={freshOf(b)} cached={b.cache_read_tokens} cost={b.cost_usd ?? null} />
                   </li>
                 ))}

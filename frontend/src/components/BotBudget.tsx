@@ -22,11 +22,11 @@ import {
 } from '../botBudget';
 
 const btnAmber =
-  'shrink-0 inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer disabled:cursor-default text-amber-100 bg-amber-500/15 border-amber-500/40 hover:bg-amber-500/25 disabled:opacity-70 disabled:hover:bg-amber-500/15 aria-disabled:cursor-default aria-disabled:opacity-70 aria-disabled:hover:bg-amber-500/15 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-400';
+  'shrink-0 inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] px-3 py-1.5 rounded-lg text-meta font-medium border transition-colors cursor-pointer disabled:cursor-default text-warn bg-warn/15 border-warn/40 hover:bg-warn/25 disabled:opacity-70 disabled:hover:bg-warn/15 aria-disabled:cursor-default aria-disabled:opacity-70 aria-disabled:hover:bg-warn/15 focus-visible:outline focus-visible:outline-2 focus-visible:outline-warn';
 const btnQuiet =
-  'shrink-0 inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-medium border border-zinc-700 text-zinc-300 hover:bg-zinc-800 disabled:opacity-60 disabled:cursor-default focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
+  'shrink-0 inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] px-3 py-1.5 rounded-lg text-meta font-medium border border-zinc-700 text-zinc-300 hover:bg-zinc-800 disabled:opacity-60 disabled:cursor-default focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
 const btnPrimary =
-  'shrink-0 inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-medium border border-sky-500/50 bg-sky-500/15 text-sky-100 hover:bg-sky-500/25 disabled:opacity-50 disabled:cursor-default focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400';
+  'shrink-0 inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] px-3 py-1.5 rounded-lg text-meta font-medium border border-sky-500/50 bg-sky-500/15 text-sky-100 hover:bg-sky-500/25 disabled:opacity-50 disabled:cursor-default focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400';
 
 /** The space's budgets, shared. The app loads and refreshes the list; this only reads it. */
 export function useBudgets() {
@@ -39,7 +39,7 @@ export function useBudgets() {
 export const BudgetMeter: React.FC<{ budget: BotBudget; size?: 'row' | 'full'; className?: string }> = ({ budget, size = 'full', className = '' }) => {
   const pct = meterPercent(budget);
   const hot = budget.state === 'warn' || budget.state === 'paused';
-  const fill = hot ? 'bg-amber-400' : budget.state === 'continued' ? 'bg-zinc-500' : 'bg-sky-400';
+  const fill = hot ? 'bg-warn' : budget.state === 'continued' ? 'bg-zinc-500' : 'bg-sky-400';
   const label = `${budget.kwant_name || 'This bot'} has used ${pct}% of its monthly budget`;
   return (
     <span
@@ -50,7 +50,7 @@ export const BudgetMeter: React.FC<{ budget: BotBudget; size?: 'row' | 'full'; c
       aria-label={label}
       title={`${pct}% of its monthly budget · ${usedLine(budget)}`}
       data-budget-meter={budget.state}
-      className={`relative inline-block shrink-0 overflow-hidden rounded-full ${hot ? 'bg-amber-500/20' : 'bg-zinc-800'} ${size === 'row' ? 'h-1 w-7' : 'h-1.5 w-full'} ${className}`}
+      className={`relative inline-block shrink-0 overflow-hidden rounded-full ${hot ? 'bg-warn/20' : 'bg-zinc-800'} ${size === 'row' ? 'h-1 w-7' : 'h-1.5 w-full'} ${className}`}
     >
       <span className={`absolute inset-y-0 left-0 rounded-full ${fill}`} style={{ width: `${pct}%` }} />
     </span>
@@ -132,7 +132,7 @@ export const PausedActions: React.FC<{
         {state === 'done' ? `Continued. ${budget.kwant_name} can start new work again.` : ''}
       </p>
       {error && (
-        <p role="alert" className="basis-full text-[11px] text-rose-300">
+        <p role="alert" className="basis-full text-meta text-bad">
           {error}
         </p>
       )}
@@ -153,14 +153,14 @@ export const BudgetPausedBanner: React.FC<{ budget: BotBudget; onRaise?: (kwantI
     <section
       aria-labelledby={id}
       data-budget-banner
-      className="max-w-4xl mx-auto mb-2 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-amber-500/30 bg-amber-950/30 px-3 py-2"
+      className="max-w-4xl mx-auto mb-2 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-warn/30 bg-warn-soft/30 px-3 py-2"
     >
       <div className="min-w-0 flex-1 basis-56">
-        <p id={id} className="flex items-center gap-2 text-xs font-medium text-amber-200">
-          <PauseCircle size={14} className="shrink-0 text-amber-400" aria-hidden="true" />
+        <p id={id} className="flex items-center gap-2 text-meta font-medium text-warn">
+          <PauseCircle size={14} className="shrink-0 text-warn" aria-hidden="true" />
           {PAUSED_LINE}
         </p>
-        <p className="mt-0.5 pl-[22px] text-[11px] text-amber-200/70 text-balance" data-budget-banner-detail>{usedLine(budget)}. Your message waits and goes through once it can start again.</p>
+        <p className="mt-0.5 pl-[22px] text-meta text-warn/70 text-balance" data-budget-banner-detail>{usedLine(budget)}. Your message waits and goes through once it can start again.</p>
       </div>
       <PausedActions budget={budget} onRaise={onRaise} onContinued={focusComposer} describedBy={id} send={send} />
     </section>
@@ -191,19 +191,19 @@ export const BudgetNotice: React.FC<{
       data-message-id={messageId}
       data-budget-notice={meta.kind}
       aria-labelledby={headingId}
-      className={`w-full max-w-5xl rounded-xl border border-amber-500/30 bg-amber-950/20 px-3.5 py-2.5 sm:px-4 ${flash ? 'kw-flash' : ''}`}
+      className={`w-full max-w-5xl rounded-xl border border-warn/30 bg-warn-soft/20 px-3.5 py-2.5 sm:px-4 ${flash ? 'kw-flash' : ''}`}
     >
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <div className="min-w-0 flex-1 basis-56">
-          <p id={headingId} className="flex items-start gap-2 text-sm text-amber-200 break-words">
+          <p id={headingId} className="flex items-start gap-2 text-ui text-warn break-words">
             {stopped ? (
-              <PauseCircle size={15} className="mt-0.5 shrink-0 text-amber-400" aria-hidden="true" />
+              <PauseCircle size={15} className="mt-0.5 shrink-0 text-warn" aria-hidden="true" />
             ) : (
-              <Gauge size={15} className="mt-0.5 shrink-0 text-amber-400" aria-hidden="true" />
+              <Gauge size={15} className="mt-0.5 shrink-0 text-warn" aria-hidden="true" />
             )}
             <span className="min-w-0">{text}</span>
           </p>
-          {usage && <p className="mt-1 pl-[23px] text-[11px] text-amber-200/60 font-mono">{usage}</p>}
+          {usage && <p className="mt-1 pl-[23px] text-meta text-warn/60 font-mono">{usage}</p>}
         </div>
         {canAct && current && stopped && (live.state === 'paused' || live.state === 'continued') && (
           <PausedActions budget={live} onRaise={onRaise} describedBy={headingId} send={send} />
@@ -236,7 +236,7 @@ export const BudgetNeedsYou: React.FC<{ onRaise?: (kwantId: string) => void; sen
   const allDone = items.every((b) => continued.has(b.kwant_id));
   return (
     <section aria-labelledby="needs-budget-h" data-needs-budget data-needs-you={allDone ? undefined : ''}>
-      <h3 id="needs-budget-h" className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold text-zinc-500 uppercase tracking-wider">
+      <h3 id="needs-budget-h" className="mb-2 flex items-center gap-1.5 text-meta font-semibold text-zinc-500">
         <Gauge size={12} aria-hidden="true" />
         Needs you
       </h3>
@@ -250,21 +250,21 @@ export const BudgetNeedsYou: React.FC<{ onRaise?: (kwantId: string) => void; sen
             <li
               key={b.kwant_id}
               data-needs-budget-item={done ? 'continued' : b.state}
-              className={`rounded-xl border px-3.5 py-2.5 sm:px-4 ${done ? 'border-zinc-800 bg-zinc-900/40' : 'border-amber-500/30 bg-amber-950/20'}`}
+              className={`rounded-xl border px-3.5 py-2.5 sm:px-4 ${done ? 'border-zinc-800 bg-zinc-900/40' : 'border-warn/30 bg-warn-soft/20'}`}
             >
               <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
                 <div className="min-w-0 flex-1 basis-56">
                   {done ? (
-                    <p id={id} className="flex items-start gap-2 text-sm text-zinc-300 break-words">
+                    <p id={id} className="flex items-start gap-2 text-ui text-zinc-300 break-words">
                       <Check size={15} className="mt-0.5 shrink-0 text-ok" aria-hidden="true" />
                       <span className="min-w-0">{`${b.kwant_name} can start new work again.`}</span>
                     </p>
                   ) : (
-                    <p id={id} className="flex items-start gap-2 text-sm text-amber-200 break-words">
+                    <p id={id} className="flex items-start gap-2 text-ui text-warn break-words">
                       {paused ? (
-                        <PauseCircle size={15} className="mt-0.5 shrink-0 text-amber-400" aria-hidden="true" />
+                        <PauseCircle size={15} className="mt-0.5 shrink-0 text-warn" aria-hidden="true" />
                       ) : (
-                        <Gauge size={15} className="mt-0.5 shrink-0 text-amber-400" aria-hidden="true" />
+                        <Gauge size={15} className="mt-0.5 shrink-0 text-warn" aria-hidden="true" />
                       )}
                       <span className="min-w-0">
                         {paused ? `${b.kwant_name} · ${PAUSED_LINE}` : `${b.kwant_name} has used ${meterPercent(b)}% of its monthly budget.`}
@@ -274,7 +274,7 @@ export const BudgetNeedsYou: React.FC<{ onRaise?: (kwantId: string) => void; sen
                   {/* Done after Continue: no amber and no meter, just what was used (Mira, 0.9.5 follow-up 1) */}
                   <div className="mt-1.5 pl-[23px] flex flex-wrap items-center gap-x-2 gap-y-1">
                     {!done && <BudgetMeter budget={b} className="max-w-[160px]" />}
-                    <span className={`min-w-0 break-words text-[11px] font-mono ${done ? 'text-zinc-500' : 'text-amber-200/60'}`}>{usedLine(b)}</span>
+                    <span className={`min-w-0 break-words text-meta font-mono ${done ? 'text-zinc-500' : 'text-warn/60'}`}>{usedLine(b)}</span>
                   </div>
                 </div>
                 {paused ? (
@@ -305,7 +305,7 @@ export const BudgetNeedsYou: React.FC<{ onRaise?: (kwantId: string) => void; sen
 // ---------------------------------------------------------------- bot settings › Usage
 
 const field = (err: boolean) =>
-  `w-full bg-zinc-950 border rounded-lg px-3 py-2 min-h-[40px] sm:min-h-[36px] text-xs text-zinc-100 focus:outline-none ${err ? 'border-rose-500/60 focus:border-rose-400' : 'border-zinc-800 focus:border-sky-500'}`;
+  `w-full bg-zinc-950 border rounded-lg px-3 py-2 min-h-[40px] sm:min-h-[36px] text-meta text-zinc-100 focus:outline-none ${err ? 'border-bad/60 focus:border-bad' : 'border-zinc-800 focus:border-sky-500'}`;
 
 /** "Monthly budget" in a bot's settings: two optional limits (off by default), used / limit, when it starts over, and the way on when paused. */
 export const BotBudgetSection: React.FC<{ kwantId: string; kwantName: string; send?: typeof fetch }> = ({ kwantId, kwantName, send }) => {
@@ -396,35 +396,35 @@ export const BotBudgetSection: React.FC<{ kwantId: string; kwantName: string; se
   return (
     <section ref={section} aria-labelledby="bot-budget-h" data-bot-budget className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-950/60 p-3">
       <div>
-        <h3 id="bot-budget-h" className="flex items-center gap-1.5 text-xs font-semibold text-zinc-200">
+        <h3 id="bot-budget-h" className="flex items-center gap-1.5 text-meta font-semibold text-zinc-200">
           <Gauge size={13} className="text-sky-300" aria-hidden="true" />
           Monthly budget
         </h3>
-        <p className="text-[11px] text-zinc-500">
+        <p className="text-meta text-zinc-500">
           When {kwantName} reaches either limit, it finishes what it’s doing and starts nothing new until you raise the limit, continue, or the month
           ends. You get a note at 80%. Leave both empty for no budget.
         </p>
       </div>
 
       {loadError ? (
-        <p role="alert" className="flex items-center gap-2 text-[11px] text-rose-300" data-budget-load-error>
+        <p role="alert" className="flex items-center gap-2 text-meta text-bad" data-budget-load-error>
           <span className="flex-1">{loadError}</span>
           <button type="button" onClick={load} className="inline-flex items-center gap-1 min-h-[44px] sm:min-h-0 px-2 -mx-2 text-zinc-300 hover:text-zinc-100 underline underline-offset-2">
             <RotateCcw size={11} aria-hidden="true" /> Retry
           </button>
         </p>
       ) : !b ? (
-        <p className="flex items-center gap-2 text-[11px] text-zinc-500" role="status" data-budget-loading>
+        <p className="flex items-center gap-2 text-meta text-zinc-500" role="status" data-budget-loading>
           <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> Loading the budget…
         </p>
       ) : (
         <>
           <div role="status" aria-live="polite" className="space-y-1.5" data-budget-state={b.state}>
             {hasBudget(b) && <BudgetMeter budget={b} />}
-            <p className="font-mono text-[11px] text-zinc-300">{usedLine(b)}</p>
-            <p className={`text-[11px] ${b.state === 'paused' || b.state === 'warn' ? 'text-amber-300' : 'text-zinc-400'}`}>{stateLine(b)}</p>
+            <p className="font-mono text-meta text-zinc-300">{usedLine(b)}</p>
+            <p className={`text-meta ${b.state === 'paused' || b.state === 'warn' ? 'text-warn' : 'text-zinc-400'}`}>{stateLine(b)}</p>
             {b.cost_unreported && b.budget_usd > 0 && (
-              <p className="text-[11px] text-zinc-500">This bot’s AI reports no cost, so the dollar limit can’t count its use. Set a limit in tokens too.</p>
+              <p className="text-meta text-zinc-500">This bot’s AI reports no cost, so the dollar limit can’t count its use. Set a limit in tokens too.</p>
             )}
           </div>
 
@@ -438,7 +438,7 @@ export const BotBudgetSection: React.FC<{ kwantId: string; kwantName: string; se
                   focusAfterRender(() => section.current?.querySelector<HTMLButtonElement>('[data-budget-pause-again]'));
                 }}
               />
-              <span className="text-[11px] text-zinc-500">or raise a limit below.</span>
+              <span className="text-meta text-zinc-500">or raise a limit below.</span>
             </div>
           )}
           {b.state === 'continued' && (
@@ -453,7 +453,7 @@ export const BotBudgetSection: React.FC<{ kwantId: string; kwantName: string; se
           <form onSubmit={save} className="space-y-2" aria-label={`${kwantName}’s monthly budget`}>
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1 min-w-0">
-                <label htmlFor="bot-budget-tokens" className="block text-[11px] font-medium text-zinc-300">
+                <label htmlFor="bot-budget-tokens" className="block text-meta font-medium text-zinc-300">
                   Tokens per month
                 </label>
                 <input
@@ -469,12 +469,12 @@ export const BotBudgetSection: React.FC<{ kwantId: string; kwantName: string; se
                   aria-describedby="bot-budget-tokens-hint"
                   className={field(!!tErr)}
                 />
-                <p id="bot-budget-tokens-hint" className={`text-[11px] ${tErr ? 'text-rose-300' : 'text-zinc-500'}`}>
+                <p id="bot-budget-tokens-hint" className={`text-meta ${tErr ? 'text-bad' : 'text-zinc-500'}`}>
                   {tErr ?? 'Like 500k or 2M. Cache reads don’t count.'}
                 </p>
               </div>
               <div className="space-y-1 min-w-0">
-                <label htmlFor="bot-budget-usd" className="block text-[11px] font-medium text-zinc-300">
+                <label htmlFor="bot-budget-usd" className="block text-meta font-medium text-zinc-300">
                   Dollars per month
                 </label>
                 <input
@@ -489,7 +489,7 @@ export const BotBudgetSection: React.FC<{ kwantId: string; kwantName: string; se
                   aria-describedby="bot-budget-usd-hint"
                   className={field(!!uErr)}
                 />
-                <p id="bot-budget-usd-hint" className={`text-[11px] ${uErr ? 'text-rose-300' : 'text-zinc-500'}`}>
+                <p id="bot-budget-usd-hint" className={`text-meta ${uErr ? 'text-bad' : 'text-zinc-500'}`}>
                   {uErr ?? 'Like 20 or 2.50. Counts only AIs that report a cost.'}
                 </p>
               </div>
@@ -512,12 +512,12 @@ export const BotBudgetSection: React.FC<{ kwantId: string; kwantName: string; se
                   Clear limits
                 </button>
               )}
-              <span role="status" aria-live="polite" className="text-[11px] text-ok">
+              <span role="status" aria-live="polite" className="text-meta text-ok">
                 {saved}
               </span>
             </div>
             {saveError && (
-              <p role="alert" className="text-[11px] text-rose-300" data-budget-save-error>
+              <p role="alert" className="text-meta text-bad" data-budget-save-error>
                 {saveError}
               </p>
             )}
@@ -534,8 +534,8 @@ export const BotBudgetSection: React.FC<{ kwantId: string; kwantName: string; se
 const STATE_CHIP: Record<BotBudget['state'], { text: (b: BotBudget) => string; tone: string }> = {
   off: { text: () => 'No budget', tone: 'text-zinc-500 border-zinc-800' },
   under: { text: () => 'On track', tone: 'text-zinc-300 border-zinc-700' },
-  warn: { text: (b) => `${meterPercent(b)}% used`, tone: 'text-amber-200 border-amber-500/40 bg-amber-500/10' },
-  paused: { text: () => 'Paused', tone: 'text-amber-100 border-amber-500/60 bg-amber-500/20' },
+  warn: { text: (b) => `${meterPercent(b)}% used`, tone: 'text-warn border-warn/40 bg-warn/10' },
+  paused: { text: () => 'Paused', tone: 'text-warn border-warn/60 bg-warn/20' },
   continued: { text: () => 'Continued', tone: 'text-zinc-300 border-zinc-700' },
 };
 
@@ -549,37 +549,37 @@ export const BudgetOverview: React.FC<{ open: boolean; onOpenBot?: (kwantId: str
   return (
     <div className="space-y-2" role="group" aria-labelledby="budget-overview-h" data-budget-overview>
       <div>
-        <p id="budget-overview-h" className="text-[11px] font-semibold text-zinc-200">
+        <p id="budget-overview-h" className="text-meta font-semibold text-zinc-200">
           Monthly budget per bot
         </p>
-        <p className="text-[11px] text-zinc-500">The bots in the space you’re in, and their use this month. Set a bot’s budget in its settings, under Usage.</p>
+        <p className="text-meta text-zinc-500">The bots in the space you’re in, and their use this month. Set a bot’s budget in its settings, under Usage.</p>
       </div>
       {error && !list ? (
-        <p role="alert" className="flex items-center gap-2 text-[11px] text-rose-300">
+        <p role="alert" className="flex items-center gap-2 text-meta text-bad">
           <span className="flex-1">{error}</span>
           <button type="button" onClick={() => void budgetStore.refresh()} className="inline-flex items-center gap-1 min-h-[44px] sm:min-h-0 px-2 -mx-2 text-zinc-300 hover:text-zinc-100 underline underline-offset-2">
             <RotateCcw size={11} aria-hidden="true" /> Retry
           </button>
         </p>
       ) : !list || !loaded ? (
-        <p className="flex items-center gap-2 text-[11px] text-zinc-500" role="status">
+        <p className="flex items-center gap-2 text-meta text-zinc-500" role="status">
           <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> Loading budgets…
         </p>
       ) : !list.bots.length ? (
-        <p className="text-[11px] text-zinc-500">No bots in this space yet.</p>
+        <p className="text-meta text-zinc-500">No bots in this space yet.</p>
       ) : (
         <>
-          {withBudget === 0 && <p className="text-[11px] text-zinc-400" data-budget-none>No bot has a budget yet, so none of them will pause.</p>}
+          {withBudget === 0 && <p className="text-meta text-zinc-400" data-budget-none>No bot has a budget yet, so none of them will pause.</p>}
           <ul className="divide-y divide-zinc-800/80 rounded-lg border border-zinc-800 bg-zinc-950/60" aria-label="Monthly budget per bot">
             {list.bots.map((b) => {
               const chip = STATE_CHIP[b.state];
               return (
                 <li key={b.kwant_id} className="flex flex-wrap lg:flex-nowrap items-center gap-x-3 gap-y-1 px-3 py-2" data-budget-row={b.state}>
-                  <span className="min-w-0 flex-1 basis-32 truncate text-[11px] font-medium text-zinc-200">{b.kwant_name || 'Unnamed bot'}</span>
-                  <span className={`shrink-0 rounded-full border px-1.5 py-px text-[10px] ${chip.tone}`}>{chip.text(b)}</span>
+                  <span className="min-w-0 flex-1 basis-32 truncate text-meta font-medium text-zinc-200">{b.kwant_name || 'Unnamed bot'}</span>
+                  <span className={`shrink-0 rounded-full bg-raised px-1.5 py-px text-meta ${chip.tone}`}>{chip.text(b)}</span>
                   <span className="basis-full sm:order-last lg:order-none lg:basis-auto lg:w-80 flex items-center gap-2 min-w-0">
                     {hasBudget(b) && <BudgetMeter budget={b} className="max-w-[72px]" />}
-                    <span className="min-w-0 break-words font-mono text-[11px] tabular-nums text-zinc-400">
+                    <span className="min-w-0 break-words font-mono text-meta tabular-nums text-zinc-400">
                       {usedLine(b)}
                     </span>
                   </span>
@@ -587,7 +587,7 @@ export const BudgetOverview: React.FC<{ open: boolean; onOpenBot?: (kwantId: str
                     <button
                       type="button"
                       onClick={() => onOpenBot(b.kwant_id)}
-                      className="shrink-0 min-h-[44px] sm:min-h-[32px] px-3 sm:px-2 rounded-md text-[11px] text-sky-300 hover:text-sky-200 hover:bg-sky-500/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
+                      className="shrink-0 min-h-[44px] sm:min-h-[32px] px-3 sm:px-2 rounded-md text-meta text-sky-300 hover:text-sky-200 hover:bg-sky-500/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
                       aria-label={`${hasBudget(b) ? 'Change' : 'Set'} ${b.kwant_name}’s budget`}
                     >
                       {hasBudget(b) ? 'Change' : 'Set'}

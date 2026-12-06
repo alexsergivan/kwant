@@ -47,7 +47,7 @@ export const ChannelInstructionsModal: React.FC<{
   };
 
   return (
-    <div className="kw-dialog fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="kw-dialog fixed inset-0 z-50 bg-scrim backdrop-blur-sm flex items-center justify-center p-2 sm:p-4" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <form
         role="dialog"
         aria-modal="true"
@@ -57,10 +57,10 @@ export const ChannelInstructionsModal: React.FC<{
       >
         <div className="flex items-center justify-between border-b border-zinc-800 pb-3">
           <div className="flex items-center gap-2">
-            <div className="w-7 h-7 rounded-lg bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-300">
+            <div className="w-7 h-7 rounded-lg bg-warn/10 border border-warn/20 flex items-center justify-center text-warn">
               <Pin size={14} />
             </div>
-            <h2 id="chan-instr-title" className="text-sm font-semibold">
+            <h2 id="chan-instr-title" className="text-ui font-semibold">
               Instructions for {channelLabel}
             </h2>
           </div>
@@ -77,18 +77,18 @@ export const ChannelInstructionsModal: React.FC<{
           rows={7}
         />
         {error && (
-          <p className="text-[11px] text-rose-400" role="alert">
+          <p className="text-meta text-bad" role="alert">
             {error}
           </p>
         )}
         <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-zinc-800">
-          <button type="button" onClick={onClose} className="px-3.5 py-2 rounded-lg text-xs font-medium text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800 transition-colors">
+          <button type="button" onClick={onClose} className="px-3.5 py-2 rounded-lg text-meta font-medium text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800 transition-colors">
             Cancel
           </button>
           <button
             type="submit"
             disabled={saving || over}
-            className="px-4 py-2 rounded-lg text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 transition-colors shadow-sm disabled:opacity-50"
+            className="px-4 py-2 rounded-lg text-meta font-medium text-white bg-sky-600 hover:bg-sky-700 transition-colors shadow-sm disabled:opacity-50"
           >
             {saving ? 'Saving…' : 'Save'}
           </button>
