@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Fixed
+- Typing "approve only if…" at a plan's stop now asks the team for changes with your note, instead of approving and dropping the condition
+
 ## [Mac 0.11.1] - 2026-12-06
 
 kwant 0.11.1: about a quarter fewer tokens in a bot's first message and renaming a conversation.

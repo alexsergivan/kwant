@@ -517,10 +517,22 @@ fn advance_or_hold(c: &mut Change, method: &Method, now: usize, later: usize) ->
     }
 }
 
+/// What may follow "approve"/"approved" in an answer that still approves, split at , . or !
+/// ("Approved, go ahead.", "approve it, thanks"). Anything else after it is a condition or a change.
+const APPROVE_FILLER: [&str; 6] = ["go ahead", "it", "this", "the plan", "thanks", "thank you"];
+
 /// Whether the person's answer approves: the card's "Approve", or the same words typed in the chat.
+/// "approve"/"approved" approves only with nothing but [`APPROVE_FILLER`] after it, so "approve only
+/// if you add tests" asks for changes and settle() keeps the whole answer as the note.
 fn approves(answer: &str) -> bool {
     let a = without_mentions(answer).trim_start_matches(['✓', '✔', ' ']).trim_end_matches(['.', '!', ' ']).to_lowercase();
-    a.starts_with("approve") || ["yes", "ok", "okay", "go", "go ahead", "lgtm", "looks good"].contains(&a.as_str())
+    if ["yes", "ok", "okay", "go", "go ahead", "lgtm", "looks good"].contains(&a.as_str()) {
+        return true;
+    }
+    let Some(rest) = a.strip_prefix("approved").or_else(|| a.strip_prefix("approve")) else {
+        return false;
+    };
+    rest.split([',', '.', '!']).map(str::trim).all(|part| part.is_empty() || APPROVE_FILLER.contains(&part))
 }
 
 /// The gate's card was answered somewhere other than [`gate`] (on the card, or typed in the chat):
