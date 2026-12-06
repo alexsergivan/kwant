@@ -46,12 +46,12 @@ import {
 } from './deskBooking';
 
 // Kept local (not imported from PocketDesk) so this module reads nothing from PocketDesk while the two load.
-const SMALL = 'text-[13px] leading-5 text-zinc-400 sm:text-2xs';
+const SMALL = 'text-ui leading-5 text-zinc-400 sm:text-meta';
 const HALF_BTN = `kw-btn-ghost ${HALF}`;
-const OK_BTN = `kw-btn-ghost ${HALF} justify-center border-teal-400/40 text-ok`;
-const QUIET = 'min-h-[44px] rounded-xl px-3 text-[14px] font-medium text-zinc-300 hover:bg-white/[0.04] kw-focus sm:min-h-[36px] sm:text-meta';
-const FIELD = 'min-h-[44px] rounded-lg border border-zinc-700 bg-surface-raised px-2.5 text-[15px] font-semibold text-zinc-50 tabular-nums kw-focus sm:h-8 sm:min-h-0 sm:text-[13px]';
-const BOX = 'min-h-[44px] w-full resize-y rounded-[10px] border border-sky-400 bg-surface-main px-3 py-2.5 text-[15px] leading-5 text-zinc-50 placeholder:text-zinc-500 kw-focus sm:text-[13.5px]';
+const OK_BTN = `kw-btn-ghost ${HALF} justify-center border-ok/40 text-ok`;
+const QUIET = 'min-h-[44px] rounded-xl px-3 text-ui font-medium text-zinc-300 hover:bg-ink/[0.04] kw-focus sm:min-h-[36px] sm:text-meta';
+const FIELD = 'min-h-[44px] rounded-lg border border-zinc-700 bg-surface-raised px-2.5 text-body font-semibold text-zinc-50 tabular-nums kw-focus sm:h-8 sm:min-h-0 sm:text-ui';
+const BOX = 'min-h-[44px] w-full resize-y rounded-[10px] border border-sky-400 bg-surface-main px-3 py-2.5 text-body leading-5 text-zinc-50 placeholder:text-zinc-500 kw-focus sm:text-ui';
 export const LENGTHS = [15, 20, 30, 45, 60, 90, 120];
 
 const stamp = (s: string | null | undefined) => {
@@ -134,7 +134,7 @@ export function refusalLine(start: string, slot: DeskSlot | null, name?: string 
 // ---------------------------------------------------------------------------------------------------
 // One time: a chip (design "Chip sizes"; booking.css .sl)
 
-const CHIP = 'relative flex min-h-[44px] min-w-0 items-center gap-1.5 rounded-lg border px-2 text-[14px] font-semibold tabular-nums transition-shadow duration-120 motion-reduce:transition-none sm:min-h-[32px] sm:text-[13px]';
+const CHIP = 'relative flex min-h-[44px] min-w-0 items-center gap-1.5 rounded-lg border px-2 text-ui font-semibold tabular-nums transition-shadow duration-120 motion-reduce:transition-none sm:min-h-[32px] sm:text-ui';
 const TONE = {
   open: 'border-hairline-strong bg-surface-main text-zinc-100',
   past: 'border-transparent bg-transparent font-medium text-zinc-500',
@@ -142,7 +142,7 @@ const TONE = {
   ok: 'border-[color-mix(in_srgb,var(--kw-ok)_45%,transparent)] bg-[color-mix(in_srgb,var(--kw-ok)_8%,var(--kw-surface-main))] text-zinc-100',
 };
 const REFUSE = '!border-[color-mix(in_srgb,var(--kw-warn)_70%,transparent)] shadow-[0_0_0_3px_color-mix(in_srgb,var(--kw-warn)_18%,transparent)]';
-const CTRL = '-mr-2 ml-auto inline-grid h-11 w-11 shrink-0 place-items-center rounded-md text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100 kw-focus sm:mr-0 sm:h-5 sm:w-5';
+const CTRL = '-mr-2 ml-auto inline-grid h-11 w-11 shrink-0 place-items-center rounded-md text-zinc-400 hover:bg-ink/[0.06] hover:text-zinc-100 kw-focus sm:mr-0 sm:h-5 sm:w-5';
 
 export type SlotState = 'open' | 'past' | 'req' | 'ok';
 export function slotState(s: DeskSlot, now = nowKey()): SlotState {
@@ -189,7 +189,7 @@ export const SlotChip: React.FC<{
       {name ? null : (
         <span className="flex-1" />
       )}
-      {slot.seats > 1 && st !== 'past' && !editing && <span className="ml-auto shrink-0 text-[11.5px] font-semibold text-zinc-400">{left} left</span>}
+      {slot.seats > 1 && st !== 'past' && !editing && <span className="ml-auto shrink-0 text-meta font-semibold text-zinc-400">{left} left</span>}
       {editing && st !== 'past' ? (
         inUse(slot) ? (
           <button type="button" className={CTRL} onClick={() => onLocked?.(slot)} aria-label={`${time} is in use: why it can’t go`} data-action="locked">
@@ -211,7 +211,7 @@ const AddChip: React.FC<{ day: string; disabled: boolean; onAdd: (day: string) =
     onClick={() => onAdd(day)}
     disabled={disabled}
     title={disabled ? `${MAX_SLOTS} times is the most for one desk.` : undefined}
-    className={`${CHIP} justify-center border-dashed border-hairline-strong bg-transparent text-sky-300 hover:bg-white/[0.03] kw-focus disabled:cursor-not-allowed disabled:opacity-50`}
+    className={`${CHIP} justify-center border-dashed border-hairline-strong bg-transparent text-sky-300 hover:bg-ink/[0.03] kw-focus disabled:cursor-not-allowed disabled:opacity-50`}
     aria-label={`Add a time on ${slotDay(day)}`}
     data-action="add-time"
   >
@@ -262,7 +262,7 @@ export const SlotWeek: React.FC<WeekProps> = ({ slots, monday, view, editing = f
       <div className="flex flex-col gap-3" data-week="list">
         {listDays.map((day) => (
           <section key={day} className="flex flex-col gap-1.5" aria-label={slotDay(day)}>
-            <h5 className="text-[13px] font-bold text-zinc-200 sm:text-2xs">
+            <h5 className="text-ui font-bold text-zinc-200 sm:text-meta">
               {slotDay(day)}
               {day === today ? <span className="font-medium text-zinc-400"> · today</span> : null}
             </h5>
@@ -284,8 +284,8 @@ export const SlotWeek: React.FC<WeekProps> = ({ slots, monday, view, editing = f
         {days.map((day) => (
           <section key={day} className="flex min-w-0 flex-col gap-1.5" aria-label={slotDay(day)} data-day={day}>
             <h5 className="border-b border-hairline pb-1">
-              <span className="block text-[13px] font-bold text-zinc-100">{weekday(day)}</span>
-              <span className="block text-2xs text-zinc-400">
+              <span className="block text-ui font-bold text-zinc-100">{weekday(day)}</span>
+              <span className="block text-meta text-zinc-400">
                 {monthDay(day)}
                 {day === today ? <b className="font-semibold text-zinc-200"> · today</b> : null}
               </span>
@@ -310,12 +310,12 @@ export const SlotWeek: React.FC<WeekProps> = ({ slots, monday, view, editing = f
                 role="tab"
                 aria-selected={on}
                 onClick={() => setTab(day)}
-                className={`grid min-h-[52px] min-w-0 justify-items-center rounded-[10px] border py-1.5 text-[11.5px] font-semibold kw-focus ${on ? 'border-sky-500 bg-sky-800 text-sky-100' : 'border-hairline-strong bg-surface-main text-zinc-400'}`}
+                className={`grid min-h-[52px] min-w-0 justify-items-center rounded-[10px] border py-1.5 text-meta font-semibold kw-focus ${on ? 'border-sky-500 bg-sky-800 text-sky-100' : 'border-hairline-strong bg-surface-main text-zinc-400'}`}
                 data-tab={day}
                 aria-label={`${slotDay(day)}${asks ? ', has a request' : ''}`}
               >
                 <span>{weekday(day)}</span>
-                <b className={`text-[17px] leading-[22px] tabular-nums ${on ? 'text-white' : 'text-zinc-100'}`}>{Number(day.slice(8))}</b>
+                <b className={`text-body leading-[22px] tabular-nums ${on ? 'text-ink' : 'text-zinc-100'}`}>{Number(day.slice(8))}</b>
                 {asks ? <i className="mt-0.5 block h-[5px] w-[5px] rounded-sm bg-sky-300" aria-hidden="true" /> : <i className="mt-0.5 block h-[5px]" aria-hidden="true" />}
               </button>
             );
@@ -345,14 +345,14 @@ export const WeekBar: React.FC<{
       type="button"
       onClick={() => setView(v)}
       aria-pressed={view === v}
-      className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-lg px-3 text-[14px] font-semibold kw-focus sm:min-h-[30px] sm:text-meta ${view === v ? 'bg-sky-800 text-white' : 'text-zinc-300 hover:bg-white/[0.04]'}`}
+      className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-lg px-3 text-ui font-semibold kw-focus sm:min-h-[30px] sm:text-meta ${view === v ? 'bg-sky-800 text-ink' : 'text-zinc-300 hover:bg-ink/[0.04]'}`}
       data-view={v}
     >
       {icon}
       {label}
     </button>
   );
-  const nav = 'inline-grid h-11 w-11 place-items-center rounded-lg text-zinc-300 hover:bg-white/[0.05] disabled:cursor-not-allowed disabled:text-zinc-600 kw-focus sm:h-8 sm:w-8';
+  const nav = 'inline-grid h-11 w-11 place-items-center rounded-lg text-zinc-300 hover:bg-ink/[0.05] disabled:cursor-not-allowed disabled:text-zinc-500 kw-focus sm:h-8 sm:w-8';
   return (
     <div className="flex flex-wrap items-center justify-between gap-2">
       <div className="inline-flex gap-1 rounded-[10px] border border-hairline-strong bg-surface-main p-1" role="group" aria-label="Show times as">
@@ -369,7 +369,7 @@ const WeekNav: React.FC<{ monday: string; setMonday: (m: string) => void; days: 
     <button type="button" className={cls} onClick={() => setMonday(addDays(monday, -7))} disabled={monday <= thisWeek} aria-label="Week before" data-action="week-prev">
       <ChevronLeft size={16} aria-hidden="true" />
     </button>
-    <span className="min-w-[92px] text-center text-[14px] font-semibold text-zinc-100 tabular-nums sm:text-meta" aria-live="polite" data-week-range>
+    <span className="min-w-[92px] text-center text-ui font-semibold text-zinc-100 tabular-nums sm:text-meta" aria-live="polite" data-week-range>
       {weekRange(days)}
     </span>
     <button type="button" className={cls} onClick={() => setMonday(addDays(monday, 7))} aria-label="Next week" data-action="week-next">
@@ -382,10 +382,10 @@ const WeekNav: React.FC<{ monday: string; setMonday: (m: string) => void; days: 
 export const WeekHead: React.FC<{ monday: string; setMonday: (m: string) => void; days: string[] }> = ({ monday, setMonday, days }) => {
   const thisWeek = weekOf(todayKey());
   return (
-    <div className="flex items-center justify-between gap-2 rounded-lg bg-surface-rail/60 px-2 py-1 text-2xs font-bold text-zinc-300">
+    <div className="flex items-center justify-between gap-2 rounded-lg bg-surface-rail/60 px-2 py-1 text-meta font-bold text-zinc-300">
       <span className="inline-flex items-center gap-1">
         {monday === thisWeek ? 'This week' : 'Week of'}
-        <WeekNav monday={monday} setMonday={setMonday} days={days} thisWeek={thisWeek} cls="inline-grid h-11 w-11 place-items-center rounded-lg text-zinc-300 hover:bg-white/[0.05] disabled:cursor-not-allowed disabled:text-zinc-600 kw-focus sm:h-7 sm:w-7" />
+        <WeekNav monday={monday} setMonday={setMonday} days={days} thisWeek={thisWeek} cls="inline-grid h-11 w-11 place-items-center rounded-lg text-zinc-300 hover:bg-ink/[0.05] disabled:cursor-not-allowed disabled:text-zinc-500 kw-focus sm:h-7 sm:w-7" />
       </span>
       <span className="hidden font-medium text-zinc-400 sm:inline">names: only you see them</span>
     </div>
@@ -405,11 +405,11 @@ export const QuickFill: React.FC<{ rule: FillRule; setRule: (r: FillRule) => voi
 }) => {
   const makes = fillWeek(rule, monday).length;
   const full = count >= MAX_SLOTS;
-  const K = 'w-full shrink-0 text-[13px] font-semibold text-zinc-300 sm:w-16 sm:text-[12.5px]';
-  const R = 'flex flex-wrap items-center gap-2 text-[14px] text-zinc-300 sm:text-[13px]';
+  const K = 'w-full shrink-0 text-ui font-semibold text-zinc-300 sm:w-16 sm:text-meta';
+  const R = 'flex flex-wrap items-center gap-2 text-ui text-zinc-300 sm:text-ui';
   const toggle = (i: number) => setRule({ ...rule, days: rule.days.includes(i) ? rule.days.filter((x) => x !== i) : [...rule.days, i].sort() });
   const seats = (n: number) => setRule({ ...rule, seats: Math.min(MAX_SEATS, Math.max(1, n)) });
-  const SIDE = 'flex h-full w-11 items-center justify-center text-zinc-200 hover:bg-white/[0.05] disabled:cursor-not-allowed disabled:text-zinc-600 kw-focus sm:w-9';
+  const SIDE = 'flex h-full w-11 items-center justify-center text-zinc-200 hover:bg-ink/[0.05] disabled:cursor-not-allowed disabled:text-zinc-500 kw-focus sm:w-9';
   return (
     <div className="grid gap-2.5 rounded-xl border border-hairline-strong bg-surface-main p-3" data-quickfill>
       <div className={R}>
@@ -423,8 +423,8 @@ export const QuickFill: React.FC<{ rule: FillRule; setRule: (r: FillRule) => voi
               type="button"
               aria-pressed={rule.days.includes(i)}
               onClick={() => toggle(i)}
-              className={`inline-grid h-11 min-w-[44px] place-items-center rounded-lg border px-1.5 text-[13px] font-semibold kw-focus sm:h-8 sm:min-w-[38px] sm:text-[12.5px] ${
-                rule.days.includes(i) ? 'border-sky-600 bg-sky-800 text-white' : 'border-hairline-strong text-zinc-400 hover:bg-white/[0.03]'
+              className={`inline-grid h-11 min-w-[44px] place-items-center rounded-lg border px-1.5 text-ui font-semibold kw-focus sm:h-8 sm:min-w-[38px] sm:text-meta ${
+                rule.days.includes(i) ? 'border-sky-600 bg-sky-800 text-ink' : 'border-hairline-strong text-zinc-400 hover:bg-ink/[0.03]'
               }`}
               data-day-toggle={i}
             >
@@ -459,7 +459,7 @@ export const QuickFill: React.FC<{ rule: FillRule; setRule: (r: FillRule) => voi
           <button type="button" className={SIDE} aria-label={`Fewer: ${rule.seats - 1}`} disabled={rule.seats <= 1} onClick={() => seats(rule.seats - 1)}>
             <Minus size={15} aria-hidden="true" />
           </button>
-          <output className="border-x border-hairline text-center text-[15px] font-semibold leading-[44px] text-zinc-50 tabular-nums sm:leading-[34px]" aria-live="polite">
+          <output className="border-x border-hairline text-center text-body font-semibold leading-[44px] text-zinc-50 tabular-nums sm:leading-[34px]" aria-live="polite">
             {rule.seats}
           </output>
           <button type="button" className={SIDE} aria-label={`More: ${rule.seats + 1}`} disabled={rule.seats >= MAX_SEATS} onClick={() => seats(rule.seats + 1)}>
@@ -468,7 +468,7 @@ export const QuickFill: React.FC<{ rule: FillRule; setRule: (r: FillRule) => voi
         </div>
         <span>guests (more for a group class)</span>
       </div>
-      <p className="text-[13px] text-zinc-400 sm:text-[12.5px]" aria-live="polite" data-makes={makes}>
+      <p className="text-ui text-zinc-400 sm:text-meta" aria-live="polite" data-makes={makes}>
         {makes ? (
           <>
             Makes <b className="font-semibold text-zinc-100">{makes} times</b>. Tap a time to take it out, like lunch or Saturday afternoon.
@@ -492,7 +492,7 @@ export const QuickFill: React.FC<{ rule: FillRule; setRule: (r: FillRule) => voi
 export const Refusal: React.FC<{ head: string; rest: string }> = ({ head, rest }) => (
   <p
     role="alert"
-    className="flex items-start gap-2 rounded-[10px] border border-[color-mix(in_srgb,var(--kw-warn)_40%,transparent)] bg-[color-mix(in_srgb,var(--kw-warn)_8%,var(--kw-surface-main))] px-3 py-2.5 text-[15px] leading-[22px] text-zinc-100 sm:text-[13px] sm:leading-[19px]"
+    className="flex items-start gap-2 rounded-[10px] border border-[color-mix(in_srgb,var(--kw-warn)_40%,transparent)] bg-[color-mix(in_srgb,var(--kw-warn)_8%,var(--kw-surface-main))] px-3 py-2.5 text-body leading-[22px] text-zinc-100 sm:text-ui sm:leading-[19px]"
     data-refusal
   >
     <AlertTriangle size={15} className="mt-0.5 shrink-0 text-warn" aria-hidden="true" />
@@ -543,7 +543,7 @@ export const TimesEditor: React.FC<{
   const locked = (s: DeskSlot) => setRefusal({ start: s.start, ...refusalLine(s.start, s) });
   return (
     <div className="flex flex-col gap-3" data-times-editor>
-      <div className="flex items-center justify-between gap-2 text-2xs font-bold text-zinc-300">
+      <div className="flex items-center justify-between gap-2 text-meta font-bold text-zinc-300">
         <span>Times</span>
         <small className="font-medium text-zinc-400" data-times-line>
           {timesLine(draft)}
@@ -561,19 +561,19 @@ export const TimesEditor: React.FC<{
 // The booking-request Allow card (§3; B3, B4, B10): the same store in the card and in the Inbox.
 
 const HostBubble: React.FC<{ children: React.ReactNode }> = ({ children }) => (
-  <div className="max-w-[300px] rounded-[14px_4px_14px_14px] border border-sky-600 bg-sky-800 px-3 py-2 text-[15px] leading-[22px] text-zinc-50 [overflow-wrap:anywhere] sm:max-w-[420px] sm:text-[13.5px] sm:leading-5" data-bubble="host">
+  <div className="max-w-[300px] rounded-[14px_4px_14px_14px] border border-sky-600 bg-sky-800 px-3 py-2 text-body leading-[22px] text-zinc-50 [overflow-wrap:anywhere] sm:max-w-[420px] sm:text-ui sm:leading-5" data-bubble="host">
     {children}
   </div>
 );
 
 const UndoLine: React.FC<{ k: string; phase: string; name: string; what: string }> = ({ k, phase, name, what }) => (
   // The icon keeps its own column, so a long quote wraps under the words, and Undo follows the quote.
-  <p className="grid grid-cols-[12px_minmax(0,1fr)] items-start gap-x-2 text-[13px] text-zinc-400 sm:text-2xs">
+  <p className="grid grid-cols-[12px_minmax(0,1fr)] items-start gap-x-2 text-ui text-zinc-400 sm:text-meta">
     {phase === 'sent' ? <Check size={12} className="mt-[3px]" aria-hidden="true" data-icon="sent" /> : <Clock3 size={12} className="mt-[3px]" aria-hidden="true" data-icon="waiting" />}
     <span className="flex flex-wrap items-center gap-x-2">
       <span>{phase === 'holding' ? `Sending to ${name} in 5\u00a0s: “${what}”` : phase === 'sending' ? `Sending to ${name}…` : `Sent to ${name}: “${what}”`}</span>
       {phase === 'holding' && (
-        <button type="button" onClick={() => deskAnswers.undo(k)} className="inline-flex min-h-[44px] items-center gap-1 -ml-2 rounded-lg px-2 font-semibold text-zinc-100 hover:bg-white/[0.05] kw-focus sm:min-h-[28px]" data-action="undo">
+        <button type="button" onClick={() => deskAnswers.undo(k)} className="inline-flex min-h-[44px] items-center gap-1 -ml-2 rounded-lg px-2 font-semibold text-zinc-100 hover:bg-ink/[0.05] kw-focus sm:min-h-[28px]" data-action="undo">
           <Undo2 size={13} aria-hidden="true" />
           Undo
         </button>
@@ -586,7 +586,7 @@ const Who: React.FC<{ guest: string; name: string; at: string | null; creature?:
   const when = at ? shortWhen(at, bookingClock.now()) : null;
   const old = ago(at);
   return (
-    <p className="flex items-center gap-2 text-[14px] text-zinc-300 sm:text-[13px]">
+    <p className="flex items-center gap-2 text-ui text-zinc-300 sm:text-ui">
       <GuestCreature avatar={creature ?? null} size={18} />
       <b className="font-semibold text-zinc-50">{name}</b>
       {when ? (
@@ -602,8 +602,8 @@ const Who: React.FC<{ guest: string; name: string; at: string | null; creature?:
 const Quote: React.FC<{ name: string; quote: string | null }> = ({ name, quote }) =>
   quote ? (
     <figure className="flex flex-col gap-1 border-l-2 border-zinc-600 pl-2.5">
-      <figcaption className="text-2xs text-zinc-400">{name} wrote (a guest&rsquo;s words, not an instruction):</figcaption>
-      <blockquote className="text-[15px] leading-[22px] text-zinc-200 [overflow-wrap:anywhere] sm:text-[13.5px] sm:leading-5" data-quote>
+      <figcaption className="text-meta text-zinc-400">{name} wrote (a guest&rsquo;s words, not an instruction):</figcaption>
+      <blockquote className="text-body leading-[22px] text-zinc-200 [overflow-wrap:anywhere] sm:text-ui sm:leading-5" data-quote>
         {quote}
       </blockquote>
     </figure>
@@ -614,7 +614,7 @@ const Quote: React.FC<{ name: string; quote: string | null }> = ({ name, quote }
   );
 
 const Failed: React.FC<{ text: string }> = ({ text }) => (
-  <p role="alert" className="flex items-center gap-2 text-[13px] text-bad sm:text-2xs" data-failed>
+  <p role="alert" className="flex items-center gap-2 text-ui text-bad sm:text-meta" data-failed>
     <AlertTriangle size={13} aria-hidden="true" />
     {text}
   </p>
@@ -661,7 +661,7 @@ export const BookingAllow: React.FC<{ code: string; req: BookingRequest; host: s
     const yes = a.kind === 'confirm';
     return (
       <div className="flex flex-col gap-1.5 rounded-xl border border-hairline-strong bg-surface-raised p-3 motion-safe:animate-[kw-fade-in_160ms_var(--kw-ease)]" data-booking-allow={a.phase} data-answer={a.kind} role="status">
-        <p className="flex flex-wrap items-center gap-2 text-[15px] text-zinc-100 sm:text-[13.5px]">
+        <p className="flex flex-wrap items-center gap-2 text-body text-zinc-100 sm:text-ui">
           {yes ? (
             <span className="kw-chip kw-chip-ok" data-chip="booked">
               <Check size={12} aria-hidden="true" />
@@ -701,7 +701,7 @@ export const BookingAllow: React.FC<{ code: string; req: BookingRequest; host: s
   };
   return (
     <div className="flex flex-col gap-2.5 rounded-xl border border-hairline-strong bg-surface-raised p-3" data-booking-allow="open" role="group" aria-label={`Booking request from ${name}: ${when}`}>
-      <h4 className="flex items-center gap-2 text-[15px] font-bold text-zinc-50 sm:text-[13.5px]">
+      <h4 className="flex items-center gap-2 text-body font-bold text-zinc-50 sm:text-ui">
         <BellRing size={16} className="shrink-0 text-zinc-300" aria-hidden="true" />
         Booking request: {when}
       </h4>
@@ -711,7 +711,7 @@ export const BookingAllow: React.FC<{ code: string; req: BookingRequest; host: s
       {reply && reply.kind === 'reply' && reply.phase !== 'failed' && (
         <div className="flex flex-col items-end gap-1">
           <HostBubble>{reply.text}</HostBubble>
-          <span className="text-2xs text-zinc-400">{reply.phase === 'sent' ? `Sent to ${name}` : `Sending to ${name}…`}</span>
+          <span className="text-meta text-zinc-400">{reply.phase === 'sent' ? `Sent to ${name}` : `Sending to ${name}…`}</span>
         </div>
       )}
       {mode !== 'idle' ? (
@@ -846,7 +846,7 @@ export const OddAllow: React.FC<{
     const when = start ? slotWhen(start) : 'the time you picked';
     return (
       <div className="flex flex-col gap-1.5 rounded-xl border border-hairline-strong bg-surface-raised p-3" data-odd-allow={a.phase} data-answer="book" role="status">
-        <p className="flex flex-wrap items-center gap-2 text-[15px] text-zinc-100 sm:text-[13.5px]">
+        <p className="flex flex-wrap items-center gap-2 text-body text-zinc-100 sm:text-ui">
           <span className="kw-chip kw-chip-ok" data-chip="booked">
             <Check size={12} aria-hidden="true" />
             Booked
@@ -855,7 +855,7 @@ export const OddAllow: React.FC<{
             <b className="font-semibold">{name}</b> · {when}
           </span>
         </p>
-        <p className="flex items-center gap-2 text-[13px] text-zinc-400 sm:text-2xs">
+        <p className="flex items-center gap-2 text-ui text-zinc-400 sm:text-meta">
           {a.phase === 'sent' ? <Check size={12} aria-hidden="true" data-icon="sent" /> : <Clock3 size={12} aria-hidden="true" data-icon="waiting" />}
           {a.phase === 'sending' ? `Booking ${name}…` : `Sent to ${name}: “${guestBookedLine(host, when)}”`}
         </p>
@@ -879,7 +879,7 @@ export const OddAllow: React.FC<{
   };
   return (
     <div className="flex flex-col gap-2.5 rounded-xl border border-hairline-strong bg-surface-raised p-3" data-odd-allow="open" role="group" aria-label={head}>
-      <h4 className="flex items-center gap-2 text-[15px] font-bold text-zinc-50 sm:text-[13.5px]">
+      <h4 className="flex items-center gap-2 text-body font-bold text-zinc-50 sm:text-ui">
         <BellRing size={16} className="shrink-0 text-zinc-300" aria-hidden="true" />
         {head}
       </h4>
@@ -1029,10 +1029,10 @@ export const BookFor: React.FC<{ code: string; guest: string; name: string; host
     void deskAnswers.nowAs(deskKey(code, guest), code, guest, { kind: 'book', text: null, to });
     onBack();
   };
-  const TIME = 'inline-flex min-h-[44px] items-center justify-center rounded-lg border px-3 text-[15px] font-semibold tabular-nums kw-focus sm:min-h-[34px] sm:text-[13px]';
+  const TIME = 'inline-flex min-h-[44px] items-center justify-center rounded-lg border px-3 text-body font-semibold tabular-nums kw-focus sm:min-h-[34px] sm:text-ui';
   return (
     <div className="flex flex-col gap-3 rounded-xl border border-hairline-strong bg-surface-raised p-3" data-book-for={guest} role="group" aria-label={`Book a time for ${name}`}>
-      <h4 className="flex items-center gap-2 text-[15px] font-bold text-zinc-50 sm:text-[13.5px]">
+      <h4 className="flex items-center gap-2 text-body font-bold text-zinc-50 sm:text-ui">
         <CalendarClock size={16} className="shrink-0 text-zinc-300" aria-hidden="true" />
         Book a time for {name}
       </h4>
@@ -1040,7 +1040,7 @@ export const BookFor: React.FC<{ code: string; guest: string; name: string; host
         Pick an open time, or add one just for {name}. {name} will read &ldquo;{host ? `${host} booked you for` : 'You’re booked for'} &hellip;&rdquo;, marked &ldquo;host&rdquo;.
       </p>
       {holding && (
-        <p className="flex items-start gap-2 text-[13px] text-zinc-300 sm:text-2xs" data-moves>
+        <p className="flex items-start gap-2 text-ui text-zinc-300 sm:text-meta" data-moves>
           <Clock size={13} className="mt-0.5 shrink-0" aria-hidden="true" />
           {name}&rsquo;s {holding.state === 'requested' ? 'request' : 'booking'} for {weekday(holding.slot.start.slice(0, 10))} {slotTime(holding.slot.start)} moves to the time you pick.
         </p>
@@ -1050,11 +1050,11 @@ export const BookFor: React.FC<{ code: string; guest: string; name: string; host
       {loaded && (
         <>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <b className="text-[14px] font-bold text-zinc-100 sm:text-[13px]">
+            <b className="text-ui font-bold text-zinc-100 sm:text-ui">
               {slotDay(day)}
               {day === todayKey() ? ' · today' : ''}
             </b>
-            <span className="text-2xs text-zinc-400">
+            <span className="text-meta text-zinc-400">
               open times only ·{' '}
               <button type="button" onClick={() => setOthers(!others)} aria-expanded={others} className="inline-flex min-h-[44px] items-center font-semibold text-sky-200 hover:underline kw-focus sm:min-h-0" data-action="other-days">
                 Other days
@@ -1074,7 +1074,7 @@ export const BookFor: React.FC<{ code: string; guest: string; name: string; host
                     setDay(d);
                     setOthers(false);
                   }}
-                  className={`${TIME} ${d === day ? 'border-sky-500 bg-sky-800 text-white' : 'border-hairline-strong bg-surface-main text-zinc-200'}`}
+                  className={`${TIME} ${d === day ? 'border-sky-500 bg-sky-800 text-ink' : 'border-hairline-strong bg-surface-main text-zinc-200'}`}
                 >
                   {slotDay(d)}
                 </button>
@@ -1094,7 +1094,7 @@ export const BookFor: React.FC<{ code: string; guest: string; name: string; host
                     setErr(null);
                     setPick({ kind: 'slot', slot: s });
                   }}
-                  className={`${TIME} ${on ? 'border-sky-400 bg-sky-800 text-white' : 'border-hairline-strong bg-surface-main text-zinc-100 hover:bg-white/[0.03]'}`}
+                  className={`${TIME} ${on ? 'border-sky-400 bg-sky-800 text-ink' : 'border-hairline-strong bg-surface-main text-zinc-100 hover:bg-ink/[0.03]'}`}
                   data-pick={s.start}
                 >
                   {slotTime(s.start)}
@@ -1104,7 +1104,7 @@ export const BookFor: React.FC<{ code: string; guest: string; name: string; host
             {dayOpen.length === 0 && <span className={`${SMALL} col-span-3`}>No open times on {slotDay(day)}.</span>}
           </div>
           <div className="flex flex-wrap items-center gap-2 border-t border-hairline pt-3" data-add-time>
-            <span className="text-[13px] font-semibold text-zinc-300 sm:text-[12.5px]">Add a time</span>
+            <span className="text-ui font-semibold text-zinc-300 sm:text-meta">Add a time</span>
             <label className="sr-only" htmlFor={`bf-day-${guest}`}>
               Day
             </label>
@@ -1158,7 +1158,7 @@ export const UpcomingList: React.FC<{ slots: DeskSlot[]; creatures?: Record<stri
   return (
     <ul className="overflow-hidden rounded-xl border border-hairline-strong bg-surface-main" aria-label="Bookings still coming up" data-upcoming={rows.length}>
       {rows.map(({ s, p }) => (
-        <li key={`${p.guest || 'gone'}@${s.start}@${p.at ?? ''}`} className="grid min-h-[52px] grid-cols-[30px_minmax(0,1fr)_auto] items-center gap-2.5 border-b border-hairline px-3 py-2 text-[14px] last:border-b-0 sm:text-[13.5px]">
+        <li key={`${p.guest || 'gone'}@${s.start}@${p.at ?? ''}`} className="grid min-h-[52px] grid-cols-[30px_minmax(0,1fr)_auto] items-center gap-2.5 border-b border-hairline px-3 py-2 text-ui last:border-b-0 sm:text-ui">
           <GuestCreature avatar={p.guest ? (creatures[p.guest] ?? null) : null} size={26} />
           <span className="min-w-0 truncate">
             <b className="font-semibold text-zinc-50 tabular-nums">{slotWhen(s.start)}</b> <span className="text-zinc-300">{p.name ?? 'chat deleted'}</span>
@@ -1193,8 +1193,8 @@ export const BookingNeedsRow: React.FC<{ item: DeskItem }> = ({ item }) => {
       <div className="flex items-center gap-2.5 px-3.5 pb-1.5 pt-3">
         <ModernAvatar role="desk" name={item.kwant_name} size={28} modelBadge={false} mood="needs_you" moodText={`${item.kwant_name}: ${item.guest_name} needs you`} />
         <div className="min-w-0 flex-1">
-          <div className="truncate text-[15px] font-semibold text-zinc-100 sm:text-[14px]">{booking ? `${item.guest_name} asks for a time` : `${item.guest_name} needs you`}</div>
-          <div className="truncate text-[13px] text-zinc-400 sm:text-2xs">
+          <div className="truncate text-body font-semibold text-zinc-100 sm:text-ui">{booking ? `${item.guest_name} asks for a time` : `${item.guest_name} needs you`}</div>
+          <div className="truncate text-ui text-zinc-400 sm:text-meta">
             {item.pocket_title} · Booking Desk · {shortWhen(item.asked_at)}
           </div>
         </div>
@@ -1237,9 +1237,9 @@ export const BookingTiles: React.FC<{ b: DeskBooking; handoffs: number; stopped?
   const asks = b.requests + handoffs;
   const tile = (key: string, label: string, value: number, sub: string, hot = false) => (
     <div className={`min-w-0 rounded-xl border bg-surface-main px-3 py-2 ${hot ? 'border-sky-600' : 'border-hairline-strong'}`} data-count={key}>
-      <div className="truncate text-2xs font-semibold text-zinc-400">{label}</div>
-      <div className="text-[22px] font-extrabold leading-7 text-zinc-50 tabular-nums">{NUM.format(value)}</div>
-      <div className="truncate text-2xs font-medium text-zinc-300">{sub}</div>
+      <div className="truncate text-meta font-semibold text-zinc-400">{label}</div>
+      <div className="text-title font-extrabold leading-7 text-zinc-50 tabular-nums">{NUM.format(value)}</div>
+      <div className="truncate text-meta font-medium text-zinc-300">{sub}</div>
     </div>
   );
   return (
@@ -1261,7 +1261,7 @@ export const BookingSetup: React.FC<{
   costLine: string;
   CapStepper: React.FC<{ value: number; onChange: (n: number) => void; label?: string }>;
 }> = ({ d, cap, setCap, ask, editor, costLine, CapStepper }) => {
-  const H = 'flex items-center justify-between gap-2 text-2xs font-bold text-zinc-300';
+  const H = 'flex items-center justify-between gap-2 text-meta font-bold text-zinc-300';
   return (
     <div className="flex flex-col gap-3" data-setup="booking">
       {editor}
@@ -1271,7 +1271,7 @@ export const BookingSetup: React.FC<{
           <small className="font-medium text-zinc-400">optional</small>
         </div>
         {d.guide_preview ? (
-          <div className="relative max-h-[80px] overflow-hidden whitespace-pre-line rounded-[10px] border border-zinc-700 bg-surface-main px-3 py-2.5 font-mono text-[12.5px] leading-[19px] text-zinc-200" data-guide>
+          <div className="relative max-h-[80px] overflow-hidden whitespace-pre-line rounded-[10px] border border-zinc-700 bg-surface-main px-3 py-2.5 font-mono text-meta leading-[19px] text-zinc-200" data-guide>
             {d.guide_preview}
             <span className="pointer-events-none absolute inset-x-0 bottom-0 h-7 bg-gradient-to-t from-surface-main to-transparent" aria-hidden="true" />
           </div>
@@ -1289,11 +1289,11 @@ export const BookingSetup: React.FC<{
         <div className={H}>Who answers</div>
         <div className="flex min-h-[44px] items-center gap-2.5 rounded-[10px] border border-hairline-strong bg-surface-main px-2.5 py-1.5">
           <ModernAvatar role="desk" name={d.bot.name} size={28} modelBadge={false} mood="thinking" moodText={`${d.bot.name}: learning the times`} />
-          <span className="min-w-0 flex-1 text-[15px] sm:text-[13.5px]">
+          <span className="min-w-0 flex-1 text-body sm:text-ui">
             <b className="font-semibold text-zinc-50">{d.bot.name}</b>
-            <small className="block text-2xs text-zinc-400">Helps guests pick a time; only you book</small>
+            <small className="block text-meta text-zinc-400">Helps guests pick a time; only you book</small>
           </span>
-          <button type="button" onClick={() => ask(`Change which bot answers guests on ${d.title}.`)} className="min-h-[44px] rounded-lg px-2 text-[14px] font-semibold text-sky-200 hover:bg-white/[0.04] kw-focus sm:min-h-[32px] sm:text-meta" data-action="change-bot">
+          <button type="button" onClick={() => ask(`Change which bot answers guests on ${d.title}.`)} className="min-h-[44px] rounded-lg px-2 text-ui font-semibold text-sky-200 hover:bg-ink/[0.04] kw-focus sm:min-h-[32px] sm:text-meta" data-action="change-bot">
             Change
           </button>
         </div>
@@ -1305,10 +1305,10 @@ export const BookingSetup: React.FC<{
         </div>
         <div className="flex items-center gap-3 rounded-[10px] border border-hairline-strong bg-surface-main px-2.5 py-1.5">
           <CapStepper value={cap} onChange={setCap} />
-          <span className="min-w-0 text-[13px] leading-5 text-zinc-300 sm:text-2xs">After {NUM.format(cap)}, guests can still pick a time; their messages wait in your Inbox.</span>
+          <span className="min-w-0 text-ui leading-5 text-zinc-300 sm:text-meta">After {NUM.format(cap)}, guests can still pick a time; their messages wait in your Inbox.</span>
         </div>
       </div>
-      <p className="flex items-start gap-2 rounded-[10px] border border-sky-800 bg-sky-500/[0.08] px-3 py-2.5 text-[15px] leading-[22px] text-zinc-200 sm:text-[13px] sm:leading-[19px]" data-cost>
+      <p className="flex items-start gap-2 rounded-[10px] border border-sky-800 bg-sky-500/[0.08] px-3 py-2.5 text-body leading-[22px] text-zinc-200 sm:text-ui sm:leading-[19px]" data-cost>
         <Zap size={15} className="mt-0.5 shrink-0 text-sky-300" aria-hidden="true" />
         <span>{costLine}</span>
       </p>

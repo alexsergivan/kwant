@@ -39,7 +39,7 @@ export const FileTile: React.FC<{
       aria-label={`Download ${file.name}`}
       title="Download"
       data-download=""
-      className={`inline-flex items-center justify-center gap-1 shrink-0 rounded-lg text-[11px] font-medium text-sky-300 bg-sky-500/10 border border-sky-500/30 hover:bg-sky-500/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 ${
+      className={`inline-flex items-center justify-center gap-1 shrink-0 rounded-lg text-meta font-medium text-sky-300 bg-sky-500/10 border border-sky-500/30 hover:bg-sky-500/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 ${
         iconOnly ? "relative w-8 h-8 before:absolute before:-inset-[7px] before:content-['']" : 'px-2 py-1 max-sm:min-w-11 max-sm:min-h-11'
       }`}
     >
@@ -49,10 +49,10 @@ export const FileTile: React.FC<{
   );
   const label = (
     <span className="min-w-0 flex-1">
-      <span className="block truncate text-xs font-medium text-zinc-100" title={file.name}>
+      <span className="block truncate text-meta font-medium text-zinc-100" title={file.name}>
         {file.name}
       </span>
-      <span className={`block text-[10px] text-zinc-500${small ? ' whitespace-nowrap' : ''}`}>
+      <span className={`block text-meta text-zinc-500${small ? ' whitespace-nowrap' : ''}`}>
         {fileKind(file.mime, file.name)} · {formatBytes(file.size)}
       </span>
     </span>
@@ -146,7 +146,7 @@ export const KeepFilesChip: React.FC<{ bot: string | null }> = ({ bot }) => (
   <button
     type="button"
     onClick={() => openSpaceDocs(true)}
-    className="mt-1.5 inline-flex items-center gap-1.5 rounded-full border border-zinc-700 bg-zinc-900 px-3 py-1 text-xs font-medium text-zinc-200 hover:bg-zinc-800 kw-focus max-sm:min-h-11"
+    className="mt-1.5 inline-flex items-center gap-1.5 rounded-full border border-zinc-700 bg-zinc-900 px-3 py-1 text-meta font-medium text-zinc-200 hover:bg-zinc-800 kw-focus max-sm:min-h-11"
     data-keep-chip=""
   >
     <BookmarkPlus size={13} aria-hidden="true" />
@@ -177,13 +177,13 @@ export const KeepAction: React.FC<{ file: AttachmentRef; keep: KeepTarget; initi
   };
   if (st.state === 'hide') return null;
   const quiet =
-    'inline-flex items-center justify-center gap-1.5 shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-medium text-zinc-200 border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 kw-focus max-sm:min-h-11 disabled:opacity-60 motion-reduce:transition-none';
+    'inline-flex items-center justify-center gap-1.5 shrink-0 rounded-lg px-2.5 py-1 text-meta font-medium text-zinc-200 border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 kw-focus max-sm:min-h-11 disabled:opacity-60 motion-reduce:transition-none';
   const link =
     'rounded font-medium text-info underline underline-offset-2 hover:text-sky-200 kw-focus max-sm:inline-flex max-sm:items-center max-sm:min-h-11';
   let body: React.ReactNode;
   if (st.state === 'kept')
     body = (
-      <p className="flex flex-wrap items-center gap-x-1.5 text-[11px] text-zinc-300" data-keep-state="kept">
+      <p className="flex flex-wrap items-center gap-x-1.5 text-meta text-zinc-300" data-keep-state="kept">
         <Check size={12} aria-hidden="true" className="shrink-0 text-ok" />
         <span>
           Kept · in{' '}
@@ -196,7 +196,7 @@ export const KeepAction: React.FC<{ file: AttachmentRef; keep: KeepTarget; initi
   else if (st.state === 'exists')
     body = (
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1" data-keep-state="exists">
-        <p className="text-[11px] text-zinc-300">Already in Space docs</p>
+        <p className="text-meta text-zinc-300">Already in Space docs</p>
         <button type="button" className={quiet} onClick={() => run(true)} aria-label={`Replace ${file.name} in Space docs`}>
           Replace
         </button>
@@ -206,7 +206,7 @@ export const KeepAction: React.FC<{ file: AttachmentRef; keep: KeepTarget; initi
     body = (
       <div className="flex items-start gap-1.5" data-keep-state="problem">
         <AlertCircle size={12} aria-hidden="true" className="mt-[2px] shrink-0 text-warn" />
-        <p className="min-w-0 flex-1 text-[11px] leading-4 text-zinc-300">{st.text}</p>
+        <p className="min-w-0 flex-1 text-meta leading-4 text-zinc-300">{st.text}</p>
         {st.retry && (
           <button type="button" className={quiet} onClick={() => run()}>
             <RotateCw size={12} aria-hidden="true" /> Try again
@@ -225,7 +225,7 @@ export const KeepAction: React.FC<{ file: AttachmentRef; keep: KeepTarget; initi
           )}
           <span className="truncate">{st.state === 'keeping' ? 'Keeping…' : keepLabel(keep.bot)}</span>
         </button>
-        <p id={subId} className="min-w-0 text-[10px] leading-[14px] text-zinc-500">
+        <p id={subId} className="min-w-0 text-meta leading-[14px] text-zinc-500">
           {keepSubline(keep.bot)}
         </p>
       </div>
@@ -329,7 +329,7 @@ export const ImageViewer: React.FC<{
         style={{ paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}
       >
         {/* Phones put the bot and time on a second line so the time is never cut off */}
-        <p id={titleId} className="min-w-0 flex-1 text-xs py-2 sm:py-3 sm:truncate" title={file.name}>
+        <p id={titleId} className="min-w-0 flex-1 text-meta py-2 sm:py-3 sm:truncate" title={file.name}>
           <span className="block sm:inline truncate font-medium text-zinc-100">{file.name}</span>
           {(sharedBy || when) && (
             <span className="block sm:inline truncate">
@@ -342,7 +342,7 @@ export const ImageViewer: React.FC<{
           href={url}
           target="_blank"
           rel="noopener"
-          className="inline-flex items-center gap-1.5 shrink-0 min-h-[44px] px-3 rounded-lg text-xs font-medium text-sky-300 hover:bg-white/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
+          className="inline-flex items-center gap-1.5 shrink-0 min-h-[44px] px-3 rounded-lg text-meta font-medium text-sky-300 hover:bg-ink/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
         >
           <ExternalLink size={14} aria-hidden="true" />
           Open original
@@ -380,7 +380,7 @@ export const EarlierCopies: React.FC<{
         aria-label={open ? `Hide earlier copies of ${fileName}` : `Show ${hidden} earlier ${hidden === 1 ? 'copy' : 'copies'} of ${fileName}`}
         onClick={() => setOpen((o) => !o)}
         // 44 px tall hit area on phones from padding; the text stays 12 px
-        className="block text-left py-3.5 sm:py-1 text-xs text-zinc-400 hover:text-zinc-200 rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
+        className="block text-left py-3.5 sm:py-1 text-meta text-zinc-400 hover:text-zinc-200 rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
       >
         {open ? 'Hide earlier' : `Shared ${hidden + 1} times · Show ${hidden} earlier`}
       </button>
@@ -390,7 +390,7 @@ export const EarlierCopies: React.FC<{
             const when = timeLabel(c.at);
             return (
               <li key={c.id} data-earlier-copy={c.id} className="max-w-full">
-                {when && <span className="block mb-1 text-[11px] text-zinc-500">{when}</span>}
+                {when && <span className="block mb-1 text-meta text-zinc-500">{when}</span>}
                 <ul className="flex flex-wrap gap-2">
                   {c.files.map((f) => (
                     <li key={f.id} className="max-w-full">
@@ -474,8 +474,8 @@ export const UploadChip: React.FC<{ item: PendingUpload; onRemove: () => void; o
   const thumb = useChipThumb(photo ? item : null);
   return (
     <li
-      className={`relative flex items-center gap-2 max-w-full sm:max-w-[16rem] pl-2 pr-1 py-1 rounded-lg border text-[11px] overflow-hidden ${
-        failed ? 'border-rose-500/40 bg-rose-500/10' : 'border-zinc-700/70 bg-zinc-800/70'
+      className={`relative flex items-center gap-2 max-w-full sm:max-w-[16rem] pl-2 pr-1 py-1 rounded-lg border text-meta overflow-hidden ${
+        failed ? 'border-bad/40 bg-bad/10' : 'border-zinc-700/70 bg-zinc-800/70'
       }${fresh !== undefined ? ' kw-chip-new' : ''}`}
       data-fresh={fresh !== undefined ? 'true' : undefined}
       style={fresh !== undefined ? ({ '--kw-chip-delay': `${40 + (fresh === 0 ? 0 : fresh === 1 ? 30 : 60)}ms` } as React.CSSProperties) : undefined}
@@ -492,7 +492,7 @@ export const UploadChip: React.FC<{ item: PendingUpload; onRemove: () => void; o
       ) : item.state === 'uploading' ? (
         <Loader2 size={12} className="shrink-0 text-sky-300 animate-spin motion-reduce:animate-none" aria-hidden="true" />
       ) : failed ? (
-        <AlertCircle size={12} className="shrink-0 text-rose-300" aria-hidden="true" />
+        <AlertCircle size={12} className="shrink-0 text-bad" aria-hidden="true" />
       ) : video ? (
         <Film size={12} className="shrink-0 text-zinc-400" aria-hidden="true" />
       ) : (
@@ -502,7 +502,7 @@ export const UploadChip: React.FC<{ item: PendingUpload; onRemove: () => void; o
         <span className="block truncate text-zinc-100" title={item.name}>
           {item.name}
         </span>
-        <span className={`block ${failed ? 'text-rose-300 break-words' : 'truncate text-zinc-500'}`} role={failed ? 'alert' : undefined}>
+        <span className={`block ${failed ? 'text-bad break-words' : 'truncate text-zinc-500'}`} role={failed ? 'alert' : undefined}>
           {failed ? item.error : item.state === 'uploading' ? (item.retrying ? 'Retrying…' : uploadProgressText(item.progress, item.size)) : formatBytes(item.size)}
         </span>
       </span>
@@ -511,7 +511,7 @@ export const UploadChip: React.FC<{ item: PendingUpload; onRemove: () => void; o
           type="button"
           onClick={onRetry}
           aria-label={`Retry ${item.name}`}
-          className="p-1 rounded text-zinc-300 hover:text-white hover:bg-zinc-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
+          className="p-1 rounded text-zinc-300 hover:text-ink hover:bg-zinc-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
         >
           <RotateCw size={12} aria-hidden="true" />
         </button>
@@ -520,7 +520,7 @@ export const UploadChip: React.FC<{ item: PendingUpload; onRemove: () => void; o
         type="button"
         onClick={onRemove}
         aria-label={item.state === 'uploading' ? `Cancel uploading ${item.name}` : `Remove ${item.name}`}
-        className="p-1 rounded text-zinc-400 hover:text-white hover:bg-zinc-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
+        className="p-1 rounded text-zinc-400 hover:text-ink hover:bg-zinc-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
       >
         <X size={12} aria-hidden="true" />
       </button>
@@ -558,20 +558,20 @@ export const PointRow: React.FC<{ file: AttachmentRef; sharedBy?: string; at?: s
           type="button"
           onClick={() => setOpen(true)}
           aria-label={`Open the picture of ${name}`}
-          className="shrink-0 w-16 h-[42px] rounded-md overflow-hidden border border-white/10 bg-[#0a0719] focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+          className="shrink-0 w-16 h-[42px] rounded-md overflow-hidden border border-ink/10 bg-canvas focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
         >
           <img src={attachmentUrl(file.id)} alt="" loading="lazy" onError={() => setBroken(true)} className="w-full h-full object-contain" />
         </button>
       ) : (
-        <span className="shrink-0 w-16 h-[42px] rounded-md border border-white/10 bg-[#0a0719] inline-flex items-center justify-center text-zinc-500" aria-hidden="true">
+        <span className="shrink-0 w-16 h-[42px] rounded-md border border-ink/10 bg-canvas inline-flex items-center justify-center text-zinc-500" aria-hidden="true">
           <ImageIcon size={16} />
         </span>
       )}
       <span className="min-w-0 flex-1">
-        <span className="block truncate font-mono text-[12px] text-zinc-100" title={fullName}>
+        <span className="block truncate font-mono text-meta text-zinc-100" title={fullName}>
           {name}
         </span>
-        <span className="block truncate text-[11px] text-zinc-400" title={p.url || undefined}>
+        <span className="block truncate text-meta text-zinc-400" title={p.url || undefined}>
           {rowLine(p)}
         </span>
       </span>
@@ -592,23 +592,23 @@ export const PointChip: React.FC<{ item: PendingUpload; onRemove: () => void }> 
     <li
       data-point-chip={capturing ? 'capturing' : warn ? 'no-picture' : pick?.frame?.cross_site ? 'frame' : 'ready'}
       className={`relative inline-flex items-center h-10 gap-2 w-full sm:w-auto sm:max-w-[320px] rounded-[10px] border pl-1 pr-1.5 ${
-        warn ? 'border-amber-400/45 bg-amber-500/10' : 'border-sky-400/35 bg-sky-500/10'
+        warn ? 'border-warn/45 bg-warn/10' : 'border-sky-400/35 bg-sky-500/10'
       }`}
     >
       {capturing ? (
         <span className="shrink-0 w-11 h-[30px] rounded-md bg-sky-400/20 motion-safe:animate-pulse" aria-hidden="true" />
       ) : thumb ? (
-        <img src={thumb} alt="" className="shrink-0 w-11 h-[30px] rounded-md object-contain bg-[#0a0719] border border-white/10" />
+        <img src={thumb} alt="" className="shrink-0 w-11 h-[30px] rounded-md object-contain bg-canvas border border-ink/10" />
       ) : (
-        <span className={`shrink-0 w-11 h-[30px] rounded-md border inline-flex items-center justify-center ${warn ? 'border-amber-400/40 text-amber-300' : 'border-white/10 text-zinc-400'}`} aria-hidden="true">
+        <span className={`shrink-0 w-11 h-[30px] rounded-md border inline-flex items-center justify-center ${warn ? 'border-warn/40 text-warn' : 'border-ink/10 text-zinc-400'}`} aria-hidden="true">
           <ImageIcon size={14} />
         </span>
       )}
       <span className="min-w-0 flex-1">
-        <span className="block truncate font-mono text-[11.5px] leading-4 text-zinc-100" title={fullName}>
+        <span className="block truncate font-mono text-meta leading-4 text-zinc-100" title={fullName}>
           {name}
         </span>
-        <span className={`block truncate text-[11px] leading-4 ${warn ? 'text-amber-200' : 'text-zinc-400'}`} role={capturing ? 'status' : undefined}>
+        <span className={`block truncate text-meta leading-4 ${warn ? 'text-warn' : 'text-zinc-400'}`} role={capturing ? 'status' : undefined}>
           {capturing ? POINT_COPY.capturing : chipLine(pick!)}
         </span>
       </span>
@@ -616,7 +616,7 @@ export const PointChip: React.FC<{ item: PendingUpload; onRemove: () => void }> 
         type="button"
         onClick={onRemove}
         aria-label={removeText(name)}
-        className="relative shrink-0 w-6 h-6 inline-flex items-center justify-center rounded text-zinc-400 hover:text-white hover:bg-white/10 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 before:absolute before:-inset-[10px] before:content-['']"
+        className="relative shrink-0 w-6 h-6 inline-flex items-center justify-center rounded text-zinc-400 hover:text-ink hover:bg-ink/10 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 before:absolute before:-inset-[10px] before:content-['']"
       >
         <X size={12} aria-hidden="true" />
       </button>

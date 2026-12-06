@@ -152,7 +152,7 @@ export const MessageMore: React.FC<{
                 close(true);
                 it.run();
               }}
-              className="flex w-full items-center gap-2 rounded-md px-2.5 min-h-[44px] sm:min-h-8 text-left text-[13px] sm:text-xs text-zinc-200 hover:bg-zinc-800 focus:bg-zinc-800 focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-sky-400 disabled:opacity-50 disabled:hover:bg-transparent cursor-pointer disabled:cursor-default"
+              className="flex w-full items-center gap-2 rounded-md px-2.5 min-h-[44px] sm:min-h-8 text-left text-ui sm:text-meta text-zinc-200 hover:bg-zinc-800 focus:bg-zinc-800 focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-sky-400 disabled:opacity-50 disabled:hover:bg-transparent cursor-pointer disabled:cursor-default"
             >
               <MessageSquarePlus size={14} aria-hidden="true" className="shrink-0 text-zinc-400" />
               <span className="whitespace-normal">{it.label}</span>
@@ -166,7 +166,7 @@ export const MessageMore: React.FC<{
 
 /** The line by the message when the request fails; polite, so it's read once. */
 export const MessageMoreError: React.FC<{ text: string; align?: 'start' | 'end' }> = ({ text, align = 'start' }) => (
-  <p role="status" data-continue-error="" className={`mt-1 max-w-full text-xs leading-snug text-rose-300 break-words ${align === 'end' ? 'text-right' : ''}`}>
+  <p role="status" data-continue-error="" className={`mt-1 max-w-full text-meta leading-snug text-bad break-words ${align === 'end' ? 'text-right' : ''}`}>
     {text}
   </p>
 );
@@ -177,7 +177,7 @@ export const ContinuedLine: React.FC<{ text: string; onOpen: () => void }> = ({ 
     <button
       type="button"
       onClick={onOpen}
-      className="inline-flex min-h-[44px] sm:min-h-7 max-w-full items-center rounded-md px-2 text-center text-xs leading-snug text-zinc-400 underline decoration-zinc-600 underline-offset-2 hover:text-zinc-200 hover:decoration-zinc-400 transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 break-words whitespace-normal cursor-pointer"
+      className="inline-flex min-h-[44px] sm:min-h-7 max-w-full items-center rounded-md px-2 text-center text-meta leading-snug text-zinc-400 underline decoration-zinc-600 underline-offset-2 hover:text-zinc-200 hover:decoration-zinc-400 transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 break-words whitespace-normal cursor-pointer"
     >
       {text}
     </button>

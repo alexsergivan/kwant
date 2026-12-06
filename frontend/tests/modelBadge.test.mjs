@@ -25,7 +25,7 @@ const m = await loadBundled(`
   export * from './src/kwantActivity';
   export * from './src/modelBadgeData';
   export { devStore, emptyState } from './src/devMode';
-  export { ModernAvatar } from './src/components/ModernAvatar';
+  export { ModernAvatar, AvatarModelBadge } from './src/components/ModernAvatar';
 `);
 const { React, createRoot, flushSync } = m;
 const h = React.createElement;
@@ -148,6 +148,9 @@ const host = document.createElement('div');
 document.body.append(host);
 const root = createRoot(host);
 const draw = (props) => flushSync(() => root.render(h(m.ModernAvatar, { name: 'Ann', role: 'designer', kwantId: 'k1', size: 32, ...props })));
+// new look D: provider and model left the buddy tile (they live in its tooltip); the badge component itself is kept
+// and its own behaviour (marks, cross-fade, tooltip, can't run) is still tested here, drawn on its own.
+const drawBadge = (props) => flushSync(() => root.render(h(m.AvatarModelBadge, { kwantId: 'k1', size: 32, ...props })));
 const badge = () => host.querySelector('[data-model-badge]');
 const marks = () => [...host.querySelectorAll('[data-model-badge] [data-mark]')].map((e) => e.getAttribute('data-mark'));
 // React's scheduler runs on setImmediate, which a mocked clock leaves alone: let it drain without waiting on setTimeout.
@@ -171,7 +174,7 @@ test('a live change: Claude, then Laya picks Grok, then failover to Codex; resti
   reduceMotion = false;
   m.setBadgeEngines(ENGINES);
   m.setBadgeBots([{ id: 'k1', preferred_model: 'auto', last_ran_on: run('claude', 'sonnet', 'Sonnet', 'laya') }]);
-  draw();
+  drawBadge();
   assert.equal(badge().getAttribute('data-model-badge'), 'claude');
   assert.ok(badge().hasAttribute('data-badge-resting'));
   assert.ok(host.querySelector('[data-badge-spark]'), 'the ✦ corner while resting');
@@ -219,7 +222,7 @@ test('a live change: Claude, then Laya picks Grok, then failover to Codex; resti
 test('reduced motion: the mark changes at once, with no fade', async () => {
   reduceMotion = true;
   m.setBadgeBots([{ id: 'k1', preferred_model: 'auto', last_ran_on: run('claude', 'sonnet', 'Sonnet', 'laya') }]);
-  draw();
+  drawBadge();
   flushSync(() => {
     m.turnStarted('k1', 'turn_2');
     m.turnRunsOn('k1', run('grok', 'grok-4.6', null, 'laya'));
@@ -235,7 +238,7 @@ test('reduced motion: the mark changes at once, with no fade', async () => {
 
 test('tooltip: the badge and the bot list\'s name say the same', () => {
   m.setBadgeBots([{ id: 'k1', preferred_model: 'claude/sonnet', last_ran_on: null }]);
-  draw();
+  drawBadge();
   assert.equal(badge().getAttribute('title'), 'Runs on Claude · Sonnet');
   assert.equal(badge().getAttribute('role'), 'img');
   assert.equal(badge().getAttribute('aria-label'), badge().getAttribute('title'));
@@ -243,18 +246,15 @@ test('tooltip: the badge and the bot list\'s name say the same', () => {
   assert.match(sidebar, /title=\{`\$\{k\.name\} · \$\{badge\?\.label \?\? engineTip\(k\.preferred_model\)\}`\}/);
 });
 
-test('hidden under 24 px, and on reply avatars in the chat', () => {
+test('new look D: no badge on the tile at any size; the avatar tooltip names the model instead; reply avatars opt out', () => {
   m.setBadgeBots([{ id: 'k1', preferred_model: 'claude', last_ran_on: null }]);
-  draw({ size: 20 });
-  assert.equal(badge(), null);
-  draw({ size: 23 });
-  assert.equal(badge(), null);
-  draw({ size: 24 });
-  assert.ok(badge());
+  for (const size of [20, 24, 32, 48, 96]) {
+    draw({ size });
+    assert.equal(badge(), null, `${size} px: no badge on the tile`);
+    assert.equal(host.querySelector('.kw-avatar').getAttribute('title').split('\n')[1], m.modelBadgeFor({ preferred_model: 'claude' }, null, ENGINES).label, `${size} px: the tooltip's second line`);
+  }
   draw({ size: 32, modelBadge: false });
-  assert.equal(badge(), null);
-  draw({ size: 32, kwantId: undefined });
-  assert.equal(badge(), null, 'no bot, no badge');
+  assert.equal(host.querySelector('.kw-avatar').getAttribute('title').includes('\n'), false, 'opted out: just the name');
   const chat = readFileSync(new URL('../src/components/ChatView.tsx', import.meta.url), 'utf8');
   assert.match(chat, /const REPLY_AVATAR_PHONE = 20;/);
   assert.match(chat, /size=\{REPLY_AVATAR_PHONE\} kwantId=\{replyKwantId\} modelBadge=\{false\}/);
@@ -271,38 +271,25 @@ test('hidden under 24 px, and on reply avatars in the chat', () => {
   }
 });
 
-test('dev mode: the hard hat (top-left) and the badge (bottom-left) never overlap', () => {
+test('dev mode: the hard hat stays on the tile; with the badge gone there is nothing for it to overlap', () => {
   m.devStore._reset();
   m.devStore.set('spc', { ...m.emptyState(), on: true });
   m.devStore.setCurrent('spc');
   m.setBadgeBots([{ id: 'k1', preferred_model: 'claude', last_ran_on: null }]);
-  const css = readFileSync(new URL('../src/styles/modern.css', import.meta.url), 'utf8');
-  const box = (sel) => {
-    const rule = css.match(new RegExp(`\\${sel} \\{([^}]*)\\}`))[1];
-    const n = (p) => { const v = rule.match(new RegExp(`(?:^|[\\s;])${p}:\\s*(-?\\d+)px`)); return v ? Number(v[1]) : null; };
-    return { left: n('left'), top: n('top'), bottom: n('bottom'), w: n('width') };
-  };
-  const hat = box('.kw-dev-hat');
-  const mb = box('.kw-model-badge');
-  for (const size of [28, 30, 32, 34, 48, 72, 96]) {
+  for (const size of [28, 32, 48, 96]) {
     draw({ size });
     assert.ok(host.querySelector('[data-dev-hat]'), `hat at ${size}`);
-    assert.ok(badge(), `badge at ${size}`);
-    const d = m.modelBadgeSize(size);
-    assert.equal(badge().style.width, `${d}px`);
-    const hatBottom = hat.top + hat.w;
-    const badgeTop = size - mb.bottom - d;
-    assert.ok(badgeTop > hatBottom, `at ${size}px the hat ends at ${hatBottom} and the badge starts at ${badgeTop}`);
+    assert.equal(badge(), null, `no badge at ${size}`);
   }
   m.devStore._reset();
 });
 
-test('can\'t run: the avatar\'s badge is greyed out', () => {
+test('can\'t run: the badge is greyed out', () => {
   m.setBadgeEngines(ENGINES.map((e) => (e.id === 'claude' ? { ...e, status: 'signed_out', ready: false } : e)));
   m.setBadgeBots([{ id: 'k1', preferred_model: 'claude/sonnet', last_ran_on: null }]);
-  draw();
+  drawBadge();
   assert.equal(badge().getAttribute('data-badge-cant-run'), 'signed_out');
-  assert.ok(host.querySelector('[data-model-badge] .text-zinc-600'));
+  assert.ok(host.querySelector('[data-model-badge] .text-zinc-500'));
   assert.ok(badge().classList.contains('bg-zinc-950'), 'darker than the resting badge');
   assert.equal(badge().getAttribute('title'), 'Runs on Claude · Sonnet · signed out');
   flushSync(() => m.setBadgeEngines(ENGINES));
@@ -330,7 +317,8 @@ test('0.9.8 #7: a bot pinned to a signed-out engine with failover off gets no gr
   assert.match(side, /const pinnedTip = pinnedCantRun\(k, engines\.engines\);\n\s+const status = asked \? 'needs_you' : statusOf\(k\.id, botStatus, pinnedTip \? false : canRun\);/);
   // Pixel's FIX on #1186: the same ternary now also feeds the row button's hover title (avatarStatusTitle),
   // so it is hoisted into a const the avatar span reads instead of repeating the expression inline.
-  assert.match(side, /const avatarStatusTitle = status === 'cant_run' \? pinnedTip \?\? "Can't run yet: no account works here" : statusText\(k\.name, status\);/);
+  // new look D (Rigel S2): otherwise the tooltip says the row's StatusLine words.
+  assert.match(side, /const avatarStatusTitle = status === 'cant_run' \? pinnedTip \?\? "Can't run yet: no account works here" : `\$\{k\.name\} · \$\{statusLineText\(sl\)\}`;/);
   assert.match(side, /title=\{avatarStatusTitle\}/);
 });
 
@@ -364,7 +352,7 @@ test('the badge tip adds the usage line and an amber dot only when low', async (
   m.setBadgeEngines([ready('claude', { uses: { profile_id: 'work', label: 'Work' }, models: [{ id: 'sonnet', label: 'Sonnet', default: true }] })]);
   m.setBadgeBots([{ id: 'ku', preferred_model: 'claude/sonnet' }]);
   m.setBadgeProfiles([acct]);
-  flushSync(() => root.render(h(m.ModernAvatar, { kwantId: 'ku', size: 40, modelBadge: true })));
+  flushSync(() => root.render(h(m.AvatarModelBadge, { kwantId: 'ku', size: 40 })));
   await settle();
   let b = host.querySelector('[data-model-badge]');
   assert.equal(b.getAttribute('title'), 'Runs on Claude · Sonnet\n5-hour 93% left · Weekly 44% left');

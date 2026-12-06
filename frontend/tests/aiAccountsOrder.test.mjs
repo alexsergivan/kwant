@@ -238,11 +238,11 @@ test('F13: Use first, Turn on, ⋯, links and menu items are 44 px on phones; me
   }
 });
 
-test('F14: headings are text-xs semibold (Not used quieter), and one ready account still shows "If it runs out"', () => {
+test('F14: headings are text-meta semibold (Not used quieter), and one ready account still shows "If it runs out"', () => {
   const html = render(oleks());
-  assert.match(html, /<h4 id="account-group-first" class="text-xs font-semibold text-zinc-200">Used first/);
-  assert.match(html, /<h4 id="account-group-backup" class="text-xs font-semibold text-zinc-200">If it runs out/);
-  assert.match(html, /<h4 id="account-group-off" class="text-xs font-semibold text-zinc-400">Not used/);
+  assert.match(html, /<h4 id="account-group-first" class="text-meta font-semibold text-zinc-200">Used first/);
+  assert.match(html, /<h4 id="account-group-backup" class="text-meta font-semibold text-zinc-200">If it runs out/);
+  assert.match(html, /<h4 id="account-group-off" class="text-meta font-semibold text-zinc-400">Not used/);
   const one = [profile({ id: 'personal', name: 'Personal', kind: 'cli_home', priority: 10 }), profile({ id: 'sys-grok', engine: 'grok', priority: 20, enabled: false })];
   const solo = m.renderToStaticMarkup(h(m.AccountPriority, { profiles: one, engines: [engine('claude'), engine('grok')], onChanged: async () => {}, now: NOW }));
   const backup = group(solo, 'backup');
@@ -256,9 +256,9 @@ test('F14: headings are text-xs semibold (Not used quieter), and one ready accou
 test('F15: "Bots use Grok until then." is zinc-300; "Bots wait until then." stays amber', () => {
   const profs = oleks();
   profs[0].limited_until = '2026-11-13T03:00:00';
-  assert.match(render(profs), /class="mt-0\.5 text-\[11px\] text-zinc-300" data-step-in="true">Bots use Grok until then\./);
+  assert.match(render(profs), /class="mt-0\.5 text-meta text-zinc-300" data-step-in="true">Bots use Grok until then\./);
   const alone = [{ ...profs[0] }];
-  assert.match(m.renderToStaticMarkup(h(m.AccountPriority, { profiles: alone, engines: [engine('claude')], onChanged: async () => {}, now: NOW })), /class="mt-0\.5 text-\[11px\] text-amber-200" data-step-in="true">Bots wait until then\./);
+  assert.match(m.renderToStaticMarkup(h(m.AccountPriority, { profiles: alone, engines: [engine('claude')], onChanged: async () => {}, now: NOW })), /class="mt-0\.5 text-meta text-warn" data-step-in="true">Bots wait until then\./);
 });
 
 // ── Round 5 (Rigel's qa.md item 1): Turn off on an engine's main (default) account ─────────────

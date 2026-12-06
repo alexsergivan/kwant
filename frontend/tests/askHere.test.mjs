@@ -347,12 +347,12 @@ test('strip: a keyboard open focuses it; when the last ask closes, focus goes to
   composer.remove();
 });
 
-// ---- the pinned row ----
+// ---- the bot row's ask tooltip (new-look-shell B1: the pinned copies are gone; the row itself carries it) ----
 const space = { id: 'spc_default', name: 'Binan', icon: '💼', color: '#f59e0b', sort: 0, is_default: true, archived_at: null,
   created_at: '', general_channel_id: null, counts: { bots: 0, ready_accounts: 0, unread: 0 }, approvals: 'on' };
 const bot = (id, name) => ({ id, name, title: 'Role', persona_prompt: '', avatar_sprite: 'mouse', driver_type: 'claude', preferred_model: '' });
 
-test('pinned row: hover and focus give the whole ask in a tooltip the row is described by', () => {
+test('bot row (was the pinned row): hover and focus give the whole ask in a tooltip the row is described by', () => {
   const kwants = [bot('quant', 'Quant'), bot('builder', 'Builder')];
   const waiting = [stopped, item('approval', { id: 'ap', kwant_id: 'builder', kwant_name: 'Builder', tool_name: 'bash', question: 'Run “deploy.sh prod”?', link: link({ direct_kwant_id: 'builder' }) })];
   const needs = m.needsYouRows(waiting, {}, new Set(kwants.map((k) => k.id)));
@@ -363,25 +363,26 @@ test('pinned row: hover and focus give the whole ask in a tooltip the row is des
     attention: m.attentionRows({ kwants, needs, now: Date.parse('2026-11-15T17:45:00Z') }),
   }));
   const d = new DOMParser().parseFromString(`<body>${html}</body>`, 'text/html');
-  const row = d.querySelector('[data-pin-row="quant"]');
+  const row = d.querySelector('[data-bot-row="quant"]');
   assert.equal(row.getAttribute('title'), null, 'no native title: it never shows on focus');
   assert.equal(row.getAttribute('aria-label'), null, 'the row keeps its name');
-  const tip = d.getElementById('pin-tip-quant');
+  const tip = d.getElementById('pin-tip-none-quant');
   assert.equal(tip.getAttribute('role'), 'tooltip');
   // aria-describedby lives on the row's one real button, not the div around it (Pixel's FIX on #1186: no duplicate)
-  assert.ok(row.querySelector('button').getAttribute('aria-describedby').split(' ').includes('pin-tip-quant'));
+  assert.ok(row.querySelector('button').getAttribute('aria-describedby').split(' ').includes('pin-tip-none-quant'));
   assert.ok(tip.hasAttribute('hidden'), 'hidden until hover or focus');
   const [top, line] = tip.querySelectorAll('span');
   assert.match(top.textContent, /^Quant · Stopped · /);
   assert.equal(line.textContent, STALL, 'the whole line, not the row’s cut one');
   assert.equal(row.querySelector('[data-bot-busy]').getAttribute('title'), null);
-  assert.equal(d.querySelector('#pin-tip-builder span:last-child').textContent, 'Run “deploy.sh prod”?');
-  assert.match(d.querySelector('#pin-tip-builder span').textContent, /^Builder · Approval · /);
-  // The bot's own row in the list is not a pinned copy: no tooltip there
-  assert.equal(d.querySelector('[data-bot-row="quant"] [role="tooltip"]'), null);
+  assert.equal(d.querySelector('#pin-tip-none-builder span:last-child').textContent, 'Run “deploy.sh prod”?');
+  assert.match(d.querySelector('#pin-tip-none-builder span').textContent, /^Builder · Approval · /);
+  // new-look-shell B1: no pinned copy; the bot's own row carries the tooltip, once
+  assert.equal(d.querySelectorAll('[role="tooltip"]').length, 2);
+  assert.equal(d.querySelector('[data-pin-row]'), null);
 });
 
-test('pinned row tooltip: shows at once on keyboard focus, after 300 ms on hover, hides on Esc', async () => {
+test('bot row (was the pinned row) tooltip: shows at once on keyboard focus, after 300 ms on hover, hides on Esc', async () => {
   const kwants = [bot('quant', 'Quant')];
   const needs = m.needsYouRows([stopped], {}, new Set(['quant']));
   const host = document.createElement('div');
@@ -393,8 +394,8 @@ test('pinned row tooltip: shows at once on keyboard focus, after 300 ms on hover
     onSummonKwant: noop, onCreateTeam: noop, onOpenInbox: noop, onOpenNeedsYou: noop, busyKwants: {}, botStatus: {},
     attention: m.attentionRows({ kwants, needs, now: Date.parse('2026-11-15T17:45:00Z') }),
   })));
-  const row = host.querySelector('[data-pin-row="quant"]');
-  const tip = () => host.querySelector('#pin-tip-quant');
+  const row = host.querySelector('[data-bot-row="quant"]');
+  const tip = () => host.querySelector('#pin-tip-none-quant');
   row.dispatchEvent(new window.MouseEvent('mouseover', { bubbles: true, relatedTarget: document.body }));
   await tick();
   assert.ok(tip().hidden, 'not yet: hover waits 300 ms');
@@ -585,7 +586,7 @@ test('strip: a Home Assistant lock ask reads "House wants to unlock Front door",
   assert.equal(m.approvalLine(w) ?? m.askLine(w), 'Wants to run a command');
 });
 
-test('pinned row tooltip: a Home Assistant lock ask says the card sentence too', () => {
+test('bot row (was the pinned row) tooltip: a Home Assistant lock ask says the card sentence too', () => {
   const kwants = [bot('house', 'House')];
   const needs = m.needsYouRows([lockAsk], {}, new Set(['house']));
   const html = m.renderToStaticMarkup(h(m.Sidebar, {
@@ -595,7 +596,7 @@ test('pinned row tooltip: a Home Assistant lock ask says the card sentence too',
     attention: m.attentionRows({ kwants, needs, now: Date.parse('2026-11-15T17:45:00Z') }),
   }));
   const d = new DOMParser().parseFromString(`<body>${html}</body>`, 'text/html');
-  assert.equal(d.querySelector('#pin-tip-house span:last-child').textContent, 'House wants to unlock Front door');
+  assert.equal(d.querySelector('#pin-tip-none-house span:last-child').textContent, 'House wants to unlock Front door');
 });
 
 // 29w (brief: autonomy/needs-you-strip-steps-aside/brief.md): while the chat's only ask is a live approval and its

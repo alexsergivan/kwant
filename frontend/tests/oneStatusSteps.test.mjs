@@ -62,7 +62,7 @@ test('(a) live: the recovered step shows a grey "Retried" chip and icon label, n
   assert.match(html, /data-step-mark="retried" class="[^"]*text-zinc-300 border-hairline-strong"/, 'Mira: zinc-300, hairline-strong, no fill');
   assert.doesNotMatch(html, /data-step-mark="retried" class="[^"]*\bbg-/, 'no colour fill');
   assert.match(html, /role="img" aria-label="Retried"/, 'a screen reader hears "Retried"');
-  assert.doesNotMatch(html, />Failed<|aria-label="Failed"|text-rose|border-rose|bg-rose/, 'nothing rose while the bot is fine');
+  assert.doesNotMatch(html, />Failed<|aria-label="Failed"|text-(rose|bad)|border-(rose|bad)|bg-(rose|bad)/, 'nothing rose while the bot is fine');
   assert.doesNotMatch(html, /holo/i, 'never holo');
   assert.match(text(html), /A command on 203\.0\.113\.66 didn’t connect, so Quant tried again/);
   assert.match(text(html), /Working ?· 2 steps · 1 retried/);
@@ -76,7 +76,7 @@ test('(a) saved: "Retried" when the bot went on, rose "Failed" when the turn end
   const ended = m.saved({ activity: { steps: [sshFailed], dropped: 0 }, idBase: 'r', defaultOpen: true, who: 'Quant' });
   assert.match(ended, /data-step-mark="failed"[^>]*>Failed</);
   assert.match(ended, /role="img" aria-label="Failed"/);
-  assert.match(ended, /lucide-list-tree[^"]*text-rose-300/, 'the summary icon is rose only here');
+  assert.match(ended, /lucide-list-tree[^"]*text-bad/, 'the summary icon is bad (rose) only here');
   assert.match(text(ended), /1 step · 1 failed/);
   assert.doesNotMatch(text(ended), /retried|tried again/);
   // specific-step-titles: the failed step's title is cut at 80, so its half-read cp says "Copying files"

@@ -311,7 +311,7 @@ test('the page puts app tiles first, then Find a tool, AI accounts, and a closed
   const order = ['data-apps-tiles', 'data-apps-search', 'data-ai-accounts', 'data-apps-advanced'].map((k) => html.indexOf(k));
   assert.ok(order.every((i, n) => i > 0 && (n === 0 || i > order[n - 1])), `order ${order}`);
   assert.deepEqual([...html.matchAll(/data-app-tile="(\w+)"/g)].map((x) => x[1]), ['gmail', 'googlecalendar', 'slack', 'notion', 'shopify', 'github']);
-  assert.ok(html.includes('#231d4b'), 'plain initials on the overlay colour');
+  assert.ok(html.includes('rgb(var(--kw-zinc-800))'), 'plain initials on the overlay colour (the token, not a hex)');
   assert.ok(!html.includes('<img'), 'no logos');
   assert.ok(!html.includes('ADVANCED'), 'Advanced is closed');
   assert.ok(html.includes('data-quiet-sign-in'), 'the unused Codex account offers a quiet Sign in');

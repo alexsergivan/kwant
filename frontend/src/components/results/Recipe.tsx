@@ -76,9 +76,9 @@ const readOpen = (key: string) => {
   }
 };
 
-const chipClass = 'inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-full border border-hairline px-3 text-meta text-zinc-200';
+const chipClass = 'inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-full bg-raised border-hairline px-3 text-meta text-zinc-200';
 const stepBtn =
-  'grid h-[30px] w-[30px] max-sm:h-11 max-sm:w-11 place-items-center rounded-full text-zinc-200 hover:bg-white/[0.05] hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 aria-disabled:opacity-40 aria-disabled:cursor-not-allowed';
+  'grid h-[30px] w-[30px] max-sm:h-11 max-sm:w-11 place-items-center rounded-full text-zinc-200 hover:bg-ink/[0.05] hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 aria-disabled:opacity-40 aria-disabled:cursor-not-allowed';
 const boxClass =
   'mt-[3px] h-4 w-4 shrink-0 cursor-pointer rounded accent-sky-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 focus-visible:ring-offset-2 focus-visible:ring-offset-zinc-900';
 
@@ -161,7 +161,7 @@ export const Recipe: React.FC<RendererProps<RecipeBlock>> = ({ block, messageId 
             <span
               role="group"
               aria-label="Servings"
-              className="inline-flex h-8 items-center rounded-full border border-hairline-strong bg-white/[0.04] pl-3 text-meta text-zinc-400 max-sm:h-11"
+              className="inline-flex h-8 items-center rounded-full border border-hairline-strong bg-ink/[0.04] pl-3 text-meta text-zinc-400 max-sm:h-11"
             >
               <span className="mr-0.5 inline-flex items-center gap-1.5">
                 <Users size={13} aria-hidden="true" />
@@ -176,7 +176,7 @@ export const Recipe: React.FC<RendererProps<RecipeBlock>> = ({ block, messageId 
               >
                 <Minus size={14} aria-hidden="true" />
               </button>
-              <output aria-live="polite" aria-label={`${shown} ${shown === 1 ? 'serving' : 'servings'}`} className="min-w-[22px] text-center text-[13px] font-semibold tabular-nums text-zinc-100">
+              <output aria-live="polite" aria-label={`${shown} ${shown === 1 ? 'serving' : 'servings'}`} className="min-w-[22px] text-center text-ui font-semibold tabular-nums text-zinc-100">
                 {shown}
               </output>
               <button
@@ -237,10 +237,10 @@ export const Recipe: React.FC<RendererProps<RecipeBlock>> = ({ block, messageId 
                       const amountClass = on ? 'font-medium text-zinc-500' : s?.scaled ? 'font-semibold text-sky-200' : 'font-medium text-zinc-100';
                       return (
                         <li key={ing.id}>
-                          <label className="-mx-1.5 flex min-h-8 cursor-pointer items-start gap-2.5 rounded-lg px-1.5 py-[5px] hover:bg-white/[0.05] max-sm:min-h-11 max-sm:py-[11px]">
+                          <label className="-mx-1.5 flex min-h-8 cursor-pointer items-start gap-2.5 rounded-lg px-1.5 py-[5px] hover:bg-ink/[0.05] max-sm:min-h-11 max-sm:py-[11px]">
                             <input type="checkbox" checked={on} onChange={() => toggleHave(ing.id)} className={boxClass} />
                             <span
-                              className={`min-w-0 text-body [overflow-wrap:anywhere] ${on ? 'text-zinc-500 line-through decoration-zinc-600' : 'text-zinc-300'}`}
+                              className={`min-w-0 text-ui [overflow-wrap:anywhere] ${on ? 'text-zinc-500 line-through decoration-zinc-600' : 'text-zinc-300'}`}
                               data-ingredient={ing.id}
                             >
                               {s ? (
@@ -272,7 +272,7 @@ export const Recipe: React.FC<RendererProps<RecipeBlock>> = ({ block, messageId 
               aria-expanded={open}
               aria-controls={listId}
               onClick={() => setOpen((o) => !o)}
-              className="mt-1.5 flex min-h-11 w-full items-center justify-center gap-1.5 rounded-lg border border-hairline text-meta font-medium text-zinc-200 hover:bg-white/[0.05] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+              className="mt-1.5 flex min-h-11 w-full items-center justify-center gap-1.5 rounded-lg border border-hairline text-meta font-medium text-zinc-200 hover:bg-ink/[0.05] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
             >
               {open ? 'Show fewer' : `Show all ${total}`}
               {open ? <ChevronUp size={14} aria-hidden="true" /> : <ChevronDown size={14} aria-hidden="true" />}
@@ -300,7 +300,7 @@ export const Recipe: React.FC<RendererProps<RecipeBlock>> = ({ block, messageId 
                   <label
                     data-step={step.id}
                     data-state={on ? 'done' : isNext ? 'next' : undefined}
-                    className={`relative -mx-2 flex cursor-pointer gap-3 rounded-lg p-2 hover:bg-white/[0.05] has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-sky-400 max-sm:min-h-11 max-sm:py-2.5 ${
+                    className={`relative -mx-2 flex cursor-pointer gap-3 rounded-lg p-2 hover:bg-ink/[0.05] has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-sky-400 max-sm:min-h-11 max-sm:py-2.5 ${
                       isNext ? 'bg-sky-500/10 ring-1 ring-inset ring-sky-400/40' : ''
                     }`}
                   >
@@ -315,7 +315,7 @@ export const Recipe: React.FC<RendererProps<RecipeBlock>> = ({ block, messageId 
                     />
                     <span
                       aria-hidden="true"
-                      className={`mt-px grid h-[22px] min-w-[22px] shrink-0 place-items-center rounded-full border px-[5px] text-meta font-semibold leading-none tabular-nums ${
+                      className={`mt-px grid h-[22px] min-w-[22px] shrink-0 place-items-center rounded-full bg-raised px-[5px] text-meta font-semibold leading-none tabular-nums ${
                         on
                           ? `border-zinc-700 bg-zinc-800 text-ok ${popped === step.id ? 'motion-safe:animate-[kw-step-done_160ms_var(--kw-ease)_both]' : ''}`
                           : isNext
@@ -325,7 +325,7 @@ export const Recipe: React.FC<RendererProps<RecipeBlock>> = ({ block, messageId 
                     >
                       {on ? <Check size={12} strokeWidth={3} /> : i + 1}
                     </span>
-                    <span className={`min-w-0 text-body [overflow-wrap:anywhere] ${on ? 'text-zinc-500' : isNext ? 'text-zinc-100' : 'text-zinc-300'}`}>
+                    <span className={`min-w-0 text-ui [overflow-wrap:anywhere] ${on ? 'text-zinc-500' : isNext ? 'text-zinc-100' : 'text-zinc-300'}`}>
                       <span className="sr-only">Step {i + 1}: </span>
                       <InlineText md={step.text} />
                       {isNext && <span className="sr-only"> (next)</span>}
@@ -344,7 +344,7 @@ export const Recipe: React.FC<RendererProps<RecipeBlock>> = ({ block, messageId 
       {block.notes.length > 0 && (
         <div className="mt-4 border-t border-hairline pt-3">
           <h4 className="mb-1 text-meta font-semibold text-zinc-400">Notes</h4>
-          <ul className="list-disc space-y-1 pl-[18px] text-meta leading-[19px] text-zinc-400 marker:text-zinc-600">
+          <ul className="list-disc space-y-1 pl-[18px] text-meta leading-[19px] text-zinc-400 marker:text-zinc-500">
             {block.notes.map((n, i) => (
               <li key={i} className="[overflow-wrap:anywhere]">
                 <InlineText md={n} />

@@ -3,7 +3,8 @@
 //! the same check as `kwnt pack check` (`teams::packs`). Nothing is read from disk for them at run
 //! time. Helpers (0.9.8, first-screen design B) is also what a fresh install's default space is
 //! seeded with (`db::starter_template`). The first five reproduce 0.9's `templates.json` byte for
-//! byte (`tests/fixtures/team-templates-0.9.json`, checked in `teams::packs` tests).
+//! byte (`tests/fixtures/team-templates-0.9.json`, checked in `teams::packs` tests), once the
+//! skills added since 0.9, named in `SKILLS_AFTER_09` there, are left out.
 
 use super::packs::{self, Ask};
 use serde::{Deserialize, Serialize};
