@@ -100,7 +100,7 @@ const readBody = (req) => new Promise((r) => { const c = []; req.on('data', (d) 
 async function moveRoute(req, res, url) {
   const p = url.pathname;
   if (p === '/api/move/servers') {
-    if (req.method === 'GET') return send(res, 200, st.servers), true;
+    if (req.method === 'GET') return send(res, 200, { servers: st.servers }), true;
     if (req.method === 'POST') {
       await readBody(req);
       return send(res, 400, { code: 'link_used', error: 'That sign-in link was already used.' }), true;

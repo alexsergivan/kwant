@@ -233,6 +233,15 @@ test('shouldReopen: a live move always, an ended one only if this Mac has not se
   assert.equal(m.shouldReopen('s', status({ state: 'done', move_id: 'mv1' }), store), false);
 });
 
+test('listServers reads the route\'s real shape { servers: [...] } (Rigel, qa at cdafc2fe)', async () => {
+  const prev = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ servers: [{ id: 'srv1', name: 'home-mini', url: 'https://h', reachable: true }] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  assert.deepEqual((await m.moveApi.listServers()).map((s) => s.id), ['srv1']);
+  globalThis.fetch = async () => new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  assert.deepEqual(await m.moveApi.listServers(), []);
+  globalThis.fetch = prev;
+});
+
 test('routes: only this Mac\'s 127.0.0.1 /api/move paths, errors keep their code', async () => {
   const seen = [];
   const prev = globalThis.fetch;
@@ -267,7 +276,7 @@ function routes(o) {
     const u = String(url);
     calls.push(`${init.method ?? 'GET'} ${u}`);
     const json = (b, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { 'Content-Type': 'application/json' } });
-    if (u === '/api/move/servers' && (init.method ?? 'GET') === 'GET') return json(o.servers ?? [SERVER]);
+    if (u === '/api/move/servers' && (init.method ?? 'GET') === 'GET') return json({ servers: o.servers ?? [SERVER] });
     if (u === '/api/move/servers') return o.add ? o.add(JSON.parse(init.body)) : json(SERVER);
     if (u.includes('/move/preview')) return json(o.preview ?? PREVIEW);
     if (u.endsWith('/move/start')) return json({ move_id: 'mv1' });

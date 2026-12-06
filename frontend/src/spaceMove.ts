@@ -120,7 +120,8 @@ async function call<T>(method: string, url: string, body?: unknown): Promise<T> 
 const spacePath = (spaceId: string, tail: string) => `/api/spaces/${encodeURIComponent(spaceId)}/move/${tail}`;
 
 export const moveApi = {
-  listServers: () => call<MoveServer[]>('GET', '/api/move/servers'),
+  /** The route answers `{ servers: [...] }` (contract §Servers; space_move_relay.rs list_servers). */
+  listServers: () => call<{ servers?: MoveServer[] } | null>('GET', '/api/move/servers').then((d) => (Array.isArray(d?.servers) ? d.servers : [])),
   /** `url` only when the link was a bare code. */
   addServer: (link: string, url?: string) => call<MoveServer>('POST', '/api/move/servers', url ? { link, url } : { link }),
   forgetServer: (id: string) => call<void>('DELETE', `/api/move/servers/${encodeURIComponent(id)}`),
