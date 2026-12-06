@@ -17,6 +17,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 - `kwnt --help`, `kwnt serve --help` and `kwnt agents --help` say "kwant" and "bots" instead of "Kwants" and "kwants" (#1221)
 
+### Fixed
+- A bot that is working says Working in the Sidebar, like its chat header, even when one of its results is waiting for your review. Before, its row kept saying "Waiting for you". The review still counts in its team's "to review" and stays in your Inbox, and a bot that asked you something still shows "Waiting for you" (#1762)
+
 ## [Mac 0.11.1] - 2026-12-06
 
 kwant 0.11.1: about a quarter fewer tokens in a bot's first message and renaming a conversation.
