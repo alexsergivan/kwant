@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Changed
+- Result cards in chat (tables, charts, comparisons, findings, numbers, steps, checks and files) sit on the same calm cards as the rest of kwant, with quiet buttons and one shared menu style. Only a fully verified result keeps its Verified stamp and only a comparison's pick keeps its Pick sticker (#1639)
+
 ## [Mac 0.11.1] - 2026-12-06
 
 kwant 0.11.1: about a quarter fewer tokens in a bot's first message and renaming a conversation.

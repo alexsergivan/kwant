@@ -31,7 +31,7 @@ const DOT: Record<Severity, string> = {
   critical: 'bg-bad',
   high: 'bg-bad',
   medium: 'bg-warn',
-  low: 'bg-sky-500',
+  low: 'bg-info',
   info: 'bg-zinc-500',
 };
 
@@ -39,7 +39,7 @@ const STRIPE: Record<Severity, string> = {
   critical: 'border-l-bad',
   high: 'border-l-bad',
   medium: 'border-l-warn',
-  low: 'border-l-sky-500',
+  low: 'border-l-info',
   info: 'border-l-zinc-500',
 };
 
@@ -67,13 +67,13 @@ export const Findings: React.FC<RendererProps<FindingsBlock>> = ({ block }) => {
           </h4>
           <ul role="list" className="space-y-1.5">
             {g.items.map((item) => (
-              <li key={item.id} className={`rounded-xl border border-zinc-700/60 border-l-[3px] bg-zinc-900/60 p-3 text-meta shadow-[var(--kws-shadow)] ${STRIPE[g.sev]}`}>
+              <li key={item.id} className={`kw-card border-l-[3px] p-3 text-meta ${STRIPE[g.sev]}`}>
                 <div className="font-semibold leading-snug text-zinc-100 [overflow-wrap:anywhere]">{item.title}</div>
                 {item.detail.trim() !== '' && <p className="mt-1 leading-relaxed text-zinc-400 [overflow-wrap:anywhere]">{item.detail}</p>}
                 {item.refs.length > 0 && (
                   <div className="mt-1.5 flex flex-wrap gap-1.5">
                     {item.refs.map((r, i) => (
-                      <code key={i} className="rounded bg-zinc-900 px-1.5 py-0.5 font-mono text-meta text-sky-300">
+                      <code key={i} className="rounded bg-sunken px-1.5 py-0.5 font-mono text-meta text-zinc-300">
                         {refLabel(r)}
                       </code>
                     ))}
