@@ -506,7 +506,7 @@ const DesktopCanvas: React.FC<{ map: ProjectMap; shown: Shown; sel: Sel; workOf:
         <div className="kw-dm-region" style={{ left: lay.region.x, top: lay.region.y, width: lay.region.w, height: lay.region.h }} aria-hidden="true">
           <div className="kw-dm-region-lbl">
             <b>{map.project.name}</b>
-            {map.project.folders[0]?.path && <span className="font-mono text-[11px] truncate">{map.project.folders[0].path}</span>}
+            {map.project.folders[0]?.path && <span className="font-mono text-meta truncate">{map.project.folders[0].path}</span>}
             <span className="flex-1" />
             <span>This repo</span>
           </div>

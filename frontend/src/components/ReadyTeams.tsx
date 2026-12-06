@@ -436,7 +436,7 @@ const NeedSheet: React.FC<{ onClose: () => void; onHide: () => void; onShow: () 
   const titleId = React.useId();
   useEscapeLayer(root, true, onClose, { modal: true });
   return (
-    <div className={`fixed inset-0 z-[70] ${phone ? '' : 'grid place-items-center p-6'} bg-[rgb(6_3_20/.62)]`} onClick={onClose} data-need-sheet-scrim>
+    <div className={`fixed inset-0 z-[70] ${phone ? '' : 'grid place-items-center p-6'} bg-scrim`} onClick={onClose} data-need-sheet-scrim>
       <div
         ref={root}
         role="dialog"
@@ -448,21 +448,21 @@ const NeedSheet: React.FC<{ onClose: () => void; onHide: () => void; onShow: () 
         className={
           phone
             ? 'absolute inset-x-0 bottom-0 max-h-[92%] overflow-y-auto rounded-t-2xl bg-zinc-900 border-t border-zinc-800 px-4 pt-3 pb-[max(16px,env(safe-area-inset-bottom))] outline-none animate-[t-sheet_200ms_ease-out] motion-reduce:animate-none'
-            : 'w-[480px] max-w-[calc(100vw-32px)] rounded-2xl bg-zinc-900 border border-zinc-800 p-5 shadow-[0_25px_50px_-12px_rgb(0_0_0/.6)] outline-none animate-[t-rise_180ms_ease-out] motion-reduce:animate-none'
+            : 'w-[480px] max-w-[calc(100vw-32px)] rounded-2xl bg-zinc-900 border border-zinc-800 p-5 shadow-panel outline-none animate-[t-rise_180ms_ease-out] motion-reduce:animate-none'
         }
       >
         <div className="flex items-center gap-3 mb-3">
           <span aria-hidden="true" className="w-8 h-8 rounded-[9px] shrink-0 grid place-items-center bg-sky-400/15 text-sky-400 ring-1 ring-inset ring-sky-300/20">
             <Sparkles size={16} />
           </span>
-          <h3 id={titleId} className="flex-1 min-w-0 text-[15px] font-semibold text-zinc-50">
+          <h3 id={titleId} className="flex-1 min-w-0 text-body font-semibold text-zinc-50">
             Describe your own team
           </h3>
           <button
             type="button"
             aria-label="Close"
             onClick={onClose}
-            className={`${phone ? 'w-11 h-11' : 'w-8 h-8'} shrink-0 grid place-items-center rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-white/5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400`}
+            className={`${phone ? 'w-11 h-11' : 'w-8 h-8'} shrink-0 grid place-items-center rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-ink/5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400`}
           >
             <X size={16} aria-hidden="true" />
           </button>

@@ -157,7 +157,7 @@ test('globe: 12 px violet Globe, labelled with the host; a 12 px box whose hit a
   assert.match(desk, /\bh-3 w-3\b/, 'the box is the icon: the row keeps its height (Mira 1)');
   assert.match(desk, /after:-inset-1\.5/, '12 + 2×6 = 24 px hit area');
   assert.match(desk, /kw-globe-in/);
-  assert.match(desk, /text-\[#9d8fff\]/);
+  assert.match(desk, /text-accent-ink/);
   assert.match(desk, /width="12"/);
   const phone = m.globe({ name: 'Rook', host: 'x', phone: true, onWatch() {} });
   assert.match(phone, /after:-inset-4/, '12 + 2×16 = 44 px hit area');
@@ -180,7 +180,7 @@ test('sidebar: no globe while the row needs you in the browser, and none without
   const b = m.noteBrowser({}, 'k_rook', 'https://shop.example.com', 1);
   const needs = m.sidebar({ kwants: [rook], browsingOwners: b, needsYou: { k_rook: 1 }, onWatchBrowser() {} });
   assert.doesNotMatch(needs, /data-watch-globe/);
-  assert.match(text(needs), /Needs you in the browser/);
+  assert.match(text(needs), /Waiting for you · in the browser/);
   assert.doesNotMatch(m.sidebar({ kwants: [rook], browsingOwners: b }), /data-watch-globe/);
   const teamNeeds = m.sidebar({ kwants: [rook], teams: [team], browsingOwners: m.noteBrowser({}, 't_shop', 'https://x.example.com', 1), browserNeedsYou: new Set(['t_shop']), onWatchBrowser() {} });
   assert.doesNotMatch(teamNeeds, /data-watch-globe/);
@@ -212,8 +212,8 @@ test('36d: Watch (Eye 13 px) sits in the working scene\'s line 2 while browsing,
   // Phone: muted and as small as the line (28 px), tapping like 44 px through kws-hit.
   const phone = m.scene({ name: 'Rook', onWatch() {}, phone: true });
   const watch = /<button[^>]*data-watch-button=""[^>]*>/.exec(phone)[0];
-  for (const c of ['data-compact', 'kws-hit', 'h-7', 'text-xs', 'text-zinc-400']) assert.ok(watch.includes(c), c);
-  assert.doesNotMatch(watch, /text-\[#b8adff\]|min-h-11/);
+  for (const c of ['data-compact', 'kws-hit', 'h-7', 'text-meta', 'text-zinc-400']) assert.ok(watch.includes(c), c);
+  assert.doesNotMatch(watch, /text-\[#b8adff\]|text-accent-ink|min-h-11/);
   assert.match(phone, /width="12"/);
 });
 
@@ -234,7 +234,7 @@ test('switcher menu: menu button, role=menu rows with host and a check on the cu
   const menu = v.host.querySelector('[role="menu"]');
   assert.ok(menu);
   assert.match(menu.className, /min-w-\[240px\]/);
-  assert.match(menu.className, /bg-\[#231d4b\]/);
+  assert.match(menu.className, /\bbg-overlay\b/);
   const rows = [...menu.querySelectorAll('[role="menuitemradio"]')];
   assert.equal(rows.length, 2);
   assert.equal(rows[0].getAttribute('aria-checked'), 'true');
@@ -269,7 +269,7 @@ test('switcher phone row: 44 px avatars, a ring on the current one, "Rook, on sh
   assert.match(html, /aria-label="Rook, on shop.example.com"/);
   assert.match(html, /aria-label="@storefront, on git.example.com"/);
   assert.equal((html.match(/h-11 w-11/g) || []).length, 2);
-  assert.equal((html.match(/ring-2 ring-\[#b8adff\]/g) || []).length, 1);
+  assert.equal((html.match(/ring-2 ring-accent-ink/g) || []).length, 1);
   const picked = [];
   const v = m.mount('BrowserSwitcherRow', { entries, current: 'k_rook', onPick: (o) => picked.push(o), disabled: true });
   v.host.querySelector('[data-switch-owner="t_shop"]').click();
@@ -316,14 +316,14 @@ test('Mira 5: a chat that needs you says so: "Needs you" in amber on desk, an am
   const rows = [...v.host.querySelectorAll('[role="menuitemradio"]')];
   const tag = rows[0].querySelector('[data-switch-needs-you]');
   assert.equal(tag.textContent, 'Needs you');
-  assert.match(tag.className, /text-\[11px\]/);
-  assert.match(tag.className, /text-\[#fcd34d\]/);
+  assert.match(tag.className, /text-meta/);
+  assert.match(tag.className, /text-warn/);
   assert.doesNotMatch(rows[0].textContent, /git\.example\.com/, 'it replaces the host');
   assert.match(rows[1].textContent, /shop\.example\.com/);
   v.unmount();
   const html = m.row({ entries: needy, current: 'k_rook', onPick() {} });
   assert.match(html, /aria-label="@storefront, on git.example.com, needs you"/);
-  assert.match(html, /data-switch-needs-you=""[^>]*class="[^"]*h-2 w-2[^"]*bg-\[#fcd34d\][^"]*ring-2 ring-\[#1c1838\]/);
+  assert.match(html, /data-switch-needs-you=""[^>]*class="[^"]*h-2 w-2[^"]*bg-warn[^"]*ring-2 ring-raised/);
   assert.equal((html.match(/data-switch-needs-you/g) || []).length, 1);
 });
 
@@ -331,8 +331,8 @@ test('Mira 6: the disabled phone row says "Hand back first to switch", tied to e
   const v = m.mount('BrowserSwitcherRow', { entries, current: 'k_rook', onPick() {}, disabled: true });
   const hint = v.host.querySelector('[data-switch-hint]');
   assert.equal(hint.textContent, 'Hand back first to switch');
-  assert.match(hint.className, /text-\[11px\]/);
-  assert.match(hint.className, /text-\[#9a94c4\]/);
+  assert.match(hint.className, /text-meta/);
+  assert.match(hint.className, /text-muted/);
   for (const b of v.host.querySelectorAll('[data-switch-owner]')) {
     assert.equal(b.getAttribute('aria-disabled'), 'true');
     assert.equal(b.getAttribute('aria-describedby'), hint.id);
@@ -349,7 +349,7 @@ test('nice-to-have: "@Rook" in the menu as in the header; a 10 px rounded ring w
   assert.match(v.host.querySelector('[role="menuitemradio"]').textContent, /^@Rook/);
   v.unmount();
   const html = m.row({ entries, current: 'k_rook', onPick() {} });
-  assert.match(html, /rounded-\[10px\] ring-2 ring-\[#b8adff\] ring-offset-2/);
+  assert.match(html, /rounded-\[10px\] ring-2 ring-accent-ink ring-offset-2/);
 });
 
 test('F2: the globe fades out over 150 ms (unclickable meanwhile), then goes', async () => {

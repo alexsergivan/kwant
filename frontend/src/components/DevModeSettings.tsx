@@ -16,11 +16,11 @@ const card = 'rounded-xl border border-zinc-800 bg-zinc-950/60';
 /** Off with a repo found: the accent family of the primary buttons (no shadow, no glow, no holo). */
 const accentCard = 'rounded-xl border border-sky-500/40 bg-accent-soft';
 const rowBtn =
-  'flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-zinc-300 border border-zinc-700/60 bg-zinc-800/60 hover:bg-zinc-700/70 hover:text-zinc-100 transition-colors disabled:opacity-50';
-const primaryBtn = 'flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 transition-colors disabled:opacity-50';
+  'flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-meta font-medium text-zinc-300 border border-zinc-700/60 bg-zinc-800/60 hover:bg-zinc-700/70 hover:text-zinc-100 transition-colors disabled:opacity-50';
+const primaryBtn = 'flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-meta font-medium text-white bg-sky-600 hover:bg-sky-700 transition-colors disabled:opacity-50';
 const turnOnBtn =
-  'inline-flex items-center justify-center gap-1.5 h-9 max-md:h-11 max-md:w-full px-3.5 rounded-lg text-[13px] font-semibold text-white bg-sky-600 hover:bg-sky-700 transition-colors disabled:opacity-50 kw-focus';
-const input = 'w-full bg-zinc-950 border rounded-lg px-3 py-2 text-sm font-mono text-zinc-100 focus:outline-none border-zinc-800 focus:border-sky-500';
+  'inline-flex items-center justify-center gap-1.5 h-9 max-md:h-11 max-md:w-full px-3.5 rounded-lg text-ui font-semibold text-white bg-sky-600 hover:bg-sky-700 transition-colors disabled:opacity-50 kw-focus';
+const input = 'w-full bg-zinc-950 border rounded-lg px-3 py-2 text-ui font-mono text-zinc-100 focus:outline-none border-zinc-800 focus:border-sky-500';
 /** What turning it on gives you, the same words in the card and the #general suggestion. */
 export const DEV_GAIN = 'your bots review pull requests, show what landed and guard deploys.';
 
@@ -120,7 +120,7 @@ export const DevModeSettings: React.FC<{ spaceId: string; spaceName: string; app
 
   const repoField = (
     <div>
-      <label htmlFor="dv-set-repo" className="block text-xs font-medium text-zinc-300 mb-1">
+      <label htmlFor="dv-set-repo" className="block text-meta font-medium text-zinc-300 mb-1">
         Repository
       </label>
       <input
@@ -138,11 +138,11 @@ export const DevModeSettings: React.FC<{ spaceId: string; spaceName: string; app
         aria-invalid={!!shownRepoErr}
         aria-describedby={!state.on && !accent ? 'dv-set-repo-err dv-set-repo-help' : 'dv-set-repo-err'}
       />
-      <p id="dv-set-repo-err" className="mt-1 text-[11px] text-rose-300 min-h-[1em]">
+      <p id="dv-set-repo-err" className="mt-1 text-meta text-bad min-h-[1em]">
         {shownRepoErr}
       </p>
       {!state.on && !accent && (
-        <p id="dv-set-repo-help" className="text-[11px] text-zinc-500">
+        <p id="dv-set-repo-help" className="text-meta text-zinc-500">
           Paste owner/name or its URL. A repo set on a team (Team settings › Git Repo) shows up here by itself.
         </p>
       )}
@@ -150,7 +150,7 @@ export const DevModeSettings: React.FC<{ spaceId: string; spaceName: string; app
   );
   const branchField = (
     <div>
-      <label htmlFor="dv-set-branch" className="block text-xs font-medium text-zinc-300 mb-1">
+      <label htmlFor="dv-set-branch" className="block text-meta font-medium text-zinc-300 mb-1">
         Branch to watch
       </label>
       <input id="dv-set-branch" value={branch} onChange={(e) => setBranch(e.target.value)} placeholder="main" spellCheck={false} autoCapitalize="off" className={input} />
@@ -158,7 +158,7 @@ export const DevModeSettings: React.FC<{ spaceId: string; spaceName: string; app
   );
   const backupField = (
     <div>
-      <label htmlFor="dv-set-backup" className="block text-xs font-medium text-zinc-300 mb-1">
+      <label htmlFor="dv-set-backup" className="block text-meta font-medium text-zinc-300 mb-1">
         Backup command <span className="text-zinc-500 font-normal">(optional)</span>
       </label>
       <input
@@ -172,18 +172,18 @@ export const DevModeSettings: React.FC<{ spaceId: string; spaceName: string; app
         className={input}
         aria-describedby="dv-set-backup-help"
       />
-      <p id="dv-set-backup-help" className="mt-1 text-[11px] text-zinc-500">
+      <p id="dv-set-backup-help" className="mt-1 text-meta text-zinc-500">
         Runs in the bot’s folder when you press Back up first on a production step. It should print the backup file’s path.
       </p>
     </div>
   );
 
   const errorLine = error && (
-    <p role="alert" className="text-[11px] text-rose-300">
+    <p role="alert" className="text-meta text-bad">
       {error}
     </p>
   );
-  const tile = accent ? 'bg-sky-500/15 text-sky-300' : state.on ? 'bg-white/[.04] text-sky-300' : 'bg-white/[.04] text-zinc-400';
+  const tile = accent ? 'bg-sky-500/15 text-sky-300' : state.on ? 'bg-ink/[.04] text-sky-300' : 'bg-ink/[.04] text-zinc-400';
 
   return (
     <>
@@ -205,14 +205,14 @@ export const DevModeSettings: React.FC<{ spaceId: string; spaceName: string; app
         <span className={`w-8 h-8 shrink-0 rounded-lg grid place-items-center ${tile}`}>
           <Code size={16} aria-hidden="true" />
         </span>
-        <h3 id="dv-title" className="text-sm font-semibold text-zinc-100">
+        <h3 id="dv-title" className="text-ui font-semibold text-zinc-100">
           Dev mode
         </h3>
         <span className={`ml-auto kw-chip ${state.on ? 'kw-chip-accent' : ''}`}>{state.on ? 'On' : 'Off'}</span>
       </div>
       {state.on ? (
         <div className="mt-3 space-y-3">
-          <p id="dv-value" className="text-[11px] text-zinc-500">
+          <p id="dv-value" className="text-meta text-zinc-500">
             {spaceName} reads this repo to show what landed, review PRs and guard deploys. Only you can change it.
           </p>
           {repoField}
@@ -225,7 +225,7 @@ export const DevModeSettings: React.FC<{ spaceId: string; spaceName: string; app
             </button>
             <span className="flex-1" />
             {saved && !dirty && (
-              <span className="flex items-center gap-1 text-xs text-ok" role="status">
+              <span className="flex items-center gap-1 text-meta text-ok" role="status">
                 <Check size={13} aria-hidden="true" /> Saved
               </span>
             )}
@@ -236,7 +236,7 @@ export const DevModeSettings: React.FC<{ spaceId: string; spaceName: string; app
         </div>
       ) : (
         <>
-          <p id="dv-value" className="mt-2 text-xs leading-5 text-zinc-300" data-dev-gain>
+          <p id="dv-value" className="mt-2 text-meta leading-5 text-zinc-300" data-dev-gain>
             {accent ? <FoundLine state={state} /> : `Link your project's repo and ${DEV_GAIN}`}
           </p>
           {!accent && <div className="mt-3">{repoField}</div>}
@@ -247,7 +247,7 @@ export const DevModeSettings: React.FC<{ spaceId: string; spaceName: string; app
             </button>
             <button
               type="button"
-              className="inline-flex items-center gap-1 min-h-8 max-md:min-h-11 px-1 text-xs text-sky-300 hover:text-sky-200 kw-focus rounded"
+              className="inline-flex items-center gap-1 min-h-8 max-md:min-h-11 px-1 text-meta text-sky-300 hover:text-sky-200 kw-focus rounded"
               aria-expanded={details}
               aria-controls="dv-details"
               onClick={() => setDetails((d) => !d)}
@@ -256,10 +256,10 @@ export const DevModeSettings: React.FC<{ spaceId: string; spaceName: string; app
               Details
               <ChevronDown size={13} aria-hidden="true" className={`transition-transform duration-150 motion-reduce:transition-none ${details ? 'rotate-180' : ''}`} />
             </button>
-            <span className="md:ml-auto max-md:w-full text-[11px] text-zinc-500">You can turn it off any time.</span>
+            <span className="md:ml-auto max-md:w-full text-meta text-zinc-500">You can turn it off any time.</span>
           </div>
           {details && (
-            <div id="dv-details" className="mt-3 pt-3 border-t border-white/[.08] space-y-3">
+            <div id="dv-details" className="mt-3 pt-3 border-t border-ink/[.08] space-y-3">
               {accent && repoField}
               {branchField}
               {backupField}

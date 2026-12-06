@@ -1,39 +1,39 @@
 /* The pocket guest page (pa5). Measurements from pa0a/pocket.css "guest page"; every colour is a kwant token.
-   One token block below mirrors frontend/src/styles/modern.css and tailwind.config.js (kwant's retinted zinc/sky);
+   One token block below mirrors Lantern dark in frontend/src/styles/look.json (surfaces, status, zinc/sky ramps);
    tests/guestPage.test.mjs fails if any value drifts. The page runs under a CSP with no 'unsafe-inline': no style
    attributes anywhere, only this file. */
 
 /* ---- tokens (copied, checked by test) ---- */
 :root {
-  --kw-surface-rail: #0a0719;
-  --kw-surface-side: #0e0a21;
-  --kw-surface-main: #120e26;
-  --kw-surface-raised: #1a1538;
-  --kw-surface-overlay: #231d4b;
-  --kw-hairline: rgb(255 255 255 / 0.07);
+  --kw-surface-rail: #0c0a1c;
+  --kw-surface-side: #100d22;
+  --kw-surface-main: #141029;
+  --kw-surface-raised: #1b1636;
+  --kw-surface-overlay: #221c44;
+  --kw-hairline: rgb(255 255 255 / 0.08);
   --kw-hairline-strong: rgb(255 255 255 / 0.14);
-  --kw-ok: #5eead4;
-  --kw-warn: #fcd34d;
-  --kw-bad: #fda4af;
-  --kw-info: #b8adff;
+  --kw-ok: #6fdcae;
+  --kw-warn: #f6c860;
+  --kw-bad: #ff9fb0;
+  --kw-info: #b9adff;
   --kw-ease: cubic-bezier(0.2, 0.7, 0.2, 1);
-  --zinc-50: #f7f6ff;
-  --zinc-100: #ecebfa;
-  --zinc-200: #d9d6f0;
-  --zinc-300: #bcb7de;
-  --zinc-400: #9a94c4;
-  --zinc-500: #8d87b8;
-  --zinc-600: #5a5383;
-  --zinc-700: #3f3868;
-  --zinc-800: #2c2552;
+  --zinc-50: #faf9ff;
+  --zinc-100: #f4f2ff;
+  --zinc-200: #d9d5f2;
+  --zinc-300: #c0bae2;
+  --zinc-400: #a7a1cd;
+  --zinc-500: #8f89bb;
+  --zinc-600: #6f68a0;
+  --zinc-700: #3d3668;
+  --zinc-800: #2a2450;
   --sky-200: #d3ccff;
-  --sky-300: #b8adff;
-  --sky-400: #9d8fff;
+  --sky-300: #b9adff;
+  --sky-400: #a593ff;
   --sky-500: #8270f5;
   --sky-600: #6c58e0;
   --sky-700: #5845bd;
   --sky-800: #46379a;
-  --sky-950: #231b4d;
+  --sky-950: #2a2358;
   /* Team colours: the avatar palettes' body colours, in join order (mockup-kit/avatars.py). */
   --team-0: #5ce1ff;
   --team-1: #ff8a7a;

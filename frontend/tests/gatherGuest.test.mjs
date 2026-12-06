@@ -957,7 +957,7 @@ test('avatar follows the name, from the eight', () => {
 
 // ---------- css ----------
 
-test('css: gather motion as specified and static under reduced motion; bar buckets; holo tokens match modern.css', () => {
+test('css: gather motion as specified and static under reduced motion; bar buckets; holo tokens match look.json', () => {
   const css = readFileSync(new URL('../guest/src/guest.css', import.meta.url), 'utf8');
   const ga = css.slice(css.indexOf('pa10b gather'), css.indexOf('pa10a Secret Santa'));
   assert.match(ga, /\.vb \.tr i \{[^}]*transition: transform 160ms var\(--kw-ease\)/);
@@ -970,8 +970,9 @@ test('css: gather motion as specified and static under reduced motion; bar bucke
   for (let i = 0; i <= 20; i++) assert.match(ga, new RegExp(`\\.ga \\.vb \\.tr i\\.w${i} \\{ transform: scaleX\\(`));
   assert.doesNotMatch(ga, /#[0-9a-fA-F]{3,8}\b/, 'no hex outside :root');
   const modern = readFileSync(new URL('../src/styles/modern.css', import.meta.url), 'utf8');
-  const foil = modern.slice(modern.indexOf('.kw-sticker-holo::before {'));
-  const stops = [...foil.slice(0, foil.indexOf('}')).matchAll(/#[0-9a-f]{6}/g)].map((x) => x[0]).slice(0, 5);
+  const look = JSON.parse(readFileSync(new URL('../src/styles/look.json', import.meta.url), 'utf8'));
+  assert.match(modern, /\.kw-sticker-holo::before \{[^}]*background: var\(--kw-holo-foil\)/);
+  const stops = look.holo.foil.stops;
   const v = (k) => css.match(new RegExp(`--${k}:\\s*([^;]+);`))[1].trim();
   assert.deepEqual([1, 2, 3, 4, 5].map((i) => v(`holo-${i}`)), stops);
 });
