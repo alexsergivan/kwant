@@ -200,6 +200,7 @@ async fn live_copy(state: &AppState, tw_code: &str, row: &AppVersionRow) -> Resu
             hashes: &row.hashes,
             made_by: None,
             now: Utc::now(),
+            based_on: None,
         })
         .await
         .map_err(|e| format!("Browser check: couldn't copy the version to check: {e}"))?;
