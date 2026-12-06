@@ -13,7 +13,7 @@ export const SystemNotice: React.FC<{ messageId: string; text: string; flash?: b
     role="note"
     className={`w-full max-w-5xl flex justify-center ${flash ? 'kw-flash rounded-xl' : ''}`}
   >
-    <p className="flex items-start gap-1.5 max-w-full px-3 py-1.5 rounded-full text-xs text-zinc-400 bg-zinc-900/60 border border-zinc-800 break-words">
+    <p className="flex items-start gap-1.5 max-w-full px-3 py-1.5 rounded-full text-meta text-zinc-400 bg-zinc-900/60 border border-zinc-800 break-words">
       <Info size={12} className="mt-0.5 shrink-0 text-zinc-500" aria-hidden="true" />
       <span className="min-w-0">
         <span className="sr-only">Notice: </span>
@@ -52,14 +52,14 @@ export const InterruptedNotice: React.FC<InterruptedNoticeProps> = ({ messageId,
       data-message-id={messageId}
       data-interrupted={interruption.kind}
       aria-labelledby={headingId}
-      className={`w-full max-w-5xl rounded-xl border border-amber-500/30 bg-amber-950/20 px-3.5 py-2.5 sm:px-4 ${flash ? 'kw-flash' : ''}`}
+      className={`w-full max-w-5xl rounded-xl border border-warn/30 bg-warn-soft/20 px-3.5 py-2.5 sm:px-4 ${flash ? 'kw-flash' : ''}`}
     >
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <p id={headingId} className="flex items-start gap-2 min-w-0 flex-1 basis-56 text-sm text-amber-200 break-words">
-          <AlertTriangle size={15} className="mt-0.5 shrink-0 text-amber-400" aria-hidden="true" />
+        <p id={headingId} className="flex items-start gap-2 min-w-0 flex-1 basis-56 text-ui text-warn break-words">
+          <AlertTriangle size={15} className="mt-0.5 shrink-0 text-warn" aria-hidden="true" />
           <span className="min-w-0 whitespace-pre-line">
             {interruptionText(interruption)}
-            {canRetry && state !== 'sent' && <span className="text-amber-200/70" data-retry-line>{handOff ? ` Retry: ${HAND_OFF_RETRY_HINT.charAt(0).toLowerCase()}${HAND_OFF_RETRY_HINT.slice(1)}` : ' Retry sends your message again.'}</span>}
+            {canRetry && state !== 'sent' && <span className="text-warn/70" data-retry-line>{handOff ? ` Retry: ${HAND_OFF_RETRY_HINT.charAt(0).toLowerCase()}${HAND_OFF_RETRY_HINT.slice(1)}` : ' Retry sends your message again.'}</span>}
           </span>
         </p>
         {canRetry && (
@@ -68,7 +68,7 @@ export const InterruptedNotice: React.FC<InterruptedNoticeProps> = ({ messageId,
             onClick={run}
             disabled={state !== 'idle'}
             aria-describedby={headingId}
-            className="shrink-0 inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer disabled:cursor-default text-amber-100 bg-amber-500/15 border-amber-500/40 hover:bg-amber-500/25 disabled:opacity-70 disabled:hover:bg-amber-500/15 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-400"
+            className="shrink-0 inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-lg text-meta font-medium border transition-colors cursor-pointer disabled:cursor-default text-warn bg-warn/15 border-warn/40 hover:bg-warn/25 disabled:opacity-70 disabled:hover:bg-warn/15 focus-visible:outline focus-visible:outline-2 focus-visible:outline-warn"
           >
             {state === 'sending' ? (
               <Loader2 size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
@@ -120,15 +120,15 @@ export const BudgetPausedNotice: React.FC<BudgetPausedNoticeProps> = ({ messageI
       data-message-id={messageId}
       data-budget-paused
       aria-labelledby={headingId}
-      className={`w-full max-w-5xl rounded-xl border border-amber-500/30 bg-amber-950/20 px-3.5 py-2.5 sm:px-4 ${flash ? 'kw-flash' : ''}`}
+      className={`w-full max-w-5xl rounded-xl border border-warn/30 bg-warn-soft/20 px-3.5 py-2.5 sm:px-4 ${flash ? 'kw-flash' : ''}`}
     >
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <div className="min-w-0 flex-1 basis-56">
-          <p id={headingId} className="flex items-start gap-2 text-sm text-amber-200 break-words">
-            <Gauge size={15} className="mt-0.5 shrink-0 text-amber-400" aria-hidden="true" />
+          <p id={headingId} className="flex items-start gap-2 text-ui text-warn break-words">
+            <Gauge size={15} className="mt-0.5 shrink-0 text-warn" aria-hidden="true" />
             <span className="min-w-0">{text}</span>
           </p>
-          <p className="mt-1 pl-[23px] text-[11px] text-amber-200/60 font-mono">
+          <p className="mt-1 pl-[23px] text-meta text-warn/60 font-mono">
             {compactTokens(meta.used)} of {compactTokens(meta.budget)} tokens
           </p>
         </div>
@@ -138,7 +138,7 @@ export const BudgetPausedNotice: React.FC<BudgetPausedNoticeProps> = ({ messageI
             onClick={run}
             disabled={state === 'sending' || done}
             aria-describedby={headingId}
-            className="shrink-0 inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer disabled:cursor-default text-amber-100 bg-amber-500/15 border-amber-500/40 hover:bg-amber-500/25 disabled:opacity-70 disabled:hover:bg-amber-500/15 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-400"
+            className="shrink-0 inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-lg text-meta font-medium border transition-colors cursor-pointer disabled:cursor-default text-warn bg-warn/15 border-warn/40 hover:bg-warn/25 disabled:opacity-70 disabled:hover:bg-warn/15 focus-visible:outline focus-visible:outline-2 focus-visible:outline-warn"
           >
             {state === 'sending' ? (
               <Loader2 size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
@@ -152,7 +152,7 @@ export const BudgetPausedNotice: React.FC<BudgetPausedNoticeProps> = ({ messageI
         )}
       </div>
       {error && (
-        <p role="alert" className="mt-2 pl-[23px] text-[11px] text-rose-300">
+        <p role="alert" className="mt-2 pl-[23px] text-meta text-bad">
           {error}
         </p>
       )}
@@ -216,7 +216,7 @@ export const HandoffCappedNotice: React.FC<HandoffCappedNoticeProps> = ({ messag
     >
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <div className="min-w-0 flex-1 basis-56">
-          <p id={headingId} className={`flex items-start gap-2 text-sm break-words ${done ? 'text-zinc-400' : 'text-sky-100'}`}>
+          <p id={headingId} className={`flex items-start gap-2 text-ui break-words ${done ? 'text-zinc-400' : 'text-sky-100'}`}>
             {done ? (
               <Check size={15} className="mt-0.5 shrink-0 text-ok" aria-hidden="true" />
             ) : (
@@ -224,7 +224,7 @@ export const HandoffCappedNotice: React.FC<HandoffCappedNoticeProps> = ({ messag
             )}
             <span className="min-w-0">{headline}</span>
           </p>
-          {detail && <p className="mt-1 pl-[23px] text-[11px] text-zinc-400 break-words">{detail}</p>}
+          {detail && <p className="mt-1 pl-[23px] text-meta text-zinc-400 break-words">{detail}</p>}
         </div>
         {onContinue && !stopped && (
           <button
@@ -233,7 +233,7 @@ export const HandoffCappedNotice: React.FC<HandoffCappedNoticeProps> = ({ messag
             disabled={state === 'sending'}
             aria-describedby={headingId}
             data-handoff-continue
-            className="shrink-0 inline-flex items-center justify-center gap-1.5 min-h-[40px] sm:min-h-[36px] px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer disabled:cursor-default text-white bg-sky-600 hover:bg-sky-700 disabled:opacity-70 disabled:hover:bg-sky-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400"
+            className="shrink-0 inline-flex items-center justify-center gap-1.5 min-h-[40px] sm:min-h-[36px] px-3.5 py-1.5 rounded-lg text-meta font-semibold transition-colors cursor-pointer disabled:cursor-default text-white bg-sky-600 hover:bg-sky-700 disabled:opacity-70 disabled:hover:bg-sky-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400"
           >
             {state === 'sending' ? <Loader2 size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <Play size={13} aria-hidden="true" />}
             <span>{state === 'sending' ? 'Continuing…' : 'Continue'}</span>
@@ -241,7 +241,7 @@ export const HandoffCappedNotice: React.FC<HandoffCappedNoticeProps> = ({ messag
         )}
       </div>
       {error && (
-        <p role="alert" className="mt-2 pl-[23px] text-[11px] text-rose-300">
+        <p role="alert" className="mt-2 pl-[23px] text-meta text-bad">
           {error}
         </p>
       )}
@@ -284,11 +284,11 @@ export const ExpiredApprovalNotice: React.FC<ExpiredApprovalNoticeProps> = ({ me
       data-approval-expired={expired.approvalId}
       data-state={state}
       aria-labelledby={headingId}
-      className={`w-full max-w-5xl rounded-xl border border-amber-500/30 bg-amber-950/20 px-3.5 py-2.5 sm:px-4 ${flash ? 'kw-flash' : ''}`}
+      className={`w-full max-w-5xl rounded-xl border border-warn/30 bg-warn-soft/20 px-3.5 py-2.5 sm:px-4 ${flash ? 'kw-flash' : ''}`}
     >
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <p id={headingId} className="flex items-start gap-2 min-w-0 flex-1 basis-56 text-sm text-amber-200 break-words">
-          <AlertTriangle size={15} className="mt-0.5 shrink-0 text-amber-400" aria-hidden="true" />
+        <p id={headingId} className="flex items-start gap-2 min-w-0 flex-1 basis-56 text-ui text-warn break-words">
+          <AlertTriangle size={15} className="mt-0.5 shrink-0 text-warn" aria-hidden="true" />
           <span className="min-w-0">{text}</span>
         </p>
         {onRetry && (
@@ -298,7 +298,7 @@ export const ExpiredApprovalNotice: React.FC<ExpiredApprovalNoticeProps> = ({ me
             disabled={state === 'sending' || done}
             aria-describedby={headingId}
             data-approval-retry
-            className="shrink-0 inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer disabled:cursor-default text-amber-100 bg-amber-500/15 border-amber-500/40 hover:bg-amber-500/25 disabled:opacity-70 disabled:hover:bg-amber-500/15 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-400"
+            className="shrink-0 inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-lg text-meta font-medium border transition-colors cursor-pointer disabled:cursor-default text-warn bg-warn/15 border-warn/40 hover:bg-warn/25 disabled:opacity-70 disabled:hover:bg-warn/15 focus-visible:outline focus-visible:outline-2 focus-visible:outline-warn"
           >
             {state === 'sending' ? (
               <Loader2 size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
@@ -312,7 +312,7 @@ export const ExpiredApprovalNotice: React.FC<ExpiredApprovalNoticeProps> = ({ me
         )}
       </div>
       {state === 'error' && (
-        <p role="alert" className="mt-2 pl-[23px] text-[11px] text-rose-300">
+        <p role="alert" className="mt-2 pl-[23px] text-meta text-bad">
           Couldn't retry. Try again.
         </p>
       )}

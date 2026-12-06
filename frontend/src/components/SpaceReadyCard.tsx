@@ -41,7 +41,7 @@ export const SpaceReadyCard: React.FC<SpaceReadyCardProps> = ({ spaceName, tile,
           <div className="mt-2 space-y-2.5">
             <TeamNeedBox label="What should your bots do?" register />
             {/* flex-wrap: on a touch phone each link is a 44 px target, so wrapped rows stay even. */}
-            <p className="flex flex-wrap items-center gap-x-1 text-[11.5px] leading-[18px] text-zinc-400" data-ready-made-line>
+            <p className="flex flex-wrap items-center gap-x-1 text-meta leading-[18px] text-zinc-400" data-ready-made-line>
               <span className="basis-full">Or start from a ready-made team:</span>
               {picks.map((t) => (
                 <React.Fragment key={t.id}>
@@ -92,34 +92,34 @@ export const SpaceReadyCard: React.FC<SpaceReadyCardProps> = ({ spaceName, tile,
         <div className="flex items-center gap-3">
           {tile}
           <div className="min-w-0">
-            <h1 className="text-base font-semibold text-zinc-100 truncate">Get {spaceName} ready</h1>
-            <p className="text-xs text-zinc-400">Bots, teams and accounts here stay in {spaceName}.</p>
+            <h1 className="text-body font-semibold text-zinc-100 truncate">Get {spaceName} ready</h1>
+            <p className="text-meta text-zinc-400">Bots, teams and accounts here stay in {spaceName}.</p>
           </div>
         </div>
         <ol className="space-y-2">
           {steps.map((step, i) => (
             <li key={step.title} className="flex items-start gap-3 rounded-xl border border-zinc-800 bg-zinc-950/50 p-3" data-step={i + 1}>
               <span
-                className={`mt-0.5 w-5 h-5 shrink-0 rounded-full flex items-center justify-center text-[11px] font-semibold ${
-                  step.done ? 'bg-teal-300 text-zinc-950' : 'bg-zinc-800 text-zinc-300'
+                className={`mt-0.5 w-5 h-5 shrink-0 rounded-full flex items-center justify-center text-meta font-semibold ${
+                  step.done ? 'bg-ok-soft text-ok' : 'bg-zinc-800 text-zinc-300'
                 }`}
                 aria-hidden="true"
               >
                 {step.done ? <Check size={12} /> : i + 1}
               </span>
               <span className="flex-1 min-w-0">
-                <span className={`block text-xs font-medium ${step.done ? (step.keepAction ? 'text-zinc-300' : 'text-zinc-400 line-through') : 'text-zinc-100'}`}>
+                <span className={`block text-meta font-medium ${step.done ? (step.keepAction ? 'text-zinc-300' : 'text-zinc-400 line-through') : 'text-zinc-100'}`}>
                   {step.title}
                   {step.done && <span className="sr-only"> (done)</span>}
                 </span>
-                {step.detail && <span className="block text-[11px] text-zinc-500">{step.detail}</span>}
+                {step.detail && <span className="block text-meta text-zinc-500">{step.detail}</span>}
                 {step.body}
               </span>
               {step.action && (!step.done || step.keepAction) && (
                 <button
                   type="button"
                   onClick={step.action.onClick}
-                  className={`shrink-0 flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium ${FOCUS} ${
+                  className={`shrink-0 flex items-center gap-1 px-2.5 py-1 rounded-lg text-meta font-medium ${FOCUS} ${
                     step.done ? 'text-zinc-200 border border-zinc-700 hover:border-sky-500/50 hover:text-sky-200' : 'text-white bg-sky-600 hover:bg-sky-700'
                   }`}
                 >

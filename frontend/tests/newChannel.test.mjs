@@ -55,7 +55,10 @@ test('the picker explains what one bot versus several means', () => {
 test('the sidebar offers New channel and the app creates it through /api/channels', async () => {
   const sidebar = await readFile(new URL('../src/components/Sidebar.tsx', import.meta.url), 'utf8');
   const app = await readFile(new URL('../src/App.tsx', import.meta.url), 'utf8');
-  assert.match(sidebar, /New channel/);
+  // new-look-shell B1: Channel is an item of the one "+ New" menu, offered once the space has a bot
+  const menu = await readFile(new URL('../src/components/NewMenu.tsx', import.meta.url), 'utf8');
+  assert.match(sidebar, /onChannel=\{onCreateChannel && kwants\.length > 0 \? onCreateChannel : undefined\}/);
+  assert.match(menu, /data-new-item="channel"/);
   assert.match(sidebar, /layaRoutes\(c, kwants\.length\)/);
   assert.doesNotMatch(sidebar, /c\.name === 'general' && \(/, 'the pill is no longer #general only');
   assert.match(app, /<NewChannelModal/);

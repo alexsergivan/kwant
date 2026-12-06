@@ -60,8 +60,8 @@ export const DeleteNote: React.FC<{ text: string | null }> = ({ text }) => {
   }, [text]);
   if (!text) return null;
   return (
-    <div ref={ref} role="alert" data-testid="team-delete-note" className="p-2.5 bg-rose-500/10 border border-rose-500/20 rounded-xl text-xs text-rose-300 flex items-center gap-2">
-      <AlertTriangle size={14} className="flex-shrink-0 text-rose-400" aria-hidden="true" />
+    <div ref={ref} role="alert" data-testid="team-delete-note" className="p-2.5 bg-bad/10 border border-bad/20 rounded-xl text-meta text-bad flex items-center gap-2">
+      <AlertTriangle size={14} className="flex-shrink-0 text-bad" aria-hidden="true" />
       <span>{text}</span>
     </div>
   );
@@ -271,7 +271,7 @@ export const ManageTeamModal: React.FC<ManageTeamModalProps> = ({
   };
 
   return (
-    <div className={`kw-dialog fixed inset-0 z-50 bg-black/75 backdrop-blur-sm ${sheetOpen ? 'hidden' : 'flex'} items-center justify-center p-4 select-none animate-in fade-in duration-150`} hidden={sheetOpen}>
+    <div className={`kw-dialog fixed inset-0 z-50 bg-scrim backdrop-blur-sm ${sheetOpen ? 'hidden' : 'flex'} items-center justify-center p-4 select-none animate-in fade-in duration-150`} hidden={sheetOpen}>
       <div ref={rootRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="manage-team-title" className="kw-dialog-panel outline-none bg-zinc-900 border border-zinc-800 rounded-2xl max-w-lg w-full max-h-[94vh] overflow-y-auto p-4 sm:p-6 text-zinc-100 shadow-2xl space-y-5">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-zinc-800 pb-3">
@@ -280,8 +280,8 @@ export const ManageTeamModal: React.FC<ManageTeamModalProps> = ({
               <Users size={16} />
             </div>
             <div>
-              <h3 id="manage-team-title" className="text-sm font-semibold text-zinc-100">Manage Team: @{team.name}</h3>
-              <p className="text-[11px] text-zinc-400">Members, lead and instructions</p>
+              <h3 id="manage-team-title" className="text-ui font-semibold text-zinc-100">Manage Team: @{team.name}</h3>
+              <p className="text-meta text-zinc-400">Members, lead and instructions</p>
             </div>
           </div>
           <button
@@ -298,8 +298,8 @@ export const ManageTeamModal: React.FC<ManageTeamModalProps> = ({
         </div>
 
         {error && (
-          <div role="alert" className="p-2.5 bg-rose-500/10 border border-rose-500/20 rounded-xl text-xs text-rose-300 flex items-center gap-2">
-            <AlertTriangle size={14} className="flex-shrink-0 text-rose-400" />
+          <div role="alert" className="p-2.5 bg-bad/10 border border-bad/20 rounded-xl text-meta text-bad flex items-center gap-2">
+            <AlertTriangle size={14} className="flex-shrink-0 text-bad" />
             <span>{error}</span>
           </div>
         )}
@@ -307,28 +307,28 @@ export const ManageTeamModal: React.FC<ManageTeamModalProps> = ({
         <form onSubmit={handleSave} className="space-y-4">
           {/* Team Name */}
           <div>
-            <label className="block text-xs font-medium text-zinc-400 mb-1">Team Handle</label>
+            <label className="block text-meta font-medium text-zinc-400 mb-1">Team Handle</label>
             <div className="relative flex items-center">
-              <span className="absolute left-3 text-zinc-500 text-xs font-mono">@</span>
+              <span className="absolute left-3 text-zinc-500 text-meta font-mono">@</span>
               <input
                 type="text"
                 required
                 value={name}
                 onChange={(e) => setName(e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, '-'))}
-                className="w-full bg-zinc-950 border border-zinc-800 rounded-lg pl-7 pr-3 py-2 text-xs text-zinc-100 font-mono focus:border-sky-500 focus:outline-none transition-colors"
+                className="w-full bg-zinc-950 border border-zinc-800 rounded-lg pl-7 pr-3 py-2 text-meta text-zinc-100 font-mono focus:border-sky-500 focus:outline-none transition-colors"
               />
             </div>
           </div>
 
           {/* Description */}
           <div>
-            <label className="block text-xs font-medium text-zinc-400 mb-1">Mission / Purpose</label>
+            <label className="block text-meta font-medium text-zinc-400 mb-1">Mission / Purpose</label>
             <input
               type="text"
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               placeholder="e.g. Systems architecture, performance & reliability"
-              className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-zinc-100 placeholder-zinc-600 focus:border-sky-500 focus:outline-none transition-colors"
+              className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-meta text-zinc-100 placeholder-zinc-600 focus:border-sky-500 focus:outline-none transition-colors"
             />
           </div>
 
@@ -345,10 +345,10 @@ export const ManageTeamModal: React.FC<ManageTeamModalProps> = ({
 
           {/* Team Workspace */}
           <div ref={wsRef} data-team-workspace>
-            <label className="block text-xs font-medium text-zinc-400 mb-1.5">
+            <label className="block text-meta font-medium text-zinc-400 mb-1.5">
               Team folder
             </label>
-            <div className="grid grid-cols-3 gap-1.5 p-1 bg-zinc-950 rounded-lg border border-zinc-800 text-xs mb-2">
+            <div className="grid grid-cols-3 gap-1.5 p-1 bg-zinc-950 rounded-lg border border-zinc-800 text-meta mb-2">
               <button
                 type="button"
                 onClick={() => {
@@ -404,16 +404,16 @@ export const ManageTeamModal: React.FC<ManageTeamModalProps> = ({
                     value={workspacePath}
                     onChange={(e) => setWorkspacePath(e.target.value)}
                     placeholder="e.g. ~/projects/my-app or /path/to/folder"
-                    className="flex-1 min-w-0 basis-full sm:basis-auto bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-zinc-100 placeholder-zinc-600 focus:border-sky-500 focus:outline-none transition-colors font-mono"
+                    className="flex-1 min-w-0 basis-full sm:basis-auto bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-meta text-zinc-100 placeholder-zinc-600 focus:border-sky-500 focus:outline-none transition-colors font-mono"
                   />
                   <button
                     type="button"
                     onClick={handleBrowseFolder}
                     disabled={isBrowsing}
-                    className="flex items-center gap-1.5 px-3 py-2 bg-zinc-800 hover:bg-zinc-700 active:bg-zinc-600 text-zinc-200 border border-zinc-700 rounded-lg text-xs font-medium transition-colors shadow-sm cursor-pointer whitespace-nowrap disabled:opacity-50"
+                    className="flex items-center gap-1.5 px-3 py-2 bg-zinc-800 hover:bg-zinc-700 active:bg-zinc-600 text-zinc-200 border border-zinc-700 rounded-lg text-meta font-medium transition-colors shadow-sm cursor-pointer whitespace-nowrap disabled:opacity-50"
                     title="Open native folder chooser"
                   >
-                    <Folder size={14} className="text-amber-400" />
+                    <Folder size={14} className="text-warn" />
                     <span>{isBrowsing ? 'Selecting...' : 'Browse...'}</span>
                   </button>
                   <button
@@ -430,7 +430,7 @@ export const ManageTeamModal: React.FC<ManageTeamModalProps> = ({
                 </div>
 
                 {/* Quick Directory Chips */}
-                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <div className="flex flex-wrap items-center gap-1.5 text-meta">
                   <span className="text-zinc-500">Quick:</span>
                   <button
                     type="button"
@@ -464,7 +464,7 @@ export const ManageTeamModal: React.FC<ManageTeamModalProps> = ({
                   </button>
                 </div>
 
-                <p className="text-[11px] text-zinc-500">
+                <p className="text-meta text-zinc-500">
                   Team members will execute commands and tools directly in this directory.
                 </p>
               </div>
@@ -479,10 +479,10 @@ export const ManageTeamModal: React.FC<ManageTeamModalProps> = ({
                   value={repoUrl}
                   onChange={(e) => setRepoUrl(e.target.value)}
                   placeholder="https://github.com/owner/repository.git"
-                  className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-zinc-100 placeholder-zinc-600 focus:border-sky-500 focus:outline-none transition-colors font-mono"
+                  className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-meta text-zinc-100 placeholder-zinc-600 focus:border-sky-500 focus:outline-none transition-colors font-mono"
                 />
                 <TeamRepoDevLine url={repoUrl} teamId={team?.id ?? null} />
-                <p className="text-[11px] text-zinc-500 mt-1">
+                <p className="text-meta text-zinc-500 mt-1">
                   Bots clone it into the team’s folder on first run.
                 </p>
               </div>
@@ -503,7 +503,7 @@ export const ManageTeamModal: React.FC<ManageTeamModalProps> = ({
             )}
 
             {workspaceType === 'default' && (
-              <p className="text-[11px] text-zinc-500">
+              <p className="text-meta text-zinc-500">
                 Uses kwant’s shared folder.
               </p>
             )}
@@ -511,11 +511,11 @@ export const ManageTeamModal: React.FC<ManageTeamModalProps> = ({
 
           {/* Lead Kwant Selector */}
           <div>
-            <label className="block text-xs font-medium text-zinc-400 mb-1">Team Lead</label>
+            <label className="block text-meta font-medium text-zinc-400 mb-1">Team Lead</label>
             <select
               value={leadKwantId}
               onChange={(e) => setLeadKwantId(e.target.value)}
-              className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-zinc-100 focus:border-sky-500 focus:outline-none transition-colors"
+              className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-meta text-zinc-100 focus:border-sky-500 focus:outline-none transition-colors"
             >
               {kwants
                 .filter((k) => memberIds.includes(k.id))
@@ -530,10 +530,10 @@ export const ManageTeamModal: React.FC<ManageTeamModalProps> = ({
           {/* Members Roster Checklist: each row is a toggle button (Tab to it, Space or Enter) */}
           <div>
             <div className="flex items-center justify-between mb-1.5">
-              <p id="team-roster-label" className="block text-xs font-medium text-zinc-400">
+              <p id="team-roster-label" className="block text-meta font-medium text-zinc-400">
                 Team Roster ({memberIds.length}/{kwants.length} Assigned)
               </p>
-              <span className="text-[11px] text-zinc-500">Select a bot to add or remove it</span>
+              <span className="text-meta text-zinc-500">Select a bot to add or remove it</span>
             </div>
             <div role="group" aria-labelledby="team-roster-label" className="space-y-1.5 max-h-48 overflow-y-auto p-1 bg-zinc-950/60 border border-zinc-800/80 rounded-xl">
               {kwants.map((k) => {
@@ -556,15 +556,15 @@ export const ManageTeamModal: React.FC<ManageTeamModalProps> = ({
                       <ModernAvatar role={k.avatar_sprite} name={k.name} size={28} />
                       <span className="block min-w-0">
                         <span className="flex items-center gap-1.5">
-                          <span className="text-xs font-medium text-zinc-200 truncate">{k.name}</span>
+                          <span className="text-meta font-medium text-zinc-200 truncate">{k.name}</span>
                           {isLead && (
-                            <span className="text-[9px] font-semibold uppercase px-1 py-0.2 rounded bg-sky-500/20 text-sky-300 border border-sky-500/30 flex items-center gap-0.5">
+                            <span className="text-meta font-semibold uppercase px-1 py-0.2 rounded bg-sky-500/20 text-sky-300 border border-sky-500/30 flex items-center gap-0.5">
                               <ShieldCheck size={9} aria-hidden="true" />
                               Lead
                             </span>
                           )}
                         </span>
-                        <span className="block text-[10px] text-zinc-400 truncate">{k.title}</span>
+                        <span className="block text-meta text-zinc-400 truncate">{k.title}</span>
                       </span>
                     </span>
 
@@ -586,7 +586,7 @@ export const ManageTeamModal: React.FC<ManageTeamModalProps> = ({
 
           {/* Unticked members only leave on Save; say who, so Save is the confirm */}
           {removedNames.length > 0 && (
-            <p data-team-removals className="text-[11px] text-amber-200/90">
+            <p data-team-removals className="text-meta text-warn/90">
               Saving removes {removedNames.join(', ')} from @{team.name}. {removedNames.length === 1 ? 'The bot stays' : 'They stay'} in this space and {removedNames.length === 1 ? 'keeps its' : 'keep their'} chats.
             </p>
           )}
@@ -597,10 +597,10 @@ export const ManageTeamModal: React.FC<ManageTeamModalProps> = ({
               type="button"
               onClick={handleDelete}
               disabled={isDeleting}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-all ${
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-meta font-medium border transition-all ${
                 confirmDelete
-                  ? 'bg-rose-600 text-white border-rose-500 animate-pulse motion-reduce:animate-none'
-                  : 'text-rose-400 hover:text-rose-300 bg-rose-500/10 hover:bg-rose-500/20 border-rose-500/20'
+                  ? 'bg-bad-soft text-bad border-bad animate-pulse motion-reduce:animate-none'
+                  : 'text-bad hover:text-bad bg-bad/10 hover:bg-bad/20 border-bad/20'
               }`}
             >
               <Trash2 size={13} />
@@ -614,14 +614,14 @@ export const ManageTeamModal: React.FC<ManageTeamModalProps> = ({
                   playSfx('click');
                   onClose();
                 }}
-                className="px-3 py-1.5 rounded-lg text-xs font-medium text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800 transition-colors"
+                className="px-3 py-1.5 rounded-lg text-meta font-medium text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800 transition-colors"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={isSaving}
-                className="kw-btn-primary kw-focus gap-1.5 px-4 py-1.5 rounded-lg text-xs"
+                className="kw-btn-primary kw-focus gap-1.5 px-4 py-1.5 rounded-lg text-meta"
               >
                 <Check size={14} />
                 <span>{isSaving ? 'Saving...' : 'Save Changes'}</span>

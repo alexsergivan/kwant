@@ -272,6 +272,10 @@ test('All spaces has the same left nav as This space, five pages, one h3 with th
   }
   await v.render(shell({ appPage: 'usage', onAppPage: (p) => picked.push(p) }));
   assert.match(v.host.textContent, /Applies to every space and to this app/);
+  // S5 (A2): Appearance is stored on this device only, so its header says so.
+  await v.render(shell({ appPage: 'appearance' }));
+  assert.match(v.host.textContent, /Applies to every space, on this device\./);
+  await v.render(shell({ appPage: 'usage', onAppPage: (p) => picked.push(p) }));
   assert.ok(!shown(q('[data-all-spaces-spaces]', v.host)), 'the Spaces card is on General');
   await click(qa('button', nav)[2]);
   assert.deepEqual(picked, ['bots']);

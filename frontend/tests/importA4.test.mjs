@@ -636,7 +636,7 @@ test('item 5, Decision 3: GitHub preview with bots → Import → Done shows "Fr
   const line = d.dlg().querySelector('[data-github-done]');
   assert.ok(line, 'GitHub credit on Done with bots');
   assert.equal(line.textContent, 'From github.com/example-team/ai-team (MIT).');
-  assert.match(line.className, /text-\[11px\] text-zinc-400/);
+  assert.match(line.className, /text-meta text-zinc-400/);
   assert.match(d.dlg().textContent, /Give them an account and tools in Settings › This space/);
   // Order: title, the From line, then the names.
   assert.match(d.dlg().textContent, /Imported 3 bots.*From github\.com\/example-team\/ai-team \(MIT\)\..*Ada, Ben, Cy/);

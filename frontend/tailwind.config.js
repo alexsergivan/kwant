@@ -23,8 +23,8 @@ export default {
         black: ch('black'),
         // "You have the wheel" in a bot's browser (Mira's stage spec §1): never sky-* (violet here), never amber
         control: {
-          DEFAULT: '#7cc4ff',
-          ink: '#071629',
+          DEFAULT: tok('control'),
+          ink: tok('control-ink'),
           edge: tok('border-control'),
         },
         // Lantern semantic colours (tokens.json > color), per theme.
@@ -82,13 +82,15 @@ export default {
         '2xl': '0.75rem',
         '3xl': '1rem',
       },
-      // A named type scale. `text-2xs` is the smallest allowed (badges only); body copy is 14px.
+      // The type scale (new-look D5, look.json > type): five sizes and nothing else. meta 12 · ui 14 · body 16 ·
+      // title 20 · display 28, all rem through --kw-fs-*, so Settings › Appearance › Text size scales every one.
+      // tests/lookBudget.test.mjs keeps it at five; scripts/calmPass.mjs maps any other size onto these.
       fontSize: {
-        '2xs': ['0.6875rem', { lineHeight: '1rem' }],
-        meta: ['0.75rem', { lineHeight: '1.125rem' }],
-        body: ['0.875rem', { lineHeight: '1.375rem' }],
-        title: ['1.0625rem', { lineHeight: '1.5rem', letterSpacing: '-0.01em' }],
-        display: ['1.5rem', { lineHeight: '1.875rem', letterSpacing: '-0.02em' }],
+        meta: ['var(--kw-fs-meta)', { lineHeight: 'var(--kw-lh-meta)' }],
+        ui: ['var(--kw-fs-ui)', { lineHeight: 'var(--kw-lh-ui)' }],
+        body: ['var(--kw-fs-body)', { lineHeight: 'var(--kw-lh-body)', letterSpacing: 'var(--kw-tr-body)' }],
+        title: ['var(--kw-fs-title)', { lineHeight: 'var(--kw-lh-title)', letterSpacing: 'var(--kw-tr-title)' }],
+        display: ['var(--kw-fs-display)', { lineHeight: 'var(--kw-lh-display)', letterSpacing: 'var(--kw-tr-display)' }],
       },
       fontFamily: {
         sans: ['Inter', '-apple-system', 'BlinkMacSystemFont', '"Segoe UI"', 'Roboto', 'sans-serif'],

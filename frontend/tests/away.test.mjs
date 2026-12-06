@@ -156,7 +156,7 @@ test('sidebar entry shows the unseen badge only when there is something new', ()
     kwants: [], channels: [], teams: [], selectedId: '', isChannel: true, onSelectKwant: noop, onSelectChannel: noop,
     onSelectTeam: noop, onSummonKwant: noop, onCreateTeam: noop, onOpenInbox: noop };
   const withNew = ui.sidebar({ ...base, inboxCount: 7 });
-  assert.match(withNew, />Inbox</);
+  assert.match(withNew, /data-needs-you-row/, 'new-look-shell B1: the Inbox row is the Needs you row');
   assert.doesNotMatch(withNew, /While you were away/);
   assert.match(withNew, />7<span class="sr-only"> new<\/span>/);
   assert.doesNotMatch(ui.sidebar({ ...base, inboxCount: 0 }), /sr-only"> new/);

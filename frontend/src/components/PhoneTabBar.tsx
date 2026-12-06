@@ -41,7 +41,7 @@ export function PhoneTabBar<T extends string>({
             aria-label={t.badge ? `${t.label}, ${t.badge} ${t.badgeNoun ?? 'waiting'}` : undefined}
             data-tab={t.id}
             onClick={() => onSelect(t.id)}
-            className={`relative h-14 flex flex-col items-center justify-center gap-0.5 text-xs leading-4 font-medium focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus ${
+            className={`relative h-14 flex flex-col items-center justify-center gap-0.5 text-meta leading-4 font-medium focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus ${
               on ? 'text-ink' : 'text-muted hover:text-ink'
             }`}
           >
@@ -61,10 +61,10 @@ export function PhoneTabBar<T extends string>({
                   data-tone={t.badgeTone ?? 'amber'}
                   className={`absolute top-[-4px] left-[10px] h-[18px] min-w-[18px] px-1 rounded-full ${
                     t.badgeTone === 'violet'
-                      ? 'bg-[#8b7bff] text-white text-[11px] leading-[18px] font-semibold text-center ring-2 ring-[#0e0a21]'
+                      ? 'bg-accent text-on-accent text-meta leading-[18px] font-semibold text-center ring-2 ring-sunken'
                       : t.badgeTone === 'neutral'
-                        ? 'bg-zinc-600 text-zinc-50 text-[11px] leading-[18px] font-semibold text-center'
-                        : 'bg-[#fcd34d] text-[#1b1033] text-[11px] leading-[18px] font-semibold text-center'
+                        ? 'bg-zinc-600 text-zinc-50 text-meta leading-[18px] font-semibold text-center'
+                        : 'bg-warn text-raised text-meta leading-[18px] font-semibold text-center'
                   }`}
                 >
                   {badgeText(t.badge)}

@@ -6,7 +6,7 @@ import { Check, Copy } from 'lucide-react';
 import { QrImage } from '../DeviceSignIn';
 import type { PocketJoinMode } from '../../smartResults';
 
-export const ROW = 'flex items-start gap-2 text-[15px] leading-[22px] text-zinc-200 sm:text-[13px] sm:leading-5';
+export const ROW = 'flex items-start gap-2 text-body leading-[22px] text-zinc-200 sm:text-ui sm:leading-5';
 export const ICON = 'mt-[3px] shrink-0 sm:mt-0.5';
 export const Row: React.FC<{ icon: React.ReactNode; children: React.ReactNode; aside?: React.ReactNode; muted?: boolean; tone?: 'warn' }> = ({ icon, children, aside, muted, tone }) => (
   <li className={`${ROW} ${muted ? 'text-zinc-400' : ''}`}>
@@ -35,8 +35,8 @@ export const Bar: React.FC<{ value: number; label: string; tone?: 'accent' | 'wa
 
 export const Callout: React.FC<{ tone?: 'warn'; children: React.ReactNode }> = ({ tone, children }) => (
   <div
-    className={`rounded-xl border px-3.5 py-3 text-[15px] leading-[22px] sm:text-[13px] sm:leading-5 ${
-      tone === 'warn' ? 'border-amber-300/35 bg-amber-300/[0.07] text-zinc-200' : 'border-hairline bg-surface-rail/60 text-zinc-300'
+    className={`rounded-xl border px-3.5 py-3 text-body leading-[22px] sm:text-ui sm:leading-5 ${
+      tone === 'warn' ? 'border-warn/35 bg-warn/[0.07] text-zinc-200' : 'border-hairline bg-surface-rail/60 text-zinc-300'
     }`}
   >
     {children}
@@ -44,12 +44,12 @@ export const Callout: React.FC<{ tone?: 'warn'; children: React.ReactNode }> = (
 );
 
 // Buttons: 44 px on phone, 36 px on desktop, 15 px type on phone (design.md §1 "Phone 390").
-export const BTN = 'min-h-[44px] sm:min-h-[36px] whitespace-nowrap text-[15px] sm:text-meta';
+export const BTN = 'min-h-[44px] sm:min-h-[36px] whitespace-nowrap text-body sm:text-meta';
 // Half-width secondary buttons on phone (two columns): 14 px and tighter padding so labels stay on one line.
-export const HALF = '[&>svg]:shrink-0 min-h-[44px] sm:min-h-[36px] whitespace-nowrap text-[14px] px-2.5 sm:px-3 sm:text-meta';
+export const HALF = '[&>svg]:shrink-0 min-h-[44px] sm:min-h-[36px] whitespace-nowrap text-ui px-2.5 sm:px-3 sm:text-meta';
 export const PRIMARY = `kw-btn-primary kw-hover-deepen ${BTN}`;
 export const GHOST = `kw-btn-ghost ${BTN}`;
-export const STOP = `inline-flex items-center justify-center gap-1.5 rounded-xl px-3 font-medium text-bad hover:bg-rose-300/10 kw-focus ${BTN}`;
+export const STOP = `inline-flex items-center justify-center gap-1.5 rounded-xl px-3 font-medium text-bad hover:bg-bad/10 kw-focus ${BTN}`;
 export const LATER_CLS = 'aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:hover:bg-ink/[0.03] aria-disabled:hover:text-zinc-200';
 
 /** A button whose route comes later: focusable, says why on hover and to a screen reader, does nothing. */
@@ -113,7 +113,7 @@ export const QUEUE_HOW_TO_LAST = [
 ];
 
 export const NoLinkYet: React.FC<{ mode: PocketJoinMode; note?: string | null }> = ({ mode, note }) => (
-  <p className="text-[13px] leading-5 text-zinc-400 sm:text-meta" data-no-link={mode === 'wifi' && note === THIS_COMPUTER_ONLY ? 'this-computer-only' : ''}>
+  <p className="text-ui leading-5 text-zinc-400 sm:text-meta" data-no-link={mode === 'wifi' && note === THIS_COMPUTER_ONLY ? 'this-computer-only' : ''}>
     {mode === 'anywhere'
       ? "The from-anywhere link isn't set up on this box yet. Same Wi-Fi works now."
       : note === THIS_COMPUTER_ONLY
