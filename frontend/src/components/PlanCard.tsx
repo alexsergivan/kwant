@@ -72,12 +72,12 @@ export interface PlanCardProps {
 }
 
 const btn =
-  'inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[32px] px-3 rounded-xl text-sm sm:text-xs font-semibold transition-colors active:translate-y-px motion-reduce:active:translate-y-0 disabled:opacity-55 disabled:cursor-default focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-300';
+  'inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[32px] px-3 rounded-xl text-ui sm:text-meta font-semibold transition-colors active:translate-y-px motion-reduce:active:translate-y-0 disabled:opacity-55 disabled:cursor-default focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-300';
 const go = `${btn} bg-sky-600 border border-sky-500 text-white hover:bg-sky-700`;
 const plain = `${btn} border border-zinc-700 text-zinc-200 hover:bg-zinc-800`;
 const quiet = `${btn} text-sky-300 hover:text-sky-200`;
 const spin = 'animate-spin motion-reduce:animate-none';
-const errChip = 'kw-chip kw-chip-bad max-w-full whitespace-normal items-start gap-1.5 text-xs leading-snug';
+const errChip = 'kw-chip kw-chip-bad max-w-full whitespace-normal items-start gap-1.5 text-meta leading-snug';
 
 const KIND_ICON: Record<string, React.ElementType> = {
   routine: CalendarClock,
@@ -93,7 +93,7 @@ const KIND_ICON: Record<string, React.ElementType> = {
 const TONE_TEXT: Record<PlanTone, string> = { info: 'text-zinc-400', work: 'text-sky-200', ok: 'text-ok', off: 'text-zinc-400' };
 
 const StatusLine: React.FC<{ label: string; tone: PlanTone }> = ({ label, tone }) => (
-  <p role="status" aria-live="polite" className="text-[11px] leading-4">
+  <p role="status" aria-live="polite" className="text-meta leading-4">
     <span className={`inline-flex items-start gap-1.5 ${TONE_TEXT[tone]}`}>
       {tone === 'ok' ? (
         <CheckCircle2 size={13} className="mt-px shrink-0" aria-hidden="true" />
@@ -134,7 +134,7 @@ function RowIcon({ state, kind }: { state: RowState; kind: string }) {
     case 'failed':
       return (<>{alt}<AlertTriangle size={14} className={`${box} text-bad`} aria-hidden="true" /></>);
     case 'own':
-      return (<>{alt}<ShieldQuestion size={14} className={`${box} text-amber-300`} aria-hidden="true" /></>);
+      return (<>{alt}<ShieldQuestion size={14} className={`${box} text-warn`} aria-hidden="true" /></>);
     case 'own_done':
       return (<>{alt}<ShieldQuestion size={14} className={`${box} text-zinc-500`} aria-hidden="true" /></>);
     case 'stays':
@@ -182,7 +182,7 @@ export const PlanCard: React.FC<PlanCardProps> = ({ meta, messageId, kwantName, 
   const notBack = status === 'applied' ? results.filter((r) => r.reason && r.status === 'applied' && !/^it stays/i.test(r.reason)) : [];
   const Icon = running ? Loader2 : status === 'applied' ? Wrench : status === 'undone' ? Undo2 : ListTree;
   // Teal only when something was set up; a plan where every step failed keeps the plain zinc border.
-  const border = running ? 'border-sky-800' : status === 'applied' && !nothingMade(view) ? 'border-teal-400/25' : 'border-zinc-800';
+  const border = running ? 'border-sky-800' : status === 'applied' && !nothingMade(view) ? 'border-ok/25' : 'border-zinc-800';
 
   return (
     <>
@@ -190,11 +190,11 @@ export const PlanCard: React.FC<PlanCardProps> = ({ meta, messageId, kwantName, 
         <ModernAvatar role={kwantName} name={kwantName} size={34} kwantId={kwantId} modelBadge={false} />
         <div className={`flex-1 min-w-0 max-w-2xl rounded-2xl rounded-tl-sm border bg-zinc-900/60 shadow-sm ${border}`}>
           <div className="px-4 pt-3 pb-2 space-y-1.5">
-            <span className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-400">
+            <span className="flex items-center gap-1.5 text-meta font-medium text-zinc-400">
               <Icon size={12} className={`shrink-0 text-sky-300 ${running ? spin : ''}`} aria-hidden="true" />
               <span id={headingId}>{header}</span>
             </span>
-            <p className={`text-sm break-words leading-relaxed ${resolved ? 'text-zinc-400 line-through decoration-zinc-600' : 'text-zinc-100'}`}>
+            <p className={`text-ui break-words leading-relaxed ${resolved ? 'text-zinc-400 line-through decoration-zinc-600' : 'text-zinc-100'}`}>
               {sentence(view.summary) || 'A few changes in the app.'}
             </p>
           </div>
@@ -205,14 +205,14 @@ export const PlanCard: React.FC<PlanCardProps> = ({ meta, messageId, kwantName, 
                 const st = rowState(view, s, { busy: busy === 'decline' ? null : busy });
                 const struck = st === 'undone' || st === 'not_done' || (status === 'declined' && !s.own_card);
                 return (
-                  <li key={s.id} data-plan-row={st} className="flex items-start gap-2 py-2 text-[12.5px] leading-[18px]">
+                  <li key={s.id} data-plan-row={st} className="flex items-start gap-2 py-2 text-meta leading-[18px]">
                     <RowIcon state={st} kind={s.target_kind} />
                     <span className="w-[52px] shrink-0 text-zinc-400">{KIND_WORDS[s.target_kind] ?? 'Change'}</span>
                     <span className="min-w-0 flex-1 space-y-1">
                       <span className={`block break-words ${struck ? 'text-zinc-500 line-through decoration-zinc-600' : 'text-zinc-200'}`}>
                         {sentence(s.summary) || 'A change'}
                         {s.own_card && (
-                          <span className={st === 'own' ? 'text-amber-200' : 'text-zinc-400'}>
+                          <span className={st === 'own' ? 'text-warn' : 'text-zinc-400'}>
                             {st === 'own' ? ' · asks you on its own card' : ' · decided on its own card'}
                           </span>
                         )}
@@ -309,16 +309,16 @@ const YoursCard: React.FC<YoursCardProps> = ({ plan, step, messageId, kwantName,
   return (
     <section data-message-id={messageId} data-yours-step={step.step} data-yours-status={step.status} aria-labelledby={headingId} className="flex items-start gap-3.5 w-full max-w-5xl rounded-xl">
       <ModernAvatar role={kwantName} name={kwantName} size={34} kwantId={kwantId} modelBadge={false} />
-      <div className={`flex-1 min-w-0 max-w-2xl rounded-2xl rounded-tl-sm border bg-zinc-900/60 shadow-sm ${done ? 'border-teal-400/25' : 'border-zinc-800'}`}>
+      <div className={`flex-1 min-w-0 max-w-2xl rounded-2xl rounded-tl-sm border bg-zinc-900/60 shadow-sm ${done ? 'border-ok/25' : 'border-zinc-800'}`}>
         <div className="px-4 pt-3 pb-2 space-y-1.5">
-          <span className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-400">
+          <span className="flex items-center gap-1.5 text-meta font-medium text-zinc-400">
             <Hand size={12} className="shrink-0 text-sky-300" aria-hidden="true" />
             <span id={headingId} className="flex-1">{done ? 'This one was yours' : 'This one’s yours'}</span>
             {open && <span className="kw-chip kw-chip-warn">Needs you</span>}
           </span>
-          <p className="text-sm break-words leading-relaxed text-zinc-100">{sentence(step.what ?? step.summary) || 'A step for you.'}</p>
+          <p className="text-ui break-words leading-relaxed text-zinc-100">{sentence(step.what ?? step.summary) || 'A step for you.'}</p>
           {step.why && !done && (
-            <p className="text-sm text-zinc-300 break-words leading-relaxed">
+            <p className="text-ui text-zinc-300 break-words leading-relaxed">
               <span className="text-zinc-500">Why: </span>
               {step.why}
             </p>
@@ -326,7 +326,7 @@ const YoursCard: React.FC<YoursCardProps> = ({ plan, step, messageId, kwantName,
         </div>
 
         {where && !done && (
-          <dl className="mx-4 mb-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 rounded-xl border border-zinc-800 bg-zinc-950/70 px-3 py-2 text-xs">
+          <dl className="mx-4 mb-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 rounded-xl border border-zinc-800 bg-zinc-950/70 px-3 py-2 text-meta">
             <dt className="text-zinc-500">Where</dt>
             <dd className="min-w-0 break-words font-semibold text-zinc-200">{where}</dd>
           </dl>

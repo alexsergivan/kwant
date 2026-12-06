@@ -106,7 +106,7 @@ const OUTSIDE_TOOLS: &[&str] = &[
 /// kwant's own tools that read outside text: a page, an attachment, a file in the bot's folder
 /// (put there by the person, or fetched by an earlier turn), another server's tools.
 const OUTSIDE_SELF_TOOLS: &[&str] =
-    &["read_attachment", crate::server::bot_files::READ_FILE, "mcp_search", crate::server::page_source::TOOL];
+    &["read_attachment", crate::server::bot_files::READ_FILE, "mcp_search", crate::server::page_source::TOOL, crate::server::bot_email::TOOL_WAIT];
 
 fn outside_self_tool(tool: &str) -> bool {
     tool.starts_with("browser_") || OUTSIDE_SELF_TOOLS.contains(&tool)

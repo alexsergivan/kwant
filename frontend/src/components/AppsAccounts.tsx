@@ -38,20 +38,20 @@ import { ModernAvatar } from './ModernAvatar';
 import { useAfterRender } from '../focusAfterRender';
 
 /** The tile mark: plain initials on the overlay colour, never a brand logo. */
-const TILE_BG = '#231d4b';
+const TILE_BG = 'rgb(var(--kw-zinc-800))';
 /** Where a Composio key is made, when the server doesn't say (#548 sends key_url). */
 export const COMPOSIO_HOME = 'https://dashboard.composio.dev';
 const keyUrlOf = (e: CatalogEntry | undefined) => (e?.key_url && /^https:\/\//.test(e.key_url) ? e.key_url : COMPOSIO_HOME);
 
 const btn =
-  'inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[32px] px-3 py-1 rounded-lg text-xs font-medium transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
+  'inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[32px] px-3 py-1 rounded-lg text-meta font-medium transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
 const quietBtn = `${btn} border border-zinc-700 bg-zinc-800/80 text-zinc-100 hover:bg-zinc-700 hover:border-zinc-600`;
 const primaryBtn = `${btn} bg-sky-600 text-white hover:bg-sky-700`;
 const linkBtn =
-  'inline-flex items-center gap-1 min-h-[44px] sm:min-h-[32px] text-xs font-medium text-sky-300 hover:text-sky-200 underline-offset-2 hover:underline rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
+  'inline-flex items-center gap-1 min-h-[44px] sm:min-h-[32px] text-meta font-medium text-sky-300 hover:text-sky-200 underline-offset-2 hover:underline rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
 const field =
-  'w-full min-h-[40px] sm:min-h-[36px] px-2.5 py-1.5 bg-zinc-950 border border-zinc-800 rounded-lg text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-sky-500 aria-[invalid=true]:border-rose-500/60';
-const sectionTitle = 'text-xs font-semibold text-zinc-300 uppercase tracking-wider';
+  'w-full min-h-[40px] sm:min-h-[36px] px-2.5 py-1.5 bg-zinc-950 border border-zinc-800 rounded-lg text-meta text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-sky-500 aria-[invalid=true]:border-bad/60';
+const sectionTitle = 'text-meta font-semibold text-zinc-300';
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : 'Something went wrong.');
 
@@ -114,21 +114,21 @@ const Step: React.FC<{ n: 1 | 2 | 3; label?: number | null; title: string; done:
     {label !== null && (
       <span
         aria-hidden="true"
-        className={`shrink-0 mt-0.5 w-6 h-6 rounded-full inline-flex items-center justify-center text-[11px] font-semibold ${
-          done ? 'bg-teal-400/20 text-teal-200 border border-teal-400/40' : 'bg-zinc-800 text-zinc-200 border border-zinc-700'
+        className={`shrink-0 mt-0.5 w-6 h-6 rounded-full inline-flex items-center justify-center text-meta font-semibold ${
+          done ? 'bg-ok/20 text-ok border border-ok/40' : 'bg-zinc-800 text-zinc-200 border border-zinc-700'
         }`}
       >
         {done ? <Check size={12} /> : label}
       </span>
     )}
     <div className="min-w-0 flex-1 space-y-2">
-      <p className="text-xs font-medium text-zinc-100">
+      <p className="text-meta font-medium text-zinc-100">
         {label !== null && <span className="sr-only">Step {label}{done ? ', done' : ''}: </span>}
         {title}
       </p>
       {children}
       {error && !errorInChildren && (
-        <p role="alert" className="px-3 py-2 rounded-lg border border-rose-500/30 bg-rose-500/10 text-xs text-rose-200" data-sheet-error={n}>
+        <p role="alert" className="px-3 py-2 rounded-lg border border-bad/30 bg-bad/10 text-meta text-bad" data-sheet-error={n}>
           {error}
         </p>
       )}
@@ -302,7 +302,7 @@ export const ConnectSheet: React.FC<ConnectSheetProps> = ({ app, composio, kwant
             <label
               key={k.id}
               data-sheet-bot={k.id}
-              className={`inline-flex items-center gap-2 min-h-[44px] sm:min-h-[32px] px-3 rounded-full border text-xs cursor-pointer focus-within:outline focus-within:outline-2 focus-within:outline-sky-500 ${
+              className={`inline-flex items-center gap-2 min-h-[44px] sm:min-h-[32px] px-3 rounded-full bg-raised text-meta cursor-pointer focus-within:outline focus-within:outline-2 focus-within:outline-sky-500 ${
                 on ? 'border-sky-500/60 bg-sky-500/15 text-zinc-100' : 'border-zinc-700 bg-zinc-800/60 text-zinc-300 hover:border-zinc-600'
               }`}
             >
@@ -320,16 +320,16 @@ export const ConnectSheet: React.FC<ConnectSheetProps> = ({ app, composio, kwant
 
   const sheet = (
     <div className="fixed inset-0 z-[60]" data-connect-sheet={app?.slug ?? 'composio'}>
-      <div className="absolute inset-0 bg-black/60" aria-hidden="true" onClick={onClose} />
+      <div className="absolute inset-0 bg-scrim" aria-hidden="true" onClick={onClose} />
       <div ref={rootRef} role="dialog" aria-modal="true" aria-labelledby={`${id}-t`} tabIndex={-1} className={`${panel} flex flex-col focus:outline-none bg-zinc-900 border-zinc-800 shadow-2xl`}>
         {isPhone && <span aria-hidden="true" className="mx-auto mt-2 h-1 w-10 rounded-full bg-zinc-700" />}
         <div className="flex items-start gap-3 px-4 sm:px-5 pt-4 pb-3 border-b border-zinc-800">
           {app ? <AppMark name={app.name} tint={app.tint} /> : <AppMark name="Composio" />}
           <div className="min-w-0 flex-1">
-            <h2 id={`${id}-t`} className="text-sm font-semibold text-zinc-100">
+            <h2 id={`${id}-t`} className="text-ui font-semibold text-zinc-100">
               {title}
             </h2>
-            <p className="text-[11px] text-zinc-400">{!ready ? 'Takes about a minute' : app ? 'Composio is set up, so this takes a minute' : 'Picked bots can use every app on your Composio'}</p>
+            <p className="text-meta text-zinc-400">{!ready ? 'Takes about a minute' : app ? 'Composio is set up, so this takes a minute' : 'Picked bots can use every app on your Composio'}</p>
           </div>
           <button type="button" onClick={onClose} aria-label="Close" className="inline-flex items-center justify-center w-11 h-11 sm:w-8 sm:h-8 -mr-2 sm:-mr-1 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500">
             <X size={17} />
@@ -339,20 +339,20 @@ export const ConnectSheet: React.FC<ConnectSheetProps> = ({ app, composio, kwant
         <form onSubmit={submit} noValidate className="flex-1 min-h-0 flex flex-col" aria-label={title}>
           <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-5 py-4 space-y-4">
             <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3 space-y-2" data-sheet-can>
-              <p className="text-xs font-medium text-zinc-200">Your bots will be able to</p>
+              <p className="text-meta font-medium text-zinc-200">Your bots will be able to</p>
               <ul className="space-y-1">
                 {(app?.can ?? ['Use the apps you connect on Composio']).map((c) => (
-                  <li key={c} className="flex items-start gap-2 text-xs text-zinc-300">
+                  <li key={c} className="flex items-start gap-2 text-meta text-zinc-300">
                     <Check size={13} className="mt-px shrink-0 text-ok" aria-hidden="true" />
                     {c}
                   </li>
                 ))}
-                <li className={`flex items-start gap-2 text-xs ${approval.tone === 'ok' ? 'text-zinc-300' : 'text-amber-200'}`} data-sheet-approval={approval.tone}>
-                  <span aria-hidden="true" className={`mt-1 shrink-0 w-2 h-2 rounded-full ${approval.tone === 'ok' ? 'bg-sky-400' : 'bg-amber-400'}`} />
+                <li className={`flex items-start gap-2 text-meta ${approval.tone === 'ok' ? 'text-zinc-300' : 'text-warn'}`} data-sheet-approval={approval.tone}>
+                  <span aria-hidden="true" className={`mt-1 shrink-0 w-2 h-2 rounded-full ${approval.tone === 'ok' ? 'bg-sky-400' : 'bg-warn'}`} />
                   {approval.text}
                 </li>
               </ul>
-              <p className="text-[11px] text-zinc-400">
+              <p className="text-meta text-zinc-400">
                 Through Composio, a service with a free plan. {app ? `Your ${app.name} sign-in stays on Composio’s servers, not in kwant.` : 'Your app sign-ins stay on Composio’s servers, not in kwant.'}
               </p>
             </div>
@@ -360,9 +360,9 @@ export const ConnectSheet: React.FC<ConnectSheetProps> = ({ app, composio, kwant
             <ol className="space-y-4" aria-label="Steps">
               {!ready && (
                 <Step {...stepProps(1)} errorInChildren title="Add your free Composio key">
-                  <p className="text-[11px] text-zinc-400">kwant bots use Composio to sign in to apps; the key is free. Add it once for every app you connect.</p>
+                  <p className="text-meta text-zinc-400">kwant bots use Composio to sign in to apps; the key is free. Add it once for every app you connect.</p>
                   <div className="flex items-center justify-between gap-2">
-                    <label htmlFor={`${id}-key`} className="text-[11px] font-medium text-zinc-300">
+                    <label htmlFor={`${id}-key`} className="text-meta font-medium text-zinc-300">
                       Composio API key
                     </label>
                     <a href={keyUrl} target="_blank" rel="noopener noreferrer" className={linkBtn} data-sheet-key-link>
@@ -396,7 +396,7 @@ export const ConnectSheet: React.FC<ConnectSheetProps> = ({ app, composio, kwant
                       </button>
                     </div>
                     {serverId ? (
-                      <span className="inline-flex items-center gap-1 text-xs text-ok" data-sheet-key-added>
+                      <span className="inline-flex items-center gap-1 text-meta text-ok" data-sheet-key-added>
                         <Check size={13} aria-hidden="true" /> Key added
                       </span>
                     ) : (
@@ -407,14 +407,14 @@ export const ConnectSheet: React.FC<ConnectSheetProps> = ({ app, composio, kwant
                     )}
                   </div>
                   {error?.step === 1 && (
-                    <p id={`${id}-key-e`} role="alert" className="px-3 py-2 rounded-lg border border-rose-500/30 bg-rose-500/10 text-xs text-rose-200" data-sheet-error={1}>
+                    <p id={`${id}-key-e`} role="alert" className="px-3 py-2 rounded-lg border border-bad/30 bg-bad/10 text-meta text-bad" data-sheet-error={1}>
                       {error.text}{' '}
                       <a href={keyUrl} target="_blank" rel="noopener noreferrer" className="text-sky-300 hover:underline">
                         Open your API keys ↗
                       </a>
                     </p>
                   )}
-                  <p id={`${id}-key-h`} className="text-[11px] text-zinc-400">
+                  <p id={`${id}-key-h`} className="text-meta text-zinc-400">
                     Free plan: 10,000 tool calls a month. Kept on this computer and never shown again.
                   </p>
                 </Step>
@@ -423,17 +423,17 @@ export const ConnectSheet: React.FC<ConnectSheetProps> = ({ app, composio, kwant
                 <Step {...stepProps(signInStep)} title={`Sign in to ${app.name}`}>
                     {composio.can_connect || (!ready && serverId) ? (
                       <>
-                        <p className="text-[11px] text-zinc-400">Opens {app.name}’s own sign-in on Composio {inDesktopApp() ? 'in your browser' : 'in a new tab'}. Come back here when it says you’re connected.</p>
+                        <p className="text-meta text-zinc-400">Opens {app.name}’s own sign-in on Composio {inDesktopApp() ? 'in your browser' : 'in a new tab'}. Come back here when it says you’re connected.</p>
                         <button type="button" className={quietBtn} onClick={signIn} disabled={signingIn || (!ready && !serverId)} data-sheet-signin>
                           {signingIn ? <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <ExternalLink size={12} aria-hidden="true" />}
                           {signInOpened ? `Open ${app.name} sign-in again` : `Sign in to ${app.name}`}
                         </button>
-                        {signInOpened && <p className="text-[11px] text-teal-200">Opened. Finish there, then choose the bots below.</p>}
+                        {signInOpened && <p className="text-meta text-ok">Opened. Finish there, then choose the bots below.</p>}
                       </>
                     ) : !ready ? (
-                      <p className="text-[11px] text-zinc-400">Add your key first, then sign in to {app.name} here.</p>
+                      <p className="text-meta text-zinc-400">Add your key first, then sign in to {app.name} here.</p>
                     ) : (
-                      <p className="text-[11px] text-zinc-400">
+                      <p className="text-meta text-zinc-400">
                         Sign in to {app.name} on{' '}
                         <a href={keyUrl} target="_blank" rel="noopener noreferrer" className="text-sky-300 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 rounded">
                           your Composio dashboard ↗
@@ -445,11 +445,11 @@ export const ConnectSheet: React.FC<ConnectSheetProps> = ({ app, composio, kwant
               )}
               <Step {...stepProps(3)} label={ready ? (app ? 2 : null) : app ? 3 : 2} title="Which bots get it?">
                 {!pickedLoaded ? (
-                  <p className="flex items-center gap-2 text-[11px] text-zinc-400">
+                  <p className="flex items-center gap-2 text-meta text-zinc-400">
                     <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> Checking which bots have it…
                   </p>
                 ) : kwants.length === 0 ? (
-                  <p className="text-[11px] text-zinc-400">{spaceName} has no bots yet. Make one first, then come back.</p>
+                  <p className="text-meta text-zinc-400">{spaceName} has no bots yet. Make one first, then come back.</p>
                 ) : fold ? (
                   <>
                     <div className="flex flex-col items-start gap-1" data-sheet-who>
@@ -463,7 +463,7 @@ export const ConnectSheet: React.FC<ConnectSheetProps> = ({ app, composio, kwant
                             ))}
                           </span>
                         )}
-                        <p className="min-w-0 text-xs text-zinc-200" aria-live="polite" data-sheet-who-line>
+                        <p className="min-w-0 text-meta text-zinc-200" aria-live="polite" data-sheet-who-line>
                           {whoLine}
                         </p>
                       </div>
@@ -486,8 +486,8 @@ export const ConnectSheet: React.FC<ConnectSheetProps> = ({ app, composio, kwant
                 ) : (
                   chips
                 )}
-                {!fold && <p className="text-[11px] text-zinc-400">{whoLine}</p>}
-                <p className="text-[11px] text-zinc-300" data-sheet-one-connection>
+                {!fold && <p className="text-meta text-zinc-400">{whoLine}</p>}
+                <p className="text-meta text-zinc-300" data-sheet-one-connection>
                   Composio is one connection: the bots that get it can use every app on it{app ? `, not only ${app.name}` : ''}.
                 </p>
               </Step>
@@ -700,15 +700,15 @@ export const AppsAccounts: React.FC<AppsAccountsProps> = (p) => {
 
   return (
     <div className="space-y-6" data-apps-accounts>
-      <p className="text-xs text-zinc-400">
+      <p className="text-meta text-zinc-400">
         The apps your bots can use, and the AI they think with.
       </p>
 
       <div role="status" aria-live="polite">
         {notice && (
           <p
-            className={`flex items-start gap-2 px-3 py-2 rounded-lg border text-xs ${
-              notice.tone === 'ok' ? 'border-teal-400/30 bg-teal-400/10 text-teal-100' : 'border-zinc-700 bg-zinc-900/60 text-zinc-200'
+            className={`flex items-start gap-2 px-3 py-2 rounded-lg border text-meta ${
+              notice.tone === 'ok' ? 'border-ok/30 bg-ok/10 text-ok' : 'border-zinc-700 bg-zinc-900/60 text-zinc-200'
             }`}
             data-apps-notice={notice.tone}
           >
@@ -719,7 +719,7 @@ export const AppsAccounts: React.FC<AppsAccountsProps> = (p) => {
       </div>
 
       {load.state === 'error' && (
-        <div role="alert" className="flex flex-wrap items-center gap-2 px-3 py-2.5 rounded-xl border border-rose-500/30 bg-rose-500/10 text-xs text-rose-200" data-apps-error>
+        <div role="alert" className="flex flex-wrap items-center gap-2 px-3 py-2.5 rounded-xl border border-bad/30 bg-bad/10 text-meta text-bad" data-apps-error>
           <AlertTriangle size={14} className="shrink-0" aria-hidden="true" />
           <span className="flex-1 min-w-0">Couldn’t load your apps and accounts. {load.text}</span>
           <button type="button" className={quietBtn} onClick={() => (setLoad({ state: 'loading' }), reload())}>
@@ -728,7 +728,7 @@ export const AppsAccounts: React.FC<AppsAccountsProps> = (p) => {
         </div>
       )}
       {load.state === 'token' && (
-        <div className="flex flex-wrap items-center gap-2 px-3 py-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 text-xs text-amber-100" data-apps-token>
+        <div className="flex flex-wrap items-center gap-2 px-3 py-2.5 rounded-xl border border-warn/30 bg-warn/10 text-meta text-warn" data-apps-token>
           <span className="flex-1 min-w-0">Only you can see apps and accounts. Confirm it’s you to see them.</span>
           <button type="button" className={quietBtn} onClick={requestPersonToken}>
             Confirm it’s you
@@ -742,7 +742,7 @@ export const AppsAccounts: React.FC<AppsAccountsProps> = (p) => {
           <h3 id="apps-title" className={sectionTitle}>
             Apps
           </h3>
-          {composio?.added && <span className="text-[11px] text-zinc-500">Through Composio</span>}
+          {composio?.added && <span className="text-meta text-zinc-500">Through Composio</span>}
         </div>
         <ul className="grid grid-cols-2 sm:grid-cols-3 gap-2" aria-busy={load.state === 'loading'}>
           {APP_TILES.map((t) => {
@@ -761,11 +761,11 @@ export const AppsAccounts: React.FC<AppsAccountsProps> = (p) => {
                   <span className="flex items-center gap-2 w-full min-w-0">
                     <AppMark name={t.name} size={30} tint={t.tint} />
                     <span className="min-w-0">
-                      <span className="block text-xs font-medium text-zinc-100 truncate">{t.name}</span>
-                      <span className="block text-[11px] text-zinc-500 line-clamp-2" title={t.blurb}>{t.blurb}</span>
+                      <span className="block text-meta font-medium text-zinc-100 truncate">{t.name}</span>
+                      <span className="block text-meta text-zinc-500 line-clamp-2" title={t.blurb}>{t.blurb}</span>
                     </span>
                   </span>
-                  <span className={`mt-auto text-[11px] font-medium ${connected ? 'text-ok' : unknowable ? 'text-zinc-300' : 'text-sky-300'}`} data-tile-state={connected ? 'connected' : unknowable ? 'unknown' : 'connect'}>
+                  <span className={`mt-auto text-meta font-medium ${connected ? 'text-ok' : unknowable ? 'text-zinc-300' : 'text-sky-300'}`} data-tile-state={connected ? 'connected' : unknowable ? 'unknown' : 'connect'}>
                     {load.state === 'loading' ? 'Checking…' : connected ? '✓ Connected · Choose bots' : unknowable ? 'Sign in or choose bots' : 'Connect'}
                     <span className="sr-only"> {t.name}</span>
                   </span>
@@ -774,7 +774,7 @@ export const AppsAccounts: React.FC<AppsAccountsProps> = (p) => {
             );
           })}
         </ul>
-        {data && !composio && <p className="text-[11px] text-zinc-400">This server can’t connect apps yet. Update kwant to connect them here.</p>}
+        {data && !composio && <p className="text-meta text-zinc-400">This server can’t connect apps yet. Update kwant to connect them here.</p>}
       </section>
 
       {/* Another app: built in, through Composio and the public list, one row per app */}
@@ -808,7 +808,7 @@ export const AppsAccounts: React.FC<AppsAccountsProps> = (p) => {
             AI accounts
           </h3>
           {needs > 0 && (
-            <span className="text-[11px] font-medium text-amber-300" data-ai-needs>
+            <span className="text-meta font-medium text-warn" data-ai-needs>
               {needs} {needs === 1 ? 'needs' : 'need'} you
             </span>
           )}
@@ -841,7 +841,7 @@ export const AppsAccounts: React.FC<AppsAccountsProps> = (p) => {
           className="group rounded-xl border border-zinc-800 scroll-mt-4"
           data-manage-accounts
         >
-          <summary className="flex items-center gap-2 min-h-[44px] px-3 cursor-pointer list-none text-xs font-medium text-zinc-300 hover:text-zinc-100 rounded-xl focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500">
+          <summary className="flex items-center gap-2 min-h-[44px] px-3 cursor-pointer list-none text-meta font-medium text-zinc-300 hover:text-zinc-100 rounded-xl focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500">
             <ChevronRight size={14} className="transition-transform group-open:rotate-90 motion-reduce:transition-none" aria-hidden="true" />
             Sign-ins and settings
             <span className="font-normal text-zinc-500">· add an account or an API key</span>
@@ -861,8 +861,8 @@ export const AppsAccounts: React.FC<AppsAccountsProps> = (p) => {
         <summary className="flex items-center gap-2 min-h-[44px] px-3 cursor-pointer list-none rounded-xl focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500">
           <ChevronRight size={14} className="shrink-0 text-zinc-400 transition-transform group-open:rotate-90 motion-reduce:transition-none" aria-hidden="true" />
           <span className="min-w-0">
-            <span className="block text-xs font-medium text-zinc-200">Advanced</span>
-            <span className="block text-[11px] text-zinc-500">Tool servers (MCP), Telegram, notes from bots, and where logins are kept</span>
+            <span className="block text-meta font-medium text-zinc-200">Advanced</span>
+            <span className="block text-meta text-zinc-500">Tool servers (MCP), Telegram, notes from bots, and where logins are kept</span>
           </span>
         </summary>
         {advancedOpen && <div className="px-1 sm:px-3 pb-3" data-settings-connections>{p.advanced(() => void reload().then(() => openApp(null)))}</div>}

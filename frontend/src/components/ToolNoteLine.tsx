@@ -7,7 +7,7 @@ import { ToolNoteMeta, chatLineParts } from '../toolNotes';
 export const ToolNoteLine: React.FC<{ meta: ToolNoteMeta; botName: string; messageId?: string; flash?: boolean; onOpen?: (noteId: string) => void }> = ({ meta, botName, messageId, flash = false, onOpen }) => {
   const [before, after] = chatLineParts(botName, meta);
   return (
-    <div data-message-id={messageId} className={`flex items-start gap-2 pl-11 pr-4 py-1 rounded-lg text-[12.5px] leading-snug text-zinc-400 ${flash ? 'bg-sky-500/10' : ''}`} data-tool-note-line={meta.note_id}>
+    <div data-message-id={messageId} className={`flex items-start gap-2 pl-11 pr-4 py-1 rounded-lg text-meta leading-snug text-zinc-400 ${flash ? 'bg-sky-500/10' : ''}`} data-tool-note-line={meta.note_id}>
       <StickyNote size={13} className="mt-[3px] shrink-0 text-zinc-500" aria-hidden="true" />
       <p className="min-w-0 break-words">
         {before}

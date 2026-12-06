@@ -186,9 +186,10 @@ fn test_turn_input_format_system_prompt_with_and_without_team_context() {
     assert!(!solo_prompt.contains("Active Team Alignment"));
     assert!(!solo_prompt.contains("[Teammates in this chat]"));
     assert!(!solo_prompt.contains("Your soul"));
-    assert!(solo_prompt.contains("[Current date]"));
+    // With the prompt, so the system prompt stays cached from one minute to the next
+    assert!(!solo_prompt.contains("[Current date]"));
     let year = chrono::Local::now().format("%Y").to_string();
-    assert!(solo_prompt.contains(&year));
+    assert!(input_solo.turn_prompt().contains("[Current date]") && input_solo.turn_prompt().contains(&year));
 
     let mut with_soul = input_solo.clone();
     with_soul.kwant.soul = "  Calm and wry; loves a good diagram.  ".into();

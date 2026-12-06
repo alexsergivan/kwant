@@ -37,13 +37,13 @@ import { editorProps } from '../escape';
 import type { MessageTarget } from './DoneDetail';
 
 const smallBtn =
-  'inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
+  'inline-flex items-center gap-1 px-2 py-1 rounded-md text-meta font-medium border transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
 const quietBtn = `${smallBtn} border-zinc-700/70 bg-zinc-800/70 text-zinc-200 hover:bg-zinc-700`;
-const rowSmallBtn = smallBtn.replace('text-[11px]', 'text-xs sm:text-[11px]');
-const rowQuietBtn = quietBtn.replace('text-[11px]', 'text-xs sm:text-[11px]');
+const rowSmallBtn = smallBtn.replace('text-meta', 'text-meta sm:text-meta');
+const rowQuietBtn = quietBtn.replace('text-meta', 'text-meta sm:text-meta');
 const inputClass =
-  'w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-zinc-100 placeholder-zinc-600 focus:border-sky-500 focus:outline-none transition-colors';
-const labelClass = 'block text-xs font-medium text-zinc-400 mb-1';
+  'w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-meta text-zinc-100 placeholder-zinc-600 focus:border-sky-500 focus:outline-none transition-colors';
+const labelClass = 'block text-meta font-medium text-zinc-400 mb-1';
 
 /** The "Posts in" choice that keeps a routine in the thread it was set up in. */
 const IN_THREAD = '__thread__';
@@ -71,11 +71,11 @@ export interface RoutineFocus {
 // 26d: `waiting` and `needs_you` take the amber the steps list already uses for an ask; no new colours.
 const TONE: Record<RunTone, string> = {
   running: 'bg-sky-500/10 text-sky-300 border-sky-500/20',
-  ok: 'bg-teal-400/10 text-ok border-teal-400/20',
-  error: 'bg-rose-500/10 text-rose-300 border-rose-500/20',
+  ok: 'bg-ok/10 text-ok border-ok/20',
+  error: 'bg-bad/10 text-bad border-bad/20',
   skipped: 'bg-zinc-700/30 text-zinc-400 border-zinc-700',
-  waiting: 'bg-amber-500/10 text-amber-300 border-amber-500/20',
-  needs_you: 'bg-amber-500/10 text-amber-300 border-amber-500/20',
+  waiting: 'bg-warn/10 text-warn border-warn/20',
+  needs_you: 'bg-warn/10 text-warn border-warn/20',
   // 28f: the person's own no is grey, as 28a's "You said no" mark in the chat.
   said_no: 'bg-zinc-700/30 text-zinc-300 border-zinc-500/40',
   // routine-answered-later: the person answered the run's question after it ended; calm, like "You said no".
@@ -96,7 +96,7 @@ const StatusBadge: React.FC<{ status: string; error?: string | null; answeredLat
   const st = runRowState({ status, error, answered_later: answeredLater }, wait);
   const quiet = inHistory && st.tone === 'running';
   return (
-    <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium border ${TONE[st.tone]}`} data-run-badge={st.tone}>
+    <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-meta font-medium border ${TONE[st.tone]}`} data-run-badge={st.tone}>
       {st.tone === 'running' && <Loader2 size={9} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />}
       {quiet ? <span className="sr-only">{st.label}</span> : st.label}
     </span>
@@ -106,7 +106,7 @@ const StatusBadge: React.FC<{ status: string; error?: string | null; answeredLat
 /** On a routine added from one kwant suggested (Automation Discovery). */
 export const SuggestedBadge: React.FC = () => (
   <span
-    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium border bg-sky-500/10 text-sky-200 border-sky-500/25"
+    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-meta font-medium border bg-sky-500/10 text-sky-200 border-sky-500/25"
     title="You added this from a suggestion, after you asked for it on a regular rhythm."
   >
     <Sparkles size={9} aria-hidden="true" />
@@ -260,7 +260,7 @@ export const RoutineForm: React.FC<{
               role="radio"
               aria-checked={s.type === t.id}
               onClick={() => setS({ type: t.id })}
-              className={`min-h-10 sm:min-h-0 py-1.5 sm:py-1 rounded-md text-[11px] font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 ${s.type === t.id ? 'bg-sky-500/15 text-sky-200' : 'text-zinc-500 hover:text-zinc-300'}`}
+              className={`min-h-10 sm:min-h-0 py-1.5 sm:py-1 rounded-md text-meta font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 ${s.type === t.id ? 'bg-sky-500/15 text-sky-200' : 'text-zinc-500 hover:text-zinc-300'}`}
             >
               {t.label}
             </button>
@@ -316,7 +316,7 @@ export const RoutineForm: React.FC<{
             ) : (
               <div>
                 <span id={id('tz-label')} className="text-meta text-zinc-500">Time zone</span>
-                <div className="min-h-11 sm:min-h-[34px] flex items-center gap-2 text-sm sm:text-xs" title={s.tz} role="group" aria-labelledby={id('tz-label')} data-tz-row>
+                <div className="min-h-11 sm:min-h-[34px] flex items-center gap-2 text-ui sm:text-meta" title={s.tz} role="group" aria-labelledby={id('tz-label')} data-tz-row>
                   <span className="text-zinc-100">{zoneLabel(s.tz)}</span>
                   {zoneOffset(s.tz) && <span className="text-zinc-400">{zoneOffset(s.tz)}</span>}
                   <button
@@ -345,7 +345,7 @@ export const RoutineForm: React.FC<{
                     type="button"
                     aria-pressed={on}
                     onClick={() => setS({ weekdays: on ? s.weekdays.filter((w) => w !== d.id) : [...s.weekdays, d.id] })}
-                    className={`min-h-11 sm:min-h-0 px-1 sm:px-2 py-1 rounded-md text-[11px] font-medium border transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 ${
+                    className={`min-h-11 sm:min-h-0 px-1 sm:px-2 py-1 rounded-md text-meta font-medium border transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 ${
                       on ? 'border-sky-500/50 bg-sky-500/15 text-sky-200' : 'border-zinc-800 text-zinc-500 hover:text-zinc-300'
                     }`}
                   >
@@ -354,7 +354,7 @@ export const RoutineForm: React.FC<{
                 );
               })}
             </div>
-            <span className="hidden sm:block w-px h-[18px] mx-1 bg-white/[0.14]" aria-hidden="true" />
+            <span className="hidden sm:block w-px h-[18px] mx-1 bg-ink/[0.14]" aria-hidden="true" />
             {(() => {
               const on = sameDays(s.weekdays, WORK_WEEK);
               return (
@@ -363,7 +363,7 @@ export const RoutineForm: React.FC<{
                   aria-pressed={on}
                   aria-label="Weekdays, Monday to Friday"
                   onClick={() => !on && setS({ weekdays: [...WORK_WEEK] })}
-                  className={`self-start min-h-11 sm:min-h-0 px-3.5 sm:px-2 py-1 rounded-md text-[11px] font-medium border transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 ${
+                  className={`self-start min-h-11 sm:min-h-0 px-3.5 sm:px-2 py-1 rounded-md text-meta font-medium border transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 ${
                     on ? 'border-sky-500/50 bg-sky-500/15 text-sky-200' : 'border-dashed border-zinc-700 text-zinc-300 hover:text-zinc-100'
                   }`}
                   data-weekdays-chip
@@ -386,7 +386,7 @@ export const RoutineForm: React.FC<{
                     type="button"
                     aria-pressed={on}
                     onClick={() => setS({ monthDays: on ? s.monthDays.filter((x) => x !== d) : sortMonthDays([...s.monthDays, d]) })}
-                    className={`min-h-[32px] rounded-md text-[11px] font-medium border transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 ${
+                    className={`min-h-[32px] rounded-md text-meta font-medium border transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 ${
                       on ? 'border-sky-500/50 bg-sky-500/15 text-sky-200' : 'border-zinc-800 text-zinc-500 hover:text-zinc-300'
                     }`}
                   >
@@ -400,7 +400,7 @@ export const RoutineForm: React.FC<{
                 onClick={() =>
                   setS({ monthDays: s.monthDays.includes('last') ? s.monthDays.filter((x) => x !== 'last') : sortMonthDays([...s.monthDays, 'last']) })
                 }
-                className={`col-span-4 min-h-[32px] rounded-md text-[11px] font-medium border transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 ${
+                className={`col-span-4 min-h-[32px] rounded-md text-meta font-medium border transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 ${
                   s.monthDays.includes('last') ? 'border-sky-500/50 bg-sky-500/15 text-sky-200' : 'border-zinc-800 text-zinc-500 hover:text-zinc-300'
                 }`}
               >
@@ -430,7 +430,7 @@ export const RoutineForm: React.FC<{
       </fieldset>
 
       <div className="pt-3 border-t border-zinc-800" data-routine-who>
-        <div className="min-h-11 sm:min-h-[34px] flex items-center gap-2 text-sm sm:text-xs" data-routine-who-line>
+        <div className="min-h-11 sm:min-h-[34px] flex items-center gap-2 text-ui sm:text-meta" data-routine-who-line>
           {!fixedKwantId && who && <ModernAvatar role={who.avatar_sprite} name={who.name} size={20} kwantId={who.id} />}
           <span className="min-w-0 break-words text-zinc-100">{whoWords}</span>
           <button
@@ -472,7 +472,7 @@ export const RoutineForm: React.FC<{
       </div>
 
       {!hideEnabled && (
-        <label className="flex items-center gap-2 text-[11px] text-zinc-300">
+        <label className="flex items-center gap-2 text-meta text-zinc-300">
           <input type="checkbox" checked={f.enabled} onChange={(e) => setF({ ...f, enabled: e.target.checked })} className="accent-sky-500" />
           Enabled
         </label>
@@ -481,15 +481,15 @@ export const RoutineForm: React.FC<{
       {children}
 
       {error && (
-        <p className="text-[11px] text-rose-400 flex items-center gap-1.5" role="alert">
+        <p className="text-meta text-bad flex items-center gap-1.5" role="alert">
           <AlertTriangle size={12} /> {error}
         </p>
       )}
       <div className="flex justify-end gap-2">
-        <button type="button" onClick={onCancel} className="px-3 py-1.5 rounded-lg text-xs font-medium text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800 transition-colors">
+        <button type="button" onClick={onCancel} className="px-3 py-1.5 rounded-lg text-meta font-medium text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800 transition-colors">
           Cancel
         </button>
-        <button type="submit" disabled={saving} className="px-3.5 py-1.5 rounded-lg text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 transition-colors disabled:opacity-50">
+        <button type="submit" disabled={saving} className="px-3.5 py-1.5 rounded-lg text-meta font-medium text-white bg-sky-600 hover:bg-sky-700 transition-colors disabled:opacity-50">
           {saving ? 'Saving…' : submitLabel ?? (initial ? 'Save routine' : 'Create routine')}
         </button>
       </div>
@@ -538,7 +538,7 @@ export const RunRow: React.FC<{
   const note = routineRunNote(r);
   const link = 'kw-focus kw-hit inline-flex items-center gap-0.5 rounded font-semibold text-info hover:text-sky-200';
   return (
-    <li className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-zinc-400" data-run-row={r.id} data-run-state={st.tone}>
+    <li className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-meta text-zinc-400" data-run-row={r.id} data-run-state={st.tone}>
       <StatusBadge status={r.status} error={r.error} answeredLater={r.answered_later} wait={wait} inHistory />
       <span>{formatWhen(r.started_at)}</span>
       <span className="text-zinc-400">{runTriggerLabel(r.trigger)}</span>
@@ -568,7 +568,7 @@ export const RunRow: React.FC<{
           Open result <ChevronRight size={11} aria-hidden="true" />
         </button>
       )}
-      {note && <span className={`basis-full min-w-0 [overflow-wrap:anywhere] ${note.quiet ? 'text-zinc-400' : 'text-rose-300/90'}`}>{note.text}</span>}
+      {note && <span className={`basis-full min-w-0 [overflow-wrap:anywhere] ${note.quiet ? 'text-zinc-400' : 'text-bad/90'}`}>{note.text}</span>}
     </li>
   );
 };
@@ -593,9 +593,9 @@ const RunHistory: React.FC<{
       cancelled = true;
     };
   }, [routineId, tick]);
-  if (error) return <p className="text-[11px] text-rose-400" role="alert">{error}</p>;
-  if (!runs) return <p className="text-[11px] text-zinc-500" role="status">Loading runs…</p>;
-  if (runs.length === 0) return <p className="text-[11px] text-zinc-500">No runs yet.</p>;
+  if (error) return <p className="text-meta text-bad" role="alert">{error}</p>;
+  if (!runs) return <p className="text-meta text-zinc-500" role="status">Loading runs…</p>;
+  if (runs.length === 0) return <p className="text-meta text-zinc-500">No runs yet.</p>;
   return (
     <ol className="space-y-1" aria-label="Run history">
       {runs.map((r) => (
@@ -713,10 +713,10 @@ export const RoutineRow: React.FC<{
         </label>
         <div className="flex-1 min-w-0">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <span className={`text-xs font-medium break-words ${routine.enabled ? 'text-zinc-100' : 'text-zinc-400'}`}>{routine.name}</span>
+            <span className={`text-meta font-medium break-words ${routine.enabled ? 'text-zinc-100' : 'text-zinc-400'}`}>{routine.name}</span>
             {routine.origin === 'discovery' && <SuggestedBadge />}
             {pausedPill ? (
-              <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium border bg-zinc-700/30 text-zinc-300 border-zinc-500/40" data-routine-paused>
+              <span className="inline-flex items-center px-1.5 py-0.5 rounded text-meta font-medium border bg-zinc-700/30 text-zinc-300 border-zinc-500/40" data-routine-paused>
                 Paused
               </span>
             ) : (
@@ -725,12 +725,12 @@ export const RoutineRow: React.FC<{
           </div>
           {/* Routines setup F: what it does, then when it runs next, then the schedule, bot and place. */}
           {what.line && (
-            <p className={`text-xs leading-[18px] truncate ${routine.enabled ? 'text-zinc-200' : 'text-zinc-400'}`} title={routine.instructions} data-routine-what>
+            <p className={`text-meta leading-[18px] truncate ${routine.enabled ? 'text-zinc-200' : 'text-zinc-400'}`} title={routine.instructions} data-routine-what>
               {what.line}
               {what.more ? ' …' : ''}
             </p>
           )}
-          <p className="text-[11px] text-zinc-400" data-routine-next>
+          <p className="text-meta text-zinc-400" data-routine-next>
             {routine.enabled ? (
               <>
                 Next <span className="text-zinc-100 font-medium">{formatWhen(routine.next_run_at)}</span>
@@ -740,7 +740,7 @@ export const RoutineRow: React.FC<{
             )}
             {lastRan && <span className="hidden sm:inline"> · last ran {lastRan}{lastResult}</span>}
           </p>
-          <p className="text-[11px] text-zinc-500 break-words">
+          <p className="text-meta text-zinc-500 break-words">
             <span title={routine.schedule_text || undefined}>{scheduleWords(routine.schedule, routine.schedule_text)}</span>
             {kwantName ? ` · ${kwantName}` : ''} · {placeLabel}
             {lastRan && <span className="sm:hidden"> · last ran {lastRan}{lastResult}</span>}
@@ -762,16 +762,16 @@ export const RoutineRow: React.FC<{
           type="button"
           disabled={busy}
           onClick={() => removal.start((leaving) => continuityApi.removeRoutine(routine.id, leaving))}
-          className={`${rowSmallBtn} ${rowBtn} border-zinc-700/70 bg-zinc-800/70 text-zinc-300 hover:text-rose-200`}
+          className={`${rowSmallBtn} ${rowBtn} border-zinc-700/70 bg-zinc-800/70 text-zinc-300 hover:text-bad`}
         >
           <Trash2 size={11} aria-hidden="true" /> Delete
         </button>
-        {notice && <span className="col-span-4 text-[11px] text-zinc-400" role="status">{notice}</span>}
+        {notice && <span className="col-span-4 text-meta text-zinc-400" role="status">{notice}</span>}
         {highlight && !!focusPause && routine.enabled && !notice && (
-          <span className="col-span-4 text-[11px] text-sky-200" role="status">Turn the switch off to pause it.</span>
+          <span className="col-span-4 text-meta text-sky-200" role="status">Turn the switch off to pause it.</span>
         )}
       </div>
-      {(error ?? removal.error) && <p className="pl-9 text-[11px] text-rose-400" role="alert">{error ?? `Couldn’t delete it: ${removal.error}`}</p>}
+      {(error ?? removal.error) && <p className="pl-9 text-meta text-bad" role="alert">{error ?? `Couldn’t delete it: ${removal.error}`}</p>}
       {open && (
         <div id={historyId} className="pl-9 pt-1">
           <RunHistory routine={routine} tick={tick} waits={waits} onOpenRunResult={onOpenRunResult} onOpenRunCard={onOpenRunCard} />
@@ -866,7 +866,7 @@ export const RoutinesPanel: React.FC<{
       {/* Routines setup B: with nothing saved, the empty card below leads; the top row only shows over a list. */}
       {showTop && (
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-          <p className="text-[11px] text-zinc-500 leading-relaxed">A routine has a bot do something on a schedule. Its answer lands where you chose.</p>
+          <p className="text-meta text-zinc-500 leading-relaxed">A routine has a bot do something on a schedule. Its answer lands where you chose.</p>
           {editing !== 'new' && (
             <button
               type="button"
@@ -886,7 +886,7 @@ export const RoutinesPanel: React.FC<{
       )}
 
       {loadError && (
-        <div className="flex items-center justify-between gap-2 bg-rose-500/10 border border-rose-500/20 text-rose-300 px-3 py-2 rounded-lg text-xs" role="alert">
+        <div className="flex items-center justify-between gap-2 bg-bad/10 border border-bad/20 text-bad px-3 py-2 rounded-lg text-meta" role="alert">
           <span>{loadError}</span>
           <button type="button" onClick={reload} className={quietBtn}>
             <RefreshCw size={12} /> Retry
@@ -894,21 +894,21 @@ export const RoutinesPanel: React.FC<{
         </div>
       )}
       {!routines && !loadError && (
-        <p className="flex items-center gap-2 text-xs text-zinc-400" role="status">
+        <p className="flex items-center gap-2 text-meta text-zinc-400" role="status">
           <Loader2 size={14} className="animate-spin motion-reduce:animate-none" /> Loading routines…
         </p>
       )}
       {missing && (
-        <p className="text-[11px] text-amber-200 bg-amber-500/10 border border-amber-500/20 rounded-lg px-3 py-2" role="status">
+        <p className="text-meta text-warn bg-warn/10 border border-warn/20 rounded-lg px-3 py-2" role="status">
           That routine no longer exists. It may have been undone or deleted.
         </p>
       )}
       {empty && editing !== 'new' && (
-        <div className="rounded-2xl border border-dashed border-white/[0.12] px-6 py-7 flex flex-col items-center text-center gap-3" data-routines-empty>
+        <div className="rounded-2xl border border-dashed border-ink/[0.12] px-6 py-7 flex flex-col items-center text-center gap-3" data-routines-empty>
           <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-accent-soft text-sky-200" aria-hidden="true">
             <CalendarClock size={20} />
           </span>
-          <p className="text-sm leading-[21px] text-zinc-200 max-w-[420px]">
+          <p className="text-ui leading-[21px] text-zinc-200 max-w-[420px]">
             A routine has a bot do something for you on a schedule, like checking competitors' prices every Monday.
           </p>
           <button
@@ -916,7 +916,7 @@ export const RoutinesPanel: React.FC<{
             onClick={() => setEditing('new')}
             disabled={kwants.length === 0}
             data-routine-new
-            className="inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-xl bg-accent-gradient kw-hover-deepen px-4 text-sm font-semibold text-white disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 focus-visible:ring-offset-2 focus-visible:ring-offset-[#120e26] sm:h-9 sm:w-auto"
+            className="inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-xl bg-accent-gradient kw-hover-deepen px-4 text-ui font-semibold text-white disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 focus-visible:ring-offset-2 focus-visible:ring-offset-panel sm:h-9 sm:w-auto"
           >
             <Plus size={15} aria-hidden="true" /> New routine
           </button>
