@@ -182,6 +182,10 @@ async fn may_listen(state: &AppState, link: &CustomerLink) -> bool {
     if link.state != db::ON || link.kwant_id.is_none() {
         return false;
     }
+    // Away P1a: a space moved to a server answers its customers there, not here as well
+    if let Ok(Some(_)) = state.db.space_moved_to(&crate::db::spaces::SpaceId::new(&link.space_id)).await {
+        return false;
+    }
     !same_as_persons_bot(state, &link.space_id, link.bot_id).await
 }
 
