@@ -1,7 +1,7 @@
 //! The made kit's server actions (pa12 L4, plan section 2): `answer`, `vote`, `draw`,
 //! `timer_start`/`timer_stop`, `lock`/`unlock`, `turn_next`/`turn_skip`, `reveal`, `step` and
 //! `adjust`, beside L2's `put`/`take_back` in [`super::collections`], and pa12-money's
-//! `split_add`/`settle` in [`super::money`]. A spec only configures these (its `actions` and
+//! `split_add`/`settle`/`undo_paid` in [`super::money`]. A spec only configures these (its `actions` and
 //! `steps`); it can never name a new one.
 //!
 //! Everything that needs judgement is worked out on the box: an answer's score against the spec's
@@ -31,9 +31,9 @@ use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use serde_json::{json, Map, Value};
 
 /// The actions a guest may send (beside L2's `put` and `take_back`).
-pub const GUEST: &[&str] = &["answer", "vote", "split_add", "settle"];
+pub const GUEST: &[&str] = &["answer", "vote", "split_add", "settle", "undo_paid"];
 /// The actions the host may send (beside L2's `put`).
-pub const HOST: &[&str] = &["draw", "timer_start", "timer_stop", "lock", "unlock", "turn_next", "turn_skip", "reveal", "step", "adjust", "split_add", "settle"];
+pub const HOST: &[&str] = &["draw", "timer_start", "timer_stop", "lock", "unlock", "turn_next", "turn_skip", "reveal", "step", "adjust", "split_add", "settle", "undo_paid"];
 
 /// The spec's `actions` keys.
 pub const CONFIGS: &[&str] = &["answer", "vote", "draw", "timer", "turns", "reveal", "split"];
