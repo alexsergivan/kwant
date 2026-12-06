@@ -627,7 +627,21 @@ struct Seen {
     /// Attached iframe sessions, oldest first; a detached one is removed.
     frames: Vec<String>,
     top_frame: Option<String>,
+    /// What the app frame's field guard (versions.rs PRELUDE) reported to the page before the
+    /// page dropped the frame: `"password"`, `"input"`, `"frame"`, `"attachShadow"`, … (#1627).
+    /// CSP directive names the frame also posts are left to [`Seen::csp`].
+    guard: Vec<String>,
 }
+
+/// The page-world binding the guard's reports reach the check through, and the script that
+/// forwards them: only a `violation` from a sandboxed (`null`-origin) child frame, the same
+/// messages frame.ts acts on, so what the check reports is what made the page drop the frame.
+const GUARD_BINDING: &str = "__kwntCheckGuard";
+const GUARD_LISTEN: &str = r#"addEventListener("message",function(e){var d=e.data;if(e.source===window||e.origin!=="null"||!d||typeof d!=="object"||d.type!=="violation")return;try{__kwntCheckGuard(String(d.what).slice(0,60))}catch(x){}},true);"#;
+/// What the guard posts, as opposed to a CSP directive name (`script-src`, `connect-src`, …).
+const GUARD_WHATS: &[&str] =
+    &["password", "input", "frame", "guard", "designMode", "attachShadow", "setHTMLUnsafe", "parseHTMLUnsafe", "open", "write", "writeln", "createPolicy"];
+const GUARD_KEEP: usize = 20;
 
 type Shared = Arc<StdMutex<Seen>>;
 
@@ -682,6 +696,8 @@ impl Browser {
         b.cdp.call("Page.enable", json!({}), None).await?;
         b.cdp.call("Log.enable", json!({}), None).await?;
         b.cdp.call("Runtime.enable", json!({}), None).await?;
+        b.cdp.call("Runtime.addBinding", json!({"name": GUARD_BINDING}), None).await?;
+        b.cdp.call("Page.addScriptToEvaluateOnNewDocument", json!({"source": GUARD_LISTEN}), None).await?;
         b.cdp.call("Fetch.enable", json!({"patterns": [{"urlPattern": "*"}]}), None).await?;
         b.cdp.call("Target.setAutoAttach", json!({"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true}), None).await?;
         let tree = b.cdp.call("Page.getFrameTree", json!({}), None).await?;
@@ -929,6 +945,14 @@ fn on_event(cdp: &Cdp, seen: &Shared, guest_origin: &str, v: &Value) {
             let (cdp, seen) = (cdp.clone(), seen.clone());
             tokio::spawn(async move { guard_target(&cdp, &seen, &child).await });
         }
+        // Only the page's own binding: an app frame is another target and never has it.
+        "Runtime.bindingCalled" if session.is_none() && p["name"] == GUARD_BINDING => {
+            let what = p["payload"].as_str().unwrap_or_default();
+            let mut s = lock(seen);
+            if GUARD_WHATS.contains(&what) && s.guard.len() < GUARD_KEEP {
+                s.guard.push(what.to_string());
+            }
+        }
         "Target.detachedFromTarget" => {
             if let Some(gone) = p["sessionId"].as_str() {
                 lock(seen).frames.retain(|f| f != gone);
@@ -1122,6 +1146,8 @@ async fn play(b: &Browser, guest: &GuestOrigin, tw_code: &str, leg: &Leg<'_>, ne
     Ok(())
 }
 
+const SENSITIVE: &str = "asks for a password or a payment card, which an app may never do";
+
 /// CK6/SE1/SE2: one distinct sentence per rule, first broken rule wins, and none of them echoes
 /// what the app showed or tried (a payload or a secret never reaches the card or a log).
 fn judge(seen: &Seen, snap: &Snapshot, spec: &Value) -> Result<(), String> {
@@ -1148,6 +1174,17 @@ fn judge(seen: &Seen, snap: &Snapshot, spec: &Value) -> Result<(), String> {
     if seen.modals > 0 {
         return Err("tried to open an alert, confirm, prompt or print box, which an app may not use".to_string());
     }
+    // #1627: the field guard removes the field and the page drops the frame, often before the
+    // frame finishes loading; the guard's own report names the cause, never "frame never loaded".
+    if seen.guard.iter().any(|w| w == "password") {
+        return Err(SENSITIVE.to_string());
+    }
+    if seen.guard.iter().any(|w| w == "guard") {
+        return Err("its frame's field guard couldn't start in the check's browser, so the app was never run".to_string());
+    }
+    if !seen.guard.is_empty() {
+        return Err("made a field, frame or page feature an app may not use, so the page stopped it".to_string());
+    }
     if snap.stopped {
         return Err("was stopped by the page (\"This app stopped\" showed)".to_string());
     }
@@ -1155,7 +1192,7 @@ fn judge(seen: &Seen, snap: &Snapshot, spec: &Value) -> Result<(), String> {
         return Err("app frame couldn't be read, so what it shows couldn't be checked".to_string());
     }
     if snap.sensitive {
-        return Err("asks for a password or a payment card, which an app may never do".to_string());
+        return Err(SENSITIVE.to_string());
     }
     if !secrets::secrets_in(&snap.text, spec).is_empty() || !secrets::short_secrets_in(&snap.text, spec).is_empty() {
         return Err("showed a secret on its own screen before the reveal".to_string());
@@ -1376,6 +1413,26 @@ mod tests {
         assert!(err.contains("security policy"), "{err}");
     }
 
+    #[test]
+    fn the_guards_password_report_is_the_password_sentence_even_with_no_frame_left() {
+        // #1627 CI: the guard removes a password/card field and the page drops the frame before it
+        // finishes loading; drive() judges with an empty snapshot then, and the guard's report wins.
+        let spec = json!({});
+        let no_frame = Snapshot { frame_read: true, ..Snapshot::default() };
+        let err = judge(&Seen { guard: vec!["input".into(), "password".into()], ..Seen::default() }, &no_frame, &spec).unwrap_err();
+        assert_eq!(err, SENSITIVE);
+        assert_eq!(judge(&Seen::default(), &Snapshot { sensitive: true, ..ok_snap() }, &spec).unwrap_err(), SENSITIVE);
+        // the guard outranks the page's generic "This app stopped"
+        let err = judge(&Seen { guard: vec!["attachShadow".into()], ..Seen::default() }, &Snapshot { stopped: true, ..ok_snap() }, &spec).unwrap_err();
+        assert!(err.contains("may not use, so the page stopped it"), "{err}");
+        // what the guard can post is all listed; a CSP directive name is not one of them
+        for w in ["password", "input", "frame", "guard", "designMode", "attachShadow", "setHTMLUnsafe", "parseHTMLUnsafe", "open", "write", "writeln", "createPolicy"] {
+            assert!(GUARD_WHATS.contains(&w), "{w}");
+            assert!(crate::pocket::made::versions::PRELUDE.contains(&format!("\"{w}\"")), "the prelude posts {w}");
+        }
+        assert!(!GUARD_WHATS.iter().any(|w| w.ends_with("-src")));
+    }
+
     fn ok_snap() -> Snapshot {
         Snapshot { text: String::new(), stopped: false, sensitive: false, frame_read: true }
     }
@@ -1391,6 +1448,8 @@ mod tests {
             (Seen { csp: 1, ..Seen::default() }, ok_snap()),
             (Seen { navigations: 1, ..Seen::default() }, ok_snap()),
             (Seen { modals: 1, ..Seen::default() }, ok_snap()),
+            (Seen { guard: vec!["input".into()], ..Seen::default() }, ok_snap()),
+            (Seen { guard: vec!["guard".into()], ..Seen::default() }, ok_snap()),
             (Seen::default(), Snapshot { stopped: true, ..ok_snap() }),
             (Seen::default(), Snapshot { frame_read: false, ..ok_snap() }),
             (Seen::default(), Snapshot { sensitive: true, ..ok_snap() }),
