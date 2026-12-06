@@ -552,21 +552,77 @@ fn tool_name(tool: &Value) -> &str {
     tool["function"]["name"].as_str().unwrap_or_default()
 }
 
-/// Splits a session's tools when their schemas are large: core kwnt tools first, then the
-/// person's own servers' tools and kwnt's others, in full while they fit `UPFRONT_TOOLS_CHARS`.
-/// The split depends only on the tools, so it is the same every turn and stays cached.
-fn tool_menu(all: Vec<Value>) -> ToolMenu {
+/// `tool`'s server and its own name in it: ("github", "create_issue") for `mcp__github__create_issue`.
+fn split_tool_name(tool: &str) -> (&str, &str) {
+    tool.strip_prefix("mcp__").and_then(|t| t.split_once("__")).unwrap_or(("", tool))
+}
+
+/// The tools' names by server, "kwnt_tools: bot_list, bot_create; github: create_issue": with each
+/// full name spelled out, kwnt's own 60 took 730 tokens of every call.
+fn names_by_server(tools: &[Value]) -> String {
+    let mut servers: Vec<(&str, Vec<&str>)> = Vec::new();
+    for (server, name) in tools.iter().map(|t| split_tool_name(tool_name(t))) {
+        match servers.iter_mut().find(|(s, _)| *s == server) {
+            Some((_, names)) => names.push(name),
+            None => servers.push((server, vec![name])),
+        }
+    }
+    servers.iter().map(|(s, names)| format!("{s}: {}", names.join(", "))).collect::<Vec<_>>().join("; ")
+}
+
+/// The full name of the tool a model asked `CALL_TOOL` for: as given, else the one deferred tool
+/// with that short name ("bot_list", or "kwnt_tools: bot_list" as the list writes it).
+fn full_tool_name<'a>(deferred: &'a [Value], asked: &'a str) -> &'a str {
+    let (server, short) = asked.split_once(':').map_or(("", asked), |(s, n)| (s.trim(), n.trim()));
+    let mut hits = deferred.iter().map(tool_name).filter(|full| {
+        let (s, n) = split_tool_name(full);
+        n == short && (server.is_empty() || s == server)
+    });
+    match (hits.next(), hits.next()) {
+        (Some(one), None) => one,
+        _ => asked,
+    }
+}
+
+/// The system prompt names tools that may not be in the turn's list (`routine_create`): asked for a
+/// daily reminder, a local 35B model looked for it in the manual and its folder for 25 calls, and gave up.
+fn say_where_the_rest_is(messages: &mut [Value]) {
+    let Some(first) = messages.first_mut().filter(|m| m["role"] == "system") else { return };
+    if let Some(text) = first["content"].as_str() {
+        first["content"] = json!(format!(
+            "{text}\n\n[Tools not in your list]\nA tool these notes name that isn't in your tool list (like `routine_create`) is yours too. \
+            Call {FIND_TOOLS} with its name to see its inputs, then run it with {CALL_TOOL}. Don't look for it anywhere else."
+        ));
+    }
+}
+
+/// What a `CALL_TOOL` call passes on. Some models write the inner arguments as a JSON string.
+fn wrapped_arguments(given: &Value) -> String {
+    let parsed = given.as_str().and_then(|s| serde_json::from_str::<Value>(s).ok());
+    let args = parsed.as_ref().unwrap_or(given);
+    if args.is_object() { args.to_string() } else { "{}".into() }
+}
+
+/// Splits a session's tools when their schemas are large: core kwnt tools and those `prompt` (the
+/// turn's own, not the system text) names come in full, then the person's own servers' tools while
+/// they fit `UPFRONT_TOOLS_CHARS`. kwnt's others are a lookup away: a mission's turn names
+/// `task_update`, a "hi" doesn't need it. The chat's earlier messages don't count, so the split is
+/// the same from turn to turn and stays cached.
+fn tool_menu(all: Vec<Value>, prompt: &str) -> ToolMenu {
     let size = |t: &Value| t.to_string().len();
     if all.iter().map(size).sum::<usize>() <= DEFER_TOOLS_ABOVE_CHARS {
         return ToolMenu { upfront: all, deferred: Vec::new() };
     }
     let self_prefix = format!("mcp__{}__", crate::mcp::SELF_SERVER_NAME);
-    let is_core = |t: &Value| tool_name(t).strip_prefix(&self_prefix).is_some_and(|n| CORE_SELF_TOOLS.contains(&n));
+    let words: std::collections::HashSet<&str> = prompt.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').collect();
+    let is_core = |t: &Value| {
+        tool_name(t).strip_prefix(&self_prefix).is_some_and(|n| CORE_SELF_TOOLS.contains(&n) || (n.contains('_') && words.contains(n)))
+    };
     let (core, rest): (Vec<Value>, Vec<Value>) = all.into_iter().partition(|t| is_core(t));
     let (theirs, ours): (Vec<Value>, Vec<Value>) = rest.into_iter().partition(|t| !tool_name(t).starts_with(&self_prefix));
     let mut menu = ToolMenu { upfront: core, deferred: Vec::new() };
     let mut budget = UPFRONT_TOOLS_CHARS;
-    for tool in theirs.into_iter().chain(ours) {
+    for tool in theirs {
         if size(&tool) <= budget && menu.deferred.is_empty() {
             budget -= size(&tool);
             menu.upfront.push(tool);
@@ -574,15 +630,16 @@ fn tool_menu(all: Vec<Value>) -> ToolMenu {
             menu.deferred.push(tool);
         }
     }
+    menu.deferred.extend(ours);
     if menu.deferred.is_empty() {
         return menu;
     }
-    let names = menu.deferred.iter().map(tool_name).collect::<Vec<_>>().join(", ");
+    let names = names_by_server(&menu.deferred);
     menu.upfront.push(json!({"type": "function", "function": {
         "name": FIND_TOOLS,
         "description": format!(
             "Look up tools that aren't listed in full, to see what they do and their inputs; then run one with \
-            {CALL_TOOL}. Search by words or exact names. Not listed in full: {names}."
+            {CALL_TOOL}. Search by words or exact names. Not listed in full, by server: {names}."
         ),
         "parameters": {"type": "object", "properties": {
             "query": {"type": "string", "description": "Words to search tool names and descriptions for, or exact tool names."}
@@ -615,8 +672,8 @@ fn find_tools(deferred: &[Value], raw_args: &str) -> String {
         .collect();
     hits.sort_by_key(|a| std::cmp::Reverse(a.0));
     if hits.is_empty() {
-        let names = deferred.iter().map(tool_name).collect::<Vec<_>>().join(", ");
-        return format!("No tool matches \"{query}\". Tools not listed in full: {names}.");
+        let names = names_by_server(deferred);
+        return format!("No tool matches \"{query}\". Tools not listed in full, by server: {names}.");
     }
     let found: Vec<&Value> = hits.into_iter().take(FIND_TOOLS_MAX).map(|(_, t)| &t["function"]).collect();
     format!("Call one with {CALL_TOOL} (name and arguments):\n{}", serde_json::to_string_pretty(&found).unwrap_or_default())
@@ -1084,6 +1141,8 @@ struct ChatRequest<'a> {
     max_tokens: i64,
     /// Model calls allowed this turn; each round of MCP tool calls costs one.
     max_calls: usize,
+    /// The turn's own prompt: tools it names are sent in full (see [`tool_menu`]).
+    prompt: &'a str,
     /// Stream the reply as it is written (rounds without tools only).
     stream: bool,
     /// Where each call is recorded; `None` records nothing.
@@ -1399,7 +1458,10 @@ impl ApiDriver {
         caller: &Caller,
         event_tx: &mpsc::Sender<RuntimeEvent>,
     ) -> Result<(String, usize, bool), ApiError> {
-        let menu = tool_menu(session.map(|s| s.openai_tools()).unwrap_or_default());
+        let menu = tool_menu(session.map(|s| s.openai_tools()).unwrap_or_default(), request.prompt);
+        if !menu.deferred.is_empty() {
+            say_where_the_rest_is(&mut messages);
+        }
         let tools = &turn_tools(&menu.upfront, request.url);
         let mut results = TurnResults::for_url(request.url);
         let mut wire_ids = WireIds::for_request(request.url, request.model);
@@ -1532,7 +1594,8 @@ impl ApiDriver {
                 let wrapped = (name == CALL_TOOL).then(|| serde_json::from_str::<Value>(&raw_args).unwrap_or_default());
                 if let Some(wrapped) = &wrapped {
                     name = wrapped["name"].as_str().filter(|n| ![FIND_TOOLS, CALL_TOOL, READ_RESULT].contains(n)).unwrap_or_default();
-                    raw_args = if wrapped["arguments"].is_object() { wrapped["arguments"].to_string() } else { "{}".into() };
+                    name = full_tool_name(&menu.deferred, name);
+                    raw_args = wrapped_arguments(&wrapped["arguments"]);
                 }
                 let raw_args = raw_args.as_str();
                 let shown_args = serde_json::from_str::<Value>(raw_args).unwrap_or_else(|_| json!(raw_args));
@@ -1643,6 +1706,7 @@ impl Driver for ApiDriver {
                 temperature: input.kwant.temperature,
                 max_tokens,
                 max_calls: mcp.map(|c| c.max_tool_iterations).unwrap_or(1),
+                prompt: &input.prompt,
                 stream: custom,
                 record: input.store.as_ref().filter(|_| !input.thread_id.is_empty()).map(|db| UsageSink {
                     db,
@@ -1708,7 +1772,7 @@ impl Driver for ApiDriver {
                     };
                     messages.push(json!({"role": role, "content": content}));
                 }
-                messages.push(json!({"role": "user", "content": input.prompt}));
+                messages.push(json!({"role": "user", "content": input.turn_prompt()}));
                 messages
             };
 
@@ -1997,6 +2061,7 @@ mod tests {
             temperature: 0.7,
             max_tokens: 100,
             max_calls: 1,
+            prompt: "",
             stream: false,
             record: None,
             turn_usage: Default::default(),
@@ -3024,7 +3089,7 @@ mod tests {
     #[test]
     fn small_tool_lists_are_sent_whole() {
         let tools = vec![fake_tool("mcp__echo__echo", "Echo", 10), fake_tool("mcp__kwnt_tools__routine_list", "List routines", 10)];
-        let menu = tool_menu(tools.clone());
+        let menu = tool_menu(tools.clone(), "hi");
         assert_eq!((menu.upfront, menu.deferred.len()), (tools, 0));
     }
 
@@ -3035,21 +3100,43 @@ mod tests {
         tools.push(fake_tool("mcp__github__create_issue", "Open a GitHub issue", 3000));
         tools.push(fake_tool("mcp__kwnt_tools__space_list", "List spaces", 3000));
         tools.push(fake_tool("mcp__kwnt_tools__memory_add", "Remember a fact", 3000));
-        let menu = tool_menu(tools.clone());
+        let menu = tool_menu(tools.clone(), "hi");
         let up: Vec<&str> = menu.upfront.iter().map(tool_name).collect();
-        assert_eq!(up, ["mcp__kwnt_tools__ask_user", "mcp__kwnt_tools__memory_add", "mcp__github__create_issue", "mcp__kwnt_tools__routine_create", FIND_TOOLS, CALL_TOOL]);
+        assert_eq!(up, ["mcp__kwnt_tools__ask_user", "mcp__kwnt_tools__memory_add", "mcp__github__create_issue", FIND_TOOLS, CALL_TOOL]);
         let down: Vec<&str> = menu.deferred.iter().map(tool_name).collect();
-        assert_eq!(down, ["mcp__kwnt_tools__space_list"]);
-        let find = &menu.upfront[4]["function"]["description"];
-        assert!(find.as_str().unwrap().contains("mcp__kwnt_tools__space_list"));
-        assert_eq!(tool_menu(tools).upfront, menu.upfront, "the same tools split the same way every turn");
+        assert_eq!(down, ["mcp__kwnt_tools__routine_create", "mcp__kwnt_tools__space_list"]);
+        let find = &menu.upfront[3]["function"]["description"];
+        assert!(find.as_str().unwrap().contains("kwnt_tools: routine_create, space_list."), "{find}");
+        assert_eq!(tool_menu(tools.clone(), "thanks").upfront, menu.upfront, "the same tools split the same way every turn");
+        // A turn whose prompt names a tool (a mission's "call task_update") gets it in full
+        let named = tool_menu(tools, "Put it on a schedule with `routine_create`.");
+        assert!(named.upfront.iter().any(|t| tool_name(t) == "mcp__kwnt_tools__routine_create"));
+
+        for given in [json!({"a": 1}), json!(r#"{"a": 1}"#)] {
+            assert_eq!(wrapped_arguments(&given), r#"{"a":1}"#);
+        }
+        assert_eq!(wrapped_arguments(&json!("nope")), "{}");
+
+        let mut messages = vec![json!({"role": "system", "content": "You are Lin."}), json!({"role": "user", "content": "hi"})];
+        say_where_the_rest_is(&mut messages);
+        let system = messages[0]["content"].as_str().unwrap();
+        assert!(system.starts_with("You are Lin.") && system.contains(FIND_TOOLS) && system.contains(CALL_TOOL), "{system}");
+
+        // The short names of that list work in a call; an unknown one stays as asked, to be refused
+        for asked in ["space_list", "kwnt_tools: space_list", "mcp__kwnt_tools__space_list"] {
+            assert_eq!(full_tool_name(&menu.deferred, asked), "mcp__kwnt_tools__space_list");
+        }
+        assert_eq!(full_tool_name(&menu.deferred, "github: space_list"), "github: space_list");
+        let twins = [fake_tool("mcp__a__list", "", 1), fake_tool("mcp__b__list", "", 1)];
+        assert_eq!(full_tool_name(&twins, "list"), "list", "two servers have it: it isn't guessed");
+        assert_eq!(full_tool_name(&twins, "b: list"), "mcp__b__list");
 
         let found = find_tools(&menu.deferred, r#"{"query": "spaces"}"#);
         assert!(found.starts_with("Call one with kwnt_call_tool") && found.contains("\"x\""), "{found}");
         let exact = find_tools(&menu.deferred, r#"{"query": "space_list"}"#);
         assert!(exact.contains("mcp__kwnt_tools__space_list"));
         let none = find_tools(&menu.deferred, r#"{"query": "weather"}"#);
-        assert!(none.starts_with("No tool matches") && none.contains("mcp__kwnt_tools__space_list"));
+        assert!(none.starts_with("No tool matches") && none.contains("space_list"));
         assert!(find_tools(&menu.deferred, "not json").starts_with("No tool matches"));
     }
 
