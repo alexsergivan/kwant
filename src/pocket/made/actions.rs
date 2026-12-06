@@ -496,19 +496,18 @@ fn vote_view(spec: &Value, state: &Value, viewer: &Viewer, now: DateTime<Utc>) -
 
 // ---- draw ----
 
-fn name_key(s: &str) -> String {
-    s.trim().to_lowercase()
-}
-
-/// `apart(i, j)` over these players, from the draw config's pairs of names.
+/// `apart(i, j)` over these players, from the draw config's pairs of names. Names match by
+/// [`words::name_key`], the key a pocket's names are unique by, so a guest who joins as "Ａｎａ"
+/// or "Ana" with a zero-width space is still the "Ana" of a pair (pa12 SE8).
 fn apart_fn<'a>(spec: &'a Value, players: &'a [&'a Player]) -> impl Fn(usize, usize) -> bool + 'a {
     let pairs: Vec<(String, String)> = config(spec, "draw")
         .and_then(|d| d["apart"].as_array())
-        .map(|a| a.iter().filter_map(|p| Some((name_key(p.get(0)?.as_str()?), name_key(p.get(1)?.as_str()?)))).collect())
+        .map(|a| a.iter().filter_map(|p| Some((words::name_key(p.get(0)?.as_str()?), words::name_key(p.get(1)?.as_str()?)))).collect())
         .unwrap_or_default();
+    let keys: Vec<String> = players.iter().map(|p| words::name_key(&p.name)).collect();
     move |i: usize, j: usize| {
-        let (a, b) = (name_key(&players[i].name), name_key(&players[j].name));
-        pairs.iter().any(|(x, y)| (*x == a && *y == b) || (*x == b && *y == a))
+        let (a, b) = (&keys[i], &keys[j]);
+        pairs.iter().any(|(x, y)| (x == a && y == b) || (x == b && y == a))
     }
 }
 
@@ -988,7 +987,11 @@ fn check_draw(spec: &Value) -> Result<(), String> {
         None | Some(Value::Null) => Ok(()),
         Some(Value::Array(a)) if a.len() <= MAX_APART => {
             for p in a {
-                let ok = p.as_array().is_some_and(|p| p.len() == 2 && p.iter().all(|n| n.as_str().is_some_and(|s| !s.trim().is_empty() && s.chars().count() <= 40)));
+                // Two names that are one name to a pocket ("Ana", "ＡＮＡ") aren't a pair (pa12 SE8)
+                let ok = p.as_array().is_some_and(|p| {
+                    let names: Vec<&str> = p.iter().filter_map(Value::as_str).collect();
+                    names.len() == 2 && p.len() == 2 && names.iter().all(|s| !s.trim().is_empty() && s.chars().count() <= 40) && words::name_key(names[0]) != words::name_key(names[1])
+                });
                 if !ok {
                     return Err("actions.draw: each apart entry is a pair of names, like [\"Ana\", \"Ben\"].".into());
                 }
