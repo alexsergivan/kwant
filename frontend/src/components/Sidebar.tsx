@@ -821,9 +821,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
         className="relative cursor-pointer basis-full order-last min-w-0 flex flex-wrap gap-x-1 pl-[42px] pr-1 -mt-0.5 text-meta leading-4 text-zinc-400"
       >
         {parts.map((x, i) => (
+          // B2b (Rigel N5): the dot ends the part before it, so a wrapped second line never starts with "·"
           <span key={x.k} className="whitespace-nowrap">
-            {i > 0 && <span className="text-zinc-500">· </span>}
             <span data-rollup-part={x.k} className={x.tone}>{x.text}</span>
+            {i < parts.length - 1 && <span className="text-zinc-500"> ·</span>}
           </span>
         ))}
       </span>
