@@ -285,6 +285,19 @@ mod tests {
     }
 
     #[test]
+    fn a_to_at_the_start_of_the_calendar_without_from_is_out_of_range() {
+        let today = NaiveDate::from_ymd_opt(2026, 11, 13).unwrap();
+        let ymd = |d: NaiveDate| d.format("%Y-%m-%d").to_string();
+        for to in [NaiveDate::MIN, NaiveDate::MIN + Duration::days(DEFAULT_DAYS - 1)] {
+            assert_eq!(window(&q(None, Some(&ymd(to)), None), today).unwrap_err(), "to is out of range", "{to}");
+        }
+        // 30 days in, the default window fits again; with `from` given there is nothing to subtract
+        let first = NaiveDate::MIN + Duration::days(DEFAULT_DAYS);
+        assert_eq!(window(&q(None, Some(&ymd(first)), None), today).unwrap().1, NaiveDate::MIN);
+        assert_eq!(window(&q(Some(&ymd(NaiveDate::MIN)), Some(&ymd(NaiveDate::MIN)), None), today).unwrap().2, NaiveDate::MIN);
+    }
+
+    #[test]
     fn couldnt_verify_items_read_as_what_and_why() {
         let v = serde_json::json!([{"what": "the login page", "why": "no browser"}, "a plain one", {"what": "", "why": ""}]);
         assert_eq!(couldnt_verify(&v), "the login page (no browser); a plain one");
