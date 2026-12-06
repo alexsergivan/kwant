@@ -547,8 +547,8 @@ async fn spec_mistakes_are_refused_with_one_plain_sentence() {
 }
 
 #[tokio::test]
-async fn with_pocket_make_off_a_made_pocket_cant_be_made() {
+async fn with_pocket_make_off_and_pocket_apps_on_a_made_pocket_cant_be_made_and_says_pocket_make_off() {
     let t = setup(false).await;
     let r = make(&t, spec()).await;
-    assert_eq!((r.status, r.body["error"].as_str()), (StatusCode::NOT_FOUND, Some("pocket_apps_off")), "{}", r.body);
+    assert_eq!((r.status, r.body["error"].as_str()), (StatusCode::NOT_FOUND, Some("pocket_make_off")), "{}", r.body);
 }
