@@ -8,14 +8,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased (0.11.1)
 
-### Added
-- Pocket apps you make can now count money: a custom app can have money and people fields and a shared-costs list, where guests add what they paid and kwant works out the balances and who pays whom, the same way as the Split kit, and whoever marked a payment paid (or the host) can undo it (behind Make your own) (#1593, #1597)
-
 ### Fixed
 - Telegram setup says what to do when the token check fails: how many seconds Telegram asks you to wait, to copy the whole token again from BotFather, or to check this computer's connection. When Telegram itself answers with an error, it no longer says your connection is the problem
 - When you've blocked your kwant bot in Telegram, the Telegram card now says so, and how to fix it: open the bot and tap Restart
 
 ## Unreleased
+
+### Added
+- Pocket apps you make can now count money: a custom app can have money and people fields and a shared-costs list, where guests add what they paid and kwant works out the balances and who pays whom, the same way as the Split kit, and whoever marked a payment paid (or the host) can undo it (behind Make your own) (#1593, #1597)
 
 ### Changed
 - `kwnt --help`, `kwnt serve --help` and `kwnt agents --help` say "kwant" and "bots" instead of "Kwants" and "kwants" (#1221)
