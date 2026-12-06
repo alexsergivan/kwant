@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 - When the server is briefly unwell, the first load no longer crashes on a failed bot list or shows bots without their teams: the bot, channel and team lists are tried again a few times, and if the bots or teams still can't load, the Bots section says "Couldn't load bots" or "Couldn't load teams" with a Retry button instead of "No bots yet"
+- While the bot list can't load, the New team dialog says "Couldn't load bots" with a Retry button instead of "No bots to add yet"
 
 ## [Mac 0.11.0] - 2026-12-05
 
