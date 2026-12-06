@@ -11,6 +11,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 - `kwnt --help`, `kwnt serve --help` and `kwnt agents --help` say "kwant" and "bots" instead of "Kwants" and "kwants" (#1221)
 
+### Fixed
+- Linux app: dictation can use the microphone, for the kwant on this computer
+- Linux app: the AppImage plays sounds, and no longer prints GStreamer errors
+- Linux app: with an NVIDIA card on Wayland, the app no longer closes at start on a recent WebKitGTK ("Error 71")
+
 ## [Mac 0.11.1] - 2026-12-06
 
 kwant 0.11.1: about a quarter fewer tokens in a bot's first message and renaming a conversation.
