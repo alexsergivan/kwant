@@ -131,6 +131,10 @@ export interface SidebarProps {
   kwants: Kwant[];
   channels: Channel[];
   teams: Team[];
+  /** /api/teams kept failing on the first load: the Bots section says so, with Retry, instead of showing no teams. */
+  teamsFailed?: boolean;
+  teamsRetrying?: boolean;
+  onRetryTeams?: () => void;
   selectedId: string;
   isChannel: boolean;
   selectedTeamId?: string | null;
@@ -283,6 +287,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   kwants,
   channels,
   teams = [],
+  teamsFailed = false,
+  teamsRetrying = false,
+  onRetryTeams,
   selectedId,
   isChannel,
   selectedTeamId,
@@ -1236,7 +1243,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {newMenu('Bots')}
           </div>
           <div className="mt-1 space-y-2">
-            {ownBots.length === 0 && teams.length === 0 && (
+            {teamsFailed && (
+              <div data-teams-failed role="status" className="px-2.5 py-1 text-meta text-zinc-500">
+                Couldn't load teams.{' '}
+                <button
+                  type="button"
+                  onClick={onRetryTeams}
+                  disabled={teamsRetrying || !onRetryTeams}
+                  aria-busy={teamsRetrying || undefined}
+                  className="font-medium text-zinc-300 underline underline-offset-2 rounded hover:text-zinc-100 disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+            {ownBots.length === 0 && teams.length === 0 && !teamsFailed && (
               <div className="px-2.5 py-1.5 text-meta text-zinc-500">No bots in {space.name} yet.</div>
             )}
             {groups.map((g) =>
