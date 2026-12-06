@@ -7,6 +7,9 @@
 //! 2. `site-src/docs-*.html` and `site-src/pocket-apps.html`: one entry per page (its description)
 //!    and one per `<h2>`/`<h3>` section, as plain text with the kwant.si link and anchor.
 //! 3. `frontend/src/whatsnew/<version>.json`: one entry per version and one per highlight.
+//! 4. `CHANGELOG.md`: one `changelog` entry per released `## [Mac X.Y.Z] - date` section (its
+//!    "kwant X.Y.Z: …" headline and the Added/Changed/Fixed lines, each cut to its bold lead or
+//!    first sentence). `Unreleased` is never in the manual.
 //!
 //! A bad registry entry fails the build, so a broken manual never ships.
 
@@ -25,6 +28,11 @@ const SUMMARY_WORDS: usize = 50;
 const TEXT_CHARS: usize = 1200;
 /// The Settings place What's new is in (the VersionCard), as the person sees it.
 const WHATS_NEW_PATH: [&str; 4] = ["Settings", "All spaces", "General", "What’s new"];
+/// A release-note line's limit (its bold lead or first sentence).
+const NOTE_WORDS: usize = 25;
+/// Screens a registry entry may name in `screens` besides its `screen_id`: a Settings address, a
+/// chat kind, a page, or a prefix ending in `*` (`settings/*`).
+const SCREENS: [&str; 7] = ["chat/general", "chat/channel", "chat/team", "chat/bot", "inbox", "board", "jar"];
 
 struct Out {
     id: String,
@@ -41,6 +49,10 @@ struct Out {
     tools: Vec<String>,
     kit: Option<String>,
     version: Option<String>,
+    date: Option<String>,
+    screens: Vec<String>,
+    /// A changelog entry's lines: (Added | Changed | Fixed, line).
+    notes: Vec<(String, String)>,
 }
 
 impl Out {
@@ -60,6 +72,9 @@ impl Out {
             tools: Vec::new(),
             kit: None,
             version: None,
+            date: None,
+            screens: Vec::new(),
+            notes: Vec::new(),
         }
     }
 }
@@ -69,10 +84,13 @@ pub fn build(manifest: &Path, out_file: &Path) {
     println!("cargo:rerun-if-changed=docs/manual");
     println!("cargo:rerun-if-changed=site-src");
     println!("cargo:rerun-if-changed=frontend/src/whatsnew");
+    println!("cargo:rerun-if-changed=CHANGELOG.md");
 
     let mut entries = registry(&manifest.join("docs/manual/features.json"));
     entries.extend(docs(&manifest.join("site-src")));
     entries.extend(whatsnew(&manifest.join("frontend/src/whatsnew")));
+    let site_sections = changelog_sections(&manifest.join("site-src/changelog.html"));
+    entries.extend(changelog(&manifest.join("CHANGELOG.md"), &site_sections));
 
     let mut seen = std::collections::HashSet::new();
     for e in &entries {
@@ -85,7 +103,7 @@ pub fn build(manifest: &Path, out_file: &Path) {
         let list = |v: &[String]| format!("&[{}]", v.iter().map(|s| format!("{s:?}")).collect::<Vec<_>>().join(", "));
         writeln!(
             code,
-            "    Entry {{ id: {:?}, kind: {:?}, title: {:?}, page: {:?}, summary: {:?}, text: {:?}, path: {}, url: {:?}, screen_id: {}, control_id: {}, keywords: {}, tools: {}, kit: {}, version: {} }},",
+            "    Entry {{ id: {:?}, kind: {:?}, title: {:?}, page: {:?}, summary: {:?}, text: {:?}, path: {}, url: {:?}, screen_id: {}, control_id: {}, keywords: {}, tools: {}, kit: {}, version: {}, date: {}, screens: {}, notes: &[{}] }},",
             e.id,
             e.kind,
             e.title,
@@ -100,6 +118,9 @@ pub fn build(manifest: &Path, out_file: &Path) {
             list(&e.tools),
             opt(&e.kit),
             opt(&e.version),
+            opt(&e.date),
+            list(&e.screens),
+            e.notes.iter().map(|(k, l)| format!("({k:?}, {l:?})")).collect::<Vec<_>>().join(", "),
         )
         .unwrap();
     }
@@ -151,6 +172,11 @@ fn registry(file: &Path) -> Vec<Out> {
         e.tools = strs("tools");
         e.kit = s("kit");
         assert_eq!(kind == "kit", e.kit.is_some(), "{}", at("kit entries name their kit, others none"));
+        e.screens = strs("screens");
+        for sc in &e.screens {
+            let ok = SCREENS.contains(&sc.as_str()) || sc == "settings/*" || sc == "settings/app" || sc.starts_with("settings/");
+            assert!(ok && !sc.contains(' '), "{}", at(&format!("screens: {sc} is a Settings address, settings/*, or one of {SCREENS:?}")));
+        }
         out.push(e);
     }
     out
@@ -431,5 +457,147 @@ fn whatsnew(dir: &Path) -> Vec<Out> {
             out.push(h);
         }
     }
+    out
+}
+
+// ── 4. CHANGELOG.md ───────────────────────────────────────────────────────────────────────
+
+/// GitHub's anchor for a CHANGELOG heading: `[Mac 0.10.6] - 2026-12-03` -> `mac-0106---2026-12-03`.
+fn github_anchor(heading: &str) -> String {
+    heading
+        .to_lowercase()
+        .chars()
+        .filter_map(|c| match c {
+            ' ' => Some('-'),
+            c if c.is_alphanumeric() || c == '-' || c == '_' => Some(c),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A release-note line as the manual keeps it: its bold lead (`**Meet Pip.** …` -> `Meet Pip.`),
+/// else its first sentence, without the trailing `(#1516)`, at most [`NOTE_WORDS`] words.
+fn note_line(bullet: &str) -> String {
+    let b = bullet.trim();
+    let lead = match b.strip_prefix("**").and_then(|r| r.split_once("**")) {
+        Some((bold, _)) => bold.trim().to_string(),
+        None => {
+            let no_refs = match b.rfind(" (#") {
+                Some(i) if b.ends_with(')') => &b[..i],
+                _ => b,
+            };
+            let no_refs = match no_refs.rfind(" (pa") {
+                Some(i) if no_refs.ends_with(')') => &no_refs[..i],
+                _ => no_refs,
+            };
+            match no_refs.find(". ") {
+                Some(i) => no_refs[..=i].to_string(),
+                None => no_refs.to_string(),
+            }
+        }
+    };
+    let plain = lead.replace('`', "");
+    let words: Vec<&str> = plain.split_whitespace().collect();
+    if words.len() <= NOTE_WORDS {
+        return words.join(" ");
+    }
+    format!("{}…", words[..NOTE_WORDS].join(" ").trim_end_matches([',', ';', ':']))
+}
+
+/// kwant.si/changelog's section for each version: (`0.10.6`, `new-0106`), read from each
+/// `<section id="new-…">` and its "New in X.Y.Z" kicker. Missing page: none.
+fn changelog_sections(file: &Path) -> Vec<(String, String)> {
+    let html = fs::read_to_string(file).unwrap_or_default();
+    let mut out = Vec::new();
+    for (i, _) in html.match_indices("<section id=\"new-") {
+        let rest = &html[i + "<section id=\"".len()..];
+        let Some(end) = rest.find('"') else { continue };
+        let id = &rest[..end];
+        let Some(k) = rest.find("New in ") else { continue };
+        let v: String = rest[k + "New in ".len()..].chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+        let v = v.trim_end_matches('.').to_string();
+        if !v.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+            out.push((v, id.to_string()));
+        }
+    }
+    out
+}
+
+/// A version's release notes link: its kwant.si/changelog section (`0.10.0` may be headed
+/// `0.10`), else its CHANGELOG.md heading on GitHub.
+fn changelog_url(version: &str, heading: &str, site: &[(String, String)]) -> String {
+    let short = version.strip_suffix(".0").unwrap_or(version);
+    match site.iter().find(|(v, _)| v == version || v == short) {
+        Some((_, id)) => format!("{SITE}/changelog#{id}"),
+        None => format!("{CHANGELOG}#{}", github_anchor(heading)),
+    }
+}
+
+fn changelog(file: &Path, site: &[(String, String)]) -> Vec<Out> {
+    let raw = fs::read_to_string(file).expect("CHANGELOG.md is in the kwant manual").replace("\r\n", "\n");
+    let mut out = Vec::new();
+    let mut cur: Option<Out> = None;
+    let mut section = String::new();
+    let mut bullet = String::new();
+    let flush_bullet = |cur: &mut Option<Out>, section: &str, bullet: &mut String| {
+        if let Some(e) = cur.as_mut() {
+            if !bullet.trim().is_empty() && ["Added", "Changed", "Fixed"].contains(&section) {
+                e.notes.push((section.to_string(), note_line(bullet)));
+            }
+        }
+        bullet.clear();
+    };
+    let finish = |cur: Option<Out>, out: &mut Vec<Out>| {
+        if let Some(mut e) = cur {
+            if e.summary.is_empty() {
+                // an old version with no headline: its first lines say what it was
+                e.summary = cut_words(&e.notes.iter().take(3).map(|(_, l)| format!("{}.", l.trim_end_matches('.'))).collect::<Vec<_>>().join(" "));
+            }
+            e.text = cut_chars(&e.notes.iter().map(|(_, l)| l.as_str()).collect::<Vec<_>>().join(" "), TEXT_CHARS * 2);
+            out.push(e);
+        }
+    };
+    for line in raw.lines() {
+        if let Some(h) = line.strip_prefix("## ") {
+            flush_bullet(&mut cur, &section, &mut bullet);
+            finish(cur.take(), &mut out);
+            section.clear();
+            // `## [Mac 0.10.6] - 2026-12-03`; Unreleased and anything else is left out
+            let Some(rest) = h.trim().strip_prefix("[Mac ") else { continue };
+            let Some((version, date)) = rest.split_once(']') else { continue };
+            let version = version.trim().to_string();
+            assert!(
+                version.split('.').count() == 3 && version.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())),
+                "CHANGELOG.md: {h:?} has no X.Y.Z version"
+            );
+            let date = date.trim().trim_start_matches('-').trim().to_string();
+            let url = changelog_url(&version, h.trim(), site);
+            let mut e = Out::new(format!("changelog-{version}"), "changelog", format!("kwant {version} release notes"), url);
+            e.page = "Changelog".into();
+            e.path = WHATS_NEW_PATH.iter().map(|s| s.to_string()).collect();
+            e.keywords = vec![format!("release notes {version}"), format!("changelog {version}")];
+            e.date = (!date.is_empty()).then_some(date);
+            e.version = Some(version);
+            cur = Some(e);
+            continue;
+        }
+        let Some(e) = cur.as_mut() else { continue };
+        if let Some(s) = line.strip_prefix("### ") {
+            flush_bullet(&mut cur, &section, &mut bullet);
+            section = s.trim().to_string();
+        } else if let Some(b) = line.strip_prefix("- ") {
+            flush_bullet(&mut cur, &section, &mut bullet);
+            bullet = b.to_string();
+        } else if line.starts_with("  ") && !bullet.is_empty() {
+            bullet.push(' ');
+            bullet.push_str(line.trim());
+        } else if section.is_empty() && e.summary.is_empty() && line.trim_start().starts_with("kwant ") {
+            let v = e.version.clone().unwrap_or_default();
+            let headline = line.trim().strip_prefix(&format!("kwant {v}:")).map(str::trim).unwrap_or(line.trim());
+            e.summary = cut_words(headline);
+        }
+    }
+    flush_bullet(&mut cur, &section, &mut bullet);
+    finish(cur.take(), &mut out);
     out
 }

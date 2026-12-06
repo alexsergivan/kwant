@@ -11,11 +11,12 @@ import { UndoNotice } from './UndoNotice';
 import { useUndoableDelete } from '../undoDelete';
 import { KIT_TOO_BIG, MAX_KIT_FILE_BYTES, PocketApiError, kitApi, pocketApi, type PocketCard, type SavedKit, type SavedKits } from '../pocketApi';
 import { MadeChips, MadeSection, madeView, useMadeApp } from './results/PocketMade';
+import { ShareButtons } from './PocketShareSheet';
 
 const btnBase =
   'inline-flex items-center justify-center gap-1.5 rounded-xl font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-300';
 const btnQuiet = `${btnBase} border border-sky-700/70 bg-surface-raised text-zinc-100 hover:bg-surface-overlay`;
-const btnSmall = `${btnQuiet} min-h-11 px-3 text-[14px] sm:min-h-9 sm:text-[13px]`;
+const btnSmall = `${btnQuiet} min-h-11 px-3 text-ui sm:min-h-9 sm:text-ui`;
 
 /** "{n} of 50 kits" once the box is nearly full (the last 10). */
 export const nearCap = (n: number, max: number) => (n >= max - 10 ? `${n} of ${max} kits` : null);
@@ -49,12 +50,18 @@ export const MadeCard: React.FC<{ pocket: PocketCard }> = ({ pocket }) => {
     <section className="flex flex-col gap-3 rounded-2xl border border-sky-800 bg-surface-raised p-4 shadow-card" aria-label={`${pocket.title}, pocket app`} data-made-card={pocket.code}>
       <header className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
-          <div className="text-2xs font-semibold text-sky-300">Pocket app · Made</div>
-          <h3 className="text-[17px] font-bold leading-6 text-zinc-50 sm:text-[15px]">{pocket.title}</h3>
+          <div className="text-meta font-semibold text-sky-300">Pocket app · Made</div>
+          <h3 className="text-body font-bold leading-6 text-zinc-50 sm:text-body">{pocket.title}</h3>
         </div>
         {app.versions && <MadeChips view={madeView(app.versions)} />}
       </header>
       <MadeSection code={pocket.code} app={app} joinUrl={join} />
+      {/* kg1b: Share and Try as a guest once a version is live; only these buttons are added (Iris owns the card's look). */}
+      {live !== null && (
+        <div className="flex flex-wrap gap-2" data-share-entry>
+          <ShareButtons pocket={{ code: pocket.code, title: pocket.title, kit: pocket.kit, opens_at: pocket.opens_at }} className={btnSmall} />
+        </div>
+      )}
     </section>
   );
 };
@@ -71,7 +78,7 @@ const KitRow: React.FC<{ kit: SavedKit; onMake: (k: SavedKit) => void; making: b
         </span>
         <div className="min-w-0">
           <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-            <span className="truncate text-[15px] font-bold text-zinc-50 sm:text-[14px]">{kit.title}</span>
+            <span className="truncate text-body font-bold text-zinc-50 sm:text-ui">{kit.title}</span>
             {kit.source === 'imported' && (
               <span className="kw-chip" data-chip="imported">
                 <Upload size={12} aria-hidden="true" />
@@ -79,7 +86,7 @@ const KitRow: React.FC<{ kit: SavedKit; onMake: (k: SavedKit) => void; making: b
               </span>
             )}
           </p>
-          <p className="text-[13px] text-zinc-400 sm:text-[12px]">
+          <p className="text-ui text-zinc-400 sm:text-meta">
             Version {kit.version} · {dayOf(kit.created_at)}
           </p>
         </div>
@@ -105,7 +112,7 @@ const KitRow: React.FC<{ kit: SavedKit; onMake: (k: SavedKit) => void; making: b
         </button>
       </div>
       {removal.error && (
-        <p role="alert" className="text-[13px] text-bad sm:basis-full">
+        <p role="alert" className="text-ui text-bad sm:basis-full">
           Couldn’t delete it: {removal.error}
         </p>
       )}
@@ -169,7 +176,7 @@ export const MyKits: React.FC<{ onMade?: (p: PocketCard) => void }> = ({ onMade 
   return (
     <section aria-labelledby="pocket-kits" className="space-y-2.5" data-my-kits>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 id="pocket-kits" className="text-[12px] font-semibold uppercase tracking-wider text-zinc-400">
+        <h2 id="pocket-kits" className="text-meta font-semibold text-zinc-400">
           My kits
           {cap && <span className="ml-2 font-normal normal-case tracking-normal text-zinc-400" data-kit-cap>{cap}</span>}
         </h2>
@@ -180,7 +187,7 @@ export const MyKits: React.FC<{ onMade?: (p: PocketCard) => void }> = ({ onMade 
         </label>
       </div>
       {msg && (
-        <p role={msg.kind === 'ok' ? 'status' : 'alert'} className={`flex items-start gap-2 text-[14px] sm:text-[13px] ${msg.kind === 'ok' ? 'text-ok' : 'text-bad'}`} data-kits-msg={msg.kind}>
+        <p role={msg.kind === 'ok' ? 'status' : 'alert'} className={`flex items-start gap-2 text-ui sm:text-ui ${msg.kind === 'ok' ? 'text-ok' : 'text-bad'}`} data-kits-msg={msg.kind}>
           {msg.kind === 'error' && <AlertTriangle size={15} className="mt-0.5 shrink-0" aria-hidden="true" />}
           {msg.text}
         </p>
@@ -194,7 +201,7 @@ export const MyKits: React.FC<{ onMade?: (p: PocketCard) => void }> = ({ onMade 
       )}
       {list === null ? (
         failed ? (
-          <p className="text-[14px] text-zinc-400" data-kits-error>
+          <p className="text-ui text-zinc-400" data-kits-error>
             {failed}
           </p>
         ) : (
@@ -203,7 +210,7 @@ export const MyKits: React.FC<{ onMade?: (p: PocketCard) => void }> = ({ onMade 
       ) : list.kits.length === 0 ? (
         <div className="flex items-center gap-3 rounded-2xl border border-dashed border-hairline-strong px-4 py-4" data-kits-empty>
           <ModernAvatar role="tally" name="tally" size={28} modelBadge={false} face="plain" />
-          <p className="text-[15px] text-zinc-200 sm:text-[14px]">No kits yet. Save a made app from its card, or import a kit file someone sent you.</p>
+          <p className="text-body text-zinc-200 sm:text-ui">No kits yet. Save a made app from its card, or import a kit file someone sent you.</p>
         </div>
       ) : (
         <ul className="grid gap-2.5" data-kits>

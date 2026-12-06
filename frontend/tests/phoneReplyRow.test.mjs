@@ -64,5 +64,6 @@ test('a 14 px avatar that needs you gets the 6 px dot, not the plate; 20-35 px g
   assert.doesNotMatch(big, /data-mood-dot/);
   assert.match(m.mark('needs_you', 20), /viewBox="1 1 5 5"/);
   assert.match(m.mark('needs_you', 36), /viewBox="0 0 7 7" width="14" height="14"/);
-  assert.match(read('src/components/ModernAvatar.tsx'), /<AvatarMoodMark mood=\{shownMood\} size=\{size\} \/>/);
+  // new look D: the buddy tile no longer draws the mark (its ring carries the state); the mark is kept for the scenes.
+  assert.doesNotMatch(read('src/components/ModernAvatar.tsx'), /<AvatarMoodMark /);
 });

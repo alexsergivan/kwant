@@ -30,11 +30,11 @@ export type PhoneInstallCase = 'prompt' | 'ios' | 'android' | 'insecure';
 
 
 const link =
-  'inline-flex items-center gap-1 text-[11px] text-sky-300 hover:text-sky-200 rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 max-md:min-h-[44px]';
+  'inline-flex items-center gap-1 text-meta text-sky-300 hover:text-sky-200 rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 max-md:min-h-[44px]';
 const rowBtn =
-  'flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-zinc-300 border border-zinc-700/60 bg-zinc-800/60 hover:bg-zinc-700/70 hover:text-zinc-100 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
+  'flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-meta font-medium text-zinc-300 border border-zinc-700/60 bg-zinc-800/60 hover:bg-zinc-700/70 hover:text-zinc-100 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
 const copyBtn =
-  'shrink-0 flex items-center justify-center gap-1.5 min-h-[36px] max-md:min-h-[44px] px-3 rounded-lg text-xs font-medium text-zinc-200 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
+  'shrink-0 flex items-center justify-center gap-1.5 min-h-[36px] max-md:min-h-[44px] px-3 rounded-lg text-meta font-medium text-zinc-200 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
 const inlineIcon = 'inline -mt-0.5 text-sky-300';
 
 const Ext: React.FC<{ href: string; children: React.ReactNode }> = ({ href, children }) => (
@@ -51,13 +51,13 @@ const Steps: React.FC<{ items: Array<{ title: React.ReactNode; detail?: React.Re
       <li key={i} className="flex gap-3">
         <span
           aria-hidden="true"
-          className="h-5 w-5 shrink-0 mt-px rounded-full bg-zinc-800 border border-zinc-700 text-[11px] font-semibold text-zinc-200 flex items-center justify-center"
+          className="h-5 w-5 shrink-0 mt-px rounded-full bg-zinc-800 border border-zinc-700 text-meta font-semibold text-zinc-200 flex items-center justify-center"
         >
           {i + 1}
         </span>
         <div className="flex-1 min-w-0 space-y-2">
-          <p className="text-xs font-medium text-zinc-200">{it.title}</p>
-          {it.detail && <div className="text-[11px] text-zinc-400 leading-relaxed">{it.detail}</div>}
+          <p className="text-meta font-medium text-zinc-200">{it.title}</p>
+          {it.detail && <div className="text-meta text-zinc-400 leading-relaxed">{it.detail}</div>}
           {it.body}
         </div>
       </li>
@@ -67,8 +67,8 @@ const Steps: React.FC<{ items: Array<{ title: React.ReactNode; detail?: React.Re
 
 const Note: React.FC<{ warn?: boolean; lead: React.ReactNode; children?: React.ReactNode }> = ({ warn, lead, children }) => (
   <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-4 space-y-3">
-    <p className="flex items-start gap-2 text-xs text-zinc-200 leading-relaxed">
-      {warn && <AlertTriangle size={14} className="mt-0.5 shrink-0 text-amber-300" aria-hidden="true" />}
+    <p className="flex items-start gap-2 text-meta text-zinc-200 leading-relaxed">
+      {warn && <AlertTriangle size={14} className="mt-0.5 shrink-0 text-warn" aria-hidden="true" />}
       <span>{lead}</span>
     </p>
     {children}
@@ -140,11 +140,11 @@ export const PhoneAppCardView: React.FC<PhoneAppCardViewProps> = (p) => {
           <button
             type="button"
             onClick={p.onInstall}
-            className="w-full flex items-center justify-center gap-1.5 min-h-[44px] px-4 rounded-lg text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500"
+            className="w-full flex items-center justify-center gap-1.5 min-h-[44px] px-4 rounded-lg text-meta font-medium text-white bg-sky-600 hover:bg-sky-700 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500"
           >
             <Download size={14} aria-hidden="true" /> Install
           </button>
-          <p className="text-[11px] text-zinc-400 leading-relaxed">Then open it from your Home Screen and turn on Notify me on this device, under Notifications below.</p>
+          <p className="text-meta text-zinc-400 leading-relaxed">Then open it from your Home Screen and turn on Notify me on this device, under Notifications below.</p>
         </div>
       );
     } else if (p.phoneCase === 'ios') {
@@ -170,7 +170,7 @@ export const PhoneAppCardView: React.FC<PhoneAppCardViewProps> = (p) => {
               { title: notifyHere },
             ]}
           />
-          <p className="text-[11px] text-zinc-400">No Add to Home Screen? Open this page in Safari.</p>
+          <p className="text-meta text-zinc-400">No Add to Home Screen? Open this page in Safari.</p>
         </div>
       );
     } else {
@@ -199,12 +199,12 @@ export const PhoneAppCardView: React.FC<PhoneAppCardViewProps> = (p) => {
           </>
         }
       >
-        <p className="text-[11px] text-zinc-400">To have it on your phone:</p>
+        <p className="text-meta text-zinc-400">To have it on your phone:</p>
         <ul className="space-y-2">
           <li className="flex gap-2">
             <span className="h-1 w-1 shrink-0 rounded-full bg-zinc-500 mt-1.5" aria-hidden="true" />
             <div className="space-y-0.5">
-              <p className="text-[11px] text-zinc-400 leading-relaxed">
+              <p className="text-meta text-zinc-400 leading-relaxed">
                 Run kwant on a server with an https address. Open that address on this computer, and this card shows a QR code for your phone.
               </p>
               <Ext href={PHONE_GUIDE_URL}>How to set it up</Ext>
@@ -213,7 +213,7 @@ export const PhoneAppCardView: React.FC<PhoneAppCardViewProps> = (p) => {
           <li className="flex gap-2">
             <span className="h-1 w-1 shrink-0 rounded-full bg-zinc-500 mt-1.5" aria-hidden="true" />
             <div className="space-y-0.5">
-              <p className="text-[11px] text-zinc-400 leading-relaxed">No server? Talk to your bots from your phone in Telegram.</p>
+              <p className="text-meta text-zinc-400 leading-relaxed">No server? Talk to your bots from your phone in Telegram.</p>
               <Ext href={TELEGRAM_GUIDE_URL}>Set up Telegram</Ext>
             </div>
           </li>
@@ -231,7 +231,7 @@ export const PhoneAppCardView: React.FC<PhoneAppCardViewProps> = (p) => {
           </>
         }
       >
-        <p className="text-[11px] text-zinc-400 leading-relaxed">
+        <p className="text-meta text-zinc-400 leading-relaxed">
           Put kwant behind an https proxy, then open the https address on this computer. This card then shows a QR code for your phone.
         </p>
         <Ext href={HTTPS_GUIDE_URL}>Set up https</Ext>
@@ -262,14 +262,14 @@ export const PhoneAppCardView: React.FC<PhoneAppCardViewProps> = (p) => {
                     readOnly
                     value={address}
                     onFocus={(e) => e.currentTarget.select()}
-                    className="flex-1 min-w-0 rounded-lg bg-zinc-950 border border-zinc-700 px-2.5 text-[11px] font-mono text-zinc-300"
+                    className="flex-1 min-w-0 rounded-lg bg-zinc-950 border border-zinc-700 px-2.5 text-meta font-mono text-zinc-300"
                   />
                   <button type="button" onClick={p.onCopy} className={copyBtn}>
                     {p.copied === 'yes' ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
                     {p.copied === 'yes' ? 'Copied' : 'Copy link'}
                   </button>
                 </div>
-                {p.copied === 'failed' && <p className="text-[11px] text-rose-300">Couldn’t copy. Select the link and copy it yourself.</p>}
+                {p.copied === 'failed' && <p className="text-meta text-bad">Couldn’t copy. Select the link and copy it yourself.</p>}
               </div>
             ),
           };
@@ -294,10 +294,10 @@ export const PhoneAppCardView: React.FC<PhoneAppCardViewProps> = (p) => {
           <Smartphone size={18} className="text-sky-300" aria-hidden="true" />
         </div>
         <div className="min-w-0">
-          <h4 id={PHONE_APP_TITLE} tabIndex={-1} className="text-sm font-semibold text-zinc-100 focus:outline-none">
+          <h4 id={PHONE_APP_TITLE} tabIndex={-1} className="text-ui font-semibold text-zinc-100 focus:outline-none">
             {phone ? 'Add kwant to your Home Screen' : 'Use kwant on your phone'}
           </h4>
-          <p className="text-[11px] text-zinc-400 leading-relaxed mt-0.5">
+          <p className="text-meta text-zinc-400 leading-relaxed mt-0.5">
             {phone
               ? 'No app store: it opens full screen from your Home Screen, like an app, and can notify you when a bot needs you.'
               : 'No app store: open it in your phone’s browser and add it to the Home Screen. It opens like an app and can notify you when a bot needs you.'}

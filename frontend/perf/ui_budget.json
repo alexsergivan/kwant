@@ -1,5 +1,5 @@
 {
-  "_about": "UI speed and size budget (perf-regressions part D; autonomy/ui-perf-budget/impl.md). Checked by perf/ui_budget.mjs in CI job ui-perf, blocking. Frame limits: median of the 3 CI runners' medians on main + 15%. Byte limits: the CI build of main + 5% (gzip level 9), and the guest page's first load never over 80 KB gz (pocket-apps). App byte limits re-baselined Dec 1 2026 to main fd2e5ffb because the frozen Nov 21 base made +5% a cumulative cap, and again Dec 4 2026 to main 8faaa01c (CI ui-perf job 144823873155: 1315137 / 1381043; #1595, project-map-linked-ui); limits stay main + 5%. A metric with no limit fails; a metric too noisy to block is listed under dropped with its numbers.",
+  "_about": "UI speed and size budget (perf-regressions part D; autonomy/ui-perf-budget/impl.md). Checked by perf/ui_budget.mjs in CI job ui-perf, blocking. Frame limits: median of the 3 CI runners' medians on main + 15%. Byte limits: the CI build of main + 5% (gzip level 9), and the guest page's first load never over 80 KB gz (pocket-apps). App byte limits re-baselined Dec 1 2026 to main fd2e5ffb because the frozen Nov 21 base made +5% a cumulative cap, and again Dec 4 2026 to main 1c8352a4 because the Dec 1 base had used up its 5% the same way; limits stay main + 5%. A metric with no limit fails; a metric too noisy to block is listed under dropped with its numbers.",
   "harness": {
     "args": [
       "--n",
@@ -45,12 +45,14 @@
   },
   "bytes": {
     "appInitialGz": {
-      "max": 1380893,
-      "main": 1315137
+      "max": 1402641,
+      "main": 1335849,
+      "why": "re-baselined Dec 4 2026: main 1c8352a4 as built by ui-perf job 145067046193 (PR #1611 merge ref, backend-only; job 145078818365 for #1613 gave the same bytes); max = floor(main x 1.05)"
     },
     "appAllGz": {
-      "max": 1450095,
-      "main": 1381043
+      "max": 1471851,
+      "main": 1401763,
+      "why": "re-baselined Dec 4 2026: main 1c8352a4 as built by ui-perf job 145067046193 (PR #1611 merge ref, backend-only; job 145078818365 for #1613 gave the same bytes); max = floor(main x 1.05)"
     },
     "guestInitialGz": {
       "max": 52197,

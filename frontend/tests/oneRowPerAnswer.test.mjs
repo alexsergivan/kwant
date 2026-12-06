@@ -36,7 +36,7 @@ const chip = (r) => {
   return c && { hidden: !!c[1], mark: c[2], cls: c[3], text: c[4] };
 };
 const GREY = /text-zinc-300 border-zinc-500\/40/;
-const AMBER = /text-amber-300 border-amber-500\/30/;
+const AMBER = /text-warn border-warn\/30/;
 
 // The 28h rig's reply: allowed, denied (old saved shape, command above its card) and unanswered.
 const RIG = () =>

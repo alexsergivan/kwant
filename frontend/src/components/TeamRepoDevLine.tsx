@@ -71,7 +71,7 @@ export const TeamRepoDevLine: React.FC<{ url: string; teamId?: string | null; sp
   const row = line === 'forge_connect' || line === 'forge_connected' ? teamRepoRow(state, url, teamId) : undefined;
   const forgeName = row?.forge ? FORGE_NAME[row.forge] : '';
   return (
-    <p className="text-[11px] text-zinc-400 mt-1" data-team-repo-dev={line} aria-live="polite">
+    <p className="text-meta text-zinc-400 mt-1" data-team-repo-dev={line} aria-live="polite">
       {line === 'connect' ? (
         <>
           Dev mode watches this repo.{' '}

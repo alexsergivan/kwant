@@ -222,12 +222,17 @@ fn builtins_pass_and_kwant_default_comes_first() {
     assert!(get("bmad").unwrap().available, "bmad comes right after kwant default and is available");
     assert!(get("openspec").unwrap().available, "openspec comes after bmad and is available");
     assert!(get("spec-kit").unwrap().available, "spec-kit is available");
-    // Superpowers is the one Framework still coming later: name-only until its adapter lands.
-    let later = get("superpowers").unwrap();
-    assert!(!later.available, "superpowers");
-    assert!(later.stages.is_empty() && later.roles.is_empty(), "superpowers is name-only");
-    assert!(later.source_line().ends_with("kwant is not affiliated"), "superpowers");
-    assert!(later.source.as_ref().unwrap().telemetry_off_env.contains_key("DO_NOT_TRACK"), "superpowers");
+    assert!(get("superpowers").unwrap().available, "superpowers is available");
+    // The built-ins not available yet: none, now every built-in is available. A name-only
+    // placeholder added later is checked by the loop.
+    let later: Vec<&str> = all.iter().filter(|m| !m.available).map(|m| m.id.as_str()).collect();
+    assert!(later.is_empty(), "{later:?}");
+    for m in all.iter().filter(|m| !m.available) {
+        let later = m.id.as_str();
+        assert!(m.stages.is_empty() && m.roles.is_empty(), "{later} is name-only");
+        assert!(m.source_line().ends_with("kwant is not affiliated"), "{later}");
+        assert!(m.source.as_ref().unwrap().telemetry_off_env.contains_key("DO_NOT_TRACK"), "{later}");
+    }
     // No outside name on kwant's own
     assert!(all.iter().filter(|m| m.source.is_none()).all(|m| !m.name.to_ascii_lowercase().contains("bmad")));
 }
@@ -290,6 +295,9 @@ fn kwnt_pack_check_passes_on_the_shipped_frameworks() {
     let (lines, ok) = packs::check_report(&root.join("spec-kit"));
     assert!(ok, "{lines:?}");
     assert_eq!(lines, ["ok: Framework spec-kit (Spec Kit): 4 roles, 9 stages, two paths"]);
+    let (lines, ok) = packs::check_report(&root.join("superpowers"));
+    assert!(ok, "{lines:?}");
+    assert_eq!(lines, ["ok: Framework superpowers (Superpowers): 3 roles, 5 stages, one path"]);
 }
 
 // df5: the BMad Method adapter, pinned to v7.1.0.
@@ -520,6 +528,97 @@ fn spec_kit_specify_numbers_the_folder_and_writes_feature_json_like_the_pinned_s
     assert!(constitution.contains("`.specify/memory/constitution.md`"));
 }
 
+// The Superpowers adapter, pinned to v7.0.2.
+
+const SUPERPOWERS_COMMIT: &str = "22f0b463e7a5e579904dd6211a520321035526f7";
+
+#[test]
+fn superpowers_is_pinned_and_says_where_it_comes_from() {
+    let sp = get("superpowers").unwrap();
+    assert!(sp.available);
+    assert_eq!(sp.name, "Superpowers");
+    assert_eq!(sp.best_for, "Disciplined build loops: tests first, a review between tasks.");
+    let source = sp.source.as_ref().unwrap();
+    assert_eq!(source.repo, "https://github.com/obra/superpowers");
+    assert_eq!(source.version, "v7.0.2");
+    assert_eq!(source.commit, SUPERPOWERS_COMMIT);
+    assert_eq!((source.license.as_str(), source.attribution.as_str()), ("MIT", "Jesse Vincent"));
+    assert!(source.trademark_note.contains("not endorsed by or affiliated with Jesse Vincent or Prime Radiant"));
+    // README "Telemetry": the visual companion's logo; these switches turn it off
+    assert_eq!(
+        source.telemetry_off_env,
+        BTreeMap::from([
+            ("DISABLE_TELEMETRY".to_string(), json!("1")),
+            ("DO_NOT_TRACK".to_string(), json!("1")),
+            ("SUPERPOWERS_DISABLE_TELEMETRY".to_string(), json!("true")),
+        ])
+    );
+    assert_eq!(sp.source_line(), "Compatible with Superpowers v7 · by Jesse Vincent · MIT · kwant is not affiliated");
+    // brainstorming and writing-plans commit their files here; .superpowers/ is ignored scratch
+    assert_eq!(sp.detect, ["docs/superpowers/"]);
+    assert_eq!(sp.files_line, "Writes its designs and plans in docs/superpowers/ in your repo.");
+    // Never "official"
+    let card = serde_json::to_string(&sp.card()).unwrap().to_ascii_lowercase();
+    assert!(!card.contains("official"), "{card}");
+    // The LICENSE is Superpowers' MIT notice, verbatim
+    let license = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("packs/methods/superpowers/LICENSE")).unwrap();
+    assert!(license.starts_with("MIT License\n\nCopyright (c) 2025 Jesse Vincent\n"), "{license}");
+}
+
+#[test]
+fn superpowers_steps_follow_the_pinned_chain_and_ask_the_person_where_superpowers_does() {
+    let sp = get("superpowers").unwrap();
+    // README "The Basic Workflow"; worktrees, TDD and verification are rules inside the steps
+    assert_eq!(sp.tracks.all, ["brainstorm", "plan", "build", "review", "finish"]);
+    assert_eq!(sp.tracks.fewer, None);
+    let gates: Vec<(&str, &str, &str)> = sp.stages.iter().map(|s| (s.id.as_str(), s.role_id.as_str(), s.gate.as_str())).collect();
+    assert_eq!(
+        gates,
+        [
+            ("brainstorm", "lead", "person"),
+            ("plan", "lead", "person"),
+            ("build", "dev", "auto"),
+            ("review", "reviewer", "auto"),
+            ("finish", "dev", "person"),
+        ]
+    );
+    let roles: Vec<(&str, &str)> = sp.roles.iter().map(|r| (r.role_id.as_str(), r.label.as_str())).collect();
+    assert_eq!(roles, [("lead", "Lead"), ("dev", "Builder"), ("reviewer", "Reviewer")]);
+    let credit = format!("at commit {SUPERPOWERS_COMMIT}.");
+    for s in &sp.stages {
+        // No literal artifact path: designs and plans carry a date and a name
+        assert!(s.artifact_path.is_none(), "{}", s.id);
+        assert!(!s.text.trim().is_empty() && s.text.len() <= MAX_STAGE_TEXT_BYTES, "{}", s.id);
+        assert!(s.text.trim_end().ends_with(&credit), "{}", s.id);
+        assert!(s.text.contains("Adapted from Superpowers v7.0.2 (MIT, Jesse Vincent): skills/"), "{}", s.id);
+        assert!(s.text.contains("End your reply with `Done:"), "{}", s.id);
+        // Vendored text only: no scripts, companion server, npx or plugin install at run time
+        assert!(s.text.contains("Don't run Superpowers' scripts, its visual companion server or `npx`"), "{}", s.id);
+        // Harness-only parts are plain steps: the text above the credit line names no subagent or Skill tool
+        let body = s.text.trim_end().rsplit_once("\n\n").unwrap().0;
+        for word in ["npm install", "/plugin install", "start-server.sh", "subagent", "Skill tool"] {
+            assert!(!body.contains(word), "{}: {word}", s.id);
+        }
+    }
+    let text = |id: &str| sp.stages.iter().find(|s| s.id == id).unwrap().text.clone();
+    assert!(text("brainstorm").contains("`docs/superpowers/specs/YYYY-MM-DD-<topic>-design.md`"));
+    assert!(text("brainstorm").contains("Nothing gets built until they approve it"));
+    assert!(text("plan").contains("`docs/superpowers/plans/YYYY-MM-DD-<feature-name>.md`"));
+    assert!(text("build").contains("No production code without a failing test first."));
+    assert!(text("build").contains("and start each one fresh"));
+    // A step that waits for the person's yes doesn't claim it in the reply that asks for it
+    for id in ["brainstorm", "plan"] {
+        assert!(text(id).contains("Until they say yes, end with that question and no Done line."), "{id}");
+        assert!(text(id).contains("approved` once they have."), "{id}");
+    }
+    // The README (served to bots by method_doc) doesn't claim kwant sets telemetry switches at run time
+    let readme = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("packs/methods/superpowers/README.md")).unwrap();
+    assert!(!readme.contains("Every run still sets") && !readme.contains("DO_NOT_TRACK"), "{readme}");
+    assert!(text("build").contains("No claim without fresh evidence"));
+    assert!(text("review").contains("read-only"));
+    assert!(text("finish").contains("Never merge"));
+}
+
 #[test]
 fn kwnt_pack_check_reports_a_broken_framework_folder() {
     let dir = tempfile::tempdir().unwrap();
@@ -537,14 +636,162 @@ fn kwnt_pack_check_reports_a_broken_framework_folder() {
     assert_eq!(lines.last().unwrap(), "1 problem; the Framework can't be used until they are fixed");
 }
 
+// df7b: repo_files, the Framework's own files a repo can get as a PR.
+
+fn with_repo_files(m: &mut Value, f: &mut BTreeMap<String, Vec<u8>>) {
+    m["repo_files"] = json!(["docs/config.toml", "docs/custom/.gitignore"]);
+    f.insert("repo/docs/config.toml".into(), b"[core]\n".to_vec());
+    f.insert("repo/docs/custom/.gitignore".into(), b"*.user.toml\n".to_vec());
+}
+
+#[test]
+fn repo_files_under_a_marker_and_present_pass() {
+    let (mut m, mut f) = good();
+    with_repo_files(&mut m, &mut f);
+    let method = check(&m, &f).unwrap();
+    assert_eq!(method.repo_files, ["docs/config.toml", "docs/custom/.gitignore"]);
+    // None is the default.
+    let (m, f) = good();
+    assert!(check(&m, &f).unwrap().repo_files.is_empty());
+}
+
+#[test]
+fn refuses_a_repo_file_outside_the_markers() {
+    refused(
+        |m, f| {
+            with_repo_files(m, f);
+            m["repo_files"] = json!(["docs/config.toml", "src/main.rs"]);
+            f.insert("repo/src/main.rs".into(), b"fn main() {}".to_vec());
+            f.remove("repo/docs/custom/.gitignore");
+        },
+        "repo_files src/main.rs isn't under one of the Framework's detect markers (docs/)",
+    );
+    // A marker is a folder, not a name prefix: docsx/ isn't under docs/.
+    refused(
+        |m, f| {
+            with_repo_files(m, f);
+            m["repo_files"] = json!(["docsx/a.md"]);
+            f.retain(|k, _| !k.starts_with("repo/"));
+            f.insert("repo/docsx/a.md".into(), b"x".to_vec());
+        },
+        "repo_files docsx/a.md isn't under one of the Framework's detect markers",
+    );
+    assert!(under_marker("_bmad/config.toml", "_bmad/") && under_marker("_bmad", "_bmad/") && !under_marker("_bmadx/a", "_bmad/"));
+    assert!(!under_marker("a", "") && !under_marker("a", "/"));
+}
+
+#[test]
+fn refuses_a_repo_file_missing_under_repo() {
+    refused(
+        |m, f| {
+            with_repo_files(m, f);
+            f.remove("repo/docs/config.toml");
+        },
+        "repo_files docs/config.toml is missing: add it as repo/docs/config.toml",
+    );
+}
+
+#[test]
+fn refuses_repo_files_that_arent_plain_or_are_listed_twice_or_left_out() {
+    for bad in ["../docs/x", "docs/../x", "/docs/x", "docs\\x", "C:docs/x", "docs/", "", "docs/./x"] {
+        refused(
+            |m, f| {
+                with_repo_files(m, f);
+                m["repo_files"] = json!([bad]);
+                f.retain(|k, _| !k.starts_with("repo/"));
+            },
+            "must be a relative file path in the repo, without ..",
+        );
+    }
+    refused(
+        |m, f| {
+            with_repo_files(m, f);
+            m["repo_files"] = json!(["docs/config.toml", "docs/config.toml", "docs/custom/.gitignore"]);
+        },
+        "repo_files names docs/config.toml twice",
+    );
+    refused(
+        |m, f| {
+            with_repo_files(m, f);
+            f.insert("repo/docs/extra.md".into(), b"x".to_vec());
+        },
+        "repo/docs/extra.md isn't listed in repo_files",
+    );
+    refused(
+        |m, f| {
+            with_repo_files(m, f);
+            f.insert("repo/docs/config.toml".into(), vec![0xff, 0xfe]);
+        },
+        "repo/docs/config.toml is not UTF-8 text",
+    );
+}
+
+#[test]
+fn refuses_repo_files_over_32_kb() {
+    refused(
+        |m, f| {
+            with_repo_files(m, f);
+            f.insert("repo/docs/config.toml".into(), vec![b'#'; MAX_REPO_FILES_BYTES]);
+        },
+        "together they must fit 32 KB",
+    );
+}
+
+#[test]
+fn bmad_ships_its_repo_files_and_only_bmad_does() {
+    let bmad = get("bmad").unwrap();
+    assert_eq!(bmad.repo_files, ["_bmad/config.toml", "_bmad/custom/.gitignore", "_bmad/render/.gitignore"]);
+    let (_, files) = BUILTIN_METHODS.iter().find(|(id, _)| *id == "bmad").unwrap();
+    let bytes = |p: &str| files.iter().find(|(f, _)| *f == format!("repo/{p}")).map(|(_, b)| *b).unwrap();
+    assert_eq!(bytes("_bmad/custom/.gitignore"), b"*.user.toml\n");
+    assert_eq!(bytes("_bmad/render/.gitignore"), b"*\n!.gitignore\n");
+    assert_eq!(
+        std::str::from_utf8(bytes("_bmad/config.toml")).unwrap(),
+        "[core]\noutput_folder = \"{project-root}/_bmad-output\"\n\n[modules.core-tools]\ndesign_system = \"\"\n\n[modules.method]\nrepo_topology = \"monorepo\"\n"
+    );
+    let total: usize = bmad.repo_files.iter().map(|p| bytes(p).len()).sum();
+    assert_eq!(total, 165);
+    for id in ["kwant", "openspec", "spec-kit", "superpowers"] {
+        assert!(get(id).unwrap().repo_files.is_empty(), "{id}");
+    }
+}
+
+#[test]
+fn kwnt_pack_check_reads_hidden_repo_files_but_no_other_hidden_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut m, mut f) = good();
+    with_repo_files(&mut m, &mut f);
+    for (path, bytes) in &f {
+        let p = dir.path().join(path);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, bytes).unwrap();
+    }
+    std::fs::write(dir.path().join(METHOD_FILE), serde_json::to_vec(&m).unwrap()).unwrap();
+    // A hidden file outside repo/ stays skipped, as before.
+    std::fs::write(dir.path().join(".DS_Store"), [0u8, 1, 2]).unwrap();
+    let (lines, ok) = packs::check_report(dir.path());
+    assert!(ok, "{lines:?}");
+    // A hidden file under repo/ that isn't listed is refused, like any other.
+    std::fs::write(dir.path().join("repo/docs/.env"), b"X=1").unwrap();
+    let (lines, ok) = packs::check_report(dir.path());
+    assert!(!ok && lines[0] == "problem: repo/docs/.env isn't listed in repo_files; list it or take it out", "{lines:?}");
+    std::fs::remove_file(dir.path().join("repo/docs/.env")).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("/etc/passwd", dir.path().join("repo/docs/.link")).unwrap();
+        let (lines, ok) = packs::check_report(dir.path());
+        assert!(!ok && lines[0] == "problem: repo/docs/.link is a link; a Framework holds only plain files", "{lines:?}");
+    }
+}
+
 #[test]
 fn refuse_id_and_stop_mode_say_why_plainly() {
     assert_eq!(refuse_id("kwant"), None);
     assert_eq!(refuse_id("bmad"), None);
-    assert_eq!(refuse_id("taskmaster").unwrap(), "There's no Framework called \"taskmaster\". Pick one of: kwant (kwant default), bmad (BMad Method), openspec (OpenSpec), spec-kit (Spec Kit).");
+    assert_eq!(refuse_id("taskmaster").unwrap(), "There's no Framework called \"taskmaster\". Pick one of: kwant (kwant default), bmad (BMad Method), openspec (OpenSpec), spec-kit (Spec Kit), superpowers (Superpowers).");
     assert_eq!(refuse_id("openspec"), None);
     assert_eq!(refuse_id("spec-kit"), None);
-    assert_eq!(refuse_id("superpowers").unwrap(), "Superpowers isn't available yet. Pick one of: kwant (kwant default), bmad (BMad Method), openspec (OpenSpec), spec-kit (Spec Kit).");
+    assert_eq!(refuse_id("superpowers"), None);
     for mode in STOP_MODES {
         assert_eq!(refuse_stop_mode(mode), None);
     }

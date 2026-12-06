@@ -51,6 +51,8 @@ const h = React.createElement;
 // The server: GET answers `getBody` (or 404 without a code when `mapRoute` is false); POST draw is counted.
 let getBody = { map: null };
 let mapRoute = true;
+// An older server answers the map route with the app's HTML fallback: 200, a web page, no JSON.
+let mapHtml = false;
 let drawStatus = 202;
 const PLACEHOLDER = { version: 1, project: { name: 'kwant' }, drawn: null, stale: null, updates: [], summary: '', parts: [], edges: [], deps: { registries: [], links: [] }, work: [] };
 const calls = [];
@@ -64,6 +66,7 @@ g.fetch = g.window.fetch = async (url, init = {}) => {
   if (u.includes('/dev/map')) {
     calls.push(`${method} ${u}`);
     if (!mapRoute) return json({}, 404);
+    if (mapHtml) return new Response('<!doctype html><html><body><div id="root"></div></body></html>', { status: 200, headers: { 'Content-Type': 'text/html' } });
     if (u.includes('/dev/map/linked')) {
       const body = init.body ? JSON.parse(init.body) : null;
       bodies.push(body);
@@ -622,4 +625,37 @@ test('a folder that’s gone: an amber "Folder missing" card with missing_why ve
     mounted.pop()();
     document.body.replaceChildren();
   }
+});
+
+test('a server that answers the map route with a web page (200, not JSON) hides the tab, like a 404; a real JSON null is still "no map yet"', async () => {
+  mapHtml = true;
+  try {
+    await m.map.mapStore.load('sp1');
+    const d = m.map.mapStore.get('sp1');
+    assert.equal(d.missing, true, 'an HTML 200 is a server without the map route');
+    assert.equal(d.map, null);
+    assert.equal(d.error, null);
+    await assert.rejects(m.map.mapApi.draw('sp1', null), (e) => e instanceof m.map.MapError && e.code === 'no_route' && e.status === 200);
+    m.deskStore._reset();
+    localStorage.setItem('kwnt.dev.intro.sp1', '1');
+    m.devStore.set('sp1', m.parseDevMode({ on: true, repo: 'alexsergivan/kwant', branch: 'main' }));
+    m.map.mapStore._reset();
+    const host = await render(h(m.DevDeskView, { spaceId: 'sp1', spaceName: 'kwant', now: NOW, bots: BOTS }));
+    assert.equal(host.querySelector('[data-dev-tab="map"]'), null, 'no Map tab with a Draw button that can never work');
+  } finally {
+    mapHtml = false;
+  }
+  m.map.mapStore._reset();
+  for (const body of [null, { map: null }]) {
+    getBody = body;
+    m.map.mapStore._reset();
+    await m.map.mapStore.load('sp1');
+    const d = m.map.mapStore.get('sp1');
+    assert.equal(d.missing, false, `JSON ${JSON.stringify(body)} is a server with the route`);
+    assert.equal(d.loaded, true);
+    assert.equal(d.map, null);
+    assert.equal(d.error, null);
+    assert.equal(m.map.mapView(d, true).kind, 'none');
+  }
+  getBody = { map: null };
 });
