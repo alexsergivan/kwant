@@ -138,6 +138,10 @@ test('first load: /api/kwants answering 500 every time does not crash the page',
   assert.equal(crashes.length, 0, `no render error (${String(crashes[0] ?? '').slice(0, 160)})`);
   assert.equal(hasBotList(host), true, 'the sidebar Bots section is on screen');
   assert.equal(host.textContent.includes('Something went wrong'), false, 'not the error page');
+  // The team loaded but its members could not: it must not look empty and offer "Add member" over no bots.
+  assert.equal(await waitFor(() => !!botsFailLine(host)), true, 'the bots failure line shows');
+  assert.equal(teamGroup(host), true, 'the team header still shows (real data)');
+  assert.equal(botNames(host).includes('Add member'), false, 'no "Add member" while the bots are failed');
 });
 
 test('first load: /api/kwants answering 200 with an object (not a list) does not crash the page', async () => {
