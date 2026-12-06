@@ -32,6 +32,13 @@ kwant 0.11.0: a new look with a Light theme, a pixel buddy for every bot, a tidi
 ### Security
 - Bot-made pocket apps can no longer write to a guest's clipboard or link to a phone, text-message or mail app (tel:, sms:, mailto: and the like); their check refuses such links (#1615)
 
+### Changed
+- **About a quarter fewer tokens in a bot's first message** on API accounts and your own model servers: tools a message doesn't need are listed by name, and the browser's instructions no longer repeat its tools'
+- The date and the notes for one message now go at the end of the request, so engines reuse what they already read. On a local model, a message sent a minute later made it read everything again
+
+### Fixed
+- Bots on API accounts and local models are told how to reach a tool that is only listed by name. A local model asked for a daily reminder looked for that tool in the manual until it ran out of calls
+
 ## [Mac 0.10.10] - 2026-12-05
 
 kwant 0.10.10: the message box's steps chip for two-path Frameworks and the Dev desk's Map tab working again with one repo.
