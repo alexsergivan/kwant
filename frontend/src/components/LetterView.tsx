@@ -37,24 +37,24 @@ import {
 } from '../letters';
 
 const actionBtn =
-  'inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[30px] px-3 py-1 rounded-lg text-xs font-medium transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
+  'inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[30px] px-3 py-1 rounded-lg text-meta font-medium transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
 const quietBtn = `${actionBtn} border border-zinc-700 bg-zinc-800/80 text-zinc-100 hover:bg-zinc-700 hover:border-zinc-600`;
 const primaryBtn = `${actionBtn} bg-sky-500 hover:bg-sky-400 text-zinc-950 font-semibold`;
 const input =
-  'w-full min-w-0 min-h-[36px] px-2.5 py-1.5 bg-zinc-950 border border-zinc-800 rounded-lg text-xs text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-sky-500';
-const sectionTitle = 'text-[11px] font-semibold text-zinc-500 uppercase tracking-wider';
+  'w-full min-w-0 min-h-[36px] px-2.5 py-1.5 bg-zinc-950 border border-zinc-800 rounded-lg text-meta text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-sky-500';
+const sectionTitle = 'text-meta font-semibold text-zinc-500';
 
 const STATE_TONE: Record<string, string> = {
-  confirmed: 'border-teal-400/30 bg-teal-400/10 text-teal-200',
-  uncertain: 'border-amber-500/40 bg-amber-500/15 text-amber-200',
+  confirmed: 'border-ok/30 bg-ok/10 text-ok',
+  uncertain: 'border-warn/40 bg-warn/15 text-warn',
   unconfirmed: 'border-zinc-700 bg-zinc-800 text-zinc-300',
   empty: 'border-zinc-800 bg-transparent text-zinc-500',
 };
 const BANNER_TONE = {
   sky: 'border-sky-500/30 bg-sky-500/10 text-sky-100',
-  emerald: 'border-teal-400/30 bg-teal-400/10 text-teal-100',
-  amber: 'border-amber-500/30 bg-amber-500/10 text-amber-100',
-  rose: 'border-rose-500/30 bg-rose-500/10 text-rose-100',
+  emerald: 'border-ok/30 bg-ok/10 text-ok',
+  amber: 'border-warn/30 bg-warn/10 text-warn',
+  rose: 'border-bad/30 bg-bad/10 text-bad',
 };
 
 const spin = 'animate-spin motion-reduce:animate-none';
@@ -152,14 +152,14 @@ export const AddLetterForm: React.FC<{ onCreated: (caseId: string) => void; onCa
   return (
     <form onSubmit={submit} className="rounded-xl border border-sky-500/30 bg-zinc-900/60 p-3 sm:p-4 space-y-3" aria-labelledby={`${id}-h`} data-add-letter>
       <div className="flex items-center justify-between gap-2">
-        <h3 id={`${id}-h`} className="text-sm font-semibold text-zinc-100">
+        <h3 id={`${id}-h`} className="text-ui font-semibold text-zinc-100">
           Add a letter
         </h3>
         <button type="button" onClick={onCancel} aria-label="Close" className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800">
           <X size={14} />
         </button>
       </div>
-      <p className="text-xs text-zinc-400">
+      <p className="text-meta text-zinc-400">
         Photograph each page, or pick up to {MAX_LETTER_PAGES} photos or PDFs of one letter (PNG, JPEG, WebP or PDF). It’s read into a case with the deadline and a reply draft. Nothing is sent to anyone.
       </p>
 
@@ -189,10 +189,10 @@ export const AddLetterForm: React.FC<{ onCreated: (caseId: string) => void; onCa
                   <FileText size={28} aria-hidden="true" />
                 </div>
               )}
-              <p className="text-[11px] text-zinc-300 truncate" title={p.file.name}>
+              <p className="text-meta text-zinc-300 truncate" title={p.file.name}>
                 {i + 1}. {p.file.name}
               </p>
-              <p className="text-[11px] text-zinc-500">
+              <p className="text-meta text-zinc-500">
                 {fileKind(p.file.type, p.file.name)} · {formatBytes(p.file.size)}
                 {p.attachmentId ? ' · uploaded' : phase === 'uploading' && p.progress > 0 ? ` · ${Math.round(p.progress * 100)}%` : ''}
               </p>
@@ -213,7 +213,7 @@ export const AddLetterForm: React.FC<{ onCreated: (caseId: string) => void; onCa
       <div role="status" aria-live="polite">
         {(error || problem) && (
           <p
-            className={`flex items-start gap-1.5 text-xs break-words ${error?.calm ? 'px-3 py-2 rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-100' : 'text-rose-300'}`}
+            className={`flex items-start gap-1.5 text-meta break-words ${error?.calm ? 'px-3 py-2 rounded-lg border border-warn/30 bg-warn/10 text-warn' : 'text-bad'}`}
             data-letter-error={error?.calm ? 'busy' : 'invalid'}
           >
             {!error?.calm && <AlertTriangle size={13} className="mt-px shrink-0" aria-hidden="true" />}
@@ -243,7 +243,7 @@ export const StateBadge: React.FC<{ field: LetterField | null | undefined }> = (
   const auto = isAuto(field);
   return (
     <span
-      className={`inline-flex items-center gap-1 px-1.5 py-px rounded-full border text-[11px] ${STATE_TONE[s]}`}
+      className={`inline-flex items-center gap-1 px-1.5 py-px rounded-full bg-raised text-meta ${STATE_TONE[s]}`}
       data-state={s}
       data-auto={auto || undefined}
       title={auto ? 'This was clear in the letter, so it was confirmed for you. Edit or clear it if it’s wrong.' : undefined}
@@ -252,7 +252,7 @@ export const StateBadge: React.FC<{ field: LetterField | null | undefined }> = (
       {s === 'confirmed' && <Check size={11} aria-hidden="true" />}
       {FIELD_STATE_LABEL[s]}
       {auto && (
-        <span className="ml-0.5 px-1 rounded bg-teal-400/15 text-[10px] font-medium uppercase tracking-wide text-teal-300/90">
+        <span className="ml-0.5 px-1 rounded bg-ok/15 text-meta font-medium text-ok/90">
           auto<span className="sr-only">: confirmed automatically, not by you</span>
         </span>
       )}
@@ -262,15 +262,15 @@ export const StateBadge: React.FC<{ field: LetterField | null | undefined }> = (
 
 const FieldQuote: React.FC<{ field: LetterField }> = ({ field }) =>
   field.quote ? (
-    <blockquote className="flex gap-1.5 text-[11px] text-zinc-400 whitespace-pre-wrap break-words">
-      <Quote size={11} className="mt-0.5 shrink-0 text-zinc-600" aria-hidden="true" />
+    <blockquote className="flex gap-1.5 text-meta text-zinc-400 whitespace-pre-wrap break-words">
+      <Quote size={11} className="mt-0.5 shrink-0 text-zinc-500" aria-hidden="true" />
       <span>
         <span className="sr-only">From the letter: </span>
         {field.quote}
       </span>
     </blockquote>
   ) : (
-    <p className="text-[11px] text-zinc-500">No matching words were found in the letter. Check the page.</p>
+    <p className="text-meta text-zinc-500">No matching words were found in the letter. Check the page.</p>
   );
 
 /** One field: its value, the quote it came from, whether it's uncertain or confirmed, and Confirm / Edit / Clear. */
@@ -312,9 +312,9 @@ export const FieldRow: React.FC<{ fkey: SingleKey; label: string; hint: string; 
 
   const busy = disabled || saving;
   return (
-    <div className={`rounded-lg border p-2.5 space-y-1.5 min-w-0 ${state === 'uncertain' ? 'border-amber-500/40 bg-amber-500/5' : 'border-zinc-800 bg-zinc-950/40'}`} data-field={fkey} data-state={state}>
+    <div className={`rounded-lg border p-2.5 space-y-1.5 min-w-0 ${state === 'uncertain' ? 'border-warn/40 bg-warn/5' : 'border-zinc-800 bg-zinc-950/40'}`} data-field={fkey} data-state={state}>
       <div className="flex flex-wrap items-center justify-between gap-1.5">
-        <span id={`${id}-l`} className="text-[11px] font-semibold text-zinc-400">
+        <span id={`${id}-l`} className="text-meta font-semibold text-zinc-400">
           {label}
         </span>
         <StateBadge field={field} />
@@ -322,23 +322,23 @@ export const FieldRow: React.FC<{ fkey: SingleKey; label: string; hint: string; 
       {!editing && (
         <>
           {field?.value ? (
-            <p className="text-sm text-zinc-100 break-words" aria-labelledby={`${id}-l`}>
+            <p className="text-ui text-zinc-100 break-words" aria-labelledby={`${id}-l`}>
               {isDate && isIsoDate(field.value) ? (
                 <>
-                  {shortDate(field.value)} <span className="font-mono text-[11px] text-zinc-500">{field.value}</span>
+                  {shortDate(field.value)} <span className="font-mono text-meta text-zinc-500">{field.value}</span>
                 </>
               ) : (
                 field.value
               )}
             </p>
           ) : (
-            <p className="text-xs text-zinc-500">{missing}</p>
+            <p className="text-meta text-zinc-500">{missing}</p>
           )}
           {field?.value && <FieldQuote field={field} />}
-          {confirmBlocked && <p className="text-[11px] text-amber-200">{confirmBlocked}</p>}
+          {confirmBlocked && <p className="text-meta text-warn">{confirmBlocked}</p>}
           <div className="flex flex-wrap gap-2 pt-0.5">
             {field?.value && state !== 'confirmed' && (
-              <button type="button" disabled={busy || !!confirmBlocked} onClick={() => save(confirmBody(fkey))} className={`${actionBtn} bg-teal-300 text-zinc-950 font-semibold hover:bg-teal-200`}>
+              <button type="button" disabled={busy || !!confirmBlocked} onClick={() => save(confirmBody(fkey))} className={`${actionBtn} bg-ok-soft text-ok font-semibold hover:bg-ok/25`}>
                 <Check size={13} aria-hidden="true" /> Confirm
               </button>
             )}
@@ -385,12 +385,12 @@ export const FieldRow: React.FC<{ fkey: SingleKey; label: string; hint: string; 
             />
           )}
           {isDate && (
-            <p id={`${id}-fmt`} className="text-[11px] text-zinc-500">
+            <p id={`${id}-fmt`} className="text-meta text-zinc-500">
               Year-month-day, for example 2026-11-14. Saving confirms it.
             </p>
           )}
           {error && (
-            <p role="alert" className="text-[11px] text-rose-300 break-words">
+            <p role="alert" className="text-meta text-bad break-words">
               {error}
             </p>
           )}
@@ -405,7 +405,7 @@ export const FieldRow: React.FC<{ fkey: SingleKey; label: string; hint: string; 
         </form>
       )}
       {!editing && error && (
-        <p role="alert" className="text-[11px] text-rose-300 break-words">
+        <p role="alert" className="text-meta text-bad break-words">
           {error}
         </p>
       )}
@@ -458,30 +458,30 @@ export const ListField: React.FC<{ fkey: ListKey; label: string; hint: string; e
   return (
     <div className="rounded-lg border border-zinc-800 bg-zinc-950/40 p-2.5 space-y-2 min-w-0" data-list={fkey}>
       <div className="flex flex-wrap items-center justify-between gap-1.5">
-        <span id={`${id}-l`} className="text-[11px] font-semibold text-zinc-400">
+        <span id={`${id}-l`} className="text-meta font-semibold text-zinc-400">
           {label}
         </span>
-        {items.length > 0 && !editing && <span className="text-[11px] text-zinc-500">{unchecked ? 'Not all checked' : 'All confirmed'}</span>}
+        {items.length > 0 && !editing && <span className="text-meta text-zinc-500">{unchecked ? 'Not all checked' : 'All confirmed'}</span>}
       </div>
 
       {!editing && (
         <>
           {items.length === 0 ? (
-            <p className="text-xs text-zinc-500">{empty}</p>
+            <p className="text-meta text-zinc-500">{empty}</p>
           ) : (
             <ul className="space-y-1.5" aria-labelledby={`${id}-l`}>
               {items.map((it, i) => {
                 const s = fieldState(it);
                 return (
-                  <li key={`${i}-${it.value}`} className={`rounded-md px-2 py-1.5 space-y-1 ${s === 'uncertain' ? 'border border-amber-500/40 bg-amber-500/5' : 'border border-transparent'}`} data-state={s}>
+                  <li key={`${i}-${it.value}`} className={`rounded-md px-2 py-1.5 space-y-1 ${s === 'uncertain' ? 'border border-warn/40 bg-warn/5' : 'border border-transparent'}`} data-state={s}>
                     <div className="flex items-start gap-2 min-w-0">
                       {checklist ? (
                         <label className="flex items-start gap-2 min-w-0 flex-1 cursor-pointer">
                           <input type="checkbox" className="mt-0.5 h-4 w-4 shrink-0 accent-sky-500" checked={!!it.done} disabled={busy} onChange={(e) => tick(i, e.target.checked)} />
-                          <span className={`text-xs break-words ${it.done ? 'text-zinc-500 line-through' : 'text-zinc-100'}`}>{it.value}</span>
+                          <span className={`text-meta break-words ${it.done ? 'text-zinc-500 line-through' : 'text-zinc-100'}`}>{it.value}</span>
                         </label>
                       ) : (
-                        <span className={`text-xs text-zinc-100 break-words min-w-0 flex-1 ${fkey === 'amounts' || fkey === 'references' ? 'font-mono' : ''}`}>{it.value}</span>
+                        <span className={`text-meta text-zinc-100 break-words min-w-0 flex-1 ${fkey === 'amounts' || fkey === 'references' ? 'font-mono' : ''}`}>{it.value}</span>
                       )}
                       <StateBadge field={it} />
                     </div>
@@ -493,7 +493,7 @@ export const ListField: React.FC<{ fkey: ListKey; label: string; hint: string; e
           )}
           <div className="flex flex-wrap gap-2">
             {items.length > 0 && unchecked && (
-              <button type="button" disabled={busy} onClick={() => save(items.map((x) => ({ value: x.value, done: x.done })), true)} className={`${actionBtn} bg-teal-300 text-zinc-950 font-semibold hover:bg-teal-200`}>
+              <button type="button" disabled={busy} onClick={() => save(items.map((x) => ({ value: x.value, done: x.done })), true)} className={`${actionBtn} bg-ok-soft text-ok font-semibold hover:bg-ok/25`}>
                 <Check size={13} aria-hidden="true" /> Confirm all<span className="sr-only"> {label}</span>
               </button>
             )}
@@ -535,10 +535,10 @@ export const ListField: React.FC<{ fkey: ListKey; label: string; hint: string; e
               <Plus size={13} aria-hidden="true" /> Add one
             </button>
           )}
-          {fkey === 'amounts' && <p className="text-[11px] text-zinc-500">Include the currency, like GBP 142.60 or £142.60.</p>}
-          <p className="text-[11px] text-zinc-500">Saving confirms every entry in this list.</p>
+          {fkey === 'amounts' && <p className="text-meta text-zinc-500">Include the currency, like GBP 142.60 or £142.60.</p>}
+          <p className="text-meta text-zinc-500">Saving confirms every entry in this list.</p>
           {error && (
-            <p role="alert" className="text-[11px] text-rose-300 break-words">
+            <p role="alert" className="text-meta text-bad break-words">
               {error}
             </p>
           )}
@@ -553,7 +553,7 @@ export const ListField: React.FC<{ fkey: ListKey; label: string; hint: string; e
         </form>
       )}
       {!editing && error && (
-        <p role="alert" className="text-[11px] text-rose-300 break-words">
+        <p role="alert" className="text-meta text-bad break-words">
           {error}
         </p>
       )}
@@ -569,7 +569,7 @@ export const LetterPages: React.FC<{ extraction: Extraction | null }> = ({ extra
       <h3 id="letter-pages" className={sectionTitle}>
         The letter{pages.length > 1 ? ` · ${pages.length} pages` : ''}
       </h3>
-      {pages.length === 0 && <p className="text-xs text-zinc-500">No pages are stored for this letter.</p>}
+      {pages.length === 0 && <p className="text-meta text-zinc-500">No pages are stored for this letter.</p>}
       <ol className="space-y-3">
         {pages.map((p, i) => (
           <li key={p.id} className="rounded-lg border border-zinc-800 bg-zinc-900/40 overflow-hidden">
@@ -578,15 +578,15 @@ export const LetterPages: React.FC<{ extraction: Extraction | null }> = ({ extra
                 <img src={p.url} alt={`Page ${i + 1} of the letter`} loading="lazy" className="block w-full max-h-[75vh] object-contain bg-zinc-950" />
               </a>
             ) : (
-              <a href={p.url} target="_blank" rel="noopener noreferrer" className="flex items-center gap-2 p-3 text-xs text-sky-300 hover:text-sky-200 hover:bg-zinc-800/60">
+              <a href={p.url} target="_blank" rel="noopener noreferrer" className="flex items-center gap-2 p-3 text-meta text-sky-300 hover:text-sky-200 hover:bg-zinc-800/60">
                 <FileText size={18} className="shrink-0" aria-hidden="true" />
                 <span className="min-w-0 break-all">{p.name}</span>
-                <span className="ml-auto shrink-0 inline-flex items-center gap-1 text-[11px]">
+                <span className="ml-auto shrink-0 inline-flex items-center gap-1 text-meta">
                   Open {fileKind(p.mime, p.name)} <ExternalLink size={11} aria-hidden="true" />
                 </span>
               </a>
             )}
-            <p className="px-3 py-1 text-[11px] text-zinc-500 border-t border-zinc-800 truncate">
+            <p className="px-3 py-1 text-meta text-zinc-500 border-t border-zinc-800 truncate">
               Page {i + 1} · {p.name}
             </p>
           </li>
@@ -594,8 +594,8 @@ export const LetterPages: React.FC<{ extraction: Extraction | null }> = ({ extra
       </ol>
       {extraction && extraction.text.trim() && (
         <details className="rounded-lg border border-zinc-800 bg-zinc-900/40">
-          <summary className="cursor-pointer px-3 py-2 text-xs text-zinc-300 min-h-[36px] flex items-center">What was read from it</summary>
-          <pre className="max-h-80 overflow-y-auto whitespace-pre-wrap break-words font-sans text-[11px] text-zinc-300 px-3 pb-3">{extraction.text}</pre>
+          <summary className="cursor-pointer px-3 py-2 text-meta text-zinc-300 min-h-[36px] flex items-center">What was read from it</summary>
+          <pre className="max-h-80 overflow-y-auto whitespace-pre-wrap break-words font-sans text-meta text-zinc-300 px-3 pb-3">{extraction.text}</pre>
         </details>
       )}
     </section>
@@ -611,29 +611,29 @@ export const LetterReminders: React.FC<{ deadline: LetterField | null | undefine
         <Bell size={12} aria-hidden="true" /> Reminders
       </h3>
       {closed ? (
-        <p className="text-xs text-zinc-400">This letter is closed, so its reminders are off. Reopen it to bring back the ones still ahead.</p>
+        <p className="text-meta text-zinc-400">This letter is closed, so its reminders are off. Reopen it to bring back the ones still ahead.</p>
       ) : (
-        <p className={`text-xs ${gate.on ? 'text-zinc-300' : 'px-3 py-2 rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-100'}`}>{gate.text}</p>
+        <p className={`text-meta ${gate.on ? 'text-zinc-300' : 'px-3 py-2 rounded-lg border border-warn/30 bg-warn/10 text-warn'}`}>{gate.text}</p>
       )}
-      {!closed && gate.on && reminders.length === 0 && <p className="text-xs text-zinc-500">No reminders are left: the deadline has passed or is today.</p>}
+      {!closed && gate.on && reminders.length === 0 && <p className="text-meta text-zinc-500">No reminders are left: the deadline has passed or is today.</p>}
       {reminders.length > 0 && (
         <ul className="divide-y divide-zinc-800 rounded-lg border border-zinc-800">
           {[...reminders]
             .sort((a, b) => b.offset_days - a.offset_days)
             .map((r) => (
-              <li key={r.offset_days} className="flex flex-wrap items-center gap-x-3 gap-y-0.5 px-3 py-2 text-xs">
+              <li key={r.offset_days} className="flex flex-wrap items-center gap-x-3 gap-y-0.5 px-3 py-2 text-meta">
                 <span className="text-zinc-200 w-28 shrink-0">{reminderLabel(r.offset_days)}</span>
                 <time dateTime={r.due_at} className="text-zinc-400">
                   {reminderWhen(r.due_at)}
                 </time>
-                <span className={`ml-auto px-1.5 py-px rounded-full border text-[11px] ${r.fired_at ? STATE_TONE.confirmed : STATE_TONE.unconfirmed}`}>
+                <span className={`ml-auto px-1.5 py-px rounded-full bg-raised text-meta ${r.fired_at ? STATE_TONE.confirmed : STATE_TONE.unconfirmed}`}>
                   {r.fired_at ? `Sent ${reminderWhen(r.fired_at)}` : 'Due'}
                 </span>
               </li>
             ))}
         </ul>
       )}
-      <p className="text-[11px] text-zinc-500">A reminder is a notification with counts only, never the sender, amounts or words of the letter.</p>
+      <p className="text-meta text-zinc-500">A reminder is a notification with counts only, never the sender, amounts or words of the letter.</p>
     </section>
   );
 };
@@ -655,16 +655,16 @@ export const LetterDraft: React.FC<{ c: LooseCase }> = ({ c }) => {
   };
   return (
     <section aria-labelledby="letter-draft" className="rounded-lg border border-sky-500/20 bg-sky-500/5 p-3 space-y-2" data-draft-channel={d.channel}>
-      <h3 id="letter-draft" className="text-[11px] font-semibold text-sky-200 break-words">
+      <h3 id="letter-draft" className="text-meta font-semibold text-sky-200 break-words">
         {d.channel === 'letter' ? 'Reply by post' : 'Reply by email'}
         {d.to ? ` to ${d.to}` : ''}
         {d.generated_by === 'model' && <span className="ml-1 font-normal text-zinc-500">(written by a model)</span>}
       </h3>
-      <p className="text-[11px] text-amber-200" data-nothing-sent>
+      <p className="text-meta text-warn" data-nothing-sent>
         {draftChannelText(d.channel)}
       </p>
-      {d.subject && <p className="text-xs text-zinc-300 break-words">Subject: {d.subject}</p>}
-      <pre className="max-h-64 overflow-y-auto whitespace-pre-wrap break-words font-sans text-xs text-zinc-100 bg-zinc-950/60 border border-zinc-800 rounded-lg p-2.5 select-text">{d.body}</pre>
+      {d.subject && <p className="text-meta text-zinc-300 break-words">Subject: {d.subject}</p>}
+      <pre className="max-h-64 overflow-y-auto whitespace-pre-wrap break-words font-sans text-meta text-zinc-100 bg-zinc-950/60 border border-zinc-800 rounded-lg p-2.5 select-text">{d.body}</pre>
       <div className="flex flex-wrap items-center gap-2">
         <button type="button" onClick={copy} className={quietBtn}>
           {copied === 'ok' ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
@@ -675,7 +675,7 @@ export const LetterDraft: React.FC<{ c: LooseCase }> = ({ c }) => {
             <ExternalLink size={13} aria-hidden="true" /> {open.label}
           </a>
         )}
-        <span role="status" className="text-[11px] text-zinc-400">
+        <span role="status" className="text-meta text-zinc-400">
           {copied === 'failed' ? 'Couldn’t copy here: select the text above and copy it.' : ''}
         </span>
       </div>
@@ -724,31 +724,31 @@ export const LetterDetail: React.FC<LetterDetailProps> = ({ view, loading, error
           <ChevronLeft size={18} />
         </button>
         <div className="min-w-0 flex-1">
-          <h2 className="text-sm font-semibold text-zinc-100 truncate">{c?.title ?? 'Letter'}</h2>
-          <p className="text-[11px] text-zinc-400 truncate mt-0.5">Loose ends · letter</p>
+          <h2 className="text-ui font-semibold text-zinc-100 truncate">{c?.title ?? 'Letter'}</h2>
+          <p className="text-meta text-zinc-400 truncate mt-0.5">Loose ends · letter</p>
         </div>
-        {c && closed && <span className="shrink-0 px-1.5 py-px rounded-full border text-[11px] border-teal-400/30 bg-teal-400/10 text-teal-200">{c.status === 'closed' ? 'Done' : 'Dismissed'}</span>}
+        {c && closed && <span className="shrink-0 px-1.5 py-px rounded-full border text-meta border-ok/30 bg-ok/10 text-ok">{c.status === 'closed' ? 'Done' : 'Dismissed'}</span>}
       </div>
 
       <div className="flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-6" aria-busy={loading || reading}>
         <div className="max-w-6xl mx-auto space-y-4">
           {error && (
-            <div role="alert" className="px-3 py-2 rounded-lg border border-rose-500/20 bg-rose-500/5 flex flex-wrap items-center gap-2 text-xs text-rose-300">
+            <div role="alert" className="px-3 py-2 rounded-lg border border-bad/20 bg-bad/5 flex flex-wrap items-center gap-2 text-meta text-bad">
               <span className="break-words">Couldn’t load the letter: {error}</span>
-              <button type="button" onClick={onRetry} className="ml-auto px-2 py-0.5 rounded border border-rose-500/30 hover:bg-rose-500/10">
+              <button type="button" onClick={onRetry} className="ml-auto px-2 py-0.5 rounded border border-bad/30 hover:bg-bad/10">
                 Retry
               </button>
             </div>
           )}
           {!view && loading && (
-            <p className="flex items-center gap-2 text-xs text-zinc-400">
+            <p className="flex items-center gap-2 text-meta text-zinc-400">
               <Loader2 size={14} className={spin} aria-hidden="true" /> Loading…
             </p>
           )}
 
           {view && (
             <>
-              <div role="status" aria-live="polite" className={`px-3 py-2 rounded-lg border text-xs space-y-1 ${BANNER_TONE[status.tone]}`} data-read-status={e?.status ?? 'none'}>
+              <div role="status" aria-live="polite" className={`px-3 py-2 rounded-lg border text-meta space-y-1 ${BANNER_TONE[status.tone]}`} data-read-status={e?.status ?? 'none'}>
                 <p className="font-semibold flex items-center gap-1.5">
                   {reading && <Loader2 size={13} className={spin} aria-hidden="true" />}
                   {status.title}
@@ -763,7 +763,7 @@ export const LetterDetail: React.FC<LetterDetailProps> = ({ view, loading, error
 
               <div role="status" aria-live="polite">
                 {notice && (
-                  <p className={`px-3 py-2 rounded-lg border text-xs break-words ${notice.calm ? 'border-amber-500/30 bg-amber-500/10 text-amber-100' : 'border-rose-500/30 bg-rose-500/10 text-rose-200'}`}>{notice.text}</p>
+                  <p className={`px-3 py-2 rounded-lg border text-meta break-words ${notice.calm ? 'border-warn/30 bg-warn/10 text-warn' : 'border-bad/30 bg-bad/10 text-bad'}`}>{notice.text}</p>
                 )}
               </div>
 
@@ -778,10 +778,10 @@ export const LetterDetail: React.FC<LetterDetailProps> = ({ view, loading, error
                       What it says
                     </h3>
                     {reading ? (
-                      <p className="text-xs text-zinc-500">The fields appear here once the letter has been read.</p>
+                      <p className="text-meta text-zinc-500">The fields appear here once the letter has been read.</p>
                     ) : (
                       <>
-                        <p className="text-[11px] text-zinc-500">
+                        <p className="text-meta text-zinc-500">
                           {needsLook(fields) > 0
                             ? `${needsLook(fields) === 1 ? '1 field needs' : `${needsLook(fields)} fields need`} a look: check ${needsLook(fields) === 1 ? 'it' : 'each'} against the page and confirm. `
                             : 'Nothing needs a look. '}
@@ -818,22 +818,22 @@ export const LetterDetail: React.FC<LetterDetailProps> = ({ view, loading, error
                             <RotateCcw size={13} aria-hidden="true" /> Reopen
                           </button>
                         ) : (
-                          <button type="button" disabled={acting || reading} onClick={onDone} className={`${actionBtn} bg-teal-300 text-zinc-950 font-semibold hover:bg-teal-200`}>
+                          <button type="button" disabled={acting || reading} onClick={onDone} className={`${actionBtn} bg-ok-soft text-ok font-semibold hover:bg-ok/25`}>
                             <CheckCircle2 size={13} aria-hidden="true" /> Mark done
                           </button>
                         )}
                         {!confirmDelete && (
-                          <button type="button" disabled={acting} onClick={() => setConfirmDelete(true)} className={`${actionBtn} text-rose-300 hover:bg-rose-500/10`}>
+                          <button type="button" disabled={acting} onClick={() => setConfirmDelete(true)} className={`${actionBtn} text-bad hover:bg-bad/10`}>
                             <Trash2 size={13} aria-hidden="true" /> Delete letter
                           </button>
                         )}
                         {acting && <Loader2 size={13} className={`${spin} self-center text-zinc-400`} aria-label="Saving" />}
                       </div>
                       {confirmDelete && (
-                        <div role="group" aria-label="Delete this letter" className="rounded-lg border border-rose-500/30 bg-rose-500/5 p-3 space-y-2" data-confirm-delete>
-                          <p className="text-xs text-rose-100">Delete this letter, its pages, everything read from it and its reminders? This can’t be undone.</p>
+                        <div role="group" aria-label="Delete this letter" className="rounded-lg border border-bad/30 bg-bad/5 p-3 space-y-2" data-confirm-delete>
+                          <p className="text-meta text-bad">Delete this letter, its pages, everything read from it and its reminders? This can’t be undone.</p>
                           <div className="flex flex-wrap gap-2">
-                            <button type="button" disabled={acting} onClick={() => (setConfirmDelete(false), onDelete())} className={`${actionBtn} bg-rose-600 hover:bg-rose-700 text-white`}>
+                            <button type="button" disabled={acting} onClick={() => (setConfirmDelete(false), onDelete())} className={`${actionBtn} bg-bad-soft hover:bg-bad/25 text-bad`}>
                               <Trash2 size={13} aria-hidden="true" /> Delete it
                             </button>
                             <button type="button" onClick={() => setConfirmDelete(false)} className={quietBtn}>

@@ -131,9 +131,9 @@ const btnBase =
   'inline-flex items-center justify-center gap-1.5 rounded-xl px-3.5 min-h-[36px] max-md:min-h-[44px] text-meta font-semibold transition-colors kw-focus disabled:cursor-not-allowed';
 const btnApprove = `${btnBase} bg-accent-gradient kw-hover-deepen text-white aria-disabled:opacity-[.42] aria-disabled:cursor-not-allowed`;
 const btnQuiet = `${btnBase} border border-hairline-strong bg-ink/[0.03] text-zinc-200 hover:bg-ink/[0.08] disabled:opacity-50`;
-const btnRose = `${btnBase} border border-rose-400/40 bg-rose-500/[0.06] text-rose-200 hover:bg-rose-500/[0.12] disabled:opacity-50`;
-const btnRoseFill = `${btnBase} bg-rose-600 text-white hover:bg-rose-700 disabled:opacity-50`;
-const btnAllow = `${btnBase} bg-teal-300 text-zinc-950 font-semibold hover:bg-teal-200 disabled:opacity-50`;
+const btnRose = `${btnBase} border border-bad/40 bg-bad/[0.06] text-bad hover:bg-bad/[0.12] disabled:opacity-50`;
+const btnRoseFill = `${btnBase} bg-bad-soft text-bad hover:bg-bad/25 disabled:opacity-50`;
+const btnAllow = `${btnBase} bg-ok-soft text-ok font-semibold hover:bg-ok/25 disabled:opacity-50`;
 const spin = 'motion-safe:animate-spin';
 
 // ---- Folds: open or closed per section for the session (Mira §3.5), not per item ----
@@ -170,8 +170,8 @@ const typingIn = (t: EventTarget | null) => {
 /** The plain card for an item the view can't draw (not a review, or a field missing): title and summary as text. */
 const FallbackCard: React.FC<{ item: InboxItem }> = ({ item }) => (
   <section role="region" aria-label={item.title || 'Inbox item'} className="kw-card p-4 space-y-1" data-review-fallback>
-    <h2 className="text-[16px] font-semibold text-zinc-100 break-words">{item.title}</h2>
-    {item.summary && <p className="text-body text-zinc-300 whitespace-pre-wrap break-words">{item.summary}</p>}
+    <h2 className="text-body font-semibold text-zinc-100 break-words">{item.title}</h2>
+    {item.summary && <p className="text-ui text-zinc-300 whitespace-pre-wrap break-words">{item.summary}</p>}
   </section>
 );
 
@@ -414,7 +414,7 @@ const ReviewBody: React.FC<ReviewItemViewProps & { item: ReviewItem }> = ({
       <header className="flex items-start gap-3 min-w-0">
         {!hideTitle && <ModernAvatar role={item.kwant_name} name={item.kwant_name} size={34} kwantId={item.kwant_id} />}
         <div className="min-w-0 flex-1 space-y-1">
-          <h2 id={titleId} className={hideTitle ? 'sr-only' : 'text-[16px] leading-snug font-[650] text-zinc-50 break-words'}>
+          <h2 id={titleId} className={hideTitle ? 'sr-only' : 'text-body leading-snug font-[650] text-zinc-50 break-words'}>
             {doneView ? doneView.title : item.title}
           </h2>
           {doneView && (
@@ -461,12 +461,12 @@ const ReviewBody: React.FC<ReviewItemViewProps & { item: ReviewItem }> = ({
       {/* Verdict */}
       {showVerdict && (
         <div className={`rounded-2xl border px-4 py-3 space-y-1 ${tone.box}`} data-verdict={checking ? 'being_checked' : v.result}>
-          <p className="text-[15px] font-semibold flex flex-wrap items-center gap-x-1.5">
+          <p className="text-body font-semibold flex flex-wrap items-center gap-x-1.5">
             <VIcon size={17} className={tone.text} aria-hidden="true" />
             <span className={tone.text}>{reviewWord(item)}</span>
             {conf && <span className="font-normal text-zinc-400">· {conf}</span>}
           </p>
-          <p className="text-body text-zinc-100 break-words" data-verdict-line>
+          <p className="text-ui text-zinc-100 break-words" data-verdict-line>
             {checking ? BEING_CHECKED_LINE : v.line}
           </p>
           {meta && (
@@ -480,8 +480,8 @@ const ReviewBody: React.FC<ReviewItemViewProps & { item: ReviewItem }> = ({
 
       {/* Stale and approve_error, from the server */}
       {stalePaths && (
-        <div className="rounded-xl border border-rose-400/30 bg-rose-500/[0.06] px-3 py-2 space-y-2" data-stale>
-          <p className="text-body text-rose-200 break-words">
+        <div className="rounded-xl border border-bad/30 bg-bad/[0.06] px-3 py-2 space-y-2" data-stale>
+          <p className="text-ui text-bad break-words">
             <AlertTriangle size={14} className="inline -mt-0.5 mr-1" aria-hidden="true" />
             Couldn’t approve: {item.title}. {stalePaths.length ? `${stalePaths.join(', ')} changed after its check.` : 'The work changed after its check.'}
           </p>
@@ -491,7 +491,7 @@ const ReviewBody: React.FC<ReviewItemViewProps & { item: ReviewItem }> = ({
         </div>
       )}
       {item.approve_error && (
-        <p className="rounded-xl border border-rose-400/30 bg-rose-500/[0.06] px-3 py-2 text-body text-rose-200 break-words" data-approve-error={item.approve_error.code}>
+        <p className="rounded-xl border border-bad/30 bg-bad/[0.06] px-3 py-2 text-ui text-bad break-words" data-approve-error={item.approve_error.code}>
           <AlertTriangle size={14} className="inline -mt-0.5 mr-1" aria-hidden="true" />
           {item.approve_error.message}
         </p>
@@ -562,8 +562,8 @@ const ReviewBody: React.FC<ReviewItemViewProps & { item: ReviewItem }> = ({
       <div role="status" aria-live="polite" className="empty:hidden" data-review-status>
         {notice && (
           <p
-            className={`rounded-xl border px-3 py-2 text-body break-words ${
-              notice.tone === 'bad' ? 'border-rose-400/30 bg-rose-500/[0.06] text-rose-200' : notice.tone === 'ok' ? 'border-teal-400/25 bg-teal-400/[0.05] text-zinc-100' : 'border-hairline-strong bg-ink/[0.03] text-zinc-200'
+            className={`rounded-xl border px-3 py-2 text-ui break-words ${
+              notice.tone === 'bad' ? 'border-bad/30 bg-bad/[0.06] text-bad' : notice.tone === 'ok' ? 'border-ok/25 bg-ok/[0.05] text-zinc-100' : 'border-hairline-strong bg-ink/[0.03] text-zinc-200'
             }`}
             data-notice={notice.tone}
           >
@@ -608,7 +608,7 @@ const ReviewBody: React.FC<ReviewItemViewProps & { item: ReviewItem }> = ({
           </Sheet>
         ) : (
           <div className="rounded-2xl border border-sky-400/40 bg-surface-raised p-4 space-y-3 kw-fade-in" data-send-panel>
-            <h3 className="flex items-center gap-2 text-body font-semibold text-zinc-100">
+            <h3 className="flex items-center gap-2 text-ui font-semibold text-zinc-100">
               <CornerUpLeft size={15} aria-hidden="true" /> {redoTitle(item.kwant_name)}
             </h3>
             <SendBackForm item={item} note={note} setNote={setNote} err={sendErr} busy={busy === 'send'} openHeld={openHeld.length} noChecks={noChecks} onSend={() => void sendBack()} onCancel={closeSend} />
@@ -621,10 +621,10 @@ const ReviewBody: React.FC<ReviewItemViewProps & { item: ReviewItem }> = ({
       {/* Couldn't check: open whenever it isn't empty */}
       {item.couldnt_verify.length > 0 && (
         <section aria-labelledby={`${uid}-cc`} className="space-y-2" data-couldnt-check>
-          <h3 id={`${uid}-cc`} className="flex items-center gap-1.5 text-meta font-semibold uppercase tracking-wide text-zinc-300">
+          <h3 id={`${uid}-cc`} className="flex items-center gap-1.5 text-meta font-semibold text-zinc-300">
             <EyeOff size={14} aria-hidden="true" /> Couldn’t check <span className="font-normal text-zinc-500">{item.couldnt_verify.length}</span>
           </h3>
-          <ul className="rounded-xl border border-dashed border-hairline-strong px-4 py-2.5 space-y-1 list-disc pl-8 text-body">
+          <ul className="rounded-xl border border-dashed border-hairline-strong px-4 py-2.5 space-y-1 list-disc pl-8 text-ui">
             {item.couldnt_verify.map((c, i) => (
               <li key={i} className="break-words text-zinc-100">
                 {c.what}
@@ -642,7 +642,7 @@ const ReviewBody: React.FC<ReviewItemViewProps & { item: ReviewItem }> = ({
             <ul className="space-y-2">
               {item.decisions.top.map((d) => (
                 <li key={d.index} className="rounded-xl border border-hairline bg-ink/[0.02] px-3 py-2 flex items-start gap-3" data-decision={d.index}>
-                  <div className="min-w-0 flex-1 text-body">
+                  <div className="min-w-0 flex-1 text-ui">
                     <p className="font-semibold text-zinc-100 break-words">{d.question}</p>
                     <p className="text-zinc-300 break-words">
                       Picked: <span className="font-semibold text-zinc-100">{d.picked}</span>
@@ -719,14 +719,14 @@ const ReviewBody: React.FC<ReviewItemViewProps & { item: ReviewItem }> = ({
 const BEING_CHECKED_TONE = { icon: Eye, text: 'text-zinc-200', box: 'border-hairline-strong bg-ink/[0.02]' } as const;
 
 const VERDICT_TONE = {
-  pass: { icon: CheckCircle2, text: 'text-ok', box: 'border-teal-400/25 bg-teal-400/[0.05]' },
-  fail: { icon: XCircle, text: 'text-bad', box: 'border-rose-400/30 bg-rose-500/[0.06]' },
-  needs_you: { icon: Hand, text: 'text-warn', box: 'border-amber-500/[0.32] bg-amber-950/[0.24]' },
+  pass: { icon: CheckCircle2, text: 'text-ok', box: 'border-ok/25 bg-ok/[0.05]' },
+  fail: { icon: XCircle, text: 'text-bad', box: 'border-bad/30 bg-bad/[0.06]' },
+  needs_you: { icon: Hand, text: 'text-warn', box: 'border-warn/[0.32] bg-warn-soft/[0.24]' },
   none: { icon: MinusCircle, text: 'text-zinc-400', box: 'border-hairline-strong bg-ink/[0.02]' },
 } as const;
 
 const BlockedLine: React.FC<{ id: string; text: string; className?: string }> = ({ id, text, className = '' }) => (
-  <p id={id} className={`flex items-center gap-1.5 text-[11.5px] text-warn ${className}`} data-approve-blocked>
+  <p id={id} className={`flex items-center gap-1.5 text-meta text-warn ${className}`} data-approve-blocked>
     <Hand size={13} aria-hidden="true" /> {text}
   </p>
 );
@@ -744,9 +744,9 @@ const HeldBox: React.FC<{
   const at = atClock(st.at ?? null);
   const box =
     st.state === 'allowed'
-      ? 'border-teal-400/30 bg-teal-400/[0.05]'
+      ? 'border-ok/30 bg-ok/[0.05]'
       : st.state === 'open'
-        ? 'border-amber-500/[0.32] bg-amber-950/[0.24]'
+        ? 'border-warn/[0.32] bg-warn-soft/[0.24]'
         : 'border-hairline-strong bg-ink/[0.02]';
   const head =
     st.state === 'allowed' ? (
@@ -774,12 +774,12 @@ const HeldBox: React.FC<{
         {!phone && <span className="shrink-0 font-normal text-zinc-400">{GATE_TEXT[h.gate]}</span>}
       </div>
       {st.state !== 'expired' && (
-        <pre className="font-mono text-[12.5px] leading-5 text-zinc-100 whitespace-pre-wrap break-words" data-held-args>
+        <pre className="font-mono text-meta leading-5 text-zinc-100 whitespace-pre-wrap break-words" data-held-args>
           {h.args_display}
         </pre>
       )}
       {st.state === 'allowed' && st.ran && <p className="text-meta text-zinc-300">{st.ran}</p>}
-      {st.error && <p className="text-meta text-rose-200">{st.error}</p>}
+      {st.error && <p className="text-meta text-bad">{st.error}</p>}
       {st.state === 'open' && (
         <div className={phone ? 'grid grid-cols-2 gap-2' : 'flex gap-2'}>
           <button ref={denyRef} type="button" onClick={() => onResolve('deny')} disabled={st.busy || lock} className={btnQuiet} data-held-deny>
@@ -837,13 +837,13 @@ const SendBackForm: React.FC<{
           }
         }}
         rows={3}
-        className="block w-full min-h-[76px] rounded-xl border border-sky-400/40 bg-surface-main px-3 py-2 text-body text-zinc-100 placeholder:text-zinc-500 kw-focus"
+        className="block w-full min-h-[76px] rounded-xl border border-sky-400/40 bg-surface-main px-3 py-2 text-ui text-zinc-100 placeholder:text-zinc-500 kw-focus"
         data-send-note
       />
       {!empty && (
         <div className="flex flex-col sm:flex-row sm:items-start gap-1.5 sm:gap-3" data-becomes>
           <span className="shrink-0 text-meta text-zinc-400 sm:pt-2">Becomes criterion {nextCriterionIndex(item.criteria)}:</span>
-          <p className="min-w-0 flex-1 rounded-xl border border-dashed border-sky-400/40 px-3 py-2 text-body text-zinc-100 break-words whitespace-pre-wrap">
+          <p className="min-w-0 flex-1 rounded-xl border border-dashed border-sky-400/40 px-3 py-2 text-ui text-zinc-100 break-words whitespace-pre-wrap">
             {note.trim()}{' '}
             <span className="kw-chip border-sky-400/40 bg-sky-500/15 text-sky-200 !py-0 align-middle">Your note</span>
           </p>
@@ -855,7 +855,7 @@ const SendBackForm: React.FC<{
         ))}
       </ul>
       {err && (
-        <p className="text-meta text-rose-200" role="alert">
+        <p className="text-meta text-bad" role="alert">
           {err}
         </p>
       )}
@@ -867,7 +867,7 @@ const SendBackForm: React.FC<{
           Cancel
         </button>
         {!phone && (
-          <span className="ml-auto text-[11px] text-zinc-500" aria-hidden="true">
+          <span className="ml-auto text-meta text-zinc-500" aria-hidden="true">
             <kbd className="rounded border border-hairline-strong px-1">⌘ Enter</kbd> send · <kbd className="rounded border border-hairline-strong px-1">Esc</kbd> cancel
           </span>
         )}
@@ -885,11 +885,11 @@ const RoundBox: React.FC<{ item: ReviewItem }> = ({ item }) => {
   );
   return (
     <section className="rounded-2xl border border-sky-400/40 bg-surface-raised px-4 py-3 space-y-2" aria-label={`Round ${item.round.n}, what changed since round ${item.round.n - 1}`} data-round-box>
-      <h3 className="flex items-center gap-1.5 text-body font-semibold text-zinc-100">
+      <h3 className="flex items-center gap-1.5 text-ui font-semibold text-zinc-100">
         <RotateCcw size={14} aria-hidden="true" /> Round {item.round.n} · what changed since round {item.round.n - 1}
       </h3>
       <p className="text-meta text-zinc-400">You sent it back{at ? ` ${at}` : ''}:</p>
-      <blockquote className="border-l-2 border-sky-400/60 bg-ink/[0.03] px-3 py-2 text-body text-zinc-100 break-words whitespace-pre-wrap">{p.note}</blockquote>
+      <blockquote className="border-l-2 border-sky-400/60 bg-ink/[0.03] px-3 py-2 text-ui text-zinc-100 break-words whitespace-pre-wrap">{p.note}</blockquote>
       <ul className="list-disc pl-5 space-y-0.5 text-meta text-zinc-300">
         {mine && (
           <li>
@@ -943,7 +943,7 @@ const Fold: React.FC<{
       className="flex w-full items-center gap-2.5 min-h-[40px] max-md:min-h-[44px] px-3 text-left rounded-xl kw-focus"
     >
       <Icon size={15} className="shrink-0 text-zinc-300" aria-hidden="true" />
-      <span className="shrink-0 text-body font-semibold text-zinc-100">{label}</span>
+      <span className="shrink-0 text-ui font-semibold text-zinc-100">{label}</span>
       <span className={`min-w-0 flex-1 truncate text-meta ${summaryBad ? 'text-bad' : 'text-zinc-400'}`}>{summary}</span>
       <ChevronDown size={16} className={`shrink-0 text-zinc-400 ${open ? 'rotate-180' : ''}`} aria-hidden="true" />
     </button>
@@ -967,12 +967,12 @@ const CriterionRow: React.FC<{ c: InboxCriterion }> = ({ c }) => {
     <li className="flex items-start gap-2.5 px-3 py-2" data-criterion={c.index} data-status={c.status}>
       <Icon size={14} className={`mt-1 shrink-0 ${s.cls}`} aria-hidden="true" />
       <div className="min-w-0 flex-1">
-        <p className="text-body text-zinc-100 break-words">
+        <p className="text-ui text-zinc-100 break-words">
           {c.text}{' '}
           {c.source === 'person_note' && (
-            <span className="kw-chip border-sky-400/40 bg-sky-500/15 text-sky-200 !py-0 align-middle text-[11px]">Your note · round {c.round_added}</span>
+            <span className="kw-chip border-sky-400/40 bg-sky-500/15 text-sky-200 !py-0 align-middle text-meta">Your note · round {c.round_added}</span>
           )}
-          {c.source === 'must_not_change' && <span className="kw-chip !py-0 align-middle text-[11px]">Must not change</span>}
+          {c.source === 'must_not_change' && <span className="kw-chip !py-0 align-middle text-meta">Must not change</span>}
         </p>
         {c.evidence ? (
           <p className="text-meta text-zinc-400 break-words">
@@ -1005,13 +1005,13 @@ const Evidence: React.FC<{ item: ReviewItem }> = ({ item }) => {
                 ref={(el) => (thumbs.current[i] = el)}
                 type="button"
                 onClick={() => setViewing(i)}
-                className="block overflow-hidden rounded-lg border border-hairline-strong bg-black/30 kw-focus"
+                className="block overflow-hidden rounded-lg border border-hairline-strong bg-sunken kw-focus"
                 aria-label={`Open screenshot ${s.caption || i + 1}`}
                 data-shot
               >
                 <img src={s.url} alt="" width={120} height={72} className="block h-[72px] w-[120px] object-cover" loading="lazy" />
               </button>
-              {s.caption && <p className="mt-0.5 w-[120px] truncate text-[11px] text-zinc-400">{s.caption}</p>}
+              {s.caption && <p className="mt-0.5 w-[120px] truncate text-meta text-zinc-400">{s.caption}</p>}
             </li>
           ))}
         </ul>
@@ -1038,7 +1038,7 @@ const Evidence: React.FC<{ item: ReviewItem }> = ({ item }) => {
         >
           <GitPullRequest size={16} className="shrink-0 text-info" aria-hidden="true" />
           <span className="min-w-0 flex-1">
-            <span className="block text-body font-semibold text-zinc-100 truncate">
+            <span className="block text-ui font-semibold text-zinc-100 truncate">
               {e.pr.repo} #{e.pr.number}
             </span>
             <span className="block text-meta text-zinc-400">
@@ -1068,7 +1068,7 @@ const CheckOutput: React.FC<{ c: ReviewItem['evidence']['checks'][number] }> = (
         </span>
       </p>
       {c.output_tail && (
-        <pre className="max-h-72 overflow-auto rounded-lg border border-hairline bg-black/30 px-3 py-2 font-mono text-[12px] leading-[18px] text-zinc-200 whitespace-pre-wrap break-words" tabIndex={0} aria-label={`${c.name} output`}>
+        <pre className="max-h-72 overflow-auto rounded-lg border border-hairline bg-sunken px-3 py-2 font-mono text-meta leading-[18px] text-zinc-200 whitespace-pre-wrap break-words" tabIndex={0} aria-label={`${c.name} output`}>
           {all ? c.output_tail : t.lines}
         </pre>
       )}
@@ -1121,7 +1121,7 @@ const Modal: React.FC<{ title: string; titleIcon?: React.ReactNode; phone: boole
     return () => document.removeEventListener('keydown', onKey, true);
   }, []);
   return (
-    <div className={`fixed inset-0 z-[150] flex bg-black/60 ${phone ? 'items-end' : 'items-center justify-center p-4'}`} onClick={(e) => e.target === e.currentTarget && onClose()}>
+    <div className={`fixed inset-0 z-[150] flex bg-scrim ${phone ? 'items-end' : 'items-center justify-center p-4'}`} onClick={(e) => e.target === e.currentTarget && onClose()}>
       <div
         ref={box}
         role="dialog"
@@ -1136,7 +1136,7 @@ const Modal: React.FC<{ title: string; titleIcon?: React.ReactNode; phone: boole
         {phone && <div className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-zinc-600" aria-hidden="true" />}
         <div className="flex items-center gap-2 px-4 pt-3 pb-2">
           {titleIcon}
-          <h2 id={`${id}-t`} className="min-w-0 flex-1 text-[15px] font-semibold text-zinc-50 break-words">
+          <h2 id={`${id}-t`} className="min-w-0 flex-1 text-body font-semibold text-zinc-50 break-words">
             {title}
           </h2>
           {!phone && (
@@ -1261,9 +1261,9 @@ const RollBackDialog: React.FC<{
 
   return (
     <Modal title={title} titleIcon={<RotateCcw size={16} className="text-zinc-200" aria-hidden="true" />} phone={phone} onClose={onClose} footer={footer}>
-      <div className="space-y-3 text-body" data-rollback-body>
+      <div className="space-y-3 text-ui" data-rollback-body>
         {err && (
-          <p className="flex items-start gap-1.5 rounded-xl border border-rose-400/30 bg-rose-500/[0.08] px-3 py-2 text-rose-200" role="alert" data-rollback-error>
+          <p className="flex items-start gap-1.5 rounded-xl border border-bad/30 bg-bad/[0.08] px-3 py-2 text-bad" role="alert" data-rollback-error>
             <AlertTriangle size={14} className="mt-1 shrink-0" aria-hidden="true" /> {err}
           </p>
         )}
@@ -1276,7 +1276,7 @@ const RollBackDialog: React.FC<{
         {preview && (
           <>
             {refused && (
-              <p className="flex items-start gap-1.5 rounded-xl border border-rose-400/30 bg-rose-500/[0.08] px-3 py-2 text-rose-200" data-rollback-refused={refused}>
+              <p className="flex items-start gap-1.5 rounded-xl border border-bad/30 bg-bad/[0.08] px-3 py-2 text-bad" data-rollback-refused={refused}>
                 <AlertTriangle size={14} className="mt-1 shrink-0" aria-hidden="true" />
                 {refused === 'running' ? 'A bot is working on it now. Roll back once it stops.' : restoreErrorText(new MissionError('', 409, refused))}
               </p>
@@ -1302,12 +1302,12 @@ const RollBackDialog: React.FC<{
               </>
             )}
             {step && (
-              <p className="rounded-xl border border-amber-500/40 px-3 py-2 text-zinc-100" data-step-down>
+              <p className="rounded-xl border border-warn/40 px-3 py-2 text-zinc-100" data-step-down>
                 {item.kwant_name} moves down one Flight School tier for <strong>{step.cls}</strong>: <strong>{step.from} → {step.to}</strong>.
               </p>
             )}
             <section aria-labelledby="rb-files" className="space-y-1.5">
-              <h3 id="rb-files" className="flex items-center gap-1.5 text-meta font-semibold uppercase tracking-wide text-zinc-300">
+              <h3 id="rb-files" className="flex items-center gap-1.5 text-meta font-semibold text-zinc-300">
                 <FolderOpen size={13} aria-hidden="true" /> Files{' '}
                 <span className="font-normal normal-case tracking-normal text-zinc-500">
                   {preview.changes.length} {preview.changes.length === 1 ? 'change' : 'changes'}
@@ -1342,13 +1342,13 @@ const RollBackDialog: React.FC<{
               )}
             </section>
             {nu ? (
-              <section className="rounded-xl border border-rose-400/35 bg-rose-500/[0.07] px-3 py-2 space-y-1" data-not-undone={preview.effects_known ? 'known' : 'unknown'}>
-                <p className="flex items-center gap-1.5 font-semibold text-rose-100">
+              <section className="rounded-xl border border-bad/35 bg-bad/[0.07] px-3 py-2 space-y-1" data-not-undone={preview.effects_known ? 'known' : 'unknown'}>
+                <p className="flex items-center gap-1.5 font-semibold text-bad">
                   <AlertTriangle size={14} aria-hidden="true" /> {nu}
                 </p>
                 {preview.effects_known ? (
                   <>
-                    <p className="text-meta text-rose-100/90">{preview.not_undone_note || 'These can’t be undone from here. Check them yourself.'}</p>
+                    <p className="text-meta text-bad/90">{preview.not_undone_note || 'These can’t be undone from here. Check them yourself.'}</p>
                     <ul className="list-disc pl-5 text-meta text-zinc-200 space-y-0.5">
                       {preview.external_not_undone.map((x, i) => (
                         <li key={`${x.at}-${i}`} className="break-words">
@@ -1359,7 +1359,7 @@ const RollBackDialog: React.FC<{
                     </ul>
                   </>
                 ) : (
-                  <p className="text-meta text-rose-100/90">{NOT_UNDONE_UNKNOWN}</p>
+                  <p className="text-meta text-bad/90">{NOT_UNDONE_UNKNOWN}</p>
                 )}
               </section>
             ) : (

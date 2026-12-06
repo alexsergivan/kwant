@@ -29,7 +29,7 @@ export function QueuedBeside({ items }: { items?: QueuedState[] }) {
           !!prev && prev.reason === q.reason && prev.slots === q.slots && !!prev.named === !!q.named && (!q.named || prev.speaker === q.speaker);
         const place = q.position ? `#${q.position} in line.` : 'In line.';
         return (
-          <li key={q.turnId ?? i} className="flex items-start gap-1.5 text-[11px] leading-snug text-zinc-400">
+          <li key={q.turnId ?? i} className="flex items-start gap-1.5 text-meta leading-snug text-zinc-400">
             <span className="mt-[5px] w-1.5 h-1.5 rounded-full bg-zinc-500 shrink-0" aria-hidden="true" />
             {/* text-wrap: pretty so a last word ("finish.") never sits alone on line 2 at 390 px (#479, Mira). */}
             <span className="min-w-0 [text-wrap:pretty]">

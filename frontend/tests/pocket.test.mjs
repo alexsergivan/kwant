@@ -342,8 +342,8 @@ test('round 2: kit glyph, Live chip, join segment, one-line buttons and count, Q
   assert.ok(seg.classList.contains('self-start') && !seg.classList.contains('w-full'));
   for (const r of seg.querySelectorAll('[role="radio"]')) assert.ok(r.classList.contains('flex-none') && r.classList.contains('text-meta') && r.classList.contains('min-h-[44px]'));
   const edit = button(ready, 'Edit questions');
-  assert.ok(edit.classList.contains('whitespace-nowrap') && edit.classList.contains('text-[14px]'), edit.className);
-  assert.ok(button(ready, 'Try it as a player').classList.contains('text-[15px]'), 'primary stays 15 px');
+  assert.ok(edit.classList.contains('whitespace-nowrap') && edit.classList.contains('text-ui'), edit.className);
+  assert.ok(button(ready, 'Try it as a player').classList.contains('text-body'), 'primary stays 15 px');
   const live = await card('live');
   const chip = live.host.querySelector('[data-chip="live"]');
   assert.ok(chip.classList.contains('bg-sky-600') && chip.classList.contains('text-white'));

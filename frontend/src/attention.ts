@@ -3,6 +3,7 @@
 // waits, and the installed app's icon badge. Pure rules plus small browser helpers that tests drive
 // with fakes. The counts come from /api/away (`unseen.waiting`); nothing here invents a number.
 
+import { PAINT } from './styles/paint';
 import type { AwayItem } from './away';
 import { awayTarget } from './away';
 import { dotGeometry } from './tabSignal';
@@ -239,7 +240,7 @@ export function setAppBadgeCount(waiting: number, env: AttentionEnv = browserEnv
 // waits the "!" wins and the app passes working=false to it.
 
 /** Fallback drawing colours (the AvatarMood "needs you" amber) for a page whose icon has no "!" variant. */
-export const NUDGE_ICON = { fill: '#ffb020', ring: '#120e26', ink: '#1b1033' };
+export const NUDGE_ICON = { fill: PAINT.warn, ring: PAINT.canvas, ink: PAINT.faceInk };
 
 interface LinkLike { href: string; type?: string }
 export interface IconDoc {

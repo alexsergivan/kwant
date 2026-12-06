@@ -306,7 +306,7 @@ test('meter: amber from 80%, labelled for screen readers', async () => {
   const { host, unmount } = await mount(h('div', null, h(m.BudgetMeter, { budget: m.parseBudget(B({ percent: 40, state: 'under' })) }), h(m.BudgetMeter, { budget: m.parseBudget(B()), size: 'row' })));
   const [low, hot] = host.querySelectorAll('[role=meter]');
   assert.doesNotMatch(low.innerHTML, /amber/);
-  assert.match(hot.innerHTML, /bg-amber-400/);
+  assert.match(hot.innerHTML, /bg-warn/);
   assert.equal(hot.getAttribute('aria-label'), 'Juno has used 80% of its monthly budget');
   assert.match(hot.className, /w-7/);
   unmount();
@@ -461,7 +461,7 @@ test('F3 and F6 overview: 44 px phone targets, "N% used" chip, readable no-budge
   const src2 = src('components/BotBudget.tsx');
   assert.equal(src2.match(/min-h-\[44px\] sm:min-h-\[36px\] px-3/g)?.length, 3, 'all three button styles');
   assert.equal(src2.match(/min-h-\[44px\] sm:min-h-0 px-2 -mx-2/g)?.length, 2, 'both Retry buttons');
-  assert.match(src2, /text-\[11px\] text-zinc-400" data-budget-none/);
+  assert.match(src2, /text-meta text-zinc-400" data-budget-none/);
 });
 
 // ---------------------------------------------------------------- 0.9.8 follow-ups (pixel-fixes-098)
@@ -522,7 +522,7 @@ test('0.9.8 #3: the Inbox done row after Continue drops the amber and the meter'
   await m.budgetStore.refresh();
   const { host, unmount } = await mount(h(m.BudgetNeedsYou, { onRaise: () => {}, send }));
   let row = host.querySelector('[data-needs-budget-item]');
-  assert.match(row.className, /border-amber-500\/30 bg-amber-950\/20/, 'paused: amber');
+  assert.match(row.className, /border-warn\/30 bg-warn-soft\/20/, 'paused: amber');
   assert.ok(row.querySelector('[role=meter]'));
   await click(host.querySelector('[data-budget-continue]'));
   row = host.querySelector('[data-needs-budget-item]');
@@ -542,7 +542,7 @@ test('0.9.8 #4 and #6: the chip words follow the budget; the bar’s second line
   m.budgetStore.reset(send);
   const { host, unmount } = await mount(h(m.BudgetOverview, { open: true }));
   await settle();
-  const chips = [...host.querySelectorAll('[data-budget-row] .rounded-full.border')].map((c) => c.textContent);
+  const chips = [...host.querySelectorAll('[data-budget-row] .rounded-full.bg-raised')].map((c) => c.textContent);
   assert.deepEqual(chips, ['86% used', 'Paused', 'No budget']);
   unmount();
   const bar = await mount(h(m.BudgetPausedBanner, { budget: m.parseBudget(PAUSED), send }));

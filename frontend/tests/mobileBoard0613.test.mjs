@@ -73,14 +73,14 @@ test('the lane tabs are a segmented row of 44 px, 13/16 tabs with counts that ma
   assert.equal(tabs.length, 5);
   for (const t of tabs) {
     assert.match(t.className, /min-h-\[44px\]/);
-    assert.match(t.className, /text-\[13px\] leading-4/);
-    assert.doesNotMatch(t.className, /min-h-\[40px\]|text-xs/);
+    assert.match(t.className, /text-ui leading-4/);
+    assert.doesNotMatch(t.className, /min-h-\[40px\]|text-meta/);
   }
   const counts = Object.fromEntries(tabs.map((t) => [t.textContent.replace(/\d+$/, '').trim(), Number(t.textContent.match(/\d+$/)[0])]));
   const g = m.groupByColumn(tasks);
   assert.deepEqual(counts, { Ready: g.ready.length, Working: g.working.length, 'Needs you': g.needs_you.length, Review: g.review.length, Verified: 0 });
   assert.deepEqual([counts.Ready, counts.Working, counts['Needs you'], counts.Review], [2, 1, 0, 1]);
-  assert.match(tabs[0].querySelector('span:last-child').className, /text-\[12px\] leading-4/, 'the badge reads at 12/16 in a tab');
+  assert.match(tabs[0].querySelector('span:last-child').className, /text-meta leading-4/, 'the badge reads at 12/16 in a tab');
   // only the picked lane's cards show under the tabs
   const panel = d.querySelector('[data-board="tabs"] [role="tabpanel"]');
   assert.match(panel.textContent, /Check the links/);
@@ -91,11 +91,11 @@ test('the Needs you tab count is amber when something waits; desktop lane pills 
   const tasks = [...seed(), task({ state: 'needs_you', title: 'Answer a question' })];
   const d = parse(ui.board({ tasks, names, column: 'needs_you', now: NOW, onColumn: noop, onOpen: noop }));
   const tab = [...d.querySelectorAll('[role="tab"]')].find((t) => /Needs you/.test(t.textContent));
-  assert.match(tab.querySelector('span:last-child').className, /bg-amber-500/);
+  assert.match(tab.querySelector('span:last-child').className, /bg-warn/);
   const desk = d.querySelector('[data-board="columns"], [data-board="grid"]') ?? d.querySelector('.lg\\:grid, .hidden.lg\\:block, .hidden.lg\\:grid');
   assert.ok(desk, 'the desktop board is still rendered');
-  assert.ok([...desk.querySelectorAll('span')].some((s) => /text-\[10px\]/.test(s.className)), 'its count pills stay 10 px');
-  assert.ok(![...desk.querySelectorAll('span')].some((s) => /text-\[12px\] leading-4/.test(s.className)));
+  assert.ok([...desk.querySelectorAll('span')].some((s) => /text-meta/.test(s.className)), 'its count pills stay 10 px');
+  assert.ok(![...desk.querySelectorAll('span')].some((s) => /text-meta leading-4/.test(s.className)));
 });
 
 test('"This week" folds the tiles and chart to one line on a phone; from lg up they show as before', () => {
