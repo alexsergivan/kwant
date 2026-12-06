@@ -59,7 +59,9 @@ pub fn owners(event: &RuntimeEvent) -> Vec<Owner> {
         | E::Activity { .. } => Vec::new(),
         // Never broadcast: the turn's stall watchdog and spend meter take them
         E::Progress | E::UsageSoFar { .. } | E::WaitingForRoom { .. } | E::RoomTaken => Vec::new(),
-        E::ApprovalRequired { id, .. } | E::ApprovalWithdrawn { id, .. } => vec![Owner::Approval(id.clone())],
+        E::ApprovalRequired { id, .. } | E::ApprovalWithdrawn { id, .. } | E::ApprovalWaiting { id, .. } => {
+            vec![Owner::Approval(id.clone())]
+        }
         E::TurnComplete { kwant_id, .. } => contexts([kwant_id]),
         E::TurnStarted { kwant_id, context_id, thread_id, .. }
         | E::TurnEnded { kwant_id, context_id, thread_id, .. }
@@ -251,6 +253,7 @@ mod tests {
             E::UsageSoFar { fresh: 1 },
             E::ApprovalRequired { id: s("a"), tool_name: s("x"), details: json!({}) },
             E::ApprovalWithdrawn { id: s("a"), answered_via: None, outcome: None },
+            E::ApprovalWaiting { id: s("a"), kwant_id: s("k"), expires_at: s("t") },
             E::TurnComplete { tokens: 1, duration_ms: 1, kwant_id: Some(s("k")), profile_id: None },
             E::TurnStarted { kwant_id: s("k"), context_id: Some(s("c")), turn_id: None, thread_id: None, audit: None },
             E::TurnEnded { kwant_id: s("k"), context_id: None, outcome: s("completed"), turn_id: None, thread_id: None, quiet: false, reply: None },
@@ -383,6 +386,7 @@ mod tests {
                 | E::UsageSoFar { .. }
                 | E::ApprovalRequired { .. }
                 | E::ApprovalWithdrawn { .. }
+                | E::ApprovalWaiting { .. }
                 | E::TurnComplete { .. }
                 | E::TurnStarted { .. }
                 | E::TurnEnded { .. }

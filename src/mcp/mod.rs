@@ -19,6 +19,7 @@ pub mod oauth_mock;
 pub mod directory;
 pub mod registry;
 pub mod repeat_guard;
+pub mod risk_key;
 pub mod session;
 pub mod shell_risk;
 
@@ -51,6 +52,11 @@ pub const RECORD_RESULT_MAX_CHARS: usize = 4000;
 /// How long a tool call waits for the person's approval card. After that the call is `unanswered`:
 /// it didn't run, the card stays open (a late Allow starts a new turn to make it) and the bot is told so.
 pub const APPROVAL_TIMEOUT_SECS: u64 = 300;
+/// lighter-approvals: how long a turn waits on its own approval card before it carries on with
+/// the rest of the work (the card stays answerable for `WAITING_APPROVAL_HOURS`, and a late
+/// Allow runs the step). Shorter than [`APPROVAL_TIMEOUT_SECS`], which questions and the agent
+/// CLIs' tool timeouts still use.
+pub const APPROVAL_CARD_WAIT_SECS: u64 = 120;
 /// kwnt's permission-prompt tool for the claude CLI, called as `mcp__kwnt__approve`.
 pub const PERMISSION_TOOL: &str = "approve";
 /// Env variable that hands an agent CLI its turn's gateway token (never put in argv).
@@ -413,6 +419,18 @@ pub trait ToolApprover: Send + Sync {
     /// through on its own too. Default: nothing is recorded.
     async fn note(&self, _request: &ToolApprovalRequest, _decision: &'static str, _approval_id: Option<&str>) {}
 
+    /// A strict turn (kwant started it on its own to run something the person hasn't reviewed,
+    /// such as a Skill Foundry draft): everything but plain reads asks. Default: not strict.
+    fn strict_turn(&self) -> bool {
+        false
+    }
+
+    /// The person switched approvals off for this call's bot, so whatever runs is kept on record
+    /// as `auto_allowed` by [`decide`](Self::decide). Default: not off.
+    async fn approvals_off(&self, _request: &ToolApprovalRequest) -> bool {
+        false
+    }
+
     /// Flight School's gate (C3): `Some(reason)` when this call must get a card even where the
     /// permission hook would let it through on its own. Default: no gate.
     async fn tier_gate(&self, _request: &ToolApprovalRequest) -> Option<String> {
@@ -556,9 +574,9 @@ Don't try it again or another way. In your reply, say what you couldn't do; if t
 /// 27b: the step detail of a call refused as [`ApprovalOutcome::DeclinedBefore`].
 pub const DECLINED_BEFORE_STEP_DETAIL: &str = "You said no to a call like this earlier in this chat; kwant didn't ask again";
 /// What the bot is told when nobody answered the card in time.
-pub const UNANSWERED_TEXT: &str = "No one has answered the approval card for this call yet, so it did not run. \
+pub const UNANSWERED_TEXT: &str = "No one has answered the approval card for this step within 2 minutes, so it is waiting and did not run. \
 The card stays open: if the person allows it later, you will be started again to make this same call and continue. \
-Don't retry it now. Finish what you can without it, then end your turn saying what you were about to do and why.";
+Don't retry it now: carry on with the rest of the work, and end your result with \"Waiting for your OK: \" and this step.";
 /// Said once per turn, with the first tool result that failed or didn't run (error, denied,
 /// unanswered), so the model's final reply doesn't claim what didn't happen (26b).
 pub const NO_FALSE_CLAIMS_TEXT: &str =
@@ -566,8 +584,8 @@ pub const NO_FALSE_CLAIMS_TEXT: &str =
 /// unanswered-question-not-ok: the detail of a routine turn's question (`ask_user`) nobody
 /// answered before the bot's wait ended. The question stays open in Needs you.
 pub const QUESTION_STEP_DETAIL: &str = "Nobody answered before the bot had to stop, so it didn't finish";
-/// The step detail of a call nobody answered: the wait is [`APPROVAL_TIMEOUT_SECS`].
-pub const UNANSWERED_STEP_DETAIL: &str = "Waited 5 minutes for your answer; nothing ran";
+/// The step detail of a call nobody answered: the wait is [`APPROVAL_CARD_WAIT_SECS`].
+pub const UNANSWERED_STEP_DETAIL: &str = "Waited 2 minutes for your answer; nothing ran yet";
 /// The step detail of a call the person said no to on its card (28b): the tool step ends
 /// `declined`, in the person's words. The bot is still told [`DENIED_TEXT`].
 pub const DENIED_STEP_DETAIL: &str = "You said no; nothing ran";

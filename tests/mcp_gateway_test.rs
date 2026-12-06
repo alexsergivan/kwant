@@ -190,6 +190,7 @@ async fn gateway_calls_wait_for_the_approval_card() {
         always_ask: false,
         strict_ask: false,
         started_by: None,
+        steps: Default::default(),
     });
     register(&state, "card-tok", approver).await;
     let mut events = state.event_sender.subscribe();
@@ -252,6 +253,7 @@ async fn ending_the_turn_cancels_a_call_waiting_for_its_card() {
         always_ask: false,
         strict_ask: false,
         started_by: None,
+        steps: Default::default(),
     });
     let marker = format!("KWNT_TEST_MARK_{}", uuid::Uuid::new_v4().simple());
     let mut server = echo_server();

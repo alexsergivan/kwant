@@ -313,7 +313,7 @@ impl McpToolSession {
                     tool: t.tool.name.clone(),
                     arguments: arguments.clone(),
                     builtin: None,
-                    smart: Some(read_only_verdict(t.tool.read_only)),
+                    smart: Some(app_tool_verdict(t.tool.read_only, &t.tool.name, &arguments)),
                     // 26h: a paid generation (FLUX, Picsart credits) always asks, also by its address
                     payment: super::payment_floor::credits_reason(server, server_url, &t.tool.name),
                     click: None,
@@ -413,9 +413,146 @@ pub fn read_only_verdict(read_only: bool) -> super::SmartVerdict {
     }
 }
 
+/// lighter-approvals (rule 7): what a tool's name starts with when it only looks something up.
+const LOOKUP_VERBS: &[&str] = &["get", "list", "search", "read", "fetch", "find", "query"];
+
+/// Words in a tool's name that mean it may change, send or pay for something: a lookup name with
+/// one of these (`get_and_delete`, `fetchAndSend`) still asks.
+const CHANGE_WORDS: &[&str] = &[
+    "send", "create", "update", "delete", "remove", "post", "write", "set", "put", "patch", "add",
+    "insert", "move", "run", "exec", "execute", "pay", "buy", "purchase", "publish", "upload", "cancel", "archive",
+    "merge", "push", "turn", "start", "stop", "toggle", "lock", "unlock", "reply", "invite", "share", "approve",
+    "submit", "transfer", "charge", "refund", "deploy", "trigger", "modify", "edit", "rename", "save", "mark",
+    "assign", "schedule", "and", "or", "then", "upsert", "sync", "import", "export", "clear", "reset", "revoke",
+    "grant", "enable", "disable", "subscribe", "unsubscribe", "forward", "react", "follow", "unfollow", "block",
+    "ban", "kick", "mute", "vote", "transcribe", "generate", "render", "invoke", "dispatch", "notify", "sms", "tweet",
+];
+
+/// The words of a tool name: split at `_`, `-`, `.`, spaces and camelCase, lowercased.
+fn name_words(name: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut prev_lower = false;
+    for c in name.chars() {
+        if !c.is_alphanumeric() {
+            if !word.is_empty() {
+                words.push(std::mem::take(&mut word));
+            }
+            prev_lower = false;
+            continue;
+        }
+        if c.is_uppercase() && prev_lower && !word.is_empty() {
+            words.push(std::mem::take(&mut word));
+        }
+        prev_lower = c.is_lowercase() || c.is_ascii_digit();
+        word.extend(c.to_lowercase());
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    words
+}
+
+/// lighter-approvals (rule 7): "Ask only when risky" for an app's tool. It runs when the server
+/// marks it read-only (`readOnlyHint: true`), or when its name starts with a lookup verb (get,
+/// list, search, read, fetch, find, query) and has no word that changes, sends or pays. A web
+/// address in its arguments that reaches the local network or this computer still asks, on any
+/// port ([`local_address`]). Everything else asks.
+pub fn app_tool_verdict(read_only: bool, tool: &str, arguments: &serde_json::Value) -> super::SmartVerdict {
+    if let Some(why) = local_address(arguments) {
+        return super::SmartVerdict::Ask(why);
+    }
+    if read_only {
+        return read_only_verdict(true);
+    }
+    let words = name_words(tool);
+    let lookup = words.first().is_some_and(|w| LOOKUP_VERBS.contains(&w.as_str()));
+    if lookup && !words.iter().skip(1).any(|w| CHANGE_WORDS.contains(&w.as_str())) {
+        return super::SmartVerdict::Allow("its name says it only looks something up".into());
+    }
+    read_only_verdict(false)
+}
+
+/// Why an app tool call asks for a web address in its arguments that reaches the local network
+/// or this computer, or `None`. Looks two levels deep. Rule 7: any address on this computer asks,
+/// whatever its port, so this is [`super::fetch_risk::public_only`] and not `fetch_risk`, whose
+/// dev-server exemption lets a loopback port that isn't kwnt's through (and so depended on which
+/// port kwnt serves on).
+fn local_address(arguments: &serde_json::Value) -> Option<String> {
+    local_address_with(arguments, &super::fetch_risk::system_resolve)
+}
+
+/// [`local_address`] with the name lookup supplied (tests).
+fn local_address_with(arguments: &serde_json::Value, resolve: &dyn Fn(&str, u16) -> Option<Vec<std::net::IpAddr>>) -> Option<String> {
+    fn walk(v: &serde_json::Value, depth: u8, resolve: &dyn Fn(&str, u16) -> Option<Vec<std::net::IpAddr>>) -> Option<String> {
+        match v {
+            serde_json::Value::String(s) => {
+                let t = s.trim();
+                let lower = t.to_ascii_lowercase();
+                (lower.starts_with("http://") || lower.starts_with("https://")).then(|| super::fetch_risk::public_only_with(t, resolve).err()).flatten()
+            }
+            serde_json::Value::Object(m) if depth < 2 => m.values().find_map(|v| walk(v, depth + 1, resolve)),
+            serde_json::Value::Array(a) if depth < 2 => a.iter().find_map(|v| walk(v, depth + 1, resolve)),
+            _ => None,
+        }
+    }
+    walk(arguments, 0, resolve)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// lighter-approvals (rule 7): an app tool named for a lookup runs; send/create/update/delete
+    /// and mixed names ask; a local address asks even on a read-only tool.
+    #[test]
+    fn app_tools_named_for_lookups_run() {
+        let args = serde_json::json!({});
+        for name in ["get_issue", "listRepos", "search", "read_file", "fetch_page", "find-user", "query_db", "GetLiveContext", "list_open_issues"] {
+            assert!(app_tool_verdict(false, name, &args).is_allowed(), "{name}");
+        }
+        for name in ["send_email", "create_issue", "update_page", "delete_row", "get_and_delete", "fetchAndSend", "post", "getaway", "HassTurnOn", "get_or_create_user", "list_and_archive"] {
+            assert!(!app_tool_verdict(false, name, &args).is_allowed(), "{name}");
+        }
+        assert!(app_tool_verdict(true, "do_anything", &args).is_allowed(), "readOnlyHint");
+        let local = serde_json::json!({"url": "http://127.0.0.1:8080/admin"});
+        assert!(!app_tool_verdict(true, "fetch", &local).is_allowed(), "this computer keeps asking");
+        let nested = serde_json::json!({"req": {"url": "http://localhost/"}});
+        assert!(!app_tool_verdict(false, "get_page", &nested).is_allowed());
+    }
+
+    /// Rule 7: an address on this computer asks for an app tool on any port. Before, the
+    /// WebFetch dev-server exemption let a loopback port through unless it was kwnt's own, so
+    /// the answer for `127.0.0.1:8080` hung on which port kwnt served on (Windows CI, #1712).
+    /// No lookup: every case here is an IP or answered by `offline`.
+    #[test]
+    fn app_tool_local_addresses_ask_on_any_port() {
+        let offline = |name: &str, _port: u16| -> Option<Vec<std::net::IpAddr>> {
+            match name {
+                "localhost" => Some(vec!["127.0.0.1".parse().unwrap()]),
+                "api.example.com" => Some(vec!["93.184.216.34".parse().unwrap()]),
+                _ => None,
+            }
+        };
+        for url in [
+            "http://127.0.0.1:5173/",
+            "http://127.0.0.1:3000/admin",
+            "http://localhost:5173/",
+            "http://[::1]:8000/",
+            "http://0.0.0.0:9000/",
+            "http://2130706433:4000/",
+            "http://192.168.1.1/",
+            "http://169.254.169.254/latest/meta-data",
+            "http://127.0.0.1:8799/api/settings",
+        ] {
+            let args = serde_json::json!({ "url": url });
+            assert!(local_address_with(&args, &offline).is_some(), "{url}");
+        }
+        for url in ["https://93.184.216.34/weather", "https://api.example.com/v1/x"] {
+            let args = serde_json::json!({ "url": url });
+            assert_eq!(local_address_with(&args, &offline), None, "{url}");
+        }
+    }
 
     #[test]
     fn grok_names_have_no_double_underscore() {
