@@ -119,6 +119,7 @@ pub mod show_once;
 pub mod agents_connect;
 pub mod teams;
 pub mod telegram;
+pub mod bot_email;
 #[cfg(all(test, unix))]
 mod s8_readers_test;
 
@@ -390,8 +391,12 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/spaces/:id/dev/reviews", get(dev::routes::reviews))
         .route("/api/spaces/:id/dev/release_notes", post(dev::routes::release_notes))
         .route("/api/spaces/:id/dev/backup", get(dev::routes::backup_state).post(dev::routes::take_backup))
+        .route("/api/spaces/:id/dev/map", get(dev::map::draw::get_map))
+        .route("/api/spaces/:id/dev/map/draw", post(dev::map::draw::draw))
         .route("/api/spaces/:id/dev/framework-offers/dismiss", post(dev::framework_offers::dismiss))
         .route("/api/spaces/:id/dev/framework-offers/use", post(dev::framework_offers::use_offer))
+        .route("/api/spaces/:id/dev/framework-files/add", post(dev::framework_files::add))
+        .route("/api/spaces/:id/dev/framework-files/dismiss", post(dev::framework_files::dismiss))
         .route("/api/spaces/:id/dev/worktrees", get(dev::worktrees::list).post(dev::worktrees::create_route))
         .route("/api/dev/worktrees/:id", delete(dev::worktrees::remove_route))
         .route("/api/dev/worktrees/:id/done", post(dev::worktrees::done_route))
@@ -451,6 +456,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/passwords/migrate", post(passwords::migrate_to_bitwarden))
         .route("/api/setup/status", get(setup_routes::status))
         .route("/api/setup/install", post(setup_routes::install))
+        .route("/api/setup/dictation", axum::routing::delete(setup_routes::remove_dictation))
         .route("/api/setup/jobs/:id", get(setup_routes::job))
         .route("/api/zombie/cases", get(zombie_routes::list_cases))
         .route("/api/zombie/cases/:id", get(zombie_routes::get_case))
@@ -493,6 +499,16 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/connections/telegram/unpair", post(telegram::routes::unpair))
         .route("/api/connections/telegram/unpair/undo", post(telegram::routes::undo_unpair))
         .route("/api/connections/telegram/test", post(telegram::routes::test))
+        .route(
+            "/api/connections/bot-email",
+            get(bot_email::routes::get).patch(bot_email::routes::patch).delete(bot_email::routes::delete),
+        )
+        .route("/api/connections/bot-email/providers", get(bot_email::routes::providers))
+        .route("/api/connections/bot-email/test", post(bot_email::routes::start_test).get(bot_email::routes::get_test))
+        .route("/api/connections/bot-email/reply-check", post(bot_email::routes::reply_check))
+        .route("/api/connections/bot-email/reply-check/skip", post(bot_email::routes::skip_reply_check))
+        .route("/api/connections/bot-email/bots/:kwant", get(bot_email::routes::get_bot).put(bot_email::routes::put_bot))
+        .route("/api/connections/bot-email/questions/:id", get(bot_email::routes::question))
         .route(
             "/api/connections/telegram/customers",
             get(telegram::customers::get).patch(telegram::customers::patch).delete(telegram::customers::delete),

@@ -7,15 +7,17 @@
 //!   newest first, without the spec or the screens
 //! - `POST   /api/pocket-kits`              `{code, version?}` → 201 `{id, title, version, source: "mine", created_at}`:
 //!   a copy of that version (or the live one) of a made pocket. 409 `not_checked` for a version
-//!   that didn't pass its check, 409 `too_many_kits` past [`MAX_MADE_KITS`]
+//!   that didn't pass its check, 409 `too_many_kits` past [`MAX_MADE_KITS`]. pa12 IM8: a version
+//!   copied from an imported kit saves as `source: "imported"`, so the label isn't laundered
 //! - `POST   /api/pocket-kits/import`       a kit file (below, at most 512 KB) → 201 the same, `source: "imported"`
 //! - `DELETE /api/pocket-kits/:id`          204; pockets made from it keep their own copy
 //! - `GET    /api/pocket-kits/:id/file`     the kit file, as a download
 //! - `POST   /api/pocket-kits/:id/pocket`   201 `{pocket: card, host_key, version}`: a new made pocket
 //!   (owned by the person) holding a copy of the kit as version 1, a draft. Nothing is live: the
 //!   card runs the full check (`POST /api/pockets/:code/app/check`) and only a version that passed
-//!   goes live (`POST /api/pockets/:code/app/live`). 404 `pocket_apps_off` while "Make your own" is
-//!   off
+//!   goes live (`POST /api/pockets/:code/app/live`). 404 `pocket_make_off` while pocket apps are
+//!   on and only "Make your own" is off (should-fix #16), 404 `pocket_apps_off` while `made` is off
+//!   for any other reason
 //!
 //! The kit file: `{"format": "made-kit/1", "spec": {...}, "screens": {"phone"|"screen": {html, css, js}}}`.
 //! An export replaces each secret's text with a placeholder ("‹secret 1›"), so a file passed on
@@ -156,7 +158,9 @@ async fn save(State(state): State<AppState>, Json(req): Json<SaveRequest>) -> PR
             spec: row.spec,
             docs: docs.to_string(),
             hashes: row.hashes,
-            source: MINE.into(),
+            // pa12 IM8: a version copied from an imported kit stays `imported` when saved, so a
+            // pocket made from the saved kit still tells guests it came from a file
+            source: if row.made_by.as_deref() == Some(IMPORTED_BY) { IMPORTED } else { MINE }.into(),
             created_at: Utc::now(),
         },
     )
@@ -419,7 +423,7 @@ async fn import(State(state): State<AppState>, body: axum::body::Bytes) -> PResu
 async fn make_pocket(State(state): State<AppState>, Path(id): Path<String>) -> PResult<Response> {
     host_api::on(&state).await?;
     if !super::super::enabled_for(&state.db, MADE_ID).await {
-        return Err(host_api::off());
+        return Err(host_api::made_refused(&state).await);
     }
     let k = kit_row(&state, &id).await?;
     let spec: Value = serde_json::from_str(&k.spec).unwrap_or(Value::Null);
