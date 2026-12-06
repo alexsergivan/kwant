@@ -98,12 +98,28 @@ pub struct LeftBehind {
     pub files: Vec<String>,
 }
 
-/// Where a moved space runs now.
+/// Where a moved space runs now. While a move job holds the space (away P1b), `server_space_id`
+/// is empty: the space is moving to `server_url` and behaves as moved until the job ends.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct MovedTo {
     pub server_url: String,
     pub server_space_id: String,
     pub moved_at: String,
+}
+
+impl MovedTo {
+    /// Held by a move job that hasn't finished: not moved yet, but nothing new starts here.
+    pub fn is_moving(&self) -> bool {
+        self.server_space_id.is_empty()
+    }
+}
+
+/// How a space on this kwant came in by a move (the latest `in` row).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MovedIn {
+    pub moved_at: String,
+    pub source_version: String,
+    pub source_space_id: String,
 }
 
 /// Why an archive could not come in.
@@ -645,6 +661,50 @@ impl Database {
             .execute(&self.pool)
             .await?;
         Ok(r.rows_affected() > 0)
+    }
+
+    /// Away P1b: holds the space for a move job to `server_url` (`moved_to` set, `moved_space_id`
+    /// empty), so every check `moved_to` drives stops routines, turns and Telegram until the job
+    /// ends. Kept in the database so a restart can undo it. False when the space is already moved
+    /// or held (or doesn't exist).
+    pub async fn set_space_moving(&self, space: &SpaceId, server_url: &str) -> Result<bool, DbError> {
+        let r = sqlx::query("UPDATE spaces SET moved_to = ?, moved_space_id = '', moved_at = ? WHERE id = ? AND moved_to IS NULL")
+            .bind(server_url)
+            .bind(chrono::Utc::now().to_rfc3339())
+            .bind(space.as_str())
+            .execute(&self.pool)
+            .await?;
+        Ok(r.rows_affected() > 0)
+    }
+
+    /// Lifts a move job's hold, never a finished move. Whether the space was held.
+    pub async fn clear_space_moving(&self, space: &SpaceId) -> Result<bool, DbError> {
+        let r = sqlx::query(
+            "UPDATE spaces SET moved_to = NULL, moved_space_id = NULL, moved_at = NULL WHERE id = ? AND moved_to IS NOT NULL AND moved_space_id = ''",
+        )
+        .bind(space.as_str())
+        .execute(&self.pool)
+        .await?;
+        Ok(r.rows_affected() > 0)
+    }
+
+    /// The held spaces as (space, server URL): after a restart, moves that never ended.
+    pub async fn spaces_moving(&self) -> Result<Vec<(SpaceId, String)>, DbError> {
+        let rows: Vec<(String, String)> =
+            sqlx::query_as("SELECT id, moved_to FROM spaces WHERE moved_to IS NOT NULL AND moved_space_id = ''").fetch_all(&self.pool).await?;
+        Ok(rows.into_iter().map(|(id, url)| (SpaceId::new(&id), url)).collect())
+    }
+
+    /// The latest move that brought this space in, if one did.
+    pub async fn space_moved_in(&self, space: &SpaceId) -> Result<Option<MovedIn>, DbError> {
+        let row: Option<(String, String, String)> = sqlx::query_as(
+            "SELECT created_at, source_version, source_space_id FROM space_moves WHERE space_id = ? AND direction = 'in' \
+             ORDER BY created_at DESC, rowid DESC LIMIT 1",
+        )
+        .bind(space.as_str())
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|(moved_at, source_version, source_space_id)| MovedIn { moved_at, source_version, source_space_id }))
     }
 
     /// Adds `spaces.moved_to`, `moved_space_id`, `moved_at` and the `space_moves` record if
