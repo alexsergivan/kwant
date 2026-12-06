@@ -128,6 +128,9 @@ test('token errors: rejected and can\'t-reach read in our words; others pass the
   assert.deepEqual(m.tokenErrorText(new m.TelegramError('x', 400, 'token_shape')), { text: m.COPY.rejected, net: false });
   assert.deepEqual(m.tokenErrorText(new m.TelegramError('x', 502, 'telegram_unreachable')), { text: m.COPY.unreachable, net: true });
   assert.equal(m.tokenErrorText(new m.TelegramError('Locked.', 423, 'vault_locked')).text, 'Locked.');
+  // Telegram's own wait, or an error on Telegram's side: the server's words, and the token isn't marked wrong
+  assert.deepEqual(m.tokenErrorText(new m.TelegramError('Try again in 30 seconds.', 429, 'rate_limited')), { text: 'Try again in 30 seconds.', net: true });
+  assert.deepEqual(m.tokenErrorText(new m.TelegramError('Try again in a few minutes.', 502, 'telegram_error')), { text: 'Try again in a few minutes.', net: true });
 });
 
 test('the status line: listening, offline with a queue, throttled, conflict, rejected', () => {
@@ -136,6 +139,7 @@ test('the status line: listening, offline with a queue, throttled, conflict, rej
   assert.match(m.statusLine(paired({ status: 'offline', queued: 1 })).text, /1 message waits and goes out/);
   assert.equal(m.statusLine(paired({ status: 'throttled' })).tone, 'muted');
   assert.equal(m.statusLine(paired({ error: 'conflict' })).tone, 'warn');
+  assert.match(m.statusLine(paired({ error: 'blocked' })).text, /blocked there\. Open the bot in Telegram and tap Restart\.$/);
   assert.deepEqual(m.statusLine(st({ state: 'rejected', bot: BOT })), { tone: 'bad', text: 'Telegram rejected the token.' });
 });
 
