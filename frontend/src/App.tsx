@@ -2943,6 +2943,15 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     }
   };
 
+  const handleRenameThread = async (t: Thread, title: string): Promise<string | void> => {
+    try {
+      const next = await threadsApi.patch(t.id, { title });
+      setThreadsByKwant((prev) => ({ ...prev, [next.kwant_id]: upsertThread(prev[next.kwant_id], next) }));
+    } catch (err) {
+      return `Couldn't rename it: ${errText(err)}`;
+    }
+  };
+
   const handleCancelDelegation = async (id: string): Promise<string | void> => {
     try {
       const next = await threadsApi.cancelDelegation(id);
@@ -4554,6 +4563,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           onBack={openDirectChat}
           onStop={() => handleStopThread(shownThread)}
           onArchive={(archived) => handleArchiveThread(shownThread, archived)}
+          onRename={(title) => handleRenameThread(shownThread, title)}
         />
       )}
       {errorBar}
