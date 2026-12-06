@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Security
+- A pocket app you make can't add a link element from its script any more, so it can't send what a guest sees to another site through a prerender request; the app stops instead (#1649)
+
 ## [Mac 0.11.1] - 2026-12-06
 
 kwant 0.11.1: about a quarter fewer tokens in a bot's first message and renaming a conversation.

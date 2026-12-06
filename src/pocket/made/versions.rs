@@ -78,6 +78,15 @@ pub const POCKET_CSS_SHA256: &str = "wRYGgOsZBVhyqVo9OvtlSLECNiMk7CQ4NF1fPNzeBIc
 ///   "off". The guard calls only DOM methods it took before any app code ran, so an app that
 ///   rewrites a prototype can't blind it. If the guard can't be set up, the prelude posts
 ///   `"guard"` and gives the app no `kwant` (fails closed).
+/// - The link guard (made-link-guard, security-review.md section 6 "Prerender request"): a `<link>`
+///   made by script can prerender, prefetch or preconnect to any host, so `createElement`,
+///   `createElementNS`, `DOMImplementation.createDocument` (a second document's root) and
+///   `customElements.define` with `extends` throw and post `"link"` for the local name `link`
+///   (trimmed, any case, the part after a `:` too). Each is locked (non-writable,
+///   non-configurable) and reads its argument once. The HTML parser can't make one either: the
+///   lint refuses `<link>` in markup (M1), Trusted Types (`require-trusted-types-for`, with
+///   `createPolicy` off) refuses `innerHTML` and the like, and `setHTML`, `Document.parseHTML` and
+///   `execCommand` throw. With none made, there is no link to clone or import.
 ///
 /// There is no timer and nothing is posted again: the page posts each state once.
 pub const PRELUDE: &str = r#"(function(){"use strict";var w=window,P=w.parent,last,has=false,fns=[];
@@ -99,7 +108,15 @@ new MutationObserver(scan).observe(D,{childList:true,subtree:true,attributes:tru
 w.addEventListener("beforeinput",function(e){var t=tg(e);if(!okIn(T(t,ty))&&T(t,tt)!=="textarea"){pd(e);V("input")}},true);
 function no(o,k){if(o)O.defineProperty(o,k,{value:function(){V(k);throw new TypeError(k+" is off in pocket apps")},writable:false,configurable:false})}
 no(E,"attachShadow");no(E,"setHTMLUnsafe");no(w.ShadowRoot&&ShadowRoot.prototype,"setHTMLUnsafe");no(Document,"parseHTMLUnsafe");no(Document.prototype,"open");no(Document.prototype,"write");no(Document.prototype,"writeln");
-no(w.TrustedTypePolicyFactory&&TrustedTypePolicyFactory.prototype,"createPolicy");O.defineProperty(Document.prototype,"designMode",{get:function(){return"off"},set:function(){V("designMode")},configurable:false})
+no(w.TrustedTypePolicyFactory&&TrustedTypePolicyFactory.prototype,"createPolicy");O.defineProperty(Document.prototype,"designMode",{get:function(){return"off"},set:function(){V("designMode")},configurable:false});
+no(E,"setHTML");no(w.ShadowRoot&&ShadowRoot.prototype,"setHTML");no(Document,"parseHTML");no(Document.prototype,"execCommand");
+var DP=Document.prototype,DI=DOMImplementation.prototype,CR=w.CustomElementRegistry&&CustomElementRegistry.prototype,sl=U(String.prototype.slice),ce=U(DP.createElement),cn=U(DP.createElementNS),cd=U(DI.createDocument),df=CR&&U(CR.define);
+function lk(s){s=lo(tr(s));var k=ix(s,":");if((k<0?s:sl(s,k+1))==="link"){V("link");throw new TypeError("link elements are off in pocket apps")}return s}
+function lock(o,k,f){O.defineProperty(o,k,{value:f,writable:false,configurable:false})}
+lock(DP,"createElement",function createElement(n,o){var s=""+n;lk(s);return ce(this,s,o)});
+lock(DP,"createElementNS",function createElementNS(ns,n,o){var s=""+n;lk(s);return cn(this,ns,s,o)});
+lock(DI,"createDocument",function createDocument(ns,n,t){var s=n===null?"":""+n;lk(s);return cd(this,ns,s,t)});
+if(CR)lock(CR,"define",function define(n,c,o){var e=o==null?undefined:o["extends"];if(e!==undefined){e=""+e;lk(e)}return df(this,n,c,e===undefined?undefined:{"extends":e})})
 }catch(x){V("guard");return}
 O.defineProperty(w,"kwant",{value:O.freeze({
 onState:function(fn){if(typeof fn!=="function")return;fns.push(fn);if(has)fn(last)},
@@ -548,6 +565,34 @@ mod tests {
         for live in [".remove(", ".type", ".getAttribute(", ".hasAttribute(", ".querySelectorAll(", ".localName", ".target", ".length", ".item(", ".toLowerCase(", ".trim(", ".indexOf("] {
             assert!(!g.contains(live), "{live}");
         }
+    }
+
+    #[test]
+    fn the_prelude_refuses_link_elements_made_by_script() {
+        // made-link-guard (security-review.md section 6 "Prerender request"): every way a script gets
+        // a <link> element throws before the app runs, and can't be put back
+        let g = &PRELUDE[PRELUDE.find("try{var D=document").unwrap()..PRELUDE.find("}catch(x){V(\"guard\")").unwrap()];
+        assert!(g.contains("function lk(s){s=lo(tr(s));var k=ix(s,\":\");if((k<0?s:sl(s,k+1))===\"link\"){V(\"link\");throw new TypeError("));
+        assert!(g.contains("function lock(o,k,f){O.defineProperty(o,k,{value:f,writable:false,configurable:false})}"));
+        for k in [
+            "lock(DP,\"createElement\",function createElement(n,o){var s=\"\"+n;lk(s);return ce(this,s,o)})",
+            "lock(DP,\"createElementNS\",function createElementNS(ns,n,o){var s=\"\"+n;lk(s);return cn(this,ns,s,o)})",
+            "lock(DI,\"createDocument\",function createDocument(ns,n,t){var s=n===null?\"\":\"\"+n;lk(s);return cd(this,ns,s,t)})",
+            "if(CR)lock(CR,\"define\",function define(n,c,o){var e=o==null?undefined:o[\"extends\"];if(e!==undefined){e=\"\"+e;lk(e)}",
+            // the originals are taken before app code, and called without Function.prototype.call/apply
+            "ce=U(DP.createElement),cn=U(DP.createElementNS),cd=U(DI.createDocument),df=CR&&U(CR.define)",
+            // the parser routes Trusted Types doesn't cover (Chrome 156 kept a sanitizer-allowed <link>)
+            "no(E,\"setHTML\")",
+            "no(w.ShadowRoot&&ShadowRoot.prototype,\"setHTML\")",
+            "no(Document,\"parseHTML\")",
+            "no(Document.prototype,\"execCommand\")",
+        ] {
+            assert!(g.contains(k), "{k}");
+        }
+        assert!(!g.contains(".apply(") && !g.contains(".call(") && !g.contains(".slice("));
+        // the CSP that makes innerHTML and friends refuse plain strings, which the guard leans on
+        let h = Hashes { prelude: "p".into(), pocket_css: "c".into(), app_css: "a".into(), app_js: "j".into() };
+        assert!(csp(&h).ends_with("require-trusted-types-for 'script'"));
     }
 
     fn screen() -> Screen {
