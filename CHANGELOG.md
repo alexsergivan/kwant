@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## Unreleased
 
 ### Fixed
-- Typing "approve only if…" at a plan's stop now asks the team for changes with your note, instead of approving and dropping the condition
+- Typing "approve only if…" at a plan's stop now asks the team for changes with your note, instead of approving and dropping the condition (#1744)
 
 ## [Mac 0.11.1] - 2026-12-06
 
