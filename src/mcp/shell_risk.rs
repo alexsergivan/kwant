@@ -322,6 +322,9 @@ struct Ctx<'a> {
     resolve: &'a Resolver,
     /// How many `bash -c` levels deep this is.
     depth: u8,
+    /// Judged as on Windows, where an unquoted `\` hides a path ([`escape_hides_the_path`]).
+    /// `cfg!(windows)`; tests set it to check the rule on every system.
+    windows: bool,
 }
 
 /// A host name lookup, as [`super::fetch_risk::fetch_risk_with`] takes it.
@@ -340,11 +343,16 @@ pub fn classify_in(command: &str, places: &Places) -> SmartVerdict {
 
 /// [`classify_in`] with the host name lookup supplied (tests).
 pub fn classify_in_with(command: &str, places: &Places, resolve: &Resolver) -> SmartVerdict {
-    let strict = classify(command, &places.folder);
+    classify_in_on(command, places, resolve, cfg!(windows))
+}
+
+/// [`classify_in_with`], judged as on Windows or not (tests).
+fn classify_in_on(command: &str, places: &Places, resolve: &Resolver, windows: bool) -> SmartVerdict {
+    let strict = classify_on(command, &places.folder, windows);
     if matches!(strict, SmartVerdict::Allow(_)) {
         return strict;
     }
-    match check_light(command, places, resolve, 0) {
+    match check_light(command, places, resolve, 0, windows) {
         Ok(()) => SmartVerdict::Allow("works in the space's folders and does nothing risky".into()),
         Err(why) => SmartVerdict::Ask(why),
     }
@@ -353,7 +361,7 @@ pub fn classify_in_with(command: &str, places: &Places, resolve: &Resolver) -> S
 /// How many `bash -c "…"` levels [`check_light`] reads into.
 const LIGHT_DEPTH: u8 = 3;
 
-fn check_light(command: &str, places: &Places, resolve: &Resolver, depth: u8) -> Verdict {
+fn check_light(command: &str, places: &Places, resolve: &Resolver, depth: u8, windows: bool) -> Verdict {
     if depth >= LIGHT_DEPTH {
         return Err("it nests commands deeper than kwnt reads".into());
     }
@@ -362,7 +370,7 @@ fn check_light(command: &str, places: &Places, resolve: &Resolver, depth: u8) ->
     }
     match lex(command) {
         Ok(toks) => {
-            let ctx = Ctx { folder: &places.folder, cwd: places.folder.clone(), light: Some(places), reading: false, resolve, depth };
+            let ctx = Ctx { folder: &places.folder, cwd: places.folder.clone(), light: Some(places), reading: false, resolve, depth, windows };
             walk(toks, ctx)
         }
         Err(_) => loose_scan(command, places),
@@ -372,10 +380,15 @@ fn check_light(command: &str, places: &Places, resolve: &Resolver, depth: u8) ->
 /// Whether `command`, run with `folder` (canonical) as its working directory, may run without a
 /// card under "Ask only when risky".
 pub fn classify(command: &str, folder: &Path) -> SmartVerdict {
+    classify_on(command, folder, cfg!(windows))
+}
+
+/// [`classify`], judged as on Windows or not (tests).
+fn classify_on(command: &str, folder: &Path, windows: bool) -> SmartVerdict {
     if is_web_guidance_lookup(command) {
         return SmartVerdict::Allow(format!("only looks up Modern Web Guidance with the pinned {PACKAGE}@{VERSION}"));
     }
-    match check(command, folder) {
+    match check(command, folder, windows) {
         Ok(()) => SmartVerdict::Allow("runs inside the bot's folder and does nothing risky".into()),
         Err(why) => SmartVerdict::Ask(why),
     }
@@ -427,7 +440,7 @@ const GIT_READS: &[&str] = &[
 /// that writes a file or runs a program, there are no `VAR=` assignments, and output goes nowhere
 /// but `/dev/null`. Anything else is `false` (and goes on to ask).
 pub fn reads_only(command: &str, folder: &Path) -> bool {
-    if check(command, folder).is_err() {
+    if check(command, folder, cfg!(windows)).is_err() {
         return false;
     }
     let Ok(toks) = lex(command) else { return false };
@@ -470,13 +483,13 @@ fn simple_reads_only(words: &[Word]) -> bool {
     GIT_READS.contains(&sub.text.as_str()) && !words[2..].iter().any(writes)
 }
 
-fn check(command: &str, folder: &Path) -> Verdict {
+fn check(command: &str, folder: &Path, windows: bool) -> Verdict {
     if command.trim().is_empty() {
         return Err("the command is empty".into());
     }
     let toks = lex(command)?;
     let no_lookup = |_: &str, _: u16| None;
-    let ctx = Ctx { folder, cwd: folder.to_path_buf(), light: None, reading: false, resolve: &no_lookup, depth: 0 };
+    let ctx = Ctx { folder, cwd: folder.to_path_buf(), light: None, reading: false, resolve: &no_lookup, depth: 0, windows };
     walk(toks, ctx)
 }
 
@@ -1839,6 +1852,9 @@ fn all_paths_inside(args: &[Word], ctx: &Ctx) -> Verdict {
 /// Whether a word that names a file names one inside the folder, judged from the folder the
 /// command runs in. Words that aren't paths pass, unless they name a symlink there.
 fn path_inside(word: &Word, ctx: &Ctx) -> Verdict {
+    if escape_hides_the_path(word, ctx.windows) {
+        return Err("kwnt can't tell where a path with `\\` points on Windows".into());
+    }
     if let Some(places) = ctx.light {
         return light_path(word, ctx, places);
     }
@@ -2027,7 +2043,7 @@ fn shell_inline(name: &str, args: &[Word], ctx: &Ctx) -> Verdict {
         return Err(format!("`{name}` reads commands kwnt can't see"));
     }
     let script = args.get(i).ok_or_else(|| format!("`{name} -c` has no command"))?;
-    check_light(&script.text, places, ctx.resolve, ctx.depth + 1)?;
+    check_light(&script.text, places, ctx.resolve, ctx.depth + 1, ctx.windows)?;
     script_args(name, &args[i + 1..], ctx)
 }
 
@@ -2220,9 +2236,6 @@ fn light_path(word: &Word, ctx: &Ctx, places: &Places) -> Verdict {
     if candidate.is_empty() || SAFE_DEVICES.contains(&candidate) {
         return Ok(());
     }
-    if escape_hides_the_path(word, cfg!(windows)) {
-        return Err("kwnt can't tell where a path with `\\` points on Windows".into());
-    }
     let path = if word.tilde {
         match candidate.starts_with('~').then(|| expand_home(candidate)).flatten() {
             Some(p) => p,
@@ -2265,9 +2278,10 @@ fn light_path(word: &Word, ctx: &Ctx, places: &Places) -> Verdict {
 
 /// lighter-approvals: on Windows an unquoted `\` in a path is both a folder separator (to
 /// PowerShell and cmd) and an escape (to bash, and to [`lex`], which drops it). Bare
-/// `\\?\C:\…\kwnt.db` reads as an odd name inside the bot's folder after the escapes are
-/// taken out, so such a word asks there instead of being judged from either spelling. Quoted
-/// paths and `/` paths are judged as usual.
+/// `\\?\C:\…\kwnt.db` reads as `\?C:…` after the escapes are taken out: a wildcard in the
+/// bot's folder to the strict rules, an odd name there to light mode. So on Windows such a word
+/// asks in both ([`path_inside`]) instead of being judged from either spelling. Quoted paths
+/// and `/` paths are judged as usual.
 fn escape_hides_the_path(word: &Word, windows: bool) -> bool {
     windows && word.escaped
 }
@@ -2400,18 +2414,32 @@ mod tests {
     }
 
     /// A bare word with a `\` asks on Windows: bash drops each `\`, so the bare
-    /// `\\?\C:\…/kwnt.db` named an odd file in the bot's folder and ran (rust (windows) at
-    /// f2a4a446). Quoted and `/` spellings don't hide the path, and other systems are unchanged.
+    /// `\\?\C:\…/kwnt.db` reads as `\?C:…/kwnt.db`. The strict rules took that for a wildcard
+    /// in the bot's folder and let it run before light mode looked (rust (windows) at f2a4a446
+    /// and ed22cf3f). Judged as on Windows, it asks under both rule sets; quoted and `/` spellings
+    /// are judged as before, and other systems are unchanged.
     #[test]
     fn lighter_bare_backslash_paths_ask_on_windows() {
-        let bare = first_path_word(r"cat \\?\C:\Users\r\Temp\.tmpwr5iHA/kwnt.db");
-        assert_eq!(bare.text, r"\?C:UsersrTemp.tmpwr5iHA/kwnt.db");
-        assert!(escape_hides_the_path(&bare, true));
-        assert!(!escape_hides_the_path(&bare, false));
+        let bare = r"cat \\?\C:\Users\r\Temp\.tmpwr5iHA/kwnt.db";
+        let word = first_path_word(bare);
+        assert_eq!(word.text, r"\?C:UsersrTemp.tmpwr5iHA/kwnt.db");
+        assert!(escape_hides_the_path(&word, true));
+        assert!(!escape_hides_the_path(&word, false));
+        let (_tmp, ws) = folder();
+        let places = Places::around(&ws);
+        let no_lookup = |_: &str, _: u16| None;
+        // What let it through: to the strict rules it is a wildcard in the folder
+        assert!(classify_on(bare, &ws, false).is_allowed());
+        for command in [bare, r"cat \\?\C:\x\.env", r"type src\main.rs", r"cat notes\\a.md"] {
+            assert!(!classify_on(command, &ws, true).is_allowed(), "strict: {command}");
+            assert!(!classify_in_on(command, &places, &no_lookup, true).is_allowed(), "light: {command}");
+        }
         for kept in [r"cat '\\?\C:\x/kwnt.db'", r#"cat "C:\x\notes.md""#, "cat notes/a.md", "cat a.md"] {
             assert!(!escape_hides_the_path(&first_path_word(kept), true), "{kept}");
         }
-        assert!(escape_hides_the_path(&first_path_word(r"cat notes\\a.md"), true));
+        for runs in ["cat src/main.rs", "ls -la src", "cat 'src\\main.rs'"] {
+            assert!(classify_in_on(runs, &places, &no_lookup, true).is_allowed(), "{runs}");
+        }
     }
 
     fn folder() -> (tempfile::TempDir, PathBuf) {

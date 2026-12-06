@@ -1036,17 +1036,19 @@ mod tests {
     }
 
     /// plan.md: 15+ expired cards were reads of the shared folder (cat, ls, find, grep).
+    /// Paths are quoted: on Windows the shared folder is `\\?\C:\...`, and bare, a path with a
+    /// `\` asks there (`escape_hides_the_path` in shell_risk).
     #[test]
     fn lighter_shell_reads_in_the_space_run() {
         let (_tmp, ws, root) = space();
         let shared = root.join("workspace").display().to_string();
         for command in [
-            format!("cat {shared}/notes/today.md"),
-            format!("ls -la {shared}"),
-            format!("find {shared} -name '*.md'"),
-            format!("grep -rn rain {shared}/notes"),
+            format!("cat '{shared}/notes/today.md'"),
+            format!("ls -la '{shared}'"),
+            format!("find '{shared}' -name '*.md'"),
+            format!("grep -rn rain '{shared}/notes'"),
             "cat ../../workspace/notes/today.md".to_string(),
-            format!("head -5 {shared}/notes/today.md | wc -l"),
+            format!("head -5 '{shared}/notes/today.md' | wc -l"),
         ] {
             assert!(bash_runs(&command, &ws), "{command}");
         }
