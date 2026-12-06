@@ -754,6 +754,10 @@ async fn draft(state: &AppState, scope: &SelfScope, args: &Value) -> ToolResult 
                     e.message
                 ));
             }
+            if e.code == "drafts_waiting" {
+                // made-draft-flood: the cap's own sentence says what to do; nothing to fix in the spec
+                return fail(format!("Nothing was saved: {}", e.message));
+            }
             let retry = if new { Retry::New } else { Retry::Code(&code) };
             if screens.is_some() && e.code == "bad_screen" {
                 let key = tries_key(state, &scope.kwant_id, (!new).then_some(code.as_str()));
