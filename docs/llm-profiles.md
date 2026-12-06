@@ -34,8 +34,8 @@ A profile that ran out of usage is skipped until its reset time (or one hour whe
 didn't say). Overloads and rate limits are retried, not failed over.
 
 **Custom API accounts.** Engine `custom`, kind `custom_api`: any server that speaks the OpenAI
-chat API (`openai-chat`: OpenRouter, NVIDIA's `https://integrate.api.nvidia.com/v1`, LM Studio, Agent
-Maestro's `/api/openai/v1`, …) or the
+chat API (`openai-chat`: OpenRouter, NVIDIA's `https://integrate.api.nvidia.com/v1`, llama.cpp's
+`llama-server`, vLLM, LM Studio, Agent Maestro's `/api/openai/v1`, …) or the
 Anthropic Messages API (`anthropic-messages`: Agent Maestro's `/api/anthropic`). A space can have
 several; they belong to that space only. Requests to OpenRouter name kwant as the app
 (https://kwant.si), so they count on OpenRouter's app page. Nothing about you or your space is sent. The base URL is cut back to the API root (a pasted
@@ -49,6 +49,14 @@ no models is ready when the account has a `model`. A turn runs the bot's pinned 
 effort's tier; replies stream. MCP tools are offered on both `openai-chat` and
 `anthropic-messages` servers (`supports_tools` is true for both protocols). Custom API never falls back to the host:
 a space without an enabled account answers "No Custom API account is on in this space".
+
+**Your own models.** Start the server, then pick llama.cpp (`http://localhost:8080/v1`), vLLM
+(`http://localhost:8000/v1`) or LM Studio in the form and change the address if yours is another computer
+or port. A bot sends about 8,500 tokens with its first message, so give llama-server a context to match
+(`-c 32768` or more). vLLM answers tool calls only when started with `--enable-auto-tool-choice` and the
+model's `--tool-call-parser`. Port 8000 is also where kwant runs its own router, Laya: when another
+program has it, kwant puts Laya on a free port.
+
 The accounts need database schema version 2; if that change failed at start (see the log),
 creating one answers `503`.
 

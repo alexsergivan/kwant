@@ -148,7 +148,7 @@ for (const [why, status] of [['a 500', 500], ['no answer', 0]]) {
     assert.equal(v.sw().getAttribute('aria-checked'), 'true', 'rolled back to on');
     const err = v.host.querySelector('#pocket-apps-error');
     assert.equal(err.textContent, 'Couldn’t save. Pocket apps are still on. Try again.');
-    assert.match(err.className, /text-rose-300/);
+    assert.match(err.className, /text-bad/);
     assert.equal(v.host.querySelector('#pocket-apps-warn'), null, 'no amber line once it is back on');
     v.done();
     const off = await mount('off');
@@ -177,7 +177,7 @@ test('turning it off with open pockets shows the amber line with the count, unti
   const warn = v.host.querySelector('#pocket-apps-warn');
   assert.equal(warn.textContent, 'Guests in 2 open pocket apps can’t play until you turn this back on.');
   assert.equal(warn.getAttribute('role'), 'status');
-  assert.match(warn.className, /text-amber-300/);
+  assert.match(warn.className, /text-warn/);
   assert.equal(v.sw().getAttribute('aria-describedby'), 'pocket-apps-hint pocket-apps-warn');
   await v.click();
   assert.equal(v.host.querySelector('#pocket-apps-warn'), null);

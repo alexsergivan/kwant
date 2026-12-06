@@ -1,0 +1,49 @@
+{
+  "version": "0.11.0",
+  "date": "2026-12-05",
+  "highlights": [
+    {
+      "id": "new-look",
+      "title": "kwant has a new look",
+      "text": "Calmer colours, clearer text and a Light theme. kwant follows your computer: set to light, it opens in Light. Pick Dark, Light or System in Settings › All spaces › Appearance.",
+      "image": "new-look.webp",
+      "open": "settings/app"
+    },
+    {
+      "id": "buddies",
+      "title": "Every bot is a pixel buddy",
+      "text": "Each bot is a small pixel buddy with a ring that shows what it's doing, and one plain line beside it: Working, Waiting for you, Standing by, Done or Stuck.",
+      "image": null,
+      "open": null
+    },
+    {
+      "id": "sidebar",
+      "title": "A tidier sidebar",
+      "text": "Search, then Needs you with one count, then Pinned pages, Channels and Bots. Each section has one +, and you can drag the sidebar's edge to resize it.",
+      "image": null,
+      "open": null
+    },
+    {
+      "id": "working-pill",
+      "title": "See who's working",
+      "text": "On desktop, the chat header says how many bots are working. Click View to see what each one is doing and for how long, with Open and Stop.",
+      "image": null,
+      "open": null
+    },
+    {
+      "id": "panel",
+      "title": "A Panel beside your chat",
+      "text": "On desktop, Panel opens Browser, Terminal, Files and Side tasks next to a chat. It replaces Bot browser. Drag its edge to resize it, or Enlarge it.",
+      "image": null,
+      "open": null
+    },
+    {
+      "id": "panel-tools",
+      "title": "See a bot's tools",
+      "text": "In a chat with one bot, the Panel's Tools tab shows its tool servers with on and off switches, and a log of the tools it used in this chat.",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": []
+}

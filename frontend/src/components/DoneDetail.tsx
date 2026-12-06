@@ -133,7 +133,7 @@ export function useDoneDetail(item: InboxItem, runItem: InboxItem | null, api: D
   return d;
 }
 
-const label = 'text-[11px] font-semibold uppercase tracking-[0.06em] text-zinc-400';
+const label = 'text-meta font-semibold text-zinc-400';
 // F1: data-compact keeps the coarse-pointer 44 px min-height off these inline links; kw-hit's ::before keeps the
 // 44×44 tap area, so the chip and the Why line keep their own height.
 const linkBtn = 'kw-focus kw-hit inline-flex items-center gap-0.5 rounded text-meta font-semibold text-info hover:text-sky-200';
@@ -153,7 +153,7 @@ export const DoneChips: React.FC<{
   return (
     <div className="flex flex-wrap items-center gap-1.5" data-done-chips>
       {changed === false && (
-        <span className="kw-chip !py-0 border-teal-300/30 bg-teal-300/[0.08] text-teal-200" data-chip="read-only">
+        <span className="kw-chip !py-0 border-ok/30 bg-ok/[0.08] text-ok" data-chip="read-only">
           <Eye size={12} aria-hidden="true" /> Read only · changed nothing
         </span>
       )}
@@ -216,7 +216,7 @@ export const DoneFolded: React.FC<{
         {folded.map((f) => {
           const at = localClock(f.timestamp, now);
           return (
-            <li key={f.delegation_id} className="flex items-center gap-2 min-w-0 text-body" data-folded-row={f.delegation_id}>
+            <li key={f.delegation_id} className="flex items-center gap-2 min-w-0 text-ui" data-folded-row={f.delegation_id}>
               <ModernAvatar role={f.kwant_name} name={f.kwant_name} size={20} kwantId={f.kwant_id} modelBadge={false} />
               <span className="min-w-0 flex-1 break-words text-zinc-100">
                 <span className="font-semibold">{f.kwant_name}</span>
@@ -294,7 +294,7 @@ export const DoneSections: React.FC<{
             tabIndex={0}
             role="region"
             aria-label={`${bot}’s answer`}
-            className={`kw-focus rounded min-w-0 overflow-x-auto [&_.markdown-content]:text-body max-sm:[&_th]:whitespace-nowrap max-sm:[&_td]:whitespace-nowrap${fromMessage ? '' : ' [&_p]:whitespace-pre-line'}`}
+            className={`kw-focus rounded min-w-0 overflow-x-auto [&_.markdown-content]:text-ui max-sm:[&_th]:whitespace-nowrap max-sm:[&_td]:whitespace-nowrap${fromMessage ? '' : ' [&_p]:whitespace-pre-line'}`}
             data-answer-text
           >
             <MarkdownRenderer content={text} />
@@ -325,9 +325,9 @@ export const DoneSections: React.FC<{
                 </li>
               )}
               {trail.map((r, i) => (
-                <li key={i} className="grid grid-cols-[5.75rem_minmax(0,1fr)] gap-x-2 text-body" data-trail-row data-status={r.failed ? 'error' : r.skipped ? 'skipped' : 'ok'}>
+                <li key={i} className="grid grid-cols-[5.75rem_minmax(0,1fr)] gap-x-2 text-ui" data-trail-row data-status={r.failed ? 'error' : r.skipped ? 'skipped' : 'ok'}>
                   <time className="tabular-nums whitespace-nowrap text-meta text-zinc-400 pt-px">{r.at}</time>
-                  <span className={`min-w-0 break-words ${r.failed ? 'text-rose-200' : r.skipped ? 'text-zinc-400' : 'text-zinc-100'}`}>
+                  <span className={`min-w-0 break-words ${r.failed ? 'text-bad' : r.skipped ? 'text-zinc-400' : 'text-zinc-100'}`}>
                     {r.by && (
                       <>
                         <span className="font-semibold text-zinc-100" data-trail-by>
@@ -360,7 +360,7 @@ export const DoneSections: React.FC<{
           <h3 id={`${uid}-why`} className={label}>
             Why
           </h3>
-          <p className="text-body text-zinc-300 break-words">
+          <p className="text-ui text-zinc-300 break-words">
             You set up this routine
             {monthDay(routine.created_at) ? ` on ${monthDay(routine.created_at)}` : ''}:{' '}
             <q className="text-zinc-100 [quotes:'“'_'”']" data-why-quote>
@@ -380,7 +380,7 @@ export const DoneSections: React.FC<{
             <h3 id={`${uid}-why`} className={label}>
               Why
             </h3>
-            <p className="text-body text-zinc-300 break-words">
+            <p className="text-ui text-zinc-300 break-words">
               {lead ?? 'You set up this routine:'}{' '}
               <q className="text-zinc-100 [quotes:'“'_'”']" data-why-quote>
                 {why}
@@ -418,7 +418,7 @@ export const DoneItemView: React.FC<{
       <header className="flex items-start gap-3 min-w-0">
         {!hideTitle && <ModernAvatar role={item.kwant_name} name={item.kwant_name} size={34} kwantId={item.kwant_id} />}
         <div className="min-w-0 flex-1 space-y-1">
-          <h2 id={`${uid}-t`} className={hideTitle ? 'sr-only' : 'text-[16px] leading-snug font-[650] text-zinc-50 break-words'}>
+          <h2 id={`${uid}-t`} className={hideTitle ? 'sr-only' : 'text-body leading-snug font-[650] text-zinc-50 break-words'}>
             {title}
           </h2>
           <p className="text-meta text-zinc-400 break-words" data-done-meta>
@@ -433,7 +433,7 @@ export const DoneItemView: React.FC<{
           <button
             type="button"
             onClick={onOpenChat}
-            className="kw-focus inline-flex items-center justify-center gap-1.5 rounded-xl px-3.5 min-h-[36px] max-md:min-h-[44px] text-meta font-semibold border border-hairline-strong bg-white/[0.03] text-zinc-200 hover:bg-white/[0.08]"
+            className="kw-focus inline-flex items-center justify-center gap-1.5 rounded-xl px-3.5 min-h-[36px] max-md:min-h-[44px] text-meta font-semibold border border-hairline-strong bg-ink/[0.03] text-zinc-200 hover:bg-ink/[0.08]"
             data-redo
           >
             <CornerUpLeft size={14} aria-hidden="true" /> {redoInChatLabel(isTeamJob(item) ? teamLead(item).kwant_name : item.kwant_name)}
