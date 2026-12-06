@@ -170,9 +170,6 @@ fn shape(text: &str) -> String {
                 }
                 end = next;
             }
-            if !has_digit(i, end) {
-                end = first;
-            }
         }
         let hex = c[i..end].iter().filter(|ch| ch.is_ascii_hexdigit()).count();
         if hex >= 7 && has_digit(i, end) {
