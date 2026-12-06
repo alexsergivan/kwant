@@ -631,7 +631,7 @@ pub(crate) fn claude_system_prompt(system_prompt: &str, input: &TurnInput) -> St
 
 pub fn build_cli_prompt(input: &TurnInput) -> String {
     if input.history.is_empty() {
-        return input.prompt.clone();
+        return input.turn_prompt();
     }
 
     let mut parts = Vec::new();
@@ -663,7 +663,7 @@ pub fn build_cli_prompt(input: &TurnInput) -> String {
         parts.push(format!("{}: {}", role, msg.text));
     }
 
-    parts.push(format!("\n### Current User Request:\n{}", input.prompt));
+    parts.push(format!("\n{}", input.turn_prompt()));
     parts.join("\n")
 }
 
@@ -2897,7 +2897,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
         };
 
         let result = build_cli_prompt(&input);
-        assert_eq!(result, "hello world");
+        assert!(result.starts_with("[Current date]") && result.ends_with("### Current User Request:\nhello world"), "{result}");
     }
     /// `TurnInput::no_tools` on each CLI: fake CLIs record what they were started with (each
     /// argument NUL-terminated) and print what the real one would.
