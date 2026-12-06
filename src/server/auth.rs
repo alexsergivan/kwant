@@ -1043,6 +1043,7 @@ mod tests {
         assert!(person_only(&get, "/api/sandbox/t1/passwords"));
         assert!(person_only(&get, "/api/tool-notes"));
         assert!(person_only(&post, "/api/spaces/move/import"));
+        assert!(person_only(&Method::GET, "/api/spaces/move/key"));
         assert!(person_only(&get, "/api/spaces/spc_a/move/archive"));
         assert!(person_only(&post, "/api/spaces/spc_a/move/finish"));
         assert!(person_only(&post, "/api/spaces/spc_a/move/back"));
