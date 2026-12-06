@@ -21,6 +21,12 @@
 //! part; `get_credits` (read-only) answers with a balance; `get_result {url}` answers with a
 //! delivery-style `{"status": "Ready", "result": {"sample": url}}`. Run it with
 //! `--server-name flux` (and name the server `flux`) to look like Black Forest Labs' app.
+//!
+//! Use this server for tool discovery, invocation and approval tests without network access.
+//! It has no OAuth flow; use `kwnt mcp-oauth-mock-server` and `tests/mcp_oauth_test.rs` for
+//! authorization tests. `tests/mcp_test.rs` covers the basic stdio client flow, while
+//! `tests/home_locks_always_ask_test.rs` and `tests/mcp_media_test.rs` exercise the two
+//! optional tool sets.
 
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -170,6 +176,8 @@ fn text_result(text: String, is_error: bool) -> Value {
     json!({"content": [{"type": "text", "text": text}], "isError": is_error})
 }
 
+/// Dispatches a `tools/call` request by tool name. Unknown tools and missing environment
+/// variables are returned as tool errors; `crash` terminates the process without a response.
 async fn call(name: &str, args: &Value) -> Value {
     match name {
         "homeassistant__GetLiveContext" => live_context(args),
@@ -212,9 +220,13 @@ async fn call(name: &str, args: &Value) -> Value {
     }
 }
 
-/// Serves MCP on stdin/stdout until stdin closes, saying it is `server_name` (default
-/// `kwnt-echo`), with the Home Assistant-shaped tools too when `home_tools` and the FLUX-shaped
-/// ones when `media_tools`.
+/// Serves newline-delimited JSON-RPC MCP messages on stdin/stdout until stdin closes.
+///
+/// Requests with an `id` are answered for `initialize`, `ping`, `tools/list` and `tools/call`.
+/// Malformed JSON and notifications receive no response; unknown methods receive JSON-RPC
+/// error `-32601`. The server reports `server_name` (default `kwnt-echo`) during initialization
+/// and includes the Home Assistant-shaped tools when `home_tools` and the FLUX-shaped tools when
+/// `media_tools` are enabled.
 pub async fn run_stdio(server_name: Option<&str>, home_tools: bool, media_tools: bool) -> std::io::Result<()> {
     let server_name = server_name.unwrap_or("kwnt-echo");
     let listed = {
