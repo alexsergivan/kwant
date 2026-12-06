@@ -976,7 +976,7 @@ async fn view_app_says_no_hello_only_for_a_document_made_before_the_hello() {
     let v2 = t
         .state
         .db
-        .pocket_app_version_insert(kwnt::db::pocket::NewAppVersion { code: &code, spec: &spec, phone_doc: Some(&old), screen_doc: None, hashes: &hashes, made_by: Some("k_maker"), now: chrono::Utc::now() })
+        .pocket_app_version_insert(kwnt::db::pocket::NewAppVersion { code: &code, spec: &spec, phone_doc: Some(&old), screen_doc: None, hashes: &hashes, made_by: Some("k_maker"), now: chrono::Utc::now(), based_on: None })
         .await
         .unwrap();
     pass(&t, &code, v2).await;
