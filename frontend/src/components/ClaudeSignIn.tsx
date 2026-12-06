@@ -9,9 +9,9 @@ import { inDesktopApp } from '../externalLinks';
 const POLL_MS = 2000;
 
 const primaryBtn =
-  'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium text-white bg-sky-600 hover:bg-sky-700 disabled:opacity-50 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400';
+  'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-meta font-medium text-white bg-sky-600 hover:bg-sky-700 disabled:opacity-50 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400';
 const quietBtn =
-  'inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-[11px] font-medium text-zinc-300 border border-zinc-700 hover:text-zinc-100 hover:border-zinc-500 disabled:opacity-50 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400';
+  'inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-meta font-medium text-zinc-300 border border-zinc-700 hover:text-zinc-100 hover:border-zinc-500 disabled:opacity-50 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400';
 const link = 'inline-flex items-center gap-1 font-medium text-sky-300 underline underline-offset-2 hover:text-sky-200';
 
 /** A blank tab opened while the click still counts as a user gesture, so popup blockers allow it.
@@ -213,13 +213,13 @@ export const ClaudeSignIn: React.FC<{ onSignedIn: () => void; focusRequest?: num
             {busy === 'start' ? <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <LogIn size={12} aria-hidden="true" />}
             {busy === 'start' ? 'Starting…' : 'Sign in with Claude'}
           </button>
-          <span className="text-[10.5px] text-zinc-500">Opens claude.ai in a new tab, then you paste back a one-time code.</span>
+          <span className="text-meta text-zinc-500">Opens claude.ai in a new tab, then you paste back a one-time code.</span>
         </div>
       )}
 
       {state === 'starting' && (
         <div className="flex items-center gap-2 flex-wrap">
-          <p className="flex items-center gap-1.5 text-[11px] text-zinc-300" role="status">
+          <p className="flex items-center gap-1.5 text-meta text-zinc-300" role="status">
             <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> Starting Claude Code’s sign-in…
           </p>
           <button type="button" onClick={cancel} disabled={busy === 'cancel'} className={quietBtn}>
@@ -230,11 +230,11 @@ export const ClaudeSignIn: React.FC<{ onSignedIn: () => void; focusRequest?: num
 
       {(state === 'waiting_for_code' || state === 'verifying') && session && (
         <form onSubmit={submit} className="rounded-lg border border-sky-500/30 bg-sky-500/5 p-2.5 space-y-2">
-          <p id={`claude-code-help-${session.session_id}`} className="text-[11px] text-zinc-200 leading-snug">
+          <p id={`claude-code-help-${session.session_id}`} className="text-meta text-zinc-200 leading-snug">
             Finish signing in on claude.ai, then paste the code it shows you here.
           </p>
           {url && (
-            <p className="text-[11px] text-zinc-400">
+            <p className="text-meta text-zinc-400">
               {blocked ? 'Your browser didn’t open a new tab. ' : inDesktopApp() ? 'Opened claude.ai in your browser. ' : 'Closed the tab? '}
               <a href={url} target="_blank" rel="noopener noreferrer" className={link} onClick={() => setBlocked(false)}>
                 {blocked ? 'Open claude.ai to sign in' : 'Open claude.ai again'} <ExternalLink size={10} aria-hidden="true" />
@@ -257,7 +257,7 @@ export const ClaudeSignIn: React.FC<{ onSignedIn: () => void; focusRequest?: num
               onChange={(e) => setCode(e.target.value)}
               readOnly={state === 'verifying'}
               placeholder="Paste the code"
-              className="flex-1 min-w-[10rem] bg-zinc-950 border border-zinc-700 rounded-md px-2 py-1 text-[11px] font-mono text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-sky-500 select-text"
+              className="flex-1 min-w-[10rem] bg-zinc-950 border border-zinc-700 rounded-md px-2 py-1 text-meta font-mono text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-sky-500 select-text"
             />
             <button type="submit" disabled={state === 'verifying' || !code.trim()} className={primaryBtn}>
               {state === 'verifying' && <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />}
@@ -267,7 +267,7 @@ export const ClaudeSignIn: React.FC<{ onSignedIn: () => void; focusRequest?: num
               Cancel
             </button>
           </div>
-          <p className="text-[10.5px] text-zinc-500 leading-snug">
+          <p className="text-meta text-zinc-500 leading-snug">
             Why a code? The server runs the sign-in in the background, so claude.ai can’t hand the login back by itself. The code works once and isn’t kept.
           </p>
           <p className="sr-only" role="status">
@@ -277,14 +277,14 @@ export const ClaudeSignIn: React.FC<{ onSignedIn: () => void; focusRequest?: num
       )}
 
       {state === 'done' && (
-        <p className="flex items-center gap-1.5 text-[11px] text-ok" role="status">
+        <p className="flex items-center gap-1.5 text-meta text-ok" role="status">
           <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> Signed in. Updating…
         </p>
       )}
 
       {failure && (
         <div className="flex items-center gap-2 flex-wrap">
-          <p className="flex items-center gap-1.5 text-[11px] text-rose-300" role="alert">
+          <p className="flex items-center gap-1.5 text-meta text-bad" role="alert">
             <AlertTriangle size={12} className="shrink-0" aria-hidden="true" /> {failure}
           </p>
           <button ref={retryRef} type="button" onClick={start} disabled={busy === 'start'} className={quietBtn}>
@@ -294,7 +294,7 @@ export const ClaudeSignIn: React.FC<{ onSignedIn: () => void; focusRequest?: num
       )}
 
       {error && (
-        <p className="flex items-center gap-1.5 text-[11px] text-rose-300" role="alert">
+        <p className="flex items-center gap-1.5 text-meta text-bad" role="alert">
           <AlertTriangle size={12} className="shrink-0" aria-hidden="true" /> {error}
         </p>
       )}
@@ -362,12 +362,12 @@ export const ClaudeSignOut: React.FC<{ onSignedOut: (engines: EngineInfo[]) => v
           playSfx('click');
           setOpen(true);
         }}
-        className="mt-1 inline-flex items-center gap-1 text-[10.5px] text-zinc-500 hover:text-rose-300 underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 rounded"
+        className="mt-1 inline-flex items-center gap-1 text-meta text-zinc-500 hover:text-bad underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 rounded"
       >
         <LogOut size={10} aria-hidden="true" /> Sign out
       </button>
       {open && (
-        <div className="kw-dialog kw-dialog-bottom fixed inset-0 z-[60] bg-black/60 flex items-center justify-center p-4" onMouseDown={(e) => e.target === e.currentTarget && close()}>
+        <div className="kw-dialog kw-dialog-bottom fixed inset-0 z-[60] bg-scrim flex items-center justify-center p-4" onMouseDown={(e) => e.target === e.currentTarget && close()}>
           <div
             role="alertdialog"
             aria-modal="true"
@@ -376,15 +376,15 @@ export const ClaudeSignOut: React.FC<{ onSignedOut: (engines: EngineInfo[]) => v
             onKeyDown={onKeyDown}
             className="kw-dialog-panel w-full max-w-sm bg-zinc-900 border border-zinc-700 rounded-xl p-4 shadow-2xl space-y-3 text-zinc-100"
           >
-            <h4 id="claude-signout-title" className="text-sm font-semibold">
+            <h4 id="claude-signout-title" className="text-ui font-semibold">
               Sign out of Claude?
             </h4>
-            <div id="claude-signout-desc" className="space-y-1.5 text-xs text-zinc-300 leading-relaxed">
+            <div id="claude-signout-desc" className="space-y-1.5 text-meta text-zinc-300 leading-relaxed">
               <p>Every bot in this space will stop using this account until you sign in again.</p>
               <p className="text-zinc-400">This signs Claude Code out on this computer, so anything else here that uses the same Claude Code login is signed out too.</p>
             </div>
             {error && (
-              <p className="flex items-center gap-1.5 text-[11px] text-rose-300" role="alert">
+              <p className="flex items-center gap-1.5 text-meta text-bad" role="alert">
                 <AlertTriangle size={12} className="shrink-0" aria-hidden="true" /> {error}
               </p>
             )}
@@ -397,7 +397,7 @@ export const ClaudeSignOut: React.FC<{ onSignedOut: (engines: EngineInfo[]) => v
                 type="button"
                 onClick={confirm}
                 disabled={busy}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-50 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-400"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-meta font-medium text-bad bg-bad-soft hover:bg-bad/25 disabled:opacity-50 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-bad"
               >
                 {busy && <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />}
                 {busy ? 'Signing out…' : 'Sign out'}

@@ -133,11 +133,11 @@ test('the stack: labelled, P4 amber with the chip, branch as code, no card butto
   const rows = [...host.querySelectorAll('[data-prepush-pointer]')];
   assert.equal(rows.length, 2);
   assert.equal(rows[0].dataset.prepushPhase, 'P4');
-  assert.match(rows[0].className, /amber/);
+  assert.match(rows[0].className, /warn/);
   assert.equal(rows[0].querySelector('.kw-chip-warn').textContent, 'Needs you');
   assert.equal(rows[0].querySelector('code.dv-sha').textContent, evil.branch);
   assert.equal(host.querySelector('img'), null);
-  assert.doesNotMatch(rows[1].className, /amber/);
+  assert.doesNotMatch(rows[1].className, /amber|warn/);
   assert.equal(rows[1].querySelector('.dv-led').dataset.s, 'run');
   for (const r of rows) {
     assert.equal(r.tagName, 'BUTTON');

@@ -53,6 +53,9 @@ pub struct PermissionSession {
     /// ([`permission_hook_endpoint`]). Separate from 18a's guard for kwnt's own tools; it goes
     /// when `finish_turn` drops the session.
     pub repeats: Arc<crate::mcp::repeat_guard::RepeatGuard>,
+    /// 0.11: the pre-push design notes of pushes claude was allowed to run, by tool-use id, until
+    /// the call's PostToolUse hook gives the note to the model (or its failure drops it).
+    pass_notes: Arc<std::sync::Mutex<std::collections::HashMap<String, super::dev::prepush::PassNote>>>,
 }
 
 impl PermissionSession {
@@ -66,7 +69,21 @@ impl PermissionSession {
             gateway: Default::default(),
             ended: CancellationToken::new(),
             repeats: Default::default(),
+            pass_notes: Default::default(),
         }
+    }
+
+    /// Keeps a push's design note for its call's PostToolUse hook (at most 20 per turn).
+    fn hold_note(&self, tool_use_id: &str, note: super::dev::prepush::PassNote) {
+        let mut held = self.pass_notes.lock().unwrap_or_else(|e| e.into_inner());
+        if held.len() < 20 {
+            held.insert(tool_use_id.to_string(), note);
+        }
+    }
+
+    /// The design note held for `tool_use_id`, taken out.
+    fn take_note(&self, tool_use_id: &str) -> Option<super::dev::prepush::PassNote> {
+        self.pass_notes.lock().unwrap_or_else(|e| e.into_inner()).remove(tool_use_id)
     }
 
     fn caller(&self) -> Caller {
@@ -1259,6 +1276,9 @@ pub async fn prepare_turn_with_opts(
     } else if opts.purpose.as_deref() == Some(super::dev::tickets::BRIEF_PURPOSE) {
         // A Dev mode brief only reads, whatever the ticket says (J7)
         Arc::new(super::dev::tickets::tools::BriefApprover { inner: broker_approver })
+    } else if opts.purpose.as_deref() == Some(super::dev::map::draw::MAP_PURPOSE) {
+        // A project map drawing only reads and saves the map, whatever the repo's files say
+        Arc::new(super::dev::map::draw::MapApprover { inner: broker_approver })
     } else if super::santa_desk::is_maker(opts.purpose.as_deref()) {
         // santa-public: a Santa desk's guest turn makes a Secret Santa and nothing else; the
         // owner is never asked (a stranger's words can't raise a card)
@@ -1288,7 +1308,7 @@ pub async fn prepare_turn_with_opts(
         max_tool_iterations: max_tool_iterations(setting),
         approvals: {
             let mode = state.db.kwant_approvals(&kwant.id).await.map(|m| Approvals::from_mode(&m.effective)).unwrap_or_default();
-            if opts.every_call || (opts.always_ask && opts.strict_ask) || opts.purpose.as_deref() == Some(super::dev::tickets::BRIEF_PURPOSE) {
+            if opts.every_call || (opts.always_ask && opts.strict_ask) || super::dev::reading_purpose(opts.purpose.as_deref()) {
                 // A strict turn asks whatever the setting says, and a Dev mode brief only reads: never tell either to just go ahead
                 Approvals::Ask
             } else if opts.always_ask && mode != Approvals::Off {
@@ -1611,9 +1631,15 @@ pub async fn permission_endpoint(
                         if let Some(why) = super::dev::prepush::use_up(&state, &pass).await {
                             held();
                             decision = json!({"behavior": "deny", "message": why});
-                        } else if let (Some(pinned), Some(input)) = (pass.pinned, decision.get_mut("updatedInput").and_then(Value::as_object_mut)) {
-                            // What goes is the commit kwant checked, even if a parallel call commits
-                            input.insert("command".into(), Value::String(pinned));
+                        } else {
+                            if let (Some(pinned), Some(input)) = (pass.pinned, decision.get_mut("updatedInput").and_then(Value::as_object_mut)) {
+                                // What goes is the commit kwant checked, even if a parallel call commits
+                                input.insert("command".into(), Value::String(pinned));
+                            }
+                            // 0.11: the card's design findings reach the bot once the push has run
+                            if let (Some(note), Some(call)) = (pass.note, call) {
+                                session.hold_note(call, note);
+                            }
                         }
                     }
                     decision
@@ -1656,7 +1682,19 @@ pub async fn permission_hook_endpoint(State(state): State<AppState>, Path(token)
             None => StatusCode::NO_CONTENT.into_response(),
         };
     }
-    match mcp::cli_hooks::on_event(&session.repeats, &msg) {
+    let out = mcp::cli_hooks::on_event(&session.repeats, &msg);
+    // 0.11: a push claude ran with design findings on its card: the model reads them after its output
+    if let Some(note) = msg["tool_use_id"].as_str().filter(|_| msg["tool_name"] == "Bash").and_then(|id| match msg["hook_event_name"].as_str() {
+        Some("PostToolUse" | "PostToolUseFailure") => session.take_note(id),
+        _ => None,
+    }) {
+        if msg["hook_event_name"] == "PostToolUse" && out.is_none() {
+            if let Some(text) = super::dev::prepush::deliver_note(&note) {
+                return Json(mcp::cli_hooks::add_context(&text)).into_response();
+            }
+        }
+    }
+    match out {
         Some(out) => {
             tracing::info!(kwant = %session.kwant_id, turn = %session.turn_id, "repeat guard: a claude tool call was denied");
             Json(out).into_response()

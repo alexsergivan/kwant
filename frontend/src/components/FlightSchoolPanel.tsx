@@ -40,9 +40,9 @@ export interface CapabilitiesApi {
 }
 
 const select =
-  'bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1.5 min-h-[36px] text-xs text-zinc-100 focus:border-sky-500 focus:outline-none disabled:opacity-60';
+  'bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1.5 min-h-[36px] text-meta text-zinc-100 focus:border-sky-500 focus:outline-none disabled:opacity-60';
 const revokeBtn =
-  'px-2 py-1 min-h-[36px] rounded-lg border border-rose-500/40 text-[11px] font-medium text-rose-200 hover:bg-rose-500/10 disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-rose-400';
+  'px-2 py-1 min-h-[36px] rounded-lg border border-bad/40 text-meta font-medium text-bad hover:bg-bad/10 disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-bad';
 
 const TierSelect: React.FC<{ id?: string; label: string; value: Tier; disabled: boolean; onChange: (t: Tier) => void }> = ({ id, label, value, disabled, onChange }) => (
   <select id={id} aria-label={id ? undefined : label} value={value} disabled={disabled} onChange={(e) => isTier(e.target.value) && onChange(e.target.value)} className={select}>
@@ -180,21 +180,21 @@ export const FlightSchoolPanel: React.FC<{
 
   return (
     <section aria-labelledby={`${allId}-h`} className="space-y-2 rounded-xl border border-sky-500/20 bg-sky-950/10 p-3" data-flight-school>
-      <h3 id={`${allId}-h`} className="flex items-center gap-1.5 text-xs font-medium text-zinc-200">
+      <h3 id={`${allId}-h`} className="flex items-center gap-1.5 text-meta font-medium text-zinc-200">
         <GraduationCap size={14} className="text-sky-300" aria-hidden="true" /> Flight School tier
       </h3>
-      <p className="text-[11px] text-zinc-500">
+      <p className="text-meta text-zinc-500">
         How much {kwantName} may do on its own, per kind of work. A tier only adds approval cards. Payments always ask you.
       </p>
 
       <div className="flex flex-wrap items-center gap-2">
-        <label htmlFor={allId} className="text-[11px] text-zinc-300">
+        <label htmlFor={allId} className="text-meta text-zinc-300">
           All work
         </label>
         <TierSelect id={allId} label="All work" value={caps.default_tier} disabled={busy} onChange={(t) => setTier(ANY_CLASS, t)} />
         <RevokeButton what="all work" tier={caps.default_tier} disabled={busy} onRevoke={(to) => revoke(ANY_CLASS, to)} />
       </div>
-      <p className="text-[11px] text-zinc-500">{TIER_HINTS[caps.default_tier]}</p>
+      <p className="text-meta text-zinc-500">{TIER_HINTS[caps.default_tier]}</p>
 
       {asking.length > 0 && (
         <ul className="space-y-2" aria-label={`Tiers ${kwantName} is asking for`} data-bot-proposals={asking.filter(isOpenProposal).length}>
@@ -217,8 +217,8 @@ export const FlightSchoolPanel: React.FC<{
         {caps.effective.map((e) => (
           <li key={e.task_class} className="flex flex-wrap items-center gap-2 px-2.5 py-2" data-class={e.task_class} data-tier={e.tier} data-from={e.from}>
             <span className="flex-1 min-w-[8rem]">
-              <span className="block text-xs text-zinc-200 break-all">{classLabel(e.task_class)}</span>
-              <span className="block text-[11px] text-zinc-500">{fromText(e.from)}</span>
+              <span className="block text-meta text-zinc-200 break-all">{classLabel(e.task_class)}</span>
+              <span className="block text-meta text-zinc-500">{fromText(e.from)}</span>
             </span>
             <TierSelect label={`Tier for ${classLabel(e.task_class)}`} value={e.tier} disabled={busy} onChange={(t) => setTier(e.task_class, t)} />
             <RevokeButton what={classLabel(e.task_class)} tier={e.tier} disabled={busy} onRevoke={(to) => revoke(e.task_class, to)} />
@@ -237,20 +237,20 @@ export const FlightSchoolPanel: React.FC<{
           onChange={(e) => setNewClass(e.target.value)}
           onKeyDown={onNewClassKey}
           placeholder="Another kind of work, e.g. release"
-          className="flex-1 min-w-[10rem] bg-zinc-950 border border-zinc-800 rounded-lg px-2.5 py-1.5 min-h-[36px] text-xs text-zinc-100 placeholder-zinc-600 focus:border-sky-500 focus:outline-none"
+          className="flex-1 min-w-[10rem] bg-zinc-950 border border-zinc-800 rounded-lg px-2.5 py-1.5 min-h-[36px] text-meta text-zinc-100 placeholder-zinc-600 focus:border-sky-500 focus:outline-none"
         />
         <TierSelect label="Tier for the new kind of work" value={newTier} disabled={busy} onChange={setNewTier} />
         <button
           type="button"
           onClick={() => void addClass()}
           disabled={busy || !validClass(slug)}
-          className="px-2.5 py-1 min-h-[36px] rounded-lg bg-zinc-800 text-[11px] font-medium text-zinc-100 hover:bg-zinc-700 disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
+          className="px-2.5 py-1 min-h-[36px] rounded-lg bg-zinc-800 text-meta font-medium text-zinc-100 hover:bg-zinc-700 disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
         >
           Set
         </button>
       </div>
 
-      <p aria-live="polite" className="min-h-[1rem] text-[11px]">
+      <p aria-live="polite" className="min-h-[1rem] text-meta">
         {busy ? (
           <span className="inline-flex items-center gap-1 text-zinc-400">
             <Loader2 size={11} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> Saving…
@@ -260,18 +260,18 @@ export const FlightSchoolPanel: React.FC<{
         ) : null}
       </p>
       {error && (
-        <p role="alert" className="flex items-center gap-2 text-[11px] text-rose-300">
+        <p role="alert" className="flex items-center gap-2 text-meta text-bad">
           <AlertTriangle size={12} aria-hidden="true" /> {error}
         </p>
       )}
 
       {caps.events.length > 0 && (
-        <details className="text-[11px]">
+        <details className="text-meta">
           <summary className="cursor-pointer text-zinc-400 hover:text-zinc-200">Recent tier changes ({Math.min(caps.events.length, 5)})</summary>
           <ul className="mt-1 space-y-0.5" data-tier-events>
             {caps.events.slice(0, 5).map((ev) => (
               <li key={ev.id} className="text-zinc-400">
-                {capabilityEventText(ev)} <span className="text-zinc-600">· {ago(ev.created_at, now)}</span>
+                {capabilityEventText(ev)} <span className="text-zinc-500">· {ago(ev.created_at, now)}</span>
                 {ev.detail && <span className="block text-zinc-500 break-words">{ev.detail}</span>}
               </li>
             ))}

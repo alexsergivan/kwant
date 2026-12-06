@@ -708,9 +708,9 @@ test('B2 DOM: Use Bitwarden opens the existing Bitwarden form in place; a locked
   await click(document.querySelector('[data-save-first-bitwarden]'));
   assert.equal(document.querySelector('[data-save-first-bitwarden]'), null, 'the Bitwarden form replaces the buttons');
   const open = document.querySelector('[data-save-first]');
-  assert.match(open.className, /border-white\/10 bg-white\/\[0\.03\]/, 'S1: the open form is not on amber');
-  assert.doesNotMatch(open.className, /bg-amber-500/);
-  assert.match(open.querySelector('[data-bitwarden-form] > p').className, /text-xs font-medium text-zinc-100/, 'S1: a plain heading, not a link look');
+  assert.match(open.className, /border-ink\/10 bg-ink\/\[0\.03\]/, 'S1: the open form is not on amber');
+  assert.doesNotMatch(open.className, /bg-warn/);
+  assert.match(open.querySelector('[data-bitwarden-form] > p').className, /text-meta font-medium text-zinc-100/, 'S1: a plain heading, not a link look');
   assert.equal(open.querySelector('[data-save-first-scope]'), null, 'the scope line goes with its button');
   assert.ok(document.querySelector('[data-save-first] form, [data-save-first] input'), 'Bitwarden sign-in fields show');
   await frame();

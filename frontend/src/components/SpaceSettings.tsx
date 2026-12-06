@@ -17,6 +17,7 @@ import {
   Pencil,
   Plus,
   Search,
+  Palette,
   Settings2,
   Sparkles,
   Users,
@@ -30,6 +31,7 @@ import type { ProfilesState } from '../useProfiles';
 import type { Profile } from '../profiles';
 import { EnginesPanel } from './EnginesPanel';
 import { ApiKeysPanel } from './ApiKeysPanel';
+import { LocalDictationSetting } from './LocalDictation';
 import { RoutinesPanel, type RoutineFocus } from './RoutinesPanel';
 import type { MessageTarget } from './DoneDetail';
 import { HirePolicyPanel } from './HirePolicyPanel';
@@ -56,9 +58,10 @@ import { railJust } from '../railJust';
 
 export type { AppSettingsPage, SettingsScope, SpaceSettingsTab };
 
-/** 36e: Settings › All spaces as four short pages under the same left nav as This space. */
+/** 36e: Settings › All spaces as short pages under the same left nav as This space. */
 export const APP_PAGES: Array<{ id: AppSettingsPage; label: string; icon: React.ReactNode }> = [
   { id: 'general', label: APP_SETTINGS_PAGE_LABELS.general, icon: <Settings2 size={15} /> },
+  { id: 'appearance', label: APP_SETTINGS_PAGE_LABELS.appearance, icon: <Palette size={15} /> },
   { id: 'bots', label: APP_SETTINGS_PAGE_LABELS.bots, icon: <Sparkles size={15} /> },
   { id: 'usage', label: APP_SETTINGS_PAGE_LABELS.usage, icon: <Gauge size={15} /> },
   { id: 'notifications', label: APP_SETTINGS_PAGE_LABELS.notifications, icon: <Bell size={15} /> },
@@ -135,9 +138,9 @@ type TabProps = Props & { onOpenImport: () => void; importsSeq: number };
 
 const card = 'rounded-xl border border-zinc-800 bg-zinc-950/60';
 const rowBtn =
-  'flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-zinc-300 border border-zinc-700/60 bg-zinc-800/60 hover:bg-zinc-700/70 hover:text-zinc-100 transition-colors';
+  'flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-meta font-medium text-zinc-300 border border-zinc-700/60 bg-zinc-800/60 hover:bg-zinc-700/70 hover:text-zinc-100 transition-colors';
 const primaryBtn =
-  'flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 transition-colors disabled:opacity-50';
+  'flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-meta font-medium text-white bg-sky-600 hover:bg-sky-700 transition-colors disabled:opacity-50';
 
 /** Settings, in one place: "This space" (only the open space) and "All spaces" (the app). */
 export const SpaceSettings: React.FC<Props> = (p) => {
@@ -202,7 +205,7 @@ export const SpaceSettings: React.FC<Props> = (p) => {
           <button type="button" onClick={onClose} aria-label="Back to chats" className="p-1.5 -ml-1 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800">
             <ArrowLeft size={17} />
           </button>
-          <h2 id="space-settings-title" tabIndex={-1} className="text-sm font-semibold truncate focus:outline-none">Settings</h2>
+          <h2 id="space-settings-title" tabIndex={-1} className="text-ui font-semibold truncate focus:outline-none">Settings</h2>
         </div>
         {/* Which settings: this space's, or the ones every space shares */}
         <div role="tablist" aria-label="Settings scope" className="mx-3 md:mx-2 mb-3 grid grid-cols-2 gap-1 rounded-lg bg-zinc-900 border border-zinc-800 p-0.5">
@@ -223,7 +226,7 @@ export const SpaceSettings: React.FC<Props> = (p) => {
                 playSfx('click');
                 onScope(s.id);
               }}
-              className={`flex items-center justify-center gap-1.5 min-w-0 px-2 py-1.5 rounded-md text-xs font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 ${
+              className={`flex items-center justify-center gap-1.5 min-w-0 px-2 py-1.5 rounded-md text-meta font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 ${
                 scope === s.id ? 'bg-zinc-800 text-zinc-100 shadow-sm' : 'text-zinc-400 hover:text-zinc-200'
               }`}
             >
@@ -244,7 +247,7 @@ export const SpaceSettings: React.FC<Props> = (p) => {
                   playSfx('click');
                   onTab(t.id);
                 }}
-                className={`shrink-0 scroll-mx-6 flex items-center gap-2 px-3 py-1.5 md:py-2 rounded-full md:rounded-lg text-xs font-medium transition-colors ${
+                className={`shrink-0 scroll-mx-6 flex items-center gap-2 px-3 py-1.5 md:py-2 rounded-full md:rounded-lg text-meta font-medium transition-colors ${
                   tab === t.id ? 'bg-zinc-800 text-zinc-100 border border-zinc-700/60' : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50 border border-transparent'
                 }`}
               >
@@ -277,7 +280,7 @@ export const SpaceSettings: React.FC<Props> = (p) => {
                 autoComplete="off"
                 spellCheck={false}
                 data-settings-find
-                className="w-full bg-zinc-950 border border-zinc-800 rounded-lg pl-7 pr-9 py-1.5 text-xs text-zinc-100 placeholder-zinc-500 focus:border-sky-500 focus:outline-none [&::-webkit-search-cancel-button]:appearance-none"
+                className="w-full bg-zinc-950 border border-zinc-800 rounded-lg pl-7 pr-9 py-1.5 text-meta text-zinc-100 placeholder-zinc-500 focus:border-sky-500 focus:outline-none [&::-webkit-search-cancel-button]:appearance-none"
               />
               {find && (
                 <button
@@ -309,7 +312,7 @@ export const SpaceSettings: React.FC<Props> = (p) => {
                       setFind('');
                       p.onAppPage?.(t.id);
                     }}
-                    className={`shrink-0 scroll-mx-6 flex items-center gap-2 px-3 py-1.5 md:py-2 rounded-full md:rounded-lg text-xs font-medium transition-colors ${
+                    className={`shrink-0 scroll-mx-6 flex items-center gap-2 px-3 py-1.5 md:py-2 rounded-full md:rounded-lg text-meta font-medium transition-colors ${
                       on ? 'bg-zinc-800 text-zinc-100 border border-zinc-700/60' : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50 border border-transparent'
                     }`}
                   >
@@ -327,9 +330,13 @@ export const SpaceSettings: React.FC<Props> = (p) => {
         <div ref={contentRef} className="max-w-2xl mx-auto p-4 sm:p-6 space-y-5" data-app-page={scope === 'app' ? (finding ? 'find' : appPage) : undefined}>
           <div className="flex items-center justify-between gap-3">
             <div>
-              <h3 className="text-base font-semibold">{scope === 'app' ? (finding ? 'Find a setting' : pageLabel) : TABS.find((t) => t.id === tab)?.label}</h3>
-              <p className="text-[11px] text-zinc-500">
-                {scope === 'app' ? 'Applies to every space and to this app' : `Only affects this space (${space.name})`}
+              <h3 className="text-body font-semibold">{scope === 'app' ? (finding ? 'Find a setting' : pageLabel) : TABS.find((t) => t.id === tab)?.label}</h3>
+              <p className="text-meta text-zinc-500">
+                {scope === 'app'
+                  ? !finding && appPage === 'appearance'
+                    ? 'Applies to every space, on this device.' /* S5: stored on this device only */
+                    : 'Applies to every space and to this app'
+                  : `Only affects this space (${space.name})`}
               </p>
             </div>
             <button type="button" onClick={onClose} aria-label="Close settings" className="hidden md:block p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800">
@@ -337,7 +344,7 @@ export const SpaceSettings: React.FC<Props> = (p) => {
             </button>
           </div>
           {finding && (
-            <p id="settings-find-count" role="status" className="text-[11px] text-zinc-400" data-settings-find-count>
+            <p id="settings-find-count" role="status" className="text-meta text-zinc-400" data-settings-find-count>
               {found === 0 ? `Nothing matches “${find.trim()}”. Try another word, or clear the field.` : found === null ? '' : `${found} ${found === 1 ? 'setting matches' : 'settings match'} “${find.trim()}”.`}
             </p>
           )}
@@ -347,8 +354,8 @@ export const SpaceSettings: React.FC<Props> = (p) => {
                 <PhoneAppCard phone={p.isPhone} />
               </div>
               <div hidden={!showGeneral} className={`${card} p-4 space-y-3`} data-all-spaces-spaces data-settings-page="general" data-setting-row>
-                <p className="text-xs font-medium text-zinc-200">Spaces</p>
-                <p className="text-[11px] text-zinc-500">Switch spaces on the left rail (Ctrl or ⌘ with 1–9). Archived spaces keep their bots and chats until you restore them.</p>
+                <p className="text-meta font-medium text-zinc-200">Spaces</p>
+                <p className="text-meta text-zinc-500">Switch spaces on the left rail (Ctrl or ⌘ with 1–9). Archived spaces keep their bots and chats until you restore them.</p>
                 <div className="flex flex-wrap gap-2">
                   <button type="button" onClick={p.onOpenArchived} className={rowBtn}>
                     <Archive size={13} /> Archived spaces
@@ -376,6 +383,7 @@ export const SpaceSettings: React.FC<Props> = (p) => {
                   advanced={p.connections}
                 />
               )}
+              {tab === 'apps' && <LocalDictationSetting key={space.id} spaceId={space.id} />}
               {tab === 'bots' && <BotsTab {...tp} />}
               {tab === 'teams' && <TeamsTab {...p} />}
               {tab === 'docs' && <SpaceDocsTab key={space.id} spaceId={space.id} spaceName={space.name} isPhone={p.isPhone} focusAdd={p.docsFocusAdd} />}
@@ -452,44 +460,44 @@ const ImportTab: React.FC<TabProps> = ({ space, kwants, onOpenImport, onImported
   return (
     <>
       <div className={`${card} p-4 space-y-3`}>
-        <p className="text-xs font-medium text-zinc-200">Bring bots from another app</p>
-        <p className="text-[11px] text-zinc-500">From Grok, ChatGPT, Claude or any other bot, or from a file. You check a preview first, and you can undo it.</p>
+        <p className="text-meta font-medium text-zinc-200">Bring bots from another app</p>
+        <p className="text-meta text-zinc-500">From Grok, ChatGPT, Claude or any other bot, or from a file. You check a preview first, and you can undo it.</p>
         <button type="button" onClick={onOpenImport} className={primaryBtn}>
           <FileUp size={13} /> Import bots
         </button>
       </div>
       <div className={`${card} p-4 space-y-3`}>
-        <p className="text-xs font-medium text-zinc-200">Export {space.name}</p>
-        <p className="text-[11px] text-zinc-500">
+        <p className="text-meta font-medium text-zinc-200">Export {space.name}</p>
+        <p className="text-meta text-zinc-500">
           Downloads {kwants.length === 1 ? 'its bot' : `its ${kwants.length} bots`}, teams and shared skills as one file you can import again. Chat history, files, tools and keys are never included.
         </p>
         <button type="button" onClick={() => exp.run('space')} disabled={exp.busy === 'space' || kwants.length === 0} className={rowBtn}>
           {exp.busy === 'space' ? <Loader2 size={13} className="animate-spin motion-reduce:animate-none" /> : <Download size={13} />} Export space
         </button>
-        {exp.error && <p role="alert" className="text-[11px] text-rose-300">{exp.error.text}</p>}
+        {exp.error && <p role="alert" className="text-meta text-bad">{exp.error.text}</p>}
       </div>
       <div className="space-y-2">
-        <p className="text-xs font-medium text-zinc-300">Recent imports</p>
+        <p className="text-meta font-medium text-zinc-300">Recent imports</p>
         {confirm && (
-          <div role="alert" className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 space-y-2">
-            <p className="text-xs text-amber-100">
+          <div role="alert" className="rounded-lg border border-warn/40 bg-warn/10 p-3 space-y-2">
+            <p className="text-meta text-warn">
               {confirm.names.join(', ')} changed since the import. Undo anyway removes {confirm.names.length === 1 ? 'it' : 'them'} with your changes.
             </p>
             <div className="flex flex-wrap gap-2">
               <button type="button" onClick={() => setConfirm(null)} className={rowBtn}>Keep them</button>
-              <button type="button" onClick={() => undo(confirm.record, true)} className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-white bg-rose-600 hover:bg-rose-700">
+              <button type="button" onClick={() => undo(confirm.record, true)} className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-meta font-medium text-bad bg-bad-soft hover:bg-bad/25">
                 Undo anyway
               </button>
             </div>
           </div>
         )}
-        {notice && <p role="status" className="text-[11px] text-zinc-300">{notice}</p>}
+        {notice && <p role="status" className="text-meta text-zinc-300">{notice}</p>}
         {listError ? (
-          <p role="alert" className="text-[11px] text-rose-300">{importErrorText(listError).detail || 'Couldn’t load the imports.'}</p>
+          <p role="alert" className="text-meta text-bad">{importErrorText(listError).detail || 'Couldn’t load the imports.'}</p>
         ) : records ? (
           <RecentImports records={records} busyId={undoing} onUndo={(r) => undo(r)} />
         ) : (
-          <p className="text-[11px] text-zinc-500">Loading…</p>
+          <p className="text-meta text-zinc-500">Loading…</p>
         )}
       </div>
     </>
@@ -556,8 +564,8 @@ const GeneralTab: React.FC<Props> = ({ space, spaces, kwants, teams, onSpaceSave
         <div className="flex items-center gap-3">
           <SpaceTile space={{ id: space.id, icon, color: color || null }} size={44} foil={picked} just={!!just} onJustEnd={onJustEnd} />
           <div className="flex-1 min-w-0">
-            <label htmlFor="space-rename" className="block text-xs font-medium text-zinc-300 mb-1">
-              Name {space.is_default && <span className="ml-1 px-1.5 py-px rounded bg-zinc-800 text-[10px] text-zinc-400">Default</span>}
+            <label htmlFor="space-rename" className="block text-meta font-medium text-zinc-300 mb-1">
+              Name {space.is_default && <span className="ml-1 px-1.5 py-px rounded bg-zinc-800 text-meta text-zinc-400">Default</span>}
             </label>
             <input
               id="space-rename"
@@ -566,9 +574,9 @@ const GeneralTab: React.FC<Props> = ({ space, spaces, kwants, teams, onSpaceSave
               onChange={(e) => setName(e.target.value)}
               aria-invalid={!!nameErr}
               aria-describedby="space-rename-error"
-              className={`w-full bg-zinc-950 border rounded-lg px-3 py-2 text-sm text-zinc-100 focus:outline-none ${nameErr ? 'border-rose-500/70' : 'border-zinc-800 focus:border-sky-500'}`}
+              className={`w-full bg-zinc-950 border rounded-lg px-3 py-2 text-ui text-zinc-100 focus:outline-none ${nameErr ? 'border-bad/70' : 'border-zinc-800 focus:border-sky-500'}`}
             />
-            <p id="space-rename-error" className="mt-1 text-[11px] text-rose-300 min-h-[1em]">{nameErr}</p>
+            <p id="space-rename-error" className="mt-1 text-meta text-bad min-h-[1em]">{nameErr}</p>
           </div>
         </div>
         <SpaceIconPicker
@@ -584,7 +592,7 @@ const GeneralTab: React.FC<Props> = ({ space, spaces, kwants, teams, onSpaceSave
           disabled={saving}
         />
         <fieldset>
-          <legend className="text-xs font-medium text-zinc-300 mb-1.5">Colour</legend>
+          <legend className="text-meta font-medium text-zinc-300 mb-1.5">Colour</legend>
           <div className="flex flex-wrap gap-2">
             {SPACE_COLORS.map((c) => (
               <button
@@ -600,13 +608,13 @@ const GeneralTab: React.FC<Props> = ({ space, spaces, kwants, teams, onSpaceSave
           </div>
         </fieldset>
         {error && (
-          <p role="alert" className="flex items-center gap-2 text-xs text-rose-300">
+          <p role="alert" className="flex items-center gap-2 text-meta text-bad">
             <AlertTriangle size={13} /> {error}
           </p>
         )}
         <div className="flex justify-end items-center gap-2">
           {saved && (
-            <span className="flex items-center gap-1 text-xs text-ok" role="status">
+            <span className="flex items-center gap-1 text-meta text-ok" role="status">
               <Check size={13} /> Saved
             </span>
           )}
@@ -629,14 +637,14 @@ const GeneralTab: React.FC<Props> = ({ space, spaces, kwants, teams, onSpaceSave
       />
 
       <div className={`${card} p-4 space-y-3`}>
-        <p className="flex items-center gap-2 text-xs font-medium text-zinc-200">
+        <p className="flex items-center gap-2 text-meta font-medium text-zinc-200">
           <Archive size={14} className="text-zinc-400" /> Archive space
         </p>
         {space.is_default ? (
-          <p className="text-[11px] text-zinc-500">The Default space can be renamed but can’t be archived.</p>
+          <p className="text-meta text-zinc-500">The Default space can be renamed but can’t be archived.</p>
         ) : confirmArchive ? (
           <div className="space-y-2.5" role="alert">
-            <p className="text-xs text-zinc-300">
+            <p className="text-meta text-zinc-300">
               Archive {space.name}? Its routines pause and nothing new can run in it. Its bots, chats and accounts stay, and you can restore it from Archived spaces.
             </p>
             <div className="flex gap-2">
@@ -647,7 +655,7 @@ const GeneralTab: React.FC<Props> = ({ space, spaces, kwants, teams, onSpaceSave
                 type="button"
                 onClick={archive}
                 disabled={archiving}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-50"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-meta font-medium text-bad bg-bad-soft hover:bg-bad/25 disabled:opacity-50"
               >
                 {archiving && <Loader2 size={12} className="animate-spin motion-reduce:animate-none" />}
                 Archive {space.name}
@@ -656,7 +664,7 @@ const GeneralTab: React.FC<Props> = ({ space, spaces, kwants, teams, onSpaceSave
           </div>
         ) : (
           <>
-            <p className="text-[11px] text-zinc-500">Pauses its routines and stops anything new from running. You can restore it any time.</p>
+            <p className="text-meta text-zinc-500">Pauses its routines and stops anything new from running. You can restore it any time.</p>
             <button type="button" onClick={() => setConfirmArchive(true)} className={rowBtn}>
               <Archive size={13} /> Archive space…
             </button>
@@ -689,7 +697,7 @@ const BotsTab: React.FC<TabProps> = ({ space, kwants, onNewBot, onEditBot, onOpe
   return (
   <div className="space-y-3">
     <div className="flex flex-wrap items-center justify-between gap-3">
-      <p className="text-xs text-zinc-400">
+      <p className="text-meta text-zinc-400">
         {kwants.length} {kwants.length === 1 ? 'bot' : 'bots'} in {space.name}. Only these can be picked to answer.
       </p>
       <div className="flex gap-2">
@@ -701,14 +709,14 @@ const BotsTab: React.FC<TabProps> = ({ space, kwants, onNewBot, onEditBot, onOpe
         </button>
       </div>
     </div>
-    {exp.error && <p role="alert" className="text-[11px] text-rose-300">{exp.error.text}</p>}
+    {exp.error && <p role="alert" className="text-meta text-bad">{exp.error.text}</p>}
     <ul className="space-y-1.5">
       {kwants.map((k) => (
         <li key={k.id} className={`${card} flex items-center gap-3 p-2.5`}>
           <ModernAvatar role={k.avatar_sprite} name={k.name} size={30} kwantId={k.id} />
           <div className="flex-1 min-w-0">
-            <p className="text-xs font-medium text-zinc-200 truncate">{k.name}</p>
-            <p className="text-[11px] text-zinc-500 truncate">{k.title}</p>
+            <p className="text-meta font-medium text-zinc-200 truncate">{k.name}</p>
+            <p className="text-meta text-zinc-500 truncate">{k.title}</p>
           </div>
           <button type="button" onClick={() => exp.run(k.id, k.id)} disabled={exp.busy === k.id} className={rowBtn} aria-label={`Export ${k.name}`} title="Download as a file">
             {exp.busy === k.id ? <Loader2 size={12} className="animate-spin motion-reduce:animate-none" /> : <Download size={12} />}
@@ -720,7 +728,7 @@ const BotsTab: React.FC<TabProps> = ({ space, kwants, onNewBot, onEditBot, onOpe
         </li>
       ))}
     </ul>
-    {kwants.length === 0 && <p className="text-xs text-zinc-500">No bots yet. New spaces start empty. Make one, or import bots from another app.</p>}
+    {kwants.length === 0 && <p className="text-meta text-zinc-500">No bots yet. New spaces start empty. Make one, or import bots from another app.</p>}
     <HirePolicyPanel key={space.id} spaceId={space.id} spaceName={space.name} />
   </div>
   );
@@ -729,7 +737,7 @@ const BotsTab: React.FC<TabProps> = ({ space, kwants, onNewBot, onEditBot, onOpe
 const TeamsTab: React.FC<Props> = ({ space, teams, kwants, onNewTeam, onManageTeam }) => (
   <div className="space-y-3">
     <div className="flex items-center justify-between gap-3">
-      <p className="text-xs text-zinc-400">
+      <p className="text-meta text-zinc-400">
         {teams.length} {teams.length === 1 ? 'team' : 'teams'} in {space.name}.
       </p>
       <button type="button" onClick={onNewTeam} disabled={kwants.length === 0} className={primaryBtn} title={kwants.length === 0 ? 'Create a bot first' : undefined}>
@@ -744,8 +752,8 @@ const TeamsTab: React.FC<Props> = ({ space, teams, kwants, onNewTeam, onManageTe
           <li key={t.id} className={`${card} flex items-center gap-3 p-2.5`}>
             <Users size={16} className="text-zinc-500 shrink-0" aria-hidden="true" />
             <div className="flex-1 min-w-0">
-              <p className="text-xs font-medium text-zinc-200 truncate">@{t.name}</p>
-              <p className="text-[11px] text-zinc-500 truncate">
+              <p className="text-meta font-medium text-zinc-200 truncate">@{t.name}</p>
+              <p className="text-meta text-zinc-500 truncate">
                 {ids.length} {ids.length === 1 ? 'member' : 'members'}
                 {lead ? ` · lead ${lead.name}` : ''}
               </p>
@@ -757,20 +765,20 @@ const TeamsTab: React.FC<Props> = ({ space, teams, kwants, onNewTeam, onManageTe
         );
       })}
     </ul>
-    {teams.length === 0 && <p className="text-xs text-zinc-500">No teams yet.</p>}
+    {teams.length === 0 && <p className="text-meta text-zinc-500">No teams yet.</p>}
   </div>
 );
 
 const SkillsTab: React.FC<Props> = ({ space, kwants, pendingSkills = {}, onOpenSkills }) => (
   <div className="space-y-3">
-    <p className="text-xs text-zinc-400">Skills are shared by the bots in {space.name}. Open a bot to see, approve or write its skills.</p>
+    <p className="text-meta text-zinc-400">Skills are shared by the bots in {space.name}. Open a bot to see, approve or write its skills.</p>
     <ul className="space-y-1.5">
       {kwants.map((k) => (
         <li key={k.id} className={`${card} flex items-center gap-3 p-2.5`}>
           <ModernAvatar role={k.avatar_sprite} name={k.name} size={26} kwantId={k.id} />
-          <p className="flex-1 min-w-0 text-xs font-medium text-zinc-200 truncate">{k.name}</p>
+          <p className="flex-1 min-w-0 text-meta font-medium text-zinc-200 truncate">{k.name}</p>
           {(pendingSkills[k.id] ?? 0) > 0 && (
-            <span className="px-1.5 py-px rounded-full bg-amber-500 text-zinc-950 text-[10px] font-semibold">{pendingSkills[k.id]} to review</span>
+            <span className="px-1.5 py-px rounded-full bg-warn-soft text-warn text-meta font-semibold">{pendingSkills[k.id]} to review</span>
           )}
           <button type="button" onClick={() => onOpenSkills(k)} className={rowBtn}>
             <Sparkles size={12} /> Skills
@@ -778,6 +786,6 @@ const SkillsTab: React.FC<Props> = ({ space, kwants, pendingSkills = {}, onOpenS
         </li>
       ))}
     </ul>
-    {kwants.length === 0 && <p className="text-xs text-zinc-500">Skills show up once this space has a bot.</p>}
+    {kwants.length === 0 && <p className="text-meta text-zinc-500">Skills show up once this space has a bot.</p>}
   </div>
 );
