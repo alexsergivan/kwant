@@ -188,6 +188,7 @@ import { monitorRows, type MonitorRow } from './monitor';
 import { WorkingMonitor } from './components/WorkingMonitor';
 import { Space, eventsUrl, getCurrentSpace, pickInitialChat } from './spaces';
 import { canRunNow, isUsable } from './engines';
+import { pinAfterPick } from './modelPick';
 import { useEngines } from './useEngines';
 import { canInstall, setupApi } from './setupInstall';
 import { claudeNeedsSignIn } from './claudeLogin';
@@ -3495,6 +3496,41 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     }
   };
 
+  // new-look-pickers (F): the big model picker saves what Edit bot's Model field saves, through the same route.
+  // new-look-pickers (F): the big model picker saves the bot's model the way Edit bot does. PUT /api/kwants/:id needs
+  // the editable fields (a missing soul would clear it), so they go back as they are, with the new preferred_model.
+  // A Custom API pick pins its account; a pick in another family drops an account that belongs to the old one.
+  const setBotModel = async (kwantId: string, value: string, accountId?: string) => {
+    const k = kwants.find((x) => x.id === kwantId);
+    if (!k) return;
+    const pinned = k.profile_id ? profiles.find((p) => p.id === k.profile_id) : undefined;
+    const profile_id = pinAfterPick(pinned?.engine, value, accountId);
+    try {
+      const res = await fetch(`/api/kwants/${kwantId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: k.name,
+          title: k.title ?? '',
+          persona_prompt: k.persona_prompt ?? '',
+          soul: k.soul ?? '',
+          avatar_sprite: k.avatar_sprite,
+          preferred_model: value,
+          ...(profile_id !== undefined ? { profile_id } : {}),
+        }),
+      });
+      if (!res.ok) {
+        pushToast("Couldn't change the model", (await serverError(res)) ?? `HTTP ${res.status}`);
+        return;
+      }
+      const updated: Kwant = await res.json();
+      setKwants((prev) => prev.map((k) => (k.id === updated.id ? updated : k)));
+      playSfx('click');
+    } catch {
+      pushToast("Couldn't change the model", 'Could not reach the server.');
+    }
+  };
+
   const handleCreateAgent = async (agentData: AgentFormData): Promise<string | void> => {
     try {
       const res = await fetch('/api/kwants', {
@@ -5174,6 +5210,9 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
               : undefined
           }
           onOpenSkills={(kwantId) => openSkillsRef.current(kwantId)}
+          engines={engines.engines}
+          profiles={profiles}
+          onSetBotModel={setBotModel}
           isVmPaneOpen={isVmPaneOpen}
           onToggleVmPane={() => setIsVmPaneOpen((prev) => !prev)}
           activeUrl={activeUrl}
