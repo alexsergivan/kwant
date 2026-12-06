@@ -1320,6 +1320,9 @@ const J1_SUBSTRING_TOKENS: &[&str] = &[
     "execCommand(",
 ];
 
+/// J1 words that make an editable region from script (word-matched, so `isContentEditable` is fine).
+const J1_FIELD_WORDS: &[&str] = &["contentEditable", "designMode"];
+
 fn lint_js(r: &mut Report, surface: Surface, js: &str) {
     // J1: word-matched tokens.
     for (s, e) in identifiers(js) {
@@ -1341,6 +1344,30 @@ fn lint_js(r: &mut Report, surface: Surface, js: &str) {
     for q in ["setAttribute('style'", "setAttribute(\"style\""] {
         if collapsed.contains(q) {
             r.refuse("J1", "Its script used setAttribute('style'), which pocket apps can't.".to_string());
+        }
+    }
+    // J1, the script half of M2-M4 (pa12 should-fix #8, security-review.md T8): a typing,
+    // password or autofill field made from script, when it's spelled plainly. What is built from
+    // pieces (`i.type='pass'+'word'`) is caught at run time by the prelude's field guard
+    // (versions.rs PRELUDE), which removes the field and drops the frame.
+    for (s, e) in identifiers(js) {
+        let ident = &js[s..e];
+        if J1_FIELD_WORDS.contains(&ident) {
+            r.refuse("J1", format!("Its script used {ident}, which pocket apps can't."));
+        }
+    }
+    // Lowercase (attribute names are case-blind) and without any whitespace, so `setAttribute( 'type'`
+    // reads the same as the plain spelling.
+    let squeezed: String = js.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_lowercase();
+    for (call, attr) in [
+        ("setAttribute", "type"),
+        ("setAttribute", "autocomplete"),
+        ("setAttribute", "contenteditable"),
+        ("toggleAttribute", "contenteditable"),
+    ] {
+        let call_lower = call.to_ascii_lowercase();
+        if ['\'', '"', '`'].iter().any(|q| squeezed.contains(&format!("{call_lower}({q}{attr}{q}"))) {
+            r.refuse("J1", format!("Its script used {call}('{attr}'), which pocket apps can't."));
         }
     }
     // J1: setTimeout/setInterval called with a string body, the classic eval-alike.
