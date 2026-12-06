@@ -41,24 +41,24 @@ import {
 import { dateClock } from '../clock';
 
 const TONES: Record<Tone, string> = {
-  emerald: 'border-teal-400/30 bg-teal-400/10 text-teal-200',
-  amber: 'border-amber-500/30 bg-amber-500/10 text-amber-200',
+  emerald: 'border-ok/30 bg-ok/10 text-ok',
+  amber: 'border-warn/30 bg-warn/10 text-warn',
   violet: 'border-sky-500/30 bg-sky-500/10 text-sky-200',
-  rose: 'border-rose-500/30 bg-rose-500/10 text-rose-200',
+  rose: 'border-bad/30 bg-bad/10 text-bad',
   sky: 'border-sky-500/30 bg-sky-500/10 text-sky-200',
   zinc: 'border-zinc-700 bg-zinc-800 text-zinc-300',
 };
 
 const actionBtn =
-  'inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[30px] px-3 py-1 rounded-lg text-xs font-medium transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
+  'inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[30px] px-3 py-1 rounded-lg text-meta font-medium transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
 const quietBtn = `${actionBtn} border border-zinc-700 bg-zinc-800/80 text-zinc-100 hover:bg-zinc-700 hover:border-zinc-600`;
 const mainBtn = `${actionBtn} bg-sky-600 text-white hover:bg-sky-700`;
 const field =
-  'w-full min-h-[36px] px-2.5 py-1.5 bg-zinc-950 border border-zinc-800 rounded-lg text-xs text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-sky-500 aria-[invalid=true]:border-rose-500/60';
+  'w-full min-h-[36px] px-2.5 py-1.5 bg-zinc-950 border border-zinc-800 rounded-lg text-meta text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-sky-500 aria-[invalid=true]:border-bad/60';
 const card = 'rounded-xl border border-zinc-800 bg-zinc-900/40 p-3 sm:p-4';
 
 const Badge: React.FC<{ tone: Tone; children: React.ReactNode; title?: string }> = ({ tone, children, title }) => (
-  <span title={title} className={`inline-flex items-center shrink-0 px-1.5 py-px rounded border text-[10px] font-semibold uppercase tracking-wide ${TONES[tone]}`}>
+  <span title={title} className={`inline-flex items-center shrink-0 px-1.5 py-px rounded border text-meta font-semibold ${TONES[tone]}`}>
     {children}
   </span>
 );
@@ -75,7 +75,7 @@ export const KindBadge: React.FC<{ tag: string }> = ({ tag }) => {
 
 /** Calm notices: amber for things to know, emerald for done. */
 const Notice: React.FC<{ text: string; error?: boolean }> = ({ text, error = false }) => (
-  <p className={`px-3 py-2 rounded-lg border text-xs ${error ? 'border-amber-500/30 bg-amber-500/10 text-amber-200' : 'border-teal-400/30 bg-teal-400/10 text-teal-200'}`}>{text}</p>
+  <p className={`px-3 py-2 rounded-lg border text-meta ${error ? 'border-warn/30 bg-warn/10 text-warn' : 'border-ok/30 bg-ok/10 text-ok'}`}>{text}</p>
 );
 
 // ---------- Scenario list ----------
@@ -88,8 +88,8 @@ export const ScenarioList: React.FC<{
   scenarios.length === 0 ? (
     <div className="py-12 flex flex-col items-center text-center gap-2" data-empty>
       <Split size={28} className="text-sky-400" aria-hidden="true" />
-      <p className="text-sm font-medium text-zinc-200">No scenarios yet</p>
-      <p className="text-xs text-zinc-500 max-w-xs">
+      <p className="text-ui font-medium text-zinc-200">No scenarios yet</p>
+      <p className="text-meta text-zinc-500 max-w-xs">
         A scenario is one question, like “VPS or serverless?”, with up to {MAX_OPTIONS} ways to run your app. Each one is tried here and compared.
       </p>
       <button type="button" onClick={onNew} className={`${mainBtn} mt-2`}>
@@ -99,7 +99,7 @@ export const ScenarioList: React.FC<{
   ) : (
     <div className="space-y-3">
       <div className="flex items-center justify-between gap-2">
-        <h3 className="text-xs font-semibold text-zinc-300">Scenarios</h3>
+        <h3 className="text-meta font-semibold text-zinc-300">Scenarios</h3>
         <button type="button" onClick={onNew} className={quietBtn}>
           <Plus size={13} aria-hidden="true" /> New scenario
         </button>
@@ -112,9 +112,9 @@ export const ScenarioList: React.FC<{
               onClick={() => onOpen(s)}
               className={`${card} w-full text-left hover:border-zinc-700 hover:bg-zinc-900/70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500`}
             >
-              <span className="block text-sm font-medium text-zinc-100 break-words">{s.title}</span>
-              {s.question && <span className="block mt-0.5 text-xs text-zinc-400 break-words line-clamp-2">{s.question}</span>}
-              <span className="block mt-1.5 text-[11px] text-zinc-500 break-words">
+              <span className="block text-ui font-medium text-zinc-100 break-words">{s.title}</span>
+              {s.question && <span className="block mt-0.5 text-meta text-zinc-400 break-words line-clamp-2">{s.question}</span>}
+              <span className="block mt-1.5 text-meta text-zinc-500 break-words">
                 {s.options.length} option{s.options.length === 1 ? '' : 's'}: {s.options.map((o) => o.label).join(' · ')}
               </span>
             </button>
@@ -137,16 +137,16 @@ const Field: React.FC<{ label: string; error?: string; hint?: string; children: 
   const msg = `${id}-msg`;
   return (
     <div className={className}>
-      <label htmlFor={id} className="block text-[11px] font-medium text-zinc-400 mb-1">
+      <label htmlFor={id} className="block text-meta font-medium text-zinc-400 mb-1">
         {label}
       </label>
       {children(id, error || hint ? msg : undefined)}
       {error ? (
-        <p id={msg} className="mt-1 text-[11px] text-rose-300">
+        <p id={msg} className="mt-1 text-meta text-bad">
           {error}
         </p>
       ) : hint ? (
-        <p id={msg} className="mt-1 text-[11px] text-zinc-500">
+        <p id={msg} className="mt-1 text-meta text-zinc-500">
           {hint}
         </p>
       ) : null}
@@ -198,7 +198,7 @@ const OptionFields: React.FC<{
     <fieldset className={`${card} space-y-3`}>
       <legend className="sr-only">Option {i + 1}</legend>
       <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-semibold text-zinc-300">Option {i + 1}</span>
+        <span className="text-meta font-semibold text-zinc-300">Option {i + 1}</span>
         {canRemove && (
           <button type="button" onClick={onRemove} className={`${quietBtn} !min-h-[32px]`} aria-label={`Remove option ${i + 1}`}>
             <Trash2 size={12} aria-hidden="true" /> Remove
@@ -208,7 +208,7 @@ const OptionFields: React.FC<{
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <TextInput label="Name" value={o.label} onChange={(v) => set({ label: v })} error={e('label')} placeholder="DigitalOcean droplet" />
         <div>
-          <label htmlFor={planId} className="block text-[11px] font-medium text-zinc-400 mb-1">
+          <label htmlFor={planId} className="block text-meta font-medium text-zinc-400 mb-1">
             Price plan
           </label>
           <select
@@ -226,11 +226,11 @@ const OptionFields: React.FC<{
             ))}
             {o.plan && prices && !prices.some((p) => p.id === o.plan) && <option value={o.plan}>{o.plan}</option>}
           </select>
-          {e('plan') && <p className="mt-1 text-[11px] text-rose-300">{e('plan')}</p>}
+          {e('plan') && <p className="mt-1 text-meta text-bad">{e('plan')}</p>}
         </div>
       </div>
 
-      <div role="radiogroup" aria-label={`Option ${i + 1}: where the app comes from`} className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-zinc-300">
+      <div role="radiogroup" aria-label={`Option ${i + 1}: where the app comes from`} className="flex flex-wrap gap-x-4 gap-y-1 text-meta text-zinc-300">
         {(
           [
             ['image', 'An image on this server'],
@@ -273,7 +273,7 @@ const OptionFields: React.FC<{
       </div>
 
       <details className="group">
-        <summary className="cursor-pointer text-[11px] text-zinc-400 hover:text-zinc-200 min-h-[32px] flex items-center">Your notes on running and rolling back (optional)</summary>
+        <summary className="cursor-pointer text-meta text-zinc-400 hover:text-zinc-200 min-h-[32px] flex items-center">Your notes on running and rolling back (optional)</summary>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-2">
           {(
             [
@@ -286,7 +286,7 @@ const OptionFields: React.FC<{
             </Field>
           ))}
         </div>
-        <p className="mt-1 text-[11px] text-zinc-500">These show in the comparison labelled as a guess. Without them you get a general note for the plan.</p>
+        <p className="mt-1 text-meta text-zinc-500">These show in the comparison labelled as a guess. Without them you get a general note for the plan.</p>
       </details>
     </fieldset>
   );
@@ -321,7 +321,7 @@ export const ScenarioForm: React.FC<{
   return (
     <form onSubmit={submit} noValidate className="space-y-4" aria-label={editing ? 'Edit scenario' : 'New scenario'}>
       <div className="flex items-center justify-between gap-2">
-        <h3 className="text-sm font-semibold text-zinc-100">{editing ? 'Edit scenario' : 'New scenario'}</h3>
+        <h3 className="text-ui font-semibold text-zinc-100">{editing ? 'Edit scenario' : 'New scenario'}</h3>
       </div>
 
       <div className={`${card} space-y-3`}>
@@ -343,14 +343,14 @@ export const ScenarioForm: React.FC<{
 
       <fieldset className={`${card} space-y-3`}>
         <legend className="sr-only">Traffic and load test</legend>
-        <p className="text-xs font-semibold text-zinc-300">Traffic, for the cost estimate</p>
+        <p className="text-meta font-semibold text-zinc-300">Traffic, for the cost estimate</p>
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           <TextInput label="Requests a month" value={d.monthly_requests} onChange={(v) => set({ monthly_requests: v })} error={shown.monthly_requests} inputMode="numeric" />
           <TextInput label="Busiest req/s" value={d.peak_rps} onChange={(v) => set({ peak_rps: v })} error={shown.peak_rps} inputMode="decimal" />
           <TextInput label="Response size (KB)" value={d.avg_response_kb} onChange={(v) => set({ avg_response_kb: v })} error={shown.avg_response_kb} inputMode="decimal" />
           <TextInput label="Work per request (ms)" value={d.avg_duration_ms} onChange={(v) => set({ avg_duration_ms: v })} error={shown.avg_duration_ms} inputMode="decimal" />
         </div>
-        <p className="text-xs font-semibold text-zinc-300 pt-1">Load test, run here</p>
+        <p className="text-meta font-semibold text-zinc-300 pt-1">Load test, run here</p>
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
           <TextInput label="Requests" value={d.load_requests} onChange={(v) => set({ load_requests: v })} error={shown.load_requests} inputMode="numeric" />
           <TextInput label="At once" value={d.load_concurrency} onChange={(v) => set({ load_concurrency: v })} error={shown.load_concurrency} inputMode="numeric" />
@@ -360,19 +360,19 @@ export const ScenarioForm: React.FC<{
 
       <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="text-xs font-semibold text-zinc-300">
+          <p className="text-meta font-semibold text-zinc-300">
             Options <span className="font-normal text-zinc-500">({d.options.length} of {MAX_OPTIONS})</span>
           </p>
-          <p className={`text-[11px] ${total > MAX_TOTAL_MEMORY_MB ? 'text-rose-300' : 'text-zinc-500'}`} data-memory-total>
+          <p className={`text-meta ${total > MAX_TOTAL_MEMORY_MB ? 'text-bad' : 'text-zinc-500'}`} data-memory-total>
             Memory reserved: {total} of {MAX_TOTAL_MEMORY_MB} MB
           </p>
         </div>
         {shown.memory_total && (
-          <p role="alert" className="text-[11px] text-rose-300">
+          <p role="alert" className="text-meta text-bad">
             {shown.memory_total}
           </p>
         )}
-        {shown.options && <p className="text-[11px] text-rose-300">{shown.options}</p>}
+        {shown.options && <p className="text-meta text-bad">{shown.options}</p>}
         {d.options.map((o, i) => (
           <OptionFields
             key={i}
@@ -390,16 +390,16 @@ export const ScenarioForm: React.FC<{
             <Plus size={13} aria-hidden="true" /> Add an option
           </button>
         ) : (
-          <p className="text-[11px] text-zinc-500">That’s the most options a scenario can have.</p>
+          <p className="text-meta text-zinc-500">That’s the most options a scenario can have.</p>
         )}
       </div>
 
       <div className={`${card} space-y-1`}>
-        <label className="flex items-start gap-2 text-xs text-zinc-200 cursor-pointer min-h-[32px]">
+        <label className="flex items-start gap-2 text-meta text-zinc-200 cursor-pointer min-h-[32px]">
           <input type="checkbox" checked={d.build_network} onChange={(e) => set({ build_network: e.target.checked })} className="mt-0.5 accent-sky-500" />
           <span>Let the build step use the internet</span>
         </label>
-        <p className={`text-[11px] pl-6 ${d.build_network ? 'text-amber-200' : 'text-zinc-500'}`}>
+        <p className={`text-meta pl-6 ${d.build_network ? 'text-warn' : 'text-zinc-500'}`}>
           Only while building, for apps that download packages. The app itself is always tested offline, and results will say the build had internet.
         </p>
       </div>
@@ -431,7 +431,7 @@ export const RunProgress: React.FC<{ run: Run }> = ({ run }) => {
     <div className={`${card} space-y-2`} data-run={run.status}>
       <div className="flex flex-wrap items-center gap-2">
         <Badge tone={st.tone}>{st.label}</Badge>
-        <span className="text-xs text-zinc-300">{p.text}</span>
+        <span className="text-meta text-zinc-300">{p.text}</span>
         {run.status === 'running' && <Loader2 size={13} className="text-sky-400 animate-spin motion-reduce:animate-none" aria-hidden="true" />}
       </div>
       {run.status === 'running' && (
@@ -440,7 +440,7 @@ export const RunProgress: React.FC<{ run: Run }> = ({ run }) => {
         </div>
       )}
       {run.status === 'interrupted' && (
-        <p className="flex items-start gap-1.5 text-xs text-rose-200">
+        <p className="flex items-start gap-1.5 text-meta text-bad">
           <AlertTriangle size={13} className="mt-0.5 shrink-0" aria-hidden="true" />
           {INTERRUPTED_TEXT}
         </p>
@@ -449,30 +449,30 @@ export const RunProgress: React.FC<{ run: Run }> = ({ run }) => {
         {run.branches.map((b) => {
           const bs = branchStatus(b.status);
           return (
-            <li key={b.key} className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+            <li key={b.key} className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-meta">
               <Badge tone={bs.tone}>{bs.label}</Badge>
               <span className="text-zinc-200 break-words min-w-0">{b.label}</span>
-              {b.status === 'failed' && (b.error || b.error_code) && <span className="text-rose-300 break-words min-w-0 basis-full sm:basis-auto">{b.error || b.error_code}</span>}
+              {b.status === 'failed' && (b.error || b.error_code) && <span className="text-bad break-words min-w-0 basis-full sm:basis-auto">{b.error || b.error_code}</span>}
             </li>
           );
         })}
       </ul>
-      {run.cleanup_errors.length > 0 && <p className="text-[11px] text-amber-200 break-words">Cleanup: {run.cleanup_errors.join('; ')}</p>}
+      {run.cleanup_errors.length > 0 && <p className="text-meta text-warn break-words">Cleanup: {run.cleanup_errors.join('; ')}</p>}
     </div>
   );
 };
 
 const FigureRow: React.FC<{ f: OptionReport['measured'][number] }> = ({ f }) => (
   <li className="py-1.5 border-t border-zinc-800/80 first:border-t-0">
-    <div className="flex items-center gap-2 text-xs">
+    <div className="flex items-center gap-2 text-meta">
       <span className="text-zinc-400 flex-1 min-w-0">{metricLabel(f.metric)}</span>
       <span className="font-mono text-zinc-100 tabular-nums">{formatValue(f.value, f.unit)}</span>
       <KindBadge tag={f.tag} />
     </div>
     {f.tag === 'verified' && (
       <details className="mt-1">
-        <summary className="cursor-pointer text-[11px] text-zinc-500 hover:text-zinc-300">How it was measured</summary>
-        <code className="block mt-1 p-2 rounded bg-zinc-950 border border-zinc-800 text-[10px] text-zinc-300 whitespace-pre-wrap break-all">{f.command}</code>
+        <summary className="cursor-pointer text-meta text-zinc-500 hover:text-zinc-300">How it was measured</summary>
+        <code className="block mt-1 p-2 rounded bg-zinc-950 border border-zinc-800 text-meta text-zinc-300 whitespace-pre-wrap break-all">{f.command}</code>
       </details>
     )}
   </li>
@@ -480,13 +480,13 @@ const FigureRow: React.FC<{ f: OptionReport['measured'][number] }> = ({ f }) => 
 
 const CostRow: React.FC<{ f: OptionReport['cost'] }> = ({ f }) => (
   <div className="pt-2 space-y-1">
-    <div className="flex items-center gap-2 text-xs">
+    <div className="flex items-center gap-2 text-meta">
       <span className="text-zinc-400 flex-1 min-w-0">{metricLabel(f.metric)}</span>
       {f.tag === 'speculation' ? <span className="text-zinc-400 italic">unknown</span> : <span className="font-mono text-zinc-100 tabular-nums">about {formatValue(f.value, f.unit)}</span>}
       <KindBadge tag={f.tag} />
     </div>
     {f.tag === 'estimate' && (
-      <p className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-zinc-500">
+      <p className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-meta text-zinc-500">
         <span>Prices as of {f.as_of} from</span>
         {safeHttps(f.source_url) ? (
           <a href={f.source_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-0.5 text-sky-300 hover:text-sky-200 underline underline-offset-2">
@@ -500,7 +500,7 @@ const CostRow: React.FC<{ f: OptionReport['cost'] }> = ({ f }) => (
         {f.stale && <Badge tone="rose">Price may be out of date</Badge>}
       </p>
     )}
-    {f.tag === 'speculation' && <p className="text-[11px] text-zinc-500">{f.note.charAt(0).toUpperCase() + f.note.slice(1)}.</p>}
+    {f.tag === 'speculation' && <p className="text-meta text-zinc-500">{f.note.charAt(0).toUpperCase() + f.note.slice(1)}.</p>}
   </div>
 );
 
@@ -509,7 +509,7 @@ export const OptionCard: React.FC<{ o: OptionReport; leaders: string[] }> = ({ o
   return (
     <li className={`${card} space-y-2 min-w-0`}>
       <div className="flex flex-wrap items-center gap-2">
-        <h4 className="text-sm font-medium text-zinc-100 break-words min-w-0">{o.label}</h4>
+        <h4 className="text-ui font-medium text-zinc-100 break-words min-w-0">{o.label}</h4>
         {o.status !== 'ok' && <Badge tone={bs.tone}>{bs.label}</Badge>}
         {leaders.map((l) => (
           <Badge key={l} tone="sky">
@@ -517,18 +517,18 @@ export const OptionCard: React.FC<{ o: OptionReport; leaders: string[] }> = ({ o
           </Badge>
         ))}
       </div>
-      {o.status === 'failed' && <p className="text-xs text-rose-300 break-words">{o.error || o.error_code || 'This option failed.'}</p>}
-      {o.build_network_used && <p className="text-[11px] text-amber-200">The build step had internet.</p>}
+      {o.status === 'failed' && <p className="text-meta text-bad break-words">{o.error || o.error_code || 'This option failed.'}</p>}
+      {o.build_network_used && <p className="text-meta text-warn">The build step had internet.</p>}
       {o.measured.length > 0 ? (
         <ul>{o.measured.map((f) => <FigureRow key={f.metric} f={f} />)}</ul>
       ) : (
-        <p className="text-xs text-zinc-500">Nothing measured{o.status === 'failed' ? ' — the test didn’t finish.' : '.'}</p>
+        <p className="text-meta text-zinc-500">Nothing measured{o.status === 'failed' ? ' — the test didn’t finish.' : '.'}</p>
       )}
       <CostRow f={o.cost} />
       {o.notes.length > 0 && (
         <ul className="pt-2 space-y-1.5">
           {o.notes.map((n, i) => (
-            <li key={i} className="text-xs">
+            <li key={i} className="text-meta">
               <div className="flex items-center gap-2">
                 <span className="text-zinc-400 flex-1">{noteLabel(n.criterion)}</span>
                 <KindBadge tag={n.tag} />
@@ -548,11 +548,11 @@ export const ComparisonReport: React.FC<{ report: Report }> = ({ report }) => {
   const label = (key: string) => report.options.find((o) => o.key === key)?.label ?? key;
   return (
     <section aria-label="Comparison" className="space-y-3">
-      <h3 className="text-xs font-semibold text-zinc-300">Comparison</h3>
+      <h3 className="text-meta font-semibold text-zinc-300">Comparison</h3>
       {report.leaders.length > 0 && (
         <ul className="flex flex-col sm:flex-row sm:flex-wrap gap-2" aria-label="Leaders">
           {report.leaders.map((l) => (
-            <li key={l.criterion} className="flex flex-wrap items-center gap-2 px-3 py-2 rounded-lg border border-zinc-800 bg-zinc-900/60 text-xs">
+            <li key={l.criterion} className="flex flex-wrap items-center gap-2 px-3 py-2 rounded-lg border border-zinc-800 bg-zinc-900/60 text-meta">
               <span className="text-zinc-400">{leaderLabel(l.criterion)}:</span>
               <span className="text-zinc-100 font-medium break-words">{label(l.option)}</span>
               <span className="font-mono text-zinc-300">{l.criterion === 'cost' ? 'about ' : ''}{formatValue(l.value, l.unit)}</span>
@@ -567,9 +567,9 @@ export const ComparisonReport: React.FC<{ report: Report }> = ({ report }) => {
         ))}
       </ul>
       {report.caveats.length > 0 && (
-        <div className="rounded-lg border border-amber-500/20 bg-amber-500/5 p-3">
-          <p className="text-xs font-medium text-amber-200 mb-1">Keep in mind</p>
-          <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-amber-100/80">
+        <div className="rounded-lg border border-warn/20 bg-warn/5 p-3">
+          <p className="text-meta font-medium text-warn mb-1">Keep in mind</p>
+          <ul className="list-disc pl-4 space-y-0.5 text-meta text-warn/80">
             {report.caveats.map((c, i) => (
               <li key={i} className="break-words">
                 {c}
@@ -600,9 +600,9 @@ export const ScenarioDetail: React.FC<{
   return (
     <div className="space-y-4">
       <div className="space-y-1">
-        <h3 className="text-base font-semibold text-zinc-100 break-words">{scenario.title}</h3>
-        {scenario.question && <p className="text-xs text-zinc-400 break-words">{scenario.question}</p>}
-        <p className="text-[11px] text-zinc-500 break-words">
+        <h3 className="text-body font-semibold text-zinc-100 break-words">{scenario.title}</h3>
+        {scenario.question && <p className="text-meta text-zinc-400 break-words">{scenario.question}</p>}
+        <p className="text-meta text-zinc-500 break-words">
           {scenario.options.map((o) => o.label).join(' · ')}
           {scenario.build_network && ' · build has internet'}
         </p>
@@ -619,7 +619,7 @@ export const ScenarioDetail: React.FC<{
           <Trash2 size={12} aria-hidden="true" /> Delete
         </button>
       </div>
-      <p className="text-[11px] text-zinc-500">Each option runs in a sealed-off container on this server, one after another. No cloud account is used and nothing is spent.</p>
+      <p className="text-meta text-zinc-500">Each option runs in a sealed-off container on this server, one after another. No cloud account is used and nothing is spent.</p>
 
       <div role="status" aria-live="polite">
         {busy && !live && <Notice text="Another run is going right now. You can start this one when it finishes." error />}
@@ -628,7 +628,7 @@ export const ScenarioDetail: React.FC<{
 
       {runs && runs.length > 1 && (
         <div className="flex flex-wrap items-center gap-2">
-          <label htmlFor={runPick} className="text-[11px] text-zinc-400">
+          <label htmlFor={runPick} className="text-meta text-zinc-400">
             Run
           </label>
           <select id={runPick} className={`${field} !w-auto max-w-full`} value={current?.run.id ?? ''} onChange={(e) => onPickRun(e.target.value)}>
@@ -641,7 +641,7 @@ export const ScenarioDetail: React.FC<{
         </div>
       )}
 
-      {runs && runs.length === 0 && !current && <p className="text-xs text-zinc-500">No runs yet. Start one to measure each option.</p>}
+      {runs && runs.length === 0 && !current && <p className="text-meta text-zinc-500">No runs yet. Start one to measure each option.</p>}
 
       {current && (
         <>
@@ -684,15 +684,15 @@ export const ParallelView: React.FC<ParallelViewProps> = ({ screen, scenarios, l
         </button>
       )}
       <div className="min-w-0 flex-1">
-        <h2 className="text-sm font-semibold text-zinc-100 truncate">Parallel Universe</h2>
-        <p className="text-[11px] text-zinc-400 truncate mt-0.5">Try ways to run your app side by side</p>
+        <h2 className="text-ui font-semibold text-zinc-100 truncate">Parallel Universe</h2>
+        <p className="text-meta text-zinc-400 truncate mt-0.5">Try ways to run your app side by side</p>
       </div>
       <button
         type="button"
         onClick={onRefresh}
         disabled={loading || needsToken}
         aria-label="Refresh"
-        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs text-zinc-300 border border-zinc-700/60 hover:bg-zinc-800 disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
+        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-meta text-zinc-300 border border-zinc-700/60 hover:bg-zinc-800 disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
       >
         <RefreshCw size={12} className={loading ? 'animate-spin motion-reduce:animate-none' : ''} aria-hidden="true" />
         <span className="hidden sm:inline">Refresh</span>
@@ -702,31 +702,31 @@ export const ParallelView: React.FC<ParallelViewProps> = ({ screen, scenarios, l
     <div className="flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-6" aria-busy={loading}>
       <div className="max-w-3xl mx-auto space-y-5">
         {screen.kind !== 'list' && (
-          <button type="button" onClick={onList} className="inline-flex items-center gap-1 -ml-1 min-h-[32px] px-1 rounded text-xs text-zinc-400 hover:text-zinc-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500">
+          <button type="button" onClick={onList} className="inline-flex items-center gap-1 -ml-1 min-h-[32px] px-1 rounded text-meta text-zinc-400 hover:text-zinc-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500">
             <ChevronLeft size={14} aria-hidden="true" /> All scenarios
           </button>
         )}
 
         {needsToken && (
-          <div role="alert" className="px-3 py-2 rounded-lg border border-amber-500/30 bg-amber-500/10 flex flex-wrap items-center gap-2 text-xs text-amber-100">
+          <div role="alert" className="px-3 py-2 rounded-lg border border-warn/30 bg-warn/10 flex flex-wrap items-center gap-2 text-meta text-warn">
             <span>Only you can use Parallel Universe. Confirm it’s you to open it.</span>
-            <button type="button" onClick={requestPersonToken} className="ml-auto px-2 py-0.5 rounded border border-amber-500/40 hover:bg-amber-500/10">
+            <button type="button" onClick={requestPersonToken} className="ml-auto px-2 py-0.5 rounded border border-warn/40 hover:bg-warn/10">
               Confirm it’s you
             </button>
           </div>
         )}
 
         {error && !needsToken && (
-          <div role="alert" className="px-3 py-2 rounded-lg border border-rose-500/20 bg-rose-500/5 flex items-center gap-2 text-xs text-rose-300">
+          <div role="alert" className="px-3 py-2 rounded-lg border border-bad/20 bg-bad/5 flex items-center gap-2 text-meta text-bad">
             <span>{error}</span>
-            <button type="button" onClick={onRefresh} className="ml-auto shrink-0 px-2 py-0.5 rounded border border-rose-500/30 hover:bg-rose-500/10">
+            <button type="button" onClick={onRefresh} className="ml-auto shrink-0 px-2 py-0.5 rounded border border-bad/30 hover:bg-bad/10">
               Retry
             </button>
           </div>
         )}
 
         {!scenarios && loading && (
-          <p className="flex items-center gap-2 text-xs text-zinc-400">
+          <p className="flex items-center gap-2 text-meta text-zinc-400">
             <Loader2 size={14} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> Loading…
           </p>
         )}
@@ -937,7 +937,7 @@ export const ParallelPage: React.FC<{ onBack?: () => void }> = ({ onBack }) => {
       </>
     );
   } else {
-    body = <p className="text-xs text-zinc-500">That scenario no longer exists.</p>;
+    body = <p className="text-meta text-zinc-500">That scenario no longer exists.</p>;
   }
 
   return (

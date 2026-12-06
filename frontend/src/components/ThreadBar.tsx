@@ -6,18 +6,18 @@ import { useKeyboardUp } from '../keyboard';
 
 const BADGE_STYLE: Record<BadgeKind, string> = {
   working: 'text-sky-300 bg-sky-500/10 border-sky-500/30',
-  waiting: 'text-amber-300 bg-amber-500/10 border-amber-500/30',
+  waiting: 'text-warn bg-warn/10 border-warn/30',
   // Grey like the in-chat "In line" line: waiting its turn isn't waiting on you (0.7.7 final check, F).
   queued: 'text-zinc-300 bg-zinc-800/60 border-zinc-600',
-  done: 'text-ok bg-teal-400/10 border-teal-400/30',
-  failed: 'text-rose-300 bg-rose-500/10 border-rose-500/30',
-  interrupted: 'text-amber-300 bg-amber-500/10 border-amber-500/30',
+  done: 'text-ok bg-ok/10 border-ok/30',
+  failed: 'text-bad bg-bad/10 border-bad/30',
+  interrupted: 'text-warn bg-warn/10 border-warn/30',
   cancelled: 'text-zinc-400 bg-zinc-800/60 border-zinc-700',
 };
 
 export const StatusBadge: React.FC<{ badge: Badge; className?: string }> = ({ badge, className = '' }) => (
   <span
-    className={`inline-flex items-center gap-1 px-1.5 py-px rounded-full border text-[10px] font-medium whitespace-nowrap ${BADGE_STYLE[badge.kind]} ${className}`}
+    className={`inline-flex items-center gap-1 px-1.5 py-px rounded-full bg-raised text-meta font-medium whitespace-nowrap ${BADGE_STYLE[badge.kind]} ${className}`}
   >
     {badge.kind === 'working' && <Loader2 size={9} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />}
     {badge.kind === 'waiting' && <HelpCircle size={9} aria-hidden="true" />}
@@ -47,7 +47,7 @@ export interface ThreadBarProps {
 }
 
 const chip =
-  'flex items-center gap-1.5 shrink-0 max-w-[15rem] px-2.5 py-1 rounded-lg border text-xs transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
+  'flex items-center gap-1.5 shrink-0 max-w-[15rem] px-2.5 py-1 rounded-lg border text-meta transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
 const chipIdle = 'border-zinc-800 bg-zinc-900/60 text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/70';
 const chipOpen = 'border-zinc-600 bg-zinc-800 text-zinc-100';
 
@@ -101,19 +101,19 @@ export const ThreadBar: React.FC<ThreadBarProps> = ({
         </li>
 
         {threads === undefined && !error && (
-          <li className="flex items-center gap-1.5 px-2 text-[11px] text-zinc-500" aria-live="polite">
+          <li className="flex items-center gap-1.5 px-2 text-meta text-zinc-500" aria-live="polite">
             <Loader2 size={11} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
             Loading conversations…
           </li>
         )}
 
         {error && (
-          <li className="flex items-center gap-1.5 px-1 text-[11px] text-rose-300" role="alert">
+          <li className="flex items-center gap-1.5 px-1 text-meta text-bad" role="alert">
             <span>Couldn't load conversations.</span>
             <button
               type="button"
               onClick={onRetry}
-              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-rose-500/30 hover:bg-rose-500/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-rose-500"
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-bad/30 hover:bg-bad/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-bad"
             >
               <RotateCw size={10} aria-hidden="true" /> Retry
             </button>
@@ -134,7 +134,7 @@ export const ThreadBar: React.FC<ThreadBarProps> = ({
                 className={`${chip} ${isOpen ? chipOpen : chipIdle} ${t.archived ? 'opacity-60' : ''}`}
               >
                 {delegated ? (
-                  <ArrowRightLeft size={12} aria-hidden="true" className="shrink-0 text-amber-300/90" />
+                  <ArrowRightLeft size={12} aria-hidden="true" className="shrink-0 text-warn/90" />
                 ) : (
                   <MessageSquare size={12} aria-hidden="true" className="shrink-0" />
                 )}
@@ -150,7 +150,7 @@ export const ThreadBar: React.FC<ThreadBarProps> = ({
         })}
 
         {threads !== undefined && visible.length === 0 && !error && (
-          <li className="hidden sm:block px-1 text-[11px] text-zinc-500">No other conversations yet.</li>
+          <li className="hidden sm:block px-1 text-meta text-zinc-500">No other conversations yet.</li>
         )}
 
         <li>
@@ -181,7 +181,7 @@ export const ThreadBar: React.FC<ThreadBarProps> = ({
         )}
       </ul>
       {createError && (
-        <p role="alert" className="mt-1 text-[11px] text-rose-300">
+        <p role="alert" className="mt-1 text-meta text-bad">
           {createError}
         </p>
       )}
@@ -199,7 +199,7 @@ export function statusDot(badge: Badge | null): { tone: 'working' | 'waiting' | 
 }
 
 const sheetRow =
-  'w-full min-h-[52px] flex items-center gap-3 px-4 text-left text-[15px] leading-5 text-zinc-100 hover:bg-ink/[0.06] active:bg-ink/[0.06] focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#b8adff]';
+  'w-full min-h-[52px] flex items-center gap-3 px-4 text-left text-body leading-5 text-zinc-100 hover:bg-ink/[0.06] active:bg-ink/[0.06] focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-ink';
 
 /**
  * Phone (spec A2): the bot's conversations folded into the header. Line 2 shows the open one
@@ -279,13 +279,13 @@ export const ThreadPicker: React.FC<ThreadBarProps> = ({
         aria-expanded={open}
         aria-label={`${label}${dot ? `, ${dot.label}` : ''}. Switch conversation with ${kwantName}`}
         // The line is 16 px; the ::after reaches up over the name and down to the header's edge for a thumb-sized target
-        className="relative flex items-center gap-1.5 min-w-0 max-w-full text-[13px] leading-4 text-muted hover:text-zinc-100 rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#b8adff] after:absolute after:-inset-x-1 after:-top-6 after:-bottom-3 after:content-['']"
+        className="relative flex items-center gap-1.5 min-w-0 max-w-full text-ui leading-4 text-muted hover:text-zinc-100 rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-ink after:absolute after:-inset-x-1 after:-top-6 after:-bottom-3 after:content-['']"
       >
         {dot && (
           <span
             data-status-dot={dot.tone}
             aria-hidden="true"
-            className={`shrink-0 w-1.5 h-1.5 rounded-full ${dot.tone === 'working' ? 'bg-[#9d8fff]' : dot.tone === 'queued' ? 'bg-zinc-500' : 'bg-[#fcd34d]'}`}
+            className={`shrink-0 w-1.5 h-1.5 rounded-full ${dot.tone === 'working' ? 'bg-accent' : dot.tone === 'queued' ? 'bg-zinc-500' : 'bg-warn'}`}
           />
         )}
         <span className="truncate">{label}</span>
@@ -294,16 +294,16 @@ export const ThreadPicker: React.FC<ThreadBarProps> = ({
       {open &&
         createPortal(
           <div className="fixed inset-0 z-50 flex flex-col justify-end" data-thread-sheet>
-            <button type="button" aria-label="Close" data-compact tabIndex={-1} onClick={close} className="absolute inset-0 bg-black/50 cursor-default" />
+            <button type="button" aria-label="Close" data-compact tabIndex={-1} onClick={close} className="absolute inset-0 bg-scrim cursor-default" />
             <div
               ref={sheetRef}
               role="dialog"
               aria-modal="true"
               aria-label={`Conversations with ${kwantName}`}
-              className="kw-sheet relative max-h-[70vh] flex flex-col rounded-t-2xl bg-[#1a1538] border-t border-ink/10 pb-[env(safe-area-inset-bottom)] shadow-2xl"
+              className="kw-sheet relative max-h-[70vh] flex flex-col rounded-t-2xl bg-raised border-t border-ink/10 pb-[env(safe-area-inset-bottom)] shadow-2xl"
             >
               <div className="shrink-0 flex justify-center pt-2 pb-1" aria-hidden="true">
-                <span className="w-9 h-1 rounded-sm bg-[#3f3868]" />
+                <span className="w-9 h-1 rounded-sm bg-zinc-700" />
               </div>
               <ul className="overflow-y-auto py-1" role="list">
                 <li>
@@ -312,7 +312,7 @@ export const ThreadPicker: React.FC<ThreadBarProps> = ({
                     <span>{creating ? 'Starting…' : 'New thread'}</span>
                   </button>
                   {createError && (
-                    <p role="alert" className="px-4 pb-2 text-[13px] text-rose-300">
+                    <p role="alert" className="px-4 pb-2 text-ui text-bad">
                       {createError}
                     </p>
                   )}
@@ -326,15 +326,15 @@ export const ThreadPicker: React.FC<ThreadBarProps> = ({
                   </button>
                 </li>
                 {threads === undefined && !error && (
-                  <li className="flex items-center gap-2 px-4 min-h-[52px] text-[13px] text-muted" aria-live="polite">
+                  <li className="flex items-center gap-2 px-4 min-h-[52px] text-ui text-muted" aria-live="polite">
                     <Loader2 size={14} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
                     Loading conversations…
                   </li>
                 )}
                 {error && (
-                  <li className="flex items-center gap-3 px-4 min-h-[52px] text-[13px] text-rose-300" role="alert">
+                  <li className="flex items-center gap-3 px-4 min-h-[52px] text-ui text-bad" role="alert">
                     <span className="flex-1">Couldn't load conversations.</span>
-                    <button type="button" onClick={onRetry} className="inline-flex items-center gap-1 px-3 rounded-lg border border-rose-500/30 hover:bg-rose-500/10">
+                    <button type="button" onClick={onRetry} className="inline-flex items-center gap-1 px-3 rounded-lg border border-bad/30 hover:bg-bad/10">
                       <RotateCw size={12} aria-hidden="true" /> Retry
                     </button>
                   </li>
@@ -352,7 +352,7 @@ export const ThreadPicker: React.FC<ThreadBarProps> = ({
                         className={`${sheetRow} ${t.archived ? 'opacity-60' : ''}`}
                       >
                         {delegated ? (
-                          <ArrowRightLeft size={16} aria-hidden="true" className="shrink-0 text-amber-300/90" />
+                          <ArrowRightLeft size={16} aria-hidden="true" className="shrink-0 text-warn/90" />
                         ) : (
                           <MessageSquare size={16} aria-hidden="true" className="shrink-0 text-muted" />
                         )}
@@ -415,7 +415,7 @@ export const ThreadHeader: React.FC<ThreadHeaderProps> = ({ thread, badge, deleg
     <div
       hidden={keyboardUp}
       data-thread-header
-      className={`${keyboardUp ? 'hidden' : 'flex'} px-3 sm:px-6 py-2 border-b border-zinc-800/80 bg-zinc-900/20 flex-wrap items-center gap-x-3 gap-y-1.5 text-xs`}
+      className={`${keyboardUp ? 'hidden' : 'flex'} px-3 sm:px-6 py-2 border-b border-zinc-800/80 bg-zinc-900/20 flex-wrap items-center gap-x-3 gap-y-1.5 text-meta`}
     >
       <button
         type="button"
@@ -433,7 +433,7 @@ export const ThreadHeader: React.FC<ThreadHeaderProps> = ({ thread, badge, deleg
           {thread.kind === 'delegation' ? `Delegated by ${delegatedBy ?? 'another bot'}` : 'Separate conversation'}
         </span>
         {badge && <StatusBadge badge={badge} />}
-        {thread.archived && <span className="text-[10px] text-zinc-500">Archived</span>}
+        {thread.archived && <span className="text-meta text-zinc-500">Archived</span>}
       </div>
       <div className="flex items-center gap-1.5">
         {running && (
@@ -441,7 +441,7 @@ export const ThreadHeader: React.FC<ThreadHeaderProps> = ({ thread, badge, deleg
             type="button"
             onClick={() => act('stop', onStop)}
             disabled={busy !== null}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium text-rose-300 bg-rose-500/10 border border-rose-500/30 hover:bg-rose-500/20 disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-rose-500"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium text-bad bg-bad/10 border border-bad/30 hover:bg-bad/20 disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-bad"
           >
             <Square size={10} fill="currentColor" aria-hidden="true" />
             {busy === 'stop' ? 'Stopping…' : 'Stop'}
@@ -458,7 +458,7 @@ export const ThreadHeader: React.FC<ThreadHeaderProps> = ({ thread, badge, deleg
         </button>
       </div>
       {error && (
-        <p role="alert" className="basis-full text-[11px] text-rose-300">
+        <p role="alert" className="basis-full text-meta text-bad">
           {error}
         </p>
       )}

@@ -18,7 +18,7 @@
          (e2e/light-check.mjs) passes on all 5 core screens; until then Light is hidden and System is dark. -->
     <script>
       (function () {
-        var d = document.documentElement, LIGHT_READY = false, a = {}, o = null;
+        var d = document.documentElement, LIGHT_READY = true, a = {}, o = null;
         var mm = function (q) { try { return window.matchMedia(q).matches; } catch (e) { return false; } };
         try { a = JSON.parse(localStorage.getItem('kwant:appearance') || '{}') || {}; } catch (e) {}
         try {

@@ -101,7 +101,7 @@ test('Phone tab bar: five tabs make five columns, and the Jar badge is violet an
   assert.match(html, /grid-cols-5/);
   assert.match(html, /aria-label="Jar, 2 takes ready"/);
   assert.match(html, /aria-label="Inbox, 1 waiting"/);
-  assert.match(html, /data-tone="violet"[^>]*class="[^"]*bg-\[#8b7bff\]/);
+  assert.match(html, /data-tone="violet"[^>]*class="[^"]*bg-accent text-on-accent/);
 });
 
 test('Sidebar quick-add: + opens the field, Enter drops and stays open, Esc closes and refocuses +', async () => {

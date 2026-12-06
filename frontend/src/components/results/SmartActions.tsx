@@ -9,11 +9,11 @@ export const SmartActionsSlot: React.FC<{ messageId: string }> = ({ messageId })
 /** The chip every action under a reply shares ("Copy markdown", "Show as text", "Copy data"): a hairline
  *  button with an icon, readable at rest and lifted on hover. 36 px tall, 44 px on touch screens. */
 export const actionClass =
-  'inline-flex items-center gap-1.5 min-h-9 px-3 rounded-lg border border-hairline-strong bg-ink/[0.04] text-xs font-medium whitespace-nowrap shrink-0 text-zinc-200 hover:text-zinc-50 hover:bg-ink/[0.08] hover:border-ink/20 active:scale-[0.97] transition duration-150 motion-reduce:transition-none motion-reduce:active:scale-100 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400';
+  'inline-flex items-center gap-1.5 min-h-9 px-3 rounded-lg border border-hairline-strong bg-ink/[0.04] text-meta font-medium whitespace-nowrap shrink-0 text-zinc-200 hover:text-zinc-50 hover:bg-ink/[0.08] hover:border-ink/20 active:scale-[0.97] transition duration-150 motion-reduce:transition-none motion-reduce:active:scale-100 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400';
 /** Where the data came from, when not the reply ("From task checks"): a quiet caption with an icon, at every width. No border, background or
  *  chip padding, so it never reads as a button next to the real ones; it does nothing, so no hover either. */
 export const evidenceClass =
-  'inline-flex items-center self-center gap-1.5 min-w-0 max-w-full px-1 text-xs font-normal text-zinc-500 cursor-default [&>svg]:text-zinc-500';
+  'inline-flex items-center self-center gap-1.5 min-w-0 max-w-full px-1 text-meta font-normal text-zinc-500 cursor-default [&>svg]:text-zinc-500';
 /** A chip that is switched on (Show as text while showing text). */
 export const actionOnClass = 'border-sky-500/50 bg-sky-500/15 text-sky-100 hover:bg-sky-500/20';
 
@@ -28,6 +28,6 @@ export const SmartActions: React.FC<{ messageId: string; children: React.ReactNo
     setSlot(found ?? null);
   }, [messageId]);
   if (slot) return createPortal(children, slot);
-  if (slot === null) return <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-zinc-400">{children}</div>;
+  if (slot === null) return <div className="mt-2 flex flex-wrap items-center gap-2 text-meta text-zinc-400">{children}</div>;
   return null;
 };

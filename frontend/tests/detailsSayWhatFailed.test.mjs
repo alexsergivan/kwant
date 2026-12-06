@@ -92,12 +92,12 @@ test('activity: unanswered and rehearsed parse as their own statuses, never ok',
 test('ReplyMeta: the folded toggle names the outcome; open, it reads Details', () => {
   const html = (outcome) => ui.meta({ name: 'Ada', ranOn: 'Claude · Opus 5.5', outcome });
   assert.match(html({ kind: 'unanswered', stepId: 's1' }), /data-details-outcome="unanswered"[^>]*>Details · a step didn’t run \(no answer\)/);
-  assert.match(html({ kind: 'unanswered', stepId: 's1' }), /text-amber-300/);
+  assert.match(html({ kind: 'unanswered', stepId: 's1' }), /text-warn/);
   assert.match(html({ kind: 'failed', stepId: 's1' }), /data-details-outcome="failed"[^>]*>Details · a step failed/);
-  assert.match(html({ kind: 'failed', stepId: 's1' }), /text-rose-300/);
+  assert.match(html({ kind: 'failed', stepId: 's1' }), /text-bad/);
   const rec = html({ kind: 'recovered', count: 1, stepId: 's1' });
   assert.match(rec, />Details · 1 step failed, then worked/);
-  assert.doesNotMatch(rec, /text-rose-300|text-amber-300/, '"failed, then worked" stays quiet');
+  assert.doesNotMatch(rec, /text-bad|text-warn/, '"failed, then worked" stays quiet');
   assert.match(html(null), />Details</);
   assert.doesNotMatch(html(null), /data-details-outcome/);
   // The old boolean still works for callers that pass it
@@ -218,7 +218,7 @@ test('RunRow: waiting links to the card; needs_you and incomplete read in words'
 
   const inc = ui.run({ routine, run: runOf('incomplete', 'exit 7: the report server said 502') });
   assert.match(inc, /data-run-badge="error"[^>]*>A step failed</);
-  assert.match(inc, /text-rose-300\/90">exit 7: the report server said 502</, 'the run\'s error line under it');
+  assert.match(inc, /text-bad\/90">exit 7: the report server said 502</, 'the run\'s error line under it');
 
   assert.match(ui.run({ routine, run: runOf('ok') }), />OK</);
 });
@@ -338,7 +338,7 @@ test('m6: a lone refused customer call reads “nothing ran, as it should” and
   const html = ui.meta({ name: 'Bell', outcome: out, children: 'steps' });
   assert.match(html, /Details · nothing ran, as it should/);
   assert.doesNotMatch(html, /a step failed/);
-  assert.doesNotMatch(html, /text-rose-300/, 'not drawn as a failure');
+  assert.doesNotMatch(html, /text-bad/, 'not drawn as a failure');
   assert.equal(ui.line({ outcome: out, onDetails: () => {} }), '');
 });
 

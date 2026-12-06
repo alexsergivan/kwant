@@ -30,6 +30,8 @@ function themeBlock(t, theme) {
     out.push(`--kw-${kebab(k)}:${v};`, `--kw-${kebab(k)}-rgb:${channels(v)};`);
   }
   out.push(`--kw-hairline-strong:${x.hairlineStrong};`);
+  // "You have the wheel" in a bot's browser (Mira's stage spec): its own blue, never accent, never warn.
+  out.push(`--kw-control:${x.control};`, `--kw-control-rgb:${channels(x.control)};`, `--kw-control-ink-rgb:${channels(x.controlInk)};`);
   out.push('--kw-info:var(--kw-accent-ink);', '--kw-info-rgb:var(--kw-accent-ink-rgb);');
   for (const s of ['Rail', 'Side', 'Main', 'Raised', 'Overlay']) out.push(`--kw-surface-${s.toLowerCase()}:var(--kw-${kebab(x[`surface${s}`])});`);
   const g = theme === 'light' ? 'Light' : 'Dark';
@@ -76,6 +78,7 @@ function shared(t) {
   out.push(
     `--kw-holo-foil:linear-gradient(${h.foil.angle}, ${sweep.join(', ')});`,
     `--kw-holo-ink:${h.plate.ink};`,
+    `--kw-holo-ink-plate:${h.plate.inkPlate};`,
     `--kw-holo-edge:${h.plate.edge};`,
     `--kw-holo-edge-width:${h.plate.edgeWidth};`,
     `--kw-holo-radius:${h.plate.radius};`,
