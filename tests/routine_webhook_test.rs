@@ -29,7 +29,7 @@ use std::time::Duration;
 use tower::ServiceExt;
 
 /// Appends each turn's prompt (its last argument) to `$PROMPT_LOG`; `SLOW` in it keeps the turn
-/// going for 3 s, so a burst lands while the first run is still going.
+/// going for 5 s, so a burst lands while the first run is still going.
 const FAKE_CLAUDE: &str = r#"#!/bin/sh
 case "$1" in
   auth) echo '{"loggedIn":true}'; exit 0 ;;
@@ -37,7 +37,7 @@ esac
 for a; do last="$a"; done
 printf '%s\n=====\n' "$last" >> "$PROMPT_LOG"
 case "$last" in
-  *SLOW*) sleep 3 ;;
+  *SLOW*) sleep 5 ;;
 esac
 printf '%s\n' '{"type":"result","is_error":false,"num_turns":1,"result":"done"}'
 "#;

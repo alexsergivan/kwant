@@ -259,6 +259,8 @@ impl Database {
         db.migrate_run_statuses().await?;
         // routine-retry-once: a run can have trigger `retry` (AutoFix's run; rebuilds once more)
         db.migrate_run_triggers().await?;
+        // cb2a: a routine's webhook secret (add-only column) and trigger `webhook` (rebuilds once more)
+        db.migrate_routine_webhooks().await?;
         // 0.9.0 P5: tool notes (add-only)
         db.migrate_tool_notes().await?;
         // 0.9.0 P1: mission watches and their checks (add-only)
