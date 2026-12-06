@@ -8,11 +8,45 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.11.1] - 2026-12-06
+
+kwant 0.11.1: about a quarter fewer tokens in a bot's first message and renaming a conversation.
+
 ### Added
-- Settings › All spaces › Appearance: Theme, Text size (90, 100 or 115%), Reduce motion, Blur, Shine and Show more detail, saved on this device. kwant's dark look moves to the new Lantern colours, and a light theme is on its way (try it with ?theme=light) (#1586)
+- You can now rename a conversation from its header: the pencil next to its name (#1678)
 
 ### Changed
-- A calmer look: five text sizes, one button style (primary, quiet or danger), sentence-case labels and status colours that mean the same thing everywhere. Light theme is now on: pick it, or let System follow your computer, in Settings › All spaces › Appearance. A bot that needs you says it once, in words, instead of a ✋ count
+- **About a quarter fewer tokens in a bot's first message** on API accounts and your own model servers: tools a message doesn't need are listed by name, and the browser's instructions no longer repeat its tools'. The date and the notes for one message now go at the end of the request, so engines reuse what they already read. Bots are told how to reach a tool that is only listed by name (#1625)
+
+### Fixed
+- Making your own pocket app while pocket apps are on but Make your own is off now says that Make your own is off, instead of "Pocket apps are off". Guests still see a made app that's turned off as a code that doesn't exist (#1631)
+
+### Security
+- Bot-made pocket apps can't add a password or payment-card field from their script either: kwant's guard on the guest page stops it, and the app's check fails with "asks for a password or a payment card" (#1627)
+
+## [Mac 0.11.0] - 2026-12-05
+
+kwant 0.11.0: a new look with a Light theme, a pixel buddy for every bot, a tidier sidebar, a pill that shows who's working and a Panel beside each chat.
+
+### Added
+- The kwant server can now give bots email, with nothing extra to install: one mailbox (Gmail, Fastmail, iCloud, Proton Bridge or your own server) gives each bot a new address for every sign-up (iCloud shares one address), and the bot receives only the sign-in code or link, never the email itself. Bots send mail only to the addresses you list, and a waiting question can also reach you by email and be answered by your own reply. Mail with a forged sender, a failed DMARC check or an auto-reply is ignored. For now it's set up through the server's API; the Settings screen comes in a later version. (#1575)
+- Chat with one bot on desktop: the Panel has a Tools tab. It shows the bot's tool servers with the same switches as Edit bot (saved as you flip them), each server's state with Manage servers, and a log of the tools it used in this chat, newest first; click a line to see its reply (#1628)
+- A bot-made pocket app can let only the current player play: with turns on, another guest who tries gets "It's not your turn yet." The host is never held (#1626)
+- Dev mode: the pre-push card can run an optional design check on the screens a push changes (a static check only, with node 22 or later), and says what it found before you push (#1618)
+
+### Changed
+- **kwant has a new look**: calmer Lantern colours, and a Light theme. Settings › All spaces › Appearance has Theme (System, Light or Dark), Text size (90, 100 or 115%), Reduce motion, Blur, Shine and Show more detail, saved on this device. **Upgrading:** Theme starts on System, which follows your computer, so if your computer is set to light, kwant opens in Light; pick Dark there to keep the old look (#1586)
+- A calmer look: five text sizes, one button style (primary, quiet or danger), sentence-case labels and status colours that mean the same thing everywhere. A bot that needs you says it once, in words, instead of a ✋ count (#1592)
+- Bots have a new look: each one is a small pixel buddy on a softly tinted tile, with a ring that shows what it's doing, and one plain status line beside it in the bot list, the chat header and on team cards: Working, Waiting for you, Standing by, Done or Stuck. The AI a bot runs on moved from the corner of its picture into its tooltip (#1587)
+- A tidier sidebar: Search, then Needs you with the one count, then Pinned pages (All pages holds the rest), Channels and Bots. Each bot says what it's doing in its own row, a team shows a one-line summary, and one + per section makes a bot, team, channel or team from a template. Drag the sidebar's edge to resize it; each space remembers its width. The space rail shows a quiet dot where something needs you, instead of a count (#1601)
+- Chat on desktop: a "N working · View" pill in the header shows how many bots are busy; View lists each one with what it's doing, for how long, Open and Stop. It replaces the strip of working bots above the chat (the phone keeps the strip) (#1606)
+- Chat on desktop: a Panel button replaces Bot browser and opens a right Panel with Browser, Terminal, Files and Side tasks tabs. Drag its edge (or use the arrow keys) to set its width, kept for each space; Enlarge gives it the whole width, Esc closes it. Logins now sit inside Browser, the side-task bar above the chat moves into the Side tasks tab with Stop and Archive on each row, and Files lists this chat's files, newest first (#1617)
+
+### Fixed
+- Pocket apps: live connections are capped, at 4 per guest (or host link) and 490 per pocket, and a send that a phone stops reading is dropped after 10 s, so one stuck phone or one guest with many tabs can't tie up the server. A page that's refused a live connection keeps up by checking every 2 s (#1633)
+
+### Security
+- Bot-made pocket apps can no longer write to a guest's clipboard or link to a phone, text-message or mail app (tel:, sms:, mailto: and the like); their check refuses such links (#1615)
 
 ### Fixed
 - Local models whose chat template needs alternating turns (Mistral/Devstral, Gemma on vLLM, llama.cpp or LM Studio) no longer fail with HTTP 400 in team chats.

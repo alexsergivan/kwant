@@ -246,7 +246,9 @@ export const SpaceRail: React.FC<RailProps> = ({ spaces, currentId, onSwitch, on
     <ul className="flex flex-col items-center gap-2 flex-1 overflow-y-auto overflow-x-hidden w-full py-1.5">
       {spaces.map((s, i) => {
         const active = s.id === currentId;
-        const unread = active ? 0 : s.counts?.unread ?? 0;
+        // new-look-shell B1: one quiet dot, no counts on the rail. It comes from counts.unread (any unseen item), so it
+        // is neutral and says "new activity" (Mira M2); it turns amber "needs you" once the server sends a per-space ask count
+        const fresh = !active && (s.counts?.unread ?? 0) > 0;
         return (
           <li key={s.id} className="relative w-full flex justify-center">
             {active && <span className="absolute left-0 top-1.5 bottom-1.5 w-1 rounded-r bg-zinc-100" aria-hidden="true" />}
@@ -255,8 +257,8 @@ export const SpaceRail: React.FC<RailProps> = ({ spaces, currentId, onSwitch, on
               onClick={() => onSwitch(s.id)}
               data-rail-space={s.id}
               aria-current={active ? 'true' : undefined}
-              aria-label={`${s.name}${devStore.isOn(s.id) ? ', Dev mode on' : ''}${unread ? `, ${unread} unread` : ''}`}
-              title={`${s.name}${i < 9 ? ` (Ctrl/⌘ ${i + 1})` : ''}`}
+              aria-label={`${s.name}${devStore.isOn(s.id) ? ', Dev mode on' : ''}${fresh ? ', new activity' : ''}`}
+              title={`${s.name}${fresh ? ', new activity' : ''}${i < 9 ? ` (Ctrl/⌘ ${i + 1})` : ''}`}
               className={`relative rounded-xl transition-all focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 ${
                 active ? 'ring-2 ring-offset-2 ring-offset-zinc-950' : 'opacity-75 hover:opacity-100'
               }`}
@@ -271,11 +273,7 @@ export const SpaceRail: React.FC<RailProps> = ({ spaces, currentId, onSwitch, on
                 just={justId === s.id}
                 onJustEnd={onRailJustEnd}
               />
-              {unread > 0 && (
-                <span className="absolute -top-1.5 -right-1.5 min-w-[18px] px-1 py-px rounded-full bg-bad-soft text-bad text-meta font-semibold text-center border-2 border-zinc-950">
-                  {badge(unread)}
-                </span>
-              )}
+              {fresh && <span data-rail-dot className="absolute -top-0.5 -right-0.5 h-2.5 w-2.5 rounded-full bg-zinc-300 ring-2 ring-surface-rail" aria-hidden="true" />}
             </button>
           </li>
         );

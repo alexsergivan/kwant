@@ -39,7 +39,8 @@ const doc = (props) => new DOMParser().parseFromString(`<body>${m.renderToStatic
   onSelectKwant: noop, onSelectChannel: noop, onSelectTeam: noop, onSummonKwant: noop, onCreateTeam: noop, onOpenInbox: noop, onOpenNeedsYou: noop,
   busyKwants: {}, botStatus: {}, inboxCount: 1, ...props,
 }))}</body>`, 'text/html');
-const inboxRow = (d) => [...d.querySelectorAll('button')].find((b) => b.querySelector('svg.lucide-inbox') && /Inbox/.test(b.textContent));
+// new-look-shell B1: the Inbox row is the Needs you row (hand icon); its pill keeps the same tones
+const inboxRow = (d) => d.querySelector('[data-needs-you-row]');
 const pill = (d) => inboxRow(d).querySelector('span.rounded-full');
 const ACTIVE = /bg-accent-soft|bg-zinc-800 text-zinc-100/;
 
