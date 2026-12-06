@@ -239,11 +239,23 @@ pub async fn made_with(db: &Database) -> Option<Value> {
 /// The switch as stored now: a missing setting is [`DEFAULT`] (`on`), an unreadable one is off;
 /// `made` also needs `pocket_make`, see [`make_on`].
 pub async fn switch(db: &Database) -> Switch {
+    switch_with(db, make_on(db).await).await
+}
+
+/// `pocket_apps` as stored now, read as if `pocket_make` were `make`.
+async fn switch_with(db: &Database, make: bool) -> Switch {
     match db.get_setting(SETTING).await {
-        Ok(Some(v)) => Switch::parse_with(&v, make_on(db).await),
-        Ok(None) => Switch::parse_with(DEFAULT, make_on(db).await),
+        Ok(Some(v)) => Switch::parse_with(&v, make),
+        Ok(None) => Switch::parse_with(DEFAULT, make),
         Err(_) => Switch::Off,
     }
+}
+
+/// pa12 should-fix #16: `made` is off only because "Make your own" (`pocket_make`) is off:
+/// `pocket_apps` would let it through with `pocket_make` on. The person's made pocket and kit
+/// routes then answer `pocket_make_off` rather than `pocket_apps_off` (host_api::made_refused).
+pub async fn only_make_off(db: &Database) -> bool {
+    !make_on(db).await && switch_with(db, true).await.allows(kits::MADE_ID)
 }
 
 /// `pocket_apps` as `GET /api/settings` shows it: the normal form of what is stored (`on` when
