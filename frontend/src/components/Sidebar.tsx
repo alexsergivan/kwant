@@ -1268,7 +1268,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   // aria-disabled, not disabled: a disabled button drops keyboard focus to the page (Mira)
                   aria-disabled={teamsRetrying || !onRetryTeams || undefined}
                   aria-busy={teamsRetrying || undefined}
-                  className="relative after:absolute after:-inset-x-2 after:-inset-y-3.5 after:content-[''] font-medium text-zinc-300 underline underline-offset-2 rounded hover:text-zinc-100 aria-disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400"
+                  className="relative ml-0.5 after:absolute after:-inset-x-2 after:-inset-y-3.5 [@media(max-width:767px)_and_(pointer:coarse)]:after:inset-y-0 after:content-[''] font-medium text-zinc-300 underline underline-offset-2 rounded hover:text-zinc-100 aria-disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400"
                 >
                   Retry
                 </button>
