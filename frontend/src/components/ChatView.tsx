@@ -3698,7 +3698,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
       {/* Suggested prompts for who is in this chat: one swipeable row on phones */}
       {/* O2 §6: hidden while nothing can run, instead of shown disabled. composer-diet c: and while a reply streams */}
-      {suggestedShows({ messages: messages.length, suggestions: suggestions.length, showHome, canRun, streaming: isStreaming }) && (
+      {suggestedShows({ messages: messages.length, suggestions: suggestions.length, showHome, canRun: movedComposer ? false : canRun, streaming: isStreaming }) && (
         <ScrollRow
           className="kw-scroll-row px-3 sm:px-6 py-2 flex flex-nowrap sm:flex-wrap items-center gap-2 overflow-x-auto sm:overflow-visible select-none"
           role="group"

@@ -44,8 +44,7 @@ export const MoveTip: React.FC<{ space: { id: string; name: string }; routine: s
       <div className="min-w-0 flex-1 space-y-1.5">
         <p id={`move-tip-${space.id}`} className="text-ui font-semibold text-ink">Keep this space running while your Mac is off</p>
         <p className="text-ui text-ink2">
-          Your own kwant server can run {space.name}, so {routine} goes out{at ? ` at ${at}` : ' on time'} even with this Mac closed. This Mac then shows the
-          space from there.
+          Your own kwant server can run {space.name}, so {routine} goes out{at ? ` at ${at}` : ' on time'} even with this Mac closed.
         </p>
         <div className="flex flex-wrap items-center gap-2 pt-1">
           <button type="button" className="kw-button kw-button-primary kw-button-sm" onClick={() => moveDialog.open({ spaceId: space.id, from: 'tip' })}>
@@ -170,8 +169,8 @@ export const MovedComposer: React.FC<{ space: Space; servers: MoveServer[] | nul
   const placeholder = `${space.name} runs on ${name} now. Open it there to send.`;
   return (
     <div data-moved-composer className="px-3 pb-3 sm:px-4 sm:pb-4">
-      <div className="kw-composer flex items-center gap-2 rounded-2xl border border-hairline bg-surface-raised px-3.5 py-2.5 opacity-80">
-        <span className="min-w-0 flex-1 truncate text-ui text-muted" aria-hidden="true">
+      <div className="kw-composer mx-auto flex max-w-4xl items-center gap-2 rounded-2xl border border-hairline bg-surface-raised px-3.5 py-2.5">
+        <span className="min-w-0 flex-1 truncate text-ui text-ink2" aria-hidden="true">
           {placeholder}
         </span>
         <textarea className="sr-only" aria-label="Message" aria-disabled="true" readOnly placeholder={placeholder} value="" tabIndex={-1} />
@@ -182,7 +181,7 @@ export const MovedComposer: React.FC<{ space: Space; servers: MoveServer[] | nul
           </svg>
         </button>
       </div>
-      <div className="mt-2 flex justify-end">
+      <div className="mx-auto mt-2 flex max-w-4xl justify-end">
         <button type="button" className="kw-button kw-button-quiet kw-button-sm" onClick={() => openOutside(url)} data-moved-open>
           <ExternalLink size={14} aria-hidden="true" /> Open {name} in a browser
         </button>

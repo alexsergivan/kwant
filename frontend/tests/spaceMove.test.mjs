@@ -3,6 +3,7 @@
 // "Checked", reopening), then the real components rendered against faked 127.0.0.1 routes.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import fs from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { loadBundled } from './bundle.mjs';
 
@@ -159,10 +160,12 @@ test('interim P1b copy: keeps working, composer placeholder, left to do', () => 
   assert.equal(m.keepsWorkingLine(W), 'Launch week keeps working on home-mini, even with this Mac off. Open it there to chat with its bots.');
   assert.equal(m.movedPlaceholder(W), 'Launch week runs on home-mini now. Open it there to send.');
   const preview = { header: { left_behind: { keys: [{ kind: 'env', name: 'STRIPE_KEY' }], tables: { llm_profiles: 2, mcp_servers: 0 }, folders: [], files: [] } } };
-  assert.deepEqual(m.leftToDo(preview, 'home-mini').map((r) => [r.title, r.action]), [
-    ['Sign in to your AI accounts on home-mini', 'Open home-mini'],
-    ['Enter STRIPE_KEY on home-mini', 'Open home-mini'],
+  assert.deepEqual(m.leftToDo(preview, 'home-mini').map((r) => [r.title, r.meta]), [
+    ['Sign in to your AI accounts on home-mini', 'Until then, bots that use them wait and say so.'],
+    ['Enter your STRIPE_KEY on home-mini', null],
   ]);
+  const two = { header: { left_behind: { keys: [{ kind: 'env', name: 'OpenAI API key' }, { kind: 'channel', name: 'Shopify' }], tables: { llm_profiles: 0, mcp_servers: 0 }, folders: [], files: [] } } };
+  assert.deepEqual(m.leftToDo(two, 'home-mini').map((r) => [r.title, r.meta]), [['Enter 2 saved keys on home-mini', 'OpenAI API key and Shopify']], 'design-check 4: the keys merge into one row');
   assert.deepEqual(m.leftToDo(null, 'x'), []);
   assert.equal(m.listNames(['Fay', 'Ben', 'Dana']), 'Fay, Ben and Dana');
 });
@@ -253,7 +256,7 @@ const PREVIEW = {
     format: 1, kwant_version: '0.12.0',
     source: { space_id: 'spc_lw', name: 'Launch week', icon: 'rocket', color: null },
     counts: { bots: 3, threads: 4, messages: 1204, memories: 9, routines: 2, skills: 0, teams: 0, channels: 1, files: 12, file_bytes: 240_000_000 },
-    left_behind: { keys: [{ kind: 'env', name: 'STRIPE_KEY' }], tables: { llm_profiles: 1, mcp_servers: 0 }, folders: [], files: [] },
+    left_behind: { keys: [{ kind: 'env', name: 'STRIPE_KEY' }], tables: { llm_profiles: 1, mcp_servers: 0 }, folders: [{ path: '~/Shop/exports', why: 'a folder on this Mac' }], files: [] },
   },
   server: SERVER, problems: [], running: [],
 };
@@ -301,7 +304,9 @@ test('dialog: server step → what moves (keys listed, no move back) → moving 
   await settle();
   assert.equal(host.querySelector('[data-move-step]').getAttribute('data-move-step'), '2');
   assert.match(host.textContent, /STRIPE_KEY/);
-  assert.match(host.textContent, /You'll enter it again on home-mini after the move. Done lists it./);
+  assert.match(host.textContent, /You'll enter it again on home-mini after the move. The last step lists it./);
+  assert.match(host.textContent, /AI accounts signed in on this Mac/, 'design-check 6: folders have their own rows');
+  assert.match(host.textContent, /A folder on this Mac\. Bots on home-mini can't open it\./, 'design-check 5: capitalised');
   assert.doesNotMatch(host.textContent, /move it back/i);
   assert.equal(host.querySelectorAll('[role="radiogroup"] [role="radio"]').length === 0 || !host.querySelector('[data-move-keys] [role="radio"]'), true, 'keys: no segmented control in P1b');
 
@@ -325,6 +330,7 @@ test('dialog: server step → what moves (keys listed, no move back) → moving 
   assert.match(host.textContent, /Launch week keeps working on home-mini, even with this Mac off/);
   assert.match(host.textContent, /Sign in to your AI accounts on home-mini/);
   assert.match(host.querySelector('[data-move-open]').textContent, /Open on home-mini/);
+  assert.equal([...host.querySelectorAll('button')].filter((b) => /Open/.test(b.textContent)).length, 1, 'design-check 4: one Open button, no per-row ones');
   assert.doesNotMatch(host.textContent, /Move it back/);
   assert.equal(localStorage.getItem('kwant:move-seen:spc_lw'), '', 'the end was seen');
   unmount();
@@ -353,6 +359,8 @@ test('dialog: a spent link says so inline, Continue stays put', async () => {
   assert.match(err.textContent, /kwnt signin-link/);
   assert.doesNotMatch(err.textContent, /`/);
   assert.equal(err.querySelector('code')?.textContent, 'kwnt signin-link');
+  assert.match(err.querySelector('code').className, /whitespace-nowrap/, 'design-check 7: the chip never breaks');
+  assert.equal(host.querySelector('#move-link-hint'), null, 'design-check 7: the help line hides while the error shows');
   assert.equal(host.querySelector('[data-move-step]').getAttribute('data-move-step'), '1');
   unmount();
 });
@@ -375,7 +383,8 @@ test('the tip: copy, Not now, and starting the flow', async () => {
   const { host, unmount } = mount(h(m.MoveTip, { space: SPACE, routine: 'Morning digest', note: LATE, onNotNow: () => notNow++ }));
   await settle();
   assert.match(host.textContent, /Keep this space running while your Mac is off/);
-  assert.match(host.textContent, /so Morning digest goes out at 9:00 even with this Mac closed/);
+  assert.match(host.textContent, /so Morning digest goes out at 9:00 even with this Mac closed\./);
+  assert.doesNotMatch(host.textContent, /This Mac then shows/, 'design-check 1: no P1c promise');
   assert.match(host.textContent, /Shown once\. It's always in the space menu\./);
   assert.ok(host.querySelector('[data-pixel-server]'), 'the kit pixel server icon');
   const [go, later] = host.querySelectorAll('button');
@@ -411,6 +420,12 @@ test('afterwards: place line and its details, composer off, phone card', async (
   assert.equal(b.host.querySelector('textarea').getAttribute('placeholder'), 'Launch week runs on home-mini now. Open it there to send.');
   assert.equal(b.host.querySelector('[aria-label="Send"]').getAttribute('aria-disabled'), 'true');
   assert.match(b.host.querySelector('[data-moved-open]').textContent, /Open home-mini in a browser/);
+  const box = b.host.querySelector('.kw-composer');
+  assert.doesNotMatch(box.className, /opacity-/, 'design-check 8: not faded');
+  assert.match(box.className, /max-w-4xl/);
+  assert.match(box.className, /mx-auto/);
+  assert.match(box.querySelector('span').className, /text-ink2/);
+  assert.match(b.host.querySelector('[data-moved-open]').parentElement.className, /max-w-4xl/);
   b.unmount();
 
   const c = mount(h(m.MovedInCard, { space: SPACE, server: 'home-mini' }));
@@ -502,4 +517,12 @@ test('a name clash: the new name is checked with the server (&name=) and sent wi
 
 test('preview 413 too_big reads as a sentence', () => {
   assert.equal(m.problemCopy({ code: 'too_big', error: '' }, W), 'Launch week is too big for home-mini.');
+});
+
+test('design-check 2 and 3: no Suggested row above a turned-off composer; the desktop menu is 300 px', () => {
+  const chat = fs.readFileSync(new URL('../src/components/ChatView.tsx', import.meta.url), 'utf8');
+  assert.match(chat, /suggestedShows\(\{[^}]*canRun: movedComposer \? false : canRun/);
+  const spaces = fs.readFileSync(new URL('../src/components/Spaces.tsx', import.meta.url), 'utf8');
+  assert.match(spaces, /absolute left-2 w-\[300px\] top-full/);
+  assert.doesNotMatch(spaces, /absolute left-2 right-2 top-full/);
 });

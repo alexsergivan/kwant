@@ -1127,6 +1127,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             onOpenArchived={onOpenArchived}
             onClose={closeSwitcher}
             sheet={phone}
+            currentCounts={countsWithoutGuide(space.counts, guideId, kwants.map((k) => k.id))}
           />
         )}
       </div>

@@ -443,12 +443,12 @@ export function nextRoutine<R extends { name: string; enabled: boolean; next_run
   return best;
 }
 
-/** Done's "Left to do": each key to enter again, and one generic row for AI accounts when engines stay here. */
+/** Done's "Left to do": one row for the saved keys to enter again, and one generic row for AI accounts when engines stay here.
+ *  Plain lines: Done's one primary "Open on {server}" does the opening. */
 export interface LeftToDo {
   key: string;
   title: string;
   meta: string | null;
-  action: string;
 }
 
 export function leftToDo(preview: MovePreview | null, server: string): LeftToDo[] {
@@ -456,10 +456,13 @@ export function leftToDo(preview: MovePreview | null, server: string): LeftToDo[
   const lb = preview.header.left_behind;
   const out: LeftToDo[] = [];
   if (lb.tables.llm_profiles > 0) {
-    out.push({ key: 'engines', title: `Sign in to your AI accounts on ${server}`, meta: 'Until then those bots wait, and say so.', action: `Open ${server}` });
+    out.push({ key: 'engines', title: `Sign in to your AI accounts on ${server}`, meta: 'Until then, bots that use them wait and say so.' });
   }
-  for (const k of lb.keys) {
-    out.push({ key: `key:${k.kind}:${k.name}`, title: `Enter ${k.name} on ${server}`, meta: null, action: `Open ${server}` });
+  const names = lb.keys.map((k) => k.name);
+  if (names.length === 1) {
+    out.push({ key: 'keys', title: `Enter your ${names[0]} on ${server}`, meta: null });
+  } else if (names.length > 1) {
+    out.push({ key: 'keys', title: `Enter ${names.length} saved keys on ${server}`, meta: listNames(names) });
   }
   return out;
 }

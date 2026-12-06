@@ -9,6 +9,7 @@ import {
   SPACE_COLORS,
   SPACE_ICONS,
   Space,
+  type SpaceCounts,
   firstUnusedColor,
   spaceColor,
   spaceIcon,
@@ -321,9 +322,11 @@ interface SwitcherProps {
   onClose: () => void;
   /** Bottom sheet on phones. */
   sheet?: boolean;
+  /** The current space's counts as its header shows them (without the guide), so the header and this list agree. */
+  currentCounts?: SpaceCounts;
 }
 
-export const SpaceSwitcher: React.FC<SwitcherProps> = ({ spaces, currentId, onSwitch, onCreate, onOpenSpaceSettings, onOpenArchived, onClose, sheet }) => {
+export const SpaceSwitcher: React.FC<SwitcherProps> = ({ spaces, currentId, onSwitch, onCreate, onOpenSpaceSettings, onOpenArchived, onClose, sheet, currentCounts }) => {
   const ref = useRef<HTMLDivElement>(null);
   const current = spaces.find((s) => s.id === currentId);
   useEffect(() => {
@@ -351,8 +354,9 @@ export const SpaceSwitcher: React.FC<SwitcherProps> = ({ spaces, currentId, onSw
     s.moved ? serverForUrl(servers ?? [], s.moved.server_url).name : s.moved_in ? here : null;
   const second = (s: Space) => {
     const where = runsOn(s);
-    if (!where) return spaceSummary(s.counts);
-    const n = s.counts?.bots ?? 0;
+    const counts = s.id === currentId && currentCounts ? currentCounts : s.counts;
+    if (!where) return spaceSummary(counts);
+    const n = counts?.bots ?? 0;
     return `${n} ${n === 1 ? 'bot' : 'bots'}, runs on ${where}`;
   };
   const canMove = !!current && !current.moved && inDesktopApp();
@@ -430,7 +434,7 @@ export const SpaceSwitcher: React.FC<SwitcherProps> = ({ spaces, currentId, onSw
       </div>
     );
   }
-  return <div className="absolute left-2 right-2 top-full mt-1 z-40 rounded-xl border border-zinc-700/70 bg-zinc-900 p-1.5 shadow-2xl">{list}</div>;
+  return <div className="absolute left-2 w-[300px] top-full mt-1 z-40 rounded-xl border border-zinc-700/70 bg-zinc-900 p-1.5 shadow-2xl">{list}</div>;
 };
 
 // ---------------------------------------------------------------------------

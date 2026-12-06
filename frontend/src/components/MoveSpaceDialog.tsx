@@ -83,7 +83,7 @@ const WithCode: React.FC<{ text: string }> = ({ text }) => (
   <>
     {text.split('`').map((part, i) =>
       i % 2 ? (
-        <code key={i} className="rounded bg-sunken px-1.5 py-0.5 font-mono text-meta text-ink2">
+        <code key={i} className="whitespace-nowrap rounded bg-sunken px-1.5 py-0.5 font-mono text-meta text-ink2">
           {part}
         </code>
       ) : (
@@ -324,7 +324,7 @@ export const MoveSpaceDialog: React.FC<Props> = ({ space, kwants, onClose, onMov
           )}
           {step === 2 && preview && <StepChanges preview={preview} kwants={kwants} routines={routines} words={words} />}
           {step === 3 && status && <StepMoving status={status} kwants={kwants} preview={preview} words={words} />}
-          {step === 4 && <StepDone status={status} kwants={kwants} preview={preview} routines={routines} words={words} serverUrl={srv?.url ?? ''} />}
+          {step === 4 && <StepDone status={status} kwants={kwants} preview={preview} routines={routines} words={words} />}
           {step === 'stopped' && status && <StepStopped status={status} kwants={kwants} preview={preview} words={words} />}
           {step === 2 && preview && preview.running.length > 0 && (
             <div className="flex flex-wrap items-center gap-2 text-meta text-ink2" data-move-running>
@@ -560,11 +560,13 @@ const StepServer: React.FC<{
                   <WithCode text={linkError} />
                 </p>
               )}
-              <p id="move-link-hint" className="text-meta text-muted">
-                Your server printed it, with a QR code, when it started. Lost it? On the server, run{' '}
-                <code className="rounded bg-sunken px-1.5 py-0.5 font-mono text-meta text-ink2">kwnt signin-link</code> (Docker:{' '}
-                <code className="rounded bg-sunken px-1.5 py-0.5 font-mono text-meta text-ink2">docker compose exec kwnt kwnt signin-link</code>).
-              </p>
+              {!linkError && (
+                <p id="move-link-hint" className="text-meta text-muted">
+                  Your server printed it, with a QR code, when it started. Lost it? On the server, run{' '}
+                  <code className="whitespace-nowrap rounded bg-sunken px-1.5 py-0.5 font-mono text-meta text-ink2">kwnt signin-link</code> (Docker:{' '}
+                  <code className="whitespace-nowrap rounded bg-sunken px-1.5 py-0.5 font-mono text-meta text-ink2">docker compose exec kwnt kwnt signin-link</code>).
+                </p>
+              )}
             </div>
           )}
         </div>
@@ -665,7 +667,7 @@ const StepChanges: React.FC<{ preview: MovePreview; kwants: Kwant[]; routines: R
       {keyNames.length > 0 && (
         <Group icon={<KeyRound size={16} aria-hidden="true" className="text-accent-ink" />} head={`${keyNames.length} saved ${keyNames.length === 1 ? 'key' : 'keys'}: ${listNames(keyNames)}`}>
           <p className="text-meta text-muted" data-move-keys>
-            You'll enter {keyNames.length === 1 ? 'it' : 'them'} again on {words.server} after the move. Done lists {keyNames.length === 1 ? 'it' : 'each one'}.
+            You'll enter {keyNames.length === 1 ? 'it' : 'them'} again on {words.server} after the move. The last step lists {keyNames.length === 1 ? 'it' : 'them'}.
           </p>
         </Group>
       )}
@@ -674,7 +676,7 @@ const StepChanges: React.FC<{ preview: MovePreview; kwants: Kwant[]; routines: R
           {lb.tables.llm_profiles > 0 && (
             <Row
               icon={<Cpu size={18} aria-hidden="true" className="shrink-0 text-muted" />}
-              title="Engines signed in only on this Mac and folders on this Mac stay here."
+              title={lb.folders.length > 0 ? 'AI accounts signed in on this Mac' : 'Engines signed in only on this Mac and folders on this Mac stay here.'}
               meta={`Sign in once on ${words.server} after the move.`}
             />
           )}
@@ -683,7 +685,7 @@ const StepChanges: React.FC<{ preview: MovePreview; kwants: Kwant[]; routines: R
               key={f.path}
               icon={<FolderLock size={18} aria-hidden="true" className="shrink-0 text-muted" />}
               title={<span className="font-mono text-ui">{f.path}</span>}
-              meta={`${f.why ? `${f.why}. ` : ''}Bots on ${words.server} can't open it.`}
+              meta={`${f.why ? `${f.why.charAt(0).toUpperCase()}${f.why.slice(1)}. ` : ''}Bots on ${words.server} can't open it.`}
             />
           ))}
         </Group>
@@ -797,8 +799,7 @@ const StepDone: React.FC<{
   preview: MovePreview | null;
   routines: Routine[];
   words: { space: string; server: string };
-  serverUrl: string;
-}> = ({ status, kwants, preview, routines, words, serverUrl }) => {
+}> = ({ status, kwants, preview, routines, words }) => {
   const earned = earnedChecked(status);
   const next = nextRoutine(routines);
   const todo = leftToDo(preview, words.server);
@@ -834,13 +835,6 @@ const StepDone: React.FC<{
               icon={t.key === 'engines' ? <Cpu size={18} aria-hidden="true" className="shrink-0 text-muted" /> : <KeyRound size={18} aria-hidden="true" className="shrink-0 text-muted" />}
               title={t.title}
               meta={t.meta}
-              right={
-                serverUrl ? (
-                  <button type="button" className="kw-button kw-button-quiet kw-button-edge kw-button-sm" onClick={() => openOutside(serverUrl)}>
-                    {t.action}
-                  </button>
-                ) : null
-              }
             />
           ))}
         </Group>
