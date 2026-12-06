@@ -38,10 +38,13 @@ pub enum ItemId {
     Codex,
     Grok,
     Docker,
+    /// Whisper on this computer, so dictation needs no OpenAI key.
+    Dictation,
 }
 
 impl ItemId {
-    pub const ALL: [ItemId; 6] = [ItemId::Laya, ItemId::Browser, ItemId::Claude, ItemId::Codex, ItemId::Grok, ItemId::Docker];
+    pub const ALL: [ItemId; 7] =
+        [ItemId::Laya, ItemId::Browser, ItemId::Claude, ItemId::Codex, ItemId::Grok, ItemId::Docker, ItemId::Dictation];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -51,6 +54,7 @@ impl ItemId {
             ItemId::Codex => "codex",
             ItemId::Grok => "grok",
             ItemId::Docker => "docker",
+            ItemId::Dictation => "dictation",
         }
     }
 
@@ -66,6 +70,7 @@ impl ItemId {
             ItemId::Codex => "Codex CLI",
             ItemId::Grok => "Grok CLI",
             ItemId::Docker => "Docker (VM mode)",
+            ItemId::Dictation => "Local dictation (Whisper)",
         }
     }
 
@@ -115,6 +120,12 @@ pub struct Probe {
     pub ubuntu: bool,
     pub clis: Vec<(Engine, Option<String>)>,
     pub docker: bool,
+    /// `whisper-cli` is here: kwant's own or the person's.
+    pub whisper_cli: bool,
+    /// whisper.cpp publishes a build for this computer.
+    pub whisper_build: bool,
+    /// Dictation on this computer is installed and was tried.
+    pub dictation_ready: bool,
 }
 
 impl Probe {
@@ -236,6 +247,8 @@ pub enum Step {
     /// Downloads Codex's standalone build from its latest GitHub release, checks it against the
     /// release's SHA-256 list, and links it as `~/.local/bin/codex` (see [`install_codex_release`]).
     CodexRelease { label: String },
+    /// Downloads whisper.cpp (unless it's here) and its model, checks and tries them (see [`crate::whisper`]).
+    Whisper { label: String },
     /// Needs admin rights or a download page: shown to the person, never run.
     Manual { label: String, command: String },
 }
@@ -244,7 +257,7 @@ impl Step {
     pub fn label(&self) -> &str {
         match self {
             Step::Run(c) => &c.label,
-            Step::LayaModel { label } | Step::CheckChrome { label } | Step::CodexRelease { label } | Step::Manual { label, .. } => label,
+            Step::LayaModel { label } | Step::CheckChrome { label } | Step::CodexRelease { label } | Step::Whisper { label } | Step::Manual { label, .. } => label,
         }
     }
 
@@ -256,6 +269,7 @@ impl Step {
             Step::CodexRelease { .. } => format!(
                 "(kwant downloads codex-package-<this computer>.tar.gz from {CODEX_RELEASES}/latest, checks it against {CODEX_SUMS}, and links ~/.local/bin/codex)"
             ),
+            Step::Whisper { .. } => "(kwant downloads whisper.cpp and its base model into its data folder and checks their SHA-256)".into(),
             Step::Manual { command, .. } => command.clone(),
         }
     }
@@ -458,6 +472,20 @@ pub fn plan(item: ItemId, p: &Probe) -> Plan {
                 command: format!("curl -fsSL https://get.docker.com | {sudo}sh && {sudo}usermod -aG docker $USER   (then log in again)"),
             }),
         },
+        ItemId::Dictation if p.dictation_ready || p.platform == Platform::Docker => {}
+        ItemId::Dictation => {
+            if !p.whisper_cli && !p.whisper_build {
+                if p.brew.is_none() {
+                    steps.push(Step::Manual {
+                        label: "Install whisper.cpp".into(),
+                        command: "Install Homebrew from https://brew.sh, then: brew install whisper-cpp".into(),
+                    });
+                    return Plan { item, steps };
+                }
+                steps.push(Step::Run(Cmd::new("Install whisper.cpp with Homebrew", &["brew", "install", "whisper-cpp"])));
+            }
+            steps.push(Step::Whisper { label: "Download and try the speech model (57 MB)".into() });
+        }
     }
     Plan { item, steps }
 }
@@ -513,7 +541,7 @@ pub fn items(p: &Probe, signed_in: &[(Engine, Option<bool>)]) -> Vec<Item> {
             let need = match id {
                 ItemId::Browser => Need::Required,
                 ItemId::Laya => Need::Recommended,
-                ItemId::Docker => Need::Optional,
+                ItemId::Docker | ItemId::Dictation => Need::Optional,
                 _ if !p.any_cli() => Need::Recommended,
                 _ => Need::Optional,
             };
@@ -536,6 +564,8 @@ pub fn items(p: &Probe, signed_in: &[(Engine, Option<bool>)]) -> Vec<Item> {
                 },
                 ItemId::Docker if p.docker => (ItemState::Ready, "running".to_string()),
                 ItemId::Docker => (ItemState::Missing, "only needed for VM mode".to_string()),
+                ItemId::Dictation if p.dictation_ready => (ItemState::Ready, "installed; recordings stay on this computer".to_string()),
+                ItemId::Dictation => (ItemState::Missing, "not installed; the mic needs an OpenAI key until it is".to_string()),
                 _ => match p.cli(id.engine().unwrap_or(Engine::Claude)) {
                     Some(bin) => (ItemState::Ready, bin.to_string()),
                     None => (ItemState::Missing, "not installed".to_string()),
@@ -571,6 +601,7 @@ fn docker_detail(id: ItemId) -> &'static str {
         ItemId::Laya => "the compose laya service: docker compose up -d laya",
         ItemId::Browser => "the compose browser service: docker compose up -d browser",
         ItemId::Docker => "not used inside the container",
+        ItemId::Dictation => "not in the container yet; the mic uses the space's OpenAI key",
         _ => "build the image with KWNT_CLIS=claude,codex,grok",
     }
 }
@@ -642,6 +673,9 @@ pub async fn probe(config: &crate::config::Config) -> Probe {
         ubuntu: os_release.lines().any(|l| l.trim() == "ID=ubuntu"),
         clis,
         docker: crate::sandbox::SandboxManager::new().is_docker_available().await,
+        whisper_cli: crate::whisper::cli(&data_dir).is_some(),
+        whisper_build: crate::whisper::has_build(),
+        dictation_ready: crate::whisper::ready(&data_dir),
         home,
         data_dir,
     }
@@ -744,6 +778,11 @@ pub async fn run_plan(plan: &Plan, config: &crate::config::Config, log: &(dyn Fn
                 let codex_home = std::env::var_os("CODEX_HOME").filter(|h| !h.is_empty()).map(PathBuf::from);
                 let at = CodexInstall::new(&home, codex_home, target).releases(&codex_releases_url());
                 install_codex_release(&at, log).await.map_err(|e| format!("{label}: {e}"))?;
+            }
+            Step::Whisper { label } => {
+                log(format!("▸ {label}"));
+                crate::drivers::forget_cli_binaries();
+                crate::whisper::install(&config.data_dir, log).await.map_err(|e| format!("{label}: {e}"))?;
             }
         }
     }
@@ -955,7 +994,7 @@ pub struct Options {
 pub fn parse_list(list: &str) -> Result<Vec<ItemId>, String> {
     list.split(',')
         .filter(|s| !s.trim().is_empty())
-        .map(|s| ItemId::parse(s).ok_or_else(|| format!("unknown part '{}' (use laya, browser, claude, codex, grok, docker)", s.trim())))
+        .map(|s| ItemId::parse(s).ok_or_else(|| format!("unknown part '{}' (use laya, browser, claude, codex, grok, docker, dictation)", s.trim())))
         .collect()
 }
 
@@ -1334,6 +1373,9 @@ mod tests {
             ubuntu: false,
             clis: vec![(Engine::Claude, None), (Engine::Codex, None), (Engine::Grok, None)],
             docker: false,
+            whisper_cli: false,
+            whisper_build: platform == Platform::Linux,
+            dictation_ready: false,
         }
     }
 
@@ -1608,6 +1650,24 @@ mod tests {
 
         assert!(!default_selection(&p, None, false).contains(&ItemId::Docker));
         assert!(default_selection(&p, None, true).contains(&ItemId::Docker));
+    }
+
+    #[test]
+    fn dictation_downloads_whisper_or_gets_it_from_homebrew_and_only_on_request() {
+        let mut p = bare(Platform::Linux);
+        let whisper = Step::Whisper { label: "Download and try the speech model (57 MB)".into() };
+        assert_eq!(plan(ItemId::Dictation, &p).steps, vec![whisper.clone()]);
+        assert!(!default_selection(&p, None, true).contains(&ItemId::Dictation));
+        p.dictation_ready = true;
+        assert!(plan(ItemId::Dictation, &p).steps.is_empty());
+
+        let mut m = mac();
+        assert!(!plan(ItemId::Dictation, &m).automatic(), "whisper.cpp has no Mac build and there's no Homebrew");
+        m.brew = Some("/opt/homebrew/bin/brew".into());
+        assert_eq!(shown(&plan(ItemId::Dictation, &m))[0], "brew install whisper-cpp");
+        m.whisper_cli = true;
+        assert_eq!(plan(ItemId::Dictation, &m).steps, vec![whisper]);
+        assert!(plan(ItemId::Dictation, &bare(Platform::Docker)).steps.is_empty());
     }
 
     #[test]

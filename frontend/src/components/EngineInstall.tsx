@@ -4,24 +4,24 @@ import { playSfx } from '../audio/chiptune';
 import { SetupApi, SetupItemId, canInstall, runInstall, setupApi } from '../setupInstall';
 
 const primaryBtn =
-  'kw-btn-primary kw-focus px-2.5 py-1 min-h-[28px] rounded-md text-[11px] motion-reduce:transition-none';
+  'kw-btn-primary kw-focus px-2.5 py-1 min-h-[28px] rounded-md text-meta motion-reduce:transition-none';
 const linkCls = 'inline-flex items-center gap-0.5 text-info hover:text-sky-200 underline-offset-2 hover:underline';
 
 /** How long an install usually takes, for the progress line. */
-const ABOUT: Partial<Record<SetupItemId, string>> = { claude: 'about 15 seconds' };
+const ABOUT: Partial<Record<SetupItemId, string>> = { claude: 'about 15 seconds', dictation: 'a 57 MB download' };
 
 type Phase = { kind: 'idle' } | { kind: 'installing' } | { kind: 'done' } | { kind: 'failed'; lastLine: string | null };
 
 /** "Install {name} ↗, then press Re-check.": the way to do it by hand. */
-const ManualLink: React.FC<{ name: string; url?: string; lead: string }> = ({ name, url, lead }) => (
-  <p className="text-[11px] text-zinc-400 leading-snug">
+const ManualLink: React.FC<{ name: string; url?: string; lead: string; then?: string }> = ({ name, url, lead, then = ', then press Re-check.' }) => (
+  <p className="text-meta text-zinc-400 leading-snug">
     {lead}{' '}
     {url && (
       <a href={url} target="_blank" rel="noreferrer" className={linkCls}>
         Install {name} <ExternalLink size={10} aria-hidden="true" />
       </a>
     )}
-    {url && ', then press Re-check.'}
+    {url && then}
   </p>
 );
 
@@ -45,7 +45,15 @@ export const EngineInstall: React.FC<{
   /** Tests: no waiting between polls. */
   sleep?: (ms: number) => Promise<void>;
   children?: React.ReactNode;
-}> = ({ item, name, url, needed, onInstalled, autoStart, api = setupApi, sleep, children }) => {
+  /** Classes for Install and Try again, where the host has its own buttons (the mic's popover). */
+  buttonClass?: string;
+  /** No "{name} isn’t on this computer yet" line above Install: the host already says what it is. */
+  hideLead?: boolean;
+  /** The by-hand way: `manualName` is the link's name, `manualLead` the words before it, `manualThen` after. */
+  manualName?: string;
+  manualLead?: string;
+  manualThen?: string;
+}> = ({ item, name, url, needed, onInstalled, autoStart, api = setupApi, sleep, children, buttonClass = primaryBtn, hideLead, manualName, manualLead, manualThen }) => {
   const [installable, setInstallable] = useState<boolean | null>(null);
   const [phase, setPhase] = useState<Phase>({ kind: 'idle' });
   const alive = useRef(true);
@@ -93,7 +101,7 @@ export const EngineInstall: React.FC<{
   if (phase.kind === 'installing') {
     const about = ABOUT[item];
     return (
-      <p role="status" aria-live="polite" data-engine-install="installing" className="flex items-center gap-1.5 text-[11px] text-zinc-300">
+      <p role="status" aria-live="polite" data-engine-install="installing" className="flex items-center gap-1.5 text-meta text-zinc-300">
         <Loader2 size={12} className="shrink-0 motion-safe:animate-spin text-info" aria-hidden="true" />
         Installing {name}…{about ? ` (${about})` : ''}
       </p>
@@ -103,20 +111,20 @@ export const EngineInstall: React.FC<{
   if (phase.kind === 'failed') {
     return (
       <div role="alert" data-engine-install="failed" className="space-y-1.5">
-        <p className="text-[11px] text-rose-200 leading-snug">{name} didn’t install.</p>
+        <p className="text-meta text-bad leading-snug">{name} didn’t install.</p>
         {phase.lastLine && (
-          <details className="text-[11px] text-zinc-400">
+          <details className="text-meta text-zinc-400">
             <summary className="cursor-pointer select-none text-zinc-300 hover:text-zinc-100">Details</summary>
-            <code className="mt-1 block whitespace-pre-wrap break-words font-mono text-[10.5px] text-zinc-400 select-text">{phase.lastLine}</code>
+            <code className="mt-1 block whitespace-pre-wrap break-words font-mono text-meta text-zinc-400 select-text">{phase.lastLine}</code>
           </details>
         )}
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-          <button type="button" onClick={() => void start()} className={primaryBtn}>
+          <button type="button" onClick={() => void start()} className={buttonClass}>
             <Download size={12} aria-hidden="true" />
             Try again
           </button>
           {url && (
-            <a href={url} target="_blank" rel="noreferrer" className={`text-[11px] ${linkCls}`}>
+            <a href={url} target="_blank" rel="noreferrer" className={`text-meta ${linkCls}`}>
               Install it yourself <ExternalLink size={10} aria-hidden="true" />
             </a>
           )}
@@ -128,7 +136,7 @@ export const EngineInstall: React.FC<{
   if (installable === true) {
     return (
       <div data-engine-install="can-install" className="space-y-1.5">
-        <p className="text-[11px] text-zinc-400 leading-snug">{name} isn’t on this computer yet. This app can install it for you.</p>
+        {!hideLead && <p className="text-meta text-zinc-400 leading-snug">{name} isn’t on this computer yet. This app can install it for you.</p>}
         <button
           ref={btn}
           type="button"
@@ -136,7 +144,7 @@ export const EngineInstall: React.FC<{
             playSfx('click');
             void start();
           }}
-          className={primaryBtn}
+          className={buttonClass}
         >
           <Download size={12} aria-hidden="true" />
           Install {name}
@@ -148,7 +156,7 @@ export const EngineInstall: React.FC<{
   // Can't install it here, or still asking: the link, as before.
   return (
     <div data-engine-install={installable === null ? 'checking' : 'manual'}>
-      <ManualLink name={name} url={url} lead={`${name} isn’t on this computer yet.`} />
+      <ManualLink name={manualName ?? name} url={url} lead={manualLead ?? `${name} isn’t on this computer yet.`} then={manualThen} />
     </div>
   );
 };

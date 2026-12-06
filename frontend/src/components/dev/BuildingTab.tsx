@@ -121,13 +121,13 @@ export const ChangeCard: React.FC<{
   return (
     <article
       aria-labelledby={titleId}
-      className={`kw-card ${phone ? 'px-4 py-3.5' : 'px-5 py-4'} ${state === 'waiting' ? '!border-amber-300/35' : ''}`}
+      className={`kw-card ${phone ? 'px-4 py-3.5' : 'px-5 py-4'} ${state === 'waiting' ? '!border-warn/35' : ''}`}
       data-building-card={c.change_id}
       data-state={state}
     >
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
         {c.branch && (
-          <span className="inline-flex max-w-full items-center gap-1 rounded-md border border-hairline-strong bg-black/20 px-1.5 py-0.5 font-mono text-[11px] text-zinc-200" data-building-branch>
+          <span className="inline-flex max-w-full items-center gap-1 rounded-md border border-hairline-strong bg-sunken px-1.5 py-0.5 font-mono text-meta text-zinc-200" data-building-branch>
             <GitBranch size={11} aria-hidden="true" className="shrink-0 text-zinc-400" />
             <span className="truncate">{c.branch}</span>
           </span>
@@ -145,12 +145,12 @@ export const ChangeCard: React.FC<{
           </span>
         )}
         {time && (
-          <time dateTime={c.created_at} className="ml-auto shrink-0 text-[11px] tabular-nums text-zinc-400">
+          <time dateTime={c.created_at} className="ml-auto shrink-0 text-meta tabular-nums text-zinc-400">
             {time}
           </time>
         )}
       </div>
-      <h3 id={titleId} className={`mt-2 font-semibold text-zinc-50 break-words ${phone ? 'text-[16px] leading-[22px]' : 'text-[17px] leading-6'}`}>
+      <h3 id={titleId} className={`mt-2 font-semibold text-zinc-50 break-words ${phone ? 'text-body leading-[22px]' : 'text-body leading-6'}`}>
         {c.title}
       </h3>
       {c.fallback_reason && (
@@ -209,7 +209,7 @@ const Node: React.FC<{ step: ChangeStep; who: Who; size: 24 | 22 }> = ({ step, w
     }
     case 'waiting':
       return (
-        <span className={`${px} shrink-0 rounded-full border-2 border-amber-300 bg-amber-300/10 text-amber-300 grid place-items-center`} data-node="waiting">
+        <span className={`${px} shrink-0 rounded-full border-2 border-warn bg-warn/10 text-warn grid place-items-center`} data-node="waiting">
           <Hand size={12} aria-hidden="true" />
         </span>
       );
@@ -229,7 +229,7 @@ const Node: React.FC<{ step: ChangeStep; who: Who; size: 24 | 22 }> = ({ step, w
 const LABEL_TONE: Record<ChangeStep['status'], string> = {
   done: 'text-zinc-100 font-semibold',
   now: 'text-zinc-50 font-semibold',
-  waiting: 'text-amber-300 font-semibold',
+  waiting: 'text-warn font-semibold',
   skipped: 'text-zinc-500 font-normal',
   upcoming: 'text-zinc-400 font-semibold',
   unconfirmed: 'text-zinc-300 font-semibold',
@@ -237,7 +237,7 @@ const LABEL_TONE: Record<ChangeStep['status'], string> = {
 const SUB_TONE: Record<ChangeStep['status'], string> = {
   done: 'text-zinc-400',
   now: 'text-sky-300',
-  waiting: 'text-amber-300',
+  waiting: 'text-warn',
   skipped: 'text-zinc-500',
   upcoming: 'text-zinc-400',
   unconfirmed: 'text-zinc-400',
@@ -288,8 +288,8 @@ const DesktopStrip: React.FC<{ change: Change; who: Who }> = ({ change: c, who }
               />
             )}
             <Node step={s} who={who} size={24} />
-            <StepLabel step={s} className={`mt-2 max-w-full break-words text-[12px] leading-4 ${LABEL_TONE[s.status]}`} />
-            <span className={`max-w-full break-words text-[11px] leading-4 ${SUB_TONE[s.status]}`} data-step-sub>
+            <StepLabel step={s} className={`mt-2 max-w-full break-words text-meta leading-4 ${LABEL_TONE[s.status]}`} />
+            <span className={`max-w-full break-words text-meta leading-4 ${SUB_TONE[s.status]}`} data-step-sub>
               {stepSub(s, who(s))}
             </span>
           </li>
@@ -305,7 +305,7 @@ const DesktopStrip: React.FC<{ change: Change; who: Who }> = ({ change: c, who }
 const SEGMENT: Record<ChangeStep['status'], string> = {
   done: 'bg-sky-600',
   now: 'bg-sky-300',
-  waiting: 'bg-amber-300',
+  waiting: 'bg-warn',
   skipped: 'border border-dashed border-zinc-600',
   upcoming: 'bg-zinc-700',
   unconfirmed: 'bg-zinc-500',
@@ -338,7 +338,7 @@ const PhoneStrip: React.FC<{ change: Change; state: ReturnType<typeof changeStat
           ) : (
             <>
               Step {Math.max(i, 0) + 1} of {c.steps.length} · <strong className="font-semibold text-zinc-100">{step?.label}</strong> ·{' '}
-              <span className={step?.status === 'waiting' ? 'text-amber-300' : step?.status === 'now' ? 'text-zinc-300' : ''}>{sub}</span>
+              <span className={step?.status === 'waiting' ? 'text-warn' : step?.status === 'now' ? 'text-zinc-300' : ''}>{sub}</span>
             </>
           )}
         </p>
@@ -362,14 +362,14 @@ const PhoneStrip: React.FC<{ change: Change; state: ReturnType<typeof changeStat
             <>
               <Node step={s} who={who} size={22} />
               <span className="min-w-0 flex-1">
-                <span className={`block text-body leading-5 ${LABEL_TONE[s.status]}`}>
+                <span className={`block text-ui leading-5 ${LABEL_TONE[s.status]}`}>
                   {s.label}
                   {s.status === 'waiting' && <span> · Waiting for you</span>}
                   {s.status === 'skipped' && <span> · Skipped</span>}
                   {s.status === 'unconfirmed' && <span> · Not confirmed</span>}
                 </span>
                 {(author || s.file_path) && (
-                  <span className="block truncate text-[11px] leading-4 text-zinc-400">
+                  <span className="block truncate text-meta leading-4 text-zinc-400">
                     {author}
                     {author && s.file_path ? ' · ' : ''}
                     {s.file_path && <code className="font-mono">{s.file_path}</code>}
@@ -425,7 +425,7 @@ const Footer: React.FC<{
     const step = c.steps.find((s) => s.status === 'waiting')!;
     return (
       <div className={shell} data-building-footer="waiting">
-        <p className="min-w-0 flex-1 flex items-center gap-1.5 text-body text-amber-300">
+        <p className="min-w-0 flex-1 flex items-center gap-1.5 text-ui text-warn">
           <Hand size={15} aria-hidden="true" className="shrink-0" />
           <span>Waiting for you · {c.gate_id ? `Approve the ${step.label}` : `Check the ${step.label}`}</span>
         </p>
@@ -444,7 +444,7 @@ const Footer: React.FC<{
     const step = endedStep(c);
     return (
       <div className={shell} data-building-footer="ended">
-        <p className="min-w-0 flex-1 text-body text-zinc-300">{step ? `Ended · the ${step.label} wasn’t confirmed` : 'Ended'}</p>
+        <p className="min-w-0 flex-1 text-ui text-zinc-300">{step ? `Ended · the ${step.label} wasn’t confirmed` : 'Ended'}</p>
         {onOpenApproval && (
           <button type="button" onClick={() => onOpenApproval({ ...c, gate_id: null })} className={`kw-btn-ghost justify-center ${phone ? 'min-h-[44px] w-full' : 'shrink-0'} ${focusRing}`} data-building-open-chat>
             Open the team chat
@@ -459,7 +459,7 @@ const Footer: React.FC<{
     const bot = now ? who(now).doer : null;
     return (
       <div className={shell} data-building-footer="building">
-        <p className="min-w-0 flex-1 text-body text-zinc-300">{bot ? `${bot} is building. You get a pull request to merge.` : 'The team is building. You get a pull request to merge.'}</p>
+        <p className="min-w-0 flex-1 text-ui text-zinc-300">{bot ? `${bot} is building. You get a pull request to merge.` : 'The team is building. You get a pull request to merge.'}</p>
       </div>
     );
   }
@@ -469,7 +469,7 @@ const Footer: React.FC<{
   const parts = ['All steps done', tester ? `${tester} ran the tests` : null, c.pr_number ? 'ready for you to merge' : null].filter(Boolean);
   return (
     <div className={shell} data-building-footer="done">
-      <p className="min-w-0 flex-1 text-body text-zinc-300">{parts.join(' · ')}</p>
+      <p className="min-w-0 flex-1 text-ui text-zinc-300">{parts.join(' · ')}</p>
       {c.pr_number &&
         (url ? (
           <a href={url} target="_blank" rel="noopener noreferrer" className={`kw-btn-ghost justify-center ${phone ? 'min-h-[44px] w-full' : 'shrink-0'} ${focusRing}`} data-building-open-pr>
@@ -494,12 +494,12 @@ export const BuildingEmpty: React.FC<{ team: string | null }> = ({ team }) => (
       <ModernAvatar role="architect" name="" size={56} modelBadge={false} />
     </span>
     <div className="min-w-0 flex-1">
-      <p className="text-body font-semibold text-zinc-100">Nothing building yet.</p>
+      <p className="text-ui font-semibold text-zinc-100">Nothing building yet.</p>
       <p className="mt-1 text-meta text-zinc-400">
         Ask {team ?? 'a coding team'} for a change and its steps show here: who is on which step, and where it waits for you.
       </p>
       {team && (
-        <p className="mt-3 inline-flex max-w-full items-center gap-1.5 rounded-full border border-hairline-strong px-3 py-1.5 text-meta text-zinc-300" data-building-hint>
+        <p className="mt-3 inline-flex max-w-full items-center gap-1.5 rounded-full bg-raised border-hairline-strong px-3 py-1.5 text-meta text-zinc-300" data-building-hint>
           <ArrowUp size={13} aria-hidden="true" className="shrink-0" />
           <span className="break-words">Try: “{teamHandle(team)} add CSV export to the reports page”</span>
         </p>

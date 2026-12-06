@@ -765,6 +765,18 @@ pub struct SendChatPayload {
     /// `client_message_id`, so a racing duplicate can answer with it. Set only by the server.
     #[serde(skip)]
     pub message_id: Option<String>,
+    /// df6c: the path a two-path Framework's change takes when this message starts one: "all" or
+    /// "fewer". Absent (or anything else) leaves it to the lead ("Lead picks"). Kept on the saved
+    /// message's `meta.steps_path` for the stage engine; ignored by a one-path Framework and by a
+    /// message in an open change (see `stage_engine::start_path`).
+    #[serde(default)]
+    pub steps_path: Option<String>,
+    /// pip-smarter P2: the screen the Pip panel shows, `{id, path[]}`. Kept as `Value` so a bad
+    /// one never fails the send: a valid one ([`super::guide::screen_from`]) is saved in the
+    /// person's message `meta` (never its text) and only the space's Pip reads it; anything
+    /// else is dropped.
+    #[serde(default)]
+    pub guide_screen: Option<serde_json::Value>,
 }
 
 pub(super) async fn get_configured_key(db: &crate::db::Database, target_model: &str) -> Option<String> {
@@ -3308,6 +3320,7 @@ async fn run_kwant_turn_inner(
             sandbox_target: Some(sandbox_target.clone()),
             repeats: Default::default(),
             folder_tools: Default::default(),
+            guide_screen: None,
         };
         // A replay works in its own scratch browser and asks nobody
         let _turn_on_browser = opts.rehearse.is_none().then(|| state.human_steps.track_turn(&sandbox_target, turn_scope.clone()));
@@ -3443,6 +3456,12 @@ async fn run_kwant_turn_inner(
         if let Some(note) = super::reactions::feedback_note(&db, &context_id, &target_kwant.name).await {
             final_prompt.push_str(&note);
         }
+        // pip-smarter P2: Pip's turn knows which screen the person sent it from (the panel's
+        // `guide_screen`); this turn only, never in the saved text, and no other bot gets it
+        let guide_screen = super::guide::turn_screen(state, target_kwant, current_message.as_ref()).await;
+        if let Some(screen) = &guide_screen {
+            final_prompt.push_str(&format!("\n\n[{}]", super::guide::screen_line(screen)));
+        }
 
         // A routed model id like "claude-sonnet" still runs on Claude's accounts, never
         // straight on this machine's login
@@ -3457,7 +3476,9 @@ async fn run_kwant_turn_inner(
         }
         let attempts: Vec<Option<LlmProfile>> = std::mem::take(&mut global.attempts);
         // The agents' own continuity tools, for engines that can call MCP tools
-        let self_scope = (engine.is_some() && !opts.no_tools && super::continuity::agent_tools_enabled(state).await).then(|| turn_scope.clone());
+        // pip-smarter P2: the turn's screen is the default `screen` of its kwant_help calls
+        let self_scope = (engine.is_some() && !opts.no_tools && super::continuity::agent_tools_enabled(state).await)
+            .then(|| super::continuity::SelfScope { guide_screen: guide_screen.clone().map(Into::into), ..turn_scope.clone() });
         let browser_sign_in = self_scope.as_ref().is_some_and(super::continuity::offers_browser_sign_in);
         // space-docs-for-every-bot: the space_docs tool exists only where the own tools do
         let own_tools = self_scope.is_some();
@@ -4624,6 +4645,10 @@ pub async fn send_chat(
             merge_meta(&mut payload.meta, Some(&json!({ SENT_BY_BOT_NAME: name, SENT_BY_KWANT_ID: id })));
         }
     }
+    // pip-smarter P2: the Pip panel's screen rides in the person's message meta, only when valid
+    if let Some(screen) = payload.guide_screen.take().filter(|_| from_person).as_ref().and_then(super::guide::screen_from) {
+        merge_meta(&mut payload.meta, Some(&json!({ super::guide::SCREEN_META_KEY: screen })));
+    }
     // The composer's `/idea <text>` goes in the idea jar: no message is saved, no bot sees it
     if let Some(text) = super::idea_jar::slash_idea(&payload.prompt) {
         return idea_from_chat(&state, &headers, &payload, text, from_person).await;
@@ -4991,6 +5016,10 @@ async fn send_chat_routed(
     merge_meta(&mut user_meta, payload.meta.as_ref());
     if !from_person {
         user_meta.get_or_insert_with(|| json!({}))[SENT_BY_BOT] = json!(true);
+    }
+    // df6c: the person's "Steps for your next message" pick rides on their message to the stage engine
+    if let Some(path) = super::stage_engine::steps_path(payload.steps_path.as_deref()).filter(|_| from_person) {
+        user_meta.get_or_insert_with(|| json!({}))[super::stage_engine::STEPS_PATH_KEY] = json!(path);
     }
     let user_extra = MessageExtra { thread_id: None, meta: user_meta };
     let saved_user_msg = state
@@ -7932,7 +7961,12 @@ pub async fn execute_tool(
         }
         let mut args = args.clone();
         args["command"] = serde_json::Value::String(command);
-        return crate::tools::shell::execute_shell(&workspace, &args).await;
+        let mut out = crate::tools::shell::execute_shell(&workspace, &args).await?;
+        // 0.11: the push went with design findings on its card: the bot hears about them once
+        if let Some(note) = pass.note.as_ref().filter(|_| out["success"] == serde_json::json!(true)).and_then(super::dev::prepush::deliver_note) {
+            out["kwant_note"] = serde_json::Value::String(note);
+        }
+        return Ok(out);
     }
     if tool_name == "execute_shell" {
         // VM mode: commands only ever run inside the bot's or team's sandbox. With no known

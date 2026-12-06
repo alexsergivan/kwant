@@ -19,7 +19,8 @@ kwant's own short texts, adapted from BMad Method by BMad Code, LLC (MIT, see `L
 BMad, BMad Method and BMad Core are trademarks of BMad Code, LLC. kwant only says it is compatible; it is not
 endorsed by or affiliated with BMad Code, LLC.
 
-kwant runs none of BMad's scripts or installers and makes no network calls for it. Every run sets `DO_NOT_TRACK=1`.
+kwant runs none of BMad's scripts or installers and makes no network calls for it. `method.json` lists the switch
+`kwnt pack check` verifies in `source.telemetry_off_env` (`DO_NOT_TRACK`).
 
 | kwant file | Adapted from (at the commit above) |
 | --- | --- |
@@ -32,6 +33,17 @@ kwant runs none of BMad's scripts or installers and makes no network calls for i
 | `stages/build.md` | `skills/method/bmad-build/step-03-implement.md`, `step-05-present.md`; `skills/method/bmad-agent-dev/customize.toml` |
 | `stages/review.md` | `skills/method/bmad-code-review/step-02-review.md` to `step-05-present.md`, `customize.toml` |
 | `LICENSE` | `LICENSE`, verbatim |
+| `repo/_bmad/custom/.gitignore` | `skills/core-tools/bmad/scripts/setup.py:203` (`CUSTOM_GITIGNORE`), byte for byte |
+| `repo/_bmad/render/.gitignore` | `skills/core-tools/bmad/scripts/setup.py:206` (`RENDER_GITIGNORE`), byte for byte |
+| `repo/_bmad/config.toml` | what `setup.py` writes from `skills/core-tools/bmad/assets/config.template.toml` with the default answers (`design_system = ""`, `repo_topology = "monorepo"`), without the per-folder `project_name` line |
+
+## Files kwant can add to a repo
+
+`method.json`'s `repo_files` lists BMad's own project files that Dev mode can offer to add to a team's linked repo,
+as a pull request the person merges: `_bmad/config.toml` and the two `.gitignore` files `bmad setup` writes (165
+bytes, from `repo/`). They make the repo a BMad project; BMad's runtime scripts are left out because `bmad setup`
+installs the ones that match the person's BMad version. Running `bmad setup` once on the person's machine finishes
+the install (it asks nothing and adds `project_name`).
 
 The step order follows each agent's `[skill.help] after` in its `bmod.toml` and
 `skills/method/bmod-method/help/routing.toml`. A step's `gate` is `person` where BMad stops for the person's read or
@@ -45,4 +57,6 @@ yes. The retrospective (`bmad-retrospective`) is left out: it runs once per epic
    the `bmod.toml` files, then set `source.version` and `source.commit` and update this README's pin and every
    stage text's last line.
 4. Copy the new `LICENSE` verbatim.
+   Re-make `repo/_bmad/` by running the new `bmad setup` on an empty folder with the default answers, and keep
+   only the files in `repo_files`, dropping `project_name`.
 5. Run `kwnt pack check packs/methods/bmad` and the Frameworks tests.

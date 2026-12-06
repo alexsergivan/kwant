@@ -60,15 +60,14 @@ impl LayaRouter {
         }
     }
 
-    /// Returns true when the Laya sidecar answers on its health endpoint.
+    /// Returns true when the Laya sidecar answers on its health endpoint. A 200 isn't enough:
+    /// vLLM and llama-server have a `/health` too, and vLLM's default port is Laya's.
     pub async fn is_reachable(&self) -> bool {
-        self.client
-            .get(format!("{}/health", self.base_url))
-            .timeout(Duration::from_millis(800))
-            .send()
-            .await
-            .map(|r| r.status().is_success())
-            .unwrap_or(false)
+        let asked = self.client.get(format!("{}/health", self.base_url)).timeout(Duration::from_millis(800)).send().await;
+        match asked.and_then(|r| r.error_for_status()) {
+            Ok(r) => r.json::<serde_json::Value>().await.is_ok_and(|v| v.get("loaded").is_some()),
+            Err(_) => false,
+        }
     }
 
     /// Sends a throwaway decision so the first real query doesn't pay the

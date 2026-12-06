@@ -297,7 +297,7 @@ test('Building sits after Reviews with its open count, amber when one waits; Ref
   changesBody = fx.ALL;
   asked.length = 0;
   const host = await desk([fx.TEAM, fx.SALES]);
-  assert.deepEqual([...host.querySelectorAll('[data-dev-tab]')].map((t) => t.dataset.devTab), ['landed', 'reviews', 'building']);
+  assert.deepEqual([...host.querySelectorAll('[data-dev-tab]')].map((t) => t.dataset.devTab), ['landed', 'reviews', 'building', 'map']);
   assert.deepEqual([...new Set(asked)], ['t-web'], 'only coding teams are read');
   const tab = host.querySelector('[data-dev-tab="building"]');
   const count = tab.querySelector('.kw-dv-tab-count');
@@ -402,11 +402,11 @@ test('no count tone when nothing waits', async () => {
 test('no tab on a server without /changes, nor with no coding team', async () => {
   changesStatus = 404;
   let host = await desk([fx.TEAM]);
-  assert.deepEqual([...host.querySelectorAll('[data-dev-tab]')].map((t) => t.dataset.devTab), ['landed', 'reviews']);
+  assert.deepEqual([...host.querySelectorAll('[data-dev-tab]')].map((t) => t.dataset.devTab), ['landed', 'reviews', 'map']);
   changesStatus = 200;
   asked.length = 0;
   host = await desk([fx.SALES]);
-  assert.deepEqual([...host.querySelectorAll('[data-dev-tab]')].map((t) => t.dataset.devTab), ['landed', 'reviews']);
+  assert.deepEqual([...host.querySelectorAll('[data-dev-tab]')].map((t) => t.dataset.devTab), ['landed', 'reviews', 'map']);
   assert.equal(asked.length, 0);
 });
 
@@ -419,6 +419,6 @@ test('the sidebar row says how many need you and how many are building', async (
   const host = await render(h(m.DevDeskRow, { spaceId: 'sp1', active: false, onOpen() {}, teams: [fx.TEAM] }));
   const line = host.querySelector('[data-dev-desk-building]');
   assert.equal(text(line), '1 needs you · 2 building ·');
-  assert.match(line.querySelector('[data-dev-desk-building-needs]').className, /amber/);
-  assert.doesNotMatch(line.className, /amber/);
+  assert.match(line.querySelector('[data-dev-desk-building-needs]').className, /text-warn/);
+  assert.doesNotMatch(line.className, /text-warn/);
 });

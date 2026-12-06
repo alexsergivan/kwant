@@ -539,6 +539,7 @@ async fn an_old_change_without_a_stop_choice_stops_before_the_build() {
             framework_id: "kwant".into(),
             stop_mode: String::new(),
             path: "all".into(),
+            path_by: "person".into(),
             fallback_reason: None,
             steps: vec![step("plan", "now"), step("build", "upcoming")],
         })

@@ -3,6 +3,7 @@
 //! refuses a bad map with one line, stores a good one with kwant's own flags (a bot's
 //! `risk_rule` flag is dropped) and the repo's deps read from its manifests at HEAD; a drawing
 //! that ends without a save keeps the old map and says why. Both routes are the person's.
+//! With no `?repo=` the routes use the space's repo, and say `no_repo` when it watches none.
 //!
 //! project-map-copy-refresh: the person's Redraw fetches each repo copy again before the turn;
 //! one that fails keeps the old copy byte for byte and says so; local folders are never touched.
@@ -260,7 +261,8 @@ async fn get_is_null_until_a_drawing_saves_and_draw_runs_once_at_a_time() {
 
     // Nothing drawn yet
     assert_eq!(w.get().await, json!({"map": null}));
-    assert_eq!(call(app, "GET", &uri("dev/map"), None).await.0, StatusCode::BAD_REQUEST);
+    // No ?repo=: the space's only repo (the Map tab sends none with one repo)
+    assert_eq!(call(app, "GET", &uri("dev/map"), None).await, (StatusCode::OK, json!({"map": null})));
     assert_eq!(call(app, "GET", &uri("dev/map?repo=nobody%2Fnothing"), None).await.0, StatusCode::NOT_FOUND);
     // The person's routes: a bot's turn token gets neither
     let bearer = turn_token(state, lead).await;
@@ -1107,4 +1109,14 @@ fn a_stale_line_keeps_its_reason_whole() {
     );
     // A reason cut short without its own full stop gets one, and only one
     assert_eq!(linked::stale_line("  kwant couldn't copy that repo  "), "Couldn't refresh this copy, so the map still uses the older one. kwant couldn't copy that repo.");
+}
+
+#[tokio::test]
+async fn no_repo_named_and_none_watched_is_409_no_repo() {
+    let (app, _state, _tmp) = setup().await;
+    for (method, tail) in [("GET", "dev/map"), ("POST", "dev/map/draw")] {
+        let (status, body) = call(&app, method, &uri(tail), None).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{method} {tail}: {body}");
+        assert_eq!(body["code"], json!("no_repo"), "{method} {tail}: {body}");
+    }
 }
