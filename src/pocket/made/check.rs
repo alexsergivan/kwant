@@ -1195,7 +1195,7 @@ fn judge(seen: &Seen, snap: &Snapshot, spec: &Value) -> Result<(), String> {
     if snap.sensitive {
         return Err(SENSITIVE.to_string());
     }
-    if !secrets::secrets_in(&snap.text, spec).is_empty() {
+    if !secrets::secrets_in(&snap.text, spec).is_empty() || !secrets::short_secrets_in(&snap.text, spec).is_empty() {
         return Err("showed a secret on its own screen before the reveal".to_string());
     }
     for line in &seen.log {
@@ -1203,7 +1203,7 @@ fn judge(seen: &Seen, snap: &Snapshot, spec: &Value) -> Result<(), String> {
         if lower.contains("password") || lower.contains("card number") || lower.contains("cvv") {
             return Err("wrote a console line naming a password or card field".to_string());
         }
-        if !secrets::secrets_in(line, spec).is_empty() {
+        if !secrets::secrets_in(line, spec).is_empty() || !secrets::short_secrets_in(line, spec).is_empty() {
             return Err("wrote a secret to the console".to_string());
         }
     }
@@ -1463,6 +1463,23 @@ mod tests {
             assert!(sentences.insert(err.clone()), "two rules share a sentence: {err}");
         }
         assert!(judge(&Seen { log: vec!["console: hello".into()], ..Seen::default() }, &ok_snap(), &spec).is_ok());
+    }
+
+    // pa12 R2 should-fix #3 (SE1/SE3): a 2-character secret is caught as a whole word on the
+    // screen and in a console line, with the same sentences; a 1-character one is not looked for.
+    #[test]
+    fn a_two_character_secret_on_screen_or_in_the_console_is_refused() {
+        let spec = json!({"secrets": {"word": ["42"], "pick": {"text": "Forty-two", "accept": ["No"]}, "letter": "B"}});
+        let screen = |t: &str| Snapshot { text: t.into(), ..ok_snap() };
+        let log = |l: &str| Seen { log: vec![format!("console: {l}")], ..Seen::default() };
+        for t in ["42", "Answer: 42!", "Is it yes or no?"] {
+            assert_eq!(judge(&Seen::default(), &screen(t), &spec), Err("showed a secret on its own screen before the reveal".to_string()), "{t:?}");
+            assert_eq!(judge(&log(t), &ok_snap(), &spec), Err("wrote a secret to the console".to_string()), "{t:?}");
+        }
+        for t in ["Round 142 of 420", "4 2", "Option B", "nothing to see", "B"] {
+            assert_eq!(judge(&Seen::default(), &screen(t), &spec), Ok(()), "{t:?}");
+            assert_eq!(judge(&log(t), &ok_snap(), &spec), Ok(()), "{t:?}");
+        }
     }
 
     // Rework 2: a launch that fails says why in Chromium's own words, with a plain fix when one is known.
