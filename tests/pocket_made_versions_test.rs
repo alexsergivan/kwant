@@ -158,6 +158,8 @@ async fn next_text(ws: &mut Ws) -> String {
 
 use kwnt::pocket::made::versions::{self, Draft, Screen};
 use sha2::{Digest, Sha256};
+use sqlx::sqlite::SqlitePoolOptions;
+use kwnt::server::pocket_make_tool;
 
 async fn raw(app: &Router, method: &str, uri: &str, headers: &[(&str, &str)]) -> (StatusCode, HeaderMap, Vec<u8>) {
     let mut req = Request::builder().method(method).uri(uri).header("host", GHOST);
@@ -493,6 +495,158 @@ async fn live_pointer_rollback_and_the_state_machine() {
     assert_eq!(view_app_version(&guest_state(&t, &code, &key).await), json!(v4));
     assert_eq!(versions::rollback(&t.state, &code, None).await.unwrap(), v1);
     assert_eq!(view_app_version(&guest_state(&t, &code, &key).await), json!(v1));
+}
+
+// made-live-keeps-rollback (pa12 R2 should-fix #1, VR4(c)/VR9): a passed check goes live by
+// itself only while the live version is still the one it was drafted from.
+
+/// What `pocket_make check` answers once the check passed (the same code it runs).
+async fn after_check(t: &T, code: &str, v: i64) -> (String, bool) {
+    pass(t, code, v).await;
+    let publish = format!("{{\"action\": \"publish\", \"code\": \"{code}\", \"version\": {v}}}");
+    pocket_make_tool::go_live_after_check(&t.state, code, v, &format!("Check passed for version {v}."), &publish).await
+}
+
+fn state_of(list: &[(i64, String, Option<String>)], v: i64) -> String {
+    list.iter().find(|r| r.0 == v).unwrap().1.clone()
+}
+
+/// Sets a version's `based_on` to NULL, as a row made before the column has it.
+async fn forget_based_on(t: &T, code: &str, v: i64) {
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect(&format!("sqlite://{}", t.state.config.data_dir.join("kwnt.db").display()))
+        .await
+        .unwrap();
+    sqlx::query("UPDATE pocket_app_versions SET based_on = NULL WHERE pocket_code = ? AND version = ?").bind(code).bind(v).execute(&pool).await.unwrap();
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn a_passed_check_never_undoes_the_persons_rollback() {
+    // (a) v2 live, draft v3, roll back to v1, then v3's check passes: v1 stays live
+    let t = setup(true).await;
+    let (code, _) = made(&t, vspec()).await;
+    let (_, key) = joined(&t, &code, "Ann").await;
+    let v1 = live(&t, &code, vspec(), "one").await;
+    let v2 = live(&t, &code, vspec(), "two").await;
+    let v3 = draft(&t, &code, vspec(), "three").await.unwrap();
+    assert_eq!(t.state.db.pocket_app_version(&code, v3).await.unwrap().unwrap().based_on, Some(v2), "drafted from the live v2");
+    assert_eq!(versions::rollback(&t.state, &code, Some(v2)).await.unwrap(), v1);
+    let (text, err) = after_check(&t, &code, v3).await;
+    assert!(!err, "{text}");
+    assert_eq!(
+        text,
+        format!(
+            "Check passed for version {v3}. But the live version changed since version {v3} was drafted (version {v1} is live now, after a \
+             roll back or a newer edit), so nothing went live. Tell the person in one plain line that version {v3} passed its check but \
+             isn't live, and publish it only if they ask for this change again."
+        )
+    );
+    assert_eq!(text, format!("Check passed for version {v3}. {}", pocket_make_tool::live_moved_line(v3, v1)));
+    let list = r_list(&t, &code).await;
+    assert_eq!(state_of(&list, v1), "live", "the rollback holds");
+    assert_eq!(state_of(&list, v3), "passed", "it passed, it just didn't go live");
+    assert_eq!(state_of(&list, v2), "failed");
+    assert_eq!(view_app_version(&guest_state(&t, &code, &key).await), json!(v1));
+    assert_eq!(doc(&t, &code, v3, "phone").await.0, StatusCode::NOT_FOUND);
+    // publish is unchanged: if the person asks for the change again, it goes live
+    versions::go_live(&t.state, &code, v3).await.unwrap();
+    assert_eq!(view_app_version(&guest_state(&t, &code, &key).await), json!(v3));
+}
+
+#[tokio::test]
+async fn an_older_draft_never_replaces_a_newer_live_version() {
+    // (b) v2 and v3 both drafted off v1; v3's check goes live, then v2's passes: v3 stays live
+    let t = setup(true).await;
+    let (code, _) = made(&t, vspec()).await;
+    let v1 = live(&t, &code, vspec(), "one").await;
+    let v2 = draft(&t, &code, vspec(), "two").await.unwrap();
+    let v3 = draft(&t, &code, vspec(), "three").await.unwrap();
+    let (text, err) = after_check(&t, &code, v3).await;
+    assert!(!err && text.contains(&format!("It's live now in place of version {v1}")), "{text}");
+    let (text, err) = after_check(&t, &code, v2).await;
+    assert!(!err, "{text}");
+    assert_eq!(text, format!("Check passed for version {v2}. {}", pocket_make_tool::live_moved_line(v2, v3)));
+    let list = r_list(&t, &code).await;
+    assert_eq!((state_of(&list, v3), state_of(&list, v2), state_of(&list, v1)), ("live".into(), "passed".into(), "retired".into()));
+    assert_eq!(t.state.db.pocket_app_live_version(&code).await.unwrap(), Some(v3));
+}
+
+#[tokio::test]
+async fn the_normal_edit_still_goes_live_by_itself() {
+    // (c) v1 live, draft v2, its check passes: v2 is live, v1 retired, Roll back is offered
+    let t = setup(true).await;
+    let (code, _) = made(&t, vspec()).await;
+    let (_, key) = joined(&t, &code, "Ann").await;
+    let v1 = live(&t, &code, vspec(), "one").await;
+    assert_eq!(t.state.db.pocket_app_version(&code, v1).await.unwrap().unwrap().based_on, None, "nothing was live when v1 was drafted");
+    let v2 = draft(&t, &code, vspec(), "two").await.unwrap();
+    assert_eq!(t.state.db.pocket_app_version(&code, v2).await.unwrap().unwrap().based_on, Some(v1));
+    let (text, err) = after_check(&t, &code, v2).await;
+    assert!(!err, "{text}");
+    assert_eq!(
+        text,
+        format!(
+            "Check passed for version {v2}. It's live now in place of version {v1}: guests see the change on their next screen, and the \
+             person can go back to version {v1} with Roll back, under Versions on the app's card. Tell the person in one line what \
+             changed, in their words."
+        )
+    );
+    let list = r_list(&t, &code).await;
+    assert_eq!((state_of(&list, v2), state_of(&list, v1)), ("live".into(), "retired".into()));
+    assert_eq!(view_app_version(&guest_state(&t, &code, &key).await), json!(v2));
+    // With nothing live, a passed check still leaves going live to publish
+    let (code2, _) = made(&t, vspec()).await;
+    let first = draft(&t, &code2, vspec(), "first").await.unwrap();
+    let (text, err) = after_check(&t, &code2, first).await;
+    assert!(!err && text.ends_with(&format!("Next, call pocket_make with {{\"action\": \"publish\", \"code\": \"{code2}\", \"version\": {first}}}.")), "{text}");
+    assert_eq!(t.state.db.pocket_app_live_version(&code2).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_row_from_before_based_on_keeps_the_old_rule_only_when_newer() {
+    // (d) the upgrade path: a NULL based_on goes live when it's newer than the live version
+    let t = setup(true).await;
+    let (code, _) = made(&t, vspec()).await;
+    let v1 = live(&t, &code, vspec(), "one").await;
+    let v2 = draft(&t, &code, vspec(), "two").await.unwrap();
+    forget_based_on(&t, &code, v2).await;
+    assert_eq!(t.state.db.pocket_app_version(&code, v2).await.unwrap().unwrap().based_on, None);
+    let (text, err) = after_check(&t, &code, v2).await;
+    assert!(!err && text.contains(&format!("It's live now in place of version {v1}")), "{text}");
+    assert_eq!(t.state.db.pocket_app_live_version(&code).await.unwrap(), Some(v2));
+    // ...and stays passed when it's older than the live one
+    let v3 = draft(&t, &code, vspec(), "three").await.unwrap();
+    let v4 = live(&t, &code, vspec(), "four").await;
+    forget_based_on(&t, &code, v3).await;
+    let (text, err) = after_check(&t, &code, v3).await;
+    assert!(!err, "{text}");
+    assert_eq!(text, format!("Check passed for version {v3}. {}", pocket_make_tool::live_moved_line(v3, v4)));
+    assert_eq!(t.state.db.pocket_app_live_version(&code).await.unwrap(), Some(v4));
+}
+
+#[tokio::test]
+async fn the_based_on_column_is_added_to_an_older_database() {
+    // An additive migration: a database from before the column gets it, old rows stay NULL
+    let tmp = tempdir().unwrap();
+    let data = tmp.path().join("data");
+    drop(Database::init(&data).await.unwrap());
+    let url = format!("sqlite://{}", data.join("kwnt.db").display());
+    let pool = SqlitePoolOptions::new().max_connections(1).connect(&url).await.unwrap();
+    sqlx::query("ALTER TABLE pocket_app_versions DROP COLUMN based_on").execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO pocket_app_versions (pocket_code, version, spec, state, created_at) VALUES ('OLDAPP', 1, '{}', 'live', '2026-12-01T00:00:00Z')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    let db = Database::init(&data).await.unwrap();
+    let row = db.pocket_app_version("OLDAPP", 1).await.unwrap().unwrap();
+    assert_eq!((row.state.as_str(), row.based_on), ("live", None));
+    drop(db);
+    // Running it again changes nothing
+    let db = Database::init(&data).await.unwrap();
+    assert_eq!(db.pocket_app_version("OLDAPP", 1).await.unwrap().unwrap().based_on, None);
 }
 
 async fn rollback_post(t: &T, code: &str, body: Option<Value>) -> Res {
