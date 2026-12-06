@@ -117,9 +117,9 @@ const LED: Record<Phase, 'run' | 'bad' | 'warn' | 'ok' | 'off'> = {
 };
 
 const ROW =
-  'flex w-full max-w-[860px] min-h-11 sm:min-h-10 items-center gap-2.5 rounded-xl border px-3 py-2 text-left text-meta max-sm:text-[13px] max-sm:leading-[18px] outline-none transition-colors duration-[120ms] motion-reduce:transition-none focus-visible:ring-2 focus-visible:ring-sky-400 focus-visible:ring-offset-2 focus-visible:ring-offset-surface-main';
+  'flex w-full max-w-[860px] min-h-11 sm:min-h-10 items-center gap-2.5 rounded-xl border px-3 py-2 text-left text-meta max-sm:text-ui max-sm:leading-[18px] outline-none transition-colors duration-[120ms] motion-reduce:transition-none focus-visible:ring-2 focus-visible:ring-sky-400 focus-visible:ring-offset-2 focus-visible:ring-offset-surface-main';
 const PLAIN = 'border-hairline bg-surface-main text-zinc-300 hover:border-hairline-strong hover:bg-surface-raised';
-const AMBER = 'border-amber-500/30 bg-amber-950/20 text-zinc-200 hover:bg-amber-950/30';
+const AMBER = 'border-warn/30 bg-warn-soft/20 text-zinc-200 hover:bg-warn-soft/30';
 
 export interface PrepushPointersProps {
   cards: Card[];
@@ -186,7 +186,7 @@ export const PrepushPointers: React.FC<PrepushPointersProps> = ({ cards, memberI
             <span
               className={`min-w-0 flex-1 [overflow-wrap:anywhere] max-sm:line-clamp-2${phase === 'P0' || phase === 'UN' ? ' text-zinc-500' : ''}`}
             >
-              {p4 && <span className="kw-chip kw-chip-warn mr-1.5 !py-0 !px-2 align-[1px] !text-[11px] !leading-4">Needs you</span>}
+              {p4 && <span className="kw-chip kw-chip-warn mr-1.5 !py-0 !px-2 align-[1px] !text-meta !leading-4">Needs you</span>}
               {pointerParts(c, bot).map((part, i) =>
                 part.t === 'bot' ? (
                   <span key={i} className="font-semibold text-zinc-100">

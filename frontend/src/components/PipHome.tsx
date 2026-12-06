@@ -171,7 +171,7 @@ function PipPeek({ guide, phone, latest, latestLine, busy, emptyScreen, onWhatsN
     peek.kind === 'update'
       ? `kwant ${latest} is here.${latestLine ? ` ${asSentence(latestLine)}` : ''}`
       : 'Nothing here yet. Want me to show you how to start?';
-  const btn = `inline-flex items-center rounded-lg px-3 text-[13px] font-medium ${phone ? 'min-h-[44px]' : 'h-8'}`;
+  const btn = `inline-flex items-center rounded-lg px-3 text-ui font-medium ${phone ? 'min-h-[44px]' : 'h-8'}`;
   return (
     <div
       role="status"
@@ -181,8 +181,8 @@ function PipPeek({ guide, phone, latest, latestLine, busy, emptyScreen, onWhatsN
       }`}
     >
       <div className="flex items-start gap-2">
-        <p className="flex-1 text-[13px] leading-5 text-zinc-100">{line}</p>
-        <button type="button" aria-label="Dismiss" onClick={done} className="-m-1 grid h-8 w-8 shrink-0 place-items-center rounded-lg text-zinc-400 hover:bg-white/5 hover:text-zinc-100">
+        <p className="flex-1 text-ui leading-5 text-zinc-100">{line}</p>
+        <button type="button" aria-label="Dismiss" onClick={done} className="-m-1 grid h-8 w-8 shrink-0 place-items-center rounded-lg text-zinc-400 hover:bg-ink/5 hover:text-zinc-100">
           <X size={16} aria-hidden="true" />
         </button>
       </div>
@@ -193,7 +193,7 @@ function PipPeek({ guide, phone, latest, latestLine, busy, emptyScreen, onWhatsN
           </button>
         )}
         {(!phone || peek.kind === 'empty') && (
-          <button type="button" className={`${btn} text-zinc-200 hover:bg-white/5`} onClick={() => { done(); openGuidePanel('nook'); }}>
+          <button type="button" className={`${btn} text-zinc-200 hover:bg-ink/5`} onClick={() => { done(); openGuidePanel('nook'); }}>
             Ask Pip
           </button>
         )}
@@ -230,25 +230,25 @@ function PipMenu({ phone, onOpenChat, onClose, className = '' }: { phone: boolea
     const i = items.indexOf(document.activeElement as HTMLElement);
     items[(i + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length]?.focus();
   };
-  const item = `flex w-full flex-col items-start justify-center rounded-lg px-3 text-left hover:bg-white/5 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-sky-300 ${phone ? 'min-h-[44px] py-1.5' : 'min-h-[36px] py-1'}`;
-  const sub = 'text-[12px] leading-4 text-zinc-400';
+  const item = `flex w-full flex-col items-start justify-center rounded-lg px-3 text-left hover:bg-ink/5 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-sky-300 ${phone ? 'min-h-[44px] py-1.5' : 'min-h-[36px] py-1'}`;
+  const sub = 'text-meta leading-4 text-zinc-400';
   return (
     <div ref={ref} role="menu" aria-label="Pip" onKeyDown={onKey} data-pip-menu className={`z-40 w-[292px] max-w-[calc(100vw-24px)] rounded-[14px] border border-hairline-strong bg-surface-overlay p-1.5 shadow-raised ${className}`}>
       <button type="button" role="menuitem" className={item} onClick={() => { onClose(); onOpenChat(); }}>
-        <span className="text-[13px] text-zinc-100">Open the full chat with Pip</span>
+        <span className="text-ui text-zinc-100">Open the full chat with Pip</span>
       </button>
       <button type="button" role="menuitemcheckbox" aria-checked={noPeek} className={item} onClick={() => { setPeeksOff(!noPeek); onClose(); }}>
-        <span className="text-[13px] text-zinc-100">{noPeek ? 'Peek after updates again' : 'Stop peeking after updates'}</span>
+        <span className="text-ui text-zinc-100">{noPeek ? 'Peek after updates again' : 'Stop peeking after updates'}</span>
         <span className={sub}>{phone ? 'What’s new still shows in Space' : 'What’s new still shows in Settings'}</span>
       </button>
       {hidden ? (
         <button type="button" role="menuitem" className={item} onClick={() => { setPipHidden(false); onClose(); }}>
-          <span className="text-[13px] text-zinc-100">{phone ? 'Show Pip here' : 'Show Pip in the sidebar'}</span>
+          <span className="text-ui text-zinc-100">{phone ? 'Show Pip here' : 'Show Pip in the sidebar'}</span>
           <span className={sub}>{phone ? 'Back on the tab bar' : 'Back at the bottom of the sidebar'}</span>
         </button>
       ) : (
         <button type="button" role="menuitem" className={item} onClick={() => { setPipHidden(true); closeGuidePanel(); onClose(); }}>
-          <span className="text-[13px] text-zinc-100">{phone ? 'Hide Pip from here' : 'Hide Pip from the sidebar'}</span>
+          <span className="text-ui text-zinc-100">{phone ? 'Hide Pip from here' : 'Hide Pip from the sidebar'}</span>
           <span className={sub}>Still behind every “?”</span>
         </button>
       )}
@@ -264,7 +264,7 @@ function PipMenu({ phone, onOpenChat, onClose, className = '' }: { phone: boolea
           setUi({ confirm: true, panel: null });
         }}
       >
-        <span className="text-[13px] text-bad">Remove Pip…</span>
+        <span className="text-ui text-bad">Remove Pip…</span>
         <span className={sub}>Asks first. Pip won't come back.</span>
       </button>
     </div>
@@ -309,8 +309,8 @@ export function PipNook(props: PipHomeProps) {
         >
           <PipFace guide={guide} state={state} size={36} />
           <span className="min-w-0">
-            <span className="block text-[14px] font-semibold leading-5 text-zinc-100">{name}</span>
-            <span className={`block truncate text-[12px] leading-4 ${LABEL_TONE[state]}`}>{pipLabel(state, progress)}</span>
+            <span className="block text-ui font-semibold leading-5 text-zinc-100">{name}</span>
+            <span className={`block truncate text-meta leading-4 ${LABEL_TONE[state]}`}>{pipLabel(state, progress)}</span>
           </span>
         </button>
         <button
@@ -320,7 +320,7 @@ export function PipNook(props: PipHomeProps) {
           aria-expanded={menu === 'nook'}
           data-pip-menu-button
           onClick={() => setUi({ menu: menu === 'nook' ? null : 'nook' })}
-          className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-zinc-400 hover:bg-white/5 hover:text-zinc-100"
+          className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-zinc-400 hover:bg-ink/5 hover:text-zinc-100"
         >
           <MoreHorizontal size={18} aria-hidden="true" />
         </button>
@@ -466,19 +466,19 @@ function GuideConversation({ guide, screen, phone, version }: { guide: GuideInfo
           <div className="space-y-3">
             {recent.map((m) =>
               m.sender_role === 'user' ? (
-                <div key={m.id} className="ml-auto w-fit max-w-[85%] rounded-[14px] rounded-br-[4px] bg-sky-800/60 px-3 py-2 text-[14px] leading-5 text-zinc-100">
+                <div key={m.id} className="ml-auto w-fit max-w-[85%] rounded-[14px] rounded-br-[4px] bg-sky-800/60 px-3 py-2 text-ui leading-5 text-zinc-100">
                   {m.text}
                 </div>
               ) : (
                 <div key={m.id} className="flex items-start gap-2">
                   <ModernAvatar role="guide" name={guide.name ?? 'Pip'} kwantId={id} size={28} modelBadge={false} face="plain" />
-                  <div className="min-w-0 flex-1 rounded-[14px] rounded-tl-[4px] border border-hairline bg-surface-raised px-3 py-2 text-[14px] leading-5 text-zinc-100">
+                  <div className="min-w-0 flex-1 rounded-[14px] rounded-tl-[4px] border border-hairline bg-surface-raised px-3 py-2 text-ui leading-5 text-zinc-100">
                     <MarkdownRenderer content={m.text} />
                   </div>
                 </div>
               ),
             )}
-            {thinking && <p className="text-[12px] text-sky-200">Reading the manual…</p>}
+            {thinking && <p className="text-meta text-sky-200">Reading the manual…</p>}
           </div>
         )}
         <div className={`flex flex-col gap-2 ${recent.length ? 'mt-4' : ''}`} data-guide-chips>
@@ -492,7 +492,7 @@ function GuideConversation({ guide, screen, phone, version }: { guide: GuideInfo
                 fieldRef.current?.focus({ preventScroll: true });
                 void send(q);
               }}
-              className={`w-fit max-w-full rounded-full border border-sky-800 bg-sky-500/10 px-3.5 text-left text-[13px] text-sky-200 hover:bg-sky-500/20 disabled:opacity-50 ${phone ? 'min-h-[44px]' : 'min-h-[34px]'}`}
+              className={`w-fit max-w-full rounded-full border border-sky-800 bg-sky-500/10 px-3.5 text-left text-ui text-sky-200 hover:bg-sky-500/20 disabled:opacity-50 ${phone ? 'min-h-[44px]' : 'min-h-[34px]'}`}
             >
               {q}
             </button>
@@ -506,7 +506,7 @@ function GuideConversation({ guide, screen, phone, version }: { guide: GuideInfo
           void send(text);
         }}
       >
-        {error && <p role="alert" className="mb-1.5 text-[12px] text-bad">{error}</p>}
+        {error && <p role="alert" className="mb-1.5 text-meta text-bad">{error}</p>}
         <div className="flex items-center gap-2 rounded-[12px] border border-hairline-strong bg-surface-main pl-3 pr-1.5 focus-within:border-sky-700">
           <input
             ref={fieldRef}
@@ -514,13 +514,13 @@ function GuideConversation({ guide, screen, phone, version }: { guide: GuideInfo
             onChange={(e) => setText(e.target.value)}
             placeholder="Ask anything about kwant…"
             aria-label="Ask Pip"
-            className={`min-w-0 flex-1 bg-transparent text-[14px] text-zinc-100 placeholder:text-zinc-500 focus:outline-none ${phone ? 'h-11' : 'h-10'}`}
+            className={`min-w-0 flex-1 bg-transparent text-ui text-zinc-100 placeholder:text-zinc-500 focus:outline-none ${phone ? 'h-11' : 'h-10'}`}
           />
           <button type="submit" aria-label="Send" disabled={!text.trim() || sending} className="grid h-8 w-8 place-items-center rounded-lg bg-sky-700 text-zinc-50 disabled:opacity-40">
             <ArrowUp size={16} aria-hidden="true" />
           </button>
         </div>
-        <p className="mt-1.5 text-[11.5px] text-zinc-500">Answers come from the kwant{version ? ` ${version}` : ''} manual on this computer.</p>
+        <p className="mt-1.5 text-meta text-zinc-500">Answers come from the kwant{version ? ` ${version}` : ''} manual on this computer.</p>
       </form>
     </>
   );
@@ -549,8 +549,8 @@ function GuidePanel({ guide, phone, screen, version, onOpenChat, from }: GuideLa
     <div className="flex shrink-0 items-center gap-2.5 border-b border-hairline px-4 py-3">
       <ModernAvatar role="guide" name={name} kwantId={guide.id ?? undefined} size={36} modelBadge={false} />
       <div className="min-w-0 flex-1">
-        <h2 className="text-[15px] font-bold leading-5 text-zinc-100">{name}</h2>
-        <p className="truncate text-[12px] leading-4 text-zinc-400">About: {screen.path.join(' › ') || 'kwant'}</p>
+        <h2 className="text-body font-bold leading-5 text-zinc-100">{name}</h2>
+        <p className="truncate text-meta leading-4 text-zinc-400">About: {screen.path.join(' › ') || 'kwant'}</p>
       </div>
       <div className="relative">
         <button
@@ -560,13 +560,13 @@ function GuidePanel({ guide, phone, screen, version, onOpenChat, from }: GuideLa
           aria-expanded={menu === 'panel'}
           data-pip-menu-button
           onClick={() => setUi({ menu: menu === 'panel' ? null : 'panel' })}
-          className={`grid place-items-center rounded-lg text-zinc-400 hover:bg-white/5 hover:text-zinc-100 ${phone ? 'h-11 w-11' : 'h-8 w-8'}`}
+          className={`grid place-items-center rounded-lg text-zinc-400 hover:bg-ink/5 hover:text-zinc-100 ${phone ? 'h-11 w-11' : 'h-8 w-8'}`}
         >
           <MoreHorizontal size={18} aria-hidden="true" />
         </button>
         {menu === 'panel' && <PipMenu phone={phone} onOpenChat={() => { closeGuidePanel(); onOpenChat(); }} onClose={() => setUi({ menu: null })} className="absolute right-0 top-[calc(100%+8px)]" />}
       </div>
-      <button type="button" aria-label="Close" onClick={closeGuidePanel} className={`grid place-items-center rounded-lg text-zinc-400 hover:bg-white/5 hover:text-zinc-100 ${phone ? 'h-11 w-11' : 'h-8 w-8'}`}>
+      <button type="button" aria-label="Close" onClick={closeGuidePanel} className={`grid place-items-center rounded-lg text-zinc-400 hover:bg-ink/5 hover:text-zinc-100 ${phone ? 'h-11 w-11' : 'h-8 w-8'}`}>
         <X size={18} aria-hidden="true" />
       </button>
     </div>
@@ -584,20 +584,20 @@ function GuidePanel({ guide, phone, screen, version, onOpenChat, from }: GuideLa
     >
       {phone && <div className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-zinc-600" aria-hidden="true" />}
       {header}
-      <p className="shrink-0 px-4 pt-2 text-[12px] text-zinc-400">Pip sees which screen you're on, nothing else.</p>
+      <p className="shrink-0 px-4 pt-2 text-meta text-zinc-400">Pip sees which screen you're on, nothing else.</p>
       <GuideConversation guide={guide} screen={screen} phone={phone} version={version} />
     </div>
   );
   if (!phone) return panel;
   return (
     <>
-      <div className="fixed inset-0 z-50 bg-black/60" aria-hidden="true" onClick={closeGuidePanel} />
+      <div className="fixed inset-0 z-50 bg-scrim" aria-hidden="true" onClick={closeGuidePanel} />
       {panel}
     </>
   );
 }
 
-const DIALOG_BTN = 'min-h-[40px] rounded-lg px-4 text-[14px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-300';
+const DIALOG_BTN = 'min-h-[40px] rounded-lg px-4 text-ui focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-300';
 
 function RemovePipDialog({ name, onRemove }: { name: string; onRemove: () => Promise<string | null> }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -620,14 +620,14 @@ function RemovePipDialog({ name, onRemove }: { name: string; onRemove: () => Pro
     else setUi({ confirm: false, panel: null, menu: null });
   };
   return (
-    <div className="fixed inset-0 z-[60] grid place-items-center bg-black/60 p-4">
+    <div className="fixed inset-0 z-[60] grid place-items-center bg-scrim p-4">
       <div ref={ref} role="alertdialog" aria-modal="true" aria-labelledby="pip-remove-title" aria-describedby="pip-remove-text" tabIndex={-1} className="w-full max-w-[400px] rounded-2xl border border-hairline-strong bg-surface-overlay p-5 shadow-raised">
-        <h2 id="pip-remove-title" className="text-[16px] font-semibold text-zinc-100">Remove {name}?</h2>
-        <p id="pip-remove-text" className="mt-1.5 text-[14px] leading-5 text-zinc-300">It won't come back, and your chats with {name} are deleted too.</p>
-        {error && <p role="alert" className="mt-2 text-[13px] text-bad">{error}</p>}
+        <h2 id="pip-remove-title" className="text-body font-semibold text-zinc-100">Remove {name}?</h2>
+        <p id="pip-remove-text" className="mt-1.5 text-ui leading-5 text-zinc-300">It won't come back, and your chats with {name} are deleted too.</p>
+        {error && <p role="alert" className="mt-2 text-ui text-bad">{error}</p>}
         <div className="mt-4 flex justify-end gap-2">
-          <button type="button" data-cancel onClick={close} className={`${DIALOG_BTN} border border-hairline-strong text-zinc-100 hover:bg-white/5`}>Keep {name}</button>
-          <button type="button" disabled={busy} onClick={() => void go()} className={`${DIALOG_BTN} bg-rose-600 font-medium text-white hover:bg-rose-700 disabled:opacity-60`} data-pip-remove>
+          <button type="button" data-cancel onClick={close} className={`${DIALOG_BTN} border border-hairline-strong text-zinc-100 hover:bg-ink/5`}>Keep {name}</button>
+          <button type="button" disabled={busy} onClick={() => void go()} className={`${DIALOG_BTN} bg-bad-soft font-medium text-bad hover:bg-bad/25 disabled:opacity-60`} data-pip-remove>
             {busy ? 'Removing…' : `Remove ${name}`}
           </button>
         </div>

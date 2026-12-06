@@ -77,7 +77,7 @@ export const ComposerPlusMenu: React.FC<{
           }
         }}
         data-composer-plus
-        className={`${toolClass} rounded-xl flex items-center justify-center flex-shrink-0 transition-colors focus-visible:outline focus-visible:outline-2 ${open ? 'bg-white/[0.08] text-zinc-50' : ''}`}
+        className={`${toolClass} rounded-xl flex items-center justify-center flex-shrink-0 transition-colors focus-visible:outline focus-visible:outline-2 ${open ? 'bg-ink/[0.08] text-zinc-50' : ''}`}
       >
         <Plus size={phone ? 20 : 18} aria-hidden="true" className={`transition-transform motion-reduce:transition-none ${open ? 'rotate-45' : ''}`} />
       </button>
@@ -99,7 +99,7 @@ export const ComposerPlusMenu: React.FC<{
               close(false);
               onAttach();
             }}
-            className={`${row} ${phone ? 'min-h-[52px] text-[16px]' : 'min-h-10 text-[14px]'}`}
+            className={`${row} ${phone ? 'min-h-[52px] text-body' : 'min-h-10 text-ui'}`}
           >
             <Paperclip size={18} className="shrink-0 text-zinc-300" aria-hidden="true" />
             Attach files
@@ -116,10 +116,10 @@ export const ComposerPlusMenu: React.FC<{
           >
             <Boxes size={18} className="shrink-0 text-zinc-300" aria-hidden="true" />
             <span className="min-w-0 flex-1">
-              <span className={`flex items-center gap-2 font-semibold ${phone ? 'text-[16px]' : 'text-[14px]'}`}>
+              <span className={`flex items-center gap-2 font-semibold ${phone ? 'text-body' : 'text-ui'}`}>
                 New pocket app <NewTag id="new-pocket-app" />
               </span>
-              <span className={`block truncate text-zinc-400 ${phone ? 'text-[13px]' : 'text-[12px]'}`}>{teaser}</span>
+              <span className={`block truncate text-zinc-400 ${phone ? 'text-ui' : 'text-meta'}`}>{teaser}</span>
             </span>
           </button>
         </div>
