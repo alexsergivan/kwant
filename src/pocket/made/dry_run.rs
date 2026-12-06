@@ -496,7 +496,7 @@ async fn out_of_turn(run: &mut Run<'_>) -> Result<(), String> {
     let Some(other) = run.guests.iter().find(|g| g.as_str() != current).cloned() else { return Ok(()) };
     let viewer = Viewer::Guest(other);
     let (name, body) = if let Some(c) = collections::all(spec).into_iter().find(|c| writers(c.write) == Some(true)) {
-        let values = sample(spec, &c, &st, &viewer, 0)?;
+        let values = sample(spec, &c, &st, &viewer, 0, &run.guests)?;
         ("put", json!({ "collection": c.name, "values": values }))
     } else if let Some(a) = config(spec, "answer") {
         let mut body = json!({ "text": "check guess" });
