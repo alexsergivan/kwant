@@ -8,8 +8,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased (0.11.1)
 
+### Fixed
+- Telegram setup says what to do when the token check fails: how many seconds Telegram asks you to wait, to copy the whole token again from BotFather, or to check this computer's connection. When Telegram itself answers with an error, it no longer says your connection is the problem
+- When you've blocked your kwant bot in Telegram, the Telegram card now says so, and how to fix it: open the bot and tap Restart
+
+## Unreleased
+
 ### Changed
-- Ask only when risky asks less: a card comes only for steps that act in your name toward others, cost money or can't be undone. Reading (except secret places such as SSH keys, .env files and kwant's own data), web pages and downloads, any work inside the space, project installs, git clone, fetch and pull, kwant's own tools and connected apps' look-up tools run without one. An OK covers the same step for the rest of that turn; a card nobody answers in 2 minutes lets the bot carry on and end with "Waiting for your OK", and Allow still runs it for 24 hours. "Always allow" on a site, a program or an app's tool now counts in every chat and routine with that bot, and Bot settings › Always allowed takes it back
+- `kwnt --help`, `kwnt serve --help` and `kwnt agents --help` say "kwant" and "bots" instead of "Kwants" and "kwants" (#1221)
 
 ## [Mac 0.11.1] - 2026-12-06
 
@@ -50,6 +56,9 @@ kwant 0.11.0: a new look with a Light theme, a pixel buddy for every bot, a tidi
 
 ### Security
 - Bot-made pocket apps can no longer write to a guest's clipboard or link to a phone, text-message or mail app (tel:, sms:, mailto: and the like); their check refuses such links (#1615)
+
+### Fixed
+- Local models whose chat template needs alternating turns (Mistral/Devstral, Gemma on vLLM, llama.cpp or LM Studio) no longer fail with HTTP 400 in team chats.
 
 ## [Mac 0.10.10] - 2026-12-05
 
