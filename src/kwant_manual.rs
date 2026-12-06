@@ -869,6 +869,41 @@ mod tests {
     }
 
     #[test]
+    fn version_questions_with_add_and_an_open_end() {
+        // Rigel's D2 (pip-smarter qa.md): "added"/"add" with a version is a release question
+        let in_ = |v: &str| versions(&format!("what's new in {v}")).single.map(|e| (e.kind, e.version));
+        for (q, v) in [("what was added in 0.10.3", "0.10.3"), ("what did 0.10.5 add", "0.10.5"), ("What did 0.10.4 bring?", "0.10.4")] {
+            let a = versions(q);
+            assert_eq!(listed(&a), [v], "{q}");
+            assert_eq!(a.single.map(|e| (e.kind, e.version)), in_(v), "{q}");
+            assert!(a.single.is_some() && !a.fixes, "{q}");
+        }
+        // "between X and now/today" is X and everything newer, like "from X"
+        let at = |q: &str| listed(&versions(&eval::relative(q))).join(",");
+        assert_eq!(at("what's new between @3 and now"), eval::relative("@0,@1,@2,@3"));
+        assert_eq!(at("what's new between @3 and now"), at("what's new from @3"));
+        assert_eq!(at("what changed between @2 and today?"), at("what changed from @2"));
+        for q in ["what's new between @3 and now", "what changed between @2 and today?"] {
+            assert!(versions(&eval::relative(q)).single.is_none(), "{q}");
+        }
+        // unchanged answers
+        assert_eq!(at("what's new since @3"), eval::relative("@0,@1,@2"));
+        assert_eq!(at("what changed after @2"), eval::relative("@0,@1"));
+        assert_eq!(at("what's new from @2"), eval::relative("@0,@1,@2"));
+        assert_eq!(at("what's new since @2 until now"), eval::relative("@0,@1"));
+        let one = versions("what's new in 0.10.5");
+        assert_eq!((listed(&one), one.single.map(|e| e.version)), (vec!["0.10.5"], Some(Some("0.10.5"))));
+        assert_eq!(listed(&versions("what's new between 0.10.3 and 0.10.5")), ["0.10.5", "0.10.4", "0.10.3"]);
+        assert!(matches!(version_question("when did split costs arrive?"), VersionAsk::Which(_)));
+        assert!(matches!(version_question("which version added split costs?"), VersionAsk::Which(_)));
+        // "add" with no version is not a version question
+        for q in ["How do I add a bot?", "what did the bot add to my project?", "Can I add a file now?"] {
+            assert!(matches!(version_question(&q.to_lowercase()), VersionAsk::No), "{q}");
+            assert!(!matches!(find(q, None, |_| true), Answer::Versions(_)), "{q}");
+        }
+    }
+
+    #[test]
     fn several_matches_and_maybe() {
         match find("How do I delete a bot?", None, |_| true) {
             Answer::Found(m) => {
