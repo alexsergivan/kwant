@@ -1,10 +1,15 @@
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { Archive, Check, Loader2, Plus, RotateCcw, Settings, X, AlertTriangle, KeyRound } from 'lucide-react';
+import { Archive, Check, Loader2, Plus, RotateCcw, Settings, X, AlertTriangle, KeyRound, Server } from 'lucide-react';
+import { NewTag } from './NewTag';
+import { inDesktopApp } from '../externalLinks';
+import { moveDialog, serverForUrl, shortHost } from '../spaceMove';
+import { MovedInCard, useMoveServers } from './SpaceMoveBits';
 import { playSfx } from '../audio/chiptune';
 import {
   SPACE_COLORS,
   SPACE_ICONS,
   Space,
+  type SpaceCounts,
   firstUnusedColor,
   spaceColor,
   spaceIcon,
@@ -317,9 +322,11 @@ interface SwitcherProps {
   onClose: () => void;
   /** Bottom sheet on phones. */
   sheet?: boolean;
+  /** The current space's counts as its header shows them (without the guide), so the header and this list agree. */
+  currentCounts?: SpaceCounts;
 }
 
-export const SpaceSwitcher: React.FC<SwitcherProps> = ({ spaces, currentId, onSwitch, onCreate, onOpenSpaceSettings, onOpenArchived, onClose, sheet }) => {
+export const SpaceSwitcher: React.FC<SwitcherProps> = ({ spaces, currentId, onSwitch, onCreate, onOpenSpaceSettings, onOpenArchived, onClose, sheet, currentCounts }) => {
   const ref = useRef<HTMLDivElement>(null);
   const current = spaces.find((s) => s.id === currentId);
   useEffect(() => {
@@ -340,6 +347,19 @@ export const SpaceSwitcher: React.FC<SwitcherProps> = ({ spaces, currentId, onSw
   }, [onClose, sheet]);
 
   const item = 'w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left text-meta transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400';
+  // away-p1b: where a moved space runs. On the Mac: the server it went to; on the server (phone): this server.
+  const servers = useMoveServers(spaces.some((s) => s.moved));
+  const here = typeof location !== 'undefined' ? shortHost(location.hostname) : 'this server';
+  const runsOn = (s: Space): string | null =>
+    s.moved ? serverForUrl(servers ?? [], s.moved.server_url).name : s.moved_in ? here : null;
+  const second = (s: Space) => {
+    const where = runsOn(s);
+    const counts = s.id === currentId && currentCounts ? currentCounts : s.counts;
+    if (!where) return spaceSummary(counts);
+    const n = counts?.bots ?? 0;
+    return `${n} ${n === 1 ? 'bot' : 'bots'}, runs on ${where}`;
+  };
+  const canMove = !!current && !current.moved && inDesktopApp();
   const list = (
     <div ref={ref} role="menu" aria-label="Switch space" className="space-y-0.5">
       {spaces.map((s) => {
@@ -359,7 +379,7 @@ export const SpaceSwitcher: React.FC<SwitcherProps> = ({ spaces, currentId, onSw
             <SpaceTile space={s} size={28} />
             <span className="flex-1 min-w-0">
               <span className="block font-medium truncate">{s.name}</span>
-              <span className="block text-meta text-zinc-500 truncate" title={spaceSummaryTitle(s.counts)}>{spaceSummary(s.counts)}</span>
+              <span className="block text-meta text-zinc-500 truncate" title={runsOn(s) ? second(s) : spaceSummaryTitle(s.counts)} data-space-second>{second(s)}</span>
             </span>
             {!active && (s.counts?.unread ?? 0) > 0 && (
               <span className="min-w-[18px] px-1.5 py-px rounded-full bg-bad-soft text-bad text-meta font-semibold text-center">{badge(s.counts.unread)}</span>
@@ -377,6 +397,25 @@ export const SpaceSwitcher: React.FC<SwitcherProps> = ({ spaces, currentId, onSw
           <Settings size={15} aria-hidden="true" /> {current.name} settings
         </button>
       )}
+      {canMove && (
+        <button
+          type="button"
+          role="menuitem"
+          data-space-move
+          onClick={() => {
+            onClose();
+            moveDialog.open({ spaceId: current.id, from: 'menu' });
+          }}
+          className={`${item} min-h-[44px] text-zinc-300 hover:bg-zinc-800/60`}
+        >
+          <Server size={15} aria-hidden="true" className="shrink-0 text-accent-ink" />
+          <span className="min-w-0 flex-1">
+            <span className="block font-medium">Keep running while this Mac is off</span>
+            <span className="block text-meta text-muted">Move it to your kwant server</span>
+          </span>
+          <NewTag id="space-move" className="shrink-0" />
+        </button>
+      )}
       <button type="button" role="menuitem" onClick={() => { onClose(); onOpenArchived(); }} className={`${item} text-zinc-300 hover:bg-zinc-800/60`}>
         <Archive size={15} aria-hidden="true" /> Archived spaces
       </button>
@@ -390,11 +429,12 @@ export const SpaceSwitcher: React.FC<SwitcherProps> = ({ spaces, currentId, onSw
           <div className="mx-auto mb-2 h-1 w-10 rounded-full bg-zinc-700" aria-hidden="true" />
           <p className="px-2.5 pb-2 text-meta font-semibold text-zinc-500">Spaces</p>
           {list}
+          {current?.moved_in && <MovedInCard space={current} server={here} />}
         </div>
       </div>
     );
   }
-  return <div className="absolute left-2 right-2 top-full mt-1 z-40 rounded-xl border border-zinc-700/70 bg-zinc-900 p-1.5 shadow-2xl">{list}</div>;
+  return <div className="absolute left-2 w-[300px] top-full mt-1 z-40 rounded-xl border border-zinc-700/70 bg-zinc-900 p-1.5 shadow-2xl">{list}</div>;
 };
 
 // ---------------------------------------------------------------------------

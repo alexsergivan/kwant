@@ -79,6 +79,8 @@ pub async fn run(mut config: Config, shutdown: impl Future<Output = ()>) -> Resu
     crate::server::missions::watch::resume_after_restart(&state).await;
     crate::server::missions::verifier::resume_after_restart(&state).await;
     crate::server::missions::foundry::resume_after_restart(&state).await;
+    // Away P1b: a move this kwant was running when it stopped lifts its hold before routines run
+    crate::server::space_move_relay::recover_after_restart(&state).await;
     crate::server::scheduler::spawn_background(state.clone(), cancel.clone());
     // Show it once: stop recordings a restart cut off, then purge steps and expire recordings
     crate::server::show_once::spawn_sweeper(state.clone(), cancel.clone());
