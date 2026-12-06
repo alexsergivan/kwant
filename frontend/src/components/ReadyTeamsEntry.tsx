@@ -97,12 +97,12 @@ export const SuggestMembersButton: React.FC<{
             { onCancel: onShow, onDone },
           );
         }}
-        className={`inline-flex items-center gap-1.5 ${phone ? 'min-h-11' : 'min-h-8'} px-3 rounded-lg border border-sky-300/35 bg-sky-300/[.08] text-[12.5px] font-medium text-sky-300 hover:bg-sky-300/[.14] ${FOCUS}`}
+        className={`inline-flex items-center gap-1.5 ${phone ? 'min-h-11' : 'min-h-8'} px-3 rounded-lg border border-sky-300/35 bg-sky-300/[.08] text-meta font-medium text-sky-300 hover:bg-sky-300/[.14] ${FOCUS}`}
       >
         <ScanSearch size={14} aria-hidden="true" />
         {team ? 'Suggest members' : 'Suggest members from the code'}
       </button>
-      <p className="mt-1 text-[11px] text-zinc-400">
+      <p className="mt-1 text-meta text-zinc-400">
         {team ? `Finds roles @${team.name} doesn’t have yet, from file names and manifests.` : 'Reads file names and manifests only. No model, about 10 seconds.'}
       </p>
     </div>

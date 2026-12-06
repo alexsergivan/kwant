@@ -181,7 +181,7 @@ test('phone: the Copy slot turns into the chip in its own box; still a button; s
   assert.equal(chip.tagName, 'BUTTON', 'still a button');
   assert.equal(chip.dataset.copiedChip, 'yes');
   assert.ok(chip.classList.contains('kw-chip') && chip.classList.contains('kw-chip-ok'));
-  for (const c of ['min-h-[52px]', 'rounded-xl', 'justify-center', 'text-[16px]', 'flex-1']) assert.ok(chip.classList.contains(c), c);
+  for (const c of ['min-h-[52px]', 'rounded-xl', 'justify-center', 'text-body', 'flex-1']) assert.ok(chip.classList.contains(c), c);
   assert.equal(chip.textContent.trim(), 'Copied');
   const live = $('[data-copied]');
   assert.ok(live.classList.contains('sr-only'), 'announcement is sr-only on phone');

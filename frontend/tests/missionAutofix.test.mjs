@@ -165,7 +165,7 @@ test('"Waiting on you" counts the same cards as the Needs you column', () => {
   // Eval 10: the server said 0 while 9 failed tasks waited on a fix; the tile follows the column.
   const nine = Array.from({ length: 9 }, (_, i) => failed({ id: `f${i}`, needs_you: [{ kind: 'fix_needed', id: `fl${i}`, text: 'Sign in again.' }] }));
   const ins = { verified_7d: 1, false_success_7d: 7, needs_you_now: 0, blocked_now: 0, tokens_7d: 0, tokens_per_verified_7d: null };
-  assert.match(ui.insights({ insights: ins, needsYou: m.needsYouCount(nine) }), />Waiting on you<\/dt><dd class="[^"]*text-amber-300[^"]*">9</);
+  assert.match(ui.insights({ insights: ins, needsYou: m.needsYouCount(nine) }), />Waiting on you<\/dt><dd class="[^"]*text-warn[^"]*">9</);
   assert.match(ui.insights({ insights: ins }), />Waiting on you<\/dt><dd[^>]*>0</, 'without the board it falls back to the server count');
 });
 
@@ -260,7 +260,7 @@ test('a held task says it waits for Run, on the card and in the panel (D10)', ()
   assert.equal(m.cardStatus(task({ state: 'backlog', held_at: '2026-10-27T11:58:00Z' }), names, NOW), 'On hold after restore. Press Run to start it');
   const c = ui.card({ task: t, names, now: NOW, onOpen: noop });
   assert.match(c, /data-held-badge[^>]*><span[^>]*>On hold</);
-  assert.match(c, /text-amber-200[^>]*>On hold after restore/);
+  assert.match(c, /text-warn[^>]*>On hold after restore/);
   const html = ui.detail(detailProps(t, { onRunHeld: noop }));
   assert.match(html, /data-held[\s\S]*On hold after restore[\s\S]*No bot picks it up until you press Run/);
   assert.match(html, /data-run-held[^>]*>[\s\S]*Run</);

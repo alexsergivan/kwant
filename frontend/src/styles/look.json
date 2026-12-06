@@ -1,0 +1,479 @@
+{
+  "name": "kwant Lantern",
+  "version": "1.0.0-draft (Lumi, 2026-12-03)",
+  "notes": "Source of truth for the new look. Colours are per theme; everything else is shared. tokens.css in /home/maus/shared/ship-software-safely/mockup-kit/v2/ is generated from this file (build_css.py). Contrast for every pair: contrast.md.",
+  "font": {
+    "sans": "Inter, system-ui, sans-serif",
+    "mono": "'JetBrains Mono', ui-monospace, monospace",
+    "licences": {
+      "Inter": "SIL Open Font License 1.1",
+      "JetBrains Mono": "SIL Open Font License 1.1",
+      "icons": "Lucide, ISC licence"
+    },
+    "weights": {
+      "regular": 400,
+      "medium": 500,
+      "semibold": 600
+    }
+  },
+  "type": {
+    "_rule": "Six sizes at most. These five are the whole scale. Sentence case everywhere; no uppercase labels.",
+    "meta": {
+      "size": 12,
+      "line": 16,
+      "weight": 500,
+      "tracking": "0",
+      "use": "times, counts, section labels, status-bar figures"
+    },
+    "ui": {
+      "size": 14,
+      "line": 20,
+      "weight": 400,
+      "tracking": "0",
+      "use": "sidebar rows, buttons, status lines, card body"
+    },
+    "body": {
+      "size": 16,
+      "line": 24,
+      "weight": 400,
+      "tracking": "-0.005em",
+      "use": "chat messages, composer, card titles (600)"
+    },
+    "title": {
+      "size": 20,
+      "line": 28,
+      "weight": 600,
+      "tracking": "-0.01em",
+      "use": "page and panel titles"
+    },
+    "display": {
+      "size": 28,
+      "line": 36,
+      "weight": 600,
+      "tracking": "-0.02em",
+      "use": "empty states, the one big question"
+    }
+  },
+  "space": {
+    "1": 4,
+    "2": 8,
+    "3": 12,
+    "4": 16,
+    "5": 20,
+    "6": 24,
+    "8": 32,
+    "10": 40,
+    "12": 48,
+    "_rule": "4 px grid"
+  },
+  "radius": {
+    "xs": 6,
+    "sm": 10,
+    "md": 14,
+    "lg": 20,
+    "xl": 28,
+    "full": 999,
+    "avatar": "32%"
+  },
+  "size": {
+    "rail": 64,
+    "sidebar": 280,
+    "rightPanel": 360,
+    "chatMax": 760,
+    "control": 36,
+    "controlSm": 28,
+    "row": 52,
+    "avatar": [
+      24,
+      32,
+      48,
+      96
+    ]
+  },
+  "shadow": {
+    "light": {
+      "panel": "0 1px 2px rgb(28 24 56 / 0.04), 0 8px 24px -12px rgb(28 24 56 / 0.10)",
+      "float": "0 2px 6px rgb(28 24 56 / 0.06), 0 18px 48px -16px rgb(40 30 110 / 0.22)",
+      "focus": "0 0 0 2px #ffffff, 0 0 0 4px #5b44d4"
+    },
+    "dark": {
+      "panel": "0 1px 0 rgb(255 255 255 / 0.04) inset, 0 12px 32px -16px rgb(0 0 0 / 0.55)",
+      "float": "0 1px 0 rgb(255 255 255 / 0.06) inset, 0 24px 56px -20px rgb(0 0 0 / 0.70)",
+      "focus": "0 0 0 2px #141029, 0 0 0 4px #b3a5ff"
+    }
+  },
+  "blur": {
+    "_rule": "Only on the composer, floating panels (task monitor, palette, menus) and the phone top bar. Off when the person turns blur off or the system asks for reduced transparency: the fill then becomes the solid 'overlay' colour.",
+    "glass": {
+      "backdrop": "blur(18px) saturate(1.4)",
+      "fillLight": "rgba(255,255,255,0.78)",
+      "fillDark": "rgba(27,22,54,0.74)"
+    },
+    "scrim": {
+      "backdrop": "blur(6px)",
+      "fillLight": "rgba(28,24,56,0.28)",
+      "fillDark": "rgba(5,3,14,0.55)"
+    }
+  },
+  "motion": {
+    "_rule": "Reduce motion (setting or system) turns every duration to 0 except opacity fades, which drop to 80 ms. Living avatars stop moving and keep their face.",
+    "duration": {
+      "instant": 80,
+      "quick": 140,
+      "base": 220,
+      "panel": 320,
+      "ambient": 2400
+    },
+    "easing": {
+      "out": "cubic-bezier(0.2, 0.7, 0.2, 1)",
+      "inOut": "cubic-bezier(0.65, 0, 0.35, 1)",
+      "pop": "cubic-bezier(0.34, 1.36, 0.64, 1)"
+    },
+    "use": {
+      "panelOpen": "width/transform, panel, out",
+      "chatHide": "transform + opacity, panel, inOut; the composer lifts into a floating pill with pop",
+      "composerPop": "scale 0.96 -> 1 + opacity, base, pop",
+      "taskChange": "status line cross-fades (quick) and the progress bar eases (base, out)",
+      "avatarBreath": "working avatars bob 1 px every ambient period; a blink every ~5 s",
+      "hover": "background, instant"
+    }
+  },
+  "color": {
+    "light": {
+      "canvas": "#f3f1f9",
+      "panel": "#ffffff",
+      "raised": "#f8f7fc",
+      "sunken": "#efecf7",
+      "overlay": "#ffffff",
+      "hairline": "rgba(30,24,64,0.09)",
+      "borderControl": "#857eab",
+      "ink": "#1c1838",
+      "ink2": "#3a3460",
+      "muted": "#5f5886",
+      "accent": "#5b44d4",
+      "accentHover": "#4d37c0",
+      "onAccent": "#ffffff",
+      "accentSoft": "#eeeaff",
+      "accentInk": "#5340c9",
+      "ok": "#1b7a4c",
+      "okSoft": "#e3f4eb",
+      "working": "#2c5fcf",
+      "workingSoft": "#e7eefd",
+      "warn": "#985000",
+      "warnSoft": "#fcefd9",
+      "bad": "#c22f4b",
+      "badSoft": "#fde7eb",
+      "focus": "#5b44d4"
+    },
+    "dark": {
+      "canvas": "#0c0a1c",
+      "panel": "#141029",
+      "raised": "#1b1636",
+      "sunken": "#100d22",
+      "overlay": "#221c44",
+      "hairline": "rgba(255,255,255,0.08)",
+      "borderControl": "#716aa6",
+      "ink": "#f4f2ff",
+      "ink2": "#d9d5f2",
+      "muted": "#a7a1cd",
+      "accent": "#a593ff",
+      "accentHover": "#b6a8ff",
+      "onAccent": "#140f2e",
+      "accentSoft": "#2a2358",
+      "accentInk": "#b9adff",
+      "ok": "#6fdcae",
+      "okSoft": "#12302a",
+      "working": "#94b5ff",
+      "workingSoft": "#172447",
+      "warn": "#f6c860",
+      "warnSoft": "#33260f",
+      "bad": "#ff9fb0",
+      "badSoft": "#3a1726",
+      "focus": "#b3a5ff"
+    },
+    "bot": {
+      "_rule": "Each bot keeps its kwant palette colour. The avatar tile is the body colour; the face is faceInk. The name next to it always carries the identity, so the tile edge is not a contrast pair; the face on the body is.",
+      "faceInk": "#1b1033",
+      "yellow": "#fdc934",
+      "green": "#3ccf6e",
+      "cyan": "#5ce1ff",
+      "violet": "#a98bff",
+      "blue": "#6d9bff",
+      "coral": "#ff8a7a",
+      "red": "#ff6b6b",
+      "mint": "#9be564"
+    }
+  },
+  "statusLine": {
+    "_rule": "One plain line per bot, coloured word first, then the detail in muted ink.",
+    "working": {
+      "word": "Working",
+      "token": "working",
+      "icon": "loader-circle (spins; static under reduce motion)",
+      "example": "Working · 3/5 · writes the tests"
+    },
+    "waiting": {
+      "word": "Waiting for you",
+      "token": "warn",
+      "icon": "hand",
+      "example": "Waiting for you · approve the plan"
+    },
+    "standing": {
+      "word": "Standing by",
+      "token": "muted",
+      "icon": "circle-dot",
+      "example": "Standing by"
+    },
+    "done": {
+      "word": "Done",
+      "token": "ok",
+      "icon": "check",
+      "example": "Done · size guide mockups"
+    },
+    "stuck": {
+      "word": "Stuck",
+      "token": "bad",
+      "icon": "circle-alert",
+      "example": "Stuck · the supplier site is down"
+    }
+  },
+  "buttons": {
+    "_rule": "Three styles only.",
+    "primary": "accent fill, onAccent text, radius sm, 36 px (28 px small). One per view.",
+    "quiet": "no fill at rest, raised fill on hover, ink2 text; with a borderControl edge when it stands alone",
+    "danger": "bad text on badSoft fill; filled bad only inside a confirm dialog"
+  },
+  "holo": {
+    "rule": "Holo is kwant's signature and only marks earned things: verified/tested, done, picked (the chosen space, avatar or icon), goal kept. Never on Needs you, waiting, failed, warnings, approvals or anything the person still has to act on.",
+    "foil": {
+      "angle": "105deg",
+      "stops": [
+        "#ff6ec7",
+        "#ffd36e",
+        "#7dffb0",
+        "#5ee0ff",
+        "#9b7bff"
+      ],
+      "cycles": 2,
+      "width": "200%",
+      "blend": "multiply",
+      "opacity": {
+        "light": 0.8,
+        "dark": 0.85
+      }
+    },
+    "plate": {
+      "light": "#f4f1ff",
+      "dark": "#f4f1ff",
+      "ink": "#1b1033",
+      "inkPlate": "#e9e4ff",
+      "edge": "#ffffff",
+      "edgeWidth": "2px",
+      "radius": "11px 7px 11px 7px",
+      "radiusSm": "8px 5px 8px 5px",
+      "tilt": "-2deg"
+    },
+    "glint": {
+      "color": "rgba(255,255,255,0.7)",
+      "band": "14%",
+      "blend": "soft-light",
+      "grain": "repeating-linear-gradient(115deg, transparent 0 3px, rgba(255,255,255,0.22) 3px 4px)"
+    },
+    "ring": {
+      "width": {
+        "24": "1.5px",
+        "32": "2px",
+        "48": "2.5px",
+        "tile": "2px"
+      },
+      "gap": "2px",
+      "note": "Foil ring around a picked or done tile: the sticker foil masked to a ring, nothing covers the glyph, so the glyph's own contrast is unchanged. Replaces the status ring when the bot is Done."
+    },
+    "sticker": {
+      "height": 24,
+      "heightSm": 20,
+      "fontSize": "12px (type.meta, weight 700)",
+      "shadow": {
+        "light": "0 1px 0 rgba(28,24,56,.18), 0 4px 10px rgba(28,24,56,.16)",
+        "dark": "0 1px 0 rgba(0,0,0,.3), 0 5px 12px rgba(0,0,0,.35)"
+      }
+    },
+    "motion": {
+      "follow": "pointer moves --mx; foil slides by (50% - mx)/4, glint follows mx; 120ms linear",
+      "drift": "160ms ease.out, once on appear (touch screens)",
+      "sweep": "200ms ease.out, once after a pick",
+      "press": "160ms ease.out scale 1.08 -> 1, once",
+      "ambientOff": "no looping shimmer anywhere",
+      "reduceMotion": "static foil at mx 30%, no drift, sweep or press; the foil itself stays (it is colour, not motion)",
+      "settingOff": "Settings > Look > Shine off: foil becomes a static 3-stop gradient at 60% opacity"
+    },
+    "contrast": "Sticker text is ink #1b1033 on the light plate after the foil multiply: worst stop computed in contrast.md (holo rows)."
+  },
+  "_kwant": "frontend copy of autonomy/new-look/tokens.json (Lumi). Edit here, then run: node scripts/build-look.mjs. Adds ramps and extra.",
+  "ramps": {
+    "_rule": "Tailwind zinc, sky, rose, amber, teal and black per theme. Dark = Lantern dark (rose/amber/teal stay stock). Light = the inverted ramp from Lantern light: text shades flip dark, fills under white stay saturated, dark tints flip pale.",
+    "light": {
+      "rose": {
+        "50": "#4c0519",
+        "100": "#881337",
+        "200": "#881337",
+        "300": "#9f1239",
+        "400": "#be123c",
+        "500": "#e11d48",
+        "600": "#e11d48",
+        "700": "#be123c",
+        "800": "#fecdd3",
+        "900": "#ffe4e6",
+        "950": "#fff1f2"
+      },
+      "amber": {
+        "50": "#451a03",
+        "100": "#78350f",
+        "200": "#78350f",
+        "300": "#92400e",
+        "400": "#92400e",
+        "500": "#b45309",
+        "600": "#b45309",
+        "700": "#92400e",
+        "800": "#fde68a",
+        "900": "#fef3c7",
+        "950": "#fffbeb"
+      },
+      "teal": {
+        "50": "#042f2e",
+        "100": "#134e4a",
+        "200": "#134e4a",
+        "300": "#115e59",
+        "400": "#0f766e",
+        "500": "#0f766e",
+        "600": "#0f766e",
+        "700": "#115e59",
+        "800": "#99f6e4",
+        "900": "#ccfbf1",
+        "950": "#f0fdfa"
+      },
+      "zinc": {
+        "50": "#0f0c24",
+        "100": "#1c1838",
+        "200": "#3a3460",
+        "300": "#4a4472",
+        "400": "#5f5886",
+        "500": "#6b6494",
+        "600": "#857eab",
+        "700": "#c8c3e0",
+        "800": "#e4e1f1",
+        "900": "#f6f5fb",
+        "950": "#ffffff"
+      },
+      "sky": {
+        "50": "#241a6b",
+        "100": "#2c2185",
+        "200": "#3a2ca6",
+        "300": "#4a38bd",
+        "400": "#5340c9",
+        "500": "#6a55dc",
+        "600": "#5b44d4",
+        "700": "#4d37c0",
+        "800": "#d3ccff",
+        "900": "#e4dfff",
+        "950": "#eeeaff"
+      },
+      "black": "#1c1838"
+    },
+    "dark": {
+      "rose": {
+        "50": "#fff1f2",
+        "100": "#ffe4e6",
+        "200": "#fecdd3",
+        "300": "#fda4af",
+        "400": "#fb7185",
+        "500": "#f43f5e",
+        "600": "#e11d48",
+        "700": "#be123c",
+        "800": "#9f1239",
+        "900": "#881337",
+        "950": "#4c0519"
+      },
+      "amber": {
+        "50": "#fffbeb",
+        "100": "#fef3c7",
+        "200": "#fde68a",
+        "300": "#fcd34d",
+        "400": "#fbbf24",
+        "500": "#f59e0b",
+        "600": "#d97706",
+        "700": "#b45309",
+        "800": "#92400e",
+        "900": "#78350f",
+        "950": "#451a03"
+      },
+      "teal": {
+        "50": "#f0fdfa",
+        "100": "#ccfbf1",
+        "200": "#99f6e4",
+        "300": "#5eead4",
+        "400": "#2dd4bf",
+        "500": "#14b8a6",
+        "600": "#0d9488",
+        "700": "#0f766e",
+        "800": "#115e59",
+        "900": "#134e4a",
+        "950": "#042f2e"
+      },
+      "zinc": {
+        "50": "#faf9ff",
+        "100": "#f4f2ff",
+        "200": "#d9d5f2",
+        "300": "#c0bae2",
+        "400": "#a7a1cd",
+        "500": "#8f89bb",
+        "600": "#6f68a0",
+        "700": "#3d3668",
+        "800": "#2a2450",
+        "900": "#1b1636",
+        "950": "#141029"
+      },
+      "sky": {
+        "50": "#f3f1ff",
+        "100": "#e8e4ff",
+        "200": "#d3ccff",
+        "300": "#b9adff",
+        "400": "#a593ff",
+        "500": "#8270f5",
+        "600": "#6c58e0",
+        "700": "#5845bd",
+        "800": "#46379a",
+        "900": "#3a2f7c",
+        "950": "#2a2358"
+      },
+      "black": "#000000"
+    }
+  },
+  "extra": {
+    "_rule": "Names kwant already uses, kept so nothing breaks.",
+    "light": {
+      "hairlineStrong": "rgba(30,24,64,0.16)",
+      "shadowCard": "0 1px 2px rgb(28 24 56 / 0.06)",
+      "shadowRaised": "0 1px 2px rgb(28 24 56 / 0.05), 0 6px 18px -6px rgb(28 24 56 / 0.18)",
+      "surfaceRail": "canvas",
+      "surfaceSide": "canvas",
+      "surfaceMain": "panel",
+      "surfaceRaised": "raised",
+      "surfaceOverlay": "overlay",
+      "control": "#1f6fbf",
+      "controlInk": "#ffffff"
+    },
+    "dark": {
+      "hairlineStrong": "rgba(255,255,255,0.14)",
+      "shadowCard": "0 1px 0 0 rgb(255 255 255 / 0.04) inset, 0 1px 2px 0 rgb(6 3 20 / 0.5)",
+      "shadowRaised": "0 1px 0 0 rgb(255 255 255 / 0.05) inset, 0 6px 18px -6px rgb(6 3 20 / 0.7)",
+      "surfaceRail": "canvas",
+      "surfaceSide": "sunken",
+      "surfaceMain": "panel",
+      "surfaceRaised": "raised",
+      "surfaceOverlay": "overlay",
+      "control": "#7cc4ff",
+      "controlInk": "#071629"
+    }
+  }
+}

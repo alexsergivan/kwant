@@ -28,9 +28,9 @@ export const ToolFailureLine: React.FC<{
     <div
       data-message-id={messageId}
       data-tool-failure-line={meta.cause}
-      className={`flex items-start gap-2 pl-11 pr-4 py-1 rounded-lg text-[12.5px] leading-snug ${urgent ? 'text-zinc-300' : 'text-zinc-400'} ${tight ? '!mt-1' : ''} ${flash ? 'bg-sky-500/10' : ''}`}
+      className={`flex items-start gap-2 pl-11 pr-4 py-1 rounded-lg text-meta leading-snug ${urgent ? 'text-zinc-300' : 'text-zinc-400'} ${tight ? '!mt-1' : ''} ${flash ? 'bg-sky-500/10' : ''}`}
     >
-      <Icon size={13} className={`mt-[3px] shrink-0 ${urgent ? 'text-amber-400' : 'text-zinc-500'}`} aria-hidden="true" />
+      <Icon size={13} className={`mt-[3px] shrink-0 ${urgent ? 'text-warn' : 'text-zinc-500'}`} aria-hidden="true" />
       <p className="min-w-0 break-words">
         {urgent && <span className="sr-only">Needs you: </span>}
         {meta.line}
@@ -42,7 +42,7 @@ export const ToolFailureLine: React.FC<{
               type="button"
               data-compact
               onClick={() => onFix(meta.fix?.connection_id ?? undefined)}
-              className={`relative before:absolute before:content-[''] before:-inset-x-2 before:-inset-y-[14px] font-medium ${urgent ? 'text-amber-200' : 'text-zinc-200'} underline-offset-2 hover:underline rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500`}
+              className={`relative before:absolute before:content-[''] before:-inset-x-2 before:-inset-y-[14px] font-medium ${urgent ? 'text-warn' : 'text-zinc-200'} underline-offset-2 hover:underline rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500`}
             >
               {fixLabel(meta.cause, meta.fix.label)}
             </button>

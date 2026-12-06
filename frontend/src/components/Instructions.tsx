@@ -16,10 +16,10 @@ export const InstructionsField: React.FC<{
   return (
     <div>
       <div className="flex items-center justify-between mb-1">
-        <label htmlFor={id} className="text-xs font-medium text-zinc-400">
+        <label htmlFor={id} className="text-meta font-medium text-zinc-400">
           {label}
         </label>
-        <span id={`${id}-count`} className={`text-[10px] font-mono ${over ? 'text-rose-400' : 'text-zinc-500'}`} aria-live="polite">
+        <span id={`${id}-count`} className={`text-meta font-mono ${over ? 'text-bad' : 'text-zinc-500'}`} aria-live="polite">
           {value.length}/{MAX_INSTRUCTIONS}
         </span>
       </div>
@@ -32,11 +32,11 @@ export const InstructionsField: React.FC<{
         aria-describedby={`${id}-hint ${id}-count`}
         aria-invalid={over}
         placeholder="e.g. Answer in British English. Our repo is acme-web; never push to main."
-        className={`w-full bg-zinc-950 border rounded-lg px-3 py-2 text-xs text-zinc-100 placeholder-zinc-600 focus:outline-none transition-colors resize-y ${
-          over ? 'border-rose-500/70 focus:border-rose-500' : 'border-zinc-800 focus:border-sky-500'
+        className={`w-full bg-zinc-950 border rounded-lg px-3 py-2 text-meta text-zinc-100 placeholder-zinc-600 focus:outline-none transition-colors resize-y ${
+          over ? 'border-bad/70 focus:border-bad' : 'border-zinc-800 focus:border-sky-500'
         }`}
       />
-      <p id={`${id}-hint`} className="mt-1 text-[11px] text-zinc-500">
+      <p id={`${id}-hint`} className="mt-1 text-meta text-zinc-500">
         {over ? `${value.length - MAX_INSTRUCTIONS} characters over the limit.` : hint}
       </p>
     </div>
@@ -56,17 +56,17 @@ export const PinnedInstructions: React.FC<{ items: PinnedItem[]; onEdit?: () => 
   const preview = items.map((i) => i.text.replace(/\s+/g, ' ')).join(' · ');
   return (
     <div className="px-3 sm:px-6 pt-3 flex-shrink-0">
-      <div className="rounded-xl border border-amber-500/20 bg-amber-500/5 text-xs">
+      <div className="rounded-xl border border-warn/20 bg-warn/5 text-meta">
         <div className="flex items-center gap-1">
           <button
             type="button"
             onClick={() => setOpen((v) => !v)}
             aria-expanded={open}
             aria-controls={panelId}
-            className="flex-1 min-w-0 flex items-center gap-2 px-3 py-2 text-left text-amber-100/90 hover:text-amber-50 rounded-xl focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
+            className="flex-1 min-w-0 flex items-center gap-2 px-3 py-2 text-left text-warn/90 hover:text-warn rounded-xl focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
           >
-            {open ? <ChevronDown size={13} className="shrink-0 text-amber-300" /> : <ChevronRight size={13} className="shrink-0 text-amber-300" />}
-            <Pin size={12} className="shrink-0 text-amber-300" aria-hidden="true" />
+            {open ? <ChevronDown size={13} className="shrink-0 text-warn" /> : <ChevronRight size={13} className="shrink-0 text-warn" />}
+            <Pin size={12} className="shrink-0 text-warn" aria-hidden="true" />
             <span className="font-medium shrink-0">Pinned</span>
             {!open && <span className="truncate text-zinc-400">{preview}</span>}
           </button>
@@ -86,7 +86,7 @@ export const PinnedInstructions: React.FC<{ items: PinnedItem[]; onEdit?: () => 
           <div id={panelId} className="px-3 pb-3 space-y-2 max-h-60 overflow-y-auto">
             {items.map((i) => (
               <div key={i.label}>
-                <p className="text-[10px] uppercase tracking-wide text-amber-300/80 font-semibold">{i.label}</p>
+                <p className="text-meta text-warn/80 font-semibold">{i.label}</p>
                 <p className="text-zinc-300 whitespace-pre-wrap break-words">{i.text}</p>
               </div>
             ))}

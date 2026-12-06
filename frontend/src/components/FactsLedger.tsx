@@ -28,10 +28,10 @@ import {
 export type LedgerApi = Pick<typeof factsApi, 'list' | 'disputes' | 'get' | 'resolve' | 'dismiss' | 'accept' | 'reject'>;
 
 const focusRing = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400';
-const btn = `inline-flex items-center justify-center gap-1 px-3 min-h-[40px] sm:min-h-[32px] rounded-lg text-xs font-medium disabled:opacity-50 ${focusRing}`;
+const btn = `inline-flex items-center justify-center gap-1 px-3 min-h-[40px] sm:min-h-[32px] rounded-lg text-meta font-medium disabled:opacity-50 ${focusRing}`;
 const TONE = {
-  amber: 'border-amber-500/40 bg-amber-500/10 text-amber-200',
-  rose: 'border-rose-500/40 bg-rose-500/10 text-rose-200',
+  amber: 'border-warn/40 bg-warn/10 text-warn',
+  rose: 'border-bad/40 bg-bad/10 text-bad',
   zinc: 'border-zinc-700 bg-zinc-800 text-zinc-400',
 };
 
@@ -39,7 +39,7 @@ export const FactBadge: React.FC<{ status: string }> = ({ status }) => {
   const l = factLabel(status);
   if (!l) return null;
   return (
-    <span className={`inline-flex shrink-0 items-center rounded-full border px-1.5 py-px text-[10px] font-medium ${TONE[l.tone]}`} data-fact-label={status}>
+    <span className={`inline-flex shrink-0 items-center rounded-full bg-raised px-1.5 py-px text-meta font-medium ${TONE[l.tone]}`} data-fact-label={status}>
       {l.text}
     </span>
   );
@@ -64,18 +64,18 @@ export const DisputeCard: React.FC<{
   return (
     <li
       aria-labelledby={`${id}-t`}
-      className={`rounded-xl border px-3 py-2.5 space-y-2 ${open ? 'border-amber-500/30 bg-amber-500/5' : 'border-zinc-800 bg-zinc-900/40'}`}
+      className={`rounded-xl border px-3 py-2.5 space-y-2 ${open ? 'border-warn/30 bg-warn/5' : 'border-zinc-800 bg-zinc-900/40'}`}
       data-dispute={d.id}
       data-status={d.status}
     >
       <div className="flex items-start gap-2">
-        <Scale size={16} className={`mt-0.5 shrink-0 ${open ? 'text-amber-300' : 'text-zinc-500'}`} aria-hidden="true" />
+        <Scale size={16} className={`mt-0.5 shrink-0 ${open ? 'text-warn' : 'text-zinc-500'}`} aria-hidden="true" />
         <div className="min-w-0 flex-1">
-          <p id={`${id}-t`} className="text-xs font-medium text-zinc-100">
+          <p id={`${id}-t`} className="text-meta font-medium text-zinc-100">
             Two facts disagree
           </p>
-          <p className="text-[11px] text-zinc-400">
-            {causeText(d.cause)} <span className="text-zinc-600">· {ago(d.created_at, now)}</span>
+          <p className="text-meta text-zinc-400">
+            {causeText(d.cause)} <span className="text-zinc-500">· {ago(d.created_at, now)}</span>
           </p>
         </div>
       </div>
@@ -84,13 +84,13 @@ export const DisputeCard: React.FC<{
           const f = sides[i];
           const won = !open && d.winner && f?.id === d.winner;
           return (
-            <div key={i} className={`rounded-lg border px-2.5 py-2 space-y-1.5 ${won ? 'border-teal-400/40 bg-teal-400/5' : 'border-zinc-800 bg-zinc-950/50'}`} data-side={i === 0 ? 'a' : 'b'}>
+            <div key={i} className={`rounded-lg border px-2.5 py-2 space-y-1.5 ${won ? 'border-ok/40 bg-ok/5' : 'border-zinc-800 bg-zinc-950/50'}`} data-side={i === 0 ? 'a' : 'b'}>
               {f ? (
                 <>
-                  <p className="text-xs text-zinc-100 break-words">
+                  <p className="text-meta text-zinc-100 break-words">
                     <span className="sr-only">{i === 0 ? 'First fact: ' : 'Second fact: '}</span>“{f.statement}”
                   </p>
-                  <p className="text-[11px] text-zinc-500 break-words">
+                  <p className="text-meta text-zinc-500 break-words">
                     {scopeText(f, names, teams)} · {sourceText(f, names)} · {ago(f.created_at, now)}
                   </p>
                   {open && (
@@ -99,7 +99,7 @@ export const DisputeCard: React.FC<{
                       disabled={busy}
                       onClick={() => onKeep(d, f)}
                       aria-label={`Keep “${f.statement}” and replace the other`}
-                      className={`${btn} w-full sm:w-auto border border-teal-400/40 text-teal-200 hover:bg-teal-400/10`}
+                      className={`${btn} w-full sm:w-auto border border-ok/40 text-ok hover:bg-ok/10`}
                       data-keep={f.id}
                     >
                       {busy ? <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <Check size={12} aria-hidden="true" />}
@@ -108,14 +108,14 @@ export const DisputeCard: React.FC<{
                   )}
                 </>
               ) : (
-                <p className="text-[11px] text-zinc-500">This fact is gone.</p>
+                <p className="text-meta text-zinc-500">This fact is gone.</p>
               )}
             </div>
           );
         })}
       </div>
       {error && (
-        <p role="alert" className="flex items-start gap-1.5 text-[11px] text-rose-300" data-dispute-error>
+        <p role="alert" className="flex items-start gap-1.5 text-meta text-bad" data-dispute-error>
           <AlertTriangle size={12} className="mt-px shrink-0" aria-hidden="true" /> <span>{error}</span>
         </p>
       )}
@@ -124,10 +124,10 @@ export const DisputeCard: React.FC<{
           <button type="button" disabled={busy} onClick={() => onDismiss(d)} className={`${btn} border border-zinc-700 bg-zinc-800/80 text-zinc-100 hover:bg-zinc-700`} data-dismiss>
             Not a conflict
           </button>
-          <span className="text-[10px] text-zinc-500">Until you choose, bots see both, labelled disputed.</span>
+          <span className="text-meta text-zinc-500">Until you choose, bots see both, labelled disputed.</span>
         </div>
       ) : (
-        <p className={`text-[11px] ${d.status === 'resolved' ? 'text-ok' : 'text-zinc-400'}`} data-outcome={d.status}>
+        <p className={`text-meta ${d.status === 'resolved' ? 'text-ok' : 'text-zinc-400'}`} data-outcome={d.status}>
           {disputeOutcome(d, sides)}
         </p>
       )}
@@ -185,14 +185,14 @@ const FactDetails: React.FC<{
 
   if (!detail && !error)
     return (
-      <p className="flex items-center gap-1.5 text-[11px] text-zinc-400">
+      <p className="flex items-center gap-1.5 text-meta text-zinc-400">
         <Loader2 size={11} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> Loading…
       </p>
     );
   const f = detail?.fact ?? fact;
   const tasks = (detail?.citations ?? []).filter((c) => c.cited_by_kind === 'task');
   return (
-    <div className="space-y-1.5 text-[11px]" data-fact-detail={fact.id}>
+    <div className="space-y-1.5 text-meta" data-fact-detail={fact.id}>
       {detail && (
         <>
           <p className="text-zinc-300" data-citations={tasks.length}>
@@ -211,7 +211,7 @@ const FactDetails: React.FC<{
                     ) : (
                       <span className="text-zinc-400">{title}</span>
                     )}
-                    <span className="text-zinc-600"> · since {ago(c.created_at, now)}</span>
+                    <span className="text-zinc-500"> · since {ago(c.created_at, now)}</span>
                   </li>
                 );
               })}
@@ -232,7 +232,7 @@ const FactDetails: React.FC<{
       )}
       {f.status === 'proposed' && (
         <div className="flex flex-wrap items-center gap-2 pt-0.5" role="group" aria-label={`Unconfirmed: ${f.statement}`}>
-          <button type="button" disabled={busy} onClick={() => void decide(true)} className={`${btn} bg-teal-300 text-zinc-950 font-semibold hover:bg-teal-200`} data-confirm-fact>
+          <button type="button" disabled={busy} onClick={() => void decide(true)} className={`${btn} bg-ok-soft text-ok font-semibold hover:bg-ok/25`} data-confirm-fact>
             {busy ? <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <Check size={12} aria-hidden="true" />} Confirm
           </button>
           <button type="button" disabled={busy} onClick={() => void decide(false)} className={`${btn} border border-zinc-700 bg-zinc-800/80 text-zinc-100 hover:bg-zinc-700`} data-reject-fact>
@@ -244,7 +244,7 @@ const FactDetails: React.FC<{
         {note}
       </p>
       {error && (
-        <p role="alert" className="flex flex-wrap items-center gap-2 text-rose-300">
+        <p role="alert" className="flex flex-wrap items-center gap-2 text-bad">
           <AlertTriangle size={12} aria-hidden="true" /> {error}
           {!detail && (
             <button
@@ -253,7 +253,7 @@ const FactDetails: React.FC<{
                 setError(null);
                 load();
               }}
-              className={`underline hover:text-rose-200 rounded ${focusRing}`}
+              className={`underline hover:text-bad rounded ${focusRing}`}
             >
               Try again
             </button>
@@ -281,10 +281,10 @@ const FactRow: React.FC<{
     <li className="px-2.5 py-2 space-y-1.5" data-fact={f.id} data-status={f.status}>
       <div className="flex items-start gap-2">
         <div className="min-w-0 flex-1">
-          <p className={`text-xs break-words ${f.status === 'superseded' ? 'text-zinc-500 line-through' : 'text-zinc-100'}`}>
+          <p className={`text-meta break-words ${f.status === 'superseded' ? 'text-zinc-500 line-through' : 'text-zinc-100'}`}>
             {f.statement} <FactBadge status={f.status} />
           </p>
-          <p className="text-[11px] text-zinc-500 break-words">
+          <p className="text-meta text-zinc-500 break-words">
             {scopeText(f, names, teams)} · {sourceText(f, names)} · {ago(f.created_at, now)}
           </p>
         </div>
@@ -293,7 +293,7 @@ const FactRow: React.FC<{
           aria-expanded={open}
           aria-controls={`${id}-d`}
           onClick={() => setOpen((v) => !v)}
-          className={`shrink-0 inline-flex items-center gap-0.5 px-2 min-h-[40px] sm:min-h-[28px] rounded text-[11px] text-sky-300 hover:text-sky-200 ${focusRing}`}
+          className={`shrink-0 inline-flex items-center gap-0.5 px-2 min-h-[40px] sm:min-h-[28px] rounded text-meta text-sky-300 hover:text-sky-200 ${focusRing}`}
           data-fact-toggle
         >
           {open ? 'Less' : 'Details'}
@@ -445,13 +445,13 @@ export const FactsLedger: React.FC<{
   return (
     <section aria-labelledby={headId} className="space-y-2 rounded-xl border border-zinc-800 bg-zinc-900/40 p-3" data-facts-ledger>
       <div className="flex flex-wrap items-center gap-2">
-        <h3 id={headId} className="flex items-center gap-1.5 text-xs font-medium text-zinc-200">
+        <h3 id={headId} className="flex items-center gap-1.5 text-meta font-medium text-zinc-200">
           <BookOpenCheck size={14} className="text-sky-300" aria-hidden="true" /> Facts
         </h3>
-        <p className="text-[11px] text-zinc-500" data-fact-counts>
+        <p className="text-meta text-zinc-500" data-fact-counts>
           {inForce.length === 0 ? 'None saved yet' : `${inForce.length} in force`}
-          {unconfirmed > 0 && <span className="text-amber-300"> · {unconfirmed} unconfirmed</span>}
-          {disputed > 0 && <span className="text-rose-300"> · {disputed} disputed</span>}
+          {unconfirmed > 0 && <span className="text-warn"> · {unconfirmed} unconfirmed</span>}
+          {disputed > 0 && <span className="text-bad"> · {disputed} disputed</span>}
         </p>
         {reloading && <Loader2 size={11} className="animate-spin motion-reduce:animate-none text-zinc-500" aria-label="Updating" />}
         <button
@@ -459,7 +459,7 @@ export const FactsLedger: React.FC<{
           aria-expanded={showList}
           aria-controls={listId}
           onClick={() => setShowList((v) => !v)}
-          className={`ml-auto inline-flex items-center gap-0.5 px-2 min-h-[40px] sm:min-h-[28px] rounded text-[11px] text-sky-300 hover:text-sky-200 ${focusRing}`}
+          className={`ml-auto inline-flex items-center gap-0.5 px-2 min-h-[40px] sm:min-h-[28px] rounded text-meta text-sky-300 hover:text-sky-200 ${focusRing}`}
           data-facts-toggle
         >
           {showList ? 'Hide facts' : 'Show facts'}
@@ -468,9 +468,9 @@ export const FactsLedger: React.FC<{
       </div>
 
       {loadError && (
-        <p role="alert" className="flex flex-wrap items-center gap-2 text-[11px] text-rose-300" data-facts-error>
+        <p role="alert" className="flex flex-wrap items-center gap-2 text-meta text-bad" data-facts-error>
           <AlertTriangle size={12} aria-hidden="true" /> {loadError}
-          <button type="button" onClick={reload} className={`underline hover:text-rose-200 rounded ${focusRing}`}>
+          <button type="button" onClick={reload} className={`underline hover:text-bad rounded ${focusRing}`}>
             Try again
           </button>
         </p>
@@ -478,7 +478,7 @@ export const FactsLedger: React.FC<{
 
       {shownDisputes.length > 0 && (
         <div className="space-y-2" data-disputes={openDisputes.length}>
-          <h4 className="text-xs font-medium text-amber-200">
+          <h4 className="text-meta font-medium text-warn">
             Needs you: {openDisputes.length === 0 ? 'disputes' : openDisputes.length === 1 ? 'one dispute' : `${openDisputes.length} disputes`} to settle
           </h4>
           <ul className="space-y-2">
@@ -497,7 +497,7 @@ export const FactsLedger: React.FC<{
             ))}
           </ul>
           {openDisputes.length === 0 && (
-            <p className="text-[11px] text-zinc-500">
+            <p className="text-meta text-zinc-500">
               All settled.{' '}
               <button type="button" onClick={() => setDecided([])} className={`underline hover:text-zinc-300 rounded ${focusRing}`}>
                 Hide
@@ -516,7 +516,7 @@ export const FactsLedger: React.FC<{
                 type="button"
                 aria-pressed={filter === x.id}
                 onClick={() => setFilter(x.id)}
-                className={`px-2.5 min-h-[36px] sm:min-h-[28px] rounded-full border text-[11px] ${focusRing} ${filter === x.id ? 'border-sky-500/60 bg-sky-500/15 text-sky-100' : 'border-zinc-700 text-zinc-400 hover:text-zinc-200'}`}
+                className={`px-2.5 min-h-[36px] sm:min-h-[28px] rounded-full border text-meta ${focusRing} ${filter === x.id ? 'border-sky-500/60 bg-sky-500/15 text-sky-100' : 'border-zinc-700 text-zinc-400 hover:text-zinc-200'}`}
                 data-filter={x.id}
               >
                 {x.label}
@@ -524,7 +524,7 @@ export const FactsLedger: React.FC<{
             ))}
           </div>
           {listed.length === 0 ? (
-            <p className="text-[11px] text-zinc-500" data-facts-empty>
+            <p className="text-meta text-zinc-500" data-facts-empty>
               {filter === 'all'
                 ? 'No facts yet. When a bot saves a note or you write a shared fact, it shows here.'
                 : filter === 'proposed'
@@ -538,8 +538,8 @@ export const FactsLedger: React.FC<{
               ))}
             </ul>
           )}
-          {listed.length > 100 && <p className="text-[11px] text-zinc-500">Showing the first 100 of {listed.length}.</p>}
-          <p className="text-[10px] text-zinc-600">Shared facts reach your other bots once you confirm them; until then only the bot that saved one sees it. Bots read disputed ones with that label.</p>
+          {listed.length > 100 && <p className="text-meta text-zinc-500">Showing the first 100 of {listed.length}.</p>}
+          <p className="text-meta text-zinc-500">Shared facts reach your other bots once you confirm them; until then only the bot that saved one sees it. Bots read disputed ones with that label.</p>
         </div>
       )}
     </section>
@@ -557,14 +557,14 @@ export const FactNeedsYouAction: React.FC<{
   const [error, setError] = useState<string | null>(null);
   if (item.kind === 'rests_on_disputed_fact')
     return (
-      <span className="text-[11px] text-amber-200/80" data-settle-under-facts>
+      <span className="text-meta text-warn/80" data-settle-under-facts>
         Settle it under Facts on the board.
       </span>
     );
   if (item.kind !== 'fact_changed') return null;
   if (done)
     return (
-      <span role="status" className="text-[11px] text-ok" data-uncited>
+      <span role="status" className="text-meta text-ok" data-uncited>
         Done: this task no longer relies on it.
       </span>
     );
@@ -585,13 +585,13 @@ export const FactNeedsYouAction: React.FC<{
             setBusy(false);
           }
         }}
-        className="px-2 py-1 rounded border border-amber-500/40 hover:bg-amber-500/10 min-h-[32px] disabled:opacity-50"
+        className="px-2 py-1 rounded border border-warn/40 hover:bg-warn/10 min-h-[32px] disabled:opacity-50"
         data-uncite
       >
         {busy ? 'Saving…' : 'Stop relying on it'}
       </button>
       {error && (
-        <span role="alert" className="text-[11px] text-rose-300">
+        <span role="alert" className="text-meta text-bad">
           {error}
         </span>
       )}

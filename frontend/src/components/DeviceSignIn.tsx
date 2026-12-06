@@ -32,9 +32,9 @@ export type WaitState =
   | { kind: 'error'; message: string };
 
 const primary =
-  'w-full flex items-center justify-center gap-1.5 min-h-[44px] px-4 rounded-lg text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 transition-colors disabled:opacity-50';
+  'w-full flex items-center justify-center gap-1.5 min-h-[44px] px-4 rounded-lg text-meta font-medium text-white bg-sky-600 hover:bg-sky-700 transition-colors disabled:opacity-50';
 const secondary =
-  'flex items-center justify-center gap-1.5 min-h-[44px] px-4 rounded-lg text-xs font-medium text-zinc-200 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 transition-colors';
+  'flex items-center justify-center gap-1.5 min-h-[44px] px-4 rounded-lg text-meta font-medium text-zinc-200 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 transition-colors';
 
 /** What the "Sign in from another device" part of the card shows in each state. Exported for tests. */
 export const DeviceWaitView: React.FC<{ state: WaitState; now?: number; onStart: () => void; onCancel: () => void }> = ({
@@ -49,13 +49,13 @@ export const DeviceWaitView: React.FC<{ state: WaitState; now?: number; onStart:
       <div className="space-y-3 rounded-xl border border-sky-500/30 bg-sky-500/5 p-4" role="status" aria-live="polite">
         {code ? (
           <>
-            <p className="text-xs text-zinc-300 leading-relaxed">
+            <p className="text-meta text-zinc-300 leading-relaxed">
               On a phone or computer where you’re already signed in to kwant, open it and approve this code:
             </p>
-            <p className="text-center font-mono text-2xl font-semibold tracking-[0.15em] text-zinc-50 select-all" aria-label={`Code ${code.split('').join(' ')}`}>
+            <p className="text-center font-mono text-display font-semibold tracking-[0.15em] text-zinc-50 select-all" aria-label={`Code ${code.split('').join(' ')}`}>
               {code}
             </p>
-            <p className="flex items-center justify-center gap-2 text-[11px] text-zinc-400">
+            <p className="flex items-center justify-center gap-2 text-meta text-zinc-400">
               <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
               Waiting for approval · {state.kind === 'waiting' ? countdown(state.expiresAt, now) : ''} left
             </p>
@@ -64,7 +64,7 @@ export const DeviceWaitView: React.FC<{ state: WaitState; now?: number; onStart:
             </button>
           </>
         ) : (
-          <p className="flex items-center justify-center gap-2 text-xs text-ok">
+          <p className="flex items-center justify-center gap-2 text-meta text-ok">
             <ShieldCheck size={14} aria-hidden="true" /> Approved. Signing you in…
           </p>
         )}
@@ -84,7 +84,7 @@ export const DeviceWaitView: React.FC<{ state: WaitState; now?: number; onStart:
   return (
     <div className="space-y-2">
       {problem && (
-        <p className="flex items-start gap-1.5 text-xs text-rose-300 leading-relaxed" role="alert">
+        <p className="flex items-start gap-1.5 text-meta text-bad leading-relaxed" role="alert">
           <AlertTriangle size={13} className="shrink-0 mt-0.5" aria-hidden="true" /> {problem}
         </p>
       )}
@@ -199,7 +199,7 @@ export const DeviceRequestCard: React.FC<{
   const [matches, setMatches] = useState(false);
   useEffect(() => setMatches(false), [request.user_code]);
   return (
-    <div className="kw-dialog kw-dialog-bottom fixed inset-0 z-[90] flex items-center justify-center bg-black/70 p-4 font-sans">
+    <div className="kw-dialog kw-dialog-bottom fixed inset-0 z-[90] flex items-center justify-center bg-scrim p-4 font-sans">
       <div
         role="alertdialog"
         aria-modal="true"
@@ -216,24 +216,24 @@ export const DeviceRequestCard: React.FC<{
         >
           <X size={14} />
         </button>
-        <h2 id="kwnt-device-request-title" className="flex items-center gap-2 pr-8 text-sm font-semibold">
+        <h2 id="kwnt-device-request-title" className="flex items-center gap-2 pr-8 text-ui font-semibold">
           <MonitorSmartphone size={16} className="text-sky-400" aria-hidden="true" /> New device wants access
         </h2>
         <div className="rounded-xl bg-zinc-950 border border-zinc-800 p-3 space-y-1.5 text-center">
-          <p className="text-[11px] text-zinc-500">Code</p>
-          <p className="font-mono text-2xl font-semibold tracking-[0.15em] text-zinc-50" aria-label={`Code ${request.user_code.split('').join(' ')}`}>
+          <p className="text-meta text-zinc-500">Code</p>
+          <p className="font-mono text-display font-semibold tracking-[0.15em] text-zinc-50" aria-label={`Code ${request.user_code.split('').join(' ')}`}>
             {request.user_code}
           </p>
-          <p className="text-xs text-zinc-300">{request.browser || 'Unknown browser'}</p>
-          <p className="text-[11px] text-zinc-500 break-words">
+          <p className="text-meta text-zinc-300">{request.browser || 'Unknown browser'}</p>
+          <p className="text-meta text-zinc-500 break-words">
             IP {request.ip || 'unknown'} · asked {ago(request.created_at, now)}
           </p>
         </div>
-        <p id="kwnt-device-request-warning" className="text-xs text-amber-200/90 leading-relaxed">
+        <p id="kwnt-device-request-warning" className="text-meta text-warn/90 leading-relaxed">
           Approve only if this exact code is on a screen you’re holding right now. That device gets full control of kwant, as you. If someone asked you to
           approve a code, deny it.
         </p>
-        <label className="flex items-start gap-2 text-xs text-zinc-200 cursor-pointer min-h-[32px]">
+        <label className="flex items-start gap-2 text-meta text-zinc-200 cursor-pointer min-h-[32px]">
           <input
             type="checkbox"
             className="mt-0.5 h-4 w-4 accent-sky-500"
@@ -243,24 +243,24 @@ export const DeviceRequestCard: React.FC<{
           <span>The code matches the one on my other device</span>
         </label>
         {error && (
-          <p className="text-[11px] text-rose-400 leading-snug" role="alert">
+          <p className="text-meta text-bad leading-snug" role="alert">
             {error}
           </p>
         )}
         <div className="flex gap-2">
-          <button type="button" onClick={onDeny} disabled={!!busy} className={`${secondary} flex-1 hover:text-rose-200 disabled:opacity-50`}>
+          <button type="button" onClick={onDeny} disabled={!!busy} className={`${secondary} flex-1 hover:text-bad disabled:opacity-50`}>
             {busy === 'deny' && <Loader2 size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />} Deny
           </button>
           <button
             type="button"
             onClick={onApprove}
             disabled={!matches || !!busy}
-            className="flex-1 flex items-center justify-center gap-1.5 min-h-[44px] px-4 rounded-lg text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 transition-colors disabled:opacity-50"
+            className="flex-1 flex items-center justify-center gap-1.5 min-h-[44px] px-4 rounded-lg text-meta font-medium text-white bg-sky-600 hover:bg-sky-700 transition-colors disabled:opacity-50"
           >
             {busy === 'approve' && <Loader2 size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />} Approve
           </button>
         </div>
-        {more > 0 && <p className="text-[11px] text-zinc-500 text-center">{more === 1 ? '1 more request is waiting.' : `${more} more requests are waiting.`}</p>}
+        {more > 0 && <p className="text-meta text-zinc-500 text-center">{more === 1 ? '1 more request is waiting.' : `${more} more requests are waiting.`}</p>}
       </div>
     </div>
   );
@@ -351,32 +351,32 @@ export const SessionsList: React.FC<{
 }> = ({ state, revoking, now = Date.now(), onRevoke, onRetry }) => {
   if (state.kind === 'loading')
     return (
-      <p className="flex items-center gap-2 text-[11px] text-zinc-500" role="status">
+      <p className="flex items-center gap-2 text-meta text-zinc-500" role="status">
         <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> Loading signed-in devices…
       </p>
     );
   if (state.kind === 'error')
     return (
-      <div className="flex flex-wrap items-center gap-2 text-[11px] text-rose-300" role="alert">
+      <div className="flex flex-wrap items-center gap-2 text-meta text-bad" role="alert">
         <span>Couldn’t load signed-in devices: {state.message}</span>
         <button type="button" onClick={onRetry} className="px-2 py-1 rounded-md text-zinc-300 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700">
           Try again
         </button>
       </div>
     );
-  if (state.sessions.length === 0) return <p className="text-[11px] text-zinc-500">No browsers are signed in with a session yet.</p>;
+  if (state.sessions.length === 0) return <p className="text-meta text-zinc-500">No browsers are signed in with a session yet.</p>;
   return (
     <ul className="divide-y divide-zinc-800 rounded-lg border border-zinc-800">
       {state.sessions.map((s) => (
         <li key={s.id} className="flex items-center gap-3 px-3 py-2">
           <div className="flex-1 min-w-0">
-            <p className="flex flex-wrap items-center gap-1.5 text-xs text-zinc-200">
+            <p className="flex flex-wrap items-center gap-1.5 text-meta text-zinc-200">
               <span className="truncate">{s.browser || 'Unknown browser'}</span>
               {s.current && (
-                <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 text-[10px] font-medium">This device</span>
+                <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 text-meta font-medium">This device</span>
               )}
             </p>
-            <p className="text-[11px] text-zinc-500 break-words">
+            <p className="text-meta text-zinc-500 break-words">
               {viaLabel(s.via)} · IP {s.ip || 'unknown'} · active {ago(s.last_seen, now)}
             </p>
           </div>
@@ -386,7 +386,7 @@ export const SessionsList: React.FC<{
               onClick={() => onRevoke(s.id)}
               disabled={revoking === s.id}
               aria-label={`Sign out ${s.browser || 'this browser'}`}
-              className="shrink-0 flex items-center gap-1 min-h-[32px] px-2.5 rounded-md text-[11px] font-medium text-zinc-300 bg-zinc-800 hover:bg-zinc-700 hover:text-rose-200 border border-zinc-700 transition-colors disabled:opacity-50"
+              className="shrink-0 flex items-center gap-1 min-h-[32px] px-2.5 rounded-md text-meta font-medium text-zinc-300 bg-zinc-800 hover:bg-zinc-700 hover:text-bad border border-zinc-700 transition-colors disabled:opacity-50"
             >
               {revoking === s.id && <Loader2 size={11} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />} Sign out
             </button>
@@ -418,7 +418,7 @@ export const QrImage: React.FC<{ text: string; label?: string }> = ({ text, labe
       shapeRendering="crispEdges"
       className="block w-full h-auto rounded-lg bg-white"
     >
-      <path d={d} fill="#000" />
+      <path d={d} fill="black" />
     </svg>
   );
 };
@@ -428,7 +428,7 @@ export const QrImage: React.FC<{ text: string; label?: string }> = ({ text, labe
 export type AddDeviceVariant = 'settings' | 'phone';
 
 const phonePrimary =
-  'w-full sm:w-auto flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] px-4 rounded-lg text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500';
+  'w-full sm:w-auto flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] px-4 rounded-lg text-meta font-medium text-white bg-sky-600 hover:bg-sky-700 transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500';
 
 /** What "Add a phone or browser" shows in each state. Exported for tests. */
 export const AddDeviceView: React.FC<{
@@ -454,7 +454,7 @@ export const AddDeviceView: React.FC<{
           {phone ? 'Show QR code' : 'Add a phone or browser'}
         </button>
         {state.kind === 'error' && (
-          <p className="flex items-center gap-1.5 text-[11px] text-rose-300" role="alert">
+          <p className="flex items-center gap-1.5 text-meta text-bad" role="alert">
             <AlertTriangle size={12} aria-hidden="true" /> Couldn’t make a sign-in code: {state.message}
           </p>
         )}
@@ -463,14 +463,14 @@ export const AddDeviceView: React.FC<{
 
   if (state.kind === 'signed_in')
     return (
-      <div className="space-y-3 rounded-xl border border-teal-400/30 bg-teal-400/5 p-4" role="status" aria-live="polite">
-        <p className="flex items-center gap-2 text-xs font-medium text-teal-200">
+      <div className="space-y-3 rounded-xl border border-ok/30 bg-ok/5 p-4" role="status" aria-live="polite">
+        <p className="flex items-center gap-2 text-meta font-medium text-ok">
           <Check size={14} aria-hidden="true" /> Signed in
         </p>
-        <p className="text-[11px] text-zinc-400 leading-relaxed">
+        <p className="text-meta text-zinc-400 leading-relaxed">
           {state.browser || 'A new browser'} signed in with the code. It’s used up now. If that wasn’t you, sign it out below.
         </p>
-        {phone && <p className="text-[11px] text-zinc-300 leading-relaxed">Next, on the phone: add it to the Home Screen (step 2).</p>}
+        {phone && <p className="text-meta text-zinc-300 leading-relaxed">Next, on the phone: add it to the Home Screen (step 2).</p>}
         <div className="flex flex-wrap gap-2">
           <button type="button" onClick={onShow} className={secondary}>
             Add another
@@ -485,7 +485,7 @@ export const AddDeviceView: React.FC<{
   if (state.kind === 'expired')
     return (
       <div className="space-y-3 rounded-xl border border-zinc-700 bg-zinc-900/60 p-4" role="status" aria-live="polite">
-        <p className="text-xs text-zinc-300">The code expired, so it was hidden. Make a new one if you still need it.</p>
+        <p className="text-meta text-zinc-300">The code expired, so it was hidden. Make a new one if you still need it.</p>
         <div className="flex flex-wrap gap-2">
           <button type="button" onClick={onShow} className={secondary}>
             <RefreshCw size={14} aria-hidden="true" /> New code
@@ -500,18 +500,18 @@ export const AddDeviceView: React.FC<{
   const { link } = state;
   return (
     <div className="space-y-3 rounded-xl border border-sky-500/30 bg-sky-500/5 p-4">
-      <p className="text-xs text-zinc-300 leading-relaxed">
+      <p className="text-meta text-zinc-300 leading-relaxed">
         Scan this with the phone’s camera, or open the link in the other browser. It signs that device in once.
       </p>
       <div className="mx-auto w-full max-w-[220px]">
         <QrImage text={link.url} />
       </div>
       {!phone && (
-        <p className="text-[11px] text-zinc-400 leading-relaxed">
+        <p className="text-meta text-zinc-400 leading-relaxed">
           On a phone, then add it to the Home Screen: Share › Add to Home Screen on iPhone, ⋮ › Add to Home screen on Android.
         </p>
       )}
-      <p className="flex items-start gap-1.5 text-[11px] text-amber-200/90 leading-relaxed">
+      <p className="flex items-start gap-1.5 text-meta text-warn/90 leading-relaxed">
         <AlertTriangle size={12} className="mt-0.5 shrink-0" aria-hidden="true" />
         Anyone who scans this can sign in once. Don’t share or screenshot it.
       </p>
@@ -524,15 +524,15 @@ export const AddDeviceView: React.FC<{
           readOnly
           value={link.url}
           onFocus={(e) => e.currentTarget.select()}
-          className="flex-1 min-w-0 rounded-lg bg-zinc-950 border border-zinc-700 px-2.5 text-[11px] font-mono text-zinc-300"
+          className="flex-1 min-w-0 rounded-lg bg-zinc-950 border border-zinc-700 px-2.5 text-meta font-mono text-zinc-300"
         />
         <button type="button" onClick={onCopy} className={`${secondary} shrink-0`}>
           {copied === 'yes' ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
           {copied === 'yes' ? 'Copied' : 'Copy link'}
         </button>
       </div>
-      {copied === 'failed' && <p className="text-[11px] text-rose-300">Couldn’t copy. Select the link and copy it yourself.</p>}
-      <p className="text-[11px] text-zinc-400" role="timer" aria-live="off">
+      {copied === 'failed' && <p className="text-meta text-bad">Couldn’t copy. Select the link and copy it yourself.</p>}
+      <p className="text-meta text-zinc-400" role="timer" aria-live="off">
         Works once · {countdown(link.expiresAt, now)} left
       </p>
       <div className="flex flex-wrap gap-2">
@@ -665,10 +665,10 @@ export const SignedInDevices: React.FC = () => {
   }, [load]);
   return (
     <fieldset className="space-y-3 pt-2 border-t border-zinc-800">
-      <legend className="flex items-center gap-2 text-xs font-medium text-zinc-300 pt-3">
+      <legend className="flex items-center gap-2 text-meta font-medium text-zinc-300 pt-3">
         <MonitorSmartphone size={14} aria-hidden="true" /> Signed-in devices
       </legend>
-      <p className="text-[11px] text-zinc-500 leading-relaxed">
+      <p className="text-meta text-zinc-500 leading-relaxed">
         Browsers that can use kwant as you. Sign out any you don’t recognise; signing out here doesn’t change the access token.
       </p>
       <AddDevice onSignedIn={load} />
