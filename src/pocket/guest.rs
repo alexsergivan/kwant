@@ -114,15 +114,21 @@ struct AppDocument;
 
 /// `GET /p/<code>/app/<version>/<surface>`: the stored document of a `made` pocket's live version,
 /// with security-review.md section 3's headers. Only an iframe's request gets it
-/// (`Sec-Fetch-Dest: iframe`: not a tab, a `<frame>`, a fetch or an `<object>`); a version that
-/// isn't live, a surface it hasn't got and anything else answer the normal guest 404.
+/// (`Sec-Fetch-Dest: iframe`: not a tab, a `<frame>`, a fetch or an `<object>`) that the guest page
+/// itself started (`Sec-Fetch-Site: same-origin`). The app document is sandboxed without
+/// allow-same-origin, so a navigation it starts by itself arrives `cross-site` (Chromium and
+/// WebKit, probed for made-frame-guards S1) and never gets a document, not even another pocket's
+/// one from before the prelude's hello. A version that isn't live, a surface it hasn't got and
+/// anything else answer the normal guest 404.
 async fn app_document(State(state): State<AppState>, Path((code, version, surface)): Path<(String, String, String)>, headers: HeaderMap) -> Response {
     app_document_inner(&state, &code, &version, &surface, &headers).await.unwrap_or_else(|e| e.into_response())
 }
 
 async fn app_document_inner(state: &AppState, code: &str, version: &str, surface: &str, headers: &HeaderMap) -> PResult<Response> {
     use super::made::versions::{self, Surface};
-    if headers.get("sec-fetch-dest").map(HeaderValue::as_bytes) != Some(b"iframe".as_slice()) {
+    if headers.get("sec-fetch-dest").map(HeaderValue::as_bytes) != Some(b"iframe".as_slice())
+        || headers.get("sec-fetch-site").map(HeaderValue::as_bytes) != Some(b"same-origin".as_slice())
+    {
         return Err(PocketError::not_found());
     }
     let surface = Surface::parse(surface).ok_or_else(PocketError::not_found)?;

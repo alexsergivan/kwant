@@ -711,7 +711,7 @@ pub fn view_json(s: &Snapshot, viewer: &Viewer, now: DateTime<Utc>) -> Value {
     })
 }
 
-/// pa12 P1s (P1/impl.md "What the page reads"): `{version, custom, by?, from?}`, the same for
+/// pa12 P1s (P1/impl.md "What the page reads"): `{version, custom, by?, from?, no_hello?}`, the same for
 /// every viewer. `custom` lists the surfaces the live version has a document for, phone then screen
 /// (the rule `made::versions::live_document` serves by).
 /// - A version the host's own bot made: `by` is the host's first name from the live spec, left out
@@ -719,13 +719,20 @@ pub fn view_json(s: &Snapshot, viewer: &Viewer, now: DateTime<Utc>) -> Value {
 /// - pa12 IM8: a version copied from an imported kit file: `"from": "file"` and never `by`, because
 ///   that spec's `host_name` was chosen by whoever wrote the file, not by the host (the page says
 ///   "From an app file the host added.").
+/// - made-frame-guards: `"no_hello": true` only when the live version has a document made before
+///   kwant's prelude said hello ([`made::versions::HELLO`]); the page then can't treat a missing
+///   hello as "couldn't load" or a second one as "navigated".
 pub fn app_json(app: crate::db::pocket::LiveAppRow, spec: &Value) -> Value {
     let custom: Vec<&str> = [(app.phone, "phone"), (app.screen, "screen")].into_iter().filter(|(has, _)| *has).map(|(_, s)| s).collect();
+    let has_custom = !custom.is_empty();
     let mut out = json!({ "version": app.version, "custom": custom });
     if app.imported {
         out["from"] = json!("file");
     } else if let Some(by) = made::spec::host_name(spec) {
         out["by"] = json!(by);
+    }
+    if app.no_hello && has_custom {
+        out["no_hello"] = json!(true);
     }
     out
 }
