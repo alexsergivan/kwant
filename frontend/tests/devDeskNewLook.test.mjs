@@ -155,6 +155,39 @@ test('the tab row is a segmented control in sentence case with plain counts', as
   assert.equal(tabs[tabs.length - 1].getAttribute('aria-selected'), 'true');
 });
 
+test('Mira S1: at 390 the selected tab scrolls fully into the row after End, sideways only', async () => {
+  changesBody = fx.ALL;
+  const host = await desk([fx.TEAM]);
+  const list = host.querySelector('[role="tablist"]');
+  const tabs = [...list.querySelectorAll('[role="tab"]')];
+  // jsdom has no layout: lay the row out as measured in the rig at 390 (a 358 px track starting at x 16,
+  // tabs 96, 71, 70, 88 px wide), wider than the track so the last tab is partly off-screen.
+  const widths = [96, 71, 70, 88];
+  let scrollLeft = 0;
+  Object.defineProperty(list, 'scrollLeft', { configurable: true, get: () => scrollLeft, set: (v) => (scrollLeft = v) });
+  list.getBoundingClientRect = () => ({ left: 16, right: 16 + 358, top: 0, bottom: 44, width: 358, height: 44 });
+  let x = 16;
+  tabs.forEach((t, i) => {
+    const left = x + 40 * i; // gaps plus a wider Map so the row overflows by more than one tab's worth
+    x += widths[i];
+    t.getBoundingClientRect = () => ({ left: left - scrollLeft, right: left + widths[i] - scrollLeft, top: 0, bottom: 44, width: widths[i], height: 44 });
+  });
+  const last = tabs[tabs.length - 1];
+  assert.ok(last.getBoundingClientRect().right > 374, 'the last tab starts partly off-screen');
+  const pageY = window.scrollY;
+  tabs[0].focus();
+  tabs[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
+  await settle();
+  assert.equal(last.getAttribute('aria-selected'), 'true');
+  assert.ok(scrollLeft > 0, 'the row scrolled');
+  assert.ok(last.getBoundingClientRect().right <= list.getBoundingClientRect().right, 'the selected tab is fully in view');
+  assert.equal(window.scrollY, pageY, 'the page did not move');
+  // Home brings the first tab back from the left edge.
+  last.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
+  await settle();
+  assert.ok(tabs[0].getBoundingClientRect().left >= list.getBoundingClientRect().left, 'the first tab is fully in view again');
+});
+
 test('the header is one quiet line and Refresh is an A2 quiet button', async () => {
   const old = await desk([fx.TEAM]);
   assert.equal(old.querySelectorAll('[data-dev-desk-sub][data-dev-desk-line]').length, 1, 'an older server: one Watching line in the header');

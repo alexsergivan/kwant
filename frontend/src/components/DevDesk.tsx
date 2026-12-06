@@ -366,6 +366,19 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
   const [actionError, setActionError] = useState<string | null>(null);
   const tabsId = useId();
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  // At 390 px five tabs (Map with its New tag) are wider than the track, and focus() leaves a partly visible
+  // tab where it is. When the selected tab changes (End, an arrow, "Open worktrees" on a card), scroll the row
+  // sideways only, as an instant jump (static under reduced motion), so the selected tab is fully in view.
+  const tablistRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const row = tablistRef.current;
+    const el = row?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (!row || !el) return;
+    const r = row.getBoundingClientRect();
+    const b = el.getBoundingClientRect();
+    if (b.left < r.left) row.scrollLeft -= r.left - b.left + 2;
+    else if (b.right > r.right) row.scrollLeft += b.right - r.right + 2;
+  }, [tab]);
   const panelRef = useRef<HTMLDivElement>(null);
   const notesId = notes?.id ?? null;
   // "Open review" on a landed card: the PR whose review card gets scrolled to and focused once the
@@ -566,7 +579,7 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
           {intro && dev?.on && (
             <DevIntro cmd="kwant dev --on" repo={(dev.status ?? (dev.repo ? 'watching' : 'no_repo')) !== 'watching' ? null : dev.repos.length > 1 ? reposSummary(dev).replace(/^Watching /, '') : dev.repos[0]?.repo ?? dev.repo} onClose={() => setIntro(false)} />
           )}
-          <div role="tablist" aria-label="Dev desk" className="kw-dv-tabs">
+          <div ref={tablistRef} role="tablist" aria-label="Dev desk" className="kw-dv-tabs">
             {tabs.map((t, i) => {
               const on = t.key === tab;
               return (
