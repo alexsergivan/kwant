@@ -107,6 +107,7 @@ DOC_GROUPS = [
         ("flight-school", "Flight School"),
         ("smart-results", "Smart Results"),
         ("dev-mode", "Dev mode"),
+        ("frameworks", "Frameworks"),
     ]),
     ("Works on its own", [
         ("mission-board", "Mission board"),
