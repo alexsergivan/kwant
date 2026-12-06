@@ -25,6 +25,9 @@ pub const MAX_ROWS: usize = 10_000;
 pub const DEFAULT_DAYS: i64 = 30;
 /// How many tasks one verdict query covers.
 const PAGE: usize = 500;
+/// The 400 for a `to` so close to the edge of the calendar that the window around it can't be
+/// computed (chrono's date range ends at year 262142 either way).
+const TO_OUT_OF_RANGE: &str = "to is out of range";
 
 pub const HEADER: [&str; 17] = [
     "task_id",
@@ -95,7 +98,10 @@ pub fn window(q: &ReceiptQuery, today: NaiveDate) -> Result<Window, String> {
         },
     };
     let to = date(q.to.as_deref(), "to")?.unwrap_or(today);
-    let from = date(q.from.as_deref(), "from")?.unwrap_or(to - Duration::days(DEFAULT_DAYS));
+    let from = match date(q.from.as_deref(), "from")? {
+        Some(from) => from,
+        None => to.checked_sub_signed(Duration::days(DEFAULT_DAYS)).ok_or(TO_OUT_OF_RANGE)?,
+    };
     if from > to {
         return Err("from is after to".into());
     }
@@ -201,7 +207,10 @@ pub async fn receipts_csv(State(state): State<AppState>, Scope(space): Scope, Qu
         Ok(w) => w,
         Err(msg) => return bad(msg),
     };
-    let mut tasks = match state.db.receipt_tasks(&space, &states, start_of(from), start_of(to + Duration::days(1)), MAX_ROWS as i64 + 1).await {
+    let Some(end) = to.checked_add_signed(Duration::days(1)) else {
+        return bad(TO_OUT_OF_RANGE);
+    };
+    let mut tasks = match state.db.receipt_tasks(&space, &states, start_of(from), start_of(end), MAX_ROWS as i64 + 1).await {
         Ok(t) => t,
         Err(e) => return internal(e),
     };
