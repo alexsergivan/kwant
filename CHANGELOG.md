@@ -16,6 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 - `kwnt --help`, `kwnt serve --help` and `kwnt agents --help` say "kwant" and "bots" instead of "Kwants" and "kwants" (#1221)
+- kwant.si copy cleanup: cut eyebrow labels, middle-dot strings and decorative arrows across the site (including the mobile menu and deploy page), rewrote all ten em dashes in the Home Assistant blog post, fixed the blog byline and FAQ headings, and reworded the home page's release line
 
 ## [Mac 0.11.1] - 2026-12-06
 
