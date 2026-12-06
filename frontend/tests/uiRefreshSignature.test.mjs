@@ -271,12 +271,16 @@ test('bot home glow: still at .35 when idle, breathes in violet only while worki
   m.clearMoods();
 });
 
-test('sidebar heads say "+ Team" / "+ Bot" / "+ Channel" with the full phrase as the label, and never wrap', () => {
+test('sidebar heads have one "+" that opens the same New menu (Bot, Team, Channel), and never wrap', () => {
+  // new-look-shell B1: the "+ Team" / "+ Bot" / "+ Channel" pills became one "+ New" menu per heading
   const s = src('Sidebar.tsx');
-  for (const [w, l] of [['Team', 'New team'], ['Bot', 'New bot'], ['Channel', 'New channel']]) assert.ok(s.includes(`headButton('${w}', '${l}'`), w);
-  assert.match(s, /className="shrink-0 whitespace-nowrap flex items-center gap-1 text-meta/);
-  assert.match(s, /min-h-11 px-3 shrink-0 whitespace-nowrap/);
-  assert.match(s, /whitespace-nowrap shrink-0">Bots \(/);
+  const menu = src('NewMenu.tsx');
+  assert.match(s, /\{newMenu\('Channels'\)\}/);
+  assert.match(s, /\{newMenu\('Bots'\)\}/);
+  for (const k of ['bot', 'team', 'channel']) assert.ok(menu.includes(`data-new-item="${k}"`), k);
+  assert.match(menu, /aria-label=\{label\}/);
+  assert.match(menu, /phone \? 'h-11 w-11 -mr-2 -my-2\.5' : 'h-6 w-6'/, '44 px on phones');
+  assert.match(s, /whitespace-nowrap shrink-0">Bots</);
   // new look D: the busy line is a <StatusLine>; Working takes the working token (modern.css), never teal
   assert.match(s, /<StatusLine\b/);
   const css = src('../styles/modern.css');

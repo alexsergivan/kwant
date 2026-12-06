@@ -1,4 +1,4 @@
-import React, { Fragment, useState, useRef, useEffect, useLayoutEffect, useMemo, useSyncExternalStore } from 'react';
+import React, { Fragment, useState, useRef, useEffect, useLayoutEffect, useMemo, useCallback, useSyncExternalStore } from 'react';
 import { parseWatchMeta, type WatchMeta } from '../missionWatch';
 import { flushSync } from 'react-dom';
 import { createStreamText, useStreamPart, useStreamThinking, useStreamWriting, type StreamText, type StreamView } from '../streamText';
@@ -14,7 +14,7 @@ import { parsePick } from '../engines';
 import { onContinuity } from '../continuity';
 import { TrialWaitsCard } from './SkillsPanel';
 import { agentSenderLabel, messageAbout, otherSenderLabel, senderLetter } from '../agentConnections';
-import { ArrowDown, ArrowUp, AtSign, Paperclip, Sparkles, ChevronDown, ChevronRight, Check, ChevronLeft, User, Users, Square, Settings2, Folder, GitBranch, Pencil, Pin, Monitor, CircleSlash } from 'lucide-react';
+import { ArrowDown, ArrowUp, AtSign, Paperclip, Sparkles, ChevronDown, ChevronRight, Check, ChevronLeft, User, Users, Square, Settings2, Folder, GitBranch, Pencil, Pin, Monitor, CircleSlash, PanelRight } from 'lucide-react';
 import { ModernAvatar, creatureFor, useKwantWorking, useModelBadge } from './ModernAvatar';
 import { StatusLine } from './StatusLine';
 import { statusLineText, type StatusLineValue } from '../statusLine';
@@ -42,7 +42,11 @@ import { mentionHandle } from '../mentionHandle';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { StreamMarkdown } from './StreamMarkdown';
 import { ToolCallsList } from './ToolCallsList';
-import { VirtualMachinePane, TerminalLogEntry } from './VirtualMachinePane';
+import { VirtualMachinePane, TerminalLogEntry, chosenPaneTab, useNarrow as usePaneNarrow } from './VirtualMachinePane';
+import { Panel } from './Panel';
+import { PanelFiles, PanelSideTasks, type PanelSideTasksProps } from './PanelTabs';
+import { PanelTools, type PanelToolsProps } from './PanelTools';
+import { PanelTab, PanelView, chatFiles, chosenPanelView, rememberPanelView, shownTab, toolLog } from '../panel';
 import { playSfx } from '../audio/chiptune';
 import { groupDiscussionThreads, stripDiscussionMarkers } from '../discussionThreads';
 import { PinnedInstructions, PinnedItem } from './Instructions';
@@ -273,6 +277,8 @@ const OTHER_BUBBLE = 'bg-transparent text-zinc-200 rounded-tl-sm border border-z
 export interface ChatViewProps {
   /** kg5: the "?" that opens Pip about this chat (null without a guide). */
   helpButton?: React.ReactNode;
+  /** new-look-monitor B2a: the "N working · View" pill, first in the header's right group (desktop only). */
+  monitor?: React.ReactNode;
   /** kg5: the line under Pip's welcome while the nook or perch shows ("I live at the bottom of the sidebar."). */
   guideLiveLine?: string | null;
   /** kg6b: this space's guide (Pip) from GET /api/guide, for its tag, routing line and answer pieces. Null without one. */
@@ -381,6 +387,12 @@ export interface ChatViewProps {
   onVmUsage?: (u: { control: boolean; pointPending: boolean }) => void;
   /** 0.9.8: the panel is playing its close animation. */
   vmClosing?: boolean;
+  /** B2b: a bot opened the panel (its browser started): the desktop Panel shows Browser. */
+  vmOpenedByBot?: boolean;
+  /** B2b: the desktop Panel's Side tasks tab (a bot's chat only): the thread list, New, Stop and Archive. */
+  sideTasks?: PanelSideTasksProps | null;
+  /** B2c: the desktop Panel's Tools tab (a direct chat only): this bot's tool switches and servers. The log is built here. */
+  panelTools?: Omit<PanelToolsProps, 'log' | 'onJump'> | null;
   /** Pinned team/channel instructions, shown collapsed above the messages. */
   pinned?: PinnedItem[];
   /** Opens the channel's instructions editor; only for channels. */
@@ -665,8 +677,14 @@ const MessageRows = React.memo(
   (a, b) => a.draw === b.draw && a.deps.length === b.deps.length && a.deps.every((v, i) => Object.is(v, b.deps[i])),
 );
 
+// Rigel N2: the Solve and page-pick requests the Panel already showed Browser for. Module-wide like the pane's
+// own handledSolve: ChatView remounts (a page like the Mission board and back), and the counters stay up.
+let panelHandledSolve = 0;
+let panelHandledPagePick = 0;
+
 export const ChatView: React.FC<ChatViewProps> = ({
   helpButton,
+  monitor,
   guideLiveLine,
   guideId = null,
   onNewPocketApp,
@@ -732,6 +750,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onVmTouch,
   onVmUsage,
   vmClosing = false,
+  vmOpenedByBot = false,
+  sideTasks = null,
+  panelTools = null,
   pinned = [],
   onEditInstructions,
   highlightMessageId,
@@ -806,6 +827,44 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [internalIsVmPaneOpen, setInternalIsVmPaneOpen] = useState(false);
   const vmOpen = isVmPaneOpen !== undefined ? isVmPaneOpen : internalIsVmPaneOpen;
   const toggleVm = onToggleVmPane || (() => setInternalIsVmPaneOpen((prev) => !prev));
+  // new-look B2b: on desktop the bot computer pane is the right Panel (tabs, width per space). Below 640 px the
+  // pane stays the bottom sheet it is today until B3.
+  const paneNarrow = usePaneNarrow();
+  const panelToggle = useRef<HTMLButtonElement>(null);
+  const [panelFocus, setPanelFocus] = useState(0);
+  const [panelView, setPanelViewState] = useState<PanelView>(() => chosenPanelView(teamId, chosenPaneTab(teamId)));
+  useEffect(() => setPanelViewState(chosenPanelView(teamId, chosenPaneTab(teamId))), [teamId]);
+  const setPanelView = useCallback(
+    (v: PanelView) => {
+      rememberPanelView(teamId, v);
+      setPanelViewState(v);
+    },
+    [teamId],
+  );
+  const panelTabs = useMemo<PanelTab[]>(() => {
+    const tabs: PanelTab[] = ['browser', 'terminal', 'files'];
+    if (sideTasks) tabs.push('sidetasks');
+    if (panelTools) tabs.push('tools');
+    return tabs;
+  }, [!!sideTasks, !!panelTools]);
+  const panelTab = shownTab(panelView.tab, panelTabs);
+  // Anything that asks for the page (a bot opening its browser, Solve, a card's Sign in) shows Browser
+  const showBrowser = useCallback(() => setPanelViewState((v) => (v.tab === 'browser' ? v : { tab: 'browser', logins: false })), []);
+  useEffect(() => {
+    if (vmOpenedByBot) showBrowser();
+  }, [vmOpenedByBot, showBrowser]);
+  // Rigel N2: both are counters that stay up after one request, so a remount alone must not count as a new
+  // one (the pane guards the same way with its handledSolve)
+  useEffect(() => {
+    if (!vmSolveRequest || vmSolveRequest <= panelHandledSolve) return;
+    panelHandledSolve = vmSolveRequest;
+    showBrowser();
+  }, [vmSolveRequest, showBrowser]);
+  useEffect(() => {
+    if (!vmPagePick || vmPagePick.n <= panelHandledPagePick) return;
+    panelHandledPagePick = vmPagePick.n;
+    showBrowser();
+  }, [vmPagePick, showBrowser]);
 
   const [inputVal, setInputVal] = useState('');
   // Phone (spec A1): keyboard mode while the composer has focus on a touch screen; the composer is two
@@ -1003,6 +1062,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (home?.kind === 'bot' && home.bot) all.push({ id: home.bot.id, name: home.bot.name });
     return all;
   }, [activeKwants, teamMembers, home]);
+  // B2b Panel › Files: the files FileTiles show in this chat, newest first
+  const panelFiles = useMemo(() => chatFiles(messages, (m) => botDisplayName(m.sender_id ?? undefined, knownBots)), [messages, knownBots]);
+  const panelToolLog = useMemo(() => (panelTools ? toolLog(messages) : []), [messages, !!panelTools]);
 
   // ---------- 0.9.8 browser panel (design browser-panel/design.md A, B) ----------
   // The trail the panel shows: the reply whose chip was tapped; else the running turn's; else the newest reply that browsed.
@@ -1058,6 +1120,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const openBrowserFor = (msgId: string | null) => {
     playSfx('click');
     setTrailFrom(msgId);
+    showBrowser();
     if (onVmOpenByPerson) onVmOpenByPerson();
     else if (!vmOpen) toggleVm();
   };
@@ -1406,7 +1469,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // The running turn's summary line (WorkingStrip): inside the composer section, right above the box.
   const budgetBanner = chatBudget?.state === 'paused' ? <BudgetPausedBanner budget={chatBudget} onRaise={onRaiseBudget} /> : null;
   // Waiting state: the banner says whose move it is, so no strip and no running clock.
-  const workingStrip = askOnly ? null : (
+  // new-look-monitor B2a (audit C12): desktop has no strip. The header's monitor pill and the bot's own status line
+  // carry who is working; the question card in the stream and the approval pill carry "Answer", and the header's
+  // Bot browser button carries "Watch". Phones (≤ 767 px) keep the strip exactly as before.
+  const workingStrip = askOnly || !phone ? null : (
     <WorkingStrip
       active={isStreaming}
       name={discussionState?.inProgress && discussionState.currentSpeaker ? discussionState.currentSpeaker : streamingSpeakerName || title}
@@ -1671,6 +1737,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setFlashId(null);
     setFlashKind(kind);
     setFlashNext(id);
+  };
+  // B2c: a Tools log row shows the reply that made the call, the way a search hit does
+  const jumpToToolReply = (id: string) => {
+    const el = scrollRef.current?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(id)}"]`);
+    if (!el) return;
+    jumpTo(el, 'center');
+    restartFlash(id, 'search');
   };
   useEffect(() => {
     if (!flashNext) return;
@@ -3205,11 +3278,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
       data-drop-phase={layerPhase ?? undefined}
       {...dropHandlers}
     >
-      {/* Channel / bot header: 56 px on a phone, 48 px in keyboard mode (instant, no animation) */}
+      {/* Channel / bot header: 56 px on a phone, 48 px in keyboard mode (instant, no animation). relative z-20: its
+          backdrop-blur makes it a stacking context, and without a z-index the message list (relative, later in the
+          DOM) sat above the Running now popover and took its clicks. */}
       <div
         ref={headerRef}
         data-chat-header
-        className={`${kbd ? 'h-12' : 'h-14'} shrink-0 border-b border-hairline px-2 sm:px-6 gap-2 flex items-center justify-between bg-surface-main/80 backdrop-blur-md select-none`}
+        className={`${kbd ? 'h-12' : 'h-14'} relative z-20 shrink-0 border-b border-hairline px-2 sm:px-6 gap-2 flex items-center justify-between bg-surface-main/80 backdrop-blur-md select-none`}
       >
         {onBack && (
           <button
@@ -3246,6 +3321,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         </div>
 
         <div className="flex items-center gap-0.5 sm:gap-3 shrink-0">
+          {!phone && monitor}
           {/* Active Team Workspace Badge */}
           {(workspacePath || repoUrl) && (
             <div
@@ -3322,22 +3398,26 @@ export const ChatView: React.FC<ChatViewProps> = ({
           {/* No header Stop while the working strip shows (always, when a reply runs): the composer's stop square is the one Stop. */}
           {/* Sandbox VM & Live Browser Toggle Button */}
           <button
+            ref={panelToggle}
             type="button"
             onClick={() => {
               playSfx('click');
+              if (!vmOpen && !paneNarrow) setPanelFocus((n) => n + 1);
               toggleVm();
             }}
+            data-panel-toggle=""
+            aria-expanded={paneNarrow ? undefined : vmOpen}
             className={`kw-head-btn ${headPhone} max-sm:rounded-lg flex items-center justify-center gap-1.5 max-md:min-w-11 px-2.5 py-1 rounded-full text-meta font-medium transition-colors bg-raised cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 ${
               vmOpen
                 ? 'text-sky-200 bg-sky-400/15 border-sky-300/40'
                 : 'text-zinc-200 bg-ink/[0.04] hover:bg-ink/[0.09] border-hairline-strong hover:text-zinc-50'
             }`}
-            title="Show or hide the bot's browser"
-            aria-label="Bot browser"
+            title={paneNarrow ? "Show or hide the bot's browser" : 'Show or hide the Panel: browser, terminal, files and side tasks'}
+            aria-label={paneNarrow ? 'Bot browser' : 'Panel'}
             aria-pressed={vmOpen}
           >
-            <Monitor size={12} aria-hidden="true" />
-            {headLabel('Bot browser', 'Browser')}
+            {paneNarrow ? <Monitor size={12} aria-hidden="true" /> : <PanelRight size={13} aria-hidden="true" />}
+            {paneNarrow ? headLabel('Bot browser', 'Browser') : headLabel('Panel')}
           </button>
           {helpButton}
         </div>
@@ -3409,7 +3489,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       )}
 
       {/* Main Split Layout: Messages/Input on Left + Virtual Machine Side Drawer on Right */}
-      <div className="flex-1 flex overflow-hidden min-h-0">
+      <div className="relative flex-1 flex overflow-hidden min-h-0">
         <div ref={columnRef} className="flex-1 flex flex-col h-full overflow-hidden min-w-0">
           {/* Messages Stream */}
           <div
@@ -4039,46 +4119,116 @@ export const ChatView: React.FC<ChatViewProps> = ({
       </div>
     </div>
 
-    {/* Live Grok-style Virtual Machine / Browser Side Pane */}
-    <VirtualMachinePane
-      key={teamId}
-      isOpen={vmOpen}
-      onClose={() => {
-        if (onToggleVmPane) {
-          onToggleVmPane();
-        } else {
-          setInternalIsVmPaneOpen(false);
+    {/* The bot computer: the right Panel on desktop (B2b), the bottom sheet on a phone */}
+    {paneNarrow ? (
+      <VirtualMachinePane
+        key={teamId}
+        isOpen={paneNarrow ? vmOpen : panelTab === 'browser' || panelTab === 'terminal'}
+        onClose={() => {
+          if (onToggleVmPane) {
+            onToggleVmPane();
+          } else {
+            setInternalIsVmPaneOpen(false);
+          }
+        }}
+        teamId={teamId}
+        teamName={teamName}
+        activeUrl={activeUrl}
+        pageTitle={pageTitle}
+        screenshotBase64={screenshotBase64}
+        isRunning={isRunning}
+        browserError={browserError}
+        terminalLogs={terminalLogs}
+        onRefresh={onRefreshVm}
+        onRestartVm={onRestartVm}
+        onNavigate={onNavigateVm}
+        approvalsOff={vmApprovalsOff}
+        captchaStep={vmCaptchaStep}
+        humanStep={vmHumanStep}
+        switcher={vmSwitcher}
+        onStepDone={onVmStepDone}
+        solveRequest={vmSolveRequest}
+        pagePick={vmPagePick}
+        botNames={vmBotNames}
+        showOnceBot={vmShowOnceBot}
+        point={pointSink}
+        running={vmRunning}
+        finishedAt={paneFinishedAt}
+        browsingBot={paneBot}
+        trail={paneTrail}
+        onTouch={onVmTouch}
+        onUsage={onVmUsage}
+        closing={paneNarrow ? vmClosing : false}
+        embedded={
+          paneNarrow
+            ? null
+            : { tab: panelTab === 'terminal' ? 'terminal' : 'browser', logins: panelTab === 'browser' && panelView.logins, onView: setPanelView }
         }
-      }}
-      teamId={teamId}
-      teamName={teamName}
-      activeUrl={activeUrl}
-      pageTitle={pageTitle}
-      screenshotBase64={screenshotBase64}
-      isRunning={isRunning}
-      browserError={browserError}
-      terminalLogs={terminalLogs}
-      onRefresh={onRefreshVm}
-      onRestartVm={onRestartVm}
-      onNavigate={onNavigateVm}
-      approvalsOff={vmApprovalsOff}
-      captchaStep={vmCaptchaStep}
-      humanStep={vmHumanStep}
-      switcher={vmSwitcher}
-      onStepDone={onVmStepDone}
-      solveRequest={vmSolveRequest}
-      pagePick={vmPagePick}
-      botNames={vmBotNames}
-      showOnceBot={vmShowOnceBot}
-      point={pointSink}
-      running={vmRunning}
-      finishedAt={paneFinishedAt}
-      browsingBot={paneBot}
-      trail={paneTrail}
-      onTouch={onVmTouch}
-      onUsage={onVmUsage}
-      closing={vmClosing}
-    />
+      />
+    ) : vmOpen ? (
+      <Panel
+        space={spaceId}
+        tabs={panelTabs}
+        tab={panelTab}
+        onTab={(t) => setPanelView({ tab: t, logins: false })}
+        onClose={() => {
+          if (onToggleVmPane) onToggleVmPane();
+          else setInternalIsVmPaneOpen(false);
+        }}
+        toggleRef={panelToggle}
+        focusRequest={panelFocus}
+        onTouch={onVmTouch}
+        closing={vmClosing}
+      >
+          <VirtualMachinePane
+            key={teamId}
+            isOpen={paneNarrow ? vmOpen : panelTab === 'browser' || panelTab === 'terminal'}
+            onClose={() => {
+              if (onToggleVmPane) {
+                onToggleVmPane();
+              } else {
+                setInternalIsVmPaneOpen(false);
+              }
+            }}
+            teamId={teamId}
+            teamName={teamName}
+            activeUrl={activeUrl}
+            pageTitle={pageTitle}
+            screenshotBase64={screenshotBase64}
+            isRunning={isRunning}
+            browserError={browserError}
+            terminalLogs={terminalLogs}
+            onRefresh={onRefreshVm}
+            onRestartVm={onRestartVm}
+            onNavigate={onNavigateVm}
+            approvalsOff={vmApprovalsOff}
+            captchaStep={vmCaptchaStep}
+            humanStep={vmHumanStep}
+            switcher={vmSwitcher}
+            onStepDone={onVmStepDone}
+            solveRequest={vmSolveRequest}
+            pagePick={vmPagePick}
+            botNames={vmBotNames}
+            showOnceBot={vmShowOnceBot}
+            point={pointSink}
+            running={vmRunning}
+            finishedAt={paneFinishedAt}
+            browsingBot={paneBot}
+            trail={paneTrail}
+            onTouch={onVmTouch}
+            onUsage={onVmUsage}
+            closing={paneNarrow ? vmClosing : false}
+            embedded={
+              paneNarrow
+                ? null
+                : { tab: panelTab === 'terminal' ? 'terminal' : 'browser', logins: panelTab === 'browser' && panelView.logins, onView: setPanelView }
+            }
+          />
+        {panelTab === 'files' && <PanelFiles files={panelFiles} bot={keepBot} canKeep={!!keepTarget} />}
+        {panelTab === 'sidetasks' && sideTasks && <PanelSideTasks {...sideTasks} />}
+        {panelTab === 'tools' && panelTools && <PanelTools {...panelTools} log={panelToolLog} onJump={jumpToToolReply} />}
+      </Panel>
+    ) : null}
   </div>
       {layerPhase && (
         <DropLayer

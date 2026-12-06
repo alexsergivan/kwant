@@ -1,0 +1,17 @@
+{
+  "version": "0.11.1",
+  "date": "2026-12-06",
+  "highlights": [
+    {
+      "id": "thread-rename",
+      "title": "Rename a conversation",
+      "text": "Click the pencil next to a conversation's name in its header and type a new one. Enter saves it, Escape keeps the old name.",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": [
+    "With Make your own off, making a pocket app now says so, instead of \"Pocket apps are off\".",
+    "About a quarter fewer tokens in a bot's first message on API accounts and your own model servers."
+  ]
+}
