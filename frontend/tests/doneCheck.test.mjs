@@ -79,9 +79,9 @@ const withChecked = (id, checked) => {
 
 test('each state draws its box classes, its icon and its prefix colour; failed starts open, the rest folded', async () => {
   const want = {
-    checked: { box: 'border-teal-300/25', icon: 'lucide-shield-check', prefix: 'text-ok', open: false, sample: cx.CHECKED_OK, word: 'Checked:' },
-    partly: { box: 'border-amber-300/30', icon: 'lucide-shield-half', prefix: 'text-warn', open: false, sample: cx.CHECKED_PARTLY, word: 'Partly checked:' },
-    failed: { box: 'border-rose-300/35', icon: 'lucide-shield-x', prefix: 'text-bad', open: true, sample: cx.CHECKED_FAILED, word: 'Failed:' },
+    checked: { box: 'border-ok/25', icon: 'lucide-shield-check', prefix: 'text-ok', open: false, sample: cx.CHECKED_OK, word: 'Checked:' },
+    partly: { box: 'border-warn/30', icon: 'lucide-shield-half', prefix: 'text-warn', open: false, sample: cx.CHECKED_PARTLY, word: 'Partly checked:' },
+    failed: { box: 'border-bad/35', icon: 'lucide-shield-x', prefix: 'text-bad', open: true, sample: cx.CHECKED_FAILED, word: 'Failed:' },
     not_checked: { box: 'border-dashed', icon: 'lucide-shield', prefix: 'text-zinc-200', open: false, sample: cx.CHECKED_NONE, word: 'Not checked:' },
   };
   for (const [state, w] of Object.entries(want)) {

@@ -45,14 +45,14 @@ export const layaPill = (status: LayaStatus | null) => {
   switch (status?.state) {
     case 'online':
     case 'external':
-      return { dot: 'bg-teal-300', label: ready };
+      return { dot: 'bg-ok', label: ready };
     case 'installing':
-      return { dot: 'bg-amber-400 animate-pulse', label: 'Installing · picks by matching words meanwhile' };
+      return { dot: 'bg-warn animate-pulse', label: 'Installing · picks by matching words meanwhile' };
     case 'starting':
-      return { dot: 'bg-amber-400 animate-pulse', label: 'Getting ready · picks by matching words meanwhile' };
+      return { dot: 'bg-warn animate-pulse', label: 'Getting ready · picks by matching words meanwhile' };
     case 'failed':
     case 'offline':
-      return { dot: 'bg-rose-500', label: 'Off · picks by matching words' };
+      return { dot: 'bg-bad', label: 'Off · picks by matching words' };
     default:
       return { dot: 'bg-zinc-500 animate-pulse', label: 'Checking…' };
   }
@@ -67,13 +67,13 @@ export const LayaStatusRow: React.FC = () => {
     <div className="flex items-start gap-3 bg-zinc-950/60 p-3 rounded-xl border border-zinc-800">
       <Cpu size={15} className="mt-0.5 text-sky-400 shrink-0" aria-hidden="true" />
       <div className="flex-1 min-w-0">
-        <p className="text-xs font-medium text-zinc-200">Picking who answers</p>
-        <p className="mt-0.5 flex items-center gap-1.5 text-[11px] text-zinc-400" role="status">
+        <p className="text-meta font-medium text-zinc-200">Picking who answers</p>
+        <p className="mt-0.5 flex items-center gap-1.5 text-meta text-zinc-400" role="status">
           <span className={`w-2 h-2 rounded-full shrink-0 ${pill.dot}`} aria-hidden="true" />
           <span>{pill.label}</span>
         </p>
         {laya && (
-          <p className="mt-0.5 text-[11px] text-zinc-500 break-all">
+          <p className="mt-0.5 text-meta text-zinc-500 break-all">
             {laya.url}
             {laya.managed ? ' (started by the app)' : ''}
             {laya.detail ? ` · ${laya.detail}` : ''}

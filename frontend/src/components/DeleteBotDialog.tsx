@@ -83,62 +83,62 @@ export const DeleteBotDialog: React.FC<DeleteBotDialogProps> = ({ kwant, busy, o
   };
 
   const btn =
-    'inline-flex items-center justify-center gap-1.5 min-h-[40px] sm:min-h-[34px] px-3.5 rounded-lg text-xs font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2';
+    'inline-flex items-center justify-center gap-1.5 min-h-[40px] sm:min-h-[34px] px-3.5 rounded-lg text-meta font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2';
 
   return (
-    <div className="kw-dialog kw-dialog-bottom fixed inset-0 z-[60] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4" onKeyDown={onKeyDown}>
+    <div className="kw-dialog kw-dialog-bottom fixed inset-0 z-[60] bg-scrim backdrop-blur-sm flex items-center justify-center p-4" onKeyDown={onKeyDown}>
       <div
         ref={boxRef}
         role="alertdialog"
         aria-modal="true"
         aria-labelledby="delete-bot-title"
         aria-describedby="delete-bot-desc"
-        className="kw-dialog-panel bg-zinc-900 border border-rose-500/30 rounded-2xl max-w-md w-full max-h-[92vh] overflow-y-auto p-4 sm:p-5 text-zinc-100 shadow-2xl space-y-4"
+        className="kw-dialog-panel bg-zinc-900 border border-bad/30 rounded-2xl max-w-md w-full max-h-[92vh] overflow-y-auto p-4 sm:p-5 text-zinc-100 shadow-2xl space-y-4"
       >
         <div className="flex items-start gap-2.5">
-          <div className="w-8 h-8 shrink-0 rounded-lg bg-rose-500/10 border border-rose-500/25 flex items-center justify-center text-rose-300">
+          <div className="w-8 h-8 shrink-0 rounded-lg bg-bad/10 border border-bad/25 flex items-center justify-center text-bad">
             <Trash2 size={15} aria-hidden="true" />
           </div>
           <div className="min-w-0">
-            <h3 id="delete-bot-title" className="text-sm font-semibold break-words">
+            <h3 id="delete-bot-title" className="text-ui font-semibold break-words">
               Delete {kwant.name}?
             </h3>
-            <p id="delete-bot-desc" className="text-xs text-zinc-400">
+            <p id="delete-bot-desc" className="text-meta text-zinc-400">
               This removes the bot and everything below for good. It can’t be undone.
             </p>
           </div>
         </div>
 
-        <ul aria-label="What gets deleted" aria-busy={!loaded} className="list-disc pl-5 text-xs text-zinc-200 space-y-0.5">
+        <ul aria-label="What gets deleted" aria-busy={!loaded} className="list-disc pl-5 text-meta text-zinc-200 space-y-0.5">
           {lossLines(usage).map((l) => (
             <li key={l}>{l}</li>
           ))}
         </ul>
-        <p className="text-[11px] text-zinc-500">
+        <p className="text-meta text-zinc-500">
           {leadsNote(usage) ?? 'Teams it’s in lose it as a member.'} Other bots and their chats stay, and so do its team-chat messages and working folder.
         </p>
 
         <div className="rounded-xl border border-zinc-800 bg-zinc-950/70 p-3 space-y-2">
-          <p className="text-xs text-zinc-300">Want a copy first? Export saves its instructions, memory, skills and routines to a file you can import later.</p>
+          <p className="text-meta text-zinc-300">Want a copy first? Export saves its instructions, memory, skills and routines to a file you can import later.</p>
           <button type="button" onClick={doExport} disabled={exporting || deleting} className={`${btn} text-zinc-100 border border-zinc-700 hover:bg-zinc-800 focus-visible:outline-zinc-400`}>
             {exporting ? <Loader2 size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <Download size={13} aria-hidden="true" />}
             {exporting ? 'Exporting…' : `Export ${kwant.name}`}
           </button>
           {exported && (
-            <p role="status" className="text-[11px] text-ok break-words">
+            <p role="status" className="text-meta text-ok break-words">
               Saved {exported}.
             </p>
           )}
         </div>
 
         {blocked && (
-          <p role="status" className="flex items-start gap-1.5 text-xs text-amber-200">
+          <p role="status" className="flex items-start gap-1.5 text-meta text-warn">
             <AlertTriangle size={13} className="mt-px shrink-0" aria-hidden="true" />
             <span>{blocked}</span>
           </p>
         )}
         {error && (
-          <p role="alert" className="flex items-start gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-xs text-rose-200 break-words">
+          <p role="alert" className="flex items-start gap-1.5 rounded-lg border border-bad/30 bg-bad/10 px-2.5 py-1.5 text-meta text-bad break-words">
             <AlertTriangle size={13} className="mt-px shrink-0" aria-hidden="true" />
             <span>{error}</span>
           </p>
@@ -153,7 +153,7 @@ export const DeleteBotDialog: React.FC<DeleteBotDialogProps> = ({ kwant, busy, o
             onClick={doDelete}
             disabled={!!blocked || deleting}
             title={blocked ?? undefined}
-            className={`${btn} text-white bg-rose-600 hover:bg-rose-700 focus-visible:outline-rose-400`}
+            className={`${btn} text-bad bg-bad-soft hover:bg-bad/25 focus-visible:outline-bad`}
           >
             {deleting ? <Loader2 size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <Trash2 size={13} aria-hidden="true" />}
             {deleting ? 'Deleting…' : `Delete ${kwant.name}`}
