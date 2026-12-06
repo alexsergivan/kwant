@@ -11,14 +11,14 @@ pub struct Cli {
     #[arg(short, long, help = "Path to config file")]
     pub config: Option<PathBuf>,
 
-    /// Path to the Kwants data directory. Available on every subcommand.
+    /// Path to the kwant data directory. Available on every subcommand.
     #[arg(long, global = true)]
     pub data_dir: Option<PathBuf>,
 }
 
 #[derive(Subcommand, Debug)]
 pub enum Commands {
-    /// Start the Kwants HTTP/SSE server and embedded web UI
+    /// Start the kwant HTTP/SSE server and embedded web UI
     Serve {
         #[arg(long, help = "Server host interface to bind")]
         host: Option<String>,
@@ -61,7 +61,7 @@ pub enum Commands {
         dry_run: bool,
     },
 
-    /// List kwants stored in the local database
+    /// List bots stored in the local database
     Agents,
 
     /// List teams stored in the local database
