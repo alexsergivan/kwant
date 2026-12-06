@@ -167,7 +167,7 @@ export const DevOnToast: React.FC<DevOnToastProps> = ({ state, onOpenDesk, onCon
 
   const mono = (p: { text: string; mono?: boolean }, i: number) =>
     p.mono ? (
-      <code key={i} className="font-mono text-[12px] font-semibold text-zinc-50 break-all">
+      <code key={i} className="font-mono text-meta font-semibold text-zinc-50 break-all">
         {p.text}
       </code>
     ) : (
@@ -211,7 +211,7 @@ export const DevOnToast: React.FC<DevOnToastProps> = ({ state, onOpenDesk, onCon
               onClose();
             }}
             data-dev-on-toast-action={fix.key}
-            className={`min-h-[44px] sm:min-h-[32px] px-2 rounded-lg text-meta font-semibold text-[#c9c0ff] hover:bg-sky-500/10 ${focusRing}`}
+            className={`min-h-[44px] sm:min-h-[32px] px-2 rounded-lg text-meta font-semibold text-accent-ink hover:bg-sky-500/10 ${focusRing}`}
           >
             {fix.label}
           </button>
@@ -220,7 +220,7 @@ export const DevOnToast: React.FC<DevOnToastProps> = ({ state, onOpenDesk, onCon
             onClick={doUndo}
             aria-disabled={undo === 'busy' || undefined}
             data-dev-on-toast-undo
-            className={`min-h-[44px] sm:min-h-[32px] px-2 rounded-lg text-meta font-semibold text-zinc-300 hover:bg-white/5 aria-disabled:opacity-60 ${focusRing}`}
+            className={`min-h-[44px] sm:min-h-[32px] px-2 rounded-lg text-meta font-semibold text-zinc-300 hover:bg-ink/5 aria-disabled:opacity-60 ${focusRing}`}
           >
             {undo === 'busy' ? 'Undoing…' : 'Undo'}
           </button>
@@ -234,7 +234,7 @@ export const DevOnToast: React.FC<DevOnToastProps> = ({ state, onOpenDesk, onCon
             back?.focus();
           }}
           aria-label="Dismiss"
-          className={`absolute top-1 right-1 grid place-items-center min-w-[44px] min-h-[44px] sm:min-w-[32px] sm:min-h-[32px] rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-white/5 ${focusRing}`}
+          className={`absolute top-1 right-1 grid place-items-center min-w-[44px] min-h-[44px] sm:min-w-[32px] sm:min-h-[32px] rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-ink/5 ${focusRing}`}
         >
           <X size={14} aria-hidden="true" />
         </button>

@@ -21,18 +21,18 @@ import { isPhoneLayout } from '../layout';
 import { useAfterRender } from '../focusAfterRender';
 
 const smallBtn =
-  'inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
+  'inline-flex items-center gap-1 px-2 py-1 rounded-md text-meta font-medium border transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
 const quietBtn = `${smallBtn} border-zinc-700/70 bg-zinc-800/70 text-zinc-200 hover:bg-zinc-700`;
 const inputClass =
-  'w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-zinc-100 placeholder-zinc-600 focus:border-sky-500 focus:outline-none transition-colors resize-none';
+  'w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-meta text-zinc-100 placeholder-zinc-600 focus:border-sky-500 focus:outline-none transition-colors resize-none';
 
 const SourceBadge: React.FC<{ source: Memory['source'] }> = ({ source }) =>
   source === 'agent' ? (
-    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-sky-500/10 text-info border border-sky-500/20">
+    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-meta font-medium bg-sky-500/10 text-info border border-sky-500/20">
       <Bot size={10} aria-hidden="true" /> Bot
     </span>
   ) : (
-    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-sky-500/10 text-sky-300 border border-sky-500/20">
+    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-meta font-medium bg-sky-500/10 text-sky-300 border border-sky-500/20">
       <User size={10} aria-hidden="true" /> You
     </span>
   );
@@ -135,14 +135,14 @@ export const MemoryRow: React.FC<{
   return (
     <li
       data-memory-id={memory.id}
-      className={`p-2.5 rounded-lg border space-y-1.5 scroll-mt-3 ${memory.pinned ? 'border-amber-500/30 bg-amber-500/5' : 'border-zinc-800 bg-zinc-950/60'}${
+      className={`p-2.5 rounded-lg border space-y-1.5 scroll-mt-3 ${memory.pinned ? 'border-warn/30 bg-warn/5' : 'border-zinc-800 bg-zinc-950/60'}${
         flashing ? ' kw-flash' : ''
       }`}
     >
-      <div className="flex items-center gap-2 text-[10px] text-zinc-500">
+      <div className="flex items-center gap-2 text-meta text-zinc-500">
         <SourceBadge source={memory.source} />
         {memory.pinned && (
-          <span className="inline-flex items-center gap-1 text-amber-300">
+          <span className="inline-flex items-center gap-1 text-warn">
             <Pin size={10} aria-hidden="true" /> Pinned
           </span>
         )}
@@ -174,7 +174,7 @@ export const MemoryRow: React.FC<{
             type="button"
             onClick={remove}
             disabled={busy}
-            className={`${smallBtn} border-zinc-700/70 bg-zinc-800/70 text-zinc-300 hover:text-rose-200`}
+            className={`${smallBtn} border-zinc-700/70 bg-zinc-800/70 text-zinc-300 hover:text-bad`}
             aria-label="Delete memory"
           >
             <Trash2 size={11} />
@@ -195,7 +195,7 @@ export const MemoryRow: React.FC<{
             className={inputClass}
           />
           <div className="flex items-center gap-1.5">
-            <span className={`text-[10px] font-mono ${text.length > MAX_MEMORY ? 'text-rose-400' : 'text-zinc-500'}`}>
+            <span className={`text-meta font-mono ${text.length > MAX_MEMORY ? 'text-bad' : 'text-zinc-500'}`}>
               {text.length}/{MAX_MEMORY}
             </span>
             <button
@@ -219,16 +219,16 @@ export const MemoryRow: React.FC<{
           </div>
         </div>
       ) : (
-        <p className="text-xs text-zinc-200 whitespace-pre-wrap break-words">{memory.text}</p>
+        <p className="text-meta text-zinc-200 whitespace-pre-wrap break-words">{memory.text}</p>
       )}
       {showHint && (
         <div
           role="group"
           aria-labelledby={`pin-hint-${memory.id}`}
-          className="flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-md border border-amber-500/25 bg-amber-500/5 px-2 py-1.5"
+          className="flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-md border border-warn/25 bg-warn/5 px-2 py-1.5"
           data-pin-hint
         >
-          <span id={`pin-hint-${memory.id}`} className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-200">
+          <span id={`pin-hint-${memory.id}`} className="inline-flex items-center gap-1 text-meta font-medium text-warn">
             <Pin size={11} aria-hidden="true" /> Keep this always?
           </span>
           <span className="ml-auto flex items-center gap-1.5">
@@ -237,7 +237,7 @@ export const MemoryRow: React.FC<{
               type="button"
               onClick={() => answerHint(true)}
               disabled={busy}
-              className={`${smallBtn} max-sm:min-h-[44px] max-sm:px-3.5 border-amber-500/40 bg-amber-500/15 text-amber-100 hover:bg-amber-500/25`}
+              className={`${smallBtn} max-sm:min-h-[44px] max-sm:px-3.5 border-warn/40 bg-warn/15 text-warn hover:bg-warn/25`}
             >
               Keep
             </button>
@@ -245,13 +245,13 @@ export const MemoryRow: React.FC<{
               Not now
             </button>
           </span>
-          <p className="basis-full text-[10px] text-zinc-400 leading-relaxed">
+          <p className="basis-full text-meta text-zinc-400 leading-relaxed">
             {kwantName ?? 'The bot'} reads pinned notes every turn, even in a long list.
           </p>
         </div>
       )}
       {(error ?? removal.error) && (
-        <p className="text-[11px] text-rose-400" role="alert">
+        <p className="text-meta text-bad" role="alert">
           {error ?? `Couldn’t delete it: ${removal.error}`}
         </p>
       )}
@@ -272,18 +272,18 @@ export const LessonsGroup: React.FC<{ kwantName: string; lines: LessonLine[] | n
   if (!lines || lines.length === 0) return null;
   return (
     <section aria-labelledby="lessons-h" className="space-y-1.5 pt-1" data-testid="lessons-group">
-      <h3 id="lessons-h" className="text-xs font-medium text-zinc-400">
+      <h3 id="lessons-h" className="text-meta font-medium text-zinc-400">
         Lessons from earlier work
       </h3>
-      <p className="text-[10px] text-zinc-500 leading-relaxed">
+      <p className="text-meta text-zinc-500 leading-relaxed">
         {kwantName} sees these before similar work. They come from the last 30 days and update on their own.
       </p>
       <ul className="space-y-1.5" aria-labelledby="lessons-h">
         {lines.map((l) => (
           <li key={l.key} className="p-2.5 rounded-lg border border-zinc-800 bg-zinc-950/60 space-y-1">
-            <p className="text-xs text-zinc-300 break-words">{l.text}</p>
+            <p className="text-meta text-zinc-300 break-words">{l.text}</p>
             {(l.count > 1 || (l.task_id && onOpenTask)) && (
-              <div className="flex items-center gap-2 text-[11px]">
+              <div className="flex items-center gap-2 text-meta">
                 {l.count > 1 && (
                   <span className="px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300 tabular-nums" title={`Happened ${l.count} times`}>
                     <span aria-hidden="true">×{l.count}</span>
@@ -422,13 +422,13 @@ export const MemoryPanel: React.FC<{
 
   return (
     <div className="space-y-3">
-      <p className="text-[11px] text-zinc-500 leading-relaxed">
+      <p className="text-meta text-zinc-500 leading-relaxed">
         {kwantName} reads these at the start of every turn and can add to them itself. Pinned notes always load first; when the
         list gets long, the newest of the rest are shown and {kwantName} can search the others.
       </p>
 
       <form onSubmit={add} {...editorProps(!!draft.trim())} className="space-y-1.5">
-        <label htmlFor="memory-new" className="block text-xs font-medium text-zinc-400">
+        <label htmlFor="memory-new" className="block text-meta font-medium text-zinc-400">
           Add a memory
         </label>
         <textarea
@@ -444,11 +444,11 @@ export const MemoryPanel: React.FC<{
           className={inputClass}
         />
         <div className="flex items-center gap-2">
-          <span className={`text-[10px] font-mono ${draft.length > MAX_MEMORY ? 'text-rose-400' : 'text-zinc-500'}`}>
+          <span className={`text-meta font-mono ${draft.length > MAX_MEMORY ? 'text-bad' : 'text-zinc-500'}`}>
             {draft.length}/{MAX_MEMORY}
           </span>
           {addError && (
-            <span className="text-[11px] text-rose-400" role="alert">
+            <span className="text-meta text-bad" role="alert">
               {addError}
             </span>
           )}
@@ -463,7 +463,7 @@ export const MemoryPanel: React.FC<{
       </form>
 
       {loadError && (
-        <div className="flex items-center justify-between gap-2 bg-rose-500/10 border border-rose-500/20 text-rose-300 px-3 py-2 rounded-lg text-xs" role="alert">
+        <div className="flex items-center justify-between gap-2 bg-bad/10 border border-bad/20 text-bad px-3 py-2 rounded-lg text-meta" role="alert">
           <span>{loadError}</span>
           <button type="button" onClick={reload} className={quietBtn}>
             <RefreshCw size={12} /> Retry
@@ -471,12 +471,12 @@ export const MemoryPanel: React.FC<{
         </div>
       )}
       {!memories && !loadError && (
-        <p className="flex items-center gap-2 text-xs text-zinc-400" role="status">
+        <p className="flex items-center gap-2 text-meta text-zinc-400" role="status">
           <Loader2 size={14} className="animate-spin motion-reduce:animate-none" /> Loading memories…
         </p>
       )}
       {memories && memories.length === 0 && (
-        <p className="text-xs text-zinc-500 border border-dashed border-zinc-800 rounded-lg p-4 text-center">
+        <p className="text-meta text-zinc-500 border border-dashed border-zinc-800 rounded-lg p-4 text-center">
           Nothing remembered yet. Add something above, or ask {kwantName} to remember it.
         </p>
       )}
@@ -509,7 +509,7 @@ export const MemoryPanel: React.FC<{
                 enterKeyHint="search"
                 autoComplete="off"
                 spellCheck={false}
-                className="w-full min-w-0 bg-transparent text-zinc-100 text-base sm:text-xs focus:outline-none placeholder:text-zinc-600 [&::-webkit-search-cancel-button]:hidden"
+                className="w-full min-w-0 bg-transparent text-zinc-100 text-body sm:text-meta focus:outline-none placeholder:text-zinc-500 [&::-webkit-search-cancel-button]:hidden"
               />
               {query && (
                 <button
@@ -523,7 +523,7 @@ export const MemoryPanel: React.FC<{
               )}
             </div>
           )}
-          <p className="text-[10px] text-zinc-500" data-memory-count role={finding ? 'status' : undefined} aria-live={finding ? 'polite' : undefined}>
+          <p className="text-meta text-zinc-500" data-memory-count role={finding ? 'status' : undefined} aria-live={finding ? 'polite' : undefined}>
             {finding ? (
               <>
                 {shown.length} of {memories.length} {shown.length === 1 ? 'notes matches' : 'notes match'}
@@ -536,7 +536,7 @@ export const MemoryPanel: React.FC<{
             )}
           </p>
           {finding && shown.length === 0 && (
-            <p className="text-xs text-zinc-500 border border-dashed border-zinc-800 rounded-lg p-4 text-center break-words">
+            <p className="text-meta text-zinc-500 border border-dashed border-zinc-800 rounded-lg p-4 text-center break-words">
               No note matches “{query.trim()}”.
             </p>
           )}

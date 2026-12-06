@@ -30,14 +30,14 @@ export const ApprovalsOffBadge: React.FC<{ compact?: boolean; onClick?: () => vo
   const tip = title ?? 'Approvals are off: this bot acts without asking. Payments still ask you.';
   if (compact) {
     return (
-      <span className="shrink-0 inline-flex items-center text-amber-300" title={tip}>
+      <span className="shrink-0 inline-flex items-center text-warn" title={tip}>
         <ShieldOff size={11} aria-hidden="true" />
         <span className="sr-only">Approvals off</span>
       </span>
     );
   }
   const cls =
-    'inline-flex items-center gap-1 shrink-0 px-2 py-0.5 rounded-full border border-amber-500/40 bg-amber-500/10 text-[11px] font-medium text-amber-200';
+    'inline-flex items-center gap-1 shrink-0 px-2 py-0.5 rounded-full border border-warn/40 bg-warn/10 text-meta font-medium text-warn';
   const body = (
     <>
       <ShieldOff size={11} aria-hidden="true" />
@@ -45,7 +45,7 @@ export const ApprovalsOffBadge: React.FC<{ compact?: boolean; onClick?: () => vo
     </>
   );
   return onClick ? (
-    <button type="button" onClick={onClick} title={tip} className={`${cls} hover:bg-amber-500/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-400`}>
+    <button type="button" onClick={onClick} title={tip} className={`${cls} hover:bg-warn/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-warn`}>
       {body}
     </button>
   ) : (
@@ -57,7 +57,7 @@ export const ApprovalsOffBadge: React.FC<{ compact?: boolean; onClick?: () => vo
 
 /** The standing reminder next to the setting while approvals are off. */
 export const OffHint: React.FC = () => (
-  <p data-approvals-off-hint className="flex items-start gap-1.5 text-[11px] leading-snug text-amber-200/90">
+  <p data-approvals-off-hint className="flex items-start gap-1.5 text-meta leading-snug text-warn/90">
     <ShieldOff size={12} className="mt-px shrink-0" aria-hidden="true" />
     {OFF_HINT}
   </p>
@@ -93,12 +93,12 @@ export const OffConfirm: React.FC<{
       }}
       aria-labelledby={`${id}-t`}
       aria-describedby={`${id}-d`}
-      className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 space-y-2.5"
+      className="rounded-lg border border-warn/40 bg-warn/10 p-3 space-y-2.5"
     >
-      <p id={`${id}-t`} className="flex items-center gap-2 text-xs font-semibold text-amber-100">
+      <p id={`${id}-t`} className="flex items-center gap-2 text-meta font-semibold text-warn">
         <AlertTriangle size={14} aria-hidden="true" /> {title}
       </p>
-      <ul id={`${id}-d`} className="list-disc pl-5 space-y-1 text-[11px] text-amber-100/90">
+      <ul id={`${id}-d`} className="list-disc pl-5 space-y-1 text-meta text-warn/90">
         {/* With a move needed, the paragraph below says it; the note would repeat it. */}
         {(mustMove ? OFF_CONSEQUENCES : offConsequences(status)).map((l) => (
           <li key={l}>{l}</li>
@@ -106,13 +106,13 @@ export const OffConfirm: React.FC<{
       </ul>
       {mustMove ? (
         <div className="space-y-1.5 pt-0.5" data-off-accept-risk>
-          <p className="text-[11px] text-amber-100 leading-snug">{acceptRiskText(status!.local_count)}</p>
+          <p className="text-meta text-warn leading-snug">{acceptRiskText(status!.local_count)}</p>
           <MoveToBitwardenFirst store={passwords!} label="Move them to Bitwarden first" />
         </div>
       ) : (
         <>
-          <p className="text-[11px] font-medium text-amber-100">{OFF_ADVICE}</p>
-          <p className="text-[11px] text-amber-100/80">Bots can’t change this. You can turn approvals back on here at any time.</p>
+          <p className="text-meta font-medium text-warn">{OFF_ADVICE}</p>
+          <p className="text-meta text-warn/80">Bots can’t change this. You can turn approvals back on here at any time.</p>
         </>
       )}
       <div className="flex flex-wrap gap-2">
@@ -120,7 +120,7 @@ export const OffConfirm: React.FC<{
           type="button"
           onClick={onCancel}
           autoFocus
-          className="px-3 py-1.5 rounded-lg text-xs font-medium text-zinc-200 border border-zinc-700/60 bg-zinc-800/60 hover:bg-zinc-700/70"
+          className="px-3 py-1.5 rounded-lg text-meta font-medium text-zinc-200 border border-zinc-700/60 bg-zinc-800/60 hover:bg-zinc-700/70"
         >
           Cancel
         </button>
@@ -128,7 +128,7 @@ export const OffConfirm: React.FC<{
           type="button"
           onClick={() => onConfirm(mustMove)}
           disabled={busy || checking}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-50"
+          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-meta font-medium text-bad bg-bad-soft hover:bg-bad/25 disabled:opacity-50"
           data-off-confirm={mustMove ? 'accept-risk' : 'off'}
         >
           {(busy || checking) && <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />}
@@ -199,8 +199,8 @@ export const SpaceApprovalsSetting: React.FC<{
 
   return (
     <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-4 space-y-3">
-      <p className="flex items-center gap-2 text-xs font-medium text-zinc-200">
-        {current === 'off' ? <ShieldOff size={14} className="text-amber-300" aria-hidden="true" /> : <ShieldCheck size={14} className="text-zinc-400" aria-hidden="true" />}
+      <p className="flex items-center gap-2 text-meta font-medium text-zinc-200">
+        {current === 'off' ? <ShieldOff size={14} className="text-warn" aria-hidden="true" /> : <ShieldCheck size={14} className="text-zinc-400" aria-hidden="true" />}
         Approvals
         {current === 'off' && <ApprovalsOffBadge title={`Approvals are off in ${spaceName}. Payments still ask you.`} />}
       </p>
@@ -224,11 +224,11 @@ export const SpaceApprovalsSetting: React.FC<{
               className="mt-0.5 accent-sky-500"
             />
             <span className="min-w-0">
-              <span className="block text-xs font-medium text-zinc-200">
+              <span className="block text-meta font-medium text-zinc-200">
                 {o.label}
                 {o.value === 'smart' && <span className="ml-1 text-zinc-500 font-normal">(default)</span>}
               </span>
-              <span className="block text-[11px] text-zinc-500">{o.hint}</span>
+              <span className="block text-meta text-zinc-500">{o.hint}</span>
             </span>
           </label>
         ))}
@@ -238,18 +238,18 @@ export const SpaceApprovalsSetting: React.FC<{
       )}
       {current === 'off' && !confirming && <OffHint />}
       {exceptions.length > 0 && !confirming && (
-        <p className="text-[11px] text-zinc-500">
+        <p className="text-meta text-zinc-500">
           {current === 'off' ? 'Still asks, set on the bot: ' : 'Runs without asking, set on the bot: '}
           {exceptions.join(', ')}.
         </p>
       )}
       {busy && !confirming && (
-        <p role="status" className="text-[11px] text-zinc-400">
+        <p role="status" className="text-meta text-zinc-400">
           Saving…
         </p>
       )}
       {error && (
-        <p role="alert" className="flex items-center gap-2 text-[11px] text-rose-300">
+        <p role="alert" className="flex items-center gap-2 text-meta text-bad">
           <AlertTriangle size={12} aria-hidden="true" /> {error}
         </p>
       )}
@@ -258,7 +258,7 @@ export const SpaceApprovalsSetting: React.FC<{
 };
 
 const takeBackCls =
-  'shrink-0 inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] px-3 rounded-lg text-xs font-medium text-zinc-200 border border-zinc-700/60 bg-zinc-800/60 hover:bg-zinc-700/70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400 disabled:opacity-50 disabled:cursor-not-allowed';
+  'shrink-0 inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] px-3 rounded-lg text-meta font-medium text-zinc-200 border border-zinc-700/60 bg-zinc-800/60 hover:bg-zinc-700/70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400 disabled:opacity-50 disabled:cursor-not-allowed';
 
 const grantKey = (g: Pick<AlwaysAllowed, 'conversation' | 'tool_name'>) => `${g.conversation}\u0000${g.tool_name}`;
 
@@ -337,7 +337,7 @@ export const AlwaysAllowedList: React.FC<{
 
   if (rows === undefined) {
     return (
-      <p role="status" className="flex items-center gap-1.5 text-[11px] text-zinc-500" data-always-allowed-loading>
+      <p role="status" className="flex items-center gap-1.5 text-meta text-zinc-500" data-always-allowed-loading>
         <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
         Checking what runs without asking…
       </p>
@@ -345,7 +345,7 @@ export const AlwaysAllowedList: React.FC<{
   }
   if (loadError) {
     return (
-      <div role="alert" className="flex flex-wrap items-center gap-2 text-[11px] text-rose-300" data-always-allowed-error>
+      <div role="alert" className="flex flex-wrap items-center gap-2 text-meta text-bad" data-always-allowed-error>
         <AlertTriangle size={12} aria-hidden="true" />
         <span className="min-w-0 flex-1">{loadError}</span>
         <button type="button" onClick={load} className={takeBackCls}>
@@ -358,7 +358,7 @@ export const AlwaysAllowedList: React.FC<{
   if (list.length === 0) {
     // Nothing to list: no heading, only the word that the last one went
     return done ? (
-      <p role="status" tabIndex={-1} ref={headingRef} className="flex items-center gap-1.5 text-[11px] text-zinc-400 focus:outline-none" data-always-allowed-done>
+      <p role="status" tabIndex={-1} ref={headingRef} className="flex items-center gap-1.5 text-meta text-zinc-400 focus:outline-none" data-always-allowed-done>
         <Undo2 size={12} aria-hidden="true" /> {done}
       </p>
     ) : null;
@@ -367,7 +367,7 @@ export const AlwaysAllowedList: React.FC<{
   return (
     <section aria-labelledby={headingId} className="space-y-2 pt-1" data-always-allowed>
       <div className="flex items-center justify-between gap-2">
-        <p id={headingId} ref={headingRef} tabIndex={-1} className="flex items-center gap-1.5 text-xs font-medium text-zinc-400 focus:outline-none">
+        <p id={headingId} ref={headingRef} tabIndex={-1} className="flex items-center gap-1.5 text-meta font-medium text-zinc-400 focus:outline-none">
           <CheckCheck size={14} aria-hidden="true" />
           Allowed without asking
           <span className="text-zinc-500 font-normal tabular-nums">({list.length})</span>
@@ -379,7 +379,7 @@ export const AlwaysAllowedList: React.FC<{
           </button>
         )}
       </div>
-      <p className="text-[11px] text-zinc-500">
+      <p className="text-meta text-zinc-500">
         You answered Always allow on these. Each one runs without a card in that conversation only, also after kwant restarts.
       </p>
       <ul ref={listRef} className="rounded-lg border border-zinc-800 divide-y divide-zinc-800 bg-zinc-950/60">
@@ -392,10 +392,10 @@ export const AlwaysAllowedList: React.FC<{
           return (
             <li key={key} className="flex items-center justify-between gap-3 p-2.5" data-always-allowed-row>
               <div className="min-w-0">
-                <p className="text-xs font-medium text-zinc-100 break-words" title={g.tool_name}>
+                <p className="text-meta font-medium text-zinc-100 break-words" title={g.tool_name}>
                   {tool}
                 </p>
-                <p className="text-[11px] text-zinc-500 break-words">
+                <p className="text-meta text-zinc-500 break-words">
                   {where}
                   {when && (
                     <>
@@ -423,12 +423,12 @@ export const AlwaysAllowedList: React.FC<{
         })}
       </ul>
       {done && (
-        <p role="status" className="flex items-center gap-1.5 text-[11px] text-zinc-400" data-always-allowed-done>
+        <p role="status" className="flex items-center gap-1.5 text-meta text-zinc-400" data-always-allowed-done>
           <Undo2 size={12} aria-hidden="true" /> {done}
         </p>
       )}
       {error && (
-        <p role="alert" className="flex items-center gap-2 text-[11px] text-rose-300">
+        <p role="alert" className="flex items-center gap-2 text-meta text-bad">
           <AlertTriangle size={12} aria-hidden="true" /> {error}
         </p>
       )}
@@ -470,7 +470,7 @@ export const BotApprovalsSetting: React.FC<{
     };
   }, [kwantId, initial]);
 
-  if (state === undefined) return <p className="text-[11px] text-zinc-500">Loading approvals…</p>;
+  if (state === undefined) return <p className="text-meta text-zinc-500">Loading approvals…</p>;
   // An older server without the switch: show nothing rather than a control that can't save.
   if (state === null) return null;
 
@@ -499,7 +499,7 @@ export const BotApprovalsSetting: React.FC<{
   return (
     <div className="space-y-1.5">
       <div className="flex items-center justify-between gap-2">
-        <label htmlFor={selectId} className="text-xs font-medium text-zinc-400">
+        <label htmlFor={selectId} className="text-meta font-medium text-zinc-400">
           Approvals
         </label>
         {state.approvals_effective === 'off' && <ApprovalsOffBadge title={`${kwantName} acts without asking. Payments still ask you.`} />}
@@ -509,7 +509,7 @@ export const BotApprovalsSetting: React.FC<{
         value={pending ?? state.approvals}
         disabled={busy}
         onChange={(e) => pick(e.target.value as BotApprovals)}
-        className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-zinc-100 focus:border-sky-500 focus:outline-none transition-colors disabled:opacity-60"
+        className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-meta text-zinc-100 focus:border-sky-500 focus:outline-none transition-colors disabled:opacity-60"
       >
         {botOptions(state.space_approvals).map((o) => (
           <option key={o.value} value={o.value}>
@@ -517,7 +517,7 @@ export const BotApprovalsSetting: React.FC<{
           </option>
         ))}
       </select>
-      <p className="text-[11px] text-zinc-500">Saved as soon as you change it.</p>
+      <p className="text-meta text-zinc-500">Saved as soon as you change it.</p>
       {state.approvals_effective === 'off' && !pending && <OffHint />}
       <ExposedBanner
         store={passwords}
@@ -533,7 +533,7 @@ export const BotApprovalsSetting: React.FC<{
         <OffConfirm title={offConfirmTitle({ bot: kwantName })} busy={busy} passwords={passwords} onCancel={() => setPending(null)} onConfirm={(accept) => save(pending, accept)} />
       )}
       {error && (
-        <p role="alert" className="flex items-center gap-2 text-[11px] text-rose-300">
+        <p role="alert" className="flex items-center gap-2 text-meta text-bad">
           <AlertTriangle size={12} aria-hidden="true" /> {error}
         </p>
       )}

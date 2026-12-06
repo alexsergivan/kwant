@@ -95,20 +95,20 @@ export const DevModeSetup: React.FC<DevModeSetupProps> = ({ space, initial, onCa
   const help = view.helpRepo && view.help ? view.help.split('{repo}') : null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/70 backdrop-blur-[4px] p-0 sm:p-4" data-dev-setup onMouseDown={(e) => e.target === e.currentTarget && onCancel()}>
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-scrim backdrop-blur-[4px] p-0 sm:p-4" data-dev-setup onMouseDown={(e) => e.target === e.currentTarget && onCancel()}>
       <div
         ref={dialog}
         role="dialog"
         aria-modal="true"
         aria-labelledby="dv-setup-title"
         onKeyDown={onKey}
-        className="kw-dv-sheet w-full sm:w-[540px] max-h-[92dvh] overflow-y-auto rounded-t-3xl sm:rounded-3xl border border-white/14 bg-surface-raised px-6 pt-6 flex flex-col gap-[18px] text-left"
+        className="kw-dv-sheet w-full sm:w-[540px] max-h-[92dvh] overflow-y-auto rounded-t-3xl sm:rounded-3xl border border-ink/14 bg-surface-raised px-6 pt-6 flex flex-col gap-[18px] text-left"
       >
         <header>
-          <h2 id="dv-setup-title" className="text-lg font-semibold text-zinc-50">
+          <h2 id="dv-setup-title" className="text-title font-semibold text-zinc-50">
             Which repo is this space about?
           </h2>
-          <p className="mt-1 text-body text-zinc-400">
+          <p className="mt-1 text-ui text-zinc-400">
             Dev mode for <strong className="font-semibold text-zinc-100">{space.name}</strong> reads this repo to show what landed, review PRs and guard deploys.
           </p>
         </header>
@@ -124,7 +124,7 @@ export const DevModeSetup: React.FC<DevModeSetupProps> = ({ space, initial, onCa
             data-dv-repo-row
           >
           <div className="flex w-full min-w-0 items-center gap-2 rounded-xl border border-hairline-strong bg-surface-main px-3 h-10 focus-within:border-sky-400/70 sm:flex-1 sm:w-auto sm:rounded-none sm:border-0 sm:bg-transparent sm:px-0 sm:h-auto">
-            <span className="font-mono text-[13px] text-zinc-500 shrink-0" aria-hidden="true">
+            <span className="font-mono text-ui text-zinc-500 shrink-0" aria-hidden="true">
               github.com/
             </span>
             <input
@@ -142,7 +142,7 @@ export const DevModeSetup: React.FC<DevModeSetupProps> = ({ space, initial, onCa
               autoComplete="off"
               aria-describedby="dv-repo-help"
               aria-invalid={field.state === 'invalid' || field.state === 'not_found' || undefined}
-              className="min-w-0 flex-1 bg-transparent font-mono text-[13px] text-zinc-100 placeholder:text-zinc-600 outline-none"
+              className="min-w-0 flex-1 bg-transparent font-mono text-ui text-zinc-100 placeholder:text-zinc-500 outline-none"
             />
           </div>
             {view.chip && (
@@ -196,7 +196,7 @@ export const DevModeSetup: React.FC<DevModeSetupProps> = ({ space, initial, onCa
         )}
 
         <section aria-labelledby="dv-turns-on">
-          <h3 id="dv-turns-on" className="text-2xs font-semibold uppercase tracking-wider text-zinc-500">
+          <h3 id="dv-turns-on" className="text-meta font-semibold text-zinc-500">
             What turns on
           </h3>
           <ul className="mt-2 flex flex-col gap-3">
@@ -206,7 +206,7 @@ export const DevModeSetup: React.FC<DevModeSetupProps> = ({ space, initial, onCa
                   <Icon size={14} />
                 </span>
                 <span className="min-w-0">
-                  <span className="block text-[13px] font-semibold text-zinc-100">{title}</span>
+                  <span className="block text-ui font-semibold text-zinc-100">{title}</span>
                   <span className="block text-meta text-zinc-400">{line}</span>
                 </span>
               </li>
@@ -220,7 +220,7 @@ export const DevModeSetup: React.FC<DevModeSetupProps> = ({ space, initial, onCa
           </p>
         )}
 
-        <footer className="sticky bottom-0 -mx-6 px-6 bg-[#120e26] border-t border-white/[0.07] pt-3 pb-[max(16px,env(safe-area-inset-bottom))] flex flex-col sm:flex-row sm:items-center gap-3" data-dv-setup-footer>
+        <footer className="sticky bottom-0 -mx-6 px-6 bg-panel border-t border-ink/[0.07] pt-3 pb-[max(16px,env(safe-area-inset-bottom))] flex flex-col sm:flex-row sm:items-center gap-3" data-dv-setup-footer>
           <p className="flex-1 flex items-start gap-1.5 text-meta text-zinc-500">
             <Lock size={12} className="mt-0.5 shrink-0" aria-hidden="true" />
             Only you can turn this on or off. Nothing is posted to GitHub unless you press Post.
@@ -253,7 +253,7 @@ export const DevModeSetup: React.FC<DevModeSetupProps> = ({ space, initial, onCa
 
 const Tile: React.FC<{ label: string; hint?: string; children: React.ReactNode }> = ({ label, hint, children }) => (
   <div className="rounded-xl border border-hairline bg-surface-main px-3 py-2">
-    <p className="text-2xs font-semibold uppercase tracking-wider text-zinc-500">{label}</p>
+    <p className="text-meta font-semibold text-zinc-500">{label}</p>
     <p className="mt-0.5 text-meta text-zinc-200 truncate">{children}</p>
     {/* Outside the truncated line, so it wraps in the narrow tile at 1440 instead of being cut. */}
     {hint && <p className="mt-0.5 text-meta leading-snug text-zinc-400">{hint}</p>}

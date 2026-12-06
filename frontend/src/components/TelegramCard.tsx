@@ -31,12 +31,12 @@ import { useFocusAfterRender } from '../focusAfterRender';
 export type TelegramApi = typeof telegramApi;
 
 const focusRing = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500';
-const actionBtn = `inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[32px] px-3 py-1 rounded-lg text-xs font-medium transition-colors disabled:opacity-50 ${focusRing}`;
+const actionBtn = `inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[32px] px-3 py-1 rounded-lg text-meta font-medium transition-colors disabled:opacity-50 ${focusRing}`;
 const quietBtn = `${actionBtn} border border-zinc-700 bg-zinc-800/80 text-zinc-100 hover:bg-zinc-700 hover:border-zinc-600`;
 const primaryBtn = `${actionBtn} text-white bg-sky-600 hover:bg-sky-700 shadow-sm`;
-const dangerGhost = `${actionBtn} border border-rose-500/40 text-rose-200 hover:bg-rose-500/10`;
-const dangerBtn = `${actionBtn} text-white bg-rose-600 hover:bg-rose-700`;
-const textBtn = `inline-flex items-center min-h-[44px] max-sm:-my-[13px] align-middle sm:min-h-0 px-1 rounded text-xs font-medium text-sky-300 hover:text-sky-200 hover:underline underline-offset-2 ${focusRing}`;
+const dangerGhost = `${actionBtn} border border-bad/40 text-bad hover:bg-bad/10`;
+const dangerBtn = `${actionBtn} text-bad bg-bad-soft hover:bg-bad/25`;
+const textBtn = `inline-flex items-center min-h-[44px] max-sm:-my-[13px] align-middle sm:min-h-0 px-1 rounded text-meta font-medium text-sky-300 hover:text-sky-200 hover:underline underline-offset-2 ${focusRing}`;
 const spin = 'animate-spin motion-reduce:animate-none';
 
 /** Sheets, dialogs and toasts sit over the page, outside the card list. */
@@ -50,10 +50,10 @@ const Glyph: React.FC = () => (
 
 /** The G7 privacy paragraph: always visible, never collapsed. */
 export const PrivacyNote: React.FC = () => (
-  <p className="flex items-start gap-2 px-3 py-2 rounded-lg border border-amber-500/30 bg-amber-500/10 text-xs text-amber-100" data-tg-privacy>
-    <AlertTriangle size={14} className="mt-px shrink-0 text-amber-300" aria-hidden="true" />
+  <p className="flex items-start gap-2 px-3 py-2 rounded-lg border border-warn/30 bg-warn/10 text-meta text-warn" data-tg-privacy>
+    <AlertTriangle size={14} className="mt-px shrink-0 text-warn" aria-hidden="true" />
     <span>
-      <b className="font-semibold text-amber-50">{COPY.privacyLead}</b> {COPY.privacyRest}
+      <b className="font-semibold text-warn">{COPY.privacyLead}</b> {COPY.privacyRest}
     </span>
   </p>
 );
@@ -90,11 +90,11 @@ const KindList: React.FC<{ kinds: TelegramStatus['kinds']; compact?: boolean; bu
         <li key={k.key}>
           <Switch on={kinds[k.key]} labelledBy={`${id}-${k.key}`} describedBy={compact ? undefined : `${id}-${k.key}-h`} disabled={busy === k.key} onToggle={() => onToggle(k.key)} />
           <div className="min-w-0">
-            <b id={`${id}-${k.key}`} className="block text-xs font-medium text-zinc-100">
+            <b id={`${id}-${k.key}`} className="block text-meta font-medium text-zinc-100">
               {k.title}
             </b>
             {!compact && (
-              <small id={`${id}-${k.key}-h`} className="block text-[11px] text-zinc-400">
+              <small id={`${id}-${k.key}-h`} className="block text-meta text-zinc-400">
                 {k.help}
               </small>
             )}
@@ -293,7 +293,7 @@ export const SetupSheet: React.FC<SetupSheetProps> = ({ status, api, start, onSt
       <span className={`tg-n ${done ? 'ok' : ''}`} aria-hidden="true">
         {done ? <Check size={12} /> : n}
       </span>
-      <h4 className="text-sm font-medium text-zinc-100">
+      <h4 className="text-ui font-medium text-zinc-100">
         {label}
         {done && <span className="sr-only">, done</span>}
       </h4>
@@ -308,14 +308,14 @@ export const SetupSheet: React.FC<SetupSheetProps> = ({ status, api, start, onSt
         <div className="tg-pv-head">
           <Glyph />
           <div className="min-w-0 flex-1">
-            <h3 id={`${id}-h`} className="text-[15px] font-semibold text-zinc-50">
+            <h3 id={`${id}-h`} className="text-body font-semibold text-zinc-50">
               Talk to your bots from Telegram
             </h3>
-            <p id={`${id}-sub`} className="text-xs text-zinc-400">
+            <p id={`${id}-sub`} className="text-meta text-zinc-400">
               Make your own Telegram bot, paste its token, then pair your Telegram account.
             </p>
           </div>
-          <button type="button" className={`tg-icbtn ${focusRing}`} aria-label="Close" onClick={onClose}>
+          <button type="button" className={`kw-button kw-button-quiet kw-button-icon ${focusRing}`} aria-label="Close" onClick={onClose}>
             <X size={16} aria-hidden="true" />
           </button>
         </div>
@@ -328,7 +328,7 @@ export const SetupSheet: React.FC<SetupSheetProps> = ({ status, api, start, onSt
                   <span className="tg-n" aria-hidden="true">
                     1
                   </span>
-                  <h4 id={`${id}-s1`} className="text-sm font-medium text-zinc-100">
+                  <h4 id={`${id}-s1`} className="text-ui font-medium text-zinc-100">
                     Your Telegram bot
                   </h4>
                 </div>
@@ -342,7 +342,7 @@ export const SetupSheet: React.FC<SetupSheetProps> = ({ status, api, start, onSt
                   <li>BotFather replies with a token. Paste it here.</li>
                 </ol>
                 <div className="space-y-1">
-                  <label htmlFor={`${id}-tok`} className="block text-xs font-medium text-zinc-200">
+                  <label htmlFor={`${id}-tok`} className="block text-meta font-medium text-zinc-200">
                     Bot token
                   </label>
                   <input
@@ -372,13 +372,13 @@ export const SetupSheet: React.FC<SetupSheetProps> = ({ status, api, start, onSt
                       <span>{tokenError.text}</span>
                     </p>
                   ) : (
-                    <p id={`${id}-help`} className="text-[11px] text-zinc-400">
+                    <p id={`${id}-help`} className="text-meta text-zinc-400">
                       Saved in the vault. The app never shows it again, not even to you.
                     </p>
                   )}
                 </div>
                 <div className="space-y-1">
-                  <label htmlFor={`${id}-url`} className="block text-xs font-medium text-zinc-200">
+                  <label htmlFor={`${id}-url`} className="block text-meta font-medium text-zinc-200">
                     This app's web address <span className="font-normal text-zinc-500">(optional)</span>
                   </label>
                   <input
@@ -394,7 +394,7 @@ export const SetupSheet: React.FC<SetupSheetProps> = ({ status, api, start, onSt
                     aria-describedby={`${id}-url-h`}
                     className="tg-field"
                   />
-                  <p id={`${id}-url-h`} className="text-[11px] text-zinc-400">
+                  <p id={`${id}-url-h`} className="text-meta text-zinc-400">
                     With an https address, Telegram messages get an Open button that comes back here.
                   </p>
                 </div>
@@ -428,16 +428,16 @@ export const SetupSheet: React.FC<SetupSheetProps> = ({ status, api, start, onSt
                       <Check size={18} />
                     </span>
                     <div className="min-w-0">
-                      <h4 ref={pairedHeadRef} tabIndex={-1} className="text-sm font-semibold text-teal-50 focus:outline-none">
-                        Paired with {status.paired.name} {status.paired.username && <span className="font-normal text-teal-200/80">@{status.paired.username}</span>}
+                      <h4 ref={pairedHeadRef} tabIndex={-1} className="text-ui font-semibold text-ok focus:outline-none">
+                        Paired with {status.paired.name} {status.paired.username && <span className="font-normal text-ok/80">@{status.paired.username}</span>}
                       </h4>
-                      <p className="text-xs text-teal-100/90">
+                      <p className="text-meta text-ok/90">
                         Say hi from Telegram: anything you send goes to #general, and <code>@Name</code> reaches one bot. Send <code>/stop</code> there to unpair.
                       </p>
                     </div>
                   </div>
                   <div className="space-y-1.5">
-                    <b className="block text-xs font-medium text-zinc-200">Sent to Telegram</b>
+                    <b className="block text-meta font-medium text-zinc-200">Sent to Telegram</b>
                     <KindList kinds={status.kinds} compact busy={kindBusy} onToggle={toggleKind} />
                     {kindError && (
                       <p role="alert" className="tg-err">
@@ -445,7 +445,7 @@ export const SetupSheet: React.FC<SetupSheetProps> = ({ status, api, start, onSt
                         <span>{kindError}</span>
                       </p>
                     )}
-                    <p className="text-[11px] text-zinc-400">Change these any time in Connections › Telegram.</p>
+                    <p className="text-meta text-zinc-400">Change these any time in Connections › Telegram.</p>
                   </div>
                 </section>
               ) : (
@@ -454,7 +454,7 @@ export const SetupSheet: React.FC<SetupSheetProps> = ({ status, api, start, onSt
                     <span className="tg-n" aria-hidden="true">
                       2
                     </span>
-                    <h4 id={`${id}-s2`} className="text-sm font-medium text-zinc-100">
+                    <h4 id={`${id}-s2`} className="text-ui font-medium text-zinc-100">
                       Pair your Telegram account
                     </h4>
                   </div>
@@ -468,7 +468,7 @@ export const SetupSheet: React.FC<SetupSheetProps> = ({ status, api, start, onSt
                       )}
                     </div>
                     <div className="min-w-0 flex-1 space-y-2.5">
-                      <p className="text-xs text-zinc-300">
+                      <p className="text-meta text-zinc-300">
                         Scan it with your phone's camera, or open the link where you use Telegram. Then press <b className="text-zinc-100">Start</b> there.
                       </p>
                       {link && (
@@ -531,7 +531,7 @@ export const SetupSheet: React.FC<SetupSheetProps> = ({ status, api, start, onSt
                       )}
                     </div>
                   </div>
-                  <p className="text-xs text-zinc-500">
+                  <p className="text-meta text-zinc-500">
                     Only the first Telegram account that presses Start is paired. Anyone else who messages @{bot?.username ?? 'your bot'}, and every group, gets no reply.
                   </p>
                 </section>
@@ -594,10 +594,10 @@ export const AllowConfirm: React.FC<{ busy?: boolean; onKeep: () => void; onAllo
     <Over>
     <div className="tg-scrim center" data-tg-allow-confirm>
       <div ref={rootRef} className="tg-confirm" role="alertdialog" aria-modal="true" aria-labelledby={`${id}-h`} aria-describedby={`${id}-p`} tabIndex={-1}>
-        <h3 id={`${id}-h`} className="text-[15px] font-semibold text-zinc-50">
+        <h3 id={`${id}-h`} className="text-body font-semibold text-zinc-50">
           Allow approvals from Telegram?
         </h3>
-        <p id={`${id}-p`} className="text-xs text-zinc-300">
+        <p id={`${id}-p`} className="text-meta text-zinc-300">
           Anyone holding your Telegram account could then approve for your bots. Telegram bot chats aren't end-to-end encrypted.
         </p>
         <ul className="tg-bullets">
@@ -631,12 +631,12 @@ export const CatalogCard: React.FC<{ onSetup: () => void }> = ({ onSetup }) => (
       <Glyph />
       <div className="min-w-0 flex-1 basis-48">
         <div className="flex flex-wrap items-center gap-2">
-          <h4 id="tg-card-n" className="text-sm font-medium text-zinc-100">
+          <h4 id="tg-card-n" className="text-ui font-medium text-zinc-100">
             Telegram
           </h4>
-          <span className="px-1.5 py-px rounded border text-[11px] border-zinc-700 bg-zinc-800 text-zinc-300">Optional</span>
+          <span className="px-1.5 py-px rounded border text-meta border-zinc-700 bg-zinc-800 text-zinc-300">Optional</span>
         </div>
-        <p className="mt-1 text-xs text-zinc-400">{COPY.description}</p>
+        <p className="mt-1 text-meta text-zinc-400">{COPY.description}</p>
       </div>
       <button type="button" className={`${quietBtn} max-sm:w-full`} onClick={onSetup} aria-haspopup="dialog">
         <Plus size={13} aria-hidden="true" /> Set up Telegram
@@ -725,13 +725,13 @@ export const ConnectedCard: React.FC<ConnectedCardProps> = ({ status, api, onSta
         <Glyph />
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
-            <h4 id={`${id}-n`} className="text-sm font-medium text-zinc-100">
+            <h4 id={`${id}-n`} className="text-ui font-medium text-zinc-100">
               Telegram
             </h4>
             {status.state === 'paired' ? (
-              <span className="px-1.5 py-px rounded border text-[11px] border-teal-400/30 bg-teal-400/10 text-teal-200">On</span>
+              <span className="px-1.5 py-px rounded border text-meta border-ok/30 bg-ok/10 text-ok">On</span>
             ) : (
-              <span className="px-1.5 py-px rounded border text-[11px] border-zinc-700 bg-zinc-800 text-zinc-300">Not paired</span>
+              <span className="px-1.5 py-px rounded border text-meta border-zinc-700 bg-zinc-800 text-zinc-300">Not paired</span>
             )}
           </div>
           <p className={`tg-status ${line.tone}`} data-tg-status={line.tone}>
@@ -778,14 +778,14 @@ export const ConnectedCard: React.FC<ConnectedCardProps> = ({ status, api, onSta
         <dt>Messages go to</dt>
         <dd>#general, answered as in the app</dd>
         <dt>Privacy</dt>
-        <dd className="text-amber-200">
-          <AlertTriangle size={13} className="inline -mt-0.5 mr-1 text-amber-300" aria-hidden="true" />
+        <dd className="text-warn">
+          <AlertTriangle size={13} className="inline -mt-0.5 mr-1 text-warn" aria-hidden="true" />
           {COPY.privacyLead}
         </dd>
       </dl>
 
       <div className="tg-sub">
-        <h5 className="text-xs font-medium text-zinc-200">Send me “needs you” alerts for</h5>
+        <h5 className="text-meta font-medium text-zinc-200">Send me “needs you” alerts for</h5>
         <KindList kinds={status.kinds} busy={busy?.startsWith('kind:') ? (busy.slice(5) as KindKey) : null} onToggle={(k) => void run(`kind:${k}`, () => api.patch({ kinds: { [k]: !status.kinds[k] } }))} />
       </div>
 
@@ -802,13 +802,13 @@ export const ConnectedCard: React.FC<ConnectedCardProps> = ({ status, api, onSta
             />
           </span>
           <div className="min-w-0">
-            <b id={`${id}-al`} className="block text-xs font-medium text-zinc-100">
+            <b id={`${id}-al`} className="block text-meta font-medium text-zinc-100">
               Allow approvals from Telegram
             </b>
-            <small id={`${id}-al-h`} className="block text-[11px] text-zinc-400">
+            <small id={`${id}-al-h`} className="block text-meta text-zinc-400">
               {status.allow_approvals ? (
                 <>
-                  {allowSince ? `On since ${allowSince}. ` : ''}Only <b className="text-amber-100">Allow once</b> is offered there. Each one is logged as “from Telegram”.
+                  {allowSince ? `On since ${allowSince}. ` : ''}Only <b className="text-warn">Allow once</b> is offered there. Each one is logged as “from Telegram”.
                 </>
               ) : paired ? (
                 COPY.allowHelpOff
@@ -835,10 +835,10 @@ export const ConnectedCard: React.FC<ConnectedCardProps> = ({ status, api, onSta
 
       {confirm === 'disconnect' ? (
         <div className="tg-inline-confirm" role="group" aria-labelledby={`${id}-dc`} data-tg-disconnect>
-          <b id={`${id}-dc`} className="block text-sm font-semibold text-rose-100">
+          <b id={`${id}-dc`} className="block text-ui font-semibold text-bad">
             Disconnect Telegram?
           </b>
-          <p className="text-xs text-rose-100/90">
+          <p className="text-meta text-bad/90">
             The token is deleted from the vault{status.paired ? ` and ${status.paired.name} is unpaired` : ''}. Your bot stays in Telegram; delete it with <code>@BotFather</code> if you don't need it.
           </p>
           <div className="tg-row">
@@ -923,7 +923,7 @@ export const TelegramConnection: React.FC<TelegramConnectionProps> = ({ api = te
   return (
     <>
       {loadError && !status ? (
-        <li className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-3 sm:p-4 text-xs text-zinc-300" data-catalog="telegram">
+        <li className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-3 sm:p-4 text-meta text-zinc-300" data-catalog="telegram">
           <span role="alert">Telegram: {loadError}</span>{' '}
           <button type="button" className={textBtn} onClick={refresh}>
             Try again

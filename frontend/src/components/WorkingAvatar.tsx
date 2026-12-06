@@ -45,7 +45,7 @@ export interface WorkingAvatarProps {
   children?: React.ReactNode;
 }
 
-const Dot = () => <span className="text-zinc-600" aria-hidden="true">·</span>;
+const Dot = () => <span className="text-zinc-500" aria-hidden="true">·</span>;
 
 export const WorkingAvatar: React.FC<WorkingAvatarProps> = ({ name, audit, live, writing = false, phone = false, footer, lead, who, onWatch, idBase, children }) => {
   // Same role and name as the row's avatar, so the bot at the laptop is the bot in the portrait.
@@ -129,7 +129,7 @@ export const WorkingAvatar: React.FC<WorkingAvatarProps> = ({ name, audit, live,
             </g>
           </svg>
         </div>
-        <p className="kw-wa-now line-clamp-2 text-sm leading-5 text-zinc-300 [overflow-wrap:anywhere]" aria-hidden="true" data-scene-line="">
+        <p className="kw-wa-now line-clamp-2 text-ui leading-5 text-zinc-300 [overflow-wrap:anywhere]" aria-hidden="true" data-scene-line="">
           {sentence}
         </p>
         <div className="kw-wa-meta flex min-w-0 items-center gap-x-2 whitespace-nowrap text-zinc-400" data-scene-meta="">
@@ -144,7 +144,7 @@ export const WorkingAvatar: React.FC<WorkingAvatarProps> = ({ name, audit, live,
                 aria-controls={listId}
                 aria-label={stepsName}
                 data-scene-steps=""
-                className={`${phone ? 'min-h-11' : 'min-h-7'} -mx-2 inline-flex items-center gap-2 rounded-md px-2 text-zinc-300 hover:bg-surface-overlay hover:text-zinc-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#b8adff]`}
+                className={`${phone ? 'min-h-11' : 'min-h-7'} -mx-2 inline-flex items-center gap-2 rounded-md px-2 text-zinc-300 hover:bg-surface-overlay hover:text-zinc-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-ink`}
               >
                 <span>Steps {work}</span>
                 {retried > 0 && (
@@ -187,7 +187,7 @@ export const WorkingAvatar: React.FC<WorkingAvatarProps> = ({ name, audit, live,
           </div>
         )}
         {footer && (
-          <p className={`${steps.length ? 'border-t border-zinc-700/40 ' : ''}px-3 py-2 text-xs leading-5 text-zinc-400 break-words`} data-failover-note="" data-scene-footer="">
+          <p className={`${steps.length ? 'border-t border-zinc-700/40 ' : ''}px-3 py-2 text-meta leading-5 text-zinc-400 break-words`} data-failover-note="" data-scene-footer="">
             {footer}
           </p>
         )}

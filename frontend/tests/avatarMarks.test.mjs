@@ -96,18 +96,20 @@ test('the status dot, model badge and its low dot clear the face from 24 px; the
   assert.equal(pxOf(ruleOf('.kw-model-badge[data-small] .kw-mb-spark'), 'left'), -4);
 });
 
-test('under 36 px the rendered marks use the small sizes: 10 px glyph-only plate, 8 px dot 1 px out, small root class', () => {
-  for (const size of [20, 28, 32, 34, 35]) {
+// new look D (Lantern buddies): the tile carries no corner marks at any size. State is a ring around the
+// squircle (data-state), the words live in the StatusLine; smallMark/moodBadge stay for the scenes that use them.
+test('new look D: no mood plate and no status dot on the tile at any size; the state is a ring from 24 px', () => {
+  for (const size of [20, 28, 32, 34, 35, 36, 48, 96]) {
     const h = s.html({ size, mood: 'finished', status: 'available' });
-    assert.match(h, /<svg viewBox="1 1 5 5" width="10" height="10"[^>]*class="kw-mood kw-mood-finished/, `${size} px plate`);
-    assert.match(h, /top:-4px;right:-4px;border-radius:0/, `${size} px plate corner`);
-    assert.match(h, /class="kw-avatar [^"]*kw-avatar-sm/, `${size} px root class`);
-    if (size >= 24) assert.match(h, /rounded-full ring-2 ring-zinc-950 w-2 h-2 -bottom-px -right-px/, `${size} px dot`);
-    else assert.doesNotMatch(h, /ring-2 ring-zinc-950/, `${size} px: no status dot under 24`);
+    assert.doesNotMatch(h, /class="kw-mood /, `${size} px: no plate`);
+    assert.doesNotMatch(h, /ring-2 ring-zinc-950/, `${size} px: no status dot`);
+    assert.match(h, /<svg viewBox="0 0 12 12"/, `${size} px: drawn on 12x12`);
+    if (size >= 24) assert.match(h, /data-state="done"/, `${size} px: done ring`);
+    else assert.doesNotMatch(h, /data-state=/, `${size} px: no ring under 24`);
   }
 });
 
-test('36 px and up returns today\'s values, unchanged', () => {
+test('36 px and up: the small-mark tables still return today\'s values for the scenes', () => {
   for (const size of [36, 40, 48, 63]) {
     assert.equal(s.smallMark(size, 'mood'), null);
     assert.equal(s.smallMark(size, 'status'), null);
@@ -118,11 +120,9 @@ test('36 px and up returns today\'s values, unchanged', () => {
   assert.deepEqual(s.moodBadge(64), { cellPx: 4, px: 28, offset: -6, radius: 4, cut: 2, pad: true });
   assert.deepEqual(s.moodBadge(96), { cellPx: 4, px: 28, offset: -6, radius: 4, cut: 2, pad: true });
   for (const size of [36, 48, 72, 96]) assert.equal(s.modelBadgeSize(size), Math.max(14, Math.min(28, Math.round(size * 0.28))));
-  const h = s.html({ size: 36, mood: 'finished', status: 'available' });
-  assert.match(h, /<svg viewBox="0 0 7 7" width="14" height="14"/);
-  assert.match(h, /top:-4px;right:-4px;border-radius:2px/);
-  assert.match(h, /ring-2 ring-zinc-950 bottom-0 right-0 w-2\.5 h-2\.5/);
-  assert.doesNotMatch(h, /kw-avatar-sm/);
+  assert.doesNotMatch(s.html({ size: 48, mood: 'finished' }), /kw-avatar-sm/);
+  // Rigel S3: a 36 px caller now gets the 32 px tile, which is a small one.
+  assert.match(s.html({ size: 36, mood: 'finished' }), /kw-avatar-sm[^>]*width:32px/);
 });
 
 test('ChatView: the phone reply avatar cuts its plate out of the stream background', () => {
@@ -134,18 +134,18 @@ test('ChatView: the phone reply avatar cuts its plate out of the stream backgrou
 
 // ---- Mira, 0.9.57 media "Known product issues": older reply rows keep the live mood mark ----
 
-test('an older reply row (face="plain") shows no live mood: no plate, no ring, no data-mood, no resting tint', () => {
+test('an older reply row (face="plain") shows no live mood: no ring, no data-mood, no resting tint', () => {
   for (const mood of ['thinking', 'finished', 'failed', 'needs_you', 'resting', 'working']) {
-    const plain = s.html({ size: 20, kwantId: 'k1', mood, face: 'plain' });
-    assert.doesNotMatch(plain, /class="kw-mood/, `${mood}: no plate on an older row`);
-    assert.doesNotMatch(plain, /kw-avatar-ring/, `${mood}: no working ring on an older row`);
+    const plain = s.html({ size: 32, kwantId: 'k1', mood, face: 'plain' });
+    assert.doesNotMatch(plain, /data-state=/, `${mood}: no ring on an older row`);
     assert.doesNotMatch(plain, /data-mood=/, `${mood}: no data-mood on an older row`);
     assert.doesNotMatch(plain, /kw-avatar-resting|kw-avatar-working/, `${mood}: no resting or working tint`);
     assert.doesNotMatch(plain, /title="[^"]*(thinking|working|finished|failed|needs|resting)/i, `${mood}: the title is just the name`);
   }
-  // The newest reply row (face="mood") still shows its live mood.
-  const live = s.html({ size: 20, kwantId: 'k1', mood: 'finished', face: 'mood' });
-  assert.match(live, /class="kw-mood kw-mood-finished/);
+  // The newest reply row (face="mood") still shows its live mood, as a ring.
+  const live = s.html({ size: 32, kwantId: 'k1', mood: 'finished', face: 'mood' });
+  assert.match(live, /data-state="done"/);
   assert.match(live, /data-mood="finished"/);
-  assert.match(s.html({ size: 20, kwantId: 'k1', mood: 'working' }), /kw-avatar-ring/);
+  assert.match(s.html({ size: 32, kwantId: 'k1', mood: 'working' }), /data-state="working"/);
+  assert.match(s.html({ size: 32, kwantId: 'k1', mood: 'needs_you' }), /data-state="waiting"/);
 });

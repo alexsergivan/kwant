@@ -24,7 +24,7 @@ import {
   phaseOf,
   reasonOk,
   rowBlocks,
-  rowFindings,
+  rowFindingGroups,
   statusChip,
   toolLine,
   afterRetryLine,
@@ -38,11 +38,11 @@ import {
 } from '../../dev/prepush';
 
 const BTN =
-  'inline-flex items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-medium transition-colors min-h-11 sm:min-h-[32px] max-sm:w-full outline-none focus-visible:ring-2 focus-visible:ring-sky-400 focus-visible:ring-offset-2 focus-visible:ring-offset-zinc-900 disabled:cursor-not-allowed disabled:opacity-50';
+  'inline-flex items-center justify-center gap-1.5 rounded-lg px-3 text-meta font-medium transition-colors min-h-11 sm:min-h-[32px] max-sm:w-full outline-none focus-visible:ring-2 focus-visible:ring-sky-400 focus-visible:ring-offset-2 focus-visible:ring-offset-zinc-900 disabled:cursor-not-allowed disabled:opacity-50';
 const PLAIN = `${BTN} border border-hairline-strong bg-zinc-800 text-zinc-200 hover:bg-zinc-700`;
-const PRIMARY = `${BTN} text-white`;
-const AMBER = `${BTN} bg-amber-500 text-zinc-950 shadow-sm hover:bg-amber-400`;
-const AMBER_OUTLINE = `${BTN} border border-amber-400/60 bg-transparent text-amber-200 hover:bg-amber-400/10`;
+const PRIMARY = `${BTN} text-ink`;
+const AMBER = `${BTN} bg-warn-soft text-warn shadow-sm hover:bg-warn/25`;
+const AMBER_OUTLINE = `${BTN} border border-warn/60 bg-transparent text-warn hover:bg-warn/10`;
 const LINK = 'inline-flex items-center gap-0.5 rounded px-1 text-meta font-medium text-accent outline-none hover:underline focus-visible:ring-2 focus-visible:ring-sky-400 min-h-11 sm:min-h-0';
 
 const CHIP: Record<string, string> = { plain: 'kw-chip', ok: 'kw-chip kw-chip-ok', bad: 'kw-chip kw-chip-bad', warn: 'kw-chip kw-chip-warn' };
@@ -73,23 +73,37 @@ export interface PrepushCardProps {
 
 const where = (f: PrepushFinding) => (f.file ? `${f.file}${f.line !== null ? `:${f.line}` : ''}` : null);
 
-const Finding: React.FC<{ f: PrepushFinding }> = ({ f }) => (
-  <li className="min-w-0 text-meta text-zinc-300 [overflow-wrap:anywhere]">
-    <span className="text-rose-300">{f.title}</span>
+const Finding: React.FC<{ f: PrepushFinding; holds: boolean }> = ({ f, holds }) => (
+  <li data-finding={holds ? 'holds' : 'noted'} className="min-w-0 text-meta text-zinc-300 [overflow-wrap:anywhere]">
+    {holds && (
+      <span data-holds className="kw-chip kw-chip-bad mb-0.5 mr-1.5 px-1.5 py-0 align-middle text-meta leading-[16px]">
+        Holds the push
+        <span className="sr-only">{': '}</span>
+      </span>
+    )}
+    <span className={holds ? 'text-bad' : 'text-zinc-300'}>{f.title}</span>
     {where(f) && <code className="dv-sha ml-1.5 inline-block max-w-full align-middle [overflow-wrap:anywhere]">{where(f)}</code>}
     {f.detail && <span className="mt-0.5 block text-zinc-400">{f.detail}</span>}
   </li>
 );
 
-const Row: React.FC<{ k: PrepushCheck; card: Card; hidePhone: boolean }> = ({ k, card, hidePhone }) => {
-  const [show, setShow] = useState(false);
+const Row: React.FC<{ k: PrepushCheck; card: Card; hidePhone: boolean; needsYou?: boolean }> = ({ k, card, hidePhone, needsYou = false }) => {
+  const { holds, noted } = k.state === 'hit' ? rowFindingGroups(card, k.key) : { holds: [], noted: [] };
+  // prepush-last-try F (Ada, Dec 3): when the card needs the person, every row with a finding that holds
+  // the push starts open (secrets, packages, tamper, review alike); rows with only noted findings stay
+  // closed. Hide still works; a move into P4 while on screen opens the same rows.
+  const openFirst = needsYou && holds.length > 0;
+  const [show, setShow] = useState(openFirst);
+  useEffect(() => {
+    if (openFirst) setShow(true);
+  }, [openFirst]);
   const id = useId();
-  const found = k.state === 'hit' ? rowFindings(card, k.key) : [];
+  const count = holds.length + noted.length;
   const dim = k.state === 'not_installed';
   // A hit the server doesn't count as a blocker (risk, a low tamper or review finding): the LED stays
   // "found a problem", the words say it doesn't hold the push (Mira Later 4, contract §4.3).
   const soft = k.state === 'hit' && card.status !== 'checking' && !rowBlocks(card, k.key);
-  const tone = k.state === 'hit' ? (soft ? 'text-zinc-300' : 'text-rose-300') : dim ? 'text-zinc-500' : 'text-zinc-300';
+  const tone = k.state === 'hit' ? (soft ? 'text-zinc-300' : 'text-bad') : dim ? 'text-zinc-500' : 'text-zinc-300';
   const ledClass = k.state === 'running' ? 'dv-led-still mt-[5px]' : k.state === 'not_installed' ? 'dv-led-dashed mt-[5px]' : 'mt-[5px]';
   return (
     <li data-check={k.key} data-state={k.state} className={`border-t border-hairline py-2 first:border-t-0 ${hidePhone ? 'max-sm:hidden' : ''}`}>
@@ -98,27 +112,45 @@ const Row: React.FC<{ k: PrepushCheck; card: Card; hidePhone: boolean }> = ({ k,
         <span className="sr-only">{STATE_WORD[k.state]}:</span>
         <div className="flex min-w-0 flex-1 flex-col gap-0.5 sm:flex-row sm:items-start sm:gap-3">
           <div className="min-w-0 sm:w-[168px] sm:shrink-0">
-            <p className={`text-[13px] leading-[18px] ${dim ? 'text-zinc-500' : 'text-zinc-100'}`}>{CHECK_NAME[k.key]}</p>
-            <p className="text-[11px] leading-[15px] text-zinc-500 [overflow-wrap:anywhere]">{toolLine(k.key, card)}</p>
+            <p className={`text-ui leading-[18px] ${dim ? 'text-zinc-500' : 'text-zinc-100'}`}>{CHECK_NAME[k.key]}</p>
+            <p className="text-meta leading-[15px] text-zinc-500 [overflow-wrap:anywhere]">{toolLine(k.key, card)}</p>
           </div>
           <p className={`min-w-0 flex-1 text-meta [overflow-wrap:anywhere] ${tone}`}>
             {k.text}
             {soft && <span data-soft className="text-zinc-400"> · doesn't block</span>}
           </p>
         </div>
-        {found.length > 0 && (
+        {count > 0 && (
           <button type="button" className={LINK} aria-expanded={show} aria-controls={id} onClick={() => setShow((s) => !s)}>
             {show ? 'Hide' : 'Show'}
             <span className="sr-only"> {CHECK_NAME[k.key]} findings</span>
           </button>
         )}
       </div>
-      {show && found.length > 0 && (
-        <ul id={id} role="list" className="mt-1.5 space-y-1 pl-[18px] sm:pl-[198px]">
-          {found.map((f, i) => (
-            <Finding key={f.id ?? `${f.title}-${i}`} f={f} />
-          ))}
-        </ul>
+      {show && count > 0 && (
+        <div id={id} className="mt-1.5 pl-[18px] sm:pl-[198px]">
+          {holds.length > 0 && (
+            <ul role="list" aria-label="Holds the push" className="space-y-1.5">
+              {holds.map((f, i) => (
+                <Finding key={f.id ?? `${f.title}-${i}`} f={f} holds />
+              ))}
+            </ul>
+          )}
+          {noted.length > 0 && (
+            <>
+              {holds.length > 0 && (
+                <p data-noted-head className="mt-2.5 text-meta font-medium leading-[15px] text-zinc-500">
+                  Also noted, doesn't hold the push
+                </p>
+              )}
+              <ul role="list" aria-label="Also noted, doesn't hold the push" className={`space-y-1.5 ${holds.length > 0 ? 'mt-1' : ''}`}>
+                {noted.map((f, i) => (
+                  <Finding key={f.id ?? `${f.title}-${i}`} f={f} holds={false} />
+                ))}
+              </ul>
+            </>
+          )}
+        </div>
       )}
     </li>
   );
@@ -165,7 +197,7 @@ const StoryLine: React.FC<{ story: Story; card: Card; bot: string; onOpenCard?: 
       <p
         role="status"
         data-story-approval={story.approval.id}
-        className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-amber-400/40 bg-amber-400/[.06] px-2.5 py-1.5 text-meta text-zinc-200"
+        className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-warn/40 bg-warn/[.06] px-2.5 py-1.5 text-meta text-zinc-200"
       >
         <Led s={STORY_LED.asks} className="shrink-0 dv-led-still" />
         <span data-story-now className="min-w-0 flex-1 [overflow-wrap:anywhere]">{withBranch(story.now, card.branch)}</span>
@@ -180,7 +212,7 @@ const StoryLine: React.FC<{ story: Story; card: Card; bot: string; onOpenCard?: 
         {/* The light stays beside the first line of text when a long line wraps on a phone (round 2). */}
         <span data-story-text className="flex min-w-0 items-start gap-2">
           <Led s={STORY_LED[story.step]} className={`mt-[5px] shrink-0 ${story.step === 'pushed' || story.step === 'blocked' ? '' : 'dv-led-still'}`} />
-          <span data-story-now className={`min-w-0 [overflow-wrap:anywhere] ${story.step === 'pushed' ? 'font-medium text-ok' : story.step === 'blocked' ? 'text-rose-300' : 'text-zinc-200'}`}>
+          <span data-story-now className={`min-w-0 [overflow-wrap:anywhere] ${story.step === 'pushed' ? 'font-medium text-ok' : story.step === 'blocked' ? 'text-bad' : 'text-zinc-200'}`}>
             {story.step === 'asks' ? `${bot}'s push still needs your OK.` : story.now}
           </span>
         </span>
@@ -441,7 +473,7 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
           <ArrowUpFromLine size={15} />
         </span>
         <div className="min-w-0 flex-1 max-[420px]:min-w-[150px]">
-          <h3 id={titleId} className="text-sm font-semibold text-zinc-100 [overflow-wrap:anywhere]">
+          <h3 id={titleId} className="text-ui font-semibold text-zinc-100 [overflow-wrap:anywhere]">
             Before {bot} pushes
           </h3>
           <p className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-meta text-zinc-400">
@@ -484,7 +516,7 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
             </li>
           )}
           {card.checks.map((k) => (
-            <Row key={k.key} k={k} card={card} hidePhone={(fold && k.state === 'pass' && !unfold) || k.state === 'not_installed'} />
+            <Row key={k.key} k={k} card={card} needsYou={phase === 'P4'} hidePhone={(fold && k.state === 'pass' && !unfold) || k.state === 'not_installed'} />
           ))}
         </ul>
       )}
@@ -538,9 +570,9 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
       )}
 
       {!form && phase === 'P4' && (
-        <div data-needs-you role={announceP4 ? 'alert' : undefined} className="mt-3 rounded-xl border border-amber-400/40 bg-amber-400/[.06] p-3">
+        <div data-needs-you role={announceP4 ? 'alert' : undefined} className="mt-3 rounded-xl border border-warn/40 bg-warn/[.06] p-3">
           <p className="text-meta text-zinc-200">
-            <strong className="font-semibold text-amber-200">{needsYouLead(card, bot)}</strong> {footer(card, bot)}
+            <strong className="font-semibold text-warn">{needsYouLead(card, bot)}</strong> {footer(card, bot)}
           </p>
           {(onRetry || onOverride) && (
             <div className="mt-2.5 flex flex-col gap-2 sm:flex-row">
@@ -562,13 +594,13 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
       {form && (
         <form
           data-override-form
-          className="mt-3 rounded-xl border border-amber-400/40 bg-amber-400/[.06] p-3"
+          className="mt-3 rounded-xl border border-warn/40 bg-warn/[.06] p-3"
           onSubmit={(e) => {
             e.preventDefault();
             if (ok) void run('override');
           }}
         >
-          <p className="text-sm font-semibold text-zinc-100">Push anyway?</p>
+          <p className="text-ui font-semibold text-zinc-100">Push anyway?</p>
           <p className="mt-1 text-meta text-zinc-300">Say why. Your reason is saved on this card, so anyone who looks at this push later sees it.</p>
           <label htmlFor={`${hintId}-r`} className="mt-2.5 block text-meta font-medium text-zinc-200">
             Your reason
@@ -589,9 +621,9 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
                 cancelForm();
               }
             }}
-            className="mt-1 block w-full resize-y rounded-lg border border-hairline-strong bg-zinc-950/60 px-2.5 py-2 text-base text-zinc-100 placeholder:text-zinc-500 outline-none focus-visible:ring-2 focus-visible:ring-sky-400 sm:text-sm"
+            className="mt-1 block w-full resize-y rounded-lg border border-hairline-strong bg-zinc-950/60 px-2.5 py-2 text-body text-zinc-100 placeholder:text-zinc-500 outline-none focus-visible:ring-2 focus-visible:ring-sky-400 sm:text-ui"
           />
-          <p id={hintId} className="mt-1 text-[11px] leading-[15px] text-zinc-400">
+          <p id={hintId} className="mt-1 text-meta leading-[15px] text-zinc-400">
             Needed, at least {MIN_REASON} characters. This push only; next time the checks run again.
           </p>
           <div className="mt-2.5 flex flex-col gap-2 sm:flex-row">

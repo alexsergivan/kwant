@@ -34,7 +34,7 @@ export const Rollup: React.FC<RollupProps> = ({ rollup, last_merge, branch = 'ma
     return (
       <section data-dev-rollup="empty" aria-label="Since you last looked" className="kw-card p-4">
         <p className="text-meta text-zinc-400">{range}</p>
-        <p className="mt-1 text-body text-zinc-100">
+        <p className="mt-1 text-ui text-zinc-100">
           Nothing landed since you last looked.
           {last_merge && ` Last merge: #${last_merge.pr}${at ? `, ${at}` : ''}.`}
         </p>
@@ -73,16 +73,16 @@ export const Rollup: React.FC<RollupProps> = ({ rollup, last_merge, branch = 'ma
               key={a.area}
               data-area={a.area}
               data-needs-you={warn || undefined}
-              className={`min-w-0 rounded-xl border bg-surface-main p-3 ${warn ? 'border-amber-300/50' : 'border-hairline'}`}
+              className={`min-w-0 rounded-xl border bg-surface-main p-3 ${warn ? 'border-warn/50' : 'border-hairline'}`}
             >
               <div className="flex items-baseline justify-between gap-2">
-                <span className="min-w-0 text-[13px] font-semibold text-zinc-100 [overflow-wrap:anywhere]">{a.area}</span>
+                <span className="min-w-0 text-ui font-semibold text-zinc-100 [overflow-wrap:anywhere]">{a.area}</span>
                 <span className="shrink-0 text-meta text-zinc-300" aria-label={plural(a.count, 'change', 'changes')}>
                   {a.count}
                 </span>
               </div>
               <p className="mt-1 text-meta text-zinc-400 [overflow-wrap:anywhere]">{a.first_headline}</p>
-              {warn && <p className="mt-1 text-2xs font-semibold text-warn">Needs you</p>}
+              {warn && <p className="mt-1 text-meta font-semibold text-warn">Needs you</p>}
             </li>
           );
         })}

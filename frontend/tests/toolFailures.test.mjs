@@ -39,7 +39,7 @@ test('the line says what broke and has a fix button that opens Connections', () 
   assert.match(html, /Gmail stopped working for Ben: it needs to be connected again\./);
   assert.match(html, /<button[^>]*>Connect again<\/button>/);
   assert.match(html, /data-tool-failure-line="reconnect"/);
-  assert.match(html, /text-amber-400/);
+  assert.match(html, /text-warn/);
   // F2: an MCP server that refused its sign-in says who acts.
   const signIn = meta({ connection: 'Notion', key: 'mcp:s1', cause: 'sign_in', tool: 'Notion · search', detail: '401 Unauthorized', line: 'Notion stopped working for Ben: it needs you to sign in again.' });
   const html2 = ui.line({ meta: m.parseToolFailureMeta(signIn), messageId: 'm2', onFix: () => {} });
@@ -52,7 +52,7 @@ test('F3: a needs-you line is brighter, its button amber, and a screen reader he
   const urgent = ui.line({ meta: m.parseToolFailureMeta(meta()), onFix: () => {} });
   assert.match(urgent, /^<div[^>]*text-zinc-300/);
   assert.match(urgent, /<p[^>]*><span class="sr-only">Needs you: <\/span>Gmail stopped/);
-  assert.match(urgent, /<button[^>]*text-amber-200[^>]*>Connect again<\/button>/);
+  assert.match(urgent, /<button[^>]*text-warn[^>]*>Connect again<\/button>/);
   assert.match(urgent, /<button[^>]*font-medium/);
   assert.match(urgent, /<button[^>]*focus-visible:outline-sky-500/);
   const grey = ui.line({
@@ -90,7 +90,7 @@ test('no button without a place to fix it; a fixed connection says it works agai
   const fixed = ui.line({ meta: m.parseToolFailureMeta(meta({ resolved_at: '2026-11-12T18:00:00Z' })), onFix: () => {} });
   assert.match(fixed, /It works again\./);
   assert.doesNotMatch(fixed, /<button/);
-  assert.doesNotMatch(fixed, /text-amber-400/);
+  assert.doesNotMatch(fixed, /text-warn/);
 });
 
 // 34h reconnect-opens-the-row: one name for the fix, and the line opens Connections on its row.

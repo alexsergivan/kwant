@@ -72,7 +72,7 @@ test('Worktrees is a tab with its count; it lists the repos; Refresh reloads it'
   const tab = host.querySelector('[data-dev-tab="worktrees"]');
   assert.ok(tab, 'the tab exists');
   assert.equal(tab.textContent.replace(/\s+/g, ' ').trim(), 'Worktrees5');
-  assert.deepEqual([...host.querySelectorAll('[data-dev-tab]')].map((t) => t.dataset.devTab), ['landed', 'reviews', 'worktrees']);
+  assert.deepEqual([...host.querySelectorAll('[data-dev-tab]')].map((t) => t.dataset.devTab), ['landed', 'reviews', 'map', 'worktrees']);
   await click(tab);
   assert.equal(tab.getAttribute('aria-selected'), 'true');
   assert.ok(host.querySelector('[role="tabpanel"] [data-wt-panel] [data-wt-repo="shop"]'));
@@ -86,5 +86,5 @@ test('a server without the worktree routes shows no Worktrees tab', async () => 
   hasRoutes = false;
   const host = await desk();
   assert.equal(host.querySelector('[data-dev-tab="worktrees"]'), null);
-  assert.deepEqual([...host.querySelectorAll('[data-dev-tab]')].map((t) => t.dataset.devTab), ['landed', 'reviews']);
+  assert.deepEqual([...host.querySelectorAll('[data-dev-tab]')].map((t) => t.dataset.devTab), ['landed', 'reviews', 'map']);
 });
