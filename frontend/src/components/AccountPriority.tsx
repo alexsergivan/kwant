@@ -19,13 +19,13 @@ import { listNames } from '../appsAccounts';
 import { StatusPill } from './EngineAccounts';
 
 const smallBtn =
-  'inline-flex items-center justify-center gap-1 min-h-[44px] sm:min-h-[28px] px-2.5 rounded-md border text-[11px] font-medium transition-colors disabled:opacity-40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sky-400';
+  'inline-flex items-center justify-center gap-1 min-h-[44px] sm:min-h-[28px] px-2.5 rounded-md border text-meta font-medium transition-colors disabled:opacity-40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sky-400';
 const plainBtn = `${smallBtn} border-zinc-700/70 bg-zinc-800/70 text-zinc-100 hover:bg-zinc-700`;
 const iconBtn =
   'inline-flex items-center justify-center w-11 h-11 sm:w-7 sm:h-7 rounded-md text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sky-400';
-const linkBtn = 'inline-flex items-center min-h-[44px] sm:min-h-0 text-[11px] font-medium text-sky-300 hover:text-sky-200 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 rounded';
-const groupTitle = 'text-xs font-semibold text-zinc-200';
-const quietGroupTitle = 'text-xs font-semibold text-zinc-400';
+const linkBtn = 'inline-flex items-center min-h-[44px] sm:min-h-0 text-meta font-medium text-sky-300 hover:text-sky-200 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 rounded';
+const groupTitle = 'text-meta font-semibold text-zinc-200';
+const quietGroupTitle = 'text-meta font-semibold text-zinc-400';
 
 export interface AccountPriorityProps {
   profiles: Profile[];
@@ -220,17 +220,17 @@ export const AccountPriority: React.FC<AccountPriorityProps> = ({
       <li key={p.id} data-account={p.id} data-used-index={i} className="flex items-start gap-2 rounded-lg border border-zinc-800 bg-zinc-950/40 px-3 py-2.5">
         <div className="flex-1 min-w-0">
           <p className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <span className="text-xs font-medium text-zinc-100" data-account-title>
+            <span className="text-meta font-medium text-zinc-100" data-account-title>
               {engineLabel(p)}
             </span>
             <StatusPill tone={status.tone}>{status.label}</StatusPill>
           </p>
-          <p className="mt-0.5 text-[11px] text-zinc-400 break-words">
+          <p className="mt-0.5 text-meta text-zinc-400 break-words">
             {accountWhere(p)}
             {line && <span className="text-zinc-300"> · {line}</span>}
           </p>
           {i === 0 && firstOut && (
-            <p className={`mt-0.5 text-[11px] ${stepIn ? 'text-zinc-300' : 'text-amber-200'}`} data-step-in>
+            <p className={`mt-0.5 text-meta ${stepIn ? 'text-zinc-300' : 'text-warn'}`} data-step-in>
               {stepIn ? `Bots use ${engineLabel(stepIn)} until then.` : 'Bots wait until then.'}
             </p>
           )}
@@ -257,8 +257,8 @@ export const AccountPriority: React.FC<AccountPriorityProps> = ({
   };
 
   return (
-    <section ref={rootRef} aria-labelledby="account-order-title" className="space-y-3 text-xs" data-account-order>
-      <p id="account-order-title" className="text-[11px] text-zinc-400">
+    <section ref={rootRef} aria-labelledby="account-order-title" className="space-y-3 text-meta" data-account-order>
+      <p id="account-order-title" className="text-meta text-zinc-400">
         {orderIntro(spaceName ?? 'this space')}
       </p>
 
@@ -298,7 +298,7 @@ export const AccountPriority: React.FC<AccountPriorityProps> = ({
           <h4 id="account-group-backup" className={groupTitle}>
             If it runs out
           </h4>
-          <p className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-lg border border-dashed border-zinc-800 px-3 py-2.5 text-[11px] text-zinc-400" data-no-backup>
+          <p className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-lg border border-dashed border-zinc-800 px-3 py-2.5 text-meta text-zinc-400" data-no-backup>
           <span>
             No backup yet. If {engineLabel(first)} runs out, your bots wait until it resets.
           </span>
@@ -337,10 +337,10 @@ export const AccountPriority: React.FC<AccountPriorityProps> = ({
                 className="flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-lg border border-dashed border-zinc-800 bg-zinc-950/20 px-3 py-2"
               >
                 <div className="flex-1 min-w-[10rem]">
-                  <p className="text-xs font-medium text-zinc-300" data-account-title>
+                  <p className="text-meta font-medium text-zinc-300" data-account-title>
                     {engineLabel(p)}
                   </p>
-                  <p className="mt-0.5 text-[11px] text-zinc-500 break-words">
+                  <p className="mt-0.5 text-meta text-zinc-500 break-words">
                     {p.kind === 'system' ? 'On this computer' : p.name} ·{' '}
                     {reason === 'off' ? 'Turned off' : reason === 'signed_out' ? 'Signed out' : 'Not installed'}
                     {usedLine(p, 'off') && <span> · {usedLine(p, 'off')}</span>}
@@ -360,7 +360,7 @@ export const AccountPriority: React.FC<AccountPriorityProps> = ({
                 ) : reason === 'signed_out' ? (
                   <button
                     type="button"
-                    className={usedLine(p, 'off') ? `${smallBtn} border-amber-500/40 bg-amber-500/10 text-amber-100 hover:bg-amber-500/20` : linkBtn}
+                    className={usedLine(p, 'off') ? `${smallBtn} border-warn/40 bg-warn/10 text-warn hover:bg-warn/20` : linkBtn}
                     data-sign-in
                     data-quiet-sign-in={usedLine(p, 'off') ? undefined : ''}
                     onClick={() => onSignIn?.(p)}
@@ -383,7 +383,7 @@ export const AccountPriority: React.FC<AccountPriorityProps> = ({
         {announce}
       </p>
       {error && (
-        <p role="alert" className="text-[11px] text-rose-300" data-order-error>
+        <p role="alert" className="text-meta text-bad" data-order-error>
           {error}
         </p>
       )}
@@ -453,7 +453,7 @@ const RowMenu: React.FC<{
               type="button"
               role="menuitem"
               disabled={it.disabled}
-              className="block w-full rounded-md px-2.5 py-2 sm:py-1.5 min-h-[44px] sm:min-h-0 text-left text-xs text-zinc-200 hover:bg-zinc-800 focus:bg-zinc-800 focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-sky-400 disabled:opacity-40 disabled:hover:bg-transparent"
+              className="block w-full rounded-md px-2.5 py-2 sm:py-1.5 min-h-[44px] sm:min-h-0 text-left text-meta text-zinc-200 hover:bg-zinc-800 focus:bg-zinc-800 focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-sky-400 disabled:opacity-40 disabled:hover:bg-transparent"
               onClick={() => {
                 close(false);
                 it.run();

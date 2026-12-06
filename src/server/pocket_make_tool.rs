@@ -183,7 +183,7 @@ options]}, {\"type\": \"bool\"}, {\"type\": \"time\"}, {\"type\": \"row\", \"of\
   answer {\"collection\": c, \"against\": \"secrets.<group>\"}: guesses checked against a secret group; c has write server, read mine \
 and a text field \"text\" (plus an int field \"q\", min 0, max items-1, when the group has more than one item).
   reveal {\"secrets\": [groups], \"collections\": [after_reveal collections]}. timer {\"seconds\": 5-3600}. turns {\"order\": \"join\" \
-or \"shuffled\"}. draw {} (each guest draws another guest; needs 3 guests).
+or \"shuffled\"}; add \"gate\": true to let only the player whose turn it is put, answer or vote. draw {} (each guest draws another guest; needs 3 guests).
 - secrets: {\"<group>\": [\"<text>\", ...]}. Nobody sees a secret until the reveal, so never write one anywhere else in the spec. \
 The check can't spot a secret shorter than 4 letters or digits, so take extra care with those.
 - steps: a list the host goes through with Next, each {\"say\": \"<line>\", \"open\": c, \"timer\": seconds, \"lock\": c, \"reveal\": \

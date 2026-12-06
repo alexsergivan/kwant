@@ -18,8 +18,8 @@ const SETUP_ITEMS: SetupItemId[] = ['claude', 'codex', 'grok'];
 
 const SUMMARY_TEXT = {
   ok: 'text-ok',
-  warn: 'text-amber-200',
-  error: 'text-rose-300',
+  warn: 'text-warn',
+  error: 'text-bad',
   muted: 'text-zinc-400',
   busy: 'text-sky-300',
   info: 'text-sky-200',
@@ -30,7 +30,7 @@ const KIND_ICON = { cli: Cpu, api: Key, local: Server } as const;
 const withCode = (text: string) =>
   text.split(/(`[^`]+`)/).map((part, i) =>
     part.startsWith('`') && part.endsWith('`') ? (
-      <code key={i} className="font-mono text-[10.5px] px-1 py-px rounded bg-zinc-800 text-zinc-200 select-text whitespace-nowrap">
+      <code key={i} className="font-mono text-meta px-1 py-px rounded bg-zinc-800 text-zinc-200 select-text whitespace-nowrap">
         {part.slice(1, -1)}
       </code>
     ) : (
@@ -78,7 +78,7 @@ export const EngineCard: React.FC<{
   const onlyMachine = isAbsent(engine) && !accounts?.some((p) => p.kind !== 'system');
   const showAccounts = engine.kind !== 'local' && accounts !== undefined && !!onAccountsChanged && !onlyMachine;
   return (
-    <li data-engine={engine.id} data-status={off ? 'off' : usable ? 'ready' : engine.status} aria-labelledby={labelId} className="rounded-xl border border-zinc-800 bg-zinc-900/90 text-xs">
+    <li data-engine={engine.id} data-status={off ? 'off' : usable ? 'ready' : engine.status} aria-labelledby={labelId} className="rounded-xl border border-zinc-800 bg-zinc-900/90 text-meta">
       <div className="flex items-start gap-2.5 p-3">
         <Icon size={14} className={`mt-0.5 shrink-0 ${usable ? 'text-sky-400' : 'text-zinc-500'}`} aria-hidden="true" />
         <div className="flex-1 min-w-0 space-y-1">
@@ -86,14 +86,14 @@ export const EngineCard: React.FC<{
             <h4 id={labelId} className={`font-semibold ${off ? 'text-zinc-400' : 'text-zinc-100'}`}>
               {engine.name}
             </h4>
-            {engine.version && <span className="text-[10px] tabular-nums text-zinc-500">v{engine.version}</span>}
+            {engine.version && <span className="text-meta tabular-nums text-zinc-500">v{engine.version}</span>}
             <StatusPill tone={view.tone}>{view.label}</StatusPill>
           </div>
-          <p data-summary className={`text-[11px] leading-snug break-words ${SUMMARY_TEXT[summary.tone]}`}>
+          <p data-summary className={`text-meta leading-snug break-words ${SUMMARY_TEXT[summary.tone]}`}>
             {withCode(summary.text)}
           </p>
           {usable && engine.models.length > 0 && (
-            <p className="text-[11px] text-zinc-500 truncate" title={engine.models.map((m) => m.label).join(', ')}>
+            <p className="text-meta text-zinc-500 truncate" title={engine.models.map((m) => m.label).join(', ')}>
               {engine.models.length === 1 ? '1 model' : `${engine.models.length} models`}
               {' · '}
               {engine.models.slice(0, 3).map((m) => m.label).join(', ')}
@@ -109,7 +109,7 @@ export const EngineCard: React.FC<{
                 href={INSTALL_URL[engine.id]}
                 target="_blank"
                 rel="noreferrer"
-                className="inline-flex items-center gap-1 text-[11px] text-info hover:text-sky-200 hover:underline underline-offset-2"
+                className="inline-flex items-center gap-1 text-meta text-info hover:text-sky-200 hover:underline underline-offset-2"
               >
                 Install {engine.name} <ExternalLink size={10} aria-hidden="true" />
               </a>
@@ -158,7 +158,7 @@ const hostAction = (e: EngineInfo, api: EnginesApi, onSignedIn: () => void, focu
     if (e.status === 'ready') return <ClaudeSignOut onSignedOut={api.apply} />;
     return null;
   }
-  if (e.status === 'signed_out' && e.detail) return <p className="text-[11px] text-zinc-400 leading-snug">{withCode(e.detail)}</p>;
+  if (e.status === 'signed_out' && e.detail) return <p className="text-meta text-zinc-400 leading-snug">{withCode(e.detail)}</p>;
   return null;
 };
 
@@ -182,23 +182,23 @@ function headline(engines: EngineInfo[], profiles: Profile[] | null, now: number
 /** The answer to "what will run my next kwant?": engine → account → model per family, and the fallback. */
 export const RouteSummary: React.FC<{ rows: RouteRow[]; pending: boolean }> = ({ rows, pending }) => (
   <div data-route-summary className="rounded-xl border border-sky-500/25 bg-gradient-to-b from-sky-500/[0.07] to-transparent p-3 space-y-2.5">
-    <h4 className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-sky-200">
+    <h4 className="flex items-center gap-1.5 text-meta font-semibold text-sky-200">
       <Route size={13} aria-hidden="true" /> What runs your bots
     </h4>
     <ul className="space-y-2.5">
       {rows.map((r) => (
-        <li key={r.family} data-route={r.family} className="text-[11px] leading-snug">
+        <li key={r.family} data-route={r.family} className="text-meta leading-snug">
           <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
             <span className="w-14 shrink-0 font-semibold text-zinc-100">{r.label}</span>
             <span className="px-1.5 py-0.5 rounded-md bg-zinc-800/80 text-zinc-300">{r.engine}</span>
             <ArrowRight size={11} className="text-zinc-500" aria-label="on" />
-            <span className={`px-1.5 py-0.5 rounded-md font-medium ${r.account.otherProvider || r.note ? 'bg-amber-500/15 text-amber-100' : 'bg-teal-400/15 text-teal-100'}`}>
+            <span className={`px-1.5 py-0.5 rounded-md font-medium ${r.account.otherProvider || r.note ? 'bg-warn/15 text-warn' : 'bg-ok/15 text-ok'}`}>
               {r.account.name}
             </span>
-            {r.account.detail && <span className={r.account.otherProvider ? 'text-amber-200' : 'text-zinc-400'}>{r.account.detail}</span>}
+            {r.account.detail && <span className={r.account.otherProvider ? 'text-warn' : 'text-zinc-400'}>{r.account.detail}</span>}
           </div>
           <p className="mt-1 pl-0 sm:pl-[3.875rem] text-zinc-500">
-            {r.note && <span className="text-amber-200">{r.note} </span>}
+            {r.note && <span className="text-warn">{r.note} </span>}
             {r.then.length > 0 ? `If it’s out of usage or signed out: ${r.then.join(', then ')}.` : r.note ? '' : 'No backup account is ready.'}
             {r.defaultModel && <> Bots on Auto get {r.defaultModel}.</>}
           </p>
@@ -206,7 +206,7 @@ export const RouteSummary: React.FC<{ rows: RouteRow[]; pending: boolean }> = ({
         </li>
       ))}
     </ul>
-    <p className="text-[10.5px] text-zinc-500 border-t border-zinc-800/80 pt-2">
+    <p className="text-meta text-zinc-500 border-t border-zinc-800/80 pt-2">
       {pending ? 'Loading accounts… ' : ''}A bot set to a specific account in its own settings starts with that account instead.
     </p>
   </div>
@@ -270,8 +270,8 @@ export const EnginesPanel: React.FC<{
     <section aria-labelledby="engines-title" className="bg-zinc-950/60 p-3 sm:p-4 rounded-xl border border-zinc-800 space-y-3">
       <div className="flex items-center gap-2">
         <Cpu size={15} className="shrink-0 text-sky-400" aria-hidden="true" />
-        <h3 id="engines-title" className="text-xs font-semibold text-zinc-200 whitespace-nowrap">AIs &amp; accounts</h3>
-        {ago && <span className="ml-auto min-w-0 truncate text-[10.5px] text-zinc-500" title={`Checked ${ago}`}><span className="hidden sm:inline">Checked </span>{ago}</span>}
+        <h3 id="engines-title" className="text-meta font-semibold text-zinc-200 whitespace-nowrap">AIs &amp; accounts</h3>
+        {ago && <span className="ml-auto min-w-0 truncate text-meta text-zinc-500" title={`Checked ${ago}`}><span className="hidden sm:inline">Checked </span>{ago}</span>}
         <button
           type="button"
           onClick={() => {
@@ -280,7 +280,7 @@ export const EnginesPanel: React.FC<{
             accounts?.reload();
           }}
           disabled={rechecking || engines === null}
-          className={`${ago ? '' : 'ml-auto '}shrink-0 whitespace-nowrap flex items-center gap-1.5 px-2 py-1 rounded-md text-[11px] font-medium text-zinc-300 border border-zinc-800 hover:text-sky-200 hover:border-sky-500/40 disabled:opacity-50 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400`}
+          className={`${ago ? '' : 'ml-auto '}shrink-0 whitespace-nowrap flex items-center gap-1.5 px-2 py-1 rounded-md text-meta font-medium text-zinc-300 border border-zinc-800 hover:text-sky-200 hover:border-sky-500/40 disabled:opacity-50 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400`}
         >
           {rechecking ? <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <RefreshCw size={12} aria-hidden="true" />}
           {rechecking ? 'Checking…' : 'Re-check'}
@@ -290,7 +290,7 @@ export const EnginesPanel: React.FC<{
       {routes.length > 0 ? (
         hideRoutes ? null : <RouteSummary rows={routes} pending={!!accounts && !profiles && !accounts.error} />
       ) : (
-        <p className="text-[11px] text-zinc-400 leading-relaxed" aria-live="polite">
+        <p className="text-meta text-zinc-400 leading-relaxed" aria-live="polite">
           {engines === null
             ? 'Checking which AIs can run…'
             : engines.length === 0
@@ -304,25 +304,25 @@ export const EnginesPanel: React.FC<{
       {picking && <StartPicker engines={engines!} onSignedIn={signedIn} onKeyAdded={signedIn} focusClaudeSignIn={focusClaudeSignIn} initial={claudeNeedsSignIn(engines) ? 'claude' : null} onInstalled={installed} />}
 
       {error && (
-        <p role="alert" className="flex items-center gap-1.5 text-[11px] text-rose-300">
+        <p role="alert" className="flex items-center gap-1.5 text-meta text-bad">
           <AlertTriangle size={12} aria-hidden="true" /> {error}
         </p>
       )}
       {accounts?.error && (
-        <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg border border-rose-500/20 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-200">
+        <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg border border-bad/20 bg-bad/10 px-3 py-2 text-meta text-bad">
           <AlertTriangle size={12} aria-hidden="true" />
           <span className="flex-1 min-w-0">Couldn’t load accounts: {accounts.error}</span>
           <button
             type="button"
             onClick={() => accounts.reload()}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-rose-500/30 text-rose-100 hover:bg-rose-500/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-bad/30 text-bad hover:bg-bad/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
           >
             <RefreshCw size={11} aria-hidden="true" /> Try again
           </button>
         </div>
       )}
       {accounts && !profiles && !accounts.error && engines && engines.length > 0 && (
-        <p role="status" className="flex items-center gap-1.5 text-[11px] text-zinc-500">
+        <p role="status" className="flex items-center gap-1.5 text-meta text-zinc-500">
           <Loader2 size={11} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> Loading accounts…
         </p>
       )}
@@ -340,7 +340,7 @@ export const EnginesPanel: React.FC<{
             aria-expanded={showAbsent}
             aria-controls="engines-absent"
             onClick={() => setShowAbsent((v) => !v)}
-            className="flex items-center gap-1 text-[11px] text-zinc-500 hover:text-zinc-300 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 rounded"
+            className="flex items-center gap-1 text-meta text-zinc-500 hover:text-zinc-300 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 rounded"
           >
             {showAbsent ? <ChevronDown size={12} aria-hidden="true" /> : <ChevronRight size={12} aria-hidden="true" />}
             Not available on this computer ({absent.length})

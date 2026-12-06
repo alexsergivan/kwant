@@ -52,7 +52,7 @@ const html = ui.chat(props([
 test("each bot's landed reply is plain text with its own creature thread, back to back", () => {
   for (const [id, body] of [['s1', BODY.green], ['g1', BODY.orange]]) {
     const tag = plainTag(row(html, id));
-    assert.match(tag, /class="kw-reply-plain text-sm leading-relaxed text-zinc-200 w-full"/, id);
+    assert.match(tag, /class="kw-reply-plain text-ui leading-relaxed text-zinc-200 w-full"/, id);
     assert.ok(tag.includes(`--kw-thread:${body}`), `${id}: ${tag}`);
     assert.doesNotMatch(tag, BOX, `${id}: no box`);
   }
@@ -63,8 +63,8 @@ test("your bubble and an other's bubble keep their boxes and get no thread", () 
     const r = row(html, id);
     assert.doesNotMatch(r, /kw-reply-plain|--kw-thread|data-reply-plain/, id);
   }
-  assert.match(row(html, 'p1'), /px-3\.5 py-3 sm:p-5 rounded-2xl text-sm leading-relaxed shadow-sm w-full bg-zinc-800 text-zinc-100 rounded-tr-sm border border-zinc-700\/60 max-w-2xl/);
-  assert.match(row(html, 'o1'), /px-3\.5 py-3 sm:p-5 rounded-2xl text-sm leading-relaxed shadow-sm w-full bg-transparent text-zinc-200 rounded-tl-sm border border-zinc-700 max-w-2xl/);
+  assert.match(row(html, 'p1'), /px-3\.5 py-3 sm:p-5 rounded-2xl text-ui leading-relaxed shadow-sm w-full bg-zinc-800 text-zinc-100 rounded-tr-sm border border-zinc-700\/60 max-w-2xl/);
+  assert.match(row(html, 'o1'), /px-3\.5 py-3 sm:p-5 rounded-2xl text-ui leading-relaxed shadow-sm w-full bg-transparent text-zinc-200 rounded-tl-sm border border-zinc-700 max-w-2xl/);
   assert.match(row(html, 'o1'), /data-other-bubble=""/);
 });
 

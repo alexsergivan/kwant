@@ -48,7 +48,7 @@ export interface GoesToProps {
 }
 
 const Skel: React.FC<{ w: number; h?: number; round?: boolean }> = ({ w, h = 10, round }) => (
-  <span aria-hidden="true" className={`inline-block bg-white/[.08] ${round ? 'rounded' : 'rounded'}`} style={{ width: w, height: h }} />
+  <span aria-hidden="true" className={`inline-block bg-ink/[.08] ${round ? 'rounded' : 'rounded'}`} style={{ width: w, height: h }} />
 );
 
 /** "Goes to {bot} · {why} ▾" (design §1), "No default bot · Pick who fixes it ▾" (§3), and the §6 states. */
@@ -93,12 +93,12 @@ export const GoesTo: React.FC<GoesToProps> = ({ load, pick, size = 'md', phone =
     'aria-haspopup': 'listbox' as const,
     'aria-expanded': expanded,
     onClick: (e: React.MouseEvent<HTMLButtonElement>) => onOpen(e.currentTarget),
-    className: `${base} text-left hover:bg-white/[.06] ${RING}`,
+    className: `${base} text-left hover:bg-ink/[.06] ${RING}`,
   };
   if (!to) {
     return (
       <button {...common} data-goes-to="none" aria-label="No default bot. Pick who fixes it">
-        <AlertTriangle size={14} aria-hidden="true" className="shrink-0 text-[#fcd34d]" />
+        <AlertTriangle size={14} aria-hidden="true" className="shrink-0 text-warn" />
         <span className="text-zinc-300">No default bot</span>
         <span aria-hidden="true" className="text-zinc-500">·</span>
         <span className="font-semibold text-info">Pick who fixes it</span>
@@ -113,7 +113,7 @@ export const GoesTo: React.FC<GoesToProps> = ({ load, pick, size = 'md', phone =
         <ModernAvatar name={to.name} size={16} />
       </span>
       <span className="min-w-0 truncate font-semibold text-zinc-100">{to.name}</span>
-      {why && <span className={`min-w-0 truncate ${chosen ? 'text-[#b8adff]' : 'text-zinc-400'}`}>· {why}</span>}
+      {why && <span className={`min-w-0 truncate ${chosen ? 'text-accent-ink' : 'text-zinc-400'}`}>· {why}</span>}
       <ChevronDown size={14} aria-hidden="true" className="shrink-0 text-zinc-400" />
     </button>
   );
@@ -142,7 +142,7 @@ export const BarTrigger: React.FC<{ load: RecipientsLoad; pick: RecipientBot | n
       aria-expanded={expanded}
       aria-label={name ? `Notes go to ${name}. Change` : 'Pick a bot for the notes'}
       onClick={(e) => onOpen(e.currentTarget)}
-      className={`inline-flex items-center gap-1 rounded-lg px-1 align-middle hover:bg-white/[.06] ${phone ? 'min-h-[44px]' : 'min-h-[28px]'} ${RING}`}
+      className={`inline-flex items-center gap-1 rounded-lg px-1 align-middle hover:bg-ink/[.06] ${phone ? 'min-h-[44px]' : 'min-h-[28px]'} ${RING}`}
     >
       {name ? (
         <>
@@ -299,20 +299,20 @@ export const RecipientPicker: React.FC<RecipientPickerProps> = ({ r, pick, ancho
     <>
       <div className={phone ? 'flex items-start gap-2 px-4 pt-1' : 'px-3 pt-3'}>
         <div className="min-w-0 flex-1">
-          <h2 id={titleId} className="text-[15px] font-semibold leading-[22px] text-zinc-50">
+          <h2 id={titleId} className="text-body font-semibold leading-[22px] text-zinc-50">
             {PICKER_TITLE}
           </h2>
           <p className="text-meta text-zinc-400">{PICKER_CAPTION}</p>
         </div>
         {phone && (
-          <button type="button" aria-label="Close" onClick={() => onClose()} className={`-mr-2 -mt-1 inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-zinc-300 hover:bg-white/[.06] ${RING}`}>
+          <button type="button" aria-label="Close" onClick={() => onClose()} className={`-mr-2 -mt-1 inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-zinc-300 hover:bg-ink/[.06] ${RING}`}>
             <X size={18} aria-hidden="true" />
           </button>
         )}
       </div>
       {search && (
         <div className={phone ? 'px-4 pt-3' : 'px-2 pt-2.5'}>
-          <label className="flex items-center gap-2 rounded-lg border border-hairline bg-[#120e26] px-2.5 focus-within:outline focus-within:outline-2 focus-within:outline-sky-400">
+          <label className="flex items-center gap-2 rounded-lg border border-hairline bg-panel px-2.5 focus-within:outline focus-within:outline-2 focus-within:outline-sky-400">
             <Search size={14} aria-hidden="true" className="shrink-0 text-zinc-400" />
             <span className="sr-only">Find a bot or team</span>
             <input
@@ -326,7 +326,7 @@ export const RecipientPicker: React.FC<RecipientPickerProps> = ({ r, pick, ancho
               aria-controls={listId}
               aria-activedescendant={shown.length && active >= 0 ? optId(active) : undefined}
               aria-autocomplete="list"
-              className={`min-w-0 flex-1 bg-transparent py-2 text-zinc-100 placeholder:text-zinc-500 outline-none ${phone ? 'text-[16px]' : 'text-[13px]'}`}
+              className={`min-w-0 flex-1 bg-transparent py-2 text-zinc-100 placeholder:text-zinc-500 outline-none ${phone ? 'text-body' : 'text-ui'}`}
             />
           </label>
         </div>
@@ -363,23 +363,23 @@ export const RecipientPicker: React.FC<RecipientPickerProps> = ({ r, pick, ancho
                     setKbd(false);
                   }}
                   onClick={() => choose(b)}
-                  className={`flex cursor-pointer items-center gap-2.5 rounded-lg px-2 ${phone ? 'min-h-[52px]' : 'min-h-[40px]'} py-1 ${i === active ? `bg-white/[.07]${kbd ? ' outline outline-1 outline-sky-400/60' : ''}` : ''}`}
+                  className={`flex cursor-pointer items-center gap-2.5 rounded-lg px-2 ${phone ? 'min-h-[52px]' : 'min-h-[40px]'} py-1 ${i === active ? `bg-ink/[.07]${kbd ? ' outline outline-1 outline-sky-400/60' : ''}` : ''}`}
                 >
                   <span aria-hidden="true" className="inline-flex shrink-0">
                     <ModernAvatar name={b.name} size={24} />
                   </span>
                   {isDefault ? (
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate text-[14px] font-medium text-zinc-100">{b.name}</span>
+                      <span className="block truncate text-ui font-medium text-zinc-100">{b.name}</span>
                       <span className="block text-meta text-zinc-400 [overflow-wrap:anywhere]">{meta}</span>
                     </span>
                   ) : (
                     <>
-                      <span className="min-w-0 flex-1 truncate text-[14px] font-medium text-zinc-100">{b.name}</span>
+                      <span className="min-w-0 flex-1 truncate text-ui font-medium text-zinc-100">{b.name}</span>
                       {meta && <span className="max-w-[45%] shrink-0 truncate text-meta text-zinc-400">{meta}</span>}
                     </>
                   )}
-                  <span className="inline-flex w-4 shrink-0 justify-center">{sel && <Check size={15} aria-hidden="true" className="text-[#9d8fff]" />}</span>
+                  <span className="inline-flex w-4 shrink-0 justify-center">{sel && <Check size={15} aria-hidden="true" className="text-accent-ink" />}</span>
                 </li>
                 {isDefault && !q.trim() && i === 0 && shown.length > 1 && <li role="presentation" aria-hidden="true" className="mx-2 my-1 border-t border-hairline" />}
               </React.Fragment>
@@ -397,7 +397,7 @@ export const RecipientPicker: React.FC<RecipientPickerProps> = ({ r, pick, ancho
 
   const node = phone ? (
     <div className="fixed inset-0 z-[60]" data-recipient-picker="sheet">
-      <div aria-hidden="true" className="absolute inset-0 bg-black/50" onClick={() => onClose()} />
+      <div aria-hidden="true" className="absolute inset-0 bg-scrim" onClick={() => onClose()} />
       <div
         ref={panelRef}
         role="dialog"
@@ -406,7 +406,7 @@ export const RecipientPicker: React.FC<RecipientPickerProps> = ({ r, pick, ancho
         onKeyDown={(e) => e.key === 'Escape' && onKey(e)}
         className="kw-st-sheet absolute inset-x-0 bottom-0 flex max-h-[82vh] flex-col rounded-t-2xl border-t border-hairline-strong bg-surface-overlay pb-[env(safe-area-inset-bottom)] shadow-xl"
       >
-        <span aria-hidden="true" className="mx-auto mb-1 mt-2 block h-1 w-9 rounded-full bg-white/20" />
+        <span aria-hidden="true" className="mx-auto mb-1 mt-2 block h-1 w-9 rounded-full bg-ink/20" />
         {body}
       </div>
     </div>

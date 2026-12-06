@@ -18,7 +18,7 @@ export const RoutinesModal: React.FC<{ isOpen: boolean; onClose: () => void; kwa
 
   if (!isOpen) return null;
   return (
-    <div className="kw-dialog fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="kw-dialog fixed inset-0 z-50 bg-scrim backdrop-blur-sm flex items-center justify-center p-2 sm:p-4" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div
         ref={rootRef}
         tabIndex={-1}
@@ -33,8 +33,8 @@ export const RoutinesModal: React.FC<{ isOpen: boolean; onClose: () => void; kwa
               <CalendarClock size={16} />
             </div>
             <div>
-              <h2 id="routines-title" className="text-sm font-semibold text-zinc-100">Routines</h2>
-              <p className="text-xs text-zinc-400">Scheduled work for the bots in this space</p>
+              <h2 id="routines-title" className="text-ui font-semibold text-zinc-100">Routines</h2>
+              <p className="text-meta text-zinc-400">Scheduled work for the bots in this space</p>
             </div>
           </div>
           <button

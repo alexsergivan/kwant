@@ -161,6 +161,24 @@ pub(crate) fn off() -> PocketError {
     PocketError::new(StatusCode::NOT_FOUND, "pocket_apps_off", format!("Pocket apps are off. Turn them on in {}.", super::SWITCH_PAGE))
 }
 
+/// pa12 should-fix #16: a made pocket or kit refused while pocket apps are on and only "Make
+/// your own" (`pocket_make`) is off. Still 404, so it reads like `pocket_apps_off` to a client
+/// that only checks the status.
+pub(crate) fn make_off() -> PocketError {
+    // Mira's copy check: no page named until that page shows a Make your own switch
+    PocketError::new(StatusCode::NOT_FOUND, "pocket_make_off", "\"Make your own\" is off.")
+}
+
+/// The refusal for making a made pocket while `made` is off: [`make_off`] when `pocket_make` is
+/// the one thing stopping it, else [`off`] (pocket apps off, or a `pocket_apps` list without `made`).
+pub(crate) async fn made_refused(state: &AppState) -> PocketError {
+    if super::only_make_off(&state.db).await {
+        make_off()
+    } else {
+        off()
+    }
+}
+
 pub(crate) async fn on(state: &AppState) -> PResult<()> {
     if super::enabled(&state.db).await {
         Ok(())
@@ -210,7 +228,7 @@ async fn create(State(state): State<AppState>, Json(req): Json<super::CreateRequ
     // pocket-switch-santa-alone: a kit the switch doesn't name makes nothing (an unknown kit
     // still answers `unknown_kit` from the core)
     if super::kits::kit(&req.kit).is_some() && !super::enabled_for(&state.db, &req.kit).await {
-        return Err(off());
+        return Err(if req.kit == super::kits::MADE_ID { made_refused(&state).await } else { off() });
     }
     let (s, host_key) = super::create(&state, req).await?;
     let pocket = super::made::kits_api::person_card(&state, &s).await?;

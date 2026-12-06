@@ -1,0 +1,21 @@
+{
+  "version": "0.10.10",
+  "date": "2026-12-05",
+  "highlights": [
+    {
+      "id": "steps-path-chip",
+      "title": "Choose how many steps a change takes",
+      "text": "With Dev mode on, a team on a two-path Framework such as BMad Method gets a chip next to Answers: Lead picks, All steps, or Fewer steps for a small fix. It counts for your next message only.",
+      "image": "steps-path-chip.webp",
+      "open": null
+    },
+    {
+      "id": "map-one-repo",
+      "title": "The Map tab works with one repo",
+      "text": "When Dev mode watches a single repo, the Dev desk's Map tab now opens on that repo. In 0.10.9 it asked \"Say which repo\" instead.",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": []
+}

@@ -206,8 +206,8 @@ export const SandboxViewer: React.FC<{ teamId: string }> = ({ teamId }) => {
     <div className="h-screen w-screen flex flex-col bg-zinc-950 text-zinc-200">
       <header className="flex items-center gap-3 px-4 py-2.5 border-b border-zinc-800 bg-zinc-900/60">
         <div className="flex items-center gap-2 flex-shrink-0">
-          <span className={`w-2.5 h-2.5 rounded-full ${error ? 'bg-zinc-500' : 'bg-teal-300 animate-pulse'}`} />
-          <span className="text-sm font-semibold">Sandbox browser</span>
+          <span className={`w-2.5 h-2.5 rounded-full ${error ? 'bg-zinc-500' : 'bg-ok animate-pulse'}`} />
+          <span className="text-ui font-semibold">Sandbox browser</span>
         </div>
 
         <form
@@ -227,7 +227,7 @@ export const SandboxViewer: React.FC<{ teamId: string }> = ({ teamId }) => {
               setInputUrl(url);
             }}
             placeholder="Enter a URL to open in the sandbox"
-            className="flex-1 bg-transparent outline-none text-sm font-mono min-w-0"
+            className="flex-1 bg-transparent outline-none text-ui font-mono min-w-0"
           />
           {isBusy && <Loader2 size={14} className="animate-spin text-sky-400 flex-shrink-0" />}
         </form>
@@ -245,7 +245,7 @@ export const SandboxViewer: React.FC<{ teamId: string }> = ({ teamId }) => {
         <OpenWindowButton api={computer} label />
 
         <div
-          className="flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium text-ok bg-teal-400/10 border border-teal-400/30 flex-shrink-0"
+          className="flex items-center gap-1.5 px-2.5 py-1 rounded-full text-meta font-medium text-ok bg-ok/10 border border-ok/30 flex-shrink-0"
           title="This is the same browser your bots use. They will see the current page on their next reply."
         >
           <Share2 size={12} />
@@ -254,7 +254,7 @@ export const SandboxViewer: React.FC<{ teamId: string }> = ({ teamId }) => {
       </header>
 
       {!isWindow && (
-        <div className="px-4 py-1.5 text-[11px] text-zinc-500 border-b border-zinc-900 flex items-center gap-2">
+        <div className="px-4 py-1.5 text-meta text-zinc-500 border-b border-zinc-900 flex items-center gap-2">
           <MousePointerClick size={12} className={isFocused ? 'text-sky-400' : ''} />
           <span>
             {isFocused
@@ -277,7 +277,7 @@ export const SandboxViewer: React.FC<{ teamId: string }> = ({ teamId }) => {
             <LocalBrowserNote api={computer} />
           </div>
         ) : error && !screenshot ? (
-          <div className="text-sm text-zinc-400">{error}</div>
+          <div className="text-ui text-zinc-400">{error}</div>
         ) : (
           <div
             ref={viewportRef}
@@ -302,7 +302,7 @@ export const SandboxViewer: React.FC<{ teamId: string }> = ({ teamId }) => {
                 className="w-full h-full object-contain select-none bg-white"
               />
             ) : (
-              <div className="w-full h-full flex items-center justify-center text-zinc-500 text-sm gap-2">
+              <div className="w-full h-full flex items-center justify-center text-zinc-500 text-ui gap-2">
                 <Loader2 size={16} className="animate-spin" /> Connecting to sandbox…
               </div>
             )}

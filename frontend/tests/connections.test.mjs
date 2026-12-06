@@ -95,7 +95,7 @@ test('a row shows name, detail, status words, why, used-by, last check and where
 test('a Composio connection is marked as storing its login on Composio’s servers', () => {
   const html = ui.row({ c: conn({ name: 'composio', logins_stored: 'composio' }), now: NOW });
   assert.ok(html.includes('Login on Composio’s servers'));
-  assert.ok(html.includes('text-amber-200'));
+  assert.ok(html.includes('text-warn'));
 });
 
 test('the page groups rows, counts them, and offers Composio with where it keeps sign-ins', () => {
