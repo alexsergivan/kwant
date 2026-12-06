@@ -636,7 +636,7 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
 
           <div ref={panelRef} role="tabpanel" id={`${tabsId}-panel`} aria-labelledby={`${tabsId}-${tab}`} className="space-y-3">
             {tab === 'map' && mapOn ? (
-              <Suspense fallback={<p role="status" className="text-sm text-zinc-400 py-6 text-center">Loading the map…</p>}>
+              <Suspense fallback={<p role="status" className="text-ui text-zinc-400 py-6 text-center">Loading the map…</p>}>
               <MapPanel
                 space={spaceId}
                 repo={mapRepo}
