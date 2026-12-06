@@ -12,6 +12,11 @@
 #   filters: all of FFmpeg's built-in ones (scale, tile, select, silencedetect, transpose...).
 #   protocols: file and pipe only, no network.
 #
+# KWANT_FFMPEG_VIDEO=1 (make-video trial) also builds what `make_video` needs to write a clip, still LGPL:
+#   in:  PNG frames (image2/image2pipe, zlib);  out: VP9 in WebM (libvpx, BSD, built from its pinned
+#   tag tarball), plus H.264 in MP4 through VideoToolbox on macOS (the OS's own encoder). No x264.
+#   KWANT_FFMPEG_DEPS=<dir> holds libvpx-<v>.tar.gz and zlib-<v>.tar.gz already downloaded.
+#
 # Usage: build.sh <target> <out-dir> [<tarball>]
 #   target: linux-amd64 | linux-arm64 | macos-arm64 | macos-x86_64
 #   tarball: an already downloaded ffmpeg-<version>.tar.xz (checked the same way); else downloaded.
@@ -28,7 +33,7 @@ tarball=${3:-}
 # shellcheck source=packaging/ffmpeg/pin
 . "$here/pin"
 
-jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)
+jobs=${KWANT_FFMPEG_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)}
 work=$(mktemp -d "${TMPDIR:-/tmp}/kwant-ffmpeg.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
@@ -74,11 +79,49 @@ case "$target" in
   *-amd64|*-x86_64) command -v nasm >/dev/null || { echo "build.sh: $target needs nasm" >&2; exit 1; } ;;
 esac
 
+video=${KWANT_FFMPEG_VIDEO:-0}
+deps=${KWANT_FFMPEG_DEPS:-}
+# fetch <name> <url> <sha256>: a pinned tarball from $deps or the network, refused unless it matches.
+fetch() {
+  f="$work/$1"
+  if [ -n "$deps" ] && [ -f "$deps/$1" ]; then cp "$deps/$1" "$f"; else curl -fsSL --retry 3 -o "$f" "$2"; fi
+  got=$(sha256 "$f")
+  [ "$got" = "$3" ] || { echo "build.sh: $1 has sha256 $got, the pin says $3" >&2; exit 1; }
+  tar -xzf "$f" -C "$work"
+}
+if [ "$video" = 1 ]; then
+  prefix="$work/prefix"
+  mkdir -p "$prefix"
+  case "$target" in
+    linux-arm64) vpx_target=arm64-linux-gcc ;;
+    linux-amd64) vpx_target=x86_64-linux-gcc ;;
+    macos-arm64) vpx_target=arm64-darwin20-gcc ;;
+    macos-x86_64) vpx_target=x86_64-darwin20-gcc ;;
+  esac
+  cross=
+  case "$target" in linux-*) [ "$host" != "$arch" ] && cross="$triple-" ;; esac
+  fetch "zlib-$ZLIB_VERSION.tar.gz" "https://github.com/madler/zlib/releases/download/v$ZLIB_VERSION/zlib-$ZLIB_VERSION.tar.gz" "$ZLIB_SHA256"
+  (cd "$work/zlib-$ZLIB_VERSION" && CC="${cross}${CC:-cc}" CFLAGS="-O2 -fPIC" ./configure --static --prefix="$prefix" > "$work/zlib.log" 2>&1 \
+    && make -j"$jobs" install >> "$work/zlib.log" 2>&1) || { tail -n 40 "$work/zlib.log" >&2; exit 1; }
+  fetch "libvpx-$LIBVPX_VERSION.tar.gz" "https://github.com/webmproject/libvpx/archive/refs/tags/v$LIBVPX_VERSION.tar.gz" "$LIBVPX_SHA256"
+  # VP9 only; no tools, examples, docs or tests. --size-limit refuses absurd frame sizes.
+  (cd "$work/libvpx-$LIBVPX_VERSION" && CROSS="$cross" ./configure --target="$vpx_target" --prefix="$prefix" \
+    --enable-static --disable-shared --enable-pic --disable-vp8 --enable-vp9 \
+    --disable-examples --disable-tools --disable-docs --disable-unit-tests --size-limit=8192x8192 > "$work/vpx.log" 2>&1 \
+    && make -j"$jobs" install >> "$work/vpx.log" 2>&1) || { tail -n 40 "$work/vpx.log" >&2; exit 1; }
+  export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
+  set -- "$@" --pkg-config-flags=--static --extra-cflags="-I$prefix/include" --extra-ldflags="-L$prefix/lib" \
+    --enable-zlib --enable-libvpx \
+    --enable-decoder=png --enable-parser=png --enable-demuxer=image2pipe --enable-encoder=libvpx_vp9 --enable-muxer=webm
+  case "$target" in macos-*) set -- "$@" --enable-videotoolbox --enable-encoder=h264_videotoolbox ;; esac
+fi
+
 mkdir -p "$work/build"
 cd "$work/build"
 # image2 is muxer and demuxer: video.rs writes the frames as f01.jpg… and reads them back
 # (`-f image2 -i c%02d.jpg`) to tile the contact sheet; scripts/ffmpeg_watch_smoke.sh runs both passes.
-"$src/configure" "$@" \
+# "$@" (target, then the KWANT_FFMPEG_VIDEO parts) goes last: an --enable before --disable-everything is undone.
+"$src/configure" \
   --prefix=/nonexistent \
   --enable-static --disable-shared \
   --disable-everything --disable-autodetect --disable-network --disable-doc --disable-debug \
@@ -92,6 +135,7 @@ cd "$work/build"
   --enable-encoder=mjpeg,pcm_s16le,flac,aac \
   --enable-muxer=image2,image2pipe,wav,flac,ipod,mp4,null \
   --enable-filters \
+  "$@" \
   > configure.log 2>&1 || { tail -n 40 configure.log >&2; tail -n 60 ffbuild/config.log >&2 || true; exit 1; }
 grep -q 'License: LGPL version 2.1 or later' configure.log \
   || { echo "build.sh: configure didn't settle on LGPL 2.1+" >&2; grep -i license configure.log >&2; exit 1; }
@@ -112,6 +156,18 @@ chmod 755 "$out/ffmpeg" "$out/ffprobe"
   echo "-------------------------------------------------------------------------------"
   echo
   cat "$src/COPYING.LGPLv2.1"
+  if [ "$video" = 1 ]; then
+    echo
+    echo "-------------------------------------------------------------------------------"
+    echo "It contains libvpx $LIBVPX_VERSION (https://chromium.googlesource.com/webm/libvpx), sha256 $LIBVPX_SHA256:"
+    echo
+    cat "$work/libvpx-$LIBVPX_VERSION/LICENSE" "$work/libvpx-$LIBVPX_VERSION/PATENTS"
+    echo
+    echo "-------------------------------------------------------------------------------"
+    echo "and zlib $ZLIB_VERSION (https://zlib.net), sha256 $ZLIB_SHA256:"
+    echo
+    cat "$work/zlib-$ZLIB_VERSION/LICENSE"
+  fi
 } > "$out/LICENSE-ffmpeg.txt"
 chmod 644 "$out/LICENSE-ffmpeg.txt"
 ls -l "$out"
