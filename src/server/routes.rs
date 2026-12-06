@@ -3093,6 +3093,9 @@ async fn run_kwant_turn_inner(
     let state = &scope.state;
     // Away P1a: a moved space's bots take turns on the server, never here as well
     if let Ok(Some(to)) = state.db.space_moved_to(&SpaceId::new(&target_kwant.space_id)).await {
+        if to.is_moving() {
+            return Err(format!("This space is moving to {}, so this bot doesn't start turns here until the move ends.", to.server_url));
+        }
         return Err(format!("This space runs on {} now, so this bot doesn't start turns here.", to.server_url));
     }
     let event_broadcast = TurnEvents {

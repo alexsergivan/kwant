@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 - Move a space to your own kwant server from the space menu, so its bots and routines keep working while your Mac is off
+- The Mac app can sign in to your own kwant server and move a space there; the move pauses the space here first and checks the counts on the server.
 
 ## [Mac 0.11.0] - 2026-12-05
 

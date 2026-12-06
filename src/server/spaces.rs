@@ -226,7 +226,13 @@ pub async fn view(state: &AppState, s: Space) -> Result<Value, DbError> {
     let unread = super::away::unread_total(state, &id).await?;
     let general = state.db.general_channel(&id).await?.map(|c| c.id);
     let approvals = state.db.space_approvals(&id).await?;
-    let moved = state.db.space_moved_to(&id).await?;
+    let to = state.db.space_moved_to(&id).await?;
+    // Away P1b: a move job's hold isn't a move yet; it shows as `moving` until the job ends
+    let (moved, moving) = match to {
+        Some(m) if m.is_moving() => (None, Some(json!({ "server_url": m.server_url, "since": m.moved_at }))),
+        other => (other, None),
+    };
+    let moved_in = state.db.space_moved_in(&id).await?;
     Ok(json!({
         "id": s.id,
         "name": s.name,
@@ -242,6 +248,9 @@ pub async fn view(state: &AppState, s: Space) -> Result<Value, DbError> {
         "approvals": approvals,
         // Away P1a: where the space runs now, once moved to a server (paused here)
         "moved": moved,
+        "moving": moving,
+        // Away P1b: on a server, how this space came in by a move (the phone's "runs on" card)
+        "moved_in": moved_in,
     }))
 }
 
