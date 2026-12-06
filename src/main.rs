@@ -47,7 +47,7 @@ pub enum Commands {
         /// Install without asking
         #[arg(long, short = 'y')]
         yes: bool,
-        /// Only these parts: laya, browser, claude, codex, grok, docker (comma list)
+        /// Only these parts: laya, browser, claude, codex, grok, docker, dictation (comma list)
         #[arg(long)]
         only: Option<String>,
         /// AI CLIs to install: claude, codex, grok (comma list; default: claude if none is installed)

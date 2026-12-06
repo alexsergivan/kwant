@@ -7,7 +7,9 @@ import { ModernAvatar, modelBadgeSnapshot, useModelBadge } from './ModernAvatar'
 import { playSfx } from '../audio/chiptune';
 import { badgeText } from '../away';
 import { canRunNow, engineTip, isUsable, pinnedCantRun, type RunsOn } from '../engines';
-import { statusOf, statusText, type BotStatus } from '../botStatus';
+import { statusOf, type BotStatus } from '../botStatus';
+import { rowLabelText, rowStatus, statusLineText } from '../statusLine';
+import { StatusLine } from './StatusLine';
 import { EnginesApi, useEngines } from '../useEngines';
 import { claudeNeedsSignIn } from '../claudeLogin';
 import { Space } from '../spaces';
@@ -528,12 +530,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
     // One bot can be in two teams, so its row (and tooltip) is keyed by both
     const rowKey = `${pin ? 'pin' : chat ? 'chat' : team?.id ?? 'none'}:${k.id}`;
     const asked = chat?.needs ?? (att?.rank === 1 ? att.needs : undefined);
-    // H5 ranks 2–4 say what broke, what waits for review (0.9 V1) or what finished, in rose, lavender (info) or
-    // zinc-200; a review that needs you says so in amber. Review's dot is a hollow lavender ring, so it never
-    // reads as working's filled, pulsing lavender dot.
+    // H5 ranks 2–4 say what broke (Stuck), what waits for review (Waiting for you, 0.9 V1) or what finished (Done);
+    // a review that needs you is Waiting for you too (statusLine.ts rowStatus).
     const attLine = att && (att.rank === 2 || att.rank === 3 || att.rank === 4 || (att.rank === 1 && att.review)) ? att.line : undefined;
-    const attTone = !att ? '' : att.rank === 1 ? 'text-warn' : att.rank === 2 ? 'text-bad' : att.rank === 3 ? 'text-info' : 'text-zinc-200';
-    const attDot = !att ? '' : att.rank === 1 ? 'kw-status-warn' : att.rank === 2 ? 'bg-bad' : att.rank === 3 ? 'border-[1.5px] border-sky-300 bg-transparent' : 'kw-status-ok';
     // Pinned to an engine that can't run, with failover off: its turn would fail, so no green dot
     const pinnedTip = pinnedCantRun(k, engines.engines);
     const status = asked ? 'needs_you' : statusOf(k.id, botStatus, pinnedTip ? false : canRun);
@@ -610,18 +609,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
     // dropped what those conveyed too (needs-you count, lead, the approvals mark). Both are rebuilt here
     // from the same pieces, via modelBadgeSnapshot (a plain read, not useModelBadge: botRow runs a variable
     // number of times per render across several .map()s, so a real hook can't be called in it).
-    const avatarStatusTitle = status === 'cant_run' ? pinnedTip ?? "Can't run yet: no account works here" : statusText(k.name, status);
+    const sl = rowStatus({ busyLine, warn, asked: !!asked, attRank: att?.rank, attLine: !!attLine && busyLine === attLine, status, doneLine, title: k.title });
+    // Rigel S2: the avatar's tooltip says the same five words as the row's StatusLine, never the old dot labels.
+    const avatarStatusTitle = status === 'cant_run' ? pinnedTip ?? "Can't run yet: no account works here" : `${k.name} · ${statusLineText(sl)}`;
     const busyTitle = busyLine ? (fullLine ? undefined : busyLine === busyKwants[k.id] ? busyTitles?.[k.id] ?? busyLine : busyLine) : doneLine;
     const needsLabel = needs > 0 && !asked ? `Needs you (${needs})` : undefined;
     const leadLabel = isLead ? `Leads @${team!.name}` : undefined;
     const approvalsLabel = approvalsDiffers(k, space.approvals) ? (approvalsOff(k) ? 'Approvals off' : 'Asks before acting') : undefined;
-    const rowLabel = [k.name, leadLabel, needsLabel, approvalsLabel, busyLine ?? doneLine ?? k.title].filter(Boolean).join(', ');
+    // Rigel S4: the button's name says the same five words the row shows ("Lin, Waiting for you · asked a question"),
+    // never the old ones ("Asked you a question", "Failed:", "Finished:").
+    const rowLabel = rowLabelText(k.name, sl, [leadLabel, needsLabel, approvalsLabel]);
     const rowTitle = tipId
       ? undefined
       : [`${k.name} · ${modelBadgeSnapshot(k.id)?.label ?? engineTip(k.preferred_model)}`, leadLabel, avatarStatusTitle, busyTitle, needsLabel ? needsTip : undefined]
           .filter(Boolean)
           .join('\n');
     const rowDescribedBy = [tipId, pin?.alsoIn ? `pin-also-${k.id}` : null].filter(Boolean).join(' ') || undefined;
+    // Mira F4: holo never sits inside the Needs you box (D6); a Done row there keeps the green word, without the foil.
+    const ringKind = pin && pin.att.rank <= PINNED_RANK && sl.kind === 'done' ? 'none' : sl.kind;
     return (
       <div
         key={rowKey}
@@ -652,7 +657,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           className="absolute inset-0 rounded-xl cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 data-[arrived]:outline data-[arrived]:outline-2 data-[arrived]:outline-sky-400"
         />
         <span className="shrink-0" title={avatarStatusTitle}>
-          <ModernAvatar role={k.avatar_sprite} name={k.name} size={chat ? 32 : 28} status={status} kwantId={k.id} life="list" />
+          <ModernAvatar role={k.avatar_sprite} name={k.name} size={32} status={warn ? 'needs_you' : status} kwantId={k.id} life="list" lineKind={ringKind} />
         </span>
         <div className="flex-1 min-w-0">
           {/* The name line never changes on hover: padding it here made the name wrap and the row jump */}
@@ -740,31 +745,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
               Also listed in @{pin.alsoIn}
             </span>
           )}
-          {busyLine ? (
-            <p
-              className={`flex items-center gap-1.5 text-meta truncate${actionRoom} ${
-                warn || asked ? 'text-warn' : attLine ? attTone : status === 'queued' ? 'text-zinc-300' : 'text-accent-ink'
-              }`}
-              title={busyTitle}
-              data-bot-busy
-            >
-              <span
-                className={`kw-status-dot !h-1.5 !w-1.5 ${
-                  warn || asked ? 'kw-status-warn' : attLine ? attDot : status === 'queued' ? 'kw-status-idle' : 'bg-accent kw-pulse'
-                }`}
-                aria-hidden="true"
-              />
-              <span className={chat && (asked || attLine) ? 'line-clamp-2 whitespace-normal' : 'truncate'}>{busyLine}</span>
-            </p>
-          ) : doneLine ? (
-            <p className={`flex items-center gap-1.5 text-meta text-zinc-400 truncate${actionRoom}`} title={doneLine} data-bot-done="">
-              <span className="kw-status-dot !h-1.5 !w-1.5 kw-status-ok" aria-hidden="true" />
-              <span className="truncate">{doneLine}</span>
-            </p>
-          ) : (
-            // Keeps its one line even with no title, so Edit and Remove sit under the name, never on it (#290 N1)
-            <p className={`text-meta text-zinc-400 truncate${actionRoom}${!phone && hasRowActions ? ' min-h-[1.125rem]' : ''}`}>{k.title}</p>
-          )}
+          {/* new look D: one <StatusLine> per row (the coloured word, then the detail); "Waiting for you" replaces the
+              avatar's "!" and the amber dot. An idle row says "Standing by · <title>". */}
+          <StatusLine
+            {...sl}
+            wrap={!!((chat || pin) && (asked || attLine))}
+            className={`${actionRoom}${!phone && hasRowActions ? ' min-h-[1.125rem]' : ''}`}
+            title={busyLine ? busyTitle ?? null : doneLine ?? k.title ?? null}
+            data={busyLine ? { 'data-bot-busy': '' } : doneLine ? { 'data-bot-done': '' } : undefined}
+          />
         </div>
         {/* Phones' Bots tab: the same ⋯ at every row's end (B4), 44×44; it opens the bot's actions,
             with Edit, and Remove when it is in a team. The Chats tab's rows have no actions. */}
@@ -805,22 +794,39 @@ export const Sidebar: React.FC<SidebarProps> = ({
     return c;
   };
 
-  // new-look-shell B1 (audit.md §4): a team group's one-line rollup in words, "1 needs you · 2 working". No dots, no
-  // count pill: the one count is on the Needs you row. Gone when nobody in the team needs anything or works.
-  const teamRollup = (t: Team) => {
+  // new-look-shell B1 (audit.md §4): a team group's rollup in words, "1 needs you · 2 working". No dots, no count
+  // pill: the one count is on the Needs you row. Gone when nobody in the team needs anything or works.
+  // new-look-monitor (Mira R2-1): its own second line under the name, so it isn't cut off at 216-256 px; each part
+  // in its own tone (needs you warn, stuck bad, the rest zinc-400), and the full text in `title`. Mira M2: it wraps
+  // between parts (a part never breaks inside), so the default 256 px sidebar shows all of it on at most two lines.
+  const teamRollup = (t: Team, open?: () => void) => {
     if (!attention) return null;
     const c = teamCounts(t);
     const parts = [
-      c.needs ? `${c.needs} ${c.needs === 1 ? 'needs' : 'need'} you` : '',
-      c.stuck ? `${c.stuck} stuck` : '',
-      c.review ? `${c.review} to review` : '',
-      c.finished ? `${c.finished} finished` : '',
-      c.working ? `${c.working} working` : '',
-    ].filter(Boolean);
+      c.needs ? { k: 'needs', text: `${c.needs} ${c.needs === 1 ? 'needs' : 'need'} you`, tone: 'text-warn' } : null,
+      c.stuck ? { k: 'stuck', text: `${c.stuck} stuck`, tone: 'text-bad' } : null,
+      c.review ? { k: 'review', text: `${c.review} to review`, tone: 'text-zinc-400' } : null,
+      c.finished ? { k: 'finished', text: `${c.finished} finished`, tone: 'text-zinc-400' } : null,
+      c.working ? { k: 'working', text: `${c.working} working`, tone: 'text-zinc-400' } : null,
+    ].filter((x): x is { k: string; text: string; tone: string } => !!x);
     if (!parts.length) return null;
+    const full = parts.map((x) => x.text).join(' · ');
     return (
-      <span data-team-rollup={t.id} aria-hidden="true" className={`min-w-0 truncate text-meta ${c.needs ? 'text-warn' : c.stuck ? 'text-bad' : 'text-zinc-400'}`}>
-        {parts.join(' · ')}
+      <span
+        data-team-rollup={t.id}
+        aria-hidden="true"
+        title={full}
+        // Above the row's covering button so its title shows on hover; a click still opens the team chat.
+        onClick={open}
+        className="relative cursor-pointer basis-full order-last min-w-0 flex flex-wrap gap-x-1 pl-[42px] pr-1 -mt-0.5 text-meta leading-4 text-zinc-400"
+      >
+        {parts.map((x, i) => (
+          // B2b (Rigel N5): the dot ends the part before it, so a wrapped second line never starts with "·"
+          <span key={x.k} className="whitespace-nowrap">
+            <span data-rollup-part={x.k} className={x.tone}>{x.text}</span>
+            {i < parts.length - 1 && <span className="text-zinc-500"> ·</span>}
+          </span>
+        ))}
       </span>
     );
   };
@@ -840,7 +846,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div
         data-team-row={t.id}
         title={`Open the @${teamNamed(t.name)} chat`}
-        className={`relative w-full flex items-center justify-between px-1.5 py-1.5 rounded-lg text-ui font-medium transition-colors text-left group ${
+        className={`relative w-full flex flex-wrap items-center justify-between px-1.5 py-1.5 rounded-lg text-ui font-medium transition-colors text-left group ${
           active ? 'bg-accent-soft text-zinc-50 shadow-card border border-sky-300/25' : 'text-zinc-300 hover:text-zinc-50 hover:bg-ink/[0.05] border border-transparent'
         }`}
       >
@@ -878,8 +884,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </button>
           )}
           <Users size={14} className={active ? 'text-sky-400' : 'text-zinc-500 group-hover:text-zinc-400'} aria-hidden="true" />
-          <span className="truncate shrink-0 max-w-full">@{t.name}</span>
-          {withMembers && !phone && teamRollup(t)}
+          <span className="truncate min-w-0">@{t.name}</span>
         </div>
         <div className="flex items-center gap-1 flex-shrink-0">
           {/* The gear stays visible (audit S18): hover-only controls hide from touch and from discovery */}
@@ -905,6 +910,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <GlobeSlot browsing={!browserNeedsYou?.has(t.id) ? browsingOwners[t.id] : undefined} name={`@${t.name}`} phone={phone} className="mr-px" onWatch={onWatchBrowser} />
           )}
         </div>
+        {withMembers && !phone && teamRollup(t, () => onSelectTeam(t))}
       </div>
     );
   };

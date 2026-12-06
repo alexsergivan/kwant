@@ -61,25 +61,25 @@ test('house gets eyes only, every cell sits on the 26-grid, and each mood draws 
   assert.equal(faces.size, MOODS.length, 'seven different faces');
 });
 
-test('face swaps only the face cells: the badge stays, and plain keeps the idle face (and no badge) whatever the mood', () => {
+test('face swaps only the face cells: data-mood stays, and plain keeps the idle face (and no badge) whatever the mood', () => {
   const idle = s.svg({ role: 'mouse', name: 'Pixel' });
   const plainFailed = s.svg({ role: 'mouse', name: 'Pixel', mood: 'failed', face: 'plain' });
   const failed = s.svg({ role: 'mouse', name: 'Pixel', mood: 'failed' });
-  // The mood plate is the svg with a width (7x7 from 36 px, the 5x5 glyph only under 36: small-avatar-badges).
-  const body = (h) => rects(h.replace(/<svg viewBox="[\d ]+" width=[\s\S]*?<\/svg>/g, ''));
+  // new look D: no mood plate any more; the whole 12x12 drawing is the body.
+  const body = (h) => rects(h);
   assert.deepEqual(body(plainFailed), body(idle), 'plain = the idle face');
   assert.notDeepEqual(body(failed), body(idle));
   assert.match(failed, /data-mood="failed"/, 'the badge is still there');
   assert.doesNotMatch(plainFailed, /data-mood=/, 'an older reply row shows no live mood');
-  // Outside x9-17 / y8-16 nothing changes between moods.
-  const outside = (h) => body(h).filter((r) => r.x + r.w <= 9 || r.x >= 17 || r.y + r.h <= 8 || r.y >= 16);
+  // Outside x2-10 / y5-10 (the 12-grid face) nothing changes between moods.
+  const outside = (h) => body(h).filter((r) => r.x + r.w <= 2 || r.x >= 10 || r.y + r.h <= 5 || r.y >= 10);
   for (const m of MOODS.slice(1)) assert.deepEqual(outside(s.svg({ role: 'mouse', name: 'Pixel', mood: m })), outside(idle), m);
 });
 
 test('house still draws its door in every mood and never a mouth', () => {
   for (const m of MOODS) {
     const r = rects(s.svg({ role: 'home', name: 'House', mood: m === 'idle' ? undefined : m }));
-    assert.ok(r.some((e) => e.fill === '#8f5b4a' && e.x === 11 && e.y === 16), m);
+    assert.ok(r.some((e) => e.fill === '#8f5b4a' && e.x === 5 && e.y === 8), m);
   }
 });
 

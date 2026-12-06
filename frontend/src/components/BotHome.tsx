@@ -1,6 +1,8 @@
 import React from 'react';
 import { ArrowRight, AtSign, Clock, Lightbulb, ListChecks, MessageSquareText, Plug, Sparkles, Wand2 } from 'lucide-react';
 import { ModernAvatar } from './ModernAvatar';
+import { StatusLine } from './StatusLine';
+import { moodStatus } from '../statusLine';
 import { AvatarMoodMark, useKwantMood, useKwantMoods } from './AvatarMood';
 import { NewTag } from './NewTag';
 import { markNewSeen } from '../whatsNew';
@@ -103,12 +105,27 @@ export const BotHome: React.FC<BotHomeProps> = ({ home, team = [], prompts, canR
             <ModernAvatar role={bot.avatar_sprite} name={bot.name} size={96} kwantId={bot.id} asleep={asleep} className="rounded-2xl shadow-raised" life="full" />
           </span>
         ) : (
-          <span className="relative flex -space-x-5" aria-hidden="true">
-            {faces.map((k, i) => (
-              <span key={k.id} className={`kw-float rounded-2xl ring-4 ring-[var(--kw-surface-main)] ${i === 1 ? 'z-10 scale-110' : ''}`} style={{ animationDelay: `${i * 300}ms` }}>
-                <ModernAvatar role={k.avatar_sprite} name={k.name} size={72} kwantId={k.id} asleep={asleep} life="full" />
-              </span>
-            ))}
+          // Mira F1: three Lantern tiles at 96 (no scaling, so the 12-grid stays on whole pixels), overlapping 12 px; the
+          // knock-out is on the tile itself so it follows the squircle. Only the lead wears its state ring: the flankers
+          // are who is here, and the cards below say each one's state.
+          <span className="relative flex" aria-hidden="true" data-hero-faces="">
+            {faces.map((k, i) => {
+              const isLead = lead0 && k.id === shown[0].id;
+              return (
+                <span key={k.id} className={`kw-float relative ${i > 0 ? '-ml-3' : ''} ${isLead ? 'z-10' : ''}`} style={{ animationDelay: `${i * 300}ms` }}>
+                  <ModernAvatar
+                    role={k.avatar_sprite}
+                    name={k.name}
+                    size={96}
+                    kwantId={k.id}
+                    asleep={asleep}
+                    life="full"
+                    className="kw-bd-knock"
+                    lineKind={isLead ? moodStatus(moods[k.id]).kind : 'none'}
+                  />
+                </span>
+              );
+            })}
             {shown.length === 0 && <Sparkles size={56} className="text-sky-200" />}
           </span>
         )}
@@ -132,15 +149,45 @@ export const BotHome: React.FC<BotHomeProps> = ({ home, team = [], prompts, canR
           ))}
         </div>
         )
+      ) : crew ? (
+        // new look D: a team's home lists its bots as cards, each with its buddy and one <StatusLine>.
+        shown.length > 0 && (
+          <div className="mt-5 grid w-full max-w-xl grid-cols-1 gap-2 text-left sm:grid-cols-2" role="list" aria-label={`Who is in ${crew.name}`}>
+            {shown.map((k) => {
+              const leads = !!crew.lead && k.name === crew.lead;
+              const line = moodStatus(moods[k.id], k.title);
+              return (
+                <div
+                  key={k.id}
+                  role="listitem"
+                  className="kw-card flex min-w-0 items-center gap-2.5 p-2.5"
+                  title={leads ? `${k.title}, leads the team` : k.title}
+                  data-team-card={k.id}
+                  data-lead={leads ? '' : undefined}
+                  data-hero-state={heroState(moods[k.id]) ?? undefined}
+                >
+                  <ModernAvatar role={k.avatar_sprite} name={k.name} size={32} kwantId={k.id} lineKind={line.kind} />
+                  <div className="min-w-0 flex-1">
+                    <p className="flex min-w-0 items-baseline gap-1 text-ui font-semibold text-zinc-100">
+                      <span className="truncate">{k.name}</span>
+                      {leads && <span className="shrink-0 text-meta font-normal text-zinc-400">· lead</span>}
+                    </p>
+                    <StatusLine {...line} />
+                  </div>
+                </div>
+              );
+            })}
+            {extra > 0 && <p className="self-center px-2.5 text-meta text-zinc-400">+{extra} more</p>}
+          </div>
+        )
       ) : (
         shown.length > 0 && (
-          <div className="mt-4 flex flex-wrap items-center justify-center gap-1.5" role="list" aria-label={crew ? `Who is in ${crew.name}` : 'Bots that can answer here'}>
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-1.5" role="list" aria-label="Bots that can answer here">
             {shown.map((k) => {
-              const leads = !!crew?.lead && k.name === crew.lead;
               const state = heroState(moods[k.id]);
-              const tip = leads ? `${k.title}, leads the team` : k.title;
+              const tip = k.title;
               return (
-                <span key={k.id} role="listitem" className="kw-chip pl-1" title={state ? `${k.name}, ${state}${tip ? ` · ${tip}` : ''}` : tip} data-lead={leads ? '' : undefined} data-hero-state={state ?? undefined}>
+                <span key={k.id} role="listitem" className="kw-chip pl-1" title={state ? `${k.name}, ${state}${tip ? ` · ${tip}` : ''}` : tip} data-hero-state={state ?? undefined}>
                   {/* The mark sits on the face's corner, inside the chip's padding: the chip never changes size. */}
                   <span className="relative inline-flex" style={state ? ({ '--kw-avatar-cut': 'var(--kw-surface-main)' } as React.CSSProperties) : undefined}>
                     <ModernAvatar role={k.avatar_sprite} name={k.name} size={18} />
@@ -156,7 +203,6 @@ export const BotHome: React.FC<BotHomeProps> = ({ home, team = [], prompts, canR
                   </span>
                   {k.name}
                   {state && <span className="sr-only">, {state}</span>}
-                  {leads && <span className="text-zinc-400">· lead</span>}
                 </span>
               );
             })}

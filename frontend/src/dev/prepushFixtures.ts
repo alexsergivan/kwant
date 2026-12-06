@@ -15,8 +15,9 @@ const KEY_FINDING = {
 };
 const NIT = { id: 'r1', source: 'review', severity: 'low', title: 'The empty state copy says "No items" twice', file: 'frontend/src/components/InboxPage.tsx', line: 88, detail: null, state: 'open' };
 
-const pass = (key: string, text: string) => ({ key, state: 'pass', text, required: key !== 'semgrep' });
-const row = (key: string, state: string, text: string) => ({ key, state, text, required: key !== 'semgrep' });
+const optional = (key: string) => key === 'semgrep' || key === 'design';
+const pass = (key: string, text: string) => ({ key, state: 'pass', text, required: !optional(key) });
+const row = (key: string, state: string, text: string) => ({ key, state, text, required: !optional(key) });
 
 const ALL_PASS = [
   pass('secrets', 'No keys or tokens in the diff'),
@@ -25,6 +26,7 @@ const ALL_PASS = [
   pass('risk', 'Low risk'),
   pass('review', 'Nothing to fix, 1 note'),
   row('semgrep', 'not_installed', 'Not installed. Optional, never blocks a push.'),
+  row('design', 'not_installed', 'No screen files in this push.'),
 ];
 
 const KEY_HIT = [row('secrets', 'hit', '1 possible secret in the diff'), ...ALL_PASS.slice(1)];
@@ -60,7 +62,7 @@ const base = {
 
 export const PP_CHECKING = {
   ...base, id: 'pp_check', status: 'checking', diffstat: null, card: null, updated_at: PP_T0,
-  checks: ['secrets', 'pkgs', 'tests', 'risk', 'review', 'semgrep'].map((k) => row(k, 'running', 'Checking…')),
+  checks: ['secrets', 'pkgs', 'tests', 'risk', 'review', 'semgrep', 'design'].map((k) => row(k, 'running', 'Checking…')),
 };
 
 export const PP_NO_CHANGE = {
@@ -120,6 +122,29 @@ export const PP_NEEDS_YOU_REVIEW = {
 };
 
 /**
+ * prepush-semgrep-holds (Rigel, prepush-last-try qa.md:15): P4 at tries 2 whose only finding that holds the push
+ * is a semgrep ERROR from the repo's own .semgrep.yml. The server maps ERROR to high and lists it in `blockers`,
+ * so the semgrep row holds. A WARNING from the same run (medium) is only noted.
+ */
+const SG_ERROR = {
+  id: 's1', source: 'semgrep', severity: 'high', title: 'Semgrep rule no-inner-html', file: 'frontend/src/components/InboxPage.tsx', line: 120,
+  detail: 'innerHTML is set from a variable. Use text content or a sanitised node instead.', state: 'open',
+};
+export const PP_NEEDS_YOU_SEMGREP = {
+  ...base, id: 'pp_needs_semgrep', status: 'blocked', tries: 2, needs_you: true, created_at: PP_T0 + 6 * min, updated_at: PP_T0 + 8 * min,
+  checks: [...ALL_PASS.slice(0, 5), row('semgrep', 'hit', '2 matches')],
+  blockers: [{ source: 'semgrep', severity: 'high', title: SG_ERROR.title, file: SG_ERROR.file, line: SG_ERROR.line }],
+  card: inner(
+    [
+      SG_ERROR,
+      { id: 's2', source: 'semgrep', severity: 'medium', title: 'Semgrep rule no-console-log', file: 'frontend/src/inbox.ts', line: 18, detail: 'A console.log is left in.', state: 'open' },
+      NIT,
+    ],
+    { security: { secrets: { state: 'pass', count: 0 }, packages: { state: 'pass', count: 0 }, semgrep: { state: 'hit', count: 2 } } },
+  ),
+};
+
+/**
  * prepush-last-try F (Ada, Dec 3): P4 with a gitleaks blocker and a review blocker, plus a tamper row that
  * only notes (medium, not in `blockers`). Both holding rows start open; the tests row stays closed.
  */
@@ -148,7 +173,7 @@ export const PP_NEEDS_YOU_SECRETS = {
 const why = 'Didn\'t run: the checks took longer than 12 minutes';
 export const PP_FAILED = {
   ...base, id: 'pp_failed', status: 'failed', diffstat: null,
-  checks: ['secrets', 'pkgs', 'tests', 'risk', 'review', 'semgrep'].map((k) => row(k, 'error', why)),
+  checks: ['secrets', 'pkgs', 'tests', 'risk', 'review', 'semgrep', 'design'].map((k) => row(k, 'error', why)),
   blockers: [{ source: 'kwant', severity: 'high', title: "kwant couldn’t check this push: the checks took longer than 12 minutes", file: null, line: null }],
   card: { kind: 'prepush', error: 'the checks took longer than 12 minutes', blockers: [{ source: 'kwant', severity: 'high', title: "kwant couldn’t check this push: the checks took longer than 12 minutes", file: null, line: null }] },
 };
@@ -190,7 +215,32 @@ export const PP_SUPERSEDED = { ...PP_BLOCKED, id: 'pp_super', status: 'supersede
 export const PP_OVERRIDDEN_GRANT = { ...PP_OVERRIDDEN, id: 'pp_og', grant: { ...grant('override', 'pp_og'), at: PP_T0 + 9 * min } };
 export const PP_PUSHED = { ...PP_OVERRIDDEN_GRANT, status: 'pushed', updated_at: PP_T0 + 9 * min + 30_000, grant: { ...PP_OVERRIDDEN_GRANT.grant, used_at: PP_T0 + 9 * min + 30_000 } };
 
-export const PP_ALL = { PP_CHECKING, PP_NO_CHANGE, PP_CLEAR, PP_BLOCKED, PP_NEEDS_YOU, PP_MANY, PP_FAILED, PP_REVIEW_ERROR, PP_FAILED_NEEDS_YOU, PP_OVERRIDDEN, PP_RETRIED };
+/**
+ * 0.11 prepush-design-check: a clear push of a screen file with two AI-design tells on its changed lines.
+ * The design row found something, says it never blocks, and the card stays clear.
+ */
+const DESIGN_TELLS = [
+  {
+    id: 'd1', source: 'design', severity: 'low', title: 'An eyebrow label over a heading', file: 'frontend/src/components/InboxEmpty.tsx', line: 14,
+    detail: 'Open the section another way: the heading alone is enough. (Hallmark gate 54)', state: 'open',
+  },
+  {
+    id: 'd2', source: 'design', severity: 'low', title: 'A transition on all properties, or an animated width, height, top or left', file: 'frontend/src/components/InboxEmpty.tsx', line: 22,
+    detail: 'Name the properties you animate, and move things with transform and opacity. (Hallmark gate 10a)', state: 'open',
+  },
+];
+export const PP_DESIGN = {
+  ...base, id: 'pp_design', status: 'clear',
+  checks: [...ALL_PASS.slice(0, 6), row('design', 'hit', '2 AI-design tells to look at')],
+  card: inner([NIT, ...DESIGN_TELLS], {
+    security: {
+      secrets: { state: 'pass', count: 0 }, packages: { state: 'pass', count: 0 },
+      semgrep: { state: 'not_run', count: 0, reason: "semgrep isn't installed on the server" }, design: { state: 'hit', count: 2 },
+    },
+  }),
+};
+
+export const PP_ALL = { PP_CHECKING, PP_NO_CHANGE, PP_CLEAR, PP_DESIGN, PP_BLOCKED, PP_NEEDS_YOU, PP_MANY, PP_FAILED, PP_REVIEW_ERROR, PP_FAILED_NEEDS_YOU, PP_OVERRIDDEN, PP_RETRIED };
 
 // Fresh-eyes labels (contract §3.2)
 export const FE_TICKET = { checked: true, saw: ['spec', 'diff'], spec_source: 'ticket', reviewer_kwant_id: 'k_iris' };

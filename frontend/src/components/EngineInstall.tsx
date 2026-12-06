@@ -8,12 +8,12 @@ const primaryBtn =
 const linkCls = 'inline-flex items-center gap-0.5 text-info hover:text-sky-200 underline-offset-2 hover:underline';
 
 /** How long an install usually takes, for the progress line. */
-const ABOUT: Partial<Record<SetupItemId, string>> = { claude: 'about 15 seconds' };
+const ABOUT: Partial<Record<SetupItemId, string>> = { claude: 'about 15 seconds', dictation: 'a 57 MB download' };
 
 type Phase = { kind: 'idle' } | { kind: 'installing' } | { kind: 'done' } | { kind: 'failed'; lastLine: string | null };
 
 /** "Install {name} ↗, then press Re-check.": the way to do it by hand. */
-const ManualLink: React.FC<{ name: string; url?: string; lead: string }> = ({ name, url, lead }) => (
+const ManualLink: React.FC<{ name: string; url?: string; lead: string; then?: string }> = ({ name, url, lead, then = ', then press Re-check.' }) => (
   <p className="text-meta text-zinc-400 leading-snug">
     {lead}{' '}
     {url && (
@@ -21,7 +21,7 @@ const ManualLink: React.FC<{ name: string; url?: string; lead: string }> = ({ na
         Install {name} <ExternalLink size={10} aria-hidden="true" />
       </a>
     )}
-    {url && ', then press Re-check.'}
+    {url && then}
   </p>
 );
 
@@ -45,7 +45,15 @@ export const EngineInstall: React.FC<{
   /** Tests: no waiting between polls. */
   sleep?: (ms: number) => Promise<void>;
   children?: React.ReactNode;
-}> = ({ item, name, url, needed, onInstalled, autoStart, api = setupApi, sleep, children }) => {
+  /** Classes for Install and Try again, where the host has its own buttons (the mic's popover). */
+  buttonClass?: string;
+  /** No "{name} isn’t on this computer yet" line above Install: the host already says what it is. */
+  hideLead?: boolean;
+  /** The by-hand way: `manualName` is the link's name, `manualLead` the words before it, `manualThen` after. */
+  manualName?: string;
+  manualLead?: string;
+  manualThen?: string;
+}> = ({ item, name, url, needed, onInstalled, autoStart, api = setupApi, sleep, children, buttonClass = primaryBtn, hideLead, manualName, manualLead, manualThen }) => {
   const [installable, setInstallable] = useState<boolean | null>(null);
   const [phase, setPhase] = useState<Phase>({ kind: 'idle' });
   const alive = useRef(true);
@@ -111,7 +119,7 @@ export const EngineInstall: React.FC<{
           </details>
         )}
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-          <button type="button" onClick={() => void start()} className={primaryBtn}>
+          <button type="button" onClick={() => void start()} className={buttonClass}>
             <Download size={12} aria-hidden="true" />
             Try again
           </button>
@@ -128,7 +136,7 @@ export const EngineInstall: React.FC<{
   if (installable === true) {
     return (
       <div data-engine-install="can-install" className="space-y-1.5">
-        <p className="text-meta text-zinc-400 leading-snug">{name} isn’t on this computer yet. This app can install it for you.</p>
+        {!hideLead && <p className="text-meta text-zinc-400 leading-snug">{name} isn’t on this computer yet. This app can install it for you.</p>}
         <button
           ref={btn}
           type="button"
@@ -136,7 +144,7 @@ export const EngineInstall: React.FC<{
             playSfx('click');
             void start();
           }}
-          className={primaryBtn}
+          className={buttonClass}
         >
           <Download size={12} aria-hidden="true" />
           Install {name}
@@ -148,7 +156,7 @@ export const EngineInstall: React.FC<{
   // Can't install it here, or still asking: the link, as before.
   return (
     <div data-engine-install={installable === null ? 'checking' : 'manual'}>
-      <ManualLink name={name} url={url} lead={`${name} isn’t on this computer yet.`} />
+      <ManualLink name={manualName ?? name} url={url} lead={manualLead ?? `${name} isn’t on this computer yet.`} then={manualThen} />
     </div>
   );
 };
