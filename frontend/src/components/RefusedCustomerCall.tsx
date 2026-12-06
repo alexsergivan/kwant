@@ -25,7 +25,7 @@ export const refusedCallText = (approval: PendingApproval): string =>
 export const RefusedCustomerCall: React.FC<{ approval: PendingApproval }> = ({ approval }) => {
   const time = localClock(approval.asked_at ?? null);
   return (
-    <div className="flex items-start gap-2 ml-0 sm:ml-[50px] max-w-3xl px-3 py-2 rounded-xl border border-zinc-800 bg-zinc-900/50 text-xs text-zinc-400" data-refused-call={approval.id}>
+    <div className="flex items-start gap-2 ml-0 sm:ml-[50px] max-w-3xl px-3 py-2 rounded-xl border border-zinc-800 bg-zinc-900/50 text-meta text-zinc-400" data-refused-call={approval.id}>
       <ShieldX size={14} className="mt-0.5 shrink-0 text-zinc-500" aria-hidden="true" />
       <p className="min-w-0 break-words leading-5">
         {refusedCallText(approval)}{time && <> · {time}</>}

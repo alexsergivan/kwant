@@ -178,7 +178,7 @@ test('a live desk with no reachable address says why, and Share link / Try as a 
   assert.ok(n);
   assert.match(n.textContent, /Phones can’t reach this desk yet/);
   assert.match(n.textContent, /https address\. Then the link and QR show here\./);
-  assert.ok(n.parentElement.className.includes('border-amber-300/35'), 'a warn Callout, not small grey text');
+  assert.ok(n.parentElement.className.includes('border-warn/35'), 'a warn Callout, not small grey text');
   assert.ok(n.querySelector('svg.text-warn'), 'WifiOff in warn');
   assert.equal(v.host.querySelector('[data-join="compact"]'), null);
   const later = [...v.host.querySelectorAll('[aria-disabled="true"]')].map((e) => e.getAttribute('title'));

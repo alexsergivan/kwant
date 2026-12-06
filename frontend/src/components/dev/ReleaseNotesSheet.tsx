@@ -46,7 +46,7 @@ export const ReleaseNotesSheet: React.FC<ReleaseNotesSheetProps> = ({ card, onSa
   return (
     <div
       data-dev-release-notes
-      className="kw-dialog kw-dialog-bottom fixed inset-0 z-50 flex items-end justify-center bg-black/70 backdrop-blur-sm sm:items-center sm:p-4"
+      className="kw-dialog kw-dialog-bottom fixed inset-0 z-50 flex items-end justify-center bg-scrim backdrop-blur-sm sm:items-center sm:p-4"
       onMouseDown={(e) => e.target === e.currentTarget && onClose()}
     >
       <div
@@ -59,12 +59,12 @@ export const ReleaseNotesSheet: React.FC<ReleaseNotesSheetProps> = ({ card, onSa
       >
         <div className="flex items-start justify-between gap-3 border-b border-hairline p-4 sm:px-6">
           <div className="min-w-0">
-            <h2 id={labelId} className="flex items-center gap-1.5 text-sm font-semibold">
+            <h2 id={labelId} className="flex items-center gap-1.5 text-ui font-semibold">
               <Sparkles size={15} aria-hidden="true" className="text-sky-300" />
               Release notes draft
             </h2>
             {card.since_tag && (
-              <p className="mt-0.5 text-xs text-zinc-400">
+              <p className="mt-0.5 text-meta text-zinc-400">
                 Since <code className="font-mono text-zinc-300">{card.since_tag}</code>
               </p>
             )}
@@ -90,8 +90,8 @@ export const ReleaseNotesSheet: React.FC<ReleaseNotesSheetProps> = ({ card, onSa
             <>
               {card.whats_new && (
                 <div className="mb-3 rounded-xl border border-hairline bg-surface-main p-3">
-                  <p className="text-2xs font-semibold uppercase tracking-wider text-zinc-400">What’s new</p>
-                  <p className="mt-1 text-body text-zinc-100 [overflow-wrap:anywhere]">{card.whats_new}</p>
+                  <p className="text-meta font-semibold text-zinc-400">What’s new</p>
+                  <p className="mt-1 text-ui text-zinc-100 [overflow-wrap:anywhere]">{card.whats_new}</p>
                 </div>
               )}
               <MarkdownRenderer content={card.markdown!} />

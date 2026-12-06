@@ -12,17 +12,17 @@ import {
   requestLimitText,
 } from '../isolationNotice';
 
-const BOX = 'w-full max-w-5xl rounded-xl border border-amber-500/30 bg-amber-950/20 px-3.5 py-2.5 sm:px-4';
+const BOX = 'w-full max-w-5xl rounded-xl border border-warn/30 bg-warn-soft/20 px-3.5 py-2.5 sm:px-4';
 const BTN =
-  'shrink-0 inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer disabled:cursor-default disabled:opacity-70 focus-visible:outline focus-visible:outline-2';
-const PRIMARY = `${BTN} text-amber-100 bg-amber-500/15 border-amber-500/40 hover:bg-amber-500/25 disabled:hover:bg-amber-500/15 focus-visible:outline-amber-400`;
+  'shrink-0 inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] px-3 py-1.5 rounded-lg text-meta font-medium border transition-colors cursor-pointer disabled:cursor-default disabled:opacity-70 focus-visible:outline focus-visible:outline-2';
+const PRIMARY = `${BTN} text-warn bg-warn/15 border-warn/40 hover:bg-warn/25 disabled:hover:bg-warn/15 focus-visible:outline-warn`;
 const SECONDARY = `${BTN} text-zinc-200 border-zinc-700 hover:bg-zinc-800/70 focus-visible:outline-sky-500`;
 
 const SafetyLine: React.FC<{ kind: SafetyKind }> = ({ kind }) => {
   if (!kind) return null;
   const [a, name, b] = SAFETY[kind];
   return (
-    <p data-isolation-safety={kind} className="mt-1.5 text-xs leading-[1.5] text-zinc-400">
+    <p data-isolation-safety={kind} className="mt-1.5 text-meta leading-[1.5] text-zinc-400">
       {a}
       {name && <span className="font-medium text-zinc-300">{name}</span>}
       {b}
@@ -154,15 +154,15 @@ export const IsolationNotice: React.FC<IsolationNoticeProps> = ({
       className={`${BOX} ${flash ? 'kw-flash' : ''}`}
     >
       <div className="flex items-start gap-2">
-        <ShieldAlert size={15} className="mt-0.5 shrink-0 text-amber-400" aria-hidden="true" />
+        <ShieldAlert size={15} className="mt-0.5 shrink-0 text-warn" aria-hidden="true" />
         <div className="min-w-0 flex-1">
-          <p id={headingId} className="text-sm font-semibold text-amber-100 break-words">
+          <p id={headingId} className="text-ui font-semibold text-warn break-words">
             {card.first}
           </p>
-          <p id={reasonId} className="mt-0.5 text-sm leading-[1.5] text-amber-200 break-words">
+          <p id={reasonId} className="mt-0.5 text-ui leading-[1.5] text-warn break-words">
             {card.reason.map((s, i) =>
               s.folder ? (
-                <span key={i} data-isolation-folder className="font-mono text-[13px] text-amber-100 [overflow-wrap:anywhere]">
+                <span key={i} data-isolation-folder className="font-mono text-ui text-warn [overflow-wrap:anywhere]">
                   {s.text}
                 </span>
               ) : (
@@ -197,12 +197,12 @@ export const RequestLimitNotice: React.FC<RequestLimitNoticeProps> = ({ messageI
   return (
     <section data-message-id={messageId} data-request-limit aria-labelledby={headingId} className={`${BOX} ${flash ? 'kw-flash' : ''}`}>
       <div className="flex items-start gap-2">
-        <PauseCircle size={15} className="mt-0.5 shrink-0 text-amber-400" aria-hidden="true" />
+        <PauseCircle size={15} className="mt-0.5 shrink-0 text-warn" aria-hidden="true" />
         <div className="min-w-0 flex-1">
-          <p id={headingId} className="text-sm font-semibold text-amber-100 break-words">
+          <p id={headingId} className="text-ui font-semibold text-warn break-words">
             {copy.first}
           </p>
-          <p className="mt-0.5 text-sm leading-[1.5] text-amber-200 break-words">{copy.body}</p>
+          <p className="mt-0.5 text-ui leading-[1.5] text-warn break-words">{copy.body}</p>
           {show && (
             <div className="mt-2.5 flex flex-wrap gap-2">
               <button

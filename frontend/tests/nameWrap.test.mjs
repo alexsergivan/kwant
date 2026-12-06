@@ -57,27 +57,15 @@ for (const phone of [false, true]) {
     for (const line of d.querySelectorAll('[data-bot-name-line]')) assert.doesNotMatch(line.getAttribute('class'), MID_WORD);
   });
 
-  test(`the Needs you pill on the name line is the hand and a count, and the status line says it in words (phone=${phone})`, () => {
+  test(`no ✋ count chip on the name line; the status line says Waiting for you in words (A2 N1, D, phone=${phone})`, () => {
     const d = doc(render({ phone }));
-    const pills = [...d.querySelectorAll('[data-bot-needs-you]')];
-    assert.ok(pills.length >= 4, 'every bot with an open step has the pill');
-    for (const p of pills) {
-      const row = p.closest('[data-bot-row]');
-      const name = row.querySelector('[data-bot-name]').textContent;
-      const n = Number(p.getAttribute('data-bot-needs-you'));
-      assert.equal(p.getAttribute('aria-label'), `Needs you (${n})`);
-      assert.equal(p.getAttribute('title'), `${name} needs you in the browser`);
-      assert.doesNotMatch(p.textContent, /Needs you/, 'no words on the name line');
-      assert.equal(p.textContent, String(n), 'the hand and its count');
-      assert.match(p.getAttribute('class'), /\bshrink-0\b/);
-      for (const c of ['h-5', 'px-1.5', 'gap-1', 'rounded-full', 'text-[12px]', 'font-semibold', 'tabular-nums', 'text-[#fbbf24]', 'bg-[rgba(251,191,36,0.12)]', 'border-[rgba(251,191,36,0.35)]'])
-        assert.ok(p.getAttribute('class').split(' ').includes(c), `pill spec: ${c}`);
-      assert.doesNotMatch(p.getAttribute('class'), /holo/, 'never holographic');
-      assert.match(p.innerHTML, /width="14"/, 'hand 14 px');
-      const status = row.querySelector('[data-bot-busy]');
-      assert.ok(status, `${name}: a status line`);
-      assert.equal(status.textContent, 'Needs you in the browser');
-      assert.match(status.getAttribute('class'), /\btext-warn\b/);
+    assert.equal(d.querySelectorAll('[data-bot-needs-you]').length, 0, 'the count lives on the one Needs you row');
+    // new look D: <StatusLine> says it as "Waiting for you · in the browser", in the warn colour (data-kind)
+    const rows = [...d.querySelectorAll('[data-bot-row]')].filter((r) => r.querySelector('[data-bot-busy]')?.textContent === 'Waiting for you · in the browser');
+    assert.ok(rows.length >= 4, 'every bot with an open step says it on its status line');
+    for (const row of rows) {
+      assert.equal(row.querySelector('[data-bot-busy]').getAttribute('data-kind'), 'waiting');
+      assert.match(row.getAttribute('aria-label') || row.querySelector('[aria-label]')?.getAttribute('aria-label') || '', /Waiting for you/);
     }
   });
 }
@@ -85,10 +73,10 @@ for (const phone of [false, true]) {
 test('a bot that needs you because its chat waits on the browser keeps where (no doubled words)', () => {
   const d = doc(render({ busyKwants: { k0: 'Needs you in the browser in Engineering Room', k1: 'Working here' } }));
   const line = (id) => d.querySelector(`[data-bot-row="${id}"] [data-bot-busy]`).textContent;
-  assert.equal(line('k0'), 'Needs you in the browser in Engineering Room');
-  assert.equal(line('k1'), 'Needs you in the browser', 'an open step outranks "Working" while it is open');
+  assert.equal(line('k0'), 'Waiting for you · in the browser in Engineering Room');
+  assert.equal(line('k1'), 'Waiting for you · in the browser', 'an open step outranks "Working" while it is open');
   const free = doc(render({ needsYou: {}, busyKwants: { k1: 'Working here' } }));
-  assert.equal(free.querySelector('[data-bot-row="k1"] [data-bot-busy]').textContent, 'Working here', 'back to the normal status once done');
+  assert.equal(free.querySelector('[data-bot-row="k1"] [data-bot-busy]').textContent, 'Working · here', 'back to the normal status once done');
   assert.equal(free.querySelectorAll('[data-bot-needs-you]').length, 0);
 });
 
@@ -98,10 +86,10 @@ test('hover and focus never change the name line, and a bot with no title still 
   for (const el of d.querySelectorAll('[data-bot-name], [data-bot-needs-you]')) assert.doesNotMatch(el.getAttribute('class'), /group-(hover|focus-within)\//);
   const row = d.querySelector('[data-bot-row="k9"]');
   const status = row.querySelector('[data-bot-name-line] + p');
-  assert.equal(status.textContent, '');
+  assert.equal(status.textContent, 'Standing by', 'new look D: an idle bot with no title says Standing by');
   assert.match(status.getAttribute('class'), /min-h-\[1\.125rem\]/, 'one text-meta line high even with no title');
   const src = readFileSync(new URL('../tailwind.config.js', import.meta.url), 'utf8');
-  assert.match(src, /meta: \['0\.75rem', \{ lineHeight: '1\.125rem' \}\]/, 'the reserved height is text-meta\'s line height');
+  assert.match(src, /meta: \['var\(--kw-fs-meta\)', \{ lineHeight: 'var\(--kw-lh-meta\)' \}\]/, 'the reserved height is text-meta\'s line height');
 });
 
 test('the Add member picker wraps a name the same way: between words or after a hyphen, never inside a word', async () => {

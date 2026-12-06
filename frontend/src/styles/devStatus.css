@@ -15,38 +15,16 @@
 .kw-dv-statusline .act[aria-expanded='true'] { background: rgb(157 143 255 / 0.14); }
 .kw-dv-statusline .act svg { transition: transform 140ms var(--kw-ease); }
 
-.kw-dv-status-btn {
-  flex: none;
-  min-height: 32px;
-  padding: 0 12px;
-  border-radius: 10px;
-  font-size: 12px;
-  font-weight: 600;
-  color: theme('colors.zinc.200');
-  border: 1px solid rgb(255 255 255 / 0.14);
-  background: rgb(255 255 255 / 0.04);
-  transition: background-color 140ms var(--kw-ease), border-color 140ms var(--kw-ease), transform 140ms var(--kw-ease);
-}
-.kw-dv-status-btn:hover:not(:disabled) { background: rgb(255 255 255 / 0.08); border-color: rgb(255 255 255 / 0.22); }
-.kw-dv-status-btn:active:not(:disabled) { transform: translateY(1px); }
-.kw-dv-status-btn:disabled { opacity: 0.5; cursor: not-allowed; }
-.kw-dv-status-btn[aria-expanded='true'] { background: rgb(255 255 255 / 0.1); }
-.kw-dv-status-btn-primary { color: #fff; border-color: transparent; background-image: linear-gradient(135deg, #745bef 0%, #5b47d6 100%); }
-/* Hover deepens like kw-btn-primary (26g), never brightness under white text. It must come after the
-   .kw-dv-status-btn hover above: that rule's background shorthand has the same specificity and would
-   otherwise drop the gradient on hover. */
-.kw-dv-status-btn-primary:hover:not(:disabled) { background-image: linear-gradient(135deg, theme('colors.sky.600') 0%, theme('colors.sky.700') 100%); }
-
 .kw-dv-picker-input {
   min-width: 0;
   flex: 1;
   height: 34px;
   padding: 0 10px;
   border-radius: 10px;
-  border: 1px solid rgb(255 255 255 / 0.14);
-  background: rgb(6 3 20 / 0.35);
+  border: 1px solid rgb(var(--kw-border-control-rgb));
+  background: rgb(var(--kw-sunken-rgb) / 0.35);
   font-family: 'JetBrains Mono', ui-monospace, monospace;
-  font-size: 12px;
+  font-size: var(--kw-fs-meta);
   color: theme('colors.zinc.100');
   outline: none;
 }
@@ -65,45 +43,45 @@
 .kw-dv-repos {
   margin: 0; padding: 4px 24px 8px; list-style: none; border-bottom: 1px solid var(--kw-hairline);
   background: color-mix(in srgb, var(--kw-surface-side) 70%, transparent);
-  font-size: 12.5px; line-height: 18px; color: var(--t3);
+  font-size: var(--kw-fs-meta); line-height: 18px; color: var(--t3);
 }
 .kw-dv-repo + .kw-dv-repo { border-top: 1px solid var(--kw-hairline); }
 .kw-dv-repo-line { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; min-height: 40px; padding: 4px 0; }
 .kw-dv-repo-cells { flex: 1 1 240px; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; }
 .kw-dv-repo-team { color: var(--t2); font-weight: 500; }
-.kw-dv-repo-name { color: var(--t1); font-weight: 600; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; overflow-wrap: anywhere; min-width: 0; }
+.kw-dv-repo-name { color: var(--t1); font-weight: 600; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: var(--kw-fs-meta); overflow-wrap: anywhere; min-width: 0; }
 .kw-dv-repo-sep { color: var(--t5); }
 /* 0.7.4: which forge reads the repo (GitHub, GitLab, Gitea, Plain git): a quiet tag, never a status. */
 .kw-dv-repo-forge {
   display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 5px; align-self: center;
-  border: 1px solid var(--kw-hairline-strong); color: var(--t3); font-size: 11px; font-weight: 500; line-height: 1; white-space: nowrap;
+  border: 1px solid var(--kw-hairline-strong); color: var(--t3); font-size: var(--kw-fs-meta); font-weight: 500; line-height: 1; white-space: nowrap;
 }
 .kw-dv-statusline .kw-dv-repo-forge { flex: none; }
 .kw-dv-repo[data-s='not_connected'] .kw-dv-repo-state,
 .kw-dv-repo[data-s='error'] .kw-dv-repo-state { color: var(--dv-led-warn); }
 .kw-dv-repos .act, .kw-dv-statusline .act { flex: none; }
-.kw-dv-repos .act { display: inline-flex; align-items: center; gap: 4px; min-height: 28px; padding: 0 8px; border-radius: 7px; color: var(--accent); font-weight: 500; border: 1px solid var(--kw-hairline-strong); background: transparent; font-size: 12px; cursor: pointer; }
+.kw-dv-repos .act { display: inline-flex; align-items: center; gap: 4px; min-height: 28px; padding: 0 8px; border-radius: 7px; color: var(--accent); font-weight: 500; border: 1px solid var(--kw-hairline-strong); background: transparent; font-size: var(--kw-fs-meta); cursor: pointer; }
 .kw-dv-repos .act:hover { background: rgb(157 143 255 / 0.1); }
 .kw-dv-repos .act:disabled { opacity: 0.6; cursor: progress; }
 .kw-dv-repo-form-wrap { padding: 4px 24px 8px; border-bottom: 1px solid var(--kw-hairline); }
 .kw-dv-repo-form { padding: 2px 0 6px 18px; }
-.kw-dv-repo-form-label { display: block; margin-bottom: 4px; font-size: 11.5px; font-weight: 500; color: var(--t3); }
+.kw-dv-repo-form-label { display: block; margin-bottom: 4px; font-size: var(--kw-fs-meta); font-weight: 500; color: var(--t3); }
 .kw-dv-repo-form-row { display: flex; flex-wrap: wrap; gap: 6px; }
 .kw-dv-repo-form-row .kw-dv-picker-input { flex: 1 1 200px; }
-.kw-dv-repo-form-err { min-height: 1em; margin-top: 4px; font-size: 11.5px; color: rgb(253 164 175); }
-.kw-dv-repo-err { margin: 0; padding: 0 0 6px 18px; font-size: 11.5px; color: rgb(253 164 175); }
+.kw-dv-repo-form-err { min-height: 1em; margin-top: 4px; font-size: var(--kw-fs-meta); color: rgb(253 164 175); }
+.kw-dv-repo-err { margin: 0; padding: 0 0 6px 18px; font-size: var(--kw-fs-meta); color: rgb(253 164 175); }
 @media (max-width: 639px) {
   .kw-dv-repos, .kw-dv-repo-form-wrap { padding-left: 12px; padding-right: 12px; }
   .kw-dv-repos .act { min-height: 44px; padding: 0 12px; margin-left: 18px; }
   .kw-dv-disclosure { min-height: 44px; }
   .kw-dv-repo-form { padding-left: 0; }
-  .kw-dv-repo-form-row .kw-dv-status-btn { margin-left: 0; }
+  .kw-dv-repo-form-row .kw-button { margin-left: 0; }
 }
 @media (prefers-reduced-motion: reduce) { .kw-dv-disclosure svg { transition: none; } }
 
 .kw-dv-intro {
   border-radius: 18px;
-  border: 1px dashed rgb(255 255 255 / 0.16);
+  border: 1px dashed var(--kw-hairline-strong);
   padding: 16px 18px 18px;
   background:
     linear-gradient(rgb(157 143 255 / 0.05) 1px, transparent 1px) 0 0 / 16px 16px,
@@ -134,19 +112,19 @@
 .kw-dv-ontoast {
   border-radius: 14px;
   border: 1px solid rgb(157 143 255 / 0.28);
-  background: linear-gradient(180deg, rgb(30 27 46 / 0.97), rgb(20 20 27 / 0.97));
-  box-shadow: 0 12px 32px -8px rgb(0 0 0 / 0.6), inset 0 1px 0 rgb(255 255 255 / 0.04);
+  background: rgb(var(--kw-overlay-rgb) / 0.97);
+  box-shadow: 0 12px 32px -8px rgb(var(--kw-black) / 0.6), inset 0 1px 0 rgb(var(--kw-ink-rgb) / 0.04);
   animation: kw-dv-ontoast-in 180ms ease-out;
 }
 .kw-dv-ontoast-head {
-  font-size: 11px;
+  font-size: var(--kw-fs-meta);
   margin-right: 2px;
 }
 @keyframes kw-dv-ontoast-in { from { opacity: 0; transform: translateY(6px); } }
 
 /* Flow F4: still placeholders while the first poll runs (no shimmer). */
-.kw-dv-skel { background: rgb(255 255 255 / 0.015); }
-.kw-dv-skel-bar { display: inline-block; border-radius: 6px; background: rgb(255 255 255 / 0.06); }
+.kw-dv-skel { background: rgb(var(--kw-ink-rgb) / 0.015); }
+.kw-dv-skel-bar { display: inline-block; border-radius: 6px; background: rgb(var(--kw-ink-rgb) / 0.06); }
 .kw-dv-skel-bar.block { display: block; }
 
 /* Flow copy §4: one soft highlight the first time the Dev desk row appears: accent-soft fades in over
@@ -161,19 +139,18 @@
 .kw-dv-row-badge {
   display: inline-flex; align-items: center; justify-content: center;
   min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px;
-  background: #6c58e0; color: #fff;
-  font: 700 10.5px/1 ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, monospace;
+  background: rgb(var(--kw-sky-600)); color: rgb(var(--kw-zinc-50));
+  font: 700 var(--kw-fs-meta)/1 ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, monospace;
   font-variant-numeric: tabular-nums;
 }
 /* 0.7.6 (Jira design §7): amber when a ticket waits on you; #120e26 on #fcd34d is 13.0:1. */
-.kw-dv-row-badge-needs { background: #fcd34d; color: #120e26; }
+.kw-dv-row-badge-needs { background: rgb(var(--kw-warn-rgb)); color: rgb(var(--kw-panel-rgb)); }
 .kw-dv-row-badge-pop { animation: kw-dv-badge-pop 160ms ease-out 1; }
 @keyframes kw-dv-badge-pop { from { transform: scale(1.2); } to { transform: scale(1); } }
 
 @media (max-width: 639px) {
   .kw-dv-status { flex-wrap: wrap; }
   .kw-dv-status > p { flex-basis: calc(100% - 40px); }
-  .kw-dv-status-btn { min-height: 44px; margin-left: 36px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -181,7 +158,6 @@
   /* Reduced motion: the highlight shows for 2.8 s with no fades. */
   .kw-dv-row-fresh { animation: kw-dv-row-fresh-rm 2800ms steps(1, end) 1; }
   @keyframes kw-dv-row-fresh-rm { 0% { background-color: var(--kw-accent-soft, rgb(157 143 255 / 0.14)); } 100% { background-color: transparent; } }
-  .kw-dv-status-btn { transition: none; }
 }
 
 /* style-v2 §3: the desk header's `</>` chip (mono 12, accent on accent-soft, radius 6). */
@@ -192,7 +168,7 @@
   height: 24px;
   padding: 0 6px;
   border-radius: 6px;
-  font: 600 12px/1 'JetBrains Mono', monospace;
+  font: 600 var(--kw-fs-meta)/1 'JetBrains Mono', monospace;
   color: var(--dv-accent);
   background: linear-gradient(135deg, rgb(122 98 240 / 0.22) 0%, rgb(91 71 214 / 0.10) 100%);
 }
@@ -208,7 +184,7 @@
   min-height: 40px;
   padding: 0 12px;
   border-radius: 8px 8px 0 0;
-  font-size: 13px;
+  font-size: var(--kw-fs-ui);
   font-weight: 500;
   color: var(--dv-t4);
   transition: color 140ms var(--kw-ease);
@@ -223,7 +199,7 @@
   bottom: -1px;
   height: 2px;
   border-radius: 2px;
-  background: #9d8fff;
+  background: rgb(var(--kw-accent-rgb));
 }
 .kw-dv-tab-count {
   min-width: 18px;
@@ -232,7 +208,7 @@
   display: inline-grid;
   place-items: center;
   border-radius: 5px;
-  font: 600 10.5px/1 'JetBrains Mono', monospace;
+  font: 600 var(--kw-fs-meta)/1 'JetBrains Mono', monospace;
   font-variant-numeric: tabular-nums;
   color: var(--dv-t2);
   background: var(--kw-surface-overlay);
@@ -255,7 +231,7 @@
   background: transparent;
   color: var(--t3);
   font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 12px;
+  font-size: var(--kw-fs-meta);
   overflow-wrap: anywhere;
   cursor: pointer;
 }
@@ -271,22 +247,22 @@
 
 /* 0.7.2 final copy (dev-mode-explainer/spec.md §6, §9b): second line, team note, the quiet no-repo line
    and the Remove toast. Muted text is --t3 (AA on the side surface); actions are --accent. */
-.kw-dv-repo-origin { margin: -4px 0 6px 18px; font-size: 12px; line-height: 18px; color: var(--t3); overflow-wrap: anywhere; }
+.kw-dv-repo-origin { margin: -4px 0 6px 18px; font-size: var(--kw-fs-meta); line-height: 18px; color: var(--t3); overflow-wrap: anywhere; }
 /* 0.7.3: the quiet line under a single repo (plain git: landed only; no_git: what to install). */
-.kw-dv-line-note { margin: 2px 0 6px 18px; font-size: 12px; line-height: 18px; color: var(--t3); overflow-wrap: anywhere; }
+.kw-dv-line-note { margin: 2px 0 6px 18px; font-size: var(--kw-fs-meta); line-height: 18px; color: var(--t3); overflow-wrap: anywhere; }
 .kw-dv-repo-state { overflow-wrap: anywhere; }
 .kw-dv-repo[data-s='error'] .kw-dv-repo-state { color: var(--dv-led-bad); }
 /* Ada's answer 2: Dev mode off, a `watching` repo is ready, not watched. A neutral chip, never green. */
 .kw-dv-repo-state[data-tone='neutral'] {
   display: inline-flex; align-items: center; min-height: 18px; padding: 0 7px; border-radius: 999px;
-  color: var(--t2); border: 1px solid var(--kw-hairline-strong); background: transparent; font-size: 11.5px;
+  color: var(--t2); border: 1px solid var(--kw-hairline-strong); background: transparent; font-size: var(--kw-fs-meta);
 }
 .kw-dv-info {
   flex: none; display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 7px;
   color: var(--t4); background: transparent; cursor: pointer;
 }
 .kw-dv-info:hover, .kw-dv-info[aria-expanded='true'] { color: var(--t2); background: rgb(157 143 255 / 0.1); }
-.kw-dv-norepo, .kw-dv-removed { padding: 6px 24px 8px; border-bottom: 1px solid var(--kw-hairline); font-size: 12px; line-height: 18px; color: var(--t3); }
+.kw-dv-norepo, .kw-dv-removed { padding: 6px 24px 8px; border-bottom: 1px solid var(--kw-hairline); font-size: var(--kw-fs-meta); line-height: 18px; color: var(--t3); }
 .kw-dv-norepo-line { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
 .kw-dv-norepo .kw-dv-repo-form { padding-left: 0; margin-top: 6px; }
 .kw-dv-norepo-act {
@@ -296,7 +272,7 @@
 .kw-dv-norepo-act:hover { background: rgb(157 143 255 / 0.1); }
 .kw-dv-norepo-act:disabled { opacity: 0.6; cursor: progress; }
 .kw-dv-removed { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; color: var(--t2); }
-.kw-dv-repo-form-help { margin-top: 4px; font-size: 11.5px; color: var(--t3); }
+.kw-dv-repo-form-help { margin-top: 4px; font-size: var(--kw-fs-meta); color: var(--t3); }
 .kw-dv-repo-form-pick { margin-bottom: 8px; }
 .kw-dv-team-pick { width: 100%; max-width: 280px; font-family: inherit; }
 @media (max-width: 639px) {

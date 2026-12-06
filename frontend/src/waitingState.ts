@@ -52,16 +52,16 @@ export interface WaitingLine {
   bot: string;
 }
 
-/** The banner's words for one waiting line. */
+/** The banner's words for one waiting line. The header says "Waiting for you", so the line doesn't (A2, N2). */
 export function waitingBannerText(line: WaitingLine): string {
   const bot = line.bot.trim() || 'A bot';
-  return `Waiting for you: ${bot} needs one answer to finish`;
+  return `${bot} needs one answer to finish`;
 }
 
 /** The banner line on a phone (below sm): the same words without "to finish". */
 export function waitingBannerShortText(line: WaitingLine): string {
   const bot = line.bot.trim() || 'A bot';
-  return `Waiting for you: ${bot} needs one answer`;
+  return `${bot} needs one answer`;
 }
 
 /** A team turn (a team chat, or a discussion running in a channel) gets "Stop team" and the rail; a

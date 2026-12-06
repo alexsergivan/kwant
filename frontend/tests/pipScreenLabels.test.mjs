@@ -59,7 +59,7 @@ test('every This space tab: Pip is told the scope and tab names shown on screen'
 });
 
 test('every All spaces page: Pip is told the scope and page names shown on screen', () => {
-  assert.equal(m.APP_SETTINGS_PAGES.length, 4);
+  assert.equal(m.APP_SETTINGS_PAGES.length, 5);
   for (const page of m.APP_SETTINGS_PAGES) {
     const shown = seen(render({ scope: 'app', appPage: page }));
     const s = m.settingsScreen('app', 'general', page);
