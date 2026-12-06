@@ -97,6 +97,17 @@ export function localClock(at: When, now: number = Date.now(), locale?: string):
   return `${dateText(d, { locale, year: d.getFullYear() !== today.getFullYear() })}, ${time}`;
 }
 
+/** An end time a day or so ahead, as a deadline reads: "8:15 PM" today, "tomorrow, 8:15 PM" on the next local day,
+ *  else as `localClock` ("Dec 7, 8:15 PM"). Null for a missing or unreadable time. */
+export function untilClock(at: When, now: number = Date.now(), locale?: string): string | null {
+  const d = toDate(at);
+  if (!d) return null;
+  const tomorrow = new Date(now);
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  if (sameDay(d, tomorrow)) return `tomorrow, ${timeText(d, { locale })}`;
+  return localClock(d, now, locale);
+}
+
 /** A time inside a sentence that says "at": "at 9:40 AM" today, "on Nov 10 at 9:40 AM" on another day, and
  *  "on Nov 10, 2025 at 9:40 AM" in another year ("at 09:40" / "on 10 Nov at 09:40" in en-GB). Same day rule as
  *  `localClock`, with no "yesterday". Null for a missing or unreadable time. (Clock says day, roadmap 18d.) */

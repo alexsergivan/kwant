@@ -6,6 +6,14 @@ app ship from `main`, so changes under **Unreleased** are already on `main` but 
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased (0.11.1)
+
+### Changed
+- Approvals are less strict. **Ask only when risky** now says that reading, looking things up online and everyday work in the space run on their own, and lists what still asks you: sending or posting to people, publishing, pushing code, payments, signing in, changes outside the space, system installs and secret files.
+- A space made before **Ask only when risky** became the default still asks before every step. After you allow 3 cards there in one day, the chat offers **Ask only when risky** once, with **Not now**. It shows only with a server that says whether a space's approvals were ever chosen (`approvals_chosen`).
+- **Always allow for <bot>** on a card that names its risk saves it for that bot in every chat and routine, for that one kind of step (going online to one site, running one program, one app action). The card says so in a line above the buttons ("won’t ask again before running `docker ps`", a command set in mono). The bot's settings list these by what they allow ("Going online to api.brightsky.dev · in every chat and routine"), and Take back removes one at a time. Cards from an older server keep today's per-conversation Always allow.
+- When a bot carries on past a card nobody answered, the card becomes a compact **Waiting for your OK** row with **Allow** and **Skip**, answerable until it expires (24 h, shown as "tomorrow, 19:22"). Allow runs the step then.
+
 ## Unreleased
 
 ## [Mac 0.11.1] - 2026-12-06
