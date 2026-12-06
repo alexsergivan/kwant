@@ -96,7 +96,7 @@ test('an open note: kind tag with icon and word, mono tool, ×3, bots and last t
   for (const [f, n] of [['all', 4], ['broke', 2], ['tip', 1], ['missing', 1], ['fixed', 3]])
     assert.match(html, new RegExp(`aria-checked="${f === 'all'}"[^>]*data-note-filter="${f}"[\\s\\S]*?>${n}<`));
   // The meta line is zinc-400, not zinc-500 (AA at 11.5 px).
-  assert.match(html, /text-\[11\.5px\] text-zinc-400/);
+  assert.match(html, /text-meta text-zinc-400/);
 });
 
 test('edited and person-written notes say so; a removed connection’s tool is greyed', () => {
@@ -131,7 +131,7 @@ test('editing: textarea with the counter, the three-way kind switch, Cancel and 
 test('delete asks inline, with the design’s words', () => {
   const html = ui.section(props({ initialMode: { tn_1: 'confirm' } }));
   assert.match(html, /Delete this note\? Bots stop seeing it, and it isn’t kept under Fixed\./);
-  assert.match(html, /bg-rose-700 text-white/);
+  assert.match(html, /bg-bad-soft text-bad/);
 });
 
 test('add a note: a tool picker of the connections plus Built-in…', () => {

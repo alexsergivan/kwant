@@ -140,7 +140,7 @@ const JiraSetupLayer: React.FC<{
   if (phone)
     return createPortal(
       <div className="fixed inset-0 z-[70] flex flex-col justify-end" data-jira-setup-sheet>
-        <button type="button" aria-label="Close" tabIndex={-1} onClick={close} className="absolute inset-0 bg-black/50 cursor-default" />
+        <button type="button" aria-label="Close" tabIndex={-1} onClick={close} className="absolute inset-0 bg-scrim cursor-default" />
         <div
           ref={ref}
           tabIndex={-1}
@@ -178,13 +178,13 @@ const JiraSetupLayer: React.FC<{
 // ---------------------------------------------------------------------------------------------------
 // Pieces drawn as design.md shows them (jira.css), in the app's Tailwind.
 
-const fl = 'block mt-2.5 mb-1 text-[12.5px] leading-[18px] font-medium text-zinc-200';
+const fl = 'block mt-2.5 mb-1 text-meta leading-[18px] font-medium text-zinc-200';
 const inp = (bad: boolean) =>
-  `w-full h-9 px-2.5 rounded-lg border bg-zinc-950 text-zinc-100 font-mono text-[13px] placeholder:text-zinc-500 focus:outline-none focus:border-[#9d8fff] focus:ring-2 focus:ring-[#9d8fff]/55 focus:ring-offset-2 focus:ring-offset-zinc-900 ${bad ? 'border-rose-300/70' : 'border-zinc-800'}`;
-const help = 'mt-1.5 text-xs leading-[17px] text-zinc-400';
-const textBtn = 'text-xs font-medium text-[#b4a9ff] hover:text-[#cfc7ff] focus:outline-none focus-visible:underline';
-const ghostBtn = 'h-9 px-3 rounded-lg text-[13px] font-medium text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-50';
-const primaryBtn = 'inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg text-[13px] font-semibold text-[#120e26] bg-[#9d8fff] hover:bg-[#b4a9ff] disabled:opacity-60';
+  `w-full h-9 px-2.5 rounded-lg border bg-zinc-950 text-zinc-100 font-mono text-ui placeholder:text-zinc-500 focus:outline-none focus:border-accent focus:ring-2 focus:ring-accent/55 focus:ring-offset-2 focus:ring-offset-zinc-900 ${bad ? 'border-bad/70' : 'border-zinc-800'}`;
+const help = 'mt-1.5 text-meta leading-[17px] text-zinc-400';
+const textBtn = 'text-meta font-medium text-accent-ink hover:text-accent-ink focus:outline-none focus-visible:underline';
+const ghostBtn = 'h-9 px-3 rounded-lg text-ui font-medium text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-50';
+const primaryBtn = 'inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg text-ui font-semibold text-panel bg-accent hover:bg-accent-hover disabled:opacity-60';
 
 const Step: React.FC<{
   n: number;
@@ -193,33 +193,33 @@ const Step: React.FC<{
   first?: boolean;
   children?: React.ReactNode;
 }> = ({ n, title, done, first, children }) => (
-  <section className={`${first ? 'mt-3.5' : 'mt-4'} pt-3.5 border-t border-white/[0.06]`} aria-label={title} data-jira-step={n}>
-    <h4 className="m-0 mb-2 flex items-center gap-2 whitespace-nowrap text-[11px] leading-4 font-semibold tracking-[.08em] uppercase text-zinc-400">
+  <section className={`${first ? 'mt-3.5' : 'mt-4'} pt-3.5 border-t border-ink/[0.06]`} aria-label={title} data-jira-step={n}>
+    <h4 className="m-0 mb-2 flex items-center gap-2 whitespace-nowrap text-meta leading-4 font-semibold text-zinc-400">
       {done ? (
-        <span className="w-[18px] h-[18px] rounded-full inline-grid place-items-center bg-teal-300 text-[#120e26]" aria-hidden="true">
+        <span className="w-[18px] h-[18px] rounded-full inline-grid place-items-center bg-ok text-panel" aria-hidden="true">
           <Check size={11} strokeWidth={3} />
         </span>
       ) : (
-        <span className="w-[18px] h-[18px] rounded-full inline-grid place-items-center font-mono text-[10.5px] font-bold tracking-normal text-[#b4a9ff] bg-[#9d8fff]/15" aria-hidden="true">
+        <span className="w-[18px] h-[18px] rounded-full inline-grid place-items-center font-mono text-meta font-bold tracking-normal text-accent-hover bg-accent/15" aria-hidden="true">
           {n}
         </span>
       )}
       {title}
-      {done && <span className="ml-auto min-w-0 inline-flex items-center gap-0.5 normal-case tracking-normal font-medium text-xs text-zinc-400">{done}</span>}
+      {done && <span className="ml-auto min-w-0 inline-flex items-center gap-0.5 normal-case tracking-normal font-medium text-meta text-zinc-400">{done}</span>}
     </h4>
     {children}
   </section>
 );
 
 const Err: React.FC<{ id?: string; children: React.ReactNode }> = ({ id, children }) => (
-  <p id={id} role="alert" className="mt-1.5 flex gap-1.5 text-[12.5px] leading-[18px] text-rose-300" data-jira-error>
+  <p id={id} role="alert" className="mt-1.5 flex gap-1.5 text-meta leading-[18px] text-bad" data-jira-error>
     <X size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
     <span>{children}</span>
   </p>
 );
 
 const Found: React.FC<{ children: React.ReactNode }> = ({ children }) => (
-  <span className="inline-flex items-center gap-1.5 h-[22px] px-2 rounded-full text-xs font-sans text-teal-300 bg-teal-300/10 border border-teal-300/25 whitespace-nowrap" data-jira-found>
+  <span className="inline-flex items-center gap-1.5 h-[22px] px-2 rounded-full text-meta font-sans text-ok bg-ok/10 border border-ok/25 whitespace-nowrap" data-jira-found>
     <Check size={12} aria-hidden="true" />
     {children}
   </span>
@@ -239,14 +239,14 @@ const Pick: React.FC<{
     aria-checked={on}
     onClick={onToggle}
     data-jira-pick={k}
-    className={`inline-flex items-center gap-1.5 ${phone ? 'min-h-[44px]' : 'min-h-[30px]'} pl-2 pr-2.5 rounded-full border text-[12.5px] text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-[#9d8fff]/70 ${on ? 'border-[#9d8fff]/60 bg-[#9d8fff]/10 text-zinc-100' : 'border-white/10 text-zinc-300 hover:border-white/20'}`}
+    className={`inline-flex items-center gap-1.5 ${phone ? 'min-h-[44px]' : 'min-h-[30px]'} pl-2 pr-2.5 rounded-full border text-meta text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 ${on ? 'border-accent/60 bg-accent/10 text-zinc-100' : 'border-ink/10 text-zinc-300 hover:border-ink/20'}`}
   >
-    <span className={`w-3.5 h-3.5 rounded grid place-items-center border-[1.5px] ${on ? 'bg-[#9d8fff] border-[#9d8fff] text-[#120e26]' : 'border-zinc-500'}`} aria-hidden="true">
+    <span className={`w-3.5 h-3.5 rounded grid place-items-center border-[1.5px] ${on ? 'bg-accent border-accent text-panel' : 'border-zinc-500'}`} aria-hidden="true">
       {on && <Check size={10} strokeWidth={3.5} />}
     </span>
-    <span className="font-mono text-[11.5px] font-semibold text-[#b4a9ff]">{k}</span>
+    <span className="font-mono text-meta font-semibold text-accent-ink">{k}</span>
     {name}
-    {sug && <span className="text-[11px] text-teal-300">· {sug}</span>}
+    {sug && <span className="text-meta text-ok">· {sug}</span>}
   </button>
 );
 
@@ -273,8 +273,8 @@ const CheckRow: React.FC<{
         data-compact
         className={
           sw
-            ? `relative shrink-0 mt-px w-9 h-5 rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-[#9d8fff]/70 ${on ? 'bg-[#6c58e0]' : 'bg-[#2c2552] shadow-[inset_0_0_0_1px_rgba(255,255,255,.14)]'}`
-            : `shrink-0 mt-px w-[18px] h-[18px] rounded-[5px] grid place-items-center border-[1.5px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#9d8fff]/70 ${on ? 'bg-[#9d8fff] border-[#9d8fff] text-[#120e26]' : 'border-zinc-500'}`
+            ? `relative shrink-0 mt-px w-9 h-5 rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 ${on ? 'bg-sky-600' : 'bg-zinc-800 ring-1 ring-inset ring-hairline'}`
+            : `shrink-0 mt-px w-[18px] h-[18px] rounded-[5px] grid place-items-center border-[1.5px] focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 ${on ? 'bg-accent border-accent text-panel' : 'border-zinc-500'}`
         }
       >
         {sw ? (
@@ -287,10 +287,10 @@ const CheckRow: React.FC<{
         )}
       </button>
       <div className="flex-1 min-w-0 cursor-pointer select-none" onClick={() => onChange(!on)}>
-        <b id={`${id}-t`} className="block text-[13px] leading-[19px] font-medium text-zinc-100">
+        <b id={`${id}-t`} className="block text-ui leading-[19px] font-medium text-zinc-100">
           {title}
         </b>
-        <span id={`${id}-d`} className="block text-xs leading-[17px] text-zinc-400">
+        <span id={`${id}-d`} className="block text-meta leading-[17px] text-zinc-400">
           {text}
         </span>
       </div>
@@ -710,7 +710,7 @@ export const JiraSetupForm: React.FC<{
           <Err id={`${id}-addr-e`}>{addrErr}</Err>
         ) : (
           kind && (
-            <div className="mt-2 flex items-center gap-2 text-[12.5px] text-zinc-300" data-jira-kind={effKind} data-jira-kind-confirmed={confirmed || undefined}>
+            <div className="mt-2 flex items-center gap-2 text-meta text-zinc-300" data-jira-kind={effKind} data-jira-kind-confirmed={confirmed || undefined}>
               <span>{kindLine}</span>
               <button type="button" className={textBtn} onClick={() => (setKind(effKind === 'cloud' ? 'dc' : 'cloud'), setConfirmed(false))} data-jira-kind-change>
                 Not right? Change
@@ -776,8 +776,8 @@ export const JiraSetupForm: React.FC<{
             {tokErr ? (
               <Err id={`${id}-tok-h`}>{tokErr}</Err>
             ) : noProjects ? (
-              <div id={`${id}-tok-h`} role="alert" className="mt-2 rounded-lg border border-amber-400/30 bg-amber-400/10 px-3 py-2" data-jira-no-projects>
-                <p className="text-[12.5px] leading-[18px] text-amber-100">{noProjectsText(email.trim() || null)}</p>
+              <div id={`${id}-tok-h`} role="alert" className="mt-2 rounded-lg border border-warn/30 bg-warn/10 px-3 py-2" data-jira-no-projects>
+                <p className="text-meta leading-[18px] text-warn">{noProjectsText(email.trim() || null)}</p>
                 <button type="button" onClick={() => void runCheck()} className={`${textBtn} mt-1`}>
                   Check now
                 </button>
@@ -788,7 +788,7 @@ export const JiraSetupForm: React.FC<{
               </p>
             )}
             {slowDown && (
-              <p role="status" className="mt-2 text-[12.5px] leading-[18px] text-amber-200" data-jira-slow>
+              <p role="status" className="mt-2 text-meta leading-[18px] text-warn" data-jira-slow>
                 {slowDown}
               </p>
             )}
@@ -817,28 +817,28 @@ export const JiraSetupForm: React.FC<{
     <div
       role="status"
       aria-live="polite"
-      className="mt-3.5 flex gap-2.5 items-start px-3 py-2.5 rounded-[10px] bg-[var(--dv-code-bg,#0c0c10)] border border-white/[0.06]"
+      className="mt-3.5 flex gap-2.5 items-start px-3 py-2.5 rounded-[10px] bg-[var(--dv-code-bg,rgb(var(--kw-canvas-rgb)))] border border-ink/[0.06]"
       data-jira-live
       data-count={check.count ?? undefined}
     >
-      <span className={`mt-1.5 w-2 h-2 rounded-full shrink-0 ${counting ? 'bg-zinc-500 animate-pulse motion-reduce:animate-none' : check.count ? 'bg-teal-300' : 'bg-zinc-500'}`} aria-hidden="true" />
+      <span className={`mt-1.5 w-2 h-2 rounded-full shrink-0 ${counting ? 'bg-zinc-500 animate-pulse motion-reduce:animate-none' : check.count ? 'bg-ok' : 'bg-zinc-500'}`} aria-hidden="true" />
       <div className="flex-1 min-w-0">
         {check.jql_error ? (
           <>
-            <b className="block text-[13px] leading-[19px] font-semibold text-rose-300">Jira couldn’t run this search.</b>
-            <span className="block text-xs leading-[17px] text-zinc-400">{check.jql_error}</span>
+            <b className="block text-ui leading-[19px] font-semibold text-bad">Jira couldn’t run this search.</b>
+            <span className="block text-meta leading-[17px] text-zinc-400">{check.jql_error}</span>
           </>
         ) : (
           <>
-            <b className="block text-[13px] leading-[19px] font-semibold text-zinc-100">{counting && check.count === null ? 'Counting…' : matchLine(check.count ?? 0)}</b>
-            <span className="block text-xs leading-[17px] text-zinc-400">
+            <b className="block text-ui leading-[19px] font-semibold text-zinc-100">{counting && check.count === null ? 'Counting…' : matchLine(check.count ?? 0)}</b>
+            <span className="block text-meta leading-[17px] text-zinc-400">
               {check.count ? JIRA_COPY.waitNote : handover === 'label' && jql === null ? zeroMatchHelp(label) : 'Tickets handed over from now on start on their own.'}
             </span>
             {check.sample.length > 0 && (
               <ul className="mt-2 grid gap-1">
                 {check.sample.map((s) => (
-                  <li key={s.key} className="flex gap-2 text-[12.5px] leading-[18px] text-zinc-200 min-w-0">
-                    <span className="shrink-0 inline-flex items-center h-[18px] px-1.5 rounded-md bg-zinc-950 border border-white/[0.06] font-mono text-[11px] font-semibold text-[#b4a9ff]">
+                  <li key={s.key} className="flex gap-2 text-meta leading-[18px] text-zinc-200 min-w-0">
+                    <span className="shrink-0 inline-flex items-center h-[18px] px-1.5 rounded-md bg-zinc-950 border border-ink/[0.06] font-mono text-meta font-semibold text-accent-ink">
                       {s.key}
                     </span>
                     <span className="truncate">{s.summary}</span>
@@ -879,8 +879,8 @@ export const JiraSetupForm: React.FC<{
         Hand a ticket over by
       </p>
       {jql !== null ? (
-        <p className="text-[12.5px] text-zinc-300 flex items-center gap-1.5" data-jira-set-by-search>
-          <span className="inline-flex items-center gap-1 text-[11.5px] text-teal-300">
+        <p className="text-meta text-zinc-300 flex items-center gap-1.5" data-jira-set-by-search>
+          <span className="inline-flex items-center gap-1 text-meta text-ok">
             <Check size={11} aria-hidden="true" />
             Set by your search
           </span>
@@ -902,7 +902,7 @@ export const JiraSetupForm: React.FC<{
                 <>
                   <TicketIcon size={13} aria-hidden="true" />
                   <span>
-                    Adding the label <b className="font-mono font-semibold text-[#b4a9ff]">{label}</b>
+                    Adding the label <b className="font-mono font-semibold text-accent-ink">{label}</b>
                   </span>
                 </>,
               ],
@@ -931,7 +931,7 @@ export const JiraSetupForm: React.FC<{
                 }
               }}
               data-v={v}
-              className={`flex items-center justify-center gap-1.5 ${segH} px-2 py-1 rounded-[7px] text-[12.5px] leading-4 text-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#9d8fff]/70 ${handover === v ? 'bg-zinc-800 text-zinc-100 shadow-[inset_0_0_0_1px_rgba(157,143,255,.55)]' : 'text-zinc-300 hover:text-zinc-100'}`}
+              className={`flex items-center justify-center gap-1.5 ${segH} px-2 py-1 rounded-[7px] text-meta leading-4 text-center focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 ${handover === v ? 'bg-zinc-800 text-zinc-100 shadow-[inset_0_0_0_1px_rgba(157,143,255,.55)]' : 'text-zinc-300 hover:text-zinc-100'}`}
             >
               {content}
             </button>
@@ -942,7 +942,7 @@ export const JiraSetupForm: React.FC<{
       {jql === null && handover === 'assignee' && (
         <div className="mt-2" data-jira-assignee>
           {assignee ? (
-            <p className="flex items-center gap-2 text-[13px] text-zinc-100">
+            <p className="flex items-center gap-2 text-ui text-zinc-100">
               <span className="truncate">{assignee.name}</span>
               <button type="button" className={textBtn} onClick={() => setAssignee(null)}>
                 Change
@@ -968,7 +968,7 @@ export const JiraSetupForm: React.FC<{
                     <li key={u.id} role="option" aria-selected={false}>
                       <button
                         type="button"
-                        className="w-full text-left px-2.5 py-1.5 text-[13px] text-zinc-200 hover:bg-zinc-800"
+                        className="w-full text-left px-2.5 py-1.5 text-ui text-zinc-200 hover:bg-zinc-800"
                         onClick={() => (setAssignee({ id: u.id, name: u.display_name }), setUserQuery(''))}
                       >
                         {u.display_name}
@@ -992,7 +992,7 @@ export const JiraSetupForm: React.FC<{
               id={`${id}-team`}
               value={team?.id ?? ''}
               onChange={(e) => (setTeamId(e.target.value || null), setTeamTouched(true))}
-              className="appearance-none w-full min-h-9 pl-2.5 pr-8 rounded-lg border border-zinc-800 bg-zinc-950 text-[13px] text-transparent focus:outline-none focus:border-[#9d8fff]"
+              className="appearance-none w-full min-h-9 pl-2.5 pr-8 rounded-lg border border-zinc-800 bg-zinc-950 text-ui text-transparent focus:outline-none focus:border-accent"
               aria-describedby={team?.lead ? `${id}-team-lead` : undefined}
               data-jira-team
             >
@@ -1006,10 +1006,10 @@ export const JiraSetupForm: React.FC<{
               ))}
             </select>
             {/* What the closed picker shows (design desk-07): the team's faces, its name and who leads. */}
-            <span className="pointer-events-none absolute inset-y-0 left-2.5 right-8 flex items-center gap-2 min-w-0 text-[13px] text-zinc-100" aria-hidden="true" data-jira-team-face>
+            <span className="pointer-events-none absolute inset-y-0 left-2.5 right-8 flex items-center gap-2 min-w-0 text-ui text-zinc-100" aria-hidden="true" data-jira-team-face>
               {team?.members?.length ? <TeamFaces bots={team.members} size={18} /> : null}
               <span className="shrink-0">{team ? `@${team.name}` : 'The space’s lead bot'}</span>
-              {team?.lead && !phone && <span className="truncate text-[12px] text-zinc-500">· {leadLine(team.lead.name)}</span>}
+              {team?.lead && !phone && <span className="truncate text-meta text-zinc-500">· {leadLine(team.lead.name)}</span>}
             </span>
             {team?.lead && (
               <span id={`${id}-team-lead`} className="sr-only">
@@ -1025,7 +1025,7 @@ export const JiraSetupForm: React.FC<{
           )}
           {sug?.why && team?.id === sug.team.id && (
             <p className={help} data-jira-team-why>
-              <span className="inline-flex items-center gap-1 text-[11.5px] text-teal-300">
+              <span className="inline-flex items-center gap-1 text-meta text-ok">
                 <Check size={11} aria-hidden="true" />
                 Suggested
               </span>{' '}
@@ -1044,7 +1044,7 @@ export const JiraSetupForm: React.FC<{
       {conf && (
         <div className={phone ? 'ml-0' : 'ml-[46px]'}>
           {effKind === 'cloud' ? (
-            <p className="mb-2 text-xs leading-[17px] text-zinc-400">{JIRA_COPY.confluenceCloud}</p>
+            <p className="mb-2 text-meta leading-[17px] text-zinc-400">{JIRA_COPY.confluenceCloud}</p>
           ) : (
             <div className="mb-2" data-jira-confluence-dc>
               <label htmlFor={`${id}-curl`} className={`${fl} mt-0`}>
@@ -1105,8 +1105,8 @@ export const JiraSetupForm: React.FC<{
     <Step n={4} title="How much your bots do on their own">
       <CheckRow name="wait" on={waitOk} onChange={setWaitOk} title="Wait for my OK before building" text={waitForOkText(lead?.name)} />
       <CheckRow name="comment" on={comment} onChange={setComment} title="Comment on the ticket when work starts and when the PR is ready" text={JIRA_COPY.comment} />
-      <details className="group mt-3 border-t border-white/[0.06] pt-2.5" data-jira-advanced open={jql !== null || undefined}>
-        <summary className="list-none [&::-webkit-details-marker]:hidden inline-flex items-center gap-1 min-h-7 text-[12.5px] text-zinc-300 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#9d8fff]/70 rounded">
+      <details className="group mt-3 border-t border-ink/[0.06] pt-2.5" data-jira-advanced open={jql !== null || undefined}>
+        <summary className="list-none [&::-webkit-details-marker]:hidden inline-flex items-center gap-1 min-h-7 text-meta text-zinc-300 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 rounded">
           <ChevronRight size={12} className="transition-transform group-open:rotate-90 motion-reduce:transition-none" aria-hidden="true" />
           Advanced: the Jira search your bots run
         </summary>
@@ -1119,7 +1119,7 @@ export const JiraSetupForm: React.FC<{
           onChange={(e) => setJql(e.target.value === autoJql ? null : e.target.value)}
           rows={3}
           spellCheck={false}
-          className="mt-2 w-full px-2.5 py-2 rounded-lg bg-zinc-950 border border-zinc-800 font-mono text-xs leading-[18px] text-zinc-200 [font-variant-ligatures:none] resize-y focus:outline-none focus:border-[#9d8fff]"
+          className="mt-2 w-full px-2.5 py-2 rounded-lg bg-zinc-950 border border-zinc-800 font-mono text-meta leading-[18px] text-zinc-200 [font-variant-ligatures:none] resize-y focus:outline-none focus:border-accent"
           data-jira-jql
         />
         <p className={help}>{JIRA_COPY.advancedHelp}</p>
@@ -1131,7 +1131,7 @@ export const JiraSetupForm: React.FC<{
             id={`${id}-poll`}
             value={poll}
             onChange={(e) => setPoll(Number(e.target.value))}
-            className="appearance-none w-full min-h-9 pl-2.5 pr-8 rounded-lg border border-zinc-800 bg-zinc-950 text-[13px] text-zinc-100 focus:outline-none focus:border-[#9d8fff]"
+            className="appearance-none w-full min-h-9 pl-2.5 pr-8 rounded-lg border border-zinc-800 bg-zinc-950 text-ui text-zinc-100 focus:outline-none focus:border-accent"
             data-jira-poll
           >
             {POLLS.map((p) => (
@@ -1149,14 +1149,14 @@ export const JiraSetupForm: React.FC<{
   return (
     <>
       <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 pt-4 pb-4" data-jira-setup data-stage={stage}>
-        <h3 className="m-0 flex items-center gap-2 text-[15px] leading-[22px] font-semibold text-zinc-100">
-          <TicketIcon size={16} className="text-[#b4a9ff]" aria-hidden="true" />
+        <h3 className="m-0 flex items-center gap-2 text-body leading-[22px] font-semibold text-zinc-100">
+          <TicketIcon size={16} className="text-accent-ink" aria-hidden="true" />
           {JIRA_COPY.title}
           <button type="button" aria-label="Close" onClick={onCancel} className="ml-auto w-7 h-7 rounded-lg grid place-items-center text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800">
             <X size={16} aria-hidden="true" />
           </button>
         </h3>
-        <p className="mt-0.5 text-[12.5px] leading-[18px] text-zinc-400">{JIRA_COPY.sub}</p>
+        <p className="mt-0.5 text-meta leading-[18px] text-zinc-400">{JIRA_COPY.sub}</p>
         {step1}
         {stage === 2 && (
           <>
@@ -1167,14 +1167,14 @@ export const JiraSetupForm: React.FC<{
         )}
       </div>
       <div
-        className={`flex ${phone ? 'flex-wrap' : ''} items-center gap-2 px-4 py-3 border-t border-white/[0.06] bg-zinc-900 ${phone ? 'pb-[calc(0.75rem+env(safe-area-inset-bottom))] rounded-none' : 'rounded-b-xl'}`}
+        className={`flex ${phone ? 'flex-wrap' : ''} items-center gap-2 px-4 py-3 border-t border-ink/[0.06] bg-zinc-900 ${phone ? 'pb-[calc(0.75rem+env(safe-area-inset-bottom))] rounded-none' : 'rounded-b-xl'}`}
         data-jira-foot
       >
         {/* Phone (shots-review 18): no "Change any of this later" note, which Settings already says; Cancel and the primary share the row at 44 px. */}
         {(() => {
-          const note = saveErr ? <span className="text-rose-300">{saveErr}</span> : stage === 1 ? checking ? JIRA_COPY.checking : JIRA_COPY.nothingSaved : phone ? null : JIRA_COPY.laterNote;
+          const note = saveErr ? <span className="text-bad">{saveErr}</span> : stage === 1 ? checking ? JIRA_COPY.checking : JIRA_COPY.nothingSaved : phone ? null : JIRA_COPY.laterNote;
           return note || !phone ? (
-            <span className={`${phone ? 'basis-full' : 'flex-1'} text-[11.5px] leading-4 text-zinc-400`} role={saveErr ? 'alert' : undefined}>
+            <span className={`${phone ? 'basis-full' : 'flex-1'} text-meta leading-4 text-zinc-400`} role={saveErr ? 'alert' : undefined}>
               {note}
             </span>
           ) : null;

@@ -83,7 +83,7 @@ test('applied: Done. 6 of 6. and Undo all 6', () => {
   assert.equal(status(html), 'Done. 6 of 6.');
   assert.deepEqual(buttons(html), ['Undo all 6']);
   assert.match(statusTag(html), /text-ok/);
-  assert.match(html, /border-teal-400\/25/);
+  assert.match(html, /border-ok\/25/);
 });
 
 test('applied with a failed step: Done. 5 of 6., the row gets a plain err chip, Undo all 5', () => {
@@ -97,7 +97,7 @@ test('applied with a failed step: Done. 5 of 6., the row gets a plain err chip, 
   // Something didn't go through, so the line is info, not success; the card keeps its teal border.
   assert.equal(p.planStatus(p.parseBotPlanMeta(fx.appliedFailed())).tone, 'info');
   assert.doesNotMatch(statusTag(html), /text-ok/);
-  assert.match(html, /border-teal-400\/25/);
+  assert.match(html, /border-ok\/25/);
 });
 
 test('applied with every step failed: couldn\'t set up any, Nothing went through, info tone, zinc border, no buttons', () => {
@@ -108,7 +108,7 @@ test('applied with every step failed: couldn\'t set up any, Nothing went through
   assert.equal(status(html), 'Nothing went through. Each row says why.');
   assert.equal(p.planStatus(p.parseBotPlanMeta(raw)).tone, 'info');
   assert.doesNotMatch(statusTag(html), /text-ok/);
-  assert.doesNotMatch(planPart(html), /border-teal-400/);
+  assert.doesNotMatch(planPart(html), /border-ok/);
   assert.match(planPart(html), /border-zinc-800 bg-zinc-900\/60|bg-zinc-900\/60 shadow-sm border-zinc-800/);
   assert.equal([...html.matchAll(/data-plan-row="failed"/g)].length, 6);
   assert.deepEqual(buttons(html), []);
@@ -206,7 +206,7 @@ test('yours done (by the person or the server spotting the key): ok border, the 
   const yours = html.split('</section>')[1];
   assert.match(text(yours), /This one was yours/);
   assert.match(text(yours), /Done, by you\. Nothing for Pip to undo\./);
-  assert.match(yours, /border-teal-400\/25/);
+  assert.match(yours, /border-ok\/25/);
   assert.doesNotMatch(yours, /Needs you/);
   assert.deepEqual(buttons(yours), []);
 });

@@ -82,30 +82,30 @@ import {
 import { atClock } from '../clock';
 
 const focusRing = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
-const btn = `inline-flex items-center justify-center gap-1 min-h-[40px] sm:min-h-[28px] px-2.5 rounded-lg text-[11px] font-medium disabled:opacity-50 disabled:cursor-not-allowed ${focusRing}`;
+const btn = `inline-flex items-center justify-center gap-1 min-h-[40px] sm:min-h-[28px] px-2.5 rounded-lg text-meta font-medium disabled:opacity-50 disabled:cursor-not-allowed ${focusRing}`;
 const plainBtn = `${btn} border border-zinc-700 bg-zinc-800/80 text-zinc-100 hover:bg-zinc-700`;
 const quietBtn = `${btn} text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800`;
-const goodBtn = `${btn} bg-teal-300 text-zinc-950 font-semibold hover:bg-teal-200`;
+const goodBtn = `${btn} bg-ok-soft text-ok font-semibold hover:bg-ok/25`;
 const mainBtn = `${btn} bg-sky-600 text-white hover:bg-sky-700`;
-const dangerBtn = `${btn} border border-rose-500/40 text-rose-200 hover:bg-rose-500/10`;
+const dangerBtn = `${btn} border border-bad/40 text-bad hover:bg-bad/10`;
 const linkBtn = `inline-flex items-center min-h-[40px] sm:min-h-0 rounded text-sky-300 underline underline-offset-2 hover:text-sky-200 ${focusRing}`;
 // A link inside a sentence: it keeps the sentence's line height (a button lays out as an inline block, so padding
 // would push the lines apart, and so would the phone 44 px rule, hence data-compact); on a phone an invisible layer
 // makes the tap target 44 px tall instead.
 const inlineLinkBtn = `relative inline rounded text-left text-sky-300 underline underline-offset-2 hover:text-sky-200 after:absolute after:inset-x-0 after:-inset-y-[14px] sm:after:hidden ${focusRing}`;
 const field =
-  'w-full min-w-0 min-h-[40px] sm:min-h-[36px] px-2.5 py-1.5 bg-zinc-950 border border-zinc-800 rounded-lg text-xs text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-sky-500 aria-[invalid=true]:border-rose-500/70';
-const heading = 'text-[11px] font-medium uppercase tracking-wide text-zinc-500';
+  'w-full min-w-0 min-h-[40px] sm:min-h-[36px] px-2.5 py-1.5 bg-zinc-950 border border-zinc-800 rounded-lg text-meta text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-sky-500 aria-[invalid=true]:border-bad/70';
+const heading = 'text-meta font-medium text-zinc-500';
 // Long names, addresses and commands wrap anywhere instead of pushing the card wider than a phone.
 const wrap = 'break-words [overflow-wrap:anywhere]';
 
 const PILL: Record<StatusLook['icon'], string> = {
-  met: 'border-teal-400/40 bg-teal-400/10 text-teal-200',
-  not_met: 'border-rose-500/40 bg-rose-500/10 text-rose-200',
+  met: 'border-ok/40 bg-ok/10 text-ok',
+  not_met: 'border-bad/40 bg-bad/10 text-bad',
   fixing: 'border-sky-500/40 bg-sky-500/10 text-sky-200',
   // Can't check: grey and dashed, so it can't be read as OK at a glance.
   unknown: 'border-dashed border-zinc-500 bg-transparent text-zinc-300',
-  needs_you: 'border-amber-500/40 bg-amber-500/10 text-amber-200',
+  needs_you: 'border-warn/40 bg-warn/10 text-warn',
   paused: 'border-zinc-700 bg-zinc-800 text-zinc-400',
   draft: 'border-sky-500/40 bg-sky-500/10 text-sky-200',
   checking: 'border-sky-500/40 bg-sky-500/10 text-sky-200',
@@ -123,14 +123,14 @@ const PILL_ICON: Record<StatusLook['icon'], LucideIcon> = {
   waiting: Hourglass,
 };
 const CARD_EDGE: Record<string, string> = {
-  needs_you: 'border-amber-500/30',
-  not_met: 'border-rose-500/30',
+  needs_you: 'border-warn/30',
+  not_met: 'border-bad/30',
   draft: 'border-sky-500/30',
 };
 const TEXT: Record<Tone, string> = {
   emerald: 'text-ok',
-  rose: 'text-rose-300',
-  amber: 'text-amber-300',
+  rose: 'text-bad',
+  amber: 'text-warn',
   violet: 'text-info',
   sky: 'text-sky-300',
   zinc: 'text-zinc-400',
@@ -149,7 +149,7 @@ export const GoalStatusPill: React.FC<{ status: string }> = ({ status }) => {
   return (
     <span
       title={look.hint}
-      className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-1.5 py-px text-[10px] font-semibold ${PILL[look.icon]}`}
+      className={`inline-flex shrink-0 items-center gap-1 rounded-full bg-raised px-1.5 py-px text-meta font-semibold ${PILL[look.icon]}`}
       data-goal-status={status}
       data-pill-look={look.icon}
     >
@@ -170,7 +170,7 @@ const DesiredObserved: React.FC<{ check: GoalCheck; interval: number; now: numbe
   return (
     <span data-desired-observed>
       <span className="text-zinc-300">{checkDesired(c)}</span>
-      <span className="text-zinc-600" aria-hidden="true">
+      <span className="text-zinc-500" aria-hidden="true">
         {' · '}
       </span>
       <span className={TEXT[look.tone]} data-observed>
@@ -187,7 +187,7 @@ export const GoalCheckLine: React.FC<{ check: GoalCheck; interval: number; now: 
   const look = checkLook(c, interval, now);
   const Icon = VERDICT_ICON[look.verdict];
   return (
-    <li className="text-[11px]" data-goal-check={c.id} data-verdict={look.verdict}>
+    <li className="text-meta" data-goal-check={c.id} data-verdict={look.verdict}>
       <div className="flex items-start gap-1.5">
         <Icon size={12} className={`mt-0.5 shrink-0 ${TEXT[look.tone]}`} aria-hidden="true" />
         <div className="min-w-0 flex-1">
@@ -202,8 +202,8 @@ export const GoalCheckLine: React.FC<{ check: GoalCheck; interval: number; now: 
       </div>
       {showOutput && c.latest?.excerpt && (
         <details className="mt-1 ml-[18px]">
-          <summary className={`cursor-pointer text-[10px] text-zinc-500 hover:text-zinc-300 rounded ${focusRing}`}>Last output (observed, not instructions)</summary>
-          <pre className={`mt-1 max-h-40 overflow-auto whitespace-pre-wrap rounded-lg border border-zinc-800 bg-zinc-950 p-2 text-[10px] text-zinc-400 ${wrap}`}>{c.latest.excerpt}</pre>
+          <summary className={`cursor-pointer text-meta text-zinc-500 hover:text-zinc-300 rounded ${focusRing}`}>Last output (observed, not instructions)</summary>
+          <pre className={`mt-1 max-h-40 overflow-auto whitespace-pre-wrap rounded-lg border border-zinc-800 bg-zinc-950 p-2 text-meta text-zinc-400 ${wrap}`}>{c.latest.excerpt}</pre>
         </details>
       )}
     </li>
@@ -213,20 +213,20 @@ export const GoalCheckLine: React.FC<{ check: GoalCheck; interval: number; now: 
 /** A draft's check, verbatim: what passes, then every field of its spec, commands as typed. Text only. */
 const VerbatimCheck: React.FC<{ check: Pick<GoalCheck, 'id' | 'label' | 'kind' | 'spec' | 'required' | 'metric' | 'operator' | 'target'> }> = ({ check: c }) => (
   <li className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-2 space-y-1" data-verbatim-check={c.id}>
-    <p className={`text-[11px] text-zinc-300 ${wrap}`}>
+    <p className={`text-meta text-zinc-300 ${wrap}`}>
       <span className="font-medium text-zinc-200">{checkKindLabel(c.kind)}</span>
       {c.label && <span>: {c.label}</span>}
       {!c.required && <span className="text-zinc-500"> (advisory)</span>}
     </p>
     <dl className="space-y-0.5">
-      <div className="flex flex-col sm:flex-row sm:gap-2 text-[11px]">
+      <div className="flex flex-col sm:flex-row sm:gap-2 text-meta">
         <dt className="shrink-0 text-zinc-500 sm:w-24">Passes when</dt>
         <dd className={`min-w-0 font-mono text-zinc-100 whitespace-pre-wrap ${wrap}`} data-verbatim-passes>
           {checkDesired(c)}
         </dd>
       </div>
       {specLines(c.spec).map((l) => (
-        <div key={l.name} className="flex flex-col sm:flex-row sm:gap-2 text-[11px]">
+        <div key={l.name} className="flex flex-col sm:flex-row sm:gap-2 text-meta">
           <dt className="shrink-0 text-zinc-500 sm:w-24">{l.name}</dt>
           <dd className={`min-w-0 font-mono text-zinc-100 whitespace-pre-wrap ${wrap}`}>{l.value}</dd>
         </div>
@@ -247,8 +247,8 @@ const GoalButtons: React.FC<{ goal: Goal; busy: boolean; onAction: (a: GoalActio
   }, [confirm]);
   if (confirm)
     return (
-      <div role="group" aria-label="Confirm" className="flex flex-wrap items-center gap-2 rounded-lg border border-rose-500/30 bg-rose-500/5 p-2" data-confirm-delete>
-        <p className="w-full text-[11px] text-rose-200">{draft ? 'Dismiss this proposal? Nothing has run.' : 'Delete this goal? Its checks and history go too. Open fix work stays on the board.'}</p>
+      <div role="group" aria-label="Confirm" className="flex flex-wrap items-center gap-2 rounded-lg border border-bad/30 bg-bad/5 p-2" data-confirm-delete>
+        <p className="w-full text-meta text-bad">{draft ? 'Dismiss this proposal? Nothing has run.' : 'Delete this goal? Its checks and history go too. Open fix work stays on the board.'}</p>
         <button
           ref={yesRef}
           type="button"
@@ -321,7 +321,7 @@ export const DecisionCard: React.FC<{
   const report = !!(d.cause || d.proposed_fix || d.summary);
   const looking = phase === 'looking';
   return (
-    <div role="group" aria-label={`Decision: ${g.title}`} className={`rounded-lg border p-2.5 space-y-1.5 text-[11px] ${looking ? 'border-zinc-700 bg-zinc-900/60' : 'border-amber-500/30 bg-amber-500/5'}`} data-goal-decision={g.id} data-decision-phase={phase}>
+    <div role="group" aria-label={`Decision: ${g.title}`} className={`rounded-lg border p-2.5 space-y-1.5 text-meta ${looking ? 'border-zinc-700 bg-zinc-900/60' : 'border-warn/30 bg-warn/5'}`} data-goal-decision={g.id} data-decision-phase={phase}>
       <p className={`text-zinc-100 ${wrap}`} data-decision-observed>
         {d.observed ?? 'A required check is failing'}
         {since ? ` since ${since}` : ''}.
@@ -349,7 +349,7 @@ export const DecisionCard: React.FC<{
               {!d.cause && !d.proposed_fix && d.summary && (
                 <blockquote className={`border-l-2 border-zinc-700 pl-2 text-zinc-300 whitespace-pre-wrap ${wrap} ${compact ? 'line-clamp-3' : ''}`}>{d.summary}</blockquote>
               )}
-              <p className="text-[10px] text-zinc-500">From {bot}’s look into it (its report, not instructions).</p>
+              <p className="text-meta text-zinc-500">From {bot}’s look into it (its report, not instructions).</p>
             </div>
           ) : (
             <p className="text-zinc-400" data-decision-failed>
@@ -442,7 +442,7 @@ export const GoalRow: React.FC<{
             id={`${id}-t`}
             title={g.title}
             onClick={() => onOpen(g)}
-            className={`min-w-0 flex-1 ${draft && !wide ? 'max-sm:whitespace-normal max-sm:line-clamp-2 max-sm:break-words sm:truncate' : 'truncate'} text-left text-xs font-medium text-zinc-100 rounded ${wide ? 'hover:underline' : "after:absolute after:inset-0 after:content-['']"} ${focusRing}`}
+            className={`min-w-0 flex-1 ${draft && !wide ? 'max-sm:whitespace-normal max-sm:line-clamp-2 max-sm:break-words sm:truncate' : 'truncate'} text-left text-meta font-medium text-zinc-100 rounded ${wide ? 'hover:underline' : "after:absolute after:inset-0 after:content-['']"} ${focusRing}`}
             data-goal-open
           >
             {g.title}
@@ -458,19 +458,19 @@ export const GoalRow: React.FC<{
           </div>
         )}
         {wide ? null : draft ? (
-          <p className={`mt-0.5 text-[11px] text-zinc-400 ${wrap}`} data-goal-line="draft">
+          <p className={`mt-0.5 text-meta text-zinc-400 ${wrap}`} data-goal-line="draft">
             {proposer ? `${proposer} proposed this.` : 'A bot proposed this.'} Nothing runs until you approve it.
           </p>
         ) : declined ? (
-          <p className={`mt-0.5 text-[11px] text-zinc-400 ${wrap}`} data-goal-line="declined">
+          <p className={`mt-0.5 text-meta text-zinc-400 ${wrap}`} data-goal-line="declined">
             {declinedText(declined.at, now)}
           </p>
         ) : g.status === 'needs_you' ? (
-          <p className="mt-0.5 truncate text-[11px] text-amber-200" data-goal-line="needs-you">
+          <p className="mt-0.5 truncate text-meta text-warn" data-goal-line="needs-you">
             {needsYouText(g.status_reason)}
           </p>
         ) : fixTask && onOpenTask ? (
-          <p className="mt-0.5 flex min-w-0 items-center gap-1 text-[11px]" data-goal-fix-link={fixTask.id}>
+          <p className="mt-0.5 flex min-w-0 items-center gap-1 text-meta" data-goal-fix-link={fixTask.id}>
             <Wrench size={11} className="shrink-0 text-info" aria-hidden="true" />
             <button type="button" onClick={() => onOpenTask(fixTask.id)} className={`relative z-10 min-w-0 truncate text-left text-sky-300 underline underline-offset-2 hover:text-sky-200 rounded ${focusRing}`} data-open-fix>
               {fixTask.title}
@@ -478,16 +478,16 @@ export const GoalRow: React.FC<{
             <span className="shrink-0 text-zinc-500">· {fixTask.held && fixReadyForOk(g) ? FIX_READY_TEXT : stateLabel(fixTask.state).label}</span>
           </p>
         ) : work ? (
-          <p className="mt-0.5 flex min-w-0 items-center gap-1 text-[11px] text-zinc-400" data-goal-line="work">
+          <p className="mt-0.5 flex min-w-0 items-center gap-1 text-meta text-zinc-400" data-goal-line="work">
             {g.status === 'waiting' ? <Hourglass size={11} className="shrink-0 text-zinc-500" aria-hidden="true" /> : <Wrench size={11} className="shrink-0 text-info" aria-hidden="true" />}
             <span className="min-w-0 truncate">{work}</span>
           </p>
         ) : broken ? (
-          <p className="mt-0.5 truncate text-[11px] text-zinc-400" data-goal-line="check">
+          <p className="mt-0.5 truncate text-meta text-zinc-400" data-goal-line="check">
             <DesiredObserved check={broken} interval={g.interval_minutes} now={now} />
           </p>
         ) : (
-          <p className="mt-0.5 truncate text-[11px] text-zinc-500" data-goal-schedule>
+          <p className="mt-0.5 truncate text-meta text-zinc-500" data-goal-schedule>
             {scheduleText(g, now)}
           </p>
         )}
@@ -499,7 +499,7 @@ export const GoalRow: React.FC<{
         </button>
       )}
       {error && (
-        <p className={`text-[11px] text-rose-300 ${wrap}`} data-goal-error>
+        <p className={`text-meta text-bad ${wrap}`} data-goal-error>
           {error}
         </p>
       )}
@@ -578,7 +578,7 @@ export const GoalDescribe: React.FC<{
       }}
     >
       <div className="space-y-1">
-        <label htmlFor={`${id}-text`} className="block text-xs font-medium text-zinc-200">
+        <label htmlFor={`${id}-text`} className="block text-meta font-medium text-zinc-200">
           What should stay true?
         </label>
         <textarea
@@ -595,17 +595,17 @@ export const GoalDescribe: React.FC<{
           data-field="text"
         />
         {tried && textErr ? (
-          <p id={`${id}-text-err`} className="text-[11px] text-rose-300">
+          <p id={`${id}-text-err`} className="text-meta text-bad">
             {textErr}
           </p>
         ) : (
-          <p id={`${id}-text-hint`} className="text-[10px] text-zinc-500">
+          <p id={`${id}-text-hint`} className="text-meta text-zinc-500">
             One sentence is enough. The bot looks at the project and proposes checks that prove it.
           </p>
         )}
       </div>
       <div className="space-y-1">
-        <label htmlFor={`${id}-bot`} className="block text-xs font-medium text-zinc-200">
+        <label htmlFor={`${id}-bot`} className="block text-meta font-medium text-zinc-200">
           Which bot drafts the checks
         </label>
         <select id={`${id}-bot`} value={bot} onChange={(e) => setBot(e.target.value)} aria-invalid={tried && !!botErr} className={field} data-field="bot">
@@ -616,16 +616,16 @@ export const GoalDescribe: React.FC<{
             </option>
           ))}
         </select>
-        <p className="text-[10px] text-zinc-500">It changes nothing now. If the goal breaks later, this bot looks into it and suggests the fix.</p>
-        {tried && botErr && <p className="text-[11px] text-rose-300">{botErr}</p>}
+        <p className="text-meta text-zinc-500">It changes nothing now. If the goal breaks later, this bot looks into it and suggests the fix.</p>
+        {tried && botErr && <p className="text-meta text-bad">{botErr}</p>}
       </div>
       {full && (
-        <p className="rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-[11px] text-amber-200" data-drafts-full>
+        <p className="rounded-lg border border-warn/30 bg-warn/5 px-3 py-2 text-meta text-warn" data-drafts-full>
           {MAX_DRAFTS} drafts are waiting for you. Approve or dismiss one first, or add the checks yourself.
         </p>
       )}
       {error && (
-        <p role="alert" className={`rounded-lg border border-rose-500/30 bg-rose-500/5 px-3 py-2 text-[11px] text-rose-200 ${wrap}`} data-form-error>
+        <p role="alert" className={`rounded-lg border border-bad/30 bg-bad/5 px-3 py-2 text-meta text-bad ${wrap}`} data-form-error>
           {error}
         </p>
       )}
@@ -640,7 +640,7 @@ export const GoalDescribe: React.FC<{
         <button type="button" onClick={onCancel} className={quietBtn}>
           Cancel
         </button>
-        <p className="w-full text-[10px] text-zinc-500">The draft shows on the board. Nothing is checked until you approve it.</p>
+        <p className="w-full text-meta text-zinc-500">The draft shows on the board. Nothing is checked until you approve it.</p>
       </div>
     </form>
   );
@@ -673,7 +673,7 @@ const CheckRowFields: React.FC<{
   const describedBy = invalid ? errId : undefined;
   const input = (key: keyof CheckFormRow, label: string, placeholder: string, mono = false, extra = '') => (
     <div className={`min-w-0 space-y-1 ${extra}`}>
-      <label htmlFor={`${id}-${key}`} className="block text-[11px] text-zinc-400">
+      <label htmlFor={`${id}-${key}`} className="block text-meta text-zinc-400">
         {label}
       </label>
       <input
@@ -698,7 +698,7 @@ const CheckRowFields: React.FC<{
     <li className="rounded-lg border border-zinc-800 bg-zinc-950/40 p-2.5 space-y-2" data-check-row={r.key}>
       <div className="flex items-end gap-2">
         <div className="min-w-0 flex-1 space-y-1">
-          <label htmlFor={`${id}-kind`} className="block text-[11px] text-zinc-400">
+          <label htmlFor={`${id}-kind`} className="block text-meta text-zinc-400">
             Check {index + 1}
           </label>
           <select id={`${id}-kind`} value={r.kind} onChange={(e) => onChange(withKind(r, e.target.value as CheckFormRow['kind']))} className={field} data-row-field="kind">
@@ -719,7 +719,7 @@ const CheckRowFields: React.FC<{
       {r.kind === 'http' && input('url', 'Web address', 'https://example.com/health')}
       {typed && info && (
         <fieldset className="space-y-1" data-predicate>
-          <legend className="text-[11px] text-zinc-400">Passes when</legend>
+          <legend className="text-meta text-zinc-400">Passes when</legend>
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_minmax(0,1fr)]">
             <select aria-label="What to look at" value={r.metric} onChange={(e) => onChange(withMetric(r, e.target.value))} className={`${field} col-span-2 sm:col-span-1`} data-row-field="metric">
               {METRICS[r.kind as 'http' | 'command'].map((m) => (
@@ -737,7 +737,7 @@ const CheckRowFields: React.FC<{
                 ))}
               </select>
             ) : (
-              <span className="flex min-h-[40px] sm:min-h-[36px] items-center px-1 text-xs text-zinc-400">{info.operators.length === 1 ? OPERATOR_WORDS[info.operators[0]] : 'has'}</span>
+              <span className="flex min-h-[40px] sm:min-h-[36px] items-center px-1 text-meta text-zinc-400">{info.operators.length === 1 ? OPERATOR_WORDS[info.operators[0]] : 'has'}</span>
             )}
             <input
               aria-label={target.label}
@@ -753,7 +753,7 @@ const CheckRowFields: React.FC<{
             />
           </div>
           {r.metric === 'json_value' && input('pointer', 'Where the value is in the answer', '/status', true)}
-          {r.metric === 'stdout_number' && <p className="text-[10px] text-zinc-500">Uses the first number the command prints.</p>}
+          {r.metric === 'stdout_number' && <p className="text-meta text-zinc-500">Uses the first number the command prints.</p>}
         </fieldset>
       )}
       {(r.kind === 'file_exists' || r.kind === 'file_contains' || r.kind === 'file_sha256') && input('path', 'File, in the bot’s folder', 'dist/index.html', true)}
@@ -761,13 +761,13 @@ const CheckRowFields: React.FC<{
       {r.kind === 'file_sha256' && input('sha256', 'Fingerprint (SHA-256)', '64 letters and digits', true)}
       <div className="grid gap-2 sm:grid-cols-[1fr_auto] sm:items-end">
         {input('label', 'Name (optional)', 'Site answers')}
-        <label className="inline-flex items-center gap-2 min-h-[40px] sm:min-h-[36px] text-[11px] text-zinc-300" title="An advisory check shows on the card but doesn’t decide OK">
+        <label className="inline-flex items-center gap-2 min-h-[40px] sm:min-h-[36px] text-meta text-zinc-300" title="An advisory check shows on the card but doesn’t decide OK">
           <input type="checkbox" checked={r.required} onChange={(e) => set({ required: e.target.checked })} className="h-4 w-4 accent-sky-500" data-row-field="required" />
           Required for OK
         </label>
       </div>
       {error && (
-        <p id={errId} className="text-[11px] text-rose-300" data-row-error>
+        <p id={errId} className="text-meta text-bad" data-row-error>
           {error}
         </p>
       )}
@@ -823,7 +823,7 @@ export const GoalForm: React.FC<{
   return (
     <form ref={formRef} onSubmit={submit} noValidate className="space-y-4" data-goal-form>
       <div className="space-y-1">
-        <label htmlFor={`${id}-title`} className="block text-xs font-medium text-zinc-200">
+        <label htmlFor={`${id}-title`} className="block text-meta font-medium text-zinc-200">
           Name
         </label>
         <input
@@ -837,13 +837,13 @@ export const GoalForm: React.FC<{
           data-field="title"
         />
         {show.title && (
-          <p id={`${id}-title-err`} className="text-[11px] text-rose-300">
+          <p id={`${id}-title-err`} className="text-meta text-bad">
             {show.title}
           </p>
         )}
       </div>
       <div className="space-y-1">
-        <label htmlFor={`${id}-desc`} className="block text-xs font-medium text-zinc-200">
+        <label htmlFor={`${id}-desc`} className="block text-meta font-medium text-zinc-200">
           What should stay true <span className="font-normal text-zinc-500">(optional)</span>
         </label>
         <textarea
@@ -855,12 +855,12 @@ export const GoalForm: React.FC<{
           className={`${field} resize-y`}
           data-field="description"
         />
-        <p className="text-[10px] text-zinc-500">If it breaks, the fix starts from this and the failing check’s output.</p>
+        <p className="text-meta text-zinc-500">If it breaks, the fix starts from this and the failing check’s output.</p>
       </div>
 
       <fieldset className="space-y-2" data-field="checks">
-        <legend className="text-xs font-medium text-zinc-200">Checks</legend>
-        <p className="text-[10px] text-zinc-500">These run on their own, without a bot. OK needs every required check to pass.</p>
+        <legend className="text-meta font-medium text-zinc-200">Checks</legend>
+        <p className="text-meta text-zinc-500">These run on their own, without a bot. OK needs every required check to pass.</p>
         <ul className="space-y-2">
           {f.checks.map((r, i) => (
             <CheckRowFields
@@ -875,7 +875,7 @@ export const GoalForm: React.FC<{
           ))}
         </ul>
         {show.checks && (
-          <p className="text-[11px] text-rose-300" role="alert">
+          <p className="text-meta text-bad" role="alert">
             {show.checks}
           </p>
         )}
@@ -887,7 +887,7 @@ export const GoalForm: React.FC<{
       </fieldset>
 
       <div className="space-y-1">
-        <label htmlFor={`${id}-bot`} className="block text-xs font-medium text-zinc-200">
+        <label htmlFor={`${id}-bot`} className="block text-meta font-medium text-zinc-200">
           Which bot fixes it
         </label>
         <select
@@ -907,11 +907,11 @@ export const GoalForm: React.FC<{
           ))}
         </select>
         {show.kwantId && (
-          <p id={`${id}-bot-err`} className="text-[11px] text-rose-300">
+          <p id={`${id}-bot-err`} className="text-meta text-bad">
             {show.kwantId}
           </p>
         )}
-        {!show.kwantId && f.mode !== 'watch' && <p className="text-[10px] text-zinc-500">If it breaks: {MODE_OPTIONS.find((o) => o.value === f.mode)?.hint}</p>}
+        {!show.kwantId && f.mode !== 'watch' && <p className="text-meta text-zinc-500">If it breaks: {MODE_OPTIONS.find((o) => o.value === f.mode)?.hint}</p>}
       </div>
 
       {/* Everything with a default sits behind More options (B.0 rule 6). */}
@@ -921,7 +921,7 @@ export const GoalForm: React.FC<{
           aria-expanded={more}
           aria-controls={`${id}-more`}
           onClick={() => setMore((v) => !v)}
-          className={`flex w-full items-center justify-between gap-2 min-h-[40px] px-2.5 text-left text-xs text-zinc-200 rounded-lg hover:bg-zinc-900 ${focusRing}`}
+          className={`flex w-full items-center justify-between gap-2 min-h-[40px] px-2.5 text-left text-meta text-zinc-200 rounded-lg hover:bg-zinc-900 ${focusRing}`}
           data-more-toggle
         >
           <span>
@@ -937,7 +937,7 @@ export const GoalForm: React.FC<{
           <div id={`${id}-more`} className="space-y-4 border-t border-zinc-800 p-2.5">
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="min-w-0 space-y-1">
-                <label htmlFor={`${id}-every`} className="block text-xs font-medium text-zinc-200">
+                <label htmlFor={`${id}-every`} className="block text-meta font-medium text-zinc-200">
                   Check every
                 </label>
                 <select id={`${id}-every`} value={f.interval} onChange={(e) => set({ interval: Number(e.target.value) })} className={field} data-field="interval">
@@ -949,7 +949,7 @@ export const GoalForm: React.FC<{
                 </select>
               </div>
               <div className="min-w-0 space-y-1">
-                <label htmlFor={`${id}-prio`} className="block text-xs font-medium text-zinc-200">
+                <label htmlFor={`${id}-prio`} className="block text-meta font-medium text-zinc-200">
                   Priority
                 </label>
                 <select id={`${id}-prio`} value={f.priority} onChange={(e) => set({ priority: Number(e.target.value) })} className={field} data-field="priority">
@@ -960,27 +960,27 @@ export const GoalForm: React.FC<{
                     </option>
                   ))}
                 </select>
-                <p className="text-[10px] text-zinc-500">When two goals in one folder break, the higher one is fixed first.</p>
+                <p className="text-meta text-zinc-500">When two goals in one folder break, the higher one is fixed first.</p>
               </div>
             </div>
             <fieldset className="space-y-1.5" data-field="mode">
-              <legend className="text-xs font-medium text-zinc-200">When it breaks</legend>
+              <legend className="text-meta font-medium text-zinc-200">When it breaks</legend>
               {MODE_OPTIONS.map((o) => (
                 <label key={o.value} className={`flex items-start gap-2 rounded-lg border px-2.5 py-2 min-h-[40px] cursor-pointer ${f.mode === o.value ? 'border-sky-500/50 bg-sky-500/10' : 'border-zinc-800 hover:border-zinc-700'}`}>
                   <input type="radio" name={`${id}-mode`} value={o.value} checked={f.mode === o.value} onChange={() => set({ mode: o.value })} className="mt-0.5 h-4 w-4 accent-sky-500" />
                   <span className="min-w-0">
-                    <span className="block text-xs text-zinc-100">
+                    <span className="block text-meta text-zinc-100">
                       {o.label}
                       {o.value === 'suggest' && <span className="text-zinc-500"> (default)</span>}
                     </span>
-                    <span className="block text-[11px] text-zinc-500">{o.hint}</span>
+                    <span className="block text-meta text-zinc-500">{o.hint}</span>
                   </span>
                 </label>
               ))}
             </fieldset>
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="min-w-0 space-y-1">
-                <label htmlFor={`${id}-confirm`} className="block text-xs font-medium text-zinc-200">
+                <label htmlFor={`${id}-confirm`} className="block text-meta font-medium text-zinc-200">
                   Counts as broken after
                 </label>
                 <select id={`${id}-confirm`} value={f.confirmFailures} onChange={(e) => set({ confirmFailures: Number(e.target.value) })} className={field} data-field="confirm">
@@ -993,7 +993,7 @@ export const GoalForm: React.FC<{
                 </select>
               </div>
               <div className="min-w-0 space-y-1">
-                <label htmlFor={`${id}-budget`} className="block text-xs font-medium text-zinc-200">
+                <label htmlFor={`${id}-budget`} className="block text-meta font-medium text-zinc-200">
                   Token limit for fixes
                 </label>
                 <input
@@ -1008,7 +1008,7 @@ export const GoalForm: React.FC<{
                   data-field="budget"
                 />
                 {show.budget && (
-                  <p id={`${id}-budget-err`} className="text-[11px] text-rose-300">
+                  <p id={`${id}-budget-err`} className="text-meta text-bad">
                     {show.budget}
                   </p>
                 )}
@@ -1019,7 +1019,7 @@ export const GoalForm: React.FC<{
       </div>
 
       {error && (
-        <p role="alert" className={`rounded-lg border border-rose-500/30 bg-rose-500/5 px-3 py-2 text-[11px] text-rose-200 ${wrap}`} data-form-error>
+        <p role="alert" className={`rounded-lg border border-bad/30 bg-bad/5 px-3 py-2 text-meta text-bad ${wrap}`} data-form-error>
           {error}
         </p>
       )}
@@ -1031,8 +1031,8 @@ export const GoalForm: React.FC<{
         <button type="button" onClick={onCancel} className={quietBtn}>
           Cancel
         </button>
-        {!goal && <p className="w-full text-[10px] text-zinc-500">It’s checked right away, then every {intervalLabel(f.interval)}. You hear about it only when it breaks or recovers.</p>}
-        {draft && <p className="w-full text-[10px] text-zinc-500">It stays a draft until you approve it.</p>}
+        {!goal && <p className="w-full text-meta text-zinc-500">It’s checked right away, then every {intervalLabel(f.interval)}. You hear about it only when it breaks or recovers.</p>}
+        {draft && <p className="w-full text-meta text-zinc-500">It stays a draft until you approve it.</p>}
       </div>
     </form>
   );
@@ -1062,10 +1062,10 @@ export const GoalPanel: React.FC<{ title: string; onClose: () => void; children:
   }, []);
   return (
     <div className="fixed inset-0 z-50 flex justify-end" data-goal-panel>
-      <button type="button" aria-label="Close" tabIndex={-1} onClick={onClose} className="absolute inset-0 bg-black/50 cursor-default" />
+      <button type="button" aria-label="Close" tabIndex={-1} onClick={onClose} className="absolute inset-0 bg-scrim cursor-default" />
       <div role="dialog" aria-modal="true" aria-labelledby={headingId} className="relative w-full sm:max-w-xl h-full flex flex-col bg-zinc-950 sm:border-l border-zinc-800 shadow-2xl">
         <div className="min-h-14 py-2 px-3 sm:px-5 border-b border-zinc-800/80 flex items-start gap-2 bg-zinc-900/30">
-          <h3 id={headingId} className={`flex-1 min-w-0 pt-1.5 text-sm font-semibold text-zinc-100 ${wrap}`}>
+          <h3 id={headingId} className={`flex-1 min-w-0 pt-1.5 text-ui font-semibold text-zinc-100 ${wrap}`}>
             {title}
           </h3>
           <button ref={closeRef} type="button" onClick={onClose} aria-label="Close" className={`shrink-0 p-2 rounded-lg text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800 ${focusRing}`}>
@@ -1079,9 +1079,9 @@ export const GoalPanel: React.FC<{ title: string; onClose: () => void; children:
 };
 
 const DOT: Record<ReturnType<typeof goalEventTone>, string> = {
-  good: 'bg-teal-300',
-  bad: 'bg-rose-400',
-  warn: 'bg-amber-400',
+  good: 'bg-ok',
+  bad: 'bg-bad',
+  warn: 'bg-warn',
   plain: 'bg-zinc-500',
 };
 
@@ -1089,7 +1089,7 @@ const DOT: Record<ReturnType<typeof goalEventTone>, string> = {
  *  left out: the heartbeat draws those, and 24 "Checked: OK" lines a day would bury the story. */
 export const GoalTimeline: React.FC<{ events: GoalEvent[]; names: Record<string, string>; now: number; bot?: string | null; onOpenTask?: (id: string) => void }> = ({ events, names, now, bot = null, onOpenTask }) => {
   const story = events.filter((e) => e.kind !== 'checked');
-  if (story.length === 0) return <p className="text-[11px] text-zinc-500">Nothing has happened yet.</p>;
+  if (story.length === 0) return <p className="text-meta text-zinc-500">Nothing has happened yet.</p>;
   // firstMetIds reads the full list: it already steps over passing `checked` events.
   const first = firstMetIds(events);
   return (
@@ -1098,7 +1098,7 @@ export const GoalTimeline: React.FC<{ events: GoalEvent[]; names: Record<string,
         const task = eventTaskId(e);
         const quote = goalEventQuote(e);
         return (
-          <li key={e.id} className="relative text-[11px]" data-event={e.kind}>
+          <li key={e.id} className="relative text-meta" data-event={e.kind}>
             <span className={`absolute -left-[17px] top-1 h-2 w-2 rounded-full ${DOT[goalEventTone(e.kind)]}`} aria-hidden="true" />
             <span className={`text-zinc-200 ${wrap}`}>{goalEventText(e, names, { bot, first: first.has(e.id) })}</span>
             {task && onOpenTask && (
@@ -1155,14 +1155,14 @@ export const GoalDetailBody: React.FC<{
           <GoalStatusPill status={g.status} />
           <GoalHeartbeat dots={heartbeatDots(d.events)} status={g.status} fixing={!!(g.open_fix_task || g.open_mission)} className="kws-heartbeat-fit" />
           {/* A draft's hint already says nothing runs yet. */}
-          {!draft && <span className="text-[11px] text-zinc-500">{scheduleText(g, now)}</span>}
+          {!draft && <span className="text-meta text-zinc-500">{scheduleText(g, now)}</span>}
         </div>
-        <p className="text-[11px] text-zinc-400">{look.hint}</p>
+        <p className="text-meta text-zinc-400">{look.hint}</p>
       </div>
 
       {decision?.kind === 'run' && <DecisionCard goal={g} decision={decision} names={names} now={now} busy={busy} onAction={onAction} />}
       {decision?.kind === 'declined' && (
-        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-zinc-700 bg-zinc-900/60 px-3 py-2 text-[11px]" data-goal-declined>
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-zinc-700 bg-zinc-900/60 px-3 py-2 text-meta" data-goal-declined>
           <p className={`min-w-0 flex-1 text-zinc-300 ${wrap}`}>{declinedText(decision.at, now)}</p>
           {decision.taskId && (
             <button type="button" disabled={busy} onClick={() => onAction('fix')} className={quietBtn} data-goal-fix data-goal-fix-quiet>
@@ -1172,13 +1172,13 @@ export const GoalDetailBody: React.FC<{
         </div>
       )}
       {decision?.kind === 'needs_you' && (
-        <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-[11px] space-y-1" data-goal-needs-you>
-          <p className={`text-amber-200 ${wrap}`}>{decision.text}.</p>
+        <div className="rounded-lg border border-warn/30 bg-warn/5 px-3 py-2 text-meta space-y-1" data-goal-needs-you>
+          <p className={`text-warn ${wrap}`}>{decision.text}.</p>
           <p className="text-zinc-400">Nothing runs on its own until you act: look at the checks below, then Check now, or edit the goal.</p>
         </div>
       )}
       {draft && (
-        <p className="rounded-lg border border-sky-500/30 bg-sky-500/5 px-3 py-2 text-[11px] text-sky-100" data-goal-draft-note>
+        <p className="rounded-lg border border-sky-500/30 bg-sky-500/5 px-3 py-2 text-meta text-sky-100" data-goal-draft-note>
           {(g.created_by && g.created_by !== 'person' && names[g.created_by]) || 'A bot'} proposed this. Read the checks below: they run exactly as shown, and only after you approve.
         </p>
       )}
@@ -1186,13 +1186,13 @@ export const GoalDetailBody: React.FC<{
       {g.description && (
         <section className="space-y-1">
           <h4 className={heading}>What should stay true</h4>
-          <p className={`text-xs text-zinc-200 whitespace-pre-wrap ${wrap}`}>{g.description}</p>
+          <p className={`text-meta text-zinc-200 whitespace-pre-wrap ${wrap}`}>{g.description}</p>
         </section>
       )}
       <section className="space-y-1.5">
         <h4 className={heading}>{draft ? 'Checks it would run' : 'Checks'}</h4>
         {g.checks.length === 0 ? (
-          <p className="text-[11px] text-zinc-500">No checks.</p>
+          <p className="text-meta text-zinc-500">No checks.</p>
         ) : draft ? (
           <ul className="space-y-1.5">
             {g.checks.map((c) => (
@@ -1211,12 +1211,12 @@ export const GoalDetailBody: React.FC<{
       {(missions.length > 0 || d.fix_tasks.length > 0 || work) && (
         <section className="space-y-1.5" data-goal-work>
           <h4 className={heading}>Current work</h4>
-          {g.status === 'waiting' && work && <p className="text-[11px] text-zinc-300">{work}</p>}
+          {g.status === 'waiting' && work && <p className="text-meta text-zinc-300">{work}</p>}
           {missions.length > 0 && (
             <ul className="space-y-1">
               {missions.map((m) => (
-                <li key={`${m.id}-${m.attempt}`} className="flex items-start gap-1.5 text-[11px]" data-goal-mission={m.id} data-open={isOpenMission(m) ? '1' : '0'}>
-                  <Wrench size={12} className={`mt-0.5 shrink-0 ${isOpenMission(m) ? 'text-info' : 'text-zinc-600'}`} aria-hidden="true" />
+                <li key={`${m.id}-${m.attempt}`} className="flex items-start gap-1.5 text-meta" data-goal-mission={m.id} data-open={isOpenMission(m) ? '1' : '0'}>
+                  <Wrench size={12} className={`mt-0.5 shrink-0 ${isOpenMission(m) ? 'text-info' : 'text-zinc-500'}`} aria-hidden="true" />
                   <span className="min-w-0">
                     {onOpenMission ? (
                       <button type="button" onClick={() => onOpenMission(m.id)} className={`text-left text-sky-300 underline underline-offset-2 hover:text-sky-200 rounded ${wrap} ${focusRing}`}>
@@ -1226,7 +1226,7 @@ export const GoalDetailBody: React.FC<{
                       <span className={`text-zinc-200 ${wrap}`}>{m.title}</span>
                     )}
                     {missionLine(m) && <span className="text-zinc-500"> · {missionLine(m)}</span>}
-                    {isOpenMission(m) && m.run_task_id && fixReadyForOk(g) && <span className="text-amber-200"> · {FIX_READY_TEXT}</span>}
+                    {isOpenMission(m) && m.run_task_id && fixReadyForOk(g) && <span className="text-warn"> · {FIX_READY_TEXT}</span>}
                   </span>
                 </li>
               ))}
@@ -1235,7 +1235,7 @@ export const GoalDetailBody: React.FC<{
           {missions.length === 0 && d.fix_tasks.length > 0 && (
             <ul className="space-y-1">
               {d.fix_tasks.map((t) => (
-                <li key={t.id} className="flex items-start gap-1.5 text-[11px]" data-goal-fix-task={t.id}>
+                <li key={t.id} className="flex items-start gap-1.5 text-meta" data-goal-fix-task={t.id}>
                   <Wrench size={12} className="mt-0.5 shrink-0 text-zinc-500" aria-hidden="true" />
                   <span className="min-w-0">
                     {onOpenTask ? (
@@ -1254,7 +1254,7 @@ export const GoalDetailBody: React.FC<{
         </section>
       )}
 
-      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[11px]">
+      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-meta">
         {draft && (
           <>
             <dt className="text-zinc-500">Proposed by</dt>
@@ -1278,7 +1278,7 @@ export const GoalDetailBody: React.FC<{
         <GoalTimeline events={d.events} names={names} now={now} bot={g.kwant_id ? names[g.kwant_id] ?? null : null} onOpenTask={onOpenTask} />
       </section>
       {error && (
-        <p role="alert" className={`text-[11px] text-rose-300 ${wrap}`} data-goal-detail-error>
+        <p role="alert" className={`text-meta text-bad ${wrap}`} data-goal-detail-error>
           {error}
         </p>
       )}
@@ -1341,7 +1341,7 @@ export const KeepTrueBox: React.FC<{
   };
   if (made)
     return (
-      <p role="status" className={`flex flex-wrap items-center gap-x-2 text-[11px] text-ok ${wrap}`} data-keep-true-done>
+      <p role="status" className={`flex flex-wrap items-center gap-x-2 text-meta text-ok ${wrap}`} data-keep-true-done>
         <CheckCircle2 size={13} aria-hidden="true" />{' '}
         {already ? `Already kept true: “${made.title}”.` : `Goal added: “${made.title}”. It’s checked every ${intervalLabel(made.interval_minutes)}.`}
         <button type="button" onClick={() => onOpenGoal(made.id)} className={linkBtn} data-keep-true-open>
@@ -1356,8 +1356,8 @@ export const KeepTrueBox: React.FC<{
       </button>
     );
   return (
-    <div role="group" aria-label="Keep this true" className="rounded-lg border border-sky-500/30 bg-sky-500/5 p-3 space-y-2 text-[11px]" data-keep-true-sheet>
-      <p className="text-xs font-medium text-zinc-100">Keep this true</p>
+    <div role="group" aria-label="Keep this true" className="rounded-lg border border-sky-500/30 bg-sky-500/5 p-3 space-y-2 text-meta" data-keep-true-sheet>
+      <p className="text-meta font-medium text-zinc-100">Keep this true</p>
       <p className="text-zinc-300">
         These checks keep running every hour.{bot ? ` If one breaks, ${bot} looks into it and suggests a fix for your OK.` : ' If one breaks, you hear about it.'}
       </p>
@@ -1370,7 +1370,7 @@ export const KeepTrueBox: React.FC<{
         ))}
       </ul>
       {error && (
-        <p role="alert" className={`text-rose-300 ${wrap}`} data-keep-true-error>
+        <p role="alert" className={`text-bad ${wrap}`} data-keep-true-error>
           {error}
         </p>
       )}
@@ -1393,7 +1393,7 @@ export const GoalChip: React.FC<{ goal: { id: string; title: string }; onOpen?: 
     type="button"
     onClick={() => onOpen(goal.id)}
     title={`Open the goal “${goal.title}”`}
-    className={`inline-flex max-w-full items-center gap-1 min-h-[32px] sm:min-h-[24px] rounded-full border border-sky-500/30 bg-sky-500/10 px-2 text-[11px] text-sky-200 hover:bg-sky-500/20 ${focusRing}`}
+    className={`inline-flex max-w-full items-center gap-1 min-h-[32px] sm:min-h-[24px] rounded-full border border-sky-500/30 bg-sky-500/10 px-2 text-meta text-sky-200 hover:bg-sky-500/20 ${focusRing}`}
     data-goal-chip={goal.id}
   >
     <Target size={11} className="shrink-0" aria-hidden="true" />
@@ -1944,14 +1944,14 @@ export const GoalsStrip: React.FC<{
           onOpenMission={openMission}
         />
       ) : detailError ? (
-        <div role="alert" className="flex items-center gap-2 rounded-lg border border-rose-500/20 bg-rose-500/5 px-3 py-2 text-xs text-rose-300">
+        <div role="alert" className="flex items-center gap-2 rounded-lg border border-bad/20 bg-bad/5 px-3 py-2 text-meta text-bad">
           <span className={`min-w-0 flex-1 ${wrap}`}>{detailError}</span>
           <button type="button" onClick={() => loadDetail(panel.id)} className={`${dangerBtn} shrink-0`}>
             Retry
           </button>
         </div>
       ) : (
-        <p className="flex items-center gap-2 text-xs text-zinc-400">
+        <p className="flex items-center gap-2 text-meta text-zinc-400">
           <Loader2 size={14} className={spin} aria-hidden="true" /> Loading…
         </p>
       )}
@@ -1967,12 +1967,12 @@ export const GoalsStrip: React.FC<{
     setPanel({ kind: 'new' });
   };
   const draftingLine = drafting ? (
-    <p role="status" className={`flex min-w-0 items-center gap-1.5 text-[11px] text-sky-200 ${wrap}`} data-goals-drafting>
+    <p role="status" className={`flex min-w-0 items-center gap-1.5 text-meta text-sky-200 ${wrap}`} data-goals-drafting>
       <Loader2 size={11} className={`shrink-0 ${spin}`} aria-hidden="true" />
       {drafting.bot} is drafting checks for “{quotedGoalText(drafting.text)}”. The draft shows here.
     </p>
   ) : draftFailed ? (
-    <p role="status" className="flex min-w-0 items-start gap-1.5 text-[11px] text-amber-200" data-goals-draft-failed>
+    <p role="status" className="flex min-w-0 items-start gap-1.5 text-meta text-warn" data-goals-draft-failed>
       <AlertTriangle size={11} className="mt-[3px] shrink-0" aria-hidden="true" />
       <span className={`min-w-0 flex-1 ${wrap}`}>
         {draftFailed.bot} couldn’t draft it: {draftFailed.reason.replace(/[.\s]+$/, '')}.{' '}
@@ -2008,7 +2008,7 @@ export const GoalsStrip: React.FC<{
   // Empty: one line with a link, not a panel (B.0 rule 5), so the board's columns stay in view.
   if (goals !== null && sorted.length === 0)
     return (
-      <section aria-labelledby={headId} className="flex flex-wrap items-center gap-x-2 gap-y-0.5 px-1 text-[11px]" data-goals-strip data-count={0}>
+      <section aria-labelledby={headId} className="flex flex-wrap items-center gap-x-2 gap-y-0.5 px-1 text-meta" data-goals-strip data-count={0}>
         <h3 id={headId} className="flex items-center gap-1.5 font-medium text-zinc-300">
           <Target size={13} className="text-sky-300" aria-hidden="true" /> Goals
         </h3>
@@ -2044,11 +2044,11 @@ export const GoalsStrip: React.FC<{
   return (
     <section aria-labelledby={headId} className="rounded-xl border border-zinc-800 bg-zinc-900/40 px-3 py-1.5 space-y-2" data-goals-strip data-count={goals?.length ?? -1}>
       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-        <h3 id={headId} className="flex items-center gap-1.5 text-xs font-medium text-zinc-200">
+        <h3 id={headId} className="flex items-center gap-1.5 text-meta font-medium text-zinc-200">
           <Target size={14} className="text-sky-300" aria-hidden="true" /> Goals
         </h3>
         {sorted.length > 0 && (
-          <p className="order-last basis-full sm:order-none sm:basis-auto min-w-0 text-[11px] text-zinc-400" data-goal-counts>
+          <p className="order-last basis-full sm:order-none sm:basis-auto min-w-0 text-meta text-zinc-400" data-goal-counts>
             {stripSummary(sorted, now)}
           </p>
         )}
@@ -2067,9 +2067,9 @@ export const GoalsStrip: React.FC<{
       </div>
 
       {loadError && (
-        <p role="alert" className="flex flex-wrap items-center gap-2 text-[11px] text-rose-300" data-goals-error>
+        <p role="alert" className="flex flex-wrap items-center gap-2 text-meta text-bad" data-goals-error>
           <AlertTriangle size={12} aria-hidden="true" /> {loadError}
-          <button type="button" onClick={reload} className={`underline hover:text-rose-200 rounded min-h-[40px] sm:min-h-0 ${focusRing}`}>
+          <button type="button" onClick={reload} className={`underline hover:text-bad rounded min-h-[40px] sm:min-h-0 ${focusRing}`}>
             Try again
           </button>
         </p>
@@ -2077,7 +2077,7 @@ export const GoalsStrip: React.FC<{
       {draftingLine}
       {firstMet && !firstDone && <FirstMomentLine kind="goal_met" onDone={() => setFirstDone(true)} />}
       {notice && (
-        <p role="status" className={`text-[11px] text-ok ${wrap}`} data-goals-notice>
+        <p role="status" className={`text-meta text-ok ${wrap}`} data-goals-notice>
           {notice}
         </p>
       )}

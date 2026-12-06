@@ -52,13 +52,13 @@ export interface ComposioTileProps {
 const KEY_DEFAULT = 'https://dashboard.composio.dev';
 
 const btn =
-  'inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[30px] px-3 py-1 rounded-lg text-xs font-medium whitespace-nowrap transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400 motion-reduce:transition-none';
+  'inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[30px] px-3 py-1 rounded-lg text-meta font-medium whitespace-nowrap transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400 motion-reduce:transition-none';
 const quietBtn = `${btn} border border-zinc-700 bg-zinc-800/80 text-zinc-100 hover:bg-zinc-700 hover:border-zinc-600`;
 const primaryBtn = `${btn} border border-sky-600 bg-sky-600 text-white hover:bg-sky-700`;
-const roseBtn = `${btn} border border-zinc-700 bg-transparent text-rose-300 hover:bg-rose-500/10 hover:border-rose-500/40`;
-const roseFill = `${btn} border border-rose-500 bg-rose-600 text-white hover:bg-rose-700`;
+const roseBtn = `${btn} border border-zinc-700 bg-transparent text-bad hover:bg-bad/10 hover:border-bad/40`;
+const roseFill = `${btn} border border-bad bg-bad-soft text-bad hover:bg-bad/25`;
 const field =
-  'w-full min-h-[40px] px-3 py-1.5 bg-zinc-950 border border-zinc-700 rounded-[10px] text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-sky-400 focus:ring-[3px] focus:ring-sky-400/25';
+  'w-full min-h-[40px] px-3 py-1.5 bg-zinc-950 border border-zinc-700 rounded-[10px] text-ui text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-sky-400 focus:ring-[3px] focus:ring-sky-400/25';
 
 /** "Ann and Ben", or "Ann, Ben and 3 more" from three names on. */
 export function shortList(names: string[], joiner = 'and'): string {
@@ -205,12 +205,12 @@ export const ComposioTile: React.FC<ComposioTileProps> = (p) => {
 
   // ── Pieces ──
   const chip = refused ? (
-    <span className="px-1.5 py-px rounded-md border border-rose-500/40 bg-rose-500/10 text-[11px] text-rose-200" data-composio-chip="refused">
+    <span className="px-1.5 py-px rounded-md border border-bad/40 bg-bad/10 text-meta text-bad" data-composio-chip="refused">
       Key not accepted
     </span>
   ) : entry.added ? (
     <span
-      className={`px-1.5 py-px rounded-md border text-[11px] ${entry.enabled ? 'border-teal-400/30 bg-teal-400/10 text-teal-200' : 'border-zinc-700 text-zinc-300'}`}
+      className={`px-1.5 py-px rounded-md border text-meta ${entry.enabled ? 'border-ok/30 bg-ok/10 text-ok' : 'border-zinc-700 text-zinc-300'}`}
       data-composio-chip={entry.enabled ? 'on' : 'off'}
     >
       {entry.enabled ? 'Added · on' : 'Added · off'}
@@ -219,8 +219,8 @@ export const ComposioTile: React.FC<ComposioTileProps> = (p) => {
 
   const fact = (k: string, v: React.ReactNode, attr: string) => (
     <div className={p.phone ? 'space-y-0.5' : 'grid grid-cols-[120px_1fr] gap-3'} data-fact={attr}>
-      <dt className="text-xs text-zinc-400">{k}</dt>
-      <dd className="text-xs text-zinc-200 min-w-0">{v}</dd>
+      <dt className="text-meta text-zinc-400">{k}</dt>
+      <dd className="text-meta text-zinc-200 min-w-0">{v}</dd>
     </div>
   );
 
@@ -257,7 +257,7 @@ export const ComposioTile: React.FC<ComposioTileProps> = (p) => {
 
   const errorNext = (at: 'off' | 'remove' | 'switch') =>
     actionError?.at === at ? (
-      <p role="alert" className="text-xs text-rose-300" data-tile-error={at}>
+      <p role="alert" className="text-meta text-bad" data-tile-error={at}>
         {actionError.text}
       </p>
     ) : null;
@@ -302,7 +302,7 @@ export const ComposioTile: React.FC<ComposioTileProps> = (p) => {
           <div>
             <button
               type="button"
-              className="inline-flex items-center gap-1 min-h-[44px] sm:min-h-[28px] text-xs text-zinc-400 hover:text-zinc-200 rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
+              className="inline-flex items-center gap-1 min-h-[44px] sm:min-h-[28px] text-meta text-zinc-400 hover:text-zinc-200 rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
               aria-expanded={linkOpen}
               onClick={() => setLinkOpen((v) => !v)}
               data-composio-link-toggle
@@ -313,7 +313,7 @@ export const ComposioTile: React.FC<ComposioTileProps> = (p) => {
             {linkOpen && (
               <form onSubmit={submitLink} {...editorProps(!!(url.trim() || linkKey.trim()))} className="mt-2 space-y-3" aria-label="Add Composio with a link" noValidate data-composio-link-form>
                 <div className="space-y-1">
-                  <label htmlFor={`${id}-url`} className="block text-xs font-medium text-zinc-200">
+                  <label htmlFor={`${id}-url`} className="block text-meta font-medium text-zinc-200">
                     Composio MCP URL
                   </label>
                   <input
@@ -329,18 +329,18 @@ export const ComposioTile: React.FC<ComposioTileProps> = (p) => {
                     aria-invalid={linkError ? true : undefined}
                     aria-describedby={`${id}-url-h${linkError ? ` ${id}-url-err` : ''}`}
                   />
-                  <p id={`${id}-url-h`} className="text-[11px] text-zinc-400">
+                  <p id={`${id}-url-h`} className="text-meta text-zinc-400">
                     From your Composio dashboard. It has to be an https address on composio.dev.
                   </p>
                 </div>
                 <div className="space-y-1">
-                  <label htmlFor={`${id}-lkey`} className="block text-xs font-medium text-zinc-200">
+                  <label htmlFor={`${id}-lkey`} className="block text-meta font-medium text-zinc-200">
                     API key <span className="font-normal text-zinc-400">(optional)</span>
                   </label>
                   <input id={`${id}-lkey`} className={field} type="password" autoComplete="off" value={linkKey} onChange={(e) => setLinkKey(e.target.value)} />
                 </div>
                 {linkError && (
-                  <p id={`${id}-url-err`} role="alert" className="px-3 py-2 rounded-lg border border-rose-500/40 bg-rose-500/10 text-xs text-rose-200">
+                  <p id={`${id}-url-err`} role="alert" className="px-3 py-2 rounded-lg border border-bad/40 bg-bad/10 text-meta text-bad">
                     {linkError}
                   </p>
                 )}
@@ -360,8 +360,8 @@ export const ComposioTile: React.FC<ComposioTileProps> = (p) => {
       );
   } else if (open === 'remove') {
     body = (
-      <div role="alert" className="px-3 py-2.5 rounded-xl border border-rose-500/40 bg-rose-500/10 space-y-2.5" data-composio-remove-ask>
-        <p className="text-xs text-rose-100">{removeQuestion(usedBy, apps)}</p>
+      <div role="alert" className="px-3 py-2.5 rounded-xl border border-bad/40 bg-bad/10 space-y-2.5" data-composio-remove-ask>
+        <p className="text-meta text-bad">{removeQuestion(usedBy, apps)}</p>
         <div className={actionsGrid}>
           <button type="button" className={roseFill} onClick={remove} disabled={busy === 'remove'} data-composio-remove-yes>
             {busy === 'remove' && spin} Remove Composio
@@ -378,7 +378,7 @@ export const ComposioTile: React.FC<ComposioTileProps> = (p) => {
     const what = apps.length ? shortList(apps, 'or') : 'its apps';
     body = (
       <div className="space-y-3">
-        <p role="alert" className="px-3 py-2 rounded-lg border border-rose-500/40 bg-rose-500/10 text-xs text-rose-200" data-composio-refused>
+        <p role="alert" className="px-3 py-2 rounded-lg border border-bad/40 bg-bad/10 text-meta text-bad" data-composio-refused>
           Composio didn’t accept the saved key, so {who} can’t use {what} right now. Paste a new key to fix it.
         </p>
         {keyField('replace')}
@@ -393,7 +393,7 @@ export const ComposioTile: React.FC<ComposioTileProps> = (p) => {
     body = (
       <div className="space-y-3">
         {open === 'switchKey' && (
-          <p className="flex items-start gap-2 px-3 py-2 rounded-lg border border-sky-400/30 bg-sky-500/10 text-xs text-sky-100" data-composio-switch-needs-key>
+          <p className="flex items-start gap-2 px-3 py-2 rounded-lg border border-sky-400/30 bg-sky-500/10 text-meta text-sky-100" data-composio-switch-needs-key>
             <Info size={14} className="mt-px shrink-0" aria-hidden="true" />
             The one-key setup needs your Composio API key. The apps you already connected stay connected.
           </p>
@@ -406,7 +406,7 @@ export const ComposioTile: React.FC<ComposioTileProps> = (p) => {
       <div className="space-y-2">
         {urlMode && entry.can_switch && (
           <div className="px-3 py-2.5 rounded-xl border border-sky-400/30 bg-sky-500/10 space-y-2" data-composio-switch>
-            <p className="flex items-start gap-2 text-xs text-sky-100">
+            <p className="flex items-start gap-2 text-meta text-sky-100">
               <Info size={14} className="mt-px shrink-0" aria-hidden="true" />
               Switch to the one-key setup to connect apps right here. Your bots then find any app by themselves, and the apps you already connected stay connected.
             </p>
@@ -430,15 +430,15 @@ export const ComposioTile: React.FC<ComposioTileProps> = (p) => {
   }
 
   return (
-    <li ref={cardRef} className="rounded-xl border border-zinc-800 bg-[#181335] p-4 space-y-3 scroll-mt-4" aria-labelledby={`${id}-n`} data-catalog={entry.id} data-composio-tile={open !== 'none' ? open : refused ? 'refused' : urlMode ? 'url' : entry.added ? (entry.enabled ? 'on' : 'off') : 'new'}>
+    <li ref={cardRef} className="rounded-xl border border-zinc-800 bg-raised p-4 space-y-3 scroll-mt-4" aria-labelledby={`${id}-n`} data-catalog={entry.id} data-composio-tile={open !== 'none' ? open : refused ? 'refused' : urlMode ? 'url' : entry.added ? (entry.enabled ? 'on' : 'off') : 'new'}>
       <div className="space-y-1">
         <div className="flex flex-wrap items-center gap-2">
-          <h4 id={`${id}-n`} className="text-[15px] font-semibold text-zinc-100">
+          <h4 id={`${id}-n`} className="text-body font-semibold text-zinc-100">
             Composio
           </h4>
           {chip}
         </div>
-        <p className="text-xs text-zinc-300">Gmail and hundreds more apps. Your bots find the app they need by themselves.</p>
+        <p className="text-meta text-zinc-300">Gmail and hundreds more apps. Your bots find the app they need by themselves.</p>
       </div>
 
       {entry.added && (
@@ -450,7 +450,7 @@ export const ComposioTile: React.FC<ComposioTileProps> = (p) => {
                 down ? (
                   <span className="flex flex-wrap items-center gap-x-2">
                     Couldn’t reach Composio to list them.
-                    <button type="button" className="inline-flex items-center min-h-[44px] sm:min-h-[20px] text-xs font-medium text-sky-300 hover:underline rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400" onClick={() => p.onChanged?.()} data-composio-retry>
+                    <button type="button" className="inline-flex items-center min-h-[44px] sm:min-h-[20px] text-meta font-medium text-sky-300 hover:underline rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400" onClick={() => p.onChanged?.()} data-composio-retry>
                       Try again
                     </button>
                   </span>
@@ -466,14 +466,14 @@ export const ComposioTile: React.FC<ComposioTileProps> = (p) => {
       )}
 
       {notice && (
-        <p role="status" className="px-3 py-2 rounded-lg border border-teal-400/30 bg-teal-400/10 text-xs text-teal-100" data-composio-notice>
+        <p role="status" className="px-3 py-2 rounded-lg border border-ok/30 bg-ok/10 text-meta text-ok" data-composio-notice>
           {notice}
         </p>
       )}
 
       {body}
 
-      <p className="flex items-start gap-2 text-[11px] text-zinc-400" data-composio-footer>
+      <p className="flex items-start gap-2 text-meta text-zinc-400" data-composio-footer>
         <Lock size={12} className="mt-px shrink-0" aria-hidden="true" />
         Your app sign-ins stay on Composio’s servers, not in this app’s vault.
       </p>

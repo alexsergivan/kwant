@@ -134,7 +134,7 @@ export const DropLayer: React.FC<DropLayerProps> = ({ phase, card, single, bots,
                 <div className="kw-dd-wont" data-drop-warning>
                   {card.wont.map((w) => (
                     <div key={w}>
-                      <AlertTriangle size={13} aria-hidden="true" className="shrink-0 mt-[2px] text-amber-300" />
+                      <AlertTriangle size={13} aria-hidden="true" className="shrink-0 mt-[2px] text-warn" />
                       <span>{w}</span>
                     </div>
                   ))}

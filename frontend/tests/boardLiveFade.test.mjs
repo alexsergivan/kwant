@@ -76,7 +76,7 @@ test('the fade itself (14c): 32 px on each side that can still scroll, phones on
   const phone = css.slice(css.indexOf('@media (max-width: 767px)'));
   assert.match(phone, /\.kw-scroll-row\[data-at-start='false'\]\s*\{\s*--kw-fade-l: 32px;/);
   assert.match(phone, /\.kw-scroll-row\[data-at-end='false'\]\s*\{\s*--kw-fade-r: 32px;/);
-  assert.match(phone, /\.kw-scroll-row:is\(\[data-at-start='false'\], \[data-at-end='false'\]\)\s*\{[^}]*mask-image: linear-gradient\(to right, transparent, #000 var\(--kw-fade-l\), #000 calc\(100% - var\(--kw-fade-r\)\), transparent\)/);
+  assert.match(phone, /\.kw-scroll-row:is\(\[data-at-start='false'\], \[data-at-end='false'\]\)\s*\{[^}]*mask-image: linear-gradient\(to right, transparent, rgb\(var\(--kw-black\)\) var\(--kw-fade-l\), rgb\(var\(--kw-black\)\) calc\(100% - var\(--kw-fade-r\)\), transparent\)/);
   // Nothing masks a row that fits (both sides "true")
   assert.doesNotMatch(phone.slice(0, phone.indexOf(':is(')), /\.kw-scroll-row \{[^}]*mask-image/);
 });

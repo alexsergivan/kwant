@@ -33,11 +33,11 @@ export const DevModeSuggestion: React.FC<{ spaceName: string; state: DevModeStat
           <Code size={15} aria-hidden="true" />
         </span>
         <div className="min-w-0 flex-1">
-          <p id="dv-sug-title" className="text-xs font-medium text-zinc-100 truncate" title={title}>
+          <p id="dv-sug-title" className="text-meta font-medium text-zinc-100 truncate" title={title}>
             {spaceName} has code: <span className="font-mono">{r.repo}</span>
             {more > 0 ? ` and ${more} more` : ''}
           </p>
-          <p className="text-[11.5px] text-zinc-400 truncate">{phone ? SUGGEST_SUB_PHONE : SUGGEST_SUB}</p>
+          <p className="text-meta text-zinc-400 truncate">{phone ? SUGGEST_SUB_PHONE : SUGGEST_SUB}</p>
         </div>
       </div>
       <div className={`flex items-center gap-2 ${phone ? 'mt-2 justify-end' : ''}`}>
