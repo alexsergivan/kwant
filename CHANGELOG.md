@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Changed
+- `kwnt --help`, `kwnt serve --help` and `kwnt agents --help` say "kwant" and "bots" instead of "Kwants" and "kwants" (#1221)
+
 ### Fixed
 - Linux app: dictation can use the microphone, for the kwant on this computer
 - Linux app: the AppImage plays sounds, and no longer prints GStreamer errors
