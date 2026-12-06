@@ -185,7 +185,7 @@ HUF, JPY, CAD or AUD), {\"type\": \"people\", \"max\": 1-60} (players picked fro
   answer {\"collection\": c, \"against\": \"secrets.<group>\"}: guesses checked against a secret group; c has write server, read mine \
 and a text field \"text\" (plus an int field \"q\", min 0, max items-1, when the group has more than one item).
   reveal {\"secrets\": [groups], \"collections\": [after_reveal collections]}. timer {\"seconds\": 5-3600}. turns {\"order\": \"join\" \
-or \"shuffled\"}. draw {} (each guest draws another guest; needs 3 guests).
+or \"shuffled\"}; add \"gate\": true to let only the player whose turn it is put, answer or vote. draw {} (each guest draws another guest; needs 3 guests).
   split {\"collection\": c}: shared costs. Usually remix the split kit instead; use this only inside a bigger custom app. c has write \
 server, read everyone and the fields \"amount\" (money), \"paid_by\" (people, max 1), \"split\" (people) and optionally \"what\" (text). \
 Guests send split_add {amount, split, paid_by?, what?, id?}, settle {from, to, cents} and undo_paid {payment_id} (whoever marked a \
@@ -852,27 +852,7 @@ async fn check(state: &AppState, scope: &SelfScope, args: &Value) -> ToolResult 
                  the reveal.",
                 done.join(", ")
             );
-            // An edit of a live app goes live by itself once it passed (plan.md section 7); the
-            // person can roll it back with one tap on the card
-            let live = versions::list(state, &code).await.ok().and_then(|(_, live)| live);
-            match live {
-                Some(old) if old != version => match versions::go_live(state, &code, version).await {
-                    Ok(()) => (
-                        format!(
-                            "{tried} It's live now in place of version {old}: guests see the change on their next screen, and the \
-                             person can go back to version {old} with Roll back, under Versions on the app's card. Tell the person in \
-                             one line what changed, in their words."
-                        ),
-                        false,
-                    ),
-                    Err(e) => fail(format!(
-                        "{tried} But it couldn't go live: {} Guests stay on version {old}. Tell the person in one plain line that the \
-                         change didn't go through.",
-                        e.message
-                    )),
-                },
-                _ => (format!("{tried} Next, call pocket_make with {publish_next}."), false),
-            }
+            go_live_after_check(state, &code, version, &tried, &publish_next).await
         }
         Err(report) => {
             if let Err(e) = versions::set_check(state, &code, version, versions::FAILED, Some(&report)).await {
@@ -893,6 +873,45 @@ async fn check(state: &AppState, scope: &SelfScope, args: &Value) -> ToolResult 
             ))
         }
     }
+}
+
+/// The answer after a passed check (`tried` says what passed). An edit of a live app goes live by
+/// itself (plan.md section 7; the person can roll it back with one tap on the card), but only while
+/// the live version is still the one it was drafted from: a check never undoes the person's Roll
+/// back or replaces a newer live version (made-live-keeps-rollback). Public for the tests.
+pub async fn go_live_after_check(state: &AppState, code: &str, version: i64, tried: &str, publish_next: &str) -> (String, bool) {
+    match versions::go_live_if_unchanged(state, code, version).await {
+        Ok(versions::AutoLive::Replaced(old)) => (
+            format!(
+                "{tried} It's live now in place of version {old}: guests see the change on their next screen, and the person can go \
+                 back to version {old} with Roll back, under Versions on the app's card. Tell the person in one line what changed, in \
+                 their words."
+            ),
+            false,
+        ),
+        Ok(versions::AutoLive::LiveMoved(live)) => (format!("{tried} {}", live_moved_line(version, live)), false),
+        Ok(versions::AutoLive::NothingLive) => (format!("{tried} Next, call pocket_make with {publish_next}."), false),
+        Err(e) => {
+            let stay = match state.db.pocket_app_live_version(code).await {
+                Ok(Some(old)) => format!("Guests stay on version {old}."),
+                _ => "Nothing new is live.".to_string(),
+            };
+            fail(format!(
+                "{tried} But it couldn't go live: {} {stay} Tell the person in one plain line that the change didn't go through.",
+                e.message
+            ))
+        }
+    }
+}
+
+/// The one line a passed check adds when the live version changed since the draft (Mira's
+/// copy-check.md, made-live-keeps-rollback).
+pub fn live_moved_line(version: i64, live: i64) -> String {
+    format!(
+        "But the live version changed since version {version} was drafted (version {live} is live now, after a roll back or a newer \
+         edit), so nothing went live. Tell the person in one plain line that version {version} passed its check but isn't live, and \
+         publish it only if they ask for this change again."
+    )
 }
 
 async fn publish(state: &AppState, scope: &SelfScope, args: &Value) -> ToolResult {

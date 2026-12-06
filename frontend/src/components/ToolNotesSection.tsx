@@ -38,16 +38,16 @@ export function noteProblem(e: unknown, fallback: string): string {
   return fallback;
 }
 const focusRing = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
-const btn = `inline-flex items-center justify-center gap-1.5 rounded-lg text-xs font-medium transition-colors disabled:opacity-50 ${focusRing}`;
+const btn = `inline-flex items-center justify-center gap-1.5 rounded-lg text-meta font-medium transition-colors disabled:opacity-50 ${focusRing}`;
 const quietBtn = `${btn} min-h-[30px] px-2.5 border border-zinc-700 bg-zinc-800/80 text-zinc-100 hover:bg-zinc-700 hover:border-zinc-600`;
 const ghostBtn = `${btn} min-h-[30px] px-2.5 text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100`;
 const iconBtn = `${btn} h-[30px] w-[30px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100`;
 const primaryBtn = `${btn} min-h-[30px] px-3 bg-sky-500 text-zinc-950 hover:bg-sky-400`;
 
 const KIND_TAG: Record<ToolNoteKind | 'fixed', string> = {
-  broke: 'text-rose-300 border-rose-300/35 bg-rose-300/[0.08]',
-  tip: 'text-teal-200 border-teal-400/30 bg-teal-400/[0.08]',
-  missing: 'text-info border-[#9d8fff]/35 bg-[#9d8fff]/[0.08]',
+  broke: 'text-bad border-bad/35 bg-bad/[0.08]',
+  tip: 'text-ok border-ok/30 bg-ok/[0.08]',
+  missing: 'text-info border-accent/35 bg-accent/[0.08]',
   fixed: 'text-zinc-400 border-zinc-700 bg-transparent',
 };
 const KIND_ICON: Record<ToolNoteKind | 'fixed', React.ReactNode> = {
@@ -58,14 +58,14 @@ const KIND_ICON: Record<ToolNoteKind | 'fixed', React.ReactNode> = {
 };
 
 const KindTag: React.FC<{ kind: ToolNoteKind | 'fixed' }> = ({ kind }) => (
-  <span className={`inline-flex items-center gap-1 h-5 px-1.5 rounded-md border text-[11px] font-semibold ${KIND_TAG[kind]}`} data-note-kind={kind}>
+  <span className={`inline-flex items-center gap-1 h-5 px-1.5 rounded-md border text-meta font-semibold ${KIND_TAG[kind]}`} data-note-kind={kind}>
     {KIND_ICON[kind]}
     {kind === 'fixed' ? 'Fixed' : KIND_LABEL[kind]}
   </span>
 );
 
 const ToolChip: React.FC<{ n: ToolNote }> = ({ n }) => (
-  <code className={`inline-flex items-center px-1.5 h-5 rounded-md border border-zinc-800 bg-zinc-900 font-mono text-xs break-all ${n.removed ? 'text-zinc-500' : 'text-zinc-200'}`}>
+  <code className={`inline-flex items-center px-1.5 h-5 rounded-md border border-zinc-800 bg-zinc-900 font-mono text-meta break-all ${n.removed ? 'text-zinc-500' : 'text-zinc-200'}`}>
     {toolLabel(n)}
     {n.removed && <span className="ml-1 font-sans">(removed)</span>}
   </code>
@@ -79,7 +79,7 @@ const WhoLine: React.FC<{ n: ToolNote }> = ({ n }) =>
     <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5">
       {n.bots.map((b) => (
         <span key={b.id} className="inline-flex items-center gap-1 font-medium text-zinc-300">
-          <span aria-hidden="true" className="inline-grid place-items-center h-3.5 w-3.5 rounded-full bg-[#9d8fff]/25 text-[9px] font-bold text-sky-200">
+          <span aria-hidden="true" className="inline-grid place-items-center h-3.5 w-3.5 rounded-full bg-accent/25 text-meta font-bold text-sky-200">
             {b.name.charAt(0).toUpperCase()}
           </span>
           {b.name}
@@ -125,7 +125,7 @@ const KindSwitch: React.FC<{ value: ToolNoteKind; onChange: (k: ToolNoteKind) =>
           onClick={() => onChange(k)}
           onKeyDown={(e) => move(e, i)}
           data-kind-option={k}
-          className={`${phone ? 'min-h-[44px]' : 'min-h-[30px]'} px-2.5 text-xs ${i ? 'border-l border-zinc-700' : ''} ${
+          className={`${phone ? 'min-h-[44px]' : 'min-h-[30px]'} px-2.5 text-meta ${i ? 'border-l border-zinc-700' : ''} ${
             value === k ? 'bg-surface-overlay text-zinc-50' : 'text-zinc-300 hover:bg-zinc-800'
           } focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-sky-500`}
         >
@@ -202,7 +202,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ note, connections = [], 
       {!note && (
         <div className="flex flex-wrap gap-2">
           <div className="min-w-0 basis-40 flex-1 space-y-1">
-            <label htmlFor={`${id}-srv`} className="block text-[11px] font-medium text-zinc-300">
+            <label htmlFor={`${id}-srv`} className="block text-meta font-medium text-zinc-300">
               Tool
             </label>
             <select
@@ -210,7 +210,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ note, connections = [], 
               autoFocus
               value={server}
               onChange={(e) => setServer(e.target.value)}
-              className={`w-full min-h-[36px] px-2 bg-zinc-950 border border-zinc-800 rounded-lg text-xs text-zinc-100 focus:outline-none focus:border-sky-500 ${tall}`}
+              className={`w-full min-h-[36px] px-2 bg-zinc-950 border border-zinc-800 rounded-lg text-meta text-zinc-100 focus:outline-none focus:border-sky-500 ${tall}`}
             >
               {connections.map((c) => (
                 <option key={c} value={c}>
@@ -221,7 +221,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ note, connections = [], 
             </select>
           </div>
           <div className="min-w-0 basis-40 flex-[2] space-y-1">
-            <label htmlFor={`${id}-tool`} className="block text-[11px] font-medium text-zinc-300">
+            <label htmlFor={`${id}-tool`} className="block text-meta font-medium text-zinc-300">
               Tool name {server !== BUILTIN && <span className="font-normal text-zinc-400">(optional)</span>}
             </label>
             <input
@@ -232,7 +232,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ note, connections = [], 
               autoComplete="off"
               spellCheck={false}
               placeholder={server === BUILTIN ? 'bash' : 'create_pull_request'}
-              className={`w-full min-h-[36px] px-2.5 bg-zinc-950 border border-zinc-800 rounded-lg font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-sky-500 ${tall}`}
+              className={`w-full min-h-[36px] px-2.5 bg-zinc-950 border border-zinc-800 rounded-lg font-mono text-meta text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-sky-500 ${tall}`}
             />
           </div>
         </div>
@@ -256,9 +256,9 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ note, connections = [], 
           placeholder="What should the next bot know about this tool?"
           aria-describedby={`${id}-c ${id}-e`}
           aria-invalid={error ? true : undefined}
-          className="block w-full resize-y min-h-[64px] px-3 pt-2.5 pb-6 bg-zinc-950 border border-zinc-700 rounded-lg text-[13.5px] leading-normal text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-sky-500"
+          className="block w-full resize-y min-h-[64px] px-3 pt-2.5 pb-6 bg-zinc-950 border border-zinc-700 rounded-lg text-ui leading-normal text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-sky-500"
         />
-        <span id={`${id}-c`} className={`absolute right-2.5 bottom-1.5 text-[11px] tabular-nums ${length > NOTE_TEXT_MAX ? 'text-rose-300' : 'text-zinc-400'}`} aria-live="off">
+        <span id={`${id}-c`} className={`absolute right-2.5 bottom-1.5 text-meta tabular-nums ${length > NOTE_TEXT_MAX ? 'text-bad' : 'text-zinc-400'}`} aria-live="off">
           {length} / {NOTE_TEXT_MAX}
         </span>
       </div>
@@ -273,7 +273,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ note, connections = [], 
           </button>
         </div>
       </div>
-      <p id={`${id}-e`} role="alert" className="text-xs text-rose-300 empty:hidden">
+      <p id={`${id}-e`} role="alert" className="text-meta text-bad empty:hidden">
         {error}
       </p>
     </div>
@@ -314,7 +314,7 @@ const RowMenu: React.FC<{ n: ToolNote; onClose: () => void; onWhere?: () => void
     window.addEventListener('pointerdown', down);
     return () => window.removeEventListener('pointerdown', down);
   }, [onClose]);
-  const item = `w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-xs hover:bg-zinc-800 focus-visible:bg-zinc-800 ${focusRing}`;
+  const item = `w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-meta hover:bg-zinc-800 focus-visible:bg-zinc-800 ${focusRing}`;
   return (
     <div ref={ref} role="menu" aria-label={`Actions for ${toolLabel(n)}`} className="absolute right-0 top-full mt-1 z-30 w-56 rounded-xl border border-zinc-700 bg-zinc-900 p-1.5 shadow-xl shadow-black/40">
       {onWhere && (
@@ -325,7 +325,7 @@ const RowMenu: React.FC<{ n: ToolNote; onClose: () => void; onWhere?: () => void
       <button type="button" role="menuitem" className={`${item} text-zinc-100`} onClick={() => (onClose(), onCopy())}>
         Copy text
       </button>
-      <button type="button" role="menuitem" className={`${item} text-rose-300`} onClick={() => (onClose(), onDelete())}>
+      <button type="button" role="menuitem" className={`${item} text-bad`} onClick={() => (onClose(), onDelete())}>
         Delete
       </button>
     </div>
@@ -345,15 +345,15 @@ export const NoteSheet: React.FC<{
   const ref = useRef<HTMLDivElement>(null);
   useEscapeLayer(ref, true, onClose, { modal: true });
   const fixed = n.state === 'fixed';
-  const row = `w-full flex items-center gap-3 h-[52px] px-4 text-left text-sm border-t border-zinc-800 hover:bg-zinc-800/60 ${focusRing}`;
+  const row = `w-full flex items-center gap-3 h-[52px] px-4 text-left text-ui border-t border-zinc-800 hover:bg-zinc-800/60 ${focusRing}`;
   const run = (f?: () => void) => () => (onClose(), f?.());
   return (
     <div className="fixed inset-0 z-50 flex items-end" data-note-sheet={n.id}>
-      <button type="button" aria-label="Close" tabIndex={-1} className="absolute inset-0 bg-black/60" onClick={onClose} />
+      <button type="button" aria-label="Close" tabIndex={-1} className="absolute inset-0 bg-scrim" onClick={onClose} />
       <div ref={ref} role="dialog" aria-modal="true" aria-labelledby={`${id}-t`} className="relative w-full rounded-t-2xl border-t border-zinc-700 bg-zinc-900 pb-[env(safe-area-inset-bottom)]">
         <div className="px-4 pt-3 pb-3 space-y-1.5">
           <div aria-hidden="true" className="mx-auto mb-2 h-1 w-9 rounded-full bg-zinc-700" />
-          <h4 id={`${id}-t`} className="flex flex-wrap items-center gap-1.5 text-sm text-zinc-100">
+          <h4 id={`${id}-t`} className="flex flex-wrap items-center gap-1.5 text-ui text-zinc-100">
             <KindTag kind={fixed ? 'fixed' : n.kind} />
             <ToolChip n={n} />
           </h4>
@@ -372,7 +372,7 @@ export const NoteSheet: React.FC<{
             <StickyNote size={16} aria-hidden="true" /> Open where it happened
           </button>
         )}
-        <button type="button" className={`${row} text-rose-300`} onClick={run(onDelete)}>
+        <button type="button" className={`${row} text-bad`} onClick={run(onDelete)}>
           <Trash2 size={16} aria-hidden="true" /> Delete
         </button>
       </div>
@@ -405,7 +405,7 @@ export const NoteRow: React.FC<NoteRowProps> = ({ n, now, phone, readOnly, mode,
       aria-label={label}
       data-note={n.id}
       data-note-state={n.state}
-      className={`relative px-3.5 py-3 transition-opacity duration-[160ms] motion-reduce:transition-none ${leaving ? 'opacity-0' : ''} ${editing ? 'bg-[#9d8fff]/5' : ''}`}
+      className={`relative px-3.5 py-3 transition-opacity duration-[160ms] motion-reduce:transition-none ${leaving ? 'opacity-0' : ''} ${editing ? 'bg-accent/5' : ''}`}
     >
       <div className="flex items-start gap-3">
         <div className="min-w-0 flex-1 space-y-1">
@@ -413,12 +413,12 @@ export const NoteRow: React.FC<NoteRowProps> = ({ n, now, phone, readOnly, mode,
             <KindTag kind={fixed ? 'fixed' : n.kind} />
             <ToolChip n={n} />
             {n.count > 1 && (
-              <span className="inline-flex items-center px-1 h-[18px] rounded bg-zinc-800 font-mono text-[11px] text-zinc-300" aria-label={`noted ${n.count} times`}>
+              <span className="inline-flex items-center px-1 h-[18px] rounded bg-zinc-800 font-mono text-meta text-zinc-300" aria-label={`noted ${n.count} times`}>
                 ×{n.count}
               </span>
             )}
             {n.edited_by_person && !n.written_by_person && (
-              <span className="inline-flex items-center gap-1 h-5 px-1.5 rounded-md border border-zinc-700 text-[11px] text-zinc-300">
+              <span className="inline-flex items-center gap-1 h-5 px-1.5 rounded-md border border-zinc-700 text-meta text-zinc-300">
                 <Pencil size={10} aria-hidden="true" /> Edited by you
               </span>
             )}
@@ -426,10 +426,10 @@ export const NoteRow: React.FC<NoteRowProps> = ({ n, now, phone, readOnly, mode,
           {editing ? (
             <NoteEditor note={n} phone={phone} initialError={editError} onCancel={() => onMode('view')} onSave={(b) => onSave(n, b)} />
           ) : (
-            <p className={`text-[13.5px] leading-normal whitespace-pre-line break-words ${fixed ? 'text-zinc-400' : 'text-zinc-100'}`}>{n.text}</p>
+            <p className={`text-ui leading-normal whitespace-pre-line break-words ${fixed ? 'text-zinc-400' : 'text-zinc-100'}`}>{n.text}</p>
           )}
           {!editing && (
-            <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11.5px] text-zinc-400">
+            <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-meta text-zinc-400">
               <WhoLine n={n} />
               {n.last_at && <span>last {shortWhen(n.last_at, now)}</span>}
               {fixed && <span>Fixed by you{n.fixed_at ? ` · ${shortWhen(n.fixed_at, now)}` : ''} · bots no longer see it</span>}
@@ -437,12 +437,12 @@ export const NoteRow: React.FC<NoteRowProps> = ({ n, now, phone, readOnly, mode,
           )}
           {mode === 'confirm' && !readOnly && (
             <div className="mt-2 rounded-lg border border-zinc-700 bg-zinc-900 p-3 space-y-2.5" role="group" aria-label="Delete this note?">
-              <p className="text-[13px] text-zinc-100">Delete this note? Bots stop seeing it, and it isn’t kept under Fixed.</p>
+              <p className="text-ui text-zinc-100">Delete this note? Bots stop seeing it, and it isn’t kept under Fixed.</p>
               <div className="flex gap-2">
                 <button type="button" className={`${quietBtn} ${phone ? 'flex-1 min-h-[44px]' : ''}`} onClick={() => onMode('view')} autoFocus>
                   Cancel
                 </button>
-                <button type="button" className={`${btn} min-h-[30px] px-3 bg-rose-700 text-white hover:bg-rose-800 ${phone ? 'flex-1 min-h-[44px]' : ''}`} onClick={() => onDelete(n)} data-confirm-delete>
+                <button type="button" className={`${btn} min-h-[30px] px-3 bg-bad-soft text-bad hover:bg-bad/25 ${phone ? 'flex-1 min-h-[44px]' : ''}`} onClick={() => onDelete(n)} data-confirm-delete>
                   Delete
                 </button>
               </div>
@@ -689,15 +689,15 @@ export const ToolNotesSection: React.FC<ToolNotesSectionProps> = ({
   const shown = showAll ? notes : notes.slice(0, SHOWN);
   const nothingEver = !!counts && counts.all === 0 && counts.fixed === 0 && !focusNote;
   const chip = (active: boolean) =>
-    `inline-flex items-center gap-1.5 ${phone ? 'h-9' : 'h-7'} px-3 rounded-full border text-xs whitespace-nowrap shrink-0 ${focusRing} ${
-      active ? 'bg-surface-overlay text-zinc-50 border-[#9d8fff]/45' : 'border-zinc-800 text-zinc-300 hover:bg-zinc-800/70'
+    `inline-flex items-center gap-1.5 ${phone ? 'h-9' : 'h-7'} px-3 rounded-full bg-raised text-meta whitespace-nowrap shrink-0 ${focusRing} ${
+      active ? 'bg-surface-overlay text-zinc-50 border-accent/45' : 'border-zinc-800 text-zinc-300 hover:bg-zinc-800/70'
     }`;
   const activeFilter = focusNote ? null : filter;
 
   return (
     <section ref={sectionRef} aria-labelledby={`${hid}-h`} className="space-y-2 scroll-mt-4" data-tool-notes>
       <div className="flex items-center gap-3">
-        <h3 id={`${hid}-h`} className="flex items-center gap-2 text-xs font-semibold text-zinc-300 uppercase tracking-wider">
+        <h3 id={`${hid}-h`} className="flex items-center gap-2 text-meta font-semibold text-zinc-300">
           <StickyNote size={14} aria-hidden="true" className="text-zinc-400" />
           Notes from bots
           {counts && <span className="normal-case tracking-normal font-normal text-zinc-400 tabular-nums">{counts.all} open</span>}
@@ -708,7 +708,7 @@ export const ToolNotesSection: React.FC<ToolNotesSectionProps> = ({
           </button>
         )}
       </div>
-      <p className="text-xs text-zinc-400">
+      <p className="text-meta text-zinc-400">
         What bots found out about their tools. Open notes are shown to every bot that has the tool, so it doesn’t trip twice. Mark a note fixed when it no longer holds.
       </p>
 
@@ -717,9 +717,9 @@ export const ToolNotesSection: React.FC<ToolNotesSectionProps> = ({
       </div>
 
       {error && (
-        <p className="flex flex-wrap items-center gap-2 px-3 py-2 rounded-lg border border-rose-500/20 bg-rose-500/5 text-xs text-rose-300" data-notes-error>
+        <p className="flex flex-wrap items-center gap-2 px-3 py-2 rounded-lg border border-bad/20 bg-bad/5 text-meta text-bad" data-notes-error>
           {error}
-          <button type="button" onClick={() => void load()} className={`ml-auto px-2 py-0.5 rounded border border-rose-500/30 hover:bg-rose-500/10 ${focusRing}`}>
+          <button type="button" onClick={() => void load()} className={`ml-auto px-2 py-0.5 rounded border border-bad/30 hover:bg-bad/10 ${focusRing}`}>
             Retry
           </button>
         </p>
@@ -766,7 +766,7 @@ export const ToolNotesSection: React.FC<ToolNotesSectionProps> = ({
       )}
 
       {rowError && (
-        <p role="alert" className="text-xs text-rose-300">
+        <p role="alert" className="text-meta text-bad">
           {rowError}
         </p>
       )}
@@ -774,7 +774,7 @@ export const ToolNotesSection: React.FC<ToolNotesSectionProps> = ({
       {list && (adding || notes.length > 0) && (
         <ul className="rounded-xl border border-zinc-800 bg-zinc-900/60 divide-y divide-zinc-800" aria-label="Notes">
           {adding && (
-            <li className="px-3.5 py-3 bg-[#9d8fff]/5" aria-label="New note">
+            <li className="px-3.5 py-3 bg-accent/5" aria-label="New note">
               <NoteEditor connections={connections} phone={phone} onCancel={() => setAdding(false)} onSave={add} initialError={initialEditError} />
             </li>
           )}
@@ -808,7 +808,7 @@ export const ToolNotesSection: React.FC<ToolNotesSectionProps> = ({
       )}
 
       {list && notes.length === 0 && !adding && (
-        <p className="px-3 py-3 rounded-xl border border-dashed border-zinc-800 text-xs text-zinc-400" data-notes-empty={nothingEver ? 'never' : filter === 'all' ? 'none-open' : 'filter'}>
+        <p className="px-3 py-3 rounded-xl border border-dashed border-zinc-800 text-meta text-zinc-400" data-notes-empty={nothingEver ? 'never' : filter === 'all' ? 'none-open' : 'filter'}>
           {nothingEver
             ? 'No notes yet. When a tool fails, surprises a bot or is missing, the bot writes it down here.'
             : focusNote

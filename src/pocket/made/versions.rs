@@ -13,6 +13,9 @@
 //! lock, and the live one before it becomes `retired`. Rollback makes the newest earlier version
 //! that passed live again; the rolled-back one becomes `failed` ("Rolled back by the person."), so
 //! no later rollback picks it, and its document answers 404 like any version that isn't live. A
+//! draft remembers the live version it was made from (`based_on`); a passed check makes it live by
+//! itself only while that one is still live ([`go_live_if_unchanged`]), so a check never undoes a
+//! rollback or replaces a newer live version. A
 //! pocket keeps at most [`MAX_APP_VERSIONS`]: failed and draft ones go first, and the newest one a
 //! rollback could pick is never dropped.
 //!
@@ -63,15 +66,42 @@ pub const POCKET_CSS_SHA256: &str = "wRYGgOsZBVhyqVo9OvtlSLECNiMk7CQ4NF1fPNzeBIc
 ///   listener gets each later state once.
 /// - `kwant.act(name, body)` posts `{type:"act", name, body}` to the parent.
 /// - A CSP violation posts `{type:"violation", what}`, so the page can drop the frame.
+/// - The field guard (security-review.md T8, pa12 should-fix #8): a `MutationObserver` on the whole
+///   document removes any field the lint would have refused in the html but the app's script made
+///   (an `<input>` whose type isn't one of lint.rs's M3 types, `autocomplete` other than "" or
+///   "off", any `contenteditable`) and any `iframe`/`frame`/`object`/`embed` (a fresh realm whose
+///   untouched DOM methods would get around the rest), and posts `{type:"violation", what:"input"}`
+///   (or `"frame"`; a password field, or an `autocomplete` naming a card or a password, posts
+///   `"password"` so the browser check can name it). Text typed anywhere but an allowed input or a textarea (a shadow root, CSS-made
+///   editing) posts `"input"` too. `attachShadow`, `setHTMLUnsafe`, `parseHTMLUnsafe`,
+///   `document.open`/`write`/`writeln` and `trustedTypes.createPolicy` throw and post their name; `designMode` stays
+///   "off". The guard calls only DOM methods it took before any app code ran, so an app that
+///   rewrites a prototype can't blind it. If the guard can't be set up, the prelude posts
+///   `"guard"` and gives the app no `kwant` (fails closed).
 ///
 /// There is no timer and nothing is posted again: the page posts each state once.
 pub const PRELUDE: &str = r#"(function(){"use strict";var w=window,P=w.parent,last,has=false,fns=[];
-["RTCPeerConnection","webkitRTCPeerConnection","mozRTCPeerConnection","RTCDataChannel"].forEach(function(k){try{delete w[k]}catch(e){}});
+["RTCPeerConnection","webkitRTCPeerConnection","mozRTCPeerConnection","RTCDataChannel","XSLTProcessor"].forEach(function(k){try{delete w[k]}catch(e){}});
 if(w.top===w){document.documentElement.hidden=true;return}
+function V(what){P.postMessage({type:"violation",what:what},"*")}
 w.addEventListener("message",function(e){var d=e.data;if(e.source!==P||!d||d.type!=="state")return;last=d;has=true;
 for(var i=0;i<fns.length;i++)fns[i](d)});
-w.addEventListener("securitypolicyviolation",function(e){P.postMessage({type:"violation",what:String(e.effectiveDirective||"")},"*")});
-Object.defineProperty(w,"kwant",{value:Object.freeze({
+w.addEventListener("securitypolicyviolation",function(e){V(String(e.effectiveDirective||""))});
+var O=Object;try{var D=document,E=Element.prototype,U=function(f){return Function.prototype.call.bind(f)},G=function(o,k){return U(O.getOwnPropertyDescriptor(o,k).get)},
+qa=U(Document.prototype.querySelectorAll),nl=G(NodeList.prototype,"length"),it=U(NodeList.prototype.item),ga=U(E.getAttribute),ha=U(E.hasAttribute),rm=U(E.remove),
+ln=G(E,"localName"),ty=G(HTMLInputElement.prototype,"type"),tt=G(HTMLTextAreaElement.prototype,"type"),tg=G(Event.prototype,"target"),pd=U(Event.prototype.preventDefault),lo=U(String.prototype.toLowerCase),tr=U(String.prototype.trim),ix=U(String.prototype.indexOf);
+function T(e,f){try{return f(e)}catch(x){return""}}
+function okIn(t){return t==="text"||t==="number"||t==="radio"||t==="checkbox"||t==="range"}
+function bad(e){var n=ln(e),a=ga(e,"autocomplete"),t=T(e,ty);if(n==="iframe"||n==="frame"||n==="object"||n==="embed")return"frame";if(a!==null)a=lo(tr(a));if(t==="password"||(a!==null&&(ix(a,"cc-")>=0||ix(a,"password")>=0)))return"password";
+if(ha(e,"contenteditable")||(a!==null&&a!==""&&a!=="off")||(t!==""&&!okIn(t)))return"input"}
+function scan(){var q=qa(D,"input,[contenteditable],[autocomplete],iframe,frame,object,embed"),why,b;for(var i=0;i<nl(q);i++)if((b=bad(it(q,i)))){rm(it(q,i));if(!why||b==="password")why=b}if(why)V(why)}
+new MutationObserver(scan).observe(D,{childList:true,subtree:true,attributes:true,attributeFilter:["type","autocomplete","contenteditable"]});
+w.addEventListener("beforeinput",function(e){var t=tg(e);if(!okIn(T(t,ty))&&T(t,tt)!=="textarea"){pd(e);V("input")}},true);
+function no(o,k){if(o)O.defineProperty(o,k,{value:function(){V(k);throw new TypeError(k+" is off in pocket apps")},writable:false,configurable:false})}
+no(E,"attachShadow");no(E,"setHTMLUnsafe");no(w.ShadowRoot&&ShadowRoot.prototype,"setHTMLUnsafe");no(Document,"parseHTMLUnsafe");no(Document.prototype,"open");no(Document.prototype,"write");no(Document.prototype,"writeln");
+no(w.TrustedTypePolicyFactory&&TrustedTypePolicyFactory.prototype,"createPolicy");O.defineProperty(Document.prototype,"designMode",{get:function(){return"off"},set:function(){V("designMode")},configurable:false})
+}catch(x){V("guard");return}
+O.defineProperty(w,"kwant",{value:O.freeze({
 onState:function(fn){if(typeof fn!=="function")return;fns.push(fn);if(has)fn(last)},
 act:function(name,body){P.postMessage({type:"act",name:String(name),body:body===undefined?null:body},"*")}})});
 })();"#;
@@ -197,7 +227,7 @@ pub fn csp(h: &Hashes) -> String {
 
 /// security-review.md section 3's Permissions-Policy.
 pub const PERMISSIONS_POLICY: &str = "camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), bluetooth=(), hid=(), \
-     publickey-credentials-get=(), publickey-credentials-create=(), clipboard-read=(), display-capture=(), screen-wake-lock=(), \
+     publickey-credentials-get=(), publickey-credentials-create=(), clipboard-read=(), clipboard-write=(), display-capture=(), screen-wake-lock=(), \
      web-share=(), fullscreen=()";
 
 /// The additive rule (plan.md section 4). `live` is the pocket's spec now, `next` the version about
@@ -292,6 +322,8 @@ pub async fn draft(state: &AppState, code: &str, d: Draft) -> PResult<i64> {
     }
     let spec_text = serde_json::to_string(&d.spec).unwrap_or_default();
     let hashes_text = Value::Object(hashes).to_string();
+    // Read under the lock rollback and go-live take, so it's the live version this draft edits
+    let based_on = state.db.pocket_app_live_version(code).await?;
     let version = state
         .db
         .pocket_app_version_insert(NewAppVersion {
@@ -302,6 +334,7 @@ pub async fn draft(state: &AppState, code: &str, d: Draft) -> PResult<i64> {
             hashes: &hashes_text,
             made_by: d.made_by.as_deref(),
             now: Utc::now(),
+            based_on,
         })
         .await?;
     Ok(version)
@@ -372,6 +405,43 @@ pub async fn go_live(state: &AppState, code: &str, version: i64) -> PResult<()> 
         return Err(ended());
     }
     make_live(state, &s, version, &[PASSED], (RETIRED, None)).await
+}
+
+/// What a passed check did about going live by itself ([`go_live_if_unchanged`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoLive {
+    /// Nothing is live yet: going live is the bot's explicit publish.
+    NothingLive,
+    /// It went live in place of this version.
+    Replaced(i64),
+    /// The live version isn't the one it was drafted from (a rollback or a newer version went
+    /// live since), so it stayed `passed`. Holds the live version now.
+    LiveMoved(i64),
+}
+
+/// After a passed check (plan.md section 7): `version` goes live by itself only while the live
+/// version is still the one it was drafted from (`based_on`). A row with no `based_on` (drafted
+/// while nothing was live, or before the column) keeps the old rule only when it's newer than the
+/// live one. The comparison and the go-live happen under the same lock as rollback, so a rollback
+/// in between can't be undone. `publish` ([`go_live`]) is the explicit path and doesn't ask.
+pub async fn go_live_if_unchanged(state: &AppState, code: &str, version: i64) -> PResult<AutoLive> {
+    let lock = state.pocket.lock_for(code);
+    let _g = lock.lock().await;
+    let s = made_pocket(state, code).await?;
+    if s.row.state == ENDED {
+        return Err(ended());
+    }
+    let row = state.db.pocket_app_version(code, version).await?.ok_or_else(no_such_version)?;
+    let Some(live) = state.db.pocket_app_live_version(code).await? else { return Ok(AutoLive::NothingLive) };
+    let unchanged = match row.based_on {
+        Some(base) => base == live,
+        None => version > live,
+    };
+    if !unchanged {
+        return Ok(AutoLive::LiveMoved(live));
+    }
+    make_live(state, &s, version, &[PASSED], (RETIRED, None)).await?;
+    Ok(AutoLive::Replaced(live))
 }
 
 /// One tap on the card: the newest version older than the live one that passed its check (and
@@ -449,6 +519,35 @@ mod tests {
         assert!(PRELUDE.contains("d.type!==\"state\"") && PRELUDE.contains("e.source!==P"));
         assert!(PRELUDE.contains("{type:\"act\",name:String(name)"));
         assert!(PRELUDE.contains("delete w[k]") && PRELUDE.contains("\"RTCPeerConnection\""));
+    }
+
+    #[test]
+    fn the_prelude_guards_fields_made_by_script() {
+        // pa12 should-fix #8 (T8): the observer watches the whole document before any app code runs
+        let guard = PRELUDE.find("new MutationObserver(scan).observe(D,{childList:true,subtree:true,attributes:true,attributeFilter:[\"type\",\"autocomplete\",\"contenteditable\"]})").expect("observer");
+        assert!(guard < PRELUDE.find("O.defineProperty(w,\"kwant\"").unwrap(), "the guard is up before the app gets kwant");
+        // M3's input types, word for word
+        assert!(PRELUDE.contains("t===\"text\"||t===\"number\"||t===\"radio\"||t===\"checkbox\"||t===\"range\""));
+        assert!(PRELUDE.contains("a!==\"off\"") && PRELUDE.contains("ha(e,\"contenteditable\")"));
+        // a fresh realm, a shadow root or string-built html would get around it
+        assert!(PRELUDE.contains("n===\"iframe\"||n===\"frame\"||n===\"object\"||n===\"embed\""));
+        for k in ["no(E,\"attachShadow\")", "no(E,\"setHTMLUnsafe\")", "no(Document,\"parseHTMLUnsafe\")", "no(Document.prototype,\"open\")", "no(Document.prototype,\"write\")", "no(Document.prototype,\"writeln\")", "\"createPolicy\")", "\"designMode\",{get:function(){return\"off\"}"] {
+            assert!(PRELUDE.contains(k), "{k}");
+        }
+        assert!(PRELUDE.contains("writable:false,configurable:false"));
+        // removed and reported as a violation, which the page turns into dropping the frame
+        assert!(PRELUDE.contains("rm(it(q,i));if(!why||b===\"password\")why=b}if(why)V(why)"));
+        // a password or payment-card field is named as such, so the browser check can say so (#1627 CI)
+        assert!(PRELUDE.contains("if(t===\"password\"||(a!==null&&(ix(a,\"cc-\")>=0||ix(a,\"password\")>=0)))return\"password\""));
+        assert!(PRELUDE.contains("function V(what){P.postMessage({type:\"violation\",what:what},\"*\")}"));
+        // typing outside an allowed input or a textarea is reported too, and it fails closed
+        assert!(PRELUDE.contains("w.addEventListener(\"beforeinput\""));
+        assert!(PRELUDE.contains("}catch(x){V(\"guard\");return}"));
+        // only DOM methods taken before app code: no live `el.remove()`/`.type` calls in the guard
+        let g = &PRELUDE[PRELUDE.find("try{var D=document").unwrap()..PRELUDE.find("}catch(x){V(\"guard\")").unwrap()];
+        for live in [".remove(", ".type", ".getAttribute(", ".hasAttribute(", ".querySelectorAll(", ".localName", ".target", ".length", ".item(", ".toLowerCase(", ".trim(", ".indexOf("] {
+            assert!(!g.contains(live), "{live}");
+        }
     }
 
     fn screen() -> Screen {

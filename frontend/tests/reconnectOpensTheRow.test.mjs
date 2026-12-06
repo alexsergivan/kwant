@@ -75,7 +75,7 @@ test('the row has an amber "Sign in again" first in its strip only for a URL too
   assert.equal(btn.getAttribute('data-sign-in-again'), 'mcp:s1', 'first in the strip');
   assert.equal(btn.textContent, 'Sign in again: Tasklane');
   assert.equal(btn.querySelector('.sr-only').textContent, ': Tasklane', 'the name a screen reader hears starts with the words on the button');
-  assert.match(btn.className, /bg-amber-500/);
+  assert.match(btn.className, /bg-warn/);
   assert.match(btn.className, /min-h-\[44px\] sm:min-h-\[32px\]/);
   assert.match(btn.className, /focus-visible:outline-sky-500/);
   assert.match(strip.textContent, /Check now/);

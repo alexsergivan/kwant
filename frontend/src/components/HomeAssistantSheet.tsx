@@ -62,14 +62,14 @@ const readError = async (res: Response) => {
 // ── Look (the Add a tool dialog's classes) ───────────────────────────────────────────────────────
 
 const btn =
-  'inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] px-3.5 py-1 rounded-lg text-[13px] font-medium whitespace-nowrap transition-colors disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 focus-visible:ring-offset-2 focus-visible:ring-offset-zinc-900 motion-reduce:transition-none';
+  'inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] px-3.5 py-1 rounded-lg text-ui font-medium whitespace-nowrap transition-colors disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 focus-visible:ring-offset-2 focus-visible:ring-offset-zinc-900 motion-reduce:transition-none';
 const quietBtn = `${btn} border border-zinc-700 bg-zinc-800/80 text-zinc-100 hover:bg-zinc-700 hover:border-zinc-600`;
 const primaryBtn = `${btn} border border-sky-600 bg-sky-600 text-white hover:bg-sky-700 disabled:hover:bg-sky-600`;
 const linkCls =
-  'inline-flex items-center gap-1 min-h-[44px] sm:min-h-0 text-xs font-medium text-sky-300 hover:text-sky-200 underline-offset-2 hover:underline rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 aria-disabled:text-zinc-500 aria-disabled:no-underline aria-disabled:pointer-events-none';
+  'inline-flex items-center gap-1 min-h-[44px] sm:min-h-0 text-meta font-medium text-sky-300 hover:text-sky-200 underline-offset-2 hover:underline rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 aria-disabled:text-zinc-500 aria-disabled:no-underline aria-disabled:pointer-events-none';
 const inputCls = (phone: boolean, bad: boolean) =>
-  `w-full ${phone ? 'h-11 text-base' : 'h-10 text-[13px]'} px-3 rounded-[10px] bg-zinc-950 border text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-sky-400 focus:ring-[3px] focus:ring-sky-400/25 read-only:opacity-70 ${
-    bad ? 'border-rose-400' : 'border-zinc-700'
+  `w-full ${phone ? 'h-11 text-body' : 'h-10 text-ui'} px-3 rounded-[10px] bg-zinc-950 border text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-sky-400 focus:ring-[3px] focus:ring-sky-400/25 read-only:opacity-70 ${
+    bad ? 'border-bad' : 'border-zinc-700'
   }`;
 
 const Spinner: React.FC = () => (
@@ -263,7 +263,7 @@ export const HomeAssistantSheet: React.FC<HomeAssistantSheetProps> = ({ req, onC
   const showEmpty = !fixing && address.trim() === '' && phase.s === 'edit';
 
   return (
-    <div className={`fixed inset-0 z-[70] ${phone ? '' : 'grid place-items-center p-6'} bg-[rgb(6_3_20/.62)]`} onClick={close} data-ha-sheet-scrim>
+    <div className={`fixed inset-0 z-[70] ${phone ? '' : 'grid place-items-center p-6'} bg-scrim`} onClick={close} data-ha-sheet-scrim>
       <div
         ref={root}
         role="dialog"
@@ -276,7 +276,7 @@ export const HomeAssistantSheet: React.FC<HomeAssistantSheetProps> = ({ req, onC
         className={`[--kw-avatar-cut:theme(colors.zinc.900)] ${
           phone
             ? 'absolute inset-x-0 bottom-0 max-h-[92%] overflow-y-auto rounded-t-2xl bg-zinc-900 border-t border-zinc-800 px-4 pt-3 pb-[max(16px,env(safe-area-inset-bottom))] outline-none animate-[t-sheet_200ms_ease-out] motion-reduce:animate-none'
-            : 'w-[480px] max-w-[calc(100vw-32px)] max-h-[calc(100vh-48px)] overflow-y-auto rounded-2xl bg-zinc-900 border border-zinc-800 p-5 shadow-[0_25px_50px_-12px_rgb(0_0_0/.6)] outline-none animate-[t-rise_180ms_ease-out] motion-reduce:animate-none'
+            : 'w-[480px] max-w-[calc(100vw-32px)] max-h-[calc(100vh-48px)] overflow-y-auto rounded-2xl bg-zinc-900 border border-zinc-800 p-5 shadow-panel outline-none animate-[t-rise_180ms_ease-out] motion-reduce:animate-none'
         }`}
       >
         <form
@@ -295,17 +295,17 @@ export const HomeAssistantSheet: React.FC<HomeAssistantSheetProps> = ({ req, onC
               </span>
             )}
             <div className="flex-1 min-w-0">
-              <h3 id={titleId} className="text-[15px] font-semibold text-zinc-50 leading-8">
+              <h3 id={titleId} className="text-body font-semibold text-zinc-50 leading-8">
                 Connect Home Assistant
               </h3>
-              <p className="text-xs text-zinc-400 leading-relaxed">Your bots can then see and control your devices.</p>
+              <p className="text-meta text-zinc-400 leading-relaxed">Your bots can then see and control your devices.</p>
             </div>
             <button
               type="button"
               aria-label="Close"
               onClick={close}
               disabled={testing}
-              className={`${phone ? 'w-11 h-11' : 'w-8 h-8'} shrink-0 grid place-items-center rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-white/5 disabled:opacity-40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400`}
+              className={`${phone ? 'w-11 h-11' : 'w-8 h-8'} shrink-0 grid place-items-center rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-ink/5 disabled:opacity-40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400`}
             >
               <X size={16} aria-hidden="true" />
             </button>
@@ -315,15 +315,15 @@ export const HomeAssistantSheet: React.FC<HomeAssistantSheetProps> = ({ req, onC
             <div role="note" className="mb-4 flex items-end gap-3 px-3 pt-2 rounded-[10px] border border-dashed border-zinc-700 overflow-hidden" data-ha-empty>
               <HousePeek />
               <div className="flex-1 min-w-0 pb-2.5">
-                <p className="text-[13px] font-medium text-zinc-100">Nothing connected yet</p>
-                <p className="text-xs text-zinc-400 leading-relaxed">Add the address and an access token below, then press Connect.</p>
+                <p className="text-ui font-medium text-zinc-100">Nothing connected yet</p>
+                <p className="text-meta text-zinc-400 leading-relaxed">Add the address and an access token below, then press Connect.</p>
               </div>
             </div>
           )}
 
           <div className="space-y-4">
             <div className="space-y-1.5">
-              <label htmlFor={addrId} className="block text-xs font-medium text-zinc-200">
+              <label htmlFor={addrId} className="block text-meta font-medium text-zinc-200">
                 Address
               </label>
               <input
@@ -343,7 +343,7 @@ export const HomeAssistantSheet: React.FC<HomeAssistantSheetProps> = ({ req, onC
                 className={inputCls(phone, addrError || result?.kind === 'unreachable')}
                 data-ha-address
               />
-              <p id={`${addrId}-help`} className={`text-[11px] leading-relaxed ${addrError ? 'text-rose-300' : 'text-zinc-400'}`} data-ha-address-help>
+              <p id={`${addrId}-help`} className={`text-meta leading-relaxed ${addrError ? 'text-bad' : 'text-zinc-400'}`} data-ha-address-help>
                 {addrError ? (
                   'That doesn’t look like an address. Try homeassistant.local:8123.'
                 ) : parsed ? (
@@ -361,7 +361,7 @@ export const HomeAssistantSheet: React.FC<HomeAssistantSheetProps> = ({ req, onC
 
             <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">
-                <label htmlFor={tokenId} className="text-xs font-medium text-zinc-200">
+                <label htmlFor={tokenId} className="text-meta font-medium text-zinc-200">
                   Access token
                 </label>
                 <a
@@ -402,7 +402,7 @@ export const HomeAssistantSheet: React.FC<HomeAssistantSheetProps> = ({ req, onC
                   {shown ? <EyeOff size={16} aria-hidden="true" /> : <Eye size={16} aria-hidden="true" />}
                 </button>
               </div>
-              <p id={`${tokenId}-help`} className="text-[11px] leading-relaxed text-zinc-400">
+              <p id={`${tokenId}-help`} className="text-meta leading-relaxed text-zinc-400">
                 {tokenSaved
                   ? 'Saved. Paste a new one to replace it. Leaving it empty keeps the saved one.'
                   : tokenHeld
@@ -411,7 +411,7 @@ export const HomeAssistantSheet: React.FC<HomeAssistantSheetProps> = ({ req, onC
               </p>
             </div>
 
-            <ul className="space-y-1.5 text-[11px] leading-relaxed text-zinc-400" data-ha-notes>
+            <ul className="space-y-1.5 text-meta leading-relaxed text-zinc-400" data-ha-notes>
               <li className="flex items-start gap-2">
                 <Eye size={13} className="mt-px shrink-0 text-zinc-500" aria-hidden="true" />
                 <span>Bots can reach every device unless you limit them in Home Assistant (Model Context Protocol › Configure).</span>
@@ -479,16 +479,16 @@ const Box: React.FC<{ tone: 'info' | 'ok' | 'bad' | 'warn'; icon: React.ReactNod
 }) => {
   const cls = {
     info: 'border-sky-400/30 bg-sky-400/10 text-sky-200',
-    ok: 'border-teal-400/30 bg-teal-400/10 text-ok',
-    bad: 'border-rose-500/40 bg-rose-500/10 text-rose-200',
-    warn: 'border-amber-500/40 bg-amber-500/10 text-amber-200',
+    ok: 'border-ok/30 bg-ok/10 text-ok',
+    bad: 'border-bad/40 bg-bad/10 text-bad',
+    warn: 'border-warn/40 bg-warn/10 text-warn',
   }[tone];
   return (
     <div role={tone === 'bad' || tone === 'warn' ? 'alert' : 'status'} className={`mt-4 flex items-start gap-2.5 px-3 py-2.5 rounded-[10px] border ${cls}`} data-ha-result={kind}>
       <span className="mt-0.5 shrink-0">{icon}</span>
       <div className="flex-1 min-w-0 space-y-1">
-        <div className="text-[13px] font-medium">{title}</div>
-        {children && <div className="text-xs leading-relaxed opacity-90">{children}</div>}
+        <div className="text-ui font-medium">{title}</div>
+        {children && <div className="text-meta leading-relaxed opacity-90">{children}</div>}
       </div>
     </div>
   );
@@ -539,7 +539,7 @@ const ResultBox: React.FC<{ phase: Phase; host?: string; origin?: string; door: 
             integration, add “Model Context Protocol” (“Model Context Protocol Server” before 2026.11), then press Try again.
           </p>
           {origin && (
-            <a href={`${origin}/config/integrations/dashboard`} target="_blank" rel="noreferrer" className={`${linkCls} mt-1 text-amber-200 hover:text-amber-100`}>
+            <a href={`${origin}/config/integrations/dashboard`} target="_blank" rel="noreferrer" className={`${linkCls} mt-1 text-warn hover:text-warn`}>
               Open integrations in Home Assistant <ExternalLink size={12} aria-hidden="true" />
               <span className="sr-only"> (opens a new tab)</span>
             </a>
@@ -573,7 +573,7 @@ const ResultBox: React.FC<{ phase: Phase; host?: string; origin?: string; door: 
         <Box tone="bad" kind={r.kind} icon={<AlertTriangle size={16} aria-hidden="true" />} title={haResultTitle(r)}>
           <p data-ha-next>Check that the address opens your Home Assistant in a browser, then try again.</p>
           {r.error && (
-            <p className="mt-1 font-mono text-[11px] text-rose-200/70 line-clamp-3 break-words" data-ha-detail>
+            <p className="mt-1 font-mono text-meta text-bad/70 line-clamp-3 break-words" data-ha-detail>
               {r.error}
             </p>
           )}

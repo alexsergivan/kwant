@@ -146,6 +146,10 @@ pub fn spawn(state: AppState, shutdown: CancellationToken) {
                 }
                 Err(e) => tracing::warn!("dev: could not list Dev mode spaces: {e}"),
             }
+            // df7b: an add-files turn today's spending stop held starts once the stop lifts.
+            if all {
+                super::framework_files::resume_held(&state).await;
+            }
             let wait = (next_all - Utc::now()).to_std().unwrap_or_default();
             tokio::select! {
                 _ = shutdown.cancelled() => return,

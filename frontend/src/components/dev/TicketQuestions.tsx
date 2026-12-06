@@ -167,10 +167,10 @@ const Preview: React.FC<{ p: AskPreview; ticketKey: string; posting: boolean; er
     )}
     <div className="acts">
       <span className="note">Posted once. It’s never edited or deleted.</span>
-      <button type="button" className="tk-btn ghost" onClick={onCancel} disabled={posting}>
+      <button type="button" className="kw-button kw-button-quiet kw-button-edge" onClick={onCancel} disabled={posting}>
         Cancel
       </button>
-      <button type="button" className="tk-btn primary" onClick={onPost} disabled={posting} aria-busy={posting || undefined} data-post>
+      <button type="button" className="kw-button kw-button-primary" onClick={onPost} disabled={posting} aria-busy={posting || undefined} data-post>
         {posting && <Loader2 size={14} className="tk-spin" aria-hidden="true" />}
         {posting ? 'Posting' : 'Post comment'}
       </button>
@@ -271,14 +271,14 @@ export const TicketQuestions: React.FC<TicketQuestionsProps> = ({ ticketKey, bri
           )}
           <span className="acts">
             {onDefaults && (
-              <button type="button" className="tk-btn ghost" disabled={busy} onClick={() => run(onDefaults)} data-defaults>
+              <button type="button" className="kw-button kw-button-quiet kw-button-edge" disabled={busy} onClick={() => run(onDefaults)} data-defaults>
                 <Check size={14} aria-hidden="true" />
                 Go with the defaults
               </button>
             )}
             {asked
               ? askedUrl && (
-                  <a className="tk-btn ghost" href={askedUrl} target="_blank" rel="noreferrer noopener">
+                  <a className="kw-button kw-button-quiet kw-button-edge" href={askedUrl} target="_blank" rel="noreferrer noopener">
                     See the comment
                     <ExternalLink size={12} aria-hidden="true" />
                     <span className="sr-only"> (opens in a new tab)</span>
@@ -286,7 +286,7 @@ export const TicketQuestions: React.FC<TicketQuestionsProps> = ({ ticketKey, bri
                 )
               : onAskPreview &&
                 onAskPost && (
-                  <button type="button" className="tk-btn ghost" disabled={busy || ask.s === 'loading'} aria-busy={ask.s === 'loading' || undefined} onClick={openPreview} data-ask>
+                  <button type="button" className="kw-button kw-button-quiet kw-button-edge" disabled={busy || ask.s === 'loading'} aria-busy={ask.s === 'loading' || undefined} onClick={openPreview} data-ask>
                     {ask.s === 'loading' ? <Loader2 size={14} className="tk-spin" aria-hidden="true" /> : <MessageSquare size={14} aria-hidden="true" />}
                     Ask on Jira
                   </button>
