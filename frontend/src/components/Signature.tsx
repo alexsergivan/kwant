@@ -89,11 +89,11 @@ export const GoalHeartbeat: React.FC<{ dots: HeartDot[]; status: string; fixing?
 /** A 12×12 pixel baton (spec §4): the engine that took over carries it on. */
 const PixelBaton: React.FC = () => (
   <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" style={{ shapeRendering: 'crispEdges' }} className="shrink-0">
-    <rect x="2" y="8" width="2" height="2" fill="#e8e4ff" />
-    <rect x="4" y="6" width="2" height="2" fill="#e8e4ff" />
-    <rect x="6" y="4" width="2" height="2" fill="#e8e4ff" />
-    <rect x="8" y="2" width="2" height="2" fill="#fcd34d" />
-    <rect x="9" y="1" width="2" height="2" fill="#fcd34d" />
+    <rect x="2" y="8" width="2" height="2" className="fill-sky-100" />
+    <rect x="4" y="6" width="2" height="2" className="fill-sky-100" />
+    <rect x="6" y="4" width="2" height="2" className="fill-sky-100" />
+    <rect x="8" y="2" width="2" height="2" className="fill-warn" />
+    <rect x="9" y="1" width="2" height="2" className="fill-warn" />
   </svg>
 );
 

@@ -218,7 +218,7 @@ export const MadeChips: React.FC<{ view: MadeView }> = ({ view }) => (
 // ---------------------------------------------------------------------------------------------------
 // The section
 
-const ROW_CLS = 'flex items-start gap-2 text-[15px] leading-[22px] sm:text-[13px] sm:leading-5';
+const ROW_CLS = 'flex items-start gap-2 text-body leading-[22px] sm:text-ui sm:leading-5';
 type Msg = { kind: 'ok' | 'error'; text: string } | null;
 
 /** A row's words; the Live line keeps "checked {time}" together so "PM" never wraps alone at 390 (Mira should-fix 1). */
@@ -235,7 +235,7 @@ const RowText: React.FC<{ row: MadeRow }> = ({ row }) => {
 
 const RowLine: React.FC<{ row: MadeRow; onSee: (n: number) => void; onRollBack: (() => void) | null; busy: boolean }> = ({ row, onSee, onRollBack, busy }) => (
   <li
-    className={`${ROW_CLS} ${row.tone === 'warn' ? 'rounded-xl border border-amber-300/35 bg-amber-300/[0.07] px-3 py-2.5 text-zinc-100' : row.tone === 'info' ? 'rounded-xl border border-sky-800/70 bg-sky-500/[0.06] px-3 py-2.5 text-zinc-100' : 'text-zinc-200'}`}
+    className={`${ROW_CLS} ${row.tone === 'warn' ? 'rounded-xl border border-warn/35 bg-warn/[0.07] px-3 py-2.5 text-zinc-100' : row.tone === 'info' ? 'rounded-xl border border-sky-800/70 bg-sky-500/[0.06] px-3 py-2.5 text-zinc-100' : 'text-zinc-200'}`}
     data-made-row={row.tone}
   >
     {row.tone === 'warn' ? (
@@ -291,11 +291,11 @@ export const MadeSection: React.FC<{
   }, [focus, open]);
   if (!a) {
     return app.error ? (
-      <p className="text-[13px] text-zinc-400" data-made-error>
+      <p className="text-ui text-zinc-400" data-made-error>
         {app.error}
       </p>
     ) : (
-      <p className="flex items-center gap-2 text-[13px] text-zinc-400" data-made-loading>
+      <p className="flex items-center gap-2 text-ui text-zinc-400" data-made-loading>
         <Loader2 size={14} className="motion-safe:animate-spin" aria-hidden="true" />
         Reading the app's versions…
       </p>
@@ -370,7 +370,7 @@ export const MadeSection: React.FC<{
             <ExternalLink size={16} aria-hidden="true" />
             Try as a player
           </button>
-          <p className="text-[13px] leading-5 text-zinc-400 sm:text-meta">{TRY_LINE}</p>
+          <p className="text-ui leading-5 text-zinc-400 sm:text-meta">{TRY_LINE}</p>
         </div>
       )}
       <div className="flex flex-wrap gap-2">
@@ -404,8 +404,8 @@ export const MadeSection: React.FC<{
           {a.versions.map((v) => (
             <li key={v.version} tabIndex={-1} data-version={v.version} className="flex flex-col gap-1 px-3 py-2.5 outline-none focus-visible:ring-2 focus-visible:ring-sky-300 sm:flex-row sm:items-center sm:gap-3">
               <div className="min-w-0 flex-1">
-                <p className={`text-[15px] sm:text-[13px] ${v.state === 'live' ? 'font-semibold text-zinc-50' : 'text-zinc-200'}`}>{versionLabel(v)}</p>
-                {v.state === 'failed' && v.report !== ROLLED_BACK_REPORT && <p className="text-[13px] leading-5 text-zinc-400 sm:text-meta">{reasonOf(v.report)}</p>}
+                <p className={`text-body sm:text-ui ${v.state === 'live' ? 'font-semibold text-zinc-50' : 'text-zinc-200'}`}>{versionLabel(v)}</p>
+                {v.state === 'failed' && v.report !== ROLLED_BACK_REPORT && <p className="text-ui leading-5 text-zinc-400 sm:text-meta">{reasonOf(v.report)}</p>}
               </div>
               {v.state === 'live' && rollBack && (
                 <button type="button" className={`${GHOST} self-start sm:self-auto`} disabled={busy !== null} onClick={rollBack} data-action="roll-back">
@@ -418,7 +418,7 @@ export const MadeSection: React.FC<{
         </ul>
       )}
       {msg && (
-        <p role={msg.kind === 'ok' ? 'status' : 'alert'} className={`flex items-start gap-2 text-[15px] sm:text-[13px] ${msg.kind === 'ok' ? 'text-ok' : 'text-bad'}`} data-made-msg={msg.kind}>
+        <p role={msg.kind === 'ok' ? 'status' : 'alert'} className={`flex items-start gap-2 text-body sm:text-ui ${msg.kind === 'ok' ? 'text-ok' : 'text-bad'}`} data-made-msg={msg.kind}>
           {msg.kind === 'error' && <AlertTriangle size={15} className={ICON} aria-hidden="true" />}
           {msg.text}
         </p>

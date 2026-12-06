@@ -66,7 +66,7 @@ export const InstallHint: React.FC = () => {
     <aside
       aria-label="Install on your phone"
       data-install-hint={kind}
-      className="fixed inset-x-3 z-[55] bottom-[calc(env(safe-area-inset-bottom)+4.25rem)] flex items-start gap-3 rounded-xl border border-sky-500/30 bg-zinc-900/95 p-3 shadow-xl text-xs backdrop-blur"
+      className="fixed inset-x-3 z-[55] bottom-[calc(env(safe-area-inset-bottom)+4.25rem)] flex items-start gap-3 rounded-xl border border-sky-500/30 bg-zinc-900/95 p-3 shadow-xl text-meta backdrop-blur"
     >
       <img src="/icons/icon-192.png" alt="" width={36} height={36} className="shrink-0 rounded-lg [image-rendering:pixelated]" />
       <div className="flex-1 min-w-0">

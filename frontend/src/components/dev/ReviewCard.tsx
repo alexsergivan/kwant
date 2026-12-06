@@ -51,16 +51,16 @@ import { DismissForm, useDismiss } from './DismissForm';
 import { TicketMatches, itemFinding, matchFindingIds } from './TicketMatches';
 
 // Severity styling copied from results/Findings.tsx (design §5.6: "reuse as is").
-const DOT: Record<Severity, string> = { critical: 'bg-rose-500', high: 'bg-rose-300', medium: 'bg-amber-500', low: 'bg-sky-500' };
-const STRIPE: Record<Severity, string> = { critical: 'border-l-rose-500', high: 'border-l-rose-300', medium: 'border-l-amber-500', low: 'border-l-sky-500' };
+const DOT: Record<Severity, string> = { critical: 'bg-bad', high: 'bg-bad', medium: 'bg-warn', low: 'bg-sky-500' };
+const STRIPE: Record<Severity, string> = { critical: 'border-l-bad', high: 'border-l-bad', medium: 'border-l-warn', low: 'border-l-sky-500' };
 const SEV_WORD: Record<Severity, string> = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low' };
 // S4 (WCAG 1.4.1): the severity is a word too, not only the dot's colour.
-const SEV_TONE: Record<Severity, string> = { critical: 'text-rose-300', high: 'text-rose-300', medium: 'text-amber-300', low: 'text-teal-300' };
+const SEV_TONE: Record<Severity, string> = { critical: 'text-bad', high: 'text-bad', medium: 'text-warn', low: 'text-ok' };
 
 const RISK_BOX = {
-  high: { box: 'border-rose-300/35 bg-rose-300/[0.12]', pill: 'bg-rose-300 text-[#120e26]' },
-  medium: { box: 'border-amber-300/35 bg-amber-300/[0.12]', pill: 'bg-amber-300 text-[#120e26]' },
-  low: { box: 'border-teal-300/35 bg-teal-300/[0.12]', pill: 'bg-teal-300 text-[#120e26]' },
+  high: { box: 'border-bad/35 bg-bad/[0.12]', pill: 'bg-bad text-panel' },
+  medium: { box: 'border-warn/35 bg-warn/[0.12]', pill: 'bg-warn text-panel' },
+  low: { box: 'border-ok/35 bg-ok/[0.12]', pill: 'bg-ok text-panel' },
 } as const;
 
 const TAMPER_WORD: Record<TamperFlag['kind'], string> = {
@@ -76,8 +76,8 @@ const ref = (f: { file: string | null; line: number | null }) => (f.file ? `${f.
 // ---------------------------------------------------------------------------------------------------
 
 const Tamper: React.FC<{ flag: TamperFlag }> = ({ flag }) => (
-  <div data-tamper={flag.kind} className="rounded-xl border border-amber-300/35 bg-amber-300/10 p-3">
-    <p className="flex items-center gap-1.5 text-[13px] font-semibold text-warn">
+  <div data-tamper={flag.kind} className="rounded-xl border border-warn/35 bg-warn/10 p-3">
+    <p className="flex items-center gap-1.5 text-ui font-semibold text-warn">
       <AlertTriangle size={14} aria-hidden="true" />
       A test was made easier to pass
     </p>
@@ -94,7 +94,7 @@ const Tamper: React.FC<{ flag: TamperFlag }> = ({ flag }) => (
             </span>
           </figcaption>
         )}
-        <pre className="overflow-x-auto py-1 font-mono text-[12px] leading-5" tabIndex={0} aria-label={`Diff excerpt from ${flag.file}`}>
+        <pre className="overflow-x-auto py-1 font-mono text-meta leading-5" tabIndex={0} aria-label={`Diff excerpt from ${flag.file}`}>
           {flag.excerpt.split('\n').map((l, i) => (
             <div key={i} className={`px-2 ${l.startsWith('-') ? 'bg-[var(--dv-del-bg)] text-[var(--dv-del)]' : l.startsWith('+') ? 'bg-[var(--dv-add-bg)] text-[var(--dv-add)]' : 'text-zinc-300'}`}>
               <span className="sr-only">{l.startsWith('-') ? 'Removed: ' : l.startsWith('+') ? 'Added: ' : ''}</span>
@@ -115,15 +115,15 @@ const SecTile: React.FC<{ name: string; tool: string; mono: string; state: 'pass
     state === 'later'
       ? 'border-dashed border-hairline-strong opacity-60'
       : state === 'hit'
-        ? 'border-rose-300/50 bg-rose-300/10'
+        ? 'border-bad/50 bg-bad/10'
         : 'border-hairline bg-surface-main';
   const tone = state === 'pass' ? 'text-ok' : state === 'hit' ? 'text-bad' : 'text-zinc-400';
   return (
     <li data-sec={tool} data-state={state} className={`min-w-0 rounded-xl border p-3 ${look}`}>
-      <p className="flex items-center gap-2 text-[13px] font-semibold text-zinc-100">
+      <p className="flex items-center gap-2 text-ui font-semibold text-zinc-100">
         <Led s={SEC_LED[state]} />
         <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{name}</span>
-        <span className="shrink-0 font-mono text-[10.5px] font-medium text-zinc-500">
+        <span className="shrink-0 font-mono text-meta font-medium text-zinc-500">
           <span className="sr-only"> checked by </span>
           {mono}
         </span>
@@ -168,7 +168,7 @@ const FindingRow: React.FC<FindingRowProps> = ({ f, author, now, busy, act, st =
 
   if (f.state === 'dismissed') {
     return (
-      <li data-finding={f.id} data-state="dismissed" className={`rounded-xl border border-zinc-700/60 border-l-[3px] bg-zinc-900/40 px-3 py-2 text-xs ${STRIPE[f.severity]}`}>
+      <li data-finding={f.id} data-state="dismissed" className={`rounded-xl border border-zinc-700/60 border-l-[3px] bg-zinc-900/40 px-3 py-2 text-meta ${STRIPE[f.severity]}`}>
         <span className="text-zinc-400 line-through decoration-zinc-600">{f.title}</span>
         <span className="ml-2 text-zinc-400">{dismissedLine(f)}</span>
       </li>
@@ -182,12 +182,12 @@ const FindingRow: React.FC<FindingRowProps> = ({ f, author, now, busy, act, st =
   const showSendError = !st || (st.load.s === 'ready' && st.load.r.bots.length > 0);
 
   return (
-    <li data-finding={f.id} data-state={f.state} className={`rounded-xl border border-zinc-700/60 border-l-[3px] bg-zinc-900/60 p-3 text-xs shadow-[var(--kws-shadow)] ${STRIPE[f.severity]}`}>
+    <li data-finding={f.id} data-state={f.state} className={`rounded-xl border border-zinc-700/60 border-l-[3px] bg-zinc-900/60 p-3 text-meta shadow-[var(--kws-shadow)] ${STRIPE[f.severity]}`}>
       <div className="flex items-start gap-2">
         <span className={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${DOT[f.severity]}`} aria-hidden="true" />
         <div className="min-w-0 flex-1">
           <div className="font-semibold leading-snug text-zinc-100 [overflow-wrap:anywhere]">
-            <span data-sev-word={f.severity} className={`mr-1.5 text-[10px] font-semibold uppercase tracking-wide ${SEV_TONE[f.severity]}`}>
+            <span data-sev-word={f.severity} className={`mr-1.5 text-meta font-semibold ${SEV_TONE[f.severity]}`}>
               {SEV_WORD[f.severity]}
               <span className="sr-only">:</span>
             </span>
@@ -196,7 +196,7 @@ const FindingRow: React.FC<FindingRowProps> = ({ f, author, now, busy, act, st =
           {f.detail && <p className="mt-1 leading-relaxed text-zinc-400 [overflow-wrap:anywhere]">{f.detail}</p>}
           {where && (
             <div className="mt-1.5">
-              <code className="rounded bg-zinc-900 px-1.5 py-0.5 font-mono text-[11px] text-sky-300 [overflow-wrap:anywhere]">{where}</code>
+              <code className="rounded bg-zinc-900 px-1.5 py-0.5 font-mono text-meta text-sky-300 [overflow-wrap:anywhere]">{where}</code>
             </div>
           )}
           {f.fix && (
@@ -214,12 +214,12 @@ const FindingRow: React.FC<FindingRowProps> = ({ f, author, now, busy, act, st =
                   disabled={busy || !!nobody}
                   title={nobody ?? undefined}
                   onClick={(e) => (onFix ? onFix(f, e.currentTarget) : void act(f, { action: 'fix' }))}
-                  className="kw-btn-primary min-h-[44px] px-2.5 py-1 text-xs sm:min-h-0"
+                  className="kw-btn-primary min-h-[44px] px-2.5 py-1 text-meta sm:min-h-0"
                 >
                   <Wrench size={13} aria-hidden="true" />
                   Fix it
                 </button>
-                <button type="button" disabled={busy} aria-expanded={false} aria-controls={formId} onClick={() => send({ type: 'open' })} className="kw-btn-ghost min-h-[44px] px-2.5 py-1 text-xs sm:min-h-0">
+                <button type="button" disabled={busy} aria-expanded={false} aria-controls={formId} onClick={() => send({ type: 'open' })} className="kw-btn-ghost min-h-[44px] px-2.5 py-1 text-meta sm:min-h-0">
                   Dismiss
                 </button>
                 {st && <GoesTo load={st.load} pick={st.pick} phone={st.phone} expanded={!!st.anchor && st.anchor.dataset.goesFor === f.id} onOpen={(el) => { el.dataset.goesFor = f.id; st.open(el); }} onRetry={st.retry} />}
@@ -233,7 +233,7 @@ const FindingRow: React.FC<FindingRowProps> = ({ f, author, now, busy, act, st =
                   Sent to {f.sent_to ?? author ?? 'the author'} as a task{clock(f.sent_at) ? ` · ${clock(f.sent_at)}` : ''}
                 </span>
                 {left > 0 && (
-                  <button type="button" disabled={busy} onClick={() => void act(f, { action: 'undo_fix' })} className="kw-btn-ghost min-h-[44px] px-2.5 py-1 text-xs sm:min-h-0">
+                  <button type="button" disabled={busy} onClick={() => void act(f, { action: 'undo_fix' })} className="kw-btn-ghost min-h-[44px] px-2.5 py-1 text-meta sm:min-h-0">
                     Undo <span className="text-zinc-400">({Math.ceil(left / 1000)} s)</span>
                   </button>
                 )}
@@ -286,7 +286,7 @@ const PostFooter: React.FC<{
     </span>
   );
   // Phone: the button gets its own full-width row at 44 px; from 640 px it sits on the right of the line.
-  const btn = 'min-h-[44px] w-full justify-center px-3 py-1 text-xs sm:min-h-[32px] sm:w-auto';
+  const btn = 'min-h-[44px] w-full justify-center px-3 py-1 text-meta sm:min-h-[32px] sm:w-auto';
   let line: React.ReactNode;
   let action: React.ReactNode = null;
   const lockLine = (who: string | null) => (
@@ -387,14 +387,14 @@ const PostFooter: React.FC<{
   // F4: no review, no Post footer; the card keeps only its link to the PR.
   if (state.kind === 'no_review')
     return link ? (
-      <footer data-review-footer data-post-state="no_review" className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-hairline pt-3 text-[12.5px] text-zinc-400">
+      <footer data-review-footer data-post-state="no_review" className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-hairline pt-3 text-meta text-zinc-400">
         <span data-forge-link className="text-meta">
           <OutLink href={prLink!} className="min-h-[44px] sm:min-h-0">{`Open on ${name}`}</OutLink>
         </span>
       </footer>
     ) : null;
   return (
-    <footer data-review-footer data-post-state={state.kind} className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-hairline pt-3 text-[12.5px] text-zinc-400">
+    <footer data-review-footer data-post-state={state.kind} className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-hairline pt-3 text-meta text-zinc-400">
       <div id={lineId} className="min-w-0 flex-1 basis-full sm:basis-0">{line}</div>
       {action && <div className="flex basis-full sm:basis-auto">{action}</div>}
       {link && (
@@ -546,7 +546,7 @@ export const ReviewCard: React.FC<ReviewCardProps> = ({ card: given, onFinding, 
   // 0.7.4: the card's own forge names its MR or PR and the Open link; a branch card (G5) has neither.
   const named = cardForge(card, forge);
   const branchCard = card.no_forge || card.pr === null;
-  const tile = card.draft ? 'bg-zinc-500/15 text-zinc-300' : 'bg-teal-400/15 text-teal-300';
+  const tile = card.draft ? 'bg-zinc-500/15 text-zinc-300' : 'bg-ok/15 text-ok';
   // 0.7.6 J12: a PR that maps to a ticket's brief shows "Matches the ticket" (its own `matches` block,
   // api-decisions 17) instead of the intent section. Its items carry their own `k{n}` id and Fix it state
   // (api.md 2.11); a finding with one of those ids is never listed twice in Findings.
@@ -572,7 +572,7 @@ export const ReviewCard: React.FC<ReviewCardProps> = ({ card: given, onFinding, 
               {branchCard ? (
                 <>
                   <span className="sr-only">Branch </span>
-                  <span className="font-mono text-[0.92em] text-zinc-300">{card.branch}</span>
+                  <span className="font-mono text-body text-zinc-300">{card.branch}</span>
                   <span aria-hidden="true" className="text-zinc-500">
                     {' · '}
                   </span>
@@ -656,7 +656,7 @@ export const ReviewCard: React.FC<ReviewCardProps> = ({ card: given, onFinding, 
 
       {card.status === 'pending' && (
         <div data-reading>
-          <p role="status" className="mt-3 flex items-center gap-2.5 rounded-[10px] border border-hairline bg-[var(--dv-code-bg)] px-3 py-2.5 font-mono text-[12.5px] leading-[18px] text-zinc-300 [overflow-wrap:anywhere]">
+          <p role="status" className="mt-3 flex items-center gap-2.5 rounded-[10px] border border-hairline bg-[var(--dv-code-bg)] px-3 py-2.5 font-mono text-meta leading-[18px] text-zinc-300 [overflow-wrap:anywhere]">
             <Led s="run" />
             <span className="min-w-0">
               {readingLine(card.reviewer?.name)}
@@ -679,7 +679,7 @@ export const ReviewCard: React.FC<ReviewCardProps> = ({ card: given, onFinding, 
       {/* 2. Risk */}
       {card.risk && (
         <div data-risk={card.risk.level} className={`mt-3 flex flex-wrap items-center gap-1.5 rounded-xl border p-2.5 ${RISK_BOX[card.risk.level].box}`}>
-          <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-semibold ${RISK_BOX[card.risk.level].pill}`}>
+          <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-meta font-semibold ${RISK_BOX[card.risk.level].pill}`}>
             <ShieldAlert size={13} aria-hidden="true" />
             {card.risk.level === 'high' ? 'High risk' : card.risk.level === 'medium' ? 'Medium risk' : 'Low risk'}
           </span>
@@ -725,7 +725,7 @@ export const ReviewCard: React.FC<ReviewCardProps> = ({ card: given, onFinding, 
                 <li key={i} data-intent={r.state} className="flex items-start gap-2 text-meta text-zinc-200">
                   <span
                     aria-hidden="true"
-                    className={`mt-0.5 flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full ${r.state === 'ok' ? 'bg-teal-400/20 text-teal-300' : r.state === 'missing' ? 'bg-rose-400/20 text-rose-300' : 'bg-amber-400/20 text-amber-300'}`}
+                    className={`mt-0.5 flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full ${r.state === 'ok' ? 'bg-ok/20 text-ok' : r.state === 'missing' ? 'bg-bad/20 text-bad' : 'bg-warn/20 text-warn'}`}
                   >
                     {r.state === 'ok' ? <Check size={11} /> : r.state === 'missing' ? <X size={11} /> : <AlertTriangle size={10} />}
                   </span>
@@ -766,7 +766,7 @@ export const ReviewCard: React.FC<ReviewCardProps> = ({ card: given, onFinding, 
             </p>
             <ul role="list" className="mt-1 space-y-0.5 pl-5">
               {card.tamper.unread.map((p) => (
-                <li key={p} className="font-mono text-[11px] text-zinc-300 [overflow-wrap:anywhere]">
+                <li key={p} className="font-mono text-meta text-zinc-300 [overflow-wrap:anywhere]">
                   {p}
                 </li>
               ))}
@@ -800,7 +800,7 @@ export const ReviewCard: React.FC<ReviewCardProps> = ({ card: given, onFinding, 
         )}
       </section>
 
-      {card.cut && <p className="mt-3 text-2xs text-zinc-400">{card.cut}</p>}
+      {card.cut && <p className="mt-3 text-meta text-zinc-400">{card.cut}</p>}
 
       {inboxItem && (
         <div className="mt-4 flex flex-wrap items-center gap-2" data-review-in-inbox={inboxItem.task_id}>
@@ -811,12 +811,12 @@ export const ReviewCard: React.FC<ReviewCardProps> = ({ card: given, onFinding, 
           >
             <ShieldCheck size={13} aria-hidden="true" /> Review in Inbox
           </button>
-          {verdictShort(inboxItem.verdict) && <span className="text-2xs text-zinc-400">{verdictShort(inboxItem.verdict)}</span>}
+          {verdictShort(inboxItem.verdict) && <span className="text-meta text-zinc-400">{verdictShort(inboxItem.verdict)}</span>}
         </div>
       )}
       {/* 7. Footer: Post to {Forge} (design §5.7) */}
       {branchCard ? (
-        <footer data-review-footer data-post-state="no_forge" className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-hairline pt-3 text-[12.5px] text-zinc-400">
+        <footer data-review-footer data-post-state="no_forge" className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-hairline pt-3 text-meta text-zinc-400">
           <span data-no-forge-line className="inline-flex min-w-0 flex-1 items-start gap-[7px]">
             <Led s="off" className="mt-[5px] shrink-0" />
             <span className="min-w-0 [overflow-wrap:anywhere]">{NO_FORGE_LINE}</span>

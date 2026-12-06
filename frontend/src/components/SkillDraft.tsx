@@ -52,7 +52,7 @@ export const DraftSections: React.FC<{ body: string; shown: SkillShown; label: s
   const shownLine = `Shown by you on ${shown.shown_on} · from ${stepsWord(shown.step_count)}`;
   if (!d) {
     return (
-      <pre className="max-h-64 overflow-auto rounded-lg bg-zinc-950 border border-zinc-800 p-2.5 text-[11px] leading-relaxed text-zinc-300 whitespace-pre-wrap break-words font-mono">
+      <pre className="max-h-64 overflow-auto rounded-lg bg-zinc-950 border border-zinc-800 p-2.5 text-meta leading-relaxed text-zinc-300 whitespace-pre-wrap break-words font-mono">
         {body}
       </pre>
     );
@@ -216,10 +216,10 @@ export const TryItOnce: React.FC<{ skill: Skill; shown: SkillShown; botName: str
         </p>
       )}
       <div className="so-row">
-        <button type="button" className="so-btn so-btn-ghost" onClick={onClose}>
+        <button type="button" className="kw-button kw-button-quiet" onClick={onClose}>
           Cancel
         </button>
-        <button type="button" className="so-btn so-btn-primary" disabled={busy} onClick={start}>
+        <button type="button" className="kw-button kw-button-primary" disabled={busy} onClick={start}>
           {busy ? <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <Play size={12} aria-hidden="true" />}
           Start the trial
         </button>

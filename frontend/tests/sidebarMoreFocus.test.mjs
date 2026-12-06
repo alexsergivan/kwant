@@ -52,8 +52,9 @@ const mount = async (sid) => {
   return { el, root, done };
 };
 
-for (const [key, sel] of [['parallel', '[data-parallel-row]'], ['missions', '[data-missions-row]'], ['jar', '[data-nav="jar"]']]) {
-  test(`opening ${key} from inside More moves it up and keeps focus on it`, async () => {
+// new-look-shell B1: Mission board and Idea jar are always in Pinned; only Parallel Universe starts under All pages.
+for (const [key, sel] of [['parallel', '[data-parallel-row]']]) {
+  test(`opening ${key} from inside All pages moves it up and keeps focus on it`, async () => {
     localStorage.clear();
     const { el, done } = await mount(`spc_focus_${key}`);
     await act(async () => el.querySelector('[data-more-toggle]').click());
@@ -104,4 +105,15 @@ test('a space switch shows the new space’s rows on its first render', async ()
   assert.match(el.querySelector('[data-more-toggle]').getAttribute('aria-expanded'), /false/);
   root.unmount();
   el.remove();
+});
+
+test('new-look-shell B1: Mission board and Idea jar start in Pinned, never under All pages', async () => {
+  localStorage.clear();
+  const { el, done } = await mount('spc_pinned');
+  await act(async () => el.querySelector('[data-more-toggle]').click());
+  for (const sel of ['[data-missions-row]', '[data-nav="jar"]']) {
+    const row = el.querySelector(sel);
+    assert.ok(row && row.closest('[data-pinned-section]') && !row.closest('#kw-sidebar-more'), sel);
+  }
+  done();
 });
