@@ -985,6 +985,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
   // Pip isn't one of the person's bots: BOTS counts and lists only their own (kg5, A.2).
   const ownBots = withoutGuide(kwants, guideId);
   const groups = botGroups(teams, ownBots);
+  // "Couldn't load teams. Retry": when Retry worked while focused, the line goes, so focus moves to the first team
+  // (or the Bots section's + when there are none) instead of dropping to the page.
+  const retryTeamsRef = useRef<HTMLButtonElement | null>(null);
+  const retryHadFocusRef = useRef(false);
+  if (teamsFailed) retryHadFocusRef.current = !!retryTeamsRef.current && document.activeElement === retryTeamsRef.current;
+  useEffect(() => {
+    if (teamsFailed || !retryHadFocusRef.current) return;
+    retryHadFocusRef.current = false;
+    const list = document.querySelector('[data-bot-list]');
+    const next = list?.querySelector<HTMLElement>('[data-team-group] [data-team-row] button') ?? list?.querySelector<HTMLElement>('button');
+    next?.focus();
+  }, [teamsFailed]);
   // new-look-shell B1: one "+" per section, and every one opens the same "+ New" menu (Bot, Team, Channel, Team from
   // a template). Channel is offered once the space has a bot to answer in it.
   const newMenu = (section: string) => (
@@ -1247,11 +1259,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <div data-teams-failed role="status" className="px-2.5 py-1 text-meta text-zinc-500">
                 Couldn't load teams.{' '}
                 <button
+                  ref={retryTeamsRef}
                   type="button"
-                  onClick={onRetryTeams}
-                  disabled={teamsRetrying || !onRetryTeams}
+                  onClick={() => {
+                    if (teamsRetrying || !onRetryTeams) return;
+                    onRetryTeams();
+                  }}
+                  // aria-disabled, not disabled: a disabled button drops keyboard focus to the page (Mira)
+                  aria-disabled={teamsRetrying || !onRetryTeams || undefined}
                   aria-busy={teamsRetrying || undefined}
-                  className="font-medium text-zinc-300 underline underline-offset-2 rounded hover:text-zinc-100 disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
+                  className="relative after:absolute after:-inset-x-2 after:-inset-y-3.5 after:content-[''] font-medium text-zinc-300 underline underline-offset-2 rounded hover:text-zinc-100 aria-disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400"
                 >
                   Retry
                 </button>

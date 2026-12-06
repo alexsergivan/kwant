@@ -174,14 +174,21 @@ test('first load: /api/teams failing every time says so in the Bots section, and
   assert.equal(teamGroup(host), false, 'no team group yet');
   const tries = calls['/api/teams'];
   assert.ok(tries >= 3, `retried with backoff before giving up (asked ${tries} times)`);
-  // The server is back; Retry asks again and the groups come.
-  plan = {};
+  // Retry while the server is still down: Retry keeps focus during its round; then the server is back.
   const retry = retryButton(host);
   assert.equal(!!retry, true, 'a Retry button');
   assert.equal(retry.getAttribute('type'), 'button');
+  assert.equal(retry.hasAttribute('disabled'), false, 'never disabled (that would drop keyboard focus)');
+  retry.focus();
   retry.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  await tick();
+  assert.equal(retry.getAttribute('aria-disabled'), 'true', 'aria-disabled while it retries');
+  assert.equal(document.activeElement === retry, true, 'focus stays on Retry while it retries');
+  plan = {};
   assert.equal(await waitFor(() => teamGroup(host)), true, 'Retry loads the teams');
   assert.equal(!!failLine(host), false, 'the line goes away');
+  await tick();
+  assert.equal(!!document.activeElement?.closest('[data-team-row="t1"]'), true, 'focus moves to the first team, not the page');
   assert.ok(calls['/api/teams'] > tries, 'Retry asked again');
 });
 
