@@ -83,13 +83,13 @@ export const StatusChip: React.FC<{ q: Pick<DraftQuestion, 'status'> }> = ({ q }
 // Fields
 
 const FIELD =
-  'w-full rounded-xl border border-hairline-strong bg-surface-rail px-3 text-[16px] text-zinc-50 placeholder:text-zinc-500 focus:border-sky-400 focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sky-400 disabled:opacity-60 sm:text-[14px]';
+  'w-full rounded-xl border border-hairline-strong bg-surface-rail px-3 text-body text-zinc-50 placeholder:text-zinc-500 focus:border-sky-400 focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sky-400 disabled:opacity-60 sm:text-ui';
 const FIELD_H = 'min-h-[44px] py-2.5 sm:min-h-[38px] sm:py-2';
-const LABEL = 'mb-1 block text-[13px] font-semibold text-zinc-300 sm:text-[12px]';
-const BTN = 'min-h-[44px] sm:min-h-[36px] whitespace-nowrap text-[15px] sm:text-meta';
+const LABEL = 'mb-1 block text-ui font-semibold text-zinc-300 sm:text-meta';
+const BTN = 'min-h-[44px] sm:min-h-[36px] whitespace-nowrap text-body sm:text-meta';
 const PRIMARY = `kw-btn-primary kw-hover-deepen ${BTN}`;
 const GHOST = `kw-btn-ghost ${BTN}`;
-const STOP = `inline-flex items-center justify-center gap-1.5 rounded-xl px-3 font-medium text-bad hover:bg-rose-300/10 kw-focus ${BTN}`;
+const STOP = `inline-flex items-center justify-center gap-1.5 rounded-xl px-3 font-medium text-bad hover:bg-bad/10 kw-focus ${BTN}`;
 
 /** "Also accept" and "Options": tags with ×, typed text added on Enter or comma, Backspace on empty drops the last. */
 const TagInput: React.FC<{ id: string; label: string; values: string[]; onChange: (v: string[]) => void; placeholder: string; disabled?: boolean }> = ({
@@ -113,7 +113,7 @@ const TagInput: React.FC<{ id: string; label: string; values: string[]; onChange
       </label>
       <div className={`${FIELD} ${FIELD_H} flex flex-wrap items-center gap-1.5 focus-within:border-sky-400`} data-tags={id}>
         {values.map((v) => (
-          <span key={v} className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-lg [overflow-wrap:anywhere] border border-sky-700 bg-sky-950 py-0.5 pl-2 pr-0.5 text-[14px] text-zinc-100 sm:text-[13px]">
+          <span key={v} className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-lg [overflow-wrap:anywhere] border border-sky-700 bg-sky-950 py-0.5 pl-2 pr-0.5 text-ui text-zinc-100 sm:text-ui">
             <span className="min-w-0">{v}</span>
             <button
               type="button"
@@ -196,7 +196,7 @@ const EditForm: React.FC<{
           <legend className={LABEL}>Kind</legend>
           <div className="flex flex-wrap gap-2" role="radiogroup">
             {(['text', 'number', 'choice'] as DraftQuestionKind[]).map((k) => (
-              <label key={k} className={`kw-focus inline-flex min-h-[44px] cursor-pointer items-center gap-2 rounded-xl border px-3 text-[14px] sm:min-h-[34px] sm:text-[13px] ${form.kind === k ? 'border-sky-400 bg-sky-500/15 text-zinc-50' : 'border-hairline-strong text-zinc-300'}`}>
+              <label key={k} className={`kw-focus inline-flex min-h-[44px] cursor-pointer items-center gap-2 rounded-xl border px-3 text-ui sm:min-h-[34px] sm:text-ui ${form.kind === k ? 'border-sky-400 bg-sky-500/15 text-zinc-50' : 'border-hairline-strong text-zinc-300'}`}>
                 <input type="radio" name={`${id}-kind`} className="accent-sky-500" checked={form.kind === k} disabled={busy} onChange={() => setForm({ ...form, kind: k })} />
                 {KIND_LABEL[k]}
               </label>
@@ -236,13 +236,13 @@ const EditForm: React.FC<{
       </div>
       {form.kind !== 'choice' && <TagInput id={`${id}-acc`} label="Also accept" values={form.accepted} onChange={set('accepted')} placeholder="Add a spelling…" disabled={busy} />}
       {yours && phone && (
-        <div className="rounded-xl border border-hairline-strong px-3.5 py-3 text-[15px] leading-[22px] text-zinc-300" data-yours-note>
+        <div className="rounded-xl border border-hairline-strong px-3.5 py-3 text-body leading-[22px] text-zinc-300" data-yours-note>
           <span className="kw-chip mb-1.5 text-zinc-100">Yours, not checked</span>
           <p>{EDIT_TEXT.yours}</p>
         </div>
       )}
       {note?.kind === 'error' && (
-        <div role="alert" className="rounded-xl border border-rose-300/35 bg-rose-300/[0.07] px-3.5 py-3 text-[15px] leading-[22px] text-zinc-200 sm:text-[13px] sm:leading-5" data-problems={note.problems.length}>
+        <div role="alert" className="rounded-xl border border-bad/35 bg-bad/[0.07] px-3.5 py-3 text-body leading-[22px] text-zinc-200 sm:text-ui sm:leading-5" data-problems={note.problems.length}>
           <p className="flex items-start gap-2 font-semibold text-bad">
             <AlertTriangle size={15} className="mt-[3px] shrink-0 sm:mt-0.5" aria-hidden="true" />
             {note.text}
@@ -257,9 +257,9 @@ const EditForm: React.FC<{
         </div>
       )}
       {confirm && q ? (
-        <div className="flex flex-col gap-2 rounded-xl border border-rose-300/35 bg-rose-300/[0.07] p-3 sm:flex-row sm:items-center" role="group" aria-label={`Delete Q${q.n}`}>
-          <p className="flex-1 text-[15px] text-zinc-200 sm:text-[13px]">Delete Q{q.n}? The questions after it move up one. {EDIT_TEXT.deleting}</p>
-          <button type="button" disabled={busy} onClick={onDelete} className={`${STOP} border border-rose-300/40`} data-action="delete-yes">
+        <div className="flex flex-col gap-2 rounded-xl border border-bad/35 bg-bad/[0.07] p-3 sm:flex-row sm:items-center" role="group" aria-label={`Delete Q${q.n}`}>
+          <p className="flex-1 text-body text-zinc-200 sm:text-ui">Delete Q{q.n}? The questions after it move up one. {EDIT_TEXT.deleting}</p>
+          <button type="button" disabled={busy} onClick={onDelete} className={`${STOP} border border-bad/40`} data-action="delete-yes">
             {busy ? <Loader2 size={14} className="motion-safe:animate-spin" aria-hidden="true" /> : <Trash2 size={14} aria-hidden="true" />}
             Delete
           </button>
@@ -278,7 +278,7 @@ const EditForm: React.FC<{
               Cancel
             </button>
           )}
-          <span className={`text-[13px] text-zinc-400 sm:text-[12px] ${phone ? 'text-center' : ''}`}>{EDIT_TEXT.saving}</span>
+          <span className={`text-ui text-zinc-400 sm:text-meta ${phone ? 'text-center' : ''}`}>{EDIT_TEXT.saving}</span>
           {q && (
             <button type="button" disabled={busy} onClick={() => setConfirm(true)} className={`${STOP} ${phone ? 'self-center' : 'sm:ml-auto'}`} data-action="delete">
               <Trash2 size={14} aria-hidden="true" />
@@ -297,10 +297,10 @@ const EditForm: React.FC<{
 const QuestionRow: React.FC<{ q: DraftQuestion; changed: boolean; readOnly: boolean; phone: boolean; disabled: boolean; onEdit: () => void }> = ({ q, changed, readOnly, phone, disabled, onEdit }) => {
   const body = (
     <>
-      <span className="pt-0.5 font-mono text-[13px] font-semibold text-zinc-400 sm:text-[12px]">Q{q.n}</span>
+      <span className="pt-0.5 font-mono text-ui font-semibold text-zinc-400 sm:text-meta">Q{q.n}</span>
       <span className="min-w-0">
-        <span className="block break-words text-[16px] font-medium leading-[23px] text-zinc-50 sm:text-[14px] sm:leading-[21px]">{q.question}</span>
-        <span className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[15px] text-zinc-400 sm:text-[13px]">
+        <span className="block break-words text-body font-medium leading-[23px] text-zinc-50 sm:text-ui sm:leading-[21px]">{q.question}</span>
+        <span className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-body text-zinc-400 sm:text-ui">
           <span className="min-w-0 max-w-full [overflow-wrap:anywhere]">
             Answer <strong className="font-semibold text-ok">{String(q.answer)}</strong>
           </span>
@@ -308,14 +308,14 @@ const QuestionRow: React.FC<{ q: DraftQuestion; changed: boolean; readOnly: bool
             <>
               <span>· also</span>
               {q.accepted.map((a) => (
-                <span key={a} className="min-w-0 max-w-full rounded-md border border-hairline-strong px-1.5 [overflow-wrap:anywhere] text-[13px] text-zinc-200 sm:text-[12px]">
+                <span key={a} className="min-w-0 max-w-full rounded-md border border-hairline-strong px-1.5 [overflow-wrap:anywhere] text-ui text-zinc-200 sm:text-meta">
                   {a}
                 </span>
               ))}
             </>
           )}
         </span>
-        <span className={`mt-0.5 flex items-start gap-1.5 text-[14px] sm:text-[12px] ${q.status === 'not_checked' ? 'text-warn' : 'text-zinc-400'}`} data-source>
+        <span className={`mt-0.5 flex items-start gap-1.5 text-ui sm:text-meta ${q.status === 'not_checked' ? 'text-warn' : 'text-zinc-400'}`} data-source>
           {q.status === 'yours' ? (
             <PenLine size={12} className="mt-[3px] shrink-0 sm:mt-0.5" aria-hidden="true" data-own-icon />
           ) : (
@@ -558,7 +558,7 @@ export const EditPanel: React.FC<EditPanelProps> = ({ draftId, name, phone, read
   const banners = (
     <>
       {stale && (
-        <div role="alert" className="flex flex-col gap-2 rounded-xl border border-amber-300/35 bg-amber-300/[0.07] px-3.5 py-3 text-[15px] text-zinc-200 sm:flex-row sm:items-center sm:text-[13px]" data-stale>
+        <div role="alert" className="flex flex-col gap-2 rounded-xl border border-warn/35 bg-warn/[0.07] px-3.5 py-3 text-body text-zinc-200 sm:flex-row sm:items-center sm:text-ui" data-stale>
           <span className="flex flex-1 items-start gap-2">
             <AlertTriangle size={15} className="mt-[3px] shrink-0 text-warn sm:mt-0.5" aria-hidden="true" />
             {EDIT_TEXT.changed}
@@ -570,12 +570,12 @@ export const EditPanel: React.FC<EditPanelProps> = ({ draftId, name, phone, read
         </div>
       )}
       {roText && (
-        <p className="flex items-start gap-2 rounded-xl border border-hairline bg-surface-rail/60 px-3.5 py-3 text-[15px] text-zinc-300 sm:text-[13px]" data-read-only>
+        <p className="flex items-start gap-2 rounded-xl border border-hairline bg-surface-rail/60 px-3.5 py-3 text-body text-zinc-300 sm:text-ui" data-read-only>
           {roText} You can still read them here.
         </p>
       )}
       {note?.kind === 'ok' && !target && (
-        <p role="status" className="flex items-start gap-2 text-[15px] text-ok sm:text-[13px]" data-saved>
+        <p role="status" className="flex items-start gap-2 text-body text-ok sm:text-ui" data-saved>
           <Check size={15} className="mt-[3px] shrink-0 sm:mt-0.5" aria-hidden="true" />
           {note.text}
         </p>
@@ -598,7 +598,7 @@ export const EditPanel: React.FC<EditPanelProps> = ({ draftId, name, phone, read
     <div className="flex flex-col items-start gap-3 p-4">
       {loadErr ? (
         <>
-          <p role="alert" className="flex items-start gap-2 text-[15px] text-bad sm:text-[13px]">
+          <p role="alert" className="flex items-start gap-2 text-body text-bad sm:text-ui">
             <AlertTriangle size={15} className="mt-[3px] shrink-0 sm:mt-0.5" aria-hidden="true" />
             {loadErr}
           </p>
@@ -608,7 +608,7 @@ export const EditPanel: React.FC<EditPanelProps> = ({ draftId, name, phone, read
           </button>
         </>
       ) : (
-        <p className="flex items-center gap-2 text-[15px] text-zinc-300 sm:text-[13px]" role="status">
+        <p className="flex items-center gap-2 text-body text-zinc-300 sm:text-ui" role="status">
           <Loader2 size={14} className="motion-safe:animate-spin text-sky-300" aria-hidden="true" />
           Opening the questions…
         </p>
@@ -627,11 +627,11 @@ export const EditPanel: React.FC<EditPanelProps> = ({ draftId, name, phone, read
               <ChevronLeft size={22} aria-hidden="true" />
             </button>
             <div className="min-w-0">
-              <h2 id={titleId} className="text-[20px] font-bold leading-[26px] text-zinc-50">
+              <h2 id={titleId} className="text-title font-bold leading-[26px] text-zinc-50">
                 {target.mode === 'edit' ? `Q${target.n} · Round ${editingQ?.round ?? round}` : `New question · Round ${target.round}`}
               </h2>
               {(target.mode === 'edit' ? draft.rounds.find((r) => r.n === editingQ?.round) : roundInfo)?.title && (
-                <p className="text-[15px] text-zinc-400">{(target.mode === 'edit' ? draft.rounds.find((r) => r.n === editingQ?.round) : roundInfo)?.title}</p>
+                <p className="text-body text-zinc-400">{(target.mode === 'edit' ? draft.rounds.find((r) => r.n === editingQ?.round) : roundInfo)?.title}</p>
               )}
             </div>
           </header>
@@ -647,10 +647,10 @@ export const EditPanel: React.FC<EditPanelProps> = ({ draftId, name, phone, read
               <ChevronLeft size={22} aria-hidden="true" />
             </button>
             <div className="min-w-0 flex-1">
-              <h2 id={titleId} className="text-[20px] font-bold leading-[26px] text-zinc-50">
+              <h2 id={titleId} className="text-title font-bold leading-[26px] text-zinc-50">
                 {title}
               </h2>
-              <p className="truncate text-[15px] text-zinc-400" data-header>
+              <p className="truncate text-body text-zinc-400" data-header>
                 {draft?.header ?? quizName}
               </p>
             </div>
@@ -670,7 +670,7 @@ export const EditPanel: React.FC<EditPanelProps> = ({ draftId, name, phone, read
                       aria-selected={r.n === round}
                       aria-label={roundLabel(r)}
                       onClick={() => setRound(r.n)}
-                      className={`kw-focus min-h-[44px] rounded-xl text-[16px] font-semibold ${r.n === round ? 'bg-sky-600 text-white' : 'text-zinc-300'}`}
+                      className={`kw-focus min-h-[44px] rounded-xl text-body font-semibold ${r.n === round ? 'bg-sky-600 text-white' : 'text-zinc-300'}`}
                     >
                       R{r.n}
                     </button>
@@ -686,7 +686,7 @@ export const EditPanel: React.FC<EditPanelProps> = ({ draftId, name, phone, read
                     ))}
                   </ol>
                 ) : (
-                  <p className="p-4 text-[15px] text-zinc-400">No questions in this round yet.</p>
+                  <p className="p-4 text-body text-zinc-400">No questions in this round yet.</p>
                 )}
                 {addButton}
               </section>
@@ -731,10 +731,10 @@ export const EditPanel: React.FC<EditPanelProps> = ({ draftId, name, phone, read
           <Pencil size={16} />
         </span>
         <div className="min-w-0 flex-1">
-          <h3 id={titleId} className="truncate text-[16px] font-bold leading-[22px] text-zinc-50">
+          <h3 id={titleId} className="truncate text-body font-bold leading-[22px] text-zinc-50">
             {title} · {quizName}
           </h3>
-          <p className="text-[12px] text-zinc-400" data-header>
+          <p className="text-meta text-zinc-400" data-header>
             {draft?.header ?? ' '}
           </p>
         </div>
@@ -753,26 +753,26 @@ export const EditPanel: React.FC<EditPanelProps> = ({ draftId, name, phone, read
                   type="button"
                   aria-current={r.n === round ? 'true' : undefined}
                   onClick={() => setRound(r.n)}
-                  className={`kw-focus flex min-h-[38px] items-center justify-between gap-2 rounded-xl border px-3 text-left text-[14px] ${
+                  className={`kw-focus flex min-h-[38px] items-center justify-between gap-2 rounded-xl border px-3 text-left text-ui ${
                     r.n === round ? 'border-sky-700 bg-sky-500/15 text-zinc-50' : 'border-transparent text-zinc-300 hover:bg-ink/[0.04]'
                   }`}
                 >
                   <span className="min-w-0 truncate">{roundLabel(r)}</span>
-                  <span className="shrink-0 text-[12px] tabular-nums text-zinc-400">{count}</span>
+                  <span className="shrink-0 text-meta tabular-nums text-zinc-400">{count}</span>
                 </button>
               );
             })}
-            <p className="mt-3 px-3 text-[12px] leading-[18px] text-zinc-400">{readOnly ? 'Pick a round to read its questions.' : EDIT_TEXT.hint}</p>
+            <p className="mt-3 px-3 text-meta leading-[18px] text-zinc-400">{readOnly ? 'Pick a round to read its questions.' : EDIT_TEXT.hint}</p>
           </nav>
           <div className="flex min-w-0 flex-col gap-3 p-[18px]">
             {banners}
-            <h4 className="text-[13px] font-semibold text-zinc-200">{roundInfo ? roundLabel(roundInfo) : `Round ${round}`}</h4>
+            <h4 className="text-ui font-semibold text-zinc-200">{roundInfo ? roundLabel(roundInfo) : `Round ${round}`}</h4>
             {roundQs.length ? (
               <ol className="-mt-1 flex flex-col">
                 {roundQs.map((q) =>
                   target?.mode === 'edit' && target.n === q.n ? (
                     <li key={q.n} data-q={q.n} className="grid grid-cols-[44px_minmax(0,1fr)] gap-x-2 rounded-xl border border-sky-500/60 bg-sky-500/[0.04] p-3 pl-3">
-                      <span className="pt-0.5 font-mono text-[12px] font-semibold text-zinc-400">Q{q.n}</span>
+                      <span className="pt-0.5 font-mono text-meta font-semibold text-zinc-400">Q{q.n}</span>
                       {formFor(target)}
                     </li>
                   ) : (
@@ -781,14 +781,14 @@ export const EditPanel: React.FC<EditPanelProps> = ({ draftId, name, phone, read
                 )}
               </ol>
             ) : (
-              <p className="text-[13px] text-zinc-400">No questions in this round yet.</p>
+              <p className="text-ui text-zinc-400">No questions in this round yet.</p>
             )}
             {target?.mode === 'add' ? (
               <div className="grid grid-cols-[44px_minmax(0,1fr)] gap-x-2 rounded-xl border border-sky-500/60 bg-sky-500/[0.04] p-3" data-q="new">
-                <span className="pt-0.5 font-mono text-[12px] font-semibold text-zinc-400">New</span>
+                <span className="pt-0.5 font-mono text-meta font-semibold text-zinc-400">New</span>
                 <div className="flex flex-col gap-2">
                   {formFor(target)}
-                  <p className="text-[12px] text-zinc-400">{EDIT_TEXT.yours}</p>
+                  <p className="text-meta text-zinc-400">{EDIT_TEXT.yours}</p>
                 </div>
               </div>
             ) : (

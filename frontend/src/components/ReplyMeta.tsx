@@ -54,9 +54,9 @@ export interface ReplyMetaProps extends ReplyFacts {
 // The reply's name line, shared with the live row in ChatView (17c) so the name line keeps its type and height
 // when the reply lands. replyNameLine(extra) puts extra between the box and the type classes: the finished line
 // passes 'sm:flex-wrap' (its class string is unchanged), the live line REPLY_NAME_LINE_LIVE_HEIGHT.
-export const REPLY_NAME = 'min-w-0 truncate text-[13px] font-semibold text-zinc-50';
+export const REPLY_NAME = 'min-w-0 truncate text-ui font-semibold text-zinc-50';
 const REPLY_NAME_LINE_BOX = 'mb-1.5 flex min-w-0 max-w-full flex-nowrap';
-const REPLY_NAME_LINE_TYPE = 'items-center gap-x-2 gap-y-1 text-xs text-zinc-400 font-medium';
+const REPLY_NAME_LINE_TYPE = 'items-center gap-x-2 gap-y-1 text-meta text-zinc-400 font-medium';
 // The Details button's height: min-h-6, and 44 px where modern.css makes every control a 44 px tap target
 // (touch screens below 768 px), so the live line is as tall as the finished one there too.
 export const REPLY_NAME_LINE_LIVE_HEIGHT = 'min-h-6 [@media(max-width:767px)_and_(pointer:coarse)]:min-h-11';
@@ -64,7 +64,7 @@ export const replyNameLine = (extra: string, wrap = false): string =>
   `${wrap ? REPLY_NAME_LINE_BOX.replace('flex-nowrap', 'flex-wrap') : REPLY_NAME_LINE_BOX} ${extra} ${REPLY_NAME_LINE_TYPE}`;
 
 export const FailoverNote: React.FC<{ text: string }> = ({ text }) => (
-  <p data-failover-note="" className="-mt-0.5 mb-1.5 max-w-full text-xs leading-snug text-zinc-500 break-words">
+  <p data-failover-note="" className="-mt-0.5 mb-1.5 max-w-full text-meta leading-snug text-zinc-500 break-words">
     {text}
   </p>
 );
@@ -101,7 +101,7 @@ export const ReplyMeta: React.FC<ReplyMetaProps> = ({ name, at, avatar, ranOn, a
   }, [openRequest]);
   const told: ReplyOutcome | null = outcome !== undefined ? outcome : failed ? { kind: 'failed', stepId: '' } : null;
   // Rose for a step that didn't work for good, amber for one nobody answered, quiet for "failed, then worked".
-  const tone = !told || open ? 'text-zinc-400' : told.kind === 'failed' ? 'text-rose-300' : told.kind === 'unanswered' ? 'text-amber-300' : 'text-zinc-300';
+  const tone = !told || open ? 'text-zinc-400' : told.kind === 'failed' ? 'text-bad' : told.kind === 'unanswered' ? 'text-warn' : 'text-zinc-300';
   const why = useRouteChip(route);
   const panelId = useId();
   const facts: Array<[string, React.ReactNode]> = [];
@@ -154,7 +154,7 @@ export const ReplyMeta: React.FC<ReplyMetaProps> = ({ name, at, avatar, ranOn, a
             onClick={() => setOpen((o) => !o)}
             aria-expanded={open}
             aria-controls={open ? panelId : undefined}
-            className={`shrink-0 inline-flex items-center gap-0.5 whitespace-nowrap rounded-md px-1.5 min-h-6 text-xs hover:text-zinc-100 hover:bg-zinc-800 transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${tone}`}
+            className={`shrink-0 inline-flex items-center gap-0.5 whitespace-nowrap rounded-md px-1.5 min-h-6 text-meta hover:text-zinc-100 hover:bg-zinc-800 transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${tone}`}
             data-details-outcome={told && !open ? told.kind : undefined}
           >
             {open ? 'Details' : detailsLabel(told)}
@@ -166,7 +166,7 @@ export const ReplyMeta: React.FC<ReplyMetaProps> = ({ name, at, avatar, ranOn, a
       {open && hasDetails && (
         <div id={panelId} className="mb-2 w-full max-w-2xl" data-reply-details="">
           {facts.length > 0 && (
-            <dl className="mb-2 grid grid-cols-1 sm:grid-cols-[auto_1fr] gap-x-3 gap-y-0 sm:gap-y-1 text-xs">
+            <dl className="mb-2 grid grid-cols-1 sm:grid-cols-[auto_1fr] gap-x-3 gap-y-0 sm:gap-y-1 text-meta">
               {facts.map(([k, v]) => (
                 <React.Fragment key={k}>
                   <dt className="text-zinc-400">{k}</dt>

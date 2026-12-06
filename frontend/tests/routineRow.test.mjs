@@ -128,13 +128,13 @@ test('28f: RunRow draws a said-no run grey and keeps a real failure rose', () =>
   assert.match(no, /data-run-state="said_no"/);
   assert.match(no, /data-run-badge="said_no"[^>]*>You said no</);
   assert.match(no, /class="[^"]*text-zinc-400[^"]*">You said no to Bash; nothing ran</, 'the reason is a grey note');
-  assert.doesNotMatch(no, /rose/, 'no rose anywhere on a said-no row');
+  assert.doesNotMatch(no, /rose|\b(text|bg|border)-bad\b/, 'no rose anywhere on a said-no row');
   assert.doesNotMatch(no, /A step failed/);
 
   const fail = ui.run({ routine, run: runOf('r-fail', 'incomplete', 'Bash failed') });
   assert.match(fail, /data-run-state="error"/);
   assert.match(fail, /data-run-badge="error"[^>]*>A step failed</);
-  assert.match(fail, /class="[^"]*text-rose-300\/90[^"]*">Bash failed</, 'a real failure keeps its rose note');
+  assert.match(fail, /class="[^"]*text-bad\/90[^"]*">Bash failed</, 'a real failure keeps its rose note');
 
   const old = ui.run({ routine, run: runOf('r-old', 'incomplete', 'Bash was denied') });
   assert.match(old, /data-run-state="error"/, "main's denied reason is not proof of a Deny");
@@ -197,7 +197,7 @@ test('answered later: RunRow and the card header badge show "Answered later" onc
   assert.match(html, /data-run-state="answered"/);
   assert.match(html, /data-run-badge="answered"/);
   assert.equal(html.match(/>Answered later</g)?.length, 1);
-  assert.doesNotMatch(html, /amber/, 'not the amber needs_you tone');
+  assert.doesNotMatch(html, /amber|\b(text|bg|border)-warn\b/, 'not the amber needs_you tone');
   assert.doesNotMatch(html, /Needed your answer/);
   assert.doesNotMatch(html, /A step is waiting for your answer/);
   assert.doesNotMatch(html, /data-run-card/);

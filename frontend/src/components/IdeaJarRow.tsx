@@ -64,7 +64,7 @@ export const IdeaJarRow: React.FC<{
           </span>
           <span className="truncate flex-1">Idea jar</span>
           {count > 0 && (
-            <span className="shrink-0 min-w-[18px] px-1.5 py-px rounded-full bg-sky-600 text-white text-[10px] font-semibold text-center" data-jar-badge>
+            <span className="shrink-0 min-w-[18px] px-1.5 py-px rounded-full bg-sky-600 text-white text-meta font-semibold text-center" data-jar-badge>
               {badgeText(count)}
               <span className="sr-only"> {count === 1 ? 'take' : 'takes'} ready</span>
             </span>
@@ -90,7 +90,7 @@ export const IdeaJarRow: React.FC<{
           <label htmlFor={`${id}-in`} className="sr-only">
             Drop an idea in the jar
           </label>
-          <div className="flex items-center gap-2 h-9 px-2.5 rounded-xl border border-sky-400/60 bg-[#120e26] focus-within:border-sky-400">
+          <div className="flex items-center gap-2 h-9 px-2.5 rounded-xl border border-sky-400/60 bg-panel focus-within:border-sky-400">
             <input
               ref={input}
               id={`${id}-in`}
@@ -113,15 +113,15 @@ export const IdeaJarRow: React.FC<{
               placeholder="Drop an idea…"
               aria-invalid={!!error || tooLong || undefined}
               aria-describedby={error || tooLong ? `${id}-err` : undefined}
-              className="min-w-0 flex-1 bg-transparent text-xs text-zinc-100 placeholder:text-muted outline-none"
+              className="min-w-0 flex-1 bg-transparent text-meta text-zinc-100 placeholder:text-muted outline-none"
               data-jar-quick-input
             />
-            <kbd aria-hidden="true" className="shrink-0 rounded border border-hairline-strong px-1 text-2xs font-sans text-zinc-400">
+            <kbd aria-hidden="true" className="shrink-0 rounded border border-hairline-strong px-1 text-meta font-sans text-zinc-400">
               ↵
             </kbd>
           </div>
           {(error || tooLong) && (
-            <p id={`${id}-err`} role="alert" className="mt-1 px-1 text-2xs text-rose-300">
+            <p id={`${id}-err`} role="alert" className="mt-1 px-1 text-meta text-bad">
               {tooLong ? `${text.trim().length.toLocaleString('en-US')} / ${IDEA_MAX.toLocaleString('en-US')} · too long for the jar` : error}
             </p>
           )}

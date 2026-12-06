@@ -17,8 +17,8 @@
 }
 
 .kw-nudge {
-  --kw-n-bg: #231d4b; --kw-n-edge: rgb(255 255 255 / .10);
-  --kw-n-t1: #f7f6ff; --kw-n-t2: #bcb7de; --kw-n-chev: #9a94c4;
+  --kw-n-bg: rgb(var(--kw-overlay-rgb)); --kw-n-edge: var(--kw-hairline);
+  --kw-n-t1: rgb(var(--kw-zinc-50)); --kw-n-t2: rgb(var(--kw-zinc-300)); --kw-n-chev: rgb(var(--kw-zinc-500));
   --kw-n-shadow: 0 10px 28px rgb(var(--kw-black) / .45), 0 1px 3px rgb(var(--kw-black) / .35);
   pointer-events: auto;
   position: relative; box-sizing: border-box;
@@ -34,7 +34,7 @@
   transition: transform 80ms ease-out;
 }
 .kw-nudge:active { transform: scale(.98); }
-.kw-nudge:focus-visible { outline: 2px solid #b8adff; outline-offset: 2px; }
+.kw-nudge:focus-visible { outline: 2px solid rgb(var(--kw-accent-ink-rgb)); outline-offset: 2px; }
 .kw-nudge.is-leaving { animation: kw-nudge-leave 160ms cubic-bezier(.4, 0, 1, 1) forwards; pointer-events: none; }
 
 /* Avatar: ModernAvatar size 32 in Mira's 32 px box; several = the count on her lavender disc. */
@@ -46,15 +46,15 @@
 }
 .kw-nudge__count {
   width: 32px; height: 32px; border-radius: 50%;
-  background: #b8adff; color: #1b1033;
-  font-size: 15px; line-height: 32px; font-weight: 700; text-align: center;
+  background: rgb(var(--kw-accent-ink-rgb)); color: rgb(var(--kw-raised-rgb));
+  font-size: var(--kw-fs-body); line-height: 32px; font-weight: 700; text-align: center;
 }
 /* AvatarMood "needs you" badge (7x7 plate, 2 px cells, "!" #ffb020) pops in after the drop. */
 .kw-nudge__av .kw-mood { animation: kw-nudge-pop 160ms 200ms cubic-bezier(.34, 1.56, .64, 1) backwards; }
 .kw-nudge__text { flex: 1; min-width: 0; }
 .kw-nudge__l1, .kw-nudge__l2 { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.kw-nudge__l1 { font-size: 13px; line-height: 16px; font-weight: 600; letter-spacing: -.08px; }
-.kw-nudge__l2 { font-size: 12px; line-height: 16px; font-weight: 400; color: var(--kw-n-t2); }
+.kw-nudge__l1 { font-size: var(--kw-fs-ui); line-height: 16px; font-weight: 600; letter-spacing: -.08px; }
+.kw-nudge__l2 { font-size: var(--kw-fs-meta); line-height: 16px; font-weight: 400; color: var(--kw-n-t2); }
 .kw-nudge__chev { flex: none; width: 14px; height: 14px; color: var(--kw-n-chev); }
 .kw-nudge.is-swapping .kw-nudge__text { animation: kw-nudge-fade 120ms linear backwards; }
 .kw-nudge.is-swapping .kw-nudge__av { animation: kw-nudge-hop 200ms backwards; }

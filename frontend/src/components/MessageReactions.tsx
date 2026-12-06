@@ -7,7 +7,7 @@ import { Reaction, ReplyRef, nextReaction, reactionLabels } from '../reactReply'
 
 /** Ghost buttons, quieter than the Copy chip; 44 px on phones, 36 px from `sm`. */
 export const reactClass =
-  'inline-flex items-center justify-center gap-1.5 min-h-11 min-w-11 sm:min-h-9 sm:min-w-9 px-2 rounded-lg border border-transparent text-xs font-medium text-zinc-400 hover:text-zinc-100 hover:bg-ink/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 transition-colors duration-150 motion-reduce:transition-none cursor-pointer';
+  'inline-flex items-center justify-center gap-1.5 min-h-11 min-w-11 sm:min-h-9 sm:min-w-9 px-2 rounded-lg border border-transparent text-meta font-medium text-zinc-400 hover:text-zinc-100 hover:bg-ink/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 transition-colors duration-150 motion-reduce:transition-none cursor-pointer';
 const SELECTED: Record<Reaction, string> = {
   up: '!text-sky-200 bg-sky-400/15 !border-sky-400/40 hover:!bg-sky-400/20 hover:!text-sky-100',
   down: '!text-zinc-100 bg-ink/[0.10] !border-ink/20 hover:!bg-ink/[0.14]',
