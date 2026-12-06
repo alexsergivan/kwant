@@ -462,3 +462,42 @@ test('space menu: "Keep running while this Mac is off" in the Mac app for a spac
   after.unmount();
   delete window.__KWANT_APP__;
 });
+
+test('a name clash: the new name is checked with the server (&name=) and sent with the move', async () => {
+  localStorage.clear();
+  const clash = { ...PREVIEW, problems: [{ code: 'name_clash', error: 'taken' }] };
+  const calls = routes({ status: () => status(), preview: clash });
+  const { host, unmount } = mount(h(m.MoveSpaceDialog, { space: SPACE, kwants: KWANTS, onClose() {}, onMoved() {} }));
+  await settle();
+  click(host.querySelector('[data-move-continue]'));
+  await settle();
+  assert.match(host.querySelector('[data-move-problem]').textContent, /already has a space called Launch week/);
+  const input = [...host.querySelectorAll('input')].find((i) => i.type !== 'radio');
+  assert.ok(input, 'the name field shows');
+  const set = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set;
+  set.call(input, 'Launch week (Mac)');
+  input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  await settle();
+  routes({ status: () => status(), preview: PREVIEW }).forEach(() => {});
+  const seen = [];
+  const prev = globalThis.fetch;
+  globalThis.fetch = dom.window.fetch = async (url, init = {}) => {
+    seen.push({ url: String(url), body: init.body });
+    return prev(url, init);
+  };
+  click(host.querySelector('[data-move-continue]'));
+  await settle();
+  assert.ok(seen.some((c) => c.url.includes('/move/preview?server=srv1&name=Launch%20week%20(Mac)')), 'preview asked with the new name');
+  assert.equal(host.querySelector('[data-move-step]').getAttribute('data-move-step'), '2');
+  click(host.querySelector('[data-move-start]'));
+  await settle();
+  const start = seen.find((c) => c.url.endsWith('/move/start'));
+  assert.deepEqual(JSON.parse(start.body), { server: 'srv1', name: 'Launch week (Mac)', when_idle: true });
+  assert.ok(calls.length > 0);
+  globalThis.fetch = dom.window.fetch = prev;
+  unmount();
+});
+
+test('preview 413 too_big reads as a sentence', () => {
+  assert.equal(m.problemCopy({ code: 'too_big', error: '' }, W), 'Launch week is too big for home-mini.');
+});

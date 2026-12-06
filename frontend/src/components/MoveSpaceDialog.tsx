@@ -180,9 +180,9 @@ export const MoveSpaceDialog: React.FC<Props> = ({ space, kwants, onClose, onMov
   const rootRef = useRef<HTMLDivElement>(null);
   useEscapeLayer(rootRef, true, close, { modal: true });
 
-  const loadPreview = async (serverId: string): Promise<MovePreview | null> => {
+  const loadPreview = async (serverId: string, name?: string): Promise<MovePreview | null> => {
     try {
-      const p = await moveApi.preview(space.id, serverId);
+      const p = await moveApi.preview(space.id, serverId, name);
       setPreview(p);
       return p;
     } catch (e) {
@@ -195,11 +195,13 @@ export const MoveSpaceDialog: React.FC<Props> = ({ space, kwants, onClose, onMov
     if (busy) return;
     setStepError(null);
     setLinkError(null);
-    // a preview already answered for this server and its only problem is fixed here: go on
-    if (preview && preview.server.id === pick && blocking.length === 0) {
+    // a preview already answered for this server with nothing in the way: go on
+    if (preview && preview.server.id === pick && preview.problems.length === 0) {
       setStep(2);
       return;
     }
+    // a name clash fixed here: ask the server again with the new name, so a name it also has is caught
+    const rename = clash && blocking.length === 0 && newName.trim() ? newName.trim() : undefined;
     setBusy(true);
     try {
       let id = pick;
@@ -216,7 +218,7 @@ export const MoveSpaceDialog: React.FC<Props> = ({ space, kwants, onClose, onMov
         }
       }
       if (!id) return;
-      const p = await loadPreview(id);
+      const p = await loadPreview(id, rename);
       if (p && p.problems.length === 0) setStep(2);
     } finally {
       setBusy(false);
@@ -229,7 +231,9 @@ export const MoveSpaceDialog: React.FC<Props> = ({ space, kwants, onClose, onMov
     setBusy(true);
     setStepError(null);
     try {
-      const name = clash && newName.trim() ? newName.trim() : undefined;
+      // the name typed for a clash (only shown then; cleared when the server changes), already checked by the preview
+      const typed = newName.trim();
+      const name = typed && typed.toLowerCase() !== space.name.toLowerCase() ? typed : undefined;
       const { move_id } = await moveApi.start(space.id, { server: id, ...(name ? { name } : {}), when_idle: whenIdle });
       rememberMove(space.id, move_id);
       setStatus((s) => (s ? { ...s, state: whenIdle && (preview?.running.length ?? 0) > 0 ? 'waiting' : 'pausing', error: null } : s));
@@ -285,6 +289,7 @@ export const MoveSpaceDialog: React.FC<Props> = ({ space, kwants, onClose, onMov
               setPick={(id) => {
                 setPick(id);
                 setPreview(null);
+                setNewName('');
                 setStepError(null);
                 setLinkError(null);
               }}

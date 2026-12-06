@@ -124,8 +124,9 @@ export const moveApi = {
   /** `url` only when the link was a bare code. */
   addServer: (link: string, url?: string) => call<MoveServer>('POST', '/api/move/servers', url ? { link, url } : { link }),
   forgetServer: (id: string) => call<void>('DELETE', `/api/move/servers/${encodeURIComponent(id)}`),
-  preview: (spaceId: string, serverId: string) =>
-    call<MovePreview>('GET', `${spacePath(spaceId, 'preview')}?server=${encodeURIComponent(serverId)}`),
+  /** `name`: the name the copy would have there (checked for `name_clash`; contract change, Lin 3057de28). */
+  preview: (spaceId: string, serverId: string, name?: string) =>
+    call<MovePreview>('GET', `${spacePath(spaceId, 'preview')}?server=${encodeURIComponent(serverId)}${name ? `&name=${encodeURIComponent(name)}` : ''}`),
   start: (spaceId: string, body: { server: string; name?: string; when_idle: boolean }) =>
     call<{ move_id: string }>('POST', spacePath(spaceId, 'start'), body),
   now: (spaceId: string) => call<void>('POST', spacePath(spaceId, 'now')),
@@ -233,6 +234,8 @@ export function problemCopy(p: MoveProblem, w: MoveWords): string {
       return `${w.space} already runs on a server.`;
     case 'archived':
       return `${w.space} is archived. Restore it first, then move it.`;
+    case 'too_big':
+      return `${w.space} is too big for ${w.server}.${p.error ? ` ${p.error}` : ''}`;
     default:
       return p.error || `${w.space} can't move to ${w.server} right now.`;
   }
