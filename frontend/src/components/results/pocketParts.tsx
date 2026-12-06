@@ -117,9 +117,12 @@ export const NoLinkYet: React.FC<{ mode: PocketJoinMode; note?: string | null }>
   </p>
 );
 
-export const Qr: React.FC<{ url: string; size: 'full' | 'compact'; name: string }> = ({ url, size, name }) => (
+/** `share`: the Share sheet's QR (kg1b, design.md §B.4), 240 px on phone and 280 px on desktop. */
+const QR_SIZE = { full: 'mx-auto w-[200px] sm:mx-0 sm:w-[168px]', compact: 'w-24 sm:w-28', share: 'mx-auto w-[240px] md:w-[280px]' } as const;
+
+export const Qr: React.FC<{ url: string; size: keyof typeof QR_SIZE; name: string }> = ({ url, size, name }) => (
   <div
-    className={`shrink-0 rounded-[10px] bg-white p-2 ${size === 'full' ? 'mx-auto w-[200px] sm:mx-0 sm:w-[168px]' : 'w-24 sm:w-28'}`}
+    className={`shrink-0 rounded-[10px] bg-white p-2 ${QR_SIZE[size]}`}
     data-qr
   >
     <QrImage text={url} label={`QR code to join ${name}`} />

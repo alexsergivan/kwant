@@ -881,6 +881,8 @@ pub async fn send(State(state): State<AppState>, headers: HeaderMap, Path(card_i
         meta: Some(meta),
         client_message_id: None,
         message_id: None,
+        steps_path: None,
+        guide_screen: None,
     };
     let sent = match crate::server::routes::send_chat_inner(state.clone(), payload, true).await {
         Ok(Json(v)) => v,

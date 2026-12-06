@@ -75,10 +75,11 @@ test('Needs you header and lines are amber (warn), never holo, and only when som
   assert.match(head.getAttribute('class'), /tracking-\[0\.06em\]/);
   for (const r of d.querySelectorAll('[data-chat-row="needs"]')) {
     const line = r.querySelector('[data-bot-busy]');
-    assert.match(line.getAttribute('class'), /\btext-warn\b/);
+    // new look D: the StatusLine's waiting kind is the warn colour (modern.css .kw-sl[data-kind='waiting'])
+    assert.equal(line.getAttribute('data-kind'), 'waiting');
     assert.doesNotMatch(r.outerHTML, /holo/);
   }
-  assert.equal(d.querySelector('[data-chat-row="needs"][data-bot-row="tl"] [data-bot-busy]').textContent, 'Wants to open a pull request');
+  assert.equal(d.querySelector('[data-chat-row="needs"][data-bot-row="tl"] [data-bot-busy]').textContent, 'Waiting for you · Wants to open a pull request');
   const none = chats({ needsYouRows: [], needsYou: {}, busyKwants: {} });
   assert.equal(none.querySelector('#chats-needs-head'), null);
   assert.deepEqual(sections(none), ['channels', 'teams', 'direct']);

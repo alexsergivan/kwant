@@ -28,6 +28,126 @@ card_art: team
   </div>
 </nav>
 
+<section id="new-0111" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.11.1</p>
+      <h2>Renaming a conversation from its header</h2>
+    </div>
+    <ul class="flist">
+      <li id="thread-rename" class="span3"><h3>Rename a conversation</h3><p>Click the pencil next to a conversation's name in its header and type a new one. Enter saves it, Escape keeps the old name.</p></li>
+      <li id="fixes-0111" class="span3"><h3>Smaller changes in 0.11.1</h3><p>With Make your own off, making a pocket app now says so, instead of "Pocket apps are off". About a quarter fewer tokens in a bot's first message on API accounts and your own model servers.</p></li>
+    </ul>
+  </div>
+</section>
+
+<section id="new-011" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.11.0</p>
+      <h2>Kwant has a new look, and a pixel buddy for every bot</h2>
+      <p>kwant has a new look: calmer colours, a Light theme, a pixel buddy for every bot, a tidier sidebar and a Panel beside each chat. Theme follows your computer, so a computer set to light now opens kwant in Light; Dark is one click away in Settings › All spaces › Appearance.</p>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="new-look">A new look, and Light</h3>
+        <p>Calmer colours, five text sizes and one kind of button. Theme follows your computer, or pick Light or Dark in Settings › All spaces › Appearance, with Text size, Reduce motion, Blur and Shine, saved on each device.</p>
+      </div>
+      <div class="frame">{{shot:v0110-appearance|kwant Settings, All spaces, Appearance in the dark theme: Theme set to System ("Now Dark, because your computer is set to dark"), Text size Default, and switches for Reduce motion, Blur, Shine and Show more detail.}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="buddies">A pixel buddy for every bot</h3>
+        <p>Each bot is a small pixel buddy on a tinted tile. Its ring and one plain line say Working, Waiting for you, Standing by, Done or Stuck, in the bot list, the chat header and on team cards.</p>
+      </div>
+      <div class="frame">{{shot:v0110-buddies|Trailhead Outfitters in kwant: the sidebar's @Shop team says 1 needs you, 1 working. Ann's avatar has a blue Working ring, Ben's an amber Waiting for you ring, and Cody is Standing by.}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="panel">A Panel beside your chat</h3>
+        <p>On desktop, Panel replaces Bot browser: Browser, Terminal, Files and Side tasks beside the chat. Drag its edge to resize it; Enlarge gives it the whole width and Esc closes it.</p>
+      </div>
+      <div class="frame">{{shot:v0110-panel|A chat with Ann, who is getting started on tidying the product page styles. The Panel is open on Files beside the chat: "Keep files for Ann" and "No files here yet".}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="working-pill">See who's working</h3>
+        <p>A "N working · View" pill in the desktop chat header. View lists each busy bot, what it's doing and for how long, with Open and Stop.</p>
+      </div>
+      <div class="frame">{{shot:v0110-working-pill|The "1 working · View" pill at the top of a chat, open on Running now: Ann, working here for 0:01, with Open and Stop buttons.}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="panel-tools">A bot's tools at a glance</h3>
+        <p>In a chat with one bot, Panel › Tools has its tool servers with the same switches as Edit bot, and a log of the tools it used in this chat; click a line to see its reply.</p>
+      </div>
+      <div class="frame">{{shot:v0110-panel-tools|The Panel's Tools tab beside a chat with Ann: Ann's tools (Browser and Terminal built in, wallet from the wallet server, switched on), the wallet server on this computer, and an empty tool log.}}</div>
+    </div>
+    <ul class="flist">
+      <li id="sidebar" class="span3"><h3>A tidier sidebar</h3><p>Search, then Needs you with the one count, then Pinned pages, Channels and Bots. Each bot's row says what it's doing, each section has one +, and you drag the edge to resize it.</p></li>
+    </ul>
+  </div>
+</section>
+
+<section id="new-01010" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.10.10</p>
+      <h2>BMad Method's own files added to a team's repo as a pull request you merge, and Pick All steps or Fewer steps for a change, right from the message box</h2>
+    </div>
+    <ul class="flist">
+      <li id="fixes-01010" class="span3"><h3>Smaller changes in 0.10.10</h3><p>With Dev mode on, a team chat on a two-path Framework (such as BMad Method) has a chip next to Answers to pick Lead picks, All steps or Fewer steps for the next message. The Dev desk's Map tab works again when Dev mode watches a single repo, instead of asking which repo to show.</p></li>
+    </ul>
+  </div>
+</section>
+
+<section id="new-0109" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.10.9</p>
+      <h2>A Framework team's lead picks All steps or Fewer steps for each change, and run kwant on your own model server</h2>
+      <p>kwant can start on your own model server: llama.cpp and vLLM are filled in next to LM Studio, with no cloud account needed. The mic can install Whisper, a small speech model, on kwant’s computer, so dictation works without an OpenAI key and recordings stay there. With Dev mode on, a new Map tab shows each project as plain-words parts, marks the ones that touch money, production or secrets, and shows which bots work where. Pocket apps have a Share sheet with the QR code, the join link and an invite message to copy, and Try as a guest shows you the guest page without joining.</p>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="own-model-server">Your own model server</h3>
+        <p><strong>Pick one to start</strong> has <strong>Use your own model server</strong>: llama.cpp, vLLM, LM Studio or similar. Adding a server fills in llama.cpp's and vLLM's usual addresses next to LM Studio's, so kwant can start with no cloud account.</p>
+      </div>
+      <div class="frame">{{shot:v0109-own-model-server|Settings, Apps & accounts, in a space where nothing can answer yet. A "Pick one to start" box offers four ways: Sign in with Claude (Claude Pro or Max plan), Sign in with ChatGPT (through Codex), Paste an API key (Anthropic, OpenAI, xAI or Mistral) and Use your own model server (llama.cpp, vLLM, LM Studio or similar). Below are the Anthropic, OpenAI and xAI API rows with no key yet, and a Custom API row for adding a server.}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="dictation-local">Dictation without an OpenAI key</h3>
+        <p>The mic can install <strong>Whisper</strong>, a small speech model, on the computer kwant runs on. You see the words while you speak, and recordings never leave that computer. Install it from the mic or in <strong>Settings › This space › Apps &amp; accounts › Dictation</strong>; <strong>Remove</strong> takes it off again.</p>
+      </div>
+      <div class="frame">{{shot:v0109-dictation-local|Ben's direct chat in Trailhead Outfitters with the mic popover open. It reads "Dictation isn't set up in this space. Add an OpenAI API key in Apps & accounts to dictate. No key? Whisper is a small speech model you can install on the computer kwant runs on. It sends nothing to a cloud service and shows the words while you speak." Below are an Install Whisper button, then Open Apps & accounts and Hide the mic, and a note that the words land in the message box and nothing goes to a bot until you press Send.}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="dev-map">A map of each project</h3>
+        <p>With Dev mode on, the Dev desk has a <strong>Map</strong> tab: the repo's parts in plain words, how they call each other, which ones touch money, production or secrets, which bots work where, and the folders and repos the code depends on. Press <strong>Draw the map</strong> and the project's lead bot reads the repo; nothing is run.</p>
+      </div>
+      <div class="frame">{{shot:v0109-dev-map|The Dev desk in Trailhead Outfitters watching demo-org/demo-app on main, with the Map tab open and a note that Ann drew it from main at 4f1c2a9, 12 minutes ago. The map shows the repo's parts: Storefront, Catalog, Size guide, Checkout, Returns, Orders API and Shop settings, joined by arrows, with Payments, Email and Hosting as outside services. Checkout, Returns, Orders API, Shop settings, Payments and Hosting carry live-wire marks, and Ann and Ben's avatars sit on Returns and Orders API. Below the map, Dependencies read from the manifests: 38 npm packages and 1 Docker image. A side panel explains what demo-app is, lists six live wires (money, customer data, production, live system) and shows Ann working on Returns and Ben on Orders API.}}</div>
+    </div>
+    <ul class="flist">
+      <li id="pocket-share" class="span3"><h3>Share a pocket app</h3><p><strong>Share</strong> on a pocket app’s card opens its QR code, the join link and an invite message you can edit and copy. <strong>Try as a guest</strong> shows you the guest page the way guests see it, without joining, and nothing you do there counts. After <strong>Make it</strong>, both turn on as soon as the new pocket app is ready.</p></li>
+      <li id="fixes-0109" class="span3"><h3>Smaller changes in 0.10.9</h3><p>With Dev mode on, a Framework team with two paths (such as BMad Method) no longer always runs every step: when a change starts, the lead picks All steps or Fewer steps, and a small fix can take the shorter path. A model server on port 8000, such as vLLM, no longer stops Laya routing: kwant’s own Laya moves to a free port. Imported pocket apps now tell guests they came from an app file the host added, instead of naming whoever wrote the file. The pre-push card now marks a semgrep error that holds the push, instead of saying it doesn't block; semgrep warnings still don't block.</p></li>
+    </ul>
+  </div>
+</section>
+
+<section id="new-0108" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.10.8</p>
+      <h2>Superpowers as a Framework for coding teams in Dev mode, and Pip finds more of what you ask, across versions and in everyday words</h2>
+    </div>
+    <ul class="flist">
+      <li id="fixes-0108" class="span3"><h3>Smaller changes in 0.10.8</h3><p>With Dev mode on, coding teams can pick the Superpowers Framework in Settings › This space › Frameworks: a design and a plan you approve, tests first with a review after each task, and a pull request you merge, compatible with Superpowers v7. In Dev mode, a bot whose push is held by the pre-push check no longer goes quiet: it hears which try it is, and after the last try it stops committing and tells you in the chat, finding by finding, what it changed, why it's still open and what it recommends. When the pre-push card needs you, the findings that hold the push are marked and shown open, the rest sit under Also noted, and the card says whether to ask the bot to try again or use Push anyway. Pip finds more of what you ask: what's new across several versions at once (like "0.10.1 - 0.10.6") and what each one fixed, everyday words for things (remove for delete, engine for model), and near pages to judge when no page is a sure answer. A Pip whose instructions you never edited gets the new version's instructions when kwant starts, and one you edited stays as you wrote it. When you ask from the Pip panel, Pip is told which screen you're on, for that question only. kwant answers sooner after it starts: Pip's first check now waits 10 seconds instead of running during startup.</p></li>
+    </ul>
+  </div>
+</section>
+
 <section id="new-0107" class="fgroup">
   <div class="wrap">
     <div class="section-head">
@@ -1324,7 +1444,7 @@ card_art: team
         <p>In Watch live, press <strong>Point</strong> and click the part of the page you mean. It goes into your message as a chip, and the bot gets the page address, a selector, the element's HTML, its size and styles, and a picture of it.</p>
         <p>Point only reads: it never clicks or types in the page, and the page's own scripts can't see it. <a href="docs/browser.html#watch-live">Watch live</a></p>
       </div>
-      <div class="frame">{{video:clip-v090-point-at-it|Clip: the person turns on Point in Ben's bot browser, hovers over parts of the tent page as they light up with their size, picks the Add to cart button, and types 'Make this button full width on phones'.}}</div>
+      <div class="frame">{{video:clip-v090-point-at-it|Clip: the person opens the Panel, turns on Point in Ben's browser, hovers over parts of the tent page as they light up with their size, picks the Add to cart button, and types 'Make this button full width on phones'.}}</div>
     </div>
     <div class="row">
       <div class="row-copy">
