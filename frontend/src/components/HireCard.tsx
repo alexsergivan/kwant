@@ -20,7 +20,7 @@ export interface HireCardProps {
 }
 
 const btn =
-  'inline-flex items-center justify-center gap-1.5 min-h-[40px] sm:min-h-[32px] px-3 rounded-xl text-xs font-medium transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2';
+  'inline-flex items-center justify-center gap-1.5 min-h-[40px] sm:min-h-[32px] px-3 rounded-xl text-meta font-medium transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2';
 const quiet = `${btn} text-zinc-200 border border-zinc-700 hover:bg-zinc-800 focus-visible:outline-zinc-500`;
 const spin = <Loader2 size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />;
 
@@ -53,7 +53,7 @@ export const HireCard: React.FC<HireCardProps> = ({ meta, messageId, kwantName, 
   const pending = view.status === 'pending';
   const done = view.status === 'denied' || view.status === 'undone' || gone;
   const evidence = evidenceText(view.evidence, view.requested_by_person);
-  const border = pending ? 'border-sky-500/40' : done ? 'border-zinc-800' : 'border-teal-400/25';
+  const border = pending ? 'border-sky-500/40' : done ? 'border-zinc-800' : 'border-ok/25';
   const can = (c: string) => pending && view.choices.includes(c);
   const leadIndex = hireLeadIndex(view);
   const team = isTeamHire(view);
@@ -64,7 +64,7 @@ export const HireCard: React.FC<HireCardProps> = ({ meta, messageId, kwantName, 
       <ModernAvatar role={kwantName} name={kwantName} size={34} kwantId={kwantId} />
       <div className={`flex-1 min-w-0 max-w-2xl rounded-2xl rounded-tl-sm border bg-zinc-900/60 shadow-sm ${border}`}>
         <div className="px-4 pt-3 pb-2 space-y-1.5">
-          <span className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-400">
+          <span className="flex items-center gap-1.5 text-meta font-medium text-zinc-400">
             <UserPlus size={12} className="text-info" aria-hidden="true" />
             <span>
               <span className="text-zinc-200">{proposer}</span>
@@ -82,28 +82,28 @@ export const HireCard: React.FC<HireCardProps> = ({ meta, messageId, kwantName, 
             </span>
           </span>
           {team ? (
-            <h3 id={headingId} className={`text-sm font-semibold break-words leading-snug ${done ? 'text-zinc-400' : 'text-zinc-100'}`}>
+            <h3 id={headingId} className={`text-ui font-semibold break-words leading-snug ${done ? 'text-zinc-400' : 'text-zinc-100'}`}>
               {view.new_team?.name ?? view.team?.name ?? `${view.members.length} new bots`}
             </h3>
           ) : (
             <div className="flex items-center gap-2.5 min-w-0">
               <ModernAvatar role={view.role || view.name} name={view.name} size={28} kwantId={view.hired_kwant_id ?? undefined} />
               <div className="min-w-0">
-                <h3 id={headingId} className={`text-sm font-semibold break-words leading-snug ${done ? 'text-zinc-400' : 'text-zinc-100'}`}>
+                <h3 id={headingId} className={`text-ui font-semibold break-words leading-snug ${done ? 'text-zinc-400' : 'text-zinc-100'}`}>
                   {view.name}
                 </h3>
-                {view.role && <p className="text-xs text-zinc-400 break-words">{view.role}</p>}
+                {view.role && <p className="text-meta text-zinc-400 break-words">{view.role}</p>}
               </div>
             </div>
           )}
           {view.reason && (
-            <p className="text-sm text-zinc-300 break-words leading-relaxed">
+            <p className="text-ui text-zinc-300 break-words leading-relaxed">
               <span className="text-zinc-500">Why: </span>
               {view.reason}
             </p>
           )}
           {evidence && (
-            <p className="text-sm text-zinc-300 break-words leading-relaxed">
+            <p className="text-ui text-zinc-300 break-words leading-relaxed">
               <span className="text-zinc-500">Based on: </span>
               {evidence}
             </p>
@@ -111,7 +111,7 @@ export const HireCard: React.FC<HireCardProps> = ({ meta, messageId, kwantName, 
           {!view.requested_by_person && view.evidence?.basis === 'repeated' && view.evidence.similar_requests.some((r) => r.text) && (
             <ul aria-label="Your earlier requests" className="space-y-1 border-l-2 border-zinc-700 pl-3">
               {view.evidence.similar_requests.map((r) => (
-                <li key={r.message_id} className="text-xs text-zinc-300 break-words leading-relaxed">
+                <li key={r.message_id} className="text-meta text-zinc-300 break-words leading-relaxed">
                   {r.text ? <q className="italic">{r.text}</q> : <span className="text-zinc-500">An earlier message</span>}
                   {shortDate(r.at) && <span className="text-zinc-500 not-italic"> · {shortDate(r.at)}</span>}
                 </li>
@@ -122,7 +122,7 @@ export const HireCard: React.FC<HireCardProps> = ({ meta, messageId, kwantName, 
 
         {team ? (
           <>
-            <ul aria-label="Proposed members" className="mx-4 mb-2 divide-y divide-zinc-800 rounded-xl border border-zinc-800 bg-zinc-950/70 text-xs">
+            <ul aria-label="Proposed members" className="mx-4 mb-2 divide-y divide-zinc-800 rounded-xl border border-zinc-800 bg-zinc-950/70 text-meta">
               {view.members.map((m, i) => (
                 <li key={`${m.name}-${i}`} className="flex items-start gap-2.5 px-3 py-2 min-w-0">
                   <ModernAvatar role={m.role || m.name} name={m.name} size={24} kwantId={view.hired_kwant_ids[i]} />
@@ -130,18 +130,18 @@ export const HireCard: React.FC<HireCardProps> = ({ meta, messageId, kwantName, 
                     <p className={`font-medium break-words ${done ? 'text-zinc-400' : 'text-zinc-100'}`}>
                       {m.name}
                       {i === leadIndex && (
-                        <span className="ml-2 rounded-full border border-sky-500/40 bg-sky-500/10 px-1.5 py-px text-[10px] font-medium text-sky-200">Lead</span>
+                        <span className="ml-2 rounded-full border border-sky-500/40 bg-sky-500/10 px-1.5 py-px text-meta font-medium text-sky-200">Lead</span>
                       )}
                     </p>
                     {m.role && <p className="text-zinc-400 break-words">{m.role}</p>}
-                    <p className="text-[11px] text-zinc-500 break-words">
+                    <p className="text-meta text-zinc-500 break-words">
                       {modelText(m.model)} · Tools: {toolText(m.tools)}
                     </p>
                   </div>
                 </li>
               ))}
             </ul>
-            <dl className="mx-4 mb-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 px-1 text-xs">
+            <dl className="mx-4 mb-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 px-1 text-meta">
               <dt className="text-zinc-500">Team</dt>
               <dd className="min-w-0 break-words text-zinc-200">
                 {view.new_team
@@ -151,7 +151,7 @@ export const HireCard: React.FC<HireCardProps> = ({ meta, messageId, kwantName, 
             </dl>
           </>
         ) : (
-          <dl className="mx-4 mb-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 rounded-xl border border-zinc-800 bg-zinc-950/70 px-3 py-2 text-xs">
+          <dl className="mx-4 mb-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 rounded-xl border border-zinc-800 bg-zinc-950/70 px-3 py-2 text-meta">
             <dt className="text-zinc-500">Team</dt>
             <dd className="min-w-0 break-words text-zinc-200">{view.team ? view.team.name : 'No team'}</dd>
             <dt className="text-zinc-500">Model</dt>
@@ -168,7 +168,7 @@ export const HireCard: React.FC<HireCardProps> = ({ meta, messageId, kwantName, 
               onClick={() => setShowInstructions((v) => !v)}
               aria-expanded={showInstructions}
               aria-controls={instructionsId}
-              className="inline-flex items-center gap-1 min-h-[32px] text-xs text-zinc-300 hover:text-zinc-100 rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
+              className="inline-flex items-center gap-1 min-h-[32px] text-meta text-zinc-300 hover:text-zinc-100 rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
             >
               {showInstructions ? <ChevronDown size={13} aria-hidden="true" /> : <ChevronRight size={13} aria-hidden="true" />}
               {team ? (showInstructions ? 'Hide their instructions' : 'Show their instructions') : showInstructions ? 'Hide its instructions' : 'Show its instructions'}
@@ -176,7 +176,7 @@ export const HireCard: React.FC<HireCardProps> = ({ meta, messageId, kwantName, 
             {showInstructions && (
               <p
                 id={instructionsId}
-                className="mt-1 max-h-64 overflow-y-auto rounded-xl border border-zinc-800 bg-zinc-950/70 px-3 py-2 text-xs text-zinc-300 whitespace-pre-wrap break-words leading-relaxed"
+                className="mt-1 max-h-64 overflow-y-auto rounded-xl border border-zinc-800 bg-zinc-950/70 px-3 py-2 text-meta text-zinc-300 whitespace-pre-wrap break-words leading-relaxed"
               >
                 {team ? view.members.filter((m) => m.instructions).map((m) => `${m.name}\n${m.instructions}`).join('\n\n') : view.instructions}
               </p>
@@ -185,7 +185,7 @@ export const HireCard: React.FC<HireCardProps> = ({ meta, messageId, kwantName, 
         )}
 
         <div className="px-4 pb-3 pt-0.5 space-y-2">
-          <p role="status" aria-live="polite" className="text-[11px]">
+          <p role="status" aria-live="polite" className="text-meta">
             <span className={`inline-flex items-start gap-1.5 ${state.tone === 'ok' ? 'text-ok' : state.tone === 'wait' ? 'text-sky-200' : 'text-zinc-400'}`}>
               {state.tone === 'ok' ? (
                 <CheckCircle2 size={13} className="mt-px shrink-0" aria-hidden="true" />
@@ -197,7 +197,7 @@ export const HireCard: React.FC<HireCardProps> = ({ meta, messageId, kwantName, 
               <span>{state.label}</span>
             </span>
           </p>
-          {view.note && <p className="text-[11px] text-amber-200 break-words">{view.note}</p>}
+          {view.note && <p className="text-meta text-warn break-words">{view.note}</p>}
 
           {pending && (
             <div className="flex flex-wrap items-center gap-2">
@@ -226,7 +226,7 @@ export const HireCard: React.FC<HireCardProps> = ({ meta, messageId, kwantName, 
             </div>
           )}
           {pending && can('always_accept') && (
-            <p className="text-[11px] text-zinc-500">
+            <p className="text-meta text-zinc-500">
               Always accept hires later proposals in this space at once, up to 3 a day, each with Undo. You can change this in Settings › This space.
             </p>
           )}
@@ -239,7 +239,7 @@ export const HireCard: React.FC<HireCardProps> = ({ meta, messageId, kwantName, 
           )}
 
           {error && (
-            <p role="alert" className="flex items-start gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-xs text-rose-200 break-words">
+            <p role="alert" className="flex items-start gap-1.5 rounded-lg border border-bad/30 bg-bad/10 px-2.5 py-1.5 text-meta text-bad break-words">
               <AlertTriangle size={13} className="mt-px shrink-0" aria-hidden="true" />
               <span>{error}</span>
             </p>

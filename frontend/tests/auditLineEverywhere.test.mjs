@@ -33,7 +33,7 @@ test('an audit turn: the live bubble says the audit line and links to the task, 
   assert.ok(html.includes('data-audit=""'));
   assert.doesNotMatch(html, /is working on it/);
   // 36d: "Open the task" sits in line 2, after the clock (design C).
-  assert.match(html, /data-scene-meta=""><span class="tabular-nums"[^>]*>Working · [\d:]+<\/span><span class="text-zinc-600" aria-hidden="true">·<\/span><button type="button" class="kw-wa-open" data-open-audited-task="">Open the task<\/button>/);
+  assert.match(html, /data-scene-meta=""><span class="tabular-nums"[^>]*>Working · [\d:]+<\/span><span class="text-zinc-500" aria-hidden="true">·<\/span><button type="button" class="kw-wa-open" data-open-audited-task="">Open the task<\/button>/);
   assert.match(html, /<svg class="kw-wa-scene"/, 'the scene (avatar, animation) stays');
 });
 
