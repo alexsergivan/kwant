@@ -971,3 +971,90 @@ fn field_names(v: &Value) -> Vec<String> {
         _ => vec![],
     }
 }
+
+// ---- pa12 #14 (DS5): a cap on open sockets ----
+
+/// A socket the server refuses before the upgrade: (status, JSON body).
+async fn ws_refused(addr: SocketAddr, code: &str, cookie: (String, String)) -> (u16, Value) {
+    let mut req = format!("ws://{addr}/api/pocket/{code}/ws").into_client_request().unwrap();
+    req.headers_mut().insert("origin", format!("http://{addr}").parse().unwrap());
+    req.headers_mut().insert("cookie", format!("{}={}", cookie.0, cookie.1).parse().unwrap());
+    match tokio_tungstenite::connect_async(req).await {
+        Err(tokio_tungstenite::tungstenite::Error::Http(res)) => {
+            let body = res.body().as_deref().and_then(|b| serde_json::from_slice(b).ok()).unwrap_or(Value::Null);
+            (res.status().as_u16(), body)
+        }
+        Err(e) => panic!("expected an HTTP refusal, got {e}"),
+        Ok(_) => panic!("expected an HTTP refusal, but the socket opened"),
+    }
+}
+
+/// Waits (at most 5 s) until `viewer` holds `n` open sockets on `code`.
+async fn open_sockets_become(t: &T, code: &str, viewer: &str, n: usize) {
+    for _ in 0..100 {
+        if t.state.pocket.sockets.open(code, viewer).1 == n {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("{viewer} still holds {:?} sockets on {code}, not {n}", t.state.pocket.sockets.open(code, viewer));
+}
+
+#[tokio::test]
+async fn a_fifth_socket_for_one_guest_is_refused_and_closing_one_frees_its_place() {
+    let t = setup(true).await;
+    let (code, host) = make(&t, json!({ "title": "Tabs" })).await;
+    let addr = t.state.pocket.listener.addr().expect("the guest listener runs");
+    let (id, key) = joined(&t, &code, "Mia").await;
+    // Ola joins before Mia's tabs open: a join pushes a roster frame to every open socket,
+    // which the tabs would otherwise read in place of the advance below
+    let (_, ola_key) = joined(&t, &code, "Ola").await;
+    let mia = (guest::guest_cookie(&code), key.clone());
+    let viewer = format!("g:{id}");
+    assert_eq!(pocket::sockets::PER_VIEWER, 4);
+    let mut tabs = Vec::new();
+    for _ in 0..pocket::sockets::PER_VIEWER {
+        let mut ws = ws_connect(addr, &code, Some(mia.clone()), None, None).await;
+        next_state(&mut ws).await;
+        tabs.push(ws);
+    }
+    assert_eq!(t.state.pocket.sockets.open(&code, &viewer), (4, 4));
+    // The fifth: 429 slow_down with the existing busy sentence, before any upgrade
+    let (status, body) = ws_refused(addr, &code, mia.clone()).await;
+    assert_eq!(status, 429, "{body}");
+    assert_eq!(body["error"], "slow_down", "{body}");
+    assert_eq!(body["message"], pocket::limits::POCKET_BUSY, "{body}");
+    assert_eq!(t.state.pocket.sockets.open(&code, &viewer), (4, 4), "a refused socket takes no place");
+    // Polling still answers her, as the page falls back to it
+    assert_eq!(guest_state(&t, &code, &key).await.status, StatusCode::OK);
+    // Another guest and the host have their own count
+    let mut ola = ws_connect(addr, &code, Some((guest::guest_cookie(&code), ola_key)), None, None).await;
+    next_state(&mut ola).await;
+    let mut hws = ws_connect(addr, &code, None, Some(host.as_str()), Some("host")).await;
+    next_state(&mut hws).await;
+    // The first four keep working
+    send(&t.guest, "POST", &format!("/api/pocket/{code}/host/action"), Some(json!({ "name": "advance" })), &host_req(&host)).await;
+    for ws in tabs.iter_mut() {
+        assert_eq!(next_state(ws).await["view"]["round"], 1);
+    }
+    // Closing one frees its place, and the next one opens
+    let mut first = tabs.remove(0);
+    first.send(Message::Close(None)).await.unwrap();
+    drop(first);
+    open_sockets_become(&t, &code, &viewer, 3).await;
+    let mut again = ws_connect(addr, &code, Some(mia.clone()), None, None).await;
+    assert_eq!(next_state(&mut again).await["view"]["round"], 1);
+    assert_eq!(ws_refused(addr, &code, mia.clone()).await.0, 429, "full again");
+    // A socket dropped without a close (a tab killed) frees its place too
+    drop(again);
+    open_sockets_become(&t, &code, &viewer, 3).await;
+    drop((tabs, ola, hws));
+    open_sockets_become(&t, &code, &viewer, 0).await;
+    for _ in 0..100 {
+        if t.state.pocket.sockets.open(&code, "").0 == 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(t.state.pocket.sockets.open(&code, "").0, 0, "every place is free once all close");
+}

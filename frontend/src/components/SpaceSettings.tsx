@@ -31,6 +31,7 @@ import type { ProfilesState } from '../useProfiles';
 import type { Profile } from '../profiles';
 import { EnginesPanel } from './EnginesPanel';
 import { ApiKeysPanel } from './ApiKeysPanel';
+import { LocalDictationSetting } from './LocalDictation';
 import { RoutinesPanel, type RoutineFocus } from './RoutinesPanel';
 import type { MessageTarget } from './DoneDetail';
 import { HirePolicyPanel } from './HirePolicyPanel';
@@ -46,6 +47,7 @@ import { FrameworkSettings } from './FrameworkSettings';
 import { SpaceDocsTab } from './SpaceDocsTab';
 
 import type { AppSettingsPage, AppsSection, SettingsScope, SpaceSettingsTab } from '../nav';
+import { APP_SETTINGS_PAGE_LABELS, SETTINGS_SCOPE_LABELS, SPACE_SETTINGS_TAB_LABELS } from '../nav';
 import { filterSettingRows } from '../settingsFilter';
 import { AppsAccounts } from './AppsAccounts';
 import { PhoneAppCard } from './PhoneAppCard';
@@ -58,22 +60,22 @@ export type { AppSettingsPage, SettingsScope, SpaceSettingsTab };
 
 /** 36e: Settings › All spaces as short pages under the same left nav as This space. */
 export const APP_PAGES: Array<{ id: AppSettingsPage; label: string; icon: React.ReactNode }> = [
-  { id: 'general', label: 'General', icon: <Settings2 size={15} /> },
-  { id: 'appearance', label: 'Appearance', icon: <Palette size={15} /> },
-  { id: 'bots', label: 'Bots on their own', icon: <Sparkles size={15} /> },
-  { id: 'usage', label: 'Usage', icon: <Gauge size={15} /> },
-  { id: 'notifications', label: 'Notifications', icon: <Bell size={15} /> },
+  { id: 'general', label: APP_SETTINGS_PAGE_LABELS.general, icon: <Settings2 size={15} /> },
+  { id: 'appearance', label: APP_SETTINGS_PAGE_LABELS.appearance, icon: <Palette size={15} /> },
+  { id: 'bots', label: APP_SETTINGS_PAGE_LABELS.bots, icon: <Sparkles size={15} /> },
+  { id: 'usage', label: APP_SETTINGS_PAGE_LABELS.usage, icon: <Gauge size={15} /> },
+  { id: 'notifications', label: APP_SETTINGS_PAGE_LABELS.notifications, icon: <Bell size={15} /> },
 ];
 
 const TABS: Array<{ id: SpaceSettingsTab; label: string; icon: React.ReactNode }> = [
-  { id: 'general', label: 'General', icon: <Settings2 size={15} /> },
-  { id: 'apps', label: 'Apps & accounts', icon: <LayoutGrid size={15} /> },
-  { id: 'bots', label: 'Bots', icon: <Bot size={15} /> },
-  { id: 'teams', label: 'Teams', icon: <Users size={15} /> },
-  { id: 'docs', label: 'Documents', icon: <FileText size={15} /> },
-  { id: 'skills', label: 'Skills', icon: <Sparkles size={15} /> },
-  { id: 'routines', label: 'Routines', icon: <CalendarClock size={15} /> },
-  { id: 'import', label: 'Import & export', icon: <FileUp size={15} /> },
+  { id: 'general', label: SPACE_SETTINGS_TAB_LABELS.general, icon: <Settings2 size={15} /> },
+  { id: 'apps', label: SPACE_SETTINGS_TAB_LABELS.apps, icon: <LayoutGrid size={15} /> },
+  { id: 'bots', label: SPACE_SETTINGS_TAB_LABELS.bots, icon: <Bot size={15} /> },
+  { id: 'teams', label: SPACE_SETTINGS_TAB_LABELS.teams, icon: <Users size={15} /> },
+  { id: 'docs', label: SPACE_SETTINGS_TAB_LABELS.docs, icon: <FileText size={15} /> },
+  { id: 'skills', label: SPACE_SETTINGS_TAB_LABELS.skills, icon: <Sparkles size={15} /> },
+  { id: 'routines', label: SPACE_SETTINGS_TAB_LABELS.routines, icon: <CalendarClock size={15} /> },
+  { id: 'import', label: SPACE_SETTINGS_TAB_LABELS.import, icon: <FileUp size={15} /> },
 ];
 
 interface Props {
@@ -209,8 +211,8 @@ export const SpaceSettings: React.FC<Props> = (p) => {
         <div role="tablist" aria-label="Settings scope" className="mx-3 md:mx-2 mb-3 grid grid-cols-2 gap-1 rounded-lg bg-zinc-900 border border-zinc-800 p-0.5">
           {(
             [
-              { id: 'space', label: 'This space', icon: <SpaceTile space={space} size={16} /> },
-              { id: 'app', label: 'All spaces', icon: <Globe size={13} aria-hidden="true" /> },
+              { id: 'space', label: SETTINGS_SCOPE_LABELS.space, icon: <SpaceTile space={space} size={16} /> },
+              { id: 'app', label: SETTINGS_SCOPE_LABELS.app, icon: <Globe size={13} aria-hidden="true" /> },
             ] as const
           ).map((s) => (
             <button
@@ -381,6 +383,7 @@ export const SpaceSettings: React.FC<Props> = (p) => {
                   advanced={p.connections}
                 />
               )}
+              {tab === 'apps' && <LocalDictationSetting key={space.id} spaceId={space.id} />}
               {tab === 'bots' && <BotsTab {...tp} />}
               {tab === 'teams' && <TeamsTab {...p} />}
               {tab === 'docs' && <SpaceDocsTab key={space.id} spaceId={space.id} spaceName={space.name} isPhone={p.isPhone} focusAdd={p.docsFocusAdd} />}

@@ -17,7 +17,7 @@ pub enum Surface {
     Screen,
 }
 
-/// One rule hit: `rule` is its style-guide.md section 7 ID (`"M1".."J5"`, plus `"C8"`, `"C9"`,
+/// One rule hit: `rule` is its style-guide.md section 7 ID (`"M1".."M8"`, `"C1".."J5"`, plus `"C8"`, `"C9"`,
 /// `"J6"` for the cheap additions this file owns), `sentence` is the exact guest-facing wording.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Finding {
@@ -159,6 +159,94 @@ fn is_off_kwant(value: &str) -> bool {
         return true;
     }
     false
+}
+
+/// The URL schemes that hand the guest's phone to another app (a call, a text, a mail, a video
+/// call, an Android intent) instead of loading anything: M6's web-load check doesn't know them,
+/// so a scripted `a.href='sms:...'` passed (Rigel's pa12 R2 QA, WK4).
+const APP_HANDOFF_SCHEMES: &[&str] = &["tel:", "sms:", "mailto:", "facetime:", "facetime-audio:", "intent:"];
+
+/// M8: `true` if `value` starts with an app-handoff scheme, read the way a browser's URL parser
+/// reads it: leading spaces and control characters dropped, tabs and line breaks dropped
+/// anywhere, any case. A value that only mentions the word (`"Call us: tel 555"`) is not one.
+fn is_app_handoff(value: &str) -> bool {
+    let v: String = value
+        .trim_start_matches(|c: char| c <= ' ')
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .take(16)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    APP_HANDOFF_SCHEMES.iter().any(|s| v.starts_with(s))
+}
+
+const M8_SENTENCE: &str = "It tried to open a phone, text or email app.";
+
+/// A JS string or template literal's text with its escapes resolved (`\x6d`, `\u006d`,
+/// `\u{6d}`, `\m`, a line continuation), so `'s\x6ds:1'` reads as `sms:1` for the scheme checks.
+/// Returns the input untouched when it has no backslash. An escape that doesn't decode is kept
+/// as written.
+fn js_unescape(lit: &str) -> std::borrow::Cow<'_, str> {
+    if !lit.contains('\\') {
+        return std::borrow::Cow::Borrowed(lit);
+    }
+    let mut out = String::with_capacity(lit.len());
+    let mut chars = lit.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        let Some(e) = chars.next() else {
+            out.push('\\');
+            break;
+        };
+        // Reads `n` hex digits (or, for `\u{...}`, the braced form) from a copy, so a malformed
+        // escape consumes nothing and stays as written.
+        let hex = |chars: &mut std::iter::Peekable<std::str::Chars<'_>>, n: Option<usize>| -> Option<char> {
+            let mut look = chars.clone();
+            let braced = n.is_none() && look.next_if_eq(&'{').is_some();
+            let mut code = 0u32;
+            let mut digits = 0;
+            while n.map_or(braced && digits < 6, |n| digits < n) {
+                let Some(d) = look.next_if(|c| c.is_ascii_hexdigit()) else { break };
+                code = code * 16 + d.to_digit(16)?;
+                digits += 1;
+            }
+            let ok = match n {
+                Some(n) => digits == n,
+                None => braced && digits > 0 && look.next_if_eq(&'}').is_some(),
+            };
+            if !ok {
+                return None;
+            }
+            let d = char::from_u32(code)?;
+            *chars = look;
+            Some(d)
+        };
+        match e {
+            'x' => match hex(&mut chars, Some(2)) {
+                Some(d) => out.push(d),
+                None => out.push_str("\\x"),
+            },
+            'u' => {
+                let n = if chars.peek() == Some(&'{') { None } else { Some(4) };
+                match hex(&mut chars, n) {
+                    Some(d) => out.push(d),
+                    None => out.push_str("\\u"),
+                }
+            }
+            'n' => out.push('\n'),
+            'r' => out.push('\r'),
+            't' => out.push('\t'),
+            '\n' | '\u{2028}' | '\u{2029}' => {}
+            '\r' => {
+                chars.next_if_eq(&'\n');
+            }
+            other => out.push(other),
+        }
+    }
+    std::borrow::Cow::Owned(out)
 }
 
 /// Drops every `/* ... */` CSS comment (a comment inside a quoted string is left alone), so
@@ -651,6 +739,9 @@ fn lint_html(r: &mut Report, html: &str) {
             if is_off_kwant(value) {
                 r.refuse("M6", "It tried to load something from the web.".to_string());
             }
+            if is_app_handoff(value) {
+                r.refuse("M8", M8_SENTENCE.to_string());
+            }
             // The guide says `src` is only ever an allowed data:image, stricter than the generic
             // off-kwant check above: a relative path or a backslash-disguised host (Lin's review,
             // section 2) isn't "off kwant" by scheme, but still isn't an allowed data:image.
@@ -826,6 +917,9 @@ fn scan_urls(css: &str, r: &mut Report, rule: &'static str, sentence: &str) {
         if is_off_kwant(unquoted) || (!is_allowed_data_image(unquoted) && !unquoted.is_empty()) {
             r.refuse(rule, sentence.to_string());
         }
+        if is_app_handoff(unquoted) {
+            r.refuse("M8", M8_SENTENCE.to_string());
+        }
         from = end + 1;
     }
 }
@@ -873,6 +967,9 @@ fn lint_css(r: &mut Report, css_in: &str) {
         if is_off_kwant(lit) {
             r.refuse("C1", "Its CSS tried to load a file or a font.".to_string());
             r.refuse("M6", "It tried to load something from the web.".to_string());
+        }
+        if is_app_handoff(lit) {
+            r.refuse("M8", M8_SENTENCE.to_string());
         }
     }
 
@@ -1223,6 +1320,9 @@ const J1_SUBSTRING_TOKENS: &[&str] = &[
     "execCommand(",
 ];
 
+/// J1 words that make an editable region from script (word-matched, so `isContentEditable` is fine).
+const J1_FIELD_WORDS: &[&str] = &["contentEditable", "designMode"];
+
 fn lint_js(r: &mut Report, surface: Surface, js: &str) {
     // J1: word-matched tokens.
     for (s, e) in identifiers(js) {
@@ -1244,6 +1344,30 @@ fn lint_js(r: &mut Report, surface: Surface, js: &str) {
     for q in ["setAttribute('style'", "setAttribute(\"style\""] {
         if collapsed.contains(q) {
             r.refuse("J1", "Its script used setAttribute('style'), which pocket apps can't.".to_string());
+        }
+    }
+    // J1, the script half of M2-M4 (pa12 should-fix #8, security-review.md T8): a typing,
+    // password or autofill field made from script, when it's spelled plainly. What is built from
+    // pieces (`i.type='pass'+'word'`) is caught at run time by the prelude's field guard
+    // (versions.rs PRELUDE), which removes the field and drops the frame.
+    for (s, e) in identifiers(js) {
+        let ident = &js[s..e];
+        if J1_FIELD_WORDS.contains(&ident) {
+            r.refuse("J1", format!("Its script used {ident}, which pocket apps can't."));
+        }
+    }
+    // Lowercase (attribute names are case-blind) and without any whitespace, so `setAttribute( 'type'`
+    // reads the same as the plain spelling.
+    let squeezed: String = js.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_lowercase();
+    for (call, attr) in [
+        ("setAttribute", "type"),
+        ("setAttribute", "autocomplete"),
+        ("setAttribute", "contenteditable"),
+        ("toggleAttribute", "contenteditable"),
+    ] {
+        let call_lower = call.to_ascii_lowercase();
+        if ['\'', '"', '`'].iter().any(|q| squeezed.contains(&format!("{call_lower}({q}{attr}{q}"))) {
+            r.refuse("J1", format!("Its script used {call}('{attr}'), which pocket apps can't."));
         }
     }
     // J1: setTimeout/setInterval called with a string body, the classic eval-alike.
@@ -1293,10 +1417,16 @@ fn lint_js(r: &mut Report, surface: Surface, js: &str) {
         r.refuse("J6", "Its script tried to close the script tag.".to_string());
     }
 
-    // M6, JS side: string literals pointing off kwant.
+    // M6, JS side: string literals pointing off kwant. M8 beside it: a literal that opens another
+    // app (`a.href='sms:...'`, WK4). Both read the literal with its escapes resolved too, so
+    // `'s\x6ds:'` or `'h\x74tps:'` doesn't slip past a prefix check.
     for lit in string_literals(js) {
-        if is_off_kwant(lit) {
+        let decoded = js_unescape(lit);
+        if is_off_kwant(lit) || is_off_kwant(&decoded) {
             r.refuse("M6", "It tried to load something from the web.".to_string());
+        }
+        if is_app_handoff(lit) || is_app_handoff(&decoded) {
+            r.refuse("M8", M8_SENTENCE.to_string());
         }
     }
 }

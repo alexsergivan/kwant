@@ -233,9 +233,10 @@ const sidebar = (needsYou, needsYouTools) => text(doc(el(m.Sidebar, {
 
 test('sidebar: a bot whose open steps are all Tools fixes says "Needs you in Tools"; mixed or browser stays browser', () => {
   const t = sidebar({ arch: 1, ben: 2 }, { arch: 1, ben: 1 });
-  assert.match(t, /Needs you in Tools/);
-  assert.equal(t.match(/Needs you in Tools/g).length, 1, 'only Architect');
-  assert.match(t, /Needs you in the browser/, 'Ben has a browser step too');
+  // new look D: the StatusLine says "Waiting for you · in Tools"
+  assert.match(t, /Waiting for you · in Tools/);
+  assert.equal(t.match(/Waiting for you · in Tools/g).length, 1, 'only Architect');
+  assert.match(t, /Waiting for you · in the browser/, 'Ben has a browser step too');
 });
 
 test('Tools opens on the server row: by id, else one unique name, else the list top', () => {

@@ -281,9 +281,10 @@ test('sidebar heads have one "+" that opens the same New menu (Bot, Team, Channe
   assert.match(menu, /aria-label=\{label\}/);
   assert.match(menu, /phone \? 'h-11 w-11 -mr-2 -my-2\.5' : 'h-6 w-6'/, '44 px on phones');
   assert.match(s, /whitespace-nowrap shrink-0">Bots</);
-  // Working in the busy line is violet, like the avatar dot; never teal
-  assert.match(s, /'text-accent-ink'/);
-  assert.match(s, /'bg-accent kw-pulse'/);
+  // new look D: the busy line is a <StatusLine>; Working takes the working token (modern.css), never teal
+  assert.match(s, /<StatusLine\b/);
+  const css = src('../styles/modern.css');
+  assert.match(css, /\.kw-sl\[data-kind='working'\][^{]*\{[^}]*var\(--kw-working/);
 });
 
 test('composer: 44 px buttons on phones; "New" on @ clears when the picker opens and hides under it', () => {

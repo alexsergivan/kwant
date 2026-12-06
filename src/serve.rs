@@ -20,7 +20,7 @@ pub type ServeError = Box<dyn std::error::Error + Send + Sync>;
 
 /// Runs the server on `config.host:config.port` until `shutdown` resolves, then stops the
 /// background jobs, stops kwant's browser container and gives the Laya sidecar up to 5 s to exit.
-pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<(), ServeError> {
+pub async fn run(mut config: Config, shutdown: impl Future<Output = ()>) -> Result<(), ServeError> {
     #[cfg(windows)]
     {
         // Keys, tokens and logins live here: this user and SYSTEM only, before anything is in it
@@ -33,6 +33,12 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<(
     restrict_data_dir(&config.data_dir);
     let tools = ToolRunner::new(config.data_dir.join("workspace"));
     let broker = PermissionBroker::new();
+    if config.laya_managed {
+        if let Some(url) = sidecar::free_url(&config.laya_url).await {
+            tracing::warn!(taken = %config.laya_url, %url, "another program has Laya's port; kwant's Laya uses a free one");
+            config.laya_url = url;
+        }
+    }
     let router = LayaRouter::new(config.laya_url.clone());
     let cancel = CancellationToken::new();
     let sidecar = sidecar::spawn(

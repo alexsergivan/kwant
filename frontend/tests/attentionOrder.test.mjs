@@ -96,10 +96,11 @@ test('desktop: no pinned copies; each bot row carries its own attention line in 
   assert.equal(d.querySelectorAll('[data-pin-row]').length, 0);
   assert.equal(d.querySelectorAll('[data-team-group] [data-bot-row]').length, kwants.length, 'every bot once, in its team');
   const line = (id) => d.querySelector(`[data-bot-row="${id}"] [data-bot-busy]`);
-  assert.match(line('lin').getAttribute('class'), /text-warn/);
-  assert.match(line('jun').getAttribute('class'), /text-bad/);
-  assert.match(line('iri').getAttribute('class'), /text-zinc-200/);
-  assert.match(line('iri').textContent, /Finished: legend under the plot/);
+  // new look D: the line is a <StatusLine>; its kind carries the tone (waiting warn, stuck bad, done ok)
+  assert.equal(line('lin').getAttribute('data-kind'), 'waiting');
+  assert.equal(line('jun').getAttribute('data-kind'), 'stuck');
+  assert.equal(line('iri').getAttribute('data-kind'), 'done');
+  assert.match(line('iri').textContent, /Done · legend under the plot/);
   assert.equal(d.querySelectorAll('.bg-accent-soft[data-bot-row]').length, 1, 'Iris is lit in one place');
   assert.match(d.querySelector('[data-bot-row="iri"]').getAttribute('class'), /bg-accent-soft/);
 });
@@ -108,7 +109,7 @@ test('desktop: many asks add no rows; calm or before the first fetch, the rows r
   const many = kwants.map((k, i) => item('question', k.id, { timestamp: at(60 - i) }));
   const d = doc(render({ attention: rows({ needs: m.needsYouRows(many, {}, new Set(kwants.map((k) => k.id))) }) }));
   assert.equal(d.querySelectorAll('[data-bot-row]').length, kwants.length);
-  for (const k of kwants) assert.match(d.querySelector(`[data-bot-row="${k.id}"] [data-bot-busy]`).getAttribute('class'), /text-warn/, k.name);
+  for (const k of kwants) assert.equal(d.querySelector(`[data-bot-row="${k.id}"] [data-bot-busy]`).getAttribute('data-kind'), 'waiting', k.name);
   for (const a of [rows({ needs: [], failed: [], finished: [] }), undefined]) {
     const calm = doc(render({ attention: a }));
     assert.equal(calm.querySelector('[data-needs-attention]'), null);
@@ -116,17 +117,20 @@ test('desktop: many asks add no rows; calm or before the first fetch, the rows r
   }
 });
 
-test('team header rollup: one line of words next to the name; the team button says the same', () => {
+test('team header rollup: a line of words under the name (new-look-monitor R2-1); the team button says the same', () => {
   const d = doc(render());
   const r = d.querySelector('[data-team-rollup="t1"]');
   assert.equal(r.getAttribute('aria-hidden'), 'true', 'the button name carries it');
-  assert.match(r.textContent, /^2 need you · 1 stuck · 1 finished/);
-  assert.match(r.getAttribute('class'), /text-warn/);
+  assert.match(r.getAttribute('title'), /^2 need you · 1 stuck · 1 finished/);
+  assert.match(r.textContent, /^2 need you ·1 stuck ·1 finished/, 'each part a nowrap span ending in its own " ·" (B2b, Rigel N5)');
+  assert.doesNotMatch(r.lastElementChild.textContent, /·/, 'the last part has no dot after it');
+  assert.match(r.querySelector('[data-rollup-part="needs"]').getAttribute('class'), /text-warn/);
+  assert.match(r.querySelector('[data-rollup-part="stuck"]').getAttribute('class'), /text-bad/);
   assert.doesNotMatch(r.innerHTML, /tabular-nums|rounded-full/, 'words, no dots');
   assert.match(d.querySelector('[data-team-group] button[aria-label^="Open the @"]').getAttribute('aria-label'), /2 need you, 1 stuck, 1 finished/);
   const calm = doc(render({ attention: rows({ needs: [], failed: [], finished: [] }) }));
   assert.equal(calm.querySelector('[data-team-rollup="t1"]').textContent, '3 working', 'Lin is still busy');
-  assert.match(calm.querySelector('[data-team-rollup="t1"]').getAttribute('class'), /text-zinc-400/);
+  assert.match(calm.querySelector('[data-rollup-part="working"]').getAttribute('class'), /text-zinc-400/);
   const idle = doc(render({ attention: rows({ needs: [], failed: [], finished: [], busy: {} }) }));
   assert.equal(idle.querySelector('[data-team-rollup]'), null);
 });

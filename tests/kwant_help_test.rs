@@ -156,3 +156,42 @@ async fn versions_screen_and_page_reach_the_bot() {
     let (e, err) = ask(&env, "tok", json!({"page": "no-such-page"})).await;
     assert!(err, "{e}");
 }
+
+/// pip-smarter P2: in Pip's turn, the screen the person asked from is kwant_help's `screen` when
+/// the bot passes none (or a bad one); a screen the bot passes itself wins. Turns without one
+/// (every other bot's) answer as before.
+#[tokio::test]
+async fn the_turns_screen_is_kwant_helps_default_screen() {
+    let env = setup().await;
+    turn(&env, "tok-plain", &env.a, true).await;
+    let jar = kwnt::kwant_manual::Screen { id: "jar".into(), path: vec!["Idea jar".into()] };
+    env.state.self_tools.lock().await.insert(
+        "tok-pip".into(),
+        SelfScope {
+            kwant_id: env.a.clone(),
+            kwant_name: "Pip".into(),
+            origin: Some(TurnOrigin { direct_kwant_id: Some(env.a.clone()), ..Default::default() }),
+            turn_id: Some("turn-tok-pip".into()),
+            guide_screen: Some(jar),
+            ..Default::default()
+        },
+    );
+    let q = "How do I turn it off?";
+    let (on_jar, _) = ask(&env, "tok-plain", json!({"question": q, "screen": {"id": "jar", "path": ["Idea jar"]}})).await;
+    let (nowhere, _) = ask(&env, "tok-plain", json!({"question": q})).await;
+    assert_ne!(on_jar["matches"][0]["id"], nowhere["matches"][0]["id"], "the screen changes the answer: {on_jar} / {nowhere}");
+
+    // No screen from the bot: the turn's
+    let (pip, err) = ask(&env, "tok-pip", json!({"question": q})).await;
+    assert!(!err);
+    assert_eq!(pip, on_jar);
+    // A bad one from the bot is ignored, so the turn's stands
+    let (pip_bad, err) = ask(&env, "tok-pip", json!({"question": q, "screen": {"id": "../../etc", "path": "x"}})).await;
+    assert!(!err);
+    assert_eq!(pip_bad, on_jar);
+    // The bot's own valid screen wins
+    let apps = json!({"id": "settings/apps", "path": ["Settings", "This space", "Apps & accounts"]});
+    let (pip_apps, _) = ask(&env, "tok-pip", json!({"question": q, "screen": apps})).await;
+    let (plain_apps, _) = ask(&env, "tok-plain", json!({"question": q, "screen": apps})).await;
+    assert_eq!(pip_apps, plain_apps);
+}

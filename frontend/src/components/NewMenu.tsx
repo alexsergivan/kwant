@@ -21,6 +21,9 @@ export interface NewMenuProps {
 const MENU_ROOM = 358;
 /** Never cap the menu below this: a smaller list scrolls inside. */
 const MENU_MIN = 120;
+/** The menu's width (w-60), and the least it narrows to in a tight sidebar. */
+const MENU_W = 240;
+const MENU_MIN_W = 176;
 
 export const NewMenu: React.FC<NewMenuProps> = ({ section, phone = false, onBot, onTeam, onChannel }) => {
   const [open, setOpen] = useState(false);
@@ -28,6 +31,9 @@ export const NewMenu: React.FC<NewMenuProps> = ({ section, phone = false, onBot,
   const [up, setUp] = useState(false);
   // In a short window neither side may fit the whole menu: it is capped to the room on its side and scrolls inside
   const [cap, setCap] = useState<number | null>(null);
+  // A narrow sidebar (216-240 px) has less room left of the + than the menu's 240 px: it is narrowed to fit, or the
+  // sidebar's scroll area cut its left edge off (new-look-monitor, Mira R2-2)
+  const [wcap, setWcap] = useState<number | null>(null);
   const btn = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const rt = useReadyTeams();
@@ -72,13 +78,15 @@ export const NewMenu: React.FC<NewMenuProps> = ({ section, phone = false, onBot,
       // The room that counts is the sidebar's scroll area (it clips the menu), else the window
       let box: Element | null = btn.current?.parentElement ?? null;
       while (box && !/(auto|scroll)/.test(getComputedStyle(box).overflowY)) box = box.parentElement;
-      const area = box?.getBoundingClientRect() ?? { top: 0, bottom: window.innerHeight };
+      const area = box?.getBoundingClientRect() ?? { top: 0, bottom: window.innerHeight, left: 0 };
       const below = r ? area.bottom - r.bottom : MENU_ROOM;
       const above = r ? r.top - area.top : 0;
       const goUp = below < MENU_ROOM && above > below;
       setUp(goUp);
       const room = (goUp ? above : below) - 6;
       setCap(room < MENU_ROOM - 6 ? Math.max(MENU_MIN, Math.floor(room)) : null);
+      const roomW = r ? Math.floor(r.right - area.left - 8) : MENU_W;
+      setWcap(roomW < MENU_W ? Math.max(MENU_MIN_W, roomW) : null);
     }
     setOpen(next);
   };
@@ -120,7 +128,7 @@ export const NewMenu: React.FC<NewMenuProps> = ({ section, phone = false, onBot,
           aria-label="New"
           data-new-menu
           onKeyDown={onKey}
-          style={cap ? { maxHeight: cap } : undefined}
+          style={cap || wcap ? { ...(cap ? { maxHeight: cap } : {}), ...(wcap ? { width: wcap } : {}) } : undefined}
           className={`absolute right-0 ${up ? 'bottom-full mb-1.5' : 'top-full mt-1.5'} z-50 w-60 max-h-[22rem] overflow-y-auto overscroll-contain rounded-xl border border-hairline-strong bg-surface-raised p-1.5 shadow-float normal-case tracking-normal font-normal animate-[t-rise_140ms_ease-out] motion-reduce:animate-none`}
         >
           <button type="button" role="menuitem" data-new-item="bot" onClick={pick(onBot)} className={row}>
