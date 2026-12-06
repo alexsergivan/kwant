@@ -8,6 +8,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.11.1] - 2026-12-06
+
+kwant 0.11.1: about a quarter fewer tokens in a bot's first message and renaming a conversation.
+
+### Added
+- You can now rename a conversation from its header: the pencil next to its name (#1678)
+
+### Changed
+- **About a quarter fewer tokens in a bot's first message** on API accounts and your own model servers: tools a message doesn't need are listed by name, and the browser's instructions no longer repeat its tools'. The date and the notes for one message now go at the end of the request, so engines reuse what they already read. Bots are told how to reach a tool that is only listed by name (#1625)
+
+### Fixed
+- Making your own pocket app while pocket apps are on but Make your own is off now says that Make your own is off, instead of "Pocket apps are off". Guests still see a made app that's turned off as a code that doesn't exist (#1631)
+
+### Security
+- Bot-made pocket apps can't add a password or payment-card field from their script either: kwant's guard on the guest page stops it, and the app's check fails with "asks for a password or a payment card" (#1627)
+
 ## [Mac 0.11.0] - 2026-12-05
 
 kwant 0.11.0: a new look with a Light theme, a pixel buddy for every bot, a tidier sidebar, a pill that shows who's working and a Panel beside each chat.
