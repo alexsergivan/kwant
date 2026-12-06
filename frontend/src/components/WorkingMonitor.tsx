@@ -227,7 +227,7 @@ export function WorkingMonitor<K extends MonitorBot>({ rows, onOpen, onStop, now
                           aria-disabled={busy || undefined}
                           aria-label={busy ? `Stopping ${r.kwant.name}` : `Stop ${r.kwant.name}`}
                           data-monitor-stop={id}
-                          className="inline-flex h-7 min-w-[24px] shrink-0 items-center gap-1 rounded-lg border border-bad/30 bg-bad/10 px-2.5 text-meta font-medium text-bad hover:bg-bad/15 aria-disabled:cursor-default aria-disabled:opacity-60 kw-focus"
+                          className="inline-flex h-7 min-w-[5.5rem] justify-center shrink-0 items-center gap-1 rounded-lg border border-bad/30 bg-bad/10 px-2.5 text-meta font-medium text-bad hover:bg-bad/15 aria-disabled:cursor-default aria-disabled:opacity-60 kw-focus"
                         >
                           <Square size={10} className="fill-current" aria-hidden="true" />
                           {busy ? 'Stopping…' : 'Stop'}

@@ -243,7 +243,7 @@ test('WorkingStrip: gone from the desktop chat, the same strip on the phone; the
   assert.doesNotMatch(desk, /data-working-strip/, 'no strip on desktop');
   const header = desk.slice(desk.indexOf('data-chat-header'), desk.indexOf('data-thread-bar'));
   assert.match(header, /data-test-pill/, 'the pill is in the header');
-  assert.ok(header.indexOf('data-test-pill') < header.indexOf('aria-label="Bot browser"'), 'first in the right group');
+  assert.ok(header.indexOf('data-test-pill') < header.indexOf('aria-label="Panel"'), 'first in the right group (B2b: the Panel toggle replaced Bot browser)');
   // The header stacks above the message list, or the list takes the popover's clicks (seen in the 1440 shots)
   assert.match(desk, /data-chat-header="true"[^>]*class="[^"]*\brelative z-20\b/, 'the header is above the message list');
 });
@@ -268,7 +268,8 @@ test('team rollup: its own second line, a tone per part, the full text in its ti
   };
   const { host } = await mount(h(m.Sidebar, props));
   const r = host.querySelector('[data-team-rollup="t1"]');
-  assert.equal(r.textContent, '1 needs you· 1 stuck· 1 finished· 1 working', 'the gap stands in for the space before each ·');
+  assert.equal(r.textContent, '1 needs you ·1 stuck ·1 finished ·1 working', 'B2b (Rigel N5): the dot ends the part before it; the gap stands in for the space after it');
+  assert.ok([...r.children].every((c) => !c.textContent.startsWith('·')), 'a wrapped line never starts with "·"');
   assert.equal(r.getAttribute('title'), '1 needs you · 1 stuck · 1 finished · 1 working');
   assert.equal(r.getAttribute('aria-hidden'), 'true');
   assert.match(r.getAttribute('class'), /basis-full/, 'its own line under the name');
