@@ -48,7 +48,7 @@ for (const shape of ['cli', 'saved-28b'])
     const r = box(html(caseA(SHORT, shape)), 't1');
     assert.equal(unescape(r.text), `You said no; nothing ran\n${SHORT}`);
     assert.equal((r.li.match(/<pre/g) || []).length, 1, 'one box, not a second one');
-    for (const c of ['font-sans', 'text-xs', 'whitespace-pre-wrap', '[overflow-wrap:anywhere]', 'max-h-40', 'overflow-y-auto', 'text-zinc-300', 'bg-zinc-950/80', 'border-zinc-800'])
+    for (const c of ['font-sans', 'text-meta', 'whitespace-pre-wrap', '[overflow-wrap:anywhere]', 'max-h-40', 'overflow-y-auto', 'text-zinc-300', 'bg-zinc-950/80', 'border-zinc-800'])
       assert.ok(r.cls.split(' ').includes(c), `box keeps ${c}`);
     assert.ok(!r.cls.includes('font-mono'), 'the no is a sentence, not mono');
   });

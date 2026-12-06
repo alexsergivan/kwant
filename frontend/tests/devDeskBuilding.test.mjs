@@ -419,6 +419,6 @@ test('the sidebar row says how many need you and how many are building', async (
   const host = await render(h(m.DevDeskRow, { spaceId: 'sp1', active: false, onOpen() {}, teams: [fx.TEAM] }));
   const line = host.querySelector('[data-dev-desk-building]');
   assert.equal(text(line), '1 needs you · 2 building ·');
-  assert.match(line.querySelector('[data-dev-desk-building-needs]').className, /amber/);
-  assert.doesNotMatch(line.className, /amber/);
+  assert.match(line.querySelector('[data-dev-desk-building-needs]').className, /text-warn/);
+  assert.doesNotMatch(line.className, /text-warn/);
 });

@@ -26,17 +26,17 @@ import {
 } from '../away';
 
 const TONES: Record<Tone, string> = {
-  amber: 'border-amber-500/30 bg-amber-500/10 text-amber-200',
-  emerald: 'border-teal-400/30 bg-teal-400/10 text-teal-200',
-  rose: 'border-rose-500/30 bg-rose-500/10 text-rose-200',
+  amber: 'border-warn/30 bg-warn/10 text-warn',
+  emerald: 'border-ok/30 bg-ok/10 text-ok',
+  rose: 'border-bad/30 bg-bad/10 text-bad',
   sky: 'border-sky-500/30 bg-sky-500/10 text-sky-200',
   zinc: 'border-zinc-700 bg-zinc-800 text-zinc-300',
 };
 
 const SECTION_ICON: Record<AwaySection, React.ReactNode> = {
-  waiting: <Inbox size={13} className="text-amber-300" aria-hidden="true" />,
+  waiting: <Inbox size={13} className="text-warn" aria-hidden="true" />,
   finished: <CheckCircle2 size={13} className="text-ok" aria-hidden="true" />,
-  failed: <AlertTriangle size={13} className="text-rose-400" aria-hidden="true" />,
+  failed: <AlertTriangle size={13} className="text-bad" aria-hidden="true" />,
 };
 
 export interface AwayViewProps {
@@ -59,7 +59,7 @@ export interface AwayViewProps {
 }
 
 const actionBtn =
-  'inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[30px] px-3 py-1 rounded-lg text-xs font-medium transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-400';
+  'inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[30px] px-3 py-1 rounded-lg text-meta font-medium transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-warn';
 
 /** The Inbox's New tab (once "While you were away"): what's waiting on you, what finished and what failed. */
 export const AwayView: React.FC<AwayViewProps> = ({ data, loading, error, notice = null, busy = null, now = Date.now(), onRefresh, onBack, onOpen, onAnswer, onResolve, top }) => {
@@ -73,7 +73,7 @@ export const AwayView: React.FC<AwayViewProps> = ({ data, loading, error, notice
         key={`${item.kind}:${item.id}`}
         data-away-kind={item.kind}
         className={`rounded-xl border transition-colors ${
-          item.kind === 'watch' ? 'border-amber-400/30 bg-amber-400/[.06] hover:border-amber-400/50' : 'border-zinc-800 bg-zinc-900/60 hover:border-zinc-700'
+          item.kind === 'watch' ? 'border-warn/30 bg-warn/[.06] hover:border-warn/50' : 'border-zinc-800 bg-zinc-900/60 hover:border-zinc-700'
         }`}
       >
         <button
@@ -84,22 +84,22 @@ export const AwayView: React.FC<AwayViewProps> = ({ data, loading, error, notice
         >
           <ModernAvatar role={item.kwant_name} name={item.kwant_name} size={30} kwantId={item.kwant_id} />
           <div className="flex-1 min-w-0">
-            <div className="flex items-center gap-2 min-w-0 text-[11px]">
+            <div className="flex items-center gap-2 min-w-0 text-meta">
               <span className="font-semibold text-zinc-200 truncate">{item.kwant_name}</span>
-              <span className={`shrink-0 px-1.5 py-px rounded-full border ${TONES[tone]}`}>{label}</span>
+              <span className={`shrink-0 px-1.5 py-px rounded-full bg-raised ${TONES[tone]}`}>{label}</span>
               <time dateTime={item.timestamp} title={new Date(item.timestamp).toLocaleString()} className="ml-auto shrink-0 text-zinc-500">
                 {when}
               </time>
             </div>
             {/* The question is the point of the card: up to 3 lines on a phone (0.6.13 spec C3), one line on desktop. */}
-            <p className="mt-0.5 text-sm font-medium text-zinc-100 break-words max-md:line-clamp-6 md:truncate">{title}</p>
+            <p className="mt-0.5 text-ui font-medium text-zinc-100 break-words max-md:line-clamp-6 md:truncate">{title}</p>
             {questionJob(item) && (
-              <p className="text-xs text-zinc-400 truncate" title={questionJob(item)} data-question-job>
+              <p className="text-meta text-zinc-400 truncate" title={questionJob(item)} data-question-job>
                 {questionJob(item)}
               </p>
             )}
             {/* A question's summary just lists its choices, which are buttons below. */}
-            {awaySummary(item) && item.kind !== 'approval' && !(item.kind === 'question' && item.choices?.length) && <p className="text-xs text-zinc-400 truncate">{awaySummary(item)}</p>}
+            {awaySummary(item) && item.kind !== 'approval' && !(item.kind === 'question' && item.choices?.length) && <p className="text-meta text-zinc-400 truncate">{awaySummary(item)}</p>}
           </div>
         </button>
 
@@ -126,7 +126,7 @@ export const AwayView: React.FC<AwayViewProps> = ({ data, loading, error, notice
         )}
 
         {busy === item.id && (
-          <p className="px-3 pb-3 sm:pl-[54px] inline-flex items-center gap-1.5 text-[11px] text-zinc-400">
+          <p className="px-3 pb-3 sm:pl-[54px] inline-flex items-center gap-1.5 text-meta text-zinc-400">
             <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> Sending…
           </p>
         )}
@@ -150,8 +150,8 @@ export const AwayView: React.FC<AwayViewProps> = ({ data, loading, error, notice
           </button>
         )}
         <div className="min-w-0 flex-1">
-          <h2 className="text-sm font-semibold text-zinc-100 truncate">Inbox</h2>
-          <p className="text-[11px] text-zinc-400 truncate mt-0.5">
+          <h2 className="text-ui font-semibold text-zinc-100 truncate">Inbox</h2>
+          <p className="text-meta text-zinc-400 truncate mt-0.5">
             {data ? windowLabel(data.since, now) : 'What your bots need, finished and failed'}
           </p>
         </div>
@@ -159,7 +159,7 @@ export const AwayView: React.FC<AwayViewProps> = ({ data, loading, error, notice
           type="button"
           onClick={onRefresh}
           disabled={loading}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs text-zinc-300 border border-zinc-700/60 hover:bg-zinc-800 disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
+          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-meta text-zinc-300 border border-zinc-700/60 hover:bg-zinc-800 disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
         >
           <RefreshCw size={12} className={loading ? 'animate-spin motion-reduce:animate-none' : ''} aria-hidden="true" />
           Refresh
@@ -170,12 +170,12 @@ export const AwayView: React.FC<AwayViewProps> = ({ data, loading, error, notice
         <div className="max-w-3xl mx-auto space-y-6">
           {top}
           {error && (
-            <div role="alert" className="px-3 py-2 rounded-lg border border-rose-500/20 bg-rose-500/5 flex items-center gap-2 text-xs text-rose-300">
+            <div role="alert" className="px-3 py-2 rounded-lg border border-bad/20 bg-bad/5 flex items-center gap-2 text-meta text-bad">
               <span>Couldn't load what happened: {error}</span>
               <button
                 type="button"
                 onClick={onRefresh}
-                className="ml-auto px-2 py-0.5 rounded border border-rose-500/30 hover:bg-rose-500/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-rose-500"
+                className="ml-auto px-2 py-0.5 rounded border border-bad/30 hover:bg-bad/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-bad"
               >
                 Retry
               </button>
@@ -185,12 +185,12 @@ export const AwayView: React.FC<AwayViewProps> = ({ data, loading, error, notice
           <div role="status" aria-live="polite">
             {notice && (
               <p
-                className={`px-3 py-2 rounded-lg border text-xs ${
+                className={`px-3 py-2 rounded-lg border text-meta ${
                   notice.error
-                    ? 'border-amber-500/30 bg-amber-500/10 text-amber-200'
+                    ? 'border-warn/30 bg-warn/10 text-warn'
                     : notice.info
                       ? 'border-zinc-500/30 bg-zinc-500/10 text-zinc-200'
-                      : 'border-teal-400/30 bg-teal-400/10 text-teal-200'
+                      : 'border-ok/30 bg-ok/10 text-ok'
                 }`}
               >
                 {notice.text}
@@ -199,7 +199,7 @@ export const AwayView: React.FC<AwayViewProps> = ({ data, loading, error, notice
           </div>
 
           {!data && loading && (
-            <p className="flex items-center gap-2 text-xs text-zinc-400">
+            <p className="flex items-center gap-2 text-meta text-zinc-400">
               <Loader2 size={14} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> Loading…
             </p>
           )}
@@ -207,8 +207,8 @@ export const AwayView: React.FC<AwayViewProps> = ({ data, loading, error, notice
           {data && empty && (
             <div className="py-16 flex flex-col items-center text-center gap-2">
               <CheckCircle2 size={28} className="text-ok" aria-hidden="true" />
-              <p className="text-sm font-medium text-zinc-200">You're all caught up</p>
-              <p className="text-xs text-zinc-500 max-w-xs">Nothing new since you last looked. Questions, approvals and finished work will show up here.</p>
+              <p className="text-ui font-medium text-zinc-200">You're all caught up</p>
+              <p className="text-meta text-zinc-500 max-w-xs">Nothing new since you last looked. Questions, approvals and finished work will show up here.</p>
             </div>
           )}
 
@@ -216,10 +216,10 @@ export const AwayView: React.FC<AwayViewProps> = ({ data, loading, error, notice
             !empty &&
             AWAY_SECTIONS.map(({ key, label, empty: none }) => (
               <section key={key} aria-labelledby={`away-${key}`}>
-                <h3 id={`away-${key}`} className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold text-zinc-500 uppercase tracking-wider">
+                <h3 id={`away-${key}`} className="mb-2 flex items-center gap-1.5 text-meta font-semibold text-zinc-500">
                   {SECTION_ICON[key]}
                   {label}
-                  <span className="font-mono normal-case text-zinc-600">({data[key].length})</span>
+                  <span className="font-mono normal-case text-zinc-500">({data[key].length})</span>
                   {data[key].length > 1 && (
                     <span data-away-hint={key} className="hidden md:inline normal-case tracking-normal font-normal text-zinc-500">
                       · {AWAY_SORT_HINT[key]}
@@ -229,7 +229,7 @@ export const AwayView: React.FC<AwayViewProps> = ({ data, loading, error, notice
                 {data[key].length > 0 ? (
                   <ul className="space-y-2">{sortAwaySection(key, data[key], data.last_seen).map(renderItem)}</ul>
                 ) : (
-                  <p className="px-1 text-xs text-zinc-500">{none}</p>
+                  <p className="px-1 text-meta text-zinc-500">{none}</p>
                 )}
               </section>
             ))}

@@ -539,7 +539,7 @@ export const IdeaJarView: React.FC<IdeaJarViewProps> = ({ spaceId, onOpenMission
         <Sticker tone="holo" size="sm" icon={<Check aria-hidden="true" />}>
           Picked
         </Sticker>
-        <span className="min-w-0 flex-1 basis-40 text-[13px] text-muted truncate">{idea.take?.title || idea.text}</span>
+        <span className="min-w-0 flex-1 basis-40 text-ui text-muted truncate">{idea.take?.title || idea.text}</span>
         {chip && (
           <span className={chip.cls} data-mission-chip={m!.status}>
             {chip.text}
@@ -580,13 +580,13 @@ export const IdeaJarView: React.FC<IdeaJarViewProps> = ({ spaceId, onOpenMission
               type="button"
               aria-expanded={open}
               onClick={() => setLaterOpen((v) => !v)}
-              className={`flex items-center gap-2 min-h-[44px] sm:min-h-[32px] text-[13px] font-semibold text-ink rounded ${focusRing}`}
+              className={`flex items-center gap-2 min-h-[44px] sm:min-h-[32px] text-ui font-semibold text-ink rounded ${focusRing}`}
             >
               {title}
               <ChevronDown size={14} aria-hidden="true" className={`transition-transform motion-reduce:transition-none ${open ? 'rotate-180' : ''}`} />
             </button>
           ) : (
-            <span id={headId} tabIndex={-1} className="flex items-center gap-2 text-[13px] font-semibold text-ink outline-none">
+            <span id={headId} tabIndex={-1} className="flex items-center gap-2 text-ui font-semibold text-ink outline-none">
               {title}
             </span>
           )}
@@ -627,7 +627,7 @@ export const IdeaJarView: React.FC<IdeaJarViewProps> = ({ spaceId, onOpenMission
   if (phoneIdea) {
     return (
       <AvatarsContext.Provider value={avatars ?? {}}>
-        <div ref={root} className="flex flex-col flex-1 min-h-0 min-w-0 w-full bg-[#120e26] text-[#ecebfa]" data-idea-jar data-take-screen={phoneIdea.id}>
+        <div ref={root} className="flex flex-col flex-1 min-h-0 min-w-0 w-full bg-panel text-sky-100" data-idea-jar data-take-screen={phoneIdea.id}>
           <div className="flex items-center gap-2 px-2 py-1.5 border-b border-ink/[0.08]">
             <button type="button" onClick={() => setPhoneTake(null)} className={`${btn.quiet} !px-2`} data-action="back" autoFocus>
               <ArrowLeft size={16} aria-hidden="true" />
@@ -650,15 +650,15 @@ export const IdeaJarView: React.FC<IdeaJarViewProps> = ({ spaceId, onOpenMission
       <div ref={root} className="flex flex-col gap-5 min-h-full w-full max-w-[920px] mx-auto px-3 sm:px-6 py-4 sm:py-6 text-ink min-w-0" data-idea-jar>
         {/* Below sm: line 1 is the title and an icon-only Settings in the corner, line 2 the chips (ruling 3). */}
         <header className="flex flex-wrap items-center gap-2" data-jar-header>
-          <h2 className="flex items-center gap-2 text-[17px] font-semibold text-ink m-0">
+          <h2 className="flex items-center gap-2 text-body font-semibold text-ink m-0">
             <JarIcon size={18} className="text-accent-ink" />
             Idea jar
           </h2>
           {(spaceName || (left !== null && list)) && (
             <div className="flex flex-wrap items-center gap-2 min-w-0 basis-full order-last sm:basis-auto sm:order-none" data-jar-chips>
-              {spaceName && <span className="kw-chip !text-[11px]">{spaceName}</span>}
+              {spaceName && <span className="kw-chip !text-meta">{spaceName}</span>}
               {left !== null && list && (
-                <span className="kw-chip !text-[11px]" data-peeks-left>
+                <span className="kw-chip !text-meta" data-peeks-left>
                   {left} of {list.daily_cap} peeks left today
                 </span>
               )}
@@ -705,17 +705,17 @@ export const IdeaJarView: React.FC<IdeaJarViewProps> = ({ spaceId, onOpenMission
         ) : empty ? (
           <div className="flex flex-col items-center text-center gap-3 py-6" data-empty>
             <JarArt size={92} slips={0} lid="on" />
-            <h3 className="text-[16px] font-semibold text-ink m-0">The jar is empty</h3>
-            <p className="max-w-[440px] text-[13px] leading-5 text-muted">
+            <h3 className="text-body font-semibold text-ink m-0">The jar is empty</h3>
+            <p className="max-w-[440px] text-ui leading-5 text-muted">
               Drop in anything: a feature, a fix, a hunch. When a bot is free, it takes a look and tells you if it’s worth it, how big it is, and how it would go.
             </p>
             <div className="w-full max-w-[520px] text-left">
               <IdeaQuickAdd ref={quick} spaceId={spaceId} variant={phone ? 'phone' : 'hero'} onDropped={onDropped} />
             </div>
-            <div className="flex flex-wrap items-center justify-center gap-2 text-[12px] text-muted">
+            <div className="flex flex-wrap items-center justify-center gap-2 text-meta text-muted">
               <span>Try one:</span>
               {['A weekly summary of what the team did', 'A faster way to find old chats'].map((t) => (
-                <button key={t} type="button" onClick={() => quick.current?.fill(t)} className={`${btn.secondary} !min-h-[44px] sm:!min-h-[32px] !text-[12px]`} data-example>
+                <button key={t} type="button" onClick={() => quick.current?.fill(t)} className={`${btn.secondary} !min-h-[44px] sm:!min-h-[32px] !text-meta`} data-example>
                   {t}
                 </button>
               ))}
@@ -724,28 +724,28 @@ export const IdeaJarView: React.FC<IdeaJarViewProps> = ({ spaceId, onOpenMission
           </div>
         ) : (
           <>
-            <div className="flex flex-col gap-3 rounded-2xl border border-ink/[0.08] bg-[#0e0a21] p-4 sm:p-5" data-hero>
+            <div className="flex flex-col gap-3 rounded-2xl border border-ink/[0.08] bg-sunken p-4 sm:p-5" data-hero>
               <div className="flex items-start gap-4">
                 <div className="relative shrink-0 hidden min-[380px]:block" data-drop-anim={drop || undefined}>
                   {drop > 0 && <span key={`s${drop}`} className="kw-jar-slip" aria-hidden="true" />}
                   <JarArt key={`j${drop}`} size={phone ? 48 : 64} slips={inJar} lid={groups.peeking.length ? 'open' : 'on'} className={drop ? 'kw-jar-wobble-late' : ''} />
                   {drop > 0 && groups.peeking[0] && (
                     <span key={`p${drop}`} className="kw-jar-peek absolute -right-2 -top-2" aria-hidden="true">
-                      <span className="block w-3 h-3 rounded-full bg-[#9d8fff]" />
+                      <span className="block w-3 h-3 rounded-full bg-accent" />
                     </span>
                   )}
                 </div>
                 <div className="min-w-0 flex-1 flex flex-col gap-1">
-                  <h3 className="text-[15px] sm:text-[16px] font-semibold text-ink m-0">Drop an idea in. A free bot will take a look.</h3>
-                  <p className="text-[13px] leading-5 text-muted">
+                  <h3 className="text-body sm:text-body font-semibold text-ink m-0">Drop an idea in. A free bot will take a look.</h3>
+                  <p className="text-ui leading-5 text-muted">
                     When a bot has nothing on, it peeks in, takes the oldest idea and writes its take: is it worth it, how big, and a plan. Nothing starts until you press Do it.
                   </p>
                 </div>
               </div>
               <IdeaQuickAdd ref={quick} spaceId={spaceId} variant={phone ? 'phone' : 'hero'} onDropped={onDropped} />
-              <p className="text-[12px] text-muted">Mention @a bot to ask them first.</p>
+              <p className="text-meta text-muted">Mention @a bot to ask them first.</p>
               {jn?.kind === 'cap' && (
-                <InfoLine tone="sky" className="!text-[12px]">
+                <InfoLine tone="sky" className="!text-meta">
                   Bots have had their {jn.cap} peeks for today in {space}. The rest wait for tomorrow, or press Look now on one.
                 </InfoLine>
               )}
@@ -766,7 +766,7 @@ export const IdeaJarView: React.FC<IdeaJarViewProps> = ({ spaceId, onOpenMission
             <div className="flex flex-col gap-6" data-sections>
               {SECTION_ORDER.map(section)}
               {groups.ready.length + groups.peeking.length + groups.jar.length === 0 && (
-                <p className="flex items-center gap-2 text-[13px] text-muted">
+                <p className="flex items-center gap-2 text-ui text-muted">
                   <Inbox size={14} aria-hidden="true" />
                   Nothing waiting in the jar.
                 </p>
@@ -788,7 +788,7 @@ export const IdeaJarView: React.FC<IdeaJarViewProps> = ({ spaceId, onOpenMission
 const offLine = (onOpenSettings?: () => void) => (
   <InfoLine
     tone="zinc"
-    className="!text-[12px] text-left"
+    className="!text-meta text-left"
     action={
       onOpenSettings ? (
         <button type="button" onClick={onOpenSettings} className={`${btn.quiet} !min-h-[28px] text-accent-ink`} data-action="turn-on">

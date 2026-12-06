@@ -271,7 +271,7 @@ test('the pill is always dark, whatever the OS colour scheme', () => {
   const css = readFileSync(`${root}/src/styles/needsYou.css`, 'utf8');
   assert.doesNotMatch(css, /data-theme|prefers-color-scheme/);
   assert.doesNotMatch(css, /#ffffff/i);
-  assert.match(css, /--kw-n-bg: #231d4b/);
+  assert.match(css, /--kw-n-bg: rgb\(var\(--kw-overlay-rgb\)\)/, "the overlay token (calm pass: no raw hex)");
   const src = readFileSync(`${root}/src/components/NeedsYouPill.tsx`, 'utf8');
   assert.doesNotMatch(src, /prefers-color-scheme/);
 });

@@ -98,7 +98,7 @@ export const GoesTo: React.FC<GoesToProps> = ({ load, pick, size = 'md', phone =
   if (!to) {
     return (
       <button {...common} data-goes-to="none" aria-label="No default bot. Pick who fixes it">
-        <AlertTriangle size={14} aria-hidden="true" className="shrink-0 text-amber-300" />
+        <AlertTriangle size={14} aria-hidden="true" className="shrink-0 text-warn" />
         <span className="text-zinc-300">No default bot</span>
         <span aria-hidden="true" className="text-zinc-500">·</span>
         <span className="font-semibold text-info">Pick who fixes it</span>
@@ -299,7 +299,7 @@ export const RecipientPicker: React.FC<RecipientPickerProps> = ({ r, pick, ancho
     <>
       <div className={phone ? 'flex items-start gap-2 px-4 pt-1' : 'px-3 pt-3'}>
         <div className="min-w-0 flex-1">
-          <h2 id={titleId} className="text-[15px] font-semibold leading-[22px] text-zinc-50">
+          <h2 id={titleId} className="text-body font-semibold leading-[22px] text-zinc-50">
             {PICKER_TITLE}
           </h2>
           <p className="text-meta text-zinc-400">{PICKER_CAPTION}</p>
@@ -312,7 +312,7 @@ export const RecipientPicker: React.FC<RecipientPickerProps> = ({ r, pick, ancho
       </div>
       {search && (
         <div className={phone ? 'px-4 pt-3' : 'px-2 pt-2.5'}>
-          <label className="flex items-center gap-2 rounded-lg border border-hairline bg-[#120e26] px-2.5 focus-within:outline focus-within:outline-2 focus-within:outline-sky-400">
+          <label className="flex items-center gap-2 rounded-lg border border-hairline bg-panel px-2.5 focus-within:outline focus-within:outline-2 focus-within:outline-sky-400">
             <Search size={14} aria-hidden="true" className="shrink-0 text-zinc-400" />
             <span className="sr-only">Find a bot or team</span>
             <input
@@ -326,7 +326,7 @@ export const RecipientPicker: React.FC<RecipientPickerProps> = ({ r, pick, ancho
               aria-controls={listId}
               aria-activedescendant={shown.length && active >= 0 ? optId(active) : undefined}
               aria-autocomplete="list"
-              className={`min-w-0 flex-1 bg-transparent py-2 text-zinc-100 placeholder:text-zinc-500 outline-none ${phone ? 'text-[16px]' : 'text-[13px]'}`}
+              className={`min-w-0 flex-1 bg-transparent py-2 text-zinc-100 placeholder:text-zinc-500 outline-none ${phone ? 'text-body' : 'text-ui'}`}
             />
           </label>
         </div>
@@ -370,12 +370,12 @@ export const RecipientPicker: React.FC<RecipientPickerProps> = ({ r, pick, ancho
                   </span>
                   {isDefault ? (
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate text-[14px] font-medium text-zinc-100">{b.name}</span>
+                      <span className="block truncate text-ui font-medium text-zinc-100">{b.name}</span>
                       <span className="block text-meta text-zinc-400 [overflow-wrap:anywhere]">{meta}</span>
                     </span>
                   ) : (
                     <>
-                      <span className="min-w-0 flex-1 truncate text-[14px] font-medium text-zinc-100">{b.name}</span>
+                      <span className="min-w-0 flex-1 truncate text-ui font-medium text-zinc-100">{b.name}</span>
                       {meta && <span className="max-w-[45%] shrink-0 truncate text-meta text-zinc-400">{meta}</span>}
                     </>
                   )}
@@ -397,7 +397,7 @@ export const RecipientPicker: React.FC<RecipientPickerProps> = ({ r, pick, ancho
 
   const node = phone ? (
     <div className="fixed inset-0 z-[60]" data-recipient-picker="sheet">
-      <div aria-hidden="true" className="absolute inset-0 bg-black/50" onClick={() => onClose()} />
+      <div aria-hidden="true" className="absolute inset-0 bg-scrim" onClick={() => onClose()} />
       <div
         ref={panelRef}
         role="dialog"

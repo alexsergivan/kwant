@@ -29,24 +29,24 @@ import {
 } from '../profiles';
 
 const input =
-  'w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-zinc-100 placeholder-zinc-600 focus:border-sky-500 focus:outline-none transition-colors';
+  'w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-meta text-zinc-100 placeholder-zinc-600 focus:border-sky-500 focus:outline-none transition-colors';
 const smallBtn =
-  'inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sky-400';
+  'inline-flex items-center gap-1 px-2 py-1 rounded-md text-meta font-medium border transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sky-400';
 const quietBtn = `${smallBtn} border-zinc-700/70 bg-zinc-800/70 text-zinc-200 hover:bg-zinc-700`;
 const primaryBtn = `${smallBtn} border-sky-500/40 bg-sky-600 text-white hover:bg-sky-700`;
 
 const PILL: Record<Tone, string> = {
-  ok: 'border-teal-400/30 bg-teal-400/10 text-teal-200',
-  warn: 'border-amber-500/30 bg-amber-500/10 text-amber-200',
-  error: 'border-rose-500/30 bg-rose-500/10 text-rose-200',
+  ok: 'border-ok/30 bg-ok/10 text-ok',
+  warn: 'border-warn/30 bg-warn/10 text-warn',
+  error: 'border-bad/30 bg-bad/10 text-bad',
   muted: 'border-zinc-700 bg-zinc-800/60 text-zinc-400',
   busy: 'border-sky-500/30 bg-sky-500/10 text-sky-200',
   info: 'border-sky-500/30 bg-sky-500/10 text-sky-200',
 };
 const PILL_DOT: Record<Tone, string> = {
-  ok: 'bg-teal-300',
-  warn: 'bg-amber-400',
-  error: 'bg-rose-400',
+  ok: 'bg-ok',
+  warn: 'bg-warn',
+  error: 'bg-bad',
   muted: 'bg-zinc-500',
   busy: 'bg-sky-400 animate-pulse motion-reduce:animate-none',
   info: 'bg-sky-400',
@@ -54,7 +54,7 @@ const PILL_DOT: Record<Tone, string> = {
 
 /** A status in words with a colored dot, so it never relies on color alone. */
 export const StatusPill: React.FC<{ tone: Tone; children: React.ReactNode; className?: string }> = ({ tone, children, className = '' }) => (
-  <span className={`inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-full border text-[10.5px] font-medium whitespace-nowrap ${PILL[tone]} ${className}`}>
+  <span className={`inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-full bg-raised text-meta font-medium whitespace-nowrap ${PILL[tone]} ${className}`}>
     <span className={`w-1.5 h-1.5 rounded-full ${PILL_DOT[tone]}`} aria-hidden="true" />
     {children}
   </span>
@@ -112,10 +112,10 @@ const UsageMeter: React.FC<{ row: UsageRow }> = ({ row: r }) => {
   const valueText = r.leftText ? `${r.leftText}${r.reset ? `, ${r.reset}` : ''}` : r.reset ?? '';
   return (
     <div data-usage-row={r.kind} data-usage-tone={r.tone}>
-      <div className="flex flex-wrap items-baseline justify-between gap-x-2 text-[11px]">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-2 text-meta">
         <span className="text-zinc-400">{r.label}</span>
         <span className="ml-auto whitespace-nowrap text-zinc-500">
-          {r.leftText && <span className={`font-medium ${r.tone === 'ok' ? 'text-zinc-100' : 'text-amber-200'}`}>{r.leftText}</span>}
+          {r.leftText && <span className={`font-medium ${r.tone === 'ok' ? 'text-zinc-100' : 'text-warn'}`}>{r.leftText}</span>}
           {r.leftText && r.reset && ' · '}
           {r.reset}
         </span>
@@ -127,11 +127,11 @@ const UsageMeter: React.FC<{ row: UsageRow }> = ({ row: r }) => {
         aria-valuenow={r.left ?? undefined}
         aria-label={`${r.label} usage left`}
         aria-valuetext={valueText}
-        className={`mt-1 h-1 rounded-full overflow-hidden ${r.tone === 'out' ? 'bg-amber-500/20' : 'bg-zinc-800'}`}
+        className={`mt-1 h-1 rounded-full overflow-hidden ${r.tone === 'out' ? 'bg-warn/20' : 'bg-zinc-800'}`}
       >
         {r.left !== null && r.left > 0 && (
           <div
-            className={`h-full ${r.tone === 'low' ? 'bg-amber-400' : 'bg-zinc-400'} origin-left transition-transform duration-150 ease-out motion-reduce:transition-none`}
+            className={`h-full ${r.tone === 'low' ? 'bg-warn' : 'bg-zinc-400'} origin-left transition-transform duration-150 ease-out motion-reduce:transition-none`}
             style={{ transform: `scaleX(${r.left / 100})` }}
           />
         )}
@@ -206,9 +206,9 @@ export const AccountUsageBars: React.FC<{ profile: Profile; canCheck: boolean; d
   const spin = checking ? 'animate-spin motion-reduce:animate-none' : '';
   return (
     <div data-usage data-usage-stale={stale || undefined} className={`space-y-1.5 ${dim ? 'opacity-70' : ''}`}>
-      <div className="flex items-center gap-1 min-h-6 text-[11px]">
+      <div className="flex items-center gap-1 min-h-6 text-meta">
         <span className="font-medium text-zinc-300">Usage</span>
-        <span role="status" data-usage-note className={failed !== null && !checking ? 'text-rose-300' : 'text-zinc-500'}>
+        <span role="status" data-usage-note className={failed !== null && !checking ? 'text-bad' : 'text-zinc-500'}>
           {note}
         </span>
         {canCheck &&
@@ -289,7 +289,7 @@ export const AccountList: React.FC<{
           ))}
         </ul>
       ) : (
-        <p className="text-[11px] text-zinc-500">
+        <p className="text-meta text-zinc-500">
           {spec?.kind === 'custom_api' ? 'No servers yet.' : spec?.kind === 'api_key' ? 'No accounts with a key yet.' : 'No accounts yet.'}
         </p>
       )}
@@ -395,14 +395,14 @@ const KeyOrLoginForm: React.FC<{
       aria-label="New account"
     >
       <div>
-        <label htmlFor={`${id}-name`} className="block text-[11px] font-medium text-zinc-400 mb-1">
+        <label htmlFor={`${id}-name`} className="block text-meta font-medium text-zinc-400 mb-1">
           Name
         </label>
         <input id={`${id}-name`} autoFocus={!needKey} required maxLength={60} value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Work" className={input} />
       </div>
       {kind === 'api_key' ? (
         <div>
-          <label htmlFor={`${id}-key`} className="block text-[11px] font-medium text-zinc-400 mb-1">
+          <label htmlFor={`${id}-key`} className="block text-meta font-medium text-zinc-400 mb-1">
             API key <span className="text-zinc-500 font-normal">{needKey ? '· never shown again' : '· can be added later, never shown again'}</span>
           </label>
           <input
@@ -418,26 +418,26 @@ const KeyOrLoginForm: React.FC<{
           />
           {needKey ? (
             // Kept in place once a key is typed (only hidden), so Add account doesn't jump.
-            <p id={`${id}-key-hint`} data-key-hint className={`mt-1 text-[11px] text-zinc-500${apiKey.trim() ? ' invisible' : ''}`}>
+            <p id={`${id}-key-hint`} data-key-hint className={`mt-1 text-meta text-zinc-500${apiKey.trim() ? ' invisible' : ''}`}>
               Paste your key to continue
             </p>
           ) : null}
         </div>
       ) : (
         <div>
-          <label htmlFor={`${id}-home`} className="block text-[11px] font-medium text-zinc-400 mb-1">
-            Config folder <span className="text-zinc-600 font-normal">· optional; leave empty and the app keeps its own</span>
+          <label htmlFor={`${id}-home`} className="block text-meta font-medium text-zinc-400 mb-1">
+            Config folder <span className="text-zinc-500 font-normal">· optional; leave empty and the app keeps its own</span>
           </label>
           <input id={`${id}-home`} value={homeDir} onChange={(e) => setHomeDir(e.target.value)} placeholder="/home/me/.claude-work" className={`${input} font-mono`} />
-          <p className="mt-1 text-[11px] text-zinc-500">Next, use “Sign in” on the new account to log it in.</p>
+          <p className="mt-1 text-meta text-zinc-500">Next, use “Sign in” on the new account to log it in.</p>
         </div>
       )}
-      <label className="flex items-center gap-2 text-[11px] text-zinc-300">
+      <label className="flex items-center gap-2 text-meta text-zinc-300">
         <input type="checkbox" checked={isDefault} onChange={(e) => setIsDefault(e.target.checked)} className="accent-sky-500" />
         Make it the default
       </label>
       {error && (
-        <p className="text-[11px] text-rose-300" role="alert">
+        <p className="text-meta text-bad" role="alert">
           {error}
         </p>
       )}
@@ -542,7 +542,7 @@ export const CustomServerForm: React.FC<{
       aria-label={editing ? `Server for ${account!.name}` : 'New custom server'}
     >
       <div>
-        <p className="text-[11px] font-medium text-zinc-400 mb-1">Fill in for</p>
+        <p className="text-meta font-medium text-zinc-400 mb-1">Fill in for</p>
         <div className="flex flex-wrap gap-1.5">
           {CUSTOM_PRESETS.map((p) => (
             <button key={p.id} type="button" aria-pressed={preset === p.id} onClick={() => applyPreset(p.id)} className={preset === p.id ? primaryBtn : quietBtn}>
@@ -550,25 +550,25 @@ export const CustomServerForm: React.FC<{
             </button>
           ))}
         </div>
-        {active && <p className="mt-1 text-[11px] text-zinc-500">{active.note}</p>}
+        {active && <p className="mt-1 text-meta text-zinc-500">{active.note}</p>}
       </div>
 
       {!editing && (
         <div>
-          <label htmlFor={`${id}-name`} className="block text-[11px] font-medium text-zinc-400 mb-1">
-            Name <span className="text-zinc-600 font-normal">· shown on replies as “ran on …”</span>
+          <label htmlFor={`${id}-name`} className="block text-meta font-medium text-zinc-400 mb-1">
+            Name <span className="text-zinc-500 font-normal">· shown on replies as “ran on …”</span>
           </label>
           <input id={`${id}-name`} autoFocus required maxLength={60} value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Copilot" className={input} />
         </div>
       )}
 
       <fieldset>
-        <legend className="block text-[11px] font-medium text-zinc-400 mb-1">Format</legend>
+        <legend className="block text-meta font-medium text-zinc-400 mb-1">Format</legend>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
           {PROTOCOLS.map((p) => (
             <label
               key={p.id}
-              className={`flex items-start gap-2 rounded-lg border px-2.5 py-2 text-[11px] cursor-pointer ${
+              className={`flex items-start gap-2 rounded-lg border px-2.5 py-2 text-meta cursor-pointer ${
                 protocol === p.id ? 'border-sky-500/50 bg-sky-500/10 text-zinc-100' : 'border-zinc-800 text-zinc-300 hover:border-zinc-700'
               }`}
             >
@@ -583,7 +583,7 @@ export const CustomServerForm: React.FC<{
       </fieldset>
 
       <div>
-        <label htmlFor={`${id}-url`} className="block text-[11px] font-medium text-zinc-400 mb-1">
+        <label htmlFor={`${id}-url`} className="block text-meta font-medium text-zinc-400 mb-1">
           Server address
         </label>
         <input
@@ -598,23 +598,23 @@ export const CustomServerForm: React.FC<{
           aria-describedby={`${id}-url-hint`}
           className={`${input} font-mono`}
         />
-        <p id={`${id}-url-hint`} className="mt-1 text-[11px] text-zinc-500">
+        <p id={`${id}-url-hint`} className="mt-1 text-meta text-zinc-500">
           The API’s root. A pasted …/chat/completions or …/messages address works too.
         </p>
       </div>
 
       {!editing && (
         <div>
-          <label htmlFor={`${id}-key`} className="block text-[11px] font-medium text-zinc-400 mb-1">
-            API key <span className="text-zinc-600 font-normal">{customKeyRequired(baseUrl) ? '· never shown again' : '· optional, never shown again'}</span>
+          <label htmlFor={`${id}-key`} className="block text-meta font-medium text-zinc-400 mb-1">
+            API key <span className="text-zinc-500 font-normal">{customKeyRequired(baseUrl) ? '· never shown again' : '· optional, never shown again'}</span>
           </label>
           <input id={`${id}-key`} type="password" autoComplete="off" spellCheck={false} value={apiKey} onChange={(e) => setApiKey(e.target.value)} className={input} />
         </div>
       )}
 
       <div>
-        <label htmlFor={`${id}-model`} className="block text-[11px] font-medium text-zinc-400 mb-1">
-          Model <span className="text-zinc-600 font-normal">· optional; bots can pick their own</span>
+        <label htmlFor={`${id}-model`} className="block text-meta font-medium text-zinc-400 mb-1">
+          Model <span className="text-zinc-500 font-normal">· optional; bots can pick their own</span>
         </label>
         {listed.length > 0 && !typing ? (
           <select
@@ -647,24 +647,24 @@ export const CustomServerForm: React.FC<{
             className={`${input} font-mono`}
           />
         )}
-        <p className="mt-1 text-[11px] text-zinc-500">
+        <p className="mt-1 text-meta text-zinc-500">
           {editing && listed.length > 0 ? `${listed.length === 1 ? '1 model' : `${listed.length} models`} on this server.` : 'Needed only if the server doesn’t list its models.'}
         </p>
       </div>
 
       {!editing && (
-        <label className="flex items-center gap-2 text-[11px] text-zinc-300">
+        <label className="flex items-center gap-2 text-meta text-zinc-300">
           <input type="checkbox" checked={isDefault} onChange={(e) => setIsDefault(e.target.checked)} className="accent-sky-500" />
           Make it the default
         </label>
       )}
       {error && (
-        <p className="text-[11px] text-rose-300" role="alert">
+        <p className="text-meta text-bad" role="alert">
           {error}
         </p>
       )}
       <div className="flex flex-wrap items-center justify-end gap-2">
-        {busy && <span className="text-[11px] text-zinc-500 mr-auto">Checking the server…</span>}
+        {busy && <span className="text-meta text-zinc-500 mr-auto">Checking the server…</span>}
         <button type="button" onClick={onCancel} className={quietBtn}>
           Cancel
         </button>
@@ -745,7 +745,7 @@ const AccountRow: React.FC<{
       : p.kind === 'api_key'
         ? 'API key'
         : `${engine.name.replace(/ CLI$/, '')} subscription`;
-  const statusText = status.tone === 'error' ? 'text-rose-300' : status.tone === 'warn' ? 'text-amber-200' : status.tone === 'ok' ? 'text-zinc-200' : '';
+  const statusText = status.tone === 'error' ? 'text-bad' : status.tone === 'warn' ? 'text-warn' : status.tone === 'ok' ? 'text-zinc-200' : '';
   const needsSignIn = p.kind === 'cli_home' && !p.signed_in && !login;
 
   return (
@@ -754,7 +754,7 @@ const AccountRow: React.FC<{
       data-state={status.label}
       aria-labelledby={nameId}
       className={`rounded-lg border px-3 py-2.5 space-y-2 transition-colors ${
-        inUse ? 'border-teal-400/35 bg-teal-400/[0.05]' : off ? 'border-zinc-800/70 bg-zinc-950/30' : 'border-zinc-800 bg-zinc-950/50'
+        inUse ? 'border-ok/35 bg-ok/[0.05]' : off ? 'border-zinc-800/70 bg-zinc-950/30' : 'border-zinc-800 bg-zinc-950/50'
       }`}
     >
       <div className="flex items-start gap-2">
@@ -786,7 +786,7 @@ const AccountRow: React.FC<{
               </form>
             ) : (
               <span className="inline-flex items-center gap-1 min-w-0">
-                <span id={nameId} className={`text-xs font-semibold ${isSystem ? 'break-words' : 'truncate max-w-[12rem]'} ${off ? 'text-zinc-400' : 'text-zinc-100'}`}>
+                <span id={nameId} className={`text-meta font-semibold ${isSystem ? 'break-words' : 'truncate max-w-[12rem]'} ${off ? 'text-zinc-400' : 'text-zinc-100'}`}>
                   {isSystem ? systemTitle(p, status) : p.name}
                 </span>
                 {!isSystem && (
@@ -802,32 +802,32 @@ const AccountRow: React.FC<{
               </span>
             )}
             {p.is_default && (
-              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-sky-500/15 text-[10px] text-sky-200" title="Bots try this account first">
+              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-sky-500/15 text-meta text-sky-200" title="Bots try this account first">
                 <Star size={9} aria-hidden="true" /> Default
               </span>
             )}
-            {inUse && <span className="px-1.5 py-0.5 rounded-md bg-teal-400/15 text-[10px] font-medium text-teal-200">In use</span>}
+            {inUse && <span className="px-1.5 py-0.5 rounded-md bg-ok/15 text-meta font-medium text-ok">In use</span>}
           </div>
-          <p className="text-[11px] leading-snug text-zinc-400 break-words">
-            {status.detail && <span className={isCustom ? statusText : status.tone === 'warn' || status.tone === 'error' ? 'text-amber-200' : status.tone === 'ok' ? 'text-zinc-200' : ''}>{status.detail}</span>}
-            {status.detail && <span className="text-zinc-600"> · </span>}
+          <p className="text-meta leading-snug text-zinc-400 break-words">
+            {status.detail && <span className={isCustom ? statusText : status.tone === 'warn' || status.tone === 'error' ? 'text-warn' : status.tone === 'ok' ? 'text-zinc-200' : ''}>{status.detail}</span>}
+            {status.detail && <span className="text-zinc-500"> · </span>}
             <span className="text-zinc-500">{kindText}</span>
           </p>
           {isCustom && p.custom && (
             <div className="space-y-1 pt-0.5">
-              <p className="flex items-center gap-1 text-[11px] text-zinc-500 min-w-0">
+              <p className="flex items-center gap-1 text-meta text-zinc-500 min-w-0">
                 <Server size={11} className="shrink-0" aria-hidden="true" />
                 <span className="font-mono text-zinc-400 break-all select-text" data-custom-url>
                   {p.custom.base_url}
                 </span>
               </p>
               {customModelText(p.custom) !== null && (
-                <p className="text-[11px] text-zinc-500" data-custom-model>
+                <p className="text-meta text-zinc-500" data-custom-model>
                   Model: <span className="text-zinc-300">{customModelText(p.custom)}</span>
                 </p>
               )}
               {!p.custom.supports_tools && (
-                <p data-no-tools className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-500/10 border border-amber-500/25 text-[10.5px] text-amber-200">
+                <p data-no-tools className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-warn/10 border border-warn/25 text-meta text-warn">
                   <Wrench size={10} aria-hidden="true" /> No tools (Anthropic format)
                 </p>
               )}
@@ -862,7 +862,7 @@ const AccountRow: React.FC<{
           </button>
         )}
         {needsSignIn && (
-          <span id={`signin-hint-${p.id}`} className="text-[10.5px] text-zinc-500">
+          <span id={`signin-hint-${p.id}`} className="text-meta text-zinc-500">
             {isClaude ? 'Opens claude.ai, then you paste back a one-time code.' : 'Opens the sign-in page; you may copy a code between it and here.'}
           </span>
         )}
@@ -915,19 +915,19 @@ const AccountRow: React.FC<{
             aria-expanded={detailsOpen}
             aria-controls={`account-${p.id}-details`}
             onClick={() => setDetailsOpen((v) => !v)}
-            className="inline-flex items-center gap-0.5 px-1.5 py-1 rounded-md text-[11px] text-zinc-500 hover:text-zinc-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
+            className="inline-flex items-center gap-0.5 px-1.5 py-1 rounded-md text-meta text-zinc-500 hover:text-zinc-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
           >
             {detailsOpen ? <ChevronDown size={12} aria-hidden="true" /> : <ChevronRight size={12} aria-hidden="true" />} Details
           </button>
           {!isSystem &&
             (confirmDelete ? (
               <>
-                <span className="text-[11px] text-rose-300">Remove?</span>
+                <span className="text-meta text-bad">Remove?</span>
                 <button
                   type="button"
                   disabled={busy}
                   onClick={() => run(() => profilesApi.remove(p.id))}
-                  className={`${smallBtn} border-rose-500/40 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25`}
+                  className={`${smallBtn} border-bad/40 bg-bad/15 text-bad hover:bg-bad/25`}
                 >
                   Remove
                 </button>
@@ -940,7 +940,7 @@ const AccountRow: React.FC<{
                 type="button"
                 disabled={busy}
                 onClick={() => setConfirmDelete(true)}
-                className={`${quietBtn} hover:text-rose-200`}
+                className={`${quietBtn} hover:text-bad`}
                 aria-label={`Remove ${p.name}`}
               >
                 <Trash2 size={11} />
@@ -951,7 +951,7 @@ const AccountRow: React.FC<{
 
       {detailsOpen && (
         <div id={`account-${p.id}-details`} className="rounded-md border border-zinc-800 bg-zinc-950/60 px-2.5 py-2 space-y-1.5">
-          <label className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-zinc-400">
+          <label className="flex flex-wrap items-center gap-x-2 gap-y-1 text-meta text-zinc-400">
             <span>Priority</span>
             <input
               type="number"
@@ -962,12 +962,12 @@ const AccountRow: React.FC<{
               onChange={(e) => setPriority(e.target.value)}
               onBlur={savePriority}
               onKeyDown={(e) => e.key === 'Enter' && (e.currentTarget as HTMLInputElement).blur()}
-              className="w-16 bg-zinc-950 border border-zinc-800 rounded-md px-1.5 py-0.5 text-[11px] text-zinc-100 focus:border-sky-500 focus:outline-none"
+              className="w-16 bg-zinc-950 border border-zinc-800 rounded-md px-1.5 py-0.5 text-meta text-zinc-100 focus:border-sky-500 focus:outline-none"
             />
             <span className="text-zinc-500">After the default, bots try lower numbers first.</span>
           </label>
           {p.home_dir && (
-            <p className="text-[10.5px] text-zinc-500">
+            <p className="text-meta text-zinc-500">
               Login folder: <span className="font-mono text-zinc-400 break-all select-text">{p.home_dir}</span>
             </p>
           )}
@@ -975,7 +975,7 @@ const AccountRow: React.FC<{
       )}
 
       {confirmDelete && (
-        <p className="text-[11px] text-zinc-500">
+        <p className="text-meta text-zinc-500">
           {isCustom ? 'Bots pinned to it go back to the default. Its server settings and key are removed.' : 'Bots pinned to it go back to the default. Its folder stays on disk.'}
         </p>
       )}
@@ -1042,7 +1042,7 @@ const AccountRow: React.FC<{
       )}
 
       {error && (
-        <p className="text-[11px] text-rose-300" role="alert">
+        <p className="text-meta text-bad" role="alert">
           {error}
         </p>
       )}
@@ -1134,14 +1134,14 @@ const LoginPanel: React.FC<{
   return (
     <div className="rounded-lg border border-sky-500/30 bg-sky-500/5 p-3 space-y-2.5" aria-live="polite">
       {login.status === 'starting' && (
-        <p className="flex items-center gap-2 text-[11px] text-zinc-300">
+        <p className="flex items-center gap-2 text-meta text-zinc-300">
           <Loader2 size={12} className="animate-spin motion-reduce:animate-none" /> Starting the sign-in…
         </p>
       )}
       {login.status === 'waiting' && (
         <>
-          <p className="text-[11px] font-medium text-zinc-100">Sign in to {accountName}</p>
-          <ol className="list-decimal list-outside pl-4 space-y-1 text-[11px] text-zinc-300 marker:text-zinc-500">
+          <p className="text-meta font-medium text-zinc-100">Sign in to {accountName}</p>
+          <ol className="list-decimal list-outside pl-4 space-y-1 text-meta text-zinc-300 marker:text-zinc-500">
             <li>
               {url ? (
                 <a href={url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-sky-300 underline underline-offset-2 hover:text-sky-200">
@@ -1155,7 +1155,7 @@ const LoginPanel: React.FC<{
             {login.user_code && (
               <li>
                 Enter this code there:{' '}
-                <span className="font-mono text-sm tracking-wider text-zinc-100 bg-zinc-950 border border-zinc-800 rounded px-1.5 py-0.5 select-all">{login.user_code}</span>{' '}
+                <span className="font-mono text-ui tracking-wider text-zinc-100 bg-zinc-950 border border-zinc-800 rounded px-1.5 py-0.5 select-all">{login.user_code}</span>{' '}
                 <button
                   type="button"
                   onClick={async () => {
@@ -1167,7 +1167,7 @@ const LoginPanel: React.FC<{
                       // clipboard blocked (http): the code is selectable
                     }
                   }}
-                  className="inline-flex items-center gap-0.5 text-[10px] text-zinc-400 hover:text-zinc-100"
+                  className="inline-flex items-center gap-0.5 text-meta text-zinc-400 hover:text-zinc-100"
                 >
                   <Copy size={10} /> {copied ? 'Copied' : 'Copy'}
                 </button>
@@ -1200,22 +1200,22 @@ const LoginPanel: React.FC<{
             </form>
           )}
           {login.needs_code && (
-            <p className="text-[10.5px] text-zinc-500 leading-snug">
+            <p className="text-meta text-zinc-500 leading-snug">
               Why a code? The server runs the sign-in in the background, so the page can’t hand the login back by itself. The code works once and isn’t kept.
             </p>
           )}
-          <p className="flex items-center gap-1.5 text-[10px] text-zinc-500">
+          <p className="flex items-center gap-1.5 text-meta text-zinc-500">
             <Loader2 size={10} className="animate-spin motion-reduce:animate-none" /> Waiting for you to finish…
           </p>
         </>
       )}
       {failure && (
-        <p className="text-[11px] text-rose-300" role="alert">
+        <p className="text-meta text-bad" role="alert">
           {failure}
         </p>
       )}
       {error && (
-        <p className="text-[11px] text-rose-300" role="alert">
+        <p className="text-meta text-bad" role="alert">
           {error}
         </p>
       )}

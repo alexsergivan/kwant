@@ -7,7 +7,7 @@ import { STAR_REPO_URL, StarAskBlockers, StarAskStore, shouldAskForStar, starAsk
 const PHONE_QUERY = '(max-width: 767px)';
 
 const btn =
-  'inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300';
+  'inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-lg px-3 text-meta font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-warn';
 
 interface ViewProps {
   onStar: () => void;
@@ -20,7 +20,7 @@ export const StarAskView: React.FC<ViewProps> = ({ onStar, onLater, onNever }) =
   <aside
     aria-labelledby="star-ask-title"
     data-star-ask
-    className="fixed inset-x-3 z-[55] bottom-[calc(env(safe-area-inset-bottom)+4.25rem)] md:inset-x-auto md:right-4 md:bottom-4 md:w-[22rem] flex items-start gap-3 rounded-xl border border-amber-400/30 bg-zinc-900/95 p-3 shadow-xl text-xs backdrop-blur"
+    className="fixed inset-x-3 z-[55] bottom-[calc(env(safe-area-inset-bottom)+4.25rem)] md:inset-x-auto md:right-4 md:bottom-4 md:w-[22rem] flex items-start gap-3 rounded-xl border border-warn/30 bg-zinc-900/95 p-3 shadow-xl text-meta backdrop-blur"
   >
     <img src="/icons/icon-192.png" alt="" width={36} height={36} className="shrink-0 rounded-lg [image-rendering:pixelated]" />
     <div className="flex-1 min-w-0">
@@ -34,7 +34,7 @@ export const StarAskView: React.FC<ViewProps> = ({ onStar, onLater, onNever }) =
           target="_blank"
           rel="noopener noreferrer"
           onClick={onStar}
-          className={`${btn} bg-amber-400 text-zinc-950 hover:bg-amber-300`}
+          className={`${btn} bg-warn-soft text-warn hover:bg-warn/25`}
         >
           <Star size={14} className="fill-current" aria-hidden="true" /> Star on GitHub
         </a>
@@ -92,9 +92,9 @@ export const StarAskSettingsLink: React.FC<{ store?: StarAskStore }> = ({ store 
     rel="noopener noreferrer"
     onClick={store.starred}
     data-star-settings
-    className="flex items-center gap-3 bg-zinc-950/60 p-3 rounded-xl border border-zinc-800 text-xs font-medium text-zinc-200 hover:border-amber-400/40 hover:text-zinc-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-300"
+    className="flex items-center gap-3 bg-zinc-950/60 p-3 rounded-xl border border-zinc-800 text-meta font-medium text-zinc-200 hover:border-warn/40 hover:text-zinc-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-warn"
   >
-    <Star size={15} className="text-amber-300" aria-hidden="true" />
+    <Star size={15} className="text-warn" aria-hidden="true" />
     <span className="flex-1">
       Star kwant on GitHub<span className="sr-only"> (opens in your browser)</span>
     </span>
