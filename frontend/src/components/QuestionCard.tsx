@@ -96,7 +96,7 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({ meta, messageId, kwa
       <span className="inline-flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-ok" data-answered-line="" data-answered-via={view.answered_via === 'telegram' ? 'telegram' : undefined}>
         <CheckCircle2 size={13} className="self-center shrink-0" aria-hidden="true" />
         <b className="font-semibold">{line.lead}</b>
-        {line.text && <span className="min-w-0 text-sm text-zinc-100 whitespace-pre-wrap break-words" data-answer-text="">{line.text}</span>}
+        {line.text && <span className="min-w-0 text-ui text-zinc-100 whitespace-pre-wrap break-words" data-answer-text="">{line.text}</span>}
         {view.status === 'open' && <span className="text-zinc-400">sending…</span>}
         {view.answered_via === 'telegram' && (
           <>
@@ -107,7 +107,7 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({ meta, messageId, kwa
       </span>
     ) : waiting ? (
       // Not on a phone: the working strip under the chat already says the bot waits, and says it once (spec C2).
-      <span className="inline-flex items-center gap-1.5 text-amber-300 max-md:hidden" data-question-waiting="">
+      <span className="inline-flex items-center gap-1.5 text-warn max-md:hidden" data-question-waiting="">
         <Clock size={13} aria-hidden="true" /> {kwantName} is waiting for your answer. A message you send here answers it.
       </span>
     ) : (
@@ -126,12 +126,12 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({ meta, messageId, kwa
       <ModernAvatar role={kwantName} name={kwantName} size={34} kwantId={kwantId} modelBadge={false} />
       <div
         className={`flex-1 min-w-0 max-w-2xl rounded-2xl rounded-tl-sm border bg-zinc-900/60 shadow-sm ${
-          open ? 'border-amber-400/60' : 'border-zinc-800'
+          open ? 'border-warn/60' : 'border-zinc-800'
         }`}
       >
         <div className="px-4 pt-3 pb-2 space-y-1">
-          <span className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-400">
-            <HelpCircle size={12} className="text-amber-300" aria-hidden="true" />
+          <span className="flex items-center gap-1.5 text-meta font-medium text-zinc-400">
+            <HelpCircle size={12} className="text-warn" aria-hidden="true" />
             <span className="text-zinc-200">{kwantName}</span> asks
             {ago && (
               <span className="text-zinc-500" data-asked-ago="">
@@ -140,11 +140,11 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({ meta, messageId, kwa
               </span>
             )}
           </span>
-          <h3 id={headingId} className="text-sm font-semibold text-zinc-100 whitespace-pre-wrap break-words leading-snug">
+          <h3 id={headingId} className="text-ui font-semibold text-zinc-100 whitespace-pre-wrap break-words leading-snug">
             {view.question}
           </h3>
-          {whyYou && <p className="text-[11px] text-zinc-400 break-words">Only you can answer: {whyYou}</p>}
-          {view.checked && <p className="text-[11px] text-zinc-500 break-words">Already tried: {view.checked}</p>}
+          {whyYou && <p className="text-meta text-zinc-400 break-words">Only you can answer: {whyYou}</p>}
+          {view.checked && <p className="text-meta text-zinc-500 break-words">Already tried: {view.checked}</p>}
         </div>
 
         <div role="group" aria-label="Choices" className="px-4 pb-2 flex flex-col sm:flex-row sm:flex-wrap gap-2">
@@ -159,9 +159,9 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({ meta, messageId, kwa
                 aria-pressed={chosen}
                 onClick={() => submit({ choice: i })}
                 onKeyDown={(e) => onChoiceKey(e, i)}
-                className={`w-full sm:w-auto inline-flex items-center justify-center sm:justify-start gap-1.5 min-h-[48px] max-sm:!min-h-[48px] sm:min-h-[44px] px-3 py-1.5 rounded-xl text-base leading-[22px] sm:text-sm sm:leading-normal text-left border transition-colors break-words focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-400 ${
+                className={`w-full sm:w-auto inline-flex items-center justify-center sm:justify-start gap-1.5 min-h-[48px] max-sm:!min-h-[48px] sm:min-h-[44px] px-3 py-1.5 rounded-xl text-body leading-[22px] sm:text-ui sm:leading-normal text-left border transition-colors break-words focus-visible:outline focus-visible:outline-2 focus-visible:outline-warn ${
                   chosen
-                    ? 'bg-teal-400/15 border-teal-400/40 text-teal-100'
+                    ? 'bg-ok/15 border-ok/40 text-ok'
                     : open
                       ? 'bg-zinc-800/80 border-zinc-700 text-zinc-100 hover:bg-zinc-700 hover:border-zinc-600 active:scale-[0.98] disabled:opacity-60'
                       : 'bg-zinc-900 border-zinc-800 text-zinc-500'
@@ -189,7 +189,7 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({ meta, messageId, kwa
             <label htmlFor={`${headingId}-text`} className="sr-only">
               Your own answer
             </label>
-            <div className="flex items-center sm:items-end gap-2 min-h-[44px] rounded-xl bg-zinc-950 border border-zinc-800 focus-within:border-amber-500/50 pl-1.5 sm:p-1.5">
+            <div className="flex items-center sm:items-end gap-2 min-h-[44px] rounded-xl bg-zinc-950 border border-zinc-800 focus-within:border-warn/50 pl-1.5 sm:p-1.5">
               <textarea
                 id={`${headingId}-text`}
                 rows={1}
@@ -208,13 +208,13 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({ meta, messageId, kwa
                   }
                 }}
                 placeholder="Your own answer…"
-                className="flex-1 min-w-0 bg-transparent px-2 py-2.5 sm:py-1 text-base leading-6 sm:text-sm sm:leading-relaxed text-zinc-100 placeholder-zinc-500 placeholder:whitespace-nowrap placeholder:overflow-hidden placeholder:text-ellipsis focus:outline-none resize-none"
+                className="flex-1 min-w-0 bg-transparent px-2 py-2.5 sm:py-1 text-body leading-6 sm:text-ui sm:leading-relaxed text-zinc-100 placeholder-zinc-500 placeholder:whitespace-nowrap placeholder:overflow-hidden placeholder:text-ellipsis focus:outline-none resize-none"
               />
               <button
                 type="submit"
                 disabled={!text.trim() || busy !== null}
                 aria-label="Send answer"
-                className="w-11 h-11 sm:w-7 sm:h-7 shrink-0 rounded-lg flex items-center justify-center bg-amber-500 text-zinc-950 hover:bg-amber-400 disabled:bg-zinc-800 disabled:text-zinc-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-400"
+                className="w-11 h-11 sm:w-7 sm:h-7 shrink-0 rounded-lg flex items-center justify-center bg-warn-soft text-warn hover:bg-warn/25 disabled:bg-zinc-800 disabled:text-zinc-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-warn"
               >
                 {busy === 'text' ? <Loader2 size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <ArrowUp size={14} strokeWidth={2.4} aria-hidden="true" />}
               </button>
@@ -222,7 +222,7 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({ meta, messageId, kwa
           </form>
         ) : null}
 
-        <div className={`px-4 ${open ? 'pb-1' : 'pb-3'} sm:pb-3 pt-0.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]`}>
+        <div className={`px-4 ${open ? 'pb-1' : 'pb-3'} sm:pb-3 pt-0.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-meta`}>
           <p role="status" aria-live="polite" className="min-w-0">
             {status}
           </p>
@@ -231,13 +231,13 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({ meta, messageId, kwa
               type="button"
               onClick={dismiss}
               disabled={busy !== null}
-              className="ml-auto inline-flex items-center min-h-[44px] sm:min-h-0 px-2 -mr-2 sm:px-0 sm:mr-0 text-sm sm:text-[11px] text-muted sm:text-zinc-500 hover:text-zinc-300 underline-offset-2 hover:underline disabled:opacity-50 rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-zinc-500"
+              className="ml-auto inline-flex items-center min-h-[44px] sm:min-h-0 px-2 -mr-2 sm:px-0 sm:mr-0 text-ui sm:text-meta text-muted sm:text-zinc-500 hover:text-zinc-300 underline-offset-2 hover:underline disabled:opacity-50 rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-zinc-500"
             >
               {busy === 'dismiss' ? 'Skipping…' : 'Skip question'}
             </button>
           )}
           {error && (
-            <span role="alert" className="basis-full text-rose-300">
+            <span role="alert" className="basis-full text-bad">
               {error}
             </span>
           )}

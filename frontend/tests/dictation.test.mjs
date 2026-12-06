@@ -604,7 +604,7 @@ test('Mira round 1 fixes: transcribing wraps, phone 6 px gaps, desktop one-line 
   assert.match(mic, /tabular-nums text-zinc-400 flex-none whitespace-nowrap">\{clock\(l\.seconds\)\} recorded/);
   // 2. ml-1.5 on phone mic and phone Send only; desktop sizes unchanged
   assert.match(mic, /const size = phone \? 'w-11 h-11 ml-1\.5 [^']*' : 'w-11 h-11 sm:w-9 sm:h-9 focus-visible:outline-sky-400'/);
-  assert.match(chat, /\$\{phone \? 'w-11 h-11 ml-1\.5 focus-visible:outline-\[#b8adff\]' : 'w-11 h-11 sm:w-9 sm:h-9 focus-visible:outline-sky-300'\}/);
+  assert.match(chat, /\$\{phone \? 'w-11 h-11 ml-1\.5 focus-visible:outline-accent-ink' : 'w-11 h-11 sm:w-9 sm:h-9 focus-visible:outline-sky-300'\}/);
   // 3. bad and warn: desktop text pt-[5px], icon mt-[7px]; phone keeps mt-0.5
   assert.equal((mic.match(/\$\{phone \? 'mt-0\.5' : 'mt-\[7px\]'\}/g) || []).length, 2);
   assert.equal((mic.match(/\$\{phone \? '' : 'pt-\[5px\]'\}/g) || []).length, 2);

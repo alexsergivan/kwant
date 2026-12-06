@@ -1,6 +1,7 @@
 // The browser tab says what the page can't while it is in the background: the title carries how many
 // things need the person, and the favicon gets a violet dot while any bot works. Pure helpers plus a
 // small controller that tests drive with a fake document.
+import { PAINT } from './styles/paint';
 
 const COUNT_PREFIX = /^\(\d+\)\s*/;
 
@@ -90,9 +91,9 @@ export function browserTabDoc(): TabDoc {
             if (!g) return resolve(null);
             g.drawImage(img, 0, 0, size, size);
             const { cx, cy, r, ring } = dotGeometry(size);
-            g.fillStyle = '#120e26';
+            g.fillStyle = PAINT.canvas;
             g.beginPath(); g.arc(cx, cy, r + ring, 0, Math.PI * 2); g.fill();
-            g.fillStyle = '#9d8fff';
+            g.fillStyle = PAINT.accent;
             g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); g.fill();
             resolve(c.toDataURL('image/png'));
           } catch { resolve(null); }

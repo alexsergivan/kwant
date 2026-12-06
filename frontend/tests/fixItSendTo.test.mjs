@@ -158,7 +158,8 @@ const rerender = async (props) => {
 };
 const goes = (fid) => $(`[data-finding="${fid}"] [data-goes-to]`);
 const fixBtn = (fid) => $(`[data-finding="${fid}"] [data-fix-it]`);
-const errLine = (fid) => $(`[data-finding="${fid}"] .text-bad`)?.textContent ?? null;
+// The severity word is text-bad too since the calm pass (rose -> bad), so pick the error line by its words.
+const errLine = (fid) => [...document.querySelectorAll(`[data-finding="${fid}"] .text-bad`)].map((e) => e.textContent).find((t) => /^Couldn’t send it/.test(t)) ?? null;
 
 test('1. the default line: wrote it, lead of Edge, and no default', async () => {
   sessionStorage.clear();

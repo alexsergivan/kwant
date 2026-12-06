@@ -45,7 +45,7 @@ const customModels = (p: Profile): EngineModel[] => {
 const SEP = '\n';
 
 const SELECT =
-  'w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-zinc-100 focus:border-sky-500 focus:outline-none transition-colors disabled:opacity-50';
+  'w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-meta text-zinc-100 focus:border-sky-500 focus:outline-none transition-colors disabled:opacity-50';
 
 /** One Engine → Model choice used wherever a kwant's model is set. Only engines that can run are offered. */
 export const ModelPicker: React.FC<ModelPickerProps> = ({ value, onChange, engines, onOpenSettings, onSignInClaude, profiles, profileId, onPickAccount }) => {
@@ -89,7 +89,7 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({ value, onChange, engin
     <div className="space-y-1.5">
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
         <div>
-          <label htmlFor={`${id}-engine`} className="block text-xs font-medium text-zinc-400 mb-1">
+          <label htmlFor={`${id}-engine`} className="block text-meta font-medium text-zinc-400 mb-1">
             AI
           </label>
           <select
@@ -98,7 +98,7 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({ value, onChange, engin
             onChange={(e) => pickFamily(e.target.value)}
             aria-describedby={describedBy}
             aria-invalid={health.kind === 'engine_unavailable' || undefined}
-            className={`${SELECT} ${health.kind === 'engine_unavailable' ? 'border-amber-500/60' : ''}`}
+            className={`${SELECT} ${health.kind === 'engine_unavailable' ? 'border-warn/60' : ''}`}
           >
             <option value="auto">Auto (kwant picks)</option>
             {options.map((o) => (
@@ -112,7 +112,7 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({ value, onChange, engin
         </div>
 
         <div>
-          <label htmlFor={`${id}-model`} className="block text-xs font-medium text-zinc-400 mb-1">
+          <label htmlFor={`${id}-model`} className="block text-meta font-medium text-zinc-400 mb-1">
             Model
           </label>
           {byAccount ? (
@@ -121,7 +121,7 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({ value, onChange, engin
               value={owner && pick.model ? `${owner.id}${SEP}${pick.model}` : pick.model ?? ''}
               onChange={(e) => pickCustom(e.target.value)}
               aria-describedby={describedBy}
-              className={`${SELECT} ${health.kind === 'model_missing' ? 'border-amber-500/60' : ''}`}
+              className={`${SELECT} ${health.kind === 'model_missing' ? 'border-warn/60' : ''}`}
             >
               <option value="">Each account’s own model</option>
               {customAccounts.map((p) => (
@@ -142,7 +142,7 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({ value, onChange, engin
             onChange={(e) => pickModel(e.target.value)}
             disabled={family === 'auto' || family === null}
             aria-describedby={describedBy}
-            className={`${SELECT} ${health.kind === 'model_missing' ? 'border-amber-500/60' : ''}`}
+            className={`${SELECT} ${health.kind === 'model_missing' ? 'border-warn/60' : ''}`}
           >
             <option value="">{family === 'auto' ? 'kwant picks per task' : 'Auto (kwant picks)'}</option>
             {groupByTier(models).map((g) => (
@@ -192,17 +192,17 @@ const PickHint: React.FC<{ id: string; health: ReturnType<typeof pickHealth>; on
       return null;
     case 'loading':
       return (
-        <p id={id} className="flex items-center gap-1.5 text-[11px] text-zinc-500" aria-live="polite">
+        <p id={id} className="flex items-center gap-1.5 text-meta text-zinc-500" aria-live="polite">
           <Loader2 size={11} className="animate-spin motion-reduce:animate-none" /> Checking which AIs can run…
         </p>
       );
     case 'none_ready':
       return (
-        <div id={id} role="status" className="rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-[11px] text-amber-200 space-y-1">
+        <div id={id} role="status" className="rounded-lg border border-warn/30 bg-warn/5 px-3 py-2 text-meta text-warn space-y-1">
           <p className="flex items-center gap-1.5 font-medium">
             <AlertTriangle size={12} /> No AI can run right now
           </p>
-          <p className="text-amber-200/80">
+          <p className="text-warn/80">
             {onSignInClaude ? (
               <>
                 Claude Code is installed but signed out. <SignInClaudeLink onSignInClaude={onSignInClaude} />
@@ -217,11 +217,11 @@ const PickHint: React.FC<{ id: string; health: ReturnType<typeof pickHealth>; on
       );
     case 'engine_unavailable':
       return (
-        <div id={id} role="status" className="rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-[11px] text-amber-200 space-y-1">
+        <div id={id} role="status" className="rounded-lg border border-warn/30 bg-warn/5 px-3 py-2 text-meta text-warn space-y-1">
           <p className="flex items-center gap-1.5 font-medium">
             <AlertTriangle size={12} /> {familyLabel(health.family)} can't run right now
           </p>
-          <p className="text-amber-200/80">
+          <p className="text-warn/80">
             {health.reason ? `${health.reason.replace(/`/g, '').replace(/\.$/, '')}. ` : ''}
             This bot won’t switch to another AI by itself: fix it, or pick another AI.{' '}
             {health.family === 'claude' && onSignInClaude ? <SignInClaudeLink onSignInClaude={onSignInClaude} /> : <SettingsLink onOpenSettings={onOpenSettings} />}
@@ -230,14 +230,14 @@ const PickHint: React.FC<{ id: string; health: ReturnType<typeof pickHealth>; on
       );
     case 'model_missing':
       return (
-        <p id={id} role="status" className="flex items-start gap-1.5 text-[11px] text-amber-300">
+        <p id={id} role="status" className="flex items-start gap-1.5 text-meta text-warn">
           <AlertTriangle size={12} className="mt-px shrink-0" />
           {familyLabel(health.family)} no longer offers “{health.model}”. Pick another model, or Auto.
         </p>
       );
     case 'unknown':
       return (
-        <p id={id} role="status" className="flex items-start gap-1.5 text-[11px] text-amber-300">
+        <p id={id} role="status" className="flex items-start gap-1.5 text-meta text-warn">
           <AlertTriangle size={12} className="mt-px shrink-0" />
           “{health.value}” isn’t a model the app knows. Pick an AI above.
         </p>

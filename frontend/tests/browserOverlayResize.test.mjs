@@ -140,8 +140,8 @@ test('the pinch hint shows once per device, for 4 s, then fades', async () => {
   assert.match(hint.textContent, /Pinch to zoom · drag to move/);
   assert.match(hint.className, /h-10/);
   assert.match(hint.className, /bottom-4/);
-  assert.match(hint.className, /bg-\[#231d4b\]/);
-  assert.match(hint.className, /text-\[13px\] leading-4 text-\[#ecebfa\]/);
+  assert.match(hint.className, /\bbg-overlay\b/);
+  assert.match(hint.className, /text-ui leading-4 text-sky-100/);
   assert.match(hint.className, /rounded-full/);
   assert.ok(hint.querySelector('svg'), 'with the Move icon');
   assert.equal(localStorage.getItem(m.PINCH_HINT_KEY), '1');
@@ -177,9 +177,9 @@ test('under reduced motion the hint goes after 4 s with no fade', async () => {
 test('the status line under the bar is 13/18 and keeps its colour', async () => {
   const o = await renderOverlay({ captcha: { target: null } });
   const line = document.querySelector('[data-browser-fullscreen] p[role="status"]');
-  assert.match(line.className, /text-\[13px\] leading-\[18px\]/);
-  assert.match(line.className, /text-amber-300/);
-  assert.doesNotMatch(line.className, /text-xs/);
+  assert.match(line.className, /text-ui leading-\[18px\]/);
+  assert.match(line.className, /text-warn/);
+  assert.doesNotMatch(line.className, /text-meta/);
   await o.unmount();
 });
 

@@ -72,6 +72,7 @@
   --kw-ease:var(--kw-ease-out);
   --kw-holo-foil:linear-gradient(105deg, #ff6ec7 0%, #ffd36e 10%, #7dffb0 20%, #5ee0ff 30%, #9b7bff 40%, #ff6ec7 50%, #ffd36e 60%, #7dffb0 70%, #5ee0ff 80%, #9b7bff 90%, #ff6ec7 100%);
   --kw-holo-ink:#1b1033;
+  --kw-holo-ink-plate:#e9e4ff;
   --kw-holo-edge:#ffffff;
   --kw-holo-edge-width:2px;
   --kw-holo-radius:11px 7px 11px 7px;
@@ -135,6 +136,9 @@
   --kw-focus:#b3a5ff;
   --kw-focus-rgb:179 165 255;
   --kw-hairline-strong:rgba(255,255,255,0.14);
+  --kw-control:#7cc4ff;
+  --kw-control-rgb:124 196 255;
+  --kw-control-ink-rgb:7 22 41;
   --kw-info:var(--kw-accent-ink);
   --kw-info-rgb:var(--kw-accent-ink-rgb);
   --kw-surface-rail:var(--kw-canvas);
@@ -260,6 +264,9 @@
   --kw-focus:#5b44d4;
   --kw-focus-rgb:91 68 212;
   --kw-hairline-strong:rgba(30,24,64,0.16);
+  --kw-control:#1f6fbf;
+  --kw-control-rgb:31 111 191;
+  --kw-control-ink-rgb:255 255 255;
   --kw-info:var(--kw-accent-ink);
   --kw-info-rgb:var(--kw-accent-ink-rgb);
   --kw-surface-rail:var(--kw-canvas);
