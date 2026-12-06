@@ -3959,7 +3959,9 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const chatSubtitle = !isChannel
     ? currentKwant?.title || 'Kwant bot'
     : isGeneral
-      ? `The best fit of your ${ownBotCount} ${ownBotCount === 1 ? 'bot' : 'bots'} answers`
+      ? kwantsFailed
+        ? 'The best fit of your bots answers' // the list didn't load: no false "0 bots"
+        : `The best fit of your ${ownBotCount} ${ownBotCount === 1 ? 'bot' : 'bots'} answers`
       : currentTeam?.description || currentChannel?.description || `A team in ${space.name}`;
 
   // "Suggested:" prompts from who is in this chat, so a kitchen team isn't offered developer prompts
@@ -4630,7 +4632,9 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       discussionState.teamId === selectedTeamId ||
       (isChannel && currentTeam && discussionState.teamId === currentTeam.id));
 
-  const needsSetup = loaded && kwants.length === 0;
+  // No bots *loaded* is not no bots: while the bot list failed (sidebar "Couldn't load bots. Retry"), never the
+  // first-run "Get {space} ready / Add your bots" card under a header that says "4 bots".
+  const needsSetup = loaded && kwants.length === 0 && !kwantsFailed;
   const readyAccounts = space.counts?.ready_accounts ?? 0;
   // The space has bots but nothing can run them (a fresh install's starter bots): the checklist's
   // first step, kept above the chat until an account works.
