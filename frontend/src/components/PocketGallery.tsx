@@ -121,7 +121,7 @@ export const KitCreature: React.FC<{ kit: GalleryKit; size: number }> = ({ kit, 
 
 /** 3 dashes (24×3, active sky-400) and "n of 3". */
 const Steps: React.FC<{ at: 1 | 2 | 3 }> = ({ at }) => (
-  <span className="flex shrink-0 items-center gap-1.5 text-[12px] text-zinc-400" aria-label={`Step ${at} of 3`} data-steps={at}>
+  <span className="flex shrink-0 items-center gap-1.5 text-meta text-zinc-400" aria-label={`Step ${at} of 3`} data-steps={at}>
     {[1, 2, 3].map((n) => (
       <span key={n} aria-hidden="true" className={`h-[3px] w-6 rounded-full ${n <= at ? 'bg-sky-400' : 'bg-zinc-700'}`} />
     ))}
@@ -143,7 +143,7 @@ const Pill: React.FC<{ on: boolean; onClick: () => void; children: React.ReactNo
     aria-checked={on}
     aria-label={label}
     onClick={onClick}
-    className={`inline-flex min-h-11 items-center gap-1.5 rounded-full border px-4 text-[15px] transition-colors sm:min-h-9 sm:px-3.5 sm:text-[14px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-300 ${
+    className={`inline-flex min-h-11 items-center gap-1.5 rounded-full bg-raised px-4 text-body transition-colors sm:min-h-9 sm:px-3.5 sm:text-ui focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-300 ${
       on ? 'border-sky-400 bg-sky-500/25 font-semibold text-zinc-50' : 'border-hairline-strong text-zinc-200 hover:border-sky-700 hover:bg-surface-raised'
     }`}
   >
@@ -157,10 +157,10 @@ const Question: React.FC<{ n: number; title: string; optional?: boolean; aside?:
   return (
     <div className="space-y-2" data-question={n}>
       <div className="flex items-baseline justify-between gap-2">
-        <span id={id} className="text-[16px] font-semibold text-zinc-50 sm:text-[14px]">
+        <span id={id} className="text-body font-semibold text-zinc-50 sm:text-ui">
           {n}. {title}
         </span>
-        {(optional || aside) && <span className="text-[13px] text-zinc-400 sm:text-[12px]">{aside ?? 'optional'}</span>}
+        {(optional || aside) && <span className="text-ui text-zinc-400 sm:text-meta">{aside ?? 'optional'}</span>}
       </div>
       {group ? (
         <div role="radiogroup" aria-labelledby={id} className="flex flex-wrap gap-2">
@@ -169,13 +169,13 @@ const Question: React.FC<{ n: number; title: string; optional?: boolean; aside?:
       ) : (
         <div>{children}</div>
       )}
-      {hint && <p className="text-[13px] text-zinc-400 sm:text-[12px]">{hint}</p>}
+      {hint && <p className="text-ui text-zinc-400 sm:text-meta">{hint}</p>}
     </div>
   );
 };
 
 const fieldCls =
-  'w-full rounded-xl border border-hairline-strong bg-surface-main px-4 py-3 text-[16px] text-zinc-50 placeholder:text-zinc-500 focus:border-sky-400 focus:outline-none sm:py-2 sm:text-[14px]';
+  'w-full rounded-xl border border-hairline-strong bg-surface-main px-4 py-3 text-body text-zinc-50 placeholder:text-zinc-500 focus:border-sky-400 focus:outline-none sm:py-2 sm:text-ui';
 
 const TextQ: React.FC<{ label: string; value: string; onChange: (v: string) => void; placeholder?: string; max: number; area?: boolean; autoFocus?: boolean }> = ({
   label,
@@ -226,30 +226,30 @@ export const OffBar: React.FC<{ s: PocketSettings; justOn: { prev: string; kit: 
     return (
       <div role="status" data-off-bar="on" className="flex min-h-[60px] items-center gap-3 rounded-2xl border border-[color-mix(in_srgb,var(--kw-ok)_40%,transparent)] bg-[color-mix(in_srgb,var(--kw-ok)_8%,transparent)] px-4 py-3">
         <Check size={18} className="shrink-0 text-ok" aria-hidden="true" />
-        <p className="min-w-0 flex-1 text-[15px] text-zinc-100 sm:text-[14px]">{onTitleFor(justOn.kit ? galleryKit(justOn.kit).name : null)}</p>
-        <button type="button" onClick={() => void undo()} disabled={busy} className={`${btnQuiet} min-h-11 px-4 text-[15px] sm:min-h-9 sm:text-[13px]`}>
+        <p className="min-w-0 flex-1 text-body text-zinc-100 sm:text-ui">{onTitleFor(justOn.kit ? galleryKit(justOn.kit).name : null)}</p>
+        <button type="button" onClick={() => void undo()} disabled={busy} className={`${btnQuiet} min-h-11 px-4 text-body sm:min-h-9 sm:text-ui`}>
           Undo
         </button>
         {error && (
-          <p role="alert" className="basis-full text-[13px] text-bad">
+          <p role="alert" className="basis-full text-ui text-bad">
             {error}
           </p>
         )}
       </div>
     );
   return (
-    <div data-off-bar="off" className="flex flex-wrap items-center gap-3 rounded-2xl border border-amber-300/40 bg-amber-300/[0.06] px-4 py-3">
+    <div data-off-bar="off" className="flex flex-wrap items-center gap-3 rounded-2xl border border-warn/40 bg-warn/[0.06] px-4 py-3">
       <Power size={20} className="shrink-0 text-zinc-200" aria-hidden="true" />
       <div className="min-w-0 flex-1">
-        <p className="text-[16px] font-semibold text-zinc-50 sm:text-[14px]">{OFF_TITLE}</p>
-        <p className="text-[14px] text-zinc-300 sm:text-[13px]">{OFF_LINE}</p>
+        <p className="text-body font-semibold text-zinc-50 sm:text-ui">{OFF_TITLE}</p>
+        <p className="text-ui text-zinc-300 sm:text-ui">{OFF_LINE}</p>
       </div>
-      <button type="button" onClick={() => void turnOn()} disabled={busy} className={`${btnPrimary} min-h-11 px-5 text-[16px] sm:min-h-9 sm:text-[14px]`}>
+      <button type="button" onClick={() => void turnOn()} disabled={busy} className={`${btnPrimary} min-h-11 px-5 text-body sm:min-h-9 sm:text-ui`}>
         {busy && <Loader2 size={15} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />}
         Turn on
       </button>
       {error && (
-        <p role="alert" className="basis-full text-[13px] text-bad">
+        <p role="alert" className="basis-full text-ui text-bad">
           {error}
         </p>
       )}
@@ -293,12 +293,12 @@ export const Gallery: React.FC<{
           <WandSparkles size={20} />
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block text-[16px] font-bold text-zinc-50 sm:text-[14px]">{s.make ? 'Make your own…' : 'Describe your own…'}</span>
-          <span className="block text-[14px] leading-5 text-zinc-300 sm:text-[12.5px]">Say what you need; your bot picks the closest kit and asks the rest.</span>
+          <span className="block text-body font-bold text-zinc-50 sm:text-ui">{s.make ? 'Make your own…' : 'Describe your own…'}</span>
+          <span className="block text-ui leading-5 text-zinc-300 sm:text-meta">Say what you need; your bot picks the closest kit and asks the rest.</span>
         </span>
         <ChevronRight size={18} className="shrink-0 text-zinc-300" aria-hidden="true" />
       </button>
-      {s.loaded && kits.length === 0 && <p className="px-1 text-[14px] text-zinc-400">This kwant has no pocket kits yet. Describe what you need and your bot will help.</p>}
+      {s.loaded && kits.length === 0 && <p className="px-1 text-ui text-zinc-400">This kwant has no pocket kits yet. Describe what you need and your bot will help.</p>}
       {!s.loaded && (
         <div className={grid ? 'grid grid-cols-2 gap-3' : 'space-y-2'} aria-hidden="true">
           {[0, 1, 2, 3].map((i) => (
@@ -314,16 +314,16 @@ export const Gallery: React.FC<{
           const season = inSeason(k, now);
           const nameId = `kit-${k.id}-name`;
           const action = allOff ? (
-            <button type="button" disabled aria-describedby={nameId} className={`${btnQuiet} min-h-11 px-4 text-[16px] ${grid ? 'w-full sm:min-h-9 sm:text-[13px]' : ''}`}>
+            <button type="button" disabled aria-describedby={nameId} className={`${btnQuiet} min-h-11 px-4 text-body ${grid ? 'w-full sm:min-h-9 sm:text-ui' : ''}`}>
               Off
             </button>
           ) : kitOff ? (
-            <button type="button" onClick={() => void turnOnKit(k.id)} disabled={busyKit !== null} aria-describedby={nameId} className={`${btnQuiet} min-h-11 px-4 text-[15px] ${grid ? 'w-full sm:min-h-9 sm:text-[13px]' : ''}`}>
+            <button type="button" onClick={() => void turnOnKit(k.id)} disabled={busyKit !== null} aria-describedby={nameId} className={`${btnQuiet} min-h-11 px-4 text-body ${grid ? 'w-full sm:min-h-9 sm:text-ui' : ''}`}>
               {busyKit === k.id && <Loader2 size={14} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />}
               Turn on
             </button>
           ) : (
-            <button type="button" onClick={() => onUse(k.id)} aria-describedby={nameId} className={`${btnQuiet} min-h-11 px-4 text-[16px] hover:border-sky-400 ${grid ? 'w-full sm:min-h-9 sm:text-[13px]' : ''}`} data-use={k.id}>
+            <button type="button" onClick={() => onUse(k.id)} aria-describedby={nameId} className={`${btnQuiet} min-h-11 px-4 text-body hover:border-sky-400 ${grid ? 'w-full sm:min-h-9 sm:text-ui' : ''}`} data-use={k.id}>
               {grid ? 'Use this' : 'Use'}
             </button>
           );
@@ -337,14 +337,14 @@ export const Gallery: React.FC<{
                 <>
                   <div className="flex items-start justify-between gap-2">
                     <KitCreature kit={k} size={32} />
-                    {season && <span className="rounded-full border border-sky-700 px-2 py-0.5 text-[11px] font-semibold text-sky-200">{k.season!.label}</span>}
-                    {kitOff && <span className="rounded-full border border-hairline-strong px-2 py-0.5 text-[11px] text-zinc-300">Turned off</span>}
+                    {season && <span className="rounded-full bg-raised border-sky-700 px-2 py-0.5 text-meta font-semibold text-sky-200">{k.season!.label}</span>}
+                    {kitOff && <span className="rounded-full bg-raised border-hairline-strong px-2 py-0.5 text-meta text-zinc-300">Turned off</span>}
                   </div>
                   <div className="min-w-0 flex-1">
-                    <p id={nameId} className="text-[15px] font-bold text-zinc-50 sm:text-[14px]">
+                    <p id={nameId} className="text-body font-bold text-zinc-50 sm:text-ui">
                       {k.name}
                     </p>
-                    <p className="text-[13px] leading-5 text-zinc-400 sm:text-[12.5px]">{k.line}</p>
+                    <p className="text-ui leading-5 text-zinc-400 sm:text-meta">{k.line}</p>
                   </div>
                   {action}
                 </>
@@ -353,13 +353,13 @@ export const Gallery: React.FC<{
                   <KitCreature kit={k} size={36} />
                   <div className="min-w-0 flex-1">
                     <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                      <span id={nameId} className="text-[15px] font-bold text-zinc-50">
+                      <span id={nameId} className="text-body font-bold text-zinc-50">
                         {k.name}
                       </span>
-                      {season && <span className="rounded-full border border-sky-700 px-2 py-px text-[11px] font-semibold text-sky-200">{k.season!.label}</span>}
-                      {kitOff && <span className="rounded-full border border-hairline-strong px-2 py-px text-[11px] text-zinc-300">Turned off</span>}
+                      {season && <span className="rounded-full bg-raised border-sky-700 px-2 py-px text-meta font-semibold text-sky-200">{k.season!.label}</span>}
+                      {kitOff && <span className="rounded-full bg-raised border-hairline-strong px-2 py-px text-meta text-zinc-300">Turned off</span>}
                     </p>
-                    <p className="text-[12.5px] leading-[18px] text-zinc-400">{k.line}</p>
+                    <p className="text-meta leading-[18px] text-zinc-400">{k.line}</p>
                   </div>
                   {action}
                 </>
@@ -369,7 +369,7 @@ export const Gallery: React.FC<{
         })}
       </ul>
       {kitError && (
-        <p role="alert" className="text-[13px] text-bad">
+        <p role="alert" className="text-ui text-bad">
           {kitError}
         </p>
       )}
@@ -390,12 +390,12 @@ const NamesQ: React.FC<{ people: string[]; onChange: (p: string[]) => void }> = 
   };
   return (
     <div className="flex flex-wrap items-center gap-2 rounded-xl border border-hairline-strong bg-surface-main p-2">
-      <span className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-hairline-strong bg-surface-raised px-2.5 text-[15px] text-zinc-100 sm:min-h-8 sm:text-[13px]">
+      <span className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-hairline-strong bg-surface-raised px-2.5 text-body text-zinc-100 sm:min-h-8 sm:text-ui">
         <ModernAvatar role="traveler" name="You" size={20} modelBadge={false} face="plain" />
         You
       </span>
       {people.map((p, i) => (
-        <span key={p} className="inline-flex min-h-10 items-center rounded-lg border border-hairline-strong bg-surface-raised pl-2.5 text-[15px] text-zinc-100 sm:min-h-8 sm:text-[13px]">
+        <span key={p} className="inline-flex min-h-10 items-center rounded-lg border border-hairline-strong bg-surface-raised pl-2.5 text-body text-zinc-100 sm:min-h-8 sm:text-ui">
           {p}
           <button
             type="button"
@@ -422,7 +422,7 @@ const NamesQ: React.FC<{ people: string[]; onChange: (p: string[]) => void }> = 
             }
           }}
           onBlur={add}
-          className="min-h-10 w-full bg-transparent text-[15px] text-zinc-50 placeholder:text-zinc-400 focus:outline-none sm:min-h-8 sm:text-[13px]"
+          className="min-h-10 w-full bg-transparent text-body text-zinc-50 placeholder:text-zinc-400 focus:outline-none sm:min-h-8 sm:text-ui"
         />
       </span>
     </div>
@@ -510,7 +510,7 @@ export const Questions: React.FC<{ x: Answers; set: (x: Answers) => void; now: D
                 {c}
               </Pill>
             ))}
-            <label className="inline-flex min-h-11 items-center rounded-full border border-hairline-strong px-3 text-[15px] text-zinc-200 focus-within:outline focus-within:outline-2 focus-within:outline-sky-300 sm:min-h-9 sm:text-[14px]">
+            <label className="inline-flex min-h-11 items-center rounded-full bg-raised border-hairline-strong px-3 text-body text-zinc-200 focus-within:outline focus-within:outline-2 focus-within:outline-sky-300 sm:min-h-9 sm:text-ui">
               <span className="sr-only">More currencies</span>
               <select
                 value={shown.includes(a.currency) ? '' : a.currency}
@@ -682,15 +682,15 @@ const MadeDone: React.FC<{ step: MadeStep; botName: string; onClose: () => void 
         <div className="flex items-center gap-3 rounded-2xl border border-hairline-strong bg-surface-raised px-4 py-3.5">
           <KitCreature kit={galleryKit(found.kit)} size={32} />
           <div className="min-w-0 flex-1">
-            <p className="truncate text-[16px] font-bold text-zinc-50 sm:text-[15px]">{found.title}</p>
-            <p className="flex items-center gap-1.5 text-[14px] text-ok sm:text-[13px]" role="status">
+            <p className="truncate text-body font-bold text-zinc-50 sm:text-body">{found.title}</p>
+            <p className="flex items-center gap-1.5 text-ui text-ok sm:text-ui" role="status">
               <Check size={14} aria-hidden="true" />
               Made. Guests can join now.
             </p>
           </div>
         </div>
       ) : (
-        <p role="status" className="flex items-start gap-2.5 rounded-2xl border border-hairline-strong bg-surface-raised px-4 py-3.5 text-[15px] leading-[22px] text-zinc-200 sm:text-[13px] sm:leading-5">
+        <p role="status" className="flex items-start gap-2.5 rounded-2xl border border-hairline-strong bg-surface-raised px-4 py-3.5 text-body leading-[22px] text-zinc-200 sm:text-ui sm:leading-5">
           <Loader2 size={16} className="mt-0.5 shrink-0 text-sky-300 motion-safe:animate-spin" aria-hidden="true" />
           <span className="min-w-0">
             {found
@@ -702,15 +702,15 @@ const MadeDone: React.FC<{ step: MadeStep; botName: string; onClose: () => void 
         </p>
       )}
       <div className="flex flex-col gap-2 sm:flex-row">
-        <button type="button" disabled={!ready} onClick={() => setOpen('share')} className={`${btnPrimary} min-h-[52px] flex-1 text-[17px] sm:min-h-11 sm:text-[15px]`} data-action="share">
+        <button type="button" disabled={!ready} onClick={() => setOpen('share')} className={`${btnPrimary} min-h-[52px] flex-1 text-body sm:min-h-11 sm:text-body`} data-action="share">
           <Share2 size={18} aria-hidden="true" />
           Share
         </button>
-        <button type="button" disabled={!ready} onClick={() => setOpen('guest')} className={`${btnQuiet} min-h-[52px] px-4 text-[16px] sm:min-h-11 sm:text-[14px]`} data-action="try-as-guest">
+        <button type="button" disabled={!ready} onClick={() => setOpen('guest')} className={`${btnQuiet} min-h-[52px] px-4 text-body sm:min-h-11 sm:text-ui`} data-action="try-as-guest">
           <Eye size={16} aria-hidden="true" />
           Try as a guest
         </button>
-        <button type="button" onClick={onClose} className={`${btnQuiet} min-h-[52px] px-4 text-[16px] sm:min-h-11 sm:text-[14px]`} data-action="done">
+        <button type="button" onClick={onClose} className={`${btnQuiet} min-h-[52px] px-4 text-body sm:min-h-11 sm:text-ui`} data-action="done">
           Done
         </button>
       </div>
@@ -807,7 +807,7 @@ export const PocketGallerySheet: React.FC<PocketGallerySheetProps> = ({ botName,
           </span>
         )}
         <div className="min-w-0 flex-1">
-          <h2 id={titleId} className="text-[19px] font-bold leading-7 text-zinc-50 sm:text-[17px]">
+          <h2 id={titleId} className="text-title font-bold leading-7 text-zinc-50 sm:text-body">
             {kit ? `Your ${kit.name.toLowerCase()}` : 'Your pocket app'}
           </h2>
           <div className="mt-1">
@@ -821,11 +821,11 @@ export const PocketGallerySheet: React.FC<PocketGallerySheetProps> = ({ botName,
     ) : step.at === 'gallery' ? (
       <div className="flex items-start gap-3">
         <div className="min-w-0 flex-1">
-          <h2 id={titleId} className="text-[20px] font-bold leading-7 text-zinc-50 sm:text-[17px]">
+          <h2 id={titleId} className="text-title font-bold leading-7 text-zinc-50 sm:text-body">
             New pocket app
           </h2>
           <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-1">
-            <p className="text-[14px] text-zinc-300 sm:text-[13px]">Pick one. Guests join with a QR code, no account.</p>
+            <p className="text-ui text-zinc-300 sm:text-ui">Pick one. Guests join with a QR code, no account.</p>
             <Steps at={1} />
           </div>
         </div>
@@ -846,10 +846,10 @@ export const PocketGallerySheet: React.FC<PocketGallerySheetProps> = ({ botName,
           </span>
         )}
         <div className="min-w-0 flex-1">
-          <h2 id={titleId} className="text-[19px] font-bold leading-7 text-zinc-50 sm:text-[17px]">
+          <h2 id={titleId} className="text-title font-bold leading-7 text-zinc-50 sm:text-body">
             {kit ? kit.name : s.make ? 'Make your own' : 'Describe your own'}
           </h2>
-          <p className="text-[14px] leading-5 text-zinc-300 sm:text-[12.5px]">{kit ? kit.line : 'Say what you need; your bot picks the closest kit and asks the rest.'}</p>
+          <p className="text-ui leading-5 text-zinc-300 sm:text-meta">{kit ? kit.line : 'Say what you need; your bot picks the closest kit and asks the rest.'}</p>
           {phone && (
             <div className="mt-1.5">
               <Steps at={2} />
@@ -871,7 +871,7 @@ export const PocketGallerySheet: React.FC<PocketGallerySheetProps> = ({ botName,
     ) : step.at === 'gallery' ? (
       <div className="space-y-3">
         <OffBar s={s} justOn={justOn} onTurnedOn={setJustOn} />
-        {s.failed && <p className="text-[13px] text-zinc-400">Couldn’t read which pocket apps are on. Showing what this kwant can make.</p>}
+        {s.failed && <p className="text-ui text-zinc-400">Couldn’t read which pocket apps are on. Showing what this kwant can make.</p>}
         <Gallery s={s} layout={phone ? 'list' : 'grid'} onUse={useKit} onDescribe={() => setStep({ at: 'describe', text: '' })} onTurnedOn={setJustOn} now={now} />
       </div>
     ) : step.at === 'describe' ? (
@@ -882,24 +882,24 @@ export const PocketGallerySheet: React.FC<PocketGallerySheetProps> = ({ botName,
       <div className="space-y-5">
         <Questions x={step.x} set={(x) => setStep({ at: 'kit', x })} now={now} lang={lang} />
         <div className="rounded-2xl border border-hairline-strong bg-surface-raised px-4 py-3" data-already-set>
-          <p className="mb-1 text-[13px] text-zinc-400">Already set (change later by chat)</p>
+          <p className="mb-1 text-ui text-zinc-400">Already set (change later by chat)</p>
           <dl className="space-y-1">
             {alreadySet(step.x.kit).map(([k, v]) => (
-              <div key={k} className="flex flex-wrap justify-between gap-x-3 text-[15px] sm:text-[13px]">
+              <div key={k} className="flex flex-wrap justify-between gap-x-3 text-body sm:text-ui">
                 <dt className="text-zinc-400">{k}</dt>
                 <dd className="text-right font-semibold text-zinc-100">{v}</dd>
               </div>
             ))}
           </dl>
         </div>
-        {!kitOn && <p className="text-[13px] text-amber-200">This pocket app is turned off. Go back and turn it on first.</p>}
+        {!kitOn && <p className="text-ui text-warn">This pocket app is turned off. Go back and turn it on first.</p>}
       </div>
     );
 
   const dock =
     step.at === 'gallery' || step.at === 'made' ? null : (
       <div className="border-t border-hairline bg-surface-side px-4 pb-[max(12px,env(safe-area-inset-bottom))] pt-3 sm:rounded-b-2xl sm:px-5" data-dock>
-        <p className="mb-2 flex items-start gap-2 text-[14px] leading-5 text-zinc-300 sm:text-[12.5px]" data-sends>
+        <p className="mb-2 flex items-start gap-2 text-ui leading-5 text-zinc-300 sm:text-meta" data-sends>
           <MessageSquare size={16} className="mt-0.5 shrink-0 text-zinc-400" aria-hidden="true" />
           <span className="min-w-0">
             Sends to {botName}: “{text}”
@@ -908,32 +908,32 @@ export const PocketGallerySheet: React.FC<PocketGallerySheetProps> = ({ botName,
         {phase.s === 'error' ? (
           <div role="alert" className="space-y-2" data-make-error>
             <p className="flex items-start gap-2">
-              <span className="inline-flex shrink-0 items-center rounded-full border border-rose-300/40 bg-rose-300/10 px-2.5 py-0.5 text-[12px] font-semibold text-bad">Not made</span>
-              <span className="min-w-0 flex-1 text-[14px] leading-5 text-zinc-200 sm:text-[13px]">{makeError(phase.reason)}</span>
+              <span className="inline-flex shrink-0 items-center rounded-full border border-bad/40 bg-bad/10 px-2.5 py-0.5 text-meta font-semibold text-bad">Not made</span>
+              <span className="min-w-0 flex-1 text-ui leading-5 text-zinc-200 sm:text-ui">{makeError(phase.reason)}</span>
             </p>
             <div className="flex gap-2">
-              <button type="button" onClick={() => void make()} className={`${btnPrimary} min-h-[52px] flex-1 text-[17px] sm:min-h-11 sm:text-[15px]`}>
+              <button type="button" onClick={() => void make()} className={`${btnPrimary} min-h-[52px] flex-1 text-body sm:min-h-11 sm:text-body`}>
                 Try again
               </button>
-              <button type="button" onClick={askInChat} className={`${btnQuiet} min-h-[52px] px-4 text-[16px] sm:min-h-11 sm:text-[14px]`}>
+              <button type="button" onClick={askInChat} className={`${btnQuiet} min-h-[52px] px-4 text-body sm:min-h-11 sm:text-ui`}>
                 Ask in chat
               </button>
             </div>
           </div>
         ) : (
-          <button type="button" onClick={() => void make()} disabled={!ready || sending || !kitOn} aria-disabled={!ready || !kitOn} className={`${btnPrimary} min-h-[52px] w-full text-[17px] sm:min-h-11 sm:text-[15px]`} data-make>
+          <button type="button" onClick={() => void make()} disabled={!ready || sending || !kitOn} aria-disabled={!ready || !kitOn} className={`${btnPrimary} min-h-[52px] w-full text-body sm:min-h-11 sm:text-body`} data-make>
             {sending ? <Loader2 size={18} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <QrCode size={18} aria-hidden="true" />}
             {sending ? MAKING : step.at === 'describe' ? 'Send to my bot' : 'Make it and show the QR'}
           </button>
         )}
-        <p role="status" className="mt-1.5 min-h-[1em] text-center text-[13px] text-zinc-400 empty:hidden">
+        <p role="status" className="mt-1.5 min-h-[1em] text-center text-ui text-zinc-400 empty:hidden">
           {sending && phase.slow ? STILL_WORKING : ''}
         </p>
       </div>
     );
 
   return (
-    <div className={`fixed inset-0 z-[70] ${phone ? '' : 'grid place-items-center p-6'} bg-[rgb(6_3_20/.62)]`} onClick={() => !sending && onClose()} data-pocket-sheet-scrim>
+    <div className={`fixed inset-0 z-[70] ${phone ? '' : 'grid place-items-center p-6'} bg-scrim`} onClick={() => !sending && onClose()} data-pocket-sheet-scrim>
       <div
         ref={root}
         role="dialog"
@@ -1012,12 +1012,12 @@ export const PocketAppsPage: React.FC<{
           <Boxes size={20} className="shrink-0 text-zinc-300" aria-hidden="true" />
         )}
         <div className="min-w-0 flex-1">
-          <h1 id="pocket-apps-title" className="text-[17px] font-bold text-zinc-50 sm:text-[15px]">
+          <h1 id="pocket-apps-title" className="text-body font-bold text-zinc-50 sm:text-body">
             Pocket apps
           </h1>
-          <p className="text-[13px] leading-[18px] text-zinc-400 sm:truncate sm:text-[12px]">Little apps guests open from a QR code, no account</p>
+          <p className="text-ui leading-[18px] text-zinc-400 sm:truncate sm:text-meta">Little apps guests open from a QR code, no account</p>
         </div>
-        <button type="button" onClick={() => onUse(null)} className={`${btnPrimary} min-h-11 shrink-0 px-3.5 text-[14px] sm:min-h-9 sm:text-[13px]`}>
+        <button type="button" onClick={() => onUse(null)} className={`${btnPrimary} min-h-11 shrink-0 px-3.5 text-ui sm:min-h-9 sm:text-ui`}>
           <Plus size={16} aria-hidden="true" />
           {phone ? 'New' : 'New pocket app'}
         </button>
@@ -1025,7 +1025,7 @@ export const PocketAppsPage: React.FC<{
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-8">
         <div className="mx-auto max-w-5xl space-y-6">
           <section aria-labelledby="pocket-running" className="space-y-2.5">
-            <h2 id="pocket-running" className="text-[12px] font-semibold uppercase tracking-wider text-zinc-400">
+            <h2 id="pocket-running" className="text-meta font-semibold text-zinc-400">
               Running now
             </h2>
             {running === null ? (
@@ -1037,7 +1037,7 @@ export const PocketAppsPage: React.FC<{
                     <ModernAvatar key={c} role={c} name={c} size={28} modelBadge={false} face="plain" />
                   ))}
                 </span>
-                <p className="text-[15px] text-zinc-200 sm:text-[14px]">{listFailed ? 'Couldn’t load your pocket apps. They’re still running.' : EMPTY_PAGE}</p>
+                <p className="text-body text-zinc-200 sm:text-ui">{listFailed ? 'Couldn’t load your pocket apps. They’re still running.' : EMPTY_PAGE}</p>
               </div>
             ) : (
               <ul className="grid gap-3 sm:grid-cols-2" data-running>
@@ -1048,7 +1048,7 @@ export const PocketAppsPage: React.FC<{
                     return (
                       <li key={p.code} className="sm:col-span-2">
                         <MadeCard pocket={p} />
-                        <button type="button" onClick={() => setManaging(null)} className={`${btnQuiet} mt-2 min-h-11 px-3.5 text-[14px] sm:min-h-9 sm:text-[13px]`}>
+                        <button type="button" onClick={() => setManaging(null)} className={`${btnQuiet} mt-2 min-h-11 px-3.5 text-ui sm:min-h-9 sm:text-ui`}>
                           Close
                         </button>
                       </li>
@@ -1057,11 +1057,11 @@ export const PocketAppsPage: React.FC<{
                     <li key={p.code} className="flex min-h-[72px] items-center gap-3 rounded-2xl border border-hairline-strong bg-surface-raised px-3.5 py-3">
                       <KitCreature kit={k} size={32} />
                       <div className="min-w-0 flex-1">
-                        <p className="truncate text-[15px] font-bold text-zinc-50 sm:text-[14px]">{p.title}</p>
-                        <p className="truncate text-[13px] text-zinc-400 sm:text-[12px]">{runningLine(p)}</p>
+                        <p className="truncate text-body font-bold text-zinc-50 sm:text-ui">{p.title}</p>
+                        <p className="truncate text-ui text-zinc-400 sm:text-meta">{runningLine(p)}</p>
                       </div>
                       {own ? (
-                        <button type="button" onClick={() => setManaging(p.code)} aria-label={`Open ${p.title}`} className={`${btnQuiet} min-h-11 shrink-0 px-3.5 text-[14px] sm:min-h-9 sm:text-[13px]`} data-manage={p.code}>
+                        <button type="button" onClick={() => setManaging(p.code)} aria-label={`Open ${p.title}`} className={`${btnQuiet} min-h-11 shrink-0 px-3.5 text-ui sm:min-h-9 sm:text-ui`} data-manage={p.code}>
                           Open
                         </button>
                       ) : (
@@ -1071,7 +1071,7 @@ export const PocketAppsPage: React.FC<{
                         disabled={!p.owner_kwant_id}
                         title={p.owner_kwant_id ? undefined : 'Its bot is gone, so it has no chat'}
                         aria-label={`Open ${p.title} in its chat`}
-                        className={`${btnQuiet} min-h-11 shrink-0 px-3.5 text-[14px] sm:min-h-9 sm:text-[13px]`}
+                        className={`${btnQuiet} min-h-11 shrink-0 px-3.5 text-ui sm:min-h-9 sm:text-ui`}
                       >
                         Open
                       </button>
@@ -1084,7 +1084,7 @@ export const PocketAppsPage: React.FC<{
           </section>
           {s.make && <MyKits onMade={() => setRefresh((n) => n + 1)} />}
           <section aria-labelledby="pocket-start" className="space-y-2.5">
-            <h2 id="pocket-start" className="text-[12px] font-semibold uppercase tracking-wider text-zinc-400">
+            <h2 id="pocket-start" className="text-meta font-semibold text-zinc-400">
               Start one
             </h2>
             <OffBar s={s} justOn={justOn} onTurnedOn={setJustOn} />

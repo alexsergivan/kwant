@@ -197,7 +197,7 @@ test('a 409 busy is a calm notice, not an error', () => {
 
   const html = ui.detail({ scenario, runs: [], current: null, starting: false, busy: true, notice: null, onStart: noop, onPickRun: noop, onEdit: noop, onDelete: noop });
   assert.match(html, /Another run is going right now/);
-  assert.match(html, /border-amber-500/);
+  assert.match(html, /border-warn/);
   assert.doesNotMatch(html, /rose-500/);
   assert.match(html, /<button type="button" disabled=""[^>]*>.*Start a run/);
 });

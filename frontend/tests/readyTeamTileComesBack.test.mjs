@@ -143,7 +143,7 @@ test('32r minor a: a taken handle shows "@x is taken. Try x2." in rose and keeps
   await until(() => /is taken/.test(document.getElementById(input.getAttribute('aria-describedby'))?.textContent ?? ''), 'the taken hint shows');
   const hint = document.getElementById(input.getAttribute('aria-describedby'));
   assert.equal(hint.textContent.trim(), '@helpers is taken. Try helpers2.');
-  assert.match(hint.className, /text-rose-300/);
+  assert.match(hint.className, /text-bad/);
   assert.equal(create().disabled, true, 'Create is off while the handle is taken');
 
   set.call(input, 'helpers2');

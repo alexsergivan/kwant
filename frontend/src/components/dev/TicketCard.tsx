@@ -153,12 +153,12 @@ type Tone = 'needs' | 'ok' | 'bad' | 'plain';
 /** D8: every card button's name ends with the ticket key ("Stop TRAIL-101"), so a list of cards doesn't read "Stop, Stop, Skip". */
 const Btn: React.FC<{ primary?: boolean; onClick?: () => void; children: string; k: string }> = ({ primary, onClick, children, k }) =>
   onClick ? (
-    <button type="button" className={primary ? 'tk-btn primary' : 'tk-btn ghost'} onClick={onClick} aria-label={`${children} ${k}`}>
+    <button type="button" className={primary ? 'kw-button kw-button-primary' : 'kw-button kw-button-quiet kw-button-edge'} onClick={onClick} aria-label={`${children} ${k}`}>
       {children}
     </button>
   ) : null;
 
-const JiraLink: React.FC<{ t: Ticket; origins: readonly string[]; className?: string; children?: React.ReactNode }> = ({ t, origins, className = 'tk-btn ghost', children }) => {
+const JiraLink: React.FC<{ t: Ticket; origins: readonly string[]; className?: string; children?: React.ReactNode }> = ({ t, origins, className = 'kw-button kw-button-quiet kw-button-edge', children }) => {
   const url = onSite(t.url, origins);
   return url ? (
     <a className={className} href={url} target="_blank" rel="noreferrer noopener">

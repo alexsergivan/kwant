@@ -45,10 +45,10 @@ import {
 import { inlineCodeClass } from './markdownInline';
 import { OwnerAvatar, UndoToast } from './MissionBoardView';
 
-const ring = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#9d8fff]';
-const ghostBtn = `inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[32px] px-3 rounded-lg border border-ink/10 bg-ink/[.03] text-[12.5px] font-medium text-zinc-100 hover:bg-ink/[.07] disabled:opacity-50 ${ring}`;
-const primaryBtn = `inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[32px] px-3.5 rounded-lg bg-[#6f5ce6] text-[12.5px] font-semibold text-white hover:bg-[#7d6bf0] disabled:opacity-50 ${ring}`;
-const linkBtn = `text-[12.5px] font-medium text-accent-ink hover:text-accent-ink underline-offset-2 hover:underline rounded ${ring}`;
+const ring = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent';
+const ghostBtn = `inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[32px] px-3 rounded-lg border border-ink/10 bg-ink/[.03] text-meta font-medium text-zinc-100 hover:bg-ink/[.07] disabled:opacity-50 ${ring}`;
+const primaryBtn = `inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[32px] px-3.5 rounded-lg bg-accent text-meta font-semibold text-on-accent hover:bg-accent-hover disabled:opacity-50 ${ring}`;
+const linkBtn = `text-meta font-medium text-accent-ink hover:text-accent-ink underline-offset-2 hover:underline rounded ${ring}`;
 
 /** "Ran `npm test`" with the code in code spans; text nodes only. */
 const CodeText: React.FC<{ text: string }> = ({ text }) => (
@@ -90,7 +90,7 @@ export const WatchChip = React.forwardRef<
       aria-controls={controls}
       aria-label={v.label}
       data-watch-chip={v.tone}
-      className={`shrink-0 inline-flex max-w-full items-center gap-1.5 rounded-full border ${phone ? 'h-9 px-3 text-[13px]' : 'h-7 px-[11px] text-[12.5px]'} font-medium transition-colors motion-reduce:transition-none motion-reduce:duration-0 disabled:cursor-not-allowed disabled:opacity-50 ${CHIP_TONES[v.tone]} ${ring}`}
+      className={`shrink-0 inline-flex max-w-full items-center gap-1.5 rounded-full bg-raised ${phone ? 'h-9 px-3 text-ui' : 'h-7 px-[11px] text-meta'} font-medium transition-colors motion-reduce:transition-none motion-reduce:duration-0 disabled:cursor-not-allowed disabled:opacity-50 ${CHIP_TONES[v.tone]} ${ring}`}
     >
       <ChipIcon v={v} size={14} />
       {/* The label is announced politely when a check finishes; the button keeps its own aria-label. */}
@@ -115,8 +115,8 @@ type SetupMode = 'setup' | 'settings' | 'change';
 const CandidateRow: React.FC<{ c: WatchCandidate; picked: boolean; phone: boolean; name: string; onPick: () => void }> = ({ c, picked, phone, name, onPick }) => (
   <label
     data-watch-candidate={c.kwant_id}
-    className={`flex items-center gap-2.5 rounded-[10px] border px-2.5 ${phone ? 'min-h-[48px] text-[14px]' : 'min-h-[36px] text-[13px]'} ${
-      picked ? 'border-[#9d8fff] bg-[#8270f5]/12' : 'border-transparent'
+    className={`flex items-center gap-2.5 rounded-[10px] border px-2.5 ${phone ? 'min-h-[48px] text-ui' : 'min-h-[36px] text-ui'} ${
+      picked ? 'border-accent bg-sky-500/12' : 'border-transparent'
     } ${c.can_run ? 'cursor-pointer hover:bg-ink/[.04]' : 'opacity-50 cursor-not-allowed'}`}
   >
     <input
@@ -126,7 +126,7 @@ const CandidateRow: React.FC<{ c: WatchCandidate; picked: boolean; phone: boolea
       checked={picked}
       disabled={!c.can_run}
       onChange={onPick}
-      className={`h-4 w-4 shrink-0 accent-[#8270f5] ${ring}`}
+      className={`h-4 w-4 shrink-0 accent-sky-500 ${ring}`}
     />
     <OwnerAvatar kwantId={c.kwant_id} name={c.name} size={20} />
     <span className="min-w-0 break-words">
@@ -205,10 +205,10 @@ export const WatchSetup: React.FC<{
   if (confirmStop) {
     body = (
       <div className="space-y-3" data-watch-stop-confirm>
-        <p className="text-[14px] font-semibold text-zinc-100">Stop watching this mission?</p>
-        <p className="text-[13px] text-zinc-300">{watcher} won’t check claims any more. Past reports stay in the mission chat.</p>
+        <p className="text-ui font-semibold text-zinc-100">Stop watching this mission?</p>
+        <p className="text-ui text-zinc-300">{watcher} won’t check claims any more. Past reports stay in the mission chat.</p>
         {error && (
-          <p role="alert" className="text-[12.5px] text-rose-300" data-watch-stop-error>
+          <p role="alert" className="text-meta text-bad" data-watch-stop-error>
             {error}
           </p>
         )}
@@ -226,27 +226,27 @@ export const WatchSetup: React.FC<{
     const st = watch.state;
     body = (
       <div className="space-y-3" data-watch-settings={st}>
-        <div className="flex items-center gap-2 text-[13px] text-zinc-100">
+        <div className="flex items-center gap-2 text-ui text-zinc-100">
           <OwnerAvatar kwantId={watch.kwant_id} name={watcher} size={20} />
           <span>
             <span className="font-semibold">{watcher}</span> <span className="text-zinc-500">checks the claims</span>
           </span>
         </div>
         {st === 'cant_run' ? (
-          <p className="rounded-[10px] border border-amber-300/30 bg-amber-300/8 px-3 py-2 text-[13px] text-amber-200" data-watch-cant-run>
+          <p className="rounded-[10px] border border-warn/30 bg-warn/8 px-3 py-2 text-ui text-warn" data-watch-cant-run>
             {watcher} can’t run: {watch.reason?.text ?? 'it can’t run now'}. Pick another bot or fix {watcher}.
           </p>
         ) : st === 'checking' ? (
-          <p className="text-[12.5px] text-zinc-400">Checking since {hm(watch.last_check?.started_at, timeZone) || 'just now'}</p>
+          <p className="text-meta text-zinc-400">Checking since {hm(watch.last_check?.started_at, timeZone) || 'just now'}</p>
         ) : st === 'over_limit' ? (
-          <p className="text-[12.5px] text-amber-200">The check didn’t start: this mission is over its limit. Raise or remove the limit first.</p>
+          <p className="text-meta text-warn">The check didn’t start: this mission is over its limit. Raise or remove the limit first.</p>
         ) : (
-          <p className="text-[12.5px] text-zinc-400" data-watch-last>
+          <p className="text-meta text-zinc-400" data-watch-last>
             {watch.last_check?.finished_at ? `Last checked ${hm(watch.last_check.finished_at, timeZone)}` : 'Not checked yet'}
           </p>
         )}
         {error && (
-          <p role="alert" className="text-[12.5px] text-rose-300">
+          <p role="alert" className="text-meta text-bad">
             {error}
           </p>
         )}
@@ -275,26 +275,26 @@ export const WatchSetup: React.FC<{
           if (picked?.can_run && !busy) onWatch(picked.kwant_id);
         }}
       >
-        <p className={`${phone ? 'text-[14px]' : 'text-[13px]'} text-zinc-100`}>{phone ? SETUP_BODY_PHONE : SETUP_BODY}</p>
+        <p className={`${phone ? 'text-ui' : 'text-ui'} text-zinc-100`}>{phone ? SETUP_BODY_PHONE : SETUP_BODY}</p>
         <fieldset className="space-y-1">
-          <legend className="mb-1 text-[12px] font-semibold text-zinc-300">Who checks</legend>
+          <legend className="mb-1 text-meta font-semibold text-zinc-300">Who checks</legend>
           {candidates === null ? (
-            <p className="text-[12.5px] text-zinc-500" role="status">
+            <p className="text-meta text-zinc-500" role="status">
               {loadError ?? 'Loading…'}
             </p>
           ) : cs.length === 0 ? (
-            <p className="text-[12.5px] text-zinc-500">No bot in this space can check yet.</p>
+            <p className="text-meta text-zinc-500">No bot in this space can check yet.</p>
           ) : (
             cs.map((c) => <CandidateRow key={c.kwant_id} c={c} picked={c.kwant_id === pick} phone={phone} name={radioName} onPick={() => setPick(c.kwant_id)} />)
           )}
         </fieldset>
-        <p className="flex gap-2 rounded-[10px] border border-ink/[.06] bg-ink/[.03] px-3 py-2 text-[12.5px] text-zinc-300">
+        <p className="flex gap-2 rounded-[10px] border border-ink/[.06] bg-ink/[.03] px-3 py-2 text-meta text-zinc-300">
           <ShieldCheck size={14} aria-hidden="true" className="mt-0.5 shrink-0" />
           <span>{guardText(who)}</span>
         </p>
-        {!phone && <p className="text-[12px] text-zinc-500">{costText(who)}</p>}
+        {!phone && <p className="text-meta text-zinc-500">{costText(who)}</p>}
         {error && (
-          <p role="alert" className="text-[12.5px] text-rose-300">
+          <p role="alert" className="text-meta text-bad">
             {error}
           </p>
         )}
@@ -312,10 +312,10 @@ export const WatchSetup: React.FC<{
 
   return (
     <>
-      {phone && <div aria-hidden="true" className="fixed inset-0 z-40 bg-black/50" onClick={onClose} data-watch-backdrop />}
+      {phone && <div aria-hidden="true" className="fixed inset-0 z-40 bg-scrim" onClick={onClose} data-watch-backdrop />}
       <div ref={box} id={id} role="dialog" aria-modal={phone ? true : undefined} aria-labelledby={titleId} onKeyDown={onKeyDown} className={shell} data-watch-setup={phone ? 'sheet' : 'popover'} data-mission-id={mission.id}>
         {phone && <div aria-hidden="true" className="mx-auto mb-3 h-1 w-10 rounded-full bg-ink/15" />}
-        <h4 id={titleId} className={`mb-2 flex items-center gap-2 font-[650] text-zinc-100 ${phone ? 'text-[17px]' : 'text-[14px]'}`}>
+        <h4 id={titleId} className={`mb-2 flex items-center gap-2 font-[650] text-zinc-100 ${phone ? 'text-body' : 'text-ui'}`}>
           <Eye size={16} aria-hidden="true" />
           Watch this mission
         </h4>
@@ -328,8 +328,8 @@ export const WatchSetup: React.FC<{
 // ---------- Report ----------
 
 const VERDICT_LOOK: Record<Verdict, { icon: LucideIcon; cls: string }> = {
-  holds: { icon: CheckCircle2, cls: 'text-teal-300' },
-  doesnt_hold: { icon: XCircle, cls: 'text-rose-300' },
+  holds: { icon: CheckCircle2, cls: 'text-ok' },
+  doesnt_hold: { icon: XCircle, cls: 'text-bad' },
   cant_tell: { icon: HelpCircle, cls: 'text-zinc-400' },
 };
 
@@ -345,13 +345,13 @@ const VerdictText: React.FC<{ v: Verdict }> = ({ v }) => {
 };
 
 const CHIP_LOOK = {
-  rose: 'border-rose-300/40 bg-rose-300/8 text-rose-300',
-  amber: 'border-amber-300/40 bg-amber-300/8 text-amber-300',
+  rose: 'border-bad/40 bg-bad/8 text-bad',
+  amber: 'border-warn/40 bg-warn/8 text-warn',
   zinc: 'border-ink/10 bg-ink/[.03] text-zinc-300',
-  teal: 'border-teal-400/35 bg-teal-400/8 text-teal-300',
+  teal: 'border-ok/35 bg-ok/8 text-ok',
 };
-const TINT = { rose: 'bg-rose-300/5', amber: 'bg-amber-400/5' };
-const CARD_TINT = { rose: 'border-rose-300/25 bg-rose-300/5', amber: 'border-amber-400/30 bg-amber-400/5' };
+const TINT = { rose: 'bg-bad/5', amber: 'bg-warn/5' };
+const CARD_TINT = { rose: 'border-bad/25 bg-bad/5', amber: 'border-warn/30 bg-warn/5' };
 
 const ClaimCard: React.FC<{ c: WatchClaim }> = ({ c }) => {
   const t = rowTint(c);
@@ -359,16 +359,16 @@ const ClaimCard: React.FC<{ c: WatchClaim }> = ({ c }) => {
     <li className={`rounded-xl border px-3 py-2.5 ${t ? CARD_TINT[t] : 'border-hairline'}`} data-claim={c.task_id} data-tint={t ?? ''}>
       <div className="flex items-start gap-2">
         {c.owner_name && <OwnerAvatar kwantId={c.owner_kwant_id} name={c.owner_name} size={18} />}
-        <p className="min-w-0 flex-1 break-words text-[14px] font-semibold text-zinc-100">{c.task_title}</p>
-        <span className="shrink-0 text-[13px]">
+        <p className="min-w-0 flex-1 break-words text-ui font-semibold text-zinc-100">{c.task_title}</p>
+        <span className="shrink-0 text-ui">
           <VerdictText v={c.verdict} />
         </span>
       </div>
-      <p className="mt-1 break-words text-[13.5px] text-zinc-100">
+      <p className="mt-1 break-words text-ui text-zinc-100">
         {c.owner_name ? `${c.owner_name}: ` : ''}
         {c.claimed}
       </p>
-      <p className="mt-0.5 break-words text-[12.5px] text-zinc-400">
+      <p className="mt-0.5 break-words text-meta text-zinc-400">
         <CodeText text={c.checked} />
       </p>
     </li>
@@ -380,22 +380,22 @@ const ClaimRow: React.FC<{ c: WatchClaim }> = ({ c }) => {
   return (
     <tr className={`border-t border-hairline align-top ${t ? TINT[t] : ''}`} data-claim={c.task_id} data-tint={t ?? ''}>
       <th scope="row" className="px-3 py-2.5 text-left font-normal">
-        <span className="block break-words text-[12.5px] font-semibold text-zinc-100">{c.task_title}</span>
-        <span className="mt-0.5 block truncate font-mono text-[11px] text-zinc-500" title={c.task_id}>
+        <span className="block break-words text-meta font-semibold text-zinc-100">{c.task_title}</span>
+        <span className="mt-0.5 block truncate font-mono text-meta text-zinc-500" title={c.task_id}>
           {c.task_id}
         </span>
       </th>
       <td className="px-3 py-2.5">
-        <span className="inline-flex min-w-0 items-center gap-1.5 text-[12.5px] text-zinc-200">
+        <span className="inline-flex min-w-0 items-center gap-1.5 text-meta text-zinc-200">
           {c.owner_name && <OwnerAvatar kwantId={c.owner_kwant_id} name={c.owner_name} size={16} />}
           <span className="break-words">{c.owner_name ?? 'No owner'}</span>
         </span>
       </td>
-      <td className="px-3 py-2.5 break-words text-[12.5px] text-zinc-200">{c.claimed}</td>
-      <td className="px-3 py-2.5 break-words text-[12.5px] text-zinc-300">
+      <td className="px-3 py-2.5 break-words text-meta text-zinc-200">{c.claimed}</td>
+      <td className="px-3 py-2.5 break-words text-meta text-zinc-300">
         <CodeText text={c.checked} />
       </td>
-      <td className="px-3 py-2.5 text-[12.5px] whitespace-nowrap">
+      <td className="px-3 py-2.5 text-meta whitespace-nowrap">
         <VerdictText v={c.verdict} />
       </td>
     </tr>
@@ -436,10 +436,10 @@ const ActionLine: React.FC<{ r: WatchReport; a: WatchAction; timeZone?: string; 
       );
     case 'needs_you':
       return (
-        <li className="flex gap-2 text-amber-200" data-action="needs_you">
-          <Hand size={13} aria-hidden="true" className={`${icon} text-amber-300`} />
+        <li className="flex gap-2 text-warn" data-action="needs_you">
+          <Hand size={13} aria-hidden="true" className={`${icon} text-warn`} />
           <span>
-            <b className="font-semibold text-amber-300">You:</b> {youText(r, a, timeZone)}{' '}
+            <b className="font-semibold text-warn">You:</b> {youText(r, a, timeZone)}{' '}
             {onOpenInbox && (
               <button type="button" className={linkBtn} onClick={() => onOpenInbox(a)} data-open-inbox>
                 Open it
@@ -451,7 +451,7 @@ const ActionLine: React.FC<{ r: WatchReport; a: WatchAction; timeZone?: string; 
     case 'refused':
       return (
         <li className="flex gap-2" data-action="refused">
-          <ShieldCheck size={13} aria-hidden="true" className={`${icon} text-rose-300`} />
+          <ShieldCheck size={13} aria-hidden="true" className={`${icon} text-bad`} />
           <span>
             {r.kwant_name} tried to {noDot(a.what)}. {a.why ? noDot(a.why) : 'Watchers can’t do that'}, so it was left for you.
           </span>
@@ -493,17 +493,17 @@ export const WatchReportBlock: React.FC<{
       data-watch-report={r.id}
     >
       {checking && (
-        <p role="status" className="absolute inset-x-0 top-10 z-10 mx-auto w-fit rounded-full border border-ink/10 bg-surface-overlay px-3 py-1 text-[12.5px] text-zinc-200 shadow" data-checking-again>
+        <p role="status" className="absolute inset-x-0 top-10 z-10 mx-auto w-fit rounded-full border border-ink/10 bg-surface-overlay px-3 py-1 text-meta text-zinc-200 shadow" data-checking-again>
           Checking again…
         </p>
       )}
       <div className={checking ? 'opacity-60' : ''}>
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
           <OwnerAvatar kwantId={r.kwant_id} name={watcher} size={22} />
-          <h4 id={headingId} className={`font-[650] text-zinc-100 ${phone ? 'text-[16px]' : 'text-[14px]'}`}>
+          <h4 id={headingId} className={`font-[650] text-zinc-100 ${phone ? 'text-body' : 'text-ui'}`}>
             {watcher} checked {k.claims} claim{k.claims === 1 ? '' : 's'}
           </h4>
-          <span className={`text-[12px] text-zinc-500 ${phone ? 'ml-auto' : ''}`}>
+          <span className={`text-meta text-zinc-500 ${phone ? 'ml-auto' : ''}`}>
             {phone ? hm(r.finished_at, timeZone) : `${hm(r.finished_at, timeZone)} · the mission stopped at ${hm(r.stopped_at, timeZone)}`}
           </span>
           {!phone && (onOpenChat || onHide) && (
@@ -521,10 +521,10 @@ export const WatchReportBlock: React.FC<{
             </span>
           )}
         </div>
-        {!phone && <p className="mt-1.5 text-[12.5px] text-zinc-400">{REPORT_SUB}</p>}
+        {!phone && <p className="mt-1.5 text-meta text-zinc-400">{REPORT_SUB}</p>}
         <ul className="mt-2.5 flex flex-wrap gap-1.5" aria-label="Summary">
           {summaryChips(k).map((c) => (
-            <li key={c.tone} className={`rounded-full border px-2.5 py-0.5 text-[12px] font-medium ${CHIP_LOOK[c.tone]}`} data-summary={c.tone}>
+            <li key={c.tone} className={`rounded-full bg-raised px-2.5 py-0.5 text-meta font-medium ${CHIP_LOOK[c.tone]}`} data-summary={c.tone}>
               {c.text}
             </li>
           ))}
@@ -548,7 +548,7 @@ export const WatchReportBlock: React.FC<{
                 <col className="w-[124px]" />
               </colgroup>
               <thead>
-                <tr className="text-[11px] font-semibold uppercase tracking-[.04em] text-zinc-500">
+                <tr className="text-meta font-semibold text-zinc-500">
                   <th scope="col" className="px-3 py-2">
                     Task
                   </th>
@@ -578,15 +578,15 @@ export const WatchReportBlock: React.FC<{
 
         {r.actions.length > 0 && (
           <div className="mt-3">
-            <h5 className="mb-1.5 text-[12px] font-semibold text-zinc-300">What {watcher} did</h5>
-            <ul className="space-y-1.5 text-[12.5px] text-zinc-200">
+            <h5 className="mb-1.5 text-meta font-semibold text-zinc-300">What {watcher} did</h5>
+            <ul className="space-y-1.5 text-meta text-zinc-200">
               {r.actions.map((a, i) => (
                 <ActionLine key={i} r={r} a={a} timeZone={timeZone} onOpenInbox={onOpenInbox} />
               ))}
             </ul>
           </div>
         )}
-        <p className="mt-3 flex gap-1.5 text-[11.5px] text-zinc-500">
+        <p className="mt-3 flex gap-1.5 text-meta text-zinc-500">
           <Info size={13} aria-hidden="true" className="mt-px shrink-0" />
           {footerText(watcher)}
         </p>
@@ -602,10 +602,10 @@ export const WatchReportBlock: React.FC<{
         )}
       </div>
       {phone && you && onOpenInbox && r.inbox?.open !== false && (
-        <div className="sticky bottom-0 z-10 mt-4 flex items-center gap-3 rounded-2xl border border-amber-400/30 bg-[#1d1710] px-3 py-2.5 shadow-lg" data-sticky-you>
-          <Hand size={18} aria-hidden="true" className="shrink-0 text-amber-300" />
-          <p className="min-w-0 flex-1 break-words text-[14px] text-amber-100">{stickyText(r, you)}</p>
-          <button type="button" onClick={() => onOpenInbox(you)} className={`min-h-[44px] shrink-0 rounded-xl bg-amber-400 px-4 text-[14px] font-semibold text-zinc-950 hover:bg-amber-300 ${ring}`}>
+        <div className="sticky bottom-0 z-10 mt-4 flex items-center gap-3 rounded-2xl border border-warn/30 bg-sunken px-3 py-2.5 shadow-lg" data-sticky-you>
+          <Hand size={18} aria-hidden="true" className="shrink-0 text-warn" />
+          <p className="min-w-0 flex-1 break-words text-ui text-warn">{stickyText(r, you)}</p>
+          <button type="button" onClick={() => onOpenInbox(you)} className={`min-h-[44px] shrink-0 rounded-xl bg-warn-soft px-4 text-ui font-semibold text-warn hover:bg-warn/25 ${ring}`}>
             Open
           </button>
         </div>
@@ -797,7 +797,7 @@ const Controls: React.FC<{
     <div ref={wrap} className="relative" data-watch-wrap>
       <WatchChip ref={chipRef} view={view} expanded={expanded} phone={phone} onClick={onChip} controls={view.click === 'report' ? reportId : panel ? panelId : undefined} />
       {chipError && !panel && (
-        <p role="alert" className="mt-1 max-w-[320px] break-words text-[12px] text-rose-300" data-watch-chip-error>
+        <p role="alert" className="mt-1 max-w-[320px] break-words text-meta text-bad" data-watch-chip-error>
           {chipError}
         </p>
       )}
@@ -869,7 +869,7 @@ const Controls: React.FC<{
       <p
         id={reportId}
         role="status"
-        className={`text-[12.5px] ${reportError ? 'text-rose-300' : 'text-zinc-500'} ${phone ? '' : 'mt-3.5 border-t border-hairline pt-3.5'}`}
+        className={`text-meta ${reportError ? 'text-bad' : 'text-zinc-500'} ${phone ? '' : 'mt-3.5 border-t border-hairline pt-3.5'}`}
         data-watch-report-loading={noReport ? undefined : ''}
         data-watch-report-none={noReport ? '' : undefined}
       >
@@ -906,18 +906,18 @@ export const WatchChatMessage: React.FC<{
     <div
       data-message-id={messageId}
       data-watch-message={parts.length ? 'report' : failed ? 'failed' : 'text'}
-      className={`flex w-full max-w-3xl gap-3 rounded-2xl p-2 ${flash ? 'ring-2 ring-[#9d8fff]/50' : ''}`}
+      className={`flex w-full max-w-3xl gap-3 rounded-2xl p-2 ${flash ? 'ring-2 ring-accent/50' : ''}`}
     >
       <OwnerAvatar kwantId={r?.kwant_id ?? watcherId} name={name} size={32} />
       <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-center gap-2 text-[13px]">
+        <div className="flex flex-wrap items-center gap-2 text-ui">
           <span className="font-semibold text-zinc-100">{name}</span>
-          <span className="inline-flex items-center gap-1 rounded-full border border-ink/10 bg-ink/[.03] px-2 py-px text-[11px] text-zinc-300" data-watch-tag>
+          <span className="inline-flex items-center gap-1 rounded-full border border-ink/10 bg-ink/[.03] px-2 py-px text-meta text-zinc-300" data-watch-tag>
             <Eye size={11} aria-hidden="true" /> Watch
           </span>
-          {at && <span className="text-[12px] text-zinc-500">{hm(at, timeZone)}</span>}
+          {at && <span className="text-meta text-zinc-500">{hm(at, timeZone)}</span>}
         </div>
-        <div className="mt-1.5 rounded-2xl border border-ink/[.08] bg-ink/[.03] px-4 py-2.5 text-[13.5px] leading-relaxed text-zinc-100 break-words">
+        <div className="mt-1.5 rounded-2xl border border-ink/[.08] bg-ink/[.03] px-4 py-2.5 text-ui leading-relaxed text-zinc-100 break-words">
           {parts.length ? (
             <>
               {parts.map((p, i) =>
