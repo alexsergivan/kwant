@@ -845,27 +845,7 @@ async fn check(state: &AppState, scope: &SelfScope, args: &Value) -> ToolResult 
                  the reveal.",
                 done.join(", ")
             );
-            // An edit of a live app goes live by itself once it passed (plan.md section 7); the
-            // person can roll it back with one tap on the card
-            let live = versions::list(state, &code).await.ok().and_then(|(_, live)| live);
-            match live {
-                Some(old) if old != version => match versions::go_live(state, &code, version).await {
-                    Ok(()) => (
-                        format!(
-                            "{tried} It's live now in place of version {old}: guests see the change on their next screen, and the \
-                             person can go back to version {old} with Roll back, under Versions on the app's card. Tell the person in \
-                             one line what changed, in their words."
-                        ),
-                        false,
-                    ),
-                    Err(e) => fail(format!(
-                        "{tried} But it couldn't go live: {} Guests stay on version {old}. Tell the person in one plain line that the \
-                         change didn't go through.",
-                        e.message
-                    )),
-                },
-                _ => (format!("{tried} Next, call pocket_make with {publish_next}."), false),
-            }
+            go_live_after_check(state, &code, version, &tried, &publish_next).await
         }
         Err(report) => {
             if let Err(e) = versions::set_check(state, &code, version, versions::FAILED, Some(&report)).await {
@@ -886,6 +866,45 @@ async fn check(state: &AppState, scope: &SelfScope, args: &Value) -> ToolResult 
             ))
         }
     }
+}
+
+/// The answer after a passed check (`tried` says what passed). An edit of a live app goes live by
+/// itself (plan.md section 7; the person can roll it back with one tap on the card), but only while
+/// the live version is still the one it was drafted from: a check never undoes the person's Roll
+/// back or replaces a newer live version (made-live-keeps-rollback). Public for the tests.
+pub async fn go_live_after_check(state: &AppState, code: &str, version: i64, tried: &str, publish_next: &str) -> (String, bool) {
+    match versions::go_live_if_unchanged(state, code, version).await {
+        Ok(versions::AutoLive::Replaced(old)) => (
+            format!(
+                "{tried} It's live now in place of version {old}: guests see the change on their next screen, and the person can go \
+                 back to version {old} with Roll back, under Versions on the app's card. Tell the person in one line what changed, in \
+                 their words."
+            ),
+            false,
+        ),
+        Ok(versions::AutoLive::LiveMoved(live)) => (format!("{tried} {}", live_moved_line(version, live)), false),
+        Ok(versions::AutoLive::NothingLive) => (format!("{tried} Next, call pocket_make with {publish_next}."), false),
+        Err(e) => {
+            let stay = match state.db.pocket_app_live_version(code).await {
+                Ok(Some(old)) => format!("Guests stay on version {old}."),
+                _ => "Nothing new is live.".to_string(),
+            };
+            fail(format!(
+                "{tried} But it couldn't go live: {} {stay} Tell the person in one plain line that the change didn't go through.",
+                e.message
+            ))
+        }
+    }
+}
+
+/// The one line a passed check adds when the live version changed since the draft (Mira's
+/// copy-check.md, made-live-keeps-rollback).
+pub fn live_moved_line(version: i64, live: i64) -> String {
+    format!(
+        "But the live version changed since version {version} was drafted (version {live} is live now, after a roll back or a newer \
+         edit), so nothing went live. Tell the person in one plain line that version {version} passed its check but isn't live, and \
+         publish it only if they ask for this change again."
+    )
 }
 
 async fn publish(state: &AppState, scope: &SelfScope, args: &Value) -> ToolResult {
