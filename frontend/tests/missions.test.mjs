@@ -352,15 +352,15 @@ test('the quiet "Not run" optional row on a Verified task has a grey icon, not t
   const html = ui.receipt({ task: t, checks: [passed, optional], evidence: [], events: [] }, names);
   const row = html.slice(html.indexOf('data-check="ch3"'));
   assert.match(row, /Not run/);
-  assert.doesNotMatch(row.slice(0, row.indexOf('Not run')), /text-amber-300/);
+  assert.doesNotMatch(row.slice(0, row.indexOf('Not run')), /text-warn/);
   // In Review an optional check is quiet too (it can't hold the task); a required one keeps the amber hand.
   const review = ui.receipt({ task: task({ state: 'review' }), checks: [optional], evidence: [], events: [] }, names);
   const rrow = review.slice(review.indexOf('data-check="ch3"'));
   assert.match(rrow, /Not run/);
-  assert.doesNotMatch(rrow, /text-amber-300|text-amber-200|Needs your OK/);
+  assert.doesNotMatch(rrow, /text-warn|text-warn|Needs your OK/);
   const req = ui.receipt({ task: task({ state: 'review' }), checks: [{ ...optional, required: true }], evidence: [], events: [] }, names);
   const qrow = req.slice(req.indexOf('data-check="ch3"'));
-  assert.match(qrow.slice(0, qrow.indexOf('Needs your OK')), /text-amber-300/);
+  assert.match(qrow.slice(0, qrow.indexOf('Needs your OK')), /text-warn/);
 });
 
 test('only web links open; file paths and other schemes are shown as text', () => {

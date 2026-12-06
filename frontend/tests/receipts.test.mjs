@@ -215,7 +215,7 @@ test('truncated and error lines stay until the next try', async () => {
   await settle();
   assert.equal(live.querySelector('[data-receipts-saved]').textContent, 'Saved kwant-receipts-spc_default-2026-11-14.csv');
   assert.equal(live.querySelector('[data-receipts-truncated]').textContent, 'Only the oldest 10,000 tasks fit. Pick a shorter range for the rest.');
-  assert.match(live.querySelector('[data-receipts-truncated]').className, /text-amber-300/);
+  assert.match(live.querySelector('[data-receipts-truncated]').className, /text-warn/);
 
   next = async () => {
     throw new Error('from is after to');

@@ -74,7 +74,7 @@ export const WorkingStrip: React.FC<WorkingStripProps> = ({ active, name, title,
           <span className={`shrink-0 inline-flex ${waiting ? '' : 'kw-avatar-working'}`}>
             <ModernAvatar role={title} name={name} size={16} />
           </span>
-          <p className="min-w-0 flex-1 truncate text-xs leading-4 text-zinc-400" role="status" aria-live="polite" title={sentence.audit ? sentence.text : undefined} data-strip-audit={sentence.audit ? '' : undefined}>
+          <p className="min-w-0 flex-1 truncate text-meta leading-4 text-zinc-400" role="status" aria-live="polite" title={sentence.audit ? sentence.text : undefined} data-strip-audit={sentence.audit ? '' : undefined}>
             {sentence.audit ? audit?.short || sentence.text : <><span className="font-medium text-zinc-300">{name}</span>{sentence.text.slice(name.length)}</>}
           </p>
           {sentence.audit && audit?.onOpenTask && !answer && (
@@ -83,7 +83,7 @@ export const WorkingStrip: React.FC<WorkingStripProps> = ({ active, name, title,
               onClick={audit.onOpenTask}
               data-open-audited-task=""
               data-compact=""
-              className="kws-hit -mr-1 shrink-0 inline-flex h-7 items-center rounded-md px-1.5 text-xs font-medium text-accent-ink underline underline-offset-2 hover:text-accent-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#b8adff]"
+              className="kws-hit -mr-1 shrink-0 inline-flex h-7 items-center rounded-md px-1.5 text-meta font-medium text-accent-ink underline underline-offset-2 hover:text-accent-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-ink"
             >
               Open the task
             </button>
@@ -92,7 +92,7 @@ export const WorkingStrip: React.FC<WorkingStripProps> = ({ active, name, title,
               Watch or "Open the task" showing, the time goes so the line never wraps. */}
           {!answer && (
             <span
-              className={`shrink-0 tabular-nums text-xs leading-4 text-zinc-500${onWatch || (sentence.audit && audit?.onOpenTask) ? ' hidden min-[400px]:inline' : ''}`}
+              className={`shrink-0 tabular-nums text-meta leading-4 text-zinc-500${onWatch || (sentence.audit && audit?.onOpenTask) ? ' hidden min-[400px]:inline' : ''}`}
               aria-hidden="true"
               data-working-elapsed=""
             >
@@ -106,7 +106,7 @@ export const WorkingStrip: React.FC<WorkingStripProps> = ({ active, name, title,
               onClick={() => onAnswer?.(answer)}
               data-strip-answer=""
               data-compact=""
-              className="kws-hit -mr-2 shrink-0 inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-semibold text-amber-200 hover:bg-amber-500/10 active:bg-amber-500/15 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#b8adff]"
+              className="kws-hit -mr-2 shrink-0 inline-flex h-7 items-center gap-1 rounded-md px-2 text-meta font-semibold text-warn hover:bg-warn/10 active:bg-warn/15 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-ink"
             >
               Answer
               <ArrowUp size={12} aria-hidden="true" />
@@ -118,7 +118,7 @@ export const WorkingStrip: React.FC<WorkingStripProps> = ({ active, name, title,
               onClick={onStop}
               title="Stop"
               data-compact=""
-              className="kws-hit -mr-2 shrink-0 inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+              className="kws-hit -mr-2 shrink-0 inline-flex h-7 items-center gap-1 rounded-md px-2 text-meta font-medium text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
             >
               <Square size={10} className="fill-current" aria-hidden="true" />
               Stop
@@ -142,12 +142,12 @@ export const WorkingStrip: React.FC<WorkingStripProps> = ({ active, name, title,
       <span className={`shrink-0 inline-flex ${waiting ? '' : 'kw-avatar-working'}`}>
         <ModernAvatar role={title} name={name} size={20} />
       </span>
-      <p className="min-w-0 flex-1 truncate text-xs leading-4 text-zinc-400" role="status" aria-live="polite" title={sentence.audit ? sentence.text : undefined} data-strip-audit={sentence.audit ? '' : undefined}>
+      <p className="min-w-0 flex-1 truncate text-meta leading-4 text-zinc-400" role="status" aria-live="polite" title={sentence.audit ? sentence.text : undefined} data-strip-audit={sentence.audit ? '' : undefined}>
         {sentence.audit ? sentence.text : <><span className="font-medium text-zinc-200">{name}</span>{sentence.text.slice(name.length)}</>}
       </p>
       {/* Own box, so a long step name never cuts the time off. Hidden behind Answer, as on the phone. */}
       {!answer && (
-        <span className="shrink-0 tabular-nums text-xs leading-4 text-zinc-500" aria-hidden="true" data-working-elapsed="">
+        <span className="shrink-0 tabular-nums text-meta leading-4 text-zinc-500" aria-hidden="true" data-working-elapsed="">
           {elapsed}
         </span>
       )}
@@ -157,7 +157,7 @@ export const WorkingStrip: React.FC<WorkingStripProps> = ({ active, name, title,
           type="button"
           onClick={() => onAnswer?.(answer)}
           data-strip-answer=""
-          className="-mr-2 shrink-0 inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-semibold text-amber-200 hover:bg-amber-500/10 active:bg-amber-500/15 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#b8adff]"
+          className="-mr-2 shrink-0 inline-flex h-7 items-center gap-1 rounded-md px-2 text-meta font-semibold text-warn hover:bg-warn/10 active:bg-warn/15 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-ink"
         >
           Answer
           <ArrowUp size={12} aria-hidden="true" />
@@ -168,7 +168,7 @@ export const WorkingStrip: React.FC<WorkingStripProps> = ({ active, name, title,
           type="button"
           onClick={onStop}
           title="Stop"
-          className="-mr-2 shrink-0 inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+          className="-mr-2 shrink-0 inline-flex h-7 items-center gap-1 rounded-md px-2 text-meta font-medium text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
         >
           <Square size={10} className="fill-current" aria-hidden="true" />
           Stop

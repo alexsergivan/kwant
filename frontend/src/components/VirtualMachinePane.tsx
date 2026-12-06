@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import {
   X,
+  ArrowLeft,
   Globe,
   Terminal,
   RefreshCw,
@@ -64,7 +65,7 @@ export const STEP_DONE: Record<Exclude<HumanStepKind, 'captcha'>, string> = {
 };
 
 /** Below 640px taking control opens the page full screen. */
-function useNarrow(): boolean {
+export function useNarrow(): boolean {
   const [narrow, setNarrow] = useState(() => typeof window !== 'undefined' && !!window.matchMedia?.(PHONE_QUERY).matches);
   useEffect(() => {
     const mq = window.matchMedia?.(PHONE_QUERY);
@@ -131,6 +132,11 @@ export interface VirtualMachinePaneProps {
   onUsage?: (u: { control: boolean; pointPending: boolean }) => void;
   /** 0.9.8: playing the close animation (the panel closes itself in a moment). */
   closing?: boolean;
+  /**
+   * new-look B2b: inside the desktop Panel. The Panel owns the frame, the tabs and Close; the pane shows the
+   * tab it is given, and Logins is a sub-view of Browser (a Logins button, a back arrow) instead of a tab.
+   */
+  embedded?: { tab: 'browser' | 'terminal'; logins: boolean; onView: (v: { tab: 'browser' | 'terminal'; logins: boolean }) => void } | null;
 }
 
 type PaneTab = 'browser' | 'terminal' | 'vault';
@@ -187,9 +193,33 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
   onTouch,
   onUsage,
   closing = false,
+  embedded = null,
 }) => {
-  const [activeTab, setActiveTab] = useState<PaneTab>(() => chosenPaneTab(teamId));
+  const [ownTab, setOwnTab] = useState<PaneTab>(() => chosenPaneTab(teamId));
+  // B2b: in the Panel the tab comes from outside; `vault` is Browser's Logins sub-view there
+  const activeTab: PaneTab = embedded ? (embedded.tab === 'browser' && embedded.logins ? 'vault' : embedded.tab) : ownTab;
+  const embeddedView = embedded?.onView;
+  const setActiveTab = useCallback(
+    (t: PaneTab) => {
+      if (embeddedView) embeddedView(t === 'vault' ? { tab: 'browser', logins: true } : { tab: t, logins: false });
+      else setOwnTab(t);
+    },
+    [embeddedView],
+  );
   useEffect(() => rememberPaneTab(teamId, activeTab), [teamId, activeTab]);
+  // Rigel S1: in the Panel, Logins and "← Browser" replace each other, so the pressed one leaves the page.
+  // Focus follows to the control that took its place; only a press asks, not a remembered view on open.
+  const loginsRef = useRef<HTMLButtonElement>(null);
+  const loginsBackRef = useRef<HTMLButtonElement>(null);
+  const loginsFocus = useRef<'back' | 'logins' | null>(null);
+  useEffect(() => {
+    const want = loginsFocus.current;
+    if (!want) return;
+    if (want === 'back' && activeTab === 'vault') loginsBackRef.current?.focus();
+    else if (want === 'logins' && activeTab === 'browser') loginsRef.current?.focus();
+    else return;
+    loginsFocus.current = null;
+  }, [activeTab]);
   // 28r: what was last written into the address field, and for which tab (see `fieldKey` below)
   const [written, setWritten] = useState<{ key: string; url: string } | null>(null);
   // 29f: what the person typed, per tab (same keys), apart from what a stream wrote, so another tab's stream
@@ -471,7 +501,7 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
   const recordSteps =
     showOnceBot && teamId && controlling && !soHere ? (
       <RecordStepsButton
-        className="shrink-0 inline-flex items-center gap-1.5 h-8 px-3 rounded-[10px] text-[13px] font-semibold border border-[#3f3868] bg-[rgb(44_37_82/0.8)] text-[#ecebfa] hover:bg-[#2c2552] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#b8adff]"
+        className="shrink-0 inline-flex items-center gap-1.5 h-8 px-3 rounded-[10px] text-ui font-semibold border border-zinc-700 bg-overlay text-sky-100 hover:bg-zinc-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-ink"
         onClick={() => {
           playSfx('click');
           void showOnce.record(showOnceBot.id, showOnceBot.name, teamId);
@@ -612,8 +642,8 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
     onClose();
   };
   const statusLine = (
-    <p className="text-[11px] text-zinc-400 truncate flex items-center gap-1" aria-live="polite" data-pane-status={status.kind}>
-      {live && <span aria-hidden="true" className="shrink-0 w-[7px] h-[7px] rounded-full bg-teal-300" />}
+    <p className="text-meta text-zinc-400 truncate flex items-center gap-1" aria-live="polite" data-pane-status={status.kind}>
+      {live && <span aria-hidden="true" className="shrink-0 w-[7px] h-[7px] rounded-full bg-ok" />}
       <span className="truncate">
         {status.text} · @{teamName}
       </span>
@@ -634,8 +664,8 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
           touch();
           setPointing((p) => !p);
         }}
-        className={`${narrow ? 'h-11 flex-1 justify-center' : 'h-8'} px-3 rounded-[10px] inline-flex items-center gap-1.5 text-[13px] font-semibold whitespace-nowrap cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 border ${
-          pointOn ? 'bg-sky-600 border-sky-400 text-white ring-[3px] ring-sky-500/25' : 'border-[#3f3868] text-zinc-200 hover:bg-ink/5'
+        className={`${narrow ? 'h-11 flex-1 justify-center' : 'h-8'} px-3 rounded-[10px] inline-flex items-center gap-1.5 text-ui font-semibold whitespace-nowrap cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 border ${
+          pointOn ? 'bg-sky-600 border-sky-400 text-white ring-[3px] ring-sky-500/25' : 'border-zinc-700 text-zinc-200 hover:bg-ink/5'
         }`}
       >
         <Crosshair size={14} aria-hidden="true" />
@@ -660,19 +690,22 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
         aria-hidden="true"
         data-vm-scrim=""
         onClick={close}
-        className={`fixed inset-0 z-[59] bg-[rgb(5_3_14/0.42)] transition-opacity duration-150 motion-reduce:transition-none ${closing ? 'opacity-0' : 'opacity-100'}`}
+        className={`fixed inset-0 z-[59] bg-scrim transition-opacity duration-150 motion-reduce:transition-none ${closing ? 'opacity-0' : 'opacity-100'}`}
       />
     )}
     <div
       data-vm-pane=""
       data-pane-closing={closing || undefined}
+      data-vm-embedded={embedded ? '' : undefined}
       role={narrow ? 'dialog' : undefined}
       aria-modal={narrow ? true : undefined}
       aria-label={narrow ? paneTitle : undefined}
       style={dragging ? { transform: `translateY(${dragging}px)`, transition: 'none' } : undefined}
       className={`${
-        narrow
-          ? `fixed inset-x-0 bottom-0 z-[60] h-[70dvh] rounded-t-[20px] border-t border-[#3a3266] bg-[#0d0a1d] shadow-[0_-12px_40px_rgba(0,0,0,.5)] pb-[env(safe-area-inset-bottom)] overflow-hidden animate-in slide-in-from-bottom duration-200 ${closing ? 'translate-y-full opacity-0' : ''}`
+        embedded
+          ? 'flex-1 min-h-0 w-full'
+          : narrow
+          ? `fixed inset-x-0 bottom-0 z-[60] h-[70dvh] rounded-t-[20px] border-t border-zinc-700 bg-canvas shadow-panel pb-[env(safe-area-inset-bottom)] overflow-hidden animate-in slide-in-from-bottom duration-200 ${closing ? 'translate-y-full opacity-0' : ''}`
           : `w-96 border-l border-zinc-800 h-full z-30 bg-zinc-950 shadow-2xl animate-in slide-in-from-right duration-200 ${closing ? 'translate-x-4 opacity-0' : ''}`
       } flex flex-col select-none transition-[transform,opacity] ease-out duration-150 motion-reduce:transition-none motion-reduce:animate-none`}
     >
@@ -693,7 +726,7 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
           }}
           onPointerCancel={() => setDrag(null)}
         >
-          <div className="mx-auto w-9 h-1 rounded-full bg-[#4b4478]" />
+          <div className="mx-auto w-9 h-1 rounded-full bg-zinc-700" />
         </div>
       )}
       {/* Header: whose browser it is and whether it's browsing now (0.9.8 C) */}
@@ -715,7 +748,7 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
               />
             ) : (
               <>
-                <div className="text-[13px] font-semibold text-zinc-100 truncate" data-pane-title="">{paneTitle}</div>
+                <div className="text-ui font-semibold text-zinc-100 truncate" data-pane-title="">{paneTitle}</div>
                 {statusLine}
               </>
             )}
@@ -725,7 +758,26 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
         <div className="flex items-center gap-1 shrink-0">
           <ComputerModeChip api={computer} />
           <OpenWindowButton api={computer} />
-          <button
+          {embedded && activeTab === 'browser' && (
+            <button
+              ref={loginsRef}
+              type="button"
+              onClick={() => {
+                playSfx('click');
+                touch();
+                loginsFocus.current = 'back';
+                setActiveTab('vault');
+              }}
+              title="Saved logins for this bot's browser"
+              data-pane-logins=""
+              className="h-[30px] px-2 inline-flex items-center gap-1.5 rounded-md text-meta font-medium text-zinc-300 hover:text-zinc-100 hover:bg-ink/[0.06] transition-colors motion-reduce:transition-none cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-300"
+            >
+              <Key size={13} aria-hidden="true" />
+              <span>Logins</span>
+              {savedCount > 0 && <span className="px-1 rounded-full bg-ink/[0.08] text-zinc-300 font-mono tabular-nums">{savedCount}</span>}
+            </button>
+          )}
+          {!embedded && <button
             ref={closeButton}
             type="button"
             onClick={close}
@@ -734,7 +786,7 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
             className={`${narrow ? 'w-11 h-11' : 'w-[30px] h-[30px]'} inline-flex items-center justify-center rounded-md text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-300`}
           >
             <X size={narrow ? 18 : 15} aria-hidden="true" />
-          </button>
+          </button>}
         </div>
       </div>
       {switching && narrow && <BrowserSwitcherRow entries={switcher!.entries} current={switcher!.current} onPick={(owner) => { touch(); switcher!.onPick(owner); }} disabled={isControlMode} />}
@@ -745,8 +797,8 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
         </div>
       )}
 
-      {/* Tabs */}
-      <div className={`flex border-b border-zinc-800 bg-zinc-900/30 text-xs font-medium ${narrow ? 'h-10 shrink-0' : ''}`}>
+      {/* Tabs (in the Panel, the Panel's own tab row has them instead) */}
+      {!embedded && <div className={`flex border-b border-zinc-800 bg-zinc-900/30 text-meta font-medium ${narrow ? 'h-10 shrink-0' : ''}`}>
         <button
           type="button"
           onClick={() => {
@@ -798,12 +850,34 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
           <Key size={13} />
           <span>Logins</span>
           {savedCount > 0 && (
-            <span className="text-[10px] px-1 py-0.2 rounded-full bg-zinc-800 text-zinc-300 font-mono">
+            <span className="text-meta px-1 py-0.2 rounded-full bg-zinc-800 text-zinc-300 font-mono">
               {savedCount}
             </span>
           )}
         </button>
-      </div>
+      </div>}
+
+      {embedded && activeTab === 'vault' && (
+        <div className="h-10 shrink-0 flex items-center gap-1 px-2 border-b border-zinc-800" data-pane-logins-back="">
+          <button
+            ref={loginsBackRef}
+            type="button"
+            onClick={() => {
+              playSfx('click');
+              touch();
+              loginsFocus.current = 'logins';
+              setActiveTab('browser');
+            }}
+            aria-label="Back to Browser"
+            className="h-8 px-2 inline-flex items-center gap-1.5 rounded-md text-meta font-medium text-zinc-300 hover:text-zinc-100 hover:bg-ink/[0.06] transition-colors motion-reduce:transition-none cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-300"
+          >
+            <ArrowLeft size={14} aria-hidden="true" />
+            Browser
+          </button>
+          <span className="text-meta text-zinc-500" aria-hidden="true">›</span>
+          <span className="text-meta font-semibold text-zinc-100">Logins</span>
+        </div>
+      )}
 
       {teamId && passwords.pending && <PendingLoginPrompt sandboxId={teamId} pending={passwords.pending} onDone={passwords.reload} />}
 
@@ -833,7 +907,7 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
             )}
             {/* Browser Address Bar (not on a phone: the trail's host says where it is, typing a URL is a Take over job) */}
             {!narrow && (
-            <div className="flex items-center gap-1.5 p-1.5 bg-zinc-900 border border-zinc-800 rounded-lg text-xs">
+            <div className="flex items-center gap-1.5 p-1.5 bg-zinc-900 border border-zinc-800 rounded-lg text-meta">
               <Globe size={13} className="text-zinc-400 flex-shrink-0" />
               <input
                 type="text"
@@ -858,7 +932,7 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
                   }
                 }}
                 placeholder="https://..."
-                className="flex-1 bg-transparent text-zinc-200 font-mono text-[11px] truncate focus:outline-none"
+                className="flex-1 bg-transparent text-zinc-200 font-mono text-meta truncate focus:outline-none"
               />
 
               {loginsOnThisPage > 0 && (
@@ -868,7 +942,7 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
                     playSfx('click');
                     setActiveTab('vault');
                   }}
-                  className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-teal-400/15 text-ok border border-teal-400/25 text-[10px] hover:bg-teal-400/25 transition-colors cursor-pointer flex-shrink-0"
+                  className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-ok/15 text-ok border border-ok/25 text-meta hover:bg-ok/25 transition-colors cursor-pointer flex-shrink-0"
                   title={`${loginsOnThisPage} saved login${loginsOnThisPage === 1 ? '' : 's'} for this address`}
                 >
                   <Key size={10} />
@@ -891,7 +965,7 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
             )}
 
             {shownTitle && !narrow && (
-              <div className="text-[11px] text-zinc-400 truncate px-1 font-medium">
+              <div className="text-meta text-zinc-400 truncate px-1 font-medium">
                 {shownTitle}
               </div>
             )}
@@ -900,8 +974,8 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
               <div
                 role="status"
                 aria-live="polite"
-                className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-[11px] ${
-                  solvedNote ? 'border-teal-400/30 bg-teal-950/40 text-ok' : 'border-amber-500/30 bg-amber-950/40 text-amber-200'
+                className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-meta ${
+                  solvedNote ? 'border-ok/30 bg-ok-soft/40 text-ok' : 'border-warn/30 bg-warn-soft/40 text-warn'
                 }`}
               >
                 {solvedNote ? <CheckCircle2 size={13} aria-hidden="true" /> : <Puzzle size={13} aria-hidden="true" />}
@@ -914,7 +988,7 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
                       setWantsControl(true);
                       setFullScreen(true);
                     }}
-                    className="px-2 py-1 rounded-md bg-amber-400 text-zinc-950 font-semibold"
+                    className="px-2 py-1 rounded-md bg-warn-soft text-warn font-semibold"
                   >
                     Solve it
                   </button>
@@ -924,7 +998,7 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
 
             {/* D: the bot is finishing a step; taking over follows as soon as it's done */}
             {waitBot && !isControlMode && (
-              <div role="status" aria-live="polite" data-takeover-wait className="flex items-start gap-2.5 px-3 py-2.5 rounded-xl border border-[rgb(157_143_255/0.35)] bg-[#1a1538]">
+              <div role="status" aria-live="polite" data-takeover-wait className="flex items-start gap-2.5 px-3 py-2.5 rounded-xl border border-[rgb(157_143_255/0.35)] bg-raised">
                 {waitBot.gaveUp ? (
                   <Hand size={16} className="shrink-0 mt-0.5 text-accent-ink" aria-hidden="true" />
                 ) : (
@@ -932,13 +1006,13 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
                 )}
                 <div className="flex-1 min-w-0">
                   {waitBot.gaveUp ? (
-                    <p className="text-[13px] leading-[18px] text-zinc-100">@{pageBot} is finishing a step, try again in a moment.</p>
+                    <p className="text-ui leading-[18px] text-zinc-100">@{pageBot} is finishing a step, try again in a moment.</p>
                   ) : (
                     <>
-                      <p className="text-[13px] leading-[18px] text-zinc-100">
+                      <p className="text-ui leading-[18px] text-zinc-100">
                         <span className="font-semibold">@{pageBot} is finishing a step.</span> Taking over as soon as it’s done.
                       </p>
-                      <p className="mt-0.5 text-xs text-muted">Trying every second for 10 seconds.</p>
+                      <p className="mt-0.5 text-meta text-muted">Trying every second for 10 seconds.</p>
                     </>
                   )}
                 </div>
@@ -958,9 +1032,9 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
 
             {/* The person already has this browser in another window: a static note, no spinner, no retry */}
             {heldElsewhere && !isControlMode && (
-              <div role="status" aria-live="polite" data-takeover-wait data-takeover-held className="flex items-start gap-2.5 px-3 py-2.5 rounded-xl border border-[rgb(157_143_255/0.35)] bg-[#1a1538]">
+              <div role="status" aria-live="polite" data-takeover-wait data-takeover-held className="flex items-start gap-2.5 px-3 py-2.5 rounded-xl border border-[rgb(157_143_255/0.35)] bg-raised">
                 <Hand size={16} className="shrink-0 mt-0.5 text-accent-ink" aria-hidden="true" />
-                <p className="flex-1 min-w-0 text-[13px] leading-[18px] text-zinc-100">{HELD_BY_PERSON_TEXT}</p>
+                <p className="flex-1 min-w-0 text-ui leading-[18px] text-zinc-100">{HELD_BY_PERSON_TEXT}</p>
                 <button
                   type="button"
                   onClick={() => stream.clearError()}
@@ -973,7 +1047,7 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
             )}
 
             {controlError && !botBusy && !heldElsewhere && (
-              <div role="alert" className="px-2.5 py-2 rounded-lg border border-rose-500/30 bg-rose-950/40 text-xs text-rose-300">
+              <div role="alert" className="px-2.5 py-2 rounded-lg border border-bad/30 bg-bad-soft/40 text-meta text-bad">
                 {controlError}
               </div>
             )}
@@ -981,20 +1055,20 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
             <div
               data-browser-watch
               data-watch-state={takeover ? 'stage' : waitingForBot ? 'busy' : needsYou ? 'needs-you' : 'watching'}
-              className="group relative w-full aspect-[16/10] shrink-0 border border-ink/[0.07] rounded-xl bg-[#0a0719] overflow-hidden flex items-center justify-center"
+              className="group relative w-full aspect-[16/10] shrink-0 border border-ink/[0.07] rounded-xl bg-canvas overflow-hidden flex items-center justify-center"
             >
               {/* Relaying: a discrete action (a navigate from the address bar) */}
               {isInteracting && !takeover && (
-                <div className="absolute top-2 right-2 h-6 px-2.5 rounded-full bg-[rgb(14_10_33/0.9)] border border-ink/[0.14] text-zinc-200 text-xs flex items-center gap-1.5 z-20 pointer-events-none">
+                <div className="absolute top-2 right-2 h-6 px-2.5 rounded-full bg-overlay/90 border border-ink/[0.14] text-zinc-200 text-meta flex items-center gap-1.5 z-20 pointer-events-none">
                   <Loader2 size={12} className="animate-spin motion-reduce:animate-none text-accent-ink" aria-hidden="true" />
                   <span>Relaying…</span>
                 </div>
               )}
 
               {takeover ? (
-                <div className="text-center p-6 text-muted text-xs space-y-2">
+                <div className="text-center p-6 text-muted text-meta space-y-2">
                   <p>{showFullScreen ? 'Showing full screen' : isControlMode ? 'You’re in control in the large view' : 'Taking control…'}</p>
-                  <button type="button" onClick={handBack} className="px-2.5 h-8 rounded-[10px] border border-[#3f3868] bg-[rgb(44_37_82/0.8)] text-zinc-100 hover:bg-[#2c2552]">
+                  <button type="button" onClick={handBack} className="px-2.5 h-8 rounded-[10px] border border-zinc-700 bg-overlay text-zinc-100 hover:bg-zinc-800">
                     Hand back
                   </button>
                 </div>
@@ -1025,8 +1099,8 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
                     />
                   )}
                   {!pointOn && !needsYou && !waitingForBot && !waitBot?.gaveUp && (live || finished) && (
-                    <span data-pane-pill={live ? 'live' : 'finished'} className="absolute top-2 left-2 h-[22px] px-2 inline-flex items-center gap-1.5 rounded-full bg-[rgb(14_10_33/0.88)] text-[11px] text-zinc-200 pointer-events-none group-hover:opacity-0 group-focus-within:opacity-0 kw-veil-in">
-                      {live && <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-teal-300" />}
+                    <span data-pane-pill={live ? 'live' : 'finished'} className="absolute top-2 left-2 h-[22px] px-2 inline-flex items-center gap-1.5 rounded-full bg-overlay/90 text-meta text-zinc-200 pointer-events-none group-hover:opacity-0 group-focus-within:opacity-0 kw-veil-in">
+                      {live && <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-ok" />}
                       {live ? 'Live' : 'Finished'}
                     </span>
                   )}
@@ -1039,20 +1113,20 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
                       aria-label={waitingForBot ? `Waiting for ${teamName}` : `Take over ${teamName}'s browser`}
                       className={`absolute inset-0 flex flex-col items-center justify-center gap-2 px-6 text-center focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sky-300 rounded-xl kw-veil-in ${
                         waitingForBot
-                          ? 'bg-[rgb(10_7_25/0.8)] cursor-default'
+                          ? 'bg-overlay/90 cursor-default'
                           : needsYou || waitBot?.gaveUp
-                            ? 'bg-[rgb(10_7_25/0.84)] cursor-pointer'
-                            : 'bg-[rgb(10_7_25/0.8)] opacity-0 hover:opacity-100 focus-visible:opacity-100 cursor-pointer'
+                            ? 'bg-overlay/90 cursor-pointer'
+                            : 'bg-overlay/90 opacity-0 hover:opacity-100 focus-visible:opacity-100 cursor-pointer'
                       }`}
                     >
                       {needsYou && !waitingForBot && (
-                        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-300">
+                        <span className="inline-flex items-center gap-1.5 text-meta font-semibold text-warn">
                           <Hand size={14} aria-hidden="true" /> @{pageBot} {needsYou}
                         </span>
                       )}
                       <span
-                        className={`inline-flex items-center gap-1.5 px-3.5 h-9 rounded-[10px] text-sm font-semibold ${
-                          waitingForBot ? 'bg-[#2c2552] text-[#a39dcc]' : 'bg-control text-control-ink'
+                        className={`inline-flex items-center gap-1.5 px-3.5 h-9 rounded-[10px] text-ui font-semibold ${
+                          waitingForBot ? 'bg-zinc-800 text-muted' : 'bg-control text-control-ink'
                         }`}
                       >
                         {waitingForBot ? (
@@ -1063,7 +1137,7 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
                           </>
                         )}
                       </span>
-                      {!needsYou && !waitingForBot && !waitBot?.gaveUp && <span className="text-xs text-zinc-200">Click anywhere to take over. @{pageBot} pauses.</span>}
+                      {!needsYou && !waitingForBot && !waitBot?.gaveUp && <span className="text-meta text-zinc-200">Click anywhere to take over. @{pageBot} pauses.</span>}
                     </button>
                   )}
                   {!pointOn && !isInteracting && (
@@ -1077,7 +1151,7 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
                         touch();
                         setEnlarged(true);
                       }}
-                      className="absolute top-2 right-2 z-10 w-7 h-7 inline-flex items-center justify-center rounded-lg bg-[rgb(14_10_33/0.88)] text-zinc-200 hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-300"
+                      className="absolute top-2 right-2 z-10 w-7 h-7 inline-flex items-center justify-center rounded-lg bg-overlay/90 text-zinc-200 hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-300"
                     >
                       <Maximize2 size={14} aria-hidden="true" />
                     </button>
@@ -1087,10 +1161,10 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
                 /* The first picture of this view is blank or still being checked: the dark pane, not "Browser idle" */
                 <div data-frame-holding="" aria-hidden="true" className="absolute inset-0" />
               ) : (
-                <div className="text-center p-6 text-zinc-500 text-xs">
+                <div className="text-center p-6 text-zinc-500 text-meta">
                   <Globe size={32} className="mx-auto mb-2 opacity-40 text-zinc-500" />
                   <p>{browserReady ? 'Browser idle' : 'Browser unavailable'}</p>
-                  <p className="text-[10px] text-zinc-500 mt-1">{browserReady ? readyHint : isLocal ? 'Check that Chrome is installed, then use Restart browser below' : 'Use Restart browser below. If it keeps failing, the machine running kwant needs a look.'}</p>
+                  <p className="text-meta text-zinc-500 mt-1">{browserReady ? readyHint : isLocal ? 'Check that Chrome is installed, then use Restart browser below' : 'Use Restart browser below. If it keeps failing, the machine running kwant needs a look.'}</p>
                 </div>
               )}
             </div>
@@ -1111,8 +1185,8 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
                   disabled={!stream.connected || waitingForBot}
                   title={isControlMode ? 'Hand the browser back to the bot' : `Take over ${whose} browser`}
                   data-takeover-button
-                  className={`${narrow ? 'h-11 flex-1 justify-center' : 'h-8'} px-3 rounded-[10px] inline-flex items-center gap-1.5 text-[13px] font-semibold whitespace-nowrap cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 border border-[#3f3868] ${
-                    isControlMode ? 'bg-[rgb(44_37_82/0.8)] text-zinc-100' : 'text-zinc-200 hover:bg-ink/5'
+                  className={`${narrow ? 'h-11 flex-1 justify-center' : 'h-8'} px-3 rounded-[10px] inline-flex items-center gap-1.5 text-ui font-semibold whitespace-nowrap cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 border border-zinc-700 ${
+                    isControlMode ? 'bg-overlay text-zinc-100' : 'text-zinc-200 hover:bg-ink/5'
                   }`}
                 >
                   {isControlMode ? <Hand size={14} aria-hidden="true" /> : <MousePointerClick size={14} aria-hidden="true" />}
@@ -1124,30 +1198,30 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
             {/* 0.9.8 B: the pages this reply opened, newest first; a row opens the page in a new tab */}
             {trail.length > 0 && (
               <section aria-labelledby="pane-trail-head" data-pane-trail="" className="shrink-0">
-                <h3 id="pane-trail-head" className="mt-1 mb-1.5 text-[11px] font-medium uppercase tracking-[0.08em] text-zinc-400">
+                <h3 id="pane-trail-head" className="mt-1 mb-1.5 text-meta font-medium text-zinc-400">
                   Pages this reply · {trail.length}
                 </h3>
-                <ol className="rounded-xl border border-[#2c2552] overflow-hidden">
+                <ol className="rounded-xl border border-zinc-800 overflow-hidden">
                   {trail.map((p, i) => {
                     const now = live && i === 0;
                     return (
-                      <li key={p.url} className={i > 0 ? 'border-t border-[#2c2552]' : ''}>
+                      <li key={p.url} className={i > 0 ? 'border-t border-zinc-800' : ''}>
                         <a
                           href={p.url}
                           target="_blank"
                           rel="noopener noreferrer"
                           onClick={touch}
                           title={p.url}
-                          className={`grid grid-cols-[44px_1fr_auto] items-center gap-2.5 px-2.5 py-2 ${narrow ? 'min-h-11' : 'min-h-12'} hover:bg-ink/[0.04] focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sky-300 ${now ? 'bg-teal-400/5' : ''}`}
+                          className={`grid grid-cols-[44px_1fr_auto] items-center gap-2.5 px-2.5 py-2 ${narrow ? 'min-h-11' : 'min-h-12'} hover:bg-ink/[0.04] focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sky-300 ${now ? 'bg-ok/5' : ''}`}
                         >
-                          <span className="text-xs text-zinc-400 tabular-nums">{trailTime(p.at)}</span>
+                          <span className="text-meta text-zinc-400 tabular-nums">{trailTime(p.at)}</span>
                           <span className="min-w-0">
-                            <span className="block text-[13px] text-zinc-100 truncate">{pageTitleOf(p.url, p.stepTitle)}</span>
-                            <span className="block text-xs text-zinc-400 truncate">{p.host}</span>
+                            <span className="block text-ui text-zinc-100 truncate">{pageTitleOf(p.url, p.stepTitle)}</span>
+                            <span className="block text-meta text-zinc-400 truncate">{p.host}</span>
                           </span>
                           {now ? (
-                            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-ok">
-                              <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-teal-300" /> Now
+                            <span className="inline-flex items-center gap-1 text-meta font-semibold text-ok">
+                              <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-ok" /> Now
                             </span>
                           ) : (
                             <ExternalLink size={14} aria-hidden="true" className="text-zinc-500" />
@@ -1162,24 +1236,24 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
           </div>
         ) : activeTab === 'terminal' ? (
           /* Terminal Tab */
-          <div className="flex-1 p-3 overflow-y-auto font-mono text-xs text-zinc-300 space-y-2 bg-zinc-950">
+          <div className="flex-1 p-3 overflow-y-auto font-mono text-meta text-zinc-300 space-y-2 bg-zinc-950">
             {terminalLogs.length === 0 ? (
-              <div className="text-center text-zinc-600 text-xs py-8">
+              <div className="text-center text-zinc-500 text-meta py-8">
                 <Terminal size={24} className="mx-auto mb-1 opacity-40" />
                 <span>No commands executed in container yet</span>
               </div>
             ) : (
               terminalLogs.map((log, index) => (
                 <div key={index} className="p-2 bg-zinc-900/60 border border-zinc-800/80 rounded-lg">
-                  <div className="flex items-start justify-between gap-2 text-sky-400 font-semibold text-[11px]" data-terminal-row>
+                  <div className="flex items-start justify-between gap-2 text-sky-400 font-semibold text-meta" data-terminal-row>
                     <span className="min-w-0 break-words">$ {log.command}</span>
                     {log.timestamp && (
-                      <span className="shrink-0 whitespace-nowrap text-[9px] leading-4 text-zinc-500 font-normal" data-terminal-time>
+                      <span className="shrink-0 whitespace-nowrap text-meta leading-4 text-zinc-500 font-normal" data-terminal-time>
                         {terminalTime(log.timestamp)}
                       </span>
                     )}
                   </div>
-                  <pre className="text-[10px] text-zinc-300 mt-1 whitespace-pre-wrap font-mono leading-relaxed">{log.output}</pre>
+                  <pre className="text-meta text-zinc-300 mt-1 whitespace-pre-wrap font-mono leading-relaxed">{log.output}</pre>
                 </div>
               ))
             )}
@@ -1204,7 +1278,7 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
               }
             />
           ) : (
-            <p className="flex-1 p-6 text-center text-xs text-zinc-500">Open a bot, team or channel to see its saved logins.</p>
+            <p className="flex-1 p-6 text-center text-meta text-zinc-500">Open a bot, team or channel to see its saved logins.</p>
           )
         )}
       </div>
@@ -1215,7 +1289,7 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
           aria-modal="true"
           aria-label={`${paneTitle}, enlarged`}
           data-pane-enlarged=""
-          className="fixed inset-0 z-[80] flex items-center justify-center bg-[rgb(5_3_14/0.78)]"
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-scrim"
           onClick={() => setEnlarged(false)}
         >
           <div className="relative max-w-[1024px] w-[calc(100vw-48px)]" onClick={(e) => e.stopPropagation()}>
@@ -1225,7 +1299,7 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
               type="button"
               aria-label="Close"
               onClick={() => setEnlarged(false)}
-              className="absolute top-2 right-2 w-9 h-9 inline-flex items-center justify-center rounded-lg bg-[rgb(14_10_33/0.88)] text-zinc-200 hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-300"
+              className="absolute top-2 right-2 w-9 h-9 inline-flex items-center justify-center rounded-lg bg-overlay/90 text-zinc-200 hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-300"
             >
               <X size={16} aria-hidden="true" />
             </button>
@@ -1290,11 +1364,11 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
       )}
 
       {/* Footer Status */}
-      <div className="h-10 shrink-0 px-2.5 border-t border-zinc-800 bg-zinc-900/60 flex items-center justify-between gap-2 text-xs text-zinc-400">
+      <div className="h-10 shrink-0 px-2.5 border-t border-zinc-800 bg-zinc-900/60 flex items-center justify-between gap-2 text-meta text-zinc-400">
         {/* 17b: the status label yields first, so the pointing line and the buttons keep their room */}
         <div className="flex flex-1 items-center gap-1.5 min-w-3" data-browser-footer>
           {isLocal ? (
-            <Laptop size={12} className={`shrink-0 ${browserReady || isWindow ? 'text-amber-300/80' : 'text-zinc-500'}`} />
+            <Laptop size={12} className={`shrink-0 ${browserReady || isWindow ? 'text-warn/80' : 'text-zinc-500'}`} />
           ) : (
             <Cpu size={12} className={`shrink-0 ${browserReady ? 'text-ok' : 'text-zinc-500'}`} />
           )}

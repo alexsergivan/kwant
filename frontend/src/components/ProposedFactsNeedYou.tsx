@@ -6,8 +6,8 @@ import { FACT_OUTCOME_TEXT, PROPOSED_FACT_SUB, factActionError, proposedFactLead
 import { ModernAvatar } from './ModernAvatar';
 
 const btn =
-  'shrink-0 inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-medium border aria-disabled:opacity-60 aria-disabled:cursor-default focus-visible:outline focus-visible:outline-2';
-const btnConfirm = `${btn} border-teal-400/50 bg-teal-400/15 text-teal-100 hover:bg-teal-400/25 focus-visible:outline-teal-300`;
+  'shrink-0 inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] px-3 py-1.5 rounded-lg text-meta font-medium border aria-disabled:opacity-60 aria-disabled:cursor-default focus-visible:outline focus-visible:outline-2';
+const btnConfirm = `${btn} border-ok/50 bg-ok/15 text-ok hover:bg-ok/25 focus-visible:outline-ok`;
 const btnQuiet = `${btn} border-zinc-700 text-zinc-300 hover:bg-zinc-800 focus-visible:outline-sky-500`;
 
 type Settled = { fact: Fact; outcome: FactOutcome };
@@ -61,7 +61,7 @@ export const ProposedFactsNeedYou: React.FC<{
   return (
     // All rows settled: the block drops data-needs-you, so the all-clear line can come back.
     <section aria-labelledby="needs-facts-h" data-needs-facts data-needs-you={waiting ? '' : undefined}>
-      <h3 id="needs-facts-h" className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+      <h3 id="needs-facts-h" className="mb-2 flex items-center gap-1.5 text-meta font-semibold text-zinc-500">
         <Megaphone size={12} aria-hidden="true" />
         Needs you
       </h3>
@@ -77,7 +77,7 @@ export const ProposedFactsNeedYou: React.FC<{
               key={f.id}
               data-needs-fact={f.id}
               data-state={done ? done.outcome : fail ? 'failed' : doing ? 'saving' : 'open'}
-              className={`rounded-xl border px-3.5 py-2.5 sm:px-4 ${done ? 'border-zinc-800 bg-zinc-900/40' : 'border-amber-500/30 bg-amber-950/20'}`}
+              className={`rounded-xl border px-3.5 py-2.5 sm:px-4 ${done ? 'border-zinc-800 bg-zinc-900/40' : 'border-warn/30 bg-warn-soft/20'}`}
             >
               <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
                 <div className="flex min-w-0 flex-1 basis-56 items-start gap-2.5">
@@ -85,11 +85,11 @@ export const ProposedFactsNeedYou: React.FC<{
                     <ModernAvatar role={who} name={who} size={28} kwantId={f.author_kwant_id ?? undefined} />
                   </span>
                   <div className="min-w-0 flex-1">
-                    <p id={id} className={`text-sm [overflow-wrap:anywhere] ${done ? 'text-zinc-400' : 'text-zinc-200'}`} data-needs-fact-line>
+                    <p id={id} className={`text-ui [overflow-wrap:anywhere] ${done ? 'text-zinc-400' : 'text-zinc-200'}`} data-needs-fact-line>
                       <span className="font-semibold text-zinc-100">{proposedFactLead(f, names)}:</span> {f.statement}
                     </p>
                     {done ? (
-                      <p className="mt-0.5 flex items-center gap-1.5 text-xs text-zinc-300" data-needs-fact-done role="status">
+                      <p className="mt-0.5 flex items-center gap-1.5 text-meta text-zinc-300" data-needs-fact-done role="status">
                         {done.outcome === 'accepted' ? (
                           <Check size={13} className="shrink-0 text-ok" aria-hidden="true" />
                         ) : (
@@ -98,12 +98,12 @@ export const ProposedFactsNeedYou: React.FC<{
                         {FACT_OUTCOME_TEXT[done.outcome]}
                       </p>
                     ) : (
-                      <p className="mt-0.5 text-xs text-amber-200/70" data-needs-fact-sub>
+                      <p className="mt-0.5 text-meta text-warn/70" data-needs-fact-sub>
                         {PROPOSED_FACT_SUB}
                       </p>
                     )}
                     {fail && !done && (
-                      <p role="alert" className="mt-1 text-xs text-rose-300 [overflow-wrap:anywhere]" data-needs-fact-error>
+                      <p role="alert" className="mt-1 text-meta text-bad [overflow-wrap:anywhere]" data-needs-fact-error>
                         {fail.text}
                       </p>
                     )}

@@ -1,7 +1,6 @@
-// 33l (autonomy/desktop-shows-who-is-working/brief.md, Mira's ux-pass-0938b section 4): at 1440 you couldn't see who
-// is working without scrolling. On a computer, right under the pinned Needs-you block, a calm "Working · n" block
-// shows copies of the working bots' rows (attention rank 5): at most 3, then "+n more", which scrolls to and focuses
-// the first working bot in the list below. Hidden at 0. The phone's Chats tab is unchanged. Red on main 36f164ec.
+// 33l (autonomy/desktop-shows-who-is-working/brief.md): who is working must show without scrolling at 1440.
+// 33l did it with a copied "Working · n" block; new-look-shell B1 removed the copies (one place per bot), so the
+// bots' own rows and their team's rollup line carry it now. The phone's Chats tab is unchanged.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
@@ -11,8 +10,6 @@ const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http:
 for (const k of ['window', 'document', 'navigator', 'HTMLElement', 'Node', 'DOMParser', 'localStorage', 'sessionStorage', 'getComputedStyle', 'requestAnimationFrame', 'cancelAnimationFrame']) {
   if (k in dom.window) Object.defineProperty(globalThis, k, { value: dom.window[k], configurable: true, writable: true });
 }
-const scrolled = [];
-dom.window.HTMLElement.prototype.scrollIntoView = function () { scrolled.push(this); };
 
 const m = await loadBundled(`
   export { default as React } from 'react';
@@ -44,71 +41,32 @@ const props = (attention, over = {}) => ({
 });
 const doc = (attention, over) => new DOMParser().parseFromString(`<body>${m.renderToStaticMarkup(React.createElement(m.Sidebar, props(attention, over)))}</body>`, 'text/html');
 
-test('desktop, 3 working: "Working · 3" right under Needs you, with copies of their rows', () => {
+// new-look-shell B1 (audit.md §4): the copied "Working · n" block is gone. Who is working still shows without
+// scrolling where it matters: each bot's own row says what it is doing, its team's one-line rollup says
+// "n working", and the WorkingStrip above the chat is unchanged.
+test('desktop: no Working block or copies; each working bot says so in its own row', () => {
   const d = doc([...asks, ...working('pixel', 'juno', 'scout')]);
-  const block = d.querySelector('[data-working-now]');
-  assert.ok(block, 'a Working block on desktop');
-  const h = block.querySelector('h2');
-  assert.equal(h.textContent, 'Working · 3');
-  assert.equal(h.getAttribute('aria-label'), 'Working, 3');
-  assert.equal(block.getAttribute('aria-labelledby'), h.id);
-  assert.notEqual(h.id, 'needs-attention-head', 'its own heading id');
-  assert.doesNotMatch(block.outerHTML, /amber|lucide-hand/, 'calm: no amber, no hand');
-  assert.equal(block.querySelector('[aria-live]'), null, 'no live region');
-  assert.deepEqual([...block.querySelectorAll('[data-pin-row]')].map((r) => r.getAttribute('data-pin-row')), ['pixel', 'juno', 'scout']);
-  assert.equal(block.querySelector('[data-bot-row]'), null, 'copies only: the bots stay in their places below');
-  assert.match(block.textContent, /Also listed in @Ship/);
-  // Order: Needs you, then Working, then Channels
-  const needs = d.querySelector('[data-needs-attention]');
-  assert.equal(needs.nextElementSibling, block, 'directly under Needs you');
-  assert.equal(needs.querySelector('h2').textContent, 'Needs you · 2', 'Needs you unchanged: Working never joins it');
-  assert.equal(needs.querySelectorAll('[data-pin-row]').length, 3);
-  assert.equal(block.querySelector('[data-working-more]'), null, 'no "+n more" at 3');
-});
-
-test('desktop, working with nothing pinned: the Working block still shows, before Channels', () => {
-  const d = doc(working('lin'));
-  assert.equal(d.querySelector('[data-needs-attention]'), null);
-  assert.equal(d.querySelector('[data-working-now] h2').textContent, 'Working · 1');
-  assert.equal(d.querySelector('[data-working-now]').nextElementSibling.getAttribute('data-chats-section'), 'channels');
-});
-
-test('desktop, 5 working: 3 rows and "and 2 more below"', () => {
-  const block = doc([...asks, ...working('lin', 'pixel', 'iris', 'juno', 'scout')]).querySelector('[data-working-now]');
-  assert.equal(block.querySelector('h2').textContent, 'Working · 5');
-  assert.equal(block.querySelectorAll('[data-pin-row]').length, 3);
-  assert.equal(block.querySelector('[data-working-more]').textContent, 'and 2 more below');
-});
-
-test('desktop, nobody working: no block', () => {
-  const d = doc(asks);
   assert.equal(d.querySelector('[data-working-now]'), null);
-  assert.equal(d.querySelector('[data-needs-attention] h2').textContent, 'Needs you · 2');
+  assert.equal(d.querySelector('[data-needs-attention]'), null);
+  assert.equal(d.querySelectorAll('[data-pin-row]').length, 0);
+  for (const id of ['pixel', 'juno', 'scout']) {
+    assert.equal(d.querySelectorAll(`[data-bot-row="${id}"]`).length, 1, `${id} once`);
+    assert.match(d.querySelector(`[data-bot-row="${id}"] [data-bot-busy]`).textContent, /working/i, id);
+  }
+  // Ship's rollup line counts its working members (Pixel, Juno) next to its asks
+  assert.match(d.querySelector('[data-team-rollup="t1"]').textContent, /2 working/);
 });
 
-test('"and n more below" scrolls to and focuses the first hidden working bot in the list below, with a ring until blur', async () => {
-  const host = document.createElement('div');
-  document.body.appendChild(host);
-  const root = m.createRoot(host);
-  m.flushSync(() => root.render(React.createElement(m.Sidebar, props([...asks, ...working('lin', 'pixel', 'iris', 'vega', 'scout')]))));
-  await new Promise((r) => setTimeout(r, 0));
-  const more = host.querySelector('[data-working-more]');
-  assert.equal(more.textContent, 'and 2 more below');
-  scrolled.length = 0;
-  m.flushSync(() => more.click());
-  // Shown: Lin, Pixel, Iris (Lin is also first in the list). Hidden: Vega (in Ship) and Scout (No team, last), so Vega
-  const row = host.querySelector('[data-bot-row="vega"]');
-  // The row just holds the data hooks; its one real button is what gets focused (Finding 1).
-  const first = row.querySelector('button');
-  assert.equal(document.activeElement, first, 'focus on the first hidden working bot\'s own row');
-  assert.deepEqual(scrolled, [row]);
-  assert.ok(first.hasAttribute('data-arrived'), 'a ring after a mouse click');
-  assert.match(first.className, /data-\[arrived\]:outline-sky-400/);
-  assert.doesNotMatch(first.className, /kw-flash|amber/);
-  first.blur();
-  assert.equal(first.hasAttribute('data-arrived'), false, 'the ring goes when focus leaves');
-  root.unmount();
-  host.remove();
+test('desktop, working with nothing else: the rollup says "n working"; channels come right after Pinned', () => {
+  const d = doc(working('lin'));
+  assert.equal(d.querySelector('[data-team-rollup="t1"]').textContent, '1 working');
+  const html = d.body.innerHTML;
+  assert.ok(html.indexOf('data-pinned-section') < html.indexOf('data-chats-section="channels"'));
+});
+
+test('desktop, nobody working: no rollup working words', () => {
+  const d = doc(asks);
+  assert.doesNotMatch(d.querySelector('[data-team-rollup="t1"]')?.textContent ?? '', /working/);
 });
 
 test('phone Chats tab: no Working block; its own Working section as before', () => {

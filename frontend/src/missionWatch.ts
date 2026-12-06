@@ -463,11 +463,11 @@ export const hasReport = (w: MissionWatch | null): boolean => !!w?.last_check &&
 
 export const CHIP_TONES: Record<ChipTone, string> = {
   ghost: 'border-ink/10 bg-ink/[.03] text-zinc-200 hover:bg-ink/[.06]',
-  accent: 'border-[#9d8fff]/40 bg-[#8270f5]/12 text-[#d3ccff] hover:bg-[#8270f5]/20',
-  rose: 'border-rose-300/40 bg-rose-300/8 text-rose-300 hover:bg-rose-300/15',
-  teal: 'border-teal-400/35 bg-teal-400/8 text-teal-300 hover:bg-teal-400/15',
+  accent: 'border-accent/40 bg-sky-500/12 text-sky-200 hover:bg-sky-500/20',
+  rose: 'border-bad/40 bg-bad/8 text-bad hover:bg-bad/15',
+  teal: 'border-ok/35 bg-ok/8 text-ok hover:bg-ok/15',
   muted: 'border-ink/10 bg-ink/[.03] text-zinc-400 hover:bg-ink/[.06]',
-  amber: 'border-amber-300/40 bg-amber-300/8 text-amber-300 hover:bg-amber-300/15',
+  amber: 'border-warn/40 bg-warn/8 text-warn hover:bg-warn/15',
 };
 
 // ---------- Setup ----------
