@@ -6,7 +6,16 @@ app ship from `main`, so changes under **Unreleased** are already on `main` but 
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased (0.11.1)
+
+### Fixed
+- Telegram setup says what to do when the token check fails: how many seconds Telegram asks you to wait, to copy the whole token again from BotFather, or to check this computer's connection. When Telegram itself answers with an error, it no longer says your connection is the problem
+- When you've blocked your kwant bot in Telegram, the Telegram card now says so, and how to fix it: open the bot and tap Restart
+
 ## Unreleased
+
+### Changed
+- `kwnt --help`, `kwnt serve --help` and `kwnt agents --help` say "kwant" and "bots" instead of "Kwants" and "kwants" (#1221)
 
 ## [Mac 0.11.1] - 2026-12-06
 
@@ -49,8 +58,7 @@ kwant 0.11.0: a new look with a Light theme, a pixel buddy for every bot, a tidi
 - Bot-made pocket apps can no longer write to a guest's clipboard or link to a phone, text-message or mail app (tel:, sms:, mailto: and the like); their check refuses such links (#1615)
 
 ### Fixed
-- A task waiting on another hand-off no longer stays queued when kwnt restarts and that hand-off's bot was deleted: it ends and says why
-- A task waiting on another hand-off no longer stays queued when the bot it needed was removed (for example by undoing a hire): it ends and says why.
+- Local models whose chat template needs alternating turns (Mistral/Devstral, Gemma on vLLM, llama.cpp or LM Studio) no longer fail with HTTP 400 in team chats.
 
 ## [Mac 0.10.10] - 2026-12-05
 
