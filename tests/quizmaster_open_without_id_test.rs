@@ -236,14 +236,14 @@ fn use_tool(body: &Value, tool: &str, args: Value) -> Value {
     if let Some(name) = tools.iter().filter_map(|f| f["name"].as_str()).find(|n| ours(n)) {
         return call_tool(name, args);
     }
-    let named = tools
+    // By its short name, as that list writes it
+    let listed = tools
         .iter()
         .find(|f| f["name"] == "kwnt_find_tools")
         .and_then(|f| f["description"].as_str())
-        .and_then(|d| d.split("Not listed in full: ").nth(1))
-        .and_then(|list| list.trim_end_matches('.').split(", ").map(str::trim).find(|n| ours(n)))
-        .unwrap_or_else(|| panic!("{tool} isn't offered: {}", body["tools"]))
-        .to_string();
+        .is_some_and(|d| d.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| w == tool));
+    assert!(listed, "{tool} isn't offered: {}", body["tools"]);
+    let named = tool;
     call_tool("kwnt_call_tool", json!({"name": named, "arguments": args}))
 }
 
