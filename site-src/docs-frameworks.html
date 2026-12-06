@@ -1,0 +1,87 @@
+title: Frameworks: how coding teams build
+description: Pick a Framework for each coding team in Dev mode: kwant default, BMad Method, OpenSpec, Spec Kit or Superpowers. The team fills each framework's roles.
+card_title: Frameworks
+path: docs/frameworks.html
+nav: frameworks
+card: How coding teams work: pick a Framework for the steps, roles and gates.
+card_art: avatar:tech_lead
+---
+<p class="kicker">Docs</p>
+<h1>Frameworks: how coding teams build</h1>
+<p class="intro">With Dev mode on, each coding team picks a Framework: kwant default, BMad Method, OpenSpec, Spec Kit or Superpowers. The Framework sets the steps, the roles each bot fills, and where the work stops for your approval. Changes apply to new requests; started work finishes with its Framework.</p>
+
+<h2 id="pick">Pick a Framework</h2>
+<p>In <strong>Settings › This space › Frameworks</strong>, one row per coding team shows its Framework and where it stops for your OK. The picker shows each Framework's steps and which bot covers each role. When a role has no bot, the lead covers it. The <strong>New coding teams start with</strong> choice sets the default for teams you create.</p>
+
+<h2 id="kwant">kwant default</h2>
+<p><strong>When to use it:</strong> Quick changes and small teams. A short plan, then build.</p>
+<p><strong>Steps:</strong> Plan → Build.</p>
+<p><strong>Fewer steps:</strong> Same: Plan → Build.</p>
+<p><strong>Roles:</strong> The lead plans, the engineers build, QA checks the pull request.</p>
+<p><strong>Files:</strong> Writes no extra files. The plan stays in the chat.</p>
+<p><strong>Stops for you:</strong> Before building (the plan), at every check, or never, as you pick.</p>
+<p>Made by kwant. Choosing this Framework changes nothing about how a coding team works.</p>
+
+<h2 id="bmad">BMad Method</h2>
+<p><strong>When to use it:</strong> Big or new projects. A brief, requirements, a design and a technical plan first, then stories built one at a time.</p>
+<p><strong>Steps:</strong> Brief → Requirements → UX design → Technical design → Stories → Story plan → Build → Code review.</p>
+<p><strong>Fewer steps:</strong> Story plan → Build → Code review. For small changes.</p>
+<p><strong>Roles:</strong> Analyst writes the brief, Product manager writes requirements, UX designer makes the design, Architect plans the structure, Product owner breaks it into stories, Developer plans each story and builds it, Code reviewer checks the work.</p>
+<p><strong>Files:</strong> Writes its files in <code>_bmad-output/</code> in your repo.</p>
+<p><strong>Stops for you:</strong> At the brief (you approve it before the team moves on), before building (you approve the plan), at every check, or never, as you pick.</p>
+<p>kwant's own short texts, adapted from BMad Method <strong>v7.1.0</strong> (MIT, BMad Code, LLC). kwant is compatible with BMad Method; kwant runs none of BMad's installers or scripts and makes no network calls for it, and is not endorsed by or affiliated with BMad Code, LLC.</p>
+
+<h2 id="openspec">OpenSpec</h2>
+<p><strong>When to use it:</strong> Existing code. Each change is proposed before it is built.</p>
+<p><strong>Steps:</strong> Explore → Propose → Apply → Verify → Archive.</p>
+<p><strong>Fewer steps:</strong> Propose → Apply → Archive. For small changes.</p>
+<p><strong>Roles:</strong> Tech lead explores the code, Product manager proposes the spec, Developer applies the change, QA engineer verifies it, Tech lead archives it.</p>
+<p><strong>Files:</strong> Writes its files in <code>openspec/</code> in your repo: each change in <code>openspec/changes/&lt;name&gt;/</code>, the live specs in <code>openspec/specs/</code>, and finished changes in <code>openspec/changes/archive/YYYY-MM-DD-&lt;name&gt;/</code>.</p>
+<p><strong>Stops for you:</strong> After exploring (you read the findings), before building (you approve the proposal), after verifying (you check it), at the archive sync question, at every check, or never, as you pick.</p>
+<p>kwant's own short texts, adapted from OpenSpec <strong>v2.2.0</strong> (MIT, Fission AI). kwant is compatible with OpenSpec; kwant runs no OpenSpec command, installer or <code>npx</code> and makes no network calls for it, and is not endorsed by or affiliated with Fission AI.</p>
+
+<h2 id="spec-kit">Spec Kit</h2>
+<p><strong>When to use it:</strong> New features where the spec is the contract. A constitution for the project, then for each feature a spec, a plan and tasks before any code.</p>
+<p><strong>Steps:</strong> Constitution → Specify → Clarify → Plan → Checklist → Tasks → Analyze → Implement → Converge.</p>
+<p><strong>Fewer steps:</strong> Specify → Plan → Tasks → Implement → Converge. For smaller features.</p>
+<p><strong>Roles:</strong> Architect writes the constitution and the spec, Product manager clarifies it, Tech lead plans the work and writes the checklist and tasks, Developer analyzes the code and implements the change, Code reviewer checks convergence with the spec.</p>
+<p><strong>Files:</strong> Writes its files in <code>specs/</code> and <code>.specify/</code> in your repo: one folder per feature (<code>specs/001-user-auth/</code>), the active feature in <code>.specify/feature.json</code> and the constitution in <code>.specify/memory/constitution.md</code>.</p>
+<p><strong>Stops for you:</strong> After the constitution (you read it), after specifying (you review the spec), after clarifying (you answer questions), after the plan (you approve it), after the checklist (you check it), at analyze (the bot asks before each edit), at every check, or never, as you pick.</p>
+<p>kwant's own short texts, adapted from Spec Kit <strong>v1.4.7</strong> (MIT, GitHub). kwant is compatible with Spec Kit; kwant runs no Spec Kit script, CLI or installer and makes no network calls for it, and is not affiliated with GitHub, Inc.</p>
+
+<h2 id="superpowers">Superpowers</h2>
+<p><strong>When to use it:</strong> Disciplined build loops. A design you approve, a plan you approve, then building task by task with tests first and a review after each task.</p>
+<p><strong>Steps:</strong> Brainstorm → Plan → Build → Code review → Finish. One path.</p>
+<p><strong>Roles:</strong> Designer brainstorms the design, Architect plans the work, Developer builds it task by task with tests first, Code reviewer checks the branch, Tech lead finishes it.</p>
+<p><strong>Files:</strong> Writes its files in <code>docs/superpowers/</code> in your repo: the design in <code>docs/superpowers/specs/YYYY-MM-DD-&lt;topic&gt;-design.md</code> and the plan in <code>docs/superpowers/plans/YYYY-MM-DD-&lt;feature-name&gt;.md</code>, both committed on the change's branch.</p>
+<p><strong>Stops for you:</strong> After brainstorming (you approve the design), after planning (you review the plan), at every check, or never, as you pick.</p>
+<p>kwant's own short texts, adapted from Superpowers <strong>v7.0.2</strong> (MIT, Jesse Vincent). kwant is compatible with Superpowers; kwant runs none of Superpowers' scripts, hooks or plugin installers, never starts its visual companion server, and makes no network calls for it, and is not endorsed by or affiliated with Jesse Vincent or Prime Radiant.</p>
+
+<h2 id="which">Which Framework for which job</h2>
+<div class="table-wrap"><table>
+  <thead><tr><th>Use case</th><th>Framework</th><th>Why</th></tr></thead>
+  <tbody>
+    <tr><td>Quick bug fix</td><td>kwant default</td><td>Shortest path: plan and build</td></tr>
+    <tr><td>Small feature</td><td>kwant default or BMad Method (fewer steps)</td><td>Quick with kwant; BMad's story plan adds structure</td></tr>
+    <tr><td>New greenfield project</td><td>BMad Method or Spec Kit</td><td>BMad's full upfront design; Spec Kit's constitution and specs</td></tr>
+    <tr><td>Working in existing code</td><td>OpenSpec or kwant default</td><td>OpenSpec explores first and keeps specs; kwant default is faster</td></tr>
+    <tr><td>Mission-critical feature</td><td>Spec Kit or Superpowers</td><td>Spec Kit's spec contract; Superpowers' disciplined TDD loop</td></tr>
+    <tr><td>Refactoring</td><td>OpenSpec or Superpowers</td><td>OpenSpec verifies the spec still holds; Superpowers tests first</td></tr>
+  </tbody>
+</table></div>
+
+<h2 id="stops">Where it stops for you</h2>
+<p>Each coding team picks when it stops for your approval:</p>
+<ul>
+  <li><strong>Before building:</strong> You approve the plan (or the stories, or the spec, depending on the Framework), once. Then the team builds. The default.</li>
+  <li><strong>At every check:</strong> You approve each file the Framework asks a person to read, like the requirements document or the architecture.</li>
+  <li><strong>Never:</strong> The team decides on its own. You still merge the pull request, and production steps still wait for you.</li>
+</ul>
+<p>These choices set where the work pauses for a card in <strong>Needs you</strong>. The work always ends in a pull request you merge. Dev mode's production floor stays on: pushes to main, deploys and production steps always ask.</p>
+
+<h2 id="cost">Cost</h2>
+<p>kwant doesn't yet measure how much each Framework's steps cost in model calls. That's coming.</p>
+
+<h2 id="how">How it works</h2>
+<p>A Framework sets the steps a coding team follows, the roles each bot fills, and where the work stops. When a team starts on a change, the lead looks at the size and picks the path: all steps, or the shorter path for small fixes, when the Framework has one. The team follows those steps in order, and each role's bot does its part. When a step asks a person to read something, like approving the plan, kwant shows a card in <strong>Needs you</strong> with the file and <strong>Approve</strong> or <strong>Ask for changes</strong>. After the last step, the work ends in a pull request on the team's repo. You merge it.</p>
+<p>Changing a team's Framework or stop choice applies to new requests. Started work finishes with the Framework and stop choice it had when it started.</p>
