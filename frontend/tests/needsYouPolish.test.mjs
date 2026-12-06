@@ -57,7 +57,7 @@ test('(2) the channel row keeps a 1 px border lit or not, so leaving the chat mo
   assert.equal(borderW(botRow(doc({ selectedId: 'iri', onChat: false }))), 1);
 });
 
-test('(3) exactly one aria-current="page": the lit channel, team or bot row in a chat, the Inbox row on Inbox', () => {
+test('(3) exactly one aria-current="page": the lit channel, team or bot row in a chat, the Needs you row on Inbox', () => {
   const ch = doc({ selectedId: 'c1', isChannel: true, onChat: true });
   assert.deepEqual(here(ch), [channelRow(ch)]);
   assert.equal(channelRow(ch, 'random').getAttribute('aria-current'), null);
@@ -70,17 +70,17 @@ test('(3) exactly one aria-current="page": the lit channel, team or bot row in a
   const bt = doc({ selectedId: 'iri', onChat: true });
   assert.deepEqual(here(bt), [bt.querySelector('[data-bot-row="iri"] > button')]);
 
-  // A bot pinned under Needs you shows twice; only its own row says "here"
+  // new-look-shell B1: no pinned copy any more; a bot that needs you is listed once, and that row says "here"
   const ask = { kwant: kwants[1], rank: 1, line: 'Wants your OK', item: { kind: 'approval', id: 'a-pix', kwant_id: 'pix', kwant_name: 'pix',
     title: 'Deploy', summary: '', status: 'waiting', timestamp: new Date().toISOString(), link: {} } };
   const pinned = doc({ selectedId: 'pix', onChat: true, attention: [ask] });
-  assert.ok(pinned.querySelector('[data-pin-row="pix"]'), 'the pinned copy renders');
+  assert.equal(pinned.querySelector('[data-pin-row]'), null, 'no pinned copy');
   assert.deepEqual(here(pinned), [pinned.querySelector('[data-bot-row="pix"] > button')]);
 
   const inbox = doc({ selectedId: 'c1', isChannel: true, onChat: false, inboxActive: true });
   const h = here(inbox);
   assert.equal(h.length, 1);
-  assert.match(h[0].textContent, /Inbox/);
+  assert.ok(h[0].hasAttribute('data-needs-you-row'), 'the Needs you row');
 });
 
 const inboxPage = (props) => new DOMParser().parseFromString(`<body>${m.renderToStaticMarkup(React.createElement(m.InboxPage, {
