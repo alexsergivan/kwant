@@ -95,28 +95,28 @@ const SECTION: Record<
   needs: {
     label: 'Needs you',
     short: 'Needs you',
-    head: 'text-amber-300',
+    head: 'text-warn',
     icon: <Hand size={13} aria-hidden="true" />,
     empty: 'Nothing needs you right now.',
   },
   done: {
     label: 'Done while you were away',
     short: 'Done',
-    head: 'text-teal-300',
+    head: 'text-ok',
     icon: <CheckCircle2 size={13} aria-hidden="true" />,
     empty: DONE_EMPTY,
   },
 };
 
 const GROUP_STYLE: Record<InboxGroup, { head: string; icon: React.ReactNode; row: string }> = {
-  waiting_on_you: { head: 'text-amber-300', icon: <Hand size={13} aria-hidden="true" />, row: 'border-amber-500/30 bg-amber-950/20' },
-  failed_or_stuck: { head: 'text-rose-300', icon: <AlertTriangle size={13} aria-hidden="true" />, row: 'border-rose-500/25 bg-rose-950/20' },
+  waiting_on_you: { head: 'text-warn', icon: <Hand size={13} aria-hidden="true" />, row: 'border-warn/30 bg-warn-soft/20' },
+  failed_or_stuck: { head: 'text-bad', icon: <AlertTriangle size={13} aria-hidden="true" />, row: 'border-bad/25 bg-bad-soft/20' },
   to_review: { head: 'text-sky-300', icon: <ShieldCheck size={13} aria-hidden="true" />, row: 'border-zinc-800 bg-zinc-900/60' },
   finished: { head: 'text-zinc-400', icon: <CheckCircle2 size={13} aria-hidden="true" />, row: 'border-zinc-800 bg-zinc-900/60' },
 };
 
 const okBtn =
-  'kw-focus inline-flex items-center justify-center gap-1.5 rounded-lg bg-teal-300 text-zinc-950 font-semibold hover:bg-teal-200 disabled:opacity-50 disabled:cursor-not-allowed';
+  'kw-focus inline-flex items-center justify-center gap-1.5 rounded-lg bg-ok-soft text-ok font-semibold hover:bg-ok/25 disabled:opacity-50 disabled:cursor-not-allowed';
 const plainBtn =
   'kw-focus inline-flex items-center justify-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800/80 text-zinc-100 hover:bg-zinc-700 disabled:opacity-50 disabled:cursor-not-allowed';
 
@@ -158,8 +158,8 @@ const names = (xs: string[]): string => {
 const BEING_CHECKED_STYLE = { icon: Eye, text: 'text-zinc-200' } as const;
 
 const ReviewSubline: React.FC<{ item: ReviewItem }> = ({ item }) => {
-  if (item.stale) return <span className="text-rose-300">{staleLine(item.stale.paths)}</span>;
-  if (item.approve_error) return <span className="text-rose-300">{item.approve_error.message}</span>;
+  if (item.stale) return <span className="text-bad">{staleLine(item.stale.paths)}</span>;
+  if (item.approve_error) return <span className="text-bad">{item.approve_error.message}</span>;
   const checking = isBeingChecked(item);
   const v = checking ? BEING_CHECKED_STYLE : VERDICT_STYLE[item.verdict.result];
   const Icon = v.icon;
@@ -169,7 +169,7 @@ const ReviewSubline: React.FC<{ item: ReviewItem }> = ({ item }) => {
   return (
     <span className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
       {item.round.n > 1 && (
-        <span className="px-1.5 rounded-md border border-sky-400/40 bg-sky-500/10 text-sky-200 text-[11px]" data-round-chip>
+        <span className="px-1.5 rounded-md border border-sky-400/40 bg-sky-500/10 text-sky-200 text-meta" data-round-chip>
           Round {item.round.n}
         </span>
       )}
@@ -183,8 +183,8 @@ const ReviewSubline: React.FC<{ item: ReviewItem }> = ({ item }) => {
           · round {item.round.n} of {item.round.max} <span className="text-zinc-300">your call</span>
         </span>
       )}
-      {item.risk.level === 'high' && <span className="px-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 text-amber-200 text-[11px]">High risk</span>}
-      {item.risk.level === 'low' && <span className="px-1.5 rounded-md border border-zinc-600 text-zinc-300 text-[11px]">Low risk</span>}
+      {item.risk.level === 'high' && <span className="px-1.5 rounded-md border border-warn/40 bg-warn/10 text-warn text-meta">High risk</span>}
+      {item.risk.level === 'low' && <span className="px-1.5 rounded-md border border-zinc-600 text-zinc-300 text-meta">Low risk</span>}
       {heldOpen > 0 && <span className="text-zinc-400" data-held-count>{heldOpen} held</span>}
     </span>
   );
@@ -193,7 +193,7 @@ const ReviewSubline: React.FC<{ item: ReviewItem }> = ({ item }) => {
 const AwaySubline: React.FC<{ item: InboxItem }> = ({ item }) => {
   // party-card-and-results: a Photo Wall row is no away kind; it says what waits.
   const { label, tone } = item.kind === 'pocket_wall' ? { label: 'Photos to check', tone: 'amber' } : itemLabel(item as AwayItem);
-  const toneText = tone === 'amber' ? 'text-amber-300' : tone === 'rose' ? 'text-rose-300' : tone === 'emerald' ? 'text-teal-300' : tone === 'sky' ? 'text-sky-300' : 'text-zinc-400';
+  const toneText = tone === 'amber' ? 'text-warn' : tone === 'rose' ? 'text-bad' : tone === 'emerald' ? 'text-ok' : tone === 'sky' ? 'text-sky-300' : 'text-zinc-400';
   const sum = awaySummary(item as AwayItem);
   // 33m: a stopped row titled with the person's request shows its reason here; titled with the reason, it doesn't say it twice.
   const stoppedWhy = item.kind === 'stopped' && (item as AwayItem).title_is_request === true;
@@ -286,7 +286,7 @@ const PocketRow: React.FC<{ item: InboxItem; selected: boolean; focusable: boole
       >
         <ModernAvatar role={item.kwant_name} name={item.kwant_name} size={30} kwantId={item.kwant_id} />
         <span className="flex-1 min-w-0">
-          <span className="flex items-center gap-2 text-[11px]">
+          <span className="flex items-center gap-2 text-meta">
             <span className="min-w-0 font-semibold text-zinc-300 truncate">
               <span className="font-normal text-zinc-400" data-kicker>
                 Pocket app ·{' '}
@@ -303,10 +303,10 @@ const PocketRow: React.FC<{ item: InboxItem; selected: boolean; focusable: boole
               {clock(endedAt)}
             </time>
           </span>
-          <span className="mt-0.5 text-sm font-semibold text-zinc-100 break-words line-clamp-2" data-pocket-title>
+          <span className="mt-0.5 text-ui font-semibold text-zinc-100 break-words line-clamp-2" data-pocket-title>
             {item.title}
           </span>
-          <span className="block mt-1 text-xs text-zinc-400">
+          <span className="block mt-1 text-meta text-zinc-400">
             {meta && (
               <span className="whitespace-nowrap tabular-nums align-middle" data-pocket-meta>
                 {meta}
@@ -381,7 +381,7 @@ const AnyRow: React.FC<RowProps> = ({ item: raw, selected, focusable, wide, busy
       >
         <ModernAvatar role={item.kwant_name} name={item.kwant_name} size={30} kwantId={item.kwant_id} />
         <span className="flex-1 min-w-0">
-          <span className="flex items-center gap-2 text-[11px]">
+          <span className="flex items-center gap-2 text-meta">
             <span className="min-w-0 font-semibold text-zinc-300 truncate">
               {kicker && (
                 <span className="font-normal text-zinc-400" data-kicker>
@@ -400,13 +400,13 @@ const AnyRow: React.FC<RowProps> = ({ item: raw, selected, focusable, wide, busy
               {clock(item.timestamp)}
             </time>
           </span>
-          <span className="block mt-0.5 text-sm font-semibold text-zinc-100 break-words max-md:line-clamp-3 md:truncate">{title}</span>
+          <span className="block mt-0.5 text-ui font-semibold text-zinc-100 break-words max-md:line-clamp-3 md:truncate">{title}</span>
           {job && (
-            <span className="block mt-0.5 text-xs text-zinc-400 truncate" title={job} data-question-job>
+            <span className="block mt-0.5 text-meta text-zinc-400 truncate" title={job} data-question-job>
               {job}
             </span>
           )}
-          <span className="block mt-1 text-xs">
+          <span className="block mt-1 text-meta">
             {review && (doneSummary || check) ? (
               <span className="block text-zinc-400 max-md:line-clamp-2 md:truncate" data-done-summary>
                 {check ? <CheckMarker state={check.state} summary={doneSummary || item.summary || null} /> : doneSummary}
@@ -429,7 +429,7 @@ const AnyRow: React.FC<RowProps> = ({ item: raw, selected, focusable, wide, busy
           type="button"
           disabled={disabled}
           onClick={() => approveOne(item)}
-          className={`${okBtn} absolute right-3 top-1/2 -translate-y-1/2 px-3 text-xs ${wide ? 'h-7' : 'h-11 min-w-[104px]'}`}
+          className={`${okBtn} absolute right-3 top-1/2 -translate-y-1/2 px-3 text-meta ${wide ? 'h-7' : 'h-11 min-w-[104px]'}`}
           aria-label={`Approve “${item.title}”`}
           data-inline-approve={item.id}
         >
@@ -444,7 +444,7 @@ const AnyRow: React.FC<RowProps> = ({ item: raw, selected, focusable, wide, busy
             type="button"
             disabled={disabled}
             onClick={() => checkAgain(item)}
-            className={`${plainBtn} px-3 text-xs ${wide ? 'h-7' : 'h-11'}`}
+            className={`${plainBtn} px-3 text-meta ${wide ? 'h-7' : 'h-11'}`}
             data-check-again={item.id}
           >
             {busy === item.id ? <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <RotateCcw size={12} aria-hidden="true" />}
@@ -456,7 +456,7 @@ const AnyRow: React.FC<RowProps> = ({ item: raw, selected, focusable, wide, busy
       {item.kind === 'question' && (item.choices?.length ?? 0) > 0 && (
         <div role="group" aria-label={`Answer: ${title}`} className="px-3 pb-3 pl-[54px] flex flex-wrap gap-2">
           {item.choices!.map((c, n) => (
-            <button key={n} type="button" disabled={disabled} onClick={() => onAnswer(item, n)} className={`${plainBtn} px-3 text-xs ${wide ? 'min-h-[30px]' : 'min-h-[44px]'}`}>
+            <button key={n} type="button" disabled={disabled} onClick={() => onAnswer(item, n)} className={`${plainBtn} px-3 text-meta ${wide ? 'min-h-[30px]' : 'min-h-[44px]'}`}>
               {c}
             </button>
           ))}
@@ -469,7 +469,7 @@ const AnyRow: React.FC<RowProps> = ({ item: raw, selected, focusable, wide, busy
             type="button"
             disabled={disabled}
             onClick={() => onRetry(item, stopped.approvalId)}
-            className={`${plainBtn} px-3 text-xs ${wide ? 'h-7' : 'h-11'}`}
+            className={`${plainBtn} px-3 text-meta ${wide ? 'h-7' : 'h-11'}`}
             data-stopped-retry={item.id}
           >
             <RotateCcw size={12} aria-hidden="true" />
@@ -486,7 +486,7 @@ const AnyRow: React.FC<RowProps> = ({ item: raw, selected, focusable, wide, busy
               disabled={disabled || sentAgain}
               aria-describedby={`handoff-retry-${item.id}`}
               onClick={() => onRetryTask(item, handOffTask)}
-              className={`${plainBtn} px-3 text-xs ${wide ? 'h-7' : 'h-11'}`}
+              className={`${plainBtn} px-3 text-meta ${wide ? 'h-7' : 'h-11'}`}
               data-handoff-retry={item.id}
             >
               {sentAgain ? <Check size={12} aria-hidden="true" /> : <RotateCcw size={12} aria-hidden="true" />}
@@ -496,7 +496,7 @@ const AnyRow: React.FC<RowProps> = ({ item: raw, selected, focusable, wide, busy
           <p
             id={`handoff-retry-${item.id}`}
             role={retryError ? 'alert' : undefined}
-            className={`${retryFinal ? '' : 'mt-1.5 '}text-[11px] ${retryError ? 'text-rose-300' : 'text-zinc-400'}`}
+            className={`${retryFinal ? '' : 'mt-1.5 '}text-meta ${retryError ? 'text-bad' : 'text-zinc-400'}`}
             data-handoff-retry-hint
           >
             {retryError ?? HAND_OFF_RETRY_HINT}
@@ -512,7 +512,7 @@ const AnyRow: React.FC<RowProps> = ({ item: raw, selected, focusable, wide, busy
             aria-busy={busy === item.id || undefined}
             aria-label={`Run “${title}” again`}
             onClick={() => onRunAgain(item)}
-            className={`${plainBtn} px-3 text-xs ${wide ? 'h-7' : 'h-11'}`}
+            className={`${plainBtn} px-3 text-meta ${wide ? 'h-7' : 'h-11'}`}
             data-run-again={item.id}
           >
             {busy === item.id ? <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <RotateCcw size={12} aria-hidden="true" />}
@@ -529,7 +529,7 @@ const AnyRow: React.FC<RowProps> = ({ item: raw, selected, focusable, wide, busy
 
       {toolsFix && onOpenTools && (
         <div className="px-3 pb-3 pl-[54px]">
-          <button type="button" onClick={() => onOpenTools(toolsFix.serverId, toolsFix.server)} className={`${plainBtn} px-3 text-xs ${wide ? 'h-7' : 'h-11'}`} data-open-tools={item.id}>
+          <button type="button" onClick={() => onOpenTools(toolsFix.serverId, toolsFix.server)} className={`${plainBtn} px-3 text-meta ${wide ? 'h-7' : 'h-11'}`} data-open-tools={item.id}>
             <Plug size={12} aria-hidden="true" />
             Open Tools
           </button>
@@ -549,7 +549,7 @@ const AnyRow: React.FC<RowProps> = ({ item: raw, selected, focusable, wide, busy
             type="button"
             disabled={disabled}
             onClick={() => (setWallTap('approve'), onWall(item, 'approve'))}
-            className={`${okBtn} px-3 text-xs ${wide ? 'h-7' : 'h-11'}`}
+            className={`${okBtn} px-3 text-meta ${wide ? 'h-7' : 'h-11'}`}
             aria-busy={wallBusy === 'approve' || undefined}
             data-wall-approve={wall.id}
           >
@@ -560,7 +560,7 @@ const AnyRow: React.FC<RowProps> = ({ item: raw, selected, focusable, wide, busy
             type="button"
             disabled={disabled}
             onClick={() => (setWallTap('hide'), onWall(item, 'hide'))}
-            className={`${plainBtn} px-3 text-xs ${wide ? 'h-7' : 'h-11'}`}
+            className={`${plainBtn} px-3 text-meta ${wide ? 'h-7' : 'h-11'}`}
             aria-busy={wallBusy === 'hide' || undefined}
             data-wall-hide={wall.id}
           >
@@ -572,7 +572,7 @@ const AnyRow: React.FC<RowProps> = ({ item: raw, selected, focusable, wide, busy
 
       {item.kind === 'connection' && onOpenConnections && (
         <div className="px-3 pb-3 pl-[54px]">
-          <button type="button" onClick={() => onOpenConnections(item.fix?.connection_id ?? undefined)} className={`${plainBtn} px-3 text-xs ${wide ? 'h-7' : 'h-11'}`} data-reconnect={item.id}>
+          <button type="button" onClick={() => onOpenConnections(item.fix?.connection_id ?? undefined)} className={`${plainBtn} px-3 text-meta ${wide ? 'h-7' : 'h-11'}`} data-reconnect={item.id}>
             <Plug size={12} aria-hidden="true" />
             {fixLabel(item.cause, item.fix?.label)}
           </button>
@@ -580,7 +580,7 @@ const AnyRow: React.FC<RowProps> = ({ item: raw, selected, focusable, wide, busy
       )}
 
       {busy === item.id && !review && !(wall && onWall) && (
-        <p className="px-3 pb-3 pl-[54px] inline-flex items-center gap-1.5 text-[11px] text-zinc-400">
+        <p className="px-3 pb-3 pl-[54px] inline-flex items-center gap-1.5 text-meta text-zinc-400">
           <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> {runId ? 'Starting…' : 'Sending…'}
         </p>
       )}
@@ -643,16 +643,16 @@ const BatchCard: React.FC<{ items: InboxItem[]; selected: boolean; focusable: bo
         }}
         className="kw-focus block p-3 rounded-xl cursor-pointer"
       >
-        <span className="flex items-center gap-1.5 text-sm font-semibold text-zinc-100">
+        <span className="flex items-center gap-1.5 text-ui font-semibold text-zinc-100">
           <Layers size={15} className="text-zinc-300" aria-hidden="true" /> Low risk, checks passed · {n}
         </span>
-        <span className="block mt-1 text-xs text-zinc-400">
+        <span className="block mt-1 text-meta text-zinc-400">
           Each one passed every required check and the checker passed it with high confidence. Nothing held, nothing it couldn’t check.
         </span>
         {running && (
           <span className="block mt-2 space-y-1">
             <ProgressBar rows={batch!.rows} />
-            <span className="block text-[11px] text-zinc-400" data-batch-card-progress>
+            <span className="block text-meta text-zinc-400" data-batch-card-progress>
               {progressText(batch!.rows)}
             </span>
           </span>
@@ -666,7 +666,7 @@ const BatchCard: React.FC<{ items: InboxItem[]; selected: boolean; focusable: bo
             </span>
           ))}
         </span>
-        <span className="min-w-0 flex-1 truncate text-[11px] text-zinc-400">{names(people.map((p) => p.kwant_name))}</span>
+        <span className="min-w-0 flex-1 truncate text-meta text-zinc-400">{names(people.map((p) => p.kwant_name))}</span>
         <button
           type="button"
           disabled={running || busy !== null}
@@ -674,7 +674,7 @@ const BatchCard: React.FC<{ items: InboxItem[]; selected: boolean; focusable: bo
             onPick();
             void approveAll();
           }}
-          className={`${okBtn} shrink-0 px-3 text-xs ${wide ? 'h-8' : 'h-11'}`}
+          className={`${okBtn} shrink-0 px-3 text-meta ${wide ? 'h-8' : 'h-11'}`}
           data-approve-all
         >
           {running ? <Loader2 size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <Check size={13} aria-hidden="true" />}
@@ -688,11 +688,11 @@ const BatchCard: React.FC<{ items: InboxItem[]; selected: boolean; focusable: bo
 // ---------- Panes ----------
 
 const ROW_STATUS: Record<BatchRow['status'], { word: string; tone: string; icon: React.ReactNode }> = {
-  approved: { word: 'Approved', tone: 'text-teal-300', icon: <Check size={14} className="text-teal-300" aria-hidden="true" /> },
-  came_back: { word: 'Came back', tone: 'text-rose-300', icon: <XCircle size={14} className="text-rose-300" aria-hidden="true" /> },
+  approved: { word: 'Approved', tone: 'text-ok', icon: <Check size={14} className="text-ok" aria-hidden="true" /> },
+  came_back: { word: 'Came back', tone: 'text-bad', icon: <XCircle size={14} className="text-bad" aria-hidden="true" /> },
   approving: { word: 'Approving…', tone: 'text-sky-200', icon: <Loader2 size={14} className="text-sky-200 animate-spin motion-reduce:animate-none" aria-hidden="true" /> },
   waiting: { word: 'Waiting', tone: 'text-zinc-400', icon: <CircleDashed size={14} className="text-zinc-500" aria-hidden="true" /> },
-  error: { word: 'Couldn’t approve', tone: 'text-rose-300', icon: <AlertTriangle size={14} className="text-rose-300" aria-hidden="true" /> },
+  error: { word: 'Couldn’t approve', tone: 'text-bad', icon: <AlertTriangle size={14} className="text-bad" aria-hidden="true" /> },
   stopped: { word: 'Left in To review', tone: 'text-zinc-400', icon: <MinusCircle size={14} className="text-zinc-500" aria-hidden="true" /> },
 };
 
@@ -708,34 +708,34 @@ export const BatchPane: React.FC<{ wide: boolean; onOpenItem: (id: string) => vo
     <div className="flex flex-col min-h-full" data-batch-pane>
       <div className="flex-1 space-y-4">
         <header className="flex items-start gap-3">
-          <span className="shrink-0 w-[34px] h-[34px] rounded-lg bg-teal-400/10 border border-teal-400/25 grid place-items-center text-teal-300">
+          <span className="shrink-0 w-[34px] h-[34px] rounded-lg bg-ok/10 border border-ok/25 grid place-items-center text-ok">
             <Layers size={17} aria-hidden="true" />
           </span>
           <span className="min-w-0">
-            <h2 className="text-base font-semibold text-zinc-100">Low risk, checks passed</h2>
-            <p className="text-xs text-zinc-400">
+            <h2 className="text-body font-semibold text-zinc-100">Low risk, checks passed</h2>
+            <p className="text-meta text-zinc-400">
               {rows.length} items from {names(rows.map((r) => r.kwant_name))}
             </p>
           </span>
         </header>
 
-        <section className="rounded-xl border border-teal-400/25 bg-teal-400/5 p-3 space-y-2">
-          <p className="flex items-center gap-1.5 text-sm font-semibold text-zinc-100">
-            <Layers size={15} className="text-teal-300" aria-hidden="true" />
+        <section className="rounded-xl border border-ok/25 bg-ok/5 p-3 space-y-2">
+          <p className="flex items-center gap-1.5 text-ui font-semibold text-zinc-100">
+            <Layers size={15} className="text-ok" aria-hidden="true" />
             {running ? `Approving ${rows.length} low-risk items, one at a time` : finished ? `Approve all finished` : `Approve ${rows.length} low-risk items, one at a time`}
           </p>
-          <p className="text-xs text-zinc-300">
+          <p className="text-meta text-zinc-300">
             Before each one, the app checks that its files haven’t changed since the checker looked. One that changed goes back to the queue on its own; the rest carry on.
           </p>
           <ProgressBar rows={rows} />
-          <p className="text-[11px] text-zinc-400" data-batch-progress>
+          <p className="text-meta text-zinc-400" data-batch-progress>
             {progressText(rows)}
           </p>
-          {batch?.halted && <p className="text-xs text-rose-300">{batch.halted}</p>}
+          {batch?.halted && <p className="text-meta text-bad">{batch.halted}</p>}
         </section>
 
         <section aria-labelledby="batch-rows">
-          <h3 id="batch-rows" className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+          <h3 id="batch-rows" className="mb-2 flex items-center gap-1.5 text-meta font-semibold text-zinc-400">
             <List size={13} aria-hidden="true" /> In this batch <span className="font-normal">{rows.length}</span>
           </h3>
           <ul className="rounded-xl border border-zinc-800 divide-y divide-zinc-800 overflow-hidden">
@@ -743,7 +743,7 @@ export const BatchPane: React.FC<{ wide: boolean; onOpenItem: (id: string) => vo
               const s = ROW_STATUS[r.status];
               const back = r.status === 'came_back' || r.status === 'error';
               return (
-                <li key={r.id} className={back ? 'bg-rose-950/20' : ''} data-batch-row={r.id} data-status={r.status}>
+                <li key={r.id} className={back ? 'bg-bad-soft/20' : ''} data-batch-row={r.id} data-status={r.status}>
                   <button
                     type="button"
                     onClick={() => onOpenItem(r.id)}
@@ -752,12 +752,12 @@ export const BatchPane: React.FC<{ wide: boolean; onOpenItem: (id: string) => vo
                     {s.icon}
                     <ModernAvatar role={r.kwant_name} name={r.kwant_name} size={20} kwantId={r.kwant_id} />
                     <span className="min-w-0 flex-1">
-                      <span className="text-[13px] font-semibold text-zinc-100">{r.title}</span>
-                      <span className="text-xs text-zinc-400"> · {r.kwant_name}{r.status !== 'came_back' && r.status !== 'error' ? ' · pass, high' : ''}</span>
-                      {r.note && <span className="block text-[11px] text-rose-300">{r.note}</span>}
+                      <span className="text-ui font-semibold text-zinc-100">{r.title}</span>
+                      <span className="text-meta text-zinc-400"> · {r.kwant_name}{r.status !== 'came_back' && r.status !== 'error' ? ' · pass, high' : ''}</span>
+                      {r.note && <span className="block text-meta text-bad">{r.note}</span>}
                     </span>
                     {/* V1-4: "Came back" is drawn; an error row's note already starts with "Couldn’t approve". */}
-                    <span className={`shrink-0 text-[11px] ${s.tone}`} data-batch-word>{r.status === 'error' ? '' : s.word}</span>
+                    <span className={`shrink-0 text-meta ${s.tone}`} data-batch-word>{r.status === 'error' ? '' : s.word}</span>
                   </button>
                 </li>
               );
@@ -765,7 +765,7 @@ export const BatchPane: React.FC<{ wide: boolean; onOpenItem: (id: string) => vo
           </ul>
         </section>
 
-        <p className="flex items-start gap-1.5 rounded-xl border border-zinc-800 bg-zinc-900/60 p-3 text-xs text-zinc-300">
+        <p className="flex items-start gap-1.5 rounded-xl border border-zinc-800 bg-zinc-900/60 p-3 text-meta text-zinc-300">
           <Info size={13} className="mt-0.5 shrink-0" aria-hidden="true" />
           You can leave this page. The batch keeps going, and the Inbox shows what came back.
         </p>
@@ -774,20 +774,20 @@ export const BatchPane: React.FC<{ wide: boolean; onOpenItem: (id: string) => vo
       <div className="sticky bottom-0 mt-4 -mx-4 sm:-mx-6 px-4 sm:px-6 py-3 border-t border-zinc-800 bg-zinc-950/95 flex flex-wrap gap-2">
         {running ? (
           <>
-            <button type="button" disabled className={`${plainBtn} px-4 text-sm ${wide ? 'h-9' : 'h-11'}`} data-batch-running>
+            <button type="button" disabled className={`${plainBtn} px-4 text-ui ${wide ? 'h-9' : 'h-11'}`} data-batch-running>
               <Loader2 size={14} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
               Approving {Math.max(1, p.current + 1)} of {rows.length}…
             </button>
-            <button type="button" disabled={batch!.stopRequested} onClick={stopAfterThisOne} className={`${plainBtn} px-4 text-sm ${wide ? 'h-9' : 'h-11'}`} data-stop-after>
+            <button type="button" disabled={batch!.stopRequested} onClick={stopAfterThisOne} className={`${plainBtn} px-4 text-ui ${wide ? 'h-9' : 'h-11'}`} data-stop-after>
               {batch!.stopRequested ? 'Stopping after this one…' : 'Stop after this one'}
             </button>
           </>
         ) : finished ? (
-          <button type="button" onClick={clearBatch} className={`${plainBtn} px-4 text-sm ${wide ? 'h-9' : 'h-11'}`} data-batch-done>
+          <button type="button" onClick={clearBatch} className={`${plainBtn} px-4 text-ui ${wide ? 'h-9' : 'h-11'}`} data-batch-done>
             Done
           </button>
         ) : (
-          <button type="button" disabled={rows.length < 2 || busy !== null} onClick={() => void approveAll()} className={`${okBtn} px-4 text-sm ${wide ? 'h-9' : 'h-11'}`} data-approve-all-pane>
+          <button type="button" disabled={rows.length < 2 || busy !== null} onClick={() => void approveAll()} className={`${okBtn} px-4 text-ui ${wide ? 'h-9' : 'h-11'}`} data-approve-all-pane>
             <Check size={14} aria-hidden="true" /> Approve all {rows.length}
           </button>
         )}
@@ -798,9 +798,9 @@ export const BatchPane: React.FC<{ wide: boolean; onOpenItem: (id: string) => vo
 
 const EmptyQueue: React.FC = () => (
   <div className="py-16 flex flex-col items-center text-center gap-2 [[data-needs-you]~&]:hidden" data-all-clear>
-    <CheckCircle2 size={30} className="text-teal-300" aria-hidden="true" />
-    <p className="text-sm font-semibold text-zinc-100">You’re all caught up</p>
-    <p className="text-xs text-zinc-400 max-w-xs">Nothing waits on you and nothing is left to review. Questions, approvals and finished work will show up here.</p>
+    <CheckCircle2 size={30} className="text-ok" aria-hidden="true" />
+    <p className="text-ui font-semibold text-zinc-100">You’re all caught up</p>
+    <p className="text-meta text-zinc-400 max-w-xs">Nothing waits on you and nothing is left to review. Questions, approvals and finished work will show up here.</p>
   </div>
 );
 
@@ -1186,14 +1186,14 @@ export const InboxNew: React.FC<InboxNewProps> = ({
         </button>
       )}
       <div className="min-w-0 flex-1">
-        <h2 className="text-sm font-semibold text-zinc-100 truncate">Inbox</h2>
-        <p className="text-[11px] text-zinc-400 truncate mt-0.5">{data ? (unreadLine(data, now, desk.length) ?? windowLabel(data.since, now)) : 'What your bots need, finished and failed'}</p>
+        <h2 className="text-ui font-semibold text-zinc-100 truncate">Inbox</h2>
+        <p className="text-meta text-zinc-400 truncate mt-0.5">{data ? (unreadLine(data, now, desk.length) ?? windowLabel(data.since, now)) : 'What your bots need, finished and failed'}</p>
       </div>
       <button
         type="button"
         onClick={() => void loadInbox()}
         disabled={loading}
-        className="kw-focus inline-flex items-center gap-1.5 px-2.5 py-1 min-h-[32px] rounded-lg text-xs text-zinc-300 border border-zinc-700/60 hover:bg-zinc-800 disabled:opacity-60"
+        className="kw-focus inline-flex items-center gap-1.5 px-2.5 py-1 min-h-[32px] rounded-lg text-meta text-zinc-300 border border-zinc-700/60 hover:bg-zinc-800 disabled:opacity-60"
       >
         <RefreshCw size={12} className={loading ? 'animate-spin motion-reduce:animate-none' : ''} aria-hidden="true" />
         Refresh
@@ -1205,8 +1205,8 @@ export const InboxNew: React.FC<InboxNewProps> = ({
     <div role="status" aria-live="polite" data-inbox-status>
       {notice && (
         <p
-          className={`px-3 py-2 rounded-lg border text-xs ${
-            notice.tone === 'error' ? 'border-rose-500/30 bg-rose-500/10 text-rose-200' : notice.tone === 'info' ? 'border-zinc-500/30 bg-zinc-500/10 text-zinc-200' : 'border-teal-400/30 bg-teal-400/10 text-teal-100'
+          className={`px-3 py-2 rounded-lg border text-meta ${
+            notice.tone === 'error' ? 'border-bad/30 bg-bad/10 text-bad' : notice.tone === 'info' ? 'border-zinc-500/30 bg-zinc-500/10 text-zinc-200' : 'border-ok/30 bg-ok/10 text-ok'
           }`}
         >
           {notice.text}
@@ -1220,9 +1220,9 @@ export const InboxNew: React.FC<InboxNewProps> = ({
       <div className="space-y-4">
         {top}
         {error && (
-          <div role="alert" className="px-3 py-2 rounded-lg border border-rose-500/20 bg-rose-500/5 flex items-center gap-2 text-xs text-rose-300" data-inbox-error>
+          <div role="alert" className="px-3 py-2 rounded-lg border border-bad/20 bg-bad/5 flex items-center gap-2 text-meta text-bad" data-inbox-error>
             <span>Couldn’t load the Inbox: {error}</span>
-            <button type="button" onClick={() => void loadInbox()} className="kw-focus ml-auto px-2 py-0.5 min-h-[28px] rounded border border-rose-500/30 hover:bg-rose-500/10">
+            <button type="button" onClick={() => void loadInbox()} className="kw-focus ml-auto px-2 py-0.5 min-h-[28px] rounded border border-bad/30 hover:bg-bad/10">
               Retry
             </button>
           </div>
@@ -1272,7 +1272,7 @@ export const InboxNew: React.FC<InboxNewProps> = ({
               );
               return (
                 <div key={key} role="group" aria-labelledby={`inbox-${key}`} data-section={key}>
-                  <h3 id={`inbox-${key}`} className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider">
+                  <h3 id={`inbox-${key}`} className="mb-2 flex items-center gap-1.5 text-meta font-semibold">
                     <span className={`inline-flex items-center gap-1.5 ${sec.head}`}>
                       {sec.icon}
                       {sec.label}
@@ -1297,12 +1297,12 @@ export const InboxNew: React.FC<InboxNewProps> = ({
                       {key === 'done' && rows.slice(reviewsEnd).map(row)}
                     </ul>
                   ) : extra > 0 ? (
-                    <p className="px-1 text-xs text-zinc-400" data-needs-above>Nothing else needs you right now.</p>
+                    <p className="px-1 text-meta text-zinc-400" data-needs-above>Nothing else needs you right now.</p>
                   ) : (
-                    <p className="px-1 text-xs text-zinc-400">{sec.empty}</p>
+                    <p className="px-1 text-meta text-zinc-400">{sec.empty}</p>
                   )}
                   {key === 'done' && count > 0 && (
-                    <p className="mt-3 px-1 text-xs text-zinc-400" data-done-footer>
+                    <p className="mt-3 px-1 text-meta text-zinc-400" data-done-footer>
                       {DONE_FOOTER}
                     </p>
                   )}
@@ -1327,7 +1327,7 @@ export const InboxNew: React.FC<InboxNewProps> = ({
         setCrumb(null);
         onCrumb?.(crumb);
       }}
-      className="kw-focus mb-3 inline-flex items-center gap-1 min-h-[32px] px-1.5 -ml-1.5 rounded-md text-xs text-zinc-300 hover:text-zinc-100"
+      className="kw-focus mb-3 inline-flex items-center gap-1 min-h-[32px] px-1.5 -ml-1.5 rounded-md text-meta text-zinc-300 hover:text-zinc-100"
       data-crumb={crumb}
     >
       <ChevronLeft size={14} aria-hidden="true" /> Back to {CRUMB_LABEL[crumb]}
@@ -1356,9 +1356,9 @@ export const InboxNew: React.FC<InboxNewProps> = ({
     ) : empty ? (
       <div className="h-full grid place-items-center text-center" data-pane-empty>
         <div className="space-y-1.5">
-          <CheckCircle2 size={26} className="mx-auto text-teal-300" aria-hidden="true" />
-          <p className="text-sm font-semibold text-zinc-100">Nothing to review</p>
-          <p className="text-xs text-zinc-400">Approved and sent-back items leave the Inbox.</p>
+          <CheckCircle2 size={26} className="mx-auto text-ok" aria-hidden="true" />
+          <p className="text-ui font-semibold text-zinc-100">Nothing to review</p>
+          <p className="text-meta text-zinc-400">Approved and sent-back items leave the Inbox.</p>
         </div>
       </div>
     ) : null;
@@ -1404,11 +1404,11 @@ export const InboxNew: React.FC<InboxNewProps> = ({
     return (
       <div className="flex-1 min-w-0 flex flex-col h-full bg-zinc-950 overflow-hidden" data-inbox-new="item">
         <div className="h-14 shrink-0 border-b border-zinc-800/80 px-2 flex items-center gap-1">
-          <button type="button" onClick={back} className="kw-focus inline-flex items-center gap-1 min-h-[44px] px-2 rounded-lg text-sm text-zinc-200 hover:bg-zinc-800" data-item-back>
+          <button type="button" onClick={back} className="kw-focus inline-flex items-center gap-1 min-h-[44px] px-2 rounded-lg text-ui text-zinc-200 hover:bg-zinc-800" data-item-back>
             <ChevronLeft size={18} aria-hidden="true" /> {crumb ? CRUMB_LABEL[crumb] : 'Inbox'}
           </button>
           {position && (
-            <span className="ml-auto pr-2 text-xs text-zinc-400 tabular-nums" data-item-position>
+            <span className="ml-auto pr-2 text-meta text-zinc-400 tabular-nums" data-item-position>
               {position}
             </span>
           )}

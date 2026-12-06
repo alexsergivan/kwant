@@ -61,7 +61,7 @@ const UNDO_MS = 5000;
 const RESOLVED_FOLDS_MS = 3000;
 
 const RING = 'outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sky-300';
-const HEAD = 'text-[11px] font-bold uppercase tracking-[.06em] text-zinc-400';
+const HEAD = 'text-meta font-bold text-zinc-400';
 const ICON_BTN = `inline-flex h-6 w-6 items-center justify-center rounded-md text-zinc-400 hover:bg-ink/[.06] hover:text-zinc-100 max-sm:h-11 max-sm:w-11 ${RING}`;
 
 export interface ChangesSectionProps {
@@ -374,7 +374,7 @@ export const ChangesSection: React.FC<ChangesSectionProps> = ({ cardId, api, sta
         <h4 className={`flex min-w-0 flex-1 flex-wrap items-center gap-1.5 ${HEAD}`}>
           <Code2 size={13} aria-hidden="true" />
           <span>Changes</span>
-          <span className="font-mono text-[12px] font-medium normal-case tracking-normal text-zinc-400 max-sm:order-1">{filesWord(stat.files)}</span>
+          <span className="font-mono text-meta font-medium normal-case tracking-normal text-zinc-400 max-sm:order-1">{filesWord(stat.files)}</span>
           <DiffStat add={stat.additions} del={stat.deletions} className="max-sm:order-1 max-sm:[&_.dv-bar]:hidden" />
           {draftCount > 0 && <span className="normal-case tracking-normal text-sky-200">· {draftsWord(draftCount)}</span>}
         </h4>
@@ -383,7 +383,7 @@ export const ChangesSection: React.FC<ChangesSectionProps> = ({ cardId, api, sta
           aria-expanded={open}
           aria-controls={bodyId}
           onClick={() => setOpen((o) => !o)}
-          className={`inline-flex min-h-8 items-center gap-1 self-start rounded-md px-1.5 text-[12px] font-medium text-info hover:text-sky-200 max-sm:min-h-11 ${RING}`}
+          className={`inline-flex min-h-8 items-center gap-1 self-start rounded-md px-1.5 text-meta font-medium text-info hover:text-sky-200 max-sm:min-h-11 ${RING}`}
         >
           {open ? 'Hide' : 'Show'}
           <span className="sr-only"> the changes</span>
@@ -500,8 +500,8 @@ export const ChangesSection: React.FC<ChangesSectionProps> = ({ cardId, api, sta
 
         {/* Phone: a range is chosen by tapping its last line. */}
         {open && phone && rangeMode && sel && (
-          <div data-ln-range-bar className="fixed inset-x-0 bottom-0 z-40 flex items-center gap-3 border-t border-ink/10 bg-[#1a1538]/95 px-4 py-2.5 backdrop-blur pb-[max(.625rem,env(safe-area-inset-bottom))]">
-            <span className="min-w-0 flex-1 text-[15px] text-zinc-200">Line {lineAt(changes, sel)} · tap the last line</span>
+          <div data-ln-range-bar className="fixed inset-x-0 bottom-0 z-40 flex items-center gap-3 border-t border-ink/10 bg-raised/95 px-4 py-2.5 backdrop-blur pb-[max(.625rem,env(safe-area-inset-bottom))]">
+            <span className="min-w-0 flex-1 text-body text-zinc-200">Line {lineAt(changes, sel)} · tap the last line</span>
             <button
               type="button"
               onClick={() => {
@@ -738,7 +738,7 @@ const FileBlock: React.FC<FileBlockProps> = (p) => {
   return (
     <div ref={wrap} data-ln-file={f.path}>
       <div
-        className={`flex flex-wrap items-center gap-x-2 gap-y-1 border border-hairline bg-ink/[.02] px-2.5 py-[7px] font-mono text-[12px] text-zinc-200 ${hasBody && p.open ? 'rounded-t-[10px] border-b-0' : 'rounded-[10px]'}`}
+        className={`flex flex-wrap items-center gap-x-2 gap-y-1 border border-hairline bg-ink/[.02] px-2.5 py-[7px] font-mono text-meta text-zinc-200 ${hasBody && p.open ? 'rounded-t-[10px] border-b-0' : 'rounded-[10px]'}`}
       >
         {hasBody ? (
           <button
@@ -760,7 +760,7 @@ const FileBlock: React.FC<FileBlockProps> = (p) => {
           </span>
         )}
         {n > 0 && (
-          <span className="inline-flex shrink-0 items-center gap-1 font-sans text-[12px] text-sky-200">
+          <span className="inline-flex shrink-0 items-center gap-1 font-sans text-meta text-sky-200">
             <MessageSquare size={12} aria-hidden="true" />
             {notesWord(n)}
           </span>
@@ -785,7 +785,7 @@ const FileBlock: React.FC<FileBlockProps> = (p) => {
               setShown(true);
               p.onToggle();
             }}
-            className={`ml-auto min-h-6 rounded font-sans text-[12px] font-medium text-info hover:text-sky-200 max-sm:min-h-11 ${RING}`}
+            className={`ml-auto min-h-6 rounded font-sans text-meta font-medium text-info hover:text-sky-200 max-sm:min-h-11 ${RING}`}
           >
             {showLines(lines.length)}
           </button>
@@ -798,7 +798,7 @@ const FileBlock: React.FC<FileBlockProps> = (p) => {
           {top.map((note) => (
             <div key={note.id} className="px-2.5">
               {note.code.length > 0 && (
-                <pre className="mb-1 overflow-x-auto rounded-md bg-black/20 px-2 py-1 font-mono text-[12px] leading-5 text-zinc-400 max-sm:whitespace-pre-wrap max-sm:break-words">
+                <pre className="mb-1 overflow-x-auto rounded-md bg-sunken px-2 py-1 font-mono text-meta leading-5 text-zinc-400 max-sm:whitespace-pre-wrap max-sm:break-words">
                   {codeText(note.code)}
                 </pre>
               )}
@@ -817,7 +817,7 @@ const FileBlock: React.FC<FileBlockProps> = (p) => {
           data-ln-grid={f.path}
           tabIndex={canNote ? undefined : 0}
           onKeyDown={onKey}
-          className={`overflow-x-auto rounded-b-[10px] border border-hairline bg-[var(--dv-code-bg)] font-mono text-[12px] leading-5 [container-type:inline-size] max-sm:text-[13px] ${canNote ? '' : RING}`}
+          className={`overflow-x-auto rounded-b-[10px] border border-hairline bg-[var(--dv-code-bg)] font-mono text-meta leading-5 [container-type:inline-size] max-sm:text-ui ${canNote ? '' : RING}`}
         >
           {!near ? (
             <div aria-hidden="true" style={{ height: Math.min(lines.length, 400) * 20 }} />
@@ -968,7 +968,7 @@ const Row: React.FC<RowProps> = React.memo(({ x, selected, noted, active, canNot
       <span role="gridcell" className="select-none pr-2 text-right text-zinc-500 max-sm:hidden" aria-hidden="true">
         {l.old ?? ''}
       </span>
-      <span role="gridcell" className={`select-none pr-2 text-right ${l.kind === 'del' ? 'text-zinc-500 max-sm:text-rose-300/70' : 'text-zinc-500'}`} aria-hidden="true">
+      <span role="gridcell" className={`select-none pr-2 text-right ${l.kind === 'del' ? 'text-zinc-500 max-sm:text-bad/70' : 'text-zinc-500'}`} aria-hidden="true">
         <span className="max-sm:hidden">{l.new ?? ''}</span>
         <span className="sm:hidden">{shownNo(l)}</span>
       </span>
@@ -989,7 +989,7 @@ Row.displayName = 'Row';
 const STATE_BAR: Record<Note['state'], string> = {
   draft: 'border-ink/10',
   sent: 'border-ink/10 shadow-[inset_3px_0_0_theme(colors.sky.400)]',
-  resolved: 'border-ink/10 bg-teal-400/[.04] shadow-[inset_3px_0_0_var(--ok,theme(colors.teal.300))]',
+  resolved: 'border-ink/10 bg-ok/[.04] shadow-[inset_3px_0_0_var(--ok,theme(colors.teal.300))]',
   open: 'border-ink/10 shadow-[inset_3px_0_0_theme(colors.zinc.500)]',
 };
 
@@ -1037,23 +1037,23 @@ const NoteBox: React.FC<NoteBoxProps> = ({ note, bot, editable, folded, onFold, 
       }}
       className={`my-1.5 ml-2.5 mr-2.5 rounded-[10px] border bg-surface-raised px-3 py-2.5 font-sans sm:ml-16 ${STATE_BAR[note.state]} ${editable ? RING : ''}`}
     >
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-zinc-400">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-meta text-zinc-400">
         <span className="font-semibold text-zinc-100">You</span>
         <span>{where}</span>
         {note.state === 'draft' ? (
-          <span className="rounded-full border border-dashed border-zinc-500 px-1.5 text-[11px] font-medium text-zinc-200">Draft</span>
+          <span className="rounded-full bg-raised border-dashed border-zinc-500 px-1.5 text-meta font-medium text-zinc-200">Draft</span>
         ) : resolved ? (
           <button
             type="button"
             aria-expanded={!folded}
             onClick={onFold}
-            className={`inline-flex items-center gap-1 rounded-full border border-teal-400/30 bg-teal-400/10 px-1.5 text-[11px] font-medium text-teal-200 max-sm:min-h-8 ${RING}`}
+            className={`inline-flex items-center gap-1 rounded-full border border-ok/30 bg-ok/10 px-1.5 text-meta font-medium text-ok max-sm:min-h-8 ${RING}`}
           >
             <Check size={11} aria-hidden="true" />
             {words}
           </button>
         ) : (
-          <span className={`rounded-full border px-1.5 text-[11px] font-medium ${note.state === 'sent' ? 'border-sky-400/30 text-sky-200' : 'border-zinc-500/40 text-zinc-300'}`}>
+          <span className={`rounded-full bg-raised px-1.5 text-meta font-medium ${note.state === 'sent' ? 'border-sky-400/30 text-sky-200' : 'border-zinc-500/40 text-zinc-300'}`}>
             {words}
           </span>
         )}
@@ -1069,16 +1069,16 @@ const NoteBox: React.FC<NoteBoxProps> = ({ note, bot, editable, folded, onFold, 
         )}
       </div>
       {!(resolved && folded) && (
-        <p className="mt-1 whitespace-pre-wrap text-[13px] leading-5 text-zinc-200 [overflow-wrap:anywhere]">{note.text}</p>
+        <p className="mt-1 whitespace-pre-wrap text-ui leading-5 text-zinc-200 [overflow-wrap:anywhere]">{note.text}</p>
       )}
       {note.state === 'draft' && note.moved && (
-        <p className="mt-1.5 flex items-start gap-1.5 text-[11.5px] text-zinc-400">
+        <p className="mt-1.5 flex items-start gap-1.5 text-meta text-zinc-400">
           <Info size={12} aria-hidden="true" className="mt-[2px] shrink-0" />
           {movedLine(bot || 'The bot', note.seen_sha, movedTo)}
         </p>
       )}
       {note.state === 'draft' && note.gone && (
-        <p className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-zinc-400">
+        <p className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-meta text-zinc-400">
           <Info size={12} aria-hidden="true" className="shrink-0" />
           {goneLine(note.seen_sha)}
           {editable && (
@@ -1153,7 +1153,7 @@ const Composer: React.FC<ComposerProps> = ({ writing: w, setWriting, bot, onCanc
   const label = useId();
   return (
     <div data-ln-writing className="my-1.5 ml-2.5 mr-2.5 rounded-[10px] border border-sky-500 bg-surface-raised px-3 py-2.5 font-sans ring-[3px] ring-sky-500/15 sm:ml-16">
-      <p id={label} className="text-[11.5px] text-zinc-400">
+      <p id={label} className="text-meta text-zinc-400">
         <span className="font-semibold text-zinc-100">{w.editing ? 'Edit note' : bot ? `Note for ${bot}` : 'Note'}</span> {lineWords(w.start, w.end)}
       </p>
       <textarea
@@ -1165,10 +1165,10 @@ const Composer: React.FC<ComposerProps> = ({ writing: w, setWriting, bot, onCanc
         maxLength={4000}
         onChange={(e) => setWriting((x) => (x ? { ...x, text: e.target.value, asking: false } : x))}
         onKeyDown={onKey}
-        className="mt-1.5 block min-h-[52px] w-full resize-y rounded-lg border border-hairline bg-[var(--dv-code-bg)] px-2.5 py-2 text-[13px] leading-5 text-zinc-100 placeholder:text-zinc-500 focus:border-sky-400 focus:outline-none"
+        className="mt-1.5 block min-h-[52px] w-full resize-y rounded-lg border border-hairline bg-[var(--dv-code-bg)] px-2.5 py-2 text-ui leading-5 text-zinc-100 placeholder:text-zinc-500 focus:border-sky-400 focus:outline-none"
       />
       {w.error && (
-        <p role="alert" className="mt-1.5 text-meta text-rose-300">
+        <p role="alert" className="mt-1.5 text-meta text-bad">
           {w.error}
         </p>
       )}
@@ -1183,7 +1183,7 @@ const Composer: React.FC<ComposerProps> = ({ writing: w, setWriting, bot, onCanc
           <button type="button" onClick={onCancel} className="kw-btn-ghost !py-1">
             Cancel
           </button>
-          <span className="ml-auto text-[11.5px] text-zinc-500 max-sm:hidden">{keyHint()}</span>
+          <span className="ml-auto text-meta text-zinc-500 max-sm:hidden">{keyHint()}</span>
         </div>
       )}
     </div>
@@ -1201,7 +1201,7 @@ const NoteSheet: React.FC<{ writing: Writing; setWriting: ComposerProps['setWrit
   const onKey = useComposerKeys(w, setWriting, onCancel, onSubmit);
   const title = useId();
   return (
-    <div className="fixed inset-0 z-50 flex flex-col justify-end bg-black/40" onClick={(e) => e.target === e.currentTarget && !w.text.trim() && onCancel()}>
+    <div className="fixed inset-0 z-50 flex flex-col justify-end bg-scrim" onClick={(e) => e.target === e.currentTarget && !w.text.trim() && onCancel()}>
       <div
         role="dialog"
         aria-modal="true"
@@ -1211,14 +1211,14 @@ const NoteSheet: React.FC<{ writing: Writing; setWriting: ComposerProps['setWrit
         className="max-h-[85vh] overflow-y-auto rounded-t-2xl border-t border-ink/10 bg-surface-raised px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-2.5"
       >
         <div aria-hidden="true" className="mx-auto mb-3 h-1 w-9 rounded-full bg-ink/20" />
-        <h2 id={title} className="flex flex-wrap items-baseline gap-x-2 text-[15px] font-semibold text-zinc-50">
+        <h2 id={title} className="flex flex-wrap items-baseline gap-x-2 text-body font-semibold text-zinc-50">
           {w.editing ? 'Edit note' : bot ? `Note for ${bot}` : 'Note'}
-          <span className="text-[13px] font-normal text-zinc-400 [overflow-wrap:anywhere]">
+          <span className="text-ui font-normal text-zinc-400 [overflow-wrap:anywhere]">
             {base(w.path)} · {lineWords(w.start, w.end)}
           </span>
         </h2>
         {w.code.length > 0 && (
-          <pre className="mt-2 max-h-32 overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-hairline bg-[var(--dv-code-bg)] px-2.5 py-1.5 font-mono text-[12.5px] leading-5 text-zinc-300">
+          <pre className="mt-2 max-h-32 overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-hairline bg-[var(--dv-code-bg)] px-2.5 py-1.5 font-mono text-meta leading-5 text-zinc-300">
             {codeText(w.code)}
           </pre>
         )}
@@ -1231,15 +1231,15 @@ const NoteSheet: React.FC<{ writing: Writing; setWriting: ComposerProps['setWrit
           maxLength={4000}
           onChange={(e) => setWriting((x) => (x ? { ...x, text: e.target.value, asking: false } : x))}
           onKeyDown={onKey}
-          className="mt-2.5 block min-h-[76px] w-full resize-none rounded-xl border border-sky-400/70 bg-[var(--dv-code-bg)] px-3 py-2.5 text-[15px] leading-6 text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:ring-[3px] focus:ring-sky-500/20"
+          className="mt-2.5 block min-h-[76px] w-full resize-none rounded-xl border border-sky-400/70 bg-[var(--dv-code-bg)] px-3 py-2.5 text-body leading-6 text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:ring-[3px] focus:ring-sky-500/20"
         />
         {w.error && (
-          <p role="alert" className="mt-1.5 text-meta text-rose-300">
+          <p role="alert" className="mt-1.5 text-meta text-bad">
             {w.error}
           </p>
         )}
         {onExtend && (
-          <p className="mt-2 text-[13px] text-zinc-400">
+          <p className="mt-2 text-ui text-zinc-400">
             Tap another line first to note a range.{' '}
             <button type="button" onClick={onExtend} className={`min-h-11 rounded font-medium text-info ${RING}`}>
               Extend to line…
@@ -1253,11 +1253,11 @@ const NoteSheet: React.FC<{ writing: Writing; setWriting: ComposerProps['setWrit
             <button
               type="button"
               onClick={() => (w.text.trim() ? setWriting((x) => (x ? { ...x, asking: true } : x)) : onCancel())}
-              className="kw-btn-ghost min-h-11 !text-[15px]"
+              className="kw-btn-ghost min-h-11 !text-body"
             >
               Cancel
             </button>
-            <button type="button" disabled={!w.text.trim() || w.busy} onClick={onSubmit} className="kw-btn-primary min-h-11 !text-[15px]">
+            <button type="button" disabled={!w.text.trim() || w.busy} onClick={onSubmit} className="kw-btn-primary min-h-11 !text-body">
               {w.busy && <Loader2 size={15} aria-hidden="true" className="motion-safe:animate-spin" />}
               {w.editing ? 'Save' : 'Add note'}
             </button>
@@ -1317,16 +1317,16 @@ const SendBar: React.FC<SendBarProps> = ({ bar, setBar, drafts, bot, phone, send
       data-ln-bar={bar.s}
       role="region"
       aria-label="Notes to send"
-      className={`${where} flex flex-wrap items-center gap-x-3 gap-y-2 border-t py-2.5 backdrop-blur ${failed ? 'border-rose-300/35 bg-[#1a1538]/95' : 'border-ink/10 bg-[#1a1538]/95'}`}
+      className={`${where} flex flex-wrap items-center gap-x-3 gap-y-2 border-t py-2.5 backdrop-blur ${failed ? 'border-bad/35 bg-raised/95' : 'border-ink/10 bg-raised/95'}`}
     >
       {bar.s === 'sent' ? (
         <>
           <span className="inline-flex min-w-0 flex-1 items-center gap-2 text-meta text-zinc-200">
-            <Check size={14} aria-hidden="true" className="shrink-0 text-teal-300" />
+            <Check size={14} aria-hidden="true" className="shrink-0 text-ok" />
             {sentLine(bar.n, bar.bot, bar.at)}
           </span>
           {onOpenChat && bar.botId && (
-            <button type="button" onClick={() => onOpenChat(bar.botId!)} className={`inline-flex min-h-8 items-center gap-0.5 rounded text-[12px] font-medium text-info hover:text-sky-200 max-sm:min-h-11 ${RING}`}>
+            <button type="button" onClick={() => onOpenChat(bar.botId!)} className={`inline-flex min-h-8 items-center gap-0.5 rounded text-meta font-medium text-info hover:text-sky-200 max-sm:min-h-11 ${RING}`}>
               Open {bar.bot}’s chat
               <ChevronRight size={14} aria-hidden="true" />
             </button>
@@ -1335,11 +1335,11 @@ const SendBar: React.FC<SendBarProps> = ({ bar, setBar, drafts, bot, phone, send
       ) : bar.s === 'bad' ? (
         <>
           <span data-ln-bad className="inline-flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 text-meta text-zinc-200">
-            <AlertTriangle size={14} aria-hidden="true" className="shrink-0 text-rose-300" />
+            <AlertTriangle size={14} aria-hidden="true" className="shrink-0 text-bad" />
             <span className="min-w-0 [overflow-wrap:anywhere]">{badRecipientNotes(bar.name)}</span>
             {trigger}
           </span>
-          <button type="button" data-ln-send disabled={tooMany} onClick={(e) => onSend(e.currentTarget)} aria-label={sendLabel(drafts, bot)} className={`kw-btn-primary ${phone ? 'min-h-11 !text-[15px]' : ''}`}>
+          <button type="button" data-ln-send disabled={tooMany} onClick={(e) => onSend(e.currentTarget)} aria-label={sendLabel(drafts, bot)} className={`kw-btn-primary ${phone ? 'min-h-11 !text-body' : ''}`}>
             <ArrowUp size={14} aria-hidden="true" />
             {phone ? sendShort(drafts) : sendLabel(drafts, bot)}
           </button>
@@ -1347,7 +1347,7 @@ const SendBar: React.FC<SendBarProps> = ({ bar, setBar, drafts, bot, phone, send
       ) : failed ? (
         <>
           <span className="inline-flex min-w-0 flex-1 items-center gap-2 text-meta text-zinc-200">
-            <AlertTriangle size={14} aria-hidden="true" className="shrink-0 text-rose-300" />
+            <AlertTriangle size={14} aria-hidden="true" className="shrink-0 text-bad" />
             {SEND_FAILED}
           </span>
           <button type="button" onClick={(e) => onSend(e.currentTarget)} className="kw-btn-primary max-sm:min-h-11">
@@ -1400,7 +1400,7 @@ const SendBar: React.FC<SendBarProps> = ({ bar, setBar, drafts, bot, phone, send
                       setMenu(false);
                       setBar({ s: 'confirm' });
                     }}
-                    className={`flex min-h-11 w-full items-center rounded-lg px-3 text-left text-[15px] text-zinc-200 hover:bg-ink/[.06] ${RING}`}
+                    className={`flex min-h-11 w-full items-center rounded-lg px-3 text-left text-body text-zinc-200 hover:bg-ink/[.06] ${RING}`}
                   >
                     Discard all
                   </button>
@@ -1418,7 +1418,7 @@ const SendBar: React.FC<SendBarProps> = ({ bar, setBar, drafts, bot, phone, send
             disabled={bar.s === 'sending' || tooMany}
             onClick={(e) => onSend(e.currentTarget)}
             aria-label={bar.s === 'sending' ? 'Sending…' : sendLabel(drafts, bot)}
-            className={`kw-btn-primary ${phone ? 'min-h-11 !text-[15px]' : ''}`}
+            className={`kw-btn-primary ${phone ? 'min-h-11 !text-body' : ''}`}
           >
             {bar.s === 'sending' ? (
               <>

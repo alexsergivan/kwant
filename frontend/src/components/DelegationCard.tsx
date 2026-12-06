@@ -27,12 +27,12 @@ export interface DelegationCardProps {
 const LONG_RESULT = 1400;
 
 const tone: Record<DelegationStatus, { icon: React.ReactNode; ring: string; text: string }> = {
-  queued: { icon: <Clock size={13} aria-hidden="true" />, ring: 'border-amber-500/30', text: 'text-amber-300' },
+  queued: { icon: <Clock size={13} aria-hidden="true" />, ring: 'border-warn/30', text: 'text-warn' },
   running: { icon: <Loader2 size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />, ring: 'border-sky-500/30', text: 'text-sky-300' },
-  completed: { icon: <CheckCircle2 size={13} aria-hidden="true" />, ring: 'border-teal-400/30', text: 'text-ok' },
-  failed: { icon: <XCircle size={13} aria-hidden="true" />, ring: 'border-rose-500/30', text: 'text-rose-300' },
+  completed: { icon: <CheckCircle2 size={13} aria-hidden="true" />, ring: 'border-ok/30', text: 'text-ok' },
+  failed: { icon: <XCircle size={13} aria-hidden="true" />, ring: 'border-bad/30', text: 'text-bad' },
   cancelled: { icon: <Square size={11} aria-hidden="true" />, ring: 'border-zinc-700', text: 'text-zinc-400' },
-  interrupted: { icon: <AlertTriangle size={13} aria-hidden="true" />, ring: 'border-amber-500/30', text: 'text-amber-300' },
+  interrupted: { icon: <AlertTriangle size={13} aria-hidden="true" />, ring: 'border-warn/30', text: 'text-warn' },
 };
 
 /** 32j: running but waiting on the person: queued's amber, a still hand instead of the spinner. */
@@ -90,12 +90,12 @@ export const DelegationCard: React.FC<DelegationCardProps> = ({ meta, text, mess
         <ModernAvatar role={meta.specialist_name} name={meta.specialist_name} size={34} kwantId={meta.specialist_id || undefined} />
       ) : (
         <div className="w-[34px] h-[34px] flex-shrink-0 rounded-full bg-zinc-900 border border-zinc-800 flex items-center justify-center">
-          <ArrowRightLeft size={15} className="text-amber-300" aria-hidden="true" />
+          <ArrowRightLeft size={15} className="text-warn" aria-hidden="true" />
         </div>
       )}
       <div className={`flex-1 min-w-0 max-w-4xl rounded-2xl rounded-tl-sm border ${t.ring} bg-zinc-900/60 shadow-sm`}>
         <div className="px-4 pt-3 pb-2 flex flex-wrap items-center gap-x-2 gap-y-1">
-          <span className="text-[11px] font-medium text-zinc-400">
+          <span className="text-meta font-medium text-zinc-400">
             {isResult ? 'Result from' : meta.kind === 'delegation_stalled' ? 'Still running at' : 'Delegated to'}{' '}
             <span className="text-zinc-200">{meta.specialist_name}</span>
           </span>
@@ -103,24 +103,24 @@ export const DelegationCard: React.FC<DelegationCardProps> = ({ meta, text, mess
             <span
               data-failover-chip
               title={failoverLabel}
-              className="inline-flex items-center gap-1 min-w-0 max-w-full px-1.5 py-px rounded-md border border-zinc-700/70 bg-zinc-800/40 text-[11px] text-zinc-400"
+              className="inline-flex items-center gap-1 min-w-0 max-w-full px-1.5 py-px rounded-md border border-zinc-700/70 bg-zinc-800/40 text-meta text-zinc-400"
             >
               <Repeat size={10} className="flex-shrink-0" aria-hidden="true" />
               <span aria-hidden="true" className="min-w-0 [overflow-wrap:anywhere]">on {failover.to_name}</span>
               <span className="sr-only">{failoverLabel}</span>
             </span>
           )}
-          <h3 id={headingId} className="basis-full text-sm font-semibold text-zinc-100 break-words">
+          <h3 id={headingId} className="basis-full text-ui font-semibold text-zinc-100 break-words">
             {meta.title}
           </h3>
-          <p className={`basis-full flex items-center gap-1.5 text-[11px] ${t.text}`} role="status" aria-live="polite">
+          <p className={`basis-full flex items-center gap-1.5 text-meta ${t.text}`} role="status" aria-live="polite">
             {t.icon}
             <span className="min-w-0 break-words">{line}</span>
           </p>
         </div>
 
         {isResult ? (
-          <div className="px-4 pb-2 text-sm text-zinc-200 leading-relaxed border-t border-zinc-800/80 pt-3">
+          <div className="px-4 pb-2 text-ui text-zinc-200 leading-relaxed border-t border-zinc-800/80 pt-3">
             <div className={long && !expanded ? 'max-h-72 overflow-hidden relative' : ''}>
               <MarkdownRenderer content={text} />
               {long && !expanded && (
@@ -132,14 +132,14 @@ export const DelegationCard: React.FC<DelegationCardProps> = ({ meta, text, mess
                 type="button"
                 onClick={() => setExpanded((v) => !v)}
                 aria-expanded={expanded}
-                className="mt-1 text-[11px] font-medium text-sky-300 hover:text-sky-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 rounded"
+                className="mt-1 text-meta font-medium text-sky-300 hover:text-sky-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 rounded"
               >
                 {expanded ? 'Show less' : 'Show the whole answer'}
               </button>
             )}
           </div>
         ) : (
-          meta.kind === 'delegation_stalled' && <p className="px-4 pb-2 text-xs text-zinc-400">{text}</p>
+          meta.kind === 'delegation_stalled' && <p className="px-4 pb-2 text-meta text-zinc-400">{text}</p>
         )}
 
         <div className="px-4 pb-3 pt-1 flex flex-wrap items-center gap-2">
@@ -147,7 +147,7 @@ export const DelegationCard: React.FC<DelegationCardProps> = ({ meta, text, mess
             type="button"
             onClick={() => onOpenThread(meta)}
             aria-label={asks ? `Go to ${meta.specialist_name}'s thread` : undefined}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium text-sky-300 bg-sky-500/10 border border-sky-500/30 hover:bg-sky-500/20 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 ${asks ? 'max-sm:min-h-[44px] max-sm:px-3.5' : ''}`}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-meta font-medium text-sky-300 bg-sky-500/10 border border-sky-500/30 hover:bg-sky-500/20 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 ${asks ? 'max-sm:min-h-[44px] max-sm:px-3.5' : ''}`}
           >
             <ExternalLink size={12} aria-hidden="true" />
             {asks ? 'Go to it' : `Open ${meta.specialist_name}'s thread`}
@@ -158,14 +158,14 @@ export const DelegationCard: React.FC<DelegationCardProps> = ({ meta, text, mess
               onClick={stop}
               disabled={stopping}
               aria-label={`Stop “${meta.title}”`}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium text-rose-300 bg-rose-500/10 border border-rose-500/30 hover:bg-rose-500/20 transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-rose-500 ${asks ? 'max-sm:min-h-[44px] max-sm:px-3.5' : ''}`}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-meta font-medium text-bad bg-bad/10 border border-bad/30 hover:bg-bad/20 transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-bad ${asks ? 'max-sm:min-h-[44px] max-sm:px-3.5' : ''}`}
             >
               <Square size={10} fill="currentColor" aria-hidden="true" />
               {stopping ? 'Stopping…' : 'Stop'}
             </button>
           )}
           {error && (
-            <span role="alert" className="text-[11px] text-rose-300">
+            <span role="alert" className="text-meta text-bad">
               {error}
             </span>
           )}
