@@ -24,11 +24,14 @@ export const PREPUSH_STATUSES = ['checking', 'clear', 'blocked', 'failed', 'over
 /** `unknown`: a status this build can't read yet. Shown as a read-only grey line,
  * never dropped, so a card doesn't vanish from the thread when the server learns a new state. */
 export type PrepushStatus = (typeof PREPUSH_STATUSES)[number] | 'unknown';
-export const CHECK_KEYS = ['secrets', 'pkgs', 'tests', 'risk', 'review', 'semgrep'] as const;
+export const CHECK_KEYS = ['secrets', 'pkgs', 'tests', 'risk', 'review', 'semgrep', 'design'] as const;
 export type CheckKey = (typeof CHECK_KEYS)[number];
+/** Rows that never count as required, whatever the server sends (prepush.rs `OPTIONAL_CHECKS`). */
+export const OPTIONAL_CHECKS: readonly CheckKey[] = ['semgrep', 'design'];
 export const CHECK_STATES = ['running', 'pass', 'hit', 'error', 'not_installed'] as const;
 export type CheckState = (typeof CHECK_STATES)[number];
-export type FindingSource = 'review' | 'gitleaks' | 'packages' | 'tamper' | 'semgrep' | 'kwant';
+/** `design`: 0.11 prepush-design-check, AI-design tells on the changed lines (Hallmark sloplint). Never holds a push. */
+export type FindingSource = 'review' | 'gitleaks' | 'packages' | 'tamper' | 'semgrep' | 'design' | 'kwant';
 
 export interface PrepushCheck {
   key: CheckKey;
@@ -92,7 +95,7 @@ export interface PrepushCard {
   updated_at: number | null;
 }
 
-const SOURCES = ['review', 'gitleaks', 'packages', 'tamper', 'semgrep', 'kwant'] as const;
+const SOURCES = ['review', 'gitleaks', 'packages', 'tamper', 'semgrep', 'design', 'kwant'] as const;
 
 function pfinding(v: unknown): PrepushFinding | null {
   if (!isObj(v)) return null;
@@ -117,7 +120,7 @@ function check(v: unknown): PrepushCheck | null {
   const state = CHECK_STATES.find((s) => s === v.state);
   const text = str(v.text, 400);
   if (!key || !state || !text) return null;
-  return { key, state, text, required: v.required !== false && key !== 'semgrep' };
+  return { key, state, text, required: v.required !== false && !OPTIONAL_CHECKS.includes(key) };
 }
 
 function diffstat(v: unknown): PrepushCard['diffstat'] {
@@ -277,6 +280,7 @@ export const CHECK_NAME: Record<CheckKey, string> = {
   risk: 'Risk rules',
   review: 'Fresh-eyes review',
   semgrep: 'Code patterns',
+  design: 'Screen design',
 };
 
 /** Mira's tool line. The review row names the reviewer when the card has one. */
@@ -294,6 +298,8 @@ export function toolLine(key: CheckKey, c: PrepushCard): string {
       return c.reviewer ? (c.reviewer.engine ? `${c.reviewer.name} on ${c.reviewer.engine}` : c.reviewer.name) : 'another bot';
     case 'semgrep':
       return 'semgrep · optional';
+    case 'design':
+      return 'Hallmark sloplint · optional';
   }
 }
 
@@ -305,6 +311,7 @@ export const FOLD_TOOL: Record<CheckKey, string> = {
   risk: 'rules',
   review: 'review',
   semgrep: 'semgrep',
+  design: 'design',
 };
 
 /** The visually hidden word next to each LED (colour is never the only signal). */
@@ -331,6 +338,7 @@ const ROW_SOURCES: Record<CheckKey, FindingSource[]> = {
   risk: [],
   review: ['review'],
   semgrep: ['semgrep'],
+  design: ['design'],
 };
 
 /**
@@ -364,7 +372,8 @@ const sameFinding = (a: PrepushFinding, b: PrepushFinding): boolean =>
  * only when the server lists it in `blockers` (an ERROR rule from the repo's own .semgrep.yml, sent as high).
  */
 export function findingHolds(c: PrepushCard, key: CheckKey, f: PrepushFinding): boolean {
-  if (key === 'risk') return false;
+  // Risk never holds a push, and a design tell is only ever noted (prepush.rs `blockers`)
+  if (key === 'risk' || key === 'design') return false;
   return c.blockers.some((b) => sameFinding(b, f)) || (f.open && (f.severity === 'critical' || f.severity === 'high'));
 }
 

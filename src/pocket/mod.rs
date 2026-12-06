@@ -32,6 +32,7 @@ pub mod queue;
 pub mod quiz_kit;
 pub mod santa;
 pub mod schedule;
+pub mod sockets;
 pub mod split;
 pub mod toolkit;
 pub mod tunnel;
@@ -238,11 +239,23 @@ pub async fn made_with(db: &Database) -> Option<Value> {
 /// The switch as stored now: a missing setting is [`DEFAULT`] (`on`), an unreadable one is off;
 /// `made` also needs `pocket_make`, see [`make_on`].
 pub async fn switch(db: &Database) -> Switch {
+    switch_with(db, make_on(db).await).await
+}
+
+/// `pocket_apps` as stored now, read as if `pocket_make` were `make`.
+async fn switch_with(db: &Database, make: bool) -> Switch {
     match db.get_setting(SETTING).await {
-        Ok(Some(v)) => Switch::parse_with(&v, make_on(db).await),
-        Ok(None) => Switch::parse_with(DEFAULT, make_on(db).await),
+        Ok(Some(v)) => Switch::parse_with(&v, make),
+        Ok(None) => Switch::parse_with(DEFAULT, make),
         Err(_) => Switch::Off,
     }
+}
+
+/// pa12 should-fix #16: `made` is off only because "Make your own" (`pocket_make`) is off:
+/// `pocket_apps` would let it through with `pocket_make` on. The person's made pocket and kit
+/// routes then answer `pocket_make_off` rather than `pocket_apps_off` (host_api::made_refused).
+pub async fn only_make_off(db: &Database) -> bool {
+    !make_on(db).await && switch_with(db, true).await.allows(kits::MADE_ID)
 }
 
 /// `pocket_apps` as `GET /api/settings` shows it: the normal form of what is stored (`on` when
@@ -413,6 +426,8 @@ pub struct Hub {
     snapshots: Mutex<HashMap<String, Arc<Snapshot>>>,
     active: Mutex<HashMap<String, Instant>>,
     pub limits: limits::Limits,
+    /// pa12 #14: open live connections per pocket and per viewer, and their caps.
+    pub sockets: Arc<sockets::Sockets>,
     /// Mirrors the switch for the guest listener's requests (set by [`listener::reconcile`]).
     pub on: AtomicBool,
     pub listener: listener::ListenerSlot,

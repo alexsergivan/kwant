@@ -1,6 +1,6 @@
 // 30z (autonomy/needs-you-only-real-asks/brief.md, Mira's ux-pass-0931 fix #2): one finished routine run must not
-// cry wolf. The sidebar's pinned heading says amber "Needs you · n" with a hand only for real asks (ranks 1–2);
-// with only rank 3–4 rows it is a calm zinc "New · n" with the Inbox icon. The Inbox count folds a routine's run
+// cry wolf. The Needs you row's pill and hand are amber only for real asks (ranks 1–2); with only rank 3–4 rows
+// they are calm zinc (new-look-shell B1 replaced the pinned heading with that one row). The Inbox count folds a routine's run
 // into its review item, as the list does, so the run counts once. Every test here fails on main bd7b7f0b.
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -35,36 +35,38 @@ const render = (attention) => m.renderToStaticMarkup(React.createElement(m.Sideb
   onSelectKwant: noop, onSelectChannel: noop, onSelectTeam: noop, onSummonKwant: noop, onCreateTeam: noop, onOpenInbox: noop, onOpenNeedsYou: noop,
   busyKwants: {}, botStatus: {}, attention,
 }));
-const head = (attention) => new DOMParser().parseFromString(`<body>${render(attention)}</body>`, 'text/html').querySelector('[data-needs-attention] h2');
+// new-look-shell B1: the pinned block is gone; the desktop's one Needs you row says the same thing with its pill.
+const row = (attention, inboxCount = 3) => new DOMParser().parseFromString(`<body>${m.renderToStaticMarkup(React.createElement(m.Sidebar, {
+  space, spaces: [space], onSwitchSpace: noop, onCreateSpace: noop, onOpenSpaceSettings: noop, onOpenArchived: noop, onOpenSearch: noop,
+  kwants, channels: [{ id: 'c1', name: 'general', space_id: 'spc_default' }], teams: [], selectedId: null, isChannel: false,
+  onSelectKwant: noop, onSelectChannel: noop, onSelectTeam: noop, onSummonKwant: noop, onCreateTeam: noop, onOpenInbox: noop, onOpenNeedsYou: noop,
+  busyKwants: {}, botStatus: {}, attention, inboxCount,
+}))}</body>`, 'text/html');
 
 const review = { kwant: kwants[0], rank: 3, line: 'To review: Routine: Morning note', item: away('delegation', 'lin') };
 const finished = { kwant: kwants[2], rank: 4, line: 'Finished: legend', item: away('delegation', 'iri') };
 const ask = { kwant: kwants[1], rank: 1, line: 'Wants your OK', item: away('approval', 'pix', { status: 'waiting' }) };
 
-test('only rank 3–4 pinned: a calm zinc "New · n" with the Inbox icon, no hand, no amber', () => {
-  const h = head([review]);
-  assert.ok(h, 'the block still shows its row');
-  assert.equal(h.textContent, 'New · 1');
-  assert.equal(h.getAttribute('aria-label'), 'New, 1');
-  assert.match(h.getAttribute('class'), /text-zinc-400/);
-  assert.doesNotMatch(h.getAttribute('class'), /amber/);
-  assert.ok(h.querySelector('svg.lucide-inbox'), 'Inbox icon');
-  assert.equal(h.querySelector('svg.lucide-hand'), null, 'no hand');
-  assert.equal(head([review, finished]).textContent, 'New · 2');
+test('only rank 3–4 waiting: the Needs you pill is calm zinc, the hand stays grey, no pinned block', () => {
+  const d = row([review, finished]);
+  const pill = d.querySelector('[data-needs-you-row] [data-inbox-pill]');
+  assert.equal(pill.getAttribute('data-inbox-pill'), 'calm');
+  assert.match(pill.getAttribute('class'), /text-zinc-200/);
+  assert.doesNotMatch(pill.getAttribute('class'), /warn/);
+  assert.match(d.querySelector('[data-needs-you-row] svg.lucide-hand').getAttribute('class'), /text-zinc-500/);
+  assert.equal(d.querySelector('[data-needs-attention]'), null);
 });
 
-test('one real ask turns it amber "Needs you · 1" with the hand; the count is the asks, the rows stay', () => {
-  const html = render([ask, review, finished]);
-  const d = new DOMParser().parseFromString(`<body>${html}</body>`, 'text/html');
-  const h = d.querySelector('[data-needs-attention] h2');
-  assert.equal(h.textContent, 'Needs you · 1');
-  assert.equal(h.getAttribute('aria-label'), 'Needs you, 1');
-  assert.match(h.getAttribute('class'), /text-amber-300/);
-  assert.ok(h.querySelector('svg.lucide-hand'));
-  assert.equal(h.querySelector('svg.lucide-inbox'), null);
-  assert.equal(d.querySelectorAll('[data-pin-row]').length, 3, 'all three rows still pinned');
+test('one real ask turns the pill and the hand amber; the bots keep their own lines', () => {
+  const d = row([ask, review, finished]);
+  const pill = d.querySelector('[data-needs-you-row] [data-inbox-pill]');
+  assert.equal(pill.getAttribute('data-inbox-pill'), 'ask');
+  assert.match(pill.getAttribute('class'), /text-warn/);
+  assert.match(d.querySelector('[data-needs-you-row] svg.lucide-hand').getAttribute('class'), /text-warn/);
+  assert.equal(d.querySelectorAll('[data-pin-row]').length, 0);
+  assert.equal(d.querySelectorAll('[data-bot-row="pix"]').length, 1, 'Pixel is listed once, in its own row');
   // A failed or stuck bot (rank 2) is a real ask too
-  assert.equal(head([{ ...review, rank: 2, line: 'Failed: crawl' }]).textContent, 'Needs you · 1');
+  assert.equal(row([{ ...review, rank: 2, line: 'Failed: crawl' }]).querySelector('[data-inbox-pill]').getAttribute('data-inbox-pill'), 'ask');
 });
 
 // The Inbox after Run now on a read-only routine: its review item and the run it folds. The server's badge is

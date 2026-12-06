@@ -18,8 +18,8 @@ const ToastItem: React.FC<{ toast: Toast; onDismiss: (id: number) => void }> = (
     return () => clearTimeout(t);
   }, [toast.id, onDismiss]);
   return (
-    <div className="kw-toast pointer-events-auto flex items-start gap-2.5 w-full bg-zinc-900/95 border border-zinc-700 rounded-xl px-3 py-2.5 shadow-xl text-xs">
-      <ArrowRightLeft size={14} className="mt-0.5 shrink-0 text-amber-300" aria-hidden="true" />
+    <div className="kw-toast pointer-events-auto flex items-start gap-2.5 w-full bg-zinc-900/95 border border-zinc-700 rounded-xl px-3 py-2.5 shadow-xl text-meta">
+      <ArrowRightLeft size={14} className="mt-0.5 shrink-0 text-warn" aria-hidden="true" />
       <div className="flex-1 min-w-0">
         <p className="font-medium text-zinc-100">{toast.title}</p>
         {toast.detail && <p className="mt-0.5 text-zinc-400">{toast.detail}</p>}
@@ -30,7 +30,7 @@ const ToastItem: React.FC<{ toast: Toast; onDismiss: (id: number) => void }> = (
               toast.action?.onClick();
               onDismiss(toast.id);
             }}
-            className="mt-1.5 px-2 py-0.5 rounded-md text-[11px] font-medium text-sky-300 bg-sky-500/10 border border-sky-500/30 hover:bg-sky-500/20 transition-colors"
+            className="mt-1.5 px-2 py-0.5 rounded-md text-meta font-medium text-sky-300 bg-sky-500/10 border border-sky-500/30 hover:bg-sky-500/20 transition-colors"
           >
             {toast.action.label}
           </button>

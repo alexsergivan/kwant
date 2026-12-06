@@ -21,7 +21,7 @@ interface CodeBlockProps {
   value: string;
 }
 
-/** A block over FOLD_AFTER lines shows its first 16 (max-h-80: 320 px at text-xs leading-relaxed) until opened. */
+/** A block over FOLD_AFTER lines shows its first 16 (max-h-80: 320 px at text-meta leading-relaxed) until opened. */
 const FOLD_AFTER = 20;
 
 const CodeBlock: React.FC<CodeBlockProps> = ({ language, value }) => {
@@ -55,7 +55,7 @@ const CodeBlock: React.FC<CodeBlockProps> = ({ language, value }) => {
 
   return (
     <div className="my-3.5 rounded-xl border border-zinc-800 bg-zinc-950 overflow-hidden shadow-md">
-      <div className="flex items-center justify-between px-3.5 py-1.5 bg-zinc-900/90 border-b border-zinc-800 text-[11px] font-mono text-zinc-400 select-none">
+      <div className="flex items-center justify-between px-3.5 py-1.5 bg-zinc-900/90 border-b border-zinc-800 text-meta font-mono text-zinc-400 select-none">
         <div className="flex items-center gap-1.5">
           <Terminal size={12} className="text-zinc-500" />
           <span>{language || 'text'}</span>
@@ -92,7 +92,7 @@ const CodeBlock: React.FC<CodeBlockProps> = ({ language, value }) => {
           tabIndex={0}
           role="region"
           aria-label={`Code, ${lineCount} line${lineCount === 1 ? '' : 's'}`}
-          className={`p-3.5 overflow-x-auto text-xs font-mono text-zinc-200 leading-relaxed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400${folded ? ' max-h-80 overflow-y-hidden' : ''}`}
+          className={`p-3.5 overflow-x-auto text-meta font-mono text-zinc-200 leading-relaxed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400${folded ? ' max-h-80 overflow-y-hidden' : ''}`}
         >
           <code>{value}</code>
         </pre>
@@ -109,7 +109,7 @@ const CodeBlock: React.FC<CodeBlockProps> = ({ language, value }) => {
             folding.current = open;
             setOpen(!open);
           }}
-          className="flex w-full min-h-[44px] sm:min-h-[32px] items-center justify-center gap-1.5 border-t border-zinc-800 text-[11px] font-mono text-zinc-300 hover:bg-zinc-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sky-400"
+          className="flex w-full min-h-[44px] sm:min-h-[32px] items-center justify-center gap-1.5 border-t border-zinc-800 text-meta font-mono text-zinc-300 hover:bg-zinc-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sky-400"
         >
           <ChevronDown size={12} aria-hidden="true" className={open ? 'rotate-180' : undefined} />
           {open ? 'Show less' : `Show all ${lineCount} lines`}
@@ -133,7 +133,7 @@ const formatTextMentions = (content: React.ReactNode): React.ReactNode => {
       return (
         <span
           key={idx}
-          className="inline-flex items-center px-1.5 py-0.5 mx-0.5 rounded text-sky-400 bg-sky-500/10 font-medium font-mono text-[11px] border border-sky-500/20"
+          className="inline-flex items-center px-1.5 py-0.5 mx-0.5 rounded text-sky-400 bg-sky-500/10 font-medium font-mono text-meta border border-sky-500/20"
         >
           {part}
         </span>
@@ -276,7 +276,7 @@ export const MarkdownRenderer = React.memo(function MarkdownRenderer({
 
   return (
     <ReplyText.Provider value={content}>
-    <div className={`markdown-content text-sm leading-relaxed text-zinc-200 ${className}`}>
+    <div className={`markdown-content text-ui leading-relaxed text-zinc-200 ${className}`}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         urlTransform={urlTransform}
@@ -332,7 +332,7 @@ export const MarkdownRenderer = React.memo(function MarkdownRenderer({
           table: ({ node, children }) => {
             const plain = (
               <ScrollTable>
-                <table className="w-full text-left border-collapse text-xs font-sans">
+                <table className="w-full text-left border-collapse text-meta font-sans">
                   {children}
                 </table>
               </ScrollTable>
@@ -358,34 +358,34 @@ export const MarkdownRenderer = React.memo(function MarkdownRenderer({
             </tr>
           ),
           th: ({ children }) => (
-            <th className="px-3.5 py-2.5 text-xs font-semibold text-zinc-200 whitespace-nowrap">
+            <th className="px-3.5 py-2.5 text-meta font-semibold text-zinc-200 whitespace-nowrap">
               {React.Children.map(children, formatTextMentions)}
             </th>
           ),
           td: ({ children }) => (
-            <td className="px-3.5 py-2.5 text-xs text-zinc-300 leading-relaxed align-top">
+            <td className="px-3.5 py-2.5 text-meta text-zinc-300 leading-relaxed align-top">
               {React.Children.map(children, formatTextMentions)}
             </td>
           ),
 
           // Headings
           h1: ({ children }) => (
-            <h1 className="text-lg font-bold text-zinc-100 mt-5 mb-2.5 pb-1.5 border-b border-zinc-800 flex items-center gap-2">
+            <h1 className="text-title font-bold text-zinc-100 mt-5 mb-2.5 pb-1.5 border-b border-zinc-800 flex items-center gap-2">
               {React.Children.map(children, formatTextMentions)}
             </h1>
           ),
           h2: ({ children }) => (
-            <h2 className="text-base font-semibold text-zinc-100 mt-4 mb-2 pb-1 border-b border-zinc-800/60">
+            <h2 className="text-body font-semibold text-zinc-100 mt-4 mb-2 pb-1 border-b border-zinc-800/60">
               {React.Children.map(children, formatTextMentions)}
             </h2>
           ),
           h3: ({ children }) => (
-            <h3 className="text-sm font-semibold text-zinc-200 mt-3 mb-1.5">
+            <h3 className="text-ui font-semibold text-zinc-200 mt-3 mb-1.5">
               {React.Children.map(children, formatTextMentions)}
             </h3>
           ),
           h4: ({ children }) => (
-            <h4 className="text-xs font-semibold text-zinc-300 mt-2 mb-1 uppercase tracking-wider">
+            <h4 className="text-meta font-semibold text-zinc-300 mt-2 mb-1">
               {React.Children.map(children, formatTextMentions)}
             </h4>
           ),

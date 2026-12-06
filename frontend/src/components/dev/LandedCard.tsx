@@ -59,11 +59,11 @@ export const LandedCard: React.FC<{ card: Landed; reviews?: ReviewCard[]; onOpen
         <Sha sha={card.sha} />
         {pr !== null ? (
           card.links.pr ? (
-            <a href={card.links.pr} target="_blank" rel="noreferrer noopener" aria-label={prName(forge, pr)} className="kw-focus kw-hit rounded font-mono text-[11.5px] text-zinc-400 hover:text-sky-300">
+            <a href={card.links.pr} target="_blank" rel="noreferrer noopener" aria-label={prName(forge, pr)} className="kw-focus kw-hit rounded font-mono text-meta text-zinc-400 hover:text-sky-300">
               {prRef(forge, pr)}
             </a>
           ) : (
-            <span className="font-mono text-[11.5px] text-zinc-400">
+            <span className="font-mono text-meta text-zinc-400">
               <span className="sr-only">{prName(forge, pr)}</span>
               <span aria-hidden="true">{prRef(forge, pr)}</span>
             </span>
@@ -113,8 +113,8 @@ export const LandedCard: React.FC<{ card: Landed; reviews?: ReviewCard[]; onOpen
 
       {card.for_you && (
         <div className="mt-3">
-          <p className="text-2xs font-semibold uppercase tracking-wider text-zinc-400">What changes for you</p>
-          <p className="mt-1 text-body text-zinc-100 [overflow-wrap:anywhere]">{card.for_you}</p>
+          <p className="text-meta font-semibold text-zinc-400">What changes for you</p>
+          <p className="mt-1 text-ui text-zinc-100 [overflow-wrap:anywhere]">{card.for_you}</p>
         </div>
       )}
 
@@ -126,7 +126,7 @@ export const LandedCard: React.FC<{ card: Landed; reviews?: ReviewCard[]; onOpen
             {files.length > 0 && (
               <>
                 <span aria-hidden="true">·</span>
-                <span className="font-mono text-[11.5px]">
+                <span className="font-mono text-meta">
                   {files.length} {files.length === 1 ? 'file' : 'files'}
                 </span>
                 <DiffStat add={add} del={del} />
@@ -139,7 +139,7 @@ export const LandedCard: React.FC<{ card: Landed; reviews?: ReviewCard[]; onOpen
               {files.map((f) => {
                 const Icon = isTest(f.path) ? FlaskConical : FileText;
                 return (
-                  <li key={f.path} className="flex min-w-0 items-start gap-2 font-mono text-[12px] leading-5">
+                  <li key={f.path} className="flex min-w-0 items-start gap-2 font-mono text-meta leading-5">
                     <Icon size={12} className="mt-1 shrink-0 text-zinc-500" aria-hidden="true" />
                     <span className="min-w-0 flex-1 text-zinc-200 [overflow-wrap:anywhere]">{f.path}</span>
                     <DiffStat add={f.add} del={f.del} className="mt-[5px] shrink-0" />
@@ -149,16 +149,16 @@ export const LandedCard: React.FC<{ card: Landed; reviews?: ReviewCard[]; onOpen
             </ul>
           )}
           {card.risk && (
-            <p className="mt-2 text-2xs text-zinc-400">
+            <p className="mt-2 text-meta text-zinc-400">
               Risk reasons: {riskReasons(card.risk).join(' · ')}
             </p>
           )}
-          {card.cut && <p className="mt-1 text-2xs text-zinc-400">{card.cut}</p>}
+          {card.cut && <p className="mt-1 text-meta text-zinc-400">{card.cut}</p>}
         </details>
       )}
 
       {openFollowUps.length > 0 && (
-        <div role="note" className="mt-3 flex items-start gap-2 rounded-xl border border-amber-300/35 bg-amber-300/10 px-3 py-2 text-meta text-zinc-100">
+        <div role="note" className="mt-3 flex items-start gap-2 rounded-xl border border-warn/35 bg-warn/10 px-3 py-2 text-meta text-zinc-100">
           <AlertTriangle size={14} className="mt-0.5 shrink-0 text-warn" aria-hidden="true" />
           <p className="min-w-0 [overflow-wrap:anywhere]">
             <span className="font-semibold text-warn">
@@ -204,7 +204,7 @@ export const LandedCard: React.FC<{ card: Landed; reviews?: ReviewCard[]; onOpen
         {nothingToDo && <span className="text-zinc-400">Nothing to do for you.</span>}
         {findingsOpen > 0 && (
           <span data-findings-open={findingsOpen} className="inline-flex flex-wrap items-center gap-x-1">
-            <span className="font-semibold text-amber-300">
+            <span className="font-semibold text-warn">
               {findingsOpen} {findingsOpen === 1 ? 'finding' : 'findings'} open
             </span>
             <span className="text-zinc-400">in the review</span>
@@ -246,7 +246,7 @@ export const LandedList: React.FC<LandedListProps> = ({ cards, reviews, now = Da
   <div data-dev-landed-list className="dv-rail space-y-3">
     {byDay(cards, now).map((day) => (
       <section key={day.label} aria-label={day.label} className="space-y-3">
-        <h3 className="-ml-[30px] flex items-center gap-2 pt-2 font-mono text-[10.5px] font-semibold uppercase leading-none tracking-[0.06em] text-zinc-400">
+        <h3 className="-ml-[30px] flex items-center gap-2 pt-2 font-mono text-meta font-semibold leading-none text-zinc-400">
           <span data-rail-day className="relative rounded bg-surface-main py-1 pl-0.5 pr-2">{day.label}</span>
           <span aria-hidden="true" className="h-px flex-1 bg-[var(--kw-hairline)]" />
         </h3>

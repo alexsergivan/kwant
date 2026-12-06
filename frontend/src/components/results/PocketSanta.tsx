@@ -448,12 +448,12 @@ export const HowTo: React.FC<{ port: string | null; bot?: string; chat?: string;
         <ChevronDown size={14} aria-hidden="true" className={`transition-transform duration-150 motion-reduce:transition-none ${open ? 'rotate-180' : ''}`} />
       </button>
       {open && (
-        <ol id={id} className="kw-fade-in flex list-decimal flex-col gap-1.5 pl-5 text-[15px] leading-[22px] text-zinc-200 marker:text-zinc-400 sm:text-[13px] sm:leading-5" data-how-to>
+        <ol id={id} className="kw-fade-in flex list-decimal flex-col gap-1.5 pl-5 text-body leading-[22px] text-zinc-200 marker:text-zinc-400 sm:text-ui sm:leading-5" data-how-to>
           {howToSteps(port, bot, chat, last).map((st) => (
             <li key={st.text}>
               {st.text}
               {st.cmd && (
-                <code className="mt-1 block w-fit max-w-full overflow-x-auto whitespace-nowrap rounded-md border border-hairline bg-surface-main px-2 py-1 font-mono text-[13px] text-zinc-100">{st.cmd}</code>
+                <code className="mt-1 block w-fit max-w-full overflow-x-auto whitespace-nowrap rounded-md border border-hairline bg-surface-main px-2 py-1 font-mono text-ui text-zinc-100">{st.cmd}</code>
               )}
             </li>
           ))}
@@ -464,7 +464,7 @@ export const HowTo: React.FC<{ port: string | null; bot?: string; chat?: string;
 };
 
 export const NoQuickLink: React.FC = () => (
-  <p className="text-[13px] leading-5 text-zinc-400 sm:text-meta">A quick link isn't offered: it changes when the Mac restarts, and the link in your chat would break.</p>
+  <p className="text-ui leading-5 text-zinc-400 sm:text-meta">A quick link isn't offered: it changes when the Mac restarts, and the link in your chat would break.</p>
 );
 
 const SantaJoinBox: React.FC<{ block: PocketBlock; s: SantaInfo }> = ({ block, s }) => {
@@ -493,7 +493,7 @@ const SantaJoinBox: React.FC<{ block: PocketBlock; s: SantaInfo }> = ({ block, s
         </div>
       ) : null}
       <div className="flex min-w-0 flex-1 flex-col gap-2.5">
-        <div id={labelId} className="text-[13px] font-semibold text-zinc-200 sm:text-meta">
+        <div id={labelId} className="text-ui font-semibold text-zinc-200 sm:text-meta">
           How people join
         </div>
         {anywhere ? (
@@ -522,38 +522,38 @@ const SantaJoinBox: React.FC<{ block: PocketBlock; s: SantaInfo }> = ({ block, s
               })}
             </div>
             {mode === 'anywhere' ? (
-              <p className="text-[15px] leading-[22px] text-zinc-100 sm:text-body">
+              <p className="text-body leading-[22px] text-zinc-100 sm:text-ui">
                 {join?.anywhere_kind === 'https' ? 'Uses your own https address.' : "Uses your Mac's Tailscale Funnel address."} It stays the same, so the link can sit in the family chat for
                 weeks. No app, no account.
               </p>
             ) : onlyHere ? (
-              <p className="text-[15px] leading-[22px] text-zinc-100 sm:text-body" data-no-link="this-computer-only">
+              <p className="text-body leading-[22px] text-zinc-100 sm:text-ui" data-no-link="this-computer-only">
                 {THIS_COMPUTER_WIFI_LINE} Send the From anywhere link instead: it works on Wi-Fi too.
               </p>
             ) : (
-              <p className="text-[15px] leading-[22px] text-zinc-100 sm:text-body">People on your Wi-Fi open the page; anyone else can't reach it. Pick From anywhere for the family chat.</p>
+              <p className="text-body leading-[22px] text-zinc-100 sm:text-ui">People on your Wi-Fi open the page; anyone else can't reach it. Pick From anywhere for the family chat.</p>
             )}
-            <p className="text-[13px] leading-5 text-zinc-400 sm:text-meta">Works while this Mac is on. When it sleeps, the page says so and tries again by itself; nothing is lost.</p>
-            {url ? <LinkField url={url} /> : onlyHere ? null : <p className="text-[13px] leading-5 text-zinc-400 sm:text-meta">Your box hasn't said its Wi-Fi address yet.</p>}
+            <p className="text-ui leading-5 text-zinc-400 sm:text-meta">Works while this Mac is on. When it sleeps, the page says so and tries again by itself; nothing is lost.</p>
+            {url ? <LinkField url={url} /> : onlyHere ? null : <p className="text-ui leading-5 text-zinc-400 sm:text-meta">Your box hasn't said its Wi-Fi address yet.</p>}
           </>
         ) : (
           <>
             {join?.wifi_url ? (
-              <p className="flex items-start gap-2 text-[15px] leading-[22px] text-zinc-200 sm:text-[13px] sm:leading-5">
+              <p className="flex items-start gap-2 text-body leading-[22px] text-zinc-200 sm:text-ui sm:leading-5">
                 <Wifi size={15} className={`${ICON} text-sky-300`} aria-hidden="true" />
                 <span>
                   <strong className="font-semibold text-zinc-50">Same Wi-Fi only, for now.</strong> People on your Wi-Fi open the page; anyone else can't reach it.
                 </span>
               </p>
             ) : onlyHere ? (
-              <p className="flex items-start gap-2 text-[15px] leading-[22px] text-zinc-200 sm:text-[13px] sm:leading-5" data-no-link="this-computer-only">
+              <p className="flex items-start gap-2 text-body leading-[22px] text-zinc-200 sm:text-ui sm:leading-5" data-no-link="this-computer-only">
                 <WifiOff size={15} className={`${ICON} text-zinc-500`} aria-hidden="true" />
                 <span>
                   <strong className="font-semibold text-zinc-50">Only this Mac can open the page right now.</strong> {THIS_COMPUTER_WIFI_LINE}
                 </span>
               </p>
             ) : (
-              <p className="flex items-start gap-2 text-[15px] leading-[22px] text-zinc-200 sm:text-[13px] sm:leading-5" data-no-link>
+              <p className="flex items-start gap-2 text-body leading-[22px] text-zinc-200 sm:text-ui sm:leading-5" data-no-link>
                 <Wifi size={15} className={`${ICON} text-zinc-500`} aria-hidden="true" />
                 <span>
                   <strong className="font-semibold text-zinc-50">Only this Mac can open the page right now.</strong> Phones need an address they can reach.
@@ -561,7 +561,7 @@ const SantaJoinBox: React.FC<{ block: PocketBlock; s: SantaInfo }> = ({ block, s
               </p>
             )}
             <div className="flex flex-col gap-2.5 rounded-xl border border-hairline bg-surface-rail/60 p-3" data-callout="no-stable-address">
-              <p className="flex items-start gap-2 text-[15px] leading-[22px] text-zinc-200 sm:text-[13px] sm:leading-5">
+              <p className="flex items-start gap-2 text-body leading-[22px] text-zinc-200 sm:text-ui sm:leading-5">
                 <Info size={15} className={`${ICON} text-zinc-400`} aria-hidden="true" />
                 {onlyHere ? (
                   <span data-stays-line>{SANTA_STAYS_LINE} Funnel is free and takes about 5 minutes.</span>
@@ -612,7 +612,7 @@ const SantaCompactJoin: React.FC<{ block: PocketBlock; s: SantaInfo }> = ({ bloc
     <div className="flex items-center gap-3.5 rounded-2xl border border-sky-800/70 bg-surface-rail/40 p-3.5" data-join="compact">
       <Qr url={url} size="compact" name={block.name} />
       <div className="flex min-w-0 flex-1 flex-col gap-2">
-        <p className="flex items-start gap-1.5 text-[13px] leading-5 text-zinc-300 sm:text-meta">
+        <p className="flex items-start gap-1.5 text-ui leading-5 text-zinc-300 sm:text-meta">
           <Icon size={14} className="mt-0.5 shrink-0 text-sky-300" aria-hidden="true" />
           Same link for the whole month. Lost it? Scan again, then type your name and PIN.
         </p>
@@ -651,11 +651,11 @@ const CodeBox: React.FC<{ name: string; code: ResetCode; onDone: () => void }> =
   };
   return (
     <div className="kw-fade-in flex flex-col gap-3 rounded-xl border border-sky-700 bg-sky-500/[0.06] p-3.5" role="group" aria-label={`${name}'s one-time code`} data-reset-code>
-      <p className="text-[15px] font-semibold text-zinc-50 sm:text-body">{name}'s one-time code</p>
-      <span className="self-start rounded-lg border border-dashed border-sky-500 px-3.5 py-1.5 font-mono text-[28px] font-bold leading-9 tracking-[0.2em] text-zinc-50" data-code>
+      <p className="text-body font-semibold text-zinc-50 sm:text-ui">{name}'s one-time code</p>
+      <span className="self-start rounded-lg border border-dashed border-sky-500 px-3.5 py-1.5 font-mono text-display font-bold leading-9 tracking-[0.2em] text-zinc-50" data-code>
         {code.code}
       </span>
-      <p className="text-[15px] leading-[22px] text-zinc-300 sm:text-[13px] sm:leading-5">
+      <p className="text-body leading-[22px] text-zinc-300 sm:text-ui sm:leading-5">
         Send it to {name} yourself. It works once, {expiryText(code.expires_at)}. On the page, {name} types the name "{name}", this code, then a new PIN.
       </p>
       <div className="flex flex-wrap items-center gap-2">
@@ -663,7 +663,7 @@ const CodeBox: React.FC<{ name: string; code: ResetCode; onDone: () => void }> =
           {copied === 'yes' ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
           <span aria-live="polite">{copied === 'yes' ? 'Copied' : copied === 'failed' ? "Couldn't copy" : 'Copy code'}</span>
         </button>
-        <button ref={done} type="button" onClick={onDone} className={`inline-flex items-center justify-center rounded-xl px-3 font-semibold text-sky-300 hover:bg-white/[0.04] kw-focus ${BTN}`} data-action="code-done">
+        <button ref={done} type="button" onClick={onDone} className={`inline-flex items-center justify-center rounded-xl px-3 font-semibold text-sky-300 hover:bg-ink/[0.04] kw-focus ${BTN}`} data-action="code-done">
           Done
         </button>
       </div>
@@ -679,17 +679,17 @@ const PersonConfirm: React.FC<{ p: SantaPerson; kind: 'reset' | 'remove'; busy: 
       role="alertdialog"
       aria-label={kind === 'reset' ? `Reset ${p.name}'s PIN?` : `Remove ${p.name}?`}
       onKeyDown={(e) => e.key === 'Escape' && !busy && onNo()}
-      className={`kw-fade-in flex flex-col gap-3 rounded-xl border p-3.5 ${kind === 'remove' ? 'border-rose-300/35 bg-rose-300/[0.06]' : 'border-sky-700 bg-sky-500/[0.06]'}`}
+      className={`kw-fade-in flex flex-col gap-3 rounded-xl border p-3.5 ${kind === 'remove' ? 'border-bad/35 bg-bad/[0.06]' : 'border-sky-700 bg-sky-500/[0.06]'}`}
       data-confirm={kind}
     >
-      <p className="text-[15px] font-semibold text-zinc-50 sm:text-body">{kind === 'reset' ? `Reset ${p.name}'s PIN?` : `Remove ${p.name}?`}</p>
-      <p className="text-[15px] leading-[22px] text-zinc-300 sm:text-[13px] sm:leading-5">
+      <p className="text-body font-semibold text-zinc-50 sm:text-ui">{kind === 'reset' ? `Reset ${p.name}'s PIN?` : `Remove ${p.name}?`}</p>
+      <p className="text-body leading-[22px] text-zinc-300 sm:text-ui sm:leading-5">
         {kind === 'reset'
           ? `${p.name} gets a one-time code to pick a new PIN. ${p.name}'s match, wish list and questions stay as they are. You won't see any of them. The old PIN stops working, and ${p.name}'s page says you reset it.`
           : `${p.name} leaves before the draw and can't join again with this name. Nothing is drawn yet, so nobody's match changes.`}
       </p>
       {error && (
-        <p role="alert" className="flex items-start gap-2 text-[15px] text-bad sm:text-[13px]">
+        <p role="alert" className="flex items-start gap-2 text-body text-bad sm:text-ui">
           <AlertTriangle size={15} className={ICON} aria-hidden="true" />
           {error}
         </p>
@@ -703,7 +703,7 @@ const PersonConfirm: React.FC<{ p: SantaPerson; kind: 'reset' | 'remove'; busy: 
           className={
             kind === 'reset'
               ? `${PRIMARY} disabled:opacity-60`
-              : `inline-flex items-center justify-center gap-1.5 rounded-xl bg-rose-600 px-3.5 font-semibold text-white hover:bg-rose-700 disabled:opacity-60 kw-focus ${BTN}`
+              : `inline-flex items-center justify-center gap-1.5 rounded-xl bg-bad-soft px-3.5 font-semibold text-bad hover:bg-bad/25 disabled:opacity-60 kw-focus ${BTN}`
           }
           data-action={kind === 'reset' ? 'reset-yes' : 'remove-yes'}
         >
@@ -790,31 +790,31 @@ export const PeoplePanel: React.FC<{
   return (
     <section ref={panelRef} className="rounded-2xl border border-hairline-strong bg-surface-rail/40" aria-label="People and PINs" data-people>
       <header className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 border-b border-hairline px-3.5 py-2.5">
-        <h4 className="text-[15px] font-semibold text-zinc-100 sm:text-meta">
+        <h4 className="text-body font-semibold text-zinc-100 sm:text-meta">
           People and PINs · {num(people.length)}
         </h4>
-        <span className="text-[13px] font-medium text-zinc-400 sm:text-2xs">Matches never show here</span>
+        <span className="text-ui font-medium text-zinc-400 sm:text-meta">Matches never show here</span>
       </header>
       {note && (
-        <p role="status" className="flex items-start gap-2 border-b border-hairline px-3.5 py-2 text-[15px] text-ok sm:text-[13px]">
+        <p role="status" className="flex items-start gap-2 border-b border-hairline px-3.5 py-2 text-body text-ok sm:text-ui">
           <Check size={15} className={ICON} aria-hidden="true" />
           {note}
         </p>
       )}
       {people.length === 0 ? (
-        <p className="px-3.5 py-3 text-[15px] text-zinc-400 sm:text-[13px]">Nobody has joined yet. Copy the invite to the family chat.</p>
+        <p className="px-3.5 py-3 text-body text-zinc-400 sm:text-ui">Nobody has joined yet. Copy the invite to the family chat.</p>
       ) : (
         <ul>
           {people.map((p) => {
             const open = step?.id === p.id;
             return (
-              <li key={p.id} className={`border-b border-hairline last:rounded-b-2xl last:border-b-0 ${open ? 'bg-white/[0.03]' : ''}`} data-person={p.name}>
+              <li key={p.id} className={`border-b border-hairline last:rounded-b-2xl last:border-b-0 ${open ? 'bg-ink/[0.03]' : ''}`} data-person={p.name}>
                 <div className="relative flex min-h-[56px] items-center gap-3 px-3.5 sm:min-h-[48px]">
                   <GuestCreature avatar={p.avatar} size={24} />
                   {/* Phone: the status sits under the name, so a long status never squeezes the name out. */}
                   <span className="flex min-w-0 flex-1 flex-col py-1.5 sm:flex-row sm:items-center sm:gap-3 sm:py-0">
-                    <span className="min-w-0 truncate text-[15px] font-semibold text-zinc-100 sm:flex-1 sm:text-body">{p.name}</span>
-                    <span className={`text-[13px] sm:shrink-0 sm:text-2xs ${p.locked ? 'text-zinc-200' : 'text-zinc-400'}`} data-status>
+                    <span className="min-w-0 truncate text-body font-semibold text-zinc-100 sm:flex-1 sm:text-ui">{p.name}</span>
+                    <span className={`text-ui sm:shrink-0 sm:text-meta ${p.locked ? 'text-zinc-200' : 'text-zinc-400'}`} data-status>
                       {statusText(p, s.phase)}
                     </span>
                   </span>
@@ -825,7 +825,7 @@ export const PeoplePanel: React.FC<{
                     aria-expanded={open && step?.kind === 'menu'}
                     data-person-menu={p.id}
                     onClick={() => setStep(open && step?.kind === 'menu' ? null : { id: p.id, kind: 'menu' })}
-                    className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-zinc-300 hover:bg-white/[0.05] kw-focus sm:h-9 sm:w-9 ${open ? 'border border-hairline-strong' : ''}`}
+                    className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-zinc-300 hover:bg-ink/[0.05] kw-focus sm:h-9 sm:w-9 ${open ? 'border border-hairline-strong' : ''}`}
                   >
                     <Ellipsis size={16} aria-hidden="true" />
                   </button>
@@ -837,12 +837,12 @@ export const PeoplePanel: React.FC<{
                       onKeyDown={(e) => menuKeys(e, p.id)}
                       className="kw-fade-in absolute right-3 top-[calc(100%-4px)] z-10 flex min-w-[180px] flex-col rounded-xl border border-hairline-strong bg-surface-raised p-1 shadow-card"
                     >
-                      <button type="button" role="menuitem" onClick={() => setStep({ id: p.id, kind: 'reset' })} className="flex min-h-[44px] items-center gap-2 rounded-lg px-3 text-left text-[15px] text-zinc-100 hover:bg-white/[0.05] kw-focus sm:min-h-[36px] sm:text-meta">
+                      <button type="button" role="menuitem" onClick={() => setStep({ id: p.id, kind: 'reset' })} className="flex min-h-[44px] items-center gap-2 rounded-lg px-3 text-left text-body text-zinc-100 hover:bg-ink/[0.05] kw-focus sm:min-h-[36px] sm:text-meta">
                         <KeyRound size={14} aria-hidden="true" />
                         Reset PIN
                       </button>
                       {canRemove ? (
-                        <button type="button" role="menuitem" onClick={() => setStep({ id: p.id, kind: 'remove' })} className="flex min-h-[44px] items-center gap-2 rounded-lg px-3 text-left text-[15px] text-bad hover:bg-rose-300/10 kw-focus sm:min-h-[36px] sm:text-meta">
+                        <button type="button" role="menuitem" onClick={() => setStep({ id: p.id, kind: 'remove' })} className="flex min-h-[44px] items-center gap-2 rounded-lg px-3 text-left text-body text-bad hover:bg-bad/10 kw-focus sm:min-h-[36px] sm:text-meta">
                           <UserMinus size={14} aria-hidden="true" />
                           Remove
                         </button>
@@ -853,7 +853,7 @@ export const PeoplePanel: React.FC<{
                           aria-disabled="true"
                           title="Only before the draw: after it, removing someone would change a match."
                           onClick={(e) => e.preventDefault()}
-                          className={`flex min-h-[44px] items-center gap-2 rounded-lg px-3 text-left text-[15px] text-zinc-300 kw-focus sm:min-h-[36px] sm:text-meta ${LATER_CLS}`}
+                          className={`flex min-h-[44px] items-center gap-2 rounded-lg px-3 text-left text-body text-zinc-300 kw-focus sm:min-h-[36px] sm:text-meta ${LATER_CLS}`}
                         >
                           <UserMinus size={14} aria-hidden="true" />
                           Remove (before the draw only)
@@ -896,7 +896,7 @@ const CreatureStack: React.FC<{ people: SantaPerson[] }> = ({ people }) =>
   ) : null;
 
 const PairChip: React.FC<{ pair: [string, string] }> = ({ pair }) => (
-  <span className="inline-flex min-h-[32px] items-center gap-1.5 rounded-full border border-hairline-strong bg-surface-rail px-2.5 text-[13px] font-semibold text-zinc-100 sm:min-h-[28px] sm:text-meta">
+  <span className="inline-flex min-h-[32px] items-center gap-1.5 rounded-full border border-hairline-strong bg-surface-rail px-2.5 text-ui font-semibold text-zinc-100 sm:min-h-[28px] sm:text-meta">
     {pair[0]}
     <X size={12} className="text-zinc-400" aria-label="kept apart from" />
     {pair[1]}
@@ -912,7 +912,7 @@ const SantaBody: React.FC<{ block: PocketBlock; s: SantaInfo; ask: (t: string) =
         <>
           <ul className="flex flex-col gap-2">
             <li className="flex flex-col gap-2">
-              <span className="flex items-start gap-2 text-[15px] leading-[22px] text-zinc-200 sm:text-[13px] sm:leading-5">
+              <span className="flex items-start gap-2 text-body leading-[22px] text-zinc-200 sm:text-ui sm:leading-5">
                 <Users size={15} className={`${ICON} text-sky-300`} aria-hidden="true" />
                 <span className="min-w-0 flex-1">
                   <strong className="font-semibold text-zinc-50">{joinedOf ?? num(s.joined)}</strong> joined
@@ -923,7 +923,7 @@ const SantaBody: React.FC<{ block: PocketBlock; s: SantaInfo; ask: (t: string) =
               {s.expected ? <Bar value={s.joined / s.expected} label={`${s.joined} of ${s.expected} joined`} /> : null}
             </li>
             {s.draw_rule && <Row icon={<Shuffle size={15} />}>The draw: {s.draw_rule}.</Row>}
-            <li className="flex flex-wrap items-center gap-2 text-[15px] leading-[22px] text-zinc-200 sm:text-[13px] sm:leading-5" data-kept-apart>
+            <li className="flex flex-wrap items-center gap-2 text-body leading-[22px] text-zinc-200 sm:text-ui sm:leading-5" data-kept-apart>
               <span className="flex items-center gap-2 sm:flex-1">
                 <HeartCrack size={15} className="shrink-0 text-sky-300" aria-hidden="true" />
                 {s.keep_apart.length > 0 ? 'Kept apart:' : 'Nobody is kept apart yet.'}
@@ -936,7 +936,7 @@ const SantaBody: React.FC<{ block: PocketBlock; s: SantaInfo; ask: (t: string) =
                 <button
                   type="button"
                   onClick={() => ask(`In ${block.name}, keep  and  apart in the draw`)}
-                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg px-2 text-[15px] font-semibold text-sky-300 hover:bg-white/[0.04] kw-focus sm:min-h-[28px] sm:text-meta"
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg px-2 text-body font-semibold text-sky-300 hover:bg-ink/[0.04] kw-focus sm:min-h-[28px] sm:text-meta"
                   data-action="add-pair"
                 >
                   <Plus size={14} aria-hidden="true" />
@@ -979,7 +979,7 @@ const SantaBody: React.FC<{ block: PocketBlock; s: SantaInfo; ask: (t: string) =
             )}
             {readyOf && (
               <li className="flex flex-col gap-2">
-                <span className="flex items-start gap-2 text-[15px] leading-[22px] text-zinc-200 sm:text-[13px] sm:leading-5">
+                <span className="flex items-start gap-2 text-body leading-[22px] text-zinc-200 sm:text-ui sm:leading-5">
                   <Gift size={15} className={`${ICON} text-sky-300`} aria-hidden="true" />
                   <span>
                     <strong className="font-semibold text-zinc-50">{readyOf}</strong> gifts ready
@@ -1003,7 +1003,7 @@ const SantaBody: React.FC<{ block: PocketBlock; s: SantaInfo; ask: (t: string) =
         <ul className="flex flex-col gap-2">
           {readyOf && (
             <li className="flex flex-col gap-2">
-              <span className="flex items-start gap-2 text-[15px] leading-[22px] text-zinc-200 sm:text-[13px] sm:leading-5">
+              <span className="flex items-start gap-2 text-body leading-[22px] text-zinc-200 sm:text-ui sm:leading-5">
                 <Gift size={15} className={`${ICON} text-sky-300`} aria-hidden="true" />
                 <span className="min-w-0 flex-1">
                   <strong className="font-semibold text-zinc-50">{readyOf}</strong> gifts ready{all ? ': every Santa ticked it' : ''}
@@ -1073,10 +1073,10 @@ const SantaConfirm: React.FC<{ block: PocketBlock; s: SantaInfo; kind: SantaConf
       role="alertdialog"
       aria-label={c.q(block.name)}
       onKeyDown={(e) => e.key === 'Escape' && !busy && onNo()}
-      className={`kw-fade-in flex flex-col gap-3 rounded-xl border p-3.5 ${c.danger ? 'border-rose-300/35 bg-rose-300/[0.06]' : 'border-sky-700 bg-sky-500/[0.06]'}`}
+      className={`kw-fade-in flex flex-col gap-3 rounded-xl border p-3.5 ${c.danger ? 'border-bad/35 bg-bad/[0.06]' : 'border-sky-700 bg-sky-500/[0.06]'}`}
       data-confirm={kind}
     >
-      <p className="text-[15px] leading-[22px] text-zinc-100 sm:text-body">
+      <p className="text-body leading-[22px] text-zinc-100 sm:text-ui">
         <strong className="font-semibold">{c.q(block.name)}</strong> {c.text(block, s)}
       </p>
       <div className="grid grid-cols-1 gap-2 sm:flex sm:flex-wrap">
@@ -1085,7 +1085,7 @@ const SantaConfirm: React.FC<{ block: PocketBlock; s: SantaInfo; kind: SantaConf
           type="button"
           onClick={onYes}
           disabled={busy}
-          className={c.danger ? `inline-flex items-center justify-center gap-1.5 rounded-xl bg-rose-600 px-3.5 font-semibold text-white hover:bg-rose-700 disabled:opacity-60 kw-focus ${BTN}` : `${PRIMARY} disabled:opacity-60`}
+          className={c.danger ? `inline-flex items-center justify-center gap-1.5 rounded-xl bg-bad-soft px-3.5 font-semibold text-bad hover:bg-bad/25 disabled:opacity-60 kw-focus ${BTN}` : `${PRIMARY} disabled:opacity-60`}
           data-action={`${kind}-yes`}
         >
           {busy && <Loader2 size={14} className="motion-safe:animate-spin" aria-hidden="true" />}
@@ -1247,7 +1247,7 @@ const SantaActions: React.FC<{
           <button
             type="button"
             onClick={() => onConfirm('delete')}
-            className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-3 font-medium text-zinc-300 hover:bg-white/[0.04] hover:text-zinc-100 kw-focus ${BTN} col-span-2 sm:ml-auto`}
+            className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-3 font-medium text-zinc-300 hover:bg-ink/[0.04] hover:text-zinc-100 kw-focus ${BTN} col-span-2 sm:ml-auto`}
             data-action="delete"
           >
             <Trash2 size={14} aria-hidden="true" />
@@ -1384,9 +1384,9 @@ export const SantaCard: React.FC<{ block: PocketBlock; ask: (t: string) => void 
           <GiftGlyph />
         </span>
         <div className="min-w-0 flex-1">
-          <div className="text-2xs font-semibold text-sky-300">Pocket app · Secret Santa</div>
-          <h3 className="text-[20px] font-bold leading-[26px] text-zinc-50 sm:text-[19px]">{block.name}</h3>
-          {block.when && <p className="text-[15px] text-zinc-300 sm:text-[13px]">{block.when}</p>}
+          <div className="text-meta font-semibold text-sky-300">Pocket app · Secret Santa</div>
+          <h3 className="text-title font-bold leading-[26px] text-zinc-50 sm:text-title">{block.name}</h3>
+          {block.when && <p className="text-body text-zinc-300 sm:text-ui">{block.when}</p>}
           {/* Phone: the chip sits under the "when" line, so the title doesn't squeeze. */}
           <span className="mt-1.5 block sm:hidden">
             <SantaChip s={shown} />
@@ -1400,13 +1400,13 @@ export const SantaCard: React.FC<{ block: PocketBlock; ask: (t: string) => void 
         {!gone && <SantaBody block={block} s={s} ask={ask} closed={closed} />}
         {showsPeople && <PeoplePanel block={block} s={s} onRead={fromPeople} onReset={onReset} />}
         {gone ? (
-          <p role="status" className="flex items-start gap-2 text-[15px] text-zinc-300 sm:text-[13px]" data-done="gone">
+          <p role="status" className="flex items-start gap-2 text-body text-zinc-300 sm:text-ui" data-done="gone">
             <Info size={15} className={ICON} aria-hidden="true" />
             {SANTA_GONE_TEXT}
           </p>
         ) : null}
         {done && !gone ? (
-          <p role="status" className={`flex items-start gap-2 text-[15px] sm:text-[13px] ${done.kind === 'ok' ? 'text-ok' : 'text-bad'}`} data-done={done.kind}>
+          <p role="status" className={`flex items-start gap-2 text-body sm:text-ui ${done.kind === 'ok' ? 'text-ok' : 'text-bad'}`} data-done={done.kind}>
             {done.kind === 'ok' ? <Check size={15} className={ICON} aria-hidden="true" /> : <AlertTriangle size={15} className={ICON} aria-hidden="true" />}
             {done.text}
           </p>

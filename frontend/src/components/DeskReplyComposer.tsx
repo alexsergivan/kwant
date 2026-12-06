@@ -102,12 +102,12 @@ export function useDeskThread(guest: DeskGuest | null, messageCount: number): De
 /** One line the host sent the guest, on the host's side of the thread. */
 export const DeskSentRow: React.FC<{ line: DeskSentLine; guestName: string }> = ({ line, guestName }) => (
   <div className="w-full max-w-5xl ml-auto flex flex-col items-end gap-1.5" data-desk-sent={line.sending ? 'sending' : 'sent'}>
-    <div className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-400">
+    <div className="flex items-center gap-1.5 text-meta font-medium text-zinc-400">
       <Send size={11} aria-hidden="true" className="text-info" />
       <span>{line.sending ? `Sending to ${guestName}…` : sentLabel(guestName, line.at)}</span>
     </div>
     <div
-      className={`max-w-[85%] sm:max-w-2xl px-3.5 py-3 sm:px-5 sm:py-4 rounded-2xl rounded-tr-sm border border-sky-700/50 bg-sky-950/40 text-sm leading-relaxed text-zinc-100 whitespace-pre-wrap break-words shadow-sm${
+      className={`max-w-[85%] sm:max-w-2xl px-3.5 py-3 sm:px-5 sm:py-4 rounded-2xl rounded-tr-sm border border-sky-700/50 bg-sky-950/40 text-ui leading-relaxed text-zinc-100 whitespace-pre-wrap break-words shadow-sm${
         line.sending ? ' opacity-70' : ''
       }`}
     >
@@ -141,7 +141,7 @@ export const DeskReplyComposer: React.FC<{ guest: DeskGuest; bot: string; desk: 
   if (desk.gone || !guest.code || !guest.guestId) {
     const words = desk.gone === 'left' ? `${name} has left this desk, so a reply can’t reach them.` : desk.gone === 'ended' ? 'This desk has ended, so a reply can’t reach the guest.' : `Replies open once ${name}’s message is here.`;
     return (
-      <p className="max-w-4xl mx-auto flex items-center gap-2 px-3 py-3 rounded-2xl border border-hairline bg-surface-raised text-sm text-zinc-400" data-desk-composer="closed" role="status">
+      <p className="max-w-4xl mx-auto flex items-center gap-2 px-3 py-3 rounded-2xl border border-hairline bg-surface-raised text-ui text-zinc-400" data-desk-composer="closed" role="status">
         <CircleSlash size={14} aria-hidden="true" className="shrink-0" />
         <span className="min-w-0">{words}</span>
       </p>
@@ -187,7 +187,7 @@ export const DeskReplyComposer: React.FC<{ guest: DeskGuest; bot: string; desk: 
           aria-label={`Reply to ${name}`}
           aria-describedby={desk.error ? 'kw-desk-reply-note kw-desk-reply-error' : 'kw-desk-reply-note'}
           aria-invalid={desk.error ? true : undefined}
-          className={`flex-1 min-w-0 resize-none bg-transparent px-2.5 py-2 ${phone ? 'text-base' : 'text-sm'} leading-6 text-zinc-100 placeholder:text-zinc-400 focus:outline-none`}
+          className={`flex-1 min-w-0 resize-none bg-transparent px-2.5 py-2 ${phone ? 'text-body' : 'text-ui'} leading-6 text-zinc-100 placeholder:text-zinc-400 focus:outline-none`}
         />
         <button
           type="submit"
@@ -202,7 +202,7 @@ export const DeskReplyComposer: React.FC<{ guest: DeskGuest; bot: string; desk: 
         </button>
       </form>
       {desk.error && (
-        <p id="kw-desk-reply-error" role="alert" className="mt-1.5 px-1 text-meta text-rose-300" data-desk-error="">
+        <p id="kw-desk-reply-error" role="alert" className="mt-1.5 px-1 text-meta text-bad" data-desk-error="">
           {desk.error}
         </p>
       )}

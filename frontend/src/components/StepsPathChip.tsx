@@ -134,7 +134,7 @@ const ChipAndMenu: React.FC<{
           className={`absolute bottom-full mb-2 z-40 ${phone ? 'w-[min(358px,calc(100vw-16px))]' : 'w-[340px]'} left-0 rounded-2xl border border-hairline-strong bg-surface-overlay shadow-card p-1.5 text-left animate-[kw-chip-fade_120ms_ease-out] motion-reduce:animate-none`}
           data-steps-menu=""
         >
-          <p id={titleId} className="px-2.5 pt-1.5 pb-1 text-[11px] font-semibold uppercase tracking-[0.08em] text-zinc-400">
+          <p id={titleId} className="px-2.5 pt-1.5 pb-1 text-meta font-semibold text-zinc-400">
             {STEPS_TITLE}
           </p>
           {rows.map((r) => {
@@ -157,7 +157,7 @@ const ChipAndMenu: React.FC<{
                   {on && <Check size={14} strokeWidth={2.4} />}
                 </span>
                 <span className="min-w-0">
-                  <span className="block text-body font-semibold text-zinc-100">{r.title}</span>
+                  <span className="block text-ui font-semibold text-zinc-100">{r.title}</span>
                   <span className="block text-meta text-zinc-400">{r.body}</span>
                 </span>
               </button>
