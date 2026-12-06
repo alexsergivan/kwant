@@ -185,7 +185,7 @@ HUF, JPY, CAD or AUD), {\"type\": \"people\", \"max\": 1-60} (players picked fro
   answer {\"collection\": c, \"against\": \"secrets.<group>\"}: guesses checked against a secret group; c has write server, read mine \
 and a text field \"text\" (plus an int field \"q\", min 0, max items-1, when the group has more than one item).
   reveal {\"secrets\": [groups], \"collections\": [after_reveal collections]}. timer {\"seconds\": 5-3600}. turns {\"order\": \"join\" \
-or \"shuffled\"}. draw {} (each guest draws another guest; needs 3 guests).
+or \"shuffled\"}; add \"gate\": true to let only the player whose turn it is put, answer or vote. draw {} (each guest draws another guest; needs 3 guests).
   split {\"collection\": c}: shared costs. Usually remix the split kit instead; use this only inside a bigger custom app. c has write \
 server, read everyone and the fields \"amount\" (money), \"paid_by\" (people, max 1), \"split\" (people) and optionally \"what\" (text). \
 Guests send split_add {amount, split, paid_by?, what?, id?} and settle {from, to, cents}; kwant works out every share, balance and \

@@ -219,7 +219,7 @@ export const PrepushNeedsYou: React.FC<{ cards: Card[]; names: Record<string, st
   if (list.length === 0) return null;
   return (
     <section aria-labelledby="needs-prepush-h" data-needs-prepush data-needs-you>
-      <h3 id="needs-prepush-h" className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+      <h3 id="needs-prepush-h" className="mb-2 flex items-center gap-1.5 text-meta font-semibold text-zinc-500">
         <ArrowUpFromLine size={12} aria-hidden="true" />
         Needs you
       </h3>
@@ -230,7 +230,7 @@ export const PrepushNeedsYou: React.FC<{ cards: Card[]; names: Record<string, st
               type="button"
               data-needs-prepush-item={c.id}
               onClick={() => onOpen(c)}
-              className="flex min-h-11 w-full items-center gap-2.5 rounded-xl border border-amber-500/30 bg-amber-950/20 px-3.5 py-2.5 text-left text-sm text-zinc-200 outline-none hover:bg-amber-950/30 focus-visible:ring-2 focus-visible:ring-sky-400 sm:px-4"
+              className="flex min-h-11 w-full items-center gap-2.5 rounded-xl border border-warn/30 bg-warn-soft/20 px-3.5 py-2.5 text-left text-ui text-zinc-200 outline-none hover:bg-warn-soft/30 focus-visible:ring-2 focus-visible:ring-sky-400 sm:px-4"
             >
               <span className="kw-chip kw-chip-warn shrink-0">Needs you</span>
               <span className="min-w-0 flex-1">

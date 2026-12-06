@@ -28,7 +28,7 @@ export const Snippet: React.FC<{ text: string }> = ({ text }) => (
   <>
     {snippetParts(plainSnippet(text)).map((p, i) =>
       p.hit ? (
-        <mark key={i} className="bg-amber-400/25 text-amber-100 rounded px-0.5">
+        <mark key={i} className="bg-warn/25 text-warn rounded px-0.5">
           {p.text}
         </mark>
       ) : (
@@ -276,7 +276,7 @@ export const SearchModal: React.FC<{
     };
   };
   const groupTitle = (icon: React.ReactNode, label: string) => (
-    <p className="flex items-center gap-1.5 px-2 py-1 text-[10px] uppercase tracking-wide font-semibold text-zinc-500">
+    <p className="flex items-center gap-1.5 px-2 py-1 text-meta font-semibold text-zinc-500">
       {icon}
       {label}
     </p>
@@ -284,7 +284,7 @@ export const SearchModal: React.FC<{
 
   return (
     <>
-      <div className="kw-dialog fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-start justify-center p-2 sm:p-4 sm:pt-[12vh]" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="kw-dialog fixed inset-0 z-50 bg-scrim backdrop-blur-sm flex items-start justify-center p-2 sm:p-4 sm:pt-[12vh]" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
         <div
           role="dialog"
           aria-modal="true"
@@ -308,7 +308,7 @@ export const SearchModal: React.FC<{
               aria-controls="search-results"
               aria-activedescendant={flat[active] ? hitDomId(flat[active].key) : undefined}
               aria-label="Search chats, notes and files"
-              className="flex-1 min-w-0 bg-transparent py-3.5 text-base sm:text-sm text-zinc-100 placeholder-zinc-500 focus:outline-none"
+              className="flex-1 min-w-0 bg-transparent py-3.5 text-body sm:text-ui text-zinc-100 placeholder-zinc-500 focus:outline-none"
             />
             <button
               type="button"
@@ -322,18 +322,18 @@ export const SearchModal: React.FC<{
 
           <div ref={listRef} id="search-results" role="listbox" aria-label="Results" className="flex-1 overflow-y-auto p-2">
             {error && (
-              <p className="m-2 text-xs text-rose-300" role="alert">
+              <p className="m-2 text-meta text-bad" role="alert">
                 {error}
               </p>
             )}
             {!hits && !error && !loading && (
-              <p className="m-3 text-xs text-zinc-500">Type a word to search every chat, your bots’ notes and your files.<span className="max-sm:hidden"> ↑↓ to move, Enter to open.</span></p>
+              <p className="m-3 text-meta text-zinc-500">Type a word to search every chat, your bots’ notes and your files.<span className="max-sm:hidden"> ↑↓ to move, Enter to open.</span></p>
             )}
             {nothing && (
               <div className="m-3 flex flex-col items-center gap-2 py-4 text-center" role="status">
                 {emptyGlyph && <SpaceGlyph rows={emptyGlyph.rows} px={36} colour="var(--kw-info)" />}
-                <p className="text-xs text-zinc-400 break-words">Nothing matches “{q.trim()}”.</p>
-                <p className="text-[11px] text-zinc-500">Try fewer words, or the start of a name.</p>
+                <p className="text-meta text-zinc-400 break-words">Nothing matches “{q.trim()}”.</p>
+                <p className="text-meta text-zinc-500">Try fewer words, or the start of a name.</p>
               </div>
             )}
 
@@ -346,17 +346,17 @@ export const SearchModal: React.FC<{
                   const { props } = rowProps(key);
                   return (
                     <div key={key} {...props} onClick={() => pick({ kind: 'note', key, note: n })}>
-                      <div className="flex items-center gap-2 text-[11px] text-zinc-400">
+                      <div className="flex items-center gap-2 text-meta text-zinc-400">
                         <ModernAvatar role={k?.avatar_sprite ?? n.kwant_name} name={n.kwant_name} size={20} kwantId={n.kwant_id} modelBadge={false} />
                         <span className="font-medium text-zinc-200 truncate">{n.kwant_name}’s memory</span>
                         {n.pinned && (
-                          <span className="inline-flex items-center gap-0.5 text-amber-300 shrink-0">
+                          <span className="inline-flex items-center gap-0.5 text-warn shrink-0">
                             <Pin size={10} aria-hidden="true" /> Pinned
                           </span>
                         )}
                         <span className="ml-auto shrink-0 text-zinc-500">{formatWhen(n.updated_at)}</span>
                       </div>
-                      <p className="mt-0.5 text-xs text-zinc-300 break-words line-clamp-3">
+                      <p className="mt-0.5 text-meta text-zinc-300 break-words line-clamp-3">
                         <Snippet text={n.snippet || n.text} />
                       </p>
                     </div>
@@ -378,8 +378,8 @@ export const SearchModal: React.FC<{
                       <div className="flex items-center gap-2.5">
                         <DocMark name={f.name} size={28} />
                         <div className="min-w-0 flex-1">
-                          <p className="text-xs font-medium text-zinc-200 truncate">{f.name}</p>
-                          <p className="text-[11px] text-zinc-500 truncate">
+                          <p className="text-meta font-medium text-zinc-200 truncate">{f.name}</p>
+                          <p className="text-meta text-zinc-500 truncate">
                             {place} · {f.kind === 'doc' ? formatSize(f.size) : formatBytes(f.size)}
                             {f.created_at ? ` · ${formatWhen(f.created_at)}` : ''}
                           </p>
@@ -387,7 +387,7 @@ export const SearchModal: React.FC<{
                         {opening === key && <Loader2 size={14} className="text-zinc-500 animate-spin motion-reduce:animate-none shrink-0" aria-label="Opening" />}
                       </div>
                       {err && (
-                        <p className={`mt-1.5 ml-[38px] text-[11px] ${err.gone ? 'text-zinc-400' : 'text-rose-300'}`} role="alert" data-search-refused>
+                        <p className={`mt-1.5 ml-[38px] text-meta ${err.gone ? 'text-zinc-400' : 'text-bad'}`} role="alert" data-search-refused>
                           {err.text}
                         </p>
                       )}
@@ -398,7 +398,7 @@ export const SearchModal: React.FC<{
             )}
 
             {hits && extraLoading && !nothing && (
-              <p className="mx-3 my-1 text-[11px] text-zinc-500" role="status">
+              <p className="mx-3 my-1 text-meta text-zinc-500" role="status">
                 Looking in notes and files…
               </p>
             )}
@@ -410,11 +410,11 @@ export const SearchModal: React.FC<{
                   const { props } = rowProps(key);
                   return (
                     <div key={key} {...props} onClick={() => pick({ kind: 'hit', key, hit: h })}>
-                      <div className="flex items-center gap-2 text-[11px] text-zinc-400">
+                      <div className="flex items-center gap-2 text-meta text-zinc-400">
                         <span className="font-medium text-zinc-200 truncate">{h.author === 'PlayerHero' ? 'You' : h.author}</span>
                         <span className="ml-auto shrink-0 text-zinc-500">{formatWhen(h.created_at)}</span>
                       </div>
-                      <p className="mt-0.5 text-xs text-zinc-300 break-words line-clamp-3">
+                      <p className="mt-0.5 text-meta text-zinc-300 break-words line-clamp-3">
                         <Snippet text={h.snippet} />
                       </p>
                     </div>

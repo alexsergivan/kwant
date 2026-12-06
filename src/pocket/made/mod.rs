@@ -54,8 +54,10 @@ fn clean_words(spec: &Value) -> Value {
     Value::Object(out)
 }
 
-/// The action by name, unchecked for size ([`Made::act`] checks that).
+/// The action by name, unchecked for size ([`Made::act`] checks that). A gated turn
+/// ([`actions::turn_gate`]) is checked first, so a guest out of turn changes nothing.
 fn act(ctx: &mut KitCtx, state: &mut Value, actor: &Viewer, name: &str, body: &Value) -> Result<(), KitError> {
+    actions::turn_gate(ctx.spec, state, actor, name)?;
     match name {
         "put" => collections::put(ctx, state, actor, body),
         "take_back" => collections::take_back(ctx, state, actor, body),

@@ -314,7 +314,7 @@ fn is_lockfile(path: &str) -> bool {
 const DDL: [&str; 11] =
     ["CREATE TABLE", "CREATE INDEX", "CREATE UNIQUE INDEX", "CREATE VIEW", "CREATE TRIGGER", "ALTER TABLE", "DROP TABLE", "DROP INDEX", "DROP COLUMN", "ADD COLUMN", "RENAME COLUMN"];
 
-fn is_migration_path(path: &str) -> bool {
+pub fn is_migration_path(path: &str) -> bool {
     let p = path.to_ascii_lowercase();
     let name = file_name(path);
     p.split('/').any(|d| d == "migrations" || d == "migrate" || d == "alembic" || d == "migration")

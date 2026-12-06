@@ -157,7 +157,7 @@ export const TeamNeedBox: React.FC<TeamNeedBoxProps> = ({ label, register, autoF
         }
       }}
     >
-      <label htmlFor={`${id}-ta`} className="block text-[13px] font-medium text-zinc-200 mb-1.5">
+      <label htmlFor={`${id}-ta`} className="block text-ui font-medium text-zinc-200 mb-1.5">
         {label}
       </label>
       <textarea
@@ -179,8 +179,8 @@ export const TeamNeedBox: React.FC<TeamNeedBoxProps> = ({ label, register, autoF
           e.preventDefault();
           if (!noAccount) void submit();
         }}
-        className={`block w-full min-h-[84px] max-md:min-h-[104px] max-h-[220px] resize-y rounded-lg border bg-zinc-950/60 px-3 py-2 text-sm leading-5 text-zinc-50 placeholder:text-zinc-500 outline-none ${
-          problem ? 'border-amber-300/70' : 'border-zinc-700 focus:border-sky-400'
+        className={`block w-full min-h-[84px] max-md:min-h-[104px] max-h-[220px] resize-y rounded-lg border bg-zinc-950/60 px-3 py-2 text-ui leading-5 text-zinc-50 placeholder:text-zinc-500 outline-none ${
+          problem ? 'border-warn/70' : 'border-zinc-700 focus:border-sky-400'
         } ${busy ? 'opacity-70' : ''}`}
       />
       <div className={`mt-2 flex ${phone ? 'flex-col items-stretch' : 'flex-wrap items-center'} gap-2`}>
@@ -189,7 +189,7 @@ export const TeamNeedBox: React.FC<TeamNeedBoxProps> = ({ label, register, autoF
           onClick={() => void submit()}
           aria-disabled={busy || undefined}
           data-need-submit
-          className={`${btnH} inline-flex items-center justify-center gap-1.5 px-4 rounded-lg text-sm font-medium ${
+          className={`${btnH} inline-flex items-center justify-center gap-1.5 px-4 rounded-lg text-ui font-medium ${
             noAccount && !busy ? 'border border-sky-300/40 text-sky-200 hover:bg-sky-300/10' : 'bg-sky-600 hover:bg-sky-700 text-white'
           } aria-disabled:opacity-70 aria-disabled:cursor-progress ${FOCUS}`}
         >
@@ -208,23 +208,23 @@ export const TeamNeedBox: React.FC<TeamNeedBoxProps> = ({ label, register, autoF
           )}
         </button>
         {busy && (
-          <button type="button" onClick={cancel} className={`${btnH} px-3.5 rounded-lg text-sm text-zinc-200 hover:bg-white/5 ${FOCUS}`}>
+          <button type="button" onClick={cancel} className={`${btnH} px-3.5 rounded-lg text-ui text-zinc-200 hover:bg-ink/5 ${FOCUS}`}>
             Cancel
           </button>
         )}
-        <span id={hintId} className="min-w-0 text-xs text-zinc-400">
+        <span id={hintId} className="min-w-0 text-meta text-zinc-400">
           {hint}
         </span>
       </div>
       {problem && (
-        <p id={errId} className="mt-1.5 text-xs text-amber-200">
+        <p id={errId} className="mt-1.5 text-meta text-warn">
           {problem}
         </p>
       )}
       {err && !problem && (
-        <div id={errId} role="alert" className="mt-2 rounded-lg border border-rose-400/30 bg-rose-500/10 px-3 py-2 text-[12.5px] leading-[18px] text-rose-100" data-need-error>
+        <div id={errId} role="alert" className="mt-2 rounded-lg border border-bad/30 bg-bad/10 px-3 py-2 text-meta leading-[18px] text-bad" data-need-error>
           <p className="font-semibold">{err.head}</p>
-          {err.reason && <p className="mt-0.5 text-rose-100/85">{err.reason}</p>}
+          {err.reason && <p className="mt-0.5 text-bad/85">{err.reason}</p>}
         </div>
       )}
       <p className="sr-only" aria-live="polite">

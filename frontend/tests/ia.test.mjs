@@ -112,23 +112,25 @@ const base = {
   onSummonKwant: noop, onCreateTeam: noop, onOpenInbox: noop, onOpenParallel: noop, onOpenMissions: noop, missionBoard: true,
 };
 
-test('the top rows are Search, Inbox and More, nothing else, in a fresh space', () => {
+// new-look-shell B1: Search and the Needs you row on top, then Pinned (Mission board here) and a closed All pages.
+test('the top rows are Search, Needs you, Pinned and All pages, nothing else, in a fresh space', () => {
   const html = ui.sidebar({ ...base, space: { ...space, id: 'spc_ia_fresh' } });
   const rows = html.match(/data-utility-rows[\s\S]*?<\/nav>|data-utility-rows[\s\S]*$/)[0];
-  for (const t of ['Search', 'Inbox', '>More<']) assert.match(rows, new RegExp(t), t);
-  for (const gone of ['While you were away', 'Loose ends', 'Connections', 'Routines']) assert.doesNotMatch(html, new RegExp(gone), `${gone} is not a sidebar row`);
-  // 36i: Mission board and Parallel Universe wait under a closed More (a disclosure, not a menu)
+  for (const t of ['Search', 'data-needs-you-row', '>Pinned<', 'Mission board', '>All pages<']) assert.match(rows, new RegExp(t), t);
+  for (const gone of ['While you were away', 'Loose ends', 'Connections', 'Routines', '>Inbox<']) assert.doesNotMatch(html, new RegExp(gone), `${gone} is not a sidebar row`);
+  // All pages is a disclosure, not a menu; the only menus are the "+ New" ones
   assert.match(html, /aria-expanded="false" aria-controls="kw-sidebar-more"/);
-  assert.doesNotMatch(html, /aria-haspopup="menu"/);
-  assert.doesNotMatch(html, /Parallel Universe|Mission board/);
+  assert.doesNotMatch(html.match(/<button[^>]*data-more-toggle[^>]*>/)[0], /aria-haspopup/);
+  assert.equal((html.match(/aria-haspopup="menu"/g) ?? []).length, (html.match(/data-new-menu-opener=/g) ?? []).length);
+  assert.doesNotMatch(html, /Parallel Universe/);
   assert.match(ui.sidebar({ ...base, parallelActive: true }), /data-parallel-row/, 'the open page is at the top');
-  assert.doesNotMatch(ui.sidebar({ ...base, onOpenParallel: undefined, missionBoard: false }), /Parallel Universe|>More</, 'no row without the page, no empty More');
+  assert.doesNotMatch(ui.sidebar({ ...base, onOpenParallel: undefined, missionBoard: false }), /Parallel Universe|>All pages</, 'no row without the page, no empty All pages');
 });
 
-test('the Inbox row keeps the unseen badge and marks the open page', () => {
+test('the Needs you row keeps the unseen count and marks the open page', () => {
   assert.match(ui.sidebar({ ...base, inboxCount: 4 }), />4<span class="sr-only"> new<\/span>/);
   assert.doesNotMatch(ui.sidebar({ ...base, inboxCount: 0 }), /sr-only"> new/);
-  assert.match(ui.sidebar({ ...base, inboxActive: true }), /aria-current="page"[^>]*>(?:(?!<\/button>)[\s\S])*>Inbox</);
+  assert.match(ui.sidebar({ ...base, inboxActive: true }), /aria-current="page"[^>]*data-needs-you-row/);
 });
 
 test('the sidebar tip points to the phone card, can be dismissed, and Install moved into that card', () => {

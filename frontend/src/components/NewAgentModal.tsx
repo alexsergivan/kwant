@@ -332,7 +332,7 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
   };
 
   return (
-    <div className="kw-dialog fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4 select-none">
+    <div className="kw-dialog fixed inset-0 z-50 bg-scrim backdrop-blur-sm flex items-center justify-center p-4 select-none">
       <div
         ref={rootRef}
         tabIndex={-1}
@@ -348,7 +348,7 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
             <div className="w-7 h-7 rounded-lg bg-sky-500/10 border border-sky-500/20 flex items-center justify-center text-sky-400">
               {isEdit ? <Pencil size={14} /> : <Sparkles size={15} />}
             </div>
-            <h3 id="agent-modal-title" className="text-sm font-semibold text-zinc-100">
+            <h3 id="agent-modal-title" className="text-ui font-semibold text-zinc-100">
               {isEdit ? `Edit ${initial?.name}` : joinTeamName ? `New bot for @${joinTeamName}` : 'New bot'}
             </h3>
           </div>
@@ -378,13 +378,13 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
                   playSfx('click');
                   setTab(id);
                 }}
-                className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-md text-[11px] font-medium transition-colors ${
+                className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-md text-meta font-medium transition-colors ${
                   tab === id ? 'bg-sky-500/15 text-sky-200' : 'text-zinc-500 hover:text-zinc-300'
                 }`}
               >
                 <Icon size={12} aria-hidden="true" /> {label}
                 {id === 'skills' && pendingSkills > 0 && (
-                  <span className="ml-0.5 px-1 min-w-[1rem] rounded-full bg-amber-500/25 text-amber-200 text-[10px]" aria-label={`${pendingSkills} to review`}>
+                  <span className="ml-0.5 px-1 min-w-[1rem] rounded-full bg-warn/25 text-warn text-meta" aria-label={`${pendingSkills} to review`}>
                     {pendingSkills}
                   </span>
                 )}
@@ -417,7 +417,7 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
 
         <form onSubmit={handleSubmit} className="space-y-4" hidden={!showForm} role={isEdit && kwantId ? 'tabpanel' : undefined} id="agent-panel-profile">
           <div>
-            <label htmlFor="agent-name" className="block text-xs font-medium text-zinc-400 mb-1">Name</label>
+            <label htmlFor="agent-name" className="block text-meta font-medium text-zinc-400 mb-1">Name</label>
             <div className="flex items-center gap-2">
               <span className="flex-shrink-0" data-name-avatar>
                 <ModernAvatar role={avatar} name={name} size={32} modelBadge={false} />
@@ -437,7 +437,7 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
                   }
                 }}
                 placeholder="e.g. SupportBot"
-                className="min-w-0 flex-1 bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-zinc-100 placeholder-zinc-600 focus:border-sky-500 focus:outline-none transition-colors"
+                className="min-w-0 flex-1 bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-meta text-zinc-100 placeholder-zinc-600 focus:border-sky-500 focus:outline-none transition-colors"
               />
               <button
                 type="button"
@@ -448,27 +448,27 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
                   setMoreOpen(true);
                   focusAfterRender(() => document.querySelector<HTMLElement>('[data-avatar-grid] [aria-pressed="true"]'));
                 }}
-                className="flex-shrink-0 px-2 min-h-[44px] sm:min-h-[36px] rounded-lg text-[11px] font-medium text-sky-300 hover:text-sky-200 hover:bg-zinc-800 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
+                className="flex-shrink-0 px-2 min-h-[44px] sm:min-h-[36px] rounded-lg text-meta font-medium text-sky-300 hover:text-sky-200 hover:bg-zinc-800 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
               >
                 Change
               </button>
             </div>
             {/\S\s+\S/.test(name.trim()) && (
-              <p className="mt-1 text-[11px] text-zinc-400" data-name-handle>
+              <p className="mt-1 text-meta text-zinc-400" data-name-handle>
                 Teammates @mention it as @{mentionHandle(name)}.
               </p>
             )}
           </div>
 
           <div>
-            <label htmlFor="agent-job" className="block text-xs font-medium text-zinc-400 mb-1">What should it do?</label>
+            <label htmlFor="agent-job" className="block text-meta font-medium text-zinc-400 mb-1">What should it do?</label>
             <textarea
               id="agent-job"
               rows={isEdit || presetId ? 6 : 3}
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
               placeholder="e.g. Answer our support emails kindly, and pass anything about refunds to me."
-              className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-zinc-100 placeholder-zinc-600 focus:border-sky-500 focus:outline-none transition-colors resize-none leading-normal"
+              className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-meta text-zinc-100 placeholder-zinc-600 focus:border-sky-500 focus:outline-none transition-colors resize-none leading-normal"
             />
           </div>
 
@@ -484,8 +484,8 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
               className="w-full flex items-center gap-2 px-3 py-2 min-h-[44px] sm:min-h-[40px] rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
               data-more-options
             >
-              <span className="text-xs font-medium text-zinc-300">More options</span>
-              <span className="min-w-0 flex-1 truncate text-[11px] text-zinc-500">
+              <span className="text-meta font-medium text-zinc-300">More options</span>
+              <span className="min-w-0 flex-1 truncate text-meta text-zinc-500">
                 · {isEdit ? 'title, avatar, AI and more' : 'persona, avatar, AI and more'}
               </span>
               <ChevronRight
@@ -498,8 +498,8 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
               {!isEdit && (
                 <div>
                   <div className="flex items-center justify-between mb-1.5">
-                    <span id="agent-persona-label" className="text-xs font-medium text-zinc-400">
-                      Start from a persona <span className="hidden sm:inline text-zinc-600 font-normal">· optional</span>
+                    <span id="agent-persona-label" className="text-meta font-medium text-zinc-400">
+                      Start from a persona <span className="hidden sm:inline text-zinc-500 font-normal">· optional</span>
                     </span>
                     <div className="flex p-0.5 rounded-lg bg-zinc-950 border border-zinc-800" role="tablist">
                       {PRESET_GROUPS.map((g) => (
@@ -512,7 +512,7 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
                             playSfx('click');
                             setPresetGroup(g.id);
                           }}
-                          className={`px-2.5 py-0.5 rounded-md text-[11px] font-medium whitespace-nowrap transition-colors ${
+                          className={`px-2.5 py-0.5 rounded-md text-meta font-medium whitespace-nowrap transition-colors ${
                             presetGroup === g.id ? 'bg-sky-500/15 text-sky-200' : 'text-zinc-500 hover:text-zinc-300'
                           }`}
                         >
@@ -532,7 +532,7 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
                           aria-pressed={active}
                           onClick={() => applyPreset(active ? null : preset)}
                           title={`${preset.title}: ${preset.persona_prompt}\n\nPersonality: ${preset.soul}`}
-                          className={`flex items-center gap-1.5 px-2 py-1.5 rounded-lg border text-left text-[11px] transition-all ${
+                          className={`flex items-center gap-1.5 px-2 py-1.5 rounded-lg border text-left text-meta transition-all ${
                             active
                               ? 'border-sky-500/60 bg-sky-500/10 text-sky-200'
                               : 'border-zinc-800 bg-zinc-950/60 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
@@ -548,19 +548,19 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
               )}
 
               <div>
-                <label htmlFor="agent-title" className="block text-xs font-medium text-zinc-400 mb-1">Role & Title</label>
+                <label htmlFor="agent-title" className="block text-meta font-medium text-zinc-400 mb-1">Role & Title</label>
                 <input
                   id="agent-title"
                   type="text"
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
                   placeholder="e.g. Senior Security Auditor"
-                  className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-zinc-100 placeholder-zinc-600 focus:border-sky-500 focus:outline-none transition-colors"
+                  className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-meta text-zinc-100 placeholder-zinc-600 focus:border-sky-500 focus:outline-none transition-colors"
                 />
               </div>
 
               <div>
-                <span id="agent-avatar-label" className="block text-xs font-medium text-zinc-400 mb-1">Avatar</span>
+                <span id="agent-avatar-label" className="block text-meta font-medium text-zinc-400 mb-1">Avatar</span>
                 <div className="grid grid-cols-6 gap-1.5" role="group" aria-labelledby="agent-avatar-label" data-avatar-grid>
                   {AVATAR_STYLES.map((item) => {
                     const active = avatar === item.id;
@@ -574,7 +574,7 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
                           setAvatarPinned(true);
                         }}
                         title={item.label}
-                        className={`flex flex-col items-center gap-1 py-1.5 px-0.5 min-w-0 rounded-xl border text-[10px] transition-all ${
+                        className={`flex flex-col items-center gap-1 py-1.5 px-0.5 min-w-0 rounded-xl border text-meta transition-all ${
                           active
                             ? 'border-sky-500/60 bg-sky-500/10 text-sky-200 shadow-sm'
                             : 'border-zinc-800 bg-zinc-950/60 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
@@ -602,14 +602,14 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
               {engine && (
                 <div>
                   <div className="flex items-center justify-between mb-1">
-                    <label htmlFor="agent-profile" className="text-xs font-medium text-zinc-400">
+                    <label htmlFor="agent-profile" className="text-meta font-medium text-zinc-400">
                       Account
                     </label>
                     {onManageProfiles && (
                       <button
                         type="button"
                         onClick={onManageProfiles}
-                        className="flex items-center gap-0.5 text-[11px] text-zinc-500 hover:text-sky-300 transition-colors"
+                        className="flex items-center gap-0.5 text-meta text-zinc-500 hover:text-sky-300 transition-colors"
                       >
                         Manage accounts <ChevronRight size={11} />
                       </button>
@@ -619,7 +619,7 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
                     id="agent-profile"
                     value={profileId ?? ''}
                     onChange={(e) => setProfileId(e.target.value || null)}
-                    className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-zinc-100 focus:border-sky-500 focus:outline-none transition-colors"
+                    className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-meta text-zinc-100 focus:border-sky-500 focus:outline-none transition-colors"
                   >
                     <option value="">
                       {`${ENGINES.find((e) => e.id === engine)?.label} default${
@@ -635,7 +635,7 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
                       <option value={profileId}>From another AI (cleared on save)</option>
                     )}
                   </select>
-                  <label className="mt-1.5 flex items-start gap-2 text-[11px] text-zinc-400">
+                  <label className="mt-1.5 flex items-start gap-2 text-meta text-zinc-400">
                     <input type="checkbox" checked={failover} onChange={(e) => setFailover(e.target.checked)} className="mt-0.5 accent-sky-500" />
                     <span>Switch to this AI’s next account when this one runs out of usage or is signed out</span>
                   </label>
@@ -668,14 +668,14 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
                 >
                   <summary className="flex items-center gap-2 px-3 py-2 min-h-[40px] cursor-pointer select-none list-none [&::-webkit-details-marker]:hidden rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500">
                     <Globe size={13} className="flex-shrink-0 text-zinc-500" aria-hidden="true" />
-                    <span className="text-xs font-medium text-zinc-400">Browser sites</span>
-                    <span className="min-w-0 flex-1 truncate text-[11px] text-zinc-500" data-sites-summary>
+                    <span className="text-meta font-medium text-zinc-400">Browser sites</span>
+                    <span className="min-w-0 flex-1 truncate text-meta text-zinc-500" data-sites-summary>
                       · {sitesSummary(sites)}
                     </span>
                     <ChevronRight size={13} className="flex-shrink-0 text-zinc-500 transition-transform motion-reduce:transition-none group-open:rotate-90" aria-hidden="true" />
                   </summary>
                   <div className="space-y-3 px-3 pb-3 pt-1">
-                    <p className="text-[11px] text-zinc-500 leading-snug">
+                    <p className="text-meta text-zinc-500 leading-snug">
                       Which sites this bot's own browser may open. <span className="font-mono text-zinc-400">example.com</span> includes
                       its subdomains; <span className="font-mono text-zinc-400">*.example.com</span> only the subdomains. Your own
                       browsing isn't limited.
@@ -697,7 +697,7 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
                       tone="bad"
                       {...listProps('browser_blocked_sites', (next) => setSites({ ...sites, browser_blocked_sites: next }))}
                     />
-                    <label className="flex items-start gap-2 text-[11px] text-zinc-400">
+                    <label className="flex items-start gap-2 text-meta text-zinc-400">
                       <input
                         type="checkbox"
                         checked={sites.browser_block_private_network}
@@ -714,8 +714,8 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
               )}
 
               <div>
-                <label htmlFor="agent-soul" className="block text-xs font-medium text-zinc-400 mb-1">
-                  Personality <span className="text-zinc-600 font-normal">· voice, values, quirks</span>
+                <label htmlFor="agent-soul" className="block text-meta font-medium text-zinc-400 mb-1">
+                  Personality <span className="text-zinc-500 font-normal">· voice, values, quirks</span>
                 </label>
                 <textarea
                   id="agent-soul"
@@ -723,7 +723,7 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
                   value={soul}
                   onChange={(e) => setSoul(e.target.value)}
                   placeholder="e.g. Warm and witty, a little impatient with jargon, celebrates small wins..."
-                  className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-zinc-100 placeholder-zinc-600 focus:border-sky-500 focus:outline-none transition-colors resize-none leading-normal"
+                  className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-meta text-zinc-100 placeholder-zinc-600 focus:border-sky-500 focus:outline-none transition-colors resize-none leading-normal"
                 />
               </div>
 
@@ -745,7 +745,7 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
                     tone="bad"
                   />
                   {!isEdit && (
-                    <p className="text-[11px] text-zinc-500 leading-snug">
+                    <p className="text-meta text-zinc-500 leading-snug">
                       Channels use these to pick who answers. Optional; you can change them later in the bot's settings.
                     </p>
                   )}
@@ -755,12 +755,12 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
           </div>
 
           {isEdit && initial && name.trim() !== initial.name && (
-            <p className="text-[11px] text-zinc-500">
+            <p className="text-meta text-zinc-500">
               Renaming updates past messages; teammates will need to @mention the new name.
             </p>
           )}
 
-          {error && <p className="text-[11px] text-rose-400">{error}</p>}
+          {error && <p className="text-meta text-bad">{error}</p>}
 
           <div
             // Sticks to the panel's bottom edge. The panel drops its own bottom padding while this form shows, so the
@@ -775,7 +775,7 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
                   playSfx('click');
                   onRequestDelete();
                 }}
-                className="mr-auto inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium text-rose-300 hover:text-rose-200 hover:bg-rose-500/10 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-rose-400"
+                className="mr-auto inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-meta font-medium text-bad hover:text-bad hover:bg-bad/10 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-bad"
               >
                 <Trash2 size={13} aria-hidden="true" />
                 Delete bot
@@ -787,14 +787,14 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
                 playSfx('click');
                 onClose();
               }}
-              className="px-3.5 py-2 rounded-lg text-xs font-medium text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800 transition-colors"
+              className="px-3.5 py-2 rounded-lg text-meta font-medium text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800 transition-colors"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={submitting || !name.trim()}
-              className="px-4 py-2 rounded-lg text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 transition-colors shadow-sm disabled:opacity-50"
+              className="px-4 py-2 rounded-lg text-meta font-medium text-white bg-sky-600 hover:bg-sky-700 transition-colors shadow-sm disabled:opacity-50"
             >
               {isEdit ? 'Save changes' : joinTeamName ? 'Create and add to team' : 'Create bot'}
             </button>

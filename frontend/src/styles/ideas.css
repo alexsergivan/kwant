@@ -5,7 +5,7 @@
 /* The drop: 1 the slip lifts (0-180 ms), 2 it folds and drops in (180-340 ms), 3 a bot peeks (340-520 ms). */
 .kw-jar-slip {
   position: absolute; left: 50%; top: -6px; width: 18px; height: 8px; margin-left: -9px; border-radius: 2px;
-  background: #ecebfa; opacity: 0; pointer-events: none;
+  background: rgb(var(--kw-sky-100)); opacity: 0; pointer-events: none;
   animation: kw-jar-lift 180ms cubic-bezier(.2,.7,.2,1) forwards, kw-jar-fall 160ms 180ms cubic-bezier(.2,.7,.2,1) forwards;
 }
 @keyframes kw-jar-lift { from { opacity: 0; transform: translateY(18px); } to { opacity: 1; transform: translateY(0); } }
@@ -26,7 +26,7 @@
 .kw-slip { position: relative; }
 .kw-slip::after {
   content: ''; position: absolute; top: -1px; right: -1px; width: 14px; height: 14px; border-top-right-radius: 11px;
-  background: linear-gradient(225deg, #120e26 50%, #2c2552 50%); pointer-events: none;
+  background: linear-gradient(225deg, rgb(var(--kw-panel-rgb)) 50%, rgb(var(--kw-zinc-800)) 50%); pointer-events: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

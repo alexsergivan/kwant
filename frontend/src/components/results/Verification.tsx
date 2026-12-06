@@ -39,15 +39,15 @@ const STATUS_TEXT: Record<CheckStatus, string> = { passed: 'Passed', failed: 'Fa
 const STATUS_ICON: Record<CheckStatus, React.ElementType> = { passed: CheckCircle2, failed: XCircle, error: AlertTriangle, pending: CircleDashed };
 const STATUS_COLOR: Record<CheckStatus, string> = {
   passed: 'text-ok',
-  failed: 'text-rose-400',
-  error: 'text-amber-400',
+  failed: 'text-bad',
+  error: 'text-warn',
   pending: 'text-zinc-400',
 };
 
 const STATUS_PILL: Record<CheckStatus, string> = {
-  passed: 'border-teal-400/40 bg-teal-400/10 text-ok',
-  failed: 'border-rose-500/40 bg-rose-500/10 text-rose-300',
-  error: 'border-amber-500/40 bg-amber-500/10 text-amber-300',
+  passed: 'border-ok/40 bg-ok/10 text-ok',
+  failed: 'border-bad/40 bg-bad/10 text-bad',
+  error: 'border-warn/40 bg-warn/10 text-warn',
   pending: 'border-zinc-600 bg-zinc-800/60 text-zinc-300',
 };
 
@@ -61,8 +61,8 @@ export function formatWhen(s: string | null, now: number = Date.now(), locale?: 
 export const Verification: React.FC<RendererProps<VerificationBlock>> = ({ block }) => (
   <div data-smart-result="verification" data-block-id={block.id} className="my-3.5 rounded-xl border border-zinc-700/60 bg-zinc-900/60 shadow-[var(--kws-shadow)]">
     <div className="border-b border-zinc-700/60 px-3.5 py-3">
-      <p className="text-sm font-semibold text-zinc-100">{block.summary}</p>
-      <p className="mt-0.5 truncate text-[11px] text-zinc-400" title={block.target.title}>
+      <p className="text-ui font-semibold text-zinc-100">{block.summary}</p>
+      <p className="mt-0.5 truncate text-meta text-zinc-400" title={block.target.title}>
         {block.target.title}
       </p>
     </div>
@@ -76,22 +76,22 @@ export const Verification: React.FC<RendererProps<VerificationBlock>> = ({ block
               <Icon size={14} className={`mt-0.5 shrink-0 ${STATUS_COLOR[check.status]}`} aria-hidden="true" />
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                  <span className="text-xs font-medium text-zinc-100 [overflow-wrap:anywhere]">{check.label}</span>
-                  <span className={`rounded-full border px-2 py-px text-[11px] font-medium ${STATUS_PILL[check.status]}`}>{STATUS_TEXT[check.status]}</span>
-                  <span className="text-[11px] text-zinc-400">{check.kind}</span>
+                  <span className="text-meta font-medium text-zinc-100 [overflow-wrap:anywhere]">{check.label}</span>
+                  <span className={`rounded-full bg-raised px-2 py-px text-meta font-medium ${STATUS_PILL[check.status]}`}>{STATUS_TEXT[check.status]}</span>
+                  <span className="text-meta text-zinc-400">{check.kind}</span>
                 </div>
                 {when && (
-                  <div className="mt-0.5 flex items-center gap-1 text-[11px] text-zinc-400">
+                  <div className="mt-0.5 flex items-center gap-1 text-meta text-zinc-400">
                     <Clock size={10} aria-hidden="true" />
                     {when}
                   </div>
                 )}
                 {check.excerpt && (
                   <details className="mt-1">
-                    <summary className="cursor-pointer rounded text-[11px] text-sky-400 hover:text-sky-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/70">
+                    <summary className="cursor-pointer rounded text-meta text-sky-400 hover:text-sky-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/70">
                       Details
                     </summary>
-                    <pre className="mt-1 whitespace-pre-wrap rounded-lg bg-zinc-900 p-2 font-mono text-[11px] leading-relaxed text-zinc-300">
+                    <pre className="mt-1 whitespace-pre-wrap rounded-lg bg-zinc-900 p-2 font-mono text-meta leading-relaxed text-zinc-300">
                       {check.excerpt}
                     </pre>
                   </details>

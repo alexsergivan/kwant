@@ -138,5 +138,5 @@ test('36d design-check fixes: even dots, steady phone card, bright name in C, 13
   assert.match(scene('Builder', { live, phone: true, audit: { line: 'Builder is double-checking Scout’s work', short: 'Double-checking' } }), /data-scene-line="">Double-checking<\/p>/);
   assert.doesNotMatch(css, /\[data-scene-steps\] \{ margin-left: 0; \}/);
   assert.match(css, /\.kw-wa-card\[data-phone\] \.kw-wa-meta \{ min-height: 44px; \}/);
-  assert.match(css, /\.kw-wa-card\[data-phone\] \.kw-wa-open,\n\.kw-wa-card\[data-phone\] \.kw-wa-meta \[data-watch-button\] \{ font-size: 13px;/);
+  assert.match(css, /\.kw-wa-card\[data-phone\] \.kw-wa-open,\n\.kw-wa-card\[data-phone\] \.kw-wa-meta \[data-watch-button\] \{ font-size: var\(--kw-fs-ui\);/);
 });

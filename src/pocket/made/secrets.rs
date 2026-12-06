@@ -310,7 +310,7 @@ const FIELD_NAMES: &[&str] = &["text", "q", "amount", "paid_by", "split", "what"
 const SPEC_KEYS: &[&str] = &[
     "format", "title", "retention", "reveal_at", "max_players", "collections", "secrets", "actions", "steps", "screens", "words", "read",
     "write", "max_per_guest", "fields", "type", "max", "min", "of", "answer", "vote", "draw", "timer", "turns", "reveal", "collection",
-    "against", "match", "points", "count", "tally", "apart", "seconds", "order", "say", "open", "lock", "phone", "screen", "blocks",
+    "against", "match", "points", "count", "tally", "apart", "seconds", "order", "gate", "say", "open", "lock", "phone", "screen", "blocks",
     "custom", "html", "js", "css", "text", "accept", "q", "split", "currency", "amount", "paid_by", "what",
 ];
 

@@ -126,7 +126,7 @@ test('a closed card stops asking: quiet past-tense eyebrow in zinc, never "needs
   const eyebrow = (html) => html.match(/<p data-hs-meta="" class="([^"]*)">([^]*?)<\/p>/);
   // Open: unchanged, amber hand, "needs you"
   const open = eyebrow(ui.render(props({ meta: h.parseHumanStepMeta(meta({ source: 'auto' })) })));
-  assert.match(open[2], /^<svg[^>]*lucide-hand[^>]*text-amber-300[^]*?<\/svg><span class="text-zinc-200">Pixel<\/span> needs you in the browser · spotted automatically$/);
+  assert.match(open[2], /^<svg[^>]*lucide-hand[^>]*text-warn[^]*?<\/svg><span class="text-zinc-200">Pixel<\/span> needs you in the browser · spotted automatically$/);
   // Every closed status, from the live record and from the saved message; left_for_message comes with #721
   for (const status of ['done', 'declined', 'timed_out', 'resolved_auto', 'cancelled', 'left_for_message']) {
     for (const [how, p] of [

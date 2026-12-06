@@ -5,6 +5,7 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import '../../src/styles/fonts.css';
+import '../../src/styles/generated/look.css';
 import '../../src/styles/modern.css';
 import { ModernAvatar, AVATAR_STYLES } from '../../src/components/ModernAvatar';
 import { lifeStats } from '../../src/avatarLife';

@@ -49,7 +49,7 @@ export const InstallAppButton: React.FC<{ className: string; label?: string }> =
         </button>
       </div>
       {open && kind !== 'prompt' && (
-        <div id={panelId} className="mx-2.5 mt-1 mb-1.5 rounded-lg border border-zinc-800 bg-zinc-900/70 p-2.5 text-[11px] leading-relaxed text-zinc-400">
+        <div id={panelId} className="mx-2.5 mt-1 mb-1.5 rounded-lg border border-zinc-800 bg-zinc-900/70 p-2.5 text-meta leading-relaxed text-zinc-400">
           {kind === 'safari' ? (
             <p>
               In Safari, choose <span className="text-zinc-200">File › Add to Dock</span>. kwant then opens in its own window.

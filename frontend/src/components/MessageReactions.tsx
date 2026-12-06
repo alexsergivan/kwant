@@ -7,10 +7,10 @@ import { Reaction, ReplyRef, nextReaction, reactionLabels } from '../reactReply'
 
 /** Ghost buttons, quieter than the Copy chip; 44 px on phones, 36 px from `sm`. */
 export const reactClass =
-  'inline-flex items-center justify-center gap-1.5 min-h-11 min-w-11 sm:min-h-9 sm:min-w-9 px-2 rounded-lg border border-transparent text-xs font-medium text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 transition-colors duration-150 motion-reduce:transition-none cursor-pointer';
+  'inline-flex items-center justify-center gap-1.5 min-h-11 min-w-11 sm:min-h-9 sm:min-w-9 px-2 rounded-lg border border-transparent text-meta font-medium text-zinc-400 hover:text-zinc-100 hover:bg-ink/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 transition-colors duration-150 motion-reduce:transition-none cursor-pointer';
 const SELECTED: Record<Reaction, string> = {
   up: '!text-sky-200 bg-sky-400/15 !border-sky-400/40 hover:!bg-sky-400/20 hover:!text-sky-100',
-  down: '!text-zinc-100 bg-white/[0.10] !border-white/20 hover:!bg-white/[0.14]',
+  down: '!text-zinc-100 bg-ink/[0.10] !border-ink/20 hover:!bg-ink/[0.14]',
 };
 
 /** A short note that removes itself, for "Not saved" and "not loaded here". */
@@ -119,7 +119,7 @@ export function ReplyChip({
     <div
       data-reply-chip
       aria-live="polite"
-      className="basis-full min-w-0 flex items-center gap-2 pl-2.5 pr-1 py-1 rounded-xl border-l-2 border-sky-400 bg-white/[0.04] kw-fade-in motion-reduce:animate-none"
+      className="basis-full min-w-0 flex items-center gap-2 pl-2.5 pr-1 py-1 rounded-xl border-l-2 border-sky-400 bg-ink/[0.04] kw-fade-in motion-reduce:animate-none"
     >
       <Reply size={13} aria-hidden="true" className="shrink-0 text-sky-300" />
       <button
@@ -137,7 +137,7 @@ export function ReplyChip({
         onClick={onCancel}
         aria-label="Cancel reply"
         title="Cancel reply (Esc)"
-        className="shrink-0 flex items-center justify-center h-11 w-11 sm:h-7 sm:w-7 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.08] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 cursor-pointer"
+        className="shrink-0 flex items-center justify-center h-11 w-11 sm:h-7 sm:w-7 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-ink/[0.08] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 cursor-pointer"
       >
         <X size={14} aria-hidden="true" />
       </button>
@@ -145,7 +145,7 @@ export function ReplyChip({
   );
 }
 
-const quoteBox = 'mb-2 flex w-full min-w-0 items-center gap-1.5 rounded-lg border-l-2 border-sky-400/70 bg-white/[0.04] pl-2 pr-2.5 py-1 text-left text-meta';
+const quoteBox = 'mb-2 flex w-full min-w-0 items-center gap-1.5 rounded-lg border-l-2 border-sky-400/70 bg-ink/[0.04] pl-2 pr-2.5 py-1 text-left text-meta';
 
 /** The one-line quote at the top of the person's bubble. */
 export function ReplyQuote({
@@ -176,7 +176,7 @@ export function ReplyQuote({
           if (!onOpen()) showNote("That message isn't loaded here.");
         }}
         aria-label={`Replying to ${botName}${excerpt ? `: ${excerpt}` : ''}. Show the original`}
-        className={`${quoteBox} min-h-11 sm:min-h-0 hover:bg-white/[0.07] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 transition-colors duration-150 motion-reduce:transition-none cursor-pointer`}
+        className={`${quoteBox} min-h-11 sm:min-h-0 hover:bg-ink/[0.07] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 transition-colors duration-150 motion-reduce:transition-none cursor-pointer`}
       >
         <Reply size={12} aria-hidden="true" className="shrink-0 text-sky-300" />
         <span className="shrink-0 max-w-[40%] truncate font-semibold text-zinc-100">{botName}</span>
