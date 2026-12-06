@@ -339,7 +339,8 @@ impl Database {
         sqlx::query(
             "UPDATE telegram_links SET state = ?, user_id = NULL, chat_id = NULL, user_name = NULL, user_username = NULL,
                paired_at = NULL, prev_pairing = ?, prev_until = ?, allow_approvals = 0, allow_since = NULL,
-               reply_window_from = NULL, updated_at = ?
+               reply_window_from = NULL, updated_at = ?,
+               last_error = CASE WHEN last_error = 'blocked' THEN NULL ELSE last_error END
              WHERE space_id = ? AND state = ?",
         )
         .bind(TOKEN_SAVED)
@@ -448,8 +449,16 @@ impl Database {
         Ok(())
     }
 
+    /// "blocked" is about the paired person's chat, so it's kept only while someone is paired: a card
+    /// edit Unpair queued can still get Telegram's 403 after the pairing is gone.
     pub async fn telegram_set_error(&self, space: &str, error: Option<&str>) -> Result<(), DbError> {
-        sqlx::query("UPDATE telegram_links SET last_error = ? WHERE space_id = ?").bind(error).bind(space).execute(&self.pool).await?;
+        sqlx::query("UPDATE telegram_links SET last_error = ? WHERE space_id = ? AND (? IS NOT 'blocked' OR state = ?)")
+            .bind(error)
+            .bind(space)
+            .bind(error)
+            .bind(PAIRED)
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 
