@@ -4,7 +4,7 @@ import { formatWhen } from '../continuity';
 import { ModelUsage, UsageSums, cacheShare, compactTokens, formatCost, modelUsageApi, purposeLabel } from '../modelUsage';
 
 const quietBtn =
-  'inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 border-zinc-700/70 bg-zinc-800/70 text-zinc-200 hover:bg-zinc-700';
+  'inline-flex items-center gap-1 px-2 py-1 rounded-md text-meta font-medium border transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 border-zinc-700/70 bg-zinc-800/70 text-zinc-200 hover:bg-zinc-700';
 
 type TokenKey = 'fresh_input_tokens' | 'cache_read_tokens' | 'cache_write_tokens' | 'output_tokens';
 
@@ -30,7 +30,7 @@ export const UsageView: React.FC<{
 }> = ({ kwantName, usage, error, onReload }) => {
   if (error)
     return (
-      <div className="flex items-center justify-between gap-2 bg-rose-500/10 border border-rose-500/20 text-rose-300 px-3 py-2 rounded-lg text-xs" role="alert">
+      <div className="flex items-center justify-between gap-2 bg-bad/10 border border-bad/20 text-bad px-3 py-2 rounded-lg text-meta" role="alert">
         <span>{error}</span>
         <button type="button" onClick={onReload} className={quietBtn}>
           <RefreshCw size={12} /> Retry
@@ -39,14 +39,14 @@ export const UsageView: React.FC<{
     );
   if (!usage)
     return (
-      <p className="flex items-center gap-2 text-xs text-zinc-400" role="status">
+      <p className="flex items-center gap-2 text-meta text-zinc-400" role="status">
         <Loader2 size={14} className="animate-spin motion-reduce:animate-none" /> Loading usage…
       </p>
     );
   const t = usage.totals;
   if (t.calls === 0)
     return (
-      <p className="text-xs text-zinc-500 border border-dashed border-zinc-800 rounded-lg p-4 text-center" data-usage-empty>
+      <p className="text-meta text-zinc-500 border border-dashed border-zinc-800 rounded-lg p-4 text-center" data-usage-empty>
         No model calls recorded for {kwantName} yet. Calls are counted here for bots on an API key, a custom API or a Claude sign-in;
         Codex and Grok sign-ins report their usage to their own accounts.
       </p>
@@ -55,7 +55,7 @@ export const UsageView: React.FC<{
   return (
     <div className="space-y-4" data-usage>
       <div className="flex items-center justify-between gap-2">
-        <p className="text-xs text-zinc-400">
+        <p className="text-meta text-zinc-400">
           {t.calls} {t.calls === 1 ? 'call' : 'calls'}
           {share !== null && `, ${share}% of input from the cache`}
           {formatCost(t.cost_usd) && `, ${formatCost(t.cost_usd)}`}
@@ -67,8 +67,8 @@ export const UsageView: React.FC<{
       <dl className="grid grid-cols-2 sm:grid-cols-4 gap-2">
         {KINDS.map(({ key, label, hint }) => (
           <div key={key} className="bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2" title={hint}>
-            <dt className="text-[10px] uppercase tracking-wide text-zinc-500">{label}</dt>
-            <dd className="text-base font-semibold text-zinc-100 tabular-nums" data-kind={key}>
+            <dt className="text-meta text-zinc-500">{label}</dt>
+            <dd className="text-body font-semibold text-zinc-100 tabular-nums" data-kind={key}>
               {compactTokens(t[key])}
             </dd>
           </div>
@@ -77,12 +77,12 @@ export const UsageView: React.FC<{
 
       {usage.by_purpose.length > 0 && (
         <section aria-labelledby="usage-by-purpose">
-          <h3 id="usage-by-purpose" className="text-[11px] font-medium text-zinc-400 mb-1.5">
+          <h3 id="usage-by-purpose" className="text-meta font-medium text-zinc-400 mb-1.5">
             By purpose
           </h3>
           <ul className="space-y-1">
             {usage.by_purpose.map((p) => (
-              <li key={p.purpose} className="text-xs text-zinc-300 flex flex-wrap gap-x-2">
+              <li key={p.purpose} className="text-meta text-zinc-300 flex flex-wrap gap-x-2">
                 <span className="font-medium text-zinc-200">
                   {purposeLabel(p.purpose)} ({p.calls})
                 </span>
@@ -95,16 +95,16 @@ export const UsageView: React.FC<{
 
       {usage.recent.length > 0 && (
         <section aria-labelledby="usage-recent">
-          <h3 id="usage-recent" className="text-[11px] font-medium text-zinc-400 mb-1.5">
+          <h3 id="usage-recent" className="text-meta font-medium text-zinc-400 mb-1.5">
             Recent calls
           </h3>
           <ul className="divide-y divide-zinc-800/70 border border-zinc-800 rounded-lg">
             {usage.recent.map((c) => (
-              <li key={c.id} className="px-3 py-1.5 text-xs" data-call={c.purpose}>
+              <li key={c.id} className="px-3 py-1.5 text-meta" data-call={c.purpose}>
                 <div className="flex flex-wrap items-baseline gap-x-2">
                   <span className="font-medium text-zinc-200">{purposeLabel(c.purpose, true)}</span>
                   <span className="text-zinc-500 break-all">{c.model}</span>
-                  <span className="ml-auto text-[10px] text-zinc-500">{formatWhen(c.created_at)}</span>
+                  <span className="ml-auto text-meta text-zinc-500">{formatWhen(c.created_at)}</span>
                 </div>
                 <div className="text-zinc-500 tabular-nums">{c.reported ? tokenLine(c) + (formatCost(c.cost_usd) ? ` · ${formatCost(c.cost_usd)}` : '') : 'The provider sent no token counts for this call.'}</div>
               </li>

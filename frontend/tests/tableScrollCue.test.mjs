@@ -128,7 +128,7 @@ test('a table that fits has no fade, and its wrapper looks as before', async () 
     ['bg-zinc-900/60', 'border', 'border-zinc-700/60', 'overflow-x-auto', 'rounded-xl', 'shadow-[var(--kws-shadow)]'].sort(),
   );
   assert.equal(sc.parentElement.className, 'relative my-3.5', 'the same 14 px gap above and below');
-  assert.equal(sc.querySelector('table').className, 'w-full text-left border-collapse text-xs font-sans');
+  assert.equal(sc.querySelector('table').className, 'w-full text-left border-collapse text-meta font-sans');
 });
 
 test('the fade follows a resize: a table that stops fitting gets it, one that fits again loses it', async () => {
@@ -190,7 +190,7 @@ test('a one-item Cons and a one-item Pros get their mark, as one list item', asy
   assert.equal(li.querySelector('strong')?.textContent, 'Fast', 'the reply’s own cell: bold stays bold');
   assert.equal(li.querySelector('svg').getAttribute('aria-hidden'), 'true', 'the mark is not read out');
   assert.match(li.querySelector('svg').getAttribute('class'), /text-ok/);
-  assert.match(cell(pagecraft, 'Cons').querySelector('svg').getAttribute('class'), /text-rose-300/);
+  assert.match(cell(pagecraft, 'Cons').querySelector('svg').getAttribute('class'), /text-bad/);
 });
 
 test('multi-item Pros and Cons are unchanged, and an empty cell gets no mark', async () => {

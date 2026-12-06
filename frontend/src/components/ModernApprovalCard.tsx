@@ -276,7 +276,7 @@ const ApprovalDetails: React.FC<{ phone?: boolean; children: React.ReactNode }> 
         aria-controls={id}
         onClick={() => setOpen((o) => !o)}
         data-approval-details-toggle=""
-        className="-ml-2 inline-flex items-center gap-1 min-h-[44px] sm:min-h-[32px] px-2 rounded-lg text-sm text-[#a39dcc] hover:text-zinc-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#b8adff]"
+        className="-ml-2 inline-flex items-center gap-1 min-h-[44px] sm:min-h-[32px] px-2 rounded-lg text-ui text-muted hover:text-zinc-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-ink"
       >
         {open ? 'Hide details' : 'Show details'}
         <ChevronDown size={14} aria-hidden="true" className={`transition-transform motion-reduce:transition-none ${open ? 'rotate-180' : ''}`} />
@@ -292,7 +292,7 @@ const ApprovalDetails: React.FC<{ phone?: boolean; children: React.ReactNode }> 
 
 /** The card's secondary button (Deny, Always allow, Deny and tell). */
 const SECONDARY =
-  'inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] px-3 rounded-lg border border-[#3f3868] bg-[#231d4b] text-sm font-medium text-[#ecebfa] hover:bg-[#2c2552] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#b8adff] disabled:opacity-50 disabled:cursor-not-allowed';
+  'inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] px-3 rounded-lg border border-zinc-700 bg-overlay text-ui font-medium text-sky-100 hover:bg-zinc-800 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-ink disabled:opacity-50 disabled:cursor-not-allowed';
 
 /** 29r: Deny and Always in their row: equal halves on a phone (basis 0, never narrower than the label); from sm their own width, filling the line only if the row wraps (the narrow Inbox list). */
 const ROW_FIT = 'flex-1 basis-0 sm:flex-auto';
@@ -327,7 +327,7 @@ const SayWhy: React.FC<{ botName: string | null; disabled: boolean; stack?: bool
         aria-controls={id}
         onClick={() => setWhy((w) => (w === null ? '' : null))}
         data-approval-say-why=""
-        className={`self-start sm:self-auto sm:mr-auto -ml-2 sm:ml-0 inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-[32px] px-2 rounded-lg text-sm ${why === null ? 'text-[#a39dcc]' : 'text-zinc-100'} hover:text-zinc-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#b8adff] disabled:opacity-50 disabled:cursor-not-allowed`}
+        className={`self-start sm:self-auto sm:mr-auto -ml-2 sm:ml-0 inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-[32px] px-2 rounded-lg text-ui ${why === null ? 'text-muted' : 'text-zinc-100'} hover:text-zinc-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-ink disabled:opacity-50 disabled:cursor-not-allowed`}
       >
         <MessageSquare size={14} aria-hidden="true" />
         <span>Say why</span>
@@ -368,7 +368,7 @@ const SayWhy: React.FC<{ botName: string | null; disabled: boolean; stack?: bool
             enterKeyHint="send"
             autoComplete="off"
             data-approval-why-text=""
-            className={`block resize-none overflow-y-auto min-w-0 w-full ${stack ? 'sm:max-h-[96px]' : 'sm:flex-1 sm:max-h-[56px]'} min-h-[44px] max-h-[116px] sm:min-h-[36px] px-3 py-[9px] sm:py-[7px] leading-6 sm:leading-5 rounded-lg border border-[#3f3868] bg-zinc-950/70 text-base sm:text-sm text-[#ecebfa] placeholder:text-[#a39dcc] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#b8adff] disabled:opacity-50`}
+            className={`block resize-none overflow-y-auto min-w-0 w-full ${stack ? 'sm:max-h-[96px]' : 'sm:flex-1 sm:max-h-[56px]'} min-h-[44px] max-h-[116px] sm:min-h-[36px] px-3 py-[9px] sm:py-[7px] leading-6 sm:leading-5 rounded-lg border border-zinc-700 bg-zinc-950/70 text-body sm:text-ui text-ink placeholder:text-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-ink disabled:opacity-50`}
           />
           <button type="submit" disabled={disabled} data-approval-deny-why="" className={`${SECONDARY} w-full ${stack ? '' : 'sm:w-auto sm:max-w-[50%]'} min-w-0`}>
             <X size={14} aria-hidden="true" className="shrink-0" />
@@ -385,7 +385,7 @@ const Folder: React.FC<{ path: string; className?: string }> = ({ path, classNam
   <span className={`font-mono text-zinc-200 ${className}`.trim()} title={path}>{plainPath(path)}</span>
 );
 
-const PRE = 'font-mono text-xs leading-[18px] whitespace-pre-wrap break-words [overflow-wrap:anywhere] max-h-[240px] overflow-y-auto rounded-md border border-zinc-800 bg-zinc-950/70 p-2';
+const PRE = 'font-mono text-meta leading-[18px] whitespace-pre-wrap break-words [overflow-wrap:anywhere] max-h-[240px] overflow-y-auto rounded-md border border-zinc-800 bg-zinc-950/70 p-2';
 
 export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
   approval,
@@ -490,40 +490,40 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
   // What the details disclosure holds: the raw call, for the person who wants to check it.
   const details: React.ReactNode = shell ? (
     shell.cwd ? (
-      <p className="text-xs leading-[18px] text-[#a39dcc] break-words [overflow-wrap:anywhere]">
+      <p className="text-meta leading-[18px] text-muted break-words [overflow-wrap:anywhere]">
         In folder: <Folder path={shell.cwd} />
       </p>
     ) : null
   ) : summary ? (
-    summary.summary ? <p className="text-xs leading-[18px] text-zinc-300 break-words">{summary.summary}</p> : null
+    summary.summary ? <p className="text-meta leading-[18px] text-zinc-300 break-words">{summary.summary}</p> : null
   ) : builtin?.kind === 'shell' ? (
     builtin.cwd ? (
-      <p className="text-xs leading-[18px] text-[#a39dcc] break-words [overflow-wrap:anywhere]">
+      <p className="text-meta leading-[18px] text-muted break-words [overflow-wrap:anywhere]">
         In folder: <Folder path={builtin.cwd} />
       </p>
     ) : null
   ) : builtin?.kind === 'file' ? (
-    <p className="text-xs leading-[18px] text-zinc-300 break-words">
+    <p className="text-meta leading-[18px] text-zinc-300 break-words">
       {builtin.change}
       {builtin.cwd && (
         <>
           {' · '}
-          <span className="text-[#a39dcc]">Its folder:</span> <Folder path={builtin.cwd} className="[overflow-wrap:anywhere]" />
+          <span className="text-muted">Its folder:</span> <Folder path={builtin.cwd} className="[overflow-wrap:anywhere]" />
         </>
       )}
     </p>
   ) : builtin ? (
-    'args' in builtin && builtin.args ? <pre className={`${PRE} text-zinc-300`}>{builtin.args}</pre> : <p className="text-xs text-zinc-500">No arguments.</p>
+    'args' in builtin && builtin.args ? <pre className={`${PRE} text-zinc-300`}>{builtin.args}</pre> : <p className="text-meta text-zinc-500">No arguments.</p>
   ) : mcp ? (
     <>
-      <p className="font-mono text-xs leading-[18px] text-zinc-500 break-words [overflow-wrap:anywhere]">
+      <p className="font-mono text-meta leading-[18px] text-zinc-500 break-words [overflow-wrap:anywhere]">
         {mcp.server} · {mcp.tool}
       </p>
-      {mcp.args ? <pre className={`${PRE} text-zinc-300`}>{mcp.args}</pre> : <p className="text-xs text-zinc-500">No arguments.</p>}
+      {mcp.args ? <pre className={`${PRE} text-zinc-300`}>{mcp.args}</pre> : <p className="text-meta text-zinc-500">No arguments.</p>}
     </>
   ) : (
     <>
-      <p className="font-mono text-xs leading-[18px] text-zinc-500 break-words [overflow-wrap:anywhere]">{approval.tool_name}</p>
+      <p className="font-mono text-meta leading-[18px] text-zinc-500 break-words [overflow-wrap:anywhere]">{approval.tool_name}</p>
       <pre className={`${PRE} text-zinc-300`}>{JSON.stringify(approval.details, null, 2)}</pre>
     </>
   );
@@ -538,37 +538,37 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
       aria-labelledby={`apc-${approval.id}-h apc-${approval.id}-s`}
       tabIndex={-1}
       className={`kw-focus my-3 border rounded-xl p-3 sm:p-4 text-zinc-100 max-w-2xl shadow-lg backdrop-blur-sm ${
-        waiting ? 'border-sky-500/30 bg-sky-950/20' : 'border-amber-500/30 bg-amber-950/20'
+        waiting ? 'border-sky-500/30 bg-sky-950/20' : 'border-warn/30 bg-warn-soft/20'
       }`}
     >
       <div className="flex items-center gap-2.5" data-approval-header="">
         <span
-          className={`shrink-0 inline-flex h-7 w-7 items-center justify-center rounded-full ${waiting ? 'bg-sky-500/15 text-sky-300' : 'bg-amber-500/15 text-amber-400'}`}
+          className={`shrink-0 inline-flex h-7 w-7 items-center justify-center rounded-full ${waiting ? 'bg-sky-500/15 text-sky-300' : 'bg-warn/15 text-warn'}`}
           aria-hidden="true"
         >
           {waiting ? <Clock size={16} /> : <ShieldAlert size={16} />}
         </span>
-        <h3 id={`apc-${approval.id}-h`} className="min-w-0 flex-1 text-[15px] leading-5 font-semibold text-zinc-50">{waiting ? 'Still open: you can still allow' : 'Approval needed'}</h3>
+        <h3 id={`apc-${approval.id}-h`} className="min-w-0 flex-1 text-body leading-5 font-semibold text-zinc-50">{waiting ? 'Still open: you can still allow' : 'Approval needed'}</h3>
         {time && (
-          <time dateTime={approval.asked_at} className="shrink-0 text-xs leading-4 text-[#a39dcc] tabular-nums">
+          <time dateTime={approval.asked_at} className="shrink-0 text-meta leading-4 text-muted tabular-nums">
             {time}
           </time>
         )}
       </div>
-      {waiting && <p className="mt-1.5 text-xs leading-[18px] text-zinc-400">{waitingNote(botName)}</p>}
+      {waiting && <p className="mt-1.5 text-meta leading-[18px] text-zinc-400">{waitingNote(botName)}</p>}
 
-      <p id={`apc-${approval.id}-s`} className="mt-2.5 text-base leading-6 text-zinc-200 break-words" data-approval-summary="">
+      <p id={`apc-${approval.id}-s`} className="mt-2.5 text-body leading-6 text-zinc-200 break-words" data-approval-summary="">
         {bot} wants to {what}
       </p>
       {startedBy && (
-        <p role="note" data-started-by className="mt-1 text-xs leading-[18px] text-zinc-400 break-words">
+        <p role="note" data-started-by className="mt-1 text-meta leading-[18px] text-zinc-400 break-words">
           {startedBy}
         </p>
       )}
 
       {(shell || builtin?.kind === 'shell') && (
         <>
-          {builtin?.kind === 'shell' && builtin.description && <p className="mt-1 text-sm leading-5 text-zinc-400 break-words">{builtin.description}</p>}
+          {builtin?.kind === 'shell' && builtin.description && <p className="mt-1 text-ui leading-5 text-zinc-400 break-words">{builtin.description}</p>}
           <pre className={`${PRE} mt-2 text-zinc-100`} aria-label="Command">
             {(shell ? shell.command : builtin?.command) || '(empty command)'}
           </pre>
@@ -578,12 +578,12 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
       {facts.length > 0 && (
         <dl className="mt-2 space-y-1" data-approval-facts="">
           {facts.map(([k, v]) => (
-            <div key={k} className="flex gap-2 text-sm leading-5 min-w-0">
-              <dt className="shrink-0 text-[#a39dcc]">
+            <div key={k} className="flex gap-2 text-ui leading-5 min-w-0">
+              <dt className="shrink-0 text-muted">
                 {builtin?.kind === 'file' && <FileText size={12} className="inline mr-1 -mt-0.5" aria-hidden="true" />}
                 {k}
               </dt>
-              <dd className="min-w-0 text-[#ecebfa] break-words [overflow-wrap:anywhere] line-clamp-2" title={v}>
+              <dd className="min-w-0 text-ink break-words [overflow-wrap:anywhere] line-clamp-2" title={v}>
                 {v}
               </dd>
             </div>
@@ -592,29 +592,29 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
       )}
 
       {lockNote && (
-        <p role="note" data-lock-note className="flex items-start gap-1.5 mt-2 text-xs leading-[18px] text-amber-200 break-words">
+        <p role="note" data-lock-note className="flex items-start gap-1.5 mt-2 text-meta leading-[18px] text-warn break-words">
           <Lock size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
           {LOCK_NOTE}
         </p>
       )}
 
       {payment && (
-        <div role="note" className="flex items-start gap-2 mt-2.5 rounded-lg border border-rose-500/30 bg-rose-950/30 px-3 py-2 text-sm leading-5">
-          <CreditCard size={14} className="mt-0.5 shrink-0 text-rose-300" aria-hidden="true" />
+        <div role="note" className="flex items-start gap-2 mt-2.5 rounded-lg border border-bad/30 bg-bad-soft/30 px-3 py-2 text-ui leading-5">
+          <CreditCard size={14} className="mt-0.5 shrink-0 text-bad" aria-hidden="true" />
           <div className="min-w-0 space-y-0.5">
             {credits ? (
               <>
-                <p className="text-rose-100 break-words" data-credits>
+                <p className="text-bad break-words" data-credits>
                   <span className="font-semibold">This uses your {credits} credits.</span>
                 </p>
-                <p className="text-xs leading-[18px] text-zinc-400">Anything that spends credits asks you first, even with approvals off. Allowing covers just this one.</p>
+                <p className="text-meta leading-[18px] text-zinc-400">Anything that spends credits asks you first, even with approvals off. Allowing covers just this one.</p>
               </>
             ) : (
               <>
-                <p className="text-rose-100 break-words">
+                <p className="text-bad break-words">
                   <span className="font-semibold">This looks like a payment:</span> {payment}.
                 </p>
-                <p className="text-xs leading-[18px] text-zinc-400">Payments always ask you, even with approvals off. Allowing covers this one payment.</p>
+                <p className="text-meta leading-[18px] text-zinc-400">Payments always ask you, even with approvals off. Allowing covers this one payment.</p>
               </>
             )}
           </div>
@@ -622,13 +622,13 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
       )}
 
       {tier && (
-        <div role="note" data-tier-reason className="flex items-start gap-2 mt-2.5 rounded-lg border border-sky-500/30 bg-sky-950/30 px-3 py-2 text-sm leading-5">
+        <div role="note" data-tier-reason className="flex items-start gap-2 mt-2.5 rounded-lg border border-sky-500/30 bg-sky-950/30 px-3 py-2 text-ui leading-5">
           <GraduationCap size={14} className="mt-0.5 shrink-0 text-sky-300" aria-hidden="true" />
           <div className="min-w-0 space-y-0.5">
             <p className="text-sky-100 break-words">
               <span className="font-semibold">Flight School:</span> {tier}.
             </p>
-            <p className="text-xs leading-[18px] text-zinc-400">This bot’s tier asks you here, even with approvals off.</p>
+            <p className="text-meta leading-[18px] text-zinc-400">This bot’s tier asks you here, even with approvals off.</p>
           </div>
         </div>
       )}
@@ -645,7 +645,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
           disabled={disabled}
           onClick={() => handleDecision('allow_once')}
           data-approval-allow=""
-          className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 min-h-[48px] max-sm:!min-h-[48px] sm:min-h-[36px] px-4 rounded-lg bg-teal-300 hover:bg-teal-200 text-[15px] sm:text-sm font-semibold text-zinc-950 shadow-sm transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#b8adff] disabled:opacity-50 disabled:cursor-not-allowed"
+          className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 min-h-[48px] max-sm:!min-h-[48px] sm:min-h-[36px] px-4 rounded-lg bg-ok-soft hover:bg-ok/25 text-body sm:text-ui font-semibold text-ok shadow-sm transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-ink disabled:opacity-50 disabled:cursor-not-allowed"
         >
           <Check size={16} aria-hidden="true" />
           <span>{waiting ? 'Allow and continue' : 'Allow once'}</span>

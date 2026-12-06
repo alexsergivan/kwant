@@ -13,8 +13,8 @@ import {
 } from '../connectionSuggestions';
 
 const focusRing = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2';
-const mainBtn = `inline-flex items-center gap-1.5 min-h-[40px] sm:min-h-[34px] px-3.5 rounded-xl text-sm font-medium bg-sky-600 text-white hover:bg-sky-700 disabled:opacity-60 ${focusRing} focus-visible:outline-sky-300`;
-const quietBtn = `inline-flex items-center gap-1.5 min-h-[40px] sm:min-h-[34px] px-3 rounded-xl text-sm text-zinc-300 border border-zinc-700 hover:bg-zinc-800 ${focusRing} focus-visible:outline-sky-400`;
+const mainBtn = `inline-flex items-center gap-1.5 min-h-[40px] sm:min-h-[34px] px-3.5 rounded-xl text-ui font-medium bg-sky-600 text-white hover:bg-sky-700 disabled:opacity-60 ${focusRing} focus-visible:outline-sky-300`;
+const quietBtn = `inline-flex items-center gap-1.5 min-h-[40px] sm:min-h-[34px] px-3 rounded-xl text-ui text-zinc-300 border border-zinc-700 hover:bg-zinc-800 ${focusRing} focus-visible:outline-sky-400`;
 
 export interface ConnectionSuggestionViewProps {
   meta: ConnectionSuggestionMeta;
@@ -47,7 +47,7 @@ export const ConnectionSuggestionView: React.FC<ConnectionSuggestionViewProps> =
   const where = mac ? 'your browser' : 'the new tab';
   const warn = phase === 'missing' && meta.composio === 'off';
   const border =
-    phase === 'connected' ? 'border-teal-400/30' : phase === 'error' ? 'border-rose-500/40' : warn ? 'border-amber-500/30' : 'border-sky-500/35';
+    phase === 'connected' ? 'border-ok/30' : phase === 'error' ? 'border-bad/40' : warn ? 'border-warn/30' : 'border-sky-500/35';
   const again = (
     <button type="button" onClick={onConnect} className={quietBtn} data-connect-again>
       <Link2 size={13} aria-hidden="true" /> Open the sign-in again
@@ -64,24 +64,24 @@ export const ConnectionSuggestionView: React.FC<ConnectionSuggestionViewProps> =
       <ModernAvatar role={kwantName} name={kwantName} size={34} kwantId={kwantId} modelBadge={false} />
       <div className={`flex-1 min-w-0 max-w-2xl rounded-2xl rounded-tl-sm border bg-zinc-900/60 shadow-sm ${border}`}>
         <div className="px-4 pt-3 pb-2 space-y-1.5">
-          <span className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-400">
+          <span className="flex items-center gap-1.5 text-meta font-medium text-zinc-400">
             <Plug size={12} className="text-sky-300" aria-hidden="true" />
             <span className="text-zinc-200">{kwantName}</span> suggests a connection
           </span>
-          <h3 id={headingId} className="text-sm font-semibold text-zinc-100 break-words leading-snug">
+          <h3 id={headingId} className="text-ui font-semibold text-zinc-100 break-words leading-snug">
             {meta.name}
           </h3>
           {meta.reason && (
-            <p className="text-sm text-zinc-300 break-words leading-relaxed">
+            <p className="text-ui text-zinc-300 break-words leading-relaxed">
               <span className="text-zinc-500">Why: </span>
               {meta.reason}
             </p>
           )}
         </div>
 
-        <div className="px-4 pb-3 space-y-2 text-sm" aria-live="polite">
+        <div className="px-4 pb-3 space-y-2 text-ui" aria-live="polite">
           {phase === 'connected' ? (
-            <p className="flex items-start gap-1.5 text-teal-200" data-connected>
+            <p className="flex items-start gap-1.5 text-ok" data-connected>
               <CheckCircle2 size={15} className="mt-0.5 shrink-0" aria-hidden="true" />
               <span>
                 <span className="font-medium">Connected.</span> {kwantName} can use {meta.name} from its next turn.
@@ -90,7 +90,7 @@ export const ConnectionSuggestionView: React.FC<ConnectionSuggestionViewProps> =
           ) : phase === 'missing' ? (
             <>
               {warn ? (
-                <p className="flex items-start gap-1.5 text-amber-200 break-words">
+                <p className="flex items-start gap-1.5 text-warn break-words">
                   <AlertTriangle size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
                   <span>{state.message}</span>
                 </p>
@@ -145,7 +145,7 @@ export const ConnectionSuggestionView: React.FC<ConnectionSuggestionViewProps> =
           ) : (
             <>
               {phase === 'error' && (
-                <p role="alert" className="flex items-start gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-xs text-rose-200 break-words">
+                <p role="alert" className="flex items-start gap-1.5 rounded-lg border border-bad/30 bg-bad/10 px-2.5 py-1.5 text-meta text-bad break-words">
                   <AlertTriangle size={13} className="mt-px shrink-0" aria-hidden="true" />
                   <span>{state.message}</span>
                 </p>
@@ -156,7 +156,7 @@ export const ConnectionSuggestionView: React.FC<ConnectionSuggestionViewProps> =
                   {phase === 'opening' ? 'Opening the sign-in…' : phase === 'error' ? 'Try again' : 'Connect'}
                 </button>
               </div>
-              <p className="text-[11px] text-zinc-500 break-words">
+              <p className="text-meta text-zinc-500 break-words">
                 You sign in on {meta.name}’s own page, through Composio, which keeps the sign-in on its servers. Nothing connects until you do.
               </p>
             </>

@@ -876,6 +876,19 @@ export const kwantUsage = (
 };
 
 /** A new kwant starts with every server on, the same as the backend default. */
+/**
+ * One switch in "Tools this bot can use" (Edit bot) and Panel › Tools: both read and flip a server the same way,
+ * so the two places can't drift. A server paused in Tools is greyed and keeps this kwant's choice.
+ */
+export const serverSwitch = (server: Pick<McpServer, 'id' | 'enabled'>, selected: readonly string[]): { on: boolean; paused: boolean } => {
+  const paused = !server.enabled;
+  return { on: !paused && selected.includes(server.id), paused };
+};
+
+/** The `server_ids` after flipping one switch (order kept, the flipped id added at the end). */
+export const toggleServerId = (selected: readonly string[], id: string): string[] =>
+  selected.includes(id) ? selected.filter((s) => s !== id) : [...selected, id];
+
 export const defaultKwantServerIds = (servers: Array<Pick<McpServer, 'id'>>): string[] => servers.map((s) => s.id);
 
 /** Opens Add a tool from elsewhere (Apps & accounts' Find a tool): on a built-in tool's form, a

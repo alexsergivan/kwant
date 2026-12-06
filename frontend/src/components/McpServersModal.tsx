@@ -107,7 +107,7 @@ export function focusedServerId(servers: ReadonlyArray<{ id: string; name: strin
 }
 
 const inputCls =
-  'w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-zinc-100 placeholder-zinc-600 focus:border-sky-500 focus:outline-none transition-colors';
+  'w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-meta text-zinc-100 placeholder-zinc-600 focus:border-sky-500 focus:outline-none transition-colors';
 
 const TRANSPORTS: Array<{ id: McpTransport; title: string; blurb: string; icon: React.ReactNode }> = [
   { id: 'stdio', title: 'Runs on this machine', blurb: 'The server starts a command, like npx or uvx', icon: <Terminal size={18} /> },
@@ -145,9 +145,9 @@ export const SignInBox: React.FC<{
 }> = ({ serverName, isConnecting, macApp, failure, again = false, onConnect }) => {
   const deadEnd = failure && !isConnecting ? signInDeadEnd(failure.code, serverName, 'servers') : null;
   return (
-    <div className="mt-2.5 ml-12 p-2.5 rounded-lg bg-amber-500/5 border border-amber-500/20 text-[11px] space-y-2">
-      <div className="flex items-start gap-2 text-amber-100/90">
-        <KeyRound size={13} className="flex-shrink-0 mt-px text-amber-400" />
+    <div className="mt-2.5 ml-12 p-2.5 rounded-lg bg-warn/5 border border-warn/20 text-meta space-y-2">
+      <div className="flex items-start gap-2 text-warn/90">
+        <KeyRound size={13} className="flex-shrink-0 mt-px text-warn" />
         <span>
           {isConnecting
             ? macApp
@@ -157,7 +157,7 @@ export const SignInBox: React.FC<{
         </span>
       </div>
       {failure && !isConnecting && (
-        <p role="alert" className="flex items-start gap-1.5 text-rose-300">
+        <p role="alert" className="flex items-start gap-1.5 text-bad">
           <AlertCircle size={12} className="flex-shrink-0 mt-px" />
           <span>{deadEnd ? deadEnd.error : failure.message}</span>
         </p>
@@ -169,7 +169,7 @@ export const SignInBox: React.FC<{
           type="button"
           onClick={onConnect}
           disabled={isConnecting && !macApp}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[11px] font-medium text-white bg-sky-600 hover:bg-sky-700 transition-colors shadow-sm disabled:opacity-60"
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-meta font-medium text-white bg-sky-600 hover:bg-sky-700 transition-colors shadow-sm disabled:opacity-60"
         >
           {isConnecting && !macApp ? <Loader2 size={12} className="animate-spin" /> : <KeyRound size={12} />}
           {isConnecting ? (macApp ? 'Open the sign-in again' : 'Waiting…') : failure ? 'Retry' : again ? 'Sign in again' : 'Sign in'}
@@ -192,20 +192,20 @@ const StatusPill: React.FC<{ server: McpServer; status?: StoredStatus; testing: 
     icon = <PauseCircle size={11} />;
     label = 'Paused';
   } else if (kind === 'ok' && status) {
-    cls = 'bg-teal-400/10 text-ok border-teal-400/20';
+    cls = 'bg-ok/10 text-ok border-ok/20';
     icon = <CheckCircle2 size={11} />;
     label = `Working · ${status.tools.length} ${status.tools.length === 1 ? 'tool' : 'tools'}`;
   } else if (kind === 'needs_sign_in') {
-    cls = 'bg-amber-500/10 text-amber-300 border-amber-500/25';
+    cls = 'bg-warn/10 text-warn border-warn/25';
     icon = <KeyRound size={11} />;
     label = 'Needs sign-in';
   } else if (kind === 'error') {
-    cls = 'bg-rose-500/10 text-rose-300 border-rose-500/20';
+    cls = 'bg-bad/10 text-bad border-bad/20';
     icon = <AlertCircle size={11} />;
     label = 'Couldn’t connect';
   }
   return (
-    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-medium whitespace-nowrap ${cls}`}>
+    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-raised text-meta font-medium whitespace-nowrap ${cls}`}>
       {icon}
       {label}
     </span>
@@ -250,7 +250,7 @@ const SecretRows: React.FC<{
                     value={row.value}
                     onChange={(e) => update(i, { value: e.target.value })}
                     placeholder={row.saved ? '•••••••• saved, leave blank to keep' : row.hint || 'Secret value'}
-                    className={`${inputCls} pr-8 font-mono ${missing ? 'border-amber-500/40' : ''}`}
+                    className={`${inputCls} pr-8 font-mono ${missing ? 'border-warn/40' : ''}`}
                   />
                   <button
                     type="button"
@@ -265,15 +265,15 @@ const SecretRows: React.FC<{
                   type="button"
                   onClick={() => onChange(rows.filter((_, j) => j !== i))}
                   aria-label={`Remove ${row.key || 'entry'}`}
-                  className="p-2 rounded-lg text-zinc-500 hover:text-rose-300 hover:bg-rose-500/10 transition-colors"
+                  className="p-2 rounded-lg text-zinc-500 hover:text-bad hover:bg-bad/10 transition-colors"
                 >
                   <Trash2 size={14} />
                 </button>
               </div>
             </div>
             {missing && (
-              <p id={warnId} className="flex items-start gap-1.5 text-[11px] text-amber-300/90">
-                <KeyRound size={12} className="flex-shrink-0 mt-px text-amber-400" aria-hidden="true" />
+              <p id={warnId} className="flex items-start gap-1.5 text-meta text-warn/90">
+                <KeyRound size={12} className="flex-shrink-0 mt-px text-warn" aria-hidden="true" />
                 <span>This server needs a key to work. Add it now, or save and edit later.</span>
               </p>
             )}
@@ -283,7 +283,7 @@ const SecretRows: React.FC<{
       <button
         type="button"
         onClick={() => onChange([...rows, { key: '', value: '', saved: false }])}
-        className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-sky-300 hover:bg-sky-500/10 transition-colors"
+        className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-meta font-medium text-sky-300 hover:bg-sky-500/10 transition-colors"
       >
         <Plus size={12} />
         {addLabel}
@@ -293,7 +293,7 @@ const SecretRows: React.FC<{
 };
 
 const ToolChips: React.FC<{ tools: Array<{ name: string; description?: string }>; max?: number }> = ({ tools, max = 8 }) => {
-  if (tools.length === 0) return <p className="text-[11px] text-zinc-500">Connected, but it didn’t offer any tools.</p>;
+  if (tools.length === 0) return <p className="text-meta text-zinc-500">Connected, but it didn’t offer any tools.</p>;
   const extra = tools.length - max;
   return (
     <div className="flex flex-wrap gap-1">
@@ -301,13 +301,13 @@ const ToolChips: React.FC<{ tools: Array<{ name: string; description?: string }>
         <span
           key={t.name}
           title={t.description || t.name}
-          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-zinc-950/70 border border-zinc-800 text-[11px] text-zinc-300"
+          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-zinc-950/70 border border-zinc-800 text-meta text-zinc-300"
         >
           <Wrench size={10} className="text-sky-400/80" />
           {humanizeToolName(t.name)}
         </span>
       ))}
-      {extra > 0 && <span className="px-2 py-0.5 text-[11px] text-zinc-500">+{extra} more</span>}
+      {extra > 0 && <span className="px-2 py-0.5 text-meta text-zinc-500">+{extra} more</span>}
     </div>
   );
 };
@@ -320,7 +320,7 @@ export const BuiltInGrid: React.FC<{ onPick: (preset: McpPreset) => void }> = ({
     <div className="space-y-4 text-left" data-builtin-grid>
       {groups.map((g) => (
         <section key={g.id} aria-labelledby={`mcp-cat-${g.id}`}>
-          <h5 id={`mcp-cat-${g.id}`} className="mb-1.5 text-[11px] font-medium text-zinc-400">
+          <h5 id={`mcp-cat-${g.id}`} className="mb-1.5 text-meta font-medium text-zinc-400">
             {g.label}
           </h5>
           <ul className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -332,17 +332,17 @@ export const BuiltInGrid: React.FC<{ onPick: (preset: McpPreset) => void }> = ({
                   data-preset={p.id}
                   className="group w-full h-full p-3 rounded-xl border border-zinc-800 bg-zinc-950/60 hover:border-sky-500/40 hover:bg-sky-500/5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 text-left transition-colors motion-reduce:transition-none"
                 >
-                  <span className="flex items-center gap-1.5 text-xs font-medium text-zinc-200 group-hover:text-sky-200">
+                  <span className="flex items-center gap-1.5 text-meta font-medium text-zinc-200 group-hover:text-sky-200">
                     <span className="text-sky-400" aria-hidden="true">
                       {p.category === 'home' ? <House size={13} /> : p.form.transport === 'stdio' ? <Terminal size={13} /> : <Globe size={13} />}
                     </span>
                     {p.label}
                     {p.id === 'home-assistant' && <NewTag id="home-assistant" className="ml-1" />}
                   </span>
-                  <span className="mt-1 block text-[11px] text-zinc-400 leading-snug">{p.blurb}</span>
+                  <span className="mt-1 block text-meta text-zinc-400 leading-snug">{p.blurb}</span>
                   <span className="mt-2 flex flex-wrap gap-1">
-                    <span className="px-1.5 py-px rounded border text-[10px] border-zinc-700/70 text-zinc-400">{p.form.transport === 'http' ? 'Remote' : 'Runs on this computer'}</span>
-                    {p.needs.includes('Sign-in') && <span className="px-1.5 py-px rounded border text-[10px] border-amber-500/25 text-amber-300/90">Sign in after adding</span>}
+                    <span className="px-1.5 py-px rounded border text-meta border-zinc-700/70 text-zinc-400">{p.form.transport === 'http' ? 'Remote' : 'Runs on this computer'}</span>
+                    {p.needs.includes('Sign-in') && <span className="px-1.5 py-px rounded border text-meta border-warn/25 text-warn/90">Sign in after adding</span>}
                   </span>
                 </button>
               </li>
@@ -387,8 +387,8 @@ export const AddToolPicker: React.FC<{
     >
       <Plus size={16} className="flex-shrink-0 text-sky-400" aria-hidden="true" />
       <span>
-        <span className="block text-xs font-medium text-zinc-200">Add by address</span>
-        <span className="block text-[11px] text-zinc-400">Paste a command or web address from any tool’s instructions.</span>
+        <span className="block text-meta font-medium text-zinc-200">Add by address</span>
+        <span className="block text-meta text-zinc-400">Paste a command or web address from any tool’s instructions.</span>
       </span>
     </button>
   </div>
@@ -851,8 +851,8 @@ export const McpServersModal: React.FC<McpServersModalProps> = ({ isOpen, onClos
         <Plug size={26} />
       </div>
       <div className="space-y-1.5 max-w-md mx-auto">
-        <h3 className="text-sm font-semibold text-zinc-100">Give your bots new abilities</h3>
-        <p className="text-xs text-zinc-400 leading-relaxed">
+        <h3 className="text-ui font-semibold text-zinc-100">Give your bots new abilities</h3>
+        <p className="text-meta text-zinc-400 leading-relaxed">
           Tools give your bots new abilities, like reading mail, browsing the web or working with GitHub.
           Add one here and every bot in this space can use it; switch it off for a bot in that bot’s edit screen. They always ask you before using a tool.
         </p>
@@ -885,25 +885,25 @@ export const McpServersModal: React.FC<McpServersModalProps> = ({ isOpen, onClos
           </div>
           <div className="flex-1 min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-              <span className="text-sm font-semibold text-zinc-100 truncate">{server.name}</span>
+              <span className="text-ui font-semibold text-zinc-100 truncate">{server.name}</span>
               <StatusPill server={server} status={status} testing={isTesting} />
             </div>
-            <p className="text-[11px] text-zinc-500">
+            <p className="text-meta text-zinc-500">
               {server.transport === 'stdio' ? 'Runs a command on this machine' : 'Connects to a URL'}
               {secretCount > 0 && <span> · {secretCount} hidden {secretCount === 1 ? 'secret' : 'secrets'}</span>}
               {signedIn && (
-                <span className="text-teal-300/80">
+                <span className="text-ok/80">
                   {' · '}
                   <ShieldCheck size={11} className="inline -mt-px mr-0.5" aria-hidden="true" />
                   Signed in
                 </span>
               )}
             </p>
-            <p className="text-[11px] font-mono text-zinc-400 truncate" title={serverTarget(server)}>
+            <p className="text-meta font-mono text-zinc-400 truncate" title={serverTarget(server)}>
               {serverTarget(server)}
             </p>
             {kwants.length > 0 && (
-              <p className="flex items-start gap-1 text-[11px] text-zinc-400">
+              <p className="flex items-start gap-1 text-meta text-zinc-400">
                 <Users size={11} className="flex-shrink-0 mt-[3px] text-zinc-500" aria-hidden="true" />
                 <span className="min-w-0 break-words">
                   {usage.allKwants ? (
@@ -941,12 +941,12 @@ export const McpServersModal: React.FC<McpServersModalProps> = ({ isOpen, onClos
           />
         )}
         {result && !result.ok && kind !== 'needs_sign_in' && (
-          <div className="mt-2.5 ml-12 p-2.5 rounded-lg bg-rose-500/5 border border-rose-500/20 text-[11px] text-rose-200 space-y-1">
+          <div className="mt-2.5 ml-12 p-2.5 rounded-lg bg-bad/5 border border-bad/20 text-meta text-bad space-y-1">
             <p>{result.error || 'The server didn’t answer.'}</p>
             {result.stderr_tail && (
               <details>
-                <summary className="cursor-pointer text-rose-300/80">What the server printed</summary>
-                <pre className="mt-1 whitespace-pre-wrap break-all font-mono text-[10px] text-zinc-400 max-h-32 overflow-y-auto">{result.stderr_tail}</pre>
+                <summary className="cursor-pointer text-bad/80">What the server printed</summary>
+                <pre className="mt-1 whitespace-pre-wrap break-all font-mono text-meta text-zinc-400 max-h-32 overflow-y-auto">{result.stderr_tail}</pre>
               </details>
             )}
           </div>
@@ -954,7 +954,7 @@ export const McpServersModal: React.FC<McpServersModalProps> = ({ isOpen, onClos
 
         <div className="mt-3 pt-2.5 border-t border-zinc-800/70 flex flex-wrap items-center justify-between gap-2">
           {confirmDisconnect === server.id ? (
-            <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-300">
+            <div className="flex flex-wrap items-center gap-2 text-meta text-zinc-300">
               <span>Sign out of {server.name}? Bots can’t use its tools until you connect again.</span>
               <button
                 type="button"
@@ -966,13 +966,13 @@ export const McpServersModal: React.FC<McpServersModalProps> = ({ isOpen, onClos
               <button
                 type="button"
                 onClick={() => disconnect(server)}
-                className="px-2.5 py-1 rounded-md font-medium text-white bg-rose-600 hover:bg-rose-700 transition-colors"
+                className="px-2.5 py-1 rounded-md font-medium text-bad bg-bad-soft hover:bg-bad/25 transition-colors"
               >
                 Disconnect
               </button>
             </div>
           ) : confirmDelete === server.id ? (
-            <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-300">
+            <div className="flex flex-wrap items-center gap-2 text-meta text-zinc-300">
               <span>Delete {server.name}? Bots using it lose these tools.</span>
               <button
                 type="button"
@@ -984,14 +984,14 @@ export const McpServersModal: React.FC<McpServersModalProps> = ({ isOpen, onClos
               <button
                 type="button"
                 onClick={() => handleDelete(server)}
-                className="px-2.5 py-1 rounded-md font-medium text-white bg-rose-600 hover:bg-rose-700 transition-colors"
+                className="px-2.5 py-1 rounded-md font-medium text-bad bg-bad-soft hover:bg-bad/25 transition-colors"
               >
                 Delete
               </button>
             </div>
           ) : (
             <>
-              <label className="flex items-center gap-2 text-[11px] text-zinc-400 cursor-pointer select-none">
+              <label className="flex items-center gap-2 text-meta text-zinc-400 cursor-pointer select-none">
                 <button
                   type="button"
                   role="switch"
@@ -1009,7 +1009,7 @@ export const McpServersModal: React.FC<McpServersModalProps> = ({ isOpen, onClos
                   type="button"
                   onClick={() => runTest(server.id)}
                   disabled={isTesting}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium text-sky-200 bg-sky-500/10 hover:bg-sky-500/20 border border-sky-500/20 transition-colors disabled:opacity-60"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-meta font-medium text-sky-200 bg-sky-500/10 hover:bg-sky-500/20 border border-sky-500/20 transition-colors disabled:opacity-60"
                 >
                   {isTesting ? <Loader2 size={12} className="animate-spin" /> : <Zap size={12} />}
                   Test connection
@@ -1024,7 +1024,7 @@ export const McpServersModal: React.FC<McpServersModalProps> = ({ isOpen, onClos
                     }}
                     aria-label={`Disconnect ${server.name}`}
                     title="Disconnect (sign out)"
-                    className="p-1.5 rounded-md text-zinc-400 hover:text-rose-300 hover:bg-rose-500/10 transition-colors"
+                    className="p-1.5 rounded-md text-zinc-400 hover:text-bad hover:bg-bad/10 transition-colors"
                   >
                     <LogOut size={13} />
                   </button>
@@ -1046,7 +1046,7 @@ export const McpServersModal: React.FC<McpServersModalProps> = ({ isOpen, onClos
                     setConfirmDelete(server.id);
                   }}
                   aria-label={`Delete ${server.name}`}
-                  className="p-1.5 rounded-md text-zinc-400 hover:text-rose-300 hover:bg-rose-500/10 transition-colors"
+                  className="p-1.5 rounded-md text-zinc-400 hover:text-bad hover:bg-bad/10 transition-colors"
                 >
                   <Trash2 size={13} />
                 </button>
@@ -1070,13 +1070,13 @@ export const McpServersModal: React.FC<McpServersModalProps> = ({ isOpen, onClos
     return (
       <div className="space-y-3">
         <div className="flex items-center justify-between gap-2">
-          <p className="text-[11px] text-zinc-500">
+          <p className="text-meta text-zinc-500">
             {servers.length} {servers.length === 1 ? 'server' : 'servers'}
           </p>
           <button
             type="button"
             onClick={openCatalog}
-            className="flex-shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 transition-colors shadow-sm whitespace-nowrap"
+            className="flex-shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-meta font-medium text-white bg-sky-600 hover:bg-sky-700 transition-colors shadow-sm whitespace-nowrap"
           >
             <Plus size={14} />
             Add server
@@ -1090,7 +1090,7 @@ export const McpServersModal: React.FC<McpServersModalProps> = ({ isOpen, onClos
   const renderForm = () => (
     <form onSubmit={handleSave} className="space-y-5" noValidate>
       <fieldset>
-        <legend className="text-xs font-medium text-zinc-300 mb-2">
+        <legend className="text-meta font-medium text-zinc-300 mb-2">
           <span className="text-sky-400 mr-1.5">1</span>How does it connect?
         </legend>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -1108,15 +1108,15 @@ export const McpServersModal: React.FC<McpServersModalProps> = ({ isOpen, onClos
               >
                 <span className={active ? 'text-sky-300' : 'text-zinc-500'}>{t.icon}</span>
                 <span>
-                  <span className={`block text-xs font-medium ${active ? 'text-sky-100' : 'text-zinc-200'}`}>{t.title}</span>
-                  <span className="block text-[11px] text-zinc-500">{t.blurb}</span>
+                  <span className={`block text-meta font-medium ${active ? 'text-sky-100' : 'text-zinc-200'}`}>{t.title}</span>
+                  <span className="block text-meta text-zinc-500">{t.blurb}</span>
                 </span>
               </button>
             );
           })}
         </div>
         {editing === 'new' && (
-          <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
+          <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-meta">
             {fromDirectory ? (
               <span className="text-zinc-400" data-from-directory>
                 Filled in from the public directory, listed by {fromDirectory.publisher?.label || 'its maker'}. Add any keys it needs below.
@@ -1151,11 +1151,11 @@ export const McpServersModal: React.FC<McpServersModalProps> = ({ isOpen, onClos
       </fieldset>
 
       <fieldset className="space-y-3">
-        <legend className="text-xs font-medium text-zinc-300 mb-2">
+        <legend className="text-meta font-medium text-zinc-300 mb-2">
           <span className="text-sky-400 mr-1.5">2</span>Details
         </legend>
         <div>
-          <label htmlFor="mcp-name" className="block text-xs font-medium text-zinc-400 mb-1">Name</label>
+          <label htmlFor="mcp-name" className="block text-meta font-medium text-zinc-400 mb-1">Name</label>
           <input
             id="mcp-name"
             value={form.name}
@@ -1163,7 +1163,7 @@ export const McpServersModal: React.FC<McpServersModalProps> = ({ isOpen, onClos
             placeholder="e.g. files, github"
             className={`${inputCls} font-mono`}
           />
-          <p className="mt-1 text-[11px] text-zinc-500">
+          <p className="mt-1 text-meta text-zinc-500">
             Short and simple: letters, numbers, - or _. Bots see its tools as <span className="font-mono text-zinc-400">{form.name.trim() || 'name'} · tool</span>.
           </p>
         </div>
@@ -1171,7 +1171,7 @@ export const McpServersModal: React.FC<McpServersModalProps> = ({ isOpen, onClos
         {form.transport === 'stdio' ? (
           <>
             <div>
-              <label htmlFor="mcp-command" className="block text-xs font-medium text-zinc-400 mb-1">Command</label>
+              <label htmlFor="mcp-command" className="block text-meta font-medium text-zinc-400 mb-1">Command</label>
               <input
                 id="mcp-command"
                 value={form.commandLine}
@@ -1180,7 +1180,7 @@ export const McpServersModal: React.FC<McpServersModalProps> = ({ isOpen, onClos
                 spellCheck={false}
                 className={`${inputCls} font-mono`}
               />
-              <p className="mt-1 text-[11px] text-zinc-500">
+              <p className="mt-1 text-meta text-zinc-500">
                 {parsed.length > 0 ? (
                   <>
                     Runs <span className="font-mono text-zinc-300">{parsed[0]}</span>
@@ -1191,13 +1191,13 @@ export const McpServersModal: React.FC<McpServersModalProps> = ({ isOpen, onClos
                 )}
               </p>
             </div>
-            <div className="flex items-start gap-2 p-2.5 rounded-lg bg-amber-500/5 border border-amber-500/20 text-[11px] text-amber-200/90">
-              <ShieldAlert size={14} className="flex-shrink-0 mt-px text-amber-400" />
+            <div className="flex items-start gap-2 p-2.5 rounded-lg bg-warn/5 border border-warn/20 text-meta text-warn/90">
+              <ShieldAlert size={14} className="flex-shrink-0 mt-px text-warn" />
               <span>This command runs on the server’s machine with your user’s permissions. Only add servers you trust.</span>
             </div>
             <div>
-              <p className="text-xs font-medium text-zinc-400 mb-1">
-                Secrets & settings <span className="text-zinc-600 font-normal">· environment variables, always hidden</span>
+              <p className="text-meta font-medium text-zinc-400 mb-1">
+                Secrets & settings <span className="text-zinc-500 font-normal">· environment variables, always hidden</span>
               </p>
               <SecretRows
                 rows={form.env}
@@ -1212,7 +1212,7 @@ export const McpServersModal: React.FC<McpServersModalProps> = ({ isOpen, onClos
         ) : (
           <>
             <div>
-              <label htmlFor="mcp-url" className="block text-xs font-medium text-zinc-400 mb-1">Server URL</label>
+              <label htmlFor="mcp-url" className="block text-meta font-medium text-zinc-400 mb-1">Server URL</label>
               <input
                 id="mcp-url"
                 type="url"
@@ -1224,8 +1224,8 @@ export const McpServersModal: React.FC<McpServersModalProps> = ({ isOpen, onClos
               />
             </div>
             <div>
-              <p className="text-xs font-medium text-zinc-400 mb-1">
-                Headers <span className="text-zinc-600 font-normal">· e.g. Authorization, always hidden</span>
+              <p className="text-meta font-medium text-zinc-400 mb-1">
+                Headers <span className="text-zinc-500 font-normal">· e.g. Authorization, always hidden</span>
               </p>
               <SecretRows
                 rows={form.headers}
@@ -1235,10 +1235,10 @@ export const McpServersModal: React.FC<McpServersModalProps> = ({ isOpen, onClos
                 addLabel="Add header"
                 idPrefix="mcp-header"
               />
-              <p className="mt-1.5 text-[11px] text-zinc-500">
+              <p className="mt-1.5 text-meta text-zinc-500">
                 Servers that need sign-in (like Notion) don’t need a header. Use <span className="text-zinc-300">Connect</span> on the server after saving.
               </p>
-              <p className="mt-1 text-[11px] text-zinc-500">
+              <p className="mt-1 text-meta text-zinc-500">
                 On your home network (Home Assistant on http://…), sign-in won’t work: add{' '}
                 <span className="text-zinc-300 font-mono">Authorization = Bearer &lt;your token&gt;</span> here instead.
               </p>
@@ -1247,9 +1247,9 @@ export const McpServersModal: React.FC<McpServersModalProps> = ({ isOpen, onClos
         )}
 
         <details className="group">
-          <summary className="cursor-pointer text-[11px] text-zinc-500 hover:text-zinc-300 select-none">More options</summary>
+          <summary className="cursor-pointer text-meta text-zinc-500 hover:text-zinc-300 select-none">More options</summary>
           <div className="mt-2 flex flex-wrap items-center gap-4">
-            <label className="flex items-center gap-2 text-[11px] text-zinc-400">
+            <label className="flex items-center gap-2 text-meta text-zinc-400">
               Give up after
               <input
                 type="number"
@@ -1261,7 +1261,7 @@ export const McpServersModal: React.FC<McpServersModalProps> = ({ isOpen, onClos
               />
               seconds
             </label>
-            <label className="flex items-center gap-2 text-[11px] text-zinc-400">
+            <label className="flex items-center gap-2 text-meta text-zinc-400">
               <input
                 type="checkbox"
                 checked={form.enabled}
@@ -1275,7 +1275,7 @@ export const McpServersModal: React.FC<McpServersModalProps> = ({ isOpen, onClos
       </fieldset>
 
       {formError && (
-        <p role="alert" className="flex items-center gap-1.5 text-[11px] text-rose-300">
+        <p role="alert" className="flex items-center gap-1.5 text-meta text-bad">
           <AlertCircle size={13} />
           {formError}
         </p>
@@ -1285,14 +1285,14 @@ export const McpServersModal: React.FC<McpServersModalProps> = ({ isOpen, onClos
         <button
           type="button"
           onClick={() => setEditing(null)}
-          className="px-3.5 py-2 rounded-lg text-xs font-medium text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800 transition-colors"
+          className="px-3.5 py-2 rounded-lg text-meta font-medium text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800 transition-colors"
         >
           Cancel
         </button>
         <button
           type="submit"
           disabled={saving}
-          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 transition-colors shadow-sm disabled:opacity-60"
+          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-meta font-medium text-white bg-sky-600 hover:bg-sky-700 transition-colors shadow-sm disabled:opacity-60"
         >
           {saving && <Loader2 size={13} className="animate-spin" />}
           {editing === 'new' ? 'Add & test' : 'Save & test'}
@@ -1302,7 +1302,7 @@ export const McpServersModal: React.FC<McpServersModalProps> = ({ isOpen, onClos
   );
 
   return (
-    <div className="kw-dialog fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4" onMouseDown={(e) => e.target === e.currentTarget && close()}>
+    <div className="kw-dialog fixed inset-0 z-50 bg-scrim backdrop-blur-sm flex items-center justify-center p-2 sm:p-4" onMouseDown={(e) => e.target === e.currentTarget && close()}>
       <div
         ref={rootRef}
         tabIndex={-1}
@@ -1331,10 +1331,10 @@ export const McpServersModal: React.FC<McpServersModalProps> = ({ isOpen, onClos
               </div>
             )}
             <div className="min-w-0">
-              <h2 id="mcp-title" className="text-sm font-semibold text-zinc-100 truncate">
+              <h2 id="mcp-title" className="text-ui font-semibold text-zinc-100 truncate">
                 {editing === 'new' || picking ? 'Add a tool' : editing ? `Edit ${form.name || 'server'}` : 'Tools for your bots'}
               </h2>
-              <p className="text-xs text-zinc-400 truncate">
+              <p className="text-meta text-zinc-400 truncate">
                 {picking
                   ? 'Find one by name, or add one by its address'
                   : editing === 'new'
@@ -1356,7 +1356,7 @@ export const McpServersModal: React.FC<McpServersModalProps> = ({ isOpen, onClos
         </div>
 
         {loadError && !editing && !picking && (
-          <p role="alert" className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-rose-500/5 border border-rose-500/20 text-[11px] text-rose-300">
+          <p role="alert" className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-bad/5 border border-bad/20 text-meta text-bad">
             <AlertCircle size={13} />
             {loadError}
           </p>

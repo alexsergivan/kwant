@@ -391,8 +391,8 @@ test('32j: the card says the teammate is waiting, in amber with a hand, and its 
     assert.doesNotMatch(html, /is working on it/);
     assert.doesNotMatch(html, /animate-spin/, 'no spinner while it waits');
     assert.match(html, /lucide-hand/, 'a hand icon');
-    assert.match(html, /border-amber-500\/30/);
-    assert.match(html, /text-amber-300/);
+    assert.match(html, /border-warn\/30/);
+    assert.match(html, /text-warn(?![\w-])/);
     assert.match(html, />Go to it</);
     assert.doesNotMatch(html, /Open Writer/);
     assert.match(html, /min-h-\[44px\]/, '44 px target on a phone');
@@ -410,7 +410,7 @@ test('32j: without an ask, or finished with no open question, the card is unchan
     const done = card.render(props({ meta: wMeta, live: { ...delegation('completed'), id: 'd1' }, waiting }));
     assert.match(done, /Writer finished/);
     assert.doesNotMatch(done, /Go to it|needs your OK|needs your answer/);
-    assert.doesNotMatch(done, /border-amber-500\/30|lucide-hand/);
+    assert.doesNotMatch(done, /border-warn\/30|lucide-hand/);
     assert.match(done, /Open Writer&#x27;s thread|Open Writer's thread/);
   }
 });
@@ -423,8 +423,8 @@ test('tnac: a finished teammate whose question is still open says it needs the a
   assert.match(html, /role="status"[^>]*>.*Writer needs your answer to finish/s);
   assert.doesNotMatch(html, /Writer finished/);
   assert.match(html, /lucide-hand/);
-  assert.match(html, /border-amber-500\/30/);
-  assert.match(html, /text-amber-300/);
+  assert.match(html, /border-warn\/30/);
+  assert.match(html, /text-warn(?![\w-])/);
   assert.match(html, />Go to it</);
   assert.match(html, /aria-label="Go to Writer&#x27;s thread"|aria-label="Go to Writer's thread"/);
   assert.doesNotMatch(html, /Stop “/, 'Stop only while it runs');
@@ -464,7 +464,7 @@ test('limit-wait-says-so: the card shows the wait in quiet amber with a clock, n
   assert.doesNotMatch(html, /animate-spin/, 'no spinner while it waits');
   assert.match(html, /lucide-clock/, 'a clock icon');
   assert.doesNotMatch(html, /lucide-hand/, 'not the hand: nothing for the person to do');
-  assert.match(html, /text-amber-300/);
+  assert.match(html, /text-warn(?![\w-])/);
   assert.doesNotMatch(html, />Go to it</, 'not an ask');
   assert.match(html, /Open Writer&#x27;s thread|Open Writer's thread/);
   assert.match(html, /Stop “Draft the email”/, 'Stop stays');
@@ -534,8 +534,8 @@ test('32m: a result card with failover shows a quiet "on Work Claude" chip with 
     assert.match(html, /<span aria-hidden="true" class="min-w-0 \[overflow-wrap:anywhere\]">on Work Claude<\/span>/, "wraps a long name instead of clipping");
     assert.match(html, new RegExp(`title="Writer switched to Work Claude ${why}"`));
     assert.match(html, new RegExp(`class="sr-only">Writer switched to Work Claude ${why}<`));
-    assert.match(html, /data-failover-chip[^>]*class="[^"]*text-\[11px\][^"]*text-zinc-400/, 'zinc, 11 px');
-    assert.doesNotMatch(html, /holo|kw-sticker|amber|rose/, 'a plain chip');
+    assert.match(html, /data-failover-chip[^>]*class="[^"]*text-meta[^"]*text-zinc-400/, 'zinc, the meta size (12 px)');
+    assert.doesNotMatch(html, /holo|kw-sticker|amber|rose|text-warn|text-bad/, 'a plain chip');
     assert.match(html, /Writer finished/, 'card text unchanged');
     assert.match(html, /Here is the draft\./);
   }
