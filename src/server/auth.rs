@@ -1131,6 +1131,9 @@ mod tests {
             // df7: the Framework offer's Use and Keep kwant default
             (&post, "/api/spaces/s1/dev/framework-offers/dismiss"),
             (&post, "/api/spaces/s1/dev/framework-offers/use"),
+            // df7b: add a Framework's files to a repo as a PR, and Not now
+            (&post, "/api/spaces/s1/dev/framework-files/add"),
+            (&post, "/api/spaces/s1/dev/framework-files/dismiss"),
             // project-map-server: the map and its Draw button
             (&get, "/api/spaces/s1/dev/map?repo=r1"),
             (&post, "/api/spaces/s1/dev/map/draw?repo=r1"),
@@ -1242,6 +1245,7 @@ mod tests {
         assert!(person_only(&get, "/api/connections"));
         assert!(person_only(&get, "/api/setup/status"));
         assert!(person_only(&post, "/api/setup/install"));
+        assert!(person_only(&del, "/api/setup/dictation"));
         assert!(person_only(&get, "/api/setup/jobs/setup-1"));
         assert!(person_only(&get, "/api/push/key"));
         assert!(person_only(&post, "/api/push/subscribe"));

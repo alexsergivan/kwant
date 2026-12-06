@@ -45,6 +45,7 @@ const DYNAMIC_OK: &[(&str, &str, &str)] = &[
     ("server/engine_login.rs", "&bin", "the AI CLI's own sign-in command"),
     ("server/dev/scan/gitleaks.rs", "bin", "gitleaks (reads files; never runs git)"),
     ("server/dev/prepush.rs", "bin", "semgrep, found on PATH by which(\"semgrep\"); scans a temp copy of the pushed files, never runs git (0.8.0 B2)"),
+    ("server/dev/design.rs", "node", "node 22+, found on PATH by design::pick_node, running the embedded, sha256-pinned Hallmark sloplint under --permission with reads of its temp folder only (no child processes); never git (0.11 prepush-design-check)"),
     ("sandbox/computer.rs", "chrome", "the local Chrome binary"),
     ("sandbox/computer.rs", "&chrome", "the local Chrome binary"),
     ("sandbox/chrome_download.rs", "bin", "the downloaded Chrome, checked with --version"),
@@ -56,6 +57,7 @@ const DYNAMIC_OK: &[(&str, &str, &str)] = &[
     ("pocket/tunnel.rs", "&bin", "that same checked cloudflared, running the quick tunnel to the guest port (pa6); never git"),
     ("pocket/made/check.rs", "chrome", "Chrome/Chromium for the pocket-app browser check (pa12 K3), found by sandbox::computer::local_chrome_path (KWNT_CHROME_PATH, the usual install paths, then PATH) and launched with check_args only; never git"),
     ("pocket/tunnel.rs", "awake_bin", "/usr/bin/caffeinate from keep_awake_command, macOS only, holding the Mac awake while pockets are live (pa6); never git"),
+    ("whisper.rs", "cli", "whisper-cli, the whisper.cpp program kwant installed in its data dir for local dictation (whisper::cli(data_dir)); never git"),
 ];
 
 /// Shells started by name, with what they run. A shell can run git, so each is listed.

@@ -1,5 +1,6 @@
 // Dictation: the mic in the message box (Mira, autonomy/dictation/design.md; Juno's #610 routes).
-// The server turns a recording into text with the space's OpenAI key; nothing goes to a bot before Send.
+// The server turns a recording into text, with Whisper on its own computer (source "local") or the space's
+// OpenAI key; nothing goes to a bot before Send.
 
 /** `GET /api/spaces/:id/transcribe`. */
 export interface Availability {
@@ -26,6 +27,9 @@ export const SILENCE_MS = 4000;
 export const SILENCE_LEVEL = 0.02;
 /** The "Added n words" line goes away after this. */
 export const ADDED_MS = 8000;
+/** While speaking, the words of the last 15 s show: this many 0.1 s pieces, asked for again this long after each answer. */
+export const LIVE_PIECES = 150;
+export const LIVE_PAUSE_MS = 500;
 /** The tab hidden this long while dictating stops and discards it. */
 export const HIDDEN_MS = 30000;
 
@@ -265,6 +269,26 @@ export function clock(seconds: number): string {
 export function barScales(level: number): number[] {
   const l = Math.max(0, Math.min(1, level));
   return [0.35, 0.7, 1, 0.7, 0.35].map((k) => Math.max(0.2, Math.min(1, l * k)));
+}
+
+/** The pieces `dictation-pcm.js` posts (16 kHz mono 16-bit), as a WAV file. */
+export function wavBlob(pieces: Int16Array<ArrayBuffer>[]): Blob {
+  const bytes = pieces.reduce((n, p) => n + p.byteLength, 0);
+  const head = new DataView(new ArrayBuffer(44));
+  const text = (at: number, s: string) => [...s].forEach((c, i) => head.setUint8(at + i, c.charCodeAt(0)));
+  text(0, 'RIFF');
+  head.setUint32(4, 36 + bytes, true);
+  text(8, 'WAVEfmt ');
+  head.setUint32(16, 16, true);
+  head.setUint16(20, 1, true); // PCM
+  head.setUint16(22, 1, true); // mono
+  head.setUint32(24, 16000, true);
+  head.setUint32(28, 32000, true);
+  head.setUint16(32, 2, true);
+  head.setUint16(34, 16, true);
+  text(36, 'data');
+  head.setUint32(40, bytes, true);
+  return new Blob([head.buffer as ArrayBuffer, ...pieces], { type: 'audio/wav' });
 }
 
 /** RMS of a time-domain buffer (-1..1), scaled so normal speech reaches about 1. */

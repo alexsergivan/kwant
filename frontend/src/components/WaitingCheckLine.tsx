@@ -10,14 +10,14 @@ import { cardWaits, detailLineText, isWaiting, nextRefresh, shortLabel, waitLine
  */
 export const WaitingCheckLine: React.FC<{ line: WaitLine; compact?: boolean }> = ({ line, compact = false }) => {
   const label = compact ? shortLabel(line.label) : line.label;
-  const tone = line.timedOut ? 'text-amber-200' : 'text-sky-200';
+  const tone = line.timedOut ? 'text-warn' : 'text-sky-200';
   // The detail's stopped row already has the amber hand: no second warning icon there.
   const Icon = line.timedOut ? (compact ? AlertTriangle : null) : Hourglass;
   const indent = Icon ? 'pl-4' : '';
   // The detail row prints the label just above, so the detail line leaves it out.
   const detailText = compact ? null : detailLineText(line);
   return (
-    <span className={`block text-[11px] ${tone}`} data-waiting-line={line.timedOut ? 'timed-out' : 'waiting'}>
+    <span className={`block text-meta ${tone}`} data-waiting-line={line.timedOut ? 'timed-out' : 'waiting'}>
       <span className="flex items-start gap-1 min-w-0">
         {Icon && <Icon size={11} className="mt-0.5 shrink-0" aria-hidden="true" />}
         {detailText !== null ? (
@@ -99,7 +99,7 @@ export const CardWaitingChecks: React.FC<{ task: Task; now?: number }> = ({ task
   });
   if (!lines.length) {
     return (
-      <span className="flex items-start gap-1 text-[11px] text-sky-200" data-waiting-line="summary">
+      <span className="flex items-start gap-1 text-meta text-sky-200" data-waiting-line="summary">
         <Hourglass size={11} className="mt-0.5 shrink-0" aria-hidden="true" />
         {waitingFallback(task.checks_summary.waiting ?? 1)}
       </span>
@@ -110,7 +110,7 @@ export const CardWaitingChecks: React.FC<{ task: Task; now?: number }> = ({ task
       {lines.slice(0, 2).map(({ id, l }) => (
         <WaitingCheckLine key={id} line={l} compact />
       ))}
-      {lines.length > 2 && <span className="block pl-4 text-[11px] text-zinc-400">+{lines.length - 2} more waiting</span>}
+      {lines.length > 2 && <span className="block pl-4 text-meta text-zinc-400">+{lines.length - 2} more waiting</span>}
     </span>
   );
 };
