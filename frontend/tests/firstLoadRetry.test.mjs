@@ -45,7 +45,7 @@ const other = {
   '/api/settings': {},
   '/api/automation-discovery': { setting: 'off', daily_cap: 3, blocked_by: [], last_scan_at: null, suggestions: [], stats: {} },
 };
-/** How each of the three lists answers: a number of 500s before it works, 'always' (500 forever) or 'object'. */
+/** How each of the three lists answers: a number of 500s before it works, 'always' (500 forever), 'object' or 'empty' ([]). */
 let plan = {};
 const calls = {};
 g.fetch = g.window.fetch = async (url, init) => {
@@ -56,6 +56,7 @@ g.fetch = g.window.fetch = async (url, init) => {
     const how = plan[p];
     if (how === 'always' || (typeof how === 'number' && calls[p] <= how)) return json({ error: 'internal error' }, 500);
     if (how === 'object') return json({ error: 'not a list' });
+    if (how === 'empty') return json([]);
     return json(good[p]);
   }
   return json(p in other ? other[p] : init?.method === 'PUT' ? {} : []);
@@ -195,7 +196,8 @@ test('first load: /api/teams failing every time says so in the Bots section, and
 const botsFailLine = (host) => host.querySelector('[data-bots-failed]');
 
 test('first load: /api/kwants failing every time says "Couldn\'t load bots", never "No bots yet", and Retry loads them', async () => {
-  plan = { '/api/kwants': 'always' };
+  // No teams in the space, so nothing but the failure flag keeps the "No bots in Default yet." line away.
+  plan = { '/api/kwants': 'always', '/api/teams': 'empty' };
   const host = await open();
   assert.equal(await waitFor(() => !!botsFailLine(host)), true, 'the Bots section says the bots could not load');
   const line = botsFailLine(host);
@@ -215,7 +217,7 @@ test('first load: /api/kwants failing every time says "Couldn\'t load bots", nev
   assert.equal(retry.getAttribute('aria-disabled'), 'true', 'aria-disabled while it retries');
   assert.equal(document.activeElement === retry, true, 'focus stays on Retry while it retries');
   assert.equal(botNames(host).includes('No bots in'), false, 'still no "No bots yet" while it retries');
-  plan = {};
+  plan = { '/api/teams': 'empty' };
   assert.equal(await waitFor(() => botNames(host).includes('Pim')), true, 'Retry loads the bots');
   assert.equal(!!botsFailLine(host), false, 'the line goes away');
   await tick();
