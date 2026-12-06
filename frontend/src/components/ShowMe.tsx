@@ -110,11 +110,11 @@ export function ShowMeLayer({ phone, navigate, guideName, guideId }: ShowMeLayer
         <div
           aria-hidden="true"
           data-show-me-ring
-          className={`pointer-events-none fixed rounded-[12px] ring-2 ring-sky-300 shadow-[0_0_0_9999px_rgb(0_0_0/0.6)] transition-opacity duration-[160ms] motion-reduce:transition-none ${shown ? 'opacity-100' : 'opacity-0'}`}
+          className={`pointer-events-none fixed rounded-[12px] ring-2 ring-sky-300 shadow-float transition-opacity duration-[160ms] motion-reduce:transition-none ${shown ? 'opacity-100' : 'opacity-0'}`}
           style={{ left: rect.left - PAD, top: rect.top - PAD, width: rect.width + PAD * 2, height: rect.height + PAD * 2 }}
         />
       ) : (
-        <div aria-hidden="true" className="fixed inset-0 bg-black/60" />
+        <div aria-hidden="true" className="fixed inset-0 bg-scrim" />
       )}
       <div
         ref={cardRef}
@@ -127,14 +127,14 @@ export function ShowMeLayer({ phone, navigate, guideName, guideId }: ShowMeLayer
       >
         <div className="flex items-start gap-2.5">
           <ModernAvatar role="guide" name={guideName ?? 'Pip'} kwantId={guideId ?? undefined} size={28} modelBadge={false} face="plain" />
-          <p className="flex-1 text-[14px] leading-5 text-zinc-100" aria-live="polite">{tip}</p>
+          <p className="flex-1 text-ui leading-5 text-zinc-100" aria-live="polite">{tip}</p>
         </div>
         <div className="mt-3 flex items-center gap-2">
-          <span className="flex-1 text-[12px] text-zinc-400">{screenOnly && n === 1 ? '' : `Step ${i + 1} of ${n}`}</span>
-          {screenOnly && n === 1 ? null : <button type="button" data-skip onClick={endShowMe} className={`rounded-lg px-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-300 text-[13px] text-zinc-300 hover:bg-ink/5 ${phone ? 'min-h-[44px]' : 'h-8'}`}>
+          <span className="flex-1 text-meta text-zinc-400">{screenOnly && n === 1 ? '' : `Step ${i + 1} of ${n}`}</span>
+          {screenOnly && n === 1 ? null : <button type="button" data-skip onClick={endShowMe} className={`rounded-lg px-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-300 text-ui text-zinc-300 hover:bg-ink/5 ${phone ? 'min-h-[44px]' : 'h-8'}`}>
             Skip
           </button>}
-          <button type="button" data-got-it onClick={next} className={`rounded-lg focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-300 bg-sky-700 px-3 text-[13px] font-medium text-zinc-50 hover:bg-sky-600 ${phone ? 'min-h-[44px]' : 'h-8'}`}>
+          <button type="button" data-got-it onClick={next} className={`rounded-lg focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-300 bg-sky-700 px-3 text-ui font-medium text-zinc-50 hover:bg-sky-600 ${phone ? 'min-h-[44px]' : 'h-8'}`}>
             Got it
           </button>
         </div>

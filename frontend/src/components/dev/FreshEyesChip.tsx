@@ -101,7 +101,7 @@ export const FreshEyesChip: React.FC<FreshEyesChipProps> = ({ label, reviewer, a
           onBlur={onBlur}
           data-fresh-eyes-pop
           style={{ left }}
-          className="fe-pop kw-card w-full basis-full p-3 text-xs leading-[18px] text-zinc-300 sm:absolute sm:top-full sm:z-20 sm:mt-2 sm:w-auto sm:max-w-[300px] sm:basis-auto sm:bg-[#231d4b] sm:shadow-lg"
+          className="fe-pop kw-card w-full basis-full p-3 text-meta leading-[18px] text-zinc-300 sm:absolute sm:top-full sm:z-20 sm:mt-2 sm:w-auto sm:max-w-[300px] sm:basis-auto sm:bg-overlay sm:shadow-lg"
         >
           <p className="text-zinc-200 [overflow-wrap:anywhere]">{popoverTitle(reviewer)}</p>
           <ul role="list" className="mt-2 space-y-1">

@@ -9,9 +9,9 @@ import { RELEASES_URL, type WhatsNewEntry, entrySummary, openWhatsNew, shortDate
 import { whatsNewFor } from '../whatsNewContent';
 
 const focus = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400';
-const quiet = `inline-flex min-h-[28px] items-center gap-1 rounded-md px-1.5 text-xs font-medium text-sky-300 hover:bg-sky-500/[0.12] hover:text-sky-200 max-md:min-h-[44px] ${focus}`;
-const primary = `inline-flex min-h-[32px] items-center gap-1.5 rounded-lg bg-sky-600 px-3 text-xs font-semibold text-white hover:bg-sky-700 max-md:min-h-[44px] ${focus}`;
-const ghost = `inline-flex min-h-[32px] items-center gap-1.5 rounded-lg border border-zinc-700 px-3 text-xs font-medium text-zinc-200 hover:bg-zinc-800 max-md:min-h-[44px] ${focus}`;
+const quiet = `inline-flex min-h-[28px] items-center gap-1 rounded-md px-1.5 text-meta font-medium text-sky-300 hover:bg-sky-500/[0.12] hover:text-sky-200 max-md:min-h-[44px] ${focus}`;
+const primary = `inline-flex min-h-[32px] items-center gap-1.5 rounded-lg bg-sky-600 px-3 text-meta font-semibold text-white hover:bg-sky-700 max-md:min-h-[44px] ${focus}`;
+const ghost = `inline-flex min-h-[32px] items-center gap-1.5 rounded-lg border border-zinc-700 px-3 text-meta font-medium text-zinc-200 hover:bg-zinc-800 max-md:min-h-[44px] ${focus}`;
 
 /** Where the How to update command runs, in plain words. */
 const HOW_WHERE: Record<HowToUpdate['kind'], string> = {
@@ -31,11 +31,11 @@ const HowToUpdatePanel: React.FC<{ id: string; how: HowToUpdate | null; version:
   const command = how?.command ?? null;
   return (
     <div id={id} data-how-to-update={how?.kind ?? 'none'} className="mt-3 rounded-lg border border-zinc-800 bg-zinc-900/70 p-3">
-      <p className="m-0 text-xs font-semibold text-zinc-200">How to update</p>
-      <p className="mb-0 mt-1 text-xs text-zinc-400">{how ? HOW_WHERE[how.kind] : 'Get the new version from its release page.'}</p>
+      <p className="m-0 text-meta font-semibold text-zinc-200">How to update</p>
+      <p className="mb-0 mt-1 text-meta text-zinc-400">{how ? HOW_WHERE[how.kind] : 'Get the new version from its release page.'}</p>
       {command && (
         <div className="mt-2 flex items-start gap-2">
-          <pre className="m-0 min-w-0 flex-1 whitespace-pre-wrap break-all rounded-md bg-black/40 px-2.5 py-2 font-mono text-[11.5px] leading-[18px] text-zinc-100 select-text">
+          <pre className="m-0 min-w-0 flex-1 whitespace-pre-wrap break-all rounded-md bg-sunken px-2.5 py-2 font-mono text-meta leading-[18px] text-zinc-100 select-text">
             {command}
           </pre>
           <button
@@ -59,7 +59,7 @@ const HowToUpdatePanel: React.FC<{ id: string; how: HowToUpdate | null; version:
           <ExternalLink size={13} aria-hidden="true" /> Download kwant {version}
         </a>
       )}
-      {command && <p className="mb-0 mt-2 text-[11px] text-zinc-500">Your chats and bots stay as they are.</p>}
+      {command && <p className="mb-0 mt-2 text-meta text-zinc-500">Your chats and bots stay as they are.</p>}
     </div>
   );
 };
@@ -72,12 +72,12 @@ const WhatsNewButton: React.FC<{ entry: WhatsNewEntry; onPick: (version: string)
     data-whats-new-current={entry.version}
     className={`mt-3 flex min-h-[56px] w-full items-center gap-3 rounded-[10px] bg-sky-500/10 py-2 pl-2.5 pr-3 text-left shadow-[inset_0_0_0_1px_rgb(157_143_255/.25)] hover:bg-sky-500/[0.16] max-md:min-h-[60px] ${focus}`}
   >
-    <span className="grid h-9 w-9 shrink-0 place-items-center rounded-[9px] bg-surface-overlay shadow-[inset_0_0_0_1px_rgb(255_255_255/.14)]">
+    <span className="grid h-9 w-9 shrink-0 place-items-center rounded-[9px] bg-surface-overlay ring-1 ring-inset ring-hairline">
       <WhatsNewMark size={24} />
     </span>
     <span className="min-w-0 flex-1">
-      <b className="block text-[13.5px] font-semibold leading-5 text-zinc-100">What’s new in {entry.version}</b>
-      <span className="block text-xs leading-[18px] text-zinc-400">
+      <b className="block text-ui font-semibold leading-5 text-zinc-100">What’s new in {entry.version}</b>
+      <span className="block text-meta leading-[18px] text-zinc-400">
         {shortDate(entry.date)} · {entrySummary(entry)}
       </span>
     </span>
@@ -123,7 +123,7 @@ export const VersionCardView: React.FC<VersionCardProps> = ({ model, now, onChec
             <button type="button" onClick={onCheck} className={quiet}>
               Check again
             </button>
-            {line.checkedAt != null && <span className="w-full pl-[21px] text-[11px] text-zinc-500">{checkedAgo(line.checkedAt, now)}</span>}
+            {line.checkedAt != null && <span className="w-full pl-[21px] text-meta text-zinc-500">{checkedAgo(line.checkedAt, now)}</span>}
           </>
         );
       case 'available':
@@ -187,7 +187,7 @@ export const VersionCardView: React.FC<VersionCardProps> = ({ model, now, onChec
         return (
           <>
             <span className="inline-flex min-w-0 flex-1 items-start gap-1.5 text-zinc-200">
-              <AlertTriangle size={15} className="mt-px shrink-0 text-amber-300" aria-hidden="true" />
+              <AlertTriangle size={15} className="mt-px shrink-0 text-warn" aria-hidden="true" />
               <span>
                 <span className="font-medium text-zinc-100">kwant {line.version} didn’t install.</span> {line.error} This version keeps working.
               </span>
@@ -205,13 +205,13 @@ export const VersionCardView: React.FC<VersionCardProps> = ({ model, now, onChec
         return (
           <>
             <span className="inline-flex min-w-0 items-center gap-1.5 font-medium text-zinc-100">
-              <AlertTriangle size={15} className="shrink-0 text-amber-300" aria-hidden="true" />
+              <AlertTriangle size={15} className="shrink-0 text-warn" aria-hidden="true" />
               Couldn’t check for updates
             </span>
             <button type="button" onClick={onCheck} className={quiet}>
               <RotateCw size={12} aria-hidden="true" /> Try again
             </button>
-            {why && <span className="w-full pl-[21px] text-[11px] text-zinc-500">{why}</span>}
+            {why && <span className="w-full pl-[21px] text-meta text-zinc-500">{why}</span>}
           </>
         );
       }
@@ -247,10 +247,10 @@ export const VersionCardView: React.FC<VersionCardProps> = ({ model, now, onChec
 
   return (
     <section aria-labelledby="version-card-title" data-version-card={line.kind} className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-4">
-      <h4 id="version-card-title" className="m-0 text-sm font-semibold text-zinc-100">
-        kwant <span className="font-mono text-[13px] font-medium text-zinc-300">{current || 'version unknown'}</span>
+      <h4 id="version-card-title" className="m-0 text-ui font-semibold text-zinc-100">
+        kwant <span className="font-mono text-ui font-medium text-zinc-300">{current || 'version unknown'}</span>
       </h4>
-      <div role="status" aria-live="polite" className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs" data-version-line>
+      <div role="status" aria-live="polite" className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-meta" data-version-line>
         {status}
       </div>
       {newerSheet && (
@@ -269,7 +269,7 @@ export const VersionCardView: React.FC<VersionCardProps> = ({ model, now, onChec
       {entry && <WhatsNewButton entry={entry} onPick={onWhatsNew} />}
       {/* Off already links the latest release; one GitHub link is enough */}
       {line.kind !== 'off' && (
-        <a href={RELEASES_URL} target="_blank" rel="noreferrer" className={`mt-2 inline-flex items-center gap-1.5 py-1 text-xs text-sky-300 hover:underline max-md:min-h-[44px] ${focus}`}>
+        <a href={RELEASES_URL} target="_blank" rel="noreferrer" className={`mt-2 inline-flex items-center gap-1.5 py-1 text-meta text-sky-300 hover:underline max-md:min-h-[44px] ${focus}`}>
           All releases on GitHub <ExternalLink size={13} aria-hidden="true" />
         </a>
       )}

@@ -121,26 +121,135 @@ pub async fn sweep_once(state: &AppState, now: chrono::DateTime<chrono::Utc>) {
 /// Starts the supervisor; it stops with kwant (and takes the guest listener with it).
 pub fn spawn(state: AppState, cancel: CancellationToken) {
     tokio::spawn(async move {
-        let mut reconcile_tick = tokio::time::interval(RECONCILE_EVERY);
-        let mut sweep_tick = tokio::time::interval(SWEEP_EVERY);
-        let mut timer_tick = tokio::time::interval(TICK_EVERY);
-        for t in [&mut reconcile_tick, &mut sweep_tick, &mut timer_tick] {
-            t.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        }
-        loop {
-            tokio::select! {
-                _ = cancel.cancelled() => break,
-                _ = reconcile_tick.tick() => { reconcile(&state).await; }
-                _ = sweep_tick.tick() => { sweep_once(&state, chrono::Utc::now()).await; }
-                _ = timer_tick.tick() => {
-                    if state.pocket.on.load(Ordering::SeqCst) {
-                        super::tick(&state).await;
+        let st = &state;
+        supervise(&cancel, [RECONCILE_EVERY, SWEEP_EVERY, TICK_EVERY], move |arm| async move {
+            match arm {
+                Arm::Reconcile => {
+                    reconcile(st).await;
+                }
+                Arm::Sweep => sweep_once(st, chrono::Utc::now()).await,
+                Arm::Tick => {
+                    if st.pocket.on.load(Ordering::SeqCst) {
+                        super::tick(st).await;
                     }
                 }
             }
-        }
+        })
+        .await;
         state.pocket.tunnel.stop_all();
         state.pocket.awake.set(false);
         state.pocket.listener.stop();
     });
+}
+
+/// One of the supervisor's three periodic jobs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Arm {
+    Reconcile,
+    Sweep,
+    Tick,
+}
+
+impl Arm {
+    fn name(self) -> &'static str {
+        match self {
+            Arm::Reconcile => "reconcile",
+            Arm::Sweep => "sweep",
+            Arm::Tick => "tick",
+        }
+    }
+}
+
+/// The supervisor loop: runs `run(arm)` on each arm's interval (`every`: reconcile, sweep, tick)
+/// until `cancel`. pocket-tick-panic-isolated: a panic inside an arm is caught and logged, and
+/// the loop goes on, so it only ever ends on `cancel`. Before, one kit's panic ended this task
+/// and every pocket's timers, sweep and reconcile stopped until kwant restarted.
+pub(crate) async fn supervise<F, Fut>(cancel: &CancellationToken, every: [Duration; 3], mut run: F)
+where
+    F: FnMut(Arm) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    use futures::FutureExt;
+    let [r, s, t] = every;
+    let mut reconcile_tick = tokio::time::interval(r);
+    let mut sweep_tick = tokio::time::interval(s);
+    let mut timer_tick = tokio::time::interval(t);
+    for t in [&mut reconcile_tick, &mut sweep_tick, &mut timer_tick] {
+        t.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    }
+    loop {
+        let arm = tokio::select! {
+            _ = cancel.cancelled() => break,
+            _ = reconcile_tick.tick() => Arm::Reconcile,
+            _ = sweep_tick.tick() => Arm::Sweep,
+            _ = timer_tick.tick() => Arm::Tick,
+        };
+        if std::panic::AssertUnwindSafe(run(arm)).catch_unwind().await.is_err() {
+            tracing::error!(arm = arm.name(), "pocket apps: the supervisor's {} step crashed; it carries on", arm.name());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::Arc;
+
+    /// pocket-tick-panic-isolated: a panicking arm doesn't end the supervisor. The tick arm
+    /// panics on every other run; the loop keeps running all three arms and ends only on cancel.
+    #[tokio::test]
+    async fn a_panicking_arm_does_not_end_the_supervisor() {
+        let cancel = CancellationToken::new();
+        let ticks = Arc::new(AtomicUsize::new(0));
+        let others = Arc::new(AtomicUsize::new(0));
+        let (t, o, c) = (ticks.clone(), others.clone(), cancel.clone());
+        let stop = cancel.clone();
+        let ms = Duration::from_millis;
+        let sup = tokio::spawn(async move {
+            supervise(&stop, [ms(5), ms(7), ms(2)], move |arm| {
+                let (t, o, c) = (t.clone(), o.clone(), c.clone());
+                async move {
+                    if arm != Arm::Tick {
+                        o.fetch_add(1, Ordering::SeqCst);
+                        return;
+                    }
+                    let n = t.fetch_add(1, Ordering::SeqCst) + 1;
+                    if n >= 10 {
+                        c.cancel();
+                    }
+                    tokio::task::yield_now().await;
+                    if n % 2 == 1 {
+                        panic!("test: a kit's timer step crashed");
+                    }
+                }
+            })
+            .await;
+        });
+        let ended = tokio::time::timeout(Duration::from_secs(10), sup).await.expect("the supervisor ends once cancelled");
+        assert!(ended.is_ok(), "the supervisor's own task didn't panic");
+        assert!(ticks.load(Ordering::SeqCst) >= 10, "the tick arm ran again after each panic");
+        assert!(others.load(Ordering::SeqCst) > 0, "reconcile and the sweep kept running");
+    }
+
+    /// Without cancel the loop never ends, even when every run of every arm panics.
+    #[tokio::test]
+    async fn only_cancel_ends_the_supervisor() {
+        let cancel = CancellationToken::new();
+        let runs = Arc::new(AtomicUsize::new(0));
+        let (r, c) = (runs.clone(), cancel.clone());
+        let ms = Duration::from_millis;
+        let sup = tokio::spawn(async move {
+            supervise(&c, [ms(1), ms(1), ms(1)], move |_| {
+                r.fetch_add(1, Ordering::SeqCst);
+                async { panic!("test: every arm crashes") }
+            })
+            .await;
+        });
+        tokio::time::sleep(ms(50)).await;
+        assert!(!sup.is_finished(), "still running after {} crashed runs", runs.load(Ordering::SeqCst));
+        assert!(runs.load(Ordering::SeqCst) > 3);
+        cancel.cancel();
+        tokio::time::timeout(Duration::from_secs(10), sup).await.expect("ends on cancel").expect("no panic escaped");
+    }
 }

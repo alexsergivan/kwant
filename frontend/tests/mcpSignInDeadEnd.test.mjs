@@ -56,7 +56,7 @@ test('tool servers screen, no_client_registration: no Retry or Connect, the API-
   assert.doesNotMatch(html, /<button/);
   assert.doesNotMatch(text(html), /\bRetry\b|\bConnect\b/);
   assert.match(text(html), /This server asks you to sign in and approve access\./);
-  assert.match(html, /<p role="alert" class="flex items-start gap-1.5 text-rose-300">/);
+  assert.match(html, /<p role="alert" class="flex items-start gap-1.5 text-bad">/);
   assert.ok(text(html).includes(NO_REG));
   assert.ok(html.includes('<p class="text-zinc-400">If ElevenLabs gives you an API key, edit this server and add the key under Headers instead.</p>'));
 });
@@ -87,7 +87,7 @@ test('chat card, no_client_registration: "Try signing in again" is gone, the API
   const html = ui.card(ui.signInDeadEnd('no_client_registration', 'ElevenLabs', 'card'));
   assert.doesNotMatch(html, /<button/);
   assert.doesNotMatch(text(html), /Try signing in again|Sign in\b/);
-  assert.ok(html.includes(`<p role="alert" class="text-rose-300 break-words">Couldn’t start the sign-in. ${NO_REG.replace("'", '&#x27;')}</p>`));
+  assert.ok(html.includes(`<p role="alert" class="text-bad break-words">Couldn’t start the sign-in. ${NO_REG.replace("'", '&#x27;')}</p>`));
   assert.ok(html.includes('<p class="text-zinc-400 break-words">If ElevenLabs gives you an API key, add it under Headers in Settings › Apps &amp; accounts › Advanced › Tool servers.</p>'));
 });
 

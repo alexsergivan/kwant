@@ -98,40 +98,79 @@
   font-family: theme('fontFamily.mono') !important;
 }
 
-/* Working kwant avatars: transform and opacity only, so it stays on the compositor. */
-/* Living avatars: the working bob moves the body one whole cell in two frames (was a 0.9 px glide). */
-@keyframes kw-avatar-bob {
+/* Lantern buddies (new look D, tokens.json > avatar): a squircle tile tinted from the bot colour (22% over raised in
+   dark, 26% over panel in light), no frame, badge, dot or "!". State is a ring: working and waiting a 1.5 px line in
+   their status colour with a 2 px gap; done (earned) the holo foil ring, 1.5 / 2 / 2.5 px at 24 / 32 / 48+ px.
+   Working breathes 1 px over the ambient period and blinks about every 5 s; all of it still under reduced motion
+   (the OS setting and data-motion="reduce"). Fallbacks are the tokens.json values until PR A's vars land. */
+.kw-bd { border-radius: var(--kw-r-avatar, 32%); }
+.kw-bd[data-tile] { background: color-mix(in srgb, var(--kw-bd-body) 22%, var(--kw-raised, rgb(var(--kw-raised-rgb)))); }
+:root[data-theme='light'] .kw-bd[data-tile] { background: color-mix(in srgb, var(--kw-bd-body) 26%, var(--kw-panel, rgb(var(--kw-panel-rgb)))); }
+.kw-bd[data-state='working'],
+.kw-bd[data-state='waiting'] { outline: 1.5px solid var(--kw-working, rgb(var(--kw-working-rgb))); outline-offset: var(--kw-holo-ring-gap, 2px); }
+.kw-bd[data-state='waiting'] { outline-color: var(--kw-warn, rgb(var(--kw-warn-rgb))); }
+:root[data-theme='light'] .kw-bd[data-state='working'] { outline-color: var(--kw-working, rgb(var(--kw-working-rgb))); }
+:root[data-theme='light'] .kw-bd[data-state='waiting'] { outline-color: var(--kw-warn, rgb(var(--kw-warn-rgb))); }
+.kw-bd[data-state='done']::after {
+  content: '';
+  position: absolute;
+  inset: calc(-1 * (var(--kw-holo-ring-gap, 2px) + var(--kw-bd-rw, 2px)));
+  border-radius: var(--kw-r-avatar, 32%);
+  padding: var(--kw-bd-rw, 2px);
+  background: var(--kw-holo-foil, linear-gradient(105deg, rgb(var(--kw-bad-rgb)), rgb(var(--kw-warn-rgb)), rgb(var(--kw-ok-rgb)), rgb(var(--kw-working-rgb)), rgb(var(--kw-sky-500)), rgb(var(--kw-bad-rgb)), rgb(var(--kw-warn-rgb)), rgb(var(--kw-ok-rgb)), rgb(var(--kw-working-rgb)), rgb(var(--kw-sky-500))));
+  background-size: 200% 100%;
+  opacity: var(--kw-holo-foil-opacity, 0.85);
+  pointer-events: none;
+  -webkit-mask: linear-gradient(rgb(var(--kw-black)) 0 0) content-box, linear-gradient(rgb(var(--kw-black)) 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(rgb(var(--kw-black)) 0 0) content-box exclude, linear-gradient(rgb(var(--kw-black)) 0 0);
+}
+/* A stacked tile's knock-out (team-home hero): a ring of page colour that follows the squircle. */
+.kw-bd-knock { box-shadow: 0 0 0 3px var(--kw-surface-main, rgb(var(--kw-panel-rgb))); }
+.kw-bd-lids { display: none; }
+@keyframes kw-bd-breathe {
   0% { transform: translateY(0); }
   50% { transform: translateY(-1px); }
 }
-
-@keyframes kw-avatar-ring {
-  0%, 100% { opacity: 0.35; transform: scale(1); }
-  50% { opacity: 0.95; transform: scale(1.07); }
+@keyframes kw-bd-blink {
+  0%, 96% { opacity: 0; }
+  97%, 99% { opacity: 1; }
+  100% { opacity: 0; }
 }
-
-.kw-avatar-working .kw-avatar-body {
-  transform-box: fill-box;
-  transform-origin: center bottom;
-  animation: kw-avatar-bob 0.9s steps(1, end) infinite;
-}
-
-.kw-avatar-ring {
-  position: absolute;
-  inset: -2px;
-  border-radius: 30%;
-  box-shadow: 0 0 0 1.5px #9d8fff, 0 0 8px 1px rgb(157 143 255 / 0.55);
-  pointer-events: none;
-  animation: kw-avatar-ring 1.4s ease-in-out infinite;
-}
-
+.kw-bd[data-state='working'] > .kw-bd-art,
+.kw-avatar-working .kw-bd-art { animation: kw-bd-breathe var(--kw-dur-ambient, 2400ms) steps(1, end) infinite; }
+.kw-bd[data-state='working'] .kw-bd-lids { display: inline; opacity: 0; animation: kw-bd-blink 5000ms steps(1, end) infinite; }
 @media (prefers-reduced-motion: reduce) {
-  .kw-avatar-working .kw-avatar-body,
-  .kw-avatar-ring {
-    animation: none;
-  }
-  .kw-avatar-ring { opacity: 0.9; }
+  /* Rigel M1: name the working rule here too, or its higher specificity keeps the breathe running. */
+  .kw-bd > .kw-bd-art,
+  .kw-bd[data-state='working'] > .kw-bd-art,
+  .kw-avatar-working .kw-bd-art { animation: none; }
+  .kw-bd .kw-bd-lids { display: none !important; animation: none; }
 }
+:root[data-motion='reduce'] .kw-bd > .kw-bd-art,
+:root[data-motion='reduce'] .kw-avatar-working .kw-bd-art { animation: none; }
+:root[data-motion='reduce'] .kw-bd .kw-bd-lids { display: none !important; animation: none; }
+
+/* <StatusLine> (new look D, tokens.json > statusLine): the icon and word in the status colour, the detail muted. */
+.kw-sl { line-height: 1.125rem; }
+.kw-sl-icon { margin-top: 3px; }
+.kw-sl-detail { color: var(--kw-muted, rgb(var(--kw-muted-rgb))); }
+.kw-sl[data-kind='working'] .kw-sl-icon, .kw-sl[data-kind='working'] .kw-sl-word { color: var(--kw-working, rgb(var(--kw-working-rgb))); }
+.kw-sl[data-kind='waiting'] .kw-sl-icon, .kw-sl[data-kind='waiting'] .kw-sl-word { color: var(--kw-warn, rgb(var(--kw-warn-rgb))); }
+.kw-sl[data-kind='standing'] .kw-sl-icon, .kw-sl[data-kind='standing'] .kw-sl-word { color: var(--kw-muted, rgb(var(--kw-muted-rgb))); }
+.kw-sl[data-kind='done'] .kw-sl-icon, .kw-sl[data-kind='done'] .kw-sl-word { color: var(--kw-ok, rgb(var(--kw-ok-rgb))); }
+.kw-sl[data-kind='stuck'] .kw-sl-icon, .kw-sl[data-kind='stuck'] .kw-sl-word { color: var(--kw-bad, rgb(var(--kw-bad-rgb))); }
+:root[data-theme='light'] .kw-sl-detail,
+:root[data-theme='light'] .kw-sl[data-kind='standing'] .kw-sl-icon,
+:root[data-theme='light'] .kw-sl[data-kind='standing'] .kw-sl-word { color: var(--kw-muted, rgb(var(--kw-muted-rgb))); }
+:root[data-theme='light'] .kw-sl[data-kind='working'] .kw-sl-icon, :root[data-theme='light'] .kw-sl[data-kind='working'] .kw-sl-word { color: var(--kw-working, rgb(var(--kw-working-rgb))); }
+:root[data-theme='light'] .kw-sl[data-kind='waiting'] .kw-sl-icon, :root[data-theme='light'] .kw-sl[data-kind='waiting'] .kw-sl-word { color: var(--kw-warn, rgb(var(--kw-warn-rgb))); }
+:root[data-theme='light'] .kw-sl[data-kind='done'] .kw-sl-icon, :root[data-theme='light'] .kw-sl[data-kind='done'] .kw-sl-word { color: var(--kw-ok, rgb(var(--kw-ok-rgb))); }
+:root[data-theme='light'] .kw-sl[data-kind='stuck'] .kw-sl-icon, :root[data-theme='light'] .kw-sl[data-kind='stuck'] .kw-sl-word { color: var(--kw-bad, rgb(var(--kw-bad-rgb))); }
+@keyframes kw-sl-spin { to { transform: rotate(360deg); } }
+.kw-sl[data-kind='working'] .kw-sl-icon { animation: kw-sl-spin 1.2s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .kw-sl .kw-sl-icon { animation: none !important; } }
+:root[data-motion='reduce'] .kw-sl .kw-sl-icon { animation: none !important; }
 
 /* Toasts slide in; without motion they just appear. */
 @keyframes kw-toast-in {
@@ -192,12 +231,6 @@
   width: 100%;
 }
 
-/* The phone strip's and desktop status line's working avatar: a softer, slower bob than in the stream. */
-.kws-strip-phone .kw-avatar-working .kw-avatar-body,
-.kws-strip-line .kw-avatar-working .kw-avatar-body {
-  animation-duration: 1.6s;
-}
-
 /* Phones: every control is at least 44px to tap, and text fields are 16px so iOS doesn't zoom
    in on them. Only on touch screens below 768px, so desktop and narrow mouse windows keep the
    compact look. Toggle switches, checkboxes and links inside text keep their size; anything else
@@ -242,7 +275,7 @@ body:not(:has([data-main-pane])) [data-skip-link] {
   textarea,
   select {
     /* !important: text-sm / text-xs utilities would otherwise win and iOS zooms on focus */
-    font-size: 16px !important;
+    font-size: var(--kw-fs-body) !important;
   }
 }
 
@@ -269,8 +302,8 @@ body:not(:has([data-main-pane])) [data-skip-link] {
     --kw-fade-r: 32px;
   }
   .kw-scroll-row:is([data-at-start='false'], [data-at-end='false']) {
-    mask-image: linear-gradient(to right, transparent, #000 var(--kw-fade-l), #000 calc(100% - var(--kw-fade-r)), transparent);
-    -webkit-mask-image: linear-gradient(to right, transparent, #000 var(--kw-fade-l), #000 calc(100% - var(--kw-fade-r)), transparent);
+    mask-image: linear-gradient(to right, transparent, rgb(var(--kw-black)) var(--kw-fade-l), rgb(var(--kw-black)) calc(100% - var(--kw-fade-r)), transparent);
+    -webkit-mask-image: linear-gradient(to right, transparent, rgb(var(--kw-black)) var(--kw-fade-l), rgb(var(--kw-black)) calc(100% - var(--kw-fade-r)), transparent);
   }
 }
 
@@ -330,7 +363,7 @@ body:not(:has([data-main-pane])) [data-skip-link] {
    .kw-card            a raised surface: hairline, 12px corners, soft shadow
    .kw-card-interactive  the same, tappable: lifts 1px and brightens its hairline on hover/focus
    .kw-chip            a pill label; add .kw-chip-ok / -warn / -bad / -info / -accent for a status colour
-   .kw-btn-primary     the accent gradient button (one per view); .kw-btn-ghost a quiet button
+   .kw-button          the one button (-primary / -quiet / -danger, -sm, -icon); .kw-btn-primary / -ghost are aliases
    .kw-hover-deepen    the same hover for a hand-built bg-accent-gradient button with white text (never hover:brightness);
                        the deeper gradient fades in over 150ms from an ::after layer (opacity only)
    .kw-status-dot      a 8px dot; .kw-status-ok / -warn / -bad / -idle, .kw-pulse while something is live
@@ -379,22 +412,71 @@ body:not(:has([data-main-pane])) [data-skip-link] {
   .kw-chip {
     @apply inline-flex items-center gap-1 rounded-full border border-hairline-strong bg-white/[0.04] px-2.5 py-0.5 text-meta font-medium text-zinc-300;
   }
-  .kw-chip-ok { @apply border-teal-400/30 bg-teal-400/10 text-ok; }
+  .kw-chip-ok { @apply border-ok/30 bg-ok/10 text-ok; }
   /* Plain, never holo: needs you / Approvals off (amber), failed (rose). spec.md §1 "Rule". */
-  .kw-chip-warn { @apply border-amber-300/35 text-warn; background-color: rgb(252 211 77 / 0.12); }
-  .kw-chip-bad { @apply border-rose-300/35 text-bad; background-color: rgb(253 164 175 / 0.12); }
+  .kw-chip-warn { @apply border-warn/35 text-warn; background-color: rgb(252 211 77 / 0.12); }
+  .kw-chip-bad { @apply border-bad/35 text-bad; background-color: rgb(253 164 175 / 0.12); }
   .kw-chip-info { @apply border-sky-300/30 bg-sky-300/10 text-info; }
   .kw-chip-accent { @apply border-transparent bg-accent-soft text-sky-200; }
 
-  .kw-btn-primary {
-    @apply inline-flex items-center justify-center gap-1.5 rounded-xl bg-accent-gradient px-3.5 py-1.5 text-body font-semibold text-white shadow-card;
-    transition: transform 140ms var(--kw-ease), filter 140ms var(--kw-ease), box-shadow 140ms var(--kw-ease);
+  /* new-look-calm-pass (A2): one button, three styles. <Button> (components/Button.tsx) renders these; the four
+     home-made systems (so-btn, tk-btn, kw-dv-status-btn, tg-icbtn) and the outline pills folded into them.
+     .kw-button          base: 36px tall (44px on phone), 10px corners, ui size, medium weight, focus ring
+     .kw-button-primary  the one main action in a view: solid accent, on-accent text
+     .kw-button-quiet    everything else: no fill, ink2 text, a raised fill on hover; add -edge for a hairline
+     .kw-button-danger   delete / stop: bad text on the soft bad fill, never a solid red
+     .kw-button-sm       28px (still 44px on phone); .kw-button-icon a square icon-only button
+     .kw-btn-primary / .kw-btn-ghost stay as aliases of primary / quiet-edge so old call sites keep working. */
+  .kw-button,
+  .kw-btn-primary,
+  .kw-btn-ghost {
+    @apply inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap text-ui font-medium;
+    height: var(--kw-size-control);
+    padding: 0 14px;
+    border-radius: var(--kw-r-sm);
+    border: 1px solid transparent;
+    color: rgb(var(--kw-ink2-rgb));
+    transition: background-color 140ms var(--kw-ease), color 140ms var(--kw-ease), border-color 140ms var(--kw-ease), transform 140ms var(--kw-ease);
   }
-  /* Hover deepens the gradient (sky-600 to sky-700) instead of brightening it: brightness(1.12) put white text at
-     3.66:1 on the light stop. Now 5.1:1 or more on hover (26g). */
-  .kw-btn-primary:hover:not(:disabled) { background-image: linear-gradient(135deg, theme('colors.sky.600') 0%, theme('colors.sky.700') 100%); }
-  /* A gradient can't interpolate, so .kw-hover-deepen fades the deeper gradient in from an ::after layer
-     behind the label instead of swapping background-image (26g-2). btnApprove disables itself with aria-disabled. */
+  .kw-button:focus-visible,
+  .kw-btn-primary:focus-visible,
+  .kw-btn-ghost:focus-visible { @apply outline outline-2 outline-offset-2 outline-sky-400; }
+  .kw-button:active:not(:disabled),
+  .kw-btn-primary:active:not(:disabled),
+  .kw-btn-ghost:active:not(:disabled) { transform: scale(0.98); }
+  .kw-button:disabled, .kw-button[aria-disabled="true"],
+  .kw-btn-primary:disabled,
+  .kw-btn-ghost:disabled { @apply cursor-not-allowed opacity-50; }
+
+  .kw-button-primary,
+  .kw-btn-primary { @apply bg-accent text-on-accent; }
+  .kw-button-primary:hover:not(:disabled),
+  .kw-btn-primary:hover:not(:disabled) { @apply bg-accent-hover; }
+
+  .kw-button-quiet,
+  .kw-btn-ghost { @apply bg-transparent text-ink2; }
+  .kw-button-quiet:hover:not(:disabled),
+  .kw-btn-ghost:hover:not(:disabled) { @apply bg-raised text-ink; }
+  .kw-button-edge,
+  .kw-btn-ghost { @apply border-control-edge; }
+
+  .kw-button-danger { @apply bg-bad-soft text-bad; }
+  .kw-button-danger:hover:not(:disabled) { border-color: rgb(var(--kw-bad-rgb) / 0.4); }
+
+  .kw-button-sm { height: var(--kw-size-control-sm); padding: 0 10px; }
+  .kw-button-icon { width: var(--kw-size-control); padding: 0; }
+  .kw-button-sm.kw-button-icon { width: var(--kw-size-control-sm); }
+
+  @media (max-width: 639.98px) {
+    .kw-button, .kw-btn-primary, .kw-btn-ghost, .kw-button-sm { min-height: 44px; }
+    .kw-button-icon { min-width: 44px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .kw-button, .kw-btn-primary, .kw-btn-ghost { transition: none; }
+    .kw-button:active, .kw-btn-primary:active, .kw-btn-ghost:active { transform: none; }
+  }
+
+  /* .kw-hover-deepen: the hover for a hand-built bg-accent-gradient button (26g-2); fades a deeper layer in. */
   .kw-hover-deepen { position: relative; isolation: isolate; }
   .kw-hover-deepen::after {
     content: '';
@@ -408,21 +490,11 @@ body:not(:has([data-main-pane])) [data-skip-link] {
     transition: opacity 150ms var(--kw-ease);
   }
   .kw-hover-deepen:hover:not(:disabled):not([aria-disabled="true"])::after { opacity: 1; }
-  .kw-btn-primary:hover:not(:disabled) { box-shadow: theme('boxShadow.glow'); }
-  .kw-btn-primary:active:not(:disabled) { transform: scale(0.97); }
-  .kw-btn-primary:disabled { @apply cursor-not-allowed; background-image: none; background-color: var(--kw-surface-overlay); color: theme('colors.zinc.400'); box-shadow: none; }
-  .kw-btn-ghost {
-    @apply inline-flex items-center justify-center gap-1.5 rounded-xl border border-hairline-strong bg-white/[0.03] px-3 py-1.5 text-meta font-medium text-zinc-200 transition-colors hover:bg-white/[0.08] hover:text-zinc-50;
-  }
-  .kw-btn-primary,
-  .kw-btn-ghost {
-    @apply focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400;
-  }
 
   .kw-status-dot { @apply inline-block h-2 w-2 shrink-0 rounded-full; }
-  .kw-status-ok { @apply bg-teal-300; }
-  .kw-status-warn { @apply bg-amber-300; }
-  .kw-status-bad { @apply bg-rose-300; }
+  .kw-status-ok { @apply bg-ok; }
+  .kw-status-warn { @apply bg-warn; }
+  .kw-status-bad { @apply bg-bad; }
   .kw-status-idle { @apply bg-zinc-500; }
 }
 
@@ -508,7 +580,7 @@ body:not(:has([data-main-pane])) [data-skip-link] {
   border-radius: var(--kw-holo-radius);
   background: var(--kw-holo-plate);
   color: var(--kw-holo-ink);
-  font: 700 12px/16px theme('fontFamily.sans');
+  font: 700 var(--kw-fs-meta)/16px theme('fontFamily.sans');
   letter-spacing: 0.01em;
   white-space: nowrap;
   vertical-align: middle;
@@ -524,7 +596,7 @@ body:not(:has([data-main-pane])) [data-skip-link] {
   padding: 0 6px;
   gap: 3px;
   border-radius: var(--kw-holo-radius-sm);
-  font: 700 11px/14px theme('fontFamily.sans');
+  font: 700 var(--kw-fs-meta)/14px theme('fontFamily.sans');
   box-shadow: var(--kw-holo-sticker-shadow);
 }
 .kw-sticker-sm svg { width: 10px; height: 10px; }
@@ -571,7 +643,8 @@ a.kw-sticker:hover { transform: rotate(var(--kw-tilt)) scale(1.04); box-shadow: 
     var(--kw-holo-grain);
   mix-blend-mode: soft-light;
 }
-.kw-sticker-ink { background: #e9e4ff; }
+/* The New sticker's pale plate: the same in both themes (its ink is the dark --kw-holo-ink). */
+.kw-sticker-ink { background: var(--kw-holo-ink-plate); }
 /* "New" leaving after first use: fade, then NewTag unmounts it. */
 .kw-new-tag { transition: opacity 160ms linear; }
 .kw-new-tag[data-leaving] { opacity: 0; }
@@ -613,9 +686,9 @@ a.kw-sticker:hover { transform: rotate(var(--kw-tilt)) scale(1.04); box-shadow: 
   box-shadow: none;
   transform: none;
   pointer-events: none;
-  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask: linear-gradient(rgb(var(--kw-black)) 0 0) content-box, linear-gradient(rgb(var(--kw-black)) 0 0);
   -webkit-mask-composite: xor;
-  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  mask: linear-gradient(rgb(var(--kw-black)) 0 0) content-box exclude, linear-gradient(rgb(var(--kw-black)) 0 0);
 }
 .kw-tile-foiled { box-shadow: none !important; }
 .kw-tile-foiled > .kw-foil-ring { inset: 0; border-radius: 12px; }
@@ -690,6 +763,14 @@ a.kw-sticker:hover { transform: rotate(var(--kw-tilt)) scale(1.04); box-shadow: 
   .kw-avatar .kw-face-eyes, .kw-avatar .kw-face-mouth, .kw-avatar .kw-tw-hide { display: inline !important; }
   .kw-avatar[data-hop] .kw-avatar-body { transform: none; }
 }
+
+/* PR A's in-app Motion setting (data-motion="reduce") stills the living avatars like the OS setting does. */
+:root[data-motion='reduce'] .kw-avatar .kw-life { display: none !important; }
+:root[data-motion='reduce'] .kw-avatar .kw-face-eyes,
+:root[data-motion='reduce'] .kw-avatar .kw-face-mouth,
+:root[data-motion='reduce'] .kw-avatar .kw-tw-hide { display: inline !important; }
+:root[data-motion='reduce'] .kw-avatar[data-hop] .kw-avatar-body { transform: none; }
+:root[data-motion='reduce'] .kw-avatar-blink { display: none; }
 
 /* Browser takeover stage (Mira's spec §2, §4, §5): enters with a fade and a slight scale; nothing loops */
 @keyframes kw-stage-in { from { opacity: 0; transform: scale(0.98); } to { opacity: 1; transform: none; } }
@@ -771,19 +852,19 @@ a.kw-sticker:hover { transform: rotate(var(--kw-tilt)) scale(1.04); box-shadow: 
   height: 32px; min-width: 44px; padding: 0 2px; border-radius: 10px; flex-shrink: 0; cursor: pointer; background: transparent;
 }
 .kw-dv.h-11 { height: 44px; } /* phone: a 44 px target */
-.kw-dv:focus-visible { outline: 2px solid #9d8fff; outline-offset: 2px; }
+.kw-dv:focus-visible { outline: 2px solid rgb(var(--kw-accent-rgb)); outline-offset: 2px; }
 .kw-dv[aria-disabled='true'], .kw-dv:disabled { opacity: 0.4; cursor: not-allowed; }
 .kw-dv-hint, .kw-dv-lbl { display: none; } /* 0.7.1 parts, gone in v3 */
-.kw-dv-val { font: 600 11px/16px Inter, ui-sans-serif, system-ui, sans-serif; min-width: 22px; text-align: right; color: theme('colors.zinc.400'); }
+.kw-dv-val { font: 600 var(--kw-fs-meta)/16px Inter, ui-sans-serif, system-ui, sans-serif; min-width: 22px; text-align: right; color: theme('colors.zinc.400'); }
 .kw-dv[data-on] .kw-dv-val { color: theme('colors.sky.300'); }
 .kw-dv[data-armed] .kw-dv-val { color: var(--dv-armed); }
 .kw-dv-track {
   position: relative; display: block; width: 40px; height: 22px; border-radius: 11px; flex-shrink: 0;
-  background: #2c2552; box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.14); transition: background-color 160ms var(--kw-ease), box-shadow 160ms var(--kw-ease);
+  background: rgb(var(--kw-zinc-800)); box-shadow: inset 0 0 0 1px var(--kw-hairline-strong); transition: background-color 160ms var(--kw-ease), box-shadow 160ms var(--kw-ease);
 }
-.kw-dv:not([aria-disabled='true']):hover .kw-dv-track { background: #3f3868; }
-.kw-dv[data-on] .kw-dv-track { background: #6c58e0; box-shadow: none; }
-.kw-dv[data-on]:not([aria-disabled='true']):hover .kw-dv-track { background: #8270f5; }
+.kw-dv:not([aria-disabled='true']):hover .kw-dv-track { background: rgb(var(--kw-zinc-700)); }
+.kw-dv[data-on] .kw-dv-track { background: rgb(var(--kw-sky-600)); box-shadow: none; }
+.kw-dv[data-on]:not([aria-disabled='true']):hover .kw-dv-track { background: rgb(var(--kw-sky-500)); }
 .kw-dv[data-armed] .kw-dv-track, .kw-dv[data-armed]:hover .kw-dv-track {
   background: color-mix(in srgb, var(--dv-armed) 12%, var(--kw-surface-side)); box-shadow: inset 0 0 0 2px var(--dv-armed);
 }
@@ -794,7 +875,7 @@ a.kw-sticker:hover { transform: rotate(var(--kw-tilt)) scale(1.04); box-shadow: 
 }
 .kw-dv[data-knob='right'] .kw-dv-knob { transform: translateX(18px); }
 .kw-dv[data-on] .kw-dv-knob { background: theme('colors.zinc.50'); box-shadow: none; }
-.kw-dv[data-on] .kw-dv-knob::after { content: ''; position: absolute; left: 5px; top: 5px; width: 6px; height: 6px; border-radius: 50%; background: #6c58e0; }
+.kw-dv[data-on] .kw-dv-knob::after { content: ''; position: absolute; left: 5px; top: 5px; width: 6px; height: 6px; border-radius: 50%; background: rgb(var(--kw-sky-600)); }
 .kw-dv[data-armed] .kw-dv-knob { background: color-mix(in srgb, var(--dv-armed) 25%, var(--kw-surface-side)); box-shadow: inset 0 0 0 2px var(--dv-armed); }
 .kw-dv[data-armed] .kw-dv-knob::after { display: none; }
 .kw-dv-lock { position: absolute; left: 6px; top: 6px; color: rgb(247 246 255 / 0.85); }
@@ -805,11 +886,11 @@ a.kw-sticker:hover { transform: rotate(var(--kw-tilt)) scale(1.04); box-shadow: 
 
 /* The space controls block (explainer spec §1): two identical rows, Dev mode and Approvals. Full
    sidebar content width, so it lines up with the nav rows below. */
-.kw-sc { margin-top: 6px; border: 1px solid rgb(255 255 255 / 0.07); border-radius: 12px; background: rgb(255 255 255 / 0.025); }
+.kw-sc { margin-top: 6px; border: 1px solid var(--kw-hairline); border-radius: 12px; background: rgb(var(--kw-ink-rgb) / 0.025); }
 .kw-sc-row { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; column-gap: 10px; align-items: center; min-height: 40px; padding: 6px 6px 6px 10px; }
-.kw-sc-row + .kw-sc-row { border-top: 1px solid rgb(255 255 255 / 0.07); }
+.kw-sc-row + .kw-sc-row { border-top: 1px solid var(--kw-hairline); }
 .kw-sc-icon { display: block; }
-.kw-sc-label { display: flex; align-items: center; gap: 4px; min-width: 0; font-size: 14px; line-height: 20px; font-weight: 500; color: theme('colors.zinc.100'); }
+.kw-sc-label { display: flex; align-items: center; gap: 4px; min-width: 0; font-size: var(--kw-fs-ui); line-height: 20px; font-weight: 500; color: theme('colors.zinc.100'); }
 .kw-sc-help {
   position: relative; display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 6px; flex-shrink: 0;
   color: theme('colors.zinc.500');
@@ -819,7 +900,7 @@ a.kw-sticker:hover { transform: rotate(var(--kw-tilt)) scale(1.04); box-shadow: 
 .kw-sc-help:focus-visible { outline: 2px solid theme('colors.sky.400'); outline-offset: 1px; }
 .kw-sc-sub {
   grid-column: 2 / 4; display: flex; align-items: center; gap: 6px; min-width: 0;
-  font-size: 12px; line-height: 18px; color: theme('colors.zinc.400');
+  font-size: var(--kw-fs-meta); line-height: 18px; color: theme('colors.zinc.400');
 }
 .kw-sc-sub[data-tone='warn'] { color: var(--dv-led-warn); }
 .kw-sc-sub-text { display: flex; min-width: 0; overflow: hidden; white-space: nowrap; }
@@ -827,7 +908,7 @@ a.kw-sticker:hover { transform: rotate(var(--kw-tilt)) scale(1.04); box-shadow: 
 .kw-sc-branch { flex-shrink: 0; color: theme('colors.sky.300'); font-weight: 500; }
 .kw-sc-led[data-s='off'] { background: transparent; box-shadow: inset 0 0 0 1.5px theme('colors.zinc.500'); }
 /* Answer 3: the Approvals row while loading. Same grid and height as the row, no text. */
-.kw-sc-skel { display: block; border-radius: 9999px; background: rgb(255 255 255 / 0.06); animation: kw-sc-skel 1.4s ease-in-out infinite; }
+.kw-sc-skel { display: block; border-radius: 9999px; background: rgb(var(--kw-ink-rgb) / 0.06); animation: kw-sc-skel 1.4s ease-in-out infinite; }
 .kw-sc-skel-icon { width: 16px; height: 16px; border-radius: 5px; }
 .kw-sc-skel-line { width: 72px; height: 10px; }
 .kw-sc-skel-chip { width: 56px; height: 24px; }
@@ -836,17 +917,17 @@ a.kw-sticker:hover { transform: rotate(var(--kw-tilt)) scale(1.04); box-shadow: 
 @keyframes kw-sc-skel { 0%, 100% { opacity: 1; } 50% { opacity: 0.55; } }
 .kw-sc-act {
   margin-left: auto; flex-shrink: 0; display: inline-flex; align-items: center; min-height: 24px; padding: 0 2px; border-radius: 6px;
-  font-size: 12px; line-height: 18px; font-weight: 600; color: theme('colors.sky.300');
+  font-size: var(--kw-fs-meta); line-height: 18px; font-weight: 600; color: theme('colors.sky.300');
 }
 .kw-sc-act:hover { color: theme('colors.sky.200'); }
 .kw-sc-act:focus-visible, .kw-sc-value:focus-visible { outline: 2px solid theme('colors.sky.400'); outline-offset: 2px; }
 .kw-sc-value { display: inline-flex; align-items: center; gap: 2px; border-radius: 9999px; padding-left: 0; }
 .kw-sc-chip {
-  display: inline-flex; align-items: center; height: 24px; padding: 0 9px; border-radius: 9999px; font-size: 12px; line-height: 18px; font-weight: 500;
-  background: rgb(255 255 255 / 0.04); box-shadow: inset 0 0 0 1px var(--kw-hairline-strong, rgb(255 255 255 / 0.14)); color: theme('colors.zinc.200');
+  display: inline-flex; align-items: center; height: 24px; padding: 0 9px; border-radius: 9999px; font-size: var(--kw-fs-meta); line-height: 18px; font-weight: 500;
+  background: rgb(var(--kw-ink-rgb) / 0.04); box-shadow: inset 0 0 0 1px var(--kw-hairline-strong, rgb(255 255 255 / 0.14)); color: theme('colors.zinc.200');
 }
-.kw-sc-value:hover .kw-sc-chip { background: rgb(255 255 255 / 0.07); }
-.kw-sc-chip[data-tone='warn'] { background: rgb(252 211 77 / 0.10); box-shadow: inset 0 0 0 1px rgb(252 211 77 / 0.30); color: #fcd34d; }
+.kw-sc-value:hover .kw-sc-chip { background: rgb(var(--kw-ink-rgb) / 0.07); }
+.kw-sc-chip[data-tone='warn'] { background: rgb(252 211 77 / 0.10); box-shadow: inset 0 0 0 1px rgb(252 211 77 / 0.30); color: rgb(var(--kw-warn-rgb)); }
 .kw-sc-phone .kw-sc-row { min-height: 52px; padding: 4px 4px 4px 12px; }
 .kw-sc-phone .kw-sc-sub { margin-top: -6px; padding-bottom: 4px; }
 .kw-sc-phone .kw-sc-help { margin: -10px; width: 44px; height: 44px; }
@@ -856,43 +937,43 @@ a.kw-sticker:hover { transform: rotate(var(--kw-tilt)) scale(1.04); box-shadow: 
 
 /* The explainer (spec §4): a popover beside the sidebar on desktop, a bottom sheet on phones. */
 .kw-dvx {
-  background: #231d4b; border: 1px solid rgb(255 255 255 / 0.14); color: theme('colors.zinc.300');
-  box-shadow: 0 18px 48px -12px rgb(var(--kw-black) / 0.85), inset 0 1px 0 rgb(255 255 255 / 0.05);
+  background: rgb(var(--kw-overlay-rgb)); border: 1px solid var(--kw-hairline-strong); color: theme('colors.zinc.300');
+  box-shadow: 0 18px 48px -12px rgb(var(--kw-black) / 0.85), inset 0 1px 0 rgb(var(--kw-ink-rgb) / 0.05);
 }
 .kw-dvx-pop { position: fixed; z-index: 60; width: 368px; border-radius: 16px; padding: 16px 16px 14px; animation: kw-dvx-in 160ms var(--kw-ease) both; }
 @keyframes kw-dvx-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 .kw-dvx-arrow {
-  position: absolute; left: -6px; width: 11px; height: 11px; background: #231d4b; transform: rotate(45deg);
-  border-left: 1px solid rgb(255 255 255 / 0.14); border-bottom: 1px solid rgb(255 255 255 / 0.14);
+  position: absolute; left: -6px; width: 11px; height: 11px; background: rgb(var(--kw-overlay-rgb)); transform: rotate(45deg);
+  border-left: 1px solid var(--kw-hairline-strong); border-bottom: 1px solid var(--kw-hairline-strong);
 }
-.kw-dvx-kicker { font: 600 10.5px/16px 'JetBrains Mono', ui-monospace, monospace; letter-spacing: .08em; text-transform: uppercase; color: theme('colors.sky.300'); padding-right: 28px; }
-.kw-dvx-title { margin-top: 4px; font-size: 17px; line-height: 24px; font-weight: 600; color: theme('colors.zinc.50'); padding-right: 20px; }
-.kw-dvx-lead { margin-top: 8px; font-size: 14px; line-height: 22px; color: theme('colors.zinc.300'); }
-.kw-dvx-list { margin-top: 12px; padding-top: 12px; border-top: 1px solid rgb(255 255 255 / 0.08); display: flex; flex-direction: column; gap: 8px; font-size: 12.5px; line-height: 18px; color: theme('colors.zinc.400'); }
+.kw-dvx-kicker { font: 600 var(--kw-fs-meta)/16px 'JetBrains Mono', ui-monospace, monospace; color: theme('colors.sky.300'); padding-right: 28px; }
+.kw-dvx-title { margin-top: 4px; font-size: var(--kw-fs-body); line-height: 24px; font-weight: 600; color: theme('colors.zinc.50'); padding-right: 20px; }
+.kw-dvx-lead { margin-top: 8px; font-size: var(--kw-fs-ui); line-height: 22px; color: theme('colors.zinc.300'); }
+.kw-dvx-list { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--kw-hairline); display: flex; flex-direction: column; gap: 8px; font-size: var(--kw-fs-meta); line-height: 18px; color: theme('colors.zinc.400'); }
 .kw-dvx-list li { display: flex; gap: 10px; align-items: baseline; }
 .kw-dvx-list strong { font-weight: 600; color: theme('colors.zinc.100'); }
-.kw-dvx-n { font: 600 10.5px/18px 'JetBrains Mono', ui-monospace, monospace; color: theme('colors.sky.300'); flex-shrink: 0; }
-.kw-dvx-trust { margin-top: 12px; display: flex; gap: 8px; padding: 8px 10px; border-radius: 10px; background: rgb(255 255 255 / 0.04); font-size: 12px; line-height: 18px; color: theme('colors.zinc.400'); }
+.kw-dvx-n { font: 600 var(--kw-fs-meta)/18px 'JetBrains Mono', ui-monospace, monospace; color: theme('colors.sky.300'); flex-shrink: 0; }
+.kw-dvx-trust { margin-top: 12px; display: flex; gap: 8px; padding: 8px 10px; border-radius: 10px; background: rgb(var(--kw-ink-rgb) / 0.04); font-size: var(--kw-fs-meta); line-height: 18px; color: theme('colors.zinc.400'); }
 .kw-dvx-trust strong { font-weight: 600; color: theme('colors.zinc.100'); }
 .kw-dvx-actions { margin-top: 14px; display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
 .kw-dvx-primary {
   display: inline-flex; align-items: center; justify-content: center; height: 36px; padding: 0 14px; border-radius: 10px;
-  background: linear-gradient(135deg, #745bef, #5b47d6); color: #fff; font-size: 14px; font-weight: 600;
+  background: linear-gradient(135deg, rgb(var(--kw-sky-600)), rgb(var(--kw-sky-700))); color: rgb(var(--kw-zinc-50)); font-size: var(--kw-fs-ui); font-weight: 600;
 }
 /* Hover deepens like kw-btn-primary (26g): brightness(1.08) put white text near 3.9:1. The longhand beats the base
    rule's background shorthand by specificity (.kw-dvx-primary:hover is 0,2,0). */
 .kw-dvx-primary:hover { background-image: linear-gradient(135deg, theme('colors.sky.600') 0%, theme('colors.sky.700') 100%); }
-.kw-dvx-guide { display: inline-flex; align-items: center; gap: 4px; font-size: 14px; font-weight: 600; color: theme('colors.sky.300'); border-radius: 6px; }
+.kw-dvx-guide { display: inline-flex; align-items: center; gap: 4px; font-size: var(--kw-fs-ui); font-weight: 600; color: theme('colors.sky.300'); border-radius: 6px; }
 .kw-dvx-guide:hover { color: theme('colors.sky.200'); }
-.kw-dvx-owner { font-size: 12px; line-height: 18px; color: theme('colors.zinc.400'); }
-.kw-dvx-note { margin-top: 10px; font-size: 12px; line-height: 18px; color: theme('colors.zinc.500'); }
+.kw-dvx-owner { font-size: var(--kw-fs-meta); line-height: 18px; color: theme('colors.zinc.400'); }
+.kw-dvx-note { margin-top: 10px; font-size: var(--kw-fs-meta); line-height: 18px; color: theme('colors.zinc.500'); }
 .kw-dvx-close {
   position: absolute; top: 8px; right: 8px; width: 28px; height: 28px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; color: theme('colors.zinc.400');
 }
-.kw-dvx-close:hover { color: theme('colors.zinc.100'); background: rgb(255 255 255 / 0.06); }
+.kw-dvx-close:hover { color: theme('colors.zinc.100'); background: rgb(var(--kw-ink-rgb) / 0.06); }
 .kw-dvx-primary:focus-visible, .kw-dvx-guide:focus-visible, .kw-dvx-close:focus-visible { outline: 2px solid theme('colors.sky.400'); outline-offset: 2px; }
 .kw-dvx-layer { position: fixed; inset: 0; z-index: 70; display: flex; flex-direction: column; justify-content: flex-end; }
-.kw-dvx-scrim { position: absolute; inset: 0; background: rgb(6 3 20 / 0.6); animation: kw-dvx-fade 200ms var(--kw-ease) both; }
+.kw-dvx-scrim { position: absolute; inset: 0; background: var(--kw-scrim); animation: kw-dvx-fade 200ms var(--kw-ease) both; }
 @keyframes kw-dvx-fade { from { opacity: 0; } to { opacity: 1; } }
 .kw-dvx-sheet {
   position: relative; width: 100%; max-height: 88vh; overflow-y: auto; overscroll-behavior: contain; border-radius: 20px 20px 0 0; border-bottom: 0;
@@ -903,7 +984,7 @@ a.kw-sticker:hover { transform: rotate(var(--kw-tilt)) scale(1.04); box-shadow: 
 /* Answer 1: the knob carries a plain border spinner while the PUT is in flight (no gradient). */
 .kw-dv[data-saving] .kw-dv-knob::after {
   content: ''; position: absolute; left: 2px; top: 2px; width: 12px; height: 12px; box-sizing: border-box; border-radius: 50%;
-  background: none; border: 2px solid #6c58e0; border-top-color: transparent; animation: kw-dv-saving 800ms linear infinite;
+  background: none; border: 2px solid rgb(var(--kw-sky-600)); border-top-color: transparent; animation: kw-dv-saving 800ms linear infinite;
 }
 @keyframes kw-dv-saving { to { rotate: 360deg; } }
 /* Answer 4: closing mirrors the open, 150 ms down (none under reduced motion, below). */
@@ -930,8 +1011,8 @@ a.kw-sticker:hover { transform: rotate(var(--kw-tilt)) scale(1.04); box-shadow: 
 .kw-dev-badge {
   position: absolute; right: -6px; bottom: -5px; height: 15px; padding: 0 3px; border-radius: 5px;
   display: inline-flex; align-items: center; gap: 1px; pointer-events: none;
-  background: #1a1538; box-shadow: 0 0 0 1.5px var(--kw-dev-behind, #0a0719), inset 0 0 0 1px rgb(157 143 255 / 0.6);
-  font: 700 10px/1 'JetBrains Mono', ui-monospace, monospace; color: #b8adff;
+  background: rgb(var(--kw-raised-rgb)); box-shadow: 0 0 0 1.5px var(--kw-dev-behind, rgb(var(--kw-canvas-rgb))), inset 0 0 0 1px rgb(157 143 255 / 0.6);
+  font: 700 var(--kw-fs-meta)/1 'JetBrains Mono', ui-monospace, monospace; color: rgb(var(--kw-accent-ink-rgb));
   animation: kw-dv-pop 160ms var(--kw-ease) both;
 }
 .kw-dev-caret { display: inline-block; width: 1.5px; height: 8px; background: currentColor; animation: kw-dv-caret 900ms steps(1) 4; }
@@ -961,7 +1042,7 @@ a.kw-sticker:hover { transform: rotate(var(--kw-tilt)) scale(1.04); box-shadow: 
 .kw-dev-hat {
   position: absolute; left: -4px; top: -4px; width: 14px; height: 14px; border-radius: 9999px; z-index: 2;
   display: flex; align-items: center; justify-content: center;
-  background: #0a0719; box-shadow: 0 0 0 1.5px #0e0a21;
+  background: rgb(var(--kw-canvas-rgb)); box-shadow: 0 0 0 1.5px rgb(var(--kw-sunken-rgb));
   animation: kw-dv-pop 160ms var(--kw-ease) both;
 }
 
@@ -981,12 +1062,12 @@ a.kw-sticker:hover { transform: rotate(var(--kw-tilt)) scale(1.04); box-shadow: 
     linear-gradient(to bottom, rgb(157 143 255 / 0.045) 1px, transparent 1px);
   background-size: 120px 120px, 120px 120px, 24px 24px, 24px 24px;
   -webkit-mask-image:
-    linear-gradient(180deg, #000 0%, rgb(0 0 0 / 0.25) 100%),
-    linear-gradient(90deg, #000 0, #000 24px, transparent 72px, transparent calc(100% - 72px), #000 calc(100% - 24px), #000 100%);
+    linear-gradient(180deg, rgb(var(--kw-black)) 0%, rgb(0 0 0 / 0.25) 100%),
+    linear-gradient(90deg, rgb(var(--kw-black)) 0, rgb(var(--kw-black)) 24px, transparent 72px, transparent calc(100% - 72px), rgb(var(--kw-black)) calc(100% - 24px), rgb(var(--kw-black)) 100%);
   -webkit-mask-composite: source-in;
   mask-image:
-    linear-gradient(180deg, #000 0%, rgb(0 0 0 / 0.25) 100%),
-    linear-gradient(90deg, #000 0, #000 24px, transparent 72px, transparent calc(100% - 72px), #000 calc(100% - 24px), #000 100%);
+    linear-gradient(180deg, rgb(var(--kw-black)) 0%, rgb(0 0 0 / 0.25) 100%),
+    linear-gradient(90deg, rgb(var(--kw-black)) 0, rgb(var(--kw-black)) 24px, transparent 72px, transparent calc(100% - 72px), rgb(var(--kw-black)) calc(100% - 24px), rgb(var(--kw-black)) 100%);
   mask-composite: intersect;
   animation: kw-dv-grid 200ms var(--kw-ease) both;
 }
@@ -1010,31 +1091,31 @@ a.kw-sticker:hover { transform: rotate(var(--kw-tilt)) scale(1.04); box-shadow: 
    Shared by Pixel (PX-*) and Iris (IR-*); keep this block identical on every branch.
    ================================================================================================= */
 :root {
-  --t1: #f7f6ff; --t2: #ecebfa; --t3: #bcb7de; --t4: #9a94c4; --t5: #8d87b8;
-  --accent: #b8adff;            /* sky-300: accent text */
-  --accent-strong: #9d8fff;     /* sky-400: working / accent strokes */
-  --accent-fill: #6c58e0;       /* sky-600: toggles on */
-  --accent-gradient: linear-gradient(135deg, #745bef 0%, #5b47d6 100%);
+  --t1: rgb(var(--kw-zinc-50)); --t2: rgb(var(--kw-sky-100)); --t3: rgb(var(--kw-zinc-300)); --t4: rgb(var(--kw-zinc-500)); --t5: rgb(var(--kw-zinc-500));
+  --accent: rgb(var(--kw-accent-ink-rgb));            /* sky-300: accent text */
+  --accent-strong: rgb(var(--kw-accent-rgb));     /* sky-400: working / accent strokes */
+  --accent-fill: rgb(var(--kw-sky-600));       /* sky-600: toggles on */
+  --accent-gradient: linear-gradient(135deg, rgb(var(--kw-sky-600)) 0%, rgb(var(--kw-sky-700)) 100%);
   --accent-soft: linear-gradient(135deg, rgb(122 98 240 / .22) 0%, rgb(91 71 214 / .10) 100%);
   /* Pixel's names for the same shades (PX-* classes use --dv-t*, --dv-accent*) */
   --dv-t1: var(--t1); --dv-t2: var(--t2); --dv-t3: var(--t3); --dv-t4: var(--t4); --dv-t5: var(--t5);
   --dv-accent: var(--accent); --dv-accent-strong: var(--accent-strong);
   /* new Dev tokens (style v2) */
-  --dv-code-bg: rgb(10 7 25 / .72);          /* command boxes, diff excerpts, sha chips */
-  --dv-add: #5eead4;  --dv-add-bg: rgb(94 234 212 / .10);
-  --dv-del: #fda4af;  --dv-del-bg: rgb(253 164 175 / .12);
-  --dv-led-ok: #5eead4; --dv-led-run: #9d8fff; --dv-led-warn: #fcd34d; --dv-led-bad: #fda4af; --dv-led-off: #8d87b8;
+  --dv-code-bg: rgb(var(--kw-sunken-rgb) / .72);          /* command boxes, diff excerpts, sha chips */
+  --dv-add: rgb(var(--kw-ok-rgb));  --dv-add-bg: rgb(94 234 212 / .10);
+  --dv-del: rgb(var(--kw-bad-rgb));  --dv-del-bg: rgb(253 164 175 / .12);
+  --dv-led-ok: rgb(var(--kw-ok-rgb)); --dv-led-run: rgb(var(--kw-accent-rgb)); --dv-led-warn: rgb(var(--kw-warn-rgb)); --dv-led-bad: rgb(var(--kw-bad-rgb)); --dv-led-off: rgb(var(--kw-zinc-500));
   --dv-rail: rgb(157 143 255 / .38);         /* git rail line */
-  --dv-hazard: #fbbf24;                      /* production floor edge only */
-  --dv-stamp: #5eead4;                       /* LGTM ink */
-  --dv-kbd-bg: #231d4b; --dv-kbd-bd: rgb(255 255 255 / .18);
-  --dv-caret: #b8adff;
-  --dv-armed: #fcd34d;                       /* the switch's armed state (amber = "press again") */
+  --dv-hazard: rgb(var(--kw-warn-rgb));                      /* production floor edge only */
+  --dv-stamp: rgb(var(--kw-ok-rgb));                       /* LGTM ink */
+  --dv-kbd-bg: rgb(var(--kw-overlay-rgb)); --dv-kbd-bd: var(--kw-hairline-strong);
+  --dv-caret: rgb(var(--kw-accent-ink-rgb));
+  --dv-armed: rgb(var(--kw-warn-rgb));                       /* the switch's armed state (amber = "press again") */
   --dv-warn-bd: rgb(252 211 77 / .35); --dv-warn-bg: rgb(252 211 77 / .10);
   --dv-bad-bd: rgb(253 164 175 / .35); --dv-bad-bg: rgb(253 164 175 / .10);
   --dv-ok-bd: rgb(94 234 212 / .30); --dv-ok-bg: rgb(94 234 212 / .08);
   --dv-floor-bd: rgb(245 158 11 / .30); --dv-floor-bg: rgb(69 26 3 / .20);
-  --dv-allow: #d97706;
+  --dv-allow: rgb(var(--kw-warn-rgb));
 }
 
 /* new-look-foundation (PR A): the same aliases in Lantern light, from the --kw-* tokens (look.css). The dark block
@@ -1088,7 +1169,7 @@ a.kw-sticker:hover { transform: rotate(var(--kw-tilt)) scale(1.04); box-shadow: 
 @media (prefers-reduced-motion: reduce) { .fe-pop { animation: none; } }
 
 /* §2.2 Diff stat: mono numbers plus a 32x4 split bar (add | del). Our own shape, not a block meter. */
-.dv-stat { display: inline-flex; align-items: center; gap: 6px; font: 500 11.5px/1 'JetBrains Mono', monospace; white-space: nowrap; }
+.dv-stat { display: inline-flex; align-items: center; gap: 6px; font: 500 var(--kw-fs-meta)/1 'JetBrains Mono', monospace; white-space: nowrap; }
 .dv-stat .a { color: var(--dv-add); } .dv-stat .d { color: var(--dv-del); }
 .dv-bar { display: inline-flex; gap: 1px; width: 32px; height: 4px; border-radius: 2px; overflow: hidden; background: var(--kw-hairline-strong); }
 .dv-bar i { display: block; height: 100%; }
@@ -1096,7 +1177,7 @@ a.kw-sticker:hover { transform: rotate(var(--kw-tilt)) scale(1.04); box-shadow: 
 
 /* §2.3 Mono chips: sha, branch flow, path, login */
 .dv-sha { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 6px; border-radius: 6px; border: 1px solid var(--kw-hairline); background: var(--dv-code-bg);
-  font: 500 11px/1 'JetBrains Mono', monospace; color: var(--t3); white-space: nowrap; }
+  font: 500 var(--kw-fs-meta)/1 'JetBrains Mono', monospace; color: var(--t3); white-space: nowrap; }
 button.dv-sha { cursor: copy; } button.dv-sha:hover { color: var(--accent); border-color: var(--kw-hairline-strong); }
 /* The "Pushed · … · branch" meta line keeps the branch whole, cut with … and the full name in title (22c). */
 .dv-sha.dv-sha-whole { display: inline-block; max-width: 100%; height: auto; padding: 1px 5px; line-height: 18px; vertical-align: bottom;
@@ -1105,7 +1186,7 @@ button.dv-sha { cursor: copy; } button.dv-sha:hover { color: var(--accent); bord
 .dv-sha.dv-sha-wrap { display: inline; height: auto; white-space: normal; overflow-wrap: anywhere;
   padding: 1px 5px; line-height: 20px; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
 .dv-branch { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; height: 22px; padding: 0 7px; border-radius: 6px; border: 1px solid var(--kw-hairline); background: var(--dv-code-bg);
-  font: 500 11px/1 'JetBrains Mono', monospace; color: var(--t3); min-width: 0; }
+  font: 500 var(--kw-fs-meta)/1 'JetBrains Mono', monospace; color: var(--t3); min-width: 0; }
 .dv-branch .h { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--t2); }
 /* A long branch wraps instead of being cut off (pre-push card at 390 px, Ada review-458 Later 9). */
 .dv-branch.dv-branch-wrap { height: auto; min-height: 22px; padding-top: 4px; padding-bottom: 4px; align-items: flex-start; line-height: 14px; }
@@ -1117,7 +1198,7 @@ button.dv-sha { cursor: copy; } button.dv-sha:hover { color: var(--accent); bord
 
 /* §2.4 kbd */
 .dv-kbd { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 4px; border-radius: 5px;
-  background: var(--dv-kbd-bg); border: 1px solid var(--dv-kbd-bd); border-bottom-width: 2px; font: 600 10.5px/1 'JetBrains Mono', monospace; color: var(--t2); vertical-align: middle; }
+  background: var(--dv-kbd-bg); border: 1px solid var(--dv-kbd-bd); border-bottom-width: 2px; font: 600 var(--kw-fs-meta)/1 'JetBrains Mono', monospace; color: var(--t2); vertical-align: middle; }
 
 /* §2.5 Caret: blinks 4 times (900 ms steps) then stays solid. Static under reduced motion. */
 .dv-caret { display: inline-block; width: 7px; height: 14px; margin-left: 2px; vertical-align: -2px; background: var(--dv-caret); border-radius: 1px; animation: dv-blink 900ms steps(1) 4; }
@@ -1125,12 +1206,12 @@ button.dv-sha { cursor: copy; } button.dv-sha:hover { color: var(--accent); bord
 
 /* §3 Status line (S5) */
 .dv-statusline { display: flex; align-items: center; gap: 8px 10px; flex-wrap: wrap; min-height: 40px; padding: 8px 24px; border-bottom: 1px solid var(--kw-hairline);
-  background: color-mix(in srgb, var(--kw-surface-side) 70%, transparent); font-size: 12.5px; line-height: 18px; color: var(--t3); }
+  background: color-mix(in srgb, var(--kw-surface-side) 70%, transparent); font-size: var(--kw-fs-meta); line-height: 18px; color: var(--t3); }
 .dv-statusline .txt { flex: 1 1 260px; min-width: 0; display: flex; align-items: center; gap: 8px; }
 .dv-statusline .txt > span { min-width: 0; }
 .dv-statusline b { color: var(--t1); font-weight: 600; }
-.dv-statusline .act { display: inline-flex; align-items: center; gap: 4px; min-height: 28px; padding: 0 8px; border-radius: 7px; color: var(--accent); font-weight: 500; border: 1px solid var(--kw-hairline-strong); background: transparent; font-size: 12px; cursor: pointer; }
-.dv-statusline .checked { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--t5); font-variant-numeric: tabular-nums; }
+.dv-statusline .act { display: inline-flex; align-items: center; gap: 4px; min-height: 28px; padding: 0 8px; border-radius: 7px; color: var(--accent); font-weight: 500; border: 1px solid var(--kw-hairline-strong); background: transparent; font-size: var(--kw-fs-meta); cursor: pointer; }
+.dv-statusline .checked { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font-size: var(--kw-fs-meta); color: var(--t5); font-variant-numeric: tabular-nums; }
 
 /* §4 git rail: a line down the left of What landed, one node per card */
 .dv-rail { position: relative; padding-left: 30px; }
@@ -1148,27 +1229,27 @@ button.dv-sha { cursor: copy; } button.dv-sha:hover { color: var(--accent); bord
 /* §5 LGTM stamp: ink, not foil. Teal, double rule, -6deg, one 180 ms stamp-in. Not a sticker. */
 .dv-stamp { display: inline-flex; flex-direction: column; align-items: center; padding: 3px 9px 2px; border: 2px solid var(--dv-stamp); border-radius: 7px; color: var(--dv-stamp);
   transform: rotate(-6deg); outline: 1px solid var(--dv-stamp); outline-offset: -5px; line-height: 1; user-select: none;
-  -webkit-mask-image: radial-gradient(circle at 30% 40%, #000 0 58%, rgb(0 0 0 / .82) 59% 61%, #000 62%), repeating-linear-gradient(115deg, #000 0 3px, rgb(0 0 0 / .86) 3px 4px);
+  -webkit-mask-image: radial-gradient(circle at 30% 40%, rgb(var(--kw-black)) 0 58%, rgb(0 0 0 / .82) 59% 61%, rgb(var(--kw-black)) 62%), repeating-linear-gradient(115deg, rgb(var(--kw-black)) 0 3px, rgb(0 0 0 / .86) 3px 4px);
   -webkit-mask-composite: source-in; mask-composite: intersect;
   animation: dv-stamp 180ms var(--kw-ease) 1 both; }
-.dv-stamp b { font: 800 13px/1 'JetBrains Mono', monospace; letter-spacing: .14em; padding: 3px 0 1px; }
-.dv-stamp small { font: 600 8.5px/1 'JetBrains Mono', monospace; letter-spacing: .06em; text-transform: uppercase; padding-bottom: 2px; opacity: .9; }
+.dv-stamp b { font: 800 var(--kw-fs-ui)/1 'JetBrains Mono', monospace; letter-spacing: .14em; padding: 3px 0 1px; }
+.dv-stamp small { font: 600 var(--kw-fs-meta)/1 'JetBrains Mono', monospace; padding-bottom: 2px; opacity: .9; }
 @keyframes dv-stamp { from { transform: rotate(-6deg) scale(1.3); opacity: 0; } to { transform: rotate(-6deg) scale(1); opacity: 1; } }
 
 /* §6 terminal empty state */
 .dv-term { border: 1px dashed var(--kw-hairline-strong); border-radius: 12px; padding: 18px 20px 20px; }
-.dv-term pre { margin: 0 0 12px; font: 500 12px/20px 'JetBrains Mono', monospace; color: var(--t4); white-space: pre-wrap; overflow-wrap: anywhere; }
+.dv-term pre { margin: 0 0 12px; font: 500 var(--kw-fs-meta)/20px 'JetBrains Mono', monospace; color: var(--t4); white-space: pre-wrap; overflow-wrap: anywhere; }
 .dv-term .ps { color: var(--accent); }
 .dv-term .out { color: var(--t3); }
-.dv-term h4 { margin: 0; font-size: 14px; font-weight: 600; color: var(--t1); }
-.dv-term p { margin: 2px 0 0; font-size: 12.5px; color: var(--t4); }
+.dv-term h4 { margin: 0; font-size: var(--kw-fs-ui); font-weight: 600; color: var(--t1); }
+.dv-term p { margin: 2px 0 0; font-size: var(--kw-fs-meta); color: var(--t4); }
 
 /* §7 production floor edge: 4 px hazard tape across the top of the floor card. Only on the floor. */
 .dv-floor { position: relative; overflow: hidden; border: 1px solid var(--dv-floor-bd); background: var(--dv-floor-bg); border-radius: 10px; }
 .dv-floor::before { content: ''; display: block; height: 4px; background: repeating-linear-gradient(-45deg, var(--dv-hazard) 0 6px, transparent 6px 12px); opacity: .8; }
 .dv-cmd { border: 1px solid var(--kw-hairline); background: var(--dv-code-bg); border-radius: 8px; overflow: hidden; }
-.dv-cmd .bar { display: flex; align-items: center; gap: 6px; padding: 5px 10px; border-bottom: 1px solid var(--kw-hairline); font: 500 11px/1 'JetBrains Mono', monospace; color: var(--t5); }
-.dv-cmd pre { margin: 0; padding: 9px 10px; font: 500 12px/19px 'JetBrains Mono', monospace; color: var(--t1); white-space: pre-wrap; word-break: break-all; }
+.dv-cmd .bar { display: flex; align-items: center; gap: 6px; padding: 5px 10px; border-bottom: 1px solid var(--kw-hairline); font: 500 var(--kw-fs-meta)/1 'JetBrains Mono', monospace; color: var(--t5); }
+.dv-cmd pre { margin: 0; padding: 9px 10px; font: 500 var(--kw-fs-meta)/19px 'JetBrains Mono', monospace; color: var(--t1); white-space: pre-wrap; word-break: break-all; }
 .dv-cmd pre .ps { color: var(--accent); user-select: none; }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1193,16 +1274,15 @@ button.dv-sha { cursor: copy; } button.dv-sha:hover { color: var(--accent); bord
 }
 
 /* What's new › All changes: the CHANGELOG section (Mira's design.md, All changes) */
-[data-whats-new-all] .markdown-content { font-size: 13.5px; line-height: 21px; color: #bcb7de; }
-[data-whats-new-all] h3 { margin: 18px 0 8px; font-size: 12px; line-height: 18px; font-weight: 600;
-  text-transform: uppercase; letter-spacing: .06em; color: #9a94c4; }
+[data-whats-new-all] .markdown-content { font-size: var(--kw-fs-ui); line-height: 21px; color: rgb(var(--kw-zinc-300)); }
+[data-whats-new-all] h3 { margin: 18px 0 8px; font-size: var(--kw-fs-meta); line-height: 18px; font-weight: 600; color: rgb(var(--kw-zinc-500)); }
 [data-whats-new-all] .markdown-content > h3:first-child { margin-top: 4px; }
 [data-whats-new-all] ul { margin: 0; }
 [data-whats-new-all] li { line-height: 21px; }
 /* beats Tailwind's .space-y-1 > :not([hidden]) ~ :not([hidden]) (0,3,0) on the renderer's ul */
 [data-whats-new-all] ul > li:not([hidden]) + li:not([hidden]) { margin-top: 8px; }
-[data-whats-new-all] li::marker { color: #5a5383; }
-[data-whats-new-all] strong { color: #ecebfa; }
+[data-whats-new-all] li::marker { color: rgb(var(--kw-zinc-600)); }
+[data-whats-new-all] strong { color: rgb(var(--kw-sky-100)); }
 
 /* 0.8.1 F3: the card a team chat's pointer line lands on gets a 1.2 s ring (opacity only), so the eye finds it. */
 .kw-prepush-flash::after { content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; display: none; }
