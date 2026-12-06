@@ -192,6 +192,37 @@ test('first load: /api/teams failing every time says so in the Bots section, and
   assert.ok(calls['/api/teams'] > tries, 'Retry asked again');
 });
 
+const botsFailLine = (host) => host.querySelector('[data-bots-failed]');
+
+test('first load: /api/kwants failing every time says "Couldn\'t load bots", never "No bots yet", and Retry loads them', async () => {
+  plan = { '/api/kwants': 'always' };
+  const host = await open();
+  assert.equal(await waitFor(() => !!botsFailLine(host)), true, 'the Bots section says the bots could not load');
+  const line = botsFailLine(host);
+  assert.equal(line.textContent.replace(/\s+/g, ' ').trim(), "Couldn't load bots. Retry");
+  assert.equal(!!botList(host)?.contains(line), true, 'inside the Bots section');
+  assert.equal(botNames(host).includes('No bots in'), false, 'never the false "No bots in ... yet" line');
+  assert.equal(crashes.length, 0, 'no render error');
+  const tries = calls['/api/kwants'];
+  assert.ok(tries >= 3, `retried with backoff before giving up (asked ${tries} times)`);
+  const retry = [...line.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Retry');
+  assert.equal(!!retry, true, 'a Retry button');
+  assert.equal(retry.getAttribute('type'), 'button');
+  assert.equal(retry.hasAttribute('disabled'), false, 'never disabled (that would drop keyboard focus)');
+  retry.focus();
+  retry.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  await tick();
+  assert.equal(retry.getAttribute('aria-disabled'), 'true', 'aria-disabled while it retries');
+  assert.equal(document.activeElement === retry, true, 'focus stays on Retry while it retries');
+  assert.equal(botNames(host).includes('No bots in'), false, 'still no "No bots yet" while it retries');
+  plan = {};
+  assert.equal(await waitFor(() => botNames(host).includes('Pim')), true, 'Retry loads the bots');
+  assert.equal(!!botsFailLine(host), false, 'the line goes away');
+  await tick();
+  assert.equal(!!document.activeElement?.closest('[data-bot-row]'), true, 'focus moves to the first bot row, not the page');
+  assert.ok(calls['/api/kwants'] > tries, 'Retry asked again');
+});
+
 test('first load: /api/teams answering 200 with an object counts as a failure, not as no teams', async () => {
   plan = { '/api/teams': 'object' };
   const host = await open();

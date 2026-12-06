@@ -345,6 +345,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const [teams, setTeams] = useState<Team[]>([]);
   /** The first load's /api/teams kept failing: the Bots section says so rather than showing no teams. */
   const [teamsFailed, setTeamsFailed] = useState(false);
+  // The bot list still failed after the first load's retries: the Bots section says so instead of "No bots yet".
+  const [kwantsFailed, setKwantsFailed] = useState(false);
   const [selectedId, setSelectedId] = useState<string>('');
   const [isChannel, setIsChannel] = useState(true);
   const [selectedTeamId, setSelectedTeamId] = useState<string | null>(null);
@@ -1064,6 +1066,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         if (seq !== rosterSeqRef.current || !Array.isArray(kRes)) return;
         setKwants(kRes);
         setRosterFresh(true);
+        setKwantsFailed(false);
         // The space header counts bots too.
         onSpacesChangedRef.current();
         if (Array.isArray(tRes)) {
@@ -1444,7 +1447,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         if (kList) {
           setKwants(kRes);
           setRosterFresh(true);
-        }
+        } else setKwantsFailed(true);
         if (cList) setChannels(firstChannels);
         // The chat asked for (a link, a reload, a notification, the last one open here) if it still exists.
         const first = pickInitialChat(initialTarget, kRes, firstChannels as Channel[], space.general_channel_id);
@@ -1504,6 +1507,18 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     if (!tList) return;
     setTeams(normalizeTeams<Team>(tList));
     setTeamsFailed(false);
+  }, []);
+
+  // "Couldn't load bots. Retry" in the Bots section: the same, for the bot list.
+  const [kwantsRetrying, setKwantsRetrying] = useState(false);
+  const retryKwants = useCallback(async () => {
+    setKwantsRetrying(true);
+    const kList = await fetchListRetrying('/api/kwants');
+    setKwantsRetrying(false);
+    if (!kList) return;
+    setKwants(kList as Kwant[]);
+    setRosterFresh(true);
+    setKwantsFailed(false);
   }, []);
 
   // The open chat (channel, direct chat or thread): show what's cached, then load the latest.
@@ -4830,6 +4845,9 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       teamsFailed={teamsFailed}
       teamsRetrying={teamsRetrying}
       onRetryTeams={retryTeams}
+      kwantsFailed={kwantsFailed}
+      kwantsRetrying={kwantsRetrying}
+      onRetryKwants={retryKwants}
       selectedId={selectedId}
       isChannel={isChannel}
       selectedTeamId={selectedTeamId}
