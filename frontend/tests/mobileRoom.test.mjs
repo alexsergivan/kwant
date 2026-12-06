@@ -239,7 +239,7 @@ test("A6: tab bar uses the app palette, 56px tabs, a 24x3 active bar and an 18px
   const badge = doc.querySelector("[data-tab-badge]");
   assert.equal(badge.textContent, "3");
   assert.match(badge.className, /h-\[18px\] min-w-\[18px\]/);
-  assert.match(badge.className, /bg-\[#fcd34d\] text-\[#1b1033\] text-\[11px\]/);
+  assert.match(badge.className, /bg-warn text-raised text-meta/);
   assert.equal(doc.querySelector('[data-tab="inbox"]').getAttribute("aria-label"), "Inbox, 3 waiting");
   assert.equal(new JSDOM(ui.tabBar(0)).window.document.querySelector("[data-tab-badge]"), null, "no badge at 0");
 });

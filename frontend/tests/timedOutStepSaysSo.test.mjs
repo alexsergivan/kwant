@@ -34,7 +34,7 @@ const look = (r) => ({
   chip: r.match(/data-step-mark="[^"]+"[^>]*>([^<]+)</)?.[1] ?? null,
   timer: /lucide-timer-off/.test(r),
   check: /lucide-check/.test(r),
-  amberChip: /text-amber-300 border-amber-500\/30/.test(r),
+  amberChip: /text-warn border-warn\/30/.test(r),
 });
 
 test('a timed-out human step reads "Not done in time" (fails on c561af2e)', () => {

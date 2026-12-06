@@ -8,12 +8,12 @@ import { type CheckState, claimedNothing, splitLine } from '../doneCheck';
 import { DONE_WORD, type ReplyDone, doneLabel } from '../replyDone';
 import { Sticker } from './Sticker';
 
-const PILL = 'inline-flex h-5 shrink-0 items-center gap-1 rounded-full border pl-1.5 pr-2 text-[11px] font-semibold whitespace-nowrap';
+const PILL = 'inline-flex h-5 shrink-0 items-center gap-1 rounded-full border pl-1.5 pr-2 text-meta font-semibold whitespace-nowrap';
 
 const TONE: Record<'done' | Exclude<CheckState, 'checked'>, { cls: string; Icon: LucideIcon }> = {
-  done: { cls: 'border-teal-300/30 bg-teal-300/10 text-ok', Icon: CircleCheck },
-  partly: { cls: 'border-amber-300/35 bg-amber-300/10 text-warn', Icon: ShieldHalf },
-  failed: { cls: 'border-rose-300/35 bg-rose-300/10 text-bad', Icon: ShieldX },
+  done: { cls: 'border-ok/30 bg-ok/10 text-ok', Icon: CircleCheck },
+  partly: { cls: 'border-warn/35 bg-warn/10 text-warn', Icon: ShieldHalf },
+  failed: { cls: 'border-bad/35 bg-bad/10 text-bad', Icon: ShieldX },
   not_checked: { cls: 'border-hairline-strong bg-transparent text-zinc-300', Icon: CircleCheck },
 };
 
@@ -54,7 +54,7 @@ export const DoneCheckLine: React.FC<{ done: ReplyDone }> = ({ done }) => {
   const { prefix, rest } = splitLine(c.state, c.line);
   const { cls, Icon } = LINE[c.state];
   return (
-    <p className="mt-2 flex max-w-full min-w-0 items-start gap-1.5 text-xs leading-snug" data-done-check-line={c.state}>
+    <p className="mt-2 flex max-w-full min-w-0 items-start gap-1.5 text-meta leading-snug" data-done-check-line={c.state}>
       <Icon size={13} aria-hidden="true" className={`mt-px shrink-0 ${cls}`} />
       <span className="min-w-0 break-words [overflow-wrap:anywhere] text-zinc-300">
         {prefix && <b className={`font-semibold ${cls}`}>{prefix}</b>}

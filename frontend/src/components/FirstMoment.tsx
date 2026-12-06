@@ -44,11 +44,11 @@ export const FirstMomentLine: React.FC<{ kind: FirstKind; onDone: () => void }> 
     <span className="relative inline-flex kws-stamp">
       <Sticker tone="holo" tilt={-3} icon={kind === 'verified' ? <ShieldCheck size={12} aria-hidden="true" /> : <Target size={12} aria-hidden="true" />}>{FIRST_STICKER[kind]}</Sticker>
     </span>
-    <p className="min-w-0 flex-1 text-xs text-zinc-200">{FIRST_LINE[kind]}</p>
+    <p className="min-w-0 flex-1 text-meta text-zinc-200">{FIRST_LINE[kind]}</p>
     <button
       type="button"
       onClick={onDone}
-      className="shrink-0 min-h-8 rounded-lg px-2.5 text-xs font-medium text-zinc-300 hover:bg-zinc-800 hover:text-zinc-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+      className="shrink-0 min-h-8 rounded-lg px-2.5 text-meta font-medium text-zinc-300 hover:bg-zinc-800 hover:text-zinc-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
     >
       Got it
     </button>

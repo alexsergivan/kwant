@@ -242,5 +242,5 @@ test('28a: the summary says "you said no to 1", never "failed", for a plain Deny
   assert.equal(marks[0][2], 'You said no');
   assert.match(marks[0][1], /text-zinc-300 border-zinc-500\/40/);
   // Its detail is a sentence in the sans face, in the grey box
-  assert.match(open, /<pre class="[^"]*font-sans text-xs[^"]*text-zinc-300 bg-zinc-950\/80[^"]*">You said no; nothing ran<\/pre>/);
+  assert.match(open, /<pre class="[^"]*font-sans text-meta[^"]*text-zinc-300 bg-zinc-950\/80[^"]*">You said no; nothing ran<\/pre>/);
 });

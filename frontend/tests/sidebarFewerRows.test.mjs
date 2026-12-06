@@ -1,5 +1,5 @@
-// 36i sidebar-fewer-rows (Pixel): Search, Inbox and Routines stay at the top; Mission board, Idea jar and
-// Parallel Universe wait under one closed "More" until opened in this space or live.
+// 36i sidebar-fewer-rows (Pixel): placeRows decides which pages sit at the top and which wait under a closed row.
+// new-look-shell B1 renamed More to "All pages" and pins Mission board and Idea jar.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { loadBundled } from './bundle.mjs';
@@ -63,33 +63,35 @@ const props = (id, over = {}) => ({
 });
 const top = (html) => html.slice(html.indexOf('data-utility-rows'), html.indexOf('data-more-rows') > 0 ? html.indexOf('data-more-rows') : undefined);
 
-test('the sidebar: a fresh space shows Search, Inbox, Routines and a closed More', () => {
+// new-look-shell B1: the top is Search and the Needs you row, then "Pinned" (Mission board, Idea jar, Pocket apps,
+// Routines, Dev desk, used pages), then "All pages" for the pages not pinned yet (Parallel Universe until first opened).
+test('the sidebar: a fresh space shows Search, Needs you, Pinned with Mission board, Idea jar and Routines, and a closed All pages', () => {
   store.clear();
   const h = m.sidebar(props('spc_fresh'));
-  for (const t of ['Search Default', '>Inbox<', '>Routines<', '>More<']) assert.match(top(h) + h, new RegExp(t), t);
+  for (const t of ['Search Default', 'data-needs-you-row', '>Pinned<', 'Mission board', 'Idea jar', '>Routines<', '>All pages<']) assert.match(h, new RegExp(t), t);
+  assert.doesNotMatch(h, />Inbox</, 'one name: the Inbox row is the Needs you row');
+  assert.ok(h.indexOf('data-needs-you-row') < h.indexOf('data-pinned-section'), 'Needs you above Pinned');
   assert.match(h, /<button type="button" aria-expanded="false" aria-controls="kw-sidebar-more"[^>]*data-more-toggle/);
   assert.match(h, /id="kw-sidebar-more" hidden=""/);
-  for (const t of ['Mission board', 'Idea jar', 'Parallel Universe']) assert.doesNotMatch(h, new RegExp(t), t);
+  assert.doesNotMatch(h, /Parallel Universe/, 'Parallel waits under All pages');
 });
 
-test('the sidebar: used rows sit at the top in their place, and More goes when it holds nothing', () => {
+test('the sidebar: a used page moves into Pinned, and All pages goes when it holds nothing', () => {
   store.clear();
-  m.markRowUsed('spc_used', 'missions');
   let h = m.sidebar(props('spc_used'));
   assert.ok(top(h).indexOf('Mission board') > 0 && top(h).indexOf('Mission board') < top(h).indexOf('>Routines<'), 'Mission board above Routines, as before');
-  assert.match(h, />More</);
-  m.markRowUsed('spc_used', 'jar');
+  assert.match(h, />All pages</);
   m.markRowUsed('spc_used', 'parallel');
   h = m.sidebar(props('spc_used'));
   for (const t of ['Mission board', 'Idea jar', 'Parallel Universe']) assert.match(h, new RegExp(t), t);
-  assert.doesNotMatch(h, /data-more-toggle|>More</);
+  assert.doesNotMatch(h, /data-more-toggle|>All pages</);
 });
 
-test('the sidebar: a jar with takes ready is at the top with its badge and its + quick-add', () => {
+test('the sidebar: the jar with takes ready keeps its badge and its + quick-add in Pinned', () => {
   store.clear();
   const h = m.sidebar(props('spc_jar', { ideaJarCount: 3 }));
   assert.match(top(h), /data-idea-jar-row[\s\S]*Idea jar[\s\S]*data-jar-badge[^>]*>3[\s\S]*data-jar-add/);
-  assert.match(h, />More</, 'Mission board and Parallel Universe still wait');
+  assert.match(h, />All pages</, 'Parallel Universe still waits');
 });
 
 test('the sidebar on a phone: no jar row, More holds Mission board and Parallel Universe, or is gone', () => {

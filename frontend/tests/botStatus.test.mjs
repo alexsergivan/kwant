@@ -79,7 +79,7 @@ test('priority order is Needs you > Working > Queued > Can\'t run > Available', 
 });
 
 test('only Available is green; Working pulses but respects reduced motion', () => {
-  for (const k of s.STATUS_PRIORITY) assert.equal(s.STATUS_DOT[k].includes('teal'), k === 'available', k);
+  for (const k of s.STATUS_PRIORITY) assert.equal(/\bbg-ok\b/.test(s.STATUS_DOT[k]), k === 'available', k);
   assert.match(s.STATUS_DOT.working, /animate-pulse/);
   assert.match(s.STATUS_DOT.working, /motion-reduce:animate-none/);
   assert.equal(s.statusText('Editor', 'working'), 'Editor · Working');
@@ -90,7 +90,9 @@ test('the avatar dot shows the status in words for tooltips and screen readers',
   assert.match(html, /data-status="needs_you"/);
   assert.match(html, /title="Editor · Needs you"/);
   assert.match(html, /<span class="sr-only">Editor · Needs you<\/span>/);
-  assert.match(html, /bg-amber-400/);
+  // new look D: no dot; needs you is the warn ring (data-state="waiting") around the tile
+  assert.match(html, /data-state="waiting"/);
+  assert.doesNotMatch(html, /bg-amber-400/);
   assert.doesNotMatch(html, /emerald/);
 });
 

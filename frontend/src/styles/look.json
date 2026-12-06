@@ -266,6 +266,7 @@
       "light": "#f4f1ff",
       "dark": "#f4f1ff",
       "ink": "#1b1033",
+      "inkPlate": "#e9e4ff",
       "edge": "#ffffff",
       "edgeWidth": "2px",
       "radius": "11px 7px 11px 7px",
@@ -458,7 +459,9 @@
       "surfaceSide": "canvas",
       "surfaceMain": "panel",
       "surfaceRaised": "raised",
-      "surfaceOverlay": "overlay"
+      "surfaceOverlay": "overlay",
+      "control": "#1f6fbf",
+      "controlInk": "#ffffff"
     },
     "dark": {
       "hairlineStrong": "rgba(255,255,255,0.14)",
@@ -468,7 +471,9 @@
       "surfaceSide": "sunken",
       "surfaceMain": "panel",
       "surfaceRaised": "raised",
-      "surfaceOverlay": "overlay"
+      "surfaceOverlay": "overlay",
+      "control": "#7cc4ff",
+      "controlInk": "#071629"
     }
   }
 }
