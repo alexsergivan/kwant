@@ -13,6 +13,9 @@
 //! lock, and the live one before it becomes `retired`. Rollback makes the newest earlier version
 //! that passed live again; the rolled-back one becomes `failed` ("Rolled back by the person."), so
 //! no later rollback picks it, and its document answers 404 like any version that isn't live. A
+//! draft remembers the live version it was made from (`based_on`); a passed check makes it live by
+//! itself only while that one is still live ([`go_live_if_unchanged`]), so a check never undoes a
+//! rollback or replaces a newer live version. A
 //! pocket keeps at most [`MAX_APP_VERSIONS`]: failed and draft ones go first, and the newest one a
 //! rollback could pick is never dropped.
 //!
@@ -319,6 +322,8 @@ pub async fn draft(state: &AppState, code: &str, d: Draft) -> PResult<i64> {
     }
     let spec_text = serde_json::to_string(&d.spec).unwrap_or_default();
     let hashes_text = Value::Object(hashes).to_string();
+    // Read under the lock rollback and go-live take, so it's the live version this draft edits
+    let based_on = state.db.pocket_app_live_version(code).await?;
     let version = state
         .db
         .pocket_app_version_insert(NewAppVersion {
@@ -329,6 +334,7 @@ pub async fn draft(state: &AppState, code: &str, d: Draft) -> PResult<i64> {
             hashes: &hashes_text,
             made_by: d.made_by.as_deref(),
             now: Utc::now(),
+            based_on,
         })
         .await?;
     Ok(version)
@@ -399,6 +405,43 @@ pub async fn go_live(state: &AppState, code: &str, version: i64) -> PResult<()> 
         return Err(ended());
     }
     make_live(state, &s, version, &[PASSED], (RETIRED, None)).await
+}
+
+/// What a passed check did about going live by itself ([`go_live_if_unchanged`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoLive {
+    /// Nothing is live yet: going live is the bot's explicit publish.
+    NothingLive,
+    /// It went live in place of this version.
+    Replaced(i64),
+    /// The live version isn't the one it was drafted from (a rollback or a newer version went
+    /// live since), so it stayed `passed`. Holds the live version now.
+    LiveMoved(i64),
+}
+
+/// After a passed check (plan.md section 7): `version` goes live by itself only while the live
+/// version is still the one it was drafted from (`based_on`). A row with no `based_on` (drafted
+/// while nothing was live, or before the column) keeps the old rule only when it's newer than the
+/// live one. The comparison and the go-live happen under the same lock as rollback, so a rollback
+/// in between can't be undone. `publish` ([`go_live`]) is the explicit path and doesn't ask.
+pub async fn go_live_if_unchanged(state: &AppState, code: &str, version: i64) -> PResult<AutoLive> {
+    let lock = state.pocket.lock_for(code);
+    let _g = lock.lock().await;
+    let s = made_pocket(state, code).await?;
+    if s.row.state == ENDED {
+        return Err(ended());
+    }
+    let row = state.db.pocket_app_version(code, version).await?.ok_or_else(no_such_version)?;
+    let Some(live) = state.db.pocket_app_live_version(code).await? else { return Ok(AutoLive::NothingLive) };
+    let unchanged = match row.based_on {
+        Some(base) => base == live,
+        None => version > live,
+    };
+    if !unchanged {
+        return Ok(AutoLive::LiveMoved(live));
+    }
+    make_live(state, &s, version, &[PASSED], (RETIRED, None)).await?;
+    Ok(AutoLive::Replaced(live))
 }
 
 /// One tap on the card: the newest version older than the live one that passed its check (and
