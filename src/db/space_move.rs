@@ -168,6 +168,90 @@ pub struct NewMovedSpace {
     pub counts: Counts,
 }
 
+/// A saved account a sealed move carries (away P1c): the row, its key and a Custom API endpoint.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct SealedAccount {
+    /// Its id on the kwant it came from (bots pinned to it are pinned to the new one).
+    pub id: String,
+    pub engine: String,
+    pub name: String,
+    pub kind: String,
+    pub priority: i64,
+    pub enabled: bool,
+    pub is_default: bool,
+    #[serde(default)]
+    pub endpoint: Option<SealedEndpoint>,
+    #[serde(default)]
+    pub api_key: Option<String>,
+}
+
+impl Drop for SealedAccount {
+    fn drop(&mut self) {
+        if let Some(k) = self.api_key.as_mut() {
+            zeroize::Zeroize::zeroize(k);
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct SealedEndpoint {
+    pub protocol: String,
+    pub base_url: String,
+    #[serde(default)]
+    pub model: Option<String>,
+}
+
+/// A connection (MCP server) a sealed move carries, settings and headers included.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct SealedConnection {
+    pub id: String,
+    pub name: String,
+    pub transport: String,
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    pub enabled: bool,
+    pub timeout_secs: i64,
+}
+
+impl Drop for SealedConnection {
+    fn drop(&mut self) {
+        for v in self.env.values_mut().chain(self.headers.values_mut()) {
+            zeroize::Zeroize::zeroize(v);
+        }
+    }
+}
+
+/// What a sealed move carries inside its box (away P1c). `covers` names the keys it holds,
+/// exactly as `left_behind.keys` names them. Its `Debug` shows counts only.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct SealedKeys {
+    pub accounts: Vec<SealedAccount>,
+    pub connections: Vec<SealedConnection>,
+    pub covers: Vec<KeyName>,
+}
+
+impl std::fmt::Debug for SealedKeys {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SealedKeys")
+            .field("accounts", &self.accounts.len())
+            .field("connections", &self.connections.len())
+            .field("covers", &self.covers.len())
+            .finish()
+    }
+}
+
+/// Account kinds whose key a sealed move carries. `system` and `cli_home` accounts are this
+/// computer's own sign-ins, and stay.
+const SEALED_ACCOUNT_KINDS: [&str; 2] = ["api_key", "custom_api"];
+
 /// Fresh ids for every row in `rows` (tables in [`MOVED_TABLES`]). A duplicate id, or a row
 /// without one where the table has ids, is a bad archive.
 pub fn plan_ids(rows: &BTreeMap<String, Vec<RowMap>>) -> Result<IdPlan, String> {
@@ -461,6 +545,53 @@ impl Database {
         Ok(left)
     }
 
+    /// The space's saved keys, for a sealed move (away P1c): its API key and Custom API accounts
+    /// and its connections, with their values. Only for sealing: never logged, never answered.
+    pub async fn move_sealable_keys(&self, space: &SpaceId) -> Result<SealedKeys, DbError> {
+        let mut out = SealedKeys::default();
+        let s = space.as_str();
+        if self.table_exists("llm_profiles").await? {
+            let rows: Vec<(String, String, String, String, i64, bool, bool)> = sqlx::query_as(
+                "SELECT id, engine, name, kind, priority, enabled, is_default FROM llm_profiles
+                 WHERE space_id = ? AND kind IN ('api_key', 'custom_api') ORDER BY name",
+            )
+            .bind(s)
+            .fetch_all(&self.pool)
+            .await?;
+            for (id, engine, name, kind, priority, enabled, is_default) in rows {
+                let api_key = self.get_profile_key(&id).await?.map(|k| k.0.clone());
+                let endpoint = self
+                    .get_profile_endpoint(&id)
+                    .await?
+                    .map(|e| SealedEndpoint { protocol: e.protocol, base_url: e.base_url, model: e.model });
+                if api_key.is_some() {
+                    out.covers.push(KeyName { kind: "account key".into(), name: format!("{name} ({engine})") });
+                }
+                out.accounts.push(SealedAccount { id, engine, name, kind, priority, enabled, is_default, endpoint, api_key });
+            }
+        }
+        if self.table_exists("mcp_servers").await? {
+            for m in self.list_mcp_servers(space).await? {
+                for (kind, map) in [("connection setting", &m.env), ("connection header", &m.headers)] {
+                    out.covers.extend(map.keys().map(|k| KeyName { kind: kind.into(), name: format!("{}: {k}", m.name) }));
+                }
+                out.connections.push(SealedConnection {
+                    id: m.id.clone(),
+                    name: m.name.clone(),
+                    transport: m.transport.clone(),
+                    command: m.command.clone(),
+                    args: m.args.clone(),
+                    url: m.url.clone(),
+                    env: m.env.clone(),
+                    headers: m.headers.clone(),
+                    enabled: m.enabled,
+                    timeout_secs: m.timeout_secs,
+                });
+            }
+        }
+        Ok(out)
+    }
+
     /// Writes a moved space in one transaction: the space (with its own This machine accounts and
     /// approvals), every row under the ids in `plan`, and a record that a move made it. Nothing is
     /// left if any of it fails.
@@ -470,6 +601,21 @@ impl Database {
         rows: &BTreeMap<String, Vec<RowMap>>,
         plan: &IdPlan,
     ) -> Result<(), MoveInError> {
+        self.import_moved_space_with_keys(space, rows, plan, None).await.map(|_| ())
+    }
+
+    /// [`Self::import_moved_space`], and the keys a sealed move opened (away P1c): accounts and
+    /// connections under new ids in the new space, bots pinned to a moved account pinned to the
+    /// new one. The keys are written all or nothing inside the import's transaction: when any of
+    /// them can't be written, none is and the space still comes in. `Ok(Some(why))` says so; `why`
+    /// is a class for the log, never a value.
+    pub async fn import_moved_space_with_keys(
+        &self,
+        space: &NewMovedSpace,
+        rows: &BTreeMap<String, Vec<RowMap>>,
+        plan: &IdPlan,
+        keys: Option<&SealedKeys>,
+    ) -> Result<Option<&'static str>, MoveInError> {
         let mut columns: HashMap<&str, HashSet<String>> = HashMap::new();
         for table in MOVED_TABLES {
             columns.insert(table, self.columns_of(table).await?.into_iter().collect());
@@ -535,8 +681,22 @@ impl Database {
                 })?;
             }
         }
+        let mut refused = None;
+        if let Some(keys) = keys {
+            sqlx::query("SAVEPOINT move_keys").execute(&mut *tx).await?;
+            match write_sealed_keys(&mut tx, rows, plan, keys).await {
+                Ok(()) => {
+                    sqlx::query("RELEASE move_keys").execute(&mut *tx).await?;
+                }
+                Err(why) => {
+                    sqlx::query("ROLLBACK TO move_keys").execute(&mut *tx).await?;
+                    sqlx::query("RELEASE move_keys").execute(&mut *tx).await?;
+                    refused = Some(why);
+                }
+            }
+        }
         tx.commit().await?;
-        Ok(())
+        Ok(refused)
     }
 
     /// The narrowest delete, for a half copy a move left: only a space a move import made, and
@@ -562,6 +722,25 @@ impl Database {
             return Err(DbError::Conflict("this space's routines have run since it came in, so it isn't deleted".into()));
         }
         let bots: Vec<(String,)> = sqlx::query_as(BOTS).bind(s).fetch_all(&self.pool).await?;
+        // Accounts and connections a sealed move brought (away P1c), and what hangs off them.
+        // `foreign_keys` is set on one pooled connection only, so nothing is left to a cascade
+        const PROFILES: &str = "SELECT id FROM llm_profiles WHERE space_id = ?1";
+        const SERVERS: &str = "SELECT id FROM mcp_servers WHERE space_id = ?1";
+        let mut owned: Vec<String> = Vec::new();
+        for table in ["llm_profile_secrets", "llm_profile_state", "llm_profile_endpoints"] {
+            if self.table_exists(table).await? {
+                owned.push(format!("DELETE FROM {table} WHERE profile_id IN ({PROFILES})"));
+            }
+        }
+        for table in ["kwant_mcp_disabled", "kwant_mcp_servers", "mcp_oauth_tokens", "mcp_oauth_clients", "mcp_server_facts", "mcp_servers"] {
+            if self.table_exists(table).await? {
+                owned.push(if table == "mcp_servers" {
+                    "DELETE FROM mcp_servers WHERE space_id = ?1".into()
+                } else {
+                    format!("DELETE FROM {table} WHERE server_id IN ({SERVERS})")
+                });
+            }
+        }
         let mut tx = self.begin_write().await?;
         for sql in [
             &format!("DELETE FROM messages WHERE {}", owned_where("messages").unwrap_or_default()),
@@ -580,9 +759,12 @@ impl Database {
                 sqlx::query(sql).bind(k).execute(&mut *tx).await?;
             }
         }
+        for sql in &owned {
+            sqlx::query(sql).bind(s).execute(&mut *tx).await?;
+        }
         for sql in [
             "DELETE FROM kwants WHERE space_id = ?1",
-            "DELETE FROM llm_profiles WHERE space_id = ?1 AND kind = 'system'",
+            "DELETE FROM llm_profiles WHERE space_id = ?1",
             "DELETE FROM approval_modes WHERE scope = 'space' AND id = ?1",
             "DELETE FROM space_moves WHERE space_id = ?1",
             "DELETE FROM spaces WHERE id = ?1",
@@ -733,6 +915,103 @@ impl Database {
         sqlx::query("CREATE INDEX IF NOT EXISTS space_moves_by_space ON space_moves (space_id, direction)").execute(&self.pool).await?;
         Ok(())
     }
+}
+
+/// Writes what a sealed move opened into the new space (inside the import's savepoint). Any
+/// failure is a class of reason, never a value, and the caller rolls all of it back.
+async fn write_sealed_keys(
+    tx: &mut sqlx::Transaction<'static, sqlx::Sqlite>,
+    rows: &BTreeMap<String, Vec<RowMap>>,
+    plan: &IdPlan,
+    keys: &SealedKeys,
+) -> Result<(), &'static str> {
+    let s = plan.space.as_str();
+    let mut accounts: HashMap<&str, String> = HashMap::new();
+    for a in &keys.accounts {
+        if !SEALED_ACCOUNT_KINDS.contains(&a.kind.as_str()) {
+            return Err("an account of a kind a move doesn't carry");
+        }
+        let id = format!("prf_{}", uuid::Uuid::new_v4().simple());
+        if a.is_default {
+            sqlx::query("UPDATE llm_profiles SET is_default = 0 WHERE space_id = ? AND engine = ?")
+                .bind(s)
+                .bind(&a.engine)
+                .execute(&mut **tx)
+                .await
+                .map_err(|_| "an account's default couldn't be set")?;
+        }
+        sqlx::query(
+            "INSERT INTO llm_profiles (id, engine, name, kind, home_dir, priority, enabled, is_default, space_id)
+             VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?)",
+        )
+        .bind(&id)
+        .bind(&a.engine)
+        .bind(&a.name)
+        .bind(&a.kind)
+        .bind(a.priority)
+        .bind(a.enabled)
+        .bind(a.is_default)
+        .bind(s)
+        .execute(&mut **tx)
+        .await
+        .map_err(|_| "an account couldn't be written")?;
+        if let Some(key) = &a.api_key {
+            sqlx::query("INSERT INTO llm_profile_secrets (profile_id, api_key, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)")
+                .bind(&id)
+                .bind(key)
+                .execute(&mut **tx)
+                .await
+                .map_err(|_| "an account key couldn't be written")?;
+        }
+        if let Some(e) = &a.endpoint {
+            sqlx::query("INSERT INTO llm_profile_endpoints (profile_id, protocol, base_url, model, updated_at) VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)")
+                .bind(&id)
+                .bind(&e.protocol)
+                .bind(&e.base_url)
+                .bind(&e.model)
+                .execute(&mut **tx)
+                .await
+                .map_err(|_| "a Custom API endpoint couldn't be written")?;
+        }
+        if accounts.insert(a.id.as_str(), id).is_some() {
+            return Err("an account comes twice");
+        }
+    }
+    // Bots pinned to a moved account use the new one (the import cleared every pin)
+    for bot in rows.get("kwants").map(Vec::as_slice).unwrap_or_default() {
+        let (Some(old_bot), Some(old_profile)) = (bot.get("id").and_then(Value::as_str), bot.get("profile_id").and_then(Value::as_str)) else {
+            continue;
+        };
+        if let (Some(new_bot), Some(new_profile)) = (plan.kwants.get(old_bot), accounts.get(old_profile)) {
+            sqlx::query("UPDATE kwants SET profile_id = ? WHERE id = ?")
+                .bind(new_profile)
+                .bind(new_bot)
+                .execute(&mut **tx)
+                .await
+                .map_err(|_| "a bot's account couldn't be set")?;
+        }
+    }
+    for c in &keys.connections {
+        sqlx::query(
+            "INSERT INTO mcp_servers (id, name, transport, command, args, url, env, headers, enabled, timeout_secs, space_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(uuid::Uuid::new_v4().to_string())
+        .bind(&c.name)
+        .bind(&c.transport)
+        .bind(&c.command)
+        .bind(serde_json::to_string(&c.args).map_err(|_| "a connection couldn't be written")?)
+        .bind(&c.url)
+        .bind(zeroize::Zeroizing::new(serde_json::to_string(&c.env).map_err(|_| "a connection couldn't be written")?).as_str())
+        .bind(zeroize::Zeroizing::new(serde_json::to_string(&c.headers).map_err(|_| "a connection couldn't be written")?).as_str())
+        .bind(c.enabled)
+        .bind(c.timeout_secs)
+        .bind(s)
+        .execute(&mut **tx)
+        .await
+        .map_err(|_| "a connection couldn't be written")?;
+    }
+    Ok(())
 }
 
 /// How one column of a moved row points at another row.

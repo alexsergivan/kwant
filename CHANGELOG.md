@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 - The Mac app can sign in to your own kwant server and move a space there; the move pauses the space here first and checks the counts on the server.
+- A move to your server can send the space's account keys and connection settings encrypted to that server's own move key, so they arrive ready to use; the archive never holds them in the clear. OAuth sign-ins and Telegram links still stay behind, and a box the server can't open lands the move and lists the keys to enter again.
 
 ## [Mac 0.11.0] - 2026-12-05
 

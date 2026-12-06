@@ -19,10 +19,10 @@
 //!   only a space a move import made and only while nothing has happened in it since.
 #![allow(clippy::result_large_err)]
 
-use super::AppState;
+use super::{move_seal, AppState};
 use crate::db::space_move::{
-    plan_ids, Counts, FolderLeft, IdPlan, LeftBehind, MoveInError, MovedTo, NewMovedSpace, RowMap, MOVED_TABLES, MOVE_FORMAT,
-    MOVE_FORMAT_PREFIX, MOVE_FORMAT_VERSION,
+    plan_ids, Counts, FolderLeft, IdPlan, KeyName, LeftBehind, MoveInError, MovedTo, NewMovedSpace, RowMap, SealedKeys, MOVED_TABLES,
+    MOVE_FORMAT, MOVE_FORMAT_PREFIX, MOVE_FORMAT_VERSION,
 };
 use crate::db::spaces::{space_data_dir, SpaceId};
 use crate::db::DbError;
@@ -378,11 +378,13 @@ impl<W: Write> Write for Counted<'_, W> {
     }
 }
 
-/// Writes the archive: `move.json`, the rows, then the files.
+/// Writes the archive: `move.json`, the rows, the sealed keys when the move carries them
+/// (away P1c), then the files. Without `sealed` it is byte for byte the plain move's.
 pub(super) fn write_archive<W: Write>(
     w: W,
     header: &[u8],
     rows: Vec<(String, Vec<u8>)>,
+    sealed: Option<&[u8]>,
     files: Vec<FileEntry>,
     progress: Option<&Progress>,
 ) -> zip::result::ZipResult<W> {
@@ -393,6 +395,10 @@ pub(super) fn write_archive<W: Write>(
     for (name, bytes) in rows {
         z.start_file(name, opts)?;
         z.write_all(&bytes)?;
+    }
+    if let Some(sealed) = sealed {
+        z.start_file(move_seal::SEALED_ENTRY, opts)?;
+        z.write_all(sealed)?;
     }
     if let Some(p) = progress {
         p.rows_sent.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -450,7 +456,7 @@ pub async fn archive(
     let (rows, files) = (built.rows, built.files);
     tokio::task::spawn_blocking(move || {
         let err_tx = tx.clone();
-        let res = write_archive(ChanWriter::new(tx), &header, rows, files, None).and_then(|mut w| Ok(w.flush()?));
+        let res = write_archive(ChanWriter::new(tx), &header, rows, None, files, None).and_then(|mut w| Ok(w.flush()?));
         if let Err(e) = res {
             let _ = err_tx.blocking_send(Err(std::io::Error::other(e.to_string())));
         }
@@ -571,13 +577,19 @@ enum ReadError {
     TooBig(u64, &'static str),
 }
 
-/// What an archive holds, read from the saved upload: its header and rows. Files come later,
-/// once the new ids are known.
-fn read_archive(path: &FsPath) -> Result<(Header, BTreeMap<String, Vec<RowMap>>), ReadError> {
+/// The sealed keys part of an archive (away P1c): absent, a box, or something that isn't one.
+type SealedPart = Option<Result<move_seal::Envelope, ()>>;
+
+/// An archive as read: header, rows by table, sealed keys part.
+type ReadArchive = (Header, BTreeMap<String, Vec<RowMap>>, SealedPart);
+
+/// What an archive holds, read from the saved upload: its header, rows and sealed keys part.
+/// Files come later, once the new ids are known.
+fn read_archive(path: &FsPath) -> Result<ReadArchive, ReadError> {
     let bad = |m: &str| ReadError::Bad(m.to_string());
     let file = std::fs::File::open(path).map_err(|_| bad("the upload couldn't be read back"))?;
     let mut zip = zip::ZipArchive::new(file).map_err(|_| bad("it isn't a zip"))?;
-    if zip.len() > MAX_FILES + MOVED_TABLES.len() + 1 {
+    if zip.len() > MAX_FILES + MOVED_TABLES.len() + 2 {
         return Err(ReadError::TooBig(MAX_FILES as u64, "files"));
     }
     let raw = {
@@ -624,7 +636,16 @@ fn read_archive(path: &FsPath) -> Result<(Header, BTreeMap<String, Vec<RowMap>>)
         }
         rows.insert(table.to_string(), list);
     }
-    Ok((header, rows))
+    // A part that can't be read refuses the keys only, never the move
+    let sealed = zip.by_name(move_seal::SEALED_ENTRY).ok().map(|entry| {
+        let mut buf = Vec::new();
+        entry.take(move_seal::MAX_SEALED_BYTES + 1).read_to_end(&mut buf).map_err(|_| ())?;
+        if buf.len() as u64 > move_seal::MAX_SEALED_BYTES {
+            return Err(());
+        }
+        serde_json::from_slice::<move_seal::Envelope>(&buf).map_err(|_| ())
+    });
+    Ok((header, rows, sealed))
 }
 
 /// Where a zip's `files/…` entry goes in the new space's folder, under the new bot ids.
@@ -757,7 +778,7 @@ pub async fn import(State(state): State<AppState>, Query(q): Query<ImportQuery>,
         return r;
     }
     let read_path = upload.clone();
-    let (header, rows) = match tokio::task::spawn_blocking(move || read_archive(&read_path)).await {
+    let (header, rows, sealed) = match tokio::task::spawn_blocking(move || read_archive(&read_path)).await {
         Ok(Ok(v)) => v,
         Ok(Err(e)) => return read_error(e),
         Err(e) => return internal(e),
@@ -808,11 +829,16 @@ pub async fn import(State(state): State<AppState>, Query(q): Query<ImportQuery>,
         exported_at: header.exported_at.clone(),
         counts: header.counts,
     };
-    match state.db.import_moved_space(&new, &rows, &plan).await {
-        Ok(()) => {}
+    let mut keys = open_sealed(&state, sealed, &header);
+    let not_written = match state.db.import_moved_space_with_keys(&new, &rows, &plan, keys.opened.as_ref()).await {
+        Ok(why) => why,
         Err(MoveInError::NameClash) => return name_clash(&name),
         Err(MoveInError::BadArchive(m)) => return bad_archive(m),
         Err(MoveInError::Db(e)) => return internal(e),
+    };
+    if let Some(why) = not_written {
+        tracing::warn!(space = %plan.space.as_str(), why, "the sealed keys weren't written");
+        keys.refuse("keys_not_written", "they couldn't be saved here, so none of them was");
     }
     if staging.exists() {
         if let Err(e) = std::fs::create_dir_all(final_dir.parent().unwrap_or(&state.config.data_dir)).and_then(|_| std::fs::rename(&staging, &final_dir)) {
@@ -826,8 +852,90 @@ pub async fn import(State(state): State<AppState>, Query(q): Query<ImportQuery>,
         Ok(c) => c,
         Err(e) => return internal(e),
     };
-    tracing::info!(space = %plan.space.as_str(), from = %header.source.space_id, "space moved in");
-    (StatusCode::CREATED, Json(json!({ "space_id": plan.space.as_str(), "name": name, "counts": counts }))).into_response()
+    tracing::info!(space = %plan.space.as_str(), from = %header.source.space_id, keys = keys.opened_count(), "space moved in");
+    let keys = keys.answer(&header.left_behind.keys);
+    (StatusCode::CREATED, Json(json!({ "space_id": plan.space.as_str(), "name": name, "counts": counts, "keys": keys }))).into_response()
+}
+
+/// The keys part of a move as the import found it (away P1c).
+struct KeysIn {
+    /// How many keys the box says it holds (0 without one, or when it can't be read).
+    sent: usize,
+    opened: Option<SealedKeys>,
+    refused: Option<(&'static str, String)>,
+}
+
+impl KeysIn {
+    fn refuse(&mut self, code: &'static str, why: &str) {
+        self.opened = None;
+        self.refused = Some((code, format!("The keys sent encrypted weren't opened: {why}. Enter them again on this kwant.")));
+    }
+
+    fn opened_count(&self) -> usize {
+        self.opened.as_ref().map_or(0, |k| k.covers.len())
+    }
+
+    /// `keys: {sent, opened, left, refused?}`: names and counts only, never a value.
+    fn answer(&self, named: &[KeyName]) -> Value {
+        let covers: &[KeyName] = self.opened.as_ref().map_or(&[], |k| &k.covers);
+        let left: Vec<&KeyName> = named.iter().filter(|k| !covers.contains(k)).collect();
+        let mut v = json!({ "sent": self.sent, "opened": covers.len(), "left": left });
+        if let Some((code, error)) = &self.refused {
+            v["refused"] = json!({ "code": code, "error": error });
+        }
+        v
+    }
+}
+
+/// Opens the sealed keys part with this server's move key. Any failure refuses the keys only.
+/// The import never makes a key: a box sealed to one that's gone can't open with a new one.
+fn open_sealed(state: &AppState, sealed: SealedPart, header: &Header) -> KeysIn {
+    let mut keys = KeysIn { sent: 0, opened: None, refused: None };
+    let env = match sealed {
+        None => return keys,
+        Some(Err(())) => {
+            keys.refuse("keys_unreadable", "the locked part can't be read");
+            return keys;
+        }
+        Some(Ok(env)) => env,
+    };
+    keys.sent = env.count;
+    let key = move_seal::load(&state.config.data_dir).unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "the move key can't be read");
+        None
+    });
+    let context = move_seal::archive_context(&header.source.space_id, &header.exported_at);
+    match move_seal::open(key.as_ref(), &env, &context) {
+        Ok(plain) => match serde_json::from_slice::<SealedKeys>(&plain) {
+            Ok(k) => keys.opened = Some(k),
+            Err(_) => keys.refuse("keys_unreadable", "what's inside the locked part isn't a list of keys"),
+        },
+        Err(e) => {
+            let code = match e {
+                move_seal::OpenError::NoKey => "keys_no_key",
+                move_seal::OpenError::OtherKey => "keys_other_key",
+                move_seal::OpenError::Unknown => "keys_unreadable",
+                move_seal::OpenError::Tampered => "keys_tampered",
+            };
+            keys.refuse(code, &e.to_string());
+        }
+    }
+    keys
+}
+
+/// `GET /api/spaces/move/key`: this server's public move key, made on first use (the signed-in
+/// person). A Mac seals keys to it for a move (away P1c). The private half never leaves the
+/// data folder.
+pub async fn move_key(State(state): State<AppState>) -> Response {
+    let dir = state.config.data_dir.clone();
+    match tokio::task::spawn_blocking(move || move_seal::load_or_create(&dir)).await {
+        Ok(Ok(k)) => Json(k.public()).into_response(),
+        Ok(Err(e)) => {
+            tracing::warn!(error = %e, "the move key can't be read or made");
+            error(StatusCode::INTERNAL_SERVER_ERROR, "no_move_key", "This kwant's move key can't be read. Its file is in the data folder (move-key.json).")
+        }
+        Err(e) => internal(e),
+    }
 }
 
 fn name_clash(name: &str) -> Response {
