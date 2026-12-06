@@ -20,8 +20,8 @@ import { filesFrom, preflightFile, uploadProgressText, uploadWithRetry } from '.
 const PAGE_STEP = 8;
 const TYPEAHEAD_MS = 500;
 const focusRing = 'focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-300';
-export const PRIMARY_BUTTON = `bg-[#6c58e0] hover:bg-[#5845bd] text-white font-semibold ${focusRing}`;
-export const GHOST_BUTTON = `bg-[rgb(44_37_82/0.8)] hover:bg-[#2c2552] border border-[#3f3868] text-zinc-100 ${focusRing}`;
+export const PRIMARY_BUTTON = `bg-sky-600 hover:bg-sky-700 text-white font-semibold ${focusRing}`;
+export const GHOST_BUTTON = `bg-overlay hover:bg-zinc-800 border border-zinc-700 text-zinc-100 ${focusRing}`;
 
 /**
  * A page's <select>, drawn by us: the screencast can't show the native list. Arrows, Home/End,
@@ -122,13 +122,13 @@ export function SelectPopover({
             aria-disabled={o.disabled || undefined}
             onMouseEnter={() => !o.disabled && setActive(i)}
             onClick={() => pick(i)}
-            className={`flex items-center gap-2 pl-2 pr-2.5 rounded-md cursor-default ${sheet ? 'h-12 text-base' : 'h-8 text-sm'} ${
-              o.disabled ? 'text-[#6f6898]' : 'text-zinc-100'
-            } ${isActive ? 'bg-[#313868] shadow-[inset_2px_0_0_#7cc4ff]' : ''}`}
+            className={`flex items-center gap-2 pl-2 pr-2.5 rounded-md cursor-default ${sheet ? 'h-12 text-body' : 'h-8 text-ui'} ${
+              o.disabled ? 'text-zinc-500' : 'text-zinc-100'
+            } ${isActive ? 'bg-zinc-700 shadow-[inset_2px_0_0_rgb(var(--kw-working-rgb))]' : ''}`}
           >
             <span className="w-4 shrink-0 flex items-center justify-center text-sky-200" aria-hidden="true">
               {multiple ? (
-                <span className={`w-3.5 h-3.5 rounded-[3px] border flex items-center justify-center ${on ? 'bg-[#6c58e0] border-[#6c58e0] text-white' : 'border-[#5a5383]'}`}>
+                <span className={`w-3.5 h-3.5 rounded-[3px] border flex items-center justify-center ${on ? 'bg-sky-600 border-sky-600 text-white' : 'border-zinc-600'}`}>
                   {on && <Check size={11} strokeWidth={3} />}
                 </span>
               ) : (
@@ -145,7 +145,7 @@ export function SelectPopover({
   if (sheet) {
     return (
       <div
-        className="fixed inset-0 z-[80] flex items-end bg-[rgb(5_3_15/0.6)]"
+        className="fixed inset-0 z-[80] flex items-end bg-scrim"
         data-browser-popup
         onPointerDown={(e) => {
           e.stopPropagation();
@@ -157,10 +157,10 @@ export function SelectPopover({
           {list}
           {multiple && (
             <div className="shrink-0 flex gap-2 px-3 pt-2">
-              <button type="button" onClick={onClose} className={`flex-1 h-11 rounded-[10px] text-sm ${GHOST_BUTTON}`}>
+              <button type="button" onClick={onClose} className={`flex-1 h-11 rounded-[10px] text-ui ${GHOST_BUTTON}`}>
                 Cancel
               </button>
-              <button type="button" onClick={() => onPick([...chosen].sort((a, b) => a - b))} className={`flex-1 h-11 rounded-[10px] text-sm ${PRIMARY_BUTTON}`}>
+              <button type="button" onClick={() => onPick([...chosen].sort((a, b) => a - b))} className={`flex-1 h-11 rounded-[10px] text-ui ${PRIMARY_BUTTON}`}>
                 Done
               </button>
             </div>
@@ -183,23 +183,23 @@ export function SelectPopover({
     >
       <div
         data-select-popover
-        className="absolute flex flex-col rounded-[10px] border border-white/[0.14] bg-[#231d4b] shadow-[0_12px_32px_rgb(0_0_0/0.45)] overflow-hidden kw-pop-in"
+        className="absolute flex flex-col rounded-[10px] border border-ink/[0.14] bg-overlay shadow-float overflow-hidden kw-pop-in"
         style={place ? { left: place.left, top: place.top, width: place.width, maxHeight: place.maxHeight } : undefined}
       >
         {list}
-        <div className="shrink-0 hidden lg:flex items-center gap-2 px-2.5 h-[30px] border-t border-white/[0.07] text-[11px] text-zinc-400">
+        <div className="shrink-0 hidden lg:flex items-center gap-2 px-2.5 h-[30px] border-t border-ink/[0.07] text-meta text-zinc-400">
           <span className="flex-1 truncate">
             <Kbd>↑↓</Kbd> move · <Kbd>Enter</Kbd> {multiple ? 'done' : 'pick'} · <Kbd>Esc</Kbd> close
           </span>
           {multiple && (
-            <button type="button" onClick={() => onPick([...chosen].sort((a, b) => a - b))} className={`h-6 px-2 rounded-md text-xs ${PRIMARY_BUTTON}`}>
+            <button type="button" onClick={() => onPick([...chosen].sort((a, b) => a - b))} className={`h-6 px-2 rounded-md text-meta ${PRIMARY_BUTTON}`}>
               Done
             </button>
           )}
         </div>
         {multiple && (
-          <div className="shrink-0 lg:hidden flex justify-end p-1.5 border-t border-white/[0.07]">
-            <button type="button" onClick={() => onPick([...chosen].sort((a, b) => a - b))} className={`h-8 px-3 rounded-[10px] text-sm ${PRIMARY_BUTTON}`}>
+          <div className="shrink-0 lg:hidden flex justify-end p-1.5 border-t border-ink/[0.07]">
+            <button type="button" onClick={() => onPick([...chosen].sort((a, b) => a - b))} className={`h-8 px-3 rounded-[10px] text-ui ${PRIMARY_BUTTON}`}>
               Done
             </button>
           </div>
@@ -210,7 +210,7 @@ export function SelectPopover({
 }
 
 const Kbd = ({ children }: { children: React.ReactNode }) => (
-  <kbd className="inline-block px-1 rounded bg-[#2c2552] font-sans text-[10px] text-zinc-300">{children}</kbd>
+  <kbd className="inline-block px-1 rounded bg-zinc-800 font-sans text-meta text-zinc-300">{children}</kbd>
 );
 
 /** A bottom sheet with a grabber: swiping it down closes it. */
@@ -222,7 +222,7 @@ function SheetBody({ title, onClose, children }: { title: string; onClose: () =>
       role="dialog"
       aria-label={title}
       data-select-sheet
-      className="kw-sheet w-full max-h-[60vh] flex flex-col rounded-t-2xl bg-[#1a1538] border-t border-white/[0.14] shadow-2xl"
+      className="kw-sheet w-full max-h-[60vh] flex flex-col rounded-t-2xl bg-raised border-t border-ink/[0.14] shadow-2xl"
       style={{ transform: drag ? `translateY(${drag}px)` : undefined }}
     >
       <div
@@ -242,8 +242,8 @@ function SheetBody({ title, onClose, children }: { title: string; onClose: () =>
           setDrag(0);
         }}
       >
-        <div className="mx-auto w-9 h-1 rounded-full bg-[#3f3868]" aria-hidden="true" />
-        <p className="px-4 pt-2.5 pb-1 text-[13px] text-[#a39dcc] truncate">{title}</p>
+        <div className="mx-auto w-9 h-1 rounded-full bg-zinc-700" aria-hidden="true" />
+        <p className="px-4 pt-2.5 pb-1 text-ui text-muted truncate">{title}</p>
       </div>
       {children}
     </div>
@@ -265,11 +265,11 @@ export function PageDialogModal({ dialog, host, onAnswer, compact = false }: { d
     else okRef.current?.focus({ preventScroll: true });
   }, [dialog.kind]);
 
-  const button = 'h-8 [@media(pointer:coarse)]:h-11 px-3 rounded-[10px] text-[13px] max-sm:flex-1';
+  const button = 'h-8 [@media(pointer:coarse)]:h-11 px-3 rounded-[10px] text-ui max-sm:flex-1';
 
   return (
     <div
-      className={`absolute inset-0 z-50 flex justify-center items-start px-4 sm:px-0 ${compact ? 'pt-4' : 'pt-24'} bg-[rgb(10_7_25/0.6)]`}
+      className={`absolute inset-0 z-50 flex justify-center items-start px-4 sm:px-0 ${compact ? 'pt-4' : 'pt-24'} bg-scrim`}
       data-browser-popup
       onPointerDown={(e) => e.stopPropagation()}
       onMouseDown={(e) => e.stopPropagation()}
@@ -293,31 +293,31 @@ export function PageDialogModal({ dialog, host, onAnswer, compact = false }: { d
             onAnswer(!cancellable);
           }
         }}
-        className="w-full sm:w-[420px] rounded-[14px] border border-white/[0.14] bg-[#1a1538] p-4 shadow-[0_24px_64px_rgb(0_0_0/0.55)] text-zinc-100 kw-pop-in"
+        className="w-full sm:w-[420px] rounded-[14px] border border-ink/[0.14] bg-raised p-4 shadow-panel text-zinc-100 kw-pop-in"
       >
-        <p id={titleId} className="flex items-center gap-1.5 text-xs text-[#a39dcc] min-w-0">
+        <p id={titleId} className="flex items-center gap-1.5 text-meta text-muted min-w-0">
           <Globe size={14} className="shrink-0" aria-hidden="true" />
           <span className="truncate">
             <span className="font-semibold text-zinc-100">{host}</span> {leave ? 'asks if you want to leave' : 'asks'}
           </span>
         </p>
         {dialog.message && (
-          <p id={messageId} className="mt-3 text-[15px] leading-[22px] whitespace-pre-wrap break-words max-h-60 overflow-y-auto">
+          <p id={messageId} className="mt-3 text-body leading-[22px] whitespace-pre-wrap break-words max-h-60 overflow-y-auto">
             {dialog.message}
           </p>
         )}
-        {leave && !dialog.message && <p className="mt-3 text-[15px] leading-[22px]">Changes you made may not be saved.</p>}
+        {leave && !dialog.message && <p className="mt-3 text-body leading-[22px]">Changes you made may not be saved.</p>}
         {dialog.kind === 'prompt' && (
           <input
             ref={inputRef}
             value={text}
             onChange={(e) => setText(e.target.value)}
             aria-label="Answer"
-            className="mt-3 w-full h-9 px-3 rounded-[10px] bg-[#120e26] border border-white/[0.14] text-sm focus:outline-none focus:ring-2 focus:ring-sky-300"
+            className="mt-3 w-full h-9 px-3 rounded-[10px] bg-panel border border-ink/[0.14] text-ui focus:outline-none focus:ring-2 focus:ring-sky-300"
           />
         )}
         <div className="mt-4 flex flex-wrap items-center gap-2">
-          <p className="basis-full sm:basis-auto sm:flex-1 text-xs text-zinc-400">The page is paused until you answer.</p>
+          <p className="basis-full sm:basis-auto sm:flex-1 text-meta text-zinc-400">The page is paused until you answer.</p>
           {cancellable && (
             <button type="button" onClick={() => onAnswer(false)} className={`${button} ${GHOST_BUTTON}`}>
               {leave ? 'Stay' : 'Cancel'}
@@ -376,7 +376,7 @@ export function FileChooserModal({
   const error = failure?.error ?? localError;
   const gone = failure?.code === 'gone';
   const kind = acceptKind(request.accept);
-  const button = 'h-8 [@media(pointer:coarse)]:h-11 px-3 rounded-[10px] text-[13px] max-sm:flex-1';
+  const button = 'h-8 [@media(pointer:coarse)]:h-11 px-3 rounded-[10px] text-ui max-sm:flex-1';
 
   useLayoutEffect(() => {
     if (error) (gone ? okRef : tryAgainRef).current?.focus({ preventScroll: true });
@@ -445,7 +445,7 @@ export function FileChooserModal({
 
   return (
     <div
-      className={`absolute inset-0 z-50 flex justify-center items-start px-4 sm:px-0 ${compact ? 'pt-4' : 'pt-24'} bg-[rgb(10_7_25/0.6)]`}
+      className={`absolute inset-0 z-50 flex justify-center items-start px-4 sm:px-0 ${compact ? 'pt-4' : 'pt-24'} bg-scrim`}
       data-browser-popup
       onPointerDown={(e) => e.stopPropagation()}
       onMouseDown={(e) => e.stopPropagation()}
@@ -478,15 +478,15 @@ export function FileChooserModal({
             onCancel();
           }
         }}
-        className={`w-full sm:w-[420px] rounded-[14px] border p-4 shadow-[0_24px_64px_rgb(0_0_0/0.55)] text-zinc-100 kw-pop-in focus:outline-none ${
-          dragging ? 'border-[#9d8fff] bg-[#201a44]' : 'border-white/[0.14] bg-[#1a1538]'
+        className={`w-full sm:w-[420px] rounded-[14px] border p-4 shadow-panel text-zinc-100 kw-pop-in focus:outline-none ${
+          dragging ? 'border-accent bg-overlay' : 'border-ink/[0.14] bg-raised'
         }`}
       >
-        <p id={titleId} className="text-[15px] font-semibold text-zinc-100">
+        <p id={titleId} className="text-body font-semibold text-zinc-100">
           {fileChooserTitle(request.accept, request.multiple)}
         </p>
         {!error && phase === 'picking' && (
-          <p className="mt-1 text-[13px] text-zinc-400">
+          <p className="mt-1 text-ui text-zinc-400">
             From this device<span className="[@media(pointer:coarse)]:hidden">, or drop it here</span>.{' '}
             {kind === 'video' ? 'Up to 100 MB.' : 'Up to 20 MB (videos and audio 100 MB).'}
           </p>
@@ -495,7 +495,7 @@ export function FileChooserModal({
         {error ? (
           gone ? (
             <>
-              <p role="alert" className="mt-3 text-sm text-rose-300">
+              <p role="alert" className="mt-3 text-ui text-bad">
                 The page moved on and closed its file picker. Click its upload button again if you still need it.
               </p>
               <div className="mt-4 flex items-center justify-end">
@@ -506,7 +506,7 @@ export function FileChooserModal({
             </>
           ) : (
             <>
-              <p role="alert" className="mt-3 text-sm text-rose-300">
+              <p role="alert" className="mt-3 text-ui text-bad">
                 {error}
               </p>
               <div className="mt-4 flex flex-wrap items-center gap-2">
@@ -542,24 +542,24 @@ export function FileChooserModal({
           </div>
         ) : (
           <div className="mt-4" aria-live="polite">
-            <p className="text-sm text-zinc-300 truncate">{phase === 'sending' ? 'Sending to the page…' : name}</p>
+            <p className="text-ui text-zinc-300 truncate">{phase === 'sending' ? 'Sending to the page…' : name}</p>
             <div
               role="progressbar"
               aria-label={phase === 'sending' ? 'Sending to the page' : 'Uploading'}
               aria-valuemin={0}
               aria-valuemax={100}
               aria-valuenow={Math.round((phase === 'sending' ? 1 : progress) * 100)}
-              className="mt-2 h-1.5 rounded-full bg-[#2c2552] overflow-hidden"
+              className="mt-2 h-1.5 rounded-full bg-zinc-800 overflow-hidden"
             >
               <div
-                className="h-full w-full origin-left bg-[#6c58e0] transition-transform duration-150 ease-out motion-reduce:transition-none"
+                className="h-full w-full origin-left bg-sky-600 transition-transform duration-150 ease-out motion-reduce:transition-none"
                 style={{ transform: `scaleX(${phase === 'sending' ? 1 : progress})` }}
               />
             </div>
             {phase === 'uploading' && (
               <div className="mt-1 flex items-center justify-between">
-                <span className="text-xs text-zinc-400">{uploadProgressText(progress, size)}</span>
-                <button ref={cancelUploadRef} type="button" onClick={cancelUpload} className={`h-7 px-2.5 rounded-[8px] text-[12px] ${GHOST_BUTTON}`}>
+                <span className="text-meta text-zinc-400">{uploadProgressText(progress, size)}</span>
+                <button ref={cancelUploadRef} type="button" onClick={cancelUpload} className={`h-7 px-2.5 rounded-[8px] text-meta ${GHOST_BUTTON}`}>
                   Cancel
                 </button>
               </div>
@@ -590,7 +590,7 @@ export function FileChooserToast({ names, onDone, style }: { names: string[]; on
       data-browser-popup
       title={text}
       style={style}
-      className={`absolute left-1/2 z-50 max-w-[calc(100%-24px)] truncate -translate-x-1/2 rounded-[10px] border border-[rgb(94_234_212/0.2)] bg-[#1a1538] px-3 py-1.5 text-xs text-[#5eead4] shadow-[0_12px_32px_rgb(0_0_0/0.45)] kw-pop-in ${style ? '' : 'top-3'}`}
+      className={`absolute left-1/2 z-50 max-w-[calc(100%-24px)] truncate -translate-x-1/2 rounded-[10px] border border-ok/20 bg-raised px-3 py-1.5 text-meta text-ok shadow-float kw-pop-in ${style ? '' : 'top-3'}`}
     >
       {text}
     </div>

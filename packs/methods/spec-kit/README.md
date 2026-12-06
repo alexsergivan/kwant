@@ -23,7 +23,8 @@ GitHub, Inc.
 
 kwant runs none of Spec Kit's scripts, its `specify` CLI or its installers, and makes no network calls for it. The
 bot does what `.specify/scripts/` would do (number the feature folder, write `.specify/feature.json`, start each file
-from the template) with its own file tools, as the stage texts say. Every run sets `DO_NOT_TRACK=1`.
+from the template) with its own file tools, as the stage texts say. `method.json` lists the switch `kwnt pack check`
+verifies in `source.telemetry_off_env` (`DO_NOT_TRACK`).
 
 | kwant file | Adapted from (at the commit above) |
 | --- | --- |

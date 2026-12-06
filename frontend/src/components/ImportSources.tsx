@@ -23,23 +23,23 @@ import {
 } from '../importSources';
 
 const btn =
-  'flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium text-zinc-300 border border-zinc-700/60 bg-zinc-800/60 hover:bg-zinc-700/70 hover:text-zinc-100 transition-colors disabled:opacity-50';
+  'flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-meta font-medium text-zinc-300 border border-zinc-700/60 bg-zinc-800/60 hover:bg-zinc-700/70 hover:text-zinc-100 transition-colors disabled:opacity-50';
 const card = 'rounded-xl border border-zinc-800 bg-zinc-950/60';
-const pill = 'font-mono text-[11px] bg-zinc-900/70 rounded px-1.5 py-px text-zinc-400 break-all';
+const pill = 'font-mono text-meta bg-zinc-900/70 rounded px-1.5 py-px text-zinc-400 break-all';
 const ring = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 focus-visible:ring-offset-2 focus-visible:ring-offset-zinc-900';
 const spin = 'animate-spin motion-reduce:animate-none';
 
 /** Mira's ErrorBox look with copy written from the error code. */
 export const CopyErrorBox: React.FC<{ title: string; detail?: string; children?: React.ReactNode }> = ({ title, detail, children }) => (
-  <div role="alert" className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 space-y-1.5">
-    <p className="text-xs font-medium text-rose-200">{title}</p>
-    {detail && <p className="text-xs text-rose-100/80">{detail}</p>}
+  <div role="alert" className="rounded-lg border border-bad/40 bg-bad/10 p-3 space-y-1.5">
+    <p className="text-meta font-medium text-bad">{title}</p>
+    {detail && <p className="text-meta text-bad/80">{detail}</p>}
     {children}
   </div>
 );
 
 const SafeLine: React.FC<{ children: React.ReactNode }> = ({ children }) => (
-  <p className="flex gap-2 text-[11px] text-zinc-400 rounded-lg bg-zinc-900/60 p-2.5">
+  <p className="flex gap-2 text-meta text-zinc-400 rounded-lg bg-zinc-900/60 p-2.5">
     <Info size={13} className="shrink-0 mt-px text-sky-400" aria-hidden="true" />
     <span>{children}</span>
   </p>
@@ -72,25 +72,25 @@ const FoundRow: React.FC<{ s: LocalSource; on: boolean; disabled: boolean; onTog
         />
         <span className="flex-1 min-w-0">
           <span className={`flex flex-wrap items-baseline gap-x-2 gap-y-0.5 ${off ? 'opacity-[.55]' : ''}`}>
-            <span className="text-sm font-medium text-zinc-100">{s.label}</span>
+            <span className="text-ui font-medium text-zinc-100">{s.label}</span>
             <span className={pill}>{s.path}</span>
           </span>
           {off ? (
-            <span className="block mt-0.5 text-[11px] text-rose-300">
+            <span className="block mt-0.5 text-meta text-bad">
               Too big to bring from here. Use <strong className="font-medium text-zinc-100">Folder</strong> to pick just the parts you want.
             </span>
           ) : (
-            <span className="block mt-0.5 text-[11px] text-zinc-500">{countsLine(s) || 'Nothing counted yet'}</span>
+            <span className="block mt-0.5 text-meta text-zinc-500">{countsLine(s) || 'Nothing counted yet'}</span>
           )}
         </span>
       </label>
       {!off && s.names.length > 0 && (
         <div className="px-3 pb-2.5 -mt-1 pl-[34px]">
-          <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} aria-controls={namesId} className={`text-[11px] text-sky-300 hover:text-sky-200 rounded ${ring}`}>
+          <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} aria-controls={namesId} className={`text-meta text-sky-300 hover:text-sky-200 rounded ${ring}`}>
             {open ? 'Hide names' : 'Show names'}
           </button>
           {open && (
-            <ul id={namesId} className="mt-1 flex flex-wrap gap-x-2 gap-y-0.5 font-mono text-[11px] text-zinc-400">
+            <ul id={namesId} className="mt-1 flex flex-wrap gap-x-2 gap-y-0.5 font-mono text-meta text-zinc-400">
               {s.names.slice(0, 50).map((n) => (
                 <li key={n} className="break-all">{n}</li>
               ))}
@@ -118,7 +118,7 @@ export const FoundStep: React.FC<{
     return (
       <div className="space-y-3" data-found-state="loading">
         {/* Focus waits here while the look runs (F1), so it never drops to the page behind the dialog. */}
-        <p role="status" tabIndex={-1} data-autofocus className="flex items-center gap-2 text-xs text-zinc-400 focus:outline-none">
+        <p role="status" tabIndex={-1} data-autofocus className="flex items-center gap-2 text-meta text-zinc-400 focus:outline-none">
           <Loader2 size={13} className={spin} aria-hidden="true" /> {LOOKING}
         </p>
         <ul className="space-y-2" aria-hidden="true">
@@ -142,7 +142,7 @@ export const FoundStep: React.FC<{
         <CopyErrorBox title="Couldn’t look on this computer" detail={errorReason(state.error)}>
           <button type="button" onClick={onRetry} className={btn}>Try again</button>
         </CopyErrorBox>
-        <p className="text-xs text-zinc-400">You can still pick a folder or upload a file.</p>
+        <p className="text-meta text-zinc-400">You can still pick a folder or upload a file.</p>
         <div className="flex flex-wrap gap-2">
           {onFolder && (
             <button type="button" onClick={onFolder} className={btn}>
@@ -160,8 +160,8 @@ export const FoundStep: React.FC<{
     return (
       <div className="space-y-3 text-center py-2" data-found-state="nothing">
         <HardDrive size={24} className="mx-auto text-zinc-500" aria-hidden="true" />
-        <p className="text-sm font-medium text-zinc-100">No bots or skills in the usual places</p>
-        <p className="text-xs text-zinc-400">kwant looked in:</p>
+        <p className="text-ui font-medium text-zinc-100">No bots or skills in the usual places</p>
+        <p className="text-meta text-zinc-400">kwant looked in:</p>
         <ul className="flex flex-wrap justify-center gap-1.5">
           {USUAL_PLACES.map((p) => (
             <li key={p} className={pill}>{p}</li>
@@ -169,14 +169,14 @@ export const FoundStep: React.FC<{
         </ul>
         {onFolder ? (
           <>
-            <p className="text-xs text-zinc-400">If yours live somewhere else, pick the folder.</p>
+            <p className="text-meta text-zinc-400">If yours live somewhere else, pick the folder.</p>
             <button type="button" onClick={onFolder} className={`${btn} inline-flex mx-auto`}>
               <Folder size={13} aria-hidden="true" /> Pick a folder
             </button>
           </>
         ) : (
           <>
-            <p className="text-xs text-zinc-400">If yours live somewhere else, zip the folder and upload it.</p>
+            <p className="text-meta text-zinc-400">If yours live somewhere else, zip the folder and upload it.</p>
             <button type="button" onClick={onUpload} className={`${btn} inline-flex mx-auto`}>
               <FileUp size={13} aria-hidden="true" /> Upload a file
             </button>
@@ -187,7 +187,7 @@ export const FoundStep: React.FC<{
   }
   return (
     <div className="space-y-3" data-found-state={reading ? 'reading' : 'found'}>
-      <p className="text-xs text-zinc-300">
+      <p className="text-meta text-zinc-300">
         kwant looked in 5 usual places and read only folder names and counts. Tick what to bring. Nothing inside is read until you press Preview.
       </p>
       {previewError && <CopyErrorBox title={previewError.title} detail={previewError.detail} />}
@@ -211,7 +211,7 @@ export const foundPrimaryLabel = (n: number, reading: boolean) =>
 // ------------------------------------------------------------------ Folder
 
 const WhatWorks: React.FC = () => (
-  <ul className="text-[11px] text-zinc-500 space-y-0.5 list-disc pl-5">
+  <ul className="text-meta text-zinc-500 space-y-0.5 list-disc pl-5">
     <li>A skills folder (SKILL.md files)</li>
     <li>An OpenClaw, Hermes or Codex workspace (SOUL.md, AGENTS.md, skills/)</li>
     <li>A Paperclip company (COMPANY.md, agents/*.md)</li>
@@ -277,18 +277,18 @@ export const FolderStep: React.FC<{
             onPicked(got);
           } else setDropNote('Drop one folder here. For files, use Upload a file.');
         }}
-        className={`rounded-xl border-2 border-dashed p-6 text-center space-y-2 ${over ? 'border-sky-500 bg-sky-500/5' : plan?.problem ? 'border-rose-500/50' : 'border-zinc-700'}`}
+        className={`rounded-xl border-2 border-dashed p-6 text-center space-y-2 ${over ? 'border-sky-500 bg-sky-500/5' : plan?.problem ? 'border-bad/50' : 'border-zinc-700'}`}
       >
         <Folder size={22} className="mx-auto text-zinc-500" aria-hidden="true" />
         {plan ? (
-          <p className="text-xs text-zinc-300 break-words" data-picked>
+          <p className="text-meta text-zinc-300 break-words" data-picked>
             <strong className="font-semibold text-zinc-100">{plan.name}</strong>
-            <span className="block text-[11px] text-zinc-500">
+            <span className="block text-meta text-zinc-500">
               {plural(plan.kept.length, 'file')} · {formatBytes(plan.keptBytes)}
             </span>
           </p>
         ) : (
-          <p className="text-xs text-zinc-300">Drop a folder here, or</p>
+          <p className="text-meta text-zinc-300">Drop a folder here, or</p>
         )}
         <button type="button" onClick={() => inputRef.current?.click()} className={`${btn} inline-flex`}>
           {plan ? 'Choose another' : 'Choose a folder'}
@@ -307,17 +307,17 @@ export const FolderStep: React.FC<{
             e.target.value = '';
           }}
         />
-        {dropNote && <p className="text-[11px] text-rose-300" role="alert">{dropNote}</p>}
+        {dropNote && <p className="text-meta text-bad" role="alert">{dropNote}</p>}
       </div>
       {plan?.problem && (
-        <p className="text-xs text-rose-300" role="alert" data-folder-problem>
+        <p className="text-meta text-bad" role="alert" data-folder-problem>
           {plan.problem}
         </p>
       )}
       {plan && plan.left.length > 0 && (
         <div>
-          <p className="text-[11px] font-medium text-zinc-400">Left out before packing</p>
-          <ul className="list-disc pl-5 text-[11px] text-zinc-500">
+          <p className="text-meta font-medium text-zinc-400">Left out before packing</p>
+          <ul className="list-disc pl-5 text-meta text-zinc-500">
             {plan.left.map((l) => (
               <li key={l.label}>
                 {l.label}: {plural(l.count, 'file')}
@@ -361,7 +361,7 @@ export const GithubStep: React.FC<{
           onSubmit();
         }}
       >
-        <label htmlFor={id} className="block text-xs font-medium text-zinc-300 mb-1">Link to a public GitHub repo</label>
+        <label htmlFor={id} className="block text-meta font-medium text-zinc-300 mb-1">Link to a public GitHub repo</label>
         <input
           id={id}
           type="url"
@@ -376,22 +376,22 @@ export const GithubStep: React.FC<{
           placeholder="https://github.com/owner/repo"
           aria-invalid={notGithub || undefined}
           aria-describedby={`${id}-help`}
-          className={`w-full bg-zinc-950 border rounded-lg px-3 py-2 font-mono ${phone ? 'text-base' : 'text-xs'} text-zinc-100 focus:outline-none ${notGithub ? 'border-rose-500/70 focus:border-rose-400' : 'border-zinc-800 focus:border-sky-500'}`}
+          className={`w-full bg-zinc-950 border rounded-lg px-3 py-2 font-mono ${phone ? 'text-body' : 'text-meta'} text-zinc-100 focus:outline-none ${notGithub ? 'border-bad/70 focus:border-bad' : 'border-zinc-800 focus:border-sky-500'}`}
         />
         {notGithub && (
-          <p className="mt-1 text-[11px] text-rose-300" role="alert" data-github-problem={problem ?? 'not_github'}>
+          <p className="mt-1 text-meta text-bad" role="alert" data-github-problem={problem ?? 'not_github'}>
             {problem ? githubLinkProblemText(problem) : NOT_GITHUB}
           </p>
         )}
-        <p id={`${id}-help`} className="mt-1.5 text-[11px] text-zinc-500">
+        <p id={`${id}-help`} className="mt-1.5 text-meta text-zinc-500">
           A repo, a branch or a folder in it. kwant downloads it from github.com only, up to 20 MB.
         </p>
-        <p className="mt-0.5 text-[11px] text-zinc-500">
+        <p className="mt-0.5 text-meta text-zinc-500">
           Example: <span className="font-mono">github.com/owner/repo/tree/main/skills</span>
         </p>
       </form>
       {fetching && (
-        <p role="status" className="flex items-center gap-2 text-xs text-zinc-400">
+        <p role="status" className="flex items-center gap-2 text-meta text-zinc-400">
           <Loader2 size={13} className={spin} aria-hidden="true" /> Downloading from github.com…
         </p>
       )}
@@ -408,7 +408,7 @@ export const GithubSourceBlock: React.FC<{ github: GithubInfo }> = ({ github: g 
     <div className={`${card} p-3 space-y-1.5`} data-github-source>
       <div className="flex items-center gap-2">
         <LinkIcon size={14} className="shrink-0 text-sky-300" aria-hidden="true" />
-        <span className="flex-1 min-w-0 font-mono text-[12.5px] text-zinc-100 break-all">
+        <span className="flex-1 min-w-0 font-mono text-meta text-zinc-100 break-all">
           {g.owner}/{g.repo}
         </span>
         <a
@@ -416,19 +416,19 @@ export const GithubSourceBlock: React.FC<{ github: GithubInfo }> = ({ github: g 
           target="_blank"
           rel="noopener noreferrer"
           aria-label={`Open ${g.owner}/${g.repo} on GitHub`}
-          className={`shrink-0 flex items-center gap-1 text-xs text-sky-300 hover:text-sky-200 rounded ${ring} max-md:min-h-11 max-md:-my-3.5 max-md:px-2 max-md:-mr-2`}
+          className={`shrink-0 flex items-center gap-1 text-meta text-sky-300 hover:text-sky-200 rounded ${ring} max-md:min-h-11 max-md:-my-3.5 max-md:px-2 max-md:-mr-2`}
         >
           Open <ExternalLink size={12} aria-hidden="true" />
         </a>
       </div>
-      <p className="pl-[22px] font-mono text-[11px] text-zinc-500 break-all">{githubRefLine(g)}</p>
+      <p className="pl-[22px] font-mono text-meta text-zinc-500 break-all">{githubRefLine(g)}</p>
       <p className="pl-[22px] flex flex-wrap items-center gap-x-2 gap-y-1">
         <span className={`kw-chip ${lic.warn ? 'kw-chip-warn' : ''} inline-flex items-center gap-1`} data-licence>
           <Scale size={12} aria-hidden="true" /> {lic.chip}
         </span>
-        {lic.line && <span className="text-[11px] text-zinc-400">{lic.line}</span>}
+        {lic.line && <span className="text-meta text-zinc-400">{lic.line}</span>}
         {g.licence && !g.licence.spdx && licUrl && (
-          <a href={licUrl} target="_blank" rel="noopener noreferrer" className={`text-[11px] text-sky-300 hover:text-sky-200 underline underline-offset-2 rounded ${ring}`}>
+          <a href={licUrl} target="_blank" rel="noopener noreferrer" className={`text-meta text-sky-300 hover:text-sky-200 underline underline-offset-2 rounded ${ring}`}>
             Read it
           </a>
         )}
@@ -453,7 +453,7 @@ export const FoundChooseRow: React.FC<{ state: LocalState; onOpen: () => void; c
   const lit = state.kind === 'ready' && n > 0;
   return (
     <>
-      <h3 className="text-xs font-semibold text-zinc-300">On this computer</h3>
+      <h3 className="text-meta font-semibold text-zinc-300">On this computer</h3>
       <button
         type="button"
         onClick={onOpen}
@@ -463,13 +463,13 @@ export const FoundChooseRow: React.FC<{ state: LocalState; onOpen: () => void; c
       >
         <HardDrive size={18} className={`shrink-0 ${lit ? 'text-sky-300' : 'text-zinc-400'}`} aria-hidden="true" />
         <span className="flex-1 min-w-0">
-          <span className="block text-sm font-medium text-zinc-100">Found on this computer</span>
+          <span className="block text-ui font-medium text-zinc-100">Found on this computer</span>
           {hint === null ? (
-            <span role="status" className="flex items-center gap-1.5 text-[11px] text-zinc-500">
+            <span role="status" className="flex items-center gap-1.5 text-meta text-zinc-500">
               <Loader2 size={11} className={spin} aria-hidden="true" /> {LOOKING}
             </span>
           ) : (
-            <span className="block text-[11px] text-zinc-500">{hint}</span>
+            <span className="block text-meta text-zinc-500">{hint}</span>
           )}
         </span>
         {lit && <span className="kw-chip kw-chip-accent shrink-0">{n} found</span>}

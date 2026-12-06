@@ -69,7 +69,7 @@ test('bars fill with what is left, amber below 20%, nothing for an API key', asy
   assert.match(work.querySelector('[data-usage]').textContent, /^Usage· checked 2 min ago5-hour93% left · resets .+Weekly44% left · resets \S+ /);
   const low = rowOf(host, 'prf_low').querySelector('[data-usage-row="five_hour"]');
   assert.equal(low.dataset.usageTone, 'low');
-  assert.match(low.innerHTML, /bg-amber-400/);
+  assert.match(low.innerHTML, /bg-warn/);
   assert.equal(rowOf(host, 'prf_key').querySelector('[data-usage]'), null);
   assert.doesNotMatch(host.textContent, /unknown|rate limit|utilization|window/i);
   assert.equal(calls.length, 0, 'never reads usage on load');
@@ -81,7 +81,7 @@ test('out: an empty amber-tinted track; reset passed: "reset at", no %; stale: d
   const { host, done } = await mount([acct({ usage: usage(100, 69), limited_until: inMin(120) }), acct({ id: 'prf_s', name: 'Old', usage: stale })]);
   const out = rowOf(host, 'prf_w').querySelector('[data-usage-row="five_hour"]');
   assert.equal(out.dataset.usageTone, 'out');
-  assert.match(out.querySelector('[role="meter"]').className, /bg-amber-500\/20/);
+  assert.match(out.querySelector('[role="meter"]').className, /bg-warn\/20/);
   assert.equal(out.querySelector('[role="meter"]').children.length, 0);
   assert.match(rowOf(host, 'prf_w').textContent, /Out of usage/);
   const s = rowOf(host, 'prf_s');
@@ -122,7 +122,7 @@ test('a failed check shows the server reason; a 429 or no reason keeps the gener
   assert.deepEqual(calls, ['POST /api/profiles/prf_c/usage']);
   const note = a.host.querySelector('[data-usage-note]');
   assert.equal(note.textContent, '· Codex is signed out');
-  assert.match(note.className, /text-rose-300/);
+  assert.match(note.className, /text-bad/);
   a.done();
 
   reply = async () => new Response('{"error":"Wait a minute before checking again."}', { status: 429, headers: { 'Retry-After': '60', 'Content-Type': 'application/json' } });
@@ -171,7 +171,7 @@ test('Check now posts once, shows checking…, then the new numbers; a failure k
   await settle(10);
   const note = second.host.querySelector('[data-usage-note]');
   assert.equal(note.textContent, '· couldn’t check, try again in a minute');
-  assert.match(note.className, /text-rose-300/);
+  assert.match(note.className, /text-bad/);
   assert.equal(second.host.querySelector('[role="meter"]').getAttribute('aria-valuenow'), '93');
   second.done();
   reply = null;

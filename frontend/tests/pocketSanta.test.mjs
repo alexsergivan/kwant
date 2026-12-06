@@ -402,7 +402,7 @@ test('Reset PIN: asks first, then shows only the one-time code (mono 28px) and i
   const code = box.querySelector('[data-code]');
   assert.equal(code.textContent, 'K7QX');
   assert.match(code.className, /font-mono/);
-  assert.match(code.className, /text-\[28px\]/);
+  assert.match(code.className, /text-display/);
   assert.match(box.textContent, /It works once, until \w{3}, Dec 8 at \d{1,2}:\d{2}/);
   assert.doesNotMatch(box.textContent, /Sam/, 'whatever else the box sends is never shown');
   await click(button(v, 'Copy code'));

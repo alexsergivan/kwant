@@ -386,7 +386,9 @@ export type Life = ReturnType<typeof createLife>;
 
 // ---- The app's one clock ----
 
-const reducedMotion = () => typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+const reducedMotion = () =>
+  typeof window !== 'undefined' &&
+  (!!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches || (typeof document !== 'undefined' && document.documentElement?.dataset?.motion === 'reduce'));
 
 let app: Life | null = null;
 let io: IntersectionObserver | null = null;

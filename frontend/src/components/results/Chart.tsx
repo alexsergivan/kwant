@@ -71,7 +71,7 @@ const MARKERS: React.FC<{ cx: number; cy: number; size: number }>[] = [
 const DASHES = [undefined, '6 3', '2 3', '8 2 2 2'];
 // Four series from kwant's palette, lavender first; markers and dashes (bars: patterns) tell them apart without colour.
 // Each is a text colour the SVG reads as currentColor, so no hex lives here.
-const SERIES_TONES = ['text-sky-500', 'text-sky-200', 'text-teal-400', 'text-amber-400'];
+const SERIES_TONES = ['text-sky-500', 'text-sky-200', 'text-ok', 'text-warn'];
 const tone = (i: number) => SERIES_TONES[i % SERIES_TONES.length];
 const C = 'currentColor';
 
@@ -211,7 +211,7 @@ export const Chart: React.FC<RendererProps<ChartBlock>> = ({ block }) => {
   return (
     <div data-smart-result="chart" data-block-id={block.id} className="my-3.5 rounded-xl border border-zinc-700/60 bg-zinc-900/60 p-3.5 shadow-[var(--kws-shadow)]">
       <div className="mb-2 flex items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-3 text-[11px]">
+        <div className="flex flex-wrap items-center gap-3 text-meta">
           {block.series.map((s, i) => (
             <span key={s.key} className="flex items-center gap-1.5 text-zinc-400">
               <svg width="14" height="14" viewBox="-7 -7 14 14" aria-hidden="true" className="shrink-0">
@@ -224,7 +224,7 @@ export const Chart: React.FC<RendererProps<ChartBlock>> = ({ block }) => {
             </span>
           ))}
         </div>
-        <div role="group" aria-label="Chart view" className="flex shrink-0 rounded-lg border border-zinc-800 text-[11px]">
+        <div role="group" aria-label="Chart view" className="flex shrink-0 rounded-lg border border-zinc-800 text-meta">
           {(['chart', 'table'] as const).map((v, i) => (
             <button
               key={v}
@@ -386,7 +386,7 @@ export const Chart: React.FC<RendererProps<ChartBlock>> = ({ block }) => {
                 ))}
           </svg>
           </div>
-          <div aria-live="polite" className="mt-1 h-4 text-[11px] text-zinc-400">
+          <div aria-live="polite" className="mt-1 h-4 text-meta text-zinc-400">
             {active && activeSeries
               ? `${activeSeries.label} at ${activePoint?.x}: ${activeCell || (activeValue !== null && activeValue !== undefined ? fmtTick(activeValue) : '—')}${
                   activeSeries.unit ? ` ${activeSeries.unit}` : ''
@@ -396,7 +396,7 @@ export const Chart: React.FC<RendererProps<ChartBlock>> = ({ block }) => {
         </>
       ) : (
         <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-left text-xs">
+          <table className="w-full border-collapse text-left text-meta">
             <thead className="border-b border-zinc-800 text-zinc-200">
               <tr>
                 {headers.map((h) => (
@@ -422,7 +422,7 @@ export const Chart: React.FC<RendererProps<ChartBlock>> = ({ block }) => {
         </div>
       )}
 
-      {block.summary && !repeatsReply(block.summary, replyText) && <p className="mt-2 text-xs leading-relaxed text-zinc-400">{block.summary}</p>}
+      {block.summary && !repeatsReply(block.summary, replyText) && <p className="mt-2 text-meta leading-relaxed text-zinc-400">{block.summary}</p>}
     </div>
   );
 };
