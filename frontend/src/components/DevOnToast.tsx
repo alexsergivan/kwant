@@ -167,7 +167,7 @@ export const DevOnToast: React.FC<DevOnToastProps> = ({ state, onOpenDesk, onCon
 
   const mono = (p: { text: string; mono?: boolean }, i: number) =>
     p.mono ? (
-      <code key={i} className="font-mono text-[12px] font-semibold text-zinc-50 break-all">
+      <code key={i} className="font-mono text-meta font-semibold text-zinc-50 break-all">
         {p.text}
       </code>
     ) : (

@@ -24,7 +24,7 @@ interface ViewProps {
 }
 
 const btn =
-  'inline-flex min-h-[32px] items-center gap-1.5 rounded-lg px-3 text-xs font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400';
+  'inline-flex min-h-[32px] items-center gap-1.5 rounded-lg px-3 text-meta font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400';
 
 /** The slim bar itself, without the polling: what tests and screenshots render. */
 export const AppUpdateBannerView: React.FC<ViewProps> = ({ view, onUpdate, onDismiss, onWhatsNew }) => {
@@ -33,20 +33,20 @@ export const AppUpdateBannerView: React.FC<ViewProps> = ({ view, onUpdate, onDis
   const notes = view.kind === 'available' || view.kind === 'error' ? view.notes.trim() : '';
   const tone =
     view.kind === 'error'
-      ? 'border-amber-500/30 bg-amber-500/10'
+      ? 'border-warn/30 bg-warn/10'
       : view.kind === 'updated'
-        ? 'border-teal-400/30 bg-teal-400/10'
+        ? 'border-ok/30 bg-ok/10'
         : 'border-sky-500/30 bg-sky-500/10';
 
   return (
-    <aside aria-label="App update" data-update-banner={view.kind} className={`shrink-0 border-b ${tone} text-xs text-zinc-100`}>
+    <aside aria-label="App update" data-update-banner={view.kind} className={`shrink-0 border-b ${tone} text-meta text-zinc-100`}>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2">
         <p className="flex min-w-0 flex-1 items-center gap-2" role="status" aria-live="polite">
           {view.kind === 'available' && <ArrowUpCircle size={15} className="shrink-0 text-sky-300" aria-hidden="true" />}
           {(view.kind === 'downloading' || view.kind === 'restarting') && (
             <Loader2 size={15} className="shrink-0 animate-spin text-sky-300 motion-reduce:animate-none" aria-hidden="true" />
           )}
-          {view.kind === 'error' && <AlertTriangle size={15} className="shrink-0 text-amber-300" aria-hidden="true" />}
+          {view.kind === 'error' && <AlertTriangle size={15} className="shrink-0 text-warn" aria-hidden="true" />}
           {view.kind === 'updated' && <CheckCircle2 size={15} className="shrink-0 text-ok" aria-hidden="true" />}
           <span className="min-w-0">
             {view.kind === 'available' && (
@@ -117,7 +117,7 @@ export const AppUpdateBannerView: React.FC<ViewProps> = ({ view, onUpdate, onDis
             type="button"
             onClick={onWhatsNew}
             data-see-whats-new
-            className={`${btn} min-h-[28px] h-7 border border-teal-400/35 px-2.5 text-teal-200 hover:bg-teal-400/15 hover:text-teal-50`}
+            className={`${btn} min-h-[28px] h-7 border border-ok/35 px-2.5 text-ok hover:bg-ok/15 hover:text-ok`}
           >
             See what’s new
           </button>

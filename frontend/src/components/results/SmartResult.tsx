@@ -166,7 +166,7 @@ const CopyData: React.FC<{ block: SmartBlock; messageId: string }> = ({ block, m
         className={actionClass}
       >
         {said?.ok ? <Check size={14} className="text-ok" aria-hidden="true" /> : <Table2 size={14} aria-hidden="true" />}
-        <span className={said?.ok ? 'font-medium text-ok' : said ? 'text-rose-300' : ''}>{said?.ok ? 'Copied' : said ? 'Copy failed' : 'Copy data'}</span>
+        <span className={said?.ok ? 'font-medium text-ok' : said ? 'text-bad' : ''}>{said?.ok ? 'Copied' : said ? 'Copy failed' : 'Copy data'}</span>
         <ChevronDown size={12} aria-hidden="true" />
       </button>
       <span className="sr-only" aria-live="polite">
@@ -189,7 +189,7 @@ const CopyData: React.FC<{ block: SmartBlock; messageId: string }> = ({ block, m
               role="menuitem"
               tabIndex={-1}
               onClick={() => copy(f)}
-              className="rounded-md px-3 py-2 text-left text-xs text-zinc-200 hover:bg-zinc-800 hover:text-zinc-100 focus:bg-zinc-800 focus:text-zinc-100 focus:outline-none"
+              className="rounded-md px-3 py-2 text-left text-meta text-zinc-200 hover:bg-zinc-800 hover:text-zinc-100 focus:bg-zinc-800 focus:text-zinc-100 focus:outline-none"
             >
               {f}
             </button>
@@ -282,7 +282,7 @@ export const SmartResult: React.FC<SmartResultProps> = ({ raw, reply, messageId,
     <div role="group" aria-label={name} data-smart-frame={block.type} className={slot ? 'mt-3 min-w-0 max-w-full' : 'min-w-0 max-w-full'}>
       {/* A recipe's card already leads with the dish name. */}
       {/* A Pocket card leads with its own name, and has its own actions and footer (pa4). */}
-      {slot && block.title && !own && <div className="mb-1.5 text-xs font-semibold text-zinc-300">{block.title}</div>}
+      {slot && block.title && !own && <div className="mb-1.5 text-meta font-semibold text-zinc-300">{block.title}</div>}
       {asText && !pocket ? (
         text
       ) : (

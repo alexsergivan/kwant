@@ -464,7 +464,9 @@ test('css: lid and card motion as specified, static under reduced motion; sticke
   assert.match(sticker, /color: var\(--kw-holo-ink\)/);
   assert.equal(hex6(v('sticker-edge')), hex6(look.holo.plate.edge));
   assert.equal(v('sticker-text'), look.holo.plate.ink);
-  assert.equal(v('sticker-ink'), modern.match(/\.kw-sticker-ink \{ background: (#[0-9a-f]+); \}/)[1]);
+  // A2: modern.css takes the New plate from look.json (--kw-holo-ink-plate), the guest page keeps the hex.
+  assert.match(modern, /\.kw-sticker-ink \{ background: var\(--kw-holo-ink-plate\); \}/);
+  assert.equal(v('sticker-ink'), look.holo.plate.inkPlate);
 });
 
 // ---------- santa-rejoin-first (Mira's ux-pass-santa fix #3 and minors a, b, c, d, g) ----------

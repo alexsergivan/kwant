@@ -26,7 +26,7 @@ import {
 const card = 'rounded-xl border border-zinc-800 bg-zinc-900/40';
 const focusRing = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
 const select =
-  'min-h-[40px] sm:min-h-[32px] max-w-full bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1 text-xs text-zinc-100 focus:border-sky-500 focus:outline-none';
+  'min-h-[40px] sm:min-h-[32px] max-w-full bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1 text-meta text-zinc-100 focus:border-sky-500 focus:outline-none';
 
 export const EMPTY_TEXT = 'No finished tasks yet. Numbers appear as tasks finish.';
 export const FILTERED_EMPTY_TEXT = 'No finished tasks match these filters.';
@@ -36,7 +36,7 @@ const FewTasks: React.FC<{ n: number; min: number }> = ({ n, min }) => (
   <span
     title={`Fewer than ${min} finished tasks, so this could change a lot`}
     data-few-tasks
-    className="inline-flex shrink-0 px-1.5 py-px rounded border border-amber-500/30 bg-amber-500/10 text-[10px] font-medium text-amber-200"
+    className="inline-flex shrink-0 px-1.5 py-px rounded border border-warn/30 bg-warn/10 text-meta font-medium text-warn"
   >
     {FEW_TASKS}
     <span className="sr-only">: only {n}, fewer than {min} finished</span>
@@ -54,8 +54,8 @@ export const PerformanceTable: React.FC<{ groups: PerfGroup[]; by: PerfBy; minN:
   const th = 'px-2 py-1.5 font-medium text-left whitespace-nowrap';
   const num = 'px-2 py-1.5 text-right tabular-nums whitespace-nowrap';
   return (
-    <table className="hidden sm:table w-full text-xs" data-perf-table>
-      <thead className="text-[11px] text-zinc-400 border-b border-zinc-800">
+    <table className="hidden sm:table w-full text-meta" data-perf-table>
+      <thead className="text-meta text-zinc-400 border-b border-zinc-800">
         <tr>
           <th scope="col" className={th}>
             Kind of work
@@ -120,12 +120,12 @@ export const PerformanceCards: React.FC<{ groups: PerfGroup[]; by: PerfBy; minN:
     {groups.map((g) => (
       <li key={`${g.task_class}|${g.kwant_id}|${g.model ?? ''}`} className="rounded-lg border border-zinc-800 px-3 py-2">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <span className="text-sm font-medium text-zinc-100 break-words min-w-0">{botName(g, names)}</span>
-          <span className="text-[11px] text-zinc-400 break-words min-w-0">{classText(g.task_class)}</span>
+          <span className="text-ui font-medium text-zinc-100 break-words min-w-0">{botName(g, names)}</span>
+          <span className="text-meta text-zinc-400 break-words min-w-0">{classText(g.task_class)}</span>
           {g.low_confidence && <FewTasks n={g.n} min={minN} />}
         </div>
-        {by === 'model' && <p className="text-[11px] text-zinc-500 break-all">{modelText(g.model)}</p>}
-        <dl className="mt-1.5 grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
+        {by === 'model' && <p className="text-meta text-zinc-500 break-all">{modelText(g.model)}</p>}
+        <dl className="mt-1.5 grid grid-cols-2 gap-x-3 gap-y-1 text-meta">
           {(
             [
               ['Tasks', String(g.n)],
@@ -137,7 +137,7 @@ export const PerformanceCards: React.FC<{ groups: PerfGroup[]; by: PerfBy; minN:
             ] as Array<[string, React.ReactNode]>
           ).map(([k, v]) => (
             <div key={k} className="min-w-0">
-              <dt className="text-[10px] text-zinc-500">{k}</dt>
+              <dt className="text-meta text-zinc-500">{k}</dt>
               <dd className="text-zinc-200 tabular-nums">{v}</dd>
             </div>
           ))}
@@ -163,25 +163,25 @@ export const PerformanceBody: React.FC<PerformanceBodyProps> = ({ report, error,
   if (view === 'hidden') return null;
   if (view === 'loading')
     return (
-      <p className="flex items-center gap-2 text-xs text-zinc-400" data-perf-loading>
+      <p className="flex items-center gap-2 text-meta text-zinc-400" data-perf-loading>
         <Loader2 size={14} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> Loading performance…
       </p>
     );
   if (view === 'error' && error)
     return (
-      <div role="alert" className="px-3 py-2 rounded-lg border border-rose-500/20 bg-rose-500/5 flex items-center gap-2 text-xs text-rose-300" data-perf-error>
+      <div role="alert" className="px-3 py-2 rounded-lg border border-bad/20 bg-bad/5 flex items-center gap-2 text-meta text-bad" data-perf-error>
         <AlertTriangle size={14} className="shrink-0" aria-hidden="true" />
         <span className="flex-1 min-w-0 break-words">
           {error.status === 401 ? 'Only you can see these numbers. Confirm it’s you, then try again.' : `Couldn’t load performance. ${error.message}`}
         </span>
-        <button type="button" onClick={onRetry} className={`shrink-0 px-2 py-0.5 rounded border border-rose-500/30 hover:bg-rose-500/10 min-h-[32px] ${focusRing}`}>
+        <button type="button" onClick={onRetry} className={`shrink-0 px-2 py-0.5 rounded border border-bad/30 hover:bg-bad/10 min-h-[32px] ${focusRing}`}>
           Retry
         </button>
       </div>
     );
   if (view === 'empty')
     return (
-      <p className="py-4 text-center text-xs text-zinc-400" data-perf-empty>
+      <p className="py-4 text-center text-meta text-zinc-400" data-perf-empty>
         {filtered ? FILTERED_EMPTY_TEXT : EMPTY_TEXT}
       </p>
     );
@@ -191,7 +191,7 @@ export const PerformanceBody: React.FC<PerformanceBodyProps> = ({ report, error,
       <PerformanceTable groups={r.groups} by={by} minN={r.min_n} names={names} />
       <PerformanceCards groups={r.groups} by={by} minN={r.min_n} names={names} />
       {r.groups.some((g) => g.low_confidence) && (
-        <p className="mt-2 text-[11px] text-zinc-500">“{FEW_TASKS}”: fewer than {r.min_n} finished tasks, so the range is wide and the numbers can still change a lot.</p>
+        <p className="mt-2 text-meta text-zinc-500">“{FEW_TASKS}”: fewer than {r.min_n} finished tasks, so the range is wide and the numbers can still change a lot.</p>
       )}
     </div>
   );
@@ -248,11 +248,11 @@ export const PerformancePanel: React.FC<{
       <div className="flex flex-wrap items-start gap-2">
         <Gauge size={16} className="mt-0.5 shrink-0 text-sky-400" aria-hidden="true" />
         <div className="min-w-0 flex-1">
-          <h3 id={ids.title} className="text-sm font-semibold text-zinc-100">
+          <h3 id={ids.title} className="text-ui font-semibold text-zinc-100">
             Performance
           </h3>
-          <p className="mt-0.5 text-xs text-zinc-400">How often each bot’s finished work ends Verified, and what it takes.</p>
-          <p className="mt-0.5 text-[11px] text-zinc-500" data-report-only>
+          <p className="mt-0.5 text-meta text-zinc-400">How often each bot’s finished work ends Verified, and what it takes.</p>
+          <p className="mt-0.5 text-meta text-zinc-500" data-report-only>
             {REPORT_ONLY_TEXT}
           </p>
         </div>
@@ -266,7 +266,7 @@ export const PerformancePanel: React.FC<{
               type="button"
               aria-pressed={by === v}
               onClick={() => setBy(v)}
-              className={`min-h-[40px] sm:min-h-[28px] px-3 rounded-md text-xs font-medium ${focusRing} ${by === v ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-400 hover:text-zinc-200'}`}
+              className={`min-h-[40px] sm:min-h-[28px] px-3 rounded-md text-meta font-medium ${focusRing} ${by === v ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-400 hover:text-zinc-200'}`}
             >
               {v === 'bot' ? 'By bot' : 'By model'}
             </button>

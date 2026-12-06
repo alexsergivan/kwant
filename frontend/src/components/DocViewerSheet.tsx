@@ -6,7 +6,7 @@ import { DocMark } from './DocMark';
 import { sheetShown } from '../pwa';
 
 const focusRing = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400';
-const secondaryBtn = `inline-flex items-center justify-center gap-1.5 px-3 rounded-lg text-xs font-medium text-zinc-200 border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 disabled:opacity-40 disabled:pointer-events-none ${focusRing}`;
+const secondaryBtn = `inline-flex items-center justify-center gap-1.5 px-3 rounded-lg text-meta font-medium text-zinc-200 border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 disabled:opacity-40 disabled:pointer-events-none ${focusRing}`;
 
 export interface DocViewerOpen {
   space: string;
@@ -125,19 +125,19 @@ export const DocViewerSheet: React.FC<{ open: DocViewerOpen; onClose: () => void
               {quote}
             </mark>
           </div>
-          <p className="mt-3 text-xs text-zinc-500" data-viewer-no-route>
+          <p className="mt-3 text-meta text-zinc-500" data-viewer-no-route>
             Only the quoted words are shown here for now. The rest of the page opens after the next update.
           </p>
         </>
       ) : (
-        <p className="text-sm text-zinc-400" data-viewer-no-route>
+        <p className="text-ui text-zinc-400" data-viewer-no-route>
           This file’s text opens here after the next update. Bots can already read and quote it.
         </p>
       );
     if (data === 'failed')
       return (
-        <p className="flex flex-wrap items-center gap-2 text-sm text-zinc-300" role="status">
-          <AlertTriangle size={14} className="text-amber-300" aria-hidden="true" />
+        <p className="flex flex-wrap items-center gap-2 text-ui text-zinc-300" role="status">
+          <AlertTriangle size={14} className="text-warn" aria-hidden="true" />
           Couldn’t open this page.
           <button type="button" className={`${secondaryBtn} h-8`} onClick={() => setSeq((n) => n + 1)}>
             <RotateCw size={12} aria-hidden="true" /> Try again
@@ -146,7 +146,7 @@ export const DocViewerSheet: React.FC<{ open: DocViewerOpen; onClose: () => void
       );
     return (
       <>
-        {data.cut_before && <p className="mb-3 text-xs text-zinc-500">Earlier text on this page isn’t shown here. Bots still read all of it.</p>}
+        {data.cut_before && <p className="mb-3 text-meta text-zinc-500">Earlier text on this page isn’t shown here. Bots still read all of it.</p>}
         <div className="whitespace-pre-wrap break-words" data-viewer-text>
           {data.text_before}
           {data.match && (
@@ -160,14 +160,14 @@ export const DocViewerSheet: React.FC<{ open: DocViewerOpen; onClose: () => void
           )}
           {data.text_after}
         </div>
-        {data.cut_after && <p className="mt-3 text-xs text-zinc-500">Later text on this page isn’t shown here. Bots still read all of it.</p>}
+        {data.cut_after && <p className="mt-3 text-meta text-zinc-500">Later text on this page isn’t shown here. Bots still read all of it.</p>}
       </>
     );
   })();
 
   const sheet = (
     <div className="fixed inset-0 z-50 flex items-end sm:items-stretch sm:justify-end" data-doc-viewer>
-      <button type="button" aria-label="Close" tabIndex={-1} onClick={onClose} className="absolute inset-0 bg-black/50 cursor-default" />
+      <button type="button" aria-label="Close" tabIndex={-1} onClick={onClose} className="absolute inset-0 bg-scrim cursor-default" />
       <div
         ref={panelRef}
         role="dialog"
@@ -184,10 +184,10 @@ export const DocViewerSheet: React.FC<{ open: DocViewerOpen; onClose: () => void
         <div className="flex items-start gap-2.5 py-3 pl-5 pr-3 border-b border-zinc-800/80 bg-zinc-900/30">
           <DocMark name={file} size={28} />
           <div className="min-w-0 flex-1">
-            <h3 className="text-sm font-semibold text-zinc-100 truncate" title={file}>
+            <h3 className="text-ui font-semibold text-zinc-100 truncate" title={file}>
               {file}
             </h3>
-            <p id={subId} className="text-xs text-zinc-400">
+            <p id={subId} className="text-meta text-zinc-400">
               {sub}
             </p>
           </div>
@@ -203,8 +203,8 @@ export const DocViewerSheet: React.FC<{ open: DocViewerOpen; onClose: () => void
         </div>
 
         {quote && (gone || missing) ? (
-          <div className="flex items-start gap-2 px-5 py-2.5 border-b border-zinc-800 bg-amber-300/[.05] text-[13px] text-zinc-200 leading-relaxed" data-viewer-check={gone ? 'gone' : 'missing'}>
-            <AlertTriangle size={14} className="mt-[3px] shrink-0 text-amber-300" aria-hidden="true" />
+          <div className="flex items-start gap-2 px-5 py-2.5 border-b border-zinc-800 bg-warn/[.05] text-ui text-zinc-200 leading-relaxed" data-viewer-check={gone ? 'gone' : 'missing'}>
+            <AlertTriangle size={14} className="mt-[3px] shrink-0 text-warn" aria-hidden="true" />
             {gone ? (
               <p>{file} isn’t in this space’s documents any more.</p>
             ) : (
@@ -215,14 +215,14 @@ export const DocViewerSheet: React.FC<{ open: DocViewerOpen; onClose: () => void
           </div>
         ) : quote && open.check === 'ok' ? (
           <div className="flex flex-wrap items-center gap-2 px-5 py-2.5 border-b border-zinc-800" data-viewer-check="ok">
-            <span className="inline-flex items-center gap-1 h-[22px] px-2 rounded-full border border-teal-300/30 bg-teal-300/10 text-ok text-[11.5px] font-semibold">
+            <span className="inline-flex items-center gap-1 h-[22px] px-2 rounded-full border border-ok/30 bg-ok/10 text-ok text-meta font-semibold">
               <CircleCheck size={12} aria-hidden="true" />
               {pdf ? `Word for word on page ${quotePage}` : `Word for word in ${file}`}
             </span>
           </div>
         ) : null}
 
-        <div ref={bodyRef} className="flex-1 overflow-y-auto px-5 py-4 text-sm leading-6 text-zinc-300" data-viewer-body>
+        <div ref={bodyRef} className="flex-1 overflow-y-auto px-5 py-4 text-ui leading-6 text-zinc-300" data-viewer-body>
           {body}
         </div>
 

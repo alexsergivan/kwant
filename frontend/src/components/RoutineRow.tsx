@@ -55,7 +55,7 @@ export const RoutineRow: React.FC<RoutineRowProps> = ({ messageId, name, text, b
         >
           <Clock size={15} aria-hidden="true" className="mt-[3px] shrink-0 text-[var(--kw-muted)]" />
           <span className="flex min-w-0 flex-1 flex-col">
-            <span className="flex min-w-0 items-baseline gap-2 text-xs">
+            <span className="flex min-w-0 items-baseline gap-2 text-meta">
               <span className="min-w-0 truncate font-medium text-zinc-300" data-routine-label="">
                 {label}
               </span>
@@ -66,7 +66,7 @@ export const RoutineRow: React.FC<RoutineRowProps> = ({ messageId, name, text, b
               )}
             </span>
             {!open && line && (
-              <span className="mt-0.5 block min-w-0 truncate text-[13px] leading-5 text-[var(--kw-muted)]" data-routine-line="">
+              <span className="mt-0.5 block min-w-0 truncate text-ui leading-5 text-[var(--kw-muted)]" data-routine-line="">
                 {line}
               </span>
             )}
@@ -95,7 +95,7 @@ export const RoutineRow: React.FC<RoutineRowProps> = ({ messageId, name, text, b
           </button>
         )}
         </div>
-        <div id={bodyId} hidden={!open} data-routine-body="" className="px-3 pb-3 pl-[37px] text-sm leading-relaxed text-zinc-300 whitespace-pre-wrap break-words">
+        <div id={bodyId} hidden={!open} data-routine-body="" className="px-3 pb-3 pl-[37px] text-ui leading-relaxed text-zinc-300 whitespace-pre-wrap break-words">
           {open && (body ?? text)}
         </div>
       </div>

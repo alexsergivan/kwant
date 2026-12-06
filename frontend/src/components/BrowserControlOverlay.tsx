@@ -160,7 +160,7 @@ function ZoomStage({
       ref={stageRef}
       data-browser-stage
       aria-label={label}
-      className="relative flex-1 min-h-0 overflow-hidden bg-[#0a0719] select-none"
+      className="relative flex-1 min-h-0 overflow-hidden bg-canvas select-none"
       style={{ touchAction: 'none' }}
       onPointerDown={(e) => {
         if (e.pointerType === 'mouse' && e.button !== 0) return;
@@ -197,7 +197,7 @@ function ZoomStage({
             type="button"
             onPointerDown={(e) => e.stopPropagation()}
             onClick={() => setMode('box')}
-            className="inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-full bg-zinc-900/90 border border-zinc-700 text-sm text-zinc-100"
+            className="inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-full bg-zinc-900/90 border border-zinc-700 text-ui text-zinc-100"
           >
             <Puzzle size={14} aria-hidden="true" /> Puzzle
           </button>
@@ -207,7 +207,7 @@ function ZoomStage({
             type="button"
             onPointerDown={(e) => e.stopPropagation()}
             onClick={() => setMode('fit')}
-            className="inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-full bg-zinc-900/90 border border-zinc-700 text-sm text-zinc-100"
+            className="inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-full bg-zinc-900/90 border border-zinc-700 text-ui text-zinc-100"
           >
             <Maximize size={14} aria-hidden="true" /> Whole page
           </button>
@@ -469,13 +469,13 @@ export const BrowserControlOverlay: React.FC<BrowserControlOverlayProps> = ({
       aria-modal="true"
       aria-label={`${botName}'s browser`}
       data-browser-fullscreen
-      className="fixed inset-0 z-[70] flex flex-col bg-[#0a0719] text-zinc-100"
+      className="fixed inset-0 z-[70] flex flex-col bg-canvas text-zinc-100"
       style={{ paddingLeft: 'env(safe-area-inset-left)', paddingRight: 'env(safe-area-inset-right)' }}
     >
-      <div ref={barRef} className="shrink-0 bg-[#0e0a21] border-b border-ink/[0.07]" style={{ paddingTop: 'env(safe-area-inset-top)' }}>
+      <div ref={barRef} className="shrink-0 bg-sunken border-b border-ink/[0.07]" style={{ paddingTop: 'env(safe-area-inset-top)' }}>
         <div className="h-12 px-2 flex items-center gap-2">
           <span className={`shrink-0 w-2 h-2 rounded-full bg-control ${busy ? 'animate-pulse motion-reduce:animate-none' : ''}`} aria-hidden="true" />
-          <span className="flex-1 min-w-0 truncate font-mono text-xs text-zinc-300" title={pageUrl}>
+          <span className="flex-1 min-w-0 truncate font-mono text-meta text-zinc-300" title={pageUrl}>
             {domain}
           </span>
           <button
@@ -494,8 +494,8 @@ export const BrowserControlOverlay: React.FC<BrowserControlOverlayProps> = ({
               handBack();
             }}
             data-primary={step || handBackQuiet ? undefined : true}
-            className={`shrink-0 inline-flex items-center gap-1.5 h-11 px-3 rounded-[10px] text-sm font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 ${
-              step || handBackQuiet ? 'bg-[rgb(44_37_82/0.8)] border border-[#3f3868] text-[#ecebfa] hover:bg-[#2c2552]' : 'bg-[#6c58e0] hover:bg-[#5845bd] text-white'
+            className={`shrink-0 inline-flex items-center gap-1.5 h-11 px-3 rounded-[10px] text-ui font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 ${
+              step || handBackQuiet ? 'bg-overlay border border-zinc-700 text-sky-100 hover:bg-zinc-800' : 'bg-sky-600 hover:bg-sky-700 text-white'
             }`}
           >
             <Hand size={15} aria-hidden="true" /> Hand back
@@ -505,7 +505,7 @@ export const BrowserControlOverlay: React.FC<BrowserControlOverlayProps> = ({
           <p
             role="status"
             aria-live="polite"
-            className={`px-3 pb-2 text-[13px] leading-[18px] ${solved ? 'text-teal-300' : error || stepError ? 'text-rose-300' : 'text-amber-300'}`}
+            className={`px-3 pb-2 text-ui leading-[18px] ${solved ? 'text-ok' : error || stepError ? 'text-bad' : 'text-warn'}`}
           >
             {solved ? (
               <span className="inline-flex items-center gap-1.5">
@@ -518,8 +518,8 @@ export const BrowserControlOverlay: React.FC<BrowserControlOverlayProps> = ({
             )}
           </p>
         ) : step ? (
-          <div className="min-h-[52px] pl-3 pr-2 pb-2 flex items-center gap-2 text-[13px] leading-[18px]">
-            <span role="status" aria-live="polite" className="flex-1 min-w-0 truncate font-semibold text-amber-300">
+          <div className="min-h-[52px] pl-3 pr-2 pb-2 flex items-center gap-2 text-ui leading-[18px]">
+            <span role="status" aria-live="polite" className="flex-1 min-w-0 truncate font-semibold text-warn">
               @{botName} {step.need}
             </span>
             <button
@@ -527,7 +527,7 @@ export const BrowserControlOverlay: React.FC<BrowserControlOverlayProps> = ({
               onClick={answerStep}
               disabled={stepBusy}
               data-primary
-              className="shrink-0 inline-flex items-center gap-1.5 h-11 px-[14px] rounded-[12px] bg-[#6c58e0] hover:bg-[#5845bd] text-white text-[15px] font-semibold disabled:opacity-60 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-300"
+              className="shrink-0 inline-flex items-center gap-1.5 h-11 px-[14px] rounded-[12px] bg-sky-600 hover:bg-sky-700 text-white text-body font-semibold disabled:opacity-60 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-300"
             >
               {stepBusy ? <Loader2 size={14} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <CheckCircle2 size={14} aria-hidden="true" />}
               {step.doneLabel}
@@ -628,7 +628,7 @@ export const BrowserControlOverlay: React.FC<BrowserControlOverlayProps> = ({
           }
         }}
         className="fixed left-0 bottom-0 w-px h-px opacity-0"
-        style={{ fontSize: 16 }}
+        style={{ fontSize: 'var(--kw-fs-body)' }}
       />
     </div>,
     document.body
@@ -675,7 +675,7 @@ function PinchHint({ show, onGone }: { show: boolean; onGone?: (shown: boolean) 
     <div
       role="status"
       data-pinch-hint
-      className={`absolute left-1/2 -translate-x-1/2 bottom-4 h-10 px-4 inline-flex items-center gap-2 whitespace-nowrap rounded-full bg-[#231d4b] text-[13px] leading-4 text-[#ecebfa] pointer-events-none transition-opacity duration-[160ms] motion-reduce:transition-none ${
+      className={`absolute left-1/2 -translate-x-1/2 bottom-4 h-10 px-4 inline-flex items-center gap-2 whitespace-nowrap rounded-full bg-overlay text-ui leading-4 text-sky-100 pointer-events-none transition-opacity duration-[160ms] motion-reduce:transition-none ${
         state === 'fading' ? 'opacity-0' : 'opacity-100'
       }`}
       style={{ marginBottom: 'env(safe-area-inset-bottom)' }}
