@@ -1829,6 +1829,8 @@ async fn restart(state: &AppState, d: Delegation, retried: bool, after_restart: 
     let (Ok(Some(lead)), Ok(Some(specialist))) =
         (state.db.get_kwant(&d.lead_kwant_id).await, state.db.get_kwant(&d.specialist_kwant_id).await)
     else {
+        // Its report follows, so it holds the hand-off while its parked tasks move on (see [`Releasing`])
+        let releasing = Releasing::hold(&d.id);
         if state.db.finish_delegation(&d.id, "failed", Some("the bot no longer exists"), None).await.unwrap_or(false) {
             if let Ok(Some(done)) = state.db.get_delegation(&d.id).await {
                 let specialist = name_of(state, &done.specialist_kwant_id).await;
@@ -1842,6 +1844,8 @@ async fn restart(state: &AppState, d: Delegation, retried: bool, after_restart: 
                 )
                 .await;
                 emit_delegation(state, &done);
+                release_dependents(state, &done.id).await;
+                drop(releasing);
                 spawn_report_to_lead(state, done);
             }
         }

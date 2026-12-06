@@ -6,6 +6,12 @@ app ship from `main`, so changes under **Unreleased** are already on `main` but 
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased (0.11.1)
+
+### Fixed
+- Telegram setup says what to do when the token check fails: how many seconds Telegram asks you to wait, to copy the whole token again from BotFather, or to check this computer's connection. When Telegram itself answers with an error, it no longer says your connection is the problem
+- When you've blocked your kwant bot in Telegram, the Telegram card now says so, and how to fix it: open the bot and tap Restart
+
 ## Unreleased
 
 ### Changed
