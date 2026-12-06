@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Added
+- A status bar along the bottom of the desktop window: the bot, its model, what it's doing, and while it replies its tools, speed, tokens, how full its context is, the cost and the running time. Click it or press Enter for the details; Esc closes them, and each device remembers which you like. Engines that don't report numbers (Codex CLI, Grok CLI) show the model, what the bot is doing and the time. "Update available" now sits at the right of the bar instead of across the top of the window (#1608)
+
 ## [Mac 0.11.1] - 2026-12-06
 
 kwant 0.11.1: about a quarter fewer tokens in a bot's first message and renaming a conversation.
