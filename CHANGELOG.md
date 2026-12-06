@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Changed
+- Chat: the message box floats over the conversation as one frosted card, with 16 px text. With the Panel open on desktop, Hide chat (in the Panel's header) gives it the whole width while you keep typing; the newest reply peeks above the box, and each space remembers the choice. A reply's "Used N tools" list, its reasoning and its Details stay folded unless Settings › Appearance › Show more detail is on (a list with a failed or denied tool starts open) (#1642)
+
 ## [Mac 0.11.1] - 2026-12-06
 
 kwant 0.11.1: about a quarter fewer tokens in a bot's first message and renaming a conversation.

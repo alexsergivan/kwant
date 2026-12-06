@@ -2,6 +2,7 @@ import React from 'react';
 import { CheckCircle2, AlertCircle, Ban, ShieldCheck, ChevronRight, Wrench } from 'lucide-react';
 import { RecordedToolCall, formatArgs, humanizeToolName, parseToolCalls } from '../mcp';
 import { noteCallTitle } from '../toolLabel';
+import { useMoreDetail } from '../moreDetail';
 
 const STATUS: Record<string, { icon: React.ReactNode; label: string; cls: string }> = {
   ok: { icon: <CheckCircle2 size={12} />, label: 'Done', cls: 'text-ok' },
@@ -10,7 +11,7 @@ const STATUS: Record<string, { icon: React.ReactNode; label: string; cls: string
   denied: { icon: <Ban size={12} />, label: 'Denied', cls: 'text-zinc-400' },
 };
 
-const ToolCallRow: React.FC<{ call: RecordedToolCall }> = ({ call }) => {
+const ToolCallRow: React.FC<{ call: RecordedToolCall; open: boolean }> = ({ call, open }) => {
   const status = STATUS[call.status ?? ''] ?? { icon: <Wrench size={12} />, label: call.status ?? '', cls: 'text-zinc-400' };
   const args = formatArgs(call.arguments);
   const hasDetail = !!args || !!call.result;
@@ -40,7 +41,8 @@ const ToolCallRow: React.FC<{ call: RecordedToolCall }> = ({ call }) => {
   if (!hasDetail) return <li className="flex items-center gap-2 px-3 py-1.5 text-meta">{head}</li>;
   return (
     <li>
-      <details className="group">
+      {/* C1: starts open with Show more detail; after that the person's own toggle holds (React sets `open` once). */}
+      <details className="group" open={open || undefined}>
         <summary className="flex items-center gap-2 px-3 py-1.5 text-meta cursor-pointer list-none hover:bg-zinc-900/60 [&::-webkit-details-marker]:hidden">
           {head}
         </summary>
@@ -66,18 +68,35 @@ const ToolCallRow: React.FC<{ call: RecordedToolCall }> = ({ call }) => {
 /** The MCP tools a reply used, recorded in the message's `tool_calls`. */
 export const ToolCallsList: React.FC<{ raw: unknown }> = ({ raw }) => {
   const calls = parseToolCalls(raw);
+  // Read once per list: the rows start the way the setting was when they appeared.
+  const more = useMoreDetail();
+  const [startOpen] = React.useState(more);
   if (calls.length === 0) return null;
+  // Mira M1: the list itself folds to its one header line at the default. A failed or denied call is never hidden
+  // behind the fold, so that list starts open.
+  const anyProblem = calls.some((c) => c.status === 'error' || c.status === 'denied');
   return (
-    <div className="mt-2 w-full max-w-2xl rounded-xl border border-zinc-800 bg-zinc-950/50 overflow-hidden">
-      <p className="flex items-center gap-1.5 px-3 pt-2 pb-1 text-meta font-medium text-zinc-500">
-        <Wrench size={11} className="text-sky-400/80" />
-        Used {calls.length} {calls.length === 1 ? 'tool' : 'tools'}
-      </p>
-      <ul className="divide-y divide-zinc-800/70">
+    <details
+      className="group/list mt-2 w-full max-w-2xl rounded-xl border border-zinc-800 bg-zinc-950/50 overflow-hidden"
+      open={startOpen || anyProblem || undefined}
+      data-tool-calls=""
+    >
+      <summary className="flex items-center gap-2 px-3 py-1.5 min-h-11 sm:min-h-0 text-meta text-zinc-400 cursor-pointer list-none hover:bg-zinc-900/60 [&::-webkit-details-marker]:hidden focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-sky-400">
+        <Wrench size={11} className="text-sky-400/80" aria-hidden="true" />
+        <span className="font-medium">
+          Used {calls.length} {calls.length === 1 ? 'tool' : 'tools'}
+        </span>
+        <ChevronRight
+          size={12}
+          aria-hidden="true"
+          className="ml-auto transition-transform duration-150 motion-reduce:transition-none group-open/list:rotate-90"
+        />
+      </summary>
+      <ul className="divide-y divide-zinc-800/70 border-t border-zinc-800/70">
         {calls.map((call, i) => (
-          <ToolCallRow key={call.id ?? i} call={call} />
+          <ToolCallRow key={call.id ?? i} call={call} open={startOpen} />
         ))}
       </ul>
-    </div>
+    </details>
   );
 };
