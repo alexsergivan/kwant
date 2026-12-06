@@ -133,7 +133,8 @@ test('the tab row is a segmented control in sentence case with plain counts', as
   assert.ok(list.classList.contains('kw-dv-tabs'));
   assert.equal(list.getAttribute('aria-label'), 'Dev desk');
   const tabs = [...list.querySelectorAll('[role="tab"]')];
-  assert.deepEqual(tabs.map((t) => t.dataset.devTab), ['landed', 'reviews', 'building']);
+  // Map is main's tab (#1632), shown while dev mode is on and the server has the map route.
+  assert.deepEqual(tabs.map((t) => t.dataset.devTab), ['landed', 'reviews', 'building', 'map']);
   for (const t of tabs) {
     const label = t.childNodes[0].textContent;
     assert.match(label, /^[A-Z][a-z ]+$/, `${label}: sentence case`);
@@ -151,7 +152,7 @@ test('the tab row is a segmented control in sentence case with plain counts', as
   tabs[0].focus();
   tabs[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
   await settle();
-  assert.equal(tabs[2].getAttribute('aria-selected'), 'true');
+  assert.equal(tabs[tabs.length - 1].getAttribute('aria-selected'), 'true');
 });
 
 test('the header is one quiet line and Refresh is an A2 quiet button', async () => {
