@@ -1662,10 +1662,36 @@ mod tests {
 
     #[test]
     fn approval_words_and_notes() {
-        for yes in ["Approve", "approve", "✓ Approve", "@TL1 approved!", "yes", "OK.", "looks good", "go ahead"] {
+        for yes in [
+            "Approve",
+            "approve",
+            "✓ Approve",
+            "@TL1 approved!",
+            "yes",
+            "OK.",
+            "looks good",
+            "go ahead",
+            // The chat's own Approve reply (frontend/src/approvalAsk.ts APPROVE_TEXT)
+            "Approved, go ahead.",
+            "approve it",
+            "Approved, thanks",
+            "Approve the plan, thank you!",
+        ] {
             assert!(approves(yes), "{yes}");
         }
         for no in ["Ask for changes", "Use the new API", "no", "not yet, approve it later", "I don't approve"] {
+            assert!(!approves(no), "{no}");
+        }
+        // stage-gate-approve-exact: an approval with a condition or a change after it asks for
+        // changes (settle() keeps the whole answer as the note), so the condition isn't lost.
+        for no in [
+            "approve only if you add tests",
+            "Approve, but rename the table first",
+            "approved, but add tests",
+            "approve it once the tests pass",
+            "Approves",
+            "approve\nand add tests",
+        ] {
             assert!(!approves(no), "{no}");
         }
     }
