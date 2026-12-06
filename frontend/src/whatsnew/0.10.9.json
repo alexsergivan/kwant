@@ -1,0 +1,39 @@
+{
+  "version": "0.10.9",
+  "date": "2026-12-04",
+  "highlights": [
+    {
+      "id": "own-model-server",
+      "title": "Run kwant on your own model server",
+      "text": "Pick one to start now has Use your own model server, with llama.cpp and vLLM filled in next to LM Studio, so kwant can start with no cloud account.",
+      "image": null,
+      "open": null
+    },
+    {
+      "id": "dictation-local",
+      "title": "Dictation without an OpenAI key",
+      "text": "The mic can install Whisper, a small speech model, on kwant’s computer. You see the words while you speak, and recordings never leave that computer.",
+      "image": null,
+      "open": null
+    },
+    {
+      "id": "dev-map",
+      "title": "A map of each project on the Dev desk",
+      "text": "With Dev mode on, the new Map tab shows the repo's parts in plain words, how they connect, which ones touch money, production or secrets, and which bots work where.",
+      "image": null,
+      "open": null
+    },
+    {
+      "id": "pocket-share",
+      "title": "A Share sheet for pocket apps",
+      "text": "Share on a pocket app’s card opens its QR code, the join link and an invite message you can edit and copy. Try as a guest shows the guest page without joining.",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": [
+    "On a two-path Framework such as BMad Method, the lead now picks All steps or Fewer steps when a change starts.",
+    "Imported pocket apps now tell guests they came from an app file the host added, instead of naming whoever wrote the file",
+    "The pre-push card now marks a semgrep error that holds the push, instead of saying it doesn't block"
+  ]
+}

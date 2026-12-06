@@ -15,7 +15,7 @@ export function shortList(text: string): string[] | null {
   return parts.length >= 2 ? parts : null;
 }
 
-const ROLE_TINT: Partial<Record<ColumnRole, string>> = { pros: 'text-ok', cons: 'text-rose-300' };
+const ROLE_TINT: Partial<Record<ColumnRole, string>> = { pros: 'text-ok', cons: 'text-bad' };
 
 /** S2: the small holo Pick sticker (spec §1, tilt +3), the same in the table and on the phone card. Not interactive. */
 const PickSticker: React.FC<{ reason: string | null }> = ({ reason }) => (
@@ -75,7 +75,7 @@ export const Comparison: React.FC<RendererProps<ComparisonBlock>> = ({ block, re
       {/* 640 px and up: the reply's table with header sort buttons. */}
       <div className="my-3.5 hidden sm:block">
         <div className="overflow-x-auto rounded-xl border border-zinc-700/60 bg-zinc-900/60 shadow-[var(--kws-shadow)]">
-          <table className="w-full text-left border-collapse text-xs font-sans">
+          <table className="w-full text-left border-collapse text-meta font-sans">
             <thead className="bg-zinc-800/70 text-zinc-100 border-b border-zinc-700/60 font-medium">
               <tr>
                 {block.columns.map((col, j) => {
@@ -86,7 +86,7 @@ export const Comparison: React.FC<RendererProps<ComparisonBlock>> = ({ block, re
                       key={col.key}
                       scope="col"
                       aria-sort={dir ?? 'none'}
-                      className="relative px-3.5 py-2.5 text-xs font-semibold text-zinc-200 whitespace-nowrap"
+                      className="relative px-3.5 py-2.5 text-meta font-semibold text-zinc-200 whitespace-nowrap"
                     >
                       <button
                         type="button"
@@ -120,7 +120,7 @@ export const Comparison: React.FC<RendererProps<ComparisonBlock>> = ({ block, re
                     {block.columns.map((col, j) => (
                       <td
                         key={col.key}
-                        className={`px-3.5 py-2.5 text-xs text-zinc-300 leading-relaxed align-top ${picked && j === 0 ? 'shadow-[inset_2px_0_0_0_theme(colors.sky.400)]' : ''} ${j === block.columns.length - 1 ? 'relative' : ''}`}
+                        className={`px-3.5 py-2.5 text-meta text-zinc-300 leading-relaxed align-top ${picked && j === 0 ? 'shadow-[inset_2px_0_0_0_theme(colors.sky.400)]' : ''} ${j === block.columns.length - 1 ? 'relative' : ''}`}
                       >
                         {j === block.columns.length - 1 && (
                           // Over the cell's corner, shown on row hover or focus: the table keeps its size.
@@ -159,7 +159,7 @@ export const Comparison: React.FC<RendererProps<ComparisonBlock>> = ({ block, re
       {/* Below 640 px: one card per row, label: value pairs, nothing clipped. */}
       <div className="my-3.5 space-y-2 sm:hidden">
         <div className="flex items-center gap-2">
-          <label htmlFor={`${uid}-sort`} className="shrink-0 text-[11px] text-zinc-400">
+          <label htmlFor={`${uid}-sort`} className="shrink-0 text-meta text-zinc-400">
             Sort by
           </label>
           <select
@@ -169,7 +169,7 @@ export const Comparison: React.FC<RendererProps<ComparisonBlock>> = ({ block, re
               const [c, d] = e.target.value.split(':');
               applySort(e.target.value ? { col: Number(c), dir: d as Sort['dir'] } : null);
             }}
-            className="h-8 min-w-0 flex-1 truncate rounded-lg border border-zinc-800 bg-zinc-900 px-2 text-xs text-zinc-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/70"
+            className="h-8 min-w-0 flex-1 truncate rounded-lg border border-zinc-800 bg-zinc-900 px-2 text-meta text-zinc-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/70"
           >
             <option value="">Reply order</option>
             {block.columns.map((col, j) => (
@@ -192,7 +192,7 @@ export const Comparison: React.FC<RendererProps<ComparisonBlock>> = ({ block, re
               <li
                 key={row.id}
                 data-pick={picked ? '' : undefined}
-                className={`relative rounded-xl border px-3 py-2.5 text-xs ${picked ? 'border-sky-500/40 bg-sky-500/[0.07]' : 'border-zinc-800 bg-zinc-900/60'}`}
+                className={`relative rounded-xl border px-3 py-2.5 text-meta ${picked ? 'border-sky-500/40 bg-sky-500/[0.07]' : 'border-zinc-800 bg-zinc-900/60'}`}
               >
                 {picked && (
                   // The wrapper places it (spec S2: top -8, right -6); .kw-sticker keeps its own position: relative.
@@ -200,7 +200,7 @@ export const Comparison: React.FC<RendererProps<ComparisonBlock>> = ({ block, re
                     <PickSticker reason={block.highlight_reason} />
                   </span>
                 )}
-                <div className={`text-[13px] font-semibold leading-snug text-zinc-100 [overflow-wrap:anywhere] ${picked ? 'pr-16' : ''}`}>
+                <div className={`text-ui font-semibold leading-snug text-zinc-100 [overflow-wrap:anywhere] ${picked ? 'pr-16' : ''}`}>
                   {body[i][0]}
                 </div>
                 <dl className="mt-1.5 grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-x-3 gap-y-1">
@@ -216,7 +216,7 @@ export const Comparison: React.FC<RendererProps<ComparisonBlock>> = ({ block, re
                 <button
                   type="button"
                   onClick={() => askRow(i)}
-                  className="-mx-1 mt-1.5 flex items-center gap-1.5 rounded-md px-1 py-1 text-[11px] text-zinc-400 hover:text-zinc-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/70"
+                  className="-mx-1 mt-1.5 flex items-center gap-1.5 rounded-md px-1 py-1 text-meta text-zinc-400 hover:text-zinc-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/70"
                 >
                   <MessageSquare size={12} aria-hidden="true" />
                   Ask about this

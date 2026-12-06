@@ -13,6 +13,7 @@ pub(crate) mod helper_process;
 pub mod import;
 pub mod kits;
 pub mod kwant_manual;
+pub mod mail;
 pub mod mcp;
 pub mod parallel;
 pub mod pocket;
@@ -27,6 +28,7 @@ pub mod setup;
 pub mod server;
 pub mod teams;
 pub mod tools;
+pub mod whisper;
 pub mod zombie;
 
 /// tests/support/skip.rs, once for the whole lib: a missing test precondition skips locally and fails in CI.

@@ -17,7 +17,7 @@ test('the queued tab chip is zinc, not amber', () => {
   assert.match(html, /Queued · #2/);
   assert.match(html, /text-zinc-300 bg-zinc-800\/60 border-zinc-600/);
   assert.doesNotMatch(html, /amber/);
-  assert.match(m.badge({ kind: 'waiting', label: 'Waiting for you' }), /text-amber-300/, 'waiting on you stays amber');
+  assert.match(m.badge({ kind: 'waiting', label: 'Waiting for you' }), /text-warn/, 'waiting on you stays amber');
 });
 
 test('the phone header dot: grey when queued, amber when waiting on you', () => {

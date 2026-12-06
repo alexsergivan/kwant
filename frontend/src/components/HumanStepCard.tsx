@@ -89,7 +89,7 @@ export const HumanStepCard: React.FC<HumanStepCardProps> = ({ meta, messageId, k
         <MinusCircle size={13} className="shrink-0" aria-hidden="true" /> This step is closed.
       </span>
     ) : waiting ? (
-      <span className="inline-flex items-center gap-1.5 text-amber-300">
+      <span className="inline-flex items-center gap-1.5 text-warn">
         <Clock size={13} className="shrink-0" aria-hidden="true" /> {kwantName} is paused and waiting for you.
       </span>
     ) : captcha ? (
@@ -104,7 +104,7 @@ export const HumanStepCard: React.FC<HumanStepCardProps> = ({ meta, messageId, k
       </span>
     );
 
-  const focusRing = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400';
+  const focusRing = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-warn';
 
   return (
     <section
@@ -113,23 +113,23 @@ export const HumanStepCard: React.FC<HumanStepCardProps> = ({ meta, messageId, k
       className={`flex items-start gap-3.5 w-full max-w-5xl rounded-xl ${flash ? 'kw-flash' : ''}`}
     >
       <ModernAvatar role={kwantName} name={kwantName} size={34} kwantId={kwantId} />
-      <div className={`flex-1 min-w-0 max-w-2xl rounded-2xl rounded-tl-sm border bg-zinc-900/60 shadow-sm ${open ? 'border-amber-500/40' : 'border-zinc-800'}`}>
+      <div className={`flex-1 min-w-0 max-w-2xl rounded-2xl rounded-tl-sm border bg-zinc-900/60 shadow-sm ${open ? 'border-warn/40' : 'border-zinc-800'}`}>
         <div className="px-4 pt-3 pb-2 space-y-1">
           {/* One run of text, so on a phone it wraps like a sentence instead of into columns.
               Once the step is closed it says what was asked, quietly, and the footer says what happened. */}
-          <p data-hs-meta="" className={`text-[11px] font-medium leading-snug break-words ${open ? 'text-zinc-400' : 'text-zinc-500'}`}>
-            <Hand size={12} className={`shrink-0 inline-block align-[-2px] mr-1.5 ${open ? 'text-amber-300' : 'text-zinc-500'}`} aria-hidden="true" />
+          <p data-hs-meta="" className={`text-meta font-medium leading-snug break-words ${open ? 'text-zinc-400' : 'text-zinc-500'}`}>
+            <Hand size={12} className={`shrink-0 inline-block align-[-2px] mr-1.5 ${open ? 'text-warn' : 'text-zinc-500'}`} aria-hidden="true" />
             <span className={open ? 'text-zinc-200' : 'text-zinc-400'}>{kwantName}</span>
             {tools ? (open ? ' needs you in Tools' : ' asked for you in Tools') : open ? ' needs you in the browser' : ' asked for you in the browser'}
             {view.source === 'auto' && !tools && ' · spotted automatically'}
           </p>
           {/* Closed: the step's name, quieter, so it reads (and is announced) as done, not as an ask (22v). */}
-          <h3 id={headingId} className={`text-sm font-semibold ${open ? 'text-zinc-100' : 'text-zinc-300'}`}>
+          <h3 id={headingId} className={`text-ui font-semibold ${open ? 'text-zinc-100' : 'text-zinc-300'}`}>
             {open ? (tools ? toolsHeading(kwantName) : text.heading) : text.closedHeading}
           </h3>
-          {view.reason && <p className="text-sm text-zinc-300 whitespace-pre-wrap break-words leading-snug">{view.reason}</p>}
+          {view.reason && <p className="text-ui text-zinc-300 whitespace-pre-wrap break-words leading-snug">{view.reason}</p>}
           {domain && (
-            <p className="inline-flex items-center gap-1.5 text-xs text-zinc-400">
+            <p className="inline-flex items-center gap-1.5 text-meta text-zinc-400">
               <Globe size={12} className="shrink-0" aria-hidden="true" />
               <span className="font-mono text-zinc-200">{domain}</span>
             </p>
@@ -142,7 +142,7 @@ export const HumanStepCard: React.FC<HumanStepCardProps> = ({ meta, messageId, k
               <button
                 type="button"
                 onClick={() => onOpenBrowser(view.sandbox_target, true, view.page_key ?? view.sandbox_target)}
-                className={`inline-flex items-center justify-center gap-2 min-h-[48px] sm:min-h-[38px] px-4 py-2 rounded-xl text-base sm:text-sm font-semibold bg-amber-400 text-zinc-950 hover:bg-amber-300 ${focusRing}`}
+                className={`inline-flex items-center justify-center gap-2 min-h-[48px] sm:min-h-[38px] px-4 py-2 rounded-xl text-body sm:text-ui font-semibold bg-warn-soft text-warn hover:bg-warn/25 ${focusRing}`}
               >
                 <Puzzle size={16} className="shrink-0" aria-hidden="true" /> Solve it
               </button>
@@ -152,7 +152,7 @@ export const HumanStepCard: React.FC<HumanStepCardProps> = ({ meta, messageId, k
                 type="button"
                 data-open-tools=""
                 onClick={() => onOpenTools(tools.serverId, tools.server)}
-                className={`inline-flex items-center justify-center gap-2 min-h-[48px] sm:min-h-[38px] px-4 py-2 rounded-xl text-base sm:text-sm font-semibold bg-amber-400 text-zinc-950 hover:bg-amber-300 ${focusRing}`}
+                className={`inline-flex items-center justify-center gap-2 min-h-[48px] sm:min-h-[38px] px-4 py-2 rounded-xl text-body sm:text-ui font-semibold bg-warn-soft text-warn hover:bg-warn/25 ${focusRing}`}
               >
                 <Plug size={16} className="shrink-0" aria-hidden="true" /> Open Tools
               </button>
@@ -161,7 +161,7 @@ export const HumanStepCard: React.FC<HumanStepCardProps> = ({ meta, messageId, k
               <button
                 type="button"
                 onClick={() => onOpenBrowser(view.sandbox_target, true, view.page_key ?? view.sandbox_target)}
-                className={`inline-flex items-center justify-center gap-2 min-h-[48px] sm:min-h-[38px] px-4 py-2 rounded-xl text-base sm:text-sm font-semibold bg-amber-400 text-zinc-950 hover:bg-amber-300 ${focusRing}`}
+                className={`inline-flex items-center justify-center gap-2 min-h-[48px] sm:min-h-[38px] px-4 py-2 rounded-xl text-body sm:text-ui font-semibold bg-warn-soft text-warn hover:bg-warn/25 ${focusRing}`}
               >
                 <MonitorPlay size={16} className="shrink-0" aria-hidden="true" /> Open browser
               </button>
@@ -170,10 +170,10 @@ export const HumanStepCard: React.FC<HumanStepCardProps> = ({ meta, messageId, k
               type="button"
               onClick={() => answer('done')}
               disabled={busy !== null}
-              className={`inline-flex items-center justify-center gap-1.5 min-h-[40px] sm:min-h-[34px] px-3 py-1.5 rounded-xl text-sm disabled:opacity-60 ${focusRing} ${
+              className={`inline-flex items-center justify-center gap-1.5 min-h-[40px] sm:min-h-[34px] px-3 py-1.5 rounded-xl text-ui disabled:opacity-60 ${focusRing} ${
                 hasMain
                   ? 'border bg-zinc-800/80 border-zinc-700 text-zinc-100 hover:bg-zinc-700 hover:border-zinc-600'
-                  : 'font-semibold bg-amber-400 text-zinc-950 hover:bg-amber-300'
+                  : 'font-semibold bg-warn-soft text-warn hover:bg-warn/25'
               }`}
             >
               {busy === 'done' ? <Loader2 size={14} className="shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <CheckCircle2 size={14} className="shrink-0" aria-hidden="true" />}
@@ -183,14 +183,14 @@ export const HumanStepCard: React.FC<HumanStepCardProps> = ({ meta, messageId, k
               type="button"
               onClick={() => answer('skip')}
               disabled={busy !== null}
-              className={`inline-flex items-center justify-center gap-1.5 min-h-[40px] sm:min-h-[34px] px-3 py-1.5 rounded-xl text-sm text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800 disabled:opacity-60 ${focusRing}`}
+              className={`inline-flex items-center justify-center gap-1.5 min-h-[40px] sm:min-h-[34px] px-3 py-1.5 rounded-xl text-ui text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800 disabled:opacity-60 ${focusRing}`}
             >
               {busy === 'skip' ? 'Skipping…' : 'Skip'}
             </button>
           </div>
         )}
 
-        <div className="px-4 pb-3 pt-0.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
+        <div className="px-4 pb-3 pt-0.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-meta">
           <p role="status" aria-live="polite" className="min-w-0">
             {line}
           </p>
@@ -199,7 +199,7 @@ export const HumanStepCard: React.FC<HumanStepCardProps> = ({ meta, messageId, k
           )}
           {open && !captcha && !tools && <p className="basis-full text-zinc-400">Open the browser and do it there, then press Done. What you type into fields there isn’t passed to {kwantName}.</p>}
           {error && (
-            <span role="alert" className="basis-full text-rose-300">
+            <span role="alert" className="basis-full text-bad">
               {error}
             </span>
           )}

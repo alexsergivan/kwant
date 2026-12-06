@@ -2,7 +2,7 @@
 // Stored per browser in localStorage; a missing or blocked storage just shows nothing.
 
 export const NEW_VERSION = '0.6.9';
-export type NewId = 'mention' | 'starters' | 'home-team' | 'home-assistant' | 'frameworks' | 'pocket-apps' | 'new-pocket-app';
+export type NewId = 'mention' | 'starters' | 'home-team' | 'home-assistant' | 'frameworks' | 'pocket-apps' | 'new-pocket-app' | 'dev-map';
 
 /** The release each sticker came in. A new id brings its own version, so the older ones stay seen. */
 const NEW_SINCE: Partial<Record<NewId, string>> = {
@@ -11,6 +11,7 @@ const NEW_SINCE: Partial<Record<NewId, string>> = {
   frameworks: '0.10.3',
   'pocket-apps': '0.10.3',
   'new-pocket-app': '0.10.3',
+  'dev-map': '0.10.9',
 };
 
 export interface KeyValueStore {

@@ -116,7 +116,11 @@ try {
   await page.keyboard.press('Escape');
   await page.waitForTimeout(300);
 
-  await page.getByRole('button', { name: /^New bot/ }).first().click();
+  // new-look-shell B1: one "+ New" menu per section; New bot is its Bot item
+  await page.getByRole('button', { name: /^New in Bots/ }).first().click();
+  await page.waitForTimeout(300);
+  await axeCheck('new-menu', 'the + New menu is open from Bots');
+  await page.getByRole('menuitem', { name: 'Bot', exact: true }).click();
   await page.waitForTimeout(500);
   await axeCheck('new-bot-modal', 'the New bot modal is open, background should be inert');
   await page.keyboard.press('Escape');
