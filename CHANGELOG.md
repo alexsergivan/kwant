@@ -11,6 +11,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 - `kwnt --help`, `kwnt serve --help` and `kwnt agents --help` say "kwant" and "bots" instead of "Kwants" and "kwants" (#1221)
 
+### Fixed
+- In the dark theme, pointing at the place picker ("This Mac" at the top of the Sidebar) no longer turns it white and hides its name. Its computer icon and its waiting count are easier to read too (#PR)
+
 ## [Mac 0.11.1] - 2026-12-06
 
 kwant 0.11.1: about a quarter fewer tokens in a bot's first message and renaming a conversation.
