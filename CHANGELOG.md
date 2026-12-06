@@ -8,8 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
-### Fixed
-- A very long error from a tool no longer slows down every other tool call while kwant checks it for repeats (#1741)
+### Changed
+- `kwnt --help`, `kwnt serve --help` and `kwnt agents --help` say "kwant" and "bots" instead of "Kwants" and "kwants" (#1221)
 
 ## [Mac 0.11.1] - 2026-12-06
 
