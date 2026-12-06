@@ -25,7 +25,7 @@ import { ChatView, ChatMessage, DiscussionState, RoutingState, QueuedState, Send
 import { DropPillHost } from './components/DropLayer';
 import { ReactResult, Reaction, optimisticReplyRef, reactionOf, saveReaction, senderLabel } from './reactReply';
 import { PhoneTabBar, type PhoneTabItem } from './components/PhoneTabBar';
-import { ThreadBar, ThreadHeader, ThreadPicker, type ThreadBarProps } from './components/ThreadBar';
+import { ThreadHeader, ThreadPicker, type ThreadBarProps } from './components/ThreadBar';
 import { DelegationCard } from './components/DelegationCard';
 import { ApprovalsOffBadge } from './components/ApprovalsSetting';
 import { APPROVALS_CHANGED_EVENT, approvalsOff } from './approvalMode';
@@ -186,6 +186,8 @@ import { askAction, asksHere, closedId, onlyLiveApproval, stripHasLiveApproval, 
 import { NeedsYouStrip } from './components/NeedsYouStrip';
 import { chainBudgetApi } from './chainBudget';
 import { needsYouRows, attentionRows } from './chatsTab';
+import { monitorRows, type MonitorRow } from './monitor';
+import { WorkingMonitor } from './components/WorkingMonitor';
 import { Space, eventsUrl, getCurrentSpace, pickInitialChat } from './spaces';
 import { canRunNow, isUsable } from './engines';
 import { useEngines } from './useEngines';
@@ -230,6 +232,8 @@ import { type GuideInfo, type GuideScreen, NO_GUIDE, fetchGuide, screenTarget, s
 import { latestWhatsNew } from './whatsNewContent';
 import { openWhatsNew, otherDialogOpen } from './whatsNewSheet';
 import type { FloorResolveOpts } from './dev/types';
+import type { FrameworkTeam } from './components/FrameworkSettings';
+import { stepsBody } from './stepsPath';
 
 // Kwant and Tools editors are their own chunks. They stay mounted (rendering nothing while closed),
 // so both load right after start-up and opening them never waits.
@@ -596,6 +600,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     onSpacesChanged();
   };
   const [isMcpOpen, setIsMcpOpen] = useState(false);
+  // B2c: goes up when Edit bot or the servers screen closes, so Panel › Tools loads this bot's switches again
+  const [toolsRefresh, setToolsRefresh] = useState(0);
   // Connections' "+ Add connection" opens Tools straight on adding a server.
   const [mcpStartAdding, setMcpStartAdding] = useState(false);
   // Add a tool opened from Apps & accounts' Find a tool, straight on that tool's form.
@@ -2336,7 +2342,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(
           threadId
-            ? { thread_id: threadId, prompt: text, sender_id: 'PlayerHero', attachment_ids, ...(reply_to_message_id ? { reply_to_message_id } : {}) }
+            ? { thread_id: threadId, prompt: text, sender_id: 'PlayerHero', attachment_ids, ...(reply_to_message_id ? { reply_to_message_id } : {}), ...stepsBody(opts.stepsPath) }
             : {
                 channel_id: isTargetChannel ? targetId : null,
                 kwant_id: !isTargetChannel ? targetId : null,
@@ -2345,6 +2351,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
                 sender_id: 'PlayerHero',
                 attachment_ids,
                 ...(reply_to_message_id ? { reply_to_message_id } : {}),
+                // steps-path-chip: "all" | "fewer" only when the person picked one; Lead picks sends nothing.
+                ...stepsBody(opts.stepsPath),
               },
         ),
       });
@@ -2941,6 +2949,15 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       }
     } catch (err) {
       return `Couldn't ${archived ? 'archive' : 'unarchive'} it: ${errText(err)}`;
+    }
+  };
+
+  const handleRenameThread = async (t: Thread, title: string): Promise<string | void> => {
+    try {
+      const next = await threadsApi.patch(t.id, { title });
+      setThreadsByKwant((prev) => ({ ...prev, [next.kwant_id]: upsertThread(prev[next.kwant_id], next) }));
+    } catch (err) {
+      return `Couldn't rename it: ${errText(err)}`;
     }
   };
 
@@ -4519,10 +4536,31 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         onRetry: () => loadThreads(currentKwant.id),
       }
     : null;
-  // Phone: the conversations live in the header's second line (ThreadPicker), not in a bar of their own
+  // new-look B2b: on desktop the conversations live in the Panel's Side tasks tab (the thread bar is gone);
+  // on a phone in the header's second line (ThreadPicker) until B3
+  const sideTasks = threadBarProps
+    ? { ...threadBarProps, onStop: (t: Thread) => handleStopThread(t), onArchive: (t: Thread, archived: boolean) => handleArchiveThread(t, archived) }
+    : null;
+  // new-look B2c: Panel › Tools, in a chat with one bot only (team tools are B2d's call)
+  const panelTools =
+    currentKwant && !currentTeam
+      ? {
+          kwantId: currentKwant.id,
+          botName: currentKwant.name,
+          avatar: currentKwant.avatar_sprite,
+          model: currentKwant.preferred_model,
+          approvalsOff: approvalsOff(currentKwant),
+          save: (id: string, ids: string[]) => saveKwantMcpServers(id, ids),
+          onManageServers: () => setIsMcpOpen(true),
+          onAddServer: () => {
+            setMcpStartAdding(true);
+            setIsMcpOpen(true);
+          },
+          refreshKey: toolsRefresh,
+        }
+      : null;
   const subHeader = currentKwant ? (
     <>
-      {!isPhone && threadBarProps && <ThreadBar {...threadBarProps} />}
       {shownThread && (
         <ThreadHeader
           thread={shownThread}
@@ -4540,6 +4578,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           onBack={openDirectChat}
           onStop={() => handleStopThread(shownThread)}
           onArchive={(archived) => handleArchiveThread(shownThread, archived)}
+          onRename={(title) => handleRenameThread(shownThread, title)}
         />
       )}
       {errorBar}
@@ -4633,6 +4672,62 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       }}
     />
   );
+
+  // new-look-monitor B2a: the header's "N working · View" pill. Same busy lines and the same needs-you set as the
+  // sidebar rows and the phone Chats "Working" section, so they agree; a bot waiting on the person is not listed.
+  const monitorNeeds = new Set([
+    ...needsYouRows(awayItems, needsYouByKwant, new Set(kwants.map((k) => k.id)), needsYouToolsByKwant).map((r) => r.kwant_id),
+    ...needsYouNow,
+  ]);
+  const runningRows = monitorRows(kwants, busyKwants, busyTitles, monitorNeeds, Object.values(turns));
+  const openRunning = (r: MonitorRow<Kwant>) => {
+    const t = r.turn;
+    if (t?.thread_id) return openThread(r.kwant.id, t.thread_id);
+    const ch = t && t.context_id !== r.kwant.id ? channels.find((c) => c.id === t.context_id) : undefined;
+    if (ch) handleSelectChannel(ch);
+    else handleSelectKwant(r.kwant);
+  };
+  const stopRunning = async (r: MonitorRow<Kwant>): Promise<string | void> => {
+    const t = r.turn;
+    // B2b (Rigel N3): busy with no turn yet means the reply hasn't started, not that it ended
+    if (!t) return "Couldn't stop it yet: its reply hasn't started. Try again in a moment.";
+    // A side task (or delegation): the chat's own thread Stop.
+    if (t.thread_id) {
+      const th = threadsByKwant[t.kwant_id]?.find((x) => x.id === t.thread_id) ?? ({ id: t.thread_id, delegation: null } as unknown as Thread);
+      return handleStopThread(th);
+    }
+    // A direct chat or a channel: the composer's own Stop request (handleCancelDiscussion), for that chat.
+    const direct = t.context_id === t.kwant_id;
+    const ch = direct ? undefined : channels.find((c) => c.id === t.context_id);
+    const team = ch ? teamOfChannel(teams, ch) : null;
+    try {
+      const res = await fetch('/api/chat/cancel', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(direct ? { kwant_id: t.context_id, turn_id: t.turn_id } : { channel_id: t.context_id, team_id: team?.id ?? null }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    } catch (err) {
+      return `Couldn't stop it: ${errText(err)}`;
+    }
+    const ctx = t.context_id;
+    // Rigel N1: the open chat's composer goes back to "send", as with its own Stop.
+    if (ctx === streamingContextIdRef.current) {
+      discussionInProgressRef.current = false;
+      setDiscussionState({ inProgress: false });
+      setRoutingState(null);
+      streamingContextIdRef.current = null;
+    }
+    // Rigel S1 (stuck-getting-started, as the composer's Stop): re-read the running turns, so a turn whose end the
+    // app missed leaves the pill, and a bot's next turn shows up with a fresh Stop.
+    refreshContext(ctx)
+      .then(() => rereadTurns(true))
+      .catch(() => undefined)
+      .then(() => {
+        if (turnsIn(turnsRef.current, ctx).length === 0) clearLive(ctx);
+      });
+  };
+  const monitorPill = <WorkingMonitor rows={runningRows} onOpen={openRunning} onStop={stopRunning} />;
 
   // H5: every bot in the one attention order. Not computed until the Inbox's first fetch lands, so the
   // pinned block never flashes empty-then-full. The open chat counts as read while it is open.
@@ -5073,6 +5168,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           onCancelDiscussion={handleCancelDiscussion}
           teamMembers={currentTeamMembers}
           teamLeadId={currentTeam?.lead_kwant_id ?? null}
+          frameworkTeam={currentTeam ? (currentTeam as FrameworkTeam) : null}
           teamId={activeSandboxId}
           teamName={activeSandboxName}
           workspacePath={currentTeam?.workspace_path}
@@ -5118,6 +5214,9 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           onVmTouch={markPaneTouched}
           onVmUsage={setPaneUsage}
           vmClosing={paneClosing}
+          vmOpenedByBot={paneOpenedBy?.by === 'bot'}
+          sideTasks={sideTasks}
+          panelTools={panelTools}
           vmShowOnceBot={currentKwant && !currentTeam ? { id: currentKwant.id, name: currentKwant.name } : undefined}
           pinned={pinned}
           onEditInstructions={
@@ -5226,6 +5325,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           deciding={decidingHere ? { botName: kwantName(decidingHere.kwantId) ?? chatTitle, consulted: decidingHere.consulted } : null}
           onChangeDecision={handleChangeDecision}
           helpButton={<GuideHelpButton guide={guide} phone={isPhone} />}
+          monitor={monitorPill}
           guideLiveLine={pipPad ? (isPhone ? 'I sit on the tab bar, above Space.' : 'I live at the bottom of the sidebar.') : null}
           guideId={guide.id}
         />
@@ -5472,6 +5572,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           onClose={() => {
             setEditingKwant(null);
             setFocusNoteId(null);
+            setToolsRefresh((n) => n + 1);
           }}
           onOpenTask={
             missionBoard
@@ -5610,7 +5711,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           startWith={mcpStartWith}
           focusServer={mcpFocus}
           onFocusShown={() => setMcpFocus(null)}
-          onClose={() => { setIsMcpOpen(false); setMcpStartAdding(false); setMcpStartWith(null); setMcpFocus(null); }}
+          onClose={() => { setIsMcpOpen(false); setMcpStartAdding(false); setMcpStartWith(null); setMcpFocus(null); setToolsRefresh((n) => n + 1); }}
           kwants={kwants}
           onOpenConnections={() => {
             setIsMcpOpen(false);

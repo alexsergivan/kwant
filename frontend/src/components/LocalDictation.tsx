@@ -72,7 +72,7 @@ export const LocalDictationSetting: React.FC<{ spaceId: string }> = ({ spaceId }
         <LocalDictationInstall />
       )}
       {error && (
-        <p role="alert" className="m-0 text-meta text-rose-300">
+        <p role="alert" className="m-0 text-meta text-bad">
           {error}
         </p>
       )}

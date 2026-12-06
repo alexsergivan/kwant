@@ -95,7 +95,7 @@ const Frame: React.FC<{
   const root = useRef<HTMLDivElement>(null);
   useEscapeLayer(root, true, onClose, { modal: true });
   return createPortal(
-    <div className={`fixed inset-0 z-[80] ${phone ? '' : 'grid place-items-center p-6'} bg-[rgb(6_3_20/.62)]`} onClick={onClose} data-share-scrim>
+    <div className={`fixed inset-0 z-[80] ${phone ? '' : 'grid place-items-center p-6'} bg-scrim`} onClick={onClose} data-share-scrim>
       <div
         ref={root}
         role="dialog"
@@ -203,7 +203,7 @@ export const PocketShareSheet: React.FC<PocketShareSheetProps> = ({ pocket, onCl
                 <label htmlFor={`${titleId}-msg`} className="text-ui font-semibold text-zinc-100 sm:text-ui">
                   Invite message
                 </label>
-                <span className={`text-ui sm:text-meta ${message.length >= INVITE_MAX ? 'text-amber-200' : 'text-zinc-400'}`} data-invite-count aria-live="polite">
+                <span className={`text-ui sm:text-meta ${message.length >= INVITE_MAX ? 'text-warn' : 'text-zinc-400'}`} data-invite-count aria-live="polite">
                   {inviteCount(message)}
                 </span>
               </div>
@@ -392,7 +392,7 @@ export const PocketGuestPreview: React.FC<PocketGuestPreviewProps> = ({ pocket, 
     </div>
   );
   return createPortal(
-    <div className={`fixed inset-0 z-[80] ${phone ? '' : 'flex justify-end'} bg-[rgb(6_3_20/.45)]`} onClick={onClose} data-guest-scrim>
+    <div className={`fixed inset-0 z-[80] ${phone ? '' : 'flex justify-end'} bg-scrim`} onClick={onClose} data-guest-scrim>
       <div
         ref={root}
         role="dialog"
