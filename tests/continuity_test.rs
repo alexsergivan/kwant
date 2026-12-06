@@ -704,7 +704,10 @@ async fn memory_search_finds_a_note_cut_from_the_prompt() {
         click: None,
     };
     assert!(kwnt::mcp::ToolApprover::approve(&approver, req("memory_search")).await);
-    assert!(!kwnt::mcp::ToolApprover::approve(&approver, req("memory_add")).await);
+    // lighter-approvals rule 6: adding a note only records it in kwant for the person, so it runs
+    // too; removing one still asks
+    assert!(kwnt::mcp::ToolApprover::approve(&approver, req("memory_add")).await);
+    assert!(!kwnt::mcp::ToolApprover::approve(&approver, req("memory_remove")).await);
 }
 
 #[tokio::test]

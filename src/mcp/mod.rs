@@ -425,6 +425,12 @@ pub trait ToolApprover: Send + Sync {
         false
     }
 
+    /// The person switched approvals off for this call's bot, so whatever runs is kept on record
+    /// as `auto_allowed` by [`decide`](Self::decide). Default: not off.
+    async fn approvals_off(&self, _request: &ToolApprovalRequest) -> bool {
+        false
+    }
+
     /// Flight School's gate (C3): `Some(reason)` when this call must get a card even where the
     /// permission hook would let it through on its own. Default: no gate.
     async fn tier_gate(&self, _request: &ToolApprovalRequest) -> Option<String> {

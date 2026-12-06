@@ -279,6 +279,10 @@ impl ToolApprover for BrokerApprover {
         self.always_ask && self.strict_ask
     }
 
+    async fn approvals_off(&self, req: &ToolApprovalRequest) -> bool {
+        self.db.kwant_approvals(&req.kwant_id).await.is_ok_and(|m| m.is_off())
+    }
+
     async fn tier_gate(&self, req: &ToolApprovalRequest) -> Option<String> {
         // A customer's turn: every call goes to the approver and asks, whatever else says it may run
         if every_call(&req.turn_id) {

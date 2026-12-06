@@ -671,14 +671,12 @@ impl ToolApprover for SelfToolsApprover {
             self.inner.note(&req, "allowed", None).await;
             return crate::mcp::ApprovalOutcome::Allowed;
         }
-        // The corrected retry of an audit call the person allowed and the tool refused: one card
-        // for one challenge (see `auditor::take_retry`)
-        let free = !self.always_ask
+        // lighter-approvals (rule 6): in a turn kwant started on its own, kwant's own tools that
+        // only record something in kwant for the person, or wait for them, don't ask for being
+        // kwant's tools. A strict turn still asks.
+        let record_tool = KWANT_RECORD_TOOLS.contains(&req.tool.as_str()) && !self.inner.strict_turn();
+        let free_before = !self.always_ask
             || READ_ONLY_SELF_TOOLS.contains(&req.tool.as_str())
-            // lighter-approvals (rule 6): in a turn kwant started on its own, kwant's own tools
-            // that only record something in kwant for the person, or wait for them, don't ask for
-            // being kwant's tools. A strict turn still asks.
-            || (KWANT_RECORD_TOOLS.contains(&req.tool.as_str()) && !self.inner.strict_turn())
             // P5: a note changes nothing outside kwant and the person checks every one
             || req.tool == super::tool_notes::TOOL
             // bot-drops-idea: a note in the Idea jar only waits there; the person decides with Do it / Not now
@@ -687,10 +685,18 @@ impl ToolApprover for SelfToolsApprover {
             || req.tool == super::goals::tool::TOOL
             // pa14b: the best-30 proposal only waits for the host, who shows it or not
             || req.tool == crate::pocket::wall_pick::TOOL_PROPOSE
-            || super::missions::auditor::take_retry(&req.kwant_id, &req.tool, &req.arguments);
-        if req.server == SELF_SERVER_NAME && free {
+            // The corrected retry of an audit call the person allowed and the tool refused: one
+            // card for one challenge (see `auditor::take_retry`). A rule-6 call needs no pass, so
+            // it doesn't use one up
+            || (!record_tool && super::missions::auditor::take_retry(&req.kwant_id, &req.tool, &req.arguments));
+        if req.server == SELF_SERVER_NAME && (free_before || record_tool) {
             // Flight School: a tier below act cards kwant's own tools that change things
             if self.inner.tier_gate(&req).await.is_some() {
+                return self.inner.decide(req).await;
+            }
+            // With approvals off a rule-6 call runs as before rule 6: through the approver, which
+            // keeps it on record as `auto_allowed` (the audit calls' "no card, both on record")
+            if !free_before && self.inner.approvals_off(&req).await {
                 return self.inner.decide(req).await;
             }
             self.inner.note(&req, "allowed", None).await;
@@ -705,6 +711,10 @@ impl ToolApprover for SelfToolsApprover {
 
     fn strict_turn(&self) -> bool {
         self.inner.strict_turn()
+    }
+
+    async fn approvals_off(&self, req: &ToolApprovalRequest) -> bool {
+        self.inner.approvals_off(req).await
     }
 
     async fn tier_gate(&self, req: &ToolApprovalRequest) -> Option<String> {
