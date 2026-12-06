@@ -977,7 +977,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const addMember = (t: Team) => {
     const memberIds = memberIdsOf(t);
     const candidates = kwants.filter((k) => !memberIds.includes(k.id));
-    if (!onUpdateTeamMembers) return null;
+    // Bots failed to load: the team isn't empty, its members just aren't here, so no "Add member" over an empty picker (Mira).
+    if (!onUpdateTeamMembers || kwantsFailed) return null;
     if (addingTo !== t.id) {
       return (
         <button
