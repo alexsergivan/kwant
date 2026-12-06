@@ -1,5 +1,8 @@
 import React, { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { routineRunNote } from '../spendStop';
+import { MoveTip } from './SpaceMoveBits';
+import { dismissTip, moveDialog, shouldShowTip, tipRunId } from '../spaceMove';
+import type { Space } from '../spaces';
 import { liveWaitOf, runRowState, runWaitsNow, subscribeRunWaits, type RunTone, type RunWait } from '../routineRow';
 import type { NotifiedChat } from '../chatTarget';
 import { useUndoableDelete } from '../undoDelete';
@@ -579,10 +582,15 @@ const RunHistory: React.FC<{
   waits: Record<string, RunWait>;
   onOpenRunResult?: (t: MessageTarget) => void;
   onOpenRunCard?: (t: NotifiedChat) => void;
-}> = ({ routine, tick, waits, onOpenRunResult, onOpenRunCard }) => {
+  /** away-p1b-move-ui: the open space, for the one-time "keep it running" tip under P0's late-run note. */
+  space?: Space | null;
+}> = ({ routine, tick, waits, onOpenRunResult, onOpenRunCard, space }) => {
   const routineId = routine.id;
   const [runs, setRuns] = useState<RoutineRun[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [, setTipTick] = useState(0);
+  // Starting the move from the tip dismisses it; re-read when the dialog opens or closes.
+  useSyncExternalStore(moveDialog.subscribe, moveDialog.get, () => null);
   useEffect(() => {
     let cancelled = false;
     continuityApi.routineRuns(routineId).then(
@@ -596,10 +604,27 @@ const RunHistory: React.FC<{
   if (error) return <p className="text-meta text-bad" role="alert">{error}</p>;
   if (!runs) return <p className="text-meta text-zinc-500" role="status">Loading runs…</p>;
   if (runs.length === 0) return <p className="text-meta text-zinc-500">No runs yet.</p>;
+  const tipCandidate = space ? tipRunId(runs) : null;
+  const tipId = tipCandidate && space && shouldShowTip({ spaceId: space.id, moved: space.moved, note: runs.find((r) => r.id === tipCandidate)?.note }) ? tipCandidate : null;
   return (
     <ol className="space-y-1" aria-label="Run history">
       {runs.map((r) => (
-        <RunRow key={r.id} routine={routine} run={r} wait={waits[r.id]} onOpenRunResult={onOpenRunResult} onOpenRunCard={onOpenRunCard} />
+        <React.Fragment key={r.id}>
+          <RunRow routine={routine} run={r} wait={waits[r.id]} onOpenRunResult={onOpenRunResult} onOpenRunCard={onOpenRunCard} />
+          {space && r.id === tipId && (
+            <li className="list-none">
+              <MoveTip
+                space={space}
+                routine={routine.name}
+                note={r.note ?? ''}
+                onNotNow={() => {
+                  dismissTip(space.id);
+                  setTipTick((n) => n + 1);
+                }}
+              />
+            </li>
+          )}
+        </React.Fragment>
       ))}
     </ol>
   );
@@ -629,7 +654,9 @@ export const RoutineRow: React.FC<{
   onChanged: () => void;
   /** Tests: start in the Undo window. */
   initialPending?: boolean;
-}> = ({ routine, kwantName, placeLabel, tick, focusPause, focusRun, focusHistory, onEdit, onOpenRunResult, waits = NO_WAITS, onOpenRunCard, onChanged, initialPending = false }) => {
+  /** away-p1b-move-ui: the open space, for History's move tip. */
+  space?: Space | null;
+}> = ({ routine, kwantName, placeLabel, tick, focusPause, focusRun, focusHistory, onEdit, onOpenRunResult, waits = NO_WAITS, onOpenRunCard, onChanged, initialPending = false, space }) => {
   const rowRef = useRef<HTMLLIElement>(null);
   const switchRef = useRef<HTMLInputElement>(null);
   const [highlight, setHighlight] = useState(false);
@@ -774,7 +801,7 @@ export const RoutineRow: React.FC<{
       {(error ?? removal.error) && <p className="pl-9 text-meta text-bad" role="alert">{error ?? `Couldn’t delete it: ${removal.error}`}</p>}
       {open && (
         <div id={historyId} className="pl-9 pt-1">
-          <RunHistory routine={routine} tick={tick} waits={waits} onOpenRunResult={onOpenRunResult} onOpenRunCard={onOpenRunCard} />
+          <RunHistory routine={routine} tick={tick} waits={waits} onOpenRunResult={onOpenRunResult} onOpenRunCard={onOpenRunCard} space={space} />
         </div>
       )}
     </li>
@@ -796,7 +823,9 @@ export const RoutinesPanel: React.FC<{
   onOpenRunResult?: (t: MessageTarget) => void;
   /** 26d: a waiting run's "Open the card": the routine's chat at its approval card. */
   onOpenRunCard?: (t: NotifiedChat) => void;
-}> = ({ kwantId, kwants, channels, focus, onOpenSettings, onOpenRunResult, onOpenRunCard }) => {
+  /** away-p1b-move-ui: the open space, for History's one-time move tip. */
+  space?: Space | null;
+}> = ({ kwantId, kwants, channels, focus, onOpenSettings, onOpenRunResult, onOpenRunCard, space }) => {
   const [routines, setRoutines] = useState<Routine[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [editing, setEditing] = useState<Routine | 'new' | null>(null);
@@ -944,6 +973,7 @@ export const RoutinesPanel: React.FC<{
                 waits={waits}
                 onOpenRunCard={onOpenRunCard}
                 onChanged={reload}
+                space={space}
               />
             ),
           )}

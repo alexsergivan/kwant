@@ -275,6 +275,8 @@ const REPLY_PLAIN = 'kw-reply-plain text-ui leading-relaxed text-zinc-200 w-full
 const OTHER_BUBBLE = 'bg-transparent text-zinc-200 rounded-tl-sm border border-zinc-700';
 
 export interface ChatViewProps {
+  /** away-p1b-move-ui: a moved space's turned-off composer, shown in place of the composer. */
+  movedComposer?: React.ReactNode;
   /** kg5: the "?" that opens Pip about this chat (null without a guide). */
   helpButton?: React.ReactNode;
   /** new-look-monitor B2a: the "N working · View" pill, first in the header's right group (desktop only). */
@@ -683,6 +685,7 @@ let panelHandledSolve = 0;
 let panelHandledPagePick = 0;
 
 export const ChatView: React.FC<ChatViewProps> = ({
+  movedComposer,
   helpButton,
   monitor,
   guideLiveLine,
@@ -3766,7 +3769,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
         </div>
 
         {/* desk-host-reply-composer: a front desk guest's thread gets "Reply to Tom", never the bot's composer. */}
-        {deskGuest ? (
+        {movedComposer ? (
+          movedComposer
+        ) : deskGuest ? (
           <DeskReplyComposer
             guest={deskGuest}
             bot={deskBot}

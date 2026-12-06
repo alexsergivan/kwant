@@ -187,6 +187,7 @@ import { needsYouRows, attentionRows } from './chatsTab';
 import { monitorRows, type MonitorRow } from './monitor';
 import { WorkingMonitor } from './components/WorkingMonitor';
 import { Space, eventsUrl, getCurrentSpace, pickInitialChat } from './spaces';
+import { MovedComposer, SpaceMoveHost, useMoveServers } from './components/SpaceMoveBits';
 import { canRunNow, isUsable } from './engines';
 import { useEngines } from './useEngines';
 import { canInstall, setupApi } from './setupInstall';
@@ -1044,6 +1045,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   // Bots, teams and the space's counts again after a bot was hired, made, undone or deleted elsewhere, so the sidebar
   // matches the server without a reload. Bursts of events share one load; a late reply never
   // overwrites a newer one.
+  const moveServers = useMoveServers(!!space.moved);
   const onSpacesChangedRef = useRef(onSpacesChanged);
   onSpacesChangedRef.current = onSpacesChanged;
   const rosterTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -5083,8 +5085,11 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   // One rule for amber everywhere (sidebar pill, phone badge, Inbox page count): a rank 1–2 ask waits
   const inboxAsk = realAskCount(attention) > 0;
   const inbox = <InboxPage tab={inboxTab} onTab={setInboxTab} count={inboxCount} ask={inboxAsk} onBack={backToList} newPage={away} loosePage={loose} />;
+  // away-p1b-move-ui: a moved space's chat can't send from here (P1b); the composer says where it runs.
+  const movedComposer = space.moved ? <MovedComposer space={space} servers={moveServers} /> : undefined;
   const chat = (
         <ChatView
+          movedComposer={movedComposer}
           spaceId={space.id}
           onToast={pushToast}
           onOpenRoutineHistory={handleOpenRoutineHistory}
@@ -5610,6 +5615,9 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         onDeleteTeam={handleDeleteTeam}
         focusWorkspace={editingTeamFocusWs}
       />
+
+      {/* away-p1b-move-ui: the move dialog (Mac app only), from the space menu or History's tip. */}
+      <SpaceMoveHost space={space} kwants={kwants} onMoved={onSpacesChanged} />
 
       {spaceSettingsTab && (
         <SpaceSettings
