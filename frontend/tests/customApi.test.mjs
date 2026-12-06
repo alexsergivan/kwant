@@ -127,7 +127,7 @@ test('the form offers both formats, the Agent Maestro preset and a password key 
 
 test('the form offers an NVIDIA preset for build.nvidia.com, with a key', () => {
   const ids = m.CUSTOM_PRESETS.map((p) => p.id);
-  assert.deepEqual(ids, ['maestro', 'openrouter', 'nvidia', 'lmstudio']);
+  assert.deepEqual(ids, ['maestro', 'openrouter', 'nvidia', 'llamacpp', 'vllm', 'lmstudio']);
   const nv = m.CUSTOM_PRESETS.find((p) => p.id === 'nvidia');
   assert.deepEqual(nv.urls, { 'openai-chat': 'https://integrate.api.nvidia.com/v1' });
   assert.equal(nv.needsKey, true);
@@ -136,7 +136,15 @@ test('the form offers an NVIDIA preset for build.nvidia.com, with a key', () => 
   assert.match(nv.note, /nvapi-/);
   const html = m.renderToStaticMarkup(h(m.CustomServerForm, { onCancel: () => {}, onSaved: () => {} }));
   assert.match(html, />NVIDIA<\/button>/);
-  assert.match(m.engineSummary(customEngine(), []).text, /OpenRouter, NVIDIA, LM Studio/);
+  assert.match(m.engineSummary(customEngine(), []).text, /OpenRouter, NVIDIA, llama\.cpp, vLLM, LM Studio/);
+});
+
+test('llama.cpp and vLLM fill in their own default addresses, without a key', () => {
+  const at = (id) => m.CUSTOM_PRESETS.find((p) => p.id === id).urls['openai-chat'];
+  assert.equal(at('llamacpp'), 'http://localhost:8080/v1');
+  assert.equal(at('vllm'), 'http://localhost:8000/v1');
+  for (const id of ['llamacpp', 'vllm']) assert.equal(m.customKeyRequired(at(id)), false);
+  assert.match(m.CUSTOM_PRESETS.find((p) => p.id === 'vllm').note, /--enable-auto-tool-choice/);
 });
 
 test('the key reads required for NVIDIA and OpenRouter', () => {

@@ -239,7 +239,8 @@ try {
     const { ctx, page, uploads } = await newPage();
     try {
       await openChat(page, 'Wren');
-      await page.getByRole('button', { name: 'Bot browser' }).first().click();
+      // The header toggle is "Panel" on wide screens since B2b ("Bot browser" only at ≤ 767 px): find it by its hook, not its name.
+      await page.locator('[data-panel-toggle]').first().click();
       await page.waitForTimeout(800);
       const root = await page.locator('[data-drop-target="chat"]').first().boundingBox();
       const form = await page.locator('[data-composer-form]').first().boundingBox();

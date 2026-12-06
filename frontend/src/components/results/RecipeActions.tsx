@@ -49,7 +49,7 @@ export const RecipeActions: React.FC<{ block: RecipeBlock; messageId: string }> 
         className={actionClass}
       >
         {recipe.said?.ok ? <Check size={14} className="text-ok" aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
-        <span className={recipe.said?.ok ? 'font-medium text-ok' : recipe.said ? 'text-rose-300' : ''}>{recipe.said?.shown ?? 'Copy recipe'}</span>
+        <span className={recipe.said?.ok ? 'font-medium text-ok' : recipe.said ? 'text-bad' : ''}>{recipe.said?.shown ?? 'Copy recipe'}</span>
       </button>
       <button
         type="button"
@@ -62,12 +62,12 @@ export const RecipeActions: React.FC<{ block: RecipeBlock; messageId: string }> 
       >
         {list.said?.ok ? <Check size={14} className="text-ok" aria-hidden="true" /> : <ShoppingBasket size={14} aria-hidden="true" />}
         {list.said ? (
-          <span className={list.said.ok ? 'font-medium text-ok' : 'text-rose-300'}>{list.said.shown}</span>
+          <span className={list.said.ok ? 'font-medium text-ok' : 'text-bad'}>{list.said.shown}</span>
         ) : (
           <>
             <span className="max-sm:hidden">Copy shopping list</span>
             <span className="sm:hidden">Shopping list</span>
-            <span className="min-w-[18px] rounded-full bg-zinc-800 px-[5px] text-center text-2xs leading-[18px] tabular-nums text-zinc-200">{left}</span>
+            <span className="min-w-[18px] rounded-full bg-zinc-800 px-[5px] text-center text-meta leading-[18px] tabular-nums text-zinc-200">{left}</span>
           </>
         )}
       </button>

@@ -3,7 +3,8 @@
 //! import is untrusted (its hashes are rebuilt, a lint failure, a bot hook, a longer retention or
 //! more than 60 players is refused and nothing is stored); a pocket made from an imported kit
 //! can't go live before its check passed; bots get 403 `person_only` on every route; the 51st kit
-//! is refused.
+//! is refused. pa12 IM8: guests are told an imported app came from a file, never "Made by
+//! <the file's host_name>'s bot".
 
 use axum::{
     body::{to_bytes, Body},
@@ -16,7 +17,7 @@ use kwnt::{
     config::Config,
     db::{pocket::MAX_MADE_KITS, Database},
     pocket::{
-        self, listener,
+        self, guest, listener,
         made::{
             kits_api,
             versions::{self, Draft, Screen, Surface},
@@ -41,6 +42,7 @@ const BOT: &str = "a-bot-turn-token-0123456789";
 
 struct T {
     main: Router,
+    guest: Router,
     state: AppState,
     _tmp: TempDir,
 }
@@ -56,7 +58,7 @@ async fn setup() -> T {
     state.db.set_setting(pocket::SETTING, "on").await.unwrap();
     state.db.set_setting(pocket::MAKE_SETTING, "on").await.unwrap();
     listener::reconcile(&state).await;
-    T { main: create_router(state.clone()), state, _tmp: tmp }
+    T { main: create_router(state.clone()), guest: guest::router(state.clone()), state, _tmp: tmp }
 }
 
 struct Res {
@@ -176,6 +178,46 @@ async fn save(t: &T, code: &str) -> String {
 
 async fn import(t: &T, file: &Value) -> Res {
     send(t, "POST", "/api/pocket-kits/import", Some(file.clone())).await
+}
+
+/// A request on the guest port (as pocket_made_versions_test.rs sends them): a guest's cookie or
+/// the host key, from a public address.
+async fn send_guest(t: &T, method: &str, uri: &str, body: Option<Value>, cookie: Option<(String, String)>, bearer: Option<&str>, ip: &str) -> Res {
+    let mut req = Request::builder().method(method).uri(uri).header("host", "pocket.example.net").header("content-type", "application/json").header("x-forwarded-for", ip);
+    if let Some((k, v)) = cookie {
+        req = req.header("cookie", format!("{k}={v}"));
+    }
+    if let Some(b) = bearer {
+        req = req.header("authorization", format!("Bearer {b}"));
+    }
+    let req = req.body(body.map(|b| Body::from(b.to_string())).unwrap_or_else(Body::empty)).unwrap();
+    let resp = t.guest.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    let text = String::from_utf8_lossy(&bytes).to_string();
+    Res { status, body: serde_json::from_slice(&bytes).unwrap_or(Value::Null), text }
+}
+
+/// A guest who joined `code` as `name`: their key.
+async fn guest_key(t: &T, code: &str, name: &str, ip: &str) -> String {
+    let req = Request::builder().method("POST").uri(format!("/api/pocket/{code}/join")).header("host", "pocket.example.net").header("content-type", "application/json").header("x-forwarded-for", ip);
+    let resp = t.guest.clone().oneshot(req.body(Body::from(json!({ "name": name }).to_string())).unwrap()).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let cookie = guest::guest_cookie(code);
+    let key = resp.headers().get_all("set-cookie").iter().filter_map(|v| v.to_str().ok()).find_map(|c| c.split(';').next()?.strip_prefix(&format!("{cookie}=")).map(str::to_string));
+    key.unwrap()
+}
+
+/// The guest's, the host remote's and the big screen's state for `code`, each checked 200.
+async fn states(t: &T, code: &str, key: &str, host_key: &str) -> [Res; 3] {
+    let cookie = Some((guest::guest_cookie(code), key.to_string()));
+    let g = send_guest(t, "GET", &format!("/api/pocket/{code}/state"), None, cookie, None, "198.51.100.7").await;
+    let h = send_guest(t, "GET", &format!("/api/pocket/{code}/host/state"), None, None, Some(host_key), "198.51.100.8").await;
+    let s = send_guest(t, "GET", &format!("/api/pocket/{code}/host/state?view=screen"), None, None, Some(host_key), "198.51.100.8").await;
+    for r in [&g, &h, &s] {
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    }
+    [g, h, s]
 }
 
 async fn kit_count(t: &T) -> usize {
@@ -397,4 +439,80 @@ async fn the_fifty_first_kit_is_refused() {
     let first = t.state.db.made_kits().await.unwrap()[0].id.clone();
     assert_eq!(send(&t, "DELETE", &format!("/api/pocket-kits/{first}"), None).await.status, StatusCode::NO_CONTENT);
     assert_eq!(send(&t, "POST", "/api/pocket-kits", Some(json!({ "code": code }))).await.status, StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn an_imported_app_tells_guests_it_came_from_a_file_and_never_names_the_files_host() {
+    let t = setup().await;
+    // A kit file that names someone as its host
+    let mut named = spec();
+    named["host_name"] = json!("Sarah");
+    let r = import(&t, &kit_file(named.clone(), &good("imp"))).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
+    let id = r.body["id"].as_str().unwrap().to_string();
+    let r = send(&t, "POST", &format!("/api/pocket-kits/{id}/pocket"), None).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
+    let code = r.body["pocket"]["code"].as_str().unwrap().to_string();
+    let host = r.body["host_key"].as_str().unwrap().to_string();
+    pass(&t, &code, 1).await;
+    let r = send(&t, "POST", &format!("/api/pockets/{code}/app/live"), Some(json!({ "version": 1 }))).await;
+    assert_eq!((r.status, r.body["live"].as_i64()), (StatusCode::OK, Some(1)), "{}", r.body);
+    let key = guest_key(&t, &code, "Ann", "198.51.100.5").await;
+
+    // Guest, host remote and big screen: `from: file`, no `by`, and "Sarah" nowhere in the state
+    let want = json!({ "version": 1, "custom": ["phone"], "from": "file" });
+    for r in states(&t, &code, &key, &host).await {
+        assert_eq!(r.body["view"]["app"], want, "{}", r.text);
+        assert!(!r.text.contains("Sarah"), "the file's host_name never reaches a viewer: {}", r.text);
+    }
+
+    // The host's own bot makes the next version: `by` from its spec, no `from`
+    let mut own = spec();
+    own["host_name"] = json!("Oleks");
+    let v2 = versions::draft(&t.state, &code, Draft { spec: own, phone: Some(good("own")), screen: None, made_by: Some("k_maker".into()) }).await.unwrap();
+    pass(&t, &code, v2).await;
+    versions::go_live(&t.state, &code, v2).await.unwrap();
+    let [g, _, _] = states(&t, &code, &key, &host).await;
+    assert_eq!(g.body["view"]["app"], json!({ "version": v2, "custom": ["phone"], "by": "Oleks" }), "{}", g.text);
+    // The bot's own version saves as `mine` while it's live (a rollback below makes it the
+    // person's "no", which can't be saved)
+    let r = send(&t, "POST", "/api/pocket-kits", Some(json!({ "code": code, "version": v2 }))).await;
+    assert_eq!((r.status, r.body["source"].as_str()), (StatusCode::CREATED, Some(kits_api::MINE)), "{}", r.body);
+
+    // A rollback to the imported version says "file" again
+    assert_eq!(versions::rollback(&t.state, &code, None).await.unwrap(), 1);
+    let [g, _, _] = states(&t, &code, &key, &host).await;
+    assert_eq!(g.body["view"]["app"], want, "{}", g.text);
+    assert!(!g.text.contains("Sarah"), "{}", g.text);
+    let r = send(&t, "POST", "/api/pocket-kits", Some(json!({ "code": code, "version": v2 }))).await;
+    assert_eq!((r.status, r.body["error"].as_str()), (StatusCode::CONFLICT, Some("not_checked")), "{}", r.body);
+
+    // Saving the imported version as a kit keeps it `imported` (the label isn't laundered), and a
+    // pocket made from that kit still says "file"
+    let r = send(&t, "POST", "/api/pocket-kits", Some(json!({ "code": code }))).await;
+    assert_eq!((r.status, r.body["source"].as_str()), (StatusCode::CREATED, Some(kits_api::IMPORTED)), "{}", r.body);
+    let resaved = r.body["id"].as_str().unwrap().to_string();
+    let r = send(&t, "POST", &format!("/api/pocket-kits/{resaved}/pocket"), None).await;
+    assert_eq!((r.status, &r.body["pocket"]["imported"]), (StatusCode::CREATED, &json!(true)), "{}", r.body);
+    let again = r.body["pocket"]["code"].as_str().unwrap().to_string();
+    let again_host = r.body["host_key"].as_str().unwrap().to_string();
+    pass(&t, &again, 1).await;
+    versions::go_live(&t.state, &again, 1).await.unwrap();
+    let again_key = guest_key(&t, &again, "Cy", "198.51.100.9").await;
+    let [g, _, _] = states(&t, &again, &again_key, &again_host).await;
+    assert_eq!(g.body["view"]["app"], want, "{}", g.text);
+    assert!(!g.text.contains("Sarah"), "{}", g.text);
+
+    // A pocket whose own bot made the version with the same spec: `by`, no `from`
+    let r = send(&t, "POST", "/api/pockets", Some(json!({ "kit": "made", "spec": named.clone() }))).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
+    let mine = r.body["pocket"]["code"].as_str().unwrap().to_string();
+    let mine_host = r.body["host_key"].as_str().unwrap().to_string();
+    let v = versions::draft(&t.state, &mine, Draft { spec: named, phone: Some(good("mine")), screen: None, made_by: Some("k_maker".into()) }).await.unwrap();
+    pass(&t, &mine, v).await;
+    versions::go_live(&t.state, &mine, v).await.unwrap();
+    let mine_key = guest_key(&t, &mine, "Bo", "198.51.100.6").await;
+    for r in states(&t, &mine, &mine_key, &mine_host).await {
+        assert_eq!(r.body["view"]["app"], json!({ "version": v, "custom": ["phone"], "by": "Sarah" }), "{}", r.text);
+    }
 }

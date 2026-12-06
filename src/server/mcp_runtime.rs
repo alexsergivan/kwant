@@ -56,6 +56,9 @@ pub struct PermissionSession {
     /// project-map-linked (B2a): the turn's linked folders (canonical). Reads there run like
     /// reads in `cwd`; a write there is refused without a card ([`mcp::builtin_tools::linked_call`]).
     pub linked: Vec<PathBuf>,
+    /// 0.11: the pre-push design notes of pushes claude was allowed to run, by tool-use id, until
+    /// the call's PostToolUse hook gives the note to the model (or its failure drops it).
+    pass_notes: Arc<std::sync::Mutex<std::collections::HashMap<String, super::dev::prepush::PassNote>>>,
 }
 
 impl PermissionSession {
@@ -70,7 +73,21 @@ impl PermissionSession {
             ended: CancellationToken::new(),
             repeats: Default::default(),
             linked: Vec::new(),
+            pass_notes: Default::default(),
         }
+    }
+
+    /// Keeps a push's design note for its call's PostToolUse hook (at most 20 per turn).
+    fn hold_note(&self, tool_use_id: &str, note: super::dev::prepush::PassNote) {
+        let mut held = self.pass_notes.lock().unwrap_or_else(|e| e.into_inner());
+        if held.len() < 20 {
+            held.insert(tool_use_id.to_string(), note);
+        }
+    }
+
+    /// The design note held for `tool_use_id`, taken out.
+    fn take_note(&self, tool_use_id: &str) -> Option<super::dev::prepush::PassNote> {
+        self.pass_notes.lock().unwrap_or_else(|e| e.into_inner()).remove(tool_use_id)
     }
 
     fn caller(&self) -> Caller {
@@ -1636,9 +1653,15 @@ pub async fn permission_endpoint(
                         if let Some(why) = super::dev::prepush::use_up(&state, &pass).await {
                             held();
                             decision = json!({"behavior": "deny", "message": why});
-                        } else if let (Some(pinned), Some(input)) = (pass.pinned, decision.get_mut("updatedInput").and_then(Value::as_object_mut)) {
-                            // What goes is the commit kwant checked, even if a parallel call commits
-                            input.insert("command".into(), Value::String(pinned));
+                        } else {
+                            if let (Some(pinned), Some(input)) = (pass.pinned, decision.get_mut("updatedInput").and_then(Value::as_object_mut)) {
+                                // What goes is the commit kwant checked, even if a parallel call commits
+                                input.insert("command".into(), Value::String(pinned));
+                            }
+                            // 0.11: the card's design findings reach the bot once the push has run
+                            if let (Some(note), Some(call)) = (pass.note, call) {
+                                session.hold_note(call, note);
+                            }
                         }
                     }
                     decision
@@ -1681,7 +1704,19 @@ pub async fn permission_hook_endpoint(State(state): State<AppState>, Path(token)
             None => StatusCode::NO_CONTENT.into_response(),
         };
     }
-    match mcp::cli_hooks::on_event(&session.repeats, &msg) {
+    let out = mcp::cli_hooks::on_event(&session.repeats, &msg);
+    // 0.11: a push claude ran with design findings on its card: the model reads them after its output
+    if let Some(note) = msg["tool_use_id"].as_str().filter(|_| msg["tool_name"] == "Bash").and_then(|id| match msg["hook_event_name"].as_str() {
+        Some("PostToolUse" | "PostToolUseFailure") => session.take_note(id),
+        _ => None,
+    }) {
+        if msg["hook_event_name"] == "PostToolUse" && out.is_none() {
+            if let Some(text) = super::dev::prepush::deliver_note(&note) {
+                return Json(mcp::cli_hooks::add_context(&text)).into_response();
+            }
+        }
+    }
+    match out {
         Some(out) => {
             tracing::info!(kwant = %session.kwant_id, turn = %session.turn_id, "repeat guard: a claude tool call was denied");
             Json(out).into_response()

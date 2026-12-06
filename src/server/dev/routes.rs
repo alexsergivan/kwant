@@ -85,7 +85,8 @@ pub fn ordered_rows(rows: &[DevRepoRow], sources: &[repo::Source]) -> Vec<DevRep
 
 /// `GET /api/spaces/:id/dev_mode` reply (T8): the switch, `repos[]`, the deprecated one-repo
 /// fields (the first watched repo's), `sources`, `status`, `new_reviews`, the forge and
-/// `framework_offers` (df7, [`super::framework_offers`]).
+/// `framework_offers` (df7, [`super::framework_offers`]) and `framework_files` (df7b,
+/// [`super::framework_files`]).
 #[allow(clippy::result_large_err)]
 pub async fn mode_json(state: &AppState, space: &SpaceId) -> Result<Value, Response> {
     repo::reconcile_on_read(state, space).await;
@@ -215,6 +216,7 @@ pub async fn mode_json(state: &AppState, space: &SpaceId) -> Result<Value, Respo
     v["sources"] = json!(sources);
     // df7: a Framework whose marker is in a team's checkout, offered once (design §5)
     v["framework_offers"] = super::framework_offers::offers_json(state, space, &all_sources).await;
+    v["framework_files"] = super::framework_files::entries_json(state, space, &all_sources).await;
     v["new_reviews"] = json!(new_reviews(state, row.as_ref()).await);
     // Where a review would be posted, and as whom (post-to-github.md P7 and its amendment)
     let (forge, login) = super::post::forge_json(state, v["repo"].as_str().is_some_and(|r| !r.is_empty())).await;
@@ -694,7 +696,7 @@ async fn team_names(state: &AppState, space: &SpaceId) -> HashMap<String, String
 }
 
 /// The first watched repo in the API's order, for the defaults of the deprecated one-repo fields.
-async fn first_repo(state: &AppState, space: &SpaceId) -> Option<DevRepoRow> {
+pub(crate) async fn first_repo(state: &AppState, space: &SpaceId) -> Option<DevRepoRow> {
     let rows = state.db.dev_repos(space.as_str()).await.ok()?;
     let sources = repo::detect(state, space).await;
     ordered_rows(&rows, &sources).into_iter().next()

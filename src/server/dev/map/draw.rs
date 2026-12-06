@@ -22,7 +22,7 @@ use crate::drivers::events::RuntimeEvent;
 use crate::mcp::{ApprovalOutcome, ToolApprovalRequest, ToolApprover, SELF_SERVER_NAME};
 use crate::server::continuity::SelfScope;
 use crate::server::dev::git::Repo;
-use crate::server::dev::routes::{coded, guard, internal};
+use crate::server::dev::routes::{coded, first_repo, guard, internal};
 use crate::server::dev::tickets::tools::READ_BUILTINS;
 use crate::server::routes::{scope_for, turn_once, TurnOpts};
 use crate::server::AppState;
@@ -153,8 +153,10 @@ pub struct RepoQuery {
 #[allow(clippy::result_large_err)]
 pub(super) async fn repo_row(state: &AppState, space: &SpaceId, q: &RepoQuery) -> Result<DevRepoRow, Response> {
     let key = q.repo.as_deref().map(str::trim).unwrap_or_default();
+    // No `?repo=`: the space's first repo, as the other Dev desk routes do. The Map tab sends none
+    // when the space watches one repo.
     if key.is_empty() {
-        return Err(coded(StatusCode::BAD_REQUEST, "bad_request", "Say which repo: ?repo=<key>"));
+        return first_repo(state, space).await.ok_or_else(|| coded(StatusCode::CONFLICT, "no_repo", "Dev mode watches no repo in this space yet"));
     }
     match state.db.dev_repo(space.as_str(), key).await {
         Ok(Some(row)) => Ok(row),
