@@ -179,8 +179,8 @@ export function queueMood(q: QueueInfo): Mood {
 // ---------------------------------------------------------------------------------------------------
 // Words and times
 
-const P = 'text-[15px] leading-[22px] text-zinc-200 sm:text-[13px] sm:leading-5';
-const SMALL = 'text-[13px] leading-5 text-zinc-400 sm:text-2xs';
+const P = 'text-body leading-[22px] text-zinc-200 sm:text-ui sm:leading-5';
+const SMALL = 'text-ui leading-5 text-zinc-400 sm:text-meta';
 const GRID = 'grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center';
 const FULL = 'col-span-2 sm:col-span-1';
 const HALF_BTN = `kw-btn-ghost ${HALF}`;
@@ -274,9 +274,9 @@ const QueueChip: React.FC<{ q: QueueInfo; called: QueueTicket | null }> = ({ q, 
 
 const Tile: React.FC<{ k: string; label: React.ReactNode; value: React.ReactNode; sub: React.ReactNode; hot?: boolean }> = ({ k, label, value, sub, hot }) => (
   <div className={`min-w-0 rounded-xl border bg-surface-main px-3 py-2 ${hot ? 'border-sky-600' : 'border-hairline-strong'}`} data-count={k}>
-    <div className="text-2xs font-semibold leading-4 text-zinc-400 sm:truncate">{label}</div>
-    <div className="text-[22px] font-extrabold leading-7 text-zinc-50 tabular-nums">{value}</div>
-    <div className="text-2xs font-medium leading-4 text-zinc-300 sm:truncate">{sub}</div>
+    <div className="text-meta font-semibold leading-4 text-zinc-400 sm:truncate">{label}</div>
+    <div className="text-title font-extrabold leading-7 text-zinc-50 tabular-nums">{value}</div>
+    <div className="text-meta font-medium leading-4 text-zinc-300 sm:truncate">{sub}</div>
   </div>
 );
 
@@ -316,13 +316,13 @@ const Tiles: React.FC<{ q: QueueInfo }> = ({ q }) => {
 
 const CallStepper: React.FC<{ value: number; onChange: (n: number) => void }> = ({ value, onChange }) => {
   const set = (n: number) => onChange(Math.min(CALL_MAX, Math.max(CALL_MIN, n)));
-  const SIDE = 'flex h-full w-11 items-center justify-center text-zinc-200 hover:bg-white/[0.05] disabled:cursor-not-allowed disabled:text-zinc-600 kw-focus sm:w-9';
+  const SIDE = 'flex h-full w-11 items-center justify-center text-zinc-200 hover:bg-ink/[0.05] disabled:cursor-not-allowed disabled:text-zinc-500 kw-focus sm:w-9';
   return (
     <div className="inline-grid h-[46px] shrink-0 grid-cols-[auto_72px_auto] items-center overflow-hidden rounded-[10px] border border-hairline-strong sm:h-9" role="group" aria-label="Call time in minutes" data-stepper>
       <button type="button" className={SIDE} aria-label={`Shorter: ${value - 1} min`} disabled={value <= CALL_MIN} onClick={() => set(value - 1)} data-step="down">
         <Minus size={15} aria-hidden="true" />
       </button>
-      <output className="border-x border-hairline text-center text-[15px] font-semibold leading-[44px] text-zinc-50 tabular-nums sm:leading-[34px]" aria-live="polite">
+      <output className="border-x border-hairline text-center text-body font-semibold leading-[44px] text-zinc-50 tabular-nums sm:leading-[34px]" aria-live="polite">
         {value} min
       </output>
       <button type="button" className={SIDE} aria-label={`Longer: ${value + 1} min`} disabled={value >= CALL_MAX} onClick={() => set(value + 1)} data-step="up">
@@ -335,7 +335,7 @@ const CallStepper: React.FC<{ value: number; onChange: (n: number) => void }> = 
 const Switch: React.FC<{ id: string; on: boolean; set: (b: boolean) => void; label: string; hint: string }> = ({ id, on, set, label, hint }) => (
   <div className="flex items-start gap-3">
     <div className="min-w-0 flex-1">
-      <p id={`${id}-label`} className="text-[15px] font-semibold text-zinc-100 sm:text-meta">
+      <p id={`${id}-label`} className="text-body font-semibold text-zinc-100 sm:text-meta">
         {label}
       </p>
       <p id={`${id}-hint`} className={SMALL}>
@@ -352,7 +352,7 @@ const Switch: React.FC<{ id: string; on: boolean; set: (b: boolean) => void; lab
 
 /** "Open until [1:00 PM]" or "Until I close it": two 44 px choices and a time field. */
 const HoursPick: React.FC<{ until: string | null; set: (u: string | null) => void; last: React.MutableRefObject<string> }> = ({ until, set, last }) => {
-  const opt = (on: boolean) => `inline-flex min-h-[44px] items-center gap-2 rounded-[10px] border px-3 text-[15px] kw-focus sm:min-h-[36px] sm:text-meta ${on ? 'border-sky-500 bg-sky-950 text-sky-100' : 'border-hairline-strong text-zinc-200 hover:bg-white/[0.04]'}`;
+  const opt = (on: boolean) => `inline-flex min-h-[44px] items-center gap-2 rounded-[10px] border px-3 text-body kw-focus sm:min-h-[36px] sm:text-meta ${on ? 'border-sky-500 bg-sky-950 text-sky-100' : 'border-hairline-strong text-zinc-200 hover:bg-ink/[0.04]'}`;
   return (
     <div className="flex flex-wrap items-center gap-2" role="radiogroup" aria-label="Open until">
       <label className={opt(until !== null)}>
@@ -367,7 +367,7 @@ const HoursPick: React.FC<{ until: string | null; set: (u: string | null) => voi
             last.current = e.target.value;
             set(e.target.value);
           }}
-          className="h-8 rounded-md border border-hairline bg-surface-main px-1.5 text-[15px] text-zinc-50 tabular-nums kw-focus sm:h-7 sm:text-meta"
+          className="h-8 rounded-md border border-hairline bg-surface-main px-1.5 text-body text-zinc-50 tabular-nums kw-focus sm:h-7 sm:text-meta"
         />
       </label>
       <label className={opt(until === null)}>
@@ -391,7 +391,7 @@ const AddressRow: React.FC<{ q: QueueInfo }> = ({ q }) => {
   const anywhere = !!q.join?.anywhere_url;
   return (
     <Row icon={anywhere ? <Globe size={15} aria-hidden="true" /> : <Wifi size={15} aria-hidden="true" />}>
-      Customers use <code className="break-all font-mono text-[13px] text-zinc-100 sm:text-2xs">{shortUrl(url)}</code>
+      Customers use <code className="break-all font-mono text-ui text-zinc-100 sm:text-meta">{shortUrl(url)}</code>
       {anywhere ? `${q.join?.anywhere_kind === 'funnel' ? ' (Tailscale Funnel)' : ''}, from their own phone data or your Wi-Fi.` : ', on your Wi-Fi only.'}
     </Row>
   );
@@ -694,7 +694,7 @@ export const QueueCard: React.FC<{ block: PocketBlock; ask: (t: string) => void 
   );
 
   // ---- the serving block (open and paused)
-  const callCls = 'inline-flex min-h-[52px] w-full items-center justify-center gap-2 rounded-xl bg-sky-600 px-4 text-[16px] font-bold text-white shadow-[0_3px_0_theme(colors.sky.800)] transition-transform hover:bg-sky-700 active:translate-y-[2px] active:shadow-[0_1px_0_theme(colors.sky.800)] kw-focus motion-reduce:transition-none aria-disabled:cursor-not-allowed aria-disabled:bg-sky-900 aria-disabled:text-sky-300 aria-disabled:shadow-none';
+  const callCls = 'inline-flex min-h-[52px] w-full items-center justify-center gap-2 rounded-xl bg-sky-600 px-4 text-body font-bold text-white shadow-[0_3px_0_theme(colors.sky.800)] transition-transform hover:bg-sky-700 active:translate-y-[2px] active:shadow-[0_1px_0_theme(colors.sky.800)] kw-focus motion-reduce:transition-none aria-disabled:cursor-not-allowed aria-disabled:bg-sky-900 aria-disabled:text-sky-300 aria-disabled:shadow-none';
   const go = primary();
   const callLabel = called ? (nextUp ? `Served · call #${nextUp.number}` : `Served #${called.number}`) : nextUp ? `Call next · #${nextUp.number}` : 'Call next';
   const skippedWhen = (t: QueueTicket) => skippedByHost.current.get(t.number) ?? (t.called_at ? new Date(Date.parse(t.called_at) + q.spec.call_minutes * 60_000).toISOString() : null);
@@ -703,23 +703,23 @@ export const QueueCard: React.FC<{ block: PocketBlock; ask: (t: string) => void 
     <div className="flex flex-col gap-3 rounded-2xl border border-sky-800/70 bg-surface-rail/40 p-3.5" data-serving={called ? 'called' : q.now_serving ? 'serving' : 'none'}>
       <div className="flex flex-col items-start gap-1 sm:flex-row sm:items-end sm:justify-between sm:gap-3">
         <div className="min-w-0">
-          <div className="text-2xs font-semibold text-sky-300">{called ? 'Called' : skipped && !q.now_serving ? 'Skipped' : 'Now serving'}</div>
+          <div className="text-meta font-semibold text-sky-300">{called ? 'Called' : skipped && !q.now_serving ? 'Skipped' : 'Now serving'}</div>
           <div className="flex items-baseline gap-2">
-            <span className="text-[40px] font-extrabold leading-[44px] text-zinc-50 tabular-nums" data-number>
+            <span className="text-display font-extrabold leading-[44px] text-zinc-50 tabular-nums" data-number>
               {called ? `#${called.number}` : q.now_serving ? `#${q.now_serving}` : '—'}
             </span>
             {called?.called_at ? <span className={`${SMALL} whitespace-nowrap`}>called {clock(called.called_at)}</span> : null}
-            {called?.name ? <span className="truncate text-[15px] font-semibold text-zinc-200 sm:text-meta">{called.name}</span> : null}
+            {called?.name ? <span className="truncate text-body font-semibold text-zinc-200 sm:text-meta">{called.name}</span> : null}
           </div>
         </div>
-        <div className="shrink-0 text-left text-[15px] font-semibold text-zinc-200 sm:text-right sm:text-meta" data-waiting-count>
+        <div className="shrink-0 text-left text-body font-semibold text-zinc-200 sm:text-right sm:text-meta" data-waiting-count>
           {called ? `${num(waitingCount)} waiting after` : waitingCount ? `${num(waitingCount)} waiting` : ''}
         </div>
       </div>
       {!called && !q.now_serving && !waitingCount ? <p className={P}>Nobody waiting yet. The first ticket is #{q.next_number}.</p> : null}
       {called && left !== null && q.state === 'open' ? (
         <div className="flex flex-col gap-1.5" data-countdown>
-          <p className="flex items-center justify-between gap-2 text-[13px] leading-5 text-zinc-300 sm:text-2xs">
+          <p className="flex items-center justify-between gap-2 text-ui leading-5 text-zinc-300 sm:text-meta">
             <span className="flex items-center gap-1.5">
               <Clock size={13} className="shrink-0" aria-hidden="true" />
               <span role="timer" aria-live="off" aria-label={`#${called.number} has ${mmss(left)} to reach the counter, then it's skipped`}>
@@ -797,7 +797,7 @@ export const QueueCard: React.FC<{ block: PocketBlock; ask: (t: string) => void 
   const more = waiting.slice(3);
   const nextList = waiting.length ? (
     <div className="flex flex-col gap-1.5" data-next>
-      <div className="flex items-baseline justify-between text-2xs font-bold text-zinc-300">
+      <div className="flex items-baseline justify-between text-meta font-bold text-zinc-300">
         <span>
           Next {shown.length} · {num(waitingCount)} waiting
         </span>
@@ -809,8 +809,8 @@ export const QueueCard: React.FC<{ block: PocketBlock; ask: (t: string) => void 
           return (
             <li key={t.number} className="flex min-h-[52px] items-center gap-3 border-b border-hairline px-3 last:border-b-0 sm:min-h-[44px]" data-ticket={t.number}>
               <GuestCreature avatar={ticketCreature(t.number)} size={24} />
-              <span className="w-11 shrink-0 text-[17px] font-extrabold text-zinc-50 tabular-nums sm:text-[15px]">#{t.number}</span>
-              <span className="min-w-0 flex-1 truncate text-[14px] text-zinc-300 sm:text-meta">
+              <span className="w-11 shrink-0 text-body font-extrabold text-zinc-50 tabular-nums sm:text-body">#{t.number}</span>
+              <span className="min-w-0 flex-1 truncate text-ui text-zinc-300 sm:text-meta">
                 {t.name ? <b className="font-semibold text-zinc-100">{t.name}</b> : null}
                 {t.name ? ' · ' : ''}
                 {t.taken_at ? (
@@ -821,11 +821,11 @@ export const QueueCard: React.FC<{ block: PocketBlock; ask: (t: string) => void 
                   'waiting'
                 )}
               </span>
-              <span className="shrink-0 text-[14px] font-semibold text-zinc-200 tabular-nums sm:text-meta">{m === null ? '' : `${m} min`}</span>
+              <span className="shrink-0 text-ui font-semibold text-zinc-200 tabular-nums sm:text-meta">{m === null ? '' : `${m} min`}</span>
               <button
                 type="button"
                 onClick={() => remove(t.number)}
-                className="-mr-1.5 flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-zinc-400 hover:bg-white/[0.05] hover:text-zinc-100 kw-focus sm:h-8 sm:w-8"
+                className="-mr-1.5 flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-zinc-400 hover:bg-ink/[0.05] hover:text-zinc-100 kw-focus sm:h-8 sm:w-8"
                 aria-label={`Remove #${t.number} from the queue`}
                 data-action="remove"
               >
@@ -849,7 +849,7 @@ export const QueueCard: React.FC<{ block: PocketBlock; ask: (t: string) => void 
       <div className="flex items-center gap-3 rounded-xl border border-hairline-strong bg-surface-rail/80 px-3 py-1.5" role="status" data-undo={undo}>
         <Trash2 size={14} className="shrink-0 text-zinc-400" aria-hidden="true" />
         <span className={`${P} flex-1`}>#{undo} removed from the queue.</span>
-        <button type="button" onClick={undoRemove} className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg px-2.5 text-[15px] font-semibold text-sky-200 hover:bg-white/[0.04] kw-focus sm:min-h-[32px] sm:text-meta" data-action="undo">
+        <button type="button" onClick={undoRemove} className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg px-2.5 text-body font-semibold text-sky-200 hover:bg-ink/[0.04] kw-focus sm:min-h-[32px] sm:text-meta" data-action="undo">
           <Undo2 size={14} aria-hidden="true" />
           Undo
         </button>
@@ -863,8 +863,8 @@ export const QueueCard: React.FC<{ block: PocketBlock; ask: (t: string) => void 
       <div className="flex flex-col gap-4 rounded-2xl border border-sky-800/70 bg-surface-rail/40 p-3.5 sm:flex-row" data-join="full">
         <Qr url={url} size="full" name={title} />
         <div className="flex min-w-0 flex-1 flex-col gap-2.5">
-          <div className="text-[13px] font-semibold text-zinc-200 sm:text-meta">Customers scan this to take a ticket</div>
-          <p className="text-[15px] leading-[22px] text-zinc-100 sm:text-body">Put the counter sign by the till. Each phone gets one ticket; nobody signs up.</p>
+          <div className="text-ui font-semibold text-zinc-200 sm:text-meta">Customers scan this to take a ticket</div>
+          <p className="text-body leading-[22px] text-zinc-100 sm:text-ui">Put the counter sign by the till. Each phone gets one ticket; nobody signs up.</p>
           <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
             {printBtn(`${HALF_BTN} col-span-2 sm:col-span-1`)}
             <div className="hidden sm:contents">{bigScreenBtn(HALF_BTN)}</div>
@@ -885,7 +885,7 @@ export const QueueCard: React.FC<{ block: PocketBlock; ask: (t: string) => void 
   ) : (
     // No link yet: say why in the join box's place, on a phone too (ux-pass-queue-ticket #3). Nothing failed, so no warn chip.
     <div className="flex flex-col gap-2.5 rounded-xl border border-hairline bg-surface-rail/40 p-3" data-join="none" data-no-link={onlyHere ? 'this-computer-only' : 'not-yet'}>
-      <div className="flex items-start gap-2 text-[15px] leading-[22px] text-zinc-400 sm:text-[13px] sm:leading-5">
+      <div className="flex items-start gap-2 text-body leading-[22px] text-zinc-400 sm:text-ui sm:leading-5">
         <Wifi size={15} className={`${ICON} text-zinc-500`} aria-hidden="true" />
         {onlyHere ? (
           <span data-stays-line>
@@ -906,26 +906,26 @@ export const QueueCard: React.FC<{ block: PocketBlock; ask: (t: string) => void 
   const setupHour = useRef(q.spec.hours_until ?? '13:00');
   const [callMin, setCallMin] = useState(q.spec.call_minutes);
   const [askName, setAskName] = useState(q.spec.ask_name);
-  const FIELD = 'w-full rounded-[10px] border border-hairline-strong bg-surface-main px-3 py-2 text-[16px] text-zinc-50 placeholder:text-zinc-500 kw-focus sm:text-body';
-  const LABEL = 'flex items-baseline justify-between gap-2 text-[15px] font-semibold text-zinc-100 sm:text-meta';
+  const FIELD = 'w-full rounded-[10px] border border-hairline-strong bg-surface-main px-3 py-2 text-body text-zinc-50 placeholder:text-zinc-500 kw-focus sm:text-ui';
+  const LABEL = 'flex items-baseline justify-between gap-2 text-body font-semibold text-zinc-100 sm:text-meta';
   const today = q.now ? new Date(q.now).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }) : 'today';
   const setupBody = (
     <div className="flex flex-col gap-4" data-setup>
       <label className="flex flex-col gap-1.5">
         <span className={LABEL}>
-          Name <span className="text-2xs font-medium text-zinc-400">on the ticket and the counter sign · up to 40</span>
+          Name <span className="text-meta font-medium text-zinc-400">on the ticket and the counter sign · up to 40</span>
         </span>
         <input className={FIELD} value={name} maxLength={QUEUE_TITLE_MAX} onChange={(e) => setName(e.target.value)} />
       </label>
       <label className="flex flex-col gap-1.5">
         <span className={LABEL}>
-          A line for customers <span className="text-2xs font-medium text-zinc-400">optional · up to 80 characters</span>
+          A line for customers <span className="text-meta font-medium text-zinc-400">optional · up to 80 characters</span>
         </span>
         <input className={FIELD} value={line} maxLength={QUEUE_LINE_MAX} placeholder="Pick up at the side counter" onChange={(e) => setLine(e.target.value)} />
       </label>
       <div className="flex flex-col gap-1.5">
         <span className={LABEL}>
-          Open <span className="text-2xs font-medium text-zinc-400">today, {today}</span>
+          Open <span className="text-meta font-medium text-zinc-400">today, {today}</span>
         </span>
         <HoursPick until={until} set={setUntil} last={setupHour} />
       </div>
@@ -960,7 +960,7 @@ export const QueueCard: React.FC<{ block: PocketBlock; ask: (t: string) => void 
     await act('pause', { text: oneLine(text) });
   };
   const presetCls = (on: boolean) =>
-    `inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-[10px] border px-3 text-[15px] kw-focus sm:min-h-[34px] sm:text-meta ${on ? 'border-amber-300/60 bg-amber-300/[0.08] font-semibold text-zinc-50' : 'border-hairline-strong text-zinc-200 hover:bg-white/[0.04]'}`;
+    `inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-[10px] border px-3 text-body kw-focus sm:min-h-[34px] sm:text-meta ${on ? 'border-warn/60 bg-warn/[0.08] font-semibold text-zinc-50' : 'border-hairline-strong text-zinc-200 hover:bg-ink/[0.04]'}`;
   const presets = (
     <div className="flex flex-col gap-2" data-presets>
       <div className="grid grid-cols-1 gap-2 sm:flex sm:flex-wrap" role="group" aria-label="What customers read while you're paused">
@@ -1057,9 +1057,9 @@ export const QueueCard: React.FC<{ block: PocketBlock; ask: (t: string) => void 
   } else if (q.state === 'paused') {
     body = (
       <>
-        <div className="flex flex-col gap-2 rounded-2xl border border-amber-300/35 bg-amber-300/[0.05] p-3.5" data-paused>
-          <div className="text-2xs font-semibold text-warn">Paused{q.paused_at ? ` since ${clock(q.paused_at)}` : ''}</div>
-          <p className="text-[22px] font-extrabold leading-7 text-zinc-50" data-pause-text>
+        <div className="flex flex-col gap-2 rounded-2xl border border-warn/35 bg-warn/[0.05] p-3.5" data-paused>
+          <div className="text-meta font-semibold text-warn">Paused{q.paused_at ? ` since ${clock(q.paused_at)}` : ''}</div>
+          <p className="text-title font-extrabold leading-7 text-zinc-50" data-pause-text>
             {q.pause_text ?? 'Paused'}
           </p>
           <p className={P}>
@@ -1184,7 +1184,7 @@ export const QueueCard: React.FC<{ block: PocketBlock; ask: (t: string) => void 
           {waitingCount ? `${people(waitingCount)} ${waitingCount === 1 ? 'is' : 'are'} still waiting. Their page shows your message and their tickets are deleted.` : 'Nobody is waiting. Anyone who opens the page sees your message.'}
         </p>
         <label className="flex flex-col gap-1.5">
-          <span className="flex items-baseline justify-between text-2xs font-bold text-zinc-300">
+          <span className="flex items-baseline justify-between text-meta font-bold text-zinc-300">
             What customers read
             <span className="font-medium text-zinc-400 tabular-nums">
               {closeText.length} / {QUEUE_CLOSE_MAX}
@@ -1265,9 +1265,9 @@ export const QueueCard: React.FC<{ block: PocketBlock; ask: (t: string) => void 
           <Ticket size={22} />
         </span>
         <div className="min-w-0 flex-1">
-          <div className="text-2xs font-semibold text-sky-300">Pocket app · Queue ticket</div>
-          <h3 className="text-[20px] font-bold leading-[26px] text-zinc-50 sm:text-[19px]">{q.state === 'setup' ? name.trim() || title : title}</h3>
-          {where ? <p className="text-[15px] text-zinc-300 sm:text-[13px]">{where}</p> : null}
+          <div className="text-meta font-semibold text-sky-300">Pocket app · Queue ticket</div>
+          <h3 className="text-title font-bold leading-[26px] text-zinc-50 sm:text-title">{q.state === 'setup' ? name.trim() || title : title}</h3>
+          {where ? <p className="text-body text-zinc-300 sm:text-ui">{where}</p> : null}
           <span className="mt-1.5 block sm:hidden">
             <QueueChip q={q} called={called} />
           </span>
@@ -1279,13 +1279,13 @@ export const QueueCard: React.FC<{ block: PocketBlock; ask: (t: string) => void 
       <div className="relative flex flex-col gap-4">
         {body}
         {screenErr ? (
-          <p role="status" className="flex items-start gap-2 text-[15px] text-bad sm:text-[13px]">
+          <p role="status" className="flex items-start gap-2 text-body text-bad sm:text-ui">
             <AlertTriangle size={15} className={ICON} aria-hidden="true" />
             {screenErr}
           </p>
         ) : null}
         {done ? (
-          <p role="status" className={`flex items-start gap-2 text-[15px] sm:text-[13px] ${done.kind === 'ok' ? 'text-ok' : 'text-bad'}`} data-done={done.kind}>
+          <p role="status" className={`flex items-start gap-2 text-body sm:text-ui ${done.kind === 'ok' ? 'text-ok' : 'text-bad'}`} data-done={done.kind}>
             {done.kind === 'ok' ? <Check size={15} className={ICON} aria-hidden="true" /> : <AlertTriangle size={15} className={ICON} aria-hidden="true" />}
             {done.text}
           </p>

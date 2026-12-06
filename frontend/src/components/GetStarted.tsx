@@ -113,10 +113,10 @@ export const Btn: React.FC<React.ButtonHTMLAttributes<HTMLButtonElement> & { kin
 }) => {
   const base =
     kind === 'primary'
-      ? `${phone ? 'h-11' : 'h-9'} px-3.5 rounded-lg bg-accent-gradient kw-hover-deepen text-[13px] font-semibold text-white disabled:opacity-45 disabled:cursor-not-allowed`
+      ? `${phone ? 'h-11' : 'h-9'} px-3.5 rounded-lg bg-accent-gradient kw-hover-deepen text-ui font-semibold text-white disabled:opacity-45 disabled:cursor-not-allowed`
       : kind === 'secondary'
-        ? `${phone ? 'h-11' : 'h-9'} px-3 rounded-lg border border-white/[.14] bg-white/[.04] text-xs text-zinc-200 hover:bg-white/[.08]`
-        : `${phone ? 'min-h-11' : 'min-h-8'} px-1 text-xs text-sky-300 hover:text-sky-200`;
+        ? `${phone ? 'h-11' : 'h-9'} px-3 rounded-lg border border-ink/[.14] bg-ink/[.04] text-meta text-zinc-200 hover:bg-ink/[.08]`
+        : `${phone ? 'min-h-11' : 'min-h-8'} px-1 text-meta text-sky-300 hover:text-sky-200`;
   return <button type="button" {...rest} className={`inline-flex items-center justify-center gap-1.5 ${base} ${FOCUS} ${className}`} />;
 };
 
@@ -135,8 +135,8 @@ const FailRow: React.FC<{
       <div className="flex items-start gap-2">
         <Icon size={15} className={`mt-0.5 shrink-0 ${color}`} aria-hidden="true" />
         <div className="min-w-0">
-          <p className="text-[13px] text-zinc-200">{title}</p>
-          {reason ? <p className="text-xs text-zinc-400 mt-0.5 break-words">{reason}</p> : null}
+          <p className="text-ui text-zinc-200">{title}</p>
+          {reason ? <p className="text-meta text-zinc-400 mt-0.5 break-words">{reason}</p> : null}
         </div>
       </div>
       {children ? <div className="pl-[23px] mt-2 flex flex-wrap items-center gap-2">{children}</div> : null}
@@ -186,22 +186,22 @@ const Tiles: React.FC<{
               on
                 ? 'border-sky-400/70 bg-sky-500/10'
                 : st === 'signed_in'
-                  ? 'border-teal-400/45 bg-zinc-900/80 hover:bg-zinc-800/80'
+                  ? 'border-ok/45 bg-zinc-900/80 hover:bg-zinc-800/80'
                   : 'border-zinc-700 bg-zinc-900/80 hover:border-zinc-600 hover:bg-zinc-800/80'
             } ${FOCUS}`}
           >
-            <span className="flex items-center gap-1.5 text-sm font-semibold text-zinc-100">
+            <span className="flex items-center gap-1.5 text-ui font-semibold text-zinc-100">
               {c.id === 'key' ? <KeyRound size={13} className="text-zinc-400" aria-hidden="true" /> : null}
               {c.name}
             </span>
-            <span className="text-xs text-zinc-400">{c.line}</span>
+            <span className="text-meta text-zinc-400">{c.line}</span>
             {st === 'signed_in' ? (
-              <span className="text-[11px] text-ok inline-flex items-center gap-1">
+              <span className="text-meta text-ok inline-flex items-center gap-1">
                 <Check size={11} aria-hidden="true" />
                 Signed in {where}
               </span>
             ) : st === 'installed' ? (
-              <span className="text-[11px] text-zinc-300">Installed · sign in next</span>
+              <span className="text-meta text-zinc-300">Installed · sign in next</span>
             ) : null}
           </button>
         );
@@ -250,7 +250,7 @@ const InstallPanel: React.FC<{
       <div data-install-line>
         <div className="flex items-center gap-2">
           <Spinner />
-          <p className="text-[13px] text-zinc-200">
+          <p className="text-ui text-zinc-200">
             <span role="status" aria-live="polite">
               {slow ? 'Still getting' : 'Getting'} {name} ready{on}
             </span>
@@ -259,7 +259,7 @@ const InstallPanel: React.FC<{
             </span>
           </p>
         </div>
-        <p className="text-xs text-zinc-400 mt-1 pl-[22px]">
+        <p className="text-meta text-zinc-400 mt-1 pl-[22px]">
           {slow ? 'A slow connection can take a minute or two. You can pick a team meanwhile.' : `Next you sign in with your ${name} account.`}
         </p>
       </div>
@@ -271,7 +271,7 @@ const InstallPanel: React.FC<{
         <div className="w-full">
           {track.manual.map((m) => (
             <div key={m.command} className="flex items-center gap-2 mb-2">
-              <code className="flex-1 min-w-0 overflow-x-auto whitespace-pre rounded-lg border border-zinc-700 bg-zinc-950/70 px-3 py-2 font-mono text-xs text-zinc-100" aria-label={m.label || 'Command'}>
+              <code className="flex-1 min-w-0 overflow-x-auto whitespace-pre rounded-lg border border-zinc-700 bg-zinc-950/70 px-3 py-2 font-mono text-meta text-zinc-100" aria-label={m.label || 'Command'}>
                 {m.command}
               </code>
               <Btn phone={phone} onClick={() => copy(m.command, m.command)} aria-label="Copy the command">
@@ -280,7 +280,7 @@ const InstallPanel: React.FC<{
               </Btn>
             </div>
           ))}
-          <p className="text-xs text-zinc-400 inline-flex items-center gap-2" role="status">
+          <p className="text-meta text-zinc-400 inline-flex items-center gap-2" role="status">
             <Spinner />
             Checking every few seconds…
           </p>
@@ -330,7 +330,7 @@ const ReadyWait: React.FC<{ name: string; phone: boolean; onRetry: () => void; o
   }, [round]);
   if (!stalled)
     return (
-      <p className="text-[13px] text-zinc-300 inline-flex items-center gap-2" role="status">
+      <p className="text-ui text-zinc-300 inline-flex items-center gap-2" role="status">
         <Spinner />
         Getting {name} ready…
       </p>
@@ -358,7 +358,7 @@ const ReadyWait: React.FC<{ name: string; phone: boolean; onRetry: () => void; o
 
 /** The O1 install route can't do this one here (e.g. Codex without its standalone build, §11). */
 const CantInstall: React.FC<{ engine: EngineInfo | undefined; name: string; choice: LoginEngine }> = ({ engine, name, choice }) => (
-  <p className="text-[13px] text-zinc-300" data-cant-install>
+  <p className="text-ui text-zinc-300" data-cant-install>
     {choice === 'codex' ? 'Needs Node.js first. ' : ''}
     {engine?.detail || `Install ${name} on this computer.`} This step moves on by itself once it’s there.
   </p>
@@ -487,7 +487,7 @@ const ClaudePaste: React.FC<{ api: LoginApi; phone: boolean; onDone: () => void;
     );
 
   const dot = (n: number, done: boolean) => (
-    <span aria-hidden="true" className={`mt-0.5 w-[18px] h-[18px] shrink-0 rounded-full text-[11px] font-semibold flex items-center justify-center ${done ? 'bg-zinc-800 text-ok' : 'border border-zinc-600 text-zinc-300'}`}>
+    <span aria-hidden="true" className={`mt-0.5 w-[18px] h-[18px] shrink-0 rounded-full text-meta font-semibold flex items-center justify-center ${done ? 'bg-zinc-800 text-ok' : 'border border-zinc-600 text-zinc-300'}`}>
       {done ? <Check size={11} /> : n}
     </span>
   );
@@ -496,7 +496,7 @@ const ClaudePaste: React.FC<{ api: LoginApi; phone: boolean; onDone: () => void;
       <li className="flex items-start gap-2.5">
         {dot(1, opened)}
         <div className="min-w-0 flex-1">
-          <p className="text-[13px] text-zinc-200">Open claude.ai and allow kwant.</p>
+          <p className="text-ui text-zinc-200">Open claude.ai and allow kwant.</p>
           <div className="mt-2">
             <Btn phone={phone} kind={opened ? 'secondary' : 'primary'} onClick={open} data-open-claude>
               {opened ? 'Open again' : 'Open claude.ai'}
@@ -504,7 +504,7 @@ const ClaudePaste: React.FC<{ api: LoginApi; phone: boolean; onDone: () => void;
             </Btn>
           </div>
           {error ? (
-            <p className="text-xs text-bad mt-1.5" role="alert">
+            <p className="text-meta text-bad mt-1.5" role="alert">
               {error}
             </p>
           ) : null}
@@ -513,7 +513,7 @@ const ClaudePaste: React.FC<{ api: LoginApi; phone: boolean; onDone: () => void;
       <li className="flex items-start gap-2.5">
         {dot(2, false)}
         <form className="min-w-0 flex-1" onSubmit={submit}>
-          <label htmlFor={fieldId} className="text-[13px] text-zinc-200">
+          <label htmlFor={fieldId} className="text-ui text-zinc-200">
             Paste the code claude.ai shows you.
           </label>
           <div className="mt-2 flex items-center gap-2">
@@ -538,8 +538,8 @@ const ClaudePaste: React.FC<{ api: LoginApi; phone: boolean; onDone: () => void;
               spellCheck={false}
               aria-invalid={bad || undefined}
               aria-describedby={bad ? `${fieldId}-err` : undefined}
-              className={`flex-1 min-w-0 rounded-lg border bg-zinc-950/70 px-3 font-mono text-zinc-100 placeholder:text-zinc-500 ${phone ? 'h-11 text-base' : 'h-9 text-[13px]'} ${
-                bad ? 'border-rose-400/70' : 'border-zinc-700'
+              className={`flex-1 min-w-0 rounded-lg border bg-zinc-950/70 px-3 font-mono text-zinc-100 placeholder:text-zinc-500 ${phone ? 'h-11 text-body' : 'h-9 text-ui'} ${
+                bad ? 'border-bad/70' : 'border-zinc-700'
               } ${FOCUS}`}
             />
             {phone && typeof navigator !== 'undefined' && typeof navigator.clipboard?.readText === 'function' ? (
@@ -552,7 +552,7 @@ const ClaudePaste: React.FC<{ api: LoginApi; phone: boolean; onDone: () => void;
             </Btn>
           </div>
           {bad ? (
-            <p id={`${fieldId}-err`} className="text-xs text-bad mt-1.5" role="alert">
+            <p id={`${fieldId}-err`} className="text-meta text-bad mt-1.5" role="alert">
               That code didn’t work. Copy the whole code from claude.ai and paste it again.
             </p>
           ) : null}
@@ -677,7 +677,7 @@ const DevicePanel: React.FC<{
   const label = deviceLabel(s?.url);
   if (!s || !s.user_code || !label)
     return (
-      <p className="text-[13px] text-zinc-300 inline-flex items-center gap-2" role="status">
+      <p className="text-ui text-zinc-300 inline-flex items-center gap-2" role="status">
         <Spinner />
         Getting a sign-in code from {name}…
       </p>
@@ -686,14 +686,14 @@ const DevicePanel: React.FC<{
   const site = label.split('/')[0];
   return (
     <div data-device-panel>
-      <p className="text-[13px] text-zinc-200">
+      <p className="text-ui text-zinc-200">
         Open <span className="font-semibold">{label}</span> and enter this code:
       </p>
       <div className="mt-2 flex flex-wrap items-center gap-2">
         <span
           aria-label={codeAriaLabel(s.user_code)}
           data-user-code
-          className={`select-all rounded-[10px] border border-dashed border-zinc-600 bg-zinc-950/70 px-4 py-2 font-mono font-semibold tracking-[.12em] text-zinc-50 ${phone ? 'text-[22px]' : 'text-2xl'}`}
+          className={`select-all rounded-[10px] border border-dashed border-zinc-600 bg-zinc-950/70 px-4 py-2 font-mono font-semibold tracking-[.12em] text-zinc-50 ${phone ? 'text-title' : 'text-display'}`}
         >
           {s.user_code}
         </span>
@@ -707,17 +707,17 @@ const DevicePanel: React.FC<{
           Open {label}
           <ExternalLink size={12} aria-hidden="true" />
         </Btn>
-        {!phone ? <span className="text-xs text-zinc-400">Copies the code too.</span> : null}
+        {!phone ? <span className="text-meta text-zinc-400">Copies the code too.</span> : null}
       </div>
       <div className="mt-3 flex items-start gap-2">
         <span className="mt-0.5">
           <Spinner />
         </span>
         <div className="min-w-0">
-          <p className="text-[13px] text-zinc-200" role="status" aria-live="polite">
+          <p className="text-ui text-zinc-200" role="status" aria-live="polite">
             Waiting for you to finish on {site}…
           </p>
-          <p className="text-xs text-zinc-400">This moves on by itself.{mins !== null ? ` The code works for ${mins} ${mins === 1 ? 'minute' : 'minutes'}.` : ''}</p>
+          <p className="text-meta text-zinc-400">This moves on by itself.{mins !== null ? ` The code works for ${mins} ${mins === 1 ? 'minute' : 'minutes'}.` : ''}</p>
         </div>
       </div>
       <div className="mt-1">
@@ -739,9 +739,9 @@ const TerminalSignIn: React.FC<{ engine: 'codex' | 'grok'; phone: boolean; reche
   }, [recheck]);
   return (
     <div data-terminal-signin>
-      <p className="text-[13px] text-zinc-200">Run this in Terminal and sign in with your {engine === 'codex' ? 'ChatGPT' : 'Grok'} account:</p>
+      <p className="text-ui text-zinc-200">Run this in Terminal and sign in with your {engine === 'codex' ? 'ChatGPT' : 'Grok'} account:</p>
       <div className="mt-2 flex items-center gap-2">
-        <code className="rounded-lg border border-zinc-700 bg-zinc-950/70 px-3 py-2 font-mono text-[13px] text-zinc-100">{cmd}</code>
+        <code className="rounded-lg border border-zinc-700 bg-zinc-950/70 px-3 py-2 font-mono text-ui text-zinc-100">{cmd}</code>
         <Btn
           phone={phone}
           onClick={async () => {
@@ -754,7 +754,7 @@ const TerminalSignIn: React.FC<{ engine: 'codex' | 'grok'; phone: boolean; reche
           {copied ? 'Copied' : 'Copy'}
         </Btn>
       </div>
-      <p className="mt-2 text-xs text-zinc-400 inline-flex items-center gap-2" role="status">
+      <p className="mt-2 text-meta text-zinc-400 inline-flex items-center gap-2" role="status">
         <Spinner />
         This moves on by itself when you’re signed in.
       </p>
@@ -775,7 +775,7 @@ const KeyPanel: React.FC<{ phone: boolean; onAdded: () => void }> = ({ phone, on
             role="radio"
             aria-checked={card === k.card}
             onClick={() => setCard(k.card)}
-            className={`${phone ? 'h-11' : 'h-[30px]'} px-3 rounded-full border text-xs ${card === k.card ? 'border-sky-400/70 bg-sky-500/10 text-zinc-100' : 'border-zinc-700 text-zinc-300'} ${FOCUS}`}
+            className={`${phone ? 'h-11' : 'h-[30px]'} px-3 rounded-full border text-meta ${card === k.card ? 'border-sky-400/70 bg-sky-500/10 text-zinc-100' : 'border-zinc-700 text-zinc-300'} ${FOCUS}`}
           >
             {k.label}
           </button>
@@ -784,7 +784,7 @@ const KeyPanel: React.FC<{ phone: boolean; onAdded: () => void }> = ({ phone, on
       <div className="mt-2">
         <NewKeyAccountForm key={card} card={card} onCancel={() => undefined} onCreated={onAdded} getStarted={{ label: p.label }} />
       </div>
-      <p className="mt-1 text-xs text-zinc-400">{p.note} The key stays on this computer.</p>
+      <p className="mt-1 text-meta text-zinc-400">{p.note} The key stays on this computer.</p>
     </div>
   );
 };
@@ -829,7 +829,7 @@ export const TeamStep: React.FC<{
   const tile = `w-full rounded-xl border text-left ${phone ? 'min-h-16 p-3' : 'p-3'} ${FOCUS}`;
   return (
     <div data-team-step>
-      <p className="text-xs text-zinc-400 mb-2.5">{view.intro}</p>
+      <p className="text-meta text-zinc-400 mb-2.5">{view.intro}</p>
       {start && (
         <div
           data-start-team={start.handle}
@@ -837,22 +837,22 @@ export const TeamStep: React.FC<{
         >
           <span className="flex -space-x-2 shrink-0" aria-hidden="true">
             {start.members.slice(0, 3).map((b) => (
-              <span key={b.id} className="flex rounded-[7px] ring-2 ring-[#16122b]">
+              <span key={b.id} className="flex rounded-[7px] ring-2 ring-panel">
                 <ModernAvatar role={b.avatar_sprite} name={b.name} size={26} />
               </span>
             ))}
           </span>
           <span className="flex-1 min-w-0">
-            <span className="block text-sm font-semibold text-zinc-50">Start with @{start.handle}</span>
-            {start.line && <span className="block text-[12.5px] leading-[18px] text-zinc-300">{start.line}</span>}
+            <span className="block text-ui font-semibold text-zinc-50">Start with @{start.handle}</span>
+            {start.line && <span className="block text-meta leading-[18px] text-zinc-300">{start.line}</span>}
           </span>
-          <Btn kind="primary" phone={phone} data-start-button onClick={onKeep} className={`shrink-0 text-sm px-4${phone ? ' w-full' : ''}`}>
+          <Btn kind="primary" phone={phone} data-start-button onClick={onKeep} className={`shrink-0 text-ui px-4${phone ? ' w-full' : ''}`}>
             Start
           </Btn>
         </div>
       )}
       {start && (
-        <p className="text-2xs font-semibold uppercase tracking-wider text-zinc-400 mb-2" data-add-team-label>
+        <p className="text-meta font-semibold text-zinc-400 mb-2" data-add-team-label>
           Or add a team for one job
         </p>
       )}
@@ -871,10 +871,10 @@ export const TeamStep: React.FC<{
             >
               <span className="flex items-center gap-2.5">
                 <TemplateGlyph icon={t.icon} box="w-8 h-8 rounded-[9px] border border-sky-300/35 bg-sky-500/10 text-sky-300" />
-                <span className="text-sm font-semibold text-zinc-50">{t.label}</span>
+                <span className="text-ui font-semibold text-zinc-50">{t.label}</span>
                 {t.id === 'home' && <NewTag id="home-team" className="ml-auto" />}
               </span>
-              <span className="text-[12.5px] leading-[18px] text-zinc-300">{t.card_line}</span>
+              <span className="text-meta leading-[18px] text-zinc-300">{t.card_line}</span>
               <span className="flex items-center gap-2" aria-hidden="true">
                 <span className="flex -space-x-[5px]">
                   {t.bots.map((b) => (
@@ -883,17 +883,17 @@ export const TeamStep: React.FC<{
                     </span>
                   ))}
                 </span>
-                <span className="text-xs text-zinc-400">{plural(t.bots.length, 'bot')}</span>
-                <span className="ml-auto text-xs text-sky-300">Preview ›</span>
+                <span className="text-meta text-zinc-400">{plural(t.bots.length, 'bot')}</span>
+                <span className="ml-auto text-meta text-sky-300">Preview ›</span>
               </span>
             </button>
           </li>
         ))}
         {!start && <li>
           <button type="button" data-keep-starter onClick={onKeep} className={`${tile} h-full flex flex-col gap-1 border-dashed border-zinc-600 bg-transparent hover:border-zinc-500`}>
-            <span className="text-sm font-semibold text-zinc-100">{mainSpace ? 'Keep the starter bots' : 'Keep the bots you have'}</span>
-            <span className="text-[12.5px] leading-[18px] text-zinc-300">{mainSpace ? keepStarterBotsLine(botNames) : keepOwnBotsLine(botNames, spaceName)}</span>
-            <span className="mt-auto text-right text-xs text-sky-300" aria-hidden="true">
+            <span className="text-ui font-semibold text-zinc-100">{mainSpace ? 'Keep the starter bots' : 'Keep the bots you have'}</span>
+            <span className="text-meta leading-[18px] text-zinc-300">{mainSpace ? keepStarterBotsLine(botNames) : keepOwnBotsLine(botNames, spaceName)}</span>
+            <span className="mt-auto text-right text-meta text-sky-300" aria-hidden="true">
               Use ›
             </span>
           </button>
@@ -911,15 +911,15 @@ export const TeamStep: React.FC<{
             }}
             className={`${tile} h-full flex flex-col gap-1 border-dashed border-zinc-600 bg-transparent hover:border-zinc-500`}
           >
-            <span className="text-sm font-semibold text-zinc-100">Bring your bots</span>
-            <span className="text-[12.5px] leading-[18px] text-zinc-300">From Grok Bot, ChatGPT or Claude, a file, a folder or a GitHub link. You check a preview first.</span>
+            <span className="text-ui font-semibold text-zinc-100">Bring your bots</span>
+            <span className="text-meta leading-[18px] text-zinc-300">From Grok Bot, ChatGPT or Claude, a file, a folder or a GitHub link. You check a preview first.</span>
             {found > 0 && (
-              <span className="flex items-center gap-1.5 text-xs text-sky-200" data-found-line>
+              <span className="flex items-center gap-1.5 text-meta text-sky-200" data-found-line>
                 <HardDrive size={13} className="text-sky-300 shrink-0" aria-hidden="true" />
                 <span className="font-semibold">{found} found on this computer</span>
               </span>
             )}
-            <span className="mt-auto text-right text-xs text-sky-300" aria-hidden="true">
+            <span className="mt-auto text-right text-meta text-sky-300" aria-hidden="true">
               Import ›
             </span>
           </button>
@@ -1098,17 +1098,17 @@ export const GetStarted: React.FC<GetStartedProps> = ({ space, bots, engines, re
       <div className="flex items-center gap-[11px] min-h-6">
         <span
           aria-hidden="true"
-          className={`w-[22px] h-[22px] shrink-0 rounded-full text-xs font-semibold flex items-center justify-center ${
+          className={`w-[22px] h-[22px] shrink-0 rounded-full text-meta font-semibold flex items-center justify-center ${
             state === 'open' ? 'bg-sky-300 text-zinc-950' : state === 'done' ? 'bg-zinc-800 border border-zinc-700 text-ok' : 'border border-zinc-600 text-zinc-300'
           }`}
         >
           {state === 'done' ? <Check size={12} /> : n}
         </span>
-        <h3 id={stepIds[n - 1]} tabIndex={-1} className={`min-w-0 text-sm ${state === 'open' ? 'font-semibold text-zinc-100' : state === 'done' ? 'font-medium text-zinc-200' : 'font-medium text-zinc-400'} focus:outline-none`}>
+        <h3 id={stepIds[n - 1]} tabIndex={-1} className={`min-w-0 text-ui ${state === 'open' ? 'font-semibold text-zinc-100' : state === 'done' ? 'font-medium text-zinc-200' : 'font-medium text-zinc-400'} focus:outline-none`}>
           <span className="sr-only">{`Step ${n} of 3, `}</span>
           {title}
           <span className="sr-only">{`, ${said}${value ? ',' : ''}`}</span>
-          {value ? <span className="ml-2 text-xs font-normal text-zinc-400">{value}</span> : null}
+          {value ? <span className="ml-2 text-meta font-normal text-zinc-400">{value}</span> : null}
         </h3>
         {extra}
       </div>
@@ -1137,13 +1137,13 @@ export const GetStarted: React.FC<GetStartedProps> = ({ space, bots, engines, re
             ))}
           </div>
         ) : null}
-        <h2 id={titleId} className="mt-4 text-[17px] leading-6 font-semibold text-zinc-100">
+        <h2 id={titleId} className="mt-4 text-body leading-6 font-semibold text-zinc-100">
           {hero.title}
         </h2>
-        <p className="mt-1 text-sm text-zinc-400">{hero.sub}</p>
+        <p className="mt-1 text-ui text-zinc-400">{hero.sub}</p>
         {host ? (
-          <span className="mt-3 inline-flex items-center gap-1.5 h-7 px-3 rounded-full border border-white/[.14] bg-white/[.04] text-xs text-zinc-200" data-host-chip>
-            <span className="w-1.5 h-1.5 rounded-full bg-teal-300" aria-hidden="true" />
+          <span className="mt-3 inline-flex items-center gap-1.5 h-7 px-3 rounded-full border border-ink/[.14] bg-ink/[.04] text-meta text-zinc-200" data-host-chip>
+            <span className="w-1.5 h-1.5 rounded-full bg-ok" aria-hidden="true" />
             <Server size={12} className="text-zinc-400" aria-hidden="true" />
             Setting up on {host}
           </span>
@@ -1151,7 +1151,7 @@ export const GetStarted: React.FC<GetStartedProps> = ({ space, bots, engines, re
       </div>
 
       {resumed && !v.done2 ? (
-        <p className="mt-4 text-xs text-zinc-400 inline-flex items-center gap-1.5" data-resumed>
+        <p className="mt-4 text-meta text-zinc-400 inline-flex items-center gap-1.5" data-resumed>
           <RotateCw size={12} aria-hidden="true" />
           Picking up where you left off.
         </p>
@@ -1172,12 +1172,12 @@ export const GetStarted: React.FC<GetStartedProps> = ({ space, bots, engines, re
           )}
           {v.open === 1 ? (
             <div className={`${body} gs-open`}>
-              <p className="text-xs text-zinc-400 mb-2.5">{host ? `Tap one. It gets ready on ${host} by itself.` : 'Tap one. It gets ready by itself: no Terminal, no password for this computer.'}</p>
+              <p className="text-meta text-zinc-400 mb-2.5">{host ? `Tap one. It gets ready on ${host} by itself.` : 'Tap one. It gets ready by itself: no Terminal, no password for this computer.'}</p>
               <Tiles engines={engines} picked={changing ? chosen : null} where={where} phone={phone} onPick={pick} />
             </div>
           ) : null}
         </div>
-        <div className={`${row} border-t border-white/[.07]`} data-step="2">
+        <div className={`${row} border-t border-ink/[.07]`} data-step="2">
           {head(
             2,
             stepTitle2,
@@ -1191,7 +1191,7 @@ export const GetStarted: React.FC<GetStartedProps> = ({ space, bots, engines, re
           )}
           {v.open === 2 ? <div className={`${body} gs-open`}>{step2Body}</div> : null}
         </div>
-        <div className={`${row} border-t border-white/[.07]`} data-step="3">
+        <div className={`${row} border-t border-ink/[.07]`} data-step="3">
           {head(
             3,
             teamView.title,
@@ -1256,7 +1256,7 @@ export const GetStartedBanner: React.FC<{ space: string; engines: EngineInfo[] |
     <div role="status" data-setup-banner data-get-started-banner className={`flex items-center gap-3 border-b border-sky-500/20 bg-sky-500/[.06] ${phone ? 'px-3 py-2' : 'px-6 py-2.5'}`}>
       {view.spinner ? <Spinner /> : null}
       <div className="min-w-0 flex-1">
-        <p className="text-xs font-medium text-zinc-100 truncate">
+        <p className="text-meta font-medium text-zinc-100 truncate">
           {phone ? liveShort : live}
           {tail ? (
             <span aria-hidden="true" className="tabular-nums">
@@ -1264,7 +1264,7 @@ export const GetStartedBanner: React.FC<{ space: string; engines: EngineInfo[] |
             </span>
           ) : null}
         </p>
-        {!phone && view.sub ? <p className="text-[11.5px] text-zinc-400 truncate">{view.sub}</p> : null}
+        {!phone && view.sub ? <p className="text-meta text-zinc-400 truncate">{view.sub}</p> : null}
       </div>
       <Btn phone={phone} onClick={onOpen} className={phone ? '' : '!h-8'}>
         {view.button}

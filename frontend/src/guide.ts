@@ -210,6 +210,17 @@ export interface GuideScreen {
   path: string[];
 }
 
+/** The screen as /api/chat/send's `guide_screen` (pip-smarter P2 contract: ≤ 6 labels, each 1–40 characters). A long
+ * channel, team or bot name is cut to 40 with "…" so the server keeps the screen instead of dropping it. */
+export function guideScreenBody(screen: GuideScreen): GuideScreen {
+  const path = screen.path
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .slice(0, 6)
+    .map((l) => ([...l].length > 40 ? `${[...l].slice(0, 39).join('').trimEnd()}…` : l));
+  return { id: screen.id, path };
+}
+
 /** Up to 3 question chips about a screen (A.3, A.9 empty). Plain words; Pip answers them from the manual. */
 export function questionsFor(screen: GuideScreen): string[] {
   const id = screen.id;
@@ -333,14 +344,14 @@ export function endShowMe(): void {
 
 /** Where a manual screen_id lives: Settings › All spaces pages, Settings › This space tabs, or a page. */
 export type ScreenTarget =
-  | { kind: 'app-settings'; page: 'general' | 'bots' | 'usage' | 'notifications' }
+  | { kind: 'app-settings'; page: 'general' | 'appearance' | 'bots' | 'usage' | 'notifications' }
   | { kind: 'space-settings'; tab: 'general' | 'apps' | 'bots' | 'teams' | 'docs' | 'skills' | 'routines' | 'import' }
   | { kind: 'page'; page: 'inbox' | 'board' | 'jar' }
   | null;
 
 export function screenTarget(screenId: string): ScreenTarget {
-  const app = /^settings\/app(?:\/(bots|usage|notifications))?$/.exec(screenId);
-  if (app) return { kind: 'app-settings', page: (app[1] as 'bots' | 'usage' | 'notifications' | undefined) ?? 'general' };
+  const app = /^settings\/app(?:\/(appearance|bots|usage|notifications))?$/.exec(screenId);
+  if (app) return { kind: 'app-settings', page: (app[1] as 'appearance' | 'bots' | 'usage' | 'notifications' | undefined) ?? 'general' };
   const space = /^settings\/(general|apps|bots|teams|docs|skills|routines|import)$/.exec(screenId);
   if (space) return { kind: 'space-settings', tab: space[1] as 'general' };
   if (screenId === 'inbox' || screenId === 'board' || screenId === 'jar') return { kind: 'page', page: screenId };

@@ -59,7 +59,8 @@ test('chips: engine (Cpu) never shows cost; failover is info with a pixel baton 
   assert.doesNotMatch(e, /\$|cost|tokens/i);
   const f = m.engine({ label: 'x', handoff: { from: 'Claude', to: 'Codex', why: 'Claude hit its usage limit · Codex took over' } });
   assert.match(f, /kws-chip-failover/);
-  assert.doesNotMatch(f, /amber|warn/);
+  // The chip is info, not a warning; the baton's yellow tip (fill-warn, pixel art) is not a tone.
+  assert.doesNotMatch(f, /(text|bg|border|chip)-(amber|warn)/);
   assert.match(f, /data-tip="Claude hit its usage limit · Codex took over"/);
   assert.match(f, /aria-label="Claude to Codex\. Claude hit its usage limit · Codex took over"/);
   assert.match(f, /<svg[^>]*width="12"/);

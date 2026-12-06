@@ -1,0 +1,456 @@
+// kg1b pocket-share-sheet (autonomy/kwant-guide/design.md §B.4, shots b08 and b07; autonomy/pocket-share-sheet/brief.md).
+// The Share sheet: the QR, the link with Copy link, an editable invite message (300 characters, with a counter),
+// Share… where Web Share is there and Copy invite message. Try as a guest: the guest page's first screen as a
+// read-only render in a phone frame (desktop) or full screen (phone). Nothing in it can be submitted: the real guest
+// page can't be framed (the guest port answers frame-ancestors 'none' and X-Frame-Options DENY), and the box has no
+// preview session that doesn't count, so this draws the page here, every control disabled, inside an inert layer.
+
+import React, { useEffect, useId, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { AlertTriangle, Check, Copy, Eye, Loader2, Share2, X } from 'lucide-react';
+import { ModernAvatar } from './ModernAvatar';
+import { useEscapeLayer } from '../escape';
+import { usePhoneLayout } from '../usePhoneLayout';
+import { pocketApi } from '../pocketApi';
+import { galleryKit } from '../pocketGallery';
+import { LinkField, NoLinkYet, Qr } from './results/pocketParts';
+import {
+  COPIED_MS,
+  GUEST_BAR_LINE,
+  GUEST_BAR_TITLE,
+  INVITE_MAX,
+  canWebShare,
+  clampInvite,
+  guestFirstScreen,
+  inviteCount,
+  inviteMessage,
+  inviteWhen,
+  markTimerShown,
+  noLinkMode,
+  shareUrl,
+  stepLine,
+  type ShareJoin,
+  timerShown,
+} from '../pocketShare';
+
+/** What both layers need to know about a pocket. `join` when the caller has it (the chat card's live read). */
+export interface SharePocket {
+  code: string;
+  title: string;
+  kit: string;
+  opens_at?: string | null;
+  /** The card's own "Fri 7:30 PM", when it has one; else it's worked out from `opens_at`. */
+  when?: string | null;
+  join?: ShareJoin | null;
+}
+
+const reduceMotion = () => typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
+const btnBase =
+  'inline-flex items-center justify-center gap-1.5 rounded-xl font-semibold transition-colors active:translate-y-px motion-reduce:active:translate-y-0 kw-focus disabled:cursor-not-allowed disabled:opacity-50';
+const btnPrimary = `${btnBase} bg-sky-600 text-white hover:bg-sky-700 disabled:hover:bg-sky-600`;
+const btnQuiet = `${btnBase} border border-sky-700/70 bg-surface-raised text-zinc-100 hover:bg-surface-overlay`;
+
+const KitFace: React.FC<{ kit: string; size: number }> = ({ kit, size }) => {
+  const k = galleryKit(kit);
+  return (
+    <span className="grid shrink-0 place-items-center rounded-xl bg-surface-main ring-1 ring-inset ring-hairline-strong" style={{ width: size + 8, height: size + 8 }} aria-hidden="true">
+      <ModernAvatar role={k.creature} name={k.name} size={size} modelBadge={false} face="plain" />
+    </span>
+  );
+};
+
+/** The join as the box says it now: the caller's when given, else one read of the pocket. */
+function useJoin(p: SharePocket) {
+  const given = p.join !== undefined;
+  const [read, setRead] = useState<{ join: SharePocket['join']; failed: boolean; loading: boolean }>(() => ({ join: p.join ?? null, failed: false, loading: !given }));
+  const [again, setAgain] = useState(0);
+  useEffect(() => {
+    if (given) {
+      setRead({ join: p.join ?? null, failed: false, loading: false });
+      return;
+    }
+    let on = true;
+    setRead((r) => ({ ...r, loading: true, failed: false }));
+    pocketApi.read(p.code).then(
+      (r) => on && setRead({ join: r.join ?? null, failed: false, loading: false }),
+      () => on && setRead({ join: null, failed: true, loading: false }),
+    );
+    return () => {
+      on = false;
+    };
+  }, [p.code, given, p.join?.anywhere_url, p.join?.wifi_url, again]);
+  return { ...read, retry: () => setAgain((n) => n + 1) };
+}
+
+/** The modal frame both layers share: a bottom sheet on phone, a dialog on desktop; focus trap, Esc, static under reduced motion. */
+const Frame: React.FC<{
+  phone: boolean;
+  titleId: string;
+  onClose: () => void;
+  data: Record<string, string>;
+  className?: string;
+  children: React.ReactNode;
+}> = ({ phone, titleId, onClose, data, className = '', children }) => {
+  const root = useRef<HTMLDivElement>(null);
+  useEscapeLayer(root, true, onClose, { modal: true });
+  return createPortal(
+    <div className={`fixed inset-0 z-[80] ${phone ? '' : 'grid place-items-center p-6'} bg-scrim`} onClick={onClose} data-share-scrim>
+      <div
+        ref={root}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        onClick={(e) => e.stopPropagation()}
+        {...data}
+        className={`[--kw-avatar-cut:var(--kw-surface-side)] flex flex-col bg-surface-side outline-none ${reduceMotion() ? '' : phone ? 'animate-[t-sheet_200ms_ease-out]' : 'animate-[t-rise_180ms_ease-out]'} motion-reduce:animate-none ${
+          phone ? 'absolute inset-x-0 bottom-0 max-h-[94%] rounded-t-2xl border-t border-hairline-strong' : 'max-h-[calc(100vh-48px)] w-[480px] max-w-[calc(100vw-32px)] rounded-2xl border border-hairline-strong shadow-raised'
+        } ${className}`}
+      >
+        {phone && <span aria-hidden="true" className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-zinc-600" />}
+        {children}
+      </div>
+    </div>,
+    document.body,
+  );
+};
+
+const CloseX: React.FC<{ onClose: () => void; label?: string }> = ({ onClose, label = 'Close' }) => (
+  <button type="button" aria-label={label} onClick={onClose} className="-mr-1 grid h-11 w-11 shrink-0 place-items-center rounded-xl text-zinc-300 hover:bg-surface-overlay hover:text-zinc-50 kw-focus sm:h-10 sm:w-10">
+    <X size={20} aria-hidden="true" />
+  </button>
+);
+
+// ---------------------------------------------------------------------------------------------------------------
+// The Share sheet (b08)
+
+export interface PocketShareSheetProps {
+  pocket: SharePocket;
+  onClose: () => void;
+  /** When the gallery's Make it was tapped (ms). Only the first run shows the timer line; without it the line is dropped. */
+  startedAt?: number | null;
+  /** Tests: the phone layout without a media query. */
+  phone?: boolean;
+  now?: () => number;
+}
+
+export const PocketShareSheet: React.FC<PocketShareSheetProps> = ({ pocket, onClose, startedAt, phone: phoneProp, now = Date.now }) => {
+  const phoneMq = usePhoneLayout();
+  const phone = phoneProp ?? phoneMq;
+  const titleId = useId();
+  const { join, loading, failed, retry } = useJoin(pocket);
+  const url = shareUrl(join);
+  // The timer line: worked out once when the sheet opens, and only on the first run.
+  const [step] = useState(() => (startedAt != null && !timerShown() ? stepLine(startedAt, now()) : null));
+  useEffect(() => {
+    if (step) markTimerShown();
+  }, [step]);
+  const [text, setText] = useState<string | null>(null);
+  const message = text ?? (url ? inviteMessage(pocket.title, url, pocket.when ?? inviteWhen(pocket.opens_at)) : '');
+  const [copied, setCopied] = useState<'yes' | 'failed' | null>(null);
+  useEffect(() => {
+    if (!copied) return;
+    const t = setTimeout(() => setCopied(null), COPIED_MS);
+    return () => clearTimeout(t);
+  }, [copied]);
+  const share = canWebShare();
+
+  const copyInvite = async () => {
+    try {
+      await navigator.clipboard.writeText(message);
+      setCopied('yes');
+    } catch {
+      setCopied('failed');
+    }
+  };
+  const webShare = async () => {
+    if (!url) return;
+    try {
+      await navigator.share({ title: pocket.title, text: message, url });
+    } catch {
+      /* the person closed the share menu: nothing to say */
+    }
+  };
+
+  return (
+    <Frame phone={phone} titleId={titleId} onClose={onClose} data={{ 'data-share-sheet': url ? 'link' : loading ? 'loading' : failed ? 'failed' : 'no-link' }}>
+      <div className="flex shrink-0 items-start gap-3 border-b border-hairline px-4 pb-3 pt-3 sm:px-5 sm:pt-4">
+        <KitFace kit={pocket.kit} size={phone ? 40 : 32} />
+        <div className="min-w-0 flex-1">
+          <h2 id={titleId} className="break-words text-title font-bold leading-7 text-zinc-50 sm:text-body sm:leading-6">
+            Share {pocket.title}
+          </h2>
+          {step && (
+            <p className="text-ui leading-5 text-sky-200 sm:text-meta" data-share-step>
+              {step}
+            </p>
+          )}
+        </div>
+        <CloseX onClose={onClose} />
+      </div>
+
+      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-4 sm:px-5">
+        {url ? (
+          <>
+            <div className="flex flex-col items-center gap-2.5">
+              <Qr url={url} size="share" name={pocket.title} />
+              <p className="text-center text-ui text-zinc-300 sm:text-meta">Point a phone camera at it. No app or account needed.</p>
+            </div>
+            <LinkField url={url} />
+            <div className="space-y-1.5">
+              <div className="flex items-baseline justify-between gap-3">
+                <label htmlFor={`${titleId}-msg`} className="text-ui font-semibold text-zinc-100 sm:text-ui">
+                  Invite message
+                </label>
+                <span className={`text-ui sm:text-meta ${message.length >= INVITE_MAX ? 'text-warn' : 'text-zinc-400'}`} data-invite-count aria-live="polite">
+                  {inviteCount(message)}
+                </span>
+              </div>
+              <textarea
+                id={`${titleId}-msg`}
+                value={message}
+                maxLength={INVITE_MAX}
+                rows={phone ? 4 : 3}
+                onChange={(e) => setText(clampInvite(e.currentTarget.value))}
+                className="block w-full resize-none rounded-xl border border-hairline-strong bg-surface-rail px-3.5 py-2.5 text-body leading-[22px] text-zinc-100 kw-focus sm:text-ui sm:leading-5"
+                data-invite
+                /* The invite is a disposable template (Copy and Share… are how it leaves), so editing it never holds Esc. */
+                data-editor
+              />
+            </div>
+          </>
+        ) : loading ? (
+          <div className="flex flex-col items-center gap-2.5" data-share-loading>
+            <div className="grid h-[240px] w-[240px] place-items-center rounded-[10px] bg-surface-rail sm:h-[280px] sm:w-[280px]" aria-hidden="true">
+              <Loader2 size={22} className="text-zinc-400 motion-safe:animate-spin" />
+            </div>
+            <p role="status" className="text-ui text-zinc-400 sm:text-meta">
+              Getting the link…
+            </p>
+          </div>
+        ) : failed ? (
+          <div role="alert" className="flex flex-col items-start gap-2.5" data-share-failed>
+            <p className="flex items-start gap-2 text-body text-zinc-200 sm:text-ui">
+              <AlertTriangle size={15} className="mt-0.5 shrink-0 text-warn" aria-hidden="true" />
+              Couldn't read the link from your box.
+            </p>
+            <button type="button" onClick={retry} className={`${btnQuiet} min-h-11 px-3.5 text-ui sm:min-h-9 sm:text-ui`}>
+              Try again
+            </button>
+          </div>
+        ) : (
+          <div className="flex items-start gap-3 rounded-2xl border border-dashed border-hairline-strong px-4 py-4" data-share-no-link>
+            <ModernAvatar role={galleryKit(pocket.kit).creature} name={pocket.kit} size={28} modelBadge={false} face="plain" />
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <NoLinkYet mode={noLinkMode(join)} note={join?.wifi_note} />
+              <p className="text-ui leading-5 text-zinc-400 sm:text-meta" data-no-link-hint>
+                You pick how phones join on the app's card in your chat.
+              </p>
+            </div>
+          </div>
+        )}
+      </div>
+
+      <div className="relative flex shrink-0 flex-wrap items-center gap-2 border-t border-hairline bg-surface-side px-4 pb-[max(12px,env(safe-area-inset-bottom))] pt-3 sm:rounded-b-2xl sm:px-5">
+        {/* Phone: the Copy slot itself turns into the chip (same box), so nothing covers the message and the sheet keeps its height. */}
+        <p aria-live="polite" className={phone ? 'sr-only' : 'min-h-[1px] min-w-0 flex-1'} data-copied={copied ?? ''}>
+          {copied &&
+            (phone ? (
+              copied === 'yes' ? 'Copied' : "Couldn't copy"
+            ) : copied === 'yes' ? (
+              <span className="kw-chip kw-chip-ok">
+                <Check size={12} aria-hidden="true" />
+                Copied
+              </span>
+            ) : (
+              <span className="kw-chip">Couldn't copy</span>
+            ))}
+        </p>
+        {url ? (
+          <div className={`flex gap-2 ${phone ? 'w-full' : ''}`}>
+            {share && (
+              <button type="button" onClick={() => void webShare()} className={`${btnQuiet} min-h-[52px] px-4 text-body sm:min-h-10 sm:text-ui ${phone ? 'flex-1' : ''}`} data-action="web-share">
+                <Share2 size={16} aria-hidden="true" />
+                Share…
+              </button>
+            )}
+            {phone && copied ? (
+              // The chip in the button's own box: still a button, so a second tap copies again.
+              <button
+                type="button"
+                onClick={() => void copyInvite()}
+                className={`${copied === 'yes' ? 'kw-chip kw-chip-ok' : 'kw-chip'} justify-center text-body min-h-[52px] rounded-xl px-4 kw-focus ${share ? 'flex-[2]' : 'flex-1'}`}
+                data-action="copy-invite"
+                data-copied-chip={copied}
+              >
+                {copied === 'yes' ? (
+                  <>
+                    <Check size={16} aria-hidden="true" />
+                    Copied
+                  </>
+                ) : (
+                  "Couldn't copy"
+                )}
+              </button>
+            ) : (
+              <button type="button" onClick={() => void copyInvite()} className={`${btnPrimary} min-h-[52px] px-4 text-body sm:min-h-10 sm:text-ui ${phone ? (share ? 'flex-[2]' : 'flex-1') : ''}`} data-action="copy-invite">
+                <Copy size={16} aria-hidden="true" />
+                Copy invite message
+              </button>
+            )}
+          </div>
+        ) : (
+          <button type="button" onClick={onClose} className={`${btnQuiet} min-h-11 px-4 text-body sm:min-h-10 sm:text-ui ${phone ? 'w-full' : ''}`}>
+            Close
+          </button>
+        )}
+      </div>
+    </Frame>
+  );
+};
+
+// ---------------------------------------------------------------------------------------------------------------
+// Try as a guest (b07): the read-only fallback (design.md:428). No guest key, no row, no count: nothing reaches the box.
+
+const PREVIEW_CREATURES = ['sun', 'ember', 'sky', 'moss', 'pear', 'plum', 'tide', 'berry'];
+
+/** The guest page's first screen, every control disabled. */
+const GuestScreen: React.FC<{ pocket: SharePocket; phone: boolean }> = ({ pocket, phone }) => {
+  const first = guestFirstScreen(pocket.kit);
+  const when = pocket.when ?? inviteWhen(pocket.opens_at);
+  const nameId = useId();
+  return (
+    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+      <div className="flex items-center gap-2.5 border-b border-hairline px-4 py-3">
+        <KitFace kit={pocket.kit} size={20} />
+        <span className="min-w-0 flex-1 truncate text-body font-semibold text-zinc-100 sm:text-ui">{pocket.title}</span>
+        {when && <span className="shrink-0 text-ui text-zinc-400 sm:text-meta">{when}</span>}
+      </div>
+      {/* inert + a disabled fieldset + a form that never submits: three locks, so nothing here can reach the box. */}
+      <form
+        className="flex flex-col gap-4 px-4 py-5"
+        onSubmit={(e) => e.preventDefault()}
+        aria-label={`${pocket.title}, guest page preview`}
+        {...{ inert: '' }}
+        data-guest-form
+      >
+        <fieldset disabled className="m-0 flex min-w-0 flex-col gap-4 border-0 p-0">
+          <h3 className={`font-bold leading-tight text-zinc-50 ${phone ? 'text-display' : 'text-display'}`}>{first.pick ?? pocket.title}</h3>
+          {first.pick && (
+            <div className="grid grid-cols-4 gap-2.5" role="radiogroup" aria-label={first.pick}>
+              {PREVIEW_CREATURES.map((c, i) => (
+                <label
+                  key={c}
+                  className={`grid aspect-square place-items-center rounded-2xl border bg-surface-raised ${i === 1 ? 'border-sky-300 ring-2 ring-sky-400/40' : 'border-hairline-strong'}`}
+                >
+                  <input type="radio" name="preview-creature" className="sr-only" defaultChecked={i === 1} aria-label={`Creature ${i + 1}`} />
+                  <ModernAvatar role={c} name={c} size={phone ? 40 : 36} modelBadge={false} face="plain" />
+                </label>
+              ))}
+            </div>
+          )}
+          {first.name && (
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor={nameId} className="text-body font-semibold text-zinc-200 sm:text-ui">
+                Your name
+              </label>
+              <input id={nameId} type="text" placeholder="Mo" className="min-h-[52px] rounded-xl border-2 border-sky-400/70 bg-surface-rail px-4 text-body text-zinc-100 placeholder:text-zinc-300 disabled:cursor-not-allowed" />
+            </div>
+          )}
+          <button type="submit" className="min-h-[52px] rounded-xl bg-sky-600 px-4 text-body font-bold text-white disabled:cursor-not-allowed" data-guest-submit>
+            {first.button}
+          </button>
+        </fieldset>
+      </form>
+    </div>
+  );
+};
+
+export interface PocketGuestPreviewProps {
+  pocket: SharePocket;
+  onClose: () => void;
+  phone?: boolean;
+}
+
+export const PocketGuestPreview: React.FC<PocketGuestPreviewProps> = ({ pocket, onClose, phone: phoneProp }) => {
+  const phoneMq = usePhoneLayout();
+  const phone = phoneProp ?? phoneMq;
+  const titleId = useId();
+  const root = useRef<HTMLDivElement>(null);
+  useEscapeLayer(root, true, onClose, { modal: true });
+  const bar = (
+    <div className="flex shrink-0 items-center gap-3 border-b border-sky-700/60 bg-sky-900/70 px-4 py-2.5" data-guest-bar>
+      <Eye size={18} className="shrink-0 text-sky-100" aria-hidden="true" />
+      <div className="min-w-0 flex-1">
+        <p id={titleId} className="text-body font-bold leading-5 text-zinc-50 sm:text-ui">
+          {GUEST_BAR_TITLE}
+        </p>
+        <p className="text-ui leading-[18px] text-sky-100 sm:text-meta">{GUEST_BAR_LINE}</p>
+      </div>
+      <button type="button" onClick={onClose} className={`${btnQuiet} min-h-11 shrink-0 px-3 text-ui sm:min-h-8 sm:text-meta`} data-action="back-to-card">
+        Back to my card
+      </button>
+    </div>
+  );
+  return createPortal(
+    <div className={`fixed inset-0 z-[80] ${phone ? '' : 'flex justify-end'} bg-scrim`} onClick={onClose} data-guest-scrim>
+      <div
+        ref={root}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        onClick={(e) => e.stopPropagation()}
+        data-guest-preview={phone ? 'full' : 'framed'}
+        className={`[--kw-avatar-cut:var(--kw-surface-main)] flex flex-col bg-surface-side outline-none ${reduceMotion() ? '' : 'animate-[t-rise_180ms_ease-out]'} motion-reduce:animate-none ${
+          phone ? 'absolute inset-0' : 'h-full w-[440px] max-w-full border-l border-hairline-strong'
+        }`}
+      >
+        {phone ? (
+          <div className="flex min-h-0 flex-1 flex-col bg-surface-main pt-[env(safe-area-inset-top)]">
+            {bar}
+            <GuestScreen pocket={pocket} phone />
+          </div>
+        ) : (
+          <>
+            <div className="flex shrink-0 items-center gap-2 px-4 py-3">
+              <Eye size={16} className="text-zinc-300" aria-hidden="true" />
+              <span className="flex-1 text-ui font-semibold text-zinc-100">{GUEST_BAR_TITLE}</span>
+              <CloseX onClose={onClose} label="Close the guest preview" />
+            </div>
+            <div className="min-h-0 flex-1 px-7 pb-6">
+              <div className="flex h-full max-h-[720px] flex-col overflow-hidden rounded-[36px] border-[10px] border-surface-raised bg-surface-main shadow-raised" data-phone-frame>
+                {bar}
+                <GuestScreen pocket={pocket} phone={false} />
+              </div>
+            </div>
+          </>
+        )}
+      </div>
+    </div>,
+    document.body,
+  );
+};
+
+// ---------------------------------------------------------------------------------------------------------------
+// The two entry buttons, for the cards (Iris owns their look: these use the cards' own button classes).
+
+/** [Share] and [Try as a guest], each opening its layer. `className` is the card's own button class. */
+export const ShareButtons: React.FC<{ pocket: SharePocket; className: string; startedAt?: number | null; primary?: string }> = ({ pocket, className, startedAt, primary }) => {
+  const [open, setOpen] = useState<'share' | 'guest' | null>(null);
+  return (
+    <>
+      <button type="button" className={primary ?? className} onClick={() => setOpen('share')} data-action="share">
+        <Share2 size={14} aria-hidden="true" />
+        Share
+      </button>
+      <button type="button" className={className} onClick={() => setOpen('guest')} data-action="try-as-guest">
+        <Eye size={14} aria-hidden="true" />
+        Try as a guest
+      </button>
+      {open === 'share' && <PocketShareSheet pocket={pocket} startedAt={startedAt} onClose={() => setOpen(null)} />}
+      {open === 'guest' && <PocketGuestPreview pocket={pocket} onClose={() => setOpen(null)} />}
+    </>
+  );
+};

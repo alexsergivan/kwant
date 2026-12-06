@@ -10,7 +10,7 @@ import { isScreenOnly, screenOnlyTip, showMe } from '../guide';
 /** "kwant guide" next to Pip's name on each of its messages. */
 export const GuideTag: React.FC = () => (
   <span
-    className="shrink-0 inline-flex items-center rounded-md border border-sky-500/60 px-1.5 text-[11px] leading-[18px] font-semibold text-sky-200"
+    className="shrink-0 inline-flex items-center rounded-md border border-sky-500/60 px-1.5 text-meta leading-[18px] font-semibold text-sky-200"
     data-guide-tag=""
   >
     kwant guide
@@ -22,7 +22,7 @@ export const GuideTag: React.FC = () => (
  * for a screen reader, 12 px muted. Its words are routeReasonText's fixed line for "guide".
  */
 export const GuideRouteLine: React.FC<{ line: string }> = ({ line }) => (
-  <p className="flex items-start gap-1.5 mb-1 text-xs leading-[18px] text-zinc-400" data-guide-route="">
+  <p className="flex items-start gap-1.5 mb-1 text-meta leading-[18px] text-zinc-400" data-guide-route="">
     <CircleHelp size={14} aria-hidden="true" className="mt-0.5 shrink-0 text-sky-300" />
     <span>{line}</span>
   </p>
@@ -34,7 +34,7 @@ export const PathChips: React.FC<{ path: readonly string[] }> = ({ path }) =>
     <span
       role="group"
       aria-label={`Where: ${pathWords(path)}`}
-      className="inline-flex max-w-full flex-wrap items-center gap-x-1 gap-y-0.5 rounded-lg border border-hairline-strong bg-surface-raised px-2 py-0.5 text-[13px] leading-5 font-medium text-zinc-100"
+      className="inline-flex max-w-full flex-wrap items-center gap-x-1 gap-y-0.5 rounded-lg border border-hairline-strong bg-surface-raised px-2 py-0.5 text-ui leading-5 font-medium text-zinc-100"
       data-guide-path=""
     >
       {path.map((p, i) => (
@@ -55,7 +55,7 @@ const LINK =
 
 /** "From the kwant 0.10.1 manual · Pocket apps ↗": the one page the answer used. */
 const SourceLine: React.FC<{ title: string; url: string | null; version: string | null }> = ({ title, url, version }) => (
-  <p className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs leading-5 text-zinc-400" data-guide-source="">
+  <p className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-meta leading-5 text-zinc-400" data-guide-source="">
     <BookOpen size={14} aria-hidden="true" className="shrink-0" />
     <span>{version ? `From the kwant ${version} manual` : 'From the kwant manual'}</span>
     <span aria-hidden="true">·</span>
@@ -86,7 +86,7 @@ export const ShowMeButton: React.FC<{ target: ShowMeTarget; path: readonly strin
       onClick={() =>
         showMe([{ ...target, tip: screenOnly ? screenOnlyTip([...path]) : showMeTip(path), path: [...path] }])
       }
-      className="inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-8 rounded-xl border border-sky-500/60 bg-sky-950/60 px-3.5 text-[13px] font-semibold text-zinc-50 hover:bg-sky-900/60 hover:border-sky-400/70 active:translate-y-px motion-reduce:active:translate-y-0 transition-colors motion-reduce:transition-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-300"
+      className="inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-8 rounded-xl border border-sky-500/60 bg-sky-950/60 px-3.5 text-ui font-semibold text-zinc-50 hover:bg-sky-900/60 hover:border-sky-400/70 active:translate-y-px motion-reduce:active:translate-y-0 transition-colors motion-reduce:transition-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-300"
       data-guide-show-me={screenOnly ? 'screen' : ''}
     >
       <Icon size={15} aria-hidden="true" className="text-sky-200" />
@@ -99,7 +99,7 @@ export const ShowMeButton: React.FC<{ target: ShowMeTarget; path: readonly strin
 const Found: React.FC<{ a: Extract<GuideAnswer, { kind: 'found' }> }> = ({ a }) => (
   <div className="mt-2 flex flex-col items-start gap-2 min-w-0 max-w-full" data-guide-answer="found">
     {a.path.length > 0 && (
-      <p className="flex flex-wrap items-center gap-1.5 text-[13px] leading-5 text-zinc-400">
+      <p className="flex flex-wrap items-center gap-1.5 text-ui leading-5 text-zinc-400">
         <span>Where:</span>
         <PathChips path={a.path} />
       </p>
@@ -117,7 +117,7 @@ const Found: React.FC<{ a: Extract<GuideAnswer, { kind: 'found' }> }> = ({ a }) 
 const NotSure: React.FC<{ a: Extract<GuideAnswer, { kind: 'notsure' }>; said: boolean }> = ({ a, said }) => (
   <div className="mt-2 flex flex-col items-start gap-2 min-w-0 max-w-full" data-guide-answer="notsure">
     {!said && (
-      <div className="border-l-2 border-hairline-strong pl-3 text-sm leading-6 text-zinc-200" data-guide-say="">
+      <div className="border-l-2 border-hairline-strong pl-3 text-ui leading-6 text-zinc-200" data-guide-say="">
         <p>{a.say}</p>
         {a.closest && (
           <p className="mt-1">
@@ -127,7 +127,7 @@ const NotSure: React.FC<{ a: Extract<GuideAnswer, { kind: 'notsure' }>; said: bo
       </div>
     )}
     {a.closest && a.closest.path.length > 0 && (
-      <p className="flex flex-wrap items-center gap-1.5 text-[13px] leading-5 text-zinc-400">
+      <p className="flex flex-wrap items-center gap-1.5 text-ui leading-5 text-zinc-400">
         <span>Where:</span>
         <PathChips path={a.closest.path} />
       </p>
@@ -137,7 +137,7 @@ const NotSure: React.FC<{ a: Extract<GuideAnswer, { kind: 'notsure' }>; said: bo
         href={a.closest.url}
         target="_blank"
         rel="noopener noreferrer"
-        className="inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-8 max-w-full rounded-xl border border-hairline-strong bg-surface-raised px-3.5 text-[13px] font-semibold text-zinc-50 hover:bg-surface-overlay hover:border-sky-500/60 active:translate-y-px motion-reduce:active:translate-y-0 transition-colors motion-reduce:transition-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-300"
+        className="inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-8 max-w-full rounded-xl border border-hairline-strong bg-surface-raised px-3.5 text-ui font-semibold text-zinc-50 hover:bg-surface-overlay hover:border-sky-500/60 active:translate-y-px motion-reduce:active:translate-y-0 transition-colors motion-reduce:transition-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-300"
         data-guide-closest=""
       >
         <BookOpen size={15} aria-hidden="true" className="shrink-0" />

@@ -115,9 +115,9 @@ test('#1301: a render crash shows one line and Reload, not a blank page; a new s
     const ps = [...panel.querySelectorAll('p')];
     assert.equal(ps.length, 2, 'the line and the note');
     assert.equal(ps[0].textContent.trim(), APP_CRASH_LINE);
-    assert.match(ps[0].className, /\btext-sm\b/);
+    assert.match(ps[0].className, /\btext-ui\b/);
     assert.equal(ps[1].textContent.trim(), APP_CRASH_NOTE);
-    assert.match(ps[1].className, /\btext-xs\b.*\btext-zinc-400\b|\btext-zinc-400\b.*\btext-xs\b/);
+    assert.match(ps[1].className, /\btext-meta\b.*\btext-zinc-400\b|\btext-zinc-400\b.*\btext-meta\b/);
     assert.doesNotMatch(panel.className, /\btext-xs\b/, 'the wrapper sets no 12 px default');
     const buttons = [...panel.querySelectorAll('button')];
     assert.deepEqual(buttons.map((b) => b.textContent.trim()), ['Reload']);
