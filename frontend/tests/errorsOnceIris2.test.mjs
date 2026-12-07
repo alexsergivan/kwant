@@ -39,7 +39,7 @@ const m = await loadBundled(`
   export { DevModeError, devStore } from './src/devMode';
   export * as ask from './src/askHere';
   export { NeedsYouStrip } from './src/components/NeedsYouStrip';
-  export { DevDeskView, DevDeskRow, deskStore, loadPlain } from './src/components/DevDesk';
+  export { DevDeskView, DevDeskRow, deskStore, loadPlain, RESTART_TRY_MS, RESTART_TRIES } from './src/components/DevDesk';
   export { createRoot } from 'react-dom/client';
   export { createElement } from 'react';
 `);
@@ -247,4 +247,39 @@ test('IR-05: "kwant is restarting" is calm amber with no button, and the page tr
   await settle();
   assert.ok(landedCalls() > before, 'it came back by itself');
   assert.equal(host.querySelectorAll('[data-problem="devdesk-load"]').length, 0);
+});
+
+// ------------------------------------------------------------------------------------- Mira's check of #1838
+
+test('M1: while the Dev desk can’t load, the header has no Refresh: the block’s Try again is the one retry', async () => {
+  localStorage.setItem('kwnt.dev.intro.spc_demo', '1');
+  route = fails(500, 'database is locked');
+  const host = await mount(desk());
+  assert.ok(host.querySelector('[data-problem="devdesk-load"]'));
+  assert.equal(host.querySelectorAll('[data-dev-refresh]').length, 0, 'not rendered, not just disabled');
+  assert.equal(buttons(host, 'Try again').length, 1);
+  route = () => null;
+  await click(buttons(host, 'Try again')[0]);
+  await settle();
+  assert.equal(host.querySelectorAll('[data-problem="devdesk-load"]').length, 0);
+  assert.equal(host.querySelectorAll('[data-dev-refresh]').length, 1, 'Refresh is back once the desk loads');
+});
+
+test('S1: a restart retries every 5 s for at most 12 tries, then says plainly it hasn’t come back, with one Try again', () => {
+  assert.equal(m.RESTART_TRY_MS, 5000);
+  assert.equal(m.RESTART_TRIES, 12);
+  const calm = m.loadPlain('kwant is restarting', 503);
+  assert.equal(calm.tone, 'warn');
+  const late = m.loadPlain('kwant is restarting', 503, true);
+  assert.deepEqual([late.tone, late.head, late.why, late.retry], ['bad', 'kwant hasn’t come back yet.', 'It’s been over a minute. Try again, or check the server.', true]);
+  assert.equal(late.raw, 'kwant is restarting');
+  // Giving up only changes the restart words: a 500 stays a 500.
+  assert.equal(m.loadPlain('Something went wrong (HTTP 500).', 500, true).head, 'Couldn’t load the Dev desk.');
+  const dd = readFileSync(new URL('../src/components/DevDesk.tsx', import.meta.url), 'utf8');
+  assert.match(dd, /restartTries >= RESTART_TRIES/, 'the timer stops at the cap');
+});
+
+test('F1: the pre-push primary button uses on-accent ink, readable on the violet in light theme', () => {
+  const src = readFileSync(new URL('../src/components/dev/PrepushCard.tsx', import.meta.url), 'utf8');
+  assert.match(src, /const PRIMARY = `\$\{BTN\} text-on-accent`;/);
 });
