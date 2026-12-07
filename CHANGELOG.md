@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Fixed
+- Settings › General › Frameworks lists every coding team, including ones made through the API on a Framework other than kwant default or with the Coding pack's rules, instead of saying "No coding teams yet". Each team now says whether it walks Framework steps (`walks_framework_steps`) (#1786)
+
 ## [Mac 0.11.2] - 2026-12-06
 
 kwant 0.11.2: local Mistral and Gemma models in team chats.
