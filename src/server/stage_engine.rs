@@ -912,8 +912,10 @@ fn hold_block(method: &Method, c: &Change, g: usize) -> String {
 }
 
 /// After a turn's reply: the current step's bot finished it (`Done:`, or the last step's proof),
-/// and the lead's `Done:` in the person's chat ends the change.
-pub(super) async fn after_turn(scope: &TurnScope, kwant: &Kwant, reply: &str) {
+/// and the lead's `Done:` in the person's chat ends the change. `resume`: the turn is the lead
+/// hearing its hand-offs' results (F1: before the build its `Done:` recaps their work, so it
+/// finishes no step and doesn't end the change).
+pub(super) async fn after_turn(scope: &TurnScope, kwant: &Kwant, reply: &str, resume: bool) {
     let Some(tt) = team_turn(scope).await else {
         return;
     };
@@ -931,9 +933,12 @@ pub(super) async fn after_turn(scope: &TurnScope, kwant: &Kwant, reply: &str) {
     moved |= refresh(&mut c, method, folder).await;
     let done = super::keep_going::done_line(reply).is_some();
     let shown = proof(reply, folder);
+    // F1: the lead's resume before the build recaps its teammates' work ("Done: the spec is
+    // written"): that `Done:` is no step of its own and no stand-in, and doesn't end the change
+    let recap = resume && kwant.id == c.lead_bot_id && c.now_index().is_some_and(|n| n < build_index(method, &c.steps));
     // This reply's `Done:` finished (or held) a step its own bot wears, so it doesn't also end the change
     let mut used = false;
-    if let Some(now) = c.now_index() {
+    if let Some(now) = c.now_index().filter(|_| !recap) {
         let step_id = c.steps[now].id.clone();
         let last = now + 1 == c.steps.len();
         if wears(method, &hats, &kwant.id, &step_id) {
@@ -958,10 +963,11 @@ pub(super) async fn after_turn(scope: &TurnScope, kwant: &Kwant, reply: &str) {
     }
     // #1783: before the build, the lead's `Done:` in the person's chat on a step it stood in for
     // (another hat's) finishes that step, as its own bot's would, instead of ending the change. A
-    // step with a file to make is finished by its file. At or after the build, the rule below stays
+    // step with a file to make is finished by its file. At or after the build, the rule below stays.
+    // A recap (F1, above) finishes nothing here either, but still doesn't end the change
     let lead_done = done && !used && scope.delegation_depth == 0 && kwant.id == c.lead_bot_id && pending(&c).is_none();
     if let Some(now) = c.now_index().filter(|&now| lead_done && now < build_index(method, &c.steps)) {
-        if stage(method, &c.steps[now].id).is_none_or(|s| s.artifact_path.is_none()) {
+        if !recap && stage(method, &c.steps[now].id).is_none_or(|s| s.artifact_path.is_none()) {
             finish(&mut c, method, now);
             moved = true;
         }

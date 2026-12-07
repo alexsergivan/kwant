@@ -2292,6 +2292,11 @@ pub(super) struct TurnOpts {
     /// that handed them out still runs past the hold limit (see `delegation::continue_lead`):
     /// waiting for that turn would hold the results until it ends, which the limit is there to stop.
     pub(super) beside_running: bool,
+    /// F1 (fw-steps-stay-in-order): the lead hearing its hand-offs' results (see
+    /// `delegation::continue_lead`). Before the build its `Done:` recaps the teammates' work, so
+    /// it finishes no Framework step and doesn't end the change (see [`super::stage_engine::after_turn`]).
+    /// Default false.
+    pub(super) lead_resume: bool,
     /// B1, a reviewer's fresh eyes: the turn sees only its prompt (the brief or spec and the
     /// result). No chat history, nothing read back from the conversation by the driver, none of
     /// the bot's own notes or lessons, and kwant's tools that read chats, notes, tasks or
@@ -2534,6 +2539,8 @@ struct Carried {
     /// A turn that ran beside its bot's running turn in the chat (a lead hearing its hand-offs)
     /// is continued beside it too: it never waits for that turn.
     beside_running: bool,
+    /// The lead's resume is continued as a resume: its `Done:` still finishes no step before the build.
+    lead_resume: bool,
     /// The delivery it belongs to: the continuation counts what the first turn already did.
     delivery_seen: Option<DeliverySeen>,
     /// Who started the turn: the delivery check's continuation answers the same message.
@@ -2558,6 +2565,7 @@ impl Carried {
             purpose: o.purpose.clone(),
             task: o.task.clone(),
             beside_running: o.beside_running,
+            lead_resume: o.lead_resume,
             delivery_seen: o.delivery_seen.clone(),
             source: o.source.clone(),
             mention_push: o.mention_push.clone(),
@@ -2566,8 +2574,8 @@ impl Carried {
     }
 
     fn into_opts(self) -> TurnOpts {
-        let Carried { always_ask, every_call, strict_ask, started_by, delegation_id, routed, routing, tier, purpose, task, beside_running, delivery_seen: _, source, mention_push, error_result_fails } = self;
-        TurnOpts { always_ask, every_call, strict_ask, started_by, delegation_id, routed, routing, tier, purpose, task, beside_running, source, mention_push, error_result_fails, ..Default::default() }
+        let Carried { always_ask, every_call, strict_ask, started_by, delegation_id, routed, routing, tier, purpose, task, beside_running, lead_resume, delivery_seen: _, source, mention_push, error_result_fails } = self;
+        TurnOpts { always_ask, every_call, strict_ask, started_by, delegation_id, routed, routing, tier, purpose, task, beside_running, lead_resume, source, mention_push, error_result_fails, ..Default::default() }
     }
 
     /// The delivery check's continuation of the turn: checked against the first turn's `plan`
@@ -2735,11 +2743,11 @@ pub(super) async fn turn_once(
     let hook = opts.hook.clone();
     let (next, handover) = (opts.delivery_next.clone(), opts.chat_handover.clone());
     let mention_push = opts.mention_push.clone();
-    let stage_turn = opts.stage_turn();
+    let (stage_turn, lead_resume) = (opts.stage_turn(), opts.lead_resume);
     let reply = run_kwant_turn_inner(scope, target_kwant, prompt, opts, &tag).await;
     // df3a: the reply may finish its team's current Framework step (never holds or starts a turn)
     if let (Ok(text), true, false) = (&reply, stage_turn, scope.cancel_token.is_cancelled()) {
-        super::stage_engine::after_turn(scope, target_kwant, text).await;
+        super::stage_engine::after_turn(scope, target_kwant, text, lead_resume).await;
     }
     let follow_up = follow_up && !hook.is_some_and(|h| h.lock().is_ok_and(|h| h.held.is_some()));
     if scope.cancel_token.is_cancelled() {
