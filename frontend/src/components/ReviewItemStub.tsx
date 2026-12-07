@@ -16,6 +16,8 @@ export interface ReviewDone {
   copy_task_id?: string | null;
   /** stale (409): what changed since the verdict. */
   paths?: string[];
+  /** stale (409): kwant is already checking again by itself (approve-clears-itself). */
+  rechecking?: boolean;
 }
 
 export interface ReviewItemViewProps {

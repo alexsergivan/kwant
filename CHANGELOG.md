@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Fixed
+- Inbox: when files change after a check and you press Looks good, the screen says so once, in the item itself, names at most 2 files (Show all lists the rest), and while it's checked again the item stays in To review with a calm "Checking again" line instead of jumping to Failed or stuck. "Needs you · low confidence" and "Verifier: needs you." are now one plain line that says why it's your call
+
 ## [Mac 0.11.2] - 2026-12-06
 
 kwant 0.11.2: local Mistral and Gemma models in team chats.
