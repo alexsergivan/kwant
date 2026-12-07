@@ -31,7 +31,6 @@ use super::spaces::Scope;
 use super::AppState;
 use crate::db::checkpoints::Checkpoint;
 use crate::db::dev_mode::DevCardRow;
-use crate::db::dev_prepush::{BLOCKED, NEEDS_YOU_TRIES, PREPUSH_FAILED};
 use crate::db::missions::{Evidence, OpenCard, OutcomeCheck, Task, TaskEvent};
 use crate::db::spaces::SpaceId;
 use crate::db::verifier::TaskVerdict;
@@ -859,7 +858,7 @@ pub async fn get(State(state): State<AppState>, Scope(space): Scope, Query(q): Q
         let failed = state.db.away_failed(&space, since, stuck_before, MAX_ITEMS).await?;
         let (unseen_finished, unseen_failed) = state.db.away_counts(&space, default_since, stuck_before).await?;
         let prepush = state.db.prepush_cards(space.as_str(), 50).await?;
-        let prepush_needs_you = prepush.iter().filter(|c| (c.status == BLOCKED || c.status == PREPUSH_FAILED) && c.tries >= NEEDS_YOU_TRIES).count() as i64;
+        let prepush_needs_you = prepush.iter().filter(|c| super::dev::prepush::needs_you(c)).count() as i64;
         let reviews = gather(&state, &space).await?;
         let team_jobs = inbox_done::team_jobs(&state, &space, since, seen).await?;
         // pa4c: pockets whose results were posted, counted like other finished work

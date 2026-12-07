@@ -258,10 +258,73 @@ pub fn blockers(card: &Value, review_failed: bool) -> Vec<Value> {
         out.push(json!({"source": "packages", "severity": "critical", "title": "A new package doesn't exist on its registry", "file": null, "line": null}));
     }
     if review_failed {
-        let why = card["error"].as_str().unwrap_or("the reviewer's turn didn't answer");
-        out.push(json!({"source": "review", "severity": "high", "title": format!("The fresh-eyes review didn't finish: {why}"), "file": null, "line": null}));
+        // review-runs-elsewhere A3: a check kwant couldn't run, never a finding. The title is
+        // kwant's; `reason` is short, and a driver's own text stays in the log
+        let title = if card["review_cant_run"] == json!(true) { REVIEW_COULDNT_RUN } else { REVIEW_DIDNT_FINISH };
+        let reason = short_reason(card["error"].as_str().unwrap_or("the reviewer's turn didn't answer"));
+        out.push(json!({"source": "review", "severity": "high", "title": title, "reason": reason, "check_failed": true, "file": null, "line": null}));
     }
     out
+}
+
+/// The review row's title when no reviewer here could run it.
+pub const REVIEW_COULDNT_RUN: &str = "The fresh-eyes review couldn't run here";
+/// The review row's title when the reviewer's turn didn't answer.
+pub const REVIEW_DIDNT_FINISH: &str = "The fresh-eyes review didn't finish";
+
+/// A failed check's reason, short: the first line up to any " (" that quotes what went wrong
+/// underneath (a driver's or a CLI's own text), at most 160 characters.
+fn short_reason(error: &str) -> String {
+    let line = error.lines().next().unwrap_or("").trim();
+    let cut = line.split(" (").next().unwrap_or(line).trim();
+    let cut: String = cut.chars().take(160).collect();
+    if cut.is_empty() {
+        "the reviewer's turn didn't answer".into()
+    } else {
+        cut
+    }
+}
+
+/// Whether blocker `b` is a check kwant couldn't run rather than a finding: marked so, or an
+/// old card's review row (before review-runs-elsewhere), titled "The fresh-eyes review didn't
+/// finish: …" on a card with `review_failed`.
+pub fn is_failed_check(card: &Value, b: &Value) -> bool {
+    b["check_failed"] == json!(true)
+        || (card["review_failed"] == json!(true) && b["source"] == "review" && b["title"].as_str().is_some_and(|t| t.starts_with(REVIEW_DIDNT_FINISH)))
+}
+
+/// Whether everything holding card `card` is a check kwant couldn't run: no finding at all.
+pub fn only_failed_checks(card: &Value) -> bool {
+    card["blockers"].as_array().is_some_and(|list| !list.is_empty() && list.iter().all(|b| is_failed_check(card, b)))
+}
+
+/// A finished check's status: blocked on any finding; failed (P7: "A check couldn't run") when
+/// only a check kwant couldn't run holds it; else clear.
+pub fn status_of(card: &Value) -> &'static str {
+    let list = card["blockers"].as_array().cloned().unwrap_or_default();
+    if list.is_empty() {
+        CLEAR
+    } else if list.iter().all(|b| is_failed_check(card, b)) {
+        PREPUSH_FAILED
+    } else {
+        BLOCKED
+    }
+}
+
+/// Whether card `row` waits on a check kwant couldn't run, and on nothing else: the person
+/// chooses (run the checks again, or push anyway) from the first try, and it uses none of the
+/// bot's tries.
+pub fn couldnt_run(row: &PrepushRow) -> bool {
+    (row.status == BLOCKED || row.status == PREPUSH_FAILED)
+        && row.card.as_deref().and_then(|c| serde_json::from_str::<Value>(c).ok()).is_some_and(|c| c["check_couldnt_run"] == json!(true) || only_failed_checks(&c))
+}
+
+/// Whether card `row` waits for the person: blocked or failed, and either out of the bot's tries
+/// or held on a check kwant couldn't run. The card's `needs_you` and the Inbox badge both use
+/// it, and the Inbox lists the card as one "Needs you" row from that flag (the card stays the
+/// one place its problem is said).
+pub fn needs_you(row: &PrepushRow) -> bool {
+    (row.status == BLOCKED || row.status == PREPUSH_FAILED) && (row.tries >= NEEDS_YOU_TRIES || couldnt_run(row))
 }
 
 /// What the bot is told while its push waits.
@@ -307,9 +370,19 @@ fn pushed_again_text(row: &PrepushRow) -> String {
     }
 }
 
+/// What the bot is told when only a check kwant couldn't run holds its push (review-runs-elsewhere
+/// A4): nothing in its branch is wrong, nothing to commit, the person chooses. No card id, no
+/// override, nothing to fix in kwant (errors-said-once: the card already tells the person).
+const COULDNT_RUN_TEXT: &str = "Nothing in your branch is wrong, so don't commit or change anything for this. \
+     kwant has told the person, and the push goes when they choose. \
+     Don't ask the person to fix kwant, its engines or its checks; one short line to them at most, or nothing.";
+
 fn deny_text_for(row: &PrepushRow) -> String {
     let id = &row.id;
     let branch = &row.branch;
+    if couldnt_run(row) {
+        return format!("kwant couldn't run one of its own checks on this push of {branch} (its fresh-eyes review). Nothing was pushed. {COULDNT_RUN_TEXT}");
+    }
     match row.status.as_str() {
         CHECKING => format!(
             "kwant is checking this push of {branch} before it goes (pre-push card {id}): secrets, new packages, test tampering, \
@@ -318,8 +391,11 @@ fn deny_text_for(row: &PrepushRow) -> String {
         BLOCKED | PREPUSH_FAILED => {
             let card: Value = row.card.as_deref().and_then(|c| serde_json::from_str(c).ok()).unwrap_or(Value::Null);
             let list = card["blockers"].as_array().cloned().unwrap_or_default();
+            // A check kwant couldn't run next to real findings: only the findings are the bot's
+            let failed_check = list.iter().any(|b| is_failed_check(&card, b));
             let mut lines: Vec<String> = list
                 .iter()
+                .filter(|b| !is_failed_check(&card, b))
                 .take(10)
                 .map(|b| {
                     let at = match (b["file"].as_str(), b["line"].as_u64()) {
@@ -332,6 +408,9 @@ fn deny_text_for(row: &PrepushRow) -> String {
                 .collect();
             if lines.is_empty() {
                 lines.push(format!("- {}", card["error"].as_str().unwrap_or("kwant couldn't check this push")));
+            }
+            if failed_check {
+                lines.push(format!("({REVIEW_COULDNT_RUN}: that's kwant's to sort out, not something to fix in this branch.)"));
             }
             if row.tries >= NEEDS_YOU_TRIES {
                 format!(
@@ -773,6 +852,12 @@ pub async fn check(state: AppState, row: PrepushRow, src: Source, base: String) 
     if retried {
         card["auto_retried"] = json!(true);
     }
+    // review-runs-elsewhere A3: a check kwant couldn't run uses none of the bot's tries
+    if card["check_couldnt_run"] == json!(true) {
+        if let Err(e) = state.db.prepush_uncount_try(&row.id).await {
+            tracing::warn!(card = %row.id, "dev: could not give a pre-push try back: {e}");
+        }
+    }
     match state.db.finish_prepush_card(&row.id, status, &card.to_string()).await {
         Ok(Some(r)) => notify(&state, &r),
         Ok(None) => {}
@@ -795,8 +880,11 @@ async fn attempt(state: &AppState, row: &PrepushRow, src: &Source, base: &str, l
         }
     };
     match tokio::time::timeout(limit, built).await {
-        Ok(Ok(card)) => {
-            let status = if card["blockers"].as_array().is_some_and(|b| !b.is_empty()) { BLOCKED } else { CLEAR };
+        Ok(Ok(mut card)) => {
+            let status = status_of(&card);
+            if status == PREPUSH_FAILED {
+                card["check_couldnt_run"] = json!(true);
+            }
             (status, card)
         }
         Ok(Err(why)) => (PREPUSH_FAILED, failed_card(row, &why)),
@@ -814,7 +902,12 @@ async fn attempt(state: &AppState, row: &PrepushRow, src: &Source, base: &str, l
 /// high finding also carries `source: "review"`, so the blocker's source can't tell the two
 /// apart (Ada's review of #472, must-fix 3).
 pub fn errored(status: &str, card: &Value) -> bool {
-    if status == PREPUSH_FAILED {
+    // review-runs-elsewhere A2: every reviewer here refused a turn with no tools; asking the same
+    // ones again 5 s later would be refused the same way
+    if card["review_cant_run"] == json!(true) {
+        return false;
+    }
+    if status == PREPUSH_FAILED && card["review_failed"] != json!(true) {
         return card["timed_out"] != json!(true);
     }
     card["review_failed"] == json!(true)
@@ -917,9 +1010,10 @@ async fn judge(state: &AppState, row: &PrepushRow, base: &str, title: String, fi
         forge: None,
         no_forge: true,
     };
-    let picked = super::review::pick_reviewer(state, &row.space_id, &facts.author).await;
-    let mut model = picked.as_ref().map(|p| super::generate::TurnModel::new(state.clone(), p.bot.clone(), row.space_id.clone(), super::call_cap()));
-    let (status, mut card) = super::review::card_for(&facts, picked.as_ref(), model.as_mut(), None).await;
+    // review-runs-elsewhere A2: a reviewer that can't run with no tools hands it to the next one
+    let cands = super::review::pick_reviewers(state, &row.space_id, &facts.author).await;
+    let model_for = |p: &super::review::Picked| super::generate::TurnModel::new(state.clone(), p.bot.clone(), row.space_id.clone(), super::call_cap());
+    let (status, mut card) = super::review::card_on_first_that_runs(&facts, &cands, model_for, None).await;
     card["kind"] = json!("prepush");
     card["head_sha"] = json!(row.head_sha);
     let failed = status == crate::db::dev_mode::FAILED;
@@ -1278,7 +1372,6 @@ pub async fn card_json_of(state: &AppState, row: &PrepushRow) -> Value {
 /// pressed on this card or followed to it (0.9.7), else null.
 pub fn card_json(row: &PrepushRow, grant: Option<&PrepushGrantRow>) -> Value {
     let card = row.card.as_deref().and_then(|c| serde_json::from_str::<Value>(c).ok());
-    let waiting = row.status == BLOCKED || row.status == PREPUSH_FAILED;
     let no_change = card.as_ref().is_some_and(|c| c["no_change"] == json!(true));
     json!({
         "id": row.id,
@@ -1291,7 +1384,8 @@ pub fn card_json(row: &PrepushRow, grant: Option<&PrepushGrantRow>) -> Value {
         "base_sha": card.as_ref().map(|c| c["base_sha"].clone()),
         "status": row.status,
         "tries": row.tries,
-        "needs_you": waiting && row.tries >= NEEDS_YOU_TRIES,
+        // A check kwant couldn't run is the person's choice from the first try (review-runs-elsewhere A3)
+        "needs_you": needs_you(row),
         "no_change": no_change,
         "diffstat": card.as_ref().map(|c| c["diffstat"].clone()).filter(|d| !d.is_null()),
         "checks": checks(&row.status, card.as_ref()),

@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Fixed
+- Dev mode: when the bot picked for a push's fresh-eyes review can't run it (its engine can't take every tool away, like a grok with its own MCP servers), kwant now hands the review to the next bot in the space instead of blocking the push. If no bot here can run it, the card says a check couldn't run (Run the checks again or Push anyway), it doesn't use up the bot's tries, and the bot is told nothing in its branch is wrong. A grok review turn also switches off grok's own MCP servers first
+
 ## [Mac 0.11.2] - 2026-12-06
 
 kwant 0.11.2: local Mistral and Gemma models in team chats.

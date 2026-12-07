@@ -351,6 +351,9 @@ pub fn codex_reserved_name_conflict(ctx: Option<&crate::mcp::McpTurnContext>, us
 
 /// How long `codex mcp list` may take before the turn is refused.
 const CODEX_MCP_LIST_TIMEOUT: Duration = Duration::from_secs(15);
+/// `grok mcp list` answers in well under a second (57 ms on grok 1.0.62); a no-tools turn waits
+/// at most this long before it runs without the list.
+const GROK_MCP_LIST_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// `codex exec` overrides limiting the model's shell commands to codex's "core" env
 /// (PATH, HOME, USER, SHELL...). codex's default passes its whole env, provider key included.
@@ -850,19 +853,15 @@ async fn read_tail<R: tokio::io::AsyncRead + Unpin>(mut pipe: R, max: usize) -> 
 impl CliDriver {
     /// One grok run in a fresh private `GROK_HOME` (see [`super::grok`]). The temp home lives
     /// until this returns or the turn is aborted; either way dropping it removes the directory.
-    async fn run_grok_once(
-        launch: &GrokLaunch<'_>,
-        auth: GrokAuth,
-        event_tx: &mpsc::Sender<RuntimeEvent>,
-    ) -> std::io::Result<GrokRun> {
-        let home = super::grok::GrokHome::create(&std::env::temp_dir(), &launch.config)?;
+    /// A grok command in temp home `home`, with kwnt's isolation env and the turn's folder.
+    fn grok_command(launch: &GrokLaunch<'_>, home: &Path) -> tokio::process::Command {
         let mut cmd = cli_command(launch.bin_path);
         if let Some(dir) = launch.input.workspace_dir.as_ref().filter(|d| d.exists()) {
             cmd.current_dir(dir);
         }
         cmd.env("BROWSER", "none");
         cmd.env("DISPLAY", "");
-        cmd.env("GROK_HOME", &home.path);
+        cmd.env("GROK_HOME", home);
         for (key, value) in super::grok::ISOLATION_ENV {
             cmd.env(key, value);
         }
@@ -872,6 +871,60 @@ impl CliDriver {
         for key in &launch.removed_env {
             cmd.env_remove(key);
         }
+        cmd
+    }
+
+    /// Names of the MCP servers grok would still load in temp home `home` (a system or managed
+    /// config, say: review-runs-elsewhere A1, Oleks's Mac, Dec 7), as grok itself lists them. The
+    /// listing holds server commands and args, so it is never logged.
+    async fn grok_mcp_servers(launch: &GrokLaunch<'_>, home: &Path) -> Result<Vec<String>, String> {
+        let mut cmd = Self::grok_command(launch, home);
+        cmd.args(["mcp", "list", "--json"]);
+        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
+        own_process_group(&mut cmd);
+        let output = match tokio::time::timeout(GROK_MCP_LIST_TIMEOUT, cmd.output()).await {
+            Ok(Ok(o)) => o,
+            Ok(Err(e)) => return Err(format!("could not run `grok mcp list`: {e}")),
+            Err(_) => return Err("`grok mcp list` timed out".into()),
+        };
+        if !output.status.success() {
+            return Err(format!("`grok mcp list` failed ({})", output.status));
+        }
+        super::grok::listed_mcp_servers(&output.stdout)
+    }
+
+    /// The temp home for one run. A no-tools turn first asks grok which MCP servers it would
+    /// load and switches each one off in the home's config; if they can't be listed it runs
+    /// anyway, and the stream guard stops it the moment it offers a tool.
+    async fn grok_home_for(launch: &GrokLaunch<'_>) -> std::io::Result<super::grok::GrokHome> {
+        let base = std::env::temp_dir();
+        let home = super::grok::GrokHome::create(&base, &launch.config)?;
+        if !launch.input.no_tools {
+            return Ok(home);
+        }
+        match Self::grok_mcp_servers(launch, &home.path).await {
+            Ok(names) if names.is_empty() => Ok(home),
+            Ok(names) => {
+                tracing::info!(servers = names.len(), "grok: no-tools turn, switching off the MCP servers grok would load");
+                let mut config = launch.config.clone();
+                super::grok::disable_mcp_servers(&mut config, &names);
+                drop(home);
+                super::grok::GrokHome::create(&base, &config)
+            }
+            Err(why) => {
+                tracing::warn!("grok: no-tools turn runs without listing its MCP servers: {why}");
+                Ok(home)
+            }
+        }
+    }
+
+    async fn run_grok_once(
+        launch: &GrokLaunch<'_>,
+        auth: GrokAuth,
+        event_tx: &mpsc::Sender<RuntimeEvent>,
+    ) -> std::io::Result<GrokRun> {
+        let home = Self::grok_home_for(launch).await?;
+        let mut cmd = Self::grok_command(launch, &home.path);
         match (launch.auth_file.as_deref(), auth) {
             (Some(file), GrokAuth::InPlace) => {
                 cmd.env("GROK_AUTH_PATH", file);

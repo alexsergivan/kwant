@@ -40,33 +40,111 @@ impl Picked {
 /// nor the author's mission or delegation lead), then the first bot on another engine than the
 /// author's, else the first on auto, else the first.
 pub async fn pick_reviewer(state: &AppState, space_id: &str, author: &Author) -> Option<Picked> {
+    pick_reviewers(state, space_id, author).await.into_iter().next()
+}
+
+/// Every bot that may review a PR by `author`, in the order they are tried (see [`candidates`]).
+pub async fn pick_reviewers(state: &AppState, space_id: &str, author: &Author) -> Vec<Picked> {
     let task = stand_in_task(space_id, author);
     let ranked = crate::server::missions::auditor::ranked(state, &task, true).await;
-    choose(ranked.into_iter().map(|(k, _)| k).collect(), author)
+    candidates(ranked.into_iter().map(|(k, _)| k).collect(), author)
 }
 
 /// The ranked bots' pick (see [`pick_reviewer`]). The author's own bot never reviews.
 pub fn choose(ranked: Vec<Kwant>, author: &Author) -> Option<Picked> {
+    candidates(ranked, author).into_iter().next()
+}
+
+/// The ranked bots that may review, in the order they are tried: those on another engine than
+/// the author's, then those on auto, then those on the author's own engine, each in rank order.
+/// The author's own bot never reviews.
+pub fn candidates(ranked: Vec<Kwant>, author: &Author) -> Vec<Picked> {
     let author_id = author.bot.as_ref().map(|b| b.id.as_str());
     let author_engine = author.bot.as_ref().map(|b| b.engine.trim().to_ascii_lowercase()).filter(|e| !e.is_empty() && e != "auto");
-    let cands: Vec<(Kwant, Option<String>)> = ranked
-        .into_iter()
-        .filter(|k| Some(k.id.as_str()) != author_id)
-        .map(|k| {
-            let engine = crate::router::parse_pin(&k.preferred_model).family;
-            (k, engine)
-        })
-        .collect();
     let other = |e: &Option<String>| match (e, &author_engine) {
         (Some(e), Some(a)) => e != a,
         // A person's PR: any bot is another engine
         (Some(_), None) => true,
         (None, _) => false,
     };
-    let at = cands.iter().position(|(_, e)| other(e)).or_else(|| cands.iter().position(|(_, e)| e.is_none())).or(if cands.is_empty() { None } else { Some(0) })?;
-    let (bot, engine) = cands.into_iter().nth(at)?;
-    let same_engine = matches!((&engine, &author_engine), (Some(e), Some(a)) if e == a);
-    Some(Picked { bot, engine, same_engine })
+    let mut picks: Vec<(u8, Picked)> = ranked
+        .into_iter()
+        .filter(|k| Some(k.id.as_str()) != author_id)
+        .map(|bot| {
+            let engine = crate::router::parse_pin(&bot.preferred_model).family;
+            let same_engine = matches!((&engine, &author_engine), (Some(e), Some(a)) if e == a);
+            let order = if other(&engine) {
+                0
+            } else if engine.is_none() {
+                1
+            } else {
+                2
+            };
+            (order, Picked { bot, engine, same_engine })
+        })
+        .collect();
+    // Stable: rank order within each group
+    picks.sort_by_key(|(o, _)| *o);
+    picks.into_iter().map(|(_, p)| p).collect()
+}
+
+/// How many reviewers a review card tries at most: the first pick and at most 2 more
+/// (review-runs-elsewhere A2), all inside the pre-push check's own time limit.
+pub const REVIEWER_TURNS: usize = 3;
+
+/// The card's `error` when no reviewer here could run the review: kwant's own words, never a
+/// driver's (the full text is only in the log).
+pub const COULDNT_RUN: &str = "No bot in this space could run the review with no tools.";
+
+/// [`card_for`] on the first of `cands` that can run it (review-runs-elsewhere A2). A reviewer
+/// whose engine refuses a turn with no tools hands it to the next candidate, and any other one
+/// on that engine is passed over; at most [`REVIEWER_TURNS`] reviewers are asked. A reviewer
+/// that answered (with findings or not) or failed some other way ends it: a flaky turn is
+/// retried by the caller, never swapped for another bot. The card names the reviewer used and
+/// lists in `review_skipped` who couldn't run, and why; when nobody could, it fails with
+/// `review_cant_run` and [`COULDNT_RUN`] as its error.
+pub(super) async fn card_on_first_that_runs<M: Model>(
+    facts: &DevFacts,
+    cands: &[Picked],
+    mut model_for: impl FnMut(&Picked) -> M,
+    ticket: Option<&TicketCheck>,
+) -> (&'static str, Value) {
+    if cands.is_empty() {
+        return card_for::<M>(facts, None, None, ticket).await;
+    }
+    let mut skipped: Vec<Value> = Vec::new();
+    let mut refused_engines: Vec<String> = Vec::new();
+    let mut last = None;
+    for p in cands {
+        if skipped.len() == REVIEWER_TURNS {
+            break;
+        }
+        if p.engine.as_ref().is_some_and(|e| refused_engines.contains(e)) {
+            continue;
+        }
+        let mut model = model_for(p);
+        let (status, mut card) = card_for(facts, Some(p), Some(&mut model), ticket).await;
+        let refused = status == FAILED && card["error"].as_str().is_some_and(super::generate::refused_card_turn);
+        if !refused {
+            if !skipped.is_empty() {
+                card["review_skipped"] = Value::Array(skipped);
+            }
+            return (status, card);
+        }
+        tracing::warn!(reviewer = %p.bot.id, "dev: the reviewer couldn't run the review with no tools: {}", card["error"].as_str().unwrap_or(""));
+        skipped.push(json!({"id": p.bot.id, "name": p.bot.name, "engine": p.engine.as_deref().unwrap_or("auto"), "reason": "no_tools"}));
+        if let Some(e) = &p.engine {
+            refused_engines.push(e.clone());
+        }
+        last = Some((status, card));
+    }
+    let Some((status, mut card)) = last else {
+        return card_for::<M>(facts, None, None, ticket).await;
+    };
+    card["error"] = json!(COULDNT_RUN);
+    card["review_cant_run"] = json!(true);
+    card["review_skipped"] = Value::Array(skipped);
+    (status, card)
 }
 
 /// The auditor picks for a task; a PR has none, so this stands in: owned by the author's bot, in
