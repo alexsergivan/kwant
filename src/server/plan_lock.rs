@@ -231,13 +231,12 @@ fn staged_planning(lock: &PlanLock, folder: &Path) -> bool {
         return false;
     }
     let git = |args: &[&str]| {
-        std::process::Command::new("git")
+        // The helper drops kwant's GIT_* vars and ignores hooks, fsmonitor and system config a
+        // bot's folder could plant (D4c)
+        crate::server::dev::git::host_git_command_blocking("git")
             .arg("-C")
             .arg(folder)
             .args(args)
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .env_remove("GIT_INDEX_FILE")
             .output()
             .ok()
             .filter(|o| o.status.success())
