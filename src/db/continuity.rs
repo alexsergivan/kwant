@@ -1473,9 +1473,9 @@ mod tests {
         assert_eq!(idx, vec![("routine_runs_by_end".into(),), ("routine_runs_by_routine".into(),)]);
         // Once is enough
         db.migrate_run_triggers().await.unwrap();
-        assert_eq!(db.list_routine_runs("r1", 10).await.unwrap().len(), 3);
-        // Start runs it next, and `cause` is back with the old rows kept
+        // Start runs it next, and `cause` is back with the old rows kept (list_routine_runs reads `cause`)
         db.migrate_run_cause().await.unwrap();
+        assert_eq!(db.list_routine_runs("r1", 10).await.unwrap().len(), 3);
         let causes: Vec<(String, Option<String>)> =
             sqlx::query_as("SELECT id, cause FROM routine_runs ORDER BY rowid").fetch_all(&db.pool).await.unwrap();
         assert_eq!(causes.len(), 3);
