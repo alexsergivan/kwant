@@ -11,6 +11,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 - Result cards in chat (tables, charts, comparisons, findings, numbers, steps, checks and files) sit on the same calm cards as the rest of kwant, with quiet buttons and one shared menu style. Only a fully verified result keeps its Verified stamp and only a comparison's pick keeps its Pick sticker (#1639)
 
+## [Mac 0.11.2] - 2026-12-06
+
+kwant 0.11.2: local Mistral and Gemma models in team chats.
+
+### Changed
+- `kwnt --help`, `kwnt serve --help` and `kwnt agents --help` say "kwant" and "bots" instead of "Kwants" and "kwants" (#1221)
+
+### Fixed
+- Pocket apps: a fault in one pocket app's timer no longer stops the timers, reminders and clean-up of every other pocket app until kwant restarts; kwant logs it and carries on (#1607)
+- When a bot's change to its own pocket app passes its check after you rolled the app back, or after a newer version went live, it no longer goes live by itself: the bot tells you it's ready but not live, and publishes it only if you ask for that change again. Bot-made pocket apps stay switched off by default (#1609)
+- A bot-made pocket app whose secret is only 2 characters (like 42 or No) now fails its check when it shows that secret as a word on a guest's screen or writes it to the console before the reveal; secrets of 1 character (a choice letter, a single digit) are still not looked for (#1611)
+- A bot-made pocket app's "keep apart" pairs now match guest names the way the pocket does, so a name typed in full-width letters or with an invisible character can't slip past them (#1614)
+- Telegram setup says what to do when the token check fails (wait the seconds Telegram asks, copy the whole token again from BotFather, or check this computer's connection), and the Telegram card says when you've blocked your kwant bot and how to fix it: open the bot and tap Restart (#1676)
+- A task waiting on another hand-off no longer stays queued when kwnt restarts and that hand-off's bot was deleted: it ends and says why (#1680)
+- Dev mode: when the server is older than the app, the Map tab now hides itself instead of offering a Draw button that can't work (#1702)
+- Local models whose chat template needs alternating turns (Mistral/Devstral, Gemma on vLLM, llama.cpp or LM Studio) no longer fail with HTTP 400 in team chats (#1665)
+- Pocket apps: Esc closes the Share sheet even after you change the invite message (#1723)
+
 ## [Mac 0.11.1] - 2026-12-06
 
 kwant 0.11.1: about a quarter fewer tokens in a bot's first message and renaming a conversation.
