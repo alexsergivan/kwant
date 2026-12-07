@@ -519,6 +519,8 @@ export interface AppsAccountsProps {
   section?: AppsSection;
   /** Changes when the same section is asked for again, to scroll there again. */
   sectionSeq?: number;
+  /** With section 'accounts': the account (profile id) to scroll to and focus, e.g. from a gave-up notice's Update key. */
+  focusAccount?: string;
   /** Bumped to open "Sign in with Claude" (it's inside Manage AI accounts). */
   focusClaudeSignIn?: number;
   /** Opens Advanced (a bot's tool note was asked for). */
@@ -600,13 +602,17 @@ export const AppsAccounts: React.FC<AppsAccountsProps> = (p) => {
 
   // Opened at a section: scroll there once it's drawn.
   useEffect(() => {
-    if (p.section === 'accounts' && accountsRef.current) scrollInScroller(accountsRef.current, 'start');
+    const row = p.focusAccount ? accountsRef.current?.querySelector<HTMLElement>(`[data-account="${CSS.escape(p.focusAccount)}"]`) : null;
+    if (p.section === 'accounts' && row) {
+      scrollInScroller(row, 'center');
+      row.querySelector<HTMLElement>('button:not([disabled])')?.focus({ preventScroll: true });
+    } else if (p.section === 'accounts' && accountsRef.current) scrollInScroller(accountsRef.current, 'start');
     if (p.section === 'advanced' || p.openAdvanced) {
       setAdvancedOpen(true);
       // A lit connection row (34h) has already scrolled itself into the middle: leave it there.
       if (advancedRef.current && !advancedRef.current.querySelector('[data-flash]')) scrollInScroller(advancedRef.current, 'start');
     }
-  }, [p.section, p.sectionSeq, p.openAdvanced, load.state === 'ok']); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [p.section, p.sectionSeq, p.focusAccount, p.openAdvanced, load.state === 'ok', !!profiles]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!p.focusClaudeSignIn) return;
@@ -641,9 +647,11 @@ export const AppsAccounts: React.FC<AppsAccountsProps> = (p) => {
       })
       .map((u) => u.name);
   // Only accounts a bot relies on: used and broken, pinned, or anything broken when nothing is used (31a).
-  const usedIds = profiles ? accountGroups(failoverOrder(profiles), (a) => engines?.find((e) => e.id === cardOf(a))).used.map((a) => a.id) : [];
+  const split = profiles ? accountGroups(failoverOrder(profiles), (a) => engines?.find((e) => e.id === cardOf(a))) : null;
+  const usedIds = split ? split.used.map((a) => a.id) : [];
+  const notSetUpIds = split ? split.notUsed.filter((x) => x.reason === 'not_installed').map((x) => x.p.id) : [];
   const pinnedIds = (profiles ?? []).filter((a) => usedByOf(a.id, true).length > 0).map((a) => a.id);
-  const needs = data ? accountsNeedingYou(data.connections, usedIds, pinnedIds) : 0;
+  const needs = data ? accountsNeedingYou(data.connections, usedIds, pinnedIds, notSetUpIds) : 0;
   /** Opens "Sign-ins and settings", at one AI's card when given: its existing sign-in or set-up. */
   const afterRender = useAfterRender();
   const openManage = (engineCard?: string) => {

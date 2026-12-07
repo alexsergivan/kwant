@@ -20,7 +20,31 @@ export interface Interruption {
    * person to tell the bot in the chat whether to do it again.
    */
   outwardStep?: string;
+  /** #1798: every account kwant tried gave up, and the last one needs a new key or a sign-in. The notice's
+   * main action fixes that account (Apps & accounts, at it); Retry comes second. */
+  account?: GaveUpAccount;
 }
+
+export interface GaveUpAccount {
+  profileId: string;
+  name: string;
+  fix: 'update_key' | 'sign_in';
+}
+
+/** The account a gave-up reply's meta names (`gave_up: true, account: {profile_id, name, fix}`), or undefined. */
+export function gaveUpAccount(m: Record<string, unknown> | null | undefined): GaveUpAccount | undefined {
+  if (!m || m.gave_up !== true || !m.account || typeof m.account !== 'object') return undefined;
+  const a = m.account as Record<string, unknown>;
+  if (typeof a.profile_id !== 'string' || !a.profile_id) return undefined;
+  return {
+    profileId: a.profile_id,
+    name: typeof a.name === 'string' ? a.name : '',
+    fix: a.fix === 'sign_in' ? 'sign_in' : 'update_key',
+  };
+}
+
+/** The gave-up notice's main button: what fixes the account. */
+export const fixAccountLabel = (a: GaveUpAccount): string => (a.fix === 'sign_in' ? 'Sign in again' : 'Update key');
 
 /** A failed reply's text without its leading "⚠️ [Bot] " tag. */
 export function failedDetail(text: string, botName: string): string {
@@ -54,7 +78,8 @@ export function parseInterruption(msg: ChatMessage): Interruption | null {
     if (m?.kind === 'turn_failed') {
       const name = typeof m.kwant_name === 'string' && m.kwant_name.trim() ? m.kwant_name : msg.sender_id || 'The bot';
       const detail = failedDetail(msg.text, name);
-      return { kind: 'failed', botName: name, detail: detail || undefined };
+      const account = gaveUpAccount(m);
+      return { kind: 'failed', botName: name, detail: detail || undefined, ...(account ? { account } : {}) };
     }
     const s = STALL_RE.exec(msg.text.trim());
     if (s) return { kind: 'stall', botName: s[1], secs: Number(s[2]) };
@@ -88,7 +113,9 @@ export function retryTargets(messages: ChatMessage[]): Map<string, RetryTarget> 
     if (msg.sender_role === 'user') return out;
     // Isolation refusals and the request limit end a reply too (agents-in-vm notices 1–7).
     const parsed = parseInterruption(msg);
-    if (!parsed && !isIsolationNotice(msg)) continue;
+    // #1798: a "can't answer yet" setup card sends the message again too, once an account works.
+    const setup = msg.sender_role === 'kwant' && parseMetaObject(msg.meta)?.kind === 'setup_needed';
+    if (!parsed && !setup && !isIsolationNotice(msg)) continue;
     // A step that may already have gone out is never resent blindly: no Retry (0.9.5)
     if (parsed?.outwardStep) return out;
     for (let j = i - 1; j >= 0; j--) {

@@ -633,7 +633,7 @@ test('29w: App passes stripOnlyApproval; ChatView keeps approvalCardInView from 
   const check = chat.slice(chat.indexOf('const checkApprovalVisible'), chat.indexOf('const onScroll'));
   assert.match(check, /const buttonsVisible = rows\.some\(\(r\) => fullyVisible\(/);
   assert.match(check, /setApprovalCardInView\(buttonsVisible\)/);
-  assert.match(chat, /const stripAside = stripStepsAside\(\{ strip: !!needsYouStrip, onlyApproval: stripOnlyApproval, cardInView: approvalCardInView, followingCard \}\);/);
+  assert.match(chat, /const stripAside = stripStepsAside\(\{ strip: !!needsYouStrip, onlyApproval: stripOnlyApproval, cardInView: approvalCardInView, followingCard \}\)(?: \|\| gaveUpInChat)?;/);
   // Round 3 (Rigel): followingCard comes from the same measurement, after onScroll has updated stickRef.
   assert.match(check, /setFollowingCard\(stickRef\.current && rows\.length > 0\)/);
   // Kept mounted (no re-enter animation, its state stays) and hidden at once: no new motion.

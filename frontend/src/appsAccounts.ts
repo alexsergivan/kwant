@@ -90,17 +90,26 @@ export const accountNeedsYou = (c: Pick<Connection, 'kind' | 'status' | 'used_by
  * engine's main account, so `accountNeedsYou` alone also flags a signed-out account the panel shows under
  * Not used. An account counts only when a bot really relies on it: it's in the used list (`usedIds`, as
  * `accountGroups` splits it) and broken, or a bot is pinned to it (`pinnedIds`: it can't fail over), or
- * nothing is used at all, when every broken account is worth the amber since no bot can run.
+ * nothing is used at all, when every broken account is worth the amber since no bot can run. An AI whose
+ * CLI isn't installed (`notSetUpIds`) is never a broken account, only one not set up (#1797): it counts
+ * only when a bot is pinned to it.
  * Ids are profile ids; connections are `account:<profile id>`.
  */
-export function accountsNeedingYou(connections: Array<Pick<Connection, 'id' | 'kind' | 'status' | 'used_by'>>, usedIds: string[], pinnedIds: string[]): number {
+export function accountsNeedingYou(
+  connections: Array<Pick<Connection, 'id' | 'kind' | 'status' | 'used_by'>>,
+  usedIds: string[],
+  pinnedIds: string[],
+  notSetUpIds: string[] = [],
+): number {
   const used = new Set(usedIds);
   const pinned = new Set(pinnedIds);
+  const notSetUp = new Set(notSetUpIds);
   return connections.filter((c) => {
     if (!accountNeedsYou(c)) return false;
-    if (!used.size) return true;
     const id = c.id.startsWith('account:') ? c.id.slice(8) : c.id;
-    return used.has(id) || pinned.has(id);
+    if (pinned.has(id)) return true;
+    if (notSetUp.has(id)) return false;
+    return !used.size || used.has(id);
   }).length;
 }
 

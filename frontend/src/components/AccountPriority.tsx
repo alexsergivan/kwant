@@ -256,6 +256,57 @@ export const AccountPriority: React.FC<AccountPriorityProps> = ({
     );
   };
 
+  /** A Not used or Not set up row, with its one button: Turn on, Sign in or Set up. */
+  const restRow = ({ p, reason, engineOff }: (typeof groups.notUsed)[number]) => (
+    <li
+      key={p.id}
+      data-account={p.id}
+      data-not-used={reason}
+      className="flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-lg border border-dashed border-zinc-800 bg-zinc-950/20 px-3 py-2"
+    >
+      <div className="flex-1 min-w-[10rem]">
+        <p className="text-meta font-medium text-zinc-300" data-account-title>
+          {engineLabel(p)}
+        </p>
+        <p className="mt-0.5 text-meta text-zinc-500 break-words">
+          {p.kind === 'system' ? 'On this computer' : p.name} ·{' '}
+          {reason === 'off' ? 'Turned off' : reason === 'signed_out' ? 'Signed out' : 'Not installed'}
+          {usedLine(p, 'off') && <span> · {usedLine(p, 'off')}</span>}
+        </p>
+      </div>
+      {reason === 'off' ? (
+        <button
+          type="button"
+          className={plainBtn}
+          data-focus-key={`${p.id}:on`}
+          data-turn-on
+          disabled={busy === p.id}
+          onClick={() => void turnOn(p, engineOff)}
+        >
+          Turn on<span className="sr-only"> {nameOf(p)}</span>
+        </button>
+      ) : reason === 'signed_out' ? (
+        <button
+          type="button"
+          className={usedLine(p, 'off') ? `${smallBtn} border-warn/40 bg-warn/10 text-warn hover:bg-warn/20` : linkBtn}
+          data-sign-in
+          data-quiet-sign-in={usedLine(p, 'off') ? undefined : ''}
+          onClick={() => onSignIn?.(p)}
+          disabled={!onSignIn}
+        >
+          Sign in<span className="sr-only"> to {nameOf(p)}</span>
+        </button>
+      ) : (
+        <button type="button" className={plainBtn} data-set-up onClick={() => onSetUp?.(p)} disabled={!onSetUp}>
+          Set up<span className="sr-only"> {nameOf(p)}</span>
+        </button>
+      )}
+    </li>
+  );
+  const notUsed = groups.notUsed.filter((x) => x.reason !== 'not_installed');
+  // AIs whose CLI isn't on this computer: nothing is wrong with them, so they wait folded away (#1797).
+  const notSetUp = groups.notUsed.filter((x) => x.reason === 'not_installed');
+
   return (
     <section ref={rootRef} aria-labelledby="account-order-title" className="space-y-3 text-meta" data-account-order>
       <p id="account-order-title" className="text-meta text-zinc-400">
@@ -323,60 +374,26 @@ export const AccountPriority: React.FC<AccountPriorityProps> = ({
         </div>
       )}
 
-      {groups.notUsed.length > 0 && (
+      {notUsed.length > 0 && (
         <div data-group="not-used">
           <h4 id="account-group-off" className={quietGroupTitle}>
             Not used
           </h4>
           <ul aria-labelledby="account-group-off" className="mt-1.5 space-y-1.5">
-            {groups.notUsed.map(({ p, reason, engineOff }) => (
-              <li
-                key={p.id}
-                data-account={p.id}
-                data-not-used={reason}
-                className="flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-lg border border-dashed border-zinc-800 bg-zinc-950/20 px-3 py-2"
-              >
-                <div className="flex-1 min-w-[10rem]">
-                  <p className="text-meta font-medium text-zinc-300" data-account-title>
-                    {engineLabel(p)}
-                  </p>
-                  <p className="mt-0.5 text-meta text-zinc-500 break-words">
-                    {p.kind === 'system' ? 'On this computer' : p.name} ·{' '}
-                    {reason === 'off' ? 'Turned off' : reason === 'signed_out' ? 'Signed out' : 'Not installed'}
-                    {usedLine(p, 'off') && <span> · {usedLine(p, 'off')}</span>}
-                  </p>
-                </div>
-                {reason === 'off' ? (
-                  <button
-                    type="button"
-                    className={plainBtn}
-                    data-focus-key={`${p.id}:on`}
-                    data-turn-on
-                    disabled={busy === p.id}
-                    onClick={() => void turnOn(p, engineOff)}
-                  >
-                    Turn on<span className="sr-only"> {nameOf(p)}</span>
-                  </button>
-                ) : reason === 'signed_out' ? (
-                  <button
-                    type="button"
-                    className={usedLine(p, 'off') ? `${smallBtn} border-warn/40 bg-warn/10 text-warn hover:bg-warn/20` : linkBtn}
-                    data-sign-in
-                    data-quiet-sign-in={usedLine(p, 'off') ? undefined : ''}
-                    onClick={() => onSignIn?.(p)}
-                    disabled={!onSignIn}
-                  >
-                    Sign in<span className="sr-only"> to {nameOf(p)}</span>
-                  </button>
-                ) : (
-                  <button type="button" className={plainBtn} data-set-up onClick={() => onSetUp?.(p)} disabled={!onSetUp}>
-                    Set up<span className="sr-only"> {nameOf(p)}</span>
-                  </button>
-                )}
-              </li>
-            ))}
+            {notUsed.map(restRow)}
           </ul>
         </div>
+      )}
+
+      {notSetUp.length > 0 && (
+        <details data-group="not-set-up" className="group" open={first ? undefined : true}>
+          <summary className={`${quietGroupTitle} cursor-pointer select-none min-h-[44px] sm:min-h-0 flex items-center gap-1 rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400`}>
+            Not set up ({notSetUp.length})
+          </summary>
+          <ul aria-label="Not set up" className="mt-1.5 space-y-1.5">
+            {notSetUp.map(restRow)}
+          </ul>
+        </details>
       )}
 
       <p role="status" aria-live="polite" className="sr-only">

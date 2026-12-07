@@ -379,7 +379,7 @@ async fn a_hand_off_a_usage_limit_stopped_says_so_and_who_gets_the_retry() {
     let (specialist, lead) = (name(&env, &env.specialist).await, name(&env, &env.lead).await);
     let errors = [
         "Every model is out until 02:09 CET.".to_string(),
-        format!("⚠️ [{specialist}] The claude account \"Work\" is out of usage until 01:13 CET. Add another account under Settings › This space › Accounts, or wait for the limit to reset."),
+        format!("⚠️ [{specialist}] The Claude account \"Work\" is out of usage until 01:13 CET. Add another account in Settings › This space › Apps & accounts, or wait for the limit to reset."),
     ];
     for (i, error) in errors.iter().enumerate() {
         let d = quiet_delegation(&env, &format!("Compare three venues {i}")).await;

@@ -450,13 +450,13 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   // Set by a routine card's Edit or Pause, so Routines opens at that routine.
   const [routineFocus, setRoutineFocus] = useState<RoutineFocus | null>(null);
   // Apps & accounts opens at a section (AI accounts, Advanced); seq re-scrolls on a second ask.
-  const [appsSection, setAppsSection] = useState<{ section: AppsSection; seq: number } | null>(() =>
+  const [appsSection, setAppsSection] = useState<{ section: AppsSection; seq: number; account?: string } | null>(() =>
     initialView?.kind === 'settings' && initialView.scope === 'space' && initialView.section ? { section: initialView.section, seq: 1 } : null,
   );
   // A connection card's button: the Connect <App> sheet to open in Apps & accounts (cleared by any other way in).
   const [connectApp, setConnectApp] = useState<{ slug: string; name?: string; initial: { picked: string[] }; seq: number } | null>(null);
-  const openSpaceSettings = (tab: SpaceSettingsTab = 'general', section?: AppsSection) => {
-    setAppsSection(section ? { section, seq: Date.now() } : null);
+  const openSpaceSettings = (tab: SpaceSettingsTab = 'general', section?: AppsSection, account?: string) => {
+    setAppsSection(section ? { section, seq: Date.now(), ...(account ? { account } : {}) } : null);
     setConnectApp(null);
     setClaudeSignInFocus(0);
     if (tab !== 'routines') setRoutineFocus(null);
@@ -488,7 +488,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     setSpaceSettingsTab((t) => t ?? 'general');
     playSfx('click');
   };
-  const openSettings = () => openSpaceSettings('apps', 'accounts');
+  // At one account when given (a gave-up notice's Update key); a click handler's event is not an account.
+  const openSettings = (account?: unknown) => openSpaceSettings('apps', 'accounts', typeof account === 'string' ? account : undefined);
   // Settings › All spaces › Usage, at the daily spending stop's fields.
   const openUsageSettings = () => {
     setSettingsFocusRow('spend-stop');

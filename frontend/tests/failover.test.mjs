@@ -205,13 +205,16 @@ test('a signed-out account between ranked ones ends up after all of them once an
   assert.equal(m.priorityUpdates(many.slice(0, 1000), many.slice(1000)).at(-1).priority, 10_000);
 });
 
-test('a not-installed Grok sits under "Not used" with Set up, outside the order', () => {
+// accounts-tell-the-truth (#1797): a CLI that isn't installed is "Not set up", folded away, never "Not used".
+test('a not-installed Grok sits folded under "Not set up" with Set up, outside the order', () => {
   const html = m.renderToStaticMarkup(h(m.AccountPriority, { profiles: sysList, engines: sysEngines, onChanged: async () => {}, now: NOW }));
-  const used = html.slice(0, html.indexOf('data-group="not-used"'));
+  const used = html.slice(0, html.indexOf('data-group="not-set-up"'));
   assert.equal((used.match(/data-used-index=/g) ?? []).length, 2, 'two used rows');
   assert.doesNotMatch(used, /Grok|Not installed/);
-  const rest = html.slice(html.indexOf('data-group="not-used"'));
-  assert.match(rest, /Not used/);
+  assert.ok(!html.includes('data-group="not-used"'), 'nothing is off or signed out');
+  const rest = html.slice(html.indexOf('data-group="not-set-up"'));
+  assert.match(rest, /^data-group="not-set-up" class="group">/, 'folded while an account is ready');
+  assert.match(rest, /Not set up/);
   assert.match(rest, /Grok/);
   assert.match(rest, /Not installed/);
   assert.match(rest, /data-set-up/);

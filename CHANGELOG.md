@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Fixed
+- AI accounts: "This machine" shows Ready ("API key on this computer") when an API key in Settings or the environment runs its turns, even with the CLI not installed; AIs that aren't installed wait folded under "Not set up" and no longer count as "needs you" (#1797)
+- A new or changed API key is checked with its provider before it's saved: a refused key says so and nothing is saved; a key that couldn't be checked (no connection) is saved as "Not checked yet", never Ready, and kwant checks it again by itself (#1798)
+- When every account gives up, the notice names the AI ("The Claude account"), no longer counts accounts you can't see, points to Settings › This space › Apps & accounts, and offers Update key (or Sign in again) before Retry; the Needs-you strip doesn't repeat it, and the "can't answer yet" card offers Send again once an account works (#1798)
+
 ## [Mac 0.11.2] - 2026-12-06
 
 kwant 0.11.2: local Mistral and Gemma models in team chats.

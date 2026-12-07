@@ -709,7 +709,7 @@ async fn kwants_own_failures_count_toward_neither_the_cap_nor_peeks_today() {
     // no-tools turn: failed at once, not counted
     let errors = [
         "Every model is out until 11:44 UTC; I'll answer then.",
-        "⚠️ [Ann] The claude account \"Work\" is out of usage until 12:00 UTC. Add another account under Settings › This space › Accounts, or wait for the limit to reset.",
+        "⚠️ [Ann] The Claude account \"Work\" is out of usage until 12:00 UTC. Add another account in Settings › This space › Apps & accounts, or wait for the limit to reset.",
         "this turn must run with no tools, and kwnt can't switch off the gemini CLI's own tools, so it didn't run it",
     ];
     for (i, err) in errors.into_iter().enumerate() {

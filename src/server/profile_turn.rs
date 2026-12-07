@@ -586,8 +586,13 @@ pub fn switch_notice(from: &LlmProfile, to: &LlmProfile, failure: &ProviderFailu
     )
 }
 
+/// Where accounts and keys are, as Settings names it.
+pub const ACCOUNTS_PAGE: &str = "Settings › This space › Apps & accounts";
+
 /// The reply when every account tried refused the turn (`tz`: the person's zone, see
-/// [`clock_text`]).
+/// [`clock_text`]). The engine as the person names it, never a count (failover also tries the
+/// hidden host account, so a count can't match what the person sees), and the page that exists
+/// (#1798).
 pub fn give_up_notice(
     kwant_name: &str,
     last: &LlmProfile,
@@ -596,18 +601,34 @@ pub fn give_up_notice(
     tz: &str,
 ) -> String {
     let fix = match failure.class {
-        FailClass::Quota => "Add another account under Settings › This space › Accounts, or wait for the limit to reset.",
-        _ => "Sign in again (or update the key) under Settings › This space › Accounts.",
+        FailClass::Quota => format!("Add another account in {ACCOUNTS_PAGE}, or wait for the limit to reset."),
+        _ if matches!(last.kind.as_str(), "api_key" | "custom_api") => format!("Update the key in {ACCOUNTS_PAGE}."),
+        _ => format!("Sign in again or update the key in {ACCOUNTS_PAGE}."),
     };
+    // A Custom API account's engine label is its own name; "the Maestro account "Maestro"" says nothing
+    let engine = if last.kind == "custom_api" { "Custom API".to_string() } else { engine_label(last) };
+    let account = format!("{engine} account \"{}\"", last.name);
     let which = if tried > 1 {
-        format!(
-            "All {tried} {} accounts tried are unavailable; the last, \"{}\",",
-            last.engine, last.name
-        )
+        format!("No account could answer. The last one tried, the {account},")
     } else {
-        format!("The {} account \"{}\"", last.engine, last.name)
+        format!("The {account}")
     };
     format!("⚠️ [{kwant_name}] {which} {}. {fix}", reason(failure, tz))
+}
+
+/// What a gave-up reply's meta says about the account to fix, so the chat's main action is
+/// "Update key" or "Sign in again" on that account (#1798). `None` for a usage limit: that turn
+/// parks or waits, and there's nothing to update.
+pub fn gave_up_account(last: &LlmProfile, failure: &ProviderFailure) -> Option<serde_json::Value> {
+    if failure.class == FailClass::Quota {
+        return None;
+    }
+    let fix = if matches!(last.kind.as_str(), "api_key" | "custom_api") { "update_key" } else { "sign_in" };
+    Some(serde_json::json!({
+        "kind": "turn_failed",
+        "gave_up": true,
+        "account": { "profile_id": last.id, "name": last.name, "engine": engine_label(last), "fix": fix },
+    }))
 }
 
 /// How a person names an account's engine: "Claude", "Codex", "Grok", "Mistral", or a Custom API
@@ -707,8 +728,9 @@ mod tests {
 
     #[test]
     fn give_up_points_to_where_accounts_and_keys_live() {
-        // QA d: the old Profiles page is gone; keys and sign-ins are in Settings › This space › Accounts
-        let p = profile("p1", "Work", "api", 0, true);
+        // QA d: the old Profiles page is gone. #1798: so is the page named plain "Accounts";
+        // keys and sign-ins are in Settings › This space › Apps & accounts
+        let p = profile("p1", "Work", "api_key", 0, true);
         let auth = ProviderFailure { class: FailClass::Auth, retry_at: None, detail: "401".into() };
         let quota = ProviderFailure { class: FailClass::Quota, retry_at: None, detail: String::new() };
         for t in [
@@ -719,9 +741,44 @@ mod tests {
         ] {
             assert!(!t.to_lowercase().contains("profile"), "{t}");
         }
-        let wrong_key = give_up_notice("Ann", &p, &auth, 1, "UTC");
-        assert!(wrong_key.contains("Settings › This space › Accounts"), "{wrong_key}");
-        assert!(give_up_notice("Ann", &p, &quota, 1, "UTC").contains("Settings › This space › Accounts"));
+        for t in [give_up_notice("Ann", &p, &auth, 1, "UTC"), give_up_notice("Ann", &p, &quota, 3, "UTC")] {
+            assert!(t.contains("Settings › This space › Apps & accounts"), "{t}");
+            assert!(!t.contains("› Accounts"), "the page that doesn't exist: {t}");
+        }
+    }
+
+    #[test]
+    fn give_up_names_the_engine_and_counts_nothing() {
+        // #1798: "All 2 claude accounts tried are unavailable" counted the hidden host account and
+        // said the engine's id. Now: the engine as the person names it, and no number
+        let work = profile("p1", "Work", "api_key", 0, true);
+        let auth = ProviderFailure { class: FailClass::Auth, retry_at: None, detail: "401".into() };
+        assert_eq!(
+            give_up_notice("Ann", &work, &auth, 1, "UTC"),
+            "⚠️ [Ann] The Claude account \"Work\" is signed out or its key was rejected. Update the key in Settings › This space › Apps & accounts."
+        );
+        assert_eq!(
+            give_up_notice("Ann", &work, &auth, 2, "UTC"),
+            "⚠️ [Ann] No account could answer. The last one tried, the Claude account \"Work\", is signed out or its key was rejected. Update the key in Settings › This space › Apps & accounts."
+        );
+        let host = profile("h", "This machine", "system", 0, false);
+        let t = give_up_notice("Ann", &host, &auth, 5, "UTC");
+        assert_eq!(
+            t,
+            "⚠️ [Ann] No account could answer. The last one tried, the Claude account \"This machine\", is signed out or its key was rejected. Sign in again or update the key in Settings › This space › Apps & accounts."
+        );
+        for t in [give_up_notice("Ann", &work, &auth, 2, "UTC"), t] {
+            assert!(!t.contains("claude"), "{t}");
+            assert!(!t.chars().any(|c| c.is_ascii_digit()), "no count: {t}");
+        }
+        // The chat's main action: Update key for a key, Sign in again for a login, none for a limit
+        let m = gave_up_account(&work, &auth).unwrap();
+        assert_eq!(m["kind"], "turn_failed");
+        assert_eq!(m["gave_up"], true);
+        assert_eq!(m["account"], serde_json::json!({"profile_id": "p1", "name": "Work", "engine": "Claude", "fix": "update_key"}));
+        assert_eq!(gave_up_account(&host, &auth).unwrap()["account"]["fix"], "sign_in");
+        let quota = ProviderFailure { class: FailClass::Quota, retry_at: None, detail: String::new() };
+        assert_eq!(gave_up_account(&work, &quota), None);
     }
 
     #[test]
@@ -757,7 +814,7 @@ mod tests {
         let personal = profile("p2", "Personal", "subscription", 1, false);
         assert_eq!(
             give_up_notice("Researcher", &work, &quota, 1, "Europe/Ljubljana"),
-            "⚠️ [Researcher] The claude account \"Work\" is out of usage until 09:00 CET. Add another account under Settings › This space › Accounts, or wait for the limit to reset."
+            "⚠️ [Researcher] The Claude account \"Work\" is out of usage until 09:00 CET. Add another account in Settings › This space › Apps & accounts, or wait for the limit to reset."
         );
         assert_eq!(switch_notice(&work, &personal, &quota, "Europe/Ljubljana"), "🔁 claude account \"Work\" is out of usage until 09:00 CET; switching to \"Personal\".");
         assert_eq!(switch_notice(&work, &personal, &quota, "UTC"), "🔁 claude account \"Work\" is out of usage until 08:00 UTC; switching to \"Personal\".");
