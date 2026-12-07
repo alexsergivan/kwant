@@ -35,6 +35,15 @@ test('the unreachable texts are the outage; busy, reconnecting, held, bot busy a
   assert.ok(!m.isBrowserOutage(null));
 });
 
+test('D1: the bot-only retry text still lands on the calm block and never in Show details', () => {
+  const RETRY = "kwant's own browser is down right now, not yours to fix. kwant is bringing it back on its own: retry this step in a minute, or end your turn.";
+  assert.ok(m.isBrowserOutage(RETRY), 'BROWSER_DOWN_RETRY is the outage, not a red banner');
+  assert.ok(m.isBrowserOutage(RETRY.replace("'", '’')), 'curly apostrophe too');
+  const copy = m.outageCopy('NewsScout', { raw: RETRY });
+  assert.deepEqual(copy.details, [], 'the bot instruction never reaches the person');
+  assert.ok(!JSON.stringify(copy).includes('end your turn'));
+});
+
 test('the words: the bot by name, kwant handles it, nothing to do; 15 min only lengthens the why', () => {
   const c = m.outageCopy('NewsScout', { raw: VIEW });
   assert.equal(c.head, 'NewsScout’s browser stopped answering');

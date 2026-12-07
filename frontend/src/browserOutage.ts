@@ -17,12 +17,14 @@ const UNREACHABLE: RegExp[] = [
   /sandbox browser is unavailable/i, // unavailable_reason() (status and screenshot)
   /could not reach the sandbox browser/i, // the app's own fallback when the screenshot call throws
   /browser stopped answering/i, // Kit's new view text (BR-04)
+  /kwant['’]s own browser is down/i, // BROWSER_DOWN_RETRY (bot text), if an older server or leftover path sends it
   /\bBROWSER_UNREACHABLE\b/, // a code, if the server sends one
 ];
 const OTHER_CAUSE = /isn't responding|overloaded|reconnecting|another window|finishing a step|pages? (?:are|is) full/i;
 
 /** Old canned advice, not a reason: it never goes into Show details (it says "Docker", "host", "Try Restart browser"). */
-const CANNED = /browser service unavailable|sandbox browser is unavailable|could not reach the sandbox browser|stopped answering|starting it again by itself/i;
+const CANNED =
+  /browser service unavailable|sandbox browser is unavailable|could not reach the sandbox browser|stopped answering|starting it again by itself|kwant['’]s own browser is down/i;
 
 export function isBrowserOutage(error: string | null | undefined, opts: { local?: boolean } = {}): boolean {
   if (!error || opts.local) return false;
