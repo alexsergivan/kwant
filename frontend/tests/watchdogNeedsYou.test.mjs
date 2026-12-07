@@ -20,6 +20,7 @@ const b = await loadBundled(`
   export { renderToStaticMarkup } from 'react-dom/server.browser';
   export { WatchdogNeedsYou } from './src/components/WatchdogNeedsYou';
   export * from './src/watchdog';
+  export { installUnauthorizedListener, PERSON_TOKEN_EVENT } from './src/auth';
 `);
 const h = b.React.createElement;
 const src = (f) => readFileSync(new URL(`../src/${f}`, import.meta.url), 'utf8');
@@ -308,7 +309,7 @@ test('Details: full evidence, When in local and UTC, Where, Task, Why, Keys stay
   assert.equal(t.getAttribute('aria-expanded'), 'false');
   await click(t);
   assert.equal(t.getAttribute('aria-expanded'), 'true');
-  assert.equal(t.textContent, 'Hide details');
+  assert.equal(t.textContent, 'Details', 'the label stays; the chevron and aria-expanded carry the state');
   const d = m.q('[data-watchdog-details]');
   assert.equal(t.getAttribute('aria-controls'), d.id);
   assert.equal(m.q('[data-watchdog-row="14"] [data-watchdog-evidence="short"]'), null, 'the short line gives way to the full one');
@@ -364,4 +365,84 @@ test('App renders the watchdog rows after the other strips, and counts them in N
   assert.ok(wd < app.indexOf('</>', wd), 'inside the strips fragment');
   assert.match(app, /stripsWaiting = [^;]*\bwatchdogRows\b/);
   assert.match(app, /<WatchdogNeedsYou [^>]*onWaiting=\{setWatchdogRows\}/);
+});
+
+test('QA F2: the clamp is on an inner block, so the box padding never shows a third line; the pill never splits', async () => {
+  const m = await mount({ api: fakeApi(FOUR) });
+  const box = m.q('[data-watchdog-row="13"] [data-watchdog-evidence="short"]');
+  assert.doesNotMatch(box.className, /line-clamp|truncate/, 'no clamp on the padded box');
+  assert.match(box.className, /py-1\.5/);
+  const inner = box.firstElementChild;
+  assert.doesNotMatch(inner.className, /\bblock\b/, 'block would override the clamp display');
+  assert.match(inner.className, /line-clamp-2/, 'two lines at every width');
+  assert.doesNotMatch(inner.className, /sm:truncate|max-sm:/);
+  assert.match(m.q('[data-mask]').className, /whitespace-nowrap/);
+  await m.done();
+});
+
+test('QA F3: once the dismiss is sent, Undo is no longer offered and does nothing', async () => {
+  const api = fakeApi(FOUR);
+  let release;
+  api.dismiss = (id) => (api.calls.push(['dismiss', id]), new Promise((r) => (release = () => r('ok'))));
+  const m = await mount({ api });
+  await click(m.q('[data-watchdog-dismiss="14"]'));
+  assert.equal(m.q('[data-watchdog-undo="14"]').getAttribute('aria-disabled'), null, 'Undo is live during the wait');
+  await settle(80);
+  assert.deepEqual(api.calls.filter((c) => c[0] === 'dismiss'), [['dismiss', 14]], 'sent');
+  const u = m.q('[data-watchdog-undo="14"]');
+  assert.equal(u.getAttribute('aria-disabled'), 'true');
+  await click(u);
+  assert.equal(m.q('[data-watchdog-row="14"]'), null, 'the row does not come back while the request is out');
+  assert.ok(m.q('[data-watchdog-slim="14"]'));
+  release();
+  await settle(200);
+  assert.equal(m.q('[data-watchdog-slim="14"]'), null);
+  assert.equal(m.q('[data-watchdog-row="14"]'), null);
+  await m.done();
+});
+
+test('QA F4: after a mute, a sibling whose dismiss fails stays on screen with its reason', async () => {
+  const twin = finding({ id: 9, bot: { id: 'k_vega', name: 'Vega' }, rule: 'steered_send', at: '2026-12-07T05:00:00Z' });
+  const api = fakeApi([...FOUR, twin]);
+  const dismiss = api.dismiss;
+  api.dismiss = async (id) => {
+    if (id === 9) {
+      api.calls.push(['dismiss', id]);
+      throw new Error('500');
+    }
+    return dismiss(id);
+  };
+  const m = await mount({ api });
+  await click(m.q('[data-watchdog-mute="13"]'));
+  await settle(80);
+  await settle(200);
+  assert.deepEqual(api.calls.filter((c) => c[0] === 'dismiss').map((c) => c[1]).sort(), [13, 9]);
+  assert.equal(m.q('[data-watchdog-row="13"]'), null, 'the muted row the server cleared leaves');
+  assert.equal(m.q('[data-watchdog-row="9"] [data-watchdog-error]').textContent, 'Couldn’t dismiss it. Try again.', 'the failed one stays, as it does on the server');
+  assert.ok(m.q('[data-watchdog-muted]'), 'the mute itself held');
+  await m.done();
+});
+
+test('QA F1: a person-only 401 on the Inbox read does not open the person-token prompt (real fetch wrapper)', async () => {
+  const saved = window.fetch;
+  const seen = [];
+  const body = JSON.stringify({ error: 'this needs the API token', person_only: true, code: 'person_only' });
+  window.fetch = async (u, init) => (seen.push([String(u), init]), new Response(body, { status: 401, headers: { 'content-type': 'application/json' } }));
+  b.installUnauthorizedListener();
+  let prompts = 0;
+  const on = () => prompts++;
+  window.addEventListener(b.PERSON_TOKEN_EVENT, on);
+  try {
+    const l = await b.watchdogApi((u, i) => window.fetch(u, i)).list();
+    assert.deepEqual(l, { enabled: false, findings: [], mutes: [] }, 'nothing open, nothing drawn');
+    assert.equal(seen.at(-1)[0], '/api/watchdog/findings?state=open');
+    assert.equal(seen.at(-1)[1].kwntQuiet, true);
+    assert.equal(prompts, 0, 'no sign-in prompt over the Inbox');
+    // Control: the same 401 without kwntQuiet does open it, so the check above is real.
+    await window.fetch('/api/watchdog/findings?state=open', { cache: 'no-store' });
+    assert.equal(prompts, 1);
+  } finally {
+    window.removeEventListener(b.PERSON_TOKEN_EVENT, on);
+    window.fetch = saved;
+  }
 });

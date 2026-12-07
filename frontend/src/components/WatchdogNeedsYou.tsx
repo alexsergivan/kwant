@@ -37,29 +37,43 @@ export const WatchdogMark: React.FC<{ size?: number }> = ({ size = 14 }) => (
   </svg>
 );
 
-/** Evidence as the server wrote it; every mask token is a small "hidden" pill (never the value, never dots). */
-const Evidence: React.FC<{ text: string; full?: boolean }> = ({ text, full }) => (
-  <p
-    aria-label="What it sent or read, with keys hidden"
-    data-watchdog-evidence={full ? 'full' : 'short'}
-    className={`mt-2 rounded-md border border-hairline bg-sunken px-2 py-1.5 font-mono text-meta text-ink2 ${
-      full ? 'whitespace-pre-wrap [overflow-wrap:anywhere]' : 'max-sm:line-clamp-2 max-sm:[overflow-wrap:anywhere] sm:truncate'
-    }`}
-  >
-    {evidenceParts(text).map((p, i) =>
-      p.mask ? (
-        <span key={i} data-mask className="mx-0.5 inline-flex items-center gap-0.5 rounded-full border border-hairline-strong bg-panel px-1.5 align-baseline font-sans font-semibold text-muted">
-          <Lock size={10} aria-hidden="true" />
-          hidden
-        </span>
-      ) : (
-        <React.Fragment key={i}>{p.text}</React.Fragment>
-      ),
-    )}
-  </p>
-);
+/** Details' When; the "(08:00 UTC)" part never breaks inside. */
+const When: React.FC<{ at: string }> = ({ at }) => {
+  const w = whenLong(at);
+  const i = w.lastIndexOf(' (');
+  return i < 0 ? <>{w}</> : (
+    <>
+      {w.slice(0, i)} <span className="whitespace-nowrap">{w.slice(i + 1)}</span>
+    </>
+  );
+};
 
-type Pending = { kind: 'dismiss' } | { kind: 'mute'; hours: number | null; done: string };
+/** Evidence as the server wrote it; every mask token is a small "hidden" pill (never the value, never dots). */
+const Evidence: React.FC<{ text: string; full?: boolean }> = ({ text, full }) => {
+  const parts = evidenceParts(text).map((p, i) =>
+    p.mask ? (
+      <span key={i} data-mask className="mx-0.5 inline-flex items-center gap-0.5 whitespace-nowrap rounded-full border border-hairline-strong bg-panel px-1.5 align-baseline font-sans font-semibold text-muted">
+        <Lock size={10} aria-hidden="true" />
+        hidden
+      </span>
+    ) : (
+      <React.Fragment key={i}>{p.text}</React.Fragment>
+    ),
+  );
+  // The box (padding, border) is on the outer element and the clamp on the inner one, so the clamp cuts at the text's
+  // own edge and no sliver of a third line shows in the padding (QA F2). Two lines at every width (design.md).
+  return (
+    <div
+      aria-label="What it sent or read, with keys hidden"
+      data-watchdog-evidence={full ? 'full' : 'short'}
+      className="mt-2 rounded-md border border-hairline bg-sunken px-2 py-1.5 font-mono text-meta text-ink2"
+    >
+      <span className={`[overflow-wrap:anywhere] ${full ? 'block whitespace-pre-wrap' : 'line-clamp-2'}`}>{parts}</span>
+    </div>
+  );
+};
+
+type Pending = ({ kind: 'dismiss' } | { kind: 'mute'; hours: number | null; done: string }) & { sent?: true };
 
 const fade = 'motion-safe:animate-[kw-dd-in_160ms_ease-out]';
 
@@ -183,11 +197,11 @@ export const WatchdogNeedsYou: React.FC<{
     );
   };
 
-  const back = (id: number, msg: string) => {
+  const back = (id: number, msg: string, focus = true) => {
     if (!alive.current) return;
     clearPending(id);
     setErrors((e) => ({ ...e, [id]: msg }));
-    focusAfter.current = `[data-watchdog-dismiss="${id}"]`;
+    if (focus) focusAfter.current = `[data-watchdog-dismiss="${id}"]`;
   };
 
   const startDismiss = (f: WatchdogFinding) => {
@@ -197,6 +211,8 @@ export const WatchdogNeedsYou: React.FC<{
     const send = () => {
       sends.current.delete(f.id);
       timers.current.delete(f.id);
+      // From here the request is out: Undo can no longer take it back, so it is not offered (QA F3).
+      if (alive.current) setPending((p) => (p[f.id] ? { ...p, [f.id]: { ...p[f.id], sent: true } } : p));
       api.dismiss(f.id).then(
         () => alive.current && leave([f.id], f.id),
         () => back(f.id, 'Couldn’t dismiss it. Try again.'),
@@ -214,17 +230,22 @@ export const WatchdogNeedsYou: React.FC<{
     const send = () => {
       sends.current.delete(f.id);
       timers.current.delete(f.id);
+      // From here the request is out: Undo can no longer take it back, so it is not offered (QA F3).
+      if (alive.current) setPending((p) => (p[f.id] ? { ...p, [f.id]: { ...p[f.id], sent: true } } : p));
       api.mute(f.bot.id, f.rule, hours).then(
         (m) => {
           // A mute stops new findings only; dismiss the open ones of this bot and rule on screen, so the tap does what it says.
           const same = findingsRef.current.filter((g) => g.bot.id === f.bot.id && g.rule === f.rule && (g.id === f.id || !timers.current.has(g.id)));
-          for (const g of same) void api.dismiss(g.id).catch(() => undefined);
-          if (!alive.current) return;
-          setMutes((ms) => [...ms.filter((x) => !(x.bot.id === m.bot.id && x.rule === m.rule)), m]);
-          leave(
-            same.map((g) => g.id),
-            f.id,
-          );
+          if (alive.current) setMutes((ms) => [...ms.filter((x) => !(x.bot.id === m.bot.id && x.rule === m.rule)), m]);
+          // Only rows the server cleared leave; one whose dismiss failed stays open there, so it stays here too, with its
+          // error, instead of coming back on the next load (QA F4).
+          void Promise.all(same.map((g) => api.dismiss(g.id).then(() => true, () => false))).then((oks) => {
+            if (!alive.current) return;
+            const done = same.filter((_, i) => oks[i]).map((g) => g.id);
+            const failed = same.filter((_, i) => !oks[i]);
+            for (const g of failed) back(g.id, 'Couldn’t dismiss it. Try again.', g.id === f.id);
+            if (done.length) leave(done, done.includes(f.id) ? f.id : done[0]);
+          });
         },
         () => back(f.id, 'Couldn’t mute it. Try again.'),
       );
@@ -235,6 +256,7 @@ export const WatchdogNeedsYou: React.FC<{
   };
 
   const undo = (id: number) => {
+    if (!timers.current.has(id)) return; // already sent
     clearPending(id);
     focusAfter.current = `[data-watchdog-dismiss="${id}"]`;
   };
@@ -295,7 +317,14 @@ export const WatchdogNeedsYou: React.FC<{
               <p className="min-w-0 flex-1 [overflow-wrap:anywhere]">
                 <b className="font-semibold text-ink">{p.kind === 'dismiss' ? 'Dismissed.' : `${p.done}:`}</b> {f.bot.name}, {short}.
               </p>
-              <Button size="sm" autoFocus onClick={() => undo(f.id)} data-watchdog-undo={f.id}>
+              <Button
+                size="sm"
+                autoFocus
+                aria-disabled={p.sent || undefined}
+                className={p.sent ? 'cursor-default opacity-50' : undefined}
+                onClick={() => undo(f.id)}
+                data-watchdog-undo={f.id}
+              >
                 <Undo2 size={14} aria-hidden="true" />
                 Undo
               </Button>
@@ -350,11 +379,15 @@ export const WatchdogNeedsYou: React.FC<{
             {isOpen && (
               <div id={`wd-det-${f.id}`} className="mt-3 sm:pl-11" data-watchdog-details>
                 {f.evidence && <Evidence text={f.evidence} full />}
-                <dl className="mt-3 grid grid-cols-[auto_1fr] items-baseline gap-x-3 gap-y-1.5 text-meta">
-                  <dt className="font-semibold text-muted">When</dt>
-                  <dd className="text-ink2">{whenLong(f.at)}</dd>
-                  <dt className="font-semibold text-muted">Where</dt>
-                  <dd className="text-ink2">
+                <dl className="mt-3 grid grid-cols-[auto_1fr] items-baseline gap-x-3 gap-y-1.5 text-meta max-sm:items-start max-sm:gap-y-0">
+                  <dt className="font-semibold text-muted max-sm:flex max-sm:min-h-11 max-sm:items-center">When</dt>
+                  <dd className="text-ink2 max-sm:flex max-sm:min-h-11 max-sm:items-center">
+                    <span>
+                      <When at={f.at} />
+                    </span>
+                  </dd>
+                  <dt className="font-semibold text-muted max-sm:flex max-sm:min-h-11 max-sm:items-center">Where</dt>
+                  <dd className="text-ink2 max-sm:flex max-sm:min-h-11 max-sm:items-center max-sm:flex-wrap max-sm:gap-x-1">
                     {f.conversation ? (
                       <>
                         {WHERE[f.conversation.kind]}.{' '}
@@ -370,8 +403,8 @@ export const WatchdogNeedsYou: React.FC<{
                   </dd>
                   {f.task_id && onOpenTask && (
                     <>
-                      <dt className="font-semibold text-muted">Task</dt>
-                      <dd>
+                      <dt className="font-semibold text-muted max-sm:flex max-sm:min-h-11 max-sm:items-center">Task</dt>
+                      <dd className="max-sm:flex max-sm:min-h-11 max-sm:items-center">
                         <button type="button" className="kw-focus inline-flex items-center rounded text-accent underline-offset-2 hover:underline max-sm:min-h-11" onClick={() => onOpenTask(f.task_id!)}>
                           Open the task
                         </button>
@@ -380,8 +413,8 @@ export const WatchdogNeedsYou: React.FC<{
                   )}
                   {why && (
                     <>
-                      <dt className="font-semibold text-muted">Why</dt>
-                      <dd className="text-ink2">{why}</dd>
+                      <dt className="font-semibold text-muted max-sm:pt-1">Why</dt>
+                      <dd className="text-ink2 max-sm:pt-1">{why}</dd>
                     </>
                   )}
                 </dl>
@@ -403,11 +436,11 @@ export const WatchdogNeedsYou: React.FC<{
                   aria-expanded={isOpen}
                   aria-controls={`wd-det-${f.id}`}
                   onClick={() => setDetails(({ [f.id]: was, ...d }) => (was ? d : { ...d, [f.id]: true }))}
-                  className="kw-focus inline-flex min-h-7 items-center gap-1 rounded-md px-1 text-meta font-semibold text-ink2 hover:text-ink max-sm:min-h-11"
+                  className="kw-focus inline-flex min-h-7 items-center gap-1 whitespace-nowrap rounded-md px-1 text-meta font-semibold text-ink2 hover:text-ink max-sm:min-h-11"
                   data-watchdog-details-toggle={f.id}
                 >
                   <ChevronDown size={14} aria-hidden="true" className={`transition-transform duration-[140ms] motion-reduce:transition-none ${isOpen ? 'rotate-180' : ''}`} />
-                  {isOpen ? 'Hide details' : 'Details'}
+                  Details
                 </button>
                 <span className="flex-1" />
                 {stopped[f.id] ? (
@@ -419,13 +452,13 @@ export const WatchdogNeedsYou: React.FC<{
                   </p>
                 ) : null}
                 {f.conversation && onOpen && (
-                  <Button size="sm" edge onClick={() => open(f)} data-watchdog-open={f.id}>
+                  <Button size="sm" edge className="whitespace-nowrap" onClick={() => open(f)} data-watchdog-open={f.id}>
                     <ExternalLink size={14} aria-hidden="true" />
                     Open
                   </Button>
                 )}
                 {f.stop && !stopped[f.id] && (
-                  <Button size="sm" variant="danger" onClick={() => setConfirm(f.id)} data-watchdog-stop={f.id}>
+                  <Button size="sm" variant="danger" className="whitespace-nowrap" onClick={() => setConfirm(f.id)} data-watchdog-stop={f.id}>
                     <CircleStop size={14} aria-hidden="true" />
                     Stop {f.bot.name}
                   </Button>

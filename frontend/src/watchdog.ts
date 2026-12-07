@@ -100,10 +100,12 @@ async function post(send: Fetch, path: string, body: unknown): Promise<Response>
 
 export function watchdogApi(send: Fetch = defaultFetch): WatchdogApi {
   return {
-    // Person-only: a 403/404 (a guest, an older server) or a failed read is the same as nothing open.
+    // Person-only: a 401/403/404 (no person token, a guest, an older server) or a failed read is the same as nothing open.
     async list() {
       try {
-        const r = await send('/api/watchdog/findings?state=open', { cache: 'no-store' });
+        // kwntQuiet: a viewer without the person token gets a 401 here, which must not open the sign-in prompt on every
+        // Inbox load (QA F1); the section just stays empty, as for 403/404.
+        const r = await send('/api/watchdog/findings?state=open', { cache: 'no-store', kwntQuiet: true } as RequestInit);
         return r.ok ? parseList(await r.json()) : EMPTY;
       } catch {
         return EMPTY;
