@@ -101,7 +101,7 @@ fn a_signalled_shutdown_still_exits_zero_and_is_never_called_a_stall() {
 
     let path = format!("{}:{}", tmp.path().display(), std::env::var("PATH").unwrap_or_default());
     let script = repo_root().join("docker/browser-entrypoint.sh");
-    let mut child = Command::new("sh")
+    let child = Command::new("sh")
         .arg(&script)
         .env("PATH", path)
         .env("KWNT_PIDS_EVENTS_FILE", &pids_events)
