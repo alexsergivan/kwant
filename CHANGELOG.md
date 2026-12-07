@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Fixed
+- In a coding team that walks Framework steps, a new request that names no bot now goes to the team lead, who starts the steps, even when Laya isn't running; before, a request that mentioned tests went to QA and the steps never started. A bot you name or @mention still gets it, and follow-ups inside an open change route as before (#1785)
+
 ## [Mac 0.11.2] - 2026-12-06
 
 kwant 0.11.2: local Mistral and Gemma models in team chats.
