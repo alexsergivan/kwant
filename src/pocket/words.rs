@@ -44,21 +44,39 @@ const WHOLE: &[&str] = &[
     "anus", "tits", "boobs", "dildo", "nazis", "kkk",
 ];
 
-/// The name as shown (NFC, trimmed, inner spaces collapsed) and its key (lower case, NFKC) that
+/// The name as shown (NFC, trimmed, inner spaces collapsed) and its key ([`name_key`]) that
 /// must be unique in a pocket.
 pub fn clean_name(raw: &str) -> Result<(String, String), NameError> {
-    let shown: String = raw.nfc().filter(|c| !c.is_control() && !is_format(*c)).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
+    let shown = shown_name(raw);
     if shown.is_empty() {
         return Err(NameError::Empty);
     }
     if shown.chars().count() > NAME_MAX {
         return Err(NameError::TooLong);
     }
-    let key: String = shown.nfkc().collect::<String>().to_lowercase();
+    let key = key_of(&shown);
     if blocked(&key) {
         return Err(NameError::NotAllowed);
     }
     Ok((shown, key))
+}
+
+/// The key two names are the same person by: NFC, control and invisible characters dropped,
+/// inner spaces collapsed and trimmed, then NFKC and lower case. So "Ａｎａ", "Ana\u{200B}",
+/// "ANA" and " Ana " are all "ana". A pocket's name uniqueness ([`clean_name`]) and a made app's
+/// `apart` pairs (pa12 SE8) both match names by it; no length or word check.
+pub fn name_key(raw: &str) -> String {
+    key_of(&shown_name(raw))
+}
+
+/// NFC, control and invisible characters dropped, inner spaces collapsed, trimmed.
+fn shown_name(raw: &str) -> String {
+    raw.nfc().filter(|c| !c.is_control() && !is_format(*c)).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The key of a name already shown by [`shown_name`]: NFKC, then lower case.
+fn key_of(shown: &str) -> String {
+    shown.nfkc().collect::<String>().to_lowercase()
 }
 
 /// Digits in a name from which it reads as a phone number (a nickname like "Kid2012" has 4).
@@ -239,6 +257,34 @@ mod tests {
         assert_eq!(clean_name("a\u{0}b").unwrap().0, "ab");
         for ok in ["Dickens", "Scunthorpe", "Cockburn", "Jonas", "Priya", "Team Sexton", "Analyst"] {
             assert!(clean_name(ok).is_ok(), "{ok}");
+        }
+    }
+
+    #[test]
+    fn a_name_key_folds_width_invisibles_spaces_case_and_accents() {
+        // pa12 SE8: full-width, a zero-width space, a doubled inner space, case, NFC vs NFD
+        assert_eq!(name_key("Ana"), "ana");
+        for same in ["Ａｎａ", "Ana\u{200B}", "A\u{200B}na", "\u{FEFF}Ana\u{200D}", "ANA", "aNa", "  Ana  ", "Ana\u{0}", "\u{00AD}Ana"] {
+            assert_eq!(name_key(same), "ana", "{same:?}");
+        }
+        assert_eq!(name_key("Mia  Rose"), name_key("Mia Rose"));
+        assert_eq!(name_key("Mia\u{3000}Rose"), "mia rose", "an ideographic space is a space");
+        assert_eq!(name_key("Ｍｉａ　Ｒｏｓｅ"), "mia rose");
+        assert_eq!(name_key("Jos\u{E9}"), name_key("Jose\u{301}"), "NFC and NFD José are one name");
+        assert_eq!(name_key("JOSÉ"), "josé");
+        // Accents and other letters still tell names apart
+        assert_ne!(name_key("José"), name_key("Jose"));
+        assert_ne!(name_key("Ana"), name_key("Anna"));
+        assert_ne!(name_key("Mia Rose"), name_key("MiaRose"));
+        assert_eq!(name_key("\u{200B} \u{FEFF}"), "", "only invisibles is no name");
+    }
+
+    #[test]
+    fn clean_names_key_is_name_key() {
+        for raw in ["Ａｎａ", " Mi\u{200b}a  Rose ", "José", "Jose\u{301}", "ＭＩＡ", "Žofia", "李小龙", "Kid２０１２"] {
+            let (shown, key) = clean_name(raw).unwrap();
+            assert_eq!(key, name_key(raw), "{raw:?}");
+            assert_eq!(key, name_key(&shown), "{raw:?}: the shown name keys the same");
         }
     }
 
