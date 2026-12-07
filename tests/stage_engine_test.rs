@@ -1018,3 +1018,30 @@ async fn the_leads_done_on_a_step_it_stood_in_for_finishes_that_step() {
     assert_eq!(statuses(&c), spec_kit(5, "now"), "{c}");
     assert!(c["closed_at"].is_null(), "{c}");
 }
+
+/// QA F1: Spec Kit, before_build, Specify now, with a Product Manager (it wears Specify and
+/// Clarify). The lead hands Specify to it, it ends with `Done:` (Clarify now), and the lead's resume
+/// recaps "Done: the spec is written": that recap finishes no step, Clarify stays now, and the
+/// change stays open.
+#[tokio::test]
+async fn the_leads_recap_after_a_handoff_finishes_no_step() {
+    let env = setup().await;
+    let (team_id, channel, ids) =
+        team(&env, "fw-order-f1", &[("FwL6", "Tech Lead"), ("FwPm6", "Product Manager"), ("FwBe6", "Backend Engineer"), ("FwQa6", "QA & Test Engineer")]).await;
+    env.state.db.set_team_framework(&team_id, Some("spec-kit"), Some("before_build")).await.unwrap();
+    spec_kit_change_at(&env, &team_id, &channel, &ids[0], "before_build", 1).await;
+    behave("FwL6", "@FwPm6 please write the spec for the todo app.");
+    behave("FwPm6", "Spec written.\nDone: spec at `specs/001-todo/spec.md`.");
+    behave("FwL6.resume", "FwPm6 wrote the spec.\nDone: the spec is written.");
+    say_in(&env, &channel, "@FwL6 go on with the spec").await;
+    wait_for("FwPm6's turn", || async { !prompts_of("FwPm6").is_empty() }).await;
+    wait_for("the lead's resume", || async { lead_resumed("FwL6") }).await;
+    settle(&env, &channel).await;
+
+    let pm = step_prompts("FwPm6");
+    assert!(!pm.is_empty() && pm[0].contains("step \"Specify\""), "the spec bot gets the Specify block: {pm:?}");
+    assert!(refusals(&env, &channel).await.is_empty());
+    let c = &changes(&env, &team_id).await[0];
+    assert_eq!(statuses(c), spec_kit(2, "now"), "Specify done by its bot, Clarify still now after the lead's recap: {c}");
+    assert!(c["closed_at"].is_null(), "the recap doesn't end the change: {c}");
+}
