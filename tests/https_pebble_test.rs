@@ -28,6 +28,7 @@ pub const PEBBLE_IMAGE: &str = "ghcr.io/letsencrypt/pebble@sha256:0c81f05db371f4
 pub const CHALLTESTSRV_IMAGE: &str = "ghcr.io/letsencrypt/pebble-challtestsrv@sha256:0152c8cb506e2ecba2900ed47d23932e27e3e6575a7d2c8ef93c7719ee3dea4c";
 const DOMAIN: &str = "kwant.example.com";
 const WRONG: &str = "wrong.example.com";
+const TOKEN: &str = "pebble-test-token-0123456789abcdef";
 
 /// Containers removed when the test ends, passing or not.
 struct Containers(Vec<String>);
@@ -118,6 +119,31 @@ async fn get(sender: &mut hyper::client::conn::http1::SendRequest<Body>, host: &
     let status = rsp.status().as_u16();
     let body = axum::body::to_bytes(Body::new(rsp.into_body()), 1 << 20).await.map_err(|e| e.to_string())?;
     Ok((status, String::from_utf8_lossy(&body).into_owned()))
+}
+
+/// POSTs JSON `body`: (status, Set-Cookie).
+async fn post_json(
+    sender: &mut hyper::client::conn::http1::SendRequest<Body>,
+    host: &str,
+    origin: &str,
+    path: &str,
+    body: String,
+) -> Result<(u16, Option<String>), String> {
+    sender.ready().await.map_err(|e| e.to_string())?;
+    let req = axum::http::Request::post(path)
+        .header("host", host)
+        .header("origin", origin)
+        .header("content-type", "application/json")
+        // A client can't talk the server out of https
+        .header("x-forwarded-proto", "http")
+        .body(Body::from(body))
+        .unwrap();
+    let rsp = tokio::time::timeout(Duration::from_secs(15), sender.send_request(req))
+        .await
+        .map_err(|_| "no answer".to_string())?
+        .map_err(|e| e.to_string())?;
+    let cookie = rsp.headers().get("set-cookie").and_then(|v| v.to_str().ok()).map(str::to_string);
+    Ok((rsp.status().as_u16(), cookie))
 }
 
 /// Retries `f` every 500 ms until it gives Some, or panics after `secs` with `what` and kwnt's log.
@@ -239,7 +265,7 @@ async fn kwant_gets_serves_and_renews_its_own_certificate() {
         5002,
         5001,
         &ca_file,
-        &[("KWNT_ACME_RENEW_BEFORE_SECS", "17280000"), ("KWNT_ACME_CHECK_SECS", "2")],
+        &[("KWNT_ACME_RENEW_BEFORE_SECS", "17280000"), ("KWNT_ACME_CHECK_SECS", "2"), ("KWNT_API_TOKEN", TOKEN)],
     );
     let (mut conn, first) = until(120, "the first certificate", || kwnt.log(), || async {
         let (mut s, leaf) = connect(5001, DOMAIN, issued.clone()).await.ok()?;
@@ -261,6 +287,20 @@ async fn kwant_gets_serves_and_renews_its_own_certificate() {
     // concerned: the Host is the domain)
     let (status, _) = get(&mut conn, DOMAIN, "/api/kwants").await.unwrap();
     assert_eq!(status, 401, "the API over https needs the token");
+
+    // Signing in over https sets a Secure cookie, so the browser never sends it to port 80
+    let (status, cookie) = post_json(
+        &mut conn,
+        DOMAIN,
+        "https://kwant.example.com:5001",
+        "/api/auth/session",
+        format!(r#"{{"token":"{TOKEN}"}}"#),
+    )
+    .await
+    .unwrap();
+    assert_eq!(status, 204, "sign-in over https");
+    let cookie = cookie.expect("a session cookie");
+    assert!(cookie.contains("HttpOnly") && cookie.ends_with("; Secure"), "{cookie}");
 
     // Renewal: a new serial from the same process, and the connection opened before still works
     let pid = kwnt.child.id();

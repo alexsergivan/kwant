@@ -295,13 +295,19 @@ ask_domain() {
   if [ -z "$domain" ] && [ -t 0 ]; then
     printf 'Your domain for HTTPS (Enter skips): '
     read -r answer || answer=""
-    answer=$(printf '%s' "$answer" | tr -d '[:space:]' | tr 'A-Z' 'a-z')
+    answer=$(printf '%s' "$answer" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
     case "$answer" in
       "") ;;
       *[!A-Za-z0-9.-]* | .* | -* | *..* | *. | *-) say "\"$answer\" isn't a domain name like kwant.example.com, so kwant stays on http for now. Run this again to set one." ;;
       *.*)
-        (umask 077 && printf 'KWNT_DOMAIN=%s\n' "$answer" >>"$envfile") || fail "Couldn't write $envfile."
-        domain=$answer
+        # An all-digit last label (an IP address, example.123) is no name Let's Encrypt can issue for
+        case "${answer##*.}" in
+          *[!0-9]*)
+            (umask 077 && printf 'KWNT_DOMAIN=%s\n' "$answer" >>"$envfile") || fail "Couldn't write $envfile."
+            domain=$answer
+            ;;
+          *) say "\"$answer\" isn't a domain name like kwant.example.com, so kwant stays on http for now. Run this again to set one." ;;
+        esac
         ;;
       *) say "\"$answer\" isn't a domain name like kwant.example.com, so kwant stays on http for now. Run this again to set one." ;;
     esac

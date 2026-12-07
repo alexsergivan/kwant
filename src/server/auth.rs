@@ -948,6 +948,31 @@ mod tests {
         h
     }
 
+    /// cb6 F1: a sign-in on 443 (`kwnt serve --domain`) sets a `Secure` cookie, so the browser
+    /// never sends it to port 80 in clear, even when the request claims http.
+    #[test]
+    fn a_sign_in_over_kwants_own_https_gets_a_secure_cookie() {
+        let cookie_for = |req: &axum::http::Request<()>| {
+            let resp = with_session_cookie(StatusCode::NO_CONTENT.into_response(), "s3cret", req.headers());
+            resp.headers()[header::SET_COOKIE].to_str().unwrap().to_string()
+        };
+        let request = || {
+            axum::http::Request::post("/api/auth/session")
+                .header("host", "kwant.example.com")
+                .header("x-forwarded-proto", "http")
+                .body(())
+                .unwrap()
+        };
+        let peer: SocketAddr = "203.0.113.7:50000".parse().unwrap();
+        let tls = crate::https::from_tls(request(), peer);
+        let cookie = cookie_for(&tls);
+        assert!(cookie.ends_with("; Secure"), "{cookie}");
+        assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"), "{cookie}");
+        assert!(!is_local(tls.headers(), Some(peer.ip())), "a peer on 443 is not this machine");
+        // The plain listener (no TLS, no proxy) keeps its cookie as it was
+        assert!(!cookie_for(&request()).contains("Secure"));
+    }
+
     #[test]
     fn local_needs_loopback_peer_and_host_and_no_proxy() {
         let lo: Option<IpAddr> = Some("127.0.0.1".parse().unwrap());

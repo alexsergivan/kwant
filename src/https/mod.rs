@@ -466,8 +466,8 @@ pub async fn serve_tls(listener: tokio::net::TcpListener, https: Arc<Https>, app
             let Ok(Ok(tls)) = tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, acceptor.accept(tcp)).await else {
                 return;
             };
-            let svc = hyper::service::service_fn(move |mut req: Request<hyper::body::Incoming>| {
-                req.extensions_mut().insert(ConnectInfo::<SocketAddr>(peer));
+            let svc = hyper::service::service_fn(move |req: Request<hyper::body::Incoming>| {
+                let req = from_tls(req, peer);
                 let app = app.clone();
                 async move { tower::ServiceExt::oneshot(app, req.map(Body::new)).await }
             });
@@ -479,6 +479,16 @@ pub async fn serve_tls(listener: tokio::net::TcpListener, https: Arc<Https>, app
                 .await;
         });
     }
+}
+
+/// What the app needs to know about a request that came in on 443: who sent it (so a remote peer
+/// is never "this machine") and that it is https, as `X-Forwarded-Proto: https`, so the session
+/// cookie gets `Secure` and a browser never sends it to port 80 in clear. `insert` replaces any
+/// value the client sent.
+pub(crate) fn from_tls<B>(mut req: Request<B>, peer: SocketAddr) -> Request<B> {
+    req.extensions_mut().insert(ConnectInfo::<SocketAddr>(peer));
+    req.headers_mut().insert("x-forwarded-proto", header::HeaderValue::from_static("https"));
+    req
 }
 
 /// A `--domain` problem kwant can't start with, said in one plain line (`kwnt serve` prints it as
@@ -542,6 +552,21 @@ mod tests {
             renew_before: RENEW_BEFORE,
             check_every: CHECK_EVERY,
         }
+    }
+
+    #[test]
+    fn a_request_over_tls_is_https_from_its_peer_whatever_it_claims() {
+        let peer: SocketAddr = "203.0.113.7:50000".parse().unwrap();
+        let req = Request::builder()
+            .uri("/api/auth/session")
+            .header("x-forwarded-proto", "http")
+            .header("x-forwarded-proto", "ftp")
+            .body(())
+            .unwrap();
+        let req = from_tls(req, peer);
+        let protos: Vec<_> = req.headers().get_all("x-forwarded-proto").iter().collect();
+        assert_eq!(protos, ["https"], "one value, ours");
+        assert_eq!(req.extensions().get::<ConnectInfo<SocketAddr>>().map(|c| c.0), Some(peer));
     }
 
     async fn get(app: Router, uri: &str, host: &str) -> (StatusCode, Option<String>, String) {
