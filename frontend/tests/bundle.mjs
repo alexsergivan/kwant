@@ -32,6 +32,17 @@ const virtual = (whatsNew) => ({
   },
 });
 
+// cb4: KaTeX's stylesheet is an empty module here, and mermaid stays outside the bundle (tests that draw diagrams
+// replace richLoaders.mermaid; nothing else ever loads it).
+const richStubs = {
+  name: 'kwnt-rich-stubs',
+  setup(b) {
+    b.onResolve({ filter: /\.css$/ }, (a) => ({ path: a.path, namespace: 'kwnt-empty' }));
+    b.onLoad({ filter: /.*/, namespace: 'kwnt-empty' }, () => ({ contents: '', loader: 'js' }));
+    b.onResolve({ filter: /^mermaid$/ }, (a) => ({ path: a.path, external: true }));
+  },
+};
+
 /** `opts.whatsNew`: { entries, changelog } to bundle instead of src/whatsnew and CHANGELOG.md. */
 export async function loadBundled(contents, opts = {}) {
   const out = await build({
@@ -43,7 +54,7 @@ export async function loadBundled(contents, opts = {}) {
     jsx: 'automatic',
     logLevel: 'silent',
     define: { 'process.env.NODE_ENV': '"production"' },
-    plugins: [virtual(opts.whatsNew)],
+    plugins: [virtual(opts.whatsNew), richStubs],
   });
   return import(`data:text/javascript;base64,${Buffer.from(out.outputFiles[0].text).toString('base64')}`);
 }

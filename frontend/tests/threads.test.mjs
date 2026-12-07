@@ -217,6 +217,9 @@ const card = await (async () => {
     jsx: 'automatic',
     logLevel: 'silent',
     define: { 'process.env.NODE_ENV': '"production"' },
+    // cb4: the card's markdown can load KaTeX (its CSS) and mermaid lazily; neither is needed here.
+    loader: { '.css': 'empty' },
+    external: ['mermaid'],
   });
   return import(`data:text/javascript;base64,${Buffer.from(out.outputFiles[0].text).toString('base64')}`);
 })();
