@@ -1,0 +1,99 @@
+// errors-said-once B3 (autonomy/review-runs-elsewhere/brief.md, Oleks Dec 7 11:07 "this situation is very confusing!"):
+// Quant's push was held by its pre-push card, and the Needs-you box under it repeated the hold in Quant's own words,
+// with the card id, "Override that card in kwant, or fix Builder's engine tools" and "Answer Quant". The card is the one
+// place: the box now only points at it ("Quant's push of <branch> is waiting on its checks" + Open the check).
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { readFileSync } from 'node:fs';
+import { JSDOM } from 'jsdom';
+import { loadBundled } from './bundle.mjs';
+
+const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/', pretendToBeVisual: true });
+for (const k of ['window', 'document', 'navigator', 'HTMLElement', 'Node', 'DOMParser', 'localStorage', 'sessionStorage', 'getComputedStyle']) {
+  if (k in dom.window) Object.defineProperty(globalThis, k, { value: dom.window[k], configurable: true, writable: true });
+}
+
+const m = await loadBundled(`
+  export { default as React } from 'react';
+  export { renderToStaticMarkup } from 'react-dom/server.browser';
+  export * from './src/askHere';
+  export { NeedsYouStrip } from './src/components/NeedsYouStrip';
+  export { needsYouRows } from './src/chatsTab';
+`);
+const h = m.React.createElement;
+const noop = () => {};
+
+const BRANCH = 'feat/min-roundup-2026-12-07';
+const CARD = 'pp_f6d31ab98b194e1da481dee7aef6b2ba';
+// Quant's reply, word for word from Oleks's screenshot.
+const SAID = `Blocked: the push of ${BRANCH} is held by pre-push card ${CARD} (Builder's review engine failed, same as the Risk failure last time). Override that card in kwant, or fix Builder's engine tools, then say "push" and I'll send 7dcfcda and open the PR.`;
+const ask = (over = {}) => ({
+  kind: 'stopped', id: 'w1', kwant_id: 'quant', kwant_name: 'Quant', title: SAID, summary: SAID, status: 'open',
+  timestamp: '2026-12-07T11:07:00Z', link: { thread_id: null, channel_id: null, direct_kwant_id: 'quant' }, message_id: 'm1', retry: null, ...over,
+});
+const card = (over = {}) => ({ id: CARD, kwant_id: 'quant', branch: BRANCH, status: 'blocked', updated_at: 2, ...over });
+
+const strip = (asks) => {
+  const html = m.renderToStaticMarkup(h(m.NeedsYouStrip, { asks, onAction: noop, onDismiss: noop, now: Date.parse('2026-12-07T11:10:00Z') }));
+  return new DOMParser().parseFromString(`<body>${html}</body>`, 'text/html');
+};
+
+test("Oleks's case: the box points at the card and doesn't repeat the hold", () => {
+  const [a] = m.markHolds([ask()], [card()]);
+  assert.deepEqual(a.prepush_hold, { card: CARD, branch: BRANCH });
+  const d = strip([a]);
+  const box = d.querySelector('[data-needs-you-strip]');
+  const text = box.textContent;
+  assert.equal(d.querySelector('[data-strip-line]').textContent, `Quant’s push of ${BRANCH} is waiting on its checks.`);
+  assert.match(d.querySelector('[data-strip-kind]').textContent, /^Push on hold/);
+  assert.equal(d.querySelector('[data-strip-hint]').textContent, 'Choose on its check card: run the checks again, or push anyway.');
+  // Nothing of the bot's copy: no card id, no "override", no engine to fix, no "Answer Quant".
+  for (const bad of [/pp_/, /override/i, /engine/i, /Answer Quant/, /Waiting for your answer/, /Done, clear it/]) assert.doesNotMatch(text, bad);
+  // One button to the card, and an unambiguous clear.
+  const act = box.querySelector('[data-strip-action]');
+  assert.equal(act.getAttribute('data-strip-action'), 'check');
+  assert.equal(act.textContent, 'Open the check');
+  assert.equal(act.getAttribute('aria-label'), 'Open the check on Quant’s push');
+  const clear = box.querySelector('[data-strip-dismiss]');
+  assert.equal(clear.textContent, 'Mark handled');
+  assert.equal(clear.getAttribute('aria-label'), 'Mark handled. Hides this, doesn’t answer Quant or push.');
+  // The composer isn't "Answer Quant…" for it: the choice is on the card.
+  assert.equal(m.isBlockedOnPerson(a), false);
+});
+
+test('a failed card (P7, a check that couldn’t run) is a hold too; a clear, pushed or overridden card is not', () => {
+  assert.ok(m.prepushHoldFor(ask(), [card({ status: 'failed' })]));
+  for (const status of ['clear', 'pushed', 'overridden', 'checking', 'retried', 'superseded']) {
+    assert.equal(m.prepushHoldFor(ask(), [card({ status })]), null, status);
+  }
+});
+
+test('only the same bot’s card, named by id or branch; a bare "pre-push" only when there is one held card', () => {
+  assert.equal(m.prepushHoldFor(ask(), [card({ kwant_id: 'lin' })]), null);
+  assert.deepEqual(m.prepushHoldFor(ask({ title: `Blocked: ${BRANCH} won't push.`, summary: '' }), [card({ id: 'pp_other' })]), { card: 'pp_other', branch: BRANCH });
+  const bare = ask({ title: 'Blocked: the pre-push check holds my push.', summary: '' });
+  assert.ok(m.prepushHoldFor(bare, [card()]));
+  assert.equal(m.prepushHoldFor(bare, [card(), card({ id: 'pp_2', branch: 'feat/other' })]), null);
+  // An ask about something else keeps its own words and button.
+  const other = ask({ title: 'Blocked: what are the shop’s opening hours?', summary: '' });
+  assert.equal(m.prepushHoldFor(other, [card()]), null);
+  const [kept] = m.markHolds([other], [card()]);
+  assert.equal(kept, other);
+  assert.equal(m.askAction(kept), 'reply');
+});
+
+test('the app marks the strip’s asks from the pre-push cards and opens the card for Open the check', () => {
+  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  assert.match(app, /const asks = markHolds\(asksHere\(\[\.\.\.awayItems, \.\.\.awayFailed\.filter\(isHandOff\)\], askHere\), devOn \? prepush\.cards : \[\]\);/);
+  assert.match(app, /if \(action === 'check'\) \{\s*const card = prepush\.cards\.find\(\(c\) => c\.id === item\.prepush_hold\?\.card\);[\s\S]{0,120}return openPrepush\(card\);/);
+});
+
+test('the sidebar row says "Push on hold", and its tooltip line is the pointer, not the bot’s sentence', () => {
+  const rows = m.needsYouRows(m.markHolds([ask()], [card()]), {}, new Set(['quant']), {});
+  const row = rows.find((r) => r.kwant_id === 'quant');
+  assert.equal(row.line, 'Push on hold');
+  assert.equal(m.askLine(row.item), `Quant’s push of ${BRANCH} is waiting on its checks.`);
+  assert.equal(m.askKind(row.item, m.askAction(row.item)), 'Push on hold');
+  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  assert.match(app, /needs: needsYouRows\(markHolds\(awayItems, devOn \? prepush\.cards : \[\]\), needsYouByKwant,/);
+});

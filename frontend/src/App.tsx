@@ -180,7 +180,7 @@ import {
   turnsAwaitingAnswer,
 } from './questions';
 import { AwayError, AwayItem, affectsAway, awayApi, clearAnswered, handOffRetryTask, resolveBody } from './away';
-import { askAction, asksHere, closedId, onlyLiveApproval, stripHasLiveApproval, isHandOff, dismissKind, dropClosed, loadAskWindow, openTarget as askOpenTarget, resendTarget, retryRoute, switchFor, type AskAction, type Here } from './askHere';
+import { askAction, asksHere, closedId, markHolds, onlyLiveApproval, stripHasLiveApproval, isHandOff, dismissKind, dropClosed, loadAskWindow, openTarget as askOpenTarget, resendTarget, retryRoute, switchFor, type AskAction, type Here } from './askHere';
 import { NeedsYouStrip } from './components/NeedsYouStrip';
 import { chainBudgetApi } from './chainBudget';
 import { needsYouRows, attentionRows } from './chatsTab';
@@ -4719,7 +4719,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const attention = awayDone
     ? attentionRows({
         kwants,
-        needs: needsYouRows(awayItems, needsYouByKwant, new Set(kwants.map((k) => k.id)), needsYouToolsByKwant),
+        needs: needsYouRows(markHolds(awayItems, devOn ? prepush.cards : []), needsYouByKwant, new Set(kwants.map((k) => k.id)), needsYouToolsByKwant),
         failed: awayFailed,
         finished: awayDone.finished,
         busy: busyKwants,
@@ -4899,13 +4899,19 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const askHere: Here | null =
     page !== 'chat' || !selectedId ? null : openThreadId ? { thread: openThreadId, kwant: selectedId } : isChannel ? { channel: selectedId } : { direct: selectedId };
   // A failed hand-off or run also shows on its thread's strip (#700: Retry with a board task, else Done only).
-  const asks = asksHere([...awayItems, ...awayFailed.filter(isHandOff)], askHere);
+  // errors-said-once B3: an ask about a push its pre-push card is holding only points at that card.
+  const asks = markHolds(asksHere([...awayItems, ...awayFailed.filter(isHandOff)], askHere), devOn ? prepush.cards : []);
   // failed-handoff-retry: the thread's failed hand-off with a board task; its chat notice's Retry reruns that task.
   const handOffTaskId = asks.map(handOffRetryTask).find((id): id is string => !!id) ?? null;
   const askHereKey = !askHere ? '' : 'thread' in askHere ? `t:${askHere.thread}` : 'channel' in askHere ? `c:${askHere.channel}` : `d:${askHere.direct}`;
   const runAsk = async (item: AwayItem, action: AskAction) => {
     playSfx('click');
     if (action === 'answer' || action === 'decide') return findAsk(item);
+    if (action === 'check') {
+      const card = prepush.cards.find((c) => c.id === item.prepush_hold?.card);
+      if (!card) throw new Error('its check card isn’t here anymore');
+      return openPrepush(card);
+    }
     if (action === 'tools') return openToolsAt(item.tools_server_id ?? null, item.tools_server ?? null);
     if (action === 'browser') {
       const st = item.human_step_id ? humanStepsRef.current[item.human_step_id] : undefined;
