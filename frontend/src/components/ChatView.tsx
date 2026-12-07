@@ -3873,6 +3873,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           <textarea
             ref={textareaRef}
             data-composer
+            aria-label={`Message ${title}`}
             role="combobox"
             aria-expanded={isMentionOpen || slashOpen}
             aria-controls={isMentionOpen ? 'kw-mention-list' : slashOpen ? 'kw-slash-list' : undefined}
