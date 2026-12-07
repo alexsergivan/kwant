@@ -264,6 +264,44 @@ test('Oleks 10:54: while it is checked again the item stays in Review, out of Ne
   assert.equal(after.verdict.id, 'v-1054-2');
 });
 
+test('rechecking from the server: no inline Approve on the row and not in Approve all (Rigel QA)', () => {
+  const b = clone(m.FIXTURE_BATCH[0]);
+  const item = { ...clone(m.FIXTURE_OLEKS_1054), one_tap: true, batchable: true, rechecking: true };
+  const data = withItems(item);
+  data.batch = { ids: [...data.batch.ids, item.id], count: data.batch.count + 1 };
+  s.inboxStore.patch({ data });
+  assert.ok(!s.batchItems(data).some((i) => i.id === item.id), 'not in the batch');
+  assert.ok(s.batchItems(data).some((i) => i.id === b.id));
+  const d = wide();
+  assert.equal(rowOf(d, item.id).querySelector('[data-inline-approve]'), null);
+  assert.match(rowOf(d, item.id).querySelector('[data-row-rechecking]').textContent, /Checking again/);
+});
+
+test('Check again that starts no re-check leaves no "Checking again" overlay', async () => {
+  const item = clone(m.FIXTURE_OLEKS_1054);
+  const data = withItems(item);
+  inboxApi.verify = async () => { throw new InboxError(409, 'stale', 'stale', ['scratch/backtester/round7repro/main.go'], false); };
+  await s.approveOne(data.items.find((i) => i.id === item.id));
+  assert.equal(s.inboxStore.get().data.items.find((i) => i.id === item.id).group, 'failed_or_stuck');
+  inboxApi.runChecks = async () => ({ rechecking: false });
+  await s.checkAgain(s.inboxStore.get().data.items.find((i) => i.id === item.id));
+  const now = s.inboxStore.get().data.items.find((i) => i.id === item.id);
+  assert.equal(now.group, 'to_review', 'back to the server’s copy');
+  assert.ok(!now.stale);
+});
+
+test('a superseded 409 from Looks good: no notice, no move, the Inbox reloads', async () => {
+  const item = clone(m.FIXTURE_OLEKS_1054);
+  const data = withItems(item);
+  let loads = 0;
+  s.inboxSource.get = async () => { loads++; return data; };
+  inboxApi.verify = async () => { throw new InboxError(409, 'a newer verdict exists', 'superseded', [], false); };
+  await s.approveOne(data.items.find((i) => i.id === item.id));
+  assert.equal(s.inboxStore.get().notice, null);
+  assert.equal(s.inboxStore.get().data.items.find((i) => i.id === item.id).group, 'to_review');
+  assert.ok(loads >= 1);
+});
+
 test('V1-4: the batch row of an item that came back shows "Came back"', async () => {
   seed();
   inboxApi.verify = async (taskId) => {

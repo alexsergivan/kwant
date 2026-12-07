@@ -329,7 +329,7 @@ export const reviewWord = (i: Pick<ReviewFields, 'verdict'> & { being_checked?: 
 export const isRechecking = (i: Pick<ReviewFields, 'stale'> & { rechecking?: unknown }): boolean => i.rechecking === true || i.stale?.rechecking === true;
 
 /** The calm line while kwant checks again by itself (Ada's brief, part B 4). */
-export const RECHECKING_LINE = 'Files changed after the check, so it’s being checked again. It comes back here when it’s ready.';
+export const RECHECKING_LINE = 'Files changed after the check, so the verifier is checking it again. It comes back here when it’s ready.';
 
 /** "a.go, b.go and 6 more": at most two work files by name (part B 3). */
 export function filesText(paths: string[], shown = 2): string {
@@ -363,6 +363,10 @@ export class InboxError extends Error {
     super(message);
   }
   /** A 409 from verify: the work changed after its check, nothing was approved. */
+  /** A 409 from verify: a newer verdict exists (the re-check already finished); reload and show it. */
+  get superseded(): boolean {
+    return this.status === 409 && this.code === 'superseded';
+  }
   get stale(): boolean {
     return this.status === 409 && this.code === 'stale';
   }
@@ -402,7 +406,8 @@ export const inboxApi = {
   resolveHeld: (approvalId: string, decision: HeldDecision) =>
     call<unknown>('POST', `/api/approvals/${enc(approvalId)}/resolve`, { decision }),
   /** "Check again" on a stale item. */
-  runChecks: (taskId: string) => call<unknown>('POST', `/api/tasks/${enc(taskId)}/checks/run`, {}),
+  /** approve-clears-itself: `rechecking: true` only when the work changed after the newest check and a re-check started. */
+  runChecks: (taskId: string) => call<{ rechecking?: boolean } | null>('POST', `/api/tasks/${enc(taskId)}/checks/run`, {}),
 };
 
 // ---- Fixture: every state on v1-states-board ----

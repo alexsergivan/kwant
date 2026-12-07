@@ -11,7 +11,8 @@ import { atClock, localClock } from './clock';
 
 /** What the item view hands back when an action is done (Pixel's pane removes the item, opens the next). */
 export interface ReviewDone {
-  kind: 'approved' | 'sent_back' | 'rolled_back' | 'stale';
+  /** refresh (approve-clears-itself): nothing happened here; the server has a newer word, so reload quietly. */
+  kind: 'approved' | 'sent_back' | 'rolled_back' | 'stale' | 'refresh';
   /** The status-line sentence, already worded. */
   text: string;
   task_id: string;

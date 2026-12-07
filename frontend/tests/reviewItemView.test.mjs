@@ -179,9 +179,9 @@ test('stale 409 on approve: said once in the pane, Looks good goes, nothing says
   assert.doesNotMatch(document.body.textContent, /Failed or stuck/);
   assert.match(document.body.textContent, /in Review since/);
   // B1: said once, in the pane's own box; no notice repeats it.
-  assert.match(q('[data-stale]').textContent, /Not approved yet: files changed after the check/);
+  assert.match(q('[data-stale]').textContent, /Not approved yet: files changed after it was checked\./);
   assert.match(q('[data-changed-files]').textContent, /Changed: README\.md/);
-  assert.equal(document.body.textContent.split('changed after the check').length - 1, 1);
+  assert.equal(document.body.textContent.split('changed after').length - 1, 1);
   assert.equal(q('[data-notice]'), null);
   // B4: no Looks good while the verdict is out of date, and A does nothing.
   assert.equal(q('[data-approve]'), null);
@@ -189,7 +189,7 @@ test('stale 409 on approve: said once in the pane, Looks good goes, nothing says
   assert.equal(done.length, 1, 'A sent no second approve');
   // When the Inbox hands back the item with `stale` set, it is still drawn once.
   const { q: q2 } = await mount({ ...FX.oneTap, stale: { paths: ['README.md'], at: '2026-11-10T15:00:00Z' } }, api);
-  assert.equal(document.body.textContent.split('changed after the check').length - 1, 1);
+  assert.equal(document.body.textContent.split('changed after').length - 1, 1);
   assert.ok(q2('[data-check-again]'));
   assert.equal(q2('[data-approve]'), null);
 });
@@ -223,6 +223,9 @@ test('Oleks 10:54: a stale 409 with rechecking shows one calm line, two files an
   await click(showAll);
   assert.equal(q('[data-show-all-files]').getAttribute('aria-expanded'), 'true');
   assert.deepEqual(qa('[data-all-files] li').map((li) => li.textContent), OLEKS_1054_PATHS);
+  // Expanded, the summary only counts, so no path shows twice (Mira's design check 2).
+  assert.match(q('[data-changed-files] p').textContent, /^Changed: 8 files Show less$/);
+  for (const p of OLEKS_1054_PATHS) assert.equal(q('[data-changed-files]').textContent.split(p).length - 1, 1, p);
   // B4: Looks good hidden, and A does nothing; Ask … to redo stays.
   assert.equal(q('[data-approve]'), null);
   assert.ok(q('[data-send-back]'));
@@ -486,7 +489,7 @@ test('no roll back button when rollback_ok is false; Escape closes the dialog', 
 });
 
 test('stale item: Check again runs the checks, then says it is checking again (no notice, no Looks good)', async () => {
-  const { api, calls } = fakeApi();
+  const { api, calls } = fakeApi({ runChecks: async (...a) => { calls.push(['runChecks', ...a]); return { rechecking: true }; } });
   const { q, done } = await mount(FX.stale, api);
   assert.match(q('[data-changed-files]').textContent, /Changed: README\.md/);
   await click(q('[data-check-again]'));
@@ -496,6 +499,25 @@ test('stale item: Check again runs the checks, then says it is checking again (n
   assert.equal(q('[data-notice]'), null);
   assert.equal(q('[data-approve]'), null);
   assert.deepEqual(done.at(-1), { kind: 'stale', text: 'Checking again.', task_id: 't-r-stale', paths: ['README.md'], rechecking: true });
+});
+
+test('stale item: Check again that starts no re-check (rechecking false) never says "Checking again"; the Inbox reloads', async () => {
+  const { api } = fakeApi({ runChecks: async () => ({ rechecking: false }) });
+  const { q, done } = await mount(FX.stale, api);
+  assert.match(q('[data-stale]').textContent, /^Not approved yet: files changed after it was checked\./);
+  await click(q('[data-check-again]'));
+  assert.notEqual(q('[data-verdict]')?.getAttribute('data-verdict'), 'rechecking');
+  assert.equal(q('[data-notice]'), null);
+  assert.deepEqual(done.at(-1), { kind: 'refresh', text: 'Checked.', task_id: 't-r-stale' });
+});
+
+test('a "superseded" 409 (a newer verdict exists) is not an error: nothing said, the Inbox reloads', async () => {
+  const { api } = fakeApi({ verify: async () => { throw new InboxError(409, 'a newer verdict exists', 'superseded', [], false); } });
+  const { q, done } = await mount(OLEKS, api);
+  await click(q('[data-approve]'));
+  assert.equal(done.at(-1).kind, 'refresh');
+  assert.equal(q('[data-stale]'), null);
+  assert.doesNotMatch(document.body.textContent, /Couldn’t approve|newer verdict/);
 });
 
 test('copy has no emoji and no HTML from data', async () => {

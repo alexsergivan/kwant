@@ -7,7 +7,7 @@
 
 import { useSyncExternalStore } from 'react';
 import { AwayItem, AwayResponse, AwaySection, awayApi, sortAwaySection } from './away';
-import { HeldStatus, InboxError, InboxGroup, InboxItem, InboxResponse, ReviewItem, cmpSortKey, filesText, inboxApi, isBeingChecked, isReview } from './api/inbox';
+import { HeldStatus, InboxError, InboxGroup, InboxItem, InboxResponse, ReviewItem, cmpSortKey, filesText, inboxApi, isBeingChecked, isRechecking, isReview } from './api/inbox';
 
 export type Crumb = 'board' | 'dev' | null;
 
@@ -244,7 +244,8 @@ export function batchItems(data: InboxResponse | null): InboxItem[] {
   return data.batch.ids
     .map((id) => pool.find((i) => i.id === id))
     .filter((i): i is InboxItem => !!i)
-    .filter((i) => !isReview(i) || (i.verdict.result !== 'none' && !isBeingChecked(i))); // no verdict, no batch (D7), even if the server sent it
+    // no verdict, no batch (D7), even if the server sent it; nor while it's being checked again
+    .filter((i) => !isReview(i) || (i.verdict.result !== 'none' && !isBeingChecked(i) && !isRechecking(i)));
 }
 
 // ---- Approve ----
@@ -278,6 +279,14 @@ export function comeBack(item: InboxItem, paths: string[], rechecking = false) {
 function recheckStarted(item: InboxItem) {
   const paths = isReview(item) && item.stale ? item.stale.paths : [];
   comeBack(item, paths, true);
+}
+
+/** The server has the final word (a newer verdict, or Check again found nothing changed): drop the local copy. */
+export function settleLocal(id: string) {
+  const own = original.get(id);
+  cameBack.delete(id);
+  original.delete(id);
+  if (own) set((s) => (s.data ? { data: { ...s.data, items: [...s.data.items.filter((i) => i.id !== id), own].sort(cmpSortKey) } } : {}));
 }
 
 /**
@@ -323,6 +332,11 @@ export async function approveOne(item: InboxItem): Promise<void> {
       comeBack(item, e.paths, e.rechecking);
       // Part B 1: said once, on the item's own row (and its pane when opened); no status line repeats it.
       set({ busy: null });
+    } else if (e instanceof InboxError && e.superseded) {
+      // The re-check already finished: the next load shows the newer verdict; nothing to say.
+      settleLocal(item.id);
+      set({ busy: null });
+      void loadInbox();
     } else {
       const why = e instanceof Error ? e.message : 'Something went wrong';
       set({ busy: null, notice: { text: `Couldn’t approve “${title}”. ${why}. Nothing was approved.`, tone: 'error' } });
@@ -336,9 +350,11 @@ export async function checkAgain(item: InboxItem): Promise<void> {
   if (!item.task_id || state.busy) return;
   set({ busy: item.id, notice: null });
   try {
-    await inboxApi.runChecks(item.task_id);
-    // The row and the pane say kwant is checking again; no status line repeats it.
-    recheckStarted(item);
+    const r = await inboxApi.runChecks(item.task_id);
+    // The row and the pane say it's being checked again, only when a re-check really started (Juno, part A);
+    // otherwise the reply is final and the next load shows it. No status line repeats either.
+    if (r?.rechecking === true) recheckStarted(item);
+    else settleLocal(item.id);
     set({ busy: null });
   } catch (e) {
     set({ busy: null, notice: { text: `Couldn’t start the checks for “${item.title}”. ${e instanceof Error ? e.message : ''}`.trim(), tone: 'error' } });
@@ -390,6 +406,11 @@ async function runBatch(items: ReviewItem[]) {
         comeBack(item, e.paths, e.rechecking);
         patchRow(i, { status: 'came_back', note: e.rechecking ? `${staleNote(e.paths)} · being checked again` : `${staleNote(e.paths)} · Check again in Needs you` });
         announce(`“${item.title}” wasn’t approved: files changed after its check.`);
+        continue;
+      }
+      if (e instanceof InboxError && e.superseded) {
+        patchRow(i, { status: 'came_back', note: 'It has a newer check: open it to look' });
+        announce(`“${item.title}” wasn’t approved: it has a newer check.`);
         continue;
       }
       const status = e instanceof InboxError ? e.status : 0;

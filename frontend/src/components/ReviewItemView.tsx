@@ -294,6 +294,10 @@ const ReviewBody: React.FC<ReviewItemViewProps & { item: ReviewItem }> = ({
         // says it went anywhere else. `text` is for the record only: the Inbox shows no status line for it.
         const text = doneView ? 'Not saved: files changed after its check.' : 'Not approved: files changed after its check.';
         finish({ kind: 'stale', text, task_id: item.task_id, paths: e.paths, rechecking: e.rechecking }, 'bad');
+      } else if (e instanceof InboxError && e.superseded) {
+        // The re-check already finished: the Inbox reloads and this pane shows the newer verdict.
+        setStaleHere(null);
+        onDone({ kind: 'refresh', text: 'It has a newer check.', task_id: item.task_id });
       } else {
         const why = e instanceof Error ? e.message.replace(/\.$/, '') : 'Something went wrong';
         setNotice({
@@ -314,11 +318,17 @@ const ReviewBody: React.FC<ReviewItemViewProps & { item: ReviewItem }> = ({
     setBusy('check');
     setNotice(null);
     try {
-      await api.runChecks(item.task_id);
-      // The box turns into the calm "checking again" line; no second notice says the same.
+      const r = await api.runChecks(item.task_id);
       const paths = item.stale?.paths ?? staleHere?.paths ?? [];
-      setStaleHere({ paths, rechecking: true });
-      onDone({ kind: 'stale', text: 'Checking again.', task_id: item.task_id, paths, rechecking: true });
+      if ((r as { rechecking?: boolean } | null)?.rechecking === true) {
+        // The box turns into the calm "checking again" line; no second notice says the same.
+        setStaleHere({ paths, rechecking: true });
+        onDone({ kind: 'stale', text: 'Checking again.', task_id: item.task_id, paths, rechecking: true });
+      } else {
+        // Nothing to re-check (the work didn't change, or it already left review): the reply is final; reload.
+        setStaleHere(null);
+        onDone({ kind: 'refresh', text: 'Checked.', task_id: item.task_id });
+      }
     } catch (e) {
       setNotice({ text: `Couldn’t run the checks. ${e instanceof Error ? e.message : ''}`.trim(), tone: 'bad' });
     } finally {
@@ -498,7 +508,7 @@ const ReviewBody: React.FC<ReviewItemViewProps & { item: ReviewItem }> = ({
         <div className="rounded-xl border border-warn/30 bg-warn-soft/20 px-3 py-2 space-y-2" data-stale role="status">
           <p className="text-ui text-zinc-100 break-words">
             <AlertTriangle size={14} className="inline -mt-0.5 mr-1 text-warn" aria-hidden="true" />
-            Not approved yet: files changed after the check, so it needs a fresh check first.
+            Not approved yet: files changed after it was checked.
           </p>
           {stalePaths.length > 0 && <ChangedFiles paths={stalePaths} />}
           <button type="button" onClick={() => void checkAgain()} disabled={lockAll} className={btnQuiet} data-check-again>
@@ -746,7 +756,7 @@ const ChangedFiles: React.FC<{ paths: string[] }> = ({ paths }) => {
   return (
     <div className="text-meta text-zinc-400 space-y-1 min-w-0" data-changed-files>
       <p className="break-words">
-        Changed: <span className="font-mono text-zinc-300">{filesText(paths)}</span>
+        Changed: {all ? `${paths.length} files` : <span className="font-mono text-zinc-300">{filesText(paths)}</span>}
         {more && (
           <>
             {' '}
@@ -755,7 +765,7 @@ const ChangedFiles: React.FC<{ paths: string[] }> = ({ paths }) => {
               onClick={() => setAll((a) => !a)}
               aria-expanded={all}
               aria-controls={listId}
-              className="kw-focus rounded text-sky-300 hover:text-sky-200 hover:underline underline-offset-2"
+              className="kw-focus rounded inline-flex items-center min-h-[44px] sm:min-h-0 text-sky-300 hover:text-sky-200 hover:underline underline-offset-2"
               data-show-all-files
             >
               {all ? 'Show less' : 'Show all'}

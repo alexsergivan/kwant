@@ -51,6 +51,7 @@ import {
   select,
   setCrumb,
   comeBack,
+  settleLocal,
   markHeld,
   findItem,
   setNotice,
@@ -355,7 +356,7 @@ const AnyRow: React.FC<RowProps> = ({ item: raw, selected, focusable, wide, busy
   const review = isReview(item) ? item : null;
   const title = rowTitle(item);
   // The server decides one_tap; an item with no verdict (Not checked yet, Being checked) never gets inline Approve.
-  const oneTap = !!review && review.one_tap && !review.stale && !review.approve_error && review.verdict.result !== 'none' && !isBeingChecked(review);
+  const oneTap = !!review && review.one_tap && !review.stale && !review.approve_error && review.verdict.result !== 'none' && !isBeingChecked(review) && !isRechecking(review);
   const disabled = busy !== null;
   const tint = selected ? 'border-sky-400/70 bg-sky-500/10' : GROUP_STYLE[item.group].row;
   const kicker = (isDoneGroup(item.group) ? rowKicker(item) : null) ?? place ?? null;
@@ -1164,6 +1165,13 @@ export const InboxNew: React.FC<InboxNewProps> = ({
       // Part B 1: the pane says it, once; no status line, and the row only says files changed.
       const it = findItem(s.data, r.task_id) ?? findItem(s.data, s.selectedId);
       if (it) comeBack(it, r.paths ?? [], !!r.rechecking);
+      return;
+    }
+    if (r.kind === 'refresh') {
+      // The server has the newer word; the pane shows it after the reload, with nothing said here.
+      const it = findItem(s.data, r.task_id);
+      if (it) settleLocal(it.id);
+      void loadInbox();
       return;
     }
     setNotice({ text: r.text, tone: 'ok' });
