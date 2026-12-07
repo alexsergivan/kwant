@@ -560,7 +560,7 @@ mod tests {
     const GROK_STOPPED: &str = "this turn had to run with no tools, but the grok CLI offered tools (honeycomb__query), so kwnt stopped it and dropped its reply";
 
     /// A stub per candidate, answering from `replies` by bot id; `asked` lists who got a model.
-    fn stubs(replies: Vec<(&str, Vec<Result<String, String>>)>, asked: &std::cell::RefCell<Vec<String>>) -> impl FnMut(&Picked) -> Stub + '_ {
+    fn stubs<'a>(replies: Vec<(&'static str, Vec<Result<String, String>>)>, asked: &'a std::cell::RefCell<Vec<String>>) -> impl FnMut(&Picked) -> Stub + 'a {
         let mut replies: std::collections::HashMap<String, Vec<Result<String, String>>> = replies.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
         move |p: &Picked| {
             asked.borrow_mut().push(p.bot.id.clone());

@@ -1769,6 +1769,12 @@ mod tests {
         for raw in ["honeycomb", "kwnt stopped", "CLI", "with no tools, so it"] {
             assert!(!t.contains(raw), "no driver text ({raw}): {t}");
         }
+        // Ada, Dec 7 (Quant's card): the bot asked Oleks to "fix Builder's engine" and to
+        // override card pp_…. The only mention of engines left is the line telling it not to ask.
+        let asks = lower.replace("don't ask the person to fix kwant, its engines or its checks", "");
+        assert!(!asks.contains("engine"), "no ask to fix an engine: {t}");
+        assert!(!asks.contains("fix kwant"), "{t}");
+        assert!(!asks.contains("card "), "no card to point at: {t}");
     }
 
     #[test]
@@ -1807,6 +1813,26 @@ mod tests {
         // Other cards wait for the person from try 2, as before
         let v = card_json(&row(BLOCKED, Some(json!({"blockers": serde_json::from_str::<Value>(HIGH).unwrap()}))), None);
         assert_eq!(v["needs_you"], false, "{v}");
+        assert!(needs_you(&PrepushRow { tries: NEEDS_YOU_TRIES, ..row(BLOCKED, Some(json!({"blockers": serde_json::from_str::<Value>(HIGH).unwrap()}))) }));
+        // Once the person has chosen, it waits no more
+        assert!(!needs_you(&row(OVERRIDDEN, Some(couldnt_run_card()))));
+    }
+
+    /// Ada, Dec 7: a push held on a check kwant couldn't run shows in the Inbox list, not only
+    /// in the thread. The Inbox's one "Needs you" row is drawn from the card's `needs_you`, and
+    /// reads "{bot}'s push is waiting for you: the checks couldn't run" when no finding is open
+    /// (frontend `openCount`: the review check is `error` and no blocker is a finding). The row
+    /// carries none of the card's text; it opens the card.
+    #[test]
+    fn the_inbox_lists_a_push_held_on_a_check_kwant_couldnt_run_once_with_no_finding() {
+        let v = card_json(&row(PREPUSH_FAILED, Some(couldnt_run_card())), None);
+        assert_eq!(v["needs_you"], true, "{v}");
+        assert_eq!(v["status"], PREPUSH_FAILED);
+        let review = v["checks"].as_array().unwrap().iter().find(|c| c["key"] == "review").cloned().unwrap();
+        assert_eq!(review["state"], "error", "{review}");
+        let blockers = v["blockers"].as_array().unwrap();
+        assert!(!blockers.is_empty() && blockers.iter().all(|b| b["source"] == "review" && b["check_failed"] == true), "{v}");
+        assert!(!v.to_string().contains("honeycomb"), "{v}");
     }
 
     /// Ada's review of #456, Later 13: the text reads as one sentence, with no runs of spaces.

@@ -3348,7 +3348,8 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
         /// grok's line listing the tools it offers, before the first model call. A no-tools turn
         /// first asks `grok mcp list --json`: this grok has no MCP servers of the user's.
         fn grok_tools(tools: &str) -> String {
-            format!("{GROK_NO_SERVERS}\n{}", format!(r#"echo '{{"type":"available_commands","tools":{tools}}}'"#))
+            format!(r#"{GROK_NO_SERVERS}
+echo '{{"type":"available_commands","tools":{tools}}}'"#)
         }
 
         const GROK_NO_SERVERS: &str = r#"if [ "$1" = mcp ]; then echo '[]'; exit 0; fi"#;
