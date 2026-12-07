@@ -101,6 +101,9 @@ struct Starts {
     started: BTreeSet<String>,
     /// Turns kwnt started for this change; at most one per step.
     auto: usize,
+    /// The step the lead's turn from [`start_next`] is handing on, while that turn runs: the lead
+    /// wearing a later step doesn't skip it ([`before_turn`]).
+    handing: Option<String>,
 }
 
 static STARTS: std::sync::Mutex<BTreeMap<String, Starts>> = std::sync::Mutex::new(BTreeMap::new());
@@ -108,6 +111,18 @@ static STARTS: std::sync::Mutex<BTreeMap<String, Starts>> = std::sync::Mutex::ne
 fn with_starts<R>(change_id: &str, f: impl FnOnce(&mut Starts) -> R) -> R {
     let mut all = STARTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     f(all.entry(change_id.to_string()).or_default())
+}
+
+/// Whether `bot`'s turn is the lead's [`start_next`] turn handing step `step_id` on.
+fn hands_on(c: &Change, bot: &str, step_id: &str) -> bool {
+    bot == c.lead_bot_id && with_starts(&c.change_id, |s| s.handing.as_deref() == Some(step_id))
+}
+
+/// That turn is over.
+fn handed_on(change_id: &str) {
+    if let Some(s) = STARTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_mut(change_id) {
+        s.handing = None;
+    }
 }
 
 fn forget_starts(change_id: &str) {
@@ -938,8 +953,9 @@ pub(super) async fn before_turn(scope: &TurnScope, kwant: &Kwant, person: Option
     // A bot that wears a later step starts work on it (a hand-off, or the person asking it): the
     // steps before it are done, as long as none of them still has a file to make; a step the
     // change stops after waits for the person instead
+    // (#1784: not the lead's turn that hands this very step on)
     if let Some(now) = c.now_index().filter(|_| moves_on(&c, &kwant.id)) {
-        if !wears(method, &hats, &kwant.id, &c.steps[now].id) {
+        if !wears(method, &hats, &kwant.id, &c.steps[now].id) && !hands_on(&c, &kwant.id, &c.steps[now].id) {
             let later = (now + 1..c.steps.len()).find(|&i| c.steps[i].status == "upcoming" && wears(method, &hats, &kwant.id, &c.steps[i].id));
             if let Some(later) = later {
                 let free = (now..later).all(|i| stage(method, &c.steps[i].id).is_none_or(|s| s.artifact_path.is_none()));
@@ -1108,7 +1124,9 @@ pub(super) async fn start_next(scope: &TurnScope, ender: &Kwant) {
         let mut opts = super::routes::TurnOpts::default();
         opts.label = Some(NEXT_LABEL.into());
         opts.extra_meta = Some(json!({ NEXT_KEY: { "change_id": change_id, "step_id": step_id } }));
-        let Ok(reply) = Box::pin(super::routes::try_kwant_turn(scope, &runner, prompt, opts)).await else {
+        let done = Box::pin(super::routes::try_kwant_turn(scope, &runner, prompt, opts)).await;
+        handed_on(&change_id);
+        let Ok(reply) = done else {
             return;
         };
         let msgs = scope.state.db.list_messages(&tt.context_id, 100).await.unwrap_or_default();
@@ -1174,7 +1192,8 @@ async fn next_turn(scope: &TurnScope, tt: &TeamTurn, ender: &Kwant) -> Option<(K
     let label = |id: &str| stage(method, id).map_or_else(|| id.to_string(), |s| s.label.clone());
     let step = label(&step_id);
     let prev = c.steps[..now].iter().rev().find(|s| s.status == "done").map_or_else(|| "last step".to_string(), |s| label(&s.id));
-    let prompt = if own || wears(method, &hats, &runner.id, &step_id) {
+    let yours = own || wears(method, &hats, &runner.id, &step_id);
+    let prompt = if yours {
         format!("[kwnt: The {prev} is done, so the {step} {NEXT_STEP}. It's yours: start it now; nobody needs to ask you.]")
     } else {
         let who = bot_name(state, &wearer(method, &hats, &c.lead_bot_id, &step_id)).await;
@@ -1184,6 +1203,7 @@ async fn next_turn(scope: &TurnScope, tt: &TeamTurn, ender: &Kwant) -> Option<(K
         s.started.insert(step_id.clone());
         s.auto += 1;
         s.moved = None;
+        s.handing = (!yours).then(|| step_id.clone());
     });
     Some((runner, prompt, c.change_id.clone(), step_id))
 }
