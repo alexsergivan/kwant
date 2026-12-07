@@ -25,7 +25,12 @@ use std::sync::Arc;
 
 /// A daily routine of bot A in its direct chat (so "Run now" is its only run in a test).
 async fn routine(env: &Env, name: &str, instructions: &str) -> String {
-    let body = json!({"kwant_id": env.a, "name": name, "instructions": instructions,
+    routine_for(env, &env.a, name, instructions).await
+}
+
+/// A daily routine of `kwant` in its direct chat.
+async fn routine_for(env: &Env, kwant: &str, name: &str, instructions: &str) -> String {
+    let body = json!({"kwant_id": kwant, "name": name, "instructions": instructions,
                       "schedule": {"type": "daily", "time": "03:00", "tz": "UTC"}});
     let (s, r) = call(&env.app, "POST", "/api/routines", Some(body)).await;
     assert_eq!(s.as_u16(), 201, "{r}");
@@ -116,9 +121,11 @@ async fn a_run_whose_browser_call_found_the_browser_down_stores_the_cause_and_an
     // The API sends milliseconds (`rfc3339`, SecondsFormat::Millis); `down` keeps nanoseconds
     assert_eq!(chrono::DateTime::parse_from_rfc3339(since).unwrap().timestamp_millis(), down.timestamp_millis(), "{item}");
 
-    // A run that failed for any other reason (no browser call, the browser still down) has none
+    // A run that failed for any other reason (no browser call, the browser still down) has none.
+    // It is bot B's: a reply of bot A in its direct chat would close A's failed run above
+    // (22i `later_reply`), and the last check reads that run again
     let other = failed_step("toolu_bd2", "Bash", "exit 7: the report server said 502");
-    let id2 = routine(&env, "Report", &format!("Fetch the report {other} REPLYTAG:bd2")).await;
+    let id2 = routine_for(&env, &env.b, "Report", &format!("Fetch the report {other} REPLYTAG:bd2")).await;
     let run2 = run_now(&env, &id2).await;
     let run2_id = run2["id"].as_str().unwrap().to_string();
     assert!(matches!(run2["status"].as_str(), Some("error" | "incomplete")), "{run2}");
