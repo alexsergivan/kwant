@@ -113,7 +113,18 @@ test('strip: Run again shows, runs the action, then says Started. and holds the 
 
   const fail = mountStrip({ asks: [failedRun()], onAction: async () => { throw new Error('the routine was deleted'); } });
   await click(fail.host.querySelector('[data-strip-action="run_again"]'));
-  assert.equal(fail.host.querySelector('[data-strip-error]').textContent, 'Couldn’t run it again: the routine was deleted. If it keeps failing, write to Ops.');
+  // errors-said-once: plain headline, then the Ops line; the technical cause waits behind Show details.
+  const errBox = fail.host.querySelector('[data-strip-error]');
+  assert.equal(errBox.querySelectorAll('.kw-msg').length, 1, 'one message block');
+  assert.equal(errBox.querySelector('.kw-msg-head').textContent, 'Couldn’t run it again.');
+  assert.equal(errBox.querySelector('.kw-msg-why').textContent, 'If it keeps failing, write to Ops.');
+  const more = errBox.querySelector('details.kw-msg-more');
+  assert.ok(more, 'the cause sits in a details block');
+  assert.equal(more.open, false, 'closed until asked');
+  assert.equal(more.querySelector('summary').textContent, 'Show details');
+  assert.equal(more.querySelector('li').textContent, 'the routine was deleted');
+  assert.ok(!errBox.querySelector('.kw-msg-head').textContent.includes('deleted') && !errBox.querySelector('.kw-msg-why').textContent.includes('deleted'), 'the cause is not in the visible lines');
+  assert.equal(errBox.querySelector('button'), null, 'the strip’s own Run again is the one retry');
   assert.equal(fail.host.querySelector('[data-strip-action="run_again"]').disabled, false);
   fail.unmount();
 
