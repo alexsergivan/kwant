@@ -127,11 +127,11 @@ test('the review row says it couldn\'t run in one plain line; reasons wait behin
   assert.match(text(row), /Couldn't run here\. kwant tried Iris and Builder\./);
   assert.ok(!row.querySelector('button'), 'the row has no Show of its own');
   const block = host.querySelector('[data-problem="prepush-review-couldnt-run"]');
-  assert.ok(!block.querySelector('[data-review-details]'), 'reasons start hidden');
-  const show = button(block, 'Show details');
-  assert.equal(show.getAttribute('aria-expanded'), 'false');
-  await click(show);
-  assert.deepEqual([...block.querySelectorAll('[data-review-details] li')].map(text), ['Iris: its engine was busy past the time limit', "Builder: its engine can't review with tools off"]);
+  // Pixel's shared block: the reasons sit in a native <details>, folded until "Show details" opens it.
+  const more = [...block.querySelectorAll('details.kw-msg-more')].find((d) => /Show details/.test(text(d.querySelector('summary'))));
+  assert.ok(more, 'Show details in the block');
+  assert.equal(more.open, false, 'reasons start hidden');
+  assert.deepEqual([...more.querySelectorAll('li')].map(text), ['Iris: its engine was busy past the time limit', "Builder: its engine can't review with tools off"]);
   assertClean(host, 'review row opened');
 
   // An old card has no short reasons: nothing to show, and certainly not the raw error.

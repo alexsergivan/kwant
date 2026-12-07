@@ -104,11 +104,14 @@ test("the strip's words: kind, hint, the button's name and the error lines (desi
     assert.equal(m.askHint(it, a, 'Quant'), hint);
     assert.equal(a ? m.actionName(a, 'Quant') : null, name);
   }
-  assert.equal(m.failLine('retry', 'Quant’s engine is out until 20:50.', 'Quant'), 'Couldn’t retry: Quant’s engine is out until 20:50. If it keeps failing, write to Quant.');
-  assert.equal(m.failLine('continue', 'no budget', 'Quant'), 'Couldn’t continue: no budget. If it keeps failing, write to Quant.');
-  assert.equal(m.failLine('ask_again', 'gone', 'Quant'), 'Couldn’t ask again: gone. If it keeps failing, write to Quant.');
+  // errors-once IR-04 (plainWords.ts): a sentence written for people stays as the reason; raw text ("no budget",
+  // "not yours") leaves the line and waits behind Show details.
+  assert.equal(m.failLine('retry', 'Quant’s engine is out until 20:50.', 'Quant'), 'Couldn’t retry. Quant’s engine is out until 20:50. If it keeps failing, write to Quant.');
+  assert.equal(m.failLine('continue', 'no budget', 'Quant'), 'Couldn’t continue. If it keeps failing, write to Quant.');
+  assert.equal(m.failPlain('continue', 'no budget', 'Quant').raw, 'no budget');
+  assert.equal(m.failLine('ask_again', 'gone', 'Quant'), 'Couldn’t ask again. If it keeps failing, write to Quant.');
   assert.equal(m.failLine('retry', null, 'Quant'), 'Couldn’t retry. If it keeps failing, write to Quant.');
-  assert.equal(m.failLine('dismiss', 'not yours', 'Quant'), 'Couldn’t mark it handled: not yours.');
+  assert.equal(m.failLine('dismiss', 'not yours', 'Quant'), 'Couldn’t mark it handled.');
 });
 
 test('asks here: only the open chat (thread, channel or direct), oldest first, minus cleared', () => {
@@ -280,8 +283,10 @@ test('strip: a failed press says why in the server’s words (A1c), and clearing
   q('[data-strip-action]').click();
   await tick();
   await tick();
-  assert.equal(q('[data-strip-error]').textContent, 'Couldn’t retry: Quant’s engine is out until 20:50. If it keeps failing, write to Quant.');
-  assert.equal(q('[data-strip-error]').getAttribute('role'), 'alert');
+  // errors-once IR-04: Pixel's shared block, a plain headline with the server's own sentence as the why.
+  assert.equal(q('[data-strip-error] .kw-msg-head').textContent, 'Couldn’t retry.');
+  assert.equal(q('[data-strip-error] .kw-msg-why').textContent, 'Quant’s engine is out until 20:50. If it keeps failing, write to Quant.');
+  assert.equal(q('[data-strip-error] .kw-msg').getAttribute('role'), 'alert');
   assert.equal(q('[data-strip-action]').textContent, 'Retry', 'the button is back');
   q('[data-strip-dismiss]').click();
   await tick();

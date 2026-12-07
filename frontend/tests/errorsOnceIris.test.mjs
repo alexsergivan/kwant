@@ -96,7 +96,7 @@ for (const [name, over] of [
     assert.equal(blocks.length, 1, 'one place for the problem');
     const block = blocks[0];
     assert.ok(block.classList.contains('kw-msg--bad'), 'red: the person must act');
-    assert.equal(text(block.querySelector('[data-msg-headline]')), COULDNT);
+    assert.equal(text(block.querySelector('.kw-msg-head')), COULDNT);
     assert.match(text(block), /Nothing was found in Pike’s code\./);
     // The one retry, inside the block.
     const again = buttons(host, 'Run the checks again');
@@ -111,11 +111,12 @@ for (const [name, over] of [
     assert.doesNotMatch(text(host), /is fixing/);
     assert.doesNotMatch(text(host), /couldn’t be checked after|couldn't be checked after/, 'no second headline for the same problem');
     // Show details opens the reviewers' short reasons, here only.
-    const show = [...block.querySelectorAll('button')].find((b) => /Show details/.test(text(b)));
+    // (Pixel's shared block: a native <details>, so the summary is keyboard reachable and says its own state.)
+    const show = [...block.querySelectorAll('details.kw-msg-more > summary')].find((s) => /Show details/.test(text(s)));
     assert.ok(show, 'Show details in the block');
-    await click(show);
-    assert.match(text(block), /Iris: its engine was busy past the time limit/);
-    assert.equal(host.querySelectorAll('[data-review-details]').length, 1, 'the reasons show in one place');
+    assert.equal(show.parentElement.open, false, 'the reasons start folded');
+    assert.match(text(show.parentElement), /Iris: its engine was busy past the time limit/);
+    assert.equal(host.querySelectorAll('details.kw-msg-more').length, 1, 'the reasons show in one place');
     // Everything a person can see or hear (text and attributes, not data-* hooks): no card id, no driver text.
     const seen = `${host.textContent}\n${[...host.querySelectorAll('*')].flatMap((el) => [...el.attributes].filter((a) => !a.name.startsWith('data-')).map((a) => a.value)).join('\n')}`;
     assert.doesNotMatch(seen, /pp_[0-9a-z]|driver failed|Execution failed|kwnt st|grok CLI/i);
@@ -156,9 +157,9 @@ test('IR-01 mockup 02: the review moved to another engine, calm amber status, no
   assert.equal(block.getAttribute('role'), 'status', 'calm: kwant is handling it');
   assert.ok(block.classList.contains('kw-msg--warn'));
   assert.ok(!block.classList.contains('kw-msg--bad'), 'never red');
-  assert.equal(text(block.querySelector('[data-msg-headline]')), 'The review is running on another engine.');
+  assert.equal(text(block.querySelector('.kw-msg-head')), 'The review is running on another engine.');
   assert.match(text(block), /Builder’s engine couldn’t take the review, so kwant moved it to Iris\. Nothing to do here\./);
-  assert.equal(block.querySelectorAll('button:not([aria-expanded])').length, 0, 'no action button');
+  assert.equal(block.querySelectorAll('button').length, 0, 'no action button');
   assert.doesNotMatch(text(host.querySelector('[data-check="review"]')), /couldn't, trying|couldn’t, trying/, 'the row doesn’t say it again');
   assert.equal(host.querySelectorAll('[role="alert"]').length, 0, 'nothing red');
 });
@@ -201,7 +202,7 @@ test('IR-03: the card’s chat send is quiet (no "Message not sent." toast) and 
   assert.match(act, /handleSendMessage\(message, \[\], \{ quiet: true \}\)/);
   assert.match(act, /'message_not_sent', message\)/);
   const send = app.slice(app.indexOf('const handleSendMessage = async'), app.indexOf('const handleChangeDecision'));
-  assert.match(send, /if \(!opts\.quiet\) (?:pushToast\('Message not sent\.'|failToast\(err, \{ what: 'send your message' \}/);
+  assert.match(send, /if \(!opts\.quiet\) (?:pushToast\('Message not sent\.'|failToast\(err, \{ what: 'send your message' \})/);
   assert.match(src('src/components/ChatView.tsx'), /quiet\?: boolean/);
   assert.match(app, /onSendAgain=\{/);
 });
