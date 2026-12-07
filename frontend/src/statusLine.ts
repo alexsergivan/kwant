@@ -59,6 +59,8 @@ export interface RowStatusInput {
   attRank?: number;
   /** Whether busyLine is the attention line. */
   attLine: boolean;
+  /** Mira D2 (#1846): the rank-2 item is a run the browser outage stopped: amber "Stopped", never rose Stuck. */
+  attStopped?: boolean;
   status: 'needs_you' | 'working' | 'queued' | 'cant_run' | 'available';
   doneLine?: string;
   /** The bot's title: an idle row's detail ("Standing by · Researcher"), so the row still says who the bot is. */
@@ -73,6 +75,7 @@ export function rowStatus(r: RowStatusInput): StatusLineValue {
       const b = busyStatus(r.busyLine);
       return b.kind === 'waiting' ? b : { kind: 'waiting', detail: r.busyLine };
     }
+    if (r.attLine && r.attRank === 2 && r.attStopped) return { kind: 'waiting', word: 'Stopped', detail: r.busyLine.replace(/^Stopped:\s*/, '') || undefined };
     if (r.attLine && r.attRank === 2) return { kind: 'stuck', detail: unprefix(r.busyLine) };
     if (r.attLine && r.attRank === 4) return { kind: 'done', detail: unprefix(r.busyLine) };
     if (r.attLine) return { kind: 'waiting', detail: r.busyLine };

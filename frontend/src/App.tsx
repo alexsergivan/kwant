@@ -886,7 +886,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         setAwayCount(r.unseen.total);
         setAwayWaiting(r.unseen.waiting);
         setAwayItems(r.waiting);
-        setBrowserWaits(r.browser_waiting ?? []);
+        // Mira D1 (#1846): the held items plus the listed ones, so a routine stopped by the outage reads Stopped once it's back.
+        setBrowserWaits([...(r.browser_waiting ?? []), ...r.waiting, ...r.failed, ...r.finished]);
         setAwayDone({ failed: r.failed, finished: r.finished });
         const fresh = arrivalsRef.current.fromAway(r.waiting);
         setPill((prev) => pillPrune(prev, new Set(r.waiting.map((i) => `${i.kind}:${i.id}`))));

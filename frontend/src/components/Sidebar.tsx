@@ -41,6 +41,7 @@ import { BudgetMeter, useBudgets } from './BotBudget';
 import { PAUSED_ROW_LINE } from '../botBudget';
 import { PlaceChipRow } from './PlaceChip';
 import { useBrowserWaits } from '../browserOutageStore';
+import { stoppedByOutage } from '../browserOutage';
 
 /** A bot's name in its row; the tooltip says what it runs on in the same words as its avatar's model badge. */
 const BotName: React.FC<{ kwant: Kwant; className: string }> = ({ kwant: k, className }) => {
@@ -612,7 +613,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     // dropped what those conveyed too (needs-you count, lead, the approvals mark). Both are rebuilt here
     // from the same pieces, via modelBadgeSnapshot (a plain read, not useModelBadge: botRow runs a variable
     // number of times per render across several .map()s, so a real hook can't be called in it).
-    const rowSl = rowStatus({ busyLine, warn, asked: !!asked, attRank: att?.rank, attLine: !!attLine && busyLine === attLine, status, doneLine, title: k.title });
+    const rowSl = rowStatus({ busyLine, warn, asked: !!asked, attRank: att?.rank, attLine: !!attLine && busyLine === attLine, attStopped: !!att?.item && stoppedByOutage(att.item), status, doneLine, title: k.title });
     // BR-03: an idle bot whose run stopped on the browser outage says so in a calm word, not Stuck or Waiting for you.
     // Anything live (an ask, a turn running, a browser step) keeps its own line.
     const sl = browserWaitsNow.bots.has(k.id) && !asked && !warn && !busyKwants[k.id] && (rowSl.kind === 'standing' || rowSl.kind === 'done') ? { kind: 'resting' as const } : rowSl;

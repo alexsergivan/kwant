@@ -17,7 +17,8 @@ const m = await loadBundled(`
   export { setBrowserWaits } from './src/browserOutageStore';
   export { normalizeAway, itemLabel } from './src/away';
   export { askAction, askKind, askHint, asksHere, stripHeading, onStrip } from './src/askHere';
-  export { needsYouRows } from './src/chatsTab';
+  export { needsYouRows, stuckLine } from './src/chatsTab';
+  export { rowStatus } from './src/statusLine';
   export { STATUS_WORD } from './src/statusLine';
   export const sidebar = (props) => renderToStaticMarkup(React.createElement(Sidebar, props));
   export const routineRow = (props) => renderToStaticMarkup(React.createElement(RoutineRow, props));
@@ -165,4 +166,51 @@ test('BR-03: the routine’s own row says "Waiting for the browser" instead of i
   m.setBrowserWaits([down({ routine_id: 'other' })]);
   assert.doesNotMatch(m.routineRow(props), /data-routine-browser-wait/, 'another routine’s wait');
   m.setBrowserWaits([]);
+});
+
+// Mira's design check on #1846 (design-check-1846.md): D1 and D2.
+const stoppedRoutine = { id: 'rt1', kwant_id: 'k1', channel_id: null, name: 'Munich Unlocked episode', instructions: 'Publish the episode',
+  schedule: { type: 'daily', time: '09:00', tz: 'UTC' }, enabled: true, next_run_at: null, last_run_at: '2026-12-07T14:02:00Z',
+  last_status: 'error', last_error: 'Sandbox browser is unavailable', created_at: '2026-10-20T08:00:00Z' };
+
+test('D1 (#1846): browser back, a marked run: the routine row says amber Stopped, never Failed', () => {
+  const props = { routine: stoppedRoutine, placeLabel: 'Direct chat', tick: 0, onEdit: noop, onChanged: noop };
+  m.setBrowserWaits([back()]);
+  const row = m.routineRow(props);
+  assert.match(row, /data-routine-browser-stopped/);
+  assert.match(row, />Stopped</);
+  assert.match(row, /text-warn/);
+  assert.doesNotMatch(row, /Failed/);
+  assert.doesNotMatch(row, /data-routine-browser-wait/, 'not waiting: the browser is back');
+  assert.doesNotMatch(row, /Sandbox browser is unavailable/);
+  m.setBrowserWaits([]);
+  assert.doesNotMatch(m.routineRow(props), /data-routine-browser-stopped/, 'cleared: its real last status');
+  m.setBrowserWaits([back(), run({ id: 'r9', timestamp: '2026-12-07T16:00:00Z' })]);
+  assert.doesNotMatch(m.routineRow(props), /data-routine-browser-stopped/, 'a newer unmarked run wins');
+  m.setBrowserWaits([back()]);
+  assert.doesNotMatch(m.routineRow({ ...props, routine: { ...stoppedRoutine, last_status: 'ok', last_error: null } }), /data-routine-browser-stopped/, 'Run again succeeded');
+  m.setBrowserWaits([]);
+});
+
+test('D1 (#1846): browserWaits lists stopped only for a marked, back, non-ok newest run', () => {
+  assert.deepEqual([...m.browserWaits([back()]).stopped], ['rt1']);
+  assert.deepEqual([...m.browserWaits([down()]).stopped], [], 'still down: waiting, not stopped');
+  assert.deepEqual([...m.browserWaits([back({ status: 'ok' })]).stopped], []);
+  assert.deepEqual([...m.browserWaits([run()]).stopped], [], 'no mark');
+});
+
+test('D2 (#1846): the rank-2 line for a marked routine_run reads "Stopped: …" in amber, never rose', () => {
+  const { stuckLine } = m;
+  assert.equal(stuckLine(back()), 'Stopped: Munich Unlocked episode');
+  assert.equal(stuckLine(run()), 'Routine failed: Munich Unlocked episode', 'unmarked: as today');
+  assert.equal(stuckLine(back({ status: 'stuck' })), 'Stopped: Munich Unlocked episode', 'never Stuck');
+  const sl = m.rowStatus({ busyLine: 'Stopped: Munich Unlocked episode', warn: false, asked: false, attRank: 2, attLine: true, attStopped: true, status: 'available' });
+  assert.deepEqual(sl, { kind: 'waiting', word: 'Stopped', detail: 'Munich Unlocked episode' });
+  const html = m.sidebar({ ...base, attention: [{ kwant: bot, rank: 2, line: stuckLine(back()), item: back() }] });
+  assert.match(html, /data-kind="waiting"/);
+  assert.match(html, />Stopped</);
+  assert.doesNotMatch(html, /Routine failed/);
+  assert.doesNotMatch(html, /data-kind="stuck"/);
+  const old = m.sidebar({ ...base, attention: [{ kwant: bot, rank: 2, line: stuckLine(run()), item: run() }] });
+  assert.match(old, /data-kind="stuck"/, 'unmarked: Stuck as today');
 });

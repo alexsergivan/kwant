@@ -69,17 +69,32 @@ export interface BrowserWaits {
   bots: ReadonlySet<string>;
   /** Routines whose run waits for the browser. */
   routines: ReadonlySet<string>;
+  /**
+   * Mira D1 (#1846): routines whose newest run the outage stopped and the browser is back. Their row says an amber
+   * "Stopped", the strip's word for the same run, instead of the rose Failed badge. Cleared once the item goes (Done,
+   * clear it) or a newer run of that routine is in the list.
+   */
+  stopped: ReadonlySet<string>;
 }
 
 export function browserWaits(items: readonly AwayItem[]): BrowserWaits {
   const bots = new Set<string>();
   const routines = new Set<string>();
+  const newest = new Map<string, AwayItem>();
+  const ts = (i: AwayItem) => Date.parse(i.timestamp) || 0;
   for (const i of items) {
+    const rid = typeof i.routine_id === 'string' && i.routine_id ? i.routine_id : null;
+    if (rid) {
+      const had = newest.get(rid);
+      if (!had || ts(i) > ts(had)) newest.set(rid, i);
+    }
     if (!waitsForBrowser(i)) continue;
     if (i.kwant_id) bots.add(i.kwant_id);
-    if (typeof i.routine_id === 'string' && i.routine_id) routines.add(i.routine_id);
+    if (rid) routines.add(rid);
   }
-  return { bots, routines };
+  const stopped = new Set<string>();
+  for (const [rid, i] of newest) if (stoppedByOutage(i) && !waitsForBrowser(i) && i.status !== 'ok') stopped.add(rid);
+  return { bots, routines, stopped };
 }
 
 /**
