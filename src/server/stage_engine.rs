@@ -1833,20 +1833,23 @@ mod tests {
         assert_eq!((c.path.as_str(), c.steps.len()), ("all", bmad().tracks.all.len()));
     }
 
-    /// df6c: the lead's turn doesn't move a change no step of which has moved (fewer steps start
-    /// on the Builder's Story plan, and the lead may wear Code review); anyone else's does, and
-    /// the lead's does once a step moved.
+    /// df6c and #1781: the lead's turn never moves a change on (fewer steps start on the Builder's
+    /// Story plan, and the lead may wear Code review; after Propose's approval the lead wears
+    /// Archive and marked Apply done with no code), not before a step moved, after one moved or
+    /// while one waits. The lead moves its own steps with `Done:`; anyone else's turn moves it on.
     #[test]
-    fn the_leads_turn_moves_a_change_on_only_after_a_step_moved() {
+    fn only_a_teammates_turn_moves_a_change_on() {
         let mut c = bmad_change(PATH_BY_PERSON);
         c.steps = first_steps(bmad(), "fewer");
         assert!(!moves_on(&c, "l"), "the lead takes the request: Story plan stays now");
         assert!(moves_on(&c, "b"), "another bot wearing a later step still moves it on");
         complete(&mut c, 0);
-        assert!(moves_on(&c, "l"), "a step moved: the lead's turn moves it on as before");
+        assert!(!moves_on(&c, "l"), "a step moved: the lead's turn still moves nothing (#1781)");
+        assert!(moves_on(&c, "b"), "a step moved: another bot's turn moves it on");
         let mut c = bmad_change(PATH_BY_PERSON);
         hold(&mut c, 0);
-        assert!(moves_on(&c, "l"), "a step waits for the person: not untouched");
+        assert!(!moves_on(&c, "l"), "a step waits for the person: the lead's turn moves nothing");
+        assert!(moves_on(&c, "b"));
     }
 
     #[test]
