@@ -1684,6 +1684,131 @@ mod tests {
         assert!(!errored(CLEAR, &json!({"blockers": []})));
     }
 
+    // review-runs-elsewhere A3/A4 (Oleks, Dec 7: "this situation is very confusing!"): a review
+    // kwant couldn't run is kwant's problem, never a finding the bot fixes.
+
+    fn card_with(findings: Value, error: Option<&str>, cant_run: bool) -> Value {
+        let mut c = json!({"findings": findings, "security": {"secrets": {"state": "clean"}, "packages": {"state": "clean"}}});
+        if let Some(e) = error {
+            c["error"] = json!(e);
+        }
+        if cant_run {
+            c["review_cant_run"] = json!(true);
+        }
+        c
+    }
+
+    const HIGH: &str = r#"[{"id": "f1", "severity": "high", "title": "count() ignores the widgets", "file": "src/widgets.rs", "line": 3, "source": "review", "state": "open"}]"#;
+
+    #[test]
+    fn a_review_that_couldnt_run_holds_the_push_as_a_failed_check_not_a_finding() {
+        let mut c = card_with(json!([]), Some(super::super::review::COULDNT_RUN), true);
+        let b = blockers(&c, true);
+        assert_eq!(b.len(), 1, "{b:?}");
+        assert_eq!(b[0]["source"], "review", "Iris's contract keeps the source");
+        assert_eq!(b[0]["check_failed"], true);
+        assert_eq!(b[0]["title"], "The fresh-eyes review couldn't run here");
+        assert_eq!(b[0]["reason"], super::super::review::COULDNT_RUN);
+        c["blockers"] = Value::Array(b);
+        assert_eq!(status_of(&c), PREPUSH_FAILED);
+        // A deterministic refusal isn't run again on its own after 5 s
+        assert!(!errored(PREPUSH_FAILED, &json!({"review_failed": true, "review_cant_run": true, "blockers": c["blockers"]})));
+    }
+
+    #[test]
+    fn a_review_that_didnt_finish_keeps_the_drivers_text_off_the_title() {
+        let why = "Rigel couldn't write the card's text twice in a row (the turn failed: codex exited 101 at /home/maus/.codex/sessions/x.jsonl)";
+        let mut c = card_with(json!([]), Some(why), false);
+        let b = blockers(&c, true);
+        assert_eq!(b[0]["title"], "The fresh-eyes review didn't finish");
+        assert_eq!(b[0]["reason"], "Rigel couldn't write the card's text twice in a row");
+        assert_eq!(b[0]["check_failed"], true);
+        assert!(!json!(b).to_string().contains(".codex"), "{b:?}");
+        c["blockers"] = Value::Array(b);
+        c["review_failed"] = json!(true);
+        assert_eq!(status_of(&c), PREPUSH_FAILED);
+        // A flaky turn still gets its one retry
+        assert!(errored(PREPUSH_FAILED, &c));
+    }
+
+    /// Ada's review of #472, must-fix 3: a reviewer's own HIGH finding blocks exactly as before.
+    #[test]
+    fn a_real_high_finding_still_blocks_as_before() {
+        let mut c = card_with(serde_json::from_str(HIGH).unwrap(), None, false);
+        let b = blockers(&c, false);
+        assert_eq!(b, vec![json!({"source": "review", "severity": "high", "title": "count() ignores the widgets", "file": "src/widgets.rs", "line": 3})]);
+        c["blockers"] = Value::Array(b);
+        assert_eq!(status_of(&c), BLOCKED);
+        assert!(!errored(BLOCKED, &c));
+        // A real finding and a review that couldn't run: still blocked, on the finding
+        let mut c = card_with(serde_json::from_str(HIGH).unwrap(), Some(super::super::review::COULDNT_RUN), true);
+        c["blockers"] = Value::Array(blockers(&c, true));
+        assert_eq!(status_of(&c), BLOCKED);
+        assert_eq!(status_of(&json!({"blockers": []})), CLEAR);
+    }
+
+    fn couldnt_run_card() -> Value {
+        let mut c = card_with(json!([]), Some(super::super::review::COULDNT_RUN), true);
+        c["blockers"] = Value::Array(blockers(&c, true));
+        c["review_failed"] = json!(true);
+        c["check_couldnt_run"] = json!(true);
+        c
+    }
+
+    fn assert_kwants_problem(t: &str) {
+        assert!(t.contains("Nothing was pushed"), "{t}");
+        assert!(t.contains("Nothing in your branch is wrong"), "{t}");
+        assert!(t.contains("don't commit") || t.contains("Don't commit"), "{t}");
+        assert!(t.contains("kwant has told the person"), "{t}");
+        assert!(t.contains("the push goes when they choose"), "{t}");
+        assert!(!t.contains("pp_") && !t.contains("card pp"), "no card id: {t}");
+        let lower = t.to_lowercase();
+        assert!(!lower.contains("override"), "no override ask: {t}");
+        assert!(!lower.contains("fix these"), "{t}");
+        assert!(!lower.contains("try 1 of") && !lower.contains("last try"), "a check kwant couldn't run isn't a try: {t}");
+        for raw in ["honeycomb", "kwnt stopped", "CLI", "with no tools, so it"] {
+            assert!(!t.contains(raw), "no driver text ({raw}): {t}");
+        }
+    }
+
+    #[test]
+    fn the_bot_is_told_a_check_kwant_couldnt_run_is_not_its_to_fix() {
+        let t = deny_text(&row(PREPUSH_FAILED, Some(couldnt_run_card())));
+        assert_kwants_problem(&t);
+        assert!(t.contains("Don't ask the person to fix kwant"), "{t}");
+        // At any try
+        let t2 = deny_text(&PrepushRow { tries: 3, ..row(PREPUSH_FAILED, Some(couldnt_run_card())) });
+        assert_kwants_problem(&t2);
+        // An old card (before this fix): BLOCKED, with the driver's text in the review blocker's title
+        let old = json!({"review_failed": true, "error": "Iris's engine can't run a card turn with no tools, so it wasn't run (this turn had to run with no tools, but the grok CLI offered tools (honeycomb__query), so kwnt stopped it and dropped its reply).",
+                         "blockers": [{"source": "review", "severity": "high", "file": null, "line": null,
+                                       "title": "The fresh-eyes review didn't finish: Iris's engine can't run a card turn with no tools, so it wasn't run (this turn had to run with no tools, but the grok CLI offered tools (honeycomb__query), so kwnt stopped it and dropped its reply)."}]});
+        assert_kwants_problem(&deny_text(&PrepushRow { tries: 2, ..row(BLOCKED, Some(old)) }));
+    }
+
+    #[test]
+    fn a_real_finding_next_to_a_review_that_couldnt_run_lists_only_the_finding() {
+        let mut c = card_with(serde_json::from_str(HIGH).unwrap(), Some(super::super::review::COULDNT_RUN), true);
+        c["blockers"] = Value::Array(blockers(&c, true));
+        c["review_failed"] = json!(true);
+        let t = deny_text(&row(BLOCKED, Some(c)));
+        assert!(t.contains("- [high] count() ignores the widgets (`src/widgets.rs`:3)") || t.contains("- [high] count() ignores the widgets"), "{t}");
+        assert!(!t.contains("[high] The fresh-eyes review"), "the review that couldn't run isn't a finding: {t}");
+        assert!(t.contains("The fresh-eyes review couldn't run here"), "{t}");
+        assert!(t.contains("not something to fix in this branch"), "{t}");
+        assert!(t.contains("Try 1 of 2."), "the real finding still counts: {t}");
+    }
+
+    #[test]
+    fn a_check_kwant_couldnt_run_waits_for_the_person_from_the_first_try() {
+        let v = card_json(&row(PREPUSH_FAILED, Some(couldnt_run_card())), None);
+        assert_eq!(v["needs_you"], true, "{v}");
+        assert_eq!(v["tries"], 1);
+        // Other cards wait for the person from try 2, as before
+        let v = card_json(&row(BLOCKED, Some(json!({"blockers": serde_json::from_str::<Value>(HIGH).unwrap()}))), None);
+        assert_eq!(v["needs_you"], false, "{v}");
+    }
+
     /// Ada's review of #456, Later 13: the text reads as one sentence, with no runs of spaces.
     #[test]
     fn the_run_alone_text_has_single_spaces() {

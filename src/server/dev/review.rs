@@ -553,6 +553,135 @@ mod tests {
         assert_eq!(choose(ranked, &person).unwrap().bot.name, "Pixel");
     }
 
+    // review-runs-elsewhere A2/A3 (Oleks, Dec 7: "this situation is very confusing!"): a reviewer
+    // whose engine can't run a turn with no tools hands the review to the next bot.
+
+    /// What the grok driver said on Oleks's Mac: its own MCP server offered tools.
+    const GROK_STOPPED: &str = "this turn had to run with no tools, but the grok CLI offered tools (honeycomb__query), so kwnt stopped it and dropped its reply";
+
+    /// A stub per candidate, answering from `replies` by bot id; `asked` lists who got a model.
+    fn stubs(replies: Vec<(&str, Vec<Result<String, String>>)>, asked: &std::cell::RefCell<Vec<String>>) -> impl FnMut(&Picked) -> Stub + '_ {
+        let mut replies: std::collections::HashMap<String, Vec<Result<String, String>>> = replies.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+        move |p: &Picked| {
+            asked.borrow_mut().push(p.bot.id.clone());
+            let mut m = Stub::new(replies.remove(&p.bot.id).unwrap_or_default());
+            m.bot = p.bot.clone();
+            m
+        }
+    }
+
+    #[test]
+    fn candidates_are_other_engines_then_auto_then_the_same_engine_never_the_author() {
+        let ranked = vec![
+            bot("kw_demo_pixel", "Pixel", "claude"),
+            bot("kw_demo_lin", "Lin", "claude"),
+            bot("kw_demo_juno", "Juno", "auto"),
+            bot("kw_demo_iris", "Iris", "grok"),
+            bot("kw_demo_rigel", "Rigel", "codex"),
+        ];
+        let names: Vec<String> = candidates(ranked.clone(), &author("claude")).into_iter().map(|p| p.bot.name).collect();
+        assert_eq!(names, ["Iris", "Rigel", "Juno", "Lin"]);
+        // `choose` is the first of them, as before
+        assert_eq!(choose(ranked, &author("claude")).unwrap().bot.name, "Iris");
+        assert!(candidates(vec![bot("kw_demo_pixel", "Pixel", "claude")], &author("claude")).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_reviewer_that_cant_run_with_no_tools_hands_the_review_to_the_next_bot() {
+        let f = review_facts(303);
+        let cands = candidates(vec![bot("kw_demo_iris", "Iris", "grok"), bot("kw_demo_rigel", "Rigel", "codex")], &f.author);
+        let asked = std::cell::RefCell::new(Vec::new());
+        // Iris would answer a second ask: a refusal is never asked again on the same bot
+        let model_for = stubs(vec![("kw_demo_iris", vec![Err(GROK_STOPPED.into()), Ok(GOOD.into())]), ("kw_demo_rigel", vec![Ok(GOOD.into())])], &asked);
+        let (status, c) = card_on_first_that_runs(&f, &cands, model_for, None).await;
+        assert_eq!(status, READY, "{c}");
+        assert_eq!(*asked.borrow(), ["kw_demo_iris", "kw_demo_rigel"]);
+        // The reviewer actually used, and who couldn't run and why (short, internal)
+        assert_eq!(c["reviewer"]["name"], "Rigel");
+        assert_eq!(c["fresh_eyes"]["checked"], true);
+        assert_eq!(c["fresh_eyes"]["reviewer_kwant_id"], "kw_demo_rigel");
+        assert_eq!(c["review_skipped"], json!([{"id": "kw_demo_iris", "name": "Iris", "engine": "grok", "reason": "no_tools"}]));
+        assert!(c.get("error").is_none() && c.get("review_cant_run").is_none(), "{c}");
+        assert_eq!(c["findings"][0]["source"], "review");
+        assert!(!c.to_string().contains("honeycomb"), "no driver text on the card: {c}");
+    }
+
+    #[tokio::test]
+    async fn a_reviewer_that_runs_first_time_has_no_skipped_list() {
+        let f = review_facts(303);
+        let cands = candidates(vec![bot("kw_demo_rigel", "Rigel", "codex"), bot("kw_demo_iris", "Iris", "grok")], &f.author);
+        let asked = std::cell::RefCell::new(Vec::new());
+        let (status, c) = card_on_first_that_runs(&f, &cands, stubs(vec![("kw_demo_rigel", vec![Ok(GOOD.into())])], &asked), None).await;
+        assert_eq!((status, c["reviewer"]["name"].as_str()), (READY, Some("Rigel")));
+        assert_eq!(*asked.borrow(), ["kw_demo_rigel"]);
+        assert!(c.get("review_skipped").is_none(), "{c}");
+    }
+
+    #[tokio::test]
+    async fn another_bot_on_an_engine_that_refused_is_skipped() {
+        let f = review_facts(303);
+        let cands = candidates(vec![bot("kw_demo_iris", "Iris", "grok"), bot("kw_demo_gem", "Gem", "grok"), bot("kw_demo_rigel", "Rigel", "codex")], &f.author);
+        let asked = std::cell::RefCell::new(Vec::new());
+        let model_for = stubs(vec![("kw_demo_iris", vec![Err(GROK_STOPPED.into())]), ("kw_demo_rigel", vec![Ok(GOOD.into())])], &asked);
+        let (status, c) = card_on_first_that_runs(&f, &cands, model_for, None).await;
+        assert_eq!((status, c["reviewer"]["name"].as_str()), (READY, Some("Rigel")), "{c}");
+        assert_eq!(*asked.borrow(), ["kw_demo_iris", "kw_demo_rigel"], "Gem's engine already refused");
+    }
+
+    #[tokio::test]
+    async fn when_no_reviewer_can_run_the_card_says_so_in_kwants_words() {
+        let f = review_facts(303);
+        let ranked = vec![bot("kw_demo_iris", "Iris", "grok"), bot("kw_demo_rigel", "Rigel", "codex"), bot("kw_demo_juno", "Juno", "auto"), bot("kw_demo_lin", "Lin", "gemini")];
+        let cands = candidates(ranked, &f.author);
+        let asked = std::cell::RefCell::new(Vec::new());
+        let gemini = "this turn must run with no tools, and kwnt can't switch off the gemini CLI's own tools, so it didn't run it";
+        let model_for = stubs(
+            vec![("kw_demo_iris", vec![Err(GROK_STOPPED.into())]), ("kw_demo_rigel", vec![Err(gemini.into())]), ("kw_demo_lin", vec![Err(gemini.into())]), ("kw_demo_juno", vec![Err(gemini.into())])],
+            &asked,
+        );
+        let (status, c) = card_on_first_that_runs(&f, &cands, model_for, None).await;
+        assert_eq!(status, FAILED);
+        // At most 2 more reviewers after the first
+        assert_eq!(asked.borrow().len(), REVIEWER_TURNS, "{:?}", asked.borrow());
+        assert_eq!(REVIEWER_TURNS, 3);
+        assert_eq!(c["review_cant_run"], true, "{c}");
+        assert_eq!(c["error"], COULDNT_RUN);
+        assert_eq!(c["review_skipped"].as_array().unwrap().len(), 3, "{c}");
+        assert!(c["review_skipped"].as_array().unwrap().iter().all(|s| s["reason"] == "no_tools"), "{c}");
+        let text = c.to_string();
+        for raw in ["honeycomb", "kwnt stopped", "dropped its reply", "can't switch off", "CLI"] {
+            assert!(!text.contains(raw), "no driver text ({raw}) on the card: {c}");
+        }
+        // The rules still ran
+        assert!(c["risk"]["level"].is_string(), "{c}");
+        assert_eq!(c["fresh_eyes"]["checked"], false);
+    }
+
+    #[tokio::test]
+    async fn a_reviewer_that_errored_is_not_swapped_for_another() {
+        // A flaky turn isn't a refusal: the card fails as before, and the pre-push check's own
+        // one retry handles it
+        let f = review_facts(303);
+        let cands = candidates(vec![bot("kw_demo_rigel", "Rigel", "codex"), bot("kw_demo_iris", "Iris", "grok")], &f.author);
+        let asked = std::cell::RefCell::new(Vec::new());
+        let model_for = stubs(vec![("kw_demo_rigel", vec![Err("engine down".into()), Err("engine down".into())])], &asked);
+        let (status, c) = card_on_first_that_runs(&f, &cands, model_for, None).await;
+        assert_eq!(status, FAILED);
+        assert_eq!(*asked.borrow(), ["kw_demo_rigel"]);
+        assert!(c.get("review_cant_run").is_none(), "{c}");
+        assert!(c["error"].as_str().unwrap().starts_with("Rigel couldn't write the card's text twice in a row"), "{c}");
+    }
+
+    #[tokio::test]
+    async fn no_candidates_means_rules_only_as_before() {
+        let f = review_facts(290);
+        let asked = std::cell::RefCell::new(Vec::new());
+        let (status, c) = card_on_first_that_runs(&f, &[], stubs(vec![], &asked), None).await;
+        assert_eq!(status, READY);
+        assert_eq!(c["note"], NO_REVIEWER);
+        assert!(asked.borrow().is_empty());
+    }
+
     #[test]
     fn the_engine_comes_from_the_bots_pinned_model() {
         let p = choose(vec![bot("kw_demo_rigel", "Rigel", "codex/gpt-5.5")], &author("claude")).unwrap();

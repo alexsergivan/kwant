@@ -390,10 +390,17 @@ async fn a_review_that_errored_runs_once_more_on_its_own() {
 
     assert!(prepush::gate(&env.state, &env.a, "git push origin juno-err", &folder).await.is_some());
     let row = settled(&env, &space, "juno-err").await;
-    assert_eq!(row.status, BLOCKED, "{row:?}");
+    // review-runs-elsewhere A3: a review that never answered is a check kwant couldn't run, not
+    // a finding: the card fails (P7) and uses none of the bot's tries
+    assert_eq!(row.status, PREPUSH_FAILED, "{row:?}");
+    assert_eq!(row.tries, 1, "{row:?}");
     let card: Value = serde_json::from_str(row.card.as_deref().unwrap()).unwrap();
     assert_eq!(card["auto_retried"], true, "{card}");
-    assert!(card["blockers"].as_array().unwrap().iter().any(|b| b["source"] == "review"), "{card}");
+    assert_eq!(card["check_couldnt_run"], true, "{card}");
+    let review = card["blockers"].as_array().unwrap().iter().find(|b| b["source"] == "review").cloned().expect("the review row");
+    assert_eq!((review["check_failed"].as_bool(), review["title"].as_str()), (Some(true), Some("The fresh-eyes review didn't finish")), "{card}");
+    let told = prepush::deny_text(&row);
+    assert!(told.contains("Nothing in your branch is wrong") && !told.contains(&row.id), "{told}");
     assert_eq!(card["review_failed"], true, "the retry reads this flag, not the blocker's source: {card}");
     let turns = invocations_with("RETRYMARK").len();
     assert!(turns >= 2, "the reviewer was asked twice: {turns}");
@@ -403,6 +410,40 @@ async fn a_review_that_errored_runs_once_more_on_its_own() {
     assert!(prepush::gate(&env.state, &env.a, "git push origin juno-err", &folder).await.is_some());
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     assert_eq!(invocations_with("RETRYMARK").len(), turns, "no more reviewer turns");
+}
+
+/// review-runs-elsewhere A3 (Oleks, Dec 7): a review kwant couldn't run (no reviewer here can
+/// run a turn with no tools) is kwant's problem. Its card doesn't use up one of the bot's tries,
+/// and the next real try counts on from the last real one.
+#[tokio::test]
+async fn a_check_kwant_couldnt_run_uses_none_of_the_bots_tries() {
+    let env = setup().await;
+    let db = &env.state.db;
+    let cant_run = json!({"check_couldnt_run": true, "review_failed": true, "review_cant_run": true,
+                          "blockers": [{"source": "review", "severity": "high", "title": "The fresh-eyes review couldn't run here", "check_failed": true}]}).to_string();
+    let sha = |c: char| c.to_string().repeat(40);
+    // The first card on the branch can't run: it is no try
+    let first = db.insert_prepush_card("spc_t", &env.a, "/f", "juno-t", &sha('a'), CHECKING, None, false).await.unwrap().unwrap();
+    let first = db.prepush_uncount_try(&first.id).await.unwrap().expect("there");
+    assert_eq!(first.tries, 1);
+    db.finish_prepush_card(&first.id, PREPUSH_FAILED, &cant_run).await.unwrap().unwrap();
+    // Try 1: a real finding
+    let one = db.insert_prepush_card("spc_t", &env.a, "/f", "juno-t", &sha('b'), CHECKING, None, false).await.unwrap().unwrap();
+    assert_eq!(one.tries, 1, "a card kwant couldn't check isn't a try");
+    db.finish_prepush_card(&one.id, BLOCKED, "{}").await.unwrap().unwrap();
+    // The fix can't be reviewed: inserted as try 2, then given back
+    let two = db.insert_prepush_card("spc_t", &env.a, "/f", "juno-t", &sha('c'), CHECKING, None, false).await.unwrap().unwrap();
+    assert_eq!(two.tries, 2);
+    let two = db.prepush_uncount_try(&two.id).await.unwrap().unwrap();
+    assert_eq!(two.tries, 1, "tries unchanged");
+    db.finish_prepush_card(&two.id, PREPUSH_FAILED, &cant_run).await.unwrap().unwrap();
+    // The next commit is the bot's second real try, not its third
+    let next = db.insert_prepush_card("spc_t", &env.a, "/f", "juno-t", &sha('d'), CHECKING, None, false).await.unwrap().unwrap();
+    assert_eq!(next.tries, 2, "{next:?}");
+    // An old blocked card whose review didn't finish (before this fix) still counts as it did
+    db.finish_prepush_card(&next.id, BLOCKED, &json!({"review_failed": true, "blockers": [{"source": "review", "severity": "high", "title": "The fresh-eyes review didn't finish: x"}]}).to_string()).await.unwrap().unwrap();
+    let after = db.insert_prepush_card("spc_t", &env.a, "/f", "juno-t", &sha('e'), CHECKING, None, false).await.unwrap().unwrap();
+    assert_eq!(after.tries, 3);
 }
 
 /// Rigel's QA of #456, finding C: an override is one push, used up once, never twice.
