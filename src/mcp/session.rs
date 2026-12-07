@@ -417,6 +417,20 @@ pub fn read_only_verdict(read_only: bool) -> super::SmartVerdict {
 mod tests {
     use super::*;
 
+    /// run-details-once (#1810): a gateway call's record carries the engine's id as `step_id`
+    /// only when it differs from kwant's own id.
+    #[test]
+    fn record_carries_step_id_only_when_it_differs() {
+        let mut r = json!({ "id": "kw-1" });
+        mark_step(&mut r, "kw-1", Some("toolu_9"));
+        assert_eq!(r["step_id"], "toolu_9");
+        for step in [Some("kw-1"), Some(""), None] {
+            let mut r = json!({ "id": "kw-1" });
+            mark_step(&mut r, "kw-1", step);
+            assert!(r.get("step_id").is_none(), "{step:?}");
+        }
+    }
+
     #[test]
     fn grok_names_have_no_double_underscore() {
         let names = grok_tool_names(&[

@@ -1361,6 +1361,26 @@ mod tests {
         assert!(!redact("send Authorization: Bearer abcdefghij now", &[]).contains("abcdefghij"));
     }
 
+    /// run-details-once (#1810): kwant's own tools never name their server ("kwnt_tools") in a
+    /// step's title, and a tool step carries the engine's id for its call, so a saved reply's
+    /// Details open the recorded call inside the step instead of listing it a second time.
+    #[test]
+    fn own_tools_unnamed_and_tool_steps_carry_call_id() {
+        assert_eq!(summarize("mcp__kwnt_tools__team_post", &json!({})).0, "Using team_post");
+        assert_eq!(summarize("mcp__kwnt_tools__ask_user", &json!({})).0, "Asking you a question");
+        assert_eq!(summarize("mcp__github__create_issue", &json!({})).0, "Using create_issue (github)");
+        let mut log = ActivityLog::default();
+        let s = log.observe(&pending("toolu_01", "mcp__kwnt_tools__team_post", json!({})));
+        assert_eq!(s[0].call_id.as_deref(), Some("toolu_01"));
+        assert_eq!(s[0].to_json()["call_id"], "toolu_01");
+        let ended = log.observe(&done("toolu_01", "ok"));
+        assert_eq!(ended[0].to_json()["call_id"], "toolu_01");
+        assert!(!ended[0].title.contains("kwnt_tools"));
+        // A thinking step has none, and the field is left out of its JSON.
+        let t = log.observe(&RuntimeEvent::ThinkingDelta("hm".into()));
+        assert!(t[0].to_json().get("call_id").is_none());
+    }
+
     fn pending(id: &str, name: &str, args: Value) -> RuntimeEvent {
         RuntimeEvent::ToolCallPending { id: id.into(), name: name.into(), args }
     }
