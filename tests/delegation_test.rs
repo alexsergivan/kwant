@@ -798,6 +798,65 @@ async fn follow_ups_and_restarts_report_in_the_origin_chat() {
     assert!(lead_chat.iter().any(|m| m.text.contains("Cut twice") && m.text.contains("after one retry")));
 }
 
+/// restart-release-dependents (n8n #44762's shape): the Undo of a hire that made a team removes
+/// the team's lead with `delete_unused_kwant` once `kwant_in_use` says only "it leads a team" (a
+/// check that stops at its first reason, before "it already has delegated work"), so a hand-off to
+/// that bot stays behind. When kwnt restarts, `restart()` finds the bot gone and fails it; the task
+/// parked behind it used to stay queued, with no message, until the next restart. It now ends too,
+/// saying why, and the lead hears about both once.
+#[tokio::test]
+async fn a_task_parked_behind_a_hand_off_whose_bot_is_gone_ends_at_restart() {
+    let env = setup().await;
+    let gone = add_bot(&env, "Hired").await;
+    let handoff = |to: &str, title: &str| kwnt::db::threads::NewDelegation {
+        lead_kwant_id: env.lead.clone(),
+        specialist_kwant_id: to.to_string(),
+        origin_channel_id: None,
+        origin_kwant_id: Some(env.lead.clone()),
+        origin_thread_id: None,
+        team_id: None,
+        task: "t REPLYTAG:never".into(),
+        title: title.into(),
+        continue_lead: true,
+        depth: 1,
+        follow_up_at: None,
+    };
+    let (_, a) = env.state.db.create_delegation(&handoff(&gone, "RRD gone bot")).await.unwrap();
+    let (_, b) = env.state.db.create_delegation(&handoff(&env.specialist, "RRD parked task")).await.unwrap();
+    env.state.db.set_delegation_after(&b.id, &a.id).await.unwrap();
+
+    // The hire's Undo (`hires::remove_made` with its made team): the lead check passes, the team's
+    // empty channel and the team go, then the bot, and its hand-off row stays
+    let (s, team) = call(&env.app, "POST", "/api/teams", Some(json!({"name": "rrd", "lead_kwant_id": gone, "member_kwants": [gone]}))).await;
+    assert_eq!(s, StatusCode::OK, "{team}");
+    let (_, channels) = call(&env.app, "GET", "/api/channels", None).await;
+    let channel = channels.as_array().unwrap().iter().find(|c| c["name"] == "team-rrd").unwrap()["id"].as_str().unwrap().to_string();
+    let why = env.state.db.kwant_in_use(&gone).await.unwrap();
+    assert!(matches!(why, Some("it leads a channel") | Some("it leads a team")), "{why:?}");
+    assert!(env.state.db.delete_empty_channel(&channel).await.unwrap());
+    env.state.db.delete_team(team["id"].as_str().unwrap()).await.unwrap();
+    assert!(env.state.db.delete_unused_kwant(&gone).await.unwrap());
+    assert!(env.state.db.get_kwant(&gone).await.unwrap().is_none());
+    assert_eq!(delegation_status(&env, &a.id).await, "queued", "the hand-off outlives its bot");
+
+    // A parked task isn't restarted itself: only the hand-off it waits for is
+    delegation::interrupt_open(&env.state).await;
+    let a = env.state.db.get_delegation(&a.id).await.unwrap().unwrap();
+    assert_eq!((a.status.as_str(), a.error.as_deref()), ("failed", Some("the bot no longer exists")));
+    let b = env.state.db.get_delegation(&b.id).await.unwrap().unwrap();
+    assert_eq!(b.status, "failed", "the task parked behind it ends instead of staying queued: {:?}", b.error);
+    assert!(b.error.as_deref().unwrap_or("").contains("task was failed"), "{:?}", b.error);
+    let lead_chat = env.state.db.list_messages(&env.lead, 30).await.unwrap();
+    assert!(lead_chat.iter().any(|m| m.text.contains("Couldn't restart “RRD gone bot”: the bot no longer exists")));
+    assert!(lead_chat.iter().any(|m| m.text.contains("didn't start “RRD parked task”")), "the chat says why");
+
+    // The lead hears about both in one turn, and only once
+    wait_for("the lead's turn with both", || async { resumes("RRD").iter().any(|p| p.contains("RRD gone bot") && p.contains("RRD parked task")) }).await;
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    let openings: Vec<String> = resumes("RRD").iter().map(|p| p.lines().next().unwrap_or("").to_string()).collect();
+    assert_eq!(openings.len(), 1, "the lead is resumed once: {openings:?}");
+}
+
 /// The new columns and tables are additive: rows written the old way still load, and init twice
 /// is a no-op.
 #[tokio::test]
