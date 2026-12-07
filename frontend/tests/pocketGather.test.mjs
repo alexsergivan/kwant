@@ -432,8 +432,14 @@ test('phone grid: Stop shares a row when the half buttons are odd, its own row w
 
 // ---------------------------------------------------------------------------------------------------
 // Nudges
+// The drafts' times are fixed (fixtures.ts: Kai copied Tue Dec 8 6:40 PM, capped until Thu; Zoe Wed 9:12 PM) and the
+// card drops the weekday for a time on today's date, so these tests pin "now" to Wed Dec 9, 10 PM Berlin. Date only:
+// timers stay real, and node:test puts the real clock back when each test ends.
+const NUDGES_NOW = Date.parse('2026-12-09T22:00:00+01:00');
+const pinNow = (t) => t.mock.timers.enable({ apis: ['Date'], now: NUDGES_NOW });
 
-test('Nudges: grouped, first row open, Copy says Copied <time> and never Sent', async () => {
+test('Nudges: grouped, first row open, Copy says Copied <time> and never Sent', async (t) => {
+  pinNow(t);
   const calls = [];
   g.fetch = respond(calls, { host_view: { drafts: [{ to: 'Leo', kind: 'maybe', text: 'x', copied_at: '2026-12-11T21:15:00+01:00', next_copy_at: '2026-12-13T21:15:00+01:00', can_copy: false }] } });
   const v = await card('rsvpNudges');
@@ -456,7 +462,8 @@ test('Nudges: grouped, first row open, Copy says Copied <time> and never Sent', 
   assert.doesNotMatch(panel.textContent, /\bSent\b/);
 });
 
-test('the 48 h cap: a capped row has no button; a 409 not_now re-reads the box for next_copy_at', async () => {
+test('the 48 h cap: a capped row has no button; a 409 not_now re-reads the box for next_copy_at', async (t) => {
+  pinNow(t);
   const calls = [];
   const view = { pocket: { code: 'runclub' }, host_view: { drafts: [{ to: 'Ana', kind: 'not_paid', text: 'x', copied_at: null, next_copy_at: '2026-12-13T10:02:00+01:00', can_copy: false }] } };
   g.fetch = async (url, init) => {
