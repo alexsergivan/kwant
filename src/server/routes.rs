@@ -6898,6 +6898,10 @@ pub async fn get_sandbox_status(
         body["error"] = json!(crate::sandbox::service::BROWSER_BUSY);
         body["code"] = json!(crate::sandbox::service::BROWSER_BUSY_CODE);
         body["retryable"] = json!(true);
+    } else if known && !running {
+        // same split as `for_person` (#1853 design check D1): the person's status pane
+        // gets the calm view text, never a bot's "retry this step... or end your turn"
+        body["error"] = json!(crate::sandbox::service::BROWSER_UNREACHABLE_VIEW);
     }
     Ok(Json(body))
 }

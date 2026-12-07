@@ -4,7 +4,7 @@
 use axum::{extract::{Path, State, WebSocketUpgrade, ws::Message}, routing::get, Json, Router};
 use futures::StreamExt;
 use kwnt::{broker::PermissionBroker, config::Config, db::Database, router::LayaRouter, server::{create_router, AppState}, tools::ToolRunner};
-use kwnt::sandbox::service::{BrowserService, BROWSER_BUSY, BROWSER_BUSY_CODE};
+use kwnt::sandbox::service::{BrowserService, BROWSER_BUSY, BROWSER_BUSY_CODE, BROWSER_UNREACHABLE_VIEW};
 use serde_json::{json, Value};
 use std::{sync::{atomic::{AtomicUsize, Ordering}, Arc}, time::{Duration, Instant}};
 use tokio::{net::TcpListener, sync::Mutex};
@@ -195,9 +195,21 @@ async fn a_browser_that_is_not_there_is_reported_at_once() {
     assert_eq!(status, 503);
     let error = body["error"].as_str().unwrap();
     assert_ne!(error, BROWSER_BUSY);
+    // the person's screen gets the calm view text, never a bot's "retry this step... end your
+    // turn" (#1853 design check D1)
+    assert_eq!(error, BROWSER_UNREACHABLE_VIEW, "{body}");
+    assert!(!error.contains("end your turn") && !error.contains("not yours to fix"), "{body}");
     // No route code: only the status's own (14d), and nothing says retry
     assert!(body["code"] == "server_error" && body.get("retryable").is_none(), "{body}");
     assert!(started.elapsed() < Duration::from_secs(5), "a refused connection isn't retried for 45 s");
+
+    // the status endpoint gives the person the same calm text, not the bot-facing one
+    let (status, body) = api_get(port, &format!("/api/sandbox/{id}/status")).await;
+    assert_eq!(status, 200);
+    assert_eq!(body["is_running"], false);
+    let error = body["error"].as_str().unwrap();
+    assert_eq!(error, BROWSER_UNREACHABLE_VIEW, "{body}");
+    assert!(!error.contains("end your turn"), "{body}");
 
     app_task.abort();
     drop(refusing);
