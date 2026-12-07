@@ -113,7 +113,8 @@ async fn a_run_whose_browser_call_found_the_browser_down_stores_the_cause_and_an
     assert_eq!(item["kind"], "routine_run", "{item}");
     assert_eq!(item["cause"], BROWSER_DOWN_CAUSE, "{item}");
     let since = item["browser_down_since"].as_str().unwrap_or_else(|| panic!("browser_down_since set: {item}"));
-    assert_eq!(chrono::DateTime::parse_from_rfc3339(since).unwrap(), down, "{item}");
+    // The API sends milliseconds (`rfc3339`, SecondsFormat::Millis); `down` keeps nanoseconds
+    assert_eq!(chrono::DateTime::parse_from_rfc3339(since).unwrap().timestamp_millis(), down.timestamp_millis(), "{item}");
 
     // A run that failed for any other reason (no browser call, the browser still down) has none
     let other = failed_step("toolu_bd2", "Bash", "exit 7: the report server said 502");
