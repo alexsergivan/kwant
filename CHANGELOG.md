@@ -11,7 +11,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 - The bot browser now closes pages and contexts an earlier kwant process left open in a shared browser sidecar, so they don't pile up across restarts; a browser kwant can't reach tells the bot kwant is bringing its own browser back rather than asking anyone to fix Docker or the host; and pressing Restart now re-dials even when cleaning up the old session fails
 - The VM browser container now restarts itself when Chromium and its 9222 bridge are both still up but a fork is silently refused by the container's pids cap (the zygote unable to start a new tab's renderer), instead of staying "Up" and unreachable to new pages until someone restarts it by hand
-- The browser status/screenshot/restart endpoints Oleks's own screen reads now show the calm "this browser stopped answering" text when the browser is unreachable, instead of the wording meant for a bot ("retry this step... or end your turn")
+- The browser status/screenshot/restart endpoints Oleks's own screen reads now show the calm "this browser stopped answering" text when the browser is unreachable, instead of the wording meant for a bot ("retry this step... or end your turn"); on a Mac running locally, that text instead stays whatever Chrome setup actually failed with
+- The 60s orphan-page sweep no longer closes a sign-in popup (or a popup of a popup) opened from a page kwant is still using
+- A VM sidecar's Chromium restart no longer signs bots back out of sites, like RSS.com, whose sign-in lives in a session cookie
 
 ## [Mac 0.11.2] - 2026-12-06
 
