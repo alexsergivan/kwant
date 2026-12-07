@@ -519,6 +519,193 @@ async fn a_bad_plan_is_rejected_whole_and_nothing_changes() {
     assert_eq!(raw_rows(&e, &bot.id).await, rows);
 }
 
+/// Applies `plan` straight to the database, as the model saw the notes just now (no guards).
+async fn apply(e: &Env, bot: &Kwant, plan: &Plan, outside: bool) -> Applied {
+    let reading = e.state.db.memory_tidy_reading(&bot.id).await.unwrap();
+    let seen: HashMap<String, String> = reading.memories.iter().map(|m| (m.id.clone(), m.updated_at.clone())).collect();
+    let now = e.state.spend.now();
+    e.state.db.apply_memory_tidy(&bot.id, "now", plan, &seen, outside, now, now).await.unwrap()
+}
+
+/// The fact in force of a memory: (trust, status, source_kind, source_ref).
+async fn fact_of(e: &Env, memory_id: &str) -> (String, String, String, Option<String>) {
+    sqlx::query_as("SELECT trust, status, source_kind, source_ref FROM knowledge_facts WHERE memory_id = ? AND status IN ('proposed', 'accepted', 'disputed')")
+        .bind(memory_id)
+        .fetch_one(&e.raw)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_note_the_ledger_holds_for_the_person_is_never_merged_or_dropped() {
+    use kwnt::db::truth_ledger::Decision;
+    let e = setup().await;
+    let bot = cli_bot(&e, "Held").await;
+    let p = plant_hundred(&e, &bot).await;
+    let db = &e.state.db;
+    let space = SpaceId::default_space();
+    // Room for two notes from a turn that read outside text: the bot drops two one-offs itself
+    db.agent_delete_memory(&bot.id, &p.stale[33]).await.unwrap();
+    db.agent_delete_memory(&bot.id, &p.stale[34]).await.unwrap();
+    // The person accepts one outside note (decided by the person) and rejects the other (no
+    // fact in force any more, the note itself stays)
+    let accepted = db.add_memory_from(&bot.id, "The person's office is in Lisbon", "agent", false, Some("t-web")).await.unwrap().id;
+    let rejected = db.add_memory_from(&bot.id, "The person's office is in Porto", "agent", false, Some("t-web")).await.unwrap().id;
+    assert_eq!(db.decide_fact(space.as_str(), &live_fact(&e, &accepted).await, true).await.unwrap(), Decision::Done);
+    let rejected_fact = live_fact(&e, &rejected).await;
+    assert_eq!(db.decide_fact(space.as_str(), &rejected_fact, false).await.unwrap(), Decision::Done);
+    let (n,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM knowledge_facts WHERE memory_id = ? AND status IN ('proposed', 'accepted', 'disputed')")
+        .bind(&rejected)
+        .fetch_one(&e.raw)
+        .await
+        .unwrap();
+    assert_eq!(n, 0, "the rejected note still has a fact in force");
+    // The pair waits for the person as an open dispute
+    let (fa, fb) = (live_fact(&e, &p.pair[0]).await, live_fact(&e, &p.pair[1]).await);
+    let dispute = db.open_dispute(&fa, &fb, "bot", &bot.id).await.unwrap().expect("a dispute");
+    assert_eq!(fact_of(&e, &p.pair[0]).await.1, "disputed");
+
+    // The model is told to keep all four
+    let reading = db.memory_tidy_reading(&bot.id).await.unwrap();
+    for id in [&p.pair[0], &p.pair[1], &accepted, &rejected] {
+        let shown = reading.memories.iter().find(|m| &m.id == id).unwrap();
+        assert!(shown.keep && !shown.pinned, "{id} not shown as keep");
+    }
+
+    let (rows, facts) = (raw_rows(&e, &bot.id).await, mirror(&e, &bot.id).await);
+    let good = Merge { ids: p.dupes[0].to_vec(), text: fact(0) };
+    let with = |extra: Plan| Plan {
+        merge: [vec![good.clone()], extra.merge].concat(),
+        drop: extra.drop,
+        disagree: extra.disagree,
+    };
+    let drop = |id: &str| Drop { id: id.into(), why: String::new() };
+    let merge = |a: &str, b: &str| Merge { ids: vec![a.into(), b.into()], text: "merged".into() };
+    let cases: Vec<(&str, Plan, PlanError)> = vec![
+        ("a disputed note merged", with(Plan { merge: vec![merge(&p.stale[0], &p.pair[0])], ..Default::default() }), PlanError::Held(p.pair[0].clone())),
+        ("a disputed note dropped", with(Plan { drop: vec![drop(&p.pair[1])], ..Default::default() }), PlanError::Held(p.pair[1].clone())),
+        ("a person-accepted note merged", with(Plan { merge: vec![merge(&accepted, &p.stale[1])], ..Default::default() }), PlanError::Held(accepted.clone())),
+        ("a person-accepted note dropped", with(Plan { drop: vec![drop(&accepted)], ..Default::default() }), PlanError::Held(accepted.clone())),
+        ("a person-rejected note merged", with(Plan { merge: vec![merge(&p.stale[2], &rejected)], ..Default::default() }), PlanError::Held(rejected.clone())),
+        ("a person-rejected note dropped", with(Plan { drop: vec![drop(&rejected)], ..Default::default() }), PlanError::Held(rejected.clone())),
+        (
+            "a disagreement with a side that has no fact in force",
+            with(Plan { disagree: vec![Disagree { a: p.stale[3].clone(), b: rejected.clone(), why: String::new() }], ..Default::default() }),
+            PlanError::Held(rejected.clone()),
+        ),
+    ];
+    for (what, plan, want) in cases {
+        let Applied::Rejected(run, err) = apply(&e, &bot, &plan, true).await else { panic!("{what}: applied") };
+        assert_eq!(err, want, "{what}");
+        assert_eq!(run.status, "rejected", "{what}");
+        assert_eq!(raw_rows(&e, &bot.id).await, rows, "{what}: rows changed");
+        assert_eq!(mirror(&e, &bot.id).await, facts, "{what}: ledger changed");
+        let disputes = db.disputes_of(&[fa.clone(), fb.clone()]).await.unwrap();
+        assert_eq!(disputes.len(), 1, "{what}");
+        assert_eq!((disputes[0].id.as_str(), disputes[0].status.as_str()), (dispute.id.as_str(), "open"), "{what}");
+    }
+}
+
+#[tokio::test]
+async fn a_merge_in_a_bot_that_read_outside_text_stays_outside() {
+    let e = setup().await;
+    let db = &e.state.db;
+    let engine = Engine::default();
+    let plan_for = |a: &str, b: &str| Plan {
+        merge: vec![Merge { ids: vec![a.into(), b.into()], text: "The release train leaves on Thursdays at 14 UTC".into() }],
+        ..Default::default()
+    };
+
+    // A bot with one note from a turn that read outside text (not one of the merged ones)
+    let bot = cli_bot(&e, "Tainted").await;
+    plant(&e, &bot, 60).await;
+    let web = db.add_memory_from(&bot.id, "A web page said the release train leaves on Thursdays", "agent", false, Some("t-web")).await.unwrap().id;
+    assert_eq!(fact_of(&e, &web).await.0, "outside");
+    let a = db.add_memory(&bot.id, "Release train: Thursdays", "agent").await.unwrap().id;
+    let b = db.add_memory(&bot.id, "The release train is at 14 UTC", "agent").await.unwrap().id;
+    assert_eq!(fact_of(&e, &a).await.0, "bot");
+    assert!(db.memory_tidy_reading(&bot.id).await.unwrap().outside);
+    let mirror_before = mirror(&e, &bot.id).await;
+
+    let Outcome::Applied(run) = tidy(&e, &bot, &engine, &plan_for(&a, &b)).await else { panic!("not applied") };
+    let (trust, status, kind, source) = fact_of(&e, &a).await;
+    assert_eq!(trust, "outside", "a merge laundered outside text into bot trust");
+    assert_eq!(status, "proposed");
+    assert_eq!(kind, "bot");
+    assert_eq!(source.as_deref(), Some(format!("memory-tidy:{}", run.id).as_str()));
+    let (left,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM fact_provenance").fetch_one(&e.raw).await.unwrap();
+    assert_eq!(left, 0, "the provenance marker outlived the write");
+    // Undo puts the bot trust back
+    db.undo_memory_tidy(&bot.id, &run.id, e.state.spend.now()).await.unwrap();
+    assert_eq!(mirror(&e, &bot.id).await, mirror_before);
+
+    // A bot that never read outside text: the merged note stays the bot's
+    let clean = cli_bot(&e, "Clean").await;
+    plant(&e, &clean, 60).await;
+    let a = db.add_memory(&clean.id, "Release train: Thursdays", "agent").await.unwrap().id;
+    let b = db.add_memory(&clean.id, "The release train is at 14 UTC", "agent").await.unwrap().id;
+    assert!(!db.memory_tidy_reading(&clean.id).await.unwrap().outside);
+    let Outcome::Applied(_) = tidy(&e, &clean, &engine, &plan_for(&a, &b)).await else { panic!("not applied") };
+    let (trust, status, kind, _) = fact_of(&e, &a).await;
+    assert_eq!((trust.as_str(), status.as_str(), kind.as_str()), ("bot", "accepted", "bot"));
+}
+
+/// Undo refused: the bot's rows are as they were and the run is still `applied`.
+async fn unchanged(e: &Env, bot: &Kwant, rows: &BTreeMap<String, String>, run_id: &str) {
+    assert_eq!(&raw_rows(e, &bot.id).await, rows);
+    assert_eq!(e.state.db.memory_tidy_run(&bot.id, run_id).await.unwrap().unwrap().status, "applied");
+}
+
+#[tokio::test]
+async fn undo_is_refused_when_a_kept_note_went_an_id_is_taken_or_the_cap_would_pass() {
+    let e = setup().await;
+    let db = &e.state.db;
+    let bot = cli_bot(&e, "Refused").await;
+    let p = plant_hundred(&e, &bot).await;
+    let applied = |a: Applied| match a {
+        Applied::Done(run) => run,
+        Applied::Rejected(_, err) => panic!("rejected: {err}"),
+    };
+
+    // The bot removed a note the tidy kept
+    let run = applied(apply(&e, &bot, &Plan { merge: vec![Merge { ids: p.dupes[0].to_vec(), text: fact(0) }], ..Default::default() }, false).await);
+    db.agent_delete_memory(&bot.id, &p.dupes[0][0]).await.unwrap();
+    let rows = raw_rows(&e, &bot.id).await;
+    let refused = db.undo_memory_tidy(&bot.id, &run.id, e.state.spend.now()).await.unwrap_err();
+    assert!(matches!(&refused, UndoError::ChangedSince { id, removed: true, .. } if id == &p.dupes[0][0]), "{refused:?}");
+    assert!(refused.to_string().contains(&fact(0)), "{refused}");
+    unchanged(&e, &bot, &rows, &run.id).await;
+
+    // A removed note's id is in use again
+    let run = applied(apply(&e, &bot, &Plan { drop: vec![Drop { id: p.stale[0].clone(), why: "done".into() }], ..Default::default() }, false).await);
+    let other = cli_bot(&e, "Squatter").await;
+    sqlx::query("INSERT INTO kwant_memories (id, kwant_id, text, source, created_at, updated_at) VALUES (?, ?, 'squatting', 'agent', datetime('now'), datetime('now'))")
+        .bind(&p.stale[0])
+        .bind(&other.id)
+        .execute(&e.raw)
+        .await
+        .unwrap();
+    let rows = raw_rows(&e, &bot.id).await;
+    let refused = db.undo_memory_tidy(&bot.id, &run.id, e.state.spend.now()).await.unwrap_err();
+    assert_eq!(refused, UndoError::IdTaken(p.stale[0].clone()));
+    unchanged(&e, &bot, &rows, &run.id).await;
+
+    // Putting the removed notes back would pass the cap
+    let drops: Vec<Drop> = p.stale[1..].iter().map(|id| Drop { id: id.clone(), why: "done".into() }).collect();
+    let back = drops.len() as i64;
+    let run = applied(apply(&e, &bot, &Plan { drop: drops, ..Default::default() }, false).await);
+    let count = db.list_memories(&bot.id).await.unwrap().len() as i64;
+    for i in 0..(101 - count - back).max(0) {
+        db.add_memory(&bot.id, &format!("new note {i}"), "agent").await.unwrap();
+    }
+    let count = db.list_memories(&bot.id).await.unwrap().len() as i64;
+    assert!(count + back > 100);
+    let rows = raw_rows(&e, &bot.id).await;
+    let refused = db.undo_memory_tidy(&bot.id, &run.id, e.state.spend.now()).await.unwrap_err();
+    assert_eq!(refused, UndoError::TooMany { now: count, back });
+    unchanged(&e, &bot, &rows, &run.id).await;
+}
+
 #[tokio::test]
 async fn the_routes_tidy_now_list_and_undo_for_the_person_only() {
     let e = setup().await;
