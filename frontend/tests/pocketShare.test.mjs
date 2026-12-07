@@ -287,6 +287,29 @@ test('Esc and the X close the sheet; phone is a bottom sheet', async () => {
   assert.equal(closed, 2);
 });
 
+test('Esc still closes the sheet after editing the invite, with focus on a button', async () => {
+  let closed = 0;
+  await mount(sheet({}, { onClose: () => closed++ }));
+  const d = $('[data-share-sheet]');
+  const ta = $('[data-invite]');
+  ta.focus();
+  await typeIn(ta, 'Come play!');
+  $('[aria-label="Close"]').focus();
+  await key(d, 'Escape');
+  assert.equal(closed, 1, 'the invite is a throwaway template, so an edit never holds Esc');
+});
+
+test('Esc still closes the sheet with focus in the edited invite', async () => {
+  let closed = 0;
+  await mount(sheet({}, { onClose: () => closed++, phone: true }));
+  const ta = $('[data-invite]');
+  ta.focus();
+  await typeIn(ta, 'Come play!');
+  assert.equal(document.activeElement, ta);
+  await key(ta, 'Escape');
+  assert.equal(closed, 1);
+});
+
 // ---------------------------------------------------------------------------------------------------
 // Try as a guest
 
