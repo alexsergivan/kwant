@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Fixed
+- Frameworks: a hand-off or a teammate's turn no longer marks steps nobody ran as skipped. A hand-off to a bot whose step comes later is held with the step that comes first, Apply is no longer marked done before its builder works on it, and the lead's `Done:` on a step it stood in for (like Spec Kit's Analyze) finishes that step instead of ending the change (#1780, #1781, #1783)
+
 ## [Mac 0.11.2] - 2026-12-06
 
 kwant 0.11.2: local Mistral and Gemma models in team chats.

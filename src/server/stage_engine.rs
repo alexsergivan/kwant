@@ -8,9 +8,14 @@
 //!   "[Framework step]" block (see [`super::frameworks::stage_block`]) after the skills block, so
 //!   the skills limits are untouched. The hat is the role's label only.
 //! - **A step is done** when its file exists on the change's branch (a step with an artifact),
-//!   when a bot that wears a later step starts work on it through the usual hand-off (a step with
-//!   none), or when its bot's reply ends with `Done:`. The last step asks for proof (test output, a
-//!   screenshot or a file) and [`proof`] reads it.
+//!   when a bot other than the lead that wears the *next* step starts work on it through the usual
+//!   hand-off (a step with none), or when its bot's reply ends with `Done:`. The last step asks for
+//!   proof (test output, a screenshot or a file) and [`proof`] reads it.
+//! - **Steps stay in order** (fw-steps-stay-in-order, #1780/#1781/#1783). A turn or a hand-off never
+//!   skips a step: "skipped" only comes from the change ending ([`end`]) or from a path that leaves a
+//!   step out. A hand-off to a bot whose first step is further on is refused with the step that comes
+//!   first ([`hold_handoff`]); a turn of such a bot moves nothing. Before the build, the lead's `Done:`
+//!   on a step it stood in for finishes that step instead of ending the change ([`after_turn`]).
 //! - **The person's gates (df3b).** A step whose gate is "person" stops for the person's approval
 //!   when the change's own `stop_mode` (taken at its start, never the team's current one) says so:
 //!   `every` at each such step, `before_build` once, at the last one before the build ([`stops_after`]),
@@ -225,12 +230,13 @@ fn untouched(c: &Change) -> bool {
     c.gate.is_none() && c.steps.iter().enumerate().all(|(i, s)| s.status == if i == 0 { "now" } else { "upcoming" })
 }
 
-/// df6c: whether `bot_id`'s turn moves `c` on to a later step it wears. Not the lead's turn while
-/// no step has moved: taking the person's request isn't starting a later step. On fewer steps a
-/// lead that wears only Code review (no QA bot) would else hold the Story plan for approval
-/// before its bot wrote it.
+/// Whether `bot_id`'s turn moves `c` on to the next step it wears. Never the lead's: it takes every
+/// message of the person, so its turn isn't starting a later step (df6c: on fewer steps a lead that
+/// wears only Code review would else hold the Story plan before its bot wrote it; #1781: the lead's
+/// turn after Propose's approval wears Archive, and it marked Apply done with no code). The lead
+/// moves its own steps with `Done:`.
 fn moves_on(c: &Change, bot_id: &str) -> bool {
-    !(bot_id == c.lead_bot_id && untouched(c))
+    bot_id != c.lead_bot_id
 }
 
 /// The lead's reply settles a change whose lead picks the path: `Path: Fewer steps` while no step
@@ -395,16 +401,6 @@ fn complete(c: &mut Change, idx: usize) {
     }
 }
 
-/// A bot wearing step `later` started on it: the current step is done, the ones between skipped.
-fn advance_to(c: &mut Change, now: usize, later: usize) {
-    c.steps[now].status = "done".into();
-    for s in &mut c.steps[now + 1..later] {
-        if s.status == "upcoming" {
-            s.status = "skipped".into();
-        }
-    }
-    c.steps[later].status = "now".into();
-}
 
 /// The chain ended: the current step is done when `ok` (its check passed) and else waiting; the
 /// steps after it are skipped.
@@ -499,22 +495,19 @@ fn ask_changes(c: &mut Change, note: Option<&str>) -> bool {
     true
 }
 
-/// A bot wearing step `later` starts on it from step `now`: the steps move on as in df3a, but stop
-/// at the first step on the way the change stops after. Whether it stopped.
-fn advance_or_hold(c: &mut Change, method: &Method, now: usize, later: usize) -> bool {
-    match (now..later).find(|&i| stops_after(method, &c.steps, &c.stop_mode, i)) {
-        Some(stop) => {
-            if stop > now {
-                advance_to(c, now, stop);
-            }
-            hold(c, stop);
-            true
-        }
-        None => {
-            advance_to(c, now, later);
-            false
-        }
+/// The current step `now` is finished: it waits for the person when the change stops after it
+/// (df3b), else it is done and the next step is now. Never more than this one step.
+fn finish(c: &mut Change, method: &Method, now: usize) {
+    if stops_after(method, &c.steps, &c.stop_mode, now) {
+        hold(c, now);
+    } else {
+        complete(c, now);
     }
+}
+
+/// The first upcoming step after `now` that `bot` wears, if any.
+fn first_later(c: &Change, method: &Method, hats: &[Hat], bot: &str, now: usize) -> Option<usize> {
+    (now + 1..c.steps.len()).find(|&i| c.steps[i].status == "upcoming" && wears(method, hats, bot, &c.steps[i].id))
 }
 
 /// Whether the person's answer approves: the card's "Approve", or the same words typed in the chat.
@@ -861,19 +854,15 @@ pub(super) async fn before_turn(scope: &TurnScope, kwant: &Kwant, person: Option
         }
     }
     moved |= refresh(&mut c, method, folder).await;
-    // A bot that wears a later step starts work on it (a hand-off, or the person asking it): the
-    // steps before it are done, as long as none of them still has a file to make; a step the
-    // change stops after waits for the person instead
+    // A bot that wears the next step starts work on it (a hand-off, or the person asking it): the
+    // current step is done, unless it still has a file to make; a step the change stops after
+    // waits for the person instead. A bot whose step is further on moves nothing: the steps
+    // between still run (#1780), and it gets no block below
     if let Some(now) = c.now_index().filter(|_| moves_on(&c, &kwant.id)) {
-        if !wears(method, &hats, &kwant.id, &c.steps[now].id) {
-            let later = (now + 1..c.steps.len()).find(|&i| c.steps[i].status == "upcoming" && wears(method, &hats, &kwant.id, &c.steps[i].id));
-            if let Some(later) = later {
-                let free = (now..later).all(|i| stage(method, &c.steps[i].id).is_none_or(|s| s.artifact_path.is_none()));
-                if free {
-                    advance_or_hold(&mut c, method, now, later);
-                    moved = true;
-                }
-            }
+        let next = !wears(method, &hats, &kwant.id, &c.steps[now].id) && first_later(&c, method, &hats, &kwant.id, now) == Some(now + 1);
+        if next && stage(method, &c.steps[now].id).is_none_or(|s| s.artifact_path.is_none()) {
+            finish(&mut c, method, now);
+            moved = true;
         }
     }
     moved |= ask_gate(state, &mut c, method, &hats).await;
@@ -961,19 +950,27 @@ pub(super) async fn after_turn(scope: &TurnScope, kwant: &Kwant, reply: &str) {
                 }
             } else if done && stage(method, &step_id).is_some_and(|s| s.artifact_path.is_none()) {
                 // df3b: a step the change stops after waits for the person instead of moving on
-                if stops_after(method, &c.steps, &c.stop_mode, now) {
-                    hold(&mut c, now);
-                } else {
-                    complete(&mut c, now);
-                }
+                finish(&mut c, method, now);
                 moved = true;
                 used = true;
             }
         }
     }
+    // #1783: before the build, the lead's `Done:` in the person's chat on a step it stood in for
+    // (another hat's) finishes that step, as its own bot's would, instead of ending the change. A
+    // step with a file to make is finished by its file. At or after the build, the rule below stays
+    let lead_done = done && !used && scope.delegation_depth == 0 && kwant.id == c.lead_bot_id && pending(&c).is_none();
+    if let Some(now) = c.now_index().filter(|&now| lead_done && now < build_index(method, &c.steps)) {
+        if stage(method, &c.steps[now].id).is_none_or(|s| s.artifact_path.is_none()) {
+            finish(&mut c, method, now);
+            moved = true;
+        }
+        used = true;
+    }
     // The lead's `Done:` in the person's chat ends its request: what is still open ends with it,
-    // unless a step waits for the person (the change goes on once they answer) or that `Done:`
-    // just finished the lead's own step (a lead wearing BMad's Brief moves on to the PRD)
+    // unless a step waits for the person (the change goes on once they answer), that `Done:` just
+    // finished the lead's own step (a lead wearing BMad's Brief moves on to the PRD) or a step
+    // before the build it stood in for (above)
     if done && !used && scope.delegation_depth == 0 && kwant.id == c.lead_bot_id && !c.finished() && pending(&c).is_none() {
         let ok_now = match c.now_index() {
             Some(now) => {
@@ -1002,6 +999,10 @@ pub(super) async fn after_turn(scope: &TurnScope, kwant: &Kwant, reply: &str) {
 /// step before the specialist's waits for the person, or would wait once it ends here: the step
 /// waits (its card is asked) and the hand-off is refused with the reason, which the lead reads
 /// and the chat shows ("Not sent to Be1: the Plan waits for approval first").
+///
+/// #1780: a hand-off to a bot whose first step comes after the next one is refused too, and no
+/// step moves: "Not sent to Be1: the Specify comes first (TL1's step)". Only the step right
+/// before the specialist's can end here.
 pub(super) async fn hold_handoff(state: &AppState, team_id: &str, channel_id: Option<&str>, thread_id: Option<&str>, specialist: &Kwant) -> Result<(), String> {
     let Some(tt) = team_in(state, team_id, channel_id, thread_id).await else {
         return Ok(());
@@ -1014,14 +1015,17 @@ pub(super) async fn hold_handoff(state: &AppState, team_id: &str, channel_id: Op
     let hats = hats_of(method, &c, &tt.members);
     let wears_at = |c: &Change, i: usize| wears(method, &hats, &specialist.id, &c.steps[i].id);
     let mut moved = settle(state, &mut c).await;
+    let mut first = None;
     if let Some(now) = c.now_index().filter(|&n| !wears_at(&c, n)) {
-        let later = (now + 1..c.steps.len()).find(|&i| c.steps[i].status == "upcoming" && wears_at(&c, i));
-        if let Some(stop) = later.and_then(|l| (now..l).find(|&i| stops_after(method, &c.steps, &c.stop_mode, i))) {
-            if stop > now {
-                advance_to(&mut c, now, stop);
+        match first_later(&c, method, &hats, &specialist.id, now) {
+            Some(next) if next == now + 1 => {
+                if stops_after(method, &c.steps, &c.stop_mode, now) {
+                    hold(&mut c, now);
+                    moved = true;
+                }
             }
-            hold(&mut c, stop);
-            moved = true;
+            Some(_) => first = Some(now),
+            None => {}
         }
     }
     let held = pending(&c).filter(|&g| !wears_at(&c, g) && (g + 1..c.steps.len()).any(|i| wears_at(&c, i)));
@@ -1029,12 +1033,14 @@ pub(super) async fn hold_handoff(state: &AppState, team_id: &str, channel_id: Op
     if moved {
         save(state, &mut c).await;
     }
-    match held {
-        Some(g) => {
-            let label = stage(method, &c.steps[g].id).map_or_else(|| c.steps[g].id.clone(), |s| s.label.clone());
-            Err(format!("the {label} waits for approval first"))
+    let label = |i: usize| stage(method, &c.steps[i].id).map_or_else(|| c.steps[i].id.clone(), |s| s.label.clone());
+    match (held, first) {
+        (Some(g), _) => Err(format!("the {} waits for approval first", label(g))),
+        (None, Some(now)) => {
+            let doer = bot_name(state, &wearer(method, &hats, &c.lead_bot_id, &c.steps[now].id)).await;
+            Err(format!("the {} comes first ({doer}'s step)", label(now)))
         }
-        None => Ok(()),
+        (None, None) => Ok(()),
     }
 }
 
@@ -1513,9 +1519,6 @@ mod tests {
         let mut c = change(&["now", "upcoming", "upcoming"]);
         complete(&mut c, 0);
         assert_eq!(statuses(&c), ["done", "now", "upcoming"]);
-        let mut c = change(&["now", "upcoming", "upcoming"]);
-        advance_to(&mut c, 0, 2);
-        assert_eq!(statuses(&c), ["done", "skipped", "now"]);
         let mut c = change(&["done", "now", "upcoming"]);
         end(&mut c, false);
         assert_eq!(statuses(&c), ["done", "waiting", "skipped"]);
@@ -1630,26 +1633,29 @@ mod tests {
     }
 
     #[test]
-    fn a_later_bot_starting_stops_at_the_gate_on_the_way() {
+    fn finishing_a_step_moves_one_step_or_holds_it() {
         let m = three_steps();
-        // before_build: spec moves on, plan waits, build doesn't start
-        let mut c = change(&["now", "upcoming", "upcoming"]);
+        // before_build: spec moves on to the plan, the plan waits, the build doesn't start
+        let mut c = change(&[]);
         c.steps = steps_of(&m);
-        assert!(advance_or_hold(&mut c, &m, 0, 2));
+        finish(&mut c, &m, 0);
+        assert_eq!(statuses(&c), ["done", "now", "upcoming"]);
+        finish(&mut c, &m, 1);
         assert_eq!(statuses(&c), ["done", "waiting", "upcoming"]);
         assert_eq!(c.gate.as_ref().map(|g| g.step_id.as_str()), Some("plan"));
         // every: it stops at spec already
         let mut c = change(&[]);
         c.steps = steps_of(&m);
         c.stop_mode = "every".into();
-        assert!(advance_or_hold(&mut c, &m, 0, 2));
+        finish(&mut c, &m, 0);
         assert_eq!(statuses(&c), ["waiting", "upcoming", "upcoming"]);
-        // never: straight to build, as in df3a
+        // never: one step on, nothing skipped (#1780)
         let mut c = change(&[]);
         c.steps = steps_of(&m);
         c.stop_mode = "never".into();
-        assert!(!advance_or_hold(&mut c, &m, 0, 2));
-        assert_eq!(statuses(&c), ["done", "skipped", "now"]);
+        finish(&mut c, &m, 0);
+        assert_eq!(statuses(&c), ["done", "now", "upcoming"]);
+        assert!(c.gate.is_none());
     }
 
     #[test]
