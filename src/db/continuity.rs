@@ -1433,7 +1433,8 @@ mod tests {
         let db = Database::init(tmp.path()).await.unwrap();
         let fresh: (String,) = sqlx::query_as("SELECT sql FROM sqlite_master WHERE name = 'routine_runs'").fetch_one(&db.pool).await.unwrap();
         assert!(fresh.0.contains("'retry'"), "{}", fresh.0);
-        // Back to the table as 0.9.46 has it
+        // Back to the table as 0.9.46 has it: no `cause` yet (browser-outage-cause adds it after this rebuild)
+        sqlx::query("ALTER TABLE routine_runs DROP COLUMN cause").execute(&db.pool).await.unwrap();
         let mut tx = db.pool.begin().await.unwrap();
         super::super::spaces::rebuild(
             &mut tx,
@@ -1473,5 +1474,11 @@ mod tests {
         // Once is enough
         db.migrate_run_triggers().await.unwrap();
         assert_eq!(db.list_routine_runs("r1", 10).await.unwrap().len(), 3);
+        // Start runs it next, and `cause` is back with the old rows kept
+        db.migrate_run_cause().await.unwrap();
+        let causes: Vec<(String, Option<String>)> =
+            sqlx::query_as("SELECT id, cause FROM routine_runs ORDER BY rowid").fetch_all(&db.pool).await.unwrap();
+        assert_eq!(causes.len(), 3);
+        assert!(causes.iter().all(|(_, c)| c.is_none()), "{causes:?}");
     }
 }
