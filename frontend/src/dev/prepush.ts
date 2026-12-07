@@ -753,7 +753,7 @@ export function rowWords(k: PrepushCheck, c: PrepushCard): { text: string; quiet
   if (k.key === 'review') {
     if (k.state !== 'running' && reviewCouldntRun(c)) {
       const tried = reviewersTried(c);
-      return { text: tried.length > 0 ? `Couldn't run here. kwant tried ${names(tried)}.` : "Couldn't run here.", quiet: null };
+      return { text: tried.length > 0 ? `Couldn't run here. Tried ${names(tried)}.` : "Couldn't run here.", quiet: null };
     }
     const off = couldntReview(c);
     if (off.length > 0 && c.reviewer) {
