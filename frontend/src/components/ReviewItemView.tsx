@@ -212,6 +212,17 @@ const ReviewBody: React.FC<ReviewItemViewProps & { item: ReviewItem }> = ({
   const [staleHere, setStaleHere] = useState<{ paths: string[]; rechecking: boolean } | null>(null);
   /** Files changed after the check: Looks good waits for a fresh verdict (approve-clears-itself part B 4). */
   const staleNow = !!item.stale || !!staleHere || isRechecking(item);
+  // The parent's copy has caught up and carries neither: the server moved on (a new verdict, or a re-check whose
+  // fresh snapshot failed and kept the old verdict id), so the local copy goes too (approve-clears-itself part A).
+  const staleSeenOn = useRef<typeof item | null>(null);
+  useEffect(() => {
+    if (!staleHere) return;
+    if (staleSeenOn.current === null) staleSeenOn.current = item;
+    else if (item !== staleSeenOn.current && !item.stale && !isRechecking(item)) {
+      staleSeenOn.current = null;
+      setStaleHere(null);
+    }
+  }, [item, staleHere]);
   const [sendOpen, setSendOpen] = useState(false);
   const [note, setNote] = useState('');
   const [sendErr, setSendErr] = useState<string | null>(null);

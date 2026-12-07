@@ -233,6 +233,25 @@ test('Oleks 10:54: a stale 409 with rechecking shows one calm line, two files an
   assert.equal(done.length, 1, 'A sent no second approve');
 });
 
+test('the open pane lets go of "Checking again" when the reloaded item has neither stale nor rechecking (snapshot failed, Juno part A)', async () => {
+  const { api } = fakeApi({ verify: async () => { throw new InboxError(409, 'stale', 'stale', OLEKS_1054_PATHS, true); } });
+  const { q, root } = await mount(OLEKS, api);
+  await click(q('[data-approve]'));
+  assert.equal(q('[data-verdict]').getAttribute('data-verdict'), 'rechecking');
+  const render = async (item) => {
+    root.render(h(ReviewItemView, { item, entry: 'inbox', onDone: () => {}, api }));
+    await settle();
+  };
+  // The parent's local copy while it checks again: still "Checking again".
+  await render({ ...OLEKS, stale: { paths: OLEKS_1054_PATHS, at: '2026-12-07T12:00:00Z', rechecking: true }, one_tap: false });
+  assert.equal(q('[data-verdict]').getAttribute('data-verdict'), 'rechecking');
+  // The reload after the hold was released: same verdict id, no flag. The old verdict and Looks good come back.
+  await render({ ...OLEKS });
+  assert.equal(q('[data-verdict]').getAttribute('data-verdict'), 'needs_you');
+  assert.ok(q('[data-approve]'), 'Looks good is back');
+  assert.equal(q('[data-changed-files]'), null);
+});
+
 test('the server says rechecking on the item: the calm line, no Looks good, from the first frame', async () => {
   const { api } = fakeApi();
   const { q } = await mount({ ...OLEKS, rechecking: true }, api);

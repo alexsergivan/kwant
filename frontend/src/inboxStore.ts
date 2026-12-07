@@ -148,7 +148,7 @@ export async function loadInbox(): Promise<InboxResponse | null> {
     if (seq !== loadSeq) return state.data;
     const fromAway = 'away' in got;
     const data = fromAway ? inboxFromAway(got.away) : (got as InboxResponse);
-    set((s) => ({ data: withLocal(data, s), loading: false, error: null, fromAway, since: s.since ?? data.since }));
+    set((s) => ({ data: withLocal(data, s, seq), loading: false, error: null, fromAway, since: s.since ?? data.since }));
     return state.data;
   } catch (e) {
     if (seq !== loadSeq) return state.data;
@@ -163,23 +163,30 @@ export async function loadInbox(): Promise<InboxResponse | null> {
  */
 const cameBack = new Map<string, InboxItem>();
 const original = new Map<string, InboxItem>();
+/** The newest load number when each local copy was made: a load started after it saw the server's answer. */
+const cameBackSeq = new Map<string, number>();
 
 /** True when the server's copy has moved on from the refused approve, so the local one goes. */
-function serverMovedOn(local: InboxItem, server: InboxItem): boolean {
+function serverMovedOn(local: InboxItem, server: InboxItem, fresh = false): boolean {
   if (server.group === 'failed_or_stuck') return true;
   if (!isReview(local) || !isReview(server)) return true;
   if (server.verdict.id !== local.verdict.id) return true;
+  // "Checking again": the local copy keeps the changed files while the server still says `rechecking`. Every way a
+  // re-check ends clears that flag, including a failed fresh snapshot that keeps the old verdict id, so a load
+  // started after the 409 without it ends the overlay (approve-clears-itself part A).
+  if (local.stale?.rechecking) return fresh && server.rechecking !== true;
   return !!server.stale || server.rechecking === true;
 }
 
-function withLocal(data: InboxResponse, s: InboxState): InboxResponse {
+function withLocal(data: InboxResponse, s: InboxState, seq = 0): InboxResponse {
   let items = data.items;
   for (const [id, item] of cameBack) {
     // A batch item may be only in batch_items; one the server no longer lists at all keeps its local row (as before).
     const server = items.find((i) => i.id === id) ?? data.batch_items?.find((i) => i.id === id);
-    if (server && serverMovedOn(item, server)) {
+    if (server && serverMovedOn(item, server, seq > (cameBackSeq.get(id) ?? Infinity))) {
       cameBack.delete(id);
       original.delete(id);
+      cameBackSeq.delete(id);
       continue;
     }
     items = [...items.filter((i) => i.id !== id), item];
@@ -272,6 +279,7 @@ export function comeBack(item: InboxItem, paths: string[], rechecking = false) {
     ? { ...own, stale: { paths, at, rechecking: true }, one_tap: false, batchable: false }
     : { ...own, group: 'failed_or_stuck', sort_key: [2, 0, Date.now(), own.kwant_name, own.id], stale: { paths, at }, one_tap: false, batchable: false };
   cameBack.set(item.id, back);
+  cameBackSeq.set(item.id, loadSeq);
   set((s) => (s.data ? { data: { ...s.data, items: [...s.data.items.filter((i) => i.id !== item.id), back].sort(cmpSortKey) } } : {}));
 }
 
@@ -286,6 +294,7 @@ export function settleLocal(id: string) {
   const own = original.get(id);
   cameBack.delete(id);
   original.delete(id);
+  cameBackSeq.delete(id);
   if (own) set((s) => (s.data ? { data: { ...s.data, items: [...s.data.items.filter((i) => i.id !== id), own].sort(cmpSortKey) } } : {}));
 }
 

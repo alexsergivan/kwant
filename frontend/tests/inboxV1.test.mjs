@@ -234,6 +234,8 @@ test('Oleks 10:54: while it is checked again the item stays in Review, out of Ne
   inboxApi.verify = async () => {
     throw new InboxError(409, 'stale', 'stale', m.OLEKS_1054_PATHS, true);
   };
+  // The reload after the 409: the server holds it with `rechecking` (part A); the files stay on the local copy.
+  s.inboxSource.get = async () => ({ ...data, items: data.items.map((i) => (i.id === item.id ? { ...i, rechecking: true, one_tap: false, batchable: false } : i)) });
   await s.approveOne(data.items.find((i) => i.id === item.id));
   assert.equal(s.inboxStore.get().notice, null);
   s.select(item.id);
@@ -262,6 +264,26 @@ test('Oleks 10:54: while it is checked again the item stays in Review, out of Ne
   const after = s.inboxStore.get().data.items.find((i) => i.id === item.id);
   assert.equal(after.stale, null);
   assert.equal(after.verdict.id, 'v-1054-2');
+});
+
+test('a re-check whose fresh snapshot failed (old verdict id kept, no rechecking) ends "Checking again" on the next load (Juno part A)', async () => {
+  const item = clone(m.FIXTURE_OLEKS_1054);
+  const data = withItems(item);
+  inboxApi.verify = async () => {
+    throw new InboxError(409, 'stale', 'stale', m.OLEKS_1054_PATHS, true);
+  };
+  s.inboxSource.get = async () => ({ ...data, items: data.items.map((i) => (i.id === item.id ? { ...i, rechecking: true } : i)) });
+  await s.approveOne(data.items.find((i) => i.id === item.id));
+  await s.loadInbox();
+  assert.equal(s.inboxStore.get().data.items.find((i) => i.id === item.id).stale.rechecking, true, 'kept while the server says rechecking');
+  // The server released the hold: same verdict id, `rechecking` absent, still in Review.
+  s.inboxSource.get = async () => clone(data);
+  await s.loadInbox();
+  const after = s.inboxStore.get().data.items.find((i) => i.id === item.id);
+  assert.equal(after.verdict.id, item.verdict.id);
+  assert.ok(!after.stale, 'no local copy left');
+  assert.equal(after.group, 'to_review');
+  assert.equal(rowOf(wide(), item.id).querySelector('[data-row-rechecking]'), null);
 });
 
 test('rechecking from the server: no inline Approve on the row and not in Approve all (Rigel QA)', () => {
