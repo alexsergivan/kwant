@@ -76,7 +76,7 @@ const looksVisible = (text, node) => {
 
 // errors-said-once (Dec 7 2026): the copy table in mockup-kit/MESSAGES.md names kwant as the thing that was busy or
 // restarting, so the person knows it isn't their bot or their network. src/plainWords.ts is that table.
-const RULED_MSG = /\bkwant’s database was busy\b|\bkwant is restarting\b|\bkwant hit an error\b|\bkwant didn’t answer\b|\bkwant needs your access token\b|\bthe disk kwant runs on\b/g;
+const RULED_MSG = /\bkwant’s database was busy\b|\bkwant is restarting\b|\bkwant hit an error\b|\bkwant didn’t answer\b|\bkwant needs your access token\b|\bthe disk kwant runs on\b|\bkwant hasn’t come back\b/g;
 
 export function findBareWording() {
   const hits = [];
