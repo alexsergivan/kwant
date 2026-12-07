@@ -62,7 +62,7 @@ It's written in Rust (Tokio, Axum, SQLite) with a React web app embedded in the 
 - **Rules per bot.** Say what each bot is good for and what it should never get, and which sites its browser may open. Blocked sites always win.
 - **Loose ends and letters.** kwant reads your chats and, if you add them, an IMAP inbox and your GitHub issues and pull requests, read-only, and finds what you started and never finished. Photograph a bill or a form and it pulls out the sender, the ask and the deadline and drafts a reply. It never sends anything.
 - **Parallel Universe.** Compare up to three ways to deploy an app with local container tests and dated price estimates. Every number is tagged as verified, an estimate or speculation. No cloud account and no spending.
-- **No telemetry.** kwant sends nothing to us, and its interface loads nothing from other servers. The one download you don't set up yourself is the [Laya](#laya-model-router) router on first start: its Python packages and its model from PyPI and Hugging Face (`--no-laya` turns it off). Everything else goes only to the AI providers and services you add.
+- **No telemetry.** kwant sends nothing to us, and its interface loads nothing from other servers. The one download you don't set up yourself is the [Laya](#laya-model-router) router on first start: its Python packages and its model from PyPI and Hugging Face (`--no-laya` turns it off). Everything else goes only to the AI providers and services you add. One more thing leaves the machine: `kwnt serve` reads GitHub's public `latest.json` at start and every 6 hours, a plain request with `kwnt/<version>` as the user agent, to tell you an update exists. `KWNT_UPDATE_CHECK=off` turns it off.
 - **And more:** memory and skills per bot (you approve new skills), bots that propose hiring a teammate, import a bot from a Claude Code subagent, a SKILL.md, a character card or a JSON export, search across a space's chats, MCP tool servers, a shared browser for bots, saved passwords with an optional Bitwarden store, and Local or VM computer mode.
 
 See every feature, with screenshots, on [kwant.si/features](https://kwant.si/features).
@@ -170,6 +170,8 @@ More in the [quickstart](https://kwant.si/docs/quickstart), [install](https://kw
 ---
 
 ## New in 0.11
+
+<p align="center"><img src="docs/media/new-look-light-dark.webp" alt="The same kwant chat in Light and Dark, split on a diagonal: the sidebar with pixel buddies and their status rings, a table in the chat and a question card from Ben." width="960"></p>
 
 - **New in 0.11.0.** **A new look**: calmer colours, five text sizes, one kind of button and a Light theme. Theme starts on System, which follows your computer, so on a computer set to light kwant opens in Light; pick Dark, Light, Text size, Reduce motion and more in Settings › All spaces › Appearance. **Pixel buddies**: each bot is a small pixel buddy with a ring that shows what it's doing and one plain status line: Working, Waiting for you, Standing by, Done or Stuck. **A tidier sidebar**: Search, Needs you with one count, Pinned pages, Channels and Bots; each bot's row says what it's doing, each section has one +, and you drag the edge to resize it. **A Panel beside your chat**: on desktop, Panel (it replaces Bot browser) opens Browser, Terminal, Files and Side tasks next to the chat, and a chat with one bot also has Tools.
 - **New in 0.11.1.** **Rename a conversation** with the pencil next to its name.
