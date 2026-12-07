@@ -758,6 +758,7 @@ const AccountRow: React.FC<{
   return (
     <li
       data-account={p.kind}
+      data-profile-id={p.id}
       data-state={status.label}
       aria-labelledby={nameId}
       className={`rounded-lg border px-3 py-2.5 space-y-2 transition-colors ${
@@ -901,6 +902,7 @@ const AccountRow: React.FC<{
             // A key is optional on a custom server, unless its server just refused the one it has.
             className={p.custom?.status === 'key_rejected' || (!isCustom && !p.has_key) ? primaryBtn : quietBtn}
             aria-expanded={keyOpen}
+            data-key-button
           >
             <KeyRound size={11} aria-hidden="true" /> {p.has_key ? 'Replace key' : 'Add key'}
           </button>

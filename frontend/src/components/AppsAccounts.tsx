@@ -552,6 +552,9 @@ export interface AppsAccountsProps {
 const tidyList = (d: Partial<ConnectionsList> | null | undefined): ConnectionsList =>
   ({ ...(d && !Array.isArray(d) ? d : {}), connections: Array.isArray(d?.connections) ? d!.connections : [], catalog: Array.isArray(d?.catalog) ? d!.catalog : [] }) as ConnectionsList;
 
+/** An account whose key is replaced in its own card (Replace key): an API key, or a custom server's key. */
+export const hasReplaceableKey = (a: Pick<Profile, 'kind' | 'has_key'>): boolean => a.has_key && (a.kind === 'api_key' || a.kind === 'custom_api');
+
 type Load = { state: 'loading' } | { state: 'error'; text: string } | { state: 'token' } | { state: 'ok'; data: ConnectionsList };
 
 export const AppsAccounts: React.FC<AppsAccountsProps> = (p) => {
@@ -602,6 +605,13 @@ export const AppsAccounts: React.FC<AppsAccountsProps> = (p) => {
 
   // Opened at a section: scroll there once it's drawn.
   useEffect(() => {
+    // An account whose key needs replacing (a gave-up notice's Update key): its key is only in
+    // "Sign-ins and settings", so open that and land on the account's Replace key (#1798, QA 1).
+    const target = p.section === 'accounts' && p.focusAccount ? profiles?.find((a) => a.id === p.focusAccount) : undefined;
+    if (target && hasReplaceableKey(target)) {
+      openManageAt(target.id);
+      return;
+    }
     const row = p.focusAccount ? accountsRef.current?.querySelector<HTMLElement>(`[data-account="${CSS.escape(p.focusAccount)}"]`) : null;
     if (p.section === 'accounts' && row) {
       scrollInScroller(row, 'center');
@@ -661,6 +671,16 @@ export const AppsAccounts: React.FC<AppsAccountsProps> = (p) => {
       const card = engineCard ? manageRef.current?.querySelector<HTMLElement>(`[data-engine="${CSS.escape(engineCard)}"]`) : null;
       (card ?? manageRef.current)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       card?.querySelector<HTMLElement>('button:not([disabled]), a[href]')?.focus({ preventScroll: true });
+    });
+  };
+  /** Opens "Sign-ins and settings" at one account's card and focuses its key button (Replace key). */
+  const openManageAt = (profileId: string) => {
+    setManageOpen(true);
+    afterRender(() => {
+      const card = manageRef.current?.querySelector<HTMLElement>(`[data-profile-id="${CSS.escape(profileId)}"]`);
+      if (!card) return manageRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      scrollInScroller(card, 'center');
+      (card.querySelector<HTMLElement>('[data-key-button]:not([disabled])') ?? card.querySelector<HTMLElement>('button:not([disabled])'))?.focus({ preventScroll: true });
     });
   };
   const reloadAccounts = async () => {
