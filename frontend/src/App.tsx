@@ -107,6 +107,8 @@ import { setKnownBots } from './botLooks';
 import { clearMoods, moodOutput, moodTurnEnded, moodTurnStarted, restingUntil, setMoodNeedsYou, setMoodResting } from './kwantMood';
 import { noteSpaceBots } from './avatarLife';
 import { browserTabDoc, createTabSignal, needsYouCount } from './tabSignal';
+import { downSinceFlipped } from './browserOutage';
+import { setBrowserWaits } from './browserOutageStore';
 import { recentWork, teamMembersLeadFirst, type ChatHome } from './botHome';
 import { approvalsDiffers } from './components/Sidebar';
 import { botStatuses, busyLines } from './botStatus';
@@ -874,6 +876,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     return () => setOpenedAt((prev) => ({ ...prev, [readChat]: Date.now() }));
   }, [readChat]);
   const awayTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  // BR-03: each team's last `down_since` from sandbox_status, so only a flip refetches the away list.
+  const downSinceRef = useRef(new Map<string, string | null>());
   const refreshAwayCount = (delay = 0) => {
     clearTimeout(awayTimerRef.current);
     awayTimerRef.current = setTimeout(() => {
@@ -882,6 +886,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         setAwayCount(r.unseen.total);
         setAwayWaiting(r.unseen.waiting);
         setAwayItems(r.waiting);
+        setBrowserWaits(r.browser_waiting ?? []);
         setAwayDone({ failed: r.failed, finished: r.finished });
         const fresh = arrivalsRef.current.fromAway(r.waiting);
         setPill((prev) => pillPrune(prev, new Set(r.waiting.map((i) => `${i.kind}:${i.id}`))));
@@ -2148,6 +2153,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           case 'SandboxStatusChanged': {
             const teamId = event.data?.team_id;
             notifyBrowserPages(teamId);
+            // BR-03: the browser went down or answers again (`down_since` flipped): held stops move in or out of Needs you.
+            if (downSinceFlipped(downSinceRef.current, String(teamId ?? 'default'), event.data)) refreshAwayCount(300);
             const currentTid = activeSandboxIdRef.current;
             const k = currentKwantRef.current;
             const t = currentTeamRef.current;

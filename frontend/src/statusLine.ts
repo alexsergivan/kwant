@@ -2,7 +2,8 @@
 // in muted ink. This file is the pure part: the five kinds, their words, and the sidebar row's mapping from the lines
 // the row already has (busyLines, the attention ranks, the done line). No new numbers, no new facts: only words move.
 
-export type StatusKind = 'working' | 'waiting' | 'standing' | 'done' | 'stuck';
+// BR-03: `resting` is a bot whose run waits for its browser to answer again (kwant brings it back; nothing to do).
+export type StatusKind = 'working' | 'waiting' | 'standing' | 'done' | 'stuck' | 'resting';
 
 export const STATUS_WORD: Record<StatusKind, string> = {
   working: 'Working',
@@ -10,6 +11,7 @@ export const STATUS_WORD: Record<StatusKind, string> = {
   standing: 'Standing by',
   done: 'Done',
   stuck: 'Stuck',
+  resting: 'Waiting for the browser',
 };
 
 export interface StatusLineValue {

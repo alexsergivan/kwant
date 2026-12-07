@@ -2,6 +2,7 @@
 // one action that resolves it, and which open asks belong in the chat on screen (the "Needs you"
 // strip above the composer). Pure, so the node tests cover them without a DOM.
 import { awayTarget, type AwayItem } from './away';
+import { OUTAGE_STOPPED_HINT, stoppedByOutage } from './browserOutage';
 import { parseAttachments } from './attachments';
 import type { ChatMessage } from './components/ChatView';
 import { retryTargets, type RetryTarget } from './interruptions';
@@ -106,7 +107,9 @@ export const RESOLVES: ReadonlySet<AskAction> = new Set(['retry', 'continue', 'a
 const failed = (item: Pick<AwayItem, 'status'>) => item.status === 'failed' || item.status === 'interrupted' || item.status === 'error';
 
 /** The strip's kind word, the same words as the sidebar tooltip (design.md §2, §4). */
-export function askKind(item: Pick<AwayItem, 'kind' | 'status'>, action: AskAction | null): string {
+export function askKind(item: Pick<AwayItem, 'kind' | 'status'> & Partial<Pick<AwayItem, 'cause'>>, action: AskAction | null): string {
+  // BR-03: a run the browser outage stopped is "Stopped", never Stuck or Failed (it reaches the strip only once it's back).
+  if (stoppedByOutage(item)) return 'Stopped';
   switch (action) {
     case 'retry':
       return failed(item) ? 'Failed' : 'Stopped';
@@ -129,7 +132,9 @@ export function askKind(item: Pick<AwayItem, 'kind' | 'status'>, action: AskActi
 }
 
 /** The strip's hint under the line: what the button does, so pressing it is never a guess. */
-export function askHint(item: Pick<AwayItem, 'kind' | 'status'>, action: AskAction | null, bot: string, clearable = true): string {
+export function askHint(item: Pick<AwayItem, 'kind' | 'status'> & Partial<Pick<AwayItem, 'cause'>>, action: AskAction | null, bot: string, clearable = true): string {
+  // BR-03 (design 02): the browser is back and kwant didn't resume the run; Run again can work now.
+  if (action === 'run_again' && stoppedByOutage(item)) return OUTAGE_STOPPED_HINT;
   // No button and nothing to clear it with: it clears on its own once handled (Mira's fix 4).
   if (!action && !clearable) return `Write to ${bot} in the chat. This clears once it’s handled.`;
   // design.md §2 "no action", for a hand-off: the bot is asked again where the strip shows (its thread, else its chat).

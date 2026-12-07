@@ -160,6 +160,8 @@
 .kw-sl[data-kind='standing'] .kw-sl-icon, .kw-sl[data-kind='standing'] .kw-sl-word { color: var(--kw-muted, rgb(var(--kw-muted-rgb))); }
 .kw-sl[data-kind='done'] .kw-sl-icon, .kw-sl[data-kind='done'] .kw-sl-word { color: var(--kw-ok, rgb(var(--kw-ok-rgb))); }
 .kw-sl[data-kind='stuck'] .kw-sl-icon, .kw-sl[data-kind='stuck'] .kw-sl-word { color: var(--kw-bad, rgb(var(--kw-bad-rgb))); }
+/* BR-03: waiting for the browser: amber, calm, not live */
+.kw-sl[data-kind='resting'] .kw-sl-icon, .kw-sl[data-kind='resting'] .kw-sl-word { color: var(--kw-warn, rgb(var(--kw-warn-rgb))); }
 :root[data-theme='light'] .kw-sl-detail,
 :root[data-theme='light'] .kw-sl[data-kind='standing'] .kw-sl-icon,
 :root[data-theme='light'] .kw-sl[data-kind='standing'] .kw-sl-word { color: var(--kw-muted, rgb(var(--kw-muted-rgb))); }
@@ -167,6 +169,7 @@
 :root[data-theme='light'] .kw-sl[data-kind='waiting'] .kw-sl-icon, :root[data-theme='light'] .kw-sl[data-kind='waiting'] .kw-sl-word { color: var(--kw-warn, rgb(var(--kw-warn-rgb))); }
 :root[data-theme='light'] .kw-sl[data-kind='done'] .kw-sl-icon, :root[data-theme='light'] .kw-sl[data-kind='done'] .kw-sl-word { color: var(--kw-ok, rgb(var(--kw-ok-rgb))); }
 :root[data-theme='light'] .kw-sl[data-kind='stuck'] .kw-sl-icon, :root[data-theme='light'] .kw-sl[data-kind='stuck'] .kw-sl-word { color: var(--kw-bad, rgb(var(--kw-bad-rgb))); }
+:root[data-theme='light'] .kw-sl[data-kind='resting'] .kw-sl-icon, :root[data-theme='light'] .kw-sl[data-kind='resting'] .kw-sl-word { color: var(--kw-warn, rgb(var(--kw-warn-rgb))); }
 @keyframes kw-sl-spin { to { transform: rotate(360deg); } }
 .kw-sl[data-kind='working'] .kw-sl-icon { animation: kw-sl-spin 1.2s linear infinite; }
 @media (prefers-reduced-motion: reduce) { .kw-sl .kw-sl-icon { animation: none !important; } }
