@@ -496,6 +496,9 @@ pub fn person_only(method: &Method, path: &str) -> bool {
         // A bot's lessons (its failures and the person's send-backs): the person reads them; bots
         // never read their own record, any method
         ["", "api", "kwants", _, "lessons", ..] => true,
+        // cb1: a bot's tidy runs (each holds a copy of its notes), tidy now and Undo are the
+        // person's; a bot never tidies or un-tidies itself through the API
+        ["", "api", "kwants", _, "memory-tidy", ..] => true,
         // A note written here is saved as the person's ("written by the person"), for any bot:
         // bots keep their own notes with the memory tools
         ["", "api", "kwants", _, "memories", ..] => *method != Method::GET && *method != Method::HEAD,
@@ -1185,6 +1188,10 @@ mod tests {
         assert!(person_only(&Method::HEAD, "/api/kwants/k1/lessons"));
         assert!(person_only(&post, "/api/kwants/k1/lessons"));
         assert!(person_only(&del, "/api/kwants/k1/lessons/x"));
+        assert!(person_only(&get, "/api/kwants/k1/memory-tidy"));
+        assert!(person_only(&Method::HEAD, "/api/kwants/k1/memory-tidy"));
+        assert!(person_only(&post, "/api/kwants/k1/memory-tidy/run"));
+        assert!(person_only(&post, "/api/kwants/k1/memory-tidy/mt_1/undo"));
         assert!(!person_only(&get, "/api/kwants/k1/memories"));
         assert!(person_only(&post, "/api/skills/foundry/k1~release/draft"));
         assert!(person_only(&get, "/api/skills/s1/foundry"));

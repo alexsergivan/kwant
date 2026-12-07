@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Added
+- A bot with 60 or more memories tidies them overnight while it's idle: one quiet call to its own engine merges duplicates and removes finished one-offs, never touches pinned notes or yours, turns notes that disagree into a dispute for you to settle, keeps a list of every change, and lets you undo the whole tidy. Turn it off with the `memory_tidy` setting
+
 ## [Mac 0.11.2] - 2026-12-06
 
 kwant 0.11.2: local Mistral and Gemma models in team chats.

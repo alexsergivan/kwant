@@ -76,6 +76,7 @@ pub mod last_ran_on;
 pub mod framework_changes;
 pub mod frameworks;
 pub mod bot_email;
+pub mod memory_tidy;
 
 /// What a space's #general says about itself. New channels only: stored descriptions keep their text.
 pub const GENERAL_DESCRIPTION: &str = "Everyone in this space. The best fit answers.";
@@ -353,6 +354,10 @@ impl Database {
         db.migrate_project_maps().await?;
         // bot-email-phase1: bot email (add-only, no foreign key; down: `bot_email::BOT_EMAIL_DOWN`)
         db.migrate_bot_email().await?;
+        // cb1 memory tidy: each tidy's snapshot and change list (add-only, no foreign key; down:
+        // `memory_tidy::MEMORY_TIDY_DOWN`). After every step that can rebuild `kwants`, which
+        // would drop its bot-gone trigger
+        db.migrate_memory_tidy().await?;
         db.pool.close().await;
 
         // Said out loud rather than left to sqlx's default: every writer, a goal proposal

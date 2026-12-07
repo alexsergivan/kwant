@@ -488,6 +488,77 @@ async fn settle(conn: &mut SqliteConnection) -> Result<u64, sqlx::Error> {
     Ok(res.rows_affected())
 }
 
+/// [`Database::open_dispute`] inside the caller's write transaction (the memory tidy opens its
+/// disputes in the same transaction that applies its plan). The new dispute's id; `None` when
+/// nothing opened, and then nothing was written.
+pub(super) async fn open_dispute_in(conn: &mut SqliteConnection, a: &str, b: &str, cause: &str, actor: &str) -> Result<Option<String>, sqlx::Error> {
+    if a == b {
+        return Ok(None);
+    }
+    let (a, b) = if a < b { (a, b) } else { (b, a) };
+    let (live,): (i64,) = sqlx::query_as(&format!(
+        "SELECT COUNT(DISTINCT f.space_id) * 10 + COUNT(*) FROM knowledge_facts f WHERE f.id IN (?, ?) AND {IN_FORCE}"
+    ))
+    .bind(a)
+    .bind(b)
+    .fetch_one(&mut *conn)
+    .await?;
+    // Both in force (2) and in one space (10)
+    if live != 12 {
+        return Ok(None);
+    }
+    let id = format!("fd_{}", uuid::Uuid::new_v4().simple());
+    let at = now();
+    let res = sqlx::query(
+        "INSERT OR IGNORE INTO fact_disputes (id, fact_a, fact_b, cause, status, created_at) VALUES (?, ?, ?, ?, 'open', ?)",
+    )
+    .bind(&id)
+    .bind(a)
+    .bind(b)
+    .bind(cause)
+    .bind(&at)
+    .execute(&mut *conn)
+    .await?;
+    if res.rows_affected() == 0 {
+        return Ok(None);
+    }
+    for side in [a, b] {
+        sqlx::query(
+            "UPDATE knowledge_facts SET status = 'disputed', updated_at = ? \
+             WHERE id = ? AND status IN ('proposed', 'accepted') AND decided_by IS NOT 'person'",
+        )
+        .bind(&at)
+        .bind(side)
+        .execute(&mut *conn)
+        .await?;
+        event(conn, side, "disputed", actor, Some(&id)).await?;
+    }
+    Ok(Some(id))
+}
+
+/// Dismisses dispute `id` if it is still open, inside the caller's transaction (the memory tidy's
+/// Undo takes back the disputes its run opened): both sides go back to where they were, like the
+/// person's "Not a conflict". True when this call dismissed it.
+pub(super) async fn dismiss_dispute_in(conn: &mut SqliteConnection, id: &str, actor: &str) -> Result<bool, sqlx::Error> {
+    let at = now();
+    let res = sqlx::query("UPDATE fact_disputes SET status = 'dismissed', resolved_by = 'person', resolved_at = ? WHERE id = ? AND status = 'open'")
+        .bind(&at)
+        .bind(id)
+        .execute(&mut *conn)
+        .await?;
+    if res.rows_affected() == 0 {
+        return Ok(false);
+    }
+    let sides: Option<(String, String)> = sqlx::query_as("SELECT fact_a, fact_b FROM fact_disputes WHERE id = ?").bind(id).fetch_optional(&mut *conn).await?;
+    if let Some((a, b)) = sides {
+        for side in [&a, &b] {
+            event(conn, side, "dispute_dismissed", actor, Some(id)).await?;
+        }
+    }
+    restore(conn).await?;
+    Ok(true)
+}
+
 impl Database {
     pub(super) async fn migrate_truth_ledger(&self) -> Result<(), DbError> {
         for stmt in TABLES {
@@ -732,50 +803,11 @@ impl Database {
     /// one (a dismissed pair is never raised again). Both sides go `disputed`, except a fact the
     /// person decided, which keeps its status until the person looks. `None` when nothing opened.
     pub async fn open_dispute(&self, a: &str, b: &str, cause: &str, actor: &str) -> Result<Option<Dispute>, DbError> {
-        if a == b {
-            return Ok(None);
-        }
-        let (a, b) = if a < b { (a, b) } else { (b, a) };
         let mut tx = self.begin_write().await?;
-        let (live,): (i64,) = sqlx::query_as(&format!(
-            "SELECT COUNT(DISTINCT f.space_id) * 10 + COUNT(*) FROM knowledge_facts f WHERE f.id IN (?, ?) AND {IN_FORCE}"
-        ))
-        .bind(a)
-        .bind(b)
-        .fetch_one(&mut *tx)
-        .await?;
-        // Both in force (2) and in one space (10)
-        if live != 12 {
+        let Some(id) = open_dispute_in(&mut tx, a, b, cause, actor).await? else {
             tx.rollback().await?;
             return Ok(None);
-        }
-        let id = format!("fd_{}", uuid::Uuid::new_v4().simple());
-        let at = now();
-        let res = sqlx::query(
-            "INSERT OR IGNORE INTO fact_disputes (id, fact_a, fact_b, cause, status, created_at) VALUES (?, ?, ?, ?, 'open', ?)",
-        )
-        .bind(&id)
-        .bind(a)
-        .bind(b)
-        .bind(cause)
-        .bind(&at)
-        .execute(&mut *tx)
-        .await?;
-        if res.rows_affected() == 0 {
-            tx.rollback().await?;
-            return Ok(None);
-        }
-        for side in [a, b] {
-            sqlx::query(
-                "UPDATE knowledge_facts SET status = 'disputed', updated_at = ? \
-                 WHERE id = ? AND status IN ('proposed', 'accepted') AND decided_by IS NOT 'person'",
-            )
-            .bind(&at)
-            .bind(side)
-            .execute(&mut *tx)
-            .await?;
-            event(&mut tx, side, "disputed", actor, Some(&id)).await?;
-        }
+        };
         tx.commit().await?;
         Ok(sqlx::query_as::<_, Dispute>("SELECT * FROM fact_disputes WHERE id = ?").bind(&id).fetch_optional(&self.pool).await?)
     }

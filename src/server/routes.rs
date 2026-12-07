@@ -5819,6 +5819,8 @@ pub struct SettingsResponse {
     pub autofix: String,
     /// Lessons from a bot's earlier tasks in its brief and turns: `on` (the default) or `off`.
     pub lessons: String,
+    /// cb1: an idle bot with many notes tidies them once a night: `on` (the default) or `off`.
+    pub memory_tidy: String,
     /// Share of a task's budget its AutoFix retries may spend (0–100).
     pub recovery_budget_pct: i64,
     /// Flight School: on by default; tiers are enforced for task turns (see `super::missions::flight_school`).
@@ -5909,6 +5911,7 @@ pub struct SaveSettingsPayload {
     pub checkpoint_keep: Option<i64>,
     pub autofix: Option<String>,
     pub lessons: Option<String>,
+    pub memory_tidy: Option<String>,
     pub recovery_budget_pct: Option<i64>,
     pub flight_school: Option<bool>,
     pub flight_school_new_bot_tier: Option<String>,
@@ -5991,6 +5994,7 @@ pub async fn get_settings(State(state): State<AppState>) -> Result<Json<Settings
         checkpoint_keep: super::missions::checkpoints::keep(&state).await,
         autofix: super::missions::autofix::mode(&state).await.into(),
         lessons: super::missions::lessons::mode(&state).await.into(),
+        memory_tidy: super::memory_tidy::mode(&state).await.into(),
         recovery_budget_pct: super::missions::autofix::recovery_pct(&state).await,
         flight_school: super::missions::flight_school::enabled(&state.db).await,
         flight_school_new_bot_tier: super::missions::flight_school::new_bot_tier(&state.db).await.into(),
@@ -6080,6 +6084,9 @@ pub async fn save_settings(
         return bad(e);
     }
     if let Some(e) = super::missions::lessons::settings_error(payload.lessons.as_deref()) {
+        return bad(e);
+    }
+    if let Some(e) = super::memory_tidy::settings_error(payload.memory_tidy.as_deref()) {
         return bad(e);
     }
     if let Some(e) = super::missions::flight_school::settings_error(payload.flight_school_new_bot_tier.as_deref()) {
@@ -6274,6 +6281,9 @@ pub async fn save_settings(
     }
     if let Some(m) = &payload.lessons {
         let _ = state.db.set_setting(super::missions::lessons::SETTING, m).await;
+    }
+    if let Some(m) = &payload.memory_tidy {
+        let _ = state.db.set_setting(super::memory_tidy::SETTING, m).await;
     }
     if let Some(m) = &payload.autofix {
         let _ = state.db.set_setting(super::missions::autofix::SETTING, m).await;

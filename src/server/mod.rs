@@ -21,6 +21,7 @@ pub mod search_extra;
 pub mod mention_push;
 pub mod tool_words;
 pub mod memory_recall;
+pub mod memory_tidy;
 pub mod fresh_eyes;
 pub mod goals_remediation;
 pub mod model_usage;
@@ -571,6 +572,9 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/search/extra", get(search_extra::search_extra))
         .route("/api/kwants/:id/memories", get(continuity::list_memories).post(continuity::add_memory))
         .route("/api/kwants/:id/lessons", get(missions::lessons::get_lessons))
+        .route("/api/kwants/:id/memory-tidy", get(memory_tidy::get_runs))
+        .route("/api/kwants/:id/memory-tidy/run", post(memory_tidy::run_now))
+        .route("/api/kwants/:id/memory-tidy/:run_id/undo", post(memory_tidy::undo))
         .route("/api/kwants/:id/model-usage", get(model_usage::get_usage))
         .route("/api/usage/daily", get(model_usage::get_daily))
         .route("/api/usage/today", get(spend_stop::get_today))
