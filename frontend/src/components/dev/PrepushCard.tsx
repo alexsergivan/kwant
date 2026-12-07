@@ -52,7 +52,7 @@ import {
 const BTN =
   'inline-flex items-center justify-center gap-1.5 rounded-lg px-3 text-meta font-medium transition-colors min-h-11 sm:min-h-[32px] max-sm:w-full outline-none focus-visible:ring-2 focus-visible:ring-sky-400 focus-visible:ring-offset-2 focus-visible:ring-offset-zinc-900 disabled:cursor-not-allowed disabled:opacity-50';
 const PLAIN = `${BTN} border border-hairline-strong bg-zinc-800 text-zinc-200 hover:bg-zinc-700`;
-const PRIMARY = `${BTN} text-ink`;
+const PRIMARY = `${BTN} text-on-accent`;
 const AMBER = `${BTN} bg-warn-soft text-warn shadow-sm hover:bg-warn/25`;
 const AMBER_OUTLINE = `${BTN} border border-warn/60 bg-transparent text-warn hover:bg-warn/10`;
 const LINK = 'inline-flex items-center gap-0.5 rounded px-1 text-meta font-medium text-accent outline-none hover:underline focus-visible:ring-2 focus-visible:ring-sky-400 min-h-11 sm:min-h-0';

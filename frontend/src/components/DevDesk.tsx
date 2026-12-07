@@ -152,8 +152,15 @@ export const firstPolling = (dev: DevModeState | null, landedCount: number): boo
 // The sidebar row
 
 /** The Dev desk's load failure in plain words (errors-once IR-05). */
-export function loadPlain(error: string, status?: number | null): PlainError {
-  return plainError({ message: error, status: status ?? undefined }, { what: 'load the Dev desk' });
+/** errors-once IR-05 / Mira S1: a restart reloads by itself every 5 s, at most 12 times (a minute). */
+export const RESTART_TRY_MS = 5000;
+export const RESTART_TRIES = 12;
+
+/** The load block's words. `gaveUp`: a restart has run out of tries, so it turns red with its one Try again. */
+export function loadPlain(error: string, status?: number | null, gaveUp = false): PlainError {
+  const p = plainError({ message: error, status: status ?? undefined }, { what: 'load the Dev desk' });
+  if (!gaveUp || p.kind !== 'restarting') return p;
+  return { ...p, tone: 'bad', head: 'kwant hasn’t come back yet.', why: 'It’s been over a minute. Try again, or check the server.', retry: true, raw: p.raw ?? error };
 }
 
 export const DevDeskRow: React.FC<{ spaceId: string; active: boolean; onOpen: () => void; className?: string; teams?: DevTeamRef[] }> = ({ spaceId, active, onOpen, className, teams }) => {
@@ -285,10 +292,19 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
   const desk = useDesk(spaceId, true, repo);
   // errors-once IR-05: "kwant is restarting" promises it comes back by itself, so while the page is open it tries again
   // every 5 s on its own; the block has no button then.
-  const restarting = !!desk.error && !desk.loading && loadPlain(desk.error, desk.errorStatus).kind === 'restarting';
+  // Mira S1: at most RESTART_TRIES tries (a minute); then the block turns red with its one Try again and the timer stops.
+  const [restartTries, setRestartTries] = useState(0);
+  useEffect(() => {
+    if (!desk.error) setRestartTries(0);
+  }, [desk.error]);
+  const gaveUp = restartTries >= RESTART_TRIES;
+  const restarting = !!desk.error && !desk.loading && !gaveUp && loadPlain(desk.error, desk.errorStatus).kind === 'restarting';
   useEffect(() => {
     if (!restarting) return undefined;
-    const t = window.setTimeout(() => void deskStore.load(spaceId, repo), 5000);
+    const t = window.setTimeout(() => {
+      setRestartTries((n) => n + 1);
+      void deskStore.load(spaceId, repo);
+    }, RESTART_TRY_MS);
     return () => window.clearTimeout(t);
   }, [restarting, desk, spaceId, repo]);
   const repoLabel = useCallback((key: string | null, name?: string | null) => cardRepoLabel(dev, key, name), [dev]);
@@ -555,17 +571,20 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
             Checked {checkedLabel(desk.checkedAt)}
           </span>
         )}
-        <button
-          type="button"
-          onClick={() => void (tab === 'worktrees' ? worktreeStore.load(spaceId) : tab === 'building' ? reloadBuilding() : tab === 'map' ? mapStore.load(spaceId, mapRepo) : deskStore.load(spaceId, repo))}
-          disabled={tab === 'worktrees' ? wt.loading : tab === 'building' ? building.loading : tab === 'map' ? mapData.loading : desk.loading}
-          aria-label="Refresh"
-          data-dev-refresh
-          className="kw-btn-ghost shrink-0 max-sm:w-11 max-sm:h-11 max-sm:px-0 disabled:opacity-60"
-        >
-          <RefreshCw size={14} className={(tab === 'worktrees' ? wt.loading : tab === 'building' ? building.loading : tab === 'map' ? mapData.loading : desk.loading) ? 'animate-spin motion-reduce:animate-none' : ''} aria-hidden="true" />
-          <span className="hidden sm:inline">Refresh</span>
-        </button>
+        {/* Mira M1: while the desk's load block shows, its Try again is the one retry, so the header has no Refresh. */}
+        {!(desk.error && tab !== 'worktrees' && tab !== 'building' && tab !== 'map') && (
+          <button
+            type="button"
+            onClick={() => void (tab === 'worktrees' ? worktreeStore.load(spaceId) : tab === 'building' ? reloadBuilding() : tab === 'map' ? mapStore.load(spaceId, mapRepo) : deskStore.load(spaceId, repo))}
+            disabled={tab === 'worktrees' ? wt.loading : tab === 'building' ? building.loading : tab === 'map' ? mapData.loading : desk.loading}
+            aria-label="Refresh"
+            data-dev-refresh
+            className="kw-btn-ghost shrink-0 max-sm:w-11 max-sm:h-11 max-sm:px-0 disabled:opacity-60"
+          >
+            <RefreshCw size={14} className={(tab === 'worktrees' ? wt.loading : tab === 'building' ? building.loading : tab === 'map' ? mapData.loading : desk.loading) ? 'animate-spin motion-reduce:animate-none' : ''} aria-hidden="true" />
+            <span className="hidden sm:inline">Refresh</span>
+          </button>
+        )}
       </div>
       <DevStatusLine
         spaceId={spaceId}
@@ -643,7 +662,7 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
             <div className="space-y-2" data-dev-desk-problem>
               {desk.error && (
                 <PlainMessage
-                  error={loadPlain(desk.error, desk.errorStatus)}
+                  error={loadPlain(desk.error, desk.errorStatus, gaveUp)}
                   problem="devdesk-load"
                   retry={{ label: 'Try again', busy: desk.loading, busyLabel: 'Loading…', onClick: () => void deskStore.load(spaceId, repo) }}
                 />
