@@ -2603,7 +2603,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   };
   /** A failure toast in plain words (plainWords.ts); the raw server text never shows in a toast. */
   const failToast = (err: unknown, ctx: PlainContext, key: string) => {
-    const p = plainError(err, ctx);
+    const p = plainError(err, { ...ctx, surface: 'toast' });
+    if (p.raw) console.warn(`[${key}]`, p.raw);
     pushToast(p.head, p.why, p.tone, key);
   };
 

@@ -25,7 +25,7 @@ export interface Toast {
   action?: ToastAction;
   /** Icon and colour: bad (failed), warn (kwant is handling it / needs you), info, ok (done), news (from a bot or another space). */
   tone?: ToastTone;
-  /** The problem key; the same key never stacks twice. Default: tone + title + detail. */
+  /** The problem key; the same key never stacks twice. Default: position + tone + title + detail + action label. */
   key?: string;
   /** top: news from other spaces (never covers the open space's notices or the composer); bottom: the rest. */
   position?: 'top' | 'bottom';
@@ -43,8 +43,8 @@ let nextId = 0;
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((l) => l());
 
-export const toastKeyOf = (t: Pick<Toast, 'key' | 'tone' | 'title' | 'detail' | 'position'>): string =>
-  t.key ?? `${t.position ?? 'bottom'}|${t.tone ?? 'info'}|${t.title}|${t.detail ?? ''}`;
+export const toastKeyOf = (t: Pick<Toast, 'key' | 'tone' | 'title' | 'detail' | 'position' | 'action'>): string =>
+  t.key ?? `${t.position ?? 'bottom'}|${t.tone ?? 'info'}|${t.title}|${t.detail ?? ''}|${t.action?.label ?? ''}`;
 
 /** Shows a toast, or updates the one with the same problem key in place. Returns its id. */
 export function showToast(input: ToastInput): number {
