@@ -39,8 +39,9 @@ const strip = (asks) => {
 };
 
 test("Oleks's case: the box points at the card and doesn't repeat the hold", () => {
-  const [a] = m.markHolds([ask()], [card()]);
-  assert.deepEqual(a.prepush_hold, { card: CARD, branch: BRANCH });
+  // With #1822 the card shows this as P7: a check couldn't run (failed), with Run the checks again and Push anyway…
+  const [a] = m.markHolds([ask()], [card({ status: 'failed' })]);
+  assert.deepEqual(a.prepush_hold, { card: CARD, branch: BRANCH, choices: 'recheck' });
   const d = strip([a]);
   const box = d.querySelector('[data-needs-you-strip]');
   const text = box.textContent;
@@ -70,7 +71,7 @@ test('a failed card (P7, a check that couldn’t run) is a hold too; a clear, pu
 
 test('only the same bot’s card, named by id or branch; a bare "pre-push" only when there is one held card', () => {
   assert.equal(m.prepushHoldFor(ask(), [card({ kwant_id: 'lin' })]), null);
-  assert.deepEqual(m.prepushHoldFor(ask({ title: `Blocked: ${BRANCH} won't push.`, summary: '' }), [card({ id: 'pp_other' })]), { card: 'pp_other', branch: BRANCH });
+  assert.deepEqual(m.prepushHoldFor(ask({ title: `Blocked: ${BRANCH} won't push.`, summary: '' }), [card({ id: 'pp_other' })]), { card: 'pp_other', branch: BRANCH, choices: null });
   const bare = ask({ title: 'Blocked: the pre-push check holds my push.', summary: '' });
   assert.ok(m.prepushHoldFor(bare, [card()]));
   assert.equal(m.prepushHoldFor(bare, [card(), card({ id: 'pp_2', branch: 'feat/other' })]), null);
@@ -85,7 +86,14 @@ test('only the same bot’s card, named by id or branch; a bare "pre-push" only 
 test('the app marks the strip’s asks from the pre-push cards and opens the card for Open the check', () => {
   const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
   assert.match(app, /const asks = markHolds\(asksHere\(\[\.\.\.awayItems, \.\.\.awayFailed\.filter\(isHandOff\)\], askHere\), devOn \? prepush\.cards : \[\]\);/);
-  assert.match(app, /if \(action === 'check'\) \{\s*const card = prepush\.cards\.find\(\(c\) => c\.id === item\.prepush_hold\?\.card\);[\s\S]{0,120}return openPrepush\(card\);/);
+  assert.match(app, /if \(action === 'check'\) \{\s*const card = prepush\.cards\.find\(\(c\) => c\.id === item\.prepush_hold\?\.card\);[\s\S]{0,900}if \(!here\) return openPrepush\(card\);\s*jumpToCard\(card\.id\);\s*if \(keyboard\) here\.focus\(\{ preventScroll: true \}\);/);
+  // Mira fix 2: only a keyboard start moves focus, and it goes to the card root (never its buttons).
+  assert.match(app, /const keyboard = from instanceof HTMLElement && from\.matches\(':focus-visible'\);/);
+  const thread = readFileSync(new URL('../src/components/dev/PrepushThread.tsx', import.meta.url), 'utf8');
+  assert.match(thread, /tabIndex=\{-1\}/);
+  assert.match(thread, /focus-visible:ring-2/);
+  assert.equal((readFileSync(new URL('../src/components/dev/PrepushCard.tsx', import.meta.url), 'utf8').match(/data-prepush-actions/g) ?? []).length, 4);
+  assert.match(app, /stripHoldCard=\{stripHoldCard\}/);
 });
 
 test('the sidebar row says "Push on hold", and its tooltip line is the pointer, not the bot’s sentence', () => {
@@ -96,4 +104,47 @@ test('the sidebar row says "Push on hold", and its tooltip line is the pointer, 
   assert.equal(m.askKind(row.item, m.askAction(row.item)), 'Push on hold');
   const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
   assert.match(app, /needs: needsYouRows\(markHolds\(awayItems, devOn \? prepush\.cards : \[\]\), needsYouByKwant,/);
+});
+
+// Round 2 (Mira's design check at f664dd7b, Rigel's F1).
+test('Rigel F1: a branch counts only as a whole name in a line about a push', () => {
+  const main = card({ branch: 'main' });
+  // "remains" holds "main", and there is no push in it: the real question stays.
+  assert.equal(m.prepushHoldFor(ask({ title: 'Blocked: how much budget remains for the launch?', summary: '' }), [main]), null);
+  assert.equal(m.prepushHoldFor(ask({ title: 'Blocked: the main question is the price.', summary: '' }), [main]), null);
+  assert.ok(m.prepushHoldFor(ask({ title: 'Blocked: the push of main is held.', summary: '' }), [main]));
+  // feat/x is not feat/x-2.
+  assert.equal(m.namesBranch('Blocked: the push of feat/x-2 waits.', 'feat/x'), false);
+  assert.equal(m.namesBranch('Blocked: the push of feat/x waits.', 'feat/x'), true);
+  assert.equal(m.namesBranch(`Blocked: the push of ${BRANCH}.`, BRANCH), true);
+  // A card id still matches on its own.
+  assert.ok(m.prepushHoldFor(ask({ title: `held by ${CARD}`, summary: '' }), [card()]));
+});
+
+test('Mira fix 3: the hint names only the buttons the held card shows', () => {
+  const hint = (c) => {
+    const [a] = m.markHolds([ask()], [c]);
+    return m.askHint(a, m.askAction(a), 'Quant');
+  };
+  assert.equal(hint(card({ status: 'blocked', needs_you: false })), 'Choose on its check card.'); // P3: Push anyway… only
+  assert.equal(hint(card({ status: 'failed', needs_you: false })), 'Choose on its check card: run the checks again, or push anyway.'); // P7
+  assert.equal(hint(card({ status: 'failed', needs_you: true })), 'Choose on its check card: run the checks again, or push anyway.'); // P4 failed
+  assert.equal(hint(card({ status: 'blocked', needs_you: true })), 'Choose on its check card: ask Quant to try again, or push anyway.'); // P4 blocked
+  const doc = strip(m.markHolds([ask()], [card({ status: 'blocked', needs_you: false })]));
+  assert.match(doc.body.textContent, /Choose on its check card\./);
+  assert.doesNotMatch(doc.body.textContent, /run the checks again/);
+});
+
+test('Mira fix 1: the strip steps aside while the held card’s buttons are on screen or followed, only for a lone hold', () => {
+  const [held] = m.markHolds([ask()], [card()]);
+  assert.equal(m.onlyHeldPush([held]), CARD);
+  assert.equal(m.onlyHeldPush([held, ask({ id: 'w2', title: 'Blocked: which colour?', summary: '' })]), null);
+  assert.equal(m.onlyHeldPush([ask()]), null);
+  const base = { strip: true, onlyApproval: false, cardInView: false, followingCard: false, onlyHold: true };
+  assert.equal(m.stripStepsAside({ ...base, holdInView: true }), true);
+  assert.equal(m.stripStepsAside({ ...base, followingHold: true }), true);
+  assert.equal(m.stripStepsAside({ ...base }), false); // scrolled away: the box is back
+  assert.equal(m.stripStepsAside({ ...base, onlyHold: false, holdInView: true }), false); // a second ask keeps it
+  // The approval rule is unchanged.
+  assert.equal(m.stripStepsAside({ strip: true, onlyApproval: true, cardInView: true, followingCard: false }), true);
 });

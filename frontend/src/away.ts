@@ -61,7 +61,7 @@ export interface AwayItem {
    * errors-said-once B3, set by the app (never by the server): the pre-push card in this chat that already
    * shows the hold this ask is about. The Needs-you strip then points at that card instead of repeating it.
    */
-  prepush_hold?: { card: string; branch: string } | null;
+  prepush_hold?: { card: string; branch: string; choices?: 'recheck' | 'ask_bot' | null } | null;
   /** 0.9.5, connection items only (Inbox): a sign-in only the person can redo, and its fix button. */
   connection?: string;
   /** "sign_in" or "reconnect" (an app to connect again); older servers may leave it out. */
