@@ -3245,6 +3245,15 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             assert!(why.contains("didn't say which tools it had"), "{why}");
         }
 
+        /// review-runs-elsewhere: a no-tools claude that died with no output is a failed turn
+        /// (retried by its caller), not an engine that can't run with no tools.
+        #[tokio::test]
+        async fn no_tools_claude_that_dies_silently_is_a_failed_turn_not_a_refusal() {
+            let fake = Fake::new("claude", "exit 3");
+            let why = execution_error(fake.run(turn(true)).await);
+            assert!(why.contains("exited with status 3 and no output") && !why.contains("run with no tools"), "{why}");
+        }
+
         /// A fake codex: `mcp list --json` lists one user server; `exec` records its arguments,
         /// writes `reply` to its `-o` file and runs `body`.
         fn fake_codex(body: &str) -> Fake {
