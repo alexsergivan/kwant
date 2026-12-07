@@ -183,9 +183,11 @@ fn is_app_handoff(value: &str) -> bool {
 const M8_SENTENCE: &str = "It tried to open a phone, text or email app.";
 
 /// A JS string or template literal's text with its escapes resolved (`\x6d`, `\u006d`,
-/// `\u{6d}`, `\m`, a line continuation), so `'s\x6ds:1'` reads as `sms:1` for the scheme checks.
-/// Returns the input untouched when it has no backslash. An escape that doesn't decode is kept
-/// as written.
+/// `\u{6d}`, a legacy octal `\155`, `\m`, a line continuation), so `'s\x6ds:1'` and
+/// `'\163ms:1'` read as `sms:1` for the scheme checks. An octal escape takes up to three digits
+/// while the value stays at most `\377`, as a browser reads it (`\477` is `'` then `7`; `\0` is
+/// NUL; `\8` and `\9` are just the digit). Returns the input untouched when it has no backslash.
+/// An escape that doesn't decode is kept as written.
 fn js_unescape(lit: &str) -> std::borrow::Cow<'_, str> {
     if !lit.contains('\\') {
         return std::borrow::Cow::Borrowed(lit);
@@ -239,6 +241,20 @@ fn js_unescape(lit: &str) -> std::borrow::Cow<'_, str> {
             'n' => out.push('\n'),
             'r' => out.push('\r'),
             't' => out.push('\t'),
+            '0'..='7' => {
+                let mut code = e as u32 - '0' as u32;
+                for _ in 0..2 {
+                    match chars.peek().and_then(|d| d.to_digit(8)) {
+                        Some(d) if code * 8 + d <= 0o377 => {
+                            code = code * 8 + d;
+                            chars.next();
+                        }
+                        _ => break,
+                    }
+                }
+                // Every value up to 0o377 is a valid char.
+                out.extend(char::from_u32(code));
+            }
             '\n' | '\u{2028}' | '\u{2029}' => {}
             '\r' => {
                 chars.next_if_eq(&'\n');
