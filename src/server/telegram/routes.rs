@@ -23,6 +23,29 @@ fn fail(status: StatusCode, code: &str, message: &str) -> Response {
     (status, Json(json!({"error": {"code": code, "message": message}}))).into_response()
 }
 
+/// What a failed token check tells the person: what happened, and what to do about it.
+pub(super) fn token_check_failed(e: api::TgError) -> Response {
+    match e {
+        api::TgError::Unauthorized => fail(StatusCode::BAD_REQUEST, "token_rejected", "Telegram didn't accept that token. Check it: copy the whole token again from BotFather."),
+        api::TgError::TooMany { retry_after } => {
+            fail(StatusCode::TOO_MANY_REQUESTS, "rate_limited", &format!("Telegram asked kwant to slow down. Try again in {}.", wait_text(retry_after)))
+        }
+        api::TgError::Network => fail(StatusCode::BAD_GATEWAY, "telegram_unreachable", "kwant couldn't reach Telegram. Check this computer's connection, then try again."),
+        // Telegram answered, but with an error of its own: the token and the connection are fine
+        _ => fail(StatusCode::BAD_GATEWAY, "telegram_error", "Telegram couldn't check the token just now. Try again in a few minutes."),
+    }
+}
+
+/// "1 second", "30 seconds", "2 minutes": Telegram's `retry_after`, rounded up to whole minutes from one minute on.
+fn wait_text(secs: u64) -> String {
+    match secs {
+        0 | 1 => "1 second".into(),
+        2..=59 => format!("{secs} seconds"),
+        60 => "1 minute".into(),
+        _ => format!("{} minutes", secs.div_ceil(60)),
+    }
+}
+
 fn vault_error(e: StoreError) -> Response {
     match e {
         StoreError::Locked => fail(StatusCode::LOCKED, "vault_locked", "Unlock your saved passwords first, then try again."),
@@ -145,9 +168,7 @@ pub async fn put_token(State(state): State<AppState>, headers: HeaderMap, Scope(
     };
     let bot = match me {
         Ok(b) => b,
-        Err(api::TgError::Unauthorized) => return fail(StatusCode::BAD_REQUEST, "token_rejected", "Telegram didn't accept that token. Copy it again from BotFather."),
-        Err(api::TgError::TooMany { .. }) => return fail(StatusCode::TOO_MANY_REQUESTS, "rate_limited", "Telegram asked kwant to slow down. Try again in a minute."),
-        Err(_) => return fail(StatusCode::BAD_GATEWAY, "telegram_unreachable", "kwant couldn't reach Telegram. Check the connection and try again."),
+        Err(e) => return token_check_failed(e),
     };
     let before = state.db.telegram_link(&space).await.ok().flatten();
     let same_bot = before.as_ref().is_some_and(|l| l.bot_id == Some(bot.id));
@@ -363,6 +384,15 @@ pub async fn delete(State(state): State<AppState>, headers: HeaderMap, Scope(spa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_wait_is_said_in_seconds_or_minutes() {
+        assert_eq!(wait_text(1), "1 second");
+        assert_eq!(wait_text(30), "30 seconds");
+        assert_eq!(wait_text(60), "1 minute");
+        assert_eq!(wait_text(61), "2 minutes");
+        assert_eq!(wait_text(3600), "60 minutes");
+    }
 
     #[test]
     fn app_url_is_an_https_origin_only() {
