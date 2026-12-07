@@ -15,7 +15,12 @@ use axum::{
 use kwnt::{
     broker::PermissionBroker,
     config::Config,
-    db::{models::Message, spaces::SpaceId, Database},
+    db::{
+        framework_changes::{NewChange, StepState},
+        models::Message,
+        spaces::SpaceId,
+        Database,
+    },
     router::LayaRouter,
     server::{create_router, stage_engine, AppState},
     teams::{methods, templates},
@@ -824,4 +829,192 @@ async fn kwant_default_the_leads_done_mid_build_still_ends_the_change() {
     let c = lead_says_done(&env, &team_id, &channel, "TL14", "Stopping here for now.\nDone: Be14 changed the handler.").await;
     assert_eq!(statuses(&c), [pair("plan", "done"), pair("build", "waiting")]);
     assert!(!c["closed_at"].is_null(), "{c}");
+}
+
+// --- fw-steps-stay-in-order: a turn or a hand-off never skips a step nobody ran ---
+
+/// A Coding pack team as in the reports (Lead, Frontend, Backend, QA) with `n` after each name.
+async fn four_bot_team(env: &Env, name: &str, n: &str) -> (String, String, Vec<String>) {
+    let (l, fe, be, qa) = (format!("FwL{n}"), format!("FwFe{n}"), format!("FwBe{n}"), format!("FwQa{n}"));
+    team(env, name, &[(&l, "Tech Lead"), (&fe, "Frontend Engineer"), (&be, "Backend Engineer"), (&qa, "QA & Test Engineer")]).await
+}
+
+/// The chat's "Not sent to …" lines.
+async fn refusals(env: &Env, channel: &str) -> Vec<String> {
+    messages(env, channel).await.into_iter().map(|m| m.text).filter(|t| t.starts_with("Not sent to")).collect()
+}
+
+/// The person approves the change's waiting step on its card.
+async fn approve_gate(env: &Env, team_id: &str, change: &Value) -> Value {
+    let uri = format!("/api/teams/{team_id}/changes/{}/gate", change["change_id"].as_str().unwrap());
+    let (s, v) = call(&env.app, "POST", &uri, Some(json!({"action": "approve"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    v
+}
+
+/// The person says `ask` to `bot` and the chat goes quiet; returns the team's one change.
+async fn turn_of(env: &Env, team_id: &str, channel: &str, bot: &str, ask: &str) -> Value {
+    let before = prompts_of(bot).len();
+    say_in(env, channel, &format!("@{bot} {ask}")).await;
+    wait_for("the bot's turn", || async { prompts_of(bot).len() > before }).await;
+    settle(env, channel).await;
+    let list = changes(env, team_id).await;
+    assert_eq!(list.len(), 1, "{list:?}");
+    list[0].clone()
+}
+
+/// Spec Kit's all steps, each with its status from `done` (the first ones), `now` and the rest upcoming.
+fn spec_kit(done: usize, now: &str) -> Vec<(String, String)> {
+    let all = methods::get("spec-kit").unwrap().tracks.all.clone();
+    all.iter()
+        .enumerate()
+        .map(|(i, id)| {
+            let status = if i < done {
+                "done"
+            } else if i == done {
+                now
+            } else {
+                "upcoming"
+            };
+            pair(id, status)
+        })
+        .collect()
+}
+
+/// A Spec Kit change of `team_id` made straight in the store: its first `done` steps done and the
+/// next one now (the earlier steps' turns aren't what these tests are about).
+async fn spec_kit_change_at(env: &Env, team_id: &str, channel: &str, lead: &str, stop_mode: &str, done: usize) {
+    let steps = spec_kit(done, "now").into_iter().map(|(id, status)| StepState { id, status, file_path: None }).collect();
+    env.state
+        .db
+        .create_framework_change(&NewChange {
+            team_id: team_id.into(),
+            lead_bot_id: lead.into(),
+            context_id: channel.into(),
+            message_id: None,
+            title: "add a settings page and dark mode".into(),
+            framework_id: "spec-kit".into(),
+            stop_mode: stop_mode.into(),
+            path: "all".into(),
+            path_by: "person".into(),
+            fallback_reason: None,
+            steps,
+        })
+        .await
+        .unwrap();
+}
+
+/// #1780: Spec Kit, before_build, all steps, Specify now. The lead hands the work to the backend
+/// bot (it wears Implement): the hand-off is refused with the step that comes first, and no step
+/// is skipped. The steps then still run in order: the lead's `Done:` on its Specify moves to Clarify.
+#[tokio::test]
+async fn a_handoff_to_the_builder_at_specify_skips_no_step() {
+    let env = setup().await;
+    let (team_id, channel, _) = four_bot_team(&env, "fw-order-a", "1").await;
+    env.state.db.set_team_framework(&team_id, Some("spec-kit"), Some("before_build")).await.unwrap();
+    behave("FwL1", "Constitution drafted.\nDone: constitution at `.specify/memory/constitution.md`.");
+    let c = turn_of(&env, &team_id, &channel, "FwL1", "add a todo command line app").await;
+    assert_eq!(statuses(&c), spec_kit(1, "now"), "the lead's Done: on its Constitution moves to Specify");
+
+    behave("FwL1", "@FwBe1 please write the spec and build the todo app.");
+    behave("FwL1.resume", "FwBe1 is on it.");
+    let c = turn_of(&env, &team_id, &channel, "FwL1", "go on").await;
+    assert_eq!(statuses(&c), spec_kit(1, "now"), "a hand-off skips nothing: {c}");
+    assert!(prompts_of("FwBe1").is_empty(), "the builder doesn't start while Specify..Analyze haven't run");
+    assert_eq!(refusals(&env, &channel).await, ["Not sent to FwBe1: the Specify comes first (FwL1's step)"]);
+    assert!(c["closed_at"].is_null(), "{c}");
+
+    behave("FwL1", "Spec written.\nDone: spec at `specs/001-todo/spec.md`.");
+    let c = turn_of(&env, &team_id, &channel, "FwL1", "go on with the spec").await;
+    assert_eq!(statuses(&c), spec_kit(2, "now"), "Clarify runs next");
+}
+
+/// #1780, a turn: Spec Kit, never, Specify now; the person asks the backend bot directly. Its turn
+/// moves no step (Clarify..Analyze come first) and it gets no Implement block.
+#[tokio::test]
+async fn a_later_bots_turn_at_specify_skips_no_step() {
+    let env = setup().await;
+    let (team_id, channel, ids) = four_bot_team(&env, "fw-order-a2", "2").await;
+    env.state.db.set_team_framework(&team_id, Some("spec-kit"), Some("never")).await.unwrap();
+    spec_kit_change_at(&env, &team_id, &channel, &ids[0], "never", 1).await;
+    behave("FwBe2", "Built the todo app.");
+    let c = turn_of(&env, &team_id, &channel, "FwBe2", "add the todo app now").await;
+    assert_eq!(statuses(&c), spec_kit(1, "now"), "a later step's turn skips nothing: {c}");
+    assert!(step_prompts("FwBe2").is_empty(), "no Implement block before its turn: {:?}", step_prompts("FwBe2"));
+}
+
+/// #1781: OpenSpec, before_build, all steps. The person approves Propose: Apply is now, and the
+/// lead's next turn (it wears Archive) neither marks Apply done nor skips Verify, nor gets an
+/// Archive block. Apply is done once its builder did it, then Verify is now.
+#[tokio::test]
+async fn after_propose_is_approved_apply_runs_before_verify_and_archive() {
+    let env = setup().await;
+    let (team_id, channel, _) = four_bot_team(&env, "fw-order-b", "3").await;
+    env.state.db.set_team_framework(&team_id, Some("openspec"), Some("before_build")).await.unwrap();
+    let open_spec = |now: &str| {
+        let ids = ["explore", "propose", "apply", "verify", "archive"];
+        let at = ids.iter().position(|i| *i == now).unwrap();
+        ids.iter().enumerate().map(|(i, id)| pair(id, if i < at { "done" } else if i == at { "now" } else { "upcoming" })).collect::<Vec<_>>()
+    };
+    behave("FwL3", "Explored it with you.\nDone: explore notes above.");
+    let c = turn_of(&env, &team_id, &channel, "FwL3", "add a dark mode").await;
+    assert_eq!(statuses(&c), open_spec("propose"));
+    behave("FwL3", "Proposal ready.\nDone: proposal at `openspec/changes/add-dark-mode/`.");
+    let c = turn_of(&env, &team_id, &channel, "FwL3", "go on").await;
+    assert_eq!(statuses(&c)[1], pair("propose", "waiting"), "{c}");
+
+    // The lead carries on from the card and hands Apply to the builder
+    behave("FwL3", "Approved, so: @FwBe3 please apply the proposal.");
+    behave("FwBe3", "Applied it.\ntest result: ok. 3 passed; 0 failed\nDone: dark mode built.");
+    behave("FwL3.resume", "FwBe3 applied it.");
+    let v = approve_gate(&env, &team_id, &c).await;
+    assert_eq!(statuses(&v), open_spec("apply"));
+    wait_for("FwBe3's turn", || async { !prompts_of("FwBe3").is_empty() }).await;
+    wait_for("the lead's resume", || async { lead_resumed("FwL3") }).await;
+    settle(&env, &channel).await;
+
+    let c = &changes(&env, &team_id).await[0];
+    assert_eq!(statuses(c), open_spec("verify"), "Apply done by its builder, Verify next, nothing skipped: {c}");
+    assert!(c["closed_at"].is_null(), "{c}");
+    assert!(step_prompts("FwL3").iter().all(|p| !p.contains("step \"Archive\"")), "no Archive block before Apply and Verify ran");
+    let be = step_prompts("FwBe3");
+    assert!(!be.is_empty() && be[0].contains("step \"Apply\""), "the builder gets the Apply block: {be:?}");
+}
+
+/// #1783: Spec Kit, before_build, Analyze (the QA bot's step) now. The lead stands in and ends
+/// with "Done: … The next step is Implement": Analyze waits for the person (before_build stops
+/// after it), the change stays open, and the approval makes Implement now.
+#[tokio::test]
+async fn the_leads_done_on_analyze_keeps_the_change_open() {
+    let env = setup().await;
+    let (team_id, channel, ids) = four_bot_team(&env, "fw-order-c", "4").await;
+    env.state.db.set_team_framework(&team_id, Some("spec-kit"), Some("before_build")).await.unwrap();
+    spec_kit_change_at(&env, &team_id, &channel, &ids[0], "before_build", 6).await;
+    behave("FwL4", "Analysis complete.\nDone: analysis complete, no critical issues. The next step is Implement on `feature/dark-mode-settings`.");
+    let c = turn_of(&env, &team_id, &channel, "FwL4", "where are we?").await;
+    assert_eq!(statuses(&c), spec_kit(6, "waiting"), "the Analyze waits for the person: {c}");
+    assert_eq!(c["gate"]["step_id"], "analyze", "{c}");
+    assert!(c["closed_at"].is_null(), "the lead's Done: on Analyze doesn't end the change: {c}");
+
+    behave("FwL4", "Approved: the build is next.");
+    let v = approve_gate(&env, &team_id, &c).await;
+    assert_eq!(statuses(&v), spec_kit(7, "now"), "Implement is now");
+    settle(&env, &channel).await;
+    let c = &changes(&env, &team_id).await[0];
+    assert_eq!(statuses(c), spec_kit(7, "now"), "{c}");
+    assert!(c["closed_at"].is_null(), "{c}");
+}
+
+/// #1783, no stop: Spec Kit, never, Checklist (the QA bot's step) now. The lead's `Done:` on it
+/// finishes the Checklist and Tasks is now; the change stays open.
+#[tokio::test]
+async fn the_leads_done_on_a_step_it_stood_in_for_finishes_that_step() {
+    let env = setup().await;
+    let (team_id, channel, ids) = four_bot_team(&env, "fw-order-c2", "5").await;
+    env.state.db.set_team_framework(&team_id, Some("spec-kit"), Some("never")).await.unwrap();
+    spec_kit_change_at(&env, &team_id, &channel, &ids[0], "never", 4).await;
+    behave("FwL5", "Checklist written.\nDone: checklist at `specs/001-settings/checklists/ux.md`.");
+    let c = turn_of(&env, &team_id, &channel, "FwL5", "where are we?").await;
+    assert_eq!(statuses(&c), spec_kit(5, "now"), "{c}");
+    assert!(c["closed_at"].is_null(), "{c}");
 }
