@@ -74,7 +74,7 @@ fn dirs() -> &'static Dirs {
         for d in [&bin, &prompts, &behave] {
             std::fs::create_dir_all(d).unwrap();
         }
-        exe::write_executable(&bin.join("claude"), FAKE_CLAUDE);
+        exe::write_executable(bin.join("claude"), FAKE_CLAUDE);
         std::env::set_var("KWNT_TEST_PROMPTS", &prompts);
         std::env::set_var("KWNT_TEST_BEHAVE", &behave);
         std::env::set_var("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()));
