@@ -185,9 +185,12 @@ test('after "Run the checks again" the story says so, never "fixing"', async () 
   assert.equal(s.step, 'fixing');
   assert.equal(s.now, 'Waiting for Quant to push again…');
   assert.match(s.lead, /^You asked for the checks to run again\./);
+  // Mira design check FIX 1: the lead says why the checks wait on the bot.
+  assert.match(s.lead, /They (run when Quant pushes \S+ again, and once they pass the push goes without asking you|run from try 1 when Quant pushes \S+ again)\.$/);
+  assert.doesNotMatch(s.lead, /Quant's next push/);
   assert.equal(m.footer(pressed, 'Quant'), 'You asked for the checks to run again.');
   const next = card({ ...fx.PP_REVIEW_FAILED_OLD, id: 'pp_next' });
-  assert.equal(m.afterRetryLine(next, Date.now(), pressed).startsWith('After you asked for the checks again'), true);
+  assert.equal(m.afterRetryLine(next, Date.now(), pressed).startsWith('After you asked to run the checks again'), true);
   const host = await mount({ ...props(pressed), story: s });
   assert.doesNotMatch(text(host), /fixing|fix this/);
   assertClean(host, 'retried');
@@ -202,4 +205,10 @@ test('plainRowText keeps plain reasons and drops engine output', () => {
   assert.equal(m.plainRowText(`Didn't finish: ${fx.RAW_REVIEW_ERROR}`), "Didn't finish: Builder's engine can't run a card turn with no tools, so it wasn't run.");
   assert.equal(m.plainRowText('Execution failed: claude driver failed'), "Didn't run.");
   assert.equal(m.plainRowText('held by pp_f6d31ab98b194e1da481dee7aef6b2ba'), "Didn't run.");
+});
+
+test('Run the checks again says Starting while it works (Mira FIX 2)', async () => {
+  const src = (await import('node:fs')).readFileSync(new URL('../src/components/dev/PrepushCard.tsx', import.meta.url), 'utf8');
+  assert.match(src, /busy === 'retry' \? 'Starting…' : 'Run the checks again'/);
+  assert.match(src, /retryLabel === 'Run the checks again' \? 'Starting…' : 'Asking…'/);
 });

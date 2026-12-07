@@ -577,7 +577,7 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
           <div className="flex flex-col gap-2 sm:flex-row">
             {onRetry && (
               <button type="button" className={PLAIN} disabled={busy !== null} onClick={() => void run('retry')}>
-                {busy === 'retry' ? 'Asking…' : 'Run the checks again'}
+                {busy === 'retry' ? 'Starting…' : 'Run the checks again'}
               </button>
             )}
             {onOverride && (
@@ -598,7 +598,7 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
             <div className="mt-2.5 flex flex-col gap-2 sm:flex-row">
               {onRetry && (
                 <button type="button" className={PRIMARY} style={{ background: 'var(--accent-gradient)' }} disabled={busy !== null} onClick={() => void run('retry')}>
-                  {busy === 'retry' ? 'Asking…' : retryLabel}
+                  {busy === 'retry' ? (retryLabel === 'Run the checks again' ? 'Starting…' : 'Asking…') : retryLabel}
                 </button>
               )}
               {onOverride && (

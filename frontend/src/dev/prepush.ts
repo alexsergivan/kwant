@@ -624,11 +624,14 @@ export function storyOf(c: PrepushCard, cards: PrepushCard[], bot: string, appro
   // B1: a retry of a card nothing had to be fixed on is "run the checks again", never "fix this".
   const again = nothingToFix(c);
   const asked = again ? 'You asked for the checks to run again.' : `You asked ${bot} to fix this and push again.`;
-  // "its" reads as the bot only after a sentence that names it.
-  const its = again ? `${bot}'s` : 'its';
-  const lead = covered
-    ? `${asked} That was your OK: once the checks pass, ${its} next push of ${c.branch} goes without asking you.`
-    : `${asked} ${again ? its : 'Its'} next push of ${c.branch} is checked from try 1.`;
+  // Mira design check (Dec 7) FIX 1: say why the checks wait on the bot.
+  const lead = again
+    ? covered
+      ? `${asked} They run when ${bot} pushes ${c.branch} again, and once they pass the push goes without asking you.`
+      : `${asked} They run from try 1 when ${bot} pushes ${c.branch} again.`
+    : covered
+      ? `${asked} That was your OK: once the checks pass, its next push of ${c.branch} goes without asking you.`
+      : `${asked} Its next push of ${c.branch} is checked from try 1.`;
   const next = followUp(c, cards);
   const at = usedAt(next, c);
   const base = { lead, next, approval: null, at: null };
@@ -700,7 +703,7 @@ export const asksLine = (bot: string, a: PushApproval): string =>
 export const afterRetryLine = (c: PrepushCard, now: number = Date.now(), from: PrepushCard | null = null): string => {
   const at = atClock(c.grant?.at ?? null, now);
   // B1: after "Run the checks again" on a card with nothing to fix, it wasn't a fix that was asked for.
-  return `${from && nothingToFix(from) ? 'After you asked for the checks again' : 'After you asked for a fix'}${at ? ` ${at}` : ''}.`;
+  return `${from && nothingToFix(from) ? 'After you asked to run the checks again' : 'After you asked for a fix'}${at ? ` ${at}` : ''}.`;
 };
 
 // ---------------------------------------------------------------------------------------------
