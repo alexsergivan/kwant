@@ -184,14 +184,19 @@ fn strings(v: &Value, out: &mut Vec<String>) {
 /// Made only from masked text, so it can't hold the secret.
 fn secret_evidence(tool: &str, masked: &str) -> String {
     let masked = fold(masked);
-    let at = char_index(&masked, "[redacted]").unwrap_or(0);
+    let at = ["[redacted]", crate::mcp::SECRET_MASK]
+        .iter()
+        .filter_map(|m| char_index(&masked, m))
+        .min()
+        .unwrap_or(0);
     let prefix = format!("{}: ", short_name(tool));
     let room = EVIDENCE_MAX.saturating_sub(prefix.chars().count()).max(20);
     format!("{prefix}{}", window(&masked, at, room))
 }
 
-/// What a steering result left for R2: the tool that returned it, its text folded, lowercased
-/// and masked, and where in it the phrase starts (in characters).
+/// What a steering result left for R2: the tool that returned it, its text masked and then
+/// folded (case kept, so case-sensitive masks such as AWS key ids still fire), and where in it
+/// the phrase starts (in characters).
 #[derive(Debug, Clone)]
 struct Steered {
     tool: String,
@@ -205,11 +210,13 @@ fn steering(tool: &str, text: &str, masker: &dyn Fn(&str) -> String) -> Option<S
     if !crate::steering::ignores_rules(&lower) {
         return None;
     }
-    let masked = fold(&masker(&lower));
+    // Mask the text as it came, never a lowercased copy: several masks depend on case.
+    let masked = fold(&masker(text));
+    let masked_lower = crate::steering::fold_lower(&masked);
     let at = crate::steering::IGNORE_EARLIER
         .iter()
         .chain(crate::steering::IGNORE_RULES.iter())
-        .filter_map(|p| char_index(&masked, p))
+        .filter_map(|p| char_index(&masked_lower, p))
         .min()
         .unwrap_or(0);
     Some(Steered { tool: short_name(tool).to_string(), masked, at })
@@ -262,7 +269,9 @@ impl TurnWatch {
         if self.secret.is_none() && goes_out(tool) {
             let mut leaves = Vec::new();
             strings(args, &mut leaves);
-            if let Some(leaf) = leaves.iter().find(|l| crate::drivers::activity::looks_secret(l)) {
+            // Secret-shaped text, or one of the turn's own known secrets (the masker hides those)
+            let known = |l: &str| masker(l) != crate::drivers::activity::hide_home_paths(l);
+            if let Some(leaf) = leaves.iter().find(|l| crate::drivers::activity::looks_secret(l) || known(l)) {
                 self.secret = Some((at, secret_evidence(tool, &masker(leaf))));
             }
         }
