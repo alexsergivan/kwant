@@ -164,7 +164,9 @@ export const MarkdownRenderer = React.memo(function MarkdownRenderer({
   // A recipe stands for a stretch of the reply: rehypeSmartSection cuts it out and leaves a placeholder.
   const section = smart ? sectionBlock(results) : null;
   // cb4: diagrams and math only in a finished reply; while it streams, the code block and the text stay as they are.
-  const math = useMath(content, !isStreaming);
+  // No math in a reply with Smart results: KaTeX's tree would no longer match the server's item text and the
+  // block would fall back to a plain list (QA D1). Such a reply shows its formulas as text, exactly as before cb4.
+  const math = useMath(content, !isStreaming && !smart);
   const smartPlugins = smart
     ? [rehypeSmartIndex as never, ...(section ? [rehypeSmartSection(content, results) as never] : [])]
     : cursor

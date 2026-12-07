@@ -210,6 +210,37 @@ test('hasMath: the cheap check before any math code loads', () => {
   for (const s of ['no math', '$5', '$5 and $10', '$5-$10', '\\$x\\$ escaped', '$ x $', 'US$ 4 or $ 5', '$$ $$']) assert.equal(hasMath(s), false, s);
 });
 
+test('hasMath stays fast on a long reply with one stray "$$" and no closing pair', () => {
+  const line = 'The plan costs $$ and the team says so. ';
+  const md = 'Intro. ' + line + 'x'.repeat(10) + ' word'.repeat(10_000);
+  assert.ok(md.length >= 50_000);
+  const t = performance.now();
+  assert.equal(hasMath(md), false);
+  const ms = performance.now() - t;
+  assert.ok(ms < 50, `hasMath took ${ms.toFixed(1)} ms on ${md.length} chars`);
+});
+
+test('a reply with Smart results keeps its Smart block: math stays text there, as before cb4', async () => {
+  const content = 'To solve it:\n\n1. Square it: $x^2$.\n2. Add $y^2$ to it.\n3. Done.\n\nThat is all.';
+  const results = {
+    version: 1,
+    blocks: [{
+      id: 'b1', type: 'steps', source: { kind: 'markdown_list', index: 0 },
+      items: [{ id: 's0', text: 'Square it: $x^2$.' }, { id: 's1', text: 'Add $y^2$ to it.' }, { id: 's2', text: 'Done.' }],
+      provenance: { kind: 'reply_text' },
+    }],
+  };
+  const { el, done } = draw(h(MarkdownRenderer, { content, results, messageId: 'm1' }));
+  try {
+    await settle();
+    assert.ok(el.querySelector('[data-smart-result="steps"]'), 'the Smart block is there');
+    assert.equal(el.querySelectorAll('.katex').length, 0, 'no KaTeX in a Smart reply');
+    assert.ok(el.textContent.includes('$x^2$'), 'the formula reads as its text');
+  } finally {
+    done();
+  }
+});
+
 test('a formula KaTeX cannot read stays as its text, never an error box', async () => {
   const { el, done } = draw(h(MarkdownRenderer, { content: 'Broken: $\\frac{1}{$ end.' }));
   try {

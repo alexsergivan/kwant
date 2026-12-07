@@ -24,7 +24,8 @@ export const richLoaders = {
 
 // $$..$$ anywhere, or $..$ that opens before a non-space, closes after a non-space and isn't followed by a digit
 // (so "$5 and $10" and "$5-$10" stay prices). The same rule richMath's guard applies to what remark-math finds.
-const MATH = /\$\$[^$]*[^\s$][^$]*\$\$|(?:^|[^\\$])\$(?=[^\s$])[^$\n]*[^\s$\\]\$(?![\d$])|(?:^|[^\\$])\$[^\s$\d\\]\$(?![\d$])/;
+// Linear on a stray unclosed "$$": the $$ branch has one way to match each character (QA F1).
+const MATH = /\$\$\s*[^\s$][^$]*\$\$|(?:^|[^\\$])\$(?=[^\s$])[^$\n]*[^\s$\\]\$(?![\d$])|(?:^|[^\\$])\$[^\s$\d\\]\$(?![\d$])/;
 export const hasMath = (md: string): boolean => md.includes('$') && MATH.test(md);
 
 let mathReady: MathPlugins | null = null;
