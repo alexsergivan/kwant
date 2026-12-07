@@ -1,7 +1,7 @@
 //! accounts-tell-the-truth (#1798): a new API key is tried against its provider's free model list
-//! before it is saved. A refused key (401/403) gets a plain 400 and nothing is saved; a key the
-//! check couldn't reach is saved but doesn't show as signed in ("couldn't check yet"), and isn't
-//! counted as needing the person. A fake provider stands in for Anthropic and OpenAI.
+//! before it is saved. A refused key (401) gets a plain 400 and nothing is saved; a key the
+//! check couldn't settle (a 403, or no answer) is saved but doesn't show as signed in ("couldn't
+//! check yet"), and isn't counted as needing the person. A fake provider stands in for Anthropic and OpenAI.
 //!
 //! The fake's address goes in through `KWNT_TEST_KEY_CHECK_BASE`, which only builds with the
 //! test seams read. One test function, so the env var never changes under another test.
@@ -121,7 +121,22 @@ async fn a_new_key_is_checked_before_it_counts_as_signed_in() {
     assert_eq!(kept.0, GOOD, "a refused key never replaces the one that works");
     assert_eq!(profile(&env, &id).await["signed_in"], true);
 
-    // 4. A 403 is a refusal too, and OpenAI-style keys go as a bearer token
+    // 4. Every provider: a 401 refuses (OpenAI-style keys go as a bearer token), nothing is saved
+    let n = profiles(&env).await.len();
+    let (s, v) = call(
+        &env.app,
+        "POST",
+        "/api/profiles",
+        Some(json!({"engine": "codex", "name": "OpenAI key", "kind": "api_key", "api_key": WRONG})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(v["error"], "That key was refused by OpenAI. Check it and paste it again.");
+    assert_eq!(profiles(&env).await.len(), n, "a refused key leaves no account behind");
+    assert!(seen.lock().unwrap().contains(&("bearer".to_string(), WRONG.to_string())));
+
+    // 4b. A 403 isn't a refusal: OpenAI restricted keys without the model-list permission answer
+    // 403 there and still work. The key is saved, marked unchecked, like an unreachable provider.
     let (s, v) = call(
         &env.app,
         "POST",
@@ -129,9 +144,20 @@ async fn a_new_key_is_checked_before_it_counts_as_signed_in() {
         Some(json!({"engine": "codex", "name": "OpenAI key", "kind": "api_key", "api_key": FORBIDDEN})),
     )
     .await;
-    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
-    assert_eq!(v["error"], "That key was refused by OpenAI. Check it and paste it again.");
+    assert_eq!(s, StatusCode::CREATED, "a 403 saves the key: {v}");
+    let restricted = v["id"].as_str().unwrap().to_string();
+    assert_eq!(v["has_key"], true, "{v}");
+    assert_ne!(v["signed_in"], true, "a 403 key is not green: {v}");
+    assert_eq!(v["last_error"], "unchecked", "{v}");
+    assert_eq!(env.state.db.get_profile_key(&restricted).await.unwrap().unwrap().0, FORBIDDEN);
+    assert_eq!(account_connection(&env, &restricted).await["status"], "unknown");
     assert!(seen.lock().unwrap().contains(&("bearer".to_string(), FORBIDDEN.to_string())));
+
+    // 4c. Replacing a working key with one that gets a 403: saved, marked unchecked
+    let (s, v) = call(&env.app, "PUT", &format!("/api/profiles/{id}/key"), Some(json!({"api_key": FORBIDDEN}))).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
+    assert_eq!(env.state.db.get_profile_key(&id).await.unwrap().unwrap().0, FORBIDDEN);
+    assert_eq!(profile(&env, &id).await["last_error"], "unchecked");
 
     // 5. The check can't reach the provider: the key is saved, but not shown as signed in, and
     // it isn't something the person must fix

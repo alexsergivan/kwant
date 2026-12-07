@@ -26,9 +26,14 @@ const m = await loadBundled(`
   export { stripOnlyGaveUpNotice } from './src/askHere';
   export { InterruptedNotice } from './src/components/SystemNotice';
   export { SetupNeededCard } from './src/components/SetupNeededCard';
+  export { AppsAccounts, hasReplaceableKey } from './src/components/AppsAccounts';
+  export { AccountList } from './src/components/EngineAccounts';
   export { renderToStaticMarkup } from 'react-dom/server.browser';
+  export { createRoot } from 'react-dom/client';
   export { createElement } from 'react';
 `);
+g.window.matchMedia ??= () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+g.window.HTMLElement.prototype.scrollIntoView ??= () => {};
 const h = m.createElement;
 const NOW = Date.parse('2026-12-07T12:00:00Z');
 
@@ -220,4 +225,55 @@ test('the setup card offers Send again for the message, once an account works', 
   assert.equal(later.get('s1'), undefined);
   const old = m.renderToStaticMarkup(h(m.SetupNeededCard, { ...base, retry: null, canRun: true }));
   assert.ok(old.includes('Send your message again to get a reply.'));
+});
+
+// ── QA finding 1: Update key lands on that account's Replace key ───────────────────────────────
+
+const settle = async () => {
+  for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
+};
+
+test('Update key opens Sign-ins and settings and focuses that account’s Replace key, not the order row', async () => {
+  const work = profile({ id: 'work-key', name: 'Work', kind: 'api_key', has_key: true, signed_in: false, last_error: 'auth', priority: 10 });
+  const home = profile({ id: 'home-key', name: 'Home', kind: 'api_key', has_key: true, signed_in: true, priority: 20 });
+  const sys = profile({ id: 'sys-claude', priority: 30, signed_in: true });
+  const claude = engine('claude', { name: 'Claude' });
+  const accounts = [work, home, sys];
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const root = m.createRoot(host);
+  const props = {
+    spaceName: 'Home', spaceMode: 'ask', kwants: auto, phone: false,
+    data: { connections: accounts.map((a) => acct(a.id, { name: a.name, status: a.id === 'work-key' ? 'needs_sign_in' : 'connected' })), counts: {}, vault: { status: 'ok' }, catalog: [] },
+    profiles: accounts, engines: [claude],
+    manageAccounts: () => h(m.AccountList, { engine: claude, accounts, onChanged: async () => {} }),
+    advanced: () => h('p', null, 'ADVANCED'),
+    section: 'accounts', sectionSeq: 1, focusAccount: 'work-key',
+  };
+  try {
+    root.render(h(m.AppsAccounts, props));
+    await settle();
+    const manage = host.querySelector('[data-manage-accounts]');
+    assert.ok(manage?.open, 'Sign-ins and settings is open');
+    const card = manage.querySelector('[data-profile-id="work-key"]');
+    assert.ok(card, 'the account’s own card carries its profile id');
+    const focused = document.activeElement;
+    assert.ok(card.contains(focused), `focus is in Work’s card, not ${focused?.outerHTML?.slice(0, 120)}`);
+    assert.ok(focused.hasAttribute('data-key-button'), 'on the key button itself, not the ⋯ menu');
+    assert.match(focused.textContent, /Replace key/);
+    // The order list's row for the account isn't where focus went
+    assert.ok(!host.querySelector('[data-account-order]')?.contains(focused));
+  } finally {
+    root.unmount();
+    host.remove();
+  }
+});
+
+test('only accounts with a key of their own land on Replace key; a sign-in keeps the order row', () => {
+  assert.equal(m.hasReplaceableKey({ kind: 'api_key', has_key: true }), true);
+  assert.equal(m.hasReplaceableKey({ kind: 'custom_api', has_key: true }), true);
+  assert.equal(m.hasReplaceableKey({ kind: 'api_key', has_key: false }), false);
+  assert.equal(m.hasReplaceableKey({ kind: 'cli_home', has_key: false }), false);
+  // The built-in account's key lives in Settings or the environment, not in a card
+  assert.equal(m.hasReplaceableKey({ kind: 'system', has_key: true }), false);
 });
