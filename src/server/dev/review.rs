@@ -92,6 +92,12 @@ pub fn candidates(ranked: Vec<Kwant>, author: &Author) -> Vec<Picked> {
 /// (review-runs-elsewhere A2), all inside the pre-push check's own time limit.
 pub const REVIEWER_TURNS: usize = 3;
 
+/// `review_tried[].why` for a reviewer whose engine refused a turn with no tools.
+pub const NO_TOOLS_WHY: &str = "its engine can't review with tools off";
+/// `review_tried[].why` for a reviewer whose turn failed some other way.
+pub const DIDNT_FINISH_WHY: &str = "its turn didn't finish";
+/// The card's `review_reason` when the reviewer's turn failed some other way.
+pub const DIDNT_FINISH: &str = "The reviewer's turn didn't finish, so the review couldn't be done.";
 /// The card's `error` when no reviewer here could run the review: kwant's own words, never a
 /// driver's (the full text is only in the log).
 pub const COULDNT_RUN: &str = "No bot in this space could run the review with no tools.";
@@ -100,9 +106,11 @@ pub const COULDNT_RUN: &str = "No bot in this space could run the review with no
 /// whose engine refuses a turn with no tools hands it to the next candidate, and any other one
 /// on that engine is passed over; at most [`REVIEWER_TURNS`] reviewers are asked. A reviewer
 /// that answered (with findings or not) or failed some other way ends it: a flaky turn is
-/// retried by the caller, never swapped for another bot. The card names the reviewer used and
-/// lists in `review_skipped` who couldn't run, and why; when nobody could, it fails with
-/// `review_cant_run` and [`COULDNT_RUN`] as its error.
+/// retried by the caller, never swapped for another bot. The card names the reviewer used (when
+/// nobody could run it, the last one tried) and lists every reviewer tried, in order, in
+/// `review_tried`: `{id, name, engine, ran, why}`, `why` a fixed phrase of kwant's when `ran` is
+/// false, else null (the shape agreed with Iris's card, impl.md). When nobody could run it, the
+/// card fails with `review_cant_run`, and [`COULDNT_RUN`] as its error and `review_reason`.
 pub(super) async fn card_on_first_that_runs<M: Model>(
     facts: &DevFacts,
     cands: &[Picked],
@@ -112,11 +120,12 @@ pub(super) async fn card_on_first_that_runs<M: Model>(
     if cands.is_empty() {
         return card_for::<M>(facts, None, None, ticket).await;
     }
-    let mut skipped: Vec<Value> = Vec::new();
+    let mut tried: Vec<Value> = Vec::new();
     let mut refused_engines: Vec<String> = Vec::new();
     let mut last = None;
+    let entry = |p: &Picked, why: Option<&str>| json!({"id": p.bot.id, "name": p.bot.name, "engine": p.engine.as_deref().unwrap_or("auto"), "ran": why.is_none(), "why": why});
     for p in cands {
-        if skipped.len() == REVIEWER_TURNS {
+        if tried.len() == REVIEWER_TURNS {
             break;
         }
         if p.engine.as_ref().is_some_and(|e| refused_engines.contains(e)) {
@@ -126,13 +135,12 @@ pub(super) async fn card_on_first_that_runs<M: Model>(
         let (status, mut card) = card_for(facts, Some(p), Some(&mut model), ticket).await;
         let refused = status == FAILED && card["error"].as_str().is_some_and(super::generate::refused_card_turn);
         if !refused {
-            if !skipped.is_empty() {
-                card["review_skipped"] = Value::Array(skipped);
-            }
+            tried.push(entry(p, (status == FAILED).then_some(DIDNT_FINISH_WHY)));
+            card["review_tried"] = Value::Array(tried);
             return (status, card);
         }
         tracing::warn!(reviewer = %p.bot.id, "dev: the reviewer couldn't run the review with no tools: {}", card["error"].as_str().unwrap_or(""));
-        skipped.push(json!({"id": p.bot.id, "name": p.bot.name, "engine": p.engine.as_deref().unwrap_or("auto"), "reason": "no_tools"}));
+        tried.push(entry(p, Some(NO_TOOLS_WHY)));
         if let Some(e) = &p.engine {
             refused_engines.push(e.clone());
         }
@@ -142,8 +150,9 @@ pub(super) async fn card_on_first_that_runs<M: Model>(
         return card_for::<M>(facts, None, None, ticket).await;
     };
     card["error"] = json!(COULDNT_RUN);
+    card["review_reason"] = json!(COULDNT_RUN);
     card["review_cant_run"] = json!(true);
-    card["review_skipped"] = Value::Array(skipped);
+    card["review_tried"] = Value::Array(tried);
     (status, card)
 }
 
@@ -678,21 +687,28 @@ mod tests {
         assert_eq!(c["reviewer"]["name"], "Rigel");
         assert_eq!(c["fresh_eyes"]["checked"], true);
         assert_eq!(c["fresh_eyes"]["reviewer_kwant_id"], "kw_demo_rigel");
-        assert_eq!(c["review_skipped"], json!([{"id": "kw_demo_iris", "name": "Iris", "engine": "grok", "reason": "no_tools"}]));
+        assert_eq!(
+            c["review_tried"],
+            json!([
+                {"id": "kw_demo_iris", "name": "Iris", "engine": "grok", "ran": false, "why": NO_TOOLS_WHY},
+                {"id": "kw_demo_rigel", "name": "Rigel", "engine": "codex", "ran": true, "why": null}
+            ])
+        );
+        assert!(c.get("review_reason").is_none(), "{c}");
         assert!(c.get("error").is_none() && c.get("review_cant_run").is_none(), "{c}");
         assert_eq!(c["findings"][0]["source"], "review");
         assert!(!c.to_string().contains("honeycomb"), "no driver text on the card: {c}");
     }
 
     #[tokio::test]
-    async fn a_reviewer_that_runs_first_time_has_no_skipped_list() {
+    async fn a_reviewer_that_runs_first_time_is_the_only_one_tried() {
         let f = review_facts(303);
         let cands = candidates(vec![bot("kw_demo_rigel", "Rigel", "codex"), bot("kw_demo_iris", "Iris", "grok")], &f.author);
         let asked = std::cell::RefCell::new(Vec::new());
         let (status, c) = card_on_first_that_runs(&f, &cands, stubs(vec![("kw_demo_rigel", vec![Ok(GOOD.into())])], &asked), None).await;
         assert_eq!((status, c["reviewer"]["name"].as_str()), (READY, Some("Rigel")));
         assert_eq!(*asked.borrow(), ["kw_demo_rigel"]);
-        assert!(c.get("review_skipped").is_none(), "{c}");
+        assert_eq!(c["review_tried"], json!([{"id": "kw_demo_rigel", "name": "Rigel", "engine": "codex", "ran": true, "why": null}]));
     }
 
     #[tokio::test]
@@ -724,8 +740,14 @@ mod tests {
         assert_eq!(REVIEWER_TURNS, 3);
         assert_eq!(c["review_cant_run"], true, "{c}");
         assert_eq!(c["error"], COULDNT_RUN);
-        assert_eq!(c["review_skipped"].as_array().unwrap().len(), 3, "{c}");
-        assert!(c["review_skipped"].as_array().unwrap().iter().all(|s| s["reason"] == "no_tools"), "{c}");
+        assert_eq!(c["review_reason"], COULDNT_RUN);
+        let tried = c["review_tried"].as_array().unwrap();
+        assert_eq!(tried.len(), 3, "{c}");
+        assert!(tried.iter().all(|t| t["ran"] == false && t["why"] == NO_TOOLS_WHY), "{c}");
+        let ids: Vec<&str> = tried.iter().map(|t| t["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, *asked.borrow(), "in the order asked");
+        // The card names the last reviewer tried
+        assert_eq!(c["reviewer"]["id"].as_str(), ids.last().copied(), "{c}");
         let text = c.to_string();
         for raw in ["honeycomb", "kwnt stopped", "dropped its reply", "can't switch off", "CLI"] {
             assert!(!text.contains(raw), "no driver text ({raw}) on the card: {c}");
@@ -748,6 +770,7 @@ mod tests {
         assert_eq!(*asked.borrow(), ["kw_demo_rigel"]);
         assert!(c.get("review_cant_run").is_none(), "{c}");
         assert!(c["error"].as_str().unwrap().starts_with("Rigel couldn't write the card's text twice in a row"), "{c}");
+        assert_eq!(c["review_tried"], json!([{"id": "kw_demo_rigel", "name": "Rigel", "engine": "codex", "ran": false, "why": DIDNT_FINISH_WHY}]));
     }
 
     #[tokio::test]

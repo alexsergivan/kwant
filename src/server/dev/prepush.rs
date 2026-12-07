@@ -1020,6 +1020,10 @@ async fn judge(state: &AppState, row: &PrepushRow, base: &str, title: String, fi
     card["blockers"] = Value::Array(blockers(&card, failed));
     if failed {
         card["review_failed"] = json!(true);
+        // One plain sentence for the card, never the driver's text (agreed with Iris, impl.md)
+        if card["review_reason"].is_null() {
+            card["review_reason"] = json!(super::review::DIDNT_FINISH);
+        }
     }
     card
 }
@@ -1389,7 +1393,9 @@ pub fn card_json(row: &PrepushRow, grant: Option<&PrepushGrantRow>) -> Value {
         "no_change": no_change,
         "diffstat": card.as_ref().map(|c| c["diffstat"].clone()).filter(|d| !d.is_null()),
         "checks": checks(&row.status, card.as_ref()),
-        "blockers": card.as_ref().and_then(|c| c["blockers"].as_array().cloned()).unwrap_or_default(),
+        // A check kwant couldn't run holds the push but isn't a finding: the card says it once, on
+        // its review row (`review_failed`), so it isn't listed here too (errors-said-once)
+        "blockers": card.as_ref().map(|c| c["blockers"].as_array().into_iter().flatten().filter(|b| !is_failed_check(c, b)).cloned().collect::<Vec<_>>()).unwrap_or_default(),
         // The person's override, while it stands (`overridden`) or once its one push went
         // (`pushed`). A card blocked again after that keeps it in `last_override`.
         "override": row.overridden_by.as_ref().filter(|_| row.status == OVERRIDDEN || row.status == PUSHED).map(|by| json!({"by": by, "reason": row.override_reason, "at": row.overridden_at})),
@@ -1924,9 +1930,21 @@ mod tests {
         assert_eq!(v["status"], PREPUSH_FAILED);
         let review = v["checks"].as_array().unwrap().iter().find(|c| c["key"] == "review").cloned().unwrap();
         assert_eq!(review["state"], "error", "{review}");
-        let blockers = v["blockers"].as_array().unwrap();
-        assert!(!blockers.is_empty() && blockers.iter().all(|b| b["source"] == "review" && b["check_failed"] == true), "{v}");
+        // Not a finding: the card lists no blocker for it, and says it once on its review row
+        assert_eq!(v["blockers"], json!([]), "{v}");
+        assert_eq!(v["card"]["review_failed"], true);
         assert!(!v.to_string().contains("honeycomb"), "{v}");
+        // An old card (before this fix) lists none either
+        let old = json!({"review_failed": true, "reviewer": {"name": "Builder"}, "blockers": [{"source": "review", "severity": "high", "title": "The fresh-eyes review didn't finish: Builder's engine can't…"}]});
+        let v = card_json(&PrepushRow { tries: 2, ..row(BLOCKED, Some(old)) }, None);
+        assert_eq!((v["blockers"].clone(), v["needs_you"].clone()), (json!([]), json!(true)), "{v}");
+        // A real finding stays listed next to it
+        let mut c = card_with(serde_json::from_str(HIGH).unwrap(), Some(super::super::review::COULDNT_RUN), true);
+        c["blockers"] = Value::Array(blockers(&c, true));
+        c["review_failed"] = json!(true);
+        let v = card_json(&row(BLOCKED, Some(c)), None);
+        assert_eq!(v["blockers"].as_array().unwrap().len(), 1, "{v}");
+        assert_eq!(v["blockers"][0]["title"], "count() ignores the widgets");
     }
 
     /// Ada's review of #456, Later 13: the text reads as one sentence, with no runs of spaces.
