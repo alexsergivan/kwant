@@ -191,6 +191,16 @@ const COMMIT_FLAGS: &[&str] = &[
     "-e", "--edit", "--allow-empty", "--allow-empty-message", "--no-gpg-sign", "--status", "--no-status",
 ];
 
+/// Whether `a` is a valued `git commit` option with its value in the same word: `--opt=value`
+/// (long) or `-mvalue` (short `-m/-F/-C/-c/-t`).
+fn valued_glued(a: &str) -> bool {
+    if a.starts_with("--") {
+        a.split_once('=').is_some_and(|(opt, _)| COMMIT_VALUED.contains(&opt))
+    } else {
+        a.len() > 2 && ["-m", "-F", "-C", "-c", "-t"].iter().any(|s| a.starts_with(*s))
+    }
+}
+
 /// Whether `args` of `git commit` commit only what is staged: no `-a`, `-i`, `-o`, `--amend`,
 /// pathspec or option kwant doesn't know.
 fn commit_options_ok(args: &[&str]) -> bool {
@@ -204,9 +214,7 @@ fn commit_options_ok(args: &[&str]) -> bool {
                 return false;
             }
             i += 2;
-        } else if a.starts_with("--") && a.split_once('=').is_some_and(|(opt, _)| COMMIT_VALUED.contains(&opt)) {
-            i += 1;
-        } else if ["-m", "-F", "-C", "-c", "-t"].iter().any(|s| a.len() > 2 && a.starts_with(*s) && !a.starts_with("--")) {
+        } else if valued_glued(a) {
             i += 1;
         } else {
             // -a, --all, -i, -o, --amend, `--`, a path, anything unknown
