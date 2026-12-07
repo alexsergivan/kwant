@@ -1,0 +1,22 @@
+{
+  "version": "0.11.2",
+  "date": "2026-12-06",
+  "highlights": [
+    {
+      "id": "local-models-team-chats",
+      "title": "Local Mistral and Gemma models in team chats",
+      "text": "Local models whose chat template needs alternating turns, such as Mistral, Devstral and Gemma on vLLM, llama.cpp or LM Studio, no longer fail with HTTP 400 in team chats.",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": [
+    "The kwnt command's own help now says kwant and bots instead of Kwants.",
+    "A fault in one pocket app's timer no longer stops every other pocket app's timers until kwant restarts.",
+    "A bot's change to its pocket app no longer goes live by itself after you rolled the app back.",
+    "Telegram setup says what to do when the token check fails, and the Telegram card says when you've blocked your kwant bot.",
+    "After a restart, a task waiting on a hand-off whose bot was deleted now ends and says why, instead of staying queued.",
+    "Dev mode: when the server is older than the app, the Map tab hides instead of offering a Draw button that can't work.",
+    "Pocket apps: Esc closes the Share sheet even after you change the invite message."
+  ]
+}
