@@ -116,7 +116,9 @@ for (const [name, over] of [
     await click(show);
     assert.match(text(block), /Iris: its engine was busy past the time limit/);
     assert.equal(host.querySelectorAll('[data-review-details]').length, 1, 'the reasons show in one place');
-    assert.doesNotMatch(host.innerHTML, /pp_[0-9a-z]|driver failed|Execution failed|kwnt st|grok CLI/i);
+    // Everything a person can see or hear (text and attributes, not data-* hooks): no card id, no driver text.
+    const seen = `${host.textContent}\n${[...host.querySelectorAll('*')].flatMap((el) => [...el.attributes].filter((a) => !a.name.startsWith('data-')).map((a) => a.value)).join('\n')}`;
+    assert.doesNotMatch(seen, /pp_[0-9a-z]|driver failed|Execution failed|kwnt st|grok CLI/i);
     // At most one live region: the block, and nothing else talks about it.
     assert.ok(liveRegions(host).length <= 1, `one live region, got ${liveRegions(host).map((e) => e.outerHTML.slice(0, 80)).join(' | ')}`);
   });
