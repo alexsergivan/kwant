@@ -61,8 +61,10 @@ pub async fn poll_loop(state: AppState, runner: Arc<Runner>) {
                 if runner.set_status(Status::Listening) {
                     emit_status(&state, &runner.space);
                 }
-                if link.last_error.is_some() {
+                // A blocked bot stays blocked until the person writes to it again (Restart in Telegram)
+                if link.last_error.is_some() && (link.last_error.as_deref() != Some("blocked") || !updates.is_empty()) {
                     let _ = state.db.telegram_set_error(&runner.space, None).await;
+                    emit_status(&state, &runner.space);
                 }
                 for u in updates {
                     let Some(id) = u["update_id"].as_i64() else { continue };
