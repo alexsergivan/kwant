@@ -57,7 +57,8 @@ test('App keeps the response code on a failed send and shows the chat as removed
   const app = src('App.tsx');
   assert.match(app, /throw Object\.assign\(new Error\(message\), \{ status: res\.status, code \}\)/);
   assert.match(app, /const botGone = sendFoundBotGone\(err\) && !isTargetChannel && !threadId;/);
-  assert.match(app, /if \(botGone\) botWentAway\(targetId, speakerName\);/);
+  assert.match(app, /if \(botGone\) \{\s*botWentAway\(targetId, speakerName\);\s*refreshRoster\(\);/);
+  assert.match(app, /if \(!botGone\) setSendFail\(\{ ctx: targetId, error: failed \}\);/);
   // The failed send still returns false, so the composer gives the text back (PX-01).
   const tail = app.slice(app.indexOf('const botGone = sendFoundBotGone'));
   assert.match(tail.slice(0, 1500), /return false;/);
@@ -82,6 +83,14 @@ test('the removed chat: one calm info line, the composer read-only with "Ava was
   assert.match(html, /<textarea[^>]*readOnly=""|<textarea[^>]*readonly=""/);
   assert.match(html, /placeholder="Ava was deleted"/);
   assert.match(html, /aria-label="Send"[^>]*disabled=""|disabled=""[^>]*aria-label="Send"/);
+  // Nothing in the composer offers to do more: attach and @ are off, no mic, no "Answers:" pill, no "New" tag.
+  assert.match(html, /<button[^>]*disabled=""[^>]*aria-label="Attach files"|<button[^>]*aria-label="Attach files"[^>]*disabled=""/);
+  assert.match(html, /<button[^>]*aria-label="Mention a bot"[^>]*disabled=""|<button[^>]*disabled=""[^>]*aria-label="Mention a bot"/);
+  assert.doesNotMatch(html, /data-answers-chip/);
+  assert.doesNotMatch(html, /aria-label="Dictate/);
+  // …and no "drop or paste files" hint under a box that can't send; dropped or pasted files are ignored.
+  assert.doesNotMatch(html, /drop or paste files/);
+  assert.match(src('components/ChatView.tsx'), /const addFiles = \(files: File\[\], extraNotes: string\[\] = \[\]\): string\[\] => \{\s*if \(removed\) return \[\];/);
 });
 
 test('the removed chat hides a "Not sent" line, and an ordinary chat shows neither', () => {
@@ -91,6 +100,7 @@ test('the removed chat hides a "Not sent" line, and an ordinary chat shows neith
   const ordinary = m.chat(props({ kwants: [AVA], home: { kind: 'bot', bot: AVA } }));
   assert.doesNotMatch(ordinary, /data-problem="bot-removed"/);
   assert.doesNotMatch(ordinary, /<textarea[^>]*read[oO]nly/);
+  assert.match(ordinary, /drop or paste files/, 'the hint is still there for a live bot');
 });
 
 test('the words: the text kept is said only when there is text', () => {

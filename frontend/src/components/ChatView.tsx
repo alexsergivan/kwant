@@ -1991,6 +1991,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   /** Files from the picker, a drop or a paste: checked here, then uploaded right away. */
   const addFiles = (files: File[], extraNotes: string[] = []): string[] => {
+    if (removed) return []; // #1814: a deleted bot's chat takes no files (drop, paste or pick).
     if (!files.length) {
       if (extraNotes.length) setUploadNote(extraNotes.join(' '));
       return [];
@@ -3210,8 +3211,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const toolPhone = 'w-11 h-11 text-muted hover:text-zinc-100 hover:bg-ink/[0.06] active:bg-ink/[0.06] focus-visible:outline-accent-ink';
   // Phone hint row (spec A2): no "@ mention · attach files" on touch, and "Answers:" only where it isn't
   // obvious (channels and team chats, or a direct chat with an @mention typed).
-  const showAnswers = !ideaMode && (!phone || home?.kind !== 'bot' || target.kind === 'mention');
-  const showHintText = hintLineShows({ phone, touch, learned: hintDone });
+  // #1814: a deleted bot's chat has nobody to answer.
+  const showAnswers = !ideaMode && !removed && (!phone || home?.kind !== 'bot' || target.kind === 'mention');
+  const showHintText = !removed && hintLineShows({ phone, touch, learned: hintDone });
   // composer-diet a: the lead's face and name ride in the Answers chip while the team answers (not after an @mention).
   const lead = target.kind === 'team' && teamLeadId ? teamMembers?.find((m) => m.id === teamLeadId) ?? null : null;
   const chip = answersChip({ who: target.kind === 'laya' ? target.label : target.label.replace(/^@/, ''), lead: lead?.name });
@@ -4027,7 +4029,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           {/* Phone, in use: the tools get their own 44 px row under the text. Elsewhere this wrapper is
               display: contents, so the buttons sit beside the field as before. */}
           <div data-composer-tools className={stacked ? 'basis-full flex items-center h-11' : 'contents'}>
-          {onNewPocketApp ? (
+          {onNewPocketApp && !removed ? (
             <ComposerPlusMenu
               phone={phone}
               toolClass={phone ? toolPhone : toolDesk}
@@ -4041,7 +4043,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            disabled={uploadSlotsLeft(uploads) === 0}
+            disabled={!!removed || uploadSlotsLeft(uploads) === 0}
             title={uploadSlotsLeft(uploads) === 0 ? `Up to ${MAX_ATTACHMENTS} files per message` : ATTACH_TITLE}
             aria-label="Attach files"
             className={`${phone ? toolPhone : toolDesk} rounded-xl flex items-center justify-center flex-shrink-0 disabled:opacity-40 disabled:cursor-not-allowed transition-colors focus-visible:outline focus-visible:outline-2`}
@@ -4057,7 +4059,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
             }}
             title="Mention a bot: it answers instead of the default"
             aria-label="Mention a bot"
-            className={`relative ${phone ? toolPhone : 'w-11 h-11 sm:w-9 sm:h-9 text-zinc-300 hover:text-zinc-50 hover:bg-ink/[0.08] focus-visible:outline-sky-400'} rounded-xl flex items-center justify-center flex-shrink-0 transition-colors focus-visible:outline focus-visible:outline-2`}
+            disabled={!!removed}
+            className={`relative ${phone ? toolPhone : 'w-11 h-11 sm:w-9 sm:h-9 text-zinc-300 hover:text-zinc-50 hover:bg-ink/[0.08] focus-visible:outline-sky-400'} rounded-xl flex items-center justify-center flex-shrink-0 disabled:opacity-40 disabled:cursor-not-allowed transition-colors focus-visible:outline focus-visible:outline-2`}
           >
             <AtSign size={phone ? 18 : 17} aria-hidden="true" />
             {/* Phone (spec A5): "New" anchors to the @ button's column, centred over the "@", never on an Ask chip.
@@ -4065,7 +4068,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 on the border or over the glyph; --kw-at-lift is how far this button's top is below the field's
                 top (measured; 9 px when on one row). Same hide rules as desktop's tag below. */}
             {phone && !isStreaming && (
-              <NewTag id="mention" className={`absolute left-1/2 -translate-x-1/2 bottom-[calc(100%+var(--kw-at-lift,9px)+4px)] ${stacked ? 'hidden' : ''} ${isMentionOpen ? 'hidden' : ''} ${dict.popOpen ? 'hidden' : ''} ${layerPhase || budgetBanner ? 'hidden' : ''}`} />
+              <NewTag id="mention" className={`absolute left-1/2 -translate-x-1/2 bottom-[calc(100%+var(--kw-at-lift,9px)+4px)] ${stacked || removed ? 'hidden' : ''} ${isMentionOpen ? 'hidden' : ''} ${dict.popOpen ? 'hidden' : ''} ${layerPhase || budgetBanner ? 'hidden' : ''}`} />
             )}
           </button>
           {stacked && <span className="flex-1" aria-hidden="true" />}
@@ -4078,7 +4081,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           {!phone && !isStreaming && (
             <NewTag
               id="mention"
-              className={`absolute bottom-full mb-1.5 [--kw-cbtn-step:50px] sm:[--kw-cbtn-step:42px] ${isMentionOpen ? 'hidden' : ''} ${dict.popOpen ? 'hidden' : ''} ${layerPhase || budgetBanner ? 'hidden' : ''}`}
+              className={`absolute bottom-full mb-1.5 [--kw-cbtn-step:50px] sm:[--kw-cbtn-step:42px] ${isMentionOpen || removed ? 'hidden' : ''} ${dict.popOpen ? 'hidden' : ''} ${layerPhase || budgetBanner ? 'hidden' : ''}`}
               style={{ right: dict.view === 'hidden' ? 'calc(11px + var(--kw-cbtn-step))' : 'calc(11px + 2 * var(--kw-cbtn-step))' }}
             />
           )}
@@ -4106,7 +4109,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               {ideaLength(inputVal).toLocaleString('en-US')} / {IDEA_MAX.toLocaleString('en-US')}
             </span>
           )}
-          <MicButton d={dict} phone={phone} />
+          {!removed && <MicButton d={dict} phone={phone} />}
           {ideaMode ? (
             <button
               type="submit"

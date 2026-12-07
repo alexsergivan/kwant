@@ -2410,18 +2410,18 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       const rest = (messagesCacheRef.current[targetId] || []).filter((m) => m.id !== tempId);
       messagesCacheRef.current[targetId] = rest;
       if (openCtxRef.current === targetId) setMessages(rest);
+      // #1814: deleted elsewhere, nothing saved: its chat says so once (text kept, read-only), no "Not sent" on top.
+      const botGone = sendFoundBotGone(err) && !isTargetChannel && !threadId;
+      if (botGone) {
+        botWentAway(targetId, speakerName);
+        refreshRoster(); // the space header's bot count too
+      }
       // PX-01: while this chat's composer is on screen, the composer keeps the text and says "Not sent to Pike"
       // right above it, once. A toast only when the person has moved to another chat.
-      // #1814: the bot was deleted elsewhere and nothing was saved. Its chat says so once (the composer keeps the
-      // text, read-only); no "Not sent" line on top of it.
-      const botGone = sendFoundBotGone(err) && !isTargetChannel && !threadId;
-      if (botGone) botWentAway(targetId, speakerName);
-      if (botGone && openCtxRef.current === targetId) {
-        // said by the removed line
-      } else if (openCtxRef.current === targetId) {
+      if (openCtxRef.current === targetId) {
         const failed = notSentTo(err, speakerName);
         if (failed.raw) console.warn('[send]', failed.raw);
-        setSendFail({ ctx: targetId, error: failed });
+        if (!botGone) setSendFail({ ctx: targetId, error: failed });
       } else {
         failToast(err, { what: `send to ${speakerName}` }, 'send');
       }
