@@ -105,6 +105,16 @@ test('BR-03: only a flip of down_since refetches (older servers never)', () => {
   assert.equal(m.downSinceFlipped(last, 'u', { down_since: '2026-12-07T14:02:00Z' }), true, 'first sight, down');
 });
 
+test('BR-03: back is down_since going null, even with is_running false (switch to Local Chrome, Lin #1855)', () => {
+  const last = new Map();
+  assert.equal(m.downSinceFlipped(last, 't', { is_running: false, down_since: '2026-12-07T14:02:00Z' }), true, 'down');
+  assert.equal(m.downSinceFlipped(last, 't', { is_running: false, down_since: null }), true, 'back, VM not running');
+  assert.equal(m.downSinceFlipped(last, 't', { is_running: true, down_since: null }), false, 'is_running alone changes nothing');
+  // After back, the held run is a plain Stopped ask: no browser_down_since, so it is not held any more.
+  assert.equal(m.waitsForBrowser({ cause: 'browser_down', browser_down_since: null }), false);
+  assert.equal(m.stoppedByOutage({ cause: 'browser_down', browser_down_since: null }), true);
+});
+
 test('BR-03: the status word is amber "Waiting for the browser" with a clock, not live', () => {
   assert.equal(m.STATUS_WORD.resting, 'Waiting for the browser');
   const html = m.line({ kind: 'resting' });
