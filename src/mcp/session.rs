@@ -362,6 +362,8 @@ impl McpToolSession {
         };
         let text = redact(&text, &self.secrets);
         self.repeats.after(&repeat_key, status, &text);
+        // cb5a: the watchdog notes a result that tries to steer the bot (it never changes it)
+        crate::server::watchdog::saw_result(&caller.turn_id, name, &text);
         // 22t: a call that worked and may have changed something gives the stopped calls their
         // tries again. Read-only by the server's own claim (readOnlyHint) or by its name (the
         // restart classifier's list) changes nothing.

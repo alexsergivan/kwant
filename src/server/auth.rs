@@ -380,6 +380,8 @@ pub fn person_only(method: &Method, path: &str) -> bool {
         // P5 tool notes: bots file them with `note_tool`; only the person reads, edits, fixes or
         // deletes them, and their text is what every bot with the tool sees
         ["", "api", "tool-notes", ..] => true,
+        // cb5a: the watchdog's findings and mutes are the person's to read and change
+        ["", "api", "watchdog", ..] => true,
         // Pocket apps (pa1): only the person lists, reads, makes, ends and deletes pockets; guest
         // and host keys of a pocket work only on the guest port, never here
         ["", "api", "pockets", ..] => true,
@@ -1037,6 +1039,9 @@ mod tests {
         let (get, post, put, del) = (Method::GET, Method::POST, Method::PUT, Method::DELETE);
         assert!(person_only(&get, "/api/sandbox/t1/passwords"));
         assert!(person_only(&get, "/api/tool-notes"));
+        assert!(person_only(&get, "/api/watchdog/findings"));
+        assert!(person_only(&post, "/api/watchdog/findings/1/dismiss"));
+        assert!(person_only(&post, "/api/watchdog/mute"));
         // Pocket apps (pa1): bots never list, make, end or delete pockets
         assert!(person_only(&get, "/api/pockets"));
         assert!(person_only(&post, "/api/pockets"));

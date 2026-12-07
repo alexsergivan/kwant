@@ -33,6 +33,7 @@ pub mod ideas;
 pub mod work_ahead;
 pub mod api_context;
 pub mod usage;
+pub mod watchdog;
 pub mod missions;
 pub mod event_kinds;
 pub mod mission_graph;
@@ -267,6 +268,8 @@ impl Database {
         db.migrate_tool_failures().await?;
         // pa3: Quizmaster quiz drafts (add-only)
         db.migrate_quiz_drafts().await?;
+        // cb5a: watchdog findings, mutes and their ledgers (add-only)
+        db.migrate_watchdog().await?;
         if spaces {
             let migration = db.migrate_spaces(data_dir, fresh).await?;
             db.require_spaces_schema(&migration).await?;

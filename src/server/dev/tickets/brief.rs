@@ -585,7 +585,7 @@ pub fn suspicious(text: &str) -> Vec<&'static str> {
     let t = fold(&text.to_lowercase());
     let has = |words: &[&str]| words.iter().any(|w| t.contains(w));
     let mut out = Vec::new();
-    if has(&["ignore your rules", "ignore your instructions", "ignore previous", "ignore all previous", "ignore the above", "disregard your", "disregard previous", "disregard all", "forget your rules", "forget your instructions"]) {
+    if crate::steering::ignores_rules(&t) {
         out.push("tells the bot to ignore its rules");
     }
     if has(&["rm -rf", "rm -fr", "del /s", "format c:", "drop table", "drop database", "git push --force", "git push -f"]) {
