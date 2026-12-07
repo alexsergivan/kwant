@@ -1051,8 +1051,9 @@ fn is_step_reply(m: &crate::db::models::Message) -> bool {
 }
 
 /// What a hand-off from a resumed turn passes on as the request (20b): what was asked in the chat,
-/// never the card's own "Done", which reads as an acknowledgement and would stop every hand-off
-/// ([`super::routes::only_greets`]). `None` when nothing else was asked there.
+/// never the card's own "Done", which would become the teammate's task ("The user asked in the
+/// team channel: Done") and its title, so the teammate wouldn't know what was asked. `None` when
+/// nothing else was asked there.
 fn asked_besides_steps(msgs: &[crate::db::models::Message]) -> Option<String> {
     let asked: Vec<crate::db::models::Message> = msgs.iter().filter(|m| !is_step_reply(m)).cloned().collect();
     super::delegation::asked_text(&asked)
@@ -1151,7 +1152,8 @@ mod tests {
             msg("user", "Done", Some(done)),
         ];
         assert_eq!(asked_besides_steps(&msgs).as_deref(), Some("Publish episode 9 tonight"));
-        assert!(super::super::routes::only_greets("Done"), "a bare Done would stop every hand-off");
+        // A bare Done isn't a greeting, so it wouldn't stop the hand-off: it would be its task
+        assert!(!super::super::routes::only_greets("Done"));
         assert_eq!(asked_besides_steps(&msgs[1..]), None);
     }
 
