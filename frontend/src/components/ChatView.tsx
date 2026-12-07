@@ -2132,6 +2132,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
         if (replying) setReplyTo((now) => now ?? replying);
         setInputVal((now) => (now ? now : draftText));
         setUploads((now) => (now.length ? now : draftUploads));
+        // The box grows only on typing; fit it to the text that came back (two lines on a phone).
+        afterRender(() => {
+          const el = textareaRef.current;
+          if (!el) return;
+          el.style.height = 'auto';
+          el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+        });
       });
     // The bots this goes to blink once, so you see who received it. The bot whose chat this is also perks up
     // (living avatars: wide eyes, "o", one hop on its live avatars); an @mentioned bot keeps the plain blink.
@@ -3791,8 +3798,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
           />
         ) : (
         <>
-        {newTagRoom > 0 && <div aria-hidden="true" data-new-tag-room={newTagRoom} style={{ height: newTagRoom }} />}
-        {/* PX-01/11/13: one line, 8 px above the composer, that keeps the text; never a toast while this is on screen. */}
+        {/* PX-01/11/13: one line, 8 px above the composer, that keeps the text; never a toast while this is on screen.
+            Above the New tag's room: the room is measured from the last box above it, so below it would chase itself. */}
         {sendFail && (inputVal.trim() || uploads.length > 0 || !sendFail.retry) && (
           <Message
             tone={sendFail.tone}
@@ -3814,6 +3821,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             }
           />
         )}
+        {newTagRoom > 0 && <div aria-hidden="true" data-new-tag-room={newTagRoom} style={{ height: newTagRoom }} />}
         <form
           onSubmit={handleSubmit}
           aria-label={`Message ${title}`}

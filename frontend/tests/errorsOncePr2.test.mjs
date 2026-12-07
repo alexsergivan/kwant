@@ -128,3 +128,29 @@ test('F7: only "HTTP nnn" or a bare "nnn" is a status; "500 files changed" is a 
   assert.equal(m.plainError(new Error('500'), ctx).kind, 'server-error');
   assert.equal(m.plainError(new Error('HTTP 404'), ctx).kind, 'gone');
 });
+
+// ---------- Mira's PR 1 notes for PR 2 ----------
+
+test('IN-08 rows: the chip is the one red mark, no red icon beside it (mockup 04)', () => {
+  const inbox = src('components/InboxNew.tsx');
+  const error = /^\s*error: \{[^\n]*$/m.exec(inbox.slice(inbox.indexOf('const ROW_STATUS')))[0];
+  assert.doesNotMatch(error, /AlertTriangle|text-bad" aria-hidden/);
+});
+
+test('the toast × is 32 px to hit at 1440 and 44 px on a phone, with the focus ring', () => {
+  const toasts = src('components/Toasts.tsx');
+  const btn = toasts.slice(toasts.indexOf('aria-label="Dismiss"'), toasts.indexOf('<X ', toasts.indexOf('aria-label="Dismiss"')));
+  for (const c of ['kw-focus', 'w-8', 'h-8', 'max-sm:w-11', 'max-sm:h-11']) assert.ok(btn.includes(c), c);
+});
+
+test('PX-01: the send line sits above the New tag room, never below it (the room is measured from the box above it)', () => {
+  const chat = src('components/ChatView.tsx');
+  const line = chat.indexOf('problem="chat-send"'), room = chat.indexOf('data-new-tag-room={newTagRoom}'), form = chat.indexOf('data-composer-form', room);
+  assert.ok(line > 0 && line < room && room < form);
+});
+
+test('PX-01: the text that comes back gets its full height (a phone wraps it to two lines)', () => {
+  const chat = src('components/ChatView.tsx');
+  const restore = chat.slice(chat.indexOf('setInputVal((now) => (now ? now : draftText));'), chat.indexOf('recipientsOf(inputVal'));
+  assert.match(restore, /afterRender\(\(\) => \{[\s\S]*scrollHeight/);
+});

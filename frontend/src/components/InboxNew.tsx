@@ -717,7 +717,8 @@ const ROW_STATUS: Record<BatchRow['status'], { word: string; tone: string; icon:
   came_back: { word: 'Came back', tone: 'text-bad', icon: <XCircle size={14} className="text-bad" aria-hidden="true" /> },
   approving: { word: 'Approving…', tone: 'text-sky-200', icon: <Loader2 size={14} className="text-sky-200 animate-spin motion-reduce:animate-none" aria-hidden="true" /> },
   waiting: { word: 'Waiting', tone: 'text-zinc-400', icon: <CircleDashed size={14} className="text-zinc-500" aria-hidden="true" /> },
-  error: { word: 'Not approved', tone: 'text-bad', icon: <AlertTriangle size={14} className="text-bad" aria-hidden="true" /> },
+  // IN-08 (mockup 04): the "Not approved" chip is the row's one red mark, so no red icon beside it; a 14 px space keeps the avatars lined up.
+  error: { word: 'Not approved', tone: 'text-bad', icon: <span className="w-[14px] shrink-0" aria-hidden="true" /> },
   stopped: { word: 'Left in To review', tone: 'text-zinc-400', icon: <MinusCircle size={14} className="text-zinc-500" aria-hidden="true" /> },
 };
 
