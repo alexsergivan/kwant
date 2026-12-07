@@ -215,6 +215,8 @@ export const PocketShareSheet: React.FC<PocketShareSheetProps> = ({ pocket, onCl
                 onChange={(e) => setText(clampInvite(e.currentTarget.value))}
                 className="block w-full resize-none rounded-xl border border-hairline-strong bg-surface-rail px-3.5 py-2.5 text-body leading-[22px] text-zinc-100 kw-focus sm:text-ui sm:leading-5"
                 data-invite
+                /* The invite is a disposable template (Copy and Share… are how it leaves), so editing it never holds Esc. */
+                data-editor
               />
             </div>
           </>
