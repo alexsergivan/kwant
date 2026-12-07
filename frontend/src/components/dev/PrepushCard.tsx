@@ -18,12 +18,15 @@ import {
   footer,
   storyOf,
   needsYouLead,
+  nothingToFix,
   openCount,
   overriddenLine,
   passedRows,
   phaseOf,
   reasonOk,
+  reviewDetails,
   rowBlocks,
+  rowWords,
   rowFindingGroups,
   statusChip,
   toolLine,
@@ -71,6 +74,8 @@ export interface PrepushCardProps {
   onOpenApproval?: (id: string) => void;
 }
 
+const rowDetails = (k: PrepushCheck, card: Card): string[] => (k.key === 'review' && k.state === 'error' ? reviewDetails(card) : []);
+
 const where = (f: PrepushFinding) => (f.file ? `${f.file}${f.line !== null ? `:${f.line}` : ''}` : null);
 
 const Finding: React.FC<{ f: PrepushFinding; holds: boolean }> = ({ f, holds }) => (
@@ -98,7 +103,10 @@ const Row: React.FC<{ k: PrepushCheck; card: Card; hidePhone: boolean; needsYou?
     if (openFirst) setShow(true);
   }, [openFirst]);
   const id = useId();
-  const count = holds.length + noted.length;
+  // B2: a review that couldn't run says so in one line; each reviewer's short reason waits behind Show.
+  const details = rowDetails(k, card);
+  const words = rowWords(k, card);
+  const count = holds.length + noted.length + details.length;
   const dim = k.state === 'not_installed';
   // A hit the server doesn't count as a blocker (risk, a low tamper or review finding): the LED stays
   // "found a problem", the words say it doesn't hold the push (Mira Later 4, contract §4.3).
@@ -116,19 +124,29 @@ const Row: React.FC<{ k: PrepushCheck; card: Card; hidePhone: boolean; needsYou?
             <p className="text-meta leading-[15px] text-zinc-500 [overflow-wrap:anywhere]">{toolLine(k.key, card)}</p>
           </div>
           <p className={`min-w-0 flex-1 text-meta [overflow-wrap:anywhere] ${tone}`}>
-            {k.text}
+            {words.text}
             {soft && <span data-soft className="text-zinc-400"> · doesn't block</span>}
+            {words.quiet && <span data-review-quiet className="text-zinc-400"> · {words.quiet}</span>}
           </p>
         </div>
         {count > 0 && (
           <button type="button" className={LINK} aria-expanded={show} aria-controls={id} onClick={() => setShow((s) => !s)}>
             {show ? 'Hide' : 'Show'}
-            <span className="sr-only"> {CHECK_NAME[k.key]} findings</span>
+            <span className="sr-only"> {CHECK_NAME[k.key]} {details.length > 0 ? 'details' : 'findings'}</span>
           </button>
         )}
       </div>
       {show && count > 0 && (
         <div id={id} className="mt-1.5 pl-[18px] sm:pl-[198px]">
+          {details.length > 0 && (
+            <ul role="list" aria-label={`Why ${CHECK_NAME[k.key]} couldn't run`} data-review-details className="space-y-1 text-meta text-zinc-400">
+              {details.map((d) => (
+                <li key={d} className="min-w-0 [overflow-wrap:anywhere]">
+                  {d}
+                </li>
+              ))}
+            </ul>
+          )}
           {holds.length > 0 && (
             <ul role="list" aria-label="Holds the push" className="space-y-1.5">
               {holds.map((f, i) => (
@@ -447,7 +465,8 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
       setBusy(null);
     }
   };
-  const retryLabel = card.status === 'failed' ? 'Run the checks again' : `Ask ${bot} to try again`;
+  // B1: nothing for the bot to fix (a check couldn't run): the button runs the checks, it doesn't ask for a fix.
+  const retryLabel = card.status === 'failed' || nothingToFix(card) ? 'Run the checks again' : `Ask ${bot} to try again`;
   const ok = reasonOk(reason);
 
   return (
@@ -460,7 +479,7 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
     >
       {after && (
         <p data-after-retry={after.id} className="-mt-0.5 mb-2 flex min-w-0 flex-wrap items-center gap-x-1.5 text-meta text-zinc-400">
-          <span className="min-w-0 [overflow-wrap:anywhere]">{afterRetryLine(card)}</span>
+          <span className="min-w-0 [overflow-wrap:anywhere]">{afterRetryLine(card, undefined, after)}</span>
           {onOpenCard && (
             <button type="button" className={LINK} onClick={() => onOpenCard(after.id)}>
               See your request <ArrowUp size={12} aria-hidden="true" />
@@ -540,6 +559,7 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
           <p className="flex min-w-0 flex-1 items-start gap-2 text-meta text-zinc-300">
             <Led s="run" className="dv-led-still mt-[5px] shrink-0" />
             <span className="min-w-0">
+              {/* phaseOf sends a card with nothing to fix to P7, so P3 always has a finding for the bot. */}
               <strong className="font-semibold text-zinc-100">{bot} is fixing {openCount(card) === 1 ? 'it' : 'them'}.</strong> {footer(card, bot)}
             </span>
           </p>
