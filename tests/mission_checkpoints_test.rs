@@ -948,9 +948,13 @@ async fn verify_refuses_a_stale_verdict_and_writes_nothing() {
     let (s, v) = call(&e.app, "POST", &uri, None, Some(json!({"verdict_id": "no-such-verdict"}))).await;
     assert_eq!((s, v["code"].as_str()), (StatusCode::NOT_FOUND, Some("not_found")), "{v}");
     let (s, v) = call(&e.app, "POST", &uri, None, Some(json!({"verdict_id": old.id}))).await;
-    assert_eq!((s, v["code"].as_str()), (StatusCode::CONFLICT, Some("stale")), "{v}");
+    // approve-clears-itself: an older verdict is `superseded`, not `stale`, and names the newest
+    assert_eq!((s, v["code"].as_str()), (StatusCode::CONFLICT, Some("superseded")), "{v}");
     assert_eq!(v["paths"], json!([]), "{v}");
     assert_eq!(v["message"], "a newer verdict exists", "{v}");
+    assert_eq!(v["rechecking"], json!(false), "{v}");
+    assert_ne!(v["verdict_id"], json!(old.id), "{v}");
+    assert!(v["verdict_id"].is_string(), "{v}");
 
     std::fs::write(dir.join("a.txt"), "edited after the verdict").unwrap();
     let (s, v) = call(&e.app, "POST", &uri, None, Some(json!({"verdict_id": latest.id}))).await;
@@ -1374,7 +1378,8 @@ async fn a_work_file_changed_after_the_check_is_refused_once_then_rechecked_by_i
     assert_eq!(rechecks(&e, &tid).await, 1);
     // The old verdict is now simply not the latest: no second re-check
     let (s, v) = approve(&e, &tid, &vid).await;
-    assert_eq!((s, v["message"].as_str(), &v["rechecking"]), (StatusCode::CONFLICT, Some("a newer verdict exists"), &json!(false)), "{v}");
+    assert_eq!((s, v["code"].as_str(), &v["rechecking"]), (StatusCode::CONFLICT, Some("superseded"), &json!(false)), "{v}");
+    assert_eq!(v["verdict_id"], json!(fresh.id), "names the verdict to approve now: {v}");
     let (s, v) = approve(&e, &tid, &fresh.id).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(state_of(&e, &tid).await, "verified");

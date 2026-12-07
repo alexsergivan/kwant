@@ -246,11 +246,13 @@ PATCH  /api/tasks/:id      {title?, acceptance?, priority?, owner_kwant_id?, bud
                            (`owner_kwant_id` on POST and PATCH is who should do it: it is stored as
                             `suggested_kwant_id`; the task's `owner_kwant_id` stays empty until that bot claims it)
 POST   /api/tasks/:id/verify  {note?}          -> Task  (review -> verified, a `person` check)
-                                 {verdict_id?}: 404 not_found, or 409 stale {paths, message, rechecking} when a newer
-                                 verdict exists or the files that verdict judged changed since; nothing written.
-                                 `rechecking: true`: the work changed, so kwant took a fresh after_run and
-                                 re-runs the verifier by itself (at most 3 times per run; never for "a newer
-                                 verdict exists", a task out of review, or with the verifier off)
+                                 {verdict_id?}: 404 not_found; 409 superseded {message, paths: [], rechecking: false,
+                                 verdict_id} when a newer verdict exists (verdict_id is the newest one's); or 409
+                                 stale {paths, message, rechecking} when the files that verdict judged changed
+                                 since. Nothing written. `rechecking: true`: kwant took a fresh after_run and
+                                 re-runs the verifier by itself (at most 3 times per run; never for a task out
+                                 of review or with the verifier off). While that re-check runs, the task's
+                                 `GET /api/inbox` review item has `rechecking: true` (absent otherwise).
 POST   /api/tasks/:id/reject  {reason}         -> Task  (review -> ready)
 POST   /api/tasks/:id/block   {reason}         -> Task
 POST   /api/tasks/:id/unblock                  -> Task

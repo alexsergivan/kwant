@@ -770,7 +770,11 @@ async fn fresh_verdict(state: &AppState, task_id: &str, verdict_id: &str) -> Res
         return Err((StatusCode::NOT_FOUND, Json(json!({"error": "no such verdict on this task", "code": "not_found"}))).into_response());
     };
     if verdicts.first().map(|l| l.id.as_str()) != Some(verdict_id) {
-        return Err(stale(vec![], "a newer verdict exists", false));
+        // Not the work changing: the person approved an older verdict than the one on screen now.
+        // Its own code, so the screen reloads the item instead of saying the work changed.
+        let latest = verdicts.first().map(|l| l.id.clone());
+        let body = json!({"error": "a newer verdict exists", "code": "superseded", "message": "a newer verdict exists", "paths": [], "rechecking": false, "verdict_id": latest});
+        return Err((StatusCode::CONFLICT, Json(body)).into_response());
     }
     let Some(cid) = v.after_run_checkpoint_id.as_deref() else { return Ok(()) };
     match super::checkpoints::freshness(state, task_id, cid).await.map_err(internal)? {
