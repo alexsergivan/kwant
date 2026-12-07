@@ -39,6 +39,18 @@ pub fn answer_in(
     allow: &[String],
     own: &[String],
 ) -> Result<(String, String), String> {
+    let from = sender_in(mail, allow, own)?;
+    let answer = answer_text(&mail.text, mail.html.as_deref());
+    if answer.is_empty() {
+        return Err("empty reply".into());
+    }
+    Ok((from, answer))
+}
+
+/// Who sent a mail kwant may act on (an answer, or cb2b a mail that starts a routine): the From
+/// address, only from the send list with DMARC passed aligned, never a bounce, kwant's own mail or
+/// a robot (another kwant included). The reasons are [`answer_in`]'s.
+pub fn sender_in(mail: &Mail, allow: &[String], own: &[String]) -> Result<String, String> {
     if is_bounce(mail) {
         return Err("bounce".into());
     }
@@ -60,11 +72,7 @@ pub fn answer_in(
     if !v.ok {
         return Err(v.reason.unwrap_or_default());
     }
-    let answer = answer_text(&mail.text, mail.html.as_deref());
-    if answer.is_empty() {
-        return Err("empty reply".into());
-    }
-    Ok((v.from.unwrap_or_default(), answer))
+    Ok(v.from.unwrap_or_default())
 }
 
 #[cfg(test)]

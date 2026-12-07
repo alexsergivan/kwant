@@ -360,6 +360,16 @@ impl Database {
             .await?)
     }
 
+    /// cb2b: every address kwant made in a space (asks, tests, sign-ups; open or not, until
+    /// pruned), lowercase. Mail to one of them is never a routine's mail.
+    pub async fn bot_email_tag_addresses(&self, space: &str) -> Result<HashSet<String>, DbError> {
+        let rows: Vec<(String,)> = sqlx::query_as("SELECT address FROM bot_email_tags WHERE space_id = ?")
+            .bind(space)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows.into_iter().map(|(a,)| a.to_ascii_lowercase()).collect())
+    }
+
     pub async fn bot_email_tag_for_question(
         &self,
         question: &str,

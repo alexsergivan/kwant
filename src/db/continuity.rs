@@ -271,6 +271,12 @@ pub struct RoutineRow {
     /// never leaves the database layer; see [`Database::routine_hook`].
     #[sqlx(default)]
     pub webhook: bool,
+    /// cb2b: when its mail start was last turned on (enabled with a `mail` schedule); mail received
+    /// before it never starts the routine. Kept by the database itself ([`MAIL_SINCE_TRIGGERS`]),
+    /// so every path that switches a routine on or off (the API, a bot's tools, archiving a space)
+    /// sets it. `None` while it isn't an enabled mail routine.
+    #[sqlx(default)]
+    pub mail_since: Option<DateTime<Utc>>,
 }
 
 /// What a webhook call is checked against (cb2a): the stored hash of the routine's secret and
@@ -323,10 +329,31 @@ pub struct NewRoutine {
     pub checks: Option<String>,
 }
 
+/// cb2b: `routines.mail_since` is the time its mail start was turned on. Switching it on (created
+/// enabled, enabled again, or its schedule changed to `mail`) sets now; staying on keeps the old
+/// time; switching it off or to another schedule clears it. So turning a mail routine on never
+/// runs a backlog, whichever path turned it on (the API, a bot's tools, restoring an archived
+/// space).
+pub(super) const MAIL_SINCE_TRIGGERS: &[&str] = &[
+    "CREATE TRIGGER IF NOT EXISTS routines_mail_since_insert AFTER INSERT ON routines \
+     BEGIN UPDATE routines SET mail_since = CASE \
+       WHEN NEW.enabled = 1 AND (CASE WHEN json_valid(NEW.schedule) THEN json_extract(NEW.schedule, '$.type') END) = 'mail' \
+       THEN strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now') END \
+     WHERE rowid = NEW.rowid; END",
+    "CREATE TRIGGER IF NOT EXISTS routines_mail_since_update AFTER UPDATE OF enabled, schedule ON routines \
+     BEGIN UPDATE routines SET mail_since = CASE \
+       WHEN NEW.enabled = 1 AND (CASE WHEN json_valid(NEW.schedule) THEN json_extract(NEW.schedule, '$.type') END) = 'mail' \
+       THEN CASE WHEN OLD.enabled = 1 AND OLD.mail_since IS NOT NULL \
+                  AND (CASE WHEN json_valid(OLD.schedule) THEN json_extract(OLD.schedule, '$.type') END) = 'mail' \
+             THEN OLD.mail_since ELSE strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now') END \
+       END \
+     WHERE rowid = NEW.rowid; END",
+];
+
 const ROUTINE_SELECT: &str = "SELECT r.id, r.kwant_id, r.channel_id, r.name, r.instructions, r.schedule, r.enabled, \
      r.next_run_at, r.last_run_at, r.created_at, r.space_id, r.thread_id, r.context_message_id, \
      r.origin, r.suggestion_id, r.task_class, r.acceptance, r.checks, \
-     (r.webhook_sha256 IS NOT NULL) AS webhook, \
+     (r.webhook_sha256 IS NOT NULL) AS webhook, r.mail_since, \
      (SELECT status FROM routine_runs x WHERE x.routine_id = r.id ORDER BY x.started_at DESC, x.rowid DESC LIMIT 1) AS last_status, \
      (SELECT error FROM routine_runs x WHERE x.routine_id = r.id ORDER BY x.started_at DESC, x.rowid DESC LIMIT 1) AS last_error, \
      EXISTS (SELECT 1 FROM questions q WHERE q.status = 'answered' AND q.routine_run_id = \
@@ -1220,6 +1247,66 @@ impl Database {
         Ok(())
     }
 
+    /// cb2b routines-on-mail (additive): `routines.mail_since`, the triggers that keep it, and
+    /// trigger `mail` for runs (one more `routine_runs` rebuild, like
+    /// [`Self::migrate_routine_webhooks`]). Older binaries ignore the column and the triggers only
+    /// write that column.
+    pub(super) async fn migrate_routine_mail(&self) -> Result<(), DbError> {
+        let has: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pragma_table_info('routines') WHERE name = 'mail_since'")
+            .fetch_one(&self.pool)
+            .await?;
+        if has == 0 {
+            sqlx::query("ALTER TABLE routines ADD COLUMN mail_since TIMESTAMP").execute(&self.pool).await?;
+        }
+        for t in MAIL_SINCE_TRIGGERS {
+            sqlx::query(t).execute(&self.pool).await?;
+        }
+        let sql: Option<(String,)> = sqlx::query_as(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'routine_runs'",
+        )
+        .fetch_optional(&self.pool)
+        .await?;
+        if sql.is_none_or(|(sql,)| sql.contains("'mail'")) {
+            return Ok(());
+        }
+        let mut tx = self.pool.begin().await?;
+        super::spaces::rebuild(
+            &mut tx,
+            "routine_runs",
+            "CREATE TABLE routine_runs__spaces_new (
+                id TEXT PRIMARY KEY,
+                routine_id TEXT NOT NULL,
+                trigger TEXT NOT NULL CHECK (trigger IN ('schedule', 'manual', 'retry', 'webhook', 'mail')),
+                started_at TIMESTAMP NOT NULL,
+                ended_at TIMESTAMP,
+                status TEXT NOT NULL CHECK (status IN ('running', 'ok', 'error', 'skipped', 'needs_you', 'incomplete')),
+                error TEXT,
+                message_id TEXT,
+                note TEXT
+            )",
+            &[
+                "CREATE INDEX IF NOT EXISTS routine_runs_by_routine ON routine_runs (routine_id, started_at)",
+                "CREATE INDEX IF NOT EXISTS routine_runs_by_end ON routine_runs (status, ended_at) WHERE ended_at IS NOT NULL",
+            ],
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// cb2b: the enabled mail routines of a space that isn't archived, oldest first. Only these
+    /// make the bot mailbox read new mail for routines.
+    pub async fn mail_routines(&self, space: &str) -> Result<Vec<RoutineRow>, DbError> {
+        Ok(sqlx::query_as::<_, RoutineRow>(&format!(
+            "{ROUTINE_SELECT} WHERE r.space_id = ? AND r.enabled = 1 AND r.mail_since IS NOT NULL \
+             AND (CASE WHEN json_valid(r.schedule) THEN json_extract(r.schedule, '$.type') END) = 'mail' \
+             AND r.space_id NOT IN (SELECT id FROM spaces WHERE archived_at IS NOT NULL) ORDER BY r.created_at, r.rowid",
+        ))
+        .bind(space)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
     /// cb2a: stores the hash of a routine's new webhook secret, or `None` to turn its webhook off.
     /// `false` when there is no such routine.
     pub async fn set_routine_webhook(&self, id: &str, secret_sha256: Option<&str>) -> Result<bool, DbError> {
@@ -1590,5 +1677,107 @@ mod tests {
         // No such routine: no hook, and nothing to set
         assert!(db.routine_hook("nope").await.unwrap().is_none());
         assert!(!db.set_routine_webhook("nope", Some("ab")).await.unwrap());
+    }
+
+    /// cb2b: a database from before mail starts takes a `mail` run and keeps its old runs; the
+    /// database itself sets `mail_since` whenever a mail start is turned on and clears it when off.
+    #[tokio::test]
+    async fn mail_runs_widen_and_mail_since_follows_switching_on_and_off() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        let fresh: (String,) = sqlx::query_as("SELECT sql FROM sqlite_master WHERE name = 'routine_runs'").fetch_one(&db.pool).await.unwrap();
+        assert!(fresh.0.contains("'mail'"), "{}", fresh.0);
+        // Back to the table as cb2a has it
+        let mut tx = db.pool.begin().await.unwrap();
+        super::super::spaces::rebuild(
+            &mut tx,
+            "routine_runs",
+            "CREATE TABLE routine_runs__spaces_new (id TEXT PRIMARY KEY, routine_id TEXT NOT NULL,
+                trigger TEXT NOT NULL CHECK (trigger IN ('schedule', 'manual', 'retry', 'webhook')), started_at TIMESTAMP NOT NULL,
+                ended_at TIMESTAMP,
+                status TEXT NOT NULL CHECK (status IN ('running', 'ok', 'error', 'skipped', 'needs_you', 'incomplete')),
+                error TEXT, message_id TEXT, note TEXT)",
+            &[],
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        sqlx::query("INSERT INTO routine_runs (id, routine_id, trigger, started_at, status, note) VALUES ('w', 'r1', 'webhook', ?, 'ok', 'kept')")
+            .bind(Utc::now())
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        assert!(db.start_routine_run("r1", "mail", "running", None).await.is_err(), "the old CHECK refuses mail");
+        db.migrate_routine_mail().await.unwrap();
+        let run = db.start_routine_run("r1", "mail", "running", None).await.unwrap();
+        assert_eq!(run.trigger, "mail");
+        let rows: Vec<(String, String, Option<String>)> =
+            sqlx::query_as("SELECT id, trigger, note FROM routine_runs ORDER BY rowid").fetch_all(&db.pool).await.unwrap();
+        assert_eq!(rows[0], ("w".into(), "webhook".into(), Some("kept".into())));
+        let idx: Vec<(String,)> =
+            sqlx::query_as("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'routine_runs' AND sql IS NOT NULL ORDER BY name").fetch_all(&db.pool).await.unwrap();
+        assert_eq!(idx, vec![("routine_runs_by_end".into(),), ("routine_runs_by_routine".into(),)]);
+        // Once is enough, and the older migrations leave it alone
+        db.migrate_routine_mail().await.unwrap();
+        db.migrate_routine_webhooks().await.unwrap();
+        db.migrate_run_triggers().await.unwrap();
+        let after: (String,) = sqlx::query_as("SELECT sql FROM sqlite_master WHERE name = 'routine_runs'").fetch_one(&db.pool).await.unwrap();
+        assert!(after.0.contains("'mail'"), "{}", after.0);
+        assert_eq!(db.list_routine_runs("r1", 10).await.unwrap().len(), 2);
+
+        // mail_since, through plain SQL so every path that writes routines is covered
+        let since = |id: &'static str| {
+            let pool = db.pool.clone();
+            async move {
+                let (v,): (Option<DateTime<Utc>>,) =
+                    sqlx::query_as("SELECT mail_since FROM routines WHERE id = ?").bind(id).fetch_one(&pool).await.unwrap();
+                v
+            }
+        };
+        let add = |id: &'static str, schedule: &'static str, enabled: bool| {
+            let pool = db.pool.clone();
+            async move {
+                sqlx::query("INSERT INTO routines (id, kwant_id, name, instructions, schedule, enabled) VALUES (?, 'k', 'n', 'i', ?, ?)")
+                    .bind(id)
+                    .bind(schedule)
+                    .bind(enabled)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            }
+        };
+        let set = |sql: &'static str, id: &'static str| {
+            let pool = db.pool.clone();
+            async move {
+                sqlx::query(sql).bind(id).execute(&pool).await.unwrap();
+            }
+        };
+        let before = Utc::now() - chrono::Duration::seconds(1);
+        add("m", r#"{"type":"mail"}"#, true).await;
+        add("off", r#"{"type":"mail"}"#, false).await;
+        add("clock", r#"{"type":"interval","minutes":60}"#, true).await;
+        add("bad", "not json", true).await;
+        let first = since("m").await.expect("created on: set");
+        assert!(first >= before && first <= Utc::now() + chrono::Duration::seconds(1), "{first}");
+        assert_eq!(since("off").await, None);
+        assert_eq!(since("clock").await, None);
+        assert_eq!(since("bad").await, None, "a schedule that isn't JSON is no error and no mail start");
+        // Staying on (a filter edit, a rename, the same enabled written again) keeps the time
+        set(r#"UPDATE routines SET schedule = '{"type":"mail","subject_contains":"x"}', enabled = 1, name = 'n2' WHERE id = ?"#, "m").await;
+        assert_eq!(since("m").await, Some(first));
+        // Off clears it; on again starts from now
+        set("UPDATE routines SET enabled = 0 WHERE id = ?", "m").await;
+        assert_eq!(since("m").await, None);
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        set("UPDATE routines SET enabled = 1 WHERE id = ?", "m").await;
+        let second = since("m").await.expect("on again: set");
+        assert!(second > first, "{second} > {first}");
+        // Another schedule clears it; a clock routine switched to mail gets it
+        set(r#"UPDATE routines SET schedule = '{"type":"webhook"}' WHERE id = ?"#, "m").await;
+        assert_eq!(since("m").await, None);
+        set(r#"UPDATE routines SET schedule = '{"type":"mail"}' WHERE id = ?"#, "clock").await;
+        assert!(since("clock").await.is_some());
+        set("UPDATE routines SET enabled = 1 WHERE id = ?", "off").await;
+        assert!(since("off").await.is_some());
     }
 }
