@@ -1112,14 +1112,22 @@ fn turn_began(scope: &TurnScope, kwant: &Kwant) -> chrono::DateTime<chrono::Utc>
 /// gets its first turn, so the change doesn't sit until the person nudges it. `ender` is the bot
 /// whose turn ended the chain. Each automatic turn's reply hands on and lists asks like any other,
 /// and its own `Done:` may move the next step, so it checks again until nothing moved.
-pub(super) async fn start_next(scope: &TurnScope, ender: &Kwant) {
+///
+/// Boxed: the person's turn, the lead's results turn and a turn on an answer await it, and those
+/// nest once per hand-off on one stack. Inlined, its future made each of their debug poll frames
+/// bigger, enough to overflow a 2 MiB test thread in chains with no Framework team at all.
+pub(super) fn start_next<'a>(scope: &'a TurnScope, ender: &'a Kwant) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+    Box::pin(start_next_inner(scope, ender))
+}
+
+async fn start_next_inner(scope: &TurnScope, ender: &Kwant) {
     if scope.delegation_depth != 0 {
         return;
     }
-    let Some(tt) = team_turn(scope).await else {
+    let Some(tt) = Box::pin(team_turn(scope)).await else {
         return;
     };
-    while let Some((runner, prompt, change_id, step_id)) = next_turn(scope, &tt, ender).await {
+    while let Some((runner, prompt, change_id, step_id)) = Box::pin(next_turn(scope, &tt, ender)).await {
         tracing::info!(change = %change_id, step = %step_id, bot = %runner.id, "a step ended; starting the next one");
         let mut opts = super::routes::TurnOpts::default();
         opts.label = Some(NEXT_LABEL.into());
@@ -1132,7 +1140,7 @@ pub(super) async fn start_next(scope: &TurnScope, ender: &Kwant) {
         let msgs = scope.state.db.list_messages(&tt.context_id, 100).await.unwrap_or_default();
         let user_prompt = super::delegation::asked_text(&msgs).unwrap_or_default();
         super::routes::run_handoffs_boxed(scope, std::slice::from_ref(&runner.id), &[(runner.clone(), reply)], &user_prompt).await;
-        super::asks::consolidate(scope).await;
+        Box::pin(super::asks::consolidate(scope)).await;
     }
 }
 
