@@ -53,6 +53,10 @@ pub struct Step {
     /// The approval ticket or human-step id the step waits on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ref_id: Option<String>,
+    /// run-details-once (#1810): a tool step's engine id for its call, so a saved reply's Details
+    /// open the recorded call (`tool_calls`, its `step_id` or `id`) inside this step, once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub call_id: Option<String>,
     pub started_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ended_at: Option<String>,
@@ -160,6 +164,7 @@ impl ActivityLog {
             detail: None,
             text: None,
             ref_id: None,
+            call_id: None,
             started_at: now(),
             ended_at: None,
             duration_ms: None,
@@ -223,6 +228,7 @@ impl ActivityLog {
                 if let Some(i) = self.push("tool", "running", title) {
                     self.steps[i].tool = Some(name.clone());
                     self.steps[i].detail = detail.map(|d| cut(&self.redact(&d), MAX_DETAIL));
+                    self.steps[i].call_id = Some(id.clone()).filter(|c| !c.is_empty());
                     self.tools.insert(id.clone(), i);
                     self.open_args.insert(i, args.clone());
                     changed.push(self.steps[i].clone());
@@ -1219,9 +1225,10 @@ pub fn summarize(name: &str, args: &Value) -> (String, Option<String>) {
             None => ("Running a command".into(), None),
         };
     }
-    // `mcp__server__tool`: kwnt's own tools read as built-ins, others name their server
+    // `mcp__server__tool`: kwnt's own tools read as built-ins (never "(kwnt_tools)", #1810), others
+    // name their server
     let (server, tool) = match name.strip_prefix("mcp__").and_then(|r| r.split_once("__")) {
-        Some(("kwnt" | "kwant", t)) => (None, t),
+        Some(("kwnt" | "kwant" | crate::mcp::SELF_SERVER_NAME, t)) => (None, t),
         Some((s, t)) => (Some(s), t),
         None => (None, name),
     };
