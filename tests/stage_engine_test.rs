@@ -874,7 +874,9 @@ async fn after_the_briefs_done_the_leads_requirements_turn_starts_by_itself() {
 
 /// Spec Kit with a product manager on the team: the lead's `Done:` on the Constitution moves the
 /// change to Specify, which the product manager wears. The lead gets a turn that hands it on, and
-/// the product manager starts Specify with its block.
+/// the product manager starts Specify with its block: the lead wearing the later Plan doesn't skip
+/// Specify on the turn that hands it on. (Where the lead's results turn leaves the change is the
+/// skip rules', #1792, so it isn't asserted here.)
 #[tokio::test]
 async fn after_the_constitutions_done_specify_is_handed_on_by_itself() {
     let env = setup().await;
@@ -891,14 +893,15 @@ async fn after_the_constitutions_done_specify_is_handed_on_by_itself() {
 
     let next = next_prompts("NxC");
     assert_eq!(next.len(), 1, "one turn hands Specify on: {next:?}");
-    assert!(next[0].contains("@NxD"), "it names Specify's bot: {}", next[0]);
+    assert!(next[0].contains("It's @NxD's: hand it on to @NxD"), "it names Specify's bot: {}", next[0]);
     let d = step_prompts("NxD");
     assert_eq!(d.len(), 1, "the spec writer gets the Specify block once: {d:?}");
     assert!(d[0].contains("step \"Specify\""), "{}", d[0]);
     assert!(delegation_to(&env, &ids[0], &ids[1]).await.is_some(), "the lead handed Specify on");
     assert_eq!(person_messages(&env, &channel).await, 1, "the person wrote once");
     let c = &changes(&env, &team_id).await[0];
-    assert_eq!(statuses(c)[..3], [pair("constitution", "done"), pair("specify", "now"), pair("clarify", "upcoming")]);
+    assert_eq!(statuses(c)[0], pair("constitution", "done"));
+    assert!(c["closed_at"].is_null(), "{c}");
 }
 
 /// kwant default, "never": the lead's `Done:` on the Plan without handing it on moves the change to
