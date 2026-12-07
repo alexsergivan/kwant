@@ -57,6 +57,8 @@ try:
         plan = f.read()
 except FileNotFoundError:
     plan = '{"merge": [], "drop": [], "disagree": []}'
+# A no-tools turn must say it was offered nothing, or kwnt drops the reply
+print(json.dumps({"type": "system", "subtype": "init", "tools": [], "mcp_servers": []}))
 print(json.dumps({"type": "result", "is_error": False, "num_turns": 1, "result": plan,
                   "usage": {"input_tokens": 10, "output_tokens": 10}}))
 "#;
@@ -332,8 +334,9 @@ async fn a_hundred_notes_end_under_sixty_with_pins_kept_and_the_pair_disputed() 
     assert_eq!(disagreeing[0]["b"]["text"], "The person's time zone is America/New_York");
     assert_eq!(disagreeing[0]["dispute_id"], disputes[0].id.as_str());
 
-    // Nothing new since: the next tidy is skipped without a call
-    assert_eq!(memory_tidy::tidy_with(&e.state, &bot, "night", engine.answer("{}".into())).await.err(), Some(Skip::NothingNew));
+    // Now under the 60-note floor: the next tidy is skipped without a call (the cheaper guard
+    // goes first; "nothing new" has its own case in the guards test)
+    assert_eq!(memory_tidy::tidy_with(&e.state, &bot, "night", engine.answer("{}".into())).await.err(), Some(Skip::TooFew(left.len())));
     assert_eq!(engine.calls(), 1);
 }
 
