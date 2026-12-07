@@ -2356,7 +2356,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         } catch {
           // no JSON body
         }
-        throw new Error(message);
+        // QA F3: keep the status with the body's words, so a 401 "unauthorized" still reads as the access token.
+        throw Object.assign(new Error(message), { status: res.status });
       }
       const reply = await res.json().catch(() => null);
       // Paused while this was on its way (the list caught up since): drop the working state it started

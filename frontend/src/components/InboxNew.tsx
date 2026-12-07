@@ -619,10 +619,10 @@ export function batchSummary(rows: BatchRow[], halted: string | null = null): { 
   const details = [...counts].map(([raw, n]) => (n > 1 ? `${raw} (${n} times)` : raw));
   const p = failedRows.length ? plainError(failedRows[0].raw ?? '', { what: 'approve' }) : null;
   const cause = p?.why ?? null;
-  const head = ok === 0 ? `None of the ${total} were approved` : `${retry} of ${total} weren’t approved`;
+  const head = ok === 0 ? `None of the ${total} were approved` : `${retry} of ${total} ${retry === 1 ? 'wasn’t' : 'weren’t'} approved`;
   const still = retry === 1 ? 'It is still waiting here.' : `${ok === 0 && retry === total ? 'All ' : ''}${retry} are still waiting here.`;
   const first = cause ? cause.split(/(?<=[.!?])\s/)[0].replace(/[.!?]$/, '') : null;
-  const why = halted ? `${halted} ${still}` : first ? `${first}, so ${ok === 0 ? 'nothing changed' : 'they didn’t change'}. ${still}` : still;
+  const why = halted ? `${halted} ${still}` : first ? `${first}, so ${ok === 0 ? 'nothing changed' : retry === 1 ? 'it didn’t change' : 'they didn’t change'}. ${still}` : still;
   return { head, why, details, retry, tone: p?.kind === 'restarting' ? 'warn' : 'bad' };
 }
 

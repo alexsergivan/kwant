@@ -1207,6 +1207,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
   }, [isMentionOpen]);
 
   const afterRender = useAfterRender();
+  // QA F1: a slow send that fails after the person moved to another chat must not put its text into that chat.
+  const contextKeyRef = useRef(contextKey);
+  contextKeyRef.current = contextKey;
   const handleSelectMention = (item: MentionItem) => {
     if (mentionStartIndex < 0) return;
     const cursorPos = textareaRef.current?.selectionStart ?? inputVal.length;
@@ -2093,14 +2096,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
         return;
       }
       const draft = inputVal;
+      const draftKey = contextKey;
       playSfx('click');
       const sent = onSendMessage(draft.trim(), [], undefined);
       setInputVal('');
       if (textareaRef.current) textareaRef.current.style.height = 'auto';
       if (sent && typeof (sent as Promise<unknown>).then === 'function')
         void (sent as Promise<boolean | string | void>).then((r) => {
-          if (typeof r === 'string') {
-            // A failed drop gives the words back, with the reason under the field.
+          if (typeof r === 'string' && contextKeyRef.current === draftKey) {
+            // A failed drop gives the words back, with the reason under the field (only in the chat it came from).
             setInputVal((now) => (now ? now : draft));
             setIdeaError({ text: draft, line: r });
           }
@@ -2115,6 +2119,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     // PX-01: a send that fails gives the text and files back (never lost), unless the person typed something new.
     const draftText = inputVal;
     const draftUploads = uploads;
+    const draftKey = contextKey;
     const refs = readyAttachments(uploads);
     const steps = frameworkTeam && stepsPath !== 'lead' ? stepsPath : undefined;
     const sent = onSendMessage(inputVal.trim(), refs, replying || steps ? { ...(replying ? { replyTo: replying } : {}), ...(steps ? { stepsPath: steps } : {}) } : undefined);
@@ -2129,6 +2134,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (sent && typeof (sent as Promise<unknown>).then === 'function')
       void (sent as Promise<boolean | void>).then((ok) => {
         if (ok !== false) return;
+        // Moved to another chat meanwhile: the toast says it; this chat's box stays as it is (QA F1).
+        if (contextKeyRef.current !== draftKey) return;
         if (replying) setReplyTo((now) => now ?? replying);
         setInputVal((now) => (now ? now : draftText));
         setUploads((now) => (now.length ? now : draftUploads));
@@ -3930,6 +3937,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
             onChange={(e) => {
               const val = e.target.value;
               setInputVal(val);
+              // QA F2: emptying the box lets the "Not sent" line go, so it never comes back over different text.
+              if (sendFail?.retry && !val.trim() && uploads.length === 0) onDismissSendFail?.();
               dict.noteTyping();
               e.target.style.height = 'auto';
               e.target.style.height = `${Math.min(e.target.scrollHeight, 160)}px`;
