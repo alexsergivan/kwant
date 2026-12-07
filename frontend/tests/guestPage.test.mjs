@@ -19,7 +19,7 @@ for (const k of ['window', 'document', 'navigator', 'HTMLElement', 'HTMLInputEle
 
 const m = await loadBundled(`
   export { GuestApp, privacyLine, day, when, doorsLine } from './guest/src/app';
-  export { BACKOFF, backoff, codeFrom, fromState, quizPhone, retentionFrom } from './guest/src/api';
+  export { Api, BACKOFF, backoff, codeFrom, fromState, quizPhone, retentionFrom } from './guest/src/api';
   export * as art from './guest/src/art';
 `);
 const settle = () => new Promise((r) => setTimeout(r, 0));
@@ -592,6 +592,41 @@ test('2d: box away retries on 2, 5, 10, 20, then every 20 s; Try now; back with 
   assert.equal(t.screen(), 'question');
   assert.match(document.querySelector('.toast').textContent, /^You're back, Mia\./);
   t.app.stop();
+});
+
+test('pa12 SE4: a poll sends the last state\'s seen tag with since; an older state never moves it back', async () => {
+  const paths = [];
+  const replies = [];
+  const env = {
+    fetch: async (url) => {
+      paths.push(url.replace('/api/pocket/CODE/', ''));
+      const r = replies.shift() ?? { status: 204 };
+      return new Response(r.status === 204 ? null : JSON.stringify(r.body), { status: r.status, headers: { 'Content-Type': 'application/json' } });
+    },
+  };
+  const api = new m.Api(env, 'CODE');
+  const state = (version, seen) => ({ ...envelope(scenarios.lobby.state, { version }), seen });
+  await api.state(true);
+  assert.equal(paths.at(-1), 'state', 'nothing read yet: the full state');
+  replies.push({ status: 200, body: state(4, 'a1b2c3d4e5f60718') });
+  await api.state();
+  await api.state(true);
+  assert.equal(paths.at(-1), 'state?since=4&seen=a1b2c3d4e5f60718');
+  // A late reply with an older state is dropped, and keeps the newer tag
+  api.take(state(3, '0000000000000000'));
+  await api.state(true);
+  assert.equal(paths.at(-1), 'state?since=4&seen=a1b2c3d4e5f60718');
+  // A box from before SE4 sends no seen: the poll is by version only, as before
+  const old = new m.Api(env, 'CODE');
+  old.take(envelope(scenarios.lobby.state, { version: 7 }));
+  await old.state(true);
+  assert.equal(paths.at(-1), 'state?since=7');
+  // The big screen's path already has a query
+  const screen = new m.Api(env, 'CODE');
+  screen.statePath = 'host/state?view=screen';
+  screen.take(state(2, 'ffffffffffffffff'));
+  await screen.state(true);
+  assert.equal(paths.at(-1), 'host/state?view=screen&since=2&seen=ffffffffffffffff');
 });
 
 test('2d: no WebSocket: polls state every 2 s, and away after the first failed poll', async () => {
