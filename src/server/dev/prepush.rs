@@ -2177,7 +2177,10 @@ mod tests {
         c["error"] = json!("the reply wasn't JSON");
         let b = blockers(&c, true);
         assert_eq!(b.len(), 1);
-        assert!(b[0]["title"].as_str().unwrap().contains("the reply wasn't JSON"));
+        // review-runs-elsewhere A3: kwant's own title, and why in `reason` (short, the person sees it)
+        assert_eq!(b[0]["title"], REVIEW_DIDNT_FINISH);
+        assert_eq!(b[0]["reason"], "the reply wasn't JSON");
+        assert_eq!(b[0]["check_failed"], true);
     }
 
     fn row(status: &str, card: Option<Value>) -> PrepushRow {

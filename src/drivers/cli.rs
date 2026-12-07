@@ -822,9 +822,14 @@ struct GrokRun {
 
 impl GrokRun {
     /// What makes this run unusable as a no-tools turn, if anything.
+    /// A run that printed nothing has no reply to use and is judged by the usual failure path
+    /// (a crash is a failed turn, not an engine that can't run with no tools).
     fn no_tools_problem(&self) -> Option<String> {
         if self.tool_calls {
             return Some("called a tool".into());
+        }
+        if self.offered_tools.is_none() && self.stdout.trim().is_empty() {
+            return None;
         }
         match &self.offered_tools {
             None => Some("didn't say which tools it offered".into()),
@@ -1403,9 +1408,14 @@ impl ClaudeStream {
     }
 
     /// What makes this run unusable as a no-tools turn, if anything.
+    /// A run that printed nothing has no reply to use and is judged by the usual failure path
+    /// (a crash is a failed turn, not an engine that can't run with no tools).
     fn no_tools_problem(&self) -> Option<String> {
         if !self.seen.is_empty() {
             return Some("called a tool".into());
+        }
+        if self.offered.is_none() && self.result_line.is_none() && self.plain.trim().is_empty() {
+            return None;
         }
         match &self.offered {
             None => Some("didn't say which tools it had".into()),
@@ -3296,6 +3306,15 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             let fake = Fake::new("claude", &format!("echo '{CLAUDE_RESULT}'"));
             let why = execution_error(fake.run(turn(true)).await);
             assert!(why.contains("didn't say which tools it had"), "{why}");
+        }
+
+        /// review-runs-elsewhere: a no-tools claude that died with no output is a failed turn
+        /// (retried by its caller), not an engine that can't run with no tools.
+        #[tokio::test]
+        async fn no_tools_claude_that_dies_silently_is_a_failed_turn_not_a_refusal() {
+            let fake = Fake::new("claude", "exit 3");
+            let why = execution_error(fake.run(turn(true)).await);
+            assert!(why.contains("exited with status 3 and no output") && !why.contains("run with no tools"), "{why}");
         }
 
         /// A fake codex: `mcp list --json` lists one user server; `exec` records its arguments,
