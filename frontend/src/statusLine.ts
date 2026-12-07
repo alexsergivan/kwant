@@ -84,7 +84,7 @@ export function rowStatus(r: RowStatusInput): StatusLineValue {
   if (r.warn || r.status === 'needs_you') return { kind: 'waiting' };
   if (r.status === 'working') return { kind: 'working' };
   if (r.status === 'queued') return { kind: 'standing', detail: 'queued' };
-  if (r.status === 'cant_run') return { kind: 'standing', detail: "can't run yet" };
+  if (r.status === 'cant_run') return { kind: 'standing', detail: 'needs an account' };
   return { kind: 'standing', detail: r.title || undefined };
 }
 
@@ -95,7 +95,7 @@ export function botStatusLine(status: RowStatusInput['status'] | undefined, opts
   if (opts.working || status === 'working') return { kind: 'working' };
   if (opts.done) return { kind: 'done' };
   if (status === 'queued') return { kind: 'standing', detail: 'queued' };
-  if (status === 'cant_run') return { kind: 'standing', detail: "can't run yet" };
+  if (status === 'cant_run') return { kind: 'standing', detail: 'needs an account' };
   return { kind: 'standing' };
 }
 

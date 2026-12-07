@@ -379,6 +379,33 @@ async fn an_old_install_still_gets_its_pre_0_9_8_upgrades() {
 }
 
 #[tokio::test]
+async fn a_fresh_install_records_its_own_version_once() {
+    let tmp = tempdir().unwrap();
+    let db = Database::init(tmp.path()).await.unwrap();
+    let recorded = db.get_setting(kwnt::db::FIRST_VERSION_SETTING).await.unwrap();
+    assert_eq!(recorded.as_deref(), Some(env!("CARGO_PKG_VERSION")));
+
+    // A later start under a newer binary doesn't move it
+    db.set_setting(kwnt::db::FIRST_VERSION_SETTING, "9.9.9").await.unwrap();
+    drop(db);
+    let db = Database::init(tmp.path()).await.unwrap();
+    assert_eq!(db.get_setting(kwnt::db::FIRST_VERSION_SETTING).await.unwrap().as_deref(), Some("9.9.9"));
+}
+
+#[tokio::test]
+async fn an_old_install_gets_an_unknown_first_version_not_todays() {
+    // A database from before this setting existed: its real first version was never recorded, so
+    // it must not look like a fresh install (which would wrongly hide What's New from someone who
+    // has used kwant for a while)
+    let tmp = tempdir().unwrap();
+    old_install(tmp.path(), |name| LEGACY.iter().find(|l| l.0 == name).unwrap().3.to_string(), "Main collaboration hub for all agents", false, "").await;
+    let db = Database::init(tmp.path()).await.unwrap();
+    let recorded = db.get_setting(kwnt::db::FIRST_VERSION_SETTING).await.unwrap();
+    assert_eq!(recorded.as_deref(), Some("0.0.0"));
+    assert_ne!(recorded.as_deref(), Some(env!("CARGO_PKG_VERSION")));
+}
+
+#[tokio::test]
 async fn a_new_install_that_lost_its_team_gets_helpers_back_not_core_engineering() {
     // A fresh install whose first start stopped after the bots (or whose person deleted the team):
     // the seeded lead still has the template's persona, so the team made is @helpers

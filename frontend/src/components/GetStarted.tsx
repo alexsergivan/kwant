@@ -1182,7 +1182,7 @@ export const GetStarted: React.FC<GetStartedProps> = ({ space, bots, engines, re
             2,
             stepTitle2,
             v.open === 2 ? 'open' : v.done2 ? 'done' : teamEarly && v.done1 ? 'open' : 'todo',
-            v.done2 && v.open !== 1 ? (v.foundReady ? 'Nothing to do' : `${name}, signed in`) : undefined,
+            v.done2 && v.open !== 1 ? (v.foundReady ? `Ready · ${name}` : `${name}, signed in`) : undefined,
             teamEarly && !v.done2 ? (
               <Btn phone={phone} kind="link" className="ml-auto shrink-0" onClick={() => setTeamEarly(false)}>
                 Open

@@ -89,6 +89,16 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 /// Set once [`Database::migrate_chain_budget_default`] has run.
 const CHAIN_BUDGET_OPT_IN_DONE: &str = "chain_token_budget_opt_in_v1";
 
+/// The version kwant first started at on this machine. Set once, by
+/// [`Database::migrate_first_version`], and never overwritten; the frontend reads it (via
+/// `GET /api/spaces/:id`) to tell a truly fresh install from an upgrade, so What's New neither
+/// nags a brand-new person nor stays silent for one who has used kwant for a while.
+pub const FIRST_VERSION_SETTING: &str = "first_version";
+
+/// Stands in for "some version before this setting existed": older than any real version, so an
+/// upgrade whose true first version we never recorded is treated as established, not fresh.
+const FIRST_VERSION_UNKNOWN: &str = "0.0.0";
+
 use models::*;
 use spaces::SpaceId;
 use sqlx::{
@@ -353,6 +363,8 @@ impl Database {
         db.migrate_project_maps().await?;
         // bot-email-phase1: bot email (add-only, no foreign key; down: `bot_email::BOT_EMAIL_DOWN`)
         db.migrate_bot_email().await?;
+        // first-run-tells-the-truth: the version this database first started at (add-only)
+        db.migrate_first_version(fresh, env!("CARGO_PKG_VERSION")).await?;
         db.pool.close().await;
 
         // Said out loud rather than left to sqlx's default: every writer, a goal proposal
@@ -834,6 +846,17 @@ impl Database {
             .execute(&self.pool)
             .await?;
         self.set_setting(CHAIN_BUDGET_OPT_IN_DONE, &chrono::Utc::now().to_rfc3339()).await
+    }
+
+    /// Records the version kwant first started at, once, so it never changes again. `fresh` is
+    /// this database file's own first run (true install): it gets `current`. An existing database
+    /// seeing this code for the first time (an upgrade) gets [`FIRST_VERSION_UNKNOWN`] instead,
+    /// since its real first version was never recorded and treating it as "just installed" would
+    /// wrongly hide What's New from someone who has used kwant for a while.
+    pub async fn migrate_first_version(&self, fresh: bool, current: &str) -> Result<(), DbError> {
+        let value = if fresh { current } else { FIRST_VERSION_UNKNOWN };
+        self.set_setting_if_blank(FIRST_VERSION_SETTING, value).await?;
+        Ok(())
     }
 
     // Settings CRUD

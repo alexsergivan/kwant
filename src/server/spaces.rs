@@ -226,6 +226,9 @@ pub async fn view(state: &AppState, s: Space) -> Result<Value, DbError> {
     let unread = super::away::unread_total(state, &id).await?;
     let general = state.db.general_channel(&id).await?.map(|c| c.id);
     let approvals = state.db.space_approvals(&id).await?;
+    // first-run-tells-the-truth: the version this install first started at, so What's New can tell
+    // a fresh install from an update the browser never saw, instead of guessing from localStorage.
+    let first_version = state.db.get_setting(crate::db::FIRST_VERSION_SETTING).await?;
     Ok(json!({
         "id": s.id,
         "name": s.name,
@@ -239,6 +242,7 @@ pub async fn view(state: &AppState, s: Space) -> Result<Value, DbError> {
         "counts": { "bots": bots, "ready_accounts": ready, "unread": unread },
         "paused_routines": paused,
         "approvals": approvals,
+        "first_version": first_version,
     }))
 }
 

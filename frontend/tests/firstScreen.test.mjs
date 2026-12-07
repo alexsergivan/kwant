@@ -241,3 +241,7 @@ test('F: "the best fit" replaces "Laya picks" on the first screens, and the welc
     assert.doesNotMatch(src(f), /Laya picks who answers|label: 'Laya picks'/, f);
   }
 });
+
+test('first-run-tells-the-truth: the #general header doesn\'t promise answers when nothing can run yet', () => {
+  assert.match(src('App.tsx'), /canRun === false\s*\n\s*\? 'A reply needs an account first'\s*\n\s*: `The best fit of your/);
+});
