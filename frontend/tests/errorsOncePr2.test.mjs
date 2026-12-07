@@ -154,3 +154,34 @@ test('PX-01: the text that comes back gets its full height (a phone wraps it to 
   const restore = chat.slice(chat.indexOf('setInputVal((now) => (now ? now : draftText));'), chat.indexOf('recipientsOf(inputVal'));
   assert.match(restore, /afterRender\(\(\) => \{[\s\S]*scrollHeight/);
 });
+
+// ---------- Rigel's PR 2 QA (qa.md "PR 2"): F1-F4 ----------
+
+test('QA F1: a send that fails after the person moved to another chat never restores its text there', () => {
+  const chat = src('components/ChatView.tsx');
+  assert.match(chat, /const contextKeyRef = useRef\(contextKey\);\s*contextKeyRef\.current = contextKey;/, 'the open chat is tracked');
+  const body = chat.slice(chat.indexOf('const draftText = inputVal;'), chat.indexOf('setInputVal((now) => (now ? now : draftText))'));
+  assert.match(body, /const draftKey = contextKey;/, 'the send remembers its chat');
+  assert.match(body, /if \(contextKeyRef\.current !== draftKey\) return;/, 'and gives nothing back once the chat changed');
+  assert.match(chat, /typeof r === 'string' && contextKeyRef\.current === draftKey/, 'the /idea drop does the same');
+});
+
+test('QA F2: emptying the box lets the "Not sent" line go, so new text never gets "Your text is kept"', () => {
+  const chat = src('components/ChatView.tsx');
+  assert.match(chat, /if \(sendFail\?\.retry && !val\.trim\(\) && uploads\.length === 0\) onDismissSendFail\?\.\(\);/);
+});
+
+test('QA F3: a 401 with an {error:"unauthorized"} body still reads as the access token', () => {
+  const p = m.notSentTo(Object.assign(new Error('unauthorized'), { status: 401 }), 'Pike');
+  assert.equal(p.why, 'kwant needs your access token again. Your text is kept.');
+  assert.match(src('App.tsx'), /throw Object\.assign\(new Error\(message\), \{ status: res\.status \}\);/, 'the send keeps the status');
+  const locked = m.notSentTo(Object.assign(new Error('database is locked'), { status: 500 }), 'Pike');
+  assert.equal(locked.why, 'kwant’s database was busy. Your text is kept.', 'a 500 body still wins over the status');
+});
+
+test('QA F4: one left is singular ("1 of 2 wasn’t approved … it didn’t change")', () => {
+  const s = m.batchSummary(rows(['approved', 'error']));
+  assert.equal(s.head, '1 of 2 wasn’t approved');
+  assert.equal(s.why, 'kwant’s database was busy, so it didn’t change. It is still waiting here.');
+  assert.equal(m.batchSummary(rows(['approved', 'error', 'error'])).head, '2 of 3 weren’t approved');
+});
