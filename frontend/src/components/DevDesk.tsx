@@ -26,6 +26,8 @@ import { parseRecipients, type DevRecipients } from '../dev/types';
 import { MapPanel, useMap } from './dev/MapTab';
 import { mapStore } from '../dev/map';
 import { NewTag } from './NewTag';
+import { PlainMessage } from './Message';
+import { plainError, type PlainError } from '../plainWords';
 import { markNewSeen } from '../whatsNew';
 
 /** Fix it "Send to…" (#609): the card's recipients. Module-level, so each card fetches once. */
@@ -57,6 +59,8 @@ export interface DeskData {
   reviews: ShellCard[] | null;
   loading: boolean;
   error: string | null;
+  /** The failed load's HTTP status, so the plain words can tell a restart from a crash (errors-once IR-05). */
+  errorStatus?: number | null;
   /** When the last load succeeded (ms), for the header's "Checked 14:32". */
   checkedAt: number | null;
 }
@@ -88,9 +92,15 @@ export const deskStore = {
     const p = Promise.all([devApi.landed(space, undefined, repo), devApi.reviews(space, repo)])
       .then(([l, r]) => {
         const page = parseLandedPage(l);
-        setDesk(key, { landed: { ...page, cards: cardsOfRepo(page.cards, repo) }, reviews: cardsOfRepo(parseCards(r), repo), loading: false, error: null, checkedAt: Date.now() });
+        setDesk(key, { landed: { ...page, cards: cardsOfRepo(page.cards, repo) }, reviews: cardsOfRepo(parseCards(r), repo), loading: false, error: null, errorStatus: null, checkedAt: Date.now() });
       })
-      .catch((e: unknown) => setDesk(key, { loading: false, error: e instanceof Error ? e.message : 'The Dev desk couldn’t load.' }))
+      .catch((e: unknown) =>
+        setDesk(key, {
+          loading: false,
+          error: e instanceof Error ? e.message : 'The Dev desk couldn’t load.',
+          errorStatus: e && typeof e === 'object' && typeof (e as { status?: unknown }).status === 'number' ? (e as { status: number }).status : null,
+        }),
+      )
       .finally(() => inflight.delete(key));
     inflight.set(key, p);
     return p;
@@ -140,6 +150,11 @@ export const firstPolling = (dev: DevModeState | null, landedCount: number): boo
 
 // ---------------------------------------------------------------------------
 // The sidebar row
+
+/** The Dev desk's load failure in plain words (errors-once IR-05). */
+export function loadPlain(error: string, status?: number | null): PlainError {
+  return plainError({ message: error, status: status ?? undefined }, { what: 'load the Dev desk' });
+}
 
 export const DevDeskRow: React.FC<{ spaceId: string; active: boolean; onOpen: () => void; className?: string; teams?: DevTeamRef[] }> = ({ spaceId, active, onOpen, className, teams }) => {
   const desk = useDesk(spaceId, true);
@@ -210,7 +225,7 @@ export const DevDeskRow: React.FC<{ spaceId: string; active: boolean; onOpen: ()
               {bc.open} building{' · '}
             </span>
           )}
-          {desk.landed || desk.reviews ? deskStatus(landed, reviews) : desk.error ? 'Couldn’t load' : 'Loading…'}
+          {desk.landed || desk.reviews ? deskStatus(landed, reviews) : desk.error ? (active ? '' : 'Couldn’t load') : 'Loading…'}
         </span>
       </span>
       {count > 0 && (
@@ -268,6 +283,14 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
   const [repoPick, setRepoPick] = useState<string | null>(null);
   const repo = repoPick && filters.some((f) => f.key === repoPick) ? repoPick : null;
   const desk = useDesk(spaceId, true, repo);
+  // errors-once IR-05: "kwant is restarting" promises it comes back by itself, so while the page is open it tries again
+  // every 5 s on its own; the block has no button then.
+  const restarting = !!desk.error && !desk.loading && loadPlain(desk.error, desk.errorStatus).kind === 'restarting';
+  useEffect(() => {
+    if (!restarting) return undefined;
+    const t = window.setTimeout(() => void deskStore.load(spaceId, repo), 5000);
+    return () => window.clearTimeout(t);
+  }, [restarting, desk, spaceId, repo]);
   const repoLabel = useCallback((key: string | null, name?: string | null) => cardRepoLabel(dev, key, name), [dev]);
   // 0.7.3 (any-git): a repo read with plain git has no forge: no CI tile, no Post button, no "Open on" link.
   const gitOnly = useCallback((key: string | null) => gitOnlyRepo(dev, key), [dev]);
@@ -362,7 +385,8 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
   const [marking, setMarking] = useState(false);
   const [notes, setNotes] = useState<ShellCard | null>(null);
   const [notesError, setNotesError] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
+  // errors-once IR-05: what failed and the raw error; the words come from plainWords.ts.
+  const [actionError, setActionError] = useState<{ err: unknown; what: string } | null>(null);
   const tabsId = useId();
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -429,7 +453,7 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
     devApi
       .seen(spaceId)
       .then(() => Promise.all([deskStore.load(spaceId), repo ? deskStore.load(spaceId, repo) : undefined]))
-      .catch((e: unknown) => setActionError(e instanceof Error ? e.message : 'Couldn’t mark them seen.'))
+      .catch((e: unknown) => setActionError({ err: e, what: 'mark them seen' }))
       .finally(() => setMarking(false));
   }, [spaceId, marking, repo]);
 
@@ -440,9 +464,9 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
       (raw) => {
         const c = asCard(raw);
         if (c) setNotes(c);
-        else setActionError('The draft came back in a shape this app doesn’t know.');
+        else setActionError({ err: 'The draft came back in a shape this app doesn’t know.', what: 'start the draft' });
       },
-      (e: unknown) => setActionError(e instanceof Error ? e.message : 'Couldn’t start the draft.'),
+      (e: unknown) => setActionError({ err: e, what: 'start the draft' }),
     );
   }, [spaceId, repo]);
 
@@ -613,14 +637,18 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
             </div>
           )}
 
+          {/* errors-once IR-05: while the page is open this is the one place a load failure shows (the sidebar row goes
+              quiet). Plain headline, raw text behind Show details, and its retry is never hidden by an action's failure. */}
           {(desk.error || actionError) && tab !== 'worktrees' && tab !== 'building' && tab !== 'map' && (
-            <div role="alert" className="px-3 py-2 rounded-lg border border-bad/30 bg-bad/10 flex flex-wrap items-center gap-2 text-meta text-bad">
-              <span className="min-w-0 flex-1">{actionError ?? desk.error}</span>
-              {desk.error && !actionError && (
-                <button type="button" onClick={() => void deskStore.load(spaceId, repo)} className={`px-2 py-0.5 rounded border border-bad/40 hover:bg-bad/10 min-h-[32px] ${focusRing}`}>
-                  Try again
-                </button>
+            <div className="space-y-2" data-dev-desk-problem>
+              {desk.error && (
+                <PlainMessage
+                  error={loadPlain(desk.error, desk.errorStatus)}
+                  problem="devdesk-load"
+                  retry={{ label: 'Try again', busy: desk.loading, busyLabel: 'Loading…', onClick: () => void deskStore.load(spaceId, repo) }}
+                />
               )}
+              {actionError && <PlainMessage error={plainError(actionError.err, { what: actionError.what })} problem="devdesk-action" />}
             </div>
           )}
 

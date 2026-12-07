@@ -16,7 +16,7 @@ import {
   bandLine,
   canClear,
   retryRoute,
-  failLine,
+  failPlain,
   MARK_HANDLED,
   markHandledHint,
   markHandledName,
@@ -27,6 +27,8 @@ import {
 import { useFocusAfterRender } from '../focusAfterRender';
 import type { RailStep } from '../waitingState';
 import { TurnRail } from './WaitingBanner';
+import { PlainMessage } from './Message';
+import type { PlainError } from '../plainWords';
 
 export interface NeedsYouStripProps {
   /** The open asks in this chat, oldest first (`asksHere`). Nothing shows when empty. */
@@ -99,7 +101,7 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
   // A second press before the first re-renders: the state isn't set yet, so refs hold the locks.
   const actLock = useRef(false);
   const clearLock = useRef(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ plain: PlainError; problem: string } | null>(null);
   const [sent, setSent] = useState(false);
   // routine-run-again: Run again says "Started." at once and holds its button until the run takes the item away.
   const [started, setStarted] = useState(false);
@@ -268,7 +270,7 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
       }
     } catch (e) {
       cleared.current = false;
-      setError(failLine('dismiss', e instanceof Error && e.message ? e.message : null, bot));
+      setError({ plain: failPlain('dismiss', e, bot), problem: 'strip-mark-handled' });
     } finally {
       clearLock.current = false;
       setClearing(false);
@@ -313,7 +315,7 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
         }
       }
     } catch (e) {
-      setError(failLine(action, e instanceof Error && e.message ? e.message : null, bot));
+      setError({ plain: failPlain(action, e, bot), problem: 'strip-action-failed' });
     } finally {
       if (!waiting) {
         actLock.current = false;
@@ -445,10 +447,11 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
             {hint}
           </p>
           {!!turnHere?.rail?.length && <TurnRail rail={turnHere.rail} className="mt-1" />}
+          {/* errors-once IR-04/IR-18: one plain block; the strip's own button is its one retry, so the block has none. */}
           {error && (
-            <p role="alert" data-strip-error className="mt-1 text-meta text-bad break-words">
-              {error}
-            </p>
+            <div data-strip-error className="mt-1">
+              <PlainMessage error={error.plain} problem={error.problem} />
+            </div>
           )}
         </div>
         {clearable || action || stopHere ? buttons : null}

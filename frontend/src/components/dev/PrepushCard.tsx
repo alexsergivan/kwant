@@ -4,9 +4,11 @@
 // never an "always allow" or "skip this check": an override covers one push of one commit.
 
 import React, { useEffect, useId, useRef, useState } from 'react';
-import { AlertCircle, ArrowDown, ArrowUp, ArrowUpFromLine, ChevronDown, ChevronRight, GitBranch, Info } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpFromLine, ChevronDown, ChevronRight, GitBranch } from 'lucide-react';
 import { DiffStat, Led } from './parts';
 import { DevModeError } from '../../devMode';
+import { Message, PlainMessage } from '../Message';
+import { plainError, type PlainError } from '../../plainWords';
 import {
   CHECK_NAME,
   COULDNT_RUN_HEAD,
@@ -185,61 +187,6 @@ const Row: React.FC<{ k: PrepushCheck; card: Card; hidePhone: boolean; needsYou?
   );
 };
 
-/**
- * errors-once IR-01 (design.md "Message block", mockups 01 and 02): one problem, said once, inside the card under the
- * check rows. Red with role=alert when the person must act; calm amber with role=status when kwant is handling it. Its
- * one action sits on the block. Local to this card until Pixel's shared block lands (errors-once-pixel PR 1).
- */
-const Problem: React.FC<{ id: string; tone: 'bad' | 'warn'; head: string; why: string; details: string[]; action?: React.ReactNode }> = ({
-  id,
-  tone,
-  head,
-  why,
-  details,
-  action,
-}) => {
-  const [open, setOpen] = useState(false);
-  const did = useId();
-  const Icon = tone === 'bad' ? AlertCircle : Info;
-  return (
-    <div
-      data-problem={id}
-      role={tone === 'bad' ? 'alert' : 'status'}
-      className={`kw-msg kw-msg--${tone} mt-3 flex flex-col gap-2.5 rounded-xl border px-3 py-2.5 sm:flex-row sm:items-start ${tone === 'bad' ? 'border-bad/35 bg-bad-soft' : 'border-warn/35 bg-warn-soft'}`}
-    >
-      <div className="flex min-w-0 flex-1 items-start gap-2.5">
-        <Icon size={16} aria-hidden="true" className={`mt-px shrink-0 ${tone === 'bad' ? 'text-bad' : 'text-warn'}`} />
-        <div className="min-w-0 flex-1">
-          <p data-msg-headline className="text-ui font-semibold text-zinc-100 [overflow-wrap:anywhere]">
-            {head}
-          </p>
-          <p data-msg-why className="mt-0.5 text-meta text-zinc-400 [overflow-wrap:anywhere]">
-            {why}
-          </p>
-          {details.length > 0 && (
-            <>
-              <button type="button" className={`${LINK} -ml-1 mt-0.5`} aria-expanded={open} aria-controls={did} onClick={() => setOpen((o) => !o)}>
-                {open ? 'Hide details' : 'Show details'}
-                <ChevronDown size={12} aria-hidden="true" className={open ? 'rotate-180' : ''} />
-              </button>
-              {open && (
-                <ul id={did} role="list" aria-label="Details" data-review-details className="mt-1 space-y-1 text-meta text-zinc-400">
-                  {details.map((d) => (
-                    <li key={d} className="min-w-0 [overflow-wrap:anywhere]">
-                      {d}
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </>
-          )}
-        </div>
-      </div>
-      {action && <div className="flex shrink-0 flex-col sm:flex-row">{action}</div>}
-    </div>
-  );
-};
-
 /** Text with the branch rendered as code (Mira Later 6), at its first appearance. */
 const withBranch = (text: string, branch: string): React.ReactNode => {
   const i = text.indexOf(branch);
@@ -364,8 +311,9 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
   // starts; the change after that clears it like any other error (#475 review 1).
   // errors-once IR-03: `resend`, the chat message that didn't go. That error stays through every status change until
   // Send again gets it out: the card moved on, but the bot still hasn't heard.
-  const [error, setErrorState] = useState<{ text: string; keep: number; resend: string | null } | null>(null);
-  const setError = (text: string | null, keep = 0, resend: string | null = null) => setErrorState(text ? { text, keep, resend } : null);
+  // errors-once IR-02: `plain` is the failure in plain words (plainWords.ts); raw server text sits behind Show details.
+  const [error, setErrorState] = useState<{ plain: PlainError; keep: number; resend: string | null } | null>(null);
+  const setError = (plain: PlainError | null, keep = 0, resend: string | null = null) => setErrorState(plain ? { plain, keep, resend } : null);
   const [resending, setResending] = useState(false);
   const notSentRef = useRef<HTMLDivElement>(null);
   const statusNow = useRef(card.status);
@@ -435,18 +383,22 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
       setResending(false);
     }
   };
+  // One block in the card (errors-said-once). The card's own buttons stay the one retry, so a failed press adds none;
+  // only the unsent chat message gets its own "Send again" (IR-03).
   const errorLine = (cls: string) =>
     !error ? null : error.resend && onSendAgain ? (
-      <div ref={notSentRef} data-not-sent role="alert" className={`${cls} flex flex-col gap-2 sm:flex-row sm:items-center`}>
-        <p className="min-w-0 flex-1 text-meta text-bad [overflow-wrap:anywhere]">{notSentLine(bot)}</p>
-        <button type="button" className={PLAIN} disabled={resending} onClick={() => void sendAgain()}>
-          {resending ? 'Sending…' : 'Send again'}
-        </button>
+      <div ref={notSentRef} data-not-sent className={cls}>
+        <Message
+          tone="bad"
+          problem="prepush-not-sent"
+          head={notSentLine(bot)}
+          action={{ label: 'Send again', busyLabel: 'Sending…', busy: resending, onClick: () => void sendAgain() }}
+        />
       </div>
     ) : (
-      <p role="alert" className={`${cls} text-meta text-bad [overflow-wrap:anywhere]`}>
-        {error.text}
-      </p>
+      <div data-prepush-error className={cls}>
+        <PlainMessage error={error.plain} problem="prepush-action-failed" />
+      </div>
     );
 
   const openForm = () => {
@@ -541,6 +493,8 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
 
   const chip = statusChip(card);
   const fold = foldable(card) && passedRows(card).length > 1;
+  // B1: nothing for the bot to fix (a check couldn't run): the button runs the checks, it doesn't ask for a fix.
+  const retryLabel = card.status === 'failed' || nothingToFix(card) ? 'Run the checks again' : `Ask ${bot} to try again`;
   const run = async (kind: 'retry' | 'override') => {
     if (busy) return;
     setBusy(kind);
@@ -558,13 +512,18 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
       // 409: keep it through the refetch, unless the card already moved on its own while we waited.
       const keep = e instanceof DevModeError && e.status === 409 && statusNow.current === from ? 1 : 0;
       const resend = e instanceof DevModeError && e.code === 'message_not_sent' ? e.resend : null;
-      setError(e instanceof Error && e.message ? e.message : 'Something went wrong. Try again.', keep, resend);
+      const what = kind === 'override' ? 'push it anyway' : retryLabel.charAt(0).toLowerCase() + retryLabel.slice(1);
+      // The server's own sentence when it wrote one for people: a 409 ("This card moved on…") is calm news, and
+      // message_not_sent means the press worked, so neither starts with "Couldn’t …".
+      const own = e instanceof DevModeError && (e.status === 409 || e.code === 'message_not_sent') && e.message.trim() ? e : null;
+      const plain: PlainError = own
+        ? { kind: own.status === 409 ? 'already-answered' : 'other', tone: own.status === 409 ? 'info' : 'bad', head: own.message.trim(), retry: false }
+        : plainError(e, { what, check: 'fresh-eyes review' });
+      setError(plain, keep, resend);
     } finally {
       setBusy(null);
     }
   };
-  // B1: nothing for the bot to fix (a check couldn't run): the button runs the checks, it doesn't ask for a fix.
-  const retryLabel = card.status === 'failed' || nothingToFix(card) ? 'Run the checks again' : `Ask ${bot} to try again`;
   const ok = reasonOk(reason);
   // errors-once IR-01: mockup 01 (the review couldn't run: one red block, its one retry) and mockup 02 (kwant moved the
   // review: calm, no button). Each says the review's problem once; the row and the chip stay quiet about it.
@@ -650,22 +609,21 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
 
       {/* Footer per phase */}
       {!form && phase === 'P1' && <p className="mt-3 text-meta text-zinc-400">{footer(card, bot)}</p>}
-      {moved && <Problem id="prepush-review-elsewhere" tone="warn" head={ELSEWHERE_HEAD} why={moved} details={elsewhereDetails(card)} />}
+      {moved && <Message className="mt-3" problem="prepush-review-elsewhere" tone="warn" head={ELSEWHERE_HEAD} why={moved} details={elsewhereDetails(card)} />}
 
       {couldnt && (
         <>
-          <Problem
-            id="prepush-review-couldnt-run"
+          <Message
+            className="mt-3"
+            problem="prepush-review-couldnt-run"
             tone="bad"
             head={COULDNT_RUN_HEAD}
             why={couldntRunWhy(card, bot)}
             details={reviewDetails(card)}
             action={
-              onRetry && (
-                <button type="button" data-prepush-actions className={PLAIN} disabled={busy !== null} onClick={() => void run('retry')}>
-                  {busy === 'retry' ? 'Starting…' : 'Run the checks again'}
-                </button>
-              )
+              onRetry
+                ? { label: 'Run the checks again', busy: busy !== null, busyLabel: busy === 'retry' ? 'Starting…' : 'Run the checks again', onClick: () => void run('retry') }
+                : undefined
             }
           />
           {onOverride && <div className="mt-2.5 flex flex-col sm:flex-row">{anyway(PLAIN)}</div>}

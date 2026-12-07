@@ -7,6 +7,7 @@ import type { ChatMessage } from './components/ChatView';
 import { retryTargets, type RetryTarget } from './interruptions';
 import { runAgainId } from './routineRunAgain';
 import { phaseOf, type PrepushCard } from './dev/prepush';
+import { plainError, plainLine, type PlainError } from './plainWords';
 
 /** What resolves an item. Servers with Lin's 22i part send it as `action`; older ones get it inferred. */
 export type AskAction = 'retry' | 'continue' | 'ask_again' | 'answer' | 'decide' | 'browser' | 'tools' | 'run_again' | 'reply' | 'check';
@@ -197,13 +198,23 @@ export function actionName(action: AskAction, bot: string): string {
   }
 }
 
-/** A failed press, in the server's own words when it gave some (design.md §2, error lines). */
-export function failLine(what: AskAction | 'dismiss', reason: string | null, bot: string): string {
-  const why = (reason ?? '').trim().replace(/[.\s]+$/, '');
-  if (what === 'dismiss') return why ? `Couldn’t mark it handled: ${why}.` : 'Couldn’t mark it handled.';
-  const verb = what === 'continue' ? 'continue' : what === 'ask_again' ? 'ask again' : what === 'run_again' ? 'run it again' : 'retry';
-  // errors-once IR-18: the strip's button is the one retry, so the sentence never names a second one.
-  return why ? `Couldn’t ${verb}: ${why}. If it keeps failing, write to ${bot}.` : `Couldn’t ${verb}. If it keeps failing, write to ${bot}.`;
+/**
+ * A failed press in plain words (errors-once IR-04/IR-18): plainError() picks the headline, a server sentence written
+ * for people stays as the reason, and raw text ("database is locked", HTTP codes) goes behind Show details. The
+ * strip's own button is the one retry, so the words never name a second one.
+ */
+export function failPlain(what: AskAction | 'dismiss', err: unknown, bot: string): PlainError {
+  const verb =
+    what === 'dismiss' ? 'mark it handled' : what === 'continue' ? 'continue' : what === 'ask_again' ? 'ask again' : what === 'run_again' ? 'run it again' : 'retry';
+  const p = plainError(err ?? '', { what: verb });
+  if (what === 'dismiss' || p.tone !== 'bad') return p;
+  const tail = `If it keeps failing, write to ${bot}.`;
+  return { ...p, why: p.why ? `${p.why} ${tail}` : tail };
+}
+
+/** failPlain() as one line (headline and reason), for a title or a test. */
+export function failLine(what: AskAction | 'dismiss', err: unknown, bot: string): string {
+  return plainLine(failPlain(what, err, bot));
 }
 
 /** The ask's full line: the item's own title, whole; its summary when the title is empty or was cut for a row. */
