@@ -201,7 +201,7 @@ test('IR-03: the card’s chat send is quiet (no "Message not sent." toast) and 
   assert.match(act, /handleSendMessage\(message, \[\], \{ quiet: true \}\)/);
   assert.match(act, /'message_not_sent', message\)/);
   const send = app.slice(app.indexOf('const handleSendMessage = async'), app.indexOf('const handleChangeDecision'));
-  assert.match(send, /if \(!opts\.quiet\) pushToast\('Message not sent\.'/);
+  assert.match(send, /if \(!opts\.quiet\) (?:pushToast\('Message not sent\.'|failToast\(err, \{ what: 'send your message' \}/);
   assert.match(src('src/components/ChatView.tsx'), /quiet\?: boolean/);
   assert.match(app, /onSendAgain=\{/);
 });
