@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Fixed
+- Frameworks: when a change stops before the build, a Claude bot in that team chat can no longer edit code or commit until you approve the plan; it may still write the Framework's own planning files (Spec Kit's `specs/`, OpenSpec's `openspec/` and the like). Bots on Codex, Grok or an API model aren't held this way yet (#1782)
+
 ## [Mac 0.11.2] - 2026-12-06
 
 kwant 0.11.2: local Mistral and Gemma models in team chats.
