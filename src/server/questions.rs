@@ -534,6 +534,10 @@ async fn resume(state: &AppState, q: &Question, answer: &str) {
         if chain {
             super::keep_going::after_lead_turn(&scope, &kwant, snap, reply).await;
         }
+        // #1784: an approved card or an answer let a step end: the next one starts
+        if in_chat {
+            super::stage_engine::start_next(&scope, &kwant).await;
+        }
     });
 }
 
