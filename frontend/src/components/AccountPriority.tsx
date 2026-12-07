@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { MoreHorizontal } from 'lucide-react';
+import { ChevronRight, MoreHorizontal } from 'lucide-react';
 import { playSfx } from '../audio/chiptune';
 import type { EngineInfo } from '../engines';
 import { useEscapeLayer } from '../escape';
@@ -388,7 +388,12 @@ export const AccountPriority: React.FC<AccountPriorityProps> = ({
       {notSetUp.length > 0 && (
         <details data-group="not-set-up" className="group" open={first ? undefined : true}>
           <summary className={`${quietGroupTitle} cursor-pointer select-none min-h-[44px] sm:min-h-0 flex items-center gap-1 rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400`}>
+            <ChevronRight size={14} aria-hidden="true" className="shrink-0 text-zinc-500 transition-transform duration-150 group-open:rotate-90 motion-reduce:transition-none" />
             Not set up ({notSetUp.length})
+            <span className="font-normal text-zinc-500 truncate" data-not-set-up-names>
+              {' · '}
+              {notSetUp.map(({ p }) => engineLabel(p)).join(', ')}
+            </span>
           </summary>
           <ul aria-label="Not set up" className="mt-1.5 space-y-1.5">
             {notSetUp.map(restRow)}

@@ -607,23 +607,28 @@ pub fn give_up_notice(
     };
     // A Custom API account's engine label is its own name; "the Maestro account "Maestro"" says nothing
     let engine = if last.kind == "custom_api" { "Custom API".to_string() } else { engine_label(last) };
-    let account = format!("{engine} account \"{}\"", last.name);
-    let which = if tried > 1 {
-        format!("No account could answer. The last one tried, the {account},")
+    // The built-in account is never shown as "This machine": the card says "on this computer"
+    let (first, inner) = if last.kind == "system" {
+        let a = format!("{engine} on this computer");
+        (a.clone(), a)
     } else {
-        format!("The {account}")
+        let a = format!("{engine} account \"{}\"", last.name);
+        (format!("The {a}"), format!("the {a}"))
     };
+    let which = if tried > 1 { format!("No account could answer. The last one tried, {inner},") } else { first };
     format!("⚠️ [{kwant_name}] {which} {}. {fix}", reason(failure, tz))
 }
 
 /// What a gave-up reply's meta says about the account to fix, so the chat's main action is
 /// "Update key" or "Sign in again" on that account (#1798). `None` for a usage limit: that turn
 /// parks or waits, and there's nothing to update.
-pub fn gave_up_account(last: &LlmProfile, failure: &ProviderFailure) -> Option<serde_json::Value> {
+/// `keyed`: the built-in account runs on a key (Settings or the environment), so its fix is the key
+/// too, not a sign-in.
+pub fn gave_up_account(last: &LlmProfile, failure: &ProviderFailure, keyed: bool) -> Option<serde_json::Value> {
     if failure.class == FailClass::Quota {
         return None;
     }
-    let fix = if matches!(last.kind.as_str(), "api_key" | "custom_api") { "update_key" } else { "sign_in" };
+    let fix = if matches!(last.kind.as_str(), "api_key" | "custom_api") || keyed { "update_key" } else { "sign_in" };
     Some(serde_json::json!({
         "kind": "turn_failed",
         "gave_up": true,
@@ -765,20 +770,32 @@ mod tests {
         let t = give_up_notice("Ann", &host, &auth, 5, "UTC");
         assert_eq!(
             t,
-            "⚠️ [Ann] No account could answer. The last one tried, the Claude account \"This machine\", is signed out or its key was rejected. Sign in again or update the key in Settings › This space › Apps & accounts."
+            "⚠️ [Ann] No account could answer. The last one tried, Claude on this computer, is signed out or its key was rejected. Sign in again or update the key in Settings › This space › Apps & accounts."
+        );
+        // Mira's C1: the card never names the built-in account "This machine"
+        assert_eq!(
+            give_up_notice("Ann", &host, &auth, 1, "UTC"),
+            "⚠️ [Ann] Claude on this computer is signed out or its key was rejected. Sign in again or update the key in Settings › This space › Apps & accounts."
+        );
+        let limit = ProviderFailure { class: FailClass::Quota, retry_at: None, detail: String::new() };
+        assert_eq!(
+            give_up_notice("Ann", &host, &limit, 1, "UTC"),
+            "⚠️ [Ann] Claude on this computer is out of usage. Add another account in Settings › This space › Apps & accounts, or wait for the limit to reset."
         );
         for t in [give_up_notice("Ann", &work, &auth, 2, "UTC"), t] {
             assert!(!t.contains("claude"), "{t}");
             assert!(!t.chars().any(|c| c.is_ascii_digit()), "no count: {t}");
         }
         // The chat's main action: Update key for a key, Sign in again for a login, none for a limit
-        let m = gave_up_account(&work, &auth).unwrap();
+        let m = gave_up_account(&work, &auth, false).unwrap();
         assert_eq!(m["kind"], "turn_failed");
         assert_eq!(m["gave_up"], true);
         assert_eq!(m["account"], serde_json::json!({"profile_id": "p1", "name": "Work", "engine": "Claude", "fix": "update_key"}));
-        assert_eq!(gave_up_account(&host, &auth).unwrap()["account"]["fix"], "sign_in");
+        assert_eq!(gave_up_account(&host, &auth, false).unwrap()["account"]["fix"], "sign_in");
+        // Mira's O2: the built-in account on a key (Settings or env) is fixed by its key
+        assert_eq!(gave_up_account(&host, &auth, true).unwrap()["account"]["fix"], "update_key");
         let quota = ProviderFailure { class: FailClass::Quota, retry_at: None, detail: String::new() };
-        assert_eq!(gave_up_account(&work, &quota), None);
+        assert_eq!(gave_up_account(&work, &quota, false), None);
     }
 
     #[test]

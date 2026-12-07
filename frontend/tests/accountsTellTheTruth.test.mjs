@@ -83,6 +83,10 @@ test('the AI accounts card in Oleks’s state: Claude used first, Codex and Grok
   assert.doesNotMatch(html, /<details data-group="not-set-up"[^>]*\sopen=""/);
   assert.match(html, /Not set up \(<!-- -->2<!-- -->\)|Not set up \(2\)/);
   assert.ok(!html.includes('data-group="not-used"'), 'nothing is off or signed out');
+  // Mira's D1/O1: it looks like it opens (a chevron) and says what's inside
+  const summary = html.slice(html.indexOf('data-group="not-set-up"'), html.indexOf('</summary>', html.indexOf('data-group="not-set-up"')));
+  assert.match(summary, /lucide-chevron-right[^"]*"[^>]*|group-open:rotate-90/);
+  assert.match(summary, /Codex, Grok/);
   // The used order is untouched: "If it runs out" is still there
   assert.ok(html.includes('If it runs out'));
 });

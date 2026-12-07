@@ -4147,7 +4147,8 @@ async fn run_kwant_turn_inner(
                     Some(p) => {
                         let tz = crate::zombie::settings::local_tz(&state.db).await;
                         // #1798: the chat's main action is fixing this account, Retry second
-                        gave_up_meta = super::profile_turn::gave_up_account(p, &failure).or(gave_up_meta);
+                        let keyed = p.kind == "system" && super::profile_routes::keyed_ids(state, std::slice::from_ref(p)).await.contains(&p.id);
+                        gave_up_meta = super::profile_turn::gave_up_account(p, &failure, keyed).or(gave_up_meta);
                         super::profile_turn::give_up_notice(&target_kwant.name, p, &failure, i + 1, &tz)
                     }
                     None => format!(
