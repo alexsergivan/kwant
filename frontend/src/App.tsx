@@ -201,6 +201,7 @@ import { isNotificationOpen, placeOfNotification, showDeviceNotification } from 
 import { requestSpendStopFocus } from './spendStop';
 import { SpendStopNeedsYou } from './components/SpendStop';
 import { BudgetNeedsYou } from './components/BotBudget';
+import { WatchdogNeedsYou, type WatchdogOpenTarget } from './components/WatchdogNeedsYou';
 import { GoalsNeedYou } from './components/GoalsNeedYou';
 import { ProposedFactsNeedYou } from './components/ProposedFactsNeedYou';
 import { useProposedFacts } from './proposedFacts';
@@ -807,7 +808,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const [goalRows, setGoalRows] = useState(0);
   const [factRows, setFactRows] = useState(0);
   const [budgetRows, setBudgetRows] = useState(0);
-  const stripsWaiting = prepushRows + spendRows + goalRows + factRows + budgetRows;
+  const [watchdogRows, setWatchdogRows] = useState(0);
+  const stripsWaiting = prepushRows + spendRows + goalRows + factRows + budgetRows + watchdogRows;
   // A task to open on the board once it shows (from a lesson on a bot's Memory tab).
   const [pendingTaskId, setPendingTaskId] = useState<string | null>(null);
   const [awayCount, setAwayCount] = useState(0);
@@ -3427,6 +3429,23 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     openPlace(n);
   };
 
+  /** cb5b: a watchdog row's Open: its chat, at its message when the bot has posted there (as a run result opens). */
+  const openWatchdogFinding = (t: WatchdogOpenTarget) => {
+    if (spaceSettingsTab) closeSpaceSettings();
+    if (t.kind === 'thread') {
+      openThread(t.bot_id, t.id);
+      return;
+    }
+    const channel_id = t.kind === 'channel' ? t.id : null;
+    const kwant_id = t.kind === 'direct' ? t.id : null;
+    setPage('chat');
+    if (t.message_id) {
+      void handleJump({ message_id: t.message_id, channel_id, channel_name: null, kwant_id, author: '', snippet: '', created_at: null });
+      return;
+    }
+    if (!openTarget({ channel_id, kwant_id })) pushToast('That chat is gone.');
+  };
+
   const openRunResult = (t: MessageTarget) => {
     if (spaceSettingsTab) closeSpaceSettings();
     if (t.thread_id) {
@@ -5023,6 +5042,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           )}
           <ProposedFactsNeedYou key={space.id} facts={proposedFacts.facts} names={kwantNames} onChanged={proposedFacts.reload} onWaiting={setFactRows} />
           <BudgetNeedsYou onRaise={raiseBudget} onWaiting={setBudgetRows} />
+          {/* cb5b: the watchdog's open findings, after the other strips (Mira's design.md). */}
+          <WatchdogNeedsYou key={space.id} onWaiting={setWatchdogRows} onOpen={openWatchdogFinding} onOpenTask={missionBoard ? (id) => { setPendingTaskId(id); showPage('board'); } : undefined} />
         </>
       }
     />
