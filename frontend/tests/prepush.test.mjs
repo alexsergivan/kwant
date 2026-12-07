@@ -725,7 +725,8 @@ test('#475 review 1: a 409 after the card already moved, and message_not_sent, k
   await r(card({ ...fx.PP_CHECKING, id: fx.PP_NEEDS_YOU.id }));
   assert.equal(host.querySelector('[role="alert"]'), null);
   const src = await import('node:fs').then((fs) => fs.readFileSync(new URL('../src/components/dev/PrepushCard.tsx', import.meta.url), 'utf8'));
-  assert.doesNotMatch(src, /code === 'message_not_sent'/, 'message_not_sent is not kept');
+  // errors-once IR-03 changed this: a message_not_sent is kept only when it carries the message, with one "Send again".
+  assert.match(src, /e\.code === 'message_not_sent' \? e\.resend : null/, 'message_not_sent is kept only with the message to send again');
 });
 
 test('#475 review 2: a retry that applied but whose message failed shows the alert on the retried line', async () => {

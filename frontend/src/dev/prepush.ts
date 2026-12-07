@@ -262,17 +262,19 @@ export const canRetry = canOverride;
  * a card without it counts the review row's "error" with a reviewer named and a review blocker.
  */
 export const reviewCouldntRun = (c: PrepushCard): boolean =>
-  c.review_failed || (c.reviewer !== null && c.checks.some((k) => k.key === 'review' && k.state === 'error') && c.blockers.some((b) => b.source === 'review'));
+  // A strip HoldCard (askHere's holdChoices) carries only id, branch and status: no reviewer, rows or blockers.
+  !!c.review_failed || (!!c.reviewer && (c.checks ?? []).some((k) => k.key === 'review' && k.state === 'error') && (c.blockers ?? []).some((b) => b.source === 'review'));
 
 /** Open findings that hold the push. The server's `blockers` list; counted, never computed further. */
 export const openCount = (c: PrepushCard): number => {
   // "kwant couldn't check" and "the review didn't finish" hold the push too, but they aren't findings.
-  const reviewFailed = reviewCouldntRun(c) || c.checks.some((k) => k.key === 'review' && k.state === 'error');
-  return c.blockers.filter((b) => b.source !== 'kwant' && !(reviewFailed && b.source === 'review')).length;
+  const reviewFailed = reviewCouldntRun(c) || (c.checks ?? []).some((k) => k.key === 'review' && k.state === 'error');
+  return (c.blockers ?? []).filter((b) => b.source !== 'kwant' && !(reviewFailed && b.source === 'review')).length;
 };
 
 /** Held, but not by anything the bot could fix: only a check kwant couldn't run holds it. */
-export const nothingToFix = (c: PrepushCard): boolean => openCount(c) === 0;
+// A HoldCard without its blockers list isn't known to have nothing to fix (a blocked one stays P3 for the strip).
+export const nothingToFix = (c: PrepushCard): boolean => Array.isArray(c.blockers) && openCount(c) === 0;
 
 export type ChipTone = 'plain' | 'ok' | 'bad' | 'warn';
 export interface StatusChip {
@@ -530,6 +532,8 @@ export const reasonOk = (s: string): boolean => reasonLength(s) >= MIN_REASON &&
 
 /** The card changed but the chat message to the bot didn't go (Ada Later 7). */
 export const messageNotSent = (bot: string): string => `Done, but the message to ${bot} didn't send. Tell ${bot} in the chat.`;
+/** errors-once IR-03: the same, when the card has its own "Send again" (the button is the way, not a sentence). */
+export const notSentLine = (bot: string): string => `Done, but the message to ${bot} didn’t send.`;
 
 // ---------------------------------------------------------------------------------------------
 // After the press (0.9.7 prepush-grant): one story from the person's press to the push
@@ -767,6 +771,35 @@ export function reviewDetails(c: PrepushCard): string[] {
   if (why.length > 0) return why;
   return c.review_reason && !RAW.test(c.review_reason) ? [c.review_reason] : [];
 };
+
+// errors-once IR-01 (design.md mockups 01 and 02): the one in-card message for a review that couldn't run here, or
+// that kwant moved to another engine. The client only picks the words; every fact is the server's.
+
+/** Mockup 01: the review couldn't run and nothing holds the push but that. Red: only the person can move it on. */
+export const showsCouldntRun = (c: PrepushCard): boolean => {
+  const p = phaseOf(c);
+  return (p === 'P7' || p === 'P4') && reviewCouldntRun(c) && nothingToFix(c);
+};
+export const COULDNT_RUN_HEAD = 'The fresh-eyes review couldn’t run, so this push isn’t checked yet.';
+/** The why line: the server's plain reason when it sent one, then that the bot's code is fine. */
+export function couldntRunWhy(c: PrepushCard, bot: string): string {
+  const r = c.review_reason && !RAW.test(c.review_reason) ? c.review_reason.trim() : '';
+  const lead = r ? `${/[.!?]$/.test(r) ? r : `${r}.`} ` : '';
+  return `${lead}Nothing was found in ${bot}’s code.`;
+}
+
+/** Mockup 02: still checking, and a reviewer's engine couldn't take the review, so kwant moved it. Calm: nothing to do. */
+export const ELSEWHERE_HEAD = 'The review is running on another engine.';
+export function elsewhereWhy(c: PrepushCard): string | null {
+  if (c.status !== 'checking' || !c.reviewer) return null;
+  const off = couldntReview(c);
+  if (off.length === 0) return null;
+  const whose = off.length === 1 ? `${off[0]}’s engine` : `${names(off.map((n) => `${n}’s`))} engines`;
+  return `${whose} couldn’t take the review, so kwant moved it to ${c.reviewer.name}. Nothing to do here.`;
+}
+/** Mockup 02's Show details: each reviewer that couldn't, with its short reason (never raw driver text). */
+export const elsewhereDetails = (c: PrepushCard): string[] =>
+  c.review_tried.filter((t) => !t.ran && t.why && !RAW.test(t.why) && t.name !== c.reviewer?.name).map((t) => `${t.name}: ${t.why}`);
 
 /**
  * The approval a push the person already let go still has to get (floor or payment), from the chat's

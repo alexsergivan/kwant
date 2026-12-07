@@ -121,15 +121,17 @@ test('the review row says it couldn\'t run in one plain line; reasons wait behin
   assert.equal(m.rowWords(now.checks[4], now).text, "Couldn't run here. kwant tried Iris and Builder.");
   assert.match(m.footer(now, 'Quant'), /^The fresh-eyes review couldn't run here, so this push can't count as checked\. There's nothing for Quant to fix\./);
 
+  // errors-once IR-01 (mockup 01): the row says it once; the reasons live behind the card's one block's Show details.
   const host = await mount(props(now));
   const row = host.querySelector('[data-check="review"]');
   assert.match(text(row), /Couldn't run here\. kwant tried Iris and Builder\./);
-  assert.ok(!row.querySelector('[data-review-details]'), 'reasons start hidden');
-  const show = button(row, 'Show');
+  assert.ok(!row.querySelector('button'), 'the row has no Show of its own');
+  const block = host.querySelector('[data-problem="prepush-review-couldnt-run"]');
+  assert.ok(!block.querySelector('[data-review-details]'), 'reasons start hidden');
+  const show = button(block, 'Show details');
   assert.equal(show.getAttribute('aria-expanded'), 'false');
-  assert.match(text(show), /Fresh-eyes review details/);
   await click(show);
-  assert.deepEqual([...row.querySelectorAll('[data-review-details] li')].map(text), ['Iris: its engine was busy past the time limit', "Builder: its engine can't review with tools off"]);
+  assert.deepEqual([...block.querySelectorAll('[data-review-details] li')].map(text), ['Iris: its engine was busy past the time limit', "Builder: its engine can't review with tools off"]);
   assertClean(host, 'review row opened');
 
   // An old card has no short reasons: nothing to show, and certainly not the raw error.
@@ -157,7 +159,11 @@ test('B4: while kwant tries another reviewer the card stays calm', async () => {
   assert.equal(m.phaseOf(c), 'P1');
   assert.equal(m.rowWords(c.checks[4], c).quiet, "Builder's engine couldn't, trying Iris");
   const host = await mount(props(c));
-  assert.doesNotMatch(host.innerHTML, /warn|text-bad/);
+  // errors-once mockup 02: one calm amber status says it (no alert, nothing red); the row doesn't say it again.
+  assert.doesNotMatch(host.innerHTML, /text-bad|bg-bad/);
+  assert.equal(host.querySelectorAll('[role="alert"]').length, 0);
+  assert.equal(host.querySelectorAll('[data-problem]').length, 1);
+  assert.equal(host.querySelector('[data-problem]').getAttribute('role'), 'status');
   assertClean(host, 'trying');
 });
 

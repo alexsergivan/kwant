@@ -18,6 +18,7 @@ import {
   retryRoute,
   failLine,
   MARK_HANDLED,
+  markHandledHint,
   markHandledName,
   stripHeading,
   stripIndex,
@@ -33,7 +34,7 @@ export interface NeedsYouStripProps {
   /** Runs Retry, Continue, Ask again or Open the browser step. A throw shows its message as the reason. */
   onAction: (item: AwayItem, action: AskAction) => Promise<unknown> | void;
   /**
-   * "Done, clear it": closes the item (the person only). Resolves `{ use }` when the server refused it
+   * "Mark handled": closes the item (the person only). Resolves `{ use }` when the server refused it
    * because the ask has its own answer (#700's 409 `use_*`): the strip switches its button to that one.
    */
   onDismiss: (item: AwayItem) => Promise<{ use: AskAction } | void | unknown>;
@@ -85,14 +86,14 @@ const focusComposer = () => document.querySelector<HTMLElement>('textarea[data-c
 
 /**
  * 22i: the "Needs you" strip above the composer (design.md §2). While an open ask sits in the chat on
- * screen it says the whole ask, what kind it is, what its one button does, and "Done, clear it", and steps
+ * screen it says the whole ask, what kind it is, what its one button does, and "Mark handled", and steps
  * through several. It reads the Needs-you list, not the messages, so it shows even when the ask's message
  * isn't loaded, and it goes in the same render as the sidebar row once the list drops the item.
  */
 export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, onDismiss, onShow, onOpenInbox, focusKey, hereKey, phone, waitTurn, now, sentWaitMs = SENT_WAIT_MS }) => {
   const [index, setIndex] = useState(0);
   const shownId = useRef<string | null>(null);
-  // The action can be sending while "Done, clear it" stays pressable; clearing stops both.
+  // The action can be sending while "Mark handled" stays pressable; clearing stops both.
   const [acting, setActing] = useState(false);
   const [clearing, setClearing] = useState(false);
   // A second press before the first re-renders: the state isn't set yet, so refs hold the locks.
@@ -209,13 +210,13 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
     };
     if (cleared.current && ids.size < was.ids.size) {
       cleared.current = false;
-      return say('Cleared.', true);
+      return say('Marked handled.', true);
     }
     if (!ids.size && was.ids.size) return say('Nothing needs you here now.');
     const fresh = asks.find((a) => !was.ids.has(a.id));
     if (fresh) {
       const act = askAction(fresh);
-      say(`${fresh.kwant_name} needs you: ${act === 'reply' || act === 'check' ? actionName(act, fresh.kwant_name) : act ? ACTION_LABEL[act] : canClear(fresh) ? 'Done, clear it' : `write to ${fresh.kwant_name}`}`);
+      say(`${fresh.kwant_name} needs you: ${act === 'reply' || act === 'check' ? actionName(act, fresh.kwant_name) : act ? ACTION_LABEL[act] : canClear(fresh) ? MARK_HANDLED : `write to ${fresh.kwant_name}`}`);
     }
   }, [asks, hereKey]);
   const live = (
@@ -352,12 +353,13 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
           data-strip-dismiss
           disabled={clearing || leaving}
           aria-busy={clearing || undefined}
-          aria-label={item.prepush_hold ? markHandledName(bot) : 'Done, clear it from Needs you'}
+          aria-label={markHandledName(bot, !!item.prepush_hold)}
+          title={markHandledHint(bot, !!item.prepush_hold)}
           onClick={() => void clear()}
           className={`kw-btn-ghost ${btnH} ${phone ? 'flex-1' : ''} disabled:opacity-60 disabled:cursor-default`}
         >
           {clearing ? <Loader2 size={13} aria-hidden="true" className="kw-dict-spin" /> : <Check size={13} aria-hidden="true" />}
-          {clearing ? 'Clearing…' : item.prepush_hold ? MARK_HANDLED : 'Done, clear it'}
+          {clearing ? 'Marking handled…' : MARK_HANDLED}
         </button>
       )}
       {stopHere && (
