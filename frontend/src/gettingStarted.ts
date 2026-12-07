@@ -107,11 +107,11 @@ export function stepsView({ engines, chosen, teamEarly = false, changing = false
   return { open: teamEarly ? 3 : 2, done1: true, done2: false, choice, foundReady };
 }
 
-/** Step 1's value when done ("Claude, installed" / "Claude, already signed in on this Mac"). */
-export function step1Value(v: StepsView, engines: EngineInfo[] | null, where: string): string {
+/** Step 1's value when done ("Claude, installed" / "Claude", the name alone once step 2 already says "Ready"). */
+export function step1Value(v: StepsView, engines: EngineInfo[] | null): string {
   if (!v.choice) return '';
   const name = choiceName(v.choice);
-  if (v.foundReady) return `${name}, already signed in ${where}`;
+  if (v.foundReady) return name;
   if (v.choice === 'key') return name;
   return needsInstall(engines, v.choice) ? name : `${name}, installed`;
 }
@@ -128,7 +128,7 @@ export function heroText(v: StepsView, opts: { host?: string | null; mac?: boole
   if (v.open === 3 && v.done2 && v.foundReady)
     return {
       title: `${name} is ready ${opts.host ? `on ${opts.host}` : opts.mac ? 'on this Mac' : 'on this computer'}`,
-      sub: 'Your team is ready. Say hello in #general.',
+      sub: 'Say hello below, or pick how your team starts.',
     };
   if (v.open === 3 && v.done2) return { title: `${name} is ready`, sub: 'Last step: meet your team.' };
   return {
@@ -491,7 +491,7 @@ export function showSetupBanner(opts: { loaded: boolean; hasKwants: boolean; can
 }
 
 /** Up to three names, then "and N more": "A", "A and B", "A, B and C", "A, B and 3 more". */
-function shortNameList(names: string[]): string {
+export function shortNameList(names: string[]): string {
   const shown = names.slice(0, names.length > 3 ? 2 : 3);
   const rest = names.length - shown.length;
   if (rest > 0) return `${shown.join(', ')} and ${rest} more`;

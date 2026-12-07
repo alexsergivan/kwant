@@ -51,8 +51,8 @@ function mount(el) {
 test('steps: already signed in → steps 1 and 2 done, step 3 open (D2)', () => {
   const v = m.stepsView({ engines: [ready('claude'), engine('codex')], chosen: null });
   assert.deepEqual(v, { open: 3, done1: true, done2: true, choice: 'claude', foundReady: true });
-  assert.equal(m.step1Value(v, [ready('claude')], 'on this Mac'), 'Claude, already signed in on this Mac');
-  assert.deepEqual(m.heroText(v, { mac: true }), { title: 'Claude is ready on this Mac', sub: 'Your team is ready. Say hello in #general.' });
+  assert.equal(m.step1Value(v, [ready('claude')]), 'Claude');
+  assert.deepEqual(m.heroText(v, { mac: true }), { title: 'Claude is ready on this Mac', sub: 'Say hello below, or pick how your team starts.' });
   assert.equal(m.heroText(v, { host: 'vps.example.net' }).title, 'Claude is ready on vps.example.net');
 });
 
@@ -60,8 +60,8 @@ test('steps: nothing chosen → 1; chosen, not signed in → 2; F8 → 3 early; 
   assert.equal(m.stepsView({ engines: [engine('claude')], chosen: null }).open, 1);
   const two = m.stepsView({ engines: [engine('claude')], chosen: 'claude' });
   assert.deepEqual([two.open, two.done1, two.done2], [2, true, false]);
-  assert.equal(m.step1Value(two, [engine('claude')], 'on this Mac'), 'Claude');
-  assert.equal(m.step1Value(m.stepsView({ engines: [signedOut('codex')], chosen: 'codex' }), [signedOut('codex')], ''), 'ChatGPT, installed');
+  assert.equal(m.step1Value(two, [engine('claude')]), 'Claude');
+  assert.equal(m.step1Value(m.stepsView({ engines: [signedOut('codex')], chosen: 'codex' }), [signedOut('codex')]), 'ChatGPT, installed');
   assert.equal(m.stepsView({ engines: [engine('claude')], chosen: 'claude', teamEarly: true }).open, 3);
   assert.equal(m.stepsView({ engines: [ready('claude')], chosen: 'claude', changing: true }).open, 1);
   // Codex chosen while Claude works: the card stays on the chosen AI.
@@ -362,7 +362,7 @@ test('card: already signed in → hero D2, steps 1–2 done with Change, step 3 
   assert.equal(card.getAttribute('data-open-step'), '3');
   assert.match(r.host.querySelector('h2').textContent, /^Claude is ready on this (Mac|computer)$/);
   const heads = [...r.host.querySelectorAll('h3')].map((x) => x.textContent);
-  assert.match(heads[0], /^Step 1 of 3, Choose your AI, done,Claude, already signed in on this (Mac|computer)$/);
+  assert.equal(heads[0], 'Step 1 of 3, Choose your AI, done,Claude');
   assert.equal(heads[1], 'Step 2 of 3, Sign in, done,Ready · Claude');
   assert.equal(heads[2], 'Step 3 of 3, Pick a team, open');
   assert.ok([...r.host.querySelectorAll('button')].some((b) => b.getAttribute('aria-label') === 'Change your AI'));

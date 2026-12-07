@@ -1163,7 +1163,7 @@ export const GetStarted: React.FC<GetStartedProps> = ({ space, bots, engines, re
             1,
             'Choose your AI',
             v.open === 1 ? 'open' : v.done1 ? 'done' : 'todo',
-            v.open !== 1 && v.done1 ? step1Value(v, engines, where) : undefined,
+            v.open !== 1 && v.done1 ? step1Value(v, engines) : undefined,
             v.open !== 1 && v.done1 ? (
               <Btn phone={phone} kind="link" className="ml-auto shrink-0" onClick={() => setChanging(true)} aria-label="Change your AI">
                 Change

@@ -229,7 +229,8 @@ test('D: Get started with a team renders the Start tile and "Or add a team for o
 test('F: "the best fit" replaces "Laya picks" on the first screens, and the welcome says "Welcome to kwant"', () => {
   // kg5: Pip, the space's guide, isn't one of "your bots".
   assert.match(src('App.tsx'), /`The best fit of your \$\{ownBotCount\} \$\{ownBotCount === 1 \? 'bot' : 'bots'\} answers`/);
-  assert.match(src('App.tsx'), /const ownBotCount = withoutGuide\(kwants, guide\.id\)\.length;/);
+  assert.match(src('App.tsx'), /const ownBots = withoutGuide\(kwants, guide\.id\);/);
+  assert.match(src('App.tsx'), /const ownBotCount = ownBots\.length;/);
   assert.match(src('botHome.ts'), /label: 'Best fit', detail: 'The best bot for each message answers\. Type @ and a name to choose one yourself\.'/);
   assert.match(src('components/Sidebar.tsx'), /'The best fit answers here'/);
   assert.match(src('components/SpaceReadyCard.tsx'), /The best fit answers, only from/);
@@ -243,5 +244,7 @@ test('F: "the best fit" replaces "Laya picks" on the first screens, and the welc
 });
 
 test('first-run-tells-the-truth: the #general header doesn\'t promise answers when nothing can run yet', () => {
-  assert.match(src('App.tsx'), /canRun === false\s*\n\s*\? 'A reply needs an account first'\s*\n\s*: `The best fit of your/);
+  // Round 2 (Mira): the header says who's here, not another "needs an account" (the composer already says that).
+  assert.match(src('App.tsx'), /canRun === false\s*\n\s*\? ownBotCount\s*\n\s*\? shortNameList\(ownBots\.map\(\(k\) => k\.name\)\)\s*\n\s*: 'No bots yet'\s*\n\s*: `The best fit of your/);
+  assert.doesNotMatch(src('App.tsx'), /'A reply needs an account first'/);
 });
