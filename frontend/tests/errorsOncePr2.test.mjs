@@ -174,7 +174,7 @@ test('QA F2: emptying the box lets the "Not sent" line go, so new text never get
 test('QA F3: a 401 with an {error:"unauthorized"} body still reads as the access token', () => {
   const p = m.notSentTo(Object.assign(new Error('unauthorized'), { status: 401 }), 'Pike');
   assert.equal(p.why, 'kwant needs your access token again. Your text is kept.');
-  assert.match(src('App.tsx'), /throw Object\.assign\(new Error\(message\), \{ status: res\.status \}\);/, 'the send keeps the status');
+  assert.match(src('App.tsx'), /throw Object\.assign\(new Error\(message\), \{ status: res\.status(, code)? \}\);/, 'the send keeps the status');
   const locked = m.notSentTo(Object.assign(new Error('database is locked'), { status: 500 }), 'Pike');
   assert.equal(locked.why, 'kwant’s database was busy. Your text is kept.', 'a 500 body still wins over the status');
 });

@@ -152,6 +152,7 @@ import { useAfterRender } from '../focusAfterRender';
 import { StepsPathChip } from './StepsPathChip';
 import type { FrameworkTeam } from './FrameworkSettings';
 import { StepsPath } from '../stepsPath';
+import { REPLY_GRACE_MS, lastReplyId, removedWords, turnEndWords, type RemovedBot } from '../botRemoved';
 
 // chat-scroll-holds-place: 33q's lazy rows only where they hold still (not WebKit, see lazyRowsHold).
 const LAZY_ROWS = typeof navigator === 'undefined' || lazyRowsHold(navigator.userAgent);
@@ -326,6 +327,8 @@ export interface ChatViewProps {
   /** errors-said-once PX-01: the last send in this chat that didn't go. Shown once, right above the composer. */
   sendFail?: PlainError | null;
   onDismissSendFail?: () => void;
+  /** deleted-bot-says-so (#1814): this bot was deleted (another tab, the API). One calm line, composer read-only. */
+  removed?: RemovedBot | null;
   /** Saves the person's thumbs on a bot reply; absent hides the thumbs. */
   onReact?: (msg: ChatMessage, reaction: Reaction | null) => Promise<ReactResult> | void;
   onResolveApproval: (id: string, decision: 'allow_once' | 'always_allow' | 'deny', opts?: FloorResolveOpts) => void;
@@ -712,6 +715,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onSendMessage,
   sendFail,
   onDismissSendFail,
+  removed = null,
   onReact,
   onResolveApproval,
   kwants: kwantsProp,
@@ -2079,14 +2083,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
 
   // Send waits for dictation to finish, like it waits for uploads.
-  const canSend = !dict.busy && (ideaMode ? !ideaBlocked : composerReady(inputVal, uploads));
+  const canSend = !removed && !dict.busy && (ideaMode ? !ideaBlocked : composerReady(inputVal, uploads));
   // The line under the field: too long or a file shows at once; an empty idea only once Enter was tried.
   const ideaLine = (ideaError && ideaError.text === inputVal ? ideaError.line : null) ?? (ideaBlocked && (ideaTried || ideaLength(inputVal) > 0 || uploads.length > 0) ? ideaBlocked : null);
   const stillUploading = uploads.some((u) => u.state === 'uploading');
 
   const handleSubmit = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if (dict.busy) return;
+    // #1814: a deleted bot gets nothing; the text stays in the box.
+    if (removed || dict.busy) return;
     dict.noteSent();
     // A reply in progress doesn't block the next message (it waits its turn); a team discussion does.
     if (ideaMode) {
@@ -2290,12 +2295,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // 36d (working-scene/design.md §5): the scene's region goes with the scene, so the end of the turn is said once
   // here: "Quant replied." or, after the composer's Stop, "Quant stopped.". Not on opening another chat.
   const [turnEndSaid, setTurnEndSaid] = useState('');
-  const liveTurnRef = useRef<{ name: string; key: string | undefined } | null>(null);
+  // #1814: "replied." only once a reply is really here (a failed send or a deleted bot ends the live row too).
+  const replyIdNow = useMemo(() => lastReplyId(messages), [messages]);
+  const replyIdRef = useRef(replyIdNow);
+  replyIdRef.current = replyIdNow;
+  const liveTurnRef = useRef<{ name: string; key: string | undefined; replyBefore: string | null } | null>(null);
+  const [replyAwaited, setReplyAwaited] = useState<{ name: string; key: string | undefined; replyBefore: string | null } | null>(null);
   const stopPressedRef = useRef(false);
   useEffect(() => {
     if (isStreaming) {
-      liveTurnRef.current = { name: streamingSpeakerName || title, key: contextKey };
+      liveTurnRef.current = { name: streamingSpeakerName || title, key: contextKey, replyBefore: replyIdRef.current };
       setTurnEndSaid('');
+      setReplyAwaited(null);
       return;
     }
     const was = liveTurnRef.current;
@@ -2303,10 +2314,31 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const stopped = stopPressedRef.current;
     stopPressedRef.current = false;
     if (!was || was.key !== contextKey) return;
-    setTurnEndSaid(`${was.name} ${stopped ? 'stopped' : 'replied'}.`);
+    const replied = !!replyIdRef.current && replyIdRef.current !== was.replyBefore;
+    const words = turnEndWords(was.name, { stopped, replied });
+    if (words) setTurnEndSaid(words);
+    // The saved reply can land a moment after the live row goes: wait for it a little, then say nothing.
+    else setReplyAwaited(was);
+  }, [isStreaming, contextKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!replyAwaited) return;
+    if (replyAwaited.key !== contextKey || removed) {
+      setReplyAwaited(null);
+      return;
+    }
+    if (replyIdNow && replyIdNow !== replyAwaited.replyBefore) {
+      setReplyAwaited(null);
+      setTurnEndSaid(turnEndWords(replyAwaited.name, { stopped: false, replied: true }) ?? '');
+      return;
+    }
+    const id = window.setTimeout(() => setReplyAwaited(null), REPLY_GRACE_MS);
+    return () => window.clearTimeout(id);
+  }, [replyAwaited, replyIdNow, contextKey, removed]);
+  useEffect(() => {
+    if (!turnEndSaid) return;
     const id = window.setTimeout(() => setTurnEndSaid(''), 5000);
     return () => window.clearTimeout(id);
-  }, [isStreaming, contextKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [turnEndSaid]);
 
   // Replies that arrive while the chat is open slide in; the first load and a stream handing over to its saved copy do not
   // `landed`: bot replies that are a stream handing over to its saved copy (Ada's "one bot on screen while it works":
@@ -3186,6 +3218,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const measure16 = (t: string) => measureText16(t, textareaRef.current ? getComputedStyle(textareaRef.current).fontFamily : '');
   // bot-remembers-minors d: a bot here blocked on the person's answer ("Blocked: your opening hours") asks for it.
   const blockedOn = React.isValidElement<NeedsYouStripProps>(needsYouStrip) ? needsYouStrip.props.asks?.find(isBlockedOnPerson)?.kwant_name ?? null : null;
+  const removedLine = removed ? removedWords(removed.name, !!inputVal.trim() || uploads.length > 0) : null;
   const placeholder = dict.phase === 'recording' && !inputVal
     ? 'Speak now…'
     : changeFor && replyTo
@@ -3807,7 +3840,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
         <>
         {/* PX-01/11/13: one line, 8 px above the composer, that keeps the text; never a toast while this is on screen.
             Above the New tag's room: the room is measured from the last box above it, so below it would chase itself. */}
-        {sendFail && (inputVal.trim() || uploads.length > 0 || !sendFail.retry) && (
+        {removed ? (
+          <Message
+            tone="info"
+            problem="bot-removed"
+            head={removedLine!.head}
+            why={removedLine!.why}
+            className="max-w-4xl mx-auto mb-2"
+          />
+        ) : sendFail && (inputVal.trim() || uploads.length > 0 || !sendFail.retry) && (
           <Message
             tone={sendFail.tone}
             problem="chat-send"
@@ -3961,7 +4002,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
               }
             }}
             // Phones: "Message {name}" only when it fits on one line, else "Message" (the header names the chat)
-            placeholder={placeholder}
+            placeholder={removed ? `${removed.name} was deleted` : placeholder}
+            readOnly={!!removed}
+            aria-readonly={removed ? true : undefined}
             title="Enter to send, Shift+Enter for a new line, @ to mention"
 
             className={
