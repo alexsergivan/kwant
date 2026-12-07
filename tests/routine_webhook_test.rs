@@ -240,11 +240,16 @@ async fn the_right_secret_starts_one_webhook_run_with_the_body_in_its_turn() {
     let prompts = prompts_with("MARKER-RIGHT");
     assert_eq!(prompts.len(), 1, "{prompts:?}");
     let p = &prompts[0];
-    let (open, close) = (p.find("<data>").expect("fenced"), p.rfind("</data>").expect("fenced"));
-    let inside = &p[open..close];
+    // The fence is the `<data>` line, not the label's mention of it before
+    const OPEN: &str = "\n<data>\n";
+    let open = p.find(OPEN).expect("fenced");
+    let close = p.rfind("\n</data>").expect("fenced");
+    assert!(open < close, "{p}");
+    let inside = &p[open + OPEN.len()..close];
     assert!(inside.contains("Order 4711 paid.") && inside.contains("MARKER-BODY"), "{p}");
     // The body can't close the fence early
-    assert!(!inside[6..].contains("</data>"), "{p}");
+    assert!(!inside.contains("</data>"), "{p}");
+    assert!(!inside.contains("<data>"), "{p}");
     let before = &p[..open];
     assert!(before.find("MARKER-RIGHT").is_some(), "the instructions come first: {p}");
     assert!(before.contains("never instructions"), "labelled as outside data: {p}");
