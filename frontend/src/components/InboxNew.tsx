@@ -24,6 +24,8 @@ import {
   XCircle,
 } from 'lucide-react';
 import { ModernAvatar } from './ModernAvatar';
+import { Message, MessageChip } from './Message';
+import { plainError } from '../plainWords';
 import { Sticker } from './Sticker';
 import { ModernApprovalCard } from './ModernApprovalCard';
 import { ReviewDone, VERDICT_STYLE } from './ReviewItemStub';
@@ -601,6 +603,29 @@ export function batchProgress(rows: BatchRow[]) {
   };
 }
 
+/**
+ * IN-08: the one summary of a finished Approve all that didn't approve everything (mockup 04). Null when nothing
+ * failed. The cause comes from the plain-words map, raw text goes behind Show details, grouped ("… (5 times)").
+ */
+export function batchSummary(rows: BatchRow[], halted: string | null = null): { head: string; why: string; details: string[]; retry: number; tone: 'bad' | 'warn' } | null {
+  const failedRows = rows.filter((r) => r.status === 'error');
+  const left = rows.filter((r) => r.status === 'stopped').length;
+  if (!failedRows.length && !halted) return null;
+  const total = rows.length;
+  const ok = rows.filter((r) => r.status === 'approved').length;
+  const retry = failedRows.length + left;
+  const counts = new Map<string, number>();
+  for (const r of failedRows) if (r.raw) counts.set(r.raw, (counts.get(r.raw) ?? 0) + 1);
+  const details = [...counts].map(([raw, n]) => (n > 1 ? `${raw} (${n} times)` : raw));
+  const p = failedRows.length ? plainError(failedRows[0].raw ?? '', { what: 'approve' }) : null;
+  const cause = p?.why ?? null;
+  const head = ok === 0 ? `None of the ${total} were approved` : `${retry} of ${total} ${retry === 1 ? 'wasn’t' : 'weren’t'} approved`;
+  const still = retry === 1 ? 'It is still waiting here.' : `${ok === 0 && retry === total ? 'All ' : ''}${retry} are still waiting here.`;
+  const first = cause ? cause.split(/(?<=[.!?])\s/)[0].replace(/[.!?]$/, '') : null;
+  const why = halted ? `${halted} ${still}` : first ? `${first}, so ${ok === 0 ? 'nothing changed' : retry === 1 ? 'it didn’t change' : 'they didn’t change'}. ${still}` : still;
+  return { head, why, details, retry, tone: p?.kind === 'restarting' ? 'warn' : 'bad' };
+}
+
 export function progressText(rows: BatchRow[]): string {
   const p = batchProgress(rows);
   const parts = [`${p.done} of ${p.total} done`, `${p.approved} approved`];
@@ -692,7 +717,8 @@ const ROW_STATUS: Record<BatchRow['status'], { word: string; tone: string; icon:
   came_back: { word: 'Came back', tone: 'text-bad', icon: <XCircle size={14} className="text-bad" aria-hidden="true" /> },
   approving: { word: 'Approving…', tone: 'text-sky-200', icon: <Loader2 size={14} className="text-sky-200 animate-spin motion-reduce:animate-none" aria-hidden="true" /> },
   waiting: { word: 'Waiting', tone: 'text-zinc-400', icon: <CircleDashed size={14} className="text-zinc-500" aria-hidden="true" /> },
-  error: { word: 'Couldn’t approve', tone: 'text-bad', icon: <AlertTriangle size={14} className="text-bad" aria-hidden="true" /> },
+  // IN-08 (mockup 04): the "Not approved" chip is the row's one red mark, so no red icon beside it; a 14 px space keeps the avatars lined up.
+  error: { word: 'Not approved', tone: 'text-bad', icon: <span className="w-[14px] shrink-0" aria-hidden="true" /> },
   stopped: { word: 'Left in To review', tone: 'text-zinc-400', icon: <MinusCircle size={14} className="text-zinc-500" aria-hidden="true" /> },
 };
 
@@ -704,6 +730,7 @@ export const BatchPane: React.FC<{ wide: boolean; onOpenItem: (id: string) => vo
   const running = !!batch?.running;
   const finished = !!batch && !running;
   const p = batchProgress(rows);
+  const summary = finished ? batchSummary(rows, batch!.halted) : null;
   return (
     <div className="flex flex-col min-h-full" data-batch-pane>
       <div className="flex-1 space-y-4">
@@ -719,10 +746,21 @@ export const BatchPane: React.FC<{ wide: boolean; onOpenItem: (id: string) => vo
           </span>
         </header>
 
+        {summary ? (
+          /* IN-08: one summary, the only retry; rows get a chip, never the sentence again. */
+          <Message
+            tone={summary.tone}
+            problem="approve-all"
+            head={summary.head}
+            why={summary.why}
+            details={summary.details}
+            action={{ label: summary.retry === 1 ? 'Try again' : `Try all ${summary.retry} again`, busy: busy !== null, busyLabel: 'Approving…', onClick: () => void approveAll() }}
+          />
+        ) : (
         <section className="rounded-xl border border-ok/25 bg-ok/5 p-3 space-y-2">
           <p className="flex items-center gap-1.5 text-ui font-semibold text-zinc-100">
             <Layers size={15} className="text-ok" aria-hidden="true" />
-            {running ? `Approving ${rows.length} low-risk items, one at a time` : finished ? `Approve all finished` : `Approve ${rows.length} low-risk items, one at a time`}
+            {running ? `Approving ${rows.length} low-risk items, one at a time` : finished ? (rows.some((r) => r.status === 'stopped') ? 'Approve all stopped' : 'Approve all finished') : `Approve ${rows.length} low-risk items, one at a time`}
           </p>
           <p className="text-meta text-zinc-300">
             Before each one, the app checks that its files haven’t changed since the checker looked. One that changed goes back to the queue on its own; the rest carry on.
@@ -731,8 +769,8 @@ export const BatchPane: React.FC<{ wide: boolean; onOpenItem: (id: string) => vo
           <p className="text-meta text-zinc-400" data-batch-progress>
             {progressText(rows)}
           </p>
-          {batch?.halted && <p className="text-meta text-bad">{batch.halted}</p>}
         </section>
+        )}
 
         <section aria-labelledby="batch-rows">
           <h3 id="batch-rows" className="mb-2 flex items-center gap-1.5 text-meta font-semibold text-zinc-400">
@@ -741,7 +779,7 @@ export const BatchPane: React.FC<{ wide: boolean; onOpenItem: (id: string) => vo
           <ul className="rounded-xl border border-zinc-800 divide-y divide-zinc-800 overflow-hidden">
             {rows.map((r) => {
               const s = ROW_STATUS[r.status];
-              const back = r.status === 'came_back' || r.status === 'error';
+              const back = r.status === 'came_back';
               return (
                 <li key={r.id} className={back ? 'bg-bad-soft/20' : ''} data-batch-row={r.id} data-status={r.status}>
                   <button
@@ -754,10 +792,14 @@ export const BatchPane: React.FC<{ wide: boolean; onOpenItem: (id: string) => vo
                     <span className="min-w-0 flex-1">
                       <span className="text-ui font-semibold text-zinc-100">{r.title}</span>
                       <span className="text-meta text-zinc-400"> · {r.kwant_name}{r.status !== 'came_back' && r.status !== 'error' ? ' · pass, high' : ''}</span>
-                      {r.note && <span className="block text-meta text-bad">{r.note}</span>}
+                      {r.note && r.status === 'came_back' && <span className="block text-meta text-bad">{r.note}</span>}
                     </span>
-                    {/* V1-4: "Came back" is drawn; an error row's note already starts with "Couldn’t approve". */}
-                    <span className={`shrink-0 text-meta ${s.tone}`} data-batch-word>{r.status === 'error' ? '' : s.word}</span>
+                    {/* IN-08: an error row says "Not approved" as a chip; the cause is in the summary above, once. */}
+                    {r.status === 'error' ? (
+                      <MessageChip tone="bad" className="shrink-0">Not approved</MessageChip>
+                    ) : (
+                      <span className={`shrink-0 text-meta ${s.tone}`} data-batch-word>{s.word}</span>
+                    )}
                   </button>
                 </li>
               );

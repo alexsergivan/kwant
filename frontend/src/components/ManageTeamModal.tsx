@@ -1,4 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { PlainMessage } from './Message';
+import { plainError, type PlainError } from '../plainWords';
 import { X, Users, Trash2, Check, AlertTriangle, ShieldCheck, Folder, GitBranch, FolderSearch } from 'lucide-react';
 import { ModernAvatar } from './ModernAvatar';
 import { Team, Kwant, memberIdsOf } from './Sidebar';
@@ -92,7 +94,11 @@ export const ManageTeamModal: React.FC<ManageTeamModalProps> = ({
   const [isSaving, setIsSaving] = useState(false);
   // D1: hidden (not unmounted) while the suggestion sheet is open.
   const [sheetOpen, setSheetOpen] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  // A string is a check before saving (a person's sentence); anything else is the server's failure, in plain words.
+  const [error, setError] = useState<unknown>(null);
+  const formRef = useRef<HTMLFormElement>(null);
+  const saveFail: PlainError | null =
+    error == null ? null : typeof error === 'string' ? { kind: 'other', tone: 'bad', head: error, retry: false } : plainError(error, { what: 'save the team', unchanged: 'Nothing was saved.' });
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const handleBrowseFolder = async () => {
@@ -246,7 +252,7 @@ export const ManageTeamModal: React.FC<ManageTeamModalProps> = ({
       onClose();
     } catch (err) {
       setIsSaving(false);
-      setError(err instanceof Error && err.message ? err.message : 'Couldn’t save the team. Try again.');
+      setError(err ?? 'save failed');
     }
   };
 
@@ -297,14 +303,7 @@ export const ManageTeamModal: React.FC<ManageTeamModalProps> = ({
           </button>
         </div>
 
-        {error && (
-          <div role="alert" className="p-2.5 bg-bad/10 border border-bad/20 rounded-xl text-meta text-bad flex items-center gap-2">
-            <AlertTriangle size={14} className="flex-shrink-0 text-bad" />
-            <span>{error}</span>
-          </div>
-        )}
-
-        <form onSubmit={handleSave} className="space-y-4">
+        <form ref={formRef} onSubmit={handleSave} className="space-y-4">
           {/* Team Name */}
           <div>
             <label className="block text-meta font-medium text-zinc-400 mb-1">Team Handle</label>
@@ -591,8 +590,11 @@ export const ManageTeamModal: React.FC<ManageTeamModalProps> = ({
             </p>
           )}
 
-          {/* Action Buttons & Danger Zone */}
-          <div className="pt-2 border-t border-zinc-800 flex items-center justify-between gap-3">
+          {/* Action Buttons & Danger Zone. PX-07: the footer sticks to the panel's bottom, and a failed Save says so
+              right above Save, in view, once (it used to sit at the top, scrolled out of sight). */}
+          <div className="sticky bottom-0 z-10 -mx-4 sm:-mx-6 -mb-4 sm:-mb-6 px-4 sm:px-6 pt-3 pb-4 sm:pb-6 bg-zinc-900 border-t border-zinc-800" data-form-footer>
+          {saveFail && <PlainMessage error={saveFail} problem="team-save" className="mb-3" retry={{ label: 'Save again', busy: isSaving, busyLabel: 'Saving…', onClick: () => formRef.current?.requestSubmit() }} />}
+          <div className="flex items-center justify-between gap-3">
             <button
               type="button"
               onClick={handleDelete}
@@ -627,6 +629,7 @@ export const ManageTeamModal: React.FC<ManageTeamModalProps> = ({
                 <span>{isSaving ? 'Saving...' : 'Save Changes'}</span>
               </button>
             </div>
+          </div>
           </div>
 
           <DeleteNote text={deleteError} />
