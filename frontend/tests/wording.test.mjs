@@ -53,10 +53,11 @@ const RULED_HA = /\bkwant (?:will connect to|reached Home Assistant|can’t reac
 const RULED_GUIDE = /\bAsk (?:me|anything) about kwant\b|\byour kwant guide\b|\bAnswers come from the kwant\b|\bWhat can kwant do\b|\bkwant (?:guide|manual|itself)\b|\b(?:[Ff]rom|in) the kwant\b/g;
 
 // Review runs elsewhere (review-runs-elsewhere, Oleks Dec 7 "kwant tries another reviewer itself"; errors-said-once
-// mockup 02): kwant, the program that picks the reviewer, is the subject of the review row's "kwant tried …" and
-// the moved-review line "so kwant moved it to …". The fixture's raw driver text ("… so kwnt st") is the text tests
-// prove never shows.
-const RULED_RRE = /\bkwant (?:tried|moved it to)\b|\bso kwnt st$/g;
+// mockup 02): kwant, the program that picks the reviewer, is the subject of the moved-review line "so kwant moved it
+// to …". The row itself says "Couldn't run here. Tried …" with no kwant. RAW_REVIEW_ERROR in src/dev/prepushFixtures.ts
+// is the server's raw driver text from Oleks's screen, kept word for word as test input; only tests import that file,
+// and prepushReviewElsewhere and errorsOnceIris prove the card never shows it. Ruled as that exact sample, nothing wider.
+const RULED_RRE = /\bso kwant moved it to\b|\bgrok CLI offered tools … so kwnt st$/g;
 
 /** Whether a literal reads like text a person sees (a sentence, or a capitalised word). */
 const looksVisible = (text, node) => {
