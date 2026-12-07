@@ -1190,6 +1190,11 @@ async fn settle(state: &AppState, task: &Task, check_id: &str, o: Outcome) {
         Ok(s) => s,
         Err(e) => {
             tracing::warn!(task_id = %task.id, error = %e, "the verdict wasn't saved");
+            // A re-check that can't save its verdict lets go, so the task isn't "being checked"
+            // forever: the last verdict stands, and the next Approve or Check again tries again
+            if state.db.get_check(check_id).await.ok().flatten().is_some_and(|c| is_recheck(&c)) {
+                let _ = state.db.release_verifier_hold(check_id, "kwant couldn't save the new verdict").await;
+            }
             return;
         }
     };

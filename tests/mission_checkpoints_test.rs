@@ -1352,6 +1352,50 @@ async fn files_the_folders_gitignore_ignores_never_block_the_approve_or_get_rest
     assert_eq!(state_of(&e, &tid).await, "verified");
 }
 
+/// A .gitignore a task's bot writes never hides that task's work: not one written in an earlier
+/// run of the task, and not one written during the run. Only what was ignored before the task's
+/// first run isn't the work.
+#[tokio::test]
+async fn a_gitignore_the_task_wrote_never_hides_its_work() {
+    let e = setup().await;
+    let (mid, ids) = mission(&e, &e.bot.id, json!([{"title": "A", "owner": e.bot.id}])).await;
+    let dir = folder(&e, &mid).await;
+    let tid = ids[0].clone();
+    async fn wait_runs(e: &Env, tid: &str, n: usize) {
+        for _ in 0..200 {
+            if of_kind(&checkpoints(e, tid).await, "after_run").len() >= n {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("no after_run #{n}");
+    }
+    // Run 1 ignores a folder it hasn't written to yet
+    let token = turn(&e, &e.bot, &format!("t1-{tid}")).await;
+    ok(&e, &token, "task_claim", json!({"task_id": tid})).await;
+    write_all(&dir, &[".gitignore"], "later/\n");
+    write_all(&dir, &["a.txt"], "run 1");
+    ok(&e, &token, "task_update", json!({"task_id": tid, "status": "review"})).await;
+    wait_runs(&e, &tid, 1).await;
+    person(&e, "POST", &format!("/api/tasks/{tid}/reject"), Some(json!({"reason": "go on"}))).await;
+    // Run 2 writes there, and ignores one more folder while it writes to that one too
+    let token = turn(&e, &e.bot, &format!("t2-{tid}")).await;
+    ok(&e, &token, "task_claim", json!({"task_id": tid})).await;
+    write_all(&dir, &[".gitignore"], "later/\nnow/\n");
+    write_all(&dir, &["later/main.go", "now/x.go"], "package main");
+    ok(&e, &token, "task_update", json!({"task_id": tid, "status": "review"})).await;
+    wait_runs(&e, &tid, 2).await;
+    let list = checkpoints(&e, &tid).await;
+    let after = id(of_kind(&list, "after_run").last().unwrap());
+    let v = e.state.db.add_verdict(&needs_you_on(&tid, &after)).await.unwrap();
+    write_all(&dir, &["later/main.go", "now/x.go"], "package main // edited after the check");
+    let (s, r) = approve(&e, &tid, &v.id).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{r}");
+    assert_eq!(r["code"], "stale", "{r}");
+    let paths: Vec<&str> = r["paths"].as_array().unwrap().iter().map(|p| p.as_str().unwrap()).collect();
+    assert!(paths.contains(&"later/main.go") && paths.contains(&"now/x.go"), "both are the work: {r}");
+}
+
 /// A real work file changed after the check: the Approve is refused once, says which work file
 /// changed (never the tool's files) and that kwant is checking again, and kwant does: a fresh
 /// snapshot and a new verdict on it, which the person can approve.

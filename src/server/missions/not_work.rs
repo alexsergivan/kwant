@@ -4,8 +4,8 @@
 //! never go into a run's changed paths, and the Time Machine never puts them back.
 //!
 //! The folder is written by the task's bots, so its ignore files are untrusted input: they are
-//! read from the run's `before_run` checkpoint (a run can't hide its own work by writing a
-//! `.gitignore`), with caps on their size and number, and matching has a work budget. Past any
+//! read from the task's first `before_run` checkpoint (no run can hide its own or a later run's
+//! work by writing a `.gitignore`), with caps on their size and number, and matching has a work budget. Past any
 //! cap a path is *not* ignored: it counts as work, as it did before.
 
 use super::checkpoints::Manifest;
@@ -26,8 +26,9 @@ pub const MAX_RULES: usize = 2_000;
 /// The longest pattern; a longer one makes the whole set unused.
 pub const MAX_PATTERN: usize = 256;
 /// Matching work (pattern tokens × path characters) one [`NotWork`] does before it stops
-/// ignoring anything more.
-pub const MATCH_BUDGET: usize = 20_000_000;
+/// ignoring anything more: about 35,000 changed files with ordinary rules, well under a second
+/// on a background thread.
+pub const MATCH_BUDGET: usize = 200_000_000;
 
 /// Whether `path` is inside one of the [`TOOL_STATE`] folders.
 pub fn tool_state(path: &str) -> bool {

@@ -12,7 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Approving a task is no longer refused because a coding tool rewrote its own files (like `.remember/`) or files your .gitignore ignores. When real work files changed after the check, kwant now checks the task again by itself instead of leaving you stuck, and Check again does the same
 
 ### Changed
-- API: approving an older verdict than the newest is now 409 `superseded` (with the newest `verdict_id`) instead of 409 `stale`, and the inbox review item has `rechecking: true` while kwant re-checks a task by itself
+- API: approving an older verdict than the newest is now 409 `superseded` (with the newest `verdict_id`) instead of 409 `stale`; the stale 409 and `POST /api/tasks/:id/checks/run` say `rechecking`, and the inbox review item has `rechecking: true` (with no one tap) while kwant re-checks a task by itself. The verifier's `rounds` is now the highest round, since a re-check keeps its round
 
 ## [Mac 0.11.2] - 2026-12-06
 

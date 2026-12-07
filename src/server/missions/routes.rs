@@ -760,9 +760,10 @@ fn stale(paths: Vec<String>, message: &str, rechecking: bool) -> Response {
 }
 
 /// Contract §9.5: `verdict_id` is this task's latest verdict, and the run it judged is still what
-/// the folder holds. Checked before anything is written: a refusal verifies nothing, touches no
-/// hold and records no overturn. When the work changed since (not merely a newer verdict), kwant
-/// starts a bounded re-check (`verifier::recheck`) and the refusal says so.
+/// the folder holds. Checked before anything is written: a refusal verifies nothing and records no
+/// overturn. When the work changed since (not merely a newer verdict), kwant starts a bounded
+/// re-check (`verifier::recheck`: a new hold, a fresh after_run and a new verdict) and the refusal
+/// says so.
 #[allow(clippy::result_large_err)]
 async fn fresh_verdict(state: &AppState, task_id: &str, verdict_id: &str) -> Result<(), Response> {
     let verdicts = state.db.verdicts_of(task_id).await.map_err(internal)?;

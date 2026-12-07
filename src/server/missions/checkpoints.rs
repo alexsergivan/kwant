@@ -905,16 +905,27 @@ async fn note_run(state: &AppState, task: &Task, after: &Checkpoint, after_m: &M
         .rev()
         .find(|c| c.kind == "before_run" && c.claim_id.is_some() && c.claim_id == after.claim_id && !c.failed())
         .and_then(|c| read_manifest(c).map(|m| (c.folder.clone(), m)));
-    let (paths, rules) = match before {
-        Some((folder, m)) if folder == after.folder => (changed(&m, after_m), Some(m)),
+    let paths = match before {
+        Some((folder, m)) if folder == after.folder => Some(changed(&m, after_m)),
+        _ => None,
+    };
+    // The ignore rules come from the task's first before_run in this folder (never pruned), from
+    // before any of its runs: no run, this one or an earlier one, can hide work with a .gitignore
+    let rules = all
+        .iter()
+        .find(|c| c.kind == "before_run" && c.folder == after.folder)
+        .filter(|c| !c.failed())
+        .and_then(read_manifest);
+    let (paths, rules) = match paths {
+        Some(paths) => (paths, rules),
         // No usable before_run (it failed, or checkpoints were off): every file is the task's
         _ => {
             tracing::info!(task_id = %task.id, "after_run without its before_run: every file counts as changed");
             (after_m.files.iter().map(|f| f.path.clone()).filter(|p| !super::not_work::tool_state(p)).collect(), None)
         }
     };
-    // What the folder's ignore files ignored when the run started isn't the work: read from the
-    // before_run, so a run can't hide its own work by writing a .gitignore
+    // What the folder's ignore files ignored before the task's first run isn't the work. Without
+    // that first before_run, only the built-in tool folders are left out (as above)
     let paths: Vec<String> = match rules {
         Some(m) => {
             let blobs = root(state).join("blobs");
@@ -927,7 +938,7 @@ async fn note_run(state: &AppState, task: &Task, after: &Checkpoint, after_m: &M
             .await
             .unwrap_or(all)
         }
-        None => paths,
+        None => paths.into_iter().filter(|p| !super::not_work::tool_state(p)).collect(),
     };
     // The run's own workspace calls since its before_run (all of the task's when there is none)
     let since = all.iter().rev().find(|c| c.kind == "before_run" && c.claim_id.is_some() && c.claim_id == after.claim_id).map(|c| c.created_at);

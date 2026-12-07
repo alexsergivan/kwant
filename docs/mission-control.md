@@ -249,8 +249,9 @@ POST   /api/tasks/:id/verify  {note?}          -> Task  (review -> verified, a `
                                  {verdict_id?}: 404 not_found; 409 superseded {message, paths: [], rechecking: false,
                                  verdict_id} when a newer verdict exists (verdict_id is the newest one's); or 409
                                  stale {paths, message, rechecking} when the files that verdict judged changed
-                                 since. Nothing written. `rechecking: true`: kwant took a fresh after_run and
-                                 re-runs the verifier by itself (at most 3 times per run; never for a task out
+                                 since. The task isn't verified and no overturn is recorded. `rechecking: true`:
+                                 kwant released any pending verifier hold, added a re-check hold, took a fresh
+                                 after_run and re-runs the verifier by itself, which writes a new verdict (at most 3 times per run; never for a task out
                                  of review or with the verifier off). While that re-check runs, the task's
                                  `GET /api/inbox` review item has `rechecking: true` (absent otherwise),
                                  with `one_tap` and `batchable` false.
