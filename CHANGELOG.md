@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Fixed
+- The bot browser now closes pages and contexts an earlier kwant process left open in a shared browser sidecar, so they don't pile up across restarts; a browser kwant can't reach tells the bot kwant is bringing its own browser back rather than asking anyone to fix Docker or the host; and pressing Restart now re-dials even when cleaning up the old session fails
+
 ## [Mac 0.11.2] - 2026-12-06
 
 kwant 0.11.2: local Mistral and Gemma models in team chats.

@@ -6982,7 +6982,14 @@ pub async fn restart_sandbox(
         let _guard = if let Some(ctrl) = controllers.get(&team_id) {
             Some(ctrl.control.clone().try_write_owned().map_err(|_| StatusCode::CONFLICT)?)
         } else { None };
-        state.browser_service.reset(&team_id).await.map_err(|_| StatusCode::BAD_GATEWAY)?;
+        // A failed reset still means try again: it fails precisely when the browser is the thing
+        // that's unreachable, which is exactly why the person pressed Restart. Drop the cached
+        // connection (it may hold one `reset` couldn't clean up) and re-dial below regardless,
+        // instead of giving up before ever attempting a fresh connection (browser-outage-self-heals).
+        if let Err(error) = state.browser_service.reset(&team_id).await {
+            tracing::info!(team_id, %error, "browser: reset couldn't clean up the old session; re-dialing anyway");
+            state.browser_service.drop_cached_connection().await;
+        }
         controllers.remove(&team_id);
         // Restarting the team page closes its job pages too (0.9.3)
         if !super::browser_pages::is_job_page(&team_id) {
