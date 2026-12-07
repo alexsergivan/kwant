@@ -715,7 +715,9 @@ async fn the_routes_tidy_now_list_and_undo_for_the_person_only() {
     let bot = cli_bot(&e, "Routed").await;
     let p = plant_hundred(&e, &bot).await;
     let rows_before = raw_rows(&e, &bot.id).await;
-    std::fs::write(fake_cli().join("plan.json"), serde_json::to_string(&full_plan(&p)).unwrap()).unwrap();
+    // Merges only: 70 notes stay, above the 60 floor, so a second tidy reaches "nothing new"
+    let merges = Plan { merge: full_plan(&p).merge, ..Default::default() };
+    std::fs::write(fake_cli().join("plan.json"), serde_json::to_string(&merges).unwrap()).unwrap();
     let base = format!("/api/kwants/{}/memory-tidy", bot.id);
 
     // A bot can't list, start or undo a tidy, its own included
@@ -743,7 +745,7 @@ async fn the_routes_tidy_now_list_and_undo_for_the_person_only() {
     assert_eq!(run["trigger"], "now");
     assert_eq!(run["can_undo"], true);
     assert_eq!(run["changes"]["merged"].as_array().unwrap().len(), FACTS);
-    assert_eq!(e.state.db.list_memories(&bot.id).await.unwrap().len(), 3 + FACTS + 2);
+    assert_eq!(e.state.db.list_memories(&bot.id).await.unwrap().len(), 100 - FACTS);
     // One quiet call on the bot's own engine, with the notes in it
     let prompts = cli_prompts();
     assert_eq!(prompts.len(), 1, "{prompts:?}");
