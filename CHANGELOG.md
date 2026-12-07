@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Added
+- HTTPS by itself: `kwnt serve --domain kwant.example.com` (or `KWNT_DOMAIN`) gets a free Let's Encrypt certificate, serves kwant on https (port 443), sends http visitors on port 80 to https, and renews the certificate before it runs out without a restart. The Linux installer asks for the domain when run from a terminal. See "HTTPS by itself" in the README
+
 ## [Mac 0.11.2] - 2026-12-06
 
 kwant 0.11.2: local Mistral and Gemma models in team chats.

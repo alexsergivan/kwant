@@ -66,12 +66,15 @@ impl ApiToken {
             "never" | "0" | "false" => Require::Never,
             _ => Require::Auto,
         };
-        let extra_origins = std::env::var("KWNT_ALLOWED_ORIGINS")
-            .unwrap_or_default()
-            .split(',')
-            .map(|o| o.trim().trim_end_matches('/').to_string())
-            .filter(|o| !o.is_empty())
-            .collect();
+        // With --domain (cb6) kwant's own https://<domain> comes first: allowed without
+        // KWNT_ALLOWED_ORIGINS, and the address sign-in links use
+        let mut extra_origins: Vec<String> = crate::https::public_origin(config.domain.as_deref()).into_iter().collect();
+        for o in std::env::var("KWNT_ALLOWED_ORIGINS").unwrap_or_default().split(',') {
+            let o = o.trim().trim_end_matches('/').to_string();
+            if !o.is_empty() && !extra_origins.contains(&o) {
+                extra_origins.push(o);
+            }
+        }
         let token = env_token().unwrap_or_else(|| load_or_create(&config.data_dir));
         let raw_hint = std::env::var("KWNT_SIGNIN_HINT").ok();
         let signin_hint = signin_hint_from(raw_hint.as_deref(), &token);
