@@ -1,11 +1,12 @@
 //! Red proof for browser-outage-self-heals (design-check-1853.md D1): the person-facing
 //! status/screenshot/restart endpoints must show the calm `BROWSER_UNREACHABLE_VIEW` text when
 //! the browser is unreachable, never the bot-facing wording ("retry this step... or end your
-//! turn") - that text flipped into the pane's red banner between stream retries. `main` has no
-//! such split at all (no `BROWSER_UNREACHABLE_VIEW` constant exists yet), so this fails to
-//! **compile** against it - the same strong red proof as `browser_outage_orphans_red.rs`. The fix
-//! (branch kit-browser-outage-self-heals) adds the constant and sends it from these endpoints.
-//! This test is never meant to merge.
+//! turn") - that text flipped into the pane's red banner between stream retries. `main` already
+//! has `BROWSER_UNREACHABLE_VIEW` (wired only into the live-view stream, with older wording), so
+//! this compiles against `main` but fails at runtime: `main`'s status/screenshot routes send
+//! `unavailable_reason()`'s VM-mode text instead, not this constant. The fix (branch
+//! kit-browser-outage-self-heals) sends `BROWSER_UNREACHABLE_VIEW` from both routes, making these
+//! assertions pass. This test is never meant to merge.
 use kwnt::{broker::PermissionBroker, config::Config, db::Database, router::LayaRouter, sandbox::service::BROWSER_UNREACHABLE_VIEW, server::{create_router, AppState}, tools::ToolRunner};
 use serde_json::Value;
 use tokio::net::TcpListener;
