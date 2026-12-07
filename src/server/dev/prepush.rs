@@ -1830,9 +1830,21 @@ mod tests {
         assert_eq!(v["status"], PREPUSH_FAILED);
         let review = v["checks"].as_array().unwrap().iter().find(|c| c["key"] == "review").cloned().unwrap();
         assert_eq!(review["state"], "error", "{review}");
-        let blockers = v["blockers"].as_array().unwrap();
-        assert!(!blockers.is_empty() && blockers.iter().all(|b| b["source"] == "review" && b["check_failed"] == true), "{v}");
+        // Not a finding: the card lists no blocker for it, and says it once on its review row
+        assert_eq!(v["blockers"], json!([]), "{v}");
+        assert_eq!(v["card"]["review_failed"], true);
         assert!(!v.to_string().contains("honeycomb"), "{v}");
+        // An old card (before this fix) lists none either
+        let old = json!({"review_failed": true, "reviewer": {"name": "Builder"}, "blockers": [{"source": "review", "severity": "high", "title": "The fresh-eyes review didn't finish: Builder's engine can't…"}]});
+        let v = card_json(&PrepushRow { tries: 2, ..row(BLOCKED, Some(old)) }, None);
+        assert_eq!((v["blockers"].clone(), v["needs_you"].clone()), (json!([]), json!(true)), "{v}");
+        // A real finding stays listed next to it
+        let mut c = card_with(serde_json::from_str(HIGH).unwrap(), Some(super::super::review::COULDNT_RUN), true);
+        c["blockers"] = Value::Array(blockers(&c, true));
+        c["review_failed"] = json!(true);
+        let v = card_json(&row(BLOCKED, Some(c)), None);
+        assert_eq!(v["blockers"].as_array().unwrap().len(), 1, "{v}");
+        assert_eq!(v["blockers"][0]["title"], "count() ignores the widgets");
     }
 
     /// Ada's review of #456, Later 13: the text reads as one sentence, with no runs of spaces.

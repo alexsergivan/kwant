@@ -406,6 +406,12 @@ async fn a_review_that_errored_runs_once_more_on_its_own() {
     assert!(turns >= 2, "the reviewer was asked twice: {turns}");
     let (_, v) = call(&env.app, "GET", &format!("/api/dev/prepush/{}", row.id), None).await;
     assert_eq!(v["auto_retried"], true, "{v}");
+    // The card's API (Iris's #1822): no finding listed for it, one plain reason, who was tried
+    assert_eq!(v["blockers"], json!([]), "{v}");
+    assert_eq!((v["status"].as_str(), v["needs_you"].as_bool()), (Some(PREPUSH_FAILED), Some(true)), "{v}");
+    assert_eq!(v["card"]["review_reason"], kwnt::server::dev::review::DIDNT_FINISH, "{v}");
+    let tried = v["card"]["review_tried"].as_array().expect("review_tried");
+    assert!(!tried.is_empty() && tried.iter().all(|t| t["ran"] == false && t["why"].is_string()), "{v}");
     // Not a third time on its own: the next push of the same commit waits for the person
     assert!(prepush::gate(&env.state, &env.a, "git push origin juno-err", &folder).await.is_some());
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;

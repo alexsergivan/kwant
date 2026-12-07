@@ -600,21 +600,28 @@ mod tests {
         assert_eq!(c["reviewer"]["name"], "Rigel");
         assert_eq!(c["fresh_eyes"]["checked"], true);
         assert_eq!(c["fresh_eyes"]["reviewer_kwant_id"], "kw_demo_rigel");
-        assert_eq!(c["review_skipped"], json!([{"id": "kw_demo_iris", "name": "Iris", "engine": "grok", "reason": "no_tools"}]));
+        assert_eq!(
+            c["review_tried"],
+            json!([
+                {"id": "kw_demo_iris", "name": "Iris", "engine": "grok", "ran": false, "why": NO_TOOLS_WHY},
+                {"id": "kw_demo_rigel", "name": "Rigel", "engine": "codex", "ran": true, "why": null}
+            ])
+        );
+        assert!(c.get("review_reason").is_none(), "{c}");
         assert!(c.get("error").is_none() && c.get("review_cant_run").is_none(), "{c}");
         assert_eq!(c["findings"][0]["source"], "review");
         assert!(!c.to_string().contains("honeycomb"), "no driver text on the card: {c}");
     }
 
     #[tokio::test]
-    async fn a_reviewer_that_runs_first_time_has_no_skipped_list() {
+    async fn a_reviewer_that_runs_first_time_is_the_only_one_tried() {
         let f = review_facts(303);
         let cands = candidates(vec![bot("kw_demo_rigel", "Rigel", "codex"), bot("kw_demo_iris", "Iris", "grok")], &f.author);
         let asked = std::cell::RefCell::new(Vec::new());
         let (status, c) = card_on_first_that_runs(&f, &cands, stubs(vec![("kw_demo_rigel", vec![Ok(GOOD.into())])], &asked), None).await;
         assert_eq!((status, c["reviewer"]["name"].as_str()), (READY, Some("Rigel")));
         assert_eq!(*asked.borrow(), ["kw_demo_rigel"]);
-        assert!(c.get("review_skipped").is_none(), "{c}");
+        assert_eq!(c["review_tried"], json!([{"id": "kw_demo_rigel", "name": "Rigel", "engine": "codex", "ran": true, "why": null}]));
     }
 
     #[tokio::test]
@@ -646,8 +653,14 @@ mod tests {
         assert_eq!(REVIEWER_TURNS, 3);
         assert_eq!(c["review_cant_run"], true, "{c}");
         assert_eq!(c["error"], COULDNT_RUN);
-        assert_eq!(c["review_skipped"].as_array().unwrap().len(), 3, "{c}");
-        assert!(c["review_skipped"].as_array().unwrap().iter().all(|s| s["reason"] == "no_tools"), "{c}");
+        assert_eq!(c["review_reason"], COULDNT_RUN);
+        let tried = c["review_tried"].as_array().unwrap();
+        assert_eq!(tried.len(), 3, "{c}");
+        assert!(tried.iter().all(|t| t["ran"] == false && t["why"] == NO_TOOLS_WHY), "{c}");
+        let ids: Vec<&str> = tried.iter().map(|t| t["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, *asked.borrow(), "in the order asked");
+        // The card names the last reviewer tried
+        assert_eq!(c["reviewer"]["id"].as_str(), ids.last().copied(), "{c}");
         let text = c.to_string();
         for raw in ["honeycomb", "kwnt stopped", "dropped its reply", "can't switch off", "CLI"] {
             assert!(!text.contains(raw), "no driver text ({raw}) on the card: {c}");
@@ -670,6 +683,7 @@ mod tests {
         assert_eq!(*asked.borrow(), ["kw_demo_rigel"]);
         assert!(c.get("review_cant_run").is_none(), "{c}");
         assert!(c["error"].as_str().unwrap().starts_with("Rigel couldn't write the card's text twice in a row"), "{c}");
+        assert_eq!(c["review_tried"], json!([{"id": "kw_demo_rigel", "name": "Rigel", "engine": "codex", "ran": false, "why": DIDNT_FINISH_WHY}]));
     }
 
     #[tokio::test]
