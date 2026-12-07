@@ -1,4 +1,6 @@
 import React, { Fragment, useState, useRef, useEffect, useLayoutEffect, useMemo, useCallback, useSyncExternalStore } from 'react';
+import { Message } from './Message';
+import type { PlainError } from '../plainWords';
 import { parseWatchMeta, type WatchMeta } from '../missionWatch';
 import { flushSync } from 'react-dom';
 import { createStreamText, useStreamPart, useStreamThinking, useStreamWriting, type StreamText, type StreamView } from '../streamText';
@@ -321,6 +323,9 @@ export interface ChatViewProps {
   /** Resolves to false when the message couldn't be sent. */
   /** A string back is a `/idea` that didn't go in: the composer gets the text back with that line. */
   onSendMessage: (text: string, attachments: AttachmentRef[], opts?: SendOptions) => void | Promise<boolean | string | void>;
+  /** errors-said-once PX-01: the last send in this chat that didn't go. Shown once, right above the composer. */
+  sendFail?: PlainError | null;
+  onDismissSendFail?: () => void;
   /** Saves the person's thumbs on a bot reply; absent hides the thumbs. */
   onReact?: (msg: ChatMessage, reaction: Reaction | null) => Promise<ReactResult> | void;
   onResolveApproval: (id: string, decision: 'allow_once' | 'always_allow' | 'deny', opts?: FloorResolveOpts) => void;
@@ -705,6 +710,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   isStreaming,
   streamingSpeakerName,
   onSendMessage,
+  sendFail,
+  onDismissSendFail,
   onReact,
   onResolveApproval,
   kwants: kwantsProp,
@@ -2105,6 +2112,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
     playSfx('click');
     stickRef.current = true;
     const replying = replyTo;
+    // PX-01: a send that fails gives the text and files back (never lost), unless the person typed something new.
+    const draftText = inputVal;
+    const draftUploads = uploads;
     const refs = readyAttachments(uploads);
     const steps = frameworkTeam && stepsPath !== 'lead' ? stepsPath : undefined;
     const sent = onSendMessage(inputVal.trim(), refs, replying || steps ? { ...(replying ? { replyTo: replying } : {}), ...(steps ? { stepsPath: steps } : {}) } : undefined);
@@ -2115,10 +2125,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
     if (refs.some((r) => r.point)) setSentPicks((n) => n + 1);
     setReplyTo(null);
-    // A send that fails keeps the reply, unless the person has moved on to another one.
-    if (replying && sent && typeof (sent as Promise<unknown>).then === 'function')
+    // A send that fails keeps the reply, the text and the files, unless the person has moved on.
+    if (sent && typeof (sent as Promise<unknown>).then === 'function')
       void (sent as Promise<boolean | void>).then((ok) => {
-        if (ok === false) setReplyTo((now) => now ?? replying);
+        if (ok !== false) return;
+        if (replying) setReplyTo((now) => now ?? replying);
+        setInputVal((now) => (now ? now : draftText));
+        setUploads((now) => (now.length ? now : draftUploads));
       });
     // The bots this goes to blink once, so you see who received it. The bot whose chat this is also perks up
     // (living avatars: wide eyes, "o", one hop on its live avatars); an @mentioned bot keeps the plain blink.
@@ -3779,6 +3792,28 @@ export const ChatView: React.FC<ChatViewProps> = ({
         ) : (
         <>
         {newTagRoom > 0 && <div aria-hidden="true" data-new-tag-room={newTagRoom} style={{ height: newTagRoom }} />}
+        {/* PX-01/11/13: one line, 8 px above the composer, that keeps the text; never a toast while this is on screen. */}
+        {sendFail && (inputVal.trim() || uploads.length > 0 || !sendFail.retry) && (
+          <Message
+            tone={sendFail.tone}
+            problem="chat-send"
+            head={sendFail.head}
+            why={sendFail.why}
+            details={sendFail.raw}
+            className="max-w-4xl mx-auto mb-2"
+            action={
+              sendFail.retry
+                ? {
+                    label: 'Send again',
+                    onClick: () => {
+                      onDismissSendFail?.();
+                      handleSubmit();
+                    },
+                  }
+                : undefined
+            }
+          />
+        )}
         <form
           onSubmit={handleSubmit}
           aria-label={`Message ${title}`}

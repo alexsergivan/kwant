@@ -20,8 +20,10 @@ export interface BatchRow {
   kwant_id: string;
   kwant_name: string;
   status: BatchRowStatus;
-  /** "README.md changed after its check", or the error. */
+  /** "README.md changed after its check" (came back). */
   note?: string;
+  /** IN-08: an error row's raw server text, for the summary's Show details only (the row shows a chip). */
+  raw?: string;
 }
 
 export interface BatchRun {
@@ -368,8 +370,9 @@ async function runBatch(items: ReviewItem[]) {
         continue;
       }
       const status = e instanceof InboxError ? e.status : 0;
-      const why = e instanceof Error ? e.message : 'Something went wrong';
-      patchRow(i, { status: 'error', note: `Couldn’t approve: ${why}. Nothing was approved.` });
+      // IN-08: the cause is said once, in the batch summary; the row only gets a "Not approved" chip.
+      const raw = e instanceof Error ? e.message : String(e ?? '');
+      patchRow(i, { status: 'error', raw: raw || (status ? `HTTP ${status}` : undefined) });
       if (status === 0 || status === 401 || status === 403) {
         // Every next call would fail the same way: stop, and leave the rest in To review.
         set((s) => ({
@@ -388,10 +391,13 @@ async function runBatch(items: ReviewItem[]) {
     const ok = done.rows.filter((r) => r.status === 'approved').length;
     const back = done.rows.filter((r) => r.status === 'came_back').length;
     const left = done.rows.filter((r) => r.status === 'stopped').length;
+    const failed = done.rows.filter((r) => r.status === 'error').length;
     const parts = [`Approved ${ok} of ${done.rows.length}`];
     if (back) parts.push(`${back} came back`);
     if (left) parts.push(`${left} left in To review`);
-    set({ batch: { ...done, running: false, current: -1, stopRequested: false }, notice: { text: `${parts.join(' · ')}.`, tone: back || done.halted ? 'info' : 'ok' } });
+    // IN-08: a failure is said once, by the batch summary (BatchPane). No second notice, and never green for 0.
+    const notice = failed || done.halted ? null : { text: `${parts.join(' · ')}.`, tone: back || ok === 0 ? ('info' as const) : ('ok' as const) };
+    set({ batch: { ...done, running: false, current: -1, stopRequested: false }, notice });
   }
   await loadInbox();
 }
