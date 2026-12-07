@@ -126,7 +126,7 @@ test('Safari: OTPAuth is never imported but counted, a multi-line note, a row wi
 });
 
 test('an unknown header is a plain error naming the browsers it reads; an empty file says so', () => {
-  assert.throws(() => m.planImport(UNKNOWN, []), (e) => e instanceof m.ImportFileError && e.problem === 'unknown-format' && /Chrome, Edge, Brave, Opera, Vivaldi, Firefox and Safari/.test(e.message));
+  assert.throws(() => m.planImport(UNKNOWN, []), (e) => e instanceof m.ImportFileError && e.problem === 'unknown-format' && /Chrome, Edge, Brave, Opera, Vivaldi, Firefox or Safari/.test(e.message));
   assert.throws(() => m.planImport('', []), (e) => e.problem === 'empty');
   assert.throws(() => m.planImport('﻿\r\n', []), (e) => e.problem === 'empty');
   assert.throws(() => m.planImport('name,url,username,password\n', []), (e) => e.problem === 'empty', 'a header only is an empty export');
@@ -146,6 +146,24 @@ test('the preview rows and the unusable/duplicate lists carry no password', () =
   }
 });
 
+test('a stray quote is a plain character: it never swallows the rows after it', () => {
+  const stray = 'name,url,username,password\na,https://a.test/,u,pa"ss,word\nb,https://b.test/,v,DUMMY-PW-3\nc,https://c.test/,w,x"y"z\n';
+  const p = m.planImport(stray, []);
+  assert.equal(p.rows, 3);
+  assert.deepEqual(p.toAdd.map((l) => [l.origin, l.username, l.password]), [
+    ['https://a.test', 'u', 'pa"ss'],
+    ['https://b.test', 'v', 'DUMMY-PW-3'],
+    ['https://c.test', 'w', 'x"y"z'],
+  ]);
+  assert.deepEqual(m.parseCsv('a,"q""x"tail,b\n'), [['a', 'q"xtail', 'b']], 'text after a closing quote stays in the field');
+  assert.deepEqual(m.parseCsv('a,""\n'), [['a', '']], 'an empty quoted last field is kept');
+});
+
+test('a quote still open at the end of the file is an unreadable file, not one merged login', () => {
+  const open = 'name,url,username,password\na,https://a.test/,u,"DUMMY-PW-1\nb,https://b.test/,v,DUMMY-PW-2\n';
+  assert.throws(() => m.planImport(open, []), (e) => e instanceof m.ImportFileError && e.problem === 'unreadable');
+});
+
 // ---------------------------------------------------------------- import
 
 test('import sends batches, sums the answers and stops at the first failing batch', async () => {
@@ -157,8 +175,10 @@ test('import sends batches, sums the answers and stops at the first failing batc
     sent.push(b.length);
     return { added: b.length - 1, skipped_duplicates: 1, failed: [] };
   };
+  assert.equal(m.IMPORT_BATCH, 100, 'short calls: Bitwarden saves and syncs one login at a time');
   const one = await m.importLogins('k1', logins, send);
-  assert.deepEqual([sent, one.added], [[1201], 1200], 'up to 2,000 go in one request');
+  assert.equal(sent.length, 13, 'batches of 100 by default');
+  assert.deepEqual([sent[0], sent[12], one.added], [100, 1, 1188]);
   sent.length = 0;
   const ok = await m.importLogins('k1', logins, send, (d, t) => progress.push(`${d}/${t}`), 500);
   assert.deepEqual(sent, [500, 500, 201]);

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Check, Copy, ExternalLink, Eye, EyeOff, Import, Key, KeyRound, Loader2, Lock, LockOpen, Plus, Search, ShieldCheck, Trash2 } from 'lucide-react';
 import { PERSON_SIGNED_IN_EVENT, requestPersonToken } from '../auth';
+import { useFocusAfterRender } from '../focusAfterRender';
 import { playSfx } from '../audio/chiptune';
 import {
   PROBLEM_TEXT,
@@ -502,6 +503,7 @@ export const SavedPasswordsPanel: React.FC<{
   const [importOpen, setImportOpen] = useState(!!initialImport);
   const [importBusy, setImportBusy] = useState(false);
   const importBtnRef = useRef<HTMLButtonElement>(null);
+  const focusAfterRender = useFocusAfterRender();
   const openImport = () => {
     setAdding(false);
     setImportOpen(true);
@@ -515,9 +517,9 @@ export const SavedPasswordsPanel: React.FC<{
         state.reload();
       }
       // Back to where the person started: the Import button in the bar (or the empty list's).
-      setTimeout(() => importBtnRef.current?.focus(), 0);
+      focusAfterRender(() => importBtnRef.current);
     },
-    [state],
+    [state, focusAfterRender],
   );
   const shown = filterLogins(state.logins, query);
   const blocked = state.problem !== null;
@@ -554,7 +556,7 @@ export const SavedPasswordsPanel: React.FC<{
       )}
       {!blocked && !importOpen && (
         <div className="flex items-center gap-1.5">
-          <label className="flex-1 flex items-center gap-1.5 px-2 py-1.5 bg-zinc-900 border border-zinc-800 rounded-lg text-meta focus-within:border-sky-500">
+          <label className="flex-1 flex items-center gap-1.5 px-2 py-1.5 max-sm:h-11 bg-zinc-900 border border-zinc-800 rounded-lg text-meta focus-within:border-sky-500">
             <Search size={12} className="text-zinc-500 flex-shrink-0" aria-hidden="true" />
             <span className="sr-only">Search saved logins</span>
             <input
@@ -572,7 +574,7 @@ export const SavedPasswordsPanel: React.FC<{
               setImportOpen(false);
               setAdding((a) => !a);
             }}
-            className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-meta font-medium transition-colors ${
+            className={`flex items-center gap-1 px-2.5 py-1.5 max-sm:h-11 rounded-lg text-meta font-medium transition-colors ${
               adding ? 'bg-zinc-800 text-zinc-200' : 'bg-sky-500/10 text-sky-400 border border-sky-500/20 hover:bg-sky-500/20'
             }`}
           >
@@ -585,9 +587,9 @@ export const SavedPasswordsPanel: React.FC<{
               onClick={openImport}
               aria-label="Import from a browser"
               title="Import from a browser"
-              className="flex items-center justify-center gap-1 px-2.5 py-1.5 max-sm:h-11 max-sm:w-11 rounded-lg text-meta font-medium transition-colors bg-sky-500/10 text-sky-400 border border-sky-500/20 hover:bg-sky-500/20"
+              className="flex items-center justify-center gap-1 px-2.5 py-1.5 max-sm:h-11 rounded-lg text-meta font-medium transition-colors bg-sky-500/10 text-sky-400 border border-sky-500/20 hover:bg-sky-500/20"
             >
-              <Import size={12} aria-hidden="true" /> <span className="max-sm:sr-only">Import</span>
+              <Import size={12} aria-hidden="true" /> Import
             </button>
           )}
         </div>

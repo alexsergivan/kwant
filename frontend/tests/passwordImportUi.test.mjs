@@ -52,7 +52,7 @@ test('open: the card replaces the search, list and footer', () => {
 
 test('pick: says the file stays on the page, names every browser, Cancel only', () => {
   const t = text(card({}));
-  assert.ok(t.includes('never uploads it'));
+  assert.ok(t.includes('read on this page and never uploaded'));
   assert.ok(t.includes('Chrome, Edge, Brave, Opera, Vivaldi, Firefox and Safari'));
   assert.ok(t.includes('How do I export them?'));
   assert.deepEqual(buttons(card({})).filter((b) => b), ['Choose the export file', 'Cancel']);
@@ -63,7 +63,8 @@ test('pick: says the file stays on the page, names every browser, Cancel only', 
 test('pick errors: plain words, Choose another file, the how-to closed', () => {
   const unknown = card({ pickError: 'unknown-format' });
   assert.ok(/role="alert"/.test(unknown));
-  assert.ok(text(unknown).includes("kwant can't read this file."));
+  assert.ok(text(unknown).includes("This isn't a browser password export."));
+  assert.ok(text(unknown).includes('Headers that work'));
   assert.ok(text(unknown).includes('name,url,username,password'));
   assert.ok(buttons(unknown).includes('Choose another file'));
   assert.equal(/Reads exports from/.test(unknown), false);
@@ -110,8 +111,11 @@ test('importing: busy, cancel and close disabled, progress said', () => {
 
 test('server error and a locked Bitwarden keep the preview', () => {
   const err = card({ stage: 'preview', plan, fileName: 'x.csv', sendError: { kind: 'error', message: 'The server didn’t answer.' } });
-  assert.ok(text(err).includes("Couldn't import. Nothing was added."));
+  assert.ok(text(err).includes("Couldn't import. Nothing was added. The server didn't answer. The list is kept here"));
   assert.deepEqual(buttons(err).slice(-2), ['Cancel', 'Try again']);
+  const maybe = card({ stage: 'preview', plan, fileName: 'x.csv', sendError: { kind: 'error', message: 'The server didn’t answer.', maybeAdded: true } });
+  assert.ok(text(maybe).includes("Couldn't finish the import. The server didn't answer. Some logins may have been added."));
+  assert.equal(text(maybe).includes('Nothing was added'), false, 'never claims nothing was added when a call broke mid-way');
   const locked = card({ stage: 'preview', plan, fileName: 'x.csv', sendError: { kind: 'locked', message: '' } }, { onUnlock() {} });
   assert.ok(text(locked).includes('Bitwarden is locked.'));
   assert.deepEqual(buttons(locked).slice(-2), ['Cancel', 'Unlock Bitwarden']);
@@ -126,10 +130,30 @@ test('result: added, delete-the-file warning, skipped and left out, failed rows;
   assert.ok(t.includes('Now delete Chrome Passwords.csv from your computer,'));
   assert.ok(t.includes('3 skipped, already saved'));
   assert.ok(t.includes("1 left out, they can't be used"));
-  assert.ok(t.includes("1 didn't save") && t.includes('Bitwarden refused it'));
+  assert.ok(t.includes("1 didn't save") && t.includes("Bitwarden didn't accept it. Add it by hand."));
+  assert.ok(/data-import-result="true" class="[^"]*kws-strip/.test(html), 'the result fades in');
   assert.deepEqual(buttons(html).slice(-1), ['Done']);
   assert.ok(text(card({ stage: 'result', plan, fileName: 'x', outcome }, { bitwarden: true })).includes('to your Bitwarden'));
   const none = card({ stage: 'result', plan, fileName: 'x', outcome: { ...outcome, added: 0 } });
   assert.ok(text(none).includes('Nothing was added'));
   assert.equal(/DUMMY-PW/.test(html + none), false);
+  const stopped = card({ stage: 'result', plan, fileName: 'x', outcome: { ...outcome, error: 'x', cause: new Error('Failed to fetch'), notSent: 100 } });
+  assert.ok(text(stopped).includes("The import stopped before the end. The server didn't answer. Import the same file again"));
+});
+
+test('error sentences: the server’s own, else “The server didn’t answer.”, never the list’s load text or a raw fetch error', async () => {
+  const s = await loadBundled(`
+    export { sendErrorText, whyText } from './src/components/PasswordImportCard';
+    export { PasswordsError, PROBLEM_TEXT } from './src/savedPasswords';
+  `);
+  const E = (problem, status, msg) => new s.PasswordsError(problem, status, msg);
+  assert.equal(s.sendErrorText(E('error', 500, s.PROBLEM_TEXT.error)), 'The server didn’t answer.');
+  assert.equal(s.sendErrorText(new TypeError('Failed to fetch')), 'The server didn’t answer.');
+  assert.equal(s.sendErrorText(E('error', 413, 'at most 2,000 logins at a time')), 'At most 2,000 logins at a time.');
+  assert.equal(s.sendErrorText(E('error', 409, 'Use Bitwarden first.')), 'Use Bitwarden first.');
+  assert.equal(s.whyText('no password'), 'No password');
+  assert.equal(s.whyText('not an http(s) address'), 'No web address');
+  assert.equal(s.whyText('the password vault is locked'), 'Bitwarden is locked. Unlock it and import again.');
+  assert.equal(s.whyText('couldn’t be saved'), 'Couldn’t save it. Import again, or add it by hand.');
+  assert.equal(s.whyText('something new'), 'Something new.');
 });

@@ -66,8 +66,8 @@ export type ImportProblem = 'empty' | 'unknown-format' | 'too-big' | 'unreadable
 export const IMPORT_PROBLEM_TEXT: Record<ImportProblem, [string, string]> = {
   empty: ['This export has no logins in it.', 'If your browser shows saved passwords, export them again and choose the new file.'],
   'unknown-format': [
-    'kwant can’t read this file.',
-    'It isn’t a password export from Chrome, Edge, Brave, Opera, Vivaldi, Firefox and Safari. Export again from one of them, then choose the new file.',
+    'This isn’t a browser password export.',
+    'It doesn’t look like an export from Chrome, Edge, Brave, Opera, Vivaldi, Firefox or Safari. Export again from one of them, then choose the new file.',
   ],
   'too-big': ['Couldn’t read this file.', 'Choose the CSV file your browser exported. A password export is a small text file, usually under 1 MB.'],
   unreadable: ['Couldn’t read this file.', 'Choose the CSV file your browser exported. A password export is a small text file, usually under 1 MB.'],
@@ -83,12 +83,17 @@ export class ImportFileError extends Error {
 export const MAX_FILE_BYTES = 5 * 1024 * 1024;
 /** The most logins one import takes (the server's cap). A bigger export is imported again for the rest. */
 export const IMPORT_MAX = 2000;
-/** Logins per import call. */
-export const IMPORT_BATCH = IMPORT_MAX;
+/**
+ * Logins per import call. Small, so each call is short (Bitwarden saves and syncs one login at a
+ * time), the card can show progress, and a failure loses at most one batch's worth of certainty.
+ */
+export const IMPORT_BATCH = 100;
 
 /**
  * RFC 4180 CSV: quoted fields, commas and doubled quotes and newlines inside quotes, CRLF or LF,
- * a UTF-8 BOM. Fully blank lines are dropped.
+ * a UTF-8 BOM. Fully blank lines are dropped. A quote opens a quoted field only at the field's start;
+ * anywhere else it is a plain character, so a stray quote can't swallow the rows after it. A quoted
+ * field still open at the end of the file is an unreadable file, never a silently merged login.
  */
 export function parseCsv(text: string): string[][] {
   const src = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
@@ -96,9 +101,11 @@ export function parseCsv(text: string): string[][] {
   let row: string[] = [];
   let field = '';
   let quoted = false;
+  let fieldHadQuotes = false;
   let i = 0;
   const endRow = () => {
     row.push(field);
+    fieldHadQuotes = false;
     if (!(row.length === 1 && row[0] === '')) rows.push(row);
     row = [];
     field = '';
@@ -120,11 +127,13 @@ export function parseCsv(text: string): string[][] {
       i += 1;
       continue;
     }
-    if (c === '"') {
+    if (c === '"' && field === '' && !fieldHadQuotes) {
       quoted = true;
+      fieldHadQuotes = true;
     } else if (c === ',') {
       row.push(field);
       field = '';
+      fieldHadQuotes = false;
     } else if (c === '\r') {
       if (src[i + 1] === '\n') i += 1;
       endRow();
@@ -135,7 +144,8 @@ export function parseCsv(text: string): string[][] {
     }
     i += 1;
   }
-  if (field !== '' || row.length > 0) endRow();
+  if (quoted) throw new ImportFileError('unreadable');
+  if (field !== '' || row.length > 0 || fieldHadQuotes) endRow();
   return rows;
 }
 

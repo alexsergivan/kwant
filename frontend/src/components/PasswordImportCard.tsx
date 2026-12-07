@@ -7,7 +7,7 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { AlertTriangle, ChevronDown, CircleSlash, CopyCheck, FileText, FileUp, Import, Info, KeyRound, Loader2, Lock, LockOpen, Trash2, X } from 'lucide-react';
 import { playSfx } from '../audio/chiptune';
-import { PasswordsError, originLabel, passwordsApi } from '../savedPasswords';
+import { PROBLEM_TEXT, PasswordsError, originLabel, passwordsApi } from '../savedPasswords';
 import {
   IMPORT_MAX,
   IMPORT_PROBLEM_TEXT,
@@ -58,7 +58,33 @@ const summary = 'flex items-center gap-1.5 cursor-pointer list-none select-none 
 const chevron = 'ml-auto text-zinc-400 transition-transform duration-[140ms] motion-reduce:transition-none group-open:rotate-180';
 
 type Stage = 'pick' | 'preview' | 'importing' | 'result';
-type SendError = { kind: 'locked' | 'error'; message: string };
+/** `maybeAdded`: the call may have saved some logins before it failed (a dropped connection, a 5xx). */
+type SendError = { kind: 'locked' | 'error'; message: string; maybeAdded?: boolean };
+
+/** A full sentence: capital first letter, ends in . ! or ?. */
+const sentence = (raw: string) => {
+  const t = raw.trim();
+  if (!t) return t;
+  const cap = t[0].toUpperCase() + t.slice(1);
+  return /[.!?]$/.test(cap) ? cap : `${cap}.`;
+};
+
+/** What failed, in the server's own sentence when it sent one; never the list's load text or a raw fetch error. */
+export function sendErrorText(cause: unknown): string {
+  if (cause instanceof PasswordsError && cause.message && !(cause.problem === 'error' && cause.message === PROBLEM_TEXT.error)) return sentence(cause.message);
+  return 'The server didn’t answer.';
+}
+
+/** The server's reason for a login that didn't save, as a sentence the person can act on. */
+const WHY_TEXT: Record<string, string> = {
+  'no password': 'No password',
+  'not an http(s) address': 'No web address',
+  'the password vault is locked': 'Bitwarden is locked. Unlock it and import again.',
+  'Bitwarden refused it': 'Bitwarden didn’t accept it. Add it by hand.',
+  'couldn’t be saved': 'Couldn’t save it. Import again, or add it by hand.',
+  "couldn't be saved": 'Couldn’t save it. Import again, or add it by hand.',
+};
+export const whyText = (why: string) => WHY_TEXT[why.trim()] ?? sentence(why);
 
 export interface PasswordImportCardProps {
   sandboxId: string;
@@ -97,6 +123,7 @@ export const PasswordImportCard: React.FC<PasswordImportCardProps> = ({ sandboxI
   const [outcome, setOutcome] = useState<ImportOutcome | null>(initial.outcome ?? null);
   const [reading, setReading] = useState(false);
   const [dragOver, setDragOver] = useState(initial.dragOver ?? false);
+  const [progress, setProgress] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const chooseRef = useRef<HTMLButtonElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
@@ -155,15 +182,22 @@ export const PasswordImportCard: React.FC<PasswordImportCardProps> = ({ sandboxI
     if (!plan || !toSend.length) return;
     setStage('importing');
     setSendError(null);
+    setProgress(0);
     onBusy?.(true);
-    const out = await importLogins(sandboxId, toSend, send);
+    const out = await importLogins(sandboxId, toSend, send, (done) => setProgress(done));
     onBusy?.(false);
-    if (out.error && out.added === 0) {
-      const locked = out.cause instanceof PasswordsError && out.cause.problem === 'locked';
-      setSendError({ kind: locked ? 'locked' : 'error', message: out.error });
+    if (out.error && out.notSent === toSend.length) {
+      // No call came back. A refusal the server explained (4xx) saved nothing; anything else may have
+      // saved part of the batch before it broke. Trying again is safe either way: saved ones are skipped.
+      const cause = out.cause;
+      const locked = cause instanceof PasswordsError && cause.problem === 'locked';
+      const refused = cause instanceof PasswordsError && cause.status >= 400 && cause.status < 500;
+      setSendError({ kind: locked ? 'locked' : 'error', message: sendErrorText(cause), maybeAdded: !locked && !refused });
       setStage('preview');
       return;
     }
+    // Done with the passwords: only counts and sites stay for the result.
+    setPlan((p) => p && { ...p, toAdd: [] });
     if (out.added > 0) {
       added.current = true;
       playSfx('coin');
@@ -237,7 +271,8 @@ export const PasswordImportCard: React.FC<PasswordImportCardProps> = ({ sandboxI
         {stage === 'importing' && (
           <>
             <p role="status" className="mr-auto flex items-center gap-1.5 text-zinc-300 max-sm:hidden">
-              <Loader2 size={14} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> Adding {logins(toSend.length)}…
+              <Loader2 size={14} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />{' '}
+              {progress > 0 ? `Adding ${num(progress)} of ${logins(toSend.length)}…` : `Adding ${logins(toSend.length)}…`}
             </p>
             <button type="button" disabled className={btnGhost}>
               Cancel
@@ -275,7 +310,7 @@ const PickStep: React.FC<{
       <PickError problem={pickError} />
     ) : (
       <p className="text-meta text-zinc-300 leading-[18px]">
-        Export your passwords from the browser as a CSV file, then choose it here. kwant reads the file on this page and never uploads it. Only the logins you import are saved.
+        Export your passwords from the browser as a CSV file, then choose it here. The file is read on this page and never uploaded. Only the logins you import are saved.
       </p>
     )}
     <div
@@ -345,7 +380,7 @@ const PickError: React.FC<{ problem: ImportProblem }> = ({ problem }) => {
         {problem === 'unknown-format' && (
           <details className="group">
             <summary className={`${summary} text-zinc-300 font-medium`}>
-              What kwant looks for
+              Headers that work
               <ChevronDown size={14} className={`${chevron} ml-1`} aria-hidden="true" />
             </summary>
             <ul className="mt-1.5 space-y-0.5 font-mono text-zinc-400 break-all">
@@ -426,6 +461,10 @@ const PreviewStep: React.FC<{ plan: ImportPlan; fileName: string; sendError: Sen
               <>
                 <b className="text-zinc-100">Bitwarden is locked.</b> Unlock it, then the import carries on from here. Nothing was added yet.
               </>
+            ) : sendError.maybeAdded ? (
+              <>
+                <b className="text-zinc-100">Couldn’t finish the import.</b> {sendError.message} Some logins may have been added. Try again: those are skipped, never added twice.
+              </>
             ) : (
               <>
                 <b className="text-zinc-100">Couldn’t import. Nothing was added.</b> {sendError.message} The list is kept here, so you can try again.
@@ -492,7 +531,7 @@ const PreviewStep: React.FC<{ plan: ImportPlan; fileName: string; sendError: Sen
 
 const Tile: React.FC<{ n: number; label: string; tone?: 'sky' | 'warn' }> = ({ n, label, tone }) => (
   <div className={`rounded-lg border bg-zinc-950/60 p-2 ${tone === 'sky' ? 'border-sky-500/35' : 'border-zinc-800'}`}>
-    <p className={`text-xl font-semibold tracking-tight ${tone === 'sky' ? 'text-sky-400' : tone === 'warn' ? 'text-warn' : 'text-zinc-100'}`}>{num(n)}</p>
+    <p className={`text-title font-semibold tracking-tight ${tone === 'sky' ? 'text-sky-400' : tone === 'warn' ? 'text-warn' : 'text-zinc-100'}`}>{num(n)}</p>
     <p className="text-meta text-zinc-400">{label}</p>
   </div>
 );
@@ -550,7 +589,7 @@ const ResultStep: React.FC<{ plan: ImportPlan; outcome: ImportOutcome; fileName:
   const skipped = plan.duplicates.length + outcome.skipped_duplicates;
   const leftOut = plan.unusable.length;
   return (
-    <>
+    <div data-import-result className="flex flex-col gap-3 [&>*]:shrink-0 kws-strip">
       <div role="status" className="flex items-center gap-2.5">
         <span className={`w-9 h-9 rounded-[10px] flex items-center justify-center shrink-0 ${none ? 'bg-bad-soft text-bad' : 'bg-ok-soft text-ok'}`}>
           {none ? <AlertTriangle size={18} aria-hidden="true" /> : <PixelGlyph name="check" size={18} />}
@@ -567,6 +606,15 @@ const ResultStep: React.FC<{ plan: ImportPlan; outcome: ImportOutcome; fileName:
           <b className="text-zinc-100">Now delete {fileName || 'the export file'} from your computer,</b> then empty the Trash. Anyone who opens it can read every password in it.
         </p>
       </div>
+
+      {outcome.error && (
+        <div role="alert" data-import-stopped className="rounded-lg border border-bad/30 bg-bad/[.06] p-2.5 flex gap-2">
+          <AlertTriangle size={14} className="text-bad shrink-0 mt-0.5" aria-hidden="true" />
+          <p className="text-zinc-300 leading-[18px]">
+            <b className="text-zinc-100">The import stopped before the end.</b> {sendErrorText(outcome.cause)} Import the same file again for the rest: the ones already added are skipped.
+          </p>
+        </div>
+      )}
 
       {(skipped > 0 || leftOut > 0) && (
         <ul className="space-y-1 text-zinc-300">
@@ -588,10 +636,10 @@ const ResultStep: React.FC<{ plan: ImportPlan; outcome: ImportOutcome; fileName:
           <p className="flex items-center gap-1.5 text-bad font-medium">
             <AlertTriangle size={14} aria-hidden="true" /> {num(outcome.failed.length)} didn’t save
           </p>
-          <RowsWhy label="Didn’t save" rows={outcome.failed.map((f) => ({ site: siteLabel(f.origin), username: f.username, why: f.why }))} />
+          <RowsWhy label="Didn’t save" rows={outcome.failed.map((f) => ({ site: siteLabel(f.origin), username: f.username, why: whyText(f.why) }))} />
         </div>
       )}
-    </>
+    </div>
   );
 };
 
