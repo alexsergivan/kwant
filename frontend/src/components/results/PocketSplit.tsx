@@ -1063,7 +1063,9 @@ const SplitRows: React.FC<{ s: SplitInfo; dates: SplitDates }> = ({ s, dates }) 
     <ul className="flex flex-col gap-2.5" data-rows>
       <Row icon={<Users size={15} aria-hidden="true" />} aside={stack.length > 0 ? <CreatureStack ms={stack} /> : undefined}>
         <strong className="font-semibold text-zinc-50">{num(sum.joined)} of {num(sum.people)}</strong> joined
-        {joined.length < s.members.length ? ` · ${s.members.map((m) => m.name).join(', ')}` : ''}
+        {joined.length < s.members.length
+          ? ` · waiting for ${s.members.filter((m) => !m.joined && !m.host).map((m) => m.name).join(', ')}`
+          : ''}
       </Row>
       {phase === 'made' ? (
         <Row icon={<Receipt size={15} aria-hidden="true" />}>No costs yet. Anyone on the list can add one, even before everyone has joined.</Row>
