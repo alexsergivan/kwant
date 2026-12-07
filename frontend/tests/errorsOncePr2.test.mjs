@@ -17,6 +17,9 @@ const m = await loadBundled(`
   export { plainError, notSentTo } from './src/plainWords';
   export { batchSummary } from './src/components/InboxNew';
   export { botSaveError } from './src/components/NewAgentModal';
+  export { PlainMessage } from './src/components/Message';
+  export { default as React } from 'react';
+  export { renderToStaticMarkup } from 'react-dom/server.browser';
 `);
 const src = (p) => readFileSync(new URL(`../src/${p}`, import.meta.url), 'utf8');
 const ctx = { what: 'approve' };
@@ -184,4 +187,33 @@ test('QA F4: one left is singular ("1 of 2 wasn’t approved … it didn’t cha
   assert.equal(s.head, '1 of 2 wasn’t approved');
   assert.equal(s.why, 'kwant’s database was busy, so it didn’t change. It is still waiting here.');
   assert.equal(m.batchSummary(rows(['approved', 'error', 'error'])).head, '2 of 3 weren’t approved');
+});
+
+// ---------- Mira's design check D1/D2 (design-check-pr2.md) ----------
+
+test('Mira D1: a finished batch with a summary has no "keeps going" strip, and its button reads Close', () => {
+  const inbox = src('components/InboxNew.tsx');
+  const strip = inbox.indexOf('The batch keeps going');
+  assert.ok(strip > 0);
+  assert.match(inbox.slice(strip - 400, strip), /\{!finished && \(\s*<p [^>]*data-batch-leave>/, 'the strip shows only while the batch runs');
+  assert.equal(inbox.split('The batch keeps going').length, 2, 'said in one place only');
+  assert.match(inbox, /onClick=\{clearBatch\}[^>]*data-batch-done>\s*\{summary \? 'Close' : 'Done'\}/, 'Close after a failed batch, same clearBatch');
+  // the summary that switches it to Close is set for 0 approved (mockup 04)
+  assert.ok(m.batchSummary(rows(['error', 'error'])));
+});
+
+test('Mira D2: a failed Save message has no button of its own; Save below is the one retry, and there is 1 role=alert', () => {
+  for (const [file, problem] of [['components/NewAgentModal.tsx', 'bot-save'], ['components/ManageTeamModal.tsx', 'team-save']]) {
+    const modal = src(file);
+    const at = modal.indexOf(`problem="${problem}"`);
+    const tag = modal.slice(modal.lastIndexOf('<PlainMessage', at), modal.indexOf('/>', at) + 2);
+    assert.doesNotMatch(tag, /retry=/, `${file}: no retry in the message`);
+    assert.doesNotMatch(modal, /Save again|label: isEdit \? 'Save again' : 'Try again'/, `${file}: no second Save`);
+  }
+  for (const error of [m.botSaveError('database is locked', true), m.botSaveError('database is locked', false), m.plainError('HTTP 500', { what: 'save the team', unchanged: 'Nothing was saved.' })]) {
+    const html = m.renderToStaticMarkup(m.React.createElement(m.PlainMessage, { error, problem: 'bot-save' }));
+    assert.equal(html.split('role="alert"').length - 1, 1, 'exactly one alert');
+    assert.doesNotMatch(html, /<button/, 'no button in the message');
+    assert.match(html, /Nothing was saved\./);
+  }
 });

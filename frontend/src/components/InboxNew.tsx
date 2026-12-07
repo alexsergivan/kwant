@@ -807,10 +807,13 @@ export const BatchPane: React.FC<{ wide: boolean; onOpenItem: (id: string) => vo
           </ul>
         </section>
 
-        <p className="flex items-start gap-1.5 rounded-xl border border-zinc-800 bg-zinc-900/60 p-3 text-meta text-zinc-300">
-          <Info size={13} className="mt-0.5 shrink-0" aria-hidden="true" />
-          You can leave this page. The batch keeps going, and the Inbox shows what came back.
-        </p>
+        {/* Mira D1: only while it runs; a finished batch has stopped, so "keeps going" would be false under its summary. */}
+        {!finished && (
+          <p className="flex items-start gap-1.5 rounded-xl border border-zinc-800 bg-zinc-900/60 p-3 text-meta text-zinc-300" data-batch-leave>
+            <Info size={13} className="mt-0.5 shrink-0" aria-hidden="true" />
+            You can leave this page. The batch keeps going, and the Inbox shows what came back.
+          </p>
+        )}
       </div>
 
       <div className="sticky bottom-0 mt-4 -mx-4 sm:-mx-6 px-4 sm:px-6 py-3 border-t border-zinc-800 bg-zinc-950/95 flex flex-wrap gap-2">
@@ -826,7 +829,7 @@ export const BatchPane: React.FC<{ wide: boolean; onOpenItem: (id: string) => vo
           </>
         ) : finished ? (
           <button type="button" onClick={clearBatch} className={`${plainBtn} px-4 text-ui ${wide ? 'h-9' : 'h-11'}`} data-batch-done>
-            Done
+            {summary ? 'Close' : 'Done'}
           </button>
         ) : (
           <button type="button" disabled={rows.length < 2 || busy !== null} onClick={() => void approveAll()} className={`${okBtn} px-4 text-ui ${wide ? 'h-9' : 'h-11'}`} data-approve-all-pane>
