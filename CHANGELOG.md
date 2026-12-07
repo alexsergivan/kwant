@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Added
+- Saved passwords: import the logins a browser exported (Chrome, Edge, Brave, Opera, Vivaldi, Firefox or Safari). kwant reads the CSV file on the page and never uploads it, shows which sites and usernames it will add, skips logins already saved, and adds the rest to this server or your Bitwarden
+
 ## [Mac 0.11.2] - 2026-12-06
 
 kwant 0.11.2: local Mistral and Gemma models in team chats.
