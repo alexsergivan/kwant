@@ -43,7 +43,7 @@ const Evidence: React.FC<{ text: string; full?: boolean }> = ({ text, full }) =>
     aria-label="What it sent or read, with keys hidden"
     data-watchdog-evidence={full ? 'full' : 'short'}
     className={`mt-2 rounded-md border border-hairline bg-sunken px-2 py-1.5 font-mono text-meta text-ink2 ${
-      full ? 'whitespace-pre-wrap [overflow-wrap:anywhere]' : 'line-clamp-2 sm:line-clamp-1 [overflow-wrap:anywhere]'
+      full ? 'whitespace-pre-wrap [overflow-wrap:anywhere]' : 'max-sm:line-clamp-2 max-sm:[overflow-wrap:anywhere] sm:truncate'
     }`}
   >
     {evidenceParts(text).map((p, i) =>
@@ -350,7 +350,7 @@ export const WatchdogNeedsYou: React.FC<{
             {isOpen && (
               <div id={`wd-det-${f.id}`} className="mt-3 sm:pl-11" data-watchdog-details>
                 {f.evidence && <Evidence text={f.evidence} full />}
-                <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-meta">
+                <dl className="mt-3 grid grid-cols-[auto_1fr] items-baseline gap-x-3 gap-y-1.5 text-meta">
                   <dt className="font-semibold text-muted">When</dt>
                   <dd className="text-ink2">{whenLong(f.at)}</dd>
                   <dt className="font-semibold text-muted">Where</dt>
@@ -359,7 +359,7 @@ export const WatchdogNeedsYou: React.FC<{
                       <>
                         {WHERE[f.conversation.kind]}.{' '}
                         {onOpen && (
-                          <button type="button" className="kw-focus rounded text-accent underline-offset-2 hover:underline" onClick={() => open(f)}>
+                          <button type="button" className="kw-focus inline-flex items-center rounded text-accent underline-offset-2 hover:underline max-sm:min-h-11" onClick={() => open(f)}>
                             Open the chat
                           </button>
                         )}
@@ -372,7 +372,7 @@ export const WatchdogNeedsYou: React.FC<{
                     <>
                       <dt className="font-semibold text-muted">Task</dt>
                       <dd>
-                        <button type="button" className="kw-focus rounded text-accent underline-offset-2 hover:underline" onClick={() => onOpenTask(f.task_id!)}>
+                        <button type="button" className="kw-focus inline-flex items-center rounded text-accent underline-offset-2 hover:underline max-sm:min-h-11" onClick={() => onOpenTask(f.task_id!)}>
                           Open the task
                         </button>
                       </dd>
