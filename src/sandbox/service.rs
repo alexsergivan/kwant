@@ -83,18 +83,41 @@ struct SessionTarget {
 }
 
 /// Among `targets` (a `Target.getTargets` answer's `targetInfos`), the pages `sessions` doesn't
-/// reference, and the (deduplicated) contexts that held only such pages: a context a kept
-/// session's page still uses is left alone even when another of its pages is orphaned (a job
-/// page sharing its team's context).
+/// reference and whose opener chain never reaches one it does, and the (deduplicated) contexts
+/// that held only such pages: a context a kept session's page still uses is left alone even when
+/// another of its pages is orphaned (a job page sharing its team's context).
+///
+/// A page `window.open` or a `target=_blank` link opened from a kept page (a "Continue with
+/// Google" sign-in popup, say) is never itself in `sessions` — only the page that opened it is —
+/// so without following `openerId` back to a kept page, the 60s sweep would close it out from
+/// under the person mid sign-in (B2, #1853).
 fn orphans(sessions: &HashMap<String, SessionTarget>, targets: &[Value]) -> (Vec<String>, Vec<String>) {
     let owned_targets: HashSet<&str> = sessions.values().map(|s| s.target.as_str()).collect();
     let owned_contexts: HashSet<&str> = sessions.values().map(|s| s.context.as_str()).filter(|c| !c.is_empty()).collect();
+    let openers: HashMap<&str, &str> = targets.iter()
+        .filter(|info| info["type"] == "page")
+        .filter_map(|info| Some((info["targetId"].as_str()?, info["openerId"].as_str()?)))
+        .collect();
+    // Whether `id`'s opener chain reaches a kept page, transitively. A cycle (which CDP should
+    // never produce) falls through to "not kept" rather than looping.
+    let reaches_a_kept_page = |id: &str| -> bool {
+        let mut current = id;
+        let mut seen = HashSet::new();
+        loop {
+            if owned_targets.contains(current) { return true; }
+            if !seen.insert(current) { return false; }
+            match openers.get(current) {
+                Some(opener) => current = opener,
+                None => return false,
+            }
+        }
+    };
     let mut pages = Vec::new();
     let mut contexts = HashSet::new();
     for info in targets {
         if info["type"] != "page" { continue; }
         let Some(id) = info["targetId"].as_str() else { continue };
-        if owned_targets.contains(id) { continue; }
+        if owned_targets.contains(id) || reaches_a_kept_page(id) { continue; }
         pages.push(id.to_string());
         if let Some(context) = info["browserContextId"].as_str().filter(|c| !c.is_empty()) {
             if !owned_contexts.contains(context) {
@@ -1248,6 +1271,10 @@ mod orphans_tests {
         serde_json::json!({"type": "page", "targetId": target_id, "browserContextId": context})
     }
 
+    fn popup(target_id: &str, context: &str, opener_id: &str) -> serde_json::Value {
+        serde_json::json!({"type": "page", "targetId": target_id, "browserContextId": context, "openerId": opener_id})
+    }
+
     fn owned(team_target: &str, team_context: &str) -> HashMap<String, SessionTarget> {
         let mut sessions = HashMap::new();
         sessions.insert("team".to_string(), SessionTarget { context: team_context.into(), target: team_target.into() });
@@ -1293,5 +1320,42 @@ mod orphans_tests {
         let (pages, contexts) = orphans(&sessions, &targets);
         assert!(pages.is_empty());
         assert!(contexts.is_empty());
+    }
+
+    /// B2 (#1853): a sign-in popup (`window.open`/`target=_blank`) from a kept page is never
+    /// itself in `sessions`, so it must be kept by following `openerId` back to the kept page.
+    #[test]
+    fn a_popup_of_a_kept_page_is_kept() {
+        let sessions = owned("team-page", "team-context");
+        let targets = vec![page("team-page", "team-context"), popup("signin-popup", "popup-context", "team-page")];
+        let (pages, contexts) = orphans(&sessions, &targets);
+        assert!(pages.is_empty(), "the sign-in popup must not be closed");
+        assert!(contexts.is_empty());
+    }
+
+    #[test]
+    fn a_popup_of_a_popup_of_a_kept_page_is_kept() {
+        let sessions = owned("team-page", "team-context");
+        let targets = vec![
+            page("team-page", "team-context"),
+            popup("signin-popup", "popup-context", "team-page"),
+            popup("oauth-picker", "picker-context", "signin-popup"),
+        ];
+        let (pages, contexts) = orphans(&sessions, &targets);
+        assert!(pages.is_empty(), "a popup of a popup must be kept transitively");
+        assert!(contexts.is_empty());
+    }
+
+    #[test]
+    fn a_popup_whose_opener_is_itself_an_orphan_is_still_closed() {
+        let sessions = owned("team-page", "team-context");
+        let targets = vec![
+            page("team-page", "team-context"),
+            page("stray-page", "stray-context"),
+            popup("stray-popup", "stray-popup-context", "stray-page"),
+        ];
+        let (mut pages, _contexts) = orphans(&sessions, &targets);
+        pages.sort();
+        assert_eq!(pages, vec!["stray-page".to_string(), "stray-popup".to_string()]);
     }
 }
