@@ -173,6 +173,7 @@ More in the [quickstart](https://kwant.si/docs/quickstart), [install](https://kw
 
 - **New in 0.11.0.** **A new look**: calmer colours, five text sizes, one kind of button and a Light theme. Theme starts on System, which follows your computer, so on a computer set to light kwant opens in Light; pick Dark, Light, Text size, Reduce motion and more in Settings › All spaces › Appearance. **Pixel buddies**: each bot is a small pixel buddy with a ring that shows what it's doing and one plain status line: Working, Waiting for you, Standing by, Done or Stuck. **A tidier sidebar**: Search, Needs you with one count, Pinned pages, Channels and Bots; each bot's row says what it's doing, each section has one +, and you drag the edge to resize it. **A Panel beside your chat**: on desktop, Panel (it replaces Bot browser) opens Browser, Terminal, Files and Side tasks next to the chat, and a chat with one bot also has Tools.
 - **New in 0.11.1.** **Rename a conversation** with the pencil next to its name.
+- **New in 0.11.2.** **Local Mistral and Gemma models** work in team chats.
 
 0.10 added Pocket apps on by default with Split costs and a Share sheet, ready-made teams for local services, estate agents, hiring, online shops, client work and posts, Pip, your guide to kwant, the Dev desk's Building and Map tabs with Frameworks for coding teams, your own model server, and dictation without an OpenAI key. Every change is in the [CHANGELOG](CHANGELOG.md).
 
