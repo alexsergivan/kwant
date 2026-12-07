@@ -1603,3 +1603,24 @@ fn lint_js_src_assignment(r: &mut Report, js: &str) {
         from = start + 4;
     }
 }
+
+#[cfg(test)]
+mod js_unescape_tests {
+    use super::js_unescape;
+
+    #[test]
+    fn legacy_octal_escapes_decode_as_a_browser_reads_them() {
+        assert_eq!(js_unescape(r"\163ms:1"), "sms:1");
+        assert_eq!(js_unescape(r"\150ttps://x.test"), "https://x.test");
+        assert_eq!(js_unescape(r"\164\145\154:1"), "tel:1");
+        // At most three digits, and the value stays at most \377.
+        assert_eq!(js_unescape(r"\477"), "'7");
+        assert_eq!(js_unescape(r"\377"), "\u{ff}");
+        assert_eq!(js_unescape(r"\1011"), "A1");
+        assert_eq!(js_unescape(r"\47"), "'");
+        // \0 alone is NUL; \8 and \9 are just the digit.
+        assert_eq!(js_unescape(r"\0"), "\0");
+        assert_eq!(js_unescape(r"\08"), "\u{0}8");
+        assert_eq!(js_unescape(r"\8\9"), "89");
+    }
+}
