@@ -52,6 +52,11 @@ const RULED_HA = /\bkwant (?:will connect to|reached Home Assistant|can’t reac
 // "kwant guide" tag, the routing line ("This is about kwant itself") and the manual's source and not-sure lines name it.
 const RULED_GUIDE = /\bAsk (?:me|anything) about kwant\b|\byour kwant guide\b|\bAnswers come from the kwant\b|\bWhat can kwant do\b|\bkwant (?:guide|manual|itself)\b|\b(?:[Ff]rom|in) the kwant\b/g;
 
+// review-runs-elsewhere (Dec 7 2026): RAW_REVIEW_ERROR in src/dev/prepushFixtures.ts is the server's raw driver text from
+// Oleks's screen, kept word for word as test input. Only tests import that file, and prepushReviewElsewhere and
+// errorsOnceIris prove the card never shows it. Ruled as that exact sample, nothing wider.
+const RULED_RAW_FIXTURE = /\bgrok CLI offered tools … so kwnt st$/g;
+
 /** Whether a literal reads like text a person sees (a sentence, or a capitalised word). */
 const looksVisible = (text, node) => {
   const p = node.parent;
@@ -79,7 +84,7 @@ export function findBareWording() {
       else if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) s = node.text;
       else if (ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) s = node.text;
       if (s !== null) {
-        const stripped = s.replace(MAESTRO, '').replace(RULED, '').replace(RULED_HA, '').replace(RULED_PW, '').replace(RULED_GUIDE, '').replace(ALLOWED, '');
+        const stripped = s.replace(MAESTRO, '').replace(RULED, '').replace(RULED_HA, '').replace(RULED_PW, '').replace(RULED_GUIDE, '').replace(RULED_RAW_FIXTURE, '').replace(ALLOWED, '');
         // URLs, paths, event names and storage keys (kwnt:..., kwant.x) are not prose.
         // Example paths a person reads (~/dev/x) stay in.
         const prose = stripped.replace(/(?<!\S)(?!~)\S*(?:[:./_#=]\w)\S*/g, (w) => (/^[A-Za-z]+[.,;:!?)]?$/.test(w) ? w : ''));

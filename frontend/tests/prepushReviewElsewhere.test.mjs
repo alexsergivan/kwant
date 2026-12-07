@@ -115,15 +115,15 @@ test('B1: P3 copy with 0 findings never says "fixing", whatever the phase', () =
 
 test('the review row says it couldn\'t run in one plain line; reasons wait behind Show', async () => {
   const old = card(fx.PP_REVIEW_FAILED_OLD);
-  assert.equal(m.rowWords(old.checks[4], old).text, "Couldn't run here. kwant tried Builder.");
+  assert.equal(m.rowWords(old.checks[4], old).text, "Couldn't run here. Tried Builder.");
   const now = card(fx.PP_REVIEW_COULDNT_RUN);
   assert.equal(m.phaseOf(now), 'P7');
-  assert.equal(m.rowWords(now.checks[4], now).text, "Couldn't run here. kwant tried Iris and Builder.");
+  assert.equal(m.rowWords(now.checks[4], now).text, "Couldn't run here. Tried Iris and Builder.");
   assert.match(m.footer(now, 'Quant'), /^The fresh-eyes review couldn't run here, so this push can't count as checked\. There's nothing for Quant to fix\./);
 
   const host = await mount(props(now));
   const row = host.querySelector('[data-check="review"]');
-  assert.match(text(row), /Couldn't run here\. kwant tried Iris and Builder\./);
+  assert.match(text(row), /Couldn't run here\. Tried Iris and Builder\./);
   assert.ok(!row.querySelector('[data-review-details]'), 'reasons start hidden');
   const show = button(row, 'Show');
   assert.equal(show.getAttribute('aria-expanded'), 'false');
