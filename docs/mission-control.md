@@ -252,7 +252,8 @@ POST   /api/tasks/:id/verify  {note?}          -> Task  (review -> verified, a `
                                  since. Nothing written. `rechecking: true`: kwant took a fresh after_run and
                                  re-runs the verifier by itself (at most 3 times per run; never for a task out
                                  of review or with the verifier off). While that re-check runs, the task's
-                                 `GET /api/inbox` review item has `rechecking: true` (absent otherwise).
+                                 `GET /api/inbox` review item has `rechecking: true` (absent otherwise),
+                                 with `one_tap` and `batchable` false.
 POST   /api/tasks/:id/reject  {reason}         -> Task  (review -> ready)
 POST   /api/tasks/:id/block   {reason}         -> Task
 POST   /api/tasks/:id/unblock                  -> Task

@@ -737,8 +737,12 @@ pub fn review_item(r: &ReviewInput, last_seen: Option<DateTime<Utc>>) -> Option<
         "batchable": batchable(&facts),
         "rollback_ok": rollback_ok(&r.checkpoints, r.landed),
     });
+    // The verdict on screen judged files that changed since: no inline Approve and not in Approve
+    // all until the re-check's own verdict is in (the server would refuse it anyway).
     if rechecking(&t.state, &r.checks, r.in_review_since, latest) {
         item["rechecking"] = json!(true);
+        item["one_tap"] = json!(false);
+        item["batchable"] = json!(false);
     }
     Some((item, facts))
 }
