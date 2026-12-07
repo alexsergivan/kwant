@@ -1422,9 +1422,10 @@ async fn kwant_rechecks_a_run_at_most_three_times() {
 #[tokio::test]
 async fn no_recheck_once_the_task_is_sent_back_cancelled_or_verified() {
     let e = setup().await;
-    person(&e, "POST", "/api/settings", Some(json!({"verifier": "on"}))).await;
     for end in ["reject", "cancel", "verify"] {
+        person(&e, "POST", "/api/settings", Some(json!({"verifier": "off"}))).await;
         let (tid, dir, vid) = judged_run(&e, &[]).await;
+        person(&e, "POST", "/api/settings", Some(json!({"verifier": "on"}))).await;
         let body = if end == "reject" { json!({"reason": "redo the ADA rows"}) } else { json!({}) };
         if end == "verify" {
             let (s, v) = approve(&e, &tid, &vid).await;

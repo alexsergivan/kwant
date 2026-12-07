@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Fixed
+- Approving a task is no longer refused because a coding tool rewrote its own files (like `.remember/`) or files your .gitignore ignores. When real work files changed after the check, kwant now checks the task again by itself instead of leaving you stuck, and Check again does the same
+
 ## [Mac 0.11.2] - 2026-12-06
 
 kwant 0.11.2: local Mistral and Gemma models in team chats.
