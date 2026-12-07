@@ -552,8 +552,12 @@ async function call(url: string, method = 'GET'): Promise<unknown> {
   } catch {
     throw new MapError('Couldn’t reach the server. Check your connection and try again.', 0);
   }
-  const data = await res.json().catch(() => null);
-  if (res.ok) return data;
+  const NOT_JSON = {};
+  const body: unknown = await res.json().catch(() => NOT_JSON);
+  // A 200 that isn't JSON is an older server's app fallback page: it has no map route, same as its 404.
+  if (res.ok && body === NOT_JSON) throw new MapError('This server doesn’t draw maps yet. Update the app.', res.status, 'no_route');
+  if (res.ok) return body;
+  const data = body === NOT_JSON ? null : body;
   const o = rec(data);
   const code = str(o?.code);
   if (res.status === 404 && !code) throw new MapError('This server doesn’t draw maps yet. Update the app.', 404, 'no_route');

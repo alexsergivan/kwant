@@ -87,6 +87,10 @@ pub struct AppVersionRow {
     pub report: Option<String>,
     pub made_by: Option<String>,
     pub created_at: DateTime<Utc>,
+    /// The live version when this one was drafted; `None` when nothing was live then (or the row
+    /// is older than the column). A passed check makes it live by itself only while that's still
+    /// the live one (made-live-keeps-rollback).
+    pub based_on: Option<i64>,
 }
 
 /// A version as the person's list shows it (no documents).
@@ -137,7 +141,7 @@ pub struct MadeKitInfo {
 
 const MADE_KIT_COLS: &str = "id, title, version, spec, docs, hashes, source, created_at";
 
-const APP_VERSION_COLS: &str = "pocket_code, version, spec, phone_doc, screen_doc, hashes, state, report, made_by, created_at";
+const APP_VERSION_COLS: &str = "pocket_code, version, spec, phone_doc, screen_doc, hashes, state, report, made_by, created_at, based_on";
 
 /// A new draft version as `crate::pocket::made::versions::draft` makes it.
 pub struct NewAppVersion<'a> {
@@ -148,6 +152,8 @@ pub struct NewAppVersion<'a> {
     pub hashes: &'a str,
     pub made_by: Option<&'a str>,
     pub now: DateTime<Utc>,
+    /// The live version when the draft is made (`None` when nothing is live).
+    pub based_on: Option<i64>,
 }
 
 /// The counts the main port's pocket list shows (no names, no guest text).
@@ -324,6 +330,13 @@ impl Database {
             )",
         ] {
             sqlx::query(stmt).execute(&self.pool).await?;
+        }
+        // made-live-keeps-rollback: the live version a draft was made from (NULL when nothing was
+        // live then, and for rows made before this column)
+        let has_based_on: Option<(String,)> =
+            sqlx::query_as("SELECT name FROM pragma_table_info('pocket_app_versions') WHERE name = 'based_on'").fetch_optional(&self.pool).await?;
+        if has_based_on.is_none() {
+            sqlx::query("ALTER TABLE pocket_app_versions ADD COLUMN based_on INTEGER").execute(&self.pool).await?;
         }
         Ok(())
     }
@@ -1004,8 +1017,8 @@ impl Database {
             .fetch_one(&mut *tx)
             .await?;
         sqlx::query(
-            "INSERT INTO pocket_app_versions (pocket_code, version, spec, phone_doc, screen_doc, hashes, state, made_by, created_at) \
-             VALUES (?, ?, ?, ?, ?, ?, 'draft', ?, ?)",
+            "INSERT INTO pocket_app_versions (pocket_code, version, spec, phone_doc, screen_doc, hashes, state, made_by, created_at, based_on) \
+             VALUES (?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?)",
         )
         .bind(v.code)
         .bind(version)
@@ -1015,6 +1028,7 @@ impl Database {
         .bind(v.hashes)
         .bind(v.made_by)
         .bind(v.now)
+        .bind(v.based_on)
         .execute(&mut *tx)
         .await?;
         let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM pocket_app_versions WHERE pocket_code = ?").bind(v.code).fetch_one(&mut *tx).await?;
