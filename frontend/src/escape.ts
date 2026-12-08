@@ -44,7 +44,17 @@ export function keepsText(root: Element, typing: Typing): boolean {
   return el.isConnected && root.contains(el) && !el.closest('[data-editor]') && el.value !== value && el.value !== first;
 }
 
-const FOCUSABLE = 'button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
+// `:disabled`, not `[disabled]`: a control disabled through its `<fieldset disabled>` has no attribute of its own.
+const FOCUSABLE = 'button:not(:disabled), textarea:not(:disabled), input:not(:disabled), select:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])';
+
+/**
+ * What Tab can reach inside `root`, in page order: what the modal trap cycles through. Hidden elements and
+ * anything in an inert block are left out, so the trap sees the real first and last; `active` (the focused
+ * element) always counts.
+ */
+export function focusTargets(root: Element, active: Element | null): HTMLElement[] {
+  return [...root.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => (el.offsetParent !== null || el === active) && !el.closest('[inert]'));
+}
 const FOLLOWING = 4; // Node.DOCUMENT_POSITION_FOLLOWING
 
 /**
@@ -110,7 +120,7 @@ export function useEscapeLayer(rootRef: RefObject<HTMLElement>, open: boolean, c
       if (layers[layers.length - 1] !== me || !root) return;
       const { opts: o } = latest.current;
       if (e.key === 'Tab' && modal && root.contains(document.activeElement)) {
-        const items = [...root.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.offsetParent !== null || el === document.activeElement);
+        const items = focusTargets(root, document.activeElement);
         const next = trapFocusTarget(items.length, items.indexOf(document.activeElement as HTMLElement), e.shiftKey);
         if (next === null) return;
         e.preventDefault();

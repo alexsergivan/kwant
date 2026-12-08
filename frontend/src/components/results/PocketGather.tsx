@@ -839,16 +839,21 @@ export function withPaid(g: GatherInfo, over: PaidOverrides): GatherInfo {
 }
 
 export const PeoplePaidPanel: React.FC<{ block: PocketBlock; g: GatherInfo; setPaid: React.Dispatch<React.SetStateAction<PaidOverrides>> }> = ({ block, g, setPaid }) => {
-  const [busy, setBusy] = useState<string | null>(null);
+  // Person ids with a tick on its way: a second tap waits for the first, so two requests never race, and one
+  // person's reply doesn't clear another's aria-busy.
+  const inFlight = useRef(new Set<string>());
+  const [busy, setBusy] = useState<ReadonlySet<string>>(() => new Set());
   const [error, setError] = useState<string | null>(null);
   const [all, setAll] = useState(false);
   const total = g.people.length;
   const shown = all ? g.people : g.people.slice(0, SHOW_FIRST);
   // g already carries the overrides (withPaid), so p.paid is what the host sees now.
   const tick = async (p: GatherPerson) => {
+    if (inFlight.current.has(p.id)) return;
+    inFlight.current.add(p.id);
     const was = p.paid === true;
     setPaid((m) => ({ ...m, [p.id]: !was }));
-    setBusy(p.id);
+    setBusy(new Set(inFlight.current));
     setError(null);
     try {
       await pocketApi.setPaid(block.code, p.id, !was);
@@ -856,7 +861,8 @@ export const PeoplePaidPanel: React.FC<{ block: PocketBlock; g: GatherInfo; setP
       setPaid((m) => ({ ...m, [p.id]: was }));
       setError(`Couldn't save ${p.name}'s tick: ${e instanceof PocketApiError ? e.message : 'something went wrong.'} Try again.`);
     } finally {
-      setBusy(null);
+      inFlight.current.delete(p.id);
+      setBusy(new Set(inFlight.current));
     }
   };
   return (
@@ -896,7 +902,7 @@ export const PeoplePaidPanel: React.FC<{ block: PocketBlock; g: GatherInfo; setP
                     role="checkbox"
                     aria-checked={on}
                     aria-label={`${p.name} paid`}
-                    aria-busy={busy === p.id || undefined}
+                    aria-busy={busy.has(p.id) || undefined}
                     onClick={() => tick(p)}
                     className={`inline-flex min-h-[44px] min-w-[96px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 text-ui font-semibold kw-focus sm:min-h-[32px] sm:text-meta ${
                       on ? 'border-ok/35 text-ok' : 'border-hairline-strong text-zinc-300 hover:bg-ink/[0.04]'
