@@ -18,6 +18,7 @@ const {
   splitCommandLine,
   joinCommandLine,
   validateMcpForm,
+  MAX_TIMEOUT_SECS,
   toServerName,
   directoryServerName,
   parseMcpToolName,
@@ -63,6 +64,16 @@ test('validates names, command, URL and timeout with friendly messages', () => {
   assert.equal(validateMcpForm({ ...http, url: 'https://example.com/mcp' }), null);
   assert.match(validateMcpForm({ ...ok, timeout_secs: 0 }), /Timeout/);
   assert.equal(toServerName('  My Files! '), 'my-files');
+});
+
+test('a server may give up after as much as 30 minutes, not more', () => {
+  const ok = { ...emptyMcpForm(), name: 'slow', commandLine: 'kwnt mcp-echo-server' };
+  assert.equal(MAX_TIMEOUT_SECS, 1800);
+  assert.equal(validateMcpForm({ ...ok, timeout_secs: 601 }), null);
+  assert.equal(validateMcpForm({ ...ok, timeout_secs: 1800 }), null);
+  assert.equal(validateMcpForm({ ...ok, timeout_secs: 1801 }), 'Timeout should be between 1 and 1800 seconds (30 minutes).');
+  assert.match(validateMcpForm({ ...ok, timeout_secs: 0 }), /1800 seconds/);
+  assert.match(validateMcpForm({ ...ok, timeout_secs: 90.5 }), /Timeout/);
 });
 
 test('stdio payload splits the command and keeps blank saved secrets as the mask', () => {

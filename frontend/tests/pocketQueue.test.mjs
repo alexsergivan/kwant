@@ -274,6 +274,86 @@ test(`Remove reaches the Mac after ${5} s without Undo; a second remove sends th
   assert.equal(v.$('[data-undo]'), null);
 });
 
+// ---- action replies paint in the order the card sent them
+
+/** Hold each POST action's reply until the test releases it: `gate.release(name)` lets the oldest held one through. */
+function holdActions() {
+  const inner = g.fetch;
+  const held = new Map();
+  g.fetch = async (url, init = {}) => {
+    if ((init.method ?? 'GET') === 'POST' && String(url).endsWith('/action')) {
+      const name = JSON.parse(init.body).name;
+      await new Promise((r) => (held.get(name) ?? held.set(name, []).get(name)).push(r));
+    }
+    return inner(url, init);
+  };
+  return {
+    release: async (name) => {
+      const r = held.get(name)?.shift();
+      assert.ok(r, `a held ${name}`);
+      r();
+      await settle();
+    },
+  };
+}
+const without = (view, n) => ({ ...view, tickets: view.tickets.filter((t) => t.number !== n) });
+
+test('a removed ticket stays gone when an older Call next reply lands after Remove', async () => {
+  stub(raw('waiting').queue, (name, body) => (name === 'remove' ? without(raw('waiting').queue, body.ticket) : raw('called').queue));
+  const gate = holdActions();
+  const v = await card('waiting');
+  await click(v.$('[data-action="call-next"]'));
+  // The second remove sends the first at once.
+  await click(v.$('[data-ticket="25"] [data-action="remove"]'));
+  await click(v.$('[data-ticket="26"] [data-action="remove"]'));
+  await gate.release('remove');
+  assert.ok(!v.$('[data-ticket="25"]'), 'gone after Remove');
+  await gate.release('call_next');
+  assert.ok(!v.$('[data-ticket="25"]'), "Call next's older reply does not bring #25 back");
+  assert.ok(!v.$('[data-done="error"]'));
+  assert.deepEqual(actions(), [{ name: 'remove', body: { ticket: 25 } }, { name: 'call_next' }], 'replies landed Remove first');
+});
+
+test('replies that land in send order both paint, and the last one shows', async () => {
+  const called = raw('called').queue;
+  stub(raw('waiting').queue, (name, body) => (name === 'remove' ? without(called, body.ticket) : called));
+  const gate = holdActions();
+  const v = await card('waiting');
+  await click(v.$('[data-action="call-next"]'));
+  await click(v.$('[data-ticket="25"] [data-action="remove"]'));
+  await click(v.$('[data-ticket="26"] [data-action="remove"]'));
+  await gate.release('call_next');
+  assert.ok(v.$('[data-action="served-call-next"]'), "Call next's reply paints");
+  await gate.release('remove');
+  assert.ok(v.$('[data-action="served-call-next"]'));
+  assert.ok(!v.$('[data-ticket="25"]'), "Remove's reply is the final view");
+});
+
+test('Remove fails with nothing else out: the card reads the queue again and shows that', async () => {
+  let reads = 0;
+  stub(raw('waiting').queue, () => [500, 'oops']);
+  const inner = g.fetch;
+  g.fetch = async (url, init = {}) => {
+    if ((init.method ?? 'GET') === 'GET' && reads++ > 0) {
+      // Every read after the first finds #24 called.
+      calls.push(['GET', String(url), null]);
+      return new Response(JSON.stringify({ pocket: { state: 'live' }, summary: {}, removed: [], host_view: raw('called').queue, join: raw('waiting').queue.join }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return inner(url, init);
+  };
+  const v = await card('waiting');
+  const before = calls.length;
+  await click(v.$('[data-ticket="25"] [data-action="remove"]'));
+  await click(v.$('[data-ticket="26"] [data-action="remove"]'));
+  await wait(50);
+  await settle();
+  const after = calls.slice(before).map((c) => c[0]);
+  assert.deepEqual(after, ['POST', 'GET'], 'a read follows the failed remove');
+  assert.match(v.$('[data-done="error"]').textContent, /Couldn't remove #25/);
+  assert.ok(v.$('[data-action="served-call-next"]'), "the read's state shows");
+  assert.ok(v.$('[data-ticket="25"]'), '#25 is back, as the read says');
+});
+
 // ---- N
 
 test('N calls the next number only while the card has focus, never from a text field', async () => {
