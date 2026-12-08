@@ -19,7 +19,7 @@ import {
   toolNote,
   trapFocusTarget,
 } from '../imports';
-import { useEscapeLayer } from '../escape';
+import { focusTargets, useEscapeLayer } from '../escape';
 import { stampClock } from '../clock';
 import { pickProblem, uploadFor } from '../importZip';
 import {
@@ -538,8 +538,6 @@ interface Props {
 
 export type LocalSources = [LocalState, () => Promise<LocalSource[] | null>];
 
-const FOCUSABLE = 'button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
-
 /** Found on this computer, as `GET /api/import/local` says (`off` in the web app or with `available: false`). */
 export function useLocalSources(enabled: boolean = inDesktopApp()): LocalSources {
   const [state, setState] = useState<LocalState>(enabled ? { kind: 'loading' } : { kind: 'off' });
@@ -617,7 +615,7 @@ export const ImportDialog: React.FC<Props> = ({ spaceName, onClose, onChanged, l
   // Tab and Shift+Tab stay inside the dialog.
   const onTrapKey = (e: React.KeyboardEvent) => {
     if (e.key !== 'Tab' || !dialogRef.current) return;
-    const items = [...dialogRef.current.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.offsetParent !== null || el === document.activeElement);
+    const items = focusTargets(dialogRef.current, document.activeElement);
     const next = trapFocusTarget(items.length, items.indexOf(document.activeElement as HTMLElement), e.shiftKey);
     if (next === null) return;
     e.preventDefault();

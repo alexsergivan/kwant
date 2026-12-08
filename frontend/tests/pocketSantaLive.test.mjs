@@ -344,3 +344,52 @@ test('a read that started before an action never paints over the action’s answ
   assert.equal(v.host.querySelector('[data-santa]').dataset.santa, 'drawn', 'the older read is dropped');
   assert.equal(gets(calls), 2);
 });
+
+// pocket-action-races (autonomy/pocket-action-races/brief.md): People's Remove and Reset PIN are actions too, so a
+// poll that started before them and lands after can't bring the removed player or the old lock back.
+const held = (body) => {
+  const h = {};
+  h.fn = () => new Promise((r) => (h.release = () => r(json(body))));
+  return h;
+};
+const lockedRead = () => {
+  const hv = m.santaHostView(6);
+  hv.people = hv.people.map((p) => (p.id === 'o3' ? { ...p, locked: true } : p));
+  return m.santaRead(hv);
+};
+
+test('a poll that started before Remove never brings the removed player back', async () => {
+  const old = held(read(6));
+  const calls = box([read(6), old.fn], (url) => (url.endsWith('/remove') ? json(read(5)) : json({})));
+  const v = await mount();
+  await click(button(v, 'People'));
+  await tick(); // a read is now out, slowly, and its view still has Esme
+  await click(v.host.querySelector('[data-person-menu="o6"]'));
+  await click(button(v, 'Remove'));
+  await click(button(v, 'Remove Esme'));
+  assert.match(v.host.textContent, /5 of 6 joined · waiting for Esme/);
+  old.release();
+  await settle();
+  assert.match(v.host.textContent, /5 of 6 joined · waiting for Esme/, 'the older read is dropped');
+  assert.match(v.host.querySelector('[data-people]').textContent, /People and PINs · 5/);
+  assert.equal(gets(calls), 2);
+});
+
+test('a poll that started before Reset PIN never shows the player locked again', async () => {
+  const old = held(lockedRead());
+  const calls = box([lockedRead(), old.fn], (url) => (url.endsWith('/reset-pin') ? json(m.SANTA_RESET_CODE) : json({})));
+  const v = await mount();
+  await click(button(v, 'People'));
+  const panel = v.host.querySelector('[data-people]');
+  assert.match(panel.textContent, /locked: needs a reset code/);
+  await tick(); // a read is now out, slowly, and its view still has Ben locked
+  await click(panel.querySelector('[data-person-menu="o3"]'));
+  await click(button(v, 'Reset PIN'));
+  await click(button(v, 'Reset and show the code'));
+  await click(button(v, 'Done'));
+  assert.doesNotMatch(panel.textContent, /locked: needs a reset code/);
+  old.release();
+  await settle();
+  assert.doesNotMatch(panel.textContent, /locked: needs a reset code/, 'the older read is dropped');
+  assert.equal(gets(calls), 2);
+});
