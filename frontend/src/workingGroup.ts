@@ -182,3 +182,30 @@ export function splitGuess(text: string): (string | null)[] {
   if (last < text.length) out.push(text.slice(last));
   return out;
 }
+
+// ---------------------------------------------------------------------------
+// F1 Stop: one row's Stop ends only that turn. The server's cancel_chat matches turn_id first.
+
+export const STOP_TURN_URL = '/api/chat/cancel';
+
+/** The request a row's Stop sends: exactly `{ turn_id }`, nothing that could widen it to the whole chat. */
+export function stopTurnRequest(turnId: string): { url: string; init: { method: 'POST'; headers: Record<string, string>; body: string } } {
+  return {
+    url: STOP_TURN_URL,
+    init: { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ turn_id: turnId }) },
+  };
+}
+
+type FetchLike = (url: string, init: { method: string; headers: Record<string, string>; body: string }) => Promise<{ ok: boolean; status: number }>;
+
+/** Sends one row's Stop; throws on a failed request so the caller can clear "Stopping…" and say it once. */
+export async function cancelTurn(turnId: string, fetchImpl: FetchLike): Promise<void> {
+  const { url, init } = stopTurnRequest(turnId);
+  const res = await fetchImpl(url, init);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+}
+
+/** "Stop all N": the listed rows not already stopping, in list order. */
+export function stopAllTargets(rows: readonly WorkingRow[], stopping?: ReadonlySet<string>): WorkingRow[] {
+  return rows.filter((r) => !stopping?.has(r.turnId));
+}

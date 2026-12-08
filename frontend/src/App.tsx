@@ -35,7 +35,7 @@ import { StarAsk } from './components/StarAsk';
 import { starAskStore } from './starAsk';
 import { LiveActivity, appendThinking, applyActivity, parseStep, seedActivity } from './activity';
 import { liveNamingOrder, namesToFill } from './workingStrip';
-import { WorkingRow, workingRows } from './workingGroup';
+import { WorkingRow, workingRows, cancelTurn, stopAllTargets } from './workingGroup';
 import { doneLines, stepWaitFlags } from './waitingState';
 import { botOf } from './sharedFiles';
 import {
@@ -4737,12 +4737,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const stopTurn = async (row: WorkingRow) => {
     setStoppingTurns((s) => new Set(s).add(row.turnId));
     try {
-      const res = await fetch('/api/chat/cancel', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ turn_id: row.turnId }),
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      await cancelTurn(row.turnId, (url, init) => fetch(url, init));
     } catch (err) {
       setStoppingTurns((s) => {
         const n = new Set(s);
@@ -4755,7 +4750,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     void rereadTurns().catch(() => {});
   };
   const stopAllHere = () => {
-    for (const r of workingHere) if (!stoppingTurns.has(r.turnId)) void stopTurn(r);
+    for (const r of stopAllTargets(workingHere, stoppingTurns)) void stopTurn(r);
   };
   const stopRunning = async (r: MonitorRow<Kwant>): Promise<string | void> => {
     const t = r.turn;
