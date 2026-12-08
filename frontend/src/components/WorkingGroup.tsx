@@ -74,10 +74,13 @@ export const WorkingGroup: React.FC<{
                   </button>
                   <button
                     type="button"
-                    disabled={isStopping || !onStop}
-                    onClick={() => onStop?.(r)}
+                    // aria-disabled, not disabled: focus stays on the pressed Stop while it says "Stopping…".
+                    aria-disabled={isStopping || !onStop || undefined}
+                    onClick={() => {
+                      if (!isStopping) onStop?.(r);
+                    }}
                     aria-label={isStopping ? `Stopping ${name}` : `Stop ${name}`}
-                    className={`relative shrink-0 inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-meta text-muted transition-colors motion-reduce:transition-none hover:bg-surface-overlay hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-default disabled:hover:bg-transparent disabled:hover:text-muted ${
+                    className={`relative shrink-0 inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-meta text-muted transition-colors motion-reduce:transition-none hover:bg-surface-overlay hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus aria-disabled:cursor-default aria-disabled:hover:bg-transparent aria-disabled:hover:text-muted ${
                       phone ? "after:absolute after:-inset-y-2 after:inset-x-0 after:content-['']" : ''
                     }`}
                   >

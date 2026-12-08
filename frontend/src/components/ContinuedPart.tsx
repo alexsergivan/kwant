@@ -68,7 +68,9 @@ export const ContinuedPart: React.FC<{ id: string; reason?: string | null; child
 export const GuessChip: React.FC = () => {
   const ref = useRef<HTMLButtonElement>(null);
   const select = () => {
-    const prev = ref.current?.previousElementSibling;
+    // The chip may sit in a nowrap span with the stop after it; the guessed words are then that span's sibling.
+    const el = ref.current;
+    const prev = el?.previousElementSibling ?? (el?.parentElement?.classList.contains('whitespace-nowrap') ? el.parentElement.previousElementSibling : null);
     if (!prev || !prev.hasAttribute('data-guess')) return;
     const sel = window.getSelection?.();
     if (!sel) return;
@@ -84,7 +86,8 @@ export const GuessChip: React.FC = () => {
       title={GUESS_TITLE}
       aria-label={GUESS_TITLE}
       onClick={select}
-      className="mx-1 inline-flex h-5 items-center gap-1.5 whitespace-nowrap rounded-full border border-control-edge px-2 align-[-0.2em] text-meta leading-none text-ink2 hover:bg-surface-overlay focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+      data-compact=""
+      className="kws-hit ml-1 inline-flex h-5 items-center gap-1.5 whitespace-nowrap rounded-full border border-control-edge px-2 align-[-0.2em] text-meta leading-none text-ink2 hover:bg-surface-overlay focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
       data-guess-chip=""
     >
       <Eye size={12} aria-hidden="true" className="shrink-0 text-warn" />

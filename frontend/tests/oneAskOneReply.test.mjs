@@ -138,6 +138,8 @@ test('F3: "[check]" is drawn as a Guess · check this chip, never as the raw mar
   assert.match(html, /check this/);
   assert.match(html, new RegExp(`aria-label="${ui.GUESS_TITLE}"`));
   assert.doesNotMatch(html, /holo/i, 'a guess earns no holo');
+  // The stop right after the chip keeps to its line (never ", and" at the start of the next one on a phone).
+  assert.match(html, /<span class="whitespace-nowrap"><button[^>]*data-guess-chip[^]*?<\/button>\.<\/span>/);
 });
 
 test('F3: the chip shows inside a bot reply in the chat', () => {

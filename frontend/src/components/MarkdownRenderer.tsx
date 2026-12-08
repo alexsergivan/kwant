@@ -128,7 +128,19 @@ const formatTextMentions = (content: React.ReactNode): React.ReactNode => {
   const parts = splitGuess(content);
   if (parts.length === 1) return formatMentions(content);
   return parts.map((part, i) => {
-    if (part === null) return <GuessChip key={i} />;
+    if (part === null) {
+      // The stop or comma right after the chip stays on its line ("check this," never wraps to ", and").
+      const next = parts[i + 1];
+      const glue = typeof next === 'string' ? (next.match(/^[.,;:!?)\]”’"']+/)?.[0] ?? '') : '';
+      if (!glue) return <GuessChip key={i} />;
+      parts[i + 1] = (next as string).slice(glue.length);
+      return (
+        <span key={i} className="whitespace-nowrap">
+          <GuessChip />
+          {glue}
+        </span>
+      );
+    }
     if (parts[i + 1] !== null) return <React.Fragment key={i}>{formatMentions(part)}</React.Fragment>;
     const cut = Math.max(0, ...[...part.matchAll(/[.!?;:,]\s+/g)].map((m) => (m.index ?? 0) + m[0].length));
     return (
