@@ -259,6 +259,8 @@ impl Database {
         db.migrate_run_statuses().await?;
         // routine-retry-once: a run can have trigger `retry` (AutoFix's run; rebuilds once more)
         db.migrate_run_triggers().await?;
+        // browser-outage-cause: why a run stopped (`browser_down`); add-only, after both rebuilds
+        db.migrate_run_cause().await?;
         // 0.9.0 P5: tool notes (add-only)
         db.migrate_tool_notes().await?;
         // 0.9.0 P1: mission watches and their checks (add-only)
