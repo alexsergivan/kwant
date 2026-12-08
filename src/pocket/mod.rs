@@ -1418,14 +1418,40 @@ pub async fn notices_seen(state: &AppState, code: &str, player_id: &str) -> PRes
 
 /// A named action from a guest or the host, forwarded to the kit.
 pub async fn act(state: &AppState, code: &str, actor: &Viewer, name: &str, body: &Value) -> PResult<()> {
+    act_in(state, code, actor, name, body, HostLane::Counted).await
+}
+
+/// [`act`] for the server's own dry run (`pocket_make check`): its host actions skip the host's
+/// lane, since one run sends up to some 70 of them as fast as the machine goes, on a throwaway
+/// pocket nobody else can reach. Its guests' actions count as in [`act`].
+pub(crate) async fn act_for_check(state: &AppState, code: &str, actor: &Viewer, name: &str, body: &Value) -> PResult<()> {
+    act_in(state, code, actor, name, body, HostLane::Skipped).await
+}
+
+/// Whether a made pocket's host action takes from the host's lane.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HostLane {
+    Counted,
+    Skipped,
+}
+
+async fn act_in(state: &AppState, code: &str, actor: &Viewer, name: &str, body: &Value, host_lane: HostLane) -> PResult<()> {
     let lock = state.pocket.lock_for(code);
     let _g = lock.lock().await;
     let s = snapshot(state, code).await?.ok_or_else(PocketError::not_found)?;
     let kit = s.kit().ok_or_else(PocketError::not_found)?;
-    // pa12 L6: a made pocket also takes from one bucket for everyone (guests and the host), after
-    // the guest's own; same answer as the per-guest limit. Other kits keep only the per-guest one.
-    if kit.id() == kits::MADE_ID && !state.pocket.limits.pocket_action(code) {
-        return Err(PocketError::new(StatusCode::TOO_MANY_REQUESTS, "slow_down", limits::POCKET_BUSY));
+    // pa12 L6: a made pocket's guests also take from one bucket together, after each guest's own.
+    // made-host-lane (DS1): the host (its page, its link, the person's card) has a lane of its
+    // own, so 60 busy guests never take the host's Lock, Reveal or Next away. Same answer as the
+    // per-guest limit either way. Other kits keep only the per-guest one.
+    if kit.id() == kits::MADE_ID {
+        let ok = match actor {
+            Viewer::Host => host_lane == HostLane::Skipped || state.pocket.limits.host_action(code),
+            Viewer::Guest(_) | Viewer::BigScreen => state.pocket.limits.pocket_action(code),
+        };
+        if !ok {
+            return Err(PocketError::new(StatusCode::TOO_MANY_REQUESTS, "slow_down", limits::POCKET_BUSY));
+        }
     }
     let rules = effective_rules(kit, &s.spec);
     let allowed = match actor {

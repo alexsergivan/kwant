@@ -9,6 +9,7 @@ pub mod documents;
 pub mod drivers;
 pub mod embedded;
 pub mod fsx;
+pub mod https;
 pub(crate) mod helper_process;
 pub mod import;
 pub mod kits;
