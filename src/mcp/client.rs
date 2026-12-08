@@ -193,7 +193,7 @@ pub(crate) fn result_text_with(result: &Value, instead: impl Fn(usize) -> Option
 impl McpClient {
     /// Starts or connects to `server` and completes the MCP handshake. Stdio servers run in `cwd`.
     pub async fn connect(server: &McpServer, cwd: Option<&Path>) -> Result<Self, McpError> {
-        let timeout = Duration::from_secs(server.timeout_secs.clamp(1, 600) as u64);
+        let timeout = Duration::from_secs(server.timeout_secs.clamp(1, super::MAX_TIMEOUT_SECS) as u64);
         let transport = match server.transport.as_str() {
             "stdio" => Transport::Stdio(Self::spawn_stdio(server, cwd)?),
             "http" => Transport::Http(Self::http_transport(server)?),
