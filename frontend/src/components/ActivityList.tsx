@@ -237,8 +237,14 @@ const StepRow: React.FC<{
   // error) isn't drawn twice. Its status word and time are the step's, never the call's.
   const same = (a?: string) => !!a && !!detail && a.trim() === detail.trim();
   const input = call ? formatArgs(call.arguments) : '';
-  const callInput = input && !same(input) ? input : '';
-  const callResult = call?.result && !same(call.result) ? call.result : '';
+  // Mira's #1863 check: a detail that is the call's result (a retried call's error) or its input moves into that
+  // labelled part, so every call opens to Input, then Result, and the text is still drawn once.
+  const detailIsResult = !!call?.result && same(call.result);
+  const detailIsInput = !detailIsResult && same(input);
+  const topDetail = detailIsResult || detailIsInput ? undefined : detail;
+  const callInput = detailIsInput ? detail! : input && !same(input) ? input : '';
+  const callResult = detailIsResult ? detail! : call?.result && !same(call.result) ? call.result : '';
+  const tone: 'bad' | 'plain' = step.status === 'failed' && !retried ? 'bad' : 'plain';
   const hasBody = !!detail || !!callInput || !!callResult;
   // 26d: a step that failed or wasn't approved in time says so in words, not only by its icon, even when a later
   // step worked. The icon's label already names it for screen readers, so the mark is hidden from them.
@@ -311,18 +317,18 @@ const StepRow: React.FC<{
             {head}
             <ChevronRight size={13} className="mt-px flex-shrink-0 text-zinc-400 transition-transform motion-reduce:transition-none group-open:rotate-90" aria-hidden="true" />
           </summary>
-          {detail && (
+          {topDetail && (
             <pre
               className={`mt-1 ml-5 whitespace-pre-wrap [overflow-wrap:anywhere] rounded-md border px-2 py-1.5 max-h-40 overflow-y-auto ${
                 // 28a: the person's no is a sentence, not output, so it isn't set in mono.
                 step.status === 'declined' ? 'font-sans text-meta' : 'font-mono text-meta'
               } ${step.status === 'failed' && !retried ? 'text-bad bg-bad-soft/30 border-bad/20' : 'text-zinc-300 bg-zinc-950/80 border-zinc-800'}`}
             >
-              <StepDetail text={detail} path={isFileStep(step) && !reason} />
+              <StepDetail text={topDetail} path={isFileStep(step) && !reason} />
             </pre>
           )}
-          {callInput && <CallPart label="Input" text={callInput} id={`${listId}-${step.id}-in`} />}
-          {callResult && <CallPart label="Result" text={callResult} id={`${listId}-${step.id}-out`} />}
+          {callInput && <CallPart label="Input" text={callInput} id={`${listId}-${step.id}-in`} tone={detailIsInput ? tone : 'plain'} />}
+          {callResult && <CallPart label="Result" text={callResult} id={`${listId}-${step.id}-out`} tone={detailIsResult ? tone : 'plain'} />}
         </details>
       ) : (
         <div className="flex items-start gap-2">{head}</div>
@@ -333,14 +339,17 @@ const StepRow: React.FC<{
 };
 
 /** #1810: one labelled part of a step's call (Input or Result), drawn as text, never as HTML. */
-const CallPart: React.FC<{ label: string; text: string; id: string }> = ({ label, text, id }) => (
-  <div className="mt-1.5 ml-5" data-call-part={label.toLowerCase()}>
+/** `tone` 'bad' is the red box, only for a failed step nobody went on past; the label stays grey either way. */
+const CallPart: React.FC<{ label: string; text: string; id: string; tone?: 'bad' | 'plain' }> = ({ label, text, id, tone = 'plain' }) => (
+  <div className="mt-1.5 ml-5" data-call-part={label.toLowerCase()} data-tone={tone}>
     <p id={id} className="text-meta leading-4 text-zinc-400 mb-0.5">
       {label}
     </p>
     <pre
       aria-labelledby={id}
-      className="whitespace-pre-wrap [overflow-wrap:anywhere] rounded-md border border-zinc-800 bg-zinc-950/80 px-2 py-1.5 max-h-40 overflow-y-auto font-mono text-meta text-zinc-300"
+      className={`whitespace-pre-wrap [overflow-wrap:anywhere] rounded-md border px-2 py-1.5 max-h-40 overflow-y-auto font-mono text-meta ${
+        tone === 'bad' ? 'text-bad bg-bad-soft/30 border-bad/20' : 'text-zinc-300 bg-zinc-950/80 border-zinc-800'
+      }`}
     >
       {text}
     </pre>
