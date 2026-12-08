@@ -188,6 +188,54 @@ test('picked: chip turns info with the pick; the send carries steps_path, then i
   v.done();
 });
 
+// steps-pick-survives-failed-send (Rigel's steps-path-chip QA N1): a send that fails gives the pick back, like a reply.
+async function pickAndSendPending(v, pick) {
+  chipOf(v.host).click();
+  await settle();
+  v.host.querySelector(`[data-steps-item="${pick}"]`).click();
+  await settle();
+}
+
+test('failed send: the pick comes back; Lead picks while it is in flight', async () => {
+  const opts = [];
+  let resolve;
+  const v = await mount({ frameworkTeam: team('bmad'), onSendMessage: (_t, _a, o) => { opts.push(o); return new Promise((r) => { resolve = r; }); } });
+  await pickAndSendPending(v, 'fewer');
+  await type(v.host, 'fix the empty state');
+  assert.deepEqual(opts[0], { stepsPath: 'fewer' });
+  assert.equal(chipOf(v.host).textContent, 'BMad Method · Lead picks', 'reset while the send is in flight');
+  resolve(false);
+  await settle();
+  assert.equal(chipOf(v.host).textContent, 'BMad Method · Fewer steps', 'back after the send failed');
+  assert.match(chipOf(v.host).className, /kw-chip-info/);
+  assert.equal(chipOf(v.host).getAttribute('aria-label'), 'Steps: Fewer steps. BMad Method.');
+  v.done();
+});
+
+test('failed send: a send that works stays on Lead picks', async () => {
+  let resolve;
+  const v = await mount({ frameworkTeam: team('bmad'), onSendMessage: () => new Promise((r) => { resolve = r; }) });
+  await pickAndSendPending(v, 'all');
+  await type(v.host, 'build the whole thing');
+  resolve(true);
+  await settle();
+  assert.equal(chipOf(v.host).textContent, 'BMad Method · Lead picks');
+  v.done();
+});
+
+test('failed send: a newer pick made while it was in flight wins', async () => {
+  let resolve;
+  const v = await mount({ frameworkTeam: team('bmad'), onSendMessage: () => new Promise((r) => { resolve = r; }) });
+  await pickAndSendPending(v, 'fewer');
+  await type(v.host, 'fix the empty state');
+  await pickAndSendPending(v, 'all');
+  assert.equal(chipOf(v.host).textContent, 'BMad Method · All steps');
+  resolve(false);
+  await settle();
+  assert.equal(chipOf(v.host).textContent, 'BMad Method · All steps', 'the newer pick stays');
+  v.done();
+});
+
 test('phone: "Lead picks ▾" without the Framework name, 44 px hit area', () => {
   assert.match(chipSrc, /phone \? 'kws-hit h-8' : ''/);
   assert.match(chipSrc, /w-\[min\(358px,calc\(100vw-16px\)\)\]/);

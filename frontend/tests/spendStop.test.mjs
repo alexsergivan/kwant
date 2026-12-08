@@ -271,6 +271,21 @@ test('28f: a routine run the person said no to has a grey note; a denied or fail
   assert.deepEqual(m.routineRunNote({ status: 'error', error: said }), { text: said, quiet: false }, 'only an incomplete run');
 });
 
+test('keep-working P0: why a run was late or skipped shows in History, in grey', () => {
+  const late = 'Ran late: kwant wasn’t running at 9:00 (this computer was off or kwant was closed).';
+  assert.deepEqual(m.routineRunNote({ status: 'ok', error: null, note: late }), { text: late, quiet: true });
+  const asleep = 'Ran late: this computer was asleep at 9:00.';
+  assert.deepEqual(m.routineRunNote({ status: 'running', error: null, note: asleep }), { text: asleep, quiet: true });
+  const skip = "Skipped: kwant wasn't running at 9:00 (this computer was off or kwant was closed). More than 12 hours had passed, so it didn't run.";
+  assert.deepEqual(m.routineRunNote({ status: 'skipped', error: null, note: skip }), { text: skip, quiet: true });
+  // a late run that then failed keeps the failure's tone, with the reason it was late first
+  assert.deepEqual(m.routineRunNote({ status: 'error', error: 'boom', note: asleep }), { text: `${asleep} boom`, quiet: false });
+  // an empty or missing note (older servers) changes nothing
+  assert.equal(m.routineRunNote({ status: 'ok', error: null, note: '  ' }), null);
+  assert.equal(m.routineRunNote({ status: 'ok', error: null, note: null }), null);
+  assert.deepEqual(m.routineRunNote({ status: 'error', error: 'boom' }), { text: 'boom', quiet: false });
+});
+
 test('mission task lines for the stop', () => {
   const ev = (kind, detail, to_state = null) => ({ id: 1, task_id: 't', mission_id: null, kind, actor: 'kwant', actor_name: null, from_state: null, to_state, detail, created_at: '2026-11-07T00:00:00Z' });
   assert.equal(m.eventText(ev('skipped', { reason: 'spend_stopped', why: 'x' })), 'Skipped for now: today’s spending stop is on');
