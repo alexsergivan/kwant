@@ -140,12 +140,16 @@ async fn setup() -> Env {
         PermissionBroker::new(),
         LayaRouter::new(config.laya_url.clone()),
     );
+    // kwant's own tools stay off: no server listens for them here, and a turn that can't reach
+    // them leaves its own "didn't start" line (on CI), which isn't what these tests are about
+    state.db.set_setting("agent_tools", "off").await.unwrap();
     Env { app: create_router(state.clone()), state, _tmp: tmp }
 }
 
 impl Env {
-    /// A bot on a custom Anthropic-format account that points at `root`, in its own space.
-    async fn anthropic_bot(&self, root: &str) -> String {
+    /// A bot on a custom Anthropic-format account that points at `root`, in its own space:
+    /// `(bot id, space id)`.
+    async fn anthropic_bot(&self, root: &str) -> (String, String) {
         let (s, v) = call(&self.app, "POST", "/api/spaces", Some(json!({"name": "Empty", "icon": "🧪", "this_machine_enabled": false}))).await;
         assert_eq!(s, StatusCode::CREATED, "{v}");
         let space = v["id"].as_str().unwrap().to_string();
@@ -161,7 +165,7 @@ impl Env {
         )
         .await;
         assert_eq!(s, StatusCode::CREATED, "{v}");
-        self.bot(&format!("/api/kwants?space={space}"), "Haiku", "custom").await
+        (self.bot(&format!("/api/kwants?space={space}"), "Haiku", "custom").await, space)
     }
 
     /// A bot on this machine's claude CLI (the fake one on PATH).
@@ -219,9 +223,12 @@ impl Env {
         msgs.as_array().unwrap().iter().filter(|m| m["sender_role"] == "kwant").cloned().collect()
     }
 
-    /// The `stopped` asks in Needs you.
-    async fn stopped_asks(&self) -> Vec<Value> {
-        let (_, away) = call(&self.app, "GET", "/api/away", None).await;
+    /// The `stopped` asks in Needs you of `space` (None: the default space). Needs you is per
+    /// space, so a bot in its own space has its asks there.
+    async fn stopped_asks(&self, space: Option<&str>) -> Vec<Value> {
+        let uri = space.map_or("/api/away".to_string(), |s| format!("/api/away?space={s}"));
+        let (s, away) = call(&self.app, "GET", &uri, None).await;
+        assert_eq!(s, StatusCode::OK, "{away}");
         away["waiting"].as_array().unwrap().iter().filter(|i| i["kind"] == "stopped").cloned().collect()
     }
 }
@@ -241,21 +248,28 @@ fn streamed(events: &[RuntimeEvent]) -> String {
 }
 
 /// The one failed line an empty reply leaves: kwant's plain reason, Retry (meta kind
-/// `turn_failed`), and one ask in Needs you that points at it. Nothing blank is saved.
-async fn assert_failed_once(env: &Env, kwant_id: &str, name: &str) -> Value {
+/// `turn_failed`), and one ask in Needs you (of the bot's `space`) that points at it. Nothing
+/// blank is saved.
+async fn assert_failed_once(env: &Env, kwant_id: &str, space: Option<&str>, name: &str) -> Value {
     let saved = env.bot_messages(kwant_id).await;
     assert!(saved.iter().all(|m| !m["text"].as_str().unwrap_or("").trim().is_empty()), "a blank reply was saved: {saved:?}");
     assert_eq!(saved.len(), 1, "one line for the failed turn, nothing else: {saved:?}");
     let failed = &saved[0];
     assert_eq!(
         failed["text"],
-        format!("⚠️ [{name}] Couldn't finish this reply: its model returned an empty reply. Try again, or switch its model."),
+        format!("⚠️ [{name}] Couldn't finish this reply: its model returned an empty reply. If it keeps happening, switch its model."),
         "{failed}"
     );
     let m = meta(failed);
     assert_eq!(m["kind"], "turn_failed", "the chat offers Retry on it: {m}");
     assert_eq!(m["reason"], "empty_reply", "{m}");
-    let asks = env.stopped_asks().await;
+    // The ask is recorded right after the line: allow it a moment on a slow runner
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut asks = env.stopped_asks(space).await;
+    while asks.is_empty() && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        asks = env.stopped_asks(space).await;
+    }
     assert_eq!(asks.len(), 1, "{asks:?}");
     assert_eq!(asks[0]["message_id"], failed["id"]);
     failed.clone()
@@ -265,13 +279,13 @@ async fn assert_failed_once(env: &Env, kwant_id: &str, name: &str) -> Value {
 async fn an_anthropic_reply_with_no_text_ends_as_a_failed_turn_not_a_blank_message() {
     let env = setup().await;
     let root = all_thinking_server().await;
-    let kid = env.anthropic_bot(&root).await;
+    let (kid, space) = env.anthropic_bot(&root).await;
 
     let events = env.turn(&kid, "what's 2+2? answer in one word").await;
     let shown = streamed(&events);
     assert!(!shown.contains("No response content"), "no stand-in text is streamed: {shown:?}");
     assert!(shown.trim().is_empty(), "{shown:?}");
-    assert_failed_once(&env, &kid, "Haiku").await;
+    assert_failed_once(&env, &kid, Some(&space), "Haiku").await;
 }
 
 #[tokio::test]
@@ -279,7 +293,7 @@ async fn a_claude_cli_with_a_blank_result_ends_as_a_failed_turn_not_a_blank_mess
     let env = setup().await;
     let kid = env.claude_bot().await;
     env.turn(&kid, "please EMPTY_REPLY").await;
-    assert_failed_once(&env, &kid, "Clio").await;
+    assert_failed_once(&env, &kid, None, "Clio").await;
 }
 
 /// A reply with words is saved as before, with no failed line and nothing in Needs you.
@@ -292,5 +306,5 @@ async fn a_reply_with_words_is_saved_as_a_reply() {
     assert_eq!(saved.len(), 1, "{saved:?}");
     assert_eq!(saved[0]["text"], "answer ok");
     assert_ne!(meta(&saved[0])["kind"], "turn_failed");
-    assert!(env.stopped_asks().await.is_empty());
+    assert!(env.stopped_asks(None).await.is_empty());
 }
