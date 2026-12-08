@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## Unreleased
 
 ### Fixed
+- When the server is briefly unwell, the first load no longer crashes on a failed bot list or shows bots without their teams: the bot, channel and team lists are tried again a few times, and if the bots or teams still can't load, the Bots section says "Couldn't load bots" or "Couldn't load teams" with a Retry button instead of "No bots yet" (#1735)
 - When the bot browser is down, a routine it stopped is marked as stopped by the browser, and kwant says when the browser is back (#1849)
 
 ## [Mac 0.12.0] - 2026-12-07
