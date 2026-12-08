@@ -206,7 +206,8 @@ test('C1 Just made: names, no costs yet, the money line, the full join box and C
   assert.match(t, /Pocket app · Split costs/);
   assert.match(t, /Lisbon trip/);
   assert.match(t, /5 people · euros \(€\) · costs split equally/);
-  assert.match(t, /1 of 5 joined · Oleks, Ana, Ben, Kai, Zoe/);
+  assert.match(t, /1 of 5 joined · waiting for Ana, Ben, Kai, Zoe/);
+  assert.doesNotMatch(t, /waiting for Oleks/, 'the host seat counts as joined, so it is not waited for');
   assert.match(t, /No costs yet\. Anyone on the list can add one, even before everyone has joined\./);
   assert.ok(t.includes(m.SPLIT_MONEY_LINE));
   assert.ok(v.host.querySelector('[data-join="full"]'), 'the full join box');
@@ -219,6 +220,21 @@ test('C1 Just made: names, no costs yet, the money line, the full join box and C
   assert.equal(holos(v), 0);
   await click(button(v, 'Copy invite'));
   assert.match(clipboard.text, /^You're invited to split costs for Lisbon trip\. .*https:\/\/oleks-mac\.tail1234\.ts\.net\/p\/lisbon$/);
+});
+
+test('C1 joined line names only who is still to join: 3 of 5 joined · waiting for Kai, Zoe', async () => {
+  const split = structuredClone(m.SPLIT_VIEWS.made);
+  for (const mem of split.members) if (mem.name === 'Ana' || mem.name === 'Ben') mem.joined = true;
+  split.summary.joined = 3;
+  const read = readOf('made');
+  read.host_view.members = structuredClone(split.members);
+  read.summary.joined = 3;
+  box(read);
+  const v = await card('made', { ...m.splitBlock('made'), split: { ...split, join: m.SPLIT_JOIN } });
+  const t = v.host.querySelector('[data-split]').textContent;
+  assert.match(t, /3 of 5 joined · waiting for Kai, Zoe/);
+  const waiting = t.slice(t.indexOf('waiting for'), t.indexOf('waiting for') + 40);
+  for (const name of ['Oleks', 'Ana', 'Ben']) assert.ok(!waiting.includes(name), `${name} joined, so the line does not wait for them`);
 });
 
 test('C2 Trip on: counts, the last cost, my balance in ok, a compact join and Open my page first', async () => {
