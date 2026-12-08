@@ -674,10 +674,10 @@ pub fn pocket_json(s: &Snapshot) -> Value {
     out
 }
 
-/// What one viewer gets, the same over `state` and `ws`: `{api, version, pocket, me, view}`.
+/// What one viewer gets, the same over `state` and `ws`: `{api, version, seen, pocket, me, view}`.
 pub fn view_json(s: &Snapshot, viewer: &Viewer, now: DateTime<Utc>) -> Value {
     let Some(kit) = s.kit() else {
-        return json!({ "api": API_VERSION, "version": s.row.version, "pocket": pocket_json(s), "me": null, "view": null });
+        return with_seen(json!({ "api": API_VERSION, "version": s.row.version, "pocket": pocket_json(s), "me": null, "view": null }));
     };
     let ctx = KitCtx::new(&s.spec, &s.players, now);
     let me = viewer.player_id().and_then(|id| s.rows.iter().find(|r| r.id == id)).map(|r| {
@@ -701,14 +701,51 @@ pub fn view_json(s: &Snapshot, viewer: &Viewer, now: DateTime<Utc>) -> Value {
     if let (Some(app), Some(o)) = (s.app, view.as_object_mut()) {
         o.insert("app".into(), app_json(app, &s.spec));
     }
-    json!({
+    with_seen(json!({
         "api": API_VERSION,
         "version": s.row.version,
         "viewer": role,
         "pocket": pocket_json(s),
         "me": me,
         "view": view,
-    })
+    }))
+}
+
+/// Keys a view may carry that change with the clock alone, not with anything anyone did: the
+/// queue's `now`, a made timer's `seconds_left`, the quiz's `remaining_ms`. Each sits next to an
+/// absolute time the page counts from (`ends_at`, `deadline`), so the tag leaves them out.
+pub const SEEN_SKIPS: &[&str] = &["now", "seconds_left", "remaining_ms"];
+
+/// pa12 SE4: `seen`, an opaque tag of what this viewer sees: the first 16 hex of a SHA-256 over
+/// the state JSON without `version`, `seen` and [`SEEN_SKIPS`]. It stays the same while this
+/// viewer's view does, so another guest's private write (which bumps `version`) doesn't change
+/// it. `state?seen=` answers 204 on it, and the WebSocket sends a frame only when it changes.
+fn with_seen(mut out: Value) -> Value {
+    let tag = seen_tag(&out);
+    out["seen"] = json!(tag);
+    out
+}
+
+pub fn seen_tag(out: &Value) -> String {
+    use sha2::{Digest, Sha256};
+    fn strip(v: &mut Value) {
+        match v {
+            Value::Object(o) => {
+                o.retain(|k, _| !SEEN_SKIPS.contains(&k.as_str()));
+                o.values_mut().for_each(strip);
+            }
+            Value::Array(a) => a.iter_mut().for_each(strip),
+            _ => {}
+        }
+    }
+    let mut v = out.clone();
+    if let Some(o) = v.as_object_mut() {
+        o.remove("version");
+        o.remove("seen");
+        o.remove("type");
+    }
+    strip(&mut v);
+    Sha256::digest(v.to_string().as_bytes())[..8].iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// pa12 P1s (P1/impl.md "What the page reads"): `{version, custom, by?, from?}`, the same for
@@ -1381,14 +1418,40 @@ pub async fn notices_seen(state: &AppState, code: &str, player_id: &str) -> PRes
 
 /// A named action from a guest or the host, forwarded to the kit.
 pub async fn act(state: &AppState, code: &str, actor: &Viewer, name: &str, body: &Value) -> PResult<()> {
+    act_in(state, code, actor, name, body, HostLane::Counted).await
+}
+
+/// [`act`] for the server's own dry run (`pocket_make check`): its host actions skip the host's
+/// lane, since one run sends up to some 70 of them as fast as the machine goes, on a throwaway
+/// pocket nobody else can reach. Its guests' actions count as in [`act`].
+pub(crate) async fn act_for_check(state: &AppState, code: &str, actor: &Viewer, name: &str, body: &Value) -> PResult<()> {
+    act_in(state, code, actor, name, body, HostLane::Skipped).await
+}
+
+/// Whether a made pocket's host action takes from the host's lane.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HostLane {
+    Counted,
+    Skipped,
+}
+
+async fn act_in(state: &AppState, code: &str, actor: &Viewer, name: &str, body: &Value, host_lane: HostLane) -> PResult<()> {
     let lock = state.pocket.lock_for(code);
     let _g = lock.lock().await;
     let s = snapshot(state, code).await?.ok_or_else(PocketError::not_found)?;
     let kit = s.kit().ok_or_else(PocketError::not_found)?;
-    // pa12 L6: a made pocket also takes from one bucket for everyone (guests and the host), after
-    // the guest's own; same answer as the per-guest limit. Other kits keep only the per-guest one.
-    if kit.id() == kits::MADE_ID && !state.pocket.limits.pocket_action(code) {
-        return Err(PocketError::new(StatusCode::TOO_MANY_REQUESTS, "slow_down", limits::POCKET_BUSY));
+    // pa12 L6: a made pocket's guests also take from one bucket together, after each guest's own.
+    // made-host-lane (DS1): the host (its page, its link, the person's card) has a lane of its
+    // own, so 60 busy guests never take the host's Lock, Reveal or Next away. Same answer as the
+    // per-guest limit either way. Other kits keep only the per-guest one.
+    if kit.id() == kits::MADE_ID {
+        let ok = match actor {
+            Viewer::Host => host_lane == HostLane::Skipped || state.pocket.limits.host_action(code),
+            Viewer::Guest(_) | Viewer::BigScreen => state.pocket.limits.pocket_action(code),
+        };
+        if !ok {
+            return Err(PocketError::new(StatusCode::TOO_MANY_REQUESTS, "slow_down", limits::POCKET_BUSY));
+        }
     }
     let rules = effective_rules(kit, &s.spec);
     let allowed = match actor {

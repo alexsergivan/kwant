@@ -211,6 +211,14 @@ async fn se1_a_secret_shown_on_the_guest_screen_before_reveal_fails_the_check() 
     assert!(!err.contains(secret), "the report must not repeat the secret: {err}");
 }
 
+// pa12 R2 should-fix #3 (SE3): a 2-character secret shown as a whole word fails it too.
+#[tokio::test]
+async fn se3_a_two_character_secret_shown_on_the_guest_screen_fails_the_check() {
+    let Some(_chrome) = chrome_or_skip() else { return };
+    let err = check_fails(leaky_spec("42"), phone_with("<p id=\"x\">42</p>", ""), None).await;
+    assert!(err.contains("showed a secret on its own screen before the reveal"), "{err}");
+}
+
 #[tokio::test]
 async fn a_security_policy_break_fails_the_check() {
     let Some(_chrome) = chrome_or_skip() else { return };
