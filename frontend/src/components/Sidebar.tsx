@@ -8,7 +8,7 @@ import { playSfx } from '../audio/chiptune';
 import { badgeText } from '../away';
 import { canRunNow, engineTip, isUsable, pinnedCantRun, type RunsOn } from '../engines';
 import { statusOf, type BotStatus } from '../botStatus';
-import { rowLabelText, rowStatus, statusLineText } from '../statusLine';
+import { listRowAttention, rowLabelText, rowStatus, statusLineText } from '../statusLine';
 import { StatusLine } from './StatusLine';
 import { EnginesApi, useEngines } from '../useEngines';
 import { claudeNeedsSignIn } from '../claudeLogin';
@@ -21,6 +21,7 @@ import { approvalsOff } from '../approvalMode';
 import { teamChannelOf } from '../teamChannel';
 import { layaRoutes } from '../channels';
 import { PhoneAppTip } from './PhoneAppTip';
+import { useMoreBelow } from './ScrollRow';
 import { trapFocusTarget } from '../imports';
 import { type AttentionRow, type NeedsYouRow, PINNED_RANK, NEEDS_YOU_LABEL, workingIds, directIds, rollupLabel } from '../chatsTab';
 import { askAction, askKind, askLine, isAsk } from '../askHere';
@@ -411,6 +412,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   // Cancel, Escape or Remove: focus goes back to the member's ✕ (or ⋯ on phones), or to the bot's
   // row when it has left the team.
   const asideRef = React.useRef<HTMLElement>(null);
+  const listRef = React.useRef<HTMLDivElement>(null);
+  useMoreBelow(listRef);
   const memberReturn = React.useRef<{ team: string; kwant: string } | null>(null);
   const closeMemberMenu = () => {
     if (memberMenu) memberReturn.current = { team: memberMenu.team?.id ?? 'none', kwant: memberMenu.kwant.id };
@@ -584,7 +587,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const botRow = (k: Kwant, team?: Team, chat?: { needs?: NeedsYouRow; att?: AttentionRow<Kwant> }, pin?: { att: AttentionRow<Kwant>; alsoIn?: string }) => {
     // Phones never light a row: the list is a launcher, and coming back to it shows no stale selection
     const active = !phone && onChat && !isChannel && selectedId === k.id;
-    const listAtt = !pin && !chat ? attOf.get(k.id) : undefined;
+    // A working bot's list row says Working, like its chat header; its review stays in the Inbox and the team's count (statusLine.ts listRowAttention)
+    const listAtt = !pin && !chat ? listRowAttention(attOf.get(k.id), busyKwants[k.id]) : undefined;
     const att = pin?.att ?? chat?.att ?? listAtt;
     // One bot can be in two teams, so its row (and tooltip) is keyed by both
     const rowKey = `${pin ? 'pin' : chat ? 'chat' : team?.id ?? 'none'}:${k.id}`;
@@ -1173,7 +1177,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
       </div>
 
-      <div className={`flex-1 overflow-y-auto p-2 space-y-4 ${pipPad && phone ? 'pb-[64px]' : ''}`}>
+      {/* #1801: fades at the bottom while more is below (Channels under the fold) */}
+      <div ref={listRef} className={`kw-fade-bottom flex-1 overflow-y-auto p-2 space-y-4 ${pipPad && phone ? 'pb-[64px]' : ''}`} data-sidebar-list>
         {showChats && (
         <div className="space-y-0.5" data-utility-rows>
           <button type="button" onClick={onOpenSearch} className={navRow(false)} data-search-row>
@@ -1397,9 +1402,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </section>
         )}
 
-        {/* Desktop: a one-time tip; Settings › All spaces keeps "Use kwant bots on your phone" for later */}
-        {section === 'all' && onOpenPhoneApp && <PhoneAppTip className={navRow(false)} onOpen={onOpenPhoneApp} />}
       </div>
+
+      {/* Desktop: a one-time tip; Settings › All spaces keeps "Use kwant bots on your phone" for later.
+          #1801: in its own slot above Pip, out of the scroll area, so it is never cut off or scrolled under the nook. */}
+      {section === 'all' && onOpenPhoneApp && <PhoneAppTip slot="mx-2 mt-2 shrink-0" className={navRow(false)} onOpen={onOpenPhoneApp} />}
 
       {nook}
 
