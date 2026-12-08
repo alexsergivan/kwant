@@ -8,7 +8,7 @@ import { playSfx } from '../audio/chiptune';
 import { badgeText } from '../away';
 import { canRunNow, engineTip, isUsable, pinnedCantRun, type RunsOn } from '../engines';
 import { statusOf, type BotStatus } from '../botStatus';
-import { rowLabelText, rowStatus, statusLineText } from '../statusLine';
+import { listRowAttention, rowLabelText, rowStatus, statusLineText } from '../statusLine';
 import { StatusLine } from './StatusLine';
 import { EnginesApi, useEngines } from '../useEngines';
 import { claudeNeedsSignIn } from '../claudeLogin';
@@ -528,7 +528,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const botRow = (k: Kwant, team?: Team, chat?: { needs?: NeedsYouRow; att?: AttentionRow<Kwant> }, pin?: { att: AttentionRow<Kwant>; alsoIn?: string }) => {
     // Phones never light a row: the list is a launcher, and coming back to it shows no stale selection
     const active = !phone && onChat && !isChannel && selectedId === k.id;
-    const listAtt = !pin && !chat ? attOf.get(k.id) : undefined;
+    // A working bot's list row says Working, like its chat header; its review stays in the Inbox and the team's count (statusLine.ts listRowAttention)
+    const listAtt = !pin && !chat ? listRowAttention(attOf.get(k.id), busyKwants[k.id]) : undefined;
     const att = pin?.att ?? chat?.att ?? listAtt;
     // One bot can be in two teams, so its row (and tooltip) is keyed by both
     const rowKey = `${pin ? 'pin' : chat ? 'chat' : team?.id ?? 'none'}:${k.id}`;
