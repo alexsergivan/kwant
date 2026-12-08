@@ -146,9 +146,11 @@ export function applyAppearance(a: Appearance = readAppearance(), env: Appearanc
 
 const listeners = new Set<(a: Appearance) => void>();
 
-export function saveAppearance(next: Appearance): void {
+export function saveAppearance(next: Appearance, opts: { themePicked?: boolean } = {}): void {
   // Picking a theme ends this tab's ?theme= override (Mira design-check S-1): the pick is what the person sees now.
-  if (next.theme !== readAppearance().theme) {
+  // themePicked: the Theme row's pick, even of the theme already saved (theme-repick-ends-override). Other saves (text
+  // size, switches) keep the override unless they change the theme.
+  if (opts.themePicked || next.theme !== readAppearance().theme) {
     try {
       sessionStorage.removeItem(THEME_OVERRIDE_KEY);
     } catch {
