@@ -1135,6 +1135,33 @@ async fn a_blocked_bot_is_shown_until_the_person_writes_again() {
     wait_for("cleared", || async { status(&env).await.get("error").is_none() }).await;
 }
 
+// Only the paired person writing again clears "blocked": a stranger's message (counted, never
+// answered) or tap leaves it, so the card doesn't flicker off while the person is still blocked
+#[tokio::test]
+async fn a_strangers_message_does_not_clear_a_blocked_warning() {
+    let env = setup().await;
+    let tg = mock_telegram::shared();
+    let bot = paired(&env, tg, 57).await;
+    tg.fault(&bot, "sendMessage", 403, 1);
+    let (s, v) = call(&env.app, "POST", &format!("{BASE}/test"), None).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{v}");
+    wait_for("blocked", || async { status(&env).await["error"] == "blocked" }).await;
+    // The poll that was waiting when "blocked" was stored read the link before it, so its clear
+    // check can't see "blocked". Two more polls back means the one that gets the stranger's message
+    // read the link after it, and its clear check really looks at that message
+    let polls = tg.calls_of(&bot, "getUpdates").len();
+    wait_for("polls that see blocked", || async { tg.calls_of(&bot, "getUpdates").len() > polls + 1 }).await;
+    let before = status(&env).await["strangers"].as_i64().unwrap();
+    tg.text(&bot, &STRANGER, "hello");
+    wait_for("the stranger counted", || async { status(&env).await["strangers"].as_i64().unwrap() > before }).await;
+    let after = tg.calls_of(&bot, "getUpdates").len();
+    wait_for("a later poll", || async { tg.calls_of(&bot, "getUpdates").len() > after }).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(status(&env).await["error"], "blocked", "a stranger's message doesn't clear it");
+    tg.text(&bot, &PERSON, "/start");
+    wait_for("cleared", || async { status(&env).await.get("error").is_none() }).await;
+}
+
 // "Blocked" is about the paired person's chat: once they unpair, a "Not paired" card never says it,
 // also when Unpair's edit of a card already in the chat gets Telegram's 403 afterwards
 #[tokio::test]
