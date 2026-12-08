@@ -8,12 +8,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.12.0] - 2026-12-07
+
+kwant 0.12.0: smaller changes and fixes.
+
+### Changed
+- An MCP server's "Give up after" time can now be up to 30 minutes (was 10), for tools that take long to finish (#1660)
+
 ### Fixed
-- The bot browser now closes pages and contexts an earlier kwant process left open in a shared browser sidecar, so they don't pile up across restarts; a browser kwant can't reach tells the bot kwant is bringing its own browser back rather than asking anyone to fix Docker or the host; and pressing Restart now re-dials even when cleaning up the old session fails
-- The VM browser container now restarts itself when Chromium and its 9222 bridge are both still up but a fork is silently refused by the container's pids cap (the zygote unable to start a new tab's renderer), instead of staying "Up" and unreachable to new pages until someone restarts it by hand
-- The browser status/screenshot/restart endpoints Oleks's own screen reads now show the calm "this browser stopped answering" text when the browser is unreachable, instead of the wording meant for a bot ("retry this step... or end your turn"); on a Mac running locally, that text instead stays whatever Chrome setup actually failed with
-- The 60s orphan-page sweep no longer closes a sign-in popup (or a popup of a popup) opened from a page kwant is still using
-- A VM sidecar's Chromium restart no longer signs bots back out of sites, like RSS.com, whose sign-in lives in a session cookie
+- Pip: "what's new in v0.10.5" now answers for 0.10.5. A "v" before a version number used to make Pip answer about the version you're running (#1692)
+- Dev mode: a semgrep finding no longer holds a push. Semgrep was always meant to be optional, as its check row says (#1699)
+- Appearance: after opening a link with ?theme=, clicking your own theme in Settings now switches the tab back (#1710)
+- Pocket: a split names who's still to join; a ticket you removed no longer comes back on the queue card (#1654)
+
+### Security
+- A pocket app's guest page no longer shows when another guest did something only they can see, such as a private answer: its updates now come only when something on its own screen changed (#1641)
 
 ## [Mac 0.11.2] - 2026-12-06
 
