@@ -2660,6 +2660,13 @@ pub(super) async fn turn_once(
         silent_failure: !stop_asks(scope, &opts),
         reply: None,
     };
+    // browser-outage-cause: a routine run's turn (its first, a busy retry or its continuation)
+    // counts its browser calls toward the run's cause until it ends (see [`super::browser_down`])
+    let _browser_down = opts
+        .extra_meta
+        .as_ref()
+        .and_then(|meta| meta[super::scheduler::ROUTINE_RUN_KEY].as_str())
+        .map(|run_id| super::browser_down::watch(&tag.turn_id, run_id));
     // After the guard, which clears it however the turn ends
     if let Some(source) = opts.source.clone() {
         turns.note_source(&tag.turn_id, source);
@@ -6672,18 +6679,28 @@ pub async fn open_page_steady(
     let started = std::time::Instant::now();
     let window = state.job_pages.retry_window();
     let mut attempt = 0;
+    // browser-outage-cause: a flip between down and back is said to the page's team
+    let was_down = state.browser_service.down_since().is_some();
+    let team = super::browser_pages::page_team(key).to_string();
     loop {
         let refusal = match open_page(state, key, wait).await {
             Ok(ctrl) => {
                 if attempt > 0 {
                     tracing::info!(page = %key, attempt, "the browser answered again");
                 }
+                // An open page that was checked is an answer too (it never asked the service); one
+                // that isn't checked before it is handed out proves nothing
+                if ctrl.is_managed_session() {
+                    state.browser_service.note_answer(Ok(()));
+                }
+                super::browser_down::say_if_changed(state, &team, was_down);
                 return Ok(ctrl);
             }
             Err(refusal) => refusal,
         };
         let delay = super::browser_pages::retry_delay(attempt);
         if refusal != PageRefusal::Busy || !super::browser_pages::keep_retrying(started.elapsed(), delay, window) {
+            super::browser_down::say_if_changed(state, &team, was_down);
             return Err(refusal);
         }
         if attempt == 0 {
@@ -6834,6 +6851,7 @@ async fn controller_for(
             controllers.insert(team_id.to_string(), ctrl.clone());
             let _ = state.event_sender.send(RuntimeEvent::SandboxStatusChanged {
                 team_id: team, container_name: "browser-service".into(), is_running: true,
+                down_since: state.browser_service.down_since().map(super::away::rfc3339),
             });
             Ok(ctrl)
         }
@@ -6885,7 +6903,10 @@ pub async fn get_sandbox_status(
     let team = super::browser_pages::page_team(&team_id).to_string();
     // a key that names no sandbox target never reaches the browser
     let known = resolve_sandbox_target_info(&state, &team).await.is_some();
+    let was_down = state.browser_service.down_since().is_some();
     let health = if known { Some(state.browser_service.ping().await) } else { None };
+    // browser-outage-cause: a flip between down and back is said to the team's views
+    super::browser_down::say_if_changed(&state, &team, was_down);
     let running = matches!(health, Some(Ok(())));
     let busy = matches!(&health, Some(Err(e)) if crate::sandbox::outage(e) == crate::sandbox::Outage::Busy);
     let page_open = known && state.browser_service.has_page(&team_id).await;
@@ -6893,7 +6914,9 @@ pub async fn get_sandbox_status(
     // a busy browser is still there (overloaded, not gone): running, but not answering
     let mut body = json!({"team_id":team_id,"is_running":running || busy,"responding":running,
         "container_name":"browser-service","page_open":page_open,
-        "execution_running":execution.is_some_and(|s| s.is_running)});
+        "execution_running":execution.is_some_and(|s| s.is_running),
+        // browser-outage-cause: since when nothing answers at the browser's address, else null
+        "down_since":state.browser_service.down_since().map(super::away::rfc3339)});
     if busy {
         body["error"] = json!(crate::sandbox::service::BROWSER_BUSY);
         body["code"] = json!(crate::sandbox::service::BROWSER_BUSY_CODE);
@@ -6993,6 +7016,7 @@ pub async fn restart_sandbox(
     let running = get_or_create_browser_controller(&state, &team_id).await.is_some();
     let _ = state.event_sender.send(RuntimeEvent::SandboxStatusChanged {
         team_id: team_id.clone(), container_name: format!("browser-service-{}", team_id), is_running: running,
+        down_since: state.browser_service.down_since().map(super::away::rfc3339),
     });
     Ok(Json(json!({"status":if running {"restarted"} else {"stopped"},"team_id":team_id,"is_running":running,
         "error":if running {None} else {Some(state.browser_service.unavailable_reason())} })))
