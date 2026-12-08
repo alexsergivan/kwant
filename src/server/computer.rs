@@ -34,6 +34,7 @@ pub async fn apply_mode(state: &AppState) -> ComputerMode {
                     team_id,
                     container_name: "browser-service".into(),
                     is_running: false,
+                    down_since: state.browser_service.down_since().map(super::away::rfc3339),
                 });
             }
         }
@@ -237,6 +238,7 @@ async fn switch_window(state: &AppState, visible: bool) -> Result<(), crate::san
             team_id,
             container_name: "browser-service".into(),
             is_running: false,
+            down_since: state.browser_service.down_since().map(super::away::rfc3339),
         });
     }
     Ok(())
