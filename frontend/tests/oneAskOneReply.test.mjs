@@ -3,6 +3,7 @@
 // reply instead of showing as a second answer; F3 a "[check]" mark is drawn as a small "Guess · check this" chip.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import { loadBundled } from './bundle.mjs';
 
 globalThis.localStorage ??= { getItem: () => null, setItem: () => {}, removeItem: () => {} };
@@ -12,7 +13,7 @@ const ui = await loadBundled(`
   import { renderToStaticMarkup } from 'react-dom/server.browser';
   import { ChatView } from './src/components/ChatView';
   import { MarkdownRenderer } from './src/components/MarkdownRenderer';
-  export { workingRows, showsGroup, foldContinuations, continuationOf, splitGuess, GUESS_TITLE } from './src/workingGroup';
+  export { workingRows, showsGroup, foldContinuations, continuationOf, splitGuess, GUESS_TITLE, stopTurnRequest, cancelTurn, stopAllTargets } from './src/workingGroup';
   export const chat = (props) => renderToStaticMarkup(React.createElement(ChatView, props));
   export const md = (content) => renderToStaticMarkup(React.createElement(MarkdownRenderer, { content }));
 `);
@@ -88,6 +89,34 @@ test('F1: more than four rows show four and "Show 1 more"', () => {
   const html = ui.chat(props({ isStreaming: true, working: ui.workingRows(five, {}, CTX, { nameOf }) }));
   assert.equal(count(html, /data-working-row="/g), 4);
   assert.match(html, /Show 1 more/);
+});
+
+test('F1 Stop: a row\'s Stop posts exactly {turn_id} to /api/chat/cancel, and a failed stop throws', async () => {
+  const req = ui.stopTurnRequest('t2');
+  assert.equal(req.url, '/api/chat/cancel');
+  assert.equal(req.init.method, 'POST');
+  assert.deepEqual(JSON.parse(req.init.body), { turn_id: 't2' });
+  const sent = [];
+  await ui.cancelTurn('t2', async (url, init) => { sent.push([url, init.body]); return { ok: true, status: 200 }; });
+  assert.deepEqual(sent, [['/api/chat/cancel', '{"turn_id":"t2"}']]);
+  await assert.rejects(ui.cancelTurn('t3', async () => ({ ok: false, status: 500 })), /HTTP 500/);
+});
+
+test('F1 Stop all: stops every listed row once, skipping rows already stopping', () => {
+  const rows = ui.workingRows(three, {}, CTX, { nameOf });
+  assert.deepEqual(ui.stopAllTargets(rows).map((r) => r.turnId), ['t1', 't2', 't3']);
+  assert.deepEqual(ui.stopAllTargets(rows, new Set(['t2'])).map((r) => r.turnId), ['t1', 't3']);
+});
+
+test('F1 Stop: App wires a row\'s Stop and Stop all through cancelTurn and stopAllTargets, and says a failure once', () => {
+  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  const body = app.slice(app.indexOf('const stopTurn = async'), app.indexOf('const stopRunning'));
+  assert.match(body, /await cancelTurn\(row\.turnId,/);
+  assert.match(body, /stopAllTargets\(workingHere, stoppingTurns\)/);
+  assert.equal(count(body, /pushToast\(/g), 1);
+  assert.match(body, /pushToast\(`Couldn't stop \$\{row\.name\}`/);
+  assert.match(app, /onStopTurn=\{stopTurn\}/);
+  assert.match(app, /onStopAll=\{stopAllHere\}/);
 });
 
 test("F1: the row quotes the person's ask that named the bot, and nothing when no message did", () => {
