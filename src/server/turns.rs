@@ -133,6 +133,9 @@ struct Meter {
 pub struct TurnRegistry {
     inner: Arc<Mutex<Inner>>,
     pub limiter: Limiter,
+    /// keep-working-while-away P0: every job holds this computer awake (macOS) until it ends.
+    /// The same holder as pocket apps' ([`Self::with_awake`]).
+    pub awake: crate::pocket::tunnel::KeepAwake,
 }
 
 impl Default for TurnRegistry {
@@ -146,6 +149,7 @@ pub struct JobGuard {
     registry: TurnRegistry,
     pub id: String,
     pub token: CancellationToken,
+    _awake: crate::pocket::tunnel::AwakeHold,
 }
 
 impl Drop for JobGuard {
@@ -156,7 +160,13 @@ impl Drop for JobGuard {
 
 impl TurnRegistry {
     pub fn new(per_agent: usize, global: usize) -> Self {
-        Self { inner: Default::default(), limiter: Limiter::new(per_agent, global) }
+        Self { inner: Default::default(), limiter: Limiter::new(per_agent, global), awake: Default::default() }
+    }
+
+    /// The registry with `awake` as its keep-awake holder (pocket apps' own, so one caffeinate).
+    pub fn with_awake(mut self, awake: crate::pocket::tunnel::KeepAwake) -> Self {
+        self.awake = awake;
+        self
     }
 
     /// Registers a job under `keys`; empty keys are skipped.
@@ -170,7 +180,7 @@ impl TurnRegistry {
         let mut keys: Vec<String> = keys.into_iter().map(Into::into).filter(|k: &String| !k.is_empty()).collect();
         keys.push(id.clone());
         self.lock().jobs.insert(id.clone(), Job { keys, token: token.clone(), fresh_tokens: 0, decided: false, lost: false });
-        JobGuard { registry: self.clone(), id, token }
+        JobGuard { registry: self.clone(), id, token, _awake: self.awake.hold() }
     }
 
     /// Adds keys to a running job (e.g. a delegation id once it exists).
@@ -1047,6 +1057,21 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn every_job_keeps_the_computer_awake_until_it_ends() {
+        let pocket_awake = crate::pocket::tunnel::KeepAwake::default();
+        let reg = TurnRegistry::default().with_awake(pocket_awake.clone());
+        assert!(!pocket_awake.wanted());
+        let turn = reg.start_job(["chat"]);
+        let hand_off = reg.clone().start_job(["delegation"]);
+        assert!(pocket_awake.wanted(), "the registry and pocket apps share one holder");
+        assert_eq!(reg.awake.work_holds(), 2);
+        drop(turn);
+        assert!(pocket_awake.wanted(), "the hand-off still works");
+        drop(hand_off);
+        assert!(!pocket_awake.wanted(), "let go once the last job ended");
+    }
 
     #[test]
     fn cancel_by_key_hits_every_job_with_it_and_only_those() {
