@@ -1051,19 +1051,23 @@
     "id": "routine-away",
     "kind": "howto",
     "title": "Routines while you're away",
-    "summary": "Yes. A routine runs on its schedule while kwant is running, even with the app closed in your browser, and posts in its chat. What happened while you were away waits in Inbox. Archiving a space pauses its routines.",
+    "summary": "Yes, while kwant is running, even with the app closed in your browser. If the computer was off or asleep, a routine missed in the last 12 hours runs once when it's back; its History says why. A Mac stays awake while bots work, but closing the lid sleeps it.",
     "path": [
       "Settings",
       "This space",
       "Routines"
     ],
     "screen_id": "settings/routines",
-    "url": "https://kwant.si/docs/routines#routines",
+    "url": "https://kwant.si/docs/routines#missed",
     "keywords": [
       "routine while i'm away",
       "run while i'm away",
       "routine while away",
-      "runs when i'm away"
+      "runs when i'm away",
+      "missed routine",
+      "routine ran late",
+      "computer was off",
+      "mac asleep"
     ]
   },
   {
