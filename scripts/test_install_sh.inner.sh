@@ -145,6 +145,28 @@ check "doesn't say updated" sh -c '! grep -q "(updated from" /tmp/out'
 check "the hand-started kwnt still answers" health
 stop_all
 
+echo "- HTTPS by itself: a domain from an earlier install's kwnt.env, and curl | sh never asks"
+printf 'KWNT_DOMAIN=kwant.example.com\n' >"$home/.kwnt/kwnt.env"
+chown tester "$home/.kwnt/kwnt.env"
+rm -f "$home/.kwnt/kwnt.pid"
+# Test ports instead of 80/443 (no setcap in a container), and a certificate service that isn't there
+su tester -c "cd && cat /t/install.sh | env PATH='/usr/local/bin:/usr/bin:/bin' \
+  KWNT_INSTALL_BASE_URL=http://127.0.0.1:18080/good KWNT_INSTALL_SETUP_FLAGS=--dry-run \
+  KWNT_LAYA_MANAGED=0 KWNT_PORT=18799 KWNT_HTTP_PORT=18880 KWNT_HTTPS_PORT=18443 \
+  KWNT_ACME_DIRECTORY=https://127.0.0.1:9/directory sh" >/tmp/out 2>&1
+check "no domain question without a terminal" sh -c '! grep -q "Your domain for HTTPS" /tmp/out'
+check "it names the domain" grep -qx "kwant will serve https://kwant.example.com itself, with a free Let's Encrypt certificate." /tmp/out
+check "it prints the setcap command for this kwnt" grep -qx "  sudo setcap cap_net_bind_service=+ep $home/.local/bin/kwnt" /tmp/out
+check "/api/health answers on the local port" health
+curl -sS --max-time 3 -o /tmp/waiting http://127.0.0.1:18880/some/page 2>/dev/null || true
+check "port 80 says it is getting its certificate" grep -q '^kwant is getting its certificate for kwant.example.com: ' /tmp/waiting
+check "the link is on the domain" grep -Eq '^  https://kwant\.example\.com:18443/#kwnt_token=[A-Za-z0-9._-]{16,}$' /tmp/out
+check "kwnt.env is unchanged" [ "$(cat "$home/.kwnt/kwnt.env")" = "KWNT_DOMAIN=kwant.example.com" ]
+check "the reboot line keeps the domain" grep -q "start it again with: KWNT_DOMAIN=kwant.example.com nohup" /tmp/out
+stop_all
+rm -f "$home/.kwnt/kwnt.env" "$home/.kwnt/kwnt.pid"
+rm -rf "$home/.kwnt/tls"
+
 echo "- with a systemd user session: a service, and the linger command when it needs admin"
 mkdir -p /tmp/stubs
 # systemctl and loginctl stand-ins: the user manager "runs" ExecStart in the background
@@ -194,6 +216,6 @@ kill "$(cat "$home/unit.pid")" 2>/dev/null || true
 echo "- never sudo"
 check "sudo was never called" [ ! -e /tmp/sudo-called ]
 # Every line that says sudo is a comment or text it prints, never a command it runs
-check "install.sh runs no sudo" sh -c "! grep -n sudo /t/install.sh | grep -Ev '^[0-9]+: *#|linger_cmd=\"sudo |# Never uses sudo'"
+check "install.sh runs no sudo" sh -c "! grep -n sudo /t/install.sh | grep -Ev '^[0-9]+: *#|linger_cmd=\"sudo |setcap_cmd=\"sudo |# Never uses sudo'"
 
 echo "PASS: $pass checks"
