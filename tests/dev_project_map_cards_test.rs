@@ -308,7 +308,7 @@ async fn a_landed_arrow_writes_one_applied_update_and_undo_puts_the_map_back() {
     let bearer = turn_token(&w.state, &w.lead).await;
     assert_eq!(call(&w.app, "POST", &undo, Some(&bearer)).await.0, StatusCode::FORBIDDEN);
     assert_eq!(w.map().await["updates"][0]["undone"], json!(false));
-    assert_eq!(call(&w.app, "POST", &uri(&format!("dev/map/updates/{id}/undo")), None).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(call(&w.app, "POST", &uri(&format!("dev/map/updates/{id}/undo?repo=nobody%2Felse")), None).await.0, StatusCode::NOT_FOUND);
     assert_eq!(call(&w.app, "POST", &uri(&format!("dev/map/updates/mu_nothing/undo{}", w.q)), None).await.0, StatusCode::NOT_FOUND);
     events(&mut rx);
 
@@ -322,8 +322,9 @@ async fn a_landed_arrow_writes_one_applied_update_and_undo_puts_the_map_back() {
     let card: Value = serde_json::from_str(&w.state.db.dev_card(&row.id).await.unwrap().unwrap().card.unwrap()).unwrap();
     assert_eq!(card["touched"]["map_update"]["undone"], json!(true));
     assert_eq!(events(&mut rx), vec![(w.card_id(), "map".into(), "ready".into()), (row.id.clone(), "landed".into(), READY.into())]);
-    // A second Undo answers the same map and changes nothing
-    let (status, again) = call(&w.app, "POST", &undo, None).await;
+    // A second Undo answers the same map and changes nothing; with no `?repo=` it is the space's
+    // only repo, as on the other Map routes (#1632)
+    let (status, again) = call(&w.app, "POST", &uri(&format!("dev/map/updates/{id}/undo")), None).await;
     assert_eq!((status, &again), (StatusCode::OK, &body));
 }
 
