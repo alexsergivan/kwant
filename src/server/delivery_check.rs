@@ -1053,11 +1053,17 @@ pub fn edited_in(activity: Option<&Value>) -> bool {
             return true;
         }
         if crate::drivers::activity::is_shell_tool(tool) {
-            // The whole command, else the step's title ("Running `git status`")
+            use crate::drivers::activity::{MAX_DETAIL, MAX_TITLE};
+            // The whole command, else the step's title ("Running `git status`"). A command cut
+            // short counts as an edit: a write can hide past the cut behind a read-only start.
             let command = match s["detail"].as_str().filter(|d| !d.trim().is_empty()) {
+                Some(detail) if was_cut(detail, MAX_DETAIL) => return true,
                 Some(detail) => detail,
                 None => {
                     let title = s["title"].as_str().unwrap_or("");
+                    if was_cut(title, MAX_TITLE) {
+                        return true;
+                    }
                     title.strip_prefix("Running ").unwrap_or(title).trim().trim_matches('`')
                 }
             };
@@ -1068,6 +1074,12 @@ pub fn edited_in(activity: Option<&Value>) -> bool {
         CHANGE_TOOL_PHRASES.iter().any(|p| bare.contains(p)) || bare.split(['_', '-']).any(|w| CHANGE_TOOL_WORDS.contains(&w))
     });
     edited || pushed_in(activity)
+}
+
+/// The step log cuts a long detail or title to `max` characters ending in `…`
+/// (`drivers::activity::cut`): what was cut off can't be read.
+fn was_cut(text: &str, max: usize) -> bool {
+    text.ends_with('…') && text.chars().count() >= max
 }
 
 /// Words in a tool's name (split at `_` and `-`) that say it changes a repository or a file
@@ -1222,6 +1234,18 @@ pub fn apply(reply: String, v: &Verdict, bot: &str) -> String {
     }
     reply
 }
+
+/// one-ask-one-reply (#1809): why a continuation runs, as one plain sentence for the chat (its
+/// reply's `meta.continue_reason`): the label without its "Automatic continuation (once): "
+/// prefix, capitalized, with no trailing period.
+pub fn continue_reason(label: &str) -> String {
+    let reason = label.strip_prefix(CONTINUATION_PREFIX).unwrap_or(label).trim().trim_end_matches('.');
+    let mut chars = reason.chars();
+    chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
+}
+
+/// How every continuation label starts.
+const CONTINUATION_PREFIX: &str = "Automatic continuation (once): ";
 
 /// 27e: what the continuation after `missing` is labelled with (the reply's reasoning line).
 pub fn continuation_label(missing: &[Missing]) -> &'static str {
@@ -1473,6 +1497,43 @@ mod tests {
         // A shell step with no detail is read from its title
         assert!(!steps(json!([{"kind": "tool", "tool": "Bash", "status": "ok", "title": "Running `git status`"}])));
         assert!(steps(json!([{"kind": "tool", "tool": "Bash", "status": "done", "title": "git commit -m x"}])));
+    }
+
+    /// one-ask-one-reply (Ada's review): a shell command the step log cut short counts as an
+    /// edit, so a read-only start can't hide a write past the cut. One that fits is still read.
+    #[test]
+    fn a_cut_shell_command_counts_as_an_edit() {
+        use crate::drivers::activity::{MAX_DETAIL, MAX_TITLE};
+        let bash = |detail: Option<String>, title: String| {
+            let mut s = json!({"kind": "tool", "tool": "Bash", "status": "ok", "title": title});
+            if let Some(d) = detail {
+                s["detail"] = json!(d);
+            }
+            edited_in(Some(&json!({ "steps": [s] })))
+        };
+        // As the step log saves it: the first MAX_DETAIL - 1 characters and "…"
+        let reads = format!("cat {} ", "src/a.rs ".repeat(80));
+        let cut = format!("{}…", reads.chars().take(MAX_DETAIL - 1).collect::<String>());
+        assert!(shell_only_reads(&reads) && cut.chars().count() == MAX_DETAIL);
+        assert!(bash(Some(cut), "Running `cat`".into()), "the rest of the command is unknown");
+        // A command that fits isn't cut, even one ending in "…"
+        assert!(!bash(Some("cat src/a.rs".into()), "Running `cat src/a.rs`".into()));
+        assert!(!bash(Some("echo Working…".into()), "Running `echo Working…`".into()));
+        // The title fallback, cut the same way at MAX_TITLE
+        let title = format!("Running `{}…", "ls ".repeat(MAX_TITLE).chars().take(MAX_TITLE - 10).collect::<String>());
+        assert!(title.chars().count() == MAX_TITLE && bash(None, title));
+    }
+
+    /// one-ask-one-reply (#1809): each continuation label's reason, as the chat shows it.
+    #[test]
+    fn a_continuation_reason_is_its_label_as_a_sentence() {
+        let reason = |missing: &[Missing]| continue_reason(continuation_label(missing));
+        assert_eq!(reason(&[Missing::FollowThrough]), "The last step failed and the reply ended on a plan that didn't run");
+        assert_eq!(reason(&[Missing::HomeChange]), "A Home Assistant step the reply needed didn't run or didn't work");
+        assert_eq!(reason(&[Missing::Link]), "The reply was missing what the person expected");
+        assert_eq!(continue_reason("Automatic continuation (once): the last turn ran out of model calls."), "The last turn ran out of model calls");
+        assert_eq!(continue_reason("already a sentence"), "Already a sentence");
+        assert_eq!(continue_reason(""), "");
     }
 
     #[test]

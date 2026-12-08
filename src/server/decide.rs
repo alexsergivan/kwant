@@ -798,11 +798,12 @@ pub(super) async fn decide(scope: &TurnScope, kwant: &Kwant, mut held: Held) -> 
     if let Some(agent_turn) = held.meta.as_ref().map(|m| &m["agent_turn_id"]).filter(|t| !t.is_null()) {
         extra["agent_turn_id"] = agent_turn.clone();
     }
-    // ...and a delivery-check continuation's decided reply still folds under the reply it continues
-    // (one-ask-one-reply, `routes::CONTINUES_KEY`)
-    let continues = super::routes::CONTINUES_KEY;
-    if let Some(first) = held.meta.as_ref().map(|m| &m[continues]).filter(|f| f.is_string()) {
-        extra[continues] = first.clone();
+    // ...and a delivery-check continuation's decided reply still folds under the reply it continues,
+    // saying why it ran (one-ask-one-reply, `routes::CONTINUES_KEY`, `routes::CONTINUE_REASON_KEY`)
+    for key in [super::routes::CONTINUES_KEY, super::routes::CONTINUE_REASON_KEY] {
+        if let Some(v) = held.meta.as_ref().map(|m| &m[key]).filter(|v| v.is_string()) {
+            extra[key] = v.clone();
+        }
     }
     opts.extra_meta = Some(extra);
     let reply = turn_once(scope, kwant, decide_prompt(&held.text, &gate, &views), opts).await;

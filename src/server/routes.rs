@@ -2343,6 +2343,10 @@ pub struct NextTurn {
 /// continuation".
 pub const CONTINUES_KEY: &str = "continues";
 
+/// one-ask-one-reply (#1809): the meta key on a delivery-check continuation's reply that says,
+/// in one plain sentence, why it ran ([`super::delivery_check::continue_reason`] of its label).
+pub const CONTINUE_REASON_KEY: &str = "continue_reason";
+
 impl TurnOpts {
     /// Options that run the turn on `agent` at `effort` (both needed), skipping Laya.
     pub(super) fn routed_as(agent: Option<&str>, effort: Option<&str>) -> Self {
@@ -2586,7 +2590,8 @@ impl Carried {
     /// on the first turn's chat slot when `handover` holds it (see [`TurnOpts::chat_handover`]),
     /// and counts what the delivery's earlier turns did (see [`TurnOpts::delivery_seen`]).
     /// `label` says why it runs (see [`super::delivery_check::continuation_label`]). Its reply
-    /// names the reply it continues, `first_id`, in `meta.continues` ([`CONTINUES_KEY`]).
+    /// names the reply it continues, `first_id`, in `meta.continues` ([`CONTINUES_KEY`]), and why
+    /// it runs in `meta.continue_reason` ([`CONTINUE_REASON_KEY`]).
     fn continuation(
         self,
         plan: Option<crate::router::delivery::DeliveryPlan>,
@@ -2595,9 +2600,13 @@ impl Carried {
         first_id: Option<String>,
     ) -> TurnOpts {
         let delivery_seen = self.delivery_seen.clone();
+        let mut extra = serde_json::json!({ CONTINUE_REASON_KEY: super::delivery_check::continue_reason(label) });
+        if let Some(id) = first_id {
+            extra[CONTINUES_KEY] = id.into();
+        }
         TurnOpts {
             label: Some(label.into()),
-            extra_meta: first_id.map(|id| serde_json::json!({ CONTINUES_KEY: id })),
+            extra_meta: Some(extra),
             delivery: plan.map(Box::new),
             delivery_continued: true,
             chat_handover: handover,
@@ -8136,7 +8145,7 @@ mod tests {
 
     use super::{
         is_persons, is_reply_by, person_words, scrub_urls, stop_leaves_a_line, turn_failed_text, turn_plan, with_failure_meta,
-        Carried, TurnOpts, CONTINUES_KEY, STOPPED_BY_PERSON,
+        Carried, TurnOpts, CONTINUES_KEY, CONTINUE_REASON_KEY, STOPPED_BY_PERSON,
     };
     use crate::db::models::Message;
     use crate::router::delivery::{keyword_plan, Deliverable, DeliveryPlan, PlanSource};
@@ -8286,7 +8295,10 @@ mod tests {
         let next = Carried::of(&first).continuation(Some(ideas.clone()), label, None, Some("msg-first".into()));
         assert_eq!(next.delivery.as_deref(), Some(&ideas));
         // one-ask-one-reply (S2): its reply names the reply it continues
-        assert_eq!(next.extra_meta, Some(json!({ CONTINUES_KEY: "msg-first" })));
+        assert_eq!(
+            next.extra_meta,
+            Some(json!({ CONTINUES_KEY: "msg-first", CONTINUE_REASON_KEY: "The reply was missing what the person expected" }))
+        );
         assert!(next.delivery_continued && next.continuation_slot().is_none(), "continued once at most");
         // kwant's continuation prompt can't make a plan of its own
         let prompt = saved("user", "user", "Commit and push your work, then reply with the PR link", None);
@@ -8303,7 +8315,11 @@ mod tests {
         let label = crate::server::delivery_check::continuation_label(&[crate::server::delivery_check::Missing::FollowThrough]);
         let next = Carried::of(&person_turn()).continuation(None, label, None, None);
         assert_eq!(next.delivery, None);
-        assert_eq!(next.extra_meta, None, "no first reply was saved: nothing to fold under");
+        // No first reply was saved: nothing to fold under, but it still says why it runs
+        assert_eq!(
+            next.extra_meta,
+            Some(json!({ CONTINUE_REASON_KEY: "The last step failed and the reply ended on a plan that didn't run" }))
+        );
         assert!(next.label.as_deref().is_some_and(|l| l.contains("the last step failed")), "{:?}", next.label);
         assert!(next.delivery_continued && next.continuation_slot().is_none());
         let prompt = saved("user", "user", "Your last step (Bash) failed or was refused, and your reply ends with a plan", None);
