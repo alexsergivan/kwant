@@ -14,9 +14,18 @@ use crate::{
     tools::ToolRunner,
 };
 use std::future::Future;
+use std::sync::OnceLock;
 use tokio_util::sync::CancellationToken;
 
 pub type ServeError = Box<dyn std::error::Error + Send + Sync>;
+
+static PUBLIC_BIND: OnceLock<Option<String>> = OnceLock::new();
+
+/// `kwnt serve --host`, when given: with a domain it also picks where 443 and 80 listen (else
+/// every address). Only the CLI sets it; `KWNT_HOST` alone keeps those on every address.
+pub fn set_public_bind(host: Option<String>) {
+    let _ = PUBLIC_BIND.set(host);
+}
 
 /// Runs the server on `config.host:config.port` until `shutdown` resolves, then stops the
 /// background jobs, stops kwant's browser container and gives the Laya sidecar up to 5 s to exit.
@@ -29,6 +38,18 @@ pub async fn run(mut config: Config, shutdown: impl Future<Output = ()>) -> Resu
     }
     // Claude turns on a Mac deny this folder's secrets to the bot's tools: name the one in use
     crate::drivers::mac_local::set_data_dir(&config.data_dir);
+    // --domain (cb6): checked and 80/443 bound before anything starts, so a typo or a refused
+    // port stops kwant with one plain line
+    let public = match config.domain.as_deref() {
+        None => None,
+        Some(domain) => {
+            let bind = PUBLIC_BIND.get().cloned().flatten();
+            let opts = crate::https::Options::from_env(domain, bind).map_err(crate::https::StartError)?;
+            let listeners = crate::https::bind_public(&opts).await?;
+            config.domain = Some(opts.domain.clone());
+            Some((opts, listeners))
+        }
+    };
     let db = Database::init(&config.data_dir).await?;
     restrict_data_dir(&config.data_dir);
     let tools = ToolRunner::new(config.data_dir.join("workspace"));
@@ -119,12 +140,23 @@ pub async fn run(mut config: Config, shutdown: impl Future<Output = ()>) -> Resu
         laya_url = %config.laya_url,
         "Starting Kwant..."
     );
-    println!(
-        "⚡ kwant: your team of super-intelligent bots, listening at http://{}",
-        addr
-    );
-    // stdout only: a one-time link, never the API token
-    if crate::server::auth::startup_link_needed(&config.host, api_token.require) {
+    let public_origin = public.as_ref().map(|(opts, _)| opts.origin());
+    match &public_origin {
+        None => println!(
+            "⚡ kwant: your team of super-intelligent bots, listening at http://{}",
+            addr
+        ),
+        Some(origin) => println!(
+            "⚡ kwant: your team of super-intelligent bots, listening at {origin} (and http://{addr} on this machine)"
+        ),
+    }
+    if let Some((opts, listeners)) = public {
+        crate::https::start(opts, listeners, &config.data_dir, app.clone(), cancel.clone())?;
+    }
+    // stdout only: a one-time link, never the API token. With a domain kwant is reachable from
+    // anywhere, so the link is printed whatever --host is.
+    let link_bind = if public_origin.is_some() { "0.0.0.0" } else { config.host.as_str() };
+    if crate::server::auth::startup_link_needed(link_bind, api_token.require) {
         let code = api_token.signin.create_link(crate::server::signin::LINK_TTL);
         let link = crate::server::auth::one_time_link(&config.host, config.port, api_token.public_base(), &code);
         for line in crate::server::auth::one_time_notice(&link, true) {
