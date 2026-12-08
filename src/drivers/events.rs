@@ -301,6 +301,10 @@ pub enum RuntimeEvent {
         team_id: String,
         container_name: String,
         is_running: bool,
+        /// browser-outage-cause: since when nothing answers at the bot browser's address
+        /// (RFC 3339), `null` while it answers. Its flip to `null` is the "browser is back" event.
+        #[serde(default)]
+        down_since: Option<String>,
     },
     #[serde(rename = "routing_started", alias = "RoutingStarted")]
     RoutingStarted {
