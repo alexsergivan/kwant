@@ -579,6 +579,9 @@ export const directoryServerName = (entry: { title?: string | null; registry_nam
   toServerName(entry.registry_name) ||
   'tool';
 
+/** Longest "Give up after" a server may have, in seconds (30 minutes; the server's own limit too). */
+export const MAX_TIMEOUT_SECS = 1800;
+
 /** Returns a friendly message for the first problem in the form, or null when it can be saved. */
 export const validateMcpForm = (form: McpFormState): string | null => {
   const name = form.name.trim();
@@ -593,8 +596,8 @@ export const validateMcpForm = (form: McpFormState): string | null => {
   } else {
     if (!/^https?:\/\/\S+$/.test(form.url.trim())) return 'The URL should start with http:// or https://.';
   }
-  if (!Number.isInteger(form.timeout_secs) || form.timeout_secs < 1 || form.timeout_secs > 600)
-    return 'Timeout should be between 1 and 600 seconds.';
+  if (!Number.isInteger(form.timeout_secs) || form.timeout_secs < 1 || form.timeout_secs > MAX_TIMEOUT_SECS)
+    return 'Timeout should be between 1 and 1800 seconds (30 minutes).';
   return null;
 };
 
