@@ -21,6 +21,7 @@ import { statusLineText, type StatusLineValue } from '../statusLine';
 import { replyThreadStyle } from './replyThread';
 import { botLooksRev, subscribeBotLooks } from '../botLooks';
 import { WorkingAvatar } from './WorkingAvatar';
+import { ChannelHome } from './ChannelHome';
 import { BotHome } from './BotHome';
 import { accountCardShows } from '../firstScreen';
 import { ChatHome, answerTarget, goodAt, recipientsOf, teamAnswerLine } from '../botHome';
@@ -2987,7 +2988,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const chatIsEmpty = messages.length === 0 && !isStreaming && !queued && !deciding && pendingApprovals.length === 0;
   const showHome =
     !!home &&
-    (home.kind === 'bot' || home.kind === 'general' || (home.kind === 'team' && !!home.team)) &&
+    (home.kind === 'bot' || home.kind === 'general' || (home.kind === 'team' && !!home.team) || (home.kind === 'channel' && !!home.channel)) &&
     !welcome && chatIsEmpty;
   // The home and Get started (the welcome) both open at their top (13d, 29u); once anything is in, the chat pins to the bottom.
   homeShowingRef.current = showHome || (!!welcome && chatIsEmpty);
@@ -3507,7 +3508,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
         {!viewingHistory && messages.length > 0 && earlier === 'start' && <ChatStartLine ref={chatStartRef} label={startLabel ?? `Start of your chat with ${title}`} firstAt={messages[0].created_at} />}
         {continuedFrom && <ContinuedLine text={continuedFrom.text} onOpen={continuedFrom.onOpen} />}
         {welcome && messages.length === 0 && welcome}
-        {showHome && home && (
+        {showHome && home?.channel && (
+          // #1805 / D2: a channel opens on its own home (its bots, what it's for, two starters), never a blank stream
+          <div className="flex min-h-full items-center justify-center">
+            <ChannelHome channel={home.channel} onPick={handlePromptSuggestion} canRun={canRun} />
+          </div>
+        )}
+        {showHome && home && !home.channel && (
           <div className="flex min-h-full items-center justify-center">
             <BotHome
               home={home}
