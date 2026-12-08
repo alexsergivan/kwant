@@ -352,6 +352,50 @@ test('the guest preview on desktop: a phone frame; Esc closes', async () => {
   assert.equal(closed, 1);
 });
 
+// guest-preview-tab-trap: Tab and Shift+Tab stay inside the preview. jsdom has no layout, so offsetParent is stubbed
+// (each element's parent); without it the trap's filter leaves only the focused element and the test proves nothing.
+async function withLayout(fn) {
+  const proto = dom.window.HTMLElement.prototype;
+  const real = Object.getOwnPropertyDescriptor(proto, 'offsetParent');
+  Object.defineProperty(proto, 'offsetParent', { configurable: true, get() { return this.parentElement; } });
+  try {
+    await fn();
+  } finally {
+    Object.defineProperty(proto, 'offsetParent', real);
+  }
+}
+const focusName = () => {
+  const a = document.activeElement;
+  return a ? a.getAttribute('aria-label') || a.textContent.trim() || a.tagName : null;
+};
+const tab = async (shift = false) => {
+  const ev = new dom.window.KeyboardEvent('keydown', { key: 'Tab', shiftKey: shift, bubbles: true, cancelable: true });
+  window.dispatchEvent(ev);
+  await settle();
+  return ev;
+};
+for (const [phone, want] of [[false, 'Close the guest preview'], [true, 'Back to my card']]) {
+  test(`the guest preview (${phone ? 'phone' : 'desktop'}): Tab from Back to my card stays inside`, () =>
+    withLayout(async () => {
+      await mount(h(m.PocketGuestPreview, { pocket: POCKET, onClose: () => {}, phone }));
+      const d = $('[data-guest-preview]');
+      $('[data-action="back-to-card"]').focus();
+      const ev = await tab();
+      assert.equal(ev.defaultPrevented, true, 'the trap handled Tab');
+      assert.ok(d.contains(document.activeElement), 'focus is still in the preview');
+      assert.equal(focusName(), want);
+    }));
+}
+test('the guest preview (desktop): Shift+Tab from Close wraps to Back to my card', () =>
+  withLayout(async () => {
+    await mount(h(m.PocketGuestPreview, { pocket: POCKET, onClose: () => {}, phone: false }));
+    $('[aria-label="Close the guest preview"]').focus();
+    const ev = await tab(true);
+    assert.equal(ev.defaultPrevented, true, 'the trap handled Shift+Tab');
+    assert.ok($('[data-guest-preview]').contains(document.activeElement), 'focus is still in the preview');
+    assert.equal(focusName(), 'Back to my card');
+  }));
+
 // ---------------------------------------------------------------------------------------------------
 // The entry buttons
 
