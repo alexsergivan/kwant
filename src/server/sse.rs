@@ -311,7 +311,7 @@ mod tests {
             E::DiscussionCompleted { total_turns: 1, context_id: Some(s("t")) },
             E::BrowserNavigated { team_id: s("t"), url: s("x"), title: s("x"), status_code: 200 },
             E::BrowserScreenshot { team_id: s("t"), url: s("x"), image_base64: s("x"), timestamp: s("x") },
-            E::SandboxStatusChanged { team_id: s("t"), container_name: s("x"), is_running: true },
+            E::SandboxStatusChanged { team_id: s("t"), container_name: s("x"), is_running: true, down_since: None },
             E::RoutingStarted {
                 context_id: Some(s("c")),
                 candidates: vec![RoutingCandidate { id: s("k"), name: s("x"), title: s("x") }],
