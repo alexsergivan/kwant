@@ -1,5 +1,5 @@
 // The guest side of pa1's guest port, Pocket API v1 (pa1/impl.md): GET /p/<code> serves this page and
-// /api/pocket/<code>/* is all it talks to. state (?since=<version> gives 204 when nothing changed; the kp_<code> cookie
+// /api/pocket/<code>/* is all it talks to. state (?since=<version>&seen=<tag> gives 204 when nothing this page sees changed; the kp_<code> cookie
 // is the seat, 401 signed_out without one), info (public facts, before joining), join {name, avatar, team}, rejoin
 // {name} (by name, for "That's me"), action {name, body}, ws (`{type:"state", ...}` pushes, `signed_out`, `gone`, `removed`;
 // without WebSocket the page polls state every 2 s). Same origin only: the CSP allows nothing else.
@@ -224,6 +224,8 @@ export class Api<V = GuestView> {
   readonly base: string;
   /** The last state version seen, for `state?since=`. */
   version: number | undefined;
+  /** pa12 SE4: the last state's `seen` tag, sent with `since` so a change this page can't see answers 204 too. */
+  seen: string | undefined;
   /** The quiz's public facts from the last `info` (team colours); see QuizMemo. */
   memo: QuizMemo = {};
   /** The last quiz state named a team whose colour isn't known yet: ask `info` again. */
@@ -277,6 +279,8 @@ export class Api<V = GuestView> {
     const s = this.parse(json, this.memo);
     if (s?.version !== undefined && this.version !== undefined && s.version < this.version) return undefined;
     if (s?.version !== undefined) this.version = s.version;
+    const seen = str(obj(json)?.seen);
+    if (s && seen) this.seen = seen;
     const v = s?.view as (GuestView & { team_max?: number; rounds?: number }) | undefined;
     if (Array.isArray(v?.teams)) this.memo = { teams: v.teams, team_max: v.team_max, rounds: v.rounds };
     else if (s) {
@@ -291,9 +295,13 @@ export class Api<V = GuestView> {
     return this.last === undefined ? undefined : this.parse(this.last, this.memo)?.view;
   }
 
-  /** Full state, or with `changed` only what is newer than the last version (204 gives no view). */
+  /** Full state, or with `changed` only what is newer than the last version and `seen` tag (204 gives no view). */
   state = (changed = false) =>
-    this.call(changed && this.version !== undefined ? `${this.statePath}${this.statePath.includes('?') ? '&' : '?'}since=${this.version}` : this.statePath);
+    this.call(
+      changed && this.version !== undefined
+        ? `${this.statePath}${this.statePath.includes('?') ? '&' : '?'}since=${this.version}${this.seen ? `&seen=${encodeURIComponent(this.seen)}` : ''}`
+        : this.statePath,
+    );
   info = () => this.call('info');
   rejoin = (name: string) => this.call('rejoin', { name });
   join = (body: { name: string; avatar: string; team?: string; pin?: string }) => this.call('join', body);
