@@ -225,9 +225,12 @@ impl Database {
     /// unknown, or held a blip, is never a lapse. One row per goal, its newest lapse; newest first,
     /// at most `limit`. Deleted goals have no rows left, and a draft or paused goal is left out.
     pub async fn goal_lapses_of_bot(&self, kwant_id: &str, since_ms: i64, limit: i64) -> Result<Vec<GoalLapse>, DbError> {
-        // tasks.finished_at is a TIMESTAMP (UTC text): whole seconds plus the fraction, in milliseconds
-        const FINISHED_MS: &str = "(CAST(strftime('%s', t.finished_at) AS INTEGER) * 1000
-            + CAST(ROUND((CAST(strftime('%f', t.finished_at) AS REAL) - CAST(strftime('%S', t.finished_at) AS INTEGER)) * 1000) AS INTEGER))";
+        // tasks.finished_at is a TIMESTAMP (UTC RFC 3339 text, up to nine fraction digits), here in
+        // milliseconds to the nearest one, read through SQLite's own millisecond clock (julianday).
+        // Not strftime('%s') plus '%f' minus '%S': '%f' prints the seconds rounded to three places,
+        // so a finish at 03.9996 s read as 04.000 on top of 03, a whole second late, and a lapse
+        // confirmed within that second was missed (1 finish in 2,000; lessons_test flake, Dec 5).
+        const FINISHED_MS: &str = "CAST(ROUND((julianday(t.finished_at) - 2440587.5) * 86400000.0) AS INTEGER)";
         let sql = format!(
             "SELECT g.id AS goal_id, g.title AS goal_title, t.id AS task_id, t.title AS task_title, t.created_by AS task_created_by,
                     {FINISHED_MS} AS task_finished_at, e.created_at AS lapsed_at,
