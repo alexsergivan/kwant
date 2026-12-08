@@ -239,7 +239,7 @@ test('the rail gear opens Settings › All spaces and the header entry opens Thi
 
 test('Inbox has New and Loose ends tabs, with the badge on New', () => {
   const html = ui.inbox({ tab: 'new', onTab: noop, count: 3, newPage: 'NEW-PAGE', loosePage: 'LOOSE-PAGE' });
-  assert.match(html, /role="tablist" aria-label="Inbox"/);
+  assert.match(html, /role="tablist" aria-label="Needs you"/);
   assert.match(html, /data-inbox-tab="new"/);
   assert.match(html, /data-inbox-tab="loose"/);
   assert.match(html, />3<span class="sr-only"> new<\/span>/);
