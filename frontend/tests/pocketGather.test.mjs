@@ -73,6 +73,10 @@ const withG = (name, over) => {
   return b;
 };
 const card = (name, block = raw(name)) => mount(h(m.MarkdownRenderer, { content: F[name].reply, results: { version: 1, blocks: [block] }, messageId: `m-${name}` }));
+// The fixtures carry fixed Dec 2026 times and the card drops the weekday for a time on today's date ("6:40 PM", not
+// "Tue 6:40 PM"), so a test that reads such a time pins "now" to a moment that fits its story. Date only: timers stay
+// real, and node:test puts the real clock back when the test ends.
+const pinNow = (t, iso) => t.mock.timers.enable({ apis: ['Date'], now: Date.parse(iso) });
 const button = (v, text) => [...v.host.querySelectorAll('button, a')].find((b) => b.textContent.trim() === text);
 const c4 = (...votes) => votes.map((v, option) => ({ option, votes: v }));
 const holos = (v) => v.host.querySelectorAll('.kw-sticker-holo, [data-tone="holo"]').length;
@@ -251,7 +255,8 @@ test('a vote without a members list says anyone with the link can vote; with one
   v.done();
 });
 
-test('moving up is ink New, with a note to copy', async () => {
+test('moving up is ink New, with a note to copy', async (t) => {
+  pinNow(t, '2026-12-15T09:00:00+01:00'); // Hana moved up Mon Dec 14 4:12 PM; this is the next morning.
   const v = await card('signupMoved');
   const s = v.host.querySelector('[data-moved-up]');
   assert.match(s.textContent, /A spot opened in Desserts at Mon 4:12 PM\. Hana moved up from the waiting list on their own/);
@@ -432,8 +437,11 @@ test('phone grid: Stop shares a row when the half buttons are odd, its own row w
 
 // ---------------------------------------------------------------------------------------------------
 // Nudges
+// Kai was copied Tue Dec 8 6:40 PM (capped until Thu), Zoe Wed 9:12 PM: "now" is Wed Dec 9, 10 PM Berlin.
+const NUDGES_NOW = '2026-12-09T22:00:00+01:00';
 
-test('Nudges: grouped, first row open, Copy says Copied <time> and never Sent', async () => {
+test('Nudges: grouped, first row open, Copy says Copied <time> and never Sent', async (t) => {
+  pinNow(t, NUDGES_NOW);
   const calls = [];
   g.fetch = respond(calls, { host_view: { drafts: [{ to: 'Leo', kind: 'maybe', text: 'x', copied_at: '2026-12-11T21:15:00+01:00', next_copy_at: '2026-12-13T21:15:00+01:00', can_copy: false }] } });
   const v = await card('rsvpNudges');
@@ -456,7 +464,8 @@ test('Nudges: grouped, first row open, Copy says Copied <time> and never Sent', 
   assert.doesNotMatch(panel.textContent, /\bSent\b/);
 });
 
-test('the 48 h cap: a capped row has no button; a 409 not_now re-reads the box for next_copy_at', async () => {
+test('the 48 h cap: a capped row has no button; a 409 not_now re-reads the box for next_copy_at', async (t) => {
+  pinNow(t, NUDGES_NOW);
   const calls = [];
   const view = { pocket: { code: 'runclub' }, host_view: { drafts: [{ to: 'Ana', kind: 'not_paid', text: 'x', copied_at: null, next_copy_at: '2026-12-13T10:02:00+01:00', can_copy: false }] } };
   g.fetch = async (url, init) => {
