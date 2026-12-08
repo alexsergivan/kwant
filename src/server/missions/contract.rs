@@ -4,7 +4,7 @@
 //! without evidence is a claim, never shown as met. Contract:
 //! `/home/maus/shared/ship-software-safely/release-090/v2-v3-contract.md` §1, docs §24.
 
-use crate::db::missions::Task;
+use crate::db::missions::{Evidence, Task};
 use crate::server::AppState;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -20,6 +20,8 @@ pub const MAX_PARTS: usize = 12;
 /// Criteria derived from the acceptance, one per line.
 pub const MAX_FROM_ACCEPTANCE: usize = 8;
 pub const TOOL: &str = "task_contract";
+/// The evidence kinds a criterion can ask for in `needs` (the `evidence` table's kinds).
+pub const EVIDENCE_KINDS: [&str; 5] = ["file", "url", "note", "screenshot", "check_output"];
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Criterion {
@@ -34,6 +36,29 @@ pub struct Criterion {
     /// Criteria stored before this field read as round 1.
     #[serde(default = "round_one")]
     pub round_added: i64,
+    /// The evidence kind a `met` must link (evidence-must-match): one of [`EVIDENCE_KINDS`]. Only
+    /// the lead or the person sets or clears it. Criteria stored before this field have none and
+    /// keep today's rule (any linked evidence on the task backs them).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs: Option<String>,
+}
+
+/// One evidence item on the task as the contract reads it: its id and its kind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OnTask {
+    pub id: String,
+    pub kind: String,
+}
+
+impl OnTask {
+    pub fn new(id: &str, kind: &str) -> Self {
+        OnTask { id: id.into(), kind: kind.into() }
+    }
+}
+
+/// The task's evidence as the contract reads it.
+pub fn on_task(evidence: &[Evidence]) -> Vec<OnTask> {
+    evidence.iter().map(|e| OnTask { id: e.id.clone(), kind: e.kind.clone() }).collect()
 }
 
 fn round_one() -> i64 {
@@ -108,7 +133,7 @@ pub fn from_acceptance(acceptance: &str) -> Vec<Criterion> {
         .filter(|l| !l.is_empty())
         .take(MAX_FROM_ACCEPTANCE)
         .enumerate()
-        .map(|(i, l)| Criterion { id: format!("c{}", i + 1), text: clip(l), status: "not_checked".into(), evidence: Vec::new(), by: "acceptance".into(), round_added: 1 })
+        .map(|(i, l)| Criterion { id: format!("c{}", i + 1), text: clip(l), status: "not_checked".into(), evidence: Vec::new(), by: "acceptance".into(), round_added: 1, needs: None })
         .collect()
 }
 
@@ -141,16 +166,16 @@ fn strings(v: &Value, what: &str, max: usize, max_chars: usize) -> Result<Option
     Ok(Some(out))
 }
 
-/// Applies a write (the tool's or the route's body) as `role`. `evidence_on_task` are the task's
-/// evidence ids. The owner may add, and set status and evidence; anything else it tries is
-/// refused with the item it was about, and nothing changes.
-pub fn apply(c: Contract, body: &Value, role: Role, evidence_on_task: &[String]) -> Result<(Contract, Vec<&'static str>), String> {
+/// Applies a write (the tool's or the route's body) as `role`. `evidence_on_task` is the task's
+/// evidence. The owner may add, and set status and evidence; anything else it tries is refused
+/// with the item it was about, and nothing changes.
+pub fn apply(c: Contract, body: &Value, role: Role, evidence_on_task: &[OnTask]) -> Result<(Contract, Vec<&'static str>), String> {
     apply_in_round(c, body, role, evidence_on_task, 1)
 }
 
 /// [`apply`] when the task is in verifier round `round` (1 + its verdicts): new criteria get it as
 /// `round_added`, and nothing in the body can change it.
-pub fn apply_in_round(mut c: Contract, body: &Value, role: Role, evidence_on_task: &[String], round: i64) -> Result<(Contract, Vec<&'static str>), String> {
+pub fn apply_in_round(mut c: Contract, body: &Value, role: Role, evidence_on_task: &[OnTask], round: i64) -> Result<(Contract, Vec<&'static str>), String> {
     let mut fields = Vec::new();
     let owner = role == Role::Owner;
     if let Some(list) = strings(&body["must_not_change"], "must_not_change", MAX_ITEMS, MAX_TEXT)? {
@@ -213,7 +238,29 @@ pub fn apply_in_round(mut c: Contract, body: &Value, role: Role, evidence_on_tas
     Ok((c, fields))
 }
 
-fn criterion(c: &mut Contract, it: &Value, role: Role, evidence_on_task: &[String], round: i64) -> Result<(), String> {
+/// What a criterion write says about `needs`: left out (no change), cleared, or set to a kind.
+enum NeedsWrite {
+    Keep,
+    Set(Option<String>),
+}
+
+fn needs_write(it: &Value) -> Result<NeedsWrite, String> {
+    match it.get("needs") {
+        None => Ok(NeedsWrite::Keep),
+        Some(Value::Null) => Ok(NeedsWrite::Set(None)),
+        Some(Value::String(s)) if s.trim().is_empty() => Ok(NeedsWrite::Set(None)),
+        Some(Value::String(s)) => {
+            let k = s.trim();
+            if !EVIDENCE_KINDS.contains(&k) {
+                return Err(format!("needs must be one evidence kind: file, url, note, screenshot or check_output (got {})", k.chars().take(40).collect::<String>()));
+            }
+            Ok(NeedsWrite::Set(Some(k.to_string())))
+        }
+        Some(_) => Err("needs must be one evidence kind: file, url, note, screenshot or check_output".into()),
+    }
+}
+
+fn criterion(c: &mut Contract, it: &Value, role: Role, evidence_on_task: &[OnTask], round: i64) -> Result<(), String> {
     let id = it["id"].as_str().map(str::trim).filter(|s| !s.is_empty());
     let text = it["text"].as_str().map(clip).filter(|s| !s.is_empty());
     let status = it["status"].as_str().map(str::trim);
@@ -223,9 +270,10 @@ fn criterion(c: &mut Contract, it: &Value, role: Role, evidence_on_task: &[Strin
     let evidence: Option<Vec<String>> = it.get("evidence").filter(|v| !v.is_null()).map(|v| {
         v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.trim().to_string())).filter(|s| !s.is_empty()).collect()).unwrap_or_default()
     });
-    if let Some(bad) = evidence.iter().flatten().find(|e| !evidence_on_task.contains(e)) {
+    if let Some(bad) = evidence.iter().flatten().find(|e| !evidence_on_task.iter().any(|o| &o.id == *e)) {
         return Err(format!("Evidence {bad} isn't attached to this task."));
     }
+    let needs = needs_write(it)?;
     let remove = it["remove"].as_bool() == Some(true);
     match id.and_then(|id| c.criteria.iter().position(|x| x.id == id)) {
         Some(i) => {
@@ -246,6 +294,14 @@ fn criterion(c: &mut Contract, it: &Value, role: Role, evidence_on_task: &[Strin
             if let Some(s) = status {
                 cur.status = s.to_string();
             }
+            if let NeedsWrite::Set(n) = needs {
+                if n != cur.needs {
+                    if role == Role::Owner {
+                        return Err(format!("You can't change what evidence criterion {} needs; only the lead or the person can.", cur.id));
+                    }
+                    cur.needs = n;
+                }
+            }
             if let Some(e) = evidence {
                 cur.evidence = e;
             }
@@ -255,9 +311,16 @@ fn criterion(c: &mut Contract, it: &Value, role: Role, evidence_on_task: &[Strin
                 return Err(format!("No criterion {id}; give text to add a new one."));
             }
             let Some(text) = text else { return Err("A new criterion needs text.".into()) };
+            let needs = match needs {
+                NeedsWrite::Set(Some(_)) if role == Role::Owner => {
+                    return Err("You can't set what evidence a criterion needs; only the lead or the person can. Add it without needs.".into());
+                }
+                NeedsWrite::Set(n) => n,
+                NeedsWrite::Keep => None,
+            };
             let used: Vec<&str> = c.criteria.iter().map(|x| x.id.as_str()).collect();
             let id = next_id('c', &used);
-            c.criteria.push(Criterion { id, text, status: status.unwrap_or("not_checked").into(), evidence: evidence.unwrap_or_default(), by: role.as_str().into(), round_added: round.max(1) });
+            c.criteria.push(Criterion { id, text, status: status.unwrap_or("not_checked").into(), evidence: evidence.unwrap_or_default(), by: role.as_str().into(), round_added: round.max(1), needs });
         }
     }
     Ok(())
@@ -363,7 +426,7 @@ fn issue(c: &mut Contract, it: &Value, role: Role) -> Result<(), String> {
 
 /// Whether `c` is complete (contract §1.3) and, if not, why, in plain words. Evidence counts
 /// only when it is still attached to the task.
-pub fn completeness(c: &Contract, evidence_on_task: &[String]) -> (bool, Vec<String>) {
+pub fn completeness(c: &Contract, evidence_on_task: &[OnTask]) -> (bool, Vec<String>) {
     let mut missing = Vec::new();
     if c.criteria.is_empty() {
         missing.push("no criteria".to_string());
@@ -371,29 +434,34 @@ pub fn completeness(c: &Contract, evidence_on_task: &[String]) -> (bool, Vec<Str
     for k in &c.criteria {
         match k.status.as_str() {
             "not_checked" => missing.push(format!("{} not checked", k.id)),
-            "met" if !has_evidence(k, evidence_on_task) => missing.push(format!("{} met without evidence (a claim)", k.id)),
+            "met" if !has_evidence(k, evidence_on_task) => match &k.needs {
+                Some(n) => missing.push(format!("{} met without {n} evidence (a claim)", k.id)),
+                None => missing.push(format!("{} met without evidence (a claim)", k.id)),
+            },
             _ => {}
         }
     }
     (missing.is_empty(), missing)
 }
 
-fn has_evidence(k: &Criterion, evidence_on_task: &[String]) -> bool {
-    k.evidence.iter().any(|e| evidence_on_task.contains(e))
+/// Whether `k` links evidence that is still on the task, and of the kind it `needs` when it has one
+/// (a `note` never proves a criterion that needs `check_output`).
+fn has_evidence(k: &Criterion, evidence_on_task: &[OnTask]) -> bool {
+    k.evidence.iter().any(|e| evidence_on_task.iter().any(|o| &o.id == e && k.needs.as_deref().is_none_or(|n| o.kind == n)))
 }
 
-/// Whether `k` is a claim: `met` with no evidence on the task.
-pub fn is_claim(k: &Criterion, evidence_on_task: &[String]) -> bool {
+/// Whether `k` is a claim: `met` with no evidence on the task (of the kind it needs, if any).
+pub fn is_claim(k: &Criterion, evidence_on_task: &[OnTask]) -> bool {
     k.status == "met" && !has_evidence(k, evidence_on_task)
 }
 
 /// The contract as the API shows it: each criterion with `claim`, plus `complete` and `missing`.
-pub fn view(c: &Contract, evidence_on_task: &[String], updated_by: &str, updated_at: chrono::DateTime<chrono::Utc>) -> Value {
+pub fn view(c: &Contract, evidence_on_task: &[OnTask], updated_by: &str, updated_at: chrono::DateTime<chrono::Utc>) -> Value {
     let (complete, missing) = completeness(c, evidence_on_task);
     let criteria: Vec<Value> = c
         .criteria
         .iter()
-        .map(|k| json!({"id": k.id, "text": k.text, "status": k.status, "evidence": k.evidence, "by": k.by, "round_added": k.round_added, "claim": is_claim(k, evidence_on_task)}))
+        .map(|k| json!({"id": k.id, "text": k.text, "status": k.status, "evidence": k.evidence, "by": k.by, "round_added": k.round_added, "needs": k.needs, "claim": is_claim(k, evidence_on_task)}))
         .collect();
     json!({
         "must_not_change": c.must_not_change,
@@ -410,23 +478,29 @@ pub fn view(c: &Contract, evidence_on_task: &[String], updated_by: &str, updated
 
 /// Why a reviewer may not pass a task with this contract: a criterion not met, or met without
 /// evidence (contract §1.4). `None` when it may.
-pub fn pass_blocker(c: &Contract, evidence_on_task: &[String]) -> Option<String> {
+pub fn pass_blocker(c: &Contract, evidence_on_task: &[OnTask]) -> Option<String> {
     if let Some(k) = c.criteria.iter().find(|k| k.status == "not_met") {
         return Some(format!("Criterion {} is not met: \"{}\". Send it back (fail) with what is missing.", k.id, k.text));
     }
     c.criteria
         .iter()
         .find(|k| is_claim(k, evidence_on_task))
-        .map(|k| format!("Criterion {} has no evidence: it is a claim. Send it back (fail) with what is missing.", k.id))
+        .map(|k| match &k.needs {
+            Some(n) => format!("Criterion {} has no {n} evidence: it is a claim. Send it back (fail) with what is missing.", k.id),
+            None => format!("Criterion {} has no evidence: it is a claim. Send it back (fail) with what is missing.", k.id),
+        })
 }
 
 /// The criteria for the lead's review prompt, one line each; a met without evidence reads
 /// `CLAIM, no evidence`.
-pub fn lead_lines(c: &Contract, evidence_on_task: &[String]) -> String {
+pub fn lead_lines(c: &Contract, evidence_on_task: &[OnTask]) -> String {
     let mut out = Vec::new();
     for k in &c.criteria {
         let status = if is_claim(k, evidence_on_task) {
-            "CLAIM, no evidence".to_string()
+            match &k.needs {
+                Some(n) => format!("CLAIM, no {n} evidence"),
+                None => "CLAIM, no evidence".to_string(),
+            }
         } else if k.status == "met" {
             format!("met, evidence {}", k.evidence.join(", "))
         } else {
@@ -466,8 +540,20 @@ pub fn scope_violations(must_not_change: &[String], changed: &[String]) -> Vec<(
 }
 
 /// `[{id, status, claim}]` for every criterion, as a verdict stores it (contract §9.4).
-pub fn criteria_status(c: &Contract, evidence_on_task: &[String]) -> Value {
-    Value::Array(c.criteria.iter().map(|k| json!({"id": k.id, "status": k.status, "claim": is_claim(k, evidence_on_task)})).collect())
+/// A criterion with `needs` also carries it; others keep the old shape.
+pub fn criteria_status(c: &Contract, evidence_on_task: &[OnTask]) -> Value {
+    Value::Array(
+        c.criteria
+            .iter()
+            .map(|k| {
+                let mut v = json!({"id": k.id, "status": k.status, "claim": is_claim(k, evidence_on_task)});
+                if let Some(n) = &k.needs {
+                    v["needs"] = json!(n);
+                }
+                v
+            })
+            .collect(),
+    )
 }
 
 /// `[{entry, status}]` for each must_not_change entry (contract §9.10): a path entry is `met` or
@@ -503,14 +589,15 @@ pub async fn load(state: &AppState, task_id: &str) -> Option<(Contract, String, 
     Some((c, row.updated_by, row.updated_at))
 }
 
-pub async fn evidence_ids(state: &AppState, task_id: &str) -> Vec<String> {
-    state.db.list_evidence(task_id).await.unwrap_or_default().into_iter().map(|e| e.id).collect()
+/// The task's evidence ids and kinds.
+pub async fn evidence_on_task(state: &AppState, task_id: &str) -> Vec<OnTask> {
+    on_task(&state.db.list_evidence(task_id).await.unwrap_or_default())
 }
 
 /// The `contract` key of the task's JSON, or null.
 pub async fn json_of(state: &AppState, task_id: &str) -> Value {
     match load(state, task_id).await {
-        Some((c, by, at)) => view(&c, &evidence_ids(state, task_id).await, &by, at),
+        Some((c, by, at)) => view(&c, &evidence_on_task(state, task_id).await, &by, at),
         None => Value::Null,
     }
 }
@@ -529,7 +616,7 @@ pub async fn lead_of(state: &AppState, task: &Task) -> Option<String> {
 /// Writes `body` to `task`'s contract as `role` (logged as `by`). A task with no stored contract
 /// starts from its acceptance lines.
 pub async fn write(state: &AppState, task: &Task, body: &Value, role: Role, by: &str) -> Result<Value, String> {
-    let ev = evidence_ids(state, &task.id).await;
+    let ev = evidence_on_task(state, &task.id).await;
     let current = match load(state, &task.id).await {
         Some((c, _, _)) => c,
         None => Contract { criteria: from_acceptance(&task.acceptance), ..Default::default() },
@@ -567,7 +654,7 @@ pub fn part_schema() -> Value {
 pub fn tool() -> Value {
     json!({
         "name": TOOL,
-        "description": "Write a task's contract: what must not change, its criteria (each met / not_met / not_checked, with evidence ids attached to the task), open issues or assumptions, and risk flags. The task's owner can add items and mark criteria with evidence, but can't remove or reword what the lead wrote; the lead of the hand-off or mission can set anything. A criterion marked met without evidence counts as a claim, not as met. Parts: cut the person's request into parts that together cover every word of it, in their words; link each part to the criteria that prove it. Only the lead or the person writes parts; the owner can link more criteria to one. A part with no criterion linked shows the person it has no check.",
+        "description": "Write a task's contract: what must not change, its criteria (each met / not_met / not_checked, with evidence ids attached to the task), open issues or assumptions, and risk flags. The task's owner can add items and mark criteria with evidence, but can't remove or reword what the lead wrote; the lead of the hand-off or mission can set anything. A criterion marked met without evidence counts as a claim, not as met; a criterion with needs counts only with linked evidence of that kind (a note never proves one that needs check_output). Parts: cut the person's request into parts that together cover every word of it, in their words; link each part to the criteria that prove it. Only the lead or the person writes parts; the owner can link more criteria to one. A part with no criterion linked shows the person it has no check.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -578,6 +665,7 @@ pub fn tool() -> Value {
                     "text": {"type": "string"},
                     "status": {"type": "string", "enum": STATUSES},
                     "evidence": {"type": "array", "items": {"type": "string"}, "description": "Evidence ids attached to this task."},
+                    "needs": {"type": "string", "enum": EVIDENCE_KINDS, "description": "Lead only: the evidence kind a met must link to count; null clears it. The owner can't set, change or clear it."},
                     "remove": {"type": "boolean"}
                 }}},
                 "open_issues": {"type": "array", "items": {"type": "object", "properties": {
@@ -613,8 +701,9 @@ pub async fn call(state: &AppState, kwant_id: &str, task: &Task, args: &Value) -
 mod tests {
     use super::*;
 
-    fn ev() -> Vec<String> {
-        vec!["e1".into(), "e2".into()]
+    /// e1 is a note, e2 a check's output.
+    fn ev() -> Vec<OnTask> {
+        vec![OnTask::new("e1", "note"), OnTask::new("e2", "check_output")]
     }
 
     fn lead_contract() -> Contract {
@@ -682,7 +771,7 @@ mod tests {
         assert_eq!(missing, ["c1 met without evidence (a claim)"]);
         assert!(is_claim(&c.criteria[0], &ev()) && !is_claim(&c.criteria[1], &ev()));
         // Evidence that was removed from the task no longer counts
-        assert!(is_claim(&c.criteria[1], &["e1".to_string()]));
+        assert!(is_claim(&c.criteria[1], &[OnTask::new("e1", "note")]));
         let v = view(&c, &ev(), "k", chrono::Utc::now());
         assert_eq!((v["criteria"][0]["claim"].as_bool(), v["complete"].as_bool()), (Some(true), Some(false)));
         assert!(pass_blocker(&c, &ev()).unwrap().contains("c1 has no evidence"));
@@ -734,6 +823,84 @@ mod tests {
             json!([{"entry": "src/db/missions.rs", "status": "met"}, {"entry": "docs/", "status": "not_met"}, {"entry": "the login flow", "status": "not_checked"}])
         );
         assert!(scope_status(&mnc, None).as_array().unwrap().iter().all(|e| e["status"] == "not_checked"));
+    }
+
+    // ---- evidence-must-match ----
+
+    fn tests_pass() -> Contract {
+        let body = json!({"criteria": [{"text": "tests pass", "needs": "check_output"}, {"text": "reply sent"}]});
+        apply(Contract::default(), &body, Role::Lead, &ev()).unwrap().0
+    }
+
+    #[test]
+    fn a_criterion_with_needs_counts_only_evidence_of_that_kind() {
+        let c = tests_pass();
+        assert_eq!((c.criteria[0].needs.as_deref(), c.criteria[1].needs.as_deref()), (Some("check_output"), None));
+        // A note saying "tests pass" is a claim; the same note backs a criterion without needs
+        let (c, _) = apply(c, &json!({"criteria": [{"id": "c1", "status": "met", "evidence": ["e1"]}, {"id": "c2", "status": "met", "evidence": ["e1"]}]}), Role::Owner, &ev()).unwrap();
+        assert!(is_claim(&c.criteria[0], &ev()), "a note can't prove tests pass");
+        assert!(!is_claim(&c.criteria[1], &ev()), "without needs, behaviour is unchanged");
+        assert_eq!(completeness(&c, &ev()).1, ["c1 met without check_output evidence (a claim)"]);
+        assert_eq!(pass_blocker(&c, &ev()).unwrap(), "Criterion c1 has no check_output evidence: it is a claim. Send it back (fail) with what is missing.");
+        let lines = lead_lines(&c, &ev());
+        assert!(lines.contains("- c1 tests pass: CLAIM, no check_output evidence"), "{lines}");
+        assert!(lines.contains("- c2 reply sent: met, evidence e1"), "{lines}");
+        let v = view(&c, &ev(), "owner", chrono::Utc::now());
+        assert_eq!((v["criteria"][0]["needs"].as_str(), v["criteria"][0]["claim"].as_bool()), (Some("check_output"), Some(true)));
+        assert_eq!((v["criteria"][1]["needs"].clone(), v["complete"].as_bool()), (Value::Null, Some(false)));
+        assert_eq!(criteria_status(&c, &ev()), json!([{"id": "c1", "status": "met", "claim": true, "needs": "check_output"}, {"id": "c2", "status": "met", "claim": false}]));
+        // Linking the check's output backs it, as long as that output is still on the task
+        let (c, _) = apply(c, &json!({"criteria": [{"id": "c1", "evidence": ["e1", "e2"]}]}), Role::Owner, &ev()).unwrap();
+        assert!(!is_claim(&c.criteria[0], &ev()) && completeness(&c, &ev()).0 && pass_blocker(&c, &ev()).is_none());
+        assert!(lead_lines(&c, &ev()).contains("- c1 tests pass: met, evidence e1, e2"));
+        assert!(is_claim(&c.criteria[0], &[OnTask::new("e1", "note")]), "the check output was taken off the task");
+        // Same id, other kind: the kind on the task decides, not the id
+        assert!(is_claim(&c.criteria[0], &[OnTask::new("e1", "note"), OnTask::new("e2", "file")]));
+        // needs: note is met by a note
+        let (n, _) = apply(Contract::default(), &json!({"criteria": [{"text": "write it down", "needs": "note", "status": "met", "evidence": ["e1"]}]}), Role::Person, &ev()).unwrap();
+        assert!(!is_claim(&n.criteria[0], &ev()));
+    }
+
+    #[test]
+    fn only_the_lead_or_the_person_sets_or_clears_needs() {
+        let c = tests_pass();
+        let refuse = |body: Value, want: &str| {
+            let e = apply(c.clone(), &body, Role::Owner, &ev()).unwrap_err();
+            assert!(e.contains(want), "{e}");
+        };
+        refuse(json!({"criteria": [{"id": "c1", "needs": "note"}]}), "can't change what evidence criterion c1 needs");
+        refuse(json!({"criteria": [{"id": "c1", "needs": null}]}), "criterion c1");
+        refuse(json!({"criteria": [{"id": "c1", "needs": ""}]}), "criterion c1");
+        refuse(json!({"criteria": [{"id": "c2", "needs": "check_output"}]}), "criterion c2");
+        refuse(json!({"criteria": [{"text": "my own", "needs": "file"}]}), "only the lead or the person");
+        // Echoing the value it already has, or adding without needs, is fine
+        let (same, _) = apply(c.clone(), &json!({"criteria": [{"id": "c1", "needs": "check_output", "status": "met", "evidence": ["e2"]}, {"id": "c2", "needs": null}]}), Role::Owner, &ev()).unwrap();
+        assert_eq!((same.criteria[0].needs.as_deref(), same.criteria[1].needs.as_deref()), (Some("check_output"), None));
+        let (own, _) = apply(c.clone(), &json!({"criteria": [{"text": "my own", "needs": null}]}), Role::Owner, &ev()).unwrap();
+        assert_eq!(own.criteria[2].needs, None);
+        // Only the five evidence kinds
+        for bad in [json!("tests"), json!("CHECK_OUTPUT x"), json!(3), json!(["note"])] {
+            let e = apply(c.clone(), &json!({"criteria": [{"id": "c1", "needs": bad}]}), Role::Lead, &ev()).unwrap_err();
+            assert!(e.starts_with("needs must be one evidence kind"), "{e}");
+        }
+        // The lead changes it; the person clears it
+        let (lead, _) = apply(c.clone(), &json!({"criteria": [{"id": "c1", "needs": " screenshot "}]}), Role::Lead, &ev()).unwrap();
+        assert_eq!(lead.criteria[0].needs.as_deref(), Some("screenshot"));
+        let (person, _) = apply(lead, &json!({"criteria": [{"id": "c1", "needs": null}]}), Role::Person, &ev()).unwrap();
+        assert_eq!(person.criteria[0].needs, None);
+    }
+
+    #[test]
+    fn criteria_stored_without_needs_load_and_save_as_before() {
+        let old: Criterion = serde_json::from_value(json!({"id": "c1", "text": "t", "status": "met", "evidence": ["e1"], "by": "lead", "round_added": 1})).unwrap();
+        assert_eq!(old.needs, None);
+        assert!(!is_claim(&old, &ev()), "an old criterion keeps today's rule");
+        let back = serde_json::to_value(&old).unwrap();
+        assert_eq!(back, json!({"id": "c1", "text": "t", "status": "met", "evidence": ["e1"], "by": "lead", "round_added": 1}), "no needs key is written");
+        let c = tests_pass();
+        let again: Contract = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert_eq!(again, c);
+        assert!(from_acceptance("one").iter().all(|k| k.needs.is_none()));
     }
 
     // ---- request-parts ----

@@ -6,9 +6,10 @@ import { parseAttachments } from './attachments';
 import type { ChatMessage } from './components/ChatView';
 import { retryTargets, type RetryTarget } from './interruptions';
 import { runAgainId } from './routineRunAgain';
+import { phaseOf, type PrepushCard } from './dev/prepush';
 
 /** What resolves an item. Servers with Lin's 22i part send it as `action`; older ones get it inferred. */
-export type AskAction = 'retry' | 'continue' | 'ask_again' | 'answer' | 'decide' | 'browser' | 'tools' | 'run_again' | 'reply';
+export type AskAction = 'retry' | 'continue' | 'ask_again' | 'answer' | 'decide' | 'browser' | 'tools' | 'run_again' | 'reply' | 'check';
 
 /** The start of a reply that ended blocked on the person (`BLOCKED_PREFIX` in src/server/waiting.rs). */
 const BLOCKED_PREFIX = /^Blocked:\s/;
@@ -19,8 +20,9 @@ const BLOCKED_PREFIX = /^Blocked:\s/;
  * again only gets the same answer: the person has to write back. A restart, a stall, an expired approval,
  * a paused chain or a browser step is not one of these and keeps its own button.
  */
-export function isBlockedOnPerson(item: { kind: string; retry?: unknown; human_step_id?: string | null; title?: string | null; summary?: string | null }): boolean {
-  if (item.kind !== 'stopped' || item.human_step_id) return false;
+export function isBlockedOnPerson(item: { kind: string; retry?: unknown; human_step_id?: string | null; title?: string | null; summary?: string | null; prepush_hold?: unknown }): boolean {
+  // A hold its pre-push card already shows is chosen on the card, not answered in the message box (errors-said-once B3).
+  if (item.kind !== 'stopped' || item.human_step_id || item.prepush_hold) return false;
   if (item.retry && typeof item.retry === 'object' && (item.retry as { type?: unknown }).type) return false;
   return BLOCKED_PREFIX.test((item.summary ?? '').trim()) || BLOCKED_PREFIX.test((item.title ?? '').trim());
 }
@@ -50,8 +52,10 @@ export const onStrip = (item: Pick<AwayItem, 'kind'>): boolean => item.kind !== 
  * browser step it waits on, or Retry (resend the person's message).
  */
 export function askAction(
-  item: Pick<AwayItem, 'kind' | 'retry' | 'human_step_id'> & { action?: unknown; task_id?: string | null; status?: string; routine_id?: unknown; fix_in?: unknown; title?: string | null; summary?: string | null },
+  item: Pick<AwayItem, 'kind' | 'retry' | 'human_step_id'> & { action?: unknown; task_id?: string | null; status?: string; routine_id?: unknown; fix_in?: unknown; title?: string | null; summary?: string | null; prepush_hold?: unknown },
 ): AskAction | null {
+  // errors-said-once B3: the hold is decided on its pre-push card, so the one button goes there.
+  if (item.prepush_hold) return 'check';
   // 0.9.55 (#1262): a step whose fix is in Tools › MCP servers (the bot's tools for the site can't connect) opens Tools, never the browser
   if (item.kind === 'stopped' && item.human_step_id && item.fix_in === 'tools') return 'tools';
   // routine-run-again: a failed routine run that names its routine starts it again, whatever the server's `action`.
@@ -95,6 +99,7 @@ export const ACTION_LABEL: Record<AskAction, string> = {
   run_again: 'Run again',
   // The strip shows "Answer <bot>" (actionName); this is the word without a name.
   reply: 'Answer',
+  check: 'Open the check',
 };
 
 /** The pressed button's words while its request runs (only the actions that resolve the ask). */
@@ -124,12 +129,14 @@ export function askKind(item: Pick<AwayItem, 'kind' | 'status'>, action: AskActi
       return 'Tools step';
     case 'reply':
       return 'Waiting for your answer';
+    case 'check':
+      return 'Push on hold';
   }
   return failed(item) ? 'Failed' : 'Stuck';
 }
 
 /** The strip's hint under the line: what the button does, so pressing it is never a guess. */
-export function askHint(item: Pick<AwayItem, 'kind' | 'status'>, action: AskAction | null, bot: string, clearable = true): string {
+export function askHint(item: Pick<AwayItem, 'kind' | 'status'> & { prepush_hold?: AwayItem['prepush_hold'] }, action: AskAction | null, bot: string, clearable = true): string {
   // No button and nothing to clear it with: it clears on its own once handled (Mira's fix 4).
   if (!action && !clearable) return `Write to ${bot} in the chat. This clears once it’s handled.`;
   // design.md §2 "no action", for a hand-off: the bot is asked again where the strip shows (its thread, else its chat).
@@ -155,6 +162,8 @@ export function askHint(item: Pick<AwayItem, 'kind' | 'status'>, action: AskActi
       return 'Fix it in Tools, then press Done on its card in the chat.';
     case 'reply':
       return `Write it in the message box and send it. ${bot} carries on from there.`;
+    case 'check':
+      return holdHint(item.prepush_hold?.choices ?? null, bot);
   }
   return `There’s no button for this one. Write to ${bot}, or clear it once it’s handled.`;
 }
@@ -183,6 +192,8 @@ export function actionName(action: AskAction, bot: string): string {
       return `Run ${bot}’s routine again`;
     case 'reply':
       return `Answer ${bot}`;
+    case 'check':
+      return `Open the check on ${bot}’s push`;
   }
 }
 
@@ -195,7 +206,9 @@ export function failLine(what: AskAction | 'dismiss', reason: string | null, bot
 }
 
 /** The ask's full line: the item's own title, whole; its summary when the title is empty or was cut for a row. */
-export function askLine(item: Pick<AwayItem, 'kind' | 'title' | 'summary' | 'question'>): string {
+export function askLine(item: Pick<AwayItem, 'kind' | 'title' | 'summary' | 'question' | 'prepush_hold' | 'kwant_name'>): string {
+  // errors-said-once B3: the card says what holds the push; this only points there (no card id, no engine text).
+  if (item.prepush_hold) return holdLine(item.kwant_name, item.prepush_hold.branch);
   const t = (s?: string | null) => (s ?? '').trim();
   const title = t(item.title);
   const summary = t(item.summary);
@@ -216,7 +229,7 @@ export function askLine(item: Pick<AwayItem, 'kind' | 'title' | 'summary' | 'que
 const RETRY_IN_CHAT = /\s*Retry in the chat sends your message again\.\s*$/;
 
 /** The band's line: the whole line, minus a trailing "Retry in the chat…" when the band has its own Retry (33h, minor d). */
-export function bandLine(item: Pick<AwayItem, 'kind' | 'title' | 'summary' | 'question'>, action: AskAction | null): string {
+export function bandLine(item: Pick<AwayItem, 'kind' | 'title' | 'summary' | 'question' | 'prepush_hold' | 'kwant_name'>, action: AskAction | null): string {
   const line = askLine(item);
   if (action !== 'retry') return line;
   const cut = line.replace(RETRY_IN_CHAT, '');
@@ -416,8 +429,16 @@ export const onlyLiveApproval = (asks: Parameters<typeof askAction>[0][]): boole
  * aside through the first 80 px of a slow scroll up: bringing it back there would shrink the chat, the follow pin
  * would snap to the bottom and hide it again, and the reader could not leave the bottom (Rigel, QA round 1).
  */
-export const stripStepsAside = (s: { strip: boolean; onlyApproval: boolean; cardInView: boolean; followingCard: boolean }): boolean =>
-  s.strip && s.onlyApproval && (s.cardInView || s.followingCard);
+export const stripStepsAside = (s: {
+  strip: boolean;
+  onlyApproval: boolean;
+  cardInView: boolean;
+  followingCard: boolean;
+  /** errors-said-once B3 (Mira, fix 1): its one ask is a held push, and that card's button row is on screen, or followed. */
+  onlyHold?: boolean;
+  holdInView?: boolean;
+  followingHold?: boolean;
+}): boolean => s.strip && ((s.onlyApproval && (s.cardInView || s.followingCard)) || (!!s.onlyHold && (!!s.holdInView || !!s.followingHold)));
 
 
 /**
@@ -434,3 +455,74 @@ export const stripHasLiveApproval = (asks: Parameters<typeof askAction>[0][]): b
  */
 export const approvalPillShows = (s: { offscreen: boolean; waiting: number; phoneAnswerUp: boolean; stripHasApproval: boolean }): boolean =>
   s.offscreen && s.waiting > 0 && !s.phoneAnswerUp && !s.stripHasApproval;
+
+/** errors-said-once B3: the strip's one line for an ask whose pre-push card already shows the hold. */
+export const holdLine = (bot: string, branch: string): string =>
+  `${bot.trim() || 'The bot'}’s push of ${branch} is waiting on its checks.`;
+
+/** The clear button's words when the ask points at a card: "Done, clear it" read as "clear the hold" (Mira, IR-01 d). */
+export const MARK_HANDLED = 'Mark handled';
+export const markHandledName = (bot: string): string => `Mark handled. Hides this, doesn’t answer ${bot} or push.`;
+
+type HoldCard = Pick<PrepushCard, 'id' | 'kwant_id' | 'branch' | 'status' | 'updated_at' | 'needs_you' | 'no_change'>;
+
+/**
+ * Which two buttons the held card shows next to Push anyway…, from its phase (Mira's B3 check, fix 3): P7 and a failed
+ * P4 have "Run the checks again", a blocked P4 has "Ask <bot> to try again". P3 shows only Push anyway…, so the hint
+ * names no buttons there.
+ */
+export type HoldChoices = 'recheck' | 'ask_bot' | null;
+export const holdChoices = (c: HoldCard): HoldChoices => {
+  const p = phaseOf(c as PrepushCard);
+  if (p === 'P7') return 'recheck';
+  if (p === 'P4') return c.status === 'failed' ? 'recheck' : 'ask_bot';
+  return null;
+};
+
+/** The strip's hint for a held push: names only buttons its card really shows. */
+export const holdHint = (choices: HoldChoices, bot: string): string =>
+  choices === 'recheck'
+    ? 'Choose on its check card: run the checks again, or push anyway.'
+    : choices === 'ask_bot'
+      ? `Choose on its check card: ask ${bot.trim() || 'the bot'} to try again, or push anyway.`
+      : 'Choose on its check card.';
+
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * The branch as a whole name in the text (Rigel F1): "main" is not in "remains", and "feat/x" is not in "feat/x-2".
+ * A trailing full stop still ends it. A branch only counts when the text is about a push at all.
+ */
+export const namesBranch = (text: string, branch: string): boolean =>
+  branch.length >= 3 &&
+  /\bpush/i.test(text) &&
+  new RegExp(`(?<![\\w./-])${escapeRe(branch)}(?![\\w/-]|\\.[\\w-])`).test(text);
+
+/**
+ * errors-said-once B3 (review-runs-elsewhere brief, Oleks Dec 7): the pre-push card an ask is about, when that card is
+ * holding the push (blocked or failed) and so already says it. The bot's own "Blocked: the push of <branch> is held by
+ * pre-push card pp_…" is then a second copy. It matches the bot's card that the ask names by id or branch; an ask that
+ * only says "pre-push" matches when the bot has exactly one held card. Newest first.
+ */
+export function prepushHoldFor(item: Pick<AwayItem, 'kind' | 'kwant_id' | 'title' | 'summary'>, cards: readonly HoldCard[]): { card: string; branch: string; choices: HoldChoices } | null {
+  if (item.kind !== 'stopped' && item.kind !== 'question') return null;
+  const held = cards
+    .filter((c) => c.kwant_id === item.kwant_id && (c.status === 'blocked' || c.status === 'failed'))
+    .slice()
+    .sort((a, b) => (b.updated_at ?? 0) - (a.updated_at ?? 0));
+  if (!held.length) return null;
+  const text = `${item.title ?? ''}\n${item.summary ?? ''}`;
+  const named = held.find((c) => text.includes(c.id) || namesBranch(text, c.branch));
+  const card = named ?? (held.length === 1 && /\bpre-?push\b/i.test(text) ? held[0] : null);
+  return card ? { card: card.id, branch: card.branch, choices: holdChoices(card) } : null;
+}
+
+/** The one ask on the strip is a held push: its card's buttons can stand in for the strip (fix 1). */
+export const onlyHeldPush = (asks: Pick<AwayItem, 'prepush_hold'>[]): string | null => (asks.length === 1 ? asks[0].prepush_hold?.card ?? null : null);
+
+/** The asks with their held pre-push card marked; the same objects when none is about one. */
+export const markHolds = (asks: AwayItem[], cards: readonly HoldCard[]): AwayItem[] =>
+  asks.map((a) => {
+    const hold = prepushHoldFor(a, cards);
+    return hold ? { ...a, prepush_hold: hold } : a;
+  });
