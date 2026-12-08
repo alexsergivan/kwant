@@ -1351,7 +1351,16 @@ export const SantaCard: React.FC<{ block: PocketBlock; ask: (t: string) => void 
       if (!shown) void refresh();
     }
   };
-  const onReset = useCallback((id: string) => setS((prev) => ({ ...prev, people: prev.people.map((p) => (p.id === id ? { ...p, locked: false } : p)) })), []);
+  // PeoplePanel's Remove and Reset PIN are actions too: bump actSeq before they paint, so a poll that started before
+  // them can't land after and bring the removed player or the old lock back.
+  const fromPeople = useCallback((r: unknown) => {
+    actSeq.current += 1;
+    return apply(r);
+  }, [apply]);
+  const onReset = useCallback((id: string) => {
+    actSeq.current += 1;
+    setS((prev) => ({ ...prev, people: prev.people.map((p) => (p.id === id ? { ...p, locked: false } : p)) }));
+  }, []);
   const close = () => {
     const k = confirm;
     setConfirm(null);
@@ -1389,7 +1398,7 @@ export const SantaCard: React.FC<{ block: PocketBlock; ask: (t: string) => void 
       </header>
       <div className="relative flex flex-col gap-4">
         {!gone && <SantaBody block={block} s={s} ask={ask} closed={closed} />}
-        {showsPeople && <PeoplePanel block={block} s={s} onRead={apply} onReset={onReset} />}
+        {showsPeople && <PeoplePanel block={block} s={s} onRead={fromPeople} onReset={onReset} />}
         {gone ? (
           <p role="status" className="flex items-start gap-2 text-body text-zinc-300 sm:text-ui" data-done="gone">
             <Info size={15} className={ICON} aria-hidden="true" />
