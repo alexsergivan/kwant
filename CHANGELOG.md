@@ -11,6 +11,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 - The kwnt Docker image no longer piles up zombie processes until the server answers 500: kwnt was the container's first process and never cleaned up programs left behind by bot tool runs, which slowly filled the container's process limit. tini now runs first in the image, and the shipped Compose, CasaOS and Coolify files turn on Docker's init too (#1733)
 
+## [Mac 0.12.0] - 2026-12-07
+
+kwant 0.12.0: smaller changes and fixes.
+
+### Changed
+- An MCP server's "Give up after" time can now be up to 30 minutes (was 10), for tools that take long to finish (#1660)
+
+### Fixed
+- Pip: "what's new in v0.10.5" now answers for 0.10.5. A "v" before a version number used to make Pip answer about the version you're running (#1692)
+- Dev mode: a semgrep finding no longer holds a push. Semgrep was always meant to be optional, as its check row says (#1699)
+- Appearance: after opening a link with ?theme=, clicking your own theme in Settings now switches the tab back (#1710)
+- Pocket: a split names who's still to join; a ticket you removed no longer comes back on the queue card (#1654)
+
+### Security
+- A pocket app's guest page no longer shows when another guest did something only they can see, such as a private answer: its updates now come only when something on its own screen changed (#1641)
+
 ## [Mac 0.11.2] - 2026-12-06
 
 kwant 0.11.2: local Mistral and Gemma models in team chats.
