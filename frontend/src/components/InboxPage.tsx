@@ -37,7 +37,7 @@ export const InboxPage: React.FC<{
           <ChevronLeft size={18} />
         </button>
       )}
-      <div role="tablist" aria-label="Inbox" className="inline-flex items-center gap-0.5 p-0.5 rounded-xl bg-zinc-900 ring-1 ring-inset ring-hairline">
+      <div role="tablist" aria-label="Needs you" className="inline-flex items-center gap-0.5 p-0.5 rounded-xl bg-zinc-900 ring-1 ring-inset ring-hairline">
         {TABS.map((t) => {
           const on = t.id === tab;
           return (

@@ -21,7 +21,7 @@ const sha256 = (s) => createHash('sha256').update(s, 'utf8').digest('base64');
 // (Mira's K1 ask): kwant.onState(fn) wraps the message listener and checks type==='state'; kwant.act(name, body)
 // posts {type:"act",name,body} to the parent. With these in place, K2's lint can ban `postMessage` and `parent` as
 // banned tokens outright in the app's own script (style-guide.md section 7, J1), since the app never needs them.
-const PRELUDE_JS = `(()=>{
+export const PRELUDE_JS = `(()=>{
 for(const k of ['RTCPeerConnection','webkitRTCPeerConnection','mozRTCPeerConnection','RTCDataChannel']){try{delete window[k]}catch(e){}}
 window.__kwantPreludeRan=true;
 window.kwant={
@@ -39,7 +39,7 @@ window.kwant={
 })();`;
 
 // kwant's pocket.css (a constant <style>): a stand-in for the real one, just enough to prove the style-src hash.
-const POCKET_CSS = `:root{color-scheme:dark}body{margin:0;font:14px system-ui,sans-serif;background:#120e26;color:#f4f1ff}`;
+export const POCKET_CSS = `:root{color-scheme:dark}body{margin:0;font:14px system-ui,sans-serif;background:#120e26;color:#f4f1ff}`;
 
 // The app's own style (hash-pinned alongside pocket.css, per section 3: "style-src 'sha256-<pocket.css>' 'sha256-<app css>'").
 const APP_CSS = `.k1{padding:8px;color:#8fd14f}`;
@@ -240,7 +240,8 @@ const appJs = (foreign) => `(() => {
   run().catch((e) => { r.error = String(e && e.stack || e); r.done = true; });
 })();`;
 
-function appCsp(prelude, appJsSrc) {
+// Exported for network-legs.mjs (pa12 NE1/NE2): its app document must carry exactly this header set.
+export function appCsp(prelude, appJsSrc) {
   return [
     "sandbox allow-scripts",
     "default-src 'none'",
@@ -260,7 +261,7 @@ function appCsp(prelude, appJsSrc) {
   ].join('; ');
 }
 
-const appHeaders = (csp) => ({
+export const appHeaders = (csp) => ({
   'Content-Security-Policy': csp,
   'Permissions-Policy': "camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), bluetooth=(), hid=(), publickey-credentials-get=(), publickey-credentials-create=(), clipboard-read=(), display-capture=(), screen-wake-lock=(), web-share=(), fullscreen=()",
   'X-Content-Type-Options': 'nosniff',

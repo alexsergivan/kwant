@@ -96,7 +96,7 @@ import { SpaceReadyCard } from './components/SpaceReadyCard';
 import { afterNewBot, generalOf, phoneFirstView } from './firstBot';
 import { NewChannelModal } from './components/NewChannelModal';
 import type { NewChannelBody } from './channels';
-import { channelBotIds } from './channels';
+import { channelBotIds, channelSubtitle } from './channels';
 import { ManageTeamModal } from './components/ManageTeamModal';
 import { playSfx } from './audio/chiptune';
 import { haptic, messageHaptic } from './haptics';
@@ -180,7 +180,7 @@ import {
   turnsAwaitingAnswer,
 } from './questions';
 import { AwayError, AwayItem, affectsAway, awayApi, clearAnswered, handOffRetryTask, resolveBody } from './away';
-import { askAction, asksHere, closedId, onlyLiveApproval, stripHasLiveApproval, isHandOff, dismissKind, dropClosed, loadAskWindow, openTarget as askOpenTarget, resendTarget, retryRoute, switchFor, type AskAction, type Here } from './askHere';
+import { askAction, asksHere, closedId, markHolds, onlyHeldPush, onlyLiveApproval, stripHasLiveApproval, isHandOff, dismissKind, dropClosed, loadAskWindow, openTarget as askOpenTarget, resendTarget, retryRoute, switchFor, type AskAction, type Here } from './askHere';
 import { NeedsYouStrip } from './components/NeedsYouStrip';
 import { chainBudgetApi } from './chainBudget';
 import { needsYouRows, attentionRows } from './chatsTab';
@@ -219,7 +219,7 @@ import { DevModeSuggestion, SUGGEST_HIDDEN } from './components/DevModeSuggestio
 import { dismissSuggest, ensureDevState, suggestDismissed, suggestShows } from './devSuggest';
 import { DEV_CARD_EVENT, DevDeskView, type DevCardEvent } from './components/DevDesk';
 import { DEV_TICKET_EVENT, DEV_TICKET_PROGRESS_EVENT } from './components/dev/TicketsTab';
-import { PrepushNeedsYou, PrepushThread, threadCards, usePrepushCards, type PrepushEventDetail } from './components/dev/PrepushThread';
+import { PrepushNeedsYou, PrepushThread, jumpToCard, threadCards, usePrepushCards, type PrepushEventDetail } from './components/dev/PrepushThread';
 import { PrepushPointers } from './components/dev/PrepushPointers';
 import { ModernAvatar } from './components/ModernAvatar';
 import { PREPUSH_EVENT, messageNotSent as prepushMessageNotSent, needsYou as prepushNeedsYou, overrideMessage, prepushApi, retryMessage, type PrepushCard as PrepushCardData } from './dev/prepush';
@@ -674,7 +674,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   // The screen Pip is asked about: a manual screen_id plus its real labels.
   const guideScreen: GuideScreen = (() => {
     if (spaceSettingsTab) return settingsScreen(settingsScope, spaceSettingsTab, appSettingsPage);
-    if (page === 'inbox') return { id: 'inbox', path: ['Inbox'] };
+    if (page === 'inbox') return { id: 'inbox', path: ['Needs you'] };
     if (page === 'board') return { id: 'board', path: ['Mission board'] };
     if (page === 'jar') return { id: 'jar', path: ['Idea jar'] };
     if (isChannel) {
@@ -1329,6 +1329,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const [newAgentTeam, setNewAgentTeam] = useState<Team | null>(null);
   const [isNewTeamOpen, setIsNewTeamOpen] = useState(false);
   const [isNewChannelOpen, setIsNewChannelOpen] = useState(false);
+  // #1805 / D2: the channel home's "Add a bot" opens the same picker for that channel's bots
+  const [editingChannel, setEditingChannel] = useState<Channel | null>(null);
   const [editingTeam, setEditingTeam] = useState<Team | null>(null);
   const [editingTeamFocusWs, setEditingTeamFocusWs] = useState<boolean | 'folder'>(false);
   useEffect(() => {
@@ -3600,6 +3602,28 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     }
   };
 
+  /** The channel home's "Add a bot": PATCH the channel's bots (the server keeps the lead in). */
+  const handleSaveChannelMembers = async (channel: Channel, members: string[]): Promise<string | null> => {
+    try {
+      const res = await fetch(`/api/channels/${encodeURIComponent(channel.id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ member_kwants: members }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        return typeof data?.error === 'string' ? data.error : `Could not save the bots (HTTP ${res.status}).`;
+      }
+      // The PATCH answer is one channel, not a /api/channels load; still normalized (member_kwants may be a string)
+      const [saved] = normalizeChannels([(await res.json()) as Channel]) as Channel[];
+      setChannels((prev) => prev.map((c) => (c.id === saved.id ? saved : c)));
+      setEditingChannel(null);
+      return null;
+    } catch {
+      return 'Could not reach the server.';
+    }
+  };
+
   const handleCreateTeam = async (teamData: {
     name: string;
     description?: string;
@@ -3919,7 +3943,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     ? currentKwant?.title || 'Kwant bot'
     : isGeneral
       ? `The best fit of your ${ownBotCount} ${ownBotCount === 1 ? 'bot' : 'bots'} answers`
-      : currentTeam?.description || currentChannel?.description || `A team in ${space.name}`;
+      : currentTeam
+        ? currentTeam.description || `A team in ${space.name}`
+        : // #1805 / D2: a channel is never called a team; what it's for lives in its home
+          channelSubtitle(currentChannel ? channelBotIds(currentChannel).length : 0);
 
   // "Suggested:" prompts from who is in this chat, so a kitchen team isn't offered developer prompts
   const idsOf = (v: string[] | string | undefined): string[] => {
@@ -4442,7 +4469,24 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
             ),
           },
         }
-      : { kind: isGeneral ? 'general' : 'channel' };
+      : !isGeneral && currentChannel && !currentChannel.name.startsWith('team-')
+        ? {
+            kind: 'channel',
+            channel: {
+              name: currentChannel.name,
+              purpose: currentChannel.description,
+              leadId: currentChannel.lead_kwant_id,
+              members: channelBotIds(currentChannel)
+                .map((id) => kwants.find((k) => k.id === id))
+                .filter((k): k is Kwant => !!k),
+              onOpenBot: (id: string) => {
+                const k = kwants.find((b) => b.id === id);
+                if (k) handleSelectKwant(k);
+              },
+              onAddBot: () => setEditingChannel(currentChannel),
+            },
+          }
+        : { kind: isGeneral ? 'general' : 'channel' };
 
   // Delete is off while the bot runs anywhere, the open chat included.
   const workingKwants = new Set(Object.values(turns).map((t) => t.kwant_id));
@@ -4726,7 +4770,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const attention = awayDone
     ? attentionRows({
         kwants,
-        needs: needsYouRows(awayItems, needsYouByKwant, new Set(kwants.map((k) => k.id)), needsYouToolsByKwant),
+        needs: needsYouRows(markHolds(awayItems, devOn ? prepush.cards : []), needsYouByKwant, new Set(kwants.map((k) => k.id)), needsYouToolsByKwant),
         failed: awayFailed,
         finished: awayDone.finished,
         busy: busyKwants,
@@ -4906,13 +4950,32 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const askHere: Here | null =
     page !== 'chat' || !selectedId ? null : openThreadId ? { thread: openThreadId, kwant: selectedId } : isChannel ? { channel: selectedId } : { direct: selectedId };
   // A failed hand-off or run also shows on its thread's strip (#700: Retry with a board task, else Done only).
-  const asks = asksHere([...awayItems, ...awayFailed.filter(isHandOff)], askHere);
+  // errors-said-once B3: an ask about a push its pre-push card is holding only points at that card.
+  const asks = markHolds(asksHere([...awayItems, ...awayFailed.filter(isHandOff)], askHere), devOn ? prepush.cards : []);
   // failed-handoff-retry: the thread's failed hand-off with a board task; its chat notice's Retry reruns that task.
+  // Mira's fix 1: the strip's one ask is a held push, so it steps aside while that card's buttons are on screen.
+  const stripHoldCard = onlyHeldPush(asks);
+  const stripHoldCardData = stripHoldCard ? prepush.cards.find((c) => c.id === stripHoldCard) : undefined;
+  const stripHoldKey = stripHoldCardData ? `${stripHoldCardData.id}:${stripHoldCardData.status}:${stripHoldCardData.needs_you}` : '';
   const handOffTaskId = asks.map(handOffRetryTask).find((id): id is string => !!id) ?? null;
   const askHereKey = !askHere ? '' : 'thread' in askHere ? `t:${askHere.thread}` : 'channel' in askHere ? `c:${askHere.channel}` : `d:${askHere.direct}`;
   const runAsk = async (item: AwayItem, action: AskAction) => {
     playSfx('click');
     if (action === 'answer' || action === 'decide') return findAsk(item);
+    if (action === 'check') {
+      const card = prepush.cards.find((c) => c.id === item.prepush_hold?.card);
+      if (!card) throw new Error('its check card isn’t here anymore');
+      // Mira's fix 2: from the keyboard, focus lands on the card itself (never its buttons, so a second Enter can't
+      // push); a tap or click doesn't move focus.
+      // The strip only shows this chat's asks, so the card is normally on screen already: jump there now (no timer).
+      const from = document.activeElement;
+      const keyboard = from instanceof HTMLElement && from.matches(':focus-visible');
+      const here = document.getElementById(`prepush-${card.id}`);
+      if (!here) return openPrepush(card);
+      jumpToCard(card.id);
+      if (keyboard) here.focus({ preventScroll: true });
+      return;
+    }
     if (action === 'tools') return openToolsAt(item.tools_server_id ?? null, item.tools_server ?? null);
     if (action === 'browser') {
       const st = item.human_step_id ? humanStepsRef.current[item.human_step_id] : undefined;
@@ -5237,6 +5300,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           needsYouOpen={asks.length > 0}
           stripQuestionBots={asks.filter((a) => askAction(a) === 'answer').map((a) => a.kwant_id)}
           stripOnlyApproval={onlyLiveApproval(asks)}
+          stripHoldCard={stripHoldCard}
+          stripHoldKey={stripHoldKey}
           stripHasApproval={stripHasLiveApproval(asks)}
           subHeader={subHeader}
           threadLine={isPhone && threadBarProps ? <ThreadPicker {...threadBarProps} /> : undefined}
@@ -5603,11 +5668,18 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       </Suspense>
 
       <NewChannelModal
-        isOpen={isNewChannelOpen}
-        onClose={() => setIsNewChannelOpen(false)}
+        isOpen={isNewChannelOpen || !!editingChannel}
+        onClose={() => {
+          setIsNewChannelOpen(false);
+          setEditingChannel(null);
+        }}
         kwants={kwants}
         channels={channels}
+        teams={teams}
+        spaceLeadId={generalOf(channels, space.general_channel_id)?.lead_kwant_id}
         onCreate={handleCreateChannel}
+        editing={editingChannel}
+        onSaveMembers={handleSaveChannelMembers}
       />
 
       {/* New Team Modal */}

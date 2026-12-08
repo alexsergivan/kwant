@@ -674,10 +674,10 @@ pub fn pocket_json(s: &Snapshot) -> Value {
     out
 }
 
-/// What one viewer gets, the same over `state` and `ws`: `{api, version, pocket, me, view}`.
+/// What one viewer gets, the same over `state` and `ws`: `{api, version, seen, pocket, me, view}`.
 pub fn view_json(s: &Snapshot, viewer: &Viewer, now: DateTime<Utc>) -> Value {
     let Some(kit) = s.kit() else {
-        return json!({ "api": API_VERSION, "version": s.row.version, "pocket": pocket_json(s), "me": null, "view": null });
+        return with_seen(json!({ "api": API_VERSION, "version": s.row.version, "pocket": pocket_json(s), "me": null, "view": null }));
     };
     let ctx = KitCtx::new(&s.spec, &s.players, now);
     let me = viewer.player_id().and_then(|id| s.rows.iter().find(|r| r.id == id)).map(|r| {
@@ -701,14 +701,51 @@ pub fn view_json(s: &Snapshot, viewer: &Viewer, now: DateTime<Utc>) -> Value {
     if let (Some(app), Some(o)) = (s.app, view.as_object_mut()) {
         o.insert("app".into(), app_json(app, &s.spec));
     }
-    json!({
+    with_seen(json!({
         "api": API_VERSION,
         "version": s.row.version,
         "viewer": role,
         "pocket": pocket_json(s),
         "me": me,
         "view": view,
-    })
+    }))
+}
+
+/// Keys a view may carry that change with the clock alone, not with anything anyone did: the
+/// queue's `now`, a made timer's `seconds_left`, the quiz's `remaining_ms`. Each sits next to an
+/// absolute time the page counts from (`ends_at`, `deadline`), so the tag leaves them out.
+pub const SEEN_SKIPS: &[&str] = &["now", "seconds_left", "remaining_ms"];
+
+/// pa12 SE4: `seen`, an opaque tag of what this viewer sees: the first 16 hex of a SHA-256 over
+/// the state JSON without `version`, `seen` and [`SEEN_SKIPS`]. It stays the same while this
+/// viewer's view does, so another guest's private write (which bumps `version`) doesn't change
+/// it. `state?seen=` answers 204 on it, and the WebSocket sends a frame only when it changes.
+fn with_seen(mut out: Value) -> Value {
+    let tag = seen_tag(&out);
+    out["seen"] = json!(tag);
+    out
+}
+
+pub fn seen_tag(out: &Value) -> String {
+    use sha2::{Digest, Sha256};
+    fn strip(v: &mut Value) {
+        match v {
+            Value::Object(o) => {
+                o.retain(|k, _| !SEEN_SKIPS.contains(&k.as_str()));
+                o.values_mut().for_each(strip);
+            }
+            Value::Array(a) => a.iter_mut().for_each(strip),
+            _ => {}
+        }
+    }
+    let mut v = out.clone();
+    if let Some(o) = v.as_object_mut() {
+        o.remove("version");
+        o.remove("seen");
+        o.remove("type");
+    }
+    strip(&mut v);
+    Sha256::digest(v.to_string().as_bytes())[..8].iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// pa12 P1s (P1/impl.md "What the page reads"): `{version, custom, by?, from?}`, the same for
@@ -1381,14 +1418,40 @@ pub async fn notices_seen(state: &AppState, code: &str, player_id: &str) -> PRes
 
 /// A named action from a guest or the host, forwarded to the kit.
 pub async fn act(state: &AppState, code: &str, actor: &Viewer, name: &str, body: &Value) -> PResult<()> {
+    act_in(state, code, actor, name, body, HostLane::Counted).await
+}
+
+/// [`act`] for the server's own dry run (`pocket_make check`): its host actions skip the host's
+/// lane, since one run sends up to some 70 of them as fast as the machine goes, on a throwaway
+/// pocket nobody else can reach. Its guests' actions count as in [`act`].
+pub(crate) async fn act_for_check(state: &AppState, code: &str, actor: &Viewer, name: &str, body: &Value) -> PResult<()> {
+    act_in(state, code, actor, name, body, HostLane::Skipped).await
+}
+
+/// Whether a made pocket's host action takes from the host's lane.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HostLane {
+    Counted,
+    Skipped,
+}
+
+async fn act_in(state: &AppState, code: &str, actor: &Viewer, name: &str, body: &Value, host_lane: HostLane) -> PResult<()> {
     let lock = state.pocket.lock_for(code);
     let _g = lock.lock().await;
     let s = snapshot(state, code).await?.ok_or_else(PocketError::not_found)?;
     let kit = s.kit().ok_or_else(PocketError::not_found)?;
-    // pa12 L6: a made pocket also takes from one bucket for everyone (guests and the host), after
-    // the guest's own; same answer as the per-guest limit. Other kits keep only the per-guest one.
-    if kit.id() == kits::MADE_ID && !state.pocket.limits.pocket_action(code) {
-        return Err(PocketError::new(StatusCode::TOO_MANY_REQUESTS, "slow_down", limits::POCKET_BUSY));
+    // pa12 L6: a made pocket's guests also take from one bucket together, after each guest's own.
+    // made-host-lane (DS1): the host (its page, its link, the person's card) has a lane of its
+    // own, so 60 busy guests never take the host's Lock, Reveal or Next away. Same answer as the
+    // per-guest limit either way. Other kits keep only the per-guest one.
+    if kit.id() == kits::MADE_ID {
+        let ok = match actor {
+            Viewer::Host => host_lane == HostLane::Skipped || state.pocket.limits.host_action(code),
+            Viewer::Guest(_) | Viewer::BigScreen => state.pocket.limits.pocket_action(code),
+        };
+        if !ok {
+            return Err(PocketError::new(StatusCode::TOO_MANY_REQUESTS, "slow_down", limits::POCKET_BUSY));
+        }
     }
     let rules = effective_rules(kit, &s.spec);
     let allowed = match actor {
@@ -1586,10 +1649,130 @@ async fn tick_one(state: &AppState, code: &str, now: DateTime<Utc>, only_unwatch
     }
     let mut kit_state = s.kit_state.clone();
     let mut ctx = KitCtx::new(&s.spec, &s.players, now);
-    if kit.tick(&mut ctx, &mut kit_state) {
+    if timer_step(&CRASHES, code, kit, &mut ctx, &mut kit_state, Instant::now()) == Step::Changed {
         if let Err(e) = save(state, code, &kit_state, ctx, now).await {
             tracing::warn!(code = %code, "pocket apps: couldn't save a timer change: {}", e.code);
         }
+    }
+}
+
+/// One pocket's timer step between its snapshot and its save: skipped (`Same`) while the pocket
+/// rests after a crash, else [`tick_step`], noting a crash in `crashes`. Only `Changed` is saved.
+pub(crate) fn timer_step(crashes: &Crashes, code: &str, kit: &dyn Kit, ctx: &mut KitCtx, kit_state: &mut Value, now: Instant) -> Step {
+    if crashes.resting(Crash::Tick, code, now) {
+        return Step::Same;
+    }
+    let step = tick_step(kit, ctx, kit_state);
+    if step == Step::Crashed {
+        crashes.crashed(Crash::Tick, code, kit.id(), now);
+    }
+    step
+}
+
+/// pocket-tick-panic-isolated: what one guarded kit step came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Step {
+    /// Nothing to save.
+    Same,
+    /// The kit changed the state; the caller saves it.
+    Changed,
+    /// The kit panicked. Whatever it did to the copy of the state is dropped, nothing is saved.
+    Crashed,
+}
+
+/// Runs a kit's synchronous step with its panic caught, so one pocket's crash never unwinds
+/// through the round (the next pocket still runs) or the supervisor (the timers, the sweep and
+/// reconcile keep going for every other pocket). The caller owns the lock and the state copy;
+/// the step only touches that copy, so nothing half-changed is kept after a panic.
+fn guarded(step: impl FnOnce() -> bool) -> Step {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(step)) {
+        Ok(true) => Step::Changed,
+        Ok(false) => Step::Same,
+        Err(_) => Step::Crashed,
+    }
+}
+
+/// [`Kit::tick`] under [`guarded`].
+pub(crate) fn tick_step(kit: &dyn Kit, ctx: &mut KitCtx, kit_state: &mut Value) -> Step {
+    guarded(|| kit.tick(ctx, kit_state))
+}
+
+/// [`Kit::scrub`] under [`guarded`].
+pub(crate) fn scrub_step(kit: &dyn Kit, kit_state: &mut Value) -> Step {
+    guarded(|| kit.scrub(kit_state))
+}
+
+/// Which guarded step crashed (the tick and the scrub of one pocket are counted apart).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Crash {
+    Tick,
+    Scrub,
+}
+
+/// After a crash the pocket's step waits this long before it is tried again. Rust's panic hook
+/// prints every panic to stderr even when it is caught, so without a rest a crashing timer would
+/// print once a second.
+const CRASH_REST: std::time::Duration = std::time::Duration::from_secs(60);
+/// At most one error line per pocket and step in this long.
+const CRASH_LOG_EVERY: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// pocket-tick-panic-isolated: the pockets whose kit step crashed lately, in memory only (a
+/// restart forgets them, which is also when a fixed kit arrives).
+#[derive(Default)]
+pub(crate) struct Crashes {
+    seen: Mutex<HashMap<(Crash, String), CrashSeen>>,
+}
+
+#[derive(Clone, Copy)]
+struct CrashSeen {
+    at: Instant,
+    logged_at: Instant,
+    skipped: u64,
+}
+
+pub(crate) static CRASHES: std::sync::LazyLock<Crashes> = std::sync::LazyLock::new(Crashes::default);
+
+impl Crashes {
+    /// `true` while this pocket's step is resting after a crash: skip it this round.
+    pub(crate) fn resting(&self, step: Crash, code: &str, now: Instant) -> bool {
+        let seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        seen.get(&(step, code.to_string())).is_some_and(|c| now.duration_since(c.at) < CRASH_REST)
+    }
+
+    /// Notes a crash and logs one error line, unless this pocket's step logged one less than
+    /// [`CRASH_LOG_EVERY`] ago (then it only counts). Returns whether it logged.
+    pub(crate) fn crashed(&self, step: Crash, code: &str, kit: &str, now: Instant) -> bool {
+        let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        // entries whose log window and rest have both passed are forgotten, so the map stays small
+        seen.retain(|_, c| now.duration_since(c.logged_at) < CRASH_LOG_EVERY || now.duration_since(c.at) < CRASH_REST);
+        let entry = seen.entry((step, code.to_string()));
+        let (log, skipped) = match entry {
+            std::collections::hash_map::Entry::Occupied(mut o) => {
+                let c = o.get_mut();
+                c.at = now;
+                if now.duration_since(c.logged_at) >= CRASH_LOG_EVERY {
+                    let skipped = c.skipped;
+                    c.logged_at = now;
+                    c.skipped = 0;
+                    (true, skipped)
+                } else {
+                    c.skipped += 1;
+                    (false, 0)
+                }
+            }
+            std::collections::hash_map::Entry::Vacant(v) => {
+                v.insert(CrashSeen { at: now, logged_at: now, skipped: 0 });
+                (true, 0)
+            }
+        };
+        drop(seen);
+        if log {
+            match step {
+                Crash::Tick => tracing::error!(code = %code, kit, crashes_not_logged = skipped, "pocket apps: a kit's timer step crashed; this pocket's tick was skipped"),
+                Crash::Scrub => tracing::error!(code = %code, kit, crashes_not_logged = skipped, "pocket apps: a kit's scrub crashed; this pocket's stored state was left as it is"),
+            }
+        }
+        log
     }
 }
 
@@ -1607,8 +1790,15 @@ pub(crate) async fn scrub_stored(state: &AppState) {
             let _g = lock.lock().await;
             let Ok(Some(s)) = snapshot(state, &code).await else { continue };
             let Some(kit) = s.kit() else { continue };
+            if CRASHES.resting(Crash::Scrub, &code, Instant::now()) {
+                continue;
+            }
             let mut kit_state = s.kit_state.clone();
-            if kit.scrub(&mut kit_state) {
+            let step = scrub_step(kit, &mut kit_state);
+            if step == Step::Crashed {
+                CRASHES.crashed(Crash::Scrub, &code, kit.id(), Instant::now());
+            }
+            if step == Step::Changed {
                 let mut ctx = KitCtx::new(&s.spec, &s.players, Utc::now());
                 ctx.forgot = true;
                 match save(state, &code, &kit_state, ctx, Utc::now()).await {
@@ -1729,6 +1919,139 @@ pub async fn sweep(state: &AppState, now: DateTime<Utc>) -> Swept {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// pocket-tick-panic-isolated: test-only kits. `Boom` panics in its timer and its scrub;
+    /// `Timer` counts its timer down and reports a change when it reaches zero.
+    struct Boom;
+    struct Timer;
+
+    fn bare_rules() -> KitRules {
+        KitRules { retention: kits::Retention::AtEnd, needs_pin: false, max_players: 4, guest_actions: &[], host_actions: &[] }
+    }
+
+    impl Kit for Boom {
+        fn id(&self) -> &'static str {
+            "boom"
+        }
+        fn rules(&self, _: &Value) -> KitRules {
+            bare_rules()
+        }
+        fn validate_spec(&self, _: &Value) -> Result<(), String> {
+            Ok(())
+        }
+        fn init(&self, _: &Value) -> Value {
+            json!({})
+        }
+        fn act(&self, _: &mut KitCtx, _: &mut Value, _: &Viewer, _: &str, _: &Value) -> Result<(), KitError> {
+            Ok(())
+        }
+        fn view(&self, _: &KitCtx, _: &Value, _: &Viewer) -> Value {
+            json!({})
+        }
+        fn tick(&self, ctx: &mut KitCtx, state: &mut Value) -> bool {
+            // half a change first, so the test sees it isn't kept
+            state["half"] = json!(true);
+            ctx.forgot = true;
+            panic!("test: a bad spec reached an unexpected path");
+        }
+        fn scrub(&self, state: &mut Value) -> bool {
+            state["half"] = json!(true);
+            panic!("test: a bad stored state");
+        }
+    }
+
+    impl Kit for Timer {
+        fn id(&self) -> &'static str {
+            "timer"
+        }
+        fn rules(&self, _: &Value) -> KitRules {
+            bare_rules()
+        }
+        fn validate_spec(&self, _: &Value) -> Result<(), String> {
+            Ok(())
+        }
+        fn init(&self, _: &Value) -> Value {
+            json!({ "left": 1 })
+        }
+        fn act(&self, _: &mut KitCtx, _: &mut Value, _: &Viewer, _: &str, _: &Value) -> Result<(), KitError> {
+            Ok(())
+        }
+        fn view(&self, _: &KitCtx, _: &Value, _: &Viewer) -> Value {
+            json!({})
+        }
+        fn tick(&self, _: &mut KitCtx, state: &mut Value) -> bool {
+            let left = state["left"].as_i64().unwrap_or(0);
+            if left <= 0 {
+                return false;
+            }
+            state["left"] = json!(left - 1);
+            true
+        }
+    }
+
+    /// One round as [`tick`] runs it, over pockets already snapshotted: each pocket's state is
+    /// a copy, and only a `Changed` step's copy is "saved" (written back here).
+    fn round(crashes: &Crashes, pockets: &mut [(&str, &dyn Kit, Value)], now: Instant) -> Vec<Step> {
+        let spec = json!({});
+        let mut steps = Vec::new();
+        for (code, kit, stored) in pockets.iter_mut() {
+            let mut copy = stored.clone();
+            let mut ctx = KitCtx::new(&spec, &[], Utc::now());
+            let step = timer_step(crashes, code, *kit, &mut ctx, &mut copy, now);
+            if step == Step::Changed {
+                *stored = copy;
+            }
+            steps.push(step);
+        }
+        steps
+    }
+
+    #[test]
+    fn a_panicking_kit_is_skipped_and_the_next_pocket_still_ticks() {
+        let crashes = Crashes::default();
+        let t0 = Instant::now();
+        let mut pockets: Vec<(&str, &dyn Kit, Value)> = vec![("boomed", &Boom, json!({})), ("timerd", &Timer, Timer.init(&json!({})))];
+        assert_eq!(round(&crashes, &mut pockets, t0), [Step::Crashed, Step::Changed], "the crash didn't stop the round");
+        assert_eq!(pockets[0].2, json!({}), "nothing of the crashed step was saved");
+        assert_eq!(pockets[1].2, json!({ "left": 0 }), "the normal kit's timer fired in the same round");
+        // the crashed pocket rests (its tick isn't run, so the panic hook isn't printing every second)
+        assert!(crashes.resting(Crash::Tick, "boomed", t0 + std::time::Duration::from_secs(1)));
+        assert!(!crashes.resting(Crash::Tick, "timerd", t0), "only the crashed pocket rests");
+        assert!(!crashes.resting(Crash::Scrub, "boomed", t0), "the scrub is counted apart");
+        assert_eq!(round(&crashes, &mut pockets, t0 + std::time::Duration::from_secs(1)), [Step::Same, Step::Same]);
+        // after the rest it's tried again (a guest's action may have changed what crashed it)
+        assert_eq!(round(&crashes, &mut pockets, t0 + CRASH_REST)[0], Step::Crashed);
+    }
+
+    #[test]
+    fn the_guarded_steps_report_a_crash_and_pass_results_through() {
+        let spec = json!({});
+        let mut ctx = KitCtx::new(&spec, &[], Utc::now());
+        let mut st = json!({ "left": 1 });
+        assert_eq!(tick_step(&Timer, &mut ctx, &mut st), Step::Changed);
+        assert_eq!(tick_step(&Timer, &mut ctx, &mut st), Step::Same);
+        assert_eq!(tick_step(&Boom, &mut ctx, &mut st), Step::Crashed);
+        let mut st = json!({});
+        assert_eq!(scrub_step(&Boom, &mut st), Step::Crashed);
+        assert_eq!(scrub_step(&Timer, &mut st), Step::Same, "the default scrub changes nothing");
+    }
+
+    #[test]
+    fn a_crashing_pocket_logs_at_most_once_per_window() {
+        let crashes = Crashes::default();
+        let t0 = Instant::now();
+        let s = std::time::Duration::from_secs;
+        assert!(crashes.crashed(Crash::Tick, "abcdef", "made", t0), "the first crash logs");
+        assert!(!crashes.crashed(Crash::Tick, "abcdef", "made", t0 + CRASH_REST), "a minute later it only counts");
+        assert!(!crashes.crashed(Crash::Tick, "abcdef", "made", t0 + s(599)));
+        assert!(crashes.crashed(Crash::Scrub, "abcdef", "made", t0 + s(1)), "the scrub has its own line");
+        assert!(crashes.crashed(Crash::Tick, "zzzzzz", "made", t0 + s(1)), "another pocket has its own line");
+        assert!(crashes.crashed(Crash::Tick, "abcdef", "made", t0 + CRASH_LOG_EVERY), "ten minutes on it logs again");
+        assert_eq!(crashes.seen.lock().unwrap().get(&(Crash::Tick, "abcdef".to_string())).map(|c| c.skipped), Some(0));
+        // a pocket that stopped crashing is forgotten once its rest and log window have passed
+        crashes.crashed(Crash::Tick, "abcdef", "made", t0 + CRASH_LOG_EVERY * 3);
+        assert_eq!(crashes.seen.lock().unwrap().len(), 1);
+    }
 
     fn player() -> PlayerRow {
         PlayerRow {

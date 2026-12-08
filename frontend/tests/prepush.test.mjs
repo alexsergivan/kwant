@@ -86,7 +86,7 @@ const type = async (el, value) => {
 
 test('every fixture parses and maps to Mira\'s phase', () => {
   const want = {
-    PP_CHECKING: 'P1', PP_NO_CHANGE: 'P0', PP_CLEAR: 'P2', PP_BLOCKED: 'P3', PP_NEEDS_YOU: 'P4', PP_MANY: 'P3', PP_NEEDS_YOU_SEMGREP: 'P4',
+    PP_CHECKING: 'P1', PP_NO_CHANGE: 'P0', PP_CLEAR: 'P2', PP_BLOCKED: 'P3', PP_NEEDS_YOU: 'P4', PP_MANY: 'P3', PP_SEMGREP_ERROR: 'P2',
     PP_FAILED: 'P7', PP_REVIEW_ERROR: 'P7', PP_FAILED_NEEDS_YOU: 'P4', PP_OVERRIDDEN: 'P6', PP_RETRIED: 'RT',
   };
   for (const [k, phase] of Object.entries(want)) assert.equal(m.phaseOf(card(fx[k])), phase, k);
@@ -789,7 +789,7 @@ test('review Show: findings that hold the push come first and tagged; the rest u
   const moved = card({ ...fx.PP_NEEDS_YOU_REVIEW, blockers: [{ ...fx.PP_NEEDS_YOU_REVIEW.blockers[0], line: 10 }] });
   assert.equal(m.findingHolds(moved, 'review', { ...g.holds[0], severity: 'medium' }), false, 'another line is another finding');
   assert.equal(m.findingHolds(c, 'review', { ...g.holds[0], severity: 'medium' }), true, 'in blockers holds whatever the severity');
-  assert.equal(m.findingHolds(c, 'semgrep', { ...g.holds[0], source: 'semgrep' }), true, 'an open high semgrep finding holds, like the server');
+  assert.equal(m.findingHolds(c, 'semgrep', { ...g.holds[0], source: 'semgrep' }), false, 'an open high semgrep finding never holds: semgrep is optional');
   assert.equal(m.findingHolds(c, 'semgrep', { ...g.holds[0], source: 'semgrep', severity: 'low' }), false, 'a low one not in blockers does not');
   assert.equal(m.findingHolds(c, 'risk', g.holds[0]), false, 'risk never holds');
   const { host } = await mount(m.PrepushCard, { card: c, bot: 'Quant', onRetry: async () => {}, onOverride: async () => {} });
@@ -897,32 +897,38 @@ test('not P4: nothing starts open; the move into P4 opens the holding rows only'
   assert.equal(expanded(host, 'tests'), 'false');
 });
 
-// prepush-semgrep-holds (Rigel, prepush-last-try qa.md:15; Ada: the card follows the server). blockers() has no
-// source filter and parse_semgrep maps ERROR to high, so an open semgrep ERROR holds the push. The card says so.
-test('a semgrep error the server lists in blockers holds the push: the row blocks and has no "doesn\'t block"', async () => {
-  const c = card(fx.PP_NEEDS_YOU_SEMGREP);
-  assert.equal(m.rowBlocks(c, 'semgrep'), true);
-  const { host } = await mount(m.PrepushCard, { card: c, bot: 'Quant', onRetry: async () => {}, onOverride: async () => {} });
+// prepush-semgrep-never-blocks (Ada, Dec 5; Rigel, prepush-last-try qa.md finding 1). Semgrep is optional: the
+// server never lists a semgrep finding in blockers, not even an ERROR (sent as high), so the card stays clear,
+// the row says it doesn't block and Show only notes the findings.
+test('a semgrep error never holds the push: the card is clear and the row says it doesn\'t block', async () => {
+  const c = card(fx.PP_SEMGREP_ERROR);
+  assert.equal(c.status, 'clear');
+  assert.equal(m.phaseOf(c), 'P2');
+  assert.equal(m.rowBlocks(c, 'semgrep'), false);
+  assert.equal(m.openCount(c), 0);
+  const { host } = await mount(m.PrepushCard, { card: c, bot: 'Quant' });
+  assert.match(text(host), /Cleared to push pixel\/inbox-empty-state after 5 checks passed/, 'the same clear card as with no semgrep hit');
+  await click(button(host, 'Show checks'));
   const row = host.querySelector('[data-check="semgrep"]');
-  assert.equal(row.querySelector('[data-soft]'), null, 'no "doesn\'t block"');
-  assert.doesNotMatch(text(row), /doesn't block/);
-  assert.ok(row.querySelector('p.text-bad, .text-bad'), 'the row text takes the hit tone');
-  assert.equal(row.querySelector('button').getAttribute('aria-expanded'), 'true', 'Show starts open when the card needs the person');
+  assert.equal(row.dataset.state, 'hit');
+  assert.ok(row.querySelector('[data-soft]'), 'the row is soft');
+  assert.match(text(row), /doesn't block/);
 });
 
-test('the semgrep error sits under the holds group with its "Holds the push" tag; the warning is only noted', async () => {
-  const c = card(fx.PP_NEEDS_YOU_SEMGREP);
+test('Show lists the semgrep error and the warning as noted, with no "Holds the push" tag', async () => {
+  const c = card(fx.PP_SEMGREP_ERROR);
   const g = m.rowFindingGroups(c, 'semgrep');
-  assert.deepEqual(g.holds.map((f) => f.id), ['s1']);
-  assert.deepEqual(g.noted.map((f) => f.id), ['s2']);
-  const { host } = await mount(m.PrepushCard, { card: c, bot: 'Quant', onRetry: async () => {}, onOverride: async () => {} });
+  assert.deepEqual(g.holds, [], 'not even the error sent as high');
+  assert.deepEqual(g.noted.map((f) => f.id), ['s1', 's2']);
+  // Even a server that still listed it (an older one) can't make a semgrep finding hold on the card
+  const listed = card({ ...fx.PP_SEMGREP_ERROR, blockers: [{ source: 'semgrep', severity: 'high', title: g.noted[0].title, file: g.noted[0].file, line: g.noted[0].line }] });
+  assert.equal(m.findingHolds(listed, 'semgrep', g.noted[0]), false);
+  const { host } = await mount(m.PrepushCard, { card: c, bot: 'Quant' });
+  await click(button(host, 'Show checks'));
   const row = host.querySelector('[data-check="semgrep"]');
-  const items = [...row.querySelectorAll('[data-finding]')];
-  assert.deepEqual(items.map((li) => li.dataset.finding), ['holds', 'noted']);
-  assert.match(text(items[0]), /^Holds the push: Semgrep rule no-inner-html ?frontend\/src\/components\/InboxPage\.tsx:120/);
-  assert.equal(items[1].querySelector('[data-holds]'), null);
-  assert.equal(text(row.querySelector('[data-noted-head]')), "Also noted, doesn't hold the push");
-  assert.equal(host.querySelectorAll('[data-holds]').length, m.openCount(c), 'tags match the open count the lead uses');
+  await click(row.querySelector('button'));
+  assert.deepEqual([...row.querySelectorAll('[data-finding]')].map((li) => li.dataset.finding), ['noted', 'noted']);
+  assert.equal(host.querySelectorAll('[data-holds]').length, 0);
 });
 
 test('a semgrep low finding not in blockers stays noted and the row keeps "doesn\'t block"', async () => {
@@ -938,8 +944,8 @@ test('a semgrep low finding not in blockers stays noted and the row keeps "doesn
   assert.equal(row.querySelectorAll('[data-holds]').length, 0);
 });
 
-test('semgrep is still never a required check, even when its error holds the push', () => {
-  const c = card(fx.PP_NEEDS_YOU_SEMGREP);
+test('semgrep is never a required check, even with an error', () => {
+  const c = card(fx.PP_SEMGREP_ERROR);
   assert.equal(c.checks.find((k) => k.key === 'semgrep').required, false);
   assert.equal(m.requiredPassed(c), 5);
 });

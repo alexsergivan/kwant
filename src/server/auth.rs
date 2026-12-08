@@ -66,12 +66,15 @@ impl ApiToken {
             "never" | "0" | "false" => Require::Never,
             _ => Require::Auto,
         };
-        let extra_origins = std::env::var("KWNT_ALLOWED_ORIGINS")
-            .unwrap_or_default()
-            .split(',')
-            .map(|o| o.trim().trim_end_matches('/').to_string())
-            .filter(|o| !o.is_empty())
-            .collect();
+        // With --domain (cb6) kwant's own https://<domain> comes first: allowed without
+        // KWNT_ALLOWED_ORIGINS, and the address sign-in links use
+        let mut extra_origins: Vec<String> = crate::https::public_origin(config.domain.as_deref()).into_iter().collect();
+        for o in std::env::var("KWNT_ALLOWED_ORIGINS").unwrap_or_default().split(',') {
+            let o = o.trim().trim_end_matches('/').to_string();
+            if !o.is_empty() && !extra_origins.contains(&o) {
+                extra_origins.push(o);
+            }
+        }
         let token = env_token().unwrap_or_else(|| load_or_create(&config.data_dir));
         let raw_hint = std::env::var("KWNT_SIGNIN_HINT").ok();
         let signin_hint = signin_hint_from(raw_hint.as_deref(), &token);
@@ -943,6 +946,31 @@ mod tests {
             h.append(*k, HeaderValue::from_str(v).unwrap());
         }
         h
+    }
+
+    /// cb6 F1: a sign-in on 443 (`kwnt serve --domain`) sets a `Secure` cookie, so the browser
+    /// never sends it to port 80 in clear, even when the request claims http.
+    #[test]
+    fn a_sign_in_over_kwants_own_https_gets_a_secure_cookie() {
+        let cookie_for = |req: &axum::http::Request<()>| {
+            let resp = with_session_cookie(StatusCode::NO_CONTENT.into_response(), "s3cret", req.headers());
+            resp.headers()[header::SET_COOKIE].to_str().unwrap().to_string()
+        };
+        let request = || {
+            axum::http::Request::post("/api/auth/session")
+                .header("host", "kwant.example.com")
+                .header("x-forwarded-proto", "http")
+                .body(())
+                .unwrap()
+        };
+        let peer: SocketAddr = "203.0.113.7:50000".parse().unwrap();
+        let tls = crate::https::from_tls(request(), peer);
+        let cookie = cookie_for(&tls);
+        assert!(cookie.ends_with("; Secure"), "{cookie}");
+        assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"), "{cookie}");
+        assert!(!is_local(tls.headers(), Some(peer.ip())), "a peer on 443 is not this machine");
+        // The plain listener (no TLS, no proxy) keeps its cookie as it was
+        assert!(!cookie_for(&request()).contains("Secure"));
     }
 
     #[test]
