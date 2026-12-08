@@ -264,6 +264,10 @@ pub(super) fn item(row: AwayRow) -> Value {
         // routine-run-again-id: a routine run's routine (Run again posts to it), else null
         "routine_id": row.routine_id,
     });
+    if let Some(cause) = row.cause.as_deref() {
+        // browser-outage-cause: why the run stopped, from an error kwnt saw (`browser_down`)
+        v["cause"] = json!(cause);
+    }
     if row.kind == "approval" {
         // The live `approval_required` event's fields, so an approval opened from here renders
         // like one that arrived over SSE; secret values are masked, as everywhere in the feed.
@@ -532,6 +536,11 @@ pub(super) async fn annotate(state: &AppState, items: &mut [Value]) {
         add_hand_off_task(&state.db, v).await;
         v["action"] = json!(action_of(v));
         v["dismissable"] = json!(dismissable(v));
+        if v["cause"].as_str() == Some(crate::sandbox::service::BROWSER_DOWN_CAUSE) {
+            // browser-outage-cause: since when the browser hasn't answered, null once it answers
+            // again (the client hides the item while it is set and shows Run again after)
+            v["browser_down_since"] = json!(state.browser_service.down_since().map(rfc3339));
+        }
         let Some(thread_id) = v["link"]["thread_id"].as_str().map(str::to_string) else { continue };
         if !owners.contains_key(&thread_id) {
             let owner = state.db.get_thread(&thread_id).await.ok().flatten().map(|t| t.kwant_id);
@@ -768,6 +777,7 @@ mod tests {
             fallback: None,
             job_title: None,
             job_lead: None,
+            cause: None,
         };
         let limit = item(row("You've hit your session limit · resets 3am (Europe/Berlin)"));
         assert_eq!(limit["summary"], "Finished");
@@ -803,6 +813,7 @@ mod tests {
             fallback: None,
             job_title: job.map(Into::into),
             job_lead: lead.map(Into::into),
+            cause: None,
         };
         let v = item(row("question", Some("Compare three caterers"), Some("Planner")));
         assert_eq!((v["job_title"].clone(), v["job_lead"].clone()), (json!("Compare three caterers"), json!("Planner")));
