@@ -831,7 +831,7 @@ pub const STOPPED_BY_PERSON: &str = "Stopped. You stopped this reply.";
 
 /// #1807: why a turn whose model sent back no words, and shared no file, failed. Said once, as
 /// the failed line with Retry ([`turn_failed_text`]); never saved as a blank reply.
-pub const EMPTY_REPLY_WHY: &str = "its model returned an empty reply. Try again, or switch its model.";
+pub const EMPTY_REPLY_WHY: &str = "its model returned an empty reply. If it keeps happening, switch its model.";
 
 /// #1807: a finished turn that gave the person nothing: no words, and no file posted in its chat.
 pub(crate) fn reply_is_empty(text: &str, shared_a_file: bool) -> bool {
@@ -4309,8 +4309,9 @@ async fn run_kwant_turn_inner(
             // #1807: no words and no file is not a reply. Every engine ends here, so a blank
             // bubble with 👍/👎 and Copy can't be saved: the turn failed, said once with Retry, like
             // a driver error. Not a discussion round (its [PASS] is a choice) nor an unsaved turn
-            // (its caller reads the text). Its spend is booked above.
-            if opts.discussion.is_none() && !opts.unsaved && reply_is_empty(&output.text, state.turns.shared_a_file(&tag.turn_id)) {
+            // (its caller reads the text). Its spend is booked above. An error result is said as
+            // its error below, not as an empty reply.
+            if opts.discussion.is_none() && !opts.unsaved && !(opts.error_result_fails && output.is_error) && reply_is_empty(&output.text, state.turns.shared_a_file(&tag.turn_id)) {
                 tracing::warn!(kwant = %target_kwant.id, model = %target_model, tokens = output.tokens_used, "the model returned an empty reply");
                 let why = EMPTY_REPLY_WHY.to_string();
                 if !opts.quiet_failure {

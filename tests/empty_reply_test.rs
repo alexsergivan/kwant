@@ -249,7 +249,7 @@ async fn assert_failed_once(env: &Env, kwant_id: &str, name: &str) -> Value {
     let failed = &saved[0];
     assert_eq!(
         failed["text"],
-        format!("⚠️ [{name}] Couldn't finish this reply: its model returned an empty reply. Try again, or switch its model."),
+        format!("⚠️ [{name}] Couldn't finish this reply: its model returned an empty reply. If it keeps happening, switch its model."),
         "{failed}"
     );
     let m = meta(failed);
