@@ -2660,6 +2660,13 @@ pub(super) async fn turn_once(
         silent_failure: !stop_asks(scope, &opts),
         reply: None,
     };
+    // browser-outage-cause: a routine run's turn (its first, a busy retry or its continuation)
+    // counts its browser calls toward the run's cause until it ends (see [`super::browser_down`])
+    let _browser_down = opts
+        .extra_meta
+        .as_ref()
+        .and_then(|meta| meta[super::scheduler::ROUTINE_RUN_KEY].as_str())
+        .map(|run_id| super::browser_down::watch(&tag.turn_id, run_id));
     // After the guard, which clears it however the turn ends
     if let Some(source) = opts.source.clone() {
         turns.note_source(&tag.turn_id, source);
@@ -5483,6 +5490,7 @@ async fn send_to_thread(
         state.db.set_reply_to(&saved.id, target).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     }
     let _ = state.db.touch_thread(&thread.id).await;
+    name_new_thread(&state, &thread, &payload.prompt, from_person).await;
     super::waiting::person_wrote(&state, None, None, Some(&thread.id)).await;
     let note = super::attachments::attach_to_message(&state, &uploads, &saved.id, None, None, Some(&thread.id)).await;
     // Before the J8 return below, so an answer typed in a brief's chat shows everywhere too
@@ -5529,6 +5537,22 @@ async fn send_to_thread(
     });
     with_held(&mut reply, held);
     Ok(Json(reply))
+}
+
+/// thread-names-itself (0.11.1): a conversation the person started with "New" and never renamed
+/// takes its title from the first message of theirs that has words in it, and every open screen
+/// gets the new title. Renamed and bot-made threads keep theirs. Never fails the send.
+async fn name_new_thread(state: &AppState, thread: &crate::db::threads::Thread, prompt: &str, from_person: bool) {
+    use super::delegation::{title_from_first_message, DEFAULT_THREAD_TITLE};
+    if !from_person || thread.kind != "chat" || thread.created_by != "user" || thread.title != DEFAULT_THREAD_TITLE {
+        return;
+    }
+    let Some(title) = title_from_first_message(prompt) else { return };
+    match state.db.retitle_if(&thread.id, DEFAULT_THREAD_TITLE, &title).await {
+        Ok(Some(t)) => super::delegation::emit_thread(state, &t),
+        Ok(None) => {}
+        Err(e) => tracing::warn!("naming thread {} from its first message: {e}", thread.id),
+    }
 }
 
 /// The person's message, just saved (its reply and files linked), goes to its chat's live stream,
@@ -6672,18 +6696,28 @@ pub async fn open_page_steady(
     let started = std::time::Instant::now();
     let window = state.job_pages.retry_window();
     let mut attempt = 0;
+    // browser-outage-cause: a flip between down and back is said to the page's team
+    let was_down = state.browser_service.down_since().is_some();
+    let team = super::browser_pages::page_team(key).to_string();
     loop {
         let refusal = match open_page(state, key, wait).await {
             Ok(ctrl) => {
                 if attempt > 0 {
                     tracing::info!(page = %key, attempt, "the browser answered again");
                 }
+                // An open page that was checked is an answer too (it never asked the service); one
+                // that isn't checked before it is handed out proves nothing
+                if ctrl.is_managed_session() {
+                    state.browser_service.note_answer(Ok(()));
+                }
+                super::browser_down::say_if_changed(state, &team, was_down);
                 return Ok(ctrl);
             }
             Err(refusal) => refusal,
         };
         let delay = super::browser_pages::retry_delay(attempt);
         if refusal != PageRefusal::Busy || !super::browser_pages::keep_retrying(started.elapsed(), delay, window) {
+            super::browser_down::say_if_changed(state, &team, was_down);
             return Err(refusal);
         }
         if attempt == 0 {
@@ -6834,6 +6868,7 @@ async fn controller_for(
             controllers.insert(team_id.to_string(), ctrl.clone());
             let _ = state.event_sender.send(RuntimeEvent::SandboxStatusChanged {
                 team_id: team, container_name: "browser-service".into(), is_running: true,
+                down_since: state.browser_service.down_since().map(super::away::rfc3339),
             });
             Ok(ctrl)
         }
@@ -6885,7 +6920,10 @@ pub async fn get_sandbox_status(
     let team = super::browser_pages::page_team(&team_id).to_string();
     // a key that names no sandbox target never reaches the browser
     let known = resolve_sandbox_target_info(&state, &team).await.is_some();
+    let was_down = state.browser_service.down_since().is_some();
     let health = if known { Some(state.browser_service.ping().await) } else { None };
+    // browser-outage-cause: a flip between down and back is said to the team's views
+    super::browser_down::say_if_changed(&state, &team, was_down);
     let running = matches!(health, Some(Ok(())));
     let busy = matches!(&health, Some(Err(e)) if crate::sandbox::outage(e) == crate::sandbox::Outage::Busy);
     let page_open = known && state.browser_service.has_page(&team_id).await;
@@ -6893,7 +6931,9 @@ pub async fn get_sandbox_status(
     // a busy browser is still there (overloaded, not gone): running, but not answering
     let mut body = json!({"team_id":team_id,"is_running":running || busy,"responding":running,
         "container_name":"browser-service","page_open":page_open,
-        "execution_running":execution.is_some_and(|s| s.is_running)});
+        "execution_running":execution.is_some_and(|s| s.is_running),
+        // browser-outage-cause: since when nothing answers at the browser's address, else null
+        "down_since":state.browser_service.down_since().map(super::away::rfc3339)});
     if busy {
         body["error"] = json!(crate::sandbox::service::BROWSER_BUSY);
         body["code"] = json!(crate::sandbox::service::BROWSER_BUSY_CODE);
@@ -6993,6 +7033,7 @@ pub async fn restart_sandbox(
     let running = get_or_create_browser_controller(&state, &team_id).await.is_some();
     let _ = state.event_sender.send(RuntimeEvent::SandboxStatusChanged {
         team_id: team_id.clone(), container_name: format!("browser-service-{}", team_id), is_running: running,
+        down_since: state.browser_service.down_since().map(super::away::rfc3339),
     });
     Ok(Json(json!({"status":if running {"restarted"} else {"stopped"},"team_id":team_id,"is_running":running,
         "error":if running {None} else {Some(state.browser_service.unavailable_reason())} })))

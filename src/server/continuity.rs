@@ -1154,7 +1154,9 @@ pub(crate) async fn browser_screenshot_tool(state: &AppState, scope: &SelfScope,
         Value::Bool(b) => *b,
         _ => return (text("share must be true or false"), true),
     };
-    let ctrl = match super::routes::open_page_steady(state, target, state.job_pages.wait()).await {
+    let opened = super::routes::open_page_steady(state, target, state.job_pages.wait()).await;
+    note_browser_down(state, scope, &opened);
+    let ctrl = match opened {
         Ok(ctrl) => ctrl,
         Err(refusal) => return (text(&page_refusal_text(state, refusal)), true),
     };
@@ -1214,6 +1216,15 @@ pub fn screenshot_name(url: &str) -> String {
     }
 }
 
+/// browser-outage-cause: how the turn's browser call found the browser, for the run it works for
+/// ([`super::browser_down`]): down when its page was refused as unavailable while nothing answers
+/// at the browser's address (the error, never the text); any other answer means it is there.
+fn note_browser_down<T>(state: &AppState, scope: &SelfScope, opened: &Result<T, super::routes::PageRefusal>) {
+    let Some(turn) = scope.turn_id.as_deref() else { return };
+    let down = matches!(opened, Err(super::routes::PageRefusal::Unavailable)) && state.browser_service.down_since().is_some();
+    super::browser_down::note(turn, down);
+}
+
 /// Runs one `browser_*` tool on the turn's own sandbox through the same handlers as the HTTP
 /// browser API, so control (409), CAPTCHA notices and panel updates behave the same.
 async fn call_browser_tool(state: &AppState, scope: &SelfScope, target: &str, name: &str, args: &Value) -> (String, bool) {
@@ -1232,6 +1243,7 @@ async fn call_browser_tool(state: &AppState, scope: &SelfScope, target: &str, na
     // A browser that doesn't answer is retried here for up to a minute (VM mode), so the tool
     // below doesn't wait all over again
     let opened = super::routes::open_page_steady(state, target, state.job_pages.wait()).await;
+    note_browser_down(state, scope, &opened);
     // 0.9.5: a page still refused because the browser is busy (its answer's `code`, see
     // [`super::busy_retry`]) is a step kwnt retries by itself if the reply ends on it
     if let Err(refusal) = &opened {
