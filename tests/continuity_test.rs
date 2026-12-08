@@ -1609,11 +1609,12 @@ async fn scheduler_skips_overlaps_at(now: chrono::DateTime<Utc>) {
         now - Duration::days(3),
     )
     .await;
+    // keep-working-while-away P0: over 12 hours old, so it is skipped, not run late
     let once = add_routine(
         &state,
         &k,
-        json!({"type": "once", "at": (now - Duration::hours(1)).to_rfc3339()}),
-        now - Duration::hours(1),
+        json!({"type": "once", "at": (now - Duration::hours(13)).to_rfc3339()}),
+        now - Duration::hours(13),
     )
     .await;
     let later = add_routine(
@@ -1624,7 +1625,7 @@ async fn scheduler_skips_overlaps_at(now: chrono::DateTime<Utc>) {
     )
     .await;
 
-    // On start, missed runs are dropped rather than replayed
+    // On start, interval runs and runs missed over 12 hours ago are not replayed
     scheduler::reschedule_all(&state, now).await;
     let r = state.db.get_routine(&interval).await.unwrap().unwrap();
     assert!(r.next_run_at.unwrap() > now);
@@ -1633,7 +1634,7 @@ async fn scheduler_skips_overlaps_at(now: chrono::DateTime<Utc>) {
     let r = state.db.get_routine(&once).await.unwrap().unwrap();
     assert!(
         !r.enabled && r.next_run_at.is_none(),
-        "a missed 'once' is not run late"
+        "a 'once' missed over 12 hours ago is not run late"
     );
     assert_eq!(
         state
@@ -1695,6 +1696,177 @@ async fn scheduler_skips_overlaps_at(now: chrono::DateTime<Utc>) {
     sqlx_delete_kwant(&state, &k).await;
     scheduler::tick(&state, t).await;
     assert!(state.db.list_routines(&kwnt::db::spaces::SpaceId::default_space()).await.unwrap().is_empty());
+}
+
+// ---- keep-working-while-away P0: honest about sleep ----
+
+/// Wed 18 Mar 2026 at `h:m` UTC.
+fn mar18(h: u32, m: u32) -> chrono::DateTime<Utc> {
+    use chrono::TimeZone;
+    Utc.with_ymd_and_hms(2026, 3, 18, h, m, 0).unwrap()
+}
+
+const OFF: &str = "(this computer was off or kwant was closed)";
+
+/// The routine's runs the schedule started (an AutoFix retry of a failed one doesn't count).
+async fn scheduled_runs(state: &AppState, id: &str) -> Vec<kwnt::db::continuity::RoutineRun> {
+    let mut runs: Vec<_> = state
+        .db
+        .list_routine_runs(id, 50)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.trigger == "schedule")
+        .collect();
+    runs.sort_by_key(|r| r.started_at);
+    runs
+}
+
+async fn first_kwant(state: &AppState) -> String {
+    state.db.list_kwants(&kwnt::db::spaces::SpaceId::default_space()).await.unwrap()[0].id.clone()
+}
+
+#[tokio::test]
+async fn a_routine_missed_while_kwant_was_off_runs_once_when_it_is_back() {
+    let (_app, state, _tmp) = setup().await;
+    let k = first_kwant(&state).await;
+    let now = mar18(12, 0);
+    let daily = add_routine(&state, &k, json!({"type": "daily", "time": "09:00", "tz": "UTC"}), mar18(9, 0)).await;
+
+    scheduler::reschedule_all(&state, now).await;
+    let runs = scheduled_runs(&state, &daily).await;
+    assert_eq!(runs.len(), 1, "one late run for the missed 9:00: {runs:?}");
+    assert_eq!(runs[0].note.as_deref(), Some(format!("Ran late: kwant wasn't running at 9:00 {OFF}.").as_str()));
+    let r = state.db.get_routine(&daily).await.unwrap().unwrap();
+    assert_eq!(r.next_run_at, Some(mar18(9, 0) + Duration::days(1)), "the schedule moves on to tomorrow");
+    assert!(r.enabled);
+
+    // Restarting again doesn't run it a second time
+    scheduler::reschedule_all(&state, now + Duration::minutes(5)).await;
+    assert_eq!(scheduled_runs(&state, &daily).await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_routine_missed_over_12_hours_ago_gets_one_skipped_row_and_no_run() {
+    let (_app, state, _tmp) = setup().await;
+    let k = first_kwant(&state).await;
+    let now = mar18(22, 0);
+    let daily = add_routine(&state, &k, json!({"type": "daily", "time": "09:00", "tz": "UTC"}), mar18(9, 0)).await;
+
+    scheduler::reschedule_all(&state, now).await;
+    let runs = scheduled_runs(&state, &daily).await;
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(runs[0].status, "skipped");
+    assert_eq!(
+        runs[0].note.as_deref(),
+        Some(format!("Skipped: kwant wasn't running at 9:00 {OFF}. More than 12 hours had passed, so it didn't run.").as_str())
+    );
+    let r = state.db.get_routine(&daily).await.unwrap().unwrap();
+    assert_eq!(r.next_run_at, Some(mar18(9, 0) + Duration::days(1)));
+    assert!(state.running_routines.lock().await.is_empty(), "nothing started");
+
+    // Days off: the row names the day
+    let days_off = add_routine(&state, &k, json!({"type": "daily", "time": "08:30", "tz": "UTC"}), mar18(8, 30) - Duration::days(3)).await;
+    scheduler::reschedule_all(&state, now).await;
+    let runs = scheduled_runs(&state, &days_off).await;
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(
+        runs[0].note.as_deref(),
+        Some(format!("Skipped: kwant wasn't running at 8:30 on Sun 15 Mar {OFF}. More than 12 hours had passed, so it didn't run.").as_str())
+    );
+    // The first routine got no second row
+    assert_eq!(scheduled_runs(&state, &daily).await.len(), 1);
+}
+
+#[tokio::test]
+async fn three_missed_times_give_one_late_run() {
+    let (_app, state, _tmp) = setup().await;
+    let k = first_kwant(&state).await;
+    let cron = add_routine(&state, &k, json!({"type": "cron", "expression": "0 9,10,11 * * *", "tz": "UTC"}), mar18(9, 0)).await;
+
+    scheduler::reschedule_all(&state, mar18(11, 30)).await;
+    let runs = scheduled_runs(&state, &cron).await;
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(runs[0].note.as_deref(), Some(format!("Ran late: kwant wasn't running at 9:00, 10:00 and 11:00 {OFF}.").as_str()));
+    let r = state.db.get_routine(&cron).await.unwrap().unwrap();
+    assert_eq!(r.next_run_at, Some(mar18(9, 0) + Duration::days(1)));
+}
+
+#[tokio::test]
+async fn a_missed_time_with_the_next_one_under_an_hour_away_is_skipped() {
+    let (_app, state, _tmp) = setup().await;
+    let k = first_kwant(&state).await;
+    let cron = add_routine(&state, &k, json!({"type": "cron", "expression": "0 */2 * * *", "tz": "UTC"}), mar18(10, 0)).await;
+
+    scheduler::reschedule_all(&state, mar18(11, 30)).await;
+    let runs = scheduled_runs(&state, &cron).await;
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(runs[0].status, "skipped");
+    assert_eq!(
+        runs[0].note.as_deref(),
+        Some(format!("Skipped: kwant wasn't running at 10:00 {OFF}. The next run, at 12:00, was less than an hour away.").as_str())
+    );
+    let r = state.db.get_routine(&cron).await.unwrap().unwrap();
+    assert_eq!(r.next_run_at, Some(mar18(12, 0)));
+}
+
+#[tokio::test]
+async fn interval_routines_are_still_not_replayed() {
+    let (_app, state, _tmp) = setup().await;
+    let k = first_kwant(&state).await;
+    let now = mar18(12, 0);
+    let interval = add_routine(&state, &k, json!({"type": "interval", "every_minutes": 30}), now - Duration::hours(2)).await;
+
+    scheduler::reschedule_all(&state, now).await;
+    assert!(state.db.list_routine_runs(&interval, 10).await.unwrap().is_empty(), "no run and no row");
+    let r = state.db.get_routine(&interval).await.unwrap().unwrap();
+    assert_eq!(r.next_run_at, Some(now + Duration::minutes(30)));
+}
+
+#[tokio::test]
+async fn a_once_missed_within_12_hours_runs_and_then_switches_off() {
+    let (_app, state, _tmp) = setup().await;
+    let k = first_kwant(&state).await;
+    let at = mar18(9, 15);
+    let once = add_routine(&state, &k, json!({"type": "once", "at": at.to_rfc3339()}), at).await;
+
+    scheduler::reschedule_all(&state, mar18(12, 0)).await;
+    let runs = scheduled_runs(&state, &once).await;
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(runs[0].note.as_deref(), Some(format!("Ran late: kwant wasn't running at 9:15 {OFF}.").as_str()));
+    let r = state.db.get_routine(&once).await.unwrap().unwrap();
+    assert!(!r.enabled && r.next_run_at.is_none(), "a once runs one time only");
+}
+
+#[tokio::test]
+async fn a_missed_time_last_evening_says_yesterday() {
+    let (_app, state, _tmp) = setup().await;
+    let k = first_kwant(&state).await;
+    let daily = add_routine(&state, &k, json!({"type": "daily", "time": "22:00", "tz": "UTC"}), mar18(22, 0) - Duration::days(1)).await;
+
+    scheduler::reschedule_all(&state, mar18(7, 0)).await;
+    let runs = scheduled_runs(&state, &daily).await;
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(runs[0].note.as_deref(), Some(format!("Ran late: kwant wasn't running at 22:00 yesterday {OFF}.").as_str()));
+}
+
+#[tokio::test]
+async fn a_run_started_over_2_minutes_late_says_the_computer_was_asleep() {
+    let (_app, state, _tmp) = setup().await;
+    let k = first_kwant(&state).await;
+    let late = add_routine(&state, &k, json!({"type": "daily", "time": "09:00", "tz": "UTC"}), mar18(9, 0)).await;
+
+    assert_eq!(scheduler::tick(&state, mar18(9, 5)).await, 1);
+    let runs = scheduled_runs(&state, &late).await;
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(runs[0].note.as_deref(), Some("Ran late: this computer was asleep at 9:00."));
+
+    // On time (within 2 minutes): no note
+    let on_time = add_routine(&state, &k, json!({"type": "daily", "time": "10:00", "tz": "UTC"}), mar18(10, 0)).await;
+    assert_eq!(scheduler::tick(&state, mar18(10, 1)).await, 1);
+    let runs = scheduled_runs(&state, &on_time).await;
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(runs[0].note, None);
 }
 
 async fn sqlx_delete_kwant(state: &AppState, id: &str) {
