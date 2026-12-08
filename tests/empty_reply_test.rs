@@ -140,6 +140,9 @@ async fn setup() -> Env {
         PermissionBroker::new(),
         LayaRouter::new(config.laya_url.clone()),
     );
+    // kwant's own tools stay off: no server listens for them here, and a turn that can't reach
+    // them leaves its own "didn't start" line (on CI), which isn't what these tests are about
+    state.db.set_setting("agent_tools", "off").await.unwrap();
     Env { app: create_router(state.clone()), state, _tmp: tmp }
 }
 

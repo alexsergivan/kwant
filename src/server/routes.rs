@@ -838,6 +838,17 @@ pub(crate) fn reply_is_empty(text: &str, shared_a_file: bool) -> bool {
     text.trim().is_empty() && !shared_a_file
 }
 
+/// #1807: saves an empty reply's failed line and its one Needs-you ask (Retry re-sends the
+/// message). Its own fn, boxed by [`run_kwant_turn_inner`], so that turn's future doesn't grow.
+/// `asks`: [`stop_asks`], read by the caller (a `&TurnOpts` held across an await isn't `Send`).
+async fn save_empty_reply(scope: &TurnScope, kwant_id: &str, asks: bool, msg: NewMessage, meta: Option<serde_json::Value>) {
+    let saved = scope.save(&msg, meta).await;
+    if let (Some(m), true) = (&saved, asks) {
+        let place = super::stopped::Place::of_turn(scope, kwant_id);
+        super::stopped::ask(&scope.state, &place, Some(&m.id), &super::stopped::reply_line(&m.text), super::stopped::Resume::ResendMessage).await;
+    }
+}
+
 /// A Stop the person pressed saves [`STOPPED_BY_PERSON`] only in a turn that would save a reply:
 /// not a quiet or unsaved one (kwnt's own checks, drafts, audits and decide-first views).
 fn stop_leaves_a_line(opts: &TurnOpts) -> bool {
@@ -4321,11 +4332,8 @@ async fn run_kwant_turn_inner(
                         ..scope.message("kwant", &target_kwant.name, turn_failed_text(&target_kwant.name, &why, &event_broadcast.activity))
                     };
                     let meta = with_failure_meta(Some(json!({"kind": "turn_failed", "reason": "empty_reply"})), &opts.failure_meta);
-                    let saved = scope.save(&msg, super::activity::with_activity(meta, activity)).await;
-                    if let (Some(m), true) = (&saved, stop_asks(scope, &opts)) {
-                        let place = super::stopped::Place::of_turn(scope, &target_kwant.id);
-                        super::stopped::ask(state, &place, Some(&m.id), &super::stopped::reply_line(&m.text), super::stopped::Resume::ResendMessage).await;
-                    }
+                    // Boxed: inline, its awaits grew this turn's future past a test thread's stack
+                    Box::pin(save_empty_reply(scope, &target_kwant.id, stop_asks(scope, &opts), msg, super::activity::with_activity(meta, activity))).await;
                 }
                 // Refreshes the chat, which then shows the saved line (no toast: said once)
                 event_broadcast.send(RuntimeEvent::Error {
