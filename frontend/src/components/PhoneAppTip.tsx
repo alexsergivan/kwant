@@ -23,7 +23,7 @@ export function focusPhoneApp(doc: Document = document, tries = 40): void {
 }
 
 /** The desktop sidebar's one-time tip. Clicking it opens the card and counts as seen. */
-export const PhoneAppTip: React.FC<{ className: string; onOpen: () => void }> = ({ className, onOpen }) => {
+export const PhoneAppTip: React.FC<{ className: string; onOpen: () => void; /** Where it sits (#1801: its own slot above Pip). */ slot?: string }> = ({ className, onOpen, slot = '' }) => {
   const [dismissed, setDismissed] = useState(() => phoneTipDismissed());
   if (dismissed) return null;
   if (typeof navigator !== 'undefined' && (isIos(navigator) || isAndroid(navigator))) return null;
@@ -32,7 +32,7 @@ export const PhoneAppTip: React.FC<{ className: string; onOpen: () => void }> = 
     setDismissed(true);
   };
   return (
-    <div className="hidden md:block rounded-lg border border-zinc-800 bg-zinc-900/60" data-phone-tip>
+    <div className={`hidden md:block rounded-lg border border-zinc-800 bg-zinc-900/60 ${slot}`} data-phone-tip>
       <div className="flex items-center">
         <button
           type="button"
