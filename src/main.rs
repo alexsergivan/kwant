@@ -31,6 +31,11 @@ pub enum Commands {
 
         #[arg(long, help = "Do not install or start a local Laya router")]
         no_laya: bool,
+
+        /// Serve HTTPS for this domain on ports 443 and 80, with a Let's Encrypt certificate kwant
+        /// gets and renews by itself (env: KWNT_DOMAIN). Point the domain's DNS at this server first
+        #[arg(long)]
+        domain: Option<String>,
     },
 
     /// Print the resolved config and whether local data files exist
@@ -198,7 +203,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             port,
             laya_url,
             no_laya,
+            domain,
         }) => {
+            if let Some(d) = domain {
+                config.domain = Some(d);
+            }
+            // With a domain, an explicit --host also picks where 443 and 80 listen
+            kwnt::serve::set_public_bind(host.clone());
             if let Some(h) = host {
                 config.host = h;
             }
@@ -212,9 +223,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 config.laya_managed = false;
             }
 
-            kwnt::serve::run(config, shutdown_signal())
-                .await
-                .map_err(|e| e as Box<dyn std::error::Error>)?;
+            if let Err(e) = kwnt::serve::run(config, shutdown_signal()).await {
+                // --domain problems are one plain line with the fix, not a debug dump
+                if let Some(plain) = e.downcast_ref::<kwnt::https::StartError>() {
+                    eprintln!("kwnt serve: {plain}");
+                    std::process::exit(1);
+                }
+                return Err(e as Box<dyn std::error::Error>);
+            }
         }
         Some(Commands::Status) => print_status(&config),
         Some(Commands::Doctor) => {
