@@ -428,6 +428,23 @@ impl Database {
         self.get_thread(id).await
     }
 
+    /// Sets `title` only while the thread is still called `while_title` (thread-names-itself): a
+    /// rename or another message that named it first wins, so two quick sends can't flip it.
+    /// `None` when nothing changed.
+    pub async fn retitle_if(&self, id: &str, while_title: &str, title: &str) -> Result<Option<Thread>, DbError> {
+        let done = sqlx::query("UPDATE threads SET title = ?, updated_at = ? WHERE id = ? AND title = ?")
+            .bind(clean_title(title))
+            .bind(Utc::now())
+            .bind(id)
+            .bind(while_title)
+            .execute(&self.pool)
+            .await?;
+        if done.rows_affected() == 0 {
+            return Ok(None);
+        }
+        self.get_thread(id).await
+    }
+
     /// Deletes one thread and everything in it (pa13a: a front desk guest's conversation with the
     /// bot, when the guest's data expires or the pocket goes). Same order as deleting a bot:
     /// files, messages, delegations, its waits closed, its questions, then the thread.

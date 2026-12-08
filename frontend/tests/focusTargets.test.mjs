@@ -45,3 +45,14 @@ test('focusTargets: the focused element counts even when hidden; attribute-disab
   assert.deepEqual(names(m.focusTargets(root, three)), ['One', 'Two', 'Three']);
   host.remove();
 });
+
+// dialog-focus-holds (autonomy/dialog-focus-holds/brief.md, Rigel's #1686 qa.md finding 1): the fixture above puts the
+// disabled fieldset inside an inert form, so the inert filter alone drops it. This one has no inert block, so only
+// `:disabled` (not `[disabled]`) leaves the fieldset's button out.
+test('focusTargets: a disabled fieldset outside any inert block adds nothing', () => {
+  const host = document.createElement('div');
+  host.innerHTML = `<div><button>Close</button><fieldset disabled><button>X</button><input></fieldset></div>`;
+  document.body.appendChild(host);
+  assert.deepEqual(names(m.focusTargets(host.firstElementChild, null)), ['Close']);
+  host.remove();
+});
