@@ -180,7 +180,7 @@ import {
   turnsAwaitingAnswer,
 } from './questions';
 import { AwayError, AwayItem, affectsAway, awayApi, clearAnswered, handOffRetryTask, resolveBody } from './away';
-import { askAction, asksHere, closedId, onlyLiveApproval, stripHasLiveApproval, isHandOff, dismissKind, dropClosed, loadAskWindow, openTarget as askOpenTarget, resendTarget, retryRoute, switchFor, type AskAction, type Here } from './askHere';
+import { askAction, asksHere, closedId, markHolds, onlyHeldPush, onlyLiveApproval, stripHasLiveApproval, isHandOff, dismissKind, dropClosed, loadAskWindow, openTarget as askOpenTarget, resendTarget, retryRoute, switchFor, type AskAction, type Here } from './askHere';
 import { NeedsYouStrip } from './components/NeedsYouStrip';
 import { chainBudgetApi } from './chainBudget';
 import { needsYouRows, attentionRows } from './chatsTab';
@@ -219,7 +219,7 @@ import { DevModeSuggestion, SUGGEST_HIDDEN } from './components/DevModeSuggestio
 import { dismissSuggest, ensureDevState, suggestDismissed, suggestShows } from './devSuggest';
 import { DEV_CARD_EVENT, DevDeskView, type DevCardEvent } from './components/DevDesk';
 import { DEV_TICKET_EVENT, DEV_TICKET_PROGRESS_EVENT } from './components/dev/TicketsTab';
-import { PrepushNeedsYou, PrepushThread, threadCards, usePrepushCards, type PrepushEventDetail } from './components/dev/PrepushThread';
+import { PrepushNeedsYou, PrepushThread, jumpToCard, threadCards, usePrepushCards, type PrepushEventDetail } from './components/dev/PrepushThread';
 import { PrepushPointers } from './components/dev/PrepushPointers';
 import { ModernAvatar } from './components/ModernAvatar';
 import { PREPUSH_EVENT, messageNotSent as prepushMessageNotSent, needsYou as prepushNeedsYou, overrideMessage, prepushApi, retryMessage, type PrepushCard as PrepushCardData } from './dev/prepush';
@@ -4763,7 +4763,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const attention = awayDone
     ? attentionRows({
         kwants,
-        needs: needsYouRows(awayItems, needsYouByKwant, new Set(kwants.map((k) => k.id)), needsYouToolsByKwant),
+        needs: needsYouRows(markHolds(awayItems, devOn ? prepush.cards : []), needsYouByKwant, new Set(kwants.map((k) => k.id)), needsYouToolsByKwant),
         failed: awayFailed,
         finished: awayDone.finished,
         busy: busyKwants,
@@ -4943,13 +4943,32 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const askHere: Here | null =
     page !== 'chat' || !selectedId ? null : openThreadId ? { thread: openThreadId, kwant: selectedId } : isChannel ? { channel: selectedId } : { direct: selectedId };
   // A failed hand-off or run also shows on its thread's strip (#700: Retry with a board task, else Done only).
-  const asks = asksHere([...awayItems, ...awayFailed.filter(isHandOff)], askHere);
+  // errors-said-once B3: an ask about a push its pre-push card is holding only points at that card.
+  const asks = markHolds(asksHere([...awayItems, ...awayFailed.filter(isHandOff)], askHere), devOn ? prepush.cards : []);
   // failed-handoff-retry: the thread's failed hand-off with a board task; its chat notice's Retry reruns that task.
+  // Mira's fix 1: the strip's one ask is a held push, so it steps aside while that card's buttons are on screen.
+  const stripHoldCard = onlyHeldPush(asks);
+  const stripHoldCardData = stripHoldCard ? prepush.cards.find((c) => c.id === stripHoldCard) : undefined;
+  const stripHoldKey = stripHoldCardData ? `${stripHoldCardData.id}:${stripHoldCardData.status}:${stripHoldCardData.needs_you}` : '';
   const handOffTaskId = asks.map(handOffRetryTask).find((id): id is string => !!id) ?? null;
   const askHereKey = !askHere ? '' : 'thread' in askHere ? `t:${askHere.thread}` : 'channel' in askHere ? `c:${askHere.channel}` : `d:${askHere.direct}`;
   const runAsk = async (item: AwayItem, action: AskAction) => {
     playSfx('click');
     if (action === 'answer' || action === 'decide') return findAsk(item);
+    if (action === 'check') {
+      const card = prepush.cards.find((c) => c.id === item.prepush_hold?.card);
+      if (!card) throw new Error('its check card isn’t here anymore');
+      // Mira's fix 2: from the keyboard, focus lands on the card itself (never its buttons, so a second Enter can't
+      // push); a tap or click doesn't move focus.
+      // The strip only shows this chat's asks, so the card is normally on screen already: jump there now (no timer).
+      const from = document.activeElement;
+      const keyboard = from instanceof HTMLElement && from.matches(':focus-visible');
+      const here = document.getElementById(`prepush-${card.id}`);
+      if (!here) return openPrepush(card);
+      jumpToCard(card.id);
+      if (keyboard) here.focus({ preventScroll: true });
+      return;
+    }
     if (action === 'tools') return openToolsAt(item.tools_server_id ?? null, item.tools_server ?? null);
     if (action === 'browser') {
       const st = item.human_step_id ? humanStepsRef.current[item.human_step_id] : undefined;
@@ -5273,6 +5292,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           needsYouOpen={asks.length > 0}
           stripQuestionBots={asks.filter((a) => askAction(a) === 'answer').map((a) => a.kwant_id)}
           stripOnlyApproval={onlyLiveApproval(asks)}
+          stripHoldCard={stripHoldCard}
+          stripHoldKey={stripHoldKey}
           stripHasApproval={stripHasLiveApproval(asks)}
           subHeader={subHeader}
           threadLine={isPhone && threadBarProps ? <ThreadPicker {...threadBarProps} /> : undefined}
