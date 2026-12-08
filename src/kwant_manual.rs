@@ -93,13 +93,16 @@ const SYNONYMS: &[&[&str]] = &[
     &["backup", "export"],                          // How do I back up my data?
 ];
 
-/// Lower-case words of `s` (a version like `0.10.1` stays one word), `'s` dropped, not stemmed.
+/// Lower-case words of `s` (a version like `0.10.1` or `v0.10.1` stays one word, without the `v`),
+/// `'s` dropped, not stemmed.
 fn raw_words(s: &str) -> Vec<String> {
     let lower = s.to_lowercase().replace(['’', '‘'], "'");
     lower
         .split(|c: char| !(c.is_alphanumeric() || c == '.' || c == '\''))
         .map(|w| w.trim_matches(|c| c == '.' || c == '\''))
         .map(|w| w.strip_suffix("'s").unwrap_or(w))
+        // "v0.10.5" (as tags and release notes write it) is the version 0.10.5
+        .map(|w| w.strip_prefix('v').filter(|rest| is_version(rest)).unwrap_or(w))
         .filter(|w| !w.is_empty())
         .map(str::to_string)
         .collect()
@@ -866,6 +869,26 @@ mod tests {
         }
         // not a version question
         assert!(!matches!(find("How do I pause a routine?", None, |_| true), Answer::Versions(_)));
+    }
+
+    #[test]
+    fn a_v_before_a_version_is_that_version() {
+        // Rigel's pip-smarter QA D1: "v0.10.5" was one word that is_version rejects, so Pip
+        // answered about the running version instead
+        assert_eq!(listed(&versions("what's new in v0.10.5")), ["0.10.5"]);
+        assert_eq!(listed(&versions("What's new in kwant V0.10.5?")), ["0.10.5"]);
+        assert_eq!(versions("what's new in v0.10.4").single.map(|e| e.version), Some(Some("0.10.4")));
+        for (q, bare) in [
+            ("what's new since v0.10.3", "what's new since 0.10.3"),
+            ("what's new between v0.10.2 and v0.10.4", "what's new between 0.10.2 and 0.10.4"),
+            ("what changed from v0.10.4", "what changed from 0.10.4"),
+            ("what was fixed in v0.10.5", "what was fixed in 0.10.5"),
+        ] {
+            assert_eq!(listed(&versions(q)), listed(&versions(bare)), "{q}");
+        }
+        // no stripping without a full version after the v
+        assert_eq!(raw_words("v vision v1 v.2 v0. vv0.1"), ["v", "vision", "v1", "v.2", "v0", "vv0.1"]);
+        assert_eq!(raw_words("v0.10.5's notes"), ["0.10.5", "notes"]);
     }
 
     #[test]

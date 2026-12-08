@@ -759,16 +759,27 @@ pub struct StateQuery {
     /// The version the page has: an unchanged pocket answers 204 with no body.
     #[serde(default)]
     pub since: Option<i64>,
+    /// pa12 SE4: the `seen` tag of the state the page has. A pocket whose version moved on but
+    /// whose view for this viewer didn't (another guest's private write) answers 204 too.
+    #[serde(default)]
+    pub seen: Option<String>,
     /// `screen` on the host's state: the big screen's view.
     #[serde(default)]
     pub view: Option<String>,
 }
 
-fn state_response(s: &Snapshot, viewer: &Viewer, since: Option<i64>) -> Response {
-    if since == Some(s.row.version) {
+/// 204 when the page's `since` is the pocket's version (nothing at all changed), or when its
+/// `seen` is this viewer's tag (pa12 SE4: something changed, but nothing this viewer can see, so
+/// it learns neither that nor when). A page that sends no `seen` gets the version check only.
+fn state_response(s: &Snapshot, viewer: &Viewer, q: &StateQuery) -> Response {
+    if q.since == Some(s.row.version) {
         return StatusCode::NO_CONTENT.into_response();
     }
-    Json(super::view_json(s, viewer, Utc::now())).into_response()
+    let body = super::view_json(s, viewer, Utc::now());
+    if q.seen.is_some() && body["seen"].as_str() == q.seen.as_deref() {
+        return StatusCode::NO_CONTENT.into_response();
+    }
+    Json(body).into_response()
 }
 
 /// Polling (every 2 s for pages without WebSocket): the same JSON the WebSocket pushes.
@@ -776,7 +787,7 @@ async fn guest_state(State(state): State<AppState>, Path(code): Path<String>, he
     let s = pocket(&state, &code).await?;
     let p = guest(&state, &code, &headers).await?.ok_or_else(signed_out)?;
     state.pocket.touch(&code);
-    Ok(state_response(&s, &Viewer::Guest(p.id), q.since))
+    Ok(state_response(&s, &Viewer::Guest(p.id), &q))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -884,7 +895,7 @@ async fn host_state(State(state): State<AppState>, Path(code): Path<String>, hea
         return Err(screen_only());
     }
     state.pocket.touch(&code);
-    Ok(state_response(&s, &viewer, q.since))
+    Ok(state_response(&s, &viewer, &q))
 }
 
 async fn host_action(State(state): State<AppState>, Path(code): Path<String>, headers: HeaderMap, Json(req): Json<ActionRequest>) -> PResult<Response> {
@@ -1099,9 +1110,9 @@ async fn serve_ws(mut socket: WebSocket, state: AppState, code: String, who: WsW
             match super::snapshot(&state, &code).await {
                 Ok(Some(s)) => {
                     let mut v = ws_state(&s, &viewer);
-                    // The version alone changing (another guest's private step) isn't news here
-                    let mut cmp = v.clone();
-                    cmp["version"] = Value::Null;
+                    // pa12 SE4: only a change this viewer can see is news; the version alone (another
+                    // guest's private step) or a clock-only field isn't, so the frame doesn't go out
+                    let cmp = v["seen"].clone();
                     if cmp != last {
                         last = cmp;
                         if !send(&mut socket, frame(v.take())).await {
