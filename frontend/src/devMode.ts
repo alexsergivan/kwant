@@ -5,6 +5,7 @@
 import { personFetch } from './auth';
 import { dateText, timeText } from './clock';
 import { memberIdsOfTeam } from './botDelete';
+import { isCodingTeam } from './frameworks';
 
 // ---------------------------------------------------------------------------
 // Server shapes
@@ -296,7 +297,7 @@ export interface DevTeamRef {
   lead?: DevBotRef | null;
   /** Every bot on the team, lead first (the avatar stack). */
   members?: DevBotRef[];
-  /** df6b: a coding team (made from the coding template or with a repo), so the Building tab reads its changes. */
+  /** df6b: a coding team (isCodingTeam: walks Framework steps, made from the coding template or with a repo), so the Building tab reads its changes. */
   coding?: boolean;
   /** df6b: the team's hats under its Framework (df2 team payload), for who is on which step. */
   hats?: Array<{ bot_id: string; role_ids: string[] }>;
@@ -306,7 +307,7 @@ export interface DevTeamRef {
 
 /** Teams as Dev mode shows them, with the lead and members resolved from the roster. */
 export function devTeamRefs(
-  teams: Array<{ id: string; name: string; lead_kwant_id?: string; member_kwants?: unknown; repo_url?: string | null; created_from_template?: string | null }>,
+  teams: Array<{ id: string; name: string; lead_kwant_id?: string; member_kwants?: unknown; repo_url?: string | null; created_from_template?: string | null; walks_framework_steps?: boolean | null }>,
   kwants: Array<{ id: string; name: string; avatar_sprite: string }>,
 ): DevTeamRef[] {
   const byId = new Map(kwants.map((k) => [k.id, { id: k.id, name: k.name, avatar: k.avatar_sprite }]));
@@ -319,7 +320,7 @@ export function devTeamRefs(
       name: t.name,
       lead,
       members: ids.map((m) => byId.get(m)).filter((k): k is DevBotRef => !!k),
-      coding: t.created_from_template === 'coding' || !!t.repo_url,
+      coding: isCodingTeam(t),
       ...(hats ? { hats } : {}),
       repo_url: t.repo_url ?? null,
     };

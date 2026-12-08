@@ -51,7 +51,7 @@ const m = await loadBundled(`
     api.undo = d.undo;
     return React.createElement('p', { 'data-pending': String(d.pending) }, d.pending ? 'Memory deleted.' : 'note');
   };
-`);
+`, { liveStickers: ['0.6.9'] });
 const h = m.React.createElement;
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const mount = (el) => {
