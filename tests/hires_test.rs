@@ -529,6 +529,108 @@ async fn a_team_is_one_proposal_on_one_card() {
     assert_eq!(e.state.db.list_kwants(&space).await.unwrap().len(), before);
 }
 
+/// A made team, approved: (its hire card's Undo action, the bots it made with the lead first,
+/// the team's id, its channel's id).
+async fn approved_team(e: &Env, team: &str, turn_id: &str) -> (String, Vec<String>, String, String) {
+    let token = turn(e, turn_id).await;
+    ok(e, &token, team_of_three(team)).await;
+    let h = latest(e).await;
+    let (status, v) = call(&e.app, "POST", &format!("/api/hires/{}/accept", h["id"].as_str().unwrap()), None, Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let ids: Vec<String> = serde_json::from_value(v["card"]["hired_kwant_ids"].clone()).unwrap();
+    let space = SpaceId::default_space();
+    let made = e.state.db.get_team_by_name(&space, team).await.unwrap().expect("team created");
+    assert_eq!(made.lead_kwant_id, ids[0], "Quant leads it");
+    let channel = e.state.db.team_channel(&space, team).await.unwrap().expect("its channel");
+    let action = card_of(e, &h).await.1["action_id"].as_str().unwrap().to_string();
+    (action, ids, made.id, channel)
+}
+
+async fn undo(e: &Env, action: &str) -> (StatusCode, Value) {
+    call(&e.app, "POST", &format!("/api/bot-actions/{action}/undo"), Some(e.state.api_token.reveal()), None).await
+}
+
+/// The Undo was refused in plain words and removed nothing: every bot, the team and its channel.
+async fn refused_whole(e: &Env, (status, v): (StatusCode, Value), why: &str, ids: &[String], team: &str, channel: &str) {
+    assert_eq!(status, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["error"].as_str().unwrap_or(""), why, "{v}");
+    for id in ids {
+        assert!(e.state.db.get_kwant(id).await.unwrap().is_some(), "bot {id} is still there");
+    }
+    assert!(e.state.db.get_team(team).await.unwrap().is_some(), "the team is still there");
+    let space = SpaceId::default_space();
+    assert!(e.state.db.list_channels(&space).await.unwrap().iter().any(|c| c.id == channel), "its channel is still there");
+}
+
+#[tokio::test]
+async fn undo_of_a_made_team_keeps_a_lead_with_hand_offs() {
+    let e = setup().await;
+    let (action, ids, team, channel) = approved_team(&e, "trading", "t-busy1").await;
+    // Quant, the made team's lead, already handed work to a bot outside the team; it is queued
+    let new = kwnt::db::threads::NewDelegation {
+        lead_kwant_id: ids[0].clone(),
+        specialist_kwant_id: e.bot.id.clone(),
+        origin_channel_id: Some(channel.clone()),
+        origin_kwant_id: Some(ids[0].clone()),
+        origin_thread_id: None,
+        team_id: None,
+        task: "Check the weekly fills against the broker statement".into(),
+        title: "Weekly fills".into(),
+        continue_lead: true,
+        depth: 1,
+        follow_up_at: None,
+    };
+    let (_, d) = e.state.db.create_delegation(&new).await.unwrap();
+
+    refused_whole(&e, undo(&e, &action).await, "Quant can't be removed: it already has delegated work", &ids, &team, &channel).await;
+    assert!(e.state.db.get_delegation(&d.id).await.unwrap().is_some(), "the hand-off keeps its lead");
+}
+
+#[tokio::test]
+async fn undo_of_a_made_team_keeps_a_lead_with_threads() {
+    let e = setup().await;
+    let (action, ids, team, channel) = approved_team(&e, "trading", "t-busy2").await;
+    let thread = e.state.db.create_thread(&ids[0], "Spread ideas for March", "chat", None, "user").await.unwrap();
+
+    refused_whole(&e, undo(&e, &action).await, "Quant can't be removed: it already has threads", &ids, &team, &channel).await;
+    assert!(e.state.db.get_thread(&thread.id).await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn undo_of_a_made_team_keeps_a_lead_that_leads_another_team() {
+    let e = setup().await;
+    let (action, ids, team, channel) = approved_team(&e, "trading", "t-busy3").await;
+    let space = SpaceId::default_space();
+    let other = kwnt::db::models::NewTeam {
+        name: "research".into(),
+        description: None,
+        icon: None,
+        lead_kwant_id: ids[0].clone(),
+        member_kwants: vec![ids[0].clone(), e.bot.id.clone()],
+        workspace_path: None,
+        repo_url: None,
+    };
+    let other = e.state.db.create_team(&space, &other).await.unwrap();
+
+    refused_whole(&e, undo(&e, &action).await, "Quant can't be removed: it leads a channel", &ids, &team, &channel).await;
+    assert_eq!(e.state.db.get_team(&other.id).await.unwrap().expect("the other team").lead_kwant_id, ids[0]);
+}
+
+#[tokio::test]
+async fn undo_of_a_clean_made_team_still_removes_it_all() {
+    let e = setup().await;
+    let (action, ids, team, channel) = approved_team(&e, "trading", "t-busy4").await;
+
+    let (status, v) = undo(&e, &action).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    for id in &ids {
+        assert!(e.state.db.get_kwant(id).await.unwrap().is_none(), "bot {id} removed");
+    }
+    assert!(e.state.db.get_team(&team).await.unwrap().is_none());
+    let space = SpaceId::default_space();
+    assert!(!e.state.db.list_channels(&space).await.unwrap().iter().any(|c| c.id == channel));
+}
+
 #[tokio::test]
 async fn bot_create_obeys_the_hire_policy_and_turned_down_kinds() {
     let e = setup().await;
