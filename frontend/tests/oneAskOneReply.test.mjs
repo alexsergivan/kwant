@@ -100,8 +100,15 @@ test("F1: the row quotes the person's ask that named the bot, and nothing when n
 // ---------------------------------------------------------------------------
 // F2
 
-const first = msg('r1', 'kwant', 'Scout', 'Here are the three posts.');
-const cont = msg('r2', 'kwant', 'Scout', 'One link was dead, so here is a fourth.', j({ continues: 'r1', continue_reason: 'kwant checked the links and one did not open.' }));
+// Payloads as the server sends them (#1875 @ 755f84c7): the first reply carries a bool `delivery.continues`, the
+// continuation a string `continues` (the first reply's id) and a `continue_reason` sentence.
+const REASONS = [
+  'The last step failed and the reply ended on a plan that didn\'t run',
+  'A Home Assistant step the reply needed didn\'t run or didn\'t work',
+  'The reply was missing what the person expected',
+];
+const first = msg('r1', 'kwant', 'Scout', 'Here are the three posts.', j({ delivery: { continues: true } }));
+const cont = msg('r2', 'kwant', 'Scout', 'One link was dead, so here is a fourth.', j({ continues: 'r1', continue_reason: REASONS[2], delivery: { continues: false } }));
 
 test('F2: a continuation folds under the reply it continues, not as a second answer', () => {
   const html = ui.chat(props({ messages: [msg('u1', 'user', 'PlayerHero', 'find posts'), first, cont] }));
@@ -124,6 +131,17 @@ test('F2: fold rules: only string ids, chains fold to the first reply, a missing
   const html = ui.chat(props({ messages: [lone] }));
   assert.match(html, /data-message-id="r9"/);
   assert.match(html, /Continued after kwant’s check/);
+});
+
+test('F2: Why shows the server\'s reason as sent, and only when there is one', () => {
+  for (const r of REASONS) assert.deepEqual(ui.continuationOf(j({ continues: 'r1', continue_reason: r })), { of: 'r1', reason: r });
+  assert.equal(ui.continuationOf(j({ delivery: { continues: true } })), null, 'the first reply\'s bool is not a continuation');
+  assert.equal(ui.continuationOf(j({ continues: 'r1', continue_reason: 7 })).reason, null);
+  const html = ui.chat(props({ messages: [first, cont] }));
+  assert.match(html, />Why<\/button>/);
+  assert.match(html, /aria-expanded="false"/);
+  const bare = msg('r2', 'kwant', 'Scout', 'A fourth.', j({ continues: 'r1' }));
+  assert.doesNotMatch(ui.chat(props({ messages: [first, bare] })), />Why<\/button>/);
 });
 
 // ---------------------------------------------------------------------------
