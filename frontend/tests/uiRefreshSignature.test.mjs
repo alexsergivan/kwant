@@ -207,11 +207,12 @@ test('Sticker: tone, clamped tilt, button only when clickable', () => {
 test('what\'s new: shown until used once, then gone for good; no storage shows nothing', () => {
   const mem = new Map();
   const s = { getItem: (k) => (mem.has(k) ? mem.get(k) : null), setItem: (k, v) => void mem.set(k, v) };
-  assert.equal(m.isNewThing('mention', s), true);
-  m.markNewSeen('mention', s);
-  assert.equal(m.isNewThing('mention', s), false);
-  assert.equal(m.isNewThing('starters', s), true, 'each thing is tracked on its own');
-  assert.equal(m.isNewThing('mention', null), false);
+  const dec5 = new Date(2026, 11, 5, 12).getTime(); // within 14 days of 0.10.3 (Dec 1) and 0.10.9 (Dec 4)
+  assert.equal(m.isNewThing('dev-map', s, dec5), true);
+  m.markNewSeen('dev-map', s);
+  assert.equal(m.isNewThing('dev-map', s, dec5), false);
+  assert.equal(m.isNewThing('frameworks', s, dec5), true, 'each thing is tracked on its own');
+  assert.equal(m.isNewThing('frameworks', null, dec5), false);
   assert.match(m.newKey('mention'), /0\.6\.9/);
 });
 
