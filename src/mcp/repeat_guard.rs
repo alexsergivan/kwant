@@ -170,9 +170,6 @@ fn shape(text: &str) -> String {
                 }
                 end = next;
             }
-            if !has_digit(i, end) {
-                end = first;
-            }
         }
         let hex = c[i..end].iter().filter(|ch| ch.is_ascii_hexdigit()).count();
         if hex >= 7 && has_digit(i, end) {
@@ -486,6 +483,33 @@ mod tests {
         // The accepted tradeoff: counts are numbers too
         assert_eq!(shape("3 failed"), shape("2 failed"));
         assert_ne!(shape("test parse_dates failed"), shape("test parse_times failed"));
+    }
+
+    #[test]
+    fn shape_stays_fast_on_a_long_digit_free_hex_chain() {
+        // Rigel's N1: a digit-free chain of hyphen-joined hex groups was scanned again from each
+        // of its groups (quadratic), and after() runs shape() under the guard's lock, so one long
+        // tool error held up every other tool call: 11.7 s at 200 KB. 100 KB here; linear is ~1 ms.
+        let s = "abcd-".repeat(20_000);
+        let started = std::time::Instant::now();
+        let shaped = shape(&s);
+        let took = started.elapsed();
+        assert!(took < std::time::Duration::from_millis(500), "shape() took {took:?} on a 100 KB hex chain");
+        assert_eq!(shaped, s, "a digit-free hex chain comes back as it was");
+    }
+
+    #[test]
+    fn shape_keeps_its_output_on_hyphenated_hex_chains() {
+        // Without a digit a chain stays as it is, wherever it ends
+        assert_eq!(shape(&"abcd-".repeat(3)), "abcd-abcd-abcd-");
+        assert_eq!(shape("dead-beef-cafe-face failed 42"), "dead-beef-cafe-face failed #");
+        assert_eq!(shape("cafe-face-ab"), "cafe-face-ab");
+        assert_eq!(shape("abcd-abcd-12"), "abcd-abcd-#");
+        // With a digit anywhere in it the whole chain is one `#`
+        assert_eq!(shape(&"abcd-ef01-".repeat(3)), "#-");
+        assert_eq!(shape("abcd-abcd-ef01 failed"), "# failed");
+        assert_eq!(shape("cafe-face-1234567"), "#");
+        assert_eq!(shape(&format!("{}ef01", "abcd-".repeat(1_000))), "#");
     }
 
     #[test]
