@@ -67,6 +67,7 @@ async fn test_browser_and_sandbox_events_serialization() {
         team_id: "team-1".into(),
         container_name: "kwnt-sandbox-team-1".into(),
         is_running: true,
+        down_since: None,
     };
     let json2 = serde_json::to_string(&event2).unwrap();
     assert!(json2.contains("sandbox_status"));
@@ -244,7 +245,7 @@ async fn test_restart_sandbox_stopped_when_docker_unavailable() {
 
     let event = rx.recv().await.unwrap();
     match event {
-        RuntimeEvent::SandboxStatusChanged { team_id, is_running, container_name } => {
+        RuntimeEvent::SandboxStatusChanged { team_id, is_running, container_name, .. } => {
             assert_eq!(team_id, "team-restarted");
             assert!(!is_running);
             assert!(container_name.contains("team-restarted"));
