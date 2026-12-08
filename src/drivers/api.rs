@@ -131,6 +131,13 @@ fn is_anthropic(url: &str) -> bool {
     url.ends_with("/v1/messages")
 }
 
+/// Room for a reply at low effort: the bot's own max tokens, at most 4,096. What the model thinks
+/// counts too, so the old 512 let a thinking model use it all and send no words (#1807). Matches
+/// #1636's `reply_room` for low (`own.min(4096)`), so either can land first.
+fn low_effort_room(own: i64) -> i64 {
+    own.min(4096)
+}
+
 /// Who a model call to `url` goes to, in words a person knows: Anthropic, OpenAI, xAI, Mistral,
 /// OpenRouter, or Ollama on its usual port (11434); else the address's host, with its port when it has one.
 pub(crate) fn provider_name(url: &str) -> String {
@@ -1692,7 +1699,7 @@ impl Driver for ApiDriver {
             let effort_owned = input.effort_level.clone().unwrap_or_else(|| "medium".into());
             let effort = effort_owned.as_str();
             let max_tokens = match effort {
-                "low" => 512,
+                "low" => low_effort_room(input.kwant.max_tokens),
                 "high" => 4096,
                 _ => input.kwant.max_tokens,
             };
@@ -2015,6 +2022,14 @@ mod tests {
     use axum::{extract::State, http::HeaderMap, routing::post, Json, Router};
     use std::sync::{Arc, Mutex};
 
+    /// #1807: low effort no longer cuts a reply at 512 tokens: the bot's own max tokens, at most
+    /// 4,096 (as #1636 has it).
+    #[test]
+    fn low_effort_has_room_for_thinking_and_a_reply() {
+        assert_eq!(low_effort_room(8192), 4096);
+        assert_eq!(low_effort_room(4096), 4096);
+        assert_eq!(low_effort_room(2000), 2000, "a smaller own setting still wins");
+    }
 
     /// 29n: a tool's whole text goes out as `content`, and kwnt masks it before it cuts it to 4000,
     /// so a known secret across char 4000 is masked whole live (no part of it shows), ok or failed.
