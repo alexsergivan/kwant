@@ -43,6 +43,8 @@ pub const UNAVAILABLE_PREFIX: &str = "MCP server unavailable: ";
 /// Server name of the agents' own continuity tools (`mcp__kwnt_tools__memory_add`, …).
 pub const SELF_SERVER_NAME: &str = "kwnt_tools";
 pub const DEFAULT_TIMEOUT_SECS: i64 = 30;
+/// Longest "Give up after" an MCP server may have (30 minutes), for tools that take long to finish.
+pub const MAX_TIMEOUT_SECS: i64 = 1800;
 /// Model calls an API-driver turn may make for tools; routines and delegations also get one
 /// automatic continuation when a turn runs out (see `routes::continue_once_if_capped`).
 pub const DEFAULT_MAX_TOOL_ITERATIONS: usize = 25;
@@ -176,8 +178,8 @@ pub fn build_server(input: McpServerInput, existing: Option<&McpServer>) -> Resu
         return Err(format!("name '{name}' is reserved"));
     }
     let timeout_secs = input.timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS);
-    if !(1..=600).contains(&timeout_secs) {
-        return Err("timeout_secs must be between 1 and 600".into());
+    if !(1..=MAX_TIMEOUT_SECS).contains(&timeout_secs) {
+        return Err(format!("timeout_secs must be between 1 and {MAX_TIMEOUT_SECS}"));
     }
     let env = merge_secrets(input.env, existing.map(|e| &e.env), "env")?;
     let headers = merge_secrets(input.headers, existing.map(|e| &e.headers), "header")?;
@@ -963,6 +965,20 @@ If what they said points to another way, you may try that; it will ask them agai
         assert!(build_server(input(serde_json::json!({"name": "a", "transport": "ws", "url": "https://x"})), None).is_err());
         assert!(build_server(input(serde_json::json!({"name": "a", "transport": "stdio", "command": "x", "env": {"1BAD": "v"}})), None).is_err());
         assert!(build_server(input(serde_json::json!({"name": "a", "transport": "stdio", "command": "x", "timeout_secs": 0})), None).is_err());
+    }
+
+    #[test]
+    fn timeout_can_be_up_to_30_minutes() {
+        let with = |t: i64| build_server(input(serde_json::json!({"name": "a", "transport": "stdio", "command": "x", "timeout_secs": t})), None);
+        assert_eq!(MAX_TIMEOUT_SECS, 1800);
+        assert_eq!(with(1).unwrap().timeout_secs, 1);
+        assert_eq!(with(601).unwrap().timeout_secs, 601);
+        assert_eq!(with(1800).unwrap().timeout_secs, 1800);
+        assert_eq!(with(1801).unwrap_err(), "timeout_secs must be between 1 and 1800");
+        assert!(with(0).is_err());
+        assert!(with(-5).is_err());
+        let default = build_server(input(serde_json::json!({"name": "a", "transport": "stdio", "command": "x"})), None).unwrap();
+        assert_eq!(default.timeout_secs, DEFAULT_TIMEOUT_SECS);
     }
 
     #[test]
