@@ -5,7 +5,8 @@
 //! It makes a throwaway check pocket from the version's spec (retention `at_end`, no owner, no
 //! chat to post to; its code is never shown), joins pretend guests and sends one of each action
 //! the spec can use through the normal [`crate::pocket::act`] path, as the guests and the host
-//! would. The check pocket is deleted when the run ends, whatever happened.
+//! would (its host actions skip the host's rate lane, through `pocket::act_for_check`). The
+//! check pocket is deleted when the run ends, whatever happened.
 //!
 //! In order:
 //! 1. Two guests join (three when the spec has a draw, so the draw can run), at most max_players.
@@ -25,7 +26,7 @@
 //! actions that ran, or one plain sentence saying which action failed and why.
 
 use super::super::kits::{Viewer, MADE_ID};
-use super::super::{act, create, delete, join, snapshot, view_json, CreateRequest, JoinRequest, PocketError};
+use super::super::{act_for_check as act, create, delete, join, snapshot, view_json, CreateRequest, JoinRequest, PocketError};
 use super::{actions, blocks, collections};
 use crate::server::AppState;
 use chrono::{Duration, Utc};

@@ -44,7 +44,17 @@ export function keepsText(root: Element, typing: Typing): boolean {
   return el.isConnected && root.contains(el) && !el.closest('[data-editor]') && el.value !== value && el.value !== first;
 }
 
-const FOCUSABLE = 'button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
+// `:disabled`, not `[disabled]`: a control disabled through its `<fieldset disabled>` has no attribute of its own.
+const FOCUSABLE = 'button:not(:disabled), textarea:not(:disabled), input:not(:disabled), select:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])';
+
+/**
+ * What Tab can reach inside `root`, in page order: what the modal trap cycles through. Hidden elements and
+ * anything in an inert block are left out, so the trap sees the real first and last; `active` (the focused
+ * element) always counts.
+ */
+export function focusTargets(root: Element, active: Element | null): HTMLElement[] {
+  return [...root.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => (el.offsetParent !== null || el === active) && !el.closest('[inert]'));
+}
 const FOLLOWING = 4; // Node.DOCUMENT_POSITION_FOLLOWING
 
 /**
@@ -102,6 +112,13 @@ export function useEscapeLayer(rootRef: RefObject<HTMLElement>, open: boolean, c
     };
     const onFocus = (e: FocusEvent) => track(e.target as Element);
     root?.addEventListener('focusin', onFocus);
+    // A dialog root with no tabindex can't take focus, so focus would stay in the page behind: give it -1 for as
+    // long as the dialog is open (and take it back only if we added it).
+    const madeFocusable = modal && !!root && !root.hasAttribute('tabindex');
+    if (madeFocusable) {
+      root.setAttribute('tabindex', '-1');
+      root.setAttribute('data-escape-focus', '');
+    }
     if (root?.contains(document.activeElement)) track(document.activeElement);
     else if (modal) root?.focus();
 
@@ -109,9 +126,19 @@ export function useEscapeLayer(rootRef: RefObject<HTMLElement>, open: boolean, c
     const onKey = (e: KeyboardEvent) => {
       if (layers[layers.length - 1] !== me || !root) return;
       const { opts: o } = latest.current;
-      if (e.key === 'Tab' && modal && root.contains(document.activeElement)) {
-        const items = [...root.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.offsetParent !== null || el === document.activeElement);
-        const next = trapFocusTarget(items.length, items.indexOf(document.activeElement as HTMLElement), e.shiftKey);
+      // Focus inside, or lost to <body> (a button that disabled itself while it had focus drops it there) with
+      // nothing else over the dialog.
+      const a = document.activeElement;
+      const lost = !a || a === document.body;
+      if (e.key === 'Tab' && modal && (root.contains(a) || (lost && !(o.covered ? o.covered() : dialogAbove(root))))) {
+        const items = focusTargets(root, a);
+        if (!items.length) {
+          // Nothing to reach (every control disabled while it works): focus waits on the dialog itself.
+          e.preventDefault();
+          root.focus();
+          return;
+        }
+        const next = trapFocusTarget(items.length, items.indexOf(a as HTMLElement), e.shiftKey);
         if (next === null) return;
         e.preventDefault();
         items[next].focus();
@@ -133,6 +160,10 @@ export function useEscapeLayer(rootRef: RefObject<HTMLElement>, open: boolean, c
       root?.removeEventListener('focusin', onFocus);
       window.removeEventListener('keydown', onKey);
       timers.forEach((t) => window.clearTimeout(t));
+      if (madeFocusable) {
+        root.removeAttribute('tabindex');
+        root.removeAttribute('data-escape-focus');
+      }
       if (!modal) return;
       // Only when focus was lost with the dialog: a choice that moved it on (a link) keeps it.
       const a = document.activeElement;
