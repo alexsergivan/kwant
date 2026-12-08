@@ -99,6 +99,14 @@ export function searchBots<B extends PickBot>(bots: B[], teams: PickTeam[], type
   return bots.filter((b) => b.name.toLowerCase().includes(q) || (b.title ?? '').toLowerCase().includes(q) || teamHit.has(b.id));
 }
 
+/** The edit picker's row order, fixed when it opens: the channel's bots first (its lead, then the rest
+ * in sidebar order), then everyone else in sidebar order. Never re-sorted while toggling. */
+export function pickerOrder<B extends { id: string }>(bots: B[], channelIds: string[], leadId?: string | null): string[] {
+  const at = (id: string) => bots.findIndex((b) => b.id === id);
+  const inChannel = bots.filter((b) => channelIds.includes(b.id)).map((b) => b.id).sort((a, b) => (a === leadId ? -1 : b === leadId ? 1 : at(a) - at(b)));
+  return [...inChannel, ...bots.map((b) => b.id).filter((id) => !inChannel.includes(id))];
+}
+
 /** A team chip: pressed only when every bot of the team is picked; its count reads "2 of 3" while partly picked. */
 export function teamChip(team: PickTeam, picked: string[], botIds: string[]): { pressed: boolean; count: string } {
   const ids = teamBotIds(team).filter((id) => botIds.includes(id));
@@ -120,11 +128,12 @@ export const pickedLine = (picked: number, total: number) => `${picked} of ${tot
 /** The channel header's subtitle: always "Channel · N bots"; what it's for lives in the home (D2). */
 export const channelSubtitle = (bots: number) => `Channel · ${bots} ${bots === 1 ? 'bot' : 'bots'}`;
 
-/** The channel home's two starters, built from its members (D2). Picking one fills the composer, never sends. */
-export function channelStarters(leadName?: string | null): string[] {
+/** The channel home's two starters, built from its members (D2). Picking one fills the composer, never sends.
+ * With one bot the second one asks "you", not "each of you" (the rule suggestedPrompts.ts uses). */
+export function channelStarters(leadName?: string | null, bots = 2): string[] {
   // The lead's @handle, as mentionHandle (mentionHandle.ts) makes it; inlined so this file keeps no imports.
   const lead = (leadName ?? '').trim().split(/\s+/).filter(Boolean).map((w, i) => (i === 0 ? w : w[0].toUpperCase() + w.slice(1))).join('');
-  return [lead ? `@${lead} what should we tackle first?` : 'What should we tackle first?', 'What can each of you help me with?'];
+  return [lead ? `@${lead} what should we tackle first?` : 'What should we tackle first?', bots > 1 ? 'What can each of you help me with?' : 'What can you help me with?'];
 }
 
 /** The channel home's last line: kwant picks only when there is more than one bot to pick from. */

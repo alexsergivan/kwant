@@ -55,6 +55,14 @@ test('#1805: the picked line, the header subtitle and the home hint', () => {
   assert.match(c.channelHomeHint(1, 'Wren'), /^Wren answers every message here\. Add a bot and kwant picks who answers\.$/);
   assert.deepEqual(c.channelStarters('Wren'), ['@Wren what should we tackle first?', 'What can each of you help me with?']);
   assert.deepEqual(c.channelStarters(null), ['What should we tackle first?', 'What can each of you help me with?']);
+  assert.deepEqual(c.channelStarters(null, 1), ['What should we tackle first?', 'What can you help me with?'], 'one bot is "you", not "each of you"');
+});
+
+test('#1868 design check: the edit picker lists the channel’s bots first, lead first, then sidebar order', () => {
+  const list = [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'fern' }, { id: 'e' }];
+  assert.deepEqual(c.pickerOrder(list, ['fern'], 'fern'), ['fern', 'a', 'b', 'c', 'e']);
+  assert.deepEqual(c.pickerOrder(list, ['fern', 'e', 'b'], 'fern'), ['fern', 'b', 'e', 'a', 'c']);
+  assert.deepEqual(c.pickerOrder(list, ['gone'], null), ['a', 'b', 'c', 'fern', 'e'], 'unknown ids are skipped');
 });
 
 test('#1805: the modal is the D2 picker: search, team chips, checkbox rows, one error place', async () => {

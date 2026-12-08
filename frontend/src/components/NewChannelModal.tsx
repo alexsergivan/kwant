@@ -11,6 +11,7 @@ import {
   newChannelBody,
   pickedLine,
   pickerDefault,
+  pickerOrder,
   routingHint,
   searchBots,
   teamChip,
@@ -47,6 +48,8 @@ export const NewChannelModal: React.FC<NewChannelModalProps> = ({ isOpen, onClos
   const [touched, setTouched] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Edit mode: the row order is taken once, when the picker opens, so rows never jump while toggling
+  const [order, setOrder] = useState<string[] | null>(null);
   const nameRef = useRef<HTMLInputElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const titleId = useId();
@@ -62,6 +65,8 @@ export const NewChannelModal: React.FC<NewChannelModalProps> = ({ isOpen, onClos
     setDescription('');
     // #1805 / D2: only the space's lead to start with (editing: the channel's own bots), never every bot
     setMembers(editing ? channelBotIds(editing) : pickerDefault(kwants, spaceLeadId));
+    // Mira's check on #1868: in edit mode the channel's bots come first (lead, then sidebar order); New keeps today's order
+    setOrder(editing ? pickerOrder(kwants, channelBotIds(editing), editing.lead_kwant_id) : null);
     setQuery('');
     setTouched(false);
     setError(null);
@@ -85,7 +90,9 @@ export const NewChannelModal: React.FC<NewChannelModalProps> = ({ isOpen, onClos
   const nameError = edit ? null : channelNameError(slug, channels);
   const showNameError = touched && !!nameError;
   const botIds = kwants.map((k) => k.id);
-  const shown = searchBots(kwants, teams, query);
+  const found = searchBots(kwants, teams, query);
+  const rank = (id: string) => (order ? (order.indexOf(id) + 1 || order.length + 1) : 0);
+  const shown = order ? [...found].sort((a, b) => rank(a.id) - rank(b.id)) : found;
   const teamsWithBots = teams.filter((t) => teamChip(t, members, botIds).count !== '0');
   // The channel's lead stays a member: the server keeps it, so the picker never pretends otherwise.
   const locked = editing?.lead_kwant_id ?? null;
@@ -143,7 +150,8 @@ export const NewChannelModal: React.FC<NewChannelModalProps> = ({ isOpen, onClos
           <p className="px-4 py-5 text-ui text-ink2 sm:px-6">Add a bot to this space first. A channel needs at least one bot to answer.</p>
         ) : (
           <form onSubmit={submit} className="flex min-h-0 flex-1 flex-col" noValidate>
-            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 pt-4 sm:px-6">
+            {/* Phone: a flex column, so the list takes the height left and the note always sits whole above the footer */}
+            <div className="flex min-h-0 flex-1 flex-col space-y-3 overflow-y-auto px-4 pt-4 sm:block sm:px-6">
               {!edit && (
                 <>
                   <div>
@@ -193,7 +201,7 @@ export const NewChannelModal: React.FC<NewChannelModalProps> = ({ isOpen, onClos
                 </>
               )}
 
-              <fieldset aria-describedby={hintId} className="min-w-0">
+              <fieldset aria-describedby={hintId} className="flex min-h-0 min-w-0 flex-1 flex-col sm:block">
                 <div className="mb-1.5 flex items-center justify-between gap-2">
                   <legend className="text-ui font-semibold text-zinc-100">Bots in this channel</legend>
                   <span className="text-meta tabular-nums text-zinc-400" data-picked-count aria-live="polite">
@@ -252,8 +260,8 @@ export const NewChannelModal: React.FC<NewChannelModalProps> = ({ isOpen, onClos
                   </span>
                 </div>
 
-                {/* D2: 44px rows in a fixed-height list (242px desktop, 316px phone); each row is a checkbox, Space toggles it */}
-                <div id={listId} role="group" aria-label="Bots" className="mt-2.5 h-[268px] overflow-y-auto rounded-xl border border-hairline bg-sunken sm:h-[242px]" data-bot-list>
+                {/* D2: 44px rows; 242px on desktop, the height left (at least 176px) on phones; each row is a checkbox, Space toggles it */}
+                <div id={listId} role="group" aria-label="Bots" className="mt-2.5 min-h-[176px] flex-1 overflow-y-auto rounded-xl border border-hairline bg-sunken sm:h-[242px] sm:min-h-0 sm:flex-none" data-bot-list>
                   {shown.length === 0 ? (
                     <p className="px-3 py-4 text-ui text-ink2" data-no-bot>
                       No bot called “{query.trim()}”.{' '}
