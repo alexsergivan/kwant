@@ -1,5 +1,6 @@
-//! Rate limits for guests, held in memory only: no IP address is ever written anywhere (not the
-//! database, not a log line). Token buckets: a burst up to `capacity`, refilled at `per_sec`.
+//! Rate limits for guests (and a made pocket's host), held in memory only: no IP address is ever
+//! written anywhere (not the database, not a log line). Token buckets: a burst up to `capacity`,
+//! refilled at `per_sec`.
 
 use std::collections::HashMap;
 use std::hash::Hash;
@@ -9,13 +10,19 @@ use std::time::Instant;
 
 /// Actions one guest may send: 10 a second.
 pub const ACTIONS_PER_SEC: f64 = 10.0;
-/// pa12 L6 (security review G7): actions one made pocket takes from everyone together, guests and
-/// the host: a burst of 120, then 60 a second. 60 guests at 10 a second would otherwise be 600
-/// writes a second into one state. Only the made kit uses this bucket in v1.
+/// pa12 L6 (security review G7): actions one made pocket takes from its guests together: a burst
+/// of 120, then 60 a second. 60 guests at 10 a second would otherwise be 600 writes a second into
+/// one state. The host has its own lane ([`HOST_ACTIONS_BURST`]), so a busy room never takes the
+/// host's Lock, Reveal or Next away. Only the made kit uses these buckets in v1.
 pub const POCKET_ACTIONS_BURST: f64 = 120.0;
 pub const POCKET_ACTIONS_PER_SEC: f64 = 60.0;
-/// The 429 `slow_down` sentence when the pocket bucket is out: the room is busy, not this guest
-/// (the per-guest limit keeps "Slow down a little.").
+/// made-host-lane (pa12 R2 DS1, security review T12): actions a made pocket's host may send, in
+/// a lane of its own beside the guests' bucket: a burst of 20, then 10 a second. The host's
+/// page, the host link and the person's card all share it (they are one host).
+pub const HOST_ACTIONS_BURST: f64 = 20.0;
+pub const HOST_ACTIONS_PER_SEC: f64 = 10.0;
+/// The 429 `slow_down` sentence when the pocket bucket, or the host's lane, is out: the room is
+/// busy, not this guest (the per-guest limit keeps "Slow down a little.").
 pub const POCKET_BUSY: &str = "Lots of taps at once. Try again in a moment.";
 /// Join, rejoin and reset-code tries from one address: a burst of 30, then 2 a second. A pub's
 /// Wi-Fi puts everyone behind one address, so this is loose; PIN guessing is stopped per name.
@@ -42,6 +49,7 @@ const PRUNE_AT: usize = 10_000;
 pub struct Limits {
     actions: Buckets<(String, String)>,
     pockets: Buckets<String>,
+    hosts: Buckets<String>,
     signins: Buckets<IpAddr>,
     photos: Buckets<(String, String)>,
     takes: Buckets<(String, String)>,
@@ -60,8 +68,9 @@ impl Limits {
         self.actions.take((code.to_string(), player.to_string()), ACTIONS_PER_SEC, ACTIONS_PER_SEC, now)
     }
 
-    /// One action into made pocket `code`, from anyone; `false` past the burst of 120 until the
-    /// bucket refills at 60 a second. Checked after the per-guest [`Self::action`].
+    /// One guest action into made pocket `code`; `false` past the burst of 120 until the bucket
+    /// refills at 60 a second. Checked after the per-guest [`Self::action`]. The host never takes
+    /// from it ([`Self::host_action`]).
     pub fn pocket_action(&self, code: &str) -> bool {
         self.pocket_action_at(code, Instant::now())
     }
@@ -69,6 +78,17 @@ impl Limits {
     /// [`Self::pocket_action`] at a given instant (tests drive the clock).
     pub fn pocket_action_at(&self, code: &str, now: Instant) -> bool {
         self.pockets.take(code.to_string(), POCKET_ACTIONS_BURST, POCKET_ACTIONS_PER_SEC, now)
+    }
+
+    /// One host action into made pocket `code`, in the host's own lane; `false` past the burst
+    /// of 20 until it refills at 10 a second. Guests never take from it.
+    pub fn host_action(&self, code: &str) -> bool {
+        self.host_action_at(code, Instant::now())
+    }
+
+    /// [`Self::host_action`] at a given instant (tests drive the clock).
+    pub fn host_action_at(&self, code: &str, now: Instant) -> bool {
+        self.hosts.take(code.to_string(), HOST_ACTIONS_BURST, HOST_ACTIONS_PER_SEC, now)
     }
 
     /// One Wall photo by `player` of `code`; `false` past the burst until the bucket refills.
