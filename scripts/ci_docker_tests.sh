@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The tests that need Docker and kwant's own images: the agents-in-VM security tests, the VM
-# browser container and the parallel harness. CI's docker-tests job builds the images and runs
-# them strict (CI=true); the rust job skips them by name, because it has no images.
+# browser container, the parallel harness and HTTPS by itself (Pebble). CI's docker-tests job
+# builds the images and runs them strict (CI=true); the rust job skips them by name, because it
+# has no images.
 #
 #   scripts/ci_docker_tests.sh images      build the executor, agent and browser images, pull oha
 #   scripts/ci_docker_tests.sh run         run the Docker tests (strict: a missing image fails)
@@ -29,7 +30,9 @@ AGENT_IMAGE="kwnt-agent:v1-claude-$CLAUDE_VERSION"
 BROWSER_IMAGE=$(const BROWSER_IMAGE src/sandbox/service.rs)
 EXECUTOR_IMAGE=$(const EXECUTOR_IMAGE src/sandbox/manager.rs)
 OHA_IMAGE=$(const OHA_IMAGE src/parallel/harness.rs)
-for v in CLAUDE_VERSION BROWSER_IMAGE EXECUTOR_IMAGE OHA_IMAGE; do
+PEBBLE_IMAGE=$(const PEBBLE_IMAGE tests/https_pebble_test.rs)
+CHALLTESTSRV_IMAGE=$(const CHALLTESTSRV_IMAGE tests/https_pebble_test.rs)
+for v in CLAUDE_VERSION BROWSER_IMAGE EXECUTOR_IMAGE OHA_IMAGE PEBBLE_IMAGE CHALLTESTSRV_IMAGE; do
   [ -n "${!v}" ] || { echo "ci_docker_tests.sh: could not read $v from the source" >&2; exit 1; }
 done
 
@@ -53,6 +56,8 @@ images() {
     -f docker/agent.Dockerfile docker
   timed "$BROWSER_IMAGE" docker build --progress plain -t "$BROWSER_IMAGE" -f docker/browser.Dockerfile docker
   timed "oha (pull)" docker pull --quiet "$OHA_IMAGE"
+  timed "pebble (pull)" docker pull --quiet "$PEBBLE_IMAGE"
+  timed "pebble-challtestsrv (pull)" docker pull --quiet "$CHALLTESTSRV_IMAGE"
   echo "all images: $(( $(date +%s) - all )) s"
   [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "| all images | $(( $(date +%s) - all )) s | |" >> "$GITHUB_STEP_SUMMARY"
 }
@@ -72,6 +77,8 @@ run() {
   each "browser stream (live Chromium)" cargo test --locked --test browser_stream_test -- --ignored --exact \
     live_chromium_stream_and_isolated_sessions
   each "parallel harness" cargo test --locked --test parallel_test -- --ignored
+  # kwnt serve --domain against Let's Encrypt's test server: issue, https, 301, renewal, near miss
+  each "https by itself (Pebble)" cargo test --locked --test https_pebble_test -- --ignored --nocapture
   if [ ${#failed[@]} -gt 0 ]; then
     printf 'ci_docker_tests.sh: failed: %s\n' "${failed[@]}" >&2
     exit 1

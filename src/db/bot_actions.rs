@@ -507,9 +507,29 @@ impl Database {
     /// Why a kwant can't be removed without losing anything, or `None` when it can: it leads a
     /// channel or team, or has history (messages, threads, delegations, questions, files).
     pub async fn kwant_in_use(&self, id: &str) -> Result<Option<&'static str>, DbError> {
-        let checks: [(&str, &'static str); 11] = [
-            ("SELECT COUNT(*) FROM channels WHERE lead_kwant_id = ?1", "it leads a channel"),
-            ("SELECT COUNT(*) FROM teams WHERE lead_kwant_id = ?1", "it leads a team"),
+        self.kwant_in_use_except(id, None, None).await
+    }
+
+    /// [`Self::kwant_in_use`], except that leading the one team `team_id` or the one channel
+    /// `channel_id` doesn't count: the hire that made the team removes them with the bot. Leading
+    /// any other team or channel, and every kind of history, still does.
+    pub async fn kwant_in_use_except(
+        &self,
+        id: &str,
+        team_id: Option<&str>,
+        channel_id: Option<&str>,
+    ) -> Result<Option<&'static str>, DbError> {
+        let leads: [(&str, Option<&str>, &'static str); 2] = [
+            ("SELECT COUNT(*) FROM channels WHERE lead_kwant_id = ?1 AND id IS NOT ?2", channel_id, "it leads a channel"),
+            ("SELECT COUNT(*) FROM teams WHERE lead_kwant_id = ?1 AND id IS NOT ?2", team_id, "it leads a team"),
+        ];
+        for (sql, except, why) in leads {
+            let (n,): (i64,) = sqlx::query_as(sql).bind(id).bind(except).fetch_one(&self.pool).await?;
+            if n > 0 {
+                return Ok(Some(why));
+            }
+        }
+        let checks: [(&str, &'static str); 9] = [
             (
                 "SELECT COUNT(*) FROM messages WHERE direct_kwant_id = ?1 OR (sender_role = 'kwant' AND sender_id = (SELECT name FROM kwants WHERE id = ?1) \
                  AND (channel_id IN (SELECT id FROM channels WHERE space_id = (SELECT space_id FROM kwants WHERE id = ?1))))",
