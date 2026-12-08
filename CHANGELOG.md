@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Added
+- Pocket apps you make can now count money: a custom app can have money and people fields and a shared-costs list, where guests add what they paid and kwant works out the balances and who pays whom, the same way as the Split kit, and whoever marked a payment paid (or the host) can undo it (behind Make your own) (#1593, #1597)
+
 ### Fixed
 - When the bot browser is down, a routine it stopped is marked as stopped by the browser, and kwant says when the browser is back (#1849)
 
@@ -30,9 +33,6 @@ kwant 0.12.0: smaller changes and fixes.
 ## [Mac 0.11.2] - 2026-12-06
 
 kwant 0.11.2: local Mistral and Gemma models in team chats.
-
-### Added
-- Pocket apps you make can now count money: a custom app can have money and people fields and a shared-costs list, where guests add what they paid and kwant works out the balances and who pays whom, the same way as the Split kit, and whoever marked a payment paid (or the host) can undo it (behind Make your own) (#1593, #1597)
 
 ### Changed
 - `kwnt --help`, `kwnt serve --help` and `kwnt agents --help` say "kwant" and "bots" instead of "Kwants" and "kwants" (#1221)
