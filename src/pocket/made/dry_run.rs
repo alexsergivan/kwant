@@ -18,6 +18,8 @@
 //!    a secret.
 //! 5. The host: `lock`/`unlock`, `timer_start`/`timer_stop` (if configured), `turn_next`/
 //!    `turn_skip` (if configured), `adjust`, `draw` (if configured), `reveal`, then every step.
+//!    When the turns are gated (`"gate": true`), a guest out of turn tries one action right after
+//!    `turn_skip` and must be refused with `not_your_turn`.
 //!
 //! A guest action must work. A host action may answer "not now" (409: the names are drawn
 //! already, that step was the last); any other refusal fails the run. The answer is the list of
@@ -407,6 +409,7 @@ async fn host_actions(run: &mut Run<'_>) -> Result<(), String> {
     if config(spec, "turns").is_some() {
         run.host("turn_next", json!({})).await?;
         run.host("turn_skip", json!({})).await?;
+        out_of_turn(run).await?;
     }
     let player = run.guests[0].clone();
     run.host("adjust", json!({ "player": player, "points": 1 })).await?;
@@ -421,6 +424,47 @@ async fn host_actions(run: &mut Run<'_>) -> Result<(), String> {
         run.host("step", json!({})).await?;
     }
     Ok(())
+}
+
+/// What the report lists when a gated app refused a guest out of turn.
+const OUT_OF_TURN: &str = "out of turn refused";
+
+/// SC5: when the spec gates turns (`"turns": {"gate": true}`), a guest whose turn it isn't tries
+/// one of their actions after the host's turn_next and must get 409 `not_your_turn`. The guests'
+/// own actions above all ran before the first turn, when everyone plays, so they aren't held.
+async fn out_of_turn(run: &mut Run<'_>) -> Result<(), String> {
+    let spec = run.spec;
+    if config(spec, "turns").and_then(|t| t["gate"].as_bool()) != Some(true) {
+        return Ok(());
+    }
+    let st = run.kit_state().await;
+    let Some(current) = st["turn"]["current"].as_str() else { return Ok(()) };
+    let Some(other) = run.guests.iter().find(|g| g.as_str() != current).cloned() else { return Ok(()) };
+    let viewer = Viewer::Guest(other);
+    let (name, body) = if let Some(c) = collections::all(spec).into_iter().find(|c| writers(c.write) == Some(true)) {
+        let values = sample(spec, &c, &st, &viewer, 0)?;
+        ("put", json!({ "collection": c.name, "values": values }))
+    } else if let Some(a) = config(spec, "answer") {
+        let mut body = json!({ "text": "check guess" });
+        if a["collection"].as_str().and_then(|c| spec["collections"][c]["fields"].get("q")).is_some() {
+            body["q"] = json!(0);
+        }
+        ("answer", body)
+    } else if let Some(v) = config(spec, "vote") {
+        let ids: Vec<String> = collections::rows(&st, v["collection"].as_str().unwrap_or("")).iter().filter_map(|r| r["id"].as_str().map(str::to_string)).collect();
+        let Some(first) = ids.first() else { return Ok(()) };
+        ("vote", if v["count"].as_str() == Some("ranked") { json!({ "ranking": ids }) } else { json!({ "pick": first }) })
+    } else {
+        return Ok(());
+    };
+    match act(run.state, run.code, &viewer, name, &body).await {
+        Err(e) if e.code == "not_your_turn" => {
+            run.note(OUT_OF_TURN);
+            Ok(())
+        }
+        Ok(()) => Err(format!("Dry run: a guest whose turn it wasn't could still {name}, though turns has gate on.")),
+        Err(e) => Err(refused("an out-of-turn guest's", name, &body, &e)),
+    }
 }
 
 #[cfg(test)]

@@ -602,6 +602,15 @@ pub async fn start_run_noted(state: &AppState, routine: RoutineRow, trigger: &st
         {
             tracing::warn!(error = %e, "could not record routine run result");
         }
+        // browser-outage-cause: a run that ended not-ok while its last browser call found the
+        // browser down says so (`cause`), from that error, never from text; before the run's
+        // event, so a client that refetches on it sees the cause
+        if super::browser_down::take(&run_id) && matches!(status, "error" | "incomplete") {
+            let cause = Some(crate::sandbox::service::BROWSER_DOWN_CAUSE);
+            if let Err(e) = state.db.set_routine_run_cause(&run_id, cause).await {
+                tracing::warn!(error = %e, "could not record why the routine run stopped");
+            }
+        }
         state.running_routines.lock().await.remove(&routine.id);
         let _ = state.event_sender.send(RuntimeEvent::RoutineRun {
             routine_id: routine.id.clone(),
@@ -1320,6 +1329,7 @@ pub fn spawn_background(state: AppState, shutdown: CancellationToken) {
     super::dev::worktrees::spawn(state.clone(), shutdown.clone());
     super::dev::tickets::pickup::spawn(state.clone(), shutdown.clone());
     super::telegram::spawn(state.clone(), shutdown.clone());
+    super::bot_email::spawn(state.clone(), shutdown.clone());
     super::telegram::customers::spawn(state.clone(), shutdown.clone());
     // Find a tool's registry copy syncs from the first search, not from startup (perf-idle-memory)
     state.mcp_directory.arm(state.mcp_registry.clone(), shutdown.clone());

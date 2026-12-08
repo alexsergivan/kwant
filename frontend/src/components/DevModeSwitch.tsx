@@ -259,7 +259,7 @@ export const DevModeSwitch: React.FC<DevModeSwitchProps> = ({ space, phone = fal
         {state.announce ? <span key={state.announce.seq}>{state.announce.text}</span> : null}
       </span>
       {state.error && !state.saving && state.phase === 'covered' && (
-        <span role="alert" className="absolute right-0 top-full mt-1.5 z-30 w-56 max-w-[calc(100vw-32px)] rounded-lg border border-rose-300/30 bg-surface-overlay px-2.5 py-1.5 text-meta text-bad">
+        <span role="alert" className="absolute right-0 top-full mt-1.5 z-30 w-56 max-w-[calc(100vw-32px)] rounded-lg border border-bad/30 bg-surface-overlay px-2.5 py-1.5 text-meta text-bad">
           {state.error}
         </span>
       )}
@@ -309,7 +309,7 @@ export const DevFlipNote: React.FC<{ on: boolean; space?: string; approvals?: st
       onBlur={(e) => {
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setHeld(false);
       }}
-      className="kw-dv-note mt-1.5 flex items-start gap-2 rounded-xl border border-white/14 bg-surface-overlay px-2.5 py-2 text-meta text-zinc-200 shadow-raised"
+      className="kw-dv-note mt-1.5 flex items-start gap-2 rounded-xl border border-ink/14 bg-surface-overlay px-2.5 py-2 text-meta text-zinc-200 shadow-raised"
     >
       <div className="min-w-0 flex-1 leading-snug">
         <p>
@@ -357,25 +357,25 @@ export const DevBadge: React.FC<{ behind?: string }> = ({ behind }) => (
 
 /** The hard hat: 10×8 pixels, zinc-100 with a 2 px sky-400 ridge. */
 const HAT: Array<[number, number, number, string]> = [
-  [3, 0, 4, '#ecebfa'],
-  [2, 1, 6, '#ecebfa'],
-  [1, 2, 8, '#ecebfa'],
-  [1, 3, 8, '#ecebfa'],
-  [1, 4, 8, '#ecebfa'],
-  [0, 5, 10, '#ecebfa'],
-  [0, 6, 10, '#ecebfa'],
-  [4, 0, 2, '#9d8fff'],
-  [4, 1, 2, '#9d8fff'],
-  [4, 2, 2, '#9d8fff'],
-  [4, 3, 2, '#9d8fff'],
-  [4, 4, 2, '#9d8fff'],
+  [3, 0, 4, 'rgb(var(--kw-zinc-100))'],
+  [2, 1, 6, 'rgb(var(--kw-zinc-100))'],
+  [1, 2, 8, 'rgb(var(--kw-zinc-100))'],
+  [1, 3, 8, 'rgb(var(--kw-zinc-100))'],
+  [1, 4, 8, 'rgb(var(--kw-zinc-100))'],
+  [0, 5, 10, 'rgb(var(--kw-zinc-100))'],
+  [0, 6, 10, 'rgb(var(--kw-zinc-100))'],
+  [4, 0, 2, 'rgb(var(--kw-accent-rgb))'],
+  [4, 1, 2, 'rgb(var(--kw-accent-rgb))'],
+  [4, 2, 2, 'rgb(var(--kw-accent-rgb))'],
+  [4, 3, 2, 'rgb(var(--kw-accent-rgb))'],
+  [4, 4, 2, 'rgb(var(--kw-accent-rgb))'],
 ];
 
 export const HardHat: React.FC = () => (
   <span className="kw-dev-hat" title="Working under Dev mode rules" data-dev-hat>
     <svg width="10" height="8" viewBox="0 0 10 8" aria-hidden="true" style={{ shapeRendering: 'crispEdges' }}>
       {HAT.map(([x, y, w, fill], i) => (
-        <rect key={i} x={x} y={y} width={w} height={1} fill={fill} />
+        <rect key={i} x={x} y={y} width={w} height={1} style={{ fill }} />
       ))}
     </svg>
     <span className="sr-only">Working under Dev mode rules</span>

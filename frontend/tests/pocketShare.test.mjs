@@ -181,7 +181,7 @@ test('phone: the Copy slot turns into the chip in its own box; still a button; s
   assert.equal(chip.tagName, 'BUTTON', 'still a button');
   assert.equal(chip.dataset.copiedChip, 'yes');
   assert.ok(chip.classList.contains('kw-chip') && chip.classList.contains('kw-chip-ok'));
-  for (const c of ['min-h-[52px]', 'rounded-xl', 'justify-center', 'text-[16px]', 'flex-1']) assert.ok(chip.classList.contains(c), c);
+  for (const c of ['min-h-[52px]', 'rounded-xl', 'justify-center', 'text-body', 'flex-1']) assert.ok(chip.classList.contains(c), c);
   assert.equal(chip.textContent.trim(), 'Copied');
   const live = $('[data-copied]');
   assert.ok(live.classList.contains('sr-only'), 'announcement is sr-only on phone');
@@ -287,6 +287,29 @@ test('Esc and the X close the sheet; phone is a bottom sheet', async () => {
   assert.equal(closed, 2);
 });
 
+test('Esc still closes the sheet after editing the invite, with focus on a button', async () => {
+  let closed = 0;
+  await mount(sheet({}, { onClose: () => closed++ }));
+  const d = $('[data-share-sheet]');
+  const ta = $('[data-invite]');
+  ta.focus();
+  await typeIn(ta, 'Come play!');
+  $('[aria-label="Close"]').focus();
+  await key(d, 'Escape');
+  assert.equal(closed, 1, 'the invite is a throwaway template, so an edit never holds Esc');
+});
+
+test('Esc still closes the sheet with focus in the edited invite', async () => {
+  let closed = 0;
+  await mount(sheet({}, { onClose: () => closed++, phone: true }));
+  const ta = $('[data-invite]');
+  ta.focus();
+  await typeIn(ta, 'Come play!');
+  assert.equal(document.activeElement, ta);
+  await key(ta, 'Escape');
+  assert.equal(closed, 1);
+});
+
 // ---------------------------------------------------------------------------------------------------
 // Try as a guest
 
@@ -328,6 +351,50 @@ test('the guest preview on desktop: a phone frame; Esc closes', async () => {
   await key($('[data-guest-preview]'), 'Escape');
   assert.equal(closed, 1);
 });
+
+// guest-preview-tab-trap: Tab and Shift+Tab stay inside the preview. jsdom has no layout, so offsetParent is stubbed
+// (each element's parent); without it the trap's filter leaves only the focused element and the test proves nothing.
+async function withLayout(fn) {
+  const proto = dom.window.HTMLElement.prototype;
+  const real = Object.getOwnPropertyDescriptor(proto, 'offsetParent');
+  Object.defineProperty(proto, 'offsetParent', { configurable: true, get() { return this.parentElement; } });
+  try {
+    await fn();
+  } finally {
+    Object.defineProperty(proto, 'offsetParent', real);
+  }
+}
+const focusName = () => {
+  const a = document.activeElement;
+  return a ? a.getAttribute('aria-label') || a.textContent.trim() || a.tagName : null;
+};
+const tab = async (shift = false) => {
+  const ev = new dom.window.KeyboardEvent('keydown', { key: 'Tab', shiftKey: shift, bubbles: true, cancelable: true });
+  window.dispatchEvent(ev);
+  await settle();
+  return ev;
+};
+for (const [phone, want] of [[false, 'Close the guest preview'], [true, 'Back to my card']]) {
+  test(`the guest preview (${phone ? 'phone' : 'desktop'}): Tab from Back to my card stays inside`, () =>
+    withLayout(async () => {
+      await mount(h(m.PocketGuestPreview, { pocket: POCKET, onClose: () => {}, phone }));
+      const d = $('[data-guest-preview]');
+      $('[data-action="back-to-card"]').focus();
+      const ev = await tab();
+      assert.equal(ev.defaultPrevented, true, 'the trap handled Tab');
+      assert.ok(d.contains(document.activeElement), 'focus is still in the preview');
+      assert.equal(focusName(), want);
+    }));
+}
+test('the guest preview (desktop): Shift+Tab from Close wraps to Back to my card', () =>
+  withLayout(async () => {
+    await mount(h(m.PocketGuestPreview, { pocket: POCKET, onClose: () => {}, phone: false }));
+    $('[aria-label="Close the guest preview"]').focus();
+    const ev = await tab(true);
+    assert.equal(ev.defaultPrevented, true, 'the trap handled Shift+Tab');
+    assert.ok($('[data-guest-preview]').contains(document.activeElement), 'focus is still in the preview');
+    assert.equal(focusName(), 'Back to my card');
+  }));
 
 // ---------------------------------------------------------------------------------------------------
 // The entry buttons

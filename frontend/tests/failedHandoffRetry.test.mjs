@@ -122,7 +122,7 @@ test('a 409 keeps the line on the row and drops Retry, because tapping again can
   const hint = q('[data-handoff-retry-wrap="d-venues"] [data-handoff-retry-hint]');
   assert.ok(hint, 'the line still shows');
   assert.equal(hint.getAttribute('role'), 'alert');
-  assert.match(hint.className, /text-rose-300/);
+  assert.match(hint.className, /text-bad/);
   assert.match(q('[data-handoff-retry-wrap="d-venues"]').className, /pl-\[54px\]/, 'at the row text inset');
   assert.equal(hint.textContent, 'Already running again or finished, so there’s nothing to retry.', 'not the approval wording “expired”');
   assert.ok(q('[data-inbox-notice], [role="status"]')?.textContent.includes('Already running again or finished, so there’s nothing to retry. (“Compare three venues”)'), 'the notice reuses the line');
@@ -149,7 +149,7 @@ test('any other failed Retry shows the error on the row and the button comes bac
   assert.equal(b.disabled, false);
   const hint = q('[data-handoff-retry-wrap="d-venues"] [data-handoff-retry-hint]');
   assert.equal(hint.getAttribute('role'), 'alert');
-  assert.match(hint.className, /text-rose-300/);
+  assert.match(hint.className, /text-bad/);
   assert.match(hint.textContent, /^Couldn’t retry: /);
   root.unmount();
 });

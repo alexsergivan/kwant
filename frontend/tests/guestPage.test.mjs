@@ -19,7 +19,7 @@ for (const k of ['window', 'document', 'navigator', 'HTMLElement', 'HTMLInputEle
 
 const m = await loadBundled(`
   export { GuestApp, privacyLine, day, when, doorsLine } from './guest/src/app';
-  export { BACKOFF, backoff, codeFrom, fromState, quizPhone, retentionFrom } from './guest/src/api';
+  export { Api, BACKOFF, backoff, codeFrom, fromState, quizPhone, retentionFrom } from './guest/src/api';
   export * as art from './guest/src/art';
 `);
 const settle = () => new Promise((r) => setTimeout(r, 0));
@@ -594,6 +594,41 @@ test('2d: box away retries on 2, 5, 10, 20, then every 20 s; Try now; back with 
   t.app.stop();
 });
 
+test('pa12 SE4: a poll sends the last state\'s seen tag with since; an older state never moves it back', async () => {
+  const paths = [];
+  const replies = [];
+  const env = {
+    fetch: async (url) => {
+      paths.push(url.replace('/api/pocket/CODE/', ''));
+      const r = replies.shift() ?? { status: 204 };
+      return new Response(r.status === 204 ? null : JSON.stringify(r.body), { status: r.status, headers: { 'Content-Type': 'application/json' } });
+    },
+  };
+  const api = new m.Api(env, 'CODE');
+  const state = (version, seen) => ({ ...envelope(scenarios.lobby.state, { version }), seen });
+  await api.state(true);
+  assert.equal(paths.at(-1), 'state', 'nothing read yet: the full state');
+  replies.push({ status: 200, body: state(4, 'a1b2c3d4e5f60718') });
+  await api.state();
+  await api.state(true);
+  assert.equal(paths.at(-1), 'state?since=4&seen=a1b2c3d4e5f60718');
+  // A late reply with an older state is dropped, and keeps the newer tag
+  api.take(state(3, '0000000000000000'));
+  await api.state(true);
+  assert.equal(paths.at(-1), 'state?since=4&seen=a1b2c3d4e5f60718');
+  // A box from before SE4 sends no seen: the poll is by version only, as before
+  const old = new m.Api(env, 'CODE');
+  old.take(envelope(scenarios.lobby.state, { version: 7 }));
+  await old.state(true);
+  assert.equal(paths.at(-1), 'state?since=7');
+  // The big screen's path already has a query
+  const screen = new m.Api(env, 'CODE');
+  screen.statePath = 'host/state?view=screen';
+  screen.take(state(2, 'ffffffffffffffff'));
+  await screen.state(true);
+  assert.equal(paths.at(-1), 'host/state?view=screen&since=2&seen=ffffffffffffffff');
+});
+
 test('2d: no WebSocket: polls state every 2 s, and away after the first failed poll', async () => {
   const t = await open('lobby');
   await t.advance(4000);
@@ -957,25 +992,34 @@ test('source: never HTML from data, no style attributes, no third-party URLs, no
   assert.doesNotMatch(readFileSync(new URL('../guest/index.html', import.meta.url), 'utf8'), /style=|<style/);
 });
 
-test('tokens: guest.css matches tailwind.config.js and modern.css', () => {
+test('tokens: guest.css matches Lantern dark (look.json)', () => {
   const css = readFileSync(new URL('guest.css', guestSrc), 'utf8');
-  const tw = readFileSync(new URL('../tailwind.config.js', import.meta.url), 'utf8');
-  const modern = readFileSync(new URL('../src/styles/modern.css', import.meta.url), 'utf8');
+  const look = JSON.parse(readFileSync(new URL('../src/styles/look.json', import.meta.url), 'utf8'));
+  const c = look.color.dark;
+  const x = look.extra.dark;
   const vars = Object.fromEntries([...css.matchAll(/--([a-z0-9-]+):\s*([^;]+);/g)].map((x) => [x[1], x[2].trim()]));
   let checked = 0;
   for (const scale of ['zinc', 'sky']) {
-    const block = tw.slice(tw.indexOf(`${scale}: {`), tw.indexOf('}', tw.indexOf(`${scale}: {`)));
-    for (const [, step, hex] of block.matchAll(/(\d+): '(#[0-9a-f]{6})'/g)) {
+    for (const [step, hex] of Object.entries(look.ramps.dark[scale])) {
       if (!vars[`${scale}-${step}`]) continue;
       assert.equal(vars[`${scale}-${step}`], hex, `${scale}-${step}`);
       checked++;
     }
   }
-  const norm = (s) => s.replace(/\s+/g, '').replace(/0\.(\d)/g, '.$1');
+  const rgb = (s) => (s.startsWith('rgb') ? (s.match(/[\d.]+/g) ?? []).map(Number).join(',') : s.replace(/\s+/g, ''));
+  const want = {
+    'kw-hairline': c.hairline,
+    'kw-hairline-strong': x.hairlineStrong,
+    'kw-ok': c.ok,
+    'kw-warn': c.warn,
+    'kw-bad': c.bad,
+    'kw-info': c.accentInk,
+    'kw-ease': look.motion.easing.out,
+  };
+  for (const s of ['Rail', 'Side', 'Main', 'Raised', 'Overlay']) want[`kw-surface-${s.toLowerCase()}`] = c[x[`surface${s}`]];
   for (const [k, v] of Object.entries(vars).filter(([k]) => k.startsWith('kw-'))) {
-    const mm = modern.match(new RegExp(`--${k}:\\s*([^;]+);`));
-    assert.ok(mm, `--${k} in modern.css`);
-    assert.equal(norm(v), norm(mm[1]), `--${k}`);
+    assert.ok(k in want, `--${k} has a Lantern source`);
+    assert.equal(rgb(v), rgb(want[k]), `--${k}`);
     checked++;
   }
   assert.ok(checked >= 29, `checked ${checked}`);

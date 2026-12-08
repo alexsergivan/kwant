@@ -13,7 +13,8 @@
 //!   same checks a review card gets: gitleaks, new packages, test tamper and the risk rules, plus
 //!   one reviewer turn by another bot that sees only the diff (fresh eyes, never the author's chat).
 //!   Semgrep runs only when it is installed *and* the repo carries its own `.semgrep.yml`; kwant
-//!   bundles no rule packs.
+//!   bundles no rule packs. The design check ([`super::design`], 0.11) runs Hallmark's sloplint on
+//!   the screen files the push changes, when node 22+ is installed; it is optional and never blocks.
 //! - **What blocks:** a possible secret, a package that doesn't exist, any open finding rated
 //!   critical or high (a test switched off counts), and a reviewer turn that failed. A space with
 //!   no other bot to review isn't blocked for that alone; the card says so.
@@ -238,10 +239,12 @@ fn push_args(args: &[&str]) -> Result<Vec<(String, Option<String>)>, String> {
 
 /// The card's `blockers`: what must be fixed (or overridden) before the push goes, each
 /// `{source, severity, title, file, line}`. `review_failed`: the reviewer turn didn't answer.
+/// Findings from an optional check ([`OPTIONAL_CHECKS`]: semgrep, and design ([`super::design`]))
+/// never block, whatever severity they carry.
 pub fn blockers(card: &Value, review_failed: bool) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
     let findings = card["findings"].as_array().cloned().unwrap_or_default();
-    for f in findings.iter().filter(|f| f["state"].as_str().unwrap_or("open") == "open") {
+    for f in findings.iter().filter(|f| f["state"].as_str().unwrap_or("open") == "open" && !OPTIONAL_CHECKS.contains(&f["source"].as_str().unwrap_or(""))) {
         if matches!(f["severity"].as_str(), Some("critical" | "high")) {
             out.push(json!({"source": f["source"], "severity": f["severity"], "title": f["title"], "file": f["file"], "line": f["line"]}));
         }
@@ -372,6 +375,38 @@ pub struct Pass {
     ///
     /// [`ToolApprover::decide_granted`]: crate::mcp::ToolApprover::decide_granted
     pub grant: Option<PrepushGrant>,
+    /// 0.11: the design check's findings on the card this push goes on, for the bot once the
+    /// push has run ([`deliver_note`]). Never holds the push.
+    pub note: Option<PassNote>,
+}
+
+/// The note a push that went gets about its card's design findings ([`super::design::pass_note`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PassNote {
+    pub card_id: String,
+    pub text: String,
+}
+
+/// The cards whose design note a bot got already (since kwant started): each note goes once.
+static NOTED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::LazyLock::new(Default::default);
+
+/// `note`'s text the first time its card's push ran, else `None`. Call only once the push ran.
+pub fn deliver_note(note: &PassNote) -> Option<String> {
+    let mut seen = NOTED.lock().unwrap_or_else(|e| e.into_inner());
+    if seen.len() >= 10_000 {
+        seen.clear();
+    }
+    seen.insert(note.card_id.clone()).then(|| note.text.clone())
+}
+
+/// The design note for a push going on `row` (a `clear` or `overridden` card), unless the bot got
+/// it already.
+fn note_for(row: &PrepushRow) -> Option<PassNote> {
+    if NOTED.lock().unwrap_or_else(|e| e.into_inner()).contains(&row.id) {
+        return None;
+    }
+    let card: Value = serde_json::from_str(row.card.as_deref()?).ok()?;
+    super::design::pass_note(&card).map(|text| PassNote { card_id: row.id.clone(), text })
 }
 
 /// Whether `command` may run now (`Ok`: no push, Dev mode off, the production floor asks
@@ -410,6 +445,9 @@ pub async fn check_command(state: &AppState, kwant_id: &str, command: &str, fold
         let (checked, local_src) = gate_one(state, kwant_id, &space_id, &ctx.branch, folder, &push).await?;
         if checked.status == OVERRIDDEN {
             pass.overrides.push(checked.id.clone());
+        }
+        if pass.note.is_none() {
+            pass.note = checked.note.clone();
         }
         if one {
             pass.pinned = pin(command, &checked.head_sha, &checked.branch, local_src);
@@ -513,6 +551,8 @@ struct Checked {
     head_sha: String,
     /// The person's grant that covers this push, if one does ([`grant_for`]).
     grant: Option<PrepushGrant>,
+    /// The card's design note, if the bot hasn't had it ([`note_for`]).
+    note: Option<PassNote>,
 }
 
 /// The card a push goes on, and whether its source is `HEAD` or a local branch (see [`pin`]).
@@ -620,7 +660,8 @@ async fn gate_card(
     match row.status.as_str() {
         CLEAR | OVERRIDDEN => {
             let grant = grant_for(state, kwant_id, &row).await;
-            Ok(Checked { id: row.id, status: row.status, branch, head_sha: sha, grant })
+            let note = note_for(&row);
+            Ok(Checked { id: row.id, status: row.status, branch, head_sha: sha, grant, note })
         }
         _ => Err(deny_text(&row)),
     }
@@ -826,11 +867,15 @@ async fn build(state: &AppState, row: &PrepushRow, dir: &Path, base: &str) -> Re
     // Semgrep, only with the repo's own rules
     let semgrep = semgrep(&repo, &row.head_sha, &files).await;
     security.findings.extend(semgrep.1.iter().cloned());
+    // The design check, on the screen files' changed lines (optional, never blocks)
+    let design = super::design::check(&repo, &row.head_sha, &files).await;
+    security.findings.extend(design.1.iter().cloned());
     drop(repo);
     let mut card = judge(state, row, base, title, files, security).await;
     card["base_sha"] = json!(merge_base);
     card["diffstat"] = diffstat;
     card["security"]["semgrep"] = serde_json::to_value(&semgrep.0).unwrap_or(Value::Null);
+    card["security"]["design"] = serde_json::to_value(&design.0).unwrap_or(Value::Null);
     Ok(card)
 }
 
@@ -1073,6 +1118,7 @@ async fn build_mcp(state: &AppState, row: &PrepushRow, write: &McpWrite, base: &
     card["diffstat"] = diffstat;
     card["mcp"] = json!({"owner": write.owner, "repo": write.repo});
     card["security"]["semgrep"] = serde_json::to_value(Tile::not_run("a GitHub tool's write has no checkout to run semgrep in")).unwrap_or(Value::Null);
+    card["security"]["design"] = serde_json::to_value(Tile::not_run(super::design::MCP_WRITE)).unwrap_or(Value::Null);
     Ok(card)
 }
 
@@ -1148,11 +1194,12 @@ async fn semgrep(repo: &Repo, sha: &str, files: &[FileDiff]) -> (Tile, Vec<Findi
     }
 }
 
-/// A private folder for semgrep's copy of the changed files, removed when dropped.
-struct TempDir(PathBuf);
+/// A private folder for semgrep's (and the design check's) copy of the changed files, removed
+/// when dropped.
+pub(super) struct TempDir(PathBuf);
 
 impl TempDir {
-    fn new() -> Option<Self> {
+    pub(super) fn new() -> Option<Self> {
         let p = std::env::temp_dir().join(format!("kwnt-prepush-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir(&p).ok()?;
         #[cfg(unix)]
@@ -1163,7 +1210,7 @@ impl TempDir {
         Some(TempDir(p))
     }
 
-    fn path(&self) -> &Path {
+    pub(super) fn path(&self) -> &Path {
         &self.0
     }
 }
@@ -1270,10 +1317,11 @@ pub fn card_json(row: &PrepushRow, grant: Option<&PrepushGrantRow>) -> Value {
 
 /// The check rows of Mira's card, in its order: `{key, state, text, required}` with `state` one of
 /// `running`, `pass`, `hit`, `error` (couldn't run; never counts as passed) and `not_installed`
-/// (semgrep only, never blocks). Empty when there was nothing to push.
+/// (semgrep and design only, never blocks). Empty when there was nothing to push. `semgrep` and
+/// `design` are `required: false`.
 pub fn checks(status: &str, card: Option<&Value>) -> Vec<Value> {
-    const KEYS: [&str; 6] = ["secrets", "pkgs", "tests", "risk", "review", "semgrep"];
-    let row = |key: &str, state: &str, text: String| json!({"key": key, "state": state, "text": text, "required": key != "semgrep"});
+    const KEYS: [&str; 7] = ["secrets", "pkgs", "tests", "risk", "review", "semgrep", "design"];
+    let row = |key: &str, state: &str, text: String| json!({"key": key, "state": state, "text": text, "required": !OPTIONAL_CHECKS.contains(&key)});
     let Some(card) = card.filter(|_| status != CHECKING) else {
         return KEYS.iter().map(|k| row(k, "running", "Checking…".into())).collect();
     };
@@ -1337,9 +1385,32 @@ pub fn checks(status: &str, card: Option<&Value>) -> Vec<Value> {
         _ if sg["reason"].as_str().is_some_and(|r| r.contains("isn't installed") || r.contains("no .semgrep")) => {
             row("semgrep", "not_installed", "Not installed. Optional, never blocks a push.".into())
         }
-        _ => row("semgrep", "error", sg["reason"].as_str().map_or_else(|| "Didn't run".to_string(), |r| format!("Didn't run: {r}"))),
+        _ => row("semgrep", "error", sg["reason"].as_str().map_or_else(|| "Didn't run. Optional, never blocks a push.".to_string(), |r| format!("Didn't run: {r}"))),
     });
+    out.push(design_row(&sec["design"], open("design"), findings.iter().filter(|f| f["source"] == "design").count()));
     out
+}
+
+/// The checks that never block a push.
+pub const OPTIONAL_CHECKS: [&str; 2] = ["semgrep", "design"];
+
+/// The `design` row: `open` of its `on_card` findings are open, and the tile counts the ones past
+/// the card's cap too. A card from before 0.11 has no design tile, so its row says it didn't run.
+fn design_row(tile: &Value, open: usize, on_card: usize) -> Value {
+    let row = |state: &str, text: String| json!({"key": "design", "state": state, "text": text, "required": false});
+    let count = open as u64 + tile["count"].as_u64().unwrap_or(0).saturating_sub(on_card as u64);
+    let reason = tile["reason"].as_str();
+    match tile["state"].as_str() {
+        Some("pass" | "hit") if count == 0 => row("pass", "No AI-design tells on the changed lines".into()),
+        Some("pass" | "hit") => row("hit", format!("{count} AI-design tell{} to look at", if count == 1 { "" } else { "s" })),
+        None => row("not_installed", "Not checked: this card is older than the design check.".into()),
+        _ if reason == Some(super::design::NO_NODE) || reason.is_some_and(|r| r.contains("too old")) => {
+            row("not_installed", "Needs Node 22 or newer on the server. Optional, never blocks a push.".into())
+        }
+        _ if reason == Some(super::design::NO_SCREENS) => row("not_installed", "No screen files in this push.".into()),
+        _ if reason == Some(super::design::MCP_WRITE) => row("not_installed", "Not run for a GitHub tool's write: it sends whole files, so kwant can't see which lines changed.".into()),
+        _ => row("error", reason.map_or_else(|| "Didn't run. Optional, never blocks a push.".to_string(), |r| format!("Didn't run: {r}. Optional, never blocks a push."))),
+    }
 }
 
 fn route_error(status: axum::http::StatusCode, code: &str, message: &str) -> axum::response::Response {
@@ -1511,9 +1582,10 @@ mod tests {
     #[test]
     fn check_rows_never_show_a_check_that_didnt_run_as_passed() {
         let running = checks(CHECKING, None);
-        assert_eq!(running.len(), 6);
+        assert_eq!(running.len(), 7);
         assert!(running.iter().all(|c| c["state"] == "running"));
         assert_eq!(running[5]["required"], false, "semgrep never counts towards the required checks");
+        assert_eq!((running[6]["key"].as_str(), running[6]["required"].as_bool()), (Some("design"), Some(false)), "nor does the design check");
         let row = PrepushRow {
             id: "pp_1".into(),
             space_id: "s".into(),
@@ -1551,7 +1623,7 @@ mod tests {
         });
         let rows = checks(BLOCKED, Some(&card));
         let st: Vec<&str> = rows.iter().map(|c| c["state"].as_str().unwrap()).collect();
-        assert_eq!(st, ["hit", "pass", "hit", "hit", "pass", "not_installed"]);
+        assert_eq!(st, ["hit", "pass", "hit", "hit", "pass", "not_installed", "not_installed"], "a card from before the design check says it wasn't checked");
         assert_eq!(rows[0]["text"], "2 possible secrets in the diff");
         assert_eq!(rows[4]["text"], "Nothing to fix, 1 note");
         let mut no_rev = card.clone();
@@ -1864,6 +1936,95 @@ mod tests {
             superseded_by: None,
             superseded_status: None,
         }
+    }
+
+    fn design_finding(line: u64, gate: &str) -> Value {
+        json!({"id": format!("d{line}"), "source": "design", "severity": "low", "file": "web/Hero.tsx", "line": line,
+               "title": format!("tell {gate}"), "fix": "fix it.", "state": "open"})
+    }
+
+    /// (a) at card level: design findings never block, whatever their severity says, and the row
+    /// is optional.
+    #[test]
+    fn design_findings_never_block_and_the_row_is_optional() {
+        let mut loud = design_finding(6, "10a");
+        loud["severity"] = json!("critical");
+        let mut sec = pass();
+        sec["design"] = json!({"state": "hit", "count": 2});
+        let c = card(json!([design_finding(4, "54"), loud]), sec);
+        assert!(blockers(&c, false).is_empty(), "{c}");
+        let rows = checks(CLEAR, Some(&c));
+        let design = rows.iter().find(|r| r["key"] == "design").unwrap();
+        assert_eq!((design["state"].as_str(), design["required"].as_bool()), (Some("hit"), Some(false)));
+        assert_eq!(design["text"], "2 AI-design tells to look at");
+        // One dismissed: the row counts the one left
+        let mut c2 = c.clone();
+        c2["findings"][0]["state"] = json!("dismissed");
+        let rows = checks(CLEAR, Some(&c2));
+        assert_eq!(rows.iter().find(|r| r["key"] == "design").unwrap()["text"], "1 AI-design tell to look at");
+    }
+
+    /// Semgrep is optional too: an open semgrep finding never holds a push, whatever severity
+    /// `parse_semgrep` gave it (ERROR maps to high), while the same finding from the review still
+    /// blocks. The row says "Optional, never blocks a push", so the blockers have to agree.
+    #[test]
+    fn semgrep_findings_never_block_but_review_findings_still_do() {
+        let semgrep = |sev: &str| json!({"source": "semgrep", "severity": sev, "title": "python.lang.security.audit.eval", "file": "app/a.py", "line": 7, "state": "open"});
+        let mut sec = pass();
+        sec["semgrep"] = json!({"state": "hit", "count": 2});
+        let c = card(json!([semgrep("high"), semgrep("critical")]), sec.clone());
+        assert!(blockers(&c, false).is_empty(), "{c}");
+        let rows = checks(CLEAR, Some(&c));
+        let row = rows.iter().find(|r| r["key"] == "semgrep").unwrap();
+        assert_eq!((row["state"].as_str(), row["required"].as_bool()), (Some("hit"), Some(false)));
+        // A required source with the same finding still blocks, alone
+        let review = json!({"source": "review", "severity": "critical", "title": "eval of user input", "file": "app/a.py", "line": 7, "state": "open"});
+        let b = blockers(&card(json!([semgrep("critical"), review]), sec), false);
+        assert_eq!(b.len(), 1, "{b:?}");
+        assert_eq!((b[0]["source"].as_str(), b[0]["severity"].as_str()), (Some("review"), Some("critical")));
+    }
+
+    /// (c) at card level: no node, or a node too old, is "not installed", never a blocker.
+    #[test]
+    fn no_node_is_not_installed_and_never_blocks() {
+        for reason in [super::super::design::NO_NODE.to_string(), "node 20.11.0 is too old (needs 22 or newer)".to_string()] {
+            let mut sec = pass();
+            sec["design"] = json!({"state": "not_run", "reason": reason});
+            let c = card(json!([]), sec);
+            assert!(blockers(&c, false).is_empty());
+            let rows = checks(CLEAR, Some(&c));
+            let design = rows.iter().find(|r| r["key"] == "design").unwrap();
+            assert_eq!(design["state"], "not_installed", "{reason}");
+            assert_eq!(design["text"], "Needs Node 22 or newer on the server. Optional, never blocks a push.");
+        }
+        let mut sec = pass();
+        sec["design"] = json!({"state": "not_run", "reason": "node didn't answer within 60 s"});
+        let rows = checks(CLEAR, Some(&card(json!([]), sec)));
+        assert_eq!(rows.iter().find(|r| r["key"] == "design").unwrap()["state"], "error");
+    }
+
+    /// The pass note: once per card, only with open design findings.
+    #[test]
+    fn the_design_note_goes_once_per_card() {
+        let mut sec = pass();
+        sec["design"] = json!({"state": "hit", "count": 1});
+        let mut r = row(CLEAR, Some(card(json!([design_finding(4, "54")]), sec)));
+        r.id = format!("pp_note_{}", uuid::Uuid::new_v4().simple());
+        let note = note_for(&r).expect("a note");
+        assert_eq!(note.card_id, r.id);
+        assert!(note.text.contains("web/Hero.tsx`:4") || note.text.contains("web/Hero.tsx:4"), "{}", note.text);
+        assert!(note.text.contains("Fix them in your next commit, or say in the PR why one stays."));
+        assert_eq!(deliver_note(&note).as_deref(), Some(note.text.as_str()));
+        assert_eq!(deliver_note(&note), None, "a second push on the same card doesn't repeat it");
+        assert_eq!(note_for(&r), None);
+        // No design findings, or only dismissed ones: no note
+        let mut quiet = row(CLEAR, Some(card(json!([{"source": "review", "severity": "low", "state": "open"}]), pass())));
+        quiet.id = format!("pp_note_{}", uuid::Uuid::new_v4().simple());
+        assert_eq!(note_for(&quiet), None);
+        let mut gone = design_finding(4, "54");
+        gone["state"] = json!("dismissed");
+        quiet.card = Some(card(json!([gone]), pass()).to_string());
+        assert_eq!(note_for(&quiet), None);
     }
 
     #[test]

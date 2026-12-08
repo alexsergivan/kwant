@@ -748,11 +748,13 @@ async fn accept(state: &AppState, h: &Hire, auto: bool) -> Result<Hire, (StatusC
 }
 
 /// Removes bots (and the team and channel) a hire made: a failed accept, or the person's Undo.
-/// Refuses, removing nothing, when any of them already has history.
+/// Refuses, removing nothing, when any of them already has history or leads anything but the
+/// team and channel the hire made.
 pub(super) async fn remove_made(state: &AppState, ids: &[String], made_team: Option<&Value>) -> Result<(), String> {
+    let team_id = made_team.and_then(|t| t["id"].as_str());
+    let channel_id = made_team.and_then(|t| t["channel_id"].as_str());
     for id in ids {
-        match state.db.kwant_in_use(id).await {
-            Ok(None) | Ok(Some("it leads a channel")) | Ok(Some("it leads a team")) if made_team.is_some() => {}
+        match state.db.kwant_in_use_except(id, team_id, channel_id).await {
             Ok(None) => {}
             Ok(Some(why)) => {
                 let name = state.db.get_kwant(id).await.ok().flatten().map(|k| k.name).unwrap_or_else(|| "a bot".into());
