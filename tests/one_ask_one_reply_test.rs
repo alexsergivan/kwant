@@ -5,7 +5,9 @@
 //! answered without edits gets one reply, never a second one saying "There's no PR or branch to
 //! link".
 //! S2: a continuation's reply names the reply it continues in `meta.continues` (that reply's
-//! message id, a string), so the chat can fold it under the first reply.
+//! message id, a string), so the chat can fold it under the first reply, and says why it ran in
+//! `meta.continue_reason` (one plain sentence). The contract is in
+//! autonomy/one-ask-one-reply/impl.md, "Contract for Iris".
 //!
 //! The bot's folder is a git repository (a `.git` folder), so "Can you fix …" and "Fix …" are firm
 //! Change plans, and the fake claude's reply has no link.
@@ -106,6 +108,7 @@ async fn a_question_turn_with_no_edits_gets_no_link_continuation() {
     let delivery = &meta_of(&replies[0])["delivery"];
     assert_eq!(delivery["continues"], json!(false), "{delivery}");
     assert!(meta_of(&replies[0]).get("continues").is_none(), "the first reply continues nothing");
+    assert!(meta_of(&replies[0]).get("continue_reason").is_none());
 }
 
 /// The same with a plain request: "Fix …" answered without any edit gets one reply too.
@@ -139,4 +142,7 @@ async fn a_continuation_carries_meta_continues() {
     assert!(first.get("continues").is_none(), "{first}");
     assert_eq!(second["continues"], json!(replies[0].id), "the continuation points at the first reply: {second}");
     assert!(second["continues"].is_string(), "{second}");
+    // ...and says why it ran, in one plain sentence (the label without its prefix)
+    assert_eq!(second["continue_reason"], json!("The reply was missing what the person expected"), "{second}");
+    assert!(first.get("continue_reason").is_none(), "{first}");
 }
