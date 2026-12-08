@@ -1186,7 +1186,8 @@ export const InboxNew: React.FC<InboxNewProps> = ({
         </button>
       )}
       <div className="min-w-0 flex-1">
-        <h2 className="text-ui font-semibold text-zinc-100 truncate">Inbox</h2>
+        {/* #1804: one name per place, the sidebar's "Needs you" */}
+        <h2 className="text-ui font-semibold text-zinc-100 truncate">Needs you</h2>
         <p className="text-meta text-zinc-400 truncate mt-0.5">{data ? (unreadLine(data, now, desk.length) ?? windowLabel(data.since, now)) : 'What your bots need, finished and failed'}</p>
       </div>
       <button
@@ -1234,7 +1235,7 @@ export const InboxNew: React.FC<InboxNewProps> = ({
           <div
             ref={listRef}
             role="listbox"
-            aria-label="Inbox"
+            aria-label="Needs you"
             aria-activedescendant={undefined}
             onKeyDown={onListKey}
             className={`space-y-5 ${error ? 'opacity-50' : ''}`}
@@ -1353,17 +1354,20 @@ export const InboxNew: React.FC<InboxNewProps> = ({
         initial={doneDetails?.[selItem.id]}
         now={now}
       />
-    ) : empty ? (
-      <div className="h-full grid place-items-center text-center" data-pane-empty>
-        <div className="space-y-1.5">
-          <CheckCircle2 size={26} className="mx-auto text-ok" aria-hidden="true" />
-          <p className="text-ui font-semibold text-zinc-100">Nothing to review</p>
-          <p className="text-meta text-zinc-400">Approved and sent-back items leave the Inbox.</p>
-        </div>
-      </div>
-    ) : null;
+    ) : // #1804: an empty page says so once, in the list ("You’re all caught up"); the pane stays quiet
+      null;
 
   const paneLabel = selectedId === 'batch' ? 'Low risk, checks passed' : selItem ? selItem.title : 'Item';
+
+  if (wide && empty) {
+    // #1804: nothing to open, so no empty pane beside an empty list: the list takes the page and says it once
+    return (
+      <div className="flex-1 min-w-0 flex flex-col h-full bg-zinc-950 overflow-hidden" data-inbox-new="wide" data-inbox-empty>
+        {header}
+        {queue}
+      </div>
+    );
+  }
 
   if (wide) {
     return (
@@ -1405,7 +1409,7 @@ export const InboxNew: React.FC<InboxNewProps> = ({
       <div className="flex-1 min-w-0 flex flex-col h-full bg-zinc-950 overflow-hidden" data-inbox-new="item">
         <div className="h-14 shrink-0 border-b border-zinc-800/80 px-2 flex items-center gap-1">
           <button type="button" onClick={back} className="kw-focus inline-flex items-center gap-1 min-h-[44px] px-2 rounded-lg text-ui text-zinc-200 hover:bg-zinc-800" data-item-back>
-            <ChevronLeft size={18} aria-hidden="true" /> {crumb ? CRUMB_LABEL[crumb] : 'Inbox'}
+            <ChevronLeft size={18} aria-hidden="true" /> {crumb ? CRUMB_LABEL[crumb] : 'Needs you'}
           </button>
           {position && (
             <span className="ml-auto pr-2 text-meta text-zinc-400 tabular-nums" data-item-position>

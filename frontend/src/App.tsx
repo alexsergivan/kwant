@@ -96,7 +96,7 @@ import { SpaceReadyCard } from './components/SpaceReadyCard';
 import { afterNewBot, generalOf, phoneFirstView } from './firstBot';
 import { NewChannelModal } from './components/NewChannelModal';
 import type { NewChannelBody } from './channels';
-import { channelBotIds } from './channels';
+import { channelBotIds, channelSubtitle } from './channels';
 import { ManageTeamModal } from './components/ManageTeamModal';
 import { playSfx } from './audio/chiptune';
 import { haptic, messageHaptic } from './haptics';
@@ -674,7 +674,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   // The screen Pip is asked about: a manual screen_id plus its real labels.
   const guideScreen: GuideScreen = (() => {
     if (spaceSettingsTab) return settingsScreen(settingsScope, spaceSettingsTab, appSettingsPage);
-    if (page === 'inbox') return { id: 'inbox', path: ['Inbox'] };
+    if (page === 'inbox') return { id: 'inbox', path: ['Needs you'] };
     if (page === 'board') return { id: 'board', path: ['Mission board'] };
     if (page === 'jar') return { id: 'jar', path: ['Idea jar'] };
     if (isChannel) {
@@ -1322,6 +1322,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const [newAgentTeam, setNewAgentTeam] = useState<Team | null>(null);
   const [isNewTeamOpen, setIsNewTeamOpen] = useState(false);
   const [isNewChannelOpen, setIsNewChannelOpen] = useState(false);
+  // #1805 / D2: the channel home's "Add a bot" opens the same picker for that channel's bots
+  const [editingChannel, setEditingChannel] = useState<Channel | null>(null);
   const [editingTeam, setEditingTeam] = useState<Team | null>(null);
   const [editingTeamFocusWs, setEditingTeamFocusWs] = useState<boolean | 'folder'>(false);
   useEffect(() => {
@@ -3593,6 +3595,28 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     }
   };
 
+  /** The channel home's "Add a bot": PATCH the channel's bots (the server keeps the lead in). */
+  const handleSaveChannelMembers = async (channel: Channel, members: string[]): Promise<string | null> => {
+    try {
+      const res = await fetch(`/api/channels/${encodeURIComponent(channel.id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ member_kwants: members }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        return typeof data?.error === 'string' ? data.error : `Could not save the bots (HTTP ${res.status}).`;
+      }
+      // The PATCH answer is one channel, not a /api/channels load; still normalized (member_kwants may be a string)
+      const [saved] = normalizeChannels([(await res.json()) as Channel]) as Channel[];
+      setChannels((prev) => prev.map((c) => (c.id === saved.id ? saved : c)));
+      setEditingChannel(null);
+      return null;
+    } catch {
+      return 'Could not reach the server.';
+    }
+  };
+
   const handleCreateTeam = async (teamData: {
     name: string;
     description?: string;
@@ -3912,7 +3936,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     ? currentKwant?.title || 'Kwant bot'
     : isGeneral
       ? `The best fit of your ${ownBotCount} ${ownBotCount === 1 ? 'bot' : 'bots'} answers`
-      : currentTeam?.description || currentChannel?.description || `A team in ${space.name}`;
+      : currentTeam
+        ? currentTeam.description || `A team in ${space.name}`
+        : // #1805 / D2: a channel is never called a team; what it's for lives in its home
+          channelSubtitle(currentChannel ? channelBotIds(currentChannel).length : 0);
 
   // "Suggested:" prompts from who is in this chat, so a kitchen team isn't offered developer prompts
   const idsOf = (v: string[] | string | undefined): string[] => {
@@ -4435,7 +4462,24 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
             ),
           },
         }
-      : { kind: isGeneral ? 'general' : 'channel' };
+      : !isGeneral && currentChannel && !currentChannel.name.startsWith('team-')
+        ? {
+            kind: 'channel',
+            channel: {
+              name: currentChannel.name,
+              purpose: currentChannel.description,
+              leadId: currentChannel.lead_kwant_id,
+              members: channelBotIds(currentChannel)
+                .map((id) => kwants.find((k) => k.id === id))
+                .filter((k): k is Kwant => !!k),
+              onOpenBot: (id: string) => {
+                const k = kwants.find((b) => b.id === id);
+                if (k) handleSelectKwant(k);
+              },
+              onAddBot: () => setEditingChannel(currentChannel),
+            },
+          }
+        : { kind: isGeneral ? 'general' : 'channel' };
 
   // Delete is off while the bot runs anywhere, the open chat included.
   const workingKwants = new Set(Object.values(turns).map((t) => t.kwant_id));
@@ -5595,11 +5639,18 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       </Suspense>
 
       <NewChannelModal
-        isOpen={isNewChannelOpen}
-        onClose={() => setIsNewChannelOpen(false)}
+        isOpen={isNewChannelOpen || !!editingChannel}
+        onClose={() => {
+          setIsNewChannelOpen(false);
+          setEditingChannel(null);
+        }}
         kwants={kwants}
         channels={channels}
+        teams={teams}
+        spaceLeadId={generalOf(channels, space.general_channel_id)?.lead_kwant_id}
         onCreate={handleCreateChannel}
+        editing={editingChannel}
+        onSaveMembers={handleSaveChannelMembers}
       />
 
       {/* New Team Modal */}
