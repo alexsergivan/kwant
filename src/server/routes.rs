@@ -829,6 +829,15 @@ fn stop_asks(scope: &TurnScope, opts: &TurnOpts) -> bool {
 /// The line a Stop the person pressed leaves in the chat (meta kind `stopped_by_person`).
 pub const STOPPED_BY_PERSON: &str = "Stopped. You stopped this reply.";
 
+/// #1807: why a turn whose model sent back no words, and shared no file, failed. Said once, as
+/// the failed line with Retry ([`turn_failed_text`]); never saved as a blank reply.
+pub const EMPTY_REPLY_WHY: &str = "its model returned an empty reply. Try again, or switch its model.";
+
+/// #1807: a finished turn that gave the person nothing: no words, and no file posted in its chat.
+pub(crate) fn reply_is_empty(text: &str, shared_a_file: bool) -> bool {
+    text.trim().is_empty() && !shared_a_file
+}
+
 /// A Stop the person pressed saves [`STOPPED_BY_PERSON`] only in a turn that would save a reply:
 /// not a quiet or unsaved one (kwnt's own checks, drafts, audits and decide-first views).
 fn stop_leaves_a_line(opts: &TurnOpts) -> bool {
@@ -4297,6 +4306,34 @@ async fn run_kwant_turn_inner(
             // (less what a task the bot handed in mid-turn already paid for)
             let booked = state.turns.take_booked(&tag.turn_id);
             super::missions::spend(state, &target_kwant.id, &scope.context_id(target_kwant), Some(&tag.turn_id), turn_started_ms, fresh, booked).await;
+            // #1807: no words and no file is not a reply. Every engine ends here, so a blank
+            // bubble with 👍/👎 and Copy can't be saved: the turn failed, said once with Retry, like
+            // a driver error. Not a discussion round (its [PASS] is a choice) nor an unsaved turn
+            // (its caller reads the text). Its spend is booked above.
+            if opts.discussion.is_none() && !opts.unsaved && reply_is_empty(&output.text, state.turns.shared_a_file(&tag.turn_id)) {
+                tracing::warn!(kwant = %target_kwant.id, model = %target_model, tokens = output.tokens_used, "the model returned an empty reply");
+                let why = EMPTY_REPLY_WHY.to_string();
+                if !opts.quiet_failure {
+                    let msg = NewMessage {
+                        reasoning_content: with_notices(opts.label.clone().or(output.reasoning)),
+                        tokens_used: output.tokens_used as i64,
+                        ..scope.message("kwant", &target_kwant.name, turn_failed_text(&target_kwant.name, &why, &event_broadcast.activity))
+                    };
+                    let meta = with_failure_meta(Some(json!({"kind": "turn_failed", "reason": "empty_reply"})), &opts.failure_meta);
+                    let saved = scope.save(&msg, super::activity::with_activity(meta, activity)).await;
+                    if let (Some(m), true) = (&saved, stop_asks(scope, &opts)) {
+                        let place = super::stopped::Place::of_turn(scope, &target_kwant.id);
+                        super::stopped::ask(state, &place, Some(&m.id), &super::stopped::reply_line(&m.text), super::stopped::Resume::ResendMessage).await;
+                    }
+                }
+                // Refreshes the chat, which then shows the saved line (no toast: said once)
+                event_broadcast.send(RuntimeEvent::Error {
+                    code: "empty_reply".into(),
+                    message: why.clone(),
+                    kwant_id: Some(target_kwant.id.clone()),
+                });
+                return Err(why);
+            }
             // (its spend is booked above either way)
             if opts.error_result_fails && output.is_error {
                 let first = output.text.lines().map(str::trim).find(|l| !l.is_empty());

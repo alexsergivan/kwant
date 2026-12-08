@@ -1094,8 +1094,11 @@ async fn stream_reply(
         if let Some(thinking) = reply_reasoning(&reply) {
             let _ = event_tx.send(RuntimeEvent::ThinkingDelta(thinking)).await;
         }
-        let text = reply_text(&reply).unwrap_or_else(|| "No response content".into());
-        let _ = event_tx.send(RuntimeEvent::TextDelta(text.clone())).await;
+        // No words is an empty reply, never a stand-in text: the turn's end says it failed (#1807)
+        let text = reply_text(&reply).unwrap_or_default();
+        if !text.is_empty() {
+            let _ = event_tx.send(RuntimeEvent::TextDelta(text.clone())).await;
+        }
         return (text, Usage::parse(&reply["usage"]));
     }
     let mut text = String::new();
@@ -1160,10 +1163,8 @@ async fn stream_reply(
         let note = format!("{}⚠️ The reply stopped early: {why}", if text.is_empty() { "" } else { "\n\n" });
         text.push_str(&note);
         let _ = event_tx.send(RuntimeEvent::TextDelta(note)).await;
-    } else if text.is_empty() {
-        text = "No response content".into();
-        let _ = event_tx.send(RuntimeEvent::TextDelta(text.clone())).await;
     }
+    // A stream with no words stays empty: the turn's end says it failed (#1807)
     (text, usage.filter(|u| u.tokens() > 0))
 }
 
@@ -1576,11 +1577,9 @@ impl ApiDriver {
             let calls = reply_tool_calls(&reply);
 
             let (Some(calls), Some(session)) = (calls, session) else {
-                return Ok((
-                    content.unwrap_or_else(|| "No response content".into()),
-                    tokens,
-                    false,
-                ));
+                // No words (an Anthropic reply with no text block, #1807) stays empty: the turn's
+                // end says it failed instead of saving a stand-in or a blank reply
+                return Ok((content.unwrap_or_default(), tokens, false));
             };
             if round + 1 == max_calls {
                 let note = format!("{CALL_CAP_NOTE}{max_calls} model calls for MCP tools this turn.)");
@@ -2015,6 +2014,7 @@ mod tests {
     use super::*;
     use axum::{extract::State, http::HeaderMap, routing::post, Json, Router};
     use std::sync::{Arc, Mutex};
+
 
     /// 29n: a tool's whole text goes out as `content`, and kwnt masks it before it cuts it to 4000,
     /// so a known secret across char 4000 is masked whole live (no part of it shows), ok or failed.

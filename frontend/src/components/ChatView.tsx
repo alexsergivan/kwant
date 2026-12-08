@@ -144,6 +144,7 @@ import { liveBubble, liveTurnStart, waitingOn } from '../workingStrip';
 import { COMPOSE_PREFILL_EVENT, withPrefill } from './results/SmartResult';
 import { FilesPreviewOnly } from './results/Files';
 import { ReactionButtons, ReplyButton, ReplyChip, ReplyQuote } from './MessageReactions';
+import { replyRateable } from '../replyActions';
 import { DictationAnnouncer, DictationLine, DictationSetupPopover, MicButton, useDictation } from './DictationMic';
 import { ReactResult, Reaction, ReplyRef, botNameOf, excerptOf, questionMessageId, reactionOf, replyRefOf } from '../reactReply';
 import type { FloorResolveOpts } from '../dev/types';
@@ -2587,6 +2588,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
       !isUser && msg.sender_role === 'kwant' && !(text ?? '').trim() && !files.length && msg.results == null && trialOf(msg)
         ? emptyTrialReplyLine(parsePick(activeKwants.find((k) => k.id === msg.sender_id || k.name === msg.sender_id)?.preferred_model).family)
         : null;
+    // #1807: the Stopped line and a reply with no words get no thumbs and no Copy
+    const rateable = replyRateable(text, msg.meta);
     const workAhead = isUser ? null : parseWorkAhead(msg.meta);
     // 23c: a customer's or a bot's "user" message says who wrote it; the person (Telegram too) and a coding agent as before
     const otherSender = isUser ? otherSenderLabel(msg.meta, knownBots, msg.sender_id) : null;
@@ -2882,7 +2885,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 <>
                   {/* desk-host-reply-composer F1: a guest thread has no bot composer, so Reply would be a dead control */}
                   {!deskGuest && <ReplyButton botName={displayName} active={replyTo?.id === msg.id} onReply={() => startReply(msg)} />}
-                  {onReact && (
+                  {onReact && rateable && (
                     <ReactionButtons
                       messageId={msg.id}
                       reaction={reactionOf(msg.reaction)}
@@ -2892,7 +2895,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   )}
                 </>
               )}
-              <CopyGhost copied={copiedId?.id === msg.id ? (copiedId.ok ? 'ok' : 'failed') : null} tipId={`copy-tip-${msg.id}`} onCopy={() => handleCopy(text, msg.id)} />
+              {rateable && <CopyGhost copied={copiedId?.id === msg.id ? (copiedId.ok ? 'ok' : 'failed') : null} tipId={`copy-tip-${msg.id}`} onCopy={() => handleCopy(text, msg.id)} />}
               {continueMenu(msg, `${displayName}'s reply`, 'start')}
               {!phone && msg.results != null && <SmartActionsSlot messageId={msg.id} />}
             </div>

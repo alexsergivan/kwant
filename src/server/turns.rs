@@ -106,6 +106,9 @@ pub struct Screenshot {
 pub struct TurnPictures {
     pub last_shot: Option<Screenshot>,
     pub shared_image: bool,
+    /// The turn posted any file in its chat (an image too), so a reply with no words still
+    /// gave the person something (#1807, see [`TurnRegistry::shared_a_file`]).
+    pub shared_file: bool,
 }
 
 /// How long a lead's turn holds its hand-offs' reports at most (see [`TurnRegistry::hold`]):
@@ -384,6 +387,19 @@ impl TurnRegistry {
         if inner.turns.contains_key(turn_id) {
             inner.pictures.entry(turn_id.to_string()).or_default().shared_image = true;
         }
+    }
+
+    /// The turn posted a file in its chat (shared it, or found the same bytes already there).
+    pub fn note_file_shared(&self, turn_id: &str) {
+        let mut inner = self.lock();
+        if inner.turns.contains_key(turn_id) {
+            inner.pictures.entry(turn_id.to_string()).or_default().shared_file = true;
+        }
+    }
+
+    /// Whether the running turn posted a file in its chat so far; read without forgetting it.
+    pub fn shared_a_file(&self, turn_id: &str) -> bool {
+        self.lock().pictures.get(turn_id).is_some_and(|p| p.shared_file)
     }
 
     /// The turn's pictures so far, now forgotten.
@@ -895,6 +911,31 @@ mod tests {
             audit: None,
         });
         assert!(!reg.take_pictures("t").shared_image, "ending the turn forgot them");
+    }
+
+    /// #1807: a turn that posted a file gave the person something even with no words; a turn
+    /// that isn't running records nothing, and reading it doesn't forget it.
+    #[test]
+    fn a_turn_remembers_it_shared_a_file_until_it_ends() {
+        let reg = super::TurnRegistry::default();
+        reg.note_file_shared("t");
+        assert!(!reg.shared_a_file("t"), "not running: nothing kept");
+        reg.set_turn(super::ActiveTurn {
+            turn_id: "t".into(),
+            kwant_id: "k".into(),
+            context_id: "c".into(),
+            thread_id: None,
+            state: "running".into(),
+            since: chrono::Utc::now(),
+            purpose: None,
+            audit: None,
+        });
+        assert!(!reg.shared_a_file("t"));
+        reg.note_file_shared("t");
+        assert!(reg.shared_a_file("t"));
+        assert!(reg.shared_a_file("t"), "reading doesn't forget");
+        assert!(!reg.take_pictures("t").shared_image, "a file isn't an image");
+        assert!(!reg.shared_a_file("t"), "taken with the pictures");
     }
 
     #[test]
