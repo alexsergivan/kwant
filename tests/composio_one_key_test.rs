@@ -394,8 +394,9 @@ async fn a_refused_key_saves_nothing() {
     assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
 
     let c = calls(&fake);
-    assert_eq!(c.len(), 5, "the blank keys never reach Composio: {c:?}");
+    assert_eq!(c.len(), 6, "the blank keys never reach Composio: {c:?}");
     assert_eq!((c[1].1.as_str(), c[2].1.as_str()), ("/api/v3.1/connected_accounts?limit=1", "/connect/mcp initialize"), "{c:?}");
+    assert_eq!(c[3].1, "/connect/mcp initialize", "Composio Connect is asked once more before the key counts as refused: {c:?}");
     assert_eq!(servers(&env).await, json!([]), "nothing saved");
     let entry = composio_entry(&env).await;
     assert_eq!((entry["added"].clone(), entry["mode"].clone()), (json!(false), Value::Null));
@@ -907,7 +908,11 @@ async fn a_refused_composio_connect_key_saves_nothing() {
     assert_eq!(s, StatusCode::CONFLICT, "{v}");
     assert_eq!((v["error"].clone(), v["action"].clone(), v["key_url"].clone()), (json!(REFUSED), json!("replace_key"), json!("https://dashboard.composio.dev")));
     assert!(!v.to_string().contains("ck_wrong"), "{v}");
-    assert_eq!(connect_calls(&fake), vec![("/connect/mcp initialize".to_string(), "ck_wrong".to_string())], "a ck_ key is never sent to the project API");
+    assert_eq!(
+        connect_calls(&fake),
+        vec![("/connect/mcp initialize".to_string(), "ck_wrong".to_string()); 2],
+        "a ck_ key is never sent to the project API, and a refused one is checked once more before it counts as refused"
+    );
     assert_eq!(servers(&env).await, json!([]), "nothing saved");
     let entry = composio_entry(&env).await;
     assert_eq!(entry["added"], false);
