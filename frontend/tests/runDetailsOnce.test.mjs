@@ -78,6 +78,23 @@ test('a step opens to Input and Result, labelled, as text (never HTML)', () => {
   assert.match(html, /<details[^>]*>\s*<summary/, 'a keyboard-reachable disclosure');
 });
 
+test('a retried step opens like its neighbour: labelled Input, then labelled Result; its error drawn once, not red', () => {
+  // Mira's #1863 design check: the error used to sit unlabelled above Input on the retried row only.
+  const html = m.saved({ activity: { steps: steps.slice(0, 2), dropped: 0 }, toolCalls: calls.slice(0, 2) });
+  const row = html.slice(html.indexOf('id="a-steps-s1"'), html.indexOf('id="a-steps-s2"'));
+  assert.ok(row.includes('Retried'), 'the retried row');
+  const parts = [...row.matchAll(/data-call-part="([a-z]+)"/g)].map((x) => x[1]);
+  assert.deepEqual(parts, ['input', 'result'], 'Input, then Result');
+  assert.equal(count(text(html), 'Validation failed: title is required'), 1, 'the error once');
+  assert.ok(row.slice(row.indexOf('data-call-part="result"')).includes('Validation failed: title is required'), 'the error is the labelled Result');
+  assert.ok(!row.includes('text-bad'), 'the bot went on past it: no red box');
+  // A failed step nobody went on past keeps its red box, now on the labelled Result; the label stays grey.
+  const alone = m.saved({ activity: { steps: [steps[0]], dropped: 0 }, toolCalls: [calls[0]] });
+  assert.deepEqual([...alone.matchAll(/data-call-part="([a-z]+)"/g)].map((x) => x[1]), ['input', 'result']);
+  assert.match(alone, /data-call-part="result" data-tone="bad"/);
+  assert.equal(count(text(alone), 'Validation failed: title is required'), 1);
+});
+
 test('no "kwnt_tools" anywhere: not in a step title (old saved ones too), not in the old call list', () => {
   const t = text(m.saved({ activity, toolCalls: calls }));
   assert.ok(!t.includes('kwnt_tools'), t);
