@@ -8,7 +8,9 @@
 # On first use it downloads tickets.py and frontmatter.py from github.com at the pinned commits into
 # ${XDG_CACHE_HOME:-~/.cache}/kwant/bmad-check/ and refuses any file whose sha256 differs. Not run in CI.
 # Needs python3 >= 3.11 with PyYAML. v7.1.0 loads frontmatter.py from <project-root>/_bmad/scripts/, so
-# when that file is missing the script puts it there for the run and removes it again.
+# when that file is missing the script puts it there for the run and removes it again. A project with no _bmad/
+# at all (a fresh Dev-mode run, before the person merges the repo-files PR) gets the pack's repo/_bmad/config.toml
+# the same way.
 set -u
 
 if [ $# -ne 2 ]; then
@@ -50,14 +52,25 @@ done <<<"$PINS"
 
 PUT_FM=
 PUT_DIR=
+PUT_BMAD=
 cleanup() {
   [ -n "$PUT_FM" ] && rm -f "$PUT_FM"
   [ -n "$PUT_DIR" ] && rmdir "$PUT_DIR" 2>/dev/null
+  [ -n "$PUT_BMAD" ] && rm -rf "$PUT_BMAD"
   [ -n "${OUT:-}" ] && rm -f "$OUT"
 }
 trap cleanup EXIT
+if [ ! -d "$ROOT/_bmad" ]; then
+  # The BMad Framework writes only _bmad-output/. _bmad/ comes from `bmad setup` or the repo-files pull request
+  # Dev mode offers, so a fresh run's repo has none: stand the pack's own repo/_bmad/config.toml in for this check.
+  SRC=$(cd "$(dirname "$0")/.." && pwd)/packs/methods/bmad/repo/_bmad/config.toml
+  [ -s "$SRC" ] || { echo "no _bmad/ in $ROOT, and no $SRC to stand in for it" >&2; exit 2; }
+  mkdir "$ROOT/_bmad" || exit 2
+  PUT_BMAD=$ROOT/_bmad
+  cp "$SRC" "$ROOT/_bmad/config.toml" || exit 2
+  echo "(no _bmad/ in the project: using packs/methods/bmad/repo/_bmad/config.toml for this check, removed after)"
+fi
 if [ ! -s "$ROOT/_bmad/scripts/frontmatter.py" ]; then
-  [ -d "$ROOT/_bmad" ] || { echo "no _bmad/ in $ROOT: not a BMad project" >&2; exit 2; }
   [ -d "$ROOT/_bmad/scripts" ] || { mkdir "$ROOT/_bmad/scripts" && PUT_DIR=$ROOT/_bmad/scripts; }
   cp "$CACHE/v7.1.0/frontmatter.py" "$ROOT/_bmad/scripts/frontmatter.py" && PUT_FM=$ROOT/_bmad/scripts/frontmatter.py
 fi
