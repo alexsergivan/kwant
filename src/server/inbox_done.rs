@@ -809,12 +809,13 @@ fn criterion_evidence(k: &Criterion, evidence: &[Evidence]) -> Option<String> {
 /// The contract's criteria: met with evidence still on the task passed; met without it is a
 /// claim, not checked (the contract's own rule); not met failed.
 fn criterion_items(t: &TaskChecks) -> Vec<CheckItem> {
-    let on_task: Vec<String> = t.evidence.iter().map(|e| e.id.clone()).collect();
+    let on_task = crate::server::missions::contract::on_task(&t.evidence);
     t.criteria
         .iter()
         .map(|k| {
             let claim = crate::server::missions::contract::is_claim(k, &on_task);
             let (how, result, evidence) = match k.status.as_str() {
+                "met" if claim && k.needs.is_some() => ("task criterion, marked met without the kind of evidence it needs (a claim)", "not_checked", None),
                 "met" if claim => ("task criterion, marked met with no evidence (a claim)", "not_checked", None),
                 "met" => ("task criterion, met with evidence", "passed", criterion_evidence(k, &t.evidence)),
                 "not_met" => ("task criterion, marked not met", "failed", criterion_evidence(k, &t.evidence)),
@@ -1229,7 +1230,7 @@ mod tests {
     }
 
     fn criterion(id: &str, text: &str, status: &str, evidence: &[&str]) -> Criterion {
-        Criterion { id: id.into(), text: text.into(), status: status.into(), evidence: evidence.iter().map(|e| e.to_string()).collect(), by: "owner".into(), round_added: 1 }
+        Criterion { id: id.into(), text: text.into(), status: status.into(), evidence: evidence.iter().map(|e| e.to_string()).collect(), by: "owner".into(), round_added: 1, needs: None }
     }
 
     fn evidence(id: &str, label: &str, uri: Option<&str>) -> Evidence {
@@ -1292,6 +1293,17 @@ mod tests {
         let t = TaskChecks { criteria: vec![criterion("c1", "Docs updated", "met", &[])], ..Default::default() };
         let v = checked(&[t], None);
         assert_eq!((v["state"].as_str(), v["line"].as_str()), (Some("not_checked"), Some("Not checked: the criterion is a claim with no evidence.")));
+        // evidence-must-match: evidence of another kind than the criterion needs is a claim too
+        let mut needs = criterion("c1", "Tests pass", "met", &["ev1"]);
+        needs.needs = Some("check_output".into());
+        let t = TaskChecks { criteria: vec![needs.clone()], evidence: vec![evidence("ev1", "CI run", None)], ..Default::default() };
+        let v = checked(&[t], None);
+        assert_eq!(results(&v), ["not_checked"]);
+        assert_eq!(v["items"][0]["how"], "task criterion, marked met without the kind of evidence it needs (a claim)");
+        let mut out = evidence("ev1", "CI run", None);
+        out.kind = "check_output".into();
+        let t = TaskChecks { criteria: vec![needs], evidence: vec![out], ..Default::default() };
+        assert_eq!(results(&checked(&[t], None)), ["passed"]);
     }
 
     #[test]
