@@ -8,10 +8,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.12.0] - 2026-12-07
+
+kwant 0.12.0: smaller changes and fixes.
+
+### Changed
+- An MCP server's "Give up after" time can now be up to 30 minutes (was 10), for tools that take long to finish (#1660)
+
 ### Fixed
-- AI accounts: "This machine" shows Ready ("API key on this computer") when an API key in Settings or the environment runs its turns, even with the CLI not installed; AIs that aren't installed wait folded under "Not set up" and no longer count as "needs you" (#1797)
-- A new or changed API key is checked with its provider before it's saved: a refused key says so and nothing is saved; a key that couldn't be checked (no connection) is saved as "Not checked", never Ready, and kwant checks it again by itself (#1798)
-- When every account gives up, the notice names the AI ("The Claude account"), no longer counts accounts you can't see, points to Settings › This space › Apps & accounts, and offers Update key (or Sign in again) before Retry; the Needs-you strip doesn't repeat it, and the "can't answer yet" card offers Send again once an account works (#1798)
+- Pip: "what's new in v0.10.5" now answers for 0.10.5. A "v" before a version number used to make Pip answer about the version you're running (#1692)
+- Dev mode: a semgrep finding no longer holds a push. Semgrep was always meant to be optional, as its check row says (#1699)
+- Appearance: after opening a link with ?theme=, clicking your own theme in Settings now switches the tab back (#1710)
+- Pocket: a split names who's still to join; a ticket you removed no longer comes back on the queue card (#1654)
+
+### Security
+- A pocket app's guest page no longer shows when another guest did something only they can see, such as a private answer: its updates now come only when something on its own screen changed (#1641)
 
 ## [Mac 0.11.2] - 2026-12-06
 
