@@ -54,9 +54,10 @@ export function needsYouRows(waiting: AwayItem[], openSteps: Record<string, numb
   };
   for (const item of waiting) {
     if (item.kind === 'approval') put({ kwant_id: item.kwant_id, line: approvalLine(item.tool_name), item });
-    else if (item.kind === 'question') put({ kwant_id: item.kwant_id, line: 'Asked you a question', item });
+    else if (item.kind === 'question') put({ kwant_id: item.kwant_id, line: item.prepush_hold ? 'Push on hold' : 'Asked you a question', item });
     // 0.9.5: work that stopped and waits on the person, in its own words ("Ben needs you to sign in to …")
-    else if (item.kind === 'stopped') put({ kwant_id: item.kwant_id, line: item.title || 'Stopped: needs you to carry on', item });
+    // errors-said-once B3: a hold its pre-push card shows is named, never the bot's own sentence (card id, engine text).
+    else if (item.kind === 'stopped') put({ kwant_id: item.kwant_id, line: item.prepush_hold ? 'Push on hold' : item.title || 'Stopped: needs you to carry on', item });
   }
   // 0.9.55: a bot whose open steps are all Tools fixes needs you in Tools, not the browser (Rigel N3)
   for (const [id, n] of Object.entries(openSteps)) if (n > 0) put({ kwant_id: id, line: (toolsSteps[id] ?? 0) >= n ? 'Needs you in Tools' : 'Needs you in the browser' });
