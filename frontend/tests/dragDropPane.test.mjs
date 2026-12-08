@@ -55,7 +55,7 @@ const ui = await loadBundled(`
     return { host, unmount: () => { root.unmount(); host.remove(); } };
   };
   export const act = (fn) => flushSync(fn);
-`);
+`, { liveStickers: ['0.6.9'] });
 
 const props = (extra = {}) => ({
   title: 'Frontend', subtitle: 'Pixel', messages: [], streamingText: '', streamingThinking: '', isStreaming: false,

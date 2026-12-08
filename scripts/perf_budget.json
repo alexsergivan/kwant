@@ -34,7 +34,7 @@
     "after_search_anon_mb"
   ],
   "release": {
-    "note": "release-ci-flakes (0.10.5): the release times block on their ratio to the runner yardstick (cold_start_ratio, first_reply_ratio: each sample over a fixed CPU loop in a fresh Python, timed on the same runner just before it; the median of 9 runs), so a slow CI runner no longer fails the job and a slower kwnt still does. Both ratios are required: a run without yardstick samples FAILS. Their limits come from 20 GitHub runners running the CI release build (throwaway run 46793938404, Dec 2), since main has no yardstick samples yet: the worst runner's median x 1.10, rounded up (cold 1.562 on calib-16, Xeon 8573C; first reply 0.158 on calib-10, EPYC 9V45; the medians of the 20 are 1.364 and 0.132), because the ratio still differs by CPU class and median x 1.15 left the slowest class 0.5% under the limit (Rigel QA, Dec 2). Re-set them from 3+ main runs once main has yardstick samples, by the same worst-runner x 1.10 rule (by hand: --set-release-limits applies median x 1.15). The raw seconds keep limits (median of 34 main runs' medians x 1.15, Nov 29-Dec 2) and only WARN. Memory limits are unchanged from #1284 (perf-release-budget, 0.9.56). Re-set with perf_budget.py --set-release-limits <main runs> --measures <ids>; browser_launch_s is warn-only. Judged by the perf-release job (cargo build --release).",
+    "note": "release-ci-flakes (0.10.5): the release times block on their ratio to the runner yardstick (cold_start_ratio, first_reply_ratio: each sample over a fixed CPU loop in a fresh Python, timed on the same runner just before it; the median of 9 runs), so a slow CI runner no longer fails the job and a slower kwnt still does. Both ratios are required: a run without yardstick samples FAILS. Their limits come from 20 GitHub runners running the CI release build (throwaway run 46793938404, Dec 2), since main has no yardstick samples yet: the worst runner's median x 1.10, rounded up (cold 1.562 on calib-16, Xeon 8573C; first reply 0.158 on calib-10, EPYC 9V45; the medians of the 20 are 1.364 and 0.132), because the ratio still differs by CPU class and median x 1.15 left the slowest class 0.5% under the limit (Rigel QA, Dec 2). Re-set them from 3+ main runs once main has yardstick samples, by the same worst-runner x 1.10 rule (by hand: --set-release-limits applies median x 1.15). The raw seconds keep limits (median of 34 main runs' medians x 1.15, Nov 29-Dec 2) and only WARN. Memory limits are unchanged from #1284 (perf-release-budget, 0.9.56). Re-set with perf_budget.py --set-release-limits <main runs> --measures <ids>; browser_launch_s is warn-only. Judged by the perf-release job (cargo build --release). perf-ratio-steady (0.11, Dec 4): on a pull request, cold start is judged against the PR's base build started on the same runner (cold_start_vs_base = this build's median over the base's, limit 1.12) and cold_start_ratio then only WARNs, because the yardstick ratio still moved with the runner (1.35 or 1.76 on runners with the same 0.245 s yardstick) and false-failed 7 of 89 PR runs on Dec 4 (impl.md: /home/maus/shared/ship-software-safely/autonomy/perf-ratio-steady). 1.12 is from the 12-runner A/B experiment of cold-start-ratio-red (run 47170302316): with the confirm (9 more runs on a miss) it false-fails 0.1% of the same build and fails a 25% slower kwnt 98% of the time. first_reply_vs_base (1.25) only warns. Pushes to main have no base build and block on cold_start_ratio as before. The paired limits are set by hand: --set-release-limits keeps them.",
     "limits": {
       "cold_start_s": 0.37,
       "first_reply_s": 0.04,
@@ -43,12 +43,15 @@
       "after_search_rss_mb": 108.0,
       "browser_launch_s": 1.58,
       "cold_start_ratio": 1.72,
-      "first_reply_ratio": 0.18
+      "first_reply_ratio": 0.18,
+      "cold_start_vs_base": 1.12,
+      "first_reply_vs_base": 1.25
     },
     "blocking": [
       "after_reply_rss_mb",
       "after_search_rss_mb",
       "cold_start_ratio",
+      "cold_start_vs_base",
       "first_reply_ratio",
       "idle_rss_mb"
     ],
@@ -64,7 +67,9 @@
       "after_search_rss_mb": 93.215,
       "browser_launch_s": 1.371,
       "cold_start_ratio": 1.562,
-      "first_reply_ratio": 0.158
+      "first_reply_ratio": 0.158,
+      "cold_start_vs_base": 1.0,
+      "first_reply_vs_base": 1.0
     },
     "baseline_from": {
       "sets": [
