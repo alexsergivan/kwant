@@ -185,7 +185,15 @@ export const PrepushThread: React.FC<{
         const story = storyOf(c, every, bot, pushApproval(c, approvals));
         const after = pressedBefore(c, every);
         return (
-          <div key={c.id} id={`prepush-${c.id}`} className="relative max-w-[640px] scroll-mt-4 rounded-xl">
+          <div
+            key={c.id}
+            id={`prepush-${c.id}`}
+            // errors-said-once B3 (Mira, fix 2): "Open the check" from the keyboard focuses the card itself; the ring
+            // shows only for keyboard focus.
+            tabIndex={-1}
+            aria-label={`Check before ${bot} pushes ${c.branch}`}
+            className="relative max-w-[640px] scroll-mt-4 rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+          >
             <PrepushCard
               card={c}
               bot={bot}

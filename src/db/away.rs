@@ -58,6 +58,10 @@ pub struct AwayRow {
     pub job_title: Option<String>,
     #[sqlx(default)]
     pub job_lead: Option<String>,
+    /// browser-outage-cause, routine runs only: why the run stopped, from an error kwnt saw
+    /// (`browser_down`), never from text. Other queries don't select it.
+    #[sqlx(default)]
+    pub cause: Option<String>,
 }
 
 /// The hand-off: the asker's own in that thread, else any; live before ended, then newest.
@@ -122,7 +126,8 @@ const ROUTINE_RUNS_ENDED: &str = "
            rt.channel_id,
            CASE WHEN rt.channel_id IS NULL THEN rt.kwant_id END AS direct_kwant_id, NULL AS choices,
            r.routine_id,
-           CASE WHEN r.status IN ('error', 'incomplete') AND m.text IS NOT NULL THEN r.error END AS fallback
+           CASE WHEN r.status IN ('error', 'incomplete') AND m.text IS NOT NULL THEN r.error END AS fallback,
+           r.cause
     FROM routine_runs r
     JOIN routines rt ON rt.id = r.routine_id
     LEFT JOIN kwants k ON k.id = rt.kwant_id
