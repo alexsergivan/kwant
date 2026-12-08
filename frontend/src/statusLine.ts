@@ -46,6 +46,16 @@ export function busyStatus(line: string): StatusLineValue {
   return { kind: 'working', detail: line };
 }
 
+/** Oleks, Dec 6: a list row whose bot is working says Working, like its chat header, even while a result waits for
+ *  review, a failure is unread or a finished item is unseen (ranks 2–4). Those stay in the Inbox and in the team
+ *  header's "N to review" (teamCounts reads the attention ranks, not this), so nothing is lost. An open ask (rank 1: a
+ *  question, an approval, a review that needs the person) still wins, because the bot really waits on them. Phone
+ *  Chats rows keep their line: their section heading says why. */
+export function listRowAttention<A extends { rank: number }>(att: A | undefined, liveLine: string | undefined): A | undefined {
+  if (!att || att.rank === 1 || !liveLine) return att;
+  return busyStatus(liveLine).kind === 'working' ? undefined : att;
+}
+
 export interface RowStatusInput {
   /** The row's busy line (an ask, an attention line, a browser step, a busy line), as Sidebar computes it. */
   busyLine?: string;
