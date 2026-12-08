@@ -325,7 +325,7 @@ pub fn criteria_of(contract: Option<&Contract>, acceptance: &str, latest: Option
     let Some(c) = contract else {
         return acceptance_lines(acceptance).iter().enumerate().map(|(i, text)| row(i, text, "not_checked", "task", Value::Null, 1)).collect();
     };
-    let on_task: Vec<String> = evidence.iter().map(|e| e.id.clone()).collect();
+    let on_task = contract::on_task(evidence);
     let judged = latest.and_then(|v| v["criteria_status"].as_array()).filter(|a| !a.is_empty());
     let mut out: Vec<Value> = c
         .criteria
@@ -1242,7 +1242,7 @@ mod tests {
     }
 
     fn criterion(id: &str, text: &str, status: &str, evidence: &[&str], by: &str, round: i64) -> contract::Criterion {
-        contract::Criterion { id: id.into(), text: text.into(), status: status.into(), evidence: evidence.iter().map(|e| e.to_string()).collect(), by: by.into(), round_added: round }
+        contract::Criterion { id: id.into(), text: text.into(), status: status.into(), evidence: evidence.iter().map(|e| e.to_string()).collect(), by: by.into(), round_added: round, needs: None }
     }
 
     fn shot(id: &str) -> Evidence {
@@ -1311,6 +1311,13 @@ mod tests {
         assert_eq!(criteria_of(Some(&c), "", Some(&old), &ev)[0]["status"], "met");
         let partial = json!({"verdict": "pass", "criteria_status": [{"id": "c1", "status": "met", "claim": false}]});
         assert_eq!(statuses(&criteria_of(Some(&c), "", Some(&partial), &ev))[..3], [("met", "task"), ("not_checked", "task"), ("not_checked", "person_note")]);
+
+        // evidence-must-match: a criterion that needs check_output isn't met by a screenshot
+        let mut needs = c.clone();
+        needs.criteria[0].needs = Some("check_output".into());
+        assert_eq!(criteria_of(Some(&needs), "", None, &ev)[0]["status"], "claim_only");
+        needs.criteria[0].needs = Some("screenshot".into());
+        assert_eq!(criteria_of(Some(&needs), "", None, &ev)[0]["status"], "met");
 
         // No contract: the acceptance lines, all not checked
         let rows = criteria_of(None, "- one\n- two", Some(&verdict), &ev);
