@@ -17,6 +17,8 @@ import {
   canClear,
   retryRoute,
   failLine,
+  MARK_HANDLED,
+  markHandledName,
   stripHeading,
   stripIndex,
   type AskAction,
@@ -69,6 +71,7 @@ const ICON: Record<AskAction, LucideIcon> = {
   tools: Plug,
   run_again: RotateCcw,
   reply: Reply,
+  check: ArrowUp,
 };
 
 /** How long a sent Retry / Continue / Ask again waits for the close event before its button comes back. */
@@ -212,7 +215,7 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
     const fresh = asks.find((a) => !was.ids.has(a.id));
     if (fresh) {
       const act = askAction(fresh);
-      say(`${fresh.kwant_name} needs you: ${act === 'reply' ? actionName('reply', fresh.kwant_name) : act ? ACTION_LABEL[act] : canClear(fresh) ? 'Done, clear it' : `write to ${fresh.kwant_name}`}`);
+      say(`${fresh.kwant_name} needs you: ${act === 'reply' || act === 'check' ? actionName(act, fresh.kwant_name) : act ? ACTION_LABEL[act] : canClear(fresh) ? 'Done, clear it' : `write to ${fresh.kwant_name}`}`);
     }
   }, [asks, hereKey]);
   const live = (
@@ -349,12 +352,12 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
           data-strip-dismiss
           disabled={clearing || leaving}
           aria-busy={clearing || undefined}
-          aria-label="Done, clear it from Needs you"
+          aria-label={item.prepush_hold ? markHandledName(bot) : 'Done, clear it from Needs you'}
           onClick={() => void clear()}
           className={`kw-btn-ghost ${btnH} ${phone ? 'flex-1' : ''} disabled:opacity-60 disabled:cursor-default`}
         >
           {clearing ? <Loader2 size={13} aria-hidden="true" className="kw-dict-spin" /> : <Check size={13} aria-hidden="true" />}
-          {clearing ? 'Clearing…' : 'Done, clear it'}
+          {clearing ? 'Clearing…' : item.prepush_hold ? MARK_HANDLED : 'Done, clear it'}
         </button>
       )}
       {stopHere && (

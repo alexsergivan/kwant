@@ -1,11 +1,20 @@
-// "New" stickers for what 0.6.9 changed: shown until the person uses the thing once, then gone for good.
-// Stored per browser in localStorage; a missing or blocked storage just shows nothing.
+// "New" stickers: shown for NEW_DAYS after the release that brought the thing, or until the person uses it,
+// whichever comes first. The release date is the "date" of that version's bundled What's new entry
+// (src/whatsnew/<version>.json); a version without one shows nothing. "Used" is stored per browser in
+// localStorage; a missing or blocked storage just shows nothing.
+
+import { whatsNewFor } from './whatsNewContent';
 
 export const NEW_VERSION = '0.6.9';
 export type NewId = 'mention' | 'starters' | 'home-team' | 'home-assistant' | 'frameworks' | 'pocket-apps' | 'new-pocket-app' | 'dev-map';
 
-/** The release each sticker came in. A new id brings its own version, so the older ones stay seen. */
-const NEW_SINCE: Partial<Record<NewId, string>> = {
+/** How long a sticker lasts after its release date, by the device clock. */
+export const NEW_DAYS = 14;
+
+/** The release each sticker came in. A new id brings its own version, which needs a dated What's new entry. */
+const NEW_SINCE: Record<NewId, string> = {
+  mention: NEW_VERSION,
+  starters: NEW_VERSION,
   'home-team': '0.9.21',
   'home-assistant': '0.9.21',
   frameworks: '0.10.3',
@@ -14,12 +23,29 @@ const NEW_SINCE: Partial<Record<NewId, string>> = {
   'dev-map': '0.10.9',
 };
 
+export const NEW_IDS = Object.keys(NEW_SINCE) as NewId[];
+export const newSince = (id: NewId): string => NEW_SINCE[id];
+
 export interface KeyValueStore {
   getItem(k: string): string | null;
   setItem(k: string, v: string): void;
 }
 
-export const newKey = (id: NewId, version = NEW_SINCE[id] ?? NEW_VERSION) => `kwant:new:${version}:${id}`;
+export const newKey = (id: NewId, version = NEW_SINCE[id]) => `kwant:new:${version}:${id}`;
+
+let clock: () => number = () => Date.now();
+/** Tests pin "now" here; null puts the device clock back. */
+export const setNewClock = (now: (() => number) | null) => {
+  clock = now ?? (() => Date.now());
+};
+
+/** When the sticker retires (ms, local midnight NEW_DAYS after the release date), or null when the release has no dated entry. */
+export function newUntil(id: NewId): number | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(whatsNewFor(NEW_SINCE[id])?.date ?? '');
+  if (!m) return null;
+  const t = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + NEW_DAYS).getTime();
+  return Number.isNaN(t) ? null : t;
+}
 
 const defaultStore = (): KeyValueStore | null => {
   try {
@@ -29,8 +55,10 @@ const defaultStore = (): KeyValueStore | null => {
   }
 };
 
-/** Still to be shown: not used yet. With no usable storage it stays hidden rather than nagging every visit. */
-export function isNewThing(id: NewId, store: KeyValueStore | null = defaultStore()): boolean {
+/** Still to be shown: within NEW_DAYS of its release and not used yet. With no usable storage it stays hidden rather than nagging every visit. */
+export function isNewThing(id: NewId, store: KeyValueStore | null = defaultStore(), now: number = clock()): boolean {
+  const until = newUntil(id);
+  if (until === null || !(now < until)) return false;
   if (!store) return false;
   try {
     return store.getItem(newKey(id)) === null;
