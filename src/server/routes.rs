@@ -2331,7 +2331,17 @@ pub struct NextTurn {
     pub plan: Option<crate::router::delivery::DeliveryPlan>,
     /// What its reasoning line says it is for (see [`super::delivery_check::continuation_label`]).
     pub label: &'static str,
+    /// one-ask-one-reply (#1808): the saved message id of the reply it continues. The
+    /// continuation's reply carries it as `meta.continues` ([`CONTINUES_KEY`]), so the chat folds it
+    /// under that reply.
+    pub first_id: Option<String>,
 }
+
+/// one-ask-one-reply (#1808): the meta key on a delivery-check continuation's reply that holds
+/// the message id (a string) of the reply it continues. The chat folds the continuation under
+/// it. Not `meta.delivery.continues`, which is the check's bool "this reply gets a
+/// continuation".
+pub const CONTINUES_KEY: &str = "continues";
 
 impl TurnOpts {
     /// Options that run the turn on `agent` at `effort` (both needed), skipping Laya.
@@ -2447,11 +2457,12 @@ pub(super) async fn try_kwant_turn(
     opts.delivery_seen = Some(DeliverySeen::default());
     let carried = Carried::of(&opts);
     let first = try_kwant_turn_once(scope, target_kwant, prompt, opts).await;
-    let Some(NextTurn { prompt, plan, label }) = next.and_then(|n| n.lock().ok().and_then(|mut n| n.take())) else {
+    let Some(NextTurn { prompt, plan, label, first_id }) = next.and_then(|n| n.lock().ok().and_then(|mut n| n.take())) else {
         return first;
     };
     tracing::info!(kwant = %target_kwant.id, label, "reply missed what the person expected: one automatic continuation");
-    let again = |prompt: String| try_kwant_turn_once(scope, target_kwant, prompt, carried.continuation(plan, label, handover));
+    let again =
+        |prompt: String| try_kwant_turn_once(scope, target_kwant, prompt, carried.continuation(plan, label, handover, first_id));
     super::delivery_check::after_turn(first, Some(prompt), scope.cancel_token.is_cancelled(), again).await
 }
 
@@ -2574,11 +2585,19 @@ impl Carried {
     /// (kwant's continuation prompt never makes a new one), and never continued again. It starts
     /// on the first turn's chat slot when `handover` holds it (see [`TurnOpts::chat_handover`]),
     /// and counts what the delivery's earlier turns did (see [`TurnOpts::delivery_seen`]).
-    /// `label` says why it runs (see [`super::delivery_check::continuation_label`]).
-    fn continuation(self, plan: Option<crate::router::delivery::DeliveryPlan>, label: &'static str, handover: Option<ChatHandover>) -> TurnOpts {
+    /// `label` says why it runs (see [`super::delivery_check::continuation_label`]). Its reply
+    /// names the reply it continues, `first_id`, in `meta.continues` ([`CONTINUES_KEY`]).
+    fn continuation(
+        self,
+        plan: Option<crate::router::delivery::DeliveryPlan>,
+        label: &'static str,
+        handover: Option<ChatHandover>,
+        first_id: Option<String>,
+    ) -> TurnOpts {
         let delivery_seen = self.delivery_seen.clone();
         TurnOpts {
             label: Some(label.into()),
+            extra_meta: first_id.map(|id| serde_json::json!({ CONTINUES_KEY: id })),
             delivery: plan.map(Box::new),
             delivery_continued: true,
             chat_handover: handover,
@@ -4361,6 +4380,7 @@ async fn run_kwant_turn_inner(
                         declined,
                         home: super::delivery_check::home_steps_in(activity.as_ref(), &home_servers),
                         other_changed: super::delivery_check::other_change_in(activity.as_ref(), &home_servers),
+                        edited: super::delivery_check::edited_in(own_steps.as_ref()),
                     };
                     // ...counting what the delivery's earlier turns did (F1)
                     let seen = match opts.delivery_seen.as_ref().map(|d| d.lock()) {
@@ -4513,6 +4533,8 @@ async fn run_kwant_turn_inner(
                     if let (Some(m), false) = (&saved, decisions.is_empty()) {
                         super::decide::note_bot_decisions(state, target_kwant, m).await;
                     }
+                    // The continuation's reply names this one (`meta.continues`)
+                    let saved_id = saved.as_ref().map(|m| m.id.clone());
                     if let Some(h) = &opts.hook {
                         if let Ok(mut h) = h.lock() {
                             h.saved = saved;
@@ -4529,7 +4551,7 @@ async fn run_kwant_turn_inner(
                         // A plan's misses continue only with that plan; follow-through and the home need none
                         if plan.is_some() || follow || home {
                             if let Ok(mut next) = next.lock() {
-                                *next = Some(NextTurn { prompt: prompt.clone(), plan: plan.clone(), label });
+                                *next = Some(NextTurn { prompt: prompt.clone(), plan: plan.clone(), label, first_id: saved_id });
                             }
                         }
                     }
@@ -8114,7 +8136,7 @@ mod tests {
 
     use super::{
         is_persons, is_reply_by, person_words, scrub_urls, stop_leaves_a_line, turn_failed_text, turn_plan, with_failure_meta,
-        Carried, TurnOpts, STOPPED_BY_PERSON,
+        Carried, TurnOpts, CONTINUES_KEY, STOPPED_BY_PERSON,
     };
     use crate::db::models::Message;
     use crate::router::delivery::{keyword_plan, Deliverable, DeliveryPlan, PlanSource};
@@ -8229,7 +8251,7 @@ mod tests {
         assert_eq!(plan.kind, Deliverable::Visual);
         assert!(plan.hint().contains("share the image in the chat"), "{}", plan.hint());
         let expect = Expect::from_plan(&plan).unwrap();
-        assert_eq!(expect, Expect { image: plan.wants_picture(), link: false, done_when: plan.done_when.clone(), firm: true });
+        assert_eq!(expect, Expect { image: plan.wants_picture(), link: false, done_when: plan.done_when.clone(), firm: true, question: false });
         assert!(expect.image && plan.firm);
         // A reply with no image misses it, and continues
         let v = check("Here's how the login page works.", Some(&expect), false, &Seen::default());
@@ -8260,8 +8282,11 @@ mod tests {
         let first = person_turn();
         assert!(first.continuation_slot().is_some());
         let ideas = turn_plan(&first, Some(&saved("user", "user", "What cool feature can we add?", None)), &[], true, "").unwrap();
-        let next = Carried::of(&first).continuation(Some(ideas.clone()), crate::server::delivery_check::continuation_label(&[crate::server::delivery_check::Missing::Link]), None);
+        let label = crate::server::delivery_check::continuation_label(&[crate::server::delivery_check::Missing::Link]);
+        let next = Carried::of(&first).continuation(Some(ideas.clone()), label, None, Some("msg-first".into()));
         assert_eq!(next.delivery.as_deref(), Some(&ideas));
+        // one-ask-one-reply (S2): its reply names the reply it continues
+        assert_eq!(next.extra_meta, Some(json!({ CONTINUES_KEY: "msg-first" })));
         assert!(next.delivery_continued && next.continuation_slot().is_none(), "continued once at most");
         // kwant's continuation prompt can't make a plan of its own
         let prompt = saved("user", "user", "Commit and push your work, then reply with the PR link", None);
@@ -8276,8 +8301,9 @@ mod tests {
     #[test]
     fn a_follow_through_continuation_has_no_plan_and_never_continues_again() {
         let label = crate::server::delivery_check::continuation_label(&[crate::server::delivery_check::Missing::FollowThrough]);
-        let next = Carried::of(&person_turn()).continuation(None, label, None);
+        let next = Carried::of(&person_turn()).continuation(None, label, None, None);
         assert_eq!(next.delivery, None);
+        assert_eq!(next.extra_meta, None, "no first reply was saved: nothing to fold under");
         assert!(next.label.as_deref().is_some_and(|l| l.contains("the last step failed")), "{:?}", next.label);
         assert!(next.delivery_continued && next.continuation_slot().is_none());
         let prompt = saved("user", "user", "Your last step (Bash) failed or was refused, and your reply ends with a plan", None);
@@ -8324,8 +8350,11 @@ mod tests {
         assert_eq!(plan.kind, Deliverable::Change);
         let expect = Expect::from_plan(&plan).unwrap();
         assert!(expect.link, "{expect:?}");
-        let v = check("Fixed the colour.", Some(&expect), false, &Seen::default());
-        assert!(v.continue_with.as_deref().is_some_and(|p| p.contains("link")), "{v:?}");
+        // ...continued for its link once the turn changed something (one-ask-one-reply)
+        let v = check("Fixed the colour.", Some(&expect), false, &Seen { edited: true, ..Seen::default() });
+        assert!(v.continue_with.as_deref().is_some_and(|p| p.contains("a PR or branch link")), "{v:?}");
+        let v = check("The colour comes from the theme.", Some(&expect), false, &Seen::default());
+        assert!(v.continue_with.as_deref().is_some_and(|p| !p.contains("a PR or branch link")), "only the picture: {v:?}");
     }
 
     /// #469 review, must-fix 2: "the bot's latest reply" (a routine run's message, the
