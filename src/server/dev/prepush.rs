@@ -239,11 +239,12 @@ fn push_args(args: &[&str]) -> Result<Vec<(String, Option<String>)>, String> {
 
 /// The card's `blockers`: what must be fixed (or overridden) before the push goes, each
 /// `{source, severity, title, file, line}`. `review_failed`: the reviewer turn didn't answer.
-/// Design findings ([`super::design`]) never block, whatever severity they carry.
+/// Findings from an optional check ([`OPTIONAL_CHECKS`]: semgrep, and design ([`super::design`]))
+/// never block, whatever severity they carry.
 pub fn blockers(card: &Value, review_failed: bool) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
     let findings = card["findings"].as_array().cloned().unwrap_or_default();
-    for f in findings.iter().filter(|f| f["state"].as_str().unwrap_or("open") == "open" && f["source"] != "design") {
+    for f in findings.iter().filter(|f| f["state"].as_str().unwrap_or("open") == "open" && !OPTIONAL_CHECKS.contains(&f["source"].as_str().unwrap_or(""))) {
         if matches!(f["severity"].as_str(), Some("critical" | "high")) {
             out.push(json!({"source": f["source"], "severity": f["severity"], "title": f["title"], "file": f["file"], "line": f["line"]}));
         }
@@ -1961,6 +1962,26 @@ mod tests {
         c2["findings"][0]["state"] = json!("dismissed");
         let rows = checks(CLEAR, Some(&c2));
         assert_eq!(rows.iter().find(|r| r["key"] == "design").unwrap()["text"], "1 AI-design tell to look at");
+    }
+
+    /// Semgrep is optional too: an open semgrep finding never holds a push, whatever severity
+    /// `parse_semgrep` gave it (ERROR maps to high), while the same finding from the review still
+    /// blocks. The row says "Optional, never blocks a push", so the blockers have to agree.
+    #[test]
+    fn semgrep_findings_never_block_but_review_findings_still_do() {
+        let semgrep = |sev: &str| json!({"source": "semgrep", "severity": sev, "title": "python.lang.security.audit.eval", "file": "app/a.py", "line": 7, "state": "open"});
+        let mut sec = pass();
+        sec["semgrep"] = json!({"state": "hit", "count": 2});
+        let c = card(json!([semgrep("high"), semgrep("critical")]), sec.clone());
+        assert!(blockers(&c, false).is_empty(), "{c}");
+        let rows = checks(CLEAR, Some(&c));
+        let row = rows.iter().find(|r| r["key"] == "semgrep").unwrap();
+        assert_eq!((row["state"].as_str(), row["required"].as_bool()), (Some("hit"), Some(false)));
+        // A required source with the same finding still blocks, alone
+        let review = json!({"source": "review", "severity": "critical", "title": "eval of user input", "file": "app/a.py", "line": 7, "state": "open"});
+        let b = blockers(&card(json!([semgrep("critical"), review]), sec), false);
+        assert_eq!(b.len(), 1, "{b:?}");
+        assert_eq!((b[0]["source"].as_str(), b[0]["severity"].as_str()), (Some("review"), Some("critical")));
     }
 
     /// (c) at card level: no node, or a node too old, is "not installed", never a blocker.
