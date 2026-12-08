@@ -2546,4 +2546,137 @@ If what they said points to another way, you may try that; it will ask them agai
         finish_turn(&e.state, &token).await;
         serve.abort();
     }
+
+    // lighter-approvals (Dec 5, plan.md): the cards that expired on the test server
+
+    fn self_call(bot: &Kwant, tool: &str, args: Value) -> ToolApprovalRequest {
+        ToolApprovalRequest {
+            server: mcp::SELF_SERVER_NAME.into(),
+            tool_name: format!("mcp__{}__{tool}", mcp::SELF_SERVER_NAME),
+            tool: tool.into(),
+            arguments: args,
+            builtin: None,
+            ..bash(bot, "")
+        }
+    }
+
+    /// The same step in the same turn asks once: after the person's Allow, the browser click
+    /// that expired three times in a row runs again without a card.
+    #[tokio::test]
+    async fn the_same_step_asks_once_per_turn() {
+        let e = setup().await;
+        let a = approver(&e, &e.general, Duration::from_millis(300));
+        let (first, card) = ask(&e, &a, bash(&e.bot, "rm -rf build"), ALLOW).await;
+        assert_eq!(first, ApprovalOutcome::Allowed);
+        assert!(card.is_some());
+        let (again, card) = ask(&e, &a, bash(&e.bot, "rm -rf build"), Answer::Nothing).await;
+        assert_eq!((again, card), (ApprovalOutcome::Allowed, None), "the OK covers the same step for the rest of the turn");
+        // Another target asks
+        let (other, card) = ask(&e, &a, bash(&e.bot, "rm -rf dist"), Answer::Nothing).await;
+        assert_eq!(other, ApprovalOutcome::Unanswered);
+        assert!(card.is_some());
+    }
+
+    /// A step whose card is still waiting doesn't raise a second card in the same turn.
+    #[tokio::test]
+    async fn a_step_already_waiting_gets_no_second_card() {
+        let e = setup().await;
+        let a = approver(&e, &e.general, Duration::from_millis(200));
+        let (first, card) = ask(&e, &a, bash(&e.bot, "rm -rf build"), Answer::Nothing).await;
+        assert_eq!(first, ApprovalOutcome::Unanswered);
+        assert!(card.is_some());
+        let (again, card) = ask(&e, &a, bash(&e.bot, "rm -rf build"), Answer::Nothing).await;
+        assert_eq!((again, card), (ApprovalOutcome::Unanswered, None));
+        let waiting = approvals_of(&e, &e.bot).await.into_iter().filter(|(s, _)| s == "waiting").count();
+        assert_eq!(waiting, 1, "one card, still answerable");
+    }
+
+    /// A card nobody answers within 2 minutes: the bot carries on with the rest and ends its
+    /// result saying which step waits for the person's OK.
+    #[tokio::test]
+    async fn an_unanswered_card_waits_two_minutes_and_the_bot_carries_on() {
+        let e = setup().await;
+        assert_eq!(e.state.approval_wait_ms.load(std::sync::atomic::Ordering::Relaxed), 120_000);
+        let text = ApprovalOutcome::Unanswered.refusal_text();
+        assert!(text.contains("Waiting for your OK:"), "{text}");
+        assert!(text.contains("carry on"), "{text}");
+        assert!(mcp::UNANSWERED_STEP_DETAIL.contains("2 minutes"), "{}", mcp::UNANSWERED_STEP_DETAIL);
+    }
+
+    /// A turn kwant started on its own (always_ask) follows "Ask only when risky" too: a step the
+    /// rules let through runs without a card.
+    #[tokio::test]
+    async fn an_always_asking_turn_follows_ask_only_when_risky() {
+        let e = setup().await;
+        e.state.db.set_kwant_approvals(&e.bot.id, crate::db::approval_modes::SMART).await.unwrap();
+        let mut a = approver(&e, &e.general, Duration::from_millis(200));
+        a.always_ask = true;
+        let mut req = bash(&e.bot, "npm install");
+        req.smart = Some(mcp::SmartVerdict::Allow("installs into the project".into()));
+        let (outcome, card) = ask(&e, &a, req, Answer::Nothing).await;
+        assert_eq!((outcome, card), (ApprovalOutcome::Allowed, None));
+    }
+
+    /// plan.md: audit_challenge cards expired (5 of 6). kwant's own tools never ask for being
+    /// kwant's tools, in a turn kwant started on its own too.
+    #[tokio::test]
+    async fn kwants_own_tools_run_in_an_always_asking_turn() {
+        let e = setup().await;
+        let mut inner = approver(&e, &e.general, Duration::from_millis(200));
+        inner.always_ask = true;
+        let a = super::super::continuity::SelfToolsApprover { inner: Arc::new(inner), always_ask: true, browser: None };
+        let req = self_call(&e.bot, "audit_challenge", json!({"risk": "r1", "evidence": "the log says so"}));
+        let mut events = e.state.event_sender.subscribe();
+        let outcome = tokio::time::timeout(Duration::from_secs(5), a.decide(req)).await.expect("no card wait");
+        assert_eq!(outcome, ApprovalOutcome::Allowed);
+        while let Ok(ev) = events.try_recv() {
+            assert!(!matches!(ev, RuntimeEvent::ApprovalRequired { .. }), "no card");
+        }
+    }
+
+    // lighter-approvals contract.md (Dec 5): what #1707's app reads from a card
+
+    /// Contract items 1-2: a card that offers a bot-wide "Always allow" says what it covers as
+    /// `details.grant {kind, target, label}` (no `always_allow`); the label has no scope words.
+    #[tokio::test]
+    async fn a_card_offers_its_grant_as_kind_target_and_label() {
+        let e = setup().await;
+        let a = approver(&e, &e.general, Duration::from_millis(200));
+        let (outcome, card) = ask(&e, &a, bash(&e.bot, "git push origin main"), Answer::Nothing).await;
+        assert_eq!(outcome, ApprovalOutcome::Unanswered);
+        let id = card.expect("a card");
+        let approval = e.state.db.get_approval(&id).await.unwrap().expect("stored");
+        let details: Value = serde_json::from_str(&approval.parameters).unwrap();
+        assert_eq!(details["grant"], json!({"kind": "program", "target": "git push", "label": "running git push"}), "{details}");
+        assert!(details.get("always_allow").is_none(), "{details}");
+    }
+
+    /// Contract item 4: a card that passes its wait unanswered emits `ApprovalWaiting {id,
+    /// kwant_id, expires_at}` on the card's stream, `expires_at` being asked + 24 h (RFC 3339).
+    #[tokio::test]
+    async fn an_unanswered_card_says_until_when_it_can_be_answered() {
+        let e = setup().await;
+        let mut events = e.state.event_sender.subscribe();
+        let a = approver(&e, &e.general, Duration::from_millis(200));
+        let (outcome, card) = ask(&e, &a, bash(&e.bot, "git push origin main"), Answer::Nothing).await;
+        assert_eq!(outcome, ApprovalOutcome::Unanswered);
+        let id = card.expect("a card");
+        let asked = e.state.db.get_approval(&id).await.unwrap().and_then(|a| a.created_at).expect("asked at");
+        let mut waiting = None;
+        while let Ok(ev) = events.try_recv() {
+            let ev = match ev {
+                RuntimeEvent::Scoped { event, .. } => *event,
+                ev => ev,
+            };
+            let v = serde_json::to_value(&ev).unwrap();
+            if v["type"] == "ApprovalWaiting" {
+                waiting = Some(v);
+            }
+        }
+        let waiting = waiting.expect("an ApprovalWaiting event");
+        assert_eq!(waiting["data"]["id"], id.as_str(), "{waiting}");
+        assert_eq!(waiting["data"]["kwant_id"], e.bot.id.as_str(), "{waiting}");
+        let expires = chrono::DateTime::parse_from_rfc3339(waiting["data"]["expires_at"].as_str().expect("expires_at")).expect("RFC 3339");
+        assert_eq!(expires.timestamp(), (asked + chrono::Duration::hours(24)).timestamp(), "{waiting}");
+    }
 }
