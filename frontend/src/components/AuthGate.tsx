@@ -144,25 +144,25 @@ export const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) 
         <div className="flex items-center gap-3">
           <ModernAvatar role="brand" name="kwant" size={36} />
           <div>
-            <h1 className="text-sm font-semibold">kwant</h1>
-            <p className="text-xs text-zinc-400">Your team of AI bots</p>
+            <h1 className="text-ui font-semibold">kwant</h1>
+            <p className="text-meta text-zinc-400">Your team of AI bots</p>
           </div>
         </div>
         {state.kind === 'checking' && (
-          <p className="flex items-center gap-2 text-xs text-zinc-400" role="status">
+          <p className="flex items-center gap-2 text-meta text-zinc-400" role="status">
             <Loader2 size={14} className="animate-spin motion-reduce:animate-none" /> Connecting…
           </p>
         )}
         {state.kind === 'offline' && (
           <div className="space-y-3" role="alert">
-            <p className="text-xs text-rose-300">{state.message}</p>
+            <p className="text-meta text-bad">{state.message}</p>
             <button
               type="button"
               onClick={() => {
                 setState({ kind: 'checking' });
                 check();
               }}
-              className="flex items-center gap-1.5 min-h-[44px] px-4 rounded-lg text-xs font-medium bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 transition-colors"
+              className="flex items-center gap-1.5 min-h-[44px] px-4 rounded-lg text-meta font-medium bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 transition-colors"
             >
               <RefreshCw size={13} /> Try again
             </button>
@@ -189,7 +189,7 @@ export const PersonTokenDialog: React.FC<{
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
   return (
-    <div className="kw-dialog kw-dialog-bottom fixed inset-0 z-[100] flex items-center justify-center bg-black/70 p-4 font-sans" onClick={onClose}>
+    <div className="kw-dialog kw-dialog-bottom fixed inset-0 z-[100] flex items-center justify-center bg-scrim p-4 font-sans" onClick={onClose}>
       <div
         role="dialog"
         aria-modal="true"
@@ -267,7 +267,7 @@ const Command: React.FC<{ children: string }> = ({ children }) => {
   return (
     <div className="flex items-start gap-1.5 bg-zinc-950 border border-zinc-800 rounded-md pl-2 pr-1 py-1">
       <Terminal size={12} className="shrink-0 mt-[7px] text-zinc-500" aria-hidden="true" />
-      <code className="flex-1 min-w-0 py-1 break-words select-all text-[11px] font-mono text-zinc-200">{children}</code>
+      <code className="flex-1 min-w-0 py-1 break-words select-all text-meta font-mono text-zinc-200">{children}</code>
       <button
         type="button"
         onClick={copy}
@@ -293,14 +293,14 @@ export const OtherSetups: React.FC<{
 }> = ({ loc, docker, open, onToggle, children }) => {
   const tunnel = tunnelCommand(loc);
   return (
-    <details className="group text-xs text-zinc-400" open={open} onToggle={(e) => onToggle?.((e.currentTarget as HTMLDetailsElement).open)}>
+    <details className="group text-meta text-zinc-400" open={open} onToggle={(e) => onToggle?.((e.currentTarget as HTMLDetailsElement).open)}>
       <summary className="flex items-center gap-1 w-fit min-h-[32px] cursor-pointer select-none list-none [&::-webkit-details-marker]:hidden text-zinc-400 hover:text-zinc-200 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500">
         <ChevronRight size={13} className="transition-transform group-open:rotate-90 motion-reduce:transition-none" aria-hidden="true" />
         Other setups
       </summary>
       <div className="mt-2 space-y-2.5 leading-relaxed">
         {children}
-        <p className="text-[11px] text-zinc-500 leading-snug">Get the access token on the machine running kwant:</p>
+        <p className="text-meta text-zinc-500 leading-snug">Get the access token on the machine running kwant:</p>
         <Setup label={docker ? 'Docker, in the folder with docker-compose.yml' : 'As the user that runs kwant'}>{docker ? DOCKER_COMMAND : FILE_COMMAND}</Setup>
         {docker ? (
           <Setup label="Without Docker, as the user that runs kwant">{FILE_COMMAND}</Setup>
@@ -319,7 +319,7 @@ export const OtherSetups: React.FC<{
 
 const Setup: React.FC<{ label: string; children: string }> = ({ label, children }) => (
   <div className="space-y-1">
-    <p className="text-[11px] text-zinc-500 leading-snug">{label}</p>
+    <p className="text-meta text-zinc-500 leading-snug">{label}</p>
     <Command>{children}</Command>
   </div>
 );
@@ -391,7 +391,7 @@ export const TokenForm: React.FC<{
 
   const tokenBox = (
     <div className="space-y-1.5">
-      <label htmlFor="kwnt-token" className="block text-[11px] text-zinc-500 leading-snug">
+      <label htmlFor="kwnt-token" className="block text-meta text-zinc-500 leading-snug">
         Paste a sign-in link or the access token
       </label>
       <div className="flex gap-2">
@@ -405,19 +405,19 @@ export const TokenForm: React.FC<{
           onChange={(e) => setToken(e.target.value)}
           aria-invalid={!!error}
           aria-describedby={error ? 'kwnt-token-error' : undefined}
-          className="flex-1 min-w-0 min-h-[44px] sm:min-h-0 bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs font-mono text-zinc-100 placeholder-zinc-600 focus:border-sky-500 focus:outline-none transition-colors"
+          className="flex-1 min-w-0 min-h-[44px] sm:min-h-0 bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-meta font-mono text-zinc-100 placeholder-zinc-600 focus:border-sky-500 focus:outline-none transition-colors"
           placeholder="Link or token"
         />
         <button
           type="submit"
           disabled={busy || !token.trim()}
-          className="shrink-0 flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-0 px-4 py-2 rounded-lg text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 transition-colors disabled:opacity-50"
+          className="shrink-0 flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-0 px-4 py-2 rounded-lg text-meta font-medium text-white bg-sky-600 hover:bg-sky-700 transition-colors disabled:opacity-50"
         >
           {busy && <Loader2 size={13} className="animate-spin motion-reduce:animate-none" />} Continue
         </button>
       </div>
       {error && (
-        <p id="kwnt-token-error" className="text-[11px] text-rose-400 leading-snug" role="alert">
+        <p id="kwnt-token-error" className="text-meta text-bad leading-snug" role="alert">
           {error}
           {error === WRONG_TOKEN && ` ${OWN_TOKEN_HINT}`}
         </p>
@@ -429,7 +429,7 @@ export const TokenForm: React.FC<{
     <>
       {deviceLogin && <DeviceWait onSignedIn={onSignedIn} />}
       <div className="space-y-1.5">
-        <p className="text-xs text-zinc-400 leading-relaxed">
+        <p className="text-meta text-zinc-400 leading-relaxed">
           {open} the one-time sign-in link kwant printed when it started, or scan its QR code with your phone. Used or lost
           it? Make a new one on the machine running kwant:
         </p>
@@ -441,24 +441,24 @@ export const TokenForm: React.FC<{
   return (
     <form onSubmit={submit} className="space-y-4">
       <div className="space-y-1.5">
-        <h2 id={personOnly ? 'kwnt-person-token-title' : undefined} className="flex items-center gap-2 text-sm font-medium">
+        <h2 id={personOnly ? 'kwnt-person-token-title' : undefined} className="flex items-center gap-2 text-ui font-medium">
           <KeyRound size={15} className="text-sky-400" /> {personOnly ? 'Confirm it’s you' : 'Sign in'}
         </h2>
         {personOnly && (
-          <p className="text-xs text-zinc-400 leading-relaxed">
+          <p className="text-meta text-zinc-400 leading-relaxed">
             Saved passwords, answers to approval cards and deleting bots or teams need you signed in from another computer, so a bot can’t do them for you. You need it once per browser.
           </p>
         )}
       </div>
       {notice && (
-        <p className={`text-xs leading-relaxed ${notice === LINK_SPENT ? 'text-rose-300' : 'text-amber-300'}`} role="status">
+        <p className={`text-meta leading-relaxed ${notice === LINK_SPENT ? 'text-bad' : 'text-warn'}`} role="status">
           {notice}
         </p>
       )}
       {/* A store install has no other signed-in device yet, so its own way in comes first */}
       {signinHint && (
         <div className="space-y-2">
-          <p className="text-xs text-zinc-300 leading-relaxed" data-testid="kwnt-signin-hint">
+          <p className="text-meta text-zinc-300 leading-relaxed" data-testid="kwnt-signin-hint">
             {signinHint}
           </p>
           {tokenBox}
@@ -470,12 +470,12 @@ export const TokenForm: React.FC<{
       <OtherSetups loc={loc} docker={docker} open={othersOpen} onToggle={setOthersOpen}>
         {signinHint ? deviceWays('Open') : tokenBox}
       </OtherSetups>
-      <p className="text-[11px] text-zinc-500">Stays signed in for a year. Anyone with a sign-in link or the token controls this server.</p>
+      <p className="text-meta text-zinc-500">Stays signed in for a year. Anyone with a sign-in link or the token controls this server.</p>
       {onCancel && (
         <button
           type="button"
           onClick={onCancel}
-          className="w-full px-4 py-2 rounded-lg text-xs font-medium text-zinc-200 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 transition-colors"
+          className="w-full px-4 py-2 rounded-lg text-meta font-medium text-zinc-200 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 transition-colors"
         >
           Not now
         </button>

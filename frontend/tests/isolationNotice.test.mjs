@@ -182,9 +182,9 @@ test('notice 7: Codex or Grok in a folder Claude used', () => {
 test('buttons: Retry only on the newest notice; the first shown button is primary', () => {
   const noRetry = render(notice('n', 'docker_unavailable'), { retry: null });
   assert.doesNotMatch(noRetry, /data-isolation-action="retry"/);
-  assert.match(noRetry, /data-isolation-action="computer"[^>]*class="[^"]*bg-amber-500\/15/);
+  assert.match(noRetry, /data-isolation-action="computer"[^>]*class="[^"]*bg-warn\/15/);
   const both = render(notice('n', 'docker_unavailable'));
-  assert.match(both, /data-isolation-action="retry"[^>]*class="[^"]*bg-amber-500\/15/);
+  assert.match(both, /data-isolation-action="retry"[^>]*class="[^"]*bg-warn\/15/);
   assert.match(both, /data-isolation-action="computer"[^>]*class="[^"]*border-zinc-700/);
 });
 

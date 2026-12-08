@@ -17,7 +17,7 @@ export const EarlierButton = React.forwardRef<HTMLButtonElement, { loading: bool
       onClick={() => {
         if (!loading) onLoad();
       }}
-      className="flex w-full min-h-[44px] sm:min-h-9 items-center justify-center gap-1.5 rounded-xl border border-dashed border-zinc-700/70 px-3 text-xs text-zinc-300 hover:bg-zinc-800/50 hover:text-zinc-100 aria-disabled:cursor-default aria-disabled:hover:bg-transparent transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+      className="flex w-full min-h-[44px] sm:min-h-9 items-center justify-center gap-1.5 rounded-xl border border-dashed border-zinc-700/70 px-3 text-meta text-zinc-300 hover:bg-zinc-800/50 hover:text-zinc-100 aria-disabled:cursor-default aria-disabled:hover:bg-transparent transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
     >
       {loading && <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />}
       {loading ? 'Loading earlier messages' : 'Earlier messages'}
@@ -30,7 +30,7 @@ EarlierButton.displayName = 'EarlierButton';
 export const ChatStartLine = React.forwardRef<HTMLParagraphElement, { label: string; firstAt: string | null | undefined }>(({ label, firstAt }, ref) => {
   const date = dateText(firstAt, { year: true });
   return (
-    <p ref={ref} tabIndex={-1} data-chat-start="" className="mx-auto mb-1 w-full max-w-4xl px-3 py-2 text-center text-xs text-zinc-400 break-words focus:outline-none">
+    <p ref={ref} tabIndex={-1} data-chat-start="" className="mx-auto mb-1 w-full max-w-4xl px-3 py-2 text-center text-meta text-zinc-400 break-words focus:outline-none">
       {`${label}${date ? ` · ${date}` : ''}`}
     </p>
   );

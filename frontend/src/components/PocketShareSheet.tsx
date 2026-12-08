@@ -95,7 +95,7 @@ const Frame: React.FC<{
   const root = useRef<HTMLDivElement>(null);
   useEscapeLayer(root, true, onClose, { modal: true });
   return createPortal(
-    <div className={`fixed inset-0 z-[80] ${phone ? '' : 'grid place-items-center p-6'} bg-[rgb(6_3_20/.62)]`} onClick={onClose} data-share-scrim>
+    <div className={`fixed inset-0 z-[80] ${phone ? '' : 'grid place-items-center p-6'} bg-scrim`} onClick={onClose} data-share-scrim>
       <div
         ref={root}
         role="dialog"
@@ -178,11 +178,11 @@ export const PocketShareSheet: React.FC<PocketShareSheetProps> = ({ pocket, onCl
       <div className="flex shrink-0 items-start gap-3 border-b border-hairline px-4 pb-3 pt-3 sm:px-5 sm:pt-4">
         <KitFace kit={pocket.kit} size={phone ? 40 : 32} />
         <div className="min-w-0 flex-1">
-          <h2 id={titleId} className="break-words text-[19px] font-bold leading-7 text-zinc-50 sm:text-[17px] sm:leading-6">
+          <h2 id={titleId} className="break-words text-title font-bold leading-7 text-zinc-50 sm:text-body sm:leading-6">
             Share {pocket.title}
           </h2>
           {step && (
-            <p className="text-[14px] leading-5 text-sky-200 sm:text-[12.5px]" data-share-step>
+            <p className="text-ui leading-5 text-sky-200 sm:text-meta" data-share-step>
               {step}
             </p>
           )}
@@ -195,15 +195,15 @@ export const PocketShareSheet: React.FC<PocketShareSheetProps> = ({ pocket, onCl
           <>
             <div className="flex flex-col items-center gap-2.5">
               <Qr url={url} size="share" name={pocket.title} />
-              <p className="text-center text-[14px] text-zinc-300 sm:text-[12.5px]">Point a phone camera at it. No app or account needed.</p>
+              <p className="text-center text-ui text-zinc-300 sm:text-meta">Point a phone camera at it. No app or account needed.</p>
             </div>
             <LinkField url={url} />
             <div className="space-y-1.5">
               <div className="flex items-baseline justify-between gap-3">
-                <label htmlFor={`${titleId}-msg`} className="text-[14px] font-semibold text-zinc-100 sm:text-[13px]">
+                <label htmlFor={`${titleId}-msg`} className="text-ui font-semibold text-zinc-100 sm:text-ui">
                   Invite message
                 </label>
-                <span className={`text-[13px] sm:text-[12px] ${message.length >= INVITE_MAX ? 'text-amber-200' : 'text-zinc-400'}`} data-invite-count aria-live="polite">
+                <span className={`text-ui sm:text-meta ${message.length >= INVITE_MAX ? 'text-warn' : 'text-zinc-400'}`} data-invite-count aria-live="polite">
                   {inviteCount(message)}
                 </span>
               </div>
@@ -213,8 +213,10 @@ export const PocketShareSheet: React.FC<PocketShareSheetProps> = ({ pocket, onCl
                 maxLength={INVITE_MAX}
                 rows={phone ? 4 : 3}
                 onChange={(e) => setText(clampInvite(e.currentTarget.value))}
-                className="block w-full resize-none rounded-xl border border-hairline-strong bg-surface-rail px-3.5 py-2.5 text-[16px] leading-[22px] text-zinc-100 kw-focus sm:text-[14px] sm:leading-5"
+                className="block w-full resize-none rounded-xl border border-hairline-strong bg-surface-rail px-3.5 py-2.5 text-body leading-[22px] text-zinc-100 kw-focus sm:text-ui sm:leading-5"
                 data-invite
+                /* The invite is a disposable template (Copy and Share… are how it leaves), so editing it never holds Esc. */
+                data-editor
               />
             </div>
           </>
@@ -223,17 +225,17 @@ export const PocketShareSheet: React.FC<PocketShareSheetProps> = ({ pocket, onCl
             <div className="grid h-[240px] w-[240px] place-items-center rounded-[10px] bg-surface-rail sm:h-[280px] sm:w-[280px]" aria-hidden="true">
               <Loader2 size={22} className="text-zinc-400 motion-safe:animate-spin" />
             </div>
-            <p role="status" className="text-[14px] text-zinc-400 sm:text-[12.5px]">
+            <p role="status" className="text-ui text-zinc-400 sm:text-meta">
               Getting the link…
             </p>
           </div>
         ) : failed ? (
           <div role="alert" className="flex flex-col items-start gap-2.5" data-share-failed>
-            <p className="flex items-start gap-2 text-[15px] text-zinc-200 sm:text-[13px]">
+            <p className="flex items-start gap-2 text-body text-zinc-200 sm:text-ui">
               <AlertTriangle size={15} className="mt-0.5 shrink-0 text-warn" aria-hidden="true" />
               Couldn't read the link from your box.
             </p>
-            <button type="button" onClick={retry} className={`${btnQuiet} min-h-11 px-3.5 text-[14px] sm:min-h-9 sm:text-[13px]`}>
+            <button type="button" onClick={retry} className={`${btnQuiet} min-h-11 px-3.5 text-ui sm:min-h-9 sm:text-ui`}>
               Try again
             </button>
           </div>
@@ -242,7 +244,7 @@ export const PocketShareSheet: React.FC<PocketShareSheetProps> = ({ pocket, onCl
             <ModernAvatar role={galleryKit(pocket.kit).creature} name={pocket.kit} size={28} modelBadge={false} face="plain" />
             <div className="min-w-0 flex-1 space-y-1.5">
               <NoLinkYet mode={noLinkMode(join)} note={join?.wifi_note} />
-              <p className="text-[13px] leading-5 text-zinc-400 sm:text-meta" data-no-link-hint>
+              <p className="text-ui leading-5 text-zinc-400 sm:text-meta" data-no-link-hint>
                 You pick how phones join on the app's card in your chat.
               </p>
             </div>
@@ -268,7 +270,7 @@ export const PocketShareSheet: React.FC<PocketShareSheetProps> = ({ pocket, onCl
         {url ? (
           <div className={`flex gap-2 ${phone ? 'w-full' : ''}`}>
             {share && (
-              <button type="button" onClick={() => void webShare()} className={`${btnQuiet} min-h-[52px] px-4 text-[16px] sm:min-h-10 sm:text-[14px] ${phone ? 'flex-1' : ''}`} data-action="web-share">
+              <button type="button" onClick={() => void webShare()} className={`${btnQuiet} min-h-[52px] px-4 text-body sm:min-h-10 sm:text-ui ${phone ? 'flex-1' : ''}`} data-action="web-share">
                 <Share2 size={16} aria-hidden="true" />
                 Share…
               </button>
@@ -278,7 +280,7 @@ export const PocketShareSheet: React.FC<PocketShareSheetProps> = ({ pocket, onCl
               <button
                 type="button"
                 onClick={() => void copyInvite()}
-                className={`${copied === 'yes' ? 'kw-chip kw-chip-ok' : 'kw-chip'} justify-center text-[16px] min-h-[52px] rounded-xl px-4 kw-focus ${share ? 'flex-[2]' : 'flex-1'}`}
+                className={`${copied === 'yes' ? 'kw-chip kw-chip-ok' : 'kw-chip'} justify-center text-body min-h-[52px] rounded-xl px-4 kw-focus ${share ? 'flex-[2]' : 'flex-1'}`}
                 data-action="copy-invite"
                 data-copied-chip={copied}
               >
@@ -292,14 +294,14 @@ export const PocketShareSheet: React.FC<PocketShareSheetProps> = ({ pocket, onCl
                 )}
               </button>
             ) : (
-              <button type="button" onClick={() => void copyInvite()} className={`${btnPrimary} min-h-[52px] px-4 text-[16px] sm:min-h-10 sm:text-[14px] ${phone ? (share ? 'flex-[2]' : 'flex-1') : ''}`} data-action="copy-invite">
+              <button type="button" onClick={() => void copyInvite()} className={`${btnPrimary} min-h-[52px] px-4 text-body sm:min-h-10 sm:text-ui ${phone ? (share ? 'flex-[2]' : 'flex-1') : ''}`} data-action="copy-invite">
                 <Copy size={16} aria-hidden="true" />
                 Copy invite message
               </button>
             )}
           </div>
         ) : (
-          <button type="button" onClick={onClose} className={`${btnQuiet} min-h-11 px-4 text-[15px] sm:min-h-10 sm:text-[14px] ${phone ? 'w-full' : ''}`}>
+          <button type="button" onClick={onClose} className={`${btnQuiet} min-h-11 px-4 text-body sm:min-h-10 sm:text-ui ${phone ? 'w-full' : ''}`}>
             Close
           </button>
         )}
@@ -322,8 +324,8 @@ const GuestScreen: React.FC<{ pocket: SharePocket; phone: boolean }> = ({ pocket
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
       <div className="flex items-center gap-2.5 border-b border-hairline px-4 py-3">
         <KitFace kit={pocket.kit} size={20} />
-        <span className="min-w-0 flex-1 truncate text-[15px] font-semibold text-zinc-100 sm:text-[13px]">{pocket.title}</span>
-        {when && <span className="shrink-0 text-[14px] text-zinc-400 sm:text-[12.5px]">{when}</span>}
+        <span className="min-w-0 flex-1 truncate text-body font-semibold text-zinc-100 sm:text-ui">{pocket.title}</span>
+        {when && <span className="shrink-0 text-ui text-zinc-400 sm:text-meta">{when}</span>}
       </div>
       {/* inert + a disabled fieldset + a form that never submits: three locks, so nothing here can reach the box. */}
       <form
@@ -334,7 +336,7 @@ const GuestScreen: React.FC<{ pocket: SharePocket; phone: boolean }> = ({ pocket
         data-guest-form
       >
         <fieldset disabled className="m-0 flex min-w-0 flex-col gap-4 border-0 p-0">
-          <h3 className={`font-bold leading-tight text-zinc-50 ${phone ? 'text-[28px]' : 'text-[26px]'}`}>{first.pick ?? pocket.title}</h3>
+          <h3 className={`font-bold leading-tight text-zinc-50 ${phone ? 'text-display' : 'text-display'}`}>{first.pick ?? pocket.title}</h3>
           {first.pick && (
             <div className="grid grid-cols-4 gap-2.5" role="radiogroup" aria-label={first.pick}>
               {PREVIEW_CREATURES.map((c, i) => (
@@ -350,13 +352,13 @@ const GuestScreen: React.FC<{ pocket: SharePocket; phone: boolean }> = ({ pocket
           )}
           {first.name && (
             <div className="flex flex-col gap-1.5">
-              <label htmlFor={nameId} className="text-[15px] font-semibold text-zinc-200 sm:text-[13px]">
+              <label htmlFor={nameId} className="text-body font-semibold text-zinc-200 sm:text-ui">
                 Your name
               </label>
-              <input id={nameId} type="text" placeholder="Mo" className="min-h-[52px] rounded-xl border-2 border-sky-400/70 bg-surface-rail px-4 text-[17px] text-zinc-100 placeholder:text-zinc-300 disabled:cursor-not-allowed" />
+              <input id={nameId} type="text" placeholder="Mo" className="min-h-[52px] rounded-xl border-2 border-sky-400/70 bg-surface-rail px-4 text-body text-zinc-100 placeholder:text-zinc-300 disabled:cursor-not-allowed" />
             </div>
           )}
-          <button type="submit" className="min-h-[52px] rounded-xl bg-sky-600 px-4 text-[17px] font-bold text-white disabled:cursor-not-allowed" data-guest-submit>
+          <button type="submit" className="min-h-[52px] rounded-xl bg-sky-600 px-4 text-body font-bold text-white disabled:cursor-not-allowed" data-guest-submit>
             {first.button}
           </button>
         </fieldset>
@@ -381,18 +383,18 @@ export const PocketGuestPreview: React.FC<PocketGuestPreviewProps> = ({ pocket, 
     <div className="flex shrink-0 items-center gap-3 border-b border-sky-700/60 bg-sky-900/70 px-4 py-2.5" data-guest-bar>
       <Eye size={18} className="shrink-0 text-sky-100" aria-hidden="true" />
       <div className="min-w-0 flex-1">
-        <p id={titleId} className="text-[15px] font-bold leading-5 text-zinc-50 sm:text-[13px]">
+        <p id={titleId} className="text-body font-bold leading-5 text-zinc-50 sm:text-ui">
           {GUEST_BAR_TITLE}
         </p>
-        <p className="text-[13px] leading-[18px] text-sky-100 sm:text-[12px]">{GUEST_BAR_LINE}</p>
+        <p className="text-ui leading-[18px] text-sky-100 sm:text-meta">{GUEST_BAR_LINE}</p>
       </div>
-      <button type="button" onClick={onClose} className={`${btnQuiet} min-h-11 shrink-0 px-3 text-[14px] sm:min-h-8 sm:text-[12.5px]`} data-action="back-to-card">
+      <button type="button" onClick={onClose} className={`${btnQuiet} min-h-11 shrink-0 px-3 text-ui sm:min-h-8 sm:text-meta`} data-action="back-to-card">
         Back to my card
       </button>
     </div>
   );
   return createPortal(
-    <div className={`fixed inset-0 z-[80] ${phone ? '' : 'flex justify-end'} bg-[rgb(6_3_20/.45)]`} onClick={onClose} data-guest-scrim>
+    <div className={`fixed inset-0 z-[80] ${phone ? '' : 'flex justify-end'} bg-scrim`} onClick={onClose} data-guest-scrim>
       <div
         ref={root}
         role="dialog"
@@ -414,7 +416,7 @@ export const PocketGuestPreview: React.FC<PocketGuestPreviewProps> = ({ pocket, 
           <>
             <div className="flex shrink-0 items-center gap-2 px-4 py-3">
               <Eye size={16} className="text-zinc-300" aria-hidden="true" />
-              <span className="flex-1 text-[14px] font-semibold text-zinc-100">{GUEST_BAR_TITLE}</span>
+              <span className="flex-1 text-ui font-semibold text-zinc-100">{GUEST_BAR_TITLE}</span>
               <CloseX onClose={onClose} label="Close the guest preview" />
             </div>
             <div className="min-h-0 flex-1 px-7 pb-6">

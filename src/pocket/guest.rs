@@ -40,6 +40,9 @@ pub const BODY_LIMIT: usize = 16 * 1024;
 const COOKIE_MAX_AGE: i64 = 90 * 24 * 3600;
 const WS_PING: Duration = Duration::from_secs(25);
 const WS_MAX_MESSAGE: usize = 4 * 1024;
+/// pa12 #14: a socket whose send (a state frame, a ping) hasn't gone out by then is closed, so a
+/// phone that stopped reading never parks its task, receiver and snapshot here for good.
+const WS_SEND_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub fn router(state: AppState) -> Router {
     Router::new()
@@ -756,16 +759,27 @@ pub struct StateQuery {
     /// The version the page has: an unchanged pocket answers 204 with no body.
     #[serde(default)]
     pub since: Option<i64>,
+    /// pa12 SE4: the `seen` tag of the state the page has. A pocket whose version moved on but
+    /// whose view for this viewer didn't (another guest's private write) answers 204 too.
+    #[serde(default)]
+    pub seen: Option<String>,
     /// `screen` on the host's state: the big screen's view.
     #[serde(default)]
     pub view: Option<String>,
 }
 
-fn state_response(s: &Snapshot, viewer: &Viewer, since: Option<i64>) -> Response {
-    if since == Some(s.row.version) {
+/// 204 when the page's `since` is the pocket's version (nothing at all changed), or when its
+/// `seen` is this viewer's tag (pa12 SE4: something changed, but nothing this viewer can see, so
+/// it learns neither that nor when). A page that sends no `seen` gets the version check only.
+fn state_response(s: &Snapshot, viewer: &Viewer, q: &StateQuery) -> Response {
+    if q.since == Some(s.row.version) {
         return StatusCode::NO_CONTENT.into_response();
     }
-    Json(super::view_json(s, viewer, Utc::now())).into_response()
+    let body = super::view_json(s, viewer, Utc::now());
+    if q.seen.is_some() && body["seen"].as_str() == q.seen.as_deref() {
+        return StatusCode::NO_CONTENT.into_response();
+    }
+    Json(body).into_response()
 }
 
 /// Polling (every 2 s for pages without WebSocket): the same JSON the WebSocket pushes.
@@ -773,7 +787,7 @@ async fn guest_state(State(state): State<AppState>, Path(code): Path<String>, he
     let s = pocket(&state, &code).await?;
     let p = guest(&state, &code, &headers).await?.ok_or_else(signed_out)?;
     state.pocket.touch(&code);
-    Ok(state_response(&s, &Viewer::Guest(p.id), q.since))
+    Ok(state_response(&s, &Viewer::Guest(p.id), &q))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -881,7 +895,7 @@ async fn host_state(State(state): State<AppState>, Path(code): Path<String>, hea
         return Err(screen_only());
     }
     state.pocket.touch(&code);
-    Ok(state_response(&s, &viewer, q.since))
+    Ok(state_response(&s, &viewer, &q))
 }
 
 async fn host_action(State(state): State<AppState>, Path(code): Path<String>, headers: HeaderMap, Json(req): Json<ActionRequest>) -> PResult<Response> {
@@ -990,6 +1004,15 @@ impl WsWho {
         }
     }
 
+    /// Whose sockets count together against [`super::sockets::PER_VIEWER`]: one guest, or one
+    /// host credential (the host key or one screen session).
+    fn slot_key(&self) -> String {
+        match self {
+            WsWho::Guest { id, .. } => format!("g:{id}"),
+            WsWho::Host { key, .. } => format!("h:{key}"),
+        }
+    }
+
     async fn still_valid(&self, state: &AppState, code: &str) -> bool {
         match self {
             WsWho::Guest { key, id } => matches!(super::guest_for_key(state, code, key).await, Ok(Some(p)) if &p.id == id),
@@ -1014,6 +1037,10 @@ impl WsWho {
 /// otherwise stops working (PIN reset, host key rotated), `{"type":"gone"}` when the pocket is
 /// deleted. The host's remote and big screen pass `?view=host` / `?view=screen` with the host key
 /// or a link session; a screen session gets 403 `screen_only` for `view=host`.
+///
+/// pa12 #14: a pocket holds at most [`super::sockets::PER_POCKET`] open sockets and one guest or
+/// host credential [`super::sockets::PER_VIEWER`]; past that the upgrade is refused with 429
+/// `slow_down`, and the page keeps up by polling `state` instead.
 async fn ws(
     State(state): State<AppState>,
     Path(code): Path<String>,
@@ -1037,7 +1064,13 @@ async fn ws(
             WsWho::Guest { key, id: p.id }
         }
     };
-    Ok(upgrade.max_message_size(WS_MAX_MESSAGE).on_upgrade(move |socket| serve_ws(socket, state, code, who)))
+    let slot = state
+        .pocket
+        .sockets
+        .take(&code, &who.slot_key())
+        .ok_or_else(|| PocketError::new(StatusCode::TOO_MANY_REQUESTS, "slow_down", super::limits::POCKET_BUSY).with(json!({ "limit": "sockets" })))?;
+    // The slot moves into the socket's task (or drops with an upgrade that never completes)
+    Ok(upgrade.max_message_size(WS_MAX_MESSAGE).on_upgrade(move |socket| serve_ws(socket, state, code, who, slot)))
 }
 
 fn ws_state(s: &Snapshot, viewer: &Viewer) -> Value {
@@ -1046,7 +1079,25 @@ fn ws_state(s: &Snapshot, viewer: &Viewer) -> Value {
     v
 }
 
-async fn serve_ws(mut socket: WebSocket, state: AppState, code: String, who: WsWho) {
+/// Sends one frame, giving up after `within`: false when it failed or timed out, and the caller
+/// then returns, which drops (closes) the socket.
+async fn send_within<S>(socket: &mut S, msg: Message, within: Duration) -> bool
+where
+    S: futures::Sink<Message> + Unpin,
+{
+    use futures::SinkExt;
+    matches!(tokio::time::timeout(within, socket.send(msg)).await, Ok(Ok(())))
+}
+
+async fn send(socket: &mut WebSocket, msg: Message) -> bool {
+    send_within(socket, msg, WS_SEND_TIMEOUT).await
+}
+
+fn frame(v: Value) -> Message {
+    Message::Text(v.to_string())
+}
+
+async fn serve_ws(mut socket: WebSocket, state: AppState, code: String, who: WsWho, _slot: super::sockets::Slot) {
     let mut rx = state.pocket.subscribe(&code);
     let viewer = who.viewer();
     let mut last = Value::Null;
@@ -1059,18 +1110,18 @@ async fn serve_ws(mut socket: WebSocket, state: AppState, code: String, who: WsW
             match super::snapshot(&state, &code).await {
                 Ok(Some(s)) => {
                     let mut v = ws_state(&s, &viewer);
-                    // The version alone changing (another guest's private step) isn't news here
-                    let mut cmp = v.clone();
-                    cmp["version"] = Value::Null;
+                    // pa12 SE4: only a change this viewer can see is news; the version alone (another
+                    // guest's private step) or a clock-only field isn't, so the frame doesn't go out
+                    let cmp = v["seen"].clone();
                     if cmp != last {
                         last = cmp;
-                        if socket.send(Message::Text(v.take().to_string())).await.is_err() {
+                        if !send(&mut socket, frame(v.take())).await {
                             return;
                         }
                     }
                 }
                 Ok(None) => {
-                    let _ = socket.send(Message::Text(json!({ "type": "gone" }).to_string())).await;
+                    send(&mut socket, frame(json!({ "type": "gone" }))).await;
                     return;
                 }
                 Err(_) => {}
@@ -1083,25 +1134,28 @@ async fn serve_ws(mut socket: WebSocket, state: AppState, code: String, who: WsW
                     if !who.still_valid(&state, &code).await {
                         // A removed guest gets its own frame, so the page shows "removed" at once
                         let kind = if who.removed(&state, &code).await { "removed" } else { "signed_out" };
-                        let _ = socket.send(Message::Text(json!({ "type": kind }).to_string())).await;
-                        let _ = socket.send(Message::Close(None)).await;
+                        if send(&mut socket, frame(json!({ "type": kind }))).await {
+                            send(&mut socket, Message::Close(None)).await;
+                        }
                         return;
                     }
                 }
                 Ok(super::Signal::Deleted) | Err(RecvError::Closed) => {
-                    let _ = socket.send(Message::Text(json!({ "type": "gone" }).to_string())).await;
-                    let _ = socket.send(Message::Close(None)).await;
+                    if send(&mut socket, frame(json!({ "type": "gone" }))).await {
+                        send(&mut socket, Message::Close(None)).await;
+                    }
                     return;
                 }
             },
             _ = ping.tick() => {
                 // pa12 L1: "Make your own" turned off closes a made pocket's open sockets too
                 if super::hidden(&state, &code).await {
-                    let _ = socket.send(Message::Text(json!({ "type": "gone" }).to_string())).await;
-                    let _ = socket.send(Message::Close(None)).await;
+                    if send(&mut socket, frame(json!({ "type": "gone" }))).await {
+                        send(&mut socket, Message::Close(None)).await;
+                    }
                     return;
                 }
-                if socket.send(Message::Ping(Vec::new())).await.is_err() {
+                if !send(&mut socket, Message::Ping(Vec::new())).await {
                     return;
                 }
             }
@@ -1468,5 +1522,38 @@ mod tests {
         } else {
             assert!(links.is_empty());
         }
+    }
+
+    /// A sink that never takes anything: a phone that stopped reading.
+    struct Stuck;
+
+    impl futures::Sink<Message> for Stuck {
+        type Error = std::convert::Infallible;
+        fn poll_ready(self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>) -> std::task::Poll<Result<(), Self::Error>> {
+            std::task::Poll::Pending
+        }
+        fn start_send(self: std::pin::Pin<&mut Self>, _: Message) -> Result<(), Self::Error> {
+            Ok(())
+        }
+        fn poll_flush(self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>) -> std::task::Poll<Result<(), Self::Error>> {
+            std::task::Poll::Pending
+        }
+        fn poll_close(self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>) -> std::task::Poll<Result<(), Self::Error>> {
+            std::task::Poll::Pending
+        }
+    }
+
+    /// pa12 #14: a send that can't go out gives up after the limit instead of waiting for good.
+    #[tokio::test]
+    async fn a_stuck_send_gives_up_after_the_limit() {
+        let started = std::time::Instant::now();
+        assert!(!send_within(&mut Stuck, frame(json!({ "type": "state" })), Duration::from_millis(50)).await);
+        let took = started.elapsed();
+        assert!(took >= Duration::from_millis(50) && took < Duration::from_secs(5), "{took:?}");
+        // A reader that keeps up gets the frame
+        let mut sent: Vec<Message> = Vec::new();
+        assert!(send_within(&mut sent, Message::Ping(Vec::new()), Duration::from_millis(50)).await);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(WS_SEND_TIMEOUT, Duration::from_secs(10));
     }
 }
