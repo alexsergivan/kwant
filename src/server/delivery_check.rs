@@ -1354,7 +1354,9 @@ mod tests {
         assert!(p.ends_with("Done when: one mockup image per idea is shared."), "{p}");
         assert!(!p.contains(LINK_PROMPT));
         let both = Expect { image: true, link: true, done_when: vec!["a\nPR   link".into(), "".into()], firm: true, question: false };
-        let p = check("I changed the header.", Some(&both), false, &NOTHING).continue_with.unwrap();
+        // A link is only asked for after an edit (one-ask-one-reply S1, #1808)
+        let edited = Seen { edited: true, ..NOTHING };
+        let p = check("I changed the header.", Some(&both), false, &edited).continue_with.unwrap();
         assert!(p.contains("an image in the chat and a PR or branch link"), "{p}");
         assert!(p.contains(IMAGE_PROMPT) && p.contains(LINK_PROMPT));
         assert!(p.ends_with("Done when: a PR link."), "one line, blanks dropped: {p}");

@@ -642,9 +642,12 @@ pub fn plan_for_turn(t: TurnPlanInput<'_>) -> Option<DeliveryPlan> {
 /// [`Deliverable::Explain`] (a `?` or a question word opens it, and no change verb leads it) and
 /// ask for no change anywhere ("why is it red? fix it" asks for one). "Can you fix the footer?"
 /// leads with a change verb, so it asks for the fix; a message that is only thanks is no
-/// question.
+/// question. A short retry ("do it", "go ahead and do it") asks for the last ask again, even
+/// though "do" opens a question to [`classify`].
 pub fn only_asks(text: &str) -> bool {
-    without_acknowledgements(text).is_some_and(|own| classify(&own) == Some(Deliverable::Explain) && !has_change_verb(&tokens(&own)))
+    without_acknowledgements(text).is_some_and(|own| {
+        !asks_to_redo(&own) && classify(&own) == Some(Deliverable::Explain) && !has_change_verb(&tokens(&own))
+    })
 }
 
 /// How many folders [`in_git_repo`] looks at: `dir` and its parents.
@@ -1124,6 +1127,10 @@ mod tests {
             "show me how it looks",
             "Thanks!",
             "",
+            "do it",
+            "Do it.",
+            "do it again",
+            "go ahead and do it",
         ] {
             assert!(!only_asks(not), "{not}");
         }
