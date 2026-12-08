@@ -778,3 +778,227 @@ class RunsPerProfile(unittest.TestCase):
         self.assertGreater(pb.median(cold[:5]), 0.5)
         self.assertLess(pb.median(cold), 0.33)
         self.assertLess(pb.median([1.0] * 4 + [0.31] * 5), 0.32)
+
+
+# ---- perf-ratio-steady (0.11) ---------------------------------------------------------------------------------------
+# Dec 4, PR #1640 (run 47437227145, head b2742a2d): every sample steady, nothing changed on the start-up path, and still
+# "cold start / runner yardstick 1.82 x, limit 1.72 x: FAIL". Runners with the same yardstick start kwnt 25% apart.
+PR1640_COLD = [0.400, 0.398, 0.388, 0.389, 0.368, 0.389, 0.390, 0.379, 0.388]
+PR1640_YARD = [0.209, 0.209, 0.223, 0.214, 0.222, 0.213, 0.211, 0.217, 0.210]
+PR1640_FIRST = [0.015] * 9
+
+
+def shipped():
+    return json.loads((ROOT / "scripts" / "perf_budget.json").read_text())
+
+
+def paired_results(cold, yard, base_cold=None, first=None, base_first=None):
+    """A saved release results file with memory under its limits, a yardstick, and (when given) base samples."""
+    r = release_results([80.0] * 3)
+    r["samples"].update({"cold_start_s": list(cold), "first_reply_s": list(first or [0.015] * len(cold)),
+                         "yardstick_s": list(yard), "idle_rss_mb": [80.0] * 3, "after_reply_rss_mb": [80.0] * 3,
+                         "after_search_rss_mb": [93.0] * 3, "browser_launch_s": [1.0] * len(cold)})
+    if base_cold is not None:
+        r["samples"].update({"base_cold_start_s": list(base_cold), "base_yardstick_s": list(yard),
+                             "base_first_reply_s": list(base_first or [0.015] * len(base_cold))})
+    return r
+
+
+def judge_shipped(results):
+    section = pb.section_of(shipped(), "release")
+    rows = pb.judge(pb.medians_of_results(results), section["limits"], None, pb.blocking_of(section), pb.required_of(section))
+    return rows
+
+
+class PairedWithTheBase(unittest.TestCase):
+    """On a pull request, cold start is this build over its base build, both started on the same runner."""
+
+    def test_the_paired_measure_is_this_builds_median_over_the_bases(self):
+        r = paired_results([0.30, 0.33, 0.90], [0.2] * 3, base_cold=[0.25, 0.30, 0.31])
+        self.assertAlmostEqual(pb.medians_of_results(r)["cold_start_vs_base"], 0.33 / 0.30)
+        self.assertIsNone(pb.medians_of_results(paired_results([0.3], [0.2]))["cold_start_vs_base"])
+        r["samples"]["cold_start_vs_base"] = [0.5]   # a saved paired value is never trusted: made again from samples
+        self.assertAlmostEqual(pb.medians_of_results(r)["cold_start_vs_base"], 0.33 / 0.30)
+
+    def test_pr_1640s_steady_runner_passes_next_to_its_base(self):
+        rows = judge_shipped(paired_results(PR1640_COLD, PR1640_YARD, base_cold=list(reversed(PR1640_COLD))))
+        self.assertEqual(status(rows, "cold_start_ratio"), "WARN")          # 1.82 x, as on Dec 4, but it only warns now
+        self.assertIn("base build", next(r["reason"] for r in rows if r["id"] == "cold_start_ratio"))
+        self.assertEqual(status(rows, "cold_start_vs_base"), "PASS")
+        self.assertEqual(pb.exit_code(rows), 0)
+
+    def test_without_a_base_the_yardstick_ratio_still_blocks(self):
+        rows = judge_shipped(paired_results(PR1640_COLD, PR1640_YARD))     # a push to main: no base build
+        self.assertEqual(status(rows, "cold_start_ratio"), "FAIL")
+        self.assertEqual(status(rows, "cold_start_vs_base"), "SKIP")
+        self.assertEqual(pb.exit_code(rows), 1)
+
+    def test_a_kwnt_25_percent_slower_than_its_base_fails_on_every_runner_class(self):
+        # Dec 4 runner classes by yardstick: slow 0.31 s (cold ~0.41 s), middle 0.245 s (0.34 or 0.43 s), fast 0.165 s
+        for yard, cold in ((0.31, 0.41), (0.245, 0.34), (0.245, 0.43), (0.165, 0.27)):
+            base = [cold] * 9
+            rows = judge_shipped(paired_results([cold * 1.25] * 9, [yard] * 9, base_cold=base))
+            self.assertEqual(status(rows, "cold_start_vs_base"), "FAIL", (yard, cold))
+            self.assertEqual(pb.exit_code(rows), 1, (yard, cold))
+        # on the slow class the yardstick ratio alone let it through: 0.41 x 1.25 / 0.31 = 1.65 x < 1.72 x
+        slow = judge_shipped(paired_results([0.41 * 1.25] * 9, [0.31] * 9))
+        self.assertEqual(status(slow, "cold_start_ratio"), "PASS")
+
+    def test_the_limit_is_twelve_percent_over_the_base(self):
+        self.assertEqual(pb.section_of(shipped(), "release")["limits"]["cold_start_vs_base"], 1.12)
+        at = judge_shipped(paired_results([0.336] * 9, [0.245] * 9, base_cold=[0.3] * 9))   # 1.12
+        over = judge_shipped(paired_results([0.339] * 9, [0.245] * 9, base_cold=[0.3] * 9))  # 1.13
+        self.assertEqual(status(at, "cold_start_vs_base"), "PASS")
+        self.assertEqual(status(over, "cold_start_vs_base"), "FAIL")
+
+    def test_first_reply_against_the_base_only_warns_and_its_yardstick_ratio_still_blocks(self):
+        rows = judge_shipped(paired_results([0.3] * 9, [0.245] * 9, base_cold=[0.3] * 9,
+                                            first=[0.06] * 9, base_first=[0.03] * 9))
+        self.assertEqual(status(rows, "first_reply_vs_base"), "WARN")       # 2.0 x its base: not blocking
+        self.assertEqual(status(rows, "first_reply_ratio"), "FAIL")         # 0.24 x > 0.18 x: blocks as before
+        self.assertNotIn("first_reply_vs_base", pb.blocking_of(pb.section_of(shipped(), "release")))
+
+    def test_a_paired_measure_without_a_limit_never_replaces_the_ratio(self):
+        limits = {"cold_start_ratio": 1.72}
+        medians = {"cold_start_ratio": 1.82, "cold_start_vs_base": 1.0}
+        rows = pb.judge(medians, limits, blocking={"cold_start_ratio", "cold_start_vs_base"})
+        self.assertEqual(status(rows, "cold_start_ratio"), "FAIL")
+        # nor one that does not block
+        rows = pb.judge(medians, {**limits, "cold_start_vs_base": 1.12}, blocking={"cold_start_ratio"})
+        self.assertEqual(status(rows, "cold_start_ratio"), "FAIL")
+
+    def test_a_full_rewrite_of_the_release_limits_keeps_the_paired_ones(self):
+        data = release_file({**RELEASE_LIMITS, "cold_start_vs_base": 1.12})
+        data["release"]["baseline"] = {"cold_start_vs_base": 1.0}
+        files = [yardstick_results(0.3, 0.03, 0.15)] * 3
+        code, out = ReleaseProfile.run_main(self, ["--set-release-limits", "{0}", "{1}", "{2}"], data, files)
+        self.assertEqual(code, 0)
+        self.assertEqual(out["release"]["limits"]["cold_start_vs_base"], 1.12)
+        self.assertEqual(out["release"]["baseline"]["cold_start_vs_base"], 1.0)
+
+
+class ConfirmOnAMiss(unittest.TestCase):
+    """A blocking time row over its limit is confirmed with more runs on the same runner before the job fails."""
+
+    LIMITS = {**RELEASE_LIMITS, "cold_start_ratio": 1.72, "first_reply_ratio": 0.18, "cold_start_vs_base": 1.12,
+              "first_reply_vs_base": 1.25, "cold_start_s": 9.0, "first_reply_s": 9.0}
+
+    def go(self, mine, theirs=None, profile="release", extra=()):
+        """main() with one_run faked: `mine(i)` / `theirs(i)` give run i's (cold, yardstick); returns (code, saved, calls)."""
+        import tempfile
+        calls = []
+
+        def fake_run(kwnt, browser, idle, take_memory, log, *a):
+            base = Path(kwnt).name == "kwnt-base"
+            i = sum(1 for c in calls if c == base)
+            calls.append(base)
+            cold, yard = (theirs if base else mine)(i)
+            return {"cold_start_s": cold, "first_reply_s": 0.015, "yardstick_s": yard, "cold_start_ratio": cold / yard,
+                    "first_reply_ratio": 0.015 / yard}
+        with tempfile.TemporaryDirectory() as d:
+            for name in ("kwnt", "kwnt-base"):
+                (Path(d) / name).write_text("")
+            lim = Path(d) / "limits.json"
+            data = release_file(self.LIMITS)
+            data["release"]["blocking"] = ["cold_start_ratio", "first_reply_ratio", "cold_start_vs_base"]
+            lim.write_text(json.dumps(data))
+            args = ["perf_budget.py", "--profile", profile, "--kwnt", str(Path(d) / "kwnt"), "--memory-runs", "0",
+                    "--no-registry", "--limits", str(lim), "--out", str(Path(d) / "out.json"), *extra]
+            if theirs:
+                args += ["--base-kwnt", str(Path(d) / "kwnt-base")]
+            with mock.patch.object(sys, "argv", args), mock.patch.object(pb, "one_run", side_effect=fake_run), \
+                    mock.patch.object(pb, "find_browser", return_value=None), mock.patch("builtins.print"):
+                code = pb.main()
+            saved = json.loads((Path(d) / "out.json").read_text())
+        return code, saved, calls
+
+    def test_a_burst_in_5_of_the_first_9_passes_once_the_confirm_runs_are_clean(self):
+        # PR #1631 on Dec 4 (run 47415607211): 0.36-0.96 s cold starts on a 0.25 s yardstick, median 1.77 x
+        burst = [0.587, 0.361, 0.361, 0.441, 0.958, 0.584, 0.493, 0.340, 0.371]
+        code, saved, calls = self.go(lambda i: (burst[i] if i < 9 else 0.35, 0.25))
+        self.assertEqual(len(calls), 18)
+        self.assertEqual(saved["confirm"]["missed"], ["cold_start_ratio"])
+        self.assertEqual(saved["confirm"]["confirmed"], [])
+        self.assertEqual(len(saved["samples"]["cold_start_s"]), 18)
+        self.assertEqual(code, 0)
+
+    def test_a_kwnt_slower_than_its_base_in_every_sample_is_confirmed_and_fails(self):
+        code, saved, calls = self.go(lambda i: (0.34 * 1.25, 0.245), theirs=lambda i: (0.34, 0.245))
+        self.assertEqual(calls.count(False), 18)
+        self.assertEqual(calls.count(True), 18)                          # the base again next to every confirm run
+        self.assertEqual(saved["confirm"]["confirmed"], ["cold_start_vs_base"])
+        self.assertEqual(code, 1)
+
+    def test_no_miss_takes_no_more_runs(self):
+        code, saved, calls = self.go(lambda i: (0.34, 0.245), theirs=lambda i: (0.34, 0.245))
+        self.assertEqual(len(calls), 18)                                 # 9 of this build, 9 of the base
+        self.assertIsNone(saved["confirm"])
+        self.assertEqual(code, 0)
+
+    def test_the_base_takes_turns_going_first(self):
+        _, _, calls = self.go(lambda i: (0.34, 0.245), theirs=lambda i: (0.34, 0.245))
+        self.assertEqual(calls[:6], [False, True, True, False, False, True])
+
+    def test_pr_1640_next_to_its_base_passes_without_a_confirm(self):
+        code, saved, _ = self.go(lambda i: (PR1640_COLD[i], PR1640_YARD[i]),
+                                  theirs=lambda i: (PR1640_COLD[(i + 4) % 9], PR1640_YARD[i]))
+        self.assertIsNone(saved["confirm"])
+        self.assertEqual(next(r for r in saved["measures"] if r["id"] == "cold_start_ratio")["status"], "WARN")
+        self.assertEqual(code, 0)
+
+    def test_a_base_that_will_not_run_falls_back_to_the_yardstick_ratio(self):
+        def broken(i):
+            raise RuntimeError("no reply text arrived in 30 s")
+        code, saved, _ = self.go(lambda i: (0.5, 0.2), theirs=broken)    # 2.5 x the yardstick, steady: a real FAIL
+        self.assertNotIn("base_cold_start_s", saved["samples"])
+        self.assertEqual(next(r for r in saved["measures"] if r["id"] == "cold_start_ratio")["status"], "FAIL")
+        self.assertEqual(code, 1)
+
+    def test_debug_never_confirms(self):
+        _, saved, calls = self.go(lambda i: (0.5, 0.2), profile="debug")
+        self.assertEqual(len(calls), 5)
+        self.assertIsNone(saved["confirm"])
+
+    def test_the_runner_cpu_is_saved(self):
+        _, saved, _ = self.go(lambda i: (0.34, 0.245))
+        self.assertTrue(saved["cpu_model"])
+
+
+class BusyBrowser(unittest.TestCase):
+    """Dec 4, PR #1615 (run 47370713225): kwnt answered 503 BROWSER_BUSY ("retry the same step in a minute") and the
+    whole perf-release run died, though the browser row only warns. Now it is asked again, then skipped."""
+
+    BUSY = {"code": "BROWSER_BUSY", "error": "The browser isn't responding right now (it is overloaded, not gone).",
+            "is_running": True, "retryable": True}
+
+    def test_busy_then_open_is_timed_from_the_first_ask(self):
+        answers = [(503, self.BUSY), (503, self.BUSY), (200, {"status": "navigated"})]
+        with mock.patch.object(pb, "request", side_effect=answers) as req, mock.patch.object(pb.time, "sleep") as sleep:
+            self.assertGreaterEqual(pb.open_browser_page(1234, "kid", 60), 0)
+        self.assertEqual(req.call_count, 3)
+        sleep.assert_called_with(pb.BUSY_RETRY_SECONDS)
+
+    def test_busy_past_the_wait_skips_the_row_and_is_not_a_chrome_that_did_not_start(self):
+        with mock.patch.object(pb, "request", return_value=(503, self.BUSY)), mock.patch.object(pb.time, "sleep"):
+            with self.assertRaises(pb.BrowserStayedBusy) as ctx:
+                pb.open_browser_page(1234, "kid", 0)
+        self.assertIsInstance(ctx.exception, pb.ChromeDidNotStart)   # so one_run keeps the other measures
+        self.assertIn("BROWSER_BUSY", str(ctx.exception))
+
+    def test_another_503_is_still_a_real_failure(self):
+        with mock.patch.object(pb, "request", return_value=(503, {"code": "SOMETHING_ELSE", "error": "x"})):
+            with self.assertRaises(RuntimeError):
+                pb.open_browser_page(1234, "kid", 60)
+
+
+class ShippedPairedJob(unittest.TestCase):
+    def test_a_pull_request_builds_its_base_first_and_passes_it_to_the_budget(self):
+        job = ShippedReleaseJob.ci_job(self)
+        base = job.index("Build the base kwnt (release)")
+        self.assertLess(base, job.index("name: Build kwnt (release)"))      # so target/release/kwnt is this build's
+        step = job[base:job.index("name: Build kwnt (release)")]
+        self.assertIn("github.event_name == 'pull_request'", step)
+        self.assertIn("HEAD^1", step)
+        self.assertIn('cp target/release/kwnt "$RUNNER_TEMP/kwnt-base"', step)
+        self.assertIn('--base-kwnt "$RUNNER_TEMP/kwnt-base"', job)
+        self.assertIn("::warning::", step)                                  # a base that does not build only warns

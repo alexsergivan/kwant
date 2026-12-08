@@ -301,7 +301,7 @@ pub fn checks(f: &Facts, p: Platform) -> Vec<Check> {
             "Access",
             Status::Warn,
             "token set, but no HTTPS origin: don't open kwant to the internet over plain http",
-            Some("Put HTTPS in front, e.g. Caddy: `your.domain { reverse_proxy 127.0.0.1:8799 }`, and set KWNT_ALLOWED_ORIGINS=https://your.domain".into()),
+            Some("Run `kwnt serve --domain your.domain` (kwant gets its own certificate), or put HTTPS in front, e.g. Caddy: `your.domain { reverse_proxy 127.0.0.1:8799 }`, and set KWNT_ALLOWED_ORIGINS=https://your.domain".into()),
         )
     });
     out
@@ -383,9 +383,12 @@ pub async fn gather(config: &Config) -> Facts {
         && crate::router::sidecar::local_port(&laya_url).is_some()
         && (crate::setup::laya_serve_bin(&config.data_dir).is_file()
             || std::env::var("KWNT_LAYA_SERVE_BIN").is_ok_and(|b| !b.is_empty()));
-    let https_origin = std::env::var("KWNT_ALLOWED_ORIGINS")
-        .ok()
-        .and_then(|v| v.split(',').map(str::trim).find(|o| o.starts_with("https://")).map(String::from));
+    // `kwnt serve --domain` (KWNT_DOMAIN) is kwant's own HTTPS, else a proxy's in KWNT_ALLOWED_ORIGINS
+    let https_origin = crate::https::public_origin(config.domain.as_deref()).or_else(|| {
+        std::env::var("KWNT_ALLOWED_ORIGINS")
+            .ok()
+            .and_then(|v| v.split(',').map(str::trim).find(|o| o.starts_with("https://")).map(String::from))
+    });
     let proxy = match crate::sandbox::browser_proxy::BrowserProxy::from_env() {
         Ok(None) => ProxyState::Unset,
         Ok(Some(p)) => ProxyState::Probed(crate::sandbox::browser_proxy::probe(&p).await),
