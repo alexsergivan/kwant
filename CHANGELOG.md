@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## Unreleased
 
 ### Fixed
-- Framework steps: when a bot ends a step with `Done:` (or you approve it), the next step now starts by itself instead of waiting for you to nudge the team. Its own bot starts it, or the lead hands it on; nothing starts while a card waits for you, a hand-off is still running, or after you wrote or pressed Stop (#1784)
+- When the bot browser is down, a routine it stopped is marked as stopped by the browser, and kwant says when the browser is back (#1849)
 
 ## [Mac 0.12.0] - 2026-12-07
 
