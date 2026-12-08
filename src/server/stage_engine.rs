@@ -205,7 +205,7 @@ pub fn path_note(method: &Method) -> Option<String> {
 /// The path a reply's own `Path:` line names: "fewer" for `Path: Fewer steps`, "all" for
 /// `Path: All steps` (markdown decoration and case aside); the first such line counts.
 pub fn path_line(reply: &str) -> Option<&'static str> {
-    const DECO: [char; 6] = ['*', '_', '-', '>', '`', ' '];
+    const DECO: [char; 7] = ['*', '_', '-', '>', '`', '#', ' '];
     reply.lines().find_map(|line| {
         let bare = line.trim().trim_start_matches(DECO);
         let rest = bare.get(..5).filter(|h| h.eq_ignore_ascii_case("path:")).map(|_| &bare[5..])?;
@@ -1758,6 +1758,8 @@ mod tests {
         assert_eq!(path_line("**Path:** Fewer steps (a typo)"), Some("fewer"));
         assert_eq!(path_line("- path: all steps"), Some("all"));
         assert_eq!(path_line("`Path: All steps`"), Some("all"));
+        assert_eq!(path_line("## Path: Fewer steps"), Some("fewer"), "a markdown heading");
+        assert_eq!(path_line("Plan: a small fix.\n### path: all steps"), Some("all"), "a markdown heading");
         assert_eq!(path_line("Path: All steps\nPath: Fewer steps"), Some("all"), "the first line counts");
         assert_eq!(path_line("I'd pick Path: Fewer steps here."), None, "not on its own line");
         assert_eq!(path_line("Path: not sure yet"), None);
