@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## Unreleased
 
 ### Fixed
+- A reply with no words no longer shows as an empty bubble: the chat says the model returned an empty reply and offers Retry. At low effort an API reply is no longer cut off at 512 tokens (now up to 4,096), and the Stopped line no longer offers 👍/👎 or Copy (#1807)
 - When the bot browser is down, a routine it stopped is marked as stopped by the browser, and kwant says when the browser is back (#1849)
 
 ## [Mac 0.12.0] - 2026-12-07
