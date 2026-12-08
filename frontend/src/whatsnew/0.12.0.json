@@ -1,0 +1,19 @@
+{
+  "version": "0.12.0",
+  "date": "2026-12-07",
+  "highlights": [
+    {
+      "id": "split-names-waiting",
+      "title": "A split says who's still to join",
+      "text": "In a pocket, a split now names the people who haven't joined yet, and a ticket you removed no longer comes back on the queue card.",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": [
+    "Pip now answers \"what's new in v0.10.5\" about 0.10.5, not about the version you're running.",
+    "Dev mode: a semgrep finding no longer holds a push. Semgrep is optional, as its check row says.",
+    "After opening a link with ?theme=, clicking your own theme in Settings › Appearance switches the tab back.",
+    "A tool server's \"Give up after\" time can now be up to 30 minutes (was 10), for tools that take long to finish."
+  ]
+}
