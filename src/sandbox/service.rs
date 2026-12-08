@@ -31,6 +31,9 @@ pub const BROWSER_BUSY: &str = "The browser isn't responding right now (it is ov
 This is temporary: retry the same step in a minute.";
 /// The `code` of a call that failed because the browser is busy (see [`BROWSER_BUSY`]).
 pub const BROWSER_BUSY_CODE: &str = "BROWSER_BUSY";
+/// browser-outage-cause: the `cause` of a routine run that ended not-ok after one of its browser
+/// calls found the browser unreachable (`routine_runs.cause`, the `/api/away` item's `cause`).
+pub const BROWSER_DOWN_CAUSE: &str = "browser_down";
 /// What the live view shows while it reconnects to a browser that is busy.
 pub const BROWSER_RECONNECTING: &str = "The browser isn't responding. Reconnecting…";
 /// How long the status check waits for the browser's answer before calling it busy.
@@ -146,6 +149,10 @@ pub struct BrowserService {
     page_use: std::sync::Mutex<HashMap<String, std::time::Instant>>,
     /// Why the last [`Self::session`] failed, as far as what to do next goes (VM mode).
     last_outage: std::sync::Mutex<Option<Outage>>,
+    /// browser-outage-cause: since when nothing answers at the browser's address
+    /// ([`Outage::Unreachable`]), the first such failure kept; cleared by the next answer. A busy
+    /// browser (it is there) leaves it as it is. See [`Self::down_since`].
+    down_since: std::sync::Mutex<Option<chrono::DateTime<chrono::Utc>>>,
     /// Pages the idle sweep put to rest, until they are used again (see [`Self::touch_page`]).
     rested: std::sync::Mutex<HashMap<String, Rest>>,
     /// 29d: what a view on a picked page last read there, for the tab list ([`PagesSeen`]).
@@ -174,6 +181,7 @@ impl BrowserService {
             chrome_setup: std::sync::Arc::new(ChromeSetup::system()),
             page_use: Default::default(),
             last_outage: Default::default(),
+            down_since: Default::default(),
             rested: Default::default(),
             pages_seen: Default::default(),
         }
@@ -551,7 +559,29 @@ impl BrowserService {
             other => other.to_string(),
         });
         *self.last_outage.lock().unwrap_or_else(|e| e.into_inner()) = result.as_ref().err().map(outage);
+        self.note_answer(result.as_ref().map(|_| ()));
         result
+    }
+
+    /// Since when the browser hasn't answered at all (nothing listens at its address), or `None`
+    /// when it answered last time it was tried. Kept from the first failure of an outage.
+    pub fn down_since(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+        *self.down_since.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Records how the browser last answered for [`Self::down_since`]: an answer clears it, an
+    /// unreachable browser sets it (keeping the earliest time), anything else leaves it. Returns
+    /// whether it changed between down and up, so the caller can say so (`sandbox_status`).
+    pub fn note_answer(&self, result: Result<(), &BrowserError>) -> bool {
+        let mut since = self.down_since.lock().unwrap_or_else(|e| e.into_inner());
+        match result {
+            Ok(()) => since.take().is_some(),
+            Err(error) if outage(error) == Outage::Unreachable && since.is_none() => {
+                *since = Some(chrono::Utc::now());
+                true
+            }
+            Err(_) => false,
+        }
     }
 
     /// How the last attempt to open a page failed, if it did (see [`Outage`]).
@@ -565,7 +595,10 @@ impl BrowserService {
     /// waits out a whole command timeout.
     pub async fn ping(&self) -> Result<(), BrowserError> {
         // starting the container (Docker mode) isn't cut short; only the browser's answer is
-        self.ensure_private_browser().await?;
+        if let Err(error) = self.ensure_private_browser().await {
+            self.note_answer(Err(&error));
+            return Err(error);
+        }
         let result = match timeout(PING_WAIT, async {
             let mut lock = self.state.lock().await;
             if lock.is_none() { *lock = Some(self.connect().await?); }
@@ -579,6 +612,7 @@ impl BrowserService {
         if let Err(error) = &result {
             *self.last_outage.lock().unwrap_or_else(|e| e.into_inner()) = Some(outage(error));
         }
+        self.note_answer(result.as_ref().map(|_| ()));
         result
     }
 
@@ -1147,5 +1181,30 @@ mod outage_reason_tests {
         assert!(!BROWSER_BUSY.contains("Docker"));
         *service.last_outage.lock().unwrap() = Some(Outage::Unreachable);
         assert!(service.unavailable_reason().contains("Docker"));
+    }
+}
+
+/// browser-outage-cause: since when the browser is down, from how it answered.
+#[cfg(test)]
+mod down_since_tests {
+    use super::{BrowserError, BrowserService};
+
+    #[test]
+    fn down_since_keeps_the_first_unreachable_failure_and_clears_on_an_answer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let service = BrowserService::new(tmp.path().into(), Some("http://127.0.0.1:9".into()));
+        let refused = BrowserError::Http("error sending request: tcp connect error: Connection refused (os error 111)".into());
+        assert_eq!(service.down_since(), None);
+        // busy (it is there): not down
+        assert!(!service.note_answer(Err(&BrowserError::Timeout)));
+        assert_eq!(service.down_since(), None);
+        assert!(service.note_answer(Err(&refused)), "up -> down is a change");
+        let first = service.down_since().expect("down after a refused connection");
+        assert!(!service.note_answer(Err(&refused)), "still down: no change");
+        assert!(!service.note_answer(Err(&BrowserError::Timeout)), "busy leaves it");
+        assert_eq!(service.down_since(), Some(first), "the first failure is kept");
+        assert!(service.note_answer(Ok(())), "down -> up is a change");
+        assert_eq!(service.down_since(), None);
+        assert!(!service.note_answer(Ok(())));
     }
 }
