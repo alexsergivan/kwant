@@ -1054,6 +1054,10 @@ fn check_steps(spec: &Value) -> Result<(), String> {
         if let Some(say) = o.get("say") {
             let t = say.as_str().ok_or_else(|| format!("{what}: say must be a text."))?;
             words::clean_text(t, SAY_MAX).map_err(|e| format!("{what}: say: {}", e.message()))?;
+            // HI7: a say block with from "step" shows this line to guests
+            if super::spec::sounds_like_kwant(t) {
+                return Err(format!("{what}: say {}", super::spec::NOT_KWANT));
+            }
         }
         for k in ["open", "lock"] {
             if let Some(c) = o.get(k) {

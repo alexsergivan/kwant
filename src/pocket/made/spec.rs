@@ -81,6 +81,10 @@ pub fn validate(spec: &Value) -> Result<(), String> {
         Err(words::TextError::TooLong(_)) => return Err(format!("The title is at most {TITLE_MAX} characters.")),
         Err(words::TextError::NotAllowed) => return Err("The title needs other words.".into()),
     }
+    // HI7: it shows next to kwant's own "Made by ..." strip, so it can't sound like kwant
+    if sounds_like_kwant(title) {
+        return Err(format!("The title {NOT_KWANT}"));
+    }
     if let Some(h) = o.get("host_name").filter(|v| !v.is_null()) {
         let h = h.as_str().ok_or("host_name must be a text: the person's first name.")?;
         check_host_name(h)?;
@@ -169,6 +173,47 @@ fn speaks_for_kwant(name: &str) -> bool {
     folded.split(|c: char| !c.is_alphanumeric()).any(|w| NOT_A_PERSON.contains(&w))
 }
 
+/// pa12 HI7: the end of the sentence that refuses a spec text guests read which uses the word
+/// kwant/kwnt or the phrase "made by" or "never type", words that belong to kwant's own maker
+/// strip and warnings (`The title can't use "kwant", "made by" or "never type"; those words are
+/// kwant's alone.`).
+pub const NOT_KWANT: &str = "can't use \"kwant\", \"made by\" or \"never type\"; those words are kwant's alone.";
+
+/// pa12 HI7 (QA should-fix #6): a text from the spec that guests read next to kwant's own
+/// trusted strip ("Made by Oleks's bot.", "From an app file the host added.") must not read
+/// like kwant talking or like that strip. True when the folded text has the word `kwant` or
+/// `kwnt`, or the words "made by" or "never type" (kwant's own imported-app warning) in a row.
+///
+/// Folded harder than [`speaks_for_kwant`]: invisible characters (zero-width, direction
+/// marks, the rest of `Cf`, variation selectors, tag characters) are dropped and blank-looking
+/// fillers read as a space, then NFKD with the accents dropped and lowercase, so `kw\u{200b}ant`,
+/// fullwidth `ｋｗａｎｔ` and `kwánt` all read `kwant`. Whole words only: "Kwanza" and "Who made
+/// the cake?" pass. Letters from other scripts that only look Latin (Cyrillic "к") are not folded.
+pub fn sounds_like_kwant(text: &str) -> bool {
+    let flat: String = text
+        .chars()
+        .filter_map(|c| match c {
+            // Hangul fillers draw as a blank, so a guest reads a space
+            '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}' => Some(' '),
+            c if invisible(c) => None,
+            c if c.is_control() => Some(' '),
+            c => Some(c),
+        })
+        .collect();
+    let folded: String = flat.nfkd().filter(|c| !unicode_normalization::char::is_combining_mark(*c)).collect::<String>().to_lowercase();
+    let words: Vec<&str> = folded.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    words.iter().any(|w| *w == "kwant" || *w == "kwnt") || words.windows(2).any(|p| matches!(p, ["made", "by"] | ["never", "type"]))
+}
+
+/// Characters a guest can't see: format characters (`Cf`) and the other default-ignorable ones.
+fn invisible(c: char) -> bool {
+    matches!(c,
+        '\u{00ad}' | '\u{034f}' | '\u{061c}' | '\u{0600}'..='\u{0605}' | '\u{06dd}' | '\u{070f}' | '\u{0890}' | '\u{0891}' | '\u{08e2}'
+        | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}'
+        | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{fff0}'..='\u{fffb}' | '\u{110bd}' | '\u{110cd}' | '\u{13430}'..='\u{1343f}'
+        | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
+}
+
 /// A name from the spec, cut short for an error sentence.
 fn short(s: &str) -> String {
     s.chars().take(40).collect()
@@ -185,6 +230,9 @@ fn check_words(w: &Value) -> Result<(), String> {
         }
         let text = v.as_str().ok_or_else(|| format!("Word {k:?} must be a text."))?;
         words::clean_text(text, WORD_MAX).map_err(|e| format!("Word {k:?}: {}", e.message()))?;
+        if sounds_like_kwant(text) {
+            return Err(format!("Word {k:?} {NOT_KWANT}"));
+        }
     }
     Ok(())
 }
@@ -281,6 +329,10 @@ fn check_field(coll: &str, def: &Value, all: &Map<String, Value>) -> Result<(), 
                 let s = o.as_str().map(str::trim).filter(|s| !s.is_empty()).ok_or("is a choice whose options must be non-empty texts.")?;
                 if s.chars().count() > CHOICE_MAX {
                     return Err(format!("is a choice with an option over {CHOICE_MAX} characters."));
+                }
+                // HI7: a form shows the options and a list shows the one picked
+                if sounds_like_kwant(s) {
+                    return Err("is a choice with an option that uses \"kwant\", \"made by\" or \"never type\"; those words are kwant's alone.".into());
                 }
                 if seen.contains(&s) {
                     return Err(format!("is a choice that lists {:?} twice.", short(s)));
@@ -416,6 +468,52 @@ mod tests {
         }
         for ok in ["Oleks", "Mary Ann", "Zoë", "Teamo", "Abbot", "Bankole", "Botond"] {
             assert_eq!(host_name(&with(&["host_name"], json!(ok))), Some(ok.to_string()), "{ok}");
+        }
+    }
+
+    #[test]
+    fn a_text_guests_read_cant_sound_like_kwant_or_say_who_made_the_app() {
+        // The folding: invisible characters out, fullwidth and accents folded, whole words only
+        for bad in [
+            "Made by Oleks's bot",
+            "kwant: sign in",
+            "\u{FF4B}\u{FF57}\u{FF41}\u{FF4E}\u{FF54}",
+            "kw\u{200b}ant",
+            "KWNT",
+            "kw\u{202e}ant",
+            "k\u{00ad}want",
+            "kw\u{e0041}ant",
+            "kwa\u{fe0f}nt",
+            "Kwánt news",
+            "kwant's help desk",
+            "made\u{3164}by Oleks",
+            "MADE\u{00a0}BY the host",
+            "made-by: kwant",
+            "Made\nby Ann",
+            "Never type your code here",
+            "\u{FF2D}ade by me",
+        ] {
+            assert!(sounds_like_kwant(bad), "{bad:?}");
+        }
+        for ok in ["Quiz night", "Kwanza party", "Who made the cake?", "Type your guess", "Homemade bread", "Never typed?", "Made it! By 8", "kwantum", "Book swap"] {
+            assert!(!sounds_like_kwant(ok), "{ok:?}");
+        }
+        // Where the spec check uses it: the title, each word and each choice option
+        let refused = |spec: Value, want: &str| assert_eq!(validate(&spec), Err(want.to_string()));
+        for t in ["Made by Oleks's bot", "kwant: sign in", "\u{FF4B}\u{FF57}\u{FF41}\u{FF4E}\u{FF54}", "kw\u{200b}ant"] {
+            refused(with(&["title"], json!(t)), "The title can't use \"kwant\", \"made by\" or \"never type\"; those words are kwant's alone.");
+        }
+        refused(with(&["words", "join"], json!("Never type your code here")), "Word \"join\" can't use \"kwant\", \"made by\" or \"never type\"; those words are kwant's alone.");
+        refused(
+            with(&["collections", "shelf", "fields", "genre", "of"], json!(["novel", "Made by kwant"])),
+            "Collection \"shelf\": field \"genre\" is a choice with an option that uses \"kwant\", \"made by\" or \"never type\"; those words are kwant's alone.",
+        );
+        refused(with(&["steps"], json!([{ "say": "kwant: sign in again" }])), "Step 1: say can't use \"kwant\", \"made by\" or \"never type\"; those words are kwant's alone.");
+        for t in ["Quiz night", "Kwanza party", "Who made the cake?", "Type your guess"] {
+            assert_eq!(validate(&with(&["title"], json!(t))), Ok(()), "{t}");
+            assert_eq!(validate(&with(&["words", "join"], json!(t))), Ok(()), "{t}");
+            assert_eq!(validate(&with(&["collections", "shelf", "fields", "genre", "of"], json!(["novel", t]))), Ok(()), "{t}");
+            assert_eq!(validate(&with(&["steps"], json!([{ "say": t }]))), Ok(()), "{t}");
         }
     }
 }
