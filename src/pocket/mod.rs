@@ -1442,12 +1442,15 @@ async fn act_in(state: &AppState, code: &str, actor: &Viewer, name: &str, body: 
     let kit = s.kit().ok_or_else(PocketError::not_found)?;
     // pa12 L6: a made pocket's guests also take from one bucket together, after each guest's own.
     // made-host-lane (DS1): the host (its page, its link, the person's card) has a lane of its
-    // own, so 60 busy guests never take the host's Lock, Reveal or Next away. Same answer as the
-    // per-guest limit either way. Other kits keep only the per-guest one.
+    // own, so 60 busy guests never take the host's Lock, Reveal or Next away. made-guest-share
+    // (DS2): while the guests' bucket is low, a guest above its fair share of it waits, so a few
+    // busy guests never lock the light ones out. Same answer as the per-guest limit either way.
+    // Other kits keep only the per-guest one.
     if kit.id() == kits::MADE_ID {
         let ok = match actor {
             Viewer::Host => host_lane == HostLane::Skipped || state.pocket.limits.host_action(code),
-            Viewer::Guest(_) | Viewer::BigScreen => state.pocket.limits.pocket_action(code),
+            Viewer::Guest(id) => state.pocket.limits.guest_pocket_action(code, id),
+            Viewer::BigScreen => state.pocket.limits.guest_pocket_action(code, limits::BIG_SCREEN_KEY),
         };
         if !ok {
             return Err(PocketError::new(StatusCode::TOO_MANY_REQUESTS, "slow_down", limits::POCKET_BUSY));

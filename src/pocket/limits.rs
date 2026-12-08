@@ -21,6 +21,17 @@ pub const POCKET_ACTIONS_PER_SEC: f64 = 60.0;
 /// page, the host link and the person's card all share it (they are one host).
 pub const HOST_ACTIONS_BURST: f64 = 20.0;
 pub const HOST_ACTIONS_PER_SEC: f64 = 10.0;
+/// made-guest-share (pa12 R2 DS2, security review T12): while a made pocket's bucket holds fewer
+/// than this many tokens (a quarter of its burst), a guest whose own recent rate is above its fair
+/// share ([`POCKET_ACTIONS_PER_SEC`] over the guests active in the last [`SHARE_ACTIVE_SECS`]) is
+/// refused, so the rest of the bucket stays for the light guests. Shared by guest key, not by
+/// address: a class or a family on one Wi-Fi are many guests, and no address is kept.
+pub const SHARE_LOW: f64 = POCKET_ACTIONS_BURST / 4.0;
+/// A guest counts as active in a pocket for this long after its last action there.
+pub const SHARE_ACTIVE_SECS: f64 = 5.0;
+/// A guest's recent rate is its accepted actions, fading with this time constant (a moving
+/// average over about the last 2 seconds).
+pub const SHARE_FADE_SECS: f64 = 2.0;
 /// The 429 `slow_down` sentence when the pocket bucket, or the host's lane, is out: the room is
 /// busy, not this guest (the per-guest limit keeps "Slow down a little.").
 pub const POCKET_BUSY: &str = "Lots of taps at once. Try again in a moment.";
@@ -42,13 +53,18 @@ pub const TAKES_PER_IP_HOUR: f64 = 30.0;
 pub const STRANGER_JOINS_PER_IP_HOUR: f64 = 3.0;
 /// The 429 sentence when it's reached.
 pub const STRANGER_JOINS_FULL: &str = "Lots of people have joined from this network in the last hour. Please try again later.";
+/// The share key of a made pocket's big screen, beside its guests' player ids (which are never
+/// empty).
+pub const BIG_SCREEN_KEY: &str = "";
 /// Past this many tracked keys, full buckets are dropped.
 const PRUNE_AT: usize = 10_000;
+/// Past this many guests tracked in one pocket's share, the ones gone quiet are dropped.
+const SHARE_PRUNE_AT: usize = 256;
 
 #[derive(Default)]
 pub struct Limits {
     actions: Buckets<(String, String)>,
-    pockets: Buckets<String>,
+    pockets: Mutex<HashMap<String, PocketShare>>,
     hosts: Buckets<String>,
     signins: Buckets<IpAddr>,
     photos: Buckets<(String, String)>,
@@ -68,16 +84,67 @@ impl Limits {
         self.actions.take((code.to_string(), player.to_string()), ACTIONS_PER_SEC, ACTIONS_PER_SEC, now)
     }
 
-    /// One guest action into made pocket `code`; `false` past the burst of 120 until the bucket
-    /// refills at 60 a second. Checked after the per-guest [`Self::action`]. The host never takes
-    /// from it ([`Self::host_action`]).
+    /// One action into made pocket `code`'s bucket that no guest key is behind; `false` past the
+    /// burst of 120 until the bucket refills at 60 a second. The server sends every guest and
+    /// big-screen action through [`Self::guest_pocket_action`] instead, which also keeps the fair
+    /// share; this one is for tests that fill or empty the bucket. The host never takes from it
+    /// ([`Self::host_action`]).
     pub fn pocket_action(&self, code: &str) -> bool {
         self.pocket_action_at(code, Instant::now())
     }
 
     /// [`Self::pocket_action`] at a given instant (tests drive the clock).
     pub fn pocket_action_at(&self, code: &str, now: Instant) -> bool {
-        self.pockets.take(code.to_string(), POCKET_ACTIONS_BURST, POCKET_ACTIONS_PER_SEC, now)
+        self.pocket_take(code, None, now)
+    }
+
+    /// One action by guest `key` (a player id, or [`BIG_SCREEN_KEY`]) into made pocket `code`'s
+    /// bucket. Checked after the per-guest [`Self::action`]. `false` when the bucket is out, and
+    /// also, while it is low ([`SHARE_LOW`]), when this guest's recent rate is above its fair
+    /// share (made-guest-share), so a few busy guests can't lock the others out.
+    pub fn guest_pocket_action(&self, code: &str, key: &str) -> bool {
+        self.guest_pocket_action_at(code, key, Instant::now())
+    }
+
+    /// [`Self::guest_pocket_action`] at a given instant (tests drive the clock).
+    pub fn guest_pocket_action_at(&self, code: &str, key: &str, now: Instant) -> bool {
+        self.pocket_take(code, Some(key), now)
+    }
+
+    fn pocket_take(&self, code: &str, key: Option<&str>, now: Instant) -> bool {
+        let mut map = self.pockets.lock().unwrap_or_else(|e| e.into_inner());
+        if map.len() > PRUNE_AT {
+            // A pocket whose bucket is full again has no share to keep
+            map.retain(|_, p| p.bucket.tokens + now.duration_since(p.bucket.at).as_secs_f64() * POCKET_ACTIONS_PER_SEC < POCKET_ACTIONS_BURST);
+        }
+        let p = map.entry(code.to_string()).or_insert_with(|| PocketShare { bucket: Bucket { tokens: POCKET_ACTIONS_BURST, at: now }, guests: HashMap::new() });
+        p.bucket.tokens = (p.bucket.tokens + now.duration_since(p.bucket.at).as_secs_f64() * POCKET_ACTIONS_PER_SEC).min(POCKET_ACTIONS_BURST);
+        p.bucket.at = now;
+        let low = p.bucket.tokens < SHARE_LOW;
+        let mut recent = None;
+        if let Some(key) = key {
+            if low || p.guests.len() > SHARE_PRUNE_AT {
+                // Only guests active in the last few seconds count toward the fair share
+                p.guests.retain(|k, r| k == key || now.duration_since(r.at).as_secs_f64() < SHARE_ACTIVE_SECS);
+            }
+            let active = p.guests.len() + usize::from(!p.guests.contains_key(key));
+            let r = p.guests.entry(key.to_string()).or_insert(Recent { score: 0.0, at: now });
+            r.score *= (-now.duration_since(r.at).as_secs_f64() / SHARE_FADE_SECS).exp();
+            r.at = now;
+            if low && r.score / SHARE_FADE_SECS > POCKET_ACTIONS_PER_SEC / active as f64 {
+                return false;
+            }
+            recent = Some(r);
+        }
+        if p.bucket.tokens >= 1.0 {
+            p.bucket.tokens -= 1.0;
+            if let Some(r) = recent {
+                r.score += 1.0;
+            }
+            true
+        } else {
+            false
+        }
     }
 
     /// One host action into made pocket `code`, in the host's own lane; `false` past the burst
@@ -166,6 +233,19 @@ impl TakeLimit {
 
 struct Bucket {
     tokens: f64,
+    at: Instant,
+}
+
+/// One made pocket's guest bucket, and each active guest's recent rate in it (made-guest-share).
+struct PocketShare {
+    bucket: Bucket,
+    guests: HashMap<String, Recent>,
+}
+
+/// A guest's accepted actions, fading by [`SHARE_FADE_SECS`] since `at` (its last try): its
+/// recent rate is `score / SHARE_FADE_SECS`.
+struct Recent {
+    score: f64,
     at: Instant,
 }
 
