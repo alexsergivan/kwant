@@ -29,6 +29,7 @@ function Segmented<T extends string | number>({
   value,
   options,
   onPick,
+  repick = false,
 }: {
   name: string;
   label: string;
@@ -36,6 +37,8 @@ function Segmented<T extends string | number>({
   value: T;
   options: Array<{ value: T; label: string }>;
   onPick: (v: T) => void;
+  /** Also call onPick when the already-checked option is clicked (a radio fires no change then). Theme only. */
+  repick?: boolean;
 }) {
   return (
     <div className="flex flex-wrap items-center gap-3 p-3" data-setting-row>
@@ -64,7 +67,14 @@ function Segmented<T extends string | number>({
                 on ? 'bg-overlay text-ink font-medium ring-1 ring-hairline-strong shadow-card' : 'text-muted hover:text-ink'
               }`}
             >
-              <input type="radio" name={name} className="sr-only" checked={on} onChange={() => onPick(o.value)} />
+              <input
+                type="radio"
+                name={name}
+                className="sr-only"
+                checked={on}
+                onChange={() => onPick(o.value)}
+                onClick={repick && on ? () => onPick(o.value) : undefined}
+              />
               {o.label}
             </label>
           );
@@ -123,6 +133,8 @@ export function AppearanceSettings({ legendClass, topClass = '' }: { legendClass
   useEffect(() => onAppearance(setA), []);
   const env = useEnv();
   const set = (patch: Partial<Appearance>) => saveAppearance({ ...a, ...patch });
+  // theme-repick-ends-override: a Theme pick always ends this tab's ?theme= override, even of the theme already saved.
+  const pickTheme = (v: ThemeChoice) => saveAppearance({ ...a, theme: v }, { themePicked: true });
   const canLight = lightReady();
   const themes: Array<{ value: ThemeChoice; label: string }> = canLight
     ? [
@@ -145,7 +157,7 @@ export function AppearanceSettings({ legendClass, topClass = '' }: { legendClass
         <span>Appearance</span>
       </legend>
       <div className="rounded-xl border border-hairline bg-raised divide-y divide-hairline" data-appearance-card>
-        <Segmented name="kw-theme" label="Theme" hint={themeHint} value={theme} options={themes} onPick={(v) => set({ theme: v })} />
+        <Segmented name="kw-theme" label="Theme" hint={themeHint} value={theme} options={themes} onPick={pickTheme} repick />
         <Segmented
           name="kw-text-size"
           label="Text size"
