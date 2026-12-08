@@ -151,7 +151,7 @@ export function WorkingMonitor<K extends MonitorBot>({ rows, onOpen, onStop, now
         aria-label={`${monitorPillLabel(n)}: ${names}. View what's running`}
         title={`Running now: ${names}`}
         data-monitor-pill={n}
-        className={`inline-flex h-8 items-center gap-1.5 rounded-full border pl-1 pr-2.5 text-meta font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400 ${
+        className={`relative inline-flex h-8 items-center gap-1.5 rounded-full border after:absolute after:inset-x-0 after:-inset-y-1.5 after:content-[''] after:min-h-11 pl-1 pr-2.5 text-meta font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400 ${
           open ? 'border-sky-300/50 bg-sky-400/20 text-sky-100' : 'border-sky-300/30 bg-sky-400/10 text-sky-200 hover:bg-sky-400/15 hover:text-sky-100'
         }`}
       >
@@ -164,7 +164,7 @@ export function WorkingMonitor<K extends MonitorBot>({ rows, onOpen, onStop, now
         </span>
         <span className="whitespace-nowrap">
           {monitorPillLabel(n)}
-          <span className="text-sky-300/80"> · View</span>
+          <span className="text-sky-300/80 [@media(max-width:767px)]:hidden"> · View</span>
         </span>
         <ChevronDown size={12} aria-hidden="true" className={`transition-transform motion-reduce:transition-none ${open ? 'rotate-180' : ''}`} />
       </button>
