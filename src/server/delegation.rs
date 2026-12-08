@@ -1972,6 +1972,86 @@ pub async fn list_threads(State(state): State<AppState>, Path(kwant_id): Path<St
     Json(out).into_response()
 }
 
+/// The title a conversation the person starts with "New" gets until its first message names it
+/// ([`title_from_first_message`], thread-names-itself, 0.11.1).
+pub const DEFAULT_THREAD_TITLE: &str = "New conversation";
+/// The longest title [`title_from_first_message`] makes, "…" included.
+pub const FIRST_MESSAGE_TITLE_CHARS: usize = 60;
+
+/// A conversation's title from the person's first message, with no model call: the first line
+/// with words left once leading @mentions and markdown marks (`#`, `>`, a list bullet or number)
+/// are dropped, whitespace collapsed, at most [`FIRST_MESSAGE_TITLE_CHARS`] characters (not
+/// bytes), cut between words when it can be, with "…" when anything was cut. `None` when no line
+/// has words (only files, a mention or blanks): the title stays the default and the next message
+/// tries again.
+pub(crate) fn title_from_first_message(text: &str) -> Option<String> {
+    let line = text.lines().map(strip_line_marks).find(|l| !l.is_empty())?;
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let whole = words.join(" ");
+    if whole.chars().count() <= FIRST_MESSAGE_TITLE_CHARS {
+        return Some(whole);
+    }
+    let room = FIRST_MESSAGE_TITLE_CHARS - 1;
+    let mut cut = String::new();
+    for w in &words {
+        let len = cut.chars().count() + usize::from(!cut.is_empty()) + w.chars().count();
+        if len > room {
+            break;
+        }
+        if !cut.is_empty() {
+            cut.push(' ');
+        }
+        cut.push_str(w);
+    }
+    if cut.is_empty() {
+        // One word longer than the room (a link, a long name): cut inside it
+        cut = whole.chars().take(room).collect();
+    }
+    let tidy = cut.trim_end_matches([',', ';', ':', '-', '–', '—', '(']).trim_end();
+    if !tidy.is_empty() {
+        cut = tidy.to_string();
+    }
+    cut.push('…');
+    Some(cut)
+}
+
+/// One line without what only marks it up: a code fence, then any mix of leading @mentions,
+/// `#`/`>` runs and list bullets (`-`, `*`, `+`, `1.`, `1)`).
+fn strip_line_marks(line: &str) -> &str {
+    let mut rest = line.trim();
+    if rest.starts_with("```") || rest.starts_with("~~~") {
+        return "";
+    }
+    loop {
+        let before = rest;
+        if let Some(after) = rest.strip_prefix('@') {
+            // A mention: drop the handle (to the next space)
+            rest = after.split_once(char::is_whitespace).map_or("", |(_, r)| r);
+        } else if rest.starts_with(['#', '>']) {
+            rest = rest.trim_start_matches(['#', '>']);
+        } else if let Some(after) = rest.strip_prefix(['-', '*', '+', '•']) {
+            // A bullet only when a space or nothing follows ("-5 degrees" and "**bold**" stay)
+            if after.is_empty() || after.starts_with(char::is_whitespace) {
+                rest = after;
+            }
+        } else {
+            let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+            if digits > 0 && digits <= 3 {
+                let after = &rest[digits..];
+                if let Some(r) = after.strip_prefix(['.', ')']) {
+                    if r.is_empty() || r.starts_with(char::is_whitespace) {
+                        rest = r;
+                    }
+                }
+            }
+        }
+        rest = rest.trim_start();
+        if rest == before {
+            return rest;
+        }
+    }
+}
+
 #[derive(Deserialize, Default)]
 pub struct NewThreadPayload {
     pub title: Option<String>,
@@ -1987,7 +2067,7 @@ pub async fn create_thread(
         Ok(None) => return error(StatusCode::NOT_FOUND, "bot not found"),
         Err(_) => return internal(),
     }
-    let title = body.and_then(|b| b.0.title).filter(|t| !t.trim().is_empty()).unwrap_or_else(|| "New conversation".into());
+    let title = body.and_then(|b| b.0.title).filter(|t| !t.trim().is_empty()).unwrap_or_else(|| DEFAULT_THREAD_TITLE.into());
     match state.db.create_thread(&kwant_id, &title, "chat", None, "user").await {
         Ok(t) => {
             emit_thread(&state, &t);
@@ -2492,5 +2572,85 @@ mod post_retry_tests {
         assert_eq!(saved.map(|m| m.id), Some(id.clone()));
         assert_eq!(tries.load(Ordering::SeqCst), 2);
         assert_eq!(cards(&db).await, 1);
+    }
+}
+
+#[cfg(test)]
+mod first_message_title_tests {
+    use super::{title_from_first_message as title, FIRST_MESSAGE_TITLE_CHARS as MAX};
+
+    #[test]
+    fn a_short_sentence_is_the_title_as_written() {
+        assert_eq!(title("Plan the spring sale for tents and stoves").as_deref(), Some("Plan the spring sale for tents and stoves"));
+        assert_eq!(title("  what's   on\tmy calendar today?  ").as_deref(), Some("what's on my calendar today?"));
+    }
+
+    #[test]
+    fn a_long_sentence_is_cut_between_words_with_an_ellipsis() {
+        let t = title("Compare the three caterers we shortlisted for the March offsite and tell me which one fits the budget").unwrap();
+        assert_eq!(t, "Compare the three caterers we shortlisted for the March…");
+        assert!(t.chars().count() <= MAX, "{t}");
+        // Exactly the limit is kept whole; one more character is cut
+        let sixty = "a".repeat(55) + " bcde";
+        assert_eq!(title(&sixty).as_deref(), Some(sixty.as_str()));
+        assert_eq!(title(&format!("{sixty}f")).unwrap(), "a".repeat(55) + "…");
+        // A cut doesn't end on a comma before the ellipsis
+        let t = title("Write the newsletter intro, then the three product blurbs, then the subject line").unwrap();
+        assert_eq!(t, "Write the newsletter intro, then the three product blurbs…");
+    }
+
+    #[test]
+    fn one_word_longer_than_the_limit_is_cut_inside_it() {
+        let url = format!("https://example.com/{}", "x".repeat(80));
+        let t = title(&url).unwrap();
+        assert_eq!(t.chars().count(), MAX);
+        assert!(t.starts_with("https://example.com/xx") && t.ends_with('…'), "{t}");
+    }
+
+    #[test]
+    fn only_the_first_line_with_words_counts() {
+        assert_eq!(title("Fix the checkout bug\nIt happens on Safari only.\nSee the screenshot").as_deref(), Some("Fix the checkout bug"));
+        assert_eq!(title("\n\n   \nSecond line wins\nthird").as_deref(), Some("Second line wins"));
+        assert_eq!(title("@ShopHelper\nCheck the stock levels").as_deref(), Some("Check the stock levels"));
+        assert_eq!(title("```\nlet x = 1;\n```").as_deref(), Some("let x = 1;"));
+    }
+
+    #[test]
+    fn leading_mentions_and_markdown_marks_are_dropped() {
+        assert_eq!(title("@ShopHelper find me three suppliers").as_deref(), Some("find me three suppliers"));
+        assert_eq!(title("@Ada @Lin review this").as_deref(), Some("review this"));
+        assert_eq!(title("# Launch plan").as_deref(), Some("Launch plan"));
+        assert_eq!(title("### > quoted heading").as_deref(), Some("quoted heading"));
+        assert_eq!(title("> @Bot - 1. first step").as_deref(), Some("first step"));
+        assert_eq!(title("- buy stoves").as_deref(), Some("buy stoves"));
+        assert_eq!(title("* buy tents").as_deref(), Some("buy tents"));
+        assert_eq!(title("2) call the venue").as_deref(), Some("call the venue"));
+        // Not marks: a number, a minus, bold, a mention mid-sentence
+        assert_eq!(title("2024 sales plan").as_deref(), Some("2024 sales plan"));
+        assert_eq!(title("3.5% off for members").as_deref(), Some("3.5% off for members"));
+        assert_eq!(title("-5 degrees tonight?").as_deref(), Some("-5 degrees tonight?"));
+        assert_eq!(title("**Urgent** refund for order 1182").as_deref(), Some("**Urgent** refund for order 1182"));
+        assert_eq!(title("Ask @Ada about it").as_deref(), Some("Ask @Ada about it"));
+    }
+
+    #[test]
+    fn cyrillic_and_emoji_count_characters_not_bytes() {
+        let ru = "Составь план весенней распродажи палаток и походных плиток для нашего магазина 🏕️🔥";
+        let t = title(ru).unwrap();
+        assert!(t.chars().count() <= MAX, "{t}");
+        assert_eq!(t, "Составь план весенней распродажи палаток и походных плиток…");
+        assert!(t.len() > MAX, "the limit is characters: {} bytes", t.len());
+        let emoji = "🎉".repeat(70);
+        let t = title(&emoji).unwrap();
+        assert_eq!(t.chars().count(), MAX);
+        assert_eq!(t, "🎉".repeat(MAX - 1) + "…");
+        assert_eq!(title("Привет 👋").as_deref(), Some("Привет 👋"));
+    }
+
+    #[test]
+    fn nothing_left_is_none() {
+        for blank in ["", "   ", "\n\t\n", "@ShopHelper", "  @Ada  @Lin ", "#", "> ", "- ", "1.", "```", "@Bot\n\n#\n"] {
+            assert_eq!(title(blank), None, "{blank:?}");
+        }
     }
 }

@@ -201,22 +201,53 @@ async fn denied_call_is_not_run_and_model_is_told() {
 }
 
 #[tokio::test]
-async fn server_crash_mid_call_becomes_a_tool_error() {
+async fn server_crash_mid_call_is_an_error_and_the_next_call_restarts_it() {
     let (url, mock) = start_mock(vec![
         tool_call("c1", "mcp__echo__crash", json!({})),
         tool_call("c2", "mcp__echo__echo", json!({"text": "again"})),
-        answer("server is gone"),
+        answer("server is back"),
     ])
     .await;
     let c = ctx(Arc::new(FixedApprover(true)), 30, 8);
     let start = std::time::Instant::now();
     let (out, _) = run(url, input(Some(c.clone()))).await;
     assert!(start.elapsed() < std::time::Duration::from_secs(10));
-    assert_eq!(out.text, "server is gone");
+    assert_eq!(out.text, "server is back");
     assert!(tool_message(&mock, 1)["content"].as_str().unwrap().contains("failed"));
     let records = c.take_records();
-    assert_eq!(records[0]["status"], "error");
-    assert_eq!(records[1]["status"], "error", "later calls to a dead server fail fast");
+    assert_eq!(records[0]["status"], "error", "a call the server read before it died is not sent again");
+    assert_eq!(records[1]["status"], "ok", "the next call starts the server again: {}", records[1]);
+    assert_eq!(records[1]["result"], "again");
+}
+
+#[tokio::test]
+async fn a_server_that_keeps_crashing_stops_being_restarted_and_fails_fast() {
+    // Every crash call kills the process it reached; c2..c4 each restart it first (3 restarts,
+    // the per-client cap). c5 finds it dead with no restarts left, so even a plain echo fails.
+    // Each crash call has its own arguments: the turn's repeat guard (15c) doesn't send a 4th call
+    // that failed 3 times the same way, and with identical calls c4 never reached the server, so
+    // c5 got the 3rd restart and an answer. The echo server ignores the arguments.
+    let (url, mock) = start_mock(vec![
+        tool_call("c1", "mcp__echo__crash", json!({"try": 1})),
+        tool_call("c2", "mcp__echo__crash", json!({"try": 2})),
+        tool_call("c3", "mcp__echo__crash", json!({"try": 3})),
+        tool_call("c4", "mcp__echo__crash", json!({"try": 4})),
+        tool_call("c5", "mcp__echo__echo", json!({"text": "after the cap"})),
+        answer("server is gone"),
+    ])
+    .await;
+    let c = ctx(Arc::new(FixedApprover(true)), 30, 8);
+    let start = std::time::Instant::now();
+    let (out, _) = run(url, input(Some(c.clone()))).await;
+    assert!(start.elapsed() < std::time::Duration::from_secs(15));
+    assert_eq!(out.text, "server is gone");
+    assert!(tool_message(&mock, 5)["content"].as_str().unwrap().contains("failed"), "{}", tool_message(&mock, 5));
+    let records = c.take_records();
+    assert_eq!(records.len(), 5);
+    for (i, r) in records.iter().enumerate() {
+        assert!(r.get("repeat_stopped").is_none(), "call {} was sent to the server: {r}", i + 1);
+        assert_eq!(r["status"], "error", "call {} after 3 restarts: {r}", i + 1);
+    }
 }
 
 #[tokio::test]
