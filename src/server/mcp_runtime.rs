@@ -30,6 +30,9 @@ use tokio_util::sync::CancellationToken;
 
 /// How long `finish_turn` waits for cancelled in-flight calls to release the turn's servers.
 const CLOSE_GRACE: Duration = Duration::from_secs(10);
+/// How long `finish_turn` spends telling the turn's stdio servers which calls to cancel, so a
+/// server that stopped reading (a full pipe) can't hold up the turn's end.
+const CANCEL_NOTICE_BOUND: Duration = Duration::from_millis(500);
 
 /// How long a tool call waits for the user before its turn stops waiting (the card stays open).
 pub const APPROVAL_TIMEOUT: Duration = Duration::from_secs(mcp::APPROVAL_TIMEOUT_SECS);
@@ -120,6 +123,10 @@ impl PermissionSession {
     async fn close(&self) {
         self.ended.cancel();
         let Some(mut open) = self.gateway.lock().await.take() else { return };
+        // A server that listens for MCP's cancel notice gets to undo a half-done call first
+        if tokio::time::timeout(CANCEL_NOTICE_BOUND, open.cancel_pending("turn ended")).await.is_err() {
+            tracing::warn!(kwant = %self.kwant_name, "MCP servers didn't take the cancel notice in time");
+        }
         // Cancelled calls drop their reference as they unwind
         let deadline = tokio::time::Instant::now() + CLOSE_GRACE;
         loop {
