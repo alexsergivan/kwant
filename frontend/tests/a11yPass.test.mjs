@@ -74,6 +74,8 @@ test('#1817: Edit and Remove on a desktop row are 24×24 (WCAG 2.5.8), the icon 
     assert.ok(c.includes('w-6') && c.includes('h-6'), `24px box: ${b.getAttribute('aria-label')}`);
     assert.ok(!c.includes('p-0.5'), 'no 15px box');
     assert.equal(b.querySelector('svg').getAttribute('width'), '11', 'the icon keeps its size');
+    assert.ok(c.includes('kw-focus'), 'the shared ring');
+    assert.ok(!c.includes('transition-all'), 'the ring never animates in from the browser default');
   }
 });
 
