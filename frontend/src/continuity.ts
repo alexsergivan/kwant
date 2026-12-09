@@ -171,7 +171,7 @@ export interface RoutineRun {
   message_id: string | null;
   /** routine-answered-later: the run ended waiting on a question the person answered later (absent on older servers). */
   answered_later?: boolean;
-  /** keep-working P0: why a run was late or skipped ("Ran late: kwant wasn't running at 9:00 …"); absent on older servers. */
+  /** Why the run was late or skipped, in the person's words, e.g. "Ran late: kwant wasn't running at 9:00 (…)." (absent on older servers). */
   note?: string | null;
 }
 
