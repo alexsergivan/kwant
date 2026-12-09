@@ -1139,3 +1139,81 @@ async fn a_fifth_socket_for_one_guest_is_refused_and_closing_one_frees_its_place
     }
     assert_eq!(t.state.pocket.sockets.open(&code, "").0, 0, "every place is free once all close");
 }
+
+/// tg-mini-app: `pocket_telegram_bot` (off by default) names the box's Telegram bot in `/info` and lets
+/// Telegram's web client frame guest pages: `frame-ancestors https://web.telegram.org` and no
+/// X-Frame-Options, with the rest of the CSP byte for byte. Off, every header is today's; the owner
+/// app never changes; a value that isn't a bot username is refused with a sentence.
+#[tokio::test]
+async fn a_telegram_bot_lets_telegram_web_frame_guest_pages_and_nothing_else() {
+    let t = setup(true).await;
+    let (code, _) = make(&t, json!({ "title": "Santa" })).await;
+    let local = Req { peer: Some(LOCAL), ..Default::default() };
+    let pages = [format!("/p/{code}"), "/p/zzzzzz".to_string()];
+    let info = format!("/api/pocket/{code}/info");
+    async fn owner_headers(t: &T) -> HeaderMap {
+        let mut h = send(&t.main, "GET", "/", None, &Req { peer: Some(LOCAL), ..Default::default() }).await.headers;
+        h.remove("date");
+        h
+    }
+    fn csp(r: &Res) -> Vec<String> {
+        r.headers.get_all("content-security-policy").iter().map(|v| v.to_str().unwrap().to_string()).collect()
+    }
+    async fn off_checks(t: &T, pages: &[String], info: &str, label: &str) {
+        for path in pages.iter().map(String::as_str).chain([info]) {
+            let r = send(&t.guest, "GET", path, None, &Req::default()).await;
+            assert_eq!(csp(&r), vec![guest::CSP.to_string()], "{label} {path}");
+            assert_eq!(r.headers.get_all("x-frame-options").iter().collect::<Vec<_>>(), vec!["DENY"], "{label} {path}");
+        }
+        let r = send(&t.guest, "GET", info, None, &Req::default()).await;
+        assert!(r.body.get("telegram").is_none(), "{label}: {}", r.body);
+    }
+    assert_eq!(guest::CSP_TELEGRAM, guest::CSP.replace("frame-ancestors 'none'", "frame-ancestors https://web.telegram.org"), "only frame-ancestors differs");
+
+    // Off (the default): today's headers everywhere, no `telegram` in /info
+    assert_eq!(send(&t.main, "GET", "/api/settings", None, &local).await.body["pocket_telegram_bot"], "off");
+    let owner_off = owner_headers(&t).await;
+    off_checks(&t, &pages, &info, "default").await;
+
+    // A value that isn't a bot username is refused with its sentence, and nothing is stored
+    let long = format!("{}Bot", "a".repeat(30));
+    for bad in ["kwantSanta", "@x", "Bot", "1kwantSantaBot", "_kwantSantaBot", "kwant-SantaBot", "kwant SantaBot", "kwantSantaBOT", long.as_str(), "https://t.me/kwantSantaBot", "on", "@"] {
+        let r = send(&t.main, "POST", "/api/settings", Some(json!({ "pocket_telegram_bot": bad })), &local).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{bad}");
+        let e = r.body["error"].as_str().unwrap();
+        assert!(e.starts_with("pocket_telegram_bot must be off or a Telegram bot username like kwantSantaBot") && e.ends_with(bad.trim()), "{bad}: {e}");
+    }
+    assert_eq!(t.state.db.get_setting(pocket::TELEGRAM_BOT_SETTING).await.unwrap(), None);
+    for (good, stored) in [("abcbot", "abcbot"), (" @kwant_2Bot ", "kwant_2Bot"), (&format!("{}Bot", "a".repeat(29)) as &str, &format!("{}Bot", "a".repeat(29)) as &str)] {
+        assert_eq!(pocket::telegram_bot_setting_value(good).as_deref(), Ok(stored), "{good}");
+    }
+    // A bad value written past the API (by hand) reads as off
+    t.state.db.set_setting(pocket::TELEGRAM_BOT_SETTING, "not a bot").await.unwrap();
+    off_checks(&t, &pages, &info, "bad stored value").await;
+
+    // On: guest pages may be framed by web.telegram.org only; JSON keeps today's headers
+    let r = send(&t.main, "POST", "/api/settings", Some(json!({ "pocket_telegram_bot": "@kwantSantaBot" })), &local).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(t.state.db.get_setting(pocket::TELEGRAM_BOT_SETTING).await.unwrap().as_deref(), Some("kwantSantaBot"));
+    assert_eq!(send(&t.main, "GET", "/api/settings", None, &local).await.body["pocket_telegram_bot"], "kwantSantaBot");
+    for path in &pages {
+        let r = send(&t.guest, "GET", path, None, &Req::default()).await;
+        assert_eq!(r.headers["content-type"], "text/html; charset=utf-8", "{path}");
+        assert_eq!(csp(&r), vec![guest::CSP_TELEGRAM.to_string()], "{path}");
+        assert!(r.headers.get("x-frame-options").is_none(), "{path}");
+        assert_eq!(r.headers["x-content-type-options"], "nosniff", "{path}");
+        assert_eq!(r.headers["referrer-policy"], "no-referrer", "{path}");
+    }
+    let r = send(&t.guest, "GET", &info, None, &Req::default()).await;
+    assert_eq!(r.body["telegram"], json!({ "bot": "kwantSantaBot" }), "{}", r.body);
+    assert_eq!(csp(&r), vec![guest::CSP.to_string()]);
+    assert_eq!(r.headers["x-frame-options"], "DENY");
+    assert_eq!(owner_headers(&t).await, owner_off, "the owner app's headers don't change");
+
+    // Off again: today's headers once more
+    let r = send(&t.main, "POST", "/api/settings", Some(json!({ "pocket_telegram_bot": "OFF" })), &local).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(t.state.db.get_setting(pocket::TELEGRAM_BOT_SETTING).await.unwrap().as_deref(), Some("off"));
+    off_checks(&t, &pages, &info, "off again").await;
+    assert_eq!(owner_headers(&t).await, owner_off);
+}

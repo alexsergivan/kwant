@@ -73,6 +73,12 @@ pub const MAKE_SETTING: &str = "pocket_make";
 pub const MADE_WITH_SETTING: &str = "pocket_made_with";
 pub const MADE_WITH_TEXT: &str = "Set up by a kwant bot from one message";
 pub const MADE_WITH_URL: &str = "https://kwant.si";
+/// tg-mini-app: the Telegram bot whose Mini App opens the guest pages (`telegram` in `/info`, and
+/// `frame-ancestors https://web.telegram.org` on guest pages). A bot username without the @, or
+/// `off` (the default); anything else is off.
+pub const TELEGRAM_BOT_SETTING: &str = "pocket_telegram_bot";
+/// The only site that may frame a guest page while [`TELEGRAM_BOT_SETTING`] is set.
+pub const TELEGRAM_WEB_ORIGIN: &str = "https://web.telegram.org";
 /// The version every guest response names (`"api": "pocket/1"`).
 pub const API_VERSION: &str = "pocket/1";
 /// Wrong PIN tries before a 10-minute wait.
@@ -234,6 +240,41 @@ pub async fn made_with_on(db: &Database) -> bool {
 /// on: `{text, url}`; `None` while it's off.
 pub async fn made_with(db: &Database) -> Option<Value> {
     made_with_on(db).await.then(|| json!({ "text": MADE_WITH_TEXT, "url": MADE_WITH_URL }))
+}
+
+/// tg-mini-app: a Telegram bot username as Telegram allows it: 5-32 characters, a letter first,
+/// then letters, digits and `_`, ending in `bot` (`^[A-Za-z][A-Za-z0-9_]{1,28}[Bb]ot$`).
+fn telegram_bot_name(name: &str) -> bool {
+    let b = name.as_bytes();
+    (5..=32).contains(&b.len())
+        && b[0].is_ascii_alphabetic()
+        && b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_')
+        && matches!(&b[b.len() - 3..], b"bot" | b"Bot")
+}
+
+/// tg-mini-app: what `pocket_telegram_bot` may be set to: `off` (or empty), or a Telegram bot
+/// username, with or without a leading @ (stored without it).
+pub fn telegram_bot_setting_value(raw: &str) -> Result<String, String> {
+    let t = raw.trim();
+    if t.is_empty() || t.eq_ignore_ascii_case("off") {
+        return Ok("off".into());
+    }
+    let name = t.strip_prefix('@').unwrap_or(t);
+    if telegram_bot_name(name) {
+        Ok(name.to_string())
+    } else {
+        let shown: String = t.chars().take(60).collect();
+        Err(format!("pocket_telegram_bot must be off or a Telegram bot username like kwantSantaBot (5-32 letters, digits or _, ending in bot), not {shown}"))
+    }
+}
+
+/// tg-mini-app: the Telegram bot while `pocket_telegram_bot` names one. Missing, unreadable, `off`
+/// or anything that isn't a bot username is off (`None`).
+pub async fn telegram_bot(db: &Database) -> Option<String> {
+    match db.get_setting(TELEGRAM_BOT_SETTING).await {
+        Ok(Some(v)) if telegram_bot_name(v.trim()) => Some(v.trim().to_string()),
+        _ => None,
+    }
 }
 
 /// The switch as stored now: a missing setting is [`DEFAULT`] (`on`), an unreadable one is off;
