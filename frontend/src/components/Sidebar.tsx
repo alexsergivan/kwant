@@ -438,7 +438,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
     if (memberMenu || !r) return;
     memberReturn.current = null;
     const box = asideRef.current;
-    (box?.querySelector<HTMLElement>(`[data-member-opener="${r.team}:${r.kwant}"]`) ?? box?.querySelector<HTMLElement>(`[data-bot-row="${r.kwant}"] button`))?.focus();
+    // A removable member has two openers (the hover ✕ and the touch-tablet ⋯); only one is rendered,
+    // and focusing a display:none one is a silent no-op, so take the first one with a box.
+    const opener = [...(box?.querySelectorAll<HTMLElement>(`[data-member-opener="${r.team}:${r.kwant}"]`) ?? [])].find((e) => e.getClientRects().length);
+    (opener ?? box?.querySelector<HTMLElement>(`[data-bot-row="${r.kwant}"] button`))?.focus();
   }, [memberMenu]);
   const closeSwitcher = useCallback(() => setSwitcherOpen(false), []);
   const showChats = section !== 'bots';
@@ -984,7 +987,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               }}
               // WCAG 2.2 target-size (axe): a 24x24 box (p-1.5 around 12px), -m-0.5 hands the extra back so the row
               // keeps its spacing; touch phones restate the 44px icon-button rule, as on the chevron
-              className="kw-focus relative -m-0.5 p-1.5 hover:text-zinc-100 hover:bg-ink/[0.06] rounded transition-colors motion-reduce:transition-none text-zinc-500 [@media(max-width:767px)_and_(pointer:coarse)]:m-0 [@media(max-width:767px)_and_(pointer:coarse)]:min-w-11 [@media(max-width:767px)_and_(pointer:coarse)]:min-h-11 [@media(max-width:767px)_and_(pointer:coarse)]:inline-flex [@media(max-width:767px)_and_(pointer:coarse)]:items-center [@media(max-width:767px)_and_(pointer:coarse)]:justify-center"
+              className="kw-focus focus-visible:outline-offset-[-2px] relative -m-0.5 p-1.5 hover:text-zinc-100 hover:bg-ink/[0.06] rounded transition-colors motion-reduce:transition-none text-zinc-500 [@media(max-width:767px)_and_(pointer:coarse)]:m-0 [@media(max-width:767px)_and_(pointer:coarse)]:min-w-11 [@media(max-width:767px)_and_(pointer:coarse)]:min-h-11 [@media(max-width:767px)_and_(pointer:coarse)]:inline-flex [@media(max-width:767px)_and_(pointer:coarse)]:items-center [@media(max-width:767px)_and_(pointer:coarse)]:justify-center"
               title={`Team settings for @${t.name}`}
               aria-label={`Team settings for @${t.name}`}
             >
