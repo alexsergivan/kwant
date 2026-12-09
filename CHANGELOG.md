@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## Unreleased
 
 ### Fixed
-- The kwnt Docker image no longer piles up zombie processes until the server answers 500: kwnt was the container's first process and never cleaned up programs left behind by bot tool runs, which slowly filled the container's process limit. tini now runs first in the image, and the shipped Compose, CasaOS and Coolify files turn on Docker's init too (#1733)
+- Dev mode, BMad Method: the epic, story and plan files the Stories and Story plan steps write now carry BMad's own frontmatter, so BMad's `tickets.py` reads the tree instead of refusing it (#1878)
 
 ## [Mac 0.12.1] - 2026-12-08
 
