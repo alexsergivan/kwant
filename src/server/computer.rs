@@ -29,14 +29,9 @@ pub async fn apply_mode(state: &AppState) -> ComputerMode {
     if state.browser_service.mode() != mode {
         let mut controllers = state.browser_controllers.lock().await;
         if state.browser_service.set_mode(mode).await {
-            for team_id in controllers.drain().map(|(id, _)| super::browser_pages::page_team(&id).to_string()).collect::<std::collections::BTreeSet<_>>() {
-                let _ = state.event_sender.send(RuntimeEvent::SandboxStatusChanged {
-                    team_id,
-                    container_name: "browser-service".into(),
-                    is_running: false,
-                    down_since: state.browser_service.down_since().map(super::away::rfc3339),
-                });
-            }
+            // the old browser's outage is forgotten (F3): teams that heard "down" hear it is over
+            let teams: Vec<String> = controllers.drain().map(|(id, _)| super::browser_pages::page_team(&id).to_string()).collect();
+            super::browser_down::say_switched(state, teams);
         }
     }
     mode
@@ -233,14 +228,10 @@ static WINDOW_SWITCHES: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomic
 async fn switch_window(state: &AppState, visible: bool) -> Result<(), crate::sandbox::browser::BrowserError> {
     let mut controllers = state.browser_controllers.lock().await;
     state.browser_service.set_local_window(visible).await?;
-    for team_id in controllers.drain().map(|(id, _)| super::browser_pages::page_team(&id).to_string()).collect::<std::collections::BTreeSet<_>>() {
-        let _ = state.event_sender.send(RuntimeEvent::SandboxStatusChanged {
-            team_id,
-            container_name: "browser-service".into(),
-            is_running: false,
-            down_since: state.browser_service.down_since().map(super::away::rfc3339),
-        });
-    }
+    // Chrome started again in the other form: it answers (F3: no outage stays said)
+    state.browser_service.forget_down();
+    let teams: Vec<String> = controllers.drain().map(|(id, _)| super::browser_pages::page_team(&id).to_string()).collect();
+    super::browser_down::say_switched(state, teams);
     Ok(())
 }
 
