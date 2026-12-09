@@ -85,8 +85,10 @@ async fn exec(state: &AppState, sql: &str, t: DateTime<Utc>, id: &str) {
     pool.close().await;
 }
 
-/// Makes task `id` look like it moved to review at `t`.
+/// Makes task `id` look like it moved to review at `t`. `task_events` is append-only (a trigger),
+/// so this test database drops that trigger first, as mission_watch_test does.
 async fn age_review(state: &AppState, id: &str, t: DateTime<Utc>) {
+    state.db.exec_raw_for_test("DROP TRIGGER IF EXISTS task_events_append_only_update").await.unwrap();
     exec(state, "UPDATE task_events SET created_at = ? WHERE task_id = ?", t, id).await;
     exec(state, "UPDATE tasks SET updated_at = ? WHERE id = ?", t, id).await;
 }
