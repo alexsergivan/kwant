@@ -822,7 +822,18 @@ pub struct CreateRequest {
 }
 
 /// Makes a pocket; returns it and its host key (shown once, kept only as a hash).
-pub async fn create(state: &AppState, mut req: CreateRequest) -> PResult<(Arc<Snapshot>, String)> {
+pub async fn create(state: &AppState, req: CreateRequest) -> PResult<(Arc<Snapshot>, String)> {
+    create_as(state, req, false).await
+}
+
+/// pa12 DS8 (made-draft-flood): [`create`] for the browser check's throwaway made pocket. The spec
+/// is checked like any other, then stored with [`made::CHECK_RUN`] set, so the pocket is marked
+/// from its first moment and never shows in the person's list.
+pub(crate) async fn create_check_pocket(state: &AppState, req: CreateRequest) -> PResult<(Arc<Snapshot>, String)> {
+    create_as(state, req, true).await
+}
+
+async fn create_as(state: &AppState, mut req: CreateRequest, check_run: bool) -> PResult<(Arc<Snapshot>, String)> {
     let kit = kits::kit(&req.kit).ok_or_else(|| PocketError::new(StatusCode::BAD_REQUEST, "unknown_kit", format!("There's no kit called {:?}.", req.kit)))?;
     if kit.answer_bot() {
         fill_answer_bot(state, &mut req).await?;
@@ -844,6 +855,8 @@ pub async fn create(state: &AppState, mut req: CreateRequest) -> PResult<(Arc<Sn
         desk::check_spec_slots(&req.spec).map_err(kit_refusal)?;
     }
     kit.validate_spec(&req.spec).map_err(|m| PocketError::new(StatusCode::BAD_REQUEST, "bad_spec", m))?;
+    // made-draft-flood: the marker goes in after the validator, which refuses it from anyone else
+    let spec_text = if check_run && kit.id() == kits::MADE_ID { made::mark_check_run(&spec_text) } else { spec_text };
     if let (Some(o), Some(c)) = (req.opens_at, req.closes_at) {
         if c <= o {
             return Err(PocketError::new(StatusCode::BAD_REQUEST, "bad_times", "closes_at must be after opens_at."));
@@ -1442,12 +1455,15 @@ async fn act_in(state: &AppState, code: &str, actor: &Viewer, name: &str, body: 
     let kit = s.kit().ok_or_else(PocketError::not_found)?;
     // pa12 L6: a made pocket's guests also take from one bucket together, after each guest's own.
     // made-host-lane (DS1): the host (its page, its link, the person's card) has a lane of its
-    // own, so 60 busy guests never take the host's Lock, Reveal or Next away. Same answer as the
-    // per-guest limit either way. Other kits keep only the per-guest one.
+    // own, so 60 busy guests never take the host's Lock, Reveal or Next away. made-guest-share
+    // (DS2): while the guests' bucket is low, a guest above its fair share of it waits, so a few
+    // busy guests never lock the light ones out. Same answer as the per-guest limit either way.
+    // Other kits keep only the per-guest one.
     if kit.id() == kits::MADE_ID {
         let ok = match actor {
             Viewer::Host => host_lane == HostLane::Skipped || state.pocket.limits.host_action(code),
-            Viewer::Guest(_) | Viewer::BigScreen => state.pocket.limits.pocket_action(code),
+            Viewer::Guest(id) => state.pocket.limits.guest_pocket_action(code, id),
+            Viewer::BigScreen => state.pocket.limits.guest_pocket_action(code, limits::BIG_SCREEN_KEY),
         };
         if !ok {
             return Err(PocketError::new(StatusCode::TOO_MANY_REQUESTS, "slow_down", limits::POCKET_BUSY));

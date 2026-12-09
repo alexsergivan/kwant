@@ -517,10 +517,22 @@ fn advance_or_hold(c: &mut Change, method: &Method, now: usize, later: usize) ->
     }
 }
 
+/// What may follow "approve"/"approved" in an answer that still approves, split at , . or !
+/// ("Approved, go ahead.", "approve it, thanks"). Anything else after it is a condition or a change.
+const APPROVE_FILLER: [&str; 6] = ["go ahead", "it", "this", "the plan", "thanks", "thank you"];
+
 /// Whether the person's answer approves: the card's "Approve", or the same words typed in the chat.
+/// "approve"/"approved" approves only with nothing but [`APPROVE_FILLER`] after it, so "approve only
+/// if you add tests" asks for changes and settle() keeps the whole answer as the note.
 fn approves(answer: &str) -> bool {
     let a = without_mentions(answer).trim_start_matches(['✓', '✔', ' ']).trim_end_matches(['.', '!', ' ']).to_lowercase();
-    a.starts_with("approve") || ["yes", "ok", "okay", "go", "go ahead", "lgtm", "looks good"].contains(&a.as_str())
+    if ["yes", "ok", "okay", "go", "go ahead", "lgtm", "looks good"].contains(&a.as_str()) {
+        return true;
+    }
+    let Some(rest) = a.strip_prefix("approved").or_else(|| a.strip_prefix("approve")) else {
+        return false;
+    };
+    rest.split([',', '.', '!']).map(str::trim).all(|part| part.is_empty() || APPROVE_FILLER.contains(&part))
 }
 
 /// The gate's card was answered somewhere other than [`gate`] (on the card, or typed in the chat):
@@ -785,6 +797,19 @@ async fn team_in(state: &AppState, team_id: &str, channel_id: Option<&str>, thre
     let ids = member_ids(&team);
     let members = state.db.bot_titles(&ids).await.unwrap_or_default();
     Some(TeamTurn { team, framework_id: setting.framework_id, stop_mode: setting.stop_mode, context_id, members })
+}
+
+/// #1785: whether the person's message `text` in team `team_id`'s chat `channel_id` starts a new
+/// change there, so its lead should get it: the team walks Framework steps, the chat has no open
+/// change of the team's (a stale one [`before_turn`] ends counts as none), and the words ask for a
+/// change as its caller reads them without a plan. A follow-up inside an open change routes as before.
+pub(super) async fn starts_change(state: &AppState, team_id: &str, channel_id: &str, text: &str) -> bool {
+    use crate::router::delivery::{keyword_plan, Deliverable};
+    if keyword_plan(text, &[]).kind != Deliverable::Change || team_in(state, team_id, Some(channel_id), None).await.is_none() {
+        return false;
+    }
+    let open = state.db.open_framework_change(channel_id).await.ok().flatten().filter(|c| c.team_id == team_id);
+    open.is_none_or(|c| stale(&c))
 }
 
 fn hats_of(method: &Method, c: &Change, members: &[(String, String)]) -> Vec<Hat> {
@@ -1662,10 +1687,36 @@ mod tests {
 
     #[test]
     fn approval_words_and_notes() {
-        for yes in ["Approve", "approve", "✓ Approve", "@TL1 approved!", "yes", "OK.", "looks good", "go ahead"] {
+        for yes in [
+            "Approve",
+            "approve",
+            "✓ Approve",
+            "@TL1 approved!",
+            "yes",
+            "OK.",
+            "looks good",
+            "go ahead",
+            // The chat's own Approve reply (frontend/src/approvalAsk.ts APPROVE_TEXT)
+            "Approved, go ahead.",
+            "approve it",
+            "Approved, thanks",
+            "Approve the plan, thank you!",
+        ] {
             assert!(approves(yes), "{yes}");
         }
         for no in ["Ask for changes", "Use the new API", "no", "not yet, approve it later", "I don't approve"] {
+            assert!(!approves(no), "{no}");
+        }
+        // stage-gate-approve-exact: an approval with a condition or a change after it asks for
+        // changes (settle() keeps the whole answer as the note), so the condition isn't lost.
+        for no in [
+            "approve only if you add tests",
+            "Approve, but rename the table first",
+            "approved, but add tests",
+            "approve it once the tests pass",
+            "Approves",
+            "approve\nand add tests",
+        ] {
             assert!(!approves(no), "{no}");
         }
     }

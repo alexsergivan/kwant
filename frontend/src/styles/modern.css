@@ -1365,3 +1365,8 @@ button.dv-sha { cursor: copy; } button.dv-sha:hover { color: var(--accent); bord
 [data-find-hidden] {
   display: none !important;
 }
+
+/* A dialog root that useEscapeLayer made focusable (tabindex -1) so focus can move into it: no ring, as before. */
+[data-escape-focus]:focus {
+  outline: none;
+}
