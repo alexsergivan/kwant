@@ -75,9 +75,10 @@ export function markHintLearned(store: Pick<Storage, 'setItem'> | null = safeSto
   }
 }
 
-/** The "@ mention · Enter send…" line: never on a touch phone, and only until the first sent message (b). */
-export function hintLineShows(s: { phone: boolean; touch: boolean; learned: boolean }): boolean {
-  return !(s.phone && s.touch) && !s.learned;
+/** The "@ mention · Enter send…" line: never at phone width (#1811: it was cut at 390 px in a narrow mouse window
+ *  too), and only until the first sent message (b). `touch` no longer matters. */
+export function hintLineShows(s: { phone: boolean; touch?: boolean; learned: boolean }): boolean {
+  return !s.phone && !s.learned;
 }
 
 /**
