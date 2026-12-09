@@ -19,6 +19,7 @@ import { editorProps } from '../escape';
 import { LessonLine, missionsApi } from '../missions';
 import { isPhoneLayout } from '../layout';
 import { useAfterRender } from '../focusAfterRender';
+import { MemoryTidyCard } from './MemoryTidyCard';
 
 const smallBtn =
   'inline-flex items-center gap-1 px-2 py-1 rounded-md text-meta font-medium border transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
@@ -316,7 +317,13 @@ export const MemoryPanel: React.FC<{
   onOpenTask?: (taskId: string) => void;
   /** search-notes-and-files: scroll this note into view and highlight it once it has loaded. */
   focusNoteId?: string | null;
-}> = ({ kwantId, kwantName, onOpenTask, focusNoteId = null }) => {
+  /** cb1b memory-tidy-card: the Truth Ledger at a dispute (Mission board on), and Settings at the tidy switch. */
+  onOpenDispute?: (disputeId: string) => void;
+  onOpenTidySetting?: () => void;
+}> = ({ kwantId, kwantName, onOpenTask, focusNoteId: focusFromProps = null, onOpenDispute, onOpenTidySetting }) => {
+  // "Show that note" after a refused Undo scrolls the list like search does; the newest ask wins.
+  const [tidyFocus, setTidyFocus] = useState<{ id: string; seq: number } | null>(null);
+  const focusNoteId = tidyFocus?.id ?? focusFromProps;
   const [memories, setMemories] = useState<Memory[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
@@ -408,11 +415,12 @@ export const MemoryPanel: React.FC<{
   const focusedOnce = useRef<string | null>(null);
   const afterRender = useAfterRender();
   useEffect(() => {
-    if (!focusNoteId || focusedOnce.current === focusNoteId || !memories?.some((m) => m.id === focusNoteId)) return;
-    focusedOnce.current = focusNoteId;
+    const key = tidyFocus ? `${focusNoteId}#${tidyFocus.seq}` : focusNoteId;
+    if (!focusNoteId || focusedOnce.current === key || !memories?.some((m) => m.id === focusNoteId)) return;
+    focusedOnce.current = key;
     const id = focusNoteId;
     afterRender(() => document.querySelector<HTMLElement>(`#memory-list [data-memory-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'center' }));
-  }, [focusNoteId, memories, afterRender]);
+  }, [focusNoteId, tidyFocus, memories, afterRender]);
 
   const full = (memories?.length ?? 0) >= MAX_MEMORIES;
   const canFind = (memories?.length ?? 0) > MEMORY_FIND_FROM;
@@ -426,6 +434,18 @@ export const MemoryPanel: React.FC<{
         {kwantName} reads these at the start of every turn and can add to them itself. Pinned notes always load first; when the
         list gets long, the newest of the rest are shown and {kwantName} can search the others.
       </p>
+
+      <MemoryTidyCard
+        kwantId={kwantId}
+        kwantName={kwantName}
+        notes={memories}
+        onShowNote={(id) => {
+          setQuery('');
+          setTidyFocus((f) => ({ id, seq: (f?.seq ?? 0) + 1 }));
+        }}
+        onOpenDispute={onOpenDispute}
+        onOpenSetting={onOpenTidySetting}
+      />
 
       <form onSubmit={add} {...editorProps(!!draft.trim())} className="space-y-1.5">
         <label htmlFor="memory-new" className="block text-meta font-medium text-zinc-400">

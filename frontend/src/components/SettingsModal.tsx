@@ -276,6 +276,8 @@ interface SettingsData {
   pocket_apps?: string;
   /** Every kit this build has, in order. */
   pocket_kits?: string[];
+  /** cb1b: nightly memory tidy for every bot, `on` or `off`. Missing on older servers. */
+  memory_tidy?: string;
 }
 
 /**
@@ -444,6 +446,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
   const [proactive, setProactive] = useState<ProactiveSettings | null>(null);
   // Idea jar: takes a day per space, 0 = off; null on a server without it (hidden, left out of the save).
   const [ideaCap, setIdeaCap] = useState<number | null>(null);
+  // Nightly memory tidy (cb1, #1772): null on a server without it (hidden, left out of the save).
+  const [memoryTidy, setMemoryTidy] = useState<boolean | null>(null);
   // null: this server has no Mission board, so the switch stays hidden.
   const [missionBoard, setMissionBoard] = useState<boolean | null>(null);
   const [autofix, setAutofix] = useState<AutofixSettings | null>(null);
@@ -531,6 +535,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
             if (cap > 0) rememberIdeaCap(cap);
             setIdeaCap(cap);
           }
+          setMemoryTidy(data.memory_tidy === 'on' ? true : data.memory_tidy === 'off' ? false : null);
           setMissionBoard(parseMissionBoardSetting(data));
           setAutofix(parseAutofixSettings(data));
           setLessons(parseLessonsSetting(data));
@@ -631,6 +636,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
           ...(agentTools !== null ? { agent_tools: agentTools } : {}),
           ...(proactive ?? {}),
           ...(ideaCap !== null ? { idea_jar_daily_cap: ideaCap } : {}),
+          ...(memoryTidy !== null ? { memory_tidy: memoryTidy ? 'on' : 'off' } : {}),
           ...(missionBoard !== null ? { mission_board: missionBoard } : {}),
           ...(autofix !== null ? { autofix: autofix.autofix, recovery_budget_pct: autofix.recovery_budget_pct } : {}),
           ...(lessons !== null ? { lessons } : {}),
@@ -988,6 +994,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
                   </SwitchRow>
                 )}
               </fieldset>
+            )}
+            {memoryTidy !== null && (
+              <div data-setting-row>
+                <SwitchRow
+                  id="memory-tidy"
+                  label="Bots tidy their memory at night"
+                  hint="Once a night, each bot with many notes merges repeats and drops finished one-offs. Notes that disagree come to you in the Truth Ledger. Undo any tidy on the bot’s Memory tab."
+                  checked={memoryTidy}
+                  onToggle={() => setMemoryTidy((v) => !v)}
+                />
+              </div>
             )}
 
             {missionBoard !== null && (
