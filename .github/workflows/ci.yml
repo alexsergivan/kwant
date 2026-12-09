@@ -229,7 +229,10 @@ jobs:
       # measure listed under "blocking" in perf_budget.json fails this step and so the fresh-machine job. A measure that
       # is not blocking (browser_launch_s, until #1266) shows WARN in the summary and does not fail. Debug memory blocks
       # on heap (the *_anon_mb rows) and total RSS only WARNs, because debug file pages track code size (Nov 30,
-      # perf-debug-heap-budget); the perf-release job below still blocks on total RSS.
+      # perf-debug-heap-budget); the perf-release job below still blocks on total RSS. ln5 timing-rows-confirm (Dec 9): a
+      # blocking time row over its limit after the 5 runs is confirmed with 9 more runs (times only) and judged on all
+      # 14 samples, so one noisy burst no longer turns a PR red; memory rows never confirm, and a run without a miss
+      # takes no extra runs (perf_budget.py DEBUG_CONFIRM_RUNS).
       - name: Performance budget
         # 3 memory runs also sync Find a tool's copy of a fake 75,000-entry registry (after_search_rss_mb)
         timeout-minutes: 20
