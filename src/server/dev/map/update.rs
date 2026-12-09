@@ -27,8 +27,7 @@ use crate::server::dev::routes::{coded, guard, internal};
 use crate::server::AppState;
 use axum::extract::{Path as UrlPath, Query, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Response};
-use axum::Json;
+use axum::response::Response;
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{json, Value};
 
@@ -350,7 +349,7 @@ pub async fn undo(State(state): State<AppState>, headers: HeaderMap, UrlPath((id
         let Some(i) = map["updates"].as_array().and_then(|u| u.iter().position(|e| e["id"] == uid.as_str())) else { return gone() };
         let entry = map["updates"][i].clone();
         if entry["undone"] == true {
-            return Json(draw::body(Some(&row))).into_response();
+            return draw::answer(&state, sp, key, StatusCode::OK).await;
         }
         let Some((parts, edges)) = parts_edges(&map) else { return gone() };
         let (new_parts, new_edges) = match revert(&parts, &edges, &change_of(&entry)) {
@@ -374,10 +373,8 @@ pub async fn undo(State(state): State<AppState>, headers: HeaderMap, UrlPath((id
         if let Some(card_id) = entry["card_id"].as_str() {
             mark_card(&state, sp, card_id, &uid, &at).await;
         }
-        return match state.db.project_map(sp, key).await {
-            Ok(r) => Json(draw::body(r.as_ref())).into_response(),
-            Err(e) => internal(e),
-        };
+        // The map as GET shows it, linked folders in (project-map-linked)
+        return draw::answer(&state, sp, key, StatusCode::OK).await;
     }
     coded(StatusCode::CONFLICT, "in_use", "The map kept changing; try again.")
 }
