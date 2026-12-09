@@ -18,14 +18,25 @@
 //! Acceptance lines as `not_checked` are only the fallback for a task with no stored contract.
 //!
 //! `POST /api/away/seen` only moves the marker: every item carries `unread` (newer than the
-//! marker), and the badge counts unread ones as `GET /api/away` does: team jobs carry `unread`
-//! but are not in the badge, so it matches `/api/away`. Since 0.9.5 B, finished and failed items stay
-//! listed for 7 days whether seen or not; review items stay until they are approved, sent back
-//! or rolled back. Done items (finished, failed, to review) and team jobs carry the answer, the
-//! trail and the why ([`super::inbox_done`]).
+//! marker). Since 0.9.5 B, finished and failed items stay listed for 7 days whether seen or not;
+//! review items stay until they are approved, sent back or rolled back. Done items (finished,
+//! failed, to review) and team jobs carry the answer, the trail and the why
+//! ([`super::inbox_done`]).
+//!
+//! needs-you-one-count (the badge said 99+ while the page listed 2):
+//! - R1: `counts.needs_you` is the page's Needs you: the Waiting on you and Failed or stuck rows,
+//!   open questions past the list's cap, and the pre-push cards that need the person
+//!   ([`needs_you`]). `counts.badge` equals it, so every client shows the same number. Seen or
+//!   unseen doesn't change it; the review backlog never counts.
+//! - R3: review items are listed for [`REVIEW_RECENT_DAYS`] days after they moved to review.
+//!   Older ones still To review are counted in `counts.to_review_older` and listed only with
+//!   `?older=1` (each with `older: true`); an older one that waits on the person stays listed.
+//!   Nothing is approved, sent back or deleted.
+//! - R4: a failed hand-off that was dealt with later moves to Finished with `worked_later`
+//!   ([`worked_later_any_run`], [`crate::db::Database::later_finish`]).
 
 use super::inbox_done;
-use super::away::{self, item, last_seen, rfc3339, waiting_approvals, DEFAULT_LOOKBACK_DAYS, MAX_ITEMS, STUCK_AFTER_MINUTES};
+use super::away::{self, item, last_seen, rfc3339, waiting_approvals, MAX_ITEMS, STUCK_AFTER_MINUTES};
 use super::missions::contract::{self, Contract};
 use super::spaces::Scope;
 use super::AppState;
@@ -54,6 +65,8 @@ pub const SEND_BACKS_TO_ASK: i64 = 3;
 pub const BATCH_MIN: usize = 2;
 /// Most review tasks read per call.
 const MAX_REVIEW: i64 = 100;
+/// needs-you-one-count R3: review items are listed this many days after they moved to review.
+pub const REVIEW_RECENT_DAYS: i64 = 14;
 /// The newest pre-push cards read for the ones that need the person.
 const PREPUSH_READ: i64 = 50;
 /// Lines of a check's output shown as its tail.
@@ -202,10 +215,38 @@ pub fn sort_and_batch(mut items: Vec<Value>) -> (Vec<Value>, Vec<Value>) {
     items.into_iter().partition(|i| i["batchable"] != json!(true))
 }
 
-/// The one Inbox badge: today's `unseen.total`, the pre-push cards that need the person, every
-/// open review item listed (groups 1-3, outside the card) and 1 for the Low-risk card.
-pub fn badge(unseen_total: i64, prepush_needs_you: i64, review_listed: i64, has_batch: bool) -> i64 {
-    unseen_total + prepush_needs_you + review_listed + i64::from(has_batch)
+/// needs-you-one-count R1: the one Needs you number (`counts.needs_you`, and `counts.badge` with
+/// it): the Waiting on you and Failed or stuck rows listed, the open questions past the list's
+/// cap ([`MAX_ITEMS`]) and the pre-push cards that need the person. Review items waiting only to
+/// be checked, finished work and the Low-risk card never count, seen or not.
+pub fn needs_you(waiting_rows: i64, failed_rows: i64, unlisted_questions: i64, prepush_needs_you: i64) -> i64 {
+    waiting_rows + failed_rows + unlisted_questions.max(0) + prepush_needs_you
+}
+
+/// needs-you-one-count R4: whether any later finish of the same bot answers failed hand-off
+/// (`status`, error `text`), not only one in its own thread or its own retried board task. Yes
+/// for an interrupted hand-off (a restart cut it off) and for a temporary failure
+/// ([`super::missions::autofix::classify`] says `transient`: a busy browser through kwnt's own
+/// retries, a timeout, a 5xx), unless the busy step may have reached outside
+/// ([`super::busy_retry::Exit::Outward`]: only the person can check whether it went through).
+/// Quota, auth and unknown failures need their own thread or task to finish.
+pub fn worked_later_any_run(status: &str, text: &str) -> bool {
+    if status == "interrupted" {
+        return true;
+    }
+    super::missions::autofix::classify("turn", "error", text) == "transient"
+        && super::busy_retry::gave_up(text) != Some(super::busy_retry::Exit::Outward)
+}
+
+/// The `worked_later` field of a failed hand-off moved to Finished: when and where it was done.
+pub fn worked_later_json(f: &crate::db::away::LaterFinish) -> Value {
+    json!({
+        "at": rfc3339(f.at),
+        "kind": f.kind,
+        "id": f.id,
+        "title": f.title,
+        "link": {"thread_id": f.thread_id, "channel_id": f.channel_id, "direct_kwant_id": f.direct_kwant_id},
+    })
 }
 
 // ---- D1: Juno's TaskVerdict onto Mira's verdict ----
@@ -779,8 +820,7 @@ fn same_pr(row: &DevCardRow, repo: &str, number: u64, url: &str) -> bool {
     facts["links"]["pr"].as_str() == Some(url) || (facts["repo"].as_str().is_some_and(|r| r.eq_ignore_ascii_case(repo)) && facts["pr"].as_u64() == Some(number))
 }
 
-async fn gather(state: &AppState, space: &SpaceId) -> Result<Vec<ReviewInput>, DbError> {
-    let tasks = state.db.list_tasks(space, Some("review"), None, None, MAX_REVIEW).await?;
+async fn gather(state: &AppState, space: &SpaceId, tasks: Vec<Task>) -> Result<Vec<ReviewInput>, DbError> {
     if tasks.is_empty() {
         return Ok(Vec::new());
     }
@@ -852,26 +892,58 @@ pub fn review_waits(latest: Option<&Value>, send_backs: usize) -> bool {
     group_of(&facts) == Some(Group::WaitingOnYou)
 }
 
-/// The space's tasks in review that wait on the person, without building their items: one read
-/// of the tasks, one of their latest verdicts, and each task's events (for its round and
+/// Splits tasks in review into those that wait on the person and the rest, without building
+/// their items: one read of their latest verdicts, and each task's events (for its round and
 /// send-backs).
-async fn reviews_waiting(state: &AppState, space: &SpaceId) -> Result<i64, DbError> {
-    let tasks = state.db.list_tasks(space, Some("review"), None, None, MAX_REVIEW).await?;
+async fn split_waiting(state: &AppState, tasks: Vec<Task>) -> Result<(Vec<Task>, Vec<Task>), DbError> {
     if tasks.is_empty() {
-        return Ok(0);
+        return Ok((Vec::new(), Vec::new()));
     }
     let ids: Vec<String> = tasks.iter().map(|t| t.id.clone()).collect();
     let mut verdicts = state.db.latest_verdicts(&ids).await?;
-    let mut n = 0;
-    for task in &tasks {
+    let (mut waits, mut rest) = (Vec::new(), Vec::new());
+    for task in tasks {
         let events = state.db.task_events(&task.id, 500).await?;
-        let since = review_since(task, &events);
+        let since = review_since(&task, &events);
         let latest = verdicts.remove(&task.id).and_then(|v| current_verdict(&v, since));
-        if review_waits(latest.as_ref(), send_backs(&events).len()) {
-            n += 1;
+        match review_waits(latest.as_ref(), send_backs(&events).len()) {
+            true => waits.push(task),
+            false => rest.push(task),
         }
     }
-    Ok(n)
+    Ok((waits, rest))
+}
+
+/// The space's tasks in review that wait on the person, whatever their age.
+async fn reviews_waiting(state: &AppState, space: &SpaceId) -> Result<i64, DbError> {
+    let tasks = state.db.list_tasks(space, Some("review"), None, None, MAX_REVIEW).await?;
+    Ok(split_waiting(state, tasks).await?.0.len() as i64)
+}
+
+/// needs-you-one-count R3: the review tasks to build items for and how many older ones are
+/// folded away. Recent ones (moved to review in the last [`REVIEW_RECENT_DAYS`] days, at most
+/// [`MAX_REVIEW`]) are always listed. Of the older ones (newest first, at most [`MAX_REVIEW`]
+/// read), those that wait on the person are listed too; the rest are listed only with
+/// `show_older`, and counted either way, with the older ones past the read added unchecked.
+/// Returns (tasks to gather, ids of the older ones that wait only to be checked, older count).
+async fn review_window(
+    state: &AppState,
+    space: &SpaceId,
+    now: DateTime<Utc>,
+    show_older: bool,
+) -> Result<(Vec<Task>, std::collections::HashSet<String>, i64), DbError> {
+    let cutoff = now - Duration::days(REVIEW_RECENT_DAYS);
+    let (mut tasks, _) = state.db.review_tasks_by_age(space, cutoff, false, MAX_REVIEW).await?;
+    let (older, older_total) = state.db.review_tasks_by_age(space, cutoff, true, MAX_REVIEW).await?;
+    let read = older.len() as i64;
+    let (waits, rest) = split_waiting(state, older).await?;
+    let older_count = rest.len() as i64 + (older_total - read).max(0);
+    let older_ids = rest.iter().map(|t| t.id.clone()).collect();
+    tasks.extend(waits);
+    if show_older {
+        tasks.extend(rest);
+    }
+    Ok((tasks, older_ids, older_count))
 }
 
 /// `counts.needs_you` of a space (`GET /api/spaces`): the open things in it that wait on the
@@ -901,18 +973,33 @@ pub async fn needs_you_count(state: &AppState, space: &SpaceId, approvals: usize
 #[derive(Debug, serde::Deserialize)]
 pub struct InboxQuery {
     pub since: Option<String>,
+    /// needs-you-one-count R3: `1` or `true` also lists the review items older than
+    /// [`REVIEW_RECENT_DAYS`] days; `0`, `false` or absent doesn't. Anything else is a 400.
+    pub older: Option<String>,
 }
 
-/// `GET /api/inbox?since=<RFC 3339>&space=`: `since` bounds finished and failed items and team
-/// jobs. It defaults to 7 days ago, and an older one is cut to that ([`inbox_done::done_since`]):
-/// done items stay for 7 days, seen or not. The badge still counts what is newer than the
-/// last-seen marker, as on `GET /api/away`; unread team jobs are not counted.
+/// `?older=`: `Some(show)` for `1`/`true`/`0`/`false` (or empty, absent), `None` for anything else.
+pub fn parse_older(raw: Option<&str>) -> Option<bool> {
+    match raw.map(str::trim).unwrap_or("") {
+        "" | "0" | "false" => Some(false),
+        "1" | "true" => Some(true),
+        _ => None,
+    }
+}
+
+/// `GET /api/inbox?since=<RFC 3339>&older=1&space=`: `since` bounds finished and failed items and
+/// team jobs. It defaults to 7 days ago, and an older one is cut to that
+/// ([`inbox_done::done_since`]): done items stay for 7 days, seen or not. `older=1` also lists
+/// the review items folded into `counts.to_review_older` (R3). The badge is `counts.needs_you`
+/// (R1), not the unseen count.
 pub async fn get(State(state): State<AppState>, Scope(space): Scope, Query(q): Query<InboxQuery>) -> Response {
     let now = Utc::now();
+    let Some(show_older) = parse_older(q.older.as_deref()) else {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "older must be 1 or 0" }))).into_response();
+    };
     let Ok(seen) = last_seen(&state, &space).await else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    let default_since = seen.unwrap_or(now - Duration::days(DEFAULT_LOOKBACK_DAYS));
     let since = match q.since.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         None => inbox_done::done_since(now, None),
         Some(s) => match DateTime::parse_from_rfc3339(s) {
@@ -930,32 +1017,39 @@ pub async fn get(State(state): State<AppState>, Scope(space): Scope, Query(q): Q
         let approvals = waiting_approvals(&state, &space).await?;
         let waiting_count = state.db.away_count_open_questions(&space).await? + approvals.len() as i64;
         waiting.extend(approvals);
+        // Open questions past the list's cap still need the person (R1)
+        let unlisted_questions = waiting_count - waiting.len() as i64;
         let finished = state.db.away_finished(&space, since, MAX_ITEMS).await?;
         let failed = state.db.away_failed(&space, since, stuck_before, MAX_ITEMS).await?;
-        let (unseen_finished, unseen_failed) = state.db.away_counts(&space, default_since, stuck_before).await?;
         let prepush_needs_you = prepush_needs_you(&state.db.prepush_cards(space.as_str(), PREPUSH_READ).await?);
-        let reviews = gather(&state, &space).await?;
+        let (review_tasks, older_ids, to_review_older) = review_window(&state, &space, now, show_older).await?;
+        let reviews = gather(&state, &space, review_tasks).await?;
         let team_jobs = inbox_done::team_jobs(&state, &space, since, seen).await?;
-        // pa4c: pockets whose results were posted, counted like other finished work
+        // pa4c: pockets whose results were posted, listed like other finished work
         let pockets = super::inbox_pockets::items(&state, &space, since, seen).await?;
-        let unseen_pockets = super::inbox_pockets::unread(&state, &space, default_since).await?;
-        // The same sum as `/api/away`'s `unseen.total` (`away::unread_total`): team jobs carry
-        // `unread` in the list but are not counted, so the two badges agree.
-        let unseen = waiting_count + unseen_finished + unseen_failed + unseen_pockets;
-        // The answer, trail and why of each done item
+        // The answer, trail and why of each done item; R4: a failed hand-off dealt with later
+        // moves to Finished with when and where
         let mut done = Vec::with_capacity(finished.len() + failed.len());
         for (row, group) in failed.into_iter().map(|r| (r, Group::FailedOrStuck)).chain(finished.into_iter().map(|r| (r, Group::Finished))) {
             let facts = inbox_done::away_facts(&state, &row.kind, &row.id).await?;
-            done.push((row, group, facts));
+            let worked = match group == Group::FailedOrStuck && row.kind == "delegation" && matches!(row.status.as_str(), "failed" | "interrupted") {
+                true => {
+                    let any_run = worked_later_any_run(&row.status, row.body.as_deref().unwrap_or(""));
+                    state.db.later_finish(&row.id, &row.kwant_id, row.thread_id.as_deref(), row.at, any_run).await?
+                }
+                false => None,
+            };
+            let group = if worked.is_some() { Group::Finished } else { group };
+            done.push((row, group, facts, worked));
         }
         let mut review_facts = Vec::with_capacity(reviews.len());
         for r in &reviews {
             review_facts.push(inbox_done::task_facts(&state, &r.task, &r.kwant_name, r.in_review_since).await?);
         }
-        Ok::<_, DbError>((waiting, done, unseen, prepush_needs_you, reviews, review_facts, team_jobs, pockets))
+        Ok::<_, DbError>((waiting, unlisted_questions, done, prepush_needs_you, reviews, review_facts, older_ids, to_review_older, team_jobs, pockets))
     }
     .await;
-    let Ok((waiting, done, unseen_total, prepush_needs_you, reviews, review_facts, team_jobs, pockets)) = result else {
+    let Ok((waiting, unlisted_questions, done, prepush_needs_you, reviews, review_facts, older_ids, to_review_older, team_jobs, pockets)) = result else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     // What a mission watcher left for the person (P1), listed and counted as on /api/away
@@ -971,7 +1065,6 @@ pub async fn get(State(state): State<AppState>, Scope(space): Scope, Query(q): Q
     };
     // party-card-and-results: an open Photo Wall with photos waiting for the host, one row per wall
     let walls = super::inbox_pockets::wall_needs_you(&state, &space).await.unwrap_or_default();
-    let unseen_total = unseen_total + watch.len() as i64 + stopped.len() as i64 + connections.len() as i64 + desks.len() as i64 + walls.len() as i64;
 
     let mut items: Vec<Value> = Vec::new();
     items.extend(waiting.into_iter().map(|r| away_item(r, Group::WaitingOnYou, seen)));
@@ -993,43 +1086,73 @@ pub async fn get(State(state): State<AppState>, Scope(space): Scope, Query(q): Q
         }
     }
     // done-rows-fold-handoffs: a finished hand-off folded into its team job's row has no row of
-    // its own (a failed or stuck one keeps it). The badge is unchanged, as on /api/away.
+    // its own (a failed or stuck one keeps it, also once it worked later).
     let folded = inbox_done::folded_ids(&team_jobs);
     let mut done_items = Vec::with_capacity(done.len());
-    for (row, group, facts) in done {
+    for (row, group, facts, worked) in done {
         // The row's `source` is `{kind: "delegation", delegation_id: row.id}`
-        if group == Group::Finished && row.kind == "delegation" && folded.contains(&row.id) {
+        if group == Group::Finished && worked.is_none() && row.kind == "delegation" && folded.contains(&row.id) {
             continue;
         }
         let mut v = away_item(row, group, seen);
         let unread = v["unread"].as_bool().unwrap_or(true);
         inbox_done::apply(&mut v, &facts, unread);
+        if let Some(w) = &worked {
+            // Only on a row that worked later, so every other away item stays as /api/away has it
+            v["worked_later"] = worked_later_json(w);
+        }
         done_items.push(v);
     }
     away::annotate(&state, &mut done_items).await;
+    for v in done_items.iter_mut().filter(|v| v.get("worked_later").is_some()) {
+        // R4: done, so no Retry (Mira's design); Dismiss stays
+        v["action"] = Value::Null;
+    }
     items.extend(done_items);
     for (r, facts) in reviews.iter().zip(&review_facts) {
         if let Some((mut v, _)) = review_item(r, seen) {
             inbox_done::apply(&mut v, facts, seen.is_none_or(|s| r.in_review_since > s));
+            mark_older(&mut v, older_ids.contains(&r.task.id));
             items.push(v);
         }
     }
     items.extend(team_jobs);
     items.extend(pockets);
-    Json(response(items, unseen_total, prepush_needs_you, since, seen, now)).into_response()
+    Json(response(items, prepush_needs_you, unlisted_questions, to_review_older, since, seen, now)).into_response()
+}
+
+/// R3: `older` on a review item; an older one is listed only with `?older=1`, never in the
+/// Low-risk card (the card would take it out of the opened Older list).
+pub fn mark_older(v: &mut Value, older: bool) {
+    v["older"] = json!(older);
+    if older {
+        v["batchable"] = json!(false);
+    }
 }
 
 /// The response from the unsorted items: sorted, the Low-risk card taken out, counts and badge.
-pub fn response(items: Vec<Value>, unseen_total: i64, prepush_needs_you: i64, since: DateTime<Utc>, seen: Option<DateTime<Utc>>, now: DateTime<Utc>) -> Value {
+/// `to_review` counts the recent review items only (listed and in the card), the same with or
+/// without `?older=1`; `to_review_older` the older ones; `needs_you` and `badge` R1's number.
+pub fn response(
+    items: Vec<Value>,
+    prepush_needs_you: i64,
+    unlisted_questions: i64,
+    to_review_older: i64,
+    since: DateTime<Utc>,
+    seen: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> Value {
     let (items, batch) = sort_and_batch(items);
-    let in_group = |g: Group| items.iter().filter(|i| Group::of_key(i["group"].as_str().unwrap_or("")) == g).count();
-    let review_listed = items.iter().filter(|i| i["kind"] == json!("review")).count() as i64;
+    let in_group = |g: Group| items.iter().filter(|i| Group::of_key(i["group"].as_str().unwrap_or("")) == g && i["older"] != json!(true)).count();
+    let needs = needs_you(in_group(Group::WaitingOnYou) as i64, in_group(Group::FailedOrStuck) as i64, unlisted_questions, prepush_needs_you);
     let counts = json!({
         "waiting_on_you": in_group(Group::WaitingOnYou),
         "failed_or_stuck": in_group(Group::FailedOrStuck),
         "to_review": in_group(Group::ToReview) + batch.len(),
+        "to_review_older": to_review_older,
         "finished": in_group(Group::Finished),
-        "badge": badge(unseen_total, prepush_needs_you, review_listed, !batch.is_empty()),
+        "needs_you": needs,
+        "badge": needs,
     });
     let batch_json = match batch.is_empty() {
         true => Value::Null,
@@ -1186,22 +1309,26 @@ mod tests {
             it(Group::ToReview, Some("low"), 3, true, "C", "c", true),
         ];
         let now = Utc::now();
-        let r = response(two, 4, 1, now, None, now);
+        let r = response(two, 1, 0, 0, now, None, now);
         assert_eq!(ids(r["items"].as_array().unwrap()), ["b"]);
         assert_eq!(r["batch"], json!({"ids": ["a", "c"], "count": 2}));
         assert_eq!(ids(r["batch_items"].as_array().unwrap()), ["a", "c"]);
         assert_eq!(r["counts"]["to_review"], 3, "the card's items still count as to review");
-        // 4 unseen + 1 pre-push + 1 review row + 1 for the card
-        assert_eq!(r["counts"]["badge"], 7);
+        // needs-you-one-count R1, changed on purpose: was 7 (4 unseen + 1 pre-push + 1 review row
+        // + 1 for the card). Review rows and the card never need the person; the pre-push card does.
+        assert_eq!(r["counts"]["needs_you"], 1);
+        assert_eq!(r["counts"]["badge"], 1);
     }
 
     #[test]
     fn badge_arithmetic() {
-        assert_eq!(badge(0, 0, 0, false), 0);
-        assert_eq!(badge(3, 0, 0, false), 3, "today's unseen.total alone");
-        assert_eq!(badge(3, 2, 0, false), 5, "plus pre-push cards that need you");
-        assert_eq!(badge(3, 2, 4, false), 9, "plus open review items");
-        assert_eq!(badge(3, 2, 4, true), 10, "the Low-risk card counts 1");
+        // needs-you-one-count R1, changed on purpose: was unseen + pre-push + review rows + card
+        assert_eq!(needs_you(0, 0, 0, 0), 0);
+        assert_eq!(needs_you(2, 0, 0, 0), 2, "Waiting on you rows");
+        assert_eq!(needs_you(2, 1, 0, 0), 3, "plus Failed or stuck rows");
+        assert_eq!(needs_you(2, 1, 3, 0), 6, "plus open questions past the list's cap");
+        assert_eq!(needs_you(2, 1, 3, 2), 8, "plus pre-push cards that need you");
+        assert_eq!(needs_you(2, 1, -1, 0), 3, "never fewer than the rows");
         let now = Utc::now();
         let items = vec![
             json!({"id": "q1", "kind": "question", "group": "waiting_on_you", "sort_key": sort_key(Group::WaitingOnYou, None, 1, true, "A", "q1")}),
@@ -1209,12 +1336,78 @@ mod tests {
             it(Group::WaitingOnYou, None, 2, true, "A", "r1", false),
             it(Group::ToReview, None, 2, true, "A", "r2", false),
         ];
-        // Away items are in unseen_total already; only review rows add
-        let r = response(items, 2, 0, now, None, now);
-        assert_eq!(r["counts"]["badge"], 4);
+        // Was 4 (2 unseen + 2 review rows): now the 2 rows that wait on the person
+        let r = response(items, 0, 0, 0, now, None, now);
+        assert_eq!(r["counts"]["needs_you"], 2);
+        assert_eq!(r["counts"]["badge"], 2);
         assert_eq!(r["counts"]["waiting_on_you"], 2);
         assert_eq!(r["counts"]["finished"], 1);
         assert_eq!(r["batch"], Value::Null);
+    }
+
+    /// The reported shape: 100 seen review items, 1 ask, 1 failed hand-off. Needs you and
+    /// the badge say 2, never 101.
+    #[test]
+    fn a_review_backlog_never_counts_as_needs_you() {
+        let now = Utc::now();
+        let mut items: Vec<Value> = (0..100).map(|n| it(Group::ToReview, None, n, false, "Architect", &format!("r{n}"), false)).collect();
+        items.push(json!({"id": "ask", "kind": "stopped", "group": "waiting_on_you", "sort_key": sort_key(Group::WaitingOnYou, None, 1, false, "Publisher", "ask")}));
+        items.push(json!({"id": "fail", "kind": "delegation", "group": "failed_or_stuck", "sort_key": sort_key(Group::FailedOrStuck, None, 1, false, "Publisher", "fail")}));
+        let r = response(items, 0, 0, 0, now, None, now);
+        assert_eq!(r["counts"]["needs_you"], 2);
+        assert_eq!(r["counts"]["badge"], 2);
+        assert_eq!(r["counts"]["to_review"], 100);
+        assert_eq!(r["counts"]["to_review_older"], 0);
+    }
+
+    #[test]
+    fn older_review_items_are_counted_apart_and_never_batch() {
+        let now = Utc::now();
+        let mut a = it(Group::ToReview, Some("low"), 1, false, "A", "old1", true);
+        let mut b = it(Group::ToReview, Some("low"), 2, false, "A", "old2", true);
+        mark_older(&mut a, true);
+        mark_older(&mut b, true);
+        let mut fresh = it(Group::ToReview, None, 3, true, "A", "new", false);
+        mark_older(&mut fresh, false);
+        let r = response(vec![a, b, fresh], 0, 0, 7, now, None, now);
+        assert_eq!(r["batch"], Value::Null, "older items stay rows in the opened list");
+        assert_eq!(ids(r["items"].as_array().unwrap()).len(), 3);
+        assert_eq!(r["counts"]["to_review"], 1, "the same as without ?older=1");
+        assert_eq!(r["counts"]["to_review_older"], 7);
+        assert_eq!(r["counts"]["needs_you"], 0);
+        assert_eq!(find_id(&r, "new")["older"], false);
+        assert_eq!(find_id(&r, "old1")["older"], true);
+        assert_eq!(find_id(&r, "old1")["batchable"], false);
+    }
+
+    fn find_id<'a>(r: &'a Value, id: &str) -> &'a Value {
+        r["items"].as_array().unwrap().iter().find(|i| i["id"] == id).unwrap()
+    }
+
+    #[test]
+    fn older_param_is_strict() {
+        assert_eq!(parse_older(None), Some(false));
+        assert_eq!(parse_older(Some("")), Some(false));
+        assert_eq!(parse_older(Some("0")), Some(false));
+        assert_eq!(parse_older(Some("false")), Some(false));
+        assert_eq!(parse_older(Some("1")), Some(true));
+        assert_eq!(parse_older(Some(" true ")), Some(true));
+        assert_eq!(parse_older(Some("yes")), None);
+        assert_eq!(parse_older(Some("2")), None);
+        assert_eq!(parse_older(Some("1; DROP")), None);
+    }
+
+    #[test]
+    fn which_failures_any_later_run_answers() {
+        let busy = "The person says the browser is back. Error: the browser stayed busy after 2 automatic retries of `browser_open`";
+        assert!(worked_later_any_run("failed", busy), "a busy-browser give-up");
+        let outward = "the browser was busy at `send_email`, a step that may reach outside (a send, a post, a payment), so it wasn't run again";
+        assert!(!worked_later_any_run("failed", outward), "only the person can check whether it went through");
+        assert!(worked_later_any_run("failed", "Request timed out (504)"), "a temporary error");
+        assert!(worked_later_any_run("interrupted", ""), "a restart cut it off");
+        assert!(!worked_later_any_run("failed", "401 from the host"), "a login problem needs its own thread or task");
+        assert!(!worked_later_any_run("failed", "429 usage limit reached"), "quota");
+        assert!(!worked_later_any_run("failed", "The page said the episode title is missing"), "unknown");
     }
 
     fn check(kind: &str, required: bool, by: &str, status: &str, spec: Value, at: DateTime<Utc>) -> OutcomeCheck {

@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Fixed
+- The Needs you count is one number again. The Inbox's count (and its badge on phones and in the sidebar) now counts only what waits on you: questions, sign-ins, approvals, held pushes and failures that still matter, never the backlog of results to check, so it matches the "N waiting on you" on the page instead of saying 99+. Results to check are listed for 14 days; older ones are counted apart and listed on request, and none is approved or deleted. A failed hand-off moves to Done as "worked later" once the same bot has finished the work later (server and API) (#PR)
+
 ## [Mac 0.12.2] - 2026-12-09
 
 kwant 0.12.2: a tab bar on your phone, conversations that name themselves and routines that run late instead of never.

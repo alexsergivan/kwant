@@ -1,0 +1,326 @@
+//! needs-you-one-count (the badge said 99+ while the page listed 2): `GET /api/inbox`
+//! sends one Needs you number (`counts.needs_you`, `counts.badge` equal to it, R1), lists review
+//! items for 14 days and folds the older ones into `counts.to_review_older` / `?older=1` (R3),
+//! and moves a failed hand-off that worked later to Finished with `worked_later` (R4).
+//!
+//! The fixtures follow the shape of the live numbers (100 seen review items from November, one
+//! ask, one failed hand-off whose browser stayed busy), never their contents.
+
+use axum::{
+    body::{to_bytes, Body},
+    http::{Request, StatusCode},
+    Router,
+};
+use chrono::{DateTime, Duration, Utc};
+use kwnt::{
+    broker::PermissionBroker,
+    config::Config,
+    db::{
+        continuity::NewRoutine,
+        missions::{NewTask, TaskChange},
+        models::{Kwant, NewMessage},
+        questions::QuestionPlace,
+        spaces::SpaceId,
+        threads::NewDelegation,
+        Database,
+    },
+    router::LayaRouter,
+    server::{create_router, AppState},
+    tools::ToolRunner,
+};
+use serde_json::{json, Value};
+use sqlx::sqlite::SqlitePoolOptions;
+use tempfile::{tempdir, TempDir};
+use tower::ServiceExt;
+
+/// kwnt's own give-up on a busy browser step (busy_retry).
+const BUSY: &str = "The person says the browser is back. Error: the browser stayed busy after 2 automatic retries of `browser_open`";
+/// A busy step that may reach outside: never run again by itself, only the person can check it.
+const OUTWARD: &str = "the browser was busy at `send_email`, a step that may reach outside (a send, a post, a payment), so it wasn't run again";
+
+async fn setup() -> (Router, AppState, TempDir) {
+    let tmp = tempdir().unwrap();
+    let db = Database::init(tmp.path()).await.unwrap();
+    db.set_setting("keep_going_turns", "0").await.unwrap();
+    let config = Config { data_dir: tmp.path().to_path_buf(), ..Config::default() };
+    let state = AppState::new(config.clone(), db, ToolRunner::new(tmp.path().join("workspace")), PermissionBroker::new(), LayaRouter::new(config.laya_url.clone()));
+    (create_router(state.clone()), state, tmp)
+}
+
+async fn call(app: &Router, uri: &str) -> (StatusCode, Value) {
+    let req = Request::builder().method("GET").uri(uri).body(Body::empty()).unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+}
+
+async fn inbox(app: &Router, uri: &str) -> Value {
+    let (s, v) = call(app, uri).await;
+    assert_eq!(s, StatusCode::OK, "{uri}: {v}");
+    v
+}
+
+async fn seen(app: &Router) {
+    let req = Request::builder().method("POST").uri("/api/away/seen").body(Body::empty()).unwrap();
+    assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::OK);
+}
+
+fn find<'a>(v: &'a Value, id: &str) -> Option<&'a Value> {
+    v["items"].as_array().unwrap().iter().find(|i| i["id"] == id)
+}
+
+fn reviews(v: &Value) -> Vec<&Value> {
+    v["items"].as_array().unwrap().iter().filter(|i| i["kind"] == "review").collect()
+}
+
+/// Runs SQL on the test database through a second connection, timestamps bound as kwnt writes them.
+async fn exec(state: &AppState, sql: &str, t: DateTime<Utc>, id: &str) {
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect(&format!("sqlite://{}", state.config.data_dir.join("kwnt.db").display()))
+        .await
+        .unwrap();
+    sqlx::query(sql).bind(t).bind(id).execute(&pool).await.unwrap();
+    pool.close().await;
+}
+
+/// Makes task `id` look like it moved to review at `t`.
+async fn age_review(state: &AppState, id: &str, t: DateTime<Utc>) {
+    exec(state, "UPDATE task_events SET created_at = ? WHERE task_id = ?", t, id).await;
+    exec(state, "UPDATE tasks SET updated_at = ? WHERE id = ?", t, id).await;
+}
+
+fn change(reason: &str) -> TaskChange {
+    TaskChange { kind: "state".into(), reason: Some(reason.into()), ..Default::default() }
+}
+
+/// A task of `owner` taken through `working → review`, sent back `backs` times on the way, with
+/// `source` as its (`source_kind`, `source_id`).
+async fn review_task(state: &AppState, owner: &str, title: &str, backs: usize, source: (&str, Option<&str>)) -> String {
+    let db = &state.db;
+    let t = db
+        .create_task(&SpaceId::default_space(), &NewTask {
+            title: title.into(),
+            state: "ready".into(),
+            owner_kwant_id: Some(owner.into()),
+            max_attempts: 10,
+            source_kind: source.0.into(),
+            source_id: source.1.map(String::from),
+            direct_kwant_id: Some(owner.into()),
+            created_by: "person".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    db.claim_task(&t.id, owner, None, None, 600_000, false, owner).await.unwrap().unwrap();
+    for n in 0..backs {
+        assert!(db.move_task(&t.id, "working", "review", owner, &change("done")).await.unwrap());
+        assert!(db.move_task(&t.id, "review", "ready", "person", &change(&format!("Also case {n}"))).await.unwrap());
+        db.claim_task(&t.id, owner, None, None, 600_000, false, owner).await.unwrap().unwrap();
+    }
+    assert!(db.move_task(&t.id, "working", "review", owner, &change("done")).await.unwrap());
+    t.id
+}
+
+/// A hand-off from `lead` to `spec` in its own thread that ended `ago` ago with `status`.
+async fn hand_off(state: &AppState, lead: &Kwant, spec: &Kwant, title: &str, status: &str, error: Option<&str>, ago: Duration) -> (String, String) {
+    let (thread, d) = state
+        .db
+        .create_delegation(&NewDelegation {
+            lead_kwant_id: lead.id.clone(),
+            specialist_kwant_id: spec.id.clone(),
+            origin_channel_id: None,
+            origin_kwant_id: Some(lead.id.clone()),
+            origin_thread_id: None,
+            team_id: None,
+            task: format!("{title}, please"),
+            title: title.into(),
+            continue_lead: false,
+            depth: 1,
+            follow_up_at: None,
+        })
+        .await
+        .unwrap();
+    assert!(state.db.mark_delegation_running(&d.id).await.unwrap());
+    let result = match status {
+        "completed" => Some(
+            state
+                .db
+                .insert_message(&NewMessage {
+                    channel_id: None,
+                    direct_kwant_id: Some(spec.id.clone()),
+                    sender_role: "kwant".into(),
+                    sender_id: spec.id.clone(),
+                    text: format!("{title}: done."),
+                    reasoning_content: None,
+                    tool_calls: None,
+                    tokens_used: 1,
+                })
+                .await
+                .unwrap()
+                .id,
+        ),
+        _ => None,
+    };
+    assert!(state.db.finish_delegation(&d.id, status, error, result.as_deref()).await.unwrap());
+    exec(state, "UPDATE delegations SET ended_at = ? WHERE id = ?", Utc::now() - ago, &d.id).await;
+    (d.id, thread.id)
+}
+
+/// A routine run of `k` that ended ok just now.
+async fn routine_ok(state: &AppState, k: &Kwant, name: &str) -> String {
+    let routine = state
+        .db
+        .create_routine(&NewRoutine {
+            kwant_id: k.id.clone(),
+            channel_id: None,
+            name: name.into(),
+            instructions: "Upload the episode.".into(),
+            schedule: json!({"type": "interval", "every_minutes": 60}).to_string(),
+            enabled: false,
+            next_run_at: None,
+            thread_id: None,
+            context_message_id: None,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let run = state.db.start_routine_run(&routine.id, "manual", "running", None).await.unwrap();
+    state.db.finish_routine_run(&run.id, "ok", None, None).await.unwrap();
+    run.id
+}
+
+/// The live shape: 100 review items from November, all seen, one ask and one failed hand-off.
+/// Needs you and the badge are 2, not 101; the backlog folds into `to_review_older` and is
+/// listed with `?older=1`; nothing is approved.
+#[tokio::test]
+async fn a_hundred_old_seen_reviews_one_ask_and_one_failure_need_you_twice() {
+    let (app, state, _tmp) = setup().await;
+    let space = SpaceId::default_space();
+    let kwants = state.db.list_kwants(&space).await.unwrap();
+    let (lead, spec) = (kwants[0].clone(), kwants[1].clone());
+    let now = Utc::now();
+
+    let mut old = Vec::new();
+    for n in 0..100 {
+        let id = review_task(&state, &spec.id, &format!("Old result {n}"), 0, ("person", None)).await;
+        age_review(&state, &id, now - Duration::days(15 + n as i64 % 20)).await;
+        old.push(id);
+    }
+    // Just inside the window, and fresh
+    let edge = review_task(&state, &spec.id, "Thirteen days old", 0, ("person", None)).await;
+    age_review(&state, &edge, now - Duration::days(13)).await;
+    let q = state
+        .db
+        .create_question(&QuestionPlace { kwant_id: spec.id.clone(), direct_kwant_id: Some(spec.id.clone()), ..Default::default() }, "Sign in to the host?", &[])
+        .await
+        .unwrap();
+    // A login problem, so no later run answers it (R4)
+    let (failed, _) = hand_off(&state, &lead, &spec, "Upload episode 2", "failed", Some("401 from the host"), Duration::hours(2)).await;
+    seen(&app).await;
+
+    let v = inbox(&app, "/api/inbox").await;
+    assert_eq!(v["counts"]["needs_you"], 2, "{}", v["counts"]);
+    assert_eq!(v["counts"]["badge"], 2, "old phone builds read badge: {}", v["counts"]);
+    assert_eq!(v["counts"]["waiting_on_you"], 1);
+    assert_eq!(v["counts"]["failed_or_stuck"], 1);
+    assert_eq!(find(&v, &q.id).unwrap()["group"], "waiting_on_you");
+    assert_eq!(find(&v, &failed).unwrap()["group"], "failed_or_stuck");
+    // R3: only the one within 14 days is listed; the 100 are counted apart
+    let listed: Vec<&str> = reviews(&v).iter().map(|i| i["id"].as_str().unwrap()).collect();
+    assert_eq!(listed, [edge.as_str()], "{v}");
+    assert_eq!(find(&v, &edge).unwrap()["older"], false);
+    assert_eq!(v["counts"]["to_review"], 1);
+    assert_eq!(v["counts"]["to_review_older"], 100);
+
+    // ?older=1 lists them, marked; the counts don't move
+    let all = inbox(&app, "/api/inbox?older=1").await;
+    let older: Vec<&Value> = reviews(&all).into_iter().filter(|i| i["older"] == true).collect();
+    assert_eq!(older.len(), 100, "{}", all["counts"]);
+    assert!(older.iter().all(|i| i["group"] == "to_review" && i["batchable"] == false));
+    assert_eq!(all["batch"], Value::Null);
+    assert_eq!(all["counts"], v["counts"], "the same counts with or without older");
+    assert_eq!(inbox(&app, "/api/inbox?older=0").await["counts"]["to_review_older"], 100);
+
+    // Nothing was approved, sent back or deleted
+    let in_review = state.db.list_tasks(&space, Some("review"), None, None, 1000).await.unwrap();
+    assert_eq!(in_review.len(), 101);
+
+    // An old one that waits on the person (its 3rd send-back) stays listed and counts
+    let asks = review_task(&state, &spec.id, "Sent back three times", 3, ("person", None)).await;
+    age_review(&state, &asks, now - Duration::days(30)).await;
+    let v = inbox(&app, "/api/inbox").await;
+    let row = find(&v, &asks).unwrap_or_else(|| panic!("an old ask is still listed: {v}"));
+    assert_eq!((row["group"].as_str(), row["older"].clone()), (Some("waiting_on_you"), json!(false)));
+    assert_eq!(v["counts"]["needs_you"], 3);
+    assert_eq!(v["counts"]["to_review_older"], 100);
+
+    // older must be 1 or 0
+    let (s, body) = call(&app, "/api/inbox?older=yes").await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{body}");
+}
+
+/// R4: a hand-off whose browser stayed busy stays in Needs you while nothing came after it, and
+/// moves to Finished ("worked later") once the same bot finished a later run, here a routine run
+/// in another chat.
+#[tokio::test]
+async fn a_busy_browser_failure_worked_later_leaves_needs_you() {
+    let (app, state, _tmp) = setup().await;
+    let kwants = state.db.list_kwants(&SpaceId::default_space()).await.unwrap();
+    let (lead, spec, other) = (kwants[0].clone(), kwants[1].clone(), kwants[2].clone());
+    let (d, _) = hand_off(&state, &lead, &spec, "Upload episode 3", "failed", Some(BUSY), Duration::hours(1)).await;
+
+    // Nothing after it (another bot's run doesn't count): it stays
+    routine_ok(&state, &other, "Someone else's job").await;
+    let v = inbox(&app, "/api/inbox").await;
+    let row = find(&v, &d).unwrap();
+    assert_eq!(row["group"], "failed_or_stuck", "{row}");
+    assert!(row.get("worked_later").is_none(), "{row}");
+    assert_eq!(v["counts"]["needs_you"], 1);
+
+    let run = routine_ok(&state, &spec, "Episode 3 upload, second retry").await;
+    let v = inbox(&app, "/api/inbox").await;
+    let row = find(&v, &d).unwrap_or_else(|| panic!("still listed for its 7 days: {v}"));
+    assert_eq!(row["group"], "finished", "{row}");
+    assert_eq!(row["status"], "failed", "what happened stays true");
+    assert_eq!(row["worked_later"]["kind"], "routine_run", "{row}");
+    assert_eq!(row["worked_later"]["id"], json!(run));
+    assert_eq!(row["worked_later"]["title"], "Episode 3 upload, second retry");
+    assert_eq!(row["worked_later"]["link"]["direct_kwant_id"], json!(spec.id));
+    assert!(row["worked_later"]["at"].as_str().is_some_and(|t| t > row["timestamp"].as_str().unwrap()), "{row}");
+    assert_eq!(row["action"], Value::Null, "no Retry on done work");
+    assert_eq!(v["counts"]["needs_you"], 0);
+    assert_eq!(v["counts"]["badge"], 0);
+    assert_eq!(v["counts"]["failed_or_stuck"], 0);
+}
+
+/// R4's limits: a failure only the person can sort out (a login, a busy step that may have
+/// reached outside) isn't answered by an unrelated later run; its own retried board task is.
+#[tokio::test]
+async fn worked_later_needs_the_same_work_unless_the_failure_was_temporary() {
+    let (app, state, _tmp) = setup().await;
+    let kwants = state.db.list_kwants(&SpaceId::default_space()).await.unwrap();
+    let (lead, spec, other) = (kwants[0].clone(), kwants[1].clone(), kwants[2].clone());
+    let (login, _) = hand_off(&state, &lead, &spec, "Post the episode", "failed", Some("401 from the host"), Duration::hours(3)).await;
+    let (outward, _) = hand_off(&state, &lead, &other, "Mail the guest", "failed", Some(OUTWARD), Duration::hours(3)).await;
+    let (cut, _) = hand_off(&state, &spec, &lead, "Draft the notes", "interrupted", Some("kwnt restarted"), Duration::hours(3)).await;
+    // Each bot finishes something unrelated later, in another thread
+    hand_off(&state, &lead, &spec, "Write the blurb", "completed", None, Duration::hours(1)).await;
+    routine_ok(&state, &other, "Daily digest").await;
+    hand_off(&state, &other, &lead, "Pick a cover", "completed", None, Duration::hours(1)).await;
+
+    let v = inbox(&app, "/api/inbox").await;
+    assert_eq!(find(&v, &login).unwrap()["group"], "failed_or_stuck", "a login problem isn't fixed by another job");
+    assert_eq!(find(&v, &outward).unwrap()["group"], "failed_or_stuck", "only the person can check an outward step");
+    let c = find(&v, &cut).unwrap();
+    assert_eq!((c["group"].as_str(), c["worked_later"]["kind"].as_str()), (Some("finished"), Some("delegation")), "a restart cut it off: {c}");
+    assert_eq!(v["counts"]["needs_you"], 2);
+
+    // The login failure's own board task, retried and in review now: worked later
+    let task = review_task(&state, &spec.id, "Post the episode", 0, ("delegation", Some(&login))).await;
+    let v = inbox(&app, "/api/inbox").await;
+    let row = find(&v, &login).unwrap();
+    assert_eq!((row["group"].as_str(), row["worked_later"]["kind"].as_str(), row["worked_later"]["id"].as_str()), (Some("finished"), Some("task"), Some(task.as_str())), "{row}");
+    assert_eq!(v["counts"]["needs_you"], 1, "the outward one only");
+}
