@@ -1,9 +1,18 @@
 name: Windows
 
-# Windows (beta, since 0.7.7): build, clippy and the Windows tests on every pull request to main and
-# every push to main, so main can't break Windows without anyone noticing, plus the installer job.
-# win-* branches still run it too. It never publishes anything: the installer on a release comes
-# from windows-release.yml, which only adds files to mac.yml's release.
+# Windows (beta, since 0.7.7): build, clippy and the Windows tests, plus the installer job. It never publishes anything:
+# the installer on a release comes from windows-release.yml, which only adds files to mac.yml's release.
+#
+# When it runs (kwant Lane ln4, /home/maus/shared/ship-software-safely/kwant-deploy/lane.md, Dec 2026; this replaces
+# 0.7.7's "every pull request" rule, which took 38% of all CI runner time):
+# - every push to main and to win-* branches, and workflow_dispatch: everything, always. A release commit lands on main,
+#   so it always has a full green Windows run before it ships;
+# - a pull request from a release-* or win-* branch: everything;
+# - any other pull request: the `changes` job runs scripts/windows_paths.py on the PR's diff. rust (windows) runs only
+#   when the diff touches the kwnt crate's build, the Windows workflows or packaging, the Windows test files, or a
+#   Rust file with platform code (cfg(windows), cfg(unix), std::os::unix ...); app (windows installer) only when it
+#   touches apps/mac/, the Windows packaging or the build files. A skipped job is not a failed one: the PR stays
+#   mergeable. A Windows break that slips past the list shows up on the push to main.
 on:
   push:
     branches: [main, 'win-*']
@@ -26,9 +35,46 @@ env:
   CARGO_PROFILE_TEST_DEBUG: 0
 
 jobs:
-  frontend:
-    name: frontend
+  # ln4: does this pull request need Windows? Off the PR path (push, workflow_dispatch) and for release-*/win-* heads
+  # the answer is always yes. A pull request checks out its merge commit, so HEAD^1..HEAD is what the PR changes.
+  changes:
+    name: windows paths
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      windows: ${{ steps.gate.outputs.windows }}
+      installer: ${{ steps.gate.outputs.installer }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - name: Does this change touch Windows?
+        id: gate
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
+            printf 'windows=true\ninstaller=true\n' | tee -a "$GITHUB_OUTPUT"; exit 0
+          fi
+          case "$HEAD_REF" in
+            release-*|win-*)
+              echo "head branch $HEAD_REF: the full Windows set runs" | tee -a "$GITHUB_STEP_SUMMARY"
+              printf 'windows=true\ninstaller=true\n' | tee -a "$GITHUB_OUTPUT"; exit 0;;
+          esac
+          git diff --name-only HEAD^1 HEAD | python3 scripts/windows_paths.py --why | tee gate.out
+          cat gate.out >> "$GITHUB_OUTPUT"
+          grep -q '^windows=false' gate.out && echo "rust (windows): skipped, this PR does not touch Windows code" | tee -a "$GITHUB_STEP_SUMMARY"
+          grep -q '^installer=false' gate.out && echo "app (windows installer): skipped, this PR does not touch the desktop app or its build" | tee -a "$GITHUB_STEP_SUMMARY"
+          true
+
+  # Named "frontend (windows)", not "frontend": main's ruleset requires ci.yml's "frontend" check, and a skipped job of
+  # the same name here could stand in for it
+  frontend:
+    name: frontend (windows)
+    runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.windows == 'true' || needs.changes.outputs.installer == 'true'
     defaults:
       run:
         working-directory: frontend
@@ -50,7 +96,8 @@ jobs:
   rust:
     name: rust (windows)
     runs-on: windows-latest
-    needs: frontend
+    needs: [changes, frontend]
+    if: needs.changes.outputs.windows == 'true'
     timeout-minutes: 90
     steps:
       # Byte-for-byte checkout: the test fixtures (PDFs, the docker files whose hash is pinned)
@@ -195,7 +242,8 @@ jobs:
   app:
     name: app (windows installer)
     runs-on: windows-latest
-    needs: frontend
+    needs: [changes, frontend]
+    if: needs.changes.outputs.installer == 'true'
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7

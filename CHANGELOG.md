@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Changed
+- CI: Windows runs on pull requests only when they touch Windows code; every push to main still runs it (scripts/windows_paths.py, kwant Lane ln4)
+
 ### Fixed
 - Dev mode, BMad Method: the epic, story and plan files the Stories and Story plan steps write now carry BMad's own frontmatter, so BMad's `tickets.py` reads the tree instead of refusing it (#1878)
 
