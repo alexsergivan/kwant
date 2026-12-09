@@ -8,8 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
-### Changed
-- kwant.si copy cleanup: cut eyebrow labels, middle-dot strings and decorative arrows across the site (including the mobile menu and deploy page), rewrote all ten em dashes in the Home Assistant blog post, fixed the blog byline and FAQ headings, and reworded the home page's release line
+### Fixed
+- Dev mode, BMad Method: the epic, story and plan files the Stories and Story plan steps write now carry BMad's own frontmatter, so BMad's `tickets.py` reads the tree instead of refusing it (#1878)
 
 ## [Mac 0.12.1] - 2026-12-08
 
