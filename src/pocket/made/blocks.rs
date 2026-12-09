@@ -12,7 +12,7 @@
 //! (no links, no invisible characters, the word filter).
 
 use super::super::words;
-use super::spec::valid_name;
+use super::spec::{sounds_like_kwant, valid_name, NOT_KWANT};
 use serde_json::{Map, Value};
 use unicode_normalization::UnicodeNormalization;
 
@@ -100,7 +100,7 @@ fn block(spec: &Value, surface: &str, b: &Value) -> Result<(), String> {
 }
 
 /// One text a guest reads, checked like the title; a link is refused rather than cut out, so the
-/// bot hears why.
+/// bot hears why. Like the title, it can't sound like kwant or say who made the app (HI7).
 /// The page shows the text as written, so the link check reads it the way a guest will (hidden
 /// characters dropped), and text with hidden characters is refused: what was checked is what shows.
 fn clean(s: &str, key: &str, max: usize) -> Result<(), String> {
@@ -112,6 +112,8 @@ fn clean(s: &str, key: &str, max: usize) -> Result<(), String> {
         return Err(format!("{key} has hidden characters; write plain text."));
     }
     match words::clean_text(s, max) {
+        // HI7: block texts show next to kwant's own "Made by ..." strip
+        Ok(_) if sounds_like_kwant(s) => Err(format!("{key} {NOT_KWANT}")),
         Ok(_) => Ok(()),
         Err(words::TextError::Empty) => Err(format!("{key} is empty.")),
         Err(words::TextError::TooLong(_)) => Err(format!("{key} is at most {max} characters.")),
@@ -411,6 +413,41 @@ mod tests {
     fn plain_text_with_line_breaks_or_accents_still_passes() {
         for ok in ["Add a book,\nthen vote.", "Tab\there", "Cafe\u{301} books", "Zoë's shelf"] {
             assert_eq!(check(&with(shelf(), &["screens", "phone", "blocks", "0", "text"], json!(ok))), Ok(()), "{ok:?}");
+        }
+    }
+
+    #[test]
+    fn a_block_text_cant_sound_like_kwant_or_say_who_made_the_app() {
+        let p = |i: &'static str, k: &'static str| vec!["screens", "phone", "blocks", i, k];
+        let cases: Vec<(Vec<&str>, Value, &str)> = vec![
+            (p("0", "text"), json!("Made by the kwant team"), "screens.phone, block 1 (say): text can't use \"kwant\", \"made by\" or \"never type\"; those words are kwant's alone."),
+            (p("0", "text"), json!("\u{FF2B}WANT: sign in"), "screens.phone, block 1 (say): text can't use \"kwant\", \"made by\" or \"never type\"; those words are kwant's alone."),
+            (p("1", "submit"), json!("Never type it"), "screens.phone, block 2 (form): submit can't use \"kwant\", \"made by\" or \"never type\"; those words are kwant's alone."),
+            (p("1", "done"), json!("Made by you!"), "screens.phone, block 2 (form): done can't use \"kwant\", \"made by\" or \"never type\"; those words are kwant's alone."),
+            (p("1", "noun"), json!(["kwnt", "kwnts"]), "screens.phone, block 2 (form): noun can't use \"kwant\", \"made by\" or \"never type\"; those words are kwant's alone."),
+            (
+                vec!["screens", "phone", "blocks", "1", "fields", "0", "label"],
+                json!("kwant asks: your title"),
+                "screens.phone, block 2 (form): field \"title\": label can't use \"kwant\", \"made by\" or \"never type\"; those words are kwant's alone.",
+            ),
+            (p("2", "label"), json!("Vote (made by kwant)"), "screens.phone, block 3 (board): label can't use \"kwant\", \"made by\" or \"never type\"; those words are kwant's alone."),
+            (p("3", "empty"), json!("Nothing yet. Made by Oleks's bot."), "screens.phone, block 4 (list): empty can't use \"kwant\", \"made by\" or \"never type\"; those words are kwant's alone."),
+            // Hidden characters were refused before HI7 and still are, with their own sentence
+            (p("0", "text"), json!("kw\u{200b}ant: sign in"), "screens.phone, block 1 (say): text has hidden characters; write plain text."),
+        ];
+        for (path, v, want) in cases {
+            assert_eq!(check(&with(shelf(), &path, v)), Err(want.to_string()), "{want}");
+        }
+        let mut reveal = shelf();
+        reveal["secrets"] = json!({"answers": "x"});
+        reveal["screens"]["phone"]["blocks"][0] = json!({"type": "reveal", "secret": "answers", "show": "text", "hidden": "Never type the answer"});
+        assert_eq!(check(&reveal), Err("screens.phone, block 1 (reveal): hidden can't use \"kwant\", \"made by\" or \"never type\"; those words are kwant's alone.".into()));
+        let mut timer = shelf();
+        timer["screens"]["phone"]["blocks"][0] = json!({"type": "timer", "label": "kwant timer"});
+        assert_eq!(check(&timer), Err("screens.phone, block 1 (timer): label can't use \"kwant\", \"made by\" or \"never type\"; those words are kwant's alone.".into()));
+        for ok in ["Quiz night", "Kwanza party", "Who made the cake?", "Type your guess"] {
+            assert_eq!(check(&with(shelf(), &p("0", "text"), json!(ok))), Ok(()), "{ok}");
+            assert_eq!(check(&with(shelf(), &p("1", "submit"), json!(ok))), Ok(()), "{ok}");
         }
     }
 
