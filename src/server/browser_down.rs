@@ -118,10 +118,29 @@ pub fn say_if_changed(state: &AppState, team_id: &str, was_down: bool) {
     }
 }
 
+/// F3: on a switch of browser (mode, or local Chrome's window), which drops every connection and
+/// forgets the old browser's outage: tells `teams` (those with a connection) and every team that
+/// heard the browser went down, once each, that their connection is gone
+/// (`is_running: false`) with `down_since` as it now is (null after a switch).
+pub fn say_switched(state: &AppState, teams: impl IntoIterator<Item = String>) {
+    let mut teams: std::collections::BTreeSet<String> = teams.into_iter().collect();
+    teams.extend(lock().teams.drain());
+    let down_since = state.browser_service.down_since().map(super::away::rfc3339);
+    for team_id in teams {
+        let _ = state.event_sender.send(RuntimeEvent::SandboxStatusChanged {
+            team_id,
+            container_name: "browser-service".into(),
+            is_running: false,
+            down_since: down_since.clone(),
+        });
+    }
+}
+
 /// While the VM browser is down, asks it again every [`WATCH_EVERY`] (the status check's own
 /// ping), so it is noticed back and said (`sandbox_status`, `down_since: null`) without anyone
 /// opening a page. One loop at a time; it ends once the browser answers, or when the computer
-/// is switched to local Chrome (whose own checks start it on demand).
+/// is switched to local Chrome (whose own checks start it on demand), which forgets the outage
+/// and says it over (F3).
 pub fn watch_until_back(state: &AppState) {
     {
         let mut marks = lock();
@@ -134,7 +153,13 @@ pub fn watch_until_back(state: &AppState) {
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(WATCH_EVERY).await;
-            if state.browser_service.down_since().is_none() || state.browser_service.mode() == crate::sandbox::computer::ComputerMode::Local {
+            if state.browser_service.down_since().is_none() {
+                break;
+            }
+            if state.browser_service.mode() == crate::sandbox::computer::ComputerMode::Local {
+                // F3: local Chrome is started on demand, so it isn't watched; the outage is
+                // forgotten and said over, so nothing stays hidden as "browser down"
+                state.browser_service.forget_down();
                 break;
             }
             let _ = state.browser_service.ping().await;
