@@ -197,6 +197,17 @@ test('collapse: a bubble over ~400 px folds with Show all; Show less folds it ag
     } finally {
       done();
     }
+    // A link past the fold is a tab stop: focusing it opens the bubble instead of hiding the focus (WCAG 2.4.11).
+    const linked = fdraw(fh(BubbleFold, null, fh('div', null, 'line\n'.repeat(300), fh('a', { href: 'https://example.com' }, 'past the fold'))));
+    try {
+      const box = linked.el.querySelector('[data-bubble-fold]');
+      assert.equal(box.getAttribute('data-bubble-fold'), 'folded');
+      f.flushSync(() => linked.el.querySelector('a').focus());
+      assert.equal(box.getAttribute('data-bubble-fold'), 'open', 'focus inside opens it');
+      assert.equal(linked.el.querySelector('button[data-bubble-fold-toggle]').getAttribute('aria-expanded'), 'true');
+    } finally {
+      linked.done();
+    }
     height = 120;
     const short = fdraw(fh(BubbleFold, null, fh('div', null, 'Hi')));
     try {
