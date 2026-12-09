@@ -626,9 +626,18 @@ fn shell_reason_at(command: &str, ctx: &DevCtx, depth: usize, over_ssh: bool) ->
                     continue;
                 }
             }
+            // lftp's own script (`-e 'mirror -R dist /www; quit'`, a here-document) has `;` and
+            // newlines of its own, so it's read from the command text, not this segment's words
+            "lftp" => {
+                let at = segment.as_ptr() as usize - command.as_ptr() as usize;
+                if let Some(f) = lftp_reason(&command[at..], &cur, &vars) {
+                    add(f);
+                }
+                continue;
+            }
             _ => {}
         }
-        if let Some(f) = program_reason(&program, &a, &cur, env_prod, over_ssh) {
+        if let Some(f) = program_reason(&program, &a, &cur, env_prod, over_ssh, &vars) {
             add(f);
         }
     }
@@ -852,7 +861,9 @@ fn positional<'a>(args: &[&'a str]) -> Vec<&'a str> {
     args.iter().copied().filter(|a| !a.starts_with('-')).collect()
 }
 
-fn program_reason(program: &str, a: &[&str], ctx: &DevCtx, env_prod: bool, over_ssh: bool) -> Option<Floor> {
+/// `vars`: the command's own `NAME=value` assignments, so Where can name the server (see
+/// [`where_host`]).
+fn program_reason(program: &str, a: &[&str], ctx: &DevCtx, env_prod: bool, over_ssh: bool, vars: &[(String, Option<String>)]) -> Option<Floor> {
     let pos = positional(a);
     let sub = pos.first().copied().unwrap_or("");
     let sub2 = pos.get(1).copied().unwrap_or("");
@@ -865,8 +876,23 @@ fn program_reason(program: &str, a: &[&str], ctx: &DevCtx, env_prod: bool, over_
     if let Some(f) = interpreter_script(program, a).and_then(|s| script_reason(s, ctx)) {
         return Some(f);
     }
+    // A PHP deploy tool run by php: `php vendor/bin/dep deploy`, `php phploy.phar`
+    if program == "php" {
+        if let Some(i) = first_operand(a, &["-d", "-c", "-z"]).and_then(|s| a.iter().position(|x| *x == s)) {
+            let name = a[i].rsplit('/').next().unwrap_or(a[i]).to_lowercase();
+            if DEPLOYER.contains(&name.as_str()) || PHPLOY.contains(&name.as_str()) {
+                return program_reason(&name, &a[i + 1..], ctx, env_prod, over_ssh, vars);
+            }
+        }
+    }
     match program {
-        "git" => git_reason(a, ctx),
+        "git" => git_reason(a, ctx, vars),
+        "git-ftp" => git_ftp_reason("git-ftp", a, ctx, vars),
+        p if PHPLOY.contains(&p) => phploy_reason(a, ctx, vars),
+        p if DEPLOYER.contains(&p) => deployer_reason(a, ctx, vars),
+        "scp" | "rsync" => copy_reason(program, a, ctx, vars),
+        "ncftpput" => ncftpput_reason(a, ctx, vars),
+        "curl" => curl_reason(a, ctx, vars),
         "gh" => match (sub, sub2) {
             ("pr", "merge") => Some(
                 Floor::new(FloorKind::PushMain, "gh pr merge lands a PR on its base branch").row("What changes", "The PR's commits land on the base branch."),
@@ -1150,11 +1176,14 @@ fn docker_reason(program: &str, a: &[&str], ctx: &DevCtx, over_ssh: bool) -> Opt
 }
 
 /// `git push` to a protected branch, a force-push, a ref deletion, a tag or a deploy remote.
-fn git_reason(a: &[&str], ctx: &DevCtx) -> Option<Floor> {
+fn git_reason(a: &[&str], ctx: &DevCtx, vars: &[(String, Option<String>)]) -> Option<Floor> {
     // Global options before the subcommand: -C dir, -c k=v
     let mut i = 0;
     while i < a.len() && a[i].starts_with('-') {
         i += if matches!(a[i], "-C" | "-c" | "--git-dir" | "--work-tree") { 2 } else { 1 };
+    }
+    if a.get(i) == Some(&"ftp") {
+        return git_ftp_reason("git ftp", &a[i + 1..], ctx, vars);
     }
     if a.get(i) != Some(&"push") {
         return None;
@@ -1241,6 +1270,367 @@ fn git_reason(a: &[&str], ctx: &DevCtx) -> Option<Floor> {
         }
     }
     best
+}
+
+/// Program names of Deployer (`dep deploy`) and PHPloy.
+const DEPLOYER: &[&str] = &["dep", "dep.phar", "deployer", "deployer.phar"];
+const PHPLOY: &[&str] = &["phploy", "phploy.phar"];
+
+/// `text` with its `$NAME`s resolved from the command's own assignments, or as written when one
+/// can't be told.
+fn resolved(text: &str, vars: &[(String, Option<String>)]) -> String {
+    expand(text, vars).filter(|t| !t.trim().is_empty()).unwrap_or_else(|| text.to_string())
+}
+
+/// Where a file upload goes, as the Where row shows it: `user@host` from a URL
+/// (`ftp://user:pass@host:21/path`) or a host (`host`, `user@host`), with `$NAME`s resolved like
+/// ssh's ([`where_host`]). `user` (from `-u user,pass`, already without its password) wins over a
+/// user in the URL. A password is never part of it.
+fn upload_where(target: &str, user: Option<&str>, vars: &[(String, Option<String>)]) -> Option<String> {
+    let rest = target.split_once("://").map_or(target, |(_, r)| r);
+    let auth = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let (info, hostport) = match auth.rsplit_once('@') {
+        Some((u, h)) => (Some(u), h),
+        None => (None, auth),
+    };
+    let host = if hostport.starts_with('[') { hostport.find(']').map_or(hostport, |e| &hostport[..=e]) } else { hostport.split(':').next().unwrap_or("") };
+    if host.is_empty() {
+        return None;
+    }
+    let user = user.or_else(|| info.map(|u| u.split(':').next().unwrap_or(""))).filter(|u| !u.is_empty());
+    let shown = match user {
+        Some(u) => format!("{u}@{host}"),
+        None => host.to_string(),
+    };
+    Some(where_host(&shown, vars))
+}
+
+fn with_where(f: Floor, place: Option<String>) -> Floor {
+    match place {
+        Some(w) => f.row("Where", w),
+        None => f,
+    }
+}
+
+/// The operands of a command: words that aren't options or an option's value (`takes`), and
+/// every word after `--`.
+fn operands<'a>(a: &[&'a str], takes: &[&str]) -> Vec<&'a str> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while let Some(x) = a.get(i) {
+        if *x == "--" {
+            out.extend(&a[i + 1..]);
+            break;
+        }
+        if takes.contains(x) {
+            i += 2;
+            continue;
+        }
+        if !x.starts_with('-') || *x == "-" {
+            out.push(*x);
+        }
+        i += 1;
+    }
+    out
+}
+
+/// One command's words as the shell reads them: quotes removed (a quoted text stays one word),
+/// backslash escapes applied, up to the first `;`, `&`, `|` or newline outside quotes. Also
+/// returns where that command ends in `text`.
+fn shell_words(text: &str) -> (Vec<String>, usize) {
+    let mut words = Vec::new();
+    let mut cur = String::new();
+    let mut in_word = false;
+    let mut quote: Option<char> = None;
+    let mut it = text.char_indices();
+    while let Some((i, c)) = it.next() {
+        match (quote, c) {
+            (Some(q), _) if c == q => quote = None,
+            (Some('"'), '\\') => {
+                if let Some((_, n)) = it.next() {
+                    if !matches!(n, '"' | '\\' | '$' | '`') {
+                        cur.push('\\');
+                    }
+                    cur.push(n);
+                }
+            }
+            (Some(_), _) => cur.push(c),
+            (None, '\'' | '"') => {
+                quote = Some(c);
+                in_word = true;
+            }
+            (None, '\\') => {
+                if let Some((_, n)) = it.next() {
+                    if n != '\n' {
+                        cur.push(n);
+                        in_word = true;
+                    }
+                }
+            }
+            (None, ';' | '&' | '|' | '\n') => {
+                if in_word {
+                    words.push(cur);
+                }
+                return (words, i);
+            }
+            (None, c) if c.is_whitespace() => {
+                if in_word {
+                    words.push(std::mem::take(&mut cur));
+                    in_word = false;
+                }
+            }
+            (None, c) => {
+                cur.push(c);
+                in_word = true;
+            }
+        }
+    }
+    if in_word {
+        words.push(cur);
+    }
+    (words, text.len())
+}
+
+/// A here-document's body: the lines of `text` up to the one that is `delim`.
+fn heredoc(text: &str, delim: &str) -> String {
+    text.lines().take_while(|l| l.trim() != delim).collect::<Vec<_>>().join("\n")
+}
+
+/// What an lftp command does to the server, as `(what, the command)`: uploads (`put`, `mput`,
+/// `mirror -R`) and changes to the files there (`rm`, `mrm`, `rmdir`, `mv`). Downloads (`get`,
+/// `mirror`) and listings are `None`.
+fn lftp_write(ws: &[String]) -> Option<(&'static str, &'static str)> {
+    match ws.first()?.as_str() {
+        "put" => Some(("sends files to a server", "put")),
+        "mput" => Some(("sends files to a server", "mput")),
+        "mirror" if ws[1..].iter().any(|w| w == "--reverse" || (w.starts_with('-') && !w.starts_with("--") && w.contains('R'))) => {
+            Some(("sends files to a server", "mirror -R"))
+        }
+        "rm" => Some(("deletes files on a server", "rm")),
+        "mrm" => Some(("deletes files on a server", "mrm")),
+        "rmdir" => Some(("deletes files on a server", "rmdir")),
+        "mv" => Some(("changes files on a server", "mv")),
+        _ => None,
+    }
+}
+
+/// `lftp` (kd0): a script (`-e`, `-c`, a here-document or here-string, or the words after the
+/// site) that writes to the server is a deploy. Where is the site, or the last `open` before the
+/// write, with the user from `-u user,pass` (never the password).
+fn lftp_reason(raw: &str, ctx: &DevCtx, vars: &[(String, Option<String>)]) -> Option<Floor> {
+    let (words, end) = shell_words(raw);
+    let at = words.iter().position(|w| w.trim_start_matches('\\').rsplit('/').next() == Some("lftp"))?;
+    let tail = &raw[end..];
+    let body = tail.find('\n').map_or("", |n| &tail[n + 1..]);
+    let login = |u: &str| u.split(',').next().unwrap_or("").to_string();
+    let mut scripts: Vec<String> = Vec::new();
+    let mut extra: Vec<&str> = Vec::new();
+    let mut user: Option<String> = None;
+    let mut site: Option<String> = None;
+    let args = &words[at + 1..];
+    let mut i = 0;
+    while let Some(w) = args.get(i).map(String::as_str) {
+        let next = args.get(i + 1);
+        i += match w {
+            "-e" | "-c" | "<<<" => {
+                scripts.extend(next.cloned());
+                2
+            }
+            "<<" | "<<-" => {
+                scripts.extend(next.map(|d| heredoc(body, d)));
+                2
+            }
+            "-u" | "--user" => {
+                user = next.map(|u| login(u));
+                2
+            }
+            "-p" | "--port" | "-f" | "--rcfile" | ">" | ">>" | "<" | "2>" | "2>>" | "&>" => 2,
+            _ => {
+                if let Some(s) = w.strip_prefix("<<<") {
+                    scripts.push(s.to_string());
+                } else if let Some(d) = w.strip_prefix("<<") {
+                    scripts.push(heredoc(body, d.trim_start_matches('-')));
+                } else if w.starts_with(['-', '<', '>']) || w.starts_with("2>") {
+                } else if site.is_none() {
+                    site = Some(w.to_string());
+                } else {
+                    extra.push(w);
+                }
+                1
+            }
+        };
+    }
+    if !extra.is_empty() {
+        scripts.push(extra.join(" "));
+    }
+    let mut host = site;
+    for script in &scripts {
+        let mut rest = script.as_str();
+        loop {
+            let (ws, end) = shell_words(rest);
+            match ws.first().map(String::as_str) {
+                Some("open") => {
+                    let a: Vec<&str> = ws[1..].iter().map(String::as_str).collect();
+                    if let Some(u) = flag_value(&a, &["-u", "--user"]) {
+                        user = Some(login(u));
+                    }
+                    if let Some(h) = operands(&a, &["-u", "--user", "-p", "--port", "-e", "--password", "-s"]).first() {
+                        host = Some(h.to_string());
+                    }
+                }
+                Some("user") => user = ws.get(1).map(|u| login(u)),
+                _ => {
+                    if let Some((what, cmd)) = lftp_write(&ws) {
+                        let place = host.as_deref().and_then(|h| upload_where(h, user.as_deref(), vars));
+                        return Some(with_where(ctx.deploy(format!("lftp {what} with {cmd}")), place));
+                    }
+                }
+            }
+            if end >= rest.len() {
+                break;
+            }
+            rest = &rest[end + 1..];
+        }
+    }
+    None
+}
+
+/// `git ftp push|init|catchup` (kd0), also run as `git-ftp`: Where is the URL argument, or the
+/// git-ftp URL in git config when the call names none. `--dry-run` sends nothing.
+fn git_ftp_reason(name: &str, a: &[&str], ctx: &DevCtx, vars: &[(String, Option<String>)]) -> Option<Floor> {
+    const TAKES: &[&str] = &["-u", "--user", "-s", "--scope", "-k", "--keychain", "-c", "--commit", "-b", "--branch", "--remote-root", "--syncroot", "--key", "--pubkey", "--cacert"];
+    let mut ops = Vec::new();
+    let mut i = 0;
+    while let Some(x) = a.get(i) {
+        // `-p` takes the password, or asks for it when no value follows
+        let password = matches!(*x, "-p" | "--passwd") && a.get(i + 1).is_some_and(|v| !v.starts_with('-') && !v.contains("://"));
+        if TAKES.contains(x) || password {
+            i += 2;
+            continue;
+        }
+        if !x.starts_with('-') {
+            ops.push(*x);
+        }
+        i += 1;
+    }
+    let sub = *ops.first()?;
+    if !matches!(sub, "push" | "init" | "catchup") || a.iter().any(|x| *x == "-D" || *x == "--dry-run") {
+        return None;
+    }
+    let user = flag_value(a, &["-u", "--user"]);
+    let place = match ops.get(1) {
+        Some(url) => upload_where(url, user, vars),
+        None => Some(match flag_value(a, &["-s", "--scope"]) {
+            Some(s) => format!("the git-ftp URL for {} in git config", resolved(s, vars)),
+            None => "the git-ftp URL in git config".to_string(),
+        }),
+    };
+    let what = if sub == "catchup" { "writes the deployed commit to a server" } else { "sends files to a server" };
+    Some(with_where(ctx.deploy(format!("{name} {sub} {what}")), place))
+}
+
+/// PHPloy (kd0): every run uploads or rolls back, except listing, help and a dry run.
+fn phploy_reason(a: &[&str], ctx: &DevCtx, vars: &[(String, Option<String>)]) -> Option<Floor> {
+    if a.iter().any(|x| matches!(*x, "-l" | "--list" | "-h" | "--help" | "--dryrun" | "--version" | "--init")) {
+        return None;
+    }
+    let place = match flag_value(a, &["-s", "--server"]) {
+        Some(s) => format!("the {} server in phploy.ini", resolved(s, vars)),
+        None => "the servers in phploy.ini".to_string(),
+    };
+    Some(ctx.deploy("phploy sends changed files to a server".into()).row("Where", place))
+}
+
+/// Deployer (kd0): `dep deploy`, `dep rollback` and the `deploy:*` steps. Where is the host or
+/// stage argument (`--hosts`, or the word after the task), else the hosts in deploy.php.
+fn deployer_reason(a: &[&str], ctx: &DevCtx, vars: &[(String, Option<String>)]) -> Option<Floor> {
+    let ops = operands(a, &["-o", "--option", "-f", "--file", "--revision", "--tag", "--branch", "--roles", "--hosts", "--log", "-l", "--limit"]);
+    let task = *ops.first()?;
+    // `deploy:info` only prints what would ship
+    if !(task == "deploy" || task == "rollback" || task.starts_with("deploy:")) || task == "deploy:info" {
+        return None;
+    }
+    let place = match flag_value(a, &["--hosts"]).or(ops.get(1).copied()) {
+        Some(s) => where_host(s, vars),
+        None => "the hosts in deploy.php".to_string(),
+    };
+    Some(ctx.deploy(format!("dep {task} ships the app with Deployer")).row("Where", place))
+}
+
+/// The machine an scp or rsync argument names, as written (`user@host`, a URL), or `None` for a
+/// path on this one: `host:path`, `user@host:path`, `host::module`, `rsync://`, `scp://` and
+/// `sftp://` URLs. A colon after a slash (`./a:b`) is part of a local path, as rsync and scp
+/// read it.
+fn copy_host(arg: &str) -> Option<String> {
+    let l = arg.to_ascii_lowercase();
+    if ["rsync://", "scp://", "sftp://"].iter().any(|s| l.starts_with(s)) {
+        return Some(arg.to_string());
+    }
+    let colon = match arg.find('[') {
+        Some(b) if !arg[..b].contains([':', '/']) => b + arg[b..].find(']')? + 1,
+        _ => arg.find(':')?,
+    };
+    let host = &arg[..colon];
+    if host.is_empty() || host.contains('/') || !arg[colon..].starts_with(':') {
+        return None;
+    }
+    // `C:\dir`, `C:/dir`: a Windows drive
+    if host.len() == 1 && host.chars().all(|c| c.is_ascii_alphabetic()) && arg[colon + 1..].starts_with(['\\', '/']) {
+        return None;
+    }
+    Some(host.to_string())
+}
+
+/// `scp` and `rsync` (kd0) whose destination, the last operand, is another machine. Copies on
+/// this machine and pulls from a server (a remote source, a local destination) don't ask, and
+/// neither does `rsync --dry-run`.
+fn copy_reason(program: &str, a: &[&str], ctx: &DevCtx, vars: &[(String, Option<String>)]) -> Option<Floor> {
+    const SCP_TAKES: &[&str] = &["-c", "-D", "-F", "-i", "-J", "-l", "-o", "-P", "-S", "-X"];
+    const RSYNC_TAKES: &[&str] = &[
+        "-e", "--rsh", "--rsync-path", "--exclude", "--include", "--exclude-from", "--include-from", "--files-from", "-f", "--filter", "--port",
+        "--password-file", "--log-file", "--log-file-format", "-T", "--temp-dir", "--partial-dir", "--backup-dir", "--compare-dest", "--copy-dest",
+        "--link-dest", "--chmod", "--chown", "--usermap", "--groupmap", "--timeout", "--contimeout", "--bwlimit", "--max-size", "--min-size", "-B",
+        "--block-size", "--suffix", "-M", "--remote-option", "--info", "--debug", "--out-format", "--iconv", "--sockopts", "--max-delete",
+        "--modify-window", "--compress-choice", "--zc", "--checksum-choice", "--cc", "--compress-level", "--zl", "--skip-compress",
+        "--write-batch", "--only-write-batch", "--read-batch", "--protocol", "--outbuf", "--stop-after", "--stop-at", "--address",
+    ];
+    let rsync = program == "rsync";
+    if rsync && a.iter().any(|x| *x == "--dry-run" || *x == "--list-only" || (x.starts_with('-') && !x.starts_with("--") && x.contains('n'))) {
+        return None;
+    }
+    let ops = operands(a, if rsync { RSYNC_TAKES } else { SCP_TAKES });
+    if ops.len() < 2 {
+        return None;
+    }
+    let host = copy_host(ops.last()?)?;
+    Some(with_where(ctx.deploy(format!("{program} sends files to another machine")), upload_where(&host, None, vars)))
+}
+
+/// `ncftpput [options] host remote-dir files…` (kd0) always uploads. With `-f file` the host,
+/// user and password come from that file.
+fn ncftpput_reason(a: &[&str], ctx: &DevCtx, vars: &[(String, Option<String>)]) -> Option<Floor> {
+    let ops = operands(a, &["-u", "-p", "-P", "-j", "-f", "-t", "-T", "-S", "-U", "-B", "-W", "-X", "-Y", "-r", "-o"]);
+    let place = match flag_value(a, &["-f"]) {
+        Some(file) => Some(format!("the server in {file}")),
+        None => upload_where(ops.first()?, flag_value(a, &["-u"]), vars),
+    };
+    Some(with_where(ctx.deploy("ncftpput sends files to an FTP server".into()), place))
+}
+
+/// `curl -T file` / `--upload-file` (kd0) to an `ftp://`, `ftps://`, `sftp://` or `scp://` URL.
+/// Plain GETs, and uploads over HTTP (an API call), don't ask.
+fn curl_reason(a: &[&str], ctx: &DevCtx, vars: &[(String, Option<String>)]) -> Option<Floor> {
+    let upload = a.iter().any(|x| *x == "--upload-file" || x.starts_with("--upload-file=") || (x.starts_with('-') && !x.starts_with("--") && x.contains('T')));
+    if !upload {
+        return None;
+    }
+    let url = a.iter().map(|x| x.strip_prefix("--url=").unwrap_or(x)).find(|x| {
+        let l = x.to_ascii_lowercase();
+        ["ftp://", "ftps://", "sftp://", "scp://"].iter().any(|s| l.starts_with(s))
+    })?;
+    let scheme = url.split("://").next().unwrap_or("").to_ascii_uppercase();
+    let user = flag_value(a, &["-u", "--user"]).map(|u| u.split(':').next().unwrap_or(""));
+    Some(with_where(ctx.deploy(format!("curl sends a file to a server over {scheme}")), upload_where(url, user, vars)))
 }
 
 fn looks_like_version(r: &str) -> bool {
@@ -2038,6 +2428,7 @@ mod tests {
         ("dep list", None),
         ("dep ssh production", None),
         ("dep releases", None),
+        ("dep deploy:info", None),
         // rsync and scp to another machine; local copies and pulls stay quiet
         ("scp -o BatchMode=yes app.tgz deploy@web1.example.com:/srv/app/", Some("deploy@web1.example.com")),
         ("scp -P 2222 -r dist web1:/var/www", Some("web1")),

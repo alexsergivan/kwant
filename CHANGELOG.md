@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Fixed
+- In Dev mode, uploading files to a server now always shows the production approval card, with the server in its Where row: lftp put and mirror -R, git ftp push, phploy, Deployer dep deploy and rollback, scp and rsync to another machine, ncftpput and curl -T to an FTP or SFTP address. Before, these could run without asking. Passwords never show on the card
+
 ## [Mac 0.12.2] - 2026-12-09
 
 kwant 0.12.2: a tab bar on your phone, conversations that name themselves and routines that run late instead of never.
