@@ -1990,4 +1990,180 @@ mod tests {
             check(&format!("{server} {tool}"), reason(&req(server, tool, args), c));
         }
     }
+
+    /// kd0: file-deploy tools (FTP, SFTP, rsync and scp to a host, git-ftp, PHPloy, Deployer) hit the
+    /// floor as deploys, with Where naming the server. `None` in the Where column: the call stays quiet.
+    const FILE_DEPLOYS: &[(&str, Option<&str>)] = &[
+        // lftp: put, mput, mirror -R and remote rm/mrm/rmdir/mv, from -e, -c, a here-document or `open`
+        ("lftp -u deploy,s3cret -e 'mirror -R dist /public_html; quit' ftp.example.com", Some("deploy@ftp.example.com")),
+        ("lftp -e 'mirror --reverse --delete build/ /www; bye' sftp://deploy@host.example.com", Some("deploy@host.example.com")),
+        ("lftp -e 'mirror -Rv dist /www; quit' ftp.example.com", Some("ftp.example.com")),
+        ("lftp -c 'open -u me,pw ftps://ftp.example.com; put index.html'", Some("me@ftp.example.com")),
+        ("lftp -c \"open ftp.example.com; mput *.php\"", Some("ftp.example.com")),
+        ("lftp -c 'open ftp://u@ftp.example.com; rm old.php'", Some("u@ftp.example.com")),
+        ("lftp -c 'open ftp.example.com && mrm *.bak'", Some("ftp.example.com")),
+        ("lftp -e 'rmdir old; quit' ftp.example.com", Some("ftp.example.com")),
+        ("lftp -e 'mv index.new index.html; quit' ftp.example.com", Some("ftp.example.com")),
+        ("timeout 300 lftp -e 'put app.zip; quit' ftp.example.com", Some("ftp.example.com")),
+        ("lftp -u deploy ftp.example.com <<EOF\nmirror -R dist /www\nbye\nEOF", Some("deploy@ftp.example.com")),
+        ("lftp ftp.example.com <<< 'put index.html'", Some("ftp.example.com")),
+        ("lftp -e 'mirror /www backup/; quit' ftp.example.com", None),
+        ("lftp -c 'open ftp.example.com; get index.html; ls'", None),
+        ("lftp -e 'ls; quit' ftp.example.com", None),
+        ("lftp ftp.example.com <<EOF\nmirror /www backup\nEOF", None),
+        // git-ftp
+        ("git ftp push", Some("the git-ftp URL in git config")),
+        ("git ftp push -u deploy -p s3cret ftp://ftp.example.com/public_html", Some("deploy@ftp.example.com")),
+        ("git ftp init --user deploy sftp://host.example.com/www", Some("deploy@host.example.com")),
+        ("git ftp catchup -s production", Some("the git-ftp URL for production in git config")),
+        ("git-ftp push ftp://ftp.example.com/www", Some("ftp.example.com")),
+        ("git ftp log", None),
+        ("git ftp show", None),
+        ("git ftp download", None),
+        ("git ftp push --dry-run", None),
+        // PHPloy
+        ("phploy", Some("the servers in phploy.ini")),
+        ("phploy -s production", Some("the production server in phploy.ini")),
+        ("phploy --server staging --rollback", Some("the staging server in phploy.ini")),
+        ("php phploy.phar --sync", Some("the servers in phploy.ini")),
+        ("phploy --list", None),
+        ("phploy -l -s production", None),
+        ("phploy --dryrun", None),
+        ("phploy --help", None),
+        // Deployer
+        ("dep deploy production", Some("production")),
+        ("vendor/bin/dep deploy", Some("the hosts in deploy.php")),
+        ("php vendor/bin/dep rollback stage=prod", Some("stage=prod")),
+        ("dep deploy:symlink -f deploy.php web1.example.com", Some("web1.example.com")),
+        ("dep list", None),
+        ("dep ssh production", None),
+        ("dep releases", None),
+        // rsync and scp to another machine; local copies and pulls stay quiet
+        ("scp -o BatchMode=yes app.tgz deploy@web1.example.com:/srv/app/", Some("deploy@web1.example.com")),
+        ("scp -P 2222 -r dist web1:/var/www", Some("web1")),
+        ("scp dist.zip scp://deploy@host.example.com:2222/www/", Some("deploy@host.example.com")),
+        ("rsync -avz --delete dist/ deploy@web1.example.com:/var/www/html/", Some("deploy@web1.example.com")),
+        ("rsync -az -e 'ssh -p 2222' build/ web1:/srv/app", Some("web1")),
+        ("rsync -a dist/ rsync://mirror.example.com/site/", Some("mirror.example.com")),
+        ("rsync -a dist/ backup.example.com::site", Some("backup.example.com")),
+        ("rsync -av dist/ web1:/srv/app --exclude .git", Some("web1")),
+        ("rsync -a dist/ /var/www/", None),
+        ("rsync -av src/ ../backup/", None),
+        ("rsync -a x ./backup:2024/", None),
+        ("scp a.txt b.txt", None),
+        ("scp deploy@web1.example.com:/var/log/app.log .", None),
+        ("rsync -az web1:/srv/app/uploads/ ./uploads/", None),
+        ("rsync -avn dist/ web1:/srv/app", None),
+        ("rsync --dry-run -a dist/ web1:/srv/app", None),
+        // ncftpput
+        ("ncftpput -u deploy -p s3cret ftp.example.com /public_html index.html", Some("deploy@ftp.example.com")),
+        ("ncftpput -R ftp.example.com /www dist", Some("ftp.example.com")),
+        ("ncftpput -f login.cfg /www dist/index.html", Some("the server in login.cfg")),
+        ("ncftpget ftp.example.com . /pub/file.tgz", None),
+        // curl -T to an FTP, FTPS, SFTP or SCP URL; plain GETs and HTTP stay quiet
+        ("curl -T dist.zip ftp://ftp.example.com/www/", Some("ftp.example.com")),
+        ("curl --upload-file index.html -u deploy:s3cret ftps://ftp.example.com/public_html/", Some("deploy@ftp.example.com")),
+        ("curl -sS -T app.tgz sftp://deploy@host.example.com/~/", Some("deploy@host.example.com")),
+        ("curl -sT index.html --user deploy:pw 'ftp://ftp.example.com/www/'", Some("deploy@ftp.example.com")),
+        ("curl --upload-file=a.txt --url ftp://ftp.example.com/a.txt", Some("ftp.example.com")),
+        ("curl -O ftp://ftp.example.com/pub/file.tgz", None),
+        ("curl -u deploy:pw ftp://ftp.example.com/", None),
+        ("curl https://example.com", None),
+        ("curl -T a.txt https://example.com/upload", None),
+    ];
+
+    #[test]
+    fn file_deploy_tools_ask_and_name_the_server() {
+        let c = ctx();
+        for (cmd, want) in FILE_DEPLOYS {
+            let f = shell_reason(cmd, &c);
+            match want {
+                Some(w) => {
+                    let f = f.unwrap_or_else(|| panic!("no floor for {cmd}"));
+                    // ctx.deploy's rules apply: a guessed migration where the space holds data
+                    assert_eq!((f.kind, f.migration), (FloorKind::DeployMigration, Some(Migration::Guess)), "{cmd}");
+                    assert_eq!(where_of(&f), Some(*w), "{cmd}: {:?}", f.blast);
+                }
+                None => assert_eq!(f, None, "{cmd}"),
+            }
+        }
+        // No data, or no migration: a plain deploy, as for every other deploy
+        let pages = DevCtx { deploy_hint: Some("cloudflare_pages".into()), ..ctx() };
+        let f = shell_reason("lftp -e 'mirror -R dist /www; quit' ftp.example.com", &pages).unwrap();
+        assert_eq!((f.kind, f.needs_backup), (FloorKind::Deploy, false));
+        let known = DevCtx { migration: Some(false), ..ctx() };
+        assert_eq!(kind("scp app.tgz web1:/srv", &known), Some(FloorKind::Deploy));
+    }
+
+    #[test]
+    fn uploads_name_the_server_a_variable_holds() {
+        for (cmd, want) in [
+            ("R=deploy@web1.example.com; scp app.tgz $R:/srv/app/", "deploy@web1.example.com"),
+            ("R=deploy@web1.example.com; D=/srv; rsync -a dist/ \"$R:$D/app\"", "deploy@web1.example.com"),
+            ("H=ftp.example.com; U=deploy; lftp -u \"$U,$P\" -e 'mirror -R dist /www; quit' $H", "deploy@ftp.example.com"),
+            ("export H=ftp.example.com; git ftp push ftp://$H/www", "ftp.example.com"),
+            ("H=ftp.example.com; curl -T f ftp://${H}/www/", "ftp.example.com"),
+            ("curl -T f ftp://$FTP_HOST/www/", "a server named by $FTP_HOST in the command"),
+            ("scp f $R:/x", "a server named by $R in the command"),
+            ("R=x.example.com scp f $R:/x", "a server named by $R in the command"),
+            ("ncftpput -u $U $H /www f", "a server named by $U@$H in the command"),
+        ] {
+            let f = shell_reason(cmd, &ctx()).unwrap_or_else(|| panic!("no floor for {cmd}"));
+            assert_eq!(where_of(&f), Some(want), "{cmd}: {:?}", f.blast);
+        }
+    }
+
+    #[test]
+    fn upload_passwords_never_show() {
+        for cmd in [
+            "lftp -u deploy,s3cret -e 'put a; quit' ftp.example.com",
+            "lftp -c 'open ftp://deploy:s3cret@ftp.example.com; put a'",
+            "lftp -c 'open -u deploy,s3cret ftp.example.com; put a'",
+            "lftp -e 'put a' sftp://deploy:s3cret@host.example.com",
+            "curl -T a --user deploy:s3cret ftp://ftp.example.com/",
+            "curl -T a -u deploy:s3cret ftp://ftp.example.com/",
+            "curl -T a ftp://deploy:s3cret@ftp.example.com/",
+            "git ftp push -u deploy -p s3cret ftp://ftp.example.com/www",
+            "git ftp push --passwd s3cret ftp://deploy@ftp.example.com/www",
+            "git ftp push ftp://deploy:s3cret@ftp.example.com/www",
+            "ncftpput -u deploy -p s3cret ftp.example.com /www a",
+            "rsync -a dist/ rsync://deploy:s3cret@mirror.example.com/site/",
+            "P=s3cret; lftp -u \"deploy,$P\" -e 'put a; quit' ftp.example.com",
+            "lftp -u \"$U,s3cret\" -e 'put a; quit' $H",
+        ] {
+            let f = shell_reason(cmd, &ctx()).unwrap_or_else(|| panic!("no floor for {cmd}"));
+            let shown = serde_json::to_string(&f).unwrap();
+            assert!(!shown.contains("s3cret"), "{cmd}: {shown}");
+            let w = where_of(&f).unwrap_or_else(|| panic!("no Where for {cmd}"));
+            assert!(w.contains("deploy") || w.contains("$U"), "{cmd}: {w}");
+        }
+    }
+
+    /// The upload in Oleks's deploy (22f), on its own: before kd0 only the `ssh … docker compose`
+    /// around it asked.
+    #[test]
+    fn the_scp_in_oleks_deploy_asks_on_its_own() {
+        let start = OLEKS_DEPLOY.find("timeout 300 scp").unwrap();
+        let line = &OLEKS_DEPLOY[start..start + OLEKS_DEPLOY[start..].find(';').unwrap()];
+        let cmd = format!("set -e; R=root@164.90.207.66; D=/opt/tradebot; {line}");
+        let f = shell_reason(&cmd, &ctx()).unwrap_or_else(|| panic!("no floor for {cmd}"));
+        assert_eq!(f.kind, FloorKind::DeployMigration);
+        assert_eq!(where_of(&f), Some("root@164.90.207.66"), "{:?}", f.blast);
+    }
+
+    #[test]
+    fn file_deploy_whys_read_as_sentences() {
+        const VERBS: &[&str] = &["sends", "deletes", "changes", "ships", "writes"];
+        for (cmd, want) in FILE_DEPLOYS {
+            if want.is_none() {
+                continue;
+            }
+            let f = shell_reason(cmd, &ctx()).unwrap_or_else(|| panic!("no floor for {cmd}"));
+            let why = f.why.as_str();
+            let first = why.split_whitespace().next().unwrap_or("");
+            assert!(!why.ends_with('.') && why.trim() == why && !why.contains("s3cret"), "{cmd}: {why:?}");
+            assert!(cmd.split(|c: char| c.is_whitespace() || c == '/' || c == '.').any(|w| w == first), "{cmd}: doesn't start with the command: {why:?}");
+            assert!(why.split_whitespace().any(|w| VERBS.contains(&w)), "{cmd}: no verb: {why:?}");
+        }
+    }
 }
