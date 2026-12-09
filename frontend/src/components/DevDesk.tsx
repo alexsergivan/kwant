@@ -141,6 +141,13 @@ export const firstPolling = (dev: DevModeState | null, landedCount: number): boo
 // ---------------------------------------------------------------------------
 // The sidebar row
 
+// new-look-phone-tabs: the phone Pinned tile's one line ("N building"), no other counts (Mira #1690 item 2)
+export const useDevBuildingCount = (spaceId: string, teams: DevTeamRef[]): number => {
+  const dev = useDevMode(spaceId);
+  const building = useBuilding(spaceId, teams, !!dev?.on);
+  return buildingOn(!!dev?.on, teams, building) ? buildingCounts(building.changes).open : 0;
+};
+
 export const DevDeskRow: React.FC<{ spaceId: string; active: boolean; onOpen: () => void; className?: string; teams?: DevTeamRef[] }> = ({ spaceId, active, onOpen, className, teams }) => {
   const desk = useDesk(spaceId, true);
   const dev = useDevMode(spaceId);
@@ -180,19 +187,19 @@ export const DevDeskRow: React.FC<{ spaceId: string; active: boolean; onOpen: ()
       data-dev-row-fresh={fresh || undefined}
       className={`${
         className ??
-        `w-full flex items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left ${focusRing} ${active ? 'bg-accent-soft text-zinc-50' : 'text-zinc-300 hover:bg-white/[0.05] hover:text-zinc-50'}`
+        `w-full flex items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left ${focusRing} ${active ? 'bg-accent-soft text-zinc-50' : 'text-zinc-300 hover:bg-ink/[0.05] hover:text-zinc-50'}`
       }${fresh ? ' kw-dv-row-fresh' : ''}`}
     >
       <span className="w-7 h-7 shrink-0 rounded-lg bg-accent-soft text-sky-300 flex items-center justify-center" aria-hidden="true">
         <Code size={14} />
       </span>
       <span className="min-w-0 flex-1">
-        <span className="block text-body font-medium truncate">
+        <span className="block text-ui font-medium truncate">
           Dev desk<span className="sr-only">, </span>
         </span>
-        <span className="block text-2xs text-zinc-400 truncate" data-dev-desk-status>
+        <span className="block text-meta text-zinc-400 truncate" data-dev-desk-status>
           {badge.lead && (
-            <span className="text-amber-300" data-dev-desk-needs>
+            <span className="text-warn" data-dev-desk-needs>
               {badge.lead}
               {' · '}
             </span>
@@ -201,7 +208,7 @@ export const DevDeskRow: React.FC<{ spaceId: string; active: boolean; onOpen: ()
             <span data-dev-desk-building>
               {bc.waiting > 0 && (
                 <>
-                  <span className="text-amber-300" data-dev-desk-building-needs>
+                  <span className="text-warn" data-dev-desk-building-needs>
                     {bc.waiting} {bc.waiting === 1 ? 'needs' : 'need'} you
                   </span>
                   {' · '}
@@ -515,19 +522,19 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
           &lt;/&gt;
         </span>
         <div className="min-w-0 flex-1">
-          <h2 className="text-[17px] leading-6 font-semibold text-zinc-50 truncate">Dev desk</h2>
+          <h2 className="text-body leading-6 font-semibold text-zinc-50 truncate">Dev desk</h2>
           <p className="hidden sm:block text-meta text-zinc-400 truncate" data-dev-desk-sub>
             {dev && !dev.on ? DEV_OFF : 'What landed and what needs a look'}
           </p>
         </div>
         {dev?.repo && !dev.status && (
-          <span className="hidden sm:inline-flex shrink-0 font-mono text-[11px] text-zinc-300 px-2 py-0.5 rounded-md bg-white/[0.04] border border-zinc-700/60" data-dev-repo-chip>
+          <span className="hidden sm:inline-flex shrink-0 font-mono text-meta text-zinc-300 px-2 py-0.5 rounded-md bg-ink/[0.04] border border-zinc-700/60" data-dev-repo-chip>
             {dev.repo} · {dev.branch || 'main'}
           </span>
         )}
         {/* An older server has no status line, so "Checked" stays up here for it. */}
         {desk.checkedAt != null && !statusShown && (
-          <span className="shrink-0 text-[11px] text-zinc-500 tabular-nums" data-dev-checked>
+          <span className="shrink-0 text-meta text-zinc-500 tabular-nums" data-dev-checked>
             Checked {checkedLabel(desk.checkedAt)}
           </span>
         )}
@@ -614,10 +621,10 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
           )}
 
           {(desk.error || actionError) && tab !== 'worktrees' && tab !== 'building' && tab !== 'map' && (
-            <div role="alert" className="px-3 py-2 rounded-lg border border-rose-400/30 bg-rose-500/10 flex flex-wrap items-center gap-2 text-xs text-rose-100">
+            <div role="alert" className="px-3 py-2 rounded-lg border border-bad/30 bg-bad/10 flex flex-wrap items-center gap-2 text-meta text-bad">
               <span className="min-w-0 flex-1">{actionError ?? desk.error}</span>
               {desk.error && !actionError && (
-                <button type="button" onClick={() => void deskStore.load(spaceId, repo)} className={`px-2 py-0.5 rounded border border-rose-400/40 hover:bg-rose-500/10 min-h-[32px] ${focusRing}`}>
+                <button type="button" onClick={() => void deskStore.load(spaceId, repo)} className={`px-2 py-0.5 rounded border border-bad/40 hover:bg-bad/10 min-h-[32px] ${focusRing}`}>
                   Try again
                 </button>
               )}
@@ -736,7 +743,7 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
             }}
           />
           {notesError && (
-            <p role="alert" className="fixed left-1/2 -translate-x-1/2 bottom-6 z-[60] max-w-[90vw] rounded-lg border border-amber-400/30 bg-surface-overlay px-3 py-2 text-meta text-amber-100">
+            <p role="alert" className="fixed left-1/2 -translate-x-1/2 bottom-6 z-[60] max-w-[90vw] rounded-lg border border-warn/30 bg-surface-overlay px-3 py-2 text-meta text-warn">
               {notesError}
             </p>
           )}
@@ -749,7 +756,7 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
 /** Still placeholders (no shimmer, style v2 §9) while the first poll reads the last 5 merges. */
 const SkeletonCards: React.FC<{ line?: string; n?: number }> = ({ line = 'Reading the last 5 merges…', n = 3 }) => (
   <div data-dev-skeleton data-dev-loading>
-    <p role="status" className="flex items-center gap-2 pb-1 font-mono text-[12px] text-zinc-300">
+    <p role="status" className="flex items-center gap-2 pb-1 font-mono text-meta text-zinc-300">
       <span className="dv-led" data-s="run" aria-hidden="true" />
       {line}
       <span className="kw-dv-intro-caret" aria-hidden="true" />
@@ -779,13 +786,13 @@ const FreshLine: React.FC<{ text: string }> = ({ text }) => (
 /** Flow copy §6: a first-visit empty state as a tiny terminal, `$ git log main -5` and its output. */
 const TermEmpty: React.FC<{ cmd?: string; out: string; title: string; line: string; children?: React.ReactNode }> = ({ cmd = 'git log main -5', out, title, line, children }) => (
   <div className="rounded-2xl border border-dashed border-hairline-strong px-5 py-6" data-dev-empty data-dev-empty-term>
-    <p className="font-mono text-[12px] text-zinc-500 break-words" aria-hidden="true">
+    <p className="font-mono text-meta text-zinc-500 break-words" aria-hidden="true">
       <span className="text-sky-300">$</span> {cmd}
       <br />
       {out}
       <span className="kw-dv-intro-caret" />
     </p>
-    <p className="mt-3 text-body font-medium text-zinc-200">{title}</p>
+    <p className="mt-3 text-ui font-medium text-zinc-200">{title}</p>
     <p className="mt-1 text-meta text-zinc-400">{line}</p>
     {children}
   </div>
@@ -801,19 +808,19 @@ export { DEV_FEATURES };
 // cmd is the terminal line the intro types out (copy.md §5), not prose.
 const DevIntro: React.FC<{ repo: string | null; onClose: () => void; cmd: string }> = ({ repo, onClose, cmd }) => (
   <section className="kw-dv-intro relative" aria-labelledby="dv-intro-h" data-dev-intro>
-    <p className="font-mono text-[11px] leading-relaxed text-zinc-500" aria-hidden="true">
+    <p className="font-mono text-meta leading-relaxed text-zinc-500" aria-hidden="true">
       <span className="text-sky-300">$</span> {cmd}
       <br />
       <span className="text-sky-300">HEAD → dev</span> · {repo ? `watching ${repo}` : 'guards up'}
       <span className="kw-dv-intro-caret" />
     </p>
-    <h3 id="dv-intro-h" className="mt-2 text-body font-semibold text-zinc-100">
+    <h3 id="dv-intro-h" className="mt-2 text-ui font-semibold text-zinc-100">
       Here’s what Dev mode does
     </h3>
     <ol className="mt-2.5 flex flex-col gap-2">
       {DEV_FEATURES.map((f) => (
         <li key={f.key} className="flex items-baseline gap-2.5 text-meta" data-dev-feature={f.key}>
-          <span className="font-mono text-[11px] font-semibold text-sky-300" aria-hidden="true">
+          <span className="font-mono text-meta font-semibold text-sky-300" aria-hidden="true">
             {f.n}
           </span>
           <span className="min-w-0 flex-1 text-zinc-400">

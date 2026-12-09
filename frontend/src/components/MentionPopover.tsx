@@ -63,7 +63,7 @@ export const MentionPopover: React.FC<MentionPopoverProps> = ({
           return (
             <React.Fragment key={`${item.type}-${item.id}`}>
               {showSectionHeader && (
-                <div className="text-2xs font-semibold text-zinc-400 uppercase tracking-wider px-2.5 py-1 select-none">
+                <div className="text-meta font-semibold text-zinc-400 px-2.5 py-1 select-none">
                   {item.type === 'kwant' ? 'Bots' : 'Teams'}
                 </div>
               )}
@@ -78,10 +78,10 @@ export const MentionPopover: React.FC<MentionPopoverProps> = ({
                   // Prevent input blur before click event fires
                   e.preventDefault();
                 }}
-                className={`w-full flex items-center justify-between gap-3 px-2.5 py-2 min-h-[44px] sm:min-h-0 sm:py-1.5 rounded-lg text-left transition-colors text-xs focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 ${
+                className={`w-full flex items-center justify-between gap-3 px-2.5 py-2 min-h-[44px] sm:min-h-0 sm:py-1.5 rounded-lg text-left transition-colors text-meta focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 ${
                   isSelected
-                    ? 'bg-white/[0.1] text-zinc-50 ring-1 ring-inset ring-sky-400/40'
-                    : 'text-zinc-200 hover:bg-white/[0.06] hover:text-zinc-50'
+                    ? 'bg-ink/[0.1] text-zinc-50 ring-1 ring-inset ring-sky-400/40'
+                    : 'text-zinc-200 hover:bg-ink/[0.06] hover:text-zinc-50'
                 }`}
               >
                 <div className="flex items-center gap-2.5 min-w-0">
@@ -99,7 +99,7 @@ export const MentionPopover: React.FC<MentionPopoverProps> = ({
                   )}
 
                   <div className="min-w-0 truncate">
-                    <div className="font-semibold text-body truncate text-zinc-50">
+                    <div className="font-semibold text-ui truncate text-zinc-50">
                       @{item.handle ?? item.name}
                     </div>
                     {(item.goodAt?.length || item.title) && (
@@ -111,7 +111,7 @@ export const MentionPopover: React.FC<MentionPopoverProps> = ({
                 </div>
 
                 {item.type === 'team' && item.memberCount !== undefined && (
-                  <span className="flex-shrink-0 text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-zinc-800/80 text-zinc-400 border border-zinc-700/50">
+                  <span className="flex-shrink-0 text-meta font-mono px-1.5 py-0.5 rounded-full bg-zinc-800/80 text-zinc-400 border border-zinc-700/50">
                     {item.memberCount} {item.memberCount === 1 ? 'member' : 'members'}
                   </span>
                 )}

@@ -150,7 +150,7 @@ test('a waiting card says Bot says done; a stopped one moves to Needs you, amber
   assert.deepEqual(w.checksText(t.checks_summary, 1), { text: '1 check stopped waiting', tone: 'amber' });
   assert.deepEqual(w.checksText({ ...t.checks_summary, waiting: 3 }, 2), { text: '2 checks stopped waiting', tone: 'amber' });
   const html = ui.card({ task: t, names: {}, now: NOW, onOpen: () => {} });
-  assert.ok(/text-amber-200[^>]*>Waiting for you: wait longer/.test(html));
+  assert.ok(/text-warn[^>]*>Waiting for you: wait longer/.test(html));
   assert.ok(html.includes('1 check stopped waiting'));
   assert.ok(!html.includes('1 check waiting'), 'the waiting count leaves the stopped one out');
 });

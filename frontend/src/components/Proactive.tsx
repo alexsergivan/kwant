@@ -37,7 +37,7 @@ export const DecisionChips: React.FC<DecisionChipsProps> = ({ messageId, decisio
   return (
     <div role="group" aria-label="Decided by the team" data-decisions className="mt-2 w-full max-w-2xl space-y-2">
       {consulted.length > 0 && (
-        <p className="flex items-center gap-1.5 text-xs text-zinc-400">
+        <p className="flex items-center gap-1.5 text-meta text-zinc-400">
           <Users size={12} aria-hidden="true" />
           {consultedLine(consulted)}
         </p>
@@ -48,13 +48,13 @@ export const DecisionChips: React.FC<DecisionChipsProps> = ({ messageId, decisio
         const panelId = `dec-${messageId}-${d.index}`;
         const changed = d.status === 'changed';
         return (
-          <div key={d.index} className={`relative overflow-hidden rounded-xl border border-zinc-700/60 bg-zinc-900/60 py-2.5 pl-4 pr-3 shadow-[var(--kws-shadow)] before:absolute before:inset-y-0 before:left-0 before:w-1 ${changed ? 'before:bg-sky-400' : 'before:bg-teal-300'}`}>
+          <div key={d.index} className={`relative overflow-hidden rounded-xl border border-zinc-700/60 bg-zinc-900/60 py-2.5 pl-4 pr-3 shadow-[var(--kws-shadow)] before:absolute before:inset-y-0 before:left-0 before:w-1 ${changed ? 'before:bg-sky-400' : 'before:bg-ok'}`}>
             <div className="flex items-start gap-2 min-w-0">
               <div className="flex flex-1 flex-wrap items-center gap-x-2 gap-y-1.5 min-w-0">
-                {d.question && <span className="text-xs text-zinc-300 break-words min-w-0">{d.question}</span>}
+                {d.question && <span className="text-meta text-zinc-300 break-words min-w-0">{d.question}</span>}
                 <span
-                  className={`inline-flex items-center gap-1 max-w-full px-2.5 py-0.5 rounded-full border text-xs font-semibold ${
-                    changed ? 'border-sky-500/40 bg-sky-500/10 text-sky-200' : 'border-teal-400/35 bg-teal-400/10 text-teal-200'
+                  className={`inline-flex items-center gap-1 max-w-full px-2.5 py-0.5 rounded-full bg-raised text-meta font-semibold ${
+                    changed ? 'border-sky-500/40 bg-sky-500/10 text-sky-200' : 'border-ok/35 bg-ok/10 text-ok'
                   }`}
                 >
                   <CheckCircle2 size={12} className="shrink-0" aria-hidden="true" />
@@ -70,17 +70,17 @@ export const DecisionChips: React.FC<DecisionChipsProps> = ({ messageId, decisio
                     setError(null);
                     setOpen(changing ? null : d.index);
                   }}
-                  className="shrink-0 -my-1 inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-9 rounded-lg text-xs font-medium text-zinc-200 hover:text-zinc-50 hover:bg-zinc-800 border border-zinc-700/70 active:scale-[0.97] motion-reduce:active:scale-100 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
+                  className="shrink-0 -my-1 inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-9 rounded-lg text-meta font-medium text-zinc-200 hover:text-zinc-50 hover:bg-zinc-800 border border-zinc-700/70 active:scale-[0.97] motion-reduce:active:scale-100 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
                 >
                   {!changing && <Pencil size={12} aria-hidden="true" />}
                   {changing ? 'Keep it' : 'Change'}
                 </button>
               )}
             </div>
-            {d.why && <p className="mt-1 text-xs text-zinc-400 break-words">Why: {d.why}</p>}
+            {d.why && <p className="mt-1 text-meta text-zinc-400 break-words">Why: {d.why}</p>}
             {changing && (
               <div id={panelId} className="mt-2 pt-2 border-t border-zinc-700/50 space-y-1.5">
-                <p className="text-xs text-zinc-400">Pick another one. The bot redoes what depended on it.</p>
+                <p className="text-meta text-zinc-400">Pick another one. The bot redoes what depended on it.</p>
                 <div role="group" aria-label={`Other choices for: ${d.question || d.picked}`} className="flex flex-col sm:flex-row sm:flex-wrap gap-1.5">
                   {others.map((o) => (
                     <button
@@ -88,7 +88,7 @@ export const DecisionChips: React.FC<DecisionChipsProps> = ({ messageId, decisio
                       type="button"
                       disabled={busy !== null}
                       onClick={() => pick(d, o)}
-                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-9 rounded-lg text-xs text-left text-zinc-100 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700/60 disabled:opacity-50 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-9 rounded-lg text-meta text-left text-zinc-100 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700/60 disabled:opacity-50 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
                     >
                       {busy === o && <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />}
                       Use {o}
@@ -96,7 +96,7 @@ export const DecisionChips: React.FC<DecisionChipsProps> = ({ messageId, decisio
                   ))}
                 </div>
                 {error && (
-                  <p role="alert" className="text-xs text-rose-300">
+                  <p role="alert" className="text-meta text-bad">
                     {error}
                   </p>
                 )}
@@ -117,9 +117,9 @@ export const DecidingLine: React.FC<{
   <div className="flex items-start gap-3.5 w-full max-w-5xl" data-deciding>
     <ModernAvatar role={botName} name={botName} size={34} />
     <div className="flex flex-col items-start min-w-0 flex-1 max-w-4xl">
-      <div className="flex items-center gap-2 mb-1.5 text-[11px] text-zinc-400 font-medium">
+      <div className="flex items-center gap-2 mb-1.5 text-meta text-zinc-400 font-medium">
         <span className="text-zinc-200">{botName}</span>
-        <span className="inline-flex items-center gap-1 text-info text-[10px]">
+        <span className="inline-flex items-center gap-1 text-info text-meta">
           <span className="w-1.5 h-1.5 rounded-full bg-sky-300 animate-ping motion-reduce:animate-none" aria-hidden="true" />
           Deciding
         </span>
@@ -127,13 +127,13 @@ export const DecidingLine: React.FC<{
       <div
         role="status"
         aria-live="polite"
-        className="px-4 py-3 rounded-2xl rounded-tl-sm bg-sky-950/20 border border-sky-500/20 text-sm text-zinc-200 shadow-sm w-full"
+        className="px-4 py-3 rounded-2xl rounded-tl-sm bg-sky-950/20 border border-sky-500/20 text-ui text-zinc-200 shadow-sm w-full"
       >
         <p className="flex items-center gap-2 font-medium text-sky-100">
           <Users size={15} className="text-info shrink-0" aria-hidden="true" />
           Team is deciding…
         </p>
-        <p className="mt-0.5 text-xs text-zinc-400">{decidingDetail(botName, consulted)}</p>
+        <p className="mt-0.5 text-meta text-zinc-400">{decidingDetail(botName, consulted)}</p>
       </div>
     </div>
   </div>
@@ -154,10 +154,10 @@ export const WorkAheadBody: React.FC<{ messageId: string; text: string }> = ({ m
       >
         <Moon size={14} className="mt-0.5 shrink-0 text-sky-300" aria-hidden="true" />
         <span className="flex-1 min-w-0">
-          <span className="block text-[11px] font-medium uppercase tracking-wide text-sky-300/90">While you were away</span>
-          {!open && <span className="block text-sm text-zinc-300 break-words">{workAheadSummary(text)}</span>}
+          <span className="block text-meta font-medium text-sky-300/90">While you were away</span>
+          {!open && <span className="block text-ui text-zinc-300 break-words">{workAheadSummary(text)}</span>}
         </span>
-        <span className="shrink-0 inline-flex items-center gap-0.5 text-[11px] text-zinc-500">
+        <span className="shrink-0 inline-flex items-center gap-0.5 text-meta text-zinc-500">
           {open ? 'Less' : 'More'}
           {open ? <ChevronDown size={13} aria-hidden="true" /> : <ChevronRight size={13} aria-hidden="true" />}
         </span>

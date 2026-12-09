@@ -89,9 +89,9 @@ export function useFrameworks() {
 // Shared bits
 
 const ghostBtn =
-  'inline-flex items-center justify-center gap-1.5 h-9 max-md:h-11 px-3 rounded-lg text-xs font-medium text-zinc-200 border border-zinc-700/60 bg-transparent hover:bg-white/[.06] transition-colors disabled:opacity-50 disabled:cursor-not-allowed kw-focus';
+  'inline-flex items-center justify-center gap-1.5 h-9 max-md:h-11 px-3 rounded-lg text-meta font-medium text-zinc-200 border border-zinc-700/60 bg-transparent hover:bg-ink/[.06] transition-colors disabled:opacity-50 disabled:cursor-not-allowed kw-focus';
 const primaryBtn =
-  'inline-flex items-center justify-center gap-1.5 h-9 max-md:h-11 px-3.5 rounded-lg text-[13px] font-semibold text-white bg-sky-600 hover:bg-sky-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed kw-focus';
+  'inline-flex items-center justify-center gap-1.5 h-9 max-md:h-11 px-3.5 rounded-lg text-ui font-semibold text-white bg-sky-600 hover:bg-sky-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed kw-focus';
 
 const Names: React.FC<{ ids: string[]; bots: Map<string, FrameworkBot> }> = ({ ids, bots }) => {
   const names = ids.map((id) => bots.get(id)?.name ?? 'A bot');
@@ -138,11 +138,11 @@ const FrameworkCard: React.FC<{
         </span>
         <div className="min-w-0 flex-1 space-y-2">
           <div>
-            <p className="text-sm font-semibold text-zinc-100">{name}</p>
-            <p className="text-xs leading-5 text-zinc-300">{f.best_for}</p>
+            <p className="text-ui font-semibold text-zinc-100">{name}</p>
+            <p className="text-meta leading-5 text-zinc-300">{f.best_for}</p>
           </div>
           {f.steps.length > 0 && (
-            <div className="text-xs leading-5 text-zinc-300">
+            <div className="text-meta leading-5 text-zinc-300">
               <p>
                 <span className="text-zinc-400">Steps: </span>
                 {stepLine(f)}
@@ -158,7 +158,7 @@ const FrameworkCard: React.FC<{
           {lines.length > 0 && (
             <ul className="space-y-1" aria-label="Who does what">
               {lines.map((l) => (
-                <li key={`${l.lead}-${l.roles}`} className="flex items-center gap-2 text-xs leading-5 text-zinc-300">
+                <li key={`${l.lead}-${l.roles}`} className="flex items-center gap-2 text-meta leading-5 text-zinc-300">
                   <span className="flex gap-0.5 shrink-0">
                     {l.bot_ids.slice(0, 3).map((id) => (
                       <ModernAvatar key={id} role={bots.get(id)?.avatar_sprite} name={bots.get(id)?.name} size={20} modelBadge={false} />
@@ -171,7 +171,7 @@ const FrameworkCard: React.FC<{
                 </li>
               ))}
               {missing.map((m) => (
-                <li key={m.role_id} className="flex items-center gap-2 text-xs leading-5 text-zinc-300" data-missing-role={m.role_id}>
+                <li key={m.role_id} className="flex items-center gap-2 text-meta leading-5 text-zinc-300" data-missing-role={m.role_id}>
                   <span aria-hidden="true" className="w-5 h-5 shrink-0 rounded-md border border-dashed border-zinc-500" />
                   <span>
                     <b className="font-semibold text-zinc-100">{m.label}</b>: nobody yet, {m.covered_by_bot_id ? bots.get(m.covered_by_bot_id)?.name ?? leadName : leadName} covers it
@@ -181,11 +181,11 @@ const FrameworkCard: React.FC<{
             </ul>
           )}
           {!current && f.roles.length > 0 && (
-            <p className="text-xs leading-5 text-zinc-400">
+            <p className="text-meta leading-5 text-zinc-400">
               Roles: {f.roles.map((r) => r.label).join(', ')}. The lead covers any role nobody on {teamName} has.
             </p>
           )}
-          <div className="space-y-0.5 text-[11px] leading-4 text-zinc-400">
+          <div className="space-y-0.5 text-meta leading-4 text-zinc-400">
             <p>
               Cost:{' '}
               <b className="font-semibold text-zinc-200">
@@ -261,12 +261,12 @@ export const FrameworkSheet: React.FC<{
             <span aria-hidden="true" className="md:hidden mx-auto mb-3 block w-9 h-1 rounded-full bg-zinc-700" />
             <div className="flex items-start gap-3">
               <div className="flex-1 min-w-0">
-                <h2 id={titleId} className="text-base font-semibold tracking-tight text-zinc-50">
+                <h2 id={titleId} className="text-body font-semibold tracking-tight text-zinc-50">
                   Framework for {team.name}
                 </h2>
-                <p className="mt-1 text-xs leading-5 text-zinc-300">How this team builds: who does what, in which steps, and where it stops for your OK.</p>
+                <p className="mt-1 text-meta leading-5 text-zinc-300">How this team builds: who does what, in which steps, and where it stops for your OK.</p>
               </div>
-              <button type="button" aria-label="Close" onClick={onClose} disabled={busy} className="w-9 h-9 max-md:w-11 max-md:h-11 -mr-2 shrink-0 grid place-items-center rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-white/[.06] kw-focus">
+              <button type="button" aria-label="Close" onClick={onClose} disabled={busy} className="w-9 h-9 max-md:w-11 max-md:h-11 -mr-2 shrink-0 grid place-items-center rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-ink/[.06] kw-focus">
                 <X size={17} aria-hidden="true" />
               </button>
             </div>
@@ -290,12 +290,12 @@ export const FrameworkSheet: React.FC<{
                 />
               ))}
             </div>
-            {later && <p className="text-xs text-zinc-400" data-coming-later>{later}</p>}
+            {later && <p className="text-meta text-zinc-400" data-coming-later>{later}</p>}
           </div>
 
           <fieldset className="px-6 max-md:px-4 pb-4">
-            <legend className="text-sm font-semibold text-zinc-100">When should the team stop for your OK?</legend>
-            <p className="mt-0.5 text-xs text-zinc-400">For {team.name} only.</p>
+            <legend className="text-ui font-semibold text-zinc-100">When should the team stop for your OK?</legend>
+            <p className="mt-0.5 text-meta text-zinc-400">For {team.name} only.</p>
             <div className="mt-3 grid gap-2.5 md:grid-cols-3">
               {STOP_CARDS.map((c) => {
                 const on = stop === c.id;
@@ -313,11 +313,11 @@ export const FrameworkSheet: React.FC<{
                         {on && <span className="w-2 h-2 rounded-full bg-sky-400" />}
                       </span>
                       <span className="flex flex-wrap items-baseline gap-x-1.5 min-w-0">
-                        <span className="text-[13px] font-semibold text-zinc-100">{c.title}</span>
-                        {c.id === 'before_build' && <span className="whitespace-nowrap text-[11px] text-zinc-400">· Default</span>}
+                        <span className="text-ui font-semibold text-zinc-100">{c.title}</span>
+                        {c.id === 'before_build' && <span className="whitespace-nowrap text-meta text-zinc-400">· Default</span>}
                       </span>
                     </span>
-                    <span className="mt-1.5 block text-xs leading-5 text-zinc-300">{c.body}</span>
+                    <span className="mt-1.5 block text-meta leading-5 text-zinc-300">{c.body}</span>
                   </label>
                 );
               })}
@@ -326,11 +326,11 @@ export const FrameworkSheet: React.FC<{
 
           <div className="sticky bottom-0 border-t border-zinc-800 bg-zinc-900 px-6 max-md:px-4 pt-3 pb-[max(0.75rem,calc(env(safe-area-inset-bottom)+0.75rem))] space-y-2">
             {error !== null && (
-              <p role="alert" className="text-xs text-bad" data-framework-error>
+              <p role="alert" className="text-meta text-bad" data-framework-error>
                 Couldn’t save. Try again.{error ? ` ${error}` : ''}
               </p>
             )}
-            <p className="text-[11px] leading-4 text-zinc-400">Changes apply to new requests. Work already started finishes with the Framework it began with.</p>
+            <p className="text-meta leading-4 text-zinc-400">Changes apply to new requests. Work already started finishes with the Framework it began with.</p>
             <div className="flex items-center justify-end gap-2 max-md:[&>button]:flex-1">
               <button type="button" className={ghostBtn} onClick={onClose} disabled={busy}>
                 Cancel
@@ -356,15 +356,15 @@ const card = 'rounded-xl border border-zinc-800 bg-zinc-950/60 p-4';
 const CardHead: React.FC = () => (
   <>
     <div className="flex items-center gap-2.5">
-      <span className="w-8 h-8 shrink-0 rounded-lg grid place-items-center bg-white/[.04] text-sky-300">
+      <span className="w-8 h-8 shrink-0 rounded-lg grid place-items-center bg-ink/[.04] text-sky-300">
         <Layers size={16} aria-hidden="true" />
       </span>
-      <h3 id="fw-title" className="text-sm font-semibold text-zinc-100">
+      <h3 id="fw-title" className="text-ui font-semibold text-zinc-100">
         Frameworks
       </h3>
       <NewTag id="frameworks" />
     </div>
-    <p className="mt-2 text-xs leading-5 text-zinc-300">How each coding team builds: its steps, who does each one, and where it stops for your OK.</p>
+    <p className="mt-2 text-meta leading-5 text-zinc-300">How each coding team builds: its steps, who does each one, and where it stops for your OK.</p>
   </>
 );
 
@@ -375,8 +375,8 @@ const TeamRow: React.FC<{ team: FrameworkTeam; frameworks: Framework[]; bots: Ma
     <li className="flex items-center gap-3 min-h-14 py-2" data-framework-team={team.id}>
       <ModernAvatar role={lead?.avatar_sprite ?? 'tech_lead'} name={lead?.name} size={28} modelBadge={false} />
       <div className="flex-1 min-w-0">
-        <p className="text-[13px] font-semibold text-zinc-100 truncate">{team.name}</p>
-        <p className="text-xs text-zinc-400">
+        <p className="text-ui font-semibold text-zinc-100 truncate">{team.name}</p>
+        <p className="text-meta text-zinc-400">
           <b className="font-semibold text-zinc-200">{frameworkName(frameworks, teamFrameworkId(team))}</b> · {STOP_LINE[teamStop(team)]}
         </p>
       </div>
@@ -412,9 +412,9 @@ const DefaultSelect: React.FC<{ spaceId: string; frameworks: Framework[] }> = ({
     );
   };
   return (
-    <div className="pt-3 mt-1 border-t border-white/[.06]">
+    <div className="pt-3 mt-1 border-t border-ink/[.06]">
       <div className="flex items-center gap-3 max-md:flex-wrap">
-        <label htmlFor="fw-default" className="flex-1 text-xs font-medium text-zinc-300">
+        <label htmlFor="fw-default" className="flex-1 text-meta font-medium text-zinc-300">
           New coding teams start with
         </label>
         <span className="flex items-center gap-2 max-md:w-full">
@@ -424,7 +424,7 @@ const DefaultSelect: React.FC<{ spaceId: string; frameworks: Framework[] }> = ({
             value={value ?? DEFAULT_FRAMEWORK}
             disabled={value === null || busy}
             onChange={(e) => change(e.target.value)}
-            className="h-9 max-md:h-11 max-md:flex-1 rounded-lg border border-zinc-700/60 bg-zinc-950 px-2.5 text-xs text-zinc-100 disabled:opacity-50 kw-focus"
+            className="h-9 max-md:h-11 max-md:flex-1 rounded-lg border border-zinc-700/60 bg-zinc-950 px-2.5 text-meta text-zinc-100 disabled:opacity-50 kw-focus"
           >
             {frameworks
               .filter((f) => f.available)
@@ -437,7 +437,7 @@ const DefaultSelect: React.FC<{ spaceId: string; frameworks: Framework[] }> = ({
         </span>
       </div>
       {error && (
-        <p role="alert" className="mt-1.5 text-xs text-bad">
+        <p role="alert" className="mt-1.5 text-meta text-bad">
           {error}
         </p>
       )}
@@ -472,7 +472,7 @@ export const FrameworkSettings: React.FC<{
     body = (
       <div className="mt-3 flex items-center gap-3 flex-wrap" data-framework-state="error">
         <span className="kw-chip kw-chip-bad">Can’t load Frameworks</span>
-        <span className="text-xs text-zinc-300 flex-1 min-w-[12rem]">{error}</span>
+        <span className="text-meta text-zinc-300 flex-1 min-w-[12rem]">{error}</span>
         <button type="button" className={ghostBtn} onClick={retry}>
           Try again
         </button>
@@ -497,8 +497,8 @@ export const FrameworkSettings: React.FC<{
       <div className="mt-3 flex items-center gap-3 rounded-xl border border-dashed border-zinc-700 p-4 max-md:flex-col max-md:text-center" data-framework-state="empty">
         <ModernAvatar role="tech_lead" name="Tech lead" size={44} modelBadge={false} />
         <div className="flex-1">
-          <p className="text-[13px] font-semibold text-zinc-100">No coding teams yet.</p>
-          <p className="text-xs text-zinc-400">Add a Coding team and pick its Framework here.</p>
+          <p className="text-ui font-semibold text-zinc-100">No coding teams yet.</p>
+          <p className="text-meta text-zinc-400">Add a Coding team and pick its Framework here.</p>
         </div>
         {onNewTeam && (
           <button type="button" className={`${ghostBtn} max-md:w-full`} onClick={onNewTeam}>
@@ -510,7 +510,7 @@ export const FrameworkSettings: React.FC<{
   } else {
     body = (
       <>
-        <ul className="mt-2 divide-y divide-white/[.06]">
+        <ul className="mt-2 divide-y divide-ink/[.06]">
           {coding.map((t) => (
             <TeamRow key={t.id} team={t} frameworks={list} bots={byId} onChange={() => openSheet(t)} />
           ))}
@@ -549,7 +549,7 @@ export const TeamFrameworkRow: React.FC<{ team: FrameworkTeam; bots: FrameworkBo
     onSheet?.(v);
   };
   return (
-    <div className="flex items-center gap-2 text-xs text-zinc-300" data-team-framework-row>
+    <div className="flex items-center gap-2 text-meta text-zinc-300" data-team-framework-row>
       <span className="flex-1 min-w-0">
         <span className="text-zinc-400">Framework: </span>
         <b className="font-semibold text-zinc-100">{frameworkName(list, teamFrameworkId(team))}</b> · {STOP_LINE[teamStop(team)]}

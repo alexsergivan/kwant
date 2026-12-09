@@ -140,7 +140,7 @@ pub const RULES: &str = "Make your own: the rules.
 
 Try these in order:
 (a) Remix a kit first. Most asks are a kit kwant already has, with the person's own words: \"a Secret Santa for a book swap\" is a \
-Secret Santa, and \"a pub quiz about poetry\" is a quiz. Pick the kit and call pocket_make with {\"action\": \"remix\", \"kit\": \
+Secret Santa, \"a pub quiz about poetry\" is a quiz, and \"split our trip costs\" is a cost split. Pick the kit and call pocket_make with {\"action\": \"remix\", \"kit\": \
 \"<kit>\", \"why\": \"<one line>\"}. Its answer names the tool that makes it and gives that kit's own rules. Make it with that tool, so \
 the person gets the kit's normal card and checks.
 (b) Only if no kit fits, because the app needs its own lists, fields or steps that no kit has, make a custom app from kwant's \
@@ -176,14 +176,20 @@ after the reveal).
   write: guest_one (one row per guest, replaced), guest_many (add \"max_per_guest\": 1 to 50), host, server (only the app writes it: \
 the guesses of answer).
   F: {\"type\": \"text\", \"max\": 1-500}, {\"type\": \"int\", \"min\": a, \"max\": b}, {\"type\": \"choice\", \"of\": [2 to 20 \
-options]}, {\"type\": \"bool\"}, {\"type\": \"time\"}, {\"type\": \"row\", \"of\": \"<collection>\"}.
+options]}, {\"type\": \"bool\"}, {\"type\": \"time\"}, {\"type\": \"row\", \"of\": \"<collection>\"}, \
+{\"type\": \"money\", \"currency\": \"EUR\"} (whole cents; one currency per app: EUR, USD, GBP, CHF, PLN, UAH, CZK, SEK, NOK, DKK, \
+HUF, JPY, CAD or AUD), {\"type\": \"people\", \"max\": 1-60} (players picked from the app).
 - actions, only the ones the app needs:
   vote {\"collection\": c}: guests vote for a row of c (read everyone). Add \"count\": \"ranked\" for ranked votes, \"tally\": \
 \"after_reveal\" to hide counts until the reveal.
   answer {\"collection\": c, \"against\": \"secrets.<group>\"}: guesses checked against a secret group; c has write server, read mine \
 and a text field \"text\" (plus an int field \"q\", min 0, max items-1, when the group has more than one item).
   reveal {\"secrets\": [groups], \"collections\": [after_reveal collections]}. timer {\"seconds\": 5-3600}. turns {\"order\": \"join\" \
-or \"shuffled\"}. draw {} (each guest draws another guest; needs 3 guests).
+or \"shuffled\"}; add \"gate\": true to let only the player whose turn it is put, answer or vote. draw {} (each guest draws another guest; needs 3 guests).
+  split {\"collection\": c}: shared costs. Usually remix the split kit instead; use this only inside a bigger custom app. c has write \
+server, read everyone and the fields \"amount\" (money), \"paid_by\" (people, max 1), \"split\" (people) and optionally \"what\" (text). \
+Guests send split_add {amount, split, paid_by?, what?, id?} and settle {from, to, cents}; kwant works out every share, balance and \
+who pays whom (s.view.money), and nobody pays through kwant.
 - secrets: {\"<group>\": [\"<text>\", ...]}. Nobody sees a secret until the reveal, so never write one anywhere else in the spec. \
 The check can't spot a secret shorter than 4 letters or digits, so take extra care with those.
 - steps: a list the host goes through with Next, each {\"say\": \"<line>\", \"open\": c, \"timer\": seconds, \"lock\": c, \"reveal\": \
@@ -202,7 +208,7 @@ or bool fields. An answer form has \"action\": \"answer\", goes on the phone, fi
 the options and the votes.
   timer {\"type\": \"timer\"}, scores {\"type\": \"scores\", \"top\": 10}, turn {\"type\": \"turn\"}, reveal {\"type\": \"reveal\", \
 \"secret\": <group>, \"show\": \"text\", \"hidden\": \"<line until then>\"}
-  Every text is plain words: no links, no code.
+  Every text is plain words: no links, no code, and never \"kwant\", \"made by\" or \"never type\" (kwant shows who made the app itself).
 Example, \"a shelf where everyone adds a book and votes for the next read\":
 {\"format\": \"made/1\", \"title\": \"Book swap shelf\", \"collections\": {\"shelf\": {\"read\": \"everyone\", \"write\": \
 \"guest_many\", \"max_per_guest\": 3, \"fields\": {\"title\": {\"type\": \"text\", \"max\": 80}}}}, \"actions\": {\"vote\": \
@@ -221,7 +227,7 @@ or imports of its own, no position: fixed, no z-index above 10, and motion only 
   kwant.onState(function (s) { draw(s); });           // called with every new state, first call right after load
   kwant.act('vote', { collection: 'picks', value: id }); // phone only; fire and forget
   s.view has collections[name].rows/count/locked/tally, players[{id,name,avatar}], step, timer, turn, scores and revealed; \
-s.faces[id] is a player's face. Guest actions are put, take_back, answer and vote. Put guests' words in only through textContent, \
+s.faces[id] is a player's face. Guest actions are put, take_back, answer, vote, split_add and settle. Put guests' words in only through textContent, \
 value, alt or aria-*, build with document.createElement and replaceChildren(), and wire events only with addEventListener. No \
 fetch, storage, innerHTML, .style, eval, a timer given a string, location, parent, top or alert (a variable named top is refused too, so \
 call it something else, like best).
@@ -754,6 +760,10 @@ async fn draft(state: &AppState, scope: &SelfScope, args: &Value) -> ToolResult 
                     e.message
                 ));
             }
+            if e.code == "drafts_waiting" {
+                // made-draft-flood: the cap's own sentence says what to do; nothing to fix in the spec
+                return fail(format!("Nothing was saved: {}", e.message));
+            }
             let retry = if new { Retry::New } else { Retry::Code(&code) };
             if screens.is_some() && e.code == "bad_screen" {
                 let key = tries_key(state, &scope.kwant_id, (!new).then_some(code.as_str()));
@@ -845,27 +855,7 @@ async fn check(state: &AppState, scope: &SelfScope, args: &Value) -> ToolResult 
                  the reveal.",
                 done.join(", ")
             );
-            // An edit of a live app goes live by itself once it passed (plan.md section 7); the
-            // person can roll it back with one tap on the card
-            let live = versions::list(state, &code).await.ok().and_then(|(_, live)| live);
-            match live {
-                Some(old) if old != version => match versions::go_live(state, &code, version).await {
-                    Ok(()) => (
-                        format!(
-                            "{tried} It's live now in place of version {old}: guests see the change on their next screen, and the \
-                             person can go back to version {old} with Roll back, under Versions on the app's card. Tell the person in \
-                             one line what changed, in their words."
-                        ),
-                        false,
-                    ),
-                    Err(e) => fail(format!(
-                        "{tried} But it couldn't go live: {} Guests stay on version {old}. Tell the person in one plain line that the \
-                         change didn't go through.",
-                        e.message
-                    )),
-                },
-                _ => (format!("{tried} Next, call pocket_make with {publish_next}."), false),
-            }
+            go_live_after_check(state, &code, version, &tried, &publish_next).await
         }
         Err(report) => {
             if let Err(e) = versions::set_check(state, &code, version, versions::FAILED, Some(&report)).await {
@@ -886,6 +876,45 @@ async fn check(state: &AppState, scope: &SelfScope, args: &Value) -> ToolResult 
             ))
         }
     }
+}
+
+/// The answer after a passed check (`tried` says what passed). An edit of a live app goes live by
+/// itself (plan.md section 7; the person can roll it back with one tap on the card), but only while
+/// the live version is still the one it was drafted from: a check never undoes the person's Roll
+/// back or replaces a newer live version (made-live-keeps-rollback). Public for the tests.
+pub async fn go_live_after_check(state: &AppState, code: &str, version: i64, tried: &str, publish_next: &str) -> (String, bool) {
+    match versions::go_live_if_unchanged(state, code, version).await {
+        Ok(versions::AutoLive::Replaced(old)) => (
+            format!(
+                "{tried} It's live now in place of version {old}: guests see the change on their next screen, and the person can go \
+                 back to version {old} with Roll back, under Versions on the app's card. Tell the person in one line what changed, in \
+                 their words."
+            ),
+            false,
+        ),
+        Ok(versions::AutoLive::LiveMoved(live)) => (format!("{tried} {}", live_moved_line(version, live)), false),
+        Ok(versions::AutoLive::NothingLive) => (format!("{tried} Next, call pocket_make with {publish_next}."), false),
+        Err(e) => {
+            let stay = match state.db.pocket_app_live_version(code).await {
+                Ok(Some(old)) => format!("Guests stay on version {old}."),
+                _ => "Nothing new is live.".to_string(),
+            };
+            fail(format!(
+                "{tried} But it couldn't go live: {} {stay} Tell the person in one plain line that the change didn't go through.",
+                e.message
+            ))
+        }
+    }
+}
+
+/// The one line a passed check adds when the live version changed since the draft (Mira's
+/// copy-check.md, made-live-keeps-rollback).
+pub fn live_moved_line(version: i64, live: i64) -> String {
+    format!(
+        "But the live version changed since version {version} was drafted (version {live} is live now, after a roll back or a newer \
+         edit), so nothing went live. Tell the person in one plain line that version {version} passed its check but isn't live, and \
+         publish it only if they ask for this change again."
+    )
 }
 
 async fn publish(state: &AppState, scope: &SelfScope, args: &Value) -> ToolResult {
@@ -966,6 +995,13 @@ mod tests {
         }
         for r in ["everyone", "mine", "host", "after_reveal", "guest_one", "guest_many", "server"] {
             assert!(RULES.contains(r), "{r} in {RULES}");
+        }
+        // pa12-money: every field type, the split action and its two guest actions
+        for ty in crate::pocket::made::spec::TYPES {
+            assert!(RULES.contains(&format!("{{\"type\": \"{ty}\"")), "field type {ty} in {RULES}");
+        }
+        for a in ["split {", "split_add {", "settle {"] {
+            assert!(RULES.contains(a), "{a} in {RULES}");
         }
         assert!(!RULES.contains("can't make a custom app"), "{RULES}");
         // Decide what the blocks can't do before promising the custom app (Mira F1)

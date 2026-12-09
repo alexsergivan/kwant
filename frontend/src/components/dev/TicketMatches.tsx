@@ -123,7 +123,7 @@ const MRow: React.FC<{
                 Sent{f.sent_to ? ` to ${f.sent_to}` : ''}
               </span>
               {left > 0 && act && (
-                <button type="button" className="tk-btn-sm" disabled={busy} onClick={() => act(f, { action: 'undo_fix' })} aria-label={`Undo Fix it: line ${i + 1}`} data-undo={f.id}>
+                <button type="button" className="kw-button kw-button-quiet kw-button-edge kw-button-sm" disabled={busy} onClick={() => act(f, { action: 'undo_fix' })} aria-label={`Undo Fix it: line ${i + 1}`} data-undo={f.id}>
                   Undo ({Math.ceil(left / 1000)} s)
                 </button>
               )}
@@ -133,13 +133,13 @@ const MRow: React.FC<{
             act &&
             !dismiss.draft.open && (
               <>
-                <button type="button" className="tk-btn-sm" disabled={busy} onClick={(e) => (onFix ? onFix(f, e.currentTarget) : void act(f, { action: 'fix' }))} aria-label={`Fix it: line ${i + 1}`} data-fix={f.id}>
+                <button type="button" className="kw-button kw-button-quiet kw-button-edge kw-button-sm" disabled={busy} onClick={(e) => (onFix ? onFix(f, e.currentTarget) : void act(f, { action: 'fix' }))} aria-label={`Fix it: line ${i + 1}`} data-fix={f.id}>
                   {busy ? <Loader2 size={12} className="tk-spin" aria-hidden="true" /> : null}
                   {f.send_error ? 'Try again' : 'Fix it'}
                 </button>
                 <button
                   type="button"
-                  className="tk-btn-sm"
+                  className="kw-button kw-button-quiet kw-button-edge kw-button-sm"
                   disabled={busy}
                   aria-expanded={false}
                   aria-controls={formId}
