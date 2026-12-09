@@ -170,3 +170,5 @@ may try the other way it points to, and that call gets its own card (29o).
 `cargo test --test smart_approvals_test --test approvals_off_test --test approvals_passwords_test --test payment_floor_test --test home_locks_always_ask_test --test mcp_media_test`
 and the classifier tables in `src/mcp/shell_risk.rs` (`cargo test --lib shell_risk`); a no that
 stays a no: `cargo test --lib declined`.
+
+<!-- ln4 skip proof: a docs-only change (throwaway, never merges) -->
