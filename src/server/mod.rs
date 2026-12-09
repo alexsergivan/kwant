@@ -451,6 +451,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/sandbox/:team_id/bot/:kwant_id/chat/:chat_id/cite", post(routes::cite_sandbox_bot_chat))
         .route("/api/sandbox/:team_id/passwords", get(passwords::list).post(passwords::save))
         .route("/api/sandbox/:team_id/passwords/pending", post(passwords::save_pending).delete(passwords::discard_pending))
+        .route("/api/sandbox/:team_id/passwords/import", post(passwords::import))
         .route("/api/sandbox/:team_id/passwords/:id", delete(passwords::remove))
         .route("/api/sandbox/:team_id/passwords/:id/reveal", post(passwords::reveal))
         .route("/api/passwords/store", get(passwords::store_status))
