@@ -205,7 +205,7 @@ pub fn path_note(method: &Method) -> Option<String> {
 /// The path a reply's own `Path:` line names: "fewer" for `Path: Fewer steps`, "all" for
 /// `Path: All steps` (markdown decoration and case aside); the first such line counts.
 pub fn path_line(reply: &str) -> Option<&'static str> {
-    const DECO: [char; 6] = ['*', '_', '-', '>', '`', ' '];
+    const DECO: [char; 7] = ['*', '_', '-', '>', '`', '#', ' '];
     reply.lines().find_map(|line| {
         let bare = line.trim().trim_start_matches(DECO);
         let rest = bare.get(..5).filter(|h| h.eq_ignore_ascii_case("path:")).map(|_| &bare[5..])?;
@@ -517,10 +517,22 @@ fn advance_or_hold(c: &mut Change, method: &Method, now: usize, later: usize) ->
     }
 }
 
+/// What may follow "approve"/"approved" in an answer that still approves, split at , . or !
+/// ("Approved, go ahead.", "approve it, thanks"). Anything else after it is a condition or a change.
+const APPROVE_FILLER: [&str; 6] = ["go ahead", "it", "this", "the plan", "thanks", "thank you"];
+
 /// Whether the person's answer approves: the card's "Approve", or the same words typed in the chat.
+/// "approve"/"approved" approves only with nothing but [`APPROVE_FILLER`] after it, so "approve only
+/// if you add tests" asks for changes and settle() keeps the whole answer as the note.
 fn approves(answer: &str) -> bool {
     let a = without_mentions(answer).trim_start_matches(['✓', '✔', ' ']).trim_end_matches(['.', '!', ' ']).to_lowercase();
-    a.starts_with("approve") || ["yes", "ok", "okay", "go", "go ahead", "lgtm", "looks good"].contains(&a.as_str())
+    if ["yes", "ok", "okay", "go", "go ahead", "lgtm", "looks good"].contains(&a.as_str()) {
+        return true;
+    }
+    let Some(rest) = a.strip_prefix("approved").or_else(|| a.strip_prefix("approve")) else {
+        return false;
+    };
+    rest.split([',', '.', '!']).map(str::trim).all(|part| part.is_empty() || APPROVE_FILLER.contains(&part))
 }
 
 /// The gate's card was answered somewhere other than [`gate`] (on the card, or typed in the chat):
@@ -1662,10 +1674,36 @@ mod tests {
 
     #[test]
     fn approval_words_and_notes() {
-        for yes in ["Approve", "approve", "✓ Approve", "@TL1 approved!", "yes", "OK.", "looks good", "go ahead"] {
+        for yes in [
+            "Approve",
+            "approve",
+            "✓ Approve",
+            "@TL1 approved!",
+            "yes",
+            "OK.",
+            "looks good",
+            "go ahead",
+            // The chat's own Approve reply (frontend/src/approvalAsk.ts APPROVE_TEXT)
+            "Approved, go ahead.",
+            "approve it",
+            "Approved, thanks",
+            "Approve the plan, thank you!",
+        ] {
             assert!(approves(yes), "{yes}");
         }
         for no in ["Ask for changes", "Use the new API", "no", "not yet, approve it later", "I don't approve"] {
+            assert!(!approves(no), "{no}");
+        }
+        // stage-gate-approve-exact: an approval with a condition or a change after it asks for
+        // changes (settle() keeps the whole answer as the note), so the condition isn't lost.
+        for no in [
+            "approve only if you add tests",
+            "Approve, but rename the table first",
+            "approved, but add tests",
+            "approve it once the tests pass",
+            "Approves",
+            "approve\nand add tests",
+        ] {
             assert!(!approves(no), "{no}");
         }
     }
@@ -1758,6 +1796,8 @@ mod tests {
         assert_eq!(path_line("**Path:** Fewer steps (a typo)"), Some("fewer"));
         assert_eq!(path_line("- path: all steps"), Some("all"));
         assert_eq!(path_line("`Path: All steps`"), Some("all"));
+        assert_eq!(path_line("## Path: Fewer steps"), Some("fewer"), "a markdown heading");
+        assert_eq!(path_line("Plan: a small fix.\n### path: all steps"), Some("all"), "a markdown heading");
         assert_eq!(path_line("Path: All steps\nPath: Fewer steps"), Some("all"), "the first line counts");
         assert_eq!(path_line("I'd pick Path: Fewer steps here."), None, "not on its own line");
         assert_eq!(path_line("Path: not sure yet"), None);

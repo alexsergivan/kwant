@@ -742,3 +742,47 @@ test('names_hidden: missing (an older server) parses as 0; junk rejects the bloc
   bad(withG('rsvpOpen', { names_hidden: -1 }), 'negative names_hidden');
   bad(withG('rsvpOpen', { names_hidden: '2' }), 'names_hidden as text');
 });
+
+// pocket-action-races (autonomy/pocket-action-races/brief.md): a double tap on Paid sends one set_paid, and one
+// person's reply never clears another person's aria-busy.
+test('a double tap on Paid sends one request; a tick on another person keeps the first one busy until its reply', async () => {
+  const calls = [];
+  const held = [];
+  g.fetch = (url, init) => {
+    calls.push([init.method, url, init.body ? JSON.parse(init.body) : null]);
+    return new Promise((r) => held.push(() => r(new Response(JSON.stringify({ ok: true }), { status: 200 }))));
+  };
+  const v = await card('rsvpPeople');
+  await click(button(v, 'People and paid'));
+  const panel = v.host.querySelector('[data-people]');
+  const ana = panel.querySelector('[aria-label="Ana paid"]');
+  const kai = panel.querySelector('[aria-label="Kai paid"]');
+  const tap = () => ana.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+  tap();
+  tap(); // the second tap of a double tap, before the card re-renders
+  await settle();
+  await click(ana); // and one more once it has
+  const paidCalls = () => calls.filter((c) => c[2]?.name === 'set_paid');
+  assert.equal(paidCalls().length, 1, 'one request while one is on its way');
+  assert.deepEqual(paidCalls()[0][2], { name: 'set_paid', body: { player_id: 'g4', paid: true } });
+  assert.equal(ana.getAttribute('aria-checked'), 'true');
+  assert.equal(ana.getAttribute('aria-busy'), 'true');
+  assert.equal(ana.hasAttribute('disabled'), false, 'the tick stays focusable');
+
+  await click(kai);
+  assert.equal(paidCalls().length, 2);
+  assert.equal(kai.getAttribute('aria-busy'), 'true');
+  held[1](); // Kai's reply lands first
+  await settle();
+  assert.equal(kai.hasAttribute('aria-busy'), false);
+  assert.equal(ana.getAttribute('aria-busy'), 'true', "Kai's reply doesn't clear Ana's busy");
+  held[0]();
+  await settle();
+  assert.equal(ana.hasAttribute('aria-busy'), false);
+  assert.equal(ana.getAttribute('aria-checked'), 'true', 'the tick shows the value that was sent');
+  assert.equal(kai.getAttribute('aria-checked'), 'true');
+
+  await click(ana); // once the reply is in, a tap sends again
+  assert.equal(paidCalls().length, 3);
+  assert.deepEqual(paidCalls()[2][2], { name: 'set_paid', body: { player_id: 'g4', paid: false } });
+});
