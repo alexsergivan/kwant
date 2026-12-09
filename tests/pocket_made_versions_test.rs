@@ -209,6 +209,15 @@ async fn pass(t: &T, code: &str, v: i64) {
     versions::set_check(&t.state, code, v, versions::PASSED, Some("K2 lint: clean")).await.unwrap();
 }
 
+/// A draft whose check failed. made-draft-flood: at most 3 drafts of one pocket wait for their
+/// check, so a run of drafts ends each one's check; failed and draft versions are dropped alike
+/// past the 10-version cap.
+async fn failed_draft(t: &T, code: &str, tag: &str) -> i64 {
+    let v = draft(t, code, vspec(), tag).await.unwrap();
+    versions::set_check(&t.state, code, v, versions::FAILED, Some("K2 lint: eval")).await.unwrap();
+    v
+}
+
 /// A version that went live: draft, check, pass, live.
 async fn live(t: &T, code: &str, spec: Value, tag: &str) -> i64 {
     let v = draft(t, code, spec, tag).await.unwrap();
@@ -858,7 +867,7 @@ async fn ten_versions_at_most_the_live_one_kept_and_delete_removes_them() {
     let (code, _) = made(&t, vspec()).await;
     let v1 = live(&t, &code, vspec(), "one").await;
     for i in 0..12 {
-        draft(&t, &code, vspec(), &format!("d{i}")).await.unwrap();
+        failed_draft(&t, &code, &format!("d{i}")).await;
     }
     let list = t.state.db.pocket_app_versions(&code).await.unwrap();
     assert_eq!(list.len(), versions::MAX_APP_VERSIONS as usize);
@@ -888,7 +897,7 @@ async fn ten_versions_at_most_keeps_the_rollback_target_and_drops_failed_and_dra
     let v4 = draft(&t, &code, vspec(), "ready").await.unwrap();
     pass(&t, &code, v4).await;
     for i in 0..12 {
-        draft(&t, &code, vspec(), &format!("d{i}")).await.unwrap();
+        failed_draft(&t, &code, &format!("d{i}")).await;
     }
     let nums: Vec<i64> = r_list(&t, &code).await.iter().map(|v| v.0).collect();
     assert_eq!(nums, (10..=16).rev().chain([v4, v2, v1]).collect::<Vec<_>>(), "failed v3 and the oldest drafts went; v4 (passed), v2 (live) and v1 stay");

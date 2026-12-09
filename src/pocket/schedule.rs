@@ -608,6 +608,11 @@ async fn remind(state: &AppState, code: &str, at: DateTime<Utc>, now: DateTime<U
 /// Posts the ended pocket's results once.
 async fn post_results(state: &AppState, code: &str, now: DateTime<Utc>) -> PResult<bool> {
     let Some(s) = super::snapshot(state, code).await? else { return Ok(false) };
+    // made-draft-flood: a check pocket left by a restart ends unseen (the sweep deletes it right
+    // after, `at_end`); it never posts results or tells the person about a pocket they didn't make
+    if super::made::is_check_pocket(&s.row.kit, &s.spec) {
+        return Ok(false);
+    }
     if s.row.state != ENDED || !state.db.pocket_claim_results(code, now).await? {
         return Ok(false);
     }
