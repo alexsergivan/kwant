@@ -337,6 +337,8 @@ async fn run_turn(state: &AppState, lead: &Kwant, thread_id: &str, key: &str, pr
     let mut opts = TurnOpts::default();
     opts.purpose = Some(BRIEF_PURPOSE.into());
     opts.quiet_finish = true;
+    // A failed brief fails the card, which says why and offers Try again (`after_turn`)
+    opts.quiet_failure = true;
     tracing::info!(%key, kwant_id = %lead.id, "dev: reading a ticket for its brief");
     tokio::time::timeout(TURN_TIMEOUT, turn_once(&scope, lead, prompt, opts)).await.unwrap_or_else(|_| Err("the brief took longer than 15 minutes".into()))
 }

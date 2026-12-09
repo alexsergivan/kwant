@@ -29,6 +29,14 @@ card_art: avatar:devops
 </table></div>
 <p>Each routine has <strong>Run now</strong>, a history of its last 200 runs, edit, delete and an on/off switch. Archiving a space pauses its routines.</p>
 
+<h3 id="missed">When your computer was off or asleep</h3>
+<p>Routines run on the computer kwant runs on, so they can't run while it's off or asleep.</p>
+<ul>
+  <li><strong>Off, or kwant closed:</strong> a routine that was due in the last 12 hours runs once when kwant is back, unless its next run is less than an hour away. Several missed times give one run. Its history says <em>Ran late: kwant wasn't running at 9:00</em>. A time missed longer ago gets a <em>Skipped</em> row with the reason, and no run. <strong>Every…</strong> routines just carry on from now.</li>
+  <li><strong>Asleep:</strong> the run starts when the computer wakes, and its history says <em>Ran late: this computer was asleep at 9:00</em>.</li>
+  <li><strong>On a Mac</strong>, kwant keeps it from going to sleep on its own while a bot is working or a routine is running. Closing the lid still puts the Mac to sleep.</li>
+</ul>
+
 <h3 id="follow-ups">Follow-ups</h3>
 <p>A bot can set itself a one-off follow-up, for example to check a deploy in an hour. Only bots create follow-ups.</p>
 

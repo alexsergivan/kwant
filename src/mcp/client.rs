@@ -6,9 +6,9 @@ use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 use thiserror::Error;
@@ -22,6 +22,9 @@ pub const PROTOCOL_VERSION: &str = "2025-06-18";
 const INHERITED_ENV: [&str; 5] = ["PATH", "HOME", "USER", "LANG", "TMPDIR"];
 const STDERR_TAIL_BYTES: usize = 4096;
 const MAX_TOOL_PAGES: usize = 20;
+/// How many times one client starts a stdio server again after it exited (mcp-stdio-respawn), so
+/// a server that crashes on start can't spin. A client lives for one turn.
+const MAX_RESPAWNS: usize = 3;
 
 #[derive(Error, Debug)]
 pub enum McpError {
@@ -109,7 +112,42 @@ struct StdioTransport {
     pending: Pending,
     closed: Arc<AtomicBool>,
     stderr_tail: Arc<StdMutex<String>>,
-    tasks: Vec<JoinHandle<()>>,
+    tasks: StdMutex<Vec<JoinHandle<()>>>,
+}
+
+/// A stdio server, and what it takes to start it again when it exits mid-turn (mcp-stdio-respawn).
+/// Calls clone `current` and send on that; a restart swaps in a new one.
+struct StdioConn {
+    current: StdMutex<Arc<StdioTransport>>,
+    server: McpServer,
+    cwd: Option<PathBuf>,
+    /// Held while the server is started again, so calls that found it exited start it once.
+    restart: Mutex<()>,
+    respawns: AtomicUsize,
+    /// Set once `connect`'s handshake succeeded, cleared by `shutdown`: only a live client restarts.
+    live: AtomicBool,
+}
+
+impl StdioConn {
+    fn current(&self) -> Arc<StdioTransport> {
+        self.current.lock().unwrap().clone()
+    }
+}
+
+/// Why a stdio request failed. `Unsent`: the message never reached the server (it had already
+/// exited, or the write failed), so it is safe to send again on a new process.
+enum StdioFail {
+    Unsent,
+    Error(McpError),
+}
+
+impl StdioFail {
+    fn into_error(self) -> McpError {
+        match self {
+            StdioFail::Unsent => McpError::Closed,
+            StdioFail::Error(e) => e,
+        }
+    }
 }
 
 struct HttpTransport {
@@ -150,7 +188,7 @@ impl PostFail {
 }
 
 enum Transport {
-    Stdio(StdioTransport),
+    Stdio(StdioConn),
     Http(HttpTransport),
 }
 
@@ -172,6 +210,13 @@ async fn write_line(stdin: &Mutex<Option<ChildStdin>>, msg: &Value) -> Result<()
     line.push(b'\n');
     pipe.write_all(&line).await.map_err(|_| McpError::Closed)?;
     pipe.flush().await.map_err(|_| McpError::Closed)
+}
+
+fn rpc_error(err: &Value) -> McpError {
+    McpError::Rpc {
+        code: err["code"].as_i64().unwrap_or(0),
+        message: err["message"].as_str().unwrap_or("unknown error").to_string(),
+    }
 }
 
 fn response_id(msg: &Value) -> Option<i64> {
@@ -222,7 +267,14 @@ impl McpClient {
     pub async fn connect(server: &McpServer, cwd: Option<&Path>) -> Result<Self, McpError> {
         let timeout = Duration::from_secs(server.timeout_secs.clamp(1, super::MAX_TIMEOUT_SECS) as u64);
         let transport = match server.transport.as_str() {
-            "stdio" => Transport::Stdio(Self::spawn_stdio(server, cwd)?),
+            "stdio" => Transport::Stdio(StdioConn {
+                current: StdMutex::new(Arc::new(Self::spawn_stdio(server, cwd)?)),
+                server: server.clone(),
+                cwd: cwd.map(Path::to_path_buf),
+                restart: Mutex::new(()),
+                respawns: AtomicUsize::new(0),
+                live: AtomicBool::new(false),
+            }),
             "http" => Transport::Http(Self::http_transport(server)?),
             other => return Err(McpError::Spawn(format!("unknown transport '{other}'"))),
         };
@@ -235,7 +287,12 @@ impl McpClient {
             transport,
         };
         match client.handshake().await {
-            Ok(()) => Ok(client),
+            Ok(()) => {
+                if let Transport::Stdio(conn) = &client.transport {
+                    conn.live.store(true, Ordering::SeqCst);
+                }
+                Ok(client)
+            }
             Err(e @ McpError::Unauthorized { .. }) => Err(e),
             Err(e) => {
                 client.shutdown().await;
@@ -325,7 +382,7 @@ impl McpClient {
             pending,
             closed,
             stderr_tail,
-            tasks: vec![reader, stderr_task],
+            tasks: StdMutex::new(vec![reader, stderr_task]),
         })
     }
 
@@ -378,7 +435,7 @@ impl McpClient {
     /// The last few KB the server wrote to stderr (stdio only).
     pub fn stderr_tail(&self) -> String {
         match &self.transport {
-            Transport::Stdio(s) => s.stderr_tail.lock().map(|t| t.clone()).unwrap_or_default(),
+            Transport::Stdio(conn) => conn.current().tail(),
             Transport::Http(_) => String::new(),
         }
     }
@@ -417,7 +474,7 @@ impl McpClient {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let msg = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
         let response = match &self.transport {
-            Transport::Stdio(s) => self.stdio_request(s, id, method, &msg).await?,
+            Transport::Stdio(conn) => self.stdio_call(conn, id, method, &msg).await?,
             Transport::Http(h) => {
                 tokio::time::timeout(self.timeout, self.http_post(h, &msg, Some(id)))
                     .await
@@ -426,33 +483,105 @@ impl McpClient {
             }
         };
         if let Some(err) = response.get("error") {
-            return Err(McpError::Rpc {
-                code: err["code"].as_i64().unwrap_or(0),
-                message: err["message"].as_str().unwrap_or("unknown error").to_string(),
-            });
+            return Err(rpc_error(err));
         }
         Ok(response.get("result").cloned().unwrap_or(Value::Null))
     }
 
-    async fn stdio_request(&self, s: &StdioTransport, id: i64, method: &str, msg: &Value) -> Result<Value, McpError> {
-        if s.closed.load(Ordering::SeqCst) {
+    /// Sends one request to a stdio server. When the server had already exited and the message
+    /// never reached it, starts the server again ([`Self::respawn`]) and sends it there, once.
+    /// A message that was written is never sent again: the server may have acted on it before it
+    /// died, so that call gets `Closed` and the next call restarts the server.
+    async fn stdio_call(&self, conn: &StdioConn, id: i64, method: &str, msg: &Value) -> Result<Value, McpError> {
+        let seen = conn.current();
+        match self.stdio_request(&seen, id, method, msg).await {
+            Err(StdioFail::Unsent) if conn.live.load(Ordering::SeqCst) => {}
+            other => return other.map_err(StdioFail::into_error),
+        }
+        let fresh = self.respawn(conn, &seen).await?;
+        self.stdio_request(&fresh, id, method, msg).await.map_err(StdioFail::into_error)
+    }
+
+    /// Starts the stdio server again after process `dead` exited: stops what is left of it, spawns
+    /// the same command in the same folder and does the handshake. When another call already
+    /// replaced `dead`, returns that one instead (compare before replacing). Past
+    /// [`MAX_RESPAWNS`] for this client, or when the new process fails its handshake, `Closed`.
+    async fn respawn(&self, conn: &StdioConn, dead: &Arc<StdioTransport>) -> Result<Arc<StdioTransport>, McpError> {
+        let _one_at_a_time = conn.restart.lock().await;
+        let now = conn.current();
+        if !Arc::ptr_eq(&now, dead) {
+            return Ok(now);
+        }
+        let used = conn.respawns.load(Ordering::SeqCst);
+        if used >= MAX_RESPAWNS {
+            if used == MAX_RESPAWNS {
+                conn.respawns.store(used + 1, Ordering::SeqCst);
+                tracing::warn!(server = %self.server_name, stderr_tail = %dead.tail().trim(),
+                    "MCP server exited again after {MAX_RESPAWNS} restarts; not starting it again this turn");
+            }
             return Err(McpError::Closed);
         }
+        conn.respawns.store(used + 1, Ordering::SeqCst);
+        dead.close().await;
+        let old_tail = dead.tail();
+        let fresh = match Self::spawn_stdio(&conn.server, conn.cwd.as_deref()) {
+            Ok(t) => Arc::new(t),
+            Err(e) => {
+                tracing::warn!(server = %self.server_name, error = %e, stderr_tail = %old_tail.trim(),
+                    "MCP server exited and could not be started again");
+                return Err(e);
+            }
+        };
+        if let Err(e) = self.stdio_handshake(&fresh).await {
+            fresh.close().await;
+            tracing::warn!(server = %self.server_name, error = %e, stderr_tail = %old_tail.trim(),
+                new_stderr_tail = %fresh.tail().trim(), "MCP server exited; started again, but its handshake failed");
+            return Err(McpError::Closed);
+        }
+        tracing::warn!(server = %self.server_name, restart = used + 1, stderr_tail = %old_tail.trim(),
+            "MCP server restarted after it exited");
+        *conn.current.lock().unwrap() = fresh.clone();
+        Ok(fresh)
+    }
+
+    /// `connect`'s handshake on a restarted stdio process. `server_info` stays as it was: it's
+    /// the same command, and the field can't change through `&self`.
+    async fn stdio_handshake(&self, s: &StdioTransport) -> Result<(), McpError> {
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let init = json!({"jsonrpc": "2.0", "id": id, "method": "initialize", "params": Self::initialize_params()});
+        let response = self.stdio_request(s, id, "initialize", &init).await.map_err(StdioFail::into_error)?;
+        if let Some(err) = response.get("error") {
+            return Err(rpc_error(err));
+        }
+        write_line(&s.stdin, &json!({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})).await
+    }
+
+    async fn stdio_request(&self, s: &StdioTransport, id: i64, method: &str, msg: &Value) -> Result<Value, StdioFail> {
         let (tx, rx) = oneshot::channel();
         s.pending.lock().unwrap().insert(id, tx);
+        // Checked after registering: the reader marks `closed` before it drops the waiting
+        // senders, so a server that exits from here on wakes `rx`, and one that already did is seen
+        if s.closed.load(Ordering::SeqCst) {
+            s.pending.lock().unwrap().remove(&id);
+            return Err(StdioFail::Unsent);
+        }
         if let Err(e) = write_line(&s.stdin, msg).await {
             s.pending.lock().unwrap().remove(&id);
-            return Err(e);
+            // A failed write means the pipe is gone: nothing read it
+            return Err(match e {
+                McpError::Closed => StdioFail::Unsent,
+                e => StdioFail::Error(e),
+            });
         }
         match tokio::time::timeout(self.timeout, rx).await {
             Ok(Ok(response)) => Ok(response),
-            Ok(Err(_)) => Err(McpError::Closed),
+            Ok(Err(_)) => Err(StdioFail::Error(McpError::Closed)),
             Err(_) => {
                 s.pending.lock().unwrap().remove(&id);
                 let cancel = json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
                     "params": {"requestId": id, "reason": "timeout"}});
                 let _ = write_line(&s.stdin, &cancel).await;
-                Err(McpError::Timeout(self.timeout.as_secs(), method.to_string()))
+                Err(StdioFail::Error(McpError::Timeout(self.timeout.as_secs(), method.to_string())))
             }
         }
     }
@@ -460,7 +589,7 @@ impl McpClient {
     async fn notify(&self, method: &str, params: Value) -> Result<(), McpError> {
         let msg = json!({"jsonrpc": "2.0", "method": method, "params": params});
         match &self.transport {
-            Transport::Stdio(s) => write_line(&s.stdin, &msg).await,
+            Transport::Stdio(conn) => write_line(&conn.current().stdin, &msg).await,
             Transport::Http(h) => tokio::time::timeout(self.timeout, self.http_post(h, &msg, None))
                 .await
                 .map_err(|_| McpError::Timeout(self.timeout.as_secs(), method.to_string()))?
@@ -595,20 +724,10 @@ impl McpClient {
     /// deletes the session (HTTP). Always safe to call.
     pub async fn shutdown(&mut self) {
         match &mut self.transport {
-            Transport::Stdio(s) => {
-                s.stdin.lock().await.take();
-                if let Some(mut child) = s.child.lock().await.take() {
-                    if tokio::time::timeout(Duration::from_secs(2), child.wait()).await.is_err() {
-                        let _ = child.start_kill();
-                        let _ = child.wait().await;
-                    }
-                }
-                // Let the readers drain what the process wrote before it exited
-                for mut task in s.tasks.drain(..) {
-                    if tokio::time::timeout(Duration::from_millis(500), &mut task).await.is_err() {
-                        task.abort();
-                    }
-                }
+            Transport::Stdio(conn) => {
+                // A shut-down client stays shut: later calls fail fast instead of restarting it
+                conn.live.store(false, Ordering::SeqCst);
+                conn.current().close().await;
             }
             Transport::Http(h) => {
                 let sid = h.session_id.lock().unwrap().take();
@@ -621,11 +740,38 @@ impl McpClient {
     }
 }
 
+impl StdioTransport {
+    /// Closes stdin and waits briefly, then kills the process; lets the readers drain what it
+    /// wrote before it exited. Safe to call more than once.
+    async fn close(&self) {
+        self.stdin.lock().await.take();
+        if let Some(mut child) = self.child.lock().await.take() {
+            if tokio::time::timeout(Duration::from_secs(2), child.wait()).await.is_err() {
+                let _ = child.start_kill();
+                let _ = child.wait().await;
+            }
+        }
+        let tasks = std::mem::take(&mut *self.tasks.lock().unwrap());
+        for mut task in tasks {
+            if tokio::time::timeout(Duration::from_millis(500), &mut task).await.is_err() {
+                task.abort();
+            }
+        }
+    }
+
+    /// The last few KB the process wrote to stderr.
+    fn tail(&self) -> String {
+        self.stderr_tail.lock().map(|t| t.clone()).unwrap_or_default()
+    }
+}
+
 impl Drop for StdioTransport {
     fn drop(&mut self) {
         // `kill_on_drop` stops the process; also stop the reader tasks
-        for task in &self.tasks {
-            task.abort();
+        if let Ok(tasks) = self.tasks.get_mut() {
+            for task in tasks.iter() {
+                task.abort();
+            }
         }
     }
 }
@@ -868,6 +1014,189 @@ mod tests {
         let seen = seen.lock().unwrap().clone();
         assert_eq!(seen.iter().filter(|(m, _)| m == "initialize").count(), 2, "{seen:?}");
         assert_eq!(seen.iter().filter(|s| *s == &step("tools/call", Some("s1"))).count(), 2, "{seen:?}");
+    }
+
+    /// A stdio MCP server that logs `start <pid>` and every line it reads as `<pid> <line>` to
+    /// `$LOG`, and exits as `mode` says: `after_call` once it answered one `tools/call` (only the
+    /// first process; later ones stay up), `mid_call` when a `tools/call` arrives, before answering,
+    /// `after_handshake` once it read `notifications/initialized`.
+    #[cfg(unix)]
+    fn exiting_stdio_server(dir: &Path, mode: &str) -> McpServer {
+        let script = r#"echo "start $$" >> "$LOG"
+first=
+if [ ! -e "$DIR/first" ]; then : > "$DIR/first"; first=1; fi
+while IFS= read -r line; do
+  printf '%s %s\n' "$$" "$line" >> "$LOG"
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"exiting"}}}\n' "$id" ;;
+    *'"method":"notifications/initialized"'*)
+      if [ "$MODE" = after_handshake ]; then echo "bye from $$" >&2; exit 0; fi ;;
+    *'"method":"tools/call"'*)
+      if [ "$MODE" = mid_call ]; then echo "bye from $$" >&2; exit 0; fi
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"ok from %s"}]}}\n' "$id" "$$"
+      if [ "$MODE" = after_call ] && [ -n "$first" ]; then echo "bye from $$" >&2; exit 0; fi ;;
+  esac
+done"#;
+        McpServer {
+            id: String::new(),
+            name: "exiting".into(),
+            transport: "stdio".into(),
+            command: Some("sh".into()),
+            args: vec!["-c".into(), script.into()],
+            url: None,
+            env: [("LOG", dir.join("log").display().to_string()), ("DIR", dir.display().to_string()), ("MODE", mode.to_string())]
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect(),
+            headers: Default::default(),
+            enabled: true,
+            timeout_secs: 10,
+            created_at: None,
+        }
+    }
+
+    /// The fake's log: how many processes started, and the methods each line read.
+    #[cfg(unix)]
+    fn exiting_log(dir: &Path) -> (usize, Vec<(String, Value)>) {
+        let text = std::fs::read_to_string(dir.join("log")).unwrap();
+        let starts = text.lines().filter(|l| l.starts_with("start ")).count();
+        let read = text
+            .lines()
+            .filter(|l| !l.starts_with("start "))
+            .map(|l| {
+                let (pid, msg) = l.split_once(' ').unwrap();
+                (pid.to_string(), serde_json::from_str(msg).unwrap())
+            })
+            .collect();
+        (starts, read)
+    }
+
+    #[cfg(unix)]
+    fn read_of(read: &[(String, Value)], method: &str) -> Vec<(String, Value)> {
+        read.iter().filter(|(_, m)| m["method"] == method).cloned().collect()
+    }
+
+    /// Waits until kwnt has seen the current stdio process exit.
+    #[cfg(unix)]
+    async fn wait_until_exited(client: &McpClient) {
+        let Transport::Stdio(conn) = &client.transport else { panic!("not stdio") };
+        for _ in 0..500 {
+            if conn.current().closed.load(Ordering::SeqCst) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the server never exited");
+    }
+
+    /// mcp-stdio-respawn: a stdio server that exited between calls is started again on the next
+    /// call, which goes through after a new handshake.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_stdio_server_that_exited_is_started_again_on_the_next_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut client = McpClient::connect(&exiting_stdio_server(dir.path(), "after_call"), None).await.expect("connects");
+        let first = client.call_tool("a", json!({})).await.unwrap().text;
+        wait_until_exited(&client).await;
+        let second = client.call_tool("b", json!({})).await.unwrap().text;
+        assert_ne!(first, second, "answered by a new process");
+        assert!(client.stderr_tail().is_empty(), "the new process's stderr: {:?}", client.stderr_tail());
+        let (starts, read) = exiting_log(dir.path());
+        assert_eq!(starts, 2);
+        let inits = read_of(&read, "initialize");
+        assert_eq!(inits.len(), 2, "{read:?}");
+        assert_ne!(inits[0].0, inits[1].0);
+        assert_eq!(read_of(&read, "notifications/initialized").len(), 2, "{read:?}");
+        let calls = read_of(&read, "tools/call");
+        assert_eq!(calls.len(), 2, "each call sent once: {read:?}");
+        assert_eq!(calls[1].0, inits[1].0, "the second call went to the new process");
+        assert_eq!(second, format!("ok from {}", inits[1].0));
+        client.shutdown().await;
+    }
+
+    /// A call the server read before it died is not sent again (the tool may have run): it gets
+    /// `Closed`. The next call starts the server again and sends only itself.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_call_the_server_read_before_it_exited_is_not_sent_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut client = McpClient::connect(&exiting_stdio_server(dir.path(), "mid_call"), None).await.expect("connects");
+        let err = client.call_tool("write", json!({"path": "a"})).await.unwrap_err();
+        assert!(matches!(err, McpError::Closed), "{err:?}");
+        let (starts, read) = exiting_log(dir.path());
+        assert_eq!(starts, 1, "no restart for a call that was sent: {read:?}");
+        assert_eq!(read_of(&read, "tools/call").len(), 1, "{read:?}");
+        // stderr is read on its own task: give it a moment
+        for _ in 0..200 {
+            if client.stderr_tail().contains("bye from") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(client.stderr_tail().contains("bye from"), "the dead process's stderr: {:?}", client.stderr_tail());
+
+        let err = client.call_tool("write", json!({"path": "b"})).await.unwrap_err();
+        assert!(matches!(err, McpError::Closed), "{err:?}");
+        let (starts, read) = exiting_log(dir.path());
+        assert_eq!(starts, 2, "{read:?}");
+        let calls = read_of(&read, "tools/call");
+        assert_eq!(calls.len(), 2, "{read:?}");
+        assert_eq!(calls[0].1["params"]["arguments"]["path"], "a");
+        assert_eq!(calls[1].1["params"]["arguments"]["path"], "b", "only the new call went to the new process");
+        assert_ne!(calls[0].0, calls[1].0);
+        client.shutdown().await;
+    }
+
+    /// A server that exits right after every handshake is started again at most
+    /// [`MAX_RESPAWNS`] times per client; after that calls get `Closed` and nothing is spawned.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_server_that_keeps_exiting_is_restarted_three_times_at_most() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut client = McpClient::connect(&exiting_stdio_server(dir.path(), "after_handshake"), None).await.expect("connects");
+        for call in 0..MAX_RESPAWNS + 2 {
+            wait_until_exited(&client).await;
+            let err = client.call_tool("a", json!({})).await.unwrap_err();
+            assert!(matches!(err, McpError::Closed), "call {call}: {err:?}");
+            let (starts, _) = exiting_log(dir.path());
+            assert_eq!(starts, 1 + (call + 1).min(MAX_RESPAWNS), "call {call}");
+        }
+        let (_, read) = exiting_log(dir.path());
+        assert_eq!(read_of(&read, "initialize").len(), 1 + MAX_RESPAWNS, "{read:?}");
+        client.shutdown().await;
+    }
+
+    /// Two calls that both find the server exited start it once: the second waits for the
+    /// restart, sees the process already replaced and sends on the new one.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn calls_that_find_the_server_exited_start_it_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut client = McpClient::connect(&exiting_stdio_server(dir.path(), "after_call"), None).await.expect("connects");
+        client.call_tool("a", json!({})).await.unwrap();
+        wait_until_exited(&client).await;
+        let (b, c) = tokio::join!(client.call_tool("b", json!({})), client.call_tool("c", json!({})));
+        let (b, c) = (b.unwrap().text, c.unwrap().text);
+        assert_eq!(b, c, "both answered by the same new process");
+        let (starts, read) = exiting_log(dir.path());
+        assert_eq!(starts, 2, "{read:?}");
+        assert_eq!(read_of(&read, "initialize").len(), 2, "{read:?}");
+        assert_eq!(read_of(&read, "tools/call").len(), 3, "{read:?}");
+        client.shutdown().await;
+    }
+
+    /// A client that was shut down is not started again by a later call.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_shut_down_stdio_client_is_not_started_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut client = McpClient::connect(&exiting_stdio_server(dir.path(), "after_call"), None).await.expect("connects");
+        client.shutdown().await;
+        let err = client.call_tool("a", json!({})).await.unwrap_err();
+        assert!(matches!(err, McpError::Closed), "{err:?}");
+        assert_eq!(exiting_log(dir.path()).0, 1);
     }
 
     #[test]

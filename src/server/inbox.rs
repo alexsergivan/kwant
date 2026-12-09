@@ -31,7 +31,7 @@ use super::spaces::Scope;
 use super::AppState;
 use crate::db::checkpoints::Checkpoint;
 use crate::db::dev_mode::DevCardRow;
-use crate::db::dev_prepush::{BLOCKED, NEEDS_YOU_TRIES, PREPUSH_FAILED};
+use crate::db::dev_prepush::{PrepushRow, BLOCKED, NEEDS_YOU_TRIES, PREPUSH_FAILED};
 use crate::db::missions::{Evidence, OpenCard, OutcomeCheck, Task, TaskEvent};
 use crate::db::spaces::SpaceId;
 use crate::db::verifier::TaskVerdict;
@@ -54,6 +54,8 @@ pub const SEND_BACKS_TO_ASK: i64 = 3;
 pub const BATCH_MIN: usize = 2;
 /// Most review tasks read per call.
 const MAX_REVIEW: i64 = 100;
+/// The newest pre-push cards read for the ones that need the person.
+const PREPUSH_READ: i64 = 50;
 /// Lines of a check's output shown as its tail.
 const TAIL_LINES: usize = 12;
 const TAIL_CHARS: usize = 1200;
@@ -789,7 +791,7 @@ async fn gather(state: &AppState, space: &SpaceId) -> Result<Vec<ReviewInput>, D
     let mut out = Vec::with_capacity(tasks.len());
     for task in tasks {
         let events = state.db.task_events(&task.id, 500).await?;
-        let since = events.iter().rev().find(|e| e.to_state.as_deref() == Some("review")).map(|e| e.created_at).unwrap_or(task.updated_at);
+        let since = review_since(&task, &events);
         let kwant_name = match task.owner_kwant_id.as_deref() {
             Some(k) => state.db.get_kwant(k).await?.map(|k| k.name),
             None => None,
@@ -821,6 +823,79 @@ async fn gather(state: &AppState, space: &SpaceId) -> Result<Vec<ReviewInput>, D
         });
     }
     Ok(out)
+}
+
+/// When the task last moved to review: its newest move there, else its last update.
+fn review_since(task: &Task, events: &[TaskEvent]) -> DateTime<Utc> {
+    events.iter().rev().find(|e| e.to_state.as_deref() == Some("review")).map(|e| e.created_at).unwrap_or(task.updated_at)
+}
+
+/// The pre-push cards that need the person: blocked or failed [`NEEDS_YOU_TRIES`] times in a row
+/// (the Inbox badge's `prepush_needs_you`).
+pub fn prepush_needs_you(cards: &[PrepushRow]) -> i64 {
+    cards.iter().filter(|c| (c.status == BLOCKED || c.status == PREPUSH_FAILED) && c.tries >= NEEDS_YOU_TRIES).count() as i64
+}
+
+// ---- space-needs-you-count: Waiting on you, counted per space ----
+
+/// Whether a task in review waits on the person, as [`review_item`] groups it: [`group_of`] on
+/// the only facts that decide Waiting on you, this round's verdict (`latest`, as
+/// [`current_verdict`] gives it), its round and the person's send-backs.
+pub fn review_waits(latest: Option<&Value>, send_backs: usize) -> bool {
+    let facts = ReviewFacts {
+        result: latest.and_then(|v| v["verdict"].as_str()).unwrap_or("none").to_string(),
+        round_n: latest.and_then(|v| v["round"].as_i64()).unwrap_or(1).max(1),
+        round_max: MAX_ROUNDS,
+        send_backs: send_backs as i64,
+        ..Default::default()
+    };
+    group_of(&facts) == Some(Group::WaitingOnYou)
+}
+
+/// The space's tasks in review that wait on the person, without building their items: one read
+/// of the tasks, one of their latest verdicts, and each task's events (for its round and
+/// send-backs).
+async fn reviews_waiting(state: &AppState, space: &SpaceId) -> Result<i64, DbError> {
+    let tasks = state.db.list_tasks(space, Some("review"), None, None, MAX_REVIEW).await?;
+    if tasks.is_empty() {
+        return Ok(0);
+    }
+    let ids: Vec<String> = tasks.iter().map(|t| t.id.clone()).collect();
+    let mut verdicts = state.db.latest_verdicts(&ids).await?;
+    let mut n = 0;
+    for task in &tasks {
+        let events = state.db.task_events(&task.id, 500).await?;
+        let since = review_since(task, &events);
+        let latest = verdicts.remove(&task.id).and_then(|v| current_verdict(&v, since));
+        if review_waits(latest.as_ref(), send_backs(&events).len()) {
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
+/// `counts.needs_you` of a space (`GET /api/spaces`): the open things in it that wait on the
+/// person. That is what [`get`] lists in Waiting on you (`counts.waiting_on_you`: open
+/// questions, approvals, watch items, stopped work and open human steps, connections only the
+/// person can fix, front desk guests, Photo Walls with waiting photos, and tasks in review that
+/// wait on the person) plus the pre-push cards holding a push ([`prepush_needs_you`], in the
+/// Inbox badge but not a row). Counted from the same sources without building the Inbox; open
+/// questions are counted whole, where the Inbox lists at most [`MAX_ITEMS`].
+///
+/// `approvals` and `watch` are how many approvals and watch items wait in the space, read once
+/// by the caller (the space view shares them with `unread`).
+pub async fn needs_you_count(state: &AppState, space: &SpaceId, approvals: usize, watch: usize) -> Result<i64, DbError> {
+    let questions = state.db.away_count_open_questions(space).await?;
+    let stopped = away::stopped_items(state, space, false).await.len();
+    let (connections, desks) = match state.db.list_kwants(space).await {
+        Ok(kwants) => (super::tool_failures::needs_you(state, &kwants).await.len(), super::desk_turns::needs_you(state, &kwants).await.len()),
+        Err(_) => (0, 0),
+    };
+    let walls = super::inbox_pockets::wall_needs_you(state, space).await.unwrap_or_default().len();
+    let reviews = reviews_waiting(state, space).await?;
+    let prepush = prepush_needs_you(&state.db.prepush_cards(space.as_str(), PREPUSH_READ).await?);
+    let rows = approvals + watch + stopped + connections + desks + walls;
+    Ok(questions + rows as i64 + reviews + prepush)
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -858,8 +933,7 @@ pub async fn get(State(state): State<AppState>, Scope(space): Scope, Query(q): Q
         let finished = state.db.away_finished(&space, since, MAX_ITEMS).await?;
         let failed = state.db.away_failed(&space, since, stuck_before, MAX_ITEMS).await?;
         let (unseen_finished, unseen_failed) = state.db.away_counts(&space, default_since, stuck_before).await?;
-        let prepush = state.db.prepush_cards(space.as_str(), 50).await?;
-        let prepush_needs_you = prepush.iter().filter(|c| (c.status == BLOCKED || c.status == PREPUSH_FAILED) && c.tries >= NEEDS_YOU_TRIES).count() as i64;
+        let prepush_needs_you = prepush_needs_you(&state.db.prepush_cards(space.as_str(), PREPUSH_READ).await?);
         let reviews = gather(&state, &space).await?;
         let team_jobs = inbox_done::team_jobs(&state, &space, since, seen).await?;
         // pa4c: pockets whose results were posted, counted like other finished work
@@ -1001,6 +1075,21 @@ mod tests {
         assert_eq!(group_of(&ReviewFacts { approve_failed: true, ..facts("pass") }), Some(Group::FailedOrStuck));
         // needs_you wins over a failed approve
         assert_eq!(group_of(&ReviewFacts { approve_failed: true, ..facts("needs_you") }), Some(Group::WaitingOnYou));
+    }
+
+    /// space-needs-you-count: a task in review waits on the person exactly when `group_of` puts
+    /// it in Waiting on you.
+    #[test]
+    fn review_waits_follows_the_grouping() {
+        let v = |verdict: &str, round: i64| json!({"verdict": verdict, "round": round});
+        assert!(!review_waits(None, 0), "no verdict: to review");
+        assert!(!review_waits(None, 2));
+        assert!(review_waits(None, 3), "the 3rd send-back asks");
+        assert!(review_waits(Some(&v("needs_you", 1)), 0));
+        assert!(!review_waits(Some(&v("pass", 1)), 0));
+        assert!(!review_waits(Some(&v("fail", 1)), 0), "the bot's next round");
+        assert!(review_waits(Some(&v("fail", 2)), 0), "a fail in the last round");
+        assert!(!review_waits(Some(&json!({"round": 2})), 0), "no verdict string is none");
     }
 
     #[test]
