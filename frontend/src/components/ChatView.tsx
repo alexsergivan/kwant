@@ -41,6 +41,7 @@ import { DeskHandoffChip, DeskReplyComposer, DeskSentRow, useDeskThread } from '
 import { MentionPopover, MentionItem } from './MentionPopover';
 import { mentionHandle } from '../mentionHandle';
 import { MarkdownRenderer } from './MarkdownRenderer';
+import { BubbleFold } from './BubbleFold';
 import { StreamMarkdown } from './StreamMarkdown';
 import { ToolCallsList } from './ToolCallsList';
 import { VirtualMachinePane, TerminalLogEntry, chosenPaneTab, useNarrow as usePaneNarrow } from './VirtualMachinePane';
@@ -2780,7 +2781,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 {replyQuote && (
                   <ReplyQuote reply={replyQuote} botName={botNameOf(replyQuote.sender_id, activeKwants)} onOpen={() => showOriginal(replyQuote.id)} />
                 )}
-                <div className="whitespace-pre-wrap break-words">{renderFormattedText(msg.text)}</div>
+                <BubbleFold>
+                  <MarkdownRenderer content={msg.text} plain />
+                </BubbleFold>
               </>
             ) : workAhead ? (
               <WorkAheadBody messageId={msg.id} text={text} />
