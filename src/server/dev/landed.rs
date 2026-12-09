@@ -3,6 +3,7 @@
 //! "what changes for you" and "under the hood".
 
 use super::facts::{CiState, DevFacts};
+use super::map::cards::{self as map_cards, MapView, Proposal};
 use super::generate::{ask_json, cut_of, diff_text, fence_safe, json_object, text_field, Model, DATA_RULES};
 use super::review::{author_json, one_line};
 use super::risk::{self, Inputs};
@@ -129,7 +130,16 @@ Reply with this JSON object:\n\
 /// Builds the landed card. With no bot to write the text it is `ready` with the PR title as the
 /// headline; when the text fails twice or the cap is used up it is `failed` with the same
 /// fallback and `error`.
+#[cfg(test)]
 pub(super) async fn card<M: Model>(facts: &DevFacts, review: Option<Reviewed<'_>>, model: Option<&mut M>) -> (&'static str, Value) {
+    let (status, card, _) = card_with_map(facts, review, model, None).await;
+    (status, card)
+}
+
+/// [`card`] for a repo with a drawn project map (project-map-cards): the writer also sees the map
+/// and names the parts and arrows the change adds or removes; kwant applies them
+/// ([`super::map::update::on_landed`]). `None` without a map or an answer.
+pub(super) async fn card_with_map<M: Model>(facts: &DevFacts, review: Option<Reviewed<'_>>, model: Option<&mut M>, map: Option<&MapView>) -> (&'static str, Value, Option<Proposal>) {
     let flags = tamper::check(&facts.files);
     let risk = risk::assess(&Inputs { files: &facts.files, first_edit_files: &facts.first_edit_files, tamper: &flags, ..Default::default() });
     // A review of another commit says nothing about what merged: no reviewer, no follow-ups
@@ -142,12 +152,23 @@ pub(super) async fn card<M: Model>(facts: &DevFacts, review: Option<Reviewed<'_>
         && review.is_none_or(|r| super::review::every_item_met(r.card));
     let author = author_json(&facts.author);
 
-    let (mut status, mut error, mut text, mut cut) = (READY, None, None, facts.cut.clone());
+    let (mut status, mut error, mut text, mut cut, mut proposal) = (READY, None, None, facts.cut.clone(), None);
     if let Some(model) = model {
-        let (p, c) = prompt(facts, &model.bot().name.clone());
+        let (mut p, c) = prompt(facts, &model.bot().name.clone());
+        if let Some(view) = map {
+            p = format!("{p}\n\n{}", map_cards::prompt(view, false));
+        }
         cut = c;
-        match ask_json(model, &p, parse_reply).await {
-            Ok(t) => text = Some(t),
+        let parse = |r: &str| -> Result<(Text, Option<Proposal>), String> {
+            let text = parse_reply(r)?;
+            let proposal = match map {
+                Some(_) => Some(map_cards::parse_proposal(&json_object(r)?)),
+                None => None,
+            };
+            Ok((text, proposal))
+        };
+        match ask_json(model, &p, parse).await {
+            Ok((t, m)) => (text, proposal) = (Some(t), m),
             Err(e) => (status, error) = (FAILED, Some(e)),
         }
     }
@@ -173,7 +194,7 @@ pub(super) async fn card<M: Model>(facts: &DevFacts, review: Option<Reviewed<'_>
     if let Some(e) = error {
         card.insert("error".into(), json!(e));
     }
-    (status, Value::Object(card))
+    (status, Value::Object(card), proposal)
 }
 
 #[cfg(test)]
@@ -249,6 +270,23 @@ mod tests {
         f.checks.clear();
         f.ci = CiState::None;
         assert_eq!(tests_json(&f)["state"], "none");
+    }
+
+    #[tokio::test]
+    async fn with_a_map_the_writer_names_what_the_change_adds_and_is_never_asked_for_a_disagreement() {
+        let f = fixture(290);
+        let view = crate::server::dev::map::cards::tests::view();
+        let mut m = Stub::new(vec![Ok(r#"{"area": "Risk", "headline": "Risk caps post to GitHub", "for_you": "Nothing to do.", "under_hood": "Adds a GitHub call.",
+            "map": {"added_edges": [{"from": "risk", "to": "gh", "label": "notes", "kind": "calls"}], "disagrees": "ignored here"}}"#.into())]);
+        let (status, c, proposal) = card_with_map(&f, None, Some(&mut m), Some(&view)).await;
+        assert_eq!(status, READY, "{c}");
+        let p = proposal.unwrap();
+        assert_eq!(p.added_edges[0].label.as_deref(), Some("notes"));
+        assert!(m.prompts[0].contains("<map>") && !m.prompts[0].contains("\"disagrees\""));
+        // A map block that doesn't read never fails the card
+        let mut m = Stub::new(vec![Ok(r#"{"area": "Risk", "headline": "h", "for_you": "f", "under_hood": "u", "map": [1]}"#.into())]);
+        let (status, _, proposal) = card_with_map(&f, None, Some(&mut m), Some(&view)).await;
+        assert_eq!((status, proposal), (READY, Some(crate::server::dev::map::cards::Proposal::default())));
     }
 
     #[tokio::test]
