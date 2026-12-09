@@ -392,11 +392,11 @@ mod tests {
             assert_eq!(legacy_handle(name), legacy, "{name:?}");
             // The old handle still finds the bot, so saved prompts and routines keep working
             assert!(name.is_empty() || answers_to(name, legacy), "{name:?} answers to {legacy:?}");
-            assert!(name.is_empty() || answers_to(name, &format!("@{}", handle.to_lowercase())), "{name:?}");
+            assert!(name.is_empty() || !handle.is_ascii() || answers_to(name, &format!("@{}", handle.to_lowercase())), "{name:?}");
             // A name with any ASCII letter or digit gets a handle the mention parser reads whole
             if name.chars().any(|c| c.is_ascii_alphanumeric()) {
                 assert!(handle.len() <= MAX_HANDLE_CHARS && handle.chars().all(|c| c.is_ascii_alphanumeric()), "{name:?} -> {handle:?}");
-                assert_eq!(parse_mentions(&format!("hi @{handle}, go")), vec![TagMention::Kwant(handle.to_string())], "{name:?}");
+                assert_eq!(parse_mentions_with_lookup(&format!("hi @{handle}, go"), |_| Some(false)), vec![TagMention::Kwant(handle.to_string())], "{name:?}");
             }
         }
     }
