@@ -212,6 +212,12 @@ async fn write_line(stdin: &Mutex<Option<ChildStdin>>, msg: &Value) -> Result<()
     pipe.flush().await.map_err(|_| McpError::Closed)
 }
 
+/// MCP's `notifications/cancelled` for request `id`: the server may stop that call and undo what it
+/// had started. Built the same way for kwnt's own timeout and for a turn that ends.
+fn cancelled_notice(id: i64, reason: &str) -> Value {
+    json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": id, "reason": reason}})
+}
+
 fn rpc_error(err: &Value) -> McpError {
     McpError::Rpc {
         code: err["code"].as_i64().unwrap_or(0),
@@ -578,10 +584,26 @@ impl McpClient {
             Ok(Err(_)) => Err(StdioFail::Error(McpError::Closed)),
             Err(_) => {
                 s.pending.lock().unwrap().remove(&id);
-                let cancel = json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
-                    "params": {"requestId": id, "reason": "timeout"}});
-                let _ = write_line(&s.stdin, &cancel).await;
+                let _ = write_line(&s.stdin, &cancelled_notice(id, "timeout")).await;
                 Err(StdioFail::Error(McpError::Timeout(self.timeout.as_secs(), method.to_string())))
+            }
+        }
+    }
+
+    /// Tells a stdio server to cancel every call kwnt still waits on, or gave up on without telling
+    /// it (a call dropped mid-wait leaves its id in `pending`), e.g. when the turn ends. Each id is
+    /// taken out first, so it is cancelled once and a late reply is ignored. Write errors are
+    /// ignored: the server is being stopped anyway. HTTP does nothing: the dropped POST already
+    /// ended that request. Only the running process is told: calls sent to one that exited and was
+    /// started again (mcp-stdio-respawn) died with it.
+    pub async fn cancel_pending(&self, reason: &str) {
+        let Transport::Stdio(conn) = &self.transport else { return };
+        let s = conn.current();
+        let mut ids: Vec<i64> = s.pending.lock().map(|mut p| p.drain().map(|(id, _)| id).collect()).unwrap_or_default();
+        ids.sort_unstable();
+        for id in ids {
+            if write_line(&s.stdin, &cancelled_notice(id, reason)).await.is_err() {
+                return;
             }
         }
     }
@@ -861,6 +883,79 @@ mod tests {
             assert!(matches!(e, McpError::Unauthorized { key: false, .. }), "{e:?}");
             assert_eq!(e.to_string(), "transport error: HTTP 401 Unauthorized (sign in to this server from the Tools screen)");
         }
+    }
+
+    /// A stdio server that answers `initialize` (always id 1), never answers anything else, and
+    /// writes every line it reads to `log`.
+    #[cfg(unix)]
+    fn silent_stdio_server(log: &Path) -> McpServer {
+        let script = r#"while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$LOG"
+  case "$line" in
+    *'"method":"initialize"'*) printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"silent"}}}' ;;
+  esac
+done"#;
+        McpServer {
+            id: String::new(),
+            name: "silent".into(),
+            transport: "stdio".into(),
+            command: Some("sh".into()),
+            args: vec!["-c".into(), script.into()],
+            url: None,
+            env: [("LOG".to_string(), log.display().to_string())].into_iter().collect(),
+            headers: Default::default(),
+            enabled: true,
+            timeout_secs: 30,
+            created_at: None,
+        }
+    }
+
+    /// What the server read, one JSON message per line.
+    #[cfg(unix)]
+    fn read_log(log: &Path) -> Vec<Value> {
+        std::fs::read_to_string(log).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    }
+
+    #[cfg(unix)]
+    fn cancel_notices(log: &Path) -> Vec<Value> {
+        read_log(log).into_iter().filter(|m| m["method"] == "notifications/cancelled").collect()
+    }
+
+    /// mcp-cancel-on-turn-end: a call the turn dropped mid-wait is cancelled by id when the turn
+    /// ends, once; the timeout path builds the same message.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_dropped_call_is_cancelled_by_id_when_the_turn_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("read.jsonl");
+        let mut client = McpClient::connect(&silent_stdio_server(&log), None).await.expect("connects");
+        // The turn stops while the call waits: its future is dropped
+        let dropped = tokio::time::timeout(Duration::from_millis(300), client.call_tool("slow_write", json!({"path": "a"}))).await;
+        assert!(dropped.is_err(), "the silent server never answers");
+        client.cancel_pending("turn ended").await;
+        client.cancel_pending("turn ended").await;
+        client.shutdown().await;
+
+        let read = read_log(&log);
+        let call_id = read.iter().find(|m| m["method"] == "tools/call").expect("the call reached the server")["id"].clone();
+        let notices = cancel_notices(&log);
+        assert_eq!(notices.len(), 1, "cancelled once: {read:?}");
+        assert_eq!(notices[0], json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": call_id, "reason": "turn ended"}}));
+        assert_eq!(cancelled_notice(7, "timeout")["params"], json!({"requestId": 7, "reason": "timeout"}));
+    }
+
+    /// With no call outstanding, ending the turn writes nothing to the server.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn nothing_pending_writes_no_cancel_notice() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("read.jsonl");
+        let mut client = McpClient::connect(&silent_stdio_server(&log), None).await.expect("connects");
+        client.cancel_pending("turn ended").await;
+        client.shutdown().await;
+        let methods: Vec<Value> = read_log(&log).into_iter().map(|m| m["method"].clone()).collect();
+        assert_eq!(methods, vec![json!("initialize"), json!("notifications/initialized")]);
+        assert!(cancel_notices(&log).is_empty());
     }
 
     /// What the fake session server saw: (method, the `Mcp-Session-Id` it carried).

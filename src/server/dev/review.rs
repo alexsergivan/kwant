@@ -4,6 +4,7 @@
 
 use super::facts::{Author, DevFacts};
 use super::tickets::brief::TicketCheck;
+use super::map::cards::{self as map_cards, MapView, Proposal};
 use super::generate::{ask_json, cut_of, diff_text, fence_safe, json_object, text_field, Model, DATA_RULES};
 use super::risk::{self, Inputs, Risk};
 use super::tamper::{self, Flag};
@@ -114,11 +115,25 @@ pub const COULDNT_RUN: &str = "No bot in this space could run the review with no
 pub(super) async fn card_on_first_that_runs<M: Model>(
     facts: &DevFacts,
     cands: &[Picked],
-    mut model_for: impl FnMut(&Picked) -> M,
+    model_for: impl FnMut(&Picked) -> M,
     ticket: Option<&TicketCheck>,
 ) -> (&'static str, Value) {
+    let (status, card, _) = card_on_first_that_runs_with_map(facts, cands, model_for, ticket, None).await;
+    (status, card)
+}
+
+/// [`card_on_first_that_runs`] for a repo with a drawn project map (project-map-cards): each
+/// reviewer asked also sees the map ([`card_with_map`]); the proposal is the one from the reviewer
+/// whose turn ended it (`None` when nobody could run it, or without a map).
+pub(super) async fn card_on_first_that_runs_with_map<M: Model>(
+    facts: &DevFacts,
+    cands: &[Picked],
+    mut model_for: impl FnMut(&Picked) -> M,
+    ticket: Option<&TicketCheck>,
+    map: Option<&MapView>,
+) -> (&'static str, Value, Option<Proposal>) {
     if cands.is_empty() {
-        return card_for::<M>(facts, None, None, ticket).await;
+        return card_with_map::<M>(facts, None, None, ticket, map).await;
     }
     let mut tried: Vec<Value> = Vec::new();
     let mut refused_engines: Vec<String> = Vec::new();
@@ -132,12 +147,12 @@ pub(super) async fn card_on_first_that_runs<M: Model>(
             continue;
         }
         let mut model = model_for(p);
-        let (status, mut card) = card_for(facts, Some(p), Some(&mut model), ticket).await;
+        let (status, mut card, proposal) = card_with_map(facts, Some(p), Some(&mut model), ticket, map).await;
         let refused = status == FAILED && card["error"].as_str().is_some_and(super::generate::refused_card_turn);
         if !refused {
             tried.push(entry(p, (status == FAILED).then_some(DIDNT_FINISH_WHY)));
             card["review_tried"] = Value::Array(tried);
-            return (status, card);
+            return (status, card, proposal);
         }
         tracing::warn!(reviewer = %p.bot.id, "dev: the reviewer couldn't run the review with no tools: {}", card["error"].as_str().unwrap_or(""));
         tried.push(entry(p, Some(NO_TOOLS_WHY)));
@@ -147,13 +162,13 @@ pub(super) async fn card_on_first_that_runs<M: Model>(
         last = Some((status, card));
     }
     let Some((status, mut card)) = last else {
-        return card_for::<M>(facts, None, None, ticket).await;
+        return card_with_map::<M>(facts, None, None, ticket, map).await;
     };
     card["error"] = json!(COULDNT_RUN);
     card["review_reason"] = json!(COULDNT_RUN);
     card["review_cant_run"] = json!(true);
     card["review_tried"] = Value::Array(tried);
-    (status, card)
+    (status, card, None)
 }
 
 /// The auditor picks for a task; a PR has none, so this stands in: owned by the author's bot, in
@@ -428,6 +443,21 @@ pub(super) async fn card<M: Model>(facts: &DevFacts, picked: Option<&Picked>, mo
 /// `matches`, "Matches the ticket", with a verdict and one item per done-when line. It is its own
 /// block (api-decisions 17): the intent check and the findings are as for any PR.
 pub(super) async fn card_for<M: Model>(facts: &DevFacts, picked: Option<&Picked>, model: Option<&mut M>, ticket: Option<&TicketCheck>) -> (&'static str, Value) {
+    let (status, card, _) = card_with_map(facts, picked, model, ticket, None).await;
+    (status, card)
+}
+
+/// [`card_for`] for a repo with a drawn project map (project-map-cards): the reviewer also sees
+/// the map and may name parts and arrows the diff adds or removes, and one sentence when it makes
+/// the map wrong. Their proposal comes back as it is (`None` without a map or an answer); the
+/// caller checks it against the map and puts `touched` on the card.
+pub(super) async fn card_with_map<M: Model>(
+    facts: &DevFacts,
+    picked: Option<&Picked>,
+    model: Option<&mut M>,
+    ticket: Option<&TicketCheck>,
+    map: Option<&MapView>,
+) -> (&'static str, Value, Option<Proposal>) {
     let flags = tamper::check(&facts.files);
     let security = facts.security.as_ref().map_or_else(security_not_run, super::scan::Security::card_json);
     let (secrets, missing_packages) = security_hits(&security);
@@ -439,20 +469,29 @@ pub(super) async fn card_for<M: Model>(facts: &DevFacts, picked: Option<&Picked>
     let mut error = None;
     let mut reply = None;
     let mut ticket_rows: Vec<TicketRow> = Vec::new();
+    let mut proposal = None;
     let mut cut = facts.cut.clone();
     if let (Some(p), Some(model)) = (picked, model) {
-        let (text, c) = prompt(facts, &p.bot, &rules, &flags, ticket);
+        let (mut text, c) = prompt(facts, &p.bot, &rules, &flags, ticket);
+        if let Some(view) = map {
+            text = format!("{text}\n\n{}", map_cards::prompt(view, true));
+        }
         cut = c;
-        let parse = |r: &str| -> Result<(Reply, Vec<TicketRow>), String> {
+        let parse = |r: &str| -> Result<(Reply, Vec<TicketRow>, Option<Proposal>), String> {
             let reply = parse_reply(r, &paths)?;
             let rows = match ticket {
                 Some(t) => parse_ticket_rows(&json_object(r)?, t.lines.len(), &paths)?,
                 None => Vec::new(),
             };
-            Ok((reply, rows))
+            // The map block never fails the review: what doesn't read is left out
+            let proposal = match map {
+                Some(_) => Some(map_cards::parse_proposal(&json_object(r)?)),
+                None => None,
+            };
+            Ok((reply, rows, proposal))
         };
         match ask_json(model, &text, parse).await {
-            Ok((r, t)) => (reply, ticket_rows) = (Some(r), t),
+            Ok((r, t, m)) => (reply, ticket_rows, proposal) = (Some(r), t, m),
             Err(e) => (status, error) = (FAILED, Some(e)),
         }
     }
@@ -504,7 +543,7 @@ pub(super) async fn card_for<M: Model>(facts: &DevFacts, picked: Option<&Picked>
     if let Some(e) = error {
         card.insert("error".into(), json!(e));
     }
-    (status, Value::Object(card))
+    (status, Value::Object(card), proposal)
 }
 
 /// B1, "Checked with fresh eyes" on a review card (fresh-eyes-audit.md §3): `checked` only when a
@@ -917,6 +956,54 @@ mod tests {
         let (_, c) = card::<Stub>(&f, None, None).await;
         assert_eq!((c["security"]["secrets"]["state"].as_str(), c["risk"]["level"].as_str()), (Some("not_run"), Some("low")));
         assert_eq!(c["security"]["secrets"]["reason"], "gitleaks didn't finish within 60 seconds");
+    }
+
+    #[tokio::test]
+    async fn with_a_map_the_reviewer_sees_it_and_their_map_sentence_comes_back_without_changing_the_card() {
+        let f = review_facts(303);
+        let picked = choose(vec![bot("kw_demo_rigel", "Rigel", "codex")], &f.author).unwrap();
+        let view = crate::server::dev::map::cards::tests::view();
+        let reply = GOOD.trim_end_matches('}').to_string()
+            + r#", "map": {"added_edges": [{"from": "risk", "to": "gh", "kind": "calls"}], "disagrees": "Risk rules now call GitHub."}}"#;
+        let mut m = Stub::new(vec![Ok(reply)]);
+        let (status, c, proposal) = card_with_map(&f, Some(&picked), Some(&mut m), None, Some(&view)).await;
+        assert_eq!(status, READY, "{c}");
+        let p = proposal.expect("a proposal");
+        assert_eq!(p.disagrees.as_deref(), Some("Risk rules now call GitHub."));
+        assert_eq!(p.added_edges.len(), 1);
+        assert!(m.prompts[0].contains("<map>\nParts:\n- risk ") && m.prompts[0].contains("\"disagrees\""), "{}", m.prompts[0]);
+        assert!(c.get("touched").is_none(), "touched is the caller's, from the stored map");
+        // A reply with no map block still makes the card; without a map nothing is asked
+        let mut m = Stub::new(vec![Ok(GOOD.into())]);
+        let (status, _, proposal) = card_with_map(&f, Some(&picked), Some(&mut m), None, Some(&view)).await;
+        assert_eq!((status, proposal), (READY, Some(crate::server::dev::map::cards::Proposal::default())));
+        let mut m = Stub::new(vec![Ok(GOOD.into())]);
+        let (_, _, proposal) = card_with_map(&f, Some(&picked), Some(&mut m), None, None).await;
+        assert_eq!(proposal, None);
+        assert!(!m.prompts[0].contains("<map>"));
+    }
+
+    #[tokio::test]
+    async fn with_a_map_the_bot_the_review_is_handed_to_sees_it_too() {
+        // review-runs-elsewhere A2 meets project-map-cards: the map goes to every reviewer asked,
+        // and the proposal is the one from the reviewer whose turn made the card
+        let f = review_facts(303);
+        let view = crate::server::dev::map::cards::tests::view();
+        let cands = candidates(vec![bot("kw_demo_iris", "Iris", "grok"), bot("kw_demo_rigel", "Rigel", "codex")], &f.author);
+        let reply = GOOD.trim_end_matches('}').to_string() + r#", "map": {"disagrees": "Risk rules now call GitHub."}}"#;
+        let asked = std::cell::RefCell::new(Vec::new());
+        let model_for = stubs(vec![("kw_demo_iris", vec![Err(GROK_STOPPED.into())]), ("kw_demo_rigel", vec![Ok(reply)])], &asked);
+        let (status, c, proposal) = card_on_first_that_runs_with_map(&f, &cands, model_for, None, Some(&view)).await;
+        assert_eq!((status, c["reviewer"]["name"].as_str()), (READY, Some("Rigel")), "{c}");
+        assert_eq!(*asked.borrow(), ["kw_demo_iris", "kw_demo_rigel"]);
+        assert_eq!(proposal.expect("Rigel's proposal").disagrees.as_deref(), Some("Risk rules now call GitHub."));
+
+        // Nobody could run it: the card says so and there is no proposal
+        let asked = std::cell::RefCell::new(Vec::new());
+        let model_for = stubs(vec![("kw_demo_iris", vec![Err(GROK_STOPPED.into())]), ("kw_demo_rigel", vec![Err(GROK_STOPPED.into())])], &asked);
+        let (status, c, proposal) = card_on_first_that_runs_with_map(&f, &cands, model_for, None, Some(&view)).await;
+        assert_eq!((status, c["review_cant_run"].as_bool()), (FAILED, Some(true)), "{c}");
+        assert_eq!(proposal, None);
     }
 
     #[tokio::test]
