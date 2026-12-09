@@ -311,6 +311,14 @@ export function botGroups(teams: Team[], kwants: Kwant[]): Array<{ team: Team | 
   return groups;
 }
 
+/**
+ * #1796: the "No team" heading over the bots in no team, shown only when there are teams to set them apart from and
+ * they aren't just the Concierge (the space's generalist for #general, named as in src/server/concierge.rs), which
+ * reads as a mistake under that heading on its own.
+ */
+export const showNoTeamHeading = (teams: Team[], teamless: Kwant[]): boolean =>
+  teams.length > 0 && !(teamless.length === 1 && teamless[0].name === 'Concierge');
+
 /** 31c: a real ask is rank 1–2 (a question, an approval, a browser step, a failed or stuck bot). The pinned heading,
  *  the Inbox pill and the phone's Inbox badge all go amber only when there is one. */
 export const realAskCount = (rows?: AttentionRow<Kwant>[]): number => (rows ?? []).filter((a) => a.rank <= 2).length;
@@ -1365,7 +1373,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               ) : (
                 g.bots.length > 0 && (
                   <div key="no-team" data-team-group="none">
-                    {teams.length > 0 && (
+                    {showNoTeamHeading(teams, g.bots) && (
                       <div className="px-2 pt-1 pb-0.5 text-meta font-semibold text-zinc-500">No team</div>
                     )}
                     <div className="space-y-0.5">{g.bots.map((k) => botRow(k))}</div>

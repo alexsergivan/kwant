@@ -171,6 +171,20 @@ test('the phone Bots tab uses the same grouped list', () => {
   assert.equal((html.match(/data-team-group/g) || []).length, 2);
 });
 
+// #1796: a "No team" heading over the Concierge alone read as a mistake on a fresh install
+test('no "No team" heading when the only bot outside a team is the Concierge', () => {
+  const withConcierge = [bot('k1', 'Ada Lead'), bot('k2', 'Lin Backend'), bot('kc', 'Concierge')];
+  for (const phone of [false, true]) {
+    const html = ui.sidebar({ ...base, kwants: withConcierge, phone, section: phone ? 'bots' : undefined });
+    assert.equal((html.match(/data-bot-row="kc"/g) || []).length, 1, 'the Concierge is still listed, once');
+    assert.doesNotMatch(html, />No team</, phone ? 'phone' : 'desktop');
+  }
+  // Any other bot outside a team keeps the heading, the Concierge listed with it
+  const html = ui.sidebar({ ...base, kwants: [...kwants, bot('kc', 'Concierge')] });
+  assert.match(html, />No team</);
+  assert.match(html, /data-bot-row="kc"/);
+});
+
 // ---------------------------------------------------------------------------
 // Item 10: the header is the space name and its settings
 
