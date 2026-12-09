@@ -43,6 +43,10 @@ export function BubbleFold({ children }: { children: React.ReactNode }) {
         ref={box}
         id={id}
         data-bubble-fold={tall ? (open ? 'open' : 'folded') : undefined}
+        // A link or Copy past the fold is still a tab stop: reaching it opens the bubble, so focus is never hidden (WCAG 2.4.11).
+        onFocus={() => {
+          if (folded) setOpen(true);
+        }}
         className={folded ? 'max-h-[25rem] overflow-hidden [mask-image:linear-gradient(to_bottom,black_calc(100%_-_3rem),transparent)] [-webkit-mask-image:linear-gradient(to_bottom,black_calc(100%_-_3rem),transparent)]' : undefined}
       >
         <div>{children}</div>

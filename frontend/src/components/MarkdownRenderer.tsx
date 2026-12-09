@@ -277,12 +277,12 @@ function RichMarkdown({ content, className = '', isStreaming = false, cursor = i
             </tr>
           ),
           th: ({ children }) => (
-            <th className="min-w-[120px] sm:min-w-0 px-3.5 py-2.5 text-meta font-semibold text-zinc-200 whitespace-nowrap">
+            <th className="min-w-[120px] sm:min-w-0 text-start px-3.5 py-2.5 text-meta font-semibold text-zinc-200 whitespace-nowrap">
               {React.Children.map(children, formatTextMentions)}
             </th>
           ),
           td: ({ children }) => (
-            <td className="min-w-[120px] sm:min-w-0 px-3.5 py-2.5 text-meta text-zinc-300 leading-relaxed align-top">
+            <td className="min-w-[120px] sm:min-w-0 text-start px-3.5 py-2.5 text-meta text-zinc-300 leading-relaxed align-top">
               {React.Children.map(children, formatTextMentions)}
             </td>
           ),

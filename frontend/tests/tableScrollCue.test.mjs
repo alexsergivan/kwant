@@ -102,6 +102,8 @@ test('a 10-column table wider than its box shows the right-edge fade, inside the
   assert.equal(fade.parentElement, sc.parentElement, 'a sibling of the scroller, so it stays at the right edge while the table scrolls');
   assert.match(sc.parentElement.className, /\brelative\b/);
   assert.equal(sc.querySelectorAll('th').length, 10);
+  // Chrome centres a th unless it inherits a non-'start' value: each header and cell says text-start itself (#1811).
+  for (const c of sc.querySelectorAll('th, td')) assert.match(c.className, /\btext-start\b/, 'headers line up with their cells');
 });
 
 test('the fade goes once the table is scrolled to the end, and comes back when scrolled left', async () => {
