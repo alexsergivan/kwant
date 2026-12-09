@@ -125,6 +125,35 @@ impl Database {
         .await?;
         Ok(done.rows_affected() == 1)
     }
+
+    /// project-map-cards: writes `map` in place of `old`, the map text read just before (an
+    /// automatic update on landing, or its Undo). `false` when the stored map changed in between
+    /// (another update, a save): the caller reads again. The drawing state is left as it is.
+    pub async fn swap_project_map(&self, space_id: &str, repo_key: &str, old: &str, map: &str, now: DateTime<Utc>) -> Result<bool, DbError> {
+        let done = sqlx::query("UPDATE dev_project_maps SET map = ?, updated_at = ? WHERE space_id = ? AND repo_key = ? AND map = ?")
+            .bind(map)
+            .bind(now)
+            .bind(space_id)
+            .bind(repo_key)
+            .bind(old)
+            .execute(&self.pool)
+            .await?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    /// project-map-cards: an automatic update couldn't be applied; `stale` becomes `stale`
+    /// (`{"kind":"update_failed",…}`), unless a drawing runs: its `drawing` stays, since the
+    /// drawing will show the change. `false` when nothing was written.
+    pub async fn fail_project_map_update(&self, space_id: &str, repo_key: &str, stale: &str, now: DateTime<Utc>) -> Result<bool, DbError> {
+        let done = sqlx::query("UPDATE dev_project_maps SET stale = ?, updated_at = ? WHERE space_id = ? AND repo_key = ? AND draw_id IS NULL")
+            .bind(stale)
+            .bind(now)
+            .bind(space_id)
+            .bind(repo_key)
+            .execute(&self.pool)
+            .await?;
+        Ok(done.rows_affected() == 1)
+    }
 }
 
 #[cfg(test)]
@@ -169,6 +198,20 @@ mod tests {
         assert!(db.claim_project_map_draw("s1", "github.com/a/b", "d5", &drawing, "{}", t0, before).await.unwrap());
         // Per space
         assert!(db.claim_project_map_draw("s2", "github.com/a/b", "d6", &drawing, "{}", t0, before).await.unwrap());
+
+        // project-map-cards: an update swaps only the map it read; a failed one marks stale
+        // unless a drawing runs
+        let held = db.project_map("s1", "github.com/a/b").await.unwrap().unwrap().map.unwrap();
+        assert!(db.save_project_map("s1", "github.com/a/b", "d5", r#"{"version":1,"n":1}"#, t0).await.unwrap());
+        assert!(!db.swap_project_map("s1", "github.com/a/b", &held, r#"{"n":2}"#, t0).await.unwrap(), "the map changed since it was read");
+        assert!(db.swap_project_map("s1", "github.com/a/b", r#"{"version":1,"n":1}"#, r#"{"version":1,"n":2}"#, t0).await.unwrap());
+        let failed = r#"{"kind":"update_failed","change_id":"pr_9","why":"x"}"#;
+        assert!(db.fail_project_map_update("s1", "github.com/a/b", failed, t0).await.unwrap());
+        assert_eq!(db.project_map("s1", "github.com/a/b").await.unwrap().unwrap().stale.as_deref(), Some(failed));
+        assert!(db.claim_project_map_draw("s1", "github.com/a/b", "d7", &drawing, "{}", t0, before).await.unwrap());
+        assert!(!db.fail_project_map_update("s1", "github.com/a/b", failed, t0).await.unwrap(), "a running drawing keeps its stale");
+        let row = db.project_map("s1", "github.com/a/b").await.unwrap().unwrap();
+        assert_eq!((row.map.as_deref(), row.stale.as_deref()), (Some(r#"{"version":1,"n":2}"#), Some(drawing.as_str())));
 
         sqlx::raw_sql(DEV_PROJECT_MAPS_DOWN).execute(&db.pool).await.unwrap();
         assert!(db.project_map("s1", "github.com/a/b").await.is_err(), "the table is gone");
