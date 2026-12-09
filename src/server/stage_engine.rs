@@ -799,6 +799,19 @@ async fn team_in(state: &AppState, team_id: &str, channel_id: Option<&str>, thre
     Some(TeamTurn { team, framework_id: setting.framework_id, stop_mode: setting.stop_mode, context_id, members })
 }
 
+/// #1785: whether the person's message `text` in team `team_id`'s chat `channel_id` starts a new
+/// change there, so its lead should get it: the team walks Framework steps, the chat has no open
+/// change of the team's (a stale one [`before_turn`] ends counts as none), and the words ask for a
+/// change as its caller reads them without a plan. A follow-up inside an open change routes as before.
+pub(super) async fn starts_change(state: &AppState, team_id: &str, channel_id: &str, text: &str) -> bool {
+    use crate::router::delivery::{keyword_plan, Deliverable};
+    if keyword_plan(text, &[]).kind != Deliverable::Change || team_in(state, team_id, Some(channel_id), None).await.is_none() {
+        return false;
+    }
+    let open = state.db.open_framework_change(channel_id).await.ok().flatten().filter(|c| c.team_id == team_id);
+    open.is_none_or(|c| stale(&c))
+}
+
 fn hats_of(method: &Method, c: &Change, members: &[(String, String)]) -> Vec<Hat> {
     methods::hats(method, &c.lead_bot_id, members).0
 }
