@@ -679,6 +679,9 @@ async fn done_on_a_sign_in_wakes_a_turn_waiting_on_the_same_sites_sign_in() {
 
 /// Only the same site in the same browser: another browser, another site, a step without a URL,
 /// a CAPTCHA or a sign-in code on that site stay open, and a Decline closes nothing else.
+/// The same-site sign-in belongs to B: a second ask by A in A's chat for rss.com would get A's
+/// open one back (one open sign-in per bot, chat and site), and each bot keeps under
+/// MAX_OPEN_PER_KWANT open steps.
 #[tokio::test]
 async fn done_on_a_sign_in_leaves_other_browsers_sites_and_kinds_open() {
     let env = setup().await;
@@ -687,10 +690,10 @@ async fn done_on_a_sign_in_leaves_other_browsers_sites_and_kinds_open() {
         browser_step(&env, &env.b, "keep-1", "sign_in", "team-other", rss, "KEEP other browser").await,
         browser_step(&env, &env.b, "keep-2", "sign_in", "team-rss", Some("https://www.podbean.com/login"), "KEEP other site").await,
         browser_step(&env, &env.b, "keep-3", "sign_in", "team-rss", None, "KEEP no url").await,
-        browser_step(&env, &env.b, "keep-4", "captcha", "team-rss", rss, "KEEP captcha").await,
-        browser_step(&env, &env.b, "keep-5", "two_factor", "team-rss", rss, "KEEP code").await,
+        browser_step(&env, &env.a, "keep-4", "captcha", "team-rss", rss, "KEEP captcha").await,
+        browser_step(&env, &env.a, "keep-5", "two_factor", "team-rss", rss, "KEEP code").await,
     ];
-    let same = browser_step(&env, &env.a, "keep-6", "sign_in", "team-rss", Some("https://rss.com/"), "KEEP same site").await;
+    let same = browser_step(&env, &env.b, "keep-6", "sign_in", "team-rss", Some("https://rss.com/"), "KEEP same site").await;
     let declined = browser_step(&env, &env.a, "keep-7", "sign_in", "team-rss", Some("https://rss.com/login"), "KEEP declined one").await;
     let (code, v) = call(&env.app, "POST", &format!("/api/human-steps/{declined}/decline"), None).await;
     assert_eq!(code, StatusCode::OK, "{v}");
