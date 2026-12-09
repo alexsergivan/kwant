@@ -336,6 +336,8 @@ impl BrowserService {
             std::mem::replace(&mut *current, mode)
         };
         *lock = None;
+        // F3: an outage was the other browser's; this one hasn't been asked yet
+        self.forget_down();
         if previous == ComputerMode::Local {
             if let Some((endpoint, true)) = computer::running_local_chrome(&self.local_profile()).await {
                 let _ = BrowserController::at_endpoint(&endpoint, None, true)
@@ -582,6 +584,12 @@ impl BrowserService {
             }
             Err(_) => false,
         }
+    }
+
+    /// Forgets that the browser was down (see [`Self::down_since`]): on a switch to another
+    /// browser, whose outage it wasn't. Returns whether it was down.
+    pub fn forget_down(&self) -> bool {
+        self.down_since.lock().unwrap_or_else(|e| e.into_inner()).take().is_some()
     }
 
     /// How the last attempt to open a page failed, if it did (see [`Outage`]).
