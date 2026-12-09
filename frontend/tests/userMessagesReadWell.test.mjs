@@ -22,8 +22,12 @@ const m = await loadBundled(`
   export { flushSync } from 'react-dom';
   export { MarkdownRenderer } from './src/components/MarkdownRenderer';
   export { hintLineShows } from './src/composer';
+  export { richLoaders } from './src/richReply';
 `);
 const { React, createRoot, flushSync, MarkdownRenderer } = m;
+// A stand-in mermaid (as in diagramsAndMath): records what it was asked to draw.
+const drawn = [];
+m.richLoaders.mermaid = async () => ({ initialize() {}, render: async (id, text) => (drawn.push(text), { svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"></svg>` }) });
 const h = React.createElement;
 
 const draw = (el) => {
@@ -70,6 +74,7 @@ test('plain: a ```mermaid fence and $math$ stay as typed (no diagram, no KaTeX i
   const { el, done } = plain('```mermaid\nflowchart TD\n  A --> B\n```\nCost is $x^2$ and $$y$$');
   try {
     await settle();
+    assert.deepEqual(drawn, [], 'mermaid never runs on your own message');
     assert.equal(el.querySelector('img[data-diagram]'), null, 'no diagram');
     assert.equal(el.querySelector('pre code')?.textContent, 'flowchart TD\n  A --> B', 'the source is the code block');
     assert.equal(el.querySelector('.katex'), null, 'no math');
