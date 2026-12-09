@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 - Dev mode, BMad Method: the epic, story and plan files the Stories and Story plan steps write now carry BMad's own frontmatter, so BMad's `tickets.py` reads the tree instead of refusing it (#1878)
+- Dev mode: when the fresh-eyes review couldn't run before a push, the pre-push card no longer says the bot "is fixing them" with nothing to fix. It says the check couldn't run, names the reviewers kwant tried, keeps their reasons behind Show, and offers Run the checks again; a review that ran on another bot says so quietly. No card ids or raw engine errors on screen
 
 ## [Mac 0.12.1] - 2026-12-08
 
@@ -40,7 +41,6 @@ kwant 0.12.1: smaller changes and fixes.
 - Needs you: when a bot's push is held by its pre-push check card, the Needs-you box no longer repeats the bot's own words (card ids, override asks, Answer). It says the push is waiting on its checks, points to the card with one Open the check button, and offers Mark handled; the sidebar row says Waiting for you · Push on hold, and the message box stays a plain message to the bot. Asks about anything else keep their own words (#1826)
 - A task's done-check can now say which kind of evidence it needs (for example a check's output), so a bot's note can no longer prove "tests pass". Only the lead or you can set it. API: a contract criterion takes an optional `needs` (file, url, note, screenshot or check_output); stored contracts read as before (#1777)
 - When the bot browser is down, a routine it stopped is marked as stopped by the browser, and kwant says when the browser is back (#1849)
-- Dev mode: when the fresh-eyes review couldn't run before a push, the pre-push card no longer says the bot "is fixing them" with nothing to fix. It says the check couldn't run, names the reviewers kwant tried, keeps their reasons behind Show, and offers Run the checks again; a review that ran on another bot says so quietly. No card ids or raw engine errors on screen
 
 ## [Mac 0.12.0] - 2026-12-07
 
