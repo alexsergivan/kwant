@@ -472,6 +472,30 @@ async fn ask_changes_keeps_the_step_and_the_note_reaches_its_bot() {
     assert_eq!(s, StatusCode::CONFLICT);
 }
 
+/// stage-gate-approve-exact (Rigel's stage-gates QA finding 2): an answer that starts with
+/// "approve" but adds a condition asks for changes, with the whole answer as the note, instead of
+/// approving and dropping the condition. The builder still waits.
+#[tokio::test]
+async fn a_conditional_approve_asks_for_changes_with_the_note() {
+    let env = setup().await;
+    let (team_id, channel, _) = coding_team(&env, "sg-cond", "TLq", "Beq", "").await;
+    let c = plan_and_hold(&env, &team_id, &channel, "TLq", "Beq", "fix the slow search").await;
+    let gate_id = c["gate"]["gate_id"].as_str().unwrap().to_string();
+
+    behave("TLq.answer", "Rewriting the plan.");
+    let before = prompts_of("TLq").len();
+    let (s, v) = call(&env.app, "POST", &format!("/api/questions/{gate_id}/answer"), Some(json!({"text": "approve only if you add tests"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    wait_for("the lead's next turn", || async { prompts_of("TLq").len() > before }).await;
+    settle(&env, &channel).await;
+
+    let c = the_change(&env, &team_id).await;
+    assert_eq!(statuses(&c), [pair("plan", "now"), pair("build", "upcoming")], "{c}");
+    assert!(c["gate"].is_null(), "{c}");
+    assert_eq!(c["gate_note"], "approve only if you add tests", "{c}");
+    assert!(prompts_of("Beq").is_empty(), "the builder still waits");
+}
+
 /// Only the person answers a gate: a bot's turn token (or any bearer that isn't the API token)
 /// gets 403 and nothing moves.
 #[tokio::test]
