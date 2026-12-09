@@ -8,8 +8,34 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.12.2] - 2026-12-09
+
+kwant 0.12.2: a tab bar on your phone, conversations that name themselves and routines that run late instead of never.
+
+### Added
+- Each space now reports how many things there are waiting on you (questions, approvals, sign-in steps, held pushes and other asks), apart from its unread count, so a space can show it needs you only when something really does (server and API) (#1602)
+- Chat replies draw diagrams and show math. A mermaid code block in a finished reply shows as a diagram, with Show source and Copy for its text, and TeX formulas between dollar signs show as typeset math, while prices stay as they are. The diagram and math code loads only when a reply needs it (#1767)
+
+### Changed
+- On a phone, kwant has a tab bar at the bottom: Chats, Bots, Needs you, Pinned and More. Needs you carries the only count, and the top bar holds the working pill, + New and search (#1690)
+- A new conversation now takes its name from the first thing you write in it, instead of staying "New conversation". Renamed conversations keep your name (#1682)
+- Routines when your computer was off or asleep: a routine missed in the last 12 hours runs once when kwant is back, and its History says "Ran late: kwant wasn't running at 9:00". A time missed longer ago gets a Skipped row with the reason instead of vanishing. A run that starts late because the computer slept says so. On a Mac, kwant keeps it from sleeping on its own while a bot works or a routine runs (closing the lid still sleeps it). Routines set to Every… carry on from now, as before (#1704)
+
 ### Fixed
-- Dev mode, BMad Method: the epic, story and plan files the Stories and Story plan steps write now carry BMad's own frontmatter, so BMad's `tickets.py` reads the tree instead of refusing it (#1878)
+- A bot-made pocket app's own text can no longer sound like kwant or say who made it, such as "Made by …'s bot" or "kwant: sign in"; its check refuses that text, so only kwant's own strip says who made the app (#1612)
+- Pocket apps: when a bot-made pocket app is busy, each guest gets a fair share of its taps, so one busy group of guests can't lock everyone else out (#1645)
+- Create New Team now works like every other dialog from the keyboard: focus moves into it, Tab stays inside, and Escape closes it. A busy dialog (every button disabled) also keeps focus (#1693)
+- Dev mode: a project map (or ticket brief) that can't be drawn no longer also leaves a "Couldn't finish this reply" card in Needs you; the Map tab already says so, with Try again (#1695)
+- Goals: a goal that stops holding always reaches its bot's lessons, even when its task finished in the last half millisecond of a second (#1721)
+- Framework teams: when a message fails to send, your Fewer steps / All steps pick comes back, like a reply does (#1716)
+- Bot email: Proton Bridge and other mail servers on this computer with their own certificate can now send, not only read (#1719)
+- A local MCP server that crashed is started again on the next tool call, instead of its tools failing until the turn ends (#1657)
+- When the server is briefly unwell, the first load tries the bot, channel and team lists again, and the Bots section says "Couldn't load bots" or "Couldn't load teams" with a Retry button instead of hiding your teams or saying "No bots yet" (#1735)
+- Typing "approve only if…" at a plan's stop now asks the team for changes with your note, instead of approving and dropping the condition (#1744)
+- When you've blocked your kwant bot in Telegram, a message from someone else no longer makes the Telegram card's "blocked" warning disappear for a moment: it stays until you open the bot and tap Restart (#1761)
+- When you press Done on a sign-in card after the bot stopped waiting for it, the turn kwant starts now hands work on to teammates like any other reply, and passes on what you asked rather than the word Done (#1857)
+- When the bot browser is down, a routine it stopped is marked as stopped by the browser, and kwant says when the browser is back (#1855)
+- Dev mode, BMad Method: the epic, story and plan files the Stories and Story plan steps write now carry BMad's own frontmatter, so BMad's `tickets.py` reads the tree instead of refusing it (#1879)
 
 ## [Mac 0.12.1] - 2026-12-08
 
