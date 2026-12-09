@@ -91,14 +91,18 @@ export const NewTeamModal: React.FC<NewTeamModalProps> = ({
   }, [isOpen, kwants]);
 
   // A dialog like every other: focus moves in, Tab stays inside, Escape closes it and focus goes back to the opener.
-  // Off while the preview sheet covers it (that sheet is its own layer); the folder browser over it isn't a layer, so
-  // it counts as covering. Typed fields count as unsaved, so Escape never throws them away.
+  // Off while the preview sheet covers it (that sheet is its own layer); the folder picker over it is a layer too, so
+  // it takes Escape and Tab first. Typed fields count as unsaved, so Escape never throws them away.
   const panelRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
   useEscapeLayer(panelRef, isOpen && !hidden, onClose, {
     modal: true,
     unsaved: !!(name || description || workspacePath || repoUrl),
-    covered: () => isFolderBrowserOpen,
+    // Opened from the + New menu, which has gone: back to the sidebar New button, or the composer.
+    fallback: () =>
+      ['[data-new-menu-opener]', '[data-composer]']
+        .flatMap((sel) => [...document.querySelectorAll<HTMLElement>(sel)])
+        .find((el) => !el.closest('[inert]')),
   });
 
   if (!isOpen) return null;
@@ -367,6 +371,7 @@ export const NewTeamModal: React.FC<NewTeamModalProps> = ({
                     type="button"
                     onClick={handleBrowseFolder}
                     disabled={isBrowsing}
+                    data-folder-browse
                     className="flex items-center gap-1.5 px-3 py-2 bg-zinc-800 hover:bg-zinc-700 active:bg-zinc-600 text-zinc-200 border border-zinc-700 rounded-lg text-meta font-medium transition-colors shadow-sm cursor-pointer whitespace-nowrap disabled:opacity-50"
                     title="Open native folder chooser"
                   >

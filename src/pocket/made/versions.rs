@@ -30,7 +30,7 @@ use super::super::kits::{self, Kit};
 use super::super::{snapshot, PResult, PocketError};
 use super::{collections, Made};
 use crate::db::pocket::{AppVersionInfo, NewAppVersion, ENDED};
-pub use crate::db::pocket::MAX_APP_VERSIONS;
+pub use crate::db::pocket::{MAX_APP_VERSIONS, MAX_QUEUED_DRAFTS};
 use crate::server::AppState;
 use axum::http::StatusCode;
 use base64::Engine;
@@ -286,6 +286,23 @@ fn no_such_version() -> PocketError {
     PocketError::new(StatusCode::NOT_FOUND, "no_such_version", "That version isn't in this pocket.")
 }
 
+/// pa12 DS8 (made-draft-flood): 429 `drafts_waiting`, a sentence the bot can act on as it is.
+fn drafts_waiting(waiting: &[i64]) -> PocketError {
+    let names = match waiting {
+        [] => String::new(),
+        [one] => format!(" (version {one})"),
+        [rest @ .., last] => format!(" (versions {} and {last})", rest.iter().map(i64::to_string).collect::<Vec<_>>().join(", ")),
+    };
+    PocketError::new(
+        StatusCode::TOO_MANY_REQUESTS,
+        "drafts_waiting",
+        format!(
+            "This app already has {MAX_QUEUED_DRAFTS} drafts waiting for their check{names}. Check one of them, or wait for its check to \
+             finish, then draft again."
+        ),
+    )
+}
+
 fn ended() -> PocketError {
     PocketError::new(StatusCode::GONE, "ended", "This pocket app has ended.")
 }
@@ -302,12 +319,23 @@ async fn made_pocket(state: &AppState, code: &str) -> PResult<std::sync::Arc<sup
 /// Makes a draft version: checks the spec and the additive rule against the pocket now, builds
 /// each surface's document and hashes, stores them, and drops the oldest versions past the cap.
 /// Returns the new version number. Guests stay on the live version.
+///
+/// pa12 DS8 (made-draft-flood): at most [`MAX_QUEUED_DRAFTS`] versions of one pocket wait for
+/// their check (`draft` or `checking`); the next one is a 429 `drafts_waiting` until a check ends
+/// (passed or failed don't count). Counted under the pocket's lock, so two drafts at once can't
+/// both slip under the cap.
 pub async fn draft(state: &AppState, code: &str, d: Draft) -> PResult<i64> {
     let lock = state.pocket.lock_for(code);
     let _g = lock.lock().await;
     let s = made_pocket(state, code).await?;
     if s.row.state == ENDED {
         return Err(ended());
+    }
+    let mut waiting: Vec<i64> =
+        state.db.pocket_app_versions(code).await?.into_iter().filter(|v| v.state == DRAFT || v.state == CHECKING).map(|v| v.version).collect();
+    if waiting.len() >= MAX_QUEUED_DRAFTS {
+        waiting.sort_unstable();
+        return Err(drafts_waiting(&waiting));
     }
     Made.validate_spec(&d.spec).map_err(|m| PocketError::new(StatusCode::BAD_REQUEST, "bad_spec", m))?;
     additive(&s.spec, &d.spec, &s.kit_state, !s.rows.is_empty()).map_err(not_additive)?;
