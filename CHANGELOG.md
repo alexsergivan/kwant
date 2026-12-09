@@ -8,11 +8,65 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.12.2] - 2026-12-09
+
+kwant 0.12.2: a tab bar on your phone, conversations that name themselves and routines that run late instead of never.
+
 ### Added
-- Pocket apps you make can now count money: a custom app can have money and people fields and a shared-costs list, where guests add what they paid and kwant works out the balances and who pays whom, the same way as the Split kit, and whoever marked a payment paid (or the host) can undo it (behind Make your own) (#1593, #1597)
+- Each space now reports how many things there are waiting on you (questions, approvals, sign-in steps, held pushes and other asks), apart from its unread count, so a space can show it needs you only when something really does (server and API) (#1602)
+- Chat replies draw diagrams and show math. A mermaid code block in a finished reply shows as a diagram, with Show source and Copy for its text, and TeX formulas between dollar signs show as typeset math, while prices stay as they are. The diagram and math code loads only when a reply needs it (#1767)
+
+### Changed
+- On a phone, kwant has a tab bar at the bottom: Chats, Bots, Needs you, Pinned and More. Needs you carries the only count, and the top bar holds the working pill, + New and search (#1690)
+- A new conversation now takes its name from the first thing you write in it, instead of staying "New conversation". Renamed conversations keep your name (#1682)
+- Routines when your computer was off or asleep: a routine missed in the last 12 hours runs once when kwant is back, and its History says "Ran late: kwant wasn't running at 9:00". A time missed longer ago gets a Skipped row with the reason instead of vanishing. A run that starts late because the computer slept says so. On a Mac, kwant keeps it from sleeping on its own while a bot works or a routine runs (closing the lid still sleeps it). Routines set to Every… carry on from now, as before (#1704)
 
 ### Fixed
+- A bot-made pocket app's own text can no longer sound like kwant or say who made it, such as "Made by …'s bot" or "kwant: sign in"; its check refuses that text, so only kwant's own strip says who made the app (#1612)
+- Pocket apps: when a bot-made pocket app is busy, each guest gets a fair share of its taps, so one busy group of guests can't lock everyone else out (#1645)
+- Create New Team now works like every other dialog from the keyboard: focus moves into it, Tab stays inside, and Escape closes it. A busy dialog (every button disabled) also keeps focus (#1693)
+- Dev mode: a project map (or ticket brief) that can't be drawn no longer also leaves a "Couldn't finish this reply" card in Needs you; the Map tab already says so, with Try again (#1695)
+- Goals: a goal that stops holding always reaches its bot's lessons, even when its task finished in the last half millisecond of a second (#1721)
+- Framework teams: when a message fails to send, your Fewer steps / All steps pick comes back, like a reply does (#1716)
+- Bot email: Proton Bridge and other mail servers on this computer with their own certificate can now send, not only read (#1719)
+- A local MCP server that crashed is started again on the next tool call, instead of its tools failing until the turn ends (#1657)
+- When the server is briefly unwell, the first load tries the bot, channel and team lists again, and the Bots section says "Couldn't load bots" or "Couldn't load teams" with a Retry button instead of hiding your teams or saying "No bots yet" (#1735)
+- Typing "approve only if…" at a plan's stop now asks the team for changes with your note, instead of approving and dropping the condition (#1744)
+- When you've blocked your kwant bot in Telegram, a message from someone else no longer makes the Telegram card's "blocked" warning disappear for a moment: it stays until you open the bot and tap Restart (#1761)
+- When you press Done on a sign-in card after the bot stopped waiting for it, the turn kwant starts now hands work on to teammates like any other reply, and passes on what you asked rather than the word Done (#1857)
+- When the bot browser is down, a routine it stopped is marked as stopped by the browser, and kwant says when the browser is back (#1855)
+- Dev mode, BMad Method: the epic, story and plan files the Stories and Story plan steps write now carry BMad's own frontmatter, so BMad's `tickets.py` reads the tree instead of refusing it (#1879)
+
+## [Mac 0.12.1] - 2026-12-08
+
+kwant 0.12.1: smaller changes and fixes.
+
+### Added
+- HTTPS by itself: `kwnt serve --domain kwant.example.com` (or `KWNT_DOMAIN`) gets a free Let's Encrypt certificate, serves kwant on https (port 443), sends http visitors on port 80 to https, and renews the certificate before it runs out without a restart. The Linux installer asks for the domain when run from a terminal. See "HTTPS by itself" in the README (#1769)
+
+### Changed
+- New channel starts with the space lead only and adds bots by search or @team chips, with a live "N of M picked" count, and the same picker opens from "Add a bot" on a channel's home. An empty channel opens on its own home with its bots, their status and two example starters that fill the composer. The sidebar's phone-app tip sits under the list, which fades while more is below, and the Inbox page reads "Needs you", with one "You're all caught up" state (#1868)
+
+### Fixed
+- In the dark theme, pointing at the place picker ("This Mac" at the top of the Sidebar) no longer turns it white and hides its name. Its computer icon and its waiting count are easier to read too (#1757)
+- A bot that is working says Working in the Sidebar, like its chat header, even when one of its results is waiting for your review. Before, its row kept saying "Waiting for you". The review still counts in its team's "to review" and stays in your Inbox, and a bot that asked you something still shows "Waiting for you" (#1762)
+- Pocket apps: in a bot-made pocket app, the host's own Lock, Reveal or Next no longer gets "Lots of taps at once" while many guests are tapping; the host has a lane of its own (#1613)
+- Pocket apps › Try as a guest: Tab now stays inside the preview instead of moving to the page behind it. The same fix applies to every dialog with a form disabled as a whole (#1686)
+- Undoing a hire that made a team no longer deletes the team's lead when it already has threads, chat history or work handed to other bots, or leads another team. Undo says why and removes nothing (#1688)
+- Frameworks: a lead that writes its pick as a heading ("## Path: Fewer steps") now gets the path it picked (#1697)
+- An MCP server that restarted no longer leaves its tools failing until kwant restarts; kwant opens a new session and tries once more (#1653)
+- Adding a Composio key no longer asks you to replace it after one refused check; kwant checks once more first (#1650)
+- Pocket: Secret Santa, Front desk and Gather cards no longer flip back to an older view after you act (#1658)
+- Pocket: progress bars no longer tell screen readers a value over 100% or "NaN" (#1663)
+- Receipts export: a date at the far edge of the calendar now gets a plain 'out of range' answer instead of a dropped download (#1725)
+- A very long error from a tool no longer slows down every other tool call while kwant checks it for repeats (#1741)
+- "New" stickers now go away 14 days after the release that brought them, even if you never used the thing, so a new browser or device no longer shows a month-old "New" (on the @ button, for example) (#1749)
+- Settings › General › Frameworks lists every coding team, including ones made through the API on a Framework other than kwant default or with the Coding pack's rules, instead of saying "No coding teams yet". Each team now says whether it walks Framework steps (`walks_framework_steps`) (#1790)
+- Bot-made pocket apps: the check now reads old-style octal escapes in a script's text the way a browser does, so a link to a phone, text-message or mail app (tel:, sms:, mailto: and the like) or to the web can't slip past it written that way (#1776)
+- Needs you: when a bot's push is held by its pre-push check card, the Needs-you box no longer repeats the bot's own words (card ids, override asks, Answer). It says the push is waiting on its checks, points to the card with one Open the check button, and offers Mark handled; the sidebar row says Waiting for you · Push on hold, and the message box stays a plain message to the bot. Asks about anything else keep their own words (#1826)
+- A task's done-check can now say which kind of evidence it needs (for example a check's output), so a bot's note can no longer prove "tests pass". Only the lead or you can set it. API: a contract criterion takes an optional `needs` (file, url, note, screenshot or check_output); stored contracts read as before (#1777)
 - When the bot browser is down, a routine it stopped is marked as stopped by the browser, and kwant says when the browser is back (#1849)
+- The folder picker in Create New Team and Team settings keeps keyboard focus, and Esc closes just the picker.
 
 ## [Mac 0.12.0] - 2026-12-07
 

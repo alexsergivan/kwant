@@ -5103,6 +5103,18 @@ async fn send_chat_routed(
             .router
             .route_team_query(&payload.prompt, &team, &members)
             .await;
+        // #1785: a new request in a team that walks Framework steps goes to its lead, who starts them
+        let lead_name = all_kwants.iter().find(|k| k.id == team.lead_kwant_id).map_or("", |k| k.name.as_str());
+        let team_decision = match (crate::router::team::to_lead_for_new_change(&team_decision, &team, lead_name), payload.channel_id.as_deref()) {
+            (Some(to_lead), Some(cid)) if from_person => {
+                if super::stage_engine::starts_change(&state, &team.id, cid, &payload.prompt).await {
+                    to_lead
+                } else {
+                    team_decision
+                }
+            }
+            _ => team_decision,
+        };
 
         match team_decision {
             TeamDecision::Direct { kwant_id, reason, basis, matched_terms } => {
@@ -5490,6 +5502,7 @@ async fn send_to_thread(
         state.db.set_reply_to(&saved.id, target).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     }
     let _ = state.db.touch_thread(&thread.id).await;
+    name_new_thread(&state, &thread, &payload.prompt, from_person).await;
     super::waiting::person_wrote(&state, None, None, Some(&thread.id)).await;
     let note = super::attachments::attach_to_message(&state, &uploads, &saved.id, None, None, Some(&thread.id)).await;
     // Before the J8 return below, so an answer typed in a brief's chat shows everywhere too
@@ -5536,6 +5549,22 @@ async fn send_to_thread(
     });
     with_held(&mut reply, held);
     Ok(Json(reply))
+}
+
+/// thread-names-itself (0.11.1): a conversation the person started with "New" and never renamed
+/// takes its title from the first message of theirs that has words in it, and every open screen
+/// gets the new title. Renamed and bot-made threads keep theirs. Never fails the send.
+async fn name_new_thread(state: &AppState, thread: &crate::db::threads::Thread, prompt: &str, from_person: bool) {
+    use super::delegation::{title_from_first_message, DEFAULT_THREAD_TITLE};
+    if !from_person || thread.kind != "chat" || thread.created_by != "user" || thread.title != DEFAULT_THREAD_TITLE {
+        return;
+    }
+    let Some(title) = title_from_first_message(prompt) else { return };
+    match state.db.retitle_if(&thread.id, DEFAULT_THREAD_TITLE, &title).await {
+        Ok(Some(t)) => super::delegation::emit_thread(state, &t),
+        Ok(None) => {}
+        Err(e) => tracing::warn!("naming thread {} from its first message: {e}", thread.id),
+    }
 }
 
 /// The person's message, just saved (its reply and files linked), goes to its chat's live stream,

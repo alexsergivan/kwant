@@ -150,11 +150,14 @@ impl ImapSmtp {
 
     fn transport(&self) -> Result<AsyncSmtpTransport<Tokio1Executor>, MailError> {
         let host = self.cfg.smtp.host.trim();
+        // A server on this computer with its own certificate (Proton Bridge) is accepted
+        // whole, as src/zombie/imap.rs does for reading: its certificate rarely names
+        // 127.0.0.1. Any other host keeps full certificate and name checks.
+        let own_cert = self.cfg.accept_invalid_certs && crate::zombie::imap::is_loopback(host);
         let tls = || {
             TlsParameters::builder(host.to_string())
-                .dangerous_accept_invalid_certs(
-                    self.cfg.accept_invalid_certs && crate::zombie::imap::is_loopback(host),
-                )
+                .dangerous_accept_invalid_certs(own_cert)
+                .dangerous_accept_invalid_hostnames(own_cert)
                 .build_rustls()
                 .map_err(|e| MailError::new("config", format!("TLS setup failed: {e}")))
         };
@@ -405,6 +408,121 @@ mod tests {
         let long = format!("sign-in to x was refused: {}\u{7}", "a".repeat(400));
         let e = imap_sign_in_error(&long, false);
         assert!(e.message.chars().count() <= 160 && !e.message.contains('\u{7}'));
+    }
+
+    /// A self-signed certificate for "mail.example" only (no 127.0.0.1 name), valid until 2126,
+    /// like Proton Bridge's own. Test-only: made once with
+    /// `openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 36500
+    /// -subj /CN=mail.example -addext subjectAltName=DNS:mail.example`.
+    const OTHER_NAME_CERT: &str = "-----BEGIN CERTIFICATE-----
+MIIBwTCCAWigAwIBAgIUcpt2Gw2pgOBdiNu4e6R0vaYJwlAwCgYIKoZIzj0EAwIw
+FzEVMBMGA1UEAwwMbWFpbC5leGFtcGxlMCAXDTI2MTIwNTIyMTE0M1oYDzIxMjYx
+MTExMjIxMTQzWjAXMRUwEwYDVQQDDAxtYWlsLmV4YW1wbGUwWTATBgcqhkjOPQIB
+BggqhkjOPQMBBwNCAAR+DX84YIi3fZ3go4LxzhD8thN3uUpWSeLQCokfbNv0JHku
+p5SuUgSlNpszRI1NYofKD9JxAmwfMRdo3m/LjktMo4GPMIGMMB0GA1UdDgQWBBSI
+xblLyGmwMMAkYB2bMDRV+UcPmzAfBgNVHSMEGDAWgBSIxblLyGmwMMAkYB2bMDRV
++UcPmzAXBgNVHREEEDAOggxtYWlsLmV4YW1wbGUwDAYDVR0TAQH/BAIwADAOBgNV
+HQ8BAf8EBAMCB4AwEwYDVR0lBAwwCgYIKwYBBQUHAwEwCgYIKoZIzj0EAwIDRwAw
+RAIgFZuSIEpG2GUHITiKZE+eRDBGXQ9qmAOmH5W5oA8VGrICIHNPxkd+ysjfJxqd
+Jk6c6h/lTi7wTGxQdUy9Xvnb874t
+-----END CERTIFICATE-----
+";
+    const OTHER_NAME_KEY: &str = "-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg28ulMDEHt8qjDzRf
+NIN3BcfEjMT+SdYSRQpx/bMYC+6hRANCAAR+DX84YIi3fZ3go4LxzhD8thN3uUpW
+SeLQCokfbNv0JHkup5SuUgSlNpszRI1NYofKD9JxAmwfMRdo3m/LjktM
+-----END PRIVATE KEY-----
+";
+
+    /// A TLS-wrapped SMTP server on 127.0.0.1 with that certificate. It answers one
+    /// connection: greeting, EHLO, AUTH PLAIN, NOOP and QUIT, all accepted.
+    async fn self_signed_smtp() -> u16 {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio_rustls::rustls;
+        use tokio_rustls::rustls::pki_types::pem::PemObject;
+        use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
+
+        let certs = vec![CertificateDer::from_pem_slice(OTHER_NAME_CERT.as_bytes()).unwrap()];
+        let key = PrivateKeyDer::from_pem_slice(OTHER_NAME_KEY.as_bytes()).unwrap();
+        let config = rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let Ok((tcp, _)) = listener.accept().await else {
+                return;
+            };
+            // A client that refuses the certificate ends here
+            let Ok(tls) = acceptor.accept(tcp).await else {
+                return;
+            };
+            let (r, mut w) = tokio::io::split(tls);
+            let mut lines = BufReader::new(r).lines();
+            if w.write_all(b"220 mail.example ESMTP\r\n").await.is_err() {
+                return;
+            }
+            while let Ok(Some(line)) = lines.next_line().await {
+                let verb = line.split(' ').next().unwrap_or("").to_ascii_uppercase();
+                let answer: &[u8] = match verb.as_str() {
+                    "EHLO" => b"250-mail.example\r\n250 AUTH PLAIN LOGIN\r\n",
+                    "AUTH" => b"235 2.7.0 ok\r\n",
+                    "QUIT" => b"221 bye\r\n",
+                    _ => b"250 ok\r\n",
+                };
+                if w.write_all(answer).await.is_err() || verb == "QUIT" {
+                    break;
+                }
+            }
+        });
+        port
+    }
+
+    fn on_this_computer(port: u16, accept_invalid_certs: bool) -> ImapSmtp {
+        let mut c = MailConfig::preset(
+            provider("proton_bridge").unwrap(),
+            "me@proton.me",
+            vec!["me@example.org".into()],
+        );
+        c.smtp.host = "127.0.0.1".into();
+        c.smtp.port = port;
+        c.smtp.security = Security::Tls;
+        c.accept_invalid_certs = accept_invalid_certs;
+        ImapSmtp::new(c, "bridge-password")
+    }
+
+    /// Rigel's F1: Proton Bridge's certificate doesn't name 127.0.0.1, so with
+    /// accept_invalid_certs on, sending must skip the name check as reading does.
+    /// Without it, the same server is still refused.
+    #[tokio::test]
+    async fn a_self_signed_server_on_this_computer_signs_in_only_when_allowed() {
+        let port = self_signed_smtp().await;
+        let sent = on_this_computer(port, true)
+            .transport()
+            .unwrap()
+            .test_connection()
+            .await;
+        assert!(
+            matches!(sent, Ok(true)),
+            "accept_invalid_certs on 127.0.0.1 must accept a certificate for another name: {sent:?}"
+        );
+
+        let port = self_signed_smtp().await;
+        let refused = on_this_computer(port, false)
+            .transport()
+            .unwrap()
+            .test_connection()
+            .await;
+        assert!(
+            refused.is_err(),
+            "without accept_invalid_certs the certificate must still be checked: {refused:?}"
+        );
     }
 
     #[test]
