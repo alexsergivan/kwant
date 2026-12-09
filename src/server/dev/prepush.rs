@@ -922,6 +922,14 @@ async fn judge(state: &AppState, row: &PrepushRow, base: &str, title: String, fi
     let (status, mut card) = super::review::card_for(&facts, picked.as_ref(), model.as_mut(), None).await;
     card["kind"] = json!("prepush");
     card["head_sha"] = json!(row.head_sha);
+    // project-map-cards: the parts this push touches, when its repo has a drawn map
+    if let Some(key) = super::map::cards::repo_of_folder(state, &row.space_id, &row.folder).await {
+        if let Some(view) = super::map::cards::view_for(state, &row.space_id, &key).await {
+            let paths: Vec<&str> = facts.files.iter().map(|f| f.path.as_str()).collect();
+            let plan = super::map::cards::plan_files(state, &row.space_id, Some(&row.branch), &facts.title).await;
+            card["touched"] = super::map::cards::touched(&view, &format!("push_{}", row.id), &paths, plan.as_deref());
+        }
+    }
     let failed = status == crate::db::dev_mode::FAILED;
     card["blockers"] = Value::Array(blockers(&card, failed));
     if failed {
