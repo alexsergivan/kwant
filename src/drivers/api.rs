@@ -150,6 +150,23 @@ fn with_effort(mut body: Value, effort: &str) -> Value {
     body
 }
 
+/// Said under a reply the provider stopped at the turn's output limit (harness-audit-1, H4): the
+/// thinking counts toward that limit on Claude models whose thinking is always on, so a reply
+/// can stop mid-sentence, and without a mark it read as the whole answer.
+const CUT_OFF_NOTE: &str = "(Cut off: this reply reached its output limit of ";
+
+/// Why the provider stopped a reply that has no tool calls, as a line for the person: the output
+/// limit (Anthropic `max_tokens`, OpenAI-style `length`) or a refusal. `None` when it just finished.
+fn stop_note(reply: &Value, max_tokens: i64) -> Option<String> {
+    let anthropic = reply["stop_reason"].as_str();
+    let openai = reply["choices"][0]["finish_reason"].as_str();
+    match anthropic.or(openai) {
+        Some("max_tokens" | "length") => Some(format!("{CUT_OFF_NOTE}{max_tokens} tokens before it finished.)")),
+        Some("refusal") => Some("(The model declined to answer this request.)".into()),
+        _ => None,
+    }
+}
+
 fn is_anthropic(url: &str) -> bool {
     url.ends_with("/v1/messages")
 }
@@ -1601,11 +1618,14 @@ impl ApiDriver {
             let calls = reply_tool_calls(&reply);
 
             let (Some(calls), Some(session)) = (calls, session) else {
-                return Ok((
-                    content.unwrap_or_else(|| "No response content".into()),
-                    tokens,
-                    false,
-                ));
+                let text = match stop_note(&reply, request.max_tokens) {
+                    Some(note) => match content.filter(|c| !c.trim().is_empty()) {
+                        Some(c) => format!("{c}\n\n{note}"),
+                        None => note,
+                    },
+                    None => content.unwrap_or_else(|| "No response content".into()),
+                };
+                return Ok((text, tokens, false));
             };
             if round + 1 == max_calls {
                 let note = format!("{CALL_CAP_NOTE}{max_calls} model calls for MCP tools this turn.)");
@@ -2174,6 +2194,35 @@ mod tests {
         assert_eq!(text, "ok", "a reply that just finished gets no note");
         let body = seen.lock().unwrap()[0].1.clone();
         assert_eq!(body["output_config"], json!({"effort": "high"}));
+    }
+
+    /// harness-audit-1: a reply stopped at the output limit, or refused, says so instead of
+    /// reading as the whole answer (or as "No response content").
+    #[tokio::test]
+    async fn a_reply_cut_at_the_output_limit_says_so() {
+        let caller = Caller { kwant_id: "k".into(), kwant_name: "K".into(), turn_id: "t".into() };
+        let cases = [
+            (json!({"content": [{"type": "text", "text": "The first half"}], "stop_reason": "max_tokens"}), "The first half\n\n(Cut off: this reply reached its output limit of 100 tokens before it finished.)"),
+            (json!({"content": [{"type": "thinking", "thinking": ""}], "stop_reason": "max_tokens"}), "(Cut off: this reply reached its output limit of 100 tokens before it finished.)"),
+            (json!({"content": [], "stop_reason": "refusal"}), "(The model declined to answer this request.)"),
+            (json!({"content": [{"type": "text", "text": "Done."}], "stop_reason": "end_turn"}), "Done."),
+        ];
+        for (reply, want) in cases {
+            let (url, _) = mock(200, reply).await;
+            let driver = ApiDriver::new(Some("sk-ant-test-key".into()), Some(url.clone()));
+            let (tx, _rx) = mpsc::channel(8);
+            let (text, _, _) =
+                driver.chat_loop(&request(&url, "sk-ant-test-key"), vec![json!({"role": "user", "content": "hi"})], None, &caller, &tx).await.unwrap();
+            assert_eq!(text, want);
+        }
+    }
+
+    #[test]
+    fn an_openai_style_length_stop_counts_as_cut_off() {
+        let reply = json!({"choices": [{"message": {"content": "abc"}, "finish_reason": "length"}]});
+        assert_eq!(stop_note(&reply, 512).as_deref(), Some("(Cut off: this reply reached its output limit of 512 tokens before it finished.)"));
+        let done = json!({"choices": [{"message": {"content": "abc"}, "finish_reason": "stop"}]});
+        assert_eq!(stop_note(&done, 512), None);
     }
 
     #[tokio::test]
