@@ -53,7 +53,8 @@ test('an approval from a non-lead member shows in that channel', async () => {
 
 test('every /api/channels load in App goes through normalizeChannels', () => {
   const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
-  const loads = app.match(/fetch\('\/api\/channels'/g) ?? [];
+  // The first load reads it through fetchListRetrying (first-load-retry).
+  const loads = app.match(/(?:fetch|fetchListRetrying)\('\/api\/channels'/g) ?? [];
   const normalized = (app.match(/normalizeChannels<Channel>\(/g) ?? []).length;
   assert.ok(loads.length >= 12, `found ${loads.length} loads`);
   assert.equal(normalized, loads.length, 'one normalizeChannels per /api/channels load (GETs and the POST answer)');

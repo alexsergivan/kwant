@@ -397,6 +397,13 @@ impl McpToolSession {
         }
     }
 
+    /// Tells each stdio server which of this session's calls to cancel ([`McpClient::cancel_pending`]).
+    pub async fn cancel_pending(&self, reason: &str) {
+        for (_, client) in &self.clients {
+            client.cancel_pending(reason).await;
+        }
+    }
+
     pub async fn shutdown(mut self) {
         for (_, client) in &mut self.clients {
             client.shutdown().await;
