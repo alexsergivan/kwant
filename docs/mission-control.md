@@ -246,15 +246,23 @@ PATCH  /api/tasks/:id      {title?, acceptance?, priority?, owner_kwant_id?, bud
                            (`owner_kwant_id` on POST and PATCH is who should do it: it is stored as
                             `suggested_kwant_id`; the task's `owner_kwant_id` stays empty until that bot claims it)
 POST   /api/tasks/:id/verify  {note?}          -> Task  (review -> verified, a `person` check)
-                                 {verdict_id?}: 404 not_found, or 409 stale {paths, message} when a newer
-                                 verdict exists or the files that verdict judged changed since; nothing written
+                                 {verdict_id?}: 404 not_found; 409 superseded {message, paths: [], rechecking: false,
+                                 verdict_id} when a newer verdict exists (verdict_id is the newest one's); or 409
+                                 stale {paths, message, rechecking} when the files that verdict judged changed
+                                 since. The task isn't verified and no overturn is recorded. `rechecking: true`:
+                                 kwant released any pending verifier hold, added a re-check hold, took a fresh
+                                 after_run and re-runs the verifier by itself, which writes a new verdict (at most 3 times per run; never for a task out
+                                 of review or with the verifier off). While that re-check runs, the task's
+                                 `GET /api/inbox` review item has `rechecking: true` (absent otherwise),
+                                 with `one_tap` and `batchable` false.
 POST   /api/tasks/:id/reject  {reason}         -> Task  (review -> ready)
 POST   /api/tasks/:id/block   {reason}         -> Task
 POST   /api/tasks/:id/unblock                  -> Task
 POST   /api/tasks/:id/retry                    -> Task  (failed -> ready)
 POST   /api/tasks/:id/cancel                   -> Task
 POST   /api/tasks/:id/checks  {kind, spec, required?}  -> Check   (approved, runs if the task is in review)
-POST   /api/tasks/:id/checks/run               -> {checks: [Check], task: Task}
+POST   /api/tasks/:id/checks/run               -> {checks: [Check], task: Task, rechecking}  (rechecking as for
+                                 verify: the latest verdict's work changed since, so kwant re-checks it)
 POST   /api/checks/:id/approve                 -> Check   (needs_approval -> runs)
 POST   /api/checks/:id/wait-more               -> Check   (person only; a waiting or timed-out check of a
                                                      task in review waits 24 h more; 409 otherwise)
@@ -528,6 +536,7 @@ folder. A hand-off from a direct chat (no team) still uses the owner's own folde
 - Under `<data_dir>/checkpoints/` (folder mode 0700, files 0600): `blobs/<sha256>` is deduplicated content, `<task_id>/<checkpoint_id>.json` is each manifest, and `<task_id>/runs.jsonl` holds the paths each run changed.
 - Snapshots include `.env`, keys and other secrets, which is why no route ever returns a manifest path, a blob path or file contents.
 - Never snapshotted (counted in `skipped`; the manifest keeps each path and why): symlinks (never followed), `.git`, `node_modules`, `target`, `.venv`, files over 20 MB, and anything past 20,000 files. Past the per-checkpoint cap, the largest files are skipped first.
+- Not the work (approve-clears-itself): snapshotted, but never task-owned, so they never make a verdict stale (§9.5) and a restore never writes them: a coding tool's session state (any `.remember/` folder; not `.claude/`), and what the folder's `.gitignore` files and `.git/info/exclude` ignored when the run started (read from its `before_run`; the manifest keeps the exclude lines in `exclude`). Ignore files over 64 KB, more than 200 of them, over 2,000 rules or a pattern over 256 characters, and matching past its work budget, ignore nothing more.
 - Caps (settings): `checkpoint_max_mb` (10–2000, default 200) per checkpoint; `checkpoint_keep` (1–20, default 5) per task, plus the task's first `before_run`, which is always kept. All checkpoints together are kept under 2 GB, oldest first. Pruning writes a `checkpoint_pruned` event. Blobs no manifest uses are removed after every checkpoint.
 
 ### Tables

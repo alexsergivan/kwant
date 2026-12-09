@@ -110,6 +110,51 @@ export interface Team {
 /** What the sidebar shows: everything, or one phone tab. */
 export type SidebarSection = 'all' | 'chats' | 'bots';
 
+/** While a first-load list is failed, notes whether its Retry has focus; once it loads, focus goes to the first match
+ * of `next` in the Bots list (or its first button) instead of dropping to the page. */
+function useRetryFocus(failed: boolean, next: string) {
+  const ref = useRef<HTMLButtonElement | null>(null);
+  const hadFocus = useRef(false);
+  if (failed) hadFocus.current = !!ref.current && document.activeElement === ref.current;
+  useEffect(() => {
+    if (failed || !hadFocus.current) return;
+    hadFocus.current = false;
+    const list = document.querySelector('[data-bot-list]');
+    (list?.querySelector<HTMLElement>(next) ?? list?.querySelector<HTMLElement>('button'))?.focus();
+  }, [failed, next]);
+  return ref;
+}
+
+/** "Couldn't load bots. Retry" / "Couldn't load teams. Retry": a quiet line in the Bots section. */
+function RetryLine({ what, buttonRef, retrying, onRetry, ...data }: {
+  what: 'bots' | 'teams';
+  buttonRef: React.MutableRefObject<HTMLButtonElement | null>;
+  retrying: boolean;
+  onRetry?: () => void;
+  'data-bots-failed'?: boolean;
+  'data-teams-failed'?: boolean;
+}) {
+  return (
+    <div {...data} role="status" className="px-2.5 py-1 text-meta text-zinc-500">
+      Couldn't load {what}.{' '}
+      <button
+        ref={buttonRef}
+        type="button"
+        onClick={() => {
+          if (retrying || !onRetry) return;
+          onRetry();
+        }}
+        // aria-disabled, not disabled: a disabled button drops keyboard focus to the page (Mira)
+        aria-disabled={retrying || !onRetry || undefined}
+        aria-busy={retrying || undefined}
+        className="relative ml-0.5 after:absolute after:-inset-x-2 after:-inset-y-3.5 [@media(max-width:767px)_and_(pointer:coarse)]:after:inset-y-0 after:content-[''] font-medium text-zinc-300 underline underline-offset-2 rounded hover:text-zinc-100 aria-disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400"
+      >
+        Retry
+      </button>
+    </div>
+  );
+}
+
 export interface SidebarProps {
   /** kg5: this space's guide (Pip). It leaves the BOTS list; its DM is reached from the nook, its menu or Settings › Bots. */
   guideId?: string | null;
@@ -136,6 +181,14 @@ export interface SidebarProps {
   kwants: Kwant[];
   channels: Channel[];
   teams: Team[];
+  /** /api/teams kept failing on the first load: the Bots section says so, with Retry, instead of showing no teams. */
+  teamsFailed?: boolean;
+  teamsRetrying?: boolean;
+  onRetryTeams?: () => void;
+  /** /api/kwants kept failing on the first load: "Couldn't load bots. Retry", never "No bots yet". */
+  kwantsFailed?: boolean;
+  kwantsRetrying?: boolean;
+  onRetryKwants?: () => void;
   selectedId: string;
   isChannel: boolean;
   selectedTeamId?: string | null;
@@ -298,6 +351,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
   kwants,
   channels,
   teams = [],
+  teamsFailed = false,
+  teamsRetrying = false,
+  onRetryTeams,
+  kwantsFailed = false,
+  kwantsRetrying = false,
+  onRetryKwants,
   selectedId,
   isChannel,
   selectedTeamId,
@@ -937,7 +996,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const addMember = (t: Team) => {
     const memberIds = memberIdsOf(t);
     const candidates = kwants.filter((k) => !memberIds.includes(k.id));
-    if (!onUpdateTeamMembers) return null;
+    // Bots failed to load: the team isn't empty, its members just aren't here, so no "Add member" over an empty picker (Mira).
+    if (!onUpdateTeamMembers || kwantsFailed) return null;
     if (addingTo !== t.id) {
       return (
         <button
@@ -997,6 +1057,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   // Pip isn't one of the person's bots: BOTS counts and lists only their own (kg5, A.2).
   const ownBots = withoutGuide(kwants, guideId);
   const groups = botGroups(teams, ownBots);
+  // "Couldn't load teams/bots. Retry": when Retry worked while focused, the line goes, so focus moves to what loaded
+  // (the first team, or the first bot) instead of dropping to the page.
+  const retryTeamsRef = useRetryFocus(teamsFailed, '[data-team-group] [data-team-row] button');
+  const retryKwantsRef = useRetryFocus(kwantsFailed, '[data-bot-row] button');
   // new-look-shell B1: one "+" per section, and every one opens the same "+ New" menu (Bot, Team, Channel, Team from
   // a template). Channel is offered once the space has a bot to answer in it.
   const newMenu = (section: string) => phone && phoneTop ? null : (
@@ -1278,7 +1342,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {newMenu('Bots')}
           </div>
           <div className="mt-1 space-y-2">
-            {ownBots.length === 0 && teams.length === 0 && (
+            {kwantsFailed && (
+              <RetryLine what="bots" data-bots-failed buttonRef={retryKwantsRef} retrying={kwantsRetrying} onRetry={onRetryKwants} />
+            )}
+            {teamsFailed && (
+              <RetryLine what="teams" data-teams-failed buttonRef={retryTeamsRef} retrying={teamsRetrying} onRetry={onRetryTeams} />
+            )}
+            {ownBots.length === 0 && teams.length === 0 && !teamsFailed && !kwantsFailed && (
               <div className="px-2.5 py-1.5 text-meta text-zinc-500">No bots in {space.name} yet.</div>
             )}
             {groups.map((g) =>
