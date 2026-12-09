@@ -17,7 +17,7 @@ on:
   push:
     branches: [main, 'win-*']
   pull_request:
-    branches: [main]
+    branches: [main, lin-ln4-proof-base]
   workflow_dispatch:
 
 permissions:
