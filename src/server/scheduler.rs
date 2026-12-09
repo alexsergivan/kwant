@@ -1,6 +1,7 @@
 //! Routines: the HTTP API and the scheduler that runs them. One tokio task sleeps until the next
-//! routine is due (at most [`MAX_SLEEP`], or until a routine changes) and starts due runs; runs
-//! missed while kwnt was down are skipped, not replayed.
+//! routine is due (at most [`MAX_SLEEP`], or until a routine changes) and starts due runs. A
+//! dated routine missed while kwnt was down runs once when it is back, if that was within
+//! [`LATE_RUN_WINDOW`]; otherwise its History says why it didn't run (keep-working-while-away P0).
 
 // Handler helpers return the ready-made error `Response`
 #![allow(clippy::result_large_err)]
@@ -583,6 +584,8 @@ pub async fn start_run_noted(state: &AppState, routine: RoutineRow, trigger: &st
     let state = state.clone();
     let run_id = run.id.clone();
     tokio::spawn(async move {
+        // keep-working-while-away P0: the Mac stays awake for the whole run, checks included
+        let _awake = state.turns.awake.hold();
         let result = execute(&state, &routine, &run_id).await;
         let (status, err, message_id) = match result {
             // A reply alone isn't "ok": what its steps did decides (26b)
@@ -1159,33 +1162,234 @@ pub async fn follow_up_context(state: &AppState, routine: &RoutineRow, kwant: &c
     )
 }
 
-/// Moves every missed or unset next run to its first slot after `now`: runs missed while kwnt was
-/// down are dropped, and a `once` routine whose time has passed is switched off.
+/// keep-working-while-away P0: a dated routine (daily, weekly, monthly, cron, once) missed while
+/// kwnt wasn't running runs once when it is back, if the missed time is less than this long ago.
+pub const LATE_RUN_WINDOW: chrono::TimeDelta = chrono::TimeDelta::hours(12);
+/// ...and only when its next time is more than this far away; else that next run stands in for it.
+pub const NEXT_RUN_SOON: chrono::TimeDelta = chrono::TimeDelta::hours(1);
+/// A scheduled run that starts more than this long after its time says why it ran late.
+pub const LATE_AFTER: chrono::TimeDelta = chrono::TimeDelta::minutes(2);
+/// Most missed times one late run counts (a minutely cron missed for 12 hours is 720).
+const MAX_MISSED: usize = 1000;
+const OFF_WHY: &str = "(this computer was off or kwant was closed)";
+
+/// The zone a routine's times are said in: its own, else the person's, else UTC.
+async fn said_tz(state: &AppState, schedule: &Schedule) -> String {
+    if let Some(tz) = schedule.tz() {
+        return tz.to_string();
+    }
+    state
+        .db
+        .get_setting(super::bot_actions::TIMEZONE_SETTING)
+        .await
+        .ok()
+        .flatten()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty() && crate::routines::local_date(t, Utc::now()).is_ok())
+        .unwrap_or_else(|| "UTC".into())
+}
+
+/// `at` as the person reads it next to `now`: "9:00", "22:00 yesterday" or "9:00 on Sun 15 Mar".
+pub fn slot_text(at: DateTime<Utc>, now: DateTime<Utc>, tz: &str) -> String {
+    let local = |t: DateTime<Utc>| crate::routines::local_datetime(tz, t).ok().flatten().unwrap_or(t.naive_utc());
+    let (at, now) = (local(at), local(now));
+    let clock = at.format("%-H:%M").to_string();
+    match (now.date() - at.date()).num_days() {
+        0 => clock,
+        1 => format!("{clock} yesterday"),
+        _ => format!("{clock} on {}", at.format("%a %-d %b")),
+    }
+}
+
+/// Several missed times as one phrase: "9:00", "9:00 and 10:00", "9:00, 10:00 and 11:00", or
+/// "9:00 and 5 later times".
+fn slots_text(slots: &[DateTime<Utc>], now: DateTime<Utc>, tz: &str) -> String {
+    let texts: Vec<String> = slots.iter().map(|t| slot_text(*t, now, tz)).collect();
+    match texts.as_slice() {
+        [] => String::new(),
+        [one] => one.clone(),
+        [a, b] => format!("{a} and {b}"),
+        [a, b, c] => format!("{a}, {b} and {c}"),
+        [a, rest @ ..] => format!("{a} and {} later times", rest.len()),
+    }
+}
+
+/// The run's History line when it starts late after kwnt wasn't running.
+pub fn off_note(slots: &[DateTime<Utc>], now: DateTime<Utc>, tz: &str) -> String {
+    format!("Ran late: kwant wasn't running at {} {OFF_WHY}.", slots_text(slots, now, tz))
+}
+
+/// The run's History line when it starts late because this computer slept through its time.
+pub fn asleep_note(slot: DateTime<Utc>, now: DateTime<Utc>, tz: &str) -> String {
+    format!("Ran late: this computer was asleep at {}.", slot_text(slot, now, tz))
+}
+
+/// The schedule's times in (`now` − [`LATE_RUN_WINDOW`], `now`], from `first` (the routine's
+/// stored next run) on, earliest first and at most [`MAX_MISSED`].
+fn missed_in_window(schedule: &Schedule, first: DateTime<Utc>, now: DateTime<Utc>) -> Vec<DateTime<Utc>> {
+    let from = now - LATE_RUN_WINDOW;
+    let mut next = if first > from { Some(first) } else { schedule.next_after(from, None) };
+    let mut out = Vec::new();
+    while let Some(t) = next.filter(|t| *t <= now) {
+        out.push(t);
+        if out.len() >= MAX_MISSED {
+            break;
+        }
+        next = schedule.next_after(t, None);
+    }
+    out
+}
+
+/// What a restart does with one routine whose time passed while kwnt wasn't running.
+#[derive(Debug, PartialEq)]
+enum Missed {
+    /// Run it once now, with this note.
+    RunLate(String),
+    /// Don't run it; one skipped History row with this note.
+    Skip(String),
+}
+
+fn missed_plan(schedule: &Schedule, first: DateTime<Utc>, now: DateTime<Utc>, next: Option<DateTime<Utc>>, tz: &str) -> Missed {
+    let slots = missed_in_window(schedule, first, now);
+    if slots.is_empty() {
+        return Missed::Skip(format!(
+            "Skipped: kwant wasn't running at {} {OFF_WHY}. More than 12 hours had passed, so it didn't run.",
+            slot_text(first, now, tz)
+        ));
+    }
+    match next.filter(|n| *n - now <= NEXT_RUN_SOON) {
+        Some(soon) => Missed::Skip(format!(
+            "Skipped: kwant wasn't running at {} {OFF_WHY}. The next run, at {}, was less than an hour away.",
+            slots_text(&slots, now, tz),
+            slot_text(soon, now, tz)
+        )),
+        None => Missed::RunLate(off_note(&slots, now, tz)),
+    }
+}
+
+/// Moves every missed or unset next run to its first slot after `now`. A dated routine missed
+/// while kwnt was down runs once now, or gets one skipped History row saying why it didn't
+/// ([`missed_plan`]); interval routines and archived spaces' routines just move on, as before.
 pub async fn reschedule_all(state: &AppState, now: DateTime<Utc>) {
     let mut routines = Vec::new();
     for space in state.db.list_spaces().await.unwrap_or_default() {
+        let archived = space.archived_at.is_some();
         let space = crate::db::spaces::SpaceId::new(&space.id);
-        routines.extend(state.db.list_routines(&space).await.unwrap_or_default());
+        routines.extend(state.db.list_routines(&space).await.unwrap_or_default().into_iter().map(|r| (r, archived)));
     }
     // A slot still ahead is kept: recomputing it would push interval routines back on every restart
-    for r in routines
+    for (r, archived) in routines
         .into_iter()
-        .filter(|r| r.enabled && r.next_run_at.is_none_or(|t| t <= now))
+        .filter(|(r, _)| r.enabled && r.next_run_at.is_none_or(|t| t <= now))
     {
-        let next = serde_json::from_str::<Schedule>(&r.schedule)
-            .ok()
-            .and_then(|s| s.next_after(now, r.last_run_at));
-        if next != r.next_run_at {
-            let _ = state
-                .db
-                .set_routine_schedule_state(&r.id, next, next.is_some(), None)
-                .await;
+        let schedule = serde_json::from_str::<Schedule>(&r.schedule).ok();
+        let next = schedule.as_ref().and_then(|s| s.next_after(now, r.last_run_at));
+        let missed = match (&schedule, r.next_run_at) {
+            (Some(s), Some(first)) if !archived && !matches!(s, Schedule::Interval { .. }) => {
+                Some(missed_plan(s, first, now, next, &said_tz(state, s).await))
+            }
+            _ => None,
+        };
+        match missed {
+            Some(Missed::RunLate(note)) => {
+                // As tick does: the schedule moves on before the run starts, and a once is done
+                let keep = next.is_some() && !matches!(schedule, Some(Schedule::Once { .. }));
+                if let Err(e) = state
+                    .db
+                    .set_routine_schedule_state(&r.id, if keep { next } else { None }, keep, Some(now))
+                    .await
+                {
+                    tracing::warn!(error = %e, "could not move a missed routine on; not running it late");
+                    continue;
+                }
+                start_run_noted(state, r, "schedule", Some(&note)).await;
+            }
+            missed => {
+                if next != r.next_run_at {
+                    let _ = state
+                        .db
+                        .set_routine_schedule_state(&r.id, next, next.is_some(), None)
+                        .await;
+                }
+                if let Some(Missed::Skip(note)) = missed {
+                    if let Ok(run) = state.db.start_routine_run(&r.id, "schedule", "skipped", None).await {
+                        let _ = state.db.set_routine_run_note(&run.id, &note).await;
+                        send_run_event(state, &run);
+                    }
+                }
+            }
         }
+    }
+}
+
+/// What the scheduler loop saw of this computer's sleep: wall-clock time that passed while the
+/// monotonic clock (which stops while macOS and Linux sleep) didn't.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Awake {
+    /// Not watched (a test, or a caller outside the loop): a late start is put down to sleep.
+    Unknown,
+    /// The computer slept somewhere after this instant, which the previous pass saw.
+    SleptSince(DateTime<Utc>),
+    /// It didn't sleep since this instant.
+    AwakeSince(DateTime<Utc>),
+}
+
+impl Awake {
+    /// Whether a run whose slot was `slot` and that starts at `now` started late because of sleep.
+    /// A slot the previous pass could already see as late was held up by something else.
+    pub fn slept_through(self, slot: DateTime<Utc>, now: DateTime<Utc>) -> bool {
+        if now - slot <= LATE_AFTER {
+            return false;
+        }
+        match self {
+            Awake::Unknown => true,
+            Awake::SleptSince(since) => slot + LATE_AFTER > since,
+            Awake::AwakeSince(_) => false,
+        }
+    }
+}
+
+/// Wall time that passes while the monotonic clock stands still longer than this is sleep.
+const SLEEP_GAP: Duration = Duration::from_secs(60);
+
+/// The scheduler loop's sleep watch: one wall/monotonic pair per pass.
+struct SleepWatch {
+    wall: DateTime<Utc>,
+    mono: std::time::Instant,
+}
+
+impl SleepWatch {
+    fn new() -> Self {
+        Self { wall: Utc::now(), mono: std::time::Instant::now() }
+    }
+
+    /// What happened since the last pass; starts the next one.
+    fn pass(&mut self) -> Awake {
+        let (wall, mono) = (Utc::now(), std::time::Instant::now());
+        let seen = slept(self.wall, wall, mono.duration_since(self.mono));
+        *self = Self { wall, mono };
+        seen
+    }
+}
+
+/// Between two passes at wall times `from` and `to`, with `mono` passed on the monotonic clock.
+fn slept(from: DateTime<Utc>, to: DateTime<Utc>, mono: Duration) -> Awake {
+    let wall = (to - from).to_std().unwrap_or(Duration::ZERO);
+    if wall.saturating_sub(mono) > SLEEP_GAP {
+        Awake::SleptSince(from)
+    } else {
+        Awake::AwakeSince(from)
     }
 }
 
 /// Starts every routine due at `now` and moves each one's next run on. Returns how many started.
 pub async fn tick(state: &AppState, now: DateTime<Utc>) -> usize {
+    tick_seen(state, now, Awake::Unknown).await
+}
+
+/// [`tick`], with what the loop saw of sleep since its last pass: a run that starts over
+/// [`LATE_AFTER`] past its slot because this computer slept says so in its History.
+pub async fn tick_seen(state: &AppState, now: DateTime<Utc>, awake: Awake) -> usize {
     if let Ok(n) = state.db.delete_orphan_routines().await {
         if n > 0 {
             tracing::info!(count = n, "removed routines whose agent or channel is gone");
@@ -1213,7 +1417,11 @@ pub async fn tick(state: &AppState, now: DateTime<Utc>) -> usize {
                 .await;
             continue;
         }
-        if start_run(state, r, "schedule").await.is_some() {
+        let note = match (r.next_run_at, &schedule) {
+            (Some(slot), Some(s)) if awake.slept_through(slot, now) => Some(asleep_note(slot, now, &said_tz(state, s).await)),
+            _ => None,
+        };
+        if start_run_noted(state, r, "schedule", note.as_deref()).await.is_some() {
             started += 1;
         }
     }
@@ -1246,10 +1454,12 @@ pub fn spawn(state: AppState, shutdown: CancellationToken) -> tokio::task::JoinH
         super::delegation::interrupt_open(&state).await;
         hb.step(Step::StartupRescheduleAll);
         reschedule_all(&state, Utc::now()).await;
+        let mut sleep_watch = SleepWatch::new();
         loop {
             hb.pass_started();
             hb.step(Step::Routines);
-            tick(&state, Utc::now()).await;
+            let awake = sleep_watch.pass();
+            tick_seen(&state, Utc::now(), awake).await;
             hb.step(Step::FollowUps);
             super::delegation::follow_ups(&state, Utc::now()).await;
             // G2: bots whose budget pause ended on its own (a new month) start what they held
@@ -1702,5 +1912,79 @@ mod run_outcome_tests {
             run_outcome(&[no("Bash"), no("Write")]),
             ("incomplete", Some("You said no to Bash; nothing ran".into()))
         );
+    }
+}
+
+#[cfg(test)]
+mod late_run_tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    fn mar18(h: u32, m: u32) -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 3, 18, h, m, 0).unwrap()
+    }
+
+    fn daily(time: &str) -> Schedule {
+        Schedule::Daily { time: time.into(), tz: "UTC".into() }
+    }
+
+    #[test]
+    fn a_missed_time_runs_late_only_inside_the_window_and_with_the_next_run_far_enough() {
+        let s = daily("09:00");
+        let next = |now| s.next_after(now, None);
+        // 3 h ago, next run tomorrow: runs late
+        assert!(matches!(missed_plan(&s, mar18(9, 0), mar18(12, 0), next(mar18(12, 0)), "UTC"), Missed::RunLate(_)));
+        // Exactly 12 h ago is outside the window
+        assert!(matches!(missed_plan(&s, mar18(9, 0), mar18(21, 0), next(mar18(21, 0)), "UTC"), Missed::Skip(_)));
+        assert!(matches!(missed_plan(&s, mar18(9, 0), mar18(20, 59), next(mar18(20, 59)), "UTC"), Missed::RunLate(_)));
+        // The next run exactly 1 h away stands in for it
+        let hourly = Schedule::Cron { expression: "0 * * * *".into(), tz: "UTC".into() };
+        assert!(matches!(missed_plan(&hourly, mar18(9, 0), mar18(9, 0) + chrono::TimeDelta::seconds(1), hourly.next_after(mar18(9, 0), None), "UTC"), Missed::Skip(_)));
+    }
+
+    #[test]
+    fn the_most_frequent_cron_off_for_a_day_counts_its_missed_times_in_the_window_only() {
+        // Every 5 minutes is as often as a cron routine may run ("* * * * *" doesn't parse)
+        let s = Schedule::Cron { expression: "*/5 * * * *".into(), tz: "UTC".into() };
+        assert!(Schedule::Cron { expression: "* * * * *".into(), tz: "UTC".into() }.validate().is_err());
+        let slots = missed_in_window(&s, mar18(0, 0) - chrono::TimeDelta::days(1), mar18(12, 0));
+        assert_eq!(slots.len(), 144);
+        assert_eq!(slots.first(), Some(&mar18(0, 5)));
+        assert_eq!(slots.last(), Some(&mar18(12, 0)));
+        assert_eq!(slots_text(&slots, mar18(12, 0), "UTC"), "0:05 and 143 later times");
+    }
+
+    #[test]
+    fn times_are_said_in_the_routines_zone() {
+        // 08:00 UTC is 9:00 in Berlin in March (CET)
+        assert_eq!(slot_text(mar18(8, 0), mar18(12, 0), "Europe/Berlin"), "9:00");
+        assert_eq!(asleep_note(mar18(8, 0), mar18(12, 0), "Europe/Berlin"), "Ran late: this computer was asleep at 9:00.");
+        // 23:30 UTC on the 17th is already the 18th in Berlin
+        assert_eq!(slot_text(mar18(0, 0) - chrono::TimeDelta::minutes(30), mar18(12, 0), "Europe/Berlin"), "0:30");
+        assert_eq!(slot_text(mar18(0, 0) - chrono::TimeDelta::minutes(30), mar18(12, 0), "UTC"), "23:30 yesterday");
+        // An unreadable zone falls back to UTC
+        assert_eq!(slot_text(mar18(8, 0), mar18(12, 0), "Not/AZone"), "8:00");
+    }
+
+    #[test]
+    fn sleep_is_wall_time_that_passed_while_the_monotonic_clock_stood_still() {
+        let from = mar18(9, 0);
+        assert_eq!(slept(from, mar18(10, 0), Duration::from_secs(30)), Awake::SleptSince(from));
+        assert_eq!(slept(from, from + chrono::TimeDelta::seconds(30), Duration::from_secs(30)), Awake::AwakeSince(from));
+        // A wall clock set back never reads as sleep
+        assert_eq!(slept(from, from - chrono::TimeDelta::hours(1), Duration::from_secs(30)), Awake::AwakeSince(from));
+    }
+
+    #[test]
+    fn only_a_late_start_that_sleep_explains_says_asleep() {
+        let slot = mar18(9, 0);
+        let now = mar18(9, 30);
+        assert!(!Awake::Unknown.slept_through(slot, slot + LATE_AFTER), "2 minutes is on time");
+        assert!(Awake::Unknown.slept_through(slot, now));
+        assert!(Awake::SleptSince(mar18(8, 59)).slept_through(slot, now));
+        // Awake all along: something else held it up, so no sleep note
+        assert!(!Awake::AwakeSince(mar18(9, 29)).slept_through(slot, now));
+        // The last pass already saw it late, so the sleep after that isn't why
+        assert!(!Awake::SleptSince(mar18(9, 10)).slept_through(slot, now));
     }
 }

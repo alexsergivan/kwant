@@ -769,13 +769,13 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
             className="sticky bottom-0 z-10 -mx-4 sm:-mx-6 px-4 sm:px-6 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:pb-6 bg-zinc-900 border-t border-zinc-800 flex flex-wrap items-center justify-end gap-2.5"
             data-form-footer
           >
-            {/* PX-04: a failed Save says so right above Save, inside the sticky footer, so it is always in view. */}
+            {/* PX-04: a failed Save says so right above Save, inside the sticky footer, so it is always in view. Save itself is
+                the one retry (Mira D2), so the message carries no button of its own. */}
             {error && (
               <PlainMessage
                 error={botSaveError(error, isEdit)}
                 problem="bot-save"
                 className="basis-full"
-                retry={{ label: isEdit ? 'Save again' : 'Try again', busy: submitting, busyLabel: 'Saving…', onClick: () => formRef.current?.requestSubmit() }}
               />
             )}
             {isEdit && onRequestDelete && (
@@ -816,8 +816,8 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
 };
 
 /**
- * PX-04: a failed Save in plain words. A sentence written for the person (a check before saving, "Fix the entry
- * marked above") has no retry, because saving again would fail the same way; a server failure gets "Save again".
+ * PX-04: a failed Save in plain words. The Save button right below it is the retry (Mira D2), so the message never
+ * shows a button; retry here only says whether saving again could help.
  */
 export function botSaveError(error: string, isEdit: boolean): PlainError {
   const p = plainError(error, { what: isEdit ? 'save the bot' : 'create the bot', unchanged: /nothing was saved/i.test(error) ? undefined : 'Nothing was saved.' });

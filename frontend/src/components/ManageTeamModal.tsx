@@ -593,7 +593,7 @@ export const ManageTeamModal: React.FC<ManageTeamModalProps> = ({
           {/* Action Buttons & Danger Zone. PX-07: the footer sticks to the panel's bottom, and a failed Save says so
               right above Save, in view, once (it used to sit at the top, scrolled out of sight). */}
           <div className="sticky bottom-0 z-10 -mx-4 sm:-mx-6 -mb-4 sm:-mb-6 px-4 sm:px-6 pt-3 pb-4 sm:pb-6 bg-zinc-900 border-t border-zinc-800" data-form-footer>
-          {saveFail && <PlainMessage error={saveFail} problem="team-save" className="mb-3" retry={{ label: 'Save again', busy: isSaving, busyLabel: 'Saving…', onClick: () => formRef.current?.requestSubmit() }} />}
+          {saveFail && <PlainMessage error={saveFail} problem="team-save" className="mb-3" />}
           <div className="flex items-center justify-between gap-3">
             <button
               type="button"

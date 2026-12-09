@@ -2165,13 +2165,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
     if (refs.some((r) => r.point)) setSentPicks((n) => n + 1);
     setReplyTo(null);
-    // A send that fails keeps the reply, the text and the files, unless the person has moved on.
+    // A send that fails keeps the reply, the steps pick, the text and the files, unless the person has moved on.
     if (sent && typeof (sent as Promise<unknown>).then === 'function')
       void (sent as Promise<boolean | void>).then((ok) => {
         if (ok !== false) return;
         // Moved to another chat meanwhile: the toast says it; this chat's box stays as it is (QA F1).
         if (contextKeyRef.current !== draftKey) return;
         if (replying) setReplyTo((now) => now ?? replying);
+        if (steps) setStepsPath((now) => (now === 'lead' ? steps : now));
         setInputVal((now) => (now ? now : draftText));
         setUploads((now) => (now.length ? now : draftUploads));
         // The box grows only on typing; fit it to the text that came back (two lines on a phone).
