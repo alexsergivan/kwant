@@ -239,6 +239,9 @@ impl AppState {
         let agent_vm = crate::sandbox::agent_vm::AgentVm::new(&config.data_dir, config.agents_in_vm.clone(), db.clone());
         // "Always allow" answers are kept in this database and come back after a restart (25e)
         broker.attach_store(db.clone());
+        // One keep-awake holder for pocket apps and work in progress (keep-working-while-away P0)
+        let pocket: Arc<crate::pocket::Hub> = Arc::default();
+        let turns = turns::TurnRegistry::default().with_awake(pocket.awake.clone());
         Self {
             config,
             db,
@@ -246,7 +249,7 @@ impl AppState {
             broker,
             router,
             event_sender,
-            turns: turns::TurnRegistry::default(),
+            turns,
             sandbox_manager,
             browser_controllers,
             browser_service,
@@ -283,7 +286,7 @@ impl AppState {
             spend: Arc::default(),
             agent_vm,
             dictation: Arc::default(),
-            pocket: Arc::default(),
+            pocket,
         }
     }
 
@@ -394,6 +397,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/spaces/:id/dev/backup", get(dev::routes::backup_state).post(dev::routes::take_backup))
         .route("/api/spaces/:id/dev/map", get(dev::map::draw::get_map))
         .route("/api/spaces/:id/dev/map/draw", post(dev::map::draw::draw))
+        .route("/api/spaces/:id/dev/map/updates/:uid/undo", post(dev::map::update::undo))
         .route("/api/spaces/:id/dev/framework-offers/dismiss", post(dev::framework_offers::dismiss))
         .route("/api/spaces/:id/dev/framework-offers/use", post(dev::framework_offers::use_offer))
         .route("/api/spaces/:id/dev/framework-files/add", post(dev::framework_files::add))

@@ -209,6 +209,15 @@ async fn pass(t: &T, code: &str, v: i64) {
     versions::set_check(&t.state, code, v, versions::PASSED, Some("K2 lint: clean")).await.unwrap();
 }
 
+/// A draft whose check failed. made-draft-flood: at most 3 drafts of one pocket wait for their
+/// check, so a run of drafts ends each one's check; failed and draft versions are dropped alike
+/// past the 10-version cap.
+async fn failed_draft(t: &T, code: &str, tag: &str) -> i64 {
+    let v = draft(t, code, vspec(), tag).await.unwrap();
+    versions::set_check(&t.state, code, v, versions::FAILED, Some("K2 lint: eval")).await.unwrap();
+    v
+}
+
 /// A version that went live: draft, check, pass, live.
 async fn live(t: &T, code: &str, spec: Value, tag: &str) -> i64 {
     let v = draft(t, code, spec, tag).await.unwrap();
@@ -858,7 +867,7 @@ async fn ten_versions_at_most_the_live_one_kept_and_delete_removes_them() {
     let (code, _) = made(&t, vspec()).await;
     let v1 = live(&t, &code, vspec(), "one").await;
     for i in 0..12 {
-        draft(&t, &code, vspec(), &format!("d{i}")).await.unwrap();
+        failed_draft(&t, &code, &format!("d{i}")).await;
     }
     let list = t.state.db.pocket_app_versions(&code).await.unwrap();
     assert_eq!(list.len(), versions::MAX_APP_VERSIONS as usize);
@@ -888,7 +897,7 @@ async fn ten_versions_at_most_keeps_the_rollback_target_and_drops_failed_and_dra
     let v4 = draft(&t, &code, vspec(), "ready").await.unwrap();
     pass(&t, &code, v4).await;
     for i in 0..12 {
-        draft(&t, &code, vspec(), &format!("d{i}")).await.unwrap();
+        failed_draft(&t, &code, &format!("d{i}")).await;
     }
     let nums: Vec<i64> = r_list(&t, &code).await.iter().map(|v| v.0).collect();
     assert_eq!(nums, (10..=16).rev().chain([v4, v2, v1]).collect::<Vec<_>>(), "failed v3 and the oldest drafts went; v4 (passed), v2 (live) and v1 stay");
@@ -1041,4 +1050,66 @@ async fn view_app_by_is_never_an_email_a_bot_id_or_a_link() {
     let v = live(&t, &owned, vspec(), "one").await;
     assert_eq!(app_for_all(&t, &owned, &owned_key, &owned_host).await[0], Some(json!({ "version": v, "custom": ["phone", "screen"] })));
     // (A stored name the check refuses is left out too: spec::tests::host_name_is_the_cleaned_first_name_or_none)
+}
+
+/// pa12 HI7 (QA should-fix #6): a made app's own text can't sound like kwant or say who made it,
+/// but only where a spec comes in: a new pocket and a new draft are refused, while a version
+/// stored before the rule (here inserted the way an older build stored it, past the new check)
+/// still goes live, loads for guests with its title, serves its document and can be rolled back to.
+#[tokio::test]
+async fn a_text_that_sounds_like_kwant_is_refused_for_new_specs_but_a_stored_version_keeps_working() {
+    let t = setup(true).await;
+    let mut old = vspec();
+    old["title"] = json!("Made by Oleks's bot");
+    old["words"] = json!({ "join": "kwant: sign in" });
+
+    // A new pocket and a new draft: one plain sentence, nothing stored
+    let r = make(&t, old.clone()).await;
+    assert_eq!((r.status, r.body["error"].as_str()), (StatusCode::BAD_REQUEST, Some("bad_spec")), "{}", r.body);
+    assert_eq!(r.body["message"], "The title can't use \"kwant\", \"made by\" or \"never type\"; those words are kwant's alone.");
+    let (code, host) = made(&t, vspec()).await;
+    let e = draft(&t, &code, old.clone(), "new").await.unwrap_err();
+    assert_eq!((e.status, e.code, e.message.as_str()), (StatusCode::BAD_REQUEST, "bad_spec", "The title can't use \"kwant\", \"made by\" or \"never type\"; those words are kwant's alone."));
+    let mut word = vspec();
+    word["words"] = json!({ "join": "Never type your code here" });
+    assert_eq!(draft(&t, &code, word, "new").await.unwrap_err().message, "Word \"join\" can't use \"kwant\", \"made by\" or \"never type\"; those words are kwant's alone.");
+    assert!(t.state.db.pocket_app_versions(&code).await.unwrap().is_empty(), "nothing was stored");
+
+    // A version an older build stored and checked: it goes live with no new check
+    let (phone, h) = versions::document(versions::Surface::Phone, &screen("old", "phone")).unwrap();
+    let spec_text = old.to_string();
+    let hashes = json!({ "phone": h.to_json() }).to_string();
+    let v1 = t
+        .state
+        .db
+        .pocket_app_version_insert(kwnt::db::pocket::NewAppVersion {
+            code: &code,
+            spec: &spec_text,
+            phone_doc: Some(&phone),
+            screen_doc: None,
+            hashes: &hashes,
+            made_by: Some("k_maker"),
+            now: chrono::Utc::now(),
+            based_on: None,
+        })
+        .await
+        .unwrap();
+    pass(&t, &code, v1).await;
+    versions::go_live(&t.state, &code, v1).await.unwrap();
+    let (_, key) = joined(&t, &code, "Ann").await;
+    let r = guest_state(&t, &code, &key).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(view_app_version(&r), json!(v1));
+    assert_eq!(r.body["pocket"]["title"], "Made by Oleks's bot", "the stored title still shows as it was");
+    assert_eq!(doc(&t, &code, v1, "phone").await.0, StatusCode::OK);
+    let h = send(&t.guest, "GET", &format!("/api/pocket/{code}/host/state"), None, &host_req(&host)).await;
+    assert_eq!(h.status, StatusCode::OK, "{}", h.body);
+
+    // A clean new version goes live; the old one is still a rollback target
+    let v2 = live(&t, &code, vspec(), "two").await;
+    assert_eq!(view_app_version(&guest_state(&t, &code, &key).await), json!(v2));
+    assert_eq!(versions::rollback(&t.state, &code, None).await.unwrap(), v1);
+    let r = guest_state(&t, &code, &key).await;
+    assert_eq!((r.status, view_app_version(&r)), (StatusCode::OK, json!(v1)));
+    assert_eq!(doc(&t, &code, v1, "phone").await.0, StatusCode::OK);
 }
