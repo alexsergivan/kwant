@@ -56,7 +56,7 @@ const split = (text) => {
 };
 
 /** The markdown's HTML inside its wrapper(s), with the whitespace between tags dropped. */
-const inner = (html) => html.replace(/<div class="markdown-content[^"]*">/g, '').replace(/<\/div>$/g, '').replace(/>\s+</g, '><');
+const inner = (html) => html.replace(/<div (?:dir="auto" )?class="markdown-content[^"]*">/g, '').replace(/<\/div>$/g, '').replace(/>\s+</g, '><');
 const whole = (text) => inner(renderToStaticMarkup(h(MarkdownRenderer, { content: text, isStreaming: true })));
 const byBlocks = (text) =>
   split(text)
