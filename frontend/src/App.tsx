@@ -149,6 +149,7 @@ import {
   rereadDue,
   unlistedLive,
   upsertThread,
+  sandboxTeamOfThread,
 } from './threads';
 import { createStreamText, NO_STREAM } from './streamText';
 import { Profile, profilesApi } from './profiles';
@@ -184,7 +185,7 @@ import { AwayError, AwayItem, affectsAway, awayApi, clearAnswered, handOffRetryT
 import { askAction, asksHere, closedId, markHolds, onlyHeldPush, onlyLiveApproval, stripHasLiveApproval, isHandOff, dismissKind, dropClosed, loadAskWindow, openTarget as askOpenTarget, resendTarget, retryRoute, switchFor, type AskAction, type Here } from './askHere';
 import { NeedsYouStrip } from './components/NeedsYouStrip';
 import { chainBudgetApi } from './chainBudget';
-import { needsYouRows, attentionRows, NEEDS_YOU_LABEL } from './chatsTab';
+import { needsYouRows, attentionRows, NEEDS_YOU_LABEL, waitingMembers, needsElsewhere, elsewhereText, type AttentionRow, type NeedsYouRow } from './chatsTab';
 import { monitorRows, type MonitorRow } from './monitor';
 import { WorkingMonitor } from './components/WorkingMonitor';
 import { Space, eventsUrl, getCurrentSpace, pickInitialChat } from './spaces';
@@ -3948,8 +3949,12 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     ? teamOfChannel(teams, currentChannel)
     : null;
 
-  const activeSandboxId = currentTeam?.id || currentKwant?.id || selectedTeamId || (isChannel ? selectedId : 'default');
-  const activeSandboxName = currentTeam?.name || currentKwant?.name || (isChannel ? currentChannel?.name.replace(/^team-/, '') : 'Sandbox');
+  // team-needs-you-lands: a thread that belongs to a team (a lead's hand-off) runs in that team's browser on the
+  // server (routes.rs scope_for: the thread's team_id picks the sandbox), so its steps and pages are the team's.
+  // Showing the bot's own browser there dropped the step's page and its Done (Oleks, Dec 9).
+  const threadTeam = sandboxTeamOfThread(teams, !isChannel && currentKwant && openThreadId ? threadsByKwant[currentKwant.id]?.find((t) => t.id === openThreadId) : null);
+  const activeSandboxId = currentTeam?.id || threadTeam?.id || currentKwant?.id || selectedTeamId || (isChannel ? selectedId : 'default');
+  const activeSandboxName = currentTeam?.name || threadTeam?.name || currentKwant?.name || (isChannel ? currentChannel?.name.replace(/^team-/, '') : 'Sandbox');
 
   activeTeamIdRef.current = activeSandboxId;
   activeSandboxIdRef.current = activeSandboxId;
@@ -4808,6 +4813,27 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   };
   const monitorPill = <WorkingMonitor rows={runningRows} onOpen={openRunning} onStop={stopRunning} />;
 
+  /** A Needs-you row: a question or approval opens its chat (or thread) on the card; a browser step, the chat it was
+   * asked in (team-needs-you-lands: a lead's hand-off thread, not the bot's 1:1), else the bot's chat. */
+  const openNeedsRow = (row: NeedsYouRow) => {
+    if (row.item) openAwayItem(row.item);
+    else if (!openHumanStepRef.current(row.kwant_id)) {
+      const k = kwants.find((x) => x.id === row.kwant_id);
+      if (k) handleSelectKwant(k);
+    }
+    setPhoneView('chat');
+  };
+  /** Where a waiting bot's ask opens, as its sidebar row does (Sidebar openAttention). */
+  const openAttention = (a: AttentionRow<Kwant>) => {
+    if (a.needs) return openNeedsRow(a.needs);
+    if (a.review) {
+      openItem(a.review.id, null);
+      return showPage('inbox', 'new');
+    }
+    if (a.item) return openNeedsRow({ kwant_id: a.kwant.id, line: a.line ?? '', item: a.item });
+    handleSelectKwant(a.kwant);
+  };
+
   // H5: every bot in the one attention order. Not computed until the Inbox's first fetch lands, so the
   // pinned block never flashes empty-then-full. The open chat counts as read while it is open.
   const attention = awayDone
@@ -4911,15 +4937,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       needsYouTools={needsYouToolsByKwant}
       needsYouRows={isPhone && section === 'chats' ? needsYouRows(awayItems, needsYouByKwant, new Set(kwants.map((k) => k.id)), needsYouToolsByKwant) : undefined}
       attention={attention}
-      onOpenNeedsYou={(row) => {
-        // A question or approval opens its chat (or thread) on the card; a browser step, the bot's chat.
-        if (row.item) openAwayItem(row.item);
-        else {
-          const k = kwants.find((x) => x.id === row.kwant_id);
-          if (k) handleSelectKwant(k);
-        }
-        setPhoneView('chat');
-      }}
+      onOpenNeedsYou={openNeedsRow}
       onSelectKwant={handleSelectKwant}
       onSelectChannel={handleSelectChannel}
       onSelectTeam={handleSelectTeam}
@@ -5092,8 +5110,29 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     setClearedAsks((prev) => new Set(prev).add(item.id));
     refreshAwayCount(300);
   };
+  // team-needs-you-lands: in a team chat, a member who needs you elsewhere (its thread, its 1:1) gets one quiet line
+  // in the strip, since that ask never shows here. The oldest first; it goes once the ask closes.
+  const stripTeam = isChannel && page === 'chat' ? currentTeam : null;
+  const teamWaitsElsewhere = stripTeam
+    ? needsElsewhere(waitingMembers(attention, memberIdsOf(stripTeam)), new Set(asks.map((a) => a.kwant_id)), (id) => {
+        const st = latestOpenStep(humanSteps, id);
+        return !st ? null : st.thread_id ? 'thread' : st.channel_id ? 'channel' : 'chat';
+      })
+    : null;
   const needsYouStrip = (
     <NeedsYouStrip
+      elsewhere={
+        teamWaitsElsewhere && {
+          kwantId: teamWaitsElsewhere.row.kwant.id,
+          name: teamWaitsElsewhere.row.kwant.name,
+          avatar: teamWaitsElsewhere.row.kwant.avatar_sprite,
+          text: elsewhereText(teamWaitsElsewhere.row.kwant.name, teamWaitsElsewhere),
+          onOpen: () => {
+            playSfx('click');
+            openAttention(teamWaitsElsewhere.row);
+          },
+        }
+      }
       asks={asks}
       onAction={runAsk}
       onDismiss={dismissAsk}

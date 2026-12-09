@@ -26,6 +26,7 @@ import {
 import { useFocusAfterRender } from '../focusAfterRender';
 import type { RailStep } from '../waitingState';
 import { TurnRail } from './WaitingBanner';
+import { ModernAvatar } from './ModernAvatar';
 
 export interface NeedsYouStripProps {
   /** The open asks in this chat, oldest first (`asksHere`). Nothing shows when empty. */
@@ -56,6 +57,11 @@ export interface NeedsYouStripProps {
    * hint, and the ghost Stop / "Stop team" beside "Go to the question" (no onStop in a thread: its header has Stop).
    */
   waitTurn?: { bot: string; rail?: RailStep[]; stopLabel?: string; onStop?: () => void };
+  /**
+   * team-needs-you-lands: a team chat's member who needs you somewhere else (its thread, its 1:1): one quiet line,
+   * "PublishPrep needs you in its thread · Open", that opens that ask. Gone once the ask closes (null).
+   */
+  elsewhere?: { kwantId: string; name: string; avatar?: string; text: string; onOpen: () => void } | null;
   /** Tests: the clock's "now", and how long a sent action waits before its button comes back. */
   now?: number;
   sentWaitMs?: number;
@@ -89,7 +95,7 @@ const focusComposer = () => document.querySelector<HTMLElement>('textarea[data-c
  * through several. It reads the Needs-you list, not the messages, so it shows even when the ask's message
  * isn't loaded, and it goes in the same render as the sidebar row once the list drops the item.
  */
-export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, onDismiss, onShow, onOpenInbox, focusKey, hereKey, phone, waitTurn, now, sentWaitMs = SENT_WAIT_MS }) => {
+export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, onDismiss, onShow, onOpenInbox, focusKey, hereKey, phone, waitTurn, elsewhere, now, sentWaitMs = SENT_WAIT_MS }) => {
   const [index, setIndex] = useState(0);
   const shownId = useRef<string | null>(null);
   // The action can be sending while "Done, clear it" stays pressable; clearing stops both.
@@ -225,7 +231,32 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
   );
 
   const focusAfterRender = useFocusAfterRender();
-  if (!item) return live;
+  // Quiet: no amber box, no hand. The member's face, one line, and Open (44 px on a phone).
+  const away = elsewhere ? (
+    <div
+      data-needs-elsewhere={elsewhere.kwantId}
+      className="max-w-4xl mx-auto mb-2 flex items-center gap-2 min-w-0 rounded-lg border border-hairline bg-surface-main px-2.5 py-1.5"
+    >
+      {/* The line names the bot; the face is decoration, so a screen reader reads the name once */}
+      <span aria-hidden="true" className="shrink-0 inline-flex">
+        <ModernAvatar role={elsewhere.avatar} name={elsewhere.name} kwantId={elsewhere.kwantId} size={20} status="needs_you" modelBadge={false} />
+      </span>
+      <p data-elsewhere-line className="flex-1 min-w-0 text-meta text-zinc-300 break-words">
+        {elsewhere.text}
+      </p>
+      <button
+        type="button"
+        data-elsewhere-open
+        aria-label={`Open ${elsewhere.name}’s ask`}
+        onClick={elsewhere.onOpen}
+        className={`kw-btn-ghost ${phone ? 'h-11 text-ui' : 'h-7'} shrink-0 whitespace-nowrap`}
+      >
+        Open
+        <ChevronRight size={13} aria-hidden="true" />
+      </button>
+    </div>
+  ) : null;
+  if (!item) return away ? <>{live}{away}</> : live;
   // A Retry with nowhere to go (a failed hand-off with no board task) isn't offered (Mira's fix 3).
   const base = askAction(item);
   const action = switched ?? (base === 'retry' && !retryRoute(item) ? null : base);
@@ -451,6 +482,7 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
         </div>
         {clearable || action || stopHere ? buttons : null}
       </section>
+      {away}
     </>
   );
 };
