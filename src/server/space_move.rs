@@ -1107,7 +1107,12 @@ pub async fn back(State(state): State<AppState>, Path(id): Path<String>, peer: O
 /// After the pause is lifted (`back`, or a move job that ended without moving): next runs that
 /// passed meanwhile move to their next slot, the scheduler wakes and Telegram listens again.
 pub(super) async fn runs_here_again(state: &AppState, space: &SpaceId) {
-    super::scheduler::reschedule_all(state, chrono::Utc::now()).await;
+    let now = chrono::Utc::now();
+    // Slots that passed while it ran elsewhere (or was held) aren't missed here: no late run
+    if let Err(e) = state.db.drop_missed_slots(space, now).await {
+        tracing::warn!(error = %e, space = %space.as_str(), "could not clear the slots that passed while the space was away");
+    }
+    super::scheduler::reschedule_all(state, now).await;
     state.scheduler_wake.notify_one();
     if state.db.telegram_link(space.as_str()).await.ok().flatten().is_some() {
         super::telegram::ensure_running(state).await;

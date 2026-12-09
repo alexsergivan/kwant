@@ -845,6 +845,19 @@ impl Database {
         Ok(r.rows_affected() > 0)
     }
 
+    /// Clears the next run of every routine in the space whose slot already passed, so the space
+    /// coming back (a move back, or a move job's hold lifted) starts from its next slot instead of
+    /// running late what ran on the server or never ran anywhere; as `restore_space` does for an
+    /// archive. A slot still ahead is kept. How many were cleared.
+    pub async fn drop_missed_slots(&self, space: &SpaceId, now: chrono::DateTime<chrono::Utc>) -> Result<u64, DbError> {
+        let r = sqlx::query("UPDATE routines SET next_run_at = NULL WHERE space_id = ? AND next_run_at IS NOT NULL AND next_run_at <= ?")
+            .bind(space.as_str())
+            .bind(now)
+            .execute(&self.pool)
+            .await?;
+        Ok(r.rows_affected())
+    }
+
     /// Away P1b: holds the space for a move job to `server_url` (`moved_to` set, `moved_space_id`
     /// empty), so every check `moved_to` drives stops routines, turns and Telegram until the job
     /// ends. Kept in the database so a restart can undo it. False when the space is already moved
