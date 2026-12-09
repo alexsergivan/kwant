@@ -234,6 +234,7 @@ import { openWhatsNew, otherDialogOpen } from './whatsNewSheet';
 import type { FloorResolveOpts } from './dev/types';
 import type { FrameworkTeam } from './components/FrameworkSettings';
 import { stepsBody } from './stepsPath';
+import { fetchListRetrying } from './firstLoad';
 
 // Kwant and Tools editors are their own chunks. They stay mounted (rendering nothing while closed),
 // so both load right after start-up and opening them never waits.
@@ -345,6 +346,15 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   }, [botIds, space.id]);
   const [channels, setChannels] = useState<Channel[]>([]);
   const [teams, setTeams] = useState<Team[]>([]);
+  /** The first load's /api/teams kept failing: the Bots section says so rather than showing no teams. */
+  const [teamsFailed, setTeamsFailed] = useState(false);
+  // The bot list still failed after the first load's retries: the Bots section says so instead of "No bots yet".
+  const [kwantsFailed, setKwantsFailed] = useState(false);
+  // How many whole team / bot lists have landed (first load, roster event, Retry, delete-bot reload). A load notes the
+  // count when it starts and applies its answer, or its failure, only if none landed since: a late first-load answer
+  // never puts "Couldn't load" over a list a roster event loaded, nor swaps it for an older list (Rigel R1/R4, #1735).
+  const teamsLandedRef = useRef(0);
+  const kwantsLandedRef = useRef(0);
   const [selectedId, setSelectedId] = useState<string>('');
   const [isChannel, setIsChannel] = useState(true);
   const [selectedTeamId, setSelectedTeamId] = useState<string | null>(null);
@@ -1064,12 +1074,16 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           fetch('/api/teams').then((r) => (r.ok ? r.json() : null)).catch(() => null),
         ]);
         if (seq !== rosterSeqRef.current || !Array.isArray(kRes)) return;
+        kwantsLandedRef.current++;
         setKwants(kRes);
         setRosterFresh(true);
+        setKwantsFailed(false);
         // The space header counts bots too.
         onSpacesChangedRef.current();
         if (Array.isArray(tRes)) {
+          teamsLandedRef.current++;
           setTeams(normalizeTeams<Team>(tRes));
+          setTeamsFailed(false);
         }
       } catch {
         // The next change or a reload tries again; the list on screen stays as it was.
@@ -1429,27 +1443,34 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const [browserError, setBrowserError] = useState<string | null>(null);
   const [terminalLogs, setTerminalLogs] = useState<Array<{ command: string; output: string; timestamp?: string }>>([]);
 
-  // Load initial Kwants, Channels, and Teams
+  // Load initial Kwants, Channels, and Teams. A 500 or a non-list answer is a failure, retried with backoff
+  // (firstLoad.ts): it never becomes the list, and teams that still can't load say so in the Bots section.
   useEffect(() => {
+    let live = true;
+    const alive = () => live;
+    // The chat the first load opened, when it's a channel: its team is picked once teams are in.
+    let initialChannel: Channel | null = null;
     async function loadInitialData() {
+      const teamsAt = teamsLandedRef.current;
+      const kwantsAt = kwantsLandedRef.current;
+      const teamsP = fetchListRetrying('/api/teams', alive);
       try {
-        const [kRes, cRes, tRes] = await Promise.all([
-          fetch('/api/kwants').then((r) => r.json()),
-          fetch('/api/channels').then((r) => r.json()),
-          fetch('/api/teams')
-            .then((r) => (r.ok ? r.json() : []))
-            .catch(() => []),
-        ]);
-
-        const normalizedTeams: Team[] = normalizeTeams<Team>(tRes);
-
-        setKwants(kRes);
-        if (Array.isArray(kRes)) setRosterFresh(true);
-        setChannels(normalizeChannels<Channel>(cRes));
-        setTeams(normalizedTeams);
-
+        const [kList, cList] = await Promise.all([fetchListRetrying('/api/kwants', alive), fetchListRetrying('/api/channels', alive)]);
+        if (!live) return;
+        const kRes = (kList ?? []) as Kwant[];
+        const firstChannels = normalizeChannels<Channel>(cList ?? []);
+        // Still failing after the retries: the lists stay empty (the next roster event or a reload fills them).
+        // A bot list a roster event loaded meanwhile is newer than either answer, so it stays as it is.
+        if (kwantsLandedRef.current === kwantsAt) {
+          if (kList) {
+            kwantsLandedRef.current++;
+            setKwants(kRes);
+            setRosterFresh(true);
+          } else setKwantsFailed(true);
+        }
+        if (cList) setChannels(firstChannels);
         // The chat asked for (a link, a reload, a notification, the last one open here) if it still exists.
-        const first = pickInitialChat(initialTarget, Array.isArray(kRes) ? (kRes as Kwant[]) : [], Array.isArray(cRes) ? (cRes as Channel[]) : [], space.general_channel_id);
+        const first = pickInitialChat(initialTarget, kRes, firstChannels as Channel[], space.general_channel_id);
         if (first?.kind === 'bot') {
           setSelectedId(first.bot.id);
           selectedIdRef.current = first.bot.id;
@@ -1464,8 +1485,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           selectedIdRef.current = init.id;
           setIsChannel(true);
           isChannelRef.current = true;
-          const matchedTeam = teamOfChannel(normalizedTeams, init);
-          setSelectedTeamId(matchedTeam ? matchedTeam.id : null);
+          setSelectedTeamId(null);
+          initialChannel = init;
         }
         // 0.8.1 F6: and shows the approval's card it names, when that chat opened
         const landed = first?.kind === 'bot' ? initialTarget?.botId === first.bot.id : first?.kind === 'channel' && initialTarget?.channelId === first.channel.id;
@@ -1473,12 +1494,57 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       } catch (err) {
         console.error('Failed to load initial data:', err);
       } finally {
-        setLoaded(true);
+        if (live) setLoaded(true);
+      }
+      const tList = await teamsP;
+      if (!live || teamsLandedRef.current !== teamsAt) return;
+      if (!tList) {
+        setTeamsFailed(true);
+        return;
+      }
+      const normalizedTeams: Team[] = normalizeTeams<Team>(tList);
+      teamsLandedRef.current++;
+      setTeams(normalizedTeams);
+      setTeamsFailed(false);
+      const ch = initialChannel;
+      if (ch && selectedIdRef.current === ch.id) {
+        const matchedTeam = teamOfChannel(normalizedTeams, ch);
+        setSelectedTeamId(matchedTeam ? matchedTeam.id : null);
       }
     }
     loadInitialData();
     refreshProfiles();
+    return () => {
+      live = false;
+    };
   }, [refreshProfiles]);
+
+  // "Couldn't load teams. Retry" in the Bots section: one more round of tries.
+  const [teamsRetrying, setTeamsRetrying] = useState(false);
+  const retryTeams = useCallback(async () => {
+    setTeamsRetrying(true);
+    const at = teamsLandedRef.current;
+    const tList = await fetchListRetrying('/api/teams');
+    setTeamsRetrying(false);
+    if (!tList || teamsLandedRef.current !== at) return;
+    teamsLandedRef.current++;
+    setTeams(normalizeTeams<Team>(tList));
+    setTeamsFailed(false);
+  }, []);
+
+  // "Couldn't load bots. Retry" in the Bots section: the same, for the bot list.
+  const [kwantsRetrying, setKwantsRetrying] = useState(false);
+  const retryKwants = useCallback(async () => {
+    setKwantsRetrying(true);
+    const at = kwantsLandedRef.current;
+    const kList = await fetchListRetrying('/api/kwants');
+    setKwantsRetrying(false);
+    if (!kList || kwantsLandedRef.current !== at) return;
+    kwantsLandedRef.current++;
+    setKwants(kList as Kwant[]);
+    setRosterFresh(true);
+    setKwantsFailed(false);
+  }, []);
 
   // The open chat (channel, direct chat or thread): show what's cached, then load the latest.
   useEffect(() => {
@@ -4541,7 +4607,11 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         }
       }
       // /api/teams sends member_kwants as a JSON string: stored raw, the next render threw and blanked the page.
-      if (tRes.ok) setTeams(normalizeTeams<Team>(await tRes.json()));
+      const tList: unknown = tRes.ok ? await tRes.json() : null;
+      if (Array.isArray(tList)) {
+        teamsLandedRef.current++;
+        setTeams(normalizeTeams<Team>(tList));
+      }
     } catch {
       /* the next refresh picks it up */
     }
@@ -4878,6 +4948,12 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       kwants={kwants}
       channels={channels}
       teams={teams}
+      teamsFailed={teamsFailed}
+      teamsRetrying={teamsRetrying}
+      onRetryTeams={retryTeams}
+      kwantsFailed={kwantsFailed}
+      kwantsRetrying={kwantsRetrying}
+      onRetryKwants={retryKwants}
       selectedId={selectedId}
       isChannel={isChannel}
       selectedTeamId={selectedTeamId}

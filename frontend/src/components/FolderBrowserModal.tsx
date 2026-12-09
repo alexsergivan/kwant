@@ -1,6 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { X, Folder, ChevronRight, ArrowUp, Check, RefreshCw, FolderSearch, Home, Laptop } from 'lucide-react';
 import { playSfx } from '../audio/chiptune';
+import { useEscapeLayer } from '../escape';
 
 export interface FolderBrowserModalProps {
   isOpen: boolean;
@@ -61,6 +62,18 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
     }
   }, [isOpen, initialPath]);
 
+  // A dialog over the one that opened it: focus moves in, Tab stays inside, Escape closes only the picker, and focus
+  // goes back to the button that opened it. Browse… disables itself while it asks for the native chooser, which drops
+  // focus, so when the opener is lost focus goes to the last Browse… still on screen, else the dialog under the picker.
+  const panelRef = useRef<HTMLDivElement>(null);
+  useEscapeLayer(panelRef, isOpen, onClose, {
+    modal: true,
+    fallback: () => {
+      const live = (sel: string) => [...document.querySelectorAll<HTMLElement>(sel)].filter((el) => !el.closest('[inert]')).pop();
+      return live('[data-folder-browse]') ?? live('[data-escape-layer]');
+    },
+  });
+
   if (!isOpen) return null;
 
   const handleNavigate = (subDir: string) => {
@@ -88,7 +101,7 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
 
   return (
     <div className="kw-dialog fixed inset-0 z-50 bg-scrim backdrop-blur-sm flex items-center justify-center p-4 select-none animate-in fade-in duration-150">
-      <div className="kw-dialog-panel bg-zinc-900 border border-zinc-800 rounded-2xl max-w-xl w-full p-5 text-zinc-100 shadow-2xl flex flex-col max-h-[85vh]">
+      <div ref={panelRef} role="dialog" aria-modal="true" aria-label="Select folder" className="kw-dialog-panel bg-zinc-900 border border-zinc-800 rounded-2xl max-w-xl w-full p-5 text-zinc-100 shadow-2xl flex flex-col max-h-[85vh]">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-zinc-800 pb-3 mb-3">
           <div className="flex items-center gap-2">
@@ -101,6 +114,7 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
             </div>
           </div>
           <button
+            aria-label="Close"
             onClick={() => {
               playSfx('click');
               onClose();
