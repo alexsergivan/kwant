@@ -5,14 +5,18 @@
 //! - [`flags`]: the flags kwant adds itself, from the risk and production-floor path rules.
 //! - [`deps`]: what the repo's manifests point at outside it, read from git, never run.
 //! - [`draw`]: the routes, the drawing turn and its `project_map_save` tool.
+//! - [`cards`] (project-map-cards): `touched` on pre-push, review and landed cards.
+//! - [`update`] (project-map-cards): the update after a landed change, its Undo, and the
+//!   automatic redraw after three landed changes.
 //!
-//! Not in this slice: the touched card payloads, automatic updates (`updates[]`, Undo), redraws,
-//! linked folders, peeks and any frontend.
+//! Not in these slices: linked folders, peeks and any frontend.
 
+pub mod cards;
 pub mod check;
 pub mod deps;
 pub mod draw;
 pub mod flags;
+pub mod update;
 
 use serde::{Deserialize, Serialize};
 
