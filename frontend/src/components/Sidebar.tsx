@@ -439,9 +439,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
     memberReturn.current = null;
     const box = asideRef.current;
     // A removable member has two openers (the hover ✕ and the touch-tablet ⋯); only one is rendered,
-    // and focusing a display:none one is a silent no-op, so take the first one with a box.
-    const opener = [...(box?.querySelectorAll<HTMLElement>(`[data-member-opener="${r.team}:${r.kwant}"]`) ?? [])].find((e) => e.getClientRects().length);
-    (opener ?? box?.querySelector<HTMLElement>(`[data-bot-row="${r.kwant}"] button`))?.focus();
+    // and focusing a display:none one is a silent no-op, so take the first one with a box (else the first, e.g. no layout).
+    const openers = [...(box?.querySelectorAll<HTMLElement>(`[data-member-opener="${r.team}:${r.kwant}"]`) ?? [])];
+    (openers.find((e) => e.getClientRects().length) ?? openers[0] ?? box?.querySelector<HTMLElement>(`[data-bot-row="${r.kwant}"] button`))?.focus();
   }, [memberMenu]);
   const closeSwitcher = useCallback(() => setSwitcherOpen(false), []);
   const showChats = section !== 'bots';
