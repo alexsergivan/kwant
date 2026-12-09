@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Linux app: dictation can use the microphone, for the kwant on this computer
 - Linux app: the AppImage plays sounds, and no longer prints GStreamer errors
 - Linux app: with an NVIDIA card on Wayland, the app no longer closes at start on a recent WebKitGTK ("Error 71")
+- Dev mode, BMad Method: the epic, story and plan files the Stories and Story plan steps write now carry BMad's own frontmatter, so BMad's `tickets.py` reads the tree instead of refusing it (#1878)
 
 ## [Mac 0.12.1] - 2026-12-08
 
