@@ -157,6 +157,50 @@ test('superseded, declined, cancelled: plain, dim, a status, no buttons', () => 
   assert.match(text('superseded'), /Replaced by a newer plan/);
 });
 
+const bodyText = (v) => v.message.body.map((x) => (typeof x === 'string' ? x : x.sha)).join('');
+
+test('cancelled says what happened: nothing uploaded at build time, partial upload removed after it started', () => {
+  assert.equal(bodyText(view('cancelled_build')), 'Nothing was uploaded, so the live site is still on d41c0a7.');
+  assert.equal(bodyText(view('cancelled')), 'The partial upload was removed, so the live site is still on d41c0a7.');
+  // uploaded_at alone also counts as started
+  const raw = { ...m.RAW_DEPLOY_FIXTURES.cancelled_build, progress: { uploaded_at: '2026-12-09T12:45:50Z' } };
+  assert.match(bodyText(m.deployCardView(m.parseDeployment(raw), { clock })), /^The partial upload was removed/);
+  assert.equal(fx('cancelled_build').state, 'cancelled');
+});
+
+test('superseded: the link is its own line under the body, never inside the sentence', () => {
+  const v = view('superseded');
+  assert.match(bodyText(v), /no longer allows anything\.$/);
+  const out = html('superseded');
+  const p = out.match(/<p class="text-meta leading-snug[^"]*">(.*?)<\/p>/)[1];
+  assert.doesNotMatch(p, /Go to the new plan/);
+  assert.match(out, /<\/p><button type="button" class="[^"]*mt-0\.5[^"]*">Go to the new plan<\/button>/);
+  assert.doesNotMatch(out, /min-h-0 align-baseline/);
+});
+
+test('rollback_failed: after-line is quiet, copy per cause', () => {
+  const out = html('rollback_failed');
+  assert.match(out, /<p class="text-meta text-zinc-400">After you update it, this card offers the rollback again\.<\/p>/);
+  const disk = view('rollback_failed_disk_full');
+  assert.equal(bodyText(disk), 'The server ran out of disk space, so nothing was switched. 5e0a9c1 is still kept and ready.');
+  assert.equal(disk.after, 'Free some space on the server, then try the rollback again.');
+  assert.equal(disk.message.action.label, 'Try the rollback again');
+  const unk = view('rollback_failed_unknown');
+  assert.equal(bodyText(unk), 'The rollback stopped before the switch. 5e0a9c1 is still kept and ready.');
+  assert.equal(unk.after, null);
+  const build = m.deployCardView(m.parseDeployment({ ...m.RAW_DEPLOY_FIXTURES.rollback_failed_unknown, error_kind: 'build' }), { clock });
+  assert.equal(bodyText(build), 'The rollback stopped before the switch. 5e0a9c1 is still kept and ready.');
+  assert.equal(view('rollback_failed_network').after, null);
+});
+
+test('disclosure summaries are 44 px tall on phone only', () => {
+  const out = html('approval');
+  const sum = out.match(/<summary class="([^"]*)"/)[1];
+  assert.match(sum, /max-sm:min-h-\[44px\]/);
+  assert.match(sum, /max-sm:py-3/);
+  assert.doesNotMatch(sum, /(^| )min-h-/);
+});
+
 test('shipping: steps, cancel only before the switch, a progress value while uploading', () => {
   for (const k of ['building', 'uploading']) {
     const v = view(k);
@@ -230,7 +274,7 @@ test('floor states keep the floor look; the blast grid is 132 px', () => {
 });
 
 test('roles: red rollback messages are alerts, stopped and superseded are statuses', () => {
-  for (const k of ['failed_after_activation', 'rollback_failed', 'rollback_failed_host_key', 'rollback_failed_network']) assert.ok(html(k).includes('role="alert"'), k);
+  for (const k of ['failed_after_activation', 'rollback_failed', 'rollback_failed_host_key', 'rollback_failed_network', 'rollback_failed_disk_full', 'rollback_failed_unknown']) assert.ok(html(k).includes('role="alert"'), k);
   for (const k of ['failed_before_activation', 'superseded']) {
     assert.ok(html(k).includes('role="status"'), k);
     assert.ok(!html(k).includes('role="alert"'), k);

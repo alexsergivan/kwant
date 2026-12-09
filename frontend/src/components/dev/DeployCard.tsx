@@ -39,7 +39,7 @@ const ICONS: Record<NonNullable<CardAction['icon']>, React.ReactNode> = {
   retry: <RotateCcw size={14} aria-hidden="true" />,
 };
 const LINK = 'inline-flex min-h-[44px] items-center gap-1 rounded text-meta text-sky-300 hover:text-sky-200 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400 sm:min-h-0';
-const SUMMARY = 'cursor-pointer select-none rounded text-meta text-sky-300 hover:text-sky-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400';
+const SUMMARY = 'cursor-pointer select-none rounded max-sm:min-h-[44px] max-sm:py-3 text-meta text-sky-300 hover:text-sky-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400';
 
 /** Rich text: plain words, sha chips, bold, the production chip, muted words. */
 export const Rich: React.FC<{ segs: Seg[] }> = ({ segs }) => (
@@ -259,15 +259,12 @@ export const DeployCard: React.FC<DeployCardProps> = (props) => {
                 <p className="text-ui font-semibold text-zinc-50 [overflow-wrap:anywhere]">{msg.title}</p>
                 <p className="text-meta leading-snug text-zinc-300 [overflow-wrap:anywhere]">
                   <Rich segs={msg.body} />
-                  {msg.link && (
-                    <>
-                      {' '}
-                      <button type="button" onClick={() => run(msg.link!.key)} className={`${LINK} min-h-0 align-baseline`}>
-                        {msg.link.label}
-                      </button>
-                    </>
-                  )}
                 </p>
+                {msg.link && (
+                  <button type="button" onClick={() => run(msg.link!.key)} className={`${LINK} mt-0.5`}>
+                    {msg.link.label}
+                  </button>
+                )}
                 {msg.details && <Disclosure label="Show details" text={msg.details} />}
               </div>
             </div>
@@ -375,11 +372,11 @@ export const DeployCard: React.FC<DeployCardProps> = (props) => {
           </div>
         )}
 
-        {view.after && <p className="text-ui text-zinc-200">{view.after}</p>}
+        {view.after && <p className="text-meta text-zinc-400">{view.after}</p>}
 
         {(view.note || view.primary || view.secondary) && (
           <div data-deploy-actions className="flex flex-wrap items-center gap-2 max-sm:flex-col max-sm:items-stretch">
-            {view.note && <p className="text-meta text-zinc-400 sm:mr-auto">{view.note}</p>}
+            {view.note && <p className="text-meta text-zinc-400 sm:mr-auto">{typeof view.note === 'string' ? view.note : <Rich segs={view.note} />}</p>}
             {view.primary && button(view.primary)}
             {view.secondary && button(view.secondary)}
           </div>
@@ -392,6 +389,6 @@ export const DeployCard: React.FC<DeployCardProps> = (props) => {
 /** For tests and the shots: the words a person reads on the card, in order, without markup. */
 export function deployCardText(d: Deployment, opts: ViewOpts = {}): string {
   const v = deployCardView(d, opts);
-  return [v.label, v.who, v.headline, v.sub && plainText(v.sub), v.message?.title, v.message && plainText(v.message.body), v.note].filter(Boolean).join(' · ');
+  return [v.label, v.who, v.headline, v.sub && plainText(v.sub), v.message?.title, v.message && plainText(v.message.body), v.note && (typeof v.note === 'string' ? v.note : plainText(v.note))].filter(Boolean).join(' · ');
 }
 

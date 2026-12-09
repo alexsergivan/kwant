@@ -29,7 +29,7 @@ try {
     for (const width of [1440, 390]) {
       const page = await browser.newPage({ viewport: { width, height: 900 }, deviceScaleFactor: width === 390 ? 2 : 1 });
       page.on('pageerror', (e) => errors.push(`${theme} ${width}: ${e.message}`));
-      page.on('console', (m) => m.type() === 'error' && errors.push(`${theme} ${width}: ${m.text()}`));
+      page.on('console', (m) => m.type() === 'error' && !/favicon\.ico/.test(m.location()?.url ?? '') && errors.push(`${theme} ${width}: ${m.text()} ${m.location()?.url ?? ''}`));
       const shoot = async (k, extra = '', tag = k) => {
         await page.goto(`${BASE}?k=${k}&theme=${theme}${extra}`);
         await page.waitForSelector('[data-deploy-card]');
@@ -50,6 +50,18 @@ try {
         await page.waitForSelector('[data-deploy-action]');
         const boxes = await page.$$eval('[data-deploy-action]', (bs) => bs.map((b) => b.getBoundingClientRect().height));
         if (boxes.some((hgt) => hgt < 44)) errors.push(`${theme} 390: a button is ${Math.min(...boxes)} px tall`);
+        // Disclosure summaries ("Show all {n} files", "Show details") are 44 px tall on a phone too.
+        for (const k of ['approval', 'failed_before_activation']) {
+          await page.goto(`${BASE}?k=${k}&theme=${theme}`);
+          await page.waitForSelector('[data-deploy-card] summary');
+          const hs = await page.$$eval('[data-deploy-card] summary', (ss) => ss.map((x) => x.getBoundingClientRect().height));
+          if (hs.some((hgt) => hgt < 44)) errors.push(`${theme} 390 ${k}: a summary is ${Math.min(...hs)} px tall`);
+        }
+        // Superseded: the body line keeps its own height; the link is the next line.
+        await page.goto(`${BASE}?k=superseded&theme=${theme}`);
+        await page.waitForSelector('[data-deploy-message] button');
+        const sup = await page.$eval('[data-deploy-message] p.leading-snug', (x) => ({ h: x.getBoundingClientRect().height, lh: parseFloat(getComputedStyle(x).lineHeight), btn: !!x.querySelector('button') }));
+        if (sup.btn || sup.h > sup.lh * 3 + 1) errors.push(`${theme} 390 superseded: body ${sup.h} px, button inside ${sup.btn}`);
       } else {
         await page.goto(`${BASE}?k=approval&theme=${theme}`);
         await page.waitForSelector('[data-deploy-action]');

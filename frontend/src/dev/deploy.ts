@@ -597,7 +597,8 @@ export interface DeployCardView {
   links: Array<'history' | 'open'>;
   /** A line under the card body (rollback_failed's "After you update it…"). */
   after: string | null;
-  note: string | null;
+  /** The quiet line beside the buttons; segments when it names a release (SHA chip). */
+  note: string | Seg[] | null;
   primary: CardAction | null;
   secondary: CardAction | null;
   sticker: 'verified_live' | null;
@@ -763,7 +764,11 @@ export function deployCardView(d: Deployment, opts: ViewOpts = {}): DeployCardVi
           tone: 'info',
           role: 'status',
           title: `Cancelled${d.cancelled_by ? ` by ${d.cancelled_by}` : ''}. ${target} is untouched.`,
-          body: ['The partial upload was removed, so the live site is still on ', { sha: live }, '.'],
+          body: [
+            uploadStarted(d) ? 'The partial upload was removed, so the live site is still on ' : 'Nothing was uploaded, so the live site is still on ',
+            { sha: live },
+            '.',
+          ],
           details: null,
           action: null,
           link: null,
@@ -791,7 +796,7 @@ export function deployCardView(d: Deployment, opts: ViewOpts = {}): DeployCardVi
             ? `Passed at ${secondsOrTime(d.progress?.activating_at ?? null, c)}. ${target} is on the new release.`
             : 'From the switch on, Cancel is gone. Rollback stays.',
         },
-        note: passed ? 'If the check fails, kwant asks you before anything goes back.' : `Until the switch, ${target} stays on ${live}.`,
+        note: passed ? 'If the check fails, kwant asks you before anything goes back.' : [`Until the switch, ${target} stays on `, { sha: live }, '.'],
         secondary: passed ? null : { key: 'cancel', label: 'Cancel the deploy', tone: 'plain', icon: 'x' },
       };
     }
@@ -858,7 +863,7 @@ export function deployCardView(d: Deployment, opts: ViewOpts = {}): DeployCardVi
     }
 
     case 'failed_before': {
-      const uploaded = (d.progress?.files_done ?? 0) > 0 && d.error_kind !== 'build';
+      const uploaded = uploadStarted(d) && d.error_kind !== 'build';
       return {
         ...BLANK,
         state: d.state,
@@ -872,9 +877,9 @@ export function deployCardView(d: Deployment, opts: ViewOpts = {}): DeployCardVi
           role: 'status',
           title: uploaded ? `The upload stopped. ${target} is untouched.` : `The build stopped. ${target} is untouched.`,
           body: [
-            uploaded
-              ? `The partial upload was removed, so the live site is still on ${live}. ${d.bot} is reading the log and will plan again.`
-              : `Nothing was uploaded, so the live site is still on ${live}. ${d.bot} is reading the log and will plan again.`,
+            uploaded ? 'The partial upload was removed, so the live site is still on ' : 'Nothing was uploaded, so the live site is still on ',
+            { sha: live },
+            `. ${d.bot} is reading the log and will plan again.`,
           ],
           details: d.error_detail,
           action: null,
@@ -1009,7 +1014,9 @@ export function deployCardView(d: Deployment, opts: ViewOpts = {}): DeployCardVi
             ? 'After you update it, this card offers the rollback again.'
             : act.key === 'review_host_key'
               ? 'After you confirm it, this card offers the rollback again.'
-              : null,
+              : d.error_kind === 'disk_full'
+                ? 'Free some space on the server, then try the rollback again.'
+                : null,
       };
     }
   }
@@ -1224,6 +1231,11 @@ function failingWords(d: Deployment): string {
   return `It failed ${timesWord(bad.length)}${span}.`;
 }
 
+/** Did any file go up? Cancel and the build/upload-stopped card word the live site by it. */
+function uploadStarted(d: Deployment): boolean {
+  return Boolean(d.progress?.uploaded_at) || (d.progress?.files_done ?? 0) > 0;
+}
+
 function rollbackFailedWhy(kind: ErrorKind | null, t: DeployTarget, sha: string): string {
   const who = platformName(t.platform) ? (platformName(t.platform) as string).split(' ')[0] : 'The server';
   switch (kind) {
@@ -1236,6 +1248,6 @@ function rollbackFailedWhy(kind: ErrorKind | null, t: DeployTarget, sha: string)
     case 'disk_full':
       return `The server ran out of disk space, so nothing was switched. ${sha} is still kept and ready.`;
     default:
-      return `The rollback stopped before the switch, so nothing was switched. ${sha} is still kept and ready.`;
+      return `The rollback stopped before the switch. ${sha} is still kept and ready.`;
   }
 }
