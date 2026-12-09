@@ -485,3 +485,14 @@ test('R4 Worked later on another day says the day (Mira F1): "Failed on Dec 7 at
   assert.equal(sp(a.workedLaterLine({ timestamp: '2026-12-07T16:48:00Z', worked_later: { at: '2026-12-08T09:10:00Z' } }, now)), 'Failed on Dec 7 at 4:48 PM. A later try finished on Dec 8 at 9:10 AM.');
   assert.equal(sp(a.workedLaterLine({ timestamp: '2026-12-09T09:48:00Z', worked_later: { at: '2026-12-09T11:02:00Z' } }, now)), 'Failed at 9:48 AM. A later try finished at 11:02 AM.');
 });
+
+test('R4 the Worked later line wraps to two lines on desktop too and carries the full text as a title (Rigel N6)', async () => {
+  const data = newServer();
+  data.items.push({ ...FAILED, group: 'finished', timestamp: '2026-12-07T16:48:00Z', worked_later: { at: '2026-12-08T09:10:00Z', kind: 'delegation', id: 'd-3', title: FAILED.title, link: link('k-pub') } });
+  const host = await mountInbox(data);
+  const line = host.querySelector('[data-worked-later-line]');
+  assert.equal(!!line, true);
+  assert.equal(line.className.includes('truncate'), false, 'not cut to one line');
+  assert.equal(line.className.includes('line-clamp-2'), true);
+  assert.equal(line.getAttribute('title').replace(/[\u202f\u00a0]/g, ' '), 'Failed on Dec 7 at 4:48 PM. A later try finished on Dec 8 at 9:10 AM.');
+});

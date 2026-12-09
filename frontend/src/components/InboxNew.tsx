@@ -420,7 +420,7 @@ const AnyRow: React.FC<RowProps> = ({ item: raw, selected, focusable, wide, busy
                   <CheckCircle2 size={13} aria-hidden="true" />
                   Worked later
                 </span>
-                <span className="block text-muted max-md:line-clamp-2 md:truncate">{worked}</span>
+                <span className="block text-muted line-clamp-2" title={worked} data-worked-later-line>{worked}</span>
               </span>
             ) : review && (doneSummary || check) ? (
               <span className="block text-zinc-400 max-md:line-clamp-2 md:truncate" data-done-summary>
