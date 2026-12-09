@@ -146,7 +146,9 @@ export function santaCard(c: SantaCard, env: CardEnv): HTMLElement {
       'div',
       { class: 'sc-row' },
       btn(tgSend ? '' : 'pri', 'Copy invite', (b) => copy(env, said, b, c.join_url, 'Copy invite')),
-      btn('', 'Share', (b) => (share ? void share({ title, url: c.join_url }).catch(() => undefined) : copy(env, said, b, c.join_url, 'Share'))),
+      // Inside Telegram (Ada, #1912) Share goes: next to Send in Telegram it is a second share that does nearly the same,
+      // and Telegram's Android WebView mostly has no navigator.share. Outside Telegram it stays as it was.
+      env.tg ? null : btn('', 'Share', (b) => (share ? void share({ title, url: c.join_url }).catch(() => undefined) : copy(env, said, b, c.join_url, 'Share'))),
     ),
     h('a', { class: 'sc-b quiet', href: c.join_url, target: '_blank', rel: 'noopener noreferrer' }, 'Join yourself'),
     keepLine(c),

@@ -132,6 +132,15 @@ for (const dark of [false, true]) {
   if (scheme[0] !== tag) problems.push(`${file}: data-tg is ${scheme[0]}`);
   const order = await p.page.$$eval('[data-santa-card] button.pri', (b) => b.map((x) => x.textContent));
   if (JSON.stringify(order) !== '["Send in Telegram"]') problems.push(`${file}: primary buttons ${JSON.stringify(order)}`);
+  // Ada, #1912: inside Telegram the invite row is Copy invite only; Share is gone.
+  const row = await p.page.$$eval('[data-santa-card] button', (b) => b.map((x) => x.textContent).filter((x) => /Telegram|Copy invite|Share/.test(x)));
+  if (JSON.stringify(row) !== '["Send in Telegram","Copy invite"]') problems.push(`${file}: invite buttons ${JSON.stringify(row)}`);
+  const span = await p.page.evaluate(() => {
+    const row = [...document.querySelectorAll('[data-santa-card] .sc-row')].at(-1);
+    const b = row?.querySelector('button');
+    return b ? Math.round((b.getBoundingClientRect().width / row.getBoundingClientRect().width) * 100) : 0;
+  });
+  if (span !== 100) problems.push(`${file}: Copy invite spans ${span}% of its row`);
   await p.page.click('[data-santa-card] .sc-tg');
   const sent = await events(p);
   const want = '/share/url?url=https%3A%2F%2Ft.me%2FkwantSantaBot%3Fstartapp%3Dk7xq2m&text=Join%20our%20Secret%20Santa%3A%20Office%20Secret%20Santa';
@@ -174,6 +183,22 @@ for (const dark of [true, false]) {
   await p.ctx.close();
 }
 
+// The friends' page after the draw, in Telegram light: the gift-ready toggle off (ghost) and on (done) keeps its ink.
+{
+  const p = await open('santa-v2-match', { seated: true, hash: launch({ dark: false }) });
+  // The fake starts on the unwrap screen: open the match first.
+  await p.page.click('[data-open]', { timeout: 15000 }).catch(() => undefined);
+  await shot(p, 'tg-santa-gift-390-light', '[data-gift]');
+  await inkProblems(p, 'tg-santa-gift-390-light');
+  await p.page.click('[data-gift]');
+  await p.page.waitForSelector('[data-gift][aria-pressed="true"]', { timeout: 10000 }).catch(() => problems.push('tg-santa-gift-done: toggle never pressed'));
+  await shot(p, 'tg-santa-gift-done-390-light', '[data-gift][aria-pressed="true"]');
+  await inkProblems(p, 'tg-santa-gift-done-390-light');
+  const scheme = await p.page.evaluate(() => document.documentElement.getAttribute('data-tg'));
+  if (scheme !== 'light') problems.push(`tg-santa-gift: data-tg is ${scheme}`);
+  await p.ctx.close();
+}
+
 // Outside Telegram: no bridge chunk, no data-tg, the card as before (Copy invite primary, no Send in Telegram).
 for (const dark of [false, true]) {
   const file = `tg-outside-ready-card-390-${dark ? 'dark' : 'light'}`;
@@ -182,6 +207,8 @@ for (const dark of [false, true]) {
   if (/Send in Telegram/.test(l.txt)) problems.push(`${file}: Send in Telegram outside Telegram`);
   const tgAttr = await p.page.evaluate(() => document.documentElement.getAttribute('data-tg'));
   if (tgAttr !== null) problems.push(`${file}: data-tg set outside Telegram`);
+  const outRow = await p.page.$$eval('[data-santa-card] button', (b) => b.map((x) => x.textContent).filter((x) => /Telegram|Copy invite|Share/.test(x)));
+  if (JSON.stringify(outRow) !== '["Copy invite","Share"]') problems.push(`${file}: invite buttons ${JSON.stringify(outRow)} (Share must stay outside Telegram)`);
   const pri = await p.page.$$eval('[data-santa-card] .pri', (b) => b.map((x) => x.textContent));
   if (!pri.includes('Copy invite')) problems.push(`${file}: Copy invite not primary (${JSON.stringify(pri)})`);
   const bridge = p.requests.filter((r) => /\/g-[\w-]+\.(js|css)/.test(r.split(' ')[0])).map((r) => r.split(' ')[0]);

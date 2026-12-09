@@ -359,11 +359,39 @@ test('card: outside Telegram, or with no bot, or a code Telegram cannot carry, t
   const tg = m.startTelegram(t.w, 'k7xq2m');
   const plain = santaCard(goodCard, {}).outerHTML;
   assert.equal(santaCard(goodCard, { bot: 'kwantSantaBot' }).outerHTML, plain, 'no bridge: as before');
-  assert.equal(santaCard(goodCard, { tg }).outerHTML, plain, 'no /info.telegram: as before');
-  assert.equal(santaCard({ ...goodCard, join_url: 'https://santa.kwant.si/p/santahost-office' }, { tg, bot: 'kwantSantaBot' }).outerHTML.replaceAll('santahost-office', 'k7xq2m'), plain);
+  // Inside Telegram with no /info.telegram: no Send in Telegram, and (Ada, #1912) no Share either; Copy invite is primary.
+  const noBot = santaCard(goodCard, { tg });
+  assert.deepEqual(btns(noBot).map((b) => b.textContent).filter((x) => /Telegram|Copy invite|Share/.test(x)), ['Copy invite']);
+  assert.ok(btns(noBot).find((b) => b.textContent === 'Copy invite').classList.contains('pri'));
+  // A code Telegram cannot carry: no Send in Telegram, so the card is the in-Telegram card without a bot (no Share).
+  assert.equal(santaCard({ ...goodCard, join_url: 'https://santa.kwant.si/p/santahost-office' }, { tg, bot: 'kwantSantaBot' }).outerHTML.replaceAll('santahost-office', 'k7xq2m'), santaCard(goodCard, { tg }).outerHTML);
   assert.doesNotMatch(plain, /Telegram/);
   const el = santaCard(goodCard, {});
   assert.ok(btns(el).find((b) => b.textContent === 'Copy invite').classList.contains('pri'), 'Copy invite stays primary outside Telegram');
+});
+
+test('card: Share is hidden only inside Telegram; outside Telegram it is still there and still shares', async () => {
+  const t = tgWin({ hash: launchHash() });
+  const tg = m.startTelegram(t.w, 'k7xq2m');
+  // The invite row is the card's last .sc-row (the organizer step above has its own Copy link / Open page row).
+  const invite = (el) => [...[...el.querySelectorAll('.sc-row')].at(-1).querySelectorAll('button')].map((b) => b.textContent);
+  // Inside Telegram, with and without a bot on the box.
+  assert.deepEqual(invite(santaCard(goodCard, { tg, bot: 'kwantSantaBot' })), ['Copy invite'], 'in Telegram: Copy invite only');
+  assert.equal(btns(santaCard(goodCard, { tg, bot: 'kwantSantaBot' })).some((b) => b.textContent === 'Share'), false);
+  assert.deepEqual(invite(santaCard(goodCard, { tg })), ['Copy invite'], 'in Telegram, no bot: Copy invite only');
+  // Outside Telegram (no bridge), with and without a bot: Share is there and calls navigator.share as before.
+  const shared = [];
+  const out = santaCard(goodCard, { bot: 'kwantSantaBot', nav: { share: async (d) => shared.push(d) } });
+  assert.deepEqual(invite(out), ['Copy invite', 'Share'], 'outside Telegram: Copy invite and Share');
+  assert.deepEqual(invite(santaCard(goodCard, {})), ['Copy invite', 'Share']);
+  btns(out).find((b) => b.textContent === 'Share').click();
+  await flush();
+  assert.deepEqual(shared, [{ title: 'Office Santa', url: 'https://santa.kwant.si/p/k7xq2m' }]);
+});
+
+test('card css: a lone Copy invite spans the row', () => {
+  const css = readFileSync(new URL('../guest/src/desk/santa-card.css', import.meta.url), 'utf8');
+  assert.match(css, /\.sc-row > :only-child \{ grid-column: 1 \/ -1; \}/);
 });
 
 // ---------- the desk and the Santa page in Telegram ----------
@@ -445,11 +473,13 @@ test('desk: in Telegram the ready card leads with Send in Telegram; the same des
   assert.ok(send, 'Send in Telegram on the desk card');
   send.click();
   assert.match(opened[0], /^\/share\/url\?url=https%3A%2F%2Ft\.me%2FkwantSantaBot%3Fstartapp%3Dk7xq2m&text=/);
+  assert.equal([...t.root.querySelectorAll('[data-santa-card] button')].some((b) => b.textContent === 'Share'), false, 'no Share in Telegram');
   const plain = harness(DeskBox, 'desk-santa-tg', m.DeskApp);
   await plain.app.start(null);
   await flush();
   assert.doesNotMatch(plain.text(), /Telegram/, 'no bridge: no Telegram button even with /info.telegram');
   assert.ok([...plain.root.querySelectorAll('[data-santa-card] .pri')].some((b) => b.textContent === 'Copy invite'));
+  assert.ok([...plain.root.querySelectorAll('[data-santa-card] button')].some((b) => b.textContent === 'Share'), 'Share outside Telegram');
   const noBot = harness(DeskBox, 'desk-santa', m.DeskApp, { tg: telegram() });
   await noBot.app.start(null);
   await flush();
