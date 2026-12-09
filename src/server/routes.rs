@@ -5323,7 +5323,9 @@ async fn send_chat_routed(
                         .or_else(|| guide.clone().filter(|g| g.id == route.kwant_id))
                         .or(lead);
                     let removed = matches!(super::concierge::state(&state, &space, &all_kwants).await, super::concierge::State::Removed);
-                    match crate::router::team::settle(&route, general, !removed) {
+                    // #1796: a lead that takes everyday questions answers what nothing fits instead
+                    let everyday = super::concierge::everyday_lead(&state, &channel, &members).await;
+                    match crate::router::team::settle(&route, general, !removed || everyday.is_some()) {
                         crate::router::team::Settle::Concierge => {
                             if let Some(c) = super::concierge::for_no_match(&state, &space, &channel.id, &all_kwants).await {
                                 route.reason = format!(
@@ -5334,6 +5336,14 @@ async fn send_chat_routed(
                                 route.kwant_id = c.id.clone();
                                 similar = super::concierge::similar_requests(&state, &space, &saved_user_msg.id, &payload.prompt, &c.id).await;
                                 chosen = Some(c);
+                            } else if let Some(l) = everyday {
+                                route.reason = format!(
+                                    "Nothing in your message fits a specialist here, so {}, the lead for everyday questions, answers it",
+                                    l.name
+                                );
+                                route.basis = "lead".into();
+                                route.kwant_id = l.id.clone();
+                                chosen = Some(l);
                             }
                         }
                         crate::router::team::Settle::Ask(ids) => {

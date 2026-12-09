@@ -520,6 +520,48 @@ async fn review_items_read_the_verifiers_verdict_of_this_round() {
     assert_eq!(a["risk"]["level"], Value::Null);
 }
 
+/// approve-clears-itself: while kwant re-checks a task by itself (its pending verifier hold is a
+/// re-check's), the item keeps the old verdict on screen but says `rechecking: true`, with no one
+/// tap and no batching. A first check, or a pass with no hold, has no `rechecking` field.
+#[tokio::test]
+async fn a_task_kwant_rechecks_by_itself_says_so_and_offers_no_one_tap() {
+    let (app, state, _tmp) = setup().await;
+    let space = SpaceId::default_space();
+    let kwants = state.db.list_kwants(&space).await.unwrap();
+    let (lead, spec) = (kwants[0].clone(), kwants[1].clone());
+    let chan = state
+        .db
+        .create_channel(&space, &NewChannel {
+            name: "ops".into(),
+            description: None,
+            lead_kwant_id: lead.id.clone(),
+            member_kwants: vec![lead.id.clone(), spec.id.clone()],
+            routing_mode: "auto".into(),
+        })
+        .await
+        .unwrap();
+
+    let re = review_task(&state, &spec.id, "Rechecked", "- Works", &chan.id, 0).await;
+    let old = verdict(&state, &re, "pass", "high", "low", None).await;
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    hold(&state, &re, "verifier", json!({"verifier": true, "recheck": "approve", "note": "kwant is checking it again"})).await;
+    let plain = review_task(&state, &spec.id, "Plain pass", "- Works", &chan.id, 0).await;
+    verdict(&state, &plain, "pass", "high", "low", None).await;
+    let first = review_task(&state, &spec.id, "First check", "- Works", &chan.id, 0).await;
+    hold(&state, &first, "verifier", json!({"verifier": true})).await;
+
+    let v = get(&app, "/api/inbox").await;
+    let r = find(&v, &re);
+    assert_eq!((r["rechecking"].clone(), r["being_checked"].clone(), r["group"].as_str()), (json!(true), json!(true), Some("to_review")), "{r}");
+    assert_eq!((r["one_tap"].clone(), r["batchable"].clone()), (json!(false), json!(false)), "{r}");
+    assert_eq!(r["verdict"]["id"].as_str(), Some(old.as_str()), "the old verdict stays on screen: {r}");
+    let p = find(&v, &plain);
+    assert_eq!((p.get("rechecking"), p["one_tap"].clone()), (None, json!(true)), "{p}");
+    let f = find(&v, &first);
+    assert_eq!((f.get("rechecking"), f["being_checked"].clone()), (None, json!(true)), "{f}");
+    assert_eq!(v["batch"], Value::Null, "{}", v["batch"]);
+}
+
 /// M3: "What done looks like" reads the task's contract and this round's verdict. Pixel's shot had
 /// "Pass · high confidence" over "0 of 3 met · 3 not checked": every line was hardcoded not checked.
 #[tokio::test]
