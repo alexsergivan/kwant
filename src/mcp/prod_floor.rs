@@ -1272,6 +1272,26 @@ fn git_reason(a: &[&str], ctx: &DevCtx, vars: &[(String, Option<String>)]) -> Op
     best
 }
 
+/// `a` without its shell redirections (`2>&1` reaches here as `2>`, `> log` as `>` and `log`,
+/// `>/dev/null` as one word), so the last operand of `scp`/`rsync` is still the destination.
+fn strip_redirects<'a>(a: &[&'a str]) -> Vec<&'a str> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while let Some(x) = a.get(i) {
+        let rest = x.trim_start_matches(|c: char| c.is_ascii_digit() || c == '&');
+        if rest.starts_with('>') || rest.starts_with('<') {
+            // a bare operator (`>`, `2>`, `>>`) takes the next word as its file
+            if rest.chars().all(|c| c == '>' || c == '<') {
+                i += 1;
+            }
+        } else {
+            out.push(*x);
+        }
+        i += 1;
+    }
+    out
+}
+
 /// Program names of Deployer (`dep deploy`) and PHPloy.
 const DEPLOYER: &[&str] = &["dep", "dep.phar", "deployer", "deployer.phar"];
 const PHPLOY: &[&str] = &["phploy", "phploy.phar"];
@@ -1498,6 +1518,7 @@ fn lftp_reason(raw: &str, ctx: &DevCtx, vars: &[(String, Option<String>)]) -> Op
 /// `git ftp push|init|catchup` (kd0), also run as `git-ftp`: Where is the URL argument, or the
 /// git-ftp URL in git config when the call names none. `--dry-run` sends nothing.
 fn git_ftp_reason(name: &str, a: &[&str], ctx: &DevCtx, vars: &[(String, Option<String>)]) -> Option<Floor> {
+    let a = &strip_redirects(a)[..];
     const TAKES: &[&str] = &["-u", "--user", "-s", "--scope", "-k", "--keychain", "-c", "--commit", "-b", "--branch", "--remote-root", "--syncroot", "--key", "--pubkey", "--cacert"];
     let mut ops = Vec::new();
     let mut i = 0;
@@ -1531,6 +1552,7 @@ fn git_ftp_reason(name: &str, a: &[&str], ctx: &DevCtx, vars: &[(String, Option<
 
 /// PHPloy (kd0): every run uploads or rolls back, except listing, help and a dry run.
 fn phploy_reason(a: &[&str], ctx: &DevCtx, vars: &[(String, Option<String>)]) -> Option<Floor> {
+    let a = &strip_redirects(a)[..];
     if a.iter().any(|x| matches!(*x, "-l" | "--list" | "-h" | "--help" | "--dryrun" | "--version" | "--init")) {
         return None;
     }
@@ -1544,6 +1566,7 @@ fn phploy_reason(a: &[&str], ctx: &DevCtx, vars: &[(String, Option<String>)]) ->
 /// Deployer (kd0): `dep deploy`, `dep rollback` and the `deploy:*` steps. Where is the host or
 /// stage argument (`--hosts`, or the word after the task), else the hosts in deploy.php.
 fn deployer_reason(a: &[&str], ctx: &DevCtx, vars: &[(String, Option<String>)]) -> Option<Floor> {
+    let a = &strip_redirects(a)[..];
     let ops = operands(a, &["-o", "--option", "-f", "--file", "--revision", "--tag", "--branch", "--roles", "--hosts", "--log", "-l", "--limit"]);
     let task = *ops.first()?;
     // `deploy:info` only prints what would ship
@@ -1585,6 +1608,7 @@ fn copy_host(arg: &str) -> Option<String> {
 /// this machine and pulls from a server (a remote source, a local destination) don't ask, and
 /// neither does `rsync --dry-run`.
 fn copy_reason(program: &str, a: &[&str], ctx: &DevCtx, vars: &[(String, Option<String>)]) -> Option<Floor> {
+    let a = &strip_redirects(a)[..];
     const SCP_TAKES: &[&str] = &["-c", "-D", "-F", "-i", "-J", "-l", "-o", "-P", "-S", "-X"];
     const RSYNC_TAKES: &[&str] = &[
         "-e", "--rsh", "--rsync-path", "--exclude", "--include", "--exclude-from", "--include-from", "--files-from", "-f", "--filter", "--port",
@@ -1609,6 +1633,7 @@ fn copy_reason(program: &str, a: &[&str], ctx: &DevCtx, vars: &[(String, Option<
 /// `ncftpput [options] host remote-dir files…` (kd0) always uploads. With `-f file` the host,
 /// user and password come from that file.
 fn ncftpput_reason(a: &[&str], ctx: &DevCtx, vars: &[(String, Option<String>)]) -> Option<Floor> {
+    let a = &strip_redirects(a)[..];
     let ops = operands(a, &["-u", "-p", "-P", "-j", "-f", "-t", "-T", "-S", "-U", "-B", "-W", "-X", "-Y", "-r", "-o"]);
     let place = match flag_value(a, &["-f"]) {
         Some(file) => Some(format!("the server in {file}")),

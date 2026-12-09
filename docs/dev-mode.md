@@ -496,7 +496,7 @@ deploy can cost a site.
   wrappers that run the rest of the line with their own flags (`sudo -u`, `env`, `timeout 60`,
   `nice -n 10`, `ionice`, `stdbuf`, `setsid`, `nohup`, `watch -n1`, `xargs`). Nesting deeper than
   3 levels of `ssh` or `sh -c` isn't read, and neither are quotes nested inside quotes.
-- **Uploads the floor can't read.** `lftp -f script`, an `lftp` script piped in on stdin or inside `ssh '…'` quotes, `sftp` batch files, `curl -Q 'DELE …'`, HTTP uploads (`curl -T https://…`), Deployer's `dep run` and tasks not named `deploy`. Copies on this machine, pulls from a server, `git ftp` with `--dry-run` and plain downloads never ask.
+- **Uploads the floor can't read.** `lftp -f script`, an `lftp` script piped in on stdin or inside `ssh '…'` quotes, `sftp` batch files, `curl -Q 'DELE …'`, HTTP uploads (`curl -T https://…`), Deployer's `dep run` and tasks not named `deploy`, a quoted destination with a space in it (`"web1:/srv/my app"`), `curl -T` to a host with no `ftp://`, uploads run through `composer exec`, lftp's `chmod`, `mkdir` and `queue put`, and `sftp`, `wput`, `rclone` or `aws s3 sync`. Copies on this machine, pulls from a server, `git ftp` with `--dry-run` and plain downloads never ask.
 - **SDKs and HTTP calls.** A deploy or delete made with `curl` against a provider's API, or from
   code that uses its SDK, doesn't ask unless it goes through a connection marked production.
 - **Tools and providers missing from the lists**, and MCP tools whose names don't say what they
