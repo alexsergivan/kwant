@@ -1,0 +1,42 @@
+{
+  "version": "0.12.2",
+  "date": "2026-12-09",
+  "highlights": [
+    {
+      "id": "phone-tabs",
+      "title": "Tabs on your phone",
+      "text": "On a phone, a tab bar holds Chats, Bots, Needs you, Pinned and More. + New and search sit at the top, next to the pill that shows who's working.",
+      "image": null,
+      "open": null
+    },
+    {
+      "id": "thread-names-itself",
+      "title": "Conversations name themselves",
+      "text": "A new conversation now takes its name from the first thing you write, so your list no longer fills up with \"New conversation\".",
+      "image": null,
+      "open": null
+    },
+    {
+      "id": "routines-run-late",
+      "title": "Missed routines run when kwant is back",
+      "text": "A routine missed in the last 12 hours, while your computer was off or kwant was closed, runs once when kwant is back. Its History says it ran late, and why.",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": [
+    "Create New Team works from the keyboard like other dialogs: focus moves in, Tab stays inside and Escape closes it.",
+    "Dev mode: a map that can't be drawn no longer also leaves a \"Couldn't finish this reply\" card in Needs you.",
+    "A goal that stops holding now always shows up in its bot's lessons; about one in 2,000 used to be missed.",
+    "Framework teams: when a message fails to send, your Fewer steps / All steps pick comes back, like a reply does.",
+    "Bot email: Proton Bridge and other mail servers on this computer with their own certificate can now send, not only read.",
+    "A local tool server that crashed starts again on the next tool call, instead of its tools failing until the turn ends.",
+    "If the bot or team list fails to load, the Bots section says so with a Retry button instead of hiding your teams.",
+    "Typing \"approve only if…\" at a plan's stop now asks the team for changes instead of approving.",
+    "The Telegram card's \"blocked\" warning no longer disappears for a moment when someone else messages your kwant bot.",
+    "Chat replies now draw mermaid diagrams and show TeX formulas between dollar signs as math; Show source keeps the text.",
+    "Pressing Done on a sign-in card after a wait now lets the bot hand the work on to a teammate, instead of stopping there.",
+    "A routine stopped by a bot browser outage now says so, and kwant notices when the browser is back or you switch to your own Chrome.",
+    "With the BMad Method, the epic, story and plan files a coding team writes now carry the headers BMad's own ticket tool reads."
+  ]
+}
