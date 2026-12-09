@@ -6,7 +6,8 @@
 //! L2 is the data part: collections of rows with one read rule and one write rule each
 //! ([`collections`]), the guest and host action `put`, and the guest action `take_back`. L4 adds
 //! the other server actions ([`actions`]: answer, vote, draw, timer, lock, turns, reveal, step,
-//! adjust); the app document and its versions come in L5. L7 adds [`secrets`]: the scan for the
+//! adjust); the app document and its versions come in L5. pa12-money adds [`money`]: the `money`
+//! and `people` fields and the `split_add`/`settle` actions, with the Split kit's maths. L7 adds [`secrets`]: the scan for the
 //! spec's secrets in any text, the redacted spec the builder sees, and the check that no public
 //! string of the spec gives a secret away.
 //!
@@ -20,6 +21,7 @@ pub mod collections;
 pub mod dry_run;
 pub mod kits_api;
 pub mod lint;
+pub mod money;
 pub mod secrets;
 pub mod spec;
 pub mod versions;
@@ -59,9 +61,9 @@ pub fn mark_check_run(spec: &str) -> String {
 }
 
 /// L2's `put`/`take_back`, then [`actions::GUEST`].
-pub const GUEST_ACTIONS: &[&str] = &["put", "take_back", "answer", "vote"];
+pub const GUEST_ACTIONS: &[&str] = &["put", "take_back", "answer", "vote", "split_add", "settle"];
 /// L2's `put`, then [`actions::HOST`].
-pub const HOST_ACTIONS: &[&str] = &["put", "draw", "timer_start", "timer_stop", "lock", "unlock", "turn_next", "turn_skip", "reveal", "step", "adjust"];
+pub const HOST_ACTIONS: &[&str] = &["put", "draw", "timer_start", "timer_stop", "lock", "unlock", "turn_next", "turn_skip", "reveal", "step", "adjust", "split_add", "settle"];
 
 /// The spec's `words`, each cleaned as the validator checked it; one that no longer passes is left out.
 fn clean_words(spec: &Value) -> Value {
@@ -85,6 +87,8 @@ fn act(ctx: &mut KitCtx, state: &mut Value, actor: &Viewer, name: &str, body: &V
         "take_back" => collections::take_back(ctx, state, actor, body),
         "answer" => actions::answer(ctx, state, actor, body),
         "vote" => actions::vote(ctx, state, actor, body),
+        "split_add" => money::split_add(ctx, state, actor, body),
+        "settle" => money::settle(ctx, state, actor, body),
         // The core lets only the host send these (HOST_ACTIONS)
         "draw" => actions::draw(ctx, state, body),
         "timer_start" => actions::timer_start(ctx, state, body),
@@ -125,15 +129,15 @@ impl Kit for Made {
     }
 
     fn init(&self, _spec: &Value) -> Value {
-        json!({ "rows": {}, "locked": {}, "revealed": false, "secrets_shown": [], "timer": null, "turn": null, "step": null, "draw": null, "ballots": {}, "vote_locked": false, "adjust": [] })
+        json!({ "rows": {}, "locked": {}, "revealed": false, "secrets_shown": [], "timer": null, "turn": null, "step": null, "draw": null, "ballots": {}, "vote_locked": false, "adjust": [], "payments": [] })
     }
 
     fn on_join(&self, ctx: &mut KitCtx, state: &mut Value, player: &Player) {
         actions::on_join(ctx, state, player);
     }
 
-    fn may_remove(&self, _ctx: &KitCtx, state: &Value, _player_id: &str) -> Result<(), KitError> {
-        actions::may_remove(state)
+    fn may_remove(&self, ctx: &KitCtx, state: &Value, player_id: &str) -> Result<(), KitError> {
+        actions::may_remove(ctx.spec, state, player_id)
     }
 
     fn on_remove(&self, _ctx: &mut KitCtx, state: &mut Value, player_id: &str) {
