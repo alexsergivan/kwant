@@ -247,6 +247,10 @@ test('Tidy now: 202 shows the running look, polls, and the new run replaces it',
   assert.equal(now.getAttribute('aria-disabled'), 'true');
   assert.equal(text(q(host, '[data-tidy-running]')), 'ShopHelper is tidying its 87 notes. This can take a minute.');
   assert.equal(q(host, '[data-tidy-running]').getAttribute('role'), 'status');
+  // Mira fix 2: one message inside the dashed box, the sentence swapped, no second running line under it.
+  assert.equal(host.querySelectorAll('[role="status"]').length, 1);
+  assert.ok(q(host, '[data-memory-tidy="quiet"] > div [data-tidy-running]'), 'the running sentence sits inside the dashed box');
+  assert.equal(text(q(host, '[data-memory-tidy] p')), 'ShopHelper is tidying its 87 notes. This can take a minute.');
   s.set(base({ runs: [run({ trigger: 'now', finished_at: '2026-12-09T08:59:00Z' })] }));
   await settle(3200);
   assert.equal(text(q(host, 'h3')), 'Tidied 100 notes down to 35 today');
@@ -341,4 +345,52 @@ test('Settings › Bots holds the one switch (global setting), saved as memory_t
   const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
   assert.match(app, /setSettingsFocusRow\('memory-tidy'\);\s*openAppSettings\(appSettingsPageForRow\('memory-tidy'\)\)/);
   assert.match(app, /showPage\('board'\);\s*scrollToDispute\(id\)/);
+});
+
+test('design check fixes: chevron before the toggle label; calm-line links inline on desktop, own row on phone', async () => {
+  serve({ run: () => json(409, { error: 'memory tidy is off in Settings', skipped: 'off' }) });
+  const { host, done } = await mount();
+  const toggle = q(host, '[data-tidy-toggle]');
+  assert.equal(toggle.firstElementChild.tagName.toLowerCase(), 'svg', 'chevron comes first');
+  assert.equal(text(toggle), 'Show changes');
+  await click(q(host, '[data-tidy-now]'), 30);
+  const link = btn(host, 'Turn it on in Settings');
+  const cls = link.className.split(/\s+/);
+  for (const c of ['inline', 'min-h-0', 'p-0', 'align-baseline', 'max-sm:flex', 'max-sm:w-fit', 'max-sm:min-h-[44px]', 'max-sm:items-center']) assert.ok(cls.includes(c), c);
+  assert.ok(!cls.includes('inline-flex') && !cls.includes('min-h-[28px]'), 'calm links do not grow the line box');
+  done();
+});
+
+test('a merged item without before does not crash the card (Rigel F4)', async () => {
+  const bare = { kept_id: 'k9', removed_ids: ['r9'], text: 'Kept bare' };
+  serve({ get: base({ runs: [run({ changes: { merged: [bare], removed: [], disagreeing: [] } })] }) });
+  const { host, done } = await mount();
+  await click(q(host, '[data-tidy-toggle]'));
+  assert.equal(text(q(host, '[data-tidy-merged] li p')), 'Kept bare');
+  assert.equal(q(host, '[data-tidy-merged] li ul').getAttribute('aria-label'), 'Before: 0 notes');
+  done();
+});
+
+test('scrollToDispute lands focus on the dispute (Mira fix 4) and keeps the flash', async () => {
+  g.CSS ??= { escape: (v) => String(v).replace(/["\\]/g, '\\$&') };
+  const el = document.createElement('div');
+  el.setAttribute('data-dispute', 'd9');
+  el.scrollIntoView = () => {};
+  document.body.appendChild(el);
+  m.t.scrollToDispute('d9');
+  await settle(10);
+  assert.equal(el.getAttribute('tabindex'), '-1');
+  assert.equal(document.activeElement, el);
+  assert.ok(el.classList.contains('kw-flash'));
+  const own = document.createElement('button');
+  own.setAttribute('data-dispute', 'd8');
+  own.setAttribute('tabindex', '0');
+  own.scrollIntoView = () => {};
+  document.body.appendChild(own);
+  m.t.scrollToDispute('d8');
+  await settle(10);
+  assert.equal(own.getAttribute('tabindex'), '0', 'an existing tabindex is kept');
+  assert.equal(document.activeElement, own);
+  el.remove();
+  own.remove();
 });

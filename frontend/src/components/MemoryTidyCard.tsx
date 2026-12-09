@@ -36,6 +36,9 @@ const btnBase = `inline-flex items-center justify-center gap-1.5 px-2.5 h-7 max-
 const quietBtn = `${btnBase} border-zinc-700/70 bg-zinc-800/70 text-zinc-200 hover:bg-zinc-700 aria-disabled:opacity-60 aria-disabled:cursor-default aria-disabled:hover:bg-zinc-800/70`;
 const primaryBtn = `${btnBase} border-sky-500/50 bg-sky-600 text-white hover:bg-sky-700 aria-disabled:opacity-70 aria-disabled:cursor-default`;
 const linkBtn = `inline-flex items-center gap-0.5 rounded px-0.5 min-h-[28px] max-sm:min-h-[44px] text-meta font-medium text-sky-300 hover:text-sky-200 hover:underline ${focusRing}`;
+// A link inside a calm sentence: inline on desktop so the line box stays 16 px and the icon lines up with the
+// first text line; on a phone it takes its own 44 px row under the sentence.
+const calmLink = `inline min-h-0 p-0 align-baseline rounded max-sm:flex max-sm:w-fit max-sm:min-h-[44px] max-sm:items-center text-meta font-medium text-sky-300 hover:text-sky-200 hover:underline ${focusRing}`;
 const spin = 'animate-spin motion-reduce:animate-none';
 // Text under the head lines up with the title on desktop (28 px mark + 12 px gap + 12 px padding); 12 px on a phone.
 const indent = 'sm:pl-[52px] pl-3';
@@ -117,21 +120,24 @@ const RunChanges: React.FC<{
         <section aria-labelledby={`${uid}-m`} className="space-y-1.5" data-tidy-merged>
           <SectionHead id={`${uid}-m`} icon={<GitMerge size={14} aria-hidden="true" />} label="Merged" count={merged.length} />
           <ul className="space-y-1.5">
-            {(allMerged ? merged : merged.slice(0, SHOWN)).map((m, i) => (
+            {(allMerged ? merged : merged.slice(0, SHOWN)).map((m, i) => {
+              const before = m.before ?? [];
+              return (
               <li key={`${m.kept_id}-${i}`} className={`${item} text-meta space-y-1`}>
                 <p className="text-ink break-words">{m.text}</p>
-                <ul className="border-l-2 border-hairline-strong pl-2.5 text-muted space-y-0.5" aria-label={`Before: ${m.before.length} ${m.before.length === 1 ? 'note' : 'notes'}`}>
+                <ul className="border-l-2 border-hairline-strong pl-2.5 text-muted space-y-0.5" aria-label={`Before: ${before.length} ${before.length === 1 ? 'note' : 'notes'}`}>
                   <li className="text-zinc-500" aria-hidden="true">
-                    From {m.before.length} {m.before.length === 1 ? 'note' : 'notes'}:
+                    From {before.length} {before.length === 1 ? 'note' : 'notes'}:
                   </li>
-                  {m.before.map((b, j) => (
+                  {before.map((b, j) => (
                     <li key={`${b.id}-${j}`} className="break-words">
                       {b.text}
                     </li>
                   ))}
                 </ul>
               </li>
-            ))}
+              );
+            })}
           </ul>
           {!allMerged && merged.length > SHOWN && (
             <button type="button" className={linkBtn} onClick={() => setAllMerged(true)}>
@@ -384,7 +390,7 @@ export const MemoryTidyCard: React.FC<{
           {c.noteId && onShowNote && (
             <>
               {' '}
-              <button type="button" className={linkBtn} onClick={() => onShowNote(c.noteId as string)}>
+              <button type="button" className={calmLink} onClick={() => onShowNote(c.noteId as string)}>
                 Show that note
               </button>
             </>
@@ -392,7 +398,7 @@ export const MemoryTidyCard: React.FC<{
           {c.tone === 'off' && onOpenSetting && (
             <>
               {' '}
-              <button type="button" className={linkBtn} onClick={onOpenSetting}>
+              <button type="button" className={calmLink} onClick={onOpenSetting}>
                 Turn it on in Settings
               </button>
             </>
@@ -411,15 +417,14 @@ export const MemoryTidyCard: React.FC<{
             <PixelBroom size={16} />
           </span>
           <p className="flex-1 min-w-0">
-            Each night {kwantName} tidies its {state.memories} notes: it merges repeats and drops finished one-offs. You can undo it.
+            <span role="status" data-tidy-running={running ? '' : undefined}>
+              {running
+                ? `${kwantName} is tidying its ${state.memories} notes. This can take a minute.`
+                : `Each night ${kwantName} tidies its ${state.memories} notes: it merges repeats and drops finished one-offs. You can undo it.`}
+            </span>
           </p>
           {tidyNowBtn('max-sm:w-full')}
         </div>
-        {running && (
-          <p role="status" className="flex items-center gap-1.5 mt-2 px-2.5 text-meta text-muted" data-tidy-running>
-            <Loader2 size={14} className={spin} aria-hidden="true" /> {kwantName} is tidying its {state.memories} notes. This can take a minute.
-          </p>
-        )}
         {calmLine(calm, 'mt-2 px-2.5')}
       </div>
     );
@@ -555,8 +560,8 @@ export const MemoryTidyCard: React.FC<{
               className={`inline-flex items-center gap-1 h-7 max-sm:h-11 max-sm:w-full rounded px-1 -mx-1 text-meta font-medium text-zinc-300 hover:text-ink ${focusRing}`}
               data-tidy-toggle
             >
-              {look === 'failed' || !hasLists ? (open ? 'Hide earlier tidies' : 'Show earlier tidies') : open ? 'Hide changes' : 'Show changes'}
               <ChevronDown size={14} aria-hidden="true" className={`transition-transform duration-[140ms] motion-reduce:transition-none ${open ? 'rotate-180' : ''}`} />
+              {look === 'failed' || !hasLists ? (open ? 'Hide earlier tidies' : 'Show earlier tidies') : open ? 'Hide changes' : 'Show changes'}
             </button>
           )}
           <span className="sm:ml-auto flex gap-2 max-sm:w-full">

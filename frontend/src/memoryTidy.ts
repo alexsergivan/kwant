@@ -225,6 +225,9 @@ export function scrollToDispute(disputeId: string, timeoutMs = 6000): () => void
     const el = document.querySelector<HTMLElement>(sel);
     if (el) {
       el.scrollIntoView({ block: 'center' });
+      // The bot dialog just closed, so focus would fall to body: land keyboard and screen-reader users here.
+      if (!el.hasAttribute('tabindex')) el.setAttribute('tabindex', '-1');
+      el.focus({ preventScroll: true });
       el.classList.add('kw-flash');
       setTimeout(() => el.classList.remove('kw-flash'), 2400);
       timer = null;
