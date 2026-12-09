@@ -125,14 +125,38 @@ test('the bot name field stops at 40 and counts', async () => {
   v.done();
 });
 
+test('the counter is read on focus, not after every key; only the limit is announced', async () => {
+  const v = await open();
+  const input = v.$('#agent-name');
+  const counter = () => v.$('[data-name-counter]');
+  const live = () => v.$('[data-name-limit-live]');
+  assert.equal(counter().getAttribute('aria-live'), null, 'a live counter on a typing field speaks after each key');
+  assert.equal(counter().id, 'agent-name-count', 'aria-describedby still reads the count on focus');
+  assert.equal(counter().parentElement.querySelectorAll('[aria-live]').length, 1, 'one live region for the name field');
+  assert.equal(live().getAttribute('aria-live'), 'polite');
+  assert.ok(live().className.includes('sr-only'));
+  await v.type(input, 'R'.repeat(24));
+  assert.equal(counter().textContent, '24/40');
+  assert.equal(live().textContent, '', 'nothing to announce below the limit');
+  await v.type(input, 'R'.repeat(40));
+  assert.equal(live().textContent, '40 of 40 characters.', 'maxLength stops typing here, so say why once');
+  await v.type(input, 'R'.repeat(39));
+  assert.equal(live().textContent, '');
+  v.done();
+});
+
 test('an old longer name shows its count calmly until it is changed', async () => {
   const long = 'L'.repeat(45);
   const v = await open({ initial: { name: long, title: 'Old', persona_prompt: 'x', avatar_sprite: 'default', preferred_model: 'auto', soul: '' } });
   const counter = () => v.$('[data-name-counter]');
   assert.equal(counter().textContent, '45/40');
   assert.ok(!counter().className.includes('text-bad'), 'kept as it was: nothing to do');
+  assert.equal(v.$('[data-name-limit-live]').textContent, '', 'an old long name left as it was is not announced');
   await v.type(v.$('#agent-name'), 'L'.repeat(44));
   assert.ok(counter().className.includes('text-bad'), 'changed and still too long: the person must act');
+  assert.equal(v.$('[data-name-limit-live]').textContent, 'Use 40 or fewer characters.');
+  await v.type(v.$('#agent-name'), 'L'.repeat(43));
+  assert.equal(v.$('[data-name-limit-live]').textContent, 'Use 40 or fewer characters.', 'same text while over, so it is read once');
   v.done();
 });
 
