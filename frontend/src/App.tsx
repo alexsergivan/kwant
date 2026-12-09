@@ -5,7 +5,7 @@ import { askOrder } from './askOrder';
 import { mentionHandle } from './mentionHandle';
 import { refreshDictation } from './dictation';
 import { DecidingMap, applyDecideEvent, decisionsApi, hydrateDeciding } from './decideFirst';
-import { Sidebar, Kwant, Channel, Team, memberIdsOf, realAskCount } from './components/Sidebar';
+import { Sidebar, Kwant, Channel, Team, memberIdsOf } from './components/Sidebar';
 import { botDeleteApi, chatAfterBotDelete, dropBotFromTeams, normalizeChannels, normalizeTeams } from './botDelete';
 import { SpaceSettings, SpaceSettingsTab } from './components/SpaceSettings';
 import { OPEN_SPACE_DOCS_EVENT } from './keepFile';
@@ -70,7 +70,7 @@ import type { RoutineFocus } from './components/RoutinesPanel';
 import { failedRoutineToastAction, openFailedRoutine, openRoutineHistory, runAgain } from './routineRunAgain';
 import { InboxNew } from './components/InboxNew';
 import { isReview, type InboxItem } from './api/inbox';
-import { inboxCount as foldedInboxCount } from './doneAway';
+import { needsYouTotal, unreadRows } from './doneAway';
 import { batchItems, inboxNav, loadInbox, openItem, useInbox } from './inboxStore';
 import { LooseEndsPage } from './components/LooseEndsView';
 import { MissionBoardPage } from './components/MissionBoardView';
@@ -107,7 +107,7 @@ import { setBadgeBots, setBadgeEngines, setBadgeProfiles } from './modelBadgeDat
 import { setKnownBots } from './botLooks';
 import { clearMoods, moodOutput, moodTurnEnded, moodTurnStarted, restingUntil, setMoodNeedsYou, setMoodResting } from './kwantMood';
 import { noteSpaceBots } from './avatarLife';
-import { browserTabDoc, createTabSignal, needsYouCount } from './tabSignal';
+import { browserTabDoc, createTabSignal } from './tabSignal';
 import { recentWork, teamMembersLeadFirst, type ChatHome } from './botHome';
 import { approvalsDiffers } from './components/Sidebar';
 import { botStatuses, busyLines } from './botStatus';
@@ -811,14 +811,19 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const factsWaiting = proposedFacts.facts.length;
   // A task to open on the board once it shows (from a lesson on a bot's Memory tab).
   const [pendingTaskId, setPendingTaskId] = useState<string | null>(null);
-  const [awayCount, setAwayCount] = useState(0);
+  // Unseen counts from the Inbox's first load (older servers); the Needs you number no longer reads them.
+  const [, setAwayCount] = useState(0);
   // 0.9.0 V1: the Inbox store (GET /api/inbox, or /api/away before the server has it).
   const inboxState = useInbox();
-  // 30z: a routine run folded into its review item counts once (doneAway.inboxCount).
-  const inboxCount = useMemo(() => foldedInboxCount(inboxState.data, { unseen: { total: awayCount } }, prepushWaiting + factsWaiting), [inboxState.data, awayCount, prepushWaiting, factsWaiting]);
   const reviewItems: InboxItem[] = inboxState.data ? [...inboxState.data.items, ...batchItems(inboxState.data)].filter(isReview) : [];
   // "Needs you" nudges (attention.ts): what waits on the person, the pill, and the "Show nudges" setting.
   const [awayWaiting, setAwayWaiting] = useState(0);
+  // needs-you-one-count R1: the one Needs you number (sidebar pill, phone tab, title, app badge), the same as the
+  // page's "N waiting on you": counts.needs_you, else the Needs you rows, plus proposed facts. Never counts.badge,
+  // which also counts the review backlog. With no Inbox list at all, what /api/away says waits.
+  const inboxCount = useMemo(() => needsYouTotal(inboxState.data, factsWaiting, awayWaiting + prepushWaiting), [inboxState.data, factsWaiting, awayWaiting, prepushWaiting]);
+  // R2: the New tab counts unread rows only.
+  const inboxUnread = useMemo(() => unreadRows(inboxState.data), [inboxState.data]);
   /** What waits on you right now (approvals, questions), for the phone Chats tab's Needs you. */
   const [awayList, setAwayItems] = useState<AwayItem[]>([]);
   /** H5: unseen failed and finished items (ranks 2 and 3), and whether the first fetch has landed. */
@@ -4445,9 +4450,9 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     return () => clearInterval(t);
   }, [kwants, profiles]);
   const tabSignal = useMemo(() => createTabSignal(browserTabDoc()), []);
-  // The title counts what /api/away says waits (questions + approvals) or Pixel's bot count, whichever is
-  // higher (browser steps are only in the latter); "Show nudges" off keeps the plain title.
-  const tabNeedsYou = nudgesOn ? Math.max(needsYouCount(botStatus, pendingApprovals.length, factsWaiting), awayWaiting + factsWaiting) : 0;
+  // needs-you-one-count R1: the title says the one Needs you number (the sidebar pill's); "Show nudges" off keeps
+  // the plain title.
+  const tabNeedsYou = nudgesOn ? inboxCount : 0;
   const anyRunning = Object.values(turns).some((t) => t.state === 'running');
   useEffect(() => {
     tabSignal.setNeedsYou(tabNeedsYou);
@@ -4460,14 +4465,14 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   }, [tabSignal, tabNeedsYou]);
   // While something waits the "!" favicon wins over the working dot; the app icon badge always shows the count.
   const nudgeIcon = useMemo(() => createNudgeIcon(browserIconDoc()), []);
-  const markIcon = nudgesOn && awayWaiting > 0;
+  const markIcon = nudgesOn && inboxCount > 0;
   useEffect(() => {
     void nudgeIcon.set(markIcon);
     void tabSignal.setWorking(anyRunning && !markIcon);
   }, [nudgeIcon, tabSignal, anyRunning, markIcon]);
   useEffect(() => {
-    setAppBadgeCount(awayWaiting);
-  }, [awayWaiting]);
+    setAppBadgeCount(inboxCount);
+  }, [inboxCount]);
   useEffect(() => {
     const on = (e: Event) => setNudgesOn(Boolean((e as CustomEvent<boolean>).detail));
     window.addEventListener(NUDGES_SETTING_EVENT, on);
@@ -5250,9 +5255,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       addImap={looseAddImap > 0}
     />
   );
-  // One rule for amber everywhere (sidebar pill, phone badge, Inbox page count): a rank 1–2 ask waits
-  const inboxAsk = realAskCount(attention) > 0;
-  const inbox = <InboxPage tab={inboxTab} onTab={setInboxTab} count={inboxCount} ask={inboxAsk} onBack={backToList} newPage={away} loosePage={loose} />;
+  const inbox = <InboxPage tab={inboxTab} onTab={setInboxTab} count={inboxUnread} onBack={backToList} newPage={away} loosePage={loose} />;
   const chat = (
         <ChatView
           spaceId={space.id}
@@ -5563,8 +5566,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const phoneTabs: Array<PhoneTabItem<PhoneTab>> = [
     { id: 'chats', label: 'Chats', icon: <MessageSquare size={20} aria-hidden="true" /> },
     { id: 'bots', label: 'Bots', icon: <Users size={20} aria-hidden="true" /> },
-    // The one count on the phone (D3): what Inbox counted. Amber only when something really asks (31c).
-    { id: 'needs', label: NEEDS_YOU_LABEL, icon: <Hand size={20} aria-hidden="true" />, badge: inboxCount, badgeTone: inboxAsk ? 'amber' : 'neutral', badgeNoun: inboxAsk ? undefined : 'new' },
+    // needs-you-one-count R1: the one Needs you number, amber when above 0, no badge at 0.
+    { id: 'needs', label: NEEDS_YOU_LABEL, icon: <Hand size={20} aria-hidden="true" />, badge: inboxCount, badgeTone: 'amber', badgeNoun: 'waiting on you' },
     {
       id: 'pinned',
       label: 'Pinned',

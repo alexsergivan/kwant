@@ -18,7 +18,11 @@ export const DONE_GROUPS: InboxGroup[] = ['to_review', 'finished'];
 
 /** How long done items stay (part B keeps them 7 days, seen or not); the footer says so. */
 export const DONE_DAYS = 7;
-export const DONE_FOOTER = `Done items stay here for ${DONE_DAYS} days.`;
+/** R3: review items are listed for 14 days after they finished, then fold into the Older row. */
+export const REVIEW_DAYS = 14;
+export const DONE_FOOTER = `Finished work stays here for ${DONE_DAYS} days. Results to check stay for ${REVIEW_DAYS}, then move to Older.`;
+/** A server without the 14-day window (no `counts.to_review_older`) keeps review items until checked. */
+export const DONE_FOOTER_OLD = `Done items stay here for ${DONE_DAYS} days.`;
 export const DONE_EMPTY = `Nothing finished in the last ${DONE_DAYS} days.`;
 
 /** Part B's `unread`: true only when the server says so. */
@@ -35,7 +39,13 @@ export const isUnread = (i: Pick<InboxItem, 'unread'>): boolean => i.unread === 
  * Null when the server is older than part B (no item carries `unread` and the window starts at the last
  * visit); the caller keeps today's window line then.
  */
-export function unreadLine(r: Pick<InboxResponse, 'items' | 'since' | 'last_seen'>, now: number = Date.now(), extraNeeds = 0): string | null {
+export function unreadLine(
+  r: Pick<InboxResponse, 'items' | 'since' | 'last_seen'>,
+  now: number = Date.now(),
+  extraNeeds = 0,
+  /** needs-you-one-count: the one Needs you number (`needsYouTotal`), so this line and the sidebar pill agree. */
+  waitingTotal?: number,
+): string | null {
   const flagged = r.items.some((i) => typeof i.unread === 'boolean');
   const since = Date.parse(r.since);
   const seen = Date.parse(r.last_seen ?? '');
@@ -46,7 +56,7 @@ export function unreadLine(r: Pick<InboxResponse, 'items' | 'since' | 'last_seen
   const n = [...needs, ...done].filter(isUnread).length;
   const ago = r.last_seen ? relativeTime(r.last_seen, now) : '';
   if (n) return ago ? `${n} new since you last looked, ${ago}` : `${n} new`;
-  const waiting = needs.length + Math.max(0, extraNeeds);
+  const waiting = waitingTotal ?? needs.length + Math.max(0, extraNeeds);
   // No "<ago>" here: the full line would be cut off in the 392 px queue column (and at 390 px).
   if (waiting) return `${waiting} waiting on you · nothing new since you looked`;
   return ago ? `Nothing new since you last looked, ${ago}` : 'Nothing new';
@@ -164,6 +174,47 @@ export function inboxCount(inbox: Pick<InboxResponse, 'items' | 'counts'> | null
   const s = sectionItems(inbox);
   const folded = [...Object.values(s.runFor), ...Object.values(s.handoffFor)].filter((r) => r.unread).length;
   return Math.max(0, badge - folded);
+}
+
+/**
+ * needs-you-one-count R1: the one Needs you number. The sidebar pill, the phone tab badge, the title and app
+ * badge, and the page's "N waiting on you" all show it. It counts only what the person alone can do: the
+ * server's `counts.needs_you` when it sends one, else the Needs you rows (`sectionItems(...).needs`), plus
+ * `extraNeeds` (rows the client adds: shared facts a bot proposed). Never `counts.badge`, which also counts
+ * the review backlog. `fallback` is for a server with no Inbox list at all (what /api/away says waits).
+ */
+export function needsYouTotal(inbox: Pick<InboxResponse, 'items' | 'counts'> | null | undefined, extraNeeds = 0, fallback = 0): number {
+  const extra = Math.max(0, extraNeeds);
+  const n = inbox?.counts?.needs_you;
+  if (typeof n === 'number' && Number.isFinite(n)) return Math.max(0, n) + extra;
+  if (!inbox?.items) return Math.max(0, fallback) + extra;
+  return sectionItems(inbox).needs.length + extra;
+}
+
+/** R2: the New tab's count, the unread rows only (a folded routine run or hand-off counts once). */
+export function unreadRows(inbox: Pick<InboxResponse, 'items'> | null | undefined): number {
+  if (!inbox?.items?.length) return 0;
+  const { needs, done } = sectionItems(inbox);
+  return [...needs, ...done].filter(isUnread).length;
+}
+
+/** R3: how many review items are over 14 days old (the Older row). 0 on older servers. */
+export function olderCount(inbox: Pick<InboxResponse, 'counts'> | null | undefined): number {
+  const n = inbox?.counts?.to_review_older;
+  return typeof n === 'number' && Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 0;
+}
+
+/**
+ * R4 (Mira's design): the meta line of a failed hand-off a later run finished. "Failed at 4:48 PM. A later try
+ * finished at 7:02 PM.", or without both times "Failed at first. A later try finished." Null when the item
+ * has no `worked_later`.
+ */
+export function workedLaterLine(i: Pick<InboxItem, 'timestamp' | 'worked_later'>, now: number = Date.now()): string | null {
+  const w = i.worked_later;
+  if (!w || typeof w !== 'object') return null;
+  const failed = localClock(i.timestamp, now);
+  const later = w.at ? localClock(w.at, now) : null;
+  return failed && later ? `Failed at ${failed}. A later try finished at ${later}.` : 'Failed at first. A later try finished.';
 }
 
 /** The row's first line before the bot's name: "Routine" for a routine's work, else nothing. */

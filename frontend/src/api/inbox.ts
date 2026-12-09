@@ -186,6 +186,13 @@ export interface TeamMember {
  */
 export interface DoneFields {
   unread?: boolean;
+  /** needs-you-one-count R3: a review item over 14 days old, listed only by `?older=1`. */
+  older?: boolean;
+  /**
+   * R4: a failed hand-off a later run finished, moved to Finished: when, and where to open it.
+   * Absent on older servers.
+   */
+  worked_later?: { at?: string; kind?: string; id?: string; title?: string; link?: { thread_id?: string | null; channel_id?: string | null; direct_kwant_id?: string | null } } | null;
   result_message_id?: string | null;
   result_conversation_id?: string | null;
   result_thread_id?: string | null;
@@ -245,6 +252,13 @@ export interface InboxCounts {
   finished: number;
   /** Today's unseen.total + open review items; the Low-risk card counts 1. Absent on older servers. */
   badge?: number;
+  /**
+   * needs-you-one-count R1: what only the person can do (the Needs you rows). The sidebar pill, phone tab
+   * and title show it. Absent on older servers: the client counts the Needs you rows instead, never `badge`.
+   */
+  needs_you?: number;
+  /** R3: review items over 14 days old, left out of `items`; listed by `?older=1`. Absent on older servers. */
+  to_review_older?: number;
 }
 
 export interface InboxResponse {
@@ -363,6 +377,8 @@ const enc = encodeURIComponent;
 
 export const inboxApi = {
   get: (since?: string) => call<InboxResponse>('GET', `/api/inbox${since ? `?since=${enc(since)}` : ''}`),
+  /** R3: the review items over 14 days old (the Older row's list). */
+  older: () => call<InboxResponse>('GET', '/api/inbox?older=1'),
   /** Approve. Approve all always sends verdict_id; a 409 `stale` throws InboxError with `.stale` and `.paths`. */
   verify: (taskId: string, verdictId?: string | null) =>
     call<unknown>('POST', `/api/tasks/${enc(taskId)}/verify`, verdictId ? { verdict_id: verdictId } : {}),

@@ -29,7 +29,7 @@ import { ModernApprovalCard } from './ModernApprovalCard';
 import { ReviewDone, VERDICT_STYLE } from './ReviewItemStub';
 import { ReviewItemView } from './ReviewItemView';
 import { type DoneApi, type DoneDetailData, type MessageTarget, DoneChipsAndCheck, DoneItemView, DoneSections, defaultDoneApi, useDoneDetail } from './DoneDetail';
-import { DONE_EMPTY, DONE_FOOTER, changedState, doneTitle, foldedLine, isDoneGroup, isRoutineItem, isUnread, metaLine, rowKicker, sectionItems, teamSize, unreadLine } from '../doneAway';
+import { DONE_EMPTY, DONE_FOOTER, DONE_FOOTER_OLD, changedState, needsYouTotal, olderCount, workedLaterLine, doneTitle, foldedLine, isDoneGroup, isRoutineItem, isUnread, metaLine, rowKicker, sectionItems, teamSize, unreadLine } from '../doneAway';
 import { knownChecked, listsCriteria } from '../doneCheck';
 import { CheckMarker, DoneCheck } from './DoneCheck';
 import { usePhoneLayout } from '../usePhoneLayout';
@@ -47,6 +47,10 @@ import {
   checkAgain,
   clearBatch,
   loadInbox,
+  loadOlder,
+  refreshInbox,
+  showMoreOlder,
+  toggleOlder,
   nextAfter,
   resolvePending,
   select,
@@ -62,6 +66,7 @@ import {
 import { localClock } from '../clock';
 import { runAgain, runAgainId } from '../routineRunAgain';
 import { fixLabel } from '../toolFailures';
+import { OlderResults } from './OlderResults';
 import { type DeskChatLink, type DeskItem, DeskNeedsRow, openDeskItems, useDeskAnswers, useDeskItems, withoutDeskItems } from './results/PocketDesk';
 
 export const WIDE_QUERY = '(min-width: 1024px)';
@@ -335,7 +340,7 @@ const AnyRow: React.FC<RowProps> = ({ item: raw, selected, focusable, wide, busy
   const item: InboxItem = toolsFix && (raw as AwayItem).fix_in !== 'tools' ? ({ ...raw, fix_in: 'tools', tools_server: toolsFix.server, tools_server_id: toolsFix.serverId } as InboxItem) : raw;
   const stopped = isReview(item) ? null : stoppedAction(item as AwayItem);
   const runId = isReview(item) || !onRunAgain ? null : runAgainId(item as AwayItem);
-  const handOffTask = isReview(item) || !onRetryTask ? null : handOffRetryTask(item as AwayItem);
+  const handOffTask = isReview(item) || !onRetryTask || (isDoneGroup(item.group) && item.worked_later) ? null : handOffRetryTask(item as AwayItem);
   const sentAgain = !!retried && 'sent' in retried;
   const retryError = retried && 'error' in retried ? retried.error : null;
   // A 409 or 404 can only repeat itself, so the row keeps the line and drops the button.
@@ -357,6 +362,8 @@ const AnyRow: React.FC<RowProps> = ({ item: raw, selected, focusable, wide, busy
   // m8: which job a teammate's question belongs to, "for Compare three caterers · Planner"
   const job = questionJob(item);
   const wall = wallNext(item);
+  // needs-you-one-count R4: a failed hand-off a later run finished reads "Worked later", calm, no Retry.
+  const worked = isDoneGroup(item.group) ? workedLaterLine(item) : null;
   // Mira's design check fix 3: only the tapped wall button shows it is working; both stay disabled.
   const [wallTap, setWallTap] = useState<'approve' | 'hide' | null>(null);
   const wallBusy = busy === item.id ? wallTap : null;
@@ -407,7 +414,15 @@ const AnyRow: React.FC<RowProps> = ({ item: raw, selected, focusable, wide, busy
             </span>
           )}
           <span className="block mt-1 text-meta">
-            {review && (doneSummary || check) ? (
+            {worked ? (
+              <span className="block" data-worked-later>
+                <span className="inline-flex items-center gap-1 font-medium text-ok">
+                  <CheckCircle2 size={13} aria-hidden="true" />
+                  Worked later
+                </span>
+                <span className="block text-muted max-md:line-clamp-2 md:truncate">{worked}</span>
+              </span>
+            ) : review && (doneSummary || check) ? (
               <span className="block text-zinc-400 max-md:line-clamp-2 md:truncate" data-done-summary>
                 {check ? <CheckMarker state={check.state} summary={doneSummary || item.summary || null} /> : doneSummary}
               </span>
@@ -1016,7 +1031,9 @@ export const InboxNew: React.FC<InboxNewProps> = ({
   const folded = new Set([...Object.values(sections?.runFor ?? {}), ...Object.values(sections?.handoffFor ?? {})].map((r) => r.id));
   const selectable = data ? [...data.items.filter((i) => opensInPane(i) && !folded.has(i.id)).map((i) => i.id), ...(showBatch ? ['batch'] : [])] : [];
   const selItem =
-    selectedId && selectedId !== 'batch' ? (data?.items.find((i) => i.id === selectedId) ?? bItems.find((i) => i.id === selectedId) ?? null) : null;
+    selectedId && selectedId !== 'batch'
+      ? (data?.items.find((i) => i.id === selectedId) ?? bItems.find((i) => i.id === selectedId) ?? st.older.items?.find((i) => i.id === selectedId) ?? null)
+      : null;
   const selValid = selectedId === 'batch' ? showBatch || !!st.batch : !!selItem && opensInPane(selItem);
 
   // Desktop: something is always open. The first item (in queue order) on load, the next one after.
@@ -1177,7 +1194,11 @@ export const InboxNew: React.FC<InboxNewProps> = ({
 
   const firstRow = sections ? [...sections.needs, ...sections.done][0]?.id : undefined;
   const firstFocusable = selectable.includes(selectedId ?? '') ? selectedId : (firstRow ?? (showBatch ? 'batch' : null));
-  const empty = !!data && data.items.length === 0 && !showBatch && desk.length === 0;
+  // R3: review items over 14 days old (the Older row at the end of Done).
+  const older = olderCount(data);
+  const empty = !!data && data.items.length === 0 && !showBatch && desk.length === 0 && older === 0;
+  // R1: the one Needs you number, the same as the sidebar pill and the phone tab (`needsYouTotal`).
+  const waitingTotal = inbox ? needsYouTotal(inbox, extraNeeds) : undefined;
   const header = (
     <div className={`h-14 shrink-0 border-b border-zinc-800/80 ${onBack && !wide ? 'px-2' : 'px-4'} flex items-center justify-between gap-3 select-none`}>
       {onBack && !wide && (
@@ -1188,11 +1209,11 @@ export const InboxNew: React.FC<InboxNewProps> = ({
       <div className="min-w-0 flex-1">
         {/* #1804: one name per place, the sidebar's "Needs you" */}
         <h2 className="text-ui font-semibold text-zinc-100 truncate">Needs you</h2>
-        <p className="text-meta text-zinc-400 truncate mt-0.5">{data ? (unreadLine(data, now, desk.length) ?? windowLabel(data.since, now)) : 'What your bots need, finished and failed'}</p>
+        <p className="text-meta text-zinc-400 truncate mt-0.5">{data ? (unreadLine(data, now, desk.length + extraNeeds, waitingTotal) ?? windowLabel(data.since, now)) : 'What your bots need, finished and failed'}</p>
       </div>
       <button
         type="button"
-        onClick={() => void loadInbox()}
+        onClick={() => void refreshInbox()}
         disabled={loading}
         className="kw-focus inline-flex items-center gap-1.5 px-2.5 py-1 min-h-[32px] rounded-lg text-meta text-zinc-300 border border-zinc-700/60 hover:bg-zinc-800 disabled:opacity-60"
       >
@@ -1302,9 +1323,12 @@ export const InboxNew: React.FC<InboxNewProps> = ({
                   ) : (
                     <p className="px-1 text-meta text-zinc-400">{sec.empty}</p>
                   )}
-                  {key === 'done' && count > 0 && (
+                  {key === 'done' && (
+                    <OlderResults count={older} older={st.older} onToggle={toggleOlder} onRetry={() => void loadOlder()} onMore={showMoreOlder} row={row} />
+                  )}
+                  {key === 'done' && (count > 0 || older > 0) && (
                     <p className="mt-3 px-1 text-meta text-zinc-400" data-done-footer>
-                      {DONE_FOOTER}
+                      {typeof data.counts.to_review_older === 'number' ? DONE_FOOTER : DONE_FOOTER_OLD}
                     </p>
                   )}
                 </div>

@@ -127,9 +127,11 @@ test('the top rows are Search, Needs you, Pinned and All pages, nothing else, in
   assert.doesNotMatch(ui.sidebar({ ...base, onOpenParallel: undefined, missionBoard: false }), /Parallel Universe|>All pages</, 'no row without the page, no empty All pages');
 });
 
-test('the Needs you row keeps the unseen count and marks the open page', () => {
-  assert.match(ui.sidebar({ ...base, inboxCount: 4 }), />4<span class="sr-only"> new<\/span>/);
-  assert.doesNotMatch(ui.sidebar({ ...base, inboxCount: 0 }), /sr-only"> new/);
+test('the Needs you row keeps the waiting count and marks the open page', () => {
+  // needs-you-one-count R1: the count is what waits on you, said in the row's label
+  assert.match(ui.sidebar({ ...base, inboxCount: 4 }), /aria-label="Needs you, 4 waiting on you"/);
+  assert.match(ui.sidebar({ ...base, inboxCount: 4 }), /data-inbox-pill="ask"[^>]*>4</);
+  assert.doesNotMatch(ui.sidebar({ ...base, inboxCount: 0 }), /data-inbox-pill|waiting on you/);
   assert.match(ui.sidebar({ ...base, inboxActive: true }), /aria-current="page"[^>]*data-needs-you-row/);
 });
 
@@ -242,7 +244,9 @@ test('Inbox has New and Loose ends tabs, with the badge on New', () => {
   assert.match(html, /role="tablist" aria-label="Needs you"/);
   assert.match(html, /data-inbox-tab="new"/);
   assert.match(html, /data-inbox-tab="loose"/);
-  assert.match(html, />3<span class="sr-only"> new<\/span>/);
+  // needs-you-one-count R2: New counts unread rows, said in the tab's label
+  assert.match(html, /aria-label="New, 3 unread"/);
+  assert.match(html, /data-new-count[^>]*>3</);
   assert.match(html, /NEW-PAGE/);
   assert.doesNotMatch(html, /LOOSE-PAGE/);
   const loose = ui.inbox({ tab: 'loose', onTab: noop, newPage: 'NEW-PAGE', loosePage: 'LOOSE-PAGE' });

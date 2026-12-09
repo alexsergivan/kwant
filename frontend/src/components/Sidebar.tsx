@@ -470,7 +470,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
       ] as const)
     : [];
   const directBots = chatsTab && attention ? directIds(kwants, new Set(attention.filter((a) => a.rank < 7).map((a) => a.kwant.id))) : directBotsOld;
-  const inboxAsk = realAskCount(attention) > 0;
   const waitingNames = chatsTab ? (attention ? byRank(1).map((a) => a.kwant) : needsRows.map((r) => kwants.find((k) => k.id === r.kwant_id)!).filter(Boolean)) : [];
   // new-look-shell B1: no pinned copies. A bot's own row in Bots carries its attention line (ranks 1–4: what it
   // asks, what broke, what waits for review, what finished) and opens where that happened, as the copy did.
@@ -1264,14 +1263,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
             onClick={onOpenInbox}
             aria-current={inboxActive ? 'page' : undefined}
             className={navRow(inboxActive)}
+            aria-label={inboxCount > 0 ? `${NEEDS_YOU_LABEL}, ${inboxCount} waiting on you` : undefined}
             data-needs-you-row
           >
-            <Hand size={15} className={inboxActive ? 'text-sky-400' : inboxAsk && inboxCount > 0 ? 'text-warn' : 'text-zinc-500'} aria-hidden="true" />
+            <Hand size={15} className={inboxActive ? 'text-sky-400' : inboxCount > 0 ? 'text-warn' : 'text-zinc-500'} aria-hidden="true" />
             <span className="truncate flex-1">{NEEDS_YOU_LABEL}</span>
+            {/* needs-you-one-count R1: the one Needs you number, always amber when shown, nothing at 0. */}
             {inboxCount > 0 && (
-              <span data-inbox-pill={inboxAsk ? 'ask' : 'calm'} className={`shrink-0 min-w-[18px] px-1.5 py-px rounded-full ${inboxPillClass(inboxAsk)} text-meta font-semibold text-center tabular-nums`}>
+              <span data-inbox-pill="ask" aria-hidden="true" className={`shrink-0 min-w-[18px] px-1.5 py-px rounded-full ${inboxPillClass(true)} text-meta font-semibold text-center tabular-nums`}>
                 {badgeText(inboxCount)}
-                <span className="sr-only"> new</span>
               </span>
             )}
           </button>
