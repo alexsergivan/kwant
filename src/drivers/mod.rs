@@ -700,10 +700,10 @@ impl TurnInput {
     /// `team` and `tail` stay the same between turns, `date` changes every minute,
     /// `self.continuity` when the bot's notes change and `self.skills` can change every turn.
     pub fn system_prompt_parts(&self, browser: BrowserAccess) -> SystemPromptParts {
-        let mut base = format!(
-            "{}\n\nYou are {}, {}.",
-            self.kwant.persona_prompt, self.kwant.name, self.kwant.title
-        );
+        let mut base = match self.kwant.title.trim() {
+            "" => format!("{}\n\nYou are {}.", self.kwant.persona_prompt, self.kwant.name),
+            title => format!("{}\n\nYou are {}, {title}.", self.kwant.persona_prompt, self.kwant.name),
+        };
         // The browser tools come from kwnt's own tools server, so `Tools` is exactly "kwnt's tools work this turn"
         base.push_str(&identity_block(&self.kwant.name, browser == BrowserAccess::Tools));
         let soul = self.kwant.soul.trim();
@@ -812,9 +812,10 @@ impl TurnInput {
             let list = self
                 .teammates
                 .iter()
-                .map(|t| match crate::router::tags::mention_handle(&t.name) {
-                    h if h == t.name => format!("- @{h} ({})", t.title),
-                    h => format!("- @{h} ({}, {})", t.name, t.title),
+                .map(|t| {
+                    let h = crate::router::tags::mention_handle(&t.name);
+                    let about: Vec<&str> = [(h != t.name).then_some(t.name.as_str()), Some(t.title.trim())].into_iter().flatten().filter(|s| !s.is_empty()).collect();
+                    if about.is_empty() { format!("- @{h}") } else { format!("- @{h} ({})", about.join(", ")) }
                 })
                 .collect::<Vec<_>>()
                 .join("\n");

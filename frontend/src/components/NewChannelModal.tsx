@@ -14,9 +14,12 @@ import {
   pickerOrder,
   routingHint,
   searchBots,
+  slugWhy,
   teamChip,
   toggleTeam,
+  MAX_CHANNEL_NAME,
 } from '../channels';
+import { NameCounter } from './NameCounter';
 
 export interface NewChannelModalProps {
   isOpen: boolean;
@@ -155,9 +158,12 @@ export const NewChannelModal: React.FC<NewChannelModalProps> = ({ isOpen, onClos
               {!edit && (
                 <>
                   <div>
-                    <label htmlFor={nameId} className="mb-1.5 block text-ui font-semibold text-zinc-100">
-                      Name
-                    </label>
+                    <div className="mb-1.5 flex items-baseline justify-between gap-2">
+                      <label htmlFor={nameId} className="block text-ui font-semibold text-zinc-100">
+                        Name
+                      </label>
+                      <NameCounter id={`${nameId}-count`} name={name} />
+                    </div>
                     <div className="relative">
                       <Hash size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-500" aria-hidden />
                       <input
@@ -169,8 +175,9 @@ export const NewChannelModal: React.FC<NewChannelModalProps> = ({ isOpen, onClos
                         onBlur={() => name && setTouched(true)}
                         placeholder="e.g. launch-plan"
                         autoComplete="off"
+                        maxLength={MAX_CHANNEL_NAME}
                         aria-invalid={showNameError}
-                        aria-describedby={showNameError ? `${nameId}-err` : undefined}
+                        aria-describedby={showNameError ? `${nameId}-err` : `${nameId}-count`}
                         className={`${input} pl-8 ${showNameError ? 'border-bad/60' : ''}`}
                       />
                     </div>
@@ -183,6 +190,7 @@ export const NewChannelModal: React.FC<NewChannelModalProps> = ({ isOpen, onClos
                       slug !== name.trim() && (
                         <p className="mt-1 text-meta text-zinc-400">
                           Saved as <span className="font-mono text-accent-ink">#{slug}</span>
+                          {slugWhy(name) && <> ({slugWhy(name)})</>}
                         </p>
                       )
                     )}

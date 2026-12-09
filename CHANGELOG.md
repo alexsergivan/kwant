@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Changed
+- Names and handles: bot, team and channel names are at most 40 characters, and the New bot, New team and New channel forms count as you type. A longer name saved before keeps working until you change it. A bot's @handle is now plain letters and digits, at most 24 characters ("Customer Success & Ops 🚀" is @CustomerSuccessOps), and its old handle still reaches it. The New bot form shows the handle, New channel says why the saved #name differs from what you typed, and a new bot left without a title takes it from its job's first line, or stays untitled, instead of "AI Specialist" (#1806)
+
 ### Fixed
 - Dev mode, BMad Method: the epic, story and plan files the Stories and Story plan steps write now carry BMad's own frontmatter, so BMad's `tickets.py` reads the tree instead of refusing it (#1878)
 

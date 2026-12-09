@@ -6,6 +6,7 @@ import { useKwantMoods } from './AvatarMood';
 import { moodStatus } from '../statusLine';
 import type { HomeChannel } from '../botHome';
 import { channelHomeHint, channelStarters } from '../channels';
+import { mentionHandle } from '../mentionHandle';
 
 const ICONS = [Sparkles, ListChecks];
 
@@ -25,7 +26,7 @@ export const ChannelHome: React.FC<{
   const moods = useKwantMoods(members.map((k) => k.id));
   const stack = members.slice(0, 4);
   const lead = members.find((k) => k.id === leadId);
-  const starters = channelStarters(members.length > 1 ? lead?.name : null, members.length);
+  const starters = channelStarters(members.length > 1 && lead ? mentionHandle(lead.name) : null, members.length);
   const what = (purpose ?? '').trim();
   const face = (size: number, cls: string) => (
     <span className={cls} aria-hidden="true" data-channel-faces={size}>

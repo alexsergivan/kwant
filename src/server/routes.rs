@@ -7,7 +7,7 @@ use crate::db::spaces::SpaceId;
 use crate::db::DbError;
 use crate::drivers::{find_cli_binary, RoutingCandidate, RuntimeEvent, TurnInput};
 use crate::router::{parse_mentions_with_lookup, TagMention, TeamDecision};
-use crate::router::tags::{answers_to, mention_handle};
+use crate::router::tags::{answers_to, mention_tags, shared_handle};
 use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
@@ -106,8 +106,11 @@ pub async fn list_kwants(
 }
 
 /// Trims the name and collapses runs of whitespace inside it to one space; rejects an empty name,
-/// an `@`, and a name whose @handle ([`mention_handle`]) another kwant in the space already
+/// an `@`, and a name whose @handle ([`mention_handle`](crate::router::tags::mention_handle)) another kwant in the space already
 /// answers to ("Shop helper" next to "ShopHelper"). Other spaces may use the same name.
+/// The length and handle checks apply on create and when a rename changes the name, so a bot
+/// saved before names-and-handles with a longer name, or a handle that now matches another's,
+/// can still be edited.
 #[allow(clippy::result_large_err)]
 async fn validate_kwant_name(
     state: &AppState,
@@ -127,15 +130,30 @@ async fn validate_kwant_name(
     if others().any(|k| k.name.eq_ignore_ascii_case(name)) {
         return Err(api_error(StatusCode::CONFLICT, format!("a bot called {name} already exists in this space")));
     }
-    let handle = mention_handle(name);
-    if others().any(|k| mention_handle(&k.name).eq_ignore_ascii_case(&handle)) {
+    if own_id.is_some_and(|id| kwants.iter().any(|k| k.id == id && k.name == *name)) {
+        return Ok(());
+    }
+    name_fits("bot", name)?;
+    if let Some(handle) = others().find_map(|k| shared_handle(name, &k.name)) {
         return Err(api_error(StatusCode::CONFLICT, format!("another bot in this space already answers to @{handle}")));
     }
     Ok(())
 }
 
-/// Trims the name; 400 when it's empty and 409 when another team in the space has it, in any
-/// case (a name-derived folder would clash on a Mac). Other spaces may use the same name.
+/// 400 when `name` is over [`MAX_NAME_CHARS`](crate::db::models::MAX_NAME_CHARS): "a bot name is
+/// at most 40 characters".
+#[allow(clippy::result_large_err)]
+fn name_fits(what: &str, name: &str) -> Result<(), Response> {
+    let max = crate::db::models::MAX_NAME_CHARS;
+    if name.chars().count() > max {
+        return Err(api_error(StatusCode::BAD_REQUEST, format!("a {what} name is at most {max} characters")));
+    }
+    Ok(())
+}
+
+/// Trims the name; 400 when it's empty or, on create or a rename that changes it, over
+/// [`MAX_NAME_CHARS`](crate::db::models::MAX_NAME_CHARS), and 409 when another team in the space
+/// has it, in any case (a name-derived folder would clash on a Mac). Other spaces may use the same name.
 #[allow(clippy::result_large_err)]
 async fn check_team_name(
     state: &AppState,
@@ -150,6 +168,10 @@ async fn check_team_name(
     let teams = state.db.list_teams(space).await.map_err(|e| db_error(&e, ""))?;
     if teams.iter().any(|t| Some(t.id.as_str()) != own_id && t.name.eq_ignore_ascii_case(name)) {
         return Err(api_error(StatusCode::CONFLICT, team_clash(name)));
+    }
+    // A longer name saved before the limit keeps working until it is changed
+    if !own_id.is_some_and(|id| teams.iter().any(|t| t.id == id && t.name == *name)) {
+        name_fits("team", name)?;
     }
     Ok(())
 }
@@ -503,6 +525,7 @@ pub async fn create_channel(
     if payload.name.is_empty() {
         return Err(api_error(StatusCode::BAD_REQUEST, "a channel needs a name"));
     }
+    name_fits("channel", &payload.name)?;
     if !crate::db::models::ROUTING_MODES.contains(&payload.routing_mode.as_str()) {
         return Err(api_error(StatusCode::BAD_REQUEST, "routing_mode must be \"auto\" or \"lead\""));
     }
@@ -1968,8 +1991,10 @@ pub fn repeat_key(task: &str, name: &str) -> String {
 
 /// Whether `line` @mentions `name` (case-insensitive, whole name).
 fn mentions(line: &str, name: &str) -> bool {
-    let (line, at) = (line.to_lowercase(), format!("@{}", mention_handle(name).to_lowercase()));
-    line.match_indices(&at).any(|(i, _)| !line[i + at.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+    let line = line.to_lowercase();
+    mention_tags(name)
+        .iter()
+        .any(|at| line.match_indices(at.as_str()).any(|(i, _)| !line[i + at.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_')))
 }
 
 /// Whether the teammate's last [`FAILURE_STREAK_LEN`] delegations of this request (oldest first)
@@ -1984,8 +2009,8 @@ fn failure_streak<'a>(this_request: impl DoubleEndedIterator<Item = &'a crate::d
 /// the board (Oleks, 2026-10-29: four cards all named after his message). `None` when the line
 /// says nothing past the mention, or when it @mentions others too (the same words for each).
 pub fn handoff_title(text: &str, name: &str) -> Option<String> {
-    let mention = format!("@{}", mention_handle(name).to_lowercase());
-    let line = text.lines().find(|l| l.to_lowercase().contains(&mention))?;
+    let tags = mention_tags(name);
+    let (line, mention) = text.lines().find_map(|l| tags.iter().find(|t| l.to_lowercase().contains(t.as_str())).map(|t| (l, t)))?;
     if line.match_indices('@').filter(|&(i, _)| line[i + 1..].starts_with(char::is_alphanumeric)).count() > 1 {
         return None;
     }
@@ -1994,7 +2019,7 @@ pub fn handoff_title(text: &str, name: &str) -> Option<String> {
     if lower.len() != line.len() {
         return None;
     }
-    let rest = &line[lower.find(&mention)? + mention.len()..];
+    let rest = &line[lower.find(mention.as_str())? + mention.len()..];
     // A '`' right after the name closes the inline code it was mentioned in ("`@QA` please …")
     let rest = rest.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, ',' | ':' | '-' | '–' | '—' | '*' | '_' | '.' | '`'));
     let end = rest
@@ -2019,7 +2044,7 @@ pub fn handoff_title(text: &str, name: &str) -> Option<String> {
 /// (and a board card) each, so every piece is reviewed and verified on its own; one line, or a
 /// line naming several teammates, leaves the whole message as one task, as before.
 pub fn handoff_lines(text: &str, name: &str) -> Vec<String> {
-    let tag = format!("@{}", mention_handle(name).to_lowercase());
+    let tags = mention_tags(name);
     let mut fenced = false;
     let mut out: Vec<String> = Vec::new();
     for line in text.lines() {
@@ -2029,7 +2054,9 @@ pub fn handoff_lines(text: &str, name: &str) -> Vec<String> {
             continue;
         }
         let lower = trimmed.to_lowercase();
-        let names_it = lower.match_indices(&tag).any(|(i, _)| !lower[i + tag.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_'));
+        let names_it = tags
+            .iter()
+            .any(|tag| lower.match_indices(tag.as_str()).any(|(i, _)| !lower[i + tag.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_')));
         let mentions = trimmed.match_indices('@').filter(|&(i, _)| trimmed[i + 1..].starts_with(char::is_alphanumeric)).count();
         if !fenced && names_it && mentions == 1 && !out.iter().any(|l| l == trimmed) {
             out.push(trimmed.to_string());
@@ -2040,8 +2067,8 @@ pub fn handoff_lines(text: &str, name: &str) -> Vec<String> {
 
 /// The first line of `text` that @mentions `name`, without its list marker, for a relayed task's title.
 fn mention_line(text: &str, name: &str) -> Option<String> {
-    let tag = format!("@{}", mention_handle(name).to_lowercase());
-    text.lines().find(|l| l.to_lowercase().contains(&tag)).map(|l| {
+    let tags = mention_tags(name);
+    text.lines().find(|l| tags.iter().any(|t| l.to_lowercase().contains(t.as_str()))).map(|l| {
         l.trim().trim_start_matches(['-', '*', '•', '>', ' ']).replace(['*', '`'], "").trim().to_string()
     })
 }

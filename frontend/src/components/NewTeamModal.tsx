@@ -8,6 +8,8 @@ import { playSfx } from '../audio/chiptune';
 import { ReadyTeamsTiles, SuggestMembersButton } from './ReadyTeamsEntry';
 import { TeamNeedBox } from './TeamNeedBox';
 import { useEscapeLayer } from '../escape';
+import { MAX_NAME_CHARS } from '../names';
+import { NameCounter } from './NameCounter';
 
 export interface NewTeamModalProps {
   isOpen: boolean;
@@ -268,12 +270,18 @@ export const NewTeamModal: React.FC<NewTeamModalProps> = ({
         <form onSubmit={handleSubmit} className="space-y-4">
           {/* Team Name */}
           <div>
-            <label className="block text-meta font-medium text-zinc-400 mb-1">
-              Team Name
-            </label>
+            <div className="flex items-baseline justify-between gap-2 mb-1">
+              <label htmlFor="team-name" className="block text-meta font-medium text-zinc-400">
+                Team Name
+              </label>
+              <NameCounter id="team-name-count" name={name} />
+            </div>
             <input
+              id="team-name"
               type="text"
               required
+              maxLength={MAX_NAME_CHARS}
+              aria-describedby="team-name-count"
               value={name}
               onChange={handleNameChange}
               placeholder="e.g. core-engineering, qa-squad"

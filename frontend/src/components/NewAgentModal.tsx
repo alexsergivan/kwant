@@ -22,7 +22,9 @@ import { sheetShown } from '../pwa';
 import { BrowserSites, FieldErrorKey, SITE_LIMITS, changedSites, fieldError, sitesOf, sitesSummary } from '../browserSites';
 import { useFocusAfterRender } from '../focusAfterRender';
 import { avatarForJob, hasCustomMoreOptions } from '../newBotForm';
-import { mentionHandle } from '../mentionHandle';
+import { isMentionable, mentionHandle } from '../mentionHandle';
+import { MAX_NAME_CHARS, jobTitle } from '../names';
+import { NameCounter } from './NameCounter';
 
 export type EditTab = 'profile' | 'memory' | 'skills' | 'routines' | 'usage';
 const EDIT_TABS: Array<{ id: EditTab; label: string; Icon: typeof Brain }> = [
@@ -268,6 +270,8 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
 
   if (!isOpen) return null;
 
+  const handle = mentionHandle(name);
+
   const fieldInputId = (field: FieldErrorKey) => `agent-${field.replace(/_/g, '-')}`;
   const listProps = (field: FieldErrorKey, set: (next: string[]) => void) => ({
     inputId: fieldInputId(field),
@@ -296,7 +300,8 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
 
     const err = await onSubmit({
       name: name.trim().split(/\s+/).join(' '),
-      title: title.trim() || 'AI Specialist',
+      // A title the person didn't write comes from the job's first line, else none
+      title: title.trim() || jobTitle(prompt),
       persona_prompt: prompt.trim() || 'You are an intelligent AI specialist ready to collaborate.',
       soul: soul.trim(),
       avatar_sprite: avatar,
@@ -417,7 +422,10 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
 
         <form onSubmit={handleSubmit} className="space-y-4" hidden={!showForm} role={isEdit && kwantId ? 'tabpanel' : undefined} id="agent-panel-profile">
           <div>
-            <label htmlFor="agent-name" className="block text-meta font-medium text-zinc-400 mb-1">Name</label>
+            <div className="flex items-baseline justify-between gap-2 mb-1">
+              <label htmlFor="agent-name" className="block text-meta font-medium text-zinc-400">Name</label>
+              <NameCounter id="agent-name-count" name={name} initial={initial?.name} />
+            </div>
             <div className="flex items-center gap-2">
               <span className="flex-shrink-0" data-name-avatar>
                 <ModernAvatar role={avatar} name={name} size={32} modelBadge={false} />
@@ -426,6 +434,8 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
                 id="agent-name"
                 type="text"
                 required
+                maxLength={MAX_NAME_CHARS}
+                aria-describedby="agent-name-count"
                 autoFocus={!isEdit}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
@@ -453,9 +463,11 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
                 Change
               </button>
             </div>
-            {/\S\s+\S/.test(name.trim()) && (
+            {name.trim() !== '' && (handle !== name.trim() || !isMentionable(handle)) && (
               <p className="mt-1 text-meta text-zinc-400" data-name-handle>
-                Teammates @mention it as @{mentionHandle(name)}.
+                {isMentionable(handle)
+                  ? `Teammates @mention it as @${handle}.`
+                  : 'Add a letter or digit (A–Z, 0–9) so teammates can @mention it.'}
               </p>
             )}
           </div>
@@ -554,7 +566,7 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
                   type="text"
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
-                  placeholder="e.g. Senior Security Auditor"
+                  placeholder={jobTitle(prompt) || 'e.g. Senior Security Auditor'}
                   className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-meta text-zinc-100 placeholder-zinc-600 focus:border-sky-500 focus:outline-none transition-colors"
                 />
               </div>
