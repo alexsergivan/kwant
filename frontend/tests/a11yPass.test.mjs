@@ -133,6 +133,37 @@ test('#1817: the touch-tablet ⋯ opens the bot sheet with Edit and Remove', asy
   }
 });
 
+test('#1817: closing the ⋯ sheet of a removable member puts focus back on that ⋯ (QA a11y-pass F1)', async () => {
+  // A touch tablet: the hover pill is display:none (no boxes), the ⋯ is rendered. jsdom has no layout,
+  // so the boxes are stubbed the way Chromium reports them.
+  const proto = g.window.Element.prototype;
+  const real = proto.getClientRects;
+  proto.getClientRects = function () { return this.closest('[data-bot-row-actions]') ? [] : [{}]; };
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const root = m.createRoot(host);
+  root.render(h(m.Sidebar, sidebarProps()));
+  await settle();
+  try {
+    const more = host.querySelector('button[data-row-more][aria-label="More for Lin"]');
+    assert.ok(more, 'Lin is a removable member of @Ship');
+    assert.equal(host.querySelectorAll('[data-member-opener="t1:k2"]').length, 2, 'the hidden ✕ and the ⋯ share the opener mark');
+    more.focus();
+    more.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await settle();
+    assert.ok(document.querySelector('[role="dialog"]'), 'the sheet opens');
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await settle();
+    assert.equal(document.querySelector('[role="dialog"]'), null, 'the sheet closed');
+    const at = document.activeElement;
+    assert.ok(at === more, `focus is back on "More for Lin", not on the hidden ✕ or <body> (got ${at?.getAttribute?.('aria-label') ?? at?.tagName})`);
+  } finally {
+    proto.getClientRects = real;
+    root.unmount();
+    host.remove();
+  }
+});
+
 test('#1817: Hide/Show members and Team settings use the shared focus ring', () => {
   const host = parse(m.renderToStaticMarkup(h(m.Sidebar, sidebarProps())));
   const toggle = host.querySelector('button[aria-label="Hide @Ship members"], button[aria-label="Show @Ship members"]');
