@@ -1,0 +1,24 @@
+# cargo-nextest settings. CI's rust job runs `scripts/ci_docker_tests.sh rust-tests`, which is
+# `cargo nextest run --profile ci`: tests from every binary run at once, each in its own process,
+# instead of one test binary after another (kwant Lane ln1). Locally, `cargo nextest run` uses the
+# default profile; `cargo test` still works as before.
+# Docs: https://nexte.st/docs/configuration/
+
+[profile.ci]
+# Run everything and report every failure, like `cargo test --no-fail-fast`
+fail-fast = false
+# Never retry: a retry turns a flaky test green and hides it. A flake is re-run by hand
+# (`gh run rerun <run-id> --failed`) and reported.
+retries = 0
+# Print a failing test's output where it fails and again at the end
+failure-output = "immediate-final"
+# Name tests that run past 60 s in the summary (reported only: nothing is stopped)
+final-status-level = "slow"
+
+[profile.ci.junit]
+# target/nextest/ci/junit.xml, per-test times; the rust job uploads it
+path = "junit.xml"
+
+# Tests that must run alone, one at a time, with nothing else from their group at the same time.
+[test-groups]
+serial = { max-threads = 1 }
