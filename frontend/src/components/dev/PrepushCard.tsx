@@ -536,7 +536,7 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
       )}
 
       {!form && phase === 'P3' && (
-        <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-3">
+        <div data-prepush-actions className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-3">
           <p className="flex min-w-0 flex-1 items-start gap-2 text-meta text-zinc-300">
             <Led s="run" className="dv-led-still mt-[5px] shrink-0" />
             <span className="min-w-0">
@@ -554,7 +554,7 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
       {!form && phase === 'P7' && (
         <div className="mt-3 flex flex-col gap-2">
           <p className="text-meta text-zinc-300">{footer(card, bot)}</p>
-          <div className="flex flex-col gap-2 sm:flex-row">
+          <div data-prepush-actions className="flex flex-col gap-2 sm:flex-row">
             {onRetry && (
               <button type="button" className={PLAIN} disabled={busy !== null} onClick={() => void run('retry')}>
                 {busy === 'retry' ? 'Asking…' : 'Run the checks again'}
@@ -575,7 +575,7 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
             <strong className="font-semibold text-warn">{needsYouLead(card, bot)}</strong> {footer(card, bot)}
           </p>
           {(onRetry || onOverride) && (
-            <div className="mt-2.5 flex flex-col gap-2 sm:flex-row">
+            <div data-prepush-actions className="mt-2.5 flex flex-col gap-2 sm:flex-row">
               {onRetry && (
                 <button type="button" className={PRIMARY} style={{ background: 'var(--accent-gradient)' }} disabled={busy !== null} onClick={() => void run('retry')}>
                   {busy === 'retry' ? 'Asking…' : retryLabel}
@@ -626,7 +626,7 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
           <p id={hintId} className="mt-1 text-meta leading-[15px] text-zinc-400">
             Needed, at least {MIN_REASON} characters. This push only; next time the checks run again.
           </p>
-          <div className="mt-2.5 flex flex-col gap-2 sm:flex-row">
+          <div data-prepush-actions className="mt-2.5 flex flex-col gap-2 sm:flex-row">
             <button type="submit" className={AMBER} disabled={!ok || busy !== null}>
               {busy === 'override' ? 'Letting it go…' : 'Push anyway'}
             </button>
