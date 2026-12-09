@@ -14,7 +14,7 @@ const m = await loadBundled(`
   export { default as React } from 'react';
   export { renderToStaticMarkup } from 'react-dom/server.browser';
   export * as store from './src/inboxStore';
-  export { inboxApi, InboxError, inboxBadge, verdictShort, cmpSortKey, INBOX_FIXTURE, INBOX_FIXTURE_EMPTY, FIXTURE_BATCH, FIXTURE_REVIEW_ITEMS } from './src/api/inbox';
+  export { inboxApi, InboxError, inboxBadge, verdictShort, cmpSortKey, INBOX_FIXTURE, INBOX_FIXTURE_EMPTY, FIXTURE_BATCH, FIXTURE_REVIEW_ITEMS, FIXTURE_OLEKS_1054, OLEKS_1054_PATHS } from './src/api/inbox';
   export { attentionRows, attentionRank, PINNED_RANK, rollupLabel } from './src/chatsTab';
   export { InboxNew } from './src/components/InboxNew';
   export { TaskCard } from './src/components/MissionBoardView';
@@ -207,7 +207,7 @@ test('V1-3: denying every held action drops "N held" from the row at once, witho
   assert.equal(rowOf(wide(), FX.heldDenied.id).querySelector('[data-held-count]'), null);
 });
 
-test('V1-4: a stale inline Approve says "changed after its check" once, on the row, not again in the status line', async () => {
+test('V1-4 (approve-clears-itself B): a stale inline Approve is said once, on its row; no status line, no "Failed or stuck"', async () => {
   const data = seed();
   const one = data.items.find((i) => i.kind === 'review' && i.one_tap);
   inboxApi.verify = async () => {
@@ -216,14 +216,112 @@ test('V1-4: a stale inline Approve says "changed after its check" once, on the r
   s.select(null);
   await s.approveOne(one);
   const st = s.inboxStore.get();
-  assert.doesNotMatch(st.notice.text, /changed after its check/);
-  assert.match(st.notice.text, /back in Failed or stuck, and nothing was approved/);
-  s.select(null);
+  assert.equal(st.notice, null, 'no status line repeats it');
   const d = wide();
   const row = rowOf(d, one.id);
+  // An older server (no `rechecking`): the person has to press Check again, so it waits in Needs you.
   assert.equal(row.getAttribute('data-group'), 'failed_or_stuck');
-  assert.match(row.textContent, /README\.md changed after its check/);
-  assert.doesNotMatch(d.querySelector('[data-inbox-status]').textContent, /changed after its check/);
+  assert.ok(row.closest('[data-section="needs"]'));
+  assert.match(row.querySelector('[data-row-stale]').textContent, /^Needs a fresh check$/);
+  assert.doesNotMatch(row.textContent, /Couldn’t approve|README\.md|Failed or stuck/);
+  assert.equal(row.querySelector('[data-check-again]'), null, 'Check again lives in the pane');
+  assert.equal(d.querySelector('[data-inbox-status]').textContent, '');
+});
+
+test('Oleks 10:54: while it is checked again the item stays in Review, out of Needs you, and the screen says it once', async () => {
+  const item = clone(m.FIXTURE_OLEKS_1054);
+  const data = withItems(item);
+  inboxApi.verify = async () => {
+    throw new InboxError(409, 'stale', 'stale', m.OLEKS_1054_PATHS, true);
+  };
+  // The reload after the 409: the server holds it with `rechecking` (part A); the files stay on the local copy.
+  s.inboxSource.get = async () => ({ ...data, items: data.items.map((i) => (i.id === item.id ? { ...i, rechecking: true, one_tap: false, batchable: false } : i)) });
+  await s.approveOne(data.items.find((i) => i.id === item.id));
+  assert.equal(s.inboxStore.get().notice, null);
+  s.select(item.id);
+  const d = wide();
+  const row = rowOf(d, item.id);
+  assert.equal(row.getAttribute('data-group'), 'to_review', 'where the server has it');
+  assert.equal(row.closest('[data-section="needs"]'), null, 'not under Needs you');
+  assert.match(row.querySelector('[data-row-rechecking]').textContent, /^Checking again$/);
+  assert.equal(row.querySelector('[data-check-again]'), null);
+  assert.equal(row.querySelector('[data-inline-approve]'), null);
+  const text = d.body.textContent;
+  // Once, in the pane: no "Couldn’t approve" anywhere, no path dump, nothing says Failed or stuck.
+  // (The fixture's other item, a server error on Rotate the API key, keeps its own "Couldn’t approve".)
+  assert.doesNotMatch(text, /Couldn’t approve.{0,3}Please|Failed or stuck/);
+  assert.equal(text.split('Couldn’t approve').length - 1, 1);
+  assert.equal(text.split('changed after the check').length - 1, 1);
+  assert.equal(text.split('scratch/backtester/round7repro/main.go').length - 1, 0, 'only 2 files by name, then "and 6 more"');
+  assert.match(d.querySelector('[data-changed-files]').textContent, /and 6 more/);
+  assert.equal(d.querySelector('[data-verdict]').getAttribute('data-verdict'), 'rechecking');
+  assert.equal(d.querySelector('[data-approve]'), null, 'no Looks good');
+  assert.match(text, /in Review since/);
+  // A fresh verdict from the server ends it: the item is back to normal with Looks good.
+  const fresh = { ...clone(m.FIXTURE_OLEKS_1054), verdict: { ...m.FIXTURE_OLEKS_1054.verdict, id: 'v-1054-2', result: 'pass', confidence: 'high', line: 'Verifier: pass.' } };
+  s.inboxSource.get = async () => ({ ...data, items: data.items.map((i) => (i.id === item.id ? fresh : i)) });
+  await s.loadInbox();
+  const after = s.inboxStore.get().data.items.find((i) => i.id === item.id);
+  assert.equal(after.stale, null);
+  assert.equal(after.verdict.id, 'v-1054-2');
+});
+
+test('a re-check whose fresh snapshot failed (old verdict id kept, no rechecking) ends "Checking again" on the next load (Juno part A)', async () => {
+  const item = clone(m.FIXTURE_OLEKS_1054);
+  const data = withItems(item);
+  inboxApi.verify = async () => {
+    throw new InboxError(409, 'stale', 'stale', m.OLEKS_1054_PATHS, true);
+  };
+  s.inboxSource.get = async () => ({ ...data, items: data.items.map((i) => (i.id === item.id ? { ...i, rechecking: true } : i)) });
+  await s.approveOne(data.items.find((i) => i.id === item.id));
+  await s.loadInbox();
+  assert.equal(s.inboxStore.get().data.items.find((i) => i.id === item.id).stale.rechecking, true, 'kept while the server says rechecking');
+  // The server released the hold: same verdict id, `rechecking` absent, still in Review.
+  s.inboxSource.get = async () => clone(data);
+  await s.loadInbox();
+  const after = s.inboxStore.get().data.items.find((i) => i.id === item.id);
+  assert.equal(after.verdict.id, item.verdict.id);
+  assert.ok(!after.stale, 'no local copy left');
+  assert.equal(after.group, 'to_review');
+  assert.equal(rowOf(wide(), item.id).querySelector('[data-row-rechecking]'), null);
+});
+
+test('rechecking from the server: no inline Approve on the row and not in Approve all (Rigel QA)', () => {
+  const b = clone(m.FIXTURE_BATCH[0]);
+  const item = { ...clone(m.FIXTURE_OLEKS_1054), one_tap: true, batchable: true, rechecking: true };
+  const data = withItems(item);
+  data.batch = { ids: [...data.batch.ids, item.id], count: data.batch.count + 1 };
+  s.inboxStore.patch({ data });
+  assert.ok(!s.batchItems(data).some((i) => i.id === item.id), 'not in the batch');
+  assert.ok(s.batchItems(data).some((i) => i.id === b.id));
+  const d = wide();
+  assert.equal(rowOf(d, item.id).querySelector('[data-inline-approve]'), null);
+  assert.match(rowOf(d, item.id).querySelector('[data-row-rechecking]').textContent, /Checking again/);
+});
+
+test('Check again that starts no re-check leaves no "Checking again" overlay', async () => {
+  const item = clone(m.FIXTURE_OLEKS_1054);
+  const data = withItems(item);
+  inboxApi.verify = async () => { throw new InboxError(409, 'stale', 'stale', ['scratch/backtester/round7repro/main.go'], false); };
+  await s.approveOne(data.items.find((i) => i.id === item.id));
+  assert.equal(s.inboxStore.get().data.items.find((i) => i.id === item.id).group, 'failed_or_stuck');
+  inboxApi.runChecks = async () => ({ rechecking: false });
+  await s.checkAgain(s.inboxStore.get().data.items.find((i) => i.id === item.id));
+  const now = s.inboxStore.get().data.items.find((i) => i.id === item.id);
+  assert.equal(now.group, 'to_review', 'back to the server’s copy');
+  assert.ok(!now.stale);
+});
+
+test('a superseded 409 from Looks good: no notice, no move, the Inbox reloads', async () => {
+  const item = clone(m.FIXTURE_OLEKS_1054);
+  const data = withItems(item);
+  let loads = 0;
+  s.inboxSource.get = async () => { loads++; return data; };
+  inboxApi.verify = async () => { throw new InboxError(409, 'a newer verdict exists', 'superseded', [], false); };
+  await s.approveOne(data.items.find((i) => i.id === item.id));
+  assert.equal(s.inboxStore.get().notice, null);
+  assert.equal(s.inboxStore.get().data.items.find((i) => i.id === item.id).group, 'to_review');
+  assert.ok(loads >= 1);
 });
 
 test('V1-4: the batch row of an item that came back shows "Came back"', async () => {
