@@ -82,10 +82,11 @@ import { ParallelPage } from './components/ParallelUniverseView';
 import { ConnectionsPage } from './components/ConnectionsView';
 import { IdeaJarView, deleteIdea, dropIdea, emitIdeaUpdated, isIdeaCommand, onIdeaUpdated, useIdeaJarBadge } from './components/ideas';
 import { ideasApi, takeArrivedText } from './ideas';
-import { JarIcon } from './components/JarIcon';
 import { IdeaDropToast, type IdeaDropToastState } from './components/IdeaDropToast';
 import { JAR_DROPPED, JAR_SEND_FAILED, ideaSendOutcome, useJarWobble, wobbleJar } from './ideaShell';
-import { Bot, HelpCircle, Inbox, ListChecks, Loader2, MessageSquare, Settings } from 'lucide-react';
+import { Hand, HelpCircle, ListChecks, Loader2, MessageSquare, MoreHorizontal, Pin, Search, Users } from 'lucide-react';
+import { NewMenu } from './components/NewMenu';
+import { PhoneMore, PhonePinned } from './components/PhoneTabs';
 import { TG_EVENT, TelegramEventDetail, forThisSpace } from './telegram';
 import { approvalAction } from './components/ModernApprovalCard';
 import { ChatApproval, OpenChat, addSettled, keepAllowedOnce, keepDenied, refusedFromRecords, settledByTime, settledFromRecords, withdrawApproval, approvalFromEvent, lateAnswerText, approvalsForChat, approvalsFromAway, awayTitle, syncApprovals, upsertApproval, withoutApproval } from './approvals';
@@ -184,7 +185,7 @@ import { AwayError, AwayItem, affectsAway, awayApi, clearAnswered, handOffRetryT
 import { askAction, asksHere, closedId, markHolds, onlyHeldPush, stripOwnsRetry, onlyLiveApproval, stripHasLiveApproval, isHandOff, dismissKind, dropClosed, loadAskWindow, openTarget as askOpenTarget, resendTarget, retryRoute, switchFor, type AskAction, type Here } from './askHere';
 import { NeedsYouStrip } from './components/NeedsYouStrip';
 import { chainBudgetApi } from './chainBudget';
-import { needsYouRows, attentionRows } from './chatsTab';
+import { needsYouRows, attentionRows, NEEDS_YOU_LABEL } from './chatsTab';
 import { monitorRows, type MonitorRow } from './monitor';
 import { WorkingMonitor } from './components/WorkingMonitor';
 import { Space, eventsUrl, getCurrentSpace, pickInitialChat } from './spaces';
@@ -225,7 +226,7 @@ import { PrepushPointers } from './components/dev/PrepushPointers';
 import { ModernAvatar } from './components/ModernAvatar';
 import { PREPUSH_EVENT, messageNotSent as prepushMessageNotSent, needsYou as prepushNeedsYou, overrideMessage, prepushApi, retryMessage, type PrepushCard as PrepushCardData } from './dev/prepush';
 import { StepReview } from './components/ShowOnce';
-import { GuideHelpButton, GuideLayer, PipNook, PipPerch, closeGuidePanel, guidePanelOpen, usePipPad } from './components/PipHome';
+import { GuideHelpButton, GuideLayer, PipNook, PipPerch, closeGuidePanel, guidePanelOpen, openGuidePanel, usePipPad } from './components/PipHome';
 import { ShowMeLayer } from './components/ShowMe';
 import { type GuideInfo, type GuideScreen, NO_GUIDE, fetchGuide, screenTarget, setPipHidden, withoutGuide } from './guide';
 import { latestWhatsNew } from './whatsNewContent';
@@ -233,6 +234,7 @@ import { openWhatsNew, otherDialogOpen } from './whatsNewSheet';
 import type { FloorResolveOpts } from './dev/types';
 import type { FrameworkTeam } from './components/FrameworkSettings';
 import { stepsBody } from './stepsPath';
+import { fetchListRetrying } from './firstLoad';
 
 // Kwant and Tools editors are their own chunks. They stay mounted (rendering nothing while closed),
 // so both load right after start-up and opening them never waits.
@@ -298,7 +300,8 @@ const fetchChannelList = async (): Promise<Channel[]> => {
   return normalizeChannels<Channel>(await cRes.json());
 };
 
-type PhoneTab = 'chats' | 'bots' | 'jar' | 'inbox' | 'space';
+// new-look-phone-tabs (B3, D3): Jar moved into Pinned, Inbox is Needs you, Space settings is in More.
+type PhoneTab = 'chats' | 'bots' | 'needs' | 'pinned' | 'more';
 type MainPage = 'inbox' | 'board' | 'parallel' | 'dev' | 'jar' | 'pocket';
 
 /** Phones: what a page shows, opened by a tap or by a link. Every page covers the list but the jar, a tab of it (spec §2.2). */
@@ -330,7 +333,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         ? 'chat'
         : 'list',
   );
-  const [phoneTab, setPhoneTab] = useState<PhoneTab>(() => (initialView?.kind === 'jar' ? 'jar' : 'chats'));
+  const [phoneTab, setPhoneTab] = useState<PhoneTab>(() => (initialView?.kind === 'jar' ? 'pinned' : 'chats'));
   const [loaded, setLoaded] = useState(false);
   const [kwants, setKwants] = useState<Kwant[]>([]);
   // Whether the bot list is as new as the last bot change seen. Until then cards can't tell a
@@ -343,6 +346,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   }, [botIds, space.id]);
   const [channels, setChannels] = useState<Channel[]>([]);
   const [teams, setTeams] = useState<Team[]>([]);
+  /** The first load's /api/teams kept failing: the Bots section says so rather than showing no teams. */
+  const [teamsFailed, setTeamsFailed] = useState(false);
+  // The bot list still failed after the first load's retries: the Bots section says so instead of "No bots yet".
+  const [kwantsFailed, setKwantsFailed] = useState(false);
   const [selectedId, setSelectedId] = useState<string>('');
   const [isChannel, setIsChannel] = useState(true);
   const [selectedTeamId, setSelectedTeamId] = useState<string | null>(null);
@@ -647,7 +654,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     if (next === 'inbox') setInboxTab(tab);
     if (spaceSettingsTab) closeSpaceSettings();
     // Phones keep the tab bar under the jar (it's a tab, spec §2.2); every other page covers the list.
-    if (next === 'jar' && isPhoneRef.current) setPhoneTab('jar');
+    if (next === 'jar' && isPhoneRef.current) setPhoneTab('pinned');
     setPhoneView(isPhoneRef.current ? phoneViewForPage(next) : 'chat');
   };
   const isPhoneRef = useRef(isPhone);
@@ -1063,10 +1070,12 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         if (seq !== rosterSeqRef.current || !Array.isArray(kRes)) return;
         setKwants(kRes);
         setRosterFresh(true);
+        setKwantsFailed(false);
         // The space header counts bots too.
         onSpacesChangedRef.current();
         if (Array.isArray(tRes)) {
           setTeams(normalizeTeams<Team>(tRes));
+          setTeamsFailed(false);
         }
       } catch {
         // The next change or a reload tries again; the list on screen stays as it was.
@@ -1426,27 +1435,28 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const [browserError, setBrowserError] = useState<string | null>(null);
   const [terminalLogs, setTerminalLogs] = useState<Array<{ command: string; output: string; timestamp?: string }>>([]);
 
-  // Load initial Kwants, Channels, and Teams
+  // Load initial Kwants, Channels, and Teams. A 500 or a non-list answer is a failure, retried with backoff
+  // (firstLoad.ts): it never becomes the list, and teams that still can't load say so in the Bots section.
   useEffect(() => {
+    let live = true;
+    const alive = () => live;
+    // The chat the first load opened, when it's a channel: its team is picked once teams are in.
+    let initialChannel: Channel | null = null;
     async function loadInitialData() {
+      const teamsP = fetchListRetrying('/api/teams', alive);
       try {
-        const [kRes, cRes, tRes] = await Promise.all([
-          fetch('/api/kwants').then((r) => r.json()),
-          fetch('/api/channels').then((r) => r.json()),
-          fetch('/api/teams')
-            .then((r) => (r.ok ? r.json() : []))
-            .catch(() => []),
-        ]);
-
-        const normalizedTeams: Team[] = normalizeTeams<Team>(tRes);
-
-        setKwants(kRes);
-        if (Array.isArray(kRes)) setRosterFresh(true);
-        setChannels(normalizeChannels<Channel>(cRes));
-        setTeams(normalizedTeams);
-
+        const [kList, cList] = await Promise.all([fetchListRetrying('/api/kwants', alive), fetchListRetrying('/api/channels', alive)]);
+        if (!live) return;
+        const kRes = (kList ?? []) as Kwant[];
+        const firstChannels = normalizeChannels<Channel>(cList ?? []);
+        // Still failing after the retries: the lists stay empty (the next roster event or a reload fills them).
+        if (kList) {
+          setKwants(kRes);
+          setRosterFresh(true);
+        } else setKwantsFailed(true);
+        if (cList) setChannels(firstChannels);
         // The chat asked for (a link, a reload, a notification, the last one open here) if it still exists.
-        const first = pickInitialChat(initialTarget, Array.isArray(kRes) ? (kRes as Kwant[]) : [], Array.isArray(cRes) ? (cRes as Channel[]) : [], space.general_channel_id);
+        const first = pickInitialChat(initialTarget, kRes, firstChannels as Channel[], space.general_channel_id);
         if (first?.kind === 'bot') {
           setSelectedId(first.bot.id);
           selectedIdRef.current = first.bot.id;
@@ -1461,8 +1471,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           selectedIdRef.current = init.id;
           setIsChannel(true);
           isChannelRef.current = true;
-          const matchedTeam = teamOfChannel(normalizedTeams, init);
-          setSelectedTeamId(matchedTeam ? matchedTeam.id : null);
+          setSelectedTeamId(null);
+          initialChannel = init;
         }
         // 0.8.1 F6: and shows the approval's card it names, when that chat opened
         const landed = first?.kind === 'bot' ? initialTarget?.botId === first.bot.id : first?.kind === 'channel' && initialTarget?.channelId === first.channel.id;
@@ -1470,12 +1480,52 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       } catch (err) {
         console.error('Failed to load initial data:', err);
       } finally {
-        setLoaded(true);
+        if (live) setLoaded(true);
+      }
+      const tList = await teamsP;
+      if (!live) return;
+      if (!tList) {
+        setTeamsFailed(true);
+        return;
+      }
+      const normalizedTeams: Team[] = normalizeTeams<Team>(tList);
+      setTeams(normalizedTeams);
+      setTeamsFailed(false);
+      const ch = initialChannel;
+      if (ch && selectedIdRef.current === ch.id) {
+        const matchedTeam = teamOfChannel(normalizedTeams, ch);
+        setSelectedTeamId(matchedTeam ? matchedTeam.id : null);
       }
     }
     loadInitialData();
     refreshProfiles();
+    return () => {
+      live = false;
+    };
   }, [refreshProfiles]);
+
+  // "Couldn't load teams. Retry" in the Bots section: one more round of tries.
+  const [teamsRetrying, setTeamsRetrying] = useState(false);
+  const retryTeams = useCallback(async () => {
+    setTeamsRetrying(true);
+    const tList = await fetchListRetrying('/api/teams');
+    setTeamsRetrying(false);
+    if (!tList) return;
+    setTeams(normalizeTeams<Team>(tList));
+    setTeamsFailed(false);
+  }, []);
+
+  // "Couldn't load bots. Retry" in the Bots section: the same, for the bot list.
+  const [kwantsRetrying, setKwantsRetrying] = useState(false);
+  const retryKwants = useCallback(async () => {
+    setKwantsRetrying(true);
+    const kList = await fetchListRetrying('/api/kwants');
+    setKwantsRetrying(false);
+    if (!kList) return;
+    setKwants(kList as Kwant[]);
+    setRosterFresh(true);
+    setKwantsFailed(false);
+  }, []);
 
   // The open chat (channel, direct chat or thread): show what's cached, then load the latest.
   useEffect(() => {
@@ -4822,8 +4872,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       />
     );
   };
-  const sidebar = (section: 'all' | 'chats' | 'bots') => (
+  const sidebar = (section: 'all' | 'chats' | 'bots', tab?: { top?: React.ReactNode; body?: React.ReactNode }) => (
     <Sidebar
+      phoneTop={isPhone ? tab?.top : undefined}
+      phoneBody={isPhone ? tab?.body : undefined}
       space={space}
       spaces={spaces}
       onSwitchSpace={onSwitchSpace}
@@ -4847,6 +4899,12 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       kwants={kwants}
       channels={channels}
       teams={teams}
+      teamsFailed={teamsFailed}
+      teamsRetrying={teamsRetrying}
+      onRetryTeams={retryTeams}
+      kwantsFailed={kwantsFailed}
+      kwantsRetrying={kwantsRetrying}
+      onRetryKwants={retryKwants}
       selectedId={selectedId}
       isChannel={isChannel}
       selectedTeamId={selectedTeamId}
@@ -5477,24 +5535,78 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
 
   const phoneTabs: Array<PhoneTabItem<PhoneTab>> = [
     { id: 'chats', label: 'Chats', icon: <MessageSquare size={20} aria-hidden="true" /> },
-    { id: 'bots', label: 'Bots', icon: <Bot size={20} aria-hidden="true" /> },
+    { id: 'bots', label: 'Bots', icon: <Users size={20} aria-hidden="true" /> },
+    // The one count on the phone (D3): what Inbox counted. Amber only when something really asks (31c).
+    { id: 'needs', label: NEEDS_YOU_LABEL, icon: <Hand size={20} aria-hidden="true" />, badge: inboxCount, badgeTone: inboxAsk ? 'amber' : 'neutral', badgeNoun: inboxAsk ? undefined : 'new' },
     {
-      id: 'jar',
-      label: 'Jar',
+      id: 'pinned',
+      label: 'Pinned',
       icon: (
-        <span key={jarWobble} className={`inline-flex ${jarWobble ? 'kw-jar-wobble' : ''}`}>
-          <JarIcon size={20} />
+        <span key={jarWobble} className={`flex h-5 w-5 items-center justify-center ${jarWobble ? 'kw-jar-wobble' : ''}`}>
+          <Pin size={20} aria-hidden="true" />
         </span>
       ),
-      badge: ideaJarCount,
-      badgeTone: 'violet',
-      badgeNoun: ideaJarCount === 1 ? 'take ready' : 'takes ready',
     },
-    // 31c: amber "waiting" only when something really needs you (rank 1–2), as the sidebar's pill and heading;
-    // otherwise a neutral count read as "Inbox, 1 new", like the desktop pill
-    { id: 'inbox', label: 'Inbox', icon: <Inbox size={20} aria-hidden="true" />, badge: inboxCount, badgeTone: inboxAsk ? 'amber' : 'neutral', badgeNoun: inboxAsk ? undefined : 'new' },
-    { id: 'space', label: 'Space', icon: <Settings size={20} aria-hidden="true" /> },
+    { id: 'more', label: 'More', icon: <MoreHorizontal size={20} aria-hidden="true" /> },
   ];
+  const guideBot = kwants.find((k) => k.id === guide.id);
+  const phoneTop = (withNew: boolean) => (
+    <div className="shrink-0 flex items-center gap-0.5" data-phone-top>
+      {monitorPill}
+      {withNew && (
+        <NewMenu
+          section="top bar"
+          phone
+          sheet
+          onBot={() => {
+            setNewAgentTeam(null);
+            setIsNewAgentOpen(true);
+            playSfx('click');
+          }}
+          onTeam={() => {
+            setIsNewTeamOpen(true);
+            playSfx('click');
+          }}
+          onChannel={kwants.length > 0 ? () => { setIsNewChannelOpen(true); playSfx('click'); } : undefined}
+        />
+      )}
+      <button type="button" onClick={() => setIsSearchOpen(true)} aria-label={`Search ${space.name}`} data-phone-search className="h-11 w-11 inline-flex items-center justify-center rounded-lg text-zinc-400 hover:text-zinc-50 hover:bg-ink/[0.06] kw-focus">
+        <Search size={20} aria-hidden="true" />
+      </button>
+    </div>
+  );
+  const phonePinned = (
+    <PhonePinned
+      spaceId={space.id}
+      ideaJarCount={ideaJarCount}
+      onOpenIdeaJar={() => showPage('jar')}
+      devOn={!!devOn}
+      onOpenDevDesk={() => showPage('dev')}
+      devTeams={devTeamRefs(teams, kwants)}
+      onOpenPocketApps={() => showPage('pocket')}
+      onOpenRoutines={() => {
+        setRoutineFocus(null);
+        openSpaceSettings('routines');
+      }}
+      onOpenMissions={missionBoard ? () => showPage('board') : undefined}
+      onOpenParallel={() => showPage('parallel')}
+    />
+  );
+  const phoneMore = (
+    <PhoneMore
+      spaceName={space.name}
+      // Nothing can run yet: the fix is in Accounts, so start there (as the old Space tab did)
+      onOpenSpaceSettings={() => (canRun === false ? openSpaceSettings('apps', 'accounts') : openSpaceSettings('general'))}
+      onOpenAppSettings={(pg) => openAppSettings(pg)}
+      guide={guideBot ? { id: guideBot.id, name: guideBot.name, avatar_sprite: guideBot.avatar_sprite } : null}
+      onAskPip={guideBot ? openPipChat : undefined}
+      onShowMeAround={() => openGuidePanel('help')}
+      onThisPhone={() => {
+        openAppSettings();
+        focusPhoneApp();
+      }}
+    />
+  );
   const showPhoneList = isPhone && phoneView === 'list' && !needsSetup;
   // What's new after an update: only for someone who has used kwant (they've written here, or an account
   // works and Get started isn't showing). A brand-new person gets Get started instead (F-1); unknown until
@@ -5541,10 +5653,14 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
                       </>
                     )}
                   </>
-                ) : phoneTab === 'jar' ? (
+                ) : phoneTab === 'pinned' && page === 'jar' ? (
                   <main id="main-pane" tabIndex={-1} className="flex-1 min-h-0 flex focus:outline-none" data-main-pane>{jarPage}</main>
+                ) : phoneTab === 'pinned' ? (
+                  sidebar('chats', { top: phoneTop(false), body: phonePinned })
+                ) : phoneTab === 'more' ? (
+                  sidebar('chats', { top: phoneTop(false), body: phoneMore })
                 ) : (
-                  sidebar(phoneTab === 'bots' ? 'bots' : 'chats')
+                  sidebar(phoneTab === 'bots' ? 'bots' : 'chats', { top: phoneTop(true) })
                 )}
               </div>
             ) : (
@@ -5561,17 +5677,9 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
                 active={phoneTab}
                 onSelect={(id) => {
                   playSfx('click');
-                  if (id === 'inbox') {
+                  // Needs you is today's Inbox page, opened over the list as before
+                  if (id === 'needs') {
                     showPage('inbox');
-                    return;
-                  }
-                  if (id === 'space') {
-                    // Nothing can run yet: the fix is in Accounts, so start there
-                    canRun === false ? openSpaceSettings('apps', 'accounts') : openSpaceSettings('general');
-                    return;
-                  }
-                  if (id === 'jar') {
-                    showPage('jar');
                     return;
                   }
                   if (page === 'jar') setPage('chat');

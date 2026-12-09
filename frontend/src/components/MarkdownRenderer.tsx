@@ -1,8 +1,6 @@
-import React, { useLayoutEffect, useRef, useState } from 'react';
+import React from 'react';
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { Copy, Check, ChevronDown, Terminal } from 'lucide-react';
-import { playSfx } from '../audio/chiptune';
 import { HastNode, blockAt, hastText, rehypeSmartIndex, rehypeSmartSection, resultBlocks, sectionBlock } from '../smartResults';
 import type { ReplyPart, ReplySource } from './results/registry';
 import { SmartResult } from './results/SmartResult';
@@ -10,114 +8,13 @@ import { ReplyText } from './results/ReplyText';
 import { inlineCodeClass, linkClass } from './markdownInline';
 import { DOC_SCHEME } from '../spaceDocs';
 import { DocQuoteChip } from './DocQuoteChip';
-import { copyText } from '../copyText';
+import { CodeBlock } from './CodeBlock';
+import { DiagramBlock } from './DiagramBlock';
+import { useMath } from '../richReply';
 import { ScrollTable } from './ScrollTable';
 
 /** react-markdown drops unknown schemes; a space document's address is kept for its quote chip. */
 const urlTransform = (url: string) => (url.startsWith(DOC_SCHEME) ? url : defaultUrlTransform(url));
-
-interface CodeBlockProps {
-  language?: string;
-  value: string;
-}
-
-/** A block over FOLD_AFTER lines shows its first 16 (max-h-80: 320 px at text-meta leading-relaxed) until opened. */
-const FOLD_AFTER = 20;
-
-const CodeBlock: React.FC<CodeBlockProps> = ({ language, value }) => {
-  const [copied, setCopied] = useState(false);
-  const [open, setOpen] = useState(false);
-  const lineCount = value.split('\n').length;
-  const long = lineCount > FOLD_AFTER;
-  const folded = long && !open;
-  // Folding a log you read to its end removes ~1,000 px above the toggle; bring the toggle back into view.
-  const toggleRef = useRef<HTMLButtonElement>(null);
-  const folding = useRef(false);
-  useLayoutEffect(() => {
-    if (!folding.current) return;
-    folding.current = false;
-    toggleRef.current?.scrollIntoView?.({ block: 'nearest' });
-  }, [open]);
-
-  // 31s: "copied" is the 2 s result window; copyFailed says the clipboard refused (or there is none).
-  const [copyFailed, setCopyFailed] = useState(false);
-  // 31u: one 2 s window per block. A new click restarts it, and unmount clears it.
-  const copyTimer = React.useRef<ReturnType<typeof setTimeout>>();
-  React.useEffect(() => () => clearTimeout(copyTimer.current), []);
-  const handleCopy = async () => {
-    const ok = await copyText(value);
-    setCopyFailed(!ok);
-    setCopied(true);
-    if (ok) playSfx('click');
-    clearTimeout(copyTimer.current);
-    copyTimer.current = setTimeout(() => setCopied(false), 2000);
-  };
-
-  return (
-    <div className="my-3.5 rounded-xl border border-zinc-800 bg-zinc-950 overflow-hidden shadow-md">
-      <div className="flex items-center justify-between px-3.5 py-1.5 bg-zinc-900/90 border-b border-zinc-800 text-meta font-mono text-zinc-400 select-none">
-        <div className="flex items-center gap-1.5">
-          <Terminal size={12} className="text-zinc-500" />
-          <span>{language || 'text'}</span>
-        </div>
-        <button
-          type="button"
-          onClick={handleCopy}
-          className="flex items-center gap-1 px-2 py-0.5 sm:py-1.5 sm:-my-1 rounded text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 cursor-pointer"
-          title="Copy code"
-        >
-          {copied && !copyFailed ? (
-            <>
-              <Check size={12} className="text-ok" />
-              <span className="text-ok">Copied</span>
-            </>
-          ) : copied ? (
-            <>
-              <Copy size={12} className="text-bad" />
-              <span className="text-bad">Couldn’t copy</span>
-            </>
-          ) : (
-            <>
-              <Copy size={12} />
-              <span>Copy</span>
-            </>
-          )}
-        </button>
-        <span className="sr-only" aria-live="polite">
-          {copied ? (copyFailed ? 'Couldn’t copy' : 'Copied') : ''}
-        </span>
-      </div>
-      <div className="relative">
-        <pre
-          tabIndex={0}
-          role="region"
-          aria-label={`Code, ${lineCount} line${lineCount === 1 ? '' : 's'}`}
-          className={`p-3.5 overflow-x-auto text-meta font-mono text-zinc-200 leading-relaxed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400${folded ? ' max-h-80 overflow-y-hidden' : ''}`}
-        >
-          <code>{value}</code>
-        </pre>
-        {folded && (
-          <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-zinc-950" />
-        )}
-      </div>
-      {long && (
-        <button
-          type="button"
-          ref={toggleRef}
-          aria-expanded={open}
-          onClick={() => {
-            folding.current = open;
-            setOpen(!open);
-          }}
-          className="flex w-full min-h-[44px] sm:min-h-[32px] items-center justify-center gap-1.5 border-t border-zinc-800 text-meta font-mono text-zinc-300 hover:bg-zinc-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sky-400"
-        >
-          <ChevronDown size={12} aria-hidden="true" className={open ? 'rotate-180' : undefined} />
-          {open ? 'Show less' : `Show all ${lineCount} lines`}
-        </button>
-      )}
-    </div>
-  );
-};
 
 // Formats mentions inside string text nodes
 const formatTextMentions = (content: React.ReactNode): React.ReactNode => {
@@ -266,6 +163,17 @@ export const MarkdownRenderer = React.memo(function MarkdownRenderer({
   const slot = smart ? blockAt(results, { kind: 'slot' }) : null;
   // A recipe stands for a stretch of the reply: rehypeSmartSection cuts it out and leaves a placeholder.
   const section = smart ? sectionBlock(results) : null;
+  // cb4: diagrams and math only in a finished reply; while it streams, the code block and the text stay as they are.
+  // No math in a reply with Smart results: KaTeX's tree would no longer match the server's item text and the
+  // block would fall back to a plain list (QA D1). Such a reply shows its formulas as text, exactly as before cb4.
+  const math = useMath(content, !isStreaming && !smart);
+  const smartPlugins = smart
+    ? [rehypeSmartIndex as never, ...(section ? [rehypeSmartSection(content, results) as never] : [])]
+    : cursor
+      ? [rehypeCursor as never]
+      : [];
+  // KaTeX first, then the Smart Results / cursor plugins in their usual order.
+  const rehypePlugins = math ? [...math.rehype, ...smartPlugins] : smartPlugins.length ? smartPlugins : undefined;
 
   const listView = (node: HastNode | undefined, children: React.ReactNode, plain: React.ReactElement) => {
     if (!smart || !node || node.data?.smartTop !== true || typeof node.data.smartIndex !== 'number') return plain;
@@ -278,15 +186,9 @@ export const MarkdownRenderer = React.memo(function MarkdownRenderer({
     <ReplyText.Provider value={content}>
     <div className={`markdown-content text-ui leading-relaxed text-zinc-200 ${className}`}>
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
+        remarkPlugins={math ? [remarkGfm, ...math.remark] : [remarkGfm]}
         urlTransform={urlTransform}
-        rehypePlugins={
-          smart
-            ? [rehypeSmartIndex as never, ...(section ? [rehypeSmartSection(content, results) as never] : [])]
-            : cursor
-              ? [rehypeCursor as never]
-              : undefined
-        }
+        rehypePlugins={rehypePlugins}
         components={{
           // Pre element pass-through to let CodeBlock handle layout
           pre: ({ children }) => <>{children}</>,
@@ -299,6 +201,7 @@ export const MarkdownRenderer = React.memo(function MarkdownRenderer({
             const strVal = String(children).replace(/\n$/, '');
             const isMultiLine = strVal.includes('\n');
 
+            if (match?.[1] === 'mermaid' && !isStreaming) return <DiagramBlock value={strVal} />;
             if (match || isMultiLine) {
               return (
                 <CodeBlock

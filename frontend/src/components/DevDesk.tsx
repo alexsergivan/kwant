@@ -163,6 +163,13 @@ export function loadPlain(error: string, status?: number | null, gaveUp = false)
   return { ...p, tone: 'bad', head: 'kwant hasn’t come back yet.', why: 'It’s been over a minute. Try again, or check the server.', retry: true, raw: p.raw ?? error };
 }
 
+// new-look-phone-tabs: the phone Pinned tile's one line ("N building"), no other counts (Mira #1690 item 2)
+export const useDevBuildingCount = (spaceId: string, teams: DevTeamRef[]): number => {
+  const dev = useDevMode(spaceId);
+  const building = useBuilding(spaceId, teams, !!dev?.on);
+  return buildingOn(!!dev?.on, teams, building) ? buildingCounts(building.changes).open : 0;
+};
+
 export const DevDeskRow: React.FC<{ spaceId: string; active: boolean; onOpen: () => void; className?: string; teams?: DevTeamRef[] }> = ({ spaceId, active, onOpen, className, teams }) => {
   const desk = useDesk(spaceId, true);
   const dev = useDevMode(spaceId);
