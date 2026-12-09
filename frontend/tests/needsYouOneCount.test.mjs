@@ -426,3 +426,62 @@ test('R4 a failed hand-off a later run finished reads Worked later in Done, with
   assert.equal(a.workedLaterLine({ timestamp: 'x', worked_later: {} }), 'Failed at first. A later try finished.');
   assert.equal(a.workedLaterLine({ timestamp: NOW }), null);
 });
+
+// ---------- R3 fix (Rigel's F1 and F2 on 0048a6fa7) ----------
+
+/** InboxNew with the Older list open and rev-3 opened in the pane; `wide` picks desktop or phone. */
+async function openOlderInPane(wide) {
+  window.history.replaceState(null, '', '/inbox');
+  s.inboxStore.reset();
+  s.inboxStore.patch({ data: newServer() });
+  const host = mount(h(m.InboxNew, { onOpen: noop, noLoad: true, wide, now: Date.parse(NOW) }));
+  await settle();
+  await click(host.querySelector('[data-older-row]'));
+  await click(host.querySelector('#older-list [data-option="rev-3"]'));
+  return host;
+}
+
+for (const wide of [true, false]) {
+  test(`R3 approving an older result from its detail pane (${wide ? 'desktop' : 'phone'}) takes it out of the open list and lowers the count by 1 before the reload`, async () => {
+    const host = await openOlderInPane(wide);
+    assert.equal(s.inboxStore.get().selectedId, 'rev-3');
+    // The reload hangs, so only the optimistic step can lower the count (F2).
+    let answer;
+    s.inboxSource.get = () => new Promise((r) => (answer = r));
+    const realFetch = g.fetch;
+    g.fetch = g.window.fetch = async (url, init) => (String(url).includes('/verify') ? json({}) : realFetch(url, init));
+    await click(host.querySelector('[data-approve]'));
+    await settle();
+    g.fetch = g.window.fetch = realFetch;
+    assert.equal(s.inboxStore.get().older.items.some((i) => i.id === 'rev-3'), false, 'gone from older.items');
+    assert.equal(s.inboxStore.get().data.counts.to_review_older, 99, 'count lowered by 1 before the server answers');
+    if (wide) {
+      assert.equal(!!host.querySelector('#older-list [data-row="rev-3"]'), false, 'gone from the open list');
+      assert.equal(host.querySelector('[data-older-row]').getAttribute('aria-label'), 'Older results to check, 99');
+      assert.equal(s.inboxStore.get().selectedId, 'rev-4', 'the next Older row opens');
+    }
+    answer({ ...newServer(), counts: { ...newServer().counts, to_review_older: 99 } });
+    await settle();
+    assert.equal(s.inboxStore.get().older.items.some((i) => i.id === 'rev-3'), false, 'stays gone after the reload');
+  });
+}
+
+test('R3 leaveInbox drops only Older rows; other rows wait for the reload as before', async () => {
+  s.inboxStore.reset();
+  s.inboxStore.patch({ data: newServer() });
+  await s.loadOlder();
+  const listed = s.inboxStore.get().data.items[0].id;
+  s.leaveInbox(listed);
+  assert.equal(s.inboxStore.get().data.items[0].id, listed, 'a listed row is untouched');
+  assert.equal(s.inboxStore.get().data.counts.to_review_older, 100);
+  s.leaveInbox('rev-1');
+  assert.equal(s.inboxStore.get().older.items.some((i) => i.id === 'rev-1'), false);
+  assert.equal(s.inboxStore.get().data.counts.to_review_older, 99);
+});
+
+test('R4 Worked later on another day says the day (Mira F1): "Failed on Dec 7 at 4:48 PM. A later try finished on Dec 8 at 9:10 AM."', () => {
+  const now = Date.parse('2026-12-09T12:00:00Z');
+  const sp = (t) => t.replace(/[\u202f\u00a0]/g, ' ');
+  assert.equal(sp(a.workedLaterLine({ timestamp: '2026-12-07T16:48:00Z', worked_later: { at: '2026-12-08T09:10:00Z' } }, now)), 'Failed on Dec 7 at 4:48 PM. A later try finished on Dec 8 at 9:10 AM.');
+  assert.equal(sp(a.workedLaterLine({ timestamp: '2026-12-09T09:48:00Z', worked_later: { at: '2026-12-09T11:02:00Z' } }, now)), 'Failed at 9:48 AM. A later try finished at 11:02 AM.');
+});

@@ -11,7 +11,7 @@ import { inboxBadge, isReview } from './api/inbox';
 import { type Routine, type RoutineRun, type Schedule, WEEKDAYS, monthDaysText } from './continuity';
 import { parseMetaObject } from './questions';
 import { relativeTime } from './away';
-import { dateText, localClock, secondsText, timeText, wallClock } from './clock';
+import { atClock, dateText, localClock, secondsText, timeText, wallClock } from './clock';
 
 export const NEEDS_GROUPS: InboxGroup[] = ['waiting_on_you', 'failed_or_stuck'];
 export const DONE_GROUPS: InboxGroup[] = ['to_review', 'finished'];
@@ -212,9 +212,10 @@ export function olderCount(inbox: Pick<InboxResponse, 'counts'> | null | undefin
 export function workedLaterLine(i: Pick<InboxItem, 'timestamp' | 'worked_later'>, now: number = Date.now()): string | null {
   const w = i.worked_later;
   if (!w || typeof w !== 'object') return null;
-  const failed = localClock(i.timestamp, now);
-  const later = w.at ? localClock(w.at, now) : null;
-  return failed && later ? `Failed at ${failed}. A later try finished at ${later}.` : 'Failed at first. A later try finished.';
+  // atClock: "at 9:48 AM" today, "on Dec 7 at 4:48 PM" on another day (Mira's F1).
+  const failed = atClock(i.timestamp, now);
+  const later = w.at ? atClock(w.at, now) : null;
+  return failed && later ? `Failed ${failed}. A later try finished ${later}.` : 'Failed at first. A later try finished.';
 }
 
 /** The row's first line before the bot's name: "Routine" for a routine's work, else nothing. */

@@ -347,9 +347,22 @@ function dropItem(id: string) {
   });
 }
 
-/** The next item after `id` in queue order, to open once `id` leaves. */
+/** R3: an Older row the detail pane approved, sent back or rolled back leaves the open Older list at once, and
+ *  the Older count goes down by one. The reload that follows never re-reads that list, so nothing else would.
+ *  Other rows are left to the reload, as before. */
+export function leaveInbox(id: string): void {
+  if (state.older.items?.some((i) => i.id === id)) dropItem(id);
+}
+
+/** The next item after `id` in queue order, to open once `id` leaves. An Older row's next is the next Older row. */
 export function nextAfter(data: InboxResponse | null, id: string): string | null {
   if (!data) return null;
+  const olderRows = state.older.items ?? [];
+  if (!data.items.some((i) => i.id === id) && olderRows.some((i) => i.id === id)) {
+    const at = olderRows.findIndex((i) => i.id === id);
+    const near = olderRows[at + 1] ?? olderRows[at - 1];
+    return near ? near.id : null;
+  }
   const rows = data.items;
   const at = rows.findIndex((i) => i.id === id);
   const after = rows.slice(at + 1).find((i) => isReview(i)) ?? rows.slice(0, Math.max(0, at)).reverse().find((i) => isReview(i));

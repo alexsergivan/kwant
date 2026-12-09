@@ -51,7 +51,7 @@ import {
   refreshInbox,
   showMoreOlder,
   toggleOlder,
-  nextAfter,
+  leaveInbox, nextAfter,
   resolvePending,
   select,
   setCrumb,
@@ -1188,7 +1188,11 @@ export const InboxNew: React.FC<InboxNewProps> = ({
       return;
     }
     const id = s.selectedId;
-    if (id) select(nextAfter(s.data, id));
+    // The item the pane just settled: the selected one, else the one with this task (F1: an Older row
+    // approved from its pane left the open Older list only on reload, which never re-reads that list).
+    const gone = findItem(s.data, id)?.task_id === r.task_id ? id : (findItem(s.data, r.task_id)?.id ?? null);
+    if (id) select(id === gone ? nextAfter(s.data, id) : id);
+    if (gone) leaveInbox(gone);
     void loadInbox();
   };
 
