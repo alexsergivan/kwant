@@ -103,7 +103,7 @@ pub const DIDNT_FINISH: &str = "The reviewer's turn didn't finish, so the review
 /// driver's (the full text is only in the log).
 pub const COULDNT_RUN: &str = "No bot in this space could run the review with no tools.";
 
-/// [`card_for`] on the first of `cands` that can run it (review-runs-elsewhere A2). A reviewer
+/// The review card (as `card_for` makes it) on the first of `cands` that can run it (review-runs-elsewhere A2). A reviewer
 /// whose engine refuses a turn with no tools hands it to the next candidate, and any other one
 /// on that engine is passed over; at most [`REVIEWER_TURNS`] reviewers are asked. A reviewer
 /// that answered (with findings or not) or failed some other way ends it: a flaky turn is
@@ -441,13 +441,15 @@ pub(super) async fn card<M: Model>(facts: &DevFacts, picked: Option<&Picked>, mo
 
 /// [`card`], checked against a ticket's brief when the PR works on one (J12): the card also gets
 /// `matches`, "Matches the ticket", with a verdict and one item per done-when line. It is its own
-/// block (api-decisions 17): the intent check and the findings are as for any PR.
+/// block (api-decisions 17): the intent check and the findings are as for any PR. Only tests
+/// call it now: kwant's own callers go through [`card_with_map`] (or the reviewer fallback).
+#[cfg(test)]
 pub(super) async fn card_for<M: Model>(facts: &DevFacts, picked: Option<&Picked>, model: Option<&mut M>, ticket: Option<&TicketCheck>) -> (&'static str, Value) {
     let (status, card, _) = card_with_map(facts, picked, model, ticket, None).await;
     (status, card)
 }
 
-/// [`card_for`] for a repo with a drawn project map (project-map-cards): the reviewer also sees
+/// The review card (as `card_for` makes it) for a repo with a drawn project map (project-map-cards): the reviewer also sees
 /// the map and may name parts and arrows the diff adds or removes, and one sentence when it makes
 /// the map wrong. Their proposal comes back as it is (`None` without a map or an answer); the
 /// caller checks it against the map and puts `touched` on the card.
