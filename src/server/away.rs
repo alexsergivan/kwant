@@ -309,10 +309,17 @@ pub(super) async fn last_seen(state: &AppState, space: &SpaceId) -> Result<Optio
 /// The space's unread badge: what waits on the user plus what finished or failed since they
 /// last looked, as `unseen.total` of `GET /api/away?space=` counts it.
 pub async fn unread_total(state: &AppState, space: &SpaceId) -> Result<i64, crate::db::DbError> {
+    let watch = crate::server::missions::watch::waiting_items(state, space).await.len();
+    let approvals = waiting_approvals(state, space).await?.len();
+    unread_total_with(state, space, approvals, watch).await
+}
+
+/// [`unread_total`] with how many approvals and watch items wait in the space already read (the
+/// space view shares them with its `needs_you` count).
+pub(super) async fn unread_total_with(state: &AppState, space: &SpaceId, approvals: usize, watch: usize) -> Result<i64, crate::db::DbError> {
     let now = Utc::now();
     let since = last_seen(state, space).await?.unwrap_or(now - Duration::days(DEFAULT_LOOKBACK_DAYS));
-    let watch = crate::server::missions::watch::waiting_items(state, space).await.len() as i64;
-    let waiting = state.db.away_count_open_questions(space).await? + waiting_approvals(state, space).await?.len() as i64 + watch;
+    let waiting = state.db.away_count_open_questions(space).await? + approvals as i64 + watch as i64;
     let (finished, failed) = state.db.away_counts(space, since, now - Duration::minutes(STUCK_AFTER_MINUTES)).await?;
     // pa4c: posted pocket results count as finished work
     let pockets = super::inbox_pockets::unread(state, space, since).await?;
