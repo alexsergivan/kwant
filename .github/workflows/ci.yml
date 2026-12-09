@@ -346,6 +346,11 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # The test build passes a --config override (dependencies at opt-level 1, see
+          # scripts/ci_docker_tests.sh) that the automatic key can't see; without this, a full key
+          # match would restore opt-level-0 dependencies, rebuild them every run and never save.
+          key: test-deps-o1
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
       # apps/mac has its own Cargo.lock; mac.yml only runs on PRs touching apps/mac,

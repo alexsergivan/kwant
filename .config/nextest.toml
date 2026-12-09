@@ -5,10 +5,9 @@
 # Docs: https://nexte.st/docs/configuration/
 
 [profile.ci]
-# Six tests at a time on the 4-vCPU GitHub runner. Most kwant tests wait (on a local server, a fake
-# API, a timeout) more than they compute: at the default of one per CPU, run 1 spent 68.8 min of test
-# time in a 17.3 min step, packed with no idle slot, so the CPU count was the only limit.
-test-threads = 6
+# test-threads stays at nextest's default, one test per CPU. Six at a time on the 4-vCPU runner was
+# tried (ln1 runs A-C): the tests mostly compute rather than wait, so it gained little on a normal
+# runner and nothing on a slow one. See autonomy/nextest-in-ci/impl.md.
 # Run everything and report every failure, like `cargo test --no-fail-fast`
 fail-fast = false
 # Never retry: a retry turns a flaky test green and hides it. A flake is re-run by hand

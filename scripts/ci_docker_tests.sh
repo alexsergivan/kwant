@@ -108,7 +108,7 @@ PROOF_TEST=browser_keys_test
 PROOF_NAME=a_bots_enter_submits_the_form_and_other_keys_still_type
 both_ways() {
   local bin home out rc
-  bin=$(cargo test --locked --no-run --message-format=json --test "$PROOF_TEST" 2>/dev/null | python3 -c '
+  bin=$(cargo test --locked "${test_cfg[@]}" --no-run --message-format=json --test "$PROOF_TEST" 2>/dev/null | python3 -c '
 import json, sys
 for line in sys.stdin:
     m = json.loads(line)
@@ -141,17 +141,25 @@ docker_tests_filter() {
   printf 'not (%s)' "$or"
 }
 NEXTEST_PROFILE=${NEXTEST_PROFILE:-ci}
+# Dependencies (every package outside the workspace) are built at opt-level 1 for tests; kwnt itself
+# stays at 0, so its compile time and debug info don't change. Debug-built sqlite, hashing and JSON
+# are much of what the server tests spend their CPU on. A --config override, not a Cargo.toml
+# profile: local `cargo test` is unchanged. Every cargo call that builds tests here passes the same
+# override, or it would rebuild every dependency. TEST_DEPS_OPT_LEVEL= (empty) turns it off.
+TEST_DEPS_OPT_LEVEL=${TEST_DEPS_OPT_LEVEL-1}
+test_cfg=()
+[ -n "$TEST_DEPS_OPT_LEVEL" ] && test_cfg=(--config "profile.test.package.\"*\".opt-level=$TEST_DEPS_OPT_LEVEL")
 
 rust_build() {
-  cargo nextest run --locked --profile "$NEXTEST_PROFILE" --no-run
+  cargo nextest run --locked "${test_cfg[@]}" --profile "$NEXTEST_PROFILE" --no-run
 }
 
 rust_tests() {
-  cargo nextest run --locked --profile "$NEXTEST_PROFILE" --no-fail-fast -E "$(docker_tests_filter)"
+  cargo nextest run --locked "${test_cfg[@]}" --profile "$NEXTEST_PROFILE" --no-fail-fast -E "$(docker_tests_filter)"
 }
 
 doc_tests() {
-  cargo test --locked --doc
+  cargo test --locked "${test_cfg[@]}" --doc
 }
 
 case "${1:-}" in
