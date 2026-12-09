@@ -3069,7 +3069,7 @@ export const MissionBoardView: React.FC<MissionBoardViewProps> = ({
                     When a lead plans a mission, hands work to a teammate, or a routine runs, the task shows up here. It reaches Verified only when a check passes.
                   </p>
                   {onGiveTask && (
-                    <button type="button" onClick={onGiveTask} className={`${mainBtn} mt-2`} data-give-task>
+                    <button type="button" onClick={onGiveTask} className={`${mainBtn} mt-2 focus-visible:outline-offset-2`} data-give-task>
                       Give your team a task
                     </button>
                   )}
