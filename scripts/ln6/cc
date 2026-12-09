@@ -1,0 +1,14 @@
+#!/bin/bash
+# ln6 probe (never merge): rustc links through `cc`, so this cc first on PATH times every call.
+# PATH isn't part of cargo's fingerprint or rust-cache's key, so the build is the same as main's.
+s=$(date +%s%N)
+/usr/bin/cc "$@"; rc=$?
+e=$(date +%s%N)
+out=; prev=
+for a in "$@"; do
+  [ "$prev" = -o ] && out=$a
+  case $a in @*) [ -z "$out" ] && out=$(sed -n '/^-o$/{n;p;q}' "${a#@}" 2>/dev/null) ;; esac
+  prev=$a
+done
+printf '%s %s %s %s\n' "$s" "$e" "$rc" "$out" >> "${LN6_LINK_LOG:-/tmp/ln6-links.log}"
+exit $rc
