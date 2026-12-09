@@ -1119,6 +1119,8 @@ mod tests {
         assert!(!person_only(&post, "/api/engines/recheck"));
         assert!(person_only(&post, "/api/sandbox/t1/passwords/c1/reveal"));
         assert!(person_only(&del, "/api/sandbox/t1/passwords/c1"));
+        // cb7: importing a browser's password export
+        assert!(person_only(&post, "/api/sandbox/t1/passwords/import"));
         assert!(person_only(&post, "/api/sandbox/t1/interact"));
         assert!(!person_only(&post, "/api/sandbox/t1/act"));
         assert!(person_only(&get, "/api/passwords/store"));
