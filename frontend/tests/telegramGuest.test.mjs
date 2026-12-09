@@ -488,6 +488,11 @@ test('tg.css: Telegram light takes Lantern light from look.json; only tokens cha
   const rest = css.replace(/\/\*[\s\S]*?\*\//g, '').replace(/:root\[data-tg='(?:light|dark)'\]\s*\{[^}]*\}/, '').replace(/:root\[data-tg='dark'\]\s*\{[^}]*\}/, '');
   assert.doesNotMatch(rest, /#[0-9a-f]{3,8}\b/i, 'no hex outside the token block');
   assert.match(css, /\.sc-qr \{ background: var\(--kw-surface-main\); color: var\(--zinc-50\);/, 'the QR keeps dark modules on light');
+  // White ink only where the base rule uses zinc-50 on a sky fill; never on .gbtn (its disabled and ghost states keep
+  // their own ink) and never on a disabled or off send arrow (Mira, #1912).
+  const ink = css.replace(/\/\*[\s\S]*?\*\//g, '').match(/([^{}]*)\{\s*color: var\(--kw-on-accent\);\s*\}/)[1];
+  const sels = ink.split(',').map((x) => x.trim().replace(/^:root\[data-tg='light'\]\s*/, ''));
+  assert.deepEqual(sels, ['.sc-b.pri', '.sc-cbx:checked + .sc-box', '.send:not(:disabled):not(.off)']);
 });
 
 test('isDark and atLeast match Telegram\'s isColorDark and versionAtLeast', () => {

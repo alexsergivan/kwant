@@ -94,11 +94,33 @@ const expectEvents = (file, got, want) => {
 };
 const RAIL = { light: '#f3f1f9', dark: '#0c0a1c' };
 
+// Every visible button's ink against the fill behind it (walking up past transparent fills), in real Chrome. Telegram
+// light must never leave white ink on a light fill (disabled, ghost or an off send arrow).
+async function inkProblems(p, file) {
+  const low = await p.page.evaluate(() => {
+    const rgb = (c) => { const m = c.match(/[\d.]+/g) || []; return m.map(Number); };
+    const lum = ([r, g, b]) => { const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }; return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b); };
+    const fill = (el) => { for (let e = el; e; e = e.parentElement) { const c = rgb(getComputedStyle(e).backgroundColor); if (c.length === 3 || (c.length === 4 && c[3] > 0.5)) return c.slice(0, 3); } return [255, 255, 255]; };
+    const out = [];
+    for (const b of document.querySelectorAll('button')) {
+      const r = b.getBoundingClientRect();
+      if (!r.width || !r.height || getComputedStyle(b).visibility === 'hidden') continue;
+      const ink = rgb(getComputedStyle(b).color).slice(0, 3), bg = fill(b);
+      const [hi, lo] = [lum(ink), lum(bg)].sort((x, y) => y - x);
+      const ratio = (hi + 0.05) / (lo + 0.05);
+      if (ratio < 3) out.push(`${(b.textContent || b.getAttribute('aria-label') || b.className).trim().slice(0, 30)} ${ratio.toFixed(2)}:1`);
+    }
+    return out;
+  });
+  for (const x of low) problems.push(`${file}: button ink under 3:1: ${x}`);
+}
+
 for (const dark of [false, true]) {
   const tag = dark ? 'dark' : 'light';
   const file = `tg-ready-card-390-${tag}`;
   const p = await open('desk-santa-tg', { dark, seated: true, hash: launch({ dark }) });
   await shot(p, file, '[data-santa-card] .sc-tg');
+  await inkProblems(p, file);
   const rail = RAIL[tag];
   expectEvents(file, await events(p), [
     ['web_app_set_background_color', { color: rail }],
@@ -130,22 +152,25 @@ for (const dark of [false, true]) {
   const file = `tg-desk-join-390-${dark ? 'dark' : 'light'}`;
   const p = await open('desk-santa-join-tg', { dark, hash: launch({ dark }) });
   await shot(p, file, '#d-name');
+  await inkProblems(p, file);
   const v = await p.page.inputValue('#d-name');
   if (v !== 'Olena') problems.push(`${file}: name is "${v}"`);
   await p.ctx.close();
 }
 
-// A start param for another Santa: Telegram opens the bot's app (here on a desk page) and the tab moves to /p/k7xq2m.
-{
-  const file = 'tg-start-param-390-dark';
-  const p = await open('desk-santa-join-tg', { dark: true, hash: launch({ dark: true, start: 'k7xq2m' }) });
+// A start param for another Santa: Telegram opens the bot's app (here on a desk page) and the tab moves to /p/k7xq2m,
+// the friends' join page. Shot in both themes: light is where Join the draw (disabled) and ghost buttons need their ink.
+for (const dark of [true, false]) {
+  const file = dark ? 'tg-start-param-390-dark' : 'tg-santa-join-390-light';
+  const p = await open('desk-santa-join-tg', { dark, hash: launch({ dark, start: 'k7xq2m' }) });
   await p.page.waitForURL(/\/p\/k7xq2m$/, { timeout: 15000 }).catch(() => problems.push(`${file}: never moved to /p/k7xq2m (${p.page.url()})`));
   const l = await shot(p, file, '#s-name');
+  await inkProblems(p, file);
   const v = await p.page.inputValue('#s-name').catch(() => '');
   if (v !== 'Olena') problems.push(`${file}: name is "${v}"`);
   if (!/\/p\/k7xq2m$/.test(l.href)) problems.push(`${file}: at ${l.href}`);
   const scheme = await p.page.evaluate(() => document.documentElement.getAttribute('data-tg'));
-  if (scheme !== 'dark') problems.push(`${file}: data-tg is ${scheme} after the move`);
+  if (scheme !== (dark ? 'dark' : 'light')) problems.push(`${file}: data-tg is ${scheme} after the move`);
   await p.ctx.close();
 }
 

@@ -36,14 +36,10 @@
   color-scheme: light;
 }
 :root[data-tg='dark'] { color-scheme: dark; }
-/* In light, zinc-50 is the darkest ink, so text on a sky fill takes Lantern's light onAccent, and the QR keeps dark
+/* In light, zinc-50 is the darkest ink, so text on a sky fill takes Lantern's light onAccent (only where the base rule
+   uses zinc-50: the others already say white, and disabled and ghost buttons keep their own ink), and the QR keeps dark
    modules on a light card (dark Lantern draws it light-on-dark with the same two tokens swapped). */
 :root[data-tg='light'] .sc-b.pri,
 :root[data-tg='light'] .sc-cbx:checked + .sc-box,
-:root[data-tg='light'] .g .gbtn,
-:root[data-tg='light'] .send,
-:root[data-tg='light'] .gcomp .send,
-:root[data-tg='light'] .gsmall.pri,
-:root[data-tg='light'] .gstart button.pick,
-:root[data-tg='light'] .gtimes button.on { color: var(--kw-on-accent); }
+:root[data-tg='light'] .send:not(:disabled):not(.off) { color: var(--kw-on-accent); }
 :root[data-tg='light'] .sc-qr { background: var(--kw-surface-main); color: var(--zinc-50); border: 1px solid var(--kw-hairline-strong); }
