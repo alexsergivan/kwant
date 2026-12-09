@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Fixed
+- Signing in once in a team's bot browser now answers every bot that asked for that site there: when you press Done on one sign-in, the other open sign-in asks for the same site in the same browser close too, each says who it was signed in for, and their bots carry on. Asks an older version left open after such a sign-in close by themselves when kwant starts, so a stale "needs you" goes away (server and API)
+
 ## [Mac 0.12.2] - 2026-12-09
 
 kwant 0.12.2: a tab bar on your phone, conversations that name themselves and routines that run late instead of never.

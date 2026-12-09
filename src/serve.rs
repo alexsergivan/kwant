@@ -95,6 +95,12 @@ pub async fn run(mut config: Config, shutdown: impl Future<Output = ()>) -> Resu
     crate::server::routes::interrupt_running_turns(&state).await;
     // Cards that ran out of time while kwant was down tell their chat (0.9.5)
     crate::server::mcp_runtime::expire_unanswered(&state).await;
+    // signin-clears-siblings 3: sign-in asks an older kwant left open after the same sign-in was
+    // done in their browser close, with why
+    let healed = crate::server::human_steps::heal_left_behind_sign_ins(&state).await;
+    if healed > 0 {
+        tracing::info!(count = healed, "closed sign-in steps left open after the same sign-in was done");
+    }
     // Audits that were waiting their turn when kwant stopped run now (the cut-off ones ended)
     crate::server::missions::auditor::resume_after_restart(&state).await;
     crate::server::missions::watch::resume_after_restart(&state).await;
