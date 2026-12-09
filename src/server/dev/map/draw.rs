@@ -338,6 +338,8 @@ async fn run_turn(state: &AppState, lead: &Kwant, thread_id: &str, prompt: Strin
     let mut opts = TurnOpts::default();
     opts.purpose = Some(MAP_PURPOSE.into());
     opts.quiet_finish = true;
+    // A failed drawing says so on the map (`after_turn`), and the Map tab offers Try again
+    opts.quiet_failure = true;
     tracing::info!(kwant_id = %lead.id, "dev: drawing a project map");
     tokio::time::timeout(TURN_TIMEOUT, turn_once(&scope, lead, prompt, opts)).await.unwrap_or_else(|_| Err("the drawing took longer than 15 minutes".into()))
 }

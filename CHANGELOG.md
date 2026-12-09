@@ -9,7 +9,90 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## Unreleased
 
 ### Added
-- The Mac app can sign in to your own kwant server and move a space there; the move pauses the space here first and checks the counts on the server.
+- The Mac app can sign in to your own kwant server and move a space there; the move pauses the space here first and checks the counts on the server (#1727)
+
+### Fixed
+- Dev mode, BMad Method: the epic, story and plan files the Stories and Story plan steps write now carry BMad's own frontmatter, so BMad's `tickets.py` reads the tree instead of refusing it (#1878)
+
+## [Mac 0.12.1] - 2026-12-08
+
+kwant 0.12.1: smaller changes and fixes.
+
+### Added
+- HTTPS by itself: `kwnt serve --domain kwant.example.com` (or `KWNT_DOMAIN`) gets a free Let's Encrypt certificate, serves kwant on https (port 443), sends http visitors on port 80 to https, and renews the certificate before it runs out without a restart. The Linux installer asks for the domain when run from a terminal. See "HTTPS by itself" in the README (#1769)
+
+### Changed
+- New channel starts with the space lead only and adds bots by search or @team chips, with a live "N of M picked" count, and the same picker opens from "Add a bot" on a channel's home. An empty channel opens on its own home with its bots, their status and two example starters that fill the composer. The sidebar's phone-app tip sits under the list, which fades while more is below, and the Inbox page reads "Needs you", with one "You're all caught up" state (#1868)
+
+### Fixed
+- In the dark theme, pointing at the place picker ("This Mac" at the top of the Sidebar) no longer turns it white and hides its name. Its computer icon and its waiting count are easier to read too (#1757)
+- A bot that is working says Working in the Sidebar, like its chat header, even when one of its results is waiting for your review. Before, its row kept saying "Waiting for you". The review still counts in its team's "to review" and stays in your Inbox, and a bot that asked you something still shows "Waiting for you" (#1762)
+- Pocket apps: in a bot-made pocket app, the host's own Lock, Reveal or Next no longer gets "Lots of taps at once" while many guests are tapping; the host has a lane of its own (#1613)
+- Pocket apps › Try as a guest: Tab now stays inside the preview instead of moving to the page behind it. The same fix applies to every dialog with a form disabled as a whole (#1686)
+- Undoing a hire that made a team no longer deletes the team's lead when it already has threads, chat history or work handed to other bots, or leads another team. Undo says why and removes nothing (#1688)
+- Frameworks: a lead that writes its pick as a heading ("## Path: Fewer steps") now gets the path it picked (#1697)
+- An MCP server that restarted no longer leaves its tools failing until kwant restarts; kwant opens a new session and tries once more (#1653)
+- Adding a Composio key no longer asks you to replace it after one refused check; kwant checks once more first (#1650)
+- Pocket: Secret Santa, Front desk and Gather cards no longer flip back to an older view after you act (#1658)
+- Pocket: progress bars no longer tell screen readers a value over 100% or "NaN" (#1663)
+- Receipts export: a date at the far edge of the calendar now gets a plain 'out of range' answer instead of a dropped download (#1725)
+- A very long error from a tool no longer slows down every other tool call while kwant checks it for repeats (#1741)
+- "New" stickers now go away 14 days after the release that brought them, even if you never used the thing, so a new browser or device no longer shows a month-old "New" (on the @ button, for example) (#1749)
+- Settings › General › Frameworks lists every coding team, including ones made through the API on a Framework other than kwant default or with the Coding pack's rules, instead of saying "No coding teams yet". Each team now says whether it walks Framework steps (`walks_framework_steps`) (#1790)
+- Bot-made pocket apps: the check now reads old-style octal escapes in a script's text the way a browser does, so a link to a phone, text-message or mail app (tel:, sms:, mailto: and the like) or to the web can't slip past it written that way (#1776)
+- Needs you: when a bot's push is held by its pre-push check card, the Needs-you box no longer repeats the bot's own words (card ids, override asks, Answer). It says the push is waiting on its checks, points to the card with one Open the check button, and offers Mark handled; the sidebar row says Waiting for you · Push on hold, and the message box stays a plain message to the bot. Asks about anything else keep their own words (#1826)
+- A task's done-check can now say which kind of evidence it needs (for example a check's output), so a bot's note can no longer prove "tests pass". Only the lead or you can set it. API: a contract criterion takes an optional `needs` (file, url, note, screenshot or check_output); stored contracts read as before (#1777)
+- When the bot browser is down, a routine it stopped is marked as stopped by the browser, and kwant says when the browser is back (#1849)
+
+## [Mac 0.12.0] - 2026-12-07
+
+kwant 0.12.0: smaller changes and fixes.
+
+### Changed
+- An MCP server's "Give up after" time can now be up to 30 minutes (was 10), for tools that take long to finish (#1660)
+
+### Fixed
+- Pip: "what's new in v0.10.5" now answers for 0.10.5. A "v" before a version number used to make Pip answer about the version you're running (#1692)
+- Dev mode: a semgrep finding no longer holds a push. Semgrep was always meant to be optional, as its check row says (#1699)
+- Appearance: after opening a link with ?theme=, clicking your own theme in Settings now switches the tab back (#1710)
+- Pocket: a split names who's still to join; a ticket you removed no longer comes back on the queue card (#1654)
+
+### Security
+- A pocket app's guest page no longer shows when another guest did something only they can see, such as a private answer: its updates now come only when something on its own screen changed (#1641)
+
+## [Mac 0.11.2] - 2026-12-06
+
+kwant 0.11.2: local Mistral and Gemma models in team chats.
+
+### Changed
+- `kwnt --help`, `kwnt serve --help` and `kwnt agents --help` say "kwant" and "bots" instead of "Kwants" and "kwants" (#1221)
+
+### Fixed
+- Pocket apps: a fault in one pocket app's timer no longer stops the timers, reminders and clean-up of every other pocket app until kwant restarts; kwant logs it and carries on (#1607)
+- When a bot's change to its own pocket app passes its check after you rolled the app back, or after a newer version went live, it no longer goes live by itself: the bot tells you it's ready but not live, and publishes it only if you ask for that change again. Bot-made pocket apps stay switched off by default (#1609)
+- A bot-made pocket app whose secret is only 2 characters (like 42 or No) now fails its check when it shows that secret as a word on a guest's screen or writes it to the console before the reveal; secrets of 1 character (a choice letter, a single digit) are still not looked for (#1611)
+- A bot-made pocket app's "keep apart" pairs now match guest names the way the pocket does, so a name typed in full-width letters or with an invisible character can't slip past them (#1614)
+- Telegram setup says what to do when the token check fails (wait the seconds Telegram asks, copy the whole token again from BotFather, or check this computer's connection), and the Telegram card says when you've blocked your kwant bot and how to fix it: open the bot and tap Restart (#1676)
+- A task waiting on another hand-off no longer stays queued when kwnt restarts and that hand-off's bot was deleted: it ends and says why (#1680)
+- Dev mode: when the server is older than the app, the Map tab now hides itself instead of offering a Draw button that can't work (#1702)
+- Local models whose chat template needs alternating turns (Mistral/Devstral, Gemma on vLLM, llama.cpp or LM Studio) no longer fail with HTTP 400 in team chats (#1665)
+- Pocket apps: Esc closes the Share sheet even after you change the invite message (#1723)
+
+## [Mac 0.11.1] - 2026-12-06
+
+kwant 0.11.1: about a quarter fewer tokens in a bot's first message and renaming a conversation.
+
+### Added
+- You can now rename a conversation from its header: the pencil next to its name (#1678)
+
+### Changed
+- **About a quarter fewer tokens in a bot's first message** on API accounts and your own model servers: tools a message doesn't need are listed by name, and the browser's instructions no longer repeat its tools'. The date and the notes for one message now go at the end of the request, so engines reuse what they already read. Bots are told how to reach a tool that is only listed by name (#1625)
+
+### Fixed
+- Making your own pocket app while pocket apps are on but Make your own is off now says that Make your own is off, instead of "Pocket apps are off". Guests still see a made app that's turned off as a code that doesn't exist (#1631)
+
+### Security
+- Bot-made pocket apps can't add a password or payment-card field from their script either: kwant's guard on the guest page stops it, and the app's check fails with "asks for a password or a payment card" (#1627)
 
 ## [Mac 0.11.0] - 2026-12-05
 

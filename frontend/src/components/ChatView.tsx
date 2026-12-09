@@ -21,6 +21,7 @@ import { statusLineText, type StatusLineValue } from '../statusLine';
 import { replyThreadStyle } from './replyThread';
 import { botLooksRev, subscribeBotLooks } from '../botLooks';
 import { WorkingAvatar } from './WorkingAvatar';
+import { ChannelHome } from './ChannelHome';
 import { BotHome } from './BotHome';
 import { accountCardShows } from '../firstScreen';
 import { ChatHome, answerTarget, goodAt, recipientsOf, teamAnswerLine } from '../botHome';
@@ -429,6 +430,13 @@ export interface ChatViewProps {
   stripQuestionBots?: string[];
   /** 29w: the strip's only ask is this chat's live approval, so it steps aside while that card's buttons are on screen. */
   stripOnlyApproval?: boolean;
+  /**
+   * errors-said-once B3 (Mira, fix 1): the strip's only ask is a push this pre-push card holds (its id), so the strip
+   * steps aside while that card's button row is on screen, the same way as for an approval.
+   */
+  stripHoldCard?: string | null;
+  /** Changes when that card's phase does, so its button row is measured again. */
+  stripHoldKey?: string;
   /** 30a: the strip offers "Go to the approval" for a live approval here, so the "Approval waiting" pill steps aside. */
   stripHasApproval?: boolean;
   onHighlightDone?: () => void;
@@ -761,6 +769,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   needsYouOpen,
   stripQuestionBots,
   stripOnlyApproval = false,
+  stripHoldCard = null,
+  stripHoldKey = '',
   stripHasApproval = false,
   onContinueFrom,
   threadKind,
@@ -1344,6 +1354,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [approvalCardInView, setApprovalCardInView] = useState(false);
   // ...or the chat follows the bottom with a card in it (the follow pin would undo the strip coming back there).
   const [followingCard, setFollowingCard] = useState(false);
+  // errors-said-once B3: the held pre-push card's button row, measured the same way (Mira, fix 1).
+  const [holdInView, setHoldInView] = useState(false);
+  const [followingHold, setFollowingHold] = useState(false);
+  // Read through a ref: the ResizeObserver keeps the measuring function from an earlier render.
+  const holdCardRef = useRef(stripHoldCard);
+  holdCardRef.current = stripHoldCard;
   const approvalKey = pendingApprovals.map((a) => a.id).join(',');
   const checkApprovalVisible = () => {
     const el = scrollRef.current;
@@ -1355,6 +1371,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setApprovalOffscreen(action === 'notify');
     setApprovalCardInView(buttonsVisible);
     setFollowingCard(stickRef.current && rows.length > 0);
+    const holdId = holdCardRef.current;
+    const holdRow = holdId ? document.getElementById(`prepush-${holdId}`)?.querySelector<HTMLElement>('[data-prepush-actions]') : null;
+    const holdHere = !!holdRow && el.contains(holdRow);
+    setHoldInView(holdHere && fullyVisible(holdRow!.getBoundingClientRect(), view));
+    setFollowingHold(holdHere && stickRef.current);
   };
   const onScroll = () => {
     const el = scrollRef.current;
@@ -1446,7 +1467,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (keyboard) card.focus({ preventScroll: true });
   };
   // 29w: the Needs-you strip steps aside while its one ask is the live approval whose buttons are on screen.
-  const stripAside = stripStepsAside({ strip: !!needsYouStrip, onlyApproval: stripOnlyApproval, cardInView: approvalCardInView, followingCard });
+  const stripAside = stripStepsAside({
+    strip: !!needsYouStrip,
+    onlyApproval: stripOnlyApproval,
+    cardInView: approvalCardInView,
+    followingCard,
+    onlyHold: !!stripHoldCard,
+    holdInView,
+    followingHold,
+  });
   // thread-waiting-once (Mira's m6): the strip shows the same question, so the banner isn't drawn; the strip takes
   // its Stop (not in a thread: the thread header has Stop) and the team rail. Without the strip the banner stays.
   const bannerYields = bannerYieldsToStrip({ askOnly, askerId: awaitingBot?.id, stripQuestionBots, stripAside });
@@ -1713,7 +1742,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   useEffect(() => {
     if (scrollRef.current && stickRef.current) pinToBottom(scrollRef.current);
     checkApprovalVisible();
-  }, [messages, writing, thinking, approvalKey, routingState, queued, contextKey, desk.lines]);
+  }, [messages, writing, thinking, approvalKey, routingState, queued, contextKey, desk.lines, stripHoldCard, stripHoldKey]);
   // Each streamed update (at most one a frame) keeps the bottom pinned while the person follows the chat.
   const onStreamGrowRef = useRef(() => {});
   onStreamGrowRef.current = () => {
@@ -2115,10 +2144,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
     if (refs.some((r) => r.point)) setSentPicks((n) => n + 1);
     setReplyTo(null);
-    // A send that fails keeps the reply, unless the person has moved on to another one.
-    if (replying && sent && typeof (sent as Promise<unknown>).then === 'function')
+    // A send that fails keeps the reply and the steps pick, unless the person has moved on to another one.
+    if ((replying || steps) && sent && typeof (sent as Promise<unknown>).then === 'function')
       void (sent as Promise<boolean | void>).then((ok) => {
-        if (ok === false) setReplyTo((now) => now ?? replying);
+        if (replying && ok === false) setReplyTo((now) => now ?? replying);
+        if (steps && ok === false) setStepsPath((now) => (now === 'lead' ? steps : now));
       });
     // The bots this goes to blink once, so you see who received it. The bot whose chat this is also perks up
     // (living avatars: wide eyes, "o", one hop on its live avatars); an @mentioned bot keeps the plain blink.
@@ -2987,7 +3017,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const chatIsEmpty = messages.length === 0 && !isStreaming && !queued && !deciding && pendingApprovals.length === 0;
   const showHome =
     !!home &&
-    (home.kind === 'bot' || home.kind === 'general' || (home.kind === 'team' && !!home.team)) &&
+    (home.kind === 'bot' || home.kind === 'general' || (home.kind === 'team' && !!home.team) || (home.kind === 'channel' && !!home.channel)) &&
     !welcome && chatIsEmpty;
   // The home and Get started (the welcome) both open at their top (13d, 29u); once anything is in, the chat pins to the bottom.
   homeShowingRef.current = showHome || (!!welcome && chatIsEmpty);
@@ -3507,7 +3537,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
         {!viewingHistory && messages.length > 0 && earlier === 'start' && <ChatStartLine ref={chatStartRef} label={startLabel ?? `Start of your chat with ${title}`} firstAt={messages[0].created_at} />}
         {continuedFrom && <ContinuedLine text={continuedFrom.text} onOpen={continuedFrom.onOpen} />}
         {welcome && messages.length === 0 && welcome}
-        {showHome && home && (
+        {showHome && home?.channel && (
+          // #1805 / D2: a channel opens on its own home (its bots, what it's for, two starters), never a blank stream
+          <div className="flex min-h-full items-center justify-center">
+            <ChannelHome channel={home.channel} onPick={handlePromptSuggestion} canRun={canRun} />
+          </div>
+        )}
+        {showHome && home && !home.channel && (
           <div className="flex min-h-full items-center justify-center">
             <BotHome
               home={home}

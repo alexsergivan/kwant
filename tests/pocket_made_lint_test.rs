@@ -399,6 +399,29 @@ fn m8_refuses_the_other_app_schemes_in_any_case_and_behind_spaces_or_escapes() {
     }
 }
 
+// Rigel's #1615 QA, Findings #1: a legacy octal escape (`\163` = `s`) decodes in a browser, so
+// the lint reads it too.
+#[test]
+fn m8_refuses_an_app_scheme_behind_octal_escapes() {
+    for js in [
+        r"var x = '\163ms:1';",
+        r"var x = '\164\145\154:+1555';",
+        r#"var x = "mail\164o:a@b.test";"#,
+        r"var x = '\0sms:1';",
+    ] {
+        let r = lint(Surface::Phone, "", "", js);
+        assert_refuses(&r, "M8", M8);
+    }
+}
+
+#[test]
+fn m8_does_not_refuse_a_literal_whose_octal_escape_breaks_the_scheme() {
+    for js in [r"var x = '\8ms:1';", r"var x = 'room \8 of \9';", r"var x = '\477ms:1';", r"var x = '\1637ms:1';"] {
+        let r = lint(Surface::Phone, "", "", js);
+        assert!(r.refusals.is_empty(), "{js} should pass, got {:?}", r.refusals);
+    }
+}
+
 #[test]
 fn m8_does_not_refuse_a_literal_that_only_mentions_the_word() {
     for js in [
@@ -429,6 +452,11 @@ fn m6_reads_a_js_literal_with_its_escapes_resolved() {
     let r = lint(Surface::Phone, "", "", r"var x = 'h\x74tps://evil.test/x';");
     assert_refuses(&r, "M6", "It tried to load something from the web.");
     let r = lint(Surface::Phone, "", "", r"var x = '\/\/evil.test/x';");
+    assert_refuses(&r, "M6", "It tried to load something from the web.");
+    // Legacy octal escapes too (Rigel's #1615 QA, Findings #1).
+    let r = lint(Surface::Phone, "", "", r"var x = '\150ttps://x.test';");
+    assert_refuses(&r, "M6", "It tried to load something from the web.");
+    let r = lint(Surface::Phone, "", "", r"var x = '\57\57evil.test/x';");
     assert_refuses(&r, "M6", "It tried to load something from the web.");
 }
 
@@ -472,6 +500,35 @@ fn ph2_refuses_a_disguised_password_field() {
     assert_refuses(&r2, "M2", "It let guests type into a <div>; use an input.");
     let r3 = lint(Surface::Phone, r#"<input type="password">"#, "", "");
     assert_refuses(&r3, "M3", "It asked for a password field, and pocket apps can't.");
+}
+
+#[test]
+fn ph1_ph2_script_made_fields_spelled_plainly_are_refused() {
+    // pa12 should-fix #8 (K2 qa.md:89): the script half of M2-M4, with J1's own sentence.
+    let cases = [
+        ("var i=document.createElement('input');i.setAttribute('type','password');", "setAttribute('type')"),
+        ("var i=document.createElement('input');i.setAttribute(\"autocomplete\",\"email\");", "setAttribute('autocomplete')"),
+        ("el.setAttribute( `TYPE` ,'password')", "setAttribute('type')"),
+        ("d.setAttribute('contenteditable','true')", "setAttribute('contenteditable')"),
+        ("d.toggleAttribute('contenteditable')", "toggleAttribute('contenteditable')"),
+        ("var d=document.createElement('div');d.contentEditable='true';", "contentEditable"),
+        ("document.designMode='on'", "designMode"),
+    ];
+    for (js, token) in cases {
+        let r = lint(Surface::Phone, "", "", js);
+        assert_refuses(&r, "J1", &format!("Its script used {token}, which pocket apps can't."));
+    }
+}
+
+#[test]
+fn ph1_a_password_type_built_from_pieces_is_left_to_the_prelude() {
+    // `.type =` as plain text has too many false positives to refuse; the prelude's field guard
+    // (versions.rs PRELUDE, MutationObserver) removes the field and drops the frame at run time.
+    let r = lint(Surface::Phone, "", "", "var i=document.createElement('input');i.type='pass'+'word';document.body.append(i);");
+    assert!(r.refusals.is_empty(), "{:?}", r.refusals);
+    // Reading isContentEditable and setting other attributes stay fine.
+    let r = lint(Surface::Phone, "", "", "var b=document.getElementById('b');if(!b.isContentEditable)b.setAttribute('aria-label','Vote');b.setAttribute('data-type','x');");
+    assert!(r.refusals.is_empty(), "{:?}", r.refusals);
 }
 
 #[test]
