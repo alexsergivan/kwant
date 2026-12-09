@@ -5,7 +5,7 @@
 //! The folder is a throwaway `git init` in a temp dir with commits, a branch, a merge and a tag.
 //! Nothing here touches the network or any remote.
 
-mod common;
+use crate::common;
 
 use common::*;
 use kwnt::db::dev_mode::{GIT, LANDED};

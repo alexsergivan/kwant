@@ -5,7 +5,7 @@
 //! The fake CLI makes one tool call per turn, from a marker in its prompt: here the marker sits in
 //! the ticket's own description, which is exactly what a hostile ticket could do.
 
-mod common;
+use crate::common;
 
 use async_trait::async_trait;
 use common::*;

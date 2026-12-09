@@ -7,9 +7,8 @@
 //! Git repos are throwaway `git init`s in a temp dir. Nothing reaches a real forge: every request
 //! goes to a mock on 127.0.0.1 and an OS-chosen port, and only GETs are answered.
 
-mod common;
-#[path = "support/mock_github.rs"]
-mod mock_github;
+use crate::common;
+use crate::mock_github;
 
 use common::*;
 use kwnt::db::dev_mode::{DevRepoRow, REVIEW, STALE};

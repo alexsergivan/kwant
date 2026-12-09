@@ -5,9 +5,8 @@
 //! Each test has a space of its own, so the poller's per-space state (wake list, back-off, tags)
 //! is that test's alone. No real GitHub is called: every connection points at the mock.
 
-mod common;
-#[path = "support/mock_github.rs"]
-mod mock_github;
+use crate::common;
+use crate::mock_github;
 
 use common::*;
 use kwnt::db::dev_mode::{repo_key, BY_MIGRATION, LANDED, MAX_REPOS, READY, REVIEW};

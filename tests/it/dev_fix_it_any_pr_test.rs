@@ -2,7 +2,7 @@
 //! it, else the lead of the team that owns the card's repo, else nobody with a line that says what
 //! to do.
 
-mod common;
+use crate::common;
 
 use common::*;
 use kwnt::db::dev_mode::{BY_TEAM, REVIEW};

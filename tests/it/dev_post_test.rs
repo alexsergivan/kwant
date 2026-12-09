@@ -5,9 +5,8 @@
 //!
 //! Nothing here reaches a real GitHub: every request goes to the mock on a loopback `api_base`.
 
-mod common;
-#[path = "support/mock_github.rs"]
-mod mock_github;
+use crate::common;
+use crate::mock_github;
 
 use common::*;
 use kwnt::db::dev_mode::{FAILED, READY, RELEASE_NOTES, REVIEW, STALE};
