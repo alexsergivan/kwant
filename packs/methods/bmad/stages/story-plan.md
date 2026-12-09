@@ -4,8 +4,17 @@ Plan the next story before any code changes.
 
 1. Find the story to build: the first one in `_bmad-output/epic-<slug>/tickets/tickets.toml` whose `after` stories are built. For a small change that has no story file, the request itself is the story; use a short slug for it.
 2. Investigate the code it touches. Don't ask the person during the investigation: look in the story, the documents it names, then the repository and its history. Keep only what the work needs: the files, symbols or lines, what to reuse and what not to change.
-3. Write the plan to `_bmad-output/epic-<slug>/tickets/story-<story-slug>-plan.md` (for a change with no epic: `_bmad-output/story-<story-slug>-plan.md`), with front matter `status: draft` and `risk: low | medium | high` (the business impact if this change is wrong), and these sections:
-   - Intent: what the change does and a one-line success signal.
+3. Write the plan to `_bmad-output/epic-<slug>/tickets/story-<story-slug>-plan.md` (for a change with no epic: `_bmad-output/story-<story-slug>-plan.md`). It starts with this front matter: `ticket` is the story's `id` (with no epic, the file stem `story-<story-slug>`), `risk` is the business impact if this change is wrong, `context` lists the `_bmad-output/` documents you read:
+   ```
+   ---
+   ticket: 1
+   status: draft
+   risk: low
+   context: ["_bmad-output/epic-<slug>/epic-<slug>.md"]
+   ---
+   ```
+   Then these sections:
+   - Intent: what the change does, a one-line success signal, and a `**Traces:** FR-01, FR-02` line with the story's FR ids verbatim (none for a change with no epic).
    - Boundaries: **Always** (rules that must hold) and **Never** (out of scope and forbidden approaches, naming later stories this change must not reach into).
    - I/O and edge-case matrix: inputs, expected results, the edge cases.
    - Code Map: paths, symbols, what to reuse, what not to touch.
