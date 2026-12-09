@@ -1,7 +1,8 @@
 //! The made kit's server actions (pa12 L4, plan section 2): `answer`, `vote`, `draw`,
 //! `timer_start`/`timer_stop`, `lock`/`unlock`, `turn_next`/`turn_skip`, `reveal`, `step` and
-//! `adjust`, beside L2's `put`/`take_back` in [`super::collections`]. A spec only configures
-//! these (its `actions` and `steps`); it can never name a new one.
+//! `adjust`, beside L2's `put`/`take_back` in [`super::collections`], and pa12-money's
+//! `split_add`/`settle` in [`super::money`]. A spec only configures these (its `actions` and
+//! `steps`); it can never name a new one.
 //!
 //! Everything that needs judgement is worked out on the box: an answer's score against the spec's
 //! `secrets` (toolkit `match_text`), a vote's tally (toolkit `count_one_pick`/`count_ranked`), a
@@ -18,6 +19,8 @@
 //! - `draw`: a guest sees only whom they drew; the host and the big screen see only that names
 //!   are drawn and how many.
 //! - `timer`, `turn` and `step`: the same for everyone.
+//! - `money` (only with `actions.split`): totals, balances, who pays whom and the payments, the
+//!   same for everyone, plus a guest's own shares ([`super::money::view`]).
 
 use super::super::kits::{spec_date, KitCtx, KitError, Player, Viewer};
 use super::super::toolkit::{self, Block, Outcome, Rng, TextMatch};
@@ -28,12 +31,12 @@ use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use serde_json::{json, Map, Value};
 
 /// The actions a guest may send (beside L2's `put` and `take_back`).
-pub const GUEST: &[&str] = &["answer", "vote"];
+pub const GUEST: &[&str] = &["answer", "vote", "split_add", "settle"];
 /// The actions the host may send (beside L2's `put`).
-pub const HOST: &[&str] = &["draw", "timer_start", "timer_stop", "lock", "unlock", "turn_next", "turn_skip", "reveal", "step", "adjust"];
+pub const HOST: &[&str] = &["draw", "timer_start", "timer_stop", "lock", "unlock", "turn_next", "turn_skip", "reveal", "step", "adjust", "split_add", "settle"];
 
 /// The spec's `actions` keys.
-pub const CONFIGS: &[&str] = &["answer", "vote", "draw", "timer", "turns", "reveal"];
+pub const CONFIGS: &[&str] = &["answer", "vote", "draw", "timer", "turns", "reveal", "split"];
 pub const STEP_KEYS: &[&str] = &["say", "open", "lock", "timer", "reveal"];
 pub const MAX_STEPS: usize = 50;
 pub const SAY_MAX: usize = 120;
@@ -70,7 +73,7 @@ fn config<'a>(spec: &'a Value, name: &str) -> Option<&'a Value> {
 
 /// The body must be an object (or nothing) with only these keys. A guest-sent `points`, `score`
 /// or `answer_key` is refused here, before anything else is read.
-fn only<'b>(body: &'b Value, keys: &[&str], action: &str) -> Result<&'b Map<String, Value>, KitError> {
+pub(super) fn only<'b>(body: &'b Value, keys: &[&str], action: &str) -> Result<&'b Map<String, Value>, KitError> {
     static EMPTY: std::sync::OnceLock<Map<String, Value>> = std::sync::OnceLock::new();
     let o = match body {
         Value::Null => EMPTY.get_or_init(Map::new),
@@ -567,12 +570,13 @@ pub fn on_join(ctx: &KitCtx, state: &mut Value, player: &Player) {
     }
 }
 
-/// After the draw, removing a player would change another player's match.
-pub fn may_remove(state: &Value) -> Result<(), KitError> {
+/// After the draw, removing a player would change another player's match; a player in a cost
+/// or a payment would change everyone's balances ([`super::money::may_remove`]).
+pub fn may_remove(spec: &Value, state: &Value, player_id: &str) -> Result<(), KitError> {
     if drawn(state) {
         return Err(not_now("The names are drawn, so removing someone would change another player's match."));
     }
-    Ok(())
+    super::money::may_remove(spec, state, player_id)
 }
 
 fn draw_view(state: &Value, players: &[Player], viewer: &Viewer) -> Value {
@@ -793,7 +797,7 @@ pub fn tick(ctx: &KitCtx, state: &mut Value) -> bool {
 // ---- views ----
 
 /// The parts of one viewer's view the actions add: `revealed`, `step`, `timer`, `turn`,
-/// `scores`, `vote` and `draw`.
+/// `scores`, `vote` and `draw`, and `money` when the app has `actions.split`.
 pub fn view_parts(spec: &Value, state: &Value, players: &[Player], viewer: &Viewer, now: DateTime<Utc>) -> Map<String, Value> {
     let mut revealed = Map::new();
     for g in shown(spec, state, now) {
@@ -818,6 +822,9 @@ pub fn view_parts(spec: &Value, state: &Value, players: &[Player], viewer: &View
     out.insert("scores".into(), scores(spec, state, players, now).unwrap_or(Value::Null));
     out.insert("vote".into(), vote_view(spec, state, viewer, now));
     out.insert("draw".into(), draw_view(state, players, viewer));
+    if let Some(m) = super::money::view(spec, state, players, viewer) {
+        out.insert("money".into(), m);
+    }
     out
 }
 
@@ -850,6 +857,7 @@ pub fn check_spec(spec: &Value) -> Result<(), String> {
     check_vote(spec)?;
     check_draw(spec)?;
     check_simple(spec)?;
+    super::money::check_split(spec)?;
     check_steps(spec)
 }
 
