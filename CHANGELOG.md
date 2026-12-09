@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Changed
+- BMad Method pack follows v7.2.1: its steps write requirements as numbered REQ lines in BMad's EARS form, with INV invariants, story checks and the plan's traced ids, so BMad's own ticket and spec checks pass on what kwant writes
+
 ## [Mac 0.12.2] - 2026-12-09
 
 kwant 0.12.2: a tab bar on your phone, conversations that name themselves and routines that run late instead of never.
