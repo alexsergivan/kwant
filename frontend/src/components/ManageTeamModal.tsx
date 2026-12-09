@@ -410,6 +410,7 @@ export const ManageTeamModal: React.FC<ManageTeamModalProps> = ({
                     type="button"
                     onClick={handleBrowseFolder}
                     disabled={isBrowsing}
+                    data-folder-browse
                     className="flex items-center gap-1.5 px-3 py-2 bg-zinc-800 hover:bg-zinc-700 active:bg-zinc-600 text-zinc-200 border border-zinc-700 rounded-lg text-meta font-medium transition-colors shadow-sm cursor-pointer whitespace-nowrap disabled:opacity-50"
                     title="Open native folder chooser"
                   >
