@@ -49,7 +49,7 @@ test('after a fenced code block, a table or a quote the cursor keeps its own lin
     assert.ok(out.endsWith(`${CURSOR}</div>`), `own line after:\n${md}\n${out}`);
   }
   // An empty reply still shows the cursor.
-  assert.equal(live(''), `<div class="markdown-content text-ui leading-relaxed text-zinc-200 ">${CURSOR}</div>`);
+  assert.equal(live(''), `<div class="markdown-content [&amp;_:is(p,li,h1,h2,h3,h4,th,td,blockquote)]:[unicode-bidi:plaintext] text-ui leading-relaxed text-zinc-200 ">${CURSOR}</div>`);
 });
 
 test('no cursor in a finished message or a finished block', () => {
