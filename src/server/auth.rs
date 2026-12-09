@@ -1168,6 +1168,7 @@ mod tests {
             // project-map-linked: Add to this project and Remove
             (&post, "/api/spaces/s1/dev/map/linked?repo=r1"),
             (&Method::DELETE, "/api/spaces/s1/dev/map/linked/engine-core?repo=r1"),
+            (&post, "/api/spaces/s1/dev/map/updates/mu_1/undo?repo=r1"),
             (&get, "/api/dev/cards/dvc_1"),
             (&post, "/api/dev/cards/dvc_1/findings/f1"),
             (&post, "/api/dev/cards/dvc_1/post"),
