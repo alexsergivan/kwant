@@ -504,6 +504,40 @@ fn anthropic_body(model: &str, messages: &[Value], max_tokens: i64) -> Value {
     body
 }
 
+/// The OpenAI-compatible list in the shape strict chat templates accept (Mistral/Devstral, Gemma,
+/// Qwen on vLLM, llama.cpp or LM Studio answer anything else with HTTP 400): the system messages
+/// before the conversation become one leading `system`, same-role neighbours share one message
+/// and the first turn is the user's. `tool` messages and assistant messages with `tool_calls` are
+/// never merged, and a later `system` message is left as it is (the caller sends none).
+fn strict_turns(messages: Vec<Value>) -> Vec<Value> {
+    let text = |m: &Value| m["content"].as_str().map(str::to_string);
+    let mergeable = |m: &Value| match m["role"].as_str() {
+        Some("user") => m["content"].is_string(),
+        Some("assistant") => m["content"].is_string() && m["tool_calls"].as_array().is_none_or(|c| c.is_empty()),
+        _ => false,
+    };
+    let lead = messages.iter().take_while(|m| m["role"] == "system").count();
+    let system: Vec<String> =
+        messages[..lead].iter().filter_map(text).filter(|t| !t.trim().is_empty()).collect();
+    let mut out: Vec<Value> = Vec::new();
+    for m in messages.into_iter().skip(lead) {
+        match out.last_mut() {
+            Some(last) if last["role"] == m["role"] && mergeable(last) && mergeable(&m) => {
+                let joined = [text(last), text(&m)].into_iter().flatten().filter(|t| !t.trim().is_empty());
+                last["content"] = json!(joined.collect::<Vec<_>>().join("\n\n"));
+            }
+            _ => out.push(m),
+        }
+    }
+    if out.first().is_some_and(|m| m["role"] == "assistant") {
+        out.insert(0, json!({"role": "user", "content": "(conversation so far)"}));
+    }
+    if !system.is_empty() {
+        out.insert(0, json!({"role": "system", "content": system.join("\n\n")}));
+    }
+    out
+}
+
 /// Past this many characters of tool schemas a turn sends only its core tools in full, plus
 /// `FIND_TOOLS` and `CALL_TOOL` for the rest. The stub runs for item 6 measured kwnt's own tools
 /// alone at 23k characters a call, three times the system prompt.
@@ -1767,13 +1801,13 @@ impl Driver for ApiDriver {
                         "kwant" if msg.sender_id == input.kwant.name => ("assistant", msg.text.clone()),
                         // Teammates' replies are context from other speakers, not this kwant's own turns
                         "kwant" => ("user", super::peer_message(&msg.sender_id, &msg.text)),
-                        "system" => ("system", msg.text.clone()),
+                        "system" => ("user", format!("[kwnt notice]: {}", msg.text)),
                         _ => ("user", super::user_history_text(msg)),
                     };
                     messages.push(json!({"role": role, "content": content}));
                 }
                 messages.push(json!({"role": "user", "content": input.turn_prompt()}));
-                messages
+                strict_turns(messages)
             };
 
             let outcome = self.chat_loop(&request, messages, session.as_ref(), &caller, &event_tx).await;
@@ -2170,6 +2204,98 @@ mod tests {
         assert!(body.get(VOLATILE).is_none() && !body.to_string().contains(VOLATILE), "the marker never reaches the API");
     }
 
+    /// Roles after the one leading system message, checked to alternate user/assistant and to
+    /// start with the user; a `tool` message may only follow an assistant's `tool_calls` or
+    /// another `tool` message, and the assistant may speak again after it. A plain assistant
+    /// message may be followed by an assistant `tool_calls` message, which is never merged.
+    fn assert_strict(messages: &[Value]) -> Vec<String> {
+        let roles: Vec<String> = messages.iter().map(|m| m["role"].as_str().unwrap().to_string()).collect();
+        let first = usize::from(roles.first().is_some_and(|r| r == "system"));
+        assert!(!roles[first..].iter().any(|r| r == "system"), "no system message after index 0: {roles:?}");
+        assert_eq!(roles.get(first).map(String::as_str), Some("user"), "the conversation starts with the user: {roles:?}");
+        for i in first + 1..messages.len() {
+            let ok = match (roles[i - 1].as_str(), roles[i].as_str()) {
+                ("user", "assistant") | ("assistant", "user") => true,
+                ("assistant", "tool") => messages[i - 1]["tool_calls"].is_array(),
+                ("assistant", "assistant") => messages[i]["tool_calls"].is_array(),
+                ("tool", _) => true,
+                _ => false,
+            };
+            assert!(ok, "roles alternate at {i}: {roles:?}");
+        }
+        roles
+    }
+
+    #[test]
+    fn strict_turns_joins_the_system_prompt_and_summary_into_one() {
+        let out = strict_turns(vec![
+            json!({"role": "system", "content": "persona and rules"}),
+            json!({"role": "system", "content": ""}),
+            json!({"role": "system", "content": "Summary of earlier conversation\nwe met"}),
+            json!({"role": "user", "content": "do x"}),
+        ]);
+        assert_eq!(assert_strict(&out), ["system", "user"]);
+        assert_eq!(out[0]["content"], "persona and rules\n\nSummary of earlier conversation\nwe met");
+        assert_eq!(out[1]["content"], "do x");
+    }
+
+    #[test]
+    fn strict_turns_merges_a_teammates_reply_with_the_prompt_in_order() {
+        let out = strict_turns(vec![
+            json!({"role": "system", "content": "rules"}),
+            json!({"role": "user", "content": "person: plan the launch"}),
+            json!({"role": "assistant", "content": "On it."}),
+            json!({"role": "user", "content": "[Teammate Vega]: copy is ready"}),
+            json!({"role": "user", "content": "[kwnt notice]: Vega finished"}),
+            json!({"role": "user", "content": "now post it"}),
+        ]);
+        assert_eq!(assert_strict(&out), ["system", "user", "assistant", "user"]);
+        assert_eq!(
+            out[3]["content"], "[Teammate Vega]: copy is ready\n\n[kwnt notice]: Vega finished\n\nnow post it",
+            "the teammate's framed reply stays whole, before the prompt"
+        );
+    }
+
+    #[test]
+    fn strict_turns_starts_with_the_user_when_history_starts_with_the_bot() {
+        let out = strict_turns(vec![
+            json!({"role": "system", "content": "rules"}),
+            json!({"role": "assistant", "content": "Morning! Anything for me?"}),
+            json!({"role": "assistant", "content": "Still here."}),
+            json!({"role": "user", "content": "yes"}),
+        ]);
+        assert_eq!(assert_strict(&out), ["system", "user", "assistant", "user"]);
+        assert_eq!(out[1]["content"], "(conversation so far)");
+        assert_eq!(out[2]["content"], "Morning! Anything for me?\n\nStill here.");
+    }
+
+    #[test]
+    fn strict_turns_leaves_tool_calls_and_tool_results_as_they_are() {
+        let call = json!({"role": "assistant", "content": "", "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "a", "arguments": "{}"}},
+            {"id": "c2", "type": "function", "function": {"name": "b", "arguments": "{}"}},
+        ]});
+        let messages = vec![
+            json!({"role": "system", "content": "rules"}),
+            json!({"role": "user", "content": "go"}),
+            json!({"role": "assistant", "content": "Checking."}),
+            call.clone(),
+            json!({"role": "tool", "tool_call_id": "c1", "content": "one"}),
+            json!({"role": "tool", "tool_call_id": "c2", "content": "two"}),
+            json!({"role": "assistant", "content": "Done."}),
+        ];
+        let out = strict_turns(messages.clone());
+        assert_eq!(out, messages, "nothing merges across a tool call");
+        assert_strict(&out);
+    }
+
+    #[test]
+    fn strict_turns_keeps_an_empty_list_empty_and_a_lone_system_alone() {
+        assert!(strict_turns(vec![]).is_empty());
+        let out = strict_turns(vec![json!({"role": "system", "content": "rules"}), json!({"role": "user", "content": "hi"})]);
+        assert_eq!(out, [json!({"role": "system", "content": "rules"}), json!({"role": "user", "content": "hi"})]);
+    }
+
     #[test]
     fn anthropic_body_without_history_caches_only_the_system_prompt() {
         let body = anthropic_body(
@@ -2536,7 +2662,9 @@ mod tests {
                 .unwrap()
                 .iter()
                 .flat_map(|m| match &m["content"] {
-                    Value::String(t) => vec![t.clone()],
+                    // strict_turns joins same-role neighbours with a blank line: the teammate's
+                    // reply and the prompt share one user message here
+                    Value::String(t) => t.split("\n\n").map(str::to_string).collect(),
                     Value::Array(blocks) => blocks.iter().filter_map(|b| b["text"].as_str().map(str::to_string)).collect(),
                     _ => vec![],
                 })

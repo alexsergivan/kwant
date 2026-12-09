@@ -28,6 +28,61 @@ card_art: team
   </div>
 </nav>
 
+<section id="new-0121" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.12.1</p>
+      <h2>Smaller changes in 0.12.1</h2>
+    </div>
+    <ul class="flist">
+      <li id="fixes-0121" class="span3"><h3>Smaller changes in 0.12.1</h3><p>Pointing at "This Mac" in the dark theme no longer hides its name, and its icon and waiting count are easier to read. A working bot's row in the Sidebar says Working, not "Waiting for you", while one of its results waits for review. In a busy bot-made pocket app, the host's Lock, Reveal and Next no longer get "Lots of taps at once". In Pocket apps › Try as a guest, Tab stays inside the preview instead of moving to the page behind it. Undoing a hire that made a team no longer deletes a lead that already has threads or work; Undo says why and removes nothing. On a Framework, a lead that writes its pick as a heading ("## Path: Fewer steps") now gets the path it picked. A tool server that restarted no longer leaves its tools failing until kwant restarts; kwant reconnects and tries once more. Adding a Composio key no longer asks you to replace it after one refused check; kwant checks once more first. Pocket: Secret Santa, Front desk and Gather cards no longer flip back to an older view after you act. Pocket: progress bars no longer tell screen readers a value over 100% or "NaN". Exporting receipts with a date at the far edge of the calendar gives a plain 'out of range' answer instead of a dropped download. A very long error from a tool no longer slows down every other tool call while kwant checks it for repeats. "New" stickers now go away 14 days after the release that brought them, so a new browser or device no longer shows a month-old "New". The Frameworks card in Settings now finds coding teams made through the API or on another Framework, so it no longer says there are no coding teams. The check on bot-made pocket apps now reads old-style octal escapes the way a browser does, so a phone, text or mail link can't hide behind them. Self-hosted kwant can serve itself over HTTPS: give kwnt serve a domain (or set KWNT_DOMAIN) and it gets a free Let's Encrypt certificate, sends http visitors to https and renews it without a restart; the Linux installer asks for the domain. When a push is waiting on its check card, Needs you says so in one line and points to the card with Open the check, instead of repeating the bot's message. A task's done-check can now name the kind of evidence it needs, like a check's output, so a bot's note can no longer prove the tests pass; only the lead or you can set it. The New channel picker starts with the lead and adds bots by search or team; an empty channel opens on a home with its bots and example starters; the sidebar tip sits under the list; Inbox reads Needs you. When the bot browser is down, a routine it stopped is marked as stopped by the browser, and kwant checks every 30 seconds and says when the browser answers again.</p></li>
+    </ul>
+  </div>
+</section>
+
+<section id="new-012" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.12.0</p>
+      <h2>A tool server can wait up to 30 minutes, and a split in a pocket app names who's still to join</h2>
+    </div>
+    <ul class="flist">
+      <li id="fixes-012" class="span3"><h3>Smaller changes in 0.12.0</h3><p>Pip answers "what's new in v0.10.5" about 0.10.5; a "v" before the number used to get an answer about your own version. In Dev mode, a semgrep finding no longer holds a push; semgrep is optional, as its check row says. After you open a link with ?theme=, clicking your own theme in Settings › Appearance switches the tab back. A tool server's "Give up after" time can now be up to 30 minutes (was 10), for tools that take long to finish. Pocket: a split names who's still to join, and a ticket you removed no longer comes back on the queue card.</p></li>
+    </ul>
+  </div>
+</section>
+
+<section id="new-0112" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.11.2</p>
+      <h2>Kwnt's help says kwant and bots, and local Mistral and Gemma models in team chats</h2>
+    </div>
+    <ul class="flist">
+      <li id="fixes-0112" class="span3"><h3>Smaller changes in 0.11.2</h3><p>On a self-hosted server, kwnt --help, kwnt serve --help and kwnt agents --help now say kwant and bots instead of Kwants. A fault in one pocket app's timer no longer stops every other pocket app's timers until kwant restarts. A bot's change to its pocket app no longer goes live by itself after you rolled the app back. Telegram setup says what to do when the token check fails, and the Telegram card tells you when you've blocked your kwant bot and how to fix it. After a restart, a task waiting on a hand-off whose bot was deleted ends and says why, instead of staying queued. In Dev mode, the Map tab hides on a server older than the app, instead of offering a Draw button that can't work. Local Mistral, Devstral and Gemma models on vLLM, llama.cpp or LM Studio no longer fail with HTTP 400 in team chats. Esc closes a pocket app's Share sheet even after you change the invite message.</p></li>
+    </ul>
+  </div>
+</section>
+
+<section id="new-0111" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.11.1</p>
+      <h2>Renaming a conversation from its header</h2>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="thread-rename">Rename a conversation</h3>
+        <p>Click the pencil next to a conversation's name in its header and type a new one. Enter saves it, Escape keeps the old name.</p>
+      </div>
+      <div class="frame">{{shot:v0111-thread-rename|Renaming a conversation in kwant: in Ann's chat, the pencil next to the name has opened an edit box in the header holding "Tent prices, week 49", above Ann's table of two-person tent prices.}}</div>
+    </div>
+    <ul class="flist">
+      <li id="fixes-0111" class="span3"><h3>Smaller changes in 0.11.1</h3><p>With Make your own off, making a pocket app now says so, instead of "Pocket apps are off". About a quarter fewer tokens in a bot's first message on API accounts and your own model servers.</p></li>
+    </ul>
+  </div>
+</section>
+
 <section id="new-011" class="fgroup">
   <div class="wrap">
     <div class="section-head">

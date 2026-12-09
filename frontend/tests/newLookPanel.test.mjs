@@ -42,6 +42,15 @@ const noop = () => {};
 const mounted = new Set();
 after(() => { for (const d of mounted) d(); dom.window.close(); });
 const act = async (fn) => { m.flushSync(fn); await new Promise((r) => setTimeout(r, 0)); };
+// A state update made after an awaited handler (a failed Archive, a finished New side task) is rendered on React's
+// scheduler task, which in Node can run before or after act's setTimeout(0). Wait for it, bounded, then assert as before.
+const until = async (ready, what, ms = 2000) => {
+  const end = Date.now() + ms;
+  while (!ready()) {
+    if (Date.now() > end) throw new Error(`timed out after ${ms} ms waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 5));
+  }
+};
 const mount = async (el) => {
   const host = document.createElement('div');
   document.body.append(host);
@@ -284,6 +293,7 @@ test('Side tasks: Direct chat, each thread with its state, Stop only while it ru
 test('Side tasks: an action that fails says why on its row; loading, error with Retry, and the empty state', async () => {
   const { host, done } = await mount(h(m.PanelSideTasks, sideProps({ onArchive: async () => "Couldn't archive it." })));
   await act(() => click(host.querySelector('[data-side-task="b"] [data-side-task-archive]')));
+  await until(() => host.querySelector('[data-side-task="b"] [role="alert"]'), 'the failed Archive alert');
   assert.equal(host.querySelector('[data-side-task="b"] [role="alert"]').textContent, "Couldn't archive it.");
   done();
   const html = (over) => m.renderToStaticMarkup(h(m.PanelSideTasks, sideProps(over)));
@@ -420,6 +430,7 @@ test('S1 New side task: stays focusable while "Starting…" (aria-disabled, not 
   await act(() => click(btn));
   assert.equal(calls, 1, 'busy: no second thread');
   await act(() => finish());
+  await until(() => /New side task/.test(btn.textContent), 'New side task to finish');
   assert.match(btn.textContent, /New side task/);
   assert.equal(btn.hasAttribute('aria-disabled'), false);
   assert.equal(document.activeElement, btn, 'still on the button when it is done');
@@ -468,6 +479,7 @@ test('S1 Unarchive the last archived row: focus goes to Direct chat; a failed Ar
   const btn = archiveBtn(failing.host, 'a');
   btn.focus();
   await act(() => click(btn));
+  await until(() => failing.host.querySelector('[data-side-task="a"] [role="alert"]'), 'the failed Archive alert');
   assert.equal(btn.hasAttribute('disabled'), false);
   assert.equal(document.activeElement, btn, 'the row stayed, and so did focus');
   assert.match(failing.host.querySelector('[data-side-task="a"] [role="alert"]').textContent, /Couldn't archive it\./);
