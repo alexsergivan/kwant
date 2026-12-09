@@ -54,6 +54,11 @@
       "main": 1401763,
       "why": "re-baselined Dec 4 2026: main 1c8352a4 as built by ui-perf job 145067046193 (PR #1611 merge ref, backend-only; job 145078818365 for #1613 gave the same bytes); max = floor(main x 1.05)"
     },
+    "appRichGz": {
+      "max": 1045296,
+      "main": 995520,
+      "why": "cb4 diagrams-and-math-in-chat (Iris, Dec 7 2026): mermaid + KaTeX in dist/assets/rich/, fetched only the first time a reply has a diagram or math and left out of the service worker's shell; counted here instead of in appAllGz. PROVISIONAL: this PR's local build (58 files) x 1.05; set from the CI build once merged."
+    },
     "guestInitialGz": {
       "max": 52197,
       "main": 49712
