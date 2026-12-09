@@ -2446,6 +2446,13 @@ mod tests {
         ("rsync -az web1:/srv/app/uploads/ ./uploads/", None),
         ("rsync -avn dist/ web1:/srv/app", None),
         ("rsync --dry-run -a dist/ web1:/srv/app", None),
+        // redirections after the destination don't hide it
+        ("scp -r dist web1:/var/www 2>&1", Some("web1")),
+        ("scp -r dist web1:/var/www >/dev/null 2>&1", Some("web1")),
+        ("rsync -a dist/ web1:/srv/app 2>&1 | tail -5", Some("web1")),
+        ("rsync -a dist/ web1:/srv/app > deploy.log", Some("web1")),
+        ("git ftp push 2>&1 | tee out", Some("the git-ftp URL in git config")),
+        ("dep deploy 2>&1 | tail -30", Some("the hosts in deploy.php")),
         // ncftpput
         ("ncftpput -u deploy -p s3cret ftp.example.com /public_html index.html", Some("deploy@ftp.example.com")),
         ("ncftpput -R ftp.example.com /www dist", Some("ftp.example.com")),
