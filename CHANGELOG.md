@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Changed
+- kwant.si copy cleanup: cut eyebrow labels, middle-dot strings and decorative arrows across the site (including the mobile menu and deploy page), rewrote all ten em dashes in the Home Assistant blog post, fixed the blog byline and FAQ headings, and reworded the home page's release line
+
 ## [Mac 0.12.2] - 2026-12-09
 
 kwant 0.12.2: a tab bar on your phone, conversations that name themselves and routines that run late instead of never.
