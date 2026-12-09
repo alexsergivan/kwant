@@ -11,6 +11,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 - Chat: the message box floats over the conversation as one frosted card, with 16 px text. With the Panel open on desktop, Hide chat (in the Panel's header) gives it the whole width while you keep typing; the newest reply peeks above the box, and each space remembers the choice. A reply's "Used N tools" list, its reasoning and its Details stay folded unless Settings › Appearance › Show more detail is on (a list with a failed or denied tool starts open) (#1642)
 
+### Fixed
+- Dev mode, BMad Method: the epic, story and plan files the Stories and Story plan steps write now carry BMad's own frontmatter, so BMad's `tickets.py` reads the tree instead of refusing it (#1878)
+
 ## [Mac 0.12.1] - 2026-12-08
 
 kwant 0.12.1: smaller changes and fixes.
