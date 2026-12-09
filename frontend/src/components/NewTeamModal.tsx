@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useId, useRef } from 'react';
 import { TeamRepoDevLine } from './TeamRepoDevLine';
 import { X, Users, AlertCircle, Folder, GitBranch, FolderSearch } from 'lucide-react';
 import { ModernAvatar } from './ModernAvatar';
@@ -7,6 +7,7 @@ import { FolderBrowserModal } from './FolderBrowserModal';
 import { playSfx } from '../audio/chiptune';
 import { ReadyTeamsTiles, SuggestMembersButton } from './ReadyTeamsEntry';
 import { TeamNeedBox } from './TeamNeedBox';
+import { useEscapeLayer } from '../escape';
 
 export interface NewTeamModalProps {
   isOpen: boolean;
@@ -88,6 +89,17 @@ export const NewTeamModal: React.FC<NewTeamModalProps> = ({
       }
     }
   }, [isOpen, kwants]);
+
+  // A dialog like every other: focus moves in, Tab stays inside, Escape closes it and focus goes back to the opener.
+  // Off while the preview sheet covers it (that sheet is its own layer); the folder browser over it isn't a layer, so
+  // it counts as covering. Typed fields count as unsaved, so Escape never throws them away.
+  const panelRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  useEscapeLayer(panelRef, isOpen && !hidden, onClose, {
+    modal: true,
+    unsaved: !!(name || description || workspacePath || repoUrl),
+    covered: () => isFolderBrowserOpen,
+  });
 
   if (!isOpen) return null;
 
@@ -194,20 +206,27 @@ export const NewTeamModal: React.FC<NewTeamModalProps> = ({
       hidden={hidden}
       aria-hidden={hidden || undefined}
     >
-      <div className="kw-dialog-panel bg-zinc-900 border border-zinc-800 rounded-2xl max-w-md w-full max-h-[94vh] overflow-y-auto p-4 sm:p-6 text-zinc-100 shadow-2xl space-y-5">
+      <div
+        ref={panelRef}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        className="kw-dialog-panel outline-none bg-zinc-900 border border-zinc-800 rounded-2xl max-w-md w-full max-h-[94vh] overflow-y-auto p-4 sm:p-6 text-zinc-100 shadow-2xl space-y-5">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-zinc-800 pb-3">
           <div className="flex items-center gap-2">
             <div className="w-7 h-7 rounded-lg bg-sky-500/10 border border-sky-500/20 flex items-center justify-center text-sky-400">
               <Users size={15} />
             </div>
-            <h3 className="text-ui font-semibold text-zinc-100">Create New Team</h3>
+            <h3 id={titleId} className="text-ui font-semibold text-zinc-100">Create New Team</h3>
           </div>
           <button
             onClick={() => {
               playSfx('click');
               onClose();
             }}
+            aria-label="Close"
             className="p-1 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition-colors"
           >
             <X size={17} />

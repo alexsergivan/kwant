@@ -2144,10 +2144,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
     if (refs.some((r) => r.point)) setSentPicks((n) => n + 1);
     setReplyTo(null);
-    // A send that fails keeps the reply, unless the person has moved on to another one.
-    if (replying && sent && typeof (sent as Promise<unknown>).then === 'function')
+    // A send that fails keeps the reply and the steps pick, unless the person has moved on to another one.
+    if ((replying || steps) && sent && typeof (sent as Promise<unknown>).then === 'function')
       void (sent as Promise<boolean | void>).then((ok) => {
-        if (ok === false) setReplyTo((now) => now ?? replying);
+        if (replying && ok === false) setReplyTo((now) => now ?? replying);
+        if (steps && ok === false) setStepsPath((now) => (now === 'lead' ? steps : now));
       });
     // The bots this goes to blink once, so you see who received it. The bot whose chat this is also perks up
     // (living avatars: wide eyes, "o", one hop on its live avatars); an @mentioned bot keeps the plain blink.
