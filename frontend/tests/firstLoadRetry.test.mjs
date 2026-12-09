@@ -47,6 +47,10 @@ const other = {
 };
 /** How each of the three lists answers: a number of 500s before it works, 'always' (500 forever), 'object' or 'empty' ([]). */
 let plan = {};
+/** A newer server answer for a list (instead of `good`). */
+let serve = {};
+/** A list whose next GET is answered only when its promise resolves (a slow request). */
+let held = {};
 const calls = {};
 g.fetch = g.window.fetch = async (url, init) => {
   const u = new URL(String(url), 'http://localhost');
@@ -57,7 +61,14 @@ g.fetch = g.window.fetch = async (url, init) => {
     if (how === 'always' || (typeof how === 'number' && calls[p] <= how)) return json({ error: 'internal error' }, 500);
     if (how === 'object') return json({ error: 'not a list' });
     if (how === 'empty') return json([]);
-    return json(good[p]);
+    // The answer is what the server held when the request came in, even if it lands later.
+    const body = serve[p] ?? good[p];
+    const gate = held[p];
+    if (gate) {
+      delete held[p];
+      await gate;
+    }
+    return json(body);
   }
   return json(p in other ? other[p] : init?.method === 'PUT' ? {} : []);
 };
@@ -102,6 +113,8 @@ afterEach(() => {
   for (const unmount of mounted) unmount();
   document.body.replaceChildren();
   plan = {};
+  serve = {};
+  held = {};
   for (const k of Object.keys(calls)) delete calls[k];
   crashes.length = 0;
 });
@@ -242,4 +255,72 @@ test('first load: /api/channels failing once is retried and the channels show', 
   assert.equal(await waitFor(() => channelNames(host).includes('plums')), true, 'the channels show after a retry');
   assert.ok((calls['/api/channels'] ?? 0) >= 2, 'asked again');
   assert.equal(crashes.length, 0, 'no render error');
+});
+
+// first-load-stale-line (Rigel's R1 and R4 from the #1735 QA): a roster event loads a list while the first load is
+// still retrying it. The first load's later answer must not cover that newer list: a final failure must not show the
+// "Couldn't load" line over it, and a late success must not swap it for the older list.
+const EVT = (await import('node:fs')).readFileSync(new URL('../src/approvalMode.ts', import.meta.url), 'utf8').match(/APPROVALS_CHANGED_EVENT\s*=\s*'([^']+)'/)[1];
+const settle = async () => {
+  await new Promise((r) => setTimeout(r, 100));
+  for (let i = 0; i < 10; i++) await tick();
+};
+
+test('R1: teams loaded by a roster event while the first load retries: its final failure shows no "Couldn\'t load teams"', async () => {
+  plan = { '/api/teams': 'always' };
+  const host = await open();
+  // The first load's second try failed; it waits 1.5 s for its third. The server answers the roster event.
+  assert.equal(await waitFor(() => (calls['/api/teams'] ?? 0) >= 2, 3000), true, 'the first load is retrying');
+  plan = {};
+  window.dispatchEvent(new window.Event(EVT));
+  assert.equal(await waitFor(() => teamGroup(host), 3000), true, 'the roster event brought the team groups');
+  const afterRoster = calls['/api/teams'];
+  // The first load's remaining tries fail.
+  plan = { '/api/teams': 'always' };
+  assert.equal(await waitFor(() => calls['/api/teams'] >= afterRoster + 2, 8000), true, 'the first load used its last tries');
+  await settle();
+  assert.equal(teamGroup(host), true, 'the team groups still show');
+  assert.equal(!!failLine(host), false, 'no stale "Couldn\'t load teams" over loaded teams');
+});
+
+test('R4: bots loaded by a roster event while the first load retries: its final failure shows no "Couldn\'t load bots"', async () => {
+  plan = { '/api/kwants': 'always' };
+  const host = await open();
+  assert.equal(await waitFor(() => (calls['/api/kwants'] ?? 0) >= 2, 3000), true, 'the first load is retrying');
+  plan = {};
+  window.dispatchEvent(new window.Event(EVT));
+  assert.equal(await waitFor(() => botNames(host).includes('Pim'), 3000), true, 'the roster event brought the bots');
+  const afterRoster = calls['/api/kwants'];
+  plan = { '/api/kwants': 'always' };
+  assert.equal(await waitFor(() => calls['/api/kwants'] >= afterRoster + 2, 8000), true, 'the first load used its last tries');
+  await settle();
+  assert.equal(botNames(host).includes('Pim'), true, 'the bots still show');
+  assert.equal(!!botsFailLine(host), false, 'no stale "Couldn\'t load bots" over loaded bots');
+});
+
+test('R1, late success: a slow first-load teams answer does not replace the newer teams a roster event loaded', async () => {
+  let release;
+  held = { '/api/teams': new Promise((r) => (release = r)) };
+  const host = await open();
+  // The server now has a different team; the roster event loads it while the first load's request is still out.
+  serve = { '/api/teams': [{ id: 't2', name: 'editors', icon: 'users', lead_kwant_id: 'k3', member_kwants: '["k3"]', created_at: '' }] };
+  window.dispatchEvent(new window.Event(EVT));
+  assert.equal(await waitFor(() => !!host.querySelector('[data-team-group="t2"]'), 3000), true, 'the roster event brought the newer team');
+  release();
+  await settle();
+  assert.equal(!!host.querySelector('[data-team-group="t2"]'), true, 'the newer team still shows');
+  assert.equal(teamGroup(host), false, 'the older team list did not come back');
+});
+
+test('R4, late success: a slow first-load bots answer does not replace the newer bots a roster event loaded', async () => {
+  let release;
+  held = { '/api/kwants': new Promise((r) => (release = r)) };
+  const host = await open();
+  serve = { '/api/kwants': [bot('k1', 'Nell'), bot('k4', 'Quill')] };
+  window.dispatchEvent(new window.Event(EVT));
+  assert.equal(await waitFor(() => botNames(host).includes('Quill'), 3000), true, 'the roster event brought the newer bots');
+  release();
+  await settle();
+  assert.equal(botNames(host).includes('Quill'), true, 'the newer bot still shows');
+  assert.equal(botNames(host).includes('Pim'), false, 'the older bot list did not come back');
 });
