@@ -275,3 +275,68 @@ async fn an_older_database_without_the_column_gains_it_and_keeps_its_runs() {
         .unwrap();
     assert!(sql.contains("'retry'") && sql.contains("cause"), "rebuilt for retry, then the column added: {sql}");
 }
+
+/// F3: switching the computer from the VM to local Chrome during an outage ends it: the outage was
+/// the VM browser's, and nothing watches local Chrome (it is started on demand). Each team that
+/// heard "down" hears once that it is over (`down_since: null`), and the run's Inbox item keeps its
+/// cause with `browser_down_since` null, so it shows as stopped with Run again instead of hidden.
+#[tokio::test]
+async fn a_switch_to_local_chrome_during_an_outage_ends_it_and_says_so_once() {
+    use kwnt::sandbox::computer::{ComputerMode, SETTING_KEY};
+    // A port held without listening: the VM browser refuses connections (unreachable)
+    let held = tokio::net::TcpSocket::new_v4().unwrap();
+    held.set_reuseaddr(false).unwrap();
+    held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = held.local_addr().unwrap();
+    let env = setup_with(|state| {
+        state.browser_service = Arc::new(BrowserService::new(state.config.data_dir.clone(), Some(format!("http://{addr}"))));
+    })
+    .await;
+    let (s, v) = call(&env.app, "POST", "/api/settings", Some(json!({"autofix": "off"}))).await;
+    assert!(s.is_success(), "{v}");
+    // The VM, whatever this platform starts in
+    env.state.db.set_setting(SETTING_KEY, "vm").await.unwrap();
+    kwnt::server::computer::apply_mode(&env.state).await;
+    assert_eq!(env.state.browser_service.mode(), ComputerMode::Vm);
+    let mut rx = env.state.event_sender.subscribe();
+
+    // A routine's browser call finds the VM browser down
+    let open = call_tool_marker("browser_open", json!({"url": "https://example.com/"}));
+    let step = failed_step("toolu_bd3", "mcp__kwnt_tools__browser_open", "the browser is unavailable");
+    let id = routine(&env, "Munich episode", &format!("Post the episode {open} {step} REPLYTAG:bd3")).await;
+    let run = run_now(&env, &id).await;
+    let run_id = run["id"].as_str().unwrap().to_string();
+    assert_eq!(run["cause"], BROWSER_DOWN_CAUSE, "{run}");
+    let item = away_item(&env, &run_id).await;
+    assert!(item["browser_down_since"].is_string(), "hidden while the VM browser is down: {item}");
+    let heard: Vec<String> = status_events(&mut rx)
+        .into_iter()
+        .filter(|e| e["down_since"].is_string())
+        .map(|e| e["team_id"].as_str().unwrap().to_string())
+        .collect();
+    assert!(!heard.is_empty(), "some team heard the browser went down");
+
+    // The person switches to local Chrome; nothing pings anything
+    env.state.db.set_setting(SETTING_KEY, "local").await.unwrap();
+    kwnt::server::computer::apply_mode(&env.state).await;
+    assert_eq!(env.state.browser_service.mode(), ComputerMode::Local);
+    assert_eq!(env.state.browser_service.down_since(), None, "the VM's outage isn't local Chrome's");
+
+    let item = away_item(&env, &run_id).await;
+    assert_eq!(item["cause"], BROWSER_DOWN_CAUSE, "the cause stays: {item}");
+    assert!(item.get("browser_down_since").is_some_and(Value::is_null), "browser_down_since is there, null: {item}");
+
+    // Every team that heard "down" hears once that it is over; no team hears "down" again
+    let events = status_events(&mut rx);
+    assert!(events.iter().all(|e| e.get("down_since").is_some_and(Value::is_null)), "{events:?}");
+    for team in &heard {
+        let back: Vec<&Value> = events.iter().filter(|e| e["team_id"] == team.as_str()).collect();
+        assert_eq!(back.len(), 1, "one back event for {team}: {events:?}");
+    }
+
+    // Switching again says nothing more to those teams: they were told
+    env.state.db.set_setting(SETTING_KEY, "vm").await.unwrap();
+    kwnt::server::computer::apply_mode(&env.state).await;
+    let again = status_events(&mut rx);
+    assert!(again.iter().all(|e| !heard.iter().any(|t| e["team_id"] == t.as_str())), "{again:?}");
+}
