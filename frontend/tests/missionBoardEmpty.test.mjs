@@ -31,7 +31,8 @@ const task = (over = {}) => ({
 // What a fresh install's server sends: every count 0, cost unknown, an empty 8-week series.
 const zeros = {
   verified_7d: 0, false_success_7d: 0, needs_you_now: 0, blocked_now: 0, interventions_7d: 0, tokens_7d: 0, tokens_per_verified_7d: null,
-  blocked_minutes_7d: 0, verified_weekly: [0, 0, 0, 0, 0, 0, 0, 0],
+  blocked_minutes_7d: 0, active_weeks: 0, verified_per_active_week: null, cost_7d_usd: null, cost_per_verified_7d_usd: null,
+  verified_weekly: Array.from({ length: 8 }, (_, i) => ({ start: `2026-10-${String(14 + i * 7).padStart(2, '0')}`, end: '', verified: 0, active: false })),
 };
 const props = (over = {}) => ({
   tasks: [], missions: [], insights: zeros, names: { k_lin: 'Lin' }, missionId: null, column: 'ready', loading: false, error: null,
@@ -57,6 +58,7 @@ test('one task brings the tiles and Performance back, and the action goes', () =
   assert.doesNotMatch(html, /data-empty(?!-)/, 'no empty state');
   assert.match(html, /data-this-week/);
   assert.match(html, /data-insights/, 'tiles are back, zeros and all');
+  assert.match(html, /Verified this week/);
   assert.match(html, /False successes/);
   assert.match(html, /data-board-performance/, 'Performance is back');
   assert.doesNotMatch(html, /data-give-task/);
