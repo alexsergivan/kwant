@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## Unreleased
 
 ### Fixed
-- A reply with no words no longer shows as an empty bubble: the chat says the model returned an empty reply and offers Retry. At low effort an API reply is no longer cut off at 512 tokens (now up to 4,096), and the Stopped line no longer offers 👍/👎 or Copy (#1807)
+- Dev mode, BMad Method: the epic, story and plan files the Stories and Story plan steps write now carry BMad's own frontmatter, so BMad's `tickets.py` reads the tree instead of refusing it (#1878)
 
 ## [Mac 0.12.1] - 2026-12-08
 
