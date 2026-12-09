@@ -183,9 +183,11 @@ fn is_app_handoff(value: &str) -> bool {
 const M8_SENTENCE: &str = "It tried to open a phone, text or email app.";
 
 /// A JS string or template literal's text with its escapes resolved (`\x6d`, `\u006d`,
-/// `\u{6d}`, `\m`, a line continuation), so `'s\x6ds:1'` reads as `sms:1` for the scheme checks.
-/// Returns the input untouched when it has no backslash. An escape that doesn't decode is kept
-/// as written.
+/// `\u{6d}`, a legacy octal `\155`, `\m`, a line continuation), so `'s\x6ds:1'` and
+/// `'\163ms:1'` read as `sms:1` for the scheme checks. An octal escape takes up to three digits
+/// while the value stays at most `\377`, as a browser reads it (`\477` is `'` then `7`; `\0` is
+/// NUL; `\8` and `\9` are just the digit). Returns the input untouched when it has no backslash.
+/// An escape that doesn't decode is kept as written.
 fn js_unescape(lit: &str) -> std::borrow::Cow<'_, str> {
     if !lit.contains('\\') {
         return std::borrow::Cow::Borrowed(lit);
@@ -239,6 +241,20 @@ fn js_unescape(lit: &str) -> std::borrow::Cow<'_, str> {
             'n' => out.push('\n'),
             'r' => out.push('\r'),
             't' => out.push('\t'),
+            '0'..='7' => {
+                let mut code = e as u32 - '0' as u32;
+                for _ in 0..2 {
+                    match chars.peek().and_then(|d| d.to_digit(8)) {
+                        Some(d) if code * 8 + d <= 0o377 => {
+                            code = code * 8 + d;
+                            chars.next();
+                        }
+                        _ => break,
+                    }
+                }
+                // Every value up to 0o377 is a valid char.
+                out.extend(char::from_u32(code));
+            }
             '\n' | '\u{2028}' | '\u{2029}' => {}
             '\r' => {
                 chars.next_if_eq(&'\n');
@@ -1320,6 +1336,9 @@ const J1_SUBSTRING_TOKENS: &[&str] = &[
     "execCommand(",
 ];
 
+/// J1 words that make an editable region from script (word-matched, so `isContentEditable` is fine).
+const J1_FIELD_WORDS: &[&str] = &["contentEditable", "designMode"];
+
 fn lint_js(r: &mut Report, surface: Surface, js: &str) {
     // J1: word-matched tokens.
     for (s, e) in identifiers(js) {
@@ -1341,6 +1360,30 @@ fn lint_js(r: &mut Report, surface: Surface, js: &str) {
     for q in ["setAttribute('style'", "setAttribute(\"style\""] {
         if collapsed.contains(q) {
             r.refuse("J1", "Its script used setAttribute('style'), which pocket apps can't.".to_string());
+        }
+    }
+    // J1, the script half of M2-M4 (pa12 should-fix #8, security-review.md T8): a typing,
+    // password or autofill field made from script, when it's spelled plainly. What is built from
+    // pieces (`i.type='pass'+'word'`) is caught at run time by the prelude's field guard
+    // (versions.rs PRELUDE), which removes the field and drops the frame.
+    for (s, e) in identifiers(js) {
+        let ident = &js[s..e];
+        if J1_FIELD_WORDS.contains(&ident) {
+            r.refuse("J1", format!("Its script used {ident}, which pocket apps can't."));
+        }
+    }
+    // Lowercase (attribute names are case-blind) and without any whitespace, so `setAttribute( 'type'`
+    // reads the same as the plain spelling.
+    let squeezed: String = js.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_lowercase();
+    for (call, attr) in [
+        ("setAttribute", "type"),
+        ("setAttribute", "autocomplete"),
+        ("setAttribute", "contenteditable"),
+        ("toggleAttribute", "contenteditable"),
+    ] {
+        let call_lower = call.to_ascii_lowercase();
+        if ['\'', '"', '`'].iter().any(|q| squeezed.contains(&format!("{call_lower}({q}{attr}{q}"))) {
+            r.refuse("J1", format!("Its script used {call}('{attr}'), which pocket apps can't."));
         }
     }
     // J1: setTimeout/setInterval called with a string body, the classic eval-alike.
@@ -1574,5 +1617,26 @@ fn lint_js_src_assignment(r: &mut Report, js: &str) {
             }
         }
         from = start + 4;
+    }
+}
+
+#[cfg(test)]
+mod js_unescape_tests {
+    use super::js_unescape;
+
+    #[test]
+    fn legacy_octal_escapes_decode_as_a_browser_reads_them() {
+        assert_eq!(js_unescape(r"\163ms:1"), "sms:1");
+        assert_eq!(js_unescape(r"\150ttps://x.test"), "https://x.test");
+        assert_eq!(js_unescape(r"\164\145\154:1"), "tel:1");
+        // At most three digits, and the value stays at most \377.
+        assert_eq!(js_unescape(r"\477"), "'7");
+        assert_eq!(js_unescape(r"\377"), "\u{ff}");
+        assert_eq!(js_unescape(r"\1011"), "A1");
+        assert_eq!(js_unescape(r"\47"), "'");
+        // \0 alone is NUL; \8 and \9 are just the digit.
+        assert_eq!(js_unescape(r"\0"), "\0");
+        assert_eq!(js_unescape(r"\08"), "\u{0}8");
+        assert_eq!(js_unescape(r"\8\9"), "89");
     }
 }

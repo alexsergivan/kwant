@@ -1643,7 +1643,7 @@ export const DeskCard: React.FC<{ block: PocketBlock; ask: (t: string) => void; 
           </p>
         )}
         {conv ? (
-          <Conversation code={block.code} d={d} guestId={open!} onBack={() => setOpen(null)} focus={moved} />
+          <Conversation key={open!} code={block.code} d={d} guestId={open!} onBack={() => setOpen(null)} focus={moved} />
         ) : (
           <>
             <BookingRequests code={block.code} slots={bkBase!.slots} host={d.host_name ?? ''} bot={bot} creatures={Object.fromEntries(d.guests.map((g) => [g.id, g.creature]))} />
@@ -1789,7 +1789,7 @@ export const DeskCard: React.FC<{ block: PocketBlock; ask: (t: string) => void; 
           </Callout>
         )}
         {conv ? (
-          <Conversation code={block.code} d={d} guestId={open!} onBack={() => setOpen(null)} focus={moved} />
+          <Conversation key={open!} code={block.code} d={d} guestId={open!} onBack={() => setOpen(null)} focus={moved} />
         ) : stage === 'ready' ? (
           <>
             <ul className="flex flex-col gap-2">

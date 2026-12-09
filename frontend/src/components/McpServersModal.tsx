@@ -46,6 +46,7 @@ import {
   serverTarget,
   splitCommandLine,
   validateMcpForm,
+  MAX_TIMEOUT_SECS,
   loadStatuses,
   saveStatuses,
   toStoredStatus,
@@ -1253,7 +1254,7 @@ export const McpServersModal: React.FC<McpServersModalProps> = ({ isOpen, onClos
               <input
                 type="number"
                 min={1}
-                max={600}
+                max={MAX_TIMEOUT_SECS}
                 value={form.timeout_secs}
                 onChange={(e) => setForm((f) => ({ ...f, timeout_secs: Number(e.target.value) }))}
                 className={`${inputCls} w-20`}
