@@ -1165,6 +1165,7 @@ mod tests {
             // project-map-server: the map and its Draw button
             (&get, "/api/spaces/s1/dev/map?repo=r1"),
             (&post, "/api/spaces/s1/dev/map/draw?repo=r1"),
+            (&post, "/api/spaces/s1/dev/map/updates/mu_1/undo?repo=r1"),
             (&get, "/api/dev/cards/dvc_1"),
             (&post, "/api/dev/cards/dvc_1/findings/f1"),
             (&post, "/api/dev/cards/dvc_1/post"),
