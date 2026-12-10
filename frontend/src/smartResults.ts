@@ -272,6 +272,8 @@ export interface PocketJoinInfo {
   quick_tunnel?: boolean;
   wifi_note?: string | null;
   tunnel?: { state: PocketTunnelState; note: string | null };
+  /** pocket-telegram (0.12.5): the t.me link that opens this pocket in Telegram; absent from older boxes. */
+  telegram_url?: string | null;
 }
 export interface PocketRound {
   /** "Round 1" */

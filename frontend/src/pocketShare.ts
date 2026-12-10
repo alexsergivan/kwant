@@ -11,7 +11,15 @@ export const INVITE_MAX = 300;
 export const COPIED_MS = 1500;
 
 /** The join facts the sheet reads: the box's own (PocketJoin) or the chat card's (PocketJoinInfo). */
-export type ShareJoin = Pick<PocketJoin, 'anywhere_url' | 'wifi_url'> & { mode?: PocketJoin['mode'] | PocketJoinInfo['mode']; wifi_note?: string | null };
+export type ShareJoin = Pick<PocketJoin, 'anywhere_url' | 'wifi_url'> & {
+  mode?: PocketJoin['mode'] | PocketJoinInfo['mode'];
+  wifi_note?: string | null;
+  /** pocket-telegram: the guest link that opens in Telegram (a t.me Mini App link). Absent from boxes before 0.12.5. */
+  telegram_url?: string | null;
+  /** False: this pocket can't use a quick tunnel (Santa, Queue need an address that stays). */
+  quick_tunnel?: boolean;
+  tunnel?: { state: 'off' | 'starting' | 'on' | 'failed'; note: string | null; url?: string | null };
+};
 
 /**
  * The link an invite carries: the from-anywhere address first (it opens on any phone), then the Wi-Fi one. Null
@@ -129,3 +137,107 @@ export const guestFirstScreen = (kit: string): GuestFirstScreen => FIRST[kit] ??
 /** The preview bar's words (brief: "Guest preview · nothing you do here counts"). */
 export const GUEST_BAR_TITLE = 'Guest preview';
 export const GUEST_BAR_LINE = 'Only you see this. Nothing you do here counts.';
+
+// ---------------------------------------------------------------------------------------------------------------
+// pocket-telegram (spec.md "Pixel"; design.md item 1): Send in Telegram in the Share sheet. The box gives
+// `join.telegram_url` (its own bot, or kwant's shared @kwantAppsBot); the row opens Telegram's chat picker with it.
+
+/** kwant's one shared bot (src/pocket/address.rs SHARED_TELEGRAM_BOT). */
+export const SHARED_TELEGRAM_BOT = 'kwantAppsBot';
+
+const TME = /^https:\/\/t\.me\/([A-Za-z][A-Za-z0-9_]{3,31})\?startapp=[A-Za-z0-9_-]{1,512}$/;
+
+/** The join's Telegram link when it's a plain t.me Mini App link (never a #host= organizer link), else null. */
+export function telegramLink(join: ShareJoin | null | undefined): string | null {
+  const u = join?.telegram_url;
+  return typeof u === 'string' && TME.test(u) ? u : null;
+}
+
+/** The box's own bot named in a Telegram link; null for kwant's shared bot or no link. */
+export function telegramOwnBot(link: string | null | undefined): string | null {
+  const m = typeof link === 'string' ? TME.exec(link) : null;
+  return m && m[1].toLowerCase() !== SHARED_TELEGRAM_BOT.toLowerCase() ? m[1] : null;
+}
+
+/** The row's sub-line (design.md Copy). */
+export const telegramRowLine = (ownBot: string | null): string =>
+  ownBot ? `Opens in @${ownBot}. Friends join right in Telegram, name filled in.` : 'Pick a chat. Friends join right in Telegram, name filled in.';
+
+/**
+ * The invite for Telegram's picker: the sheet's message with its own link taken out, because Telegram puts the
+ * Telegram link in the message itself. The default "Scan the QR or open:" line goes with it (it would point at nothing).
+ */
+export function telegramText(message: string, url: string | null): string {
+  let t = url ? message.split(url).join('') : message;
+  t = t.replace(/[ \t]+$/gm, '').replace(/\n*Scan the QR or open:\s*$/, '');
+  return t.trim();
+}
+
+/** https://t.me/share/url?url=<telegram link>&text=<invite without its link> */
+export const telegramShareHref = (link: string, message: string, url: string | null): string => {
+  const text = telegramText(message, url);
+  return `https://t.me/share/url?url=${encodeURIComponent(link)}${text ? `&text=${encodeURIComponent(text)}` : ''}`;
+};
+
+/**
+ * What the sheet shows for Telegram (design.md item 1, "When it shows"):
+ * - `row`: there is a Telegram link.
+ * - `wifi`: Wi-Fi only, and a quick tunnel would fix it (one button: Turn on join from anywhere).
+ * - `stays`: Wi-Fi only, and the kit needs an address that stays (a sentence, no button).
+ * - null: nothing (a box that doesn't know Telegram yet, Open in Telegram off, a from-anywhere link with no
+ *   Telegram link, or no link at all).
+ */
+export type TelegramPlace = 'row' | 'wifi' | 'stays' | null;
+export function telegramPlace(join: ShareJoin | null | undefined, telegramOn: boolean): TelegramPlace {
+  if (!join) return null;
+  if (telegramLink(join)) return 'row';
+  // Only a box that sends the field knows Telegram (0.12.5+); before that the sheet stays as it was.
+  if (!('telegram_url' in join) || !telegramOn) return null;
+  const http = (u: string | null | undefined) => typeof u === 'string' && /^https?:\/\//i.test(u);
+  if (http(join.anywhere_url) || !http(join.wifi_url)) return null;
+  return join.quick_tunnel === false ? 'stays' : 'wifi';
+}
+
+export const TELEGRAM_WIFI_WHY = 'Telegram needs a link that works away from your Wi-Fi.';
+export const TELEGRAM_STAYS_WHY =
+  'Telegram needs an address that stays: your own https address or Tailscale Funnel. Set it on the app’s card in your chat.';
+export const TELEGRAM_STARTING = 'Making a link that works from anywhere. This takes a few seconds.';
+export const TELEGRAM_FAILED = 'Couldn’t turn on join from anywhere.';
+
+// ---------------------------------------------------------------------------------------------------------------
+// Settings › Pocket apps › Open in Telegram (design.md item 2).
+
+/** `pocket_telegram` as the switch shows it: anything but "off" is on (the server's default is on). */
+export const telegramSettingOn = (stored: string | null | undefined): boolean => (stored ?? '').trim().toLowerCase() !== 'off';
+
+/** The saved own bot from `pocket_telegram_bot` ("off" or empty means none). */
+export const savedOwnBot = (stored: string | null | undefined): string | null => {
+  const v = (stored ?? '').trim();
+  return v && v.toLowerCase() !== 'off' ? v.replace(/^@/, '') : null;
+};
+
+/** The typed username, cleaned: a leading "@" or "t.me/" (with or without https://) goes. Null when it isn't a bot name. */
+export function cleanBotName(raw: string): string | null {
+  const v = raw
+    .trim()
+    .replace(/^(https?:\/\/)?t\.me\//i, '')
+    .replace(/^@/, '')
+    .replace(/\/+$/, '');
+  // The server's own rule (src/pocket/mod.rs telegram_bot_name): 5-32 characters, a letter first, ends in bot or Bot.
+  return /^[A-Za-z][A-Za-z0-9_]{1,28}(bot|Bot)$/.test(v) ? v : null;
+}
+
+export const TELEGRAM_HINT_ON =
+  'Pocket apps with a from-anywhere link get Send in Telegram. Friends open them inside Telegram with their name filled in, no sign-up.';
+export const TELEGRAM_HINT_OFF = 'Off: no Telegram links. Pocket apps still open in any browser.';
+export const OWN_BOT_HELP =
+  'For a business that wants its own name in Telegram. Make a bot with @BotFather and set its Main Mini App to the address below. Leave it empty to use kwant’s shared bot, @kwantAppsBot.';
+export const OWN_BOT_BAD = 'That isn’t a bot username. It ends in “bot”, like yourshop_bot.';
+export const OWN_BOT_NO_ADDRESS = 'Needs your own https address or Tailscale Funnel.';
+export const ownBotSaved = (bot: string): string => `Saved. New Telegram links open in @${bot}.`;
+
+/** The Main Mini App address for an own bot: the box's stable https address + /tg/; null without one. */
+export const miniAppAddress = (publicUrl: string | null | undefined): string | null => {
+  const v = (publicUrl ?? '').trim().replace(/\/+$/, '');
+  return /^https:\/\/[^/\s]+$/i.test(v) ? `${v}/tg/` : null;
+};

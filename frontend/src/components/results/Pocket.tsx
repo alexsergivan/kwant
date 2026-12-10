@@ -40,7 +40,7 @@ import { Sticker } from '../Sticker';
 import { QrImage } from '../DeviceSignIn';
 import { BTN, Bar, Callout, GHOST, HALF, ICON, LATER_CLS, LaterButton, LinkField, NoLinkYet, ONLY_THIS_COMPUTER_LINE, PRIMARY, Qr, Row, STOP, THIS_COMPUTER_ONLY, WARN_FILL } from './pocketParts';
 import { ShareButtons } from '../PocketShareSheet';
-import { cardWhen } from '../../pocketShare';
+import { cardWhen, telegramLink } from '../../pocketShare';
 import { TEAM_PALETTES, isPalette, paletteCreature, renderCreature } from '../ModernAvatar';
 import { linkUrl, pocketApi, PocketApiError, validPocketCode } from '../../pocketApi';
 import { useMedia } from '../../useMedia';
@@ -112,7 +112,8 @@ function validJoin(v: unknown) {
   if (wifi_url === undefined || anywhere_url === undefined) return undefined;
   // pa11: `quick_tunnel: false` means the box won't offer a quick link for this pocket (a class quiz over 60).
   if (v.quick_tunnel !== undefined && v.quick_tunnel !== null && typeof v.quick_tunnel !== 'boolean') return undefined;
-  return { mode: v.mode as PocketJoinMode, wifi_url, anywhere_url, ...(v.quick_tunnel === false ? { quick_tunnel: false } : {}) };
+  const telegram = 'telegram_url' in v ? { telegram_url: telegramLink({ anywhere_url: null, wifi_url: null, telegram_url: v.telegram_url as string | null }) } : {};
+  return { mode: v.mode as PocketJoinMode, wifi_url, anywhere_url, ...(v.quick_tunnel === false ? { quick_tunnel: false } : {}), ...telegram };
 }
 
 function validEnded(v: unknown) {
@@ -479,7 +480,9 @@ export function readJoin(v: unknown): PocketJoinInfo | null {
   const t = v.tunnel;
   const tunnel = isObj(t) && TUNNEL_STATES.includes(t.state as PocketTunnelState) ? { state: t.state as PocketTunnelState, note: isText(t.note, MAX_TEXT) ? t.note : null } : undefined;
   const mode: PocketJoinMode = anywhere_url || (!wifi_url && wifi_note === THIS_COMPUTER_ONLY) ? 'anywhere' : 'wifi';
-  return { mode, wifi_url, anywhere_url, ...(v.quick_tunnel === false ? { quick_tunnel: false } : {}), wifi_note, ...(tunnel ? { tunnel } : {}) };
+  // pocket-telegram: kept only as a plain t.me Mini App link (pocketShare.telegramLink); anything else reads as none.
+  const telegram = 'telegram_url' in v ? { telegram_url: telegramLink({ anywhere_url: null, wifi_url: null, telegram_url: v.telegram_url as string | null }) } : {};
+  return { mode, wifi_url, anywhere_url, ...(v.quick_tunnel === false ? { quick_tunnel: false } : {}), wifi_note, ...(tunnel ? { tunnel } : {}), ...telegram };
 }
 
 /** What the box says about this pocket now. `gone`: deleted (404 not_found). */

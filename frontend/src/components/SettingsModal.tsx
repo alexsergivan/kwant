@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { PerchSettingsCard } from './PlaceChip';
 import { AuditorSettings, DAILY_CAPS, SETTING_HINT as AUDITOR_HINT, isAuditorModelError, MODEL_ERROR_TEXT as AUDITOR_MODEL_ERROR, parseAuditorSettings } from '../auditor';
 import { AuditorModelSetting } from './AuditorModelSetting';
-import { Key, X, Settings, Check, ChevronRight, LogOut, Bell, AlertTriangle, Layers, Monitor, Volume2, VolumeX, Gauge, MapPin, Vibrate, VibrateOff, Sparkles, KanbanSquare, BellRing } from 'lucide-react';
+import { Copy, Key, X, Settings, Check, ChevronRight, LogOut, Bell, AlertTriangle, Layers, Monitor, Volume2, VolumeX, Gauge, MapPin, Vibrate, VibrateOff, Sparkles, KanbanSquare, BellRing } from 'lucide-react';
 import { TURN_LIMITS, TurnLimitKey, limitError } from '../threads';
 import { DailyUsagePanel } from './DailyUsage';
 import { BudgetOverview } from './BotBudget';
@@ -66,6 +66,8 @@ import { editorProps, isTextField } from '../escape';
 import type { AppSettingsPage } from '../nav';
 import { pocketApi } from '../pocketApi';
 import { openPocketCount, pocketHint, pocketOffWarning, pocketSaveError, pocketSwitchState } from '../pocketSetting';
+import { OWN_BOT_BAD, OWN_BOT_HELP, OWN_BOT_NO_ADDRESS, TELEGRAM_HINT_OFF, TELEGRAM_HINT_ON, cleanBotName, miniAppAddress, ownBotSaved, savedOwnBot, telegramSettingOn } from '../pocketShare';
+import { forgetTelegramSetting } from './PocketShareSheet';
 
 const RECOVERY_PCTS = [0, 10, 25, 50, 100];
 
@@ -79,7 +81,9 @@ const SwitchRow: React.FC<{
   children?: React.ReactNode;
   /** More ids the switch is described by, after its hint (a warning line under it). */
   describedBy?: string;
-}> = ({ id, label, hint, checked, onToggle, children, describedBy }) => (
+  /** While a save is in flight (pocket-telegram). */
+  disabled?: boolean;
+}> = ({ id, label, hint, checked, onToggle, children, describedBy, disabled }) => (
   <div className="flex items-start gap-3 bg-zinc-950/60 p-3 rounded-xl border border-zinc-800" data-control-id={id}>
     <div className="flex-1 min-w-0">
       <p id={`${id}-label`} className="text-meta font-medium text-zinc-200">{label}</p>
@@ -93,11 +97,12 @@ const SwitchRow: React.FC<{
       aria-checked={checked}
       aria-labelledby={`${id}-label`}
       aria-describedby={describedBy ? `${id}-hint ${describedBy}` : `${id}-hint`}
+      disabled={disabled}
       onClick={() => {
         playSfx('click');
         onToggle();
       }}
-      className="group shrink-0 -m-3 p-3 rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
+      className="group shrink-0 -m-3 p-3 rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 disabled:cursor-wait"
     >
       <span className={`relative block w-9 h-5 rounded-full transition-colors ${checked ? 'bg-sky-600' : 'bg-zinc-700'}`}>
         <span className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform motion-reduce:transition-none ${checked ? 'translate-x-4' : ''}`} />
@@ -111,7 +116,7 @@ const SwitchRow: React.FC<{
  * Saves on its own the moment it's flipped (POST /api/settings with only `pocket_apps`; the server answers
  * that key alone), so it isn't part of the dialog's Save. A failed save puts the switch back.
  */
-export const PocketAppsSetting: React.FC<{ value: string; kits: string[] }> = ({ value, kits }) => {
+export const PocketAppsSetting: React.FC<{ value: string; kits: string[]; telegram?: TelegramSettingProps }> = ({ value, kits, telegram }) => {
   const [stored, setStored] = useState(value);
   const saved = useRef(value);
   const seq = useRef(0);
@@ -165,6 +170,7 @@ export const PocketAppsSetting: React.FC<{ value: string; kits: string[] }> = ({
 
   const warning = warn && state === 'off' ? pocketOffWarning(open) : null;
   return (
+    <>
     <SwitchRow
       id="pocket-apps"
       label="Pocket apps"
@@ -197,6 +203,222 @@ export const PocketAppsSetting: React.FC<{ value: string; kits: string[] }> = ({
         </p>
       )}
     </SwitchRow>
+    {/* pocket-telegram: a child of Pocket apps, shown only while it's on (design.md item 2, mocks 10-13). */}
+    {on && telegram && <TelegramSetting {...telegram} />}
+    </>
+  );
+};
+
+/** What Settings knows for Open in Telegram: `pocket_telegram`, `pocket_telegram_bot` and `pocket_public_url`. */
+export interface TelegramSettingProps {
+  value: string;
+  bot: string | null | undefined;
+  publicUrl: string | null | undefined;
+}
+
+const post = async (body: Record<string, string>): Promise<{ ok: boolean; error: string | null }> => {
+  try {
+    const res = await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    if (res.ok) return { ok: true, error: null };
+    const j = await res.json().catch(() => null);
+    return { ok: false, error: j && typeof j.error === 'string' ? j.error : null };
+  } catch {
+    return { ok: false, error: null };
+  }
+};
+
+/**
+ * pocket-telegram: Settings › Pocket apps › Open in Telegram (`pocket_telegram`, on by default), and folded away,
+ * "Use your own Telegram bot" (`pocket_telegram_bot`). Each saves on its own, like Pocket apps.
+ */
+export const TelegramSetting: React.FC<TelegramSettingProps> = ({ value, bot, publicUrl }) => {
+  const [on, setOn] = useState(() => telegramSettingOn(value));
+  const savedOn = useRef(on);
+  const seq = useRef(0);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const flip = async () => {
+    const next = !on;
+    const n = ++seq.current;
+    setError(null);
+    setOn(next);
+    setBusy(true);
+    const r = await post({ pocket_telegram: next ? 'on' : 'off' });
+    if (n !== seq.current) return;
+    setBusy(false);
+    if (r.ok) {
+      savedOn.current = next;
+      forgetTelegramSetting();
+      return;
+    }
+    setOn(savedOn.current);
+    setError(`Couldn’t save. Open in Telegram is still ${savedOn.current ? 'on' : 'off'}. Try again.`);
+  };
+  return (
+    <div className="relative mt-2 pl-4 sm:pl-5" data-telegram-setting>
+      <span aria-hidden="true" className="pointer-events-none absolute -top-2 left-1.5 h-7 w-2.5 rounded-bl-lg border-b border-l border-hairline-strong sm:left-2" />
+      <SwitchRow
+        id="pocket-telegram"
+        label="Open in Telegram"
+        hint={on ? TELEGRAM_HINT_ON : TELEGRAM_HINT_OFF}
+        checked={on}
+        disabled={busy}
+        onToggle={() => void flip()}
+        describedBy={error ? 'pocket-telegram-error' : undefined}
+      >
+        {error && (
+          <p id="pocket-telegram-error" role="alert" className="mt-1 text-meta text-bad">
+            {error}
+          </p>
+        )}
+        {on && <OwnBotFold bot={bot} publicUrl={publicUrl} />}
+      </SwitchRow>
+    </div>
+  );
+};
+
+const OwnBotFold: React.FC<{ bot: string | null | undefined; publicUrl: string | null | undefined }> = ({ bot, publicUrl }) => {
+  const [saved, setSaved] = useState<string | null>(() => savedOwnBot(bot));
+  const [text, setText] = useState(() => savedOwnBot(bot) ?? '');
+  const [bad, setBad] = useState<string | null>(null);
+  const [done, setDone] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const t = setTimeout(() => setCopied(false), 1500);
+    return () => clearTimeout(t);
+  }, [copied]);
+  const address = miniAppAddress(publicUrl);
+  // With a bot saved and the field unchanged, the button goes back to the shared bot.
+  const clean = cleanBotName(text);
+  const unchanged = !!saved && (clean ?? text.trim().replace(/^@/, '')).toLowerCase() === saved.toLowerCase();
+  const save = async (value: string) => {
+    setBad(null);
+    setDone(null);
+    setBusy(true);
+    const r = await post({ pocket_telegram_bot: value });
+    setBusy(false);
+    if (!r.ok) {
+      setBad(r.error ?? 'Couldn’t save. Try again.');
+      return;
+    }
+    setSaved(value || null);
+    setText(value);
+    setDone(value ? ownBotSaved(value) : 'Saved. New Telegram links open in @kwantAppsBot.');
+    forgetTelegramSetting();
+  };
+  const submit = () => {
+    if (unchanged) return void save('');
+    const trimmed = text.trim();
+    if (!trimmed) return void save('');
+    if (!clean) {
+      setDone(null);
+      setBad(OWN_BOT_BAD);
+      return;
+    }
+    void save(clean);
+  };
+  const h = 'min-h-11 sm:min-h-9';
+  return (
+    <details className="group/own mt-2" data-own-bot>
+      <summary className="inline-flex min-h-11 cursor-pointer list-none items-center gap-1.5 rounded text-ui font-medium text-sky-300 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus sm:min-h-0 sm:text-meta [&::-webkit-details-marker]:hidden">
+        <ChevronRight size={14} aria-hidden="true" className="transition-transform group-open/own:rotate-90 motion-reduce:transition-none" />
+        Use your own Telegram bot
+        {saved && <span className="ml-1.5 text-zinc-400 no-underline" data-own-bot-name>@{saved}</span>}
+      </summary>
+      {/* Inside Settings' own form: a div, and Enter in the field saves this field only (never the dialog). */}
+      <div className="mt-2 space-y-2" data-own-bot-body>
+        <label htmlFor="pocket-telegram-bot" className="block text-ui font-medium text-zinc-200 sm:text-meta">
+          Bot username
+        </label>
+        <div className="flex flex-wrap items-stretch gap-2">
+          <div
+            className={`flex min-w-0 flex-1 basis-48 items-center rounded-lg border bg-surface-rail px-2.5 focus-within:outline focus-within:outline-2 focus-within:outline-focus ${h} ${
+              bad ? 'border-bad' : 'border-control-edge'
+            }`}
+          >
+            <span className="text-body text-zinc-400 sm:text-ui" aria-hidden="true">
+              @
+            </span>
+            <input
+              id="pocket-telegram-bot"
+              type="text"
+              inputMode="text"
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
+              placeholder="yourshop_bot"
+              value={text}
+              onChange={(e) => {
+                // Saves on its own: it never marks the dialog's own form as unsaved.
+                e.stopPropagation();
+                setText(e.currentTarget.value);
+                setBad(null);
+                setDone(null);
+              }}
+              aria-invalid={bad ? true : undefined}
+              aria-describedby={`pocket-telegram-bot-help${bad ? ' pocket-telegram-bot-error' : ''}`}
+              onKeyDown={(e) => {
+                if (e.key !== 'Enter') return;
+                e.preventDefault();
+                submit();
+              }}
+              className="min-w-0 flex-1 bg-transparent py-1 text-body text-zinc-100 placeholder:text-zinc-500 focus:outline-none sm:text-ui"
+            />
+          </div>
+          <button
+            type="button"
+            onClick={submit}
+            disabled={busy || (!saved && !text.trim())}
+            className={`inline-flex items-center justify-center rounded-lg border border-sky-700/70 bg-surface-raised px-3.5 text-ui font-semibold text-zinc-100 hover:bg-surface-overlay disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus sm:text-meta ${h}`}
+            data-action={unchanged ? 'use-shared-bot' : 'save-own-bot'}
+          >
+            {unchanged ? 'Use shared bot' : 'Save'}
+          </button>
+        </div>
+        {bad && (
+          <p id="pocket-telegram-bot-error" role="alert" className="text-ui text-bad sm:text-meta">
+            {bad}
+          </p>
+        )}
+        {done && (
+          <p role="status" className="flex items-center gap-1.5 text-ui text-ok sm:text-meta" data-own-bot-saved>
+            <Check size={14} aria-hidden="true" />
+            {done}
+          </p>
+        )}
+        <p id="pocket-telegram-bot-help" className="text-ui leading-5 text-zinc-400 sm:text-meta sm:leading-4">
+          {OWN_BOT_HELP}
+        </p>
+        <p className="text-ui font-medium text-zinc-200 sm:text-meta">Main Mini App address</p>
+        {address ? (
+          <div className="flex flex-wrap items-stretch gap-2">
+            <code className={`flex min-w-0 flex-1 basis-48 items-center break-all rounded-lg border border-control-edge bg-surface-rail px-2.5 font-mono text-meta text-zinc-200 ${h}`} data-mini-app-address>
+              {address}
+            </code>
+            <button
+              type="button"
+              onClick={() => {
+                navigator.clipboard?.writeText(address).then(
+                  () => setCopied(true),
+                  () => undefined,
+                );
+              }}
+              className={`inline-flex items-center justify-center gap-1.5 rounded-lg border border-sky-700/70 bg-surface-raised px-3.5 text-ui font-semibold text-zinc-100 hover:bg-surface-overlay focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus sm:text-meta ${h}`}
+              data-action="copy-mini-app-address"
+            >
+              {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+              {copied ? 'Copied' : 'Copy'}
+            </button>
+          </div>
+        ) : (
+          <p className="text-ui text-zinc-400 sm:text-meta" data-mini-app-none>
+            {OWN_BOT_NO_ADDRESS}
+          </p>
+        )}
+      </div>
+    </details>
   );
 };
 
@@ -274,6 +496,12 @@ interface SettingsData {
   idea_jar_daily_cap?: number;
   /** Pocket apps: `off`, `on` or the kits that are on (`santa`, `quiz,santa`). Missing on older servers. */
   pocket_apps?: string;
+  /** pocket-telegram (0.12.5): `on` (default) or `off`; absent on older boxes, which hides the row. */
+  pocket_telegram?: string;
+  /** tg-mini-app: the box's own bot, or `off`. */
+  pocket_telegram_bot?: string;
+  /** santa-public: the box's own https address, "" when none. */
+  pocket_public_url?: string;
   /** Every kit this build has, in order. */
   pocket_kits?: string[];
 }
@@ -895,7 +1123,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
             )}
             {typeof settings?.pocket_apps === 'string' && (
               <div data-setting-row>
-                <PocketAppsSetting key={settings.pocket_apps} value={settings.pocket_apps} kits={Array.isArray(settings.pocket_kits) ? settings.pocket_kits : []} />
+                <PocketAppsSetting
+                  key={settings.pocket_apps}
+                  value={settings.pocket_apps}
+                  kits={Array.isArray(settings.pocket_kits) ? settings.pocket_kits : []}
+                  telegram={typeof settings.pocket_telegram === 'string' ? { value: settings.pocket_telegram, bot: settings.pocket_telegram_bot, publicUrl: settings.pocket_public_url } : undefined}
+                />
               </div>
             )}
 
