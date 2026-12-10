@@ -7,7 +7,7 @@
 //! ([`collections`]), the guest and host action `put`, and the guest action `take_back`. L4 adds
 //! the other server actions ([`actions`]: answer, vote, draw, timer, lock, turns, reveal, step,
 //! adjust); the app document and its versions come in L5. pa12-money adds [`money`]: the `money`
-//! and `people` fields and the `split_add`/`settle` actions, with the Split kit's maths. L7 adds [`secrets`]: the scan for the
+//! and `people` fields and the `split_add`/`settle`/`undo_paid` actions, with the Split kit's maths. L7 adds [`secrets`]: the scan for the
 //! spec's secrets in any text, the redacted spec the builder sees, and the check that no public
 //! string of the spec gives a secret away.
 //!
@@ -61,9 +61,9 @@ pub fn mark_check_run(spec: &str) -> String {
 }
 
 /// L2's `put`/`take_back`, then [`actions::GUEST`].
-pub const GUEST_ACTIONS: &[&str] = &["put", "take_back", "answer", "vote", "split_add", "settle"];
+pub const GUEST_ACTIONS: &[&str] = &["put", "take_back", "answer", "vote", "split_add", "settle", "undo_paid"];
 /// L2's `put`, then [`actions::HOST`].
-pub const HOST_ACTIONS: &[&str] = &["put", "draw", "timer_start", "timer_stop", "lock", "unlock", "turn_next", "turn_skip", "reveal", "step", "adjust", "split_add", "settle"];
+pub const HOST_ACTIONS: &[&str] = &["put", "draw", "timer_start", "timer_stop", "lock", "unlock", "turn_next", "turn_skip", "reveal", "step", "adjust", "split_add", "settle", "undo_paid"];
 
 /// The spec's `words`, each cleaned as the validator checked it; one that no longer passes is left out.
 fn clean_words(spec: &Value) -> Value {
@@ -89,6 +89,7 @@ fn act(ctx: &mut KitCtx, state: &mut Value, actor: &Viewer, name: &str, body: &V
         "vote" => actions::vote(ctx, state, actor, body),
         "split_add" => money::split_add(ctx, state, actor, body),
         "settle" => money::settle(ctx, state, actor, body),
+        "undo_paid" => money::undo_paid(ctx, state, actor, body),
         // The core lets only the host send these (HOST_ACTIONS)
         "draw" => actions::draw(ctx, state, body),
         "timer_start" => actions::timer_start(ctx, state, body),

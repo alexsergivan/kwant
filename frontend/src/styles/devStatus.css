@@ -10,6 +10,16 @@
   .kw-dv-statusline { padding-left: 12px; padding-right: 12px; }
   .kw-dv-statusline .act { min-height: 44px; padding: 0 12px; }
   .kw-dv-statusline .checked { margin-left: 0; }
+  /* new-look-devdesk M1b: with nothing to act on, the row is one line: the repo ellipsizes, Checked
+     stays whole on the right, and the forge chip (it names GitHub, already in the address) steps aside.
+     When Connect GitHub or Link a repo shows, the action wins and Checked may wrap under it. */
+  .kw-dv-statusline .txt { flex-wrap: nowrap; min-width: 0; }
+  .kw-dv-statusline:not(:has(.act)) { flex-wrap: nowrap; }
+  .kw-dv-statusline:not(:has(.act)) .txt { flex: 1 1 0; }
+  .kw-dv-statusline .txt > .dv-led + span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .kw-dv-statusline .txt > .dv-led + span b { word-break: normal; }
+  .kw-dv-statusline:not(:has(.act)) .checked { flex: none; white-space: nowrap; margin-left: auto; }
+  .kw-dv-statusline [data-dv-repo-forge='line'] { display: none; }
 }
 .kw-dv-statusline .act:hover { background: rgb(157 143 255 / 0.1); }
 .kw-dv-statusline .act[aria-expanded='true'] { background: rgb(157 143 255 / 0.14); }
@@ -173,47 +183,49 @@
   background: linear-gradient(135deg, rgb(122 98 240 / 0.22) 0%, rgb(91 71 214 / 0.10) 100%);
 }
 
-/* style-v2 §3 tabs: a hairline under the row; the active tab is zinc-50 with a 2 px sky-400 underline
-   inset 8 px. The count is a mono 10.5 chip on surface-overlay, radius 5. Phone: 44 px tall. */
-.kw-dv-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--kw-hairline); }
+/* new-look-devdesk (E, Dev desk): the tab row is the kit's segmented control (as the Inbox tabs, E1): a sunken
+   track with a hairline, the active tab a raised pill with the card shadow. Sentence case, a plain count after the
+   label (no chip); the Building count reads in the warn token while a change waits on you. The row scrolls sideways
+   on a narrow phone rather than clip a tab. Phone: 44 px tall. */
+.kw-dv-tabs {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--kw-r-lg);
+  background: var(--kw-sunken);
+  box-shadow: inset 0 0 0 1px var(--kw-hairline);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.kw-dv-tabs::-webkit-scrollbar { display: none; }
 .kw-dv-tab {
-  position: relative;
+  flex: none;
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: 40px;
+  min-height: 36px;
   padding: 0 12px;
-  border-radius: 8px 8px 0 0;
-  font-size: var(--kw-fs-ui);
+  border-radius: var(--kw-r-md);
+  font-size: var(--kw-fs-meta);
   font-weight: 500;
+  white-space: nowrap;
   color: var(--dv-t4);
-  transition: color 140ms var(--kw-ease);
+  transition: color 140ms var(--kw-ease), background-color 140ms var(--kw-ease);
 }
 .kw-dv-tab:hover { color: var(--dv-t2); }
-.kw-dv-tab[aria-selected='true'] { color: var(--dv-t1); }
-.kw-dv-tab[aria-selected='true']::after {
-  content: '';
-  position: absolute;
-  left: 8px;
-  right: 8px;
-  bottom: -1px;
-  height: 2px;
-  border-radius: 2px;
-  background: rgb(var(--kw-accent-rgb));
-}
+.kw-dv-tab[aria-selected='true'] { color: var(--dv-t1); background: var(--kw-surface-raised); box-shadow: var(--kw-sh-card); }
 .kw-dv-tab-count {
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
-  display: inline-grid;
-  place-items: center;
-  border-radius: 5px;
-  font: 600 var(--kw-fs-meta)/1 'JetBrains Mono', monospace;
+  font-size: var(--kw-fs-meta);
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
-  color: var(--dv-t2);
-  background: var(--kw-surface-overlay);
+  color: var(--dv-t4);
 }
-@media (max-width: 639px) { .kw-dv-tab { min-height: 44px; } }
+.kw-dv-tab[aria-selected='true'] .kw-dv-tab-count { color: var(--dv-t2); }
+/* Phone: 44 px tall, tighter sides and label gap so four tabs fit a 358 px track (390 px screen) without scrolling. */
+@media (max-width: 639px) { .kw-dv-tab { min-height: 44px; padding: 0 6px; gap: 4px; } }
+@media (prefers-reduced-motion: reduce) { .kw-dv-tab { transition: none; } }
 
 /* 0.7.2: repo filter chips over both lists (All · app · site). */
 .kw-dv-filters {
