@@ -182,4 +182,7 @@ export const passwordsApi = {
   remove: (sandboxId: string, id: string) => call(`${base(sandboxId)}/${encodeURIComponent(id)}`, json('DELETE')),
   savePending: (sandboxId: string) => call(`${base(sandboxId)}/pending`, json('POST')),
   discardPending: (sandboxId: string) => call(`${base(sandboxId)}/pending`, json('DELETE')),
+  /** One batch of a browser export's logins (passwordImport.ts) → `{added, skipped_duplicates, failed}`. */
+  importBatch: (sandboxId: string, logins: { origin: string; username: string; password: string }[]) =>
+    call(`${base(sandboxId)}/import`, { ...json('POST', { logins }), kwntAskToken: true } as RequestInit),
 };

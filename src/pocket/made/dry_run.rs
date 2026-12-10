@@ -14,7 +14,8 @@
 //!    from the host, filled with sample values; a collection whose `row` field points at another
 //!    waits until that one has rows.
 //! 3. `answer` (if configured), `vote` from both guests (if configured), `split_add` from both
-//!    guests and one `settle` (if `actions.split` is configured), and one `take_back`.
+//!    guests, one `settle` and the same guest's `undo_paid` of it (if `actions.split` is
+//!    configured), and one `take_back`.
 //! 4. Before anything is revealed, no viewer's view, and no text the screens or steps show, holds
 //!    a secret.
 //! 5. The host: `lock`/`unlock`, `timer_start`/`timer_stop` (if configured), `turn_next`/
@@ -195,7 +196,8 @@ async fn steps(state: &AppState, code: &str, spec: &Value) -> Result<Vec<String>
 }
 
 /// pa12-money: each guest adds a cost for everyone (one in whole cents, one as a text amount),
-/// then the payer of the first who-pays-whom line marks it paid.
+/// then the payer of the first who-pays-whom line marks it paid, then undoes that (money-undo),
+/// and the who-pays-whom list must be what it was before the mark.
 async fn split(run: &mut Run<'_>) -> Result<(), String> {
     let coll = money::split_coll(run.spec).unwrap_or("").to_string();
     let has_what = run.spec["collections"][coll.as_str()]["fields"].get("what").is_some();
@@ -216,7 +218,18 @@ async fn split(run: &mut Run<'_>) -> Result<(), String> {
     let from = line["from"].as_str().unwrap_or("");
     let Some(who) = run.guests.iter().position(|g| g == from) else { return Ok(()) };
     let body = json!({ "from": line["from"], "to": line["to"], "cents": line["cents"] });
-    run.guest(who, "settle", body).await
+    let before = view["settle"].clone();
+    run.guest(who, "settle", body).await?;
+    let st = run.kit_state().await;
+    let paid = st["payments"].as_array().and_then(|a| a.last()).and_then(|p| p["id"].as_str()).map(str::to_string);
+    let paid = paid.ok_or_else(|| "Dry run: the payment a guest just marked paid isn't in the app.".to_string())?;
+    run.guest(who, "undo_paid", json!({ "payment_id": paid })).await?;
+    let Ok(Some(s)) = snapshot(run.state, run.code).await else { return Ok(()) };
+    let after = money::view(run.spec, &s.kit_state, &s.players, &Viewer::Host).unwrap_or(Value::Null);
+    if after["settle"] != before {
+        return Err("Dry run: undoing a payment didn't put its line back in who pays whom.".into());
+    }
+    Ok(())
 }
 
 /// Who puts into a collection: both guests, the host, or nobody (`server`: only answer writes it).
