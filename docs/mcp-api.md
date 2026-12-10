@@ -376,7 +376,7 @@ bad app name; 409 when Composio isn't added, has no key, the key is refused, or 
   `KWNT_MCP_MAX_TOOL_ITERATIONS`, default 8). The Anthropic Messages endpoint is not given tools.
 - API turns that go round in circles (`src/mcp/repeat_guard.rs`): after 3 steps in a row with no new result the
   model is told, after 6 it gets no more tools and replies with what it has, and the reply says it was stopped.
-  A lookup in other words with the same result is nothing new; a step of 10 seconds or more was waiting.
+  A lookup in other words with the same result is nothing new; a step of 10 seconds or more was waiting and starts the count again.
 
 ### Approvals
 
