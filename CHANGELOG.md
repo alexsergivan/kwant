@@ -8,8 +8,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.12.3] - 2026-12-09
+
+kwant 0.12.3: passwords imported from your browser.
+
+### Added
+- With Dev mode on, review, landed and pre-push cards say which parts of the project map a change touches and which of them its plan named, and a review card says when the change no longer matches the map. When a change lands, kwant adds the parts and arrows it brings to the map, with an Undo for you, and redraws the whole map after every third landed change (server and API; the cards come next) (#1594)
+- Pocket apps you make can now count money: a custom app can have money and people fields and a shared-costs list, where guests add what they paid and kwant works out the balances and who pays whom, the same way as the Split kit (behind Make your own) (#1593)
+- Saved passwords: import the logins a browser exported (Chrome, Edge, Brave, Opera, Vivaldi, Firefox or Safari). kwant reads the CSV file on the page and never uploads it, shows which sites and usernames it will add, skips logins already saved, and adds the rest to this server or your Bitwarden (#1770)
+
 ### Changed
 - The Dev desk on the new cards: one quiet header line, tabs as one segmented control with plain counts, and one main button per card. A change in Building that waits on you is outlined and has one button, Open the approval. "Tested" on a merged change is the page's only shiny sticker (#1638)
+
+### Fixed
+- The folder picker in Create New Team and Team settings keeps keyboard focus, and Esc closes just the picker (#1730)
+- Stopping a turn now tells each tool server which calls to cancel before kwant closes it (#1651)
+- A task waiting on another hand-off no longer stays queued when the bot it needed was removed (for example by undoing a hire): it ends and says why (#1683)
+- Custom pocket apps: one app keeps at most 3 drafts waiting for their check, so a bot drafting in a loop can't push other drafts back, and the check's own test pocket no longer shows in your pocket list while it runs (#1640)
+- A slow first load no longer covers a newer bot or team list: once the lists have loaded, a late failure no longer shows "Couldn't load bots" or "Couldn't load teams" over them, and a late answer no longer swaps them for an older list (#1748)
+- Pip now answers "what was added in X" and "what's new between X and now" with the right versions. Before, the first said nothing was found and the second listed only X (#1756)
+- In a coding team that walks Framework steps, a new request that names no bot now goes to the team lead, who starts the steps, even when Laya isn't running; before, a request that mentioned tests went to QA and the steps never started. A bot you name or @mention still gets it, and follow-ups inside an open change route as before (#1820)
+- Approving a task is no longer refused because a coding tool rewrote its own files (like `.remember/`) or files your .gitignore ignores. When real work files changed after the check, kwant now checks the task again by itself instead of leaving you stuck, and Check again does the same. API: approving an older verdict than the newest is now 409 `superseded` (with the newest `verdict_id`) instead of 409 `stale`; the stale 409 and `POST /api/tasks/:id/checks/run` say `rechecking`, and the inbox review item has `rechecking: true` (with no one tap) while kwant re-checks a task by itself. The verifier's `rounds` is now the highest round, since a re-check keeps its round. Inbox: when files change after a check and you press Looks good, the screen says so once, in the item itself, names at most 2 files (Show all lists the rest), and while it's checked again the item stays in To review with a calm "Checking again" line instead of jumping to Failed or stuck. "Needs you · low confidence" and "Verifier: needs you." are now one plain line that says why it's your call (#1825, #1819)
+- When #general's lead covers everyday questions, a message no specialist fits now goes to that lead, who answers it, instead of making a new Concierge bot with an Undo card; "Answer generally" names the lead, and the sidebar no longer puts a "No team" heading over a lone Concierge (#1866)
+- Your own messages read well: pasted code shows in a code block with Copy, links open, each line keeps its own writing direction (Arabic and Hebrew too, in bot replies as well), a long message folds behind Show all, and wide tables scroll on a phone instead of squeezing their columns (#1890)
 
 ## [Mac 0.12.2] - 2026-12-09
 
@@ -69,7 +90,6 @@ kwant 0.12.1: smaller changes and fixes.
 - Needs you: when a bot's push is held by its pre-push check card, the Needs-you box no longer repeats the bot's own words (card ids, override asks, Answer). It says the push is waiting on its checks, points to the card with one Open the check button, and offers Mark handled; the sidebar row says Waiting for you · Push on hold, and the message box stays a plain message to the bot. Asks about anything else keep their own words (#1826)
 - A task's done-check can now say which kind of evidence it needs (for example a check's output), so a bot's note can no longer prove "tests pass". Only the lead or you can set it. API: a contract criterion takes an optional `needs` (file, url, note, screenshot or check_output); stored contracts read as before (#1777)
 - When the bot browser is down, a routine it stopped is marked as stopped by the browser, and kwant says when the browser is back (#1849)
-- The folder picker in Create New Team and Team settings keeps keyboard focus, and Esc closes just the picker.
 
 ## [Mac 0.12.0] - 2026-12-07
 
