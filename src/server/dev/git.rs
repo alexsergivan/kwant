@@ -226,11 +226,16 @@ struct Opts<'a> {
     /// review F3). Passing it is [`GitError::RepoTooBig`]. The limit is per file: the pack, its
     /// `.idx` and its `.rev` can each reach it, so one fetch can briefly write about 3× the cap.
     fsize: Option<u64>,
+    /// A linked copy (project-map-clone, Rigel S3): none of the person's own git config, `.netrc`
+    /// or credential helpers apply (`GIT_CONFIG_GLOBAL=/dev/null`, `HOME=/dev/null`, no
+    /// `XDG_CONFIG_HOME`), so a `url.<ssh>.insteadOf` rule can't turn a public https copy into an
+    /// ssh clone with their key. Mirrors keep the person's config.
+    isolated: bool,
 }
 
 impl Opts<'static> {
     fn read() -> Self {
-        Opts { timeout: READ_TIMEOUT, max_out: MAX_OUT, auth: None, file: false, pin: &[], fsize: None }
+        Opts { timeout: READ_TIMEOUT, max_out: MAX_OUT, auth: None, file: false, pin: &[], fsize: None, isolated: false }
     }
 }
 
@@ -373,6 +378,10 @@ async fn run_once(bin: &str, git_dir: Option<&Path>, args: &[&str], o: Opts<'_>,
         None => {
             cmd.env("GIT_CONFIG_COUNT", "0");
         }
+    }
+    if o.isolated {
+        // `HOME` too: git older than 2.32 ignores `GIT_CONFIG_GLOBAL`, and curl reads `~/.netrc`
+        cmd.env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").env("HOME", "/dev/null").env_remove("XDG_CONFIG_HOME");
     }
     cmd.current_dir(git_dir.filter(|d| d.is_dir()).unwrap_or(Path::new("/")));
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
@@ -876,6 +885,250 @@ pub async fn remove_mirror(data_dir: &Path, space: &str, key: &str) {
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Linked clones (project-map-clone, B2b step 1): a `git_repo` dependency on a project's map,
+// copied into a folder kwant owns so bots can read it like a linked local folder.
+
+/// How long copying one linked repo may take, fetch and checkout together.
+pub const CLONE_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// The folder all of `space`'s linked copies live in: `<data>/dev/<space>/linked`.
+pub fn linked_root(data_dir: &Path, space: &str) -> PathBuf {
+    data_dir.join("dev").join(safe_name(space)).join("linked")
+}
+
+/// Where project `repo_key`'s copy of link `link_id` (`url` at `git_ref`) lives:
+/// `<linked_root>/<link id, made safe>-<8 hex of its sha-256>`, named as [`mirror_dir`] names a
+/// mirror. The same link of the same project always gets the same folder, so Undo's Add again
+/// lands where Remove deleted it.
+pub fn linked_clone_dir(data_dir: &Path, space: &str, repo_key: &str, link_id: &str, url: &str, git_ref: Option<&str>) -> PathBuf {
+    use sha2::Digest;
+    let hash = sha2::Sha256::digest(format!("{repo_key}\0{url}\0{}", git_ref.unwrap_or("")).as_bytes());
+    let hex: String = hash.iter().take(4).map(|b| format!("{b:02x}")).collect();
+    linked_root(data_dir, space).join(format!("{}-{hex}", safe_name(link_id)))
+}
+
+/// A ref a linked copy is taken at: a branch or tag name, or a full commit id.
+pub fn ok_clone_ref(r: &str) -> bool {
+    is_sha(r) || ok_branch(r)
+}
+
+/// Copies `url` (a [`remote_url`]) at `git_ref` (its default branch when `None`) into `dest`, a
+/// folder kwant owns, as a working tree that bots read. Nothing new in git: the address is
+/// checked and pinned right before git reaches it ([`check_remote`]), and the fetch runs with
+/// [`SAFE_CONFIG`] (no hooks, no fsmonitor, no submodules, no redirects), depth 1, no file past
+/// `cap` bytes and the whole copy under `cap` on disk, within [`CLONE_TIMEOUT`]. The checkout
+/// writes symlinks as plain files (a repo can't point a bot's read outside its copy) and runs
+/// no LFS or other smudge filter. Public repos only: no token is sent.
+///
+/// The copy is made beside `dest` and renamed into place only when it is whole, so `dest` is
+/// either a full copy or not there. Errors: [`GitError::Refused`] (an address or ref kwant won't
+/// pass on, or a host on this machine), `Unreachable`, `Auth`, `NotFound` (no such repo or ref),
+/// `RepoTooBig`, `Timeout`.
+pub async fn clone_linked(dest: &Path, url: &str, git_ref: Option<&str>, cap: u64) -> Result<(), GitError> {
+    // https only (Rigel S2): never ssh with the person's keys, never a protocol the pin can't hold
+    if !url.starts_with("https://") || remote_url(url).as_deref() != Some(url) || git_ref.is_some_and(|r| !ok_clone_ref(r)) {
+        return Err(GitError::Refused);
+    }
+    #[cfg(feature = "test-seams")]
+    if let Some((from, test_cap)) = test_sources::get(url) {
+        let from = from.to_str().ok_or(GitError::Refused)?.to_string();
+        return clone_from(dest, &from, git_ref, &[], test_cap.unwrap_or(cap), true).await;
+    }
+    if usable_version().await.is_none() {
+        return Err(GitError::NoGit);
+    }
+    let pin = checked(url).await?;
+    clone_from(dest, url, git_ref, &pin, cap, false).await
+}
+
+/// [`clone_linked`] once the address is checked: `from` is the fetch URL (or, for a test source,
+/// a local repo, with `file` set).
+async fn clone_from(dest: &Path, from: &str, git_ref: Option<&str>, pin: &[String], cap: u64, file: bool) -> Result<(), GitError> {
+    let parent = dest.parent().ok_or(GitError::Failed)?;
+    let name = dest.file_name().and_then(|n| n.to_str()).ok_or(GitError::Refused)?;
+    tokio::fs::create_dir_all(parent).await.map_err(|_| GitError::Failed)?;
+    let part = parent.join(format!(".{name}.part-{}", uuid::Uuid::new_v4().simple()));
+    let made = tokio::time::timeout(CLONE_TIMEOUT, fetch_and_checkout(&part, from, git_ref, pin, cap, file)).await.unwrap_or(Err(GitError::Timeout));
+    if let Err(e) = made {
+        let _ = tokio::fs::remove_dir_all(&part).await;
+        return Err(e);
+    }
+    // A copy left from before (a crash, Dev mode switched off) gives way to the fresh one
+    let _ = tokio::fs::remove_dir_all(dest).await;
+    if tokio::fs::rename(&part, dest).await.is_err() {
+        let _ = tokio::fs::remove_dir_all(&part).await;
+        return Err(GitError::Failed);
+    }
+    Ok(())
+}
+
+async fn fetch_and_checkout(work: &Path, from: &str, git_ref: Option<&str>, pin: &[String], cap: u64, file: bool) -> Result<(), GitError> {
+    fetch_linked(work, from, git_ref, pin, cap, file).await?;
+    tree_fits(work, cap, LINKED_MAX_FILES).await?;
+    checkout_linked(work, cap).await
+}
+
+/// Makes `work` a repo with `from` at `git_ref` fetched to `refs/kwant/linked` (depth 1, no
+/// file past `cap`); nothing checked out yet.
+async fn fetch_linked(work: &Path, from: &str, git_ref: Option<&str>, pin: &[String], cap: u64, file: bool) -> Result<(), GitError> {
+    let w = work.to_str().ok_or(GitError::Refused)?;
+    run("git", None, &["init", "--quiet", "--template=", "--", w], Opts { isolated: true, ..Opts::read() }).await?;
+    let git_dir = work.join(".git");
+    let spec = format!("+{}:refs/kwant/linked", git_ref.unwrap_or("HEAD"));
+    let args = ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--depth", "1", "--", from, &spec];
+    let o = Opts { timeout: CLONE_TIMEOUT, max_out: MAX_OUT, auth: None, file, pin, fsize: Some(cap), isolated: true };
+    let mut done = run("git", Some(&git_dir), &args, o).await.map(|_| ());
+    if done.is_err() && done != Err(GitError::RepoTooBig) {
+        // As in `Repo::fetch_capped`: index-pack stopped at the limit leaves a file at the cap
+        let dir = work.to_path_buf();
+        if tokio::task::spawn_blocking(move || largest_file(&dir)).await.unwrap_or(0) >= cap.saturating_sub(64 << 10) {
+            done = Err(GitError::RepoTooBig);
+        }
+    }
+    done
+}
+
+/// Most files a linked copy may hold.
+pub const LINKED_MAX_FILES: usize = 100_000;
+
+/// The longest tree listing [`tree_fits`] reads: past it the copy is too big.
+const TREE_LIST_MAX: usize = 32 << 20;
+
+/// Whether the tree just fetched into `work` (`refs/kwant/linked`) fits before a byte of it is
+/// checked out (Rigel S1): what `.git` already takes plus the size of every file the checkout
+/// would write must stay under `cap`, and the files under `max_files`. A blob is written once
+/// per path, so a small repo whose one big blob sits at many paths would otherwise write many
+/// times the cap before [`checkout_linked`]'s own check. Reading stops at the first entry past a
+/// limit, and a listing longer than [`TREE_LIST_MAX`] is too big too. No network: the trees are
+/// already fetched.
+async fn tree_fits(work: &Path, cap: u64, max_files: usize) -> Result<(), GitError> {
+    let git_dir = work.join(".git");
+    let o = Opts { timeout: CLONE_TIMEOUT, max_out: TREE_LIST_MAX, isolated: true, ..Opts::read() };
+    let (list, cut) = run_with("git", Some(&git_dir), &["ls-tree", "-r", "-l", "-z", "--full-tree", "refs/kwant/linked"], o, true).await?;
+    if cut {
+        return Err(GitError::RepoTooBig);
+    }
+    let dir = git_dir.clone();
+    let mut total = tokio::task::spawn_blocking(move || disk_use(&dir)).await.unwrap_or(u64::MAX);
+    let mut files = 0usize;
+    for entry in list.split(|b| *b == 0).filter(|e| !e.is_empty()) {
+        // `<mode> <type> <object> <size, space-padded>\t<path>`
+        let meta = entry.split(|b| *b == b'\t').next().unwrap_or_default();
+        let mut field = meta.split(|b| *b == b' ').filter(|f| !f.is_empty());
+        let (_mode, kind, _id, size) = (field.next(), field.next(), field.next(), field.next());
+        if kind != Some(b"blob".as_slice()) {
+            // A submodule's commit: the checkout writes no file for it
+            continue;
+        }
+        let size = size.and_then(|s| std::str::from_utf8(s).ok()).and_then(|s| s.parse::<u64>().ok()).ok_or(GitError::Failed)?;
+        files += 1;
+        total = total.saturating_add(size);
+        if files > max_files || total > cap {
+            return Err(GitError::RepoTooBig);
+        }
+    }
+    Ok(())
+}
+
+/// Writes the working tree of the copy in `work` at `refs/kwant/linked`: no hook runs (whatever
+/// the copy's own `.git` holds), symlinks become plain files, no smudge filter runs, no file
+/// passes `cap`, and the whole copy must stay under `cap` on disk ([`GitError::RepoTooBig`]).
+async fn checkout_linked(work: &Path, cap: u64) -> Result<(), GitError> {
+    let w = work.to_str().ok_or(GitError::Refused)?;
+    let git_dir = work.join(".git");
+    let args = [
+        "-c",
+        "core.symlinks=false",
+        "-c",
+        "filter.lfs.smudge=",
+        "-c",
+        "filter.lfs.process=",
+        "-c",
+        "filter.lfs.required=false",
+        "--work-tree",
+        w,
+        "checkout",
+        "--quiet",
+        "--force",
+        "--detach",
+        "refs/kwant/linked",
+    ];
+    let o = Opts { timeout: CLONE_TIMEOUT, max_out: MAX_OUT, auth: None, file: false, pin: &[], fsize: Some(cap), isolated: true };
+    match run("git", Some(&git_dir), &args, o).await {
+        Ok(_) => {}
+        Err(GitError::RepoTooBig) => return Err(GitError::RepoTooBig),
+        // A checkout that fails is never "not found": the commit was just fetched
+        Err(e) => return Err(if e == GitError::NotFound { GitError::Failed } else { e }),
+    }
+    let dir = work.to_path_buf();
+    if tokio::task::spawn_blocking(move || disk_use(&dir)).await.unwrap_or(u64::MAX) > cap {
+        return Err(GitError::RepoTooBig);
+    }
+    Ok(())
+}
+
+/// One Add or Remove of linked copy `dest` at a time: a second press waits for the first, so it
+/// never replaces or deletes a copy the first is linking.
+pub async fn linked_lock(dest: &Path) -> tokio::sync::OwnedMutexGuard<()> {
+    lock(dest).await
+}
+
+/// Deletes a linked copy, only if `dir` is directly inside `data_dir`'s `<dev>/<space>/linked`
+/// (never a person's folder); `true` when it was one and is gone.
+pub async fn remove_linked_clone(data_dir: &Path, space: &str, dir: &Path) -> bool {
+    if !is_linked_clone(data_dir, space, dir) {
+        return false;
+    }
+    match tokio::fs::remove_dir_all(dir).await {
+        Ok(()) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+        Err(e) => {
+            tracing::warn!(space = %space, "dev: could not remove a linked repo copy: {}", e.kind());
+            false
+        }
+    }
+}
+
+/// Whether `dir` is one of `space`'s linked copies: a direct child of [`linked_root`] (compared
+/// canonically when both are there), not a symlink, not a `.part` left by a copy in progress.
+pub fn is_linked_clone(data_dir: &Path, space: &str, dir: &Path) -> bool {
+    let root = linked_root(data_dir, space);
+    let root = std::fs::canonicalize(&root).unwrap_or(root);
+    let parent = dir.parent().map(|p| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()));
+    let name_ok = dir.file_name().and_then(|n| n.to_str()).is_some_and(|n| !n.starts_with('.') && !n.is_empty());
+    let not_link = std::fs::symlink_metadata(dir).map_or(true, |m| !m.file_type().is_symlink());
+    parent.as_deref() == Some(root.as_path()) && name_ok && not_link
+}
+
+/// Test-only sources for [`clone_linked`] (the `test-seams` feature, never in a shipped build): a
+/// public address stands for a local repo, so a clone runs without the network. The address is
+/// still checked by [`remote_url`] first, so this machine's own hosts are refused as in production.
+#[cfg(feature = "test-seams")]
+mod test_sources {
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+    use std::sync::{LazyLock, Mutex};
+
+    type Source = (PathBuf, Option<u64>);
+    static SOURCES: LazyLock<Mutex<HashMap<String, Source>>> = LazyLock::new(Default::default);
+
+    pub fn get(url: &str) -> Option<Source> {
+        SOURCES.lock().unwrap_or_else(|e| e.into_inner()).get(url).cloned()
+    }
+
+    pub fn put(url: &str, from: PathBuf, cap: Option<u64>) {
+        SOURCES.lock().unwrap_or_else(|e| e.into_inner()).insert(url.to_string(), (from, cap));
+    }
+}
+
+/// Test-only: [`clone_linked`] of `url` copies the local repo `from` instead, with `cap` in place
+/// of the mirror cap when given (`test-seams`).
+#[cfg(feature = "test-seams")]
+pub fn serve_linked_for_test(url: &str, from: &Path, cap: Option<u64>) {
+    test_sources::put(url, from.to_path_buf(), cap);
+}
+
 /// The git dir of team folder `folder`, only if it is that folder's own (G2 review F2): the folder
 /// is writable by anyone working in it, so its `.git` could otherwise point kwant at another
 /// space's repo or at one of kwant's own mirrors, and its cards would show that repo. Refused
@@ -1048,7 +1301,7 @@ impl Repo {
         let pin = checked(url).await?;
         let heads = format!("+refs/heads/{branch}:refs/heads/{branch}");
         let args = ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--prune", "--", url, &heads, "+refs/tags/*:refs/tags/*"];
-        self.fetch_capped(&args, Opts { timeout: FETCH_TIMEOUT, max_out: MAX_OUT, auth, file: false, pin: &pin, fsize: None }, crate::server::dev::mirror_cap()).await
+        self.fetch_capped(&args, Opts { timeout: FETCH_TIMEOUT, max_out: MAX_OUT, auth, file: false, pin: &pin, fsize: None, isolated: false }, crate::server::dev::mirror_cap()).await
     }
 
     /// Runs one `git fetch` into this mirror with no file allowed past `cap` bytes, then
@@ -1120,7 +1373,7 @@ impl Repo {
         let pin = checked(url).await?;
         let spec = format!("+{from}:{to}");
         let args = ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--", url, &spec];
-        self.fetch_capped(&args, Opts { timeout: FETCH_TIMEOUT, max_out: MAX_OUT, auth, file: false, pin: &pin, fsize: None }, crate::server::dev::mirror_cap()).await?;
+        self.fetch_capped(&args, Opts { timeout: FETCH_TIMEOUT, max_out: MAX_OUT, auth, file: false, pin: &pin, fsize: None, isolated: false }, crate::server::dev::mirror_cap()).await?;
         self.resolve(to).await
     }
 
@@ -1146,7 +1399,7 @@ impl Repo {
                 return Err(GitError::Refused);
             }
             let pin = checked(url).await?;
-            let out = run("git", Some(&self.dir), &["ls-remote", "--symref", "--", url, "HEAD"], Opts { timeout, max_out: 1 << 16, auth, file: false, pin: &pin, fsize: None }).await?;
+            let out = run("git", Some(&self.dir), &["ls-remote", "--symref", "--", url, "HEAD"], Opts { timeout, max_out: 1 << 16, auth, file: false, pin: &pin, fsize: None, isolated: false }).await?;
             let out = String::from_utf8_lossy(&out).into_owned();
             out.lines().find_map(|l| l.strip_prefix("ref: ").and_then(|r| r.strip_suffix("\tHEAD")).map(str::to_string)).ok_or(GitError::NotFound)?
         };
@@ -1166,7 +1419,7 @@ impl Repo {
             return Err(GitError::Refused);
         }
         let pin = checked(url).await?;
-        let out = run("git", Some(&self.dir), &["ls-remote", "--heads", "--", url, &name], Opts { timeout: REMOTE_TIMEOUT, max_out: 1 << 16, auth, file: false, pin: &pin, fsize: None }).await?;
+        let out = run("git", Some(&self.dir), &["ls-remote", "--heads", "--", url, &name], Opts { timeout: REMOTE_TIMEOUT, max_out: 1 << 16, auth, file: false, pin: &pin, fsize: None, isolated: false }).await?;
         Ok(String::from_utf8_lossy(&out).lines().any(|l| l.split('\t').nth(1) == Some(name.as_str())))
     }
 
@@ -1181,7 +1434,7 @@ impl Repo {
                 return Err(GitError::Refused);
             }
             let pin = checked(url).await?;
-            let out = run("git", Some(&self.dir), &["ls-remote", "--heads", "--", url], Opts { timeout: REMOTE_TIMEOUT, max_out: 1 << 20, auth, file: false, pin: &pin, fsize: None }).await?;
+            let out = run("git", Some(&self.dir), &["ls-remote", "--heads", "--", url], Opts { timeout: REMOTE_TIMEOUT, max_out: 1 << 20, auth, file: false, pin: &pin, fsize: None, isolated: false }).await?;
             String::from_utf8_lossy(&out).into_owned()
         };
         let mut heads: Vec<(String, String)> = out
@@ -1434,7 +1687,7 @@ impl Repo {
         let to = "refs/kwant/suggest";
         let spec = format!("+refs/heads/{branch}:{to}");
         let args = ["fetch", "--quiet", "--depth=1", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--", url, &spec];
-        let o = Opts { timeout, max_out: MAX_OUT, auth, file: false, pin: &pin, fsize: None };
+        let o = Opts { timeout, max_out: MAX_OUT, auth, file: false, pin: &pin, fsize: None, isolated: false };
         self.fetch_capped(&args, o, crate::server::dev::mirror_cap()).await?;
         self.resolve(to).await
     }
@@ -2615,5 +2868,219 @@ mod tests {
             assert_eq!(GitError::poll_code(&e.to_string()), None, "{e:?}");
         }
         assert_eq!(GitError::poll_code("anything else"), None);
+    }
+    // project-map-clone ------------------------------------------------------------------------
+
+    #[test]
+    fn linked_copies_are_named_like_mirrors_and_only_they_count_as_copies() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path();
+        let url = "https://github.com/you/indicators";
+        let a = linked_clone_dir(data, "s1", "k", "indicators", url, Some("v0.4"));
+        assert_eq!(a.parent(), Some(data.join("dev/s1/linked").as_path()));
+        let name = a.file_name().unwrap().to_str().unwrap();
+        assert!(name.starts_with("indicators-") && name.len() == "indicators-".len() + 8, "{name}");
+        assert_eq!(a, linked_clone_dir(data, "s1", "k", "indicators", url, Some("v0.4")), "the same link gets the same folder");
+        assert_ne!(a, linked_clone_dir(data, "s1", "k", "indicators", url, Some("v0.5")));
+        assert_ne!(a, linked_clone_dir(data, "s1", "k2", "indicators", url, Some("v0.4")), "per project");
+        let odd = linked_clone_dir(data, "s1", "k", "../../etc", url, None);
+        assert_eq!(odd.parent(), Some(data.join("dev/s1/linked").as_path()), "a link id can't leave the folder");
+
+        std::fs::create_dir_all(a.join("src")).unwrap();
+        assert!(is_linked_clone(data, "s1", &a));
+        assert!(!is_linked_clone(data, "s2", &a), "another space's");
+        assert!(!is_linked_clone(data, "s1", &data.join("dev/s1/linked")), "the folder of copies itself");
+        assert!(!is_linked_clone(data, "s1", &a.join("src")), "inside a copy");
+        assert!(!is_linked_clone(data, "s1", &data.join("dev/s1/linked/.indicators-1.part-x")), "a copy in progress");
+        assert!(!is_linked_clone(data, "s1", &data.join("dev/s1")));
+        #[cfg(unix)]
+        {
+            let person = data.join("home/dev/engine-core");
+            std::fs::create_dir_all(&person).unwrap();
+            let link = data.join("dev/s1/linked/engine-core-00000000");
+            std::os::unix::fs::symlink(&person, &link).unwrap();
+            assert!(!is_linked_clone(data, "s1", &link), "a shortcut to a person's folder");
+        }
+
+        for ok in ["v0.4", "main", "release/1.x", &"a".repeat(40)] {
+            assert!(ok_clone_ref(ok), "{ok}");
+        }
+        for bad in ["", "-x", "--upload-pack=x", "a..b", "a:b", "x y", "HEAD@{1}"] {
+            assert!(!ok_clone_ref(bad), "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn removing_a_linked_copy_never_touches_any_other_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        let copy = linked_clone_dir(&data, "s1", "k", "lib", "https://example.com/lib", None);
+        let person = tmp.path().join("home/dev/lib");
+        for d in [&copy, &person] {
+            std::fs::create_dir_all(d.join("src")).unwrap();
+            std::fs::write(d.join("src/lib.rs"), "").unwrap();
+        }
+        assert!(!remove_linked_clone(&data, "s1", &person).await);
+        assert!(!remove_linked_clone(&data, "s2", &copy).await, "another space's folder of copies");
+        assert!(!remove_linked_clone(&data, "s1", &copy.join("src")).await);
+        assert!(person.join("src/lib.rs").is_file() && copy.join("src/lib.rs").is_file());
+        assert!(remove_linked_clone(&data, "s1", &copy).await);
+        assert!(!copy.exists());
+        assert!(person.join("src/lib.rs").is_file(), "the person's folder stays");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_linked_copy_is_a_whole_working_tree_at_its_ref_with_no_links_out() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (w, c) = upstream(tmp.path());
+        std::os::unix::fs::symlink("/etc/passwd", w.join("escape")).unwrap();
+        let head = commit_all(&w, "A link out of the repo");
+        sh(&w, &["checkout", "-q", "-b", "big"]);
+        write(&w, "blob.bin", &noise(256 << 10));
+        commit_all(&w, "A big file");
+        sh(&w, &["checkout", "-q", "main"]);
+        let from = w.to_str().unwrap();
+        let root = tmp.path().join("data/dev/s1/linked");
+
+        let at_head = root.join("head-00000000");
+        clone_from(&at_head, from, None, &[], MIRROR_CAP, true).await.unwrap();
+        assert_eq!(std::fs::read_to_string(at_head.join("README.md")).unwrap(), "hello\nworld\n");
+        assert!(at_head.join("src/renamed.rs").is_file());
+        assert_eq!(sh(&at_head, &["rev-parse", "HEAD"]), head, "the default branch");
+        assert_eq!(sh(&at_head, &["rev-list", "--count", "HEAD"]), "1", "depth 1");
+        let escape = at_head.join("escape");
+        assert!(!std::fs::symlink_metadata(&escape).unwrap().file_type().is_symlink(), "a symlink is checked out as a plain file");
+        assert_eq!(std::fs::read_to_string(&escape).unwrap(), "/etc/passwd");
+
+        let at_tag = root.join("tag-00000000");
+        clone_from(&at_tag, from, Some("v0.1.0"), &[], MIRROR_CAP, true).await.unwrap();
+        assert_eq!(std::fs::read_to_string(at_tag.join("README.md")).unwrap(), "hello\n");
+        assert!(at_tag.join("src/a.rs").is_file() && !at_tag.join("src/b.rs").exists());
+        assert_eq!(sh(&at_tag, &["rev-parse", "HEAD"]), c[1], "at the tag");
+
+        // Again over a copy left behind: the fresh one takes its place
+        std::fs::write(at_tag.join("stale.txt"), "old").unwrap();
+        clone_from(&at_tag, from, Some("v0.1.0"), &[], MIRROR_CAP, true).await.unwrap();
+        assert!(!at_tag.join("stale.txt").exists());
+
+        let bad = root.join("bad-00000000");
+        assert_eq!(clone_from(&bad, from, Some("v9"), &[], MIRROR_CAP, true).await, Err(GitError::NotFound));
+        assert!(!bad.exists());
+
+        let big = root.join("big-00000000");
+        assert_eq!(clone_from(&big, from, Some("big"), &[], 64 << 10, true).await, Err(GitError::RepoTooBig));
+        assert!(!big.exists());
+
+        let mut left: Vec<String> = std::fs::read_dir(&root).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left, ["head-00000000", "tag-00000000"], "a failed copy leaves nothing, not even its .part");
+    }
+
+    /// The brief's "hooks in the cloned repo never run": hooks planted in a copy's own `.git` (and
+    /// a `core.hooksPath` and `core.fsmonitor` in its config) don't run on the checkout, though
+    /// plain git runs them.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn no_hook_or_fsmonitor_of_a_linked_copy_runs_on_its_checkout() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (w, _) = upstream(tmp.path());
+        let copy = tmp.path().join("data/dev/s1/linked/lib-00000000");
+        clone_from(&copy, w.to_str().unwrap(), None, &[], MIRROR_CAP, true).await.unwrap();
+        let marker = tmp.path().join("ran");
+        let script = format!("#!/bin/sh\necho \"$0\" >> '{}'\n", marker.display());
+        let hooks = copy.join(".git/hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        let elsewhere = tmp.path().join("planted-hooks");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        for name in ["post-checkout", "reference-transaction", "post-index-change"] {
+            exe(&hooks.join(name), &script);
+            exe(&elsewhere.join(name), &script);
+        }
+        let monitor = tmp.path().join("monitor.sh");
+        exe(&monitor, &script);
+        sh(&copy, &["config", "core.hooksPath", elsewhere.to_str().unwrap()]);
+        sh(&copy, &["config", "core.fsmonitor", monitor.to_str().unwrap()]);
+        std::fs::remove_file(copy.join("README.md")).unwrap();
+
+        checkout_linked(&copy, MIRROR_CAP).await.unwrap();
+        assert!(copy.join("README.md").is_file(), "checked out again");
+        assert!(!marker.exists(), "no hook ran: {:?}", std::fs::read_to_string(&marker));
+
+        // The plant is live: plain git runs it
+        sh(&copy, &["checkout", "-q", "--force", "--detach", "refs/kwant/linked"]);
+        assert!(marker.exists(), "plain git runs the planted hook");
+    }
+
+    #[tokio::test]
+    async fn a_linked_copy_of_this_machine_or_with_an_odd_ref_is_refused_before_git_runs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("data/dev/s1/linked/x-00000000");
+        for url in ["https://localhost/you/x", "https://127.0.0.1/you/x", "https://169.254.169.254/latest", "file:///etc", "/srv/x"] {
+            assert_eq!(clone_linked(&dest, url, None, MIRROR_CAP).await, Err(GitError::Refused), "{url}");
+        }
+        // https only (Rigel S2): never ssh with the person's keys, never git:// or http://
+        for url in ["ssh://git@github.com/you/x", "git://github.com/you/x", "http://github.com/you/x", "git@github.com:you/x"] {
+            assert_eq!(clone_linked(&dest, url, None, MIRROR_CAP).await, Err(GitError::Refused), "{url}");
+        }
+        assert_eq!(clone_linked(&dest, "https://example.com/you/x", Some("--upload-pack=touch /tmp/x"), MIRROR_CAP).await, Err(GitError::Refused));
+        assert!(!dest.exists() && !dest.parent().unwrap().exists(), "nothing made");
+    }
+
+    /// Rigel S1: one blob at many paths packs to almost nothing but checks out to many times the
+    /// cap. The tree is sized before the checkout, so the copy is refused with nothing written
+    /// past the cap and nothing left behind. Past [`LINKED_MAX_FILES`] files is too big too.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_small_repo_that_would_check_out_past_the_cap_is_refused_before_its_files_are_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        let w = tmp.path().join("amp");
+        std::fs::create_dir_all(&w).unwrap();
+        sh(&w, &["init", "-q"]);
+        let blob = vec![b'a'; 256 << 10];
+        for i in 0..64 {
+            write(&w, &format!("d{i}/same.txt"), &blob);
+        }
+        commit_all(&w, "One blob at 64 paths");
+        let from = w.to_str().unwrap();
+        // The tree is 16 MB; the pack is a few KB
+        let cap: u64 = 1 << 20;
+
+        let root = tmp.path().join("data/dev/s1/linked");
+        let dest = root.join("amp-00000000");
+        assert_eq!(clone_from(&dest, from, None, &[], cap, true).await, Err(GitError::RepoTooBig));
+        assert!(!dest.exists());
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0, "nothing left, not even its .part");
+
+        // Step by step: the fetch fits, the tree check refuses, and the copy never passed the cap
+        let work = tmp.path().join("work-part");
+        fetch_linked(&work, from, None, &[], cap, true).await.unwrap();
+        assert!(disk_use(&work) <= cap, "the fetch is small: {}", disk_use(&work));
+        assert_eq!(tree_fits(&work, cap, LINKED_MAX_FILES).await, Err(GitError::RepoTooBig));
+        assert!(disk_use(&work) <= cap && !work.join("d0").exists(), "no file was checked out");
+        // Under a big enough cap it fits, and the file count is a limit of its own
+        assert_eq!(tree_fits(&work, 64 << 20, LINKED_MAX_FILES).await, Ok(()));
+        assert_eq!(tree_fits(&work, 64 << 20, 64).await, Ok(()));
+        assert_eq!(tree_fits(&work, 64 << 20, 63).await, Err(GitError::RepoTooBig));
+        checkout_linked(&work, 64 << 20).await.unwrap();
+        assert_eq!(std::fs::read(work.join("d63/same.txt")).unwrap().len(), 256 << 10);
+    }
+
+    /// Rigel S3: a linked copy's git reads none of the person's own config, `.netrc` or helpers,
+    /// so an `insteadOf` rule can't turn it into an ssh clone with their key; other calls keep it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_linked_copy_ignores_the_persons_own_git_config() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = tmp.path().join("git");
+        let seen = tmp.path().join("seen");
+        exe(&fake, &format!("#!/bin/sh\nenv | grep -E '^(GIT_CONFIG_GLOBAL|GIT_CONFIG_NOSYSTEM|HOME|XDG_CONFIG_HOME)=' | sort > {}\n", seen.display()));
+        let bin = fake.to_str().unwrap();
+        run(bin, None, &["fetch"], Opts { isolated: true, ..Opts::read() }).await.unwrap();
+        let env = std::fs::read_to_string(&seen).unwrap();
+        assert_eq!(env, "GIT_CONFIG_GLOBAL=/dev/null\nGIT_CONFIG_NOSYSTEM=1\nHOME=/dev/null\n", "only these, no XDG_CONFIG_HOME");
+        run(bin, None, &["fetch"], Opts::read()).await.unwrap();
+        let env = std::fs::read_to_string(&seen).unwrap();
+        assert!(!env.contains("HOME=/dev/null") && !env.contains("GIT_CONFIG_GLOBAL=/dev/null"), "a mirror keeps the person's config: {env}");
     }
 }
