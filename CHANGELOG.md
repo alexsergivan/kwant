@@ -18,6 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Linux app: with an NVIDIA card on Wayland, the app no longer closes at start on a recent WebKitGTK ("Error 71")
 
 ### Changed
+- A slow MCP tool that reports progress now keeps running past its "Give up after" time, up to 30 minutes in total, instead of failing while it still works
 - kwant.si copy cleanup: cut eyebrow labels, middle-dot strings and decorative arrows across the site (including the mobile menu and deploy page), rewrote all ten em dashes in the Home Assistant blog post, fixed the blog byline and FAQ headings, and reworded the home page's release line
 
 ### Fixed
