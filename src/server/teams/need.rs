@@ -305,6 +305,7 @@ async fn call(state: &AppState, p: &LlmProfile, prompt: String, dir: &std::path:
     };
     let unlisted_api = !custom && runs_on.is_some_and(|e| e.kind() == EngineKind::Api && state.engines.report(e).models.is_empty());
     let input = TurnInput {
+        linked_dirs: Vec::new(),
         thread_id: format!("team-draft-{}", uuid::Uuid::new_v4().simple()),
         kwant: Kwant {
             space_id: p.space_id.clone(),

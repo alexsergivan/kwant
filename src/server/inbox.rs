@@ -520,6 +520,14 @@ pub fn being_checked(task_state: &str, checks: &[OutcomeCheck], in_review_since:
     }
 }
 
+/// While kwant re-checks a task by itself (a stale Approve or Check again found the work changed
+/// since the last check, `verifier::recheck`): it is being checked, and the pending hold is a
+/// re-check's. The inbox item then carries `rechecking: true`, so the screen can say why.
+pub fn rechecking(task_state: &str, checks: &[OutcomeCheck], in_review_since: DateTime<Utc>, latest: Option<&Value>) -> bool {
+    being_checked(task_state, checks, in_review_since, latest)
+        && verifier_hold(checks, in_review_since).is_some_and(|h| h.spec_value()["recheck"].is_string())
+}
+
 /// The task's newest verdict as the JSON [`verdict_of`] and [`review_item`] read (`verdict`,
 /// `confidence`, `risk_tier`, `risk_reasons`, `round`, `steps`, `couldnt_verify`, `difference`,
 /// `summary`, `created_at`, `id`, `model`), when it belongs to this review round: made since the
@@ -693,7 +701,7 @@ pub fn review_item(r: &ReviewInput, last_seen: Option<DateTime<Utc>>) -> Option<
     let at_ms = r.in_review_since.timestamp_millis();
     let link = json!({"thread_id": t.thread_id, "channel_id": t.channel_id, "direct_kwant_id": t.direct_kwant_id});
     let unread = last_seen.is_none_or(|s| r.in_review_since > s);
-    let item = json!({
+    let mut item = json!({
         "kind": "review",
         "id": t.id,
         "kwant_id": t.owner_kwant_id.clone().unwrap_or_default(),
@@ -731,6 +739,13 @@ pub fn review_item(r: &ReviewInput, last_seen: Option<DateTime<Utc>>) -> Option<
         "batchable": batchable(&facts),
         "rollback_ok": rollback_ok(&r.checkpoints, r.landed),
     });
+    // The verdict on screen judged files that changed since: no inline Approve and not in Approve
+    // all until the re-check's own verdict is in (the server would refuse it anyway).
+    if rechecking(&t.state, &r.checks, r.in_review_since, latest) {
+        item["rechecking"] = json!(true);
+        item["one_tap"] = json!(false);
+        item["batchable"] = json!(false);
+    }
     Some((item, facts))
 }
 
@@ -1265,6 +1280,21 @@ mod tests {
         assert!(!being_checked("review", &[hold()], since, Some(&verdict(at + Duration::seconds(1)))));
         assert!(!being_checked("review", &[hold()], since, Some(&json!({"verdict": "needs_you"}))), "an undated verdict counts");
         assert!(being_checked("review", &[hold()], since, Some(&json!({"verdict": null}))), "not a verdict");
+    }
+
+    /// approve-clears-itself: `rechecking` only while a re-check's hold is the pending one.
+    #[test]
+    fn rechecking_needs_a_pending_recheck_hold() {
+        let since = Utc::now();
+        let at = since + Duration::seconds(1);
+        let re = |status: &str| check("peer_review", true, "verifier", status, json!({"verifier": true, "recheck": "approve"}), at);
+        assert!(rechecking("review", &[re("pending")], since, None));
+        assert!(!rechecking("review", &[check("peer_review", true, "verifier", "pending", json!({"verifier": true}), at)], since, None), "a first check");
+        assert!(!rechecking("review", &[re("released")], since, None), "settled");
+        assert!(!rechecking("review", &[], since, None), "no hold");
+        assert!(!rechecking("ready", &[re("pending")], since, None), "not in review");
+        let after = json!({"verdict": "pass", "created_at": (at + Duration::seconds(1)).to_rfc3339()});
+        assert!(!rechecking("review", &[re("pending")], since, Some(&after)), "its verdict is in");
     }
 
     #[test]
