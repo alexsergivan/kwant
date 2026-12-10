@@ -128,8 +128,9 @@ pub const ANTHROPIC_VERSION: &str = "2023-06-01";
 pub const DEFAULT_CLAUDE_MODEL: &str = "claude-opus-5-5";
 
 /// Anthropic models that take `output_config.effort` at every level kwant names (low, medium,
-/// high, xhigh, max). Older ones (Claude Haiku 4.5, Opus 4.6 and before) have no effort or a
-/// shorter ladder and would answer the field with a 400, so they keep getting the body without it.
+/// high, xhigh, max). Claude Opus 4.6 and Sonnet 4.6 take low, medium, high and max but answer
+/// `xhigh` with a 400; Opus 4.5 takes only low, medium and high; Haiku 4.5 and Sonnet 4.5 have no
+/// effort at all. Those keep getting the body without the field, as before.
 const EFFORT_MODELS: [&str; 7] =
     ["claude-opus-4-7", "claude-opus-4-8", "claude-opus-5", "claude-sonnet-5", "claude-haiku-5", "claude-fable-", "claude-mythos-"];
 
