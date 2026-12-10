@@ -1009,6 +1009,9 @@ async fn execute(state: &AppState, routine: &RoutineRow, run_id: &str) -> Result
     if state.db.space_archived(&crate::db::spaces::SpaceId::new(&routine.space_id)).await.unwrap_or(true) {
         return Err("the routine's space is archived, so it was not run".into());
     }
+    if let Ok(Some(to)) = state.db.space_moved_to(&crate::db::spaces::SpaceId::new(&routine.space_id)).await {
+        return Err(format!("the space runs on {} now, so it was not run here", to.server_url));
+    }
     if let Some(c) = &routine.channel_id {
         let channel = state
             .db

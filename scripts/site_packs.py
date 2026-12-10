@@ -124,7 +124,7 @@ def plural(n, word):
 
 def counts(p):
     r = len(p.get("routines", []))
-    return plural(len(p["bots"]), "bot") + (f" · {plural(r, 'routine')}" if r else "")
+    return plural(len(p["bots"]), "bot") + (f", {plural(r, 'routine')}" if r else "")
 
 
 def never_line(rule):
@@ -188,8 +188,7 @@ class Site:
                  if p.get("never") else "")
         return (f'<article class="pcard px"><div class="top">{self.avs(p)}<span class="chip">{g[2]}</span></div>'
                 f'<h3>{E(p["label"])}</h3><p class="line">{E(p["card_line"])}</p><ul class="ticks">{does}</ul>{never}'
-                f'<div class="meta"><span>{counts(p)}</span><a href="{root}packs/{p["id"]}.html">See the pack'
-                f'<span class="sr-only">: {E(p["label"])}</span> <span aria-hidden="true">→</span></a></div></article>')
+                f'<div class="meta"><span>{counts(p)}</span><a href="{root}packs/{p["id"]}.html">See the {E(p["label"])} pack</a></div></article>')
 
     def faq(self, p):
         label = p["label"]
@@ -213,7 +212,7 @@ class Site:
                                      "AI account: a Claude, Codex or Grok login, or an API key."))
         qa = "".join(f'<div class="faq-item px"><h3>{E(q)}</h3><p>{E(a)}</p></div>' for q, a in items)
         return (f'<section class="faq" id="faq" aria-labelledby="faq-title"><div class="wrap">'
-                f'<div class="sec-head"><p class="kicker mono-label">Questions</p><h2 id="faq-title">{E(label)} questions</h2></div>'
+                f'<div class="sec-head"><h2 id="faq-title">{E(label)} questions</h2></div>'
                 f'<div class="faq-list">{qa}</div></div></section>')
 
     # ---- pages ----
@@ -228,7 +227,7 @@ class Site:
                 if self.demo() else "")
         return (
             f'<section class="ph center"><div class="wrap">'
-            f'<p class="kicker mono-label">Packs</p><h1>{E(PACKS_META[1])}</h1>'
+            f'<h1>{E(PACKS_META[1])}</h1>'
             f'<p class="lede">A pack sets up a team in a minute: bots with clear jobs, their skills, and routines that '
             f'stay off until you turn them on. Each pack says what it never does.</p>'
             + (f'<div class="row">{self.demo_button()}</div>' if self.demo() else "") +
@@ -236,8 +235,7 @@ class Site:
             f'<section class="sec sec-tight" id="all" aria-label="All packs"><div class="wrap">'
             f'<nav class="pfilter" aria-label="Pack groups">{nav}</nav>{groups}</div></section>'
             f'<section class="sec band" aria-labelledby="hw-title"><div class="wrap">'
-            f'<div class="sec-top"><div><p class="kicker mono-label">How packs work</p>'
-            f'<h2 id="hw-title">Three steps, then it runs.</h2></div></div>'
+            f'<div class="sec-top"><div><h2 id="hw-title">Three steps, then it runs.</h2></div></div>'
             f'<ol class="how3">'
             f'<li><span class="n" aria-hidden="true">1</span><h3>Pick a pack</h3><p>In kwant, press + Team in the sidebar '
             f'and pick one under From a template. Its bots join a new team in your space.</p></li>'
@@ -263,7 +261,7 @@ class Site:
             f'<nav class="crumbs" aria-label="Breadcrumb"><a href="{root}index.html">kwant</a> <span aria-hidden="true">/</span> '
             f'<a href="{root}packs.html">Packs</a> <span aria-hidden="true">/</span> <span aria-current="page">{E(label)}</span></nav>'
             f'<div class="hero-avs" aria-hidden="true">{hero_avs}</div>'
-            f'<p class="kicker mono-label">Pack · {g[2]} · {counts(p)}</p>'
+            f'<p class="kicker mono-label">{g[2]} pack: {counts(p)}</p>'
             f'<h1>{E(COPY[pid][1])}</h1>'
             f'<p class="lede">{lede}</p>'
             f'<div class="row"><a class="btn btn-solid px" href="{root}deploy.html">Get kwant, free</a>{self.demo_button()}</div>'
@@ -277,7 +275,7 @@ class Site:
             f'<h3>{E(x["name"])}{LEAD if x is lead and n > 1 else ""}</h3>'
             f'<p class="role">{E(x["title"])}</p><p>{E(x["line"])}</p></article>' for x in bots)
         team = (f'<section class="sec band" aria-labelledby="team-title"><div class="wrap">'
-                f'<div class="sec-top"><div><p class="kicker mono-label">The team</p>'
+                f'<div class="sec-top"><div>'
                 f'<h2 id="team-title">{"One bot, one clear job." if n == 1 else WORDS.get(n, str(n)).capitalize() + " bots, one job each."}</h2></div></div>'
                 f'<div class="bots3{" one" if n == 1 else ""}">{cards}</div></div></section>')
         setup = ""
@@ -296,11 +294,11 @@ class Site:
                 head = f"It asks you {WORDS.get(len(asks), str(len(asks)))} thing{'s' if len(asks) != 1 else ''}."
                 main = f'<ul class="asks" aria-label="{E(lead["name"])} asks">{bubbles}</ul>'
                 setup = (f'<section class="sec" aria-labelledby="ask-title"><div class="wrap split2">'
-                         f'<div><p class="kicker mono-label">Setup</p><h2 id="ask-title">{head}</h2>{main}</div>'
+                         f'<div><h2 id="ask-title">{head}</h2>{main}</div>'
                          f'<div class="side">{side}</div></div></section>')
             else:
                 setup = (f'<section class="sec" aria-labelledby="ask-title"><div class="wrap">'
-                         f'<div class="sec-top"><div><p class="kicker mono-label">Setup</p><h2 id="ask-title">What it needs</h2></div></div>'
+                         f'<div class="sec-top"><div><h2 id="ask-title">What it needs</h2></div></div>'
                          f'<div class="side side-2">{side}</div></div></section>')
         never = ""
         if p.get("never"):
@@ -313,14 +311,14 @@ class Site:
                 h = "It asks you first."
             rows = "".join(f'<li>{self.icon("shield")}<span>{E(never_line(r))}</span></li>' for r in rules)
             never = (f'<section class="sec band" aria-labelledby="nv-title"><div class="wrap"><div class="safe px">'
-                     f'<div><p class="kicker mono-label">Never without you</p><h2 id="nv-title">{h}</h2>'
+                     f'<div><h2 id="nv-title">{h}</h2>'
                      f'<p class="safe-say">Word for word from the pack\'s rules. Anything on this list comes to you.</p></div>'
                      f'<ul class="nos">{rows}</ul></div></div></section>')
         skills = ""
         if p["skills"]:
             items = "".join(f'<li class="px"><b>{E(s["name"])}</b><span>{E(you_form(s["description"]))}</span></li>' for s in p["skills"])
             skills = (f'<section class="sec" aria-labelledby="sk-title"><div class="wrap">'
-                      f'<div class="sec-top"><div><p class="kicker mono-label">Skills</p><h2 id="sk-title">What it knows how to do.</h2></div></div>'
+                      f'<div class="sec-top"><div><h2 id="sk-title">What it knows how to do.</h2></div></div>'
                       f'<ul class="skills">{items}</ul></div></section>')
         same = [k for k in g[4] if k != pid and k in self.packs]
         rel = (same + [k for k in self.ids if k not in same and k != pid])[:3]

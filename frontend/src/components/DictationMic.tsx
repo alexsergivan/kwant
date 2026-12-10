@@ -17,6 +17,7 @@ import {
   barScales,
   browserSupports,
   cachedAvailability,
+  canRecord,
   canRetry,
   clock,
   getAvailability,
@@ -96,9 +97,10 @@ export interface Dictation {
 
 interface Rec {
   stream: MediaStream;
-  recorder: MediaRecorder;
+  /** Null when the plain sound is what's sent. */
+  recorder: MediaRecorder | null;
   chunks: Blob[];
-  /** Plain sound, for Whisper on kwant's computer; null for OpenAI, which takes the recorder's file. */
+  /** Plain sound, for Whisper on kwant's computer or where there's no recorder; else null, and OpenAI takes the recorder's file. */
   pcm: Int16Array<ArrayBuffer>[] | null;
   /** Ends the request for the words so far. */
   live: AbortController;
@@ -193,14 +195,13 @@ export function useDictation(o: DictationOptions): Dictation {
         setPhase('idle');
         return setLine({ kind: 'warn', text: NO_WORDS });
       }
-      const type = r.recorder.mimeType || r.chunks[0]?.type || 'audio/webm';
+      const type = r.recorder?.mimeType || r.chunks[0]?.type || 'audio/webm';
       void send(new Blob(r.chunks, { type }), seconds);
     };
-    if (keep) r.recorder.onstop = finish;
-    else r.recorder.onstop = null;
+    if (r.recorder) r.recorder.onstop = keep ? finish : null;
     let stopped = false;
     try {
-      if (r.recorder.state !== 'inactive') {
+      if (r.recorder && r.recorder.state !== 'inactive') {
         r.recorder.stop();
         stopped = true;
       }
@@ -328,11 +329,12 @@ export function useDictation(o: DictationOptions): Dictation {
     const local = known !== undefined && known !== 'error' && known.source === 'local';
     const AC: typeof AudioContext | undefined = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     const pcm: Int16Array<ArrayBuffer>[] = [];
-    let recorder: MediaRecorder;
+    const plain = local || !canRecord();
+    let recorder: MediaRecorder | null = null;
     let ctx: AudioContext | null = null;
     try {
-      recorder = new MediaRecorder(stream);
-      if (local) {
+      if (!plain) recorder = new MediaRecorder(stream);
+      else {
         ctx = new AC!();
         await ctx.audioWorklet.addModule('/dictation-pcm.js');
         const tap = new AudioWorkletNode(ctx, 'dictation-pcm');
@@ -356,11 +358,12 @@ export function useDictation(o: DictationOptions): Dictation {
       return;
     }
     const chunks: Blob[] = [];
-    recorder.ondataavailable = (e) => {
-      if (e.data && e.data.size > 0) chunks.push(e.data);
-    };
+    if (recorder)
+      recorder.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) chunks.push(e.data);
+      };
     const now = Date.now();
-    const rec: Rec = { stream, recorder, chunks, pcm: local ? pcm : null, live: new AbortController(), ctx, raf: 0, cap: setTimeout(() => stopRec(true), MAX_SECONDS * 1000), startedAt: now };
+    const rec: Rec = { stream, recorder, chunks, pcm: plain ? pcm : null, live: new AbortController(), ctx, raf: 0, cap: setTimeout(() => stopRec(true), MAX_SECONDS * 1000), startedAt: now };
     recRef.current = rec;
     // The device going away (unplugged) stops and keeps what's there.
     stream.getAudioTracks().forEach((t) => t.addEventListener('ended', () => recRef.current === rec && stopRec(true)));
@@ -397,7 +400,7 @@ export function useDictation(o: DictationOptions): Dictation {
     } catch {
       /* no meter: the timer still says it's working */
     }
-    recorder.start(1000);
+    recorder?.start(1000);
     setStartedAt(now);
     setSilent(false);
     setPhase('recording');
