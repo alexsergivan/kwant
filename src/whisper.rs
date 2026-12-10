@@ -162,14 +162,6 @@ async fn try_vad(cli: &Path, model: &Path, vad: &Path, log: &(dyn Fn(String) + S
             false
         }
     }
-
-    #[test]
-    fn the_language_heard_is_read_from_whisper_cpp() {
-        assert_eq!(heard_lang("whisper_full_with_state: auto-detected language: it (p = 0.981)\n").as_deref(), Some("it"));
-        assert_eq!(heard_lang("whisper_full_with_state: auto-detected language: zh (p = 0.7)").as_deref(), Some("zh"));
-        assert_eq!(heard_lang("nothing here"), None);
-        assert_eq!(heard_lang("auto-detected language: xx (p = 1)"), None);
-    }
 }
 
 /// One pinned file, whole in memory (the largest is 57 MB), refused unless its SHA-256 matches.

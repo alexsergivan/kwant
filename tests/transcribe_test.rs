@@ -238,7 +238,7 @@ async fn the_space_key_transcribes_and_nothing_is_stored() {
     let audio: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
     let (code, v) = call(&app, audio_post(DEF, "?lang=DE", "audio/webm;codecs=opus", audio)).await;
     assert_eq!(code, StatusCode::OK, "{v}");
-    assert_eq!(v, json!({"text": "hello from sk-space via gpt-4o-mini-transcribe", "source": "openai"}));
+    assert_eq!(v, json!({"text": "hello from sk-space via gpt-4o-mini-transcribe", "lang": "de", "source": "openai"}));
     assert_eq!(
         calls_with("sk-space"),
         vec![("sk-space".into(), "gpt-4o-mini-transcribe".into(), Some("de".into()), "audio.webm".into(), 300_000)],
