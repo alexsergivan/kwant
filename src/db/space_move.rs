@@ -1,0 +1,787 @@
+//! Moving a space to another kwant (away P1a, server side): the rows a `kwant.move/1` archive
+//! carries, read out of one database and written into another under fresh ids, and the pause a
+//! moved space keeps on the computer it left.
+//!
+//! What moves: the space's bots (settings, scope and memory), teams, channels (no tokens: those
+//! live in the vault), skills (the space's and its bots'), routines (schedule, time zone and next
+//! run exactly as stored), threads and messages. Every row is read column by column and written
+//! back as stored, so timestamps and schedules are byte-for-byte the same; only ids and the
+//! references between them change. Text goes through [`crate::import::scrub`] on the way out, so
+//! nothing shaped like a key leaves this computer. Keys, tokens, OAuth grants and passwords never
+//! move: the archive names them in `left_behind.keys`, and every other table holding rows of the
+//! space is listed in `left_behind.tables` with its row count.
+
+use super::spaces::SpaceId;
+use super::{Database, DbError};
+use base64::Engine;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use sqlx::sqlite::SqliteRow;
+use sqlx::{Column, Row, TypeInfo, ValueRef};
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+pub const MOVE_FORMAT: &str = "kwant.move/1";
+pub const MOVE_FORMAT_PREFIX: &str = "kwant.move/";
+pub const MOVE_FORMAT_VERSION: u32 = 1;
+
+/// One row as the archive carries it: column name to value. INTEGER is a JSON integer, REAL a
+/// number, TEXT a string, NULL null and BLOB `{"$blob": "<base64>"}`.
+pub type RowMap = Map<String, Value>;
+
+/// The tables a move carries, in the order an import writes them (each after what it points to).
+pub const MOVED_TABLES: [&str; 9] =
+    ["kwants", "kwant_scope", "kwant_memories", "channels", "teams", "skills", "threads", "messages", "routines"];
+
+const BOTS: &str = "SELECT id FROM kwants WHERE space_id = ?1";
+
+/// Which rows of `table` belong to the space `?1`.
+fn owned_where(table: &str) -> Option<String> {
+    Some(match table {
+        "kwants" | "channels" | "teams" | "routines" => "space_id = ?1".to_string(),
+        "kwant_scope" | "kwant_memories" | "threads" => format!("kwant_id IN ({BOTS})"),
+        "skills" => format!("space_id = ?1 OR kwant_id IN ({BOTS})"),
+        "messages" => format!(
+            "channel_id IN (SELECT id FROM channels WHERE space_id = ?1) OR direct_kwant_id IN ({BOTS}) \
+             OR thread_id IN (SELECT id FROM threads WHERE kwant_id IN ({BOTS}))"
+        ),
+        _ => return None,
+    })
+}
+
+/// What a move carries, counted the same way on both ends. `files` and `file_bytes` are the
+/// space's files (see `server::space_move`); the rest are rows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Counts {
+    pub bots: i64,
+    pub threads: i64,
+    pub messages: i64,
+    pub memories: i64,
+    pub routines: i64,
+    pub skills: i64,
+    pub teams: i64,
+    pub channels: i64,
+    pub files: i64,
+    pub file_bytes: i64,
+}
+
+impl Counts {
+    /// The row counts match (files aside).
+    pub fn same_rows(&self, other: &Counts) -> bool {
+        Counts { files: 0, file_bytes: 0, ..*self } == Counts { files: 0, file_bytes: 0, ..*other }
+    }
+}
+
+/// A key the move did not carry, by name only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyName {
+    pub kind: String,
+    pub name: String,
+}
+
+/// A team folder the move did not carry, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderLeft {
+    pub team: String,
+    pub path: String,
+    pub why: String,
+}
+
+/// Everything of the space that stays on this computer.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeftBehind {
+    pub keys: Vec<KeyName>,
+    /// Every other table with rows of the space, and how many.
+    pub tables: BTreeMap<String, i64>,
+    pub folders: Vec<FolderLeft>,
+    /// Files skipped because their name says they hold a secret (`.env`, `id_rsa`, …), relative
+    /// to the space's folder.
+    pub files: Vec<String>,
+}
+
+/// Where a moved space runs now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MovedTo {
+    pub server_url: String,
+    pub server_space_id: String,
+    pub moved_at: String,
+}
+
+/// Why an archive could not come in.
+#[derive(Debug)]
+pub enum MoveInError {
+    /// A space with that name exists here.
+    NameClash,
+    /// The archive's rows don't hang together (a reference to a row it doesn't carry, …).
+    BadArchive(String),
+    Db(DbError),
+}
+
+impl From<DbError> for MoveInError {
+    fn from(e: DbError) -> Self {
+        MoveInError::Db(e)
+    }
+}
+
+impl From<sqlx::Error> for MoveInError {
+    fn from(e: sqlx::Error) -> Self {
+        MoveInError::Db(DbError::Sqlx(e))
+    }
+}
+
+/// The ids an import gives the space and every row it writes, made before anything is written,
+/// so the files can be laid out under the new bot ids first.
+#[derive(Debug, Clone)]
+pub struct IdPlan {
+    pub space: SpaceId,
+    /// Old id to new id, for every row id the archive carries (bots, channels, teams, …).
+    pub ids: HashMap<String, String>,
+    /// Old bot id to new bot id.
+    pub kwants: HashMap<String, String>,
+}
+
+/// The space row an import makes.
+#[derive(Debug, Clone)]
+pub struct NewMovedSpace {
+    pub name: String,
+    pub icon: String,
+    pub color: Option<String>,
+    pub approvals: String,
+    pub source_space_id: String,
+    pub source_version: String,
+    pub exported_at: String,
+    pub counts: Counts,
+}
+
+/// Fresh ids for every row in `rows` (tables in [`MOVED_TABLES`]). A duplicate id, or a row
+/// without one where the table has ids, is a bad archive.
+pub fn plan_ids(rows: &BTreeMap<String, Vec<RowMap>>) -> Result<IdPlan, String> {
+    let mut ids = HashMap::new();
+    let mut kwants = HashMap::new();
+    for table in MOVED_TABLES {
+        if table == "kwant_scope" {
+            continue;
+        }
+        for row in rows.get(table).map(Vec::as_slice).unwrap_or_default() {
+            let Some(old) = row.get("id").and_then(Value::as_str) else {
+                return Err(format!("a row of {table} has no id"));
+            };
+            let new = uuid::Uuid::new_v4().to_string();
+            if ids.insert(old.to_string(), new.clone()).is_some() {
+                return Err(format!("the id {old} comes twice"));
+            }
+            if table == "kwants" {
+                kwants.insert(old.to_string(), new);
+            }
+        }
+    }
+    Ok(IdPlan { space: SpaceId::new(format!("spc_{}", uuid::Uuid::new_v4().simple())), ids, kwants })
+}
+
+/// One row read column by column, every value as stored.
+fn row_json(row: &SqliteRow) -> Result<RowMap, sqlx::Error> {
+    let mut out = Map::new();
+    for col in row.columns() {
+        let i = col.ordinal();
+        let kind = {
+            let raw = row.try_get_raw(i)?;
+            if raw.is_null() {
+                None
+            } else {
+                Some(raw.type_info().name().to_string())
+            }
+        };
+        let v = match kind.as_deref() {
+            None => Value::Null,
+            Some("INTEGER") => Value::from(row.try_get_unchecked::<i64, _>(i)?),
+            Some("REAL") => serde_json::Number::from_f64(row.try_get_unchecked::<f64, _>(i)?).map(Value::Number).unwrap_or(Value::Null),
+            Some("BLOB") => {
+                let b: Vec<u8> = row.try_get_unchecked(i)?;
+                let mut m = Map::new();
+                m.insert("$blob".into(), Value::String(base64::engine::general_purpose::STANDARD.encode(b)));
+                Value::Object(m)
+            }
+            Some(_) => Value::String(row.try_get_unchecked::<String, _>(i)?),
+        };
+        out.insert(col.name().to_string(), v);
+    }
+    Ok(out)
+}
+
+/// Columns whose text is an id, a time or a schedule: never scrubbed, so they stay exact.
+fn exact_column(col: &str) -> bool {
+    col == "id"
+        || col.ends_with("_id")
+        || col.ends_with("_at")
+        || matches!(col, "member_kwants" | "schedule" | "forked_from_context" | "proposed_by" | "sender_id" | "created_by" | "last_ran_on")
+}
+
+/// A JSON key whose string value is a secret.
+fn secret_key(k: &str) -> bool {
+    let k = k.to_ascii_lowercase();
+    const WORDS: [&str; 10] =
+        ["apikey", "api_key", "api-key", "secret", "password", "passwd", "authorization", "credential", "private_key", "bearer"];
+    WORDS.iter().any(|w| k.contains(w)) || k == "token" || k.ends_with("_token") || k.ends_with("-token")
+}
+
+/// Drops string values of 8+ characters under secret-named keys, at any depth. Narrower than
+/// [`crate::import::scrub::drop_secret_fields`], which would also drop counters such as
+/// `tokens_used` and whole `env` objects that a message's meta can carry harmlessly.
+fn drop_secret_strings(v: &mut Value) -> bool {
+    match v {
+        Value::Object(m) => {
+            let before = m.len();
+            m.retain(|k, val| !(secret_key(k) && val.as_str().is_some_and(|s| s.len() >= 8)));
+            let mut changed = m.len() != before;
+            for val in m.values_mut() {
+                changed |= drop_secret_strings(val);
+            }
+            changed
+        }
+        Value::Array(items) => {
+            // Every item, not just up to the first change
+            let mut changed = false;
+            for x in items {
+                changed |= drop_secret_strings(x);
+            }
+            changed
+        }
+        _ => false,
+    }
+}
+
+/// `text` with secret JSON fields dropped and key-shaped words replaced. How many were removed.
+pub fn scrub_value(text: &str) -> (String, usize) {
+    let mut removed = 0;
+    let mut text = text.to_string();
+    let t = text.trim_start();
+    if t.starts_with('{') || t.starts_with('[') {
+        if let Ok(mut v) = serde_json::from_str::<Value>(&text) {
+            if drop_secret_strings(&mut v) {
+                removed += 1;
+                text = v.to_string();
+            }
+        }
+    }
+    let (clean, n) = crate::import::scrub::scrub_text(&text);
+    (clean, removed + n)
+}
+
+fn scrub_row(row: &mut RowMap) -> usize {
+    let mut removed = 0;
+    for (col, v) in row.iter_mut() {
+        if exact_column(col) {
+            continue;
+        }
+        if let Value::String(s) = v {
+            let (clean, n) = scrub_value(s);
+            if n > 0 {
+                *s = clean;
+                removed += n;
+            }
+        }
+    }
+    removed
+}
+
+/// Quotes an identifier read from `sqlite_master`.
+fn ident(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+impl Database {
+    async fn table_exists(&self, table: &str) -> Result<bool, DbError> {
+        let row: Option<(i64,)> = sqlx::query_as("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
+            .bind(table)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row.is_some())
+    }
+
+    async fn columns_of(&self, table: &str) -> Result<Vec<String>, DbError> {
+        let cols: Vec<(String,)> = sqlx::query_as("SELECT name FROM pragma_table_info(?)").bind(table).fetch_all(&self.pool).await?;
+        Ok(cols.into_iter().map(|(c,)| c).collect())
+    }
+
+    /// The space's rows in every moved table, scrubbed, and how many secrets were removed.
+    pub async fn move_rows(&self, space: &SpaceId) -> Result<(BTreeMap<String, Vec<RowMap>>, usize), DbError> {
+        let mut out = BTreeMap::new();
+        let mut removed = 0;
+        for table in MOVED_TABLES {
+            if !self.table_exists(table).await? {
+                continue;
+            }
+            let Some(filter) = owned_where(table) else { continue };
+            let rows = sqlx::query(&format!("SELECT * FROM {} WHERE {filter} ORDER BY rowid", ident(table)))
+                .bind(space.as_str())
+                .fetch_all(&self.pool)
+                .await?;
+            let mut list = Vec::with_capacity(rows.len());
+            for r in &rows {
+                let mut m = row_json(r)?;
+                removed += scrub_row(&mut m);
+                list.push(m);
+            }
+            out.insert(table.to_string(), list);
+        }
+        Ok((out, removed))
+    }
+
+    /// The space's row counts (files are counted on disk by the caller).
+    pub async fn move_counts(&self, space: &SpaceId) -> Result<Counts, DbError> {
+        let mut c = Counts::default();
+        for (table, slot) in [
+            ("kwants", &mut c.bots),
+            ("threads", &mut c.threads),
+            ("messages", &mut c.messages),
+            ("kwant_memories", &mut c.memories),
+            ("routines", &mut c.routines),
+            ("skills", &mut c.skills),
+            ("teams", &mut c.teams),
+            ("channels", &mut c.channels),
+        ] {
+            let Some(filter) = owned_where(table) else { continue };
+            let (n,): (i64,) = sqlx::query_as(&format!("SELECT COUNT(*) FROM {table} WHERE {filter}"))
+                .bind(space.as_str())
+                .fetch_one(&self.pool)
+                .await?;
+            *slot = n;
+        }
+        Ok(c)
+    }
+
+    /// What of the space stays here: keys by name, and every other table with rows of the space.
+    pub async fn move_left_behind(&self, space: &SpaceId) -> Result<LeftBehind, DbError> {
+        let mut left = LeftBehind::default();
+        let s = space.as_str();
+        if self.table_exists("llm_profiles").await? {
+            let rows: Vec<(String, String)> =
+                sqlx::query_as("SELECT name, engine FROM llm_profiles WHERE space_id = ? AND kind IN ('api_key', 'custom_api') ORDER BY name")
+                    .bind(s)
+                    .fetch_all(&self.pool)
+                    .await?;
+            left.keys.extend(rows.into_iter().map(|(name, engine)| KeyName { kind: "account key".into(), name: format!("{name} ({engine})") }));
+        }
+        if self.table_exists("mcp_servers").await? {
+            let rows: Vec<(String, String, String, String)> =
+                sqlx::query_as("SELECT id, name, env, headers FROM mcp_servers WHERE space_id = ? ORDER BY name").bind(s).fetch_all(&self.pool).await?;
+            let oauth = self.table_exists("mcp_oauth_tokens").await?;
+            for (id, name, env, headers) in rows {
+                for (kind, json) in [("connection setting", env), ("connection header", headers)] {
+                    if let Ok(Value::Object(m)) = serde_json::from_str::<Value>(&json) {
+                        left.keys.extend(m.keys().map(|k| KeyName { kind: kind.into(), name: format!("{name}: {k}") }));
+                    }
+                }
+                if oauth {
+                    let has: Option<(i64,)> =
+                        sqlx::query_as("SELECT 1 FROM mcp_oauth_tokens WHERE server_id = ?").bind(&id).fetch_optional(&self.pool).await?;
+                    if has.is_some() {
+                        left.keys.push(KeyName { kind: "connection sign-in".into(), name });
+                    }
+                }
+            }
+        }
+        if self.table_exists("telegram_links").await? {
+            let row: Option<(Option<String>,)> =
+                sqlx::query_as("SELECT bot_username FROM telegram_links WHERE space_id = ?").bind(s).fetch_optional(&self.pool).await?;
+            if let Some((user,)) = row {
+                left.keys.push(KeyName { kind: "Telegram bot token".into(), name: user.map(|u| format!("@{u}")).unwrap_or_else(|| "Telegram".into()) });
+            }
+        }
+        if self.table_exists("dev_jira_sites").await? {
+            let row: Option<(String,)> = sqlx::query_as("SELECT jira_url FROM dev_jira_sites WHERE space_id = ?").bind(s).fetch_optional(&self.pool).await?;
+            if let Some((url,)) = row {
+                left.keys.push(KeyName { kind: "Jira token".into(), name: url });
+            }
+        }
+
+        // Every other table with rows of the space, found by its columns
+        let tables: Vec<(String, Option<String>)> =
+            sqlx::query_as("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+                .fetch_all(&self.pool)
+                .await?;
+        let virtual_tables: Vec<String> = tables
+            .iter()
+            .filter(|(_, sql)| sql.as_deref().is_some_and(|q| q.trim_start().to_ascii_uppercase().starts_with("CREATE VIRTUAL")))
+            .map(|(n, _)| n.clone())
+            .collect();
+        for (table, _) in &tables {
+            if MOVED_TABLES.contains(&table.as_str())
+                || table == "spaces"
+                || table == "space_moves"
+                || virtual_tables.iter().any(|v| table == v || table.starts_with(&format!("{v}_")))
+            {
+                continue;
+            }
+            let cols = self.columns_of(table).await?;
+            let has = |c: &str| cols.iter().any(|x| x == c);
+            let filter = if has("space_id") {
+                "space_id = ?1".to_string()
+            } else if has("kwant_id") {
+                format!("kwant_id IN ({BOTS})")
+            } else if has("channel_id") {
+                "channel_id IN (SELECT id FROM channels WHERE space_id = ?1)".to_string()
+            } else if has("routine_id") {
+                "routine_id IN (SELECT id FROM routines WHERE space_id = ?1)".to_string()
+            } else if has("thread_id") {
+                format!("thread_id IN (SELECT id FROM threads WHERE kwant_id IN ({BOTS}))")
+            } else if has("team_id") {
+                "team_id IN (SELECT id FROM teams WHERE space_id = ?1)".to_string()
+            } else if has("server_id") && table.starts_with("mcp_") {
+                "server_id IN (SELECT id FROM mcp_servers WHERE space_id = ?1)".to_string()
+            } else if has("profile_id") {
+                "profile_id IN (SELECT id FROM llm_profiles WHERE space_id = ?1)".to_string()
+            } else {
+                continue;
+            };
+            let n: Result<(i64,), sqlx::Error> =
+                sqlx::query_as(&format!("SELECT COUNT(*) FROM {} WHERE {filter}", ident(table))).bind(s).fetch_one(&self.pool).await;
+            // A column of the same name but another type (rare) is skipped, never a failed export
+            if let Ok((n,)) = n {
+                if n > 0 {
+                    left.tables.insert(table.clone(), n);
+                }
+            }
+        }
+        Ok(left)
+    }
+
+    /// Writes a moved space in one transaction: the space (with its own This machine accounts and
+    /// approvals), every row under the ids in `plan`, and a record that a move made it. Nothing is
+    /// left if any of it fails.
+    pub async fn import_moved_space(
+        &self,
+        space: &NewMovedSpace,
+        rows: &BTreeMap<String, Vec<RowMap>>,
+        plan: &IdPlan,
+    ) -> Result<(), MoveInError> {
+        let mut columns: HashMap<&str, HashSet<String>> = HashMap::new();
+        for table in MOVED_TABLES {
+            columns.insert(table, self.columns_of(table).await?.into_iter().collect());
+        }
+        let mut tx = self.begin_write().await?;
+        let clash: Option<(String,)> =
+            sqlx::query_as("SELECT id FROM spaces WHERE name = ? COLLATE NOCASE").bind(space.name.trim()).fetch_optional(&mut *tx).await?;
+        if clash.is_some() {
+            return Err(MoveInError::NameClash);
+        }
+        super::spaces::insert_space_rows(&mut tx, &plan.space, space.name.trim(), &space.icon, &space.color, true, &space.approvals).await?;
+        sqlx::query(
+            "INSERT INTO space_moves (id, space_id, direction, counts, source_space_id, source_version, exported_at, created_at)
+             VALUES (?, ?, 'in', ?, ?, ?, ?, ?)",
+        )
+        .bind(uuid::Uuid::new_v4().to_string())
+        .bind(plan.space.as_str())
+        .bind(serde_json::to_string(&space.counts).map_err(DbError::from)?)
+        .bind(&space.source_space_id)
+        .bind(&space.source_version)
+        .bind(&space.exported_at)
+        .bind(chrono::Utc::now().to_rfc3339())
+        .execute(&mut *tx)
+        .await?;
+
+        for table in MOVED_TABLES {
+            let have = &columns[table];
+            for row in rows.get(table).map(Vec::as_slice).unwrap_or_default() {
+                let row = remap_row(table, row, plan)?;
+                let cols: Vec<(&String, &Value)> = row.iter().filter(|(c, _)| have.contains(*c)).collect();
+                if cols.is_empty() {
+                    continue;
+                }
+                let names: Vec<String> = cols.iter().map(|(c, _)| ident(c)).collect();
+                let marks = vec!["?"; cols.len()].join(", ");
+                let sql = format!("INSERT INTO {} ({}) VALUES ({marks})", ident(table), names.join(", "));
+                let mut q = sqlx::query(&sql);
+                for (_, v) in cols {
+                    q = match v {
+                        Value::Null => q.bind(None::<String>),
+                        Value::Bool(b) => q.bind(*b),
+                        Value::Number(n) => match n.as_i64() {
+                            Some(i) => q.bind(i),
+                            None => q.bind(n.as_f64().unwrap_or_default()),
+                        },
+                        Value::String(s) => q.bind(s.clone()),
+                        Value::Object(m) => match m.get("$blob").and_then(Value::as_str) {
+                            Some(b) => q.bind(
+                                base64::engine::general_purpose::STANDARD
+                                    .decode(b)
+                                    .map_err(|_| MoveInError::BadArchive(format!("a value in {table} isn't valid base64")))?,
+                            ),
+                            None => return Err(MoveInError::BadArchive(format!("a value in {table} isn't a column value"))),
+                        },
+                        Value::Array(_) => return Err(MoveInError::BadArchive(format!("a value in {table} isn't a column value"))),
+                    };
+                }
+                q.execute(&mut *tx).await.map_err(|e| match &e {
+                    sqlx::Error::Database(d) if d.is_unique_violation() || d.is_foreign_key_violation() || d.is_check_violation() => {
+                        MoveInError::BadArchive(format!("a row of {table} doesn't fit: {}", d.message()))
+                    }
+                    _ => MoveInError::Db(DbError::Sqlx(e)),
+                })?;
+            }
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// The narrowest delete, for a half copy a move left: only a space a move import made, and
+    /// only while its rows are still what the import wrote (nothing ran there since). Returns
+    /// `Ok(false)` when it isn't such a space; `Conflict` when it has been used.
+    pub async fn delete_moved_in_space(&self, space: &SpaceId) -> Result<bool, DbError> {
+        let rec: Option<(String,)> = sqlx::query_as("SELECT counts FROM space_moves WHERE space_id = ? AND direction = 'in'")
+            .bind(space.as_str())
+            .fetch_optional(&self.pool)
+            .await?;
+        let Some((counts,)) = rec else { return Ok(false) };
+        let imported: Counts = serde_json::from_str(&counts)?;
+        if !self.move_counts(space).await?.same_rows(&imported) {
+            return Err(DbError::Conflict("this space has been used since it came in, so it isn't deleted".into()));
+        }
+        let s = space.as_str();
+        let runs: Option<(i64,)> =
+            sqlx::query_as("SELECT 1 FROM routine_runs WHERE routine_id IN (SELECT id FROM routines WHERE space_id = ?) LIMIT 1")
+                .bind(s)
+                .fetch_optional(&self.pool)
+                .await?;
+        if runs.is_some() {
+            return Err(DbError::Conflict("this space's routines have run since it came in, so it isn't deleted".into()));
+        }
+        let bots: Vec<(String,)> = sqlx::query_as(BOTS).bind(s).fetch_all(&self.pool).await?;
+        let mut tx = self.begin_write().await?;
+        for sql in [
+            &format!("DELETE FROM messages WHERE {}", owned_where("messages").unwrap_or_default()),
+            &format!("DELETE FROM threads WHERE {}", owned_where("threads").unwrap_or_default()),
+            "DELETE FROM routines WHERE space_id = ?1",
+            &format!("DELETE FROM skills WHERE {}", owned_where("skills").unwrap_or_default()),
+            &format!("DELETE FROM kwant_memories WHERE {}", owned_where("kwant_memories").unwrap_or_default()),
+            &format!("DELETE FROM kwant_scope WHERE {}", owned_where("kwant_scope").unwrap_or_default()),
+            "DELETE FROM teams WHERE space_id = ?1",
+            "DELETE FROM channels WHERE space_id = ?1",
+        ] {
+            sqlx::query(sql).bind(s).execute(&mut *tx).await?;
+        }
+        for (k,) in &bots {
+            for sql in super::truth_ledger::PURGE_BOT_FACTS {
+                sqlx::query(sql).bind(k).execute(&mut *tx).await?;
+            }
+        }
+        for sql in [
+            "DELETE FROM kwants WHERE space_id = ?1",
+            "DELETE FROM llm_profiles WHERE space_id = ?1 AND kind = 'system'",
+            "DELETE FROM approval_modes WHERE scope = 'space' AND id = ?1",
+            "DELETE FROM space_moves WHERE space_id = ?1",
+            "DELETE FROM spaces WHERE id = ?1",
+        ] {
+            sqlx::query(sql).bind(s).execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    /// Records that an archive of the space was made, with what it carried.
+    pub async fn record_move_out(&self, space: &SpaceId, counts: &Counts, exported_at: &str) -> Result<(), DbError> {
+        sqlx::query(
+            "INSERT INTO space_moves (id, space_id, direction, counts, source_space_id, source_version, exported_at, created_at)
+             VALUES (?, ?, 'out', ?, ?, ?, ?, ?)",
+        )
+        .bind(uuid::Uuid::new_v4().to_string())
+        .bind(space.as_str())
+        .bind(serde_json::to_string(counts)?)
+        .bind(space.as_str())
+        .bind(env!("CARGO_PKG_VERSION"))
+        .bind(exported_at)
+        .bind(chrono::Utc::now().to_rfc3339())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// What the latest archive of the space carried.
+    pub async fn last_move_out(&self, space: &SpaceId) -> Result<Option<Counts>, DbError> {
+        let row: Option<(String,)> = sqlx::query_as(
+            "SELECT counts FROM space_moves WHERE space_id = ? AND direction = 'out' ORDER BY created_at DESC, rowid DESC LIMIT 1",
+        )
+        .bind(space.as_str())
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(match row {
+            Some((c,)) => Some(serde_json::from_str(&c)?),
+            None => None,
+        })
+    }
+
+    /// Where the space runs now, if it was moved away. `None` on a database without spaces.
+    pub async fn space_moved_to(&self, space: &SpaceId) -> Result<Option<MovedTo>, DbError> {
+        let row: Option<(Option<String>, Option<String>, Option<String>)> =
+            sqlx::query_as("SELECT moved_to, moved_space_id, moved_at FROM spaces WHERE id = ?")
+                .bind(space.as_str())
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(match row {
+            Some((Some(server_url), server_space_id, moved_at)) => Some(MovedTo {
+                server_url,
+                server_space_id: server_space_id.unwrap_or_default(),
+                moved_at: moved_at.unwrap_or_default(),
+            }),
+            _ => None,
+        })
+    }
+
+    /// Pauses the space here: it runs on `server_url` now.
+    pub async fn set_space_moved(&self, space: &SpaceId, server_url: &str, server_space_id: &str) -> Result<(), DbError> {
+        sqlx::query("UPDATE spaces SET moved_to = ?, moved_space_id = ?, moved_at = ? WHERE id = ?")
+            .bind(server_url)
+            .bind(server_space_id)
+            .bind(chrono::Utc::now().to_rfc3339())
+            .bind(space.as_str())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Lifts the pause. Whether the space was moved.
+    pub async fn clear_space_moved(&self, space: &SpaceId) -> Result<bool, DbError> {
+        let r = sqlx::query("UPDATE spaces SET moved_to = NULL, moved_space_id = NULL, moved_at = NULL WHERE id = ? AND moved_to IS NOT NULL")
+            .bind(space.as_str())
+            .execute(&self.pool)
+            .await?;
+        Ok(r.rows_affected() > 0)
+    }
+
+    /// Adds `spaces.moved_to`, `moved_space_id`, `moved_at` and the `space_moves` record if
+    /// missing. Additive, so an older binary still runs on the database.
+    pub(super) async fn migrate_space_move(&self) -> Result<(), DbError> {
+        let cols = self.columns_of("spaces").await?;
+        for col in ["moved_to", "moved_space_id", "moved_at"] {
+            if !cols.iter().any(|c| c == col) {
+                sqlx::query(&format!("ALTER TABLE spaces ADD COLUMN {col} TEXT")).execute(&self.pool).await?;
+            }
+        }
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS space_moves (
+                id TEXT PRIMARY KEY,
+                space_id TEXT NOT NULL,
+                direction TEXT NOT NULL CHECK (direction IN ('out', 'in')),
+                counts TEXT NOT NULL,
+                source_space_id TEXT NOT NULL,
+                source_version TEXT NOT NULL,
+                exported_at TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )",
+        )
+        .execute(&self.pool)
+        .await?;
+        sqlx::query("CREATE INDEX IF NOT EXISTS space_moves_by_space ON space_moves (space_id, direction)").execute(&self.pool).await?;
+        Ok(())
+    }
+}
+
+/// How one column of a moved row points at another row.
+#[derive(Clone, Copy, PartialEq)]
+enum Ref {
+    /// Must name a row the archive carries (a bad archive otherwise); NULL stays NULL.
+    Required,
+    /// Mapped when the archive carries the row, else NULL.
+    Optional,
+    /// Mapped when the archive carries the row, else kept (a name, `user`, an outside id).
+    Soft,
+    /// Always NULL here: an account, a computer or a suggestion of the old kwant.
+    Clear,
+}
+
+fn refs(table: &str) -> &'static [(&'static str, Ref)] {
+    use Ref::*;
+    match table {
+        "kwants" => &[("profile_id", Clear), ("last_ran_on", Clear)],
+        "kwant_scope" => &[("kwant_id", Required)],
+        "kwant_memories" => &[("kwant_id", Required)],
+        "channels" => &[("lead_kwant_id", Soft)],
+        "teams" => &[("lead_kwant_id", Soft), ("workspace_path", Clear)],
+        "skills" => &[("kwant_id", Required), ("replaces_id", Optional), ("proposed_by", Soft)],
+        "threads" => &[
+            ("kwant_id", Required),
+            ("team_id", Optional),
+            ("created_by", Soft),
+            ("forked_from_context", Soft),
+            ("forked_from_message_id", Optional),
+        ],
+        "messages" => &[
+            ("channel_id", Required),
+            ("direct_kwant_id", Required),
+            ("thread_id", Required),
+            ("reply_to_message_id", Optional),
+            ("sender_id", Soft),
+        ],
+        "routines" => &[
+            ("kwant_id", Required),
+            ("channel_id", Required),
+            ("thread_id", Optional),
+            ("context_message_id", Optional),
+            ("suggestion_id", Clear),
+        ],
+        _ => &[],
+    }
+}
+
+/// `row` with its id, space and references moved to the plan's ids.
+fn remap_row(table: &str, row: &RowMap, plan: &IdPlan) -> Result<RowMap, MoveInError> {
+    let mut out = row.clone();
+    if table != "kwant_scope" {
+        let old = row.get("id").and_then(Value::as_str).unwrap_or_default();
+        let new = plan.ids.get(old).ok_or_else(|| MoveInError::BadArchive(format!("a row of {table} has no planned id")))?;
+        out.insert("id".into(), Value::String(new.clone()));
+    }
+    if out.contains_key("space_id") {
+        out.insert("space_id".into(), Value::String(plan.space.as_str().to_string()));
+    }
+    for (col, how) in refs(table) {
+        let Some(v) = out.get(*col).cloned() else { continue };
+        let mapped = match (&v, how) {
+            (_, Ref::Clear) => Value::Null,
+            (Value::Null, _) => Value::Null,
+            (Value::String(s), _) => match (plan.ids.get(s), how) {
+                (Some(n), _) => Value::String(n.clone()),
+                (None, Ref::Required) => {
+                    return Err(MoveInError::BadArchive(format!("{table}.{col} points at a row the archive doesn't carry")));
+                }
+                (None, Ref::Optional) => Value::Null,
+                (None, _) => v.clone(),
+            },
+            _ => return Err(MoveInError::BadArchive(format!("{table}.{col} isn't text"))),
+        };
+        out.insert((*col).to_string(), mapped);
+    }
+    if matches!(table, "teams" | "channels") {
+        if let Some(Value::String(members)) = out.get("member_kwants") {
+            let list: Vec<String> = serde_json::from_str(members).unwrap_or_default();
+            let kept: Vec<&String> = list.iter().filter_map(|m| plan.kwants.get(m)).collect();
+            out.insert("member_kwants".into(), Value::String(serde_json::to_string(&kept).unwrap_or_else(|_| "[]".into())));
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secret_strings_go_and_counters_stay() {
+        let (out, n) = scrub_value(r#"{"tokens_used":12,"api_key":"abcd1234efgh","nested":{"access_token":"zzzzzzzzzz"},"note":"hi"}"#);
+        assert_eq!(n, 1);
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["tokens_used"], 12);
+        assert!(v.get("api_key").is_none());
+        assert!(v["nested"].get("access_token").is_none());
+        assert_eq!(v["note"], "hi");
+        let plain = "nothing secret here";
+        assert_eq!(scrub_value(plain), (plain.to_string(), 0));
+    }
+
+    #[test]
+    fn rows_counts_ignore_files() {
+        let a = Counts { bots: 2, files: 3, file_bytes: 10, ..Counts::default() };
+        let b = Counts { bots: 2, ..Counts::default() };
+        assert!(a.same_rows(&b));
+        assert!(!a.same_rows(&Counts { bots: 1, ..b }));
+    }
+}
