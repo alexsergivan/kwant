@@ -6,7 +6,9 @@
 #
 #   scripts/ci_docker_tests.sh images      build the executor, agent and browser images, pull oha
 #   scripts/ci_docker_tests.sh run         run the Docker tests (strict: a missing image fails)
-#   scripts/ci_docker_tests.sh rust-tests  the rust job's `cargo test`, without the Docker tests
+#   scripts/ci_docker_tests.sh rust-build  build what rust-tests runs (cargo nextest run --no-run)
+#   scripts/ci_docker_tests.sh rust-tests  the rust job's tests under cargo-nextest, without the Docker tests
+#   scripts/ci_docker_tests.sh doc-tests   the doc tests, which nextest doesn't run (cargo test --doc)
 #   scripts/ci_docker_tests.sh tools       install what the strict rust job's tests need (apt)
 #   scripts/ci_docker_tests.sh both-ways   a browser test with Chrome hidden: fails with CI=true, skips without
 #
@@ -106,7 +108,7 @@ PROOF_TEST=browser_keys_test
 PROOF_NAME=a_bots_enter_submits_the_form_and_other_keys_still_type
 both_ways() {
   local bin home out rc
-  bin=$(cargo test --locked --no-run --message-format=json --test "$PROOF_TEST" 2>/dev/null | python3 -c '
+  bin=$(cargo test --locked "${test_cfg[@]}" --no-run --message-format=json --test "$PROOF_TEST" 2>/dev/null | python3 -c '
 import json, sys
 for line in sys.stdin:
     m = json.loads(line)
@@ -129,18 +131,45 @@ for line in sys.stdin:
   echo "both-ways: strict fails, local skips"
 }
 
+# The Docker tests as a nextest filterset: not (test(~a) | test(~b) ...). `~` is a substring match,
+# the same as `cargo test -- --skip`, so exactly the same tests are left out. Tests from every
+# binary run at once, each in its own process; .config/nextest.toml's `ci` profile has no retries
+# and keeps the tests that must run alone in a one-thread group.
+docker_tests_filter() {
+  local or=""
+  for t in "${DOCKER_TESTS[@]}"; do or+="${or:+ | }test(~$t)"; done
+  printf 'not (%s)' "$or"
+}
+NEXTEST_PROFILE=${NEXTEST_PROFILE:-ci}
+# Dependencies (every package outside the workspace) are built at opt-level 1 for tests; kwnt itself
+# stays at 0, so its compile time and debug info don't change. Debug-built sqlite, hashing and JSON
+# are much of what the server tests spend their CPU on. A --config override, not a Cargo.toml
+# profile: local `cargo test` is unchanged. Every cargo call that builds tests here passes the same
+# override, or it would rebuild every dependency. TEST_DEPS_OPT_LEVEL= (empty) turns it off.
+TEST_DEPS_OPT_LEVEL=${TEST_DEPS_OPT_LEVEL-1}
+test_cfg=()
+[ -n "$TEST_DEPS_OPT_LEVEL" ] && test_cfg=(--config "profile.test.package.\"*\".opt-level=$TEST_DEPS_OPT_LEVEL")
+
+rust_build() {
+  cargo nextest run --locked "${test_cfg[@]}" --profile "$NEXTEST_PROFILE" --no-run
+}
+
 rust_tests() {
-  local skip=()
-  for t in "${DOCKER_TESTS[@]}"; do skip+=(--skip "$t"); done
-  cargo test --locked --no-fail-fast -- "${skip[@]}"
+  cargo nextest run --locked "${test_cfg[@]}" --profile "$NEXTEST_PROFILE" --no-fail-fast -E "$(docker_tests_filter)"
+}
+
+doc_tests() {
+  cargo test --locked "${test_cfg[@]}" --doc
 }
 
 case "${1:-}" in
   images) images ;;
   run) run ;;
+  rust-build) rust_build ;;
   rust-tests) rust_tests ;;
+  doc-tests) doc_tests ;;
   tools) tools ;;
   both-ways) both_ways ;;
   list) printf '%s\n' "${DOCKER_TESTS[@]}" ;;
-  *) sed -n '2,12p' "$0" >&2; exit 2 ;;
+  *) sed -n '2,14p' "$0" >&2; exit 2 ;;
 esac
