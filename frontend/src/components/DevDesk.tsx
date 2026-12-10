@@ -4,7 +4,7 @@
 
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ChevronLeft, Code, RefreshCw } from 'lucide-react';
-import { DEV_FEATURES, DEV_OFF, DevModeState, checkedLabel, DevTeamRef, cardRepoLabel, cardsOfRepo, gitOnlyRepo, devApi, devStore, deskStatus, firstRun, freshReviewsLine, repoFilters, reposSummary, statusLine } from '../devMode';
+import { DEV_FEATURES, DEV_OFF, DevModeState, checkedLabel, DevTeamRef, cardRepoLabel, cardsOfRepo, gitOnlyRepo, devApi, devStore, deskStatus, firstRun, freshReviewsLine, repoFilters, reposSummary } from '../devMode';
 import { FindingAction, LandedPage, ShellCard, asCard, parseCards, parseLandedPage } from '../dev/shellTypes';
 import { LandedList, ReleaseNotesSheet, ReviewCard, Rollup } from './DevDeskSlots';
 import { useDevMode } from './DevModeSwitch';
@@ -16,6 +16,7 @@ import { JiraHint, useJira } from './JiraSettings';
 import { deskBadge } from '../dev/jiraSetup';
 import { fetchCaller, lineNotesApi } from '../dev/lineNotesApi';
 import { personFetch } from '../auth';
+import { buttonClass } from './Button';
 import { WorktreesPanel, useWorktrees } from './dev/WorktreesTab';
 import { worktreeCount, worktreeStore } from '../dev/worktrees';
 import { usePhoneLayout } from '../usePhoneLayout';
@@ -372,6 +373,19 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
   const [actionError, setActionError] = useState<string | null>(null);
   const tabsId = useId();
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  // At 390 px five tabs (Map with its New tag) are wider than the track, and focus() leaves a partly visible
+  // tab where it is. When the selected tab changes (End, an arrow, "Open worktrees" on a card), scroll the row
+  // sideways only, as an instant jump (static under reduced motion), so the selected tab is fully in view.
+  const tablistRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const row = tablistRef.current;
+    const el = row?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (!row || !el) return;
+    const r = row.getBoundingClientRect();
+    const b = el.getBoundingClientRect();
+    if (b.left < r.left) row.scrollLeft -= r.left - b.left + 2;
+    else if (b.right > r.right) row.scrollLeft += b.right - r.right + 2;
+  }, [tab]);
   const panelRef = useRef<HTMLDivElement>(null);
   const notesId = notes?.id ?? null;
   // "Open review" on a landed card: the PR whose review card gets scrolled to and focused once the
@@ -489,7 +503,6 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
   const open = openReviews(desk.reviews);
   const first = !landed && !desk.reviews;
   const polling = firstPolling(dev, landedCards.length);
-  const statusShown = statusLine(dev) !== null;
   // 0.7.7: older branches and pull requests get no review; one quiet line says how many were left out.
   const freshLine = freshReviewsLine(dev, repo);
 
@@ -512,9 +525,12 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
 
   return (
     <div className="flex-1 flex flex-col h-full overflow-hidden" data-dev-desk>
-      <div className={`h-14 shrink-0 border-b border-zinc-800/80 ${onBack ? 'px-2' : 'px-4'} sm:px-6 flex items-center justify-between gap-3 bg-zinc-900/30 backdrop-blur-sm select-none`}>
+      {/* new-look-devdesk: one quiet header line, "Watching <repo> · <branch> · checked <when>". A server with a
+          status line says Watching and Checked there (with its Connect / Link / Remove), so the header keeps to
+          the page's purpose then and never repeats it. */}
+      <div className={`h-14 shrink-0 border-b border-hairline ${onBack ? 'px-2' : 'px-4'} sm:px-6 flex items-center justify-between gap-3 bg-surface-main select-none`}>
         {onBack && (
-          <button type="button" onClick={onBack} aria-label="Back to chats" className={`shrink-0 p-2 -ml-0.5 -mr-2 rounded-lg text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800 ${focusRing}`}>
+          <button type="button" onClick={onBack} aria-label="Back to chats" className={`shrink-0 -ml-0.5 -mr-1 ${buttonClass({ variant: 'quiet', icon: true })}`}>
             <ChevronLeft size={18} />
           </button>
         )}
@@ -523,28 +539,34 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
         </span>
         <div className="min-w-0 flex-1">
           <h2 className="text-body leading-6 font-semibold text-zinc-50 truncate">Dev desk</h2>
-          <p className="hidden sm:block text-meta text-zinc-400 truncate" data-dev-desk-sub>
-            {dev && !dev.on ? DEV_OFF : 'What landed and what needs a look'}
-          </p>
+          {dev && !dev.on ? (
+            <p className="text-meta text-zinc-400 truncate" data-dev-desk-sub>
+              {DEV_OFF}
+            </p>
+          ) : dev?.repo && !dev.status ? (
+            <p className="text-meta text-zinc-400 truncate" data-dev-desk-sub data-dev-desk-line>
+              <span data-dev-repo-chip>
+                Watching <span className="font-mono text-zinc-300">{dev.repo}</span> · {dev.branch || 'main'}
+              </span>
+              {/* An older server has no status line, so "Checked" stays up here for it. */}
+              {desk.checkedAt != null && (
+                <>
+                  {' · '}
+                  <span className="tabular-nums" data-dev-checked>
+                    Checked {checkedLabel(desk.checkedAt)}
+                  </span>
+                </>
+              )}
+            </p>
+          ) : null}
         </div>
-        {dev?.repo && !dev.status && (
-          <span className="hidden sm:inline-flex shrink-0 font-mono text-meta text-zinc-300 px-2 py-0.5 rounded-md bg-ink/[0.04] border border-zinc-700/60" data-dev-repo-chip>
-            {dev.repo} · {dev.branch || 'main'}
-          </span>
-        )}
-        {/* An older server has no status line, so "Checked" stays up here for it. */}
-        {desk.checkedAt != null && !statusShown && (
-          <span className="shrink-0 text-meta text-zinc-500 tabular-nums" data-dev-checked>
-            Checked {checkedLabel(desk.checkedAt)}
-          </span>
-        )}
         <button
           type="button"
           onClick={() => void (tab === 'worktrees' ? worktreeStore.load(spaceId) : tab === 'building' ? reloadBuilding() : tab === 'map' ? mapStore.load(spaceId, mapRepo) : deskStore.load(spaceId, repo))}
           disabled={tab === 'worktrees' ? wt.loading : tab === 'building' ? building.loading : tab === 'map' ? mapData.loading : desk.loading}
           aria-label="Refresh"
           data-dev-refresh
-          className="kw-btn-ghost shrink-0 max-sm:w-11 max-sm:h-11 max-sm:px-0 disabled:opacity-60"
+          className={`shrink-0 max-sm:w-11 max-sm:h-11 max-sm:px-0 ${buttonClass({ variant: 'quiet' })}`}
         >
           <RefreshCw size={14} className={(tab === 'worktrees' ? wt.loading : tab === 'building' ? building.loading : tab === 'map' ? mapData.loading : desk.loading) ? 'animate-spin motion-reduce:animate-none' : ''} aria-hidden="true" />
           <span className="hidden sm:inline">Refresh</span>
@@ -564,7 +586,7 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
           {intro && dev?.on && (
             <DevIntro cmd="kwant dev --on" repo={(dev.status ?? (dev.repo ? 'watching' : 'no_repo')) !== 'watching' ? null : dev.repos.length > 1 ? reposSummary(dev).replace(/^Watching /, '') : dev.repos[0]?.repo ?? dev.repo} onClose={() => setIntro(false)} />
           )}
-          <div role="tablist" aria-label="Dev desk" className="kw-dv-tabs">
+          <div ref={tablistRef} role="tablist" aria-label="Dev desk" className="kw-dv-tabs">
             {tabs.map((t, i) => {
               const on = t.key === tab;
               return (
@@ -621,10 +643,11 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
           )}
 
           {(desk.error || actionError) && tab !== 'worktrees' && tab !== 'building' && tab !== 'map' && (
-            <div role="alert" className="px-3 py-2 rounded-lg border border-bad/30 bg-bad/10 flex flex-wrap items-center gap-2 text-meta text-bad">
-              <span className="min-w-0 flex-1">{actionError ?? desk.error}</span>
+            <div role="alert" className="kw-card px-4 py-3 flex flex-wrap items-center gap-2" data-dev-desk-error>
+              <span className="kw-chip kw-chip-bad shrink-0">{actionError ? 'Couldn’t finish' : 'Can’t load'}</span>
+              <span className="min-w-0 flex-1 text-meta text-zinc-300">{actionError ?? desk.error}</span>
               {desk.error && !actionError && (
-                <button type="button" onClick={() => void deskStore.load(spaceId, repo)} className={`px-2 py-0.5 rounded border border-bad/40 hover:bg-bad/10 min-h-[32px] ${focusRing}`}>
+                <button type="button" onClick={() => void deskStore.load(spaceId, repo)} className={buttonClass({ variant: 'quiet', edge: true, size: 'sm' })}>
                   Try again
                 </button>
               )}
@@ -686,7 +709,7 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
                   <LandedList cards={landedCards} reviews={reviews} now={now} onOpenReview={openReview} forge={dev?.forge ?? null} repoLabel={repoLabel} gitOnly={gitOnly} />
                 ) : dev?.status === 'not_connected' ? (
                   <TermEmpty out="(needs a GitHub connection)" title="Connect GitHub to see what landed." line="The last 5 merges show up here right after.">
-                    <button type="button" onClick={(e) => connect(e.currentTarget)} className="kw-btn-primary mt-3" data-dev-empty-connect>
+                    <button type="button" onClick={(e) => connect(e.currentTarget)} className={`mt-3 ${buttonClass({ variant: 'primary' })}`} data-dev-empty-connect>
                       Connect GitHub
                     </button>
                   </TermEmpty>
@@ -833,7 +856,7 @@ const DevIntro: React.FC<{ repo: string | null; onClose: () => void; cmd: string
       type="button"
       onClick={onClose}
       data-dev-intro-close
-      className={`mt-2.5 -ml-1 inline-flex items-center min-h-[44px] sm:min-h-[28px] px-2 rounded-lg text-meta font-semibold text-sky-300 hover:bg-sky-500/10 ${focusRing}`}
+      className={`mt-2.5 -ml-1 ${buttonClass({ variant: 'quiet', size: 'sm' })}`}
     >
       Got it
     </button>
