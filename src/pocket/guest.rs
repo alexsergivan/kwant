@@ -1,6 +1,7 @@
 //! The guest port's router (Pocket API v1). It answers only `GET /p/<code>`, the page's own files
-//! under `GET /p/_a/<file>`, and `/api/pocket/<code>/*`; everything else is 404, and so is
-//! everything while the switch is off.
+//! under `GET /p/_a/<file>`, `/api/pocket/<code>/*`, and (pocket-telegram owner UI) an own
+//! Telegram bot's Main Mini App address `GET /tg/` with its script `GET /tg/go.js`; everything else
+//! is 404, and so is everything while the switch is off.
 //! There is no `auth::guard` here: guests have no account. A guest key (cookie `kp_<code>`) or a
 //! host key (cookie `kph_<code>`, or `Authorization: Bearer`) opens one pocket only, and neither
 //! is ever accepted on the main port. A host or screen link (pa1b, Pocket API v1.1) signs in
@@ -14,7 +15,7 @@ use super::{keys, PResult, PocketError, Snapshot};
 use crate::db::pocket::PlayerRow;
 use crate::server::AppState;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, RawQuery, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Response};
@@ -71,6 +72,10 @@ const WS_SEND_TIMEOUT: Duration = Duration::from_secs(10);
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/p/:code", get(page))
+        // pocket-telegram owner UI: an own bot's Main Mini App is `<pocket_public_url>/tg/`
+        .route("/tg/", get(tg_launch))
+        .route("/tg", get(tg_launch))
+        .route("/tg/go.js", get(tg_script))
         .route("/p/_a/:file", get(page_file))
         // pa12 L5: a bot-made app's document, only framed by the page (security-review.md section 3)
         .route("/p/:code/app/:version/:surface", get(app_document))
@@ -100,6 +105,78 @@ async fn not_found() -> Response {
     PocketError::not_found().into_response()
 }
 
+/// pocket-telegram owner UI: the query keys that carry a Mini App's start param. Telegram passes
+/// `startapp` as `tgWebAppStartParam` (core.telegram.org/bots/webapps); a plain `startapp` is taken too.
+const TG_START_KEYS: [&str; 2] = ["tgWebAppStartParam", "startapp"];
+
+/// The join code an own bot's link `t.me/<bot>?startapp=<code>` carries to `GET /tg/?<query>`:
+/// every start-param value in the query is the same valid 6-character code, or there is none.
+/// A shared-bot `k1…` param, a `#host=` key, an empty or a second different value: none.
+pub fn tg_start_code(query: &str) -> Option<String> {
+    let mut found: Option<String> = None;
+    for (k, v) in url::form_urlencoded::parse(query.as_bytes()) {
+        if !TG_START_KEYS.contains(&k.as_ref()) {
+            continue;
+        }
+        if !keys::valid_code(&v) || found.as_deref().is_some_and(|f| f != v) {
+            return None;
+        }
+        found = Some(v.into_owned());
+    }
+    found
+}
+
+/// The page `GET /tg/` shows when the query has no code (a client that puts the start param only
+/// in the URL's `#` launch params): [`TG_SCRIPT`] reads it there and goes on to `/p/<code>`, or says
+/// the link isn't complete. No inline script or style, as [`CSP`] needs.
+pub const TG_PAGE: &str = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+<meta name=\"referrer\" content=\"no-referrer\"><meta name=\"robots\" content=\"noindex\"><title>Opening…</title><script defer src=\"/tg/go.js\"></script></head>\
+<body><main><h1 id=\"t\">Opening…</h1><p id=\"m\" hidden>This link isn’t complete. Ask for a new one.</p></main></body></html>";
+
+/// [`TG_PAGE`]'s script. The code comes from Telegram's `#tgWebAppStartParam=` or the
+/// `start_param` inside `#tgWebAppData=`, and must be a join code (keys.rs alphabet, 6 characters).
+/// Telegram's launch params ride along in the hash; a hash with a `host` key (an organizer link's
+/// `#host=`) is dropped, never carried.
+pub const TG_SCRIPT: &str = r#"(function () {
+  var CODE = /^[abcdefghjkmnpqrstuvwxyz23456789]{6}$/;
+  var h = new URLSearchParams(location.hash.slice(1));
+  var code = h.get("tgWebAppStartParam");
+  if (!code && h.get("tgWebAppData")) code = new URLSearchParams(h.get("tgWebAppData")).get("start_param");
+  if (code && CODE.test(code)) {
+    location.replace("/p/" + code + (h.has("host") ? "" : location.hash));
+    return;
+  }
+  document.getElementById("t").textContent = "This link isn’t complete.";
+  document.getElementById("m").hidden = false;
+})();
+"#;
+
+/// `GET /tg/`: an own Telegram bot's Main Mini App (Settings shows `<pocket_public_url>/tg/`).
+/// With the join code in the query, a same-origin redirect to `/p/<code>`: the Location has no
+/// fragment, so the browser keeps Telegram's `#tgWebAppData…` launch params, and the page stays on
+/// the Mini App URL's origin, where Telegram's web clients keep taking bridge events (the
+/// cross-origin hop that broke them is the shared bot's, kwant.si → box). The box never writes a
+/// fragment. Without a code, [`TG_PAGE`]. Nothing is looked up: `/p/<code>` answers a missing code itself.
+async fn tg_launch(RawQuery(query): RawQuery) -> Response {
+    match tg_start_code(query.as_deref().unwrap_or("")) {
+        Some(code) => {
+            let mut res = StatusCode::SEE_OTHER.into_response();
+            res.headers_mut().insert(header::LOCATION, HeaderValue::from_str(&format!("/p/{code}")).expect("a join code is a header value"));
+            res.extensions_mut().insert(TelegramHop);
+            res
+        }
+        None => html_response(StatusCode::OK, TG_PAGE.to_string()),
+    }
+}
+
+async fn tg_script() -> Response {
+    let mut res = TG_SCRIPT.into_response();
+    let h = res.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/javascript; charset=utf-8"));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    res
+}
+
 /// Off means 404 for everything; a foreign Origin on a write or a WebSocket is refused; a
 /// method a path doesn't take is 404 too; every answer gets the safety headers.
 /// (A `made` pocket while "Make your own" is off is hidden in [`pocket`], after the code is
@@ -125,7 +202,10 @@ async fn gate(State(state): State<AppState>, req: Request, next: Next) -> Respon
     // box names a Telegram bot, or (pocket-telegram) `pocket_telegram` is on and the page came over
     // https; files, JSON and app documents keep their headers. pocket-telegram relay: the shared
     // bot's launcher (kwant.si/tg/) frames the page too
-    let frame = if !app_document && is_html(&res) { super::telegram_frame(&state.db, https).await } else { None };
+    // (pocket-telegram owner UI: `/tg/`'s redirect gets the page's framing headers, so no browser
+    // stops Telegram's frame on the hop)
+    let page_like = is_html(&res) || res.extensions().get::<TelegramHop>().is_some();
+    let frame = if !app_document && page_like { super::telegram_frame(&state.db, https).await } else { None };
     let telegram = frame.is_some();
     let csp = match frame {
         Some(super::TelegramFrame::OwnBot) => CSP_TELEGRAM,
@@ -147,6 +227,10 @@ async fn gate(State(state): State<AppState>, req: Request, next: Next) -> Respon
 fn is_html(res: &Response) -> bool {
     res.headers().get(header::CONTENT_TYPE).is_some_and(|v| v.as_bytes().starts_with(b"text/html"))
 }
+
+/// Marks `/tg/`'s redirect, which [`gate`] frames like a guest page.
+#[derive(Clone, Copy)]
+struct TelegramHop;
 
 /// Marks the one response that keeps its own CSP and gets no X-Frame-Options (see [`gate`]).
 #[derive(Clone, Copy)]
@@ -1288,6 +1372,41 @@ async fn serve_ws(mut socket: WebSocket, state: AppState, code: String, who: WsW
 mod tests {
     use super::*;
     use axum::body::to_bytes;
+
+    /// pocket-telegram owner UI: `/tg/` takes only a plain join code, from either key.
+    #[test]
+    fn the_tg_start_param_is_one_plain_join_code() {
+        for (q, want) in [
+            ("tgWebAppStartParam=abcdef", Some("abcdef")),
+            ("startapp=abcdef", Some("abcdef")),
+            ("tgWebAppStartParam=abcdef&startapp=abcdef", Some("abcdef")),
+            ("x=1&tgWebAppStartParam=k2m3n4&y=2", Some("k2m3n4")),
+            ("tgWebAppStartParam=ab%63def", Some("abcdef")),
+        ] {
+            assert_eq!(tg_start_code(q).as_deref(), want, "{q}");
+        }
+        for q in [
+            "",
+            "x=abcdef",
+            "tgWebAppStartParam=",
+            "tgWebAppStartParam=ABCDEF",
+            "tgWebAppStartParam=abcde",
+            "tgWebAppStartParam=abcdefg",
+            "tgWebAppStartParam=abcdei",
+            "tgWebAppStartParam=abcde1",
+            "tgWebAppStartParam=abcdef%23host%3Dk",
+            "tgWebAppStartParam=k1YS5leGFtcGxlL2FiY2RlZg",
+            "tgWebAppStartParam=abcdef&startapp=bcdefg",
+            "tgWebAppStartParam=abcdef&tgWebAppStartParam=x",
+            "tgwebappstartparam=abcdef",
+            "tgWebAppStartParam=%2e%2e%2fabc",
+        ] {
+            assert_eq!(tg_start_code(q), None, "{q}");
+        }
+        // The script's own code rule is keys.rs's alphabet and length
+        assert!(TG_SCRIPT.contains("/^[abcdefghjkmnpqrstuvwxyz23456789]{6}$/"));
+        assert!(!TG_PAGE.contains("<script>") && !TG_PAGE.contains("style"), "the CSP takes no inline script or style");
+    }
 
     fn fwd(pairs: &[(&'static str, &str)]) -> HeaderMap {
         let mut h = HeaderMap::new();

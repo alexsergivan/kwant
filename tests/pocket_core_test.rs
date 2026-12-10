@@ -836,7 +836,7 @@ async fn switched_off_nothing_starts_and_nothing_answers() {
     pocket::end(&t.state, &code).await.unwrap();
     assert_eq!(pocket::sweep(&t.state, Utc::now() + Duration::days(30)).await, pocket::Swept::default());
     assert_eq!(t.state.db.pocket_row_counts(&code).await.unwrap()[0], 1);
-    for path in [format!("/p/{code}"), format!("/api/pocket/{code}/info")] {
+    for path in [format!("/p/{code}"), format!("/api/pocket/{code}/info"), format!("/tg/?tgWebAppStartParam={code}"), "/tg/go.js".to_string()] {
         assert_eq!(send(&t.guest, "GET", &path, None, &Req::default()).await.status, StatusCode::NOT_FOUND, "{path}");
     }
     for path in [format!("/api/pockets/{code}"), format!("/api/pockets/{code}/end")] {
@@ -1408,6 +1408,76 @@ async fn the_shared_bot_launcher_may_frame_guest_pages_and_an_own_bot_keeps_web_
         let res = send(&t.guest, "GET", &info, None, &r).await;
         assert_eq!((csp(&res), res.headers["x-frame-options"].to_str().unwrap()), (vec![guest::CSP.to_string()], "DENY"), "{bot} {shared} {proto:?} json");
     }
+}
+
+/// pocket-telegram owner UI: an own bot's Main Mini App is `<pocket_public_url>/tg/`. Telegram
+/// opens it with `?tgWebAppStartParam=<code>` (and its launch params in the `#`); the box sends the
+/// browser on to `/p/<code>` on the same origin with a Location that has no fragment, framed like
+/// the page. No code in the query: a small page whose script looks in the `#`. Never a lookup, a
+/// `k1` param, another site or a `#host=`.
+#[tokio::test]
+async fn an_own_bots_mini_app_address_goes_on_to_the_guest_page() {
+    let t = setup(true).await;
+    let (code, _) = make(&t, json!({ "title": "Quiz night" })).await;
+    fn all(r: &Res, name: &str) -> Vec<String> {
+        r.headers.get_all(name).iter().map(|v| v.to_str().unwrap().to_string()).collect()
+    }
+    t.state.db.set_setting(pocket::TELEGRAM_BOT_SETTING, "yourshop_bot").await.unwrap();
+    let https = Req { proto: Some("https"), ..Default::default() };
+    for uri in [
+        format!("/tg/?tgWebAppStartParam={code}"),
+        format!("/tg?tgWebAppStartParam={code}"),
+        format!("/tg/?startapp={code}"),
+        format!("/tg/?tgWebAppStartParam={code}&startapp={code}&tgWebAppVersion=8.0"),
+    ] {
+        let r = send(&t.guest, "GET", &uri, None, &https).await;
+        assert_eq!(r.status, StatusCode::SEE_OTHER, "{uri}");
+        assert_eq!(all(&r, "location"), vec![format!("/p/{code}")], "{uri}: same origin, no fragment");
+        assert_eq!(all(&r, "content-security-policy"), vec![guest::CSP_TELEGRAM.to_string()], "{uri}");
+        assert!(all(&r, "x-frame-options").is_empty(), "{uri}");
+        assert_eq!(all(&r, "cache-control"), vec!["no-store".to_string()], "{uri}");
+        assert!(all(&r, "set-cookie").is_empty(), "{uri}");
+        // where it lands is the guest page, framed the same way
+        let page = send(&t.guest, "GET", &all(&r, "location")[0], None, &https).await;
+        assert_eq!(page.status, StatusCode::OK);
+        assert_eq!(all(&page, "content-security-policy"), vec![guest::CSP_TELEGRAM.to_string()]);
+    }
+    // A well-formed code with no pocket goes on too: /p/<code> answers it (the gone page), so /tg/
+    // tells nobody more than /p/ does
+    let r = send(&t.guest, "GET", "/tg/?tgWebAppStartParam=zzzzzz", None, &https).await;
+    assert_eq!((r.status, all(&r, "location")), (StatusCode::SEE_OTHER, vec!["/p/zzzzzz".to_string()]));
+    // Anything else: the page that reads the `#`, framed like the guest page, and its script
+    let shared = guest::tg_start_code("tgWebAppStartParam=k1YS5leGFtcGxlL2FiY2RlZg");
+    assert_eq!(shared, None, "a shared-bot param belongs to kwant.si/tg/");
+    for uri in [
+        "/tg/".to_string(),
+        "/tg".to_string(),
+        "/tg/?tgWebAppStartParam=k1YS5leGFtcGxlL2FiY2RlZg".to_string(),
+        format!("/tg/?tgWebAppStartParam={code}%23host%3Dsecret"),
+        "/tg/?tgWebAppStartParam=ABCDEF".to_string(),
+        "/tg/?tgWebAppStartParam=https%3A%2F%2Fevil.example%2Fp%2Fabcdef".to_string(),
+    ] {
+        let r = send(&t.guest, "GET", &uri, None, &https).await;
+        assert_eq!(r.status, StatusCode::OK, "{uri}");
+        assert!(all(&r, "location").is_empty(), "{uri}");
+        assert_eq!(r.body, Value::String(guest::TG_PAGE.to_string()), "{uri}");
+        assert_eq!(all(&r, "content-security-policy"), vec![guest::CSP_TELEGRAM.to_string()], "{uri}");
+        assert!(all(&r, "x-frame-options").is_empty(), "{uri}");
+    }
+    let r = send(&t.guest, "GET", "/tg/go.js", None, &https).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.headers["content-type"], "application/javascript; charset=utf-8");
+    assert_eq!(r.body, Value::String(guest::TG_SCRIPT.to_string()));
+    assert_eq!(r.headers["x-content-type-options"], "nosniff");
+    // Without a Telegram bot or over plain http the hop still works, with the page's usual headers
+    t.state.db.set_setting(pocket::TELEGRAM_BOT_SETTING, "").await.unwrap();
+    t.state.db.set_setting(pocket::TELEGRAM_SETTING, "off").await.unwrap();
+    let r = send(&t.guest, "GET", &format!("/tg/?tgWebAppStartParam={code}"), None, &https).await;
+    assert_eq!((r.status, all(&r, "location")), (StatusCode::SEE_OTHER, vec![format!("/p/{code}")]));
+    assert_eq!((all(&r, "content-security-policy"), all(&r, "x-frame-options")), (vec![guest::CSP.to_string()], vec!["DENY".to_string()]));
+    // Only GET: a write is 404, like any path the guest port doesn't take
+    let same = Req { origin: Some("https://pocket.example.net"), proto: Some("https"), ..Default::default() };
+    assert_eq!(send(&t.guest, "POST", "/tg/", None, &same).await.status, StatusCode::NOT_FOUND);
 }
 
 /// pocket-telegram relay: inside kwant.si/tg/'s frame the session cookie is a third-party cookie.
