@@ -16,6 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Linux app: dictation can use the microphone, for the kwant on this computer
 - Linux app: the AppImage plays sounds, and no longer prints GStreamer errors
 - Linux app: with an NVIDIA card on Wayland, the app no longer closes at start on a recent WebKitGTK ("Error 71")
+- Memory: a search you typed no longer comes back by itself after the note count drops to 8 and climbs back, so a new note isn't hidden
 
 ### Changed
 - kwant.si copy cleanup: cut eyebrow labels, middle-dot strings and decorative arrows across the site (including the mobile menu and deploy page), rewrote all ten em dashes in the Home Assistant blog post, fixed the blog byline and FAQ headings, and reworded the home page's release line
