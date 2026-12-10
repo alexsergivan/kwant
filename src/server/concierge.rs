@@ -26,6 +26,30 @@ pub const COVERS: &[&str] = &[
 ];
 pub const SOUL: &str = "Warm, quick and plain-spoken. You'd rather give a useful short answer than a long hedge.";
 
+/// Words in a lead's covers list that say it takes everyday or general questions, as the @helpers
+/// starter's Assistant ("Quick everyday questions") does (#1796).
+const EVERYDAY: &[&str] = &["everyday", "general question", "general knowledge", "anything general"];
+
+/// Whether a covers list says the bot takes everyday or general questions.
+pub fn covers_everyday(covers: &[String]) -> bool {
+    covers.iter().any(|c| {
+        let c = c.to_lowercase();
+        EVERYDAY.iter().any(|e| c.contains(e))
+    })
+}
+
+/// #general's lead when its covers say it takes everyday questions (#1796): that lead answers what
+/// no specialist fits, and no Concierge is made. `None` for any other channel, a specialist lead,
+/// or a lead that isn't among `candidates`.
+pub async fn everyday_lead(app: &AppState, channel: &crate::db::models::Channel, candidates: &[Kwant]) -> Option<Kwant> {
+    if channel.name != "general" {
+        return None;
+    }
+    let lead = candidates.iter().find(|k| k.id == channel.lead_kwant_id)?;
+    let scope = app.db.get_scope(&lead.id).await.ok()?;
+    covers_everyday(&scope.covers).then(|| lead.clone())
+}
+
 fn key(space: &SpaceId) -> String {
     format!("concierge:{}", space.as_str())
 }
@@ -62,9 +86,10 @@ pub async fn id(app: &AppState, space: &SpaceId, all_kwants: &[Kwant]) -> Option
 }
 
 /// The Concierge for a #general message nothing fits: the existing one, else a new one made now
-/// with a card in `channel_id` the person can undo. `None` when the person removed it, when no
-/// AI account could answer it yet (see [`can_answer`]), or when it couldn't be made: the message
-/// stays with today's pick.
+/// with a card in `channel_id` the person can undo. `None` when the person removed it, when
+/// #general's lead takes everyday questions itself (see [`everyday_lead`]), when no AI account
+/// could answer it yet (see [`can_answer`]), or when it couldn't be made: the message stays with
+/// today's pick.
 pub async fn for_no_match(app: &AppState, space: &SpaceId, channel_id: &str, all_kwants: &[Kwant]) -> Option<Kwant> {
     let _making = MAKING.lock().await;
     let fresh = app.db.list_kwants(space).await.unwrap_or_else(|_| all_kwants.to_vec());
@@ -72,6 +97,13 @@ pub async fn for_no_match(app: &AppState, space: &SpaceId, channel_id: &str, all
         State::Present(k) => return Some(*k),
         State::Removed => return None,
         State::None => {}
+    }
+    // #1796: a #general lead that takes everyday questions answers them itself; nothing is made
+    if let Ok(Some(channel)) = app.db.get_channel(channel_id).await {
+        if let Some(lead) = everyday_lead(app, &channel, &fresh).await {
+            tracing::info!(space = %space.as_str(), lead = %lead.id, "#general's lead takes everyday questions; no Concierge is made");
+            return None;
+        }
     }
     // Nothing made while no AI account could answer it: on a fresh install the first message
     // would otherwise show a change to undo and then a reply that no account can run bots.
@@ -276,5 +308,21 @@ mod hire_tests {
         let mut history = vec![crate::drivers::tests::said("user", asked)];
         crate::drivers::drop_current_message(&mut history, &format!("{asked}\n\n{note}"));
         assert!(history.is_empty(), "the prompt carries the message once");
+    }
+
+    /// #1796: the starter's Assistant and the Concierge's own list take everyday questions; a
+    /// specialist's list doesn't, nor "general" in another sense.
+    #[test]
+    fn everyday_covers_are_told_apart_from_a_specialists() {
+        let list = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let starter = crate::db::starter_template();
+        assert!(covers_everyday(&starter.lead().good_for), "the @helpers lead: {:?}", starter.lead().good_for);
+        for b in starter.bots.iter().filter(|b| !b.lead) {
+            assert!(!covers_everyday(&b.good_for), "{} is a specialist", b.name);
+        }
+        assert!(covers_everyday(&list(COVERS)));
+        assert!(covers_everyday(&list(&["Anything general", "General questions"])));
+        assert!(!covers_everyday(&list(&["General ledger", "general counsel reviews", "Crawl errors"])));
+        assert!(!covers_everyday(&[]));
     }
 }
