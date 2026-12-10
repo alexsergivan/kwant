@@ -3,7 +3,7 @@
 //! sees in Skills. Never again after a reject, a delete, or Dev mode going off and on; never for
 //! a Rust-only folder; never while Dev mode is off. kwant runs no `npx` here.
 
-mod common;
+use crate::common;
 
 use common::*;
 use kwnt::db::models::NewTeam;

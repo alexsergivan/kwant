@@ -3,7 +3,7 @@
 //! one `seen_at` served both, so opening the desk emptied the rollup before it loaded and it
 //! almost always said "Nothing landed since you last looked".
 
-mod common;
+use crate::common;
 
 use common::*;
 use kwnt::broker::PermissionBroker;

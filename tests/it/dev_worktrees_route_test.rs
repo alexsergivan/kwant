@@ -2,7 +2,7 @@
 //! one 201 and refusals only (never 500 `git_failed`), and a removed worktree is 404 to
 //! DELETE, done and keep alike.
 
-mod common;
+use crate::common;
 
 use common::*;
 use kwnt::db::models::NewTeam;

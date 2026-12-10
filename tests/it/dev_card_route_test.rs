@@ -1,7 +1,7 @@
 //! `GET /api/dev/cards/:id` (impl/lin.md): the desk reads one card by id, chiefly a release
 //! notes draft once its `dev_card` event says it is ready, since no list returns those.
 
-mod common;
+use crate::common;
 
 use common::*;
 use kwnt::db::dev_mode::{PENDING, READY, RELEASE_NOTES};

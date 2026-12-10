@@ -3,7 +3,7 @@
 //! (409, the card stays waiting) until the space has an ok backup at most 10 minutes old. Deny is
 //! always accepted.
 
-mod common;
+use crate::common;
 
 use common::*;
 use kwnt::db::dev_mode::DevBackupRow;

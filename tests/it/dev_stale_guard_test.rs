@@ -5,9 +5,8 @@
 //!
 //! Every card here is the poller's (real refs); the mock GitHub answers on Vega's ports.
 
-mod common;
-#[path = "support/mock_github.rs"]
-mod mock_github;
+use crate::common;
+use crate::mock_github;
 
 use common::*;
 use kwnt::db::dev_mode::{DevCardRow, PENDING, READY, REVIEW, STALE};

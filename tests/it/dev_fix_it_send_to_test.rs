@@ -2,7 +2,7 @@
 //! (`GET /api/dev/cards/:id/recipients`), and a chosen bot of the space instead of the rule's pick
 //! (`to` on Fix it and on the notes' send).
 
-mod common;
+use crate::common;
 
 use common::*;
 use kwnt::db::dev_mode::{BY_TEAM, REVIEW};

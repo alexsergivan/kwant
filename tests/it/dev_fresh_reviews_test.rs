@@ -7,7 +7,7 @@
 //! Git repos are throwaway `git init`s in a temp dir with back-dated commits; nothing touches the
 //! network or any remote. CI sets no `KWANT_DEV_REVIEW_DAYS`, so the window is 7 days.
 
-mod common;
+use crate::common;
 
 use chrono::{DateTime, Duration, Utc};
 use common::*;

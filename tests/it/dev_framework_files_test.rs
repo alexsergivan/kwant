@@ -8,7 +8,7 @@
 //! The team folders are throwaway `git init`s; the lead runs on the fake claude CLI, so nothing
 //! here touches the network or a real repo.
 
-mod common;
+use crate::common;
 
 use chrono::Utc;
 use common::*;

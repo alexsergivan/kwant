@@ -1,7 +1,7 @@
 //! G1 line notes (release-090/g1-api.md): the diff of a review card, notes on its lines, one
 //! message to the author bot, and the check on the next push.
 
-mod common;
+use crate::common;
 
 use common::*;
 use kwnt::db::dev_mode::{LANDED, REVIEW, STALE};

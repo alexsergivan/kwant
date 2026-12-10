@@ -5,9 +5,8 @@
 //! The fake engine can't write a review, so each review card is set as a reviewer would leave it
 //! (ready, with the reviewer's bot id and no open finding) before the merge.
 
-mod common;
-#[path = "support/mock_github.rs"]
-mod mock_github;
+use crate::common;
+use crate::mock_github;
 
 use common::*;
 use kwnt::db::dev_mode::{DevCardRow, LANDED, READY, REVIEW, STALE};

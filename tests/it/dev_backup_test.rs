@@ -2,7 +2,7 @@
 //! request that goes away mid-backup doesn't strand the space, and only a file this run wrote
 //! counts as a backup.
 
-mod common;
+use crate::common;
 
 use common::*;
 use kwnt::db::spaces::SpaceId;

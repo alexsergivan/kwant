@@ -6,9 +6,8 @@
 //! mock GitHub, which fails the test on any write. Git repos are throwaway `git init`s. PRs are
 //! drafts so the poller makes no review cards of its own.
 
-mod common;
-#[path = "support/mock_github.rs"]
-mod mock_github;
+use crate::common;
+use crate::mock_github;
 
 use base64::Engine;
 use chrono::{Duration, Utc};
