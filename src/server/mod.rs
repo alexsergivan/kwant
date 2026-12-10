@@ -50,6 +50,7 @@ pub mod wall_tools;
 pub mod browser_pages;
 pub mod skills;
 pub mod spaces;
+pub mod space_move;
 pub mod asks;
 pub mod away;
 pub mod glance;
@@ -303,6 +304,13 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/auth/status", get(auth::status))
         .route("/api/spaces", get(spaces::list).post(spaces::create))
         .route("/api/spaces/:id", get(spaces::get).patch(spaces::update))
+        // Away P1a: move a space to your own kwant server (archive on the Mac, import on the
+        // server, then finish or back on the Mac; a half copy is deleted with DELETE move)
+        .route("/api/spaces/move/import", post(space_move::import))
+        .route("/api/spaces/:id/move", delete(space_move::delete_moved_in))
+        .route("/api/spaces/:id/move/archive", get(space_move::archive))
+        .route("/api/spaces/:id/move/finish", post(space_move::finish))
+        .route("/api/spaces/:id/move/back", post(space_move::back))
         .route("/api/auth/session", post(auth::create_session).delete(auth::delete_session))
         .route("/api/signin/links", post(auth::create_link))
         .route("/api/auth/device", post(auth::device_start))
