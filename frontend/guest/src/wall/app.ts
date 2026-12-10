@@ -345,7 +345,7 @@ export class WallApp {
     const sel = k && active?.type === 'text' && typeof active?.selectionStart === 'number' ? [active.selectionStart, active.selectionEnd ?? active.selectionStart] : null;
     const scrollY = typeof window !== 'undefined' ? window.scrollY : 0;
     // pocket-telegram: on the wall itself, a guest inside Telegram can bring friends with one tap.
-    const tgSend = scr === 'wall' && this.env.tg ? this.env.tg.send(this.view?.title ? `Add your photos: ${this.view.title}` : 'Add your photos to our wall') : null;
+    const tgSend = scr === 'wall' && this.env.tg ? this.env.tg.send(`Add your photos to ${this.view?.title || 'our wall'}!`, { label: 'Invite friends', quiet: true }) : null;
     const page = h('main', { class: `g wall s-${scr}`, 'data-screen': scr }, this.bar(scr), this.body(scr), tgSend, this.madeWith());
     this.root.replaceChildren(page, this.said);
     if (k) {

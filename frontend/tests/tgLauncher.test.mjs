@@ -93,7 +93,7 @@ test('Send in Telegram: hidden until /info names a link, then one labelled butto
   let answer;
   const info = new Promise((r) => (answer = r));
   const s = new b.Sender(document, (p) => opened.push(p), info);
-  const slot = s.send('Join in: Team lunch');
+  const slot = s.send('Are you coming to Team lunch?');
   document.body.append(slot);
   assert.equal(slot.hidden, true);
   assert.equal(slot.children.length, 0);
@@ -109,7 +109,7 @@ test('Send in Telegram: hidden until /info names a link, then one labelled butto
   const q = new URLSearchParams(opened[0].split('?')[1]);
   assert.ok(opened[0].startsWith('/share/url?'));
   assert.equal(q.get('url'), link);
-  assert.equal(q.get('text'), 'Join in: Team lunch');
+  assert.equal(q.get('text'), 'Are you coming to Team lunch? It opens right in Telegram, no sign-up.');
   // A slot drawn after the answer fills at once.
   assert.equal(s.send('x').querySelector('button').textContent, 'Send in Telegram');
 });
@@ -260,6 +260,8 @@ async function launchPage(param, t) {
   return { w, root, f, toTg, say, st: () => root.getAttribute('data-state'), shown: () => [...w.document.querySelectorAll('.st')].filter((e) => e.matches(`[data-state='${root.getAttribute('data-state')}'] .st-${root.getAttribute('data-state')}`)).map((e) => e.textContent.replace(/\s+/g, ' ').trim()) };
 }
 const READY = JSON.stringify({ eventType: 'web_app_ready', eventData: '' });
+// The Send texts and labels each app passes (Mira's design check, fixes 2 and 4).
+const apps = await loadBundled(`export { TG_TAIL } from './guest/src/tg/bridge'; export { gatherInvite } from './guest/src/gather/app';`);
 
 test('frame state: the launcher says ready and expand on first paint, in its own colours, before the pocket says anything', async (t) => {
   const p = await launchPage(k1('pocket.example.com/k7xq2m'), t);
@@ -301,11 +303,96 @@ test('15 s without a word from the pocket shows the quiet screen; the frame stay
   assert.equal(p.st(), 'opening');
   t.mock.timers.tick(1);
   assert.equal(p.st(), 'quiet');
-  assert.deepEqual(p.shown(), ['This app isn’t answering right now. Its owner’s kwant may be asleep. Try again later.']);
+  assert.deepEqual(p.shown(), ['This app isn’t answering. Its owner’s computer may be asleep or offline. Try again']);
+  assert.ok(p.w.document.querySelector('.st-quiet h1') && p.w.document.querySelector('.st-quiet .moon') === null, 'h1; the moon sits by the creature, not in the words');
+  assert.equal(p.w.document.activeElement, p.w.document.body, 'focus does not move');
   assert.equal(p.w.document.querySelector('.st-quiet').getAttribute('role'), 'status');
   assert.ok(p.f.isConnected, 'the frame stays');
   assert.equal(p.toTg.filter(([x]) => x === 'web_app_ready').length, 1, 'only the launcher\'s own ready so far');
   p.say(READY);
   assert.equal(p.st(), 'open');
   assert.equal(p.toTg.filter(([x]) => x === 'web_app_ready').length, 2);
+});
+
+test('Try again: back to opening in a new frame with a fresh 15 s; the old window no longer counts; a late answer opens', async (t) => {
+  const p = await launchPage(k1('pocket.example.com/k7xq2m'), t);
+  const old = p.f;
+  const oldWin = old.contentWindow;
+  t.mock.timers.tick(15000);
+  assert.equal(p.st(), 'quiet');
+  const btn = p.w.document.getElementById('again');
+  assert.equal(btn.textContent, 'Try again');
+  assert.equal(btn.type, 'button');
+  btn.click();
+  assert.equal(p.st(), 'opening');
+  const frames = p.w.document.querySelectorAll('iframe');
+  assert.equal(frames.length, 1, 'one frame');
+  assert.notEqual(frames[0], old, 'a new element, not the same src set again');
+  assert.equal(old.isConnected, false);
+  assert.equal(frames[0].getAttribute('src'), `https://pocket.example.com/p/k7xq2m${HASH}`);
+  // The old window's ready (from the frame that failed) is dropped.
+  p.say(READY, 'https://pocket.example.com', oldWin);
+  assert.equal(p.st(), 'opening');
+  t.mock.timers.tick(14999);
+  assert.equal(p.st(), 'opening', 'the 15 s start again');
+  t.mock.timers.tick(1);
+  assert.equal(p.st(), 'quiet');
+  p.say(READY, 'https://pocket.example.com', frames[0].contentWindow);
+  assert.equal(p.st(), 'open');
+  t.mock.timers.tick(60000);
+  assert.equal(p.st(), 'open');
+});
+
+test('no link: an h1 and a p; inside Telegram "Make your own" opens with web_app_open_link, outside the href stays', async (t) => {
+  const p = await launchPage(null, t);
+  const doc = p.w.document;
+  assert.equal(doc.querySelector('.st-empty h1').textContent, 'Nothing to open yet.');
+  assert.equal(doc.querySelector('.st-empty p').textContent, 'Tap a kwant link someone shared in a chat, and the app opens here.');
+  assert.equal(doc.querySelector('.st-empty').getAttribute('role'), null, 'nothing went wrong: no role');
+  const a = doc.getElementById('own');
+  const ev = new p.w.MouseEvent('click', { bubbles: true, cancelable: true });
+  a.dispatchEvent(ev);
+  assert.equal(ev.defaultPrevented, true);
+  assert.deepEqual(p.toTg.at(-1), ['web_app_open_link', { url: 'https://kwant.si/' }]);
+  t.mock.timers.reset();
+  // Outside Telegram (no proxy, no parent): nothing to post, the link opens as a link.
+  const html = fs.readFileSync(new URL('../../site/tg/index.html', import.meta.url), 'utf8').replace(/<script[^>]*><\/script>/, '');
+  const d = new JSDOM(html, { url: 'https://kwant.si/tg/' });
+  launcher.start(d.window, d.window.document);
+  const ev2 = new d.window.MouseEvent('click', { bubbles: true, cancelable: true });
+  d.window.document.getElementById('own').dispatchEvent(ev2);
+  assert.equal(ev2.defaultPrevented, false);
+  assert.equal(launcher.post(d.window, 'web_app_open_link', { url: 'https://kwant.si/' }), false);
+});
+
+test('invite texts: the app gives one sentence, the Sender adds TG_TAIL; Gather has a line for each face', async () => {
+  assert.equal(apps.TG_TAIL, 'It opens right in Telegram, no sign-up.');
+  assert.equal(apps.gatherInvite('rsvp', 'Team lunch'), 'Are you coming to Team lunch?');
+  assert.equal(apps.gatherInvite('rsvp'), 'Are you coming?');
+  assert.equal(apps.gatherInvite('vote', 'Pizza'), 'Vote in Pizza!');
+  assert.equal(apps.gatherInvite('vote', '  '), 'Cast your vote!');
+  assert.equal(apps.gatherInvite('signup', 'Bake sale'), 'Pick a slot in Bake sale!');
+  assert.equal(apps.gatherInvite('signup'), 'Pick a slot!');
+  const opened = [];
+  const s = new b.Sender(document, (p) => opened.push(p), Promise.resolve({ telegram: { bot: 'kwantAppsBot', link: 'https://t.me/kwantAppsBot?startapp=k1abc' } }));
+  const slot = s.send('Vote in Pizza!');
+  document.body.append(slot);
+  await flush();
+  slot.querySelector('button').click();
+  assert.equal(new URLSearchParams(opened[0].split('?')[1]).get('text'), 'Vote in Pizza! It opens right in Telegram, no sign-up.');
+  slot.remove();
+});
+
+test('Send options: label and quiet; the default stays "Send in Telegram", filled', async () => {
+  const s = new b.Sender(document, () => undefined, Promise.resolve({ telegram: { bot: 'kwantAppsBot', link: 'https://t.me/kwantAppsBot?startapp=k1abc' } }));
+  const a = s.send('x');
+  const q = s.send('x', { label: 'Invite friends', quiet: true });
+  const f = s.send('x', { label: 'Invite friends' });
+  document.body.append(a, q, f);
+  await flush();
+  assert.equal(a.querySelector('button').textContent, 'Send in Telegram');
+  assert.equal(a.querySelector('button').className, 'tg-send');
+  assert.equal(q.querySelector('button').textContent, 'Invite friends');
+  assert.equal(q.querySelector('button').className, 'tg-send quiet');
+  assert.equal(f.querySelector('button').className, 'tg-send');
 });

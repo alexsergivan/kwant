@@ -28,10 +28,20 @@ export interface Tg {
   /** The share picker's path for a join link, or undefined when bot or link isn't valid. The shared @kwantAppsBot gets a
    * k1 start param (host + code), a box's own bot the bare code. */
   invite: (bot: string, joinUrl: string, title: string) => string | undefined;
-  /** pocket-telegram: "Send in Telegram" for this page's own invite (`/info.telegram.link`), with `text` under the link.
+  /** pocket-telegram: the button for this page's own invite (`/info.telegram.link`), sending `text`, then TG_TAIL (bridge.ts), with the link.
    * Until /info has answered it is an empty, hidden slot that fills itself; without a link it stays empty. */
-  send: (text: string) => HTMLElement;
+  send: (text: string, opts?: SendOpts) => HTMLElement;
 }
+
+/** How the invite button looks: `label` (default "Send in Telegram"), and `quiet` (a ghost button) on a page whose own
+ * action is already the filled one (Mira's design check, pocket-telegram/design/design.md, fixes 1 and 2). */
+export interface SendOpts {
+  quiet?: boolean;
+  label?: string;
+}
+
+/** The last line of every invite text. Telegram puts the link and the text in one message in an order we don't
+ * control, so no text says "below" or "here" (design check, fix 4). "No sign-up" is true: a PIN is not an account. */
 
 /** What main.ts hands the bridge from the page's public `/info` (Lin's `telegram: {bot, link}`), when it answers. */
 export type TgInfo = Promise<unknown>;

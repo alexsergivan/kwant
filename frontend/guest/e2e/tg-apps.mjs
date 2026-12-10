@@ -156,14 +156,20 @@ for (const [app, code, input] of JOINS) {
 }
 
 // ---------- Send in Telegram where each app invites ----------
+// Mira's design check (design.md "## Design check"): "Invite friends" on app pages, quiet (ghost) where the page already
+// has its own filled action (Split, Made, Wall, remote), 700 weight everywhere (Split's `button { font: inherit }` too),
+// and each text is one sentence plus TG_TAIL. Gather's three faces each have their own line.
+const TAIL = ' It opens right in Telegram, no sign-up.';
 const INVITES = [
-  ['quiz', 'lobby', { seated: true }, 'Play along: '],
-  ['wall', 'wall-live', { seated: true }, 'Add your photos'],
-  ['gather', 'gather-rsvp-in', { seated: true }, 'Join in'],
-  ['split', 'split-costs', { seated: true }, 'Add your costs'],
-  ['made', 'made-shelf', { seated: true }, 'Join in: '],
+  ['quiz', 'lobby', { seated: true }, 'Play along in ', false],
+  ['wall', 'wall-live', { seated: true }, 'Add your photos to ', true],
+  ['gather', 'gather-rsvp-in', { seated: true }, 'Are you coming', false],
+  ['gather-vote', 'gather-voted', { seated: true }, 'Vote in ', false],
+  ['gather-signup', 'gather-signup-in', { seated: true }, 'Pick a slot in ', false],
+  ['split', 'split-costs', { seated: true }, 'Add your costs to ', true],
+  ['made', 'made-shelf', { seated: true }, 'Join ', true],
 ];
-for (const [app, code, opts, text] of INVITES) {
+for (const [app, code, opts, text, quiet] of INVITES) {
   for (const [dark, width] of [[false, 390], [true, 390], [false, 1280]]) {
     const tag = `${width === 390 ? '390' : 'desktop'}-${dark ? 'dark' : 'light'}`;
     const file = `tg-${app}-send-${tag}`;
@@ -176,41 +182,48 @@ for (const [app, code, opts, text] of INVITES) {
       continue;
     }
     const label = await b.evaluate((x) => [x.tagName, x.type, x.textContent]);
-    if (JSON.stringify(label) !== '["BUTTON","button","Send in Telegram"]') problems.push(`${file}: button ${JSON.stringify(label)}`);
+    if (JSON.stringify(label) !== '["BUTTON","button","Invite friends"]') problems.push(`${file}: button ${JSON.stringify(label)}`);
+    const look = await b.evaluate((x) => { const c = getComputedStyle(x); return { quiet: x.classList.contains('quiet'), weight: c.fontWeight, bg: c.backgroundColor, h: x.getBoundingClientRect().height, r: c.borderTopLeftRadius }; });
+    if (look.quiet !== quiet || look.weight !== '700' || look.h < 52 || look.r !== '16px' || (quiet ? look.bg !== 'rgba(0, 0, 0, 0)' : look.bg === 'rgba(0, 0, 0, 0)')) problems.push(`${file}: look ${JSON.stringify(look)}`);
     await events(p);
     await b.focus();
     await p.page.keyboard.press('Enter');
     const ev = await events(p);
     const opened = ev.find(([t]) => t === 'web_app_open_tg_link');
     const q = opened ? new URLSearchParams(opened[1].path_full.split('?')[1]) : null;
-    if (!opened || !opened[1].path_full.startsWith('/share/url?') || q.get('url') !== LINK || !q.get('text').startsWith(text)) problems.push(`${file}: share ${JSON.stringify(ev)}`);
+    if (!opened || !opened[1].path_full.startsWith('/share/url?') || q.get('url') !== LINK || !q.get('text').startsWith(text) || !q.get('text').endsWith(TAIL)) problems.push(`${file}: share ${JSON.stringify(ev)}`);
     await p.ctx.close();
   }
 }
 
 // The quiz host remote and the Santa organizer: Telegram kept from an earlier page in this tab (the bridge's
 // sessionStorage), then the host link. Send in Telegram leads the invite.
-for (const [app, first, then, text] of [
-  ['remote', 'join', 'remote-lobby#remote=tok-tg-1', 'Play along'],
-  ['santa-organizer', 'desk-santa-join-tg', 'santahost-office#host=fake-host-key-0123456789abcdef', 'Join our Secret Santa'],
+for (const [app, first, then, text, name, quiet] of [
+  ['remote', 'join', 'remote-lobby#remote=tok-tg-1', 'Play along in ', 'Invite friends', true],
+  ['santa-organizer', 'desk-santa-join-tg', 'santahost-office#host=fake-host-key-0123456789abcdef', 'Join ', 'Send in Telegram', false],
 ]) {
-  const file = `tg-${app}-send-390-light`;
-  const p = await open(first, {});
-  await p.page.waitForTimeout(800);
-  p.requests.length = 0;
-  await p.page.goto(`${origin}/p/${then}`);
-  await shot(p, file, '[data-tg-send]');
-  await inkProblems(p, file);
-  const b = await p.page.$('[data-tg-send]');
-  if (b) {
-    await events(p);
-    await b.click();
-    const opened = (await events(p)).find(([t]) => t === 'web_app_open_tg_link');
-    const q = opened ? new URLSearchParams(opened[1].path_full.split('?')[1]) : null;
-    if (!q || q.get('url') !== LINK || !q.get('text').startsWith(text)) problems.push(`${file}: share ${JSON.stringify(opened)}`);
-    if (app === 'santa-organizer' && (await p.page.$$eval('.sh-invite button', (x) => x.map((y) => y.textContent))).some((t) => /^Share/.test(t))) problems.push(`${file}: Share still shown in Telegram`);
+  for (const dark of [false, true]) {
+    const file = `tg-${app}-send-390-${dark ? 'dark' : 'light'}`;
+    const p = await open(first, { dark });
+    await p.page.waitForTimeout(800);
+    p.requests.length = 0;
+    // A remote link works once: each run gets its own token.
+    await p.page.goto(`${origin}/p/${then.replace('tok-tg-1', `tok-tg-${dark ? 2 : 1}`)}`);
+    await shot(p, file, '[data-tg-send]');
+    await inkProblems(p, file);
+    const b = await p.page.$('[data-tg-send]');
+    if (b) {
+      const look = await b.evaluate((x) => ({ label: x.textContent, quiet: x.classList.contains('quiet'), weight: getComputedStyle(x).fontWeight }));
+      if (look.label !== name || look.quiet !== quiet || look.weight !== '700') problems.push(`${file}: look ${JSON.stringify(look)}`);
+      await events(p);
+      await b.click();
+      const opened = (await events(p)).find(([t]) => t === 'web_app_open_tg_link');
+      const q = opened ? new URLSearchParams(opened[1].path_full.split('?')[1]) : null;
+      if (!q || q.get('url') !== LINK || !q.get('text').startsWith(text) || !q.get('text').endsWith(TAIL) || /Secret Santa: /.test(q.get('text'))) problems.push(`${file}: share ${JSON.stringify(opened)}`);
+      if (app === 'santa-organizer' && (await p.page.$$eval('.sh-invite button', (x) => x.map((y) => y.textContent))).some((t) => /^Share/.test(t))) problems.push(`${file}: Share still shown in Telegram`);
+    }
+    await p.ctx.close();
   }
-  await p.ctx.close();
 }
 
 // ---------- k1 routing ----------
@@ -331,7 +344,7 @@ for (const [code, wait] of [['lobby', 'main'], ['wall-live', 'main'], ['made-she
     if (msgs.some((m) => m.data?.eventType === 'web_app_open_link')) problems.push(`${file}: a forged event reached Telegram`);
     const share = msgs.find((m) => m.data?.eventType === 'web_app_open_tg_link');
     const q = share ? new URLSearchParams(share.data.eventData.path_full.split('?')[1]) : null;
-    if (!share || !share.data.eventData.path_full.startsWith('/share/url?') || q.get('url') !== LINK || !q.get('text').startsWith('Join in')) problems.push(`${file}: share never reached Telegram ${JSON.stringify(share)}`);
+    if (!share || !share.data.eventData.path_full.startsWith('/share/url?') || q.get('url') !== LINK || !q.get('text').startsWith('Are you coming to ')) problems.push(`${file}: share never reached Telegram ${JSON.stringify(share)}`);
     // Telegram switches theme: down through the launcher to the pocket.
     const to = dark ? THEME.light : THEME.dark;
     await t.page.evaluate((tp) => document.getElementById('app').contentWindow.postMessage(JSON.stringify({ eventType: 'theme_changed', eventData: { theme_params: tp } }), 'https://kwant.si'), to);
@@ -443,6 +456,47 @@ for (const [code, wait] of [['lobby', 'main'], ['wall-live', 'main'], ['made-she
   }
   await keep.close();
 
+  // Android: Telegram injects TelegramWebviewProxy into every frame, the pocket's too. The launcher (top frame) uses it;
+  // the pocket must still postMessage to the launcher, so the frame opens, no quiet screen at 15 s, and the pocket's own
+  // proxy hears nothing.
+  for (const dark of [false, true]) {
+    const file = `launcher-android-gather-390-${dark ? 'dark' : 'light'}`;
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, locale: 'en-US', colorScheme: dark ? 'dark' : 'light' });
+    await serve(ctx);
+    await pocket(ctx);
+    await ctx.addCookies([{ name: 'kp_gthr2m', value: 'fake', domain: 'pocket.localhost', path: '/api/pocket/gthr2m', secure: true, sameSite: 'None' }]);
+    await ctx.addInitScript(() => {
+      window.__proxy = [];
+      window.TelegramWebviewProxy = { postEvent: (t, d) => window.__proxy.push([t, d]) };
+    });
+    const pg = await ctx.newPage();
+    await pg.clock.install();
+    const start = `k1${b64('pocket.localhost/gthr2m')}`;
+    await pg.goto(`https://kwant.si/tg/?tgWebAppStartParam=${start}${launch({ start, dark })}`);
+    const gf = await frameAt(pg, 'https://pocket.localhost/p/gthr2m');
+    if (!gf) {
+      problems.push(`${file}: no pocket frame`);
+      await ctx.close();
+      continue;
+    }
+    await gf.waitForSelector('[data-tg-send]', { timeout: 15000 }).catch(() => problems.push(`${file}: never showed [data-tg-send]`));
+    await pg.clock.fastForward(16000);
+    await pg.waitForTimeout(300);
+    const a = await pg.evaluate(() => ({ state: document.documentElement.getAttribute('data-state'), ready: window.__proxy.filter(([t]) => t === 'web_app_ready').length }));
+    const inner = await gf.evaluate(() => (window.__proxy ? window.__proxy.map(([t]) => t) : null));
+    if (a.state !== 'open') problems.push(`${file}: launcher state ${a.state} after 16 s`);
+    if (a.ready < 2) problems.push(`${file}: the pocket's ready never reached the proxy through the launcher (${a.ready})`);
+    if (!inner || inner.length) problems.push(`${file}: the pocket's own proxy heard ${JSON.stringify(inner)}`);
+    await gf.click('[data-tg-send]');
+    await pg.waitForTimeout(300);
+    const share = await pg.evaluate(() => window.__proxy.filter(([t]) => t === 'web_app_open_tg_link').length);
+    const inner2 = await gf.evaluate(() => window.__proxy.length);
+    if (share !== 1 || inner2) problems.push(`${file}: share went ${share} via launcher, ${inner2} via the pocket's proxy`);
+    await pg.screenshot({ path: path.join(out, `${file}.png`) });
+    shots++;
+    await ctx.close();
+  }
+
   // The opening state, held: the pocket doesn't answer. The launcher says ready itself on first paint; after 15 s (the
   // page clock, fast-forwarded) it shows the quiet "isn't answering" screen and keeps the frame; a late answer opens it.
   for (const dark of [false, true]) {
@@ -479,9 +533,34 @@ for (const [code, wait] of [['lobby', 'main'], ['wall-live', 'main'], ['made-she
     const file = `launcher-quiet-390-${dark ? 'dark' : 'light'}`;
     const q = await pg.evaluate(() => ({ state: document.documentElement.getAttribute('data-state'), text: document.querySelector('.st-quiet').innerText, vis: getComputedStyle(document.querySelector('.st-quiet')).display, role: document.querySelector('.st-quiet').getAttribute('role'), frames: document.querySelectorAll('iframe').length, sw: document.documentElement.scrollWidth, ready: window.__tg.filter(([t]) => t === 'web_app_ready').length }));
     if (q.state !== 'quiet' || q.vis !== 'flex' || q.role !== 'status' || q.frames !== 1 || q.sw > 390 || q.ready !== 1) problems.push(`${file}: ${JSON.stringify(q)}`);
-    if (q.text.replace(/\n+/g, '\n') !== 'This app isn’t answering right now.\nIts owner’s kwant may be asleep. Try again later.') problems.push(`${file}: copy ${JSON.stringify(q.text)}`);
+    if (q.text.replace(/\n+/g, '\n') !== 'This app isn’t answering.\nIts owner’s computer may be asleep or offline.\nTry again') problems.push(`${file}: copy ${JSON.stringify(q.text)}`);
+    // The pixel moon beside the creature, one quiet Try again; focus stays where it was (role=status announces it).
+    const look = await pg.evaluate(() => {
+      const m = document.querySelector('.sleepy .moon').getBoundingClientRect();
+      const b = document.getElementById('again');
+      const r = b.getBoundingClientRect();
+      const cs = getComputedStyle(b);
+      return { moon: [Math.round(m.width), getComputedStyle(document.querySelector('.sleepy .moon')).display], btn: [r.width, r.height, cs.borderTopWidth, cs.fontWeight], h1: document.querySelectorAll('.st-quiet h1').length, focus: document.activeElement === b, inside: r.right <= 390 && r.left >= 0 };
+    });
+    if (look.moon[0] !== 22 || look.moon[1] !== 'block' || look.btn[0] < 160 || look.btn[1] < 44 || look.btn[2] !== '1px' || look.btn[3] !== '600' || look.h1 !== 1 || look.focus || !look.inside) problems.push(`${file}: look ${JSON.stringify(look)}`);
     await pg.screenshot({ path: path.join(out, `${file}.png`) });
     shots++;
+    // Try again: back to Opening with a new frame element and a fresh 15 s; still nobody home, so quiet again.
+    await pg.evaluate(() => (document.querySelector('iframe').__old = true));
+    await pg.focus('#again');
+    await pg.keyboard.press('Enter');
+    const again = await pg.evaluate(() => ({ state: document.documentElement.getAttribute('data-state'), frames: document.querySelectorAll('iframe').length, fresh: !document.querySelector('iframe').__old, src: document.querySelector('iframe').src }));
+    if (again.state !== 'opening' || again.frames !== 1 || !again.fresh || !again.src.startsWith('https://pocket.localhost/p/k7xq2m')) problems.push(`launcher-again: ${JSON.stringify(again)}`);
+    // Opening fades in after 300 ms (CSS, real time); the page clock keeps running, so 0.6 s + 13.5 s is still under 15 s.
+    await pg.waitForTimeout(600);
+    const op = await pg.evaluate(() => getComputedStyle(document.querySelector('.st-opening')).opacity);
+    if (op !== '1') problems.push(`launcher-again: Opening not shown (${op})`);
+    await pg.screenshot({ path: path.join(out, `launcher-again-390-${dark ? 'dark' : 'light'}.png`) });
+    shots++;
+    await pg.clock.fastForward(13500);
+    if ((await pg.evaluate(() => document.documentElement.getAttribute('data-state'))) !== 'opening') problems.push('launcher-again: quiet before a fresh 15 s');
+    await pg.clock.fastForward(1600);
+    if ((await pg.evaluate(() => document.documentElement.getAttribute('data-state'))) !== 'quiet') problems.push('launcher-again: not quiet again after 15 s');
     // The pocket wakes up: its ready opens the frame and goes on to Telegram.
     release();
     try {
@@ -530,7 +609,7 @@ for (const [code, wait] of [['lobby', 'main'], ['wall-live', 'main'], ['made-she
       const want = name === 'empty' ? 'empty' : 'broken';
       const st = await pg.evaluate((w) => ({ url: location.href, state: document.documentElement.getAttribute('data-state'), tg: document.documentElement.getAttribute('data-tg'), text: document.querySelector(`.st-${w}`).innerText, vis: getComputedStyle(document.querySelector(`.st-${w}`)).display, frames: document.querySelectorAll('iframe').length, ev: window.__tg.map(([t]) => t), alert: window.__alert, sw: document.documentElement.scrollWidth, body: document.body.innerText }), want);
       if (!st.url.startsWith('https://kwant.si/tg/')) problems.push(`${file}: moved to ${st.url}`);
-      const copy = want === 'empty' ? 'Open a kwant app from a link someone shared with you.\nMake your own at kwant.si' : 'This link isn’t complete.\nAsk for a new one.';
+      const copy = want === 'empty' ? 'Nothing to open yet.\nTap a kwant link someone shared in a chat, and the app opens here.\nMake your own at kwant.si' : 'This link isn’t complete.\nAsk for a new one.';
       if (st.state !== want || st.vis === 'none' || st.text.replace(/\n+/g, '\n').trim() !== copy) problems.push(`${file}: calm page not shown ${JSON.stringify(st)}`);
       if (st.frames) problems.push(`${file}: framed something`);
       if (param && st.body.includes(param.slice(2, 12))) problems.push(`${file}: echoes the parameter`);
@@ -545,6 +624,12 @@ for (const [code, wait] of [['lobby', 'main'], ['wall-live', 'main'], ['made-she
         if (!(await a.evaluate((x) => x === document.activeElement))) problems.push(`${file}: link not keyboard reachable`);
         const box = await a.boundingBox();
         if (box.height < 44) problems.push(`${file}: link target ${box.height} px`);
+        if ((await pg.$$('.st-empty h1')).length !== 1) problems.push(`${file}: no h1`);
+        // Inside Telegram the link opens through Telegram (web_app_open_link) and the launcher stays put.
+        await pg.keyboard.press('Enter');
+        await pg.waitForTimeout(300);
+        const o = await pg.evaluate(() => ({ url: location.href, ev: window.__tg.filter(([t]) => t === 'web_app_open_link').map(([, d]) => d) }));
+        if (!o.url.startsWith('https://kwant.si/tg/') || o.ev.length !== 1 || o.ev[0].url !== 'https://kwant.si/') problems.push(`${file}: own link ${JSON.stringify(o)}`);
       }
       await pg.close();
     }

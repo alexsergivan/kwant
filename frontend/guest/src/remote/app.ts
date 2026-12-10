@@ -457,7 +457,7 @@ export class RemoteApp {
       return h('section', { class: 'rnow mid' }, h('h2', null, 'Paused'), h('p', { class: 'soft' }, `The timer stopped at ${clock(v.time?.remaining_ms ?? 0)}. Phones and the big screen say "Back in a moment".`));
     if (v.phase === 'lobby') {
       const n = v.players.filter((p) => !p.removed).length;
-      return h('section', { class: 'rnow' }, h('p', { class: 'meta' }, 'Lobby'), h('p', { class: 'qt' }, n ? `${plural(n, 'player is', 'players are')} in.` : 'Nobody has joined yet.'), h('p', { class: 'small' }, n ? 'Press Start when everyone is in. Late arrivals can still join.' : 'Players show up here as they scan the code. Start when everyone is in.'), this.env.tg ? this.env.tg.send(v.title ? `Play along: ${v.title}` : 'Play along in our quiz') : null);
+      return h('section', { class: 'rnow' }, h('p', { class: 'meta' }, 'Lobby'), h('p', { class: 'qt' }, n ? `${plural(n, 'player is', 'players are')} in.` : 'Nobody has joined yet.'), h('p', { class: 'small' }, n ? 'Press Start when everyone is in. Late arrivals can still join.' : 'Players show up here as they scan the code. Start when everyone is in.'), this.env.tg ? this.env.tg.send(`Play along in ${v.title || 'our quiz'}!`, { label: 'Invite friends', quiet: true }) : null);
     }
     const q = v.question;
     const meta = [v.round ? `Round ${v.round.number}` : null, q ? `question ${q.number} of ${q.of}` : null].filter(Boolean).join(' · ');

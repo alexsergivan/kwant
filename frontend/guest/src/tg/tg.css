@@ -61,14 +61,18 @@
 .tg-send-slot:empty, .tg-send-slot[hidden] { display: none; }
 .tg-send-slot { width: 100%; max-width: 560px; margin: 16px auto 0; padding: 0 16px; box-sizing: border-box; }
 .rnow .tg-send-slot, .sh-card .tg-send-slot { padding: 0; margin-top: 14px; }
-.tg-send {
+.tg-send-slot .tg-send {
   width: 100%; min-height: 52px; padding: 0 18px; border-radius: 16px;
   display: flex; align-items: center; justify-content: center; gap: 8px;
   background: var(--sky-600); border: 2px solid var(--sky-300); color: var(--kw-on-accent, white);
   font: inherit; font-size: 16px; font-weight: 700; line-height: 20px; cursor: pointer;
   transition: background-color 120ms var(--kw-ease, ease), transform 120ms var(--kw-ease, ease);
 }
-.tg-send:hover { background: var(--sky-500); }
-.tg-send:active { transform: translateY(1px); }
-.tg-send:focus-visible { outline: 3px solid var(--sky-300); outline-offset: 3px; }
-@media (prefers-reduced-motion: reduce) { .tg-send { transition: none; } .tg-send:active { transform: none; } }
+.tg-send-slot .tg-send:hover { background: var(--sky-500); }
+/* quiet: on a page whose own action is already the filled button, the invite looks like the page's ghost button
+   (guest.css .gbtn.ghost, "Change my answer"): transparent, the strong hairline, the page's ink. */
+.tg-send-slot .tg-send.quiet { background: transparent; border-color: var(--kw-hairline-strong); color: var(--zinc-100); }
+.tg-send-slot .tg-send.quiet:hover { background: color-mix(in srgb, var(--zinc-100) 6%, transparent); }
+.tg-send-slot .tg-send:active { transform: translateY(1px); }
+.tg-send-slot .tg-send:focus-visible { outline: 3px solid var(--sky-300); outline-offset: 3px; }
+@media (prefers-reduced-motion: reduce) { .tg-send-slot .tg-send { transition: none; } .tg-send-slot .tg-send:active { transform: none; } }

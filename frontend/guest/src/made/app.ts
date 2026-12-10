@@ -314,7 +314,7 @@ export class MadeApp {
 
   /** pocket-telegram: under a live phone or remote, inside Telegram: Send in Telegram for this app's own link. */
   private tgSend(v: MadeView): HTMLElement | null {
-    return this.surface !== 'screen' && this.env.tg ? this.env.tg.send(`Join in: ${v.title}`) : null;
+    return this.surface !== 'screen' && this.env.tg ? this.env.tg.send(`Join ${v.title}!`, { label: 'Invite friends', quiet: true }) : null;
   }
 
   private calm(title: string, lead: string, extra?: HTMLElement | null, soft?: string): HTMLElement {

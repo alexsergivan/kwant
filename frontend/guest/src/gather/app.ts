@@ -9,7 +9,7 @@ import { clock, day } from '../app';
 import { cap, PinInput, pinCopy, Problem } from '../santa/pin';
 import { Ballots, Store } from './ballot';
 import { gaIcon, tally } from './look';
-import { Answer, FOOD_LABELS, gatherFrom, GatherView, move, nth, Screen, screenOf, Slot, Votes, whoSees } from './view';
+import { Answer, Face, FOOD_LABELS, gatherFrom, GatherView, move, nth, Screen, screenOf, Slot, Votes, whoSees } from './view';
 
 const TOAST_MS = 4000;
 const INFO_MS = 10_000;
@@ -31,6 +31,12 @@ export type GatherEnv = Env & {
   /** tg-mini-app: set only when Telegram launched the page (tg/bridge.ts). */
   tg?: Tg;
 };
+
+/** pocket-telegram: the invite's first sentence for each of Gather's faces (Mira's design check, fix 4); the Sender adds TG_TAIL. */
+export function gatherInvite(face: Face, title?: string): string {
+  const t = title?.trim();
+  return face === 'vote' ? (t ? `Vote in ${t}!` : 'Cast your vote!') : face === 'signup' ? `Pick a slot${t ? ` in ${t}` : ''}!` : `Are you coming${t ? ` to ${t}` : ''}?`;
+}
 
 /** "Dec 4" (en-US), "4 Dec" (en-GB): a calendar day in UTC, in the phone's locale, like ../app.ts `day`. */
 export function shortDay(iso: string): string {
@@ -373,7 +379,7 @@ export class GatherApp {
     const scrollY = typeof window !== 'undefined' ? window.scrollY : 0;
     const face = this.view?.facts.face ?? 'rsvp';
     // pocket-telegram: once this guest has answered, inside Telegram they can ask friends with one tap.
-    const tgSend = ['in', 'waiting', 'moved', 'voted'].includes(scr) && this.env.tg ? this.env.tg.send(this.view?.title ? `Join in: ${this.view.title}` : 'Join in') : null;
+    const tgSend = ['in', 'waiting', 'moved', 'voted'].includes(scr) && this.env.tg ? this.env.tg.send(gatherInvite(face, this.view?.title), { label: 'Invite friends' }) : null;
     const page = h('main', { class: `g ga f-${face} s-${scr}`, 'data-screen': scr, 'data-face': face }, this.bar(scr), this.body(scr), tgSend, this.madeWith());
     this.root.replaceChildren(page);
     if (k) {

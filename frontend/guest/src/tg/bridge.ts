@@ -6,8 +6,9 @@
 // - launch params: `tgWebAppData`, `tgWebAppVersion`, `tgWebAppPlatform`, `tgWebAppThemeParams` in location.hash
 //   (`#a=1&b=2`, or `#path?a=1`), values URL-encoded with '+' for spaces; `tgWebAppStartParam` in the query, and
 //   `start_param` inside tgWebAppData. tgWebAppData is itself a query string whose `user` is JSON.
-// - sending: `window.TelegramWebviewProxy.postEvent(type, JSON.stringify(data))` in the apps, else
-//   `window.parent.postMessage(JSON.stringify({eventType, eventData}), origin)` in web.telegram.org's iframe. Telegram's
+// - sending: in any frame, `window.parent.postMessage(JSON.stringify({eventType, eventData}), origin)` (web.telegram.org's
+//   iframe, or the launcher's); only in the top frame `window.TelegramWebviewProxy.postEvent(type, JSON.stringify(data))`
+//   (Telegram's apps; Android injects the proxy into every frame, so a frame must not use it). Telegram's
 //   script posts to '*'; we name the origins: web.telegram.org, and kwant.si for the shared bot's launcher, which frames
 //   the pocket and relays (pocket-telegram spec, "UPDATE Dec 10 10:5x").
 // - receiving: the apps call `window.Telegram.WebView.receiveEvent(type, data)` (older ones
@@ -22,7 +23,7 @@
 // this tab's sessionStorage. The Telegram user id, username, photo and the raw tgWebAppData are never sent, stored or
 // logged: nothing here calls fetch, and nothing writes to the console.
 import './tg.css';
-import { TG_KEY, Tg, TgInfo } from './launch';
+import { TG_KEY, Tg, TgInfo, SendOpts } from './launch';
 
 export const TG_ORIGIN = 'https://web.telegram.org';
 /** pocket-telegram: kwant.si/tg/, @kwantAppsBot's Main Mini App, frames the pocket and relays to Telegram (site/tg/launch.js). */
@@ -224,13 +225,13 @@ export class Bridge {
     this.iframe = w.parent != null && w.parent !== w;
   }
 
-  /** One event to Telegram: the app's proxy, else the parent frame (web.telegram.org's, or the kwant.si/tg/ launcher's). */
+  /**
+   * One event to Telegram. In a frame (web.telegram.org's, or the kwant.si/tg/ launcher's) always the parent, never the
+   * proxy: Android WebView injects addJavascriptInterface objects such as TelegramWebviewProxy into every frame, so a
+   * pocket framed by the launcher would otherwise skip the launcher (it would never hear the pocket's ready, and the
+   * relay's allowlist would be bypassed). Only the top frame (a box's own bot in Telegram's apps) uses the proxy.
+   */
   post(type: string, data?: unknown): boolean {
-    const proxy = this.w.TelegramWebviewProxy;
-    if (proxy && typeof proxy.postEvent === 'function') {
-      proxy.postEvent(type, JSON.stringify(data ?? ''));
-      return true;
-    }
     if (this.iframe) {
       try {
         const msg = JSON.stringify({ eventType: type, eventData: data ?? '' });
@@ -239,6 +240,11 @@ export class Bridge {
       } catch {
         return false;
       }
+    }
+    const proxy = this.w.TelegramWebviewProxy;
+    if (proxy && typeof proxy.postEvent === 'function') {
+      proxy.postEvent(type, JSON.stringify(data ?? ''));
+      return true;
     }
     return false;
   }
@@ -293,6 +299,9 @@ export class Bridge {
 }
 
 /** Telegram's share picker for a link and a line of text. */
+/** Every Send in Telegram text ends with this one line (Mira's design check, item 4); the callers give the first sentence. Kept
+ * here, in the lazy Telegram chunk, so the phone's first load does not carry it. */
+export const TG_TAIL = 'It opens right in Telegram, no sign-up.';
 const sharePicker = (link: string, text: string): string => `/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent(text)}`;
 
 /**
@@ -330,7 +339,7 @@ export function linkFrom(info: unknown): string | undefined {
 export class Sender {
   private link: string | undefined;
   private known = false;
-  private waiting = new Set<{ slot: HTMLElement; text: string }>();
+  private waiting = new Set<{ slot: HTMLElement; text: string; opts: SendOpts }>();
   constructor(private doc: Document, private open: (p: string) => void, info?: TgInfo) {
     void info?.then(
       (j) => this.settle(linkFrom(j)),
@@ -340,27 +349,27 @@ export class Sender {
   private settle(link: string | undefined): void {
     this.link = link;
     this.known = true;
-    for (const w of this.waiting) if (w.slot.isConnected) this.fill(w.slot, w.text);
+    for (const w of this.waiting) if (w.slot.isConnected) this.fill(w.slot, w.text, w.opts);
     this.waiting.clear();
   }
-  private fill(slot: HTMLElement, text: string): void {
+  private fill(slot: HTMLElement, text: string, opts: SendOpts): void {
     const link = this.link;
     if (!link) return;
     const b = this.doc.createElement('button');
     b.type = 'button';
-    b.className = 'tg-send';
+    b.className = opts.quiet ? 'tg-send quiet' : 'tg-send';
     b.setAttribute('data-tg-send', '');
-    b.textContent = 'Send in Telegram';
-    b.addEventListener('click', () => this.open(sharePicker(link, text)));
+    b.textContent = opts.label || 'Send in Telegram';
+    b.addEventListener('click', () => this.open(sharePicker(link, `${text} ${TG_TAIL}`)));
     slot.replaceChildren(b);
     slot.hidden = false;
   }
-  send(text: string): HTMLElement {
+  send(text: string, opts: SendOpts = {}): HTMLElement {
     const slot = this.doc.createElement('div');
     slot.className = 'tg-send-slot';
     slot.hidden = true;
-    if (this.known) this.fill(slot, text);
-    else this.waiting.add({ slot, text });
+    if (this.known) this.fill(slot, text, opts);
+    else this.waiting.add({ slot, text, opts });
     return slot;
   }
 }
@@ -392,5 +401,5 @@ export function startTelegram(w: TgWindow, code: string, info?: TgInfo): Tg & { 
   b.post('web_app_expand');
   const open = (p: string) => b.open(p);
   const sender = new Sender(w.document, open, info);
-  return { routed: false, name: l.n, open, invite: sharePath, send: (t) => sender.send(t) };
+  return { routed: false, name: l.n, open, invite: sharePath, send: (t, o) => sender.send(t, o) };
 }

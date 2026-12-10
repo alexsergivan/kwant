@@ -216,7 +216,7 @@ export class SantaHost {
     }
     const nav = navigator as Navigator & { share?: (d: ShareData) => Promise<void> };
     // pocket-telegram: inside Telegram, Send in Telegram leads (the Santa card pattern) and the system share sheet steps aside.
-    const tgSend = this.env.tg ? this.env.tg.send(v.title ? `Join our Secret Santa: ${v.title}` : 'Join our Secret Santa') : null;
+    const tgSend = this.env.tg ? this.env.tg.send(`Join ${v.title || 'our Secret Santa'}!`) : null;
     const share = !this.env.tg && typeof nav.share === 'function' ? this.btn('Share invite', 'share', () => void nav.share!({ title: v.title, text: `Join "${v.title}", our Secret Santa`, url }).catch(() => undefined)) : null;
     const copy = this.btn('Copy invite link', 'copy', () => {
       const done = () => this.say('Invite link copied.');

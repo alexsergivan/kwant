@@ -675,7 +675,7 @@ export class SplitApp {
       this.body(scr),
       this.dock(scr),
       // pocket-telegram: on the trip, a member inside Telegram can bring the others in with one tap.
-      scr === 'trip' && this.env.tg ? this.env.tg.send(this.view?.title ? `Add your costs: ${this.view.title}` : 'Add your costs to our trip') : null,
+      scr === 'trip' && this.env.tg ? this.env.tg.send(`Add your costs to ${this.view?.title || 'our trip'}.`, { label: 'Invite friends', quiet: true }) : null,
       scr === 'form' ? null : this.madeWith(),
       this.toast ? h('div', { class: 'toast', role: 'status' }, this.toast) : null,
       sheet,

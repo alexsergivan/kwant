@@ -108,14 +108,17 @@ function downEvent(raw) {
   return m && typeof m === 'object' && typeof m.eventType === 'string' && DOWN.includes(m.eventType) ? { type: m.eventType, data: m.eventData ?? null } : null;
 }
 
-/** One event to Telegram: the app's proxy, else web.telegram.org's parent frame. */
+/** One event to Telegram: the app's proxy, else web.telegram.org's parent frame. True when it went somewhere. */
 export function post(w, type, data) {
   try {
     if (w.TelegramWebviewProxy && typeof w.TelegramWebviewProxy.postEvent === 'function') w.TelegramWebviewProxy.postEvent(type, JSON.stringify(data ?? ''));
     else if (w.external && typeof w.external.notify === 'function') w.external.notify(JSON.stringify({ eventType: type, eventData: data ?? '' }));
     else if (w.parent && w.parent !== w) w.parent.postMessage(JSON.stringify({ eventType: type, eventData: data ?? '' }), TG_ORIGIN);
+    else return false;
+    return true;
   } catch {
     // Outside Telegram: nothing to tell.
+    return false;
   }
 }
 
@@ -185,6 +188,9 @@ function hello(w, doc) {
  * QUIET_MS), open (the pocket answered: its frame shows), broken or empty. The words for every state are in
  * index.html, so Mira can change them in one place. Every state says ready on first paint; the frame state also passes
  * the pocket's own ready on (a duplicate is harmless). The frame stays through quiet, and a late answer still opens it.
+ * Try again (quiet) puts a new frame in place of the old one and goes back to opening with a fresh 15 s: setting the
+ * same src again would only be a fragment move (the URL has a hash), and a cross-origin error page can't be reloaded
+ * from outside. The relay reads the current frame, so the old window's messages no longer count.
  */
 export function start(w, doc) {
   const root = doc.documentElement;
@@ -192,20 +198,36 @@ export function start(w, doc) {
   const t = theme(w.location.hash);
   if (t) root.setAttribute('data-tg', t);
   root.setAttribute('data-state', s.kind === 'frame' ? 'opening' : s.kind);
+  if (s.kind === 'empty') {
+    // Inside Telegram the kwant.si link opens in the browser, not in this webview; outside, the href does it.
+    const own = doc.getElementById('own');
+    if (own) own.addEventListener('click', (e) => {
+      if (post(w, 'web_app_open_link', { url: own.href })) e.preventDefault();
+    });
+  }
   if (s.kind !== 'frame') {
     hello(w, doc);
     return;
   }
   doc.getElementById('host').textContent = s.host;
-  const f = doc.createElement('iframe');
-  f.className = 'frame';
-  f.title = 'kwant pocket app';
-  f.allow = 'clipboard-write';
-  f.referrerPolicy = 'no-referrer';
+  const make = () => {
+    const f = doc.createElement('iframe');
+    f.className = 'frame';
+    f.title = 'kwant pocket app';
+    f.allow = 'clipboard-write';
+    f.referrerPolicy = 'no-referrer';
+    f.src = s.src;
+    return f;
+  };
+  let f = make();
   let open = false;
-  const quiet = w.setTimeout(() => {
-    if (!open) root.setAttribute('data-state', 'quiet');
-  }, QUIET_MS);
+  let quiet = 0;
+  const wait = () => {
+    w.clearTimeout(quiet);
+    quiet = w.setTimeout(() => {
+      if (!open) root.setAttribute('data-state', 'quiet');
+    }, QUIET_MS);
+  };
   const answered = () => {
     if (open) return;
     open = true;
@@ -221,8 +243,17 @@ export function start(w, doc) {
   w.Telegram.WebView = w.Telegram.WebView || {};
   w.Telegram.WebView.receiveEvent = on;
   w.TelegramGameProxy = { receiveEvent: on };
-  f.src = s.src;
+  const again = doc.getElementById('again');
+  if (again) again.addEventListener('click', () => {
+    if (open) return;
+    const next = make();
+    f.replaceWith(next);
+    f = next;
+    root.setAttribute('data-state', 'opening');
+    wait();
+  });
   doc.body.appendChild(f);
+  wait();
   hello(w, doc);
 }
 

@@ -13,7 +13,11 @@
 <body>
 <!-- Every word the launcher shows is here (launch.js only picks the state), so Mira can change the copy in one place. -->
 <main class="launch">
-  <img class="char" src="/tg/kwant.svg" width="72" height="90" alt="">
+  <div class="sleepy">
+    <img class="char" src="/tg/kwant.svg" width="72" height="90" alt="">
+    <!-- The kit's pixel moon (mockup-kit/avatars.py IC["moon"]), only on the not-answering screen. Static on purpose. -->
+    <svg class="moon" viewBox="0 0 9 9" shape-rendering="crispEdges" fill="currentColor" aria-hidden="true" focusable="false"><rect x="3" y="0" width="4" height="1"/><rect x="2" y="1" width="2" height="1"/><rect x="1" y="2" width="2" height="1"/><rect x="1" y="3" width="2" height="1"/><rect x="1" y="4" width="2" height="1"/><rect x="1" y="5" width="2" height="1"/><rect x="2" y="6" width="2" height="1"/><rect x="7" y="6" width="1" height="1"/><rect x="3" y="7" width="5" height="1"/></svg>
+  </div>
   <div class="st st-opening" role="status">
     <h1>Opening the app…</h1>
     <p class="host" id="host"></p>
@@ -23,12 +27,14 @@
     <p>Ask for a new one.</p>
   </div>
   <div class="st st-quiet" role="status">
-    <h1>This app isn’t answering right now.</h1>
-    <p>Its owner’s kwant may be asleep. Try again later.</p>
+    <h1>This app isn’t answering.</h1>
+    <p>Its owner’s computer may be asleep or offline.</p>
+    <button type="button" class="lq" id="again">Try again</button>
   </div>
   <div class="st st-empty">
-    <p>Open a kwant app from a link someone shared with you.</p>
-    <p><a href="https://kwant.si/" target="_blank" rel="noopener noreferrer">Make your own at kwant.si</a></p>
+    <h1>Nothing to open yet.</h1>
+    <p>Tap a kwant link someone shared in a chat, and the app opens here.</p>
+    <p><a id="own" href="https://kwant.si/" target="_blank" rel="noopener noreferrer">Make your own at kwant.si</a></p>
   </div>
 </main>
 <noscript><p class="ns">This link opens a kwant pocket app inside Telegram.</p></noscript>

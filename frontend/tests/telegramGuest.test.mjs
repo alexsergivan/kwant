@@ -173,6 +173,24 @@ test('iframe: events go to the parent frame as {eventType, eventData}, named to 
   assert.deepEqual(JSON.parse(t.sent[0].data), { eventType: 'web_app_open_tg_link', eventData: { path_full: '/share/url?url=x' } });
 });
 
+test('iframe with a proxy (Telegram Android injects TelegramWebviewProxy into every frame): the parent hears it, the proxy nothing', () => {
+  const t = tgWin({ hash: launchHash(), proxy: true, iframe: true });
+  const r = m.startTelegram(t.w, 'k7xq2m');
+  assert.deepEqual(t.posted, [], 'a framed pocket never calls the proxy');
+  const up = t.sent.filter((s) => s.origin === 'https://kwant.si').map((s) => JSON.parse(s.data).eventType);
+  assert.deepEqual(up.slice(-2), ['web_app_ready', 'web_app_expand'], 'the launcher hears the ready');
+  r.open('/share/url?url=x');
+  assert.deepEqual(t.posted, []);
+  assert.deepEqual(JSON.parse(t.sent.at(-1).data), { eventType: 'web_app_open_tg_link', eventData: { path_full: '/share/url?url=x' } });
+});
+
+test('top frame with a proxy (a box\'s own bot in Telegram\'s apps): the proxy, and no postMessage', () => {
+  const t = tgWin({ hash: launchHash(), proxy: true, iframe: false });
+  m.startTelegram(t.w, 'k7xq2m');
+  assert.deepEqual(t.posted.map(([x]) => x).slice(-2), ['web_app_ready', 'web_app_expand']);
+  assert.deepEqual(t.sent, []);
+});
+
 test('iframe: theme_changed from the parent switches the scheme; another origin, another source or bad JSON is ignored', () => {
   const t = tgWin({ hash: launchHash(), proxy: false, iframe: true });
   m.startTelegram(t.w, 'k7xq2m');

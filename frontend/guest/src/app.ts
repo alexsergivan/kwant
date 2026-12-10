@@ -335,7 +335,7 @@ export class GuestApp {
       kids[0] = this.screen(v);
     }
     // pocket-telegram: seated and waiting in the lobby, a guest inside Telegram can bring friends with one tap.
-    const tgSend = scr === 'lobby' && v?.me && this.env.tg ? this.env.tg.send(v.title ? `Play along: ${v.title}` : 'Play along in our quiz') : null;
+    const tgSend = scr === 'lobby' && v?.me && this.env.tg ? this.env.tg.send(`Play along in ${v.title || 'our quiz'}!`, { label: 'Invite friends' }) : null;
     const page = h('main', { class: `g s-${scr}`, 'data-screen': scr }, this.bar(scr), ...kids, tgSend, this.madeWith(scr));
     this.root.replaceChildren(page);
     const focus = this.root.querySelector<HTMLElement>('[data-autofocus]');
