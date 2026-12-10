@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## Unreleased
 
 ### Added
-- A box can name its Telegram bot in a new setting, `pocket_telegram_bot` (off by default). While it's set, guest pages tell the page which bot opens them, and Telegram's web client may show them inside Telegram. Nothing else may frame them, and the owner app and bot-made apps keep their headers (tg-mini-app)
+- A box can name its Telegram bot in a new setting, `pocket_telegram_bot` (off by default). While it's set, guest pages tell the page which bot opens them, and Telegram's web client may show them inside Telegram. Over https, its guests' sign-in is kept there too. Nothing else may frame them, and the owner app and bot-made apps keep their headers (tg-mini-app)
 
 ### Changed
 - The Dev desk on the new cards: one quiet header line, tabs as one segmented control with plain counts, and one main button per card. A change in Building that waits on you is outlined and has one button, Open the approval. "Tested" on a merged change is the page's only shiny sticker (#1638)

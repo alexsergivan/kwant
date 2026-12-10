@@ -283,12 +283,18 @@ pub fn host_cookie(code: &str) -> String {
     format!("kph_{code}")
 }
 
-fn set_cookie(name: &str, value: &str, code: &str, headers: &HeaderMap) -> HeaderValue {
+/// tg-mini-app D1: while the box names a Telegram bot (`telegram`), a session cookie set over
+/// https is `SameSite=None; Secure; Partitioned`, so web.telegram.org's iframe keeps it (a browser
+/// drops a Lax cookie in a cross-site frame). The CSRF guard is [`gate`]'s `bad_origin` check on
+/// every write and socket, not SameSite. Setting off, or plain http: today's Lax cookie.
+fn set_cookie(name: &str, value: &str, code: &str, headers: &HeaderMap, telegram: bool) -> HeaderValue {
     let secure = headers.get("x-forwarded-proto").and_then(|v| v.to_str().ok()).is_some_and(|p| p.eq_ignore_ascii_case("https"));
-    let v = format!(
-        "{name}={value}; Path=/api/pocket/{code}; Max-Age={COOKIE_MAX_AGE}; HttpOnly; SameSite=Lax{}",
-        if secure { "; Secure" } else { "" }
-    );
+    let same_site = match (secure, telegram) {
+        (true, true) => "SameSite=None; Secure; Partitioned",
+        (true, false) => "SameSite=Lax; Secure",
+        (false, _) => "SameSite=Lax",
+    };
+    let v = format!("{name}={value}; Path=/api/pocket/{code}; Max-Age={COOKIE_MAX_AGE}; HttpOnly; {same_site}");
     HeaderValue::from_str(&v).unwrap_or_else(|_| HeaderValue::from_static(""))
 }
 
@@ -751,7 +757,7 @@ async fn join(
     };
     let s = pocket(&state, &code).await?;
     let body = super::view_json(&s, &Viewer::Guest(p.id), Utc::now());
-    Ok(signed_in(body, set_cookie(&guest_cookie(&code), &key, &code, &headers), StatusCode::CREATED))
+    Ok(signed_in(body, set_cookie(&guest_cookie(&code), &key, &code, &headers, super::telegram_bot(&state.db).await.is_some()), StatusCode::CREATED))
 }
 
 async fn rejoin(
@@ -767,7 +773,7 @@ async fn rejoin(
     let s = pocket(&state, &code).await?;
     let mut body = super::view_json(&s, &Viewer::Guest(p.id), Utc::now());
     body["notices"] = Value::Array(notices);
-    Ok(signed_in(body, set_cookie(&guest_cookie(&code), &key, &code, &headers), StatusCode::OK))
+    Ok(signed_in(body, set_cookie(&guest_cookie(&code), &key, &code, &headers, super::telegram_bot(&state.db).await.is_some()), StatusCode::OK))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -883,7 +889,7 @@ async fn host_signin(
     };
     let s = pocket(&state, &code).await?;
     let body = super::view_json(&s, &viewer, Utc::now());
-    Ok(signed_in(body, set_cookie(&host_cookie(&code), &cookie_value, &code, &headers), StatusCode::OK))
+    Ok(signed_in(body, set_cookie(&host_cookie(&code), &cookie_value, &code, &headers, super::telegram_bot(&state.db).await.is_some()), StatusCode::OK))
 }
 
 fn host_viewer(q: &StateQuery) -> Viewer {
