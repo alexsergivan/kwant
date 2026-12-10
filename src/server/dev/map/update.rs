@@ -27,8 +27,7 @@ use crate::server::dev::routes::{coded, guard, internal};
 use crate::server::AppState;
 use axum::extract::{Path as UrlPath, Query, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Response};
-use axum::Json;
+use axum::response::Response;
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{json, Value};
 
@@ -186,6 +185,19 @@ fn change_of(entry: &Value) -> Change {
     }
 }
 
+/// The folders a checked update may name: the repo's own and the ones the map's parts are
+/// already in (project-map-linked: a linked folder's parts stay until a drawing, even after the
+/// folder is removed). New parts always go to the repo's own folder, see [`normalize`].
+fn folders_of(parts: &[Part]) -> Vec<&str> {
+    let mut out = vec![MAIN_FOLDER];
+    for f in parts.iter().filter_map(|p| p.folder_id.as_deref()) {
+        if !out.contains(&f) {
+            out.push(f);
+        }
+    }
+    out
+}
+
 fn parts_edges(map: &Value) -> Option<(Vec<Part>, Vec<Edge>)> {
     Some((serde_json::from_value(map["parts"].clone()).ok()?, serde_json::from_value(map["edges"].clone()).unwrap_or_default()))
 }
@@ -224,7 +236,7 @@ pub async fn on_landed(state: &AppState, space_id: &str, repo_key: &str, card_id
             return none(change_id, by_bot_id);
         }
         let (new_parts, new_edges) = apply(&parts, &edges, &change);
-        if let Err(why) = check::check(&new_parts, &new_edges, &[MAIN_FOLDER]) {
+        if let Err(why) = check::check(&new_parts, &new_edges, &folders_of(&parts)) {
             let stale = json!({"kind": "update_failed", "change_id": change_id, "why": why}).to_string();
             match state.db.fail_project_map_update(space_id, repo_key, &stale, Utc::now()).await {
                 Ok(true) => notify(state, space_id, repo_key, "failed"),
@@ -337,14 +349,14 @@ pub async fn undo(State(state): State<AppState>, headers: HeaderMap, UrlPath((id
         let Some(i) = map["updates"].as_array().and_then(|u| u.iter().position(|e| e["id"] == uid.as_str())) else { return gone() };
         let entry = map["updates"][i].clone();
         if entry["undone"] == true {
-            return Json(draw::body(Some(&row))).into_response();
+            return draw::answer(&state, sp, key, StatusCode::OK).await;
         }
         let Some((parts, edges)) = parts_edges(&map) else { return gone() };
         let (new_parts, new_edges) = match revert(&parts, &edges, &change_of(&entry)) {
             Ok(r) => r,
             Err(why) => return coded(StatusCode::CONFLICT, "in_use", why),
         };
-        if let Err(why) = check::check(&new_parts, &new_edges, &[MAIN_FOLDER]) {
+        if let Err(why) = check::check(&new_parts, &new_edges, &folders_of(&new_parts)) {
             return coded(StatusCode::CONFLICT, "in_use", format!("The map can't go back to before this update: {why}"));
         }
         let at = now();
@@ -361,10 +373,8 @@ pub async fn undo(State(state): State<AppState>, headers: HeaderMap, UrlPath((id
         if let Some(card_id) = entry["card_id"].as_str() {
             mark_card(&state, sp, card_id, &uid, &at).await;
         }
-        return match state.db.project_map(sp, key).await {
-            Ok(r) => Json(draw::body(r.as_ref())).into_response(),
-            Err(e) => internal(e),
-        };
+        // The map as GET shows it, linked folders in (project-map-linked)
+        return draw::answer(&state, sp, key, StatusCode::OK).await;
     }
     coded(StatusCode::CONFLICT, "in_use", "The map kept changing; try again.")
 }
@@ -446,5 +456,22 @@ mod tests {
         let (parts, edges) = apply(&v.parts, &v.edges, &c);
         assert!(check::check(&parts, &edges, &[MAIN_FOLDER]).unwrap_err().contains("ghost"));
         assert!(normalize(&v.parts, &v.edges, &Proposal::default(), &[]).is_empty());
+    }
+
+    #[test]
+    fn a_map_with_a_linked_folders_part_still_takes_updates() {
+        let mut v = view();
+        let mut lib = part("engine", "inside", &["src/"], 0, 0);
+        lib.folder_id = Some("engine-core".into());
+        v.parts.push(lib);
+        let folders = folders_of(&v.parts);
+        assert_eq!(folders, [MAIN_FOLDER, "engine-core"]);
+        let c = normalize(&v.parts, &v.edges, &Proposal { added_parts: vec![part("notes", "inside", &["notes/"], 0, 0)], ..Default::default() }, &[]);
+        assert_eq!(c.added_parts[0].folder_id.as_deref(), Some(MAIN_FOLDER), "a new part goes to the repo's own folder");
+        let (parts, edges) = apply(&v.parts, &v.edges, &c);
+        check::check(&parts, &edges, &folders).unwrap();
+        assert!(check::check(&parts, &edges, &[MAIN_FOLDER]).unwrap_err().contains("engine-core"), "main's folder alone refuses it");
+        let (back_p, back_e) = revert(&parts, &edges, &c).unwrap();
+        check::check(&back_p, &back_e, &folders_of(&back_p)).unwrap();
     }
 }
