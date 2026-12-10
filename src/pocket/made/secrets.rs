@@ -337,24 +337,27 @@ pub fn spec_for_builder(spec: &Value) -> Value {
 
 /// Keys whose values come from a fixed list (a read rule, a field type, a block type...): they
 /// aren't the bot's own words, so a short secret inside one (`one` in `guest_one`) isn't a leak.
-const LIST_KEYS: &[&str] = &["format", "retention", "read", "write", "type", "match", "count", "tally", "order"];
+const LIST_KEYS: &[&str] = &["format", "retention", "read", "write", "type", "match", "count", "tally", "order", "currency"];
 const LIST_VALUES: &[&str] = &[
     "made/1", "after_end", "at_end", "after_date", "mine", "host", "everyone", "after_reveal", "guest_one", "guest_many", "server", "text",
     "int", "choice", "bool", "time", "row", "one_pick", "ranked", "live", "join", "shuffled", "form", "list", "board", "timer", "scores",
-    "turn", "reveal", "say",
+    "turn", "reveal", "say", "money", "people",
+    // pa12-money: a money field's currency (toolkit CURRENCIES)
+    "EUR", "USD", "GBP", "CHF", "PLN", "UAH", "CZK", "SEK", "NOK", "DKK", "HUF", "JPY", "CAD", "AUD",
 ];
 /// Maps whose keys the bot chooses (word, collection and field names): those keys are always
 /// scanned as names and their values never count as fixed-list values, whatever they are called.
 const NAMED_MAPS: &[&str] = &["words", "collections", "fields"];
-/// Field names the format requires (`answer` needs `text` and `q`).
-const FIELD_NAMES: &[&str] = &["text", "q"];
+/// Field names the format requires (`answer` needs `text` and `q`; pa12-money's `split` needs
+/// `amount`, `paid_by` and `split`, and may have `what`).
+const FIELD_NAMES: &[&str] = &["text", "q", "amount", "paid_by", "split", "what"];
 /// Keys `made/1` itself names (spec.rs, actions.rs, plan section 1's screens): not the bot's words
 /// either (`ten` in `retention`). The `text` and `q` fields are the names `answer` requires.
 const SPEC_KEYS: &[&str] = &[
     "format", "title", "retention", "reveal_at", "max_players", "collections", "secrets", "actions", "steps", "screens", "words", "read",
     "write", "max_per_guest", "fields", "type", "max", "min", "of", "answer", "vote", "draw", "timer", "turns", "reveal", "collection",
     "against", "match", "points", "count", "tally", "apart", "seconds", "order", "gate", "say", "open", "lock", "phone", "screen", "blocks",
-    "custom", "html", "js", "css", "text", "accept", "q",
+    "custom", "html", "js", "css", "text", "accept", "q", "split", "currency", "amount", "paid_by", "what",
 ];
 
 fn join(path: &str, key: &str) -> String {
