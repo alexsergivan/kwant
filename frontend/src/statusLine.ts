@@ -46,6 +46,16 @@ export function busyStatus(line: string): StatusLineValue {
   return { kind: 'working', detail: line };
 }
 
+/** Oleks, Dec 6: a list row whose bot is working says Working, like its chat header, even while a result waits for
+ *  review, a failure is unread or a finished item is unseen (ranks 2–4). Those stay in the Inbox and in the team
+ *  header's "N to review" (teamCounts reads the attention ranks, not this), so nothing is lost. An open ask (rank 1: a
+ *  question, an approval, a review that needs the person) still wins, because the bot really waits on them. Phone
+ *  Chats rows keep their line: their section heading says why. */
+export function listRowAttention<A extends { rank: number }>(att: A | undefined, liveLine: string | undefined): A | undefined {
+  if (!att || att.rank === 1 || !liveLine) return att;
+  return busyStatus(liveLine).kind === 'working' ? undefined : att;
+}
+
 export interface RowStatusInput {
   /** The row's busy line (an ask, an attention line, a browser step, a busy line), as Sidebar computes it. */
   busyLine?: string;
@@ -99,11 +109,37 @@ export function botStatusLine(status: RowStatusInput['status'] | undefined, opts
   return { kind: 'standing' };
 }
 
-/** A teammate's line on a team card, from its live mood (useKwantMoods) and its title. */
-export function moodStatus(mood: string | undefined, title?: string): StatusLineValue {
+/**
+ * A teammate's line on a team card, from its live mood (useKwantMoods) and its title. `detail` is that bot's own
+ * attention line (cardDetail): Stuck and Done then say why, in the sidebar row's words (same unprefix).
+ */
+export function moodStatus(mood: string | undefined, title?: string, detail?: string): StatusLineValue {
   if (mood === 'needs_you') return { kind: 'waiting' };
   if (mood === 'working' || mood === 'thinking') return { kind: 'working' };
-  if (mood === 'finished') return { kind: 'done' };
-  if (mood === 'failed') return { kind: 'stuck' };
+  const why = unprefix(detail);
+  if (mood === 'finished') return why ? { kind: 'done', detail: why } : { kind: 'done' };
+  if (mood === 'failed') return why ? { kind: 'stuck', detail: why } : { kind: 'stuck' };
   return { kind: 'standing', detail: title || undefined };
+}
+
+/** A bot's attention line for its team card: rank 2 (what broke) or rank 4 (what finished), as the sidebar row has it. */
+export interface CardLine {
+  rank: 2 | 4;
+  line: string;
+}
+
+/** team-card-says-why: the attention rows (chatsTab attentionRows) cut to what a team card can say, by bot id. */
+export function cardLines(rows: ReadonlyArray<{ kwant: { id: string }; rank: number; line?: string }> | undefined): Record<string, CardLine> | undefined {
+  if (!rows) return undefined;
+  const out: Record<string, CardLine> = {};
+  for (const r of rows) if ((r.rank === 2 || r.rank === 4) && r.line) out[r.kwant.id] = { rank: r.rank, line: r.line };
+  return out;
+}
+
+/** The card's detail only when it agrees with the card's word and ring: rank 2 for a failed mood, rank 4 for finished. */
+export function cardDetail(mood: string | undefined, att: CardLine | undefined): string | undefined {
+  if (!att) return undefined;
+  if (mood === 'failed' && att.rank === 2) return att.line;
+  if (mood === 'finished' && att.rank === 4) return att.line;
+  return undefined;
 }
