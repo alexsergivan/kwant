@@ -26,7 +26,7 @@ test('IR-2 chips row: area · sha chip · #pr (mono link) · Verified; a direct 
   const row = pr.slice(0, pr.indexOf('<h3'));
   assert.match(row, /class="dv-sha"/);
   assert.match(row, /aria-label="PR #289"[^>]*font-mono[^>]*>#289<\/a>/);
-  assert.match(row, />Verified</);
+  assert.match(row, />Tested</); // new-look-devdesk: the one holo reads Tested (direction.md:404)
   assert.equal([...row.matchAll(/kw-sticker/g)].length > 0, true);
   assert.doesNotMatch(row, /Direct push/);
   const direct = html(m.LandedCard, { card: landed(fx.LANDED_DIRECT) });

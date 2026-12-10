@@ -4,7 +4,10 @@
 // Fails on: frame attributes other than exactly sandbox="allow-scripts" allow="" referrerpolicy="no-referrer"; the strip
 // not outside and above the frame; a message that should be dropped getting through (5 KB, the 11th in a second, from
 // another window, `act` from the big screen, an ArrayBuffer inside an act); a sparse huge array stalling the page; a violation or a navigation not tearing the frame down; a field the app's script made (password, autofill, contenteditable, a fresh realm, a shadow root) not tearing it down (pa12 should-fix #8); a new version not
-// reloading it; a frame on the host remote; a CSP violation or page error on the page.
+// reloading it; a frame on the host remote; a CSP violation or page error on the page. made-frame-guards: an act from a
+// document the frame navigated to reaching the box; a version from before the hello not opening; no "Couldn't load the
+// app." panel (or no way back) when the document doesn't load; an imported app's frame named for a bot; a new viewer
+// keeping the old frame.
 // Usage: PW_CORE=<playwright-core/index.mjs> CHROMIUM=<chrome> node guest/e2e/made-frame.mjs <out dir>
 // Needs the built page in frontend/dist/pocket (npm run build:guest).
 import fs from 'node:fs';
@@ -24,9 +27,9 @@ let n = 0;
 const ok = (name, cond, detail = '') => (cond ? passed.push(name) : problems.push(`${name}${detail ? `: ${detail}` : ''}`));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function open(scene, { width = 390, height = 844, hash = '', pre = '' } = {}) {
+async function open(scene, { width = 390, height = 844, hash = '', pre = '', colorScheme = 'dark' } = {}) {
   const mobile = width < 800;
-  const ctx = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: mobile ? 2 : 1, isMobile: mobile, hasTouch: mobile, locale: 'en-US', timezoneId: 'Europe/Ljubljana', reducedMotion: 'reduce' });
+  const ctx = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: mobile ? 2 : 1, isMobile: mobile, hasTouch: mobile, locale: 'en-US', timezoneId: 'Europe/Ljubljana', reducedMotion: 'reduce', colorScheme });
   await ctx.addInitScript(() => {
     window.__violations = [];
     document.addEventListener('securitypolicyviolation', (e) => window.__violations.push(`${e.violatedDirective} ${e.blockedURI || ''}`.trim()));
@@ -239,7 +242,104 @@ try {
     await o.ctx.close();
   }
 
-  // 11. pa12 should-fix #8 (T8): the prelude's field guard. Typing into the app's own allowed input keeps the frame;
+  // 11. made-frame-guards FR1/FR4: the frame navigates itself to `?again`, and the new document's script acts as soon as
+  // it runs, before its load. The server refuses it (the navigation is cross-site, S1); with that switched off
+  // (`anySite`), the prelude's hello comes first, so the frame is gone before the act is heard.
+  for (const [scene, anySite] of [['custom-nav', false], ['custom-nav-old', false], ['custom-nav', true], ['custom-nav-old', true]]) {
+    const o = await open(scene);
+    const p = o.page;
+    const f = await appFrame(p);
+    fake.box(o.code).appLive.anySite = anySite;
+    const base = actions(o.code).length;
+    await f.evaluate(() => { location.href = `${location.pathname}?again`; });
+    await p.waitForSelector('[data-stopped]', { timeout: 5000 }).catch(() => {});
+    await sleep(400);
+    const through = actions(o.code).length - base;
+    const gone = (await p.$('iframe.mapp')) === null && (await p.$('[data-stopped]')) !== null;
+    if (!anySite) ok(`navigate (${scene}): the server refuses the frame's own navigation, nothing reaches the box`, through === 0 && gone, `${through} through`);
+    else if (scene === 'custom-nav') ok('navigate (hello guard alone): an act the navigated document sends before its load never reaches the box', through === 0 && gone, `${through} through`);
+    // Behind the server's rule, a version from before the hello keeps the old frame rule (torn down on the second load).
+    else ok('navigate (hello guard alone, version from before the hello): still torn down on the second load', gone, `${through} through`);
+    await clean(scene, o);
+    await o.ctx.close();
+  }
+
+  // 12. A version from before the hello opens and acts as it did.
+  {
+    const o = await open('custom-old');
+    const p = o.page;
+    const f = await appFrame(p);
+    const before = actions(o.code).length;
+    await f.evaluate(() => kwant.act('vote', { collection: 'picks', values: { pick: 's2' } }));
+    for (let i = 0; i < 40 && actions(o.code).length === before; i++) await sleep(25);
+    ok('old version: opens without a hello and its act reaches the box', actions(o.code).length - before === 1 && (await p.$('.mopening')) === null);
+    await sleep(8500);
+    ok('old version: never shows the load-failure panel', (await p.$('[data-failed]')) === null && (await p.$('iframe.mapp')) !== null);
+    await clean('custom-old', o);
+    await o.ctx.close();
+  }
+
+  // 13. FR9/WK6: the document doesn't load (the guest 404). After 8 s the panel; Try again builds the frame again.
+  for (const scheme of ['dark', 'light']) {
+    const o = await open('custom-broken', { colorScheme: scheme });
+    const p = o.page;
+    await p.waitForSelector('main[data-screen=failed] [data-failed]', { timeout: 12000 }).catch(() => {});
+    const panel = await p.evaluate(() => {
+      const el = document.querySelector('[data-failed]');
+      return { text: el?.textContent, role: el?.getAttribute('role'), frames: document.querySelectorAll('iframe.mapp').length, strip: !!document.querySelector('.mstrip'), sideways: document.documentElement.scrollWidth > innerWidth, opening: !!document.querySelector('.mopening') };
+    });
+    ok(`load failure (${scheme}): the panel in the frame's place, strip kept, no frame`, panel.text === "Couldn't load the app.Trying again in 2 s.Try now" && panel.role === 'alert' && panel.frames === 0 && panel.strip && !panel.sideways && !panel.opening, JSON.stringify(panel));
+    await p.screenshot({ path: path.join(out, `made-frame-failed-390-${scheme}.png`) });
+    if (scheme === 'dark') {
+      // After the third automatic try fails (2, 5, 15 s, each with its 8 s), kwant stops: a next step and Try again.
+      const last = "Couldn't load the app.Check your signal and try again. If it still won't open, tell the host.Try again";
+      await p.waitForFunction((t) => document.querySelector('[data-failed]')?.textContent === t, last, { timeout: 75000 }).catch(() => {});
+      const stopped = await p.evaluate(() => ({ text: document.querySelector('[data-failed]')?.textContent, sideways: document.documentElement.scrollWidth > innerWidth }));
+      ok('load failure: after the last automatic try, a next step and Try again', stopped.text === last && !stopped.sideways, JSON.stringify(stopped));
+      await p.screenshot({ path: path.join(out, 'made-frame-failed-390-stopped.png') });
+      await sleep(16000);
+      ok('load failure: no more automatic tries once stopped', fake.log.filter((l) => l.includes(`/p/${o.code}/app/`)).length <= 4, String(fake.log.filter((l) => l.includes(`/p/${o.code}/app/`)).length));
+    }
+    if (scheme === 'light') {
+      // The automatic try comes 2 s later (still broken: the next one says 5 s).
+      await p.waitForFunction(() => /Trying again in 5 s\./.test(document.querySelector('[data-failed]')?.textContent ?? ''), null, { timeout: 12000 }).catch(() => {});
+      ok('load failure: tries again by itself, then waits longer', /Trying again in 5 s\./.test((await p.$eval('[data-failed]', (e) => e.textContent).catch(() => '')) ?? ''));
+      // The box serves it again; Try now opens it at once.
+      fake.box(o.code).appLive.broken = false;
+      await p.getByRole('button', { name: 'Try now' }).focus();
+      await p.keyboard.press('Enter');
+      const f = await appFrame(p).catch((e) => e);
+      const st = await p.evaluate(() => ({ screen: document.querySelector('main')?.dataset.screen, failed: document.querySelector('[data-failed]')?.textContent ?? null, frames: [...document.querySelectorAll('iframe')].map((x) => x.src) }));
+      ok('load failure: Try now (keyboard) builds the frame and the app draws', !(f instanceof Error) && st.failed === null, `${f instanceof Error ? f.message : ''} ${JSON.stringify(st)} ${p.frames().map((x) => x.url()).join(' ')}`);
+    }
+    await clean(`broken ${scheme}`, o);
+    await o.ctx.close();
+  }
+
+  // 14. IM8 note 3: an imported app's frame is named for a file, not "the host's bot".
+  for (const [scene, want] of [['custom-file', 'Book swap: next read, from an app file'], ['custom', "Book swap: next read, made by Oleks's bot"]]) {
+    const o = await open(scene);
+    await appFrame(o.page);
+    const t = await o.page.$eval('iframe.mapp', (e) => e.getAttribute('title'));
+    ok(`title: ${scene}`, t === want, t);
+    await o.ctx.close();
+  }
+
+  // 15. FR8: another viewer on the same phone (the box's `me` changed) gets a fresh frame.
+  {
+    const o = await open('custom');
+    const p = o.page;
+    await appFrame(p);
+    const first = await p.$('iframe.mapp');
+    fake.push(o.code, (b) => (b.me = 'g2'));
+    await p.waitForFunction((el) => !el.isConnected, first, { timeout: 5000 }).catch(() => {});
+    ok('viewer: a new viewer gets a new frame', !(await first.evaluate((e) => e.isConnected).catch(() => false)) && (await p.$$eval('iframe.mapp', (l) => l.length)) === 1);
+    await appFrame(p);
+    await clean('viewer', o);
+    await o.ctx.close();
+  }
+
+  // 16. pa12 should-fix #8 (T8): the prelude's field guard. Typing into the app's own allowed input keeps the frame;
   // a field the lint would refuse in the html but the script made anyway is removed and the frame is dropped.
   {
     const o = await open('custom');
