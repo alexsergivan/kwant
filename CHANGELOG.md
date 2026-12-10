@@ -14,7 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 - Dictation on kwant's computer hears which language you speak from 4 seconds on. Before, speaking another language than your browser's gave a translation
-- Dictation on kwant's computer no longer makes up words in silence or background noise, and long dictations no longer lose sentences. If you installed it before, remove it and install it again to leave out the silence
+- Dictation on kwant's computer no longer makes up words in silence or background noise, and long dictations no longer lose sentences. If you installed it before, install it again to leave out the silence. With an older whisper-cli that has no VAD, dictation works as before
 - Linux app: dictation can use the microphone, for the kwant on this computer
 - Linux app: the AppImage plays sounds, and no longer prints GStreamer errors
 - Linux app: with an NVIDIA card on Wayland, the app no longer closes at start on a recent WebKitGTK ("Error 71")
