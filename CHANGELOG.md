@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A project map can also add a public git repo your project depends on: kwant copies it into a folder of its own without running anything from it, and links the copy like a local folder, so bots on Claude Code and Codex can read it. Removing it deletes only kwant's copy (server and API; the Map tab comes next) (#1598)
 
 ### Fixed
+- A criterion that needs a check's output is no longer counted as proven by the output of a check that failed, errored or is still waiting: only a passing check backs it
 - Linux app: dictation can use the microphone, for the kwant on this computer
 - Linux app: the AppImage plays sounds, and no longer prints GStreamer errors
 - Linux app: with an NVIDIA card on Wayland, the app no longer closes at start on a recent WebKitGTK ("Error 71")
