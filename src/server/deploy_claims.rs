@@ -203,8 +203,8 @@ mod tests {
             "`Deployed to production.` is what the script prints.",
             "```\nDeployed to production.\n```",
             // kwant's own lines
-            "_kwant: no deploy ran here, so this isn't confirmed live._",
-            "_kwant: the deploy here didn't work, so this isn't confirmed live._",
+            "_kwant: No deploy step worked in this reply, so it isn't confirmed live. Ask for a deploy if you want one._",
+            "_kwant: The deploy in this reply didn't work (see Details), so it isn't confirmed live._",
         ] {
             assert_eq!(claimed_deploy(reply), None, "{reply}");
         }

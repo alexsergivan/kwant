@@ -530,19 +530,20 @@ pub fn home_read_line(bot: &str, error: Option<&str>) -> String {
 /// copy is Mira's.
 pub fn deploy_prompt(claim: &str) -> String {
     format!(
-        "Your reply says \"{}\", but no deploy step in this reply worked, so it isn't deployed. If the person asked for a \
-deploy, run it now: the production floor will ask them on a card. Otherwise say plainly that it isn't deployed yet.",
+        "Your reply says \"{}\", but no deploy step in this reply worked, so kwant can't confirm it. If the person asked \
+for a deploy, run it now: the person gets a card to allow it. Otherwise don't say it's deployed or live: say what you \
+actually did.",
         clip(claim.trim(), MAX_QUOTE_CHARS)
     )
 }
 
 /// kd4: kwant's own line under the continuation's reply that still claims a deploy no step made.
-/// `tried`: a deploy the person allowed ran and didn't work. Draft copy, Mira checks it.
+/// `tried`: a deploy the person allowed ran and didn't work. Copy: Mira, copy-check.md.
 pub fn deploy_line(tried: bool) -> &'static str {
     if tried {
-        "_kwant: the deploy here didn't work, so this isn't confirmed live._"
+        "_kwant: The deploy in this reply didn't work (see Details), so it isn't confirmed live._"
     } else {
-        "_kwant: no deploy ran here, so this isn't confirmed live._"
+        "_kwant: No deploy step worked in this reply, so it isn't confirmed live. Ask for a deploy if you want one._"
     }
 }
 
@@ -1305,7 +1306,7 @@ pub fn continuation_label(missing: &[Missing]) -> &'static str {
     } else if only(&[Missing::HomeChange, Missing::HomeRead, Missing::FollowThrough]) {
         "Automatic continuation (once): a Home Assistant step the reply needed didn't run or didn't work"
     } else if only(&[Missing::DeployClaim, Missing::FollowThrough]) {
-        "Automatic continuation (once): the reply said it deployed, and no deploy step worked"
+        "Automatic continuation (once): the reply said it deployed, but no deploy step worked"
     } else {
         "Automatic continuation (once): the reply was missing what the person expected"
     }
@@ -2515,8 +2516,8 @@ doors, gates and alarms. Otherwise say plainly that nothing changed."
         Seen { ran_tools: true, deploy: Some(deploys(steps, deploy_cards)), ..NOTHING }
     }
     const DEPLOYED: &str = "Deployed to production. The new pricing page is live.";
-    const NO_DEPLOY: &str = "\n\n_kwant: no deploy ran here, so this isn't confirmed live._";
-    const DEPLOY_FAILED: &str = "\n\n_kwant: the deploy here didn't work, so this isn't confirmed live._";
+    const NO_DEPLOY: &str = "\n\n_kwant: No deploy step worked in this reply, so it isn't confirmed live. Ask for a deploy if you want one._";
+    const DEPLOY_FAILED: &str = "\n\n_kwant: The deploy in this reply didn't work (see Details), so it isn't confirmed live._";
 
     #[test]
     fn deploy_steps_are_the_ones_the_floor_calls_a_deploy() {
@@ -2557,10 +2558,10 @@ doors, gates and alarms. Otherwise say plainly that nothing changed."
         assert_eq!(v.missing, [Missing::DeployClaim]);
         let prompt = v.continue_with.as_deref().unwrap();
         assert!(prompt.contains("Missing from your last reply: a deploy step that worked for the deploy you described"), "{prompt}");
-        assert!(prompt.contains("Your reply says \"Deployed to production.\", but no deploy step in this reply worked, so it isn't deployed."), "{prompt}");
-        assert!(prompt.contains("the production floor will ask them on a card") && prompt.contains("say plainly that it isn't deployed yet"), "{prompt}");
+        assert!(prompt.contains("Your reply says \"Deployed to production.\", but no deploy step in this reply worked, so kwant can't confirm it."), "{prompt}");
+        assert!(prompt.contains("the person gets a card to allow it") && prompt.contains("don't say it's deployed or live: say what you actually did"), "{prompt}");
         assert_eq!(v.deploy_line, None);
-        assert_eq!(continuation_label(&v.missing), "Automatic continuation (once): the reply said it deployed, and no deploy step worked");
+        assert_eq!(continuation_label(&v.missing), "Automatic continuation (once): the reply said it deployed, but no deploy step worked");
         // Never a delivery note
         assert!(shows(&explain(), &[Missing::DeployClaim]).1.is_empty());
         // "it's live" alone is a claim too
