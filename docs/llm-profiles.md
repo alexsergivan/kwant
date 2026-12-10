@@ -72,8 +72,6 @@ tier: low is fast, medium is balanced, high is deep. In a team:
   task is rated by its whole prompt.
 - When the bot's model is pinned, or its account has no model of that tier, the effort alone says how hard the
   part is: low, medium or high.
-- The keywords for depth, refusals, greetings and go-aheads are in English, Italian and German. A long
-  message alone counts as deep from 120 words.
 
 Ollama's models have no tiers, as loading another one takes seconds. To use them anyway, name a model in
 `OLLAMA_MODEL_FAST` (low effort) or `OLLAMA_MODEL_DEEP` (high effort); the rest runs on `OLLAMA_MODEL`, else

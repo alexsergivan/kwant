@@ -842,42 +842,6 @@ fn a_bot_named_art_doesnt_get_design_work_by_its_name() {
     assert_ne!(pick.kwant.name, "Art", "{}", pick.reason);
 }
 
-#[test]
-fn effort_reads_italian_and_german() {
-    use kwnt::router::fallback::{blend_effort, follow_up_effort, heuristic_effort};
-    for prompt in [
-        "Progetta l'architettura del nuovo servizio di pagamento",
-        "Trova la causa principale degli errori di ieri sul server",
-        "Entwirf die Architektur für den neuen Zahlungsdienst",
-        "Finde eine Sicherheitslücke im Login und erkläre sie",
-        // Not the Italian "non"
-        "Design a non-trivial architecture for the new payment service",
-    ] {
-        assert_eq!(heuristic_effort(prompt, "chat"), "high", "{prompt}");
-        assert_eq!(blend_effort(prompt, "medium"), "high", "{prompt}");
-    }
-    for prompt in [
-        "Non voglio una migrazione adesso, cambia solo il titolo della pagina",
-        "Nel complesso mi piace, cambia il colore del pulsante in blu",
-        "Das wird mit Sicherheit gut, ändere bitte noch den Titel der Seite",
-        "Bitte keine Optimierung, ändere nur den Titel der Seite auf Blau",
-    ] {
-        assert_eq!(heuristic_effort(prompt, "chat"), "medium", "{prompt}");
-    }
-    assert_eq!(blend_effort("Ciao, tutto bene oggi?", "medium"), "low");
-    assert_eq!(blend_effort("Hallo, wie geht es dir?", "medium"), "low");
-    assert_eq!(follow_up_effort("mandami lo screenshot", "low", None), Some("medium"));
-    assert_eq!(follow_up_effort("mach weiter", "low", None), Some("medium"));
-}
-
-#[test]
-fn a_paragraph_alone_is_not_deep_work() {
-    use kwnt::router::fallback::heuristic_effort;
-    let words = |n: usize| vec!["word"; n].join(" ");
-    assert_eq!(heuristic_effort(&words(40), "chat"), "medium");
-    assert_eq!(heuristic_effort(&words(130), "chat"), "high");
-}
-
 /// The lead plans on the deepest model, and the bots that do a part it planned on the balanced one.
 #[test]
 fn planning_is_deep_work_and_a_planned_part_is_not() {

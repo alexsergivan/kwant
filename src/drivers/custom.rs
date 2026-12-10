@@ -3,7 +3,7 @@
 //! turn and a check use, and the check that says whether the server answers and which models it
 //! lists. Turns run on [`super::ApiDriver::for_custom`].
 
-use super::engines::{tier_from_size, EngineModel};
+use super::engines::{tier_from_name, EngineModel};
 use serde::Serialize;
 use std::time::Duration;
 
@@ -186,7 +186,7 @@ pub fn parse_models(body: &serde_json::Value, model: Option<&str>) -> Option<Vec
                 id: id.to_string(),
                 label,
                 default: model.is_some_and(|d| d.eq_ignore_ascii_case(id)),
-                tier: tier_from_size(id),
+                tier: tier_from_name(id),
             })
         })
         .take(MAX_MODELS)
