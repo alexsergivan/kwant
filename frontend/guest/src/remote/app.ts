@@ -4,6 +4,7 @@
 // allowed now (host.can); removing a player and ending the quiz ask first. Nothing here works out a score: every
 // number comes from the box. Plain TS + DOM; no inline style (the pocket CSP), text only through text nodes.
 import { Api, Env, Fail, Live, backoff } from '../api';
+import type { Tg } from '../tg/launch';
 import { Kid, add, fmt, h, quizmaster, svg } from '../dom';
 import { R_ICONS } from './icons';
 import { HostPlayer, Pending, RemoteView, nextStep, paused, remoteFrom } from './view';
@@ -12,6 +13,8 @@ export interface RemoteEnv extends Env {
   now: () => number;
   setInterval: (f: () => void, ms: number) => number;
   clearInterval: (id: number) => void;
+  /** tg-mini-app: set only when Telegram launched the page (tg/bridge.ts). */
+  tg?: Tg;
 }
 
 type Tab = 'game' | 'teams' | 'players';
@@ -454,7 +457,7 @@ export class RemoteApp {
       return h('section', { class: 'rnow mid' }, h('h2', null, 'Paused'), h('p', { class: 'soft' }, `The timer stopped at ${clock(v.time?.remaining_ms ?? 0)}. Phones and the big screen say "Back in a moment".`));
     if (v.phase === 'lobby') {
       const n = v.players.filter((p) => !p.removed).length;
-      return h('section', { class: 'rnow' }, h('p', { class: 'meta' }, 'Lobby'), h('p', { class: 'qt' }, n ? `${plural(n, 'player is', 'players are')} in.` : 'Nobody has joined yet.'), h('p', { class: 'small' }, n ? 'Press Start when everyone is in. Late arrivals can still join.' : 'Players show up here as they scan the code. Start when everyone is in.'));
+      return h('section', { class: 'rnow' }, h('p', { class: 'meta' }, 'Lobby'), h('p', { class: 'qt' }, n ? `${plural(n, 'player is', 'players are')} in.` : 'Nobody has joined yet.'), h('p', { class: 'small' }, n ? 'Press Start when everyone is in. Late arrivals can still join.' : 'Players show up here as they scan the code. Start when everyone is in.'), this.env.tg ? this.env.tg.send(v.title ? `Play along: ${v.title}` : 'Play along in our quiz') : null);
     }
     const q = v.question;
     const meta = [v.round ? `Round ${v.round.number}` : null, q ? `question ${q.number} of ${q.of}` : null].filter(Boolean).join(' · ');

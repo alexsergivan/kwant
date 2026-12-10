@@ -3,6 +3,7 @@
 // kits' screens are untouched. Plain DOM, no framework; text goes in as text only. The page only ever holds this
 // phone's own ticket: the box sends no one else's, and no name is ever drawn.
 import { Api, Env, Fail, Live } from '../api';
+import type { Tg } from '../tg/launch';
 import { clock } from '../app';
 import { h, Kid } from '../dom';
 import { Buzz, BuzzWin, useBuzz } from './buzz';
@@ -28,6 +29,8 @@ export type QueueEnv = Env & {
   still?: () => boolean;
   /** The window, for vibrate, audio and the wake lock (tests hand in their own). */
   buzz?: BuzzWin;
+  /** tg-mini-app: set only when Telegram launched the page (tg/bridge.ts). */
+  tg?: Tg;
 };
 
 type Shown = Phase | 'loading' | 'away' | 'missing';
@@ -60,6 +63,8 @@ export class QueueApp {
 
   constructor(root: HTMLElement, private env: QueueEnv, readonly code: string) {
     this.root = root;
+    // pocket-telegram: Telegram's first name, prefilled and still editable; nothing is sent until the guest joins.
+    if (env.tg?.name) this.name = env.tg.name;
     this.api = new Api<QueueView>(env, code, queueFrom);
     this.live = new Live<QueueView>(env, this.api, {
       view: (v) => this.show(v),

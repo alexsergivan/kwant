@@ -3,6 +3,7 @@
 // goes in as text only, photos as <img> from the box (or blob: thumbnails of the guest's own picks). Numbers shown come
 // from the server (limits) or count what this page itself holds: the rows it is sending and the tiles it draws.
 import { Api, Env, Fail, Live } from '../api';
+import type { Tg } from '../tg/launch';
 import { AVATARS, h, icon, Kid } from '../dom';
 import { day } from '../app';
 import { PinInput, pinCopy, Problem } from '../santa/pin';
@@ -21,6 +22,8 @@ export type WallEnv = Env & {
   XHR?: typeof XMLHttpRequest;
   /** URL.createObjectURL / revokeObjectURL, for thumbnails of the guest's own picks (img-src blob: in the CSP). */
   blobs?: { create: (b: Blob) => string; revoke: (u: string) => void };
+  /** tg-mini-app: set only when Telegram launched the page (tg/bridge.ts). */
+  tg?: Tg;
 };
 
 const poss = (name: string): string => `${name}'s`;
@@ -66,6 +69,8 @@ export class WallApp {
 
   constructor(root: HTMLElement, private env: WallEnv, readonly code: string) {
     this.root = root;
+    // pocket-telegram: Telegram's first name, prefilled and still editable; nothing is sent until the guest joins.
+    if (env.tg?.name) this.jd.name = env.tg.name;
     this.api = new Api<WallView>(env, code, wallFrom);
     this.live = new Live<WallView>(env, this.api, {
       view: (v) => this.show(v),
@@ -339,7 +344,9 @@ export class WallApp {
     const k = active?.getAttribute?.('data-k');
     const sel = k && active?.type === 'text' && typeof active?.selectionStart === 'number' ? [active.selectionStart, active.selectionEnd ?? active.selectionStart] : null;
     const scrollY = typeof window !== 'undefined' ? window.scrollY : 0;
-    const page = h('main', { class: `g wall s-${scr}`, 'data-screen': scr }, this.bar(scr), this.body(scr), this.madeWith());
+    // pocket-telegram: on the wall itself, a guest inside Telegram can bring friends with one tap.
+    const tgSend = scr === 'wall' && this.env.tg ? this.env.tg.send(this.view?.title ? `Add your photos: ${this.view.title}` : 'Add your photos to our wall') : null;
+    const page = h('main', { class: `g wall s-${scr}`, 'data-screen': scr }, this.bar(scr), this.body(scr), tgSend, this.madeWith());
     this.root.replaceChildren(page, this.said);
     if (k) {
       const el = this.root.querySelector<HTMLInputElement>(`[data-k="${k}"]`);

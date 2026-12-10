@@ -5,12 +5,19 @@
 // for the phone or the big screen (`view.app.custom`), that surface shows it in a sandboxed frame under kwant's strip
 // instead (frame.ts); the host remote never frames.
 import { Api, Env, Live, backoff } from '../api';
+import type { Tg } from '../tg/launch';
 import { creature, h } from '../dom';
 import { AppFrame, failedPanel, opening, phoneStrip, screenStrip, stoppedPanel, updatedLine } from './frame';
 import { drawBlocks, fitRows, newUi, stepBar, Ui } from './blocks';
 import { clock as clockText, madeFrom, MadeView, secondsLeft, Surface, who } from './view';
 
-export type MadeEnv = Env & { now: () => number; setInterval: (f: () => void, ms: number) => number; clearInterval: (id: number) => void };
+export type MadeEnv = Env & {
+  now: () => number;
+  setInterval: (f: () => void, ms: number) => number;
+  clearInterval: (id: number) => void;
+  /** tg-mini-app: set only when Telegram launched the page (tg/bridge.ts). */
+  tg?: Tg;
+};
 type Screen = 'loading' | 'join' | 'live' | 'away' | 'ended' | 'signed-out' | 'gone';
 
 const LABEL: Record<Surface, string> = { phone: 'Pocket app', screen: 'Big screen', remote: 'Host remote' };
@@ -71,6 +78,8 @@ export class MadeApp {
       gone: (status, error) => this.gone(status, error),
     });
     this.ui = newUi(() => this.render());
+    // pocket-telegram: Telegram's first name, prefilled and still editable; nothing is sent until the guest joins.
+    if (env.tg?.name && surface === 'phone') this.name = env.tg.name;
     this.main = h('main', { class: `g made m-${surface}`, 'data-surface': surface, 'aria-label': LABEL[surface] });
     root.replaceChildren(this.main);
     if (surface === 'screen') {
@@ -303,6 +312,11 @@ export class MadeApp {
     return h('header', { class: 'bar' }, creature('antenna', 'mface'), h('b', null, v?.title ?? LABEL[this.surface]), h('span', { class: 'sp' }), this.surface === 'phone' || !v?.title ? null : h('span', { class: 'muted' }, LABEL[this.surface]));
   }
 
+  /** pocket-telegram: under a live phone or remote, inside Telegram: Send in Telegram for this app's own link. */
+  private tgSend(v: MadeView): HTMLElement | null {
+    return this.surface !== 'screen' && this.env.tg ? this.env.tg.send(`Join in: ${v.title}`) : null;
+  }
+
   private calm(title: string, lead: string, extra?: HTMLElement | null, soft?: string): HTMLElement {
     return h('div', { class: 'body mid' }, creature('antenna', 'mface xl'), h('h2', null, title), h('p', { class: 'lead' }, lead), soft ? h('p', { class: 'lead msoft' }, soft) : null, extra ?? null);
   }
@@ -362,7 +376,7 @@ export class MadeApp {
         // On the big screen the say lines run full width above the cards, so the cards' grid can use every column.
         const says = blocks.filter((b) => b.dataset.block === 'say');
         body = h('div', { class: 'body mtv' }, ...says, h('div', { class: 'mblocks' }, ...blocks.filter((b) => b.dataset.block !== 'say')));
-      } else body = h('div', { class: 'body mblocks' }, this.surface === 'remote' ? stepBar(ctx) : null, ...blocks);
+      } else body = h('div', { class: 'body mblocks' }, this.surface === 'remote' ? stepBar(ctx) : null, ...blocks, this.tgSend(v!));
     }
     this.main.dataset.screen = this.screen;
     this.main.replaceChildren(this.bar(), body);

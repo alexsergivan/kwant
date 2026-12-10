@@ -23,7 +23,7 @@ import { serveApp } from './made-app.mjs';
 const DIST = fileURLToPath(new URL('../../dist/pocket/', import.meta.url));
 const TYPES = { '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2', '.html': 'text/html; charset=utf-8' };
 
-export function startFake({ port = 8731, dist = DIST, actionDelayMs = 400, boot = false } = {}) {
+export function startFake({ port = 8731, dist = DIST, actionDelayMs = 400, boot = false, telegram = null } = {}) {
   const boxes = new Map(); // code -> FakeBox (one per scenario code, like one pocket)
   const sockets = new Map(); // code -> Set<socket>
   const log = [];
@@ -140,6 +140,8 @@ export function startFake({ port = 8731, dist = DIST, actionDelayMs = 400, boot 
           res.writeHead(204, { 'Cache-Control': 'no-store' });
           return res.end();
         }
+        // pocket-telegram: Lin's /info.telegram {bot, link} (any kit), only when the test asks for it.
+        if (telegram && what === 'info' && r.status === 200 && r.body && typeof r.body === 'object') return send(res, 200, { ...r.body, telegram });
         send(res, r.status, r.body);
       };
       if (what === 'action') setTimeout(answer, actionDelayMs);

@@ -3,6 +3,7 @@
 // framework; text goes in as text only. Every amount shown is the server's, formatted with the trip's currency, except
 // the share preview while a cost is typed (design G6/G7, worked out the way the server will, never sent).
 import { Api, Env, Fail, Live } from '../api';
+import type { Tg } from '../tg/launch';
 import { AVATARS, h, Kid } from '../dom';
 import { CREATURE_NAMES } from '../art';
 import { clock } from '../app';
@@ -29,6 +30,8 @@ export type SplitEnv = Env & {
   clearInterval: (id: number) => void;
   /** localStorage when the browser allows it: the kept cost, the seen notices. */
   store?: Store | null;
+  /** tg-mini-app: set only when Telegram launched the page (tg/bridge.ts). */
+  tg?: Tg;
 };
 
 type Tab = 'costs' | 'balances' | 'settle';
@@ -95,6 +98,8 @@ export class SplitApp {
 
   constructor(root: HTMLElement, private env: SplitEnv, readonly code: string) {
     this.root = root;
+    // pocket-telegram: Telegram's first name, prefilled and still editable; nothing is sent until the guest joins.
+    if (env.tg?.name) this.jd.name = env.tg.name;
     this.api = new Api<SplitView>(env, code, splitFrom);
     this.outbox = new Outbox(env.store);
     this.live = new Live<SplitView>(env, this.api, {
@@ -669,6 +674,8 @@ export class SplitApp {
       scr === 'form' || scr === 'cost' ? null : this.bar(scr),
       this.body(scr),
       this.dock(scr),
+      // pocket-telegram: on the trip, a member inside Telegram can bring the others in with one tap.
+      scr === 'trip' && this.env.tg ? this.env.tg.send(this.view?.title ? `Add your costs: ${this.view.title}` : 'Add your costs to our trip') : null,
       scr === 'form' ? null : this.madeWith(),
       this.toast ? h('div', { class: 'toast', role: 'status' }, this.toast) : null,
       sheet,

@@ -68,11 +68,17 @@ async function main(): Promise<void> {
   // santa-gone-page: the pocket was deleted, expired or never existed. One static screen; nothing to ask or listen for.
   if (isGone(b)) return renderGone(root);
   // tg-mini-app: only when Telegram launched this page does its bridge chunk load (tg/bridge.ts); a start param for
-  // another Santa moves the tab there first. Outside Telegram `tg` stays undefined and nothing else changes.
+  // another pocket on this box (a code, or pocket-telegram's k1) moves the tab there first. Outside Telegram `tg` stays undefined and nothing else changes.
   let tg: Tg | undefined;
   if (tgLaunched(w)) {
     try {
-      const t = (await import('./tg/bridge')).startTelegram(w as never, code);
+      // pocket-telegram: the page's own Telegram invite link is on the public `info` (Lin: `telegram: {bot, link}`). Asked
+      // once here, only inside Telegram, in parallel with the app; the bridge fills Send in Telegram when it answers.
+      const info = w
+        .fetch(`/api/pocket/${encodeURIComponent(code)}/info`, { credentials: 'same-origin', cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null));
+      info.catch(() => undefined);
+      const t = (await import('./tg/bridge')).startTelegram(w as never, code, info);
       if (t.routed) return;
       tg = t;
     } catch {
@@ -99,29 +105,29 @@ async function main(): Promise<void> {
     app = tv;
   } else if (remote !== undefined && kitOf(b) === 'made') {
     // pa12 P2: a made pocket's remote draws the spec's blocks with the host's buttons (the boot names the kit; no extra fetch).
-    app = new (await import('./made/made')).MadeApp(root, env, code, 'remote', remote || undefined);
+    app = new (await import('./made/made')).MadeApp(root, { ...env, tg }, code, 'remote', remote || undefined);
   } else if (remote !== undefined && (await kit(b)) === 'santa') {
     // santa-public v2: a Secret Santa's host remote link is the organizer page, not the quiz remote.
     const { SantaHost } = await import('./santa-remote/remote');
-    app = new SantaHost(root, env, code, remote || undefined, 'token');
+    app = new SantaHost(root, { ...env, tg }, code, remote || undefined, 'token');
   } else if (remote !== undefined) {
     const { RemoteApp } = await import('./remote/remote');
-    app = new RemoteApp(root, env, code, remote || undefined);
+    app = new RemoteApp(root, { ...env, tg }, code, remote || undefined);
   } else {
     const k = await kit(b);
     if (k === 'santa' && host !== undefined) {
       const { SantaHost } = await import('./santa-remote/remote');
-      app = new SantaHost(root, env, code, host || undefined);
+      app = new SantaHost(root, { ...env, tg }, code, host || undefined);
     } else if (k === 'santa') {
       const { SantaApp } = await import('./santa/santa');
       app = new SantaApp(root, { ...env, store: store(), tg }, code);
     } else if (k === 'wall') {
       const { WallApp } = await import('./wall/wall');
       const blobs = { create: (f: Blob) => URL.createObjectURL(f), revoke: (u: string) => URL.revokeObjectURL(u) };
-      app = new WallApp(root, { ...env, XHR: w.XMLHttpRequest, blobs }, code);
+      app = new WallApp(root, { ...env, XHR: w.XMLHttpRequest, blobs, tg }, code);
     } else if (k === 'gather') {
       const { GatherApp } = await import('./gather/app');
-      app = new GatherApp(root, { ...env, store: store(), random: (b: Uint8Array) => w.crypto.getRandomValues(b) }, code);
+      app = new GatherApp(root, { ...env, store: store(), random: (b: Uint8Array) => w.crypto.getRandomValues(b), tg }, code);
     } else if (k === 'desk') {
       const { DeskApp } = await import('./desk/desk');
       app = new DeskApp(root, { ...env, store: store(), card: () => import('./desk/card'), tg }, code);
@@ -129,15 +135,15 @@ async function main(): Promise<void> {
       // pa11b: the Queue ticket's own chunk; the buzz panel reads this window (vibrate, sound, wake lock).
       const { QueueApp } = await import('./queue/queue');
       const still = w.matchMedia?.('(prefers-reduced-motion: reduce)');
-      app = new QueueApp(root, { ...env, still: () => !!still?.matches, buzz: w as never }, code);
+      app = new QueueApp(root, { ...env, still: () => !!still?.matches, buzz: w as never, tg }, code);
     } else if (k === 'split') {
       // Split costs: the trip's own chunk; the kept cost and the seen notices live in this phone's storage.
       const { SplitApp } = await import('./split/split');
-      app = new SplitApp(root, { ...env, store: store() }, code);
+      app = new SplitApp(root, { ...env, store: store(), tg }, code);
     } else if (k === 'made') {
       // pa12 P2: "Make your own" apps drawn from ready-made blocks; only a box with pocket_make on serves this kit.
-      app = new (await import('./made/made')).MadeApp(root, env, code, 'phone');
-    } else app = new GuestApp(root, env, code);
+      app = new (await import('./made/made')).MadeApp(root, { ...env, tg }, code, 'phone');
+    } else app = new GuestApp(root, { ...env, tg }, code);
   }
   void app.start(b);
   // A socket can die quietly while the phone sleeps or switches network: ask the box again on wake, online and restore.

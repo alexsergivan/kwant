@@ -1,0 +1,50 @@
+/* pocket-telegram: the kwant.si/tg/ launcher. Most visits only pass through (launch.js sends the tab to the pocket);
+   the card shows only when a link is off. Lantern tokens (frontend/src/styles/look.json), dark by default and light
+   when Telegram's theme is light. Mira's look replaces this when it lands. */
+@font-face { font-family: "Inter"; src: url("/assets/fonts/inter-var.woff2") format("woff2"); font-weight: 400 700; font-display: swap; }
+:root {
+  color-scheme: dark;
+  --kw-surface-rail: #0c0a1c;
+  --kw-surface-main: #13102a;
+  --kw-hairline-strong: rgb(255 255 255 / 0.14);
+  --kw-on-accent: #ffffff;
+  --ink: #f4f1ff;
+  --ink-soft: #b9b3d6;
+  --accent: #5c3fd0;
+  --accent-edge: #8a72ec;
+  --face: #ddd5ff;
+}
+:root[data-tg='light'] {
+  color-scheme: light;
+  --kw-surface-rail: #f3f1f9;
+  --kw-surface-main: #ffffff;
+  --kw-hairline-strong: rgb(30 24 64 / 0.16);
+  --ink: #0f0c24;
+  --ink-soft: #5f5886;
+  --accent: #5b44d4;
+  --accent-edge: #4a38bd;
+  --face: #3a2ca6;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; min-height: 100%; background: var(--kw-surface-rail); color: var(--ink); font: 16px/24px Inter, system-ui, sans-serif; }
+.tgl { min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; padding: 24px 16px; }
+.tgl-card { display: none; width: 100%; max-width: 420px; text-align: center; padding: 32px 24px 24px; border-radius: 24px; background: var(--kw-surface-main); border: 1px solid var(--kw-hairline-strong); }
+:root[data-state='broken'] .tgl-card { display: block; }
+:root[data-state='broken'] .tgl-wait { display: none; }
+.tgl-pix { width: 72px; height: 72px; margin: 0 auto 16px; display: block; }
+.tgl-pix .b { fill: var(--accent); }
+.tgl-pix .f { fill: var(--face); }
+h1 { margin: 0 0 8px; font-size: 22px; line-height: 28px; font-weight: 700; letter-spacing: -0.01em; }
+.tgl-card > p { margin: 0; color: var(--ink-soft); }
+.tgl-btn { margin-top: 24px; width: 100%; min-height: 52px; border-radius: 16px; border: 2px solid var(--accent-edge); background: var(--accent); color: var(--kw-on-accent); font: inherit; font-weight: 700; cursor: pointer; }
+.tgl-btn:focus-visible, .tgl-foot a:focus-visible { outline: 3px solid var(--accent-edge); outline-offset: 3px; }
+.tgl-foot { margin-top: 16px !important; font-size: 13px; line-height: 18px; }
+.tgl-foot a { color: var(--ink-soft); display: inline-block; padding: 12px 4px; }
+.tgl-wait { display: flex; gap: 8px; }
+.tgl-dot { width: 10px; height: 10px; border-radius: 3px; background: var(--accent-edge); animation: tgl-blink 900ms infinite ease-in-out; }
+.tgl-dot:nth-child(2) { animation-delay: 150ms; }
+.tgl-dot:nth-child(3) { animation-delay: 300ms; }
+@keyframes tgl-blink { 0%, 100% { opacity: 0.3; } 50% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .tgl-dot { animation: none; opacity: 0.7; } }
+.tgl-vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.tgl-ns { text-align: center; padding: 24px; }
