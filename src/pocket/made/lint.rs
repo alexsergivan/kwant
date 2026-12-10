@@ -1530,7 +1530,7 @@ fn has_on_assignment(js: &str) -> bool {
     false
 }
 
-const J3_ALLOWED_ACT_NAMES: &[&str] = &["put", "take_back", "answer", "vote", "split_add", "settle"];
+const J3_ALLOWED_ACT_NAMES: &[&str] = &["put", "take_back", "answer", "vote", "split_add", "settle", "undo_paid"];
 
 fn lint_js_kwant(r: &mut Report, surface: Surface, js: &str) {
     let mut from = 0;
