@@ -8,8 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
-### Fixed
-- Signing in once in a team's bot browser now answers every bot that asked for that site there: when you press Done on one sign-in, the other open sign-in asks for the same site in the same browser close too, each says "You signed in for <bot>", and their bots carry on. Asks an older version left open after such a sign-in close by themselves when kwant starts, so a stale "needs you" goes away (server and API) (#1901)
+### Added
+- A project map can link a local folder your project depends on, such as a library beside it. Only you can link one, and kwant refuses system, home and other spaces' folders. Bots on Claude Code and Codex can then read and search it, but can't change files there yet (server and API; the Map tab comes next) (#1590)
 
 ## [Mac 0.12.3] - 2026-12-09
 
