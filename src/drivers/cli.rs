@@ -3322,6 +3322,15 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             assert!(why.contains("didn't say which tools it had"), "{why}");
         }
 
+        /// review-runs-elsewhere: a no-tools claude that died with no output is a failed turn
+        /// (retried by its caller), not an engine that can't run with no tools.
+        #[tokio::test]
+        async fn no_tools_claude_that_dies_silently_is_a_failed_turn_not_a_refusal() {
+            let fake = Fake::new("claude", "exit 3");
+            let why = execution_error(fake.run(turn(true)).await);
+            assert!(why.contains("exited with status 3 and no output") && !why.contains("run with no tools"), "{why}");
+        }
+
         /// A fake codex: `mcp list --json` lists one user server; `exec` records its arguments,
         /// writes `reply` to its `-o` file and runs `body`.
         fn fake_codex(body: &str) -> Fake {
@@ -3422,10 +3431,14 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             assert!(!std::path::Path::new(&out_file).exists(), "{out_file}");
         }
 
-        /// grok's line listing the tools it offers, before the first model call.
+        /// grok's line listing the tools it offers, before the first model call. A no-tools turn
+        /// first asks `grok mcp list --json`: this grok has no MCP servers of the user's.
         fn grok_tools(tools: &str) -> String {
-            format!(r#"echo '{{"type":"available_commands","tools":{tools}}}'"#)
+            format!(r#"{GROK_NO_SERVERS}
+echo '{{"type":"available_commands","tools":{tools}}}'"#)
         }
+
+        const GROK_NO_SERVERS: &str = r#"if [ "$1" = mcp ]; then echo '[]'; exit 0; fi"#;
 
         const GROK_TEXT: &str = r#"echo '{"type":"text","data":"The card."}'"#;
 
@@ -3443,6 +3456,41 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             assert!(argv.iter().any(|a| a == "--disable-web-search"), "{argv:?}");
             assert!(!argv.iter().any(|a| a == "--allow" || a == "--tools"), "{argv:?}");
             assert_eq!(argv.iter().filter(|a| *a == "--disallowed-tools").count(), 1, "{argv:?}");
+        }
+
+        /// review-runs-elsewhere A1 (Oleks's Mac, Dec 7): a grok reviewer whose own grok has an MCP
+        /// server of the user's offered that server's tools, so every card turn was stopped. A
+        /// no-tools turn lists the servers grok would load (same home, env and folder) and
+        /// switches each one off in the temp home's config; a turn with tools never lists them.
+        #[tokio::test]
+        async fn no_tools_grok_switches_off_the_users_own_mcp_servers() {
+            let list = r#"if [ "$1" = mcp ]; then printf '%s\0' "$@" > {dir}/listed; echo "$GROK_HOME" > {dir}/list_home; echo '[{"name":"honeycomb","scope":"user","enabled":true,"command":"hc","args":[]}]'; exit 0; fi"#;
+            let tools = r#"if grep -q 'disabled_mcp_servers' "$GROK_HOME/config.toml" && grep -q '"honeycomb"' "$GROK_HOME/config.toml"; then echo '{"type":"available_commands","tools":[]}'; else echo '{"type":"available_commands","tools":["honeycomb__query"]}'; fi"#;
+            let env = r#"echo "$GROK_MANAGED_MCP_GATEWAY_TOOLS_ENABLED" > {dir}/gateway_tools"#;
+            let fake = Fake::new("grok", &format!("{list}\n{RECORD}\n{env}\n{tools}\n{GROK_TEXT}"));
+            let out = fake.run(turn(true)).await.expect("the turn runs with the user's server switched off");
+            assert_eq!(out.text.trim(), "The card.");
+            let listed = std::fs::read_to_string(fake.path("listed")).expect("grok mcp list ran");
+            assert_eq!(listed.split('\0').filter(|a| !a.is_empty()).collect::<Vec<_>>(), ["mcp", "list", "--json"]);
+            // Listed with kwnt's own private home, never the user's
+            let home = std::fs::read_to_string(fake.path("list_home")).unwrap();
+            assert!(home.contains("kwnt-grok-"), "{home}");
+            // grok.com's managed connectors are switched off as well
+            assert_eq!(std::fs::read_to_string(fake.path("gateway_tools")).unwrap().trim(), "0");
+
+            let fake = Fake::new("grok", &format!("{list}\n{RECORD}\n{}\n{GROK_TEXT}", r#"echo '{"type":"available_commands","tools":["run_terminal_cmd"]}'"#));
+            fake.run(turn(false)).await.expect("a turn with tools runs");
+            assert!(!fake.path("listed").exists(), "a turn with tools never lists the servers");
+        }
+
+        /// A grok whose `mcp list` fails still runs the turn: the stream guard stops it if it
+        /// offers a tool, as before.
+        #[tokio::test]
+        async fn no_tools_grok_runs_when_its_servers_cant_be_listed() {
+            let list = r#"if [ "$1" = mcp ]; then echo 'boom' >&2; exit 2; fi"#;
+            let fake = Fake::new("grok", &format!("{list}\n{RECORD}\n{}\n{GROK_TEXT}", r#"echo '{"type":"available_commands","tools":[]}'"#));
+            let out = fake.run(turn(true)).await.expect("runs");
+            assert_eq!(out.text.trim(), "The card.");
         }
 
         #[tokio::test]
