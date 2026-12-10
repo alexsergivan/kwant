@@ -12,7 +12,7 @@
 //! card's writer), asked through [`prompt`] and read leniently by [`parse_proposal`]: a map block
 //! that doesn't parse is dropped, it never fails the card.
 
-use super::{path_holds, Edge, Part, EDGE_KINDS};
+use super::{path_holds, Edge, Part, EDGE_KINDS, MAIN_FOLDER};
 use crate::db::dev_mode::DevCardRow;
 use crate::server::dev::facts::DevFacts;
 use crate::server::dev::generate::fence_safe;
@@ -79,10 +79,11 @@ pub fn change_id(facts: &DevFacts) -> String {
 }
 
 /// The inside part repo file `file` sits in: the part whose matching path is longest (the
-/// first on a tie). Outside parts hold no files.
+/// first on a tie). Outside parts hold no files, and neither do parts in a linked folder
+/// (project-map-linked): their paths are in that folder, not in the repo a card is about.
 pub fn part_of<'a>(parts: &'a [Part], file: &str) -> Option<&'a str> {
     let mut best: Option<(&str, usize)> = None;
-    for p in parts.iter().filter(|p| p.place == "inside") {
+    for p in parts.iter().filter(|p| p.place == "inside" && p.folder_id.as_deref().unwrap_or(MAIN_FOLDER) == MAIN_FOLDER) {
         for path in &p.paths {
             if path_holds(path, file) {
                 let len = path.trim_start_matches("./").len();
@@ -348,6 +349,14 @@ pub(crate) mod tests {
         assert_eq!(part_of(&v.parts, "risk/caps.py"), Some("risk"));
         assert_eq!(part_of(&v.parts, "risk/stops/live.py"), Some("stops"), "the longer path wins");
         assert_eq!(part_of(&v.parts, "README.md"), None);
+        // project-map-linked: a part in a linked folder never holds the repo's own files
+        let mut linked = v.parts.clone();
+        let mut lib = part("risk_lib", "inside", &["risk/stops/"], 0, 1);
+        lib.folder_id = Some("engine-core".into());
+        linked.push(lib);
+        assert_eq!(part_of(&linked, "risk/stops/live.py"), Some("stops"), "the linked part's longer path doesn't win");
+        linked.retain(|p| p.id != "stops" && p.id != "risk");
+        assert_eq!(part_of(&linked, "risk/stops/live.py"), None);
         // A placeholder or no map: no view, so no touched
         assert!(MapView::from_stored(Some(r#"{"drawn":null,"parts":[]}"#)).is_none());
         assert!(MapView::from_stored(None).is_none());
