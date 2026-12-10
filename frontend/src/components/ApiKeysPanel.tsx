@@ -24,7 +24,7 @@ const FIELDS: { key: Exclude<keyof Keys, 'ollama_url'>; label: string; placehold
 ];
 
 const input =
-  'w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-zinc-100 placeholder-zinc-600 focus:border-sky-500 focus:outline-none transition-colors';
+  'w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-meta text-zinc-100 placeholder-zinc-600 focus:border-sky-500 focus:outline-none transition-colors';
 
 export const ApiKeysPanel: React.FC<{ onSaved?: () => void; defaultOpen?: boolean }> = ({ onSaved, defaultOpen = false }) => {
   const [open, setOpen] = useState(defaultOpen);
@@ -99,8 +99,8 @@ export const ApiKeysPanel: React.FC<{ onSaved?: () => void; defaultOpen?: boolea
       >
         <Key size={14} className="text-sky-400" aria-hidden="true" />
         <span className="flex-1">
-          <span className="block text-xs font-medium text-zinc-200">API keys and Ollama</span>
-          <span className="block text-[11px] text-zinc-500">
+          <span className="block text-meta font-medium text-zinc-200">API keys and Ollama</span>
+          <span className="block text-meta text-zinc-500">
             Optional, shared by every space. {count ? `${count} saved. ` : ''}Not needed when you’re signed in to Claude, Codex or another AI on this computer.
           </span>
         </span>
@@ -108,25 +108,25 @@ export const ApiKeysPanel: React.FC<{ onSaved?: () => void; defaultOpen?: boolea
       </button>
 
       <form id="space-api-keys" hidden={!open} onSubmit={save} {...editorProps(JSON.stringify(keys) !== JSON.stringify(loaded))} className="space-y-3 px-3 pb-3">
-        <p className="text-[11px] text-zinc-500">
+        <p className="text-meta text-zinc-500">
           One key per provider for the API-key engines. To keep several keys for one provider, add them as accounts above.
         </p>
         {loadError ? (
-          <p role="alert" className="flex items-center gap-2 text-xs text-rose-300">
+          <p role="alert" className="flex items-center gap-2 text-meta text-bad">
             <AlertTriangle size={13} /> {loadError}
-            <button type="button" onClick={load} className="underline hover:text-rose-100">
+            <button type="button" onClick={load} className="underline hover:text-bad">
               Try again
             </button>
           </p>
         ) : !keys ? (
-          <p className="flex items-center gap-2 text-xs text-zinc-400">
+          <p className="flex items-center gap-2 text-meta text-zinc-400">
             <Loader2 size={13} className="animate-spin motion-reduce:animate-none" /> Loading…
           </p>
         ) : (
           <>
             {FIELDS.map((f) => (
               <div key={f.key}>
-                <label htmlFor={`key-${f.key}`} className="block text-xs font-medium text-zinc-400 mb-1">
+                <label htmlFor={`key-${f.key}`} className="block text-meta font-medium text-zinc-400 mb-1">
                   {f.label}
                 </label>
                 <input
@@ -141,24 +141,24 @@ export const ApiKeysPanel: React.FC<{ onSaved?: () => void; defaultOpen?: boolea
               </div>
             ))}
             <div>
-              <label htmlFor="key-ollama" className="mb-1 flex items-center gap-1.5 text-xs font-medium text-zinc-400">
+              <label htmlFor="key-ollama" className="mb-1 flex items-center gap-1.5 text-meta font-medium text-zinc-400">
                 <Globe size={13} className="text-zinc-500" />
                 <span>Ollama Base URL</span>
               </label>
               <input id="key-ollama" type="text" value={keys.ollama_url} onChange={(e) => setKeys({ ...keys, ollama_url: e.target.value })} placeholder={DEFAULT_OLLAMA} className={input} />
             </div>
             {saveError && (
-              <p role="alert" className="flex items-center gap-2 rounded-lg border border-rose-500/20 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+              <p role="alert" className="flex items-center gap-2 rounded-lg border border-bad/20 bg-bad/10 px-3 py-2 text-meta text-bad">
                 <AlertTriangle size={13} /> {saveError}
               </p>
             )}
             <div className="flex items-center justify-end gap-2">
               {saved && (
-                <span role="status" className="flex items-center gap-1 text-xs text-ok">
+                <span role="status" className="flex items-center gap-1 text-meta text-ok">
                   <Check size={13} /> Saved for every space
                 </span>
               )}
-              <button type="submit" disabled={saving} className="px-4 py-2 rounded-lg text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 transition-colors disabled:opacity-50">
+              <button type="submit" disabled={saving} className="px-4 py-2 rounded-lg text-meta font-medium text-white bg-sky-600 hover:bg-sky-700 transition-colors disabled:opacity-50">
                 {saving ? 'Saving…' : 'Save keys'}
               </button>
             </div>

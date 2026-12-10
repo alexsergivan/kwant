@@ -157,7 +157,7 @@ test('a valid comparison replaces table #0 and shows the reply’s own cells', a
   // Wide view keeps the markdown table's classes, so the swap from the streamed table moves nothing.
   const wrap = block.querySelector('.overflow-x-auto');
   assert.equal(wrap.className, 'overflow-x-auto rounded-xl border border-zinc-700/60 bg-zinc-900/60 shadow-[var(--kws-shadow)]');
-  assert.equal(wrap.querySelector('table').className, 'w-full text-left border-collapse text-xs font-sans');
+  assert.equal(wrap.querySelector('table').className, 'w-full text-left border-collapse text-meta font-sans');
 });
 
 test('the highlighted row carries one “Pick in this reply” label per view', async () => {
@@ -365,7 +365,7 @@ test('pros and cons columns: tinted headers, and short lists in the stacked card
   const v = await mount(h(m.MarkdownRenderer, { content: reply, results, messageId: 'mc' }));
   assert.ok(v.host.querySelector('[data-smart-result="comparison"]'), 'the fixture renders');
   assert.match(header(v.host, 'Pros').querySelector('button').className, /text-ok/);
-  assert.match(header(v.host, 'Cons').querySelector('button').className, /text-rose-300/);
+  assert.match(header(v.host, 'Cons').querySelector('button').className, /text-bad/);
   const card = v.host.querySelectorAll('[data-smart-result="comparison"] > div.sm\\:hidden > ul > li')[1];
   const [pros, cons] = [...card.querySelectorAll('dd')].slice(-2);
   assert.deepEqual([...pros.querySelectorAll('ul li')].map((li) => li.textContent), ['Preview builds', 'EU region', 'chat support']);

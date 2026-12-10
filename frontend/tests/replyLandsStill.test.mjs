@@ -49,7 +49,7 @@ test('after a fenced code block, a table or a quote the cursor keeps its own lin
     assert.ok(out.endsWith(`${CURSOR}</div>`), `own line after:\n${md}\n${out}`);
   }
   // An empty reply still shows the cursor.
-  assert.equal(live(''), `<div class="markdown-content text-sm leading-relaxed text-zinc-200 ">${CURSOR}</div>`);
+  assert.equal(live(''), `<div class="markdown-content [&amp;_:is(p,li,h1,h2,h3,h4,th,td,blockquote)]:[unicode-bidi:plaintext] text-ui leading-relaxed text-zinc-200 ">${CURSOR}</div>`);
 });
 
 test('no cursor in a finished message or a finished block', () => {
@@ -68,12 +68,12 @@ test('the live row and the finished row share one geometry', () => {
   // One avatar size, one bubble padding: both rows read the same constants.
   assert.match(chat, /const REPLY_AVATAR = 36;/);
   assert.match(chat, /const REPLY_AVATAR_PHONE = 20;/);
-  assert.match(chat, /const REPLY_BUBBLE = 'px-3\.5 py-3 sm:p-5 rounded-2xl text-sm leading-relaxed shadow-sm w-full';/);
+  assert.match(chat, /const REPLY_BUBBLE = 'px-3\.5 py-3 sm:p-5 rounded-2xl text-ui leading-relaxed shadow-sm w-full';/);
   const liveRow = chat.slice(chat.indexOf('data-live-row=""'), chat.indexOf('data-live-bubble-body=""') + 30);
   assert.match(liveRow, /<span className="hidden sm:contents">\s+<ModernAvatar role=\{liveName\} name=\{liveName\} size=\{REPLY_AVATAR\} \/>/);
   assert.match(liveRow, /<span className="sm:hidden shrink-0 inline-flex">\s+<ModernAvatar role=\{liveName\} name=\{liveName\} size=\{REPLY_AVATAR_PHONE\} \/>/);
   // bubble-not-alert: the live reply is plain text with the bot's creature thread, like the landed one.
-  assert.match(chat, /const REPLY_PLAIN = 'kw-reply-plain text-sm leading-relaxed text-zinc-200 w-full';/);
+  assert.match(chat, /const REPLY_PLAIN = 'kw-reply-plain text-ui leading-relaxed text-zinc-200 w-full';/);
   assert.match(chat, /className=\{`\$\{REPLY_PLAIN\} min-h-\[3\.5rem\] kw-live-in`\} style=\{liveThread\} data-live-bubble-body=""/);
   // 36d: while the bot works the scene is the reply; same plain body and thread.
   assert.match(chat, /className=\{`\$\{REPLY_PLAIN\} kw-live-in`\} style=\{liveThread\} data-live-bubble-body="" data-reply-scene=""/);

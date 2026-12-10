@@ -59,7 +59,7 @@ export const GoalsNeedYou: React.FC<{
   if (goals.length === 0) return null;
   return (
     <section aria-labelledby="needs-goals-h" data-needs-goals data-needs-you>
-      <h3 id="needs-goals-h" className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+      <h3 id="needs-goals-h" className="mb-2 flex items-center gap-1.5 text-meta font-semibold text-zinc-500">
         <Target size={12} aria-hidden="true" />
         Needs you
       </h3>
@@ -72,7 +72,7 @@ export const GoalsNeedYou: React.FC<{
               type="button"
               data-needs-goal={g.id}
               onClick={() => onOpen(g.id)}
-              className="flex min-h-11 w-full items-center gap-2.5 rounded-xl border border-amber-500/30 bg-amber-950/20 px-3.5 py-2.5 text-left text-sm text-zinc-200 outline-none hover:bg-amber-950/30 focus-visible:ring-2 focus-visible:ring-sky-400 sm:px-4"
+              className="flex min-h-11 w-full items-center gap-2.5 rounded-xl border border-warn/30 bg-warn-soft/20 px-3.5 py-2.5 text-left text-ui text-zinc-200 outline-none hover:bg-warn-soft/30 focus-visible:ring-2 focus-visible:ring-sky-400 sm:px-4"
             >
               <span className="kw-chip kw-chip-warn shrink-0">Needs you</span>
               <span className="min-w-0 flex-1">
@@ -81,7 +81,7 @@ export const GoalsNeedYou: React.FC<{
                   {g.title}
                 </span>
                 {why && (
-                  <span className="mt-0.5 block text-xs text-amber-200/70 [overflow-wrap:anywhere]" data-needs-goal-why>
+                  <span className="mt-0.5 block text-meta text-warn/70 [overflow-wrap:anywhere]" data-needs-goal-why>
                     {why}
                   </span>
                 )}

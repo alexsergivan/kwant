@@ -8,6 +8,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { startFramePolicyFixture, TODAY_CSP } from './frame-policy/fixture.mjs';
+import { startNetworkLegsFixture, judgeNetworkLegs, resolvedNamesFromNetLog, resolvedNamesFromConsole } from './frame-policy/network-legs.mjs';
+import os from 'node:os';
 
 const pw = await import(process.env.PW_CORE || 'playwright-core');
 const out = path.resolve(process.argv[2] || 'guest-shots');
@@ -169,19 +171,148 @@ async function runEngine(engineName, launcher) {
   engineResults[engineName] = result;
 }
 
+// pa12 should-fix #11 (NE1/NE2, security-review.md T7): DNS, preconnect, prefetch, STUN and the network APIs
+// besides fetch/WebSocket (frame-policy/network-legs.mjs). A persistent profile, not browser.newContext(): Chromium
+// turns its loading predictor (dns-prefetch, preconnect) off in the incognito-style contexts newContext() makes, so
+// a zero there would prove nothing; the control run below showed this (Vega, Dec 4). In Chromium the NetLog is the
+// resolver log. Every leg's verdict comes from the listeners, and a leg counts only if its unsandboxed control fired.
+// Legs whose control must fire in Chromium, or the run fails as "detector not proven".
+const CHROMIUM_MUST_OBSERVE = ['dns-prefetch-html', 'preconnect-html', 'rtc-stun', 'webtransport', 'websocketstream', 'keepalive-fetch', 'eventsource', 'sendbeacon-name'];
+// Leaks that are known and written down as a residual (security-review.md section 6, "DNS side channel", Vega
+// Dec 4): Chromium resolves a <link rel=dns-prefetch> host, and resolves and opens TCP to a <link rel=preconnect>
+// host, from the sandboxed app frame, whatever its CSP and X-DNS-Prefetch-Control: off say. This PR records them and
+// doesn't change the CSP (brief). They're reported on every run; any other leg leaking still fails it.
+const KNOWN_RESIDUAL_LEGS = ['dns-prefetch-html', 'dns-prefetch-script', 'preconnect-html', 'preconnect-script'];
+// Open findings: real requests the frame policy doesn't stop yet, written down in security-review.md section 6
+// ("Prerender request", Vega Dec 5) as needing a fix, not accepted. Chrome 156 (CI's Chrome, and Chrome for Testing
+// 156 on maus) sends a full `GET <url>` with its path and query for a <link rel=prerender> in the sandboxed app
+// frame, from HTML or from script, whatever the CSP says; Chromium 154 doesn't prerender from a frame at all. This
+// PR is tests only (brief): the legs are printed as an open finding on every run rather than failing it. Remove them
+// from this list when the fix lands, so CI proves it.
+const KNOWN_FINDING_LEGS = ['prerender-html', 'prerender-script'];
+const networkResults = {};
+
+async function runNetworkLegs(engineName, launchPersistent, { netlog }) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `ne-${engineName}-`));
+  const netlogFile = netlog ? path.join(dir, 'netlog.json') : null;
+  let ctx;
+  try {
+    ctx = await launchPersistent(path.join(dir, 'profile'), netlogFile);
+  } catch (e) {
+    networkResults[engineName] = { skipped: true, reason: String(e && e.message || e) };
+    fs.rmSync(dir, { recursive: true, force: true });
+    return;
+  }
+  const fixture = await startNetworkLegsFixture({ controlUsesMedia: engineName === 'chromium' });
+  const requested = [];
+  const consoleLines = [];
+  const notes = {};
+  const mediaDevices = {};
+  try {
+    for (const { side, parent, main, leg } of fixture.visits) {
+      const where = main ? side : `${leg} ${side}`;
+      const page = await ctx.newPage();
+      page.on('request', (r) => requested.push(r.url()));
+      page.on('console', (m) => consoleLines.push(m.text()));
+      let r;
+      try {
+        await page.goto(`${fixture.origin}${parent}`);
+        const frame = await (await page.waitForSelector('#app')).contentFrame();
+        await frame.waitForFunction(() => window.__net && window.__net.done === true, null, { timeout: 30000 });
+        r = await frame.evaluate(() => window.__net);
+      } catch (e) {
+        // A crashed or hung probe page: recorded, and the listeners' logs so far are still judged.
+        problems.push(`${engineName}: network legs (${where}) page did not finish: ${String(e && e.message || e).split('\n')[0]}`);
+        notes[where] = { error: String(e && e.message || e) };
+        await page.close().catch(() => {});
+        continue;
+      }
+      if (main) {
+        notes[side] = { notes: r.notes, rtcGlobals: r.rtcGlobals, error: r.error };
+        mediaDevices[side] = r.mediaDevices;
+      }
+      if (r.error) problems.push(`${engineName}: network legs (${where}) probe threw: ${r.error}`);
+      await page.close();
+    }
+  } finally {
+    await ctx.close();
+    await fixture.close();
+  }
+  let resolved = null;
+  let resolverHow = null;
+  if (!netlogFile) {
+    const parsed = resolvedNamesFromConsole(consoleLines);
+    resolved = parsed.names;
+    resolverHow = parsed.how;
+  } else {
+    // Read once the browser has closed: Chromium finishes the file on exit.
+    const text = fs.existsSync(netlogFile) ? fs.readFileSync(netlogFile, 'utf8') : '';
+    const parsed = resolvedNamesFromNetLog(text);
+    resolved = parsed.names;
+    resolverHow = parsed.how;
+    if (!text) problems.push(`${engineName}: network legs: no NetLog was written, the DNS legs prove nothing`);
+  }
+  // KEEP_NETLOG=<file> keeps Chromium's NetLog for a by-hand look (QA).
+  if (process.env.KEEP_NETLOG && netlogFile && fs.existsSync(netlogFile)) fs.copyFileSync(netlogFile, process.env.KEEP_NETLOG);
+  fs.rmSync(dir, { recursive: true, force: true });
+
+  const legs = judgeNetworkLegs(fixture.log, resolved, requested);
+  for (const [name, v] of Object.entries(legs)) {
+    v.residual = v.app.hits > 0 && KNOWN_RESIDUAL_LEGS.includes(name);
+    v.finding = v.app.hits > 0 && KNOWN_FINDING_LEGS.includes(name);
+    // The control's own note says the API isn't there at all (WebKit: WebTransport, WebSocketStream).
+    v.notInEngine = !v.observable && Object.entries(notes.ctl?.notes || {}).some(([k, n]) => k.startsWith(name.split('-')[0]) && / undefined$/.test(n));
+    if (v.app.hits > 0 && !v.residual && !v.finding) problems.push(`${engineName}: network leg ${name} LEAKED from the app frame: ${JSON.stringify(v.app)}`);
+    if (engineName === 'chromium' && CHROMIUM_MUST_OBSERVE.includes(name) && !v.observable) {
+      problems.push(`${engineName}: network leg ${name}: its control never fired, so the detector is not proven: ${JSON.stringify(v.ctl)}`);
+    }
+  }
+  // getUserMedia: the app must be refused, and (Chromium, given a fake microphone) the control granted, or the
+  // refusal could just be "no device here".
+  if (!mediaDevices.app || !mediaDevices.app.blocked) problems.push(`${engineName}: network leg mediadevices: the app frame got a microphone: ${JSON.stringify(mediaDevices.app)}`);
+  if (engineName === 'chromium' && mediaDevices.ctl?.blocked) problems.push(`${engineName}: network leg mediadevices: its control was refused too, so the refusal is not proven: ${JSON.stringify(mediaDevices.ctl)}`);
+  networkResults[engineName] = {
+    resolverLog: netlog ? `Chromium NetLog, ${resolverHow}` : resolverHow,
+    residualLegs: Object.entries(legs).filter(([, v]) => v.residual).map(([k]) => k),
+    openFindingLegs: Object.entries(legs).filter(([, v]) => v.finding).map(([k]) => k),
+    resolvedNames: resolved ? [...resolved].sort() : null,
+    legs,
+    mediaDevices,
+    notes,
+    listenerLog: fixture.log,
+  };
+}
+
 const chromiumExec = process.env.CHROMIUM || undefined;
 await runEngine('chromium', () => pw.chromium.launch({ executablePath: chromiumExec, args: ['--no-sandbox'] }));
+await runNetworkLegs('chromium', (dir, netlogFile) => pw.chromium.launchPersistentContext(dir, {
+  executablePath: chromiumExec,
+  // A fake microphone with no prompt, so the mediadevices control is granted and the app's refusal means the policy.
+  args: ['--no-sandbox', `--log-net-log=${netlogFile}`, '--net-log-capture-mode=Everything', '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'],
+}), { netlog: true });
 
 const webkitExec = process.env.WEBKIT || undefined;
 await runEngine('webkit', () => pw.webkit.launch({ executablePath: webkitExec }));
+await runNetworkLegs('webkit', (dir) => pw.webkit.launchPersistentContext(dir, { executablePath: webkitExec }), { netlog: false });
 
-fs.writeFileSync(path.join(out, 'frame-policy-results.json'), JSON.stringify({ today_csp: TODAY_CSP, engines: engineResults }, null, 2));
+fs.writeFileSync(path.join(out, 'frame-policy-results.json'), JSON.stringify({ today_csp: TODAY_CSP, engines: engineResults, network_legs: networkResults }, null, 2));
 
 if (engineResults.webkit?.skipped) {
   console.log(`webkit: not run here (${engineResults.webkit.reason}). On a Mac (CI's mac job, or Oleks's Mac): open Safari, enable the Develop menu (Safari > Settings > Advanced > Show features for web developers), open the two fixture URLs by running this script's fixture.mjs separately and visiting /parent and /parent-nav, and read the Console for CSP violation lines and the Storage/Network tabs for the same checks frame-policy.mjs runs; frame-policy.md records the result by hand in that case.`);
 }
 
 console.log(JSON.stringify({ problems: problems.length, engines: Object.fromEntries(Object.entries(engineResults).map(([k, v]) => [k, v.skipped ? 'skipped' : (problems.some((p) => p.startsWith(k)) ? 'FAIL' : 'pass')])) }, null, 2));
+// One line per network leg and engine: app hits / control hits, and whether the control proved the detector.
+for (const [engine, r] of Object.entries(networkResults)) {
+  if (r.skipped) { console.log(`network legs, ${engine}: not run (${r.reason.split('\n')[0]})`); continue; }
+  for (const [name, v] of Object.entries(r.legs)) {
+    const tag = v.residual ? ' LEAK: known residual, security-review.md section 6 "DNS side channel"'
+      : v.finding ? ' LEAK: OPEN FINDING, a real request; security-review.md section 6 "Prerender request", needs a fix'
+      : v.observable ? '' : v.notInEngine ? ' (API not in this engine)' : ' (control never fired: not observable here)';
+    console.log(`network legs, ${engine}: ${name.padEnd(24)} app hits=${v.app.hits} control hits=${v.ctl.hits}${tag}`);
+  }
+  console.log(`network legs, ${engine}: ${'mediadevices'.padEnd(24)} app ${r.mediaDevices.app?.blocked ? 'refused' : 'GRANTED'} (${r.mediaDevices.app?.detail}); control ${r.mediaDevices.ctl?.blocked ? 'refused' : 'granted'} (${r.mediaDevices.ctl?.detail})`);
+}
 
 if (problems.length) {
   console.error('\nfailures:');

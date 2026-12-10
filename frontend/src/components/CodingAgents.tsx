@@ -34,7 +34,7 @@ export interface ScopeSpace {
 const errText = (e: unknown, fallback: string) => (e instanceof ConnectionError || e instanceof Error ? e.message : fallback);
 
 const btn =
-  'inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 rounded-lg text-xs font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 disabled:opacity-50';
+  'inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 rounded-lg text-meta font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 disabled:opacity-50';
 const quiet = `${btn} text-zinc-300 border border-zinc-800 hover:bg-zinc-800 hover:text-zinc-100`;
 const primary = `${btn} text-white bg-sky-600 hover:bg-sky-700`;
 
@@ -67,7 +67,7 @@ const CodeBox: React.FC<{ text: string; label: string }> = ({ text, label }) => 
     <pre
       tabIndex={0}
       aria-label={label}
-      className="flex-1 min-w-0 overflow-x-auto whitespace-pre text-[11px] leading-relaxed font-mono text-zinc-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 rounded"
+      className="flex-1 min-w-0 overflow-x-auto whitespace-pre text-meta leading-relaxed font-mono text-zinc-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 rounded"
     >
       {text}
     </pre>
@@ -85,21 +85,21 @@ export const TokenReveal: React.FC<{ name: string; token: string; origin: string
   const snippets = setupSnippets(tool, server, token);
   return (
     <section aria-labelledby="agent-token-h" className="space-y-3 rounded-xl border border-sky-500/30 bg-sky-500/5 p-3" data-agent-token-view>
-      <h4 id="agent-token-h" ref={head} tabIndex={-1} className="text-xs font-semibold text-zinc-100 focus:outline-none">
+      <h4 id="agent-token-h" ref={head} tabIndex={-1} className="text-meta font-semibold text-zinc-100 focus:outline-none">
         {name} is connected. Copy its token now.
       </h4>
       <div className="flex items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-950 p-2">
-        <code className="flex-1 min-w-0 break-all font-mono text-[11px] text-zinc-100" data-agent-token aria-label="Token">
+        <code className="flex-1 min-w-0 break-all font-mono text-meta text-zinc-100" data-agent-token aria-label="Token">
           {token}
         </code>
         <CopyButton text={token} label="token" />
       </div>
-      <p className="flex items-start gap-1.5 text-[11px] text-amber-300">
+      <p className="flex items-start gap-1.5 text-meta text-warn">
         <AlertTriangle size={13} className="mt-px shrink-0" aria-hidden="true" />
         <span>{TOKEN_WARNING}</span>
       </p>
       <div className="space-y-2">
-        <p id="agent-setup-label" className="text-[11px] font-medium text-zinc-300">
+        <p id="agent-setup-label" className="text-meta font-medium text-zinc-300">
           Set up your tool
         </p>
         <div role="radiogroup" aria-labelledby="agent-setup-label" className="flex flex-wrap gap-1.5">
@@ -116,7 +116,7 @@ export const TokenReveal: React.FC<{ name: string; token: string; origin: string
             </button>
           ))}
         </div>
-        <p className="text-[11px] text-zinc-500">{picked.where}</p>
+        <p className="text-meta text-zinc-500">{picked.where}</p>
         {snippets.map((s, i) => (
           <CodeBox key={`${tool}-${i}`} text={s} label={i === 0 ? `${picked.label} setup` : `${picked.label} token line`} />
         ))}
@@ -167,7 +167,7 @@ export const NewConnectionForm: React.FC<{
       data-agent-new
     >
       <div className="space-y-1">
-        <label htmlFor={`${uid}-name`} className="block text-[11px] font-medium text-zinc-300">
+        <label htmlFor={`${uid}-name`} className="block text-meta font-medium text-zinc-300">
           Name
         </label>
         <input
@@ -182,36 +182,36 @@ export const NewConnectionForm: React.FC<{
           spellCheck={false}
           aria-invalid={!!nErr}
           aria-describedby={`${uid}-name-hint`}
-          className={`w-full bg-zinc-950 border rounded-lg px-3 py-2 text-xs text-zinc-100 placeholder-zinc-600 focus:outline-none ${
-            nErr ? 'border-rose-500/60 focus:border-rose-400' : 'border-zinc-800 focus:border-sky-500'
+          className={`w-full bg-zinc-950 border rounded-lg px-3 py-2 text-meta text-zinc-100 placeholder-zinc-600 focus:outline-none ${
+            nErr ? 'border-bad/60 focus:border-bad' : 'border-zinc-800 focus:border-sky-500'
           }`}
         />
-        <p id={`${uid}-name-hint`} className={`text-[11px] ${nErr ? 'text-rose-300' : 'text-zinc-500'}`}>
+        <p id={`${uid}-name-hint`} className={`text-meta ${nErr ? 'text-bad' : 'text-zinc-500'}`}>
           {nErr ?? 'One per tool, so you can revoke each on its own.'}
         </p>
       </div>
       <fieldset className="min-w-0 space-y-1">
-        <legend className="text-[11px] font-medium text-zinc-300">Spaces it can reach</legend>
+        <legend className="text-meta font-medium text-zinc-300">Spaces it can reach</legend>
         {spaces.length ? (
           <div className="flex flex-wrap gap-x-4 gap-y-1">
             {spaces.map((s) => (
-              <label key={s.id} className="flex items-center gap-2 min-h-[32px] text-[11px] text-zinc-200 cursor-pointer">
+              <label key={s.id} className="flex items-center gap-2 min-h-[32px] text-meta text-zinc-200 cursor-pointer">
                 <input type="checkbox" className="accent-sky-500" checked={spaceIds.includes(s.id)} onChange={() => setSpaceIds((l) => toggle(l, s.id))} />
                 {s.name}
               </label>
             ))}
           </div>
         ) : (
-          <p className="text-[11px] text-zinc-500">No spaces to connect yet.</p>
+          <p className="text-meta text-zinc-500">No spaces to connect yet.</p>
         )}
       </fieldset>
       <fieldset className="min-w-0 space-y-1">
-        <legend className="text-[11px] font-medium text-zinc-300">Bots it can ask</legend>
-        <label className="flex items-center gap-2 min-h-[32px] text-[11px] text-zinc-200 cursor-pointer">
+        <legend className="text-meta font-medium text-zinc-300">Bots it can ask</legend>
+        <label className="flex items-center gap-2 min-h-[32px] text-meta text-zinc-200 cursor-pointer">
           <input type="radio" name={`${uid}-bots`} className="accent-sky-500" checked={allBots} onChange={() => setAllBots(true)} />
           All bots in these spaces
         </label>
-        <label className="flex items-center gap-2 min-h-[32px] text-[11px] text-zinc-200 cursor-pointer">
+        <label className="flex items-center gap-2 min-h-[32px] text-meta text-zinc-200 cursor-pointer">
           <input type="radio" name={`${uid}-bots`} className="accent-sky-500" checked={!allBots} onChange={() => setAllBots(false)} />
           Only the bots I pick
         </label>
@@ -219,27 +219,27 @@ export const NewConnectionForm: React.FC<{
           <div className="ml-6 space-y-2" data-agent-bot-picks>
             {inScope.map((s) => (
               <div key={s.id} role="group" aria-label={`Bots in ${s.name}`}>
-                {inScope.length > 1 && <p className="text-[11px] text-zinc-500">{s.name}</p>}
+                {inScope.length > 1 && <p className="text-meta text-zinc-500">{s.name}</p>}
                 {s.bots.length ? (
                   <div className="flex flex-wrap gap-x-4 gap-y-1">
                     {s.bots.map((b) => (
-                      <label key={b.id} className="flex items-center gap-2 min-h-[32px] text-[11px] text-zinc-200 cursor-pointer">
+                      <label key={b.id} className="flex items-center gap-2 min-h-[32px] text-meta text-zinc-200 cursor-pointer">
                         <input type="checkbox" className="accent-sky-500" checked={botIds.includes(b.id)} onChange={() => setBotIds((l) => toggle(l, b.id))} />
                         {b.name}
                       </label>
                     ))}
                   </div>
                 ) : (
-                  <p className="text-[11px] text-zinc-500">No bots in {s.name} yet.</p>
+                  <p className="text-meta text-zinc-500">No bots in {s.name} yet.</p>
                 )}
               </div>
             ))}
-            {!inScope.length && <p className="text-[11px] text-zinc-500">Pick a space first.</p>}
+            {!inScope.length && <p className="text-meta text-zinc-500">Pick a space first.</p>}
           </div>
         )}
       </fieldset>
       {error && (
-        <p role="alert" className="flex items-start gap-1.5 text-[11px] text-rose-300">
+        <p role="alert" className="flex items-start gap-1.5 text-meta text-bad">
           <AlertTriangle size={13} className="mt-px shrink-0" aria-hidden="true" />
           <span>{error}</span>
         </p>
@@ -262,26 +262,26 @@ type Activity = { kind: 'loading' } | { kind: 'error'; message: string } | { kin
 export const ActivityList: React.FC<{ state: Activity; onRetry: () => void; now?: Date }> = ({ state, onRetry, now }) => {
   if (state.kind === 'loading')
     return (
-      <p role="status" className="flex items-center gap-2 text-[11px] text-zinc-500">
+      <p role="status" className="flex items-center gap-2 text-meta text-zinc-500">
         <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> Loading…
       </p>
     );
   if (state.kind === 'error')
     return (
-      <p role="alert" className="flex items-center gap-2 text-[11px] text-rose-300">
+      <p role="alert" className="flex items-center gap-2 text-meta text-bad">
         <span className="flex-1">{state.message}</span>
         <button type="button" onClick={onRetry} className="inline-flex items-center gap-1 text-zinc-300 underline underline-offset-2">
           <RotateCcw size={11} aria-hidden="true" /> Retry
         </button>
       </p>
     );
-  if (!state.calls.length) return <p className="text-[11px] text-zinc-500">Nothing yet.</p>;
+  if (!state.calls.length) return <p className="text-meta text-zinc-500">Nothing yet.</p>;
   return (
     <ul className="space-y-0.5" aria-label="Recent activity">
       {state.calls.slice(0, 20).map((c, i) => (
-        <li key={`${c.at}-${i}`} className="flex items-baseline gap-2 text-[11px]">
+        <li key={`${c.at}-${i}`} className="flex items-baseline gap-2 text-meta">
           <span className="w-24 shrink-0 font-mono tabular-nums text-zinc-500">{callTime(c.at, now)}</span>
-          <span className={`flex-1 min-w-0 break-words ${c.outcome === 'refused' ? 'text-amber-300' : 'text-zinc-300'}`}>{callLine(c)}</span>
+          <span className={`flex-1 min-w-0 break-words ${c.outcome === 'refused' ? 'text-warn' : 'text-zinc-300'}`}>{callLine(c)}</span>
         </li>
       ))}
     </ul>
@@ -308,27 +308,27 @@ export const ConnectionRow: React.FC<{
     <li className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3 space-y-2" data-agent-row={c.id}>
       <div className="flex flex-wrap items-start gap-2">
         <div className="flex-1 min-w-[12rem]">
-          <p className="text-xs font-medium text-zinc-100 break-words">{c.name}</p>
-          <p className="text-[11px] text-zinc-400 break-words">
+          <p className="text-meta font-medium text-zinc-100 break-words">{c.name}</p>
+          <p className="text-meta text-zinc-400 break-words">
             {spacesLine(c.space_ids, spaceName)} · {botsLine(c.bots, botName)}
           </p>
-          <p className="text-[11px] text-zinc-500">
+          <p className="text-meta text-zinc-500">
             Added {shortDate(c.created_at)} · Last used {lastUsed(c.last_used_at, now)}
           </p>
         </div>
         {!confirming && (
-          <button type="button" onClick={onAskRevoke} className={`${quiet} hover:text-rose-200`} aria-label={`Revoke ${c.name}`}>
+          <button type="button" onClick={onAskRevoke} className={`${quiet} hover:text-bad`} aria-label={`Revoke ${c.name}`}>
             Revoke
           </button>
         )}
       </div>
       {confirming && (
-        <div role="group" aria-label={`Revoke ${c.name}?`} className="flex flex-wrap items-center gap-2 rounded-lg border border-rose-500/30 bg-rose-500/5 p-2">
-          <p className="flex-1 min-w-[12rem] text-[11px] text-rose-200">Revoke {c.name}? Its token stops working at once. Its threads stay.</p>
+        <div role="group" aria-label={`Revoke ${c.name}?`} className="flex flex-wrap items-center gap-2 rounded-lg border border-bad/30 bg-bad/5 p-2">
+          <p className="flex-1 min-w-[12rem] text-meta text-bad">Revoke {c.name}? Its token stops working at once. Its threads stay.</p>
           <button type="button" onClick={onKeep} className={quiet} data-agent-keep>
             Keep
           </button>
-          <button type="button" onClick={onRevoke} disabled={revoking} aria-busy={revoking} className={`${btn} text-white bg-rose-600 hover:bg-rose-700`} data-agent-revoke>
+          <button type="button" onClick={onRevoke} disabled={revoking} aria-busy={revoking} className={`${btn} text-bad bg-bad-soft hover:bg-bad/25`} data-agent-revoke>
             {revoking && <Loader2 size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />}
             Revoke
           </button>
@@ -339,7 +339,7 @@ export const ConnectionRow: React.FC<{
         aria-expanded={!!activity}
         aria-controls={actId}
         onClick={onToggleActivity}
-        className="inline-flex items-center gap-1 min-h-[32px] text-[11px] text-zinc-400 hover:text-zinc-200 rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
+        className="inline-flex items-center gap-1 min-h-[32px] text-meta text-zinc-400 hover:text-zinc-200 rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
       >
         <ChevronDown size={13} className={`transition-transform motion-reduce:transition-none ${activity ? 'rotate-180' : ''}`} aria-hidden="true" />
         Recent activity
@@ -430,11 +430,11 @@ export const CodingAgents: React.FC<{ send?: typeof fetch; currentSpace?: string
 
   return (
     <fieldset className="min-w-0 space-y-3 pt-2 border-t border-zinc-800" data-coding-agents>
-      <legend className="flex items-center gap-2 text-xs font-medium text-zinc-300 pt-3">
+      <legend className="flex items-center gap-2 text-meta font-medium text-zinc-300 pt-3">
         <TerminalSquare size={14} className="text-sky-300" aria-hidden="true" />
         <span>Coding agents</span>
       </legend>
-      <p className="text-[11px] text-zinc-500 leading-relaxed">
+      <p className="text-meta text-zinc-500 leading-relaxed">
         Let Claude Code, Codex or Cursor ask your bots for work and get the reply where you’re coding. Each connection reaches only the spaces and
         bots you pick, can’t approve anything, and can be revoked at once.
       </p>
@@ -483,17 +483,17 @@ export const CodingAgents: React.FC<{ send?: typeof fetch; currentSpace?: string
           >
             <Plus size={13} aria-hidden="true" /> Connect a coding agent
           </button>
-          {full && <p className="text-[11px] text-amber-300">{limitText(list.max)}</p>}
+          {full && <p className="text-meta text-warn">{limitText(list.max)}</p>}
         </div>
       )}
 
       {list.kind === 'loading' && (
-        <p role="status" className="flex items-center gap-2 text-[11px] text-zinc-500">
+        <p role="status" className="flex items-center gap-2 text-meta text-zinc-500">
           <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> Loading coding agents…
         </p>
       )}
       {list.kind === 'error' && (
-        <p role="alert" className="flex items-center gap-2 text-[11px] text-rose-300">
+        <p role="alert" className="flex items-center gap-2 text-meta text-bad">
           <span className="flex-1">{list.message}</span>
           <button
             type="button"
@@ -508,7 +508,7 @@ export const CodingAgents: React.FC<{ send?: typeof fetch; currentSpace?: string
         </p>
       )}
       {rowError && (
-        <p role="alert" className="text-[11px] text-rose-300">
+        <p role="alert" className="text-meta text-bad">
           {rowError}
         </p>
       )}
@@ -556,7 +556,7 @@ export const CodingAgents: React.FC<{ send?: typeof fetch; currentSpace?: string
         </ul>
       )}
       {list.kind === 'ready' && !list.connections.length && !created && !adding && (
-        <p className="text-[11px] text-zinc-500">No coding agents connected.</p>
+        <p className="text-meta text-zinc-500">No coding agents connected.</p>
       )}
     </fieldset>
   );

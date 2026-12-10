@@ -141,6 +141,7 @@ async fn run(url: String, model: &str) -> Result<TurnOutput, DriverError> {
 
 fn tests_turn(prompt: &str) -> TurnInput {
     TurnInput {
+        linked_dirs: Vec::new(),
         continuity: String::new(),
         skills: String::new(),
         person: Default::default(),

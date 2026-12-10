@@ -1,0 +1,145 @@
+// <StatusLine> (new look D, tokens.json > statusLine): one plain line per bot, the coloured word first, then the detail
+// in muted ink. This file is the pure part: the five kinds, their words, and the sidebar row's mapping from the lines
+// the row already has (busyLines, the attention ranks, the done line). No new numbers, no new facts: only words move.
+
+export type StatusKind = 'working' | 'waiting' | 'standing' | 'done' | 'stuck';
+
+export const STATUS_WORD: Record<StatusKind, string> = {
+  working: 'Working',
+  waiting: 'Waiting for you',
+  standing: 'Standing by',
+  done: 'Done',
+  stuck: 'Stuck',
+};
+
+export interface StatusLineValue {
+  kind: StatusKind;
+  /** The coloured word; always the kind's own word (Working, Waiting for you, Standing by, Done, Stuck) unless a caller overrides it. */
+  word?: string;
+  /** The muted detail after " · "; none for a plain "Standing by". */
+  detail?: string;
+}
+
+/** The whole line as one string, for aria-labels and tooltips: "Working · on Launch plan". */
+export const statusLineText = (v: StatusLineValue): string => [v.word ?? STATUS_WORD[v.kind], v.detail].filter(Boolean).join(' · ');
+
+/** Rigel S4: a sidebar row's button name. The status part is the row's own StatusLine in the five words, so a screen
+ *  reader hears what the screen shows ("Lin, Waiting for you · asked a question"), never "Asked you a question". */
+export const rowLabelText = (name: string, sl: StatusLineValue, extras: (string | undefined)[] = []): string =>
+  [name, ...extras, statusLineText(sl)].filter(Boolean).join(', ');
+
+const strip = (line: string, re: RegExp): string | undefined => {
+  const rest = line.replace(re, '').trim();
+  return rest || undefined;
+};
+
+/** "Done: x" / "Finished: x" / "Failed: x" / "Stuck: x" lose the lead word, which the coloured word already says. */
+const unprefix = (d?: string): string | undefined => d?.replace(/^(Done|Finished|Failed|Stuck):\s*/, '') || undefined;
+
+/** A busy line from busyLines() as kind, word and detail. */
+export function busyStatus(line: string): StatusLineValue {
+  if (/^Needs you /.test(line)) return { kind: 'waiting', detail: strip(line, /^Needs you /) };
+  if (/^Asked you /.test(line)) return { kind: 'waiting', detail: `asked ${strip(line, /^Asked you /) ?? ''}`.trim() };
+  if (/^Waiting to work\b/.test(line)) return { kind: 'standing', detail: `queued ${strip(line, /^Waiting to work\b/) ?? ''}`.trim() };
+  if (/^Working\b/.test(line)) return { kind: 'working', detail: strip(line, /^Working\b/) };
+  // An audit's line ("Double-checking …") and anything else a running turn says.
+  return { kind: 'working', detail: line };
+}
+
+/** Oleks, Dec 6: a list row whose bot is working says Working, like its chat header, even while a result waits for
+ *  review, a failure is unread or a finished item is unseen (ranks 2–4). Those stay in the Inbox and in the team
+ *  header's "N to review" (teamCounts reads the attention ranks, not this), so nothing is lost. An open ask (rank 1: a
+ *  question, an approval, a review that needs the person) still wins, because the bot really waits on them. Phone
+ *  Chats rows keep their line: their section heading says why. */
+export function listRowAttention<A extends { rank: number }>(att: A | undefined, liveLine: string | undefined): A | undefined {
+  if (!att || att.rank === 1 || !liveLine) return att;
+  return busyStatus(liveLine).kind === 'working' ? undefined : att;
+}
+
+export interface RowStatusInput {
+  /** The row's busy line (an ask, an attention line, a browser step, a busy line), as Sidebar computes it. */
+  busyLine?: string;
+  /** The row needs the person: an open step, a question, a review that needs them, a paused budget. */
+  warn: boolean;
+  /** An open ask (a question or an approval) for this row. */
+  asked: boolean;
+  /** The row's attention rank when its line is an attention line: 2 stuck, 3 to review, 4 finished. */
+  attRank?: number;
+  /** Whether busyLine is the attention line. */
+  attLine: boolean;
+  status: 'needs_you' | 'working' | 'queued' | 'cant_run' | 'available';
+  doneLine?: string;
+  /** The bot's title: an idle row's detail ("Standing by · Researcher"), so the row still says who the bot is. */
+  title?: string;
+}
+
+/** The sidebar row's status line. Waiting for you replaces the old "!" on the avatar and the amber line. */
+export function rowStatus(r: RowStatusInput): StatusLineValue {
+  if (r.busyLine) {
+    // Mira F3: an ask reads the same everywhere ("asked a question"), in the Needs you box and on the team row.
+    if (r.asked) {
+      const b = busyStatus(r.busyLine);
+      return b.kind === 'waiting' ? b : { kind: 'waiting', detail: r.busyLine };
+    }
+    if (r.attLine && r.attRank === 2) return { kind: 'stuck', detail: unprefix(r.busyLine) };
+    if (r.attLine && r.attRank === 4) return { kind: 'done', detail: unprefix(r.busyLine) };
+    if (r.attLine) return { kind: 'waiting', detail: r.busyLine };
+    if (r.warn) {
+      const b = busyStatus(r.busyLine);
+      return b.kind === 'waiting' ? b : { kind: 'waiting', detail: r.busyLine };
+    }
+    return busyStatus(r.busyLine);
+  }
+  if (r.doneLine) return { kind: 'done', detail: unprefix(r.doneLine) };
+  if (r.warn || r.status === 'needs_you') return { kind: 'waiting' };
+  if (r.status === 'working') return { kind: 'working' };
+  if (r.status === 'queued') return { kind: 'standing', detail: 'queued' };
+  if (r.status === 'cant_run') return { kind: 'standing', detail: "can't run yet" };
+  return { kind: 'standing', detail: r.title || undefined };
+}
+
+/** A bot's line from its status alone (chat header, team cards), with an optional detail. */
+export function botStatusLine(status: RowStatusInput['status'] | undefined, opts: { working?: boolean; busyLine?: string; done?: boolean } = {}): StatusLineValue {
+  if (opts.busyLine) return rowStatus({ busyLine: opts.busyLine, warn: status === 'needs_you', asked: false, attLine: false, status: status ?? 'available' });
+  if (status === 'needs_you') return { kind: 'waiting' };
+  if (opts.working || status === 'working') return { kind: 'working' };
+  if (opts.done) return { kind: 'done' };
+  if (status === 'queued') return { kind: 'standing', detail: 'queued' };
+  if (status === 'cant_run') return { kind: 'standing', detail: "can't run yet" };
+  return { kind: 'standing' };
+}
+
+/**
+ * A teammate's line on a team card, from its live mood (useKwantMoods) and its title. `detail` is that bot's own
+ * attention line (cardDetail): Stuck and Done then say why, in the sidebar row's words (same unprefix).
+ */
+export function moodStatus(mood: string | undefined, title?: string, detail?: string): StatusLineValue {
+  if (mood === 'needs_you') return { kind: 'waiting' };
+  if (mood === 'working' || mood === 'thinking') return { kind: 'working' };
+  const why = unprefix(detail);
+  if (mood === 'finished') return why ? { kind: 'done', detail: why } : { kind: 'done' };
+  if (mood === 'failed') return why ? { kind: 'stuck', detail: why } : { kind: 'stuck' };
+  return { kind: 'standing', detail: title || undefined };
+}
+
+/** A bot's attention line for its team card: rank 2 (what broke) or rank 4 (what finished), as the sidebar row has it. */
+export interface CardLine {
+  rank: 2 | 4;
+  line: string;
+}
+
+/** team-card-says-why: the attention rows (chatsTab attentionRows) cut to what a team card can say, by bot id. */
+export function cardLines(rows: ReadonlyArray<{ kwant: { id: string }; rank: number; line?: string }> | undefined): Record<string, CardLine> | undefined {
+  if (!rows) return undefined;
+  const out: Record<string, CardLine> = {};
+  for (const r of rows) if ((r.rank === 2 || r.rank === 4) && r.line) out[r.kwant.id] = { rank: r.rank, line: r.line };
+  return out;
+}
+
+/** The card's detail only when it agrees with the card's word and ring: rank 2 for a failed mood, rank 4 for finished. */
+export function cardDetail(mood: string | undefined, att: CardLine | undefined): string | undefined {
+  if (!att) return undefined;
+  if (mood === 'failed' && att.rank === 2) return att.line;
+  if (mood === 'finished' && att.rank === 4) return att.line;
+  return undefined;
+}

@@ -666,8 +666,8 @@ export function deskDoneLine(d: DeskInfo): string {
 // ---------------------------------------------------------------------------------------------------
 // Small parts
 
-const P = 'text-[15px] leading-[22px] text-zinc-200 sm:text-[13px] sm:leading-5';
-const SMALL = 'text-[13px] leading-5 text-zinc-400 sm:text-2xs';
+const P = 'text-body leading-[22px] text-zinc-200 sm:text-ui sm:leading-5';
+const SMALL = 'text-ui leading-5 text-zinc-400 sm:text-meta';
 const GRID = 'grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center';
 const FULL = 'col-span-2 sm:col-span-1';
 const HALF_BTN = `kw-btn-ghost ${HALF}`;
@@ -746,9 +746,9 @@ const Tiles: React.FC<{ d: DeskInfo; stage: DeskStage }> = ({ d, stage }) => {
   const stopped = stage === 'stopped';
   const tile = (key: string, label: string, value: React.ReactNode, sub: string, hot = false) => (
     <div className={`min-w-0 rounded-xl border bg-surface-main px-3 py-2 ${hot ? 'border-sky-600' : 'border-hairline-strong'}`} data-count={key}>
-      <div className="truncate text-2xs font-semibold text-zinc-400">{label}</div>
-      <div className="text-[22px] font-extrabold leading-7 text-zinc-50 tabular-nums">{value}</div>
-      <div className="truncate text-2xs font-medium text-zinc-300">{sub}</div>
+      <div className="truncate text-meta font-semibold text-zinc-400">{label}</div>
+      <div className="text-title font-extrabold leading-7 text-zinc-50 tabular-nums">{value}</div>
+      <div className="truncate text-meta font-medium text-zinc-300">{sub}</div>
     </div>
   );
   const replies = stopped ? d.ended?.bot_replies ?? null : c.replies_today;
@@ -763,7 +763,7 @@ const Tiles: React.FC<{ d: DeskInfo; stage: DeskStage }> = ({ d, stage }) => {
             'Replies',
             <>
               {num(c.replies_today)}
-              <span className="text-[14px] font-semibold text-zinc-400"> / {num(c.daily_cap)}</span>
+              <span className="text-ui font-semibold text-zinc-400"> / {num(c.daily_cap)}</span>
             </>,
             'today',
           )}
@@ -778,7 +778,7 @@ export const CapBar: React.FC<{ d: DeskInfo; full: boolean }> = ({ d, full }) =>
     : `${num(c.replies_today)} of ${num(c.daily_cap)} replies ${d.bot.name} can write today · resets at ${resets(d)}`;
   return (
     <div className="flex flex-col gap-1.5" data-cap-bar={full ? 'full' : 'ok'}>
-      <p className={`flex items-center gap-1.5 text-[13px] leading-5 sm:text-2xs ${full ? 'text-warn' : 'text-zinc-300'}`}>
+      <p className={`flex items-center gap-1.5 text-ui leading-5 sm:text-meta ${full ? 'text-warn' : 'text-zinc-300'}`}>
         <Gauge size={13} className="shrink-0" aria-hidden="true" />
         {label}
       </p>
@@ -790,13 +790,13 @@ export const CapBar: React.FC<{ d: DeskInfo; full: boolean }> = ({ d, full }) =>
 /** For Pixel 4: 10-200 in steps of 10; 44 px sides on a phone (`.phone .mini`). */
 export const CapStepper: React.FC<{ value: number; onChange: (n: number) => void; label?: string }> = ({ value, onChange, label = 'Replies a day' }) => {
   const set = (n: number) => onChange(Math.min(DESK_CAP_MAX, Math.max(DESK_CAP_MIN, n)));
-  const SIDE = 'flex h-full w-11 items-center justify-center text-zinc-200 hover:bg-ink/[0.05] disabled:cursor-not-allowed disabled:text-zinc-600 kw-focus sm:w-9';
+  const SIDE = 'flex h-full w-11 items-center justify-center text-zinc-200 hover:bg-ink/[0.05] disabled:cursor-not-allowed disabled:text-zinc-500 kw-focus sm:w-9';
   return (
     <div className="inline-grid h-[46px] shrink-0 grid-cols-[auto_64px_auto] items-center overflow-hidden rounded-[10px] border border-hairline-strong sm:h-9" role="group" aria-label={label} data-stepper>
       <button type="button" className={SIDE} aria-label={`Fewer: ${value - DESK_CAP_STEP}`} disabled={value <= DESK_CAP_MIN} onClick={() => set(value - DESK_CAP_STEP)} data-step="down">
         <Minus size={15} aria-hidden="true" />
       </button>
-      <output className="border-x border-hairline text-center text-[15px] font-semibold leading-[44px] text-zinc-50 tabular-nums sm:leading-[34px]" aria-live="polite">
+      <output className="border-x border-hairline text-center text-body font-semibold leading-[44px] text-zinc-50 tabular-nums sm:leading-[34px]" aria-live="polite">
         {value}
       </output>
       <button type="button" className={SIDE} aria-label={`More: ${value + DESK_CAP_STEP}`} disabled={value >= DESK_CAP_MAX} onClick={() => set(value + DESK_CAP_STEP)} data-step="up">
@@ -814,7 +814,7 @@ const AddressRow: React.FC<{ d: DeskInfo; future?: boolean }> = ({ d, future }) 
   const anywhere = !!d.join?.anywhere_url;
   return (
     <Row icon={anywhere ? <Globe size={15} aria-hidden="true" /> : <Wifi size={15} aria-hidden="true" />}>
-      Guests {future ? 'will use' : 'use'} <code className="break-all font-mono text-[13px] text-zinc-100 sm:text-2xs">{url.replace(/^https?:\/\//, '')}</code>
+      Guests {future ? 'will use' : 'use'} <code className="break-all font-mono text-ui text-zinc-100 sm:text-meta">{url.replace(/^https?:\/\//, '')}</code>
       {anywhere ? (d.join?.anywhere_kind === 'funnel' ? ' (Tailscale Funnel)' : '') + '. It stays the same, so the QR can go on the fridge.' : ': guests on the flat Wi-Fi only.'}
     </Row>
   );
@@ -897,12 +897,12 @@ const JoinBox: React.FC<{ d: DeskInfo }> = ({ d }) => {
     <div className="flex flex-col gap-4 rounded-2xl border border-sky-800/70 bg-surface-rail/40 p-3.5 sm:flex-row" data-join="full" data-join-mode={anywhere ? 'anywhere' : 'wifi'}>
       <Qr url={url} size="full" name={d.title} />
       <div className="flex min-w-0 flex-1 flex-col gap-2.5">
-        <div className="text-[13px] font-semibold text-zinc-200 sm:text-meta">How guests open it</div>
+        <div className="text-ui font-semibold text-zinc-200 sm:text-meta">How guests open it</div>
         <p className="inline-flex items-center gap-1.5 self-start rounded-lg bg-sky-600 px-2.5 py-1 text-meta font-semibold text-white">
           {anywhere ? <Globe size={14} aria-hidden="true" /> : <Wifi size={14} aria-hidden="true" />}
           {anywhere ? 'From anywhere' : 'Flat Wi-Fi only'}
         </p>
-        <p className="text-[15px] leading-[22px] text-zinc-100 sm:text-body">Print the QR for the fridge or send the link before guests arrive. It stays the same for every stay.</p>
+        <p className="text-body leading-[22px] text-zinc-100 sm:text-ui">Print the QR for the fridge or send the link before guests arrive. It stays the same for every stay.</p>
         <p className={SMALL}>Each guest picks a first name and a PIN, so they can come back on another phone.</p>
         <LinkField url={url} />
       </div>
@@ -934,7 +934,7 @@ export const DeskCompactJoin: React.FC<{ d: DeskInfo }> = ({ d }) => {
       <div className="sm:row-span-2">
         <Qr url={url} size="compact" name={d.title} />
       </div>
-      <p className="flex items-start gap-1.5 text-[13px] leading-5 text-zinc-300 sm:self-end sm:text-meta">
+      <p className="flex items-start gap-1.5 text-ui leading-5 text-zinc-300 sm:self-end sm:text-meta">
         <Icon size={14} className="mt-0.5 shrink-0 text-sky-300" aria-hidden="true" />
         {anywhere ? 'The same link for every guest. Print the QR or send the link.' : 'Same Wi-Fi only: guests must be on the flat Wi-Fi to open it.'}
       </p>
@@ -976,32 +976,32 @@ const GuestRow: React.FC<{ g: DeskGuest; bot: string; onOpen: (id: string) => vo
         <GuestCreature avatar={g.creature} size={28} />
         <span className="min-w-0">
           <span className="flex min-w-0 items-baseline gap-1.5">
-            <span className="max-w-[60%] shrink-0 truncate text-[15px] font-semibold text-zinc-100 sm:text-[13.5px]">{g.name}</span>
-            <small className="min-w-0 truncate text-2xs text-zinc-400">
+            <span className="max-w-[60%] shrink-0 truncate text-body font-semibold text-zinc-100 sm:text-ui">{g.name}</span>
+            <small className="min-w-0 truncate text-meta text-zinc-400">
               {g.last ? `${shortWhen(g.last.at)} · ${plural(g.msgs, 'message')}` : 'Hasn’t written yet'}
             </small>
           </span>
           {g.waiting ? (
-            <span className="flex min-w-0 items-start gap-1 text-[13px] text-zinc-200 sm:text-2xs" data-reason>
+            <span className="flex min-w-0 items-start gap-1 text-ui text-zinc-200 sm:text-meta" data-reason>
               <BellRing size={12} className="mt-[3px] shrink-0 text-sky-300 sm:mt-0.5" aria-hidden="true" />
               <span className="line-clamp-2 [overflow-wrap:anywhere] sm:line-clamp-1">
                 <b className="font-semibold text-zinc-50">Needs you:</b> {g.handoff_reason ?? `${bot} asked you to reply`}
               </span>
             </span>
           ) : line ? (
-            <span className="block truncate text-[13px] text-zinc-300 sm:text-2xs">{line}</span>
+            <span className="block truncate text-ui text-zinc-300 sm:text-meta">{line}</span>
           ) : null}
         </span>
         {g.waiting ? (
-          <span className="rounded-full border border-sky-600 bg-sky-500/15 px-2.5 py-0.5 text-2xs font-semibold text-sky-100" data-answer-chip>
+          <span className="rounded-full border border-sky-600 bg-sky-500/15 px-2.5 py-0.5 text-meta font-semibold text-sky-100" data-answer-chip>
             Answer
           </span>
         ) : g.unread > 0 ? (
-          <span className="grid h-[22px] min-w-[22px] place-items-center rounded-full bg-sky-600 px-1.5 text-2xs font-bold text-white" aria-label={`${g.unread} unread`}>
+          <span className="grid h-[22px] min-w-[22px] place-items-center rounded-full bg-sky-600 px-1.5 text-meta font-bold text-white" aria-label={`${g.unread} unread`}>
             {g.unread}
           </span>
         ) : g.last ? (
-          <span className="text-2xs text-zinc-400">{shortWhen(g.last.at)}</span>
+          <span className="text-meta text-zinc-400">{shortWhen(g.last.at)}</span>
         ) : (
           <span />
         )}
@@ -1015,7 +1015,7 @@ const GuestList: React.FC<{ d: DeskInfo; only?: 'waiting'; onOpen: (id: string) 
   if (list.length === 0) return null;
   return (
     <section className="overflow-hidden rounded-xl border border-hairline-strong bg-surface-main" aria-label="Guests" data-guests>
-      <header className="flex items-center justify-between gap-2 border-b border-hairline px-3 py-2 text-2xs font-bold text-zinc-300">
+      <header className="flex items-center justify-between gap-2 border-b border-hairline px-3 py-2 text-meta font-bold text-zinc-300">
         <span>Guests · newest first</span>
         <span className="font-medium text-zinc-400">only you see this list</span>
       </header>
@@ -1035,11 +1035,11 @@ const GuestList: React.FC<{ d: DeskInfo; only?: 'waiting'; onOpen: (id: string) 
 const DeskAnswered: React.FC<{ k: string; a: DeskAnswer; name: string }> = ({ k, a, name }) => (
   <div className="flex flex-col items-end gap-1.5" data-allow={a.phase} role="status">
     {a.text ? (
-      <div className="max-w-[300px] rounded-[14px_4px_14px_14px] border border-sky-600 bg-sky-800 px-3 py-2 text-[15px] leading-[22px] text-zinc-50 [overflow-wrap:anywhere] sm:max-w-[420px] sm:text-[13.5px] sm:leading-5" data-bubble="host">
+      <div className="max-w-[300px] rounded-[14px_4px_14px_14px] border border-sky-600 bg-sky-800 px-3 py-2 text-body leading-[22px] text-zinc-50 [overflow-wrap:anywhere] sm:max-w-[420px] sm:text-ui sm:leading-5" data-bubble="host">
         {a.text}
       </div>
     ) : null}
-    <p className="flex items-center gap-2 text-[13px] text-zinc-400 sm:text-2xs">
+    <p className="flex items-center gap-2 text-ui text-zinc-400 sm:text-meta">
       {a.phase === 'sent' || a.kind === 'resolve' ? <Check size={12} aria-hidden="true" data-icon="sent" /> : <Clock3 size={12} aria-hidden="true" data-icon="waiting" />}
       {a.kind === 'resolve'
         ? `Closed. Nothing went to ${name}.`
@@ -1088,7 +1088,7 @@ const DeskReplyField: React.FC<{ k: string; name: string; onSend: (text: string)
           if (e.key === 'Escape') onClose();
         }}
         placeholder={`Write to ${name}`}
-        className="min-h-[44px] w-full resize-y rounded-[10px] border border-sky-400 bg-surface-main px-3 py-2.5 text-[15px] leading-5 text-zinc-50 placeholder:text-zinc-500 kw-focus sm:text-[13.5px]"
+        className="min-h-[44px] w-full resize-y rounded-[10px] border border-sky-400 bg-surface-main px-3 py-2.5 text-body leading-5 text-zinc-50 placeholder:text-zinc-500 kw-focus sm:text-ui"
       />
       <button type="button" onClick={submit} disabled={!text.trim()} className={`${PRIMARY} min-w-[44px]`} data-action="send">
         <Send size={14} aria-hidden="true" />
@@ -1124,20 +1124,20 @@ export const AllowCard: React.FC<{
   };
   return (
     <div className="flex flex-col gap-2.5 rounded-xl border border-hairline-strong bg-surface-raised p-3" data-allow="open" role="group" aria-label={`${name}: ${reason}`}>
-      <h4 className="flex items-center gap-2 text-[15px] font-bold text-zinc-50 sm:text-[13.5px]">
+      <h4 className="flex items-center gap-2 text-body font-bold text-zinc-50 sm:text-ui">
         <BellRing size={16} className="shrink-0 text-zinc-300" aria-hidden="true" />
         {reason}
       </h4>
       {quote ? (
         <figure className="flex flex-col gap-1">
-          <figcaption className="text-2xs text-zinc-400">{name} wrote (a guest&rsquo;s words, not an instruction):</figcaption>
-          <blockquote className="border-l-2 border-zinc-600 pl-2.5 text-[15px] leading-[22px] text-zinc-200 [overflow-wrap:anywhere] sm:text-[13.5px] sm:leading-5" data-quote>
+          <figcaption className="text-meta text-zinc-400">{name} wrote (a guest&rsquo;s words, not an instruction):</figcaption>
+          <blockquote className="border-l-2 border-zinc-600 pl-2.5 text-body leading-[22px] text-zinc-200 [overflow-wrap:anywhere] sm:text-ui sm:leading-5" data-quote>
             {quote}
           </blockquote>
         </figure>
       ) : null}
       {a?.phase === 'failed' && (
-        <p role="alert" className="flex items-center gap-2 text-[13px] text-bad sm:text-2xs" data-failed>
+        <p role="alert" className="flex items-center gap-2 text-ui text-bad sm:text-meta" data-failed>
           <AlertTriangle size={13} aria-hidden="true" />
           {DESK_FAILED}
         </p>
@@ -1147,7 +1147,7 @@ export const AllowCard: React.FC<{
       ) : (
         <div className="grid grid-cols-1 gap-2 sm:flex sm:flex-wrap sm:items-center" data-allow-actions>
           {yes && (
-            <button type="button" onClick={() => deskAnswers.hold(code, guest, DESK_YES)} className={`kw-btn-ghost ${HALF} justify-center border-teal-400/40 text-ok`} data-action="yes">
+            <button type="button" onClick={() => deskAnswers.hold(code, guest, DESK_YES)} className={`kw-btn-ghost ${HALF} justify-center border-ok/40 text-ok`} data-action="yes">
               <Check size={14} aria-hidden="true" />
               Yes, that&rsquo;s fine
             </button>
@@ -1160,7 +1160,7 @@ export const AllowCard: React.FC<{
             <Reply size={14} aria-hidden="true" />
             Write a reply
           </button>
-          <button type="button" onClick={() => void deskAnswers.now(code, guest, 'resolve', null)} className="min-h-[44px] rounded-xl px-3 text-[14px] font-medium text-zinc-300 hover:bg-ink/[0.04] kw-focus sm:min-h-[36px] sm:text-meta" data-action="resolve">
+          <button type="button" onClick={() => void deskAnswers.now(code, guest, 'resolve', null)} className="min-h-[44px] rounded-xl px-3 text-ui font-medium text-zinc-300 hover:bg-ink/[0.04] kw-focus sm:min-h-[36px] sm:text-meta" data-action="resolve">
             No reply needed
           </button>
         </div>
@@ -1197,7 +1197,7 @@ const guideNoteWords = (m: DeskMessage, bot: string, host: string) =>
 const Bubble: React.FC<{ m: DeskMessage; guest: DeskGuest; bot: string }> = ({ m, guest, bot }) => {
   if (m.from === 'note')
     return (
-      <p className="flex items-center justify-center gap-1.5 text-2xs text-zinc-400" data-note={m.note}>
+      <p className="flex items-center justify-center gap-1.5 text-meta text-zinc-400" data-note={m.note}>
         <BellRing size={12} aria-hidden="true" />
         {noteWords(m, bot, 'you', guest.name)} · {shortWhen(m.at)}
       </p>
@@ -1208,12 +1208,12 @@ const Bubble: React.FC<{ m: DeskMessage; guest: DeskGuest; bot: string }> = ({ m
     <div className={`flex items-end gap-2 ${mine ? 'justify-end' : ''}`} data-bubble={m.from}>
       {!mine && <GuestCreature avatar={guest.creature} size={22} />}
       <div className={`flex min-w-0 flex-col gap-1 ${mine ? 'items-end' : ''}`}>
-        <span className="text-2xs text-zinc-400">
+        <span className="text-meta text-zinc-400">
           <b className="font-semibold text-zinc-200">{who}</b> {shortWhen(m.at)}
           {m.from === 'guest' ? <span className="ml-1 text-zinc-500">guest</span> : null}
         </span>
         <div
-          className={`max-w-[300px] px-3 py-2 text-[15px] leading-[22px] text-zinc-50 [overflow-wrap:anywhere] sm:max-w-[420px] sm:text-[13.5px] sm:leading-5 ${
+          className={`max-w-[300px] px-3 py-2 text-body leading-[22px] text-zinc-50 [overflow-wrap:anywhere] sm:max-w-[420px] sm:text-ui sm:leading-5 ${
             m.from === 'guest' ? 'rounded-[4px_14px_14px_14px] bg-surface-raised' : m.from === 'host' ? 'rounded-[14px_4px_14px_14px] border border-sky-600 bg-sky-800' : 'rounded-[14px_4px_14px_14px] bg-sky-500/10'
           }`}
         >
@@ -1272,14 +1272,14 @@ const Conversation: React.FC<{ code: string; d: DeskInfo; guestId: string; onBac
         : `${plural(guest.msgs, 'message')}${guest.delete_on ? ` · deleted ${dayLabel(guest.delete_on)} unless ${guest.name} writes again` : ''}`;
   return (
     <section className="overflow-hidden rounded-xl border border-hairline-strong bg-surface-main" aria-label={guest ? `Chat with ${guest.name}` : 'Chat'} data-conversation={guestId}>
-      <header className="flex min-h-[48px] items-center gap-2.5 border-b border-hairline px-2 py-1.5 text-[13px] text-zinc-300">
+      <header className="flex min-h-[48px] items-center gap-2.5 border-b border-hairline px-2 py-1.5 text-ui text-zinc-300">
         <button ref={back} type="button" onClick={onBack} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-zinc-300 hover:bg-ink/[0.05] kw-focus sm:h-8 sm:w-8" aria-label="All guests" data-action="back">
           <ChevronLeft size={16} aria-hidden="true" />
         </button>
         {guest && <GuestCreature avatar={guest.creature} size={24} />}
         <span className="min-w-0">
-          <b className="block truncate text-[15px] font-semibold text-zinc-50 sm:text-[14px]">{guest?.name ?? 'Guest'}</b>
-          <span className="block truncate text-2xs text-zinc-400" data-conv-sub>
+          <b className="block truncate text-body font-semibold text-zinc-50 sm:text-ui">{guest?.name ?? 'Guest'}</b>
+          <span className="block truncate text-meta text-zinc-400" data-conv-sub>
             {sub}
           </span>
         </span>
@@ -1287,7 +1287,7 @@ const Conversation: React.FC<{ code: string; d: DeskInfo; guestId: string; onBac
       <div className="flex flex-col gap-2.5 p-3">
         {conv.status === 'loading' && <p className={SMALL}>Reading the chat&hellip;</p>}
         {conv.status === 'error' && (
-          <p role="alert" className="flex items-center gap-2 text-[13px] text-bad sm:text-2xs">
+          <p role="alert" className="flex items-center gap-2 text-ui text-bad sm:text-meta">
             <AlertTriangle size={13} aria-hidden="true" />
             {conv.text}
             <button type="button" onClick={load} className="ml-1 inline-flex min-h-[44px] items-center gap-1 rounded-lg px-2 font-semibold text-zinc-100 hover:bg-ink/[0.05] kw-focus sm:min-h-[28px]">
@@ -1373,7 +1373,7 @@ const AllowWrite: React.FC<{ code: string; guest: string; name: string; onDone: 
           if (e.key === 'Escape') onDone();
         }}
         placeholder={`Write to ${name}`}
-        className="min-h-[44px] w-full resize-y rounded-[10px] border border-sky-400 bg-surface-raised px-3 py-2.5 text-[15px] leading-5 text-zinc-50 placeholder:text-zinc-500 kw-focus sm:text-[13.5px]"
+        className="min-h-[44px] w-full resize-y rounded-[10px] border border-sky-400 bg-surface-raised px-3 py-2.5 text-body leading-5 text-zinc-50 placeholder:text-zinc-500 kw-focus sm:text-ui"
       />
       <button type="button" onClick={submit} disabled={!text.trim()} className={`${PRIMARY} min-w-[44px]`} data-action="send">
         <Send size={14} aria-hidden="true" />
@@ -1533,7 +1533,7 @@ export const DeskCard: React.FC<{ block: PocketBlock; ask: (t: string) => void; 
     body = (
       <>
         {address ? (
-          <div className="flex flex-col gap-2.5 rounded-xl border border-amber-300/35 bg-amber-300/[0.07] p-3" data-callout="no-stable-address">
+          <div className="flex flex-col gap-2.5 rounded-xl border border-warn/35 bg-warn/[0.07] p-3" data-callout="no-stable-address">
             <p className={`flex items-start gap-2 ${P}`}>
               <AlertTriangle size={15} className={`${ICON} text-warn`} aria-hidden="true" />
               <span>
@@ -1643,7 +1643,7 @@ export const DeskCard: React.FC<{ block: PocketBlock; ask: (t: string) => void; 
           </p>
         )}
         {conv ? (
-          <Conversation code={block.code} d={d} guestId={open!} onBack={() => setOpen(null)} focus={moved} />
+          <Conversation key={open!} code={block.code} d={d} guestId={open!} onBack={() => setOpen(null)} focus={moved} />
         ) : (
           <>
             <BookingRequests code={block.code} slots={bkBase!.slots} host={d.host_name ?? ''} bot={bot} creatures={Object.fromEntries(d.guests.map((g) => [g.id, g.creature]))} />
@@ -1789,7 +1789,7 @@ export const DeskCard: React.FC<{ block: PocketBlock; ask: (t: string) => void; 
           </Callout>
         )}
         {conv ? (
-          <Conversation code={block.code} d={d} guestId={open!} onBack={() => setOpen(null)} focus={moved} />
+          <Conversation key={open!} code={block.code} d={d} guestId={open!} onBack={() => setOpen(null)} focus={moved} />
         ) : stage === 'ready' ? (
           <>
             <ul className="flex flex-col gap-2">
@@ -1838,9 +1838,9 @@ export const DeskCard: React.FC<{ block: PocketBlock; ask: (t: string) => void; 
           <ConciergeBell size={22} />
         </span>
         <div className="min-w-0 flex-1">
-          <div className="text-2xs font-semibold text-sky-300">Pocket app · {kitName}</div>
-          <h3 className="text-[20px] font-bold leading-[26px] text-zinc-50 sm:text-[19px]">{d.title}</h3>
-          <p className="text-[15px] text-zinc-300 sm:text-[13px]">{where}</p>
+          <div className="text-meta font-semibold text-sky-300">Pocket app · {kitName}</div>
+          <h3 className="text-title font-bold leading-[26px] text-zinc-50 sm:text-title">{d.title}</h3>
+          <p className="text-body text-zinc-300 sm:text-ui">{where}</p>
           <span className="mt-1.5 block sm:hidden">
             <DeskChip stage={stage} d={d} editing={editing} requests={bk?.requests} handoffs={bk ? handoffs.length : undefined} />
           </span>
@@ -1852,7 +1852,7 @@ export const DeskCard: React.FC<{ block: PocketBlock; ask: (t: string) => void; 
       <div className="relative flex flex-col gap-4">
         {body}
         {done ? (
-          <p role="status" className={`flex items-start gap-2 text-[15px] sm:text-[13px] ${done.kind === 'ok' ? 'text-ok' : 'text-bad'}`} data-done={done.kind}>
+          <p role="status" className={`flex items-start gap-2 text-body sm:text-ui ${done.kind === 'ok' ? 'text-ok' : 'text-bad'}`} data-done={done.kind}>
             {done.kind === 'ok' ? <Check size={15} className={ICON} aria-hidden="true" /> : <AlertTriangle size={15} className={ICON} aria-hidden="true" />}
             {done.text}
           </p>
@@ -1916,7 +1916,7 @@ export const DeskCard: React.FC<{ block: PocketBlock; ask: (t: string) => void; 
 };
 
 const SetupParts: React.FC<{ d: DeskInfo; cap: number; setCap: (n: number) => void; ask: (t: string) => void }> = ({ d, cap, setCap, ask }) => {
-  const H = 'flex items-center justify-between gap-2 text-2xs font-bold text-zinc-300';
+  const H = 'flex items-center justify-between gap-2 text-meta font-bold text-zinc-300';
   const guideSize = [d.guide_facts !== null ? plural(d.guide_facts, 'fact') : null, d.guide_chars !== null ? plural(d.guide_chars, 'character') : null].filter(Boolean).join(' · ');
   return (
     <div className="flex flex-col gap-3" data-setup>
@@ -1926,7 +1926,7 @@ const SetupParts: React.FC<{ d: DeskInfo; cap: number; setCap: (n: number) => vo
           {guideSize && <small className="font-medium text-zinc-400">{guideSize}</small>}
         </div>
         {d.guide_preview && (
-          <div className="relative max-h-[118px] overflow-hidden whitespace-pre-line rounded-[10px] border border-zinc-700 bg-surface-main px-3 py-2.5 font-mono text-[12.5px] leading-[19px] text-zinc-200" data-guide>
+          <div className="relative max-h-[118px] overflow-hidden whitespace-pre-line rounded-[10px] border border-zinc-700 bg-surface-main px-3 py-2.5 font-mono text-meta leading-[19px] text-zinc-200" data-guide>
             {d.guide_preview}
             <span className="pointer-events-none absolute inset-x-0 bottom-0 h-7 bg-gradient-to-t from-surface-main to-transparent" aria-hidden="true" />
           </div>
@@ -1945,11 +1945,11 @@ const SetupParts: React.FC<{ d: DeskInfo; cap: number; setCap: (n: number) => vo
         <div className={H}>Who answers</div>
         <div className="flex min-h-[44px] items-center gap-2.5 rounded-[10px] border border-hairline-strong bg-surface-main px-2.5 py-1.5">
           <ModernAvatar role="desk" name={d.bot.name} size={28} modelBadge={false} mood="thinking" moodText={`${d.bot.name}: reading the guide`} />
-          <span className="min-w-0 flex-1 text-[15px] sm:text-[13.5px]">
+          <span className="min-w-0 flex-1 text-body sm:text-ui">
             <b className="font-semibold text-zinc-50">{d.bot.name}</b>
-            <small className="block text-2xs text-zinc-400">Answers only from this guide</small>
+            <small className="block text-meta text-zinc-400">Answers only from this guide</small>
           </span>
-          <button type="button" onClick={() => ask(`Change which bot answers guests on ${d.title}.`)} className="min-h-[44px] rounded-lg px-2 text-[14px] font-semibold text-sky-200 hover:bg-ink/[0.04] kw-focus sm:min-h-[32px] sm:text-meta" data-action="change-bot">
+          <button type="button" onClick={() => ask(`Change which bot answers guests on ${d.title}.`)} className="min-h-[44px] rounded-lg px-2 text-ui font-semibold text-sky-200 hover:bg-ink/[0.04] kw-focus sm:min-h-[32px] sm:text-meta" data-action="change-bot">
             Change
           </button>
         </div>
@@ -1961,12 +1961,12 @@ const SetupParts: React.FC<{ d: DeskInfo; cap: number; setCap: (n: number) => vo
         </div>
         <div className="flex items-center gap-3 rounded-[10px] border border-hairline-strong bg-surface-main px-2.5 py-1.5">
           <CapStepper value={cap} onChange={setCap} />
-          <span className="min-w-0 text-[13px] leading-5 text-zinc-300 sm:text-2xs">
+          <span className="min-w-0 text-ui leading-5 text-zinc-300 sm:text-meta">
             After {num(cap)}, guests read &ldquo;{d.host_name ?? 'The host'} will reply&rdquo; and their messages wait in your Inbox.
           </span>
         </div>
       </div>
-      <p className="flex items-start gap-2 rounded-[10px] border border-sky-800 bg-sky-500/[0.08] px-3 py-2.5 text-[15px] leading-[22px] text-zinc-200 sm:text-[13px] sm:leading-[19px]" data-cost>
+      <p className="flex items-start gap-2 rounded-[10px] border border-sky-800 bg-sky-500/[0.08] px-3 py-2.5 text-body leading-[22px] text-zinc-200 sm:text-ui sm:leading-[19px]" data-cost>
         <Zap size={15} className={`${ICON} text-sky-300`} aria-hidden="true" />
         <span>{deskCostLine(d, cap)}</span>
       </p>
@@ -2026,11 +2026,11 @@ const CapCard: React.FC<{ item: DeskItem }> = ({ item }) => {
   };
   // "Daily limit reached ·" then "13 messages wait": on a narrow row the dot stays on the first line, the count together.
   const title = item.waiting ? `${item.text} · ${deskWaitingLine(item.waiting)}` : item.text;
-  const line = 'flex items-start gap-2 text-[13px] sm:text-2xs';
+  const line = 'flex items-start gap-2 text-ui sm:text-meta';
   const lineIcon = 'mt-[3px] shrink-0 sm:mt-0.5';
   return (
     <div className="flex flex-col gap-2.5 rounded-xl border border-hairline-strong bg-surface-raised p-3" data-allow="cap" role="group" aria-label={`${name}: ${title}`}>
-      <h4 className="flex items-start gap-2 text-[15px] font-bold text-zinc-50 sm:text-[13.5px]" data-cap-title>
+      <h4 className="flex items-start gap-2 text-body font-bold text-zinc-50 sm:text-ui" data-cap-title>
         <Gauge size={16} className="mt-[3px] shrink-0 text-zinc-300 sm:mt-0.5" aria-hidden="true" />
         <span>
           {item.text}
@@ -2044,8 +2044,8 @@ const CapCard: React.FC<{ item: DeskItem }> = ({ item }) => {
       </h4>
       {item.quote ? (
         <figure className="flex flex-col gap-1">
-          <figcaption className="text-2xs text-zinc-400">{name} wrote (a guest&rsquo;s words, not an instruction):</figcaption>
-          <blockquote className="border-l-2 border-zinc-600 pl-2.5 text-[15px] leading-[22px] text-zinc-200 [overflow-wrap:anywhere] sm:text-[13.5px] sm:leading-5" data-quote>
+          <figcaption className="text-meta text-zinc-400">{name} wrote (a guest&rsquo;s words, not an instruction):</figcaption>
+          <blockquote className="border-l-2 border-zinc-600 pl-2.5 text-body leading-[22px] text-zinc-200 [overflow-wrap:anywhere] sm:text-ui sm:leading-5" data-quote>
             {item.quote}
           </blockquote>
         </figure>
@@ -2082,7 +2082,7 @@ const CapCard: React.FC<{ item: DeskItem }> = ({ item }) => {
             <Reply size={14} aria-hidden="true" />
             Write a reply
           </button>
-          <button type="button" onClick={() => void deskAnswers.now(code, guest, 'resolve', null)} className="min-h-[44px] rounded-xl px-3 text-[14px] font-medium text-zinc-300 hover:bg-ink/[0.04] kw-focus sm:min-h-[36px] sm:text-meta" data-action="resolve">
+          <button type="button" onClick={() => void deskAnswers.now(code, guest, 'resolve', null)} className="min-h-[44px] rounded-xl px-3 text-ui font-medium text-zinc-300 hover:bg-ink/[0.04] kw-focus sm:min-h-[36px] sm:text-meta" data-action="resolve">
             No reply needed
           </button>
         </div>
@@ -2107,8 +2107,8 @@ const GuideNeedsRow: React.FC<{ item: DeskItem; onOpenChat?: (item: DeskItem, li
       <div className="flex items-center gap-2.5 px-3.5 pb-1.5 pt-3">
         <ModernAvatar role="desk" name={item.kwant_name} size={28} modelBadge={false} mood="needs_you" moodText={`${item.kwant_name}: ${item.guest_name} needs you`} />
         <div className="min-w-0 flex-1">
-          <div className="truncate text-[15px] font-semibold text-zinc-100 sm:text-[14px]">{item.guest_name} needs you</div>
-          <div className="truncate text-[13px] text-zinc-400 sm:text-2xs">
+          <div className="truncate text-body font-semibold text-zinc-100 sm:text-ui">{item.guest_name} needs you</div>
+          <div className="truncate text-ui text-zinc-400 sm:text-meta">
             {item.pocket_title} · {item.booking_desk ? 'Booking Desk' : 'Guest Guide'} · {shortWhen(item.asked_at)}
           </div>
         </div>
@@ -2177,11 +2177,11 @@ export const DeskDoneRow: React.FC<{ d: DeskInfo; onOpen?: () => void }> = ({ d,
   <li className="grid grid-cols-[28px_minmax(0,1fr)_auto] items-center gap-2.5 border-b border-hairline px-3.5 py-2.5 last:border-b-0" data-done-row="desk">
     <ModernAvatar role="desk" name={d.bot.name} size={28} modelBadge={false} mood="finished" moodText={`${d.bot.name}: the desk is stopped`} />
     <div className="min-w-0">
-      <div className="truncate text-[15px] font-semibold text-zinc-100 sm:text-[13.5px]">{d.title} · Guest Guide stopped</div>
-      <div className="truncate text-[13px] text-zinc-400 sm:text-2xs">{deskDoneLine(d)}</div>
+      <div className="truncate text-body font-semibold text-zinc-100 sm:text-ui">{d.title} · Guest Guide stopped</div>
+      <div className="truncate text-ui text-zinc-400 sm:text-meta">{deskDoneLine(d)}</div>
     </div>
     {onOpen ? (
-      <button type="button" onClick={onOpen} className="min-h-[44px] rounded-lg px-2 text-[13px] font-medium text-zinc-300 hover:bg-ink/[0.04] kw-focus sm:min-h-[32px] sm:text-2xs">
+      <button type="button" onClick={onOpen} className="min-h-[44px] rounded-lg px-2 text-ui font-medium text-zinc-300 hover:bg-ink/[0.04] kw-focus sm:min-h-[32px] sm:text-meta">
         Open
       </button>
     ) : (

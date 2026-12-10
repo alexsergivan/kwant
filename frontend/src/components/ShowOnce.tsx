@@ -159,7 +159,7 @@ export const ShowOnceStart: React.FC<{
     onStart(url.trim() || null, what.trim() || null);
   };
   return (
-    <div className="so-dialog-wrap fixed inset-0 z-[80] flex items-center justify-center p-4 bg-black/60" onMouseDown={(e) => e.target === e.currentTarget && onCancel()}>
+    <div className="so-dialog-wrap fixed inset-0 z-[80] flex items-center justify-center p-4 bg-scrim" onMouseDown={(e) => e.target === e.currentTarget && onCancel()}>
       <div ref={rootRef} tabIndex={-1} className="so-start" role="dialog" aria-modal="true" aria-labelledby={`${id}-h`} aria-describedby={`${id}-d`}>
         <form onSubmit={submit}>
           <h3 id={`${id}-h`}>Show {botName} once</h3>
@@ -204,10 +204,10 @@ export const ShowOnceStart: React.FC<{
           </ul>
           <p className="so-small">{botName} waits while you record. Up to 200 steps or 30 minutes.</p>
           <div className="so-row">
-            <button type="button" className="so-btn so-btn-ghost" onClick={onCancel}>
+            <button type="button" className="kw-button kw-button-quiet" onClick={onCancel}>
               Cancel
             </button>
-            <button type="submit" className="so-btn so-btn-primary">
+            <button type="submit" className="kw-button kw-button-primary">
               <CircleDot size={14} aria-hidden="true" />
               Start recording
             </button>
@@ -316,10 +316,10 @@ function NotePopover({ botName, onClose, phone }: { botName: string; onClose: ()
         </p>
       )}
       <div className="so-pop-row">
-        <button type="button" className="so-btn so-btn-ghost" onClick={onClose}>
+        <button type="button" className="kw-button kw-button-quiet" onClick={onClose}>
           Cancel
         </button>
-        <button type="button" className="so-btn so-btn-primary" disabled={!text.trim() || busy} onClick={save}>
+        <button type="button" className="kw-button kw-button-primary" disabled={!text.trim() || busy} onClick={save}>
           {busy ? <Loader2 size={14} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <StickyNote size={14} aria-hidden="true" />}
           Add note
         </button>
@@ -380,7 +380,7 @@ function StartingStrip({ s, phone }: { s: ShowOnceSession; phone: boolean }) {
   return (
     <div className={`so-bar ${phone ? 'ph' : ''}`} role="status" aria-live="polite">
       <div className="so-bar-l">
-        {s.error ? <TriangleAlert size={14} className="text-amber-300" aria-hidden="true" /> : <Loader2 size={14} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />}
+        {s.error ? <TriangleAlert size={14} className="text-warn" aria-hidden="true" /> : <Loader2 size={14} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />}
         <span className="so-bar-title">{s.error ? 'The recording didn’t start.' : s.phase === 'taking' ? 'Taking over the browser…' : 'Starting the recording…'}</span>
       </div>
       {s.error && <span className="so-last">{s.error}</span>}
@@ -556,10 +556,10 @@ function AddNoteRow({ after, onDone }: { after: string; onDone: () => void }) {
         }}
       />
       <div className="so-addnote-btns">
-        <button type="button" className="so-btn so-btn-ghost" onClick={onDone}>
+        <button type="button" className="kw-button kw-button-quiet" onClick={onDone}>
           Cancel
         </button>
-        <button type="button" className="so-btn so-btn-primary" disabled={!text.trim() || busy} onClick={save}>
+        <button type="button" className="kw-button kw-button-primary" disabled={!text.trim() || busy} onClick={save}>
           Add
         </button>
       </div>
@@ -765,7 +765,7 @@ function ReviewSheet({ s }: { s: ShowOnceSession }) {
     foot = (
       <>
         <span className="so-grow" />
-        <button ref={goneClose} type="button" className="so-btn so-gone-close" aria-describedby={`${id}-gone`} onClick={closeGone}>
+        <button ref={goneClose} type="button" className="kw-button kw-button-quiet kw-button-edge so-gone-close" aria-describedby={`${id}-gone`} onClick={closeGone}>
           Close
         </button>
       </>
@@ -779,7 +779,7 @@ function ReviewSheet({ s }: { s: ShowOnceSession }) {
             <b>{bot} wrote the skill.</b> It's in Skills to review.
           </span>
         </p>
-        <button type="button" className="so-btn" onClick={() => showOnce.close()}>
+        <button type="button" className="kw-button kw-button-quiet kw-button-edge" onClick={() => showOnce.close()}>
           Close
         </button>
       </>
@@ -796,7 +796,7 @@ function ReviewSheet({ s }: { s: ShowOnceSession }) {
             It shows up in Skills to review, usually within a minute. You can close this.
           </span>
         </p>
-        <button type="button" className="so-btn" onClick={() => showOnce.close()}>
+        <button type="button" className="kw-button kw-button-quiet kw-button-edge" onClick={() => showOnce.close()}>
           Close
         </button>
       </>
@@ -808,10 +808,10 @@ function ReviewSheet({ s }: { s: ShowOnceSession }) {
           <b>Discard all {stepsWord(listed)}?</b> Nothing is written, and the steps are deleted now.
         </p>
         <div className="so-confirm-btns">
-          <button type="button" className="so-btn so-btn-ghost" autoFocus onClick={() => setConfirm(false)}>
+          <button type="button" className="kw-button kw-button-quiet" autoFocus onClick={() => setConfirm(false)}>
             Keep them
           </button>
-          <button type="button" className="so-btn so-btn-danger" disabled={busy === 'discard'} onClick={discard}>
+          <button type="button" className="kw-button kw-button-danger" disabled={busy === 'discard'} onClick={discard}>
             <Trash2 size={14} aria-hidden="true" />
             Discard
           </button>
@@ -832,15 +832,15 @@ function ReviewSheet({ s }: { s: ShowOnceSession }) {
             {lockNote(bot, engine, until)}
           </span>
         </p>
-        <button type="button" className="so-btn so-btn-discard" onClick={() => setConfirm(true)}>
+        <button type="button" className="kw-button kw-button-danger" onClick={() => setConfirm(true)}>
           Discard
         </button>
         <span className="so-grow" />
-        <button type="button" className="so-btn" disabled={!!busy} onClick={resume}>
+        <button type="button" className="kw-button kw-button-quiet kw-button-edge" disabled={!!busy} onClick={resume}>
           <CircleDot size={14} className="so-rec-ic" aria-hidden="true" />
           Keep recording
         </button>
-        <button type="button" className="so-btn so-btn-primary" disabled={!!busy || !!blocker} aria-describedby={blocker ? `${id}-blk` : undefined} onClick={write}>
+        <button type="button" className="kw-button kw-button-primary" disabled={!!busy || !!blocker} aria-describedby={blocker ? `${id}-blk` : undefined} onClick={write}>
           {busy === 'write' ? <Loader2 size={14} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <Pencil size={14} aria-hidden="true" />}
           Write the skill
         </button>
@@ -903,7 +903,7 @@ function ReviewSheet({ s }: { s: ShowOnceSession }) {
                 )}
               </span>
               {rec.write_error && !blocker && (
-                <button type="button" className="so-btn" disabled={!!busy} onClick={write}>
+                <button type="button" className="kw-button kw-button-quiet kw-button-edge" disabled={!!busy} onClick={write}>
                   <RefreshCw size={14} aria-hidden="true" />
                   Try again
                 </button>

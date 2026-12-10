@@ -30,7 +30,7 @@ export function useJira(space: string | null | undefined, enabled = true): JiraS
   return enabled ? st : null;
 }
 
-const focusRing = 'focus:outline-none focus-visible:ring-2 focus-visible:ring-[#b8adff] focus-visible:ring-offset-2 focus-visible:ring-offset-zinc-950';
+const focusRing = 'focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-ink focus-visible:ring-offset-2 focus-visible:ring-offset-zinc-950';
 
 /** The J1 hint inside the Reviews empty state. Only when GET jira answered "never connected". */
 export const JiraHint: React.FC<{
@@ -51,7 +51,7 @@ export const JiraHint: React.FC<{
   );
   if (hidden) return live;
   return (
-    <p className="mt-4 pt-3 border-t border-ink/[0.06] flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px] leading-[18px] text-zinc-400" data-jira-hint>
+    <p className="mt-4 pt-3 border-t border-ink/[0.06] flex flex-wrap items-center gap-x-2 gap-y-1 text-meta leading-[18px] text-zinc-400" data-jira-hint>
       <span>{JIRA_COPY.hint}</span>
       <button
         type="button"
@@ -82,8 +82,8 @@ export const JiraHint: React.FC<{
 
 const box = 'rounded-xl border border-zinc-800 bg-zinc-950/60 p-4';
 const rowBtn =
-  'flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-zinc-300 border border-zinc-700/60 bg-zinc-800/60 hover:bg-zinc-700/70 hover:text-zinc-100 transition-colors disabled:opacity-50';
-const dangerBtn = 'flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-rose-300 border border-rose-400/30 hover:bg-rose-500/10 disabled:opacity-50';
+  'flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-meta font-medium text-zinc-300 border border-zinc-700/60 bg-zinc-800/60 hover:bg-zinc-700/70 hover:text-zinc-100 transition-colors disabled:opacity-50';
+const dangerBtn = 'flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-meta font-medium text-bad border border-bad/30 hover:bg-bad/10 disabled:opacity-50';
 
 /** Settings › This space › Dev mode: "Work from Jira · Off · Set up", or the On box. */
 export const JiraSettings: React.FC<{
@@ -118,14 +118,14 @@ export const JiraSettings: React.FC<{
   if (!site)
     return (
       <div className={box} data-jira-settings="off">
-        <p className="flex items-center gap-2 text-xs font-medium text-zinc-200">
+        <p className="flex items-center gap-2 text-meta font-medium text-zinc-200">
           <TicketIcon size={14} className="text-zinc-400" aria-hidden="true" /> Work from Jira
           <span className="kw-chip">Off</span>
           <button ref={setupBtn} type="button" className={`${rowBtn} ml-auto`} onClick={() => openJiraSetup({ space, anchor: setupBtn.current, teams })} data-jira-setup-open>
             Set up
           </button>
         </p>
-        <p className="mt-1 text-[11px] text-zinc-500">{JIRA_COPY.settingsBlurb}</p>
+        <p className="mt-1 text-meta text-zinc-500">{JIRA_COPY.settingsBlurb}</p>
       </div>
     );
 
@@ -156,7 +156,7 @@ export const JiraSettings: React.FC<{
   };
   const team = teams?.find((t) => t.id === site.team_id);
   const rejected = site.token_rejected_at;
-  const chip = 'inline-block px-1.5 py-px rounded-md border border-[#3f3868] bg-[#9d8fff]/10 font-mono text-[11px] leading-4 font-semibold text-[#b4a9ff]';
+  const chip = 'inline-block px-1.5 py-px rounded-md border border-zinc-700 bg-accent/10 font-mono text-meta leading-4 font-semibold text-accent-hover';
   const kv: [string, React.ReactNode][] = [
     [
       'Jira',
@@ -219,15 +219,15 @@ export const JiraSettings: React.FC<{
   ];
   return (
     <div className={`${box} space-y-3`} data-jira-settings="on">
-      <p className="flex items-center gap-2 text-xs font-medium text-zinc-200">
+      <p className="flex items-center gap-2 text-meta font-medium text-zinc-200">
         <TicketIcon size={14} className="text-accent-ink" aria-hidden="true" /> Work from Jira
         <span className={`kw-chip ${site.on ? 'kw-chip-ok' : ''}`}>{site.on ? 'On' : 'Paused'}</span>
       </p>
-      <p className={`flex items-start gap-2 text-[11px] ${rejected ? 'text-rose-300' : 'text-zinc-400'}`} data-jira-status>
-        <span className={`w-1.5 h-1.5 mt-[0.45em] shrink-0 rounded-full ${rejected ? 'bg-rose-400' : 'bg-teal-300'}`} aria-hidden="true" />
+      <p className={`flex items-start gap-2 text-meta ${rejected ? 'text-bad' : 'text-zinc-400'}`} data-jira-status>
+        <span className={`w-1.5 h-1.5 mt-[0.45em] shrink-0 rounded-full ${rejected ? 'bg-bad' : 'bg-ok'}`} aria-hidden="true" />
         {rejected ? `Jira stopped accepting the token ${atClock(rejected)}. Nothing new is picked up.` : `${site.polled_at ? `Checked ${hhmm(site.polled_at)} · ` : ''}${ticketSummary(jira.tickets)}`}
       </p>
-      <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs">
+      <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-meta">
         {kv.map(([k, v]) => (
           <React.Fragment key={k}>
             <dt className="text-zinc-500">{k}</dt>
@@ -247,22 +247,22 @@ export const JiraSettings: React.FC<{
           <Power size={12} aria-hidden="true" /> Turn off
         </button>
       </div>
-      <p role="status" aria-live="polite" className={pollNote ? 'text-[11px] text-zinc-400' : 'sr-only'} data-jira-poll-note>
+      <p role="status" aria-live="polite" className={pollNote ? 'text-meta text-zinc-400' : 'sr-only'} data-jira-poll-note>
         {pollNote}
       </p>
       {confirm && (
-        <div role="group" aria-label="Turn off Work from Jira" className="rounded-lg border border-rose-400/25 bg-rose-500/[0.06] p-3 space-y-2" data-jira-off-confirm>
-          <p className="text-xs font-semibold text-zinc-100">Stop taking tickets from Jira?</p>
-          <p className="text-[11px] text-zinc-400">New tickets are ignored. Tickets already in progress pause, and their cards, branches and briefs stay. Nothing in Jira changes.</p>
-          <label className="flex items-start gap-2 text-xs text-zinc-200">
-            <input type="checkbox" checked={forget} onChange={(e) => setForget(e.target.checked)} className="mt-0.5 accent-[#9d8fff]" />
+        <div role="group" aria-label="Turn off Work from Jira" className="rounded-lg border border-bad/25 bg-bad/[0.06] p-3 space-y-2" data-jira-off-confirm>
+          <p className="text-meta font-semibold text-zinc-100">Stop taking tickets from Jira?</p>
+          <p className="text-meta text-zinc-400">New tickets are ignored. Tickets already in progress pause, and their cards, branches and briefs stay. Nothing in Jira changes.</p>
+          <label className="flex items-start gap-2 text-meta text-zinc-200">
+            <input type="checkbox" checked={forget} onChange={(e) => setForget(e.target.checked)} className="mt-0.5 accent-accent" />
             <span>
               Also forget the Jira token
-              <span className="block text-[11px] text-zinc-500">You’ll paste a token again to turn it back on.</span>
+              <span className="block text-meta text-zinc-500">You’ll paste a token again to turn it back on.</span>
             </span>
           </label>
           {error && (
-            <p role="alert" className="text-[11px] text-rose-300">
+            <p role="alert" className="text-meta text-bad">
               {error}
             </p>
           )}

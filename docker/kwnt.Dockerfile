@@ -76,9 +76,9 @@ RUN /src/ffmpeg/build.sh "linux-$TARGETARCH" /opt/ffmpeg
 FROM debian:bookworm-slim AS runtime
 ARG KWNT_CLIS=""
 # kwnt needs CA certificates, and git (2.31+) with ssh for Dev mode, which reads every watched repo
-# with git; the CLIs' own tools want a few more basics.
+# with git; the CLIs' own tools want a few more basics. tini is PID 1 (see ENTRYPOINT).
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates git openssh-client \
+ && apt-get install -y --no-install-recommends ca-certificates git openssh-client tini \
       $(if [ -n "$KWNT_CLIS" ]; then echo curl procps ripgrep less; fi) \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --uid 10001 --create-home --home-dir /home/kwnt --shell /bin/bash kwnt \
@@ -101,7 +101,12 @@ USER kwnt
 WORKDIR /home/kwnt
 VOLUME /data
 EXPOSE 8799
-ENTRYPOINT ["/usr/local/bin/kwnt-entrypoint"]
+# tini is PID 1 and reaps every orphan the kernel hands it. Bot tool runs leave orphans behind
+# (esbuild, git, a CLI cut off mid-turn), and kwnt as PID 1 never waited for them: on Dec 6 2026
+# 485 zombies filled a server's pids_limit and API calls answered 500. tini also passes
+# `docker stop`'s SIGTERM on to kwnt. -s keeps it reaping when a runner's own init is PID 1
+# (compose `init: true`, `docker run --init`).
+ENTRYPOINT ["/usr/bin/tini", "-s", "--", "/usr/local/bin/kwnt-entrypoint"]
 CMD ["kwnt", "serve"]
 
 # The release image: the same kwnt the release ships for this architecture

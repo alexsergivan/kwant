@@ -54,7 +54,7 @@ export interface WtBot {
 }
 
 // H5 mini dots (the sidebar's team rollup colours). Review (3) is a hollow lavender ring next to working's filled dot.
-const RANK_DOT: Record<RollupRank, string> = { 1: 'bg-amber-400', 2: 'bg-rose-400', 3: 'border-[1.5px] border-sky-300 bg-transparent', 4: 'bg-teal-400', 5: 'bg-[#9d8fff]' };
+const RANK_DOT: Record<RollupRank, string> = { 1: 'bg-warn', 2: 'bg-bad', 3: 'border-[1.5px] border-sky-300 bg-transparent', 4: 'bg-ok', 5: 'bg-accent' };
 
 export function useWorktrees(space: string, on: boolean): WorktreesData {
   const data = useSyncExternalStore(worktreeStore.subscribe, () => worktreeStore.get(space), () => worktreeStore.get(space));
@@ -178,7 +178,7 @@ export const WorktreesPanel: React.FC<WorktreesPanelProps> = ({ space, data, bot
   if (!list && data.loading) body = <Loading />;
   else if (!list && data.error)
     body = (
-      <div role="alert" className="flex items-center gap-2 rounded-[14px] border border-hairline bg-surface-raised px-3.5 py-3 text-[13px] text-zinc-200" data-wt-error>
+      <div role="alert" className="flex items-center gap-2 rounded-[14px] border border-hairline bg-surface-raised px-3.5 py-3 text-ui text-zinc-200" data-wt-error>
         <AlertTriangle size={15} className="shrink-0 text-zinc-400" aria-hidden="true" />
         <span className="min-w-0 flex-1">Couldn’t read the worktrees. {data.error}</span>
         <button type="button" onClick={() => void worktreeStore.load(space)} className={`shrink-0 rounded-md px-2 py-1 text-sky-300 hover:bg-sky-500/10 ${ring}`}>
@@ -202,7 +202,7 @@ export const WorktreesPanel: React.FC<WorktreesPanelProps> = ({ space, data, bot
 
   return (
     <div className="space-y-6" data-wt-panel>
-      <p className="hidden sm:block -mt-2 text-right text-[12px] text-zinc-500" data-wt-note>
+      <p className="hidden sm:block -mt-2 text-right text-meta text-zinc-500" data-wt-note>
         Cleans build output an hour after a task finishes
       </p>
       {body}
@@ -212,7 +212,7 @@ export const WorktreesPanel: React.FC<WorktreesPanelProps> = ({ space, data, bot
       {toasts.length > 0 && (
         <div className="fixed inset-x-0 bottom-4 z-[70] flex flex-col items-center gap-2 px-4 pointer-events-none" data-wt-toasts>
           {toasts.map((t) => (
-            <div key={t.id} className="kw-toast pointer-events-auto flex items-center gap-3 max-w-[480px] w-full sm:w-auto rounded-xl border border-zinc-700 bg-zinc-900/95 px-3.5 py-2.5 text-[13px] text-zinc-100 shadow-xl" data-wt-toast>
+            <div key={t.id} className="kw-toast pointer-events-auto flex items-center gap-3 max-w-[480px] w-full sm:w-auto rounded-xl border border-zinc-700 bg-zinc-900/95 px-3.5 py-2.5 text-ui text-zinc-100 shadow-xl" data-wt-toast>
               <span className="min-w-0 flex-1">{t.text}</span>
               {t.action && (
                 <button type="button" onClick={t.action.run} className={`shrink-0 rounded-md px-2 py-1 font-medium text-sky-300 hover:bg-sky-500/10 ${ring}`}>
@@ -284,7 +284,7 @@ const RepoGroup: React.FC<{ space: string; repo: WorktreeRepo; home: string | nu
   // H5 N1: "● 1 needs you  ● 2 working" on the right of the header (ranks 1–4, words; zeros left out).
   const parts = repoRollupParts(repoRollup(repo, rankOf));
   const rollup = parts.length ? (
-    <span data-wt-rollup={repo.repo} className={`flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[12px] text-zinc-300 ${phone ? 'mb-2 ml-[23px]' : 'shrink-0'}`}>
+    <span data-wt-rollup={repo.repo} className={`flex flex-wrap items-center gap-x-2.5 gap-y-1 text-meta text-zinc-300 ${phone ? 'mb-2 ml-[23px]' : 'shrink-0'}`}>
       {parts.map((p, i) => (
         <span key={p.rank} className="inline-flex items-center gap-1.5" data-wt-rollup-rank={p.rank}>
           <span className={`h-1.5 w-1.5 rounded-full ${RANK_DOT[p.rank]}`} aria-hidden="true" />
@@ -298,13 +298,13 @@ const RepoGroup: React.FC<{ space: string; repo: WorktreeRepo; home: string | nu
     <section aria-labelledby={headId} data-wt-repo={repo.repo}>
       <div className="mb-2 flex items-center gap-2">
         <FolderGit2 size={15} className="shrink-0 text-zinc-300" aria-hidden="true" />
-        <h3 id={headId} className="min-w-0 flex flex-wrap items-baseline gap-x-2 text-[14px]">
+        <h3 id={headId} className="min-w-0 flex flex-wrap items-baseline gap-x-2 text-ui">
           <span className="font-semibold text-zinc-50">{repo.repo}</span>
           <span className="text-zinc-500" data-wt-count>
             {n === 1 ? '1 worktree' : `${n} worktrees`}
           </span>
           {!phone && repo.checkout && (
-            <span className="font-mono text-[11.5px] text-zinc-500">
+            <span className="font-mono text-meta text-zinc-500">
               {shortPath(repo.checkout, home)} · main checkout
             </span>
           )}
@@ -339,14 +339,14 @@ const RepoGroup: React.FC<{ space: string; repo: WorktreeRepo; home: string | nu
           </button>
         </EmptyTerm>
       ) : (
-        <ul className="rounded-[14px] border border-hairline bg-surface-raised divide-y divide-[color:var(--kw-hairline)]">{children}</ul>
+        <ul className="kw-card divide-y divide-[color:var(--kw-hairline)]">{children}</ul>
       )}
     </section>
   );
 };
 
 const RepoError: React.FC<{ space: string; repo: string }> = ({ space, repo }) => (
-  <div className="rounded-[14px] border border-hairline bg-surface-raised px-3.5 py-3 flex items-center gap-2.5 text-[13px] text-zinc-200" role="alert" data-wt-repo-error>
+  <div className="rounded-[14px] border border-hairline bg-surface-raised px-3.5 py-3 flex items-center gap-2.5 text-ui text-zinc-200" role="alert" data-wt-repo-error>
     <AlertTriangle size={15} className="shrink-0 text-zinc-400" aria-hidden="true" />
     <span className="min-w-0 flex-1">Couldn’t read the worktrees of {repo}.</span>
     <button type="button" onClick={() => void worktreeStore.load(space)} className={`shrink-0 rounded-md px-2 py-1 font-medium text-sky-300 hover:bg-sky-500/10 min-h-[32px] ${ring}`}>
@@ -386,7 +386,7 @@ const IconBtn: React.FC<{ label: string; title?: string; disabled?: boolean; des
         aria-describedby={describe ? descId : undefined}
         onClick={(e) => (disabled ? e.preventDefault() : onClick(e))}
         data-wt-act={data}
-        className={`w-[30px] h-[30px] inline-flex items-center justify-center rounded-lg text-zinc-400 ${disabled ? 'opacity-40 cursor-not-allowed' : 'hover:text-zinc-100 hover:bg-ink/[0.06]'} ${ring}`}
+        className={`w-[30px] h-[30px] max-sm:w-11 max-sm:h-11 inline-flex items-center justify-center rounded-lg text-zinc-400 ${disabled ? 'opacity-40 cursor-not-allowed' : 'hover:text-zinc-100 hover:bg-ink/[0.06]'} ${ring}`}
       >
         {children}
       </button>
@@ -412,16 +412,16 @@ const WorktreeRow: React.FC<RowProps> = ({ w, repo, now, home, phone, botName, b
       <li className="grid grid-cols-[22px_1fr_auto] gap-3 px-3.5 py-3 items-start" data-wt-row={w.id} data-wt-state={st.kind}>
         <Folder size={18} className="mt-0.5 text-zinc-400" aria-hidden="true" />
         <div className="min-w-0">
-          <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[14px]">
+          <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-ui">
             <span className="dv-led" data-s={st.led} aria-hidden="true" />
             <span className="font-semibold text-zinc-50">{st.text}</span>
-            {missing ? <Branch name={w.branch} /> : <span className="font-mono text-[12px] text-zinc-400 break-all">{path}</span>}
+            {missing ? <Branch name={w.branch} /> : <span className="font-mono text-meta text-zinc-400 break-all">{path}</span>}
           </p>
-          <p className="mt-1 text-[12.5px] text-zinc-300">
+          <p className="mt-1 text-meta text-zinc-300">
             {missing ? `Git still lists ${path}, but the folder is gone.` : st.kind === 'leftover' ? `Git doesn’t list it any more. It was a worktree of ${repo}, so kwant can remove it.` : `This folder isn’t from ${repo}, so kwant won’t delete it.`}
           </p>
           {err && (
-            <p role="alert" className="mt-1 text-[12px] text-rose-300">
+            <p role="alert" className="mt-1 text-meta text-bad">
               {err}
             </p>
           )}
@@ -444,7 +444,7 @@ const WorktreeRow: React.FC<RowProps> = ({ w, repo, now, home, phone, botName, b
     <li className={`grid ${phone ? 'grid-cols-[24px_1fr_44px]' : 'grid-cols-[22px_1fr_auto]'} gap-3 px-3.5 py-3 items-start`} data-wt-row={w.id} data-wt-state={st.kind}>
       <ModernAvatar name={who} role={w.kwant_id ? undefined : 'person'} size={phone ? 24 : 22} kwantId={w.kwant_id ?? undefined} />
       <div className="min-w-0">
-        <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[14px]">
+        <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-ui">
           <span className="dv-led" data-s={st.led} aria-hidden="true" />
           <span className="font-semibold text-zinc-50">{who}</span>
           <span className="text-zinc-400" data-wt-status>
@@ -454,10 +454,10 @@ const WorktreeRow: React.FC<RowProps> = ({ w, repo, now, home, phone, botName, b
             <Branch name={w.branch} />
           </span>
         </p>
-        <p className="mt-1 text-[12.5px] text-zinc-300 break-words" data-wt-task>
+        <p className="mt-1 text-meta text-zinc-300 break-words" data-wt-task>
           {rowTask(w, now)}
         </p>
-        <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11.5px] text-zinc-500" data-wt-facts>
+        <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-meta text-zinc-500" data-wt-facts>
           {changes &&
             (w.dirty === 0 ? (
               <span className="inline-flex items-center gap-1">
@@ -490,7 +490,7 @@ const WorktreeRow: React.FC<RowProps> = ({ w, repo, now, home, phone, botName, b
         </p>
         {p3 && <P3Line p={p3} w={w} busy={!!busy[w.id]} keep={keep} clean={clean} />}
         {err && (
-          <p role="alert" className="mt-1 text-[12px] text-rose-300">
+          <p role="alert" className="mt-1 text-meta text-bad">
             {err}
           </p>
         )}
@@ -522,14 +522,14 @@ const OtherRow: React.FC<{ o: OtherWorktree; home: string | null; phone: boolean
   <li className={`grid ${phone ? 'grid-cols-[24px_1fr_44px]' : 'grid-cols-[22px_1fr_auto]'} gap-3 px-3.5 py-3 items-start`} data-wt-row={o.path} data-wt-state={o.missing ? 'outside-missing' : 'outside'}>
     <Folder size={18} className="mt-0.5 text-zinc-400" aria-hidden="true" />
     <div className="min-w-0">
-      <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[14px]">
+      <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-ui">
         <span className="dv-led" data-s={o.missing ? 'warn' : 'off'} aria-hidden="true" />
         <span className="font-semibold text-zinc-50">{o.missing ? 'Folder missing' : o.folder_name}</span>
         <span className="text-zinc-400">made outside kwant</span>
         {o.branch && <Branch name={o.branch} />}
       </p>
-      <p className="mt-1 text-[12.5px] text-zinc-300 break-words">
-        {o.missing ? `Git still lists ${shortPath(o.path, home)}, but the folder is gone.` : <span className="font-mono text-[11.5px] text-zinc-400 break-all">{shortPath(o.path, home)}</span>}
+      <p className="mt-1 text-meta text-zinc-300 break-words">
+        {o.missing ? `Git still lists ${shortPath(o.path, home)}, but the folder is gone.` : <span className="font-mono text-meta text-zinc-400 break-all">{shortPath(o.path, home)}</span>}
       </p>
     </div>
     {!o.missing && (
@@ -550,11 +550,12 @@ const Branch: React.FC<{ name: string }> = ({ name }) => (
 );
 
 const P3Line: React.FC<{ p: P3; w: Worktree; busy: boolean; keep: (w: Worktree, on: boolean) => void; clean: (w: Worktree) => void }> = ({ p, w, busy, keep, clean }) => {
-  const link = `rounded px-0.5 font-medium text-sky-300 hover:underline disabled:opacity-60 ${ring}`;
+  // On a phone the hit area grows to 44 px tall without moving the sentence around it.
+  const link = `relative max-sm:after:absolute max-sm:after:inset-x-0 max-sm:after:-inset-y-[13px] max-sm:after:content-[''] rounded px-0.5 font-medium text-sky-300 hover:underline disabled:opacity-60 ${ring}`;
   const notes = p.kind === 'cleaned' ? keptNotes(w) : [];
   const Icon = p.kind === 'due' || p.kind === 'kept' ? Clock : p.kind === 'cleaning' ? Loader2 : p.kind === 'cleaned' ? Eraser : AlertTriangle;
   return (
-    <p className="mt-2 inline-flex max-w-full items-start gap-1.5 rounded-md border border-hairline bg-ink/[.03] px-2 py-[3px] text-[11.5px] leading-[18px] text-zinc-400" data-wt-p3={p.kind}>
+    <p className="mt-2 inline-flex max-w-full items-start gap-1.5 rounded-md border border-hairline bg-ink/[.03] px-2 py-[3px] text-meta leading-[18px] text-zinc-400" data-wt-p3={p.kind}>
       <Icon size={12} className={`mt-[3px] shrink-0 ${p.kind === 'cleaning' ? 'animate-spin motion-reduce:animate-none' : ''}`} aria-hidden="true" />
       <span className="min-w-0">
         {p.kind === 'due' && (
@@ -601,7 +602,7 @@ const P3Line: React.FC<{ p: P3; w: Worktree; busy: boolean; keep: (w: Worktree, 
 
 const Loading: React.FC = () => (
   <div data-wt-loading className="rounded-[14px] border border-hairline bg-surface-raised px-3.5 py-3.5">
-    <p role="status" className="flex items-center gap-2 text-[13px] text-zinc-300">
+    <p role="status" className="flex items-center gap-2 text-ui text-zinc-300">
       <Loader2 size={13} className="motion-safe:animate-spin" aria-hidden="true" /> Reading worktrees…
     </p>
     <div className="mt-3 space-y-2" aria-hidden="true">
@@ -614,13 +615,13 @@ const Loading: React.FC = () => (
 
 const EmptyTerm: React.FC<{ out: string; title: string; line: string; data: string; children?: React.ReactNode }> = ({ out, title, line, data, children }) => (
   <div className="rounded-2xl border border-dashed border-hairline-strong px-5 py-6" data-dev-empty data-wt-empty={data}>
-    <p className="font-mono text-[12px] text-zinc-500 break-words" aria-hidden="true">
+    <p className="font-mono text-meta text-zinc-500 break-words" aria-hidden="true">
       <span className="text-sky-300">$</span> git worktree list
       <br />
       {out}
       <span className="kw-dv-intro-caret" />
     </p>
-    <p className="mt-3 text-body font-medium text-zinc-200">{title}</p>
+    <p className="mt-3 text-ui font-medium text-zinc-200">{title}</p>
     <p className="mt-1 text-meta text-zinc-400">{line}</p>
     {children}
   </div>
@@ -646,7 +647,7 @@ const Dialog: React.FC<{ role: 'dialog' | 'alertdialog'; labelledBy: string; des
     }
   };
   return (
-    <div className={`fixed inset-0 z-[60] flex ${phone ? 'items-end' : 'items-center justify-center p-4'} bg-black/60 backdrop-blur-sm`} onMouseDown={(e) => e.target === e.currentTarget && !busy && onClose()} data-wt-dialog-backdrop>
+    <div className={`fixed inset-0 z-[60] flex ${phone ? 'items-end' : 'items-center justify-center p-4'} bg-scrim backdrop-blur-sm`} onMouseDown={(e) => e.target === e.currentTarget && !busy && onClose()} data-wt-dialog-backdrop>
       <div
         ref={box}
         role={role}
@@ -755,16 +756,16 @@ const CreateDialog: React.FC<{
       .then(onCreated, fail);
   };
 
-  const field = 'w-full h-10 rounded-lg border bg-black/30 px-3 text-[13.5px] text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-300';
+  const field = 'w-full h-10 rounded-lg border bg-sunken px-3 text-ui text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-300';
   const seg = (on: boolean) => `text-left rounded-xl border px-3 py-2 ${on ? 'border-sky-400/70 bg-sky-500/15' : 'border-hairline-strong hover:bg-ink/[0.04]'} ${ring}`;
   const localBranches = branches?.filter((b) => !b.remote) ?? [];
 
   return (
     <Dialog role="dialog" labelledBy={ids.title} describedBy={ids.sub} phone={phone} onClose={onClose} busy={saving} data="create">
-      <h2 id={ids.title} className="flex items-center gap-2 text-[17px] font-semibold text-zinc-50">
+      <h2 id={ids.title} className="flex items-center gap-2 text-body font-semibold text-zinc-50">
         <FolderGit2 size={17} aria-hidden="true" /> New worktree in {repo.repo}
       </h2>
-      <p id={ids.sub} className="mt-1 text-[13px] text-zinc-400">
+      <p id={ids.sub} className="mt-1 text-ui text-zinc-400">
         A separate folder for one bot’s task, so bots don’t work in each other’s files.
       </p>
       <form
@@ -775,7 +776,7 @@ const CreateDialog: React.FC<{
         }}
       >
         <label className="block">
-          <span className="block mb-1.5 text-[13px] font-medium text-zinc-200">For</span>
+          <span className="block mb-1.5 text-ui font-medium text-zinc-200">For</span>
           <select ref={forRef} value={bot} onChange={(e) => setBot(e.target.value)} className={`${field} border-hairline-strong`} data-wt-for>
             {bots.map((b) => (
               <option key={b.id} value={b.id}>
@@ -786,7 +787,7 @@ const CreateDialog: React.FC<{
           </select>
         </label>
         <fieldset>
-          <legend className="mb-1.5 text-[13px] font-medium text-zinc-200">Start from</legend>
+          <legend className="mb-1.5 text-ui font-medium text-zinc-200">Start from</legend>
           <div className="grid grid-cols-2 gap-2" role="radiogroup">
             {(
               [
@@ -795,8 +796,8 @@ const CreateDialog: React.FC<{
               ] as const
             ).map(([k, t, s]) => (
               <button key={k} type="button" role="radio" aria-checked={mode === k} onClick={() => (setMode(k), setServerErr(null))} className={seg(mode === k)} data-wt-mode={k}>
-                <span className="block text-[13.5px] font-semibold text-zinc-100">{t}</span>
-                <span className="block text-[12.5px] text-zinc-400">{s}</span>
+                <span className="block text-ui font-semibold text-zinc-100">{t}</span>
+                <span className="block text-meta text-zinc-400">{s}</span>
               </button>
             ))}
           </div>
@@ -804,7 +805,7 @@ const CreateDialog: React.FC<{
         {mode === 'new' ? (
           <div className={phone ? 'space-y-3' : 'grid grid-cols-[1fr_150px] gap-3'}>
             <div>
-              <label htmlFor={ids.branch} className="block mb-1.5 text-[13px] font-medium text-zinc-200">
+              <label htmlFor={ids.branch} className="block mb-1.5 text-ui font-medium text-zinc-200">
                 New branch
               </label>
               <input
@@ -816,20 +817,20 @@ const CreateDialog: React.FC<{
                 autoComplete="off"
                 aria-invalid={!!fieldErr || undefined}
                 aria-describedby={fieldErr ? `${ids.err} ${ids.hint}` : ids.hint}
-                className={`${field} font-mono ${fieldErr ? 'border-rose-400/70' : 'border-sky-400/60'}`}
+                className={`${field} font-mono ${fieldErr ? 'border-bad/70' : 'border-sky-400/60'}`}
                 data-wt-branch-input
               />
               {fieldErr && (
-                <p id={ids.err} className="mt-1.5 text-[12.5px] text-rose-300 break-words" data-wt-field-error>
+                <p id={ids.err} className="mt-1.5 text-meta text-bad break-words" data-wt-field-error>
                   {fieldErr}
                 </p>
               )}
-              <p id={ids.hint} className="mt-1 text-[12px] text-zinc-500">
+              <p id={ids.hint} className="mt-1 text-meta text-zinc-500">
                 Lowercase, no spaces. kwant suggests one from the task.
               </p>
             </div>
             <div>
-              <label htmlFor={ids.base} className="block mb-1.5 text-[13px] font-medium text-zinc-200">
+              <label htmlFor={ids.base} className="block mb-1.5 text-ui font-medium text-zinc-200">
                 From
               </label>
               {localBranches.length ? (
@@ -847,7 +848,7 @@ const CreateDialog: React.FC<{
           </div>
         ) : (
           <div>
-            <label htmlFor={ids.pick} className="block mb-1.5 text-[13px] font-medium text-zinc-200">
+            <label htmlFor={ids.pick} className="block mb-1.5 text-ui font-medium text-zinc-200">
               Branch
             </label>
             {branches && branches.length ? (
@@ -865,14 +866,14 @@ const CreateDialog: React.FC<{
               <input id={ids.pick} value={pick} onChange={(e) => (setPick(e.target.value), setServerErr(null))} placeholder="the branch name" spellCheck={false} autoCapitalize="off" aria-invalid={!!fieldErr || undefined} aria-describedby={fieldErr ? ids.err : undefined} className={`${field} font-mono border-hairline-strong`} data-wt-pick />
             )}
             {fieldErr && (
-              <p id={ids.err} className="mt-1.5 text-[12.5px] text-rose-300 break-words" data-wt-field-error>
+              <p id={ids.err} className="mt-1.5 text-meta text-bad break-words" data-wt-field-error>
                 {fieldErr}
               </p>
             )}
           </div>
         )}
         {name && !problem && (
-          <div className="rounded-lg border border-hairline bg-black/30 px-3 py-2 font-mono text-[12px] leading-5 text-zinc-300 break-all" data-wt-preview>
+          <div className="rounded-lg border border-hairline bg-sunken px-3 py-2 font-mono text-meta leading-5 text-zinc-300 break-all" data-wt-preview>
             <div>
               <span className="text-zinc-500">folder</span> {folderPath}
             </div>
@@ -882,7 +883,7 @@ const CreateDialog: React.FC<{
           </div>
         )}
         {serverErr && !serverErr.field && (
-          <p role="alert" className="text-[12.5px] text-rose-300" data-wt-dialog-error>
+          <p role="alert" className="text-meta text-bad" data-wt-dialog-error>
             {serverErr.text}
           </p>
         )}
@@ -939,35 +940,35 @@ const RemoveDialog: React.FC<{ w: Worktree; bot: string | null; home: string | n
   const commits = w.ahead && w.ahead > 0 ? `, with its ${w.ahead === 1 ? '1 commit' : `${w.ahead} commits`}` : '';
   return (
     <Dialog role="alertdialog" labelledBy={ids.title} describedBy={ids.body} phone={phone} onClose={onClose} busy={saving} data="remove">
-      <h2 id={ids.title} className="flex items-center gap-2 text-[17px] font-semibold text-zinc-50">
+      <h2 id={ids.title} className="flex items-center gap-2 text-body font-semibold text-zinc-50">
         <Trash2 size={16} aria-hidden="true" /> {leftover ? 'Remove this leftover folder?' : bot ? `Remove ${bot}’s worktree?` : 'Remove this worktree?'}
       </h2>
-      <p id={ids.body} className="mt-1.5 text-[13px] leading-relaxed text-zinc-400">
-        This deletes the folder <code className="rounded bg-black/40 px-1.5 py-0.5 font-mono text-[12px] text-zinc-200 break-all">{shortPath(w.path, home)}</code>. The branch <strong className="font-semibold text-zinc-100">{w.branch}</strong> stays{commits}.
+      <p id={ids.body} className="mt-1.5 text-ui leading-relaxed text-zinc-400">
+        This deletes the folder <code className="rounded bg-sunken px-1.5 py-0.5 font-mono text-meta text-zinc-200 break-all">{shortPath(w.path, home)}</code>. The branch <strong className="font-semibold text-zinc-100">{w.branch}</strong> stays{commits}.
       </p>
       {needsForce ? (
         <>
-          <p className="mt-4 text-[13px] font-semibold text-zinc-100" data-wt-dirty-head>
+          <p className="mt-4 text-ui font-semibold text-zinc-100" data-wt-dirty-head>
             {n === 1 ? '1 file has changes nobody committed. Removing loses it.' : `${n} files have changes nobody committed. Removing loses them.`}
           </p>
-          <ul className="mt-2 rounded-lg border border-hairline bg-black/30 px-3 py-2 font-mono text-[12px] leading-[21px] text-zinc-300" data-wt-changes>
+          <ul className="mt-2 rounded-lg border border-hairline bg-sunken px-3 py-2 font-mono text-meta leading-[21px] text-zinc-300" data-wt-changes>
             {dirty.changes.slice(0, 8).map((c) => (
               <li key={c.path} className="break-all">
-                <span className={c.status === '?' ? 'text-zinc-500' : 'text-amber-300'}>{c.status === '??' ? '?' : c.status}</span> {c.path}
+                <span className={c.status === '?' ? 'text-zinc-500' : 'text-warn'}>{c.status === '??' ? '?' : c.status}</span> {c.path}
               </li>
             ))}
             {n > Math.min(8, dirty.changes.length) && <li className="text-zinc-500">and {n - Math.min(8, dirty.changes.length)} more</li>}
           </ul>
-          <label className="mt-3 flex items-center gap-2.5 text-[13px] text-zinc-200 min-h-[32px] cursor-pointer">
-            <input type="checkbox" checked={force} onChange={(e) => setForce(e.target.checked)} className={`h-[18px] w-[18px] rounded accent-rose-600 ${ring}`} data-wt-force />
+          <label className="mt-3 flex items-center gap-2.5 text-ui text-zinc-200 min-h-[32px] cursor-pointer">
+            <input type="checkbox" checked={force} onChange={(e) => setForce(e.target.checked)} className={`h-[18px] w-[18px] rounded accent-bad ${ring}`} data-wt-force />
             {n === 1 ? 'Remove anyway and lose this change' : `Remove anyway and lose these ${n} changes`}
           </label>
         </>
       ) : (
-        <p className="mt-4 text-[13px] text-zinc-300">{leftover ? 'Git doesn’t list this folder any more.' : 'No uncommitted changes.'}</p>
+        <p className="mt-4 text-ui text-zinc-300">{leftover ? 'Git doesn’t list this folder any more.' : 'No uncommitted changes.'}</p>
       )}
       {err && (
-        <p role="alert" className="mt-3 text-[12.5px] text-rose-300" data-wt-dialog-error>
+        <p role="alert" className="mt-3 text-meta text-bad" data-wt-dialog-error>
           {err}
         </p>
       )}
@@ -979,7 +980,7 @@ const RemoveDialog: React.FC<{ w: Worktree; bot: string | null; home: string | n
           type="button"
           onClick={go}
           disabled={saving || (needsForce && !force)}
-          className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 h-9 text-[13px] font-medium text-white bg-rose-700 hover:bg-rose-800 disabled:bg-rose-900/60 disabled:text-rose-200/50 disabled:cursor-not-allowed ${ring}`}
+          className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 h-9 text-ui font-medium text-bad bg-bad-soft hover:bg-bad/25 disabled:bg-bad-soft/60 disabled:text-bad/50 disabled:cursor-not-allowed ${ring}`}
           data-wt-remove
         >
           {saving && <Loader2 size={14} className="motion-safe:animate-spin" aria-hidden="true" />}
@@ -1004,7 +1005,7 @@ const RowSheet: React.FC<{
   const title = useId();
   const first = useRef<HTMLButtonElement>(null);
   useEffect(() => first.current?.focus(), []);
-  const item = 'w-full flex items-center gap-3 rounded-xl px-3 min-h-[48px] text-left text-[15px] text-zinc-100 hover:bg-ink/[0.05] disabled:opacity-40';
+  const item = 'w-full flex items-center gap-3 rounded-xl px-3 min-h-[48px] text-left text-body text-zinc-100 hover:bg-ink/[0.05] disabled:opacity-40';
   const p3 = p3State(w);
   const who = bot ?? 'You';
   const act = (f: () => void) => () => {
@@ -1013,7 +1014,7 @@ const RowSheet: React.FC<{
   };
   return (
     <Dialog role="dialog" labelledBy={title} phone onClose={onClose} data="row-menu">
-      <h2 id={title} className="px-3 pb-2 text-[13px] font-medium text-zinc-400">
+      <h2 id={title} className="px-3 pb-2 text-ui font-medium text-zinc-400">
         {bot ? `${bot}’s worktree` : 'Your worktree'} · <span className="font-mono">{w.branch}</span>
       </h2>
       {w.kwant_id && onOpenChat && (
@@ -1034,11 +1035,11 @@ const RowSheet: React.FC<{
           <Eraser size={17} aria-hidden="true" /> Clean now
         </button>
       )}
-      <button type="button" disabled={w.working} className={`${item} text-rose-300 ${ring}`} onClick={() => openRemove(w)} aria-describedby={w.working ? `${title}-why` : undefined}>
+      <button type="button" disabled={w.working} className={`${item} text-bad ${ring}`} onClick={() => openRemove(w)} aria-describedby={w.working ? `${title}-why` : undefined}>
         <Trash2 size={17} aria-hidden="true" /> Remove
       </button>
       {w.working && (
-        <p id={`${title}-why`} className="px-3 pt-1 text-[12.5px] text-zinc-400">
+        <p id={`${title}-why`} className="px-3 pt-1 text-meta text-zinc-400">
           {who} is working here. Stop {who} first.
         </p>
       )}

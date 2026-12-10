@@ -17,6 +17,8 @@ import {
   canClear,
   retryRoute,
   failLine,
+  MARK_HANDLED,
+  markHandledName,
   stripHeading,
   stripIndex,
   type AskAction,
@@ -69,6 +71,7 @@ const ICON: Record<AskAction, LucideIcon> = {
   tools: Plug,
   run_again: RotateCcw,
   reply: Reply,
+  check: ArrowUp,
 };
 
 /** How long a sent Retry / Continue / Ask again waits for the close event before its button comes back. */
@@ -212,7 +215,7 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
     const fresh = asks.find((a) => !was.ids.has(a.id));
     if (fresh) {
       const act = askAction(fresh);
-      say(`${fresh.kwant_name} needs you: ${act === 'reply' ? actionName('reply', fresh.kwant_name) : act ? ACTION_LABEL[act] : canClear(fresh) ? 'Done, clear it' : `write to ${fresh.kwant_name}`}`);
+      say(`${fresh.kwant_name} needs you: ${act === 'reply' || act === 'check' ? actionName(act, fresh.kwant_name) : act ? ACTION_LABEL[act] : canClear(fresh) ? 'Done, clear it' : `write to ${fresh.kwant_name}`}`);
     }
   }, [asks, hereKey]);
   const live = (
@@ -319,7 +322,7 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
   };
 
   const stacked = phone || narrow;
-  const btnH = phone ? 'h-11 text-[14px]' : 'h-8';
+  const btnH = phone ? 'h-11 text-ui' : 'h-8';
   const Icon = gone ? Inbox : started ? Check : action ? ICON[action] : null;
   const busyAct = acting && resolving;
   const label = gone ? 'Open in Inbox' : action === 'reply' ? replyButtonLabel(bot, phone) : action ? (busyAct ? BUSY_LABEL[action] ?? ACTION_LABEL[action] : started ? 'Started' : ACTION_LABEL[action]) : '';
@@ -349,12 +352,12 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
           data-strip-dismiss
           disabled={clearing || leaving}
           aria-busy={clearing || undefined}
-          aria-label="Done, clear it from Needs you"
+          aria-label={item.prepush_hold ? markHandledName(bot) : 'Done, clear it from Needs you'}
           onClick={() => void clear()}
           className={`kw-btn-ghost ${btnH} ${phone ? 'flex-1' : ''} disabled:opacity-60 disabled:cursor-default`}
         >
           {clearing ? <Loader2 size={13} aria-hidden="true" className="kw-dict-spin" /> : <Check size={13} aria-hidden="true" />}
-          {clearing ? 'Clearing…' : 'Done, clear it'}
+          {clearing ? 'Clearing…' : item.prepush_hold ? MARK_HANDLED : 'Done, clear it'}
         </button>
       )}
       {stopHere && (
@@ -401,14 +404,14 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
         onBlur={(e) => {
           if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget as Node)) hadFocus.current = false;
         }}
-        className={`${leaving ? 'kw-needs-leave' : 'kw-pin-enter'} max-w-4xl mx-auto mb-2 rounded-xl border border-amber-300/35 bg-surface-main px-3 py-2.5 kw-focus ${
+        className={`${leaving ? 'kw-needs-leave' : 'kw-pin-enter'} max-w-4xl mx-auto mb-2 rounded-xl border border-warn/35 bg-surface-main px-3 py-2.5 kw-focus ${
           phone ? 'max-h-[45vh]' : 'max-h-[240px]'
         } overflow-y-auto ${stacked ? '' : 'grid grid-cols-[1fr_auto] gap-x-4'}`}
         style={{ backgroundImage: 'linear-gradient(rgb(252 211 77 / 0.06), rgb(252 211 77 / 0.06))' }}
       >
         <div className="flex items-center gap-1.5 min-w-0 col-span-2">
-          <Hand size={12} aria-hidden="true" className="shrink-0 text-amber-300" />
-          <h2 id={headId} className="text-[11px] font-semibold uppercase tracking-[0.06em] text-amber-300 truncate">
+          <Hand size={12} aria-hidden="true" className="shrink-0 text-warn" />
+          <h2 id={headId} className="text-meta font-semibold text-warn truncate">
             {heading}
           </h2>
           {n > 1 && (
@@ -428,12 +431,12 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
         {/* Stepping cross-fades the ask (opacity only); keyed so each ask enters on its own. */}
         <div key={item.id} className={`kw-needs-fade min-w-0 ${stacked ? '' : 'col-start-1 row-start-2'}`}>
           <p className="mt-0.5 text-meta text-zinc-400" data-strip-kind>
-            <span className="font-semibold text-amber-200">{askKind(item, action)}</span>
+            <span className="font-semibold text-warn">{askKind(item, action)}</span>
             {manyBots && <> · {bot}</>}
             {time && <> · {time}</>}
           </p>
           {/* The whole line, never cut: it wraps, and the box scrolls past 240 px. */}
-          <p data-strip-line className="mt-0.5 text-body font-medium text-zinc-50 break-words">
+          <p data-strip-line className="mt-0.5 text-ui font-medium text-zinc-50 break-words">
             {approvalLine(item) ?? bandLine(item, action)}
           </p>
           <p data-strip-hint className={`mt-0.5 text-meta ${gone ? 'text-zinc-300' : 'text-zinc-400'}`}>

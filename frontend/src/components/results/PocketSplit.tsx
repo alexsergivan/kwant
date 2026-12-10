@@ -397,7 +397,7 @@ const Face: React.FC<{ m: SplitMember; size?: number }> = ({ m, size = 22 }) =>
     <GuestCreature avatar={m.avatar} size={size} />
   ) : (
     <span
-      className="inline-flex shrink-0 items-center justify-center rounded-full border border-dashed border-zinc-500 text-[11px] font-bold text-zinc-300"
+      className="inline-flex shrink-0 items-center justify-center rounded-full border border-dashed border-zinc-500 text-meta font-bold text-zinc-300"
       style={{ width: size, height: size }}
       aria-hidden="true"
     >
@@ -492,7 +492,7 @@ const SplitJoinBox: React.FC<{ block: PocketBlock; join: SantaInfo['join'] }> = 
         </div>
       ) : null}
       <div className="flex min-w-0 flex-1 flex-col gap-2.5">
-        <div id={labelId} className="text-[13px] font-semibold text-zinc-200 sm:text-meta">
+        <div id={labelId} className="text-ui font-semibold text-zinc-200 sm:text-meta">
           How people join
         </div>
         {anywhere ? (
@@ -520,19 +520,19 @@ const SplitJoinBox: React.FC<{ block: PocketBlock; join: SantaInfo['join'] }> = 
                 );
               })}
             </div>
-            <p className="text-[15px] leading-[22px] text-zinc-100 sm:text-body">
+            <p className="text-body leading-[22px] text-zinc-100 sm:text-ui">
               {mode === 'anywhere'
                 ? `${join?.anywhere_kind === 'https' ? 'Uses your own https address.' : "Uses your Mac's Tailscale Funnel address."} It stays the same, so the link can sit in ${chat} for the whole trip. No app, no account.`
                 : onlyHere
                   ? `${THIS_COMPUTER_WIFI_LINE} Send the From anywhere link instead: it works on Wi-Fi too.`
                   : `People on your Wi-Fi open the page; anyone else can't reach it. Pick From anywhere for ${chat}.`}
             </p>
-            <p className="text-[13px] leading-5 text-zinc-400 sm:text-meta">Works while this Mac is on. When it sleeps, the page says so and tries again by itself; nothing is lost.</p>
+            <p className="text-ui leading-5 text-zinc-400 sm:text-meta">Works while this Mac is on. When it sleeps, the page says so and tries again by itself; nothing is lost.</p>
             {url && <LinkField url={url} />}
           </>
         ) : (
           <>
-            <p className="flex items-start gap-2 text-[15px] leading-[22px] text-zinc-200 sm:text-[13px] sm:leading-5" data-no-link={join?.wifi_url ? undefined : onlyHere ? 'this-computer-only' : ''}>
+            <p className="flex items-start gap-2 text-body leading-[22px] text-zinc-200 sm:text-ui sm:leading-5" data-no-link={join?.wifi_url ? undefined : onlyHere ? 'this-computer-only' : ''}>
               {join?.wifi_url ? <Wifi size={15} className={`${ICON} text-sky-300`} aria-hidden="true" /> : <WifiOff size={15} className={`${ICON} text-zinc-500`} aria-hidden="true" />}
               <span>
                 {join?.wifi_url ? (
@@ -547,7 +547,7 @@ const SplitJoinBox: React.FC<{ block: PocketBlock; join: SantaInfo['join'] }> = 
               </span>
             </p>
             <div className="flex flex-col gap-2.5 rounded-xl border border-hairline bg-surface-rail/60 p-3" data-callout="no-stable-address">
-              <p className="flex items-start gap-2 text-[15px] leading-[22px] text-zinc-200 sm:text-[13px] sm:leading-5">
+              <p className="flex items-start gap-2 text-body leading-[22px] text-zinc-200 sm:text-ui sm:leading-5">
                 <Info size={15} className={`${ICON} text-zinc-400`} aria-hidden="true" />
                 <span>No address that stays the same is set up on this Mac. To let people add costs from anywhere during the trip, turn on Tailscale Funnel: free, about 5 minutes.</span>
               </p>
@@ -570,7 +570,7 @@ const SplitCompactJoin: React.FC<{ block: PocketBlock; join: SantaInfo['join'] }
     <div className="flex items-center gap-3.5 rounded-2xl border border-sky-800/70 bg-surface-rail/40 p-3.5" data-join="compact">
       <Qr url={url} size="compact" name={block.name} />
       <div className="flex min-w-0 flex-1 flex-col gap-2">
-        <p className="flex items-start gap-1.5 text-[13px] leading-5 text-zinc-300 sm:text-meta">
+        <p className="flex items-start gap-1.5 text-ui leading-5 text-zinc-300 sm:text-meta">
           <Icon size={14} className="mt-0.5 shrink-0 text-sky-300" aria-hidden="true" />
           Same link for the whole trip. Lost it? Scan again, then pick your name and type your PIN.
         </p>
@@ -596,14 +596,14 @@ const SettleList: React.FC<{ s: SplitInfo }> = ({ s }) => {
   return (
     <div className="flex flex-col gap-2.5 rounded-xl border border-hairline bg-surface-rail/40 p-3.5" data-settle-list>
       <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
-        <h4 className="text-[15px] font-semibold text-zinc-100 sm:text-[13px]">
+        <h4 className="text-body font-semibold text-zinc-100 sm:text-ui">
           Settle up · {num(done)} of {num(total)} paid
         </h4>
-        <span className="text-[13px] text-zinc-400 sm:text-meta">Everyone sees this list</span>
+        <span className="text-ui text-zinc-400 sm:text-meta">Everyone sees this list</span>
       </div>
       <ul className="flex flex-col divide-y divide-hairline">
         {s.payments.map((p) => (
-          <li key={p.id} className="grid min-h-[44px] grid-cols-1 gap-0.5 py-2 text-[15px] leading-[22px] sm:flex sm:min-h-[40px] sm:items-center sm:justify-between sm:gap-x-3 sm:text-[13px] sm:leading-5" data-line="paid">
+          <li key={p.id} className="grid min-h-[44px] grid-cols-1 gap-0.5 py-2 text-body leading-[22px] sm:flex sm:min-h-[40px] sm:items-center sm:justify-between sm:gap-x-3 sm:text-ui sm:leading-5" data-line="paid">
             <Line s={s} l={p} paid />
             <span className="inline-flex items-center gap-1 text-ok">
               <CheckCircle2 size={14} aria-hidden="true" />
@@ -612,31 +612,31 @@ const SettleList: React.FC<{ s: SplitInfo }> = ({ s }) => {
           </li>
         ))}
         {s.settle.map((l) => (
-          <li key={`${l.from}-${l.to}`} className="grid min-h-[44px] grid-cols-1 gap-0.5 py-2 text-[15px] leading-[22px] sm:flex sm:min-h-[40px] sm:items-center sm:justify-between sm:gap-x-3 sm:text-[13px] sm:leading-5" data-line="open">
+          <li key={`${l.from}-${l.to}`} className="grid min-h-[44px] grid-cols-1 gap-0.5 py-2 text-body leading-[22px] sm:flex sm:min-h-[40px] sm:items-center sm:justify-between sm:gap-x-3 sm:text-ui sm:leading-5" data-line="open">
             <Line s={s} l={l} />
             <span className="text-zinc-400">Not marked yet</span>
           </li>
         ))}
       </ul>
       <Bar value={done / total} label={`${num(done)} of ${num(total)} payments marked paid`} />
-      <p className="text-[13px] leading-5 text-zinc-400 sm:text-meta">When every payment is marked paid, the trip ends by itself and I post the summary here.</p>
+      <p className="text-ui leading-5 text-zinc-400 sm:text-meta">When every payment is marked paid, the trip ends by itself and I post the summary here.</p>
     </div>
   );
 };
-const ROWTEXT = 'flex items-start gap-2 text-[15px] leading-[22px] text-zinc-200 sm:text-[13px] sm:leading-5';
+const ROWTEXT = 'flex items-start gap-2 text-body leading-[22px] text-zinc-200 sm:text-ui sm:leading-5';
 
 /** See all costs (ended): the list the live card never shows. */
 const CostList: React.FC<{ s: SplitInfo; id: string }> = ({ s, id }) => (
   <div id={id} className="kw-fade-in flex flex-col gap-2 rounded-xl border border-hairline bg-surface-rail/40 p-3.5" data-costs>
-    <h4 className="text-[15px] font-semibold text-zinc-100 sm:text-[13px]">
+    <h4 className="text-body font-semibold text-zinc-100 sm:text-ui">
       All {plural(s.costs.length, 'cost')} · {money(s.total.cents, s.currency)}
     </h4>
     {s.costs.length === 0 ? (
-      <p className="text-[13px] text-zinc-400 sm:text-meta">Nobody added a cost.</p>
+      <p className="text-ui text-zinc-400 sm:text-meta">Nobody added a cost.</p>
     ) : (
       <ul className="flex flex-col gap-1">
         {s.costs.map((c) => (
-          <li key={c.id} className="flex items-baseline justify-between gap-3 text-[15px] leading-[22px] text-zinc-200 sm:text-[13px] sm:leading-5">
+          <li key={c.id} className="flex items-baseline justify-between gap-3 text-body leading-[22px] text-zinc-200 sm:text-ui sm:leading-5">
             <span className="min-w-0">
               {c.what} <span className="text-zinc-400">· paid by {nameOf(s.members, c.paid_by)}</span>
             </span>
@@ -700,16 +700,16 @@ const PeoplePanel: React.FC<{ block: PocketBlock; s: SplitInfo; onRead: (r: unkn
   return (
     <div className="kw-fade-in flex flex-col gap-3 rounded-xl border border-hairline bg-surface-rail/40 p-3.5" data-people>
       <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
-        <h4 className="text-[15px] font-semibold text-zinc-100 sm:text-[13px]">People · {num(s.members.length)}</h4>
-        <span className="text-[13px] text-zinc-400 sm:text-meta">Only you can add or remove names</span>
+        <h4 className="text-body font-semibold text-zinc-100 sm:text-ui">People · {num(s.members.length)}</h4>
+        <span className="text-ui text-zinc-400 sm:text-meta">Only you can add or remove names</span>
       </div>
       <ul className="flex flex-col">
         {s.members.map((m) => (
           <li key={m.id} className="relative flex min-h-[44px] items-center gap-2.5 border-b border-hairline last:border-b-0 sm:min-h-[40px]" data-person={m.id}>
             <Face m={m} size={24} />
             <span className="min-w-0 flex-1">
-              <span className="text-[15px] font-semibold text-zinc-100 sm:text-[13px]">{m.name}</span>
-              <span className="ml-2 text-[13px] text-zinc-400 sm:text-meta">{personLine(m)}</span>
+              <span className="text-body font-semibold text-zinc-100 sm:text-ui">{m.name}</span>
+              <span className="ml-2 text-ui text-zinc-400 sm:text-meta">{personLine(m)}</span>
             </span>
             {!m.host && !s.ended && (
               <>
@@ -732,7 +732,7 @@ const PeoplePanel: React.FC<{ block: PocketBlock; s: SplitInfo; onRead: (r: unkn
                       type="button"
                       autoFocus
                       onClick={() => void remove(m)}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[15px] text-zinc-200 hover:bg-ink/[0.05] kw-focus sm:text-[13px]"
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-body text-zinc-200 hover:bg-ink/[0.05] kw-focus sm:text-ui"
                       data-action="remove"
                     >
                       <UserMinus size={14} aria-hidden="true" />
@@ -747,7 +747,7 @@ const PeoplePanel: React.FC<{ block: PocketBlock; s: SplitInfo; onRead: (r: unkn
       </ul>
       {refused && (
         <div role="alertdialog" aria-label={`${refused.name} can't be removed`} className="kw-fade-in flex flex-col gap-2.5 rounded-xl border border-hairline-strong bg-surface-rail/70 p-3.5" data-refused onKeyDown={(e) => e.key === 'Escape' && setRefused(null)}>
-          <p className="text-[15px] leading-[22px] text-zinc-100 sm:text-body">
+          <p className="text-body leading-[22px] text-zinc-100 sm:text-ui">
             <strong className="font-semibold">{refused.name} can't be removed.</strong> {refused.text}
           </p>
           <button ref={okBtn} type="button" className={`${GHOST} self-start`} onClick={() => setRefused(null)} data-action="refused-ok">
@@ -757,7 +757,7 @@ const PeoplePanel: React.FC<{ block: PocketBlock; s: SplitInfo; onRead: (r: unkn
       )}
       {!s.ended && (
         <form onSubmit={add} className="flex flex-col gap-1.5" data-add>
-          <label htmlFor={fieldId} className="text-[13px] text-zinc-300 sm:text-meta">
+          <label htmlFor={fieldId} className="text-ui text-zinc-300 sm:text-meta">
             Add a name
           </label>
           <div className="flex gap-2">
@@ -775,7 +775,7 @@ const PeoplePanel: React.FC<{ block: PocketBlock; s: SplitInfo; onRead: (r: unkn
               aria-invalid={!!addErr}
               aria-describedby={addErr ? errId : undefined}
               autoComplete="off"
-              className="min-h-[44px] min-w-0 flex-1 rounded-xl border border-hairline-strong bg-surface-main px-3 text-[15px] text-zinc-100 placeholder:text-zinc-500 kw-focus sm:min-h-[36px] sm:text-[13px]"
+              className="min-h-[44px] min-w-0 flex-1 rounded-xl border border-hairline-strong bg-surface-main px-3 text-body text-zinc-100 placeholder:text-zinc-500 kw-focus sm:min-h-[36px] sm:text-ui"
             />
             <button type="submit" disabled={full || busy} className={`${GHOST} disabled:opacity-60`} data-action="add-person">
               {busy ? <Loader2 size={14} className="motion-safe:animate-spin" aria-hidden="true" /> : <Plus size={14} aria-hidden="true" />}
@@ -783,7 +783,7 @@ const PeoplePanel: React.FC<{ block: PocketBlock; s: SplitInfo; onRead: (r: unkn
             </button>
           </div>
           {addErr && (
-            <p id={errId} role="alert" className="flex items-start gap-1.5 text-[13px] text-bad sm:text-meta" data-add-error>
+            <p id={errId} role="alert" className="flex items-start gap-1.5 text-ui text-bad sm:text-meta" data-add-error>
               <AlertTriangle size={13} className="mt-0.5 shrink-0" aria-hidden="true" />
               {addErr}
             </p>
@@ -831,10 +831,10 @@ const SplitConfirm: React.FC<{ name: string; kind: ConfirmKind; busy: boolean; o
       role="alertdialog"
       aria-label={c.q(name)}
       onKeyDown={(e) => e.key === 'Escape' && !busy && onNo()}
-      className={`kw-fade-in flex flex-col gap-3 rounded-xl border p-3.5 ${c.danger ? 'border-rose-300/35 bg-rose-300/[0.06]' : 'border-sky-700 bg-sky-500/[0.06]'}`}
+      className={`kw-fade-in flex flex-col gap-3 rounded-xl border p-3.5 ${c.danger ? 'border-bad/35 bg-bad/[0.06]' : 'border-sky-700 bg-sky-500/[0.06]'}`}
       data-confirm={kind}
     >
-      <p className="text-[15px] leading-[22px] text-zinc-100 sm:text-body">
+      <p className="text-body leading-[22px] text-zinc-100 sm:text-ui">
         <strong className="font-semibold">{c.q(name)}</strong> {c.text}
       </p>
       <div className="grid grid-cols-1 gap-2 sm:flex sm:flex-wrap">
@@ -843,7 +843,7 @@ const SplitConfirm: React.FC<{ name: string; kind: ConfirmKind; busy: boolean; o
           type="button"
           onClick={onYes}
           disabled={busy}
-          className={c.danger ? `inline-flex items-center justify-center gap-1.5 rounded-xl bg-rose-600 px-3.5 font-semibold text-white hover:bg-rose-700 disabled:opacity-60 kw-focus ${BTN}` : `${PRIMARY} disabled:opacity-60`}
+          className={c.danger ? `inline-flex items-center justify-center gap-1.5 rounded-xl bg-bad-soft px-3.5 font-semibold text-bad hover:bg-bad/25 disabled:opacity-60 kw-focus ${BTN}` : `${PRIMARY} disabled:opacity-60`}
           data-action={`${kind}-yes`}
         >
           {busy && <Loader2 size={14} className="motion-safe:animate-spin" aria-hidden="true" />}
@@ -1063,7 +1063,9 @@ const SplitRows: React.FC<{ s: SplitInfo; dates: SplitDates }> = ({ s, dates }) 
     <ul className="flex flex-col gap-2.5" data-rows>
       <Row icon={<Users size={15} aria-hidden="true" />} aside={stack.length > 0 ? <CreatureStack ms={stack} /> : undefined}>
         <strong className="font-semibold text-zinc-50">{num(sum.joined)} of {num(sum.people)}</strong> joined
-        {joined.length < s.members.length ? ` · ${s.members.map((m) => m.name).join(', ')}` : ''}
+        {joined.length < s.members.length
+          ? ` · waiting for ${s.members.filter((m) => !m.joined && !m.host).map((m) => m.name).join(', ')}`
+          : ''}
       </Row>
       {phase === 'made' ? (
         <Row icon={<Receipt size={15} aria-hidden="true" />}>No costs yet. Anyone on the list can add one, even before everyone has joined.</Row>
@@ -1224,9 +1226,9 @@ export const SplitCard: React.FC<{ block: PocketBlock }> = ({ block }) => {
           <ReceiptGlyph />
         </span>
         <div className="min-w-0 flex-1">
-          <div className="text-2xs font-semibold text-sky-300">Pocket app · Split costs</div>
-          <h3 className="text-[20px] font-bold leading-[26px] text-zinc-50 sm:text-[19px]">{block.name}</h3>
-          <p className="text-[15px] text-zinc-300 sm:text-[13px]">{block.when ?? splitWhen(shown)}</p>
+          <div className="text-meta font-semibold text-sky-300">Pocket app · Split costs</div>
+          <h3 className="text-title font-bold leading-[26px] text-zinc-50 sm:text-title">{block.name}</h3>
+          <p className="text-body text-zinc-300 sm:text-ui">{block.when ?? splitWhen(shown)}</p>
           <span className="mt-1.5 block sm:hidden">
             <SplitChip s={shown} dates={dates} />
           </span>
@@ -1241,13 +1243,13 @@ export const SplitCard: React.FC<{ block: PocketBlock }> = ({ block }) => {
         {showsPeople && <PeoplePanel block={block} s={s} onRead={apply} onBusy={onBusy} />}
         {costs && shown.ended && !closed && <CostList s={shown} id={costsId} />}
         {gone ? (
-          <p role="status" className="flex items-start gap-2 text-[15px] text-zinc-300 sm:text-[13px]" data-done="gone">
+          <p role="status" className="flex items-start gap-2 text-body text-zinc-300 sm:text-ui" data-done="gone">
             <Info size={15} className={ICON} aria-hidden="true" />
             {SPLIT_GONE_TEXT}
           </p>
         ) : null}
         {done && !gone ? (
-          <p role="status" className={done.quiet ? 'sr-only' : `flex items-start gap-2 text-[15px] sm:text-[13px] ${done.kind === 'ok' ? 'text-ok' : 'text-bad'}`} data-done={done.kind}>
+          <p role="status" className={done.quiet ? 'sr-only' : `flex items-start gap-2 text-body sm:text-ui ${done.kind === 'ok' ? 'text-ok' : 'text-bad'}`} data-done={done.kind}>
             {done.kind === 'ok' ? <Check size={15} className={ICON} aria-hidden="true" /> : <AlertTriangle size={15} className={ICON} aria-hidden="true" />}
             {done.text}
           </p>

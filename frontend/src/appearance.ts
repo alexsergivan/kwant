@@ -75,6 +75,20 @@ export function resolveAppearance(a: Appearance, env: AppearanceEnv): Resolved {
   };
 }
 
+/** S1 (Mira, new-look-foundation design-check): the "Right now" line under Theme. Null while Light isn't ready (the
+ *  "Light is on its way" line says it). */
+export function themeNowLine(a: Appearance, env: AppearanceEnv): string | null {
+  if (!env.lightReady && !env.override) return null;
+  const now = resolveAppearance(a, env).theme === 'light' ? 'Light' : 'Dark';
+  if (env.override) return `Now ${now}, because this tab's address asks for it.`;
+  if (a.theme === 'system') return `Now ${now}, because your computer is set to ${now.toLowerCase()}.`;
+  return `Now ${now}, because you picked it.`;
+}
+
+/** S2: Text size words; the hint carries the percentages. */
+export const TEXT_SIZE_LABEL: Record<TextSize, string> = { 90: 'Small', 100: 'Default', 115: 'Large' };
+export const TEXT_SIZE_HINT = 'Small 90%, Default 100%, Large 115%.';
+
 const media = (q: string) => {
   try {
     return typeof matchMedia === 'function' && matchMedia(q).matches;
@@ -132,7 +146,17 @@ export function applyAppearance(a: Appearance = readAppearance(), env: Appearanc
 
 const listeners = new Set<(a: Appearance) => void>();
 
-export function saveAppearance(next: Appearance): void {
+export function saveAppearance(next: Appearance, opts: { themePicked?: boolean } = {}): void {
+  // Picking a theme ends this tab's ?theme= override (Mira design-check S-1): the pick is what the person sees now.
+  // themePicked: the Theme row's pick, even of the theme already saved (theme-repick-ends-override). Other saves (text
+  // size, switches) keep the override unless they change the theme.
+  if (opts.themePicked || next.theme !== readAppearance().theme) {
+    try {
+      sessionStorage.removeItem(THEME_OVERRIDE_KEY);
+    } catch {
+      /* no session storage: nothing to clear */
+    }
+  }
   try {
     localStorage.setItem(APPEARANCE_KEY, JSON.stringify(next));
   } catch {

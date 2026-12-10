@@ -222,16 +222,18 @@ for (const [state, re] of Object.entries(STATE_COPY)) {
     assert.match(out, re);
     assert.match(out, new RegExp(`data-state="${state}"`));
     assert.match(out, /<ol class="tk-rail" aria-label="Progress\. (Step \d of 6: [^"]+|Not started|All steps done)"/);
-    if (state !== 'landed') assert.doesNotMatch(out, /data-holo/);
+    if (state !== 'landed') assert.doesNotMatch(out, /data-matches-chip/);
+    assert.doesNotMatch(out, /data-holo/, 'new-look-devdesk: no holo on a ticket card');
   });
 }
 
-test('landed card: holo only when every done-when line is met', () => {
+test('landed card: a plain "Matches the ticket" chip only when every done-when line is met, never holo', () => {
   const all = html(m.TicketCard, { ...N, ticket: T('landed'), brief: B(fx.BRIEF_ANSWERED) });
-  assert.match(all, /data-holo/);
-  assert.match(all, /aria-label="Earned: matches the ticket"/);
+  assert.match(all, /data-matches-chip/);
+  assert.match(all, /Matches the ticket/);
+  assert.doesNotMatch(all, /data-holo/);
   const gap = html(m.TicketCard, { ...N, ticket: T('landed', { work: { matches: 'not_met' } }), brief: B(fx.BRIEF_ANSWERED), onOpenReview: () => {} });
-  assert.doesNotMatch(gap, /data-holo/);
+  assert.doesNotMatch(gap, /data-matches-chip/);
 });
 
 test('landed footer replaces the brief row: PR, merge time, Brief, who built and reviewed', () => {
@@ -353,7 +355,7 @@ test('questions show why they block, the choices, and the default with its reaso
   assert.match(out, /Go with the defaults/);
   assert.match(out, /Ask on Jira/);
   assert.match(out, /Or let Dana Park answer: one comment goes on the ticket, as you\./);
-  assert.equal((out.match(/class="tk-btn ghost[^"]*"/g) ?? []).length, 2, 'defaults and Ask on Jira are ghost');
+  assert.equal((out.match(/class="kw-button kw-button-quiet kw-button-edge[^"]*"/g) ?? []).length, 2, 'defaults and Ask on Jira are ghost');
 });
 
 test('Ask on Jira shows the exact comment first and posts only on Post comment', async () => {
@@ -581,7 +583,7 @@ test('D8: every card button names its ticket, so a list of cards does not read "
   const hs = { onStart: noop, onSkip: noop, onStop: noop, onRetry: noop, onCloseCard: noop, onStartBuilding: noop, onChangeBrief: noop, onOpenChat: noop, onOpenReview: noop };
   const named = (state, extra) => {
     const out = html(m.TicketCard, { ...N, ...hs, ticket: T(state, extra), brief: B(fx.BRIEF_ANSWERED) });
-    return [...out.matchAll(/<button type="button" class="tk-btn[^"]*"[^>]*aria-label="([^"]+)"/g)].map((x) => x[1]);
+    return [...out.matchAll(/<button type="button" class="kw-button [^"]*"[^>]*aria-label="([^"]+)"/g)].map((x) => x[1]);
   };
   assert.deepEqual(named('waiting'), ['Skip TRAIL-142', 'Start TRAIL-142']);
   assert.deepEqual(named('picked_up'), ['Stop TRAIL-142']);

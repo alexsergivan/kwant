@@ -552,9 +552,9 @@ const OnlyYou: React.FC = () => (
 export const CountTiles: React.FC<{ r: NonNullable<GatherInfo['rsvp']> }> = ({ r }) => {
   const tile = (label: string, n: number, wide: string, narrow: string) => (
     <div className="min-w-0 rounded-xl border border-hairline-strong bg-surface-main px-3 py-2" data-count={label.toLowerCase()}>
-      <div className="text-2xs font-semibold text-zinc-400">{label}</div>
-      <div className="text-[22px] font-extrabold leading-7 text-zinc-50 tabular-nums">{num(n)}</div>
-      <div className="truncate text-2xs font-medium text-zinc-300">
+      <div className="text-meta font-semibold text-zinc-400">{label}</div>
+      <div className="text-title font-extrabold leading-7 text-zinc-50 tabular-nums">{num(n)}</div>
+      <div className="truncate text-meta font-medium text-zinc-300">
         <span className="hidden sm:inline">{wide}</span>
         <span className="sm:hidden">{narrow}</span>
       </div>
@@ -604,7 +604,7 @@ export const SlotList: React.FC<{ slots: GatherSlot[] }> = ({ slots }) => (
       return (
         <li
           key={s.id}
-          className={`grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2.5 gap-y-1 rounded-xl border bg-surface-main px-3 py-2 text-[15px] leading-[22px] sm:grid-cols-[128px_150px_minmax(0,1fr)] sm:text-[13px] sm:leading-5 ${
+          className={`grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2.5 gap-y-1 rounded-xl border bg-surface-main px-3 py-2 text-body leading-[22px] sm:grid-cols-[128px_150px_minmax(0,1fr)] sm:text-ui sm:leading-5 ${
             full ? 'border-sky-800' : 'border-hairline'
           }`}
           data-slot={s.name}
@@ -623,7 +623,7 @@ export const SlotList: React.FC<{ slots: GatherSlot[] }> = ({ slots }) => (
           </span>
           <span className="col-span-2 min-w-0 text-zinc-300 sm:col-span-1">{s.who.length ? s.who.map((w) => (w.note ? `${w.name} (${w.note})` : w.name)).join(', ') : s.filled ? people(s.filled) : 'Nobody yet'}</span>
           {s.waiting_count > 0 && (
-            <span className="col-span-2 text-[13px] text-zinc-400 sm:col-start-3 sm:text-[12.5px]" data-waiting>
+            <span className="col-span-2 text-ui text-zinc-400 sm:col-start-3 sm:text-meta" data-waiting>
               Waiting list: {s.waiting.length ? s.waiting.map((n, i) => `${i + 1} ${n}`).join(', ') : people(s.waiting_count)} · moves up on its own
             </span>
           )}
@@ -641,7 +641,7 @@ export const VoteBars: React.FC<{ counts: GatherCount[]; total: number; lead: st
       return (
         <li
           key={c.name}
-          className={`grid grid-cols-[116px_minmax(0,1fr)_36px] items-center gap-2.5 text-[15px] sm:grid-cols-[150px_minmax(0,1fr)_44px] sm:text-[13px] ${on ? 'font-semibold text-zinc-50' : 'text-zinc-200'}`}
+          className={`grid grid-cols-[116px_minmax(0,1fr)_36px] items-center gap-2.5 text-body sm:grid-cols-[150px_minmax(0,1fr)_44px] sm:text-ui ${on ? 'font-semibold text-zinc-50' : 'text-zinc-200'}`}
           data-lead={on || undefined}
         >
           <span className="truncate">{c.name}</span>
@@ -668,7 +668,7 @@ const outLine = (out: string[]): string => {
 /** "How it was counted": each round in plain words. */
 const Rounds: React.FC<{ rounds: GatherRound[] }> = ({ rounds }) =>
   rounds.length > 1 ? (
-    <ol className="list-decimal pl-5 text-[13px] leading-[19px] text-zinc-400 marker:text-zinc-500 sm:text-[12.5px]" aria-label="How it was counted" data-rounds>
+    <ol className="list-decimal pl-5 text-ui leading-[19px] text-zinc-400 marker:text-zinc-500 sm:text-meta" aria-label="How it was counted" data-rounds>
       {rounds.map((r, i) => (
         <li key={i}>
           Round {i + 1}: {r.counts.map((c) => `${c.name} ${c.votes}`).join(' · ')}.{r.out.length ? ` ${outLine(r.out)}; ${r.out.length === 1 ? 'its votes move' : 'their votes move'} to each voter's next choice.` : ''}
@@ -714,8 +714,8 @@ const GatherJoinBox: React.FC<{ g: GatherInfo; name: string }> = ({ g, name }) =
     setMode(next);
     radios.current[modes.indexOf(next)]?.focus();
   };
-  const P = 'text-[15px] leading-[22px] text-zinc-100 sm:text-body';
-  const SMALL = 'text-[13px] leading-5 text-zinc-400 sm:text-meta';
+  const P = 'text-body leading-[22px] text-zinc-100 sm:text-ui';
+  const SMALL = 'text-ui leading-5 text-zinc-400 sm:text-meta';
   return (
     <div className="flex flex-col gap-4 rounded-2xl border border-sky-800/70 bg-surface-rail/40 p-3.5 sm:flex-row" data-join="full" data-join-mode={anywhere ? 'anywhere' : join?.wifi_url ? 'wifi' : 'none'}>
       {url ? (
@@ -724,7 +724,7 @@ const GatherJoinBox: React.FC<{ g: GatherInfo; name: string }> = ({ g, name }) =
         </div>
       ) : null}
       <div className="flex min-w-0 flex-1 flex-col gap-2.5">
-        <div className="text-[13px] font-semibold text-zinc-200 sm:text-meta" id={`join-${g.face}`}>
+        <div className="text-ui font-semibold text-zinc-200 sm:text-meta" id={`join-${g.face}`}>
           How members join
         </div>
         {anywhere ? (
@@ -763,7 +763,7 @@ const GatherJoinBox: React.FC<{ g: GatherInfo; name: string }> = ({ g, name }) =
           </>
         ) : (
           <>
-            <p className="flex items-start gap-2 text-[15px] leading-[22px] text-zinc-200 sm:text-[13px] sm:leading-5" data-no-link={join?.wifi_url ? undefined : true}>
+            <p className="flex items-start gap-2 text-body leading-[22px] text-zinc-200 sm:text-ui sm:leading-5" data-no-link={join?.wifi_url ? undefined : true}>
               <Wifi size={15} className={`${ICON} ${join?.wifi_url ? 'text-sky-300' : 'text-zinc-500'}`} aria-hidden="true" />
               {join?.wifi_url ? (
                 <span>
@@ -776,7 +776,7 @@ const GatherJoinBox: React.FC<{ g: GatherInfo; name: string }> = ({ g, name }) =
               )}
             </p>
             <div className="flex flex-col gap-2.5 rounded-xl border border-hairline bg-surface-rail/60 p-3" data-callout="no-stable-address">
-              <p className="flex items-start gap-2 text-[15px] leading-[22px] text-zinc-200 sm:text-[13px] sm:leading-5">
+              <p className="flex items-start gap-2 text-body leading-[22px] text-zinc-200 sm:text-ui sm:leading-5">
                 <Info size={15} className={`${ICON} text-zinc-400`} aria-hidden="true" />
                 <span>No address that stays the same is set up on this Mac. To let members answer from home until it closes, turn on Tailscale Funnel: free, about 5 minutes.</span>
               </p>
@@ -800,7 +800,7 @@ const GatherCompactJoin: React.FC<{ g: GatherInfo; name: string }> = ({ g, name 
     <div className="flex flex-col items-center gap-3.5 rounded-2xl border border-sky-800/70 bg-surface-rail/40 p-3.5 sm:flex-row" data-join="compact">
       <Qr url={url} size="compact" name={name} />
       <div className="flex w-full min-w-0 flex-1 flex-col gap-2">
-        <p className="flex items-start gap-1.5 text-[13px] leading-5 text-zinc-300 sm:text-meta">
+        <p className="flex items-start gap-1.5 text-ui leading-5 text-zinc-300 sm:text-meta">
           <Icon size={14} className="mt-0.5 shrink-0 text-sky-300" aria-hidden="true" />
           Same link until it closes. Members open it on their phone: no app, no account.
         </p>
@@ -839,16 +839,21 @@ export function withPaid(g: GatherInfo, over: PaidOverrides): GatherInfo {
 }
 
 export const PeoplePaidPanel: React.FC<{ block: PocketBlock; g: GatherInfo; setPaid: React.Dispatch<React.SetStateAction<PaidOverrides>> }> = ({ block, g, setPaid }) => {
-  const [busy, setBusy] = useState<string | null>(null);
+  // Person ids with a tick on its way: a second tap waits for the first, so two requests never race, and one
+  // person's reply doesn't clear another's aria-busy.
+  const inFlight = useRef(new Set<string>());
+  const [busy, setBusy] = useState<ReadonlySet<string>>(() => new Set());
   const [error, setError] = useState<string | null>(null);
   const [all, setAll] = useState(false);
   const total = g.people.length;
   const shown = all ? g.people : g.people.slice(0, SHOW_FIRST);
   // g already carries the overrides (withPaid), so p.paid is what the host sees now.
   const tick = async (p: GatherPerson) => {
+    if (inFlight.current.has(p.id)) return;
+    inFlight.current.add(p.id);
     const was = p.paid === true;
     setPaid((m) => ({ ...m, [p.id]: !was }));
-    setBusy(p.id);
+    setBusy(new Set(inFlight.current));
     setError(null);
     try {
       await pocketApi.setPaid(block.code, p.id, !was);
@@ -856,26 +861,27 @@ export const PeoplePaidPanel: React.FC<{ block: PocketBlock; g: GatherInfo; setP
       setPaid((m) => ({ ...m, [p.id]: was }));
       setError(`Couldn't save ${p.name}'s tick: ${e instanceof PocketApiError ? e.message : 'something went wrong.'} Try again.`);
     } finally {
-      setBusy(null);
+      inFlight.current.delete(p.id);
+      setBusy(new Set(inFlight.current));
     }
   };
   return (
     <section className="rounded-2xl border border-hairline-strong bg-surface-rail/40" aria-label="People and paid" data-people>
       <header className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 border-b border-hairline px-3.5 py-2.5">
-        <h4 className="text-[15px] font-semibold text-zinc-100 sm:text-meta">People and paid · {num(total)}</h4>
-        <span className="flex items-center gap-1 text-[13px] font-medium text-zinc-400 sm:text-2xs">
+        <h4 className="text-body font-semibold text-zinc-100 sm:text-meta">People and paid · {num(total)}</h4>
+        <span className="flex items-center gap-1 text-ui font-medium text-zinc-400 sm:text-meta">
           <EyeOff size={12} aria-hidden="true" />
           Paid ticks: only you see them
         </span>
       </header>
       {error && (
-        <p role="alert" className="flex items-start gap-2 border-b border-hairline px-3.5 py-2 text-[15px] text-bad sm:text-[13px]">
+        <p role="alert" className="flex items-start gap-2 border-b border-hairline px-3.5 py-2 text-body text-bad sm:text-ui">
           <AlertTriangle size={15} className={ICON} aria-hidden="true" />
           {error}
         </p>
       )}
       {g.people.length === 0 ? (
-        <p className="px-3.5 py-3 text-[15px] text-zinc-400 sm:text-[13px]">Nobody has answered yet. Share the link in the club chat.</p>
+        <p className="px-3.5 py-3 text-body text-zinc-400 sm:text-ui">Nobody has answered yet. Share the link in the club chat.</p>
       ) : (
         <ul>
           {shown.map((p) => {
@@ -884,10 +890,10 @@ export const PeoplePaidPanel: React.FC<{ block: PocketBlock; g: GatherInfo; setP
               <li key={p.id} className="flex min-h-[56px] items-center gap-3 border-b border-hairline px-3.5 last:border-b-0 sm:min-h-[48px]" data-person={p.name}>
                 <GuestCreature avatar={p.avatar} size={24} />
                 <span className="flex min-w-0 flex-1 flex-col py-1.5">
-                  <span className="truncate text-[15px] font-semibold text-zinc-100 sm:text-body">
+                  <span className="truncate text-body font-semibold text-zinc-100 sm:text-ui">
                     {p.name}
                   </span>
-                  <span className="truncate text-[13px] text-zinc-400 sm:text-2xs">{p.food ?? 'no food needs'}</span>
+                  <span className="truncate text-ui text-zinc-400 sm:text-meta">{p.food ?? 'no food needs'}</span>
                 </span>
                 <AnswerChip p={p} />
                 {p.answer === 'yes' && p.paid !== null ? (
@@ -896,10 +902,10 @@ export const PeoplePaidPanel: React.FC<{ block: PocketBlock; g: GatherInfo; setP
                     role="checkbox"
                     aria-checked={on}
                     aria-label={`${p.name} paid`}
-                    aria-busy={busy === p.id || undefined}
+                    aria-busy={busy.has(p.id) || undefined}
                     onClick={() => tick(p)}
-                    className={`inline-flex min-h-[44px] min-w-[96px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 text-[13px] font-semibold kw-focus sm:min-h-[32px] sm:text-[12.5px] ${
-                      on ? 'border-teal-300/35 text-ok' : 'border-hairline-strong text-zinc-300 hover:bg-ink/[0.04]'
+                    className={`inline-flex min-h-[44px] min-w-[96px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 text-ui font-semibold kw-focus sm:min-h-[32px] sm:text-meta ${
+                      on ? 'border-ok/35 text-ok' : 'border-hairline-strong text-zinc-300 hover:bg-ink/[0.04]'
                     }`}
                     data-paid={on}
                   >
@@ -917,7 +923,7 @@ export const PeoplePaidPanel: React.FC<{ block: PocketBlock; g: GatherInfo; setP
         </ul>
       )}
       {!all && g.people.length > SHOW_FIRST && (
-        <button type="button" onClick={() => setAll(true)} className="flex min-h-[44px] w-full items-center rounded-b-2xl border-t border-hairline px-3.5 text-[13px] font-semibold text-sky-300 hover:bg-ink/[0.03] kw-focus sm:min-h-[36px] sm:text-[12.5px]" data-action="show-all">
+        <button type="button" onClick={() => setAll(true)} className="flex min-h-[44px] w-full items-center rounded-b-2xl border-t border-hairline px-3.5 text-ui font-semibold text-sky-300 hover:bg-ink/[0.03] kw-focus sm:min-h-[36px] sm:text-meta" data-action="show-all">
           Show all {num(total)}
         </button>
       )}
@@ -1002,22 +1008,22 @@ export const NudgesPanel: React.FC<{ block: PocketBlock; g: GatherInfo }> = ({ b
   const live = g.nudges.filter((n) => local[n.key] !== 'skipped').length;
   // A vote's missing members read "Haven't voted".
   const words = (why: GatherKind) => (why === 'not_answered' && g.face === 'vote' ? { ...GROUP[why], ...NOT_VOTED } : GROUP[why]);
-  const btn = 'kw-btn-ghost min-h-[44px] sm:min-h-[32px] whitespace-nowrap text-[14px] px-2.5 sm:px-3 sm:text-meta';
-  const primary = 'kw-btn-primary kw-hover-deepen min-h-[44px] sm:min-h-[32px] whitespace-nowrap text-[14px] px-2.5 sm:px-3 sm:text-meta';
+  const btn = 'kw-btn-ghost min-h-[44px] sm:min-h-[32px] whitespace-nowrap text-ui px-2.5 sm:px-3 sm:text-meta';
+  const primary = 'kw-btn-primary kw-hover-deepen min-h-[44px] sm:min-h-[32px] whitespace-nowrap text-ui px-2.5 sm:px-3 sm:text-meta';
   return (
     <section ref={panelRef} className="rounded-2xl border border-hairline-strong bg-surface-rail/40" aria-label="Nudges" data-nudges>
       <header className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 border-b border-hairline px-3.5 py-2.5">
-        <h4 className="text-[15px] font-semibold text-zinc-100 sm:text-meta">Nudges · {num(live)} drafted</h4>
-        <span className="text-[13px] font-medium text-zinc-400 sm:text-2xs">Nothing sends by itself</span>
+        <h4 className="text-body font-semibold text-zinc-100 sm:text-meta">Nudges · {num(live)} drafted</h4>
+        <span className="text-ui font-medium text-zinc-400 sm:text-meta">Nothing sends by itself</span>
       </header>
       {note && (
-        <p role="status" className={`flex items-start gap-2 border-b border-hairline px-3.5 py-2 text-[15px] sm:text-[13px] ${note.kind === 'ok' ? 'text-zinc-300' : 'text-bad'}`}>
+        <p role="status" className={`flex items-start gap-2 border-b border-hairline px-3.5 py-2 text-body sm:text-ui ${note.kind === 'ok' ? 'text-zinc-300' : 'text-bad'}`}>
           {note.kind === 'ok' ? <Check size={15} className={ICON} aria-hidden="true" /> : <AlertTriangle size={15} className={ICON} aria-hidden="true" />}
           {note.text}
         </p>
       )}
       {groups.length === 0 ? (
-        <p className="px-3.5 py-3 text-[15px] text-zinc-400 sm:text-[13px]">No nudges needed right now. Everyone has answered{g.face === 'rsvp' ? ' and paid' : ''}.</p>
+        <p className="px-3.5 py-3 text-body text-zinc-400 sm:text-ui">No nudges needed right now. Everyone has answered{g.face === 'rsvp' ? ' and paid' : ''}.</p>
       ) : (
         groups.map(({ why, rows }) => {
           const shownRows = rows.filter((n) => local[n.key] !== 'skipped');
@@ -1026,11 +1032,11 @@ export const NudgesPanel: React.FC<{ block: PocketBlock; g: GatherInfo }> = ({ b
           const w = words(why);
           return (
             <div key={why} role="group" aria-label={`${w.title} · ${shownRows.length}`}>
-              <div className="flex flex-col items-start gap-0.5 border-b border-hairline bg-sky-500/[0.06] px-3.5 py-2 text-[13px] font-bold text-zinc-300 sm:flex-row sm:items-baseline sm:justify-between sm:gap-2 sm:text-2xs">
+              <div className="flex flex-col items-start gap-0.5 border-b border-hairline bg-sky-500/[0.06] px-3.5 py-2 text-ui font-bold text-zinc-300 sm:flex-row sm:items-baseline sm:justify-between sm:gap-2 sm:text-meta">
                 <span className="whitespace-nowrap">
                   {w.title} · {num(shownRows.length)}
                 </span>
-                <span className="text-[13px] font-medium text-zinc-400 sm:text-2xs">{w.aside}</span>
+                <span className="text-ui font-medium text-zinc-400 sm:text-meta">{w.aside}</span>
               </div>
               <ul>
                 {shownRows.map((n) => {
@@ -1041,9 +1047,9 @@ export const NudgesPanel: React.FC<{ block: PocketBlock; g: GatherInfo }> = ({ b
                   return (
                     <li key={n.key} className="grid grid-cols-[28px_minmax(0,1fr)] gap-x-2.5 gap-y-1 border-b border-hairline px-3.5 py-2.5 last:border-b-0" data-nudge={n.name} data-nudge-open={open || undefined}>
                       <GuestCreature avatar={n.avatar} size={26} />
-                      <div className="flex min-h-[28px] flex-wrap items-center gap-2 text-[15px] font-semibold text-zinc-100 sm:text-[13.5px]">
+                      <div className="flex min-h-[28px] flex-wrap items-center gap-2 text-body font-semibold text-zinc-100 sm:text-ui">
                         {n.name}
-                        <span className="text-[13px] font-medium text-zinc-400 sm:text-2xs">{w.why}</span>
+                        <span className="text-ui font-medium text-zinc-400 sm:text-meta">{w.why}</span>
                         {done ? (
                           <span className="kw-chip" data-chip="copied">
                             <Check size={12} aria-hidden="true" />
@@ -1070,19 +1076,19 @@ export const NudgesPanel: React.FC<{ block: PocketBlock; g: GatherInfo }> = ({ b
                             maxLength={400}
                             value={textOf(n)}
                             onChange={(e) => setTexts((m) => ({ ...m, [n.key]: e.target.value }))}
-                            className="col-start-2 min-h-[88px] rounded-lg border border-hairline-strong bg-surface-raised px-2.5 py-2 text-[15px] leading-[22px] text-zinc-100 kw-focus sm:text-[13px] sm:leading-[19px]"
+                            className="col-start-2 min-h-[88px] rounded-lg border border-hairline-strong bg-surface-raised px-2.5 py-2 text-body leading-[22px] text-zinc-100 kw-focus sm:text-ui sm:leading-[19px]"
                           />
                         ) : (
-                          <p className="col-start-2 rounded-[4px_10px_10px_10px] border border-hairline bg-surface-raised px-2.5 py-2 text-[15px] leading-[22px] text-zinc-200 sm:text-[13px] sm:leading-[19px]" data-draft>
+                          <p className="col-start-2 rounded-[4px_10px_10px_10px] border border-hairline bg-surface-raised px-2.5 py-2 text-body leading-[22px] text-zinc-200 sm:text-ui sm:leading-[19px]" data-draft>
                             {textOf(n)}
                           </p>
                         ))}
                       {done ? (
-                        <p className="col-start-2 text-[13px] leading-5 text-zinc-400 sm:text-[12.5px]" role="status">
+                        <p className="col-start-2 text-ui leading-5 text-zinc-400 sm:text-meta" role="status">
                           {done.capped ? `One nudge per person every 48 hours. Next one from ${done.until}.` : `Copied, not sent: you send it from your own chat. Copy again from ${done.until}.`}
                         </p>
                       ) : capped ? (
-                        <p className="col-start-2 text-[13px] leading-5 text-zinc-400 sm:text-[12.5px]" data-capped>
+                        <p className="col-start-2 text-ui leading-5 text-zinc-400 sm:text-meta" data-capped>
                           One nudge per person every 48 hours. Next one from {n.until}.
                         </p>
                       ) : open ? (
@@ -1153,7 +1159,7 @@ const CopyNote: React.FC<{ text: string; label: string }> = ({ text, label }) =>
     }
   };
   return (
-    <button type="button" onClick={copy} className="kw-btn-ghost min-h-[44px] shrink-0 whitespace-nowrap px-2.5 text-[14px] sm:min-h-[32px] sm:px-3 sm:text-meta" data-action="copy-note">
+    <button type="button" onClick={copy} className="kw-btn-ghost min-h-[44px] shrink-0 whitespace-nowrap px-2.5 text-ui sm:min-h-[32px] sm:px-3 sm:text-meta" data-action="copy-note">
       {done === 'yes' ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
       <span aria-live="polite">{done === 'yes' ? 'Copied' : done === 'failed' ? "Couldn't copy" : label}</span>
     </button>
@@ -1196,7 +1202,7 @@ const SignupRows: React.FC<{ g: GatherInfo }> = ({ g }) => {
     <>
       {m && (
         <ul className="flex flex-col gap-2" data-moved-up>
-          <li className="flex items-start gap-2 text-[15px] leading-[22px] text-ok sm:text-[13px] sm:leading-5">
+          <li className="flex items-start gap-2 text-body leading-[22px] text-ok sm:text-ui sm:leading-5">
             <ArrowUp size={15} className={ICON} aria-hidden="true" />
             <span className="min-w-0 flex-1">
               A spot opened in {m.slot}{m.at ? ` at ${m.at}` : ''}. <strong className="font-semibold">{m.name} moved up</strong> from the waiting list on their own; {m.name}'s page already says so.
@@ -1282,7 +1288,7 @@ const VoteRows: React.FC<{ g: GatherInfo }> = ({ g }) => {
     <>
       <ul className="flex flex-col gap-2">
         {winner ? (
-          <li className="flex items-start gap-2 text-[15px] leading-[22px] text-ok sm:text-[13px] sm:leading-5" data-winner>
+          <li className="flex items-start gap-2 text-body leading-[22px] text-ok sm:text-ui sm:leading-5" data-winner>
             <Trophy size={15} className={ICON} aria-hidden="true" />
             <span className="min-w-0 flex-1">
               <strong className="font-semibold">{winner}</strong> {v.outcome === 'picked' ? 'is your pick after a tie at' : 'wins with'}{' '}
@@ -1315,8 +1321,8 @@ const VoteRows: React.FC<{ g: GatherInfo }> = ({ g }) => {
 // ---------------------------------------------------------------------------------------------------
 // Results (closed RSVP and Sign-up, design §4)
 
-const TABLE = 'w-full border-collapse text-left text-[15px] sm:text-[13px]';
-const TH = 'border-b border-hairline bg-surface-rail/60 px-3 py-2 text-2xs font-semibold text-zinc-400';
+const TABLE = 'w-full border-collapse text-left text-body sm:text-ui';
+const TH = 'border-b border-hairline bg-surface-rail/60 px-3 py-2 text-meta font-semibold text-zinc-400';
 const TD = 'border-b border-hairline px-3 py-2 align-top text-zinc-200';
 
 const RsvpResult: React.FC<{ g: GatherInfo }> = ({ g }) => {
@@ -1326,7 +1332,7 @@ const RsvpResult: React.FC<{ g: GatherInfo }> = ({ g }) => {
   return (
     <>
       <ul className="flex flex-col gap-2">
-        <li className="flex items-start gap-2 text-[15px] leading-[22px] text-ok sm:text-[13px] sm:leading-5">
+        <li className="flex items-start gap-2 text-body leading-[22px] text-ok sm:text-ui sm:leading-5">
           <CheckCircle2 size={15} className={ICON} aria-hidden="true" />
           <span>
             <strong className="font-semibold tabular-nums">{num(r.coming)} coming</strong>
@@ -1390,7 +1396,7 @@ export function signupSummary(g: GatherInfo): string {
 const SignupResult: React.FC<{ g: GatherInfo }> = ({ g }) => (
   <>
     <ul className="flex flex-col gap-2">
-      <li className="flex items-start gap-2 text-[15px] leading-[22px] text-ok sm:text-[13px] sm:leading-5">
+      <li className="flex items-start gap-2 text-body leading-[22px] text-ok sm:text-ui sm:leading-5">
         <CheckCircle2 size={15} className={ICON} aria-hidden="true" />
         <span>{signupSummary(g)}</span>
       </li>
@@ -1447,12 +1453,12 @@ const Confirm: React.FC<{ g: GatherInfo; kind: ConfirmKind; busy: boolean; onYes
   useEffect(() => no.current?.focus(), []);
   return (
     <div role="alertdialog" aria-label={c.q(g)} aria-describedby={`gather-confirm-${kind}`} onKeyDown={(e) => e.key === 'Escape' && onNo()} className="flex flex-col gap-3 rounded-xl border border-hairline-strong bg-surface-rail/60 p-3.5" data-confirm={kind}>
-      <p className="text-[15px] font-semibold text-zinc-50 sm:text-body">{c.q(g)}</p>
-      <p id={`gather-confirm-${kind}`} className="text-[15px] leading-[22px] text-zinc-300 sm:text-[13px] sm:leading-5">
+      <p className="text-body font-semibold text-zinc-50 sm:text-ui">{c.q(g)}</p>
+      <p id={`gather-confirm-${kind}`} className="text-body leading-[22px] text-zinc-300 sm:text-ui sm:leading-5">
         {c.text(g)}
       </p>
       <div className="grid grid-cols-2 gap-2 sm:flex">
-        <button type="button" disabled={busy} onClick={onYes} className={kind === 'stop' ? `${STOP} border border-rose-300/30` : PRIMARY} data-action={`confirm-${kind}`}>
+        <button type="button" disabled={busy} onClick={onYes} className={kind === 'stop' ? `${STOP} border border-bad/30` : PRIMARY} data-action={`confirm-${kind}`}>
           {busy ? 'Working…' : c.yes}
         </button>
         <button type="button" ref={no} onClick={onNo} className={GHOST}>
@@ -1688,7 +1694,7 @@ export const NamesSwitch: React.FC<{ g: GatherInfo; busy: boolean; onFlip: () =>
         className={`-mx-3.5 flex min-h-[44px] w-[calc(100%+1.75rem)] items-center gap-3 rounded-2xl px-3.5 pt-2.5 text-left kw-focus ${busy ? 'cursor-progress' : ''}`}
       >
         <Users size={15} className="shrink-0 text-sky-300" aria-hidden="true" />
-        <span id={`${id}-label`} className="min-w-0 flex-1 text-[15px] font-semibold text-zinc-100 sm:text-meta">
+        <span id={`${id}-label`} className="min-w-0 flex-1 text-body font-semibold text-zinc-100 sm:text-meta">
           Show names to guests
         </span>
         <span className={`relative block h-5 w-9 shrink-0 rounded-full transition-colors motion-reduce:transition-none ${on ? 'bg-sky-600' : 'bg-zinc-700'} ${busy ? 'opacity-60' : ''}`} aria-hidden="true">
@@ -1696,12 +1702,12 @@ export const NamesSwitch: React.FC<{ g: GatherInfo; busy: boolean; onFlip: () =>
         </span>
         {busy && <span className="sr-only">(saving)</span>}
       </button>
-      <p id={`${id}-help`} className="pb-2.5 pl-[27px] pt-0.5 text-[13px] leading-[1.45] text-zinc-400 sm:text-2xs" data-names-help>
+      <p id={`${id}-help`} className="pb-2.5 pl-[27px] pt-0.5 text-ui leading-[1.45] text-zinc-400 sm:text-meta" data-names-help>
         {namesHelper(g.face, on, g.names_hidden)}
       </p>
       {/* Rigel finding 1 (#1341): a failed flip says why right here, not in the card's done slot far below. */}
       {error ? (
-        <p role="status" className="flex items-start gap-2 pb-2.5 pl-[27px] text-[15px] text-bad sm:text-[13px]" data-names-error>
+        <p role="status" className="flex items-start gap-2 pb-2.5 pl-[27px] text-body text-bad sm:text-ui" data-names-error>
           <AlertTriangle size={15} className={ICON} aria-hidden="true" />
           {error}
         </p>
@@ -1800,11 +1806,11 @@ export const GatherCard: React.FC<{ block: PocketBlock; ask: (t: string) => void
           <GatherGlyph face={g.face} />
         </span>
         <div className="min-w-0 flex-1">
-          <div className="text-2xs font-semibold text-sky-300">
+          <div className="text-meta font-semibold text-sky-300">
             Pocket app · {FACE_LABEL[g.face]}
           </div>
-          <h3 className="text-[20px] font-bold leading-[26px] text-zinc-50 sm:text-[19px]">{g.title}</h3>
-          {(whereLine(g) || block.when) && <p className="text-[15px] text-zinc-300 sm:text-[13px]">{whereLine(g) || block.when}</p>}
+          <h3 className="text-title font-bold leading-[26px] text-zinc-50 sm:text-title">{g.title}</h3>
+          {(whereLine(g) || block.when) && <p className="text-body text-zinc-300 sm:text-ui">{whereLine(g) || block.when}</p>}
           <span className="mt-1.5 block sm:hidden">
             <GatherChip g={g} />
           </span>
@@ -1822,7 +1828,7 @@ export const GatherCard: React.FC<{ block: PocketBlock; ask: (t: string) => void
         {showsPanel === 'nudges' && <NudgesPanel block={block} g={g} />}
         {join}
         {done ? (
-          <p role="status" className={`flex items-start gap-2 text-[15px] sm:text-[13px] ${done.kind === 'ok' ? 'text-ok' : 'text-bad'}`} data-done={done.kind}>
+          <p role="status" className={`flex items-start gap-2 text-body sm:text-ui ${done.kind === 'ok' ? 'text-ok' : 'text-bad'}`} data-done={done.kind}>
             {done.kind === 'ok' ? <Check size={15} className={ICON} aria-hidden="true" /> : <AlertTriangle size={15} className={ICON} aria-hidden="true" />}
             {done.text}
           </p>
@@ -1854,17 +1860,17 @@ export const GatherDoneRow: React.FC<{ g: GatherInfo; onOpen?: () => void }> = (
   <li className="grid grid-cols-[28px_minmax(0,1fr)_auto] items-center gap-2.5 border-b border-hairline px-3.5 py-2.5 last:border-b-0" data-done-row={g.face}>
     <ModernAvatar role="tally" name="Tally" size={28} modelBadge={false} mood={gatherMood(g)} moodText={`Tally: ${DONE_TITLE[g.face].toLowerCase()}`} />
     <div className="min-w-0">
-      <div className="truncate text-[15px] font-semibold text-zinc-100 sm:text-[13.5px]">
+      <div className="truncate text-body font-semibold text-zinc-100 sm:text-ui">
         {g.title} · {DONE_TITLE[g.face]}
       </div>
-      <div className="truncate text-[13px] text-zinc-400 sm:text-2xs">{gatherDoneLine(g)}</div>
+      <div className="truncate text-ui text-zinc-400 sm:text-meta">{gatherDoneLine(g)}</div>
     </div>
     {earnedPicked(g) ? (
       <Sticker tone="holo" size="sm" ariaLabel={`Picked: ${g.vote!.winner}`}>
         Picked
       </Sticker>
     ) : onOpen ? (
-      <button type="button" onClick={onOpen} className="min-h-[44px] rounded-lg px-2 text-[13px] font-medium text-zinc-300 hover:bg-ink/[0.04] kw-focus sm:min-h-[32px] sm:text-2xs">
+      <button type="button" onClick={onOpen} className="min-h-[44px] rounded-lg px-2 text-ui font-medium text-zinc-300 hover:bg-ink/[0.04] kw-focus sm:min-h-[32px] sm:text-meta">
         Open
       </button>
     ) : (
@@ -1875,7 +1881,7 @@ export const GatherDoneRow: React.FC<{ g: GatherInfo; onOpen?: () => void }> = (
 
 export const GatherDoneList: React.FC<{ items: GatherInfo[] }> = ({ items }) => (
   <section className="overflow-hidden rounded-2xl border border-hairline-strong bg-surface-raised" aria-label="Done" data-done-list>
-    <h4 className="border-b border-hairline px-3.5 py-2.5 text-2xs font-bold text-zinc-300">Inbox · Done</h4>
+    <h4 className="border-b border-hairline px-3.5 py-2.5 text-meta font-bold text-zinc-300">Inbox · Done</h4>
     <ul>
       {items.map((g) => (
         <GatherDoneRow key={`${g.face}-${g.title}`} g={g} onOpen={() => undefined} />

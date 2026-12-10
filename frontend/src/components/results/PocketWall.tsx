@@ -339,8 +339,8 @@ const WallChip: React.FC<{ w: WallInfo; stage: WallStage; waiting: number }> = (
 
 const Tile: React.FC<{ n: number; label: string; on?: boolean }> = ({ n, label, on }) => (
   <div className={`flex min-w-0 flex-col rounded-xl border px-3 py-2 ${on ? 'border-sky-600 bg-sky-500/[0.06]' : 'border-hairline bg-surface-rail/40'}`} data-tile={label} data-on={on || undefined}>
-    <span className="text-[22px] font-bold leading-7 tabular-nums text-zinc-50 sm:text-[20px]">{num(n)}</span>
-    <span className="text-[13px] leading-4 text-zinc-300 sm:text-meta sm:leading-5">{label}</span>
+    <span className="text-title font-bold leading-7 tabular-nums text-zinc-50 sm:text-title">{num(n)}</span>
+    <span className="text-ui leading-4 text-zinc-300 sm:text-meta sm:leading-5">{label}</span>
   </div>
 );
 
@@ -405,7 +405,7 @@ const QueueRow: React.FC<{ code: string; p: WallPhoto; captions: boolean; err: s
       {...(leaving ? { inert: '' } : {})}
     >
       <Photo code={code} p={p} className="h-[66px] w-[88px] sm:h-[72px] sm:w-24" />
-      <div className="min-w-0 text-[14px] leading-5 text-zinc-300 sm:text-[13px] sm:leading-[19px]">
+      <div className="min-w-0 text-ui leading-5 text-zinc-300 sm:text-ui sm:leading-[19px]">
         <div className="truncate">
           <b className="font-semibold text-zinc-50">{firstName(p.by_name)}</b>
           {at && ` · ${at}`} · {mb(p.bytes)}
@@ -419,7 +419,7 @@ const QueueRow: React.FC<{ code: string; p: WallPhoto; captions: boolean; err: s
         )}
       </div>
       <div className="col-span-2 grid grid-cols-2 gap-2 sm:col-span-1 sm:flex">
-        <button type="button" onClick={onApprove} className={`inline-flex items-center justify-center gap-1.5 rounded-xl border border-teal-400/45 bg-teal-400/[0.12] px-3 font-semibold text-ok hover:bg-teal-400/20 kw-focus ${BTN}`} data-action="approve" aria-label={`Approve ${firstName(p.by_name)}'s photo`}>
+        <button type="button" onClick={onApprove} className={`inline-flex items-center justify-center gap-1.5 rounded-xl border border-ok/45 bg-ok/[0.12] px-3 font-semibold text-ok hover:bg-ok/20 kw-focus ${BTN}`} data-action="approve" aria-label={`Approve ${firstName(p.by_name)}'s photo`}>
           <Check size={14} aria-hidden="true" />
           Approve
         </button>
@@ -437,7 +437,7 @@ const UndoRow: React.FC<{ u: NonNullable<Undo>; onUndo: () => void }> = ({ u, on
   useEffect(() => undo.current?.focus({ preventScroll: true }), []);
   return (
     <li className="flex items-center gap-3 border-b border-hairline bg-surface-raised px-3.5 py-2.5 last:border-b-0" data-undo={u.id}>
-      <p role="status" className="min-w-0 flex-1 text-[14px] leading-5 text-zinc-200 sm:text-[13px]">
+      <p role="status" className="min-w-0 flex-1 text-ui leading-5 text-zinc-200 sm:text-ui">
         Hid {possessive(u.name)} photo. It's deleted in {u.left} s, and nobody else saw it.
       </p>
       <button ref={undo} type="button" onClick={onUndo} className={`${GHOST} shrink-0`} data-action="undo">
@@ -484,7 +484,7 @@ const Tabs: React.FC<{ tab: 'waiting' | 'wall'; setTab: (t: 'waiting' | 'wall') 
             aria-controls={ids[i]}
             tabIndex={on ? 0 : -1}
             onClick={() => setTab(t)}
-            className={`inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-lg text-[14px] font-semibold kw-focus sm:min-h-[36px] sm:text-[13px] ${on ? 'bg-surface-raised text-zinc-50 ring-1 ring-inset ring-sky-700' : 'text-zinc-300 hover:text-zinc-100'}`}
+            className={`inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-lg text-ui font-semibold kw-focus sm:min-h-[36px] sm:text-ui ${on ? 'bg-surface-raised text-zinc-50 ring-1 ring-inset ring-sky-700' : 'text-zinc-300 hover:text-zinc-100'}`}
             data-tab={t}
           >
             {t === 'waiting' ? `Waiting · ${num(waiting)}` : `On the wall · ${num(approved)}`}
@@ -501,7 +501,7 @@ const WallGrid: React.FC<{ code: string; photos: WallPhoto[]; captions: boolean;
   const err = Object.keys(errs).find((id) => photos.some((p) => p.id === id));
   if (photos.length === 0) {
     return (
-      <p className="flex items-center gap-2 px-3.5 py-4 text-[14px] text-zinc-400 sm:text-[13px]" data-empty="wall">
+      <p className="flex items-center gap-2 px-3.5 py-4 text-ui text-zinc-400 sm:text-ui" data-empty="wall">
         <Images size={16} aria-hidden="true" />
         Nothing on the wall yet. Photos you approve show here, on the TV and on every phone.
       </p>
@@ -514,7 +514,7 @@ const WallGrid: React.FC<{ code: string; photos: WallPhoto[]; captions: boolean;
           <li key={p.id} className="wall-tile group relative aspect-[4/3]">
             <Photo code={code} p={p} className="h-full w-full" />
             {captions && p.caption && (
-              <span className="pointer-events-none absolute inset-x-0 bottom-0 truncate rounded-b-[10px] bg-gradient-to-t from-[color-mix(in_srgb,var(--kw-surface-rail)_88%,transparent)] to-transparent px-2 pb-1.5 pt-4 text-[11.5px] font-semibold leading-[15px] text-zinc-50">
+              <span className="pointer-events-none absolute inset-x-0 bottom-0 truncate rounded-b-[10px] bg-gradient-to-t from-[color-mix(in_srgb,var(--kw-surface-rail)_88%,transparent)] to-transparent px-2 pb-1.5 pt-4 text-meta font-semibold leading-[15px] text-zinc-50">
                 {p.caption}
               </span>
             )}
@@ -532,17 +532,17 @@ const WallGrid: React.FC<{ code: string; photos: WallPhoto[]; captions: boolean;
         ))}
       </ul>
       {photos.length > shown.length && (
-        <button type="button" onClick={() => setAll(true)} className="self-start rounded-lg px-1 py-2 text-[14px] font-semibold text-sky-300 hover:text-sky-200 kw-focus sm:text-[12.5px]" data-action="more-wall">
+        <button type="button" onClick={() => setAll(true)} className="self-start rounded-lg px-1 py-2 text-ui font-semibold text-sky-300 hover:text-sky-200 kw-focus sm:text-meta" data-action="more-wall">
           Show all {num(photos.length)}
         </button>
       )}
       {err && (
-        <p role="alert" className="flex items-center gap-1.5 text-[14px] text-bad sm:text-[13px]" data-row-error>
+        <p role="alert" className="flex items-center gap-1.5 text-ui text-bad sm:text-ui" data-row-error>
           <AlertTriangle size={13} aria-hidden="true" />
           {errs[err]}
         </p>
       )}
-      <p className="flex items-start gap-1.5 text-[13px] leading-5 text-zinc-400 sm:text-meta">
+      <p className="flex items-start gap-1.5 text-ui leading-5 text-zinc-400 sm:text-meta">
         <Eye size={13} className={ICON} aria-hidden="true" />
         Hide takes a photo off the TV and every phone at once and deletes it.
       </p>
@@ -568,7 +568,7 @@ const BestBlock: React.FC<{ code: string; w: WallInfo; stage: 'picked' | 'shown'
         : 'Your picks so far. Show them to guests when you are happy with them.';
   return (
     <div className="flex flex-col gap-2.5 rounded-xl border border-hairline-strong bg-surface-main px-3.5 py-3" data-best={stage}>
-      <div className="flex items-center gap-2.5 text-[15px] font-semibold text-zinc-50 sm:text-[14px]">
+      <div className="flex items-center gap-2.5 text-body font-semibold text-zinc-50 sm:text-ui">
         <Star size={15} className="text-sky-300" aria-hidden="true" />
         {head}
         {stage === 'shown' && earnedPicked(w) && (
@@ -587,12 +587,12 @@ const BestBlock: React.FC<{ code: string; w: WallInfo; stage: 'picked' | 'shown'
           );
         })}
         {n > shown.length && (
-          <li className="grid aspect-square place-items-center rounded-lg border border-hairline-strong bg-surface-raised text-[14px] font-bold text-zinc-200" aria-label={`and ${n - shown.length} more`}>
+          <li className="grid aspect-square place-items-center rounded-lg border border-hairline-strong bg-surface-raised text-ui font-bold text-zinc-200" aria-label={`and ${n - shown.length} more`}>
             +{num(n - shown.length)}
           </li>
         )}
       </ul>
-      <p className="text-[14px] leading-5 text-zinc-300 sm:text-[13px]">{line}</p>
+      <p className="text-ui leading-5 text-zinc-300 sm:text-ui">{line}</p>
     </div>
   );
 };
@@ -740,7 +740,7 @@ const WallActions: React.FC<{
   );
   const total = approved + waiting;
   const errLine = screenErr && (
-    <p role="alert" className="col-span-2 flex items-center gap-1.5 text-[14px] text-bad sm:basis-full sm:text-[13px]">
+    <p role="alert" className="col-span-2 flex items-center gap-1.5 text-ui text-bad sm:basis-full sm:text-ui">
       <AlertTriangle size={13} aria-hidden="true" />
       {screenErr}
     </p>
@@ -848,14 +848,14 @@ const WallConfirm: React.FC<{ block: PocketBlock; n: number; kind: ConfirmKind; 
       role="alertdialog"
       aria-label={c.q(block, n)}
       onKeyDown={(e) => e.key === 'Escape' && !busy && onNo()}
-      className="kw-fade-in flex flex-col gap-3 rounded-xl border border-rose-300/35 bg-rose-300/[0.06] p-3.5"
+      className="kw-fade-in flex flex-col gap-3 rounded-xl border border-bad/35 bg-bad/[0.06] p-3.5"
       data-confirm={kind}
     >
-      <p className="text-[15px] leading-[22px] text-zinc-100 sm:text-body">
+      <p className="text-body leading-[22px] text-zinc-100 sm:text-ui">
         <strong className="font-semibold">{c.q(block, n)}</strong> {c.text(block, n)}
       </p>
       <div className="grid grid-cols-1 gap-2 sm:flex sm:flex-wrap">
-        <button type="button" onClick={onYes} disabled={busy} className={`inline-flex items-center justify-center gap-1.5 rounded-xl bg-rose-600 px-3.5 font-semibold text-white hover:bg-rose-700 disabled:opacity-60 kw-focus ${BTN}`} data-action={`${kind}-yes`}>
+        <button type="button" onClick={onYes} disabled={busy} className={`inline-flex items-center justify-center gap-1.5 rounded-xl bg-bad-soft px-3.5 font-semibold text-bad hover:bg-bad/25 disabled:opacity-60 kw-focus ${BTN}`} data-action={`${kind}-yes`}>
           {busy && <Loader2 size={14} className="motion-safe:animate-spin" aria-hidden="true" />}
           {c.yes}
         </button>
@@ -1086,9 +1086,9 @@ export const WallCard: React.FC<{ block: PocketBlock; ask: (t: string) => void; 
       <header className="relative flex items-start gap-3">
         <SnapTile mood={mood} />
         <div className="min-w-0 flex-1">
-          <div className="text-2xs font-semibold text-sky-300">Pocket app · Photo wall</div>
-          <h3 className="text-[20px] font-bold leading-[26px] text-zinc-50 sm:text-[19px]">{block.name}</h3>
-          {block.when && <p className="text-[15px] text-zinc-300 sm:text-[13px]">{block.when}</p>}
+          <div className="text-meta font-semibold text-sky-300">Pocket app · Photo wall</div>
+          <h3 className="text-title font-bold leading-[26px] text-zinc-50 sm:text-title">{block.name}</h3>
+          {block.when && <p className="text-body text-zinc-300 sm:text-ui">{block.when}</p>}
           <span className="mt-1.5 block sm:hidden">
             <WallChip w={w} stage={stage} waiting={waiting} />
           </span>
@@ -1105,7 +1105,7 @@ export const WallCard: React.FC<{ block: PocketBlock; ask: (t: string) => void; 
         </div>
         <div className="flex flex-col gap-1.5" data-meter>
           <Bar value={w.used_mb / w.pocket_cap_mb} label="Photo space used" tone={spaceLow(w) ? 'warn' : 'accent'} />
-          <p className="text-[13px] leading-5 text-zinc-400 sm:text-meta">{meterLine(w)}</p>
+          <p className="text-ui leading-5 text-zinc-400 sm:text-meta">{meterLine(w)}</p>
         </div>
         {stage === 'space' && (
           <Callout tone="warn">
@@ -1140,13 +1140,13 @@ export const WallCard: React.FC<{ block: PocketBlock; ask: (t: string) => void; 
         {showPanel && (
           <div className="overflow-hidden rounded-xl border border-hairline-strong bg-surface-main" data-queue>
             {load === 'loading' && !view ? (
-              <p role="status" className="flex items-center gap-2 px-3.5 py-4 text-[14px] text-zinc-400 sm:text-[13px]">
+              <p role="status" className="flex items-center gap-2 px-3.5 py-4 text-ui text-zinc-400 sm:text-ui">
                 <Loader2 size={15} className="motion-safe:animate-spin" aria-hidden="true" />
                 Getting the photos from your box…
               </p>
             ) : !view ? (
               <div className="flex flex-wrap items-center gap-3 px-3.5 py-3.5" data-load-error>
-                <p role="alert" className="flex items-center gap-1.5 text-[14px] text-bad sm:text-[13px]">
+                <p role="alert" className="flex items-center gap-1.5 text-ui text-bad sm:text-ui">
                   <AlertTriangle size={14} aria-hidden="true" />
                   {FAIL}
                 </p>
@@ -1161,7 +1161,7 @@ export const WallCard: React.FC<{ block: PocketBlock; ask: (t: string) => void; 
                 <div role="tabpanel" id={curTab === 'waiting' ? tabIds[0] : tabIds[1]} aria-labelledby={`${curTab === 'waiting' ? tabIds[0] : tabIds[1]}-tab`}>
                   {curTab === 'waiting' ? (
                     queue.length === 0 && !undo ? (
-                      <p className="flex items-center gap-2 px-3.5 py-4 text-[14px] text-zinc-400 sm:text-[13px]" data-empty="queue">
+                      <p className="flex items-center gap-2 px-3.5 py-4 text-ui text-zinc-400 sm:text-ui" data-empty="queue">
                         <Check size={15} className="text-ok" aria-hidden="true" />
                         All caught up. New photos wait here for you.
                       </p>
@@ -1176,7 +1176,7 @@ export const WallCard: React.FC<{ block: PocketBlock; ask: (t: string) => void; 
                           return (
                             <li key={g.by} data-group={g.name}>
                               {n > 0 && (
-                                <div className={`flex min-h-[44px] items-center gap-2.5 border-b border-hairline bg-sky-500/[0.05] px-3.5 py-0 text-[14px] text-zinc-200 sm:text-[13px] ${gi > 0 ? 'border-t' : ''}`} data-group-header>
+                                <div className={`flex min-h-[44px] items-center gap-2.5 border-b border-hairline bg-sky-500/[0.05] px-3.5 py-0 text-ui text-zinc-200 sm:text-ui ${gi > 0 ? 'border-t' : ''}`} data-group-header>
                                   <WallCreature n={g.creature} />
                                   <span className="min-w-0 flex-1 truncate">
                                     <b className="font-semibold text-zinc-50">{g.name}</b>
@@ -1203,7 +1203,7 @@ export const WallCard: React.FC<{ block: PocketBlock; ask: (t: string) => void; 
                         {undo && undoGroup && !groups.some((g) => g.by === undoGroup) && <UndoRow u={undo} onUndo={undoHide} />}
                         {!more && left > 0 && (
                           <li className="px-3.5 py-1.5">
-                            <button type="button" onClick={() => setMore(true)} className="rounded-lg px-1 py-2 text-[14px] font-semibold text-sky-300 hover:text-sky-200 kw-focus sm:text-[12.5px]" data-action="more-queue">
+                            <button type="button" onClick={() => setMore(true)} className="rounded-lg px-1 py-2 text-ui font-semibold text-sky-300 hover:text-sky-200 kw-focus sm:text-meta" data-action="more-queue">
                               Show {num(left)} more waiting
                             </button>
                           </li>
@@ -1219,7 +1219,7 @@ export const WallCard: React.FC<{ block: PocketBlock; ask: (t: string) => void; 
           </div>
         )}
         {done ? (
-          <p role="status" className={`flex items-start gap-2 text-[15px] sm:text-[13px] ${done.kind === 'ok' ? 'text-ok' : 'text-bad'}`} data-done={done.kind}>
+          <p role="status" className={`flex items-start gap-2 text-body sm:text-ui ${done.kind === 'ok' ? 'text-ok' : 'text-bad'}`} data-done={done.kind}>
             {done.kind === 'ok' ? <Check size={15} className={ICON} aria-hidden="true" /> : <AlertTriangle size={15} className={ICON} aria-hidden="true" />}
             {done.text}
           </p>
@@ -1272,7 +1272,7 @@ export const WallDoneRow: React.FC<{ block: PocketBlock; onOpen?: () => void }> 
   return (
     <div className="flex min-h-[56px] items-center gap-3 rounded-xl border border-hairline bg-surface-raised px-3.5 py-2.5" data-wall-done={w.best_set ? 'shown' : 'kept'}>
       <ModernAvatar role="snap" name="Snap" size={28} mood={mood} moodText={SNAP_SAYS[mood]} modelBadge={false} />
-      <button type="button" onClick={onOpen} className="min-w-0 flex-1 rounded-lg text-left text-[15px] leading-[22px] text-zinc-100 kw-focus sm:text-[13px] sm:leading-5">
+      <button type="button" onClick={onOpen} className="min-w-0 flex-1 rounded-lg text-left text-body leading-[22px] text-zinc-100 kw-focus sm:text-ui sm:leading-5">
         <span className="line-clamp-2">{wallDoneText(block)}</span>
       </button>
       {earnedPicked(w) && <Picked n={w.best.length} />}
